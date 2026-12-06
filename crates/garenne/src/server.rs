@@ -361,6 +361,8 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                         .filter(|_| !(rec.pane && rec.stopped))
                         .and_then(|l| l.iter().find(|i| i.id == rec.pty))
                         .and_then(|i| i.status.clone());
+                    // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
+                    let rec = SessionRec { status_token: None, ..rec };
                     proto::SessionView { rec, state: state.into(), exit, status: statuses.next().flatten(), activity }
                 })
                 .collect();

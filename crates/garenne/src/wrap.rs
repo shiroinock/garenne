@@ -32,24 +32,62 @@ fn runnable(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// `PATH` から本物を探す。ラッパーのフォルダと、ラッパーそのものを指すものは飛ばす
-pub fn find_real(name: &str, path: &str, wrap_dir: Option<&Path>) -> Option<PathBuf> {
-    let wrap = wrap_dir.and_then(|d| d.canonicalize().ok());
-    path.split(':').filter(|d| d.starts_with('/')).find_map(|d| {
-        let dir = Path::new(d);
-        if wrap.is_some() && dir.canonicalize().ok() == wrap {
+/// `PATH` から本物を探す。ラッパーのフォルダ(`wrap_dirs` のどれか)と、ラッパーそのものを指すものは飛ばす
+pub fn find_real(name: &str, path: &str, wrap_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let wraps: Vec<PathBuf> = wrap_dirs.iter().filter_map(|d| d.canonicalize().ok()).collect();
+    let is_wrap = |d: Option<PathBuf>| d.is_some_and(|d| wraps.contains(&d));
+    // 相対の項目(空は今のフォルダ)も、シェルと同じく今のフォルダから引く(node_modules/.bin など)
+    path.split(':').find_map(|d| {
+        let dir = Path::new(if d.is_empty() { "." } else { d });
+        if is_wrap(dir.canonicalize().ok()) {
             return None;
         }
         let p = dir.join(name);
-        if !runnable(&p) {
-            return None;
-        }
-        if let Some(w) = &wrap
-            && p.canonicalize().is_ok_and(|c| c.parent() == Some(w.as_path()))
-        {
+        if !runnable(&p) || is_wrap(p.canonicalize().ok().and_then(|c| c.parent().map(Path::to_path_buf))) {
             return None;
         }
         Some(p)
+    })
+}
+
+/// garenne につながずに立てる引数か(版や使い方を見る、ログインする、設定を変える、など。セッションにならない)
+fn non_session(agent: Agent, args: &[String]) -> bool {
+    let flags = ["--version", "-v", "-V", "--help", "-h"];
+    if args.iter().any(|a| flags.contains(&a.as_str())) {
+        return true;
+    }
+    let subs: &[&str] = match agent {
+        Agent::Claude => {
+            &["mcp", "config", "update", "doctor", "install", "migrate-installer", "setup-token", "plugin", "auth"]
+        }
+        Agent::Codex => &[
+            "login",
+            "logout",
+            "mcp",
+            "mcp-server",
+            "app-server",
+            "completion",
+            "apply",
+            "sandbox",
+            "debug",
+            "features",
+            "help",
+            "cloud",
+        ],
+    };
+    args.first().is_some_and(|a| subs.contains(&a.as_str()))
+}
+
+/// Codex の設定に、ユーザー自身の hook があるか(garenne の hook を `-c` で渡すと、同じ出来事の hook と信頼の
+/// 記録を置き換えてしまうので、あればつながない)
+fn codex_has_hooks() -> bool {
+    let Some(home) = crate::session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok()) else {
+        return false;
+    };
+    std::fs::read_to_string(Path::new(&home).join("config.toml")).is_ok_and(|c| {
+        c.lines()
+            .map(str::trim_start)
+            .any(|l| l.starts_with("[hooks") || l.starts_with("[[hooks") || l.starts_with("hooks"))
     })
 }
 
@@ -65,10 +103,14 @@ pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
     let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
     let exe_s = exe.to_str().context("garenne の場所が UTF-8 でない")?;
     for a in AGENTS {
+        // garenne が見つからない(更新して古い版を消した、など)ときは、ラッパーのフォルダを PATH から外して本物を立てる
         let script = format!(
-            "#!/bin/sh\n# garenne のラッパー(garenne が書く。手で変えても、画面を立てるたびに書き直す)\nexec {} wrap {} \"$@\"\n",
+            "#!/bin/sh\n# garenne のラッパー(garenne が書く。手で変えても、画面を立てるたびに書き直す)\n\
+             g={}\nif [ -x \"$g\" ]; then exec \"$g\" wrap {name} \"$@\"; fi\n\
+             d={}\nPATH=$(printf '%s' \"$PATH\" | tr ':' '\\n' | grep -vxF \"$d\" | paste -sd: -)\nexport PATH\nexec {name} \"$@\"\n",
             sh_quote(exe_s),
-            a.name()
+            sh_quote(bin.to_str().context("データの置き場が UTF-8 でない")?),
+            name = a.name()
         );
         write_if_changed(&bin.join(a.name()), &script, 0o755)?;
     }
@@ -142,8 +184,11 @@ pub fn run(agent: &str, args: &[String], sock: &Path, data: &Path) -> ! {
         eprintln!("garenne: 知らないエージェント: {agent}");
         std::process::exit(2);
     };
-    let wrap_dir = std::env::var_os(WRAP_DIR_ENV).map(PathBuf::from);
-    let Some(real) = find_real(agent.name(), &std::env::var("PATH").unwrap_or_default(), wrap_dir.as_deref()) else {
+    // 環境からラッパーのフォルダが落ちていても(エージェントが環境を絞ったときなど)、自分を本物と取り違えないよう、
+    // 既定の置き場も飛ばす
+    let mut wrap_dirs = vec![data.join("wrap/bin")];
+    wrap_dirs.extend(std::env::var_os(WRAP_DIR_ENV).map(PathBuf::from));
+    let Some(real) = find_real(agent.name(), &std::env::var("PATH").unwrap_or_default(), &wrap_dirs) else {
         eprintln!("garenne: 本物の {} が PATH に見つからない", agent.name());
         std::process::exit(127);
     };
@@ -153,19 +198,37 @@ pub fn run(agent: &str, args: &[String], sock: &Path, data: &Path) -> ! {
     let Some(pty) = std::env::var(PTY_SESSION_ENV).ok().filter(|s| !s.is_empty()) else {
         exec_plain(&real, args, &[]);
     };
+    // 人が端末で使うもの(入出力が端末)だけをつなぐ。版を見る・ログインするなど、セッションにならないものはつながない
+    let tty = unsafe { libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1 };
+    if !tty || non_session(agent, args) {
+        exec_plain(&real, args, &[]);
+    }
+    if agent == Agent::Codex && codex_has_hooks() {
+        eprintln!(
+            "garenne: Codex の設定に hook があるので、garenne につながずに立てる(garenne の hook で置き換えてしまうので)"
+        );
+        exec_plain(&real, args, &[]);
+    }
+    // 届け出から本物を立てるまで、シグナルを止めておく(途中で Ctrl+C を受けてラッパーだけが終わり、届け出の印が
+    // 残らないように)。非同期の仕掛けのスレッドも、この止め方を受け継ぐ
+    let old = block_signals();
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
-        Err(_) => exec_plain(&real, args, &[]),
+        Err(_) => {
+            restore_signals(&old);
+            exec_plain(&real, args, &[]);
+        }
     };
     let adopted = rt.block_on(adopt(agent, &pty, sock, data));
     let (id, token, extra) = match adopted {
         Ok(v) => v,
         Err(e) => {
             eprintln!("garenne: 本体に届け出られないので、garenne につながずに立てる: {e:#}");
+            restore_signals(&old);
             exec_plain(&real, args, &[]);
         }
     };
-    let code = match launch(&real, &extra, args, &id, &token, sock, data) {
+    let code = match launch(&real, &extra, args, &id, &token, sock, data, old) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("garenne: {e:#}");
@@ -198,6 +261,7 @@ async fn adopt(agent: Agent, pty: &str, sock: &Path, data: &Path) -> Result<(Str
 }
 
 /// 本物を子として立て、終わるのを待って終了コードを返す
+#[allow(clippy::too_many_arguments)]
 fn launch(
     real: &Path,
     extra: &[String],
@@ -206,6 +270,7 @@ fn launch(
     token: &str,
     sock: &Path,
     data: &Path,
+    old: libc::sigset_t,
 ) -> Result<i32> {
     let exe = std::env::current_exe()?;
     let bin = crate::session::garenne_bin_dir(data, &exe)?;
@@ -222,16 +287,8 @@ fn launch(
     cmd.env("PATH", format!("{}:{path}", bin.display()));
     // 端末からのシグナル(Ctrl+C など)は、同じプロセスグループの子が自分で受ける。ラッパーは、子が終わるのを
     // 見届けて本体に知らせるまで残る。ほかのプロセスがラッパーに送ったもの(`kill -HUP <ラッパー>`)は子に回す。
-    // 立てるあいだはシグナルを止めておき(立てる途中で受けてラッパーだけが終わらないように)、子では戻す
-    let sigs = [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM];
-    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
-    let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+    // シグナルは届け出の前から止めてある(run)。子では元に戻す
     unsafe {
-        libc::sigemptyset(&mut set);
-        for s in sigs {
-            libc::sigaddset(&mut set, s);
-        }
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
         let old_c = old;
         cmd.pre_exec(move || {
             libc::pthread_sigmask(libc::SIG_SETMASK, &old_c, std::ptr::null_mut());
@@ -242,7 +299,7 @@ fn launch(
     if let Ok(c) = &spawned {
         CHILD.store(c.id() as i32, std::sync::atomic::Ordering::SeqCst);
         unsafe {
-            for s in sigs {
+            for s in SIGS {
                 let mut sa: libc::sigaction = std::mem::zeroed();
                 sa.sa_sigaction = forward as *const () as usize;
                 sa.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
@@ -251,13 +308,46 @@ fn launch(
             }
         }
     }
-    unsafe {
-        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
-    }
+    restore_signals(&old);
     let mut child = spawned.with_context(|| format!("{} を立てられない", real.display()))?;
     let st = child.wait()?;
     use std::os::unix::process::ExitStatusExt;
     Ok(st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0)))
+}
+
+/// ラッパーが本物に回すシグナル
+const SIGS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM];
+
+/// SIGS を止め、元の止め方を返す
+fn block_signals() -> libc::sigset_t {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for s in SIGS {
+            libc::sigaddset(&mut set, s);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+        old
+    }
+}
+
+fn restore_signals(old: &libc::sigset_t) {
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_SETMASK, old, std::ptr::null_mut());
+    }
+}
+
+/// 送り手の PID(libc の siginfo_t は、Linux では関数、macOS では欄)
+unsafe fn sender_pid(info: *const libc::siginfo_t) -> libc::pid_t {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        (*info).si_pid()
+    }
+    #[cfg(not(target_os = "linux"))]
+    unsafe {
+        (*info).si_pid
+    }
 }
 
 /// 立てた子の PID(シグナルを回す先)
@@ -267,8 +357,11 @@ static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0
 /// 回さない(Ctrl+C が子に2回届かないように)
 extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
     let child = CHILD.load(std::sync::atomic::Ordering::SeqCst);
-    let sender = if info.is_null() { 0 } else { unsafe { (*info).si_pid } };
-    if child > 0 && sender != 0 && sender != child {
+    let sender = if info.is_null() { 0 } else { unsafe { sender_pid(info) } };
+    // 同じプロセスグループの送り手(シェルのジョブの制御。`kill -INT %1` など)は、グループごとに送っていて子も
+    // 受けているので回さない
+    let same_group = sender > 0 && unsafe { libc::getpgid(sender) == libc::getpgrp() };
+    if child > 0 && sender != 0 && sender != child && !same_group {
         unsafe {
             libc::kill(child, sig);
         }
@@ -290,9 +383,9 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let path = format!("{}:relative:{}", w.display(), r.display());
-        assert_eq!(find_real("claude", &path, Some(&w)), Some(r.join("claude")));
-        assert_eq!(find_real("claude", &path, None), Some(w.join("claude")));
-        assert_eq!(find_real("codex", &path, Some(&w)), None);
+        assert_eq!(find_real("claude", &path, std::slice::from_ref(&w)), Some(r.join("claude")));
+        assert_eq!(find_real("claude", &path, &[]), Some(w.join("claude")));
+        assert_eq!(find_real("codex", &path, std::slice::from_ref(&w)), None);
         std::fs::remove_dir_all(&t).unwrap();
     }
 
@@ -305,7 +398,7 @@ mod tests {
         assert_eq!(env[WRAP_DIR_ENV], bin.to_str().unwrap());
         assert!(env["PATH"].starts_with(bin.to_str().unwrap()));
         let s = std::fs::read_to_string(bin.join("claude")).unwrap();
-        assert!(s.contains("exec '/bin/echo' wrap claude \"$@\""), "{s}");
+        assert!(s.contains("g='/bin/echo'") && s.contains("exec \"$g\" wrap claude \"$@\""), "{s}");
         assert!(t.join("wrap/zsh/.zshenv").is_file());
         std::fs::remove_dir_all(&t).unwrap();
     }

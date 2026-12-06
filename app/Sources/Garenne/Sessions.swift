@@ -178,9 +178,11 @@ final class SessionsModel: ObservableObject {
             do {
                 let data = try await GarenneCLI.run(["sessions", "--json"])
                 let list = try JSONDecoder().decode([SessionView].self, from: data)
-                // 止めて持ち手からも外れたものは出さない(済んでいない知らせが残るものは出す)
+                // 止めて持ち手からも外れたものと、終わったシェルのペインのエージェント(シェルは残るので、持ち手からは
+                // 外れない)は出さない(済んでいない知らせが残るものは出す)
                 sessions = list.filter {
-                    (!($0.stopped && $0.state == "gone") || $0.unread > 0) && !hidden.contains($0.id)
+                    let done = $0.stopped && ($0.state == "gone" || $0.pane == true)
+                    return (!done || $0.unread > 0) && !hidden.contains($0.id)
                 }
                 syncAttached()
                 error = nil
@@ -270,7 +272,8 @@ struct SessionList: View {
                 ForEach(model.sessions) { s in
                     SessionRow(session: s).tag(String?.some(s.id))
                         .contextMenu {
-                            Button("止める") { model.stop(s.id) }
+                            // シェルのペインのエージェントは、本体からは止めない(ペインで止める)
+                            if s.pane != true { Button("止める") { model.stop(s.id) } }
                             if s.stopped && s.state != "running" {
                                 // 済ませるエージェントがもういないので、人が画面の一覧から外す(記録は残る)
                                 Button("一覧から外す") { model.hide(s.id) }

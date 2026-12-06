@@ -235,7 +235,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
                         None => bail!("この印のセッションは無い"),
                     }
                 };
-                set_status(&s, status)
+                set_status(&s, &token, status)
             }
             .await;
             reply(&mut wr, res.map(|_| Response::ok()).unwrap_or_else(|e| Response::err(format!("{e:#}")))).await
@@ -624,10 +624,15 @@ fn push_output(session: &Session, bytes: &[u8]) {
 }
 
 /// 送られた状態を、最新の状態にする。子が終わったあとに来たものでは変えない
-fn set_status(session: &Session, st: proto::AgentStatus) -> Result<()> {
+fn set_status(session: &Session, token: &str, st: proto::AgentStatus) -> Result<()> {
     let exit = session.exit.lock().unwrap();
     if exit.is_some() {
         bail!("セッションはもう終わった");
+    }
+    // 印は SetToken と同じく exit の鍵の中で確かめる(引いたあとに印が外れ、次のエージェントに付け替わっていたら、
+    // 前のエージェントの状態で書き換えない)
+    if session.token.lock().unwrap().as_deref() != Some(token) {
+        bail!("この印のセッションは無い");
     }
     *session.status.lock().unwrap() = if st.state == "clear" { None } else { Some(st) };
     Ok(())
