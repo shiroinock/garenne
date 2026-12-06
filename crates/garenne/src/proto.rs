@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 口の版。合わなければ本体が断る
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// 知らせの本文の上限(バイト)。CLI と本体の両方で見る
 pub const MAX_BODY: usize = 256 * 1024;
@@ -77,6 +77,12 @@ pub enum Op {
     Peek { session: String },
     /// 本体が立てたセッションを止める
     Stop { id: String },
+    /// 人がシェルのペインで立てるエージェントを届け出る(ラッパーが、本物を立てる前に呼ぶ)。本体は ID と
+    /// 状態の印を決めて持ち手のセッション(`pty`。シェルのもの)に印を付け、ID・印・付ける引数を返す
+    Adopt { agent: crate::session::Agent, pty: String, cwd: String },
+    /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
+    /// 印を外し(状態も消える)、記録を止まったものにする
+    Release,
 }
 
 /// 本体が立てたセッションの一覧の1つ
@@ -133,6 +139,11 @@ pub struct Response {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<SessionView>>,
+    /// Adopt の答え:状態の印と、本物に付ける引数(mod や hook)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
 }
 
 impl Response {

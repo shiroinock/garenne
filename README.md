@@ -60,6 +60,17 @@ garenne stop claude-k3x9q2                                # 止める。止ま�
   - `claude` と `codex` は、`garenne start` を呼んだ人の `PATH` から探す(使う人の版と設定で動かすため。Nix のパッケージはどちらも持たない)。本体のソケットは自分のユーザーにしか開かないので、同じユーザーのプログラムが好きなものを立てられるのは、持ち手と同じ。
   - Codex は、本体と同じ `CODEX_HOME` でしか立てない(声かけは本体の環境で `codex queue` を呼んで積むため)。
 
+### シェルのペインで立てたエージェント
+
+画面のシェルのペインで人が `claude` や `codex` と打っても、garenne につながる。画面はシェルを立てる前に `garenne shell-setup` を呼び、`claude`・`codex` のラッパー(`<データの置き場>/wrap/bin`)を `PATH` の先頭に置く。zsh では `ZDOTDIR` を差し替え、ユーザーの `.zshenv` を読んだうえで、最初のプロンプトの前にラッパーのフォルダを `PATH` の先頭に戻す(`.zshrc` などが `PATH` を並べ直しても、ラッパーが先に来るように)。
+
+- ラッパー(`garenne wrap <claude|codex> <引数…>`)は、本体に届け出て、セッションの ID と状態の印をもらう。`garenne-pty` は、シェルのセッション(子に渡した `GARENNE_PTY_SESSION`)に印を付ける。ラッパーは本物を、garenne の mod(Claude Code)や hook(Codex)を付けて立て、`GARENNE_SESSION_ID`・`GARENNE_STATUS_TOKEN`・`GARENNE_AGENT` を渡す。`garenne sessions` と画面の一覧に、ほかのセッションと同じく出る。
+- 本物が終わったら、ラッパーが本体に知らせ、シェルのセッションから印と状態を外す。終了コードは本物のものを返す。
+- garenne のペインの外(`GARENNE_PTY_SESSION` が無い)では、本物をそのまま立てる。garenne が立てたエージェントの中(`GARENNE_AGENT` がある。Bash から呼ぶ `claude -p` など)では、ID をもらわず、外のエージェントの `GARENNE_SESSION_ID` と `GARENNE_STATUS_TOKEN` を外して本物に渡す。本体に届け出られなければ、知らせを出して本物をそのまま立てる。
+- 認証の変数は外さない(人が自分のシェルで立てるものなので)。
+- 本体は、シェルのペインのエージェントを止めない(`garenne stop` は断る。止めるとシェルごと止まるので)。ペインで止める。
+- 試作の限界:役(窓口・リード・実装・レビュー)はまだ付けられない。ラッパーを通らずに立てたもの(絶対パスで呼んだもの)は見つけない。ラッパーが殺されると、本体の記録は動いているまま残る。zsh のほかのシェルは、`PATH` の先頭に置くだけ(rc が並べ直すと、本物が先に来る)。
+
 ### エージェントの状態
 
 hook が、エージェントの状態(動いている・承認や答えを待っている など)を `garenne status` で `garenne-pty` に送る。`garenne-pty` は最新の状態を持ち、`garenne sessions` と画面の一覧に出る。

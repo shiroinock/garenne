@@ -122,7 +122,22 @@ enum Launch {
                 + "GARENNE_PTY=<garenne-pty の場所> を付けて起動する")
         }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        return [pty, "open", "--id-file", idFile(shell: key), "--", shell, "-l"].map(shellQuote).joined(separator: " ")
+        return (shellEnv(shell: shell) + [pty, "open", "--id-file", idFile(shell: key), "--", shell, "-l"])
+            .map(shellQuote).joined(separator: " ")
+    }
+
+    /// シェルに渡す環境(`/usr/bin/env K=V …`)。人がシェルで打った `claude`・`codex` を garenne のラッパーに通し、
+    /// mod や hook を付けて立てるため(`garenne shell-setup` がラッパーを用意し、差し替える環境を返す)。
+    /// garenne が見つからない・用意できないときは、何も足さない(シェルはそのまま使える)
+    private static func shellEnv(shell: String) -> [String] {
+        guard let garenne = binary("garenne", envKey: "GARENNE_BIN"),
+              let out = run(garenne, ["shell-setup"]),
+              let env = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: String] else { return [] }
+        // ZDOTDIR の差し替えは zsh のときだけ(ほかのシェルには、PATH の先頭に置くだけ)
+        let zsh = (shell as NSString).lastPathComponent == "zsh"
+        let pairs = env.filter { zsh || ($0.key != "ZDOTDIR" && $0.key != "GARENNE_ZDOTDIR_ORIG") }
+            .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        return pairs.isEmpty ? [] : ["/usr/bin/env"] + pairs
     }
 
     /// 画面のものを置くところ($XDG_STATE_HOME/garenne/screen)

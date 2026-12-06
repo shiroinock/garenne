@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。持ち手と呼び手で合わなければ、持ち手が断る(古い持ち手が生き残っているときに気づけるように)
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// 枠の中身の上限(これより大きい枠が来たら、ずれたとみなして切る)
 pub const MAX_FRAME: u32 = 1 << 20;
@@ -54,6 +54,13 @@ pub enum Op {
     },
     /// 印のセッションの、エージェントの最新の状態を変える(hook が `garenne status` で頼む)
     Status { token: String, status: AgentStatus },
+    /// 動いているセッションに、状態を送るときの印を付ける・外す(シェルのペインで立ったエージェントのため。
+    /// 本体が付け、エージェントが終わったら外す)。外すと、状態も消す。ほかのセッションの印と同じものは断る
+    SetToken {
+        id: String,
+        #[serde(default)]
+        token: Option<String>,
+    },
     /// 一覧
     List,
     /// 止める(子に SIGHUP を送る)。止まったセッションなら一覧から外す

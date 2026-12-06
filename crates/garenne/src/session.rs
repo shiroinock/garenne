@@ -38,6 +38,10 @@ pub struct SessionRec {
     pub started_ms: u64,
     #[serde(default)]
     pub stopped: bool,
+    /// 人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、
+    /// エージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pane: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -184,11 +188,10 @@ pub struct Launch<'a> {
 
 /// 子のコマンド
 pub fn argv(l: &Launch) -> Result<Vec<String>> {
-    let mut v: Vec<String> = Vec::new();
+    let mut v: Vec<String> = vec![l.agent.name().into()];
+    v.extend(agent_args(l.agent, l.id, l.exe, l.claude_mod, l.status)?);
     match l.agent {
         Agent::Claude => {
-            let m = l.claude_mod.context("Claude Code の mod が見つからない(GARENNE_CLAUDE_MOD で指す)")?;
-            v.extend(["claude".into(), "--plugin-dir".into(), m.to_string_lossy().into_owned()]);
             if let Some(m) = l.model {
                 v.extend(["--model".into(), m.into()]);
             }
@@ -197,16 +200,6 @@ pub fn argv(l: &Launch) -> Result<Vec<String>> {
             }
         }
         Agent::Codex => {
-            v.push("codex".into());
-            v.extend(crate::codex::args(l.exe, Some(l.id))?);
-            if let Some((sock, token)) = l.status {
-                for (k, val) in [("GARENNE_PTY_SOCK", sock), ("GARENNE_STATUS_TOKEN", token)] {
-                    v.extend([
-                        "-c".into(),
-                        format!("shell_environment_policy.set.{k}={}", serde_json::to_string(val)?),
-                    ]);
-                }
-            }
             if let Some(m) = l.model {
                 v.extend(["-m".into(), m.into()]);
             }
@@ -225,6 +218,40 @@ pub fn argv(l: &Launch) -> Result<Vec<String>> {
 /// 呼んだ人がエージェントのセッションの中にいるときの印。子に渡すと、入れ子のセッションと見なされたり、
 /// 親の IDE や sandbox の設定を引き継いだりするので外す(`CODEX_SANDBOX` で始まるものも外す)
 pub const AGENT_VARS: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
+
+/// garenne が立てたエージェントの中にいる印。ラッパーは、これがあれば ID をもらわずに本物へ渡す
+/// (エージェントが Bash から呼ぶ `claude -p` などに、新しい ID を割り当てないように)
+pub const AGENT_ENV: &str = "GARENNE_AGENT";
+
+/// エージェントごとに、garenne の mod や hook を付ける引数(本物のコマンドの名前は含まない)。
+/// Codex には、シェルの環境を絞られても状態が届くよう、持ち手のソケットと印も引数で渡す
+pub fn agent_args(
+    agent: Agent,
+    id: &str,
+    exe: &Path,
+    claude_mod: Option<&Path>,
+    status: Option<(&str, &str)>,
+) -> Result<Vec<String>> {
+    let mut v: Vec<String> = Vec::new();
+    match agent {
+        Agent::Claude => {
+            let m = claude_mod.context("Claude Code の mod が見つからない(GARENNE_CLAUDE_MOD で指す)")?;
+            v.extend(["--plugin-dir".into(), m.to_string_lossy().into_owned()]);
+        }
+        Agent::Codex => {
+            v.extend(crate::codex::args(exe, Some(id))?);
+            if let Some((sock, token)) = status {
+                for (k, val) in [("GARENNE_PTY_SOCK", sock), ("GARENNE_STATUS_TOKEN", token)] {
+                    v.extend([
+                        "-c".into(),
+                        format!("shell_environment_policy.set.{k}={}", serde_json::to_string(val)?),
+                    ]);
+                }
+            }
+        }
+    }
+    Ok(v)
+}
 
 /// `garenne` だけを置いたフォルダ(`<データの置き場>/bin`)を用意して返す。子の PATH の先頭に置く
 /// (本体のあるフォルダを置くと、Nix のプロファイルのような共用のフォルダで、ほかのコマンドまで先に来るので)
@@ -269,6 +296,7 @@ pub fn env(
     env.insert("GARENNE_BIN".into(), exe.to_string_lossy().into_owned());
     env.insert("GARENNE_CORE_SOCK".into(), sock.to_string_lossy().into_owned());
     env.insert("GARENNE_DATA_DIR".into(), data.to_string_lossy().into_owned());
+    env.insert(AGENT_ENV.into(), "1".into());
     env
 }
 

@@ -17,6 +17,11 @@ pub fn caller_session() -> Option<String> {
 
 /// 頼みを送り、答えの行まで読んだソケットを返す
 pub async fn request(sock: &Path, op: Op) -> Result<(Response, BufReader<UnixStream>)> {
+    request_as(sock, caller_session(), op).await
+}
+
+/// 呼び手のセッションの ID を決めて頼む(ラッパーが、自分の環境に無い ID で頼むため)
+pub async fn request_as(sock: &Path, from: Option<String>, op: Op) -> Result<(Response, BufReader<UnixStream>)> {
     let stream = UnixStream::connect(sock).await.with_context(|| format!("本体につなげない: {}", sock.display()))?;
     match stream.peer_cred() {
         Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
@@ -28,7 +33,7 @@ pub async fn request(sock: &Path, op: Op) -> Result<(Response, BufReader<UnixStr
         .into_os_string()
         .into_string()
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
-    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from: caller_session(), data: Some(data), op })?;
+    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from, data: Some(data), op })?;
     line.push('\n');
     stream.get_mut().write_all(line.as_bytes()).await?;
     let mut answer = String::new();

@@ -186,8 +186,9 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
     let req = match req.op {
         Op::Follow { session } => return follow(rd, wr, core, session).await,
         // 持ち手とのやりとりがあるので、ここで待つ
-        Op::Start { .. } | Op::Sessions | Op::Stop { .. } => {
-            let res = sessions_op(&core, req.op).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+        Op::Start { .. } | Op::Sessions | Op::Stop { .. } | Op::Adopt { .. } | Op::Release => {
+            let from = req.from.clone();
+            let res = sessions_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
         _ => req,
@@ -216,7 +217,7 @@ async fn with_sessions<T: Send + 'static>(
 }
 
 /// セッションを立てる・一覧する・止める
-async fn sessions_op(core: &Arc<Core>, op: Op) -> Result<Response> {
+async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
     use crate::session::{self, Launch, SessionRec};
     use garenne_pty::proto::Op as PtyOp;
     let exe = std::env::current_exe()?;
@@ -307,6 +308,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op) -> Result<Response> {
                 cwd,
                 started_ms: crate::store::now_ms(),
                 stopped: false,
+                pane: false,
             };
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 // 記録できないセッションは、誰も片付けられないので止める
@@ -347,7 +349,9 @@ async fn sessions_op(core: &Arc<Core>, op: Op) -> Result<Response> {
             let views = recs
                 .into_iter()
                 .map(|rec| {
+                    // シェルのペインのエージェントは、終わってもシェルが残るので、記録で見る
                     let (state, exit) = match &live[&rec.pty_sock] {
+                        _ if rec.pane && rec.stopped => ("exited", None),
                         None => ("unknown", None),
                         Some(list) => match list.iter().find(|i| i.id == rec.pty) {
                             None => ("gone", None),
@@ -357,6 +361,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op) -> Result<Response> {
                     };
                     let activity = live[&rec.pty_sock]
                         .as_ref()
+                        .filter(|_| !(rec.pane && rec.stopped))
                         .and_then(|l| l.iter().find(|i| i.id == rec.pty))
                         .and_then(|i| i.status.clone());
                     proto::SessionView { rec, state: state.into(), exit, status: statuses.next().flatten(), activity }
@@ -364,12 +369,92 @@ async fn sessions_op(core: &Arc<Core>, op: Op) -> Result<Response> {
                 .collect();
             Ok(Response { ok: true, sessions: Some(views), ..Default::default() })
         }
+        Op::Adopt { agent, pty, cwd } => {
+            if from.is_some() {
+                bail!("エージェントの中からは届け出られない");
+            }
+            let pty_sock = garenne_pty::socket_path();
+            let pty_sock_s = pty_sock.to_str().context("持ち手のソケットの場所が UTF-8 でない")?.to_string();
+            let inbox_dir = core.data_dir.join("inbox");
+            let id =
+                with_sessions(core, move |s, _| s.mint_id(agent, |id| inbox_dir.join(format!("{id}.jsonl")).exists()))
+                    .await?;
+            let token = session::status_token()?;
+            let got = async {
+                let args = session::agent_args(
+                    agent,
+                    &id,
+                    &exe,
+                    session::find_claude_mod(&exe).as_deref(),
+                    Some((&pty_sock_s, &token)),
+                )?;
+                garenne_pty::client::request(
+                    &pty_sock,
+                    PtyOp::SetToken { id: pty.clone(), token: Some(token.clone()) },
+                )
+                .await
+                .context("持ち手のセッションに印を付けられなかった")?;
+                anyhow::Ok(args)
+            }
+            .await;
+            let args = match got {
+                Ok(a) => a,
+                Err(e) => {
+                    let id = id.clone();
+                    with_sessions(core, move |s, _| {
+                        s.release(&id);
+                        Ok(())
+                    })
+                    .await?;
+                    return Err(e);
+                }
+            };
+            let rec = SessionRec {
+                id: id.clone(),
+                agent,
+                pty: pty.clone(),
+                pty_sock: pty_sock_s,
+                cwd,
+                started_ms: crate::store::now_ms(),
+                stopped: false,
+                pane: true,
+            };
+            if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
+                let _ = garenne_pty::client::request(&pty_sock, PtyOp::SetToken { id: pty, token: None }).await;
+                return Err(e.context("届け出を記録できない"));
+            }
+            Ok(Response { ok: true, session: Some(id), token: Some(token), args: Some(args), ..Default::default() })
+        }
+        Op::Release => {
+            let id = from.context("セッションの ID が無い")?;
+            let rec = with_sessions(core, {
+                let id = id.clone();
+                move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
+            })
+            .await?;
+            if !rec.pane {
+                bail!("シェルのペインで立てたエージェントではない: {id}");
+            }
+            // 持ち手のセッション(シェル)が先に終わっていれば、外す印も無い
+            let _ =
+                garenne_pty::client::request(Path::new(&rec.pty_sock), PtyOp::SetToken { id: rec.pty, token: None })
+                    .await;
+            if !rec.stopped {
+                with_sessions(core, move |s, _| s.stopped(&id)).await?;
+            }
+            Ok(Response { ok: true, ..Default::default() })
+        }
         Op::Stop { id } => {
             let rec = with_sessions(core, {
                 let id = id.clone();
                 move |s, _| s.get(&id).cloned().with_context(|| format!("本体が立てたセッションに無い: {id}"))
             })
             .await?;
+            if rec.pane {
+                bail!(
+                    "シェルのペインで立てたエージェントは、本体からは止めない(止めるとシェルごと止まる)。ペインで止める: {id}"
+                );
+            }
             // 止まっているセッションは、もう一度送ると持ち手の一覧から外れる
             match garenne_pty::client::request(Path::new(&rec.pty_sock), PtyOp::Kill { id: rec.pty.clone() }).await {
                 Ok(_) => {}
@@ -450,7 +535,9 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         }
         Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
         Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
-        Op::Follow { .. } | Op::Start { .. } | Op::Sessions | Op::Stop { .. } => unreachable!(),
+        Op::Follow { .. } | Op::Start { .. } | Op::Sessions | Op::Stop { .. } | Op::Adopt { .. } | Op::Release => {
+            unreachable!()
+        }
     };
     drop(store);
     // 状態が変わったことを、follow している呼び手に流す(受け手がいなくても構わない)
