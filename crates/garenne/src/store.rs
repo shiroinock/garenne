@@ -1,0 +1,262 @@
+//! 知らせの記録。宛て先のセッションごとに `inbox/<ID>.jsonl` へ1行ずつ追記する。書くのは本体だけ。
+//!
+//! 起動して読み直すとき、最後の行が途中で切れていたら(改行で終わっていなければ)、最後の完全な行の
+//! 終わりまで切り詰めてから追記を再開する(設計の文書の「8.」の「保存」)。
+
+use crate::proto::{Kind, Notice, Status};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+/// 記録の版。行ごとに入れる
+const LINE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct Line {
+    v: u32,
+    #[serde(flatten)]
+    ev: Event,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum Event {
+    Notice(Notice),
+    /// ここより前を済んだとした
+    Read {
+        upto: u64,
+    },
+    /// 割り込みのあとの待ちが入った、または解けた
+    Held {
+        held: bool,
+    },
+    /// このセッションの Codex のスレッド(声かけを積む先)
+    Codex {
+        thread: String,
+    },
+}
+
+/// 宛て先ごとの状態。ファイルは開いたままにしない(宛て先が増えても、ファイル記述子が尽きないように)
+struct Inbox {
+    path: PathBuf,
+    notices: Vec<Notice>,
+    read: u64,
+    held: bool,
+    /// 声かけを積む先(Codex のスレッド)
+    codex: Option<String>,
+}
+
+pub struct Store {
+    dir: PathBuf,
+    boxes: HashMap<String, Inbox>,
+}
+
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+impl Store {
+    pub fn new(data_dir: PathBuf) -> Result<Self> {
+        let dir = data_dir.join("inbox");
+        garenne_pty::create_private_dir(&dir)?;
+        // フォルダの名前の登録も、電源が落ちて消えないよう同期する(前の起動で同期に失敗していても
+        // やり直すよう、起動のたびにする)
+        sync_dir(&data_dir)?;
+        if let Some(parent) = data_dir.parent() {
+            let _ = sync_dir(parent);
+        }
+        Ok(Store { dir, boxes: HashMap::new() })
+    }
+
+    fn inbox(&mut self, session: &str) -> Result<&mut Inbox> {
+        if !crate::valid_session_id(session) {
+            bail!("セッションの ID に使えない: {session:?}");
+        }
+        if !self.boxes.contains_key(session) {
+            let b = load(self.dir.join(format!("{session}.jsonl")))?;
+            self.boxes.insert(session.to_string(), b);
+        }
+        Ok(self.boxes.get_mut(session).unwrap())
+    }
+
+    /// 記録に1行足す。失敗したら、その宛て先のメモリの写しを捨てる(次に使うときにファイルから読み直し、
+    /// 書きかけの行が残っていれば切り詰めてから追記する。書きかけのあとに続けて書かないように)
+    fn write(&mut self, session: &str, ev: Event) -> Result<()> {
+        let path = self.inbox(session)?.path.clone();
+        append(&path, ev).inspect_err(|_| {
+            self.boxes.remove(session);
+        })
+    }
+
+    pub fn status(&mut self, session: &str) -> Result<Status> {
+        let b = self.inbox(session)?;
+        Ok(Status { session: session.to_string(), arrived: b.notices.len() as u64, read: b.read, held: b.held })
+    }
+
+    pub fn notify(&mut self, to: &str, from: &str, kind: Kind, body: String) -> Result<Status> {
+        let b = self.inbox(to)?;
+        let n = Notice { seq: b.notices.len() as u64, from: from.to_string(), kind, body, at_ms: now_ms() };
+        self.write(to, Event::Notice(n.clone()))?;
+        self.inbox(to)?.notices.push(n);
+        self.status(to)
+    }
+
+    /// 済んでいない知らせを返す。済んだことにはしない(画面が見せるため)
+    pub fn peek_unread(&mut self, session: &str) -> Result<(Vec<Notice>, Status)> {
+        let b = self.inbox(session)?;
+        let out = b.notices[b.read as usize..].to_vec();
+        Ok((out, self.status(session)?))
+    }
+
+    /// 済んでいない知らせを返し、返した最後までを済んだとする
+    pub fn take_unread(&mut self, session: &str) -> Result<(Vec<Notice>, Status)> {
+        let b = self.inbox(session)?;
+        let out: Vec<Notice> = b.notices[b.read as usize..].to_vec();
+        if !out.is_empty() {
+            let upto = b.notices.len() as u64;
+            self.write(session, Event::Read { upto })?;
+            self.inbox(session)?.read = upto;
+        }
+        Ok((out, self.status(session)?))
+    }
+
+    /// Codex のスレッドを覚える。返すのは、声かけを積む先(済んでいない知らせがあれば)
+    pub fn register_codex(&mut self, session: &str, thread: &str) -> Result<(Status, Option<String>)> {
+        if self.inbox(session)?.codex.as_deref() != Some(thread) {
+            self.write(session, Event::Codex { thread: thread.to_string() })?;
+            self.inbox(session)?.codex = Some(thread.to_string());
+        }
+        let st = self.status(session)?;
+        let queue = (st.arrived > st.read).then(|| thread.to_string());
+        Ok((st, queue))
+    }
+
+    /// 声かけを積む先(この宛て先が Codex のセッションなら、そのスレッド)
+    pub fn codex_thread(&mut self, session: &str) -> Result<Option<String>> {
+        Ok(self.inbox(session)?.codex.clone())
+    }
+
+    pub fn set_held(&mut self, session: &str, held: bool) -> Result<Status> {
+        let b = self.inbox(session)?;
+        if b.held != held {
+            self.write(session, Event::Held { held })?;
+            self.inbox(session)?.held = held;
+        }
+        self.status(session)
+    }
+}
+
+/// 1行を一度に書いて同期する。失敗したら書く前の長さに戻す(書きかけの行のあとに、次の行を続けないように)
+fn append(path: &Path, ev: Event) -> Result<()> {
+    let mut line = serde_json::to_vec(&Line { v: LINE_VERSION, ev })?;
+    line.push(b'\n');
+    // 空のファイルも新しいものとして扱う(前の名前の登録の同期が失敗していても、やり直すように)
+    let fresh = std::fs::symlink_metadata(path).map(|m| m.len() == 0).unwrap_or(true);
+    let mut file = open(path, true)?.context("記録を作れない")?;
+    if fresh && let Some(dir) = path.parent() {
+        // 新しいファイルの名前の登録を、成功と答える前に同期する(電源が落ちても最初の知らせが消えないように)
+        sync_dir(dir)?;
+    }
+    let file = &mut file;
+    let before = file.metadata()?.len();
+    let written = file.write_all(&line).and_then(|_| file.sync_data());
+    if let Err(e) = written {
+        let undone = file.set_len(before).and_then(|_| file.sync_data());
+        if let Err(u) = undone {
+            bail!("記録に書けず({e})、書きかけも消せない({u})。次に使うときに読み直して切り詰める");
+        }
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+fn sync_dir(dir: &Path) -> Result<()> {
+    File::open(dir).and_then(|d| d.sync_all()).with_context(|| format!("{} を同期できない", dir.display()))
+}
+
+/// 記録を開く。リンクはたどらず、自分の持ち物の普通のファイルだけを使う。作らないときは、無ければ None
+fn open(path: &Path, create: bool) -> Result<Option<File>> {
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(create)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path);
+    let file = match opened {
+        Ok(f) => f,
+        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("記録を開けない: {}", path.display())),
+    };
+    let m = file.metadata()?;
+    if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
+        bail!("記録が自分の普通のファイルでない: {}", path.display());
+    }
+    Ok(Some(file))
+}
+
+/// 記録を読み、途中で切れた最後の行を切り詰めて、完全な行だけを返す(無ければ None。ファイルを作らない)
+pub(crate) fn read_repaired(path: &Path) -> Result<Option<Vec<u8>>> {
+    let Some(mut file) = open(path, false)? else {
+        return Ok(None);
+    };
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    // 途中で切れた最後の行は切り詰める(続けて追記すると、切れた行に続いてしまうので)
+    let good = buf.iter().rposition(|&b| b == b'\n').map(|i| i + 1).unwrap_or(0);
+    if good < buf.len() {
+        file.set_len(good as u64)?;
+        file.sync_data()?;
+        buf.truncate(good);
+    }
+    Ok(Some(buf))
+}
+
+/// 1行の JSON を追記して同期する(失敗したら書く前の長さに戻す)
+pub(crate) fn append_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let mut line = serde_json::to_vec(value)?;
+    line.push(b'\n');
+    let fresh = std::fs::symlink_metadata(path).map(|m| m.len() == 0).unwrap_or(true);
+    let mut file = open(path, true)?.context("記録を作れない")?;
+    if fresh && let Some(dir) = path.parent() {
+        sync_dir(dir)?;
+    }
+    let before = file.metadata()?.len();
+    let written = file.write_all(&line).and_then(|_| file.sync_data());
+    if let Err(e) = written {
+        file.set_len(before).and_then(|_| file.sync_data()).ok();
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+fn load(path: PathBuf) -> Result<Inbox> {
+    // 無ければ空(状態を見るだけで、ファイルを作らない)
+    let Some(buf) = read_repaired(&path)? else {
+        return Ok(Inbox { path, notices: Vec::new(), read: 0, held: false, codex: None });
+    };
+    let mut b = Inbox { path: path.clone(), notices: Vec::new(), read: 0, held: false, codex: None };
+    for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
+        let line: Line =
+            serde_json::from_slice(raw).with_context(|| format!("{} の {} 行目が読めない", path.display(), i + 1))?;
+        if line.v != LINE_VERSION {
+            bail!("{} の {} 行目の版が違う: {}", path.display(), i + 1, line.v);
+        }
+        match line.ev {
+            Event::Notice(n) => {
+                if n.seq != b.notices.len() as u64 {
+                    bail!("{} の {} 行目の通し番号が飛んでいる", path.display(), i + 1);
+                }
+                b.notices.push(n);
+            }
+            Event::Read { upto } => b.read = b.read.max(upto.min(b.notices.len() as u64)),
+            Event::Held { held } => b.held = held,
+            Event::Codex { thread } => b.codex = Some(thread),
+        }
+    }
+    Ok(b)
+}

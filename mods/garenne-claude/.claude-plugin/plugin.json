@@ -1,0 +1,5 @@
+{
+  "name": "garenne-claude",
+  "version": "0.1.0",
+  "description": "garenne の配達:本体に届いた知らせを、空いているときだけ決まった文面で声かけする"
+}

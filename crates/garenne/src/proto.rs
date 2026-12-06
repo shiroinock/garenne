@@ -1,0 +1,142 @@
+//! 本体と CLI のあいだの口。1行の JSON の頼みに、1行の JSON で答える。
+//! `follow` だけは、答えのあとに状態の行を流し続ける。
+
+use serde::{Deserialize, Serialize};
+
+/// 口の版。合わなければ本体が断る
+pub const VERSION: u32 = 5;
+
+/// 知らせの本文の上限(バイト)。CLI と本体の両方で見る
+pub const MAX_BODY: usize = 256 * 1024;
+
+/// 知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Info,
+    Report,
+    Question,
+}
+
+impl Kind {
+    pub fn needs_session(self) -> bool {
+        matches!(self, Kind::Report | Kind::Question)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Request {
+    pub v: u32,
+    /// 呼び手のセッションの ID。無ければ人が自分のターミナルから使う CLI として受ける
+    #[serde(default)]
+    pub from: Option<String>,
+    /// 呼び手が使うつもりのデータの置き場。本体のものと違えば断る(別の置き場の本体に黙って書かないように)
+    #[serde(default)]
+    pub data: Option<String>,
+    #[serde(flatten)]
+    pub op: Op,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    /// `to` 宛てに知らせを置く
+    Notify { to: String, kind: Kind, body: String },
+    /// 呼び手(from)宛ての済んでいない知らせを返し、返した最後までを済んだとする(一度にする)
+    Inbox,
+    /// `session` の状態を返し、変わるたびに流す。読んだことにはしない
+    Follow { session: String },
+    /// 呼び手(from)のターンを人が割り込みで止めた。人の次の1行まで声かけを待たせる
+    Interrupted,
+    /// 呼び手(from)に、人が1行送った。割り込みの待ちを解く
+    HumanLine,
+    /// 呼び手(from)の Codex のスレッドを届け出る(Codex の SessionStart の hook から)。
+    /// 以後、知らせが届くと `codex queue` で声かけを積む。済んでいない知らせがあれば、ここでも積み直す
+    /// (resume で立て直したあと、前のキューは消えたものとして扱う)
+    /// 届け出るのはスレッドの ID だけ。どの codex をどの環境で呼ぶかは本体が決める(頼みの中身で、本体が
+    /// 好きなプログラムを起動しないように)
+    RegisterCodex { thread: String },
+    /// エージェントのセッションを立てる。ID は本体が決めて返す。`env` は呼んだ人の環境(本体はここから認証の
+    /// 変数を外し、セッションの印を入れて子に渡す)
+    Start {
+        agent: crate::session::Agent,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        prompt: Option<String>,
+        cwd: String,
+        env: std::collections::BTreeMap<String, String>,
+        cols: u16,
+        rows: u16,
+    },
+    /// 本体が立てたセッションの一覧(持ち手に聞いた、動いているかと、知らせの状態を添える)
+    Sessions,
+    /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない(人が画面やターミナルで見るため)
+    Peek { session: String },
+    /// 本体が立てたセッションを止める
+    Stop { id: String },
+}
+
+/// 本体が立てたセッションの一覧の1つ
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SessionView {
+    #[serde(flatten)]
+    pub rec: crate::session::SessionRec,
+    /// 持ち手での様子:running・exited・gone(持ち手が知らない)・unknown(持ち手に聞けない)
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<u32>,
+    /// 知らせの状態(届いた数・済んだ位置・割り込みの待ち)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Status>,
+    /// エージェントの状態(hook が持ち手に送ったもの。`state` は idle・working・done・blocked・error。
+    /// blocked には `kind`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<garenne_pty::proto::AgentStatus>,
+}
+
+/// 届いた知らせ
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    /// 宛て先ごとの通し番号(0 から)
+    pub seq: u64,
+    /// 送り手のセッションの ID。人なら "human"
+    pub from: String,
+    pub kind: Kind,
+    pub body: String,
+    /// 届いた時刻(UNIX のミリ秒)
+    pub at_ms: u64,
+}
+
+/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`held` は割り込みのあとの待ち
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub session: String,
+    pub arrived: u64,
+    pub read: u64,
+    pub held: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Default)]
+pub struct Response {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notices: Option<Vec<Notice>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Status>,
+    /// 立てたセッションの ID(Start の答え)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<Vec<SessionView>>,
+}
+
+impl Response {
+    pub fn err(e: impl std::fmt::Display) -> Self {
+        Response { ok: false, error: Some(e.to_string()), ..Default::default() }
+    }
+}

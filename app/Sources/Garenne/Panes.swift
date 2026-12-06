@@ -1,0 +1,738 @@
+import AppKit
+import GhosttyKit
+import SwiftUI
+
+// ペイン:作業の窓を分割の木で区切り、葉(ペイン)ごとに中身を1つ置く(設計の文書(非公開)の「5. 画面」の「ペイン」)。
+// 並べ方の組はワークスペースとして名前を付けて持ち、切り替える(タブは持たない)。
+// 中身の種類は、いまはターミナル(画面のシェルと、本体が立てたセッション)だけ。ブラウザなどは、ここに種類を足す。
+
+/// ペインの中身
+enum PaneContent: Codable, Hashable {
+    /// 画面のシェル。キーは、持ち手のセッションの ID を覚えるファイルの名前(`Launch.idFile(shell:)`)
+    case shell(String)
+    /// 本体が立てたセッション(`garenne attach` でつなぐ)
+    case session(String)
+
+    var title: String {
+        switch self {
+        case .shell: "シェル"
+        case .session(let id): id
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .shell: "terminal"
+        case .session(let id): id.hasPrefix("codex-") ? "chevron.left.forwardslash.chevron.right" : "sparkle"
+        }
+    }
+}
+
+struct Pane: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var content: PaneContent
+}
+
+/// 分ける向き。horizontal は左右に、vertical は上下に並べる
+enum SplitAxis: String, Codable { case horizontal, vertical }
+
+/// 分割の木。葉がペイン
+indirect enum PaneNode: Codable {
+    case leaf(Pane)
+    case split(id: UUID, axis: SplitAxis, ratio: Double, first: PaneNode, second: PaneNode)
+
+    var panes: [Pane] {
+        switch self {
+        case .leaf(let p): [p]
+        case .split(_, _, _, let a, let b): a.panes + b.panes
+        }
+    }
+
+    /// 葉を書き換える(nil を返すと、その葉を木から外し、親の分割を残った側に縮める)
+    func mapLeaf(_ id: UUID, _ f: (Pane) -> PaneNode?) -> PaneNode? {
+        switch self {
+        case .leaf(let p):
+            return p.id == id ? f(p) : self
+        case .split(let sid, let axis, let ratio, let a, let b):
+            let na = a.mapLeaf(id, f), nb = b.mapLeaf(id, f)
+            guard let na else { return nb }
+            guard let nb else { return na }
+            return .split(id: sid, axis: axis, ratio: ratio, first: na, second: nb)
+        }
+    }
+
+    /// 葉と対になっている側の、いちばん近いペイン(閉じたあとに手前にする)
+    func sibling(of id: UUID) -> UUID? {
+        guard case .split(_, _, _, let a, let b) = self else { return nil }
+        if case .leaf(let p) = a, p.id == id { return b.panes.first?.id }
+        if case .leaf(let p) = b, p.id == id { return a.panes.last?.id }
+        return a.sibling(of: id) ?? b.sibling(of: id)
+    }
+
+    func setRatio(_ id: UUID, _ r: Double) -> PaneNode {
+        switch self {
+        case .leaf: return self
+        case .split(let sid, let axis, let ratio, let a, let b):
+            return .split(id: sid, axis: axis, ratio: sid == id ? r : ratio,
+                          first: a.setRatio(id, r), second: b.setRatio(id, r))
+        }
+    }
+}
+
+/// ワークスペース:名前の付いた、ペインの並べ方の1組
+struct WorkspaceLayout: Codable, Identifiable {
+    var id = UUID()
+    var name: String
+    var root: PaneNode
+    var focused: UUID
+}
+
+/// 作業の窓のワークスペースとペイン。窓は1枚だけなので、共有の1つを使う(メニューの命令からも触る)
+@MainActor
+final class Workspace: ObservableObject {
+    static let shared = Workspace()
+
+    @Published private(set) var spaces: [WorkspaceLayout] { didSet { save() } }
+    @Published private(set) var current: UUID { didSet { save() } }
+    /// 人の操作(開く・分ける・閉じる・移る)で手前のペインが変わった回数。ターミナルは、この数が変わったときだけ
+    /// キーの受け手を取る(1 秒おきの読み直しで描き直すたびに、サイドバーからキーを奪わないように)
+    @Published private(set) var focusMoves = 0
+
+    private init() {
+        if let saved = Self.load(), !Self.restorable(saved).isEmpty {
+            // 片付け中のシェルのペインは戻さない(閉じたあと、並べ方を書き出す前に終わったとき)。
+            // 手前のペインが木に無ければ(手で書き換えた、など)、最初のペインにする
+            let closing = Set(Launch.Closing.all())
+            let kept: [WorkspaceLayout] = saved.spaces.compactMap { s in
+                var s = s
+                for p in s.root.panes {
+                    if case .shell(let k) = p.content, closing.contains(k) {
+                        guard let next = s.root.mapLeaf(p.id, { _ in nil }) else { return nil }
+                        s.root = next
+                    }
+                }
+                if !s.root.panes.contains(where: { $0.id == s.focused }) { s.focused = s.root.panes[0].id }
+                return s
+            }
+            spaces = kept
+            current = kept.contains { $0.id == saved.current } ? saved.current : kept[0].id
+        } else {
+            // 前の main が片付け中なら、別のキーで立てる
+            let key = Launch.Closing.contains(Launch.mainShell)
+                ? "shell-" + UUID().uuidString.prefix(8).lowercased() : Launch.mainShell
+            let first = Self.fresh(name: "ワークスペース 1", shell: key)
+            spaces = [first]
+            current = first.id
+        }
+    }
+
+    private static func fresh(name: String, shell: String) -> WorkspaceLayout {
+        let p = Pane(content: .shell(shell))
+        return WorkspaceLayout(name: name, root: .leaf(p), focused: p.id)
+    }
+
+    var space: WorkspaceLayout { spaces.first { $0.id == current } ?? spaces[0] }
+    var root: PaneNode { space.root }
+    var focused: UUID { space.focused }
+    var panes: [Pane] { root.panes }
+    var focusedPane: Pane? { panes.first { $0.id == focused } }
+    private var allPanes: [(space: UUID, pane: Pane)] {
+        spaces.flatMap { s in s.root.panes.map { (s.id, $0) } }
+    }
+
+    /// 見えているワークスペースのペインに開いているセッション
+    var visibleSessions: Set<String> {
+        Set(panes.compactMap { if case .session(let id) = $0.content { id } else { nil } })
+    }
+
+    /// どれかのワークスペースのペインに開いているセッション(知らせを読む先)
+    var openSessions: Set<String> {
+        Set(allPanes.compactMap { if case .session(let id) = $0.pane.content { id } else { nil } })
+    }
+
+    // MARK: - ワークスペース
+
+    func switchTo(_ id: UUID) {
+        guard spaces.contains(where: { $0.id == id }), current != id else { return }
+        current = id
+        focusMoves += 1
+    }
+
+    func switchTo(index: Int) {
+        if spaces.indices.contains(index) { switchTo(spaces[index].id) }
+    }
+
+    func newSpace() {
+        // 名前の番号は、使っていないいちばん小さいもの(閉じたあとに同じ名前が重ならないように)
+        let names = Set(spaces.map(\.name))
+        let n = (1...).first { !names.contains("ワークスペース \($0)") } ?? spaces.count + 1
+        let s = Self.fresh(name: "ワークスペース \(n)", shell: newShellKey())
+        spaces.append(s)
+        current = s.id
+        focusMoves += 1
+    }
+
+    func rename(_ id: UUID, _ name: String) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty, let i = spaces.firstIndex(where: { $0.id == id }) else { return }
+        spaces[i].name = n
+    }
+
+    /// ワークスペースを閉じる。中のシェルは止める(セッションは本体のものなので止めない)。最後の1つは閉じない
+    func closeSpace(_ id: UUID) {
+        guard spaces.count > 1, let i = spaces.firstIndex(where: { $0.id == id }) else { return }
+        spaces[i].root.panes.forEach(release)
+        spaces.remove(at: i)
+        // 見えていないワークスペースを閉じたときは、キーの受け手を動かさない
+        if current == id {
+            current = spaces[min(i, spaces.count - 1)].id
+            focusMoves += 1
+        }
+    }
+
+    // MARK: - ペイン
+
+    /// 開く。どこかのペインにもう開いていれば、そのワークスペースとペインへ移る(同じセッションを2枚の
+    /// ターミナルでつながないように。片方の大きさがもう片方を描き直させるので)。手前がセッションのペインなら
+    /// 中身を入れ替え、シェルのペインなら、シェルを残して右に分けて開く(動いているものを止めないように)
+    func open(_ content: PaneContent) {
+        if let hit = allPanes.first(where: { $0.pane.content == content }) {
+            focus(space: hit.space, pane: hit.pane.id)
+            return
+        }
+        guard let old = focusedPane else { return }
+        let fresh = Pane(content: content)
+        if case .shell = old.content {
+            replace(old.id) { p in .split(id: UUID(), axis: .horizontal, ratio: 0.5, first: .leaf(p), second: .leaf(fresh)) }
+        } else {
+            release(old)
+            replace(old.id) { _ in .leaf(fresh) }
+        }
+        setFocused(fresh.id)
+        focusMoves += 1
+    }
+
+    /// シェルを選ぶ:手前のペインがシェルならそのまま、このワークスペースにシェルがあればそこへ、無ければ手前で開く
+    func showShell() {
+        if case .shell = focusedPane?.content { return }
+        if let p = panes.first(where: { if case .shell = $0.content { true } else { false } }) {
+            focus(space: current, pane: p.id)
+        } else if let old = focusedPane {
+            // 手前のセッションのペインを、シェルに入れ替える
+            release(old)
+            let fresh = Pane(content: .shell(newShellKey()))
+            replace(old.id) { _ in .leaf(fresh) }
+            setFocused(fresh.id)
+            focusMoves += 1
+        }
+    }
+
+    /// 手前のペインを分け、新しい側にシェルを開く
+    func split(_ axis: SplitAxis) {
+        let fresh = Pane(content: .shell(newShellKey()))
+        replace(focused) { p in .split(id: UUID(), axis: axis, ratio: 0.5, first: .leaf(p), second: .leaf(fresh)) }
+        setFocused(fresh.id)
+        focusMoves += 1
+    }
+
+    func closeFocused() { if let p = focusedPane { close(pane: p.id) } }
+
+    /// ペインを閉じる。シェルなら持ち手のセッションも止める。ワークスペースの最後のペインなら、ワークスペースごと
+    /// 閉じる(最後のワークスペースなら、新しいシェルを開く)
+    func close(pane id: UUID) {
+        guard let hit = allPanes.first(where: { $0.pane.id == id }),
+              let si = spaces.firstIndex(where: { $0.id == hit.space }) else { return }
+        if spaces[si].root.panes.count == 1, spaces.count > 1 {
+            closeSpace(hit.space)
+            return
+        }
+        release(hit.pane)
+        let neighbor = spaces[si].root.sibling(of: id)
+        if let next = spaces[si].root.mapLeaf(id, { _ in nil }) {
+            spaces[si].root = next
+            // 手前を閉じたら、隣(閉じたペインの場所を引き継ぐ側)を手前にする
+            if spaces[si].focused == id { spaces[si].focused = neighbor ?? next.panes[0].id }
+        } else {
+            let p = Pane(content: .shell(newShellKey()))
+            spaces[si].root = .leaf(p)
+            spaces[si].focused = p.id
+        }
+        // 見えていないワークスペースのペインを閉じたときは、キーの受け手を動かさない
+        if hit.space == current { focusMoves += 1 }
+    }
+
+    /// セッションを開いているペインを閉じる(一覧から外したとき)
+    func closeSession(_ id: String) {
+        while let hit = allPanes.first(where: { $0.pane.content == .session(id) }) { close(pane: hit.pane.id) }
+    }
+
+    func focus(space: UUID, pane: UUID) {
+        current = space
+        setFocused(pane)
+        focusMoves += 1
+    }
+
+    /// ターミナルがキーの受け手になった(クリックされた)。手前のペインを合わせるだけで、受け手は動かさない
+    func noteFocus(pane id: UUID) {
+        if focused != id, panes.contains(where: { $0.id == id }) { setFocused(id) }
+    }
+
+    /// 前後のペインへ移る(木の左から右、上から下の順)
+    func moveFocus(_ step: Int) {
+        let ps = panes
+        guard let i = ps.firstIndex(where: { $0.id == focused }), ps.count > 1 else { return }
+        setFocused(ps[(i + step + ps.count) % ps.count].id)
+        focusMoves += 1
+    }
+
+    func setRatio(_ split: UUID, _ r: Double) {
+        guard let i = spaces.firstIndex(where: { $0.id == current }) else { return }
+        spaces[i].root = spaces[i].root.setRatio(split, min(max(r, 0.1), 0.9))
+    }
+
+    // MARK: - 下回り
+
+    private func setFocused(_ id: UUID) {
+        guard let i = spaces.firstIndex(where: { $0.id == current }) else { return }
+        spaces[i].focused = id
+    }
+
+    private func replace(_ pane: UUID, _ f: (Pane) -> PaneNode) {
+        guard let i = spaces.firstIndex(where: { $0.id == current }),
+              let next = spaces[i].root.mapLeaf(pane, f) else { return }
+        spaces[i].root = next
+    }
+
+    /// ペインの中身を手放す:ターミナルを外し、シェルなら持ち手のセッションを止める
+    private func release(_ p: Pane) {
+        #if DEBUG
+        SelfTest.log("SELFTEST release \(p.content)")
+        #endif
+        TerminalStore.shared.drop(p.id)
+        if case .shell(let key) = p.content { Launch.killShell(key) }
+    }
+
+    /// 開いていないシェルのキー。前からある画面のシェル(main)が閉じていれば、それを使い直す
+    private func newShellKey() -> String {
+        let used = Set(allPanes.compactMap { if case .shell(let k) = $0.pane.content { k } else { nil } })
+        // 片付け中のキーは使い直さない(Launch.killShell)
+        if !used.contains(Launch.mainShell), !Launch.Closing.contains(Launch.mainShell) { return Launch.mainShell }
+        return "shell-" + UUID().uuidString.prefix(8).lowercased()
+    }
+
+    // MARK: - 保つ
+
+    private struct Saved: Codable {
+        var spaces: [WorkspaceLayout]
+        var current: UUID
+    }
+
+    private static var file: URL { URL(fileURLWithPath: Launch.stateDir() + "/layout.json") }
+
+    /// 戻せるワークスペース(片付け中のシェルだけのものは除く)
+    private static func restorable(_ saved: Saved) -> [WorkspaceLayout] {
+        let closing = Set(Launch.Closing.all())
+        return saved.spaces.filter { s in
+            s.root.panes.contains { if case .shell(let k) = $0.content { !closing.contains(k) } else { true } }
+        }
+    }
+
+    private static func load() -> Saved? {
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        return try? JSONDecoder().decode(Saved.self, from: data)
+    }
+
+    private var pendingSave: DispatchWorkItem?
+
+    /// 書き出しは、変わり終えてから一度だけ(線を引いているあいだに何度も書かないように)
+    private func save() {
+        pendingSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.write() }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    /// すぐに書き出す(アプリを終えるとき)
+    func flush() {
+        pendingSave?.cancel()
+        write()
+    }
+
+    private func write() {
+        pendingSave = nil
+        guard let data = try? JSONEncoder().encode(Saved(spaces: spaces, current: current)) else { return }
+        try? FileManager.default.createDirectory(
+            at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: Self.file, options: .atomic)
+    }
+}
+
+/// ペインごとのターミナル。並べ方が変わって SwiftUI が view を作り直しても、ワークスペースを切り替えても、
+/// ターミナル(と持ち手へのつなぎ)は作り直さずに載せ替える
+@MainActor
+final class TerminalStore {
+    static let shared = TerminalStore()
+    /// キーの受け手を取ったときの Workspace.focusMoves。器ごとでなく1つにまとめて持つ(並べ方が変わって器が
+    /// 作り直されただけで、人が動かしていないのに受け手を奪わないように)
+    var focusHandled = -1
+    private var views: [UUID: TerminalNSView] = [:]
+
+    func view(for pane: Pane) -> TerminalNSView {
+        if let v = views[pane.id] { return v }
+        let v = TerminalNSView(command: Launch.command(for: pane.content),
+                               workingDirectory: FileManager.default.currentDirectoryPath)
+        // シェルは、持ち手の中で終わったと確かめられたら、すぐペインごと閉じる(Ctrl+D で一度に閉じる)。
+        // 持ち手とやりとりできないとき(止まった、つなげない)は、案内を読めるよう、キーを待つ。
+        // セッションは、終わったあとの出力を読めるよう、キーを待つ
+        if case .shell(let key) = pane.content {
+            v.onChildExited = { ms in
+                // 立ててすぐ終わったもの(シェルを立てられなかった、など)は、案内を読めるよう閉じない
+                // (ID のファイルに残った前のシェルの終わりを、取り違えないように)
+                guard ms >= 1000 else { return }
+                Launch.shellEnded(key) { ended in
+                    if ended { Workspace.shared.close(pane: pane.id) }
+                }
+            }
+        }
+        let id = pane.id
+        // 中のプログラムが終わったあとのキーでは、そのペインを閉じる
+        v.onClose = { Workspace.shared.close(pane: id) }
+        v.onFocus = { Workspace.shared.noteFocus(pane: id) }
+        views[pane.id] = v
+        return v
+    }
+
+    func drop(_ pane: UUID) {
+        containers.removeValue(forKey: pane)
+        guard let v = views.removeValue(forKey: pane) else { return }
+        // ⌘W のように、そのターミナル自身がキーを扱っている最中に呼ばれることがあるので、手放すのは次の回にする
+        DispatchQueue.main.async { v.removeFromSuperview() }
+    }
+
+    /// ペインごとの器(弱く持つ)。並べ方が変わる途中は、古い器と新しい器が両方ある
+    private var containers: [UUID: NSHashTable<TerminalContainer>] = [:]
+
+    func register(_ c: TerminalContainer, pane: UUID) {
+        // 辞書の既定値の添字は、参照の型では書き戻されないので、先に入れてから足す
+        let set = containers[pane] ?? .weakObjects()
+        set.add(c)
+        containers[pane] = set
+    }
+
+    /// ターミナルを、窓に載っている器に載せる(SwiftUI は古い器を更新してから外すことがあり、そのままだと
+    /// ターミナルが古い器ごと窓から外れて、描かれなくなる)
+    func place(_ pane: UUID) {
+        guard let v = views[pane] else { return }
+        if let sup = v.superview as? TerminalContainer, sup.window != nil { return }
+        guard let c = containers[pane]?.allObjects.last(where: { $0.window != nil }) else { return }
+        c.adopt(v)
+    }
+}
+
+// MARK: - 描く
+
+struct PaneNodeView: View {
+    let node: PaneNode
+    @ObservedObject var model: SessionsModel
+
+    var body: some View {
+        switch node {
+        case .leaf(let p):
+            PaneView(pane: p, model: model)
+        case .split(let id, let axis, let ratio, let a, let b):
+            SplitView(id: id, axis: axis, ratio: ratio,
+                      first: AnyView(PaneNodeView(node: a, model: model)),
+                      second: AnyView(PaneNodeView(node: b, model: model)))
+        }
+    }
+}
+
+/// 2つに分けて並べ、間の線を引いて比率を変える
+struct SplitView: View {
+    let id: UUID
+    let axis: SplitAxis
+    let ratio: Double
+    let first: AnyView
+    let second: AnyView
+    private let line: CGFloat = 1
+    /// カーソルを積んでいるか(線が消えたときに戻すため)
+    @State private var pushed = false
+
+    var body: some View {
+        GeometryReader { g in
+            let total = axis == .horizontal ? g.size.width : g.size.height
+            let a = max(0, (total - line) * ratio)
+            let b = max(0, total - line - a)
+            let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                first.frame(width: axis == .horizontal ? a : nil, height: axis == .vertical ? a : nil)
+                Rectangle().fill(Color(nsColor: .separatorColor))
+                    .frame(width: axis == .horizontal ? line : nil, height: axis == .vertical ? line : nil)
+                    // つかめる幅は、線より広くとる
+                    .overlay(
+                        Color.clear.contentShape(Rectangle())
+                            .frame(width: axis == .horizontal ? 8 : nil, height: axis == .vertical ? 8 : nil)
+                            .onHover { inside in
+                                if inside, !pushed {
+                                    (axis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push()
+                                    pushed = true
+                                } else if !inside, pushed {
+                                    NSCursor.pop()
+                                    pushed = false
+                                }
+                            }
+                            // 指したまま線が消えた(ペインを閉じた、切り替えた)ときも戻す
+                            .onDisappear {
+                                if pushed {
+                                    NSCursor.pop()
+                                    pushed = false
+                                }
+                            }
+                            .gesture(DragGesture(coordinateSpace: .named(id)).onChanged { v in
+                                let pos = axis == .horizontal ? v.location.x : v.location.y
+                                Workspace.shared.setRatio(id, Double(pos / max(total - line, 1)))
+                            })
+                    )
+                second.frame(width: axis == .horizontal ? b : nil, height: axis == .vertical ? b : nil)
+            }
+            .coordinateSpace(name: id)
+        }
+    }
+}
+
+/// ペイン1枚:中身だけ(見出しは出さない)
+struct PaneView: View {
+    let pane: Pane
+    @ObservedObject var model: SessionsModel
+    @ObservedObject private var ws = Workspace.shared
+
+    var body: some View {
+        let isFocused = ws.focused == pane.id
+        VStack(spacing: 0) {
+            switch pane.content {
+            case .shell:
+                TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
+            case .session(let id):
+                NoticeBanner(notices: model.notices[id] ?? []).id(id)
+                if model.attached.contains(id) {
+                    TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
+                } else {
+                    // 動いていないセッションにはつながない(知らせだけ見せる)
+                    let s = model.sessions.first { $0.id == id }
+                    VStack(spacing: 6) {
+                        // 一覧に載るまでは、つながずに待つ(立てた直後に終わったものに、つないでしまわないように)
+                        Text(s.map { "\($0.id) は動いていない(\($0.state))" } ?? "\(id) を待っている").font(.headline)
+                        Text(s == nil
+                            ? "一覧に現れなければ、もう無いセッション。⌘W でペインを閉じる"
+                            : "済んでいない知らせは上に出る。止めたものは、右クリックで一覧から外せる")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // ターミナルの無いペインにも、キーの受け手を置く(手前に移ったのに、前のターミナルに
+                    // キーが届き続けないように)
+                    .background(FocusSink(wantsFocus: isFocused, focusMoves: ws.focusMoves))
+                    .contentShape(Rectangle())
+                    .onTapGesture { ws.focus(space: ws.current, pane: pane.id) }
+                }
+            }
+        }
+        // 見出しは出さない。ペインが2枚以上あるときだけ、手前のペインを細い枠で示す
+        .overlay {
+            if isFocused && ws.panes.count > 1 {
+                Rectangle().strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 1).allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// ペインのターミナルを載せる。ターミナルそのものは TerminalStore が持ち、ここは載せ替えるだけ
+struct TerminalHost: NSViewRepresentable {
+    let pane: Pane
+    let wantsFocus: Bool
+    let focusMoves: Int
+
+    func makeNSView(context: Context) -> TerminalContainer { TerminalContainer() }
+
+    func updateNSView(_ c: TerminalContainer, context: Context) {
+        c.show(TerminalStore.shared.view(for: pane), pane: pane.id)
+        c.wantsFocus = wantsFocus
+        c.focusMoves = focusMoves
+        c.focusIfAsked()
+    }
+}
+
+final class TerminalContainer: NSView {
+    private(set) var terminal: TerminalNSView?
+    var wantsFocus = false
+    var focusMoves = 0
+
+    private var pane: UUID?
+
+    func show(_ v: TerminalNSView, pane id: UUID) {
+        if pane != id {
+            pane = id
+            TerminalStore.shared.register(self, pane: id)
+        }
+        terminal = v
+        TerminalStore.shared.place(id)
+    }
+
+    /// ターミナルを自分に載せる
+    func adopt(_ v: TerminalNSView) {
+        subviews.filter { $0 !== v }.forEach { $0.removeFromSuperview() }
+        v.frame = bounds
+        v.autoresizingMask = [.width, .height]
+        if v.superview !== self { addSubview(v) }
+        terminal = v
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // 窓に載ったとき・外れたときに、ターミナルを窓に載っている器へ載せ直す
+        if let pane { TerminalStore.shared.place(pane) }
+        focusIfAsked()
+    }
+
+    /// 手前のペインで、人の操作で手前が変わったあとなら、キーの受け手を取る
+    func focusIfAsked() {
+        let store = TerminalStore.shared
+        guard wantsFocus, let window, let terminal, terminal.superview === self else { return }
+        // 人の操作で手前が変わったあとか、このペインがターミナルの無いあいだに受け手を持っていた(あとから
+        // ターミナルが出た)とき
+        guard store.focusHandled != focusMoves || window.firstResponder is FocusSink.SinkView else { return }
+        store.focusHandled = focusMoves
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.terminal === terminal, terminal.window === window else { return }
+            window.makeFirstResponder(terminal)
+        }
+    }
+}
+
+/// キーの受け手だけを務める view(何も描かない。キーは扱わず、次の受け手に回す)
+struct FocusSink: NSViewRepresentable {
+    let wantsFocus: Bool
+    let focusMoves: Int
+
+    func makeNSView(context: Context) -> SinkView { SinkView() }
+
+    func updateNSView(_ v: SinkView, context: Context) {
+        let store = TerminalStore.shared
+        guard wantsFocus, store.focusHandled != focusMoves else { return }
+        store.focusHandled = focusMoves
+        DispatchQueue.main.async { v.window?.makeFirstResponder(v) }
+    }
+
+    final class SinkView: NSView {
+        override var acceptsFirstResponder: Bool { true }
+    }
+}
+
+/// サイドバーの上の段:ワークスペースの一覧と切り替え
+struct WorkspaceBar: View {
+    @ObservedObject private var ws = Workspace.shared
+    @State private var renaming: UUID?
+    @State private var draft = ""
+
+    var body: some View {
+        Section("ワークスペース") {
+            ForEach(Array(ws.spaces.enumerated()), id: \.element.id) { i, s in
+                HStack {
+                    if renaming == s.id {
+                        TextField("名前", text: $draft)
+                            .onSubmit {
+                                ws.rename(s.id, draft)
+                                renaming = nil
+                            }
+                    } else {
+                        Label(s.name, systemImage: s.id == ws.current ? "square.split.2x1.fill" : "square.split.2x1")
+                            .fontWeight(s.id == ws.current ? .semibold : .regular)
+                    }
+                    Spacer()
+                    if i < 9 { Text("⌘\(i + 1)").font(.caption2).foregroundStyle(.secondary) }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { ws.switchTo(s.id) }
+                .contextMenu {
+                    Button("名前を変える") {
+                        draft = s.name
+                        renaming = s.id
+                    }
+                    if ws.spaces.count > 1 {
+                        Button("閉じる(中のシェルは止まる)") { ws.closeSpace(s.id) }
+                    }
+                }
+            }
+            Button {
+                ws.newSpace()
+            } label: {
+                Label("新しいワークスペース", systemImage: "plus")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+#if DEBUG
+/// 試しの手順(GARENNE_SELFTEST=1 のときだけ、デバッグのビルドで動く)。分けて、新しいシェルを終わらせて閉じ、
+/// 残ったターミナルが描かれるかを、窓の番号で撮って確かめる
+@MainActor
+enum SelfTest {
+    nonisolated static func log(_ s: String) {
+        FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
+    }
+
+    static func run() {
+        let mode = ProcessInfo.processInfo.environment["GARENNE_SELFTEST"]
+        // window:窓の番号だけを出す(開き直したときの様子を撮るため)
+        if mode == "window" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                MainActor.assumeIsolated {
+                    log("SELFTEST window \(NSApp.windows.first { $0.isVisible }?.windowNumber ?? -1)")
+                }
+            }
+        }
+        guard mode == "1" else { return }
+        let ws = Workspace.shared
+        func type(_ s: String) {
+            guard let p = ws.focusedPane, let surface = TerminalStore.shared.view(for: p).surface else { return }
+            s.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
+        }
+        /// 手前のシェルを終わらせる(Ctrl+D の代わり。試しは SHELL=/bin/sh で流すので、貼った exit がそのまま動く)
+        func ctrlD() {
+            log("SELFTEST exit")
+            type("exit\n")
+        }
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
+        }
+        step(3) {
+            log("SELFTEST window \(NSApp.windows.first { $0.isVisible }?.windowNumber ?? -1)")
+            type("echo LEFT-ALIVE")
+            ws.split(.horizontal)
+        }
+        step(6) {
+            log("SELFTEST split \(ws.panes.count)")
+            ctrlD()
+        }
+        step(8) {
+            log("SELFTEST closed \(ws.panes.map(\.content))")
+            ws.newSpace()
+            ws.split(.vertical)
+            log("SELFTEST space2 spaces=\(ws.spaces.count) panes=\(ws.panes.count)")
+        }
+        step(11) {
+            ctrlD()
+        }
+        step(13) {
+            log("SELFTEST space2-one spaces=\(ws.spaces.count) panes=\(ws.panes.count)")
+            ctrlD()
+        }
+        step(15) {
+            log("SELFTEST space2-gone spaces=\(ws.spaces.count) current=\(ws.space.name) panes=\(ws.panes.map(\.content))")
+            type(" BACK-IN-1")
+        }
+    }
+}
+#endif

@@ -1,0 +1,364 @@
+//! 本体が立てるセッション(設計の文書の「6. エージェントの持ち込み」)。
+//!
+//! 本体がセッションの ID を決め、エージェントごとの引数と環境を組み立てて、PTY の持ち手の上に立てる。
+//! 立てたセッションは `sessions.jsonl` に記録する(どの ID が、どのエージェントの、どの持ち手のセッションか)。
+
+use crate::store::{append_json, read_repaired};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// 立てられるエージェント
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Agent {
+    Claude,
+    Codex,
+}
+
+impl Agent {
+    pub fn name(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+        }
+    }
+}
+
+/// 立てたセッションの記録
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SessionRec {
+    pub id: String,
+    pub agent: Agent,
+    /// 持ち手のセッションの ID と、持ち手のソケット
+    pub pty: String,
+    pub pty_sock: String,
+    pub cwd: String,
+    pub started_ms: u64,
+    #[serde(default)]
+    pub stopped: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum Event {
+    Started(SessionRec),
+    Stopped { id: String },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Line {
+    v: u32,
+    #[serde(flatten)]
+    ev: Event,
+}
+
+const LINE_VERSION: u32 = 1;
+
+pub struct Sessions {
+    path: PathBuf,
+    list: BTreeMap<String, SessionRec>,
+    /// 決めたが、まだ記録していない ID(同時に立てる頼みが、同じ ID を選ばないように)
+    reserved: std::collections::BTreeSet<String>,
+}
+
+impl Sessions {
+    pub fn load(data_dir: &Path) -> Result<Self> {
+        let path = data_dir.join("sessions.jsonl");
+        let mut list = BTreeMap::new();
+        if let Some(buf) = read_repaired(&path)? {
+            for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
+                // 読めない行(新しい版が書いた出来事など)は飛ばす(本体ごと立たなくならないように)
+                let line: Line = match serde_json::from_slice(raw) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        eprintln!("garenne: {} の {} 行目を飛ばす: {e}", path.display(), i + 1);
+                        continue;
+                    }
+                };
+                if line.v != LINE_VERSION {
+                    eprintln!("garenne: {} の {} 行目は版が違うので飛ばす: {}", path.display(), i + 1, line.v);
+                    continue;
+                }
+                match line.ev {
+                    Event::Started(r) => {
+                        list.insert(r.id.clone(), r);
+                    }
+                    Event::Stopped { id } => {
+                        if let Some(r) = list.get_mut(&id) {
+                            r.stopped = true;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Sessions { path, list, reserved: Default::default() })
+    }
+
+    pub fn get(&self, id: &str) -> Option<&SessionRec> {
+        self.list.get(id)
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &SessionRec> {
+        self.list.values()
+    }
+
+    /// まだ使われていない ID(`<エージェント>-<6 桁の 36 進>`)を決める。`taken` は、ほかで使われているか
+    /// (前の知らせの記録が残っている ID を、別のエージェントで使い回さないように)
+    /// 決めた ID は、`started` か `release` まで予約する
+    pub fn mint_id(&mut self, agent: Agent, taken: impl Fn(&str) -> bool) -> Result<String> {
+        for _ in 0..100 {
+            let mut b = [0u8; 4];
+            std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))?;
+            let mut n = u32::from_ne_bytes(b) % 36u32.pow(6);
+            let mut s = String::new();
+            for _ in 0..6 {
+                s.insert(0, char::from_digit(n % 36, 36).unwrap());
+                n /= 36;
+            }
+            let id = format!("{}-{s}", agent.name());
+            if !self.list.contains_key(&id) && !self.reserved.contains(&id) && !taken(&id) {
+                self.reserved.insert(id.clone());
+                return Ok(id);
+            }
+        }
+        bail!("セッションの ID を決められない")
+    }
+
+    /// 立てられなかった ID の予約を解く
+    pub fn release(&mut self, id: &str) {
+        self.reserved.remove(id);
+    }
+
+    pub fn started(&mut self, rec: SessionRec) -> Result<()> {
+        self.reserved.remove(&rec.id);
+        append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Started(rec.clone()) })?;
+        self.list.insert(rec.id.clone(), rec);
+        Ok(())
+    }
+
+    pub fn stopped(&mut self, id: &str) -> Result<()> {
+        append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Stopped { id: id.to_string() } })?;
+        if let Some(r) = self.list.get_mut(id) {
+            r.stopped = true;
+        }
+        Ok(())
+    }
+}
+
+/// エージェントの状態を送るときの印。セッションごとに乱数で決める(16 進の小文字 32 文字)
+pub fn status_token() -> Result<String> {
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// サブスクリプションで動かすので、子の環境から外す認証の変数(設計の文書の「6.」の「子のプロセスの環境は
+/// 本体が組み立てる」)。設定ファイルからの抜け道(apiKeyHelper など)を起動前に確かめるのは、まだ無い
+pub const AUTH_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+];
+
+/// 立てるときの頼みの中身
+pub struct Launch<'a> {
+    pub id: &'a str,
+    pub agent: Agent,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub prompt: Option<&'a str>,
+    /// 本体の実行ファイル(hook や mod が呼ぶ garenne)
+    pub exe: &'a Path,
+    /// Claude Code の mod のフォルダ
+    pub claude_mod: Option<&'a Path>,
+    /// 状態を送る先(持ち手のソケット)と印。Codex には、シェルの環境を絞られても届くよう、引数でも渡す
+    pub status: Option<(&'a str, &'a str)>,
+}
+
+/// 子のコマンド
+pub fn argv(l: &Launch) -> Result<Vec<String>> {
+    let mut v: Vec<String> = Vec::new();
+    match l.agent {
+        Agent::Claude => {
+            let m = l.claude_mod.context("Claude Code の mod が見つからない(GARENNE_CLAUDE_MOD で指す)")?;
+            v.extend(["claude".into(), "--plugin-dir".into(), m.to_string_lossy().into_owned()]);
+            if let Some(m) = l.model {
+                v.extend(["--model".into(), m.into()]);
+            }
+            if let Some(e) = l.effort {
+                v.extend(["--effort".into(), e.into()]);
+            }
+        }
+        Agent::Codex => {
+            v.push("codex".into());
+            v.extend(crate::codex::args(l.exe, Some(l.id))?);
+            if let Some((sock, token)) = l.status {
+                for (k, val) in [("GARENNE_PTY_SOCK", sock), ("GARENNE_STATUS_TOKEN", token)] {
+                    v.extend([
+                        "-c".into(),
+                        format!("shell_environment_policy.set.{k}={}", serde_json::to_string(val)?),
+                    ]);
+                }
+            }
+            if let Some(m) = l.model {
+                v.extend(["-m".into(), m.into()]);
+            }
+            if let Some(e) = l.effort {
+                v.extend(["-c".into(), format!("model_reasoning_effort={}", serde_json::to_string(e)?)]);
+            }
+        }
+    }
+    // 最初のプロンプトは `--` のあとに置く(- で始まる文がオプションと読まれないように)
+    if let Some(p) = l.prompt {
+        v.extend(["--".into(), p.into()]);
+    }
+    Ok(v)
+}
+
+/// 呼んだ人がエージェントのセッションの中にいるときの印。子に渡すと、入れ子のセッションと見なされたり、
+/// 親の IDE や sandbox の設定を引き継いだりするので外す(`CODEX_SANDBOX` で始まるものも外す)
+pub const AGENT_VARS: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
+
+/// `garenne` だけを置いたフォルダ(`<データの置き場>/bin`)を用意して返す。子の PATH の先頭に置く
+/// (本体のあるフォルダを置くと、Nix のプロファイルのような共用のフォルダで、ほかのコマンドまで先に来るので)
+pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
+    let dir = data.join("bin");
+    garenne_pty::create_private_dir(&dir)?;
+    let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let link = dir.join("garenne");
+    if std::fs::read_link(&link).ok().as_deref() != Some(target.as_path()) {
+        let tmp = dir.join(format!(".garenne.{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        std::os::unix::fs::symlink(&target, &tmp)?;
+        std::fs::rename(&tmp, &link)?;
+    }
+    Ok(dir)
+}
+
+/// 子の環境:呼んだ人の環境から認証の変数とエージェントの印を外し、garenne のセッションの印を入れる。
+/// `bin` は `garenne` だけを置いたフォルダ
+pub fn env(
+    caller: &BTreeMap<String, String>,
+    id: &str,
+    exe: &Path,
+    bin: &Path,
+    sock: &Path,
+    data: &Path,
+) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = caller
+        .iter()
+        .filter(|(k, _)| {
+            !AUTH_VARS.contains(&k.as_str()) && !AGENT_VARS.contains(&k.as_str()) && !k.starts_with("CODEX_SANDBOX")
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    env.insert(crate::SESSION_ENV.into(), id.into());
+    // 声かけのとおり `garenne inbox` と打てば、この本体の garenne が走るよう、PATH の先頭に置く。
+    // 相対の項目は外す(作業フォルダが呼んだ人と違うので、別のものを指してしまう)
+    let mut path: Vec<&str> = bin.to_str().into_iter().collect();
+    let caller_path = env.get("PATH").cloned().unwrap_or_default();
+    path.extend(caller_path.split(':').filter(|p| p.starts_with('/')));
+    env.insert("PATH".into(), path.join(":"));
+    env.insert("GARENNE_BIN".into(), exe.to_string_lossy().into_owned());
+    env.insert("GARENNE_CORE_SOCK".into(), sock.to_string_lossy().into_owned());
+    env.insert("GARENNE_DATA_DIR".into(), data.to_string_lossy().into_owned());
+    env
+}
+
+/// Claude Code の mod のフォルダ:`GARENNE_CLAUDE_MOD`、無ければ本体の実行ファイルの `../share/garenne/mods/`
+/// (Nix のパッケージ)、無ければ上へたどってリポジトリの `mods/`(cargo でビルドしたもの)
+pub fn find_claude_mod(exe: &Path) -> Option<PathBuf> {
+    let ok = |p: &Path| p.join(".claude-plugin/plugin.json").is_file();
+    if let Some(p) = std::env::var_os("GARENNE_CLAUDE_MOD").map(PathBuf::from) {
+        return (p.is_absolute() && ok(&p)).then_some(p);
+    }
+    let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let bin = exe.parent()?;
+    let share = bin.join("../share/garenne/mods/garenne-claude");
+    if ok(&share) {
+        return share.canonicalize().ok();
+    }
+    bin.ancestors().map(|d| d.join("mods/garenne-claude")).find(|p| ok(p))
+}
+
+/// PTY の持ち手の実行ファイル:`GARENNE_PTY_BIN`、無ければ本体の隣、無ければ PATH
+pub fn find_pty(exe: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let runnable = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if let Some(p) = std::env::var_os("GARENNE_PTY_BIN").map(PathBuf::from) {
+        return (p.is_absolute() && runnable(&p)).then_some(p);
+    }
+    let sibling = exe.parent()?.join("garenne-pty");
+    if runnable(&sibling) {
+        return Some(sibling);
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join("garenne-pty"))
+        .find(|p| runnable(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn launch<'a>(agent: Agent, exe: &'a Path, m: &'a Path) -> Launch<'a> {
+        Launch {
+            id: "x-abc123",
+            agent,
+            model: Some("sonnet"),
+            effort: Some("high"),
+            prompt: Some("-n で始まる指示"),
+            exe,
+            claude_mod: Some(m),
+            status: Some(("/s.sock", "tok")),
+        }
+    }
+
+    #[test]
+    fn claude_argv() {
+        let v = argv(&launch(Agent::Claude, Path::new("/g"), Path::new("/m"))).unwrap();
+        assert_eq!(
+            v,
+            ["claude", "--plugin-dir", "/m", "--model", "sonnet", "--effort", "high", "--", "-n で始まる指示"]
+        );
+    }
+
+    #[test]
+    fn codex_argv() {
+        let v = argv(&launch(Agent::Codex, Path::new("/g"), Path::new("/m"))).unwrap();
+        assert_eq!(v[0], "codex");
+        assert!(v.iter().any(|a| a.starts_with("hooks.SessionStart=")));
+        assert!(v.iter().any(|a| a == "shell_environment_policy.set.GARENNE_SESSION_ID=\"x-abc123\""));
+        assert_eq!(
+            &v[v.len() - 6..],
+            ["-m", "sonnet", "-c", "model_reasoning_effort=\"high\"", "--", "-n で始まる指示"]
+        );
+        assert!(v.iter().any(|a| a == "shell_environment_policy.set.GARENNE_STATUS_TOKEN=\"tok\""));
+        assert!(v.iter().any(|a| a == "shell_environment_policy.set.GARENNE_PTY_SOCK=\"/s.sock\""));
+    }
+
+    #[test]
+    fn env_drops_auth_and_marks_session() {
+        let caller = BTreeMap::from([
+            ("PATH".to_string(), "/bin:bin:.:".to_string()),
+            ("ANTHROPIC_API_KEY".to_string(), "sk".to_string()),
+            ("OPENAI_API_KEY".to_string(), "sk".to_string()),
+            ("CLAUDECODE".to_string(), "1".to_string()),
+            ("CODEX_SANDBOX_NETWORK_DISABLED".to_string(), "1".to_string()),
+        ]);
+        let e = env(&caller, "x-1", Path::new("/g"), Path::new("/"), Path::new("/s"), Path::new("/d"));
+        assert!(!e.contains_key("ANTHROPIC_API_KEY") && !e.contains_key("OPENAI_API_KEY"));
+        assert!(!e.contains_key("CLAUDECODE") && !e.contains_key("CODEX_SANDBOX_NETWORK_DISABLED"));
+        assert_eq!(e["PATH"], "/:/bin");
+        assert_eq!(e["GARENNE_SESSION_ID"], "x-1");
+        assert_eq!(e["GARENNE_BIN"], "/g");
+    }
+}

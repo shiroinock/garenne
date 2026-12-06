@@ -1,0 +1,330 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { On, SessionResume } from 'claude-code'
+import { DRAFT_RECHECK_MS, NUDGE, humanLine, isHumanOrigin, isStatus, permissionMsg, statusArgs } from './register'
+
+type Status = { session: string; arrived: number; read: number; held: boolean }
+
+/** 本体の振りをする:env と garenne の呼び出しに答え、follow には push した状態を流す */
+function fakeCore(
+  on: On,
+  opts: { session?: string; startTurn?: (text: string, n: number) => Promise<unknown>; permission?: object } = {},
+) {
+  const turns: string[] = []
+  const statuses: string[][] = []
+  const submitted: string[] = []
+  let draft = ''
+  const queue: Status[] = []
+  let wake: (() => void) | undefined
+  on('env.get', async (_$, e) => ({ value: e.name === 'GARENNE_SESSION_ID' ? (opts.session ?? '') : '' }))
+  on('process.run', async (_$, e) => {
+    if (e.argv[1] === 'turn') turns.push(e.argv[2] ?? '')
+    if (e.argv[1] === 'status') statuses.push(e.argv.slice(2))
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('process.spawn', async function* () {
+    while (true) {
+      while (queue.length > 0) yield { stream: 'stdout' as const, text: `${JSON.stringify(queue.shift())}\n` }
+      await new Promise<void>(r => (wake = r))
+    }
+  })
+  on('prompt.read', async () => ({ value: { text: draft, cursor: draft.length } }))
+  // エンジンの代わりに、テストが起こす出来事に答える
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
+  on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_$, e) => ({ text: e.answer }))
+  on('classic.Interrupt', () => ({}))
+  on('classic.PermissionRequest', () => (opts.permission ?? {}) as never)
+  on('classic.PostToolUse', () => ({}))
+  on('classic.PostToolUseFailure', () => ({}))
+  on('prompt.submit', async (_$, e) => {
+    submitted.push(e.text)
+    await opts.startTurn?.(e.text, submitted.length)
+    return { text: e.text }
+  })
+  return {
+    turns,
+    statuses,
+    submitted,
+    setDraft: (t: string) => (draft = t),
+    push: (st: Partial<Status>) => {
+      queue.push({ session: 'lead', arrived: 0, read: 0, held: false, ...st })
+      wake?.()
+    },
+  }
+}
+
+const RESUME: SessionResume = { id: 's' }
+const base = { session_id: 's', transcript_path: '/t', cwd: '/w' }
+const permReq = (tool_name: string, tool_input: unknown) =>
+  ({ ...base, hook_event_name: 'PermissionRequest', tool_name, tool_input }) as never
+const postTool = (tool_name: string, tool_input: unknown) =>
+  ({ ...base, hook_event_name: 'PostToolUse', tool_name, tool_input, tool_response: {}, tool_use_id: 'u' }) as never
+const done = (turnId: string) =>
+  ({ turnId, answer: '', durationMs: 1, isAborted: false, reason: 'answer' }) as const
+
+test('空いていて未読があれば、1回だけ決まった文面で声をかける', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 0, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+  // 同じ知らせでは、もう声をかけない
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+})
+
+test('ターンが動いているあいだは渡さず、終わってから渡す', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+  // サブエージェントのターンの終わりでは渡さない
+  await $.turn.complete({ ...done('t2'), agentId: 'a1' })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+  await $.turn.complete(done('t1'))
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+})
+
+test('人の割り込みのあとは、人の次の1行まで待ち、そのあと声をかけ直す', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+  // 声かけのターンを人が止めた
+  await $.turn.start({ text: NUDGE, turnId: 't1' })
+  await $.classic.Interrupt({ source: 'user', reason: 'stop' })
+  await $.turn.complete({ ...done('t1'), isAborted: true })
+  await clock.settle()
+  expect(core.turns).toEqual(['interrupted'])
+  core.push({ arrived: 2, read: 0, held: true })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+  // 手元で割り込みを知っているあいだは、本体の held: false(人の送信のまえに読まれた古いもの)では解かない
+  core.push({ arrived: 2, read: 0, held: false })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+})
+
+test('立ち上がったときは、本体が持つ待ちを使い、待ちが解けたら声をかけ直す', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  // 立て直す前の割り込みの待ちが、本体に残っている
+  core.push({ arrived: 1, read: 0, held: true })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+  // ほかの画面(スマホなど)から人が送り、本体の待ちが解けた
+  core.push({ arrived: 1, read: 0, held: false })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+})
+
+test('入力欄に下書きがあれば待ち、消えたら渡す', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  core.setDraft('打ちかけ')
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+  await clock.advance(DRAFT_RECHECK_MS)
+  expect(core.submitted).toEqual([])
+  core.setDraft('')
+  await clock.advance(DRAFT_RECHECK_MS)
+  expect(core.submitted).toEqual([NUDGE])
+})
+
+test('garenne のセッションでなければ何もしない', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  await $.classic.Interrupt({ source: 'user', reason: 'stop' })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+  expect(core.turns).toEqual([])
+})
+
+test('人の送信だけが待ちを解く', async () => {
+  expect(isHumanOrigin({ kind: 'composer' })).toBe(true)
+  expect(isHumanOrigin({ kind: 'bridge' })).toBe(true)
+  for (const kind of ['plugin', 'task-notification', 'peer', 'sdk', 'scheduled-trigger']) {
+    expect(isHumanOrigin({ kind })).toBe(false)
+  }
+  expect(isHumanOrigin(undefined)).toBe(false)
+  const st = { held: true, read: 3, nudgedUpto: 5 as number | undefined, localHeld: true as boolean | undefined }
+  humanLine(st)
+  expect(st).toEqual({ held: false, read: 3, nudgedUpto: 3, localHeld: false })
+  // 待っていなければ、声をかけた位置は変えない
+  humanLine(st)
+  expect(st.nudgedUpto).toBe(3)
+})
+
+test('割り込みのあと、本体が受ける前の古い状態で待ちを解かない', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 0, read: 0 })
+  await clock.settle()
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await $.classic.Interrupt({ source: 'user', reason: 'permission_denied' })
+  // 本体がまだ割り込みを受けていないうちに、ほかのセッションの知らせが届いた(held は false のまま)
+  core.push({ arrived: 1, read: 0, held: false })
+  await $.turn.complete({ ...done('t1'), isAborted: true })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+  // 本体が受けた(held: true)あとも、人の次の1行までは渡さない
+  core.push({ arrived: 1, read: 0, held: true })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+})
+
+test('入力欄を読んでいるあいだに状態が続けて届いても、声かけは1回', async ($, on) => {
+  const clock = mock.clock(on)
+  // 本物と同じく、声かけを渡すとそのターンが始まる
+  const core = fakeCore(on, {
+    session: 'lead',
+    startTurn: (text, n) => $.turn.start({ text, turnId: `n${n}` }),
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  core.push({ arrived: 2, read: 0 })
+  core.push({ arrived: 3, read: 0 })
+  await $.turn.complete(done('t0'))
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+})
+
+test('/clear のあとも配達を続け、まだ読まれていない知らせに声をかけ直す', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+  await $.session.end({ reason: 'clear', sessionId: 's', resume: RESUME })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE, NUDGE])
+  core.push({ arrived: 2, read: 1 })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE, NUDGE, NUDGE])
+})
+
+test('形の違う状態の行は使わない', async () => {
+  expect(isStatus({ session: 'lead', arrived: 1, read: 0, held: false })).toBe(true)
+  expect(isStatus({ error: 'x' })).toBe(false)
+  expect(isStatus({ arrived: '1', read: 0, held: false })).toBe(false)
+  expect(isStatus(null)).toBe(false)
+})
+
+test('状態の引数と、承認を待つ説明', () => {
+  expect(statusArgs({ state: 'working' })).toEqual(['status', 'working'])
+  expect(statusArgs({ state: 'blocked', kind: 'permission', msg: 'Bash: rm -rf build' })).toEqual([
+    'status',
+    'blocked',
+    '--kind',
+    'permission',
+    '--msg',
+    'Bash: rm -rf build',
+  ])
+  expect(permissionMsg('Bash', { command: 'rm -rf build\necho done' })).toBe('Bash: rm -rf build')
+  expect(permissionMsg('Edit', { file_path: '/w/a.ts' })).toBe('Edit: /w/a.ts')
+  expect(permissionMsg('mcp__x__y', {})).toBe('mcp__x__y')
+  expect(permissionMsg('Bash', { command: 'x'.repeat(500) }).length).toBe(120)
+})
+
+test('ターンの始まりと終わり、承認の問いで、状態を変わったときだけ送る', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  // サブエージェントのターンでは変えない
+  await $.turn.start({ text: 'y', turnId: 't2', agentId: 'a1' })
+  await $.classic.PermissionRequest(permReq('Bash', { command: 'rm -rf build' }))
+  await $.classic.PermissionRequest(permReq('AskUserQuestion', {}))
+  await $.turn.complete(done('t1'))
+  await $.turn.complete(done('t1'))
+  await clock.settle()
+  expect(core.statuses).toEqual([
+    ['idle'],
+    ['working'],
+    ['blocked', '--kind', 'permission', '--msg', 'Bash: rm -rf build'],
+    ['blocked', '--kind', 'question'],
+    ['idle'],
+  ])
+})
+
+test('garenne のセッションでなければ状態を送らない', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await $.turn.complete(done('t1'))
+  await clock.settle()
+  expect(core.statuses).toEqual([])
+})
+
+test('承認の問いが全部済むまで working に戻さず、問うていない道具では変えない', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await $.classic.PermissionRequest(permReq('Bash', { command: 'a' }))
+  await $.classic.PermissionRequest(permReq('Bash', { command: 'b' }))
+  // 問うていない道具が終わっても、問うた a が終わっても、b を問うているあいだは blocked のまま
+  await $.classic.PostToolUse(postTool('Read', { file_path: '/w/x' }))
+  await $.classic.PostToolUse(postTool('Bash', { command: 'a' }))
+  await clock.settle()
+  expect(core.statuses.at(-1)).toEqual(['blocked', '--kind', 'permission', '--msg', 'Bash: b'])
+  await $.classic.PostToolUseFailure({ ...base, hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: { command: "b" }, tool_use_id: "u", error: "x" } as never)
+  await clock.settle()
+  expect(core.statuses.at(-1)).toEqual(['working'])
+})
+
+test('説明は絵文字の途中で切らない', () => {
+  const m = permissionMsg('Bash', { command: `${'x'.repeat(110)}${'😀'.repeat(20)}` })
+  expect(Array.from(m).length).toBe(120)
+  expect(m.endsWith('…')).toBe(true)
+  expect(m.includes('�')).toBe(false)
+})
+
+test('答えで引数が変わる問いも済んだとし、ほかが決めた問いは blocked にせず、ターンの外の問いは idle に戻す', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await $.classic.PermissionRequest(permReq('AskUserQuestion', { questions: [1] }))
+  await $.classic.PostToolUse(postTool('AskUserQuestion', { questions: [1], answers: { a: 'b' } }))
+  await clock.settle()
+  expect(core.statuses.slice(-2)).toEqual([['blocked', '--kind', 'question'], ['working']])
+  await $.turn.complete(done('t1'))
+  // ターンの外(裏のサブエージェント)の問いが済んだら idle
+  await $.classic.PermissionRequest(permReq('Bash', { command: 'c' }))
+  await $.classic.PostToolUse(postTool('Bash', { command: 'c' }))
+  await clock.settle()
+  expect(core.statuses.slice(-2)).toEqual([['blocked', '--kind', 'permission', '--msg', 'Bash: c'], ['idle']])
+})
+
+test('ほかの hook が決めた問いは blocked にしない', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead', permission: { decision: { behavior: 'deny' } } })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await $.classic.PermissionRequest(permReq('Bash', { command: 'rm -rf /' }))
+  await clock.settle()
+  expect(core.statuses).toEqual([['idle'], ['working']])
+})

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# libghostty(GhosttyKit.xcframework)を、固定した版の Ghostty のソースからビルドし、
+# app/Frameworks/GhosttyKit.xcframework に置く。
+#
+# 画面(SwiftUI)は Xcode と macOS の SDK でビルドするので、Nix の純粋なビルドにはしない
+# (設計の文書の「4. 構成」の Nix)。zig だけは nixpkgs のものを使う。
+# ソースとビルドの置き場は $XDG_CACHE_HOME/garenne/ghostty(版ごと)。
+# 同じビルドのリソース(テーマ・シェルの統合・terminfo)は $XDG_DATA_HOME/garenne/ghostty/<版>/share に置き、
+# 画面はそこを GHOSTTY_RESOURCES_DIR にする(入っている Ghostty.app の版に頼らない)。
+#
+# 要るもの: Xcode(macOS 26 の SDK)と Metal Toolchain(xcodebuild -downloadComponent MetalToolchain)
+set -euo pipefail
+
+# Ghostty の版と、そのコミット(タグが動いても同じものを使うように、コミットで確かめる)
+GHOSTTY_TAG="v1.4.0"
+GHOSTTY_COMMIT="83fb95624b0439ee660c2679b43b38c8b63769cd"
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+# XDG の値が空か相対パスなら使わない(画面の側と同じ決まり)
+xdg() { case "${1:-}" in /*) echo "$1" ;; *) echo "$2" ;; esac; }
+cache="$(xdg "${XDG_CACHE_HOME:-}" "$HOME/.cache")/garenne/ghostty/$GHOSTTY_TAG"
+src="$cache/src"
+dest="$root/app/Frameworks/GhosttyKit.xcframework"
+share="$(xdg "${XDG_DATA_HOME:-}" "$HOME/.local/share")/garenne/ghostty/$GHOSTTY_TAG/share"
+
+if [ ! -d "$src/.git" ]; then
+  # 前の取得が途中で止まって残ったものは消してから、一時の場所に取って置き換える
+  rm -rf "$src" "$src.tmp"
+  mkdir -p "$cache"
+  git clone --quiet --depth 1 --branch "$GHOSTTY_TAG" https://github.com/ghostty-org/ghostty.git "$src.tmp"
+  mv "$src.tmp" "$src"
+fi
+actual="$(git -C "$src" rev-parse HEAD)"
+if [ "$actual" != "$GHOSTTY_COMMIT" ]; then
+  echo "Ghostty のコミットが合わない(期待 $GHOSTTY_COMMIT、実際 $actual): $src" >&2
+  exit 1
+fi
+
+if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+  echo "Metal Toolchain が無い。xcodebuild -downloadComponent MetalToolchain で入れる" >&2
+  exit 1
+fi
+
+# zig はこの版の Ghostty が求める版(0.17)に合っているかを、先に確かめる
+want_zig="$(sed -n 's/.*minimum_zig_version = "\([0-9]*\.[0-9]*\)\..*/\1/p' "$src/build.zig.zon")"
+have_zig="$(nix shell --inputs-from "$root" nixpkgs#zig -c zig version)"
+case "$have_zig" in
+  "$want_zig".*) ;;
+  *)
+    echo "zig の版が合わない(Ghostty $GHOSTTY_TAG は $want_zig、nixpkgs は $have_zig)。flake.lock を戻すか、版を合わせる" >&2
+    exit 1
+    ;;
+esac
+
+# 手元の CPU 向けだけをビルドする(試作なので universal にしない)。翻訳は使わない
+(
+  cd "$src"
+  # zig はこのリポジトリの flake.lock の nixpkgs から取る(手元のレジストリで版が変わらないように)
+  nix shell --inputs-from "$root" nixpkgs#zig -c zig build \
+    -Dapp-runtime=none \
+    -Demit-xcframework=true \
+    -Dxcframework-target=native \
+    -Demit-macos-app=false \
+    -Doptimize=ReleaseFast \
+    -Di18n=false
+)
+
+rm -rf "$dest"
+mkdir -p "$(dirname "$dest")"
+cp -R "$src/macos/GhosttyKit.xcframework" "$dest"
+echo "置いた: $dest"
+
+rm -rf "$share"
+mkdir -p "$(dirname "$share")"
+cp -R "$src/zig-out/share" "$share"
+echo "置いた: $share"

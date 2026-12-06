@@ -1,0 +1,491 @@
+// ターミナルを1枚描く NSView。libghostty の surface を持ち、キー・IME・マウス・大きさを渡す。
+//
+// キーと IME の扱いは、Ghostty の macOS アプリ(MIT License、Copyright (c) 2024 Mitchell Hashimoto,
+// Ghostty contributors)の SurfaceView_AppKit.swift と NSEvent+Extension.swift から、試作に要る分だけ移した。
+// https://github.com/ghostty-org/ghostty/tree/v1.4.0/macos/Sources/Ghostty
+// Ghostty のライセンスの全文は app/ThirdParty/ghostty/LICENSE にある。
+
+import AppKit
+import GhosttyKit
+
+final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
+    private(set) var surface: ghostty_surface_t?
+    /// surface が起動するコマンド(PTY の持ち手につなぐ garenne-pty open)
+    private let command: String
+    private let workingDirectory: String?
+
+    /// IME で組み立て中の文
+    private var markedText = NSMutableAttributedString()
+    /// keyDown の中で interpretKeyEvents が確定させた文(keyDown の外では nil)
+    private var keyTextAccumulator: [String]?
+
+    /// ターミナルが閉じたいと言ってきたとき(中のプログラムが終わってキーが押された、など)。
+    /// ペインに載せたターミナルでは、そのペインを閉じる。nil ならウィンドウを閉じる
+    var onClose: (() -> Void)?
+    /// キーの受け手になったとき(クリックされた、など)。手前のペインを合わせるのに使う
+    var onFocus: (() -> Void)?
+
+    func closeRequested() {
+        if let onClose { onClose() } else { window?.close() }
+    }
+
+    /// 中のコマンドが終わったとき(引数は動いていたミリ秒。Ghostty はキーを押すまで待つ。それより先に閉じたいときに使う)
+    var onChildExited: ((UInt64) -> Void)?
+
+    init(command: String, workingDirectory: String?) {
+        self.command = command
+        self.workingDirectory = workingDirectory
+        super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        Self.liveViews.add(self)
+    }
+
+    /// 生きている view(弱く持つ)。主スレッドでだけ触る
+    private static let liveViews = NSHashTable<TerminalNSView>.weakObjects()
+
+    /// 番地から、生きている view を探す(解放済みなら nil)。主スレッドで呼ぶ
+    static func live(_ key: UInt?) -> TerminalNSView? {
+        guard let key else { return nil }
+        return liveViews.allObjects.first { UInt(bitPattern: Unmanaged.passUnretained($0).toOpaque()) == key }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("使わない") }
+
+    deinit {
+        if let surface { ghostty_surface_free(surface) }
+    }
+
+    static func from(_ userdata: UnsafeMutableRawPointer?) -> TerminalNSView? {
+        guard let userdata else { return nil }
+        return Unmanaged<TerminalNSView>.fromOpaque(userdata).takeUnretainedValue()
+    }
+
+    // MARK: - surface を作る
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard surface == nil, let window, let app = GhosttyRuntime.shared.app else { return }
+        var cfg = ghostty_surface_config_new()
+        cfg.platform_tag = GHOSTTY_PLATFORM_MACOS
+        cfg.platform = ghostty_platform_u(macos: ghostty_platform_macos_s(
+            nsview: Unmanaged.passUnretained(self).toOpaque()))
+        cfg.userdata = Unmanaged.passUnretained(self).toOpaque()
+        cfg.scale_factor = window.backingScaleFactor
+        surface = command.withCString { cmd in
+            (workingDirectory ?? "").withCString { wd in
+                cfg.command = cmd
+                if workingDirectory != nil { cfg.working_directory = wd }
+                return ghostty_surface_new(app, &cfg)
+            }
+        }
+        // 大きさを伝えるまでのあいだ、前の絵を引き伸ばさずに左上に置く
+        layer?.contentsGravity = .topLeft
+        updateSize()
+        updateTrackingAreas()
+        // キーの受け手は、載せた側(ペイン)が決める(ペインが何枚もあるときに、最後に作ったものが奪わないように)。
+        // 作ったばかりの surface には、いま受け手かどうかを伝えておく(手前でないペインがカーソルを手前の形で描かないように)
+        if let surface { ghostty_surface_set_focus(surface, window.isKeyWindow && window.firstResponder === self) }
+        // ウィンドウやアプリが前から外れたら、ターミナルにもフォーカスを失ったと伝える(vim の FocusLost など)
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(windowKeyChanged), name: name, object: window)
+        }
+    }
+
+    @objc private func windowKeyChanged() {
+        guard let surface, let window else { return }
+        ghostty_surface_set_focus(surface, window.isKeyWindow && window.firstResponder === self)
+    }
+
+    // MARK: - 大きさ
+
+    /// 大きさを伝える予定(サイドバーの開け閉めのように、1コマごとに大きさが変わるあいだは伝えず、
+    /// 止まってから一度だけ伝える。毎コマ伝えると、PTY の大きさが変わるたびに中のプログラムが描き直して引っかかる)
+    private var pendingSize: DispatchWorkItem?
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        pendingSize?.cancel()
+        // ウィンドウを手で引き伸ばしているあいだは、すぐに伝える(Ghostty と同じ振る舞い)
+        if inLiveResize {
+            updateSize()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in self?.updateSize() }
+        pendingSize = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        if let window {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.contentsScale = window.backingScaleFactor
+            CATransaction.commit()
+        }
+        guard let surface, frame.width > 0, frame.height > 0 else { return }
+        let fb = convertToBacking(frame)
+        ghostty_surface_set_content_scale(surface, fb.width / frame.width, fb.height / frame.height)
+        updateSize()
+    }
+
+    private func updateSize() {
+        pendingSize = nil
+        guard let surface else { return }
+        let scaled = convertToBacking(bounds.size)
+        ghostty_surface_set_size(surface, UInt32(scaled.width), UInt32(scaled.height))
+    }
+
+    // MARK: - フォーカス
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok, let surface { ghostty_surface_set_focus(surface, true) }
+        if ok { onFocus?() }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok, let surface { ghostty_surface_set_focus(surface, false) }
+        return ok
+    }
+
+    // MARK: - メニューの編集(コピー・貼り付け・すべて選択)
+
+    // Edit メニューの項目からも、Ghostty の束ねの action を呼ぶ(Cmd+C・Cmd+V をメニューが取っても効くように)
+    @objc func copy(_ sender: Any?) { bindingAction("copy_to_clipboard") }
+    @objc func paste(_ sender: Any?) { bindingAction("paste_from_clipboard") }
+    @objc override func selectAll(_ sender: Any?) { bindingAction("select_all") }
+
+    private func bindingAction(_ action: String) {
+        guard let surface else { return }
+        _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
+    }
+
+    // MARK: - キー
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // Cmd+C・Cmd+V など、Ghostty のキーの束ね(binding)に当たるものは、メニューより先にターミナルに渡す
+        guard event.type == .keyDown, window?.firstResponder === self, let surface else { return false }
+        // Ctrl+Return と Ctrl+/ は、AppKit が鍵の代わりとして飲み込むので、ターミナルに渡す(Ghostty と同じ)
+        if event.modifierFlags.contains(.control),
+           ["\r", "/"].contains(event.charactersIgnoringModifiers ?? "") {
+            keyDown(with: event)
+            return true
+        }
+        // メニューにある鍵(Cmd+Q・Cmd+W など)は、メニューに先に渡す。Ghostty の束ねのうち、
+        // この画面が扱わない action(新しいタブなど)で、メニューの鍵が効かなくならないように
+        if event.modifierFlags.contains(.command), NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
+            return true
+        }
+        var ev = keyEvent(event, GHOSTTY_ACTION_PRESS)
+        var flags = ghostty_binding_flags_e(0)
+        let isBinding = (event.characters ?? "").withCString { ptr in
+            ev.text = ptr
+            return ghostty_surface_key_is_binding(surface, ev, &flags)
+        }
+        guard isBinding else { return false }
+        keyDown(with: event)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard let surface else {
+            interpretKeyEvents([event])
+            return
+        }
+        // option を alt として扱うかなどの設定に合わせて、文に訳すときの修飾キーを決める(Ghostty と同じ)
+        let translationGhostty = Self.eventModifierFlags(
+            ghostty_surface_key_translation_mods(surface, Self.ghosttyMods(event.modifierFlags)))
+        var translationMods = event.modifierFlags
+        for flag in [NSEvent.ModifierFlags.shift, .control, .option, .command] {
+            if translationGhostty.contains(flag) { translationMods.insert(flag) } else { translationMods.remove(flag) }
+        }
+        // 修飾キーが同じなら、元の event をそのまま使う(韓国語などの IME のため。Ghostty の注記どおり)
+        let translationEvent: NSEvent
+        if translationMods == event.modifierFlags {
+            translationEvent = event
+        } else {
+            translationEvent = NSEvent.keyEvent(
+                with: event.type,
+                location: event.locationInWindow,
+                modifierFlags: translationMods,
+                timestamp: event.timestamp,
+                windowNumber: event.windowNumber,
+                context: nil,
+                characters: event.characters(byApplyingModifiers: translationMods) ?? "",
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers ?? "",
+                isARepeat: event.isARepeat,
+                keyCode: event.keyCode) ?? event
+        }
+
+        let action = event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS
+        let markedBefore = markedText.length > 0
+        keyTextAccumulator = []
+        defer { keyTextAccumulator = nil }
+
+        // IME を通す。確定した文は insertText で keyTextAccumulator に入る
+        interpretKeyEvents([translationEvent])
+        syncPreedit(clearIfNeeded: markedBefore)
+
+        if let list = keyTextAccumulator, !list.isEmpty {
+            // IME が文を確定させた(日本語の変換の確定など)。確定した文をキーの文として送る
+            for text in list {
+                sendKey(action, event: event, translationMods: translationMods, text: text, composing: false)
+            }
+        } else {
+            // 組み立て中か、組み立てを今やめたなら、端末にはキーとして送らない合図(composing)を付ける
+            let composing = markedText.length > 0 || markedBefore
+            sendKey(action, event: event, translationMods: translationMods,
+                    text: Self.ghosttyCharacters(translationEvent), composing: composing)
+        }
+    }
+
+    /// 修飾キーだけの押し下げと離し(Kitty のキーの決まりや、Cmd を押したときのリンクの強調に要る)
+    override func flagsChanged(with event: NSEvent) {
+        guard markedText.length == 0 else { return }
+        // 押されたか離されたかは、左右それぞれの印で見る(左を押したまま右を離したときも、右の離しを伝えるため)
+        let device: Int32
+        switch event.keyCode {
+        case 0x38: device = NX_DEVICELSHIFTKEYMASK
+        case 0x3C: device = NX_DEVICERSHIFTKEYMASK
+        case 0x3B: device = NX_DEVICELCTLKEYMASK
+        case 0x3E: device = NX_DEVICERCTLKEYMASK
+        case 0x3A: device = NX_DEVICELALTKEYMASK
+        case 0x3D: device = NX_DEVICERALTKEYMASK
+        case 0x37: device = NX_DEVICELCMDKEYMASK
+        case 0x36: device = NX_DEVICERCMDKEYMASK
+        case 0x39:
+            let caps = event.modifierFlags.contains(.capsLock) ? GHOSTTY_ACTION_PRESS : GHOSTTY_ACTION_RELEASE
+            sendKey(caps, event: event, translationMods: nil, text: nil, composing: false)
+            return
+        default: return
+        }
+        let pressed = event.modifierFlags.rawValue & UInt(device) != 0
+        let action = pressed ? GHOSTTY_ACTION_PRESS : GHOSTTY_ACTION_RELEASE
+        sendKey(action, event: event, translationMods: nil, text: nil, composing: false)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        sendKey(GHOSTTY_ACTION_RELEASE, event: event, translationMods: nil, text: nil, composing: false)
+    }
+
+    private func sendKey(
+        _ action: ghostty_input_action_e,
+        event: NSEvent,
+        translationMods: NSEvent.ModifierFlags?,
+        text: String?,
+        composing: Bool
+    ) {
+        guard let surface else { return }
+        var ev = keyEvent(event, action, translationMods: translationMods)
+        ev.composing = composing
+        if let text, !text.isEmpty, !composing {
+            text.withCString { ptr in
+                ev.text = ptr
+                _ = ghostty_surface_key(surface, ev)
+            }
+        } else {
+            _ = ghostty_surface_key(surface, ev)
+        }
+    }
+
+    /// NSEvent から libghostty のキーの event を作る(text と composing は呼ぶ側が決める。Ghostty と同じ)
+    private func keyEvent(
+        _ event: NSEvent,
+        _ action: ghostty_input_action_e,
+        translationMods: NSEvent.ModifierFlags? = nil
+    ) -> ghostty_input_key_s {
+        var ev = ghostty_input_key_s()
+        ev.action = action
+        ev.keycode = UInt32(event.keyCode)
+        ev.text = nil
+        ev.composing = false
+        ev.mods = Self.ghosttyMods(event.modifierFlags)
+        // control と command は文の組み立てに効かない、とみなす(Ghostty の経験則)
+        ev.consumed_mods = Self.ghosttyMods((translationMods ?? event.modifierFlags).subtracting([.control, .command]))
+        ev.unshifted_codepoint = 0
+        if event.type == .keyDown || event.type == .keyUp,
+           let chars = event.characters(byApplyingModifiers: []),
+           let scalar = chars.unicodeScalars.first {
+            ev.unshifted_codepoint = scalar.value
+        }
+        return ev
+    }
+
+    /// 端末に送る文。制御文字1つなら control を外した文にし(符号化は libghostty がする)、
+    /// 機能キーの私用領域の文字は送らない(Ghostty と同じ)
+    private static func ghosttyCharacters(_ event: NSEvent) -> String? {
+        guard let characters = event.characters else { return nil }
+        if characters.count == 1, let scalar = characters.unicodeScalars.first {
+            if scalar.value < 0x20 {
+                return event.characters(byApplyingModifiers: event.modifierFlags.subtracting(.control))
+            }
+            if scalar.value >= 0xF700 && scalar.value <= 0xF8FF { return nil }
+        }
+        return characters
+    }
+
+    static func ghosttyMods(_ flags: NSEvent.ModifierFlags) -> ghostty_input_mods_e {
+        var mods = GHOSTTY_MODS_NONE.rawValue
+        if flags.contains(.shift) { mods |= GHOSTTY_MODS_SHIFT.rawValue }
+        if flags.contains(.control) { mods |= GHOSTTY_MODS_CTRL.rawValue }
+        if flags.contains(.option) { mods |= GHOSTTY_MODS_ALT.rawValue }
+        if flags.contains(.command) { mods |= GHOSTTY_MODS_SUPER.rawValue }
+        if flags.contains(.capsLock) { mods |= GHOSTTY_MODS_CAPS.rawValue }
+        // 右側の修飾キーの印(macos-option-as-alt = right などに要る。Ghostty と同じ)
+        let raw = flags.rawValue
+        if raw & UInt(NX_DEVICERSHIFTKEYMASK) != 0 { mods |= GHOSTTY_MODS_SHIFT_RIGHT.rawValue }
+        if raw & UInt(NX_DEVICERCTLKEYMASK) != 0 { mods |= GHOSTTY_MODS_CTRL_RIGHT.rawValue }
+        if raw & UInt(NX_DEVICERALTKEYMASK) != 0 { mods |= GHOSTTY_MODS_ALT_RIGHT.rawValue }
+        if raw & UInt(NX_DEVICERCMDKEYMASK) != 0 { mods |= GHOSTTY_MODS_SUPER_RIGHT.rawValue }
+        return ghostty_input_mods_e(mods)
+    }
+
+    static func eventModifierFlags(_ mods: ghostty_input_mods_e) -> NSEvent.ModifierFlags {
+        var flags = NSEvent.ModifierFlags()
+        if mods.rawValue & GHOSTTY_MODS_SHIFT.rawValue != 0 { flags.insert(.shift) }
+        if mods.rawValue & GHOSTTY_MODS_CTRL.rawValue != 0 { flags.insert(.control) }
+        if mods.rawValue & GHOSTTY_MODS_ALT.rawValue != 0 { flags.insert(.option) }
+        if mods.rawValue & GHOSTTY_MODS_SUPER.rawValue != 0 { flags.insert(.command) }
+        return flags
+    }
+
+    // MARK: - IME(NSTextInputClient)
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        unmarkText()
+        if keyTextAccumulator != nil {
+            keyTextAccumulator?.append(text)
+        } else if let surface {
+            // keyDown の外から来た文(音声入力など)は、そのまま貼る
+            text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
+        }
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if let attr = string as? NSAttributedString {
+            markedText = NSMutableAttributedString(attributedString: attr)
+        } else if let str = string as? String {
+            markedText = NSMutableAttributedString(string: str)
+        }
+        // keyDown の中なら、keyDown の終わりにまとめて伝える
+        if keyTextAccumulator == nil { syncPreedit() }
+    }
+
+    func unmarkText() {
+        if markedText.length > 0 {
+            markedText.mutableString.setString("")
+            syncPreedit()
+        }
+    }
+
+    /// 組み立て中の文を libghostty に伝える(画面に下線付きで出る)
+    private func syncPreedit(clearIfNeeded: Bool = true) {
+        guard let surface else { return }
+        if markedText.length > 0 {
+            let str = markedText.string
+            str.withCString { ghostty_surface_preedit(surface, $0, UInt(str.utf8.count)) }
+        } else if clearIfNeeded {
+            ghostty_surface_preedit(surface, nil, 0)
+        }
+    }
+
+    func hasMarkedText() -> Bool { markedText.length > 0 }
+
+    func markedRange() -> NSRange {
+        markedText.length > 0 ? NSRange(location: 0, length: markedText.length) : NSRange(location: NSNotFound, length: 0)
+    }
+
+    func selectedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
+
+    func characterIndex(for point: NSPoint) -> Int { 0 }
+
+    /// IME の候補の窓を出す場所(カーソルの位置)
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let surface, let window else { return .zero }
+        var x = 0.0, y = 0.0, w = 0.0, h = 0.0
+        ghostty_surface_ime_point(surface, &x, &y, &w, &h)
+        // libghostty は左上が原点。NSView は左下が原点
+        let viewRect = NSRect(x: x, y: frame.height - y, width: w, height: max(h, 1))
+        return window.convertToScreen(convert(viewRect, to: nil))
+    }
+
+    override func doCommand(by selector: Selector) {
+        // Enter や Backspace などは interpretKeyEvents から来るが、キーとして keyDown で送るので何もしない
+    }
+
+    // MARK: - マウス
+
+    override func updateTrackingAreas() {
+        trackingAreas.forEach { removeTrackingArea($0) }
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .inVisibleRect, .activeAlways],
+            owner: self, userInfo: nil))
+        super.updateTrackingAreas()
+    }
+
+    private func mouse(_ state: ghostty_input_mouse_state_e, _ button: ghostty_input_mouse_button_e, _ event: NSEvent) {
+        guard let surface else { return }
+        mouseMoved(with: event)
+        _ = ghostty_surface_mouse_button(surface, state, button, Self.ghosttyMods(event.modifierFlags))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, event)
+    }
+    override func mouseUp(with event: NSEvent) { mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event) }
+    override func rightMouseDown(with event: NSEvent) { mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT, event) }
+    override func rightMouseUp(with event: NSEvent) { mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_RIGHT, event) }
+    override func otherMouseDown(with event: NSEvent) {
+        if event.buttonNumber == 2 { mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_MIDDLE, event) }
+    }
+    override func otherMouseUp(with event: NSEvent) {
+        if event.buttonNumber == 2 { mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_MIDDLE, event) }
+    }
+    override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard let surface else { return }
+        let pos = convert(event.locationInWindow, from: nil)
+        ghostty_surface_mouse_pos(surface, pos.x, frame.height - pos.y, Self.ghosttyMods(event.modifierFlags))
+    }
+    override func mouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+    override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let surface else { return }
+        var x = event.scrollingDeltaX
+        var y = event.scrollingDeltaY
+        // トラックパッドの細かい量は、Ghostty と同じく 2 倍にして手触りを合わせる
+        if event.hasPreciseScrollingDeltas {
+            x *= 2
+            y *= 2
+        }
+        // 下位の 1 ビットが「細かい量」の印、その上の 3 ビットが慣性の段階(Ghostty と同じ詰め方)
+        let momentum: ghostty_input_mouse_momentum_e
+        switch event.momentumPhase {
+        case .began: momentum = GHOSTTY_MOUSE_MOMENTUM_BEGAN
+        case .stationary: momentum = GHOSTTY_MOUSE_MOMENTUM_STATIONARY
+        case .changed: momentum = GHOSTTY_MOUSE_MOMENTUM_CHANGED
+        case .ended: momentum = GHOSTTY_MOUSE_MOMENTUM_ENDED
+        case .cancelled: momentum = GHOSTTY_MOUSE_MOMENTUM_CANCELLED
+        case .mayBegin: momentum = GHOSTTY_MOUSE_MOMENTUM_MAY_BEGIN
+        default: momentum = GHOSTTY_MOUSE_MOMENTUM_NONE
+        }
+        let mods = ghostty_input_scroll_mods_t(
+            (event.hasPreciseScrollingDeltas ? 1 : 0) | (Int32(momentum.rawValue) << 1))
+        ghostty_surface_mouse_scroll(surface, x, y, mods)
+    }
+}

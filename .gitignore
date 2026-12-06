@@ -1,0 +1,5 @@
+/target
+/result
+/app/Frameworks
+/app/.build
+/app/.swiftpm

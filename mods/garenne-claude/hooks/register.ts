@@ -1,0 +1,449 @@
+// garenne の配達の mod(設計の文書の「6.」の「本体とエージェントのつなぎ方」の Claude Code)。
+//
+// 本体は知らせを PTY に打ち込まない。この mod が `garenne inbox --follow` で届いたことを知り、
+// 次のどれにも当たらないときに1回だけ、決まった文面の声かけを $.prompt.submit で渡す。
+//   - ターンが動いている(turn.start から turn.complete まで。主のループだけを見る)
+//   - 人が割り込んだあとで、人の次の1行がまだ来ていない(この待ちは本体が持つ)
+//   - 入力欄に人の下書きがある(数秒おきに読み直す)
+// 知らせの本文は渡さない。セッションが `garenne inbox` で読む。
+//
+// もう1つ、エージェントの状態(動いている・承認や答えを待っている・待っている)を `garenne status` で
+// PTY の持ち手に送る(画面の一覧に出す)。変わったときだけ、起きた順に送る。
+// garenne のセッションの印(GARENNE_SESSION_ID)が無ければ、何もしない。
+import type { Hook, Register } from 'claude-code'
+
+/** 声かけの文面。ほかのセッションが書いた文は入れない */
+export const NUDGE = '本体から知らせが届いた。`garenne inbox` で読む。'
+/** 下書きのために待っているあいだ、入力欄を読み直す間隔 */
+export const DRAFT_RECHECK_MS = 3000
+/** `garenne inbox --follow` が切れたときに、立て直すまで待つ時間 */
+const RESTART_MS = 2000
+/** 声かけを渡せなかったときに、次に試すまで待つ時間 */
+const RETRY_MS = 10_000
+
+type Status = { session: string; arrived: number; read: number; held: boolean }
+
+/** エージェントの状態(garenne status に渡すもの) */
+export type AgentState =
+  | { state: 'idle' | 'working' }
+  | { state: 'blocked'; kind: 'permission' | 'question'; msg?: string }
+
+/** 状態を送るのを待つ上限 */
+const STATUS_TIMEOUT_MS = 2000
+/** 承認を待つ説明の長さ */
+const STATUS_MSG_MAX = 120
+
+/** garenne status の引数 */
+export function statusArgs(st: AgentState): string[] {
+  const args = ['status', st.state]
+  if (st.state === 'blocked') {
+    args.push('--kind', st.kind)
+    if (st.msg) args.push('--msg', st.msg)
+  }
+  return args
+}
+
+/** 承認を待っているときの説明:Bash ならコマンドの1行目、ファイルの道具ならその場所、ほかは道具の名前 */
+export function permissionMsg(tool: string, input: unknown): string {
+  const o = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>
+  const str = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : undefined)
+  const detail = str('command')?.split('\n')[0] ?? str('file_path') ?? str('notebook_path') ?? str('url') ?? str('pattern')
+  // 文字(コードポイント)の単位で切る(絵文字の途中で切らないように)
+  const chars = Array.from(detail ? `${tool}: ${detail}` : tool)
+  return chars.length > STATUS_MSG_MAX ? `${chars.slice(0, STATUS_MSG_MAX - 1).join('')}…` : chars.join('')
+}
+
+type Ctx = Parameters<Hook<'session.start'>>[0]
+
+/** mod の手元の状態(読み込み直すと初めからになり、済んでいない知らせに声をかけ直す) */
+const s = {
+  session: undefined as string | undefined,
+  garenne: 'garenne',
+  busy: false,
+  held: false,
+  arrived: 0,
+  read: 0,
+  // ここより前の知らせについては、声かけを渡した(最初の状態で read にする)
+  nudgedUpto: undefined as number | undefined,
+  draftTimer: undefined as { cancel(): void } | undefined,
+  // 割り込みの待ちを、このセッションの mod が最後に本体へ知らせた値で持つ(未だなら undefined)。
+  // 待ちを変えるのはこの mod だけなので、知らせてからは手元の値が正しい。本体から届く状態は、
+  // 知らせる前に読まれた古いものでありうるので、手元の値があるあいだは held に使わない。
+  // 立ち上がったばかりで手元の値が無いときだけ、本体が持っている値(立て直す前の待ち)を使う
+  localHeld: undefined as boolean | undefined,
+  // 声かけを考えている最中(入力欄を読むあいだに、ほかの呼び出しが同じ知らせで声をかけないように)
+  nudging: false,
+  // 声かけを渡せなかったあと、しばらく間を置いている最中(すぐに繰り返さないように)
+  cooling: false,
+  // follow の世代。session.start のたびに上げ、古い follow は抜ける
+  generation: 0,
+  follow: undefined as ReturnType<Ctx['process']['spawn']> | undefined,
+  // follow を立て直したあと、まだ最初の状態行が来ていない
+  firstLine: true,
+  // follow を立て直したときの声かけ直しを、ターンや声かけが終わるまで持ち越している
+  renudgePending: false,
+  // 本体への turn の知らせが届かなかった(follow を立て直したときに、手元の待ちを知らせ直す)
+  unsynced: false,
+  // 本体への turn の知らせを、起きた順に1つずつ送る(割り込みと人の送信が逆順に届かないように)
+  turnChain: Promise.resolve() as Promise<void>,
+  // 最後に送ったエージェントの状態(変わったときだけ送る)と、送る順を保つ鎖
+  lastStatus: '',
+  statusChain: Promise.resolve() as Promise<void>,
+  // 人に問うている承認の数(道具ごと)。全部済むまで working に戻さない
+  asks: new Map<string, number>(),
+}
+
+function reset(): void {
+  s.draftTimer?.cancel()
+  void s.follow?.return({ code: null, signal: null })
+  Object.assign(s, {
+    session: undefined,
+    busy: false,
+    held: false,
+    arrived: 0,
+    read: 0,
+    nudgedUpto: undefined,
+    draftTimer: undefined,
+    localHeld: undefined,
+    nudging: false,
+    cooling: false,
+    follow: undefined,
+    firstLine: true,
+    renudgePending: false,
+    unsynced: false,
+    lastStatus: '',
+    asks: new Map<string, number>(),
+  })
+  s.generation++
+}
+
+function due(): boolean {
+  return (
+    !!s.session &&
+    !s.busy &&
+    !s.cooling &&
+    !s.held &&
+    s.arrived > s.read &&
+    (s.nudgedUpto === undefined || s.nudgedUpto < s.arrived)
+  )
+}
+
+/** 間を置いてから、また試す */
+function cool($: Ctx, gen: number): void {
+  if (gen !== s.generation || s.cooling) return
+  s.cooling = true
+  $.clock.after(RETRY_MS, () => {
+    if (gen !== s.generation) return
+    s.cooling = false
+    void tryNudge($)
+  })
+}
+
+async function tryNudge($: Ctx): Promise<void> {
+  if (s.nudging || !due()) return
+  s.nudging = true
+  const gen = s.generation
+  try {
+    let text: string
+    try {
+      text = (await $.prompt.read()).text
+    } catch (err) {
+      $.ui.log(`入力欄を読めない: ${String(err)}`, { to: 'debug' })
+      cool($, gen)
+      return
+    }
+    // 読むあいだに変わっていたら、やめる(変わったときに、また呼ばれる)
+    if (gen !== s.generation || !due()) return
+    // 空白や改行だけでも、人が打ち始めた下書きとして扱う
+    if (text !== '') {
+      s.draftTimer?.cancel()
+      s.draftTimer = $.clock.after(DRAFT_RECHECK_MS, () => {
+        s.draftTimer = undefined
+        void tryNudge($)
+      })
+      return
+    }
+    const before = s.nudgedUpto
+    s.nudgedUpto = s.arrived
+    try {
+      const r = await $.prompt.submit({ text: NUDGE })
+      // ほかの plugin に捨てられたら、渡せなかったのと同じに扱う
+      if (r.drop !== undefined) throw new Error(`捨てられた: ${String(r.drop)}`)
+    } catch (err) {
+      // 渡せなかったら、次の機会にまた声をかけられるよう戻す。すぐには繰り返さず、間を置く
+      if (gen === s.generation) s.nudgedUpto = before
+      cool($, gen)
+      $.ui.log(`声かけを渡せなかった: ${String(err)}`, { to: 'debug' })
+    }
+  } finally {
+    if (gen === s.generation) s.nudging = false
+  }
+  // 考えているあいだに見送った呼び出しの分を、ここで確かめ直す
+  if (gen === s.generation && due()) void tryNudge($)
+}
+
+/** 本体の状態の行の形を確かめる(形の違う行で、手元の位置を壊さないように) */
+export function isStatus(v: unknown): v is Status {
+  const o = v as Partial<Status> | null
+  return (
+    typeof o === 'object' &&
+    o !== null &&
+    typeof o.arrived === 'number' &&
+    typeof o.read === 'number' &&
+    typeof o.held === 'boolean'
+  )
+}
+
+/** 持ち越していた声かけ直しを、ターンや声かけの最中でなければ行う */
+function takeRenudge(): void {
+  if (s.renudgePending && !s.nudging && !s.busy) {
+    s.nudgedUpto = s.read
+    s.renudgePending = false
+  }
+}
+
+function apply($: Ctx, st: Status): void {
+  const wasHeld = s.held
+  if (s.firstLine) {
+    s.firstLine = false
+    // follow を立て直したあとの最初の状態で、前の turn の知らせが届いていなければ(本体が落ちていたなど)、
+    // 手元の最後の待ちを知らせ直す。届いていれば知らせ直さない(外から解かれた待ちを戻さないように)
+    if (s.unsynced && s.localHeld !== undefined && st.held !== s.localHeld) {
+      turnEvent($, s.localHeld ? 'interrupted' : 'human-line')
+    }
+    // 済んでいない知らせに声をかけ直す(設計の文書のとおり、重複しうる)
+    s.renudgePending = true
+  }
+  s.arrived = st.arrived
+  s.read = st.read
+  s.held = s.localHeld ?? st.held
+  if (s.nudgedUpto === undefined) s.nudgedUpto = s.read
+  takeRenudge()
+  // 割り込みの待ちが解けたら、まだ読まれていない知らせに声をかけ直す
+  // (声かけのターンそのものを人が止めた場合に、知らせが読まれないまま残らないように)
+  if (wasHeld && !s.held) s.nudgedUpto = s.read
+  void tryNudge($)
+}
+
+/** 人の送信か(入力欄の Enter、スマホやウェブからの送信)。裏のコマンドの終わりやほかの plugin の送信は違う */
+export function isHumanOrigin(origin: { kind: string } | undefined): boolean {
+  return origin?.kind === 'composer' || origin?.kind === 'bridge'
+}
+
+/** 人が1行送った:割り込みの待ちを解き、まだ読まれていない知らせに声をかけ直せるようにする */
+export function humanLine(st: { held: boolean; read: number; nudgedUpto?: number; localHeld?: boolean }): void {
+  st.localHeld = false
+  if (st.held) {
+    st.held = false
+    st.nudgedUpto = st.read
+  }
+}
+
+function turnEvent($: Ctx, event: 'interrupted' | 'human-line'): void {
+  // 宛て先は積んだときに決める(送る前に /clear で状態を捨てても、知らせは本体に届くように)
+  const session = s.session
+  const garenne = s.garenne
+  if (!session) return
+  s.turnChain = s.turnChain.then(() => sendTurn($, event, session, garenne))
+}
+
+/** 本体が固まっても、あとの知らせが止まり続けないよう期限を付ける */
+const TURN_TIMEOUT_MS = 10_000
+
+/** エージェントの状態を、変わったときだけ送る。失敗しても何もしない(画面に出すためだけのもの) */
+function sendStatus($: Ctx, st: AgentState): void {
+  if (!s.session) return
+  const args = statusArgs(st)
+  const key = args.join('\u0000')
+  if (key === s.lastStatus) return
+  s.lastStatus = key
+  const garenne = s.garenne
+  s.statusChain = s.statusChain
+    .then(() => $.process.run([garenne, ...args], { timeoutMs: STATUS_TIMEOUT_MS }))
+    .then(
+      () => {},
+      () => {},
+    )
+}
+
+/** その道具への承認の問いが1つ済んだ。classic.PermissionRequest は tool_use_id を持たず、答えで引数が
+ *  変わること(AskUserQuestion の答え、承認での書き換え)もあるので、道具ごとの数で見る。問うているものが
+ *  無くなったら、ターンの最中なら working、ターンの外(裏のサブエージェントの問い)なら idle に戻す */
+function settleAsk($: Ctx, tool: string): void {
+  const n = s.asks.get(tool)
+  if (n === undefined) return
+  if (n <= 1) s.asks.delete(tool)
+  else s.asks.set(tool, n - 1)
+  if (s.asks.size === 0) sendStatus($, { state: s.busy ? 'working' : 'idle' })
+}
+
+async function sendTurn($: Ctx, event: 'interrupted' | 'human-line', session: string, garenne: string): Promise<void> {
+  try {
+    const r = await $.process.run([garenne, 'turn', event], {
+      env: { GARENNE_SESSION_ID: session },
+      timeoutMs: TURN_TIMEOUT_MS,
+    })
+    if (r.exitCode !== 0) {
+      s.unsynced = true
+      $.ui.log(`garenne turn ${event} に失敗した: ${r.stderr.trim()}`, { to: 'debug' })
+    } else {
+      s.unsynced = false
+    }
+  } catch (err) {
+    s.unsynced = true
+    $.ui.log(`garenne turn ${event} を呼べない: ${String(err)}`, { to: 'debug' })
+  }
+}
+
+async function follow($: Ctx, id: string, gen: number): Promise<void> {
+  while (gen === s.generation) {
+    let rest = ''
+    let errText = ''
+    try {
+      const stream = $.process.spawn({ argv: [s.garenne, 'inbox', '--follow', '--session', id] })
+      s.follow = stream
+      s.firstLine = true
+      for await (const piece of stream) {
+        if (gen !== s.generation) break
+        if (piece.stream === 'stderr') {
+          errText = (errText + piece.text).slice(-2000)
+          continue
+        }
+        rest += piece.text
+        let i: number
+        while ((i = rest.indexOf('\n')) >= 0) {
+          const line = rest.slice(0, i)
+          rest = rest.slice(i + 1)
+          let st: unknown
+          try {
+            st = JSON.parse(line)
+          } catch {
+            st = undefined
+          }
+          if (!isStatus(st)) {
+            $.ui.log(`garenne の状態が読めない: ${line.slice(0, 200)}`, { to: 'debug' })
+            continue
+          }
+          apply($, st)
+        }
+      }
+    } catch (err) {
+      $.ui.log(`garenne inbox --follow を立てられない: ${String(err)}`, { to: 'debug' })
+    }
+    if (gen !== s.generation) break
+    if (errText) $.ui.log(`garenne inbox --follow が終わった: ${errText.trim()}`, { to: 'debug' })
+    await $.clock.sleep(RESTART_MS)
+  }
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    // 前の session.start の follow と状態は捨てる(/clear や resume のあとも、1つだけ動くように)
+    reset()
+    const gen = s.generation
+    const id = await $.env.get('GARENNE_SESSION_ID')
+    const bin = await $.env.get('GARENNE_BIN')
+    // 待つあいだに、ほかの session.start や session.end が作り直していたら、触らない
+    if (gen !== s.generation) return started
+    // garenne のセッションでなければ何もしない(全体に入ってしまっても動かないように)
+    if (!id) return started
+    s.session = id
+    s.garenne = bin || 'garenne'
+    // 立ち上がった直後は、人の入力を待っている(最初のプロンプトがあれば、すぐ turn.start で working になる)
+    if (!s.busy) sendStatus($, { state: 'idle' })
+    void follow($, id, gen)
+    return started
+  })
+
+  // /clear では、同じプロセスで会話が続き、session.start は来ない。follow と待ちはそのまま使い続け、
+  // まだ読まれていない知らせには、新しい会話で声をかけ直す
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear') {
+      const r = await next(e)
+      if (s.nudgedUpto !== undefined) s.nudgedUpto = s.read
+      void tryNudge($)
+      return r
+    }
+    reset()
+    return next(e)
+  })
+
+  // 主のループのターンだけを見る(サブエージェントのターンは、入力欄の空きと関係ない)
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      s.busy = true
+      sendStatus($, { state: 'working' })
+    }
+    return next(e)
+  })
+
+  // 人に承認を問うとき(auto モードの分類器が決めるものは来ない)、承認を待っていると送る。問いの道具なら、
+  // 答えを待っている。tool.call や tool.run の hook は使わない(道具に当たる hook があると、WebFetch や
+  // WebSearch が裏に回れなくなるので)
+  on('classic.PermissionRequest', async ($, e, next) => {
+    const r = await next(e)
+    // ほかの hook や plugin がもう決めた問いは、人に回らない
+    const decided = (r as { decision?: unknown } | undefined)?.decision !== undefined
+    if (s.session && !decided) {
+      const question = e.tool_name === 'AskUserQuestion'
+      s.asks.set(e.tool_name, (s.asks.get(e.tool_name) ?? 0) + 1)
+      sendStatus($, {
+        state: 'blocked',
+        kind: question ? 'question' : 'permission',
+        msg: question ? undefined : permissionMsg(e.tool_name, e.tool_input),
+      })
+    }
+    return r
+  })
+
+  // 問うた道具が動き終わったら、その問いは済んだ(許されてから動き終わるまでは、blocked のまま。README の限界)
+  on('classic.PostToolUse', async ($, e, next) => {
+    const r = await next(e)
+    settleAsk($, e.tool_name)
+    return r
+  })
+  on('classic.PostToolUseFailure', async ($, e, next) => {
+    const r = await next(e)
+    settleAsk($, e.tool_name)
+    return r
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+    if (e.agentId === undefined) {
+      s.busy = false
+      s.asks.clear()
+      sendStatus($, { state: 'idle' })
+      // follow を立て直したときの声かけ直しを、ターンの最中に持ち越していた分
+      takeRenudge()
+      void tryNudge($)
+    }
+    return done
+  })
+
+  // 人が割り込んだ(Esc、承認を断る)。人の次の1行まで声かけを待たせる。巻き戻し(rewind)などは数えない。
+  // 割り込みは turn.complete より先に届くので、本体の答えを待たずに手元の待ちを立てる
+  on('classic.Interrupt', async ($, e, next) => {
+    const r = await next(e)
+    if (s.session && e.source === 'user' && (e.reason === 'stop' || e.reason === 'permission_denied')) {
+      s.held = true
+      s.localHeld = true
+      turnEvent($, 'interrupted')
+    }
+    return r
+  })
+
+  // 人の送信(入力欄の Enter、スマホやウェブからの送信)だけが、待ちを解く。
+  // 裏のコマンドが終わって始まったターンや、ほかの plugin の送信では解かない
+  on('prompt.submit', async ($, e, next) => {
+    const r = await next(e)
+    // 受け付けられた人の送信だけで、待ちを解く(ほかの plugin に捨てられた送信では解かない)
+    // 声かけは、この送信で始まる人のターンが終わってから(turn.complete で)考える
+    if (s.session && isHumanOrigin(e.origin) && r.drop === undefined) {
+      humanLine(s)
+      turnEvent($, 'human-line')
+    }
+    return r
+  })
+}

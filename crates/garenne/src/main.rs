@@ -1,0 +1,419 @@
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use garenne::proto::{Kind, MAX_BODY, Op, Status};
+use garenne::{client, codex, data_dir, server, socket_path};
+use std::io::Read;
+use tokio::io::AsyncBufReadExt;
+
+/// garenne の本体と CLI
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// 本体を動かす(前に出たまま動く)
+    Serve,
+    /// セッションに知らせを置く。本文は引数、無ければ標準入力から
+    Notify {
+        /// 宛て先のセッションの ID
+        #[arg(long)]
+        to: String,
+        #[arg(long, value_enum, default_value = "info")]
+        kind: Kind,
+        body: Vec<String>,
+    },
+    /// 自分(GARENNE_SESSION_ID)宛ての済んでいない知らせを読み、読んだところまでを済んだとする
+    Inbox {
+        /// JSON で出す
+        #[arg(long, conflicts_with = "follow")]
+        json: bool,
+        /// 読まずに、状態(届いた数・済んだ位置・割り込みの待ち)を変わるたびに1行の JSON で流す
+        #[arg(long)]
+        follow: bool,
+        /// 済んだことにせずに見る(画面や人が、セッションに届いた知らせを見るため。--session で宛て先を選ぶ)
+        #[arg(long, conflicts_with = "follow")]
+        peek: bool,
+        /// --follow と --peek で見るセッション(既定は自分)
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Codex とのつなぎ
+    Codex {
+        #[command(subcommand)]
+        cmd: CodexCmd,
+    },
+    /// ターンの出来事を本体に知らせる(Claude Code の mod が使う)
+    Turn {
+        #[arg(value_enum)]
+        event: TurnEvent,
+    },
+    /// エージェントのセッションを立て、ID を出す(ID と、知らせを受ける仕掛けは本体が用意する)
+    Start {
+        #[arg(value_enum)]
+        agent: garenne::session::Agent,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        /// 作業フォルダ(既定は今のフォルダ)
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+        /// 立てたら、そのままつなぐ
+        #[arg(long)]
+        attach: bool,
+        /// 最初のプロンプト
+        prompt: Vec<String>,
+    },
+    /// 本体が立てたセッションの一覧
+    Sessions {
+        /// JSON で出す
+        #[arg(long)]
+        json: bool,
+    },
+    /// 本体が立てたセッションを止める(止まっているものは、持ち手の一覧から外す)
+    Stop { id: String },
+    /// 本体が立てたセッションにつなぐ
+    Attach { id: String },
+    /// エージェントの状態を、PTY の持ち手に送る(hook が使う。garenne のセッションの外では何もしない)
+    /// (hook の失敗でエージェントを止めないよう、引数が違っても書かずに 0 で終わる)
+    Status {
+        /// idle・working・done・blocked・error・clear
+        state: String,
+        /// blocked の種類(permission・question・auth)。blocked では要る
+        #[arg(long)]
+        kind: Option<String>,
+        /// 短い説明(1行に詰め、長ければ切る)。- で始まってもよい
+        #[arg(long, allow_hyphen_values = true)]
+        msg: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+    },
+    /// PTY の持ち手として動く(試験で、garenne-pty の代わりに使う)
+    #[command(hide = true)]
+    PtyServe,
+}
+
+#[derive(Subcommand)]
+enum CodexCmd {
+    /// Codex を立てるときに渡す引数を、1行に1つずつ出す(SessionStart の hook と、その信頼の印の -c)
+    Args,
+    /// Codex の SessionStart の hook(標準入力の JSON から、Codex のスレッドを本体に届け出る)
+    SessionStart,
+    /// Codex の、エージェントの状態を送る hook(何も出力せず、いつも 0 で終わる)
+    Hook {
+        #[arg(value_enum)]
+        event: CodexHookEvent,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CodexHookEvent {
+    /// 人のプロンプトでターンが始まる:working
+    UserPromptSubmit,
+    /// 承認を問う:blocked permission
+    PermissionRequest,
+    /// 道具が動き終わった(承認されて動いた):working
+    PostToolUse,
+    /// ターンが終わった:idle
+    Stop,
+    /// 人が割り込んでターンを止めた:idle
+    Interrupt,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum TurnEvent {
+    /// 人がターンを割り込みで止めた(人の次の1行まで声かけを待たせる)
+    Interrupted,
+    /// 人が1行送った(割り込みの待ちを解く)
+    HumanLine,
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run().await {
+        eprintln!("garenne: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
+    let sock = socket_path();
+    let data = data_dir();
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        // hook が呼ぶ status は、引数が違っても 0 で終わる(hook の失敗でエージェントを止めないように)
+        Err(e)
+            if e.use_stderr()
+                && (std::env::args().nth(1).as_deref() == Some("status")
+                    || (std::env::args().nth(1).as_deref() == Some("codex")
+                        && std::env::args().nth(2).as_deref() == Some("hook"))) =>
+        {
+            return Ok(());
+        }
+        Err(e) => e.exit(),
+    };
+    match &cli.cmd {
+        Cmd::Serve => return server::serve(&sock, data).await,
+        Cmd::PtyServe => return garenne_pty::server::serve(&garenne_pty::socket_path()).await,
+        // 本体には頼まない(hook から速く終わるように)。失敗しても 0 で終わる
+        Cmd::Status { state, kind, msg, title } => {
+            use clap::ValueEnum;
+            let state = garenne::status::State::from_str(state, true).ok();
+            let kind = kind.as_deref().map(|k| garenne::status::BlockedKind::from_str(k, true).ok());
+            use garenne::status::State::Blocked;
+            let st = match (state, kind) {
+                (Some(Blocked), Some(Some(k))) => {
+                    Some(garenne::status::status(Blocked, Some(k), msg.as_deref(), title.as_deref()))
+                }
+                (Some(s), None) if s != Blocked => {
+                    Some(garenne::status::status(s, None, msg.as_deref(), title.as_deref()))
+                }
+                _ => None,
+            };
+            // 違えば何もしない(セッションの端末に出さないよう、黙る)
+            if let Some(st) = st {
+                garenne::status::send(st).await;
+            }
+            return Ok(());
+        }
+        Cmd::Codex { cmd: CodexCmd::Args } => {
+            let session = client::caller_session();
+            // Codex が立ってから hook の届け出で断られるより先に、ここで断る
+            if let Some(id) = &session
+                && !garenne::valid_session_id(id)
+            {
+                bail!("セッションの ID に使えない: {id:?}");
+            }
+            for a in codex::args(&std::env::current_exe()?, session.as_deref())? {
+                println!("{a}");
+            }
+            return Ok(());
+        }
+        Cmd::Codex { cmd: CodexCmd::Hook { event } } => {
+            // 標準入力の JSON を読む(読めなくても状態は送る)。何も出力しない(PermissionRequest の出力は、
+            // Codex に承認の答えとして読まれるので)
+            // 読み終えるのを待つのは 1 秒まで(Codex が標準入力を閉じなくても、状態は送る)
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut raw = String::new();
+                let _ = std::io::stdin().take(1 << 20).read_to_string(&mut raw);
+                let _ = tx.send(raw);
+            });
+            let raw = rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap_or_default();
+            let input: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+            use garenne::status::{BlockedKind, State, status};
+            let st = match event {
+                CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse => {
+                    status(State::Working, None, None, None)
+                }
+                CodexHookEvent::PermissionRequest => {
+                    let msg = codex::permission_msg(&input);
+                    status(State::Blocked, Some(BlockedKind::Permission), Some(&msg), None)
+                }
+                CodexHookEvent::Stop | CodexHookEvent::Interrupt => status(State::Idle, None, None, None),
+            };
+            garenne::status::send(st).await;
+            return Ok(());
+        }
+        Cmd::Codex { cmd: CodexCmd::SessionStart } => {
+            // hook の失敗で Codex を止めないよう、いつも 0 で終わる(うまくいかなければ知らせるだけ)
+            if let Err(e) = codex_session_start(&sock, &data).await {
+                eprintln!("garenne: Codex のスレッドを届け出られない: {e:#}");
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    client::ensure_server(&sock, &data).await?;
+    match cli.cmd {
+        Cmd::Serve | Cmd::Codex { .. } | Cmd::PtyServe | Cmd::Status { .. } => unreachable!(),
+        Cmd::Notify { to, kind, body } => {
+            if body.is_empty() && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
+                bail!("本文が無い(引数か標準入力で渡す)");
+            }
+            let body = if body.is_empty() {
+                let mut raw = Vec::new();
+                std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("本文を読めない")?;
+                if raw.len() > MAX_BODY {
+                    bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
+                }
+                String::from_utf8(raw).context("本文が UTF-8 でない")?
+            } else {
+                body.join(" ")
+            };
+            if body.trim().is_empty() {
+                bail!("本文が空");
+            }
+            if body.len() > MAX_BODY {
+                bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
+            }
+            client::request(&sock, Op::Notify { to, kind, body }).await?;
+            Ok(())
+        }
+        Cmd::Inbox { follow: true, session, .. } => {
+            let session = session
+                .or_else(client::caller_session)
+                .with_context(|| format!("見るセッションが無い(--session か {})", garenne::SESSION_ENV))?;
+            let (res, mut rd) = client::request(&sock, Op::Follow { session }).await?;
+            print_status(&res.status.context("本体が状態を返さなかった")?)?;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if rd.read_line(&mut line).await? == 0 {
+                    bail!("本体が切った");
+                }
+                let st: Status = serde_json::from_str(&line).context("本体の状態が読めない")?;
+                print_status(&st)?;
+            }
+        }
+        Cmd::Inbox { peek: true, session, json, .. } => {
+            let session = session
+                .or_else(client::caller_session)
+                .with_context(|| format!("見るセッションが無い(--session か {})", garenne::SESSION_ENV))?;
+            let (res, _) = client::request(&sock, Op::Peek { session }).await?;
+            print_notices(&res.notices.unwrap_or_default(), json, false)
+        }
+        Cmd::Inbox { session: Some(_), .. } => bail!("--session は --follow か --peek と使う"),
+        Cmd::Inbox { json, .. } => {
+            let (res, _) = client::request(&sock, Op::Inbox).await?;
+            print_notices(&res.notices.unwrap_or_default(), json, true)
+        }
+        Cmd::Turn { event } => {
+            let op = match event {
+                TurnEvent::Interrupted => Op::Interrupted,
+                TurnEvent::HumanLine => Op::HumanLine,
+            };
+            client::request(&sock, op).await?;
+            Ok(())
+        }
+        Cmd::Start { agent, model, effort, cwd, attach, prompt } => {
+            let cwd = match cwd {
+                Some(c) => std::path::absolute(c)?,
+                None => std::env::current_dir()?,
+            };
+            let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
+            // 呼んだ人の環境を渡す(UTF-8 でないものは落とす)。本体が認証の変数を外し、セッションの印を入れる
+            let env =
+                std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+            let (cols, rows) = garenne_pty::client::terminal_size();
+            let prompt = (!prompt.is_empty()).then(|| prompt.join(" "));
+            let (res, _) =
+                client::request(&sock, Op::Start { agent, model, effort, prompt, cwd, env, cols, rows }).await?;
+            let id = res.session.context("本体が ID を返さなかった")?;
+            if !attach {
+                println!("{id}");
+                return Ok(());
+            }
+            eprintln!("garenne: {id} を立てた");
+            attach_to(&sock, &id).await
+        }
+        Cmd::Sessions { json } => {
+            let (res, _) = client::request(&sock, Op::Sessions).await?;
+            let list = res.sessions.unwrap_or_default();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for s in &list {
+                    let state = match (s.rec.stopped, s.state.as_str(), s.exit) {
+                        (_, "exited", Some(c)) => format!("exited({c})"),
+                        (true, "running", _) => "stopping".into(),
+                        (_, st, _) => st.into(),
+                    };
+                    println!("{}\t{}\t{}\t{}", s.rec.id, s.rec.agent.name(), state, visible(&s.rec.cwd));
+                }
+            }
+            Ok(())
+        }
+        Cmd::Stop { id } => {
+            client::request(&sock, Op::Stop { id }).await?;
+            Ok(())
+        }
+        Cmd::Attach { id } => attach_to(&sock, &id).await,
+    }
+}
+
+/// 本体が立てたセッションの持ち手につなぎ、離れるか終わるまで待つ。終わったら、その終了コードで終わる
+async fn attach_to(sock: &std::path::Path, id: &str) -> Result<()> {
+    let (res, _) = client::request(sock, Op::Sessions).await?;
+    let s = res
+        .sessions
+        .unwrap_or_default()
+        .into_iter()
+        .find(|s| s.rec.id == id)
+        .with_context(|| format!("本体が立てたセッションに無い: {id}"))?;
+    if let Some(code) = garenne_pty::client::attach(std::path::Path::new(&s.rec.pty_sock), &s.rec.pty).await? {
+        std::process::exit(code as i32);
+    }
+    Ok(())
+}
+
+/// 知らせを出す。`marked` は、読んだところまでを済んだとしたか
+fn print_notices(notices: &[garenne::proto::Notice], json: bool, marked: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(notices)?);
+    } else if notices.is_empty() {
+        println!("済んでいない知らせは無い。");
+    } else {
+        let note = if marked { "ここまでを済んだとした" } else { "済んだことにはしていない" };
+        println!("知らせ {} 件({note})", notices.len());
+        for n in notices {
+            println!("\n--- #{} {} から({}) ---", n.seq, n.from, kind_name(n.kind));
+            // 本文の行には印を付ける(本文の中に見出しに似た行を書いて、別の知らせに見せかけられないように)
+            for l in visible(n.body.trim_end()).lines() {
+                println!("│ {l}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 端末の制御文字を見える形にする(本文で画面を消したり、見出しを書き換えたりできないように)。改行とタブは通す
+fn visible(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| {
+            // 書式の文字(向きの上書き、幅の無い文字など)も、見えている文と中身がずれるので見える形にする
+            let format =
+                matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+            if (c.is_control() && c != '\n' && c != '\t') || format {
+                c.escape_unicode().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
+}
+
+/// Codex の SessionStart の hook:標準入力の JSON の session_id を、このセッションの Codex のスレッドとして届け出る
+async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> Result<()> {
+    // garenne のセッションでなければ何もしない(全体に入ってしまっても動かないように)
+    if client::caller_session().is_none() {
+        return Ok(());
+    }
+    let mut raw = String::new();
+    std::io::stdin().take(1 << 20).read_to_string(&mut raw)?;
+    let input: serde_json::Value = serde_json::from_str(&raw).context("hook の入力が読めない")?;
+    let thread = input.get("session_id").and_then(|v| v.as_str()).context("hook の入力に session_id が無い")?;
+    client::ensure_server(sock, data).await?;
+    client::request(sock, Op::RegisterCodex { thread: thread.to_string() }).await?;
+    Ok(())
+}
+
+fn kind_name(k: Kind) -> &'static str {
+    match k {
+        Kind::Info => "知らせ",
+        Kind::Report => "報告",
+        Kind::Question => "質問",
+    }
+}
+
+fn print_status(st: &Status) -> Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{}", serde_json::to_string(st)?)?;
+    out.flush()?;
+    Ok(())
+}

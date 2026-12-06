@@ -1,0 +1,344 @@
+import AppKit
+import SwiftUI
+
+/// garenne の画面(試作)。左に、画面のシェルと、本体が立てたセッションを並べる。右に、選んだもののターミナルを1枚出す。
+/// 画面のシェルは、PTY の持ち手のセッション(ID は terminal.id に覚える)。本体が立てたセッションには `garenne attach` でつなぐ。
+/// 画面を閉じても、選び替えても、持ち手の中のセッションは生き残る。
+@main
+struct GarenneApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+
+    init() {
+        // 画面は誰のセッションでもない(エージェントのシェルから立てても、その ID で本体に頼まないように。
+        // 画面のシェルとつなぐ子にも渡さない)
+        unsetenv("GARENNE_SESSION_ID")
+    }
+
+    var body: some Scene {
+        // ウィンドウは1枚だけ(同じセッションに2枚つなぐと、片方の大きさがもう片方を描き直させるので。
+        // ペインの間でも、同じセッションは1つのペインにしか開かない)
+        Window("garenne", id: "main") {
+            MainView()
+        }
+        .commands {
+            // メニューの鍵は、ターミナルより先に効く(TerminalNSView.performKeyEquivalent)。
+            // ⌘W はウィンドウでなくペインを閉じる
+            CommandGroup(replacing: .newItem) {
+                Button("新しいワークスペース") { Workspace.shared.newSpace() }.keyboardShortcut("n")
+                Button("右に分ける") { Workspace.shared.split(.horizontal) }.keyboardShortcut("d")
+                Button("下に分ける") { Workspace.shared.split(.vertical) }.keyboardShortcut("d", modifiers: [.command, .shift])
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("ペインを閉じる") { Workspace.shared.closeFocused() }.keyboardShortcut("w")
+            }
+            CommandMenu("ペイン") {
+                Button("次のペイン") { Workspace.shared.moveFocus(1) }.keyboardShortcut("]")
+                Button("前のペイン") { Workspace.shared.moveFocus(-1) }.keyboardShortcut("[")
+                Divider()
+                ForEach(1...9, id: \.self) { n in
+                    Button("ワークスペース \(n)") { Workspace.shared.switchTo(index: n - 1) }
+                        .keyboardShortcut(KeyEquivalent(Character("\(n)")))
+                }
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // swift run で .app の外から動かしても、前に出る普通のアプリとして振る舞う
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        _ = GhosttyRuntime.shared
+        Launch.finishClosing()
+        #if DEBUG
+        SelfTest.run()
+        #endif
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // まとめて書き出すのを待たずに、並べ方を保つ
+        MainActor.assumeIsolated { Workspace.shared.flush() }
+    }
+}
+
+struct MainView: View {
+    @StateObject private var model = SessionsModel()
+    @ObservedObject private var ws = Workspace.shared
+
+    var body: some View {
+        NavigationSplitView {
+            SessionList(model: model)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 260)
+        } detail: {
+            PaneNodeView(node: ws.root, model: model)
+                // サイドバーとツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
+                .ignoresSafeArea(edges: .bottom)
+                // 最小の幅は分割ビューの全体ではなく、右の列に付ける(全体に付けると、サイドバーの出し入れが
+                // 引っかかることが知られている)
+                .frame(minWidth: 420, minHeight: 360)
+        }
+        .onAppear {
+            model.watched = ws.openSessions
+            model.visible = ws.visibleSessions
+        }
+        .onChange(of: ws.openSessions) { _, v in model.watched = v }
+        .onChange(of: ws.visibleSessions) { _, v in model.visible = v }
+    }
+}
+
+/// ターミナルが起動するコマンドを組み立てる
+enum Launch {
+    /// 前からある画面のシェルのキー(ID のファイルは terminal.id のまま)
+    static let mainShell = "main"
+
+    static func command(for content: PaneContent) -> String {
+        switch content {
+        case .shell(let key): command(shell: key)
+        case .session(let id): command(attach: id)
+        }
+    }
+
+    /// 本体が立てたそのセッションにつなぐ
+    static func command(attach id: String) -> String {
+        guard let garenne = binary("garenne", envKey: "GARENNE_BIN") else {
+            return message("garenne が見つからない。リポジトリで nix build .#garenne を流すか、GARENNE_BIN=<garenne の場所> を付けて起動する")
+        }
+        return [garenne, "attach", id].map(shellQuote).joined(separator: " ")
+    }
+
+    static func message(_ msg: String) -> String {
+        // 終了コードは garenne-pty 自身の失敗と同じ 125 にする(シェルのペインでも閉じずに、案内を読めるように)
+        ["/bin/sh", "-c", "printf '%s\\n' \"$0\"; exit 125", msg].map(shellQuote).joined(separator: " ")
+    }
+
+    /// garenne-pty open --id-file <画面の ID のファイル> -- <シェル> -l。libghostty はこれをシェルの文として起動する
+    static func command(shell key: String) -> String {
+        guard let pty = binary("garenne-pty", envKey: "GARENNE_PTY") else {
+            // 見つからなければ、何をすればよいかをターミナルに出す
+            return message("garenne-pty が見つからない。リポジトリで nix build .#garenne を流すか、"
+                + "GARENNE_PTY=<garenne-pty の場所> を付けて起動する")
+        }
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        return [pty, "open", "--id-file", idFile(shell: key), "--", shell, "-l"].map(shellQuote).joined(separator: " ")
+    }
+
+    /// 画面のものを置くところ($XDG_STATE_HOME/garenne/screen)
+    static func stateDir() -> String {
+        let env = ProcessInfo.processInfo.environment
+        let state = env["XDG_STATE_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+            ?? (NSHomeDirectory() + "/.local/state")
+        return "\(state)/garenne/screen"
+    }
+
+    /// 画面のシェルがつなぐセッションの ID を覚えるファイル。セッションに名前は無く、どれが画面のものかは画面が覚える
+    static func idFile(shell key: String) -> String {
+        stateDir() + (key == mainShell ? "/terminal.id" : "/terminal-\(key).id")
+    }
+
+    /// 閉じたシェルのペインの、持ち手のセッションを止めて、ID のファイルを消す。
+    /// 片付けの記録(キー)を、その場で先に書く(途中でアプリが終わっても、次に立ち上げたときに続ける)。
+    /// 記録が残っているあいだは、そのキーを新しいシェルに使い直さない(同じ ID のファイルを読んで、新しい
+    /// シェルを止めてしまわないように)
+    static func killShell(_ key: String) {
+        Closing.add(key)
+        DispatchQueue.global().async { cleanUp(key) }
+    }
+
+    /// シェルのペインの子が終わったとき、そのシェルが持ち手の中で終わったか(終了コードが記録されているか)を
+    /// 確かめて、主スレッドで答える。持ち手とやりとりできない・ID が分からないときは false
+    static func shellEnded(_ key: String, answer: @escaping @MainActor (Bool) -> Void) {
+        let file = idFile(shell: key)
+        DispatchQueue.global().async {
+            var ended = false
+            if let pty = binary("garenne-pty", envKey: "GARENNE_PTY"),
+               let id = (try? String(contentsOfFile: file, encoding: .utf8))?
+                   .trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty,
+               let out = run(pty, ["list"]),
+               let list = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [[String: Any]] {
+                // 終了コードが記録されているか、一覧から外れている(持ち手は終わったものを新しい順に少しだけ残す)
+                let s = list.first { $0["id"] as? String == id }
+                ended = s == nil || s?["exit"] is NSNumber
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { answer(ended) } }
+        }
+    }
+
+    /// 前に立ち上げていたときに片付け終わらなかったシェルを、片付け直す
+    @MainActor
+    static func finishClosing() {
+        // 並べ方に無いシェルの ID のファイル(並べ方を書き出す前に落ちた、並べ方が読めなかった、など)も片付けに回す
+        let used = Set(Workspace.shared.spaces.flatMap { $0.root.panes }.compactMap {
+            if case .shell(let k) = $0.content { k } else { nil }
+        })
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: stateDir())) ?? [] {
+            let key: String? = name == "terminal.id" ? mainShell
+                : (name.hasPrefix("terminal-") && name.hasSuffix(".id")
+                    ? String(name.dropFirst("terminal-".count).dropLast(".id".count)) : nil)
+            if let key, !used.contains(key) { Closing.add(key) }
+        }
+        let keys = Closing.all()
+        guard !keys.isEmpty else { return }
+        DispatchQueue.global().async { keys.forEach(cleanUp) }
+    }
+
+    /// キーのシェルを片付ける。済めば記録を消す。持ち手とやりとりできなければ、記録を残して次に回す
+    private static func cleanUp(_ key: String) {
+        let file = idFile(shell: key)
+        // garenne-pty が見つからなければ、記録を残して次に立ち上げたときにやり直す(一時的に見つからないだけで、
+        // 止めるべきシェルを忘れないように)
+        guard let pty = binary("garenne-pty", envKey: "GARENNE_PTY") else { return }
+        // 立ち上がりの途中なら、ID のファイルができるのを待つ(10 秒まで。できなければ、立てる前に終わった)
+        var exists = false
+        for _ in 0..<50 {
+            if FileManager.default.fileExists(atPath: file) {
+                exists = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        guard exists else {
+            forget(key)
+            return
+        }
+        // garenne-pty open は、ID を書き終えるまで ID のファイルに鍵をかけている。同じ鍵を取ってから読む。
+        // ファイルを作ってから鍵をかけるまでの合間に読むと空なので、空なら少し待って読み直す(10 秒まで)
+        var id: String?
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            id = readID(file, until: deadline)
+            if id != nil { break }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        guard let id else {
+            try? FileManager.default.removeItem(atPath: file)
+            forget(key)
+            return
+        }
+        guard removeFromHolder(pty, id) else { return }
+        try? FileManager.default.removeItem(atPath: file)
+        forget(key)
+    }
+
+    /// 片付けの記録を消す。その前に、ペインを外した並べ方を書き出す(そのあと強制終了しても、閉じたペインが
+    /// 戻らないように)
+    private static func forget(_ key: String) {
+        DispatchQueue.main.sync { MainActor.assumeIsolated { Workspace.shared.flush() } }
+        Closing.remove(key)
+    }
+
+    /// ID のファイルの鍵を取って(期限まで待つ)、中の ID を読む。空なら nil
+    private static func readID(_ file: String, until deadline: Date) -> String? {
+        let fd = open(file, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        while flock(fd, LOCK_EX | LOCK_NB) != 0, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        let id = ((try? String(contentsOfFile: file, encoding: .utf8)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return id.isEmpty ? nil : id
+    }
+
+    /// 持ち手の kill は、動いているものを止め、止まったものを一覧から外す。一覧から消えるまで繰り返す
+    /// (SIGHUP を無視するシェルは、持ち手が少しあとで SIGKILL を送るまで止まらない)。
+    /// 一覧から消えたのを確かめられたときだけ true(持ち手とやりとりできなければ false)
+    private static func removeFromHolder(_ pty: String, _ id: String) -> Bool {
+        for _ in 0..<8 {
+            _ = run(pty, ["kill", id])
+            guard let list = run(pty, ["list"]) else { return false }
+            if !list.contains("\"\(id)\"") { return true }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        return false
+    }
+
+    /// 片付け途中のシェルのキー($XDG_STATE_HOME/garenne/screen/closing。1行に1つ)
+    enum Closing {
+        private static let lock = NSLock()
+        private static var file: String { stateDir() + "/closing" }
+
+        static func all() -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return read()
+        }
+
+        static func contains(_ key: String) -> Bool { all().contains(key) }
+        static func add(_ key: String) { change { $0.contains(key) ? $0 : $0 + [key] } }
+        static func remove(_ key: String) { change { $0.filter { $0 != key } } }
+
+        private static func read() -> [String] {
+            ((try? String(contentsOfFile: file, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+
+        private static func change(_ f: ([String]) -> [String]) {
+            lock.lock()
+            defer { lock.unlock() }
+            let next = f(read())
+            try? FileManager.default.createDirectory(atPath: stateDir(), withIntermediateDirectories: true)
+            if next.isEmpty {
+                try? FileManager.default.removeItem(atPath: file)
+            } else {
+                try? (next.joined(separator: "\n") + "\n").write(toFile: file, atomically: true, encoding: .utf8)
+            }
+        }
+    }
+
+    /// プログラムを動かして、標準出力を返す(動かせない・失敗したら nil)
+    private static func run(_ program: String, _ args: [String]) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: program)
+        p.arguments = args
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        // 失敗した(持ち手とやりとりできない、など)ときは、空の出力と区別して nil にする
+        guard p.terminationStatus == 0 else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// プログラムの場所:`envKey` の環境変数、無ければ PATH、無ければこのリポジトリの result/bin(nix build の置き場)
+    static func binary(_ name: String, envKey: String) -> String? {
+        let env = ProcessInfo.processInfo.environment
+        // 相対パスは、画面を起動した作業フォルダで解決する(ターミナルの子は別の場所から起動される)
+        let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        func absolute(_ p: String) -> String { URL(fileURLWithPath: p, relativeTo: here).standardizedFileURL.path }
+        // 指定があれば、それだけを見る(指定先に無ければ、ほかを探さずに案内を出す)
+        if let explicit = env[envKey], !explicit.isEmpty {
+            let path = absolute(explicit)
+            return isProgram(path) ? path : nil
+        }
+        // PATH の空の項目は作業フォルダのこと(シェルと同じ)
+        for dir in (env["PATH"] ?? "").split(separator: ":", omittingEmptySubsequences: false) {
+            let candidate = absolute((dir.isEmpty ? "." : String(dir)) + "/" + name)
+            if isProgram(candidate) { return candidate }
+        }
+        // swift run の実行ファイルは app/.build/ の下にある。そこから上へたどり、リポジトリの result/bin を探す
+        var dir = URL(fileURLWithPath: CommandLine.arguments[0], relativeTo: here).standardizedFileURL
+            .resolvingSymlinksInPath().deletingLastPathComponent()
+        for _ in 0..<8 {
+            let built = dir.appendingPathComponent("result/bin/" + name).path
+            if isProgram(built) { return built }
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path { break }
+            dir = parent
+        }
+        return nil
+    }
+
+    static func isProgram(_ path: String) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && !isDir.boolValue
+            && FileManager.default.isExecutableFile(atPath: path)
+    }
+
+    static func shellQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}

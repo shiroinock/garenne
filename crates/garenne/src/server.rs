@@ -1,0 +1,655 @@
+//! 本体の常駐の部分。ソケットで頼みを受け、知らせの記録を持つ。
+
+use crate::proto::{self, Op, Request, Response, Status};
+use crate::store::Store;
+use anyhow::{Context, Result, bail};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::broadcast;
+
+/// 頼みの1行の上限(本文を含む)
+const MAX_LINE: u64 = 8 << 20;
+
+struct Core {
+    store: Mutex<Store>,
+    changed: broadcast::Sender<Status>,
+    data: String,
+    /// 声かけを積むときに呼ぶ codex(本体の環境で、立ち上がったときに決める。無ければ積まない)
+    codex: Option<std::path::PathBuf>,
+    /// `codex queue` の進み具合(1本の作業スレッドが順に呼ぶ)
+    queue: Arc<CodexQueue>,
+    /// 本体が立てたセッションの記録
+    sessions: Mutex<crate::session::Sessions>,
+    /// 本体のソケットとデータの置き場(立てるセッションに渡す)
+    sock: PathBuf,
+    data_dir: PathBuf,
+}
+
+impl Core {
+    /// 記録の鍵。ほかの頼みが panic しても、続けて使う(記録はファイルが正で、メモリの写しは一行ずつしか変えない)
+    fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
+    garenne_pty::create_private_dir(&data)?;
+    // 本体は1台に1つ。データの置き場で鍵を取ってから読み書きする
+    let lock_path = data.join("core.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&lock_path)
+        .with_context(|| format!("{} を開けない", lock_path.display()))?;
+    let m = lock.metadata()?;
+    if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
+        bail!("鍵のファイルが自分の普通のファイルでない: {}", lock_path.display());
+    }
+    // 鍵は本体が終わるまで持ち続ける
+    // 取れなければ終わる(待つと、呼び手が立てた本体が並んで待ち続け、あとで黙って入れ替わるので)
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        bail!("本体はもう動いている(鍵 {})。ソケットの場所が違う呼び手がいるかもしれない", lock_path.display());
+    }
+    let _lock = lock;
+
+    if let Some(dir) = sock.parent() {
+        garenne_pty::create_private_dir(dir)?;
+    }
+    // ソケットの場所にも鍵を取る(データの置き場が違う本体どうしが、古いソケットを同時に片付けて、
+    // あとの本体が先の本体の新しいソケットを消さないように)
+    let sock_lock_path = {
+        let mut p = sock.as_os_str().to_owned();
+        p.push(".lock");
+        PathBuf::from(p)
+    };
+    let sock_lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&sock_lock_path)
+        .with_context(|| format!("{} を開けない", sock_lock_path.display()))?;
+    let m = sock_lock.metadata()?;
+    if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
+        bail!("鍵のファイルが自分の普通のファイルでない: {}", sock_lock_path.display());
+    }
+    if unsafe { libc::flock(sock_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        bail!("このソケットの場所では、ほかの本体が動いている(鍵 {})", sock_lock_path.display());
+    }
+    let _sock_lock = sock_lock;
+    match std::fs::symlink_metadata(sock) {
+        // 誰も待っていないと分かったときだけ、古いソケットとして消す(別のデータの置き場で動く本体の
+        // ソケットを奪わないように)。ソケットでないものは消さない
+        Ok(m) if m.file_type().is_socket() => match std::os::unix::net::UnixStream::connect(sock) {
+            Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => std::fs::remove_file(sock)?,
+            Ok(_) => bail!("ソケットの場所で、ほかの本体が待っている: {}", sock.display()),
+            Err(e) => bail!("ソケットの場所にあるものが古いか分からない({e}): {}", sock.display()),
+        },
+        Ok(_) => bail!("ソケットの場所にソケットでないものがある: {}", sock.display()),
+        Err(_) => {}
+    }
+    let old_umask = unsafe { libc::umask(0o077) };
+    let bound = UnixListener::bind(sock);
+    unsafe { libc::umask(old_umask) };
+    let listener = bound.with_context(|| format!("{} で待てない", sock.display()))?;
+    std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600))?;
+    eprintln!("garenne: {} で待つ(口の版 {}、データ {})", sock.display(), proto::VERSION, data.display());
+
+    // 呼び手と文字列で突き合わせるので、UTF-8 でない置き場は使わない(化けた名前どうしが同じに見えないように)
+    let data_for_nudge = data.to_string_lossy().into_owned();
+    let data_name = data
+        .clone()
+        .into_os_string()
+        .into_string()
+        .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
+    let sessions = Mutex::new(crate::session::Sessions::load(&data)?);
+    let data_dir = data.clone();
+    let core = Arc::new(Core {
+        sessions,
+        sock: sock.to_path_buf(),
+        data_dir,
+        store: Mutex::new(Store::new(data)?),
+        changed: broadcast::channel(256).0,
+        data: data_name,
+        codex: crate::codex::find_codex(),
+        queue: CodexQueue::start(sock.to_string_lossy().into_owned(), data_for_nudge.clone()),
+    });
+    loop {
+        let stream = match listener.accept().await {
+            Ok((s, _)) => s,
+            Err(e) => {
+                eprintln!("garenne: accept に失敗した: {e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        let core = core.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle(stream, core).await {
+                eprintln!("garenne: {e:#}");
+            }
+        });
+    }
+}
+
+async fn send(wr: &mut tokio::net::unix::OwnedWriteHalf, res: &Response) -> Result<()> {
+    let mut s = serde_json::to_string(res)?;
+    s.push('\n');
+    wr.write_all(s.as_bytes()).await?;
+    Ok(())
+}
+
+async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
+    match stream.peer_cred() {
+        Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
+        _ => return Ok(()),
+    }
+    let (rd, mut wr) = stream.into_split();
+    let mut rd = BufReader::new(rd);
+    let mut raw = Vec::new();
+    if (&mut rd).take(MAX_LINE).read_until(b'\n', &mut raw).await? == 0 {
+        return Ok(());
+    }
+    let Ok(line) = String::from_utf8(raw) else {
+        return send(&mut wr, &Response::err("頼みが UTF-8 でない")).await;
+    };
+    // 版を先に見る(版の違う呼び手の頼みは、中身の形が違って読めないことがあるので)
+    let v = serde_json::from_str::<serde_json::Value>(&line).ok().and_then(|j| j.get("v")?.as_u64());
+    if v != Some(proto::VERSION as u64) {
+        let msg = format!("口の版が合わない(本体 {}、呼び手 {:?})。古い本体を止めて立て直す", proto::VERSION, v);
+        return send(&mut wr, &Response::err(msg)).await;
+    }
+    let req: Request = match serde_json::from_str(&line) {
+        Ok(r) => r,
+        Err(e) => return send(&mut wr, &Response::err(format!("頼みが読めない: {e}"))).await,
+    };
+    if let Some(f) = &req.from
+        && !crate::valid_session_id(f)
+    {
+        return send(&mut wr, &Response::err(format!("セッションの ID に使えない: {f:?}"))).await;
+    }
+    if let Some(d) = &req.data
+        && d != &core.data
+    {
+        let msg = format!("この本体のデータの置き場は {}、呼び手は {d}。ソケットの場所を分ける", core.data);
+        return send(&mut wr, &Response::err(msg)).await;
+    }
+    let req = match req.op {
+        Op::Follow { session } => return follow(rd, wr, core, session).await,
+        // 持ち手とのやりとりがあるので、ここで待つ
+        Op::Start { .. } | Op::Sessions | Op::Stop { .. } => {
+            let res = sessions_op(&core, req.op).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            return send(&mut wr, &res).await;
+        }
+        _ => req,
+    };
+    // 記録の読み書き(同期を含む)は止まりうるので、作業スレッドの外でする
+    let c = core.clone();
+    let res = match tokio::task::spawn_blocking(move || answer(&c, req)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => Response::err(format!("{e:#}")),
+        Err(e) => Response::err(format!("本体の中で失敗した: {e}")),
+    };
+    send(&mut wr, &res).await
+}
+
+/// 記録の読み書き(同期を含む)を、作業スレッドの外でする
+async fn with_sessions<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut crate::session::Sessions, &Core) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut s = c.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut s, &c)
+    })
+    .await?
+}
+
+/// セッションを立てる・一覧する・止める
+async fn sessions_op(core: &Arc<Core>, op: Op) -> Result<Response> {
+    use crate::session::{self, Launch, SessionRec};
+    use garenne_pty::proto::Op as PtyOp;
+    let exe = std::env::current_exe()?;
+    match op {
+        Op::Start { agent, model, effort, prompt, cwd, env, cols, rows } => {
+            if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
+                bail!("作業フォルダが無い: {cwd}");
+            }
+            for v in [&model, &effort].into_iter().flatten() {
+                if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c.is_control()) {
+                    bail!("モデルや effort に使えない: {v:?}");
+                }
+            }
+            // Codex のキューは CODEX_HOME ごとにあり、声かけは本体の環境で積むので、違う所では立てない
+            if agent == session::Agent::Codex {
+                // 既定(`$HOME/.codex`)も含めて、実際に使う場所で比べる
+                let home = |codex: Option<String>, home: Option<String>| {
+                    codex
+                        .filter(|v| !v.is_empty())
+                        .or_else(|| home.filter(|v| !v.is_empty()).map(|h| format!("{h}/.codex")))
+                };
+                let mine = home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok());
+                let theirs = home(env.get("CODEX_HOME").cloned(), env.get("HOME").cloned());
+                if mine != theirs {
+                    bail!(
+                        "CODEX_HOME が本体({mine:?})と違う({theirs:?})。声かけが届かないので立てない。本体を同じ環境で立て直す"
+                    );
+                }
+            }
+            let pty_bin = session::find_pty(&exe).context("PTY の持ち手(garenne-pty)が見つからない")?;
+            let claude_mod = session::find_claude_mod(&exe);
+            // ID を決めて、記録するまで予約する(同時に立てる頼みと、同じ ID を選ばないように)
+            let pty_sock = garenne_pty::socket_path();
+            let pty_sock_s = pty_sock.to_str().context("持ち手のソケットの場所が UTF-8 でない")?.to_string();
+            let inbox_dir = core.data_dir.join("inbox");
+            let id =
+                with_sessions(core, move |s, _| s.mint_id(agent, |id| inbox_dir.join(format!("{id}.jsonl")).exists()))
+                    .await?;
+            let token = session::status_token()?;
+            let l = Launch {
+                id: &id,
+                agent,
+                model: model.as_deref(),
+                effort: effort.as_deref(),
+                prompt: prompt.as_deref(),
+                exe: &exe,
+                claude_mod: claude_mod.as_deref(),
+                status: Some((&pty_sock_s, &token)),
+            };
+            let spawned = async {
+                let cmd = session::argv(&l)?;
+                let bin = session::garenne_bin_dir(&core.data_dir, &exe)?;
+                let env = session::env(&env, &id, &exe, &bin, &core.sock, &core.data_dir);
+                garenne_pty::client::ensure_server_with(&pty_sock, &pty_bin).await?;
+                garenne_pty::client::request(
+                    &pty_sock,
+                    PtyOp::Spawn {
+                        cmd,
+                        cwd: Some(cwd.clone()),
+                        env: Some(env),
+                        cols,
+                        rows,
+                        status_token: Some(token.clone()),
+                    },
+                )
+                .await
+                .context("持ち手が立てられなかった")
+            }
+            .await;
+            let (res, _) = match spawned {
+                Ok(r) => r,
+                Err(e) => {
+                    let id = id.clone();
+                    with_sessions(core, move |s, _| {
+                        s.release(&id);
+                        Ok(())
+                    })
+                    .await?;
+                    return Err(e);
+                }
+            };
+            let pty = res.id.context("持ち手が ID を返さなかった")?;
+            let rec = SessionRec {
+                id: id.clone(),
+                agent,
+                pty: pty.clone(),
+                pty_sock: pty_sock_s,
+                cwd,
+                started_ms: crate::store::now_ms(),
+                stopped: false,
+            };
+            if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
+                // 記録できないセッションは、誰も片付けられないので止める
+                let _ = garenne_pty::client::request(&pty_sock, PtyOp::Kill { id: pty }).await;
+                return Err(e.context("立てたセッションを記録できないので止めた"));
+            }
+            Ok(Response { ok: true, session: Some(id), ..Default::default() })
+        }
+        Op::Sessions => {
+            let recs: Vec<SessionRec> = with_sessions(core, |s, _| Ok(s.all().cloned().collect())).await?;
+            // 持ち手ごとに一度だけ聞く
+            let mut live: std::collections::BTreeMap<String, Option<Vec<garenne_pty::proto::SessionInfo>>> =
+                Default::default();
+            for r in &recs {
+                if !live.contains_key(&r.pty_sock) {
+                    // 固まった持ち手で一覧ごと止まらないよう、期限を付ける。ソケットが無ければ、持ち手ごと終わった
+                    let asked = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        garenne_pty::client::request(Path::new(&r.pty_sock), PtyOp::List),
+                    )
+                    .await;
+                    let got = match asked {
+                        Ok(Ok((res, _))) => res.sessions,
+                        _ if !Path::new(&r.pty_sock).exists() => Some(Vec::new()),
+                        _ => None,
+                    };
+                    live.insert(r.pty_sock.clone(), got);
+                }
+            }
+            let ids: Vec<String> = recs.iter().map(|r| r.id.clone()).collect();
+            let c = core.clone();
+            let mut statuses = tokio::task::spawn_blocking(move || {
+                let mut store = c.lock();
+                ids.iter().map(|id| store.status(id).ok()).collect::<Vec<_>>()
+            })
+            .await?
+            .into_iter();
+            let views = recs
+                .into_iter()
+                .map(|rec| {
+                    let (state, exit) = match &live[&rec.pty_sock] {
+                        None => ("unknown", None),
+                        Some(list) => match list.iter().find(|i| i.id == rec.pty) {
+                            None => ("gone", None),
+                            Some(i) if i.exit.is_some() || i.pid.is_none() => ("exited", i.exit),
+                            Some(_) => ("running", None),
+                        },
+                    };
+                    let activity = live[&rec.pty_sock]
+                        .as_ref()
+                        .and_then(|l| l.iter().find(|i| i.id == rec.pty))
+                        .and_then(|i| i.status.clone());
+                    proto::SessionView { rec, state: state.into(), exit, status: statuses.next().flatten(), activity }
+                })
+                .collect();
+            Ok(Response { ok: true, sessions: Some(views), ..Default::default() })
+        }
+        Op::Stop { id } => {
+            let rec = with_sessions(core, {
+                let id = id.clone();
+                move |s, _| s.get(&id).cloned().with_context(|| format!("本体が立てたセッションに無い: {id}"))
+            })
+            .await?;
+            // 止まっているセッションは、もう一度送ると持ち手の一覧から外れる
+            match garenne_pty::client::request(Path::new(&rec.pty_sock), PtyOp::Kill { id: rec.pty.clone() }).await {
+                Ok(_) => {}
+                // 持ち手が知らないセッションや、持ち手ごと終わったものは、止まったものとして書く
+                Err(e) if e.to_string().starts_with("セッションが無い") => {}
+                // 終わっているが、つないでいる呼び手がいるので外せない。止まったことは書く
+                Err(e) if e.to_string().starts_with("つないでいる呼び手がいる") => {}
+                // 持ち手がいない(ソケットが無いか、残っていてもつなげない)
+                Err(e) if !Path::new(&rec.pty_sock).exists() || e.to_string().starts_with("持ち手につなげない") =>
+                    {}
+                Err(e) => return Err(e.context("持ち手が止められなかった")),
+            }
+            if !rec.stopped {
+                with_sessions(core, move |s, _| s.stopped(&id)).await?;
+            }
+            Ok(Response { ok: true, ..Default::default() })
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn need_from(from: &Option<String>, what: &str) -> Result<String> {
+    from.clone().with_context(|| format!("{what}は、セッションからしか頼めない({} が無い)", crate::SESSION_ENV))
+}
+
+fn answer(core: &Core, req: Request) -> Result<Response> {
+    let mut store = core.lock();
+    // Codex のセッション宛てなら、知らせが届いたあとに積む先
+    let mut queue: Option<(String, String)> = None;
+    let (status, notices) = match req.op {
+        Op::Notify { to, kind, body } => {
+            if body.len() > proto::MAX_BODY {
+                bail!("本文が長すぎる({} バイトまで)", proto::MAX_BODY);
+            }
+            if kind.needs_session() && req.from.is_none() {
+                bail!("{kind:?} の知らせは、セッションからしか送れない({} が無い)", crate::SESSION_ENV);
+            }
+            let from = req.from.unwrap_or_else(|| crate::HUMAN.into());
+            let st = store.notify(&to, &from, kind, body)?;
+            // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
+            // 知らせごとに積むと、読むものの無いターンが続く)
+            // 直前に積めなかったセッションには、次の知らせで積み直す(声かけが無いまま止まらないように)
+            if st.arrived - st.read == 1 || core.queue.failed(&to) {
+                queue = store.codex_thread(&to)?.map(|t| (to.clone(), t));
+            }
+            (st, None)
+        }
+        Op::Peek { session } => {
+            if !crate::valid_session_id(&session) {
+                bail!("セッションの ID に使えない: {session:?}");
+            }
+            // 見てよいのは、人(セッションの外の CLI や画面)と、宛て先自身だけ(エージェントどうしで読み合わない)。
+            // 呼び手の GARENNE_SESSION_ID で見分けるだけの、間違いを防ぐ決まり(安全の境界ではない。同じユーザーの
+            // プログラムは、変数を外せば人として頼める。notify と同じ)
+            if req.from.as_ref().is_some_and(|f| f != &session) {
+                bail!("ほかのセッション宛ての知らせは、セッションからは見られない");
+            }
+            let (n, s) = store.peek_unread(&session)?;
+            (s, Some(n))
+        }
+        Op::Inbox => {
+            let me = need_from(&req.from, "inbox を読むの")?;
+            let (n, s) = store.take_unread(&me)?;
+            (s, Some(n))
+        }
+        Op::RegisterCodex { thread } => {
+            if thread.is_empty()
+                || thread.len() > 128
+                || thread.starts_with('-')
+                || thread.chars().any(|c| c.is_control())
+            {
+                bail!("Codex のスレッドの ID に使えない: {thread:?}");
+            }
+            let me = need_from(&req.from, "Codex の届け出")?;
+            let (st, q) = store.register_codex(&me, &thread)?;
+            queue = q.map(|t| (me, t));
+            (st, None)
+        }
+        Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
+        Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
+        Op::Follow { .. } | Op::Start { .. } | Op::Sessions | Op::Stop { .. } => unreachable!(),
+    };
+    drop(store);
+    // 状態が変わったことを、follow している呼び手に流す(受け手がいなくても構わない)
+    let _ = core.changed.send(status.clone());
+    // Codex には、決まった文面の声かけを Codex 自身のキューに積む(PTY には打ち込まない。いつ取り出すかは
+    // Codex が自分の本当の状態で決める)。積むのに失敗しても、知らせは記録にあり、画面に出るので、頼みは成功とする
+    if let Some((session, thread)) = queue {
+        match &core.codex {
+            Some(bin) => core.queue.push(bin.clone(), session, thread),
+            None => eprintln!("garenne: 本体の PATH に codex が無いので、声かけを積めない({session})"),
+        }
+    }
+    Ok(Response { ok: true, status: Some(status), notices, ..Default::default() })
+}
+
+/// `codex queue` の期限(固まっても、スレッドとプロセスが溜まり続けないように)
+const CODEX_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
+/// 積むのに失敗したときにやり直す回数と間
+const CODEX_QUEUE_TRIES: u32 = 3;
+const CODEX_QUEUE_RETRY: Duration = Duration::from_secs(5);
+
+/// `codex queue` を1本の作業スレッドで順に呼ぶ(呼び出しが重なって、結果の順が前後しないように)。
+/// 積んでいる最中のセッションには重ねて積まない。直前に積めなかったセッションは覚えておき、次の知らせで積み直す
+struct CodexQueue {
+    tx: std::sync::mpsc::Sender<(std::path::PathBuf, String, String)>,
+    state: Arc<Mutex<QueueState>>,
+}
+
+#[derive(Default)]
+struct QueueState {
+    pending: std::collections::HashSet<String>,
+    failed: std::collections::HashSet<String>,
+}
+
+impl CodexQueue {
+    /// `sock` と `data` は、声かけの文面に入れるこの本体の場所
+    fn start(sock: String, data: String) -> Arc<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<(std::path::PathBuf, String, String)>();
+        let state: Arc<Mutex<QueueState>> = Arc::default();
+        let st = state.clone();
+        std::thread::spawn(move || {
+            for (bin, session, thread) in rx {
+                // 失敗したら、間を置いて数回やり直す(そのあいだに届いた知らせでは積まないので、ここで諦めると
+                // 次の知らせまで声かけが無いまま残る)
+                let mut ok = false;
+                for attempt in 0..CODEX_QUEUE_TRIES {
+                    if attempt > 0 {
+                        std::thread::sleep(CODEX_QUEUE_RETRY);
+                    }
+                    ok = run_codex_queue(&bin, &session, &thread, &sock, &data);
+                    if ok {
+                        break;
+                    }
+                }
+                let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
+                s.pending.remove(&session);
+                if ok {
+                    s.failed.remove(&session);
+                } else {
+                    s.failed.insert(session);
+                }
+            }
+        });
+        Arc::new(CodexQueue { tx, state })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, QueueState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 直前に積めず、いまも積んでいる最中でない
+    fn failed(&self, session: &str) -> bool {
+        let s = self.lock();
+        s.failed.contains(session) && !s.pending.contains(session)
+    }
+
+    fn push(&self, bin: std::path::PathBuf, session: String, thread: String) {
+        if !self.lock().pending.insert(session.clone()) {
+            return;
+        }
+        let _ = self.tx.send((bin, session, thread));
+    }
+}
+
+/// 本体の garenne の絶対パス(声かけの文面に入れる)
+fn garenne_exe() -> String {
+    std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "garenne".into())
+}
+
+/// `codex queue` を呼び、積めたかを返す。CODEX_HOME などは本体の環境のまま
+fn run_codex_queue(bin: &std::path::Path, session: &str, thread: &str, sock: &str, data: &str) -> bool {
+    use std::os::unix::process::CommandExt;
+    let child = std::process::Command::new(bin)
+        // 期限で止めるときに、子が立てた孫(npm 版のランチャーの先の本体など)も一緒に止められるよう、組を分ける
+        .process_group(0)
+        // ID が - で始まってもオプションと読まれないよう、= でつなぐ
+        .args([
+            "queue",
+            &format!("--thread={thread}"),
+            "--message",
+            &crate::codex::nudge(session, sock, data, &garenne_exe()),
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("garenne: codex queue を呼べない({}): {e}", bin.display());
+            return false;
+        }
+    };
+    // エラーの出力は別のスレッドで読み続ける(溜まって codex が止まらないように)
+    let err = child.stderr.take().map(|mut e| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = std::io::Read::read_to_string(&mut e, &mut s);
+            let _ = tx.send(s);
+        });
+        rx
+    });
+    let deadline = std::time::Instant::now() + CODEX_QUEUE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                // 組ごと止める
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    // エラーの出力は、期限付きでだけ待つ(孫が出力の管を持ったまま残ることがあるので)。期限で止めたときは待たない
+    let err = match (status.is_some(), err) {
+        (true, Some(rx)) => rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default(),
+        _ => String::new(),
+    };
+    match status {
+        Some(st) if st.success() => true,
+        Some(_) => {
+            eprintln!("garenne: codex queue が失敗した({thread}): {}", err.trim());
+            false
+        }
+        None => {
+            eprintln!("garenne: codex queue が終わらないので止めた({thread})");
+            false
+        }
+    }
+}
+
+/// 状態を返し、変わるたびに流す。呼び手が切れたら終わる
+async fn follow(
+    mut rd: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut wr: tokio::net::unix::OwnedWriteHalf,
+    core: Arc<Core>,
+    session: String,
+) -> Result<()> {
+    // 先に購読してから今の状態を読む(あいだの変化を落とさないように)
+    let mut rx = core.changed.subscribe();
+    let c = core.clone();
+    let s = session.clone();
+    let first = tokio::task::spawn_blocking(move || c.lock().status(&s)).await?;
+    let first = match first {
+        Ok(s) => s,
+        Err(e) => return send(&mut wr, &Response::err(format!("{e:#}"))).await,
+    };
+    let mut last = Some(first.clone());
+    send(&mut wr, &Response { ok: true, status: Some(first), ..Default::default() }).await?;
+    let mut sink = [0u8; 64];
+    loop {
+        tokio::select! {
+            // 呼び手が閉じたら終わる(呼び手は何も送らない)
+            n = rd.read(&mut sink) => { if n.unwrap_or(0) == 0 { return Ok(()); } continue; }
+            r = rx.recv() => match r {
+                Ok(s) if s.session == session => {}
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return Ok(()),
+            },
+        }
+        // 流れてきた値ではなく、今の状態を読んで送る(取りこぼしのあとに古い状態が届いて、済んだ位置が
+        // 戻って見えないように)。前に送ったものと同じなら送らない
+        let (c, s) = (core.clone(), session.clone());
+        let st = tokio::task::spawn_blocking(move || c.lock().status(&s)).await??;
+        if Some(&st) == last.as_ref() {
+            continue;
+        }
+        last = Some(st.clone());
+        let mut s = serde_json::to_string(&st)?;
+        s.push('\n');
+        if wr.write_all(s.as_bytes()).await.is_err() {
+            return Ok(());
+        }
+    }
+}

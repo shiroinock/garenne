@@ -1,0 +1,241 @@
+//! 呼び手:頼みごとを送る。`attach` では手元の端末を持ち手の PTY につなぐ。
+
+use crate::proto::{self, Op, Request, Response};
+use anyhow::{Context, Result, bail};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::Mutex;
+
+/// 頼みごとを送り、答えの行まで読んだソケットを返す
+pub async fn request(path: &Path, op: Op) -> Result<(Response, BufReader<UnixStream>)> {
+    let stream = UnixStream::connect(path).await.with_context(|| format!("持ち手につなげない: {}", path.display()))?;
+    // 相手が自分と同じユーザーの持ち手かを確かめてから送る(頼みごとには環境変数も入るので)
+    let me = unsafe { libc::getuid() };
+    match stream.peer_cred() {
+        Ok(cred) if cred.uid() == me => {}
+        Ok(cred) => bail!("ソケットの相手が別のユーザー(uid {})なので送らない: {}", cred.uid(), path.display()),
+        Err(e) => bail!("ソケットの相手を確かめられない: {e}"),
+    }
+    let mut stream = BufReader::new(stream);
+    let mut line = serde_json::to_string(&Request { v: proto::VERSION, op })?;
+    line.push('\n');
+    stream.get_mut().write_all(line.as_bytes()).await?;
+    let mut answer = String::new();
+    if stream.read_line(&mut answer).await? == 0 {
+        bail!("持ち手が答えずに切った");
+    }
+    let res: Response = serde_json::from_str(&answer).context("持ち手の答えが読めない")?;
+    if !res.ok {
+        bail!("{}", res.error.clone().unwrap_or_default());
+    }
+    Ok((res, stream))
+}
+
+/// 持ち手が動いていなければ、別のセッション(setsid)で立てる。呼び手やアプリが終わっても持ち手は残る
+pub async fn ensure_server(path: &Path) -> Result<()> {
+    ensure_server_with(path, &std::env::current_exe()?).await
+}
+
+/// 持ち手の実行ファイルを指して立てる(garenne-pty 以外のプログラムが、持ち手を立てるときに使う)
+pub async fn ensure_server_with(path: &Path, exe: &Path) -> Result<()> {
+    if UnixStream::connect(path).await.is_ok() {
+        return Ok(());
+    }
+    let exe = exe.to_path_buf();
+    // 名前に .log を足す(ソケットの名前が .log で終わっても、同じ場所にならないように)
+    let log_path = {
+        let mut p = path.as_os_str().to_owned();
+        p.push(".log");
+        std::path::PathBuf::from(p)
+    };
+    if let Some(dir) = path.parent() {
+        crate::create_private_dir(dir)?;
+    }
+    // シンボリックリンクはたどらず、自分の持ち物のふつうのファイルだけに書く(共有のフォルダに置かれても、
+    // ほかのファイルに追記しないように)
+    let log = {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            // FIFO などで止まらないよう O_NONBLOCK で開き、ふつうのファイルかを確かめてから使う
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&log_path)
+            .with_context(|| format!("記録のファイルを開けない: {}", log_path.display()))?;
+        let m = f.metadata()?;
+        if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
+            bail!("記録のファイルが自分のふつうのファイルでない: {}", log_path.display());
+        }
+        f
+    };
+    let mut cmd = std::process::Command::new(exe);
+    // 持ち手は長く生きるので、呼んだ人の作業フォルダを使い続けない(worktree を消せなくならないように)
+    cmd.current_dir("/");
+    cmd.arg("serve").env("GARENNE_PTY_SOCK", path).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().context("持ち手を立てられない")?;
+    // 持ち手が先に終わったら(別の持ち手が立っていたなど)、ゾンビにしないよう待つ
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    for _ in 0..50 {
+        if UnixStream::connect(path).await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    bail!("持ち手が立ち上がらない(記録: {})", log_path.display())
+}
+
+/// 手元の端末の大きさ。端末でなければ 80x24
+pub fn terminal_size() -> (u16, u16) {
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
+    if ok && ws.ws_col > 0 && ws.ws_row > 0 { (ws.ws_col, ws.ws_row) } else { (80, 24) }
+}
+
+/// 端末を raw にし、落とすときに戻す
+struct RawMode(Option<libc::termios>);
+
+impl RawMode {
+    fn enable() -> Self {
+        unsafe {
+            if libc::isatty(libc::STDIN_FILENO) == 0 {
+                return Self(None);
+            }
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(libc::STDIN_FILENO, &mut t) != 0 {
+                return Self(None);
+            }
+            let saved = t;
+            libc::cfmakeraw(&mut t);
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &t);
+            Self(Some(saved))
+        }
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        if let Some(t) = self.0 {
+            unsafe {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &t);
+            }
+        }
+    }
+}
+
+/// 手元の端末を、持ち手のセッションにつなぐ。セッションが終わるか、持ち手が切ったら戻る。
+/// セッションが終わっていれば、その終了コードを返す。SIGTERM・SIGHUP で止められたら 128+シグナル(セッションは生きている)
+pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
+    let (cols, rows) = terminal_size();
+    let (_, stream) = request(path, Op::Attach { id: id.to_string(), cols, rows }).await?;
+    // 答えの行のあとを BufReader が読みすぎていることがあるので、BufReader のまま読む
+    let (rd, wr) = tokio::io::split(stream);
+    let mut stdout = tokio::io::stdout();
+    let wr = Arc::new(Mutex::new(wr));
+    // シグナルの受け取りを、raw にする前に用意する(あいだに届くと、端末を戻さずに死ぬので)
+    let mut term = signal(SignalKind::terminate())?;
+    let mut hup = signal(SignalKind::hangup())?;
+    let _raw = RawMode::enable();
+
+    // 入力:手元の stdin を枠にして送る
+    {
+        let wr = wr.clone();
+        tokio::spawn(async move {
+            let mut stdin = tokio::io::stdin();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stdin.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let frame = proto::encode_frame(proto::FRAME_INPUT, &buf[..n]);
+                if wr.lock().await.write_all(&frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    // 大きさ:SIGWINCH で送り直す
+    {
+        let wr = wr.clone();
+        tokio::spawn(async move {
+            let Ok(mut winch) = signal(SignalKind::window_change()) else { return };
+            // 受け取りを始める前に大きさが変わっていたかもしれないので、まず今の大きさを送る
+            let (c, r) = terminal_size();
+            let frame = proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(c, r));
+            if wr.lock().await.write_all(&frame).await.is_err() {
+                return;
+            }
+            while winch.recv().await.is_some() {
+                let (c, r) = terminal_size();
+                let frame = proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(c, r));
+                if wr.lock().await.write_all(&frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    // 出力:持ち手から来た出力の枠を stdout へ。終了コードの枠が来たら、それを返す。
+    // SIGTERM・SIGHUP で止められたら、端末を戻してから終える
+    let mut rd = rd;
+    loop {
+        let frame = tokio::select! {
+            r = read_frame(&mut rd) => r?,
+            _ = term.recv() => return Ok(Some(128 + 15)),
+            _ = hup.recv() => return Ok(Some(128 + 1)),
+        };
+        // 終了コードの枠の前に切れたら、持ち手を失った(正常の終わりと見分けられるように、失敗にする)
+        let Some((kind, payload)) = frame else {
+            bail!("持ち手が切った(セッションの終わりは届いていない)")
+        };
+        match kind {
+            proto::OUT_DATA => {
+                // stdout が詰まっていても、止められたら抜ける
+                let write = async {
+                    stdout.write_all(&payload).await?;
+                    stdout.flush().await
+                };
+                tokio::select! {
+                    r = write => r?,
+                    _ = term.recv() => return Ok(Some(128 + 15)),
+                    _ = hup.recv() => return Ok(Some(128 + 1)),
+                }
+            }
+            proto::OUT_EXIT if payload.len() == 4 => {
+                return Ok(Some(u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 枠を1つ読む。持ち手が切っていれば None
+async fn read_frame<R: tokio::io::AsyncRead + Unpin>(rd: &mut R) -> Result<Option<(u8, Vec<u8>)>> {
+    let kind = match rd.read_u8().await {
+        Ok(k) => k,
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let len = rd.read_u32().await?;
+    if len > proto::MAX_FRAME {
+        bail!("持ち手から大きすぎる枠が来た({len} バイト)");
+    }
+    let mut payload = vec![0u8; len as usize];
+    rd.read_exact(&mut payload).await?;
+    Ok(Some((kind, payload)))
+}

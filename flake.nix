@@ -1,0 +1,152 @@
+{
+  description = "garenne: 自分用の、コーディングエージェントの作業環境";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+
+  outputs =
+    { self, nixpkgs }:
+    let
+      systems = [
+        "aarch64-darwin"
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+    in
+    {
+      # 今は設計のモデルの検査(default)と、PTY の持ち手(garenne-pty)と、本体(garenne)を出す
+      packages = forAllSystems (pkgs: {
+        # 本体は、セッションを立てるのに持ち手と Claude Code の mod を使うので、どちらも同梱する
+        garenne = pkgs.rustPlatform.buildRustPackage {
+          pname = "garenne";
+          version = "0.1.0";
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./Cargo.toml
+              ./Cargo.lock
+              ./crates
+              ./mods/garenne-claude/.claude-plugin
+              ./mods/garenne-claude/hooks
+            ];
+          };
+          cargoLock.lockFile = ./Cargo.lock;
+          cargoBuildFlags = [
+            "-p"
+            "garenne"
+            "-p"
+            "garenne-pty"
+          ];
+          cargoTestFlags = [
+            "-p"
+            "garenne"
+          ];
+          postInstall = ''
+            mkdir -p $out/share/garenne/mods
+            cp -r mods/garenne-claude $out/share/garenne/mods/
+            rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
+          '';
+          meta = {
+            description = "garenne の本体と CLI";
+            mainProgram = "garenne";
+          };
+        };
+
+        garenne-pty = pkgs.rustPlatform.buildRustPackage {
+          pname = "garenne-pty";
+          version = "0.1.0";
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./Cargo.toml
+              ./Cargo.lock
+              ./crates
+            ];
+          };
+          cargoLock.lockFile = ./Cargo.lock;
+          cargoBuildFlags = [
+            "-p"
+            "garenne-pty"
+          ];
+          cargoTestFlags = [
+            "-p"
+            "garenne-pty"
+          ];
+          meta = {
+            description = "garenne の PTY の持ち手";
+            mainProgram = "garenne-pty";
+          };
+        };
+
+        default = pkgs.writeShellApplication {
+          name = "garenne-spec-check";
+          runtimeInputs = [
+            pkgs.quint
+            pkgs.alloy6
+            pkgs.jq
+            pkgs.gnugrep
+            pkgs.coreutils
+          ];
+          # 引数を省いたときは、この版のモデルを検査する(チェックアウトの外から nix run しても動く)
+          text = ''
+            : "''${GARENNE_SPEC_DIR:=${./spec}}"
+            export GARENNE_SPEC_DIR
+          ''
+          + builtins.readFile ./spec/check.sh;
+        };
+      });
+
+      apps = forAllSystems (pkgs: {
+        garenne = {
+          type = "app";
+          meta.description = "garenne の本体と CLI";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.garenne}/bin/garenne";
+        };
+        garenne-pty = {
+          type = "app";
+          meta.description = "garenne の PTY の持ち手";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.garenne-pty}/bin/garenne-pty";
+        };
+        default = {
+          type = "app";
+          meta.description = "garenne の設計のモデルを検査する";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/garenne-spec-check";
+        };
+      });
+
+      checks = forAllSystems (pkgs: {
+        # 持ち手のビルドと試験(cargo test は buildRustPackage の中で流れる)
+        garenne-pty = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne-pty;
+        garenne = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne;
+        spec =
+          pkgs.runCommand "garenne-spec"
+            {
+              nativeBuildInputs = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+            }
+            ''
+              export HOME="$TMPDIR"
+              cp -r ${./spec} "$TMPDIR/spec"
+              chmod -R u+w "$TMPDIR/spec"
+              cd "$TMPDIR"
+              garenne-spec-check spec
+              touch "$out"
+            '';
+      });
+
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          packages = [
+            pkgs.cargo
+            pkgs.rustc
+            pkgs.clippy
+            pkgs.rustfmt
+            pkgs.quint
+            pkgs.tlaplus
+            pkgs.alloy6
+          ];
+        };
+      });
+
+      formatter = forAllSystems (pkgs: pkgs.nixfmt);
+    };
+}

@@ -1,0 +1,177 @@
+# garenne
+
+自分用の、コーディングエージェントの作業環境(macOS)。
+
+- 人がやり取りするのは窓口のセッション1つだけ。実装やレビューのセッションは、タスクの下で動く。
+- 決まった手順はアプリ(Rust の常駐の本体)が守らせ、LLM には判断だけを任せる。
+- タスクに、資料・成果物・指摘のスレッドが積み上がり、直った経緯を追える。
+- Claude Code と Codex を入れ替えて使える。ほかのエージェントも持ち込める。
+
+実装は試作を始めたところ。設計の文書は非公開。設計のうち状態機械の部分は Quint、方針の重ね方とプロファイルの上書きは Alloy の[モデル](spec/README.md)で検査している。
+
+```sh
+nix run github:shiroinock/garenne   # 設計のモデルを検査する
+nix flake check                     # 手元で同じ検査(と持ち手の試験)を Nix の中で流す
+```
+
+## 本体と知らせ(試作)
+
+`garenne` は本体と、その CLI。今はセッションどうしの知らせの配達だけを持つ。知らせは宛て先のセッションごとに記録し、そのセッションが `garenne inbox` で読んだところまでを済んだとする。
+
+```sh
+GARENNE_SESSION_ID=impl-a garenne notify --to lead --kind report できた   # lead 宛てに置く(本文は引数か標準入力)
+GARENNE_SESSION_ID=lead garenne inbox            # 自分宛ての済んでいない知らせを読み、そこまでを済んだとする
+garenne inbox --follow --session lead            # 読まずに、状態(届いた数・済んだ位置・割り込みの待ち)を流す
+garenne inbox --peek --session lead              # 済ませずに、済んでいない知らせを見る(人と画面のため)
+```
+
+- `garenne` は `nix run github:shiroinock/garenne#garenne -- <コマンド>` でも動く。
+- `garenne turn interrupted|human-line` は、Claude Code の mod が、人の割り込みと人の送信を本体に知らせるためのもの(人が手で呼ぶものではない)。
+- セッションの ID は、小文字の英字・数字と `.` `_` `-`(`human` は使えない)。
+- `inbox` は、返すことと済んだとすることを一度にする。返す途中で本体が落ちると、その知らせは済んだことになる。
+- 呼び手のセッションは `GARENNE_SESSION_ID` で渡す(本体がセッションを起動するときに入れる)。無ければ人の CLI として受け、送り手は `human` になる。報告(`report`)と質問(`question`)は、ID が無ければ断る。これは宛て先を取り違えないための印で、偽りを防ぐものではない。
+- 本体が動いていなければ、CLI が別のセッション(`setsid`)で立てる。ソケットは `$XDG_RUNTIME_DIR/garenne/core.sock`(無ければ `$XDG_STATE_HOME`、`~/.local/state` の下)。`GARENNE_CORE_SOCK` で変えられる。
+- 記録は `$XDG_DATA_HOME/garenne/inbox/<セッション>.jsonl`(`GARENNE_DATA_DIR` で変えられる)。1行ずつ追記して同期し、途中で切れた最後の行は、次に読み直すときに切り詰める。本体は1台に1つで、データの置き場で鍵を取る(取れなければ、2つ目は断って終わる)。データの置き場とソケットの場所の両方を変えると、別の本体として動く(試験用など。知らせは混ざらない)。
+- `inbox --peek` は、人(セッションの外の CLI と画面)と宛て先自身だけが使える。済んだことにはしない。
+- まだ無いもの:人が画面で済ませる道。
+
+### セッションを立てる
+
+本体が、エージェントのセッションを PTY の持ち手の上に立てる。ID は本体が決め(`claude-<6 桁>`・`codex-<6 桁>`)、知らせを受ける仕掛けも本体が用意する。
+
+```sh
+garenne start claude --model sonnet -- "最初のプロンプト"   # ID を出す。--attach で、そのままつなぐ
+garenne start codex --model gpt-6.2-sol --effort high --cwd ~/git/foo
+garenne sessions                                          # ID・エージェント・様子(running・exited・gone)・作業フォルダ
+garenne attach claude-k3x9q2
+garenne stop claude-k3x9q2                                # 止める。止まったものをもう一度止めると、持ち手の一覧から外れる
+```
+
+- Claude Code には、同梱の mod を `--plugin-dir` で入れる。Codex には、`garenne codex args` と同じ hook と信頼の印、`shell_environment_policy.set.GARENNE_SESSION_ID` を渡す。
+- 子の環境は、`garenne start` を呼んだ人の環境から、認証の変数(`ANTHROPIC_API_KEY`・`CLAUDE_CODE_OAUTH_TOKEN`・`OPENAI_API_KEY` など)と、親のエージェントの印(`CLAUDECODE`・`CODEX_SANDBOX*` など)を外して組み立てる(サブスクリプションで動かす。エージェントの中から立てても入れ子にしない)。`GARENNE_SESSION_ID`・`GARENNE_BIN`・本体のソケットとデータの置き場を入れ、`garenne` だけを置いたフォルダ(`<データの置き場>/bin`)を `PATH` の先頭に置く(相対の項目は外す)。
+- 立てたセッションは `$XDG_DATA_HOME/garenne/sessions.jsonl` に記録する。持ち手は本体の環境の `GARENNE_PTY_SOCK`(無ければ既定の場所)のものを使い、無ければ立てる。
+- 持ち手は `GARENNE_PTY_BIN`、無ければ本体の隣、無ければ `PATH` から探す。mod は `GARENNE_CLAUDE_MOD`、無ければ `share/garenne/mods/`(Nix のパッケージ)、無ければリポジトリの `mods/` から探す。`nix build .#garenne` は、本体と持ち手と mod を一緒に入れる。
+- 試作の限界:
+  - プロファイル(重さの段階からエージェントとモデルを決める)はまだ無い。エージェントとモデルは引数で渡す。
+  - 設定ファイルの `apiKeyHelper` などから API キーを拾わないかを、立てる前に確かめることはまだしない。
+  - 画面は、本体が立てたセッションをまだ出さない(`garenne attach` でつなぐ)。
+  - 持ち手が立ててから記録するまでのあいだに本体が落ちると、そのセッションは記録に残らない(`garenne-pty list` で見て、`garenne-pty kill` で止める)。
+  - 口の版が変わる更新のあとは、前の版の `garenne` を指したまま動いているセッションから本体を呼べない。立て直す。
+  - `claude` と `codex` は、`garenne start` を呼んだ人の `PATH` から探す(使う人の版と設定で動かすため。Nix のパッケージはどちらも持たない)。本体のソケットは自分のユーザーにしか開かないので、同じユーザーのプログラムが好きなものを立てられるのは、持ち手と同じ。
+  - Codex は、本体と同じ `CODEX_HOME` でしか立てない(声かけは本体の環境で `codex queue` を呼んで積むため)。
+
+### エージェントの状態
+
+hook が、エージェントの状態(動いている・承認や答えを待っている など)を `garenne status` で `garenne-pty` に送る。`garenne-pty` は最新の状態を持ち、`garenne sessions` と画面の一覧に出る。
+
+```sh
+garenne status working --msg "テストを流している"
+garenne status blocked --kind permission --msg "rm -rf build を流したい"   # kind は permission・question・auth
+garenne status idle | done | error | clear
+```
+
+- 状態の形は、ターミナルの Program Status(OSC 7501)にそろえる。`msg`・`title` は1行に詰め、200 文字で切る。
+- 本体がセッションを立てるとき、`garenne-pty` が子に `GARENNE_PTY_SOCK`(`garenne-pty` のソケット)と `GARENNE_STATUS_TOKEN`(セッションごとの印)を渡す。`garenne status` は印を添えてソケットに送り、`garenne-pty` は印からセッションを引く。PTY には書かない(エージェントの TUI の出力と入り混じらないように)。
+- garenne のセッションの外や、送れないときは、何もせずに 0 で終わる。引数が違っても 0 で終わる(hook の失敗でエージェントを止めないように)。
+- 子が終わったら、終了コードで `done` か `error` にする(`garenne stop` で止めたものは `done`)。
+- Claude Code は mod が送る:立ち上がりで `idle`、ターンの始まりで `working`、人に承認を問うとき(`classic.PermissionRequest`。auto モードの分類器が決めるものは来ない)で `blocked permission`(説明は「Bash: <コマンドの1行目>」など)、問いの道具(AskUserQuestion)で `blocked question`、問うた道具が全部動き終わったら `working`、ターンの終わりで `idle`。変わったときだけ送る。`tool.call`・`tool.run` の hook は使わない(道具に当たる hook があると、WebFetch や WebSearch が裏に回れなくなるので)。
+- Codex は hook が送る(`garenne codex hook <出来事>`。SessionStart と同じく、セッションごとの `-c` と信頼の印で渡す):`UserPromptSubmit` で `working`、`PermissionRequest` で `blocked permission`、`PostToolUse` で `working`、`Stop` と `Interrupt`(人の割り込み)で `idle`。hook は何も出力しない(`PermissionRequest` の出力は、承認の答えとして読まれるので)。
+- 試作の限界:
+  - 承認されてから道具が動き終わるまでは、`blocked` のまま(承認の直後に当たる出来事が無いので)。
+  - Claude Code の承認の問いは、道具ごとの数で見る(`classic.PermissionRequest` は呼び出しの ID を持たないので)。sandbox がネットワークの許可を問う画面は `PermissionRequest` に来ないので、`blocked` にならない。
+  - Codex の hook は1回ずつ別のプロセスで、問いを数える場所を持たない。承認を待っているあいだに並べて動いていた別の道具が終わると、`working` に戻る。ほかの Stop の hook がターンを続けさせると、続きのあいだ `idle` と出る。ほかの `UserPromptSubmit` の hook がプロンプトを断ると、`working` が残る。Codex の sandbox(`workspace-write`)の中からは、声かけのとおり `garenne inbox` を呼ぶと、本体のソケットにつなぐのに承認が要る(承認の hook や自動の判断が許さない設定では、知らせを読むたびに人の承認が要る)。
+
+### Codex のキュー
+
+Codex のセッションに知らせが届くと、本体が `codex queue` で決まった文面の声かけを Codex 自身のキューに積む。Codex は空いてから取り出し、割り込みで終わったターンのあとは、人の次の1行まで取り出さない。積む先(Codex のスレッドの ID)は、Codex の SessionStart の hook が本体に届け出る。
+
+```sh
+# 引数は空白や引用符を含むので、1行ずつ配列に読んで渡す(bash の例)
+export GARENNE_SESSION_ID=impl-a   # 先に決める(garenne codex args がこの ID も渡す)
+out=$(garenne codex args) || exit 1        # 失敗したら、hook の無いまま立てない
+mapfile -t args <<< "$out"
+codex "${args[@]}" "最初のプロンプト"
+```
+
+- `garenne codex args` は、Codex に渡す引数を1行に1つずつ出す(`-c` で SessionStart の hook と、その信頼の印 `hooks.state`)。hook はセッションごとの設定だけで渡し、全体の設定には入れない。Codex 0.172.0 は信頼の登録の無い hook を動かさないので、garenne の hook の印だけを渡す(`--dangerously-bypass-hook-trust` のような、全部の hook を信頼する道は使わない)。
+- hook(`garenne codex session-start`)は、`GARENNE_SESSION_ID` が無ければ何もしない。失敗しても Codex を止めないよう、いつも 0 で終わる。
+- SessionStart は、Codex が立ち上がったときではなく、最初のターンが始まるときに走る。最初のプロンプトを渡さずに立てたセッションは、人が1行送るまで届け出ない(それまでの知らせは記録にあり、届け出たときに積む)。
+- resume で立て直したときも hook が届け出直し、済んでいない知らせがあれば積み直す。
+- 声かけを積むのは、読まれていない知らせが無い状態から届いたときと、届け出たときだけ(まとめて届いた知らせは、1回の `garenne inbox` で読める)。
+- 本体は、自分の環境で `codex` を探して呼ぶ(`GARENNE_CODEX_BIN`、無ければ本体の `PATH`。npm 版の Codex なら `node` も本体の `PATH` に要る)。`CODEX_HOME` も本体の環境のまま。hook が届け出るのはスレッドの ID だけ(頼みの中身で、本体が好きなプログラムを起動しないように)。本体と Codex は、同じ環境から立てる。garenne の Nix のパッケージは `codex` を持たない(使う人の Codex の版と設定で動かすため)。
+- Codex への声かけの文面には、本体が決めたセッションの ID と、この本体のソケットとデータの置き場、本体の `garenne` の絶対パスを入れる(``GARENNE_SESSION_ID=impl-a GARENNE_CORE_SOCK=… GARENNE_DATA_DIR=… '/…/garenne' inbox``)。Codex がシェルの環境を `include_only` などで絞っても、ログインシェルで `PATH` を作り直しても、声かけを出した本体の知らせを読めるように。
+- 積むのに失敗したら(`codex queue` の失敗や期限切れ)、間を置いて3回までやり直し、それでも駄目なら次の知らせで積み直す。
+- `garenne codex args` は、`GARENNE_SESSION_ID` があれば `-c shell_environment_policy.set.GARENNE_SESSION_ID=…` も出す(Codex がシェルの環境を絞っても、`garenne inbox` が自分の ID で呼べるように)。
+- 試作の限界:resume で届け出直したときに積み直すのは1件だけ。そのターンが割り込みで終わると、知らせは記録に残るだけになる(画面に出す道は、画面をつなぐ PR で足す)。届け出たスレッドは、セッションが終わっても消さない(本体がセッションの始まりと終わりを持つようになってから片付ける)。同じセッションの ID を別のエージェントで使い回さない。
+
+### Claude Code の mod(`mods/garenne-claude`)
+
+garenne のセッションの Claude Code に `--plugin-dir` で入れる。`garenne inbox --follow` で知らせが届いたことを知り、次のどれにも当たらないときに1回だけ、決まった文面の声かけ(「本体から知らせが届いた。`garenne inbox` で読む。」)を渡す。知らせの本文は渡さない。
+
+- ターンが動いている(主のループだけを見る)
+- 人が割り込んだ(Esc、承認を断る)あとで、人の次の1行がまだ来ていない(この待ちは本体が持つ)
+- 入力欄に人の下書きがある(3 秒おきに読み直す)
+
+```sh
+GARENNE_SESSION_ID=lead claude --plugin-dir ~/git/garenne/mods/garenne-claude
+```
+
+- `GARENNE_SESSION_ID` が無ければ何もしない(全体に入ってしまっても動かない)。`garenne` は `PATH` から探す(`GARENNE_BIN` で変えられる)。エージェントが `garenne inbox` を呼べるよう、セッションの `PATH` にも入れておく。
+- 立ち上がったとき、`/clear` のあと、`inbox --follow` を立て直したとき、割り込みの待ちが解けたときは、まだ読まれていない知らせに声をかけ直す(同じ知らせに重ねてかけることがある。そのターンは inbox に読むものが無いと分かって終わる)。
+- 試作の限界:主のターンの最中に mod を読み込み直すと、そのターンの最中かどうかが分からないまま声かけを積むことがある(`$.prompt.submit` はセッションが空いてから入るので、ターンには割り込まない)。
+- 割り込みの待ちを解くのは、このセッションへの人の送信(入力欄の Enter、スマホやウェブからの送信)だけ。巻き戻し(rewind)は割り込みに数えない。
+- 声かけをほかの plugin に捨てられたら、10 秒おいて試し直す。本体への `turn` の知らせが届かなかったら、`inbox --follow` を立て直したときに知らせ直す。
+- 試験は `claude plugin test mods/garenne-claude`。Claude Code の版(2.1.337)の試験の道具で流すので、Nix の検査には入れていない(nixpkgs の Claude Code の版が mod の API の版と合うとは限らないため)。
+
+## 画面(試作)
+
+`app/` は SwiftUI の画面。左に、ワークスペースと、本体が立てたセッションを並べる。右は、分割で区切ったペインで、ペインごとにターミナルを1枚出す(libghostty)。
+
+- **ペイン:** ⌘D で右に、⌘⇧D で下に分け、新しい側にシェルを開く。間の線を引くと比率が変わる。⌘W でペインを閉じる(シェルは止まり、セッションは本体の中で動き続ける)。シェルが終われば(Ctrl+D など)、そのペインはすぐ閉じる(持ち手の一覧で、そのシェルが終わったと確かめられたときだけ。持ち手が止まった・つなげないときは、案内を読めるよう閉じずに待つ。Ghostty はコマンドを login 越しに立てるので、子の終了コードでは見分けない)。ワークスペースの最後のペインが閉じたら、ワークスペースごと閉じる(最後のワークスペースなら、新しいシェルを開く)。⌘] / ⌘[ で次・前のペインへ移る。ペインにタブと見出しは無い(2枚以上あるときは、手前のペインを細い枠で示す)。
+- **ワークスペース:** ペインの並べ方の組に名前を付けて持ち、左の上の段か ⌘1〜⌘9 で切り替える(⌘N で新しく作る。右クリックで名前を変える・閉じる)。裏のワークスペースのターミナルも、つないだまま残る。並べ方は `$XDG_STATE_HOME/garenne/screen/layout.json` に保ち、開き直すと戻す。
+- **開く:** 一覧でセッションを選ぶと、手前がセッションのペインなら中身を入れ替え、シェルのペインなら、シェルを残して右に分けて開く。どこかのペインにもう開いていれば、そのワークスペースとペインへ移る(同じセッションを2枚のターミナルでつながない)。
+- **画面のシェル:** PTY の持ち手のセッション(`garenne-pty open --id-file $XDG_STATE_HOME/garenne/screen/terminal.id -- $SHELL -l`。2つ目からは `terminal-<キー>.id`)。画面を閉じても生き残り、開き直すと同じセッションにつなぎ直す。
+- **本体が立てたセッション:** `garenne sessions --json` を 1 秒おきに読み、様子(running・exited など)、エージェントの状態(動いている・承認を待っている など。説明も行に出す)、済んでいない知らせの数、割り込みのあとの待ちを出す。選ぶと `garenne attach <ID>` でつなぐ。選び替えてもセッションは生き残る。
+- **知らせ:** ペインに開いたセッションに済んでいない知らせがあれば、ターミナルの上に出す(`garenne inbox --peek`。見せるだけで、済んだことにはしない。済ませるのはエージェント)。声かけが届かずに残っている知らせに、人が気づけるようにするため。
+- **立てる・止める:** ツールバーの「+」で Claude Code か Codex をホームのフォルダで立てる。一覧の右クリックで止める。
+- `garenne` は `GARENNE_BIN`、無ければ `PATH`、無ければリポジトリの `result/bin` から探す(`garenne-pty` も同じく `GARENNE_PTY`)。
+- 字や色は Ghostty の設定(`~/.config/ghostty/config`)をそのまま読む。
+- 最小の幅は、分割ビューの全体ではなく右の列に付ける(全体に付けると、サイドバーの出し入れが引っかかる)。
+- 選んだときに動いていないセッションにはつながず、知らせだけを見せる。つないだあとは、セッションが終わっても出力を残し(終わった理由を読めるように)、キーを押すとペインを閉じる。止めたのに知らせが残るものは、右クリックで画面の一覧から外せる(記録は残る)。
+- 画面は `GARENNE_SESSION_ID` を外して動く(エージェントのシェルから立てても、その ID で本体に頼まない)。
+- 試作の限界:立てるときのフォルダとモデルは選べない(CLI の `garenne start` を使う)。
+
+画面は Xcode(macOS 26 の SDK)でビルドするので、Nix の純粋なビルドにはしていない。
+
+```sh
+xcodebuild -downloadComponent MetalToolchain   # 初めてのときだけ(libghostty のシェーダーに要る)
+scripts/ghosttykit.sh                          # 固定した版の Ghostty から GhosttyKit を作り、app/Frameworks に置く
+nix build .#garenne                            # 本体と持ち手(result/bin/garenne・garenne-pty)
+cd app && swift run
+```
+
+- 持ち手は、`GARENNE_PTY` で指した場所、無ければ `PATH`、無ければこのリポジトリの `result/bin/garenne-pty` から探す。見つからなければ、ターミナルに案内を出す。
+- テーマ・シェルの統合・terminfo は、libghostty と同じ固定した版のビルドのリソースを使う(`scripts/ghosttykit.sh` が `$XDG_DATA_HOME/garenne/ghostty/v1.4.0/share` に置く。`GHOSTTY_RESOURCES_DIR` で変えられる)。Ghostty の設定の `initial-command` は効かない(いつも持ち手につなぐ)。
+- 持ち手との口の版が変わったあとは、前の版の持ち手を止めてから起動する(`pkill -f "garenne-pty serve"`。中のセッションも終わる)。つなげないときは、エラーをウィンドウに出し、キーを押すまで閉じない。
+- 試作の限界:覚えたセッションが、つなぐ直前に終わったときは、新しく立てずにすぐ終わる(開き直せば新しく立つ)。画面を2つ起動すると、同じセッションに2つつなぐ。ウィンドウは1枚だけ。設定の再読み込み・クリップボードの確かめの画面はまだ無い。Ghostty が確かめを求める貼り付け(複数行など)は、中身を見せて確かめる。プログラムからの読み取り(OSC 52 など)は、利用者の設定にかかわらず断る。クリップボードは text/plain だけ。IME で組み立て中に、確定と移動を兼ねるキー(韓国語の IME の右矢印など)を押したときの確定の扱いは、Ghostty ほど細かくない。
+
+## PTY の持ち手(試作)
+
+`garenne-pty` は、エージェントの PTY を、画面や本体とは別の長く生きるプロセスで持つ。画面を閉じても、セッションは死なない。
+
+```sh
+nix run github:shiroinock/garenne#garenne-pty -- spawn -- htop   # 立てて ID を出す(例:mfx2k1q8-1)
+garenne-pty list                       # セッションの一覧(JSON)
+garenne-pty attach mfx2k1q8-1          # ID でつなぐ
+garenne-pty kill mfx2k1q8-1            # 止める。止まったものは一覧から外す
+garenne-pty open --id-file ~/.local/state/my.id -- zsh   # ファイルの ID が生きていればつなぎ、無ければ立てて ID を書く
+```
+
+- セッションに名前は無い。ID は「持ち手を立てた時刻-通し番号」で、持ち手を立て直しても使い回されない。どのセッションが何のものかは、ID を覚えた側(本体、試作では画面)が持つ。
+
+- 持ち手が動いていなければ、`spawn` と `open` が別のセッション(`setsid`)で立てる。呼んだ端末を閉じても、持ち手は残る。
+- ソケットは `$XDG_RUNTIME_DIR/garenne/pty.sock`(無ければ `$XDG_STATE_HOME/garenne/pty.sock`、`~/.local/state/garenne/pty.sock`)。`GARENNE_PTY_SOCK` で変えられる。持ち手の記録はソケットの名前に `.log` を足したもの(`pty.sock.log`)。
+- つなぎ直すと、最近の出力(1 MiB まで)を流し直し、前のプロセスに SIGWINCH を送って描き直させる。
+- 口には版がある。持ち手と呼び手の版が合わなければ、持ち手が断る。
+- `attach`・`open` は、セッションの終了コードで終わる(シグナルで終わったら 128+シグナル)。持ち手を失ったときなど、garenne-pty 自身が失敗したら 125(`env`・`timeout` と同じ。セッションの終了コードと見分けられるように)、自分が SIGTERM・SIGHUP で止められたら 128+シグナルで終わる(セッションは生きている)。
+- 試作の限界:子が終わったあとも PTY を開いたままの孫がいると、その孫が閉じるまで、持ち手の読み取りのスレッドが残る。`kill` は子と子の組に SIGHUP を送り、3 秒たっても子が回収されていなければ SIGKILL を送るが、子が終わったあとに残った SIGHUP を無視する孫までは止めない(回収済みの番号は使い回されうるので、送らない)。子が入力を読まず出力もしないまま、入力の待ち行列が満ちたところで呼び手が切れると、子が動き出すまで、その呼び手が `attached` に数えられたままになる。終わったセッションは、新しい 16 個だけ残す。

@@ -1,0 +1,99 @@
+//! 呼び手:本体に頼む。本体が動いていなければ立てる。
+
+use crate::proto::{self, Op, Request, Response};
+use anyhow::{Context, Result, bail};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+
+/// 呼び手のセッションの ID(環境変数から)。空なら無いとする
+pub fn caller_session() -> Option<String> {
+    std::env::var(crate::SESSION_ENV).ok().filter(|s| !s.is_empty())
+}
+
+/// 頼みを送り、答えの行まで読んだソケットを返す
+pub async fn request(sock: &Path, op: Op) -> Result<(Response, BufReader<UnixStream>)> {
+    let stream = UnixStream::connect(sock).await.with_context(|| format!("本体につなげない: {}", sock.display()))?;
+    match stream.peer_cred() {
+        Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
+        Ok(c) => bail!("ソケットの相手が別のユーザー(uid {})なので送らない: {}", c.uid(), sock.display()),
+        Err(e) => bail!("ソケットの相手を確かめられない: {e}"),
+    }
+    let mut stream = BufReader::new(stream);
+    let data = crate::data_dir()
+        .into_os_string()
+        .into_string()
+        .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
+    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from: caller_session(), data: Some(data), op })?;
+    line.push('\n');
+    stream.get_mut().write_all(line.as_bytes()).await?;
+    let mut answer = String::new();
+    if stream.read_line(&mut answer).await? == 0 {
+        bail!("本体が答えずに切った");
+    }
+    let res: Response = serde_json::from_str(&answer).context("本体の答えが読めない")?;
+    if !res.ok {
+        bail!("{}", res.error.clone().unwrap_or_default());
+    }
+    Ok((res, stream))
+}
+
+/// 本体が動いていなければ、別のセッション(setsid)で立てる。呼び手が終わっても本体は残る
+pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
+    if UnixStream::connect(sock).await.is_ok() {
+        return Ok(());
+    }
+    let log_path = {
+        let mut p = sock.as_os_str().to_owned();
+        p.push(".log");
+        PathBuf::from(p)
+    };
+    if let Some(dir) = sock.parent() {
+        garenne_pty::create_private_dir(dir)?;
+    }
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&log_path)
+        .with_context(|| format!("記録のファイルを開けない: {}", log_path.display()))?;
+    let m = log.metadata()?;
+    if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
+        bail!("記録のファイルが自分の普通のファイルでない: {}", log_path.display());
+    }
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    // 本体は長く生きるので、呼んだ人の作業フォルダを使い続けない
+    cmd.current_dir("/")
+        .arg("serve")
+        .env("GARENNE_CORE_SOCK", sock)
+        .env("GARENNE_DATA_DIR", data)
+        // 本体は誰のセッションでもない
+        .env_remove(crate::SESSION_ENV)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().context("本体を立てられない")?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    for _ in 0..50 {
+        if UnixStream::connect(sock).await.is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    bail!("本体が立ち上がらない(記録: {})", log_path.display())
+}
