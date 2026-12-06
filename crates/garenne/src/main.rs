@@ -363,6 +363,9 @@ async fn attach_to(sock: &std::path::Path, id: &str) -> Result<()> {
         .into_iter()
         .find(|s| s.rec.id == id)
         .with_context(|| format!("本体が立てたセッションに無い: {id}"))?;
+    if s.rec.pane {
+        bail!("{id} はシェルのペインで立てたエージェント。そのペインで使う(シェルの持ち手に二重につながないように)");
+    }
     if let Some(code) = garenne_pty::client::attach(std::path::Path::new(&s.rec.pty_sock), &s.rec.pty).await? {
         std::process::exit(code as i32);
     }

@@ -13,6 +13,9 @@ struct SessionView: Codable, Identifiable, Equatable {
     let status: InboxStatus?
     /// エージェントの状態(hook が持ち手に送ったもの。state・kind・msg・title)
     let activity: [String: String]?
+    /// 人がシェルのペインで立てたエージェント。`pty` はそのシェルの持ち手のセッション
+    let pane: Bool?
+    let pty: String
 
     var unread: UInt64 { status.map { $0.arrived - $0.read } ?? 0 }
     var held: Bool { status?.held ?? false }
@@ -250,7 +253,14 @@ struct SessionList: View {
             },
             set: { v in
                 guard let v else { return }
-                if v == SessionList.shellTag { ws.showShell() } else { ws.open(.session(v)) }
+                if v == SessionList.shellTag {
+                    ws.showShell()
+                } else if let s = model.sessions.first(where: { $0.id == v }), s.pane == true {
+                    // シェルのペインのエージェントは、そのシェルのペインに移る(持ち手に二重につながないように)
+                    ws.showShell(pty: s.pty)
+                } else {
+                    ws.open(.session(v))
+                }
             }
         )
         List(selection: picked) {

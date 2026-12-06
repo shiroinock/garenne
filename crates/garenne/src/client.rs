@@ -79,9 +79,22 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
         .env("GARENNE_DATA_DIR", data)
         // 本体は誰のセッションでもない
         .env_remove(crate::SESSION_ENV)
+        .env_remove(crate::session::AGENT_ENV)
+        .env_remove("GARENNE_STATUS_TOKEN")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    // シェルのペインから立てても、本体にはラッパーの印を受け継がせない(本体が呼ぶ `codex queue` がラッパーを通って、
+    // ペインのエージェントとして届け出ないように)
+    let mut pane: std::collections::BTreeMap<String, String> =
+        std::env::vars().filter(|(k, _)| k == "PATH" || crate::session::PANE_VARS.contains(&k.as_str())).collect();
+    crate::session::strip_pane_env(&mut pane);
+    for k in crate::session::PANE_VARS {
+        cmd.env_remove(k);
+    }
+    if let Some(p) = pane.get("PATH") {
+        cmd.env("PATH", p);
+    }
     unsafe {
         cmd.pre_exec(|| {
             if libc::setsid() == -1 {

@@ -79,7 +79,16 @@ pub enum Op {
     Stop { id: String },
     /// 人がシェルのペインで立てるエージェントを届け出る(ラッパーが、本物を立てる前に呼ぶ)。本体は ID と
     /// 状態の印を決めて持ち手のセッション(`pty`。シェルのもの)に印を付け、ID・印・付ける引数を返す
-    Adopt { agent: crate::session::Agent, pty: String, cwd: String },
+    Adopt {
+        agent: crate::session::Agent,
+        pty: String,
+        /// シェルの持ち手のソケット(シェルに渡された `GARENNE_PTY_SOCK`)
+        pty_sock: String,
+        cwd: String,
+        /// Codex が使う CODEX_HOME(呼び手の環境で決めたもの)。本体と違えば断る
+        #[serde(default)]
+        codex_home: Option<String>,
+    },
     /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
     /// 印を外し(状態も消える)、記録を止まったものにする
     Release,

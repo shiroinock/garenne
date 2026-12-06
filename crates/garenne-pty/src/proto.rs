@@ -55,11 +55,15 @@ pub enum Op {
     /// 印のセッションの、エージェントの最新の状態を変える(hook が `garenne status` で頼む)
     Status { token: String, status: AgentStatus },
     /// 動いているセッションに、状態を送るときの印を付ける・外す(シェルのペインで立ったエージェントのため。
-    /// 本体が付け、エージェントが終わったら外す)。外すと、状態も消す。ほかのセッションの印と同じものは断る
+    /// 本体が付け、エージェントが終わったら外す)。今の印が `expect` と同じときだけ変える(付けるときは、印の
+    /// 無いセッションにだけ。外すときは、自分の付けた印のときだけ)。外すと、状態も消す。ほかのセッションの印と
+    /// 同じものは断る
     SetToken {
         id: String,
         #[serde(default)]
         token: Option<String>,
+        #[serde(default)]
+        expect: Option<String>,
     },
     /// 一覧
     List,

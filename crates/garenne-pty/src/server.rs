@@ -240,7 +240,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
             .await;
             reply(&mut wr, res.map(|_| Response::ok()).unwrap_or_else(|e| Response::err(format!("{e:#}")))).await
         }
-        Op::SetToken { id, token } => {
+        Op::SetToken { id, token, expect } => {
             let res = (|| -> Result<()> {
                 let s = find(&state, &id).with_context(|| format!("セッションが無い: {id}"))?;
                 let st = state.lock().unwrap();
@@ -259,6 +259,13 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
                 }
                 // 終わりの記録と同じ鍵の中で変える(終わったセッションに印を付けない)
                 let exit = s.exit.lock().unwrap();
+                if *s.token.lock().unwrap() != expect {
+                    bail!(if expect.is_none() {
+                        "このセッションには、もう印がある(エージェントが動いている)"
+                    } else {
+                        "このセッションの印が変わっている"
+                    });
+                }
                 if exit.is_some() && token.is_some() {
                     bail!("セッションはもう終わった");
                 }

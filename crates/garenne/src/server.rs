@@ -234,11 +234,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             // Codex のキューは CODEX_HOME ごとにあり、声かけは本体の環境で積むので、違う所では立てない
             if agent == session::Agent::Codex {
                 // 既定(`$HOME/.codex`)も含めて、実際に使う場所で比べる
-                let home = |codex: Option<String>, home: Option<String>| {
-                    codex
-                        .filter(|v| !v.is_empty())
-                        .or_else(|| home.filter(|v| !v.is_empty()).map(|h| format!("{h}/.codex")))
-                };
+                let home = session::codex_home;
                 let mine = home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok());
                 let theirs = home(env.get("CODEX_HOME").cloned(), env.get("HOME").cloned());
                 if mine != theirs {
@@ -309,6 +305,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 started_ms: crate::store::now_ms(),
                 stopped: false,
                 pane: false,
+                status_token: None,
             };
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 // 記録できないセッションは、誰も片付けられないので止める
@@ -369,28 +366,42 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 .collect();
             Ok(Response { ok: true, sessions: Some(views), ..Default::default() })
         }
-        Op::Adopt { agent, pty, cwd } => {
+        Op::Adopt { agent, pty, pty_sock, cwd, codex_home } => {
             if from.is_some() {
                 bail!("エージェントの中からは届け出られない");
             }
-            let pty_sock = garenne_pty::socket_path();
-            let pty_sock_s = pty_sock.to_str().context("持ち手のソケットの場所が UTF-8 でない")?.to_string();
+            if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
+                bail!("作業フォルダが無い: {cwd}");
+            }
+            if !Path::new(&pty_sock).is_absolute() {
+                bail!("持ち手のソケットの場所が絶対パスでない: {pty_sock}");
+            }
+            if agent == session::Agent::Codex {
+                let mine = session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok());
+                if codex_home != mine {
+                    bail!(
+                        "CODEX_HOME が本体({mine:?})と違う({codex_home:?})。声かけが届かないので、garenne につながない"
+                    );
+                }
+            }
+            let token = session::status_token()?;
             let inbox_dir = core.data_dir.join("inbox");
             let id =
                 with_sessions(core, move |s, _| s.mint_id(agent, |id| inbox_dir.join(format!("{id}.jsonl")).exists()))
                     .await?;
-            let token = session::status_token()?;
+            let sock_path = PathBuf::from(&pty_sock);
             let got = async {
                 let args = session::agent_args(
                     agent,
                     &id,
                     &exe,
                     session::find_claude_mod(&exe).as_deref(),
-                    Some((&pty_sock_s, &token)),
+                    Some((&pty_sock, &token)),
                 )?;
+                // 印の無いセッションにだけ付ける(同じペインで動いているエージェントや、本体が立てたセッションの印を奪わない)
                 garenne_pty::client::request(
-                    &pty_sock,
-                    PtyOp::SetToken { id: pty.clone(), token: Some(token.clone()) },
+                    &sock_path,
+                    PtyOp::SetToken { id: pty.clone(), token: Some(token.clone()), expect: None },
                 )
                 .await
                 .context("持ち手のセッションに印を付けられなかった")?;
@@ -413,14 +424,19 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 id: id.clone(),
                 agent,
                 pty: pty.clone(),
-                pty_sock: pty_sock_s,
+                pty_sock,
                 cwd,
                 started_ms: crate::store::now_ms(),
                 stopped: false,
                 pane: true,
+                status_token: Some(token.clone()),
             };
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
-                let _ = garenne_pty::client::request(&pty_sock, PtyOp::SetToken { id: pty, token: None }).await;
+                let _ = garenne_pty::client::request(
+                    &sock_path,
+                    PtyOp::SetToken { id: pty, token: None, expect: Some(token) },
+                )
+                .await;
                 return Err(e.context("届け出を記録できない"));
             }
             Ok(Response { ok: true, session: Some(id), token: Some(token), args: Some(args), ..Default::default() })
@@ -436,9 +452,12 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 bail!("シェルのペインで立てたエージェントではない: {id}");
             }
             // 持ち手のセッション(シェル)が先に終わっていれば、外す印も無い
-            let _ =
-                garenne_pty::client::request(Path::new(&rec.pty_sock), PtyOp::SetToken { id: rec.pty, token: None })
-                    .await;
+            // 自分の付けた印のときだけ外す(シェルが先に終わっていれば、外す印も無い)
+            let _ = garenne_pty::client::request(
+                Path::new(&rec.pty_sock),
+                PtyOp::SetToken { id: rec.pty, token: None, expect: rec.status_token },
+            )
+            .await;
             if !rec.stopped {
                 with_sessions(core, move |s, _| s.stopped(&id)).await?;
             }

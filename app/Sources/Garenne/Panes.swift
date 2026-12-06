@@ -227,6 +227,18 @@ final class Workspace: ObservableObject {
         }
     }
 
+    /// 持ち手のセッション `pty` のシェルのペインに移る(シェルのペインで立てたエージェントの行を選んだとき)。
+    /// 見つからなければ何もしない
+    func showShell(pty: String) {
+        for (space, pane) in allPanes {
+            guard case .shell(let key) = pane.content,
+                  let id = try? String(contentsOfFile: Launch.idFile(shell: key), encoding: .utf8),
+                  id.trimmingCharacters(in: .whitespacesAndNewlines) == pty else { continue }
+            focus(space: space, pane: pane.id)
+            return
+        }
+    }
+
     /// 手前のペインを分け、新しい側にシェルを開く
     func split(_ axis: SplitAxis) {
         let fresh = Pane(content: .shell(newShellKey()))

@@ -184,7 +184,13 @@ async fn adopt(agent: Agent, pty: &str, sock: &Path, data: &Path) -> Result<(Str
         .into_string()
         .map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
     crate::client::ensure_server(sock, data).await?;
-    let (res, _) = crate::client::request_as(sock, None, Op::Adopt { agent, pty: pty.into(), cwd }).await?;
+    let pty_sock = garenne_pty::socket_path()
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("持ち手のソケットの場所が UTF-8 でない"))?;
+    let codex_home = crate::session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok());
+    let (res, _) =
+        crate::client::request_as(sock, None, Op::Adopt { agent, pty: pty.into(), pty_sock, cwd, codex_home }).await?;
     match (res.session, res.token, res.args) {
         (Some(id), Some(t), Some(a)) => Ok((id, t, a)),
         _ => bail!("本体の答えが足りない"),
@@ -214,17 +220,59 @@ fn launch(
     // 声かけのとおり `garenne inbox` と打てば、この garenne が走るよう、PATH の先頭に置く
     let path = std::env::var("PATH").unwrap_or_default();
     cmd.env("PATH", format!("{}:{path}", bin.display()));
-    let mut child = cmd.spawn().with_context(|| format!("{} を立てられない", real.display()))?;
-    // 端末からのシグナル(Ctrl+C など)は子が受ける。ラッパーは、子が終わるのを見届けて本体に知らせるまで残る
-    // (子を立てたあとに無視にする。立てる前にすると、無視が子に受け継がれる)
+    // 端末からのシグナル(Ctrl+C など)は、同じプロセスグループの子が自分で受ける。ラッパーは、子が終わるのを
+    // 見届けて本体に知らせるまで残る。ほかのプロセスがラッパーに送ったもの(`kill -HUP <ラッパー>`)は子に回す。
+    // 立てるあいだはシグナルを止めておき(立てる途中で受けてラッパーだけが終わらないように)、子では戻す
+    let sigs = [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM];
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
     unsafe {
-        for s in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP] {
-            libc::signal(s, libc::SIG_IGN);
+        libc::sigemptyset(&mut set);
+        for s in sigs {
+            libc::sigaddset(&mut set, s);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+        let old_c = old;
+        cmd.pre_exec(move || {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &old_c, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let spawned = cmd.spawn();
+    if let Ok(c) = &spawned {
+        CHILD.store(c.id() as i32, std::sync::atomic::Ordering::SeqCst);
+        unsafe {
+            for s in sigs {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = forward as *const () as usize;
+                sa.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
+                libc::sigemptyset(&mut sa.sa_mask);
+                libc::sigaction(s, &sa, std::ptr::null_mut());
+            }
         }
     }
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+    }
+    let mut child = spawned.with_context(|| format!("{} を立てられない", real.display()))?;
     let st = child.wait()?;
     use std::os::unix::process::ExitStatusExt;
     Ok(st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0)))
+}
+
+/// 立てた子の PID(シグナルを回す先)
+static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// ほかのプロセスが送ったシグナルを子に回す。端末が送ったもの(送り手の PID が 0)は、子も同じものを受けているので
+/// 回さない(Ctrl+C が子に2回届かないように)
+extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    let child = CHILD.load(std::sync::atomic::Ordering::SeqCst);
+    let sender = if info.is_null() { 0 } else { unsafe { (*info).si_pid } };
+    if child > 0 && sender != 0 && sender != child {
+        unsafe {
+            libc::kill(child, sig);
+        }
+    }
 }
 
 #[cfg(test)]
