@@ -259,7 +259,9 @@ struct SessionList: View {
                     ws.showShell()
                 } else if let s = model.sessions.first(where: { $0.id == v }), s.pane == true {
                     // シェルのペインのエージェントは、そのシェルのペインに移る(持ち手に二重につながないように)
-                    ws.showShell(pty: s.pty)
+                    if !ws.showShell(pty: s.pty) {
+                        model.error = "\(s.id) のシェルのペインはもう閉じている"
+                    }
                 } else {
                     ws.open(.session(v))
                 }

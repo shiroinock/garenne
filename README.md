@@ -67,7 +67,7 @@ garenne stop claude-k3x9q2                                # 止める。止ま�
 - ラッパー(`garenne wrap <claude|codex> <引数…>`)は、本体に届け出て、セッションの ID と状態の印をもらう。`garenne-pty` は、シェルのセッション(子に渡した `GARENNE_PTY_SESSION`)に印を付ける。ラッパーは本物を、garenne の mod(Claude Code)や hook(Codex)を付けて立て、`GARENNE_SESSION_ID`・`GARENNE_STATUS_TOKEN`・`GARENNE_AGENT` を渡す。`garenne sessions` と画面の一覧に、ほかのセッションと同じく出る。
 - 本物が終わったら、ラッパーが本体に知らせ、シェルのセッションから印と状態を外す。終了コードは本物のものを返す。
 - garenne のペインの外(`GARENNE_PTY_SESSION` が無い)では、本物をそのまま立てる。garenne が立てたエージェントの中(`GARENNE_AGENT` がある。Bash から呼ぶ `claude -p` など)では、ID をもらわず、外のエージェントの `GARENNE_SESSION_ID` と `GARENNE_STATUS_TOKEN` を外して本物に渡す。本体に届け出られなければ、知らせを出して本物をそのまま立てる。
-- 人が端末で使うもの(標準入力と標準出力が端末)だけをつなぐ。版や使い方を見る(`--version`・`--help`)、ログインや設定(`claude mcp`・`codex login` など)はつながない。Codex の設定(`config.toml`)にユーザー自身の hook があれば、つながない(garenne の hook を `-c` で渡すと、同じ出来事の hook と信頼の記録を置き換えてしまうので)。
+- 人が端末で使うもの(標準入力と標準出力が端末で、その端末がシェルのペインのもの)だけをつなぐ。`garenne-pty` は子に、セッションの端末の名前(`GARENNE_PTY_TTY`)も渡す。tmux などで別の端末に移ったものはつながない。版や使い方を見る(`--version`・`--help`)、1回で終わる実行(`claude -p`・`codex exec`)、ログインや設定(`claude mcp`・`codex login` など)もつながない。Codex の設定(`config.toml`)にユーザー自身の hook があれば、つながない(garenne の hook を `-c` で渡すと、同じ出来事の hook と信頼の記録を置き換えてしまうので)。
 - ラッパーの台本は、garenne が見つからなければ(更新で古い版を消した、など)、ラッパーのフォルダを `PATH` から外して本物を立てる。
 - 終わったシェルのペインのエージェントは、画面の一覧に出さない(済んでいない知らせが残るものは出す)。`garenne sessions` は状態の印を出さない。
 - 認証の変数は外さない(人が自分のシェルで立てるものなので)。

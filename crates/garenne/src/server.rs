@@ -453,7 +453,6 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             if !rec.pane {
                 bail!("シェルのペインで立てたエージェントではない: {id}");
             }
-            // 持ち手のセッション(シェル)が先に終わっていれば、外す印も無い
             // 自分の付けた印のときだけ外す(シェルが先に終わっていれば、外す印も無い)
             let _ = garenne_pty::client::request(
                 Path::new(&rec.pty_sock),

@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 pub const PTY_SESSION_ENV: &str = "GARENNE_PTY_SESSION";
 /// ラッパーを置いたフォルダ(本物を探すとき、ここを飛ばす)
 pub const WRAP_DIR_ENV: &str = "GARENNE_WRAP_DIR";
+/// 持ち手のセッションの端末の名前(持ち手が子に渡す)
+pub const PTY_TTY_ENV: &str = "GARENNE_PTY_TTY";
 /// zsh の ZDOTDIR を、garenne のものに差し替える前の値
 const ZDOTDIR_ORIG_ENV: &str = "GARENNE_ZDOTDIR_ORIG";
 
@@ -56,11 +58,17 @@ fn non_session(agent: Agent, args: &[String]) -> bool {
     if args.iter().any(|a| flags.contains(&a.as_str())) {
         return true;
     }
+    // 1回で終わる非対話の実行(Claude Code の -p、Codex の exec)も、セッションにしない
+    if agent == Agent::Claude && args.iter().any(|a| a == "-p" || a == "--print") {
+        return true;
+    }
     let subs: &[&str] = match agent {
         Agent::Claude => {
             &["mcp", "config", "update", "doctor", "install", "migrate-installer", "setup-token", "plugin", "auth"]
         }
         Agent::Codex => &[
+            "exec",
+            "e",
             "login",
             "logout",
             "mcp",
@@ -75,7 +83,35 @@ fn non_session(agent: Agent, args: &[String]) -> bool {
             "cloud",
         ],
     };
-    args.first().is_some_and(|a| subs.contains(&a.as_str()))
+    // 先に置いた全体のオプション(`codex -c k=v login status` など)は、値ごと飛ばしてサブコマンドを見る
+    let with_value = [
+        "-c",
+        "--config",
+        "-m",
+        "--model",
+        "-p",
+        "--profile",
+        "-C",
+        "--cd",
+        "-s",
+        "--sandbox",
+        "-a",
+        "--ask-for-approval",
+        "-i",
+        "--image",
+        "--enable",
+        "--disable",
+        "--add-dir",
+    ];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if with_value.contains(&a.as_str()) {
+            it.next();
+        } else if !a.starts_with('-') {
+            return subs.contains(&a.as_str());
+        }
+    }
+    false
 }
 
 /// Codex の設定に、ユーザー自身の hook があるか(garenne の hook を `-c` で渡すと、同じ出来事の hook と信頼の
@@ -85,9 +121,12 @@ fn codex_has_hooks() -> bool {
         return false;
     };
     std::fs::read_to_string(Path::new(&home).join("config.toml")).is_ok_and(|c| {
-        c.lines()
-            .map(str::trim_start)
-            .any(|l| l.starts_with("[hooks") || l.starts_with("[[hooks") || l.starts_with("hooks"))
+        // 表の見出し(`[hooks]`・`[profiles.x.hooks]`)や、点でつないだ鍵(`profiles.x.hooks = …`)のどこかに hooks が
+        // あれば、あるとみなす(多めに見る。取りこぼすと、ユーザーの hook を黙って置き換えてしまうので)
+        c.lines().map(str::trim_start).filter(|l| !l.starts_with('#')).any(|l| {
+            let key = l.split(['=', ']']).next().unwrap_or("");
+            key.trim_start_matches('[').split('.').any(|seg| seg.trim().trim_matches('"') == "hooks")
+        })
     })
 }
 
@@ -198,6 +237,10 @@ pub fn run(agent: &str, args: &[String], sock: &Path, data: &Path) -> ! {
     let Some(pty) = std::env::var(PTY_SESSION_ENV).ok().filter(|s| !s.is_empty()) else {
         exec_plain(&real, args, &[]);
     };
+    // 自分の端末が、そのセッションの端末であること(tmux などで別の端末に移ったものは、印を受け継いだだけ)
+    if !own_tty(std::env::var(PTY_TTY_ENV).ok().as_deref()) {
+        exec_plain(&real, args, &[]);
+    }
     // 人が端末で使うもの(入出力が端末)だけをつなぐ。版を見る・ログインするなど、セッションにならないものはつながない
     let tty = unsafe { libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1 };
     if !tty || non_session(agent, args) {
@@ -209,6 +252,17 @@ pub fn run(agent: &str, args: &[String], sock: &Path, data: &Path) -> ! {
         );
         exec_plain(&real, args, &[]);
     }
+    // 本物の環境に要るものを、届け出の前に用意する(用意できなければ、つながずに本物を立てる)
+    let prepared = std::env::current_exe()
+        .map_err(anyhow::Error::from)
+        .and_then(|exe| Ok((crate::session::garenne_bin_dir(data, &exe)?, exe)));
+    let (bin, exe) = match prepared {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("garenne: 用意ができないので、garenne につながずに立てる: {e:#}");
+            exec_plain(&real, args, &[]);
+        }
+    };
     // 届け出から本物を立てるまで、シグナルを止めておく(途中で Ctrl+C を受けてラッパーだけが終わり、届け出の印が
     // 残らないように)。非同期の仕掛けのスレッドも、この止め方を受け継ぐ
     let old = block_signals();
@@ -228,15 +282,24 @@ pub fn run(agent: &str, args: &[String], sock: &Path, data: &Path) -> ! {
             exec_plain(&real, args, &[]);
         }
     };
-    let code = match launch(&real, &extra, args, &id, &token, sock, data, old) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("garenne: {e:#}");
-            127
-        }
+    // 届け出のあいだに人が Ctrl+C などを押していたら、本物を立てずに終わる(取り消したエージェントを立てないように)
+    let code = match pending_signal() {
+        Some(sig) => 128 + sig,
+        None => match launch(&real, &extra, args, &id, &token, sock, data, &exe, &bin, old) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("garenne: {e:#}");
+                127
+            }
+        },
     };
     if let Err(e) = rt.block_on(crate::client::request_as(sock, Some(id.clone()), Op::Release)) {
         eprintln!("garenne: 終わったことを本体に知らせられない({id}): {e:#}");
+        // 本体が止まっていても、持ち手からは自分の印を外す(同じペインで次のエージェントを届け出られるように)
+        let _ = rt.block_on(garenne_pty::client::request(
+            &garenne_pty::socket_path(),
+            garenne_pty::proto::Op::SetToken { id: pty, token: None, expect: Some(token) },
+        ));
     }
     std::process::exit(code);
 }
@@ -270,16 +333,16 @@ fn launch(
     token: &str,
     sock: &Path,
     data: &Path,
+    exe: &Path,
+    bin: &Path,
     old: libc::sigset_t,
 ) -> Result<i32> {
-    let exe = std::env::current_exe()?;
-    let bin = crate::session::garenne_bin_dir(data, &exe)?;
     let mut cmd = std::process::Command::new(real);
     cmd.args(extra).args(args);
     cmd.env(crate::SESSION_ENV, id)
         .env("GARENNE_STATUS_TOKEN", token)
         .env(AGENT_ENV, "1")
-        .env("GARENNE_BIN", &exe)
+        .env("GARENNE_BIN", exe)
         .env("GARENNE_CORE_SOCK", sock)
         .env("GARENNE_DATA_DIR", data);
     // 声かけのとおり `garenne inbox` と打てば、この garenne が走るよう、PATH の先頭に置く
@@ -310,6 +373,15 @@ fn launch(
     }
     restore_signals(&old);
     let mut child = spawned.with_context(|| format!("{} を立てられない", real.display()))?;
+    // 子が終わったのを、回収せずに待つ。回収する前に回し先を外す(回収したあとの PID は使い回されうるので)
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, libc::WEXITED | libc::WNOWAIT) };
+        if r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            break;
+        }
+    }
+    CHILD.store(0, std::sync::atomic::Ordering::SeqCst);
     let st = child.wait()?;
     use std::os::unix::process::ExitStatusExt;
     Ok(st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0)))
@@ -329,6 +401,27 @@ fn block_signals() -> libc::sigset_t {
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
         old
+    }
+}
+
+/// 標準入力の端末が `expect`(持ち手のセッションの端末)と同じか。持ち手が名前を渡していなければ、確かめない
+fn own_tty(expect: Option<&str>) -> bool {
+    let Some(expect) = expect.filter(|e| !e.is_empty()) else { return true };
+    let mut buf = [0 as libc::c_char; 256];
+    if unsafe { libc::ttyname_r(libc::STDIN_FILENO, buf.as_mut_ptr(), buf.len()) } != 0 {
+        return false;
+    }
+    let mine = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+    mine.to_str().is_ok_and(|m| m == expect)
+}
+
+/// 止めているあいだに届いた SIGS のどれか
+fn pending_signal() -> Option<i32> {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigpending(&mut set);
+        SIGS.into_iter().find(|s| libc::sigismember(&set, *s) == 1)
     }
 }
 

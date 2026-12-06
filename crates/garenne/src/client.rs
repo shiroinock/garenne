@@ -86,8 +86,10 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
         .stderr(log);
     // シェルのペインから立てても、本体にはラッパーの印を受け継がせない(本体が呼ぶ `codex queue` がラッパーを通って、
     // ペインのエージェントとして届け出ないように)
-    let mut pane: std::collections::BTreeMap<String, String> =
-        std::env::vars().filter(|(k, _)| k == "PATH" || crate::session::PANE_VARS.contains(&k.as_str())).collect();
+    let mut pane: std::collections::BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .filter(|(k, _)| k == "PATH" || crate::session::PANE_VARS.contains(&k.as_str()))
+        .collect();
     crate::session::strip_pane_env(&mut pane);
     for k in crate::session::PANE_VARS {
         cmd.env_remove(k);
@@ -100,6 +102,10 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
             }
+            // 呼び手がシグナルを止めていても(ラッパーは届け出のあいだ止める)、本体には受け継がせない
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
             Ok(())
         });
     }

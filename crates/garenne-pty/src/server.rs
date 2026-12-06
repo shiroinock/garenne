@@ -490,6 +490,12 @@ fn start(
     // 子には、自分のセッションの ID と持ち手のソケットを渡す(シェルのペインで立ったエージェントのラッパーが、
     // 本体に「このペインで立った」と届けるため)
     builder.env("GARENNE_PTY_SESSION", &id);
+    // セッションの端末の名前も渡す(ラッパーが、自分の端末がこのセッションのものかを確かめる。tmux などで別の端末に
+    // 移っても、印を受け継いだだけのものを、このセッションのエージェントとして届け出ないように)
+    match pair.master.tty_name() {
+        Some(t) => builder.env("GARENNE_PTY_TTY", t),
+        None => builder.env_remove("GARENNE_PTY_TTY"),
+    }
     builder.env("GARENNE_PTY_SOCK", &state.lock().unwrap().sock);
     // 状態を送るときの印(hook は持ち手のソケットに、印を添えて送る。PTY には書かない。TUI の出力と入り混じらないように)
     match &status_token {
