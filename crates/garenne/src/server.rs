@@ -186,7 +186,7 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
     let req = match req.op {
         Op::Follow { session } => return follow(rd, wr, core, session).await,
         // 持ち手とのやりとりがあるので、ここで待つ
-        Op::Start { .. } | Op::Sessions | Op::Stop { .. } | Op::Adopt { .. } | Op::Release => {
+        Op::Start { .. } | Op::Sessions | Op::Stop { .. } | Op::Adopt { .. } | Op::Release | Op::SetRole { .. } => {
             let from = req.from.clone();
             let res = sessions_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
@@ -337,6 +337,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 pane: false,
                 status_token: None,
                 wrapper_pid: None,
+                role: None,
             };
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 // 記録できないセッションは、誰も片付けられないので止める
@@ -473,6 +474,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 pane: true,
                 status_token: Some(token.clone()),
                 wrapper_pid,
+                role: None,
             };
             // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
             // 止まったものにする(持ち手の印は、もう無いと確かめてある)
@@ -549,6 +551,14 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             }
             Ok(Response { ok: true, ..Default::default() })
         }
+        Op::SetRole { id, role } => {
+            // 役は人が付ける(エージェントが自分や他のセッションの役を取り違えて変えないように)
+            if from.is_some() {
+                bail!("役は人が付ける。エージェントの中からは変えられない");
+            }
+            let unassigned = with_sessions(core, move |s, _| s.set_role(&id, role)).await?;
+            Ok(Response { ok: true, unassigned, ..Default::default() })
+        }
         _ => unreachable!(),
     }
 }
@@ -612,7 +622,13 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         }
         Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
         Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
-        Op::Follow { .. } | Op::Start { .. } | Op::Sessions | Op::Stop { .. } | Op::Adopt { .. } | Op::Release => {
+        Op::Follow { .. }
+        | Op::Start { .. }
+        | Op::Sessions
+        | Op::Stop { .. }
+        | Op::Adopt { .. }
+        | Op::Release
+        | Op::SetRole { .. } => {
             unreachable!()
         }
     };

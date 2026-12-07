@@ -26,6 +26,31 @@ impl Agent {
     }
 }
 
+/// セッションに人が付ける役(設計の文書の「5. 画面」の「エージェントを見つけて、役を付ける」)
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// 窓口。人がやり取りするセッション。本体に1つだけ
+    Desk,
+    /// リード
+    Lead,
+    /// 実装
+    Implement,
+    /// レビュー。読むだけの設定で立て直してから付けるので、まだ付けられない
+    Review,
+}
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Desk => "desk",
+            Role::Lead => "lead",
+            Role::Implement => "implement",
+            Role::Review => "review",
+        }
+    }
+}
+
 /// 立てたセッションの記録
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SessionRec {
@@ -48,6 +73,9 @@ pub struct SessionRec {
     /// シェルのペインのエージェントのラッパーの PID
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapper_pid: Option<u32>,
+    /// 人が付けた役
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
 }
 
 /// Codex が使う CODEX_HOME(`CODEX_HOME`、無ければ `$HOME/.codex`)
@@ -76,7 +104,14 @@ pub fn strip_pane_env(env: &mut BTreeMap<String, String>) {
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Started(SessionRec),
-    Stopped { id: String },
+    Stopped {
+        id: String,
+    },
+    /// 役を付ける(`None` は外す)。窓口を付けると、ほかのセッションの窓口は外れる(1つの行で移す)
+    Role {
+        id: String,
+        role: Option<Role>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,8 +154,11 @@ impl Sessions {
                     }
                     Event::Stopped { id } => {
                         if let Some(r) = list.get_mut(&id) {
-                            r.stopped = true;
+                            stop(r);
                         }
+                    }
+                    Event::Role { id, role } => {
+                        apply_role(&mut list, &id, role);
                     }
                 }
             }
@@ -170,13 +208,50 @@ impl Sessions {
         Ok(())
     }
 
+    /// 役を付ける(`None` は外す)。窓口を付けたときは、前に窓口だったセッションの ID を返す(移した先と同じなら返さない)
+    pub fn set_role(&mut self, id: &str, role: Option<Role>) -> Result<Option<String>> {
+        let Some(rec) = self.list.get(id) else { bail!("本体が知らないセッション: {id}") };
+        if rec.stopped {
+            bail!("止まったセッションには役を付けられない: {id}");
+        }
+        if role == Some(Role::Review) {
+            bail!("レビューの役はまだ付けられない(読むだけの設定で立て直す仕組みが、まだ無い)");
+        }
+        append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Role { id: id.to_string(), role } })?;
+        Ok(apply_role(&mut self.list, id, role))
+    }
+
     pub fn stopped(&mut self, id: &str) -> Result<()> {
         append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Stopped { id: id.to_string() } })?;
         if let Some(r) = self.list.get_mut(id) {
-            r.stopped = true;
+            stop(r);
         }
         Ok(())
     }
+}
+
+/// 止まったものにする。役も外す(終わったエージェントに、窓口などの役が残って見えないように)
+fn stop(r: &mut SessionRec) {
+    r.stopped = true;
+    r.role = None;
+}
+
+/// 役を付ける。窓口は1つだけなので、付けたときはほかのセッションから外し、外したものの ID を返す
+fn apply_role(list: &mut BTreeMap<String, SessionRec>, id: &str, role: Option<Role>) -> Option<String> {
+    if !list.contains_key(id) {
+        return None;
+    }
+    let mut moved = None;
+    if role == Some(Role::Desk) {
+        for r in list.values_mut().filter(|r| r.id != id && r.role == Some(Role::Desk)) {
+            r.role = None;
+            moved = Some(r.id.clone());
+        }
+    }
+    if let Some(r) = list.get_mut(id) {
+        r.role = role;
+    }
+    moved
 }
 
 /// エージェントの状態を送るときの印。セッションごとに乱数で決める(16 進の小文字 32 文字)
@@ -400,6 +475,69 @@ mod tests {
         );
         assert!(v.iter().any(|a| a == "shell_environment_policy.set.GARENNE_STATUS_TOKEN=\"tok\""));
         assert!(v.iter().any(|a| a == "shell_environment_policy.set.GARENNE_PTY_SOCK=\"/s.sock\""));
+    }
+
+    /// 試験ごとの空のフォルダ(落としたあとは、次に同じ名前で作るときに消す)
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("garenne-session-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn rec(id: &str) -> SessionRec {
+        SessionRec {
+            id: id.into(),
+            agent: Agent::Claude,
+            pty: "p".into(),
+            pty_sock: "/s".into(),
+            cwd: "/".into(),
+            started_ms: 0,
+            stopped: false,
+            pane: false,
+            status_token: None,
+            wrapper_pid: None,
+            role: None,
+        }
+    }
+
+    #[test]
+    fn desk_moves_and_survives_reload() {
+        let dir = tmp("desk");
+        let mut s = Sessions::load(&dir).unwrap();
+        for id in ["a", "b", "c"] {
+            s.started(rec(id)).unwrap();
+        }
+        assert_eq!(s.set_role("a", Some(Role::Desk)).unwrap(), None);
+        assert_eq!(s.set_role("c", Some(Role::Lead)).unwrap(), None);
+        // 窓口は1つだけ。b に付けると a から外れる
+        assert_eq!(s.set_role("b", Some(Role::Desk)).unwrap(), Some("a".into()));
+        assert_eq!(s.set_role("b", Some(Role::Desk)).unwrap(), None);
+        let roles = |s: &Sessions| s.all().map(|r| (r.id.clone(), r.role)).collect::<Vec<_>>();
+        let want = vec![("a".into(), None), ("b".into(), Some(Role::Desk)), ("c".into(), Some(Role::Lead))];
+        assert_eq!(roles(&s), want);
+        assert_eq!(roles(&Sessions::load(&dir).unwrap()), want);
+        s.set_role("c", None).unwrap();
+        assert_eq!(Sessions::load(&dir).unwrap().get("c").unwrap().role, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn role_is_refused_for_review_stopped_and_unknown() {
+        let dir = tmp("refuse");
+        let mut s = Sessions::load(&dir).unwrap();
+        s.started(rec("a")).unwrap();
+        s.started(rec("b")).unwrap();
+        s.set_role("b", Some(Role::Lead)).unwrap();
+        s.stopped("b").unwrap();
+        // 止まると役は外れる(読み直しても)
+        assert_eq!(s.get("b").unwrap().role, None);
+        assert_eq!(Sessions::load(&dir).unwrap().get("b").unwrap().role, None);
+        assert!(s.set_role("a", Some(Role::Review)).is_err());
+        assert!(s.set_role("b", Some(Role::Lead)).is_err());
+        assert!(s.set_role("x", Some(Role::Lead)).is_err());
+        assert_eq!(s.get("a").unwrap().role, None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

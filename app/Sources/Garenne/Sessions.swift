@@ -16,6 +16,8 @@ struct SessionView: Codable, Identifiable, Equatable {
     /// 人がシェルのペインで立てたエージェント。`pty` はそのシェルの持ち手のセッション
     let pane: Bool?
     let pty: String
+    /// 人が付けた役(desk・lead・implement・review)
+    let role: String?
 
     var unread: UInt64 { status.map { $0.arrived - $0.read } ?? 0 }
     var held: Bool { status?.held ?? false }
@@ -223,6 +225,18 @@ final class SessionsModel: ObservableObject {
         }
     }
 
+    /// 役を付ける(`none` は外す)。窓口は1つだけで、付けるとほかのセッションから移る(本体が決める)
+    func setRole(_ id: String, _ role: String) {
+        Task {
+            do {
+                _ = try await GarenneCLI.run(["role", id, role])
+                refresh()
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
     func stop(_ id: String) {
         Task {
             do {
@@ -274,6 +288,19 @@ struct SessionList: View {
                 ForEach(model.sessions) { s in
                     SessionRow(session: s).tag(String?.some(s.id))
                         .contextMenu {
+                            if !s.stopped {
+                                Menu("役") {
+                                    ForEach(RoleName.assignable, id: \.self) { r in
+                                        Button(RoleName.label(r)) { model.setRole(s.id, r) }.disabled(s.role == r)
+                                    }
+                                    // レビューは読むだけの設定で立て直してから付けるので、まだ付けられない
+                                    Button(RoleName.label("review")) {}.disabled(true)
+                                    if s.role != nil {
+                                        Divider()
+                                        Button("外す") { model.setRole(s.id, "none") }
+                                    }
+                                }
+                            }
                             // シェルのペインのエージェントは、本体からは止めない(ペインで止める)
                             if s.pane != true { Button("止める") { model.stop(s.id) } }
                             // シェルのペインのエージェントは、終わりを本体に知らせられなかったとき止まった印が付かないので、
@@ -319,6 +346,11 @@ struct SessionRow: View {
                 }
             }
             Spacer()
+            if let r = session.role {
+                Text(RoleName.label(r)).font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().strokeBorder(.secondary.opacity(0.6)))
+                    .help("役")
+            }
             if let a = ActivityBadge(activity: session.activity) {
                 a
             }
@@ -344,6 +376,22 @@ struct SessionRow: View {
     private var subtitle: String {
         let state = session.state == "exited" ? "exited(\(session.exit.map(String.init) ?? "?"))" : session.state
         return "\(session.agent) · \(state) · \(session.cwd)"
+    }
+}
+
+/// 役の名前(本体の値と、画面に出す言葉)
+enum RoleName {
+    /// いま付けられる役(レビューはまだ)
+    static let assignable = ["desk", "lead", "implement"]
+
+    static func label(_ role: String) -> String {
+        switch role {
+        case "desk": "窓口"
+        case "lead": "リード"
+        case "implement": "実装"
+        case "review": "レビュー"
+        default: role
+        }
     }
 }
 
