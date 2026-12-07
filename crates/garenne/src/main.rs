@@ -138,9 +138,10 @@ enum TurnEvent {
 fn main() {
     // ラッパーは clap を通さない(エージェントへの引数を、そのまま渡すため)。自分で非同期の仕掛けを立てるので、
     // ほかのコマンドの仕掛けの外で動かす
-    let argv: Vec<String> = std::env::args().collect();
-    if argv.get(1).map(String::as_str) == Some("wrap") {
-        let Some(agent) = argv.get(2) else {
+    // UTF-8 でない引数(ファイルの名前など)でも落ちないよう、OsString のまま渡す
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if argv.get(1).is_some_and(|a| a == "wrap") {
+        let Some(agent) = argv.get(2).and_then(|a| a.to_str()) else {
             eprintln!("garenne: garenne wrap <claude|codex> <引数…>");
             std::process::exit(2);
         };

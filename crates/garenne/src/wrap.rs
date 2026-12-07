@@ -52,63 +52,89 @@ pub fn find_real(name: &str, path: &str, wrap_dirs: &[PathBuf]) -> Option<PathBu
     })
 }
 
-/// garenne につながずに立てる引数か(版や使い方を見る、ログインする、設定を変える、など。セッションにならない)
+/// garenne につながずに立てる引数か(版や使い方を見る、1回で終わる実行、ログインする、設定を変える、など。
+/// セッションにならない)。サブコマンドは、先に置いた全体のオプションを値ごと飛ばして見る
 fn non_session(agent: Agent, args: &[String]) -> bool {
-    let flags = ["--version", "-v", "-V", "--help", "-h"];
-    if args.iter().any(|a| flags.contains(&a.as_str())) {
-        return true;
-    }
-    // 1回で終わる非対話の実行(Claude Code の -p、Codex の exec)も、セッションにしない
-    if agent == Agent::Claude && args.iter().any(|a| a == "-p" || a == "--print") {
-        return true;
-    }
-    let subs: &[&str] = match agent {
-        Agent::Claude => {
-            &["mcp", "config", "update", "doctor", "install", "migrate-installer", "setup-token", "plugin", "auth"]
-        }
-        Agent::Codex => &[
-            "exec",
-            "e",
-            "login",
-            "logout",
-            "mcp",
-            "mcp-server",
-            "app-server",
-            "completion",
-            "apply",
-            "sandbox",
-            "debug",
-            "features",
-            "help",
-            "cloud",
-        ],
+    let (subs, with_value, print): (&[&str], &[&str], &[&str]) = match agent {
+        Agent::Claude => (
+            &["mcp", "config", "update", "doctor", "install", "migrate-installer", "setup-token", "plugin", "auth"],
+            &[
+                "--model",
+                "--effort",
+                "--settings",
+                "--plugin-dir",
+                "--add-dir",
+                "--permission-mode",
+                "--resume",
+                "-r",
+                "--session-id",
+                "--agents",
+                "--mcp-config",
+                "--allowedTools",
+                "--disallowedTools",
+                "--tools",
+                "--append-system-prompt",
+                "--system-prompt",
+                "--output-format",
+                "--input-format",
+                "--fallback-model",
+            ],
+            &["-p", "--print"],
+        ),
+        Agent::Codex => (
+            &[
+                "exec",
+                "e",
+                "review",
+                "login",
+                "logout",
+                "mcp",
+                "mcp-server",
+                "app-server",
+                "completion",
+                "apply",
+                "sandbox",
+                "debug",
+                "features",
+                "help",
+                "cloud",
+            ],
+            &[
+                "-c",
+                "--config",
+                "-m",
+                "--model",
+                "-p",
+                "--profile",
+                "-C",
+                "--cd",
+                "-s",
+                "--sandbox",
+                "-a",
+                "--ask-for-approval",
+                "-i",
+                "--image",
+                "--enable",
+                "--disable",
+                "--add-dir",
+            ],
+            &[],
+        ),
     };
-    // 先に置いた全体のオプション(`codex -c k=v login status` など)は、値ごと飛ばしてサブコマンドを見る
-    let with_value = [
-        "-c",
-        "--config",
-        "-m",
-        "--model",
-        "-p",
-        "--profile",
-        "-C",
-        "--cd",
-        "-s",
-        "--sandbox",
-        "-a",
-        "--ask-for-approval",
-        "-i",
-        "--image",
-        "--enable",
-        "--disable",
-        "--add-dir",
-    ];
+    let flags = ["--version", "-v", "-V", "--help", "-h"];
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if with_value.contains(&a.as_str()) {
+        let a = a.as_str();
+        if a == "--" {
+            return false;
+        }
+        if flags.contains(&a) || print.contains(&a) {
+            return true;
+        }
+        if with_value.contains(&a) {
             it.next();
         } else if !a.starts_with('-') {
-            return subs.contains(&a.as_str());
+            return subs.contains(&a);
         }
     }
     false
@@ -206,7 +232,7 @@ fn write_if_changed(p: &Path, body: &str, mode: u32) -> Result<()> {
 }
 
 /// 本物を、この環境の手直しだけして立て直す(戻らない)
-fn exec_plain(real: &Path, args: &[String], remove: &[&str]) -> ! {
+fn exec_plain(real: &Path, args: &[std::ffi::OsString], remove: &[&str]) -> ! {
     let mut cmd = std::process::Command::new(real);
     cmd.args(args);
     for k in remove {
@@ -218,7 +244,7 @@ fn exec_plain(real: &Path, args: &[String], remove: &[&str]) -> ! {
 }
 
 /// `garenne wrap <エージェント> <引数…>`。戻らない
-pub fn run(agent: &str, args: &[String], sock: &Path, data: &Path) -> ! {
+pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -> ! {
     let Some(agent) = AGENTS.into_iter().find(|a| a.name() == agent) else {
         eprintln!("garenne: 知らないエージェント: {agent}");
         std::process::exit(2);
@@ -243,7 +269,8 @@ pub fn run(agent: &str, args: &[String], sock: &Path, data: &Path) -> ! {
     }
     // 人が端末で使うもの(入出力が端末)だけをつなぐ。版を見る・ログインするなど、セッションにならないものはつながない
     let tty = unsafe { libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1 };
-    if !tty || non_session(agent, args) {
+    let lossy: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    if !tty || non_session(agent, &lossy) {
         exec_plain(&real, args, &[]);
     }
     if agent == Agent::Codex && codex_has_hooks() {
@@ -273,11 +300,21 @@ pub fn run(agent: &str, args: &[String], sock: &Path, data: &Path) -> ! {
             exec_plain(&real, args, &[]);
         }
     };
-    let adopted = rt.block_on(adopt(agent, &pty, sock, data));
-    let (id, token, extra) = match adopted {
+    // 状態の印はラッパーが作る(届け出の答えが途切れても、自分で持ち手から外せるように)
+    let token = match crate::session::status_token() {
+        Ok(t) => t,
+        Err(_) => {
+            restore_signals(&old);
+            exec_plain(&real, args, &[]);
+        }
+    };
+    let adopted = rt.block_on(adopt(agent, &pty, &token, sock, data));
+    let (id, extra) = match adopted {
         Ok(v) => v,
         Err(e) => {
             eprintln!("garenne: 本体に届け出られないので、garenne につながずに立てる: {e:#}");
+            // 本体が印を付けたあとに答えが途切れたときのために、持ち手から自分の印を外す(付いていなければ何もしない)
+            let _ = rt.block_on(clear_token(&pty, &token));
             restore_signals(&old);
             exec_plain(&real, args, &[]);
         }
@@ -296,15 +333,12 @@ pub fn run(agent: &str, args: &[String], sock: &Path, data: &Path) -> ! {
     if let Err(e) = rt.block_on(crate::client::request_as(sock, Some(id.clone()), Op::Release)) {
         eprintln!("garenne: 終わったことを本体に知らせられない({id}): {e:#}");
         // 本体が止まっていても、持ち手からは自分の印を外す(同じペインで次のエージェントを届け出られるように)
-        let _ = rt.block_on(garenne_pty::client::request(
-            &garenne_pty::socket_path(),
-            garenne_pty::proto::Op::SetToken { id: pty, token: None, expect: Some(token) },
-        ));
+        let _ = rt.block_on(clear_token(&pty, &token));
     }
     std::process::exit(code);
 }
 
-async fn adopt(agent: Agent, pty: &str, sock: &Path, data: &Path) -> Result<(String, String, Vec<String>)> {
+async fn adopt(agent: Agent, pty: &str, token: &str, sock: &Path, data: &Path) -> Result<(String, Vec<String>)> {
     let cwd = std::env::current_dir()?
         .into_os_string()
         .into_string()
@@ -314,13 +348,29 @@ async fn adopt(agent: Agent, pty: &str, sock: &Path, data: &Path) -> Result<(Str
         .into_os_string()
         .into_string()
         .map_err(|_| anyhow::anyhow!("持ち手のソケットの場所が UTF-8 でない"))?;
-    let codex_home = crate::session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok());
-    let (res, _) =
-        crate::client::request_as(sock, None, Op::Adopt { agent, pty: pty.into(), pty_sock, cwd, codex_home }).await?;
-    match (res.session, res.token, res.args) {
-        (Some(id), Some(t), Some(a)) => Ok((id, t, a)),
+    // 相対の CODEX_HOME は、ここ(Codex が立つ作業フォルダ)から引いて比べる(本体は / で動くので)
+    let codex_home = crate::session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok())
+        .map(|h| std::path::absolute(&h).map(|p| p.to_string_lossy().into_owned()).unwrap_or(h));
+    let (res, _) = crate::client::request_as(
+        sock,
+        None,
+        Op::Adopt { agent, pty: pty.into(), pty_sock, cwd, codex_home, token: token.into() },
+    )
+    .await?;
+    match (res.session, res.args) {
+        (Some(id), Some(a)) => Ok((id, a)),
         _ => bail!("本体の答えが足りない"),
     }
+}
+
+/// 持ち手のセッション `pty` から、自分の付けた印 `token` を外す
+async fn clear_token(pty: &str, token: &str) -> Result<()> {
+    garenne_pty::client::request(
+        &garenne_pty::socket_path(),
+        garenne_pty::proto::Op::SetToken { id: pty.into(), token: None, expect: Some(token.into()) },
+    )
+    .await?;
+    Ok(())
 }
 
 /// 本物を子として立て、終わるのを待って終了コードを返す
@@ -328,7 +378,7 @@ async fn adopt(agent: Agent, pty: &str, sock: &Path, data: &Path) -> Result<(Str
 fn launch(
     real: &Path,
     extra: &[String],
-    args: &[String],
+    args: &[std::ffi::OsString],
     id: &str,
     token: &str,
     sock: &Path,
@@ -360,8 +410,16 @@ fn launch(
     }
     let spawned = cmd.spawn();
     if let Ok(c) = &spawned {
-        CHILD.store(c.id() as i32, std::sync::atomic::Ordering::SeqCst);
+        let pid = c.id() as i32;
+        CHILD.store(pid, std::sync::atomic::Ordering::SeqCst);
+        // 止めているあいだ(子を立てる直前など)に届いたものは、子がまだ受けていないので、ここで子に送る。
+        // ラッパーに溜まった分は、無視にしてから止めを解いて捨てる(子に2回届かないように)
+        let pending: Vec<i32> = SIGS.into_iter().filter(|s| pending_signal_is(*s)).collect();
         unsafe {
+            for s in &pending {
+                libc::signal(*s, libc::SIG_IGN);
+            }
+            restore_signals(&old);
             for s in SIGS {
                 let mut sa: libc::sigaction = std::mem::zeroed();
                 sa.sa_sigaction = forward as *const () as usize;
@@ -369,9 +427,13 @@ fn launch(
                 libc::sigemptyset(&mut sa.sa_mask);
                 libc::sigaction(s, &sa, std::ptr::null_mut());
             }
+            for s in pending {
+                libc::kill(pid, s);
+            }
         }
+    } else {
+        restore_signals(&old);
     }
-    restore_signals(&old);
     let mut child = spawned.with_context(|| format!("{} を立てられない", real.display()))?;
     // 子が終わったのを、回収せずに待つ。回収する前に回し先を外す(回収したあとの PID は使い回されうるので)
     loop {
@@ -417,11 +479,15 @@ fn own_tty(expect: Option<&str>) -> bool {
 
 /// 止めているあいだに届いた SIGS のどれか
 fn pending_signal() -> Option<i32> {
+    SIGS.into_iter().find(|s| pending_signal_is(*s))
+}
+
+fn pending_signal_is(sig: i32) -> bool {
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::sigpending(&mut set);
-        SIGS.into_iter().find(|s| libc::sigismember(&set, *s) == 1)
+        libc::sigismember(&set, sig) == 1
     }
 }
 
@@ -453,7 +519,8 @@ extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc
     let sender = if info.is_null() { 0 } else { unsafe { sender_pid(info) } };
     // 同じプロセスグループの送り手(シェルのジョブの制御。`kill -INT %1` など)は、グループごとに送っていて子も
     // 受けているので回さない
-    let same_group = sender > 0 && unsafe { libc::getpgid(sender) == libc::getpgrp() };
+    // 親(シェル)も、ジョブの制御でジョブのグループごとに送るので回さない(`kill -INT %1`、ペインを閉じたときの HUP)
+    let same_group = sender > 0 && unsafe { libc::getpgid(sender) == libc::getpgrp() || sender == libc::getppid() };
     if child > 0 && sender != 0 && sender != child && !same_group {
         unsafe {
             libc::kill(child, sig);

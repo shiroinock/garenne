@@ -368,7 +368,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 .collect();
             Ok(Response { ok: true, sessions: Some(views), ..Default::default() })
         }
-        Op::Adopt { agent, pty, pty_sock, cwd, codex_home } => {
+        Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token } => {
             if from.is_some() {
                 bail!("エージェントの中からは届け出られない");
             }
@@ -378,15 +378,19 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             if !Path::new(&pty_sock).is_absolute() {
                 bail!("持ち手のソケットの場所が絶対パスでない: {pty_sock}");
             }
+            if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                bail!("状態の印の形が違う");
+            }
             if agent == session::Agent::Codex {
-                let mine = session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok());
+                // 本体の CODEX_HOME も、相対なら本体の作業フォルダ(/)から引いた絶対パスで比べる
+                let mine = session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok())
+                    .map(|h| std::path::absolute(&h).map(|p| p.to_string_lossy().into_owned()).unwrap_or(h));
                 if codex_home != mine {
                     bail!(
                         "CODEX_HOME が本体({mine:?})と違う({codex_home:?})。声かけが届かないので、garenne につながない"
                     );
                 }
             }
-            let token = session::status_token()?;
             let inbox_dir = core.data_dir.join("inbox");
             let id =
                 with_sessions(core, move |s, _| s.mint_id(agent, |id| inbox_dir.join(format!("{id}.jsonl")).exists()))
@@ -433,6 +437,21 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 pane: true,
                 status_token: Some(token.clone()),
             };
+            // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
+            // 止まったものにする(持ち手の印は、もう無いと確かめてある)
+            let stale: Vec<String> = with_sessions(core, {
+                let (pty, sock) = (rec.pty.clone(), rec.pty_sock.clone());
+                move |s, _| {
+                    Ok(s.all()
+                        .filter(|r| r.pane && !r.stopped && r.pty == pty && r.pty_sock == sock)
+                        .map(|r| r.id.clone())
+                        .collect())
+                }
+            })
+            .await?;
+            for old in stale {
+                let _ = with_sessions(core, move |s, _| s.stopped(&old)).await;
+            }
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 let _ = garenne_pty::client::request(
                     &sock_path,
@@ -441,7 +460,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 .await;
                 return Err(e.context("届け出を記録できない"));
             }
-            Ok(Response { ok: true, session: Some(id), token: Some(token), args: Some(args), ..Default::default() })
+            Ok(Response { ok: true, session: Some(id), args: Some(args), ..Default::default() })
         }
         Op::Release => {
             let id = from.context("セッションの ID が無い")?;

@@ -276,7 +276,9 @@ struct SessionList: View {
                         .contextMenu {
                             // シェルのペインのエージェントは、本体からは止めない(ペインで止める)
                             if s.pane != true { Button("止める") { model.stop(s.id) } }
-                            if s.stopped && s.state != "running" {
+                            // シェルのペインのエージェントは、終わりを本体に知らせられなかったとき止まった印が付かないので、
+                            // 持ち手で動いていなければ外せるようにする
+                            if (s.stopped || s.pane == true) && s.state != "running" {
                                 // 済ませるエージェントがもういないので、人が画面の一覧から外す(記録は残る)
                                 Button("一覧から外す") { model.hide(s.id) }
                             }
