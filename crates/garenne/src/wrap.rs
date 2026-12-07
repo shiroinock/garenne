@@ -172,6 +172,8 @@ pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
         let script = format!(
             "#!/bin/sh\n# garenne のラッパー(garenne が書く。手で変えても、画面を立てるたびに書き直す)\n\
              g={}\nif [ -x \"$g\" ]; then exec \"$g\" wrap {name} \"$@\"; fi\n\
+             if [ -n \"$GARENNE_WRAP_FALLBACK\" ]; then echo \"garenne: 本物の {name} が見つからない\" >&2; exit 127; fi\n\
+             GARENNE_WRAP_FALLBACK=1; export GARENNE_WRAP_FALLBACK\n\
              d={}\nPATH=$(printf '%s' \"$PATH\" | tr ':' '\\n' | grep -vxF \"$d\" | paste -sd: -)\nexport PATH\nexec {name} \"$@\"\n",
             sh_quote(exe_s),
             sh_quote(bin.to_str().context("データの置き場が UTF-8 でない")?),
@@ -308,13 +310,14 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
             exec_plain(&real, args, &[]);
         }
     };
-    let adopted = rt.block_on(adopt(agent, &pty, &token, sock, data));
+    // 本体が答えなくても待ち続けない(本体を立てるところから始まることがあるので、長めにする)
+    let adopted = rt.block_on(within(ADOPT_WAIT, adopt(agent, &pty, &token, sock, data)));
     let (id, extra) = match adopted {
         Ok(v) => v,
         Err(e) => {
             eprintln!("garenne: 本体に届け出られないので、garenne につながずに立てる: {e:#}");
             // 本体が印を付けたあとに答えが途切れたときのために、持ち手から自分の印を外す(付いていなければ何もしない)
-            let _ = rt.block_on(clear_token(&pty, &token));
+            let _ = rt.block_on(within(CLEAR_WAIT, clear_token(&pty, &token)));
             restore_signals(&old);
             exec_plain(&real, args, &[]);
         }
@@ -330,10 +333,13 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
             }
         },
     };
-    if let Err(e) = rt.block_on(crate::client::request_as(sock, Some(id.clone()), Op::Release)) {
+    let released = rt.block_on(within(RELEASE_WAIT, async {
+        crate::client::request_as(sock, Some(id.clone()), Op::Release).await.map(|_| ())
+    }));
+    if let Err(e) = released {
         eprintln!("garenne: 終わったことを本体に知らせられない({id}): {e:#}");
         // 本体が止まっていても、持ち手からは自分の印を外す(同じペインで次のエージェントを届け出られるように)
-        let _ = rt.block_on(clear_token(&pty, &token));
+        let _ = rt.block_on(within(CLEAR_WAIT, clear_token(&pty, &token)));
     }
     std::process::exit(code);
 }
@@ -354,13 +360,30 @@ async fn adopt(agent: Agent, pty: &str, token: &str, sock: &Path, data: &Path) -
     let (res, _) = crate::client::request_as(
         sock,
         None,
-        Op::Adopt { agent, pty: pty.into(), pty_sock, cwd, codex_home, token: token.into() },
+        Op::Adopt {
+            agent,
+            pty: pty.into(),
+            pty_sock,
+            cwd,
+            codex_home,
+            token: token.into(),
+            wrapper_pid: Some(std::process::id()),
+        },
     )
     .await?;
     match (res.session, res.args) {
         (Some(id), Some(a)) => Ok((id, a)),
         _ => bail!("本体の答えが足りない"),
     }
+}
+
+/// 本体や持ち手を待つ上限(答えないときに、人のシェルを止めたままにしないように)
+const ADOPT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+const RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const CLEAR_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+async fn within<T>(d: std::time::Duration, f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(d, f).await.map_err(|_| anyhow::anyhow!("{} 秒待っても答えが無い", d.as_secs()))?
 }
 
 /// 持ち手のセッション `pty` から、自分の付けた印 `token` を外す
@@ -415,17 +438,25 @@ fn launch(
         // 止めているあいだ(子を立てる直前など)に届いたものは、子がまだ受けていないので、ここで子に送る。
         // ラッパーに溜まった分は、無視にしてから止めを解いて捨てる(子に2回届かないように)
         let pending: Vec<i32> = SIGS.into_iter().filter(|s| pending_signal_is(*s)).collect();
+        // 止めを解く前に受け手を据える(解いた直後に来たものでラッパーだけが終わらないように)
+        let install = |s: i32| unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = forward as *const () as usize;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(s, &sa, std::ptr::null_mut());
+        };
         unsafe {
-            for s in &pending {
-                libc::signal(*s, libc::SIG_IGN);
+            for s in SIGS {
+                if pending.contains(&s) {
+                    libc::signal(s, libc::SIG_IGN);
+                } else {
+                    install(s);
+                }
             }
             restore_signals(&old);
-            for s in SIGS {
-                let mut sa: libc::sigaction = std::mem::zeroed();
-                sa.sa_sigaction = forward as *const () as usize;
-                sa.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
-                libc::sigemptyset(&mut sa.sa_mask);
-                libc::sigaction(s, &sa, std::ptr::null_mut());
+            for s in &pending {
+                install(*s);
             }
             for s in pending {
                 libc::kill(pid, s);
@@ -519,8 +550,12 @@ extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc
     let sender = if info.is_null() { 0 } else { unsafe { sender_pid(info) } };
     // 同じプロセスグループの送り手(シェルのジョブの制御。`kill -INT %1` など)は、グループごとに送っていて子も
     // 受けているので回さない
-    // 親(シェル)も、ジョブの制御でジョブのグループごとに送るので回さない(`kill -INT %1`、ペインを閉じたときの HUP)
-    let same_group = sender > 0 && unsafe { libc::getpgid(sender) == libc::getpgrp() || sender == libc::getppid() };
+    // 親(シェル)の SIGINT・SIGQUIT も回さない(ジョブの制御 `kill -INT %1` はグループごとに送るので、子も受けている。
+    // Claude Code は2回の SIGINT で終わるので、重ねない)。HUP・TERM は、親が PID を指して送ったもの(`kill $!`)も
+    // 子に届くよう回す(グループごとに送られて2回届いても、終わるだけ)
+    let interrupt = sig == libc::SIGINT || sig == libc::SIGQUIT;
+    let same_group =
+        sender > 0 && unsafe { libc::getpgid(sender) == libc::getpgrp() || (interrupt && sender == libc::getppid()) };
     if child > 0 && sender != 0 && sender != child && !same_group {
         unsafe {
             libc::kill(child, sig);

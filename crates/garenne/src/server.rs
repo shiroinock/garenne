@@ -203,6 +203,36 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
     send(&mut wr, &res).await
 }
 
+/// 持ち手のセッション `pty` に残った、止まっていないシェルのペインのエージェントの印のうち、ラッパーがもういない
+/// ものを外し、記録を止まったものにする
+async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
+    use garenne_pty::proto::Op as PtyOp;
+    let sock_s = sock.to_string_lossy().into_owned();
+    let pty_s = pty.to_string();
+    let recs: Vec<crate::session::SessionRec> = with_sessions(core, move |s, _| {
+        Ok(s.all().filter(|r| r.pane && !r.stopped && r.pty == pty_s && r.pty_sock == sock_s).cloned().collect())
+    })
+    .await
+    .unwrap_or_default();
+    for r in recs {
+        // PID が無い記録(前の版)は、生きているとみなして触らない
+        let alive = r.wrapper_pid.is_none_or(|p| {
+            let ok = unsafe { libc::kill(p as libc::pid_t, 0) } == 0;
+            ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        });
+        if alive {
+            continue;
+        }
+        let _ = garenne_pty::client::request(
+            sock,
+            PtyOp::SetToken { id: r.pty.clone(), token: None, expect: r.status_token.clone() },
+        )
+        .await;
+        let id = r.id.clone();
+        let _ = with_sessions(core, move |s, _| s.stopped(&id)).await;
+    }
+}
+
 /// 記録の読み書き(同期を含む)を、作業スレッドの外でする
 async fn with_sessions<T: Send + 'static>(
     core: &Arc<Core>,
@@ -306,6 +336,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 stopped: false,
                 pane: false,
                 status_token: None,
+                wrapper_pid: None,
             };
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 // 記録できないセッションは、誰も片付けられないので止める
@@ -368,7 +399,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 .collect();
             Ok(Response { ok: true, sessions: Some(views), ..Default::default() })
         }
-        Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token } => {
+        Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token, wrapper_pid } => {
             if from.is_some() {
                 bail!("エージェントの中からは届け出られない");
             }
@@ -405,12 +436,17 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     Some((&pty_sock, &token)),
                 )?;
                 // 印の無いセッションにだけ付ける(同じペインで動いているエージェントや、本体が立てたセッションの印を奪わない)
-                garenne_pty::client::request(
-                    &sock_path,
-                    PtyOp::SetToken { id: pty.clone(), token: Some(token.clone()), expect: None },
-                )
-                .await
-                .context("持ち手のセッションに印を付けられなかった")?;
+                let set = || {
+                    garenne_pty::client::request(
+                        &sock_path,
+                        PtyOp::SetToken { id: pty.clone(), token: Some(token.clone()), expect: None },
+                    )
+                };
+                if set().await.is_err() {
+                    // 前のエージェントのラッパーが殺されて(kill -9 など)印が残っていれば、片付けてからもう一度付ける
+                    reclaim(core, &sock_path, &pty).await;
+                    set().await.context("持ち手のセッションに印を付けられなかった")?;
+                }
                 anyhow::Ok(args)
             }
             .await;
@@ -436,6 +472,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 stopped: false,
                 pane: true,
                 status_token: Some(token.clone()),
+                wrapper_pid,
             };
             // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
             // 止まったものにする(持ち手の印は、もう無いと確かめてある)
@@ -448,7 +485,8 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                         .collect())
                 }
             })
-            .await?;
+            .await
+            .unwrap_or_default();
             for old in stale {
                 let _ = with_sessions(core, move |s, _| s.stopped(&old)).await;
             }

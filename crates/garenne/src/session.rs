@@ -45,6 +45,9 @@ pub struct SessionRec {
     /// シェルのペインのエージェントに付けた、状態の印(終わったときに、自分の付けた印だけを外すため)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_token: Option<String>,
+    /// シェルのペインのエージェントのラッパーの PID
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper_pid: Option<u32>,
 }
 
 /// Codex が使う CODEX_HOME(`CODEX_HOME`、無ければ `$HOME/.codex`)
@@ -54,7 +57,7 @@ pub fn codex_home(codex_home: Option<String>, home: Option<String>) -> Option<St
 
 /// シェルのペインのラッパーの印。garenne が立てるもの(本体・エージェント)には受け継がせない
 /// (本体が呼ぶ `codex queue` や、`garenne start` で立てたエージェントが、ラッパーを通らないように)
-pub const PANE_VARS: &[&str] = &["GARENNE_WRAP_DIR", "GARENNE_PTY_SESSION", "GARENNE_ZDOTDIR_ORIG"];
+pub const PANE_VARS: &[&str] = &["GARENNE_WRAP_DIR", "GARENNE_PTY_SESSION", "GARENNE_PTY_TTY", "GARENNE_ZDOTDIR_ORIG"];
 
 /// 環境から、シェルのペインのラッパーの印を外し、PATH からラッパーのフォルダを外す
 pub fn strip_pane_env(env: &mut BTreeMap<String, String>) {

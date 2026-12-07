@@ -278,7 +278,8 @@ struct SessionList: View {
                             if s.pane != true { Button("止める") { model.stop(s.id) } }
                             // シェルのペインのエージェントは、終わりを本体に知らせられなかったとき止まった印が付かないので、
                             // 持ち手で動いていなければ外せるようにする
-                            if (s.stopped || s.pane == true) && s.state != "running" {
+                            // (シェルが動いていれば running と出るので、様子によらず外せるようにする)
+                            if (s.stopped && s.state != "running") || s.pane == true {
                                 // 済ませるエージェントがもういないので、人が画面の一覧から外す(記録は残る)
                                 Button("一覧から外す") { model.hide(s.id) }
                             }
