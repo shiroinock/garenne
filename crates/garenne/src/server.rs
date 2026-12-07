@@ -218,9 +218,13 @@ async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
         if wrapper_alive(&r) {
             continue;
         }
-        let _ = garenne_pty::client::request(
-            sock,
-            PtyOp::SetToken { id: r.pty.clone(), token: None, expect: r.status_token.clone() },
+        // 固まった持ち手で、一覧や届け出ごと止まらないよう、期限を付ける
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            garenne_pty::client::request(
+                sock,
+                PtyOp::SetToken { id: r.pty.clone(), token: None, expect: r.status_token.clone() },
+            ),
         )
         .await;
         let id = r.id.clone();
