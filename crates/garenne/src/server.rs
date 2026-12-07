@@ -215,12 +215,7 @@ async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
     .await
     .unwrap_or_default();
     for r in recs {
-        // PID が無い記録(前の版)は、生きているとみなして触らない
-        let alive = r.wrapper_pid.is_none_or(|p| {
-            let ok = unsafe { libc::kill(p as libc::pid_t, 0) } == 0;
-            ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-        });
-        if alive {
+        if wrapper_alive(&r) {
             continue;
         }
         let _ = garenne_pty::client::request(
@@ -231,6 +226,14 @@ async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
         let id = r.id.clone();
         let _ = with_sessions(core, move |s, _| s.stopped(&id)).await;
     }
+}
+
+/// シェルのペインのエージェントのラッパーが、まだいるか。PID が無い記録(前の版)は、いるとみなす
+fn wrapper_alive(r: &crate::session::SessionRec) -> bool {
+    r.wrapper_pid.is_none_or(|p| {
+        let ok = unsafe { libc::kill(p as libc::pid_t, 0) } == 0;
+        ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    })
 }
 
 /// 記録の読み書き(同期を含む)を、作業スレッドの外でする
@@ -406,8 +409,11 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     proto::SessionView { rec, state: state.into(), exit, status: statuses.next().flatten(), activity }
                 })
                 .collect();
-            if !ended.is_empty() {
-                with_sessions(core, move |s, _| ended.iter().try_for_each(|id| s.clear_role(id))).await?;
+            // 書けなくても一覧は返す(画面が毎秒読むので、一覧ごと出なくならないように。次の一覧で書き直す)
+            if !ended.is_empty()
+                && let Err(e) = with_sessions(core, move |s, _| ended.iter().try_for_each(|id| s.clear_role(id))).await
+            {
+                eprintln!("garenne: 終わったセッションの役を外せない: {e:#}");
             }
             Ok(Response { ok: true, sessions: Some(views), ..Default::default() })
         }
@@ -589,6 +595,12 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 };
                 if !running && !rec.stopped {
                     bail!("持ち手で動いていないセッションには役を付けられない: {id}");
+                }
+                // シェルのペインのエージェントは、シェルが動いていれば持ち手で動いて見えるので、ラッパーがいるかも見る
+                // (殺されて終わりを知らせられなかったものは、ここで片付ける)
+                if rec.pane && !rec.stopped && !wrapper_alive(&rec) {
+                    reclaim(core, Path::new(&rec.pty_sock), &rec.pty).await;
+                    bail!("シェルのペインのエージェントはもう終わっている: {id}");
                 }
             }
             let unassigned = with_sessions(core, move |s, _| s.set_role(&id, role)).await?;
