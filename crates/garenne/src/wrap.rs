@@ -1,0 +1,600 @@
+//! シェルのペインで人が立てるエージェントのラッパー(設計の文書の「5. 画面」の「エージェントを見つけて、役を付ける」)。
+//!
+//! 画面はシェルのペインの `PATH` の先頭に、`claude`・`codex` のラッパーを置いたフォルダを置く。ラッパーは
+//! `garenne wrap <エージェント> <引数…>` を呼び、ここで次のことをする。
+//!
+//! - garenne のペインの外(持ち手のセッションの ID `GARENNE_PTY_SESSION` が無い)なら、本物をそのまま立てる。
+//! - garenne が立てたエージェントの中(`GARENNE_AGENT` がある)なら、ID をもらわずに本物へ渡す。外のエージェントの
+//!   ID と状態の印は外す(入れ子のエージェントが、外のエージェントの知らせを読んだり、状態を書き換えたりしないように)。
+//! - それ以外は、本体に届け出て(`Adopt`)ID と状態の印をもらい、garenne の mod や hook を付けて本物を立てる。
+//!   本物が終わったら本体に知らせ(`Release`)、持ち手のセッション(シェル)から印と状態を外す。
+//!
+//! 届け出られなければ、知らせを出して本物をそのまま立てる(garenne の不具合で、人がエージェントを使えなくならないように)。
+
+use crate::proto::Op;
+use crate::session::{AGENT_ENV, Agent};
+use anyhow::{Context, Result, bail};
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+
+/// 持ち手が子に渡す、自分のセッションの ID
+pub const PTY_SESSION_ENV: &str = "GARENNE_PTY_SESSION";
+/// ラッパーを置いたフォルダ(本物を探すとき、ここを飛ばす)
+pub const WRAP_DIR_ENV: &str = "GARENNE_WRAP_DIR";
+/// 持ち手のセッションの端末の名前(持ち手が子に渡す)
+pub const PTY_TTY_ENV: &str = "GARENNE_PTY_TTY";
+/// zsh の ZDOTDIR を、garenne のものに差し替える前の値
+const ZDOTDIR_ORIG_ENV: &str = "GARENNE_ZDOTDIR_ORIG";
+
+const AGENTS: [Agent; 2] = [Agent::Claude, Agent::Codex];
+
+fn runnable(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// `PATH` から本物を探す。ラッパーのフォルダ(`wrap_dirs` のどれか)と、ラッパーそのものを指すものは飛ばす
+pub fn find_real(name: &str, path: &str, wrap_dirs: &[PathBuf]) -> Option<PathBuf> {
+    let wraps: Vec<PathBuf> = wrap_dirs.iter().filter_map(|d| d.canonicalize().ok()).collect();
+    let is_wrap = |d: Option<PathBuf>| d.is_some_and(|d| wraps.contains(&d));
+    // 相対の項目(空は今のフォルダ)も、シェルと同じく今のフォルダから引く(node_modules/.bin など)
+    path.split(':').find_map(|d| {
+        let dir = Path::new(if d.is_empty() { "." } else { d });
+        if is_wrap(dir.canonicalize().ok()) {
+            return None;
+        }
+        let p = dir.join(name);
+        if !runnable(&p) || is_wrap(p.canonicalize().ok().and_then(|c| c.parent().map(Path::to_path_buf))) {
+            return None;
+        }
+        Some(p)
+    })
+}
+
+/// garenne につながずに立てる引数か(版や使い方を見る、1回で終わる実行、ログインする、設定を変える、など。
+/// セッションにならない)。サブコマンドは、先に置いた全体のオプションを値ごと飛ばして見る
+fn non_session(agent: Agent, args: &[String]) -> bool {
+    let (subs, with_value, print): (&[&str], &[&str], &[&str]) = match agent {
+        Agent::Claude => (
+            &["mcp", "config", "update", "doctor", "install", "migrate-installer", "setup-token", "plugin", "auth"],
+            &[
+                "--model",
+                "--effort",
+                "--settings",
+                "--plugin-dir",
+                "--add-dir",
+                "--permission-mode",
+                "--resume",
+                "-r",
+                "--session-id",
+                "--agents",
+                "--mcp-config",
+                "--allowedTools",
+                "--disallowedTools",
+                "--tools",
+                "--append-system-prompt",
+                "--system-prompt",
+                "--output-format",
+                "--input-format",
+                "--fallback-model",
+            ],
+            &["-p", "--print"],
+        ),
+        Agent::Codex => (
+            &[
+                "exec",
+                "e",
+                "review",
+                "login",
+                "logout",
+                "mcp",
+                "mcp-server",
+                "app-server",
+                "completion",
+                "apply",
+                "sandbox",
+                "debug",
+                "features",
+                "help",
+                "cloud",
+            ],
+            &[
+                "-c",
+                "--config",
+                "-m",
+                "--model",
+                "-p",
+                "--profile",
+                "-C",
+                "--cd",
+                "-s",
+                "--sandbox",
+                "-a",
+                "--ask-for-approval",
+                "-i",
+                "--image",
+                "--enable",
+                "--disable",
+                "--add-dir",
+            ],
+            &[],
+        ),
+    };
+    let flags = ["--version", "-v", "-V", "--help", "-h"];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let a = a.as_str();
+        if a == "--" {
+            return false;
+        }
+        if flags.contains(&a) || print.contains(&a) {
+            return true;
+        }
+        if with_value.contains(&a) {
+            it.next();
+        } else if !a.starts_with('-') {
+            return subs.contains(&a);
+        }
+    }
+    false
+}
+
+/// Codex の設定に、ユーザー自身の hook があるか(garenne の hook を `-c` で渡すと、同じ出来事の hook と信頼の
+/// 記録を置き換えてしまうので、あればつながない)
+fn codex_has_hooks() -> bool {
+    let Some(home) = crate::session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok()) else {
+        return false;
+    };
+    std::fs::read_to_string(Path::new(&home).join("config.toml")).is_ok_and(|c| {
+        // 表の見出し(`[hooks]`・`[profiles.x.hooks]`)や、点でつないだ鍵(`profiles.x.hooks = …`)のどこかに hooks が
+        // あれば、あるとみなす(多めに見る。取りこぼすと、ユーザーの hook を黙って置き換えてしまうので)
+        c.lines().map(str::trim_start).filter(|l| !l.starts_with('#')).any(|l| {
+            let key = l.split(['=', ']']).next().unwrap_or("");
+            key.trim_start_matches('[').split('.').any(|seg| seg.trim().trim_matches('"') == "hooks")
+        })
+    })
+}
+
+/// 画面がシェルのペインを立てる前に呼ぶ:ラッパーと zsh の読み込みの仕掛けを `<データの置き場>/wrap` に書き、
+/// シェルに渡す環境(差し替えるものだけ)を返す
+pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
+    let root = data.join("wrap");
+    let bin = root.join("bin");
+    let zsh = root.join("zsh");
+    for d in [&root, &bin, &zsh] {
+        garenne_pty::create_private_dir(d)?;
+    }
+    let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let exe_s = exe.to_str().context("garenne の場所が UTF-8 でない")?;
+    for a in AGENTS {
+        // garenne が見つからない(更新して古い版を消した、など)ときは、ラッパーのフォルダを PATH から外して本物を立てる
+        let script = format!(
+            "#!/bin/sh\n# garenne のラッパー(garenne が書く。手で変えても、画面を立てるたびに書き直す)\n\
+             g={}\nif [ -x \"$g\" ]; then exec \"$g\" wrap {name} \"$@\"; fi\n\
+             if [ -n \"$GARENNE_WRAP_FALLBACK\" ]; then echo \"garenne: 本物の {name} が見つからない\" >&2; exit 127; fi\n\
+             GARENNE_WRAP_FALLBACK=1; export GARENNE_WRAP_FALLBACK\n\
+             d={}\nPATH=$(printf '%s' \"$PATH\" | tr ':' '\\n' | grep -vxF \"$d\" | paste -sd: -)\nexport PATH\nexec {name} \"$@\"\n",
+            sh_quote(exe_s),
+            sh_quote(bin.to_str().context("データの置き場が UTF-8 でない")?),
+            name = a.name()
+        );
+        write_if_changed(&bin.join(a.name()), &script, 0o755)?;
+    }
+    write_if_changed(&zsh.join(".zshenv"), ZSHENV, 0o644)?;
+    let bin_s = bin.to_str().context("データの置き場が UTF-8 でない")?.to_string();
+    let mut env = BTreeMap::new();
+    env.insert(WRAP_DIR_ENV.into(), bin_s.clone());
+    let path = std::env::var("PATH").unwrap_or_default();
+    let rest: Vec<&str> = path.split(':').filter(|p| !p.is_empty() && *p != bin_s).collect();
+    env.insert("PATH".into(), std::iter::once(bin_s.as_str()).chain(rest).collect::<Vec<_>>().join(":"));
+    // zsh は rc で PATH を並べ直すことが多いので、ZDOTDIR を差し替えて、最初のプロンプトの前にラッパーを先頭に戻す
+    if let Ok(orig) = std::env::var("ZDOTDIR") {
+        env.insert(ZDOTDIR_ORIG_ENV.into(), orig);
+    }
+    env.insert("ZDOTDIR".into(), zsh.to_str().context("データの置き場が UTF-8 でない")?.into());
+    Ok(env)
+}
+
+/// zsh の読み込みの仕掛け。ユーザーの ZDOTDIR に戻してからユーザーの .zshenv を読み、最初のプロンプトの前に1度だけ、
+/// ラッパーのフォルダを PATH の先頭に戻す(ユーザーの .zprofile や .zshrc が PATH を並べ直しても、ラッパーが先に来るように)
+const ZSHENV: &str = r#"# garenne が書く。画面を立てるたびに書き直す
+if [[ -n ${GARENNE_ZDOTDIR_ORIG+x} ]]; then
+  ZDOTDIR=$GARENNE_ZDOTDIR_ORIG
+else
+  unset ZDOTDIR
+fi
+unset GARENNE_ZDOTDIR_ORIG
+[[ -r ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
+if [[ -o interactive && -n $GARENNE_WRAP_DIR ]]; then
+  _garenne_wrap_path() {
+    path=("$GARENNE_WRAP_DIR" ${path:#$GARENNE_WRAP_DIR})
+    precmd_functions=(${precmd_functions:#_garenne_wrap_path})
+    unfunction _garenne_wrap_path
+  }
+  precmd_functions+=(_garenne_wrap_path)
+fi
+"#;
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+fn write_if_changed(p: &Path, body: &str, mode: u32) -> Result<()> {
+    if std::fs::read_to_string(p).ok().as_deref() == Some(body)
+        && std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o777 == mode)
+    {
+        return Ok(());
+    }
+    let tmp = p.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, body)?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
+    std::fs::rename(&tmp, p).with_context(|| format!("書けない: {}", p.display()))?;
+    Ok(())
+}
+
+/// 本物を、この環境の手直しだけして立て直す(戻らない)
+fn exec_plain(real: &Path, args: &[std::ffi::OsString], remove: &[&str]) -> ! {
+    let mut cmd = std::process::Command::new(real);
+    cmd.args(args);
+    for k in remove {
+        cmd.env_remove(k);
+    }
+    let e = cmd.exec();
+    eprintln!("garenne: {} を立てられない: {e}", real.display());
+    std::process::exit(127);
+}
+
+/// `garenne wrap <エージェント> <引数…>`。戻らない
+pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -> ! {
+    let Some(agent) = AGENTS.into_iter().find(|a| a.name() == agent) else {
+        eprintln!("garenne: 知らないエージェント: {agent}");
+        std::process::exit(2);
+    };
+    // 環境からラッパーのフォルダが落ちていても(エージェントが環境を絞ったときなど)、自分を本物と取り違えないよう、
+    // 既定の置き場も飛ばす
+    let mut wrap_dirs = vec![data.join("wrap/bin")];
+    wrap_dirs.extend(std::env::var_os(WRAP_DIR_ENV).map(PathBuf::from));
+    let Some(real) = find_real(agent.name(), &std::env::var("PATH").unwrap_or_default(), &wrap_dirs) else {
+        eprintln!("garenne: 本物の {} が PATH に見つからない", agent.name());
+        std::process::exit(127);
+    };
+    if std::env::var_os(AGENT_ENV).is_some() {
+        exec_plain(&real, args, &[crate::SESSION_ENV, "GARENNE_STATUS_TOKEN"]);
+    }
+    let Some(pty) = std::env::var(PTY_SESSION_ENV).ok().filter(|s| !s.is_empty()) else {
+        exec_plain(&real, args, &[]);
+    };
+    // 自分の端末が、そのセッションの端末であること(tmux などで別の端末に移ったものは、印を受け継いだだけ)
+    if !own_tty(std::env::var(PTY_TTY_ENV).ok().as_deref()) {
+        exec_plain(&real, args, &[]);
+    }
+    // 人が端末で使うもの(入出力が端末)だけをつなぐ。版を見る・ログインするなど、セッションにならないものはつながない
+    let tty = unsafe { libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1 };
+    let lossy: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    if !tty || non_session(agent, &lossy) {
+        exec_plain(&real, args, &[]);
+    }
+    if agent == Agent::Codex && codex_has_hooks() {
+        eprintln!(
+            "garenne: Codex の設定に hook があるので、garenne につながずに立てる(garenne の hook で置き換えてしまうので)"
+        );
+        exec_plain(&real, args, &[]);
+    }
+    // 本物の環境に要るものを、届け出の前に用意する(用意できなければ、つながずに本物を立てる)
+    let prepared = std::env::current_exe()
+        .map_err(anyhow::Error::from)
+        .and_then(|exe| Ok((crate::session::garenne_bin_dir(data, &exe)?, exe)));
+    let (bin, exe) = match prepared {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("garenne: 用意ができないので、garenne につながずに立てる: {e:#}");
+            exec_plain(&real, args, &[]);
+        }
+    };
+    // 届け出から本物を立てるまで、シグナルを止めておく(途中で Ctrl+C を受けてラッパーだけが終わり、届け出の印が
+    // 残らないように)。非同期の仕掛けのスレッドも、この止め方を受け継ぐ
+    let old = block_signals();
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(_) => {
+            restore_signals(&old);
+            exec_plain(&real, args, &[]);
+        }
+    };
+    // 状態の印はラッパーが作る(届け出の答えが途切れても、自分で持ち手から外せるように)
+    let token = match crate::session::status_token() {
+        Ok(t) => t,
+        Err(_) => {
+            restore_signals(&old);
+            exec_plain(&real, args, &[]);
+        }
+    };
+    // 本体が答えなくても待ち続けない(本体を立てるところから始まることがあるので、長めにする)
+    let adopted = rt.block_on(within(ADOPT_WAIT, adopt(agent, &pty, &token, sock, data)));
+    let (id, extra) = match adopted {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("garenne: 本体に届け出られないので、garenne につながずに立てる: {e:#}");
+            // 本体が印を付けたあとに答えが途切れたときのために、持ち手から自分の印を外す(付いていなければ何もしない)
+            let _ = rt.block_on(within(CLEAR_WAIT, clear_token(&pty, &token)));
+            restore_signals(&old);
+            exec_plain(&real, args, &[]);
+        }
+    };
+    // 届け出のあいだに人が Ctrl+C などを押していたら、本物を立てずに終わる(取り消したエージェントを立てないように)
+    let code = match pending_signal() {
+        Some(sig) => 128 + sig,
+        None => match launch(&real, &extra, args, &id, &token, sock, data, &exe, &bin, old) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("garenne: {e:#}");
+                127
+            }
+        },
+    };
+    let released = rt.block_on(within(RELEASE_WAIT, async {
+        crate::client::request_as(sock, Some(id.clone()), Op::Release).await.map(|_| ())
+    }));
+    if let Err(e) = released {
+        eprintln!("garenne: 終わったことを本体に知らせられない({id}): {e:#}");
+        // 本体が止まっていても、持ち手からは自分の印を外す(同じペインで次のエージェントを届け出られるように)
+        let _ = rt.block_on(within(CLEAR_WAIT, clear_token(&pty, &token)));
+    }
+    std::process::exit(code);
+}
+
+async fn adopt(agent: Agent, pty: &str, token: &str, sock: &Path, data: &Path) -> Result<(String, Vec<String>)> {
+    let cwd = std::env::current_dir()?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
+    crate::client::ensure_server(sock, data).await?;
+    let pty_sock = garenne_pty::socket_path()
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("持ち手のソケットの場所が UTF-8 でない"))?;
+    // 相対の CODEX_HOME は、ここ(Codex が立つ作業フォルダ)から引いて比べる(本体は / で動くので)
+    let codex_home = crate::session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok())
+        .map(|h| std::path::absolute(&h).map(|p| p.to_string_lossy().into_owned()).unwrap_or(h));
+    let (res, _) = crate::client::request_as(
+        sock,
+        None,
+        Op::Adopt {
+            agent,
+            pty: pty.into(),
+            pty_sock,
+            cwd,
+            codex_home,
+            token: token.into(),
+            wrapper_pid: Some(std::process::id()),
+        },
+    )
+    .await?;
+    match (res.session, res.args) {
+        (Some(id), Some(a)) => Ok((id, a)),
+        _ => bail!("本体の答えが足りない"),
+    }
+}
+
+/// 本体や持ち手を待つ上限(答えないときに、人のシェルを止めたままにしないように)
+const ADOPT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+const RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const CLEAR_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+async fn within<T>(d: std::time::Duration, f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(d, f).await.map_err(|_| anyhow::anyhow!("{} 秒待っても答えが無い", d.as_secs()))?
+}
+
+/// 持ち手のセッション `pty` から、自分の付けた印 `token` を外す
+async fn clear_token(pty: &str, token: &str) -> Result<()> {
+    garenne_pty::client::request(
+        &garenne_pty::socket_path(),
+        garenne_pty::proto::Op::SetToken { id: pty.into(), token: None, expect: Some(token.into()) },
+    )
+    .await?;
+    Ok(())
+}
+
+/// 本物を子として立て、終わるのを待って終了コードを返す
+#[allow(clippy::too_many_arguments)]
+fn launch(
+    real: &Path,
+    extra: &[String],
+    args: &[std::ffi::OsString],
+    id: &str,
+    token: &str,
+    sock: &Path,
+    data: &Path,
+    exe: &Path,
+    bin: &Path,
+    old: libc::sigset_t,
+) -> Result<i32> {
+    let mut cmd = std::process::Command::new(real);
+    cmd.args(extra).args(args);
+    cmd.env(crate::SESSION_ENV, id)
+        .env("GARENNE_STATUS_TOKEN", token)
+        .env(AGENT_ENV, "1")
+        .env("GARENNE_BIN", exe)
+        .env("GARENNE_CORE_SOCK", sock)
+        .env("GARENNE_DATA_DIR", data);
+    // 声かけのとおり `garenne inbox` と打てば、この garenne が走るよう、PATH の先頭に置く
+    let path = std::env::var("PATH").unwrap_or_default();
+    cmd.env("PATH", format!("{}:{path}", bin.display()));
+    // 端末からのシグナル(Ctrl+C など)は、同じプロセスグループの子が自分で受ける。ラッパーは、子が終わるのを
+    // 見届けて本体に知らせるまで残る。ほかのプロセスがラッパーに送ったもの(`kill -HUP <ラッパー>`)は子に回す。
+    // シグナルは届け出の前から止めてある(run)。子では元に戻す
+    unsafe {
+        let old_c = old;
+        cmd.pre_exec(move || {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &old_c, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let spawned = cmd.spawn();
+    if let Ok(c) = &spawned {
+        let pid = c.id() as i32;
+        CHILD.store(pid, std::sync::atomic::Ordering::SeqCst);
+        // 止めているあいだ(子を立てる直前など)に届いたものは、子がまだ受けていないので、ここで子に送る。
+        // ラッパーに溜まった分は、無視にしてから止めを解いて捨てる(子に2回届かないように)
+        let pending: Vec<i32> = SIGS.into_iter().filter(|s| pending_signal_is(*s)).collect();
+        // 止めを解く前に受け手を据える(解いた直後に来たものでラッパーだけが終わらないように)
+        let install = |s: i32| unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = forward as *const () as usize;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(s, &sa, std::ptr::null_mut());
+        };
+        unsafe {
+            for s in SIGS {
+                if pending.contains(&s) {
+                    libc::signal(s, libc::SIG_IGN);
+                } else {
+                    install(s);
+                }
+            }
+            restore_signals(&old);
+            for s in &pending {
+                install(*s);
+            }
+            for s in pending {
+                libc::kill(pid, s);
+            }
+        }
+    } else {
+        restore_signals(&old);
+    }
+    let mut child = spawned.with_context(|| format!("{} を立てられない", real.display()))?;
+    // 子が終わったのを、回収せずに待つ。回収する前に回し先を外す(回収したあとの PID は使い回されうるので)
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe { libc::waitid(libc::P_PID, child.id(), &mut info, libc::WEXITED | libc::WNOWAIT) };
+        if r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            break;
+        }
+    }
+    CHILD.store(0, std::sync::atomic::Ordering::SeqCst);
+    let st = child.wait()?;
+    use std::os::unix::process::ExitStatusExt;
+    Ok(st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0)))
+}
+
+/// ラッパーが本物に回すシグナル
+const SIGS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM];
+
+/// SIGS を止め、元の止め方を返す
+fn block_signals() -> libc::sigset_t {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for s in SIGS {
+            libc::sigaddset(&mut set, s);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+        old
+    }
+}
+
+/// 標準入力の端末が `expect`(持ち手のセッションの端末)と同じか。持ち手が名前を渡していなければ、確かめない
+fn own_tty(expect: Option<&str>) -> bool {
+    let Some(expect) = expect.filter(|e| !e.is_empty()) else { return true };
+    let mut buf = [0 as libc::c_char; 256];
+    if unsafe { libc::ttyname_r(libc::STDIN_FILENO, buf.as_mut_ptr(), buf.len()) } != 0 {
+        return false;
+    }
+    let mine = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+    mine.to_str().is_ok_and(|m| m == expect)
+}
+
+/// 止めているあいだに届いた SIGS のどれか
+fn pending_signal() -> Option<i32> {
+    SIGS.into_iter().find(|s| pending_signal_is(*s))
+}
+
+fn pending_signal_is(sig: i32) -> bool {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigpending(&mut set);
+        libc::sigismember(&set, sig) == 1
+    }
+}
+
+fn restore_signals(old: &libc::sigset_t) {
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_SETMASK, old, std::ptr::null_mut());
+    }
+}
+
+/// 送り手の PID(libc の siginfo_t は、Linux では関数、macOS では欄)
+unsafe fn sender_pid(info: *const libc::siginfo_t) -> libc::pid_t {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        (*info).si_pid()
+    }
+    #[cfg(not(target_os = "linux"))]
+    unsafe {
+        (*info).si_pid
+    }
+}
+
+/// 立てた子の PID(シグナルを回す先)
+static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// ほかのプロセスが送ったシグナルを子に回す。端末が送ったもの(送り手の PID が 0)は、子も同じものを受けているので
+/// 回さない(Ctrl+C が子に2回届かないように)
+extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    let child = CHILD.load(std::sync::atomic::Ordering::SeqCst);
+    let sender = if info.is_null() { 0 } else { unsafe { sender_pid(info) } };
+    // 同じプロセスグループの送り手(シェルのジョブの制御。`kill -INT %1` など)は、グループごとに送っていて子も
+    // 受けているので回さない
+    // 親(シェル)の SIGINT・SIGQUIT も回さない(ジョブの制御 `kill -INT %1` はグループごとに送るので、子も受けている。
+    // Claude Code は2回の SIGINT で終わるので、重ねない)。HUP・TERM は、親が PID を指して送ったもの(`kill $!`)も
+    // 子に届くよう回す(グループごとに送られて2回届いても、終わるだけ)
+    let interrupt = sig == libc::SIGINT || sig == libc::SIGQUIT;
+    let same_group =
+        sender > 0 && unsafe { libc::getpgid(sender) == libc::getpgrp() || (interrupt && sender == libc::getppid()) };
+    if child > 0 && sender != 0 && sender != child && !same_group {
+        unsafe {
+            libc::kill(child, sig);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_real_skips_wrapper_dir() {
+        let t = std::env::temp_dir().join(format!("garenne-wrap-test-{}", std::process::id()));
+        let (w, r) = (t.join("wrap"), t.join("real"));
+        for d in [&w, &r] {
+            std::fs::create_dir_all(d).unwrap();
+            let p = d.join("claude");
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:relative:{}", w.display(), r.display());
+        assert_eq!(find_real("claude", &path, std::slice::from_ref(&w)), Some(r.join("claude")));
+        assert_eq!(find_real("claude", &path, &[]), Some(w.join("claude")));
+        assert_eq!(find_real("codex", &path, std::slice::from_ref(&w)), None);
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn setup_writes_wrappers() {
+        let t = std::env::temp_dir().join(format!("garenne-wrap-setup-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let env = setup(&t, Path::new("/bin/echo")).unwrap();
+        let bin = t.join("wrap/bin");
+        assert_eq!(env[WRAP_DIR_ENV], bin.to_str().unwrap());
+        assert!(env["PATH"].starts_with(bin.to_str().unwrap()));
+        let s = std::fs::read_to_string(bin.join("claude")).unwrap();
+        assert!(s.contains("g='/bin/echo'") && s.contains("exec \"$g\" wrap claude \"$@\""), "{s}");
+        assert!(t.join("wrap/zsh/.zshenv").is_file());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+}

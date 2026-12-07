@@ -38,6 +38,38 @@ pub struct SessionRec {
     pub started_ms: u64,
     #[serde(default)]
     pub stopped: bool,
+    /// 人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、
+    /// エージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pane: bool,
+    /// シェルのペインのエージェントに付けた、状態の印(終わったときに、自分の付けた印だけを外すため)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_token: Option<String>,
+    /// シェルのペインのエージェントのラッパーの PID
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper_pid: Option<u32>,
+}
+
+/// Codex が使う CODEX_HOME(`CODEX_HOME`、無ければ `$HOME/.codex`)
+pub fn codex_home(codex_home: Option<String>, home: Option<String>) -> Option<String> {
+    codex_home.filter(|v| !v.is_empty()).or_else(|| home.filter(|v| !v.is_empty()).map(|h| format!("{h}/.codex")))
+}
+
+/// シェルのペインのラッパーの印。garenne が立てるもの(本体・エージェント)には受け継がせない
+/// (本体が呼ぶ `codex queue` や、`garenne start` で立てたエージェントが、ラッパーを通らないように)
+pub const PANE_VARS: &[&str] = &["GARENNE_WRAP_DIR", "GARENNE_PTY_SESSION", "GARENNE_PTY_TTY", "GARENNE_ZDOTDIR_ORIG"];
+
+/// 環境から、シェルのペインのラッパーの印を外し、PATH からラッパーのフォルダを外す
+pub fn strip_pane_env(env: &mut BTreeMap<String, String>) {
+    if let Some(dir) = env.get("GARENNE_WRAP_DIR").cloned()
+        && let Some(path) = env.get("PATH").cloned()
+    {
+        let rest: Vec<&str> = path.split(':').filter(|p| *p != dir).collect();
+        env.insert("PATH".into(), rest.join(":"));
+    }
+    for k in PANE_VARS {
+        env.remove(*k);
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -184,11 +216,10 @@ pub struct Launch<'a> {
 
 /// 子のコマンド
 pub fn argv(l: &Launch) -> Result<Vec<String>> {
-    let mut v: Vec<String> = Vec::new();
+    let mut v: Vec<String> = vec![l.agent.name().into()];
+    v.extend(agent_args(l.agent, l.id, l.exe, l.claude_mod, l.status)?);
     match l.agent {
         Agent::Claude => {
-            let m = l.claude_mod.context("Claude Code の mod が見つからない(GARENNE_CLAUDE_MOD で指す)")?;
-            v.extend(["claude".into(), "--plugin-dir".into(), m.to_string_lossy().into_owned()]);
             if let Some(m) = l.model {
                 v.extend(["--model".into(), m.into()]);
             }
@@ -197,16 +228,6 @@ pub fn argv(l: &Launch) -> Result<Vec<String>> {
             }
         }
         Agent::Codex => {
-            v.push("codex".into());
-            v.extend(crate::codex::args(l.exe, Some(l.id))?);
-            if let Some((sock, token)) = l.status {
-                for (k, val) in [("GARENNE_PTY_SOCK", sock), ("GARENNE_STATUS_TOKEN", token)] {
-                    v.extend([
-                        "-c".into(),
-                        format!("shell_environment_policy.set.{k}={}", serde_json::to_string(val)?),
-                    ]);
-                }
-            }
             if let Some(m) = l.model {
                 v.extend(["-m".into(), m.into()]);
             }
@@ -225,6 +246,40 @@ pub fn argv(l: &Launch) -> Result<Vec<String>> {
 /// 呼んだ人がエージェントのセッションの中にいるときの印。子に渡すと、入れ子のセッションと見なされたり、
 /// 親の IDE や sandbox の設定を引き継いだりするので外す(`CODEX_SANDBOX` で始まるものも外す)
 pub const AGENT_VARS: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"];
+
+/// garenne が立てたエージェントの中にいる印。ラッパーは、これがあれば ID をもらわずに本物へ渡す
+/// (エージェントが Bash から呼ぶ `claude -p` などに、新しい ID を割り当てないように)
+pub const AGENT_ENV: &str = "GARENNE_AGENT";
+
+/// エージェントごとに、garenne の mod や hook を付ける引数(本物のコマンドの名前は含まない)。
+/// Codex には、シェルの環境を絞られても状態が届くよう、持ち手のソケットと印も引数で渡す
+pub fn agent_args(
+    agent: Agent,
+    id: &str,
+    exe: &Path,
+    claude_mod: Option<&Path>,
+    status: Option<(&str, &str)>,
+) -> Result<Vec<String>> {
+    let mut v: Vec<String> = Vec::new();
+    match agent {
+        Agent::Claude => {
+            let m = claude_mod.context("Claude Code の mod が見つからない(GARENNE_CLAUDE_MOD で指す)")?;
+            v.extend(["--plugin-dir".into(), m.to_string_lossy().into_owned()]);
+        }
+        Agent::Codex => {
+            v.extend(crate::codex::args(exe, Some(id))?);
+            if let Some((sock, token)) = status {
+                for (k, val) in [("GARENNE_PTY_SOCK", sock), ("GARENNE_STATUS_TOKEN", token)] {
+                    v.extend([
+                        "-c".into(),
+                        format!("shell_environment_policy.set.{k}={}", serde_json::to_string(val)?),
+                    ]);
+                }
+            }
+        }
+    }
+    Ok(v)
+}
 
 /// `garenne` だけを置いたフォルダ(`<データの置き場>/bin`)を用意して返す。子の PATH の先頭に置く
 /// (本体のあるフォルダを置くと、Nix のプロファイルのような共用のフォルダで、ほかのコマンドまで先に来るので)
@@ -259,6 +314,7 @@ pub fn env(
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    strip_pane_env(&mut env);
     env.insert(crate::SESSION_ENV.into(), id.into());
     // 声かけのとおり `garenne inbox` と打てば、この本体の garenne が走るよう、PATH の先頭に置く。
     // 相対の項目は外す(作業フォルダが呼んだ人と違うので、別のものを指してしまう)
@@ -269,6 +325,7 @@ pub fn env(
     env.insert("GARENNE_BIN".into(), exe.to_string_lossy().into_owned());
     env.insert("GARENNE_CORE_SOCK".into(), sock.to_string_lossy().into_owned());
     env.insert("GARENNE_DATA_DIR".into(), data.to_string_lossy().into_owned());
+    env.insert(AGENT_ENV.into(), "1".into());
     env
 }
 

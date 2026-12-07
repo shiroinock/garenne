@@ -92,6 +92,9 @@ enum Cmd {
         #[arg(long, allow_hyphen_values = true)]
         title: Option<String>,
     },
+    /// シェルのペインを立てる前に、claude・codex のラッパーを用意し、シェルに渡す環境を1行の JSON で出す(画面が使う)
+    #[command(hide = true)]
+    ShellSetup,
     /// PTY の持ち手として動く(試験で、garenne-pty の代わりに使う)
     #[command(hide = true)]
     PtyServe,
@@ -132,9 +135,20 @@ enum TurnEvent {
     HumanLine,
 }
 
-#[tokio::main]
-async fn main() {
-    if let Err(e) = run().await {
+fn main() {
+    // ラッパーは clap を通さない(エージェントへの引数を、そのまま渡すため)。自分で非同期の仕掛けを立てるので、
+    // ほかのコマンドの仕掛けの外で動かす
+    // UTF-8 でない引数(ファイルの名前など)でも落ちないよう、OsString のまま渡す
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if argv.get(1).is_some_and(|a| a == "wrap") {
+        let Some(agent) = argv.get(2).and_then(|a| a.to_str()) else {
+            eprintln!("garenne: garenne wrap <claude|codex> <引数…>");
+            std::process::exit(2);
+        };
+        garenne::wrap::run(agent, &argv[3..], &socket_path(), &data_dir());
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("非同期の仕掛けを立てられない");
+    if let Err(e) = rt.block_on(run()) {
         eprintln!("garenne: {e:#}");
         std::process::exit(1);
     }
@@ -159,6 +173,11 @@ async fn run() -> Result<()> {
     match &cli.cmd {
         Cmd::Serve => return server::serve(&sock, data).await,
         Cmd::PtyServe => return garenne_pty::server::serve(&garenne_pty::socket_path()).await,
+        Cmd::ShellSetup => {
+            let env = garenne::wrap::setup(&data, &std::env::current_exe()?)?;
+            println!("{}", serde_json::to_string(&env)?);
+            return Ok(());
+        }
         // 本体には頼まない(hook から速く終わるように)。失敗しても 0 で終わる
         Cmd::Status { state, kind, msg, title } => {
             use clap::ValueEnum;
@@ -230,7 +249,7 @@ async fn run() -> Result<()> {
     }
     client::ensure_server(&sock, &data).await?;
     match cli.cmd {
-        Cmd::Serve | Cmd::Codex { .. } | Cmd::PtyServe | Cmd::Status { .. } => unreachable!(),
+        Cmd::Serve | Cmd::Codex { .. } | Cmd::PtyServe | Cmd::ShellSetup | Cmd::Status { .. } => unreachable!(),
         Cmd::Notify { to, kind, body } => {
             if body.is_empty() && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
                 bail!("本文が無い(引数か標準入力で渡す)");
@@ -345,6 +364,9 @@ async fn attach_to(sock: &std::path::Path, id: &str) -> Result<()> {
         .into_iter()
         .find(|s| s.rec.id == id)
         .with_context(|| format!("本体が立てたセッションに無い: {id}"))?;
+    if s.rec.pane {
+        bail!("{id} はシェルのペインで立てたエージェント。そのペインで使う(シェルの持ち手に二重につながないように)");
+    }
     if let Some(code) = garenne_pty::client::attach(std::path::Path::new(&s.rec.pty_sock), &s.rec.pty).await? {
         std::process::exit(code as i32);
     }

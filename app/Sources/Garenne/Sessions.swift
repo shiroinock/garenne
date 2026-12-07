@@ -13,6 +13,9 @@ struct SessionView: Codable, Identifiable, Equatable {
     let status: InboxStatus?
     /// エージェントの状態(hook が持ち手に送ったもの。state・kind・msg・title)
     let activity: [String: String]?
+    /// 人がシェルのペインで立てたエージェント。`pty` はそのシェルの持ち手のセッション
+    let pane: Bool?
+    let pty: String
 
     var unread: UInt64 { status.map { $0.arrived - $0.read } ?? 0 }
     var held: Bool { status?.held ?? false }
@@ -175,9 +178,11 @@ final class SessionsModel: ObservableObject {
             do {
                 let data = try await GarenneCLI.run(["sessions", "--json"])
                 let list = try JSONDecoder().decode([SessionView].self, from: data)
-                // 止めて持ち手からも外れたものは出さない(済んでいない知らせが残るものは出す)
+                // 止めて持ち手からも外れたものと、終わったシェルのペインのエージェント(シェルは残るので、持ち手からは
+                // 外れない)は出さない(済んでいない知らせが残るものは出す)
                 sessions = list.filter {
-                    (!($0.stopped && $0.state == "gone") || $0.unread > 0) && !hidden.contains($0.id)
+                    let done = $0.stopped && ($0.state == "gone" || $0.pane == true)
+                    return (!done || $0.unread > 0) && !hidden.contains($0.id)
                 }
                 syncAttached()
                 error = nil
@@ -250,7 +255,16 @@ struct SessionList: View {
             },
             set: { v in
                 guard let v else { return }
-                if v == SessionList.shellTag { ws.showShell() } else { ws.open(.session(v)) }
+                if v == SessionList.shellTag {
+                    ws.showShell()
+                } else if let s = model.sessions.first(where: { $0.id == v }), s.pane == true {
+                    // シェルのペインのエージェントは、そのシェルのペインに移る(持ち手に二重につながないように)
+                    if !ws.showShell(pty: s.pty) {
+                        model.error = "\(s.id) のシェルのペインはもう閉じている"
+                    }
+                } else {
+                    ws.open(.session(v))
+                }
             }
         )
         List(selection: picked) {
@@ -260,8 +274,12 @@ struct SessionList: View {
                 ForEach(model.sessions) { s in
                     SessionRow(session: s).tag(String?.some(s.id))
                         .contextMenu {
-                            Button("止める") { model.stop(s.id) }
-                            if s.stopped && s.state != "running" {
+                            // シェルのペインのエージェントは、本体からは止めない(ペインで止める)
+                            if s.pane != true { Button("止める") { model.stop(s.id) } }
+                            // シェルのペインのエージェントは、終わりを本体に知らせられなかったとき止まった印が付かないので、
+                            // 持ち手で動いていなければ外せるようにする
+                            // (シェルが動いていれば running と出るので、様子によらず外せるようにする)
+                            if (s.stopped && s.state != "running") || s.pane == true {
                                 // 済ませるエージェントがもういないので、人が画面の一覧から外す(記録は残る)
                                 Button("一覧から外す") { model.hide(s.id) }
                             }

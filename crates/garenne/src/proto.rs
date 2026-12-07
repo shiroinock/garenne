@@ -77,6 +77,28 @@ pub enum Op {
     Peek { session: String },
     /// 本体が立てたセッションを止める
     Stop { id: String },
+    // Adopt と Release は足しただけで、ほかの頼みの形は変えていないので、口の版は上げない
+    // (動いているセッションの mod が持つ前の版の garenne も、そのままつながるように)
+    /// 人がシェルのペインで立てるエージェントを届け出る(ラッパーが、本物を立てる前に呼ぶ)。本体は ID と
+    /// 状態の印を決めて持ち手のセッション(`pty`。シェルのもの)に印を付け、ID・印・付ける引数を返す
+    Adopt {
+        agent: crate::session::Agent,
+        pty: String,
+        /// シェルの持ち手のソケット(シェルに渡された `GARENNE_PTY_SOCK`)
+        pty_sock: String,
+        cwd: String,
+        /// Codex が使う CODEX_HOME(呼び手の環境で決め、絶対パスにしたもの)。本体と違えば断る
+        #[serde(default)]
+        codex_home: Option<String>,
+        /// 状態の印(ラッパーが作る。届け出の答えが途切れても、ラッパーが自分で持ち手から外せるように)
+        token: String,
+        /// ラッパーの PID(ラッパーが殺されて印が残ったとき、次の届け出で片付けるため)
+        #[serde(default)]
+        wrapper_pid: Option<u32>,
+    },
+    /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
+    /// 印を外し(状態も消える)、記録を止まったものにする
+    Release,
 }
 
 /// 本体が立てたセッションの一覧の1つ
@@ -133,6 +155,9 @@ pub struct Response {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<SessionView>>,
+    /// Adopt の答え:本物に付ける引数(mod や hook)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
 }
 
 impl Response {

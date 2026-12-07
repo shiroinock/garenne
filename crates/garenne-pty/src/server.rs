@@ -57,8 +57,8 @@ struct Session {
     /// まだ回収していないことを確かめてから送る。回収済みの PID は使い回されうるので)
     exit: Mutex<Option<u32>>,
     attached: Mutex<usize>,
-    /// エージェントの状態を送るときの印(hook はこれを添えて Status を頼む)
-    token: Option<String>,
+    /// エージェントの状態を送るときの印(hook はこれを添えて Status を頼む)。シェルのペインでは、あとから付け外しする
+    token: Mutex<Option<String>>,
     /// 最新の状態。子の終わりの記録と同じく exit の鍵の中で変える(終わったあとに来た状態で変えない)
     status: Mutex<Option<proto::AgentStatus>>,
     /// 持ち手が止めた(kill)。止められて終わったものを、失敗と分けるため
@@ -219,7 +219,11 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
                 let s = loop {
                     let (found, starting) = {
                         let st = state.lock().unwrap();
-                        let found = st.sessions.values().find(|s| s.token.as_deref() == Some(token.as_str())).cloned();
+                        let found = st
+                            .sessions
+                            .values()
+                            .find(|s| s.token.lock().unwrap().as_deref() == Some(token.as_str()))
+                            .cloned();
                         (found, st.starting.contains(&token))
                     };
                     match found {
@@ -231,9 +235,46 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
                         None => bail!("この印のセッションは無い"),
                     }
                 };
-                set_status(&s, status)
+                set_status(&s, &token, status)
             }
             .await;
+            reply(&mut wr, res.map(|_| Response::ok()).unwrap_or_else(|e| Response::err(format!("{e:#}")))).await
+        }
+        Op::SetToken { id, token, expect } => {
+            let res = (|| -> Result<()> {
+                let s = find(&state, &id).with_context(|| format!("セッションが無い: {id}"))?;
+                let st = state.lock().unwrap();
+                if let Some(t) = &token {
+                    if t.is_empty() || t.len() > 128 || !t.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                        bail!("印に使えない");
+                    }
+                    let taken = st.starting.contains(t)
+                        || st
+                            .sessions
+                            .values()
+                            .any(|o| o.num != s.num && o.token.lock().unwrap().as_deref() == Some(t.as_str()));
+                    if taken {
+                        bail!("この印は、ほかのセッションが使っている");
+                    }
+                }
+                // 終わりの記録と同じ鍵の中で変える(終わったセッションに印を付けない)
+                let exit = s.exit.lock().unwrap();
+                if *s.token.lock().unwrap() != expect {
+                    bail!(if expect.is_none() {
+                        "このセッションには、もう印がある(エージェントが動いている)"
+                    } else {
+                        "このセッションの印が変わっている"
+                    });
+                }
+                if exit.is_some() && token.is_some() {
+                    bail!("セッションはもう終わった");
+                }
+                if token.is_none() {
+                    *s.status.lock().unwrap() = None;
+                }
+                *s.token.lock().unwrap() = token;
+                Ok(())
+            })();
             reply(&mut wr, res.map(|_| Response::ok()).unwrap_or_else(|e| Response::err(format!("{e:#}")))).await
         }
         Op::List => {
@@ -439,12 +480,26 @@ fn start(
     if builder.get_env("TERM").is_none() {
         builder.env("TERM", "xterm-256color");
     }
-    // 状態を送る先と印(hook は持ち手のソケットに、印を添えて送る。PTY には書かない。TUI の出力と入り混じらないように)
+    // ID は「持ち手を立てた時刻-通し番号」。持ち手を立て直しても使い回されない(本体や画面が覚えておけるように)。
+    // 子に自分のセッションの ID を渡すため、立てる前に決める(立てられなければ、その番号は飛ばす)
+    let (num, id) = {
+        let mut st = state.lock().unwrap();
+        st.next += 1;
+        (st.next, format!("{}-{}", st.epoch, st.next))
+    };
+    // 子には、自分のセッションの ID と持ち手のソケットを渡す(シェルのペインで立ったエージェントのラッパーが、
+    // 本体に「このペインで立った」と届けるため)
+    builder.env("GARENNE_PTY_SESSION", &id);
+    // セッションの端末の名前も渡す(ラッパーが、自分の端末がこのセッションのものかを確かめる。tmux などで別の端末に
+    // 移っても、印を受け継いだだけのものを、このセッションのエージェントとして届け出ないように)
+    match pair.master.tty_name() {
+        Some(t) => builder.env("GARENNE_PTY_TTY", t),
+        None => builder.env_remove("GARENNE_PTY_TTY"),
+    }
+    builder.env("GARENNE_PTY_SOCK", &state.lock().unwrap().sock);
+    // 状態を送るときの印(hook は持ち手のソケットに、印を添えて送る。PTY には書かない。TUI の出力と入り混じらないように)
     match &status_token {
-        Some(t) => {
-            builder.env("GARENNE_PTY_SOCK", &state.lock().unwrap().sock);
-            builder.env("GARENNE_STATUS_TOKEN", t);
-        }
+        Some(t) => builder.env("GARENNE_STATUS_TOKEN", t),
         // 呼び手(外のセッション)の印を受け継がせない(入れ子のエージェントが、外のセッションの状態を書き換えないように)
         None => builder.env_remove("GARENNE_STATUS_TOKEN"),
     }
@@ -466,12 +521,6 @@ fn start(
     let (input, mut input_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
     let (changed, _) = watch::channel(());
 
-    // ID は「持ち手を立てた時刻-通し番号」。持ち手を立て直しても使い回されない(本体や画面が覚えておけるように)
-    let (num, id) = {
-        let mut st = state.lock().unwrap();
-        st.next += 1;
-        (st.next, format!("{}-{}", st.epoch, st.next))
-    };
     let session = Arc::new(Session {
         id: id.clone(),
         num,
@@ -484,14 +533,14 @@ fn start(
         changed,
         exit: Mutex::new(None),
         attached: Mutex::new(0),
-        token: status_token,
+        token: Mutex::new(status_token),
         status: Mutex::new(None),
         stopping: std::sync::atomic::AtomicBool::new(false),
     });
     {
         let mut st = state.lock().unwrap();
         st.sessions.insert(num, session.clone());
-        if let Some(t) = &session.token {
+        if let Some(t) = session.token.lock().unwrap().as_ref() {
             st.starting.remove(t);
         }
     }
@@ -581,10 +630,15 @@ fn push_output(session: &Session, bytes: &[u8]) {
 }
 
 /// 送られた状態を、最新の状態にする。子が終わったあとに来たものでは変えない
-fn set_status(session: &Session, st: proto::AgentStatus) -> Result<()> {
+fn set_status(session: &Session, token: &str, st: proto::AgentStatus) -> Result<()> {
     let exit = session.exit.lock().unwrap();
     if exit.is_some() {
         bail!("セッションはもう終わった");
+    }
+    // 印は SetToken と同じく exit の鍵の中で確かめる(引いたあとに印が外れ、次のエージェントに付け替わっていたら、
+    // 前のエージェントの状態で書き換えない)
+    if session.token.lock().unwrap().as_deref() != Some(token) {
+        bail!("この印のセッションは無い");
     }
     *session.status.lock().unwrap() = if st.state == "clear" { None } else { Some(st) };
     Ok(())

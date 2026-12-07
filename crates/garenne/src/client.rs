@@ -17,6 +17,11 @@ pub fn caller_session() -> Option<String> {
 
 /// 頼みを送り、答えの行まで読んだソケットを返す
 pub async fn request(sock: &Path, op: Op) -> Result<(Response, BufReader<UnixStream>)> {
+    request_as(sock, caller_session(), op).await
+}
+
+/// 呼び手のセッションの ID を決めて頼む(ラッパーが、自分の環境に無い ID で頼むため)
+pub async fn request_as(sock: &Path, from: Option<String>, op: Op) -> Result<(Response, BufReader<UnixStream>)> {
     let stream = UnixStream::connect(sock).await.with_context(|| format!("本体につなげない: {}", sock.display()))?;
     match stream.peer_cred() {
         Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
@@ -28,7 +33,7 @@ pub async fn request(sock: &Path, op: Op) -> Result<(Response, BufReader<UnixStr
         .into_os_string()
         .into_string()
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
-    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from: caller_session(), data: Some(data), op })?;
+    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from, data: Some(data), op })?;
     line.push('\n');
     stream.get_mut().write_all(line.as_bytes()).await?;
     let mut answer = String::new();
@@ -74,14 +79,33 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
         .env("GARENNE_DATA_DIR", data)
         // 本体は誰のセッションでもない
         .env_remove(crate::SESSION_ENV)
+        .env_remove(crate::session::AGENT_ENV)
+        .env_remove("GARENNE_STATUS_TOKEN")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    // シェルのペインから立てても、本体にはラッパーの印を受け継がせない(本体が呼ぶ `codex queue` がラッパーを通って、
+    // ペインのエージェントとして届け出ないように)
+    let mut pane: std::collections::BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .filter(|(k, _)| k == "PATH" || crate::session::PANE_VARS.contains(&k.as_str()))
+        .collect();
+    crate::session::strip_pane_env(&mut pane);
+    for k in crate::session::PANE_VARS {
+        cmd.env_remove(k);
+    }
+    if let Some(p) = pane.get("PATH") {
+        cmd.env("PATH", p);
+    }
     unsafe {
         cmd.pre_exec(|| {
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
             }
+            // 呼び手がシグナルを止めていても(ラッパーは届け出のあいだ止める)、本体には受け継がせない
+            let mut none: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
             Ok(())
         });
     }
