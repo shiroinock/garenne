@@ -255,8 +255,9 @@ async fn agent_running(core: &Arc<Core>, rec: &crate::session::SessionRec) -> Re
         Ok(Ok((res, _))) => {
             res.sessions.unwrap_or_default().iter().any(|i| i.id == rec.pty && i.exit.is_none() && i.pid.is_some())
         }
-        // 持ち手ごと終わったもの(ソケットが無い)は、動いていない
+        // 持ち手ごと終わったもの(ソケットが無いか、残っていてもつなげない)は、動いていない
         _ if !Path::new(&rec.pty_sock).exists() => false,
+        Ok(Err(e)) if e.to_string().starts_with("持ち手につなげない") => false,
         _ => bail!("持ち手に聞けないので、動いているか分からない: {}", rec.id),
     };
     if running && rec.pane && !wrapper_alive(rec) {
@@ -299,22 +300,27 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             if from.is_some() && role == Some(session::Role::Desk) {
                 bail!("窓口は人が決める。エージェントの中からは、窓口のセッションを立てられない");
             }
-            // 役を指さずに人が立てたもので、動いている窓口がまだ無ければ、窓口にする
-            let role = match role {
-                Some(r) => Some(r),
-                None if no_role || from.is_some() => None,
-                None => {
-                    let desks: Vec<SessionRec> = with_sessions(core, |s, _| {
-                        Ok(s.all().filter(|r| r.role == Some(session::Role::Desk)).cloned().collect())
-                    })
-                    .await?;
-                    let mut live = false;
-                    for d in &desks {
-                        // 聞けないものは、動いているとみなす(窓口を勝手に移さないように)
-                        live |= agent_running(core, d).await.unwrap_or(true);
+            // 役を指さずに人が立てたもので、動いている窓口がまだ無ければ、窓口にする。動いていないと確かめた窓口を
+            // 覚えておき、付けるときに、それ以外の窓口が増えていないかを確かめ直す(同時に立てたものが奪い合わないように)
+            let mut dead_desks = std::collections::BTreeSet::new();
+            let auto_desk = role.is_none() && !no_role && from.is_none();
+            let role = if auto_desk {
+                let desks: Vec<SessionRec> = with_sessions(core, |s, _| {
+                    Ok(s.all().filter(|r| r.role == Some(session::Role::Desk)).cloned().collect())
+                })
+                .await?;
+                let mut live = false;
+                for d in &desks {
+                    // 聞けないものは、動いているとみなす(窓口を勝手に移さないように)
+                    if agent_running(core, d).await.unwrap_or(true) {
+                        live = true;
+                    } else {
+                        dead_desks.insert(d.id.clone());
                     }
-                    (!live).then_some(session::Role::Desk)
                 }
+                (!live).then_some(session::Role::Desk)
+            } else {
+                role
             };
             for v in [&model, &effort].into_iter().flatten() {
                 if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c.is_control()) {
@@ -405,13 +411,41 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 return Err(e.context("立てたセッションを記録できないので止めた"));
             }
             // 役は、記録してから付ける(窓口を付けるときに、前の窓口から外す決まりを、手で付けるときと同じにするため)。
+            // すぐ終わったものには付けない(動いている窓口から役を外さないように)。
             // 付けられなくても、立てたセッションは止めない(人があとから付けられる)
             let mut unassigned = None;
             let mut role = role;
             if let Some(r) = role {
+                let rec = with_sessions(core, {
+                    let id = id.clone();
+                    move |s, _| s.get(&id).cloned().context("記録したセッションが無い")
+                })
+                .await?;
                 let sid = id.clone();
-                match with_sessions(core, move |s, _| s.set_role(&sid, Some(r))).await {
-                    Ok(u) => unassigned = u,
+                let got = match agent_running(core, &rec).await {
+                    Ok(true) => {
+                        with_sessions(core, move |s, _| {
+                            // 自動で窓口にするときは、立てているあいだにほかの窓口が決まっていれば付けない
+                            let taken = auto_desk
+                                && s.all().any(|o| {
+                                    o.id != sid
+                                        && o.role == Some(session::Role::Desk)
+                                        && !o.stopped
+                                        && !dead_desks.contains(&o.id)
+                                });
+                            if taken {
+                                return Ok((false, None));
+                            }
+                            s.set_role(&sid, Some(r)).map(|u| (true, u))
+                        })
+                        .await
+                    }
+                    Ok(false) => Err(anyhow::anyhow!("立ててすぐ終わった")),
+                    Err(e) => Err(e),
+                };
+                match got {
+                    Ok((true, u)) => unassigned = u,
+                    Ok((false, _)) => role = None,
                     Err(e) => {
                         eprintln!("garenne: {id} に役を付けられない: {e:#}");
                         role = None;

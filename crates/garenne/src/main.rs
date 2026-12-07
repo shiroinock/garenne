@@ -356,6 +356,15 @@ async fn run() -> Result<()> {
             let op = Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role };
             let (res, _) = client::request(&sock, op).await?;
             let id = res.session.context("本体が ID を返さなかった")?;
+            // 指した役が付かなかったら知らせる(前の版の本体は、役を読み飛ばして立てる)
+            if let Some(want) = role
+                && res.role != Some(want)
+            {
+                eprintln!(
+                    "garenne: {id} を立てたが、役 {} は付かなかった(本体が前の版なら立て直す)。garenne role で付ける",
+                    want.name()
+                );
+            }
             if let Some(r) = res.role {
                 eprintln!("garenne: {id} の役は {}", r.name());
             }
