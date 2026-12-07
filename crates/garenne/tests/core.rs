@@ -509,16 +509,24 @@ impl Launcher {
     }
 
     fn cli(&self, args: &[&str]) -> Output {
+        self.cli_as(None, args)
+    }
+
+    /// `session` があれば、そのセッションの中から呼ぶ
+    fn cli_as(&self, session: Option<&str>, args: &[&str]) -> Output {
         let dir = &self.core.dir;
         let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
-        Command::new(env!("CARGO_BIN_EXE_garenne"))
-            .args(args)
+        let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        c.env_remove("GARENNE_SESSION_ID");
+        if let Some(s) = session {
+            c.env("GARENNE_SESSION_ID", s);
+        }
+        c.args(args)
             .current_dir(dir)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env("PATH", path)
             .env("ANTHROPIC_API_KEY", "sk-should-not-pass")
-            .env_remove("GARENNE_SESSION_ID")
             .stdin(Stdio::null())
             .output()
             .unwrap()
@@ -683,4 +691,41 @@ fn core_sets_roles_from_the_human_only() {
     assert_eq!(role(&c), serde_json::Value::Null);
     let o = l.cli(&["role", &c, "desk"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("動いていない"), "{o:?}");
+}
+
+#[test]
+fn core_gives_roles_at_start() {
+    let l = Launcher::new();
+    let start = |args: &[&str]| {
+        let o = l.cli(&[&["start", "claude"], args].concat());
+        (ok(&o).trim().to_string(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();
+    // 役を指さずに人が立てた最初のものは窓口。動いている窓口があれば、次は役なし
+    let (a, err) = start(&[]);
+    assert_eq!(role(&a), "desk", "{err}");
+    assert!(err.contains("の役は desk"), "{err}");
+    let (b, _) = start(&[]);
+    assert_eq!(role(&b), serde_json::Value::Null);
+    // 指せばその役。窓口を指せば移る
+    let (c, _) = start(&["--role", "lead"]);
+    assert_eq!(role(&c), "lead");
+    let (d, err) = start(&["--role", "desk"]);
+    assert!(err.contains(&format!("{a} は窓口でなくなった")), "{err}");
+    assert_eq!((role(&a), role(&d)), (serde_json::Value::Null, "desk".into()));
+    // 窓口が止まれば、次に役を指さずに立てたものが窓口になる。none なら付けない
+    ok(&l.cli(&["stop", &d]));
+    let (e, _) = start(&["--role", "none"]);
+    assert_eq!(role(&e), serde_json::Value::Null);
+    let (f, _) = start(&[]);
+    assert_eq!(role(&f), "desk");
+    // レビューはまだ断る
+    assert!(!l.cli(&["start", "claude", "--role", "review"]).status.success());
+    // エージェントの中から立てたものは、指さなければ役なしで、窓口は指せない
+    ok(&l.cli(&["stop", &f]));
+    let g = ok(&l.cli_as(Some(&c), &["start", "claude"])).trim().to_string();
+    assert_eq!(role(&g), serde_json::Value::Null);
+    assert!(!l.cli_as(Some(&c), &["start", "claude", "--role", "desk"]).status.success());
+    let h = ok(&l.cli_as(Some(&c), &["start", "claude", "--role", "implement"])).trim().to_string();
+    assert_eq!(role(&h), "implement");
 }

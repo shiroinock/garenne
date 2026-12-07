@@ -240,6 +240,32 @@ fn wrapper_alive(r: &crate::session::SessionRec) -> bool {
     })
 }
 
+/// セッションのエージェントが持ち手で動いているか。持ち手に聞けなければ失敗にする。シェルのペインのエージェントは、
+/// シェルが動いていれば持ち手で動いて見えるので、ラッパーがいるかも見る(いなければ片付ける)
+async fn agent_running(core: &Arc<Core>, rec: &crate::session::SessionRec) -> Result<bool> {
+    if rec.stopped {
+        return Ok(false);
+    }
+    let asked = tokio::time::timeout(
+        Duration::from_secs(3),
+        garenne_pty::client::request(Path::new(&rec.pty_sock), garenne_pty::proto::Op::List),
+    )
+    .await;
+    let running = match asked {
+        Ok(Ok((res, _))) => {
+            res.sessions.unwrap_or_default().iter().any(|i| i.id == rec.pty && i.exit.is_none() && i.pid.is_some())
+        }
+        // 持ち手ごと終わったもの(ソケットが無い)は、動いていない
+        _ if !Path::new(&rec.pty_sock).exists() => false,
+        _ => bail!("持ち手に聞けないので、動いているか分からない: {}", rec.id),
+    };
+    if running && rec.pane && !wrapper_alive(rec) {
+        reclaim(core, Path::new(&rec.pty_sock), &rec.pty).await;
+        return Ok(false);
+    }
+    Ok(running)
+}
+
 /// 記録の読み書き(同期を含む)を、作業スレッドの外でする
 async fn with_sessions<T: Send + 'static>(
     core: &Arc<Core>,
@@ -259,10 +285,37 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
     use garenne_pty::proto::Op as PtyOp;
     let exe = std::env::current_exe()?;
     match op {
-        Op::Start { agent, model, effort, prompt, cwd, env, cols, rows } => {
+        Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role } => {
             if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
                 bail!("作業フォルダが無い: {cwd}");
             }
+            if role.is_some() && no_role {
+                bail!("役を付けるのか付けないのかが、両方指してある");
+            }
+            if role == Some(session::Role::Review) {
+                bail!("レビューの役はまだ付けられない(読むだけの設定で立てる仕組みが、まだ無い)");
+            }
+            // 窓口は人が決める(エージェントが立てるセッションは、リードや実装の下で動くもの)
+            if from.is_some() && role == Some(session::Role::Desk) {
+                bail!("窓口は人が決める。エージェントの中からは、窓口のセッションを立てられない");
+            }
+            // 役を指さずに人が立てたもので、動いている窓口がまだ無ければ、窓口にする
+            let role = match role {
+                Some(r) => Some(r),
+                None if no_role || from.is_some() => None,
+                None => {
+                    let desks: Vec<SessionRec> = with_sessions(core, |s, _| {
+                        Ok(s.all().filter(|r| r.role == Some(session::Role::Desk)).cloned().collect())
+                    })
+                    .await?;
+                    let mut live = false;
+                    for d in &desks {
+                        // 聞けないものは、動いているとみなす(窓口を勝手に移さないように)
+                        live |= agent_running(core, d).await.unwrap_or(true);
+                    }
+                    (!live).then_some(session::Role::Desk)
+                }
+            };
             for v in [&model, &effort].into_iter().flatten() {
                 if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c.is_control()) {
                     bail!("モデルや effort に使えない: {v:?}");
@@ -351,7 +404,21 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 let _ = garenne_pty::client::request(&pty_sock, PtyOp::Kill { id: pty }).await;
                 return Err(e.context("立てたセッションを記録できないので止めた"));
             }
-            Ok(Response { ok: true, session: Some(id), ..Default::default() })
+            // 役は、記録してから付ける(窓口を付けるときに、前の窓口から外す決まりを、手で付けるときと同じにするため)。
+            // 付けられなくても、立てたセッションは止めない(人があとから付けられる)
+            let mut unassigned = None;
+            let mut role = role;
+            if let Some(r) = role {
+                let sid = id.clone();
+                match with_sessions(core, move |s, _| s.set_role(&sid, Some(r))).await {
+                    Ok(u) => unassigned = u,
+                    Err(e) => {
+                        eprintln!("garenne: {id} に役を付けられない: {e:#}");
+                        role = None;
+                    }
+                }
+            }
+            Ok(Response { ok: true, session: Some(id), role, unassigned, ..Default::default() })
         }
         Op::Sessions => {
             // シェルのペインのエージェントで、ラッパーが殺されて終わりを知らせられなかったものは、先に片付ける
@@ -596,27 +663,8 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
                 })
                 .await?;
-                let asked = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    garenne_pty::client::request(Path::new(&rec.pty_sock), PtyOp::List),
-                )
-                .await;
-                let running = match asked {
-                    Ok(Ok((res, _))) => res
-                        .sessions
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|i| i.id == rec.pty && i.exit.is_none() && i.pid.is_some()),
-                    _ => bail!("持ち手に聞けないので、動いているか分からない: {id}"),
-                };
-                if !running && !rec.stopped {
+                if !rec.stopped && !agent_running(core, &rec).await? {
                     bail!("持ち手で動いていないセッションには役を付けられない: {id}");
-                }
-                // シェルのペインのエージェントは、シェルが動いていれば持ち手で動いて見えるので、ラッパーがいるかも見る
-                // (殺されて終わりを知らせられなかったものは、ここで片付ける)
-                if rec.pane && !rec.stopped && !wrapper_alive(&rec) {
-                    reclaim(core, Path::new(&rec.pty_sock), &rec.pty).await;
-                    bail!("シェルのペインのエージェントはもう終わっている: {id}");
                 }
             }
             let unassigned = with_sessions(core, move |s, _| s.set_role(&id, role)).await?;
