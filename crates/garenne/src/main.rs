@@ -74,6 +74,13 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// セッションに役を付ける(人が使う。窓口は1つだけで、付けるとほかのセッションから移る)
+    Role {
+        id: String,
+        /// desk(窓口)・lead(リード)・implement(実装)・none(外す)。review(レビュー)はまだ付けられない
+        #[arg(value_enum)]
+        role: RoleArg,
+    },
     /// 本体が立てたセッションを止める(止まっているものは、持ち手の一覧から外す)
     Stop { id: String },
     /// 本体が立てたセッションにつなぐ
@@ -125,6 +132,16 @@ enum CodexHookEvent {
     Stop,
     /// 人が割り込んでターンを止めた:idle
     Interrupt,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RoleArg {
+    Desk,
+    Lead,
+    Implement,
+    Review,
+    /// 役を外す
+    None,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -342,8 +359,24 @@ async fn run() -> Result<()> {
                         (true, "running", _) => "stopping".into(),
                         (_, st, _) => st.into(),
                     };
-                    println!("{}\t{}\t{}\t{}", s.rec.id, s.rec.agent.name(), state, visible(&s.rec.cwd));
+                    let role = s.rec.role.map_or("-", |r| r.name());
+                    println!("{}\t{}\t{}\t{}\t{}", s.rec.id, s.rec.agent.name(), role, state, visible(&s.rec.cwd));
                 }
+            }
+            Ok(())
+        }
+        Cmd::Role { id, role } => {
+            use garenne::session::Role;
+            let role = match role {
+                RoleArg::Desk => Some(Role::Desk),
+                RoleArg::Lead => Some(Role::Lead),
+                RoleArg::Implement => Some(Role::Implement),
+                RoleArg::Review => Some(Role::Review),
+                RoleArg::None => None,
+            };
+            let (res, _) = client::request(&sock, Op::SetRole { id, role }).await?;
+            if let Some(prev) = res.unassigned {
+                eprintln!("garenne: {prev} は窓口でなくなった");
             }
             Ok(())
         }

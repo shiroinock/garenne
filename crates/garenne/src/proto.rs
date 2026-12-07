@@ -99,6 +99,13 @@ pub enum Op {
     /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
     /// 印を外し(状態も消える)、記録を止まったものにする
     Release,
+    // SetRole も足しただけなので、口の版は上げない
+    /// セッションに役を付ける(`None` は外す)。人だけが頼める(エージェントの中からは断る)
+    SetRole {
+        id: String,
+        #[serde(default)]
+        role: Option<crate::session::Role>,
+    },
 }
 
 /// 本体が立てたセッションの一覧の1つ
@@ -155,6 +162,9 @@ pub struct Response {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<SessionView>>,
+    /// SetRole の答え:窓口を付けたときに、窓口から外れたセッション
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unassigned: Option<String>,
     /// Adopt の答え:本物に付ける引数(mod や hook)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,

@@ -486,7 +486,8 @@ impl Launcher {
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\n' \
                      \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" >> \"$out.tmp\"\n\
                      mv \"$out.tmp\" \"$out\"\n\
-                     garenne status blocked --kind permission --msg '許可を待つ'\nexec sleep 600\n",
+                     garenne status blocked --kind permission --msg '許可を待つ'\n\
+                     case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
                     dir.join(format!("{name}.out")).display()
                 ),
             );
@@ -637,4 +638,49 @@ fn core_starts_codex_with_hook_and_session_id() {
     assert!(out.contains(&"model_reasoning_effort=\"high\"".to_string()), "{out:?}");
     assert!(!out.contains(&"--".to_string()), "プロンプトが無いのに -- がある: {out:?}");
     ok(&l.cli(&["stop", &id]));
+}
+
+#[test]
+fn core_sets_roles_from_the_human_only() {
+    let l = Launcher::new();
+    let start = || ok(&l.cli(&["start", "claude"])).trim().to_string();
+    let (a, b) = (start(), start());
+    let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();
+    ok(&l.cli(&["role", &a, "desk"]));
+    ok(&l.cli(&["role", &b, "lead"]));
+    assert_eq!(role(&a), "desk");
+    assert_eq!(role(&b), "lead");
+    // 窓口は1つだけ。b に付けると a から外れ、そう知らせる
+    let o = l.cli(&["role", &b, "desk"]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("{a} は窓口でなくなった")), "{o:?}");
+    assert_eq!(role(&a), serde_json::Value::Null);
+    assert_eq!(role(&b), "desk");
+    // 一覧の文字の形にも出る
+    let text = ok(&l.cli(&["sessions"]));
+    assert!(text.lines().any(|line| line.starts_with(&format!("{b}\tclaude\tdesk\t"))), "{text}");
+    // エージェントの中からは変えられない
+    assert!(!l.core.cli(Some(&a), &["role", &a, "desk"]).status.success());
+    // レビューの役はまだ付けられない。知らない ID も断る
+    assert!(!l.cli(&["role", &a, "review"]).status.success());
+    assert!(!l.cli(&["role", "claude-zzzzzz", "lead"]).status.success());
+    // 外せる。止めると役も外れる
+    ok(&l.cli(&["role", &b, "none"]));
+    assert_eq!(role(&b), serde_json::Value::Null);
+    ok(&l.cli(&["role", &a, "implement"]));
+    ok(&l.cli(&["stop", &a]));
+    assert_eq!(role(&a), serde_json::Value::Null);
+    assert!(!l.cli(&["role", &a, "lead"]).status.success());
+
+    // 自分で終わったエージェントからは、一覧を出すときに役が外れ、もう付けられない
+    let c = ok(&l.cli(&["start", "claude", "--", "exit-soon"])).trim().to_string();
+    ok(&l.cli(&["role", &c, "lead"]));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while l.sessions().into_iter().find(|s| s["id"] == c.as_str()).unwrap()["state"] != "exited" {
+        assert!(Instant::now() < deadline, "終わらない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(role(&c), serde_json::Value::Null);
+    let o = l.cli(&["role", &c, "desk"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("動いていない"), "{o:?}");
 }

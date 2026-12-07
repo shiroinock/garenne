@@ -186,7 +186,7 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
     let req = match req.op {
         Op::Follow { session } => return follow(rd, wr, core, session).await,
         // 持ち手とのやりとりがあるので、ここで待つ
-        Op::Start { .. } | Op::Sessions | Op::Stop { .. } | Op::Adopt { .. } | Op::Release => {
+        Op::Start { .. } | Op::Sessions | Op::Stop { .. } | Op::Adopt { .. } | Op::Release | Op::SetRole { .. } => {
             let from = req.from.clone();
             let res = sessions_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
@@ -215,22 +215,29 @@ async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
     .await
     .unwrap_or_default();
     for r in recs {
-        // PID が無い記録(前の版)は、生きているとみなして触らない
-        let alive = r.wrapper_pid.is_none_or(|p| {
-            let ok = unsafe { libc::kill(p as libc::pid_t, 0) } == 0;
-            ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-        });
-        if alive {
+        if wrapper_alive(&r) {
             continue;
         }
-        let _ = garenne_pty::client::request(
-            sock,
-            PtyOp::SetToken { id: r.pty.clone(), token: None, expect: r.status_token.clone() },
+        // 固まった持ち手で、一覧や届け出ごと止まらないよう、期限を付ける
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            garenne_pty::client::request(
+                sock,
+                PtyOp::SetToken { id: r.pty.clone(), token: None, expect: r.status_token.clone() },
+            ),
         )
         .await;
         let id = r.id.clone();
         let _ = with_sessions(core, move |s, _| s.stopped(&id)).await;
     }
+}
+
+/// シェルのペインのエージェントのラッパーが、まだいるか。PID が無い記録(前の版)は、いるとみなす
+fn wrapper_alive(r: &crate::session::SessionRec) -> bool {
+    r.wrapper_pid.is_none_or(|p| {
+        let ok = unsafe { libc::kill(p as libc::pid_t, 0) } == 0;
+        ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    })
 }
 
 /// 記録の読み書き(同期を含む)を、作業スレッドの外でする
@@ -337,6 +344,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 pane: false,
                 status_token: None,
                 wrapper_pid: None,
+                role: None,
             };
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 // 記録できないセッションは、誰も片付けられないので止める
@@ -346,6 +354,18 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             Ok(Response { ok: true, session: Some(id), ..Default::default() })
         }
         Op::Sessions => {
+            // シェルのペインのエージェントで、ラッパーが殺されて終わりを知らせられなかったものは、先に片付ける
+            // (シェルが動いていると持ち手では動いて見え、役も残って見えるので)
+            let dead: Vec<(String, String)> = with_sessions(core, |s, _| {
+                Ok(s.all()
+                    .filter(|r| r.pane && !r.stopped && !wrapper_alive(r))
+                    .map(|r| (r.pty_sock.clone(), r.pty.clone()))
+                    .collect())
+            })
+            .await?;
+            for (sock, pty) in dead {
+                reclaim(core, Path::new(&sock), &pty).await;
+            }
             let recs: Vec<SessionRec> = with_sessions(core, |s, _| Ok(s.all().cloned().collect())).await?;
             // 持ち手ごとに一度だけ聞く
             let mut live: std::collections::BTreeMap<String, Option<Vec<garenne_pty::proto::SessionInfo>>> =
@@ -374,7 +394,8 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             })
             .await?
             .into_iter();
-            let views = recs
+            let mut ended = Vec::new();
+            let views: Vec<proto::SessionView> = recs
                 .into_iter()
                 .map(|rec| {
                     // シェルのペインのエージェントは、終わってもシェルが残るので、記録で見る
@@ -392,11 +413,24 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                         .filter(|_| !(rec.pane && rec.stopped))
                         .and_then(|l| l.iter().find(|i| i.id == rec.pty))
                         .and_then(|i| i.status.clone());
+                    // 持ち手で終わったと分かったものは、役を外す(終わったエージェントに窓口などが残って見えないように)
+                    let rec = if rec.role.is_some() && matches!(state, "exited" | "gone") {
+                        ended.push(rec.id.clone());
+                        SessionRec { role: None, ..rec }
+                    } else {
+                        rec
+                    };
                     // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
                     let rec = SessionRec { status_token: None, ..rec };
                     proto::SessionView { rec, state: state.into(), exit, status: statuses.next().flatten(), activity }
                 })
                 .collect();
+            // 書けなくても一覧は返す(画面が毎秒読むので、一覧ごと出なくならないように。次の一覧で書き直す)
+            if !ended.is_empty()
+                && let Err(e) = with_sessions(core, move |s, _| ended.iter().try_for_each(|id| s.clear_role(id))).await
+            {
+                eprintln!("garenne: 終わったセッションの役を外せない: {e:#}");
+            }
             Ok(Response { ok: true, sessions: Some(views), ..Default::default() })
         }
         Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token, wrapper_pid } => {
@@ -473,6 +507,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 pane: true,
                 status_token: Some(token.clone()),
                 wrapper_pid,
+                role: None,
             };
             // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
             // 止まったものにする(持ち手の印は、もう無いと確かめてある)
@@ -549,6 +584,44 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             }
             Ok(Response { ok: true, ..Default::default() })
         }
+        Op::SetRole { id, role } => {
+            // 役は人が付ける(エージェントが自分や他のセッションの役を取り違えて変えないように)
+            if from.is_some() {
+                bail!("役は人が付ける。エージェントの中からは変えられない");
+            }
+            // 持ち手で動いているものにだけ付ける(エージェントが自分で終わったものに、窓口を移さないように)
+            if role.is_some() {
+                let rec = with_sessions(core, {
+                    let id = id.clone();
+                    move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
+                })
+                .await?;
+                let asked = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    garenne_pty::client::request(Path::new(&rec.pty_sock), PtyOp::List),
+                )
+                .await;
+                let running = match asked {
+                    Ok(Ok((res, _))) => res
+                        .sessions
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|i| i.id == rec.pty && i.exit.is_none() && i.pid.is_some()),
+                    _ => bail!("持ち手に聞けないので、動いているか分からない: {id}"),
+                };
+                if !running && !rec.stopped {
+                    bail!("持ち手で動いていないセッションには役を付けられない: {id}");
+                }
+                // シェルのペインのエージェントは、シェルが動いていれば持ち手で動いて見えるので、ラッパーがいるかも見る
+                // (殺されて終わりを知らせられなかったものは、ここで片付ける)
+                if rec.pane && !rec.stopped && !wrapper_alive(&rec) {
+                    reclaim(core, Path::new(&rec.pty_sock), &rec.pty).await;
+                    bail!("シェルのペインのエージェントはもう終わっている: {id}");
+                }
+            }
+            let unassigned = with_sessions(core, move |s, _| s.set_role(&id, role)).await?;
+            Ok(Response { ok: true, unassigned, ..Default::default() })
+        }
         _ => unreachable!(),
     }
 }
@@ -612,7 +685,13 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         }
         Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
         Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
-        Op::Follow { .. } | Op::Start { .. } | Op::Sessions | Op::Stop { .. } | Op::Adopt { .. } | Op::Release => {
+        Op::Follow { .. }
+        | Op::Start { .. }
+        | Op::Sessions
+        | Op::Stop { .. }
+        | Op::Adopt { .. }
+        | Op::Release
+        | Op::SetRole { .. } => {
             unreachable!()
         }
     };

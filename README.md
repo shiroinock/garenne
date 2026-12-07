@@ -42,10 +42,26 @@ garenne inbox --peek --session lead              # 済ませずに、済んで�
 ```sh
 garenne start claude --model sonnet -- "最初のプロンプト"   # ID を出す。--attach で、そのままつなぐ
 garenne start codex --model gpt-6.2-sol --effort high --cwd ~/git/foo
-garenne sessions                                          # ID・エージェント・様子(running・exited・gone)・作業フォルダ
+garenne sessions                                          # ID・エージェント・役・様子(running・exited・gone)・作業フォルダ
 garenne attach claude-k3x9q2
 garenne stop claude-k3x9q2                                # 止める。止まったものをもう一度止めると、持ち手の一覧から外れる
 ```
+
+### 役を付ける
+
+人が、一覧のセッションに役(窓口・リード・実装)を付ける。画面では、一覧の行を右クリックして「役」から選ぶ。
+
+```sh
+garenne role claude-k3x9q2 desk        # 窓口にする。窓口は1つだけで、ほかのセッションが窓口なら、そちらから外れる
+garenne role codex-8f2m1a lead         # lead(リード)・implement(実装)
+garenne role codex-8f2m1a none         # 外す
+```
+
+- 役は `sessions.jsonl` に記録し、`garenne sessions` と画面の一覧に出る。セッションが止まると(シェルのペインのエージェントが終わったときも)外れる。
+- 役を付けられるのは、持ち手で動いているセッションだけ。エージェントが自分で終わったものは、一覧を出すときに役を外す。
+- 役を変えられるのは人だけ(`GARENNE_SESSION_ID` のある呼び手からは断る)。これも取り違えを防ぐための印で、偽りは防がない(エージェントが変数を外せば、人の頼みになる)。
+- 前の版の本体が動いたままだと、役の頼みが読めないと断られる。本体を立て直す(`pkill -f "garenne serve"` のあと、CLI が立て直す)。
+- 試作の限界:レビューの役はまだ付けられない(読むだけの設定で立て直す仕組みが要る)。役はまだ表示だけで、知らせの宛て先やワークフローには使っていない。
 
 - Claude Code には、同梱の mod を `--plugin-dir` で入れる。Codex には、`garenne codex args` と同じ hook と信頼の印、`shell_environment_policy.set.GARENNE_SESSION_ID` を渡す。
 - 子の環境は、`garenne start` を呼んだ人の環境から、認証の変数(`ANTHROPIC_API_KEY`・`CLAUDE_CODE_OAUTH_TOKEN`・`OPENAI_API_KEY` など)と、親のエージェントの印(`CLAUDECODE`・`CODEX_SANDBOX*` など)を外して組み立てる(サブスクリプションで動かす。エージェントの中から立てても入れ子にしない)。`GARENNE_SESSION_ID`・`GARENNE_BIN`・本体のソケットとデータの置き場を入れ、`garenne` だけを置いたフォルダ(`<データの置き場>/bin`)を `PATH` の先頭に置く(相対の項目は外す)。
@@ -76,8 +92,8 @@ garenne stop claude-k3x9q2                                # 止める。止ま�
 - Codex は、本体と同じ `CODEX_HOME` のときだけつなぐ(声かけは本体の環境で `codex queue` を呼んで積むため)。
 - 端末からのシグナル(Ctrl+C など)は本物が自分で受け、ラッパーは本物が終わるのを見届けるまで残る。ほかのプロセスがラッパーに送ったシグナル(SIGINT・SIGQUIT・SIGHUP・SIGTERM)は本物に回す。
 - 本体と、本体が立てるエージェントには、ラッパーの印(`GARENNE_WRAP_DIR`・`GARENNE_PTY_SESSION`)を受け継がせず、`PATH` からラッパーのフォルダを外す(ペインで `garenne start` を呼んでも、本体の `codex queue` も、ラッパーを通らない)。
-- 本体や持ち手が答えないときは待ち続けない(届け出は 10 秒、終わりの知らせは 3 秒まで)。ラッパーが殺されて(`kill -9` など)印が残っても、同じペインの次の届け出で、ラッパーがもういないことを確かめて片付ける。
-- 試作の限界:この版より前の `garenne-pty` が動いたままだと、シェルに `GARENNE_PTY_SESSION` が渡らないので、ラッパーはつながずに本物を立てる(持ち手を立て直すと、つながる)。役(窓口・リード・実装・レビュー)はまだ付けられない。ラッパーを通らずに立てたもの(絶対パスで呼んだもの)は見つけない。ラッパーが殺されると、本体の記録は動いているまま残る。zsh のほかのシェルは、`PATH` の先頭に置くだけ(rc が並べ直すと、本物が先に来る)。
+- 本体や持ち手が答えないときは待ち続けない(届け出は 10 秒、終わりの知らせは 3 秒まで)。ラッパーが殺されて(`kill -9` など)印が残っても、次に一覧を出すときか、同じペインの次の届け出で、ラッパーがもういないことを確かめて片付ける。
+- 試作の限界:この版より前の `garenne-pty` が動いたままだと、シェルに `GARENNE_PTY_SESSION` が渡らないので、ラッパーはつながずに本物を立てる(持ち手を立て直すと、つながる)。ラッパーを通らずに立てたもの(絶対パスで呼んだもの)は見つけない。zsh のほかのシェルは、`PATH` の先頭に置くだけ(rc が並べ直すと、本物が先に来る)。
 
 ### エージェントの状態
 
