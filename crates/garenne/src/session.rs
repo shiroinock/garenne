@@ -221,6 +221,15 @@ impl Sessions {
         Ok(apply_role(&mut self.list, id, role))
     }
 
+    /// 役を外す(持ち手で終わっていると分かったセッションから。止まったものにはしない)
+    pub fn clear_role(&mut self, id: &str) -> Result<()> {
+        if self.list.get(id).is_some_and(|r| r.role.is_some()) {
+            append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Role { id: id.to_string(), role: None } })?;
+            apply_role(&mut self.list, id, None);
+        }
+        Ok(())
+    }
+
     pub fn stopped(&mut self, id: &str) -> Result<()> {
         append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Stopped { id: id.to_string() } })?;
         if let Some(r) = self.list.get_mut(id) {

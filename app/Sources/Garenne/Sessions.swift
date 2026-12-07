@@ -288,7 +288,8 @@ struct SessionList: View {
                 ForEach(model.sessions) { s in
                     SessionRow(session: s).tag(String?.some(s.id))
                         .contextMenu {
-                            if !s.stopped {
+                            // 動いているものにだけ付ける(本体も、持ち手で動いていないものは断る)
+                            if !s.stopped && s.state == "running" {
                                 Menu("役") {
                                     ForEach(RoleName.assignable, id: \.self) { r in
                                         Button(RoleName.label(r)) { model.setRole(s.id, r) }.disabled(s.role == r)

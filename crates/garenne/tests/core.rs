@@ -486,7 +486,8 @@ impl Launcher {
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\n' \
                      \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" >> \"$out.tmp\"\n\
                      mv \"$out.tmp\" \"$out\"\n\
-                     garenne status blocked --kind permission --msg '許可を待つ'\nexec sleep 600\n",
+                     garenne status blocked --kind permission --msg '許可を待つ'\n\
+                     case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
                     dir.join(format!("{name}.out")).display()
                 ),
             );
@@ -670,4 +671,16 @@ fn core_sets_roles_from_the_human_only() {
     ok(&l.cli(&["stop", &a]));
     assert_eq!(role(&a), serde_json::Value::Null);
     assert!(!l.cli(&["role", &a, "lead"]).status.success());
+
+    // 自分で終わったエージェントからは、一覧を出すときに役が外れ、もう付けられない
+    let c = ok(&l.cli(&["start", "claude", "--", "exit-soon"])).trim().to_string();
+    ok(&l.cli(&["role", &c, "lead"]));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while l.sessions().into_iter().find(|s| s["id"] == c.as_str()).unwrap()["state"] != "exited" {
+        assert!(Instant::now() < deadline, "終わらない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(role(&c), serde_json::Value::Null);
+    let o = l.cli(&["role", &c, "desk"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("動いていない"), "{o:?}");
 }

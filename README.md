@@ -58,7 +58,9 @@ garenne role codex-8f2m1a none         # 外す
 ```
 
 - 役は `sessions.jsonl` に記録し、`garenne sessions` と画面の一覧に出る。セッションが止まると(シェルのペインのエージェントが終わったときも)外れる。
-- 役を変えられるのは人だけ(`GARENNE_SESSION_ID` のある呼び手からは断る)。
+- 役を付けられるのは、持ち手で動いているセッションだけ。エージェントが自分で終わったものは、一覧を出すときに役を外す。
+- 役を変えられるのは人だけ(`GARENNE_SESSION_ID` のある呼び手からは断る)。これも取り違えを防ぐための印で、偽りは防がない(エージェントが変数を外せば、人の頼みになる)。
+- 前の版の本体が動いたままだと、役の頼みが読めないと断られる。本体を立て直す(`pkill -f "garenne serve"` のあと、CLI が立て直す)。
 - 試作の限界:レビューの役はまだ付けられない(読むだけの設定で立て直す仕組みが要る)。役はまだ表示だけで、知らせの宛て先やワークフローには使っていない。
 
 - Claude Code には、同梱の mod を `--plugin-dir` で入れる。Codex には、`garenne codex args` と同じ hook と信頼の印、`shell_environment_policy.set.GARENNE_SESSION_ID` を渡す。

@@ -375,7 +375,8 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             })
             .await?
             .into_iter();
-            let views = recs
+            let mut ended = Vec::new();
+            let views: Vec<proto::SessionView> = recs
                 .into_iter()
                 .map(|rec| {
                     // シェルのペインのエージェントは、終わってもシェルが残るので、記録で見る
@@ -393,11 +394,21 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                         .filter(|_| !(rec.pane && rec.stopped))
                         .and_then(|l| l.iter().find(|i| i.id == rec.pty))
                         .and_then(|i| i.status.clone());
+                    // 持ち手で終わったと分かったものは、役を外す(終わったエージェントに窓口などが残って見えないように)
+                    let rec = if rec.role.is_some() && matches!(state, "exited" | "gone") {
+                        ended.push(rec.id.clone());
+                        SessionRec { role: None, ..rec }
+                    } else {
+                        rec
+                    };
                     // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
                     let rec = SessionRec { status_token: None, ..rec };
                     proto::SessionView { rec, state: state.into(), exit, status: statuses.next().flatten(), activity }
                 })
                 .collect();
+            if !ended.is_empty() {
+                with_sessions(core, move |s, _| ended.iter().try_for_each(|id| s.clear_role(id))).await?;
+            }
             Ok(Response { ok: true, sessions: Some(views), ..Default::default() })
         }
         Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token, wrapper_pid } => {
@@ -555,6 +566,30 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             // 役は人が付ける(エージェントが自分や他のセッションの役を取り違えて変えないように)
             if from.is_some() {
                 bail!("役は人が付ける。エージェントの中からは変えられない");
+            }
+            // 持ち手で動いているものにだけ付ける(エージェントが自分で終わったものに、窓口を移さないように)
+            if role.is_some() {
+                let rec = with_sessions(core, {
+                    let id = id.clone();
+                    move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
+                })
+                .await?;
+                let asked = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    garenne_pty::client::request(Path::new(&rec.pty_sock), PtyOp::List),
+                )
+                .await;
+                let running = match asked {
+                    Ok(Ok((res, _))) => res
+                        .sessions
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|i| i.id == rec.pty && i.exit.is_none() && i.pid.is_some()),
+                    _ => bail!("持ち手に聞けないので、動いているか分からない: {id}"),
+                };
+                if !running && !rec.stopped {
+                    bail!("持ち手で動いていないセッションには役を付けられない: {id}");
+                }
             }
             let unassigned = with_sessions(core, move |s, _| s.set_role(&id, role)).await?;
             Ok(Response { ok: true, unassigned, ..Default::default() })
