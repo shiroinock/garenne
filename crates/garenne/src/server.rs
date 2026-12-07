@@ -350,6 +350,18 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             Ok(Response { ok: true, session: Some(id), ..Default::default() })
         }
         Op::Sessions => {
+            // シェルのペインのエージェントで、ラッパーが殺されて終わりを知らせられなかったものは、先に片付ける
+            // (シェルが動いていると持ち手では動いて見え、役も残って見えるので)
+            let dead: Vec<(String, String)> = with_sessions(core, |s, _| {
+                Ok(s.all()
+                    .filter(|r| r.pane && !r.stopped && !wrapper_alive(r))
+                    .map(|r| (r.pty_sock.clone(), r.pty.clone()))
+                    .collect())
+            })
+            .await?;
+            for (sock, pty) in dead {
+                reclaim(core, Path::new(&sock), &pty).await;
+            }
             let recs: Vec<SessionRec> = with_sessions(core, |s, _| Ok(s.all().cloned().collect())).await?;
             // 持ち手ごとに一度だけ聞く
             let mut live: std::collections::BTreeMap<String, Option<Vec<garenne_pty::proto::SessionInfo>>> =
