@@ -51,6 +51,10 @@ enum GarenneCLI {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: bin)
                 p.arguments = args
+                // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
+                var env = ProcessInfo.processInfo.environment
+                for k in ["GARENNE_SESSION_ID", "GARENNE_AGENT", "GARENNE_STATUS_TOKEN"] { env.removeValue(forKey: k) }
+                p.environment = env
                 let out = Pipe(), err = Pipe()
                 p.standardOutput = out
                 p.standardError = err

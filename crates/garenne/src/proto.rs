@@ -70,6 +70,11 @@ pub enum Op {
         env: std::collections::BTreeMap<String, String>,
         cols: u16,
         rows: u16,
+        /// 付ける役。無ければ、人が立てたもので、動いている窓口がまだ無ければ窓口にする(`no_role` で付けない)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<crate::session::Role>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_role: bool,
     },
     /// 本体が立てたセッションの一覧(持ち手に聞いた、動いているかと、知らせの状態を添える)
     Sessions,
@@ -99,7 +104,7 @@ pub enum Op {
     /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
     /// 印を外し(状態も消える)、記録を止まったものにする
     Release,
-    // SetRole も足しただけなので、口の版は上げない
+    // SetRole も足しただけなので、口の版は上げない(Start の role・no_role も、無ければ前と同じに読む)
     /// セッションに役を付ける(`None` は外す)。人だけが頼める(エージェントの中からは断る)
     SetRole {
         id: String,
@@ -162,7 +167,10 @@ pub struct Response {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<SessionView>>,
-    /// SetRole の答え:窓口を付けたときに、窓口から外れたセッション
+    /// Start の答え:付けた役
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<crate::session::Role>,
+    /// SetRole と Start の答え:窓口を付けたときに、窓口から外れたセッション
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unassigned: Option<String>,
     /// Adopt の答え:本物に付ける引数(mod や hook)

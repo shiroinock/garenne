@@ -65,6 +65,9 @@ enum Cmd {
         /// 立てたら、そのままつなぐ
         #[arg(long)]
         attach: bool,
+        /// 付ける役(desk・lead・implement・none)。無ければ、動いている窓口がまだ無いときだけ窓口にする
+        #[arg(long, value_enum)]
+        role: Option<RoleArg>,
         /// 最初のプロンプト
         prompt: Vec<String>,
     },
@@ -142,6 +145,17 @@ enum RoleArg {
     Review,
     /// 役を外す
     None,
+}
+
+fn role_of(r: RoleArg) -> Option<garenne::session::Role> {
+    use garenne::session::Role;
+    match r {
+        RoleArg::Desk => Some(Role::Desk),
+        RoleArg::Lead => Some(Role::Lead),
+        RoleArg::Implement => Some(Role::Implement),
+        RoleArg::Review => Some(Role::Review),
+        RoleArg::None => None,
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -326,7 +340,7 @@ async fn run() -> Result<()> {
             client::request(&sock, op).await?;
             Ok(())
         }
-        Cmd::Start { agent, model, effort, cwd, attach, prompt } => {
+        Cmd::Start { agent, model, effort, cwd, attach, role, prompt } => {
             let cwd = match cwd {
                 Some(c) => std::path::absolute(c)?,
                 None => std::env::current_dir()?,
@@ -337,9 +351,26 @@ async fn run() -> Result<()> {
                 std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
             let (cols, rows) = garenne_pty::client::terminal_size();
             let prompt = (!prompt.is_empty()).then(|| prompt.join(" "));
-            let (res, _) =
-                client::request(&sock, Op::Start { agent, model, effort, prompt, cwd, env, cols, rows }).await?;
+            let no_role = matches!(role, Some(RoleArg::None));
+            let role = role.and_then(role_of);
+            let op = Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role };
+            let (res, _) = client::request(&sock, op).await?;
             let id = res.session.context("本体が ID を返さなかった")?;
+            // 指した役が付かなかったら知らせる(前の版の本体は、役を読み飛ばして立てる)
+            if let Some(want) = role
+                && res.role != Some(want)
+            {
+                eprintln!(
+                    "garenne: {id} を立てたが、役 {} は付かなかった(本体が前の版なら立て直す)。garenne role で付ける",
+                    want.name()
+                );
+            }
+            if let Some(r) = res.role {
+                eprintln!("garenne: {id} の役は {}", r.name());
+            }
+            if let Some(prev) = res.unassigned {
+                eprintln!("garenne: {prev} は窓口でなくなった");
+            }
             if !attach {
                 println!("{id}");
                 return Ok(());
@@ -366,15 +397,7 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Role { id, role } => {
-            use garenne::session::Role;
-            let role = match role {
-                RoleArg::Desk => Some(Role::Desk),
-                RoleArg::Lead => Some(Role::Lead),
-                RoleArg::Implement => Some(Role::Implement),
-                RoleArg::Review => Some(Role::Review),
-                RoleArg::None => None,
-            };
-            let (res, _) = client::request(&sock, Op::SetRole { id, role }).await?;
+            let (res, _) = client::request(&sock, Op::SetRole { id, role: role_of(role) }).await?;
             if let Some(prev) = res.unassigned {
                 eprintln!("garenne: {prev} は窓口でなくなった");
             }
