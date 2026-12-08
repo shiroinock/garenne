@@ -52,10 +52,10 @@ async fn pty_request(
 ) -> Result<(garenne_pty::proto::Response, tokio::io::BufReader<UnixStream>)> {
     let got = garenne_pty::client::request(sock, op).await;
     if let Ok((res, _)) = &got
-        && let Some(g) = res.generation
         && let Some(m) = core.mirror().get_mut(&*sock.to_string_lossy())
     {
-        m.need = m.need.max(g);
+        // 世代を返さない持ち手(見張りだけを持つ前の版)なら、次の1行まで写しを使わない
+        m.need = m.need.max(res.generation.unwrap_or(m.generation + 1));
     }
     got
 }
@@ -90,11 +90,11 @@ fn watch_pty(core: &Arc<Core>, sock: &str) {
     tokio::spawn(async move {
         loop {
             let path = Path::new(&sock);
+            // つなぐ前に、前の世代を捨てる(持ち手が立て直されると、世代は 0 から数え直す。最初の1行はつないだあとの
+            // 一覧なので、ここより前に頼んだことは入っている。つなぐあいだに頼んだことの世代は、そのまま残る)
+            core.mirror().entry(sock.clone()).or_default().need = 0;
             let retry = match tokio::time::timeout(Duration::from_secs(3), garenne_pty::client::watch(path)).await {
                 Ok(Ok(mut w)) => {
-                    // つなぎ直したら、前の世代は使わない(持ち手が立て直されると、世代は 0 から数え直す。
-                    // 最初の1行はつないだあとの一覧なので、それより前に頼んだことは入っている)
-                    core.mirror().entry(sock.clone()).or_default().need = 0;
                     while let Ok(Some(ev)) = w.next().await {
                         {
                             let mut m = core.mirror();
@@ -106,8 +106,12 @@ fn watch_pty(core: &Arc<Core>, sock: &str) {
                     }
                     WATCH_RETRY
                 }
-                // 前の版の持ち手は見張りを断る。そのあいだは一覧のたびに直に聞く
-                Ok(Err(e)) if !e.to_string().starts_with("持ち手につなげない") => WATCH_RETRY_REFUSED,
+                // 前の版の持ち手は見張りを読めずに断る。そのあいだは一覧のたびに直に聞く
+                Ok(Err(e))
+                    if ["頼みごとが読めない", "口の版が合わない"].iter().any(|p| e.to_string().starts_with(p)) =>
+                {
+                    WATCH_RETRY_REFUSED
+                }
                 _ => WATCH_RETRY,
             };
             core.mirror().entry(sock.clone()).or_default().list = None;
@@ -143,18 +147,15 @@ async fn settle_ended(core: &Arc<Core>, sock: &str, list: Vec<garenne_pty::proto
     else {
         return;
     };
-    // 一覧に無いもの(gone)は、写しが立てる前のものかもしれないので、持ち手に直に聞き直してから決める
-    let list = if roled.iter().any(|r| pty_state(r, Some(&list)).0 == "gone") {
-        match ask_pty(sock).await {
-            Some(l) => l,
-            None => return,
-        }
-    } else {
-        list
-    };
+    // 一覧に無いもの(gone)は、写しが立てる前のものかもしれないので、持ち手に直に聞き直してから決める。
+    // 聞けなければ、終わったと分かっているもの(exited)だけを外す
+    let asked = if roled.iter().any(|r| pty_state(r, Some(&list)).0 == "gone") { ask_pty(sock).await } else { None };
     let ended: Vec<String> = roled
         .iter()
-        .filter(|r| matches!(pty_state(r, Some(&list)).0, "exited" | "gone"))
+        .filter(|r| match &asked {
+            Some(l) => matches!(pty_state(r, Some(l)).0, "exited" | "gone"),
+            None => pty_state(r, Some(&list)).0 == "exited",
+        })
         .map(|r| r.id.clone())
         .collect();
     if ended.is_empty() {
@@ -171,14 +172,11 @@ async fn settle_ended(core: &Arc<Core>, sock: &str, list: Vec<garenne_pty::proto
     }
 }
 
-/// 持ち手 `sock` の一覧。見張れていて、写しに `need` の持ち手のセッションが全部あれば写しを使う。そうでなければ
-/// 直に聞く(写しは立てたばかりのセッションをまだ持たないことがあるので。一覧から消えるのは、持ち手を立て直した
-/// ときなどのまれなときだけ)
-async fn pty_list(core: &Arc<Core>, sock: &str, need: &[&str]) -> Option<Vec<garenne_pty::proto::SessionInfo>> {
+/// 持ち手 `sock` の一覧。見張れていて、写しが本体の頼んだこと(立てる・止める・印)の世代に追いついていれば写しを
+/// 使う。そうでなければ直に聞く
+async fn pty_list(core: &Arc<Core>, sock: &str) -> Option<Vec<garenne_pty::proto::SessionInfo>> {
     watch_pty(core, sock);
-    if let Some(list) = core.mirror().get(sock).filter(|m| m.generation >= m.need).and_then(|m| m.list.clone())
-        && need.iter().all(|id| list.iter().any(|i| i.id == *id))
-    {
+    if let Some(list) = core.mirror().get(sock).filter(|m| m.generation >= m.need).and_then(|m| m.list.clone()) {
         return Some(list);
     }
     ask_pty(sock).await
@@ -646,12 +644,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 Default::default();
             for r in &recs {
                 if !live.contains_key(&r.pty_sock) {
-                    let need: Vec<&str> = recs
-                        .iter()
-                        .filter(|o| o.pty_sock == r.pty_sock && !(o.pane && o.stopped))
-                        .map(|o| o.pty.as_str())
-                        .collect();
-                    let got = pty_list(core, &r.pty_sock, &need).await;
+                    let got = pty_list(core, &r.pty_sock).await;
                     live.insert(r.pty_sock.clone(), got);
                 }
             }
