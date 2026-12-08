@@ -700,9 +700,14 @@ fn watch_streams_the_list_on_every_change() {
     assert!(ev.generation > first.generation);
     // 状態が変わると流れる
     assert!(send_status(&h.sock, "tokw", st("working", None)).ok);
-    watch_until(&mut w, "状態", |s| {
+    let ev = watch_until(&mut w, "状態", |s| {
         s.iter().any(|s| s.id == id && s.status.as_ref().is_some_and(|st| st.state == "working"))
     });
+    // 同じ状態を送り直しただけでは流さない(次の1行は、そのあとの変化のぶんだけ進む)
+    assert!(send_status(&h.sock, "tokw", st("working", None)).ok);
+    assert!(send_status(&h.sock, "tokw", st("idle", None)).ok);
+    let next = next_watch(&mut w);
+    assert_eq!(next.generation, ev.generation + 1);
     // 終わると、終了コードと終わりの状態ごと流れる(一覧を引き直さなくてよい)
     let (_, mut a) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24 });
     (a.get_mut() as &mut UnixStream).write_all(&proto::encode_frame(proto::FRAME_INPUT, b"\n")).unwrap();

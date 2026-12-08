@@ -257,8 +257,9 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
                         None => bail!("この印のセッションは無い"),
                     }
                 };
-                set_status(&s, &token, status)?;
-                s.listing.changed();
+                if set_status(&s, &token, status)? {
+                    s.listing.changed();
+                }
                 Ok(())
             }
             .await;
@@ -667,7 +668,8 @@ fn push_output(session: &Session, bytes: &[u8]) {
 }
 
 /// 送られた状態を、最新の状態にする。子が終わったあとに来たものでは変えない
-fn set_status(session: &Session, token: &str, st: proto::AgentStatus) -> Result<()> {
+/// 変わったときだけ true(hook は同じ状態を何度も送るので、そのたびに見張りへ一覧を流さないように)
+fn set_status(session: &Session, token: &str, st: proto::AgentStatus) -> Result<bool> {
     let exit = session.exit.lock().unwrap();
     if exit.is_some() {
         bail!("セッションはもう終わった");
@@ -677,8 +679,13 @@ fn set_status(session: &Session, token: &str, st: proto::AgentStatus) -> Result<
     if session.token.lock().unwrap().as_deref() != Some(token) {
         bail!("この印のセッションは無い");
     }
-    *session.status.lock().unwrap() = if st.state == "clear" { None } else { Some(st) };
-    Ok(())
+    let new = if st.state == "clear" { None } else { Some(st) };
+    let mut cur = session.status.lock().unwrap();
+    if *cur == new {
+        return Ok(false);
+    }
+    *cur = new;
+    Ok(true)
 }
 
 /// 子が終わった。終了コードで done か error にする(最後の状態を送らずに落ちても、working が残らないように)。
