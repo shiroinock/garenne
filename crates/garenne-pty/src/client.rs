@@ -37,6 +37,30 @@ pub async fn request(path: &Path, op: Op) -> Result<(Response, BufReader<UnixStr
     Ok((res, stream))
 }
 
+/// 一覧の見張り。`next` で、一覧が変わるたびに全体を受け取る
+pub struct Watcher {
+    stream: BufReader<UnixStream>,
+    line: String,
+}
+
+impl Watcher {
+    /// 次の一覧。持ち手が切ったら None
+    pub async fn next(&mut self) -> Result<Option<proto::WatchEvent>> {
+        self.line.clear();
+        // 1行にも上限を置く(ずれた持ち手で、際限なく溜めないように)
+        if (&mut self.stream).take(proto::MAX_FRAME as u64 * 16).read_line(&mut self.line).await? == 0 {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_str(&self.line).context("持ち手の一覧が読めない")?))
+    }
+}
+
+/// 一覧を見張り始める。前の版の持ち手(見張りを知らない)は断る
+pub async fn watch(path: &Path) -> Result<Watcher> {
+    let (_, stream) = request(path, Op::Watch).await?;
+    Ok(Watcher { stream, line: String::new() })
+}
+
 /// 持ち手が動いていなければ、別のセッション(setsid)で立てる。呼び手やアプリが終わっても持ち手は残る
 pub async fn ensure_server(path: &Path) -> Result<()> {
     ensure_server_with(path, &std::env::current_exe()?).await

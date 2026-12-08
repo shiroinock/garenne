@@ -207,11 +207,13 @@ cd app && swift run
 ```sh
 nix run github:shiroinock/garenne#garenne-pty -- spawn -- htop   # 立てて ID を出す(例:mfx2k1q8-1)
 garenne-pty list                       # セッションの一覧(JSON)
+garenne-pty watch                      # 一覧を見張り、変わるたびに全体を JSON の1行で出す
 garenne-pty attach mfx2k1q8-1          # ID でつなぐ
 garenne-pty kill mfx2k1q8-1            # 止める。止まったものは一覧から外す
 garenne-pty open --id-file ~/.local/state/my.id -- zsh   # ファイルの ID が生きていればつなぎ、無ければ立てて ID を書く
 ```
 
+- `watch` は、最初に今の一覧を、そのあとはセッションが増えた・終わった・外れた・状態や印が変わった・つなぐ数が変わったときに、一覧の全体を流す(差分ではないので、取りこぼしても次の1行で揃う)。続けて変わったものは 20 ミリ秒待って1行にまとめる。各行の `generation` は、持ち手の中で一覧が変わった回数。本体と画面が、一覧を何度も引き直さずに済むようにするためのもの。前の版の持ち手は `watch` を知らずに断る(口の版は上げていない)。
 - セッションに名前は無い。ID は「持ち手を立てた時刻-通し番号」で、持ち手を立て直しても使い回されない。どのセッションが何のものかは、ID を覚えた側(本体、試作では画面)が持つ。
 
 - 持ち手が動いていなければ、`spawn` と `open` が別のセッション(`setsid`)で立てる。呼んだ端末を閉じても、持ち手は残る。

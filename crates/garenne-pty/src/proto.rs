@@ -68,6 +68,12 @@ pub enum Op {
     },
     /// 一覧
     List,
+    /// 一覧を見張る(足しただけなので、口の版は上げない。前の版の持ち手は、この頼みを読めずに断る)。
+    /// 答えが ok なら、そのあとは同じソケットに、一覧の全体(`WatchEvent`)を JSON の1行ずつで流す。
+    /// 最初の1行は今の一覧で、そのあとはセッションが増えた・終わった・外れた・状態や印が変わった・
+    /// つなぐ数が変わったときに流す(続けて変わったものは、少し待ってまとめる)。呼び手は読むだけで、
+    /// ソケットを閉じたら見張りも終わる
+    Watch,
     /// 止める(子に SIGHUP を送る)。止まったセッションなら一覧から外す
     Kill { id: String },
     /// つなぐ
@@ -95,6 +101,14 @@ impl Response {
     pub fn err(e: impl ToString) -> Self {
         Self { ok: false, error: Some(e.to_string()), id: None, sessions: None, status: None }
     }
+}
+
+/// 見張りで流す1行。差分ではなく、いつも一覧の全体を流す(取りこぼしても次の1行で揃う)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchEvent {
+    /// 持ち手の中で一覧が変わるたびに増える数(流した行のあいだで、いくつ変わったかを呼び手が知れる)
+    pub generation: u64,
+    pub sessions: Vec<SessionInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

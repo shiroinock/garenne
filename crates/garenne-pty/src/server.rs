@@ -61,6 +61,8 @@ struct Session {
     token: Mutex<Option<String>>,
     /// 最新の状態。子の終わりの記録と同じく exit の鍵の中で変える(終わったあとに来た状態で変えない)
     status: Mutex<Option<proto::AgentStatus>>,
+    /// 一覧が変わったことを見張りに知らせる(子の見張りのスレッドから、状態の鍵を取らずに知らせるため、セッションも持つ)
+    listing: Listing,
     /// 持ち手が止めた(kill)。止められて終わったものを、失敗と分けるため
     stopping: std::sync::atomic::AtomicBool,
 }
@@ -92,9 +94,29 @@ struct State {
     sock: std::path::PathBuf,
     /// 立てている途中のセッションの印(子は立ったが、まだ sessions に載せていない)
     starting: std::collections::HashSet<String>,
+    listing: Listing,
 }
 
 type Shared = Arc<Mutex<State>>;
+
+/// 一覧が変わったことを知らせる口。値は変わった回数。どの鍵の中からでも呼べる(watch の中の鍵しか取らない)
+#[derive(Clone)]
+struct Listing(Arc<watch::Sender<u64>>);
+
+impl Default for Listing {
+    fn default() -> Self {
+        Self(Arc::new(watch::channel(0).0))
+    }
+}
+
+impl Listing {
+    fn changed(&self) {
+        self.0.send_modify(|g| *g += 1);
+    }
+}
+
+/// 続けて変わったものを、この間だけ待ってまとめて流す
+const WATCH_SETTLE: Duration = Duration::from_millis(20);
 
 /// 持ち手を動かす。同じソケットで別の持ち手が動いていれば断る
 pub async fn serve(path: &Path) -> Result<()> {
@@ -235,7 +257,9 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
                         None => bail!("この印のセッションは無い"),
                     }
                 };
-                set_status(&s, &token, status)
+                set_status(&s, &token, status)?;
+                s.listing.changed();
+                Ok(())
             }
             .await;
             reply(&mut wr, res.map(|_| Response::ok()).unwrap_or_else(|e| Response::err(format!("{e:#}")))).await
@@ -273,6 +297,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
                     *s.status.lock().unwrap() = None;
                 }
                 *s.token.lock().unwrap() = token;
+                s.listing.changed();
                 Ok(())
             })();
             reply(&mut wr, res.map(|_| Response::ok()).unwrap_or_else(|e| Response::err(format!("{e:#}")))).await
@@ -281,6 +306,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
             let sessions = state.lock().unwrap().sessions.values().map(|s| s.info()).collect();
             reply(&mut wr, Response { sessions: Some(sessions), ..Response::ok() }).await
         }
+        Op::Watch => watch_list(&state, rd, wr).await,
         Op::Kill { id } => {
             let res = match find(&state, &id) {
                 Some(s) if s.alive() => {
@@ -295,6 +321,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
                         Response::err(format!("つないでいる呼び手がいるので外せない: {}", s.id))
                     } else {
                         st.sessions.remove(&s.num);
+                        st.listing.changed();
                         Response::ok()
                     }
                 }
@@ -306,7 +333,10 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
             // 探すのと数えるのを状態の鍵の中でする(kill の確かめと外すのとが、あいだに入らないように)
             let found = {
                 let st = state.lock().unwrap();
-                find_locked(&st, &id).inspect(|s| *s.attached.lock().unwrap() += 1)
+                find_locked(&st, &id).inspect(|s| {
+                    *s.attached.lock().unwrap() += 1;
+                    s.listing.changed();
+                })
             };
             let Some(s) = found else {
                 return reply(&mut wr, Response::err(format!("セッションが無い: {id}"))).await;
@@ -394,6 +424,9 @@ fn prune(state: &Shared) {
     let over = dead.len().saturating_sub(KEEP_EXITED);
     for num in dead.into_iter().take(over) {
         st.sessions.remove(&num);
+    }
+    if over > 0 {
+        st.listing.changed();
     }
 }
 
@@ -535,6 +568,7 @@ fn start(
         attached: Mutex::new(0),
         token: Mutex::new(status_token),
         status: Mutex::new(None),
+        listing: state.lock().unwrap().listing.clone(),
         stopping: std::sync::atomic::AtomicBool::new(false),
     });
     {
@@ -543,6 +577,7 @@ fn start(
         if let Some(t) = session.token.lock().unwrap().as_ref() {
             st.starting.remove(t);
         }
+        st.listing.changed();
     }
 
     // 書き込み:呼び手の入力を順に PTY に書く
@@ -597,6 +632,8 @@ fn start(
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        // 終わったことと、終わりの状態(done・error)を見張りに知らせる(exit の鍵の外で)
+        session.listing.changed();
         // 子が最後に出した出力を読み終えるのを少し待ってから閉じる
         let _ = eof_rx.recv_timeout(Duration::from_millis(500));
         {
@@ -669,6 +706,42 @@ fn trim(out: &mut Output) {
     out.start += (over + skip) as u64;
 }
 
+/// 一覧を見張り、変わるたびに全体を1行で流す。呼び手がソケットを閉じたら終わる
+async fn watch_list(
+    state: &Shared,
+    mut rd: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut wr: tokio::net::unix::OwnedWriteHalf,
+) -> Result<()> {
+    // 一覧を取る前に見張り始める(取ったあとの変化を取りこぼさないように)
+    let mut rx = state.lock().unwrap().listing.0.subscribe();
+    reply(&mut wr, Response::ok()).await?;
+    // 呼び手は読むだけ。何か届くか閉じたら終わる(閉じたことに気付くため)
+    let closed = async move {
+        let mut b = [0u8; 1];
+        let _ = rd.read(&mut b).await;
+    };
+    tokio::pin!(closed);
+    loop {
+        let generation = *rx.borrow_and_update();
+        let sessions = state.lock().unwrap().sessions.values().map(|s| s.info()).collect();
+        let mut line = serde_json::to_string(&proto::WatchEvent { generation, sessions })?;
+        line.push('\n');
+        tokio::select! {
+            r = wr.write_all(line.as_bytes()) => r?,
+            _ = &mut closed => return Ok(()),
+        }
+        tokio::select! {
+            r = rx.changed() => if r.is_err() { return Ok(()) },
+            _ = &mut closed => return Ok(()),
+        }
+        // 続けて変わるもの(立てた直後の状態、終わりと片付けなど)を1行にまとめる
+        tokio::select! {
+            _ = tokio::time::sleep(WATCH_SETTLE) => {}
+            _ = &mut closed => return Ok(()),
+        }
+    }
+}
+
 async fn attach(
     s: Arc<Session>,
     rd: BufReader<tokio::net::unix::OwnedReadHalf>,
@@ -682,10 +755,12 @@ async fn attach(
     let status = s.status.lock().unwrap().clone();
     if let Err(e) = reply(&mut wr, Response { id: Some(s.id.clone()), status, ..Response::ok() }).await {
         *s.attached.lock().unwrap() -= 1;
+        s.listing.changed();
         return Err(e);
     }
     let res = pump(&s, rd, &mut wr, &mut changed, cols, rows).await;
     *s.attached.lock().unwrap() -= 1;
+    s.listing.changed();
     res
 }
 

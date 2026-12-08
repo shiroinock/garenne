@@ -27,6 +27,8 @@ enum Cmd {
     },
     /// セッションの一覧を JSON で出す
     List,
+    /// 一覧を見張り、変わるたびに全体を JSON の1行で出す
+    Watch,
     /// セッションを止める(止まったものは一覧から外す)
     Kill { id: String },
     /// 手元の端末をセッションにつなぐ
@@ -169,6 +171,17 @@ async fn run() -> Result<()> {
         Cmd::List => {
             let (res, _) = client::request(&path, Op::List).await?;
             println!("{}", serde_json::to_string_pretty(&res.sessions.unwrap_or_default())?);
+            Ok(())
+        }
+        Cmd::Watch => {
+            let mut w = client::watch(&path).await?;
+            let mut out = std::io::stdout();
+            while let Some(ev) = w.next().await? {
+                // 1行ずつ出し切る(管につないだときも、すぐ読めるように)。読み手が閉じたら黙って終わる
+                if writeln!(out, "{}", serde_json::to_string(&ev)?).and_then(|_| out.flush()).is_err() {
+                    break;
+                }
+            }
             Ok(())
         }
         Cmd::Kill { id } => client::request(&path, Op::Kill { id }).await.map(|_| ()),
