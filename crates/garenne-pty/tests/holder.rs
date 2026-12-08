@@ -719,8 +719,12 @@ fn watch_streams_the_list_on_every_change() {
     if ev.sessions.iter().any(|s| s.id == id && s.attached > 0) {
         watch_until(&mut w, "切れた", |s| s.iter().any(|s| s.id == id && s.attached == 0));
     }
-    assert!(send(&h.sock, proto::VERSION, Op::Kill { id: id.clone() }).0.ok);
-    watch_until(&mut w, "外れた", |s| s.iter().all(|s| s.id != id));
+    let (res, _) = send(&h.sock, proto::VERSION, Op::Kill { id: id.clone() });
+    assert!(res.ok);
+    // 答えの世代まで追いついた一覧には、外したことが入っている
+    let g = res.generation.expect("答えに世代が無い");
+    let ev = watch_until(&mut w, "外れた", |s| s.iter().all(|s| s.id != id));
+    assert!(ev.generation >= g);
 }
 
 #[test]

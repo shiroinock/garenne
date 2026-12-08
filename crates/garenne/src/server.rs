@@ -28,12 +28,174 @@ struct Core {
     /// 本体のソケットとデータの置き場(立てるセッションに渡す)
     sock: PathBuf,
     data_dir: PathBuf,
+    /// 持ち手ごとの一覧の写し(持ち手の watch で受け取り続ける)。見張れているあいだだけ値がある
+    mirror: Mutex<std::collections::HashMap<String, Mirror>>,
+}
+
+/// 持ち手1つぶんの一覧の写し
+#[derive(Default)]
+struct Mirror {
+    /// 見張れているあいだの最新の一覧(見張りが切れたら None。そのあいだは持ち手に直に聞く)
+    list: Option<Vec<garenne_pty::proto::SessionInfo>>,
+    /// list の世代
+    generation: u64,
+    /// 本体が持ち手に頼んだこと(立てる・止める・印)の答えの世代。写しがここに追いつくまでは、写しを使わずに
+    /// 直に聞く(止めた直後の一覧に、止める前の様子を出さないように)
+    need: u64,
+}
+
+/// 持ち手に頼む(本体のほかの場所からは、これを通す)。答えの世代を控え、写しが追いつくまで写しを使わない
+async fn pty_request(
+    core: &Arc<Core>,
+    sock: &Path,
+    op: garenne_pty::proto::Op,
+) -> Result<(garenne_pty::proto::Response, tokio::io::BufReader<UnixStream>)> {
+    let got = garenne_pty::client::request(sock, op).await;
+    if let Ok((res, _)) = &got
+        && let Some(g) = res.generation
+        && let Some(m) = core.mirror().get_mut(&*sock.to_string_lossy())
+    {
+        m.need = m.need.max(g);
+    }
+    got
 }
 
 impl Core {
     /// 記録の鍵。ほかの頼みが panic しても、続けて使う(記録はファイルが正で、メモリの写しは一行ずつしか変えない)
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn mirror(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Mirror>> {
+        self.mirror.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// 持ち手が見張りを知らない(前の版)ときに、もう一度試すまでの間
+const WATCH_RETRY_REFUSED: Duration = Duration::from_secs(10);
+/// 持ち手につなげない・見張りが切れたときに、もう一度試すまでの間
+const WATCH_RETRY: Duration = Duration::from_secs(1);
+
+/// 持ち手 `sock` の一覧を見張り始める(もう見張っていれば何もしない)。持ち手が無いか切れたら、試し直し続ける。
+/// 持ち手は立てない(立てるのは start だけ)
+fn watch_pty(core: &Arc<Core>, sock: &str) {
+    {
+        let mut m = core.mirror();
+        if m.contains_key(sock) {
+            return;
+        }
+        m.insert(sock.to_string(), Mirror::default());
+    }
+    let core = core.clone();
+    let sock = sock.to_string();
+    tokio::spawn(async move {
+        loop {
+            let path = Path::new(&sock);
+            let retry = match tokio::time::timeout(Duration::from_secs(3), garenne_pty::client::watch(path)).await {
+                Ok(Ok(mut w)) => {
+                    // つなぎ直したら、前の世代は使わない(持ち手が立て直されると、世代は 0 から数え直す。
+                    // 最初の1行はつないだあとの一覧なので、それより前に頼んだことは入っている)
+                    core.mirror().entry(sock.clone()).or_default().need = 0;
+                    while let Ok(Some(ev)) = w.next().await {
+                        {
+                            let mut m = core.mirror();
+                            let m = m.entry(sock.clone()).or_default();
+                            m.list = Some(ev.sessions.clone());
+                            m.generation = ev.generation;
+                        }
+                        settle_ended(&core, &sock, ev.sessions).await;
+                    }
+                    WATCH_RETRY
+                }
+                // 前の版の持ち手は見張りを断る。そのあいだは一覧のたびに直に聞く
+                Ok(Err(e)) if !e.to_string().starts_with("持ち手につなげない") => WATCH_RETRY_REFUSED,
+                _ => WATCH_RETRY,
+            };
+            core.mirror().entry(sock.clone()).or_default().list = None;
+            tokio::time::sleep(retry).await;
+        }
+    });
+}
+
+/// 持ち手での様子(running・exited・gone・unknown)と終了コード。`list` は持ち手の一覧(聞けなければ None)
+fn pty_state(
+    rec: &crate::session::SessionRec,
+    list: Option<&[garenne_pty::proto::SessionInfo]>,
+) -> (&'static str, Option<u32>) {
+    match list {
+        // シェルのペインのエージェントは、終わってもシェルが残るので、記録で見る
+        _ if rec.pane && rec.stopped => ("exited", None),
+        None => ("unknown", None),
+        Some(list) => match list.iter().find(|i| i.id == rec.pty) {
+            None => ("gone", None),
+            Some(i) if i.exit.is_some() || i.pid.is_none() => ("exited", i.exit),
+            Some(_) => ("running", None),
+        },
+    }
+}
+
+/// 持ち手 `sock` の一覧で終わったと分かったセッションの役を外す(終わったエージェントに窓口などが残らないように)
+async fn settle_ended(core: &Arc<Core>, sock: &str, list: Vec<garenne_pty::proto::SessionInfo>) {
+    let sock_s = sock.to_string();
+    let Ok(roled) = with_sessions(core, move |s, _| {
+        Ok(s.all().filter(|r| r.role.is_some() && r.pty_sock == sock_s).cloned().collect::<Vec<_>>())
+    })
+    .await
+    else {
+        return;
+    };
+    // 一覧に無いもの(gone)は、写しが立てる前のものかもしれないので、持ち手に直に聞き直してから決める
+    let list = if roled.iter().any(|r| pty_state(r, Some(&list)).0 == "gone") {
+        match ask_pty(sock).await {
+            Some(l) => l,
+            None => return,
+        }
+    } else {
+        list
+    };
+    let ended: Vec<String> = roled
+        .iter()
+        .filter(|r| matches!(pty_state(r, Some(&list)).0, "exited" | "gone"))
+        .map(|r| r.id.clone())
+        .collect();
+    if ended.is_empty() {
+        return;
+    }
+    // あいだに外れたものは書かない(同じ外す行を重ねて記録しないように)
+    let res = with_sessions(core, move |s, _| {
+        let still: Vec<&String> = ended.iter().filter(|id| s.get(id).is_some_and(|r| r.role.is_some())).collect();
+        still.into_iter().try_for_each(|id| s.clear_role(id))
+    })
+    .await;
+    if let Err(e) = res {
+        eprintln!("garenne: 終わったセッションの役を外せない: {e:#}");
+    }
+}
+
+/// 持ち手 `sock` の一覧。見張れていて、写しに `need` の持ち手のセッションが全部あれば写しを使う。そうでなければ
+/// 直に聞く(写しは立てたばかりのセッションをまだ持たないことがあるので。一覧から消えるのは、持ち手を立て直した
+/// ときなどのまれなときだけ)
+async fn pty_list(core: &Arc<Core>, sock: &str, need: &[&str]) -> Option<Vec<garenne_pty::proto::SessionInfo>> {
+    watch_pty(core, sock);
+    if let Some(list) = core.mirror().get(sock).filter(|m| m.generation >= m.need).and_then(|m| m.list.clone())
+        && need.iter().all(|id| list.iter().any(|i| i.id == *id))
+    {
+        return Some(list);
+    }
+    ask_pty(sock).await
+}
+
+/// 持ち手 `sock` に一覧を直に聞く(期限付き)。ソケットが無ければ持ち手ごと終わったとして空、聞けなければ None
+async fn ask_pty(sock: &str) -> Option<Vec<garenne_pty::proto::SessionInfo>> {
+    // 固まった持ち手で一覧ごと止まらないよう、期限を付ける
+    let asked = tokio::time::timeout(
+        Duration::from_secs(3),
+        garenne_pty::client::request(Path::new(sock), garenne_pty::proto::Op::List),
+    )
+    .await;
+    match asked {
+        Ok(Ok((res, _))) => res.sessions,
+        _ if !Path::new(sock).exists() => Some(Vec::new()),
+        _ => None,
     }
 }
 
@@ -122,7 +284,19 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         data: data_name,
         codex: crate::codex::find_codex(),
         queue: CodexQueue::start(sock.to_string_lossy().into_owned(), data_for_nudge.clone()),
+        mirror: Default::default(),
     });
+    // 記録にある持ち手と、これから立てる既定の持ち手を見張る(終わったセッションの役を、一覧を待たずに外すため)
+    {
+        let mut socks: std::collections::BTreeSet<String> =
+            core.sessions.lock().unwrap_or_else(|e| e.into_inner()).all().map(|r| r.pty_sock.clone()).collect();
+        if let Some(s) = garenne_pty::socket_path().to_str() {
+            socks.insert(s.to_string());
+        }
+        for s in socks {
+            watch_pty(&core, &s);
+        }
+    }
     loop {
         let stream = match listener.accept().await {
             Ok((s, _)) => s,
@@ -221,10 +395,7 @@ async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
         // 固まった持ち手で、一覧や届け出ごと止まらないよう、期限を付ける
         let _ = tokio::time::timeout(
             Duration::from_secs(3),
-            garenne_pty::client::request(
-                sock,
-                PtyOp::SetToken { id: r.pty.clone(), token: None, expect: r.status_token.clone() },
-            ),
+            pty_request(core, sock, PtyOp::SetToken { id: r.pty.clone(), token: None, expect: r.status_token.clone() }),
         )
         .await;
         let id = r.id.clone();
@@ -364,7 +535,8 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 let bin = session::garenne_bin_dir(&core.data_dir, &exe)?;
                 let env = session::env(&env, &id, &exe, &bin, &core.sock, &core.data_dir);
                 garenne_pty::client::ensure_server_with(&pty_sock, &pty_bin).await?;
-                garenne_pty::client::request(
+                pty_request(
+                    core,
                     &pty_sock,
                     PtyOp::Spawn {
                         cmd,
@@ -396,7 +568,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 id: id.clone(),
                 agent,
                 pty: pty.clone(),
-                pty_sock: pty_sock_s,
+                pty_sock: pty_sock_s.clone(),
                 cwd,
                 started_ms: crate::store::now_ms(),
                 stopped: false,
@@ -407,7 +579,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             };
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 // 記録できないセッションは、誰も片付けられないので止める
-                let _ = garenne_pty::client::request(&pty_sock, PtyOp::Kill { id: pty }).await;
+                let _ = pty_request(core, &pty_sock, PtyOp::Kill { id: pty }).await;
                 return Err(e.context("立てたセッションを記録できないので止めた"));
             }
             // 役は、記録してから付ける(窓口を付けるときに、前の窓口から外す決まりを、手で付けるときと同じにするため)。
@@ -452,6 +624,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     }
                 }
             }
+            watch_pty(core, &pty_sock_s);
             Ok(Response { ok: true, session: Some(id), role, unassigned, ..Default::default() })
         }
         Op::Sessions => {
@@ -468,22 +641,17 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 reclaim(core, Path::new(&sock), &pty).await;
             }
             let recs: Vec<SessionRec> = with_sessions(core, |s, _| Ok(s.all().cloned().collect())).await?;
-            // 持ち手ごとに一度だけ聞く
+            // 持ち手ごとに一度だけ引く(見張っていれば写しから)
             let mut live: std::collections::BTreeMap<String, Option<Vec<garenne_pty::proto::SessionInfo>>> =
                 Default::default();
             for r in &recs {
                 if !live.contains_key(&r.pty_sock) {
-                    // 固まった持ち手で一覧ごと止まらないよう、期限を付ける。ソケットが無ければ、持ち手ごと終わった
-                    let asked = tokio::time::timeout(
-                        Duration::from_secs(3),
-                        garenne_pty::client::request(Path::new(&r.pty_sock), PtyOp::List),
-                    )
-                    .await;
-                    let got = match asked {
-                        Ok(Ok((res, _))) => res.sessions,
-                        _ if !Path::new(&r.pty_sock).exists() => Some(Vec::new()),
-                        _ => None,
-                    };
+                    let need: Vec<&str> = recs
+                        .iter()
+                        .filter(|o| o.pty_sock == r.pty_sock && !(o.pane && o.stopped))
+                        .map(|o| o.pty.as_str())
+                        .collect();
+                    let got = pty_list(core, &r.pty_sock, &need).await;
                     live.insert(r.pty_sock.clone(), got);
                 }
             }
@@ -499,16 +667,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             let views: Vec<proto::SessionView> = recs
                 .into_iter()
                 .map(|rec| {
-                    // シェルのペインのエージェントは、終わってもシェルが残るので、記録で見る
-                    let (state, exit) = match &live[&rec.pty_sock] {
-                        _ if rec.pane && rec.stopped => ("exited", None),
-                        None => ("unknown", None),
-                        Some(list) => match list.iter().find(|i| i.id == rec.pty) {
-                            None => ("gone", None),
-                            Some(i) if i.exit.is_some() || i.pid.is_none() => ("exited", i.exit),
-                            Some(_) => ("running", None),
-                        },
-                    };
+                    let (state, exit) = pty_state(&rec, live[&rec.pty_sock].as_deref());
                     let activity = live[&rec.pty_sock]
                         .as_ref()
                         .filter(|_| !(rec.pane && rec.stopped))
@@ -572,7 +731,8 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 )?;
                 // 印の無いセッションにだけ付ける(同じペインで動いているエージェントや、本体が立てたセッションの印を奪わない)
                 let set = || {
-                    garenne_pty::client::request(
+                    pty_request(
+                        core,
                         &sock_path,
                         PtyOp::SetToken { id: pty.clone(), token: Some(token.clone()), expect: None },
                     )
@@ -627,13 +787,11 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 let _ = with_sessions(core, move |s, _| s.stopped(&old)).await;
             }
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
-                let _ = garenne_pty::client::request(
-                    &sock_path,
-                    PtyOp::SetToken { id: pty, token: None, expect: Some(token) },
-                )
-                .await;
+                let _ =
+                    pty_request(core, &sock_path, PtyOp::SetToken { id: pty, token: None, expect: Some(token) }).await;
                 return Err(e.context("届け出を記録できない"));
             }
+            watch_pty(core, &sock_path.to_string_lossy());
             Ok(Response { ok: true, session: Some(id), args: Some(args), ..Default::default() })
         }
         Op::Release => {
@@ -647,7 +805,8 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 bail!("シェルのペインで立てたエージェントではない: {id}");
             }
             // 自分の付けた印のときだけ外す(シェルが先に終わっていれば、外す印も無い)
-            let _ = garenne_pty::client::request(
+            let _ = pty_request(
+                core,
                 Path::new(&rec.pty_sock),
                 PtyOp::SetToken { id: rec.pty, token: None, expect: rec.status_token },
             )
@@ -669,7 +828,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 );
             }
             // 止まっているセッションは、もう一度送ると持ち手の一覧から外れる
-            match garenne_pty::client::request(Path::new(&rec.pty_sock), PtyOp::Kill { id: rec.pty.clone() }).await {
+            match pty_request(core, Path::new(&rec.pty_sock), PtyOp::Kill { id: rec.pty.clone() }).await {
                 Ok(_) => {}
                 // 持ち手が知らないセッションや、持ち手ごと終わったものは、止まったものとして書く
                 Err(e) if e.to_string().starts_with("セッションが無い") => {}

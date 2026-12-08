@@ -228,7 +228,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
             let st = state.clone();
             let res = tokio::task::spawn_blocking(move || spawn(&st, cmd, cwd, env, cols, rows, status_token))
                 .await?
-                .map(|id| Response { id: Some(id), ..Response::ok() })
+                .map(|id| Response { id: Some(id), generation: Some(generation(&state)), ..Response::ok() })
                 .unwrap_or_else(|e| Response::err(format!("{e:#}")));
             reply(&mut wr, res).await
         }
@@ -301,11 +301,14 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
                 s.listing.changed();
                 Ok(())
             })();
-            reply(&mut wr, res.map(|_| Response::ok()).unwrap_or_else(|e| Response::err(format!("{e:#}")))).await
+            let res = res.map(|_| Response { generation: Some(generation(&state)), ..Response::ok() });
+            reply(&mut wr, res.unwrap_or_else(|e| Response::err(format!("{e:#}")))).await
         }
         Op::List => {
+            // 世代は一覧より先に読む(一覧のほうが新しいことはあっても、古いことはないように)
+            let generation = Some(generation(&state));
             let sessions = state.lock().unwrap().sessions.values().map(|s| s.info()).collect();
-            reply(&mut wr, Response { sessions: Some(sessions), ..Response::ok() }).await
+            reply(&mut wr, Response { sessions: Some(sessions), generation, ..Response::ok() }).await
         }
         Op::Watch => watch_list(&state, rd, wr).await,
         Op::Kill { id } => {
@@ -328,6 +331,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
                 }
                 None => Response::err(format!("セッションが無い: {id}")),
             };
+            let res = if res.ok { Response { generation: Some(generation(&state)), ..res } } else { res };
             reply(&mut wr, res).await
         }
         Op::Attach { id, cols, rows } => {
@@ -369,6 +373,11 @@ fn base36(mut n: u128) -> String {
     }
     out.reverse();
     String::from_utf8(out).unwrap()
+}
+
+/// 今の一覧の世代
+fn generation(state: &Shared) -> u64 {
+    *state.lock().unwrap().listing.0.borrow()
 }
 
 /// ID で探す
