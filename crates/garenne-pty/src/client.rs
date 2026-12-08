@@ -37,6 +37,36 @@ pub async fn request(path: &Path, op: Op) -> Result<(Response, BufReader<UnixStr
     Ok((res, stream))
 }
 
+/// 一覧の見張り。`next` で、一覧が変わるたびに全体を受け取る
+pub struct Watcher {
+    stream: BufReader<UnixStream>,
+    /// 読みかけの行。next を select! で取り消しても、読んだところまでをここに残す(次の next で続きから読む)
+    line: Vec<u8>,
+}
+
+impl Watcher {
+    /// 次の一覧。持ち手が切ったら None。取り消しても安全(tokio::select! で待ってよい)
+    pub async fn next(&mut self) -> Result<Option<proto::WatchEvent>> {
+        // read_until は、取り消されても読んだ分を line に残す(read_line は残さないので使わない)
+        while self.line.last() != Some(&b'\n') {
+            // 1行にも上限を置く(ずれた持ち手で、際限なく溜めないように)
+            let room = (proto::MAX_FRAME as u64 * 16).saturating_sub(self.line.len() as u64);
+            anyhow::ensure!(room > 0, "持ち手の一覧の1行が長すぎる");
+            if (&mut self.stream).take(room).read_until(b'\n', &mut self.line).await? == 0 {
+                return Ok(None);
+            }
+        }
+        let line = std::mem::take(&mut self.line);
+        Ok(Some(serde_json::from_slice(&line).context("持ち手の一覧が読めない")?))
+    }
+}
+
+/// 一覧を見張り始める。前の版の持ち手(見張りを知らない)は断る
+pub async fn watch(path: &Path) -> Result<Watcher> {
+    let (_, stream) = request(path, Op::Watch).await?;
+    Ok(Watcher { stream, line: Vec::new() })
+}
+
 /// 持ち手が動いていなければ、別のセッション(setsid)で立てる。呼び手やアプリが終わっても持ち手は残る
 pub async fn ensure_server(path: &Path) -> Result<()> {
     ensure_server_with(path, &std::env::current_exe()?).await

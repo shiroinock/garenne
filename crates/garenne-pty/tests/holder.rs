@@ -666,3 +666,70 @@ fn bad_status_token_is_refused() {
     );
     assert!(!res.ok);
 }
+
+/// 見張りの次の1行を読む
+fn next_watch(r: &mut BufReader<UnixStream>) -> proto::WatchEvent {
+    let mut line = String::new();
+    assert!(r.read_line(&mut line).unwrap() > 0, "見張りが切れた");
+    serde_json::from_str(&line).unwrap()
+}
+
+/// 見張りを読み進め、条件に合う一覧が来るまで待つ
+fn watch_until(r: &mut BufReader<UnixStream>, what: &str, f: impl Fn(&[SessionInfo]) -> bool) -> proto::WatchEvent {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "見張りに来ない: {what}");
+        let ev = next_watch(r);
+        if f(&ev.sessions) {
+            return ev;
+        }
+    }
+}
+
+#[test]
+fn watch_streams_the_list_on_every_change() {
+    let h = start();
+    let (res, mut w) = send(&h.sock, proto::VERSION, Op::Watch);
+    assert!(res.ok, "{:?}", res.error);
+    // 最初の1行は今の一覧(まだ空)
+    let first = next_watch(&mut w);
+    assert!(first.sessions.is_empty());
+    // 立てると流れる
+    let id = spawn_with_token(&h.sock, "read x; exit 3", "tokw");
+    let ev = watch_until(&mut w, "立てた", |s| s.iter().any(|s| s.id == id && s.exit.is_none()));
+    assert!(ev.generation > first.generation);
+    // 状態が変わると流れる
+    assert!(send_status(&h.sock, "tokw", st("working", None)).ok);
+    let ev = watch_until(&mut w, "状態", |s| {
+        s.iter().any(|s| s.id == id && s.status.as_ref().is_some_and(|st| st.state == "working"))
+    });
+    // 同じ状態を送り直しただけでは流さない(次の1行は、そのあとの変化のぶんだけ進む)
+    assert!(send_status(&h.sock, "tokw", st("working", None)).ok);
+    assert!(send_status(&h.sock, "tokw", st("idle", None)).ok);
+    let next = next_watch(&mut w);
+    assert_eq!(next.generation, ev.generation + 1);
+    // 終わると、終了コードと終わりの状態ごと流れる(一覧を引き直さなくてよい)
+    let (_, mut a) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24 });
+    (a.get_mut() as &mut UnixStream).write_all(&proto::encode_frame(proto::FRAME_INPUT, b"\n")).unwrap();
+    let ev = watch_until(&mut w, "終わり", |s| {
+        s.iter().any(|s| s.id == id && s.exit == Some(3) && s.status.as_ref().is_some_and(|st| st.state == "error"))
+    });
+    drop(a);
+    // 外すと流れる(つないでいた呼び手が切れるのを待ってから。終わりと同じ1行に入っていることもある)
+    if ev.sessions.iter().any(|s| s.id == id && s.attached > 0) {
+        watch_until(&mut w, "切れた", |s| s.iter().any(|s| s.id == id && s.attached == 0));
+    }
+    assert!(send(&h.sock, proto::VERSION, Op::Kill { id: id.clone() }).0.ok);
+    watch_until(&mut w, "外れた", |s| s.iter().all(|s| s.id != id));
+}
+
+#[test]
+fn watch_ends_when_the_caller_closes() {
+    let h = start();
+    let (res, w) = send(&h.sock, proto::VERSION, Op::Watch);
+    assert!(res.ok);
+    drop(w);
+    // 見張りが閉じても、持ち手はほかの頼みに答え続ける
+    let id = spawn(&h.sock, "exec cat");
+    assert!(list(&h.sock).iter().any(|s| s.id == id));
+}
