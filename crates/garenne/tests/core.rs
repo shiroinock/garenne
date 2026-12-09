@@ -729,3 +729,25 @@ fn core_gives_roles_at_start() {
     let h = ok(&l.cli_as(Some(&c), &["start", "claude", "--role", "implement"])).trim().to_string();
     assert_eq!(role(&h), "implement");
 }
+
+#[test]
+fn core_clears_the_role_when_the_agent_ends_without_listing() {
+    let l = Launcher::new();
+    let c = ok(&l.cli(&["start", "claude", "--role", "lead", "--", "exit-soon"])).trim().to_string();
+    // 一覧を出さなくても、持ち手の見張りで終わりを知り、役を外して記録する
+    let log = l.core.dir.join("data/sessions.jsonl");
+    let cleared = || {
+        std::fs::read_to_string(&log).unwrap_or_default().lines().any(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+            v["t"] == "role" && v["id"] == c.as_str() && v["role"].is_null()
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !cleared() {
+        assert!(Instant::now() < deadline, "役が外れない: {}", std::fs::read_to_string(&log).unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // 一覧でも、終わって役が無い
+    let s = l.sessions().into_iter().find(|s| s["id"] == c.as_str()).unwrap();
+    assert_eq!((s["state"].as_str(), s["role"].is_null()), (Some("exited"), true));
+}

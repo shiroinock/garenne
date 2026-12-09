@@ -92,14 +92,18 @@ pub struct Response {
     /// つないだときの、エージェントの最新の状態
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<AgentStatus>,
+    /// Spawn・Kill・SetToken・List の答え:答えた時点の一覧の世代(見張りの `generation` と同じ数)。見張りの写しが
+    /// この世代に追いついていれば、この頼みの結果が写しに入っている
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
 }
 
 impl Response {
     pub fn ok() -> Self {
-        Self { ok: true, error: None, id: None, sessions: None, status: None }
+        Self { ok: true, error: None, id: None, sessions: None, status: None, generation: None }
     }
     pub fn err(e: impl ToString) -> Self {
-        Self { ok: false, error: Some(e.to_string()), id: None, sessions: None, status: None }
+        Self { ok: false, error: Some(e.to_string()), id: None, sessions: None, status: None, generation: None }
     }
 }
 
