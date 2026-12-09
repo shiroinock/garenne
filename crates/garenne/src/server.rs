@@ -121,8 +121,10 @@ fn watch_pty(core: &Arc<Core>, sock: &str) {
                 }
                 _ => WATCH_RETRY,
             };
-            core.mirror().entry(sock.clone()).or_default().list = None;
-            core.touch();
+            // 写しが無くなったときだけ知らせる(つなげないあいだ、試し直すたびに一覧を作り直させないように)
+            if core.mirror().entry(sock.clone()).or_default().list.take().is_some() {
+                core.touch();
+            }
             tokio::time::sleep(retry).await;
         }
     });
@@ -264,17 +266,20 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     let _lock =
         take_lock(&data.join("core.lock"), "本体はもう動いている。ソケットの場所が違う呼び手がいるかもしれない")?;
     let (listener, _sock_lock) = bind_private(sock)?;
+    eprintln!("garenne: {} で待つ(口の版 {}、データ {})", sock.display(), proto::VERSION, data.display());
+    // 画面用の口で待てなくても(パスが長すぎる、など)、CLI の口は続ける(CLI ごと使えなくならないように)
     let screen_sock = crate::screen_socket_path(sock);
-    let (screen_listener, _screen_lock) = bind_private(&screen_sock)?;
-    eprintln!(
-        "garenne: {} で待つ(口の版 {}、データ {})。画面用の口は {}(版 {}〜{})",
-        sock.display(),
-        proto::VERSION,
-        data.display(),
-        screen_sock.display(),
-        crate::screen::MIN_REVISION,
-        crate::screen::REVISION
-    );
+    let screen = match bind_private(&screen_sock) {
+        Ok(got) => {
+            let (min, rev) = (crate::screen::MIN_REVISION, crate::screen::REVISION);
+            eprintln!("garenne: 画面用の口は {}(版 {min}〜{rev})", screen_sock.display());
+            Some(got)
+        }
+        Err(e) => {
+            eprintln!("garenne: 画面用の口で待てない: {e:#}");
+            None
+        }
+    };
 
     // 呼び手と文字列で突き合わせるので、UTF-8 でない置き場は使わない(化けた名前どうしが同じに見えないように)
     let data_for_nudge = data.to_string_lossy().into_owned();
@@ -308,9 +313,11 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
             watch_pty(&core, &s);
         }
     }
-    {
+    if let Some((screen_listener, screen_lock)) = screen {
         let core = core.clone();
         tokio::spawn(async move {
+            // 鍵は待つあいだ持ち続ける
+            let _screen_lock = screen_lock;
             loop {
                 let stream = match screen_listener.accept().await {
                     Ok((s, _)) => s,
@@ -1250,11 +1257,13 @@ async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<()> {
                 continue;
             }
             ScreenOp::Subscribe => {
-                // 答えを先に書いてから流し始める(一覧より前に、購読の答えが届くように)
+                // 答えを先に書いてから流し始める(一覧より前に、購読の答えが届くように)。もう流していれば、止めて
+                // 流し直す(送り直した画面にも、最初に今の一覧が届くように)
                 reply(Reply { id, ok: true, ..Default::default() }).await;
-                if sub.is_none() {
-                    sub = Some(tokio::spawn(screen_subscribe(core.clone(), tx.clone())));
+                if let Some(old) = sub.take() {
+                    old.abort();
                 }
+                sub = Some(tokio::spawn(screen_subscribe(core.clone(), tx.clone())));
                 continue;
             }
             ScreenOp::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role } => {

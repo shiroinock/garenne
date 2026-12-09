@@ -763,7 +763,10 @@ struct Screen {
 
 impl Screen {
     fn connect(dir: &Path) -> Self {
-        let s = UnixStream::connect(dir.join("core-screen.sock")).unwrap();
+        // 本体は CLI の口のあとに画面用の口で待つので、できるまで待つ
+        let path = dir.join("core-screen.sock");
+        wait_sock(&path);
+        let s = UnixStream::connect(path).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
         Screen { rd: BufReader::new(s.try_clone().unwrap()), wr: s, next_id: 1, snaps: Default::default() }
     }
@@ -855,6 +858,10 @@ fn screen_socket_pushes_the_list_and_takes_requests() {
     let r = s.ask(serde_json::json!({"op": "set_role", "session": id, "role": "lead"}));
     assert_eq!(r["ok"], true, "{r}");
     s.snapshot_until("リードの役", |l| l[0]["role"] == "lead");
+    // 購読を送り直すと、変わっていなくても今の一覧がもう一度届く
+    assert_eq!(s.ask(serde_json::json!({"op": "subscribe"}))["ok"], true);
+    s.snaps.clear();
+    s.snapshot_until("送り直した購読の一覧", |l| l.len() == 1 && l[0]["role"] == "lead");
     // 止める
     let r = s.ask(serde_json::json!({"op": "stop", "session": id}));
     assert_eq!(r["ok"], true, "{r}");

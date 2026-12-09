@@ -128,8 +128,10 @@ garenne status idle | done | error | clear
 
 ### 画面用の口
 
-画面は、CLI の口と別のソケット(既定は本体のソケットの隣の `core-screen.sock`。`GARENNE_SCREEN_SOCK` で変えられる)につなぐ。
+画面は、CLI の口と別のソケットにつなぐ。
 
+- 場所は、本体のソケットと同じフォルダで、名前の `.sock` の前に `-screen` を足したもの(既定の `core.sock` なら `core-screen.sock`)。`GARENNE_SCREEN_SOCK` で変えられる。
+- 画面用の口で待てなくても(パスが長すぎる、など)、本体は CLI の口だけで動き続ける(理由は本体の記録に出る)。
 - 中身は JSON の1行ずつ。型は `crates/garenne/src/screen.rs` の Rust の型で決め、そこから書き出した JSON Schema を `schema/screen.json` に置く。
   - 型を変えたら `GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema` で書き出し直す。書き出し忘れは試験で落ちる(`nix flake check` でも)。
 - 1つのつなぎで、頼みを何度でも送れる。頼みには呼び手が番号(`id`)を付け、本体は同じ番号の `{"t":"reply",…}` で答える。答えの順は、頼みの順と限らない(立てるのは時間がかかるので)。

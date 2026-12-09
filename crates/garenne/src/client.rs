@@ -77,6 +77,8 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
         .arg("serve")
         .env("GARENNE_CORE_SOCK", sock)
         .env("GARENNE_DATA_DIR", data)
+        // 相対で指していても、作業フォルダを / に変えたあとで同じ場所になるよう、決めた場所で渡す
+        .env("GARENNE_SCREEN_SOCK", crate::screen_socket_path(sock))
         // 本体は誰のセッションでもない
         .env_remove(crate::SESSION_ENV)
         .env_remove(crate::session::AGENT_ENV)
