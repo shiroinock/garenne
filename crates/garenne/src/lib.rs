@@ -7,6 +7,7 @@
 pub mod client;
 pub mod codex;
 pub mod proto;
+pub mod screen;
 pub mod server;
 pub mod session;
 pub mod status;
@@ -41,6 +42,17 @@ pub fn socket_path() -> PathBuf {
         .or_else(|| absolute_env("HOME").map(|h| h.join(".local/state")))
         .unwrap_or_else(fallback_root)
         .join("garenne/core.sock")
+}
+
+/// 画面用の口のソケット。`GARENNE_SCREEN_SOCK` で変えられる。既定は本体のソケット `core` の隣で、名前の
+/// `.sock` の前に `-screen` を足したもの(`core.sock` なら `core-screen.sock`)
+pub fn screen_socket_path(core: &std::path::Path) -> PathBuf {
+    if let Some(p) = std::env::var_os("GARENNE_SCREEN_SOCK") {
+        return with_cwd(PathBuf::from(p));
+    }
+    let name = core.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "core.sock".into());
+    let stem = name.strip_suffix(".sock").unwrap_or(&name);
+    core.with_file_name(format!("{stem}-screen.sock"))
 }
 
 /// 本体のデータの置き場。`GARENNE_DATA_DIR` で変えられる。既定は `$XDG_DATA_HOME/garenne`

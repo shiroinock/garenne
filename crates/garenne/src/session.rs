@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// 立てられるエージェント
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Agent {
     Claude,
@@ -27,7 +27,7 @@ impl Agent {
 }
 
 /// セッションに人が付ける役(設計の文書の「5. 画面」の「エージェントを見つけて、役を付ける」)
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     /// 窓口。人がやり取りするセッション。本体に1つだけ
@@ -52,7 +52,7 @@ impl Role {
 }
 
 /// 立てたセッションの記録
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct SessionRec {
     pub id: String,
     pub agent: Agent,
@@ -128,6 +128,8 @@ pub struct Sessions {
     list: BTreeMap<String, SessionRec>,
     /// 決めたが、まだ記録していない ID(同時に立てる頼みが、同じ ID を選ばないように)
     reserved: std::collections::BTreeSet<String>,
+    /// 記録が変わるたびに増える数(画面に一覧を流し直すきっかけにする)
+    revision: u64,
 }
 
 impl Sessions {
@@ -163,7 +165,7 @@ impl Sessions {
                 }
             }
         }
-        Ok(Sessions { path, list, reserved: Default::default() })
+        Ok(Sessions { path, list, reserved: Default::default(), revision: 0 })
     }
 
     pub fn get(&self, id: &str) -> Option<&SessionRec> {
@@ -172,6 +174,11 @@ impl Sessions {
 
     pub fn all(&self) -> impl Iterator<Item = &SessionRec> {
         self.list.values()
+    }
+
+    /// 記録が変わるたびに増える数
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// まだ使われていない ID(`<エージェント>-<6 桁の 36 進>`)を決める。`taken` は、ほかで使われているか
@@ -205,6 +212,7 @@ impl Sessions {
         self.reserved.remove(&rec.id);
         append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Started(rec.clone()) })?;
         self.list.insert(rec.id.clone(), rec);
+        self.revision += 1;
         Ok(())
     }
 
@@ -218,6 +226,7 @@ impl Sessions {
             bail!("レビューの役はまだ付けられない(読むだけの設定で立て直す仕組みが、まだ無い)");
         }
         append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Role { id: id.to_string(), role } })?;
+        self.revision += 1;
         Ok(apply_role(&mut self.list, id, role))
     }
 
@@ -226,6 +235,7 @@ impl Sessions {
         if self.list.get(id).is_some_and(|r| r.role.is_some()) {
             append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Role { id: id.to_string(), role: None } })?;
             apply_role(&mut self.list, id, None);
+            self.revision += 1;
         }
         Ok(())
     }
@@ -235,6 +245,7 @@ impl Sessions {
         if let Some(r) = self.list.get_mut(id) {
             stop(r);
         }
+        self.revision += 1;
         Ok(())
     }
 }

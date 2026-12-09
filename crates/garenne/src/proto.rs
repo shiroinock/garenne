@@ -10,7 +10,7 @@ pub const VERSION: u32 = 5;
 pub const MAX_BODY: usize = 256 * 1024;
 
 /// 知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Info,
@@ -114,7 +114,7 @@ pub enum Op {
 }
 
 /// 本体が立てたセッションの一覧の1つ
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct SessionView {
     #[serde(flatten)]
     pub rec: crate::session::SessionRec,
@@ -132,7 +132,7 @@ pub struct SessionView {
 }
 
 /// 届いた知らせ
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Notice {
     /// 宛て先ごとの通し番号(0 から)
     pub seq: u64,
@@ -145,7 +145,7 @@ pub struct Notice {
 }
 
 /// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`held` は割り込みのあとの待ち
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Status {
     pub session: String,
     pub arrived: u64,

@@ -1,0 +1,599 @@
+{
+  "$defs": {
+    "Agent": {
+      "description": "立てられるエージェント",
+      "enum": [
+        "claude",
+        "codex"
+      ],
+      "type": "string"
+    },
+    "AgentStatus": {
+      "description": "エージェントの状態(ターミナルの Program Status(OSC 7501)にそろえる)。`state` は idle・working・done・blocked・error と、\n記録を消す clear。blocked には `kind`(permission・question・auth)が要る。`msg`・`title` は1行の短い文",
+      "properties": {
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "msg": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "Describe": {
+      "properties": {
+        "min_revision": {
+          "description": "受け付ける最も古い版",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revision": {
+          "description": "本体の口の版",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "schema": {
+          "description": "この口の JSON Schema(`schema/screen.json` と同じもの)"
+        }
+      },
+      "required": [
+        "revision",
+        "min_revision",
+        "schema"
+      ],
+      "type": "object"
+    },
+    "Kind": {
+      "description": "知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る",
+      "enum": [
+        "info",
+        "report",
+        "question"
+      ],
+      "type": "string"
+    },
+    "Notice": {
+      "description": "届いた知らせ",
+      "properties": {
+        "at_ms": {
+          "description": "届いた時刻(UNIX のミリ秒)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "body": {
+          "type": "string"
+        },
+        "from": {
+          "description": "送り手のセッションの ID。人なら \"human\"",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "seq": {
+          "description": "宛て先ごとの通し番号(0 から)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "from",
+        "kind",
+        "body",
+        "at_ms"
+      ],
+      "type": "object"
+    },
+    "Reply": {
+      "properties": {
+        "describe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Describe"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "describe の答え"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "notices": {
+          "description": "peek の答え",
+          "items": {
+            "$ref": "#/$defs/Notice"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Role"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "start の答え:付けた役"
+        },
+        "session": {
+          "description": "start の答え:立てたセッションの ID",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unassigned": {
+          "description": "start と set_role の答え:窓口を付けたときに、窓口から外れたセッション",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "ok"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "description": "セッションに人が付ける役(設計の文書の「5. 画面」の「エージェントを見つけて、役を付ける」)",
+      "oneOf": [
+        {
+          "const": "desk",
+          "description": "窓口。人がやり取りするセッション。本体に1つだけ",
+          "type": "string"
+        },
+        {
+          "const": "lead",
+          "description": "リード",
+          "type": "string"
+        },
+        {
+          "const": "implement",
+          "description": "実装",
+          "type": "string"
+        },
+        {
+          "const": "review",
+          "description": "レビュー。読むだけの設定で立て直してから付けるので、まだ付けられない",
+          "type": "string"
+        }
+      ]
+    },
+    "ScreenMessage": {
+      "description": "本体から流すもの",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/Reply",
+          "description": "頼み `id` への答え",
+          "properties": {
+            "t": {
+              "const": "reply",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Snapshot",
+          "description": "一覧の全体(`subscribe` のあと、変わるたびに)。差分ではないので、取りこぼしても次の1つで揃う",
+          "properties": {
+            "t": {
+              "const": "snapshot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ScreenRequest": {
+      "description": "画面からの頼み",
+      "oneOf": [
+        {
+          "description": "口の版の幅と、この口の JSON Schema を返す(`hello` の前でも答える)",
+          "properties": {
+            "op": {
+              "const": "describe",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "使う版を伝える。`MIN_REVISION` から `REVISION` の外なら断る。ほかの頼みは、これが通ってから",
+          "properties": {
+            "op": {
+              "const": "hello",
+              "type": "string"
+            },
+            "revision": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "一覧を流し始める(最初の1つは今の一覧。あとは変わるたびに)",
+          "properties": {
+            "op": {
+              "const": "subscribe",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "エージェントのセッションを立てる(CLI の `start` と同じ。`env` は画面の環境で、本体はここから認証の変数を外す)",
+          "properties": {
+            "agent": {
+              "$ref": "#/$defs/Agent"
+            },
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "effort": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "no_role": {
+              "type": "boolean"
+            },
+            "op": {
+              "const": "start",
+              "type": "string"
+            },
+            "prompt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Role"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "付ける役。無ければ、動いている窓口がまだ無いときに窓口にする(`no_role` で付けない)"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "agent",
+            "cwd",
+            "env",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "本体が立てたセッションを止める",
+          "properties": {
+            "op": {
+              "const": "stop",
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "役を付ける(`role` が無ければ外す)",
+          "properties": {
+            "op": {
+              "const": "set_role",
+              "type": "string"
+            },
+            "role": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Role"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session` 宛ての済んでいない知らせを返す。済んだことにはしない",
+          "properties": {
+            "op": {
+              "const": "peek",
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "session"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "description": "呼び手が決める番号。答えの `reply` に同じものが付く",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "SessionView": {
+      "description": "本体が立てたセッションの一覧の1つ",
+      "properties": {
+        "activity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "エージェントの状態(hook が持ち手に送ったもの。`state` は idle・working・done・blocked・error。\nblocked には `kind`)"
+        },
+        "agent": {
+          "$ref": "#/$defs/Agent"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "exit": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "pane": {
+          "description": "人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、\nエージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)",
+          "type": "boolean"
+        },
+        "pty": {
+          "description": "持ち手のセッションの ID と、持ち手のソケット",
+          "type": "string"
+        },
+        "pty_sock": {
+          "type": "string"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Role"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "人が付けた役"
+        },
+        "started_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "持ち手での様子:running・exited・gone(持ち手が知らない)・unknown(持ち手に聞けない)",
+          "type": "string"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Status"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "知らせの状態(届いた数・済んだ位置・割り込みの待ち)"
+        },
+        "status_token": {
+          "description": "シェルのペインのエージェントに付けた、状態の印(終わったときに、自分の付けた印だけを外すため)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stopped": {
+          "default": false,
+          "type": "boolean"
+        },
+        "wrapper_pid": {
+          "description": "シェルのペインのエージェントのラッパーの PID",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "agent",
+        "pty",
+        "pty_sock",
+        "cwd",
+        "started_ms",
+        "state"
+      ],
+      "type": "object"
+    },
+    "Snapshot": {
+      "properties": {
+        "sessions": {
+          "description": "本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)",
+          "items": {
+            "$ref": "#/$defs/SessionView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "description": "宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`held` は割り込みのあとの待ち",
+      "properties": {
+        "arrived": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "held": {
+          "type": "boolean"
+        },
+        "read": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "arrived",
+        "read",
+        "held"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Schema の根。画面からの頼みと、本体から流すものの両方を持つ(どちらの向きの型も、ここから作れるように)",
+  "properties": {
+    "message": {
+      "$ref": "#/$defs/ScreenMessage"
+    },
+    "request": {
+      "$ref": "#/$defs/ScreenRequest"
+    }
+  },
+  "required": [
+    "request",
+    "message"
+  ],
+  "title": "garenne の画面用の口",
+  "type": "object"
+}

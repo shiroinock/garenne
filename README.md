@@ -126,6 +126,22 @@ garenne status idle | done | error | clear
   - Claude Code の承認の問いは、道具ごとの数で見る(`classic.PermissionRequest` は呼び出しの ID を持たないので)。sandbox がネットワークの許可を問う画面は `PermissionRequest` に来ないので、`blocked` にならない。
   - Codex の hook は1回ずつ別のプロセスで、問いを数える場所を持たない。承認を待っているあいだに並べて動いていた別の道具が終わると、`working` に戻る。ほかの Stop の hook がターンを続けさせると、続きのあいだ `idle` と出る。ほかの `UserPromptSubmit` の hook がプロンプトを断ると、`working` が残る。Codex の sandbox(`workspace-write`)の中からは、声かけのとおり `garenne inbox` を呼ぶと、本体のソケットにつなぐのに承認が要る(承認の hook や自動の判断が許さない設定では、知らせを読むたびに人の承認が要る)。
 
+### 画面用の口
+
+画面は、CLI の口と別のソケット(既定は本体のソケットの隣の `core-screen.sock`。`GARENNE_SCREEN_SOCK` で変えられる)につなぐ。
+
+- 中身は JSON の1行ずつ。型は `crates/garenne/src/screen.rs` の Rust の型で決め、そこから書き出した JSON Schema を `schema/screen.json` に置く。
+  - 型を変えたら `GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema` で書き出し直す。書き出し忘れは試験で落ちる(`nix flake check` でも)。
+- 1つのつなぎで、頼みを何度でも送れる。頼みには呼び手が番号(`id`)を付け、本体は同じ番号の `{"t":"reply",…}` で答える。答えの順は、頼みの順と限らない(立てるのは時間がかかるので)。
+- 頼みは次のとおり。
+  - `describe`:口の版の幅(`revision`・`min_revision`)と Schema を返す。`hello` の前でも答える。
+  - `hello`:使う版を伝える。幅の外なら断る。ほかの頼みは、これが通ってから。
+  - `subscribe`:一覧の全体を `{"t":"snapshot","sessions":[…]}` で流し始める。
+    - 一覧の形は `garenne sessions --json` と同じで、済んでいない知らせの数は `status` に入る。
+    - 最初の1つは今の一覧。あとは、持ち手での様子・エージェントの状態・役・知らせが変わるたびに流す(続けて変わったものは 20ms 待ってまとめる。前に流したものと同じなら流さない)。
+    - 知らせが来ないものもある。ラッパーが殺されたシェルのペインのエージェントや、見張りを知らない前の版の持ち手のセッションのこと。これらのために、5 秒おきにも作り直す。
+  - `start`・`stop`・`set_role`・`peek`:CLI の `start`・`stop`・`role`・`inbox --peek` と同じ。この口からの頼みは、人の頼みとして扱う。
+
 ### Codex のキュー
 
 Codex のセッションに知らせが届くと、本体が `codex queue` で決まった文面の声かけを Codex 自身のキューに積む。Codex は空いてから取り出し、割り込みで終わったターンのあとは、人の次の1行まで取り出さない。積む先(Codex のスレッドの ID)は、Codex の SessionStart の hook が本体に届け出る。

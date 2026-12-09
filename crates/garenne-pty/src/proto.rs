@@ -130,7 +130,7 @@ pub struct SessionInfo {
 
 /// エージェントの状態(ターミナルの Program Status(OSC 7501)にそろえる)。`state` は idle・working・done・blocked・error と、
 /// 記録を消す clear。blocked には `kind`(permission・question・auth)が要る。`msg`・`title` は1行の短い文
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentStatus {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
