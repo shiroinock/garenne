@@ -1,7 +1,8 @@
 //! 画面用の口(CLI の口と別のソケット)。画面が本体につなぎ、一覧を押し出しで受け取り、人の頼みを送る。
 //!
 //! 1つのつなぎで、頼みを何度でも送れる。頼みも、本体から流すものも、JSON の1行ずつ。型は下の Rust の型で決め、
-//! そこから書き出した JSON Schema(`schema/screen.json`)を画面の型の元にする。
+//! そこから書き出した JSON Schema(`schema/screen.json`)と、Schema から書き出した画面の Swift の型
+//! (`app/Sources/Garenne/ScreenProtocol.swift`)をリポジトリに置く。
 //!
 //! - 呼び手は、まず `hello` で使う版を伝える(`describe` だけは、その前でも答える)。
 //! - 頼みには呼び手が決めた `id` を付け、本体は同じ `id` の `reply` で答える(答えの順は、頼みの順と限らない)。
@@ -138,20 +139,36 @@ pub fn schema() -> serde_json::Value {
 }
 
 #[cfg(test)]
+mod swift;
+
+#[cfg(test)]
 mod tests {
-    /// 書き出した Schema が、リポジトリの `schema/screen.json` と同じか(型を変えて書き出し忘れたら落ちる)。
+    /// 書き出したものが、リポジトリのファイルと同じか(型を変えて書き出し忘れたら落ちる)。
     /// `GARENNE_WRITE_SCHEMA=1` で流すと書き出す
-    #[test]
-    fn schema_file_is_up_to_date() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schema/screen.json");
-        let want = serde_json::to_string_pretty(&super::schema()).unwrap() + "\n";
+    fn check_file(rel: &str, want: &str) {
+        let path = format!("{}/../../{rel}", env!("CARGO_MANIFEST_DIR"));
         if std::env::var_os("GARENNE_WRITE_SCHEMA").is_some() {
-            std::fs::write(path, &want).unwrap();
+            std::fs::write(&path, want).unwrap();
         }
-        let have = std::fs::read_to_string(path).unwrap_or_default();
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
         assert!(
             have == want,
-            "schema/screen.json が型と合わない。GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema で書き出し直す"
+            "{rel} が型と合わない。GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema で書き出し直す"
+        );
+    }
+
+    /// Schema(`schema/screen.json`)
+    #[test]
+    fn schema_file_is_up_to_date() {
+        check_file("schema/screen.json", &(serde_json::to_string_pretty(&super::schema()).unwrap() + "\n"));
+    }
+
+    /// 画面の Swift の型(Schema から書き出す)
+    #[test]
+    fn schema_swift_types_are_up_to_date() {
+        check_file(
+            "app/Sources/Garenne/ScreenProtocol.swift",
+            &super::swift::generate(&super::schema(), super::REVISION),
         );
     }
 }

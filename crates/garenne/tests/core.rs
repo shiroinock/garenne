@@ -810,6 +810,9 @@ impl Screen {
 #[test]
 fn screen_socket_pushes_the_list_and_takes_requests() {
     let l = Launcher::new();
+    // 画面は口の場所を CLI に聞く(本体のソケットの隣)
+    let at = ok(&l.cli(&["screen-socket"]));
+    assert_eq!(at.trim(), l.core.dir.join("core-screen.sock").to_str().unwrap());
     let mut s = Screen::connect(&l.core.dir);
     // describe は hello の前でも答える。版の幅と Schema を返す(Schema はリポジトリのものと同じ)
     let d = s.ask(serde_json::json!({"op": "describe"}));

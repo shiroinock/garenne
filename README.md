@@ -132,7 +132,7 @@ garenne status idle | done | error | clear
 
 - 場所は、本体のソケットと同じフォルダで、名前の `.sock` の前に `-screen` を足したもの(既定の `core.sock` なら `core-screen.sock`)。`GARENNE_SCREEN_SOCK` で変えられる。
 - 画面用の口で待てなくても(パスが長すぎる、など)、本体は CLI の口だけで動き続ける(理由は本体の記録に出る)。
-- 中身は JSON の1行ずつ。型は `crates/garenne/src/screen.rs` の Rust の型で決め、そこから書き出した JSON Schema を `schema/screen.json` に置く。
+- 中身は JSON の1行ずつ。型は `crates/garenne/src/screen.rs` の Rust の型で決め、そこから書き出した JSON Schema を `schema/screen.json` に置く。画面の Swift の型(`app/Sources/Garenne/ScreenProtocol.swift`)は、その Schema から書き出す(外の道具を使わず、この口の Schema に出てくる形だけを扱う小さな書き出し `crates/garenne/src/screen/swift.rs` で)。
   - 型を変えたら `GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema` で書き出し直す。書き出し忘れは試験で落ちる(`nix flake check` でも)。
 - 1つのつなぎで、頼みを何度でも送れる。頼みには呼び手が番号(`id`)を付け、本体は同じ番号の `{"t":"reply",…}` で答える。答えの順は、頼みの順と限らない(立てるのは時間がかかるので)。
 - 頼みは次のとおり。
@@ -194,8 +194,11 @@ GARENNE_SESSION_ID=lead claude --plugin-dir ~/git/garenne/mods/garenne-claude
 - **ワークスペース:** ペインの並べ方の組に名前を付けて持ち、左の上の段か ⌘1〜⌘9 で切り替える(⌘N で新しく作る。右クリックで名前を変える・閉じる)。裏のワークスペースのターミナルも、つないだまま残る。並べ方は `$XDG_STATE_HOME/garenne/screen/layout.json` に保ち、開き直すと戻す。
 - **開く:** 一覧でセッションを選ぶと、手前がセッションのペインなら中身を入れ替え、シェルのペインなら、シェルを残して右に分けて開く。どこかのペインにもう開いていれば、そのワークスペースとペインへ移る(同じセッションを2枚のターミナルでつながない)。
 - **画面のシェル:** PTY の持ち手のセッション(`garenne-pty open --id-file $XDG_STATE_HOME/garenne/screen/terminal.id -- $SHELL -l`。2つ目からは `terminal-<キー>.id`)。画面を閉じても生き残り、開き直すと同じセッションにつなぎ直す。
-- **本体が立てたセッション:** `garenne sessions --json` を 1 秒おきに読み、様子(running・exited など)、エージェントの状態(動いている・承認を待っている など。説明も行に出す)、済んでいない知らせの数、割り込みのあとの待ちを出す。選ぶと `garenne attach <ID>` でつなぐ。選び替えてもセッションは生き残る。
-- **知らせ:** ペインに開いたセッションに済んでいない知らせがあれば、ターミナルの上に出す(`garenne inbox --peek`。見せるだけで、済んだことにはしない。済ませるのはエージェント)。声かけが届かずに残っている知らせに、人が気づけるようにするため。
+- **本体が立てたセッション:** 本体の画面用の口につなぎ、一覧を押し出しで受け取る(CLI を1秒おきに呼ばない)。様子(running・exited など)、エージェントの状態(動いている・承認を待っている など。説明も行に出す)、済んでいない知らせの数、割り込みのあとの待ちを出す。選ぶと `garenne attach <ID>` でつなぐ。選び替えてもセッションは生き残る。
+  - 口の場所は `garenne screen-socket` で聞く(本体が止まっていれば、ここで立つ)。
+  - 型は、口の Schema から書き出した `app/Sources/Garenne/ScreenProtocol.swift`(手で直さない。書き出し直し方は「画面用の口」)。
+  - 本体につなげないあいだは、前の一覧を残し、`garenne-pty list` を2秒おきに呼んで、動いているかとエージェントの状態だけを直す(知らせは出さない)。つなぎ直しは1秒から10秒まで間を延ばしながら続ける。
+- **知らせ:** ペインに開いたセッションに済んでいない知らせがあれば、ターミナルの上に出す(口の `peek`。知らせの状態が変わったときだけ読み直す。見せるだけで、済んだことにはしない。済ませるのはエージェント)。声かけが届かずに残っている知らせに、人が気づけるようにするため。
 - **立てる・止める:** ツールバーの「+」で Claude Code か Codex をホームのフォルダで立てる。一覧の右クリックで止める。
 - `garenne` は `GARENNE_BIN`、無ければ `PATH`、無ければリポジトリの `result/bin` から探す(`garenne-pty` も同じく `GARENNE_PTY`)。
 - 字や色は Ghostty の設定(`~/.config/ghostty/config`)をそのまま読む。

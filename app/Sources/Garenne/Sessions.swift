@@ -1,50 +1,28 @@
 import Foundation
 import SwiftUI
 
-/// 本体が立てたセッション(`garenne sessions --json` の1つ)
-struct SessionView: Codable, Identifiable, Equatable {
-    let id: String
-    let agent: String
-    let cwd: String
-    let stopped: Bool
-    /// 持ち手での様子:running・exited・gone・unknown
-    let state: String
-    let exit: UInt32?
-    let status: InboxStatus?
-    /// エージェントの状態(hook が持ち手に送ったもの。state・kind・msg・title)
-    let activity: [String: String]?
-    /// 人がシェルのペインで立てたエージェント。`pty` はそのシェルの持ち手のセッション
-    let pane: Bool?
-    let pty: String
-    /// 人が付けた役(desk・lead・implement・review)
-    let role: String?
+// SessionView・Notice などの型は、画面用の口の Schema から書き出したもの(ScreenProtocol.swift)
 
+extension SessionView: Identifiable {
     var unread: UInt64 { status.map { $0.arrived - $0.read } ?? 0 }
     var held: Bool { status?.held ?? false }
+    var isStopped: Bool { stopped ?? false }
+    var isPane: Bool { pane ?? false }
 }
 
-struct InboxStatus: Codable, Equatable {
-    let arrived: UInt64
-    let read: UInt64
-    let held: Bool
-}
-
-/// 届いた知らせ(`garenne inbox --peek --json` の1つ)
-struct Notice: Codable, Identifiable, Equatable {
-    let seq: UInt64
-    let from: String
-    let kind: String
-    let body: String
-    let at_ms: UInt64
+extension Notice: Identifiable {
     var id: UInt64 { seq }
 }
 
 /// garenne の CLI を呼ぶ
 enum GarenneCLI {
-    /// 走らせて、標準出力を返す。失敗したら標準エラーを投げる
-    static func run(_ args: [String], timeout: TimeInterval = 10) async throws -> Data {
-        guard let bin = Launch.binary("garenne", envKey: "GARENNE_BIN") else {
-            throw CLIError.message("garenne が見つからない。nix build .#garenne を流すか、GARENNE_BIN を付けて起動する")
+    /// 走らせて、標準出力を返す。失敗したら標準エラーを投げる。`program` が garenne-pty なら、そちらを呼ぶ。
+    /// `env` は足す環境変数
+    static func run(_ args: [String], timeout: TimeInterval = 10, program: String = "garenne",
+                    env extra: [String: String] = [:]) async throws -> Data {
+        let key = program == "garenne" ? "GARENNE_BIN" : "GARENNE_PTY"
+        guard let bin = Launch.binary(program, envKey: key) else {
+            throw CLIError.message("\(program) が見つからない。nix build .#garenne を流すか、\(key) を付けて起動する")
         }
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global().async {
@@ -54,6 +32,7 @@ enum GarenneCLI {
                 // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
                 var env = ProcessInfo.processInfo.environment
                 for k in ["GARENNE_SESSION_ID", "GARENNE_AGENT", "GARENNE_STATUS_TOKEN"] { env.removeValue(forKey: k) }
+                env.merge(extra) { _, new in new }
                 p.environment = env
                 let out = Pipe(), err = Pipe()
                 p.standardOutput = out
@@ -82,7 +61,7 @@ enum GarenneCLI {
                     p.waitUntilExit()
                     deadline.cancel()
                     if timedOut {
-                        cont.resume(throwing: CLIError.message("garenne \(args.first ?? "") が \(Int(timeout)) 秒で終わらなかった"))
+                        cont.resume(throwing: CLIError.message("\(program) \(args.first ?? "") が \(Int(timeout)) 秒で終わらなかった"))
                     } else if p.terminationStatus == 0 {
                         cont.resume(returning: o)
                     } else {
@@ -102,7 +81,8 @@ enum GarenneCLI {
     }
 }
 
-/// 本体が立てたセッションの一覧と、ペインに開いているセッションの済んでいない知らせ。1 秒おきに本体に聞き直す
+/// 本体が立てたセッションの一覧と、ペインに開いているセッションの済んでいない知らせ。一覧は本体の画面用の口から
+/// 押し出しで受け取る(本体につなげないあいだは、持ち手に直に聞いて、動いているかだけを直す)
 @MainActor
 final class SessionsModel: ObservableObject {
     @Published var sessions: [SessionView] = []
@@ -117,7 +97,7 @@ final class SessionsModel: ObservableObject {
                 attached.formIntersection(watched)
                 notices = notices.filter { watched.contains($0.key) }
                 syncAttached()
-                refresh()
+                loadNotices()
             }
         }
     }
@@ -151,90 +131,146 @@ final class SessionsModel: ObservableObject {
         sessions.removeAll { $0.id == id }
     }
 
-    private var timer: Timer?
-    private var busy = false
-    /// 読み直している最中に、もう一度読み直すよう頼まれた
-    private var again = false
+    private let screen = ScreenClient()
+    /// 本体から最後に届いた一覧(外したものも含む)
+    private var all: [SessionView] = []
+    /// 知らせを読んだときの、セッションごとの知らせの状態(変わっていなければ読み直さない)
+    private var peeked: [String: Status] = [:]
+    private var fallback: Timer?
 
     init() {
-        refresh()
-        // 状態(承認待ちなど)の変わり目に遅れすぎないよう、1 秒おきに読む(本体から押し出す形は、あとで足す)
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
-        }
-        // メニューを開いているあいだや、分割を引いているあいだも読み直す
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        screen.onSnapshot = { [weak self] list in self?.received(list) }
+        screen.onLink = { [weak self] reason in self?.linkChanged(reason) }
+        screen.start()
     }
 
-    func refresh() {
-        // 読み直している最中なら、終わってからもう一度読む(選び替えた直後の知らせを落とさないように)
-        guard !busy else {
-            again = true
-            return
+    private func received(_ list: [SessionView]) {
+        all = list
+        show()
+        loadNotices()
+    }
+
+    private func show() {
+        // 止めて持ち手からも外れたものと、終わったシェルのペインのエージェント(シェルは残るので、持ち手からは
+        // 外れない)は出さない(済んでいない知らせが残るものは出す)
+        sessions = all.filter {
+            let done = $0.isStopped && ($0.state == "gone" || $0.isPane)
+            return (!done || $0.unread > 0) && !hidden.contains($0.id)
         }
-        busy = true
-        again = false
-        let open = watched
-        Task {
-            defer {
-                busy = false
-                if again { refresh() }
-            }
-            do {
-                let data = try await GarenneCLI.run(["sessions", "--json"])
-                let list = try JSONDecoder().decode([SessionView].self, from: data)
-                // 止めて持ち手からも外れたものと、終わったシェルのペインのエージェント(シェルは残るので、持ち手からは
-                // 外れない)は出さない(済んでいない知らせが残るものは出す)
-                sessions = list.filter {
-                    let done = $0.stopped && ($0.state == "gone" || $0.pane == true)
-                    return (!done || $0.unread > 0) && !hidden.contains($0.id)
+        syncAttached()
+    }
+
+    private func linkChanged(_ reason: String?) {
+        if let reason {
+            error = "本体につなげない(\(reason))。持ち手に直に聞いて、動いているかだけを出す"
+            // 古い知らせは見せない(済んだかどうか分からないので)
+            notices = [:]
+            peeked = [:]
+            if fallback == nil {
+                let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+                    Task { @MainActor in await self?.askHolders() }
                 }
-                syncAttached()
-                error = nil
-                // セッションごとに読む(1つ読めなくても、ほかのペインの知らせは消さない)
-                var fresh: [String: [Notice]] = [:]
-                for s in list where open.contains(s.id) && s.unread > 0 {
-                    if let d = try? await GarenneCLI.run(["inbox", "--peek", "--session", s.id, "--json"]),
-                       let n = try? JSONDecoder().decode([Notice].self, from: d) {
-                        fresh[s.id] = n
-                    } else {
-                        // 読めなかったものは、前に読めた分を見せ続ける(済んでいない知らせが消えて見えないように)
-                        fresh[s.id] = notices[s.id]
-                    }
-                }
-                // 読んでいるあいだに閉じたペインの分は捨てる
-                notices = fresh.filter { watched.contains($0.key) }
-            } catch {
-                self.error = error.localizedDescription
-                // 読めなかった知らせは、古いまま見せない
-                notices = [:]
+                RunLoop.main.add(t, forMode: .common)
+                fallback = t
+                Task { await askHolders() }
             }
+        } else {
+            error = nil
+            fallback?.invalidate()
+            fallback = nil
         }
     }
 
-    func start(_ agent: String) {
+    /// 本体につなげないあいだ:前の一覧のセッションの、持ち手での様子とエージェントの状態だけを、持ち手に直に聞いて直す
+    private func askHolders() async {
+        struct Info: Decodable {
+            let id: String
+            let pid: UInt32?
+            let exit: UInt32?
+            let status: AgentStatus?
+        }
+        var lists: [String: [Info]?] = [:]
+        for sock in Set(all.map(\.ptySock)) {
+            let got = try? await GarenneCLI.run(["list"], timeout: 3, program: "garenne-pty",
+                                                env: ["GARENNE_PTY_SOCK": sock])
+            lists[sock] = got.flatMap { try? JSONDecoder().decode([Info].self, from: $0) }
+        }
+        // 聞いているあいだに本体につながっていれば、本体の一覧を使う
+        guard !screen.linked else { return }
+        all = all.map { s in
+            // シェルのペインのエージェントは、終わってもシェルが残るので、記録で見る(本体と同じ)
+            if s.isPane && s.isStopped { return s }
+            var s = s
+            guard let list = lists[s.ptySock] ?? nil else {
+                s.state = "unknown"
+                return s
+            }
+            if let i = list.first(where: { $0.id == s.pty }) {
+                let ended = i.exit != nil || i.pid == nil
+                s.state = ended ? "exited" : "running"
+                s.exit = ended ? i.exit : nil
+                s.activity = i.status
+            } else {
+                s.state = "gone"
+                s.activity = nil
+            }
+            return s
+        }
+        show()
+    }
+
+    /// ペインに開いているセッションの済んでいない知らせを読む(知らせの状態が変わったものだけ)
+    private func loadNotices() {
+        guard screen.linked else { return }
+        for s in all where watched.contains(s.id) {
+            guard s.unread > 0, let st = s.status else {
+                notices[s.id] = nil
+                peeked[s.id] = nil
+                continue
+            }
+            if peeked[s.id] == st { continue }
+            peeked[s.id] = st
+            let id = s.id
+            Task {
+                do {
+                    let r = try await screen.ask(.peek(ScreenRequestPeek(session: id)))
+                    // 読んでいるあいだに閉じたペインの分は捨てる
+                    if watched.contains(id) { notices[id] = r.notices ?? [] }
+                } catch {
+                    // 読めなかったものは、前に読めた分を見せ続ける(済んでいない知らせが消えて見えないように)。
+                    // 次の一覧で読み直す
+                    peeked[id] = nil
+                }
+            }
+        }
+        notices = notices.filter { watched.contains($0.key) }
+    }
+
+    func start(_ agent: Agent) {
         Task {
             do {
-                // 本体を立てるところから始まることがあるので、期限は長めにする
-                let data = try await GarenneCLI.run(["start", agent, "--cwd", NSHomeDirectory()], timeout: 60)
-                let id = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
+                var env = ProcessInfo.processInfo.environment
+                for k in ["GARENNE_SESSION_ID", "GARENNE_AGENT", "GARENNE_STATUS_TOKEN"] { env.removeValue(forKey: k) }
+                // 本体が持ち手を立てるところから始まることがあるので、期限は長めにする
+                let r = try await screen.ask(
+                    .start(ScreenRequestStart(agent: agent, cols: 80, cwd: NSHomeDirectory(), env: env, rows: 24)),
+                    timeout: 60)
+                guard let id = r.session else { return }
                 // 立てた本人が開くので、一覧に載るのを待たずにつなぐ(すぐ終わっても、そのエラーの出力が見られる)
                 attached.insert(id)
                 Workspace.shared.open(.session(id))
-                refresh()
             } catch {
                 self.error = error.localizedDescription
             }
         }
     }
 
-    /// 役を付ける(`none` は外す)。窓口は1つだけで、付けるとほかのセッションから移る(本体が決める)
-    func setRole(_ id: String, _ role: String) {
+    /// 役を付ける(nil は外す)。窓口は1つだけで、付けるとほかのセッションから移る(本体が決める)
+    func setRole(_ id: String, _ role: Role?) {
         Task {
             do {
-                _ = try await GarenneCLI.run(["role", id, role])
-                refresh()
+                try await screen.ask(.setRole(ScreenRequestSetRole(role: role, session: id)))
             } catch {
                 self.error = error.localizedDescription
             }
@@ -245,8 +281,7 @@ final class SessionsModel: ObservableObject {
         Task {
             do {
                 // 選んでいるものは外さない(止まるまでの出力を、つないだターミナルで見られるように)
-                _ = try await GarenneCLI.run(["stop", id])
-                refresh()
+                try await screen.ask(.stop(ScreenRequestStop(session: id)))
             } catch {
                 self.error = error.localizedDescription
             }
@@ -275,7 +310,7 @@ struct SessionList: View {
                 guard let v else { return }
                 if v == SessionList.shellTag {
                     ws.showShell()
-                } else if let s = model.sessions.first(where: { $0.id == v }), s.pane == true {
+                } else if let s = model.sessions.first(where: { $0.id == v }), s.isPane {
                     // シェルのペインのエージェントは、そのシェルのペインに移る(持ち手に二重につながないように)
                     if !ws.showShell(pty: s.pty) {
                         model.error = "\(s.id) のシェルのペインはもう閉じている"
@@ -293,25 +328,25 @@ struct SessionList: View {
                     SessionRow(session: s).tag(String?.some(s.id))
                         .contextMenu {
                             // 動いているものにだけ付ける(本体も、持ち手で動いていないものは断る)
-                            if !s.stopped && s.state == "running" {
+                            if !s.isStopped && s.state == "running" {
                                 Menu("役") {
                                     ForEach(RoleName.assignable, id: \.self) { r in
                                         Button(RoleName.label(r)) { model.setRole(s.id, r) }.disabled(s.role == r)
                                     }
                                     // レビューは読むだけの設定で立て直してから付けるので、まだ付けられない
-                                    Button(RoleName.label("review")) {}.disabled(true)
+                                    Button(RoleName.label(.review)) {}.disabled(true)
                                     if s.role != nil {
                                         Divider()
-                                        Button("外す") { model.setRole(s.id, "none") }
+                                        Button("外す") { model.setRole(s.id, nil) }
                                     }
                                 }
                             }
                             // シェルのペインのエージェントは、本体からは止めない(ペインで止める)
-                            if s.pane != true { Button("止める") { model.stop(s.id) } }
+                            if !s.isPane { Button("止める") { model.stop(s.id) } }
                             // シェルのペインのエージェントは、終わりを本体に知らせられなかったとき止まった印が付かないので、
                             // 持ち手で動いていなければ外せるようにする
                             // (シェルが動いていれば running と出るので、様子によらず外せるようにする)
-                            if (s.stopped && s.state != "running") || s.pane == true {
+                            if (s.isStopped && s.state != "running") || s.isPane {
                                 // 済ませるエージェントがもういないので、人が画面の一覧から外す(記録は残る)
                                 Button("一覧から外す") { model.hide(s.id) }
                             }
@@ -322,8 +357,8 @@ struct SessionList: View {
         .listStyle(.sidebar)
         .toolbar {
             Menu {
-                Button("Claude Code") { model.start("claude") }
-                Button("Codex") { model.start("codex") }
+                Button("Claude Code") { model.start(.claude) }
+                Button("Codex") { model.start(.codex) }
             } label: {
                 Label("立てる", systemImage: "plus")
             }
@@ -372,7 +407,7 @@ struct SessionRow: View {
 
     private var color: Color {
         switch session.state {
-        case "running": session.stopped ? .orange : .green
+        case "running": session.isStopped ? .orange : .green
         case "exited": .gray
         default: .secondary.opacity(0.4)
         }
@@ -380,22 +415,21 @@ struct SessionRow: View {
 
     private var subtitle: String {
         let state = session.state == "exited" ? "exited(\(session.exit.map(String.init) ?? "?"))" : session.state
-        return "\(session.agent) · \(state) · \(session.cwd)"
+        return "\(session.agent.rawValue) · \(state) · \(session.cwd)"
     }
 }
 
 /// 役の名前(本体の値と、画面に出す言葉)
 enum RoleName {
     /// いま付けられる役(レビューはまだ)
-    static let assignable = ["desk", "lead", "implement"]
+    static let assignable: [Role] = [.desk, .lead, .implement]
 
-    static func label(_ role: String) -> String {
+    static func label(_ role: Role) -> String {
         switch role {
-        case "desk": "窓口"
-        case "lead": "リード"
-        case "implement": "実装"
-        case "review": "レビュー"
-        default: role
+        case .desk: "窓口"
+        case .lead: "リード"
+        case .implement: "実装"
+        case .review: "レビュー"
         }
     }
 }
@@ -406,12 +440,12 @@ struct ActivityBadge: View {
     let kind: String?
     let msg: String?
 
-    init?(activity: [String: String]?) {
+    init?(activity: AgentStatus?) {
         // 待っている(idle)は、説明があるときだけ出す
-        guard let a = activity, let state = a["state"], state != "idle" || a["msg"] != nil else { return nil }
-        self.state = state
-        kind = a["kind"]
-        msg = a["msg"]
+        guard let a = activity, a.state != "idle" || a.msg != nil else { return nil }
+        state = a.state
+        kind = a.kind
+        msg = a.msg
     }
 
     var body: some View {
@@ -474,7 +508,7 @@ struct NoticeBanner: View {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(notices) { n in
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("#\(n.seq) \(n.from) から(\(n.kind))").font(.caption).foregroundStyle(.secondary)
+                                    Text("#\(n.seq) \(n.from) から(\(n.kind.rawValue))").font(.caption).foregroundStyle(.secondary)
                                     Text(n.body).font(.callout).textSelection(.enabled)
                                 }
                             }
