@@ -751,3 +751,125 @@ fn core_clears_the_role_when_the_agent_ends_without_listing() {
     let s = l.sessions().into_iter().find(|s| s["id"] == c.as_str()).unwrap();
     assert_eq!((s["state"].as_str(), s["role"].is_null()), (Some("exited"), true));
 }
+
+/// 画面用の口のつなぎ。頼みを書き、答えと一覧を1行ずつ読む
+struct Screen {
+    rd: BufReader<UnixStream>,
+    wr: UnixStream,
+    next_id: u64,
+    /// 答えを待つあいだに届いた一覧
+    snaps: std::collections::VecDeque<serde_json::Value>,
+}
+
+impl Screen {
+    fn connect(dir: &Path) -> Self {
+        // 本体は CLI の口のあとに画面用の口で待つので、できるまで待つ
+        let path = dir.join("core-screen.sock");
+        wait_sock(&path);
+        let s = UnixStream::connect(path).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        Screen { rd: BufReader::new(s.try_clone().unwrap()), wr: s, next_id: 1, snaps: Default::default() }
+    }
+    fn line(&mut self) -> serde_json::Value {
+        let mut l = String::new();
+        assert!(self.rd.read_line(&mut l).unwrap() > 0, "画面用の口が閉じた");
+        serde_json::from_str(&l).unwrap()
+    }
+    /// 頼みを送り、答えを返す
+    fn ask(&mut self, mut req: serde_json::Value) -> serde_json::Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        req["id"] = id.into();
+        writeln!(self.wr, "{req}").unwrap();
+        loop {
+            let m = self.line();
+            match m["t"].as_str() {
+                Some("reply") if m["id"] == id => return m,
+                Some("snapshot") => self.snaps.push_back(m),
+                _ => panic!("思わない行: {m}"),
+            }
+        }
+    }
+    /// `pred` に合う一覧が届くまで読む(届いたものから順に見る)
+    fn snapshot_until(&mut self, what: &str, pred: impl Fn(&[serde_json::Value]) -> bool) -> Vec<serde_json::Value> {
+        loop {
+            let m = match self.snaps.pop_front() {
+                Some(m) => m,
+                None => self.line(),
+            };
+            assert_eq!(m["t"], "snapshot", "{m}");
+            let list = m["sessions"].as_array().unwrap().clone();
+            if pred(&list) {
+                return list;
+            }
+            eprintln!("{what} を待つ: {list:?}");
+        }
+    }
+}
+
+#[test]
+fn screen_socket_pushes_the_list_and_takes_requests() {
+    let l = Launcher::new();
+    let mut s = Screen::connect(&l.core.dir);
+    // describe は hello の前でも答える。版の幅と Schema を返す(Schema はリポジトリのものと同じ)
+    let d = s.ask(serde_json::json!({"op": "describe"}));
+    assert_eq!(d["ok"], true, "{d}");
+    let (rev, min) = (d["describe"]["revision"].as_u64().unwrap(), d["describe"]["min_revision"].as_u64().unwrap());
+    assert!(min <= rev, "{d}");
+    let file: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schema/screen.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(d["describe"]["schema"], file);
+    // ほかの頼みは hello の前は断る。幅の外の版も断る
+    assert_eq!(s.ask(serde_json::json!({"op": "subscribe"}))["ok"], false);
+    assert_eq!(s.ask(serde_json::json!({"op": "hello", "revision": rev + 1}))["ok"], false);
+    // 読めない頼みにも、番号を付けて答え、つなぎは切らない
+    let bad = s.ask(serde_json::json!({"op": "no_such_op"}));
+    assert_eq!(bad["ok"], false, "{bad}");
+    assert_eq!(s.ask(serde_json::json!({"op": "hello", "revision": rev}))["ok"], true);
+    assert_eq!(s.ask(serde_json::json!({"op": "subscribe"}))["ok"], true);
+    // 最初は今の一覧(まだ空)
+    s.snapshot_until("空の一覧", |l| l.is_empty());
+
+    // 画面から立てる(人の頼みなので、窓口がまだ無ければ窓口になる)
+    let path = format!("{}:{}", l.core.dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+    let cwd = l.core.dir.to_string_lossy().into_owned();
+    let r = s.ask(serde_json::json!({
+        "op": "start", "agent": "claude", "cwd": cwd, "cols": 80, "rows": 24,
+        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default()},
+    }));
+    assert_eq!(r["ok"], true, "{r} {}", l.log());
+    assert_eq!(r["role"], "desk", "{r}");
+    let id = r["session"].as_str().unwrap().to_string();
+    // 1秒おきに聞かなくても、状態の変わり目が押し出しで届く
+    let list = s.snapshot_until("承認待ち", |l| l.len() == 1 && l[0]["activity"]["state"] == "blocked");
+    assert_eq!((list[0]["id"].as_str(), list[0]["state"].as_str()), (Some(id.as_str()), Some("running")));
+    assert!(list[0].get("status_token").is_none(), "{list:?}");
+
+    // CLI から届いた知らせの数も、同じ一覧で届く。peek で中身を見ても、済んだことにならない
+    ok(&l.core.cli(Some("lead"), &["notify", "--to", &id, "見て"]));
+    s.snapshot_until("届いた知らせ", |l| l[0]["status"]["arrived"] == 1);
+    let p = s.ask(serde_json::json!({"op": "peek", "session": id}));
+    assert_eq!(p["notices"][0]["body"], "見て", "{p}");
+    assert_eq!(l.sessions()[0]["status"]["read"], 0);
+
+    // 役を付け替える
+    let r = s.ask(serde_json::json!({"op": "set_role", "session": id, "role": "lead"}));
+    assert_eq!(r["ok"], true, "{r}");
+    s.snapshot_until("リードの役", |l| l[0]["role"] == "lead");
+    // 購読を送り直すと、変わっていなくても今の一覧がもう一度届く
+    assert_eq!(s.ask(serde_json::json!({"op": "subscribe"}))["ok"], true);
+    s.snaps.clear();
+    s.snapshot_until("送り直した購読の一覧", |l| l.len() == 1 && l[0]["role"] == "lead");
+    // 止める
+    let r = s.ask(serde_json::json!({"op": "stop", "session": id}));
+    assert_eq!(r["ok"], true, "{r}");
+    s.snapshot_until("止まった", |l| {
+        l[0]["stopped"] == true && l[0]["state"] == "exited" && l[0]["role"].is_null()
+    });
+    // 知らない ID は断る(つなぎは続く)
+    let r = s.ask(serde_json::json!({"op": "stop", "session": "claude-zzzzzz"}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(s.ask(serde_json::json!({"op": "describe"}))["ok"], true);
+}

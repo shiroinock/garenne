@@ -26,6 +26,7 @@
               ./Cargo.toml
               ./Cargo.lock
               ./crates
+              ./schema
               ./mods/garenne-claude/.claude-plugin
               ./mods/garenne-claude/hooks
             ];

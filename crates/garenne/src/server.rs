@@ -30,6 +30,8 @@ struct Core {
     data_dir: PathBuf,
     /// 持ち手ごとの一覧の写し(持ち手の watch で受け取り続ける)。見張れているあいだだけ値がある
     mirror: Mutex<std::collections::HashMap<String, Mirror>>,
+    /// 画面に流す一覧が変わったかもしれないときに増やす数(画面用の口の購読がこれを見て、一覧を作り直す)
+    screen: tokio::sync::watch::Sender<u64>,
 }
 
 /// 持ち手1つぶんの一覧の写し
@@ -68,6 +70,10 @@ impl Core {
     fn mirror(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Mirror>> {
         self.mirror.lock().unwrap_or_else(|e| e.into_inner())
     }
+    /// 画面に流す一覧が変わったかもしれないと知らせる(作り直して同じなら、画面には流さない)
+    fn touch(&self) {
+        self.screen.send_modify(|g| *g = g.wrapping_add(1));
+    }
 }
 
 /// 持ち手が見張りを知らない(前の版)ときに、もう一度試すまでの間
@@ -102,6 +108,7 @@ fn watch_pty(core: &Arc<Core>, sock: &str) {
                             m.list = Some(ev.sessions.clone());
                             m.generation = ev.generation;
                         }
+                        core.touch();
                         settle_ended(&core, &sock, ev.sessions).await;
                     }
                     WATCH_RETRY
@@ -114,7 +121,10 @@ fn watch_pty(core: &Arc<Core>, sock: &str) {
                 }
                 _ => WATCH_RETRY,
             };
-            core.mirror().entry(sock.clone()).or_default().list = None;
+            // 写しが無くなったときだけ知らせる(つなげないあいだ、試し直すたびに一覧を作り直させないように)
+            if core.mirror().entry(sock.clone()).or_default().list.take().is_some() {
+                core.touch();
+            }
             tokio::time::sleep(retry).await;
         }
     });
@@ -197,55 +207,40 @@ async fn ask_pty(sock: &str) -> Option<Vec<garenne_pty::proto::SessionInfo>> {
     }
 }
 
-pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
-    garenne_pty::create_private_dir(&data)?;
-    // 本体は1台に1つ。データの置き場で鍵を取ってから読み書きする
-    let lock_path = data.join("core.lock");
+/// 鍵のファイルを開いて鍵を取る(取れなければ `busy` で失敗する)。鍵は返したファイルを閉じるまで持つ
+fn take_lock(path: &Path, busy: &str) -> Result<std::fs::File> {
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
-        .open(&lock_path)
-        .with_context(|| format!("{} を開けない", lock_path.display()))?;
+        .open(path)
+        .with_context(|| format!("{} を開けない", path.display()))?;
     let m = lock.metadata()?;
     if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
-        bail!("鍵のファイルが自分の普通のファイルでない: {}", lock_path.display());
+        bail!("鍵のファイルが自分の普通のファイルでない: {}", path.display());
     }
-    // 鍵は本体が終わるまで持ち続ける
     // 取れなければ終わる(待つと、呼び手が立てた本体が並んで待ち続け、あとで黙って入れ替わるので)
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        bail!("本体はもう動いている(鍵 {})。ソケットの場所が違う呼び手がいるかもしれない", lock_path.display());
+        bail!("{busy}(鍵 {})", path.display());
     }
-    let _lock = lock;
+    Ok(lock)
+}
 
+/// ソケットの場所の鍵を取ってから、自分だけが使えるソケットで待つ。鍵も返すので、待つあいだ持ち続ける
+/// (データの置き場が違う本体どうしが、古いソケットを同時に片付けて、あとの本体が先の本体の新しいソケットを
+/// 消さないように)
+fn bind_private(sock: &Path) -> Result<(UnixListener, std::fs::File)> {
     if let Some(dir) = sock.parent() {
         garenne_pty::create_private_dir(dir)?;
     }
-    // ソケットの場所にも鍵を取る(データの置き場が違う本体どうしが、古いソケットを同時に片付けて、
-    // あとの本体が先の本体の新しいソケットを消さないように)
-    let sock_lock_path = {
+    let lock_path = {
         let mut p = sock.as_os_str().to_owned();
         p.push(".lock");
         PathBuf::from(p)
     };
-    let sock_lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&sock_lock_path)
-        .with_context(|| format!("{} を開けない", sock_lock_path.display()))?;
-    let m = sock_lock.metadata()?;
-    if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
-        bail!("鍵のファイルが自分の普通のファイルでない: {}", sock_lock_path.display());
-    }
-    if unsafe { libc::flock(sock_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        bail!("このソケットの場所では、ほかの本体が動いている(鍵 {})", sock_lock_path.display());
-    }
-    let _sock_lock = sock_lock;
+    let lock = take_lock(&lock_path, "このソケットの場所では、ほかの本体が動いている")?;
     match std::fs::symlink_metadata(sock) {
         // 誰も待っていないと分かったときだけ、古いソケットとして消す(別のデータの置き場で動く本体の
         // ソケットを奪わないように)。ソケットでないものは消さない
@@ -262,7 +257,29 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     unsafe { libc::umask(old_umask) };
     let listener = bound.with_context(|| format!("{} で待てない", sock.display()))?;
     std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600))?;
+    Ok((listener, lock))
+}
+
+pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
+    garenne_pty::create_private_dir(&data)?;
+    // 本体は1台に1つ。データの置き場で鍵を取ってから読み書きする。鍵は本体が終わるまで持ち続ける
+    let _lock =
+        take_lock(&data.join("core.lock"), "本体はもう動いている。ソケットの場所が違う呼び手がいるかもしれない")?;
+    let (listener, _sock_lock) = bind_private(sock)?;
     eprintln!("garenne: {} で待つ(口の版 {}、データ {})", sock.display(), proto::VERSION, data.display());
+    // 画面用の口で待てなくても(パスが長すぎる、など)、CLI の口は続ける(CLI ごと使えなくならないように)
+    let screen_sock = crate::screen_socket_path(sock);
+    let screen = match bind_private(&screen_sock) {
+        Ok(got) => {
+            let (min, rev) = (crate::screen::MIN_REVISION, crate::screen::REVISION);
+            eprintln!("garenne: 画面用の口は {}(版 {min}〜{rev})", screen_sock.display());
+            Some(got)
+        }
+        Err(e) => {
+            eprintln!("garenne: 画面用の口で待てない: {e:#}");
+            None
+        }
+    };
 
     // 呼び手と文字列で突き合わせるので、UTF-8 でない置き場は使わない(化けた名前どうしが同じに見えないように)
     let data_for_nudge = data.to_string_lossy().into_owned();
@@ -283,6 +300,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         codex: crate::codex::find_codex(),
         queue: CodexQueue::start(sock.to_string_lossy().into_owned(), data_for_nudge.clone()),
         mirror: Default::default(),
+        screen: tokio::sync::watch::channel(0).0,
     });
     // 記録にある持ち手と、これから立てる既定の持ち手を見張る(終わったセッションの役を、一覧を待たずに外すため)
     {
@@ -294,6 +312,29 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         for s in socks {
             watch_pty(&core, &s);
         }
+    }
+    if let Some((screen_listener, screen_lock)) = screen {
+        let core = core.clone();
+        tokio::spawn(async move {
+            // 鍵は待つあいだ持ち続ける
+            let _screen_lock = screen_lock;
+            loop {
+                let stream = match screen_listener.accept().await {
+                    Ok((s, _)) => s,
+                    Err(e) => {
+                        eprintln!("garenne: 画面用の口の accept に失敗した: {e}");
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue;
+                    }
+                };
+                let core = core.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = screen_conn(stream, core).await {
+                        eprintln!("garenne: 画面用の口: {e:#}");
+                    }
+                });
+            }
+        });
     }
     loop {
         let stream = match listener.accept().await {
@@ -444,9 +485,78 @@ async fn with_sessions<T: Send + 'static>(
     let c = core.clone();
     tokio::task::spawn_blocking(move || {
         let mut s = c.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        f(&mut s, &c)
+        let before = s.revision();
+        let got = f(&mut s, &c);
+        if s.revision() != before {
+            c.touch();
+        }
+        got
     })
     .await?
+}
+
+/// 本体が立てた・届け出られたセッションの一覧(持ち手での様子と、知らせの状態を添える)。CLI の sessions と、
+/// 画面用の口の snapshot の両方がこれを使う(突き合わせを1か所にするため)
+async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
+    use crate::session::SessionRec;
+    // シェルのペインのエージェントで、ラッパーが殺されて終わりを知らせられなかったものは、先に片付ける
+    // (シェルが動いていると持ち手では動いて見え、役も残って見えるので)
+    let dead: Vec<(String, String)> = with_sessions(core, |s, _| {
+        Ok(s.all()
+            .filter(|r| r.pane && !r.stopped && !wrapper_alive(r))
+            .map(|r| (r.pty_sock.clone(), r.pty.clone()))
+            .collect())
+    })
+    .await?;
+    for (sock, pty) in dead {
+        reclaim(core, Path::new(&sock), &pty).await;
+    }
+    let recs: Vec<SessionRec> = with_sessions(core, |s, _| Ok(s.all().cloned().collect())).await?;
+    // 持ち手ごとに一度だけ引く(見張っていれば写しから)
+    let mut live: std::collections::BTreeMap<String, Option<Vec<garenne_pty::proto::SessionInfo>>> = Default::default();
+    for r in &recs {
+        if !live.contains_key(&r.pty_sock) {
+            let got = pty_list(core, &r.pty_sock).await;
+            live.insert(r.pty_sock.clone(), got);
+        }
+    }
+    let ids: Vec<String> = recs.iter().map(|r| r.id.clone()).collect();
+    let c = core.clone();
+    let mut statuses = tokio::task::spawn_blocking(move || {
+        let mut store = c.lock();
+        ids.iter().map(|id| store.status(id).ok()).collect::<Vec<_>>()
+    })
+    .await?
+    .into_iter();
+    let mut ended = Vec::new();
+    let views: Vec<proto::SessionView> = recs
+        .into_iter()
+        .map(|rec| {
+            let (state, exit) = pty_state(&rec, live[&rec.pty_sock].as_deref());
+            let activity = live[&rec.pty_sock]
+                .as_ref()
+                .filter(|_| !(rec.pane && rec.stopped))
+                .and_then(|l| l.iter().find(|i| i.id == rec.pty))
+                .and_then(|i| i.status.clone());
+            // 持ち手で終わったと分かったものは、役を外す(終わったエージェントに窓口などが残って見えないように)
+            let rec = if rec.role.is_some() && matches!(state, "exited" | "gone") {
+                ended.push(rec.id.clone());
+                SessionRec { role: None, ..rec }
+            } else {
+                rec
+            };
+            // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
+            let rec = SessionRec { status_token: None, ..rec };
+            proto::SessionView { rec, state: state.into(), exit, status: statuses.next().flatten(), activity }
+        })
+        .collect();
+    // 書けなくても一覧は返す(画面が一覧ごと出なくならないように。次の一覧で書き直す)
+    if !ended.is_empty()
+        && let Err(e) = with_sessions(core, move |s, _| ended.iter().try_for_each(|id| s.clear_role(id))).await
+    {
+        eprintln!("garenne: 終わったセッションの役を外せない: {e:#}");
+    }
+    Ok(views)
 }
 
 /// セッションを立てる・一覧する・止める
@@ -625,67 +735,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             watch_pty(core, &pty_sock_s);
             Ok(Response { ok: true, session: Some(id), role, unassigned, ..Default::default() })
         }
-        Op::Sessions => {
-            // シェルのペインのエージェントで、ラッパーが殺されて終わりを知らせられなかったものは、先に片付ける
-            // (シェルが動いていると持ち手では動いて見え、役も残って見えるので)
-            let dead: Vec<(String, String)> = with_sessions(core, |s, _| {
-                Ok(s.all()
-                    .filter(|r| r.pane && !r.stopped && !wrapper_alive(r))
-                    .map(|r| (r.pty_sock.clone(), r.pty.clone()))
-                    .collect())
-            })
-            .await?;
-            for (sock, pty) in dead {
-                reclaim(core, Path::new(&sock), &pty).await;
-            }
-            let recs: Vec<SessionRec> = with_sessions(core, |s, _| Ok(s.all().cloned().collect())).await?;
-            // 持ち手ごとに一度だけ引く(見張っていれば写しから)
-            let mut live: std::collections::BTreeMap<String, Option<Vec<garenne_pty::proto::SessionInfo>>> =
-                Default::default();
-            for r in &recs {
-                if !live.contains_key(&r.pty_sock) {
-                    let got = pty_list(core, &r.pty_sock).await;
-                    live.insert(r.pty_sock.clone(), got);
-                }
-            }
-            let ids: Vec<String> = recs.iter().map(|r| r.id.clone()).collect();
-            let c = core.clone();
-            let mut statuses = tokio::task::spawn_blocking(move || {
-                let mut store = c.lock();
-                ids.iter().map(|id| store.status(id).ok()).collect::<Vec<_>>()
-            })
-            .await?
-            .into_iter();
-            let mut ended = Vec::new();
-            let views: Vec<proto::SessionView> = recs
-                .into_iter()
-                .map(|rec| {
-                    let (state, exit) = pty_state(&rec, live[&rec.pty_sock].as_deref());
-                    let activity = live[&rec.pty_sock]
-                        .as_ref()
-                        .filter(|_| !(rec.pane && rec.stopped))
-                        .and_then(|l| l.iter().find(|i| i.id == rec.pty))
-                        .and_then(|i| i.status.clone());
-                    // 持ち手で終わったと分かったものは、役を外す(終わったエージェントに窓口などが残って見えないように)
-                    let rec = if rec.role.is_some() && matches!(state, "exited" | "gone") {
-                        ended.push(rec.id.clone());
-                        SessionRec { role: None, ..rec }
-                    } else {
-                        rec
-                    };
-                    // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
-                    let rec = SessionRec { status_token: None, ..rec };
-                    proto::SessionView { rec, state: state.into(), exit, status: statuses.next().flatten(), activity }
-                })
-                .collect();
-            // 書けなくても一覧は返す(画面が毎秒読むので、一覧ごと出なくならないように。次の一覧で書き直す)
-            if !ended.is_empty()
-                && let Err(e) = with_sessions(core, move |s, _| ended.iter().try_for_each(|id| s.clear_role(id))).await
-            {
-                eprintln!("garenne: 終わったセッションの役を外せない: {e:#}");
-            }
-            Ok(Response { ok: true, sessions: Some(views), ..Default::default() })
-        }
+        Op::Sessions => Ok(Response { ok: true, sessions: Some(views(core).await?), ..Default::default() }),
         Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token, wrapper_pid } => {
             if from.is_some() {
                 bail!("エージェントの中からは届け出られない");
@@ -932,6 +982,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
     drop(store);
     // 状態が変わったことを、follow している呼び手に流す(受け手がいなくても構わない)
     let _ = core.changed.send(status.clone());
+    core.touch();
     // Codex には、決まった文面の声かけを Codex 自身のキューに積む(PTY には打ち込まない。いつ取り出すかは
     // Codex が自分の本当の状態で決める)。積むのに失敗しても、知らせは記録にあり、画面に出るので、頼みは成功とする
     if let Some((session, thread)) = queue {
@@ -1128,5 +1179,160 @@ async fn follow(
         if wr.write_all(s.as_bytes()).await.is_err() {
             return Ok(());
         }
+    }
+}
+
+/// 画面用の口:一覧が変わったと知らされてから作り直すまで待つ間(続けて変わったものをまとめる)
+const SCREEN_SETTLE: Duration = Duration::from_millis(20);
+/// 画面用の口:知らせが無くても一覧を作り直す間(ラッパーが殺されたシェルのペインのエージェントや、見張れない前の版の
+/// 持ち手のセッションは、変わっても知らせが来ないので)。作り直して同じなら流さない
+const SCREEN_REFRESH: Duration = Duration::from_secs(5);
+
+/// 画面用の口の1つのつなぎ。頼みを1行ずつ読み、答えと一覧を1行ずつ書く(書くのは1つの作業にまとめる)
+async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<()> {
+    use crate::screen::{Describe, MIN_REVISION, REVISION, Reply, ScreenMessage, ScreenOp, ScreenRequest};
+    match stream.peer_cred() {
+        Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
+        _ => return Ok(()),
+    }
+    let (rd, mut wr) = stream.into_split();
+    let (tx, mut out) = tokio::sync::mpsc::channel::<ScreenMessage>(64);
+    tokio::spawn(async move {
+        while let Some(m) = out.recv().await {
+            let Ok(mut line) = serde_json::to_string(&m) else { continue };
+            line.push('\n');
+            if wr.write_all(line.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+    });
+    let reply = |r: Reply| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(ScreenMessage::Reply(r)).await;
+        }
+    };
+    let mut rd = BufReader::new(rd);
+    let mut hello = false;
+    let mut sub: Option<tokio::task::JoinHandle<()>> = None;
+    let res = loop {
+        let mut raw = Vec::new();
+        match (&mut rd).take(MAX_LINE).read_until(b'\n', &mut raw).await {
+            Ok(0) => break Ok(()),
+            Ok(_) if !raw.ends_with(b"\n") && raw.len() as u64 >= MAX_LINE => {
+                reply(Reply::err(0, "頼みの行が長すぎる")).await;
+                break Ok(());
+            }
+            Ok(_) => {}
+            Err(e) => break Err(e.into()),
+        }
+        let req: ScreenRequest = match serde_json::from_slice(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                // 読めなくても、番号が読めれば番号を付けて断る
+                let id = serde_json::from_slice::<serde_json::Value>(&raw).ok().and_then(|v| v.get("id")?.as_u64());
+                reply(Reply::err(id.unwrap_or(0), format!("頼みが読めない: {e}"))).await;
+                continue;
+            }
+        };
+        let id = req.id;
+        let op = match req.op {
+            ScreenOp::Describe => {
+                let d = Describe { revision: REVISION, min_revision: MIN_REVISION, schema: crate::screen::schema() };
+                reply(Reply { id, ok: true, describe: Some(d), ..Default::default() }).await;
+                continue;
+            }
+            ScreenOp::Hello { revision } => {
+                if (MIN_REVISION..=REVISION).contains(&revision) {
+                    hello = true;
+                    reply(Reply { id, ok: true, ..Default::default() }).await;
+                } else {
+                    let msg = format!("口の版が合わない(本体は {MIN_REVISION}〜{REVISION}、画面は {revision})");
+                    reply(Reply::err(id, msg)).await;
+                }
+                continue;
+            }
+            _ if !hello => {
+                reply(Reply::err(id, "先に hello で版を伝える")).await;
+                continue;
+            }
+            ScreenOp::Subscribe => {
+                // 答えを先に書いてから流し始める(一覧より前に、購読の答えが届くように)。もう流していれば、止めて
+                // 流し直す(送り直した画面にも、最初に今の一覧が届くように)
+                reply(Reply { id, ok: true, ..Default::default() }).await;
+                if let Some(old) = sub.take() {
+                    old.abort();
+                }
+                sub = Some(tokio::spawn(screen_subscribe(core.clone(), tx.clone())));
+                continue;
+            }
+            ScreenOp::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role } => {
+                Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role }
+            }
+            ScreenOp::Stop { session } => Op::Stop { id: session },
+            ScreenOp::SetRole { session, role } => Op::SetRole { id: session, role },
+            ScreenOp::Peek { session } => Op::Peek { session },
+        };
+        // 立てるのは時間がかかるので、ほかの頼みを待たせないよう、別の作業で答える。画面からの頼みは人の頼み
+        let (core, tx) = (core.clone(), tx.clone());
+        tokio::spawn(async move {
+            let res = if matches!(op, Op::Peek { .. }) {
+                let c = core.clone();
+                let req = Request { v: proto::VERSION, from: None, data: None, op };
+                match tokio::task::spawn_blocking(move || answer(&c, req)).await {
+                    Ok(r) => r,
+                    Err(e) => Err(anyhow::anyhow!("本体の中で失敗した: {e}")),
+                }
+            } else {
+                sessions_op(&core, op, None).await
+            };
+            let r = match res {
+                Ok(r) if r.ok => Reply {
+                    id,
+                    ok: true,
+                    session: r.session,
+                    role: r.role,
+                    unassigned: r.unassigned,
+                    notices: r.notices,
+                    ..Default::default()
+                },
+                Ok(r) => Reply::err(id, r.error.unwrap_or_default()),
+                Err(e) => Reply::err(id, format!("{e:#}")),
+            };
+            let _ = tx.send(ScreenMessage::Reply(r)).await;
+        });
+    };
+    if let Some(s) = sub {
+        s.abort();
+    }
+    res
+}
+
+/// 画面に一覧を流し続ける。最初は今の一覧で、あとは変わったと知らされるたびに作り直し、前に流したものと違えば流す
+async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sender<crate::screen::ScreenMessage>) {
+    use crate::screen::{ScreenMessage, Snapshot};
+    let mut changed = core.screen.subscribe();
+    let mut last: Option<Snapshot> = None;
+    loop {
+        // 作り直す前に印を付ける(作り直しているあいだの変化は、次の回で拾う)
+        changed.borrow_and_update();
+        match views(&core).await {
+            Ok(sessions) => {
+                let snap = Snapshot { sessions };
+                if last.as_ref() != Some(&snap) {
+                    let msg = ScreenMessage::Snapshot(Snapshot { sessions: snap.sessions.clone() });
+                    if tx.send(msg).await.is_err() {
+                        return;
+                    }
+                    last = Some(snap);
+                }
+            }
+            Err(e) => eprintln!("garenne: 画面に流す一覧を作れない: {e:#}"),
+        }
+        tokio::select! {
+            r = changed.changed() => if r.is_err() { return; },
+            _ = tokio::time::sleep(SCREEN_REFRESH) => {}
+        }
+        tokio::time::sleep(SCREEN_SETTLE).await;
     }
 }
