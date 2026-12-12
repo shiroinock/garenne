@@ -1069,6 +1069,10 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             let Some(p) = core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) else {
                 bail!("立て直しの頼みが無い: {id}");
             };
+            // 古い頼み(ほかの付け替えに道を譲ったあとのもの)は使わない(あとで人が付けた役を上書きしないように)
+            if crate::store::now_ms() >= p.asked_ms + RELAUNCH_HOLD_MS {
+                bail!("立て直しの頼みが古い: {id}");
+            }
             let rec = with_sessions(core, {
                 let id = id.clone();
                 move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
@@ -1194,6 +1198,8 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 Ok((prev, s.set_role(&id, role)?))
             })
             .await?;
+            // ふつうの付け替えが通ったら、残っていた立て直しの頼みは捨てる(あとで立て直したときに、この役を上書きしない)
+            core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(&target);
             let mut left = unassigned.clone().into_iter().collect::<Vec<_>>();
             if prev == Some(crate::session::Role::Desk) && role != Some(crate::session::Role::Desk) {
                 left.push(target);

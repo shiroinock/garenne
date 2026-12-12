@@ -407,7 +407,9 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
         };
         // 立て直しの途中の印は、頼みを下ろすより先に立てる(あいだに届いた頼みを落とさないように)
         RELAUNCHING.store(true, std::sync::atomic::Ordering::SeqCst);
-        if !RELAUNCH.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        // 立て直すのは、頼みでラッパーが送った SIGTERM で終わったとき(終了コード 143)だけ。人が終えかけたところに
+        // 頼みが当たったもの(`/exit` などで 0 で終わる)は、立て直さない
+        if !RELAUNCH.swap(false, std::sync::atomic::Ordering::SeqCst) || code != 128 + libc::SIGTERM {
             RELAUNCHING.store(false, std::sync::atomic::Ordering::SeqCst);
             break code;
         }
