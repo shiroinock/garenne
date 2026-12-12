@@ -116,6 +116,14 @@ pub enum Op {
     Sessions,
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない(人が画面やターミナルで見るため)
     Peek { session: String },
+    // TakeSummary も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 呼び手が窓口なら、SummaryShown で渡したとしたあと新しく届いた知らせがあるときだけ、済んでいない知らせの要約を
+    /// `summary` に返す(Codex の UserPromptSubmit の hook が、人の送信に添えるため)。答えの status の arrived を、
+    /// 添えたあと SummaryShown で返す
+    TakeSummary,
+    /// TakeSummary の要約を出せた:届いた数 `upto` までを渡したとする(hook は1回ずつ別のプロセスで、どこまで添えたかを
+    /// 持てないので、本体が持つ。本体を立て直すと、もう一度渡す。出す前に期限が切れたら呼ばず、次に添え直す)
+    SummaryShown { upto: u64 },
     /// 本体が立てたセッションを止める
     Stop { id: String },
     // Adopt と Release は足しただけで、ほかの頼みの形は変えていないので、口の版は上げない
@@ -218,6 +226,9 @@ pub struct Response {
     /// ScreenSocket の答え:画面用の口のソケットの場所
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<String>,
+    /// TakeSummary の答え:添える要約(渡すものが無ければ無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 impl Response {

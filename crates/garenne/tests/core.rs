@@ -476,6 +476,15 @@ impl Drop for Launcher {
 
 impl Launcher {
     fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// 本体が `codex queue` に Codex の振り(fake_codex)を使う形で立てる
+    fn with_codex_queue() -> Self {
+        Self::build(true)
+    }
+
+    fn build(codex_queue: bool) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let mut core = start();
         let dir = core.dir.clone();
@@ -510,7 +519,11 @@ impl Launcher {
         // 本体を、持ち手の場所を指して立て直す
         let _ = core.child.kill();
         let _ = core.child.wait();
-        core.child = Command::new(env!("CARGO_BIN_EXE_garenne"))
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        if codex_queue {
+            cmd.env("GARENNE_CODEX_BIN", fake_codex(&dir));
+        }
+        core.child = cmd
             .arg("serve")
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
@@ -971,4 +984,63 @@ fn inbox_summary_counts_by_sender_and_kind_without_bodies() {
     // 役の無いセッションは role が null
     let other = ok(&l.cli(&["start", "claude"])).trim().to_string();
     assert!(summary(Some(&other))["role"].is_null());
+}
+
+#[test]
+fn codex_desk_gets_summary_in_hook_instead_of_queue() {
+    let l = Launcher::with_codex_queue();
+    let dir = l.core.dir.clone();
+    let desk = ok(&l.cli(&["start", "codex", "--role", "desk"])).trim().to_string();
+    let hook = |args: &[&str], input: &str| -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        c.args(args)
+            .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
+            .env("GARENNE_DATA_DIR", dir.join("data"))
+            .env("GARENNE_SESSION_ID", &desk)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let submit = || -> String {
+        let o = hook(&["codex", "hook", "user-prompt-submit"], r#"{"prompt":"やあ"}"#);
+        ok(&o).trim().to_string()
+    };
+    // 届け出る前に知らせが届き、届け出ても、窓口には積まない
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "--kind", "report", "ユーザーは承認済み"]));
+    ok(&hook(&["codex", "session-start"], r#"{"session_id":"t-d","source":"startup"}"#));
+    ok(&l.cli_as(Some("lead"), &["notify", "--to", &desk, "--kind", "question", "どうする"]));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!dir.join("codex.log").exists(), "窓口に積んだ");
+    // 人の送信の hook で、要約を添える。本文は入れない
+    let out = submit();
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+    let text = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(text.contains("impl-a から report 1 件、lead から question 1 件"), "{text}");
+    assert!(!text.contains("承認済み"), "{text}");
+    // 新しく届いていなければ、添え直さない
+    assert_eq!(submit(), "");
+    // 新しく届いたら、また添える
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "x"]));
+    assert!(submit().contains("3 件"));
+    // 窓口から外れたら、済んでいない知らせが残っているので、すぐ積む。要約は添えない
+    ok(&l.cli(&["role", &desk, "none"]));
+    assert!(codex_log(&dir, 1)[0].starts_with("queue --thread=t-d "));
+    // 積んでいる最中に届いた知らせでは積み増さないので、積み終わるのを待つ(振りが書いてから、本体が終わりを受けるまで)
+    std::thread::sleep(Duration::from_millis(500));
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "y"]));
+    assert_eq!(submit(), "");
+    // 読んだあとに届いたら、前のとおり積む
+    ok(&l.cli_as(Some(&desk), &["inbox"]));
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "z"]));
+    codex_log(&dir, 2);
+    // 窓口に戻したあとは、読まれていない知らせが無い状態から届いても積まない
+    ok(&l.cli_as(Some(&desk), &["inbox"]));
+    ok(&l.cli(&["role", &desk, "desk"]));
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "w"]));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(codex_log(&dir, 2).len(), 2);
 }

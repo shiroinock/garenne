@@ -276,6 +276,27 @@ async fn run() -> Result<()> {
                 CodexHookEvent::Stop | CodexHookEvent::Interrupt => status(State::Idle, None, None, None),
             };
             garenne::status::send(st).await;
+            // 窓口なら、人の送信に、本体が作った要約(送り手・種類・件数。本文は入れない)を添える。窓口かと、前に
+            // 添えたあと新しく届いたかは、本体が決める。聞けなければ添えない(hook の失敗で Codex を止めないように)
+            if matches!(event, CodexHookEvent::UserPromptSubmit)
+                && client::caller_session().is_some()
+                && let Ok(Ok((res, _))) =
+                    tokio::time::timeout(std::time::Duration::from_secs(3), client::request(&sock, Op::TakeSummary))
+                        .await
+                && let Some(text) = res.summary
+            {
+                let out = serde_json::json!({
+                    "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": text }
+                });
+                println!("{out}");
+                // 出せたあとで、渡したとする(出す前に期限が切れたら、次の送信で添え直す)
+                if std::io::Write::flush(&mut std::io::stdout()).is_ok()
+                    && let Some(st) = res.status
+                {
+                    let shown = client::request(&sock, Op::SummaryShown { upto: st.arrived });
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), shown).await;
+                }
+            }
             return Ok(());
         }
         Cmd::Codex { cmd: CodexCmd::SessionStart } => {

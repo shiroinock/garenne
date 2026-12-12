@@ -24,7 +24,7 @@ struct Core {
     /// `codex queue` の進み具合(1本の作業スレッドが順に呼ぶ)
     queue: Arc<CodexQueue>,
     /// 本体が立てたセッションの記録
-    sessions: Mutex<crate::session::Sessions>,
+    sessions: Arc<Mutex<crate::session::Sessions>>,
     /// 本体のソケットとデータの置き場(立てるセッションに渡す)
     sock: PathBuf,
     data_dir: PathBuf,
@@ -34,6 +34,8 @@ struct Core {
     mirror: Mutex<std::collections::HashMap<String, Mirror>>,
     /// 画面に流す一覧が変わったかもしれないときに増やす数(画面用の口の購読がこれを見て、一覧を作り直す)
     screen: tokio::sync::watch::Sender<u64>,
+    /// TakeSummary で、セッションごとに、ここまでに届いた知らせの要約を渡した(本体の中だけに持つ)
+    summarized: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 /// 持ち手1つぶんの一覧の写し
@@ -290,10 +292,10 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         .into_os_string()
         .into_string()
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
-    let sessions = Mutex::new(crate::session::Sessions::load(&data)?);
+    let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
     let core = Arc::new(Core {
-        sessions,
+        sessions: sessions.clone(),
         sock: sock.to_path_buf(),
         data_dir,
         screen_sock: screen.is_some().then(|| screen_sock.clone()),
@@ -301,9 +303,10 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         changed: broadcast::channel(256).0,
         data: data_name,
         codex: crate::codex::find_codex(),
-        queue: CodexQueue::start(sock.to_string_lossy().into_owned(), data_for_nudge.clone()),
+        queue: CodexQueue::start(sock.to_string_lossy().into_owned(), data_for_nudge.clone(), sessions.clone()),
         mirror: Default::default(),
         screen: tokio::sync::watch::channel(0).0,
+        summarized: Default::default(),
     });
     // 記録にある持ち手と、これから立てる既定の持ち手を見張る(終わったセッションの役を、一覧を待たずに外すため)
     {
@@ -785,6 +788,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 }
             }
             watch_pty(core, &pty_sock_s);
+            requeue_left_desk(core, unassigned.clone().into_iter().collect()).await;
             Ok(Response { ok: true, session: Some(id), role, unassigned, ..Default::default() })
         }
         Op::Sessions => Ok(Response { ok: true, sessions: Some(views(core).await?), ..Default::default() }),
@@ -955,10 +959,42 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     bail!("持ち手で動いていないセッションには役を付けられない: {id}");
                 }
             }
-            let unassigned = with_sessions(core, move |s, _| s.set_role(&id, role)).await?;
+            let target = id.clone();
+            let (prev, unassigned) = with_sessions(core, move |s, _| {
+                let prev = s.get(&id).and_then(|r| r.role);
+                Ok((prev, s.set_role(&id, role)?))
+            })
+            .await?;
+            let mut left = unassigned.clone().into_iter().collect::<Vec<_>>();
+            if prev == Some(crate::session::Role::Desk) && role != Some(crate::session::Role::Desk) {
+                left.push(target);
+            }
+            requeue_left_desk(core, left).await;
             Ok(Response { ok: true, unassigned, ..Default::default() })
         }
         _ => unreachable!(),
+    }
+}
+
+/// 窓口から外れた Codex のセッションに、済んでいない知らせがあれば声かけを積む(窓口のあいだは積まず、外れたあとは
+/// 済んでいない知らせが無い状態から届いたときにしか積まないので、ここで積まないと、知らせが残ったまま止まる)
+async fn requeue_left_desk(core: &Arc<Core>, ids: Vec<String>) {
+    let Some(bin) = core.codex.clone() else { return };
+    for id in ids {
+        let c = core.clone();
+        let got = tokio::task::spawn_blocking(move || {
+            let mut store = c.lock();
+            let st = store.status(&id)?;
+            let thread = if st.arrived > st.read { store.codex_thread(&id)? } else { None };
+            anyhow::Ok(thread.map(|t| (id, t)))
+        })
+        .await;
+        match got {
+            Ok(Ok(Some((id, thread)))) => core.queue.push(bin.clone(), id, thread),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => eprintln!("garenne: 窓口から外れたセッションの知らせを確かめられない: {e:#}"),
+            Err(e) => eprintln!("garenne: 窓口から外れたセッションの知らせを確かめられない: {e}"),
+        }
     }
 }
 
@@ -967,14 +1003,20 @@ fn need_from(from: &Option<String>, what: &str) -> Result<String> {
 }
 
 fn answer(core: &Core, req: Request) -> Result<Response> {
-    // Peek には、見たセッションの役も添える(mod が、窓口かを知るため)。知らせの記録の鍵を取る前に読む
-    // (セッションの記録の鍵と重ねて取らないように)
+    // 役は、知らせの記録の鍵を取る前に読む(セッションの記録の鍵と重ねて取らないように)
+    let role_of = |id: &str| core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(id).and_then(|r| r.role);
+    // Peek には、見たセッションの役も添える(mod が、窓口かを知るため)
     let peek_role = match &req.op {
-        Op::Peek { session } => {
-            core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(session).and_then(|r| r.role)
-        }
+        Op::Peek { session } => role_of(session),
         _ => None,
     };
+    // 窓口には、Codex のキューに声かけを積まない(人が次に送ったときに、要約を添える)
+    let desk = match (&req.op, &req.from) {
+        (Op::Notify { to, .. }, _) => role_of(to) == Some(crate::session::Role::Desk),
+        (Op::RegisterCodex { .. } | Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
+        _ => false,
+    };
+    let mut summary = None;
     let mut store = core.lock();
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
@@ -991,7 +1033,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
             // 知らせごとに積むと、読むものの無いターンが続く)
             // 直前に積めなかったセッションには、次の知らせで積み直す(声かけが無いまま止まらないように)
-            if st.arrived - st.read == 1 || core.queue.failed(&to) {
+            if !desk && (st.arrived - st.read == 1 || core.queue.failed(&to)) {
                 queue = store.codex_thread(&to)?.map(|t| (to.clone(), t));
             }
             (st, None)
@@ -1024,7 +1066,26 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             }
             let me = need_from(&req.from, "Codex の届け出")?;
             let (st, q) = store.register_codex(&me, &thread)?;
-            queue = q.map(|t| (me, t));
+            queue = if desk { None } else { q.map(|t| (me, t)) };
+            (st, None)
+        }
+        Op::TakeSummary => {
+            let me = need_from(&req.from, "要約を受け取るの")?;
+            let (n, st) = store.peek_unread(&me)?;
+            if desk {
+                let mark = core.summarized.lock().unwrap_or_else(|e| e.into_inner()).get(&me).copied();
+                if mark.is_none_or(|m| st.arrived > m) && !n.is_empty() {
+                    summary = proto::summarize(&n);
+                }
+            }
+            (st, None)
+        }
+        Op::SummaryShown { upto } => {
+            let me = need_from(&req.from, "要約を渡した知らせ")?;
+            let st = store.status(&me)?;
+            let mut marks = core.summarized.lock().unwrap_or_else(|e| e.into_inner());
+            let m = marks.entry(me).or_default();
+            *m = (*m).max(upto.min(st.arrived));
             (st, None)
         }
         Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
@@ -1053,7 +1114,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             None => eprintln!("garenne: 本体の PATH に codex が無いので、声かけを積めない({session})"),
         }
     }
-    Ok(Response { ok: true, status: Some(status), notices, role: peek_role, ..Default::default() })
+    Ok(Response { ok: true, status: Some(status), notices, role: peek_role, summary, ..Default::default() })
 }
 
 /// `codex queue` の期限(固まっても、スレッドとプロセスが溜まり続けないように)
@@ -1076,8 +1137,8 @@ struct QueueState {
 }
 
 impl CodexQueue {
-    /// `sock` と `data` は、声かけの文面に入れるこの本体の場所
-    fn start(sock: String, data: String) -> Arc<Self> {
+    /// `sock` と `data` は、声かけの文面に入れるこの本体の場所。`sessions` は、積む直前に役を確かめるのに使う
+    fn start(sock: String, data: String, sessions: Arc<Mutex<crate::session::Sessions>>) -> Arc<Self> {
         let (tx, rx) = std::sync::mpsc::channel::<(std::path::PathBuf, String, String)>();
         let state: Arc<Mutex<QueueState>> = Arc::default();
         let st = state.clone();
@@ -1089,6 +1150,13 @@ impl CodexQueue {
                 for attempt in 0..CODEX_QUEUE_TRIES {
                     if attempt > 0 {
                         std::thread::sleep(CODEX_QUEUE_RETRY);
+                    }
+                    // 積む直前に、窓口になっていたら積まない(待つあいだに人が窓口にしたなど。窓口には要約を添える)
+                    let desk = sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&session).and_then(|r| r.role)
+                        == Some(crate::session::Role::Desk);
+                    if desk {
+                        ok = true;
+                        break;
                     }
                     ok = run_codex_queue(&bin, &session, &thread, &sock, &data);
                     if ok {
