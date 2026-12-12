@@ -891,3 +891,33 @@ fn screen_socket_pushes_the_list_and_takes_requests() {
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(s.ask(serde_json::json!({"op": "describe"}))["ok"], true);
 }
+
+#[test]
+fn notify_to_role_reaches_the_single_holder() {
+    let l = Launcher::new();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let lead = ok(&l.cli(&["start", "claude", "--role", "lead"])).trim().to_string();
+    // 役で宛てると、その役のセッションに置き、置いた先の ID を出す
+    let o = l.cli_as(Some(&lead), &["notify", "--to-role", "desk", "--kind", "report", "できた"]);
+    assert_eq!(ok(&o).trim(), desk);
+    let peek = |id: &str| -> Vec<serde_json::Value> {
+        serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", id, "--json"]))).unwrap()
+    };
+    let got = peek(&desk);
+    assert_eq!((got.len(), got[0]["from"].as_str(), got[0]["body"].as_str()), (1, Some(lead.as_str()), Some("できた")));
+    assert!(peek(&lead).is_empty());
+    // その役のセッションが無ければ断る
+    let o = l.cli_as(Some(&lead), &["notify", "--to-role", "implement", "x"]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("implement のセッションが無い"), "{o:?}");
+    // 同じ役が2つあれば、取り違えないよう断る
+    let lead2 = ok(&l.cli(&["start", "claude", "--role", "lead"])).trim().to_string();
+    let o = l.cli_as(Some(&desk), &["notify", "--to-role", "lead", "x"]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(err.contains(&lead) && err.contains(&lead2), "{err}");
+    assert!(peek(&lead).is_empty() && peek(&lead2).is_empty());
+    // --to と --to-role は、どちらか一方
+    assert!(!l.cli(&["notify", "--to", &desk, "--to-role", "desk", "x"]).status.success());
+    assert!(!l.cli(&["notify", "x"]).status.success());
+}

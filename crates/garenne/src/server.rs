@@ -924,7 +924,28 @@ fn need_from(from: &Option<String>, what: &str) -> Result<String> {
     from.clone().with_context(|| format!("{what}は、セッションからしか頼めない({} が無い)", crate::SESSION_ENV))
 }
 
+/// 役 `role` を持つ、止まっていないセッションの ID。ちょうど1つでなければ断る
+fn holder_of(core: &Core, role: crate::session::Role) -> Result<String> {
+    let s = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    let ids: Vec<&str> = s.all().filter(|r| r.role == Some(role) && !r.stopped).map(|r| r.id.as_str()).collect();
+    match ids.as_slice() {
+        [id] => Ok(id.to_string()),
+        [] => bail!("役 {} のセッションが無い", role.name()),
+        _ => bail!("役 {} のセッションが {} つある({})。--to で ID を指す", role.name(), ids.len(), ids.join("・")),
+    }
+}
+
 fn answer(core: &Core, req: Request) -> Result<Response> {
+    // 役で宛てた知らせは、先に宛て先の ID に読み替える(記録の鍵を取る前に。セッションの記録の鍵と重ねて取らないように)
+    let Request { v, from, data, op } = req;
+    let (op, resolved) = match op {
+        Op::NotifyRole { role, kind, body } => {
+            let to = holder_of(core, role)?;
+            (Op::Notify { to: to.clone(), kind, body }, Some(to))
+        }
+        op => (op, None),
+    };
+    let req = Request { v, from, data, op };
     let mut store = core.lock();
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
@@ -980,6 +1001,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
         Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
         Op::Follow { .. }
+        | Op::NotifyRole { .. }
         | Op::ScreenSocket
         | Op::Start { .. }
         | Op::Sessions
@@ -1002,7 +1024,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             None => eprintln!("garenne: 本体の PATH に codex が無いので、声かけを積めない({session})"),
         }
     }
-    Ok(Response { ok: true, status: Some(status), notices, ..Default::default() })
+    Ok(Response { ok: true, status: Some(status), notices, session: resolved, ..Default::default() })
 }
 
 /// `codex queue` の期限(固まっても、スレッドとプロセスが溜まり続けないように)
