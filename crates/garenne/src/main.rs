@@ -360,6 +360,7 @@ async fn run() -> Result<()> {
             let notices = res.notices.unwrap_or_default();
             let out = serde_json::json!({
                 "role": res.role,
+                "arrived": res.status.as_ref().map(|s| s.arrived),
                 "unread": notices.len(),
                 "text": garenne::proto::summarize(&notices),
             });

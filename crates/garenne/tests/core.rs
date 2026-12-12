@@ -960,7 +960,7 @@ fn inbox_summary_counts_by_sender_and_kind_without_bodies() {
     ok(&l.cli_as(Some("lead"), &["notify", "--to", &desk, "--kind", "question", "どうする?"]));
     let v = summary(None);
     let text = v["text"].as_str().unwrap();
-    assert_eq!(v["unread"].as_u64(), Some(3));
+    assert_eq!((v["unread"].as_u64(), v["arrived"].as_u64()), (Some(3), Some(3)));
     assert!(text.contains("3 件") && text.contains("impl-a から report 2 件、lead から question 1 件"), "{text}");
     // 本文は入れない
     assert!(!text.contains("承認済み") && !text.contains("どうする"), "{text}");
