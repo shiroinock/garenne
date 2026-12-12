@@ -967,6 +967,14 @@ fn need_from(from: &Option<String>, what: &str) -> Result<String> {
 }
 
 fn answer(core: &Core, req: Request) -> Result<Response> {
+    // Peek には、見たセッションの役も添える(mod が、窓口かを知るため)。知らせの記録の鍵を取る前に読む
+    // (セッションの記録の鍵と重ねて取らないように)
+    let peek_role = match &req.op {
+        Op::Peek { session } => {
+            core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(session).and_then(|r| r.role)
+        }
+        _ => None,
+    };
     let mut store = core.lock();
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
@@ -1045,7 +1053,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             None => eprintln!("garenne: 本体の PATH に codex が無いので、声かけを積めない({session})"),
         }
     }
-    Ok(Response { ok: true, status: Some(status), notices, ..Default::default() })
+    Ok(Response { ok: true, status: Some(status), notices, role: peek_role, ..Default::default() })
 }
 
 /// `codex queue` の期限(固まっても、スレッドとプロセスが溜まり続けないように)

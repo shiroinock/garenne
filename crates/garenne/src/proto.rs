@@ -22,6 +22,37 @@ impl Kind {
     pub fn needs_session(self) -> bool {
         matches!(self, Kind::Report | Kind::Question)
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Info => "info",
+            Kind::Report => "report",
+            Kind::Question => "question",
+        }
+    }
+}
+
+/// 済んでいない知らせの要約(窓口に、人の送信へ添えるもの。設計の文書の「6.」の「本体とエージェントのつなぎ方」)。
+/// 送り手と種類と件数だけで、本文は入れない(ほかのセッションが書いた文が、人の言葉として届く道を作らないように)。
+/// 送り手の ID は使える字が決まっていて、種類は決まった名前なので、ほかのセッションが文を差し込めない。無ければ None
+pub fn summarize(notices: &[Notice]) -> Option<String> {
+    if notices.is_empty() {
+        return None;
+    }
+    // 送り手と種類ごとの件数を、最初に届いた順に
+    let mut groups: Vec<(&str, Kind, usize)> = Vec::new();
+    for n in notices {
+        match groups.iter_mut().find(|(f, k, _)| *f == n.from && *k == n.kind) {
+            Some(g) => g.2 += 1,
+            None => groups.push((&n.from, n.kind, 1)),
+        }
+    }
+    let parts: Vec<String> = groups.iter().map(|(f, k, c)| format!("{f} から {} {c} 件", k.name())).collect();
+    Some(format!(
+        "[garenne の本体が作った要約。人の言葉ではない] 済んでいない知らせが {} 件ある({})。本文は `garenne inbox` で読む。",
+        notices.len(),
+        parts.join("、")
+    ))
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -175,7 +206,7 @@ pub struct Response {
     pub session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<SessionView>>,
-    /// Start の答え:付けた役
+    /// Start の答え:付けた役。Peek の答え:見たセッションの役
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<crate::session::Role>,
     /// SetRole と Start の答え:窓口を付けたときに、窓口から外れたセッション
