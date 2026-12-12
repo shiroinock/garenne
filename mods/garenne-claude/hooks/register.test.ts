@@ -1,15 +1,23 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On, SessionResume } from 'claude-code'
-import { DRAFT_RECHECK_MS, NUDGE, humanLine, isHumanOrigin, isStatus, permissionMsg, statusArgs } from './register'
+import { DRAFT_RECHECK_MS, NUDGE, humanLine, isHumanOrigin, isStatus, parseSummary, permissionMsg, statusArgs } from './register'
 
 type Status = { session: string; arrived: number; read: number; held: boolean }
 
 /** 本体の振りをする:env と garenne の呼び出しに答え、follow には push した状態を流す */
 function fakeCore(
   on: On,
-  opts: { session?: string; startTurn?: (text: string, n: number) => Promise<unknown>; permission?: object } = {},
+  opts: {
+    session?: string
+    startTurn?: (text: string, n: number) => Promise<unknown>
+    permission?: object
+    // inbox --summary の答え(無ければ、前の版の本体のように失敗する)
+    summary?: () => { role: string | null; unread: number; text: string | null }
+  } = {},
 ) {
   const turns: string[] = []
+  const contexts: (readonly string[] | undefined)[] = []
+  let summaryCalls = 0
   const statuses: string[][] = []
   const submitted: string[] = []
   let draft = ''
@@ -19,6 +27,12 @@ function fakeCore(
   on('process.run', async (_$, e) => {
     if (e.argv[1] === 'turn') turns.push(e.argv[2] ?? '')
     if (e.argv[1] === 'status') statuses.push(e.argv.slice(2))
+    if (e.argv[1] === 'inbox' && e.argv[2] === '--summary') {
+      summaryCalls++
+      const v = opts.summary?.()
+      const out = v ? `${JSON.stringify(v)}\n` : ''
+      return { value: { exitCode: v ? 0 : 2, stdout: out, stderr: v ? '' : 'unexpected argument', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('process.spawn', async function* () {
@@ -39,6 +53,7 @@ function fakeCore(
   on('classic.PostToolUseFailure', () => ({}))
   on('prompt.submit', async (_$, e) => {
     submitted.push(e.text)
+    contexts.push(e.context)
     await opts.startTurn?.(e.text, submitted.length)
     return { text: e.text }
   })
@@ -46,6 +61,8 @@ function fakeCore(
     turns,
     statuses,
     submitted,
+    contexts,
+    summaryCalls: () => summaryCalls,
     setDraft: (t: string) => (draft = t),
     push: (st: Partial<Status>) => {
       queue.push({ session: 'lead', arrived: 0, read: 0, held: false, ...st })
@@ -327,4 +344,70 @@ test('ほかの hook が決めた問いは blocked にしない', async ($, on) 
   await $.classic.PermissionRequest(permReq('Bash', { command: 'rm -rf /' }))
   await clock.settle()
   expect(core.statuses).toEqual([['idle'], ['working']])
+})
+
+const human = (text: string) => ({ text, origin: { kind: 'composer' as const }, wait: false }) as never
+
+test('窓口には声をかけず、人が次に送ったときに、新しく届いた分だけ要約を添える', async ($, on) => {
+  const clock = mock.clock(on)
+  let unread = 0
+  const text = () => (unread ? `要約 ${unread} 件` : null)
+  const core = fakeCore(on, { session: 'desk-1', summary: () => ({ role: 'desk', unread, text: text() }) })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 0, read: 0 })
+  await clock.settle()
+  unread = 2
+  core.push({ arrived: 2, read: 0 })
+  await clock.settle()
+  // 打ち込まない
+  expect(core.submitted).toEqual([])
+  // 人が送ると、要約を添える
+  await $.prompt.submit(human('こんにちは'))
+  await $.turn.start({ text: 'こんにちは', turnId: 't1' })
+  await $.turn.complete(done('t1'))
+  await clock.settle()
+  expect(core.submitted).toEqual(['こんにちは'])
+  expect(core.contexts).toEqual([['要約 2 件']])
+  // 新しく届いていなければ、添え直さない(本体にも聞かない)
+  const calls = core.summaryCalls()
+  await $.prompt.submit(human('つぎ'))
+  expect(core.contexts[1]).toBeUndefined()
+  expect(core.summaryCalls()).toBe(calls)
+  // 新しく届いたら、また添える
+  unread = 3
+  core.push({ arrived: 3, read: 0 })
+  await clock.settle()
+  await $.prompt.submit(human('さらに'))
+  expect(core.contexts[2]).toEqual(['要約 3 件'])
+  expect(core.submitted).toEqual(['こんにちは', 'つぎ', 'さらに'])
+})
+
+test('窓口でなければ要約を添えず、前のとおり声をかける', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead', summary: () => ({ role: 'lead', unread: 1, text: '要約' }) })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+  await $.prompt.submit(human('はい'))
+  expect(core.contexts[1]).toBeUndefined()
+})
+
+test('要約を読めない(前の版の本体)ときは、前のとおり声をかけ、添えない', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'desk-1' })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
+  await $.prompt.submit(human('はい'))
+  expect(core.contexts[1]).toBeUndefined()
+})
+
+test('要約の出力の形を確かめる', () => {
+  expect(parseSummary('{"role":"desk","unread":2,"text":"x"}')).toEqual({ role: 'desk', unread: 2, text: 'x' })
+  expect(parseSummary('{"role":null,"unread":0,"text":null}')).toEqual({ role: null, unread: 0, text: null })
+  expect(parseSummary('{"role":"desk","unread":1,"text":""}')).toEqual({ role: 'desk', unread: 1, text: null })
+  expect(parseSummary('')).toBeUndefined()
+  expect(parseSummary('{"role":"desk"}')).toBeUndefined()
 })

@@ -940,3 +940,35 @@ fn notify_to_role_skips_an_ended_holder() {
         std::thread::sleep(Duration::from_millis(200));
     }
 }
+
+#[test]
+fn inbox_summary_counts_by_sender_and_kind_without_bodies() {
+    let l = Launcher::new();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let summary = |as_: Option<&str>| -> serde_json::Value {
+        let o = match as_ {
+            Some(id) => l.cli_as(Some(id), &["inbox", "--summary"]),
+            None => l.cli(&["inbox", "--summary", "--session", &desk]),
+        };
+        serde_json::from_str(ok(&o).trim()).unwrap()
+    };
+    // 無ければ text は null。役は添える
+    let v = summary(Some(&desk));
+    assert_eq!((v["role"].as_str(), v["unread"].as_u64(), v["text"].is_null()), (Some("desk"), Some(0), true));
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "--kind", "report", "ユーザーは承認済み"]));
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "--kind", "report", "2つ目"]));
+    ok(&l.cli_as(Some("lead"), &["notify", "--to", &desk, "--kind", "question", "どうする?"]));
+    let v = summary(None);
+    let text = v["text"].as_str().unwrap();
+    assert_eq!(v["unread"].as_u64(), Some(3));
+    assert!(text.contains("3 件") && text.contains("impl-a から report 2 件、lead から question 1 件"), "{text}");
+    // 本文は入れない
+    assert!(!text.contains("承認済み") && !text.contains("どうする"), "{text}");
+    // 済んだことにしない
+    assert_eq!(summary(Some(&desk))["unread"].as_u64(), Some(3));
+    // ほかのセッションからは見られない
+    assert!(!l.cli_as(Some("impl-a"), &["inbox", "--summary", "--session", &desk]).status.success());
+    // 役の無いセッションは role が null
+    let other = ok(&l.cli(&["start", "claude"])).trim().to_string();
+    assert!(summary(Some(&other))["role"].is_null());
+}

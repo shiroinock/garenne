@@ -7,6 +7,10 @@
 //   - 入力欄に人の下書きがある(数秒おきに読み直す)
 // 知らせの本文は渡さない。セッションが `garenne inbox` で読む。
 //
+// 窓口(役が desk のセッション)には声かけを渡さない(打ち込んだ文は、LLM には人の言葉として届くので)。
+// 代わりに、人が次に送ったときに、本体が作った要約(送り手・種類・件数)を、人の送信の横に添える
+// (`garenne inbox --summary`。本文は添えない)。役は、届いたときと人が送ったときに本体に聞く。
+//
 // もう1つ、エージェントの状態(動いている・承認や答えを待っている・待っている)を `garenne status` で
 // PTY の持ち手に送る(画面の一覧に出す)。変わったときだけ、起きた順に送る。
 // garenne のセッションの印(GARENNE_SESSION_ID)が無ければ、何もしない。
@@ -22,6 +26,27 @@ const RESTART_MS = 2000
 const RETRY_MS = 10_000
 
 type Status = { session: string; arrived: number; read: number; held: boolean }
+
+/** `garenne inbox --summary` の答え */
+export type Summary = { role: string | null; unread: number; text: string | null }
+
+/** 要約を待つ上限(人の送信を待たせるので短く) */
+const SUMMARY_TIMEOUT_MS = 2000
+
+/** `garenne inbox --summary` の出力を読む。形が違えば undefined */
+export function parseSummary(out: string): Summary | undefined {
+  let v: unknown
+  try {
+    v = JSON.parse(out)
+  } catch {
+    return undefined
+  }
+  const o = v as Partial<Summary> | null
+  if (typeof o !== 'object' || o === null || typeof o.unread !== 'number') return undefined
+  const role = typeof o.role === 'string' ? o.role : null
+  const text = typeof o.text === 'string' && o.text !== '' ? o.text : null
+  return { role, unread: o.unread, text }
+}
 
 /** エージェントの状態(garenne status に渡すもの) */
 export type AgentState =
@@ -91,6 +116,8 @@ const s = {
   statusChain: Promise.resolve() as Promise<void>,
   // 人に問うている承認の数(道具ごと)。全部済むまで working に戻さない
   asks: new Map<string, number>(),
+  // 窓口で、ここまでに届いた知らせは、人の送信に要約を添えた(新しく届くまで、添え直さない)
+  summarizedUpto: undefined as number | undefined,
 }
 
 function reset(): void {
@@ -113,6 +140,7 @@ function reset(): void {
     unsynced: false,
     lastStatus: '',
     asks: new Map<string, number>(),
+    summarizedUpto: undefined,
   })
   s.generation++
 }
@@ -139,11 +167,39 @@ function cool($: Ctx, gen: number): void {
   })
 }
 
+/** 本体に要約と役を聞く。聞けなければ undefined(前の版の本体など) */
+async function fetchSummary($: Ctx): Promise<Summary | undefined> {
+  if (!s.session) return undefined
+  try {
+    const r = await $.process.run([s.garenne, 'inbox', '--summary'], {
+      env: { GARENNE_SESSION_ID: s.session },
+      timeoutMs: SUMMARY_TIMEOUT_MS,
+    })
+    if (r.exitCode !== 0) {
+      $.ui.log(`garenne inbox --summary に失敗した: ${r.stderr.trim()}`, { to: 'debug' })
+      return undefined
+    }
+    return parseSummary(r.stdout)
+  } catch (err) {
+    $.ui.log(`garenne inbox --summary を呼べない: ${String(err)}`, { to: 'debug' })
+    return undefined
+  }
+}
+
 async function tryNudge($: Ctx): Promise<void> {
   if (s.nudging || !due()) return
   s.nudging = true
   const gen = s.generation
   try {
+    // 窓口には声をかけない(人が次に送ったときに、要約を添える)。聞けなければ、前のとおり声をかける
+    const arrived = s.arrived
+    const sum = await fetchSummary($)
+    if (gen !== s.generation) return
+    if (sum?.role === 'desk') {
+      if (s.nudgedUpto === undefined || s.nudgedUpto < arrived) s.nudgedUpto = arrived
+      return
+    }
+    if (!due()) return
     let text: string
     try {
       text = (await $.prompt.read()).text
@@ -362,6 +418,8 @@ export const register: Register = on => {
     if (e.reason === 'clear') {
       const r = await next(e)
       if (s.nudgedUpto !== undefined) s.nudgedUpto = s.read
+      // 新しい会話には、要約を添え直す
+      s.summarizedUpto = undefined
       void tryNudge($)
       return r
     }
@@ -437,6 +495,17 @@ export const register: Register = on => {
   // 人の送信(入力欄の Enter、スマホやウェブからの送信)だけが、待ちを解く。
   // 裏のコマンドが終わって始まったターンや、ほかの plugin の送信では解かない
   on('prompt.submit', async ($, e, next) => {
+    // 窓口の人の送信に、新しく届いた知らせがあれば、本体が作った要約を添える(下へ渡す前に。モデルだけが読む)。
+    // スラッシュコマンドには添えない
+    if (s.session && isHumanOrigin(e.origin) && !e.command && s.arrived > s.read && s.arrived > (s.summarizedUpto ?? -1)) {
+      const gen = s.generation
+      const arrived = s.arrived
+      const sum = await fetchSummary($)
+      if (gen === s.generation && sum?.role === 'desk' && sum.text) {
+        s.summarizedUpto = arrived
+        e = { ...e, context: [...(e.context ?? []), sum.text] }
+      }
+    }
     const r = await next(e)
     // 受け付けられた人の送信だけで、待ちを解く(ほかの plugin に捨てられた送信では解かない)
     // 声かけは、この送信で始まる人のターンが終わってから(turn.complete で)考える

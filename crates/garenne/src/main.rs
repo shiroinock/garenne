@@ -40,7 +40,11 @@ enum Cmd {
         /// 済んだことにせずに見る(画面や人が、セッションに届いた知らせを見るため。--session で宛て先を選ぶ)
         #[arg(long, conflicts_with = "follow")]
         peek: bool,
-        /// --follow と --peek で見るセッション(既定は自分)
+        /// 済んだことにせずに、済んでいない知らせの要約(送り手・種類・件数)と、そのセッションの役を、1行の JSON で出す
+        /// (Claude Code の mod が、窓口の人の送信に要約を添えるのに使う)
+        #[arg(long, conflicts_with_all = ["follow", "peek", "json"])]
+        summary: bool,
+        /// --follow・--peek・--summary で見るセッション(既定は自分)
         #[arg(long)]
         session: Option<String>,
     },
@@ -348,7 +352,21 @@ async fn run() -> Result<()> {
             let (res, _) = client::request(&sock, Op::Peek { session }).await?;
             print_notices(&res.notices.unwrap_or_default(), json, false)
         }
-        Cmd::Inbox { session: Some(_), .. } => bail!("--session は --follow か --peek と使う"),
+        Cmd::Inbox { summary: true, session, .. } => {
+            let session = session
+                .or_else(client::caller_session)
+                .with_context(|| format!("見るセッションが無い(--session か {})", garenne::SESSION_ENV))?;
+            let (res, _) = client::request(&sock, Op::Peek { session }).await?;
+            let notices = res.notices.unwrap_or_default();
+            let out = serde_json::json!({
+                "role": res.role,
+                "unread": notices.len(),
+                "text": garenne::proto::summarize(&notices),
+            });
+            println!("{out}");
+            Ok(())
+        }
+        Cmd::Inbox { session: Some(_), .. } => bail!("--session は --follow・--peek・--summary と使う"),
         Cmd::Inbox { json, .. } => {
             let (res, _) = client::request(&sock, Op::Inbox).await?;
             print_notices(&res.notices.unwrap_or_default(), json, true)
