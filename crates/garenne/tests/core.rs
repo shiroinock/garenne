@@ -1154,6 +1154,8 @@ fn resume_carries_the_id_role_and_unread_notices() {
     ok(&l.cli_as(Some(&a), &["conversation", "conv-1"]));
     ok(&l.cli(&["role", &a, "lead"]));
     ok(&l.cli_as(Some("impl-x"), &["notify", "--to", &a, "--kind", "report", "途中まで"]));
+    // 人が割り込んだまま終わる
+    ok(&l.cli_as(Some(&a), &["turn", "interrupted"]));
     release(&a);
     assert_eq!(role(&a), serde_json::Value::Null);
     // 止まっているあいだに届いた知らせも残る
@@ -1169,6 +1171,22 @@ fn resume_carries_the_id_role_and_unread_notices() {
     let peek: Vec<serde_json::Value> =
         serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", &a, "--json"]))).unwrap();
     assert_eq!(peek.len(), 2);
+    // 割り込みの待ちは受け継がない(済んでいない知らせに声をかけ直せるように)
+    let follow = Command::new(env!("CARGO_BIN_EXE_garenne"))
+        .args(["inbox", "--follow", "--session", &a])
+        .env("GARENNE_CORE_SOCK", &core_sock)
+        .env("GARENNE_DATA_DIR", dir.join("data"))
+        .env_remove("GARENNE_SESSION_ID")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    let mut follow = follow;
+    BufReader::new(follow.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    let _ = follow.kill();
+    let _ = follow.wait();
+    let st: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(st["held"], false, "{st}");
 
     // 動いているあいだに、ほかのペインで同じ会話を resume しても、引き継がない(新しい ID)
     let p2 = shell();
@@ -1200,4 +1218,15 @@ fn resume_carries_the_id_role_and_unread_notices() {
     assert_eq!(v["session"].as_str(), Some(a.as_str()));
     assert!(v["role"].is_null(), "{v}");
     assert_eq!(role(&d), "desk");
+    release(&a);
+
+    // 本体が立てたセッションは、動いているあいだは引き継がず、止めたら引き継ぐ
+    let e = ok(&l.cli(&["start", "claude"])).trim().to_string();
+    ok(&l.cli_as(Some(&e), &["conversation", "conv-core"]));
+    let v = adopt(&p1, Some("conv-core"));
+    assert_ne!(v["session"].as_str(), Some(e.as_str()));
+    release(v["session"].as_str().unwrap());
+    ok(&l.cli(&["stop", &e]));
+    let v = adopt(&p1, Some("conv-core"));
+    assert_eq!(v["session"].as_str(), Some(e.as_str()));
 }

@@ -144,6 +144,8 @@ pub struct Sessions {
     list: BTreeMap<String, SessionRec>,
     /// 決めたが、まだ記録していない ID(同時に立てる頼みが、同じ ID を選ばないように)
     reserved: std::collections::BTreeSet<String>,
+    /// 記録する前に届いた会話の ID(エージェントの立ち上がりが、本体の記録より先に会話を知らせたとき)
+    pending_conversation: BTreeMap<String, String>,
     /// 記録が変わるたびに増える数(画面に一覧を流し直すきっかけにする)
     revision: u64,
 }
@@ -191,7 +193,7 @@ impl Sessions {
                 }
             }
         }
-        Ok(Sessions { path, list, reserved: Default::default(), revision: 0 })
+        Ok(Sessions { path, list, reserved: Default::default(), pending_conversation: Default::default(), revision: 0 })
     }
 
     pub fn get(&self, id: &str) -> Option<&SessionRec> {
@@ -232,13 +234,18 @@ impl Sessions {
     /// 立てられなかった ID の予約を解く
     pub fn release(&mut self, id: &str) {
         self.reserved.remove(id);
+        self.pending_conversation.remove(id);
     }
 
     pub fn started(&mut self, rec: SessionRec) -> Result<()> {
         self.reserved.remove(&rec.id);
+        let id = rec.id.clone();
         append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Started(rec.clone()) })?;
         self.list.insert(rec.id.clone(), rec);
         self.revision += 1;
+        if let Some(conv) = self.pending_conversation.remove(&id) {
+            self.set_conversation(&id, &conv)?;
+        }
         Ok(())
     }
 
@@ -256,9 +263,10 @@ impl Sessions {
         Ok(apply_role(&mut self.list, id, role))
     }
 
-    /// 役を外す(持ち手で終わっていると分かったセッションから。止まったものにはしない)。外した役は覚えておく
-    pub fn clear_role(&mut self, id: &str) -> Result<()> {
-        if self.list.get(id).is_some_and(|r| r.role.is_some()) {
+    /// 役を外す(持ち手で終わっていると分かったセッションから。止まったものにはしない)。外した役は覚えておく。
+    /// `started_ms` は終わりを確かめた起動のもの(あいだに resume で同じ ID が立て直されていたら、外さない)
+    pub fn clear_role(&mut self, id: &str, started_ms: u64) -> Result<()> {
+        if self.list.get(id).is_some_and(|r| r.role.is_some() && r.started_ms == started_ms) {
             append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Lapsed { id: id.to_string() } })?;
             if let Some(r) = self.list.get_mut(id) {
                 lapse(r);
@@ -270,6 +278,11 @@ impl Sessions {
 
     /// いまの会話の ID を記録する(変わったときだけ書く)
     pub fn set_conversation(&mut self, id: &str, conversation: &str) -> Result<()> {
+        // 立てている最中(予約中)なら、記録したときに付ける(resume で立て直すときは、前の記録より新しい)
+        if self.reserved.contains(id) {
+            self.pending_conversation.insert(id.to_string(), conversation.to_string());
+            return Ok(());
+        }
         let Some(rec) = self.list.get(id) else { bail!("本体が知らないセッション: {id}") };
         if rec.conversation.as_deref() == Some(conversation) {
             return Ok(());
@@ -627,7 +640,9 @@ mod tests {
         s.set_role("b", Some(Role::Desk)).unwrap();
         s.set_role("c", Some(Role::Implement)).unwrap();
         // 終わって外れた役は覚える(持ち手で終わったと分かったときも、止めたときも)
-        s.clear_role("a").unwrap();
+        s.clear_role("a", 1).unwrap();
+        assert_eq!(s.get("a").unwrap().role, Some(Role::Lead), "ほかの起動の終わりでは外さない");
+        s.clear_role("a", 0).unwrap();
         s.stopped("b").unwrap();
         // 人が外したものは覚えない
         s.set_role("c", None).unwrap();
@@ -652,6 +667,24 @@ mod tests {
         s.set_role("d", Some(Role::Desk)).unwrap();
         assert_eq!(s.get("b").unwrap().last_role, None);
         assert_eq!(Sessions::load(&dir).unwrap().get("b").unwrap().last_role, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn conversation_before_record_is_kept_until_started() {
+        let dir = tmp("pending");
+        let mut s = Sessions::load(&dir).unwrap();
+        let id = s.mint_id(Agent::Codex, |_| false).unwrap();
+        // 記録する前(立てている最中)に届いた会話の ID は、記録したときに付ける
+        s.set_conversation(&id, "t-1").unwrap();
+        s.started(SessionRec { agent: Agent::Codex, ..rec(&id) }).unwrap();
+        assert_eq!(s.get(&id).unwrap().conversation.as_deref(), Some("t-1"));
+        assert_eq!(Sessions::load(&dir).unwrap().get(&id).unwrap().conversation.as_deref(), Some("t-1"));
+        // 立てられなかった ID のものは捨てる
+        let other = s.mint_id(Agent::Codex, |_| false).unwrap();
+        s.set_conversation(&other, "t-2").unwrap();
+        s.release(&other);
+        assert!(s.set_conversation(&other, "t-2").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
