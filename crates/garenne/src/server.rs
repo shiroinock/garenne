@@ -34,6 +34,8 @@ struct Core {
     mirror: Mutex<std::collections::HashMap<String, Mirror>>,
     /// 画面に流す一覧が変わったかもしれないときに増やす数(画面用の口の購読がこれを見て、一覧を作り直す)
     screen: tokio::sync::watch::Sender<u64>,
+    /// TakeSummary で、セッションごとに、ここまでに届いた知らせの要約を渡した(本体の中だけに持つ)
+    summarized: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 /// 持ち手1つぶんの一覧の写し
@@ -304,6 +306,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         queue: CodexQueue::start(sock.to_string_lossy().into_owned(), data_for_nudge.clone()),
         mirror: Default::default(),
         screen: tokio::sync::watch::channel(0).0,
+        summarized: Default::default(),
     });
     // 記録にある持ち手と、これから立てる既定の持ち手を見張る(終わったセッションの役を、一覧を待たずに外すため)
     {
@@ -967,14 +970,20 @@ fn need_from(from: &Option<String>, what: &str) -> Result<String> {
 }
 
 fn answer(core: &Core, req: Request) -> Result<Response> {
-    // Peek には、見たセッションの役も添える(mod が、窓口かを知るため)。知らせの記録の鍵を取る前に読む
-    // (セッションの記録の鍵と重ねて取らないように)
+    // 役は、知らせの記録の鍵を取る前に読む(セッションの記録の鍵と重ねて取らないように)
+    let role_of = |id: &str| core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(id).and_then(|r| r.role);
+    // Peek には、見たセッションの役も添える(mod が、窓口かを知るため)
     let peek_role = match &req.op {
-        Op::Peek { session } => {
-            core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(session).and_then(|r| r.role)
-        }
+        Op::Peek { session } => role_of(session),
         _ => None,
     };
+    // 窓口には、Codex のキューに声かけを積まない(人が次に送ったときに、要約を添える)
+    let desk = match (&req.op, &req.from) {
+        (Op::Notify { to, .. }, _) => role_of(to) == Some(crate::session::Role::Desk),
+        (Op::RegisterCodex { .. } | Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
+        _ => false,
+    };
+    let mut summary = None;
     let mut store = core.lock();
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
@@ -991,7 +1000,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
             // 知らせごとに積むと、読むものの無いターンが続く)
             // 直前に積めなかったセッションには、次の知らせで積み直す(声かけが無いまま止まらないように)
-            if st.arrived - st.read == 1 || core.queue.failed(&to) {
+            if !desk && (st.arrived - st.read == 1 || core.queue.failed(&to)) {
                 queue = store.codex_thread(&to)?.map(|t| (to.clone(), t));
             }
             (st, None)
@@ -1024,7 +1033,20 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             }
             let me = need_from(&req.from, "Codex の届け出")?;
             let (st, q) = store.register_codex(&me, &thread)?;
-            queue = q.map(|t| (me, t));
+            queue = if desk { None } else { q.map(|t| (me, t)) };
+            (st, None)
+        }
+        Op::TakeSummary => {
+            let me = need_from(&req.from, "要約を受け取るの")?;
+            let (n, st) = store.peek_unread(&me)?;
+            if desk {
+                let mut marks = core.summarized.lock().unwrap_or_else(|e| e.into_inner());
+                let mark = marks.get(&me).copied();
+                if mark.is_none_or(|m| st.arrived > m) && !n.is_empty() {
+                    summary = proto::summarize(&n);
+                    marks.insert(me, st.arrived);
+                }
+            }
             (st, None)
         }
         Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
@@ -1053,7 +1075,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             None => eprintln!("garenne: 本体の PATH に codex が無いので、声かけを積めない({session})"),
         }
     }
-    Ok(Response { ok: true, status: Some(status), notices, role: peek_role, ..Default::default() })
+    Ok(Response { ok: true, status: Some(status), notices, role: peek_role, summary, ..Default::default() })
 }
 
 /// `codex queue` の期限(固まっても、スレッドとプロセスが溜まり続けないように)
