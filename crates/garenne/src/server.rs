@@ -36,6 +36,14 @@ struct Core {
     screen: tokio::sync::watch::Sender<u64>,
     /// TakeSummary で、セッションごとに、ここまでに届いた知らせの要約を渡した(本体の中だけに持つ)
     summarized: Mutex<std::collections::HashMap<String, u64>>,
+    /// 人が頼んだ立て直し(セッションごと。ラッパーが本物を止めて Relaunch で取りに来るまで、本体の中だけに持つ)
+    relaunch: Mutex<std::collections::HashMap<String, Relaunch>>,
+}
+
+/// 頼まれた立て直し:立て直したあとに付ける役と、頼んだときの起動(あいだに立て直されたものに当てないように)
+struct Relaunch {
+    role: Option<crate::session::Role>,
+    started_ms: u64,
 }
 
 /// 持ち手1つぶんの一覧の写し
@@ -303,6 +311,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         mirror: Default::default(),
         screen: tokio::sync::watch::channel(0).0,
         summarized: Default::default(),
+        relaunch: Default::default(),
     });
     // 記録にある持ち手と、これから立てる既定の持ち手を見張る(終わったセッションの役を、一覧を待たずに外すため)
     {
@@ -428,6 +437,7 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
         | Op::Stop { .. }
         | Op::Adopt { .. }
         | Op::Release
+        | Op::Relaunch
         | Op::SetRole { .. }
         | Op::Conversation { .. } => {
             let from = req.from.clone();
@@ -630,8 +640,11 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             if role.is_some() && no_role {
                 bail!("役を付けるのか付けないのかが、両方指してある");
             }
-            if role == Some(session::Role::Review) {
-                bail!("レビューの役はまだ付けられない(読むだけの設定で立てる仕組みが、まだ無い)");
+            // レビューの役は、読むだけの道具で立てる(対話のレビューは Claude Code だけ。Codex には、知らせの中身を
+            // 渡す道が無いので)
+            let read_only = role == Some(session::Role::Review);
+            if read_only && agent != session::Agent::Claude {
+                bail!("レビューの役で立てられるのは Claude Code だけ");
             }
             // 窓口は人が決める(エージェントが立てるセッションは、リードや実装の下で動くもの)
             if from.is_some() && role == Some(session::Role::Desk) {
@@ -695,6 +708,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 exe: &exe,
                 claude_mod: claude_mod.as_deref(),
                 status: Some((&pty_sock_s, &token)),
+                read_only,
             };
             let spawned = async {
                 let cmd = session::argv(&l)?;
@@ -744,6 +758,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 role: None,
                 conversation: None,
                 last_role: None,
+                relaunchable: false,
             };
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 // 記録できないセッションは、誰も片付けられないので止める
@@ -805,7 +820,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             with_sessions(core, move |s, _| s.set_conversation(&id, &conversation)).await?;
             Ok(Response { ok: true, ..Default::default() })
         }
-        Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token, wrapper_pid, resume } => {
+        Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token, wrapper_pid, resume, relaunch } => {
             if from.is_some() {
                 bail!("エージェントの中からは届け出られない");
             }
@@ -926,6 +941,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 role: carried_role,
                 conversation: resume.filter(|_| resumed),
                 last_role: None,
+                relaunchable: relaunch,
             };
             // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
             // 止まったものにする(持ち手の印は、もう無いと確かめてある)
@@ -947,8 +963,11 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             let recorded = with_sessions(core, move |s, _| {
                 let mut rec = rec;
                 // 戻す役は、記録する時点の前の記録から決める(あいだに人が外した役を戻さないように)
+                // レビューの役は戻さない(人が立てた resume は道具を絞っていないので。読むだけで立て直すには、人が
+                // `garenne role <ID> review --relaunch` で頼む)
                 if resumed {
-                    rec.role = s.get(&rec.id).and_then(|r| r.role.or(r.last_role));
+                    rec.role =
+                        s.get(&rec.id).and_then(|r| r.role.or(r.last_role)).filter(|r| *r != session::Role::Review);
                 }
                 if rec.role == Some(session::Role::Desk)
                     && s.all().any(|r| r.id != rec.id && r.role == Some(session::Role::Desk))
@@ -988,6 +1007,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
         }
         Op::Release => {
             let id = from.context("セッションの ID が無い")?;
+            core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             let rec = with_sessions(core, {
                 let id = id.clone();
                 move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
@@ -1007,6 +1027,46 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 with_sessions(core, move |s, _| s.stopped(&id)).await?;
             }
             Ok(Response { ok: true, ..Default::default() })
+        }
+        Op::Relaunch => {
+            let id = from.context("セッションの ID が無い")?;
+            let Some(p) = core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) else {
+                bail!("立て直しの頼みが無い: {id}");
+            };
+            let rec = with_sessions(core, {
+                let id = id.clone();
+                move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
+            })
+            .await?;
+            if !rec.pane || rec.stopped || rec.started_ms != p.started_ms {
+                bail!("立て直しを頼んだときと、セッションが違う: {id}");
+            }
+            let conv = rec.conversation.clone().context("会話の ID が届いていないので、立て直せない")?;
+            let token = rec.status_token.clone().context("状態の印が無い")?;
+            let mut args = session::agent_args(
+                rec.agent,
+                &id,
+                &exe,
+                session::find_claude_mod(&exe).as_deref(),
+                Some((&rec.pty_sock, &token)),
+            )?;
+            args.extend(["--resume".into(), conv]);
+            if p.role == Some(session::Role::Review) {
+                args.extend(session::read_only_args());
+            }
+            // 役は、立て直す引数を返すのと同じときに付ける(縛りの無いまま、レビューの役で知らせを受けないように)
+            let (role, sid) = (p.role, id.clone());
+            let (prev, unassigned) = with_sessions(core, move |s, _| {
+                let prev = s.get(&sid).and_then(|r| r.role);
+                Ok((prev, s.set_role(&sid, role)?))
+            })
+            .await?;
+            let mut left = unassigned.clone().into_iter().collect::<Vec<_>>();
+            if prev == Some(session::Role::Desk) && role != Some(session::Role::Desk) {
+                left.push(id.clone());
+            }
+            requeue_left_desk(core, left).await;
+            Ok(Response { ok: true, session: Some(id), args: Some(args), role, unassigned, ..Default::default() })
         }
         Op::Stop { id } => {
             let rec = with_sessions(core, {
@@ -1036,7 +1096,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             }
             Ok(Response { ok: true, ..Default::default() })
         }
-        Op::SetRole { id, role } => {
+        Op::SetRole { id, role, relaunch } => {
             // セッションの中から変えられるのは窓口だけで、ほかのセッションのリード・実装の役を付ける・外すことだけ。
             // 窓口の役そのものを動かす(付ける・外す・移す)のは人だけ(エージェントが窓口を取り違えて動かさないように)
             if let Some(me) = &from {
@@ -1059,16 +1119,18 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     bail!("窓口の役は人が外す。セッションの中からは外せない");
                 }
             }
+            let rec = with_sessions(core, {
+                let id = id.clone();
+                move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
+            })
+            .await?;
+            // レビューの役は、読むだけの道具で立てたものにだけ付く。付ける・外すのに、道具の縛りを変える立て直しが要る
+            if let Some(res) = review_switch(core, &rec, role, relaunch, from.is_some()).await? {
+                return Ok(res);
+            }
             // 持ち手で動いているものにだけ付ける(エージェントが自分で終わったものに、窓口を移さないように)
-            if role.is_some() {
-                let rec = with_sessions(core, {
-                    let id = id.clone();
-                    move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
-                })
-                .await?;
-                if !rec.stopped && !agent_running(core, &rec).await? {
-                    bail!("持ち手で動いていないセッションには役を付けられない: {id}");
-                }
+            if role.is_some() && !rec.stopped && !agent_running(core, &rec).await? {
+                bail!("持ち手で動いていないセッションには役を付けられない: {id}");
             }
             let target = id.clone();
             let caller = from.clone();
@@ -1097,6 +1159,85 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
         }
         _ => unreachable!(),
     }
+}
+
+/// レビューの役を付ける・外す頼みのうち、立て直しの要るもの。シェルのペインのものは、ラッパーに立て直しを頼んで
+/// 答えを返す(役は立て直したときに付く)。立て直しの要らないもの(レビューの役に関わらない、本体が読むだけで
+/// 立てたものから外す)は None を返し、ふつうに付ける。立て直せないものは断る
+async fn review_switch(
+    core: &Arc<Core>,
+    rec: &crate::session::SessionRec,
+    role: Option<crate::session::Role>,
+    relaunch: bool,
+    inside: bool,
+) -> Result<Option<Response>> {
+    use crate::session::{Agent, Role};
+    let id = &rec.id;
+    let to_review = role == Some(Role::Review) && rec.role != Some(Role::Review);
+    let from_review = rec.role == Some(Role::Review) && role != Some(Role::Review);
+    if !to_review && !from_review {
+        return Ok(None);
+    }
+    if inside {
+        bail!("レビューの役の付け外しは、立て直しが要るので人が頼む。セッションの中からは頼めない");
+    }
+    if rec.stopped {
+        bail!("止まったセッションには役を付けられない: {id}");
+    }
+    if to_review && rec.agent != Agent::Claude {
+        bail!("レビューの役を付けられるのは Claude Code だけ(Codex には、知らせの中身を渡す道が無い): {id}");
+    }
+    if !rec.pane {
+        // 本体が読むだけで立てたものから外すだけなら、縛りは残るが、役の仕事を取り違えることは無い
+        if from_review && role.is_none() {
+            return Ok(None);
+        }
+        if to_review {
+            bail!(
+                "本体が立てたセッションは、まだ立て直せない。`garenne start claude --role review` で、読むだけで立てる: {id}"
+            );
+        }
+        bail!(
+            "読むだけで立てたセッションには、ほかの役を付けられない(道具が絞られたままなので)。外すか、止めて立て直す: {id}"
+        );
+    }
+    let tools = if to_review { "読むだけの道具(Read・Grep・Glob)" } else { "普段の道具" };
+    if !relaunch {
+        bail!(
+            "{id} は立て直しが要る(今のエージェントを止め、同じ会話を{tools}で resume する)。よければ --relaunch を付けて頼み直す"
+        );
+    }
+    if !rec.relaunchable {
+        bail!(
+            "{id} のラッパーは立て直しを受けられない(前の版の garenne で立てた)。エージェントを終えて、立て直してから頼む"
+        );
+    }
+    if rec.conversation.is_none() {
+        bail!("{id} の会話の ID が届いていないので、立て直せない");
+    }
+    let pid = rec.wrapper_pid.with_context(|| format!("{id} のラッパーの PID が無い"))?;
+    if !agent_running(core, rec).await? {
+        bail!("持ち手で動いていないセッションは立て直せない: {id}");
+    }
+    // 動いているあいだや、人の答えを待っているあいだは止めない(ターンや問いを途中で切らないように)
+    let busy = pty_list(core, &rec.pty_sock)
+        .await
+        .and_then(|l| l.into_iter().find(|i| i.id == rec.pty))
+        .and_then(|i| i.status)
+        .is_some_and(|st| matches!(st.state.as_str(), "working" | "blocked"));
+    if busy {
+        bail!("{id} は動いているか、人の答えを待っている。止まってから頼み直す");
+    }
+    core.relaunch
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.clone(), Relaunch { role, started_ms: rec.started_ms });
+    if unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) } != 0 {
+        let e = std::io::Error::last_os_error();
+        core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        bail!("{id} のラッパーに立て直しを頼めない: {e}");
+    }
+    Ok(Some(Response { ok: true, session: Some(id.clone()), relaunching: true, ..Default::default() }))
 }
 
 /// 窓口から外れた Codex のセッションに、済んでいない知らせがあれば声かけを積む(窓口のあいだは積まず、外れたあとは
@@ -1219,6 +1360,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             *m = (*m).max(upto.min(st.arrived));
             (st, None)
         }
+        Op::Ack { upto } => store.ack(&need_from(&req.from, "知らせを済ませるの")?, upto).map(|s| (s, None))?,
         Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
         Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
         Op::Follow { .. }
@@ -1230,6 +1372,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Stop { .. }
         | Op::Adopt { .. }
         | Op::Release
+        | Op::Relaunch
         | Op::SetRole { .. } => {
             unreachable!()
         }
@@ -1540,7 +1683,7 @@ async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<()> {
                 Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role }
             }
             ScreenOp::Stop { session } => Op::Stop { id: session },
-            ScreenOp::SetRole { session, role } => Op::SetRole { id: session, role },
+            ScreenOp::SetRole { session, role } => Op::SetRole { id: session, role, relaunch: false },
             ScreenOp::Peek { session } => Op::Peek { session },
         };
         // 立てるのは時間がかかるので、ほかの頼みを待たせないよう、別の作業で答える。画面からの頼みは人の頼み

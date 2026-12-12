@@ -149,7 +149,15 @@ pub enum Op {
         /// 新しい ID を出す)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume: Option<String>,
+        /// ラッパーが、本体の頼み(SIGUSR1)で本物を立て直せる(前の版のラッパーは受けられず、送ると終わってしまうので、
+        /// 本体はこれがあるものにだけ立て直しを頼む)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        relaunch: bool,
     },
+    // Relaunch も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 呼び手(from)のラッパーが、本体の頼みで本物を止めたあとに呼ぶ。立て直しの頼みが残っていれば、頼まれた役を付け、
+    /// 立て直す引数(mod、同じ会話の resume、役の道具の縛り)を `args` に返す。無ければ断る(ラッパーは Release する)
+    Relaunch,
     // Conversation も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)のいまの会話の ID を記録する(Claude Code の mod が、会話が始まるたびに送る)
     Conversation { conversation: String },
@@ -162,7 +170,15 @@ pub enum Op {
         id: String,
         #[serde(default)]
         role: Option<crate::session::Role>,
+        /// 役を変えるのに立て直し(読むだけの道具の縛りを付ける・外す)が要るときに、それでよいと人が確かめた。
+        /// 無ければ、立て直しの要る頼みは断る(今のターンが止まり、同じ会話で立て直すので)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        relaunch: bool,
     },
+    // Ack も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 呼び手(from)宛ての知らせを、通し番号 `upto` の手前までを済んだとする(読むだけの役は `garenne inbox` を呼べない
+    /// ので、mod が中身を渡し、そのターンが始まってから頼む)。届いた数より先は断る。済んだ位置は戻さない
+    Ack { upto: u64 },
     // ScreenSocket も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 画面用の口のソケットの場所を返す(動いている本体が実際に待っている場所。待てていなければ断る)
     ScreenSocket,
@@ -240,6 +256,9 @@ pub struct Response {
     /// TakeSummary の答え:添える要約(渡すものが無ければ無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// SetRole の答え:役は、立て直したときに付く(ラッパーに立て直しを頼んだ)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relaunching: bool,
 }
 
 impl Response {

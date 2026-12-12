@@ -10,6 +10,10 @@
 //!   本物が終わったら本体に知らせ(`Release`)、持ち手のセッション(シェル)から印と状態を外す。
 //!
 //! 届け出られなければ、知らせを出して本物をそのまま立てる(garenne の不具合で、人がエージェントを使えなくならないように)。
+//!
+//! 人が役の付け替えで立て直しを頼むと(レビューの役の、読むだけの道具の縛りを付ける・外す)、本体がラッパーに
+//! SIGUSR1 を送る。ラッパーは本物に SIGTERM を送って止め、本体から立て直す引数(同じ会話の resume と道具の縛り)を
+//! もらって、同じ ID のまま本物を立て直す。
 
 use crate::proto::Op;
 use crate::session::{AGENT_ENV, Agent};
@@ -371,6 +375,8 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
             exec_plain(&real, args, &[]);
         }
     };
+    // 立て直しの頼み(SIGUSR1)を受ける仕掛けは、届け出の前に据える(届け出で立て直せると言うので)
+    install_relaunch();
     // 本体が答えなくても待ち続けない(本体を立てるところから始まることがあるので、長めにする)
     let resume = resume_target(agent, &lossy);
     let adopted = rt.block_on(within(ADOPT_WAIT, adopt(agent, &pty, &token, sock, data, resume)));
@@ -384,16 +390,40 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
             exec_plain(&real, args, &[]);
         }
     };
-    // 届け出のあいだに人が Ctrl+C などを押していたら、本物を立てずに終わる(取り消したエージェントを立てないように)
-    let code = match pending_signal() {
-        Some(sig) => 128 + sig,
-        None => match launch(&real, &extra, args, &id, &token, sock, data, &exe, &bin, old) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("garenne: {e:#}");
-                127
+    // 立て直すときに引き継ぐ、人の引数(モデルなど)
+    let kept = kept_args(&lossy);
+    let (mut extra, mut args, mut old) = (extra, args.to_vec(), old);
+    let code = loop {
+        // 届け出のあいだに人が Ctrl+C などを押していたら、本物を立てずに終わる(取り消したエージェントを立てないように)
+        let code = match pending_signal() {
+            Some(sig) => break 128 + sig,
+            None => match launch(&real, &extra, &args, &id, &token, sock, data, &exe, &bin, old) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("garenne: {e:#}");
+                    break 127;
+                }
+            },
+        };
+        if !RELAUNCH.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            break code;
+        }
+        let got = rt.block_on(within(ADOPT_WAIT, async {
+            let (res, _) = crate::client::request_as(sock, Some(id.clone()), Op::Relaunch).await?;
+            res.args.context("本体の答えに引数が無い")
+        }));
+        match got {
+            Ok(a) => {
+                eprintln!("garenne: {id} を同じ会話で立て直す");
+                extra = a;
+                args = kept.iter().map(Into::into).collect();
+                old = block_signals();
             }
-        },
+            Err(e) => {
+                eprintln!("garenne: {id} を立て直せない: {e:#}");
+                break code;
+            }
+        }
     };
     let released = rt.block_on(within(RELEASE_WAIT, async {
         crate::client::request_as(sock, Some(id.clone()), Op::Release).await.map(|_| ())
@@ -438,6 +468,7 @@ async fn adopt(
             token: token.into(),
             wrapper_pid: Some(std::process::id()),
             resume,
+            relaunch: true,
         },
     )
     .await?;
@@ -543,6 +574,12 @@ fn launch(
         restore_signals(&old);
     }
     let mut child = spawned.with_context(|| format!("{} を立てられない", real.display()))?;
+    // 立てるまでのあいだに、もう一度立て直しを頼まれていたら、立てたものも止めて立て直す
+    if RELAUNCH.load(std::sync::atomic::Ordering::SeqCst) {
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGTERM);
+        }
+    }
     // 子が終わったのを、回収せずに待つ。回収する前に回し先を外す(回収したあとの PID は使い回されうるので)
     loop {
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -617,6 +654,74 @@ unsafe fn sender_pid(info: *const libc::siginfo_t) -> libc::pid_t {
     }
 }
 
+/// 本体に立て直しを頼まれた(本物が終わったら、本体から引数をもらって立て直す)
+static RELAUNCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// SIGUSR1(本体からの立て直しの頼み)を受ける仕掛けを据える
+fn install_relaunch() {
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_relaunch as *const () as usize;
+        sa.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut());
+    }
+}
+
+/// 立て直しの頼みを覚え、本物を止める(本物はターンの途中でないことを、本体が確かめてから頼む)
+extern "C" fn on_relaunch(_: libc::c_int) {
+    RELAUNCH.store(true, std::sync::atomic::Ordering::SeqCst);
+    let child = CHILD.load(std::sync::atomic::Ordering::SeqCst);
+    if child > 0 {
+        unsafe {
+            libc::kill(child, libc::SIGTERM);
+        }
+    }
+}
+
+/// 立て直すときに引き継ぐ、人の引数(Claude Code の、モデル・effort・設定・権限のモード・足したフォルダ)。
+/// 会話を選ぶもの(`--resume` など)・道具の縛り・最初のプロンプトは引き継がない(本体が立て直す引数で決める)
+pub fn kept_args(args: &[String]) -> Vec<String> {
+    const VALUE: [&str; 6] = ["--model", "--effort", "--settings", "--add-dir", "--permission-mode", "--mcp-config"];
+    const FLAG: [&str; 2] = ["--dangerously-skip-permissions", "--verbose"];
+    // 値を取るオプション(引き継がないもの)は、値ごと飛ばす(`--resume` は値を省けるので飛ばさない。値は位置引数として落ちる)
+    const SKIP: [&str; 11] = [
+        "--session-id",
+        "--tools",
+        "--allowedTools",
+        "--allowed-tools",
+        "--disallowedTools",
+        "--disallowed-tools",
+        "--plugin-dir",
+        "--agents",
+        "--append-system-prompt",
+        "--system-prompt",
+        "--fallback-model",
+    ];
+    let mut out = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            break;
+        }
+        let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
+        if VALUE.contains(&name) {
+            out.push(a.clone());
+            if !a.contains('=')
+                && let Some(v) = it.next()
+            {
+                out.push(v.clone());
+            }
+        } else if FLAG.contains(&a.as_str()) {
+            out.push(a.clone());
+        } else if SKIP.contains(&a.as_str()) {
+            it.next();
+        }
+        // ほかのオプションと位置引数(最初のプロンプト、--resume の値)は落とす
+    }
+    out
+}
+
 /// 立てた子の PID(シグナルを回す先)
 static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
@@ -664,6 +769,31 @@ mod tests {
         assert_eq!(x(&["resume"]), None);
         assert_eq!(x(&["t-1"]), None);
         assert_eq!(x(&["-m", "resume"]), None);
+    }
+
+    #[test]
+    fn kept_args_keep_model_and_drop_the_rest() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            kept_args(&v(&[
+                "--model",
+                "opus",
+                "--resume",
+                "abc",
+                "--tools",
+                "Bash",
+                "--effort=high",
+                "--dangerously-skip-permissions",
+                "--add-dir",
+                "/x",
+                "--",
+                "--model",
+                "y"
+            ])),
+            v(&["--model", "opus", "--effort=high", "--dangerously-skip-permissions", "--add-dir", "/x"])
+        );
+        // 最初のプロンプトや、知らないオプションは引き継がない
+        assert_eq!(kept_args(&v(&["直して", "--print-x", "-c"])), Vec::<String>::new());
     }
 
     #[test]

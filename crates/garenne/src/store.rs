@@ -124,6 +124,19 @@ impl Store {
         Ok((out, self.status(session)?))
     }
 
+    /// 通し番号 `upto` の手前までを済んだとする。届いた数より先は断る。済んだ位置は戻さない
+    pub fn ack(&mut self, session: &str, upto: u64) -> Result<Status> {
+        let b = self.inbox(session)?;
+        if upto > b.notices.len() as u64 {
+            bail!("まだ届いていない知らせまでは済ませられない(届いたのは {} 件)", b.notices.len());
+        }
+        if upto > b.read {
+            self.write(session, Event::Read { upto })?;
+            self.inbox(session)?.read = upto;
+        }
+        self.status(session)
+    }
+
     /// Codex のスレッドを覚える。返すのは、声かけを積む先(済んでいない知らせがあれば)
     pub fn register_codex(&mut self, session: &str, thread: &str) -> Result<(Status, Option<String>)> {
         if self.inbox(session)?.codex.as_deref() != Some(thread) {

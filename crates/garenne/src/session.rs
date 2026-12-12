@@ -83,6 +83,19 @@ pub struct SessionRec {
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_role: Option<Role>,
+    /// シェルのペインのラッパーが、本体の頼みで本物を立て直せる(SIGUSR1 を受ける)。前の版のラッパーは受けないので、
+    /// 送ると終わってしまう。立て直しは、これがあるものにだけ頼む
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relaunchable: bool,
+}
+
+/// 読むだけの役(レビュー)の Claude Code に渡す道具(設計の文書の「6.」の「役ごとの起動の設定」)。`--allowedTools` は
+/// 確認なしで通す道具を足すだけなので使わない
+pub const READ_ONLY_TOOLS: &str = "Read,Grep,Glob";
+
+/// 読むだけで立てる引数(Claude Code だけ)
+pub fn read_only_args() -> [String; 2] {
+    ["--tools".into(), READ_ONLY_TOOLS.into()]
 }
 
 /// Codex が使う CODEX_HOME(`CODEX_HOME`、無ければ `$HOME/.codex`)
@@ -253,9 +266,6 @@ impl Sessions {
         if rec.stopped {
             bail!("止まったセッションには役を付けられない: {id}");
         }
-        if role == Some(Role::Review) {
-            bail!("レビューの役はまだ付けられない(読むだけの設定で立て直す仕組みが、まだ無い)");
-        }
         append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Role { id: id.to_string(), role } })?;
         self.revision += 1;
         Ok(apply_role(&mut self.list, id, role))
@@ -400,6 +410,8 @@ pub struct Launch<'a> {
     pub claude_mod: Option<&'a Path>,
     /// 状態を送る先(持ち手のソケット)と印。Codex には、シェルの環境を絞られても届くよう、引数でも渡す
     pub status: Option<(&'a str, &'a str)>,
+    /// 読むだけの道具で立てる(レビューの役。Claude Code だけ)
+    pub read_only: bool,
 }
 
 /// 子のコマンド
@@ -414,8 +426,14 @@ pub fn argv(l: &Launch) -> Result<Vec<String>> {
             if let Some(e) = l.effort {
                 v.extend(["--effort".into(), e.into()]);
             }
+            if l.read_only {
+                v.extend(read_only_args());
+            }
         }
         Agent::Codex => {
+            if l.read_only {
+                bail!("読むだけで立てられるのは Claude Code だけ");
+            }
             if let Some(m) = l.model {
                 v.extend(["-m".into(), m.into()]);
             }
@@ -564,6 +582,7 @@ mod tests {
             exe,
             claude_mod: Some(m),
             status: Some(("/s.sock", "tok")),
+            read_only: false,
         }
     }
 
@@ -574,6 +593,13 @@ mod tests {
             v,
             ["claude", "--plugin-dir", "/m", "--model", "sonnet", "--effort", "high", "--", "-n で始まる指示"]
         );
+        // 読むだけ(レビュー)は、道具を絞る。最初のプロンプトは、そのあとの `--` のあと
+        let v = argv(&Launch { read_only: true, ..launch(Agent::Claude, Path::new("/g"), Path::new("/m")) }).unwrap();
+        let i = v.iter().position(|a| a == "--tools").unwrap();
+        assert_eq!(v[i + 1], "Read,Grep,Glob");
+        assert_eq!(&v[v.len() - 2..], ["--", "-n で始まる指示"]);
+        // Codex は読むだけでは立てない(対話のレビューは Claude Code だけ)
+        assert!(argv(&Launch { read_only: true, ..launch(Agent::Codex, Path::new("/g"), Path::new("/m")) }).is_err());
     }
 
     #[test]
@@ -613,6 +639,7 @@ mod tests {
             role: None,
             conversation: None,
             last_role: None,
+            relaunchable: false,
         }
     }
 
@@ -703,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn role_is_refused_for_review_stopped_and_unknown() {
+    fn role_is_refused_for_stopped_and_unknown() {
         let dir = tmp("refuse");
         let mut s = Sessions::load(&dir).unwrap();
         s.started(rec("a")).unwrap();
@@ -713,7 +740,6 @@ mod tests {
         // 止まると役は外れる(読み直しても)
         assert_eq!(s.get("b").unwrap().role, None);
         assert_eq!(Sessions::load(&dir).unwrap().get("b").unwrap().role, None);
-        assert!(s.set_role("a", Some(Role::Review)).is_err());
         assert!(s.set_role("b", Some(Role::Lead)).is_err());
         assert!(s.set_role("x", Some(Role::Lead)).is_err());
         assert_eq!(s.get("a").unwrap().role, None);

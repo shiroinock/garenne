@@ -47,6 +47,10 @@ enum Cmd {
         /// --follow・--peek・--summary で見るセッション(既定は自分)
         #[arg(long)]
         session: Option<String>,
+        /// 自分宛ての知らせを、通し番号がこの数の手前のものまで済んだとする(読むだけの役の Claude Code に、mod が
+        /// 中身を渡したあとに使う)
+        #[arg(long, hide = true, conflicts_with_all = ["follow", "peek", "summary", "json", "session"])]
+        ack: Option<u64>,
     },
     /// Codex とのつなぎ
     Codex {
@@ -75,7 +79,8 @@ enum Cmd {
         /// 立てたら、そのままつなぐ
         #[arg(long)]
         attach: bool,
-        /// 付ける役(desk・lead・implement・none)。無ければ、動いている窓口がまだ無いときだけ窓口にする
+        /// 付ける役(desk・lead・implement・review・none)。無ければ、動いている窓口がまだ無いときだけ窓口にする。
+        /// review は Claude Code だけで、読むだけの道具(Read・Grep・Glob)で立てる
         #[arg(long, value_enum)]
         role: Option<RoleArg>,
         /// 最初のプロンプト
@@ -91,9 +96,13 @@ enum Cmd {
     /// セッションのリード・実装を付け外しできる。窓口の役を動かすのは人だけ)
     Role {
         id: String,
-        /// desk(窓口)・lead(リード)・implement(実装)・none(外す)。review(レビュー)はまだ付けられない
+        /// desk(窓口)・lead(リード)・implement(実装)・review(レビュー)・none(外す)
         #[arg(value_enum)]
         role: RoleArg,
+        /// レビューの役を付ける・外すときに、エージェントを止めて同じ会話で立て直してよい(読むだけの道具の縛りを
+        /// 付ける・外すので。シェルのペインで立てた Claude Code だけ。人だけが頼める)
+        #[arg(long)]
+        relaunch: bool,
     },
     /// 本体が立てたセッションを止める(止まっているものは、持ち手の一覧から外す)
     Stop { id: String },
@@ -392,6 +401,10 @@ async fn run() -> Result<()> {
             println!("{out}");
             Ok(())
         }
+        Cmd::Inbox { ack: Some(upto), .. } => {
+            client::request(&sock, Op::Ack { upto }).await?;
+            Ok(())
+        }
         Cmd::Inbox { session: Some(_), .. } => bail!("--session は --follow・--peek・--summary と使う"),
         Cmd::Inbox { json, .. } => {
             let (res, _) = client::request(&sock, Op::Inbox).await?;
@@ -465,10 +478,14 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Role { id, role } => {
-            let (res, _) = client::request(&sock, Op::SetRole { id, role: role_of(role) }).await?;
+        Cmd::Role { id, role, relaunch } => {
+            let (res, _) =
+                client::request(&sock, Op::SetRole { id: id.clone(), role: role_of(role), relaunch }).await?;
             if let Some(prev) = res.unassigned {
                 eprintln!("garenne: {prev} は窓口でなくなった");
+            }
+            if res.relaunching {
+                eprintln!("garenne: {id} の立て直しを頼んだ(役は、同じ会話で立て直したときに付く)");
             }
             Ok(())
         }

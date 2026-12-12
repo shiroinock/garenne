@@ -491,6 +491,10 @@
         "pty_sock": {
           "type": "string"
         },
+        "relaunchable": {
+          "description": "シェルのペインのラッパーが、本体の頼みで本物を立て直せる(SIGUSR1 を受ける)。前の版のラッパーは受けないので、\n送ると終わってしまう。立て直しは、これがあるものにだけ頼む",
+          "type": "boolean"
+        },
         "role": {
           "anyOf": [
             {
