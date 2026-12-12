@@ -695,7 +695,7 @@ fn core_sets_roles_from_the_human_only() {
     // 一覧の文字の形にも出る
     let text = ok(&l.cli(&["sessions"]));
     assert!(text.lines().any(|line| line.starts_with(&format!("{b}\tclaude\tdesk\t"))), "{text}");
-    // エージェントの中からは変えられない
+    // 窓口でないエージェントの中からは変えられない
     assert!(!l.core.cli(Some(&a), &["role", &a, "desk"]).status.success());
     // レビューの役はまだ付けられない。知らない ID も断る
     assert!(!l.cli(&["role", &a, "review"]).status.success());
@@ -1043,4 +1043,36 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "w"]));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(codex_log(&dir, 2).len(), 2);
+}
+
+#[test]
+fn desk_sets_lead_and_implement_but_not_desk() {
+    let l = Launcher::new();
+    let start = || ok(&l.cli(&["start", "claude"])).trim().to_string();
+    let (desk, b, c) = (start(), start(), start());
+    let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();
+    let as_ = |me: &str, args: &[&str]| l.cli_as(Some(me), args);
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    ok(&l.cli(&["role", &desk, "desk"]));
+    // 窓口は、ほかのセッションのリード・実装を付け外しできる
+    ok(&as_(&desk, &["role", &b, "lead"]));
+    ok(&as_(&desk, &["role", &c, "implement"]));
+    assert_eq!((role(&b), role(&c)), (serde_json::json!("lead"), serde_json::json!("implement")));
+    ok(&as_(&desk, &["role", &c, "none"]));
+    assert_eq!(role(&c), serde_json::Value::Null);
+    // 窓口を付ける・移すのは人だけ
+    let o = as_(&desk, &["role", &b, "desk"]);
+    assert!(err(&o).contains("窓口は人が付ける"), "{o:?}");
+    assert_eq!(role(&desk), "desk");
+    // 自分の役は変えられない(窓口を外すのも人だけ)
+    let o = as_(&desk, &["role", &desk, "none"]);
+    assert!(err(&o).contains("自分の役"), "{o:?}");
+    // 窓口でないセッションは変えられない
+    let o = as_(&b, &["role", &c, "implement"]);
+    assert!(err(&o).contains("窓口と人だけ"), "{o:?}");
+    // 窓口のセッションの役は、ほかからは外せない(人が窓口を b に移したあと、元の窓口から b を外そうとする)
+    ok(&l.cli(&["role", &b, "desk"]));
+    let o = as_(&desk, &["role", &b, "none"]);
+    assert!(!o.status.success(), "{o:?}");
+    assert_eq!(role(&b), "desk");
 }
