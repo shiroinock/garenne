@@ -401,6 +401,21 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
     }
     let req = match req.op {
         Op::Follow { session } => return follow(rd, wr, core, session).await,
+        // 役から宛て先を決めるのに持ち手に聞くので、ここで待つ
+        Op::NotifyRole { role, kind, body } => {
+            let from = req.from.clone();
+            let res = async {
+                let to = holder_of(&core, role).await?;
+                let c = core.clone();
+                let req = Request { v: req.v, from, data: None, op: Op::Notify { to: to.clone(), kind, body } };
+                let mut res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
+                res.session = Some(to);
+                anyhow::Ok(res)
+            }
+            .await
+            .unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            return send(&mut wr, &res).await;
+        }
         Op::ScreenSocket => {
             let res = match &core.screen_sock {
                 Some(p) => Response { ok: true, screen: Some(p.to_string_lossy().into_owned()), ..Default::default() },
@@ -485,6 +500,33 @@ async fn agent_running(core: &Arc<Core>, rec: &crate::session::SessionRec) -> Re
         return Ok(false);
     }
     Ok(running)
+}
+
+/// 役 `role` を持ち、動いているセッションの ID。ちょうど1つでなければ断る。止まった印が無くても、持ち手で終わったものや、
+/// ラッパーがいなくなったシェルのペインのエージェントは数えない(役がまだ外れていない、終わったエージェントに置かないように)。
+/// 持ち手に聞けないものは、動いているとみなす(一覧の unknown と同じ。持ち手が一時に聞けないだけで、窓口に届かなくならないように)
+async fn holder_of(core: &Arc<Core>, role: crate::session::Role) -> Result<String> {
+    let recs: Vec<crate::session::SessionRec> =
+        with_sessions(core, move |s, _| Ok(s.all().filter(|r| r.role == Some(role) && !r.stopped).cloned().collect()))
+            .await?;
+    let mut lists: std::collections::BTreeMap<String, Option<Vec<garenne_pty::proto::SessionInfo>>> =
+        Default::default();
+    let mut ids = Vec::new();
+    for r in &recs {
+        if !lists.contains_key(&r.pty_sock) {
+            let got = pty_list(core, &r.pty_sock).await;
+            lists.insert(r.pty_sock.clone(), got);
+        }
+        let (state, _) = pty_state(r, lists[&r.pty_sock].as_deref());
+        if matches!(state, "running" | "unknown") && !(r.pane && !wrapper_alive(r)) {
+            ids.push(r.id.clone());
+        }
+    }
+    match ids.as_slice() {
+        [id] => Ok(id.clone()),
+        [] => bail!("役 {} の、動いているセッションが無い", role.name()),
+        _ => bail!("役 {} のセッションが {} つある({})。--to で ID を指す", role.name(), ids.len(), ids.join("・")),
+    }
 }
 
 /// 記録の読み書き(同期を含む)を、作業スレッドの外でする
@@ -924,28 +966,7 @@ fn need_from(from: &Option<String>, what: &str) -> Result<String> {
     from.clone().with_context(|| format!("{what}は、セッションからしか頼めない({} が無い)", crate::SESSION_ENV))
 }
 
-/// 役 `role` を持つ、止まっていないセッションの ID。ちょうど1つでなければ断る
-fn holder_of(core: &Core, role: crate::session::Role) -> Result<String> {
-    let s = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
-    let ids: Vec<&str> = s.all().filter(|r| r.role == Some(role) && !r.stopped).map(|r| r.id.as_str()).collect();
-    match ids.as_slice() {
-        [id] => Ok(id.to_string()),
-        [] => bail!("役 {} のセッションが無い", role.name()),
-        _ => bail!("役 {} のセッションが {} つある({})。--to で ID を指す", role.name(), ids.len(), ids.join("・")),
-    }
-}
-
 fn answer(core: &Core, req: Request) -> Result<Response> {
-    // 役で宛てた知らせは、先に宛て先の ID に読み替える(記録の鍵を取る前に。セッションの記録の鍵と重ねて取らないように)
-    let Request { v, from, data, op } = req;
-    let (op, resolved) = match op {
-        Op::NotifyRole { role, kind, body } => {
-            let to = holder_of(core, role)?;
-            (Op::Notify { to: to.clone(), kind, body }, Some(to))
-        }
-        op => (op, None),
-    };
-    let req = Request { v, from, data, op };
     let mut store = core.lock();
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
@@ -1024,7 +1045,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             None => eprintln!("garenne: 本体の PATH に codex が無いので、声かけを積めない({session})"),
         }
     }
-    Ok(Response { ok: true, status: Some(status), notices, session: resolved, ..Default::default() })
+    Ok(Response { ok: true, status: Some(status), notices, ..Default::default() })
 }
 
 /// `codex queue` の期限(固まっても、スレッドとプロセスが溜まり続けないように)

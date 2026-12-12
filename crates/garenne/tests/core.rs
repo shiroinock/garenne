@@ -909,7 +909,7 @@ fn notify_to_role_reaches_the_single_holder() {
     // その役のセッションが無ければ断る
     let o = l.cli_as(Some(&lead), &["notify", "--to-role", "implement", "x"]);
     assert!(!o.status.success());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("implement のセッションが無い"), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("implement の、動いているセッションが無い"), "{o:?}");
     // 同じ役が2つあれば、取り違えないよう断る
     let lead2 = ok(&l.cli(&["start", "claude", "--role", "lead"])).trim().to_string();
     let o = l.cli_as(Some(&desk), &["notify", "--to-role", "lead", "x"]);
@@ -920,4 +920,23 @@ fn notify_to_role_reaches_the_single_holder() {
     // --to と --to-role は、どちらか一方
     assert!(!l.cli(&["notify", "--to", &desk, "--to-role", "desk", "x"]).status.success());
     assert!(!l.cli(&["notify", "x"]).status.success());
+}
+
+#[test]
+fn notify_to_role_skips_an_ended_holder() {
+    let l = Launcher::new();
+    // 窓口のエージェントが自分で終わったら、役がまだ外れていなくても、そこには置かない
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk", "--", "exit-soon"])).trim().to_string();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let o = l.cli_as(Some("impl-a"), &["notify", "--to-role", "desk", "--kind", "report", "x"]);
+        if !o.status.success() {
+            assert!(String::from_utf8_lossy(&o.stderr).contains("desk の、動いているセッションが無い"), "{o:?}");
+            break;
+        }
+        // 動いているあいだは置ける(置いた先は窓口)
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), desk);
+        assert!(Instant::now() < deadline, "終わった窓口に置き続ける");
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
