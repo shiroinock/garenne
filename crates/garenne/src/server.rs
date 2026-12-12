@@ -848,8 +848,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                         if !same || !s.reserve(&prev.id) {
                             return Ok(None);
                         }
-                        let role = prev.role.or(prev.last_role);
-                        Ok(Some((prev, role)))
+                        Ok(Some((prev, None)))
                     })
                     .await?;
                 }
@@ -947,6 +946,10 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             // 戻す窓口は、記録するのと同じ鍵の中で決める(待つあいだに人がほかに窓口を付けていたら、戻さない)
             let recorded = with_sessions(core, move |s, _| {
                 let mut rec = rec;
+                // 戻す役は、記録する時点の前の記録から決める(あいだに人が外した役を戻さないように)
+                if resumed {
+                    rec.role = s.get(&rec.id).and_then(|r| r.role.or(r.last_role));
+                }
                 if rec.role == Some(session::Role::Desk)
                     && s.all().any(|r| r.id != rec.id && r.role == Some(session::Role::Desk))
                 {

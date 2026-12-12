@@ -146,6 +146,10 @@ pub fn resume_target(agent: Agent, args: &[String]) -> Option<String> {
     let id = |v: &str| (!v.is_empty() && !v.starts_with('-')).then(|| v.to_string());
     match agent {
         Agent::Claude => {
+            // 分かれた会話(--fork-session)は、新しい会話なので引き継がない
+            if args.iter().take_while(|a| *a != "--").any(|a| a == "--fork-session") {
+                return None;
+            }
             let mut it = args.iter();
             while let Some(a) = it.next() {
                 if a == "--" {
@@ -653,6 +657,7 @@ mod tests {
         assert_eq!(c(&["--resume", "--model", "x"]), None);
         assert_eq!(c(&["--continue"]), None);
         assert_eq!(c(&["--", "--resume", "abc"]), None);
+        assert_eq!(c(&["--resume", "abc", "--fork-session"]), None);
         assert_eq!(x(&["resume", "t-1"]).as_deref(), Some("t-1"));
         assert_eq!(x(&["-m", "gpt", "resume", "-c", "k=v", "t-1"]).as_deref(), Some("t-1"));
         assert_eq!(x(&["resume", "--last"]), None);

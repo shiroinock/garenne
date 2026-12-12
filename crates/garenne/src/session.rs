@@ -186,9 +186,7 @@ impl Sessions {
                         }
                     }
                     Event::Conversation { id, conversation } => {
-                        if let Some(r) = list.get_mut(&id) {
-                            r.conversation = Some(conversation);
-                        }
+                        assign_conversation(&mut list, &id, &conversation);
                     }
                 }
             }
@@ -289,9 +287,7 @@ impl Sessions {
         }
         let ev = Event::Conversation { id: id.to_string(), conversation: conversation.to_string() };
         append_json(&self.path, &Line { v: LINE_VERSION, ev })?;
-        if let Some(r) = self.list.get_mut(id) {
-            r.conversation = Some(conversation.to_string());
-        }
+        assign_conversation(&mut self.list, id, conversation);
         self.revision += 1;
         Ok(())
     }
@@ -318,6 +314,19 @@ impl Sessions {
         }
         self.revision += 1;
         Ok(())
+    }
+}
+
+/// 会話を `id` に結び付ける。同じエージェントのほかのセッションからは外す(会話を最後に持っていたものだけを、resume で
+/// 引き継ぐように)
+fn assign_conversation(list: &mut BTreeMap<String, SessionRec>, id: &str, conversation: &str) {
+    let Some(agent) = list.get(id).map(|r| r.agent) else { return };
+    for r in list.values_mut() {
+        if r.id == id {
+            r.conversation = Some(conversation.to_string());
+        } else if r.agent == agent && r.conversation.as_deref() == Some(conversation) {
+            r.conversation = None;
+        }
     }
 }
 
@@ -657,6 +666,11 @@ mod tests {
             assert_eq!(got(s, "c"), (None, None, None));
         }
         assert_eq!(s.by_conversation(Agent::Claude, "conv-a").map(|r| r.id.as_str()), Some("a"));
+        // 同じ会話をほかのセッションが持ったら、そちらだけが持つ(読み直しても)
+        s.set_conversation("c", "conv-a").unwrap();
+        assert_eq!(s.by_conversation(Agent::Claude, "conv-a").map(|r| r.id.as_str()), Some("c"));
+        assert_eq!(Sessions::load(&dir).unwrap().get("a").unwrap().conversation, None);
+        s.set_conversation("a", "conv-a").unwrap();
         assert!(s.by_conversation(Agent::Codex, "conv-a").is_none());
         // 予約したものは選ばない
         assert!(s.reserve("a"));
