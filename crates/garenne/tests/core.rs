@@ -1026,11 +1026,19 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     // 新しく届いたら、また添える
     ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "x"]));
     assert!(submit().contains("3 件"));
-    // 窓口でなくなれば添えず、次に届いた知らせから積む
+    // 窓口から外れたら、済んでいない知らせが残っているので、すぐ積む。要約は添えない
     ok(&l.cli(&["role", &desk, "none"]));
+    assert!(codex_log(&dir, 1)[0].starts_with("queue --thread=t-d "));
     ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "y"]));
     assert_eq!(submit(), "");
+    // 読んだあとに届いたら、前のとおり積む
     ok(&l.cli_as(Some(&desk), &["inbox"]));
     ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "z"]));
-    assert!(codex_log(&dir, 1)[0].starts_with("queue --thread=t-d "));
+    codex_log(&dir, 2);
+    // 窓口に戻したあとは、読まれていない知らせが無い状態から届いても積まない
+    ok(&l.cli_as(Some(&desk), &["inbox"]));
+    ok(&l.cli(&["role", &desk, "desk"]));
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "w"]));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(codex_log(&dir, 2).len(), 2);
 }

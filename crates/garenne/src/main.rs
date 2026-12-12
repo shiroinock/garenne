@@ -289,6 +289,13 @@ async fn run() -> Result<()> {
                     "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": text }
                 });
                 println!("{out}");
+                // 出せたあとで、渡したとする(出す前に期限が切れたら、次の送信で添え直す)
+                if std::io::Write::flush(&mut std::io::stdout()).is_ok()
+                    && let Some(st) = res.status
+                {
+                    let shown = client::request(&sock, Op::SummaryShown { upto: st.arrived });
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), shown).await;
+                }
             }
             return Ok(());
         }
