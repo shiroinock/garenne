@@ -978,8 +978,20 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 }
             }
             let target = id.clone();
+            let caller = from.clone();
             let (prev, unassigned) = with_sessions(core, move |s, _| {
                 let prev = s.get(&id).and_then(|r| r.role);
+                // 窓口からの頼みは、書き込むのと同じ鍵の中で確かめ直す(上で確かめてから、持ち手に聞くあいだに、人が
+                // 窓口を移したかもしれないので)
+                if let Some(me) = &caller {
+                    use crate::session::Role;
+                    if s.get(me).and_then(|r| r.role) != Some(Role::Desk) {
+                        bail!("ほかのセッションの役を変えられるのは、窓口と人だけ");
+                    }
+                    if prev == Some(Role::Desk) {
+                        bail!("窓口の役は人が外す。セッションの中からは外せない");
+                    }
+                }
                 Ok((prev, s.set_role(&id, role)?))
             })
             .await?;
