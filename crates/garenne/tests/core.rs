@@ -1029,6 +1029,8 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     // 窓口から外れたら、済んでいない知らせが残っているので、すぐ積む。要約は添えない
     ok(&l.cli(&["role", &desk, "none"]));
     assert!(codex_log(&dir, 1)[0].starts_with("queue --thread=t-d "));
+    // 積んでいる最中に届いた知らせでは積み増さないので、積み終わるのを待つ(振りが書いてから、本体が終わりを受けるまで)
+    std::thread::sleep(Duration::from_millis(500));
     ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "y"]));
     assert_eq!(submit(), "");
     // 読んだあとに届いたら、前のとおり積む
