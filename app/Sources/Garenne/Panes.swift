@@ -448,17 +448,93 @@ final class TerminalStore {
 struct PaneNodeView: View {
     let node: PaneNode
     @ObservedObject var model: SessionsModel
+    /// この区画が面している、右の列の縁(窓の角に面したペインの角を、窓と同心に丸めるため)
+    var edges = PaneEdges.all
 
     var body: some View {
         switch node {
         case .leaf(let p):
-            PaneView(pane: p, model: model)
+            PaneView(pane: p, model: model, edges: edges)
         case .split(let id, let axis, let ratio, let a, let b):
+            let (ea, eb) = edges.split(axis)
             SplitView(id: id, axis: axis, ratio: ratio,
-                      first: AnyView(PaneNodeView(node: a, model: model)),
-                      second: AnyView(PaneNodeView(node: b, model: model)))
+                      first: AnyView(PaneNodeView(node: a, model: model, edges: ea)),
+                      second: AnyView(PaneNodeView(node: b, model: model, edges: eb)))
         }
     }
+}
+
+/// 区画が面している、右の列の縁
+struct PaneEdges: Equatable {
+    var leading: Bool
+    var trailing: Bool
+    var bottom: Bool
+
+    static let all = PaneEdges(leading: true, trailing: true, bottom: true)
+
+    /// 分けたときの、前と後ろの区画の縁
+    func split(_ axis: SplitAxis) -> (PaneEdges, PaneEdges) {
+        switch axis {
+        case .horizontal:
+            (PaneEdges(leading: leading, trailing: false, bottom: bottom),
+             PaneEdges(leading: false, trailing: trailing, bottom: bottom))
+        case .vertical:
+            (PaneEdges(leading: leading, trailing: trailing, bottom: false),
+             PaneEdges(leading: leading, trailing: trailing, bottom: bottom))
+        }
+    }
+}
+
+/// 置いた所の左の縁が、窓の左の縁に届いているかを知らせる(サイドバーの開け閉めは、保った状態から戻すときに
+/// SwiftUI の columnVisibility に出ないので、実際の位置で見る)
+struct WindowEdgeProbe: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func updateNSView(_ v: Probe, context: Context) {
+        v.onChange = onChange
+        v.report()
+    }
+
+    final class Probe: NSView {
+        var onChange: ((Bool) -> Void)?
+        private var last: Bool?
+
+        override func layout() {
+            super.layout()
+            report()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // 大きさが変わらずに動いたとき(サイドバーの開け閉め)にも測り直す
+            NotificationCenter.default.removeObserver(self)
+            if window != nil {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(splitResized), name: NSSplitView.didResizeSubviewsNotification, object: nil)
+            }
+            report()
+        }
+
+        @objc private func splitResized() { report() }
+
+        func report() {
+            // 知らせ先を受け取るまでは測らない(先に測って覚えると、受け取ったあとに同じ値を知らせずに終わる)
+            guard window != nil, let onChange else { return }
+            // 右の列の縁のすき間の内側に置くので、すき間のぶんまでを「届いている」とする
+            let now = convert(bounds, to: nil).minX < PaneFrame.gap + 1
+            guard now != last else { return }
+            last = now
+            // SwiftUI の更新の最中に状態を変えないよう、次の回に知らせる
+            DispatchQueue.main.async { onChange(now) }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// サイドバーをしまっているか(右の列の左下が、窓の左下の角に面するか)
+    @Entry var sidebarHidden = false
 }
 
 /// 2つに分けて並べ、間の線を引いて比率を変える
@@ -468,7 +544,8 @@ struct SplitView: View {
     let ratio: Double
     let first: AnyView
     let second: AnyView
-    private let line: CGFloat = 1
+    /// ペインの間のすき間(Rex のように、ペインを枠で囲んで離して並べる)
+    private let line: CGFloat = PaneFrame.gap
     /// カーソルを積んでいるか(線が消えたときに戻すため)
     @State private var pushed = false
 
@@ -480,7 +557,7 @@ struct SplitView: View {
             let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             layout {
                 first.frame(width: axis == .horizontal ? a : nil, height: axis == .vertical ? a : nil)
-                Rectangle().fill(Color(nsColor: .separatorColor))
+                Color.clear
                     .frame(width: axis == .horizontal ? line : nil, height: axis == .vertical ? line : nil)
                     // つかめる幅は、線より広くとる
                     .overlay(
@@ -518,7 +595,20 @@ struct SplitView: View {
 struct PaneView: View {
     let pane: Pane
     @ObservedObject var model: SessionsModel
+    let edges: PaneEdges
     @ObservedObject private var ws = Workspace.shared
+    @Environment(\.sidebarHidden) private var sidebarHidden
+
+    /// 枠の形。窓の角に面した角(右の列の右下と、サイドバーをしまったときの左下)は、窓の角と同心に丸める
+    private var shape: UnevenRoundedRectangle {
+        let r = PaneFrame.radius, outer = PaneFrame.windowRadius - PaneFrame.gap
+        return UnevenRoundedRectangle(
+            topLeadingRadius: r,
+            bottomLeadingRadius: edges.bottom && edges.leading && sidebarHidden ? outer : r,
+            bottomTrailingRadius: edges.bottom && edges.trailing ? outer : r,
+            topTrailingRadius: r,
+            style: .continuous)
+    }
 
     var body: some View {
         let isFocused = ws.focused == pane.id
@@ -526,10 +616,14 @@ struct PaneView: View {
             switch pane.content {
             case .shell:
                 TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
+                    .padding(PaneFrame.inset)
+                    .background(Color(nsColor: GhosttyRuntime.shared.background))
             case .session(let id):
                 NoticeBanner(notices: model.notices[id] ?? []).id(id)
                 if model.attached.contains(id) {
                     TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
+                        .padding(PaneFrame.inset)
+                        .background(Color(nsColor: GhosttyRuntime.shared.background))
                 } else {
                     // 動いていないセッションにはつながない(知らせだけ見せる)
                     let s = model.sessions.first { $0.id == id }
@@ -551,11 +645,13 @@ struct PaneView: View {
                 }
             }
         }
-        // 見出しは出さない。ペインが2枚以上あるときだけ、手前のペインを細い枠で示す
+        // 見出しは出さない。ペインは角の丸い枠で囲む。ペインが2枚以上あるときは、手前のペインを枠の色で示す
+        .clipShape(shape)
         .overlay {
-            if isFocused && ws.panes.count > 1 {
-                Rectangle().strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 1).allowsHitTesting(false)
-            }
+            shape
+                .strokeBorder(isFocused && ws.panes.count > 1
+                    ? Color.accentColor.opacity(0.7) : Color(nsColor: .separatorColor), lineWidth: 1)
+                .allowsHitTesting(false)
         }
     }
 }
@@ -576,8 +672,22 @@ struct TerminalHost: NSViewRepresentable {
     }
 }
 
+/// ペインの枠の形
+enum PaneFrame {
+    /// 角の丸み(窓の角に面していない角)
+    static let radius: CGFloat = 8
+    /// ペインの間と、右の列の縁のすき間
+    static let gap: CGFloat = 6
+    /// 枠の内側の余白(ターミナルと同じ色で埋める)。窓の角に面した大きな丸みでも、いちばん下の行の字が欠けないように
+    static let inset: CGFloat = 4
+    /// 窓の角の丸み(macOS 26 のツールバー付きの窓。撮った窓の角の曲がりの長さから見積もった値。窓の角に面した
+    /// ペインの角は、これからすき間を引いた丸みにする)
+    static let windowRadius: CGFloat = 28
+}
+
 final class TerminalContainer: NSView {
     private(set) var terminal: TerminalNSView?
+
     var wantsFocus = false
     var focusMoves = 0
 

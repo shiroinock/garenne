@@ -9,6 +9,16 @@ final class GhosttyRuntime {
     private(set) var app: ghostty_app_t?
     private var config: ghostty_config_t?
 
+    /// ターミナルの背景の色(Ghostty の設定の background)。ペインの枠の内側の余白を、ターミナルと同じ色で埋めるのに使う
+    lazy var background: NSColor = {
+        var c = ghostty_config_color_s(r: 0x28, g: 0x2c, b: 0x34)
+        if let config {
+            let key = "background"
+            _ = key.withCString { ghostty_config_get(config, &c, $0, UInt(key.utf8.count)) }
+        }
+        return NSColor(srgbRed: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: 1)
+    }()
+
     private init() {
         // テーマ・シェルの統合・terminfo は、libghostty と同じ固定した版のビルドのリソースを使う
         // (scripts/ghosttykit.sh が $XDG_DATA_HOME/garenne/ghostty/<版>/share に置く)。指定があればそちら
