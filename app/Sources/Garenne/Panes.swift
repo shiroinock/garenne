@@ -508,8 +508,16 @@ struct WindowEdgeProbe: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            // 大きさが変わらずに動いたとき(サイドバーの開け閉め)にも測り直す
+            NotificationCenter.default.removeObserver(self)
+            if window != nil {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(splitResized), name: NSSplitView.didResizeSubviewsNotification, object: nil)
+            }
             report()
         }
+
+        @objc private func splitResized() { report() }
 
         func report() {
             // 知らせ先を受け取るまでは測らない(先に測って覚えると、受け取ったあとに同じ値を知らせずに終わる)
@@ -608,10 +616,14 @@ struct PaneView: View {
             switch pane.content {
             case .shell:
                 TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
+                    .padding(PaneFrame.inset)
+                    .background(Color(nsColor: GhosttyRuntime.shared.background))
             case .session(let id):
                 NoticeBanner(notices: model.notices[id] ?? []).id(id)
                 if model.attached.contains(id) {
                     TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
+                        .padding(PaneFrame.inset)
+                        .background(Color(nsColor: GhosttyRuntime.shared.background))
                 } else {
                     // 動いていないセッションにはつながない(知らせだけ見せる)
                     let s = model.sessions.first { $0.id == id }
@@ -666,6 +678,8 @@ enum PaneFrame {
     static let radius: CGFloat = 8
     /// ペインの間と、右の列の縁のすき間
     static let gap: CGFloat = 6
+    /// 枠の内側の余白(ターミナルと同じ色で埋める)。窓の角に面した大きな丸みでも、いちばん下の行の字が欠けないように
+    static let inset: CGFloat = 4
     /// 窓の角の丸み(macOS 26 のツールバー付きの窓。撮った窓の角の曲がりの長さから見積もった値。窓の角に面した
     /// ペインの角は、これからすき間を引いた丸みにする)
     static let windowRadius: CGFloat = 28
