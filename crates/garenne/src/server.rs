@@ -164,23 +164,19 @@ async fn settle_ended(core: &Arc<Core>, sock: &str, list: Vec<garenne_pty::proto
     // 一覧に無いもの(gone)は、写しが立てる前のものかもしれないので、持ち手に直に聞き直してから決める。
     // 聞けなければ、終わったと分かっているもの(exited)だけを外す
     let asked = if roled.iter().any(|r| pty_state(r, Some(&list)).0 == "gone") { ask_pty(sock).await } else { None };
-    let ended: Vec<String> = roled
+    let ended: Vec<(String, u64)> = roled
         .iter()
         .filter(|r| match &asked {
             Some(l) => matches!(pty_state(r, Some(l)).0, "exited" | "gone"),
             None => pty_state(r, Some(&list)).0 == "exited",
         })
-        .map(|r| r.id.clone())
+        .map(|r| (r.id.clone(), r.started_ms))
         .collect();
     if ended.is_empty() {
         return;
     }
     // あいだに外れたものは書かない(同じ外す行を重ねて記録しないように)
-    let res = with_sessions(core, move |s, _| {
-        let still: Vec<&String> = ended.iter().filter(|id| s.get(id).is_some_and(|r| r.role.is_some())).collect();
-        still.into_iter().try_for_each(|id| s.clear_role(id))
-    })
-    .await;
+    let res = with_sessions(core, move |s, _| ended.iter().try_for_each(|(id, at)| s.clear_role(id, *at))).await;
     if let Err(e) = res {
         eprintln!("garenne: 終わったセッションの役を外せない: {e:#}");
     }
@@ -427,7 +423,13 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
             return send(&mut wr, &res).await;
         }
         // 持ち手とのやりとりがあるので、ここで待つ
-        Op::Start { .. } | Op::Sessions | Op::Stop { .. } | Op::Adopt { .. } | Op::Release | Op::SetRole { .. } => {
+        Op::Start { .. }
+        | Op::Sessions
+        | Op::Stop { .. }
+        | Op::Adopt { .. }
+        | Op::Release
+        | Op::SetRole { .. }
+        | Op::Conversation { .. } => {
             let from = req.from.clone();
             let res = sessions_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
@@ -595,7 +597,7 @@ async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
                 .and_then(|i| i.status.clone());
             // 持ち手で終わったと分かったものは、役を外す(終わったエージェントに窓口などが残って見えないように)
             let rec = if rec.role.is_some() && matches!(state, "exited" | "gone") {
-                ended.push(rec.id.clone());
+                ended.push((rec.id.clone(), rec.started_ms));
                 SessionRec { role: None, ..rec }
             } else {
                 rec
@@ -607,7 +609,8 @@ async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
         .collect();
     // 書けなくても一覧は返す(画面が一覧ごと出なくならないように。次の一覧で書き直す)
     if !ended.is_empty()
-        && let Err(e) = with_sessions(core, move |s, _| ended.iter().try_for_each(|id| s.clear_role(id))).await
+        && let Err(e) =
+            with_sessions(core, move |s, _| ended.iter().try_for_each(|(id, at)| s.clear_role(id, *at))).await
     {
         eprintln!("garenne: 終わったセッションの役を外せない: {e:#}");
     }
@@ -739,6 +742,8 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 status_token: None,
                 wrapper_pid: None,
                 role: None,
+                conversation: None,
+                last_role: None,
             };
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 // 記録できないセッションは、誰も片付けられないので止める
@@ -792,7 +797,15 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             Ok(Response { ok: true, session: Some(id), role, unassigned, ..Default::default() })
         }
         Op::Sessions => Ok(Response { ok: true, sessions: Some(views(core).await?), ..Default::default() }),
-        Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token, wrapper_pid } => {
+        Op::Conversation { conversation } => {
+            let id = from.context("会話の ID は、セッションからしか届けられない")?;
+            if !valid_conversation(&conversation) {
+                bail!("会話の ID に使えない: {conversation:?}");
+            }
+            with_sessions(core, move |s, _| s.set_conversation(&id, &conversation)).await?;
+            Ok(Response { ok: true, ..Default::default() })
+        }
+        Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token, wrapper_pid, resume } => {
             if from.is_some() {
                 bail!("エージェントの中からは届け出られない");
             }
@@ -815,10 +828,53 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     );
                 }
             }
-            let inbox_dir = core.data_dir.join("inbox");
-            let id =
-                with_sessions(core, move |s, _| s.mint_id(agent, |id| inbox_dir.join(format!("{id}.jsonl")).exists()))
+            // resume なら、その会話を最後に持っていた、止まったセッションの ID と、終わって外れた役を引き継ぐ
+            // (済んでいない知らせは ID ごとに記録にあるので、そのまま届く)。動いているものは引き継がない
+            let mut carried: Option<(SessionRec, Option<session::Role>)> = None;
+            if let Some(conv) = resume.as_deref().filter(|c| valid_conversation(c)) {
+                let found = with_sessions(core, {
+                    let conv = conv.to_string();
+                    move |s, _| Ok(s.by_conversation(agent, &conv).cloned())
+                })
+                .await?;
+                // 終わっているとみなすのは、止まったものと、ラッパーがいなくなったシェルのペインのものだけ(本体が立てて
+                // 自分で終わったものは、持ち手にセッションが残るので引き継がない。garenne stop で止めれば引き継ぐ)
+                if let Some(prev) = found.filter(|p| p.stopped || (p.pane && !wrapper_alive(p))) {
+                    carried = with_sessions(core, move |s, _| {
+                        // 確かめたあとに、ほかの頼みが同じ ID を立て直していないか(記録が同じ起動のままか)
+                        let same = s.get(&prev.id).is_some_and(|r| {
+                            r.started_ms == prev.started_ms && r.pty == prev.pty && r.stopped == prev.stopped
+                        });
+                        if !same || !s.reserve(&prev.id) {
+                            return Ok(None);
+                        }
+                        Ok(Some((prev, None)))
+                    })
                     .await?;
+                }
+            }
+            // ラッパーが殺されたペインの印が残っていれば、先に外す(引き継いだあとは、その記録を誰も片付けないので)
+            if let Some((prev, _)) = &carried
+                && prev.pane
+                && !prev.stopped
+            {
+                let clear = PtyOp::SetToken { id: prev.pty.clone(), token: None, expect: prev.status_token.clone() };
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&prev.pty_sock), clear))
+                        .await;
+            }
+            let resumed = carried.is_some();
+            let (id, carried_role) = match carried {
+                Some((prev, role)) => (prev.id, role),
+                None => {
+                    let inbox_dir = core.data_dir.join("inbox");
+                    let id = with_sessions(core, move |s, _| {
+                        s.mint_id(agent, |id| inbox_dir.join(format!("{id}.jsonl")).exists())
+                    })
+                    .await?;
+                    (id, None)
+                }
+            };
             let sock_path = PathBuf::from(&pty_sock);
             let got = async {
                 let args = session::agent_args(
@@ -867,7 +923,9 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 pane: true,
                 status_token: Some(token.clone()),
                 wrapper_pid,
-                role: None,
+                role: carried_role,
+                conversation: resume.filter(|_| resumed),
+                last_role: None,
             };
             // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
             // 止まったものにする(持ち手の印は、もう無いと確かめてある)
@@ -885,13 +943,48 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             for old in stale {
                 let _ = with_sessions(core, move |s, _| s.stopped(&old)).await;
             }
-            if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
-                let _ =
-                    pty_request(core, &sock_path, PtyOp::SetToken { id: pty, token: None, expect: Some(token) }).await;
-                return Err(e.context("届け出を記録できない"));
+            // 戻す窓口は、記録するのと同じ鍵の中で決める(待つあいだに人がほかに窓口を付けていたら、戻さない)
+            let recorded = with_sessions(core, move |s, _| {
+                let mut rec = rec;
+                // 戻す役は、記録する時点の前の記録から決める(あいだに人が外した役を戻さないように)
+                if resumed {
+                    rec.role = s.get(&rec.id).and_then(|r| r.role.or(r.last_role));
+                }
+                if rec.role == Some(session::Role::Desk)
+                    && s.all().any(|r| r.id != rec.id && r.role == Some(session::Role::Desk))
+                {
+                    rec.role = None;
+                }
+                let role = rec.role;
+                s.started(rec)?;
+                Ok(role)
+            })
+            .await;
+            let carried_role = match recorded {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ =
+                        pty_request(core, &sock_path, PtyOp::SetToken { id: pty, token: None, expect: Some(token) })
+                            .await;
+                    return Err(e.context("届け出を記録できない"));
+                }
+            };
+            // 立て直したエージェントは、前の割り込みの待ちを受け継がない(済んでいない知らせに声をかけ直せるように)
+            if resumed {
+                let (c, id) = (core.clone(), id.clone());
+                if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&id, false)).await {
+                    let _ = core.changed.send(st);
+                }
             }
             watch_pty(core, &sock_path.to_string_lossy());
-            Ok(Response { ok: true, session: Some(id), args: Some(args), ..Default::default() })
+            Ok(Response {
+                ok: true,
+                session: Some(id),
+                args: Some(args),
+                role: carried_role,
+                resumed,
+                ..Default::default()
+            })
         }
         Op::Release => {
             let id = from.context("セッションの ID が無い")?;
@@ -1028,6 +1121,11 @@ async fn requeue_left_desk(core: &Arc<Core>, ids: Vec<String>) {
     }
 }
 
+/// 会話の ID に使えるか(Claude Code のセッションの ID、Codex のスレッドの ID)
+fn valid_conversation(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && !s.starts_with('-') && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 fn need_from(from: &Option<String>, what: &str) -> Result<String> {
     from.clone().with_context(|| format!("{what}は、セッションからしか頼めない({} が無い)", crate::SESSION_ENV))
 }
@@ -1047,6 +1145,8 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         _ => false,
     };
     let mut summary = None;
+    // Codex のスレッドを、いまの会話として記録する(resume で同じ ID を引き直すため)
+    let mut conversation: Option<(String, String)> = None;
     let mut store = core.lock();
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
@@ -1096,6 +1196,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
             }
             let me = need_from(&req.from, "Codex の届け出")?;
             let (st, q) = store.register_codex(&me, &thread)?;
+            conversation = Some((me.clone(), thread.clone()));
             queue = if desk { None } else { q.map(|t| (me, t)) };
             (st, None)
         }
@@ -1122,6 +1223,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
         Op::Follow { .. }
         | Op::NotifyRole { .. }
+        | Op::Conversation { .. }
         | Op::ScreenSocket
         | Op::Start { .. }
         | Op::Sessions
@@ -1133,6 +1235,14 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         }
     };
     drop(store);
+    if let Some((me, thread)) = conversation {
+        let mut sessions = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = sessions.set_conversation(&me, &thread)
+            && sessions.get(&me).is_some()
+        {
+            eprintln!("garenne: 会話の ID を記録できない({me}): {e:#}");
+        }
+    }
     // 状態が変わったことを、follow している呼び手に流す(受け手がいなくても構わない)
     let _ = core.changed.send(status.clone());
     core.touch();

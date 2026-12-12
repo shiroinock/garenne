@@ -144,7 +144,15 @@ pub enum Op {
         /// ラッパーの PID(ラッパーが殺されて印が残ったとき、次の届け出で片付けるため)
         #[serde(default)]
         wrapper_pid: Option<u32>,
+        /// resume で立て直す会話の ID(`claude --resume <ID>`・`codex resume <ID>`)。その会話を最後に持っていた、
+        /// 止まったセッションがあれば、同じ garenne の ID と、終わって外れた役を引き継ぐ(前の版の本体は読み飛ばし、
+        /// 新しい ID を出す)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<String>,
     },
+    // Conversation も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 呼び手(from)のいまの会話の ID を記録する(Claude Code の mod が、会話が始まるたびに送る)
+    Conversation { conversation: String },
     /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
     /// 印を外し(状態も消える)、記録を止まったものにする
     Release,
@@ -226,6 +234,9 @@ pub struct Response {
     /// ScreenSocket の答え:画面用の口のソケットの場所
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<String>,
+    /// Adopt の答え:resume で、前の garenne の ID を引き継いだ
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resumed: bool,
     /// TakeSummary の答え:添える要約(渡すものが無ければ無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,

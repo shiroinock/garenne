@@ -29,6 +29,7 @@ function fakeCore(
 ) {
   const turns: string[] = []
   const contexts: (readonly string[] | undefined)[] = []
+  const conversations: { id: string; session: string | undefined }[] = []
   let summaryCalls = 0
   const statuses: string[][] = []
   const submitted: string[] = []
@@ -39,6 +40,7 @@ function fakeCore(
   on('process.run', async (_$, e) => {
     if (e.argv[1] === 'turn') turns.push(e.argv[2] ?? '')
     if (e.argv[1] === 'status') statuses.push(e.argv.slice(2))
+    if (e.argv[1] === 'conversation') conversations.push({ id: e.argv[2] ?? '', session: e.init?.env?.GARENNE_SESSION_ID })
     if (e.argv[1] === 'inbox' && e.argv[2] === '--summary') {
       summaryCalls++
       const v = opts.summary?.()
@@ -65,6 +67,7 @@ function fakeCore(
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
   on('classic.Interrupt', () => ({}))
+  on('classic.SessionStart', () => ({}))
   on('classic.PermissionRequest', () => (opts.permission ?? {}) as never)
   on('classic.PostToolUse', () => ({}))
   on('classic.PostToolUseFailure', () => ({}))
@@ -80,6 +83,7 @@ function fakeCore(
     statuses,
     submitted,
     contexts,
+    conversations,
     summaryCalls: () => summaryCalls,
     setDraft: (t: string) => (draft = t),
     push: (st: Partial<Status>) => {
@@ -483,4 +487,24 @@ test('前の版の本体の断り方を見分ける', () => {
   expect(isUnknownFlag(2, "error: unexpected argument '--summary' found")).toBe(true)
   expect(isUnknownFlag(1, 'garenne: 本体が答えない')).toBe(false)
   expect(isUnknownFlag(2, 'error: something else')).toBe(false)
+})
+
+test('会話が始まるたびに、会話の ID を本体に知らせる', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, { session: 'lead' })
+  await $.classic.SessionStart({ session_id: 'conv-1', source: 'startup' } as never)
+  await $.classic.SessionStart({ session_id: 'conv-2', source: 'clear' } as never)
+  await clock.settle()
+  expect(core.conversations).toEqual([
+    { id: 'conv-1', session: 'lead' },
+    { id: 'conv-2', session: 'lead' },
+  ])
+})
+
+test('garenne のセッションでなければ、会話の ID を知らせない', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on)
+  await $.classic.SessionStart({ session_id: 'conv-1', source: 'startup' } as never)
+  await clock.settle()
+  expect(core.conversations).toEqual([])
 })

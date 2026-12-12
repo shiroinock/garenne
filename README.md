@@ -95,6 +95,11 @@ garenne role codex-8f2m1a none         # 外す
 
 - ラッパー(`garenne wrap <claude|codex> <引数…>`)は、本体に届け出て、セッションの ID と状態の印をもらう。`garenne-pty` は、シェルのセッション(子に渡した `GARENNE_PTY_SESSION`)に印を付ける。ラッパーは本物を、garenne の mod(Claude Code)や hook(Codex)を付けて立て、`GARENNE_SESSION_ID`・`GARENNE_STATUS_TOKEN`・`GARENNE_AGENT` を渡す。`garenne sessions` と画面の一覧に、ほかのセッションと同じく出る。
 - 本物が終わったら、ラッパーが本体に知らせ、シェルのセッションから印と状態を外す。終了コードは本物のものを返す。
+- resume で立て直したとき(`claude --resume <ID>`・`claude -r <ID>`・`codex resume <ID>`)は、その会話を最後に持っていた、終わったセッションの ID を引き継ぐ。済んでいない知らせは ID ごとに記録にあるので、そのまま届く(mod や hook が、立ち上がったときに声をかけ直す)。エージェントが終わって外れた役も戻す(窓口は、いまほかに窓口が無いときだけ。人が外した・付け替えた役は戻さない)。引き継いだら、ラッパーが「garenne: 前の <ID> を引き継いだ、役 <役>」と出す。
+  - 会話の ID は、Claude Code は mod が会話の始まるたびに(`classic.SessionStart`。`/clear` のあとも)`garenne conversation <ID>` で本体に送り、Codex は SessionStart の hook が届け出るスレッドを使う。
+  - 選ぶ画面を開く形(`claude --resume` だけ、`claude --continue`、`codex resume --last`)は、どの会話か分からないので、新しい ID にする。動いているセッションの会話を、ほかのペインで resume したときも、新しい ID にする。
+  - 引き継ぐのは、止まったものと、ラッパーがいなくなったシェルのペインのものだけ。本体が立てて(`garenne start`)自分で終わったものは、持ち手にセッションが残るので、`garenne stop` で止めてから resume する。
+  - 立て直したエージェントは、前の割り込みの待ちを受け継がない。
 - garenne のペインの外(`GARENNE_PTY_SESSION` が無い)では、本物をそのまま立てる。garenne が立てたエージェントの中(`GARENNE_AGENT` がある。Bash から呼ぶ `claude -p` など)では、ID をもらわず、外のエージェントの `GARENNE_SESSION_ID` と `GARENNE_STATUS_TOKEN` を外して本物に渡す。本体に届け出られなければ、知らせを出して本物をそのまま立てる。
 - 人が端末で使うもの(標準入力と標準出力が端末で、その端末がシェルのペインのもの)だけをつなぐ。`garenne-pty` は子に、セッションの端末の名前(`GARENNE_PTY_TTY`)も渡す。tmux などで別の端末に移ったものはつながない。版や使い方を見る(`--version`・`--help`)、1回で終わる実行(`claude -p`・`codex exec`)、ログインや設定(`claude mcp`・`codex login` など)もつながない。Codex の設定(`config.toml`)にユーザー自身の hook があれば、つながない(garenne の hook を `-c` で渡すと、同じ出来事の hook と信頼の記録を置き換えてしまうので)。
 - ラッパーの台本は、garenne が見つからなければ(更新で古い版を消した、など)、ラッパーのフォルダを `PATH` から外して本物を立てる。

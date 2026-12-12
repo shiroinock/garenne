@@ -767,7 +767,8 @@ fn core_clears_the_role_when_the_agent_ends_without_listing() {
     let cleared = || {
         std::fs::read_to_string(&log).unwrap_or_default().lines().any(|line| {
             let v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
-            v["t"] == "role" && v["id"] == c.as_str() && v["role"].is_null()
+            // 終わって外れた役は、resume で戻せるよう lapsed として記録する
+            v["t"] == "lapsed" && v["id"] == c.as_str()
         })
     };
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -1075,4 +1076,157 @@ fn desk_sets_lead_and_implement_but_not_desk() {
     let o = as_(&desk, &["role", &b, "none"]);
     assert!(!o.status.success(), "{o:?}");
     assert_eq!(role(&b), "desk");
+}
+
+/// 1行の JSON で頼み、1行の答えを読む
+fn raw<T: serde::Serialize>(sock: &Path, req: &T) -> serde_json::Value {
+    let mut s = UnixStream::connect(sock).unwrap();
+    let mut line = serde_json::to_string(req).unwrap();
+    line.push('\n');
+    s.write_all(line.as_bytes()).unwrap();
+    let mut answer = String::new();
+    BufReader::new(s).read_line(&mut answer).unwrap();
+    serde_json::from_str(&answer).unwrap()
+}
+
+#[test]
+fn resume_carries_the_id_role_and_unread_notices() {
+    use garenne::proto::{Op, Request};
+    let l = Launcher::new();
+    let dir = l.core.dir.clone();
+    let core_sock = dir.join("core.sock");
+    let pty_sock = dir.join("pty.sock");
+    // 持ち手を立たせる(本体がセッションを立てるときに立てる)
+    ok(&l.cli(&["start", "claude"]));
+    // シェルのペインの振り:持ち手に、印の無いセッションを立てる
+    let shell = || -> String {
+        let req = garenne_pty::proto::Request {
+            v: garenne_pty::proto::VERSION,
+            op: garenne_pty::proto::Op::Spawn {
+                cmd: vec!["sleep".into(), "600".into()],
+                cwd: Some(dir.to_string_lossy().into()),
+                env: None,
+                cols: 80,
+                rows: 24,
+                status_token: None,
+            },
+        };
+        let v = raw(&pty_sock, &req);
+        assert_eq!(v["ok"], true, "{v}");
+        v["id"].as_str().unwrap().to_string()
+    };
+    // ラッパーの届け出の振り
+    let n = std::cell::Cell::new(0u32);
+    let adopt = |pty: &str, resume: Option<&str>| -> serde_json::Value {
+        n.set(n.get() + 1);
+        let token = format!("{:032x}", n.get());
+        let req = Request {
+            v: garenne::proto::VERSION,
+            from: None,
+            data: None,
+            op: Op::Adopt {
+                agent: garenne::session::Agent::Claude,
+                pty: pty.into(),
+                pty_sock: pty_sock.to_string_lossy().into(),
+                cwd: dir.to_string_lossy().into(),
+                codex_home: None,
+                token,
+                wrapper_pid: Some(std::process::id()),
+                resume: resume.map(String::from),
+            },
+        };
+        let v = raw(&core_sock, &req);
+        assert_eq!(v["ok"], true, "{v}");
+        v
+    };
+    let release = |id: &str| {
+        let v = raw(
+            &core_sock,
+            &Request { v: garenne::proto::VERSION, from: Some(id.into()), data: None, op: Op::Release },
+        );
+        assert_eq!(v["ok"], true, "{v}");
+    };
+    let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();
+
+    // 立てて、会話の ID を届け、役を付け、知らせを受けたまま終わる
+    let p1 = shell();
+    let a = adopt(&p1, None)["session"].as_str().unwrap().to_string();
+    ok(&l.cli_as(Some(&a), &["conversation", "conv-1"]));
+    ok(&l.cli(&["role", &a, "lead"]));
+    ok(&l.cli_as(Some("impl-x"), &["notify", "--to", &a, "--kind", "report", "途中まで"]));
+    // 人が割り込んだまま終わる
+    ok(&l.cli_as(Some(&a), &["turn", "interrupted"]));
+    release(&a);
+    assert_eq!(role(&a), serde_json::Value::Null);
+    // 止まっているあいだに届いた知らせも残る
+    ok(&l.cli_as(Some("impl-x"), &["notify", "--to", &a, "--kind", "report", "続き"]));
+
+    // 同じ会話を resume で立て直すと、同じ ID と役を引き継ぐ
+    let v = adopt(&p1, Some("conv-1"));
+    assert_eq!(
+        (v["session"].as_str(), v["resumed"].as_bool(), v["role"].as_str()),
+        (Some(a.as_str()), Some(true), Some("lead"))
+    );
+    assert_eq!(role(&a), "lead");
+    let peek: Vec<serde_json::Value> =
+        serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", &a, "--json"]))).unwrap();
+    assert_eq!(peek.len(), 2);
+    // 割り込みの待ちは受け継がない(済んでいない知らせに声をかけ直せるように)
+    let follow = Command::new(env!("CARGO_BIN_EXE_garenne"))
+        .args(["inbox", "--follow", "--session", &a])
+        .env("GARENNE_CORE_SOCK", &core_sock)
+        .env("GARENNE_DATA_DIR", dir.join("data"))
+        .env_remove("GARENNE_SESSION_ID")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    let mut follow = follow;
+    BufReader::new(follow.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    let _ = follow.kill();
+    let _ = follow.wait();
+    let st: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(st["held"], false, "{st}");
+
+    // 動いているあいだに、ほかのペインで同じ会話を resume しても、引き継がない(新しい ID)
+    let p2 = shell();
+    let b = adopt(&p2, Some("conv-1"))["session"].as_str().unwrap().to_string();
+    assert_ne!(a, b);
+    release(&b);
+    // 知らない会話も、新しい ID
+    let p3 = shell();
+    let c = adopt(&p3, Some("conv-unknown"));
+    assert_ne!(c["session"].as_str(), Some(a.as_str()));
+    assert!(c["resumed"].is_null());
+    release(c["session"].as_str().unwrap());
+
+    // 人が役を外したあとに終わったものは、役を戻さない
+    ok(&l.cli(&["role", &a, "none"]));
+    release(&a);
+    let v = adopt(&p1, Some("conv-1"));
+    assert_eq!(v["session"].as_str(), Some(a.as_str()));
+    assert!(v["role"].is_null(), "{v}");
+    release(&a);
+
+    // 窓口は、いまほかに窓口が無いときだけ戻す
+    let v = adopt(&p1, Some("conv-1"));
+    assert_eq!(v["session"].as_str(), Some(a.as_str()));
+    ok(&l.cli(&["role", &a, "desk"]));
+    release(&a);
+    let d = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let v = adopt(&p1, Some("conv-1"));
+    assert_eq!(v["session"].as_str(), Some(a.as_str()));
+    assert!(v["role"].is_null(), "{v}");
+    assert_eq!(role(&d), "desk");
+    release(&a);
+
+    // 本体が立てたセッションは、動いているあいだは引き継がず、止めたら引き継ぐ
+    let e = ok(&l.cli(&["start", "claude"])).trim().to_string();
+    ok(&l.cli_as(Some(&e), &["conversation", "conv-core"]));
+    let v = adopt(&p1, Some("conv-core"));
+    assert_ne!(v["session"].as_str(), Some(e.as_str()));
+    release(v["session"].as_str().unwrap());
+    ok(&l.cli(&["stop", &e]));
+    let v = adopt(&p1, Some("conv-core"));
+    assert_eq!(v["session"].as_str(), Some(e.as_str()));
 }

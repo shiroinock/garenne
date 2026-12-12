@@ -140,6 +140,67 @@ fn non_session(agent: Agent, args: &[String]) -> bool {
     false
 }
 
+/// resume で立て直す会話の ID(`claude --resume <ID>`・`claude -r <ID>`・`claude --resume=<ID>`・
+/// `codex resume <ID>`)。ID を選ぶ画面を開くもの(`--resume` だけ、`codex resume --last` など)は分からないので無い
+pub fn resume_target(agent: Agent, args: &[String]) -> Option<String> {
+    let id = |v: &str| (!v.is_empty() && !v.starts_with('-')).then(|| v.to_string());
+    match agent {
+        Agent::Claude => {
+            // 分かれた会話(--fork-session)は、新しい会話なので引き継がない
+            if args.iter().take_while(|a| *a != "--").any(|a| a == "--fork-session") {
+                return None;
+            }
+            let mut it = args.iter();
+            while let Some(a) = it.next() {
+                if a == "--" {
+                    return None;
+                }
+                if let Some(v) = a.strip_prefix("--resume=") {
+                    return id(v);
+                }
+                if a == "--resume" || a == "-r" {
+                    return it.next().and_then(|v| id(v));
+                }
+            }
+            None
+        }
+        Agent::Codex => {
+            // サブコマンドの前の全体のオプションは、値ごと飛ばす(non_session と同じ)
+            let with_value = ["-c", "--config", "-m", "--model", "-p", "--profile", "-C", "--cd", "-s", "--sandbox"];
+            let with_value = [&with_value[..], &["-a", "--ask-for-approval", "-i", "--image", "--enable", "--disable"]];
+            let with_value: Vec<&str> = with_value.concat();
+            let mut it = args.iter();
+            while let Some(a) = it.next() {
+                let a = a.as_str();
+                if a == "--" {
+                    return None;
+                }
+                if with_value.contains(&a) || a == "--add-dir" {
+                    it.next();
+                } else if !a.starts_with('-') {
+                    if a != "resume" {
+                        return None;
+                    }
+                    // resume のあとの最初の位置引数が ID(値を取るオプションは値ごと飛ばす。--last のときは ID が無い)
+                    while let Some(b) = it.next() {
+                        let b = b.as_str();
+                        if b == "--last" || b == "--" {
+                            return None;
+                        }
+                        if with_value.contains(&b) || b == "--add-dir" {
+                            it.next();
+                        } else if !b.starts_with('-') {
+                            return id(b);
+                        }
+                    }
+                    return None;
+                }
+            }
+            None
+        }
+    }
+}
+
 /// Codex の設定に、ユーザー自身の hook があるか(garenne の hook を `-c` で渡すと、同じ出来事の hook と信頼の
 /// 記録を置き換えてしまうので、あればつながない)
 fn codex_has_hooks() -> bool {
@@ -311,7 +372,8 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
         }
     };
     // 本体が答えなくても待ち続けない(本体を立てるところから始まることがあるので、長めにする)
-    let adopted = rt.block_on(within(ADOPT_WAIT, adopt(agent, &pty, &token, sock, data)));
+    let resume = resume_target(agent, &lossy);
+    let adopted = rt.block_on(within(ADOPT_WAIT, adopt(agent, &pty, &token, sock, data, resume)));
     let (id, extra) = match adopted {
         Ok(v) => v,
         Err(e) => {
@@ -344,7 +406,14 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
     std::process::exit(code);
 }
 
-async fn adopt(agent: Agent, pty: &str, token: &str, sock: &Path, data: &Path) -> Result<(String, Vec<String>)> {
+async fn adopt(
+    agent: Agent,
+    pty: &str,
+    token: &str,
+    sock: &Path,
+    data: &Path,
+    resume: Option<String>,
+) -> Result<(String, Vec<String>)> {
     let cwd = std::env::current_dir()?
         .into_os_string()
         .into_string()
@@ -368,9 +437,17 @@ async fn adopt(agent: Agent, pty: &str, token: &str, sock: &Path, data: &Path) -
             codex_home,
             token: token.into(),
             wrapper_pid: Some(std::process::id()),
+            resume,
         },
     )
     .await?;
+    // 前の ID を引き継いだら、人に知らせる(役と、済んでいない知らせが続くことが分かるように)
+    if res.resumed
+        && let Some(id) = &res.session
+    {
+        let role = res.role.map(|r| format!("、役 {}", r.name())).unwrap_or_default();
+        eprintln!("garenne: 前の {id} を引き継いだ{role}");
+    }
     match (res.session, res.args) {
         (Some(id), Some(a)) => Ok((id, a)),
         _ => bail!("本体の答えが足りない"),
@@ -566,6 +643,28 @@ extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_target_from_args() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let c = |a: &[&str]| resume_target(Agent::Claude, &v(a));
+        let x = |a: &[&str]| resume_target(Agent::Codex, &v(a));
+        assert_eq!(c(&["--resume", "abc"]).as_deref(), Some("abc"));
+        assert_eq!(c(&["--model", "opus", "-r", "abc"]).as_deref(), Some("abc"));
+        assert_eq!(c(&["--resume=abc"]).as_deref(), Some("abc"));
+        // 選ぶ画面を開くものは分からない
+        assert_eq!(c(&["--resume"]), None);
+        assert_eq!(c(&["--resume", "--model", "x"]), None);
+        assert_eq!(c(&["--continue"]), None);
+        assert_eq!(c(&["--", "--resume", "abc"]), None);
+        assert_eq!(c(&["--resume", "abc", "--fork-session"]), None);
+        assert_eq!(x(&["resume", "t-1"]).as_deref(), Some("t-1"));
+        assert_eq!(x(&["-m", "gpt", "resume", "-c", "k=v", "t-1"]).as_deref(), Some("t-1"));
+        assert_eq!(x(&["resume", "--last"]), None);
+        assert_eq!(x(&["resume"]), None);
+        assert_eq!(x(&["t-1"]), None);
+        assert_eq!(x(&["-m", "resume"]), None);
+    }
 
     #[test]
     fn find_real_skips_wrapper_dir() {
