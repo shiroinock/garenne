@@ -944,9 +944,27 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             Ok(Response { ok: true, ..Default::default() })
         }
         Op::SetRole { id, role } => {
-            // 役は人が付ける(エージェントが自分や他のセッションの役を取り違えて変えないように)
-            if from.is_some() {
-                bail!("役は人が付ける。エージェントの中からは変えられない");
+            // セッションの中から変えられるのは窓口だけで、ほかのセッションのリード・実装の役を付ける・外すことだけ。
+            // 窓口の役そのものを動かす(付ける・外す・移す)のは人だけ(エージェントが窓口を取り違えて動かさないように)
+            if let Some(me) = &from {
+                use crate::session::Role;
+                if matches!(role, Some(Role::Desk)) {
+                    bail!("窓口は人が付ける。セッションの中からは付けられない");
+                }
+                if me == &id {
+                    bail!("自分の役は、セッションの中からは変えられない");
+                }
+                let (mine, theirs) = with_sessions(core, {
+                    let (me, id) = (me.clone(), id.clone());
+                    move |s, _| Ok((s.get(&me).and_then(|r| r.role), s.get(&id).and_then(|r| r.role)))
+                })
+                .await?;
+                if mine != Some(Role::Desk) {
+                    bail!("ほかのセッションの役を変えられるのは、窓口と人だけ");
+                }
+                if theirs == Some(Role::Desk) {
+                    bail!("窓口の役は人が外す。セッションの中からは外せない");
+                }
             }
             // 持ち手で動いているものにだけ付ける(エージェントが自分で終わったものに、窓口を移さないように)
             if role.is_some() {
