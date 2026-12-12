@@ -408,19 +408,27 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
         if !RELAUNCH.swap(false, std::sync::atomic::Ordering::SeqCst) {
             break code;
         }
+        // 本体に聞くあいだのシグナルは止めておく(そのあいだに人が Ctrl+C を押したりペインを閉じたりしたら、立て直さない)
+        old = block_signals();
         let got = rt.block_on(within(ADOPT_WAIT, async {
             let (res, _) = crate::client::request_as(sock, Some(id.clone()), Op::Relaunch).await?;
             res.args.context("本体の答えに引数が無い")
         }));
+        if let Some(sig) = pending_signal() {
+            restore_signals(&old);
+            break 128 + sig;
+        }
         match got {
             Ok(a) => {
                 eprintln!("garenne: {id} を同じ会話で立て直す");
                 extra = a;
                 args = kept.iter().map(Into::into).collect();
-                old = block_signals();
             }
             Err(e) => {
-                eprintln!("garenne: {id} を立て直せない: {e:#}");
+                restore_signals(&old);
+                eprintln!(
+                    "garenne: {id} を立て直せない: {e:#}(会話は残っている。上に出た `claude --resume` で続けられる)"
+                );
                 break code;
             }
         }
@@ -670,9 +678,10 @@ fn install_relaunch() {
 
 /// 立て直しの頼みを覚え、本物を止める(本物はターンの途中でないことを、本体が確かめてから頼む)
 extern "C" fn on_relaunch(_: libc::c_int) {
-    RELAUNCH.store(true, std::sync::atomic::Ordering::SeqCst);
+    // 子がいないとき(人が終えたあと)は受けない(終えたものを立て直さないように)
     let child = CHILD.load(std::sync::atomic::Ordering::SeqCst);
     if child > 0 {
+        RELAUNCH.store(true, std::sync::atomic::Ordering::SeqCst);
         unsafe {
             libc::kill(child, libc::SIGTERM);
         }

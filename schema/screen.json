@@ -491,6 +491,10 @@
         "pty_sock": {
           "type": "string"
         },
+        "read_only": {
+          "description": "読むだけの道具(READ_ONLY_TOOLS)で立っている。役を外しても縛りは残るので、役とは別に持つ",
+          "type": "boolean"
+        },
         "relaunchable": {
           "description": "シェルのペインのラッパーが、本体の頼みで本物を立て直せる(SIGUSR1 を受ける)。前の版のラッパーは受けないので、\n送ると終わってしまう。立て直しは、これがあるものにだけ頼む",
           "type": "boolean"

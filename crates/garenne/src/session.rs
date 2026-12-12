@@ -87,6 +87,9 @@ pub struct SessionRec {
     /// 送ると終わってしまう。立て直しは、これがあるものにだけ頼む
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relaunchable: bool,
+    /// 読むだけの道具(READ_ONLY_TOOLS)で立っている。役を外しても縛りは残るので、役とは別に持つ
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// 読むだけの役(レビュー)の Claude Code に渡す道具(設計の文書の「6.」の「役ごとの起動の設定」)。`--allowedTools` は
@@ -256,6 +259,16 @@ impl Sessions {
         self.revision += 1;
         if let Some(conv) = self.pending_conversation.remove(&id) {
             self.set_conversation(&id, &conv)?;
+        }
+        Ok(())
+    }
+
+    /// 読むだけの道具で立っているかを書き換える(同じ起動のまま、立て直したとき)
+    pub fn set_read_only(&mut self, id: &str, read_only: bool) -> Result<()> {
+        let Some(rec) = self.list.get(id) else { bail!("本体が知らないセッション: {id}") };
+        if rec.read_only != read_only {
+            let rec = SessionRec { read_only, ..rec.clone() };
+            self.started(rec)?;
         }
         Ok(())
     }
@@ -640,6 +653,7 @@ mod tests {
             conversation: None,
             last_role: None,
             relaunchable: false,
+            read_only: false,
         }
     }
 

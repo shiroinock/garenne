@@ -759,6 +759,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 conversation: None,
                 last_role: None,
                 relaunchable: false,
+                read_only,
             };
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 // 記録できないセッションは、誰も片付けられないので止める
@@ -942,6 +943,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 conversation: resume.filter(|_| resumed),
                 last_role: None,
                 relaunchable: relaunch,
+                read_only: false,
             };
             // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
             // 止まったものにする(持ち手の印は、もう無いと確かめてある)
@@ -1054,10 +1056,11 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             if p.role == Some(session::Role::Review) {
                 args.extend(session::read_only_args());
             }
-            // 役は、立て直す引数を返すのと同じときに付ける(縛りの無いまま、レビューの役で知らせを受けないように)
+            // 役と道具の縛りは、立て直す引数を返すのと同じときに書く(縛りの無いまま、レビューの役で知らせを受けないように)
             let (role, sid) = (p.role, id.clone());
             let (prev, unassigned) = with_sessions(core, move |s, _| {
                 let prev = s.get(&sid).and_then(|r| r.role);
+                s.set_read_only(&sid, role == Some(session::Role::Review))?;
                 Ok((prev, s.set_role(&sid, role)?))
             })
             .await?;
@@ -1173,11 +1176,12 @@ async fn review_switch(
 ) -> Result<Option<Response>> {
     use crate::session::{Agent, Role};
     let id = &rec.id;
-    let to_review = role == Some(Role::Review) && rec.role != Some(Role::Review);
-    let from_review = rec.role == Some(Role::Review) && role != Some(Role::Review);
-    if !to_review && !from_review {
+    // 道具の縛り(立てたときに決まる)が、付ける役と合わないときだけ、立て直しが要る
+    let want = role == Some(Role::Review);
+    if want == rec.read_only {
         return Ok(None);
     }
+    let to_review = want;
     if inside {
         bail!("レビューの役の付け外しは、立て直しが要るので人が頼む。セッションの中からは頼めない");
     }
@@ -1189,7 +1193,7 @@ async fn review_switch(
     }
     if !rec.pane {
         // 本体が読むだけで立てたものから外すだけなら、縛りは残るが、役の仕事を取り違えることは無い
-        if from_review && role.is_none() {
+        if !to_review && role.is_none() {
             return Ok(None);
         }
         if to_review {
@@ -1197,9 +1201,7 @@ async fn review_switch(
                 "本体が立てたセッションは、まだ立て直せない。`garenne start claude --role review` で、読むだけで立てる: {id}"
             );
         }
-        bail!(
-            "読むだけで立てたセッションには、ほかの役を付けられない(道具が絞られたままなので)。外すか、止めて立て直す: {id}"
-        );
+        bail!("読むだけで立てたセッションには、ほかの役を付けられない(道具が絞られたままなので)。止めて立て直す: {id}");
     }
     let tools = if to_review { "読むだけの道具(Read・Grep・Glob)" } else { "普段の道具" };
     if !relaunch {
@@ -1219,14 +1221,14 @@ async fn review_switch(
     if !agent_running(core, rec).await? {
         bail!("持ち手で動いていないセッションは立て直せない: {id}");
     }
-    // 動いているあいだや、人の答えを待っているあいだは止めない(ターンや問いを途中で切らないように)
-    let busy = pty_list(core, &rec.pty_sock)
+    // 待っている(idle)と分かっているときだけ止める(ターンや問いを途中で切らないように。分からないときも止めない)
+    let idle = pty_list(core, &rec.pty_sock)
         .await
         .and_then(|l| l.into_iter().find(|i| i.id == rec.pty))
         .and_then(|i| i.status)
-        .is_some_and(|st| matches!(st.state.as_str(), "working" | "blocked"));
-    if busy {
-        bail!("{id} は動いているか、人の答えを待っている。止まってから頼み直す");
+        .is_some_and(|st| st.state == "idle");
+    if !idle {
+        bail!("{id} が待っている(idle)と分からない(動いているか、人の答えを待っている)。止まってから頼み直す");
     }
     core.relaunch
         .lock()

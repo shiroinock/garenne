@@ -510,7 +510,7 @@ impl Launcher {
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\n' \
                      \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" >> \"$out.tmp\"\n\
                      mv \"$out.tmp\" \"$out\"\n\
-                     [ -n \"$GARENNE_FAKE_IDLE\" ] || garenne status blocked --kind permission --msg '許可を待つ'\n\
+                     if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
                     dir.join(format!("{name}.out")).display()
                 ),
@@ -1263,6 +1263,18 @@ fn review_role_relaunches_a_pane_agent_read_only() {
         .spawn()
         .unwrap();
     let n = std::cell::Cell::new(0u32);
+    let token = |n: u32| format!("{:032x}", n + 100);
+    // mod の振り:エージェントが待っている(idle)と、持ち手に送る
+    let idle = |n: u32| {
+        let req = garenne_pty::proto::Request {
+            v: garenne_pty::proto::VERSION,
+            op: garenne_pty::proto::Op::Status {
+                token: token(n),
+                status: garenne_pty::proto::AgentStatus { state: "idle".into(), ..Default::default() },
+            },
+        };
+        assert_eq!(raw(&pty_sock, &req)["ok"], true);
+    };
     let adopt = |pty: &str, resume: Option<&str>, relaunch: bool| -> serde_json::Value {
         n.set(n.get() + 1);
         let req = Request {
@@ -1275,7 +1287,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
                 pty_sock: pty_sock.to_string_lossy().into(),
                 cwd: dir.to_string_lossy().into(),
                 codex_home: None,
-                token: format!("{:032x}", n.get() + 100),
+                token: token(n.get()),
                 wrapper_pid: Some(wrapper.id()),
                 resume: resume.map(String::from),
                 relaunch,
@@ -1300,6 +1312,10 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     let o = l.cli(&["role", &a, "review", "--relaunch"]);
     assert!(err(&o).contains("会話の ID"), "{o:?}");
     ok(&l.cli_as(Some(&a), &["conversation", "conv-r"]));
+    // 待っている(idle)と分からなければ、立て直さない
+    let o = l.cli(&["role", &a, "review", "--relaunch"]);
+    assert!(err(&o).contains("idle"), "{o:?}");
+    idle(n.get());
     // セッションの中からは頼めない(窓口でも)
     let d = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let o = l.cli_as(Some(&d), &["role", &a, "review", "--relaunch"]);
@@ -1355,6 +1371,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     // 人が立てた resume では、レビューの役を戻さない(道具を絞っていないので)
     let v = adopt(&p1, None, true);
     let b = v["session"].as_str().unwrap().to_string();
+    idle(n.get());
     ok(&l.cli_as(Some(&b), &["conversation", "conv-b"]));
     ok(&l.cli(&["role", &b, "review", "--relaunch"]));
     assert_eq!(as_session(&b, Op::Relaunch)["ok"], true);
@@ -1367,6 +1384,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
 
     // 立て直しを受けられない前の版のラッパーには頼まない(送ると終わってしまうので)
     let c = adopt(&p1, None, false)["session"].as_str().unwrap().to_string();
+    idle(n.get());
     ok(&l.cli_as(Some(&c), &["conversation", "conv-c"]));
     let o = l.cli(&["role", &c, "review", "--relaunch"]);
     assert!(err(&o).contains("受けられない"), "{o:?}");
@@ -1389,6 +1407,11 @@ fn core_starts_review_read_only() {
     assert!(!l.cli(&["role", &r, "lead", "--relaunch"]).status.success());
     ok(&l.cli(&["role", &r, "none"]));
     assert_eq!(role(&r), serde_json::Value::Null);
+    // 外したあとも縛りは残るので、ほかの役は付けられない。レビューには戻せる
+    let o = l.cli(&["role", &r, "implement"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("絞られたまま"), "{o:?}");
+    ok(&l.cli(&["role", &r, "review"]));
+    assert_eq!(role(&r), "review");
 }
 
 #[test]

@@ -274,6 +274,8 @@ struct SessionView: Codable, Equatable, Sendable {
     /// 持ち手のセッションの ID と、持ち手のソケット
     var pty: String
     var ptySock: String
+    /// 読むだけの道具(READ_ONLY_TOOLS)で立っている。役を外しても縛りは残るので、役とは別に持つ
+    var readOnly: Bool?
     /// シェルのペインのラッパーが、本体の頼みで本物を立て直せる(SIGUSR1 を受ける)。前の版のラッパーは受けないので、
     /// 送ると終わってしまう。立て直しは、これがあるものにだけ頼む
     var relaunchable: Bool?
@@ -301,6 +303,7 @@ struct SessionView: Codable, Equatable, Sendable {
         case pane
         case pty
         case ptySock = "pty_sock"
+        case readOnly = "read_only"
         case relaunchable
         case role
         case startedMs = "started_ms"

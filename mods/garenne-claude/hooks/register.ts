@@ -13,8 +13,9 @@
 //
 // レビューの役(役が review のセッション)は読むだけの道具で立っていて、`garenne inbox` を呼べない。代わりに、
 // 声かけの代わりに知らせの中身を渡す。中身はほかのセッションが書いた文なので、本体からの知らせとして、出どころ
-// (送り手・種類・時刻)を付けた引用の形にする(人の言葉として読まれないように)。渡した送信のターンが始まって
-// から、本体に渡した分を済ませるよう頼む(`garenne inbox --ack`。渡す前に mod が落ちても、既読で消えないように)。
+// (送り手・種類・時刻)を付けた引用の形にする(人の言葉として読まれないように)。渡した文そのもののターンが
+// 始まって(turn.start)から、本体に渡した分を済ませるよう頼む(`garenne inbox --ack`。人の送信のうしろに積まれた
+// まま終わっても、渡す前に mod が落ちても、既読で消えないように)。
 //
 // もう1つ、エージェントの状態(動いている・承認や答えを待っている・待っている)を `garenne status` で
 // PTY の持ち手に送る(画面の一覧に出す)。変わったときだけ、起きた順に送る。
@@ -67,7 +68,7 @@ export function parseNotices(out: string): Notice[] | undefined {
 
 /** 制御の文字と書式の文字(向きの上書き、幅の無い文字)を見える形にする。改行とタブは通す */
 function visible(t: string): string {
-  return t.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, c =>
+  return t.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, c =>
     `\\u{${c.codePointAt(0)!.toString(16)}}`,
   )
 }
@@ -190,6 +191,8 @@ const s = {
   asks: new Map<string, number>(),
   // 窓口で、ここまでに届いた知らせは、人の送信に要約を添えた(新しく届くまで、添え直さない)
   summarizedUpto: undefined as number | undefined,
+  // レビューの役に中身を渡した送信。そのターンが始まったら、upto まで済ませる
+  pendingAck: undefined as { text: string; upto: number; session: string; garenne: string } | undefined,
 }
 
 function reset(): void {
@@ -213,6 +216,7 @@ function reset(): void {
     lastStatus: '',
     asks: new Map<string, number>(),
     summarizedUpto: undefined,
+    pendingAck: undefined,
   })
   s.generation++
 }
@@ -284,9 +288,12 @@ async function tryNudge($: Ctx): Promise<void> {
       if (s.nudgedUpto === undefined || s.nudgedUpto < arrived) s.nudgedUpto = arrived
       return
     }
-    // 読むだけの役には、声かけの代わりに中身を渡す
+    // 読むだけの役には、声かけの代わりに中身を渡す(渡したあと、残りがあれば下で確かめ直す)
     if (sum !== 'old' && sum.role === 'review') {
-      await deliver($, gen)
+      const sent = await deliver($, gen)
+      // 送れたときだけ、残りを確かめ直す(下書きや失敗で見送ったときは、タイマーや間を置いた試し直しに任せる)
+      if (gen === s.generation) s.nudging = false
+      if (sent && gen === s.generation && due()) void tryNudge($)
       return
     }
     if (!due()) return
@@ -333,9 +340,9 @@ const DELIVER_TIMEOUT_MS = 5000
 
 /** 読むだけの役に、済んでいない知らせの中身を渡す(tryNudge の中から。入力欄が空のときだけ)。渡した送信のターンが
  *  始まってから、本体に済ませるよう頼む */
-async function deliver($: Ctx, gen: number): Promise<void> {
+async function deliver($: Ctx, gen: number): Promise<boolean> {
   const session = s.session
-  if (!session) return
+  if (!session) return false
   const env = { GARENNE_SESSION_ID: session }
   let notices: Notice[] | undefined
   try {
@@ -345,48 +352,59 @@ async function deliver($: Ctx, gen: number): Promise<void> {
   } catch (err) {
     $.ui.log(`garenne inbox --peek を呼べない: ${String(err)}`, { to: 'debug' })
   }
-  if (gen !== s.generation) return
+  if (gen !== s.generation) return false
   if (!notices) {
     cool($, gen)
-    return
+    return false
   }
   // もう渡したもの(声かけ済みの位置より前)と、済んだものは渡さない
   const from = Math.max(s.read, s.nudgedUpto ?? 0)
   const out = deliverText(notices.filter(n => n.seq >= from))
-  if (!out) return
-  if (!due()) return
+  if (!out) return false
+  if (!due()) return false
   let text: string
   try {
     text = (await $.prompt.read()).text
   } catch (err) {
     $.ui.log(`入力欄を読めない: ${String(err)}`, { to: 'debug' })
     cool($, gen)
-    return
+    return false
   }
-  if (gen !== s.generation || !due()) return
+  if (gen !== s.generation || !due()) return false
   if (text !== '') {
     s.draftTimer?.cancel()
     s.draftTimer = $.clock.after(DRAFT_RECHECK_MS, () => {
       s.draftTimer = undefined
       void tryNudge($)
     })
-    return
+    return false
   }
   const before = s.nudgedUpto
   // 渡した分までを声をかけたとする(残りがあれば、このターンのあとに渡す)
   s.nudgedUpto = out.upto
+  // 済ませるのは、この文のターンが始まったとき(turn.start)。送信の答えより先に来るので、送る前に置く
+  const pending = { text: out.text, upto: out.upto, session, garenne: s.garenne }
+  s.pendingAck = pending
   try {
-    // 答えは、送信が受け付けられてターンが始まった(か、動いているターンのあとに積まれた)ときに来る
     const r = await $.prompt.submit({ text: out.text })
     if (r.drop !== undefined) throw new Error(`捨てられた: ${String(r.drop)}`)
   } catch (err) {
+    if (s.pendingAck === pending) s.pendingAck = undefined
     if (gen === s.generation) s.nudgedUpto = before
     cool($, gen)
     $.ui.log(`知らせの中身を渡せなかった: ${String(err)}`, { to: 'debug' })
-    return
+    return false
   }
+  return true
+}
+
+/** 渡した知らせの分までを、本体に済ませるよう頼む。失敗しても、知らせは済んでいないまま残る(渡し直しうる) */
+async function ack($: Ctx, p: { upto: number; session: string; garenne: string }): Promise<void> {
   try {
-    const r = await $.process.run([s.garenne, 'inbox', '--ack', String(out.upto)], { env, timeoutMs: DELIVER_TIMEOUT_MS })
+    const r = await $.process.run([p.garenne, 'inbox', '--ack', String(p.upto)], {
+      env: { GARENNE_SESSION_ID: p.session },
+      timeoutMs: DELIVER_TIMEOUT_MS,
+    })
     if (r.exitCode !== 0) $.ui.log(`garenne inbox --ack に失敗した: ${r.stderr.trim()}`, { to: 'debug' })
   } catch (err) {
     $.ui.log(`garenne inbox --ack を呼べない: ${String(err)}`, { to: 'debug' })
@@ -604,6 +622,12 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       s.busy = true
       sendStatus($, { state: 'working' })
+      // 中身を渡した文のターンが始まった:渡した分までを済ませる
+      const p = s.pendingAck
+      if (p && e.text === p.text) {
+        s.pendingAck = undefined
+        void ack($, p)
+      }
     }
     return next(e)
   })
