@@ -67,6 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct MainView: View {
     @StateObject private var model = SessionsModel()
     @ObservedObject private var ws = Workspace.shared
+    /// 右の列の左の縁が、窓の左の縁に届いているか(サイドバーをしまったとき。左下のペインの角を、窓の角と同心に丸める)
+    @State private var atWindowLeading = false
 
     var body: some View {
         NavigationSplitView {
@@ -75,6 +77,8 @@ struct MainView: View {
         } detail: {
             PaneNodeView(node: ws.root, model: model)
                 // サイドバーとツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
+                .environment(\.sidebarHidden, atWindowLeading)
+                .background(WindowEdgeProbe { atWindowLeading = $0 })
                 // ペインの枠の外に、少しすき間を取る
                 .padding(PaneFrame.gap)
                 .ignoresSafeArea(edges: .bottom)
