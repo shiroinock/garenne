@@ -426,6 +426,23 @@ export const register: Register = on => {
     return started
   })
 
+  // 会話が始まるたびに(立ち上げ・resume・/clear)、いまの会話の ID を本体に知らせる(resume で立て直したときに、
+  // ラッパーが同じ garenne の ID を引き直すため)。失敗しても何もしない
+  on('classic.SessionStart', async ($, e, next) => {
+    const r = await next(e)
+    const id = await $.env.get('GARENNE_SESSION_ID')
+    if (id && e.session_id) {
+      const garenne = (await $.env.get('GARENNE_BIN')) || 'garenne'
+      void $.process
+        .run([garenne, 'conversation', e.session_id], { env: { GARENNE_SESSION_ID: id }, timeoutMs: STATUS_TIMEOUT_MS })
+        .then(
+          () => {},
+          () => {},
+        )
+    }
+    return r
+  })
+
   // /clear では、同じプロセスで会話が続き、session.start は来ない。follow と待ちはそのまま使い続け、
   // まだ読まれていない知らせには、新しい会話で声をかけ直す
   on('session.end', async ($, e, next) => {

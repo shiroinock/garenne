@@ -53,6 +53,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CodexCmd,
     },
+    /// いまの会話の ID を本体に知らせる(Claude Code の mod が、会話が始まるたびに使う。resume で同じ ID を引き直すため)
+    #[command(hide = true)]
+    Conversation { id: String },
     /// ターンの出来事を本体に知らせる(Claude Code の mod が使う)
     Turn {
         #[arg(value_enum)]
@@ -393,6 +396,10 @@ async fn run() -> Result<()> {
         Cmd::Inbox { json, .. } => {
             let (res, _) = client::request(&sock, Op::Inbox).await?;
             print_notices(&res.notices.unwrap_or_default(), json, true)
+        }
+        Cmd::Conversation { id } => {
+            client::request(&sock, Op::Conversation { conversation: id }).await?;
+            Ok(())
         }
         Cmd::Turn { event } => {
             let op = match event {

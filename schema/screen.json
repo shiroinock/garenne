@@ -448,6 +448,13 @@
         "agent": {
           "$ref": "#/$defs/Agent"
         },
+        "conversation": {
+          "description": "いまの会話の ID(Claude Code のセッションの ID、Codex のスレッドの ID)。resume で立て直したときに、同じ\ngarenne の ID を引き直すのに使う",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cwd": {
           "type": "string"
         },
@@ -461,6 +468,17 @@
         },
         "id": {
           "type": "string"
+        },
+        "last_role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Role"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる"
         },
         "pane": {
           "description": "人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、\nエージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)",

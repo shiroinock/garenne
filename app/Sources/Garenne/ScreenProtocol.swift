@@ -260,9 +260,14 @@ struct SessionView: Codable, Equatable, Sendable {
     /// blocked には `kind`)
     var activity: AgentStatus?
     var agent: Agent
+    /// いまの会話の ID(Claude Code のセッションの ID、Codex のスレッドの ID)。resume で立て直したときに、同じ
+    /// garenne の ID を引き直すのに使う
+    var conversation: String?
     var cwd: String
     var exit: UInt32?
     var id: String
+    /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
+    var lastRole: Role?
     /// 人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、
     /// エージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)
     var pane: Bool?
@@ -285,9 +290,11 @@ struct SessionView: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case activity
         case agent
+        case conversation
         case cwd
         case exit
         case id
+        case lastRole = "last_role"
         case pane
         case pty
         case ptySock = "pty_sock"
