@@ -518,7 +518,7 @@ async fn holder_of(core: &Arc<Core>, role: crate::session::Role) -> Result<Strin
             lists.insert(r.pty_sock.clone(), got);
         }
         let (state, _) = pty_state(r, lists[&r.pty_sock].as_deref());
-        if matches!(state, "running" | "unknown") && !(r.pane && !wrapper_alive(r)) {
+        if matches!(state, "running" | "unknown") && (!r.pane || wrapper_alive(r)) {
             ids.push(r.id.clone());
         }
     }
