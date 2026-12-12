@@ -1343,6 +1343,10 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     assert_eq!(role(&a), "review");
     // 頼みは一度きり
     assert_eq!(as_session(&a, Op::Relaunch)["ok"], false);
+    // 止めたエージェントの idle は消えるので、新しいエージェントが知らせるまで、次の立て直しは通らない
+    let o = l.cli(&["role", &a, "none", "--relaunch"]);
+    assert!(err(&o).contains("idle"), "{o:?}");
+    idle(n.get());
 
     // 読むだけの役は、mod が中身を渡したあとに、渡した分まで済ませる
     ok(&l.cli(&["notify", "--to-role", "review", "1 件目"]));
@@ -1351,6 +1355,22 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     let peek: Vec<serde_json::Value> =
         serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", &a, "--json"]))).unwrap();
     assert_eq!(peek.iter().map(|n| n["body"].as_str().unwrap()).collect::<Vec<_>>(), ["2 件目"]);
+    // mod が読む形:渡し終えた位置から、上限のバイト数まで。1件目が上限を超えれば、本文を切ったと書く
+    let page: Vec<serde_json::Value> = serde_json::from_str(&ok(&l.cli(&[
+        "inbox",
+        "--peek",
+        "--session",
+        &a,
+        "--json",
+        "--from",
+        "1",
+        "--max-bytes",
+        "3",
+    ])))
+    .unwrap();
+    assert_eq!(page.len(), 1);
+    let body = page[0]["body"].as_str().unwrap();
+    assert!(body.starts_with("2 ") && body.contains("切った"), "{body}");
     // 届いていない先までは済ませず、済んだ位置は戻さない
     assert!(!l.cli_as(Some(&a), &["inbox", "--ack", "5"]).status.success());
     ok(&l.cli_as(Some(&a), &["inbox", "--ack", "0"]));
@@ -1365,6 +1385,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     let args: Vec<String> = serde_json::from_value(v["args"].clone()).unwrap();
     assert!(!args.contains(&"--tools".to_string()), "{args:?}");
     assert_eq!(role(&a), serde_json::Value::Null);
+    idle(n.get());
 
     // 立て直す前に終わったら、頼みは消える
     ok(&l.cli(&["role", &a, "review", "--relaunch"]));
@@ -1378,6 +1399,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     ok(&l.cli_as(Some(&b), &["conversation", "conv-b"]));
     ok(&l.cli(&["role", &b, "review", "--relaunch"]));
     assert_eq!(as_session(&b, Op::Relaunch)["ok"], true);
+    idle(n.get());
     assert_eq!(role(&b), "review");
     assert_eq!(as_session(&b, Op::Release)["ok"], true);
     let v = adopt(&p1, Some("conv-b"), true);

@@ -80,7 +80,7 @@ export function deliverText(notices: readonly Notice[]): { text: string; upto: n
   let size = 0
   let upto = notices[0]!.seq
   for (const n of notices) {
-    const head = `知らせ #${n.seq}(${n.from} から、${n.kind}、${new Date(n.at_ms).toISOString()}):`
+    const head = `知らせ #${n.seq}(${visible(n.from)} から、${visible(n.kind)}、${new Date(n.at_ms).toISOString()}):`
     // 本文の行にはすべて印を付ける(本文の中に見出しに似た行を書いて、別の知らせや本体の文に見せかけられないように)
     const body = visible(n.body.trimEnd())
       .split('\n')
@@ -347,8 +347,11 @@ async function deliver($: Ctx, gen: number): Promise<void> {
   const env = { GARENNE_SESSION_ID: session }
   let notices: Notice[] | undefined
   try {
-    // 一度に読むのは 1 回に渡す分まで(大きな知らせが溜まっても、出力が切れて読めなくならないように)
-    const r = await $.process.run([s.garenne, 'inbox', '--peek', '--json', '--max-bytes', String(DELIVER_MAX_CHARS)], {
+    // 一度に読むのは、まだ渡していないところから、1 回に渡す分まで(大きな知らせが溜まっても、出力が切れて読めなく
+    // ならないように。本体の済んだ位置が遅れていても、もう渡したものだけを読んで止まらないように)
+    const start = String(Math.max(s.read, s.nudgedUpto ?? 0))
+    const argv = [s.garenne, 'inbox', '--peek', '--json', '--max-bytes', String(DELIVER_MAX_CHARS), '--from', start]
+    const r = await $.process.run(argv, {
       env,
       timeoutMs: DELIVER_TIMEOUT_MS,
     })
@@ -402,15 +405,26 @@ async function deliver($: Ctx, gen: number): Promise<void> {
 }
 
 /** 渡した知らせの分までを、本体に済ませるよう頼む。失敗しても、知らせは済んでいないまま残る(渡し直しうる) */
-async function ack($: Ctx, p: { upto: number; session: string; garenne: string }): Promise<void> {
+async function ack($: Ctx, p: { from: number; upto: number; session: string; garenne: string }): Promise<void> {
+  const gen = s.generation
+  let ok = false
   try {
     const r = await $.process.run([p.garenne, 'inbox', '--ack', String(p.upto)], {
       env: { GARENNE_SESSION_ID: p.session },
       timeoutMs: DELIVER_TIMEOUT_MS,
     })
-    if (r.exitCode !== 0) $.ui.log(`garenne inbox --ack に失敗した: ${r.stderr.trim()}`, { to: 'debug' })
+    ok = r.exitCode === 0
+    if (!ok) $.ui.log(`garenne inbox --ack に失敗した: ${r.stderr.trim()}`, { to: 'debug' })
   } catch (err) {
     $.ui.log(`garenne inbox --ack を呼べない: ${String(err)}`, { to: 'debug' })
+  }
+  if (gen !== s.generation) return
+  if (ok) {
+    // 済んだと本体が答えてから、続きの数に入れる
+    s.ackedUpto = Math.max(s.ackedUpto, p.upto)
+  } else if (s.nudgedUpto !== undefined) {
+    // 済ませられなかった分は、渡し直す(重複しうる)。今のターンのあとに渡す
+    s.nudgedUpto = Math.min(s.nudgedUpto, p.from)
   }
 }
 
@@ -631,8 +645,7 @@ export const register: Register = on => {
         const [p] = s.pendingAcks.splice(i, 1)
         const done = Math.max(s.read, s.ackedUpto)
         if (p!.from <= done) {
-          // 前を全部渡せた続きなので、ここまで済ませる
-          s.ackedUpto = Math.max(s.ackedUpto, p!.upto)
+          // 前を全部渡せた続きなので、ここまで済ませる(済んだと本体が答えてから、続きの数に入れる)
           void ack($, p!)
         } else if (s.nudgedUpto !== undefined) {
           // 前に渡した文のターンが始まらなかった(取り戻された、書き換えられた、など)。見ていない知らせまで済ませない

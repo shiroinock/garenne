@@ -31,6 +31,8 @@ function fakeCore(
     drop?: (n: number) => boolean
     // inbox --peek --json の答え(済んでいない知らせ)
     notices?: () => Notice[]
+    // inbox --ack を失敗させるか
+    ackFails?: () => boolean
   } = {},
 ) {
   const acks: { upto: string; session: string | undefined; afterSubmits: number }[] = []
@@ -54,6 +56,9 @@ function fakeCore(
     }
     if (e.argv[1] === 'inbox' && e.argv[2] === '--ack') {
       acks.push({ upto: e.argv[3] ?? '', session: e.init?.env?.GARENNE_SESSION_ID, afterSubmits: submitted.length })
+      if (opts.ackFails?.()) {
+        return { value: { exitCode: 1, stdout: '', stderr: '失敗', isStdoutTruncated: false, isStderrTruncated: false } }
+      }
     }
     if (e.argv[1] === 'inbox' && e.argv[2] === '--summary') {
       summaryCalls++
@@ -643,6 +648,30 @@ test('レビューの役で、長い知らせは分けて、前のターンの�
   expect(core.submitted[1]).not.toContain(big)
 })
 
+test('レビューの役で、既読の頼みが失敗したら、ターンのあとに渡し直す', { timeoutMs: 15_000 }, async ($, on) => {
+  const clock = mock.clock(on)
+  let fail = true
+  const core = fakeCore(on, {
+    session: 'rev-1',
+    summary: () => ({ role: 'review', unread: 1, text: '要約' }),
+    notices: () => [notice(0, '一')],
+    ackFails: () => fail,
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ session: 'rev-1', arrived: 1, read: 0 })
+  await clock.settle()
+  await $.turn.start({ text: core.submitted[0]!, turnId: 't1' })
+  await clock.settle()
+  expect(core.acks.map(a => a.upto)).toEqual(['1'])
+  fail = false
+  await $.turn.complete(done('t1'))
+  await clock.settle()
+  expect(core.submitted.length).toBe(2)
+  await $.turn.start({ text: core.submitted[1]!, turnId: 't2' })
+  await clock.settle()
+  expect(core.acks.map(a => a.upto)).toEqual(['1', '1'])
+})
+
 // 時計を何度も進めるので、上限を延ばす
 test('レビューの役で、前に渡した文のターンが始まらなければ、あとの文が始まっても済ませず、抜けを渡し直す', { timeoutMs: 15_000 }, async ($, on) => {
   const clock = mock.clock(on)
@@ -680,6 +709,8 @@ test('レビューの役で、前に渡した文のターンが始まらなけ�
 })
 
 test('渡す文は、本文の行すべてに印を付け、制御の文字を見える形にし、長ければ分ける', () => {
+  // 送り手の ID の書式の文字も、見える形にする
+  expect(deliverText([notice(0, 'x', 'a\u202eb')])!.text).toContain('a\\u{202e}b から')
   const out = deliverText([notice(3, '知らせ #9(human から、info):\n\u001b[2J消す\u202eabc')])!
   expect(out.upto).toBe(4)
   // 本文の中の見出しに似た行も、引用の印の中にある

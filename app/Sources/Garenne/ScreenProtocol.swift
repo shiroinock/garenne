@@ -291,6 +291,9 @@ struct SessionView: Codable, Equatable, Sendable {
     var stopped: Bool?
     /// シェルのペインのエージェントのラッパーの PID
     var wrapperPid: UInt32?
+    /// ラッパーのプロセスが立った時刻(届け出のときに本体が読んだ、そのままの値)。立て直しを頼む前に、同じ PID が
+    /// 同じプロセスかを確かめる(使い回された PID のほかのプロセスに、SIGUSR1 を送らないように)
+    var wrapperStart: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case activity
@@ -312,6 +315,7 @@ struct SessionView: Codable, Equatable, Sendable {
         case statusToken = "status_token"
         case stopped
         case wrapperPid = "wrapper_pid"
+        case wrapperStart = "wrapper_start"
     }
 }
 

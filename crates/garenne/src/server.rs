@@ -51,9 +51,10 @@ struct Relaunch {
     asked_ms: u64,
 }
 
-/// プロセスが立った時刻(UNIX のミリ秒。秒の単位)。分からなければ None
+/// プロセスが立った時刻の、そのままの値(macOS は UNIX のマイクロ秒、Linux は起動からの刻み)。同じ PID の同じ
+/// プロセスかを、届け出のときの値と比べて確かめる(壁の時計に直さないので、スリープでずれない)。分からなければ None
 #[cfg(target_os = "macos")]
-fn process_started_ms(pid: u32) -> Option<u64> {
+pub(crate) fn process_start(pid: u32) -> Option<u64> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let n = unsafe {
@@ -65,25 +66,16 @@ fn process_started_ms(pid: u32) -> Option<u64> {
             size,
         )
     };
-    (n == size).then(|| info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000)
+    (n == size).then(|| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 
-/// プロセスが立った時刻(UNIX のミリ秒)。`/proc/<PID>/stat` の立った時刻(起動からの刻み)と、起動の時刻から求める
+/// プロセスが立った時刻の、そのままの値(`/proc/<PID>/stat` の 22 番目の欄。起動からの刻み)
 #[cfg(not(target_os = "macos"))]
-fn process_started_ms(pid: u32) -> Option<u64> {
+pub(crate) fn process_start(pid: u32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // 名前(括弧の中)に空白が入りうるので、最後の ')' のあとから数える。立った時刻は 22 番目の欄
+    // 名前(括弧の中)に空白が入りうるので、最後の ')' のあとから数える
     let rest = &stat[stat.rfind(')')? + 2..];
-    let ticks: u64 = rest.split_whitespace().nth(19)?.parse().ok()?;
-    let btime: u64 = std::fs::read_to_string("/proc/stat")
-        .ok()?
-        .lines()
-        .find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok())?;
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    if hz <= 0 {
-        return None;
-    }
-    Some(btime * 1000 + ticks * 1000 / hz as u64)
+    rest.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// 持ち手1つぶんの一覧の写し
@@ -795,6 +787,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 pane: false,
                 status_token: None,
                 wrapper_pid: None,
+                wrapper_start: None,
                 role: None,
                 conversation: None,
                 last_role: None,
@@ -979,6 +972,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 pane: true,
                 status_token: Some(token.clone()),
                 wrapper_pid,
+                wrapper_start: wrapper_pid.and_then(process_start),
                 role: carried_role,
                 conversation: resume.filter(|_| resumed),
                 last_role: None,
@@ -1109,6 +1103,13 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 left.push(id.clone());
             }
             requeue_left_desk(core, left).await;
+            // 止めたエージェントの状態(idle)を消す(新しいエージェントが知らせるまで、次の立て直しを通さないように)
+            let clear = PtyOp::Status {
+                token,
+                status: garenne_pty::proto::AgentStatus { state: "clear".into(), ..Default::default() },
+            };
+            let _ =
+                tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&rec.pty_sock), clear)).await;
             Ok(Response { ok: true, session: Some(id), args: Some(args), role, unassigned, ..Default::default() })
         }
         Op::Stop { id } => {
@@ -1267,10 +1268,9 @@ async fn review_switch(
         bail!("{id} の会話の ID が届いていないので、立て直せない");
     }
     let pid = rec.wrapper_pid.with_context(|| format!("{id} のラッパーの PID が無い"))?;
-    // PID が使い回されていないか(届け出より前から動いているプロセスか)。ラッパーでないプロセスは SIGUSR1 で終わるので
-    let started = process_started_ms(pid);
-    if started.is_none_or(|s| s > rec.started_ms + 2000) {
-        bail!("{id} のラッパーが見つからない(PID {pid} は、届け出たあとに立った別のプロセス)");
+    // PID が使い回されていないか(届け出のときと同じプロセスか)。ラッパーでないプロセスは SIGUSR1 で終わるので
+    if rec.wrapper_start.is_none() || process_start(pid) != rec.wrapper_start {
+        bail!("{id} のラッパーが見つからない(PID {pid} は、届け出たときのプロセスでない)");
     }
     if !agent_running(core, rec).await? {
         bail!("持ち手で動いていないセッションは立て直せない: {id}");
@@ -1814,9 +1814,13 @@ async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sender<crate::
 #[cfg(test)]
 mod tests {
     #[test]
-    fn process_start_time_is_before_now() {
-        let me = super::process_started_ms(std::process::id()).expect("自分の立った時刻が分からない");
-        let now = crate::store::now_ms();
-        assert!(me <= now && now - me < 3_600_000, "{me} {now}");
+    fn process_start_is_stable_for_the_same_process() {
+        let me = super::process_start(std::process::id()).expect("自分の立った時刻が分からない");
+        assert_eq!(super::process_start(std::process::id()), Some(me));
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        let other = super::process_start(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(other.is_some_and(|o| o >= me), "{other:?} {me}");
     }
 }

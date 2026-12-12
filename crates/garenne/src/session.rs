@@ -73,6 +73,10 @@ pub struct SessionRec {
     /// シェルのペインのエージェントのラッパーの PID
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapper_pid: Option<u32>,
+    /// ラッパーのプロセスが立った時刻(届け出のときに本体が読んだ、そのままの値)。立て直しを頼む前に、同じ PID が
+    /// 同じプロセスかを確かめる(使い回された PID のほかのプロセスに、SIGUSR1 を送らないように)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper_start: Option<u64>,
     /// 人が付けた役
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
@@ -649,6 +653,7 @@ mod tests {
             pane: false,
             status_token: None,
             wrapper_pid: None,
+            wrapper_start: None,
             role: None,
             conversation: None,
             last_role: None,

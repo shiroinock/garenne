@@ -54,6 +54,9 @@ enum Cmd {
         /// --peek で出す知らせを、本文の合計がこのバイト数までにする(1件目はいつも出す。mod が一度に読みすぎないように)
         #[arg(long, hide = true, requires = "peek")]
         max_bytes: Option<usize>,
+        /// --peek で、通し番号がこの数より前のものを出さない(mod が、もう渡したものを読み直さないように)
+        #[arg(long, hide = true, requires = "peek")]
+        from: Option<u64>,
     },
     /// Codex とのつなぎ
     Codex {
@@ -382,12 +385,15 @@ async fn run() -> Result<()> {
                 print_status(&st)?;
             }
         }
-        Cmd::Inbox { peek: true, session, json, max_bytes, .. } => {
+        Cmd::Inbox { peek: true, session, json, max_bytes, from, .. } => {
             let session = session
                 .or_else(client::caller_session)
                 .with_context(|| format!("見るセッションが無い(--session か {})", garenne::SESSION_ENV))?;
             let (res, _) = client::request(&sock, Op::Peek { session }).await?;
             let mut notices = res.notices.unwrap_or_default();
+            if let Some(from) = from {
+                notices.retain(|n| n.seq >= from);
+            }
             if let Some(max) = max_bytes {
                 let mut total = 0;
                 let keep = notices
@@ -399,6 +405,19 @@ async fn run() -> Result<()> {
                     .count()
                     .max(1);
                 notices.truncate(keep);
+                // 1件目がそれだけで上限を超えるときは、本文を切り、切ったことを本文に書く(出力が大きすぎて、受け手が
+                // 読めなくならないように)
+                if let Some(n) = notices.first_mut()
+                    && n.body.len() > max
+                {
+                    let whole = n.body.len();
+                    let mut cut = max;
+                    while !n.body.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    n.body.truncate(cut);
+                    n.body.push_str(&format!("\n…(長いので {cut} バイトで切った。元は {whole} バイト)"));
+                }
             }
             print_notices(&notices, json, false)
         }
