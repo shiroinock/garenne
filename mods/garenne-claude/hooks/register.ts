@@ -192,7 +192,9 @@ const s = {
   // 窓口で、ここまでに届いた知らせは、人の送信に要約を添えた(新しく届くまで、添え直さない)
   summarizedUpto: undefined as number | undefined,
   // レビューの役に中身を渡した送信(積まれた順)。そのターンが始まったら、upto まで済ませる
-  pendingAcks: [] as { text: string; upto: number; session: string; garenne: string }[],
+  pendingAcks: [] as { text: string; from: number; upto: number; session: string; garenne: string }[],
+  // レビューの役で、ここまでは本体に済ませるよう頼んだ(済ませるのは、前を全部渡せた続きのときだけ)
+  ackedUpto: 0,
 }
 
 function reset(): void {
@@ -217,6 +219,7 @@ function reset(): void {
     asks: new Map<string, number>(),
     summarizedUpto: undefined,
     pendingAcks: [],
+    ackedUpto: 0,
   })
   s.generation++
 }
@@ -344,8 +347,12 @@ async function deliver($: Ctx, gen: number): Promise<void> {
   const env = { GARENNE_SESSION_ID: session }
   let notices: Notice[] | undefined
   try {
-    const r = await $.process.run([s.garenne, 'inbox', '--peek', '--json'], { env, timeoutMs: DELIVER_TIMEOUT_MS })
-    notices = r.exitCode === 0 ? parseNotices(r.stdout) : undefined
+    // 一度に読むのは 1 回に渡す分まで(大きな知らせが溜まっても、出力が切れて読めなくならないように)
+    const r = await $.process.run([s.garenne, 'inbox', '--peek', '--json', '--max-bytes', String(DELIVER_MAX_CHARS)], {
+      env,
+      timeoutMs: DELIVER_TIMEOUT_MS,
+    })
+    notices = r.exitCode === 0 && !r.isStdoutTruncated ? parseNotices(r.stdout) : undefined
     if (!notices) $.ui.log(`garenne inbox --peek を読めない: ${r.stderr.trim() || r.stdout.slice(0, 200)}`, { to: 'debug' })
   } catch (err) {
     $.ui.log(`garenne inbox --peek を呼べない: ${String(err)}`, { to: 'debug' })
@@ -381,7 +388,7 @@ async function deliver($: Ctx, gen: number): Promise<void> {
   // 渡した分までを声をかけたとする(残りがあれば、このターンのあとに渡す)
   s.nudgedUpto = out.upto
   // 済ませるのは、この文のターンが始まったとき(turn.start)。送信の答えより先に来るので、送る前に置く
-  const pending = { text: out.text, upto: out.upto, session, garenne: s.garenne }
+  const pending = { text: out.text, from, upto: out.upto, session, garenne: s.garenne }
   s.pendingAcks.push(pending)
   try {
     const r = await $.prompt.submit({ text: out.text })
@@ -622,7 +629,16 @@ export const register: Register = on => {
       const i = s.pendingAcks.findIndex(p => p.text === e.text)
       if (i >= 0) {
         const [p] = s.pendingAcks.splice(i, 1)
-        void ack($, p!)
+        const done = Math.max(s.read, s.ackedUpto)
+        if (p!.from <= done) {
+          // 前を全部渡せた続きなので、ここまで済ませる
+          s.ackedUpto = Math.max(s.ackedUpto, p!.upto)
+          void ack($, p!)
+        } else if (s.nudgedUpto !== undefined) {
+          // 前に渡した文のターンが始まらなかった(取り戻された、書き換えられた、など)。見ていない知らせまで済ませない
+          // よう、ここでは済ませず、抜けたところから渡し直す(重複しうる)
+          s.nudgedUpto = Math.min(s.nudgedUpto, done)
+        }
       }
     }
     return next(e)

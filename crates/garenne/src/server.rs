@@ -40,10 +40,50 @@ struct Core {
     relaunch: Mutex<std::collections::HashMap<String, Relaunch>>,
 }
 
+/// 立て直しの頼みを、ほかの頼みより先に置いておく時間(ラッパーが取りに来ないまま残ったものを、これを過ぎたら上書きできる)
+const RELAUNCH_HOLD_MS: u64 = 30_000;
+
 /// 頼まれた立て直し:立て直したあとに付ける役と、頼んだときの起動(あいだに立て直されたものに当てないように)
 struct Relaunch {
     role: Option<crate::session::Role>,
     started_ms: u64,
+    /// 頼んだ時刻
+    asked_ms: u64,
+}
+
+/// プロセスが立った時刻(UNIX のミリ秒。秒の単位)。分からなければ None
+#[cfg(target_os = "macos")]
+fn process_started_ms(pid: u32) -> Option<u64> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (n == size).then(|| info.pbi_start_tvsec * 1000 + info.pbi_start_tvusec / 1000)
+}
+
+/// プロセスが立った時刻(UNIX のミリ秒)。`/proc/<PID>/stat` の立った時刻(起動からの刻み)と、起動の時刻から求める
+#[cfg(not(target_os = "macos"))]
+fn process_started_ms(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // 名前(括弧の中)に空白が入りうるので、最後の ')' のあとから数える。立った時刻は 22 番目の欄
+    let rest = &stat[stat.rfind(')')? + 2..];
+    let ticks: u64 = rest.split_whitespace().nth(19)?.parse().ok()?;
+    let btime: u64 = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok())?;
+    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if hz <= 0 {
+        return None;
+    }
+    Some(btime * 1000 + ticks * 1000 / hz as u64)
 }
 
 /// 持ち手1つぶんの一覧の写し
@@ -1176,6 +1216,17 @@ async fn review_switch(
 ) -> Result<Option<Response>> {
     use crate::session::{Agent, Role};
     let id = &rec.id;
+    // 立て直しの途中は、どの役の付け替えも断る(立て直したときに付く役と、食い違わないように)。ラッパーが取りに
+    // 来ないまま残ったもの(本物が SIGTERM で終わらない、など)は、しばらくしたら頼み直せる
+    if core
+        .relaunch
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .is_some_and(|p| crate::store::now_ms() < p.asked_ms + RELAUNCH_HOLD_MS)
+    {
+        bail!("{id} は立て直しの途中。済んでから頼み直す");
+    }
     // 道具の縛り(立てたときに決まる)が、付ける役と合わないときだけ、立て直しが要る
     let want = role == Some(Role::Review);
     if want == rec.read_only {
@@ -1216,6 +1267,11 @@ async fn review_switch(
         bail!("{id} の会話の ID が届いていないので、立て直せない");
     }
     let pid = rec.wrapper_pid.with_context(|| format!("{id} のラッパーの PID が無い"))?;
+    // PID が使い回されていないか(届け出より前から動いているプロセスか)。ラッパーでないプロセスは SIGUSR1 で終わるので
+    let started = process_started_ms(pid);
+    if started.is_none_or(|s| s > rec.started_ms + 2000) {
+        bail!("{id} のラッパーが見つからない(PID {pid} は、届け出たあとに立った別のプロセス)");
+    }
     if !agent_running(core, rec).await? {
         bail!("持ち手で動いていないセッションは立て直せない: {id}");
     }
@@ -1228,10 +1284,15 @@ async fn review_switch(
     if !idle {
         bail!("{id} が待っている(idle)と分からない(動いているか、人の答えを待っている)。止まってから頼み直す");
     }
-    core.relaunch
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id.clone(), Relaunch { role, started_ms: rec.started_ms });
+    {
+        // 頼みは1つずつ(前の立て直しが済む前に重ねると、前の立て直しが後の頼みを使い切ってしまうので)。
+        // ラッパーが取りに来ないまま残ったもの(本物が SIGTERM で終わらない、など)は、しばらくしたら上書きする
+        let mut pending = core.relaunch.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.get(id).is_some_and(|p| crate::store::now_ms() < p.asked_ms + RELAUNCH_HOLD_MS) {
+            bail!("{id} は立て直しの途中。済んでから頼み直す");
+        }
+        pending.insert(id.clone(), Relaunch { role, started_ms: rec.started_ms, asked_ms: crate::store::now_ms() });
+    }
     if unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) } != 0 {
         let e = std::io::Error::last_os_error();
         core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
@@ -1747,5 +1808,15 @@ async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sender<crate::
             _ = tokio::time::sleep(SCREEN_REFRESH) => {}
         }
         tokio::time::sleep(SCREEN_SETTLE).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn process_start_time_is_before_now() {
+        let me = super::process_started_ms(std::process::id()).expect("自分の立った時刻が分からない");
+        let now = crate::store::now_ms();
+        assert!(me <= now && now - me < 3_600_000, "{me} {now}");
     }
 }

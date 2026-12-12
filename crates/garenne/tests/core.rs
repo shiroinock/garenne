@@ -1324,6 +1324,9 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     let o = l.cli(&["role", &a, "review", "--relaunch"]);
     assert!(err(&o).contains("立て直しを頼んだ"), "{o:?}");
     assert_eq!(role(&a), serde_json::Value::Null);
+    // 済む前に重ねて頼むと断る(前の立て直しが、後の頼みを使い切らないように)
+    let o = l.cli(&["role", &a, "none", "--relaunch"]);
+    assert!(err(&o).contains("立て直しの途中"), "{o:?}");
     let deadline = Instant::now() + Duration::from_secs(5);
     while !usr1.exists() {
         assert!(Instant::now() < deadline, "SIGUSR1 が届かない");

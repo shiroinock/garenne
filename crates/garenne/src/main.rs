@@ -51,6 +51,9 @@ enum Cmd {
         /// 中身を渡したあとに使う)
         #[arg(long, hide = true, conflicts_with_all = ["follow", "peek", "summary", "json", "session"])]
         ack: Option<u64>,
+        /// --peek で出す知らせを、本文の合計がこのバイト数までにする(1件目はいつも出す。mod が一度に読みすぎないように)
+        #[arg(long, hide = true, requires = "peek")]
+        max_bytes: Option<usize>,
     },
     /// Codex とのつなぎ
     Codex {
@@ -379,12 +382,25 @@ async fn run() -> Result<()> {
                 print_status(&st)?;
             }
         }
-        Cmd::Inbox { peek: true, session, json, .. } => {
+        Cmd::Inbox { peek: true, session, json, max_bytes, .. } => {
             let session = session
                 .or_else(client::caller_session)
                 .with_context(|| format!("見るセッションが無い(--session か {})", garenne::SESSION_ENV))?;
             let (res, _) = client::request(&sock, Op::Peek { session }).await?;
-            print_notices(&res.notices.unwrap_or_default(), json, false)
+            let mut notices = res.notices.unwrap_or_default();
+            if let Some(max) = max_bytes {
+                let mut total = 0;
+                let keep = notices
+                    .iter()
+                    .take_while(|n| {
+                        total += n.body.len();
+                        total <= max
+                    })
+                    .count()
+                    .max(1);
+                notices.truncate(keep);
+            }
+            print_notices(&notices, json, false)
         }
         Cmd::Inbox { summary: true, session, .. } => {
             let session = session
