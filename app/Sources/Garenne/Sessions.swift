@@ -96,6 +96,8 @@ final class SessionsModel: ObservableObject {
                 // 閉じたペインのつなぎは忘れる(開き直したときに、動いているかを確かめ直すように)
                 attached.formIntersection(watched)
                 notices = notices.filter { watched.contains($0.key) }
+                // 開き直したときに読み直すよう、閉じたものの読んだ印も消す
+                peeked = peeked.filter { watched.contains($0.key) }
                 syncAttached()
                 loadNotices()
             }
@@ -178,6 +180,8 @@ final class SessionsModel: ObservableObject {
             error = nil
             fallback?.invalidate()
             fallback = nil
+            // 最初の一覧は、つながったと決まる前に届くことがあるので、ここでも読む
+            loadNotices()
         }
     }
 
@@ -203,13 +207,24 @@ final class SessionsModel: ObservableObject {
             var s = s
             guard let list = lists[s.ptySock] ?? nil else {
                 s.state = "unknown"
+                s.activity = nil
                 return s
             }
             if let i = list.first(where: { $0.id == s.pty }) {
                 let ended = i.exit != nil || i.pid == nil
-                s.state = ended ? "exited" : "running"
                 s.exit = ended ? i.exit : nil
-                s.activity = i.status
+                if ended {
+                    s.state = "exited"
+                    s.activity = i.status
+                } else if s.isPane {
+                    // シェルのペインのエージェントは、動いて見えるのがシェルなので、エージェントが動いているかは分からない
+                    // (本体はラッパーがいるかで見分ける)
+                    s.state = "unknown"
+                    s.activity = nil
+                } else {
+                    s.state = "running"
+                    s.activity = i.status
+                }
             } else {
                 s.state = "gone"
                 s.activity = nil
@@ -234,12 +249,16 @@ final class SessionsModel: ObservableObject {
             Task {
                 do {
                     let r = try await screen.ask(.peek(ScreenRequestPeek(session: id)))
-                    // 読んでいるあいだに閉じたペインの分は捨てる
-                    if watched.contains(id) { notices[id] = r.notices ?? [] }
+                    // 読んでいるあいだに閉じたペインの分と、知らせの状態が変わった(あとの一覧で済んだ・増えた)ものは捨てる
+                    if watched.contains(id), peeked[id] == st { notices[id] = r.notices ?? [] }
                 } catch {
                     // 読めなかったものは、前に読めた分を見せ続ける(済んでいない知らせが消えて見えないように)。
-                    // 次の一覧で読み直す
-                    peeked[id] = nil
+                    // 一覧は変わったときにしか届かないので、間を置いて読み直す
+                    if peeked[id] == st {
+                        peeked[id] = nil
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        loadNotices()
+                    }
                 }
             }
         }
@@ -256,6 +275,7 @@ final class SessionsModel: ObservableObject {
                 let r = try await screen.ask(
                     .start(ScreenRequestStart(agent: agent, cols: 80, cwd: NSHomeDirectory(), env: env, rows: 24)),
                     timeout: 60)
+                error = nil
                 guard let id = r.session else { return }
                 // 立てた本人が開くので、一覧に載るのを待たずにつなぐ(すぐ終わっても、そのエラーの出力が見られる)
                 attached.insert(id)
@@ -271,6 +291,7 @@ final class SessionsModel: ObservableObject {
         Task {
             do {
                 try await screen.ask(.setRole(ScreenRequestSetRole(role: role, session: id)))
+                error = nil
             } catch {
                 self.error = error.localizedDescription
             }
@@ -282,6 +303,7 @@ final class SessionsModel: ObservableObject {
             do {
                 // 選んでいるものは外さない(止まるまでの出力を、つないだターミナルで見られるように)
                 try await screen.ask(.stop(ScreenRequestStop(session: id)))
+                error = nil
             } catch {
                 self.error = error.localizedDescription
             }

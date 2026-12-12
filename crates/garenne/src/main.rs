@@ -284,7 +284,10 @@ async fn run() -> Result<()> {
     match cli.cmd {
         Cmd::Serve | Cmd::Codex { .. } | Cmd::PtyServe | Cmd::ShellSetup | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
-            println!("{}", garenne::screen_socket_path(&sock).display());
+            // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が
+            // 付くので、違う置き場の本体なら断られる(画面が別の置き場の本体のセッションを止めたりしないように)
+            let (res, _) = client::request(&sock, Op::ScreenSocket).await?;
+            println!("{}", res.screen.context("本体が画面用の口の場所を返さなかった")?);
             Ok(())
         }
         Cmd::Notify { to, kind, body } => {

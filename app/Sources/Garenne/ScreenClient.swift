@@ -139,6 +139,12 @@ final class ScreenClient {
         source = src
     }
 
+    /// 読めない行の、種類と番号だけ
+    private struct Head: Decodable {
+        let t: String?
+        let id: UInt64?
+    }
+
     private func readable() {
         guard fd >= 0 else { return }
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
@@ -152,7 +158,19 @@ final class ScreenClient {
         while let nl = buffer.firstIndex(of: 0x0A) {
             let line = Data(buffer[buffer.startIndex..<nl])
             buffer.removeSubrange(buffer.startIndex...nl)
-            guard let m = try? JSONDecoder().decode(ScreenMessage.self, from: line) else { continue }
+            let m: ScreenMessage
+            do {
+                m = try JSONDecoder().decode(ScreenMessage.self, from: line)
+            } catch {
+                // 答えなら、その頼みを失敗にする。一覧が読めなければ、版が合わないものとして切る(黙って古い一覧を出し続けない)
+                let head = try? JSONDecoder().decode(Head.self, from: line)
+                if head?.t == "reply", let id = head?.id {
+                    fail(id, "本体の答えが読めない(版が合わないかもしれない): \(error.localizedDescription)")
+                    continue
+                }
+                drop("本体の一覧が読めない(版が合わないかもしれない): \(error.localizedDescription)")
+                return
+            }
             switch m {
             case .reply(let r): pending.removeValue(forKey: r.id)?.resume(returning: r)
             case .snapshot(let s): onSnapshot(s.sessions)

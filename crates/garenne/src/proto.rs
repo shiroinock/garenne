@@ -111,6 +111,9 @@ pub enum Op {
         #[serde(default)]
         role: Option<crate::session::Role>,
     },
+    // ScreenSocket も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 画面用の口のソケットの場所を返す(動いている本体が実際に待っている場所。待てていなければ断る)
+    ScreenSocket,
 }
 
 /// 本体が立てたセッションの一覧の1つ
@@ -176,6 +179,9 @@ pub struct Response {
     /// Adopt の答え:本物に付ける引数(mod や hook)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
+    /// ScreenSocket の答え:画面用の口のソケットの場所
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
 }
 
 impl Response {

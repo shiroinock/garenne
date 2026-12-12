@@ -139,6 +139,21 @@ fn other_data_dir_is_refused() {
 }
 
 #[test]
+fn screen_socket_of_other_data_dir_is_refused() {
+    let c = start();
+    // 画面が別の置き場の本体の口を受け取って、そのセッションを動かさないように
+    let o = Command::new(env!("CARGO_BIN_EXE_garenne"))
+        .arg("screen-socket")
+        .env("GARENNE_CORE_SOCK", c.sock())
+        .env("GARENNE_DATA_DIR", c.dir.join("elsewhere"))
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("データの置き場"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(o.stdout.is_empty());
+}
+
+#[test]
 fn body_from_stdin() {
     let c = start();
     let o = cli_at(&c.dir, Some("impl-a"), &["notify", "--to", "lead"], Some("一行目\n二行目\n"));
