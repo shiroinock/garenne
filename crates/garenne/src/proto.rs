@@ -42,6 +42,11 @@ pub struct Request {
 pub enum Op {
     /// `to` 宛てに知らせを置く
     Notify { to: String, kind: Kind, body: String },
+    // NotifyRole も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る。Notify に役の項目を
+    // 足すと、前の版の本体が項目を読み飛ばして、空の宛て先に置いてしまうので、別の頼みにした)
+    /// 役 `role` を持つセッション宛てに知らせを置く。止まっていないセッションで、その役を持つものがちょうど1つのときだけ
+    /// 置く(無い・2つ以上なら断る。取り違えて置かないように)。答えの `session` に宛て先の ID を返す
+    NotifyRole { role: crate::session::Role, kind: Kind, body: String },
     /// 呼び手(from)宛ての済んでいない知らせを返し、返した最後までを済んだとする(一度にする)
     Inbox,
     /// `session` の状態を返し、変わるたびに流す。読んだことにはしない

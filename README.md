@@ -20,6 +20,7 @@ nix flake check                     # 手元で同じ検査(と持ち手の試�
 
 ```sh
 GARENNE_SESSION_ID=impl-a garenne notify --to lead --kind report できた   # lead 宛てに置く(本文は引数か標準入力)
+GARENNE_SESSION_ID=impl-a garenne notify --to-role desk --kind report できた   # 窓口の役のセッション宛てに置き、その ID を出す
 GARENNE_SESSION_ID=lead garenne inbox            # 自分宛ての済んでいない知らせを読み、そこまでを済んだとする
 garenne inbox --follow --session lead            # 読まずに、状態(届いた数・済んだ位置・割り込みの待ち)を流す
 garenne inbox --peek --session lead              # 済ませずに、済んでいない知らせを見る(人と画面のため)
@@ -28,6 +29,7 @@ garenne inbox --peek --session lead              # 済ませずに、済んで�
 - `garenne` は `nix run github:shiroinock/garenne#garenne -- <コマンド>` でも動く。
 - `garenne turn interrupted|human-line` は、Claude Code の mod が、人の割り込みと人の送信を本体に知らせるためのもの(人が手で呼ぶものではない)。
 - セッションの ID は、小文字の英字・数字と `.` `_` `-`(`human` は使えない)。
+- `--to-role` は、その役(`desk`・`lead`・`implement`・`review`)を持つ、止まっていないセッションがちょうど1つのときだけ置く。無いか、2つ以上あれば断る(取り違えて置かないように。そのときは `--to` で ID を指す)。前の版の本体は、この頼みを読めずに断る。
 - `inbox` は、返すことと済んだとすることを一度にする。返す途中で本体が落ちると、その知らせは済んだことになる。
 - 呼び手のセッションは `GARENNE_SESSION_ID` で渡す(本体がセッションを起動するときに入れる)。無ければ人の CLI として受け、送り手は `human` になる。報告(`report`)と質問(`question`)は、ID が無ければ断る。これは宛て先を取り違えないための印で、偽りを防ぐものではない。
 - 本体が動いていなければ、CLI が別のセッション(`setsid`)で立てる。ソケットは `$XDG_RUNTIME_DIR/garenne/core.sock`(無ければ `$XDG_STATE_HOME`、`~/.local/state` の下)。`GARENNE_CORE_SOCK` で変えられる。

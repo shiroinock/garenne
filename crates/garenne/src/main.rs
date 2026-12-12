@@ -20,8 +20,11 @@ enum Cmd {
     /// セッションに知らせを置く。本文は引数、無ければ標準入力から
     Notify {
         /// 宛て先のセッションの ID
-        #[arg(long)]
-        to: String,
+        #[arg(long, required_unless_present = "to_role", conflicts_with = "to_role")]
+        to: Option<String>,
+        /// 宛て先の役(desk・lead・implement・review)。その役を持つ、止まっていないセッションがちょうど1つのときだけ置く
+        #[arg(long, value_enum)]
+        to_role: Option<garenne::session::Role>,
         #[arg(long, value_enum, default_value = "info")]
         kind: Kind,
         body: Vec<String>,
@@ -290,7 +293,7 @@ async fn run() -> Result<()> {
             println!("{}", res.screen.context("本体が画面用の口の場所を返さなかった")?);
             Ok(())
         }
-        Cmd::Notify { to, kind, body } => {
+        Cmd::Notify { to, to_role, kind, body } => {
             if body.is_empty() && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
                 bail!("本文が無い(引数か標準入力で渡す)");
             }
@@ -310,7 +313,16 @@ async fn run() -> Result<()> {
             if body.len() > MAX_BODY {
                 bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
             }
-            client::request(&sock, Op::Notify { to, kind, body }).await?;
+            let op = match (to, to_role) {
+                (Some(to), _) => Op::Notify { to, kind, body },
+                (None, Some(role)) => Op::NotifyRole { role, kind, body },
+                (None, None) => unreachable!(),
+            };
+            let (res, _) = client::request(&sock, op).await?;
+            // 役で宛てたときは、どのセッションに置いたかを出す
+            if let Some(id) = res.session {
+                println!("{id}");
+            }
             Ok(())
         }
         Cmd::Inbox { follow: true, session, .. } => {
