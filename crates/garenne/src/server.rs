@@ -1192,16 +1192,14 @@ async fn review_switch(
         bail!("レビューの役を付けられるのは Claude Code だけ(Codex には、知らせの中身を渡す道が無い): {id}");
     }
     if !rec.pane {
-        // 本体が読むだけで立てたものから外すだけなら、縛りは残るが、役の仕事を取り違えることは無い
-        if !to_review && role.is_none() {
-            return Ok(None);
-        }
+        // 本体が読むだけで立てたものは、外すこともできない(外すと mod がふつうの声かけをするが、`garenne inbox` を
+        // 呼べないので、知らせが済まないまま残る)
         if to_review {
             bail!(
                 "本体が立てたセッションは、まだ立て直せない。`garenne start claude --role review` で、読むだけで立てる: {id}"
             );
         }
-        bail!("読むだけで立てたセッションには、ほかの役を付けられない(道具が絞られたままなので)。止めて立て直す: {id}");
+        bail!("読むだけで立てたセッションは、レビューの役を外せない(道具が絞られたままなので)。止めて立て直す: {id}");
     }
     let tools = if to_review { "読むだけの道具(Read・Grep・Glob)" } else { "普段の道具" };
     if !relaunch {

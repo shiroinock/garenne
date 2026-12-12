@@ -1403,15 +1403,13 @@ fn core_starts_review_read_only() {
     let i = out.iter().position(|a| a == "--tools").expect("道具を絞っていない");
     assert_eq!(out[i + 1], "Read,Grep,Glob");
     assert!(!l.cli(&["start", "codex", "--role", "review"]).status.success());
-    // 読むだけで立てたものには、ほかの役を付けられない。外すことはできる
+    // 読むだけで立てたものは、ほかの役を付けることも、外すこともできない(外すと、読めない声かけが届くので)
     assert!(!l.cli(&["role", &r, "lead", "--relaunch"]).status.success());
-    ok(&l.cli(&["role", &r, "none"]));
-    assert_eq!(role(&r), serde_json::Value::Null);
-    // 外したあとも縛りは残るので、ほかの役は付けられない。レビューには戻せる
-    let o = l.cli(&["role", &r, "implement"]);
+    let o = l.cli(&["role", &r, "none"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("絞られたまま"), "{o:?}");
-    ok(&l.cli(&["role", &r, "review"]));
     assert_eq!(role(&r), "review");
+    // 同じ役をもう一度付けるのは、そのまま通る
+    ok(&l.cli(&["role", &r, "review"]));
 }
 
 #[test]
@@ -1456,6 +1454,12 @@ fn wrapper_relaunches_the_agent_with_the_same_id_and_conversation() {
     let rec = l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap();
     assert_eq!(rec["relaunchable"], true, "{rec}");
     ok(&l.cli_as(Some(&id), &["conversation", "conv-w"]));
+    // 振りが待っている(idle)と送るまで待つ(立て直しは、待っていると分かっているときだけ通る)
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap()["activity"]["state"] != "idle" {
+        assert!(Instant::now() < deadline, "idle にならない");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     std::fs::remove_file(&out_file).unwrap();
     ok(&l.cli(&["role", &id, "review", "--relaunch"]));
     // ラッパーが振りを止め、同じ ID と同じ会話で、読むだけの道具で立て直す。人の引数のモデルは引き継ぎ、最初の指示は渡さない

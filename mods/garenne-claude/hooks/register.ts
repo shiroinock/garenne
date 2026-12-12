@@ -191,8 +191,8 @@ const s = {
   asks: new Map<string, number>(),
   // 窓口で、ここまでに届いた知らせは、人の送信に要約を添えた(新しく届くまで、添え直さない)
   summarizedUpto: undefined as number | undefined,
-  // レビューの役に中身を渡した送信。そのターンが始まったら、upto まで済ませる
-  pendingAck: undefined as { text: string; upto: number; session: string; garenne: string } | undefined,
+  // レビューの役に中身を渡した送信(積まれた順)。そのターンが始まったら、upto まで済ませる
+  pendingAcks: [] as { text: string; upto: number; session: string; garenne: string }[],
 }
 
 function reset(): void {
@@ -216,7 +216,7 @@ function reset(): void {
     lastStatus: '',
     asks: new Map<string, number>(),
     summarizedUpto: undefined,
-    pendingAck: undefined,
+    pendingAcks: [],
   })
   s.generation++
 }
@@ -290,10 +290,8 @@ async function tryNudge($: Ctx): Promise<void> {
     }
     // 読むだけの役には、声かけの代わりに中身を渡す(渡したあと、残りがあれば下で確かめ直す)
     if (sum !== 'old' && sum.role === 'review') {
-      const sent = await deliver($, gen)
-      // 送れたときだけ、残りを確かめ直す(下書きや失敗で見送ったときは、タイマーや間を置いた試し直しに任せる)
-      if (gen === s.generation) s.nudging = false
-      if (sent && gen === s.generation && due()) void tryNudge($)
+      // 残りは、渡した文のターンが終わってから(turn.complete で)渡す。ここでは確かめ直さない
+      await deliver($, gen)
       return
     }
     if (!due()) return
@@ -340,9 +338,9 @@ const DELIVER_TIMEOUT_MS = 5000
 
 /** 読むだけの役に、済んでいない知らせの中身を渡す(tryNudge の中から。入力欄が空のときだけ)。渡した送信のターンが
  *  始まってから、本体に済ませるよう頼む */
-async function deliver($: Ctx, gen: number): Promise<boolean> {
+async function deliver($: Ctx, gen: number): Promise<void> {
   const session = s.session
-  if (!session) return false
+  if (!session) return
   const env = { GARENNE_SESSION_ID: session }
   let notices: Notice[] | undefined
   try {
@@ -352,50 +350,48 @@ async function deliver($: Ctx, gen: number): Promise<boolean> {
   } catch (err) {
     $.ui.log(`garenne inbox --peek を呼べない: ${String(err)}`, { to: 'debug' })
   }
-  if (gen !== s.generation) return false
+  if (gen !== s.generation) return
   if (!notices) {
     cool($, gen)
-    return false
+    return
   }
   // もう渡したもの(声かけ済みの位置より前)と、済んだものは渡さない
   const from = Math.max(s.read, s.nudgedUpto ?? 0)
   const out = deliverText(notices.filter(n => n.seq >= from))
-  if (!out) return false
-  if (!due()) return false
+  if (!out) return
+  if (!due()) return
   let text: string
   try {
     text = (await $.prompt.read()).text
   } catch (err) {
     $.ui.log(`入力欄を読めない: ${String(err)}`, { to: 'debug' })
     cool($, gen)
-    return false
+    return
   }
-  if (gen !== s.generation || !due()) return false
+  if (gen !== s.generation || !due()) return
   if (text !== '') {
     s.draftTimer?.cancel()
     s.draftTimer = $.clock.after(DRAFT_RECHECK_MS, () => {
       s.draftTimer = undefined
       void tryNudge($)
     })
-    return false
+    return
   }
   const before = s.nudgedUpto
   // 渡した分までを声をかけたとする(残りがあれば、このターンのあとに渡す)
   s.nudgedUpto = out.upto
   // 済ませるのは、この文のターンが始まったとき(turn.start)。送信の答えより先に来るので、送る前に置く
   const pending = { text: out.text, upto: out.upto, session, garenne: s.garenne }
-  s.pendingAck = pending
+  s.pendingAcks.push(pending)
   try {
     const r = await $.prompt.submit({ text: out.text })
     if (r.drop !== undefined) throw new Error(`捨てられた: ${String(r.drop)}`)
   } catch (err) {
-    if (s.pendingAck === pending) s.pendingAck = undefined
+    s.pendingAcks = s.pendingAcks.filter(p => p !== pending)
     if (gen === s.generation) s.nudgedUpto = before
     cool($, gen)
     $.ui.log(`知らせの中身を渡せなかった: ${String(err)}`, { to: 'debug' })
-    return false
   }
-  return true
 }
 
 /** 渡した知らせの分までを、本体に済ませるよう頼む。失敗しても、知らせは済んでいないまま残る(渡し直しうる) */
@@ -623,10 +619,10 @@ export const register: Register = on => {
       s.busy = true
       sendStatus($, { state: 'working' })
       // 中身を渡した文のターンが始まった:渡した分までを済ませる
-      const p = s.pendingAck
-      if (p && e.text === p.text) {
-        s.pendingAck = undefined
-        void ack($, p)
+      const i = s.pendingAcks.findIndex(p => p.text === e.text)
+      if (i >= 0) {
+        const [p] = s.pendingAcks.splice(i, 1)
+        void ack($, p!)
       }
     }
     return next(e)

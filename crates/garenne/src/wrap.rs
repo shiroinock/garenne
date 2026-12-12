@@ -405,7 +405,10 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
                 }
             },
         };
+        // 立て直しの途中の印は、頼みを下ろすより先に立てる(あいだに届いた頼みを落とさないように)
+        RELAUNCHING.store(true, std::sync::atomic::Ordering::SeqCst);
         if !RELAUNCH.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            RELAUNCHING.store(false, std::sync::atomic::Ordering::SeqCst);
             break code;
         }
         // 本体に聞くあいだのシグナルは止めておく(そのあいだに人が Ctrl+C を押したりペインを閉じたりしたら、立て直さない)
@@ -415,6 +418,7 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
             res.args.context("本体の答えに引数が無い")
         }));
         if let Some(sig) = pending_signal() {
+            RELAUNCHING.store(false, std::sync::atomic::Ordering::SeqCst);
             restore_signals(&old);
             break 128 + sig;
         }
@@ -425,6 +429,7 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
                 args = kept.iter().map(Into::into).collect();
             }
             Err(e) => {
+                RELAUNCHING.store(false, std::sync::atomic::Ordering::SeqCst);
                 restore_signals(&old);
                 eprintln!(
                     "garenne: {id} を立て直せない: {e:#}(会話は残っている。上に出た `claude --resume` で続けられる)"
@@ -582,7 +587,9 @@ fn launch(
         restore_signals(&old);
     }
     let mut child = spawned.with_context(|| format!("{} を立てられない", real.display()))?;
-    // 立てるまでのあいだに、もう一度立て直しを頼まれていたら、立てたものも止めて立て直す
+    // 立てるまでのあいだに、もう一度立て直しを頼まれていたら、立てたものも止めて立て直す(子を立てたので、途中の
+    // 印は下ろす。下ろしたあとの頼みは、子に SIGTERM を送る道で受ける)
+    RELAUNCHING.store(false, std::sync::atomic::Ordering::SeqCst);
     if RELAUNCH.load(std::sync::atomic::Ordering::SeqCst) {
         unsafe {
             libc::kill(child.id() as i32, libc::SIGTERM);
@@ -664,6 +671,8 @@ unsafe fn sender_pid(info: *const libc::siginfo_t) -> libc::pid_t {
 
 /// 本体に立て直しを頼まれた(本物が終わったら、本体から引数をもらって立て直す)
 static RELAUNCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 立て直しの途中(前の本物が終わり、次の本物を立てるまで)。このあいだの頼みも受ける(立てたあとに止め直す)
+static RELAUNCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// SIGUSR1(本体からの立て直しの頼み)を受ける仕掛けを据える
 fn install_relaunch() {
@@ -678,13 +687,16 @@ fn install_relaunch() {
 
 /// 立て直しの頼みを覚え、本物を止める(本物はターンの途中でないことを、本体が確かめてから頼む)
 extern "C" fn on_relaunch(_: libc::c_int) {
-    // 子がいないとき(人が終えたあと)は受けない(終えたものを立て直さないように)
+    // 子がいないとき(人が終えたあと)は受けない(終えたものを立て直さないように)。立て直しの途中なら覚えておき、
+    // 次の本物を立てたあとに止め直す
     let child = CHILD.load(std::sync::atomic::Ordering::SeqCst);
     if child > 0 {
         RELAUNCH.store(true, std::sync::atomic::Ordering::SeqCst);
         unsafe {
             libc::kill(child, libc::SIGTERM);
         }
+    } else if RELAUNCHING.load(std::sync::atomic::Ordering::SeqCst) {
+        RELAUNCH.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
