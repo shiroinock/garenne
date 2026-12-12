@@ -192,7 +192,13 @@ const s = {
   // 窓口で、ここまでに届いた知らせは、人の送信に要約を添えた(新しく届くまで、添え直さない)
   summarizedUpto: undefined as number | undefined,
   // レビューの役に中身を渡した送信(積まれた順)。そのターンが始まったら、upto まで済ませる
-  pendingAcks: [] as { text: string; from: number; upto: number; session: string; garenne: string }[],
+  pendingAcks: [] as { tag: string; from: number; upto: number; session: string; garenne: string; turn: number }[],
+  // 主のループのターンの通し番号(turn.start のたびに増やす。渡した文のターンが始まらなかったかを見るため)
+  turnSeq: 0,
+  // 配達の印の通し番号
+  deliverySeq: 0,
+  // 結び付かずに渡し直した回数(既読が通ったら 0 に戻す。ずっと結び付かないときに配り続けないように)
+  redeliveries: 0,
   // レビューの役で、ここまでは本体に済ませるよう頼んだ(済ませるのは、前を全部渡せた続きのときだけ)
   ackedUpto: 0,
 }
@@ -220,6 +226,8 @@ function reset(): void {
     summarizedUpto: undefined,
     pendingAcks: [],
     ackedUpto: 0,
+    turnSeq: 0,
+    redeliveries: 0,
   })
   s.generation++
 }
@@ -390,11 +398,13 @@ async function deliver($: Ctx, gen: number): Promise<void> {
   const before = s.nudgedUpto
   // 渡した分までを声をかけたとする(残りがあれば、このターンのあとに渡す)
   s.nudgedUpto = out.upto
-  // 済ませるのは、この文のターンが始まったとき(turn.start)。送信の答えより先に来るので、送る前に置く
-  const pending = { text: out.text, from, upto: out.upto, session, garenne: s.garenne }
+  // 済ませるのは、この文のターンが始まったとき(turn.start)。送信の答えより先に来るので、送る前に置く。
+  // ターンとは、文の終わりに付けた配達の印で結び付ける(ほかの plugin が文を少し変えても、結び付くように)
+  const tag = `(garenne の配達 ${s.generation}-${++s.deliverySeq})`
+  const pending = { tag, from, upto: out.upto, session, garenne: s.garenne, turn: s.turnSeq }
   s.pendingAcks.push(pending)
   try {
-    const r = await $.prompt.submit({ text: out.text })
+    const r = await $.prompt.submit({ text: `${out.text}\n\n${tag}` })
     if (r.drop !== undefined) throw new Error(`捨てられた: ${String(r.drop)}`)
   } catch (err) {
     s.pendingAcks = s.pendingAcks.filter(p => p !== pending)
@@ -422,6 +432,7 @@ async function ack($: Ctx, p: { from: number; upto: number; session: string; gar
   if (ok) {
     // 済んだと本体が答えてから、続きの数に入れる
     s.ackedUpto = Math.max(s.ackedUpto, p.upto)
+    s.redeliveries = 0
   } else if (s.nudgedUpto !== undefined) {
     // 済ませられなかった分は、渡し直す(重複しうる)。今のターンのあとに渡す
     s.nudgedUpto = Math.min(s.nudgedUpto, p.from)
@@ -639,8 +650,9 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       s.busy = true
       sendStatus($, { state: 'working' })
+      s.turnSeq++
       // 中身を渡した文のターンが始まった:渡した分までを済ませる
-      const i = s.pendingAcks.findIndex(p => p.text === e.text)
+      const i = s.pendingAcks.findIndex(p => e.text.includes(p.tag))
       if (i >= 0) {
         const [p] = s.pendingAcks.splice(i, 1)
         const done = Math.max(s.read, s.ackedUpto)
@@ -694,6 +706,19 @@ export const register: Register = on => {
       s.busy = false
       s.asks.clear()
       sendStatus($, { state: 'idle' })
+      // 渡したあとに別のターンが始まって終わったのに、まだ結び付かない配達は、始まらなかった(人が取り戻した、文が
+      // 書き換えられた、など)とみなし、抜けたところから渡し直す(重複しうる)。2 回までにする
+      // (人のターンのうしろに積まれたものは、そのターンの番号で置いたので、そのターンが終わっても残る)
+      const missed = s.pendingAcks.filter(p => p.turn < s.turnSeq)
+      if (missed.length > 0) {
+        s.pendingAcks = s.pendingAcks.filter(p => !missed.includes(p))
+        if (s.redeliveries < 2 && s.nudgedUpto !== undefined) {
+          s.redeliveries++
+          s.nudgedUpto = Math.min(s.nudgedUpto, ...missed.map(p => p.from))
+        } else {
+          $.ui.log('渡した知らせのターンが始まらないまま、渡し直しの回数を超えた', { to: 'debug' })
+        }
+      }
       // follow を立て直したときの声かけ直しを、ターンの最中に持ち越していた分
       takeRenudge()
       void tryNudge($)

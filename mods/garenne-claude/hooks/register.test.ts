@@ -673,7 +673,7 @@ test('レビューの役で、既読の頼みが失敗したら、ターンの�
 })
 
 // 時計を何度も進めるので、上限を延ばす
-test('レビューの役で、前に渡した文のターンが始まらなければ、あとの文が始まっても済ませず、抜けを渡し直す', { timeoutMs: 15_000 }, async ($, on) => {
+test('レビューの役で、渡した文のターンが始まらないまま別のターンが終わったら、渡し直す', { timeoutMs: 15_000 }, async ($, on) => {
   const clock = mock.clock(on)
   let all = [notice(0, '一'), notice(1, '二')]
   const core = fakeCore(on, {
@@ -685,27 +685,45 @@ test('レビューの役で、前に渡した文のターンが始まらなけ�
   core.push({ session: 'rev-1', arrived: 2, read: 0 })
   await clock.settle()
   expect(core.submitted.length).toBe(1)
-  // 渡した文は取り戻され、始まったのは人のターンだけ
+  // 渡した文は取り戻され、始まったのは人のターンだけ。そのあいだに #2 が届く
   await $.turn.start({ text: '人の頼み', turnId: 't1' })
   all = [...all, notice(2, '三')]
   core.push({ session: 'rev-1', arrived: 3, read: 0 })
+  await clock.settle()
+  expect(core.acks).toEqual([])
+  // 人のターンが終わったら、抜けたところ(#0)から渡し直す
   await $.turn.complete(done('t1'))
   await clock.settle()
   expect(core.submitted.length).toBe(2)
+  expect(core.submitted[1]).toContain('> 一')
   expect(core.submitted[1]).toContain('> 三')
-  expect(core.submitted[1]).not.toContain('> 一')
-  // あとの文が始まっても、見ていない #0・#1 まで済ませない
-  await $.turn.start({ text: core.submitted[1]!, turnId: 't2' })
-  await clock.settle()
-  expect(core.acks).toEqual([])
-  // ターンのあとに、抜けたところから渡し直し、それが始まったら済ませる
-  await $.turn.complete(done('t2'))
-  await clock.settle()
-  expect(core.submitted.length).toBe(3)
-  expect(core.submitted[2]).toContain('> 一')
-  await $.turn.start({ text: core.submitted[2]!, turnId: 't3' })
+  // 文がほかの plugin に少し書き換えられても、配達の印で結び付き、済ませる
+  await $.turn.start({ text: `前置き\n${core.submitted[1]!.trim()}`, turnId: 't2' })
   await clock.settle()
   expect(core.acks.map(a => a.upto)).toEqual(['3'])
+})
+
+test('レビューの役で、人のターンのうしろに積まれた文は、そのターンが終わっても渡し直さない', { timeoutMs: 15_000 }, async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, {
+    session: 'rev-1',
+    summary: () => ({ role: 'review', unread: 1, text: '要約' }),
+    notices: () => [notice(0, '一')],
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  // 人のターンが始まってから届き、そのあいだは渡さない。終わったら渡す
+  await $.turn.start({ text: '人の頼み', turnId: 't1' })
+  core.push({ session: 'rev-1', arrived: 1, read: 0 })
+  await clock.settle()
+  await $.turn.complete(done('t1'))
+  await clock.settle()
+  expect(core.submitted.length).toBe(1)
+  // 渡した文のターンが始まれば済ませ、渡し直さない
+  await $.turn.start({ text: core.submitted[0]!, turnId: 't2' })
+  await $.turn.complete(done('t2'))
+  await clock.settle()
+  expect(core.acks.map(a => a.upto)).toEqual(['1'])
+  expect(core.submitted.length).toBe(1)
 })
 
 test('渡す文は、本文の行すべてに印を付け、制御の文字を見える形にし、長ければ分ける', () => {
