@@ -28,6 +28,8 @@ struct Core {
     /// 本体のソケットとデータの置き場(立てるセッションに渡す)
     sock: PathBuf,
     data_dir: PathBuf,
+    /// 画面用の口で待っている場所(待てなければ None)
+    screen_sock: Option<PathBuf>,
     /// 持ち手ごとの一覧の写し(持ち手の watch で受け取り続ける)。見張れているあいだだけ値がある
     mirror: Mutex<std::collections::HashMap<String, Mirror>>,
     /// 画面に流す一覧が変わったかもしれないときに増やす数(画面用の口の購読がこれを見て、一覧を作り直す)
@@ -294,6 +296,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         sessions,
         sock: sock.to_path_buf(),
         data_dir,
+        screen_sock: screen.is_some().then(|| screen_sock.clone()),
         store: Mutex::new(Store::new(data)?),
         changed: broadcast::channel(256).0,
         data: data_name,
@@ -398,6 +401,13 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
     }
     let req = match req.op {
         Op::Follow { session } => return follow(rd, wr, core, session).await,
+        Op::ScreenSocket => {
+            let res = match &core.screen_sock {
+                Some(p) => Response { ok: true, screen: Some(p.to_string_lossy().into_owned()), ..Default::default() },
+                None => Response::err("この本体は画面用の口で待てていない(理由は本体の記録にある)"),
+            };
+            return send(&mut wr, &res).await;
+        }
         // 持ち手とのやりとりがあるので、ここで待つ
         Op::Start { .. } | Op::Sessions | Op::Stop { .. } | Op::Adopt { .. } | Op::Release | Op::SetRole { .. } => {
             let from = req.from.clone();
@@ -970,6 +980,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
         Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
         Op::Follow { .. }
+        | Op::ScreenSocket
         | Op::Start { .. }
         | Op::Sessions
         | Op::Stop { .. }

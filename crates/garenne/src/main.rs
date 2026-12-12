@@ -86,6 +86,8 @@ enum Cmd {
     },
     /// 本体が立てたセッションを止める(止まっているものは、持ち手の一覧から外す)
     Stop { id: String },
+    /// 画面用の口のソケットの場所を出す(画面が使う。本体が動いていなければ立てる)
+    ScreenSocket,
     /// 本体が立てたセッションにつなぐ
     Attach { id: String },
     /// エージェントの状態を、PTY の持ち手に送る(hook が使う。garenne のセッションの外では何もしない)
@@ -281,6 +283,13 @@ async fn run() -> Result<()> {
     client::ensure_server(&sock, &data).await?;
     match cli.cmd {
         Cmd::Serve | Cmd::Codex { .. } | Cmd::PtyServe | Cmd::ShellSetup | Cmd::Status { .. } => unreachable!(),
+        Cmd::ScreenSocket => {
+            // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が
+            // 付くので、違う置き場の本体なら断られる(画面が別の置き場の本体のセッションを止めたりしないように)
+            let (res, _) = client::request(&sock, Op::ScreenSocket).await?;
+            println!("{}", res.screen.context("本体が画面用の口の場所を返さなかった")?);
+            Ok(())
+        }
         Cmd::Notify { to, kind, body } => {
             if body.is_empty() && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
                 bail!("本文が無い(引数か標準入力で渡す)");

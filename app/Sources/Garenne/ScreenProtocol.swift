@@ -1,0 +1,363 @@
+// schema/screen.json から書き出したもの。手で直さない。
+// 書き出し直すには、リポジトリで GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema を流す。
+
+import Foundation
+
+/// 画面用の口の版(画面が hello で伝える)
+let screenRevision: UInt32 = 1
+
+/// 立てられるエージェント
+enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
+    case claude
+    case codex
+}
+
+/// エージェントの状態(ターミナルの Program Status(OSC 7501)にそろえる)。`state` は idle・working・done・blocked・error と、
+/// 記録を消す clear。blocked には `kind`(permission・question・auth)が要る。`msg`・`title` は1行の短い文
+struct AgentStatus: Codable, Equatable, Sendable {
+    var kind: String?
+    var msg: String?
+    var state: String
+    var title: String?
+}
+
+struct Describe: Codable, Equatable, Sendable {
+    /// 受け付ける最も古い版
+    var minRevision: UInt32
+    /// 本体の口の版
+    var revision: UInt32
+    /// この口の JSON Schema(`schema/screen.json` と同じもの)
+    var schema: JSONValue
+
+    enum CodingKeys: String, CodingKey {
+        case minRevision = "min_revision"
+        case revision
+        case schema
+    }
+}
+
+/// 知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る
+enum Kind: String, Codable, Equatable, Sendable, CaseIterable {
+    case info
+    case report
+    case question
+}
+
+/// 届いた知らせ
+struct Notice: Codable, Equatable, Sendable {
+    /// 届いた時刻(UNIX のミリ秒)
+    var atMs: UInt64
+    var body: String
+    /// 送り手のセッションの ID。人なら "human"
+    var from: String
+    var kind: Kind
+    /// 宛て先ごとの通し番号(0 から)
+    var seq: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case body
+        case from
+        case kind
+        case seq
+    }
+}
+
+struct Reply: Codable, Equatable, Sendable {
+    /// describe の答え
+    var describe: Describe?
+    var error: String?
+    var id: UInt64
+    /// peek の答え
+    var notices: [Notice]?
+    var ok: Bool
+    /// start の答え:付けた役
+    var role: Role?
+    /// start の答え:立てたセッションの ID
+    var session: String?
+    /// start と set_role の答え:窓口を付けたときに、窓口から外れたセッション
+    var unassigned: String?
+}
+
+/// セッションに人が付ける役(設計の文書の「5. 画面」の「エージェントを見つけて、役を付ける」)
+enum Role: String, Codable, Equatable, Sendable, CaseIterable {
+    /// 窓口。人がやり取りするセッション。本体に1つだけ
+    case desk
+    /// リード
+    case lead
+    /// 実装
+    case implement
+    /// レビュー。読むだけの設定で立て直してから付けるので、まだ付けられない
+    case review
+}
+
+/// 本体から流すもの
+enum ScreenMessage: Codable, Equatable, Sendable {
+    /// 頼み `id` への答え
+    case reply(Reply)
+    /// 一覧の全体(`subscribe` のあと、変わるたびに)。差分ではないので、取りこぼしても次の1つで揃う
+    case snapshot(Snapshot)
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TagKey.self)
+        let tag = try c.decode(String.self, forKey: TagKey("t"))
+        switch tag {
+        case "reply": self = .reply(try Reply(from: decoder))
+        case "snapshot": self = .snapshot(try Snapshot(from: decoder))
+        default:
+            throw DecodingError.dataCorruptedError(forKey: TagKey("t"), in: c, debugDescription: "知らない t: \(tag)")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TagKey.self)
+        switch self {
+        case .reply(let v):
+            try c.encode("reply", forKey: TagKey("t"))
+            try v.encode(to: encoder)
+        case .snapshot(let v):
+            try c.encode("snapshot", forKey: TagKey("t"))
+            try v.encode(to: encoder)
+        }
+    }
+}
+
+/// 画面からの頼み
+struct ScreenRequest: Codable, Equatable, Sendable {
+    /// 呼び手が決める番号。答えの `reply` に同じものが付く
+    var id: UInt64
+    var op: ScreenRequestOp
+
+    init(id: UInt64, op: ScreenRequestOp) {
+        self.id = id
+        self.op = op
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TagKey.self)
+        id = try c.decode(UInt64.self, forKey: TagKey("id"))
+        op = try ScreenRequestOp(from: decoder)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TagKey.self)
+        try c.encode(id, forKey: TagKey("id"))
+        try op.encode(to: encoder)
+    }
+}
+
+/// `ScreenRequest` の `op` と、選びごとの項目
+enum ScreenRequestOp: Codable, Equatable, Sendable {
+    /// 口の版の幅と、この口の JSON Schema を返す(`hello` の前でも答える)
+    case describe
+    /// 使う版を伝える。`MIN_REVISION` から `REVISION` の外なら断る。ほかの頼みは、これが通ってから
+    case hello(ScreenRequestHello)
+    /// 一覧を流し始める(最初の1つは今の一覧。あとは変わるたびに)
+    case subscribe
+    /// エージェントのセッションを立てる(CLI の `start` と同じ。`env` は画面の環境で、本体はここから認証の変数を外す)
+    case start(ScreenRequestStart)
+    /// 本体が立てたセッションを止める
+    case stop(ScreenRequestStop)
+    /// 役を付ける(`role` が無ければ外す)
+    case setRole(ScreenRequestSetRole)
+    /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
+    case peek(ScreenRequestPeek)
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TagKey.self)
+        let tag = try c.decode(String.self, forKey: TagKey("op"))
+        switch tag {
+        case "describe": self = .describe
+        case "hello": self = .hello(try ScreenRequestHello(from: decoder))
+        case "subscribe": self = .subscribe
+        case "start": self = .start(try ScreenRequestStart(from: decoder))
+        case "stop": self = .stop(try ScreenRequestStop(from: decoder))
+        case "set_role": self = .setRole(try ScreenRequestSetRole(from: decoder))
+        case "peek": self = .peek(try ScreenRequestPeek(from: decoder))
+        default:
+            throw DecodingError.dataCorruptedError(forKey: TagKey("op"), in: c, debugDescription: "知らない op: \(tag)")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TagKey.self)
+        switch self {
+        case .describe:
+            try c.encode("describe", forKey: TagKey("op"))
+        case .hello(let v):
+            try c.encode("hello", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .subscribe:
+            try c.encode("subscribe", forKey: TagKey("op"))
+        case .start(let v):
+            try c.encode("start", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .stop(let v):
+            try c.encode("stop", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .setRole(let v):
+            try c.encode("set_role", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .peek(let v):
+            try c.encode("peek", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        }
+    }
+}
+
+/// 使う版を伝える。`MIN_REVISION` から `REVISION` の外なら断る。ほかの頼みは、これが通ってから
+struct ScreenRequestHello: Codable, Equatable, Sendable {
+    var revision: UInt32
+}
+
+/// エージェントのセッションを立てる(CLI の `start` と同じ。`env` は画面の環境で、本体はここから認証の変数を外す)
+struct ScreenRequestStart: Codable, Equatable, Sendable {
+    var agent: Agent
+    var cols: UInt16
+    var cwd: String
+    var effort: String?
+    var env: [String: String]
+    var model: String?
+    var noRole: Bool?
+    var prompt: String?
+    /// 付ける役。無ければ、動いている窓口がまだ無いときに窓口にする(`no_role` で付けない)
+    var role: Role?
+    var rows: UInt16
+
+    enum CodingKeys: String, CodingKey {
+        case agent
+        case cols
+        case cwd
+        case effort
+        case env
+        case model
+        case noRole = "no_role"
+        case prompt
+        case role
+        case rows
+    }
+}
+
+/// 本体が立てたセッションを止める
+struct ScreenRequestStop: Codable, Equatable, Sendable {
+    var session: String
+}
+
+/// 役を付ける(`role` が無ければ外す)
+struct ScreenRequestSetRole: Codable, Equatable, Sendable {
+    var role: Role?
+    var session: String
+}
+
+/// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
+struct ScreenRequestPeek: Codable, Equatable, Sendable {
+    var session: String
+}
+
+/// 本体が立てたセッションの一覧の1つ
+struct SessionView: Codable, Equatable, Sendable {
+    /// エージェントの状態(hook が持ち手に送ったもの。`state` は idle・working・done・blocked・error。
+    /// blocked には `kind`)
+    var activity: AgentStatus?
+    var agent: Agent
+    var cwd: String
+    var exit: UInt32?
+    var id: String
+    /// 人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、
+    /// エージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)
+    var pane: Bool?
+    /// 持ち手のセッションの ID と、持ち手のソケット
+    var pty: String
+    var ptySock: String
+    /// 人が付けた役
+    var role: Role?
+    var startedMs: UInt64
+    /// 持ち手での様子:running・exited・gone(持ち手が知らない)・unknown(持ち手に聞けない)
+    var state: String
+    /// 知らせの状態(届いた数・済んだ位置・割り込みの待ち)
+    var status: Status?
+    /// シェルのペインのエージェントに付けた、状態の印(終わったときに、自分の付けた印だけを外すため)
+    var statusToken: String?
+    var stopped: Bool?
+    /// シェルのペインのエージェントのラッパーの PID
+    var wrapperPid: UInt32?
+
+    enum CodingKeys: String, CodingKey {
+        case activity
+        case agent
+        case cwd
+        case exit
+        case id
+        case pane
+        case pty
+        case ptySock = "pty_sock"
+        case role
+        case startedMs = "started_ms"
+        case state
+        case status
+        case statusToken = "status_token"
+        case stopped
+        case wrapperPid = "wrapper_pid"
+    }
+}
+
+struct Snapshot: Codable, Equatable, Sendable {
+    /// 本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)
+    var sessions: [SessionView]
+}
+
+/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`held` は割り込みのあとの待ち
+struct Status: Codable, Equatable, Sendable {
+    var arrived: UInt64
+    var held: Bool
+    var read: UInt64
+    var session: String
+}
+
+/// 型の決まっていない JSON の値
+indirect enum JSONValue: Codable, Equatable, Sendable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            self = .null
+        } else if let v = try? c.decode(Bool.self) {
+            self = .bool(v)
+        } else if let v = try? c.decode(Double.self) {
+            self = .number(v)
+        } else if let v = try? c.decode(String.self) {
+            self = .string(v)
+        } else if let v = try? c.decode([JSONValue].self) {
+            self = .array(v)
+        } else {
+            self = .object(try c.decode([String: JSONValue].self))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .null: try c.encodeNil()
+        case .bool(let v): try c.encode(v)
+        case .number(let v): try c.encode(v)
+        case .string(let v): try c.encode(v)
+        case .array(let v): try c.encode(v)
+        case .object(let v): try c.encode(v)
+        }
+    }
+}
+
+/// タグ付きの union のタグを読み書きする鍵
+private struct TagKey: CodingKey {
+    var stringValue: String
+    var intValue: Int? { nil }
+    init(_ s: String) { stringValue = s }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+}

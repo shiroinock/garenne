@@ -27,6 +27,8 @@
               ./Cargo.lock
               ./crates
               ./schema
+              # 画面の Swift の型は Schema から書き出したもので、書き出し忘れを試験で見る
+              ./app/Sources/Garenne/ScreenProtocol.swift
               ./mods/garenne-claude/.claude-plugin
               ./mods/garenne-claude/hooks
             ];
