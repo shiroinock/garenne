@@ -310,9 +310,14 @@ enum Launch {
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
+        // 終わりは waitUntilExit で待たない(waitUntilExit は待つあいだに主スレッドの run loop を回す。SwiftUI が
+        // ペインを組み立てている最中に回すと、窓の描き直しが割り込んで SwiftUI の更新が輪になり、サイドバーの
+        // 開け閉めやツールバー、右の列の描き直しが壊れる)
+        let done = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in done.signal() }
         guard (try? p.run()) != nil else { return nil }
         let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        done.wait()
         // 失敗した(持ち手とやりとりできない、など)ときは、空の出力と区別して nil にする
         guard p.terminationStatus == 0 else { return nil }
         return String(decoding: data, as: UTF8.self)
