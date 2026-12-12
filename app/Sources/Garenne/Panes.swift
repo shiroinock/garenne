@@ -468,7 +468,8 @@ struct SplitView: View {
     let ratio: Double
     let first: AnyView
     let second: AnyView
-    private let line: CGFloat = 1
+    /// ペインの間のすき間(Rex のように、ペインを枠で囲んで離して並べる)
+    private let line: CGFloat = PaneFrame.gap
     /// カーソルを積んでいるか(線が消えたときに戻すため)
     @State private var pushed = false
 
@@ -480,7 +481,7 @@ struct SplitView: View {
             let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             layout {
                 first.frame(width: axis == .horizontal ? a : nil, height: axis == .vertical ? a : nil)
-                Rectangle().fill(Color(nsColor: .separatorColor))
+                Color.clear
                     .frame(width: axis == .horizontal ? line : nil, height: axis == .vertical ? line : nil)
                     // つかめる幅は、線より広くとる
                     .overlay(
@@ -551,11 +552,13 @@ struct PaneView: View {
                 }
             }
         }
-        // 見出しは出さない。ペインが2枚以上あるときだけ、手前のペインを細い枠で示す
+        // 見出しは出さない。ペインは角の丸い枠で囲む。ペインが2枚以上あるときは、手前のペインを枠の色で示す
+        .clipShape(RoundedRectangle(cornerRadius: PaneFrame.radius))
         .overlay {
-            if isFocused && ws.panes.count > 1 {
-                Rectangle().strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 1).allowsHitTesting(false)
-            }
+            RoundedRectangle(cornerRadius: PaneFrame.radius)
+                .strokeBorder(isFocused && ws.panes.count > 1
+                    ? Color.accentColor.opacity(0.7) : Color(nsColor: .separatorColor), lineWidth: 1)
+                .allowsHitTesting(false)
         }
     }
 }
@@ -576,8 +579,27 @@ struct TerminalHost: NSViewRepresentable {
     }
 }
 
+/// ペインの枠の形
+enum PaneFrame {
+    /// 角の丸み
+    static let radius: CGFloat = 8
+    /// ペインの間と、右の列の縁のすき間
+    static let gap: CGFloat = 6
+}
+
 final class TerminalContainer: NSView {
     private(set) var terminal: TerminalNSView?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // ターミナル(Metal の層)も枠の丸みで切る(SwiftUI の clipShape は AppKit の view までは切らない)
+        wantsLayer = true
+        layer?.cornerRadius = PaneFrame.radius
+        layer?.masksToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("使わない") }
     var wantsFocus = false
     var focusMoves = 0
 

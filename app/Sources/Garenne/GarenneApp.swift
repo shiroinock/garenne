@@ -75,6 +75,8 @@ struct MainView: View {
         } detail: {
             PaneNodeView(node: ws.root, model: model)
                 // サイドバーとツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
+                // ペインの枠の外に、少しすき間を取る
+                .padding(PaneFrame.gap)
                 .ignoresSafeArea(edges: .bottom)
                 // 最小の幅は分割ビューの全体ではなく、右の列に付ける(全体に付けると、サイドバーの出し入れが
                 // 引っかかることが知られている)
