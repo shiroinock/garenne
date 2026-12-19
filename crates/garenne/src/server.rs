@@ -1661,17 +1661,13 @@ type Stale = Vec<(String, Option<crate::session::SessionRec>)>;
 fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> Result<(crate::task::Tasks, Stale)> {
     let mut tasks = crate::task::Tasks::load(data)?;
     let s = sessions.lock().unwrap_or_else(|e| e.into_inner());
-    // 記録の無いセッション(リードのほか)は、タスクから出す(入れてから立てるまでに本体が止まったもの。あとで
-    // 同じ ID の別のセッションが、タスクの中のものとして扱われないように。リードは、下で入れ直すかを決める)
+    // 記録の無いセッションは、リードも含めてタスクから出す(入れてから立てるまでに本体が止まったもの。あとで
+    // 同じ ID の別のセッションが、タスクの中のものとして扱われないように)。リードを出したタスクは、下で、枠の中で
+    // 動いているリードを入れ直すか、終わりにする
     let ghosts: Vec<(String, String)> = tasks
         .all()
         .filter(|t| !t.closed)
-        .flat_map(|t| {
-            t.sessions
-                .iter()
-                .filter(|m| s.get(m).is_none() && t.lead.as_deref() != Some(m.as_str()))
-                .map(|m| (t.id.clone(), m.clone()))
-        })
+        .flat_map(|t| t.sessions.iter().filter(|m| s.get(m).is_none()).map(|m| (t.id.clone(), m.clone())))
         .collect();
     for (id, m) in ghosts {
         if let Err(e) = tasks.leave(&id, &m) {
