@@ -897,13 +897,21 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
 /// リードの役のまま止まっていないセッションがあれば、それをリードとして入れ直し、無ければ終わりにする
 fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> Result<crate::task::Tasks> {
     let mut tasks = crate::task::Tasks::load(data)?;
-    let stale: Vec<(String, String)> =
-        tasks.all().filter(|t| !t.closed && t.lead.is_none()).map(|t| (t.id.clone(), t.worktree.clone())).collect();
+    let stale: Vec<(String, String, u64)> = tasks
+        .all()
+        .filter(|t| !t.closed && t.lead.is_none())
+        .map(|t| (t.id.clone(), t.worktree.clone(), t.created_ms))
+        .collect();
     let s = sessions.lock().unwrap_or_else(|e| e.into_inner());
-    for (id, wt) in stale {
+    for (id, wt, created) in stale {
+        // タスクを作ったあとに立ったものだけ(同じ枠を前に使ったタスクの、終わったリードを拾わないように)。
+        // 複数あれば、いちばん新しいもの
         let lead = s
             .all()
-            .find(|r| !r.stopped && r.role == Some(crate::session::Role::Lead) && r.cwd == wt)
+            .filter(|r| {
+                !r.stopped && r.role == Some(crate::session::Role::Lead) && r.cwd == wt && r.started_ms >= created
+            })
+            .max_by_key(|r| r.started_ms)
             .map(|r| r.id.clone());
         let done = match lead {
             Some(l) if tasks.of_session(&l).is_none() => tasks.join(&id, &l, true).map(|_| ()),
