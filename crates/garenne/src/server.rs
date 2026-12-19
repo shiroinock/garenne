@@ -1771,15 +1771,21 @@ async fn lead_may_set_role(
     Ok(())
 }
 
-/// セッション `me` が入っている開いているタスクの、動いているリード(`me` 自身は除く)。入っていない・リードが
-/// 動いていなければ None
+/// タスクの中から、リードの役に宛てた知らせの宛て先:`me` が入っている開いているタスクの、動いているリード。
+/// リードが動いていなければ窓口。タスクに入っていない・`me` がリード自身なら None(役で探す)
 async fn task_lead_of(core: &Arc<Core>, me: &str) -> Result<Option<String>> {
     let me2 = me.to_string();
     let task = with_tasks(core, move |t| Ok(t.of_session(&me2).cloned())).await?;
     // リード自身なら引かない(自分に送らないように。親のタスクのリードへは `--up`)
     let Some(task) = task.filter(|t| t.lead.as_deref() != Some(me)) else { return Ok(None) };
-    // リードが動いていなければ、役で探す(人がほかのセッションにリードの役を移したときなど)
-    Ok(contact_lead(core, &task).await)
+    // リードが動いていなければ窓口に(ほかのタスクのリードに届かないように)
+    match contact_lead(core, &task).await {
+        Some(l) => Ok(Some(l)),
+        None => holder_of(core, crate::session::Role::Desk)
+            .await
+            .map(Some)
+            .with_context(|| format!("タスク {} のリードが動いておらず、窓口も無い", task.id)),
+    }
 }
 
 /// タスクのリードが、今もリードの役で動いていれば、その ID
@@ -1930,11 +1936,41 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     .await?;
             // リードのタスクに入れるのは、立てる前(立ち上がってすぐ上に送る報告が、リードに届くように)。片付けと
             // 重ならないよう、入れてから記録するまで枠の鍵を持つ(閉じたタスクのセッションが動き続けないように)
+            let token = match session::status_token() {
+                Ok(t) => t,
+                Err(e) => {
+                    let id = id.clone();
+                    with_sessions(core, move |s, _| {
+                        s.release(&id);
+                        Ok(())
+                    })
+                    .await?;
+                    return Err(e);
+                }
+            };
             let _joining = match &join {
                 Some(task) => {
                     let guard = core.slots.lock().await;
+                    // 鍵を取ってから、呼び手が今もこのタスクのリードかを確かめ直す
                     let (t2, id2) = (task.clone(), id.clone());
-                    if let Err(e) = with_tasks(core, move |t| t.join(&t2, &id2, false)).await {
+                    let me = from.clone().unwrap_or_default();
+                    let me_is_lead = {
+                        let me = me.clone();
+                        with_sessions(
+                            core,
+                            move |s, _| Ok(s.get(&me).and_then(|r| r.role) == Some(session::Role::Lead)),
+                        )
+                        .await?
+                    };
+                    let joined = with_tasks(core, move |t| {
+                        let still = t.get(&t2).is_some_and(|x| !x.closed && x.lead.as_deref() == Some(me.as_str()));
+                        if !me_is_lead || !still {
+                            bail!("呼び手が、もうタスク {t2} のリードでない");
+                        }
+                        t.join(&t2, &id2, false)
+                    })
+                    .await;
+                    if let Err(e) = joined {
                         let id = id.clone();
                         with_sessions(core, move |s, _| {
                             s.release(&id);
@@ -1959,7 +1995,6 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     }
                 }
             };
-            let token = session::status_token()?;
             let l = Launch {
                 id: &id,
                 agent,
@@ -2005,7 +2040,16 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     return Err(e);
                 }
             };
-            let pty = res.id.context("持ち手が ID を返さなかった")?;
+            let Some(pty) = res.id else {
+                leave(id.clone()).await;
+                let id2 = id.clone();
+                with_sessions(core, move |s, _| {
+                    s.release(&id2);
+                    Ok(())
+                })
+                .await?;
+                bail!("持ち手が ID を返さなかった");
+            };
             let rec = SessionRec {
                 id: id.clone(),
                 agent,
@@ -2425,6 +2469,22 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             if role.is_some() && !rec.stopped && !agent_running(core, &rec).await? {
                 bail!("持ち手で動いていないセッションには役を付けられない: {id}");
             }
+            // リードからの頼みは、片付けと重ならないよう枠の鍵を持ち、書き込む直前に、相手が今もリードのタスクの
+            // 中かを確かめ直す
+            let _slots = match &from {
+                Some(me) if in_my_task => {
+                    let g = core.slots.lock().await;
+                    let (me2, id2) = (me.clone(), id.clone());
+                    in_my_task = with_tasks(core, move |t| {
+                        Ok(t.of_session(&me2).is_some_and(|task| {
+                            task.lead.as_deref() == Some(me2.as_str()) && task.sessions.iter().any(|s| s == &id2)
+                        }))
+                    })
+                    .await?;
+                    Some(g)
+                }
+                _ => None,
+            };
             let target = id.clone();
             let caller = from.clone();
             let (prev, unassigned) = with_sessions(core, move |s, _| {
