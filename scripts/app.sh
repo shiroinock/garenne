@@ -2,8 +2,8 @@
 # 画面を release でビルドし、Garenne.app に包む(Finder や Dock から立ち上げられるように)。
 #
 # 画面は Xcode と macOS の SDK でビルドするので、Nix の純粋なビルドにはしない(scripts/ghosttykit.sh と同じ)。
-# 本体と持ち手は、このリポジトリの result/bin(nix build .#garenne の置き場)を使い、その場所を
-# Info.plist の LSEnvironment(GARENNE_BIN・GARENNE_PTY)に書く。result を作り直せば、アプリは新しいものを使う。
+# 本体と持ち手は、nix build .#garenne の結果を app/build/garenne-result に置き、その場所を
+# Info.plist の LSEnvironment(GARENNE_BIN・GARENNE_PTY)に書く。新しい本体を使うには、包み直す。
 # 署名はアドホック(この Mac で動かすだけのため)。
 #
 # 使い方: scripts/app.sh [置き場](既定は app/build/Garenne.app)
@@ -22,10 +22,13 @@ if [ ! -d "$root/app/Frameworks/GhosttyKit.xcframework" ]; then
   exit 1
 fi
 
-(cd "$root" && nix build .#garenne)
+# 本体と持ち手は、このスクリプトだけが書くリンクに置く(リポジトリの result は、ただの nix build で別のものを指すので)
+mkdir -p "$root/app/build"
+link="$root/app/build/garenne-result"
+(cd "$root" && nix build .#garenne -o "$link")
 for p in garenne garenne-pty; do
-  if [ ! -x "$root/result/bin/$p" ]; then
-    echo "$root/result/bin/$p が無い" >&2
+  if [ ! -x "$link/bin/$p" ]; then
+    echo "$link/bin/$p が無い" >&2
     exit 1
   fi
 done
@@ -57,8 +60,8 @@ cat > "$tmp/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>LSEnvironment</key>
   <dict>
-    <key>GARENNE_BIN</key><string>$(xml "$root/result/bin/garenne")</string>
-    <key>GARENNE_PTY</key><string>$(xml "$root/result/bin/garenne-pty")</string>
+    <key>GARENNE_BIN</key><string>$(xml "$link/bin/garenne")</string>
+    <key>GARENNE_PTY</key><string>$(xml "$link/bin/garenne-pty")</string>
   </dict>
 </dict>
 </plist>

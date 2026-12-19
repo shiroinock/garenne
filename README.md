@@ -324,8 +324,8 @@ scripts/app.sh                 # release でビルドし、app/build/Garenne.app
 open app/build/Garenne.app
 ```
 
-- 本体と持ち手は、このリポジトリの `result/bin` を使う(`scripts/app.sh` が `nix build .#garenne` を流し、その場所を `Info.plist` の `LSEnvironment` の `GARENNE_BIN`・`GARENNE_PTY` に書く)。`result` を作り直せば、アプリは新しいものを使う。リポジトリを動かしたら、包み直す。
-- Finder や Dock から立ち上げたとき(`TERM` が無いとき)は、ログインシェル(`SHELL`)の PATH を引いて使う(launchd から立ち上がったアプリの PATH には、Nix や Homebrew で入れたものが無いので。画面が立てる本体も、この PATH でエージェントを立てる)。引くのに5秒より長くかかれば、あきらめてそのままの PATH で動く。
+- 本体と持ち手は、`scripts/app.sh` が `nix build .#garenne` で `app/build/garenne-result` に置いたものを使う(その場所を `Info.plist` の `LSEnvironment` の `GARENNE_BIN`・`GARENNE_PTY` に書く。リポジトリの `result` は、ただの `nix build` で別のものを指すので使わない)。新しい本体を使うには、包み直す。リポジトリを動かしたときも、包み直す。
+- Finder や Dock から立ち上げたとき(`TERM` が無いとき)は、対話のログインシェル(`SHELL` を `-l -i` で)の PATH と `XDG_*` を引いて使う(launchd から立ち上がったアプリの PATH には、Nix や Homebrew で入れたものが無いので。画面が立てる本体も、この環境でエージェントを立てる)。ほかの環境変数は引かない。引くのに5秒より長くかかれば、あきらめてそのままの環境で動く。作業フォルダが `/` なら、ホームに移る(ペインのシェルがホームで立つように)。
 - 署名はアドホック(この Mac で動かすだけ)。
 
 - 持ち手は、`GARENNE_PTY` で指した場所、無ければ `PATH`、無ければこのリポジトリの `result/bin/garenne-pty` から探す。見つからなければ、ターミナルに案内を出す。
