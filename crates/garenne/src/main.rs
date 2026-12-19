@@ -20,11 +20,16 @@ enum Cmd {
     /// セッションに知らせを置く。本文は引数、無ければ標準入力から
     Notify {
         /// 宛て先のセッションの ID
-        #[arg(long, required_unless_present = "to_role", conflicts_with = "to_role")]
+        #[arg(long, required_unless_present_any = ["to_role", "up"], conflicts_with_all = ["to_role", "up"])]
         to: Option<String>,
         /// 宛て先の役(desk・lead・implement・review)。その役を持つ、止まっていないセッションがちょうど1つのときだけ置く
-        #[arg(long, value_enum)]
+        /// (タスクの中から lead に宛てると、そのタスクのリード)
+        #[arg(long, value_enum, conflicts_with = "up")]
         to_role: Option<garenne::session::Role>,
+        /// 上に送る:タスクの中ならそのタスクのリード、タスクのリードなら親のタスクのリード(無ければ窓口)、
+        /// タスクの外なら窓口。宛て先の ID を出す
+        #[arg(long)]
+        up: bool,
         #[arg(long, value_enum, default_value = "info")]
         kind: Kind,
         body: Vec<String>,
@@ -462,7 +467,7 @@ async fn run() -> Result<()> {
             println!("{}", res.screen.context("本体が画面用の口の場所を返さなかった")?);
             Ok(())
         }
-        Cmd::Notify { to, to_role, kind, body } => {
+        Cmd::Notify { to, to_role, up, kind, body } => {
             if body.is_empty() && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
                 bail!("本文が無い(引数か標準入力で渡す)");
             }
@@ -485,10 +490,11 @@ async fn run() -> Result<()> {
             let op = match (to, to_role) {
                 (Some(to), _) => Op::Notify { to, kind, body },
                 (None, Some(role)) => Op::NotifyRole { role, kind, body },
+                (None, None) if up => Op::NotifyUp { kind, body },
                 (None, None) => unreachable!(),
             };
             let (res, _) = client::request(&sock, op).await?;
-            // 役で宛てたときは、どのセッションに置いたかを出す
+            // 役で宛てたとき・上に送ったときは、どのセッションに置いたかを出す
             if let Some(id) = res.session {
                 println!("{id}");
             }
@@ -595,7 +601,7 @@ async fn run() -> Result<()> {
             let prompt = (!prompt.is_empty()).then(|| prompt.join(" "));
             let no_role = matches!(role, Some(RoleArg::None));
             let role = role.and_then(role_of);
-            let op = Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role };
+            let op = Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task: None };
             let (res, _) = client::request(&sock, op).await?;
             let id = res.session.context("本体が ID を返さなかった")?;
             // 指した役が付かなかったら知らせる(前の版の本体は、役を読み飛ばして立てる)
