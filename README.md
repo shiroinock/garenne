@@ -166,7 +166,7 @@ garenne decision show d-k3x9q2                                           # 決�
 
 ### シェルのペインで立てたエージェント
 
-画面のシェルのペインで人が `claude` や `codex` と打っても、garenne につながる。画面はシェルを立てる前に `garenne shell-setup` を呼び、`claude`・`codex` のラッパー(`<データの置き場>/wrap/bin`)を `PATH` の先頭に置く。zsh では `ZDOTDIR` を差し替え、ユーザーの `.zshenv` を読んだうえで、最初のプロンプトの前にラッパーのフォルダを `PATH` の先頭に戻す(`.zshrc` などが `PATH` を並べ直しても、ラッパーが先に来るように)。
+画面のシェルのペインで人が `claude` や `codex` と打っても、garenne につながる。画面はシェルを立てる前に `garenne shell-setup` を呼び、`claude`・`codex` のラッパー(`<データの置き場>/wrap/bin`)を `PATH` の先頭に置く。同じフォルダに `garenne` も置く(画面が使っているのと同じもの。人がペインで `garenne` を打てるように。指す先が消えていれば、立て直すよう案内して 127 で終わる)。zsh では `ZDOTDIR` を差し替え、ユーザーの `.zshenv` を読んだうえで、最初のプロンプトの前にラッパーのフォルダを `PATH` の先頭に戻す(`.zshrc` などが `PATH` を並べ直しても、ラッパーが先に来るように)。
 
 - ラッパー(`garenne wrap <claude|codex> <引数…>`)は、本体に届け出て、セッションの ID と状態の印をもらう。`garenne-pty` は、シェルのセッション(子に渡した `GARENNE_PTY_SESSION`)に印を付ける。ラッパーは本物を、garenne の mod(Claude Code)や hook(Codex)を付けて立て、`GARENNE_SESSION_ID`・`GARENNE_STATUS_TOKEN`・`GARENNE_AGENT` を渡す。`garenne sessions` と画面の一覧に、ほかのセッションと同じく出る。
 - 本物が終わったら、ラッパーが本体に知らせ、シェルのセッションから印と状態を外す。終了コードは本物のものを返す。

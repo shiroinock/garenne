@@ -246,6 +246,14 @@ pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
         );
         write_if_changed(&bin.join(a.name()), &script, 0o755)?;
     }
+    // garenne 自身も置く(人がシェルのペインで garenne を打てるように。画面が使っているのと同じもの)
+    let me = format!(
+        "#!/bin/sh\n# garenne の CLI(garenne が書く。手で変えても、画面を立てるたびに書き直す)\n\
+         g={}\nif [ -x \"$g\" ]; then exec \"$g\" \"$@\"; fi\n\
+         echo \"garenne: $g が無い(更新して古い版が消えた?)。画面を立て直す\" >&2\nexit 127\n",
+        sh_quote(exe_s)
+    );
+    write_if_changed(&bin.join("garenne"), &me, 0o755)?;
     write_if_changed(&zsh.join(".zshenv"), ZSHENV, 0o644)?;
     let bin_s = bin.to_str().context("データの置き場が UTF-8 でない")?.to_string();
     let mut env = BTreeMap::new();
@@ -847,6 +855,9 @@ mod tests {
         let s = std::fs::read_to_string(bin.join("claude")).unwrap();
         assert!(s.contains("g='/bin/echo'") && s.contains("exec \"$g\" wrap claude \"$@\""), "{s}");
         assert!(t.join("wrap/zsh/.zshenv").is_file());
+        // garenne 自身も置き、そのまま引数を渡す
+        let out = std::process::Command::new(bin.join("garenne")).args(["a b", "c"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "a b c\n");
         std::fs::remove_dir_all(&t).unwrap();
     }
 }
