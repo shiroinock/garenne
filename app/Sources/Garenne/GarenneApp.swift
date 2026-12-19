@@ -378,8 +378,12 @@ enum Launch {
            packaged.hasPrefix("/"), isProgram(packaged) {
             return packaged
         }
-        // PATH の空の項目は作業フォルダのこと(シェルと同じ)
+        // PATH の空の項目は作業フォルダのこと(シェルと同じ)。ペインの中から立てたときは、ラッパーのフォルダを飛ばす
+        // (そこの garenne は、ペインを開いた画面のもの。開発版の画面が、それを拾わないように)
+        let wrapDir = env["GARENNE_WRAP_DIR"].map(absolute)
         for dir in (env["PATH"] ?? "").split(separator: ":", omittingEmptySubsequences: false) {
+            let dirPath = absolute(dir.isEmpty ? "." : String(dir))
+            if let wrapDir, dirPath == wrapDir { continue }
             let candidate = absolute((dir.isEmpty ? "." : String(dir)) + "/" + name)
             if isProgram(candidate) { return candidate }
         }
