@@ -12,6 +12,8 @@ struct GarenneApp: App {
         // 画面は誰のセッションでもない(エージェントのシェルから立てても、その ID で本体に頼まないように。
         // 画面のシェルとつなぐ子にも渡さない)
         unsetenv("GARENNE_SESSION_ID")
+        // Finder や Dock から立ち上げたときは、ログインシェルの PATH にそろえる
+        LoginEnvironment.adopt()
     }
 
     var body: some Scene {
@@ -126,9 +128,17 @@ enum Launch {
     /// 本体が立てたそのセッションにつなぐ
     static func command(attach id: String) -> String {
         guard let garenne = binary("garenne", envKey: "GARENNE_BIN") else {
-            return message("garenne が見つからない。リポジトリで nix build .#garenne を流すか、GARENNE_BIN=<garenne の場所> を付けて起動する")
+            return message(notFound("garenne", envKey: "GARENNE_BIN"))
         }
         return [garenne, "attach", id].map(shellQuote).joined(separator: " ")
+    }
+
+    /// 見つからないときの案内(.app はリポジトリの result を見ないので、包み直すよう案内する)
+    static func notFound(_ name: String, envKey: String) -> String {
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            return "\(name) が見つからない。リポジトリで scripts/app.sh を流して包み直すか、\(envKey)=<\(name) の場所> を付けて起動する"
+        }
+        return "\(name) が見つからない。リポジトリで nix build .#garenne を流すか、\(envKey)=<\(name) の場所> を付けて起動する"
     }
 
     static func message(_ msg: String) -> String {
@@ -140,8 +150,7 @@ enum Launch {
     static func command(shell key: String) -> String {
         guard let pty = binary("garenne-pty", envKey: "GARENNE_PTY") else {
             // 見つからなければ、何をすればよいかをターミナルに出す
-            return message("garenne-pty が見つからない。リポジトリで nix build .#garenne を流すか、"
-                + "GARENNE_PTY=<garenne-pty の場所> を付けて起動する")
+            return message(notFound("garenne-pty", envKey: "GARENNE_PTY"))
         }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         return (shellEnv(shell: shell) + [pty, "open", "--id-file", idFile(shell: key), "--", shell, "-l"])
@@ -351,7 +360,8 @@ enum Launch {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// プログラムの場所:`envKey` の環境変数、無ければ PATH、無ければこのリポジトリの result/bin(nix build の置き場)
+    /// プログラムの場所:`envKey` の環境変数、無ければ `.app` に包んだときに Info.plist に書いた場所(そこに無ければ
+    /// 次へ)、無ければ PATH、無ければこのリポジトリの result/bin(nix build の置き場)
     static func binary(_ name: String, envKey: String) -> String? {
         let env = ProcessInfo.processInfo.environment
         // 相対パスは、画面を起動した作業フォルダで解決する(ターミナルの子は別の場所から起動される)
@@ -362,11 +372,19 @@ enum Launch {
             let path = absolute(explicit)
             return isProgram(path) ? path : nil
         }
+        // 包んだときの場所は Info.plist から読む(環境変数にすると、ペインのシェルや、その中で立てた開発版の画面にも
+        // 受け継がれるので)
+        if let packaged = Bundle.main.object(forInfoDictionaryKey: "Garenne" + envKey) as? String,
+           packaged.hasPrefix("/"), isProgram(packaged) {
+            return packaged
+        }
         // PATH の空の項目は作業フォルダのこと(シェルと同じ)
         for dir in (env["PATH"] ?? "").split(separator: ":", omittingEmptySubsequences: false) {
             let candidate = absolute((dir.isEmpty ? "." : String(dir)) + "/" + name)
             if isProgram(candidate) { return candidate }
         }
+        // .app のときは、リポジトリの result を探さない(ただの nix build で別のものを指すので)
+        if Bundle.main.bundleURL.pathExtension == "app" { return nil }
         // swift run の実行ファイルは app/.build/ の下にある。そこから上へたどり、リポジトリの result/bin を探す
         var dir = URL(fileURLWithPath: CommandLine.arguments[0], relativeTo: here).standardizedFileURL
             .resolvingSymlinksInPath().deletingLastPathComponent()

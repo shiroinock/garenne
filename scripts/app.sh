@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# 画面を release でビルドし、Garenne.app に包む(Finder や Dock から立ち上げられるように)。
+#
+# 画面は Xcode と macOS の SDK でビルドするので、Nix の純粋なビルドにはしない(scripts/ghosttykit.sh と同じ)。
+# 本体と持ち手は、nix build .#garenne の結果の store の場所を、Info.plist の独自のキー
+# (GarenneGARENNE_BIN・GarenneGARENNE_PTY)に書く。画面だけが読み、環境変数にはしない(ペインのシェルに受け継がれない
+# ように)。新しい本体を使うには、包み直す。そこに無ければ、画面は PATH から探す。
+# 署名はアドホック(この Mac で動かすだけのため)。
+#
+# 使い方: scripts/app.sh [置き場](既定は app/build/Garenne.app)
+# 要るもの: scripts/ghosttykit.sh で作った app/Frameworks/GhosttyKit.xcframework
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+dest="${1:-$root/app/build/Garenne.app}"
+case "$dest" in
+  *.app) ;;
+  *) echo "置き場は .app で終わる名前にする: $dest" >&2; exit 2 ;;
+esac
+
+if [ ! -d "$root/app/Frameworks/GhosttyKit.xcframework" ]; then
+  echo "GhosttyKit が無い。先に scripts/ghosttykit.sh を流す" >&2
+  exit 1
+fi
+
+# 本体と持ち手は、nix build .#garenne の結果の store の場所を Info.plist に書く(リンクの場所を書くと、あとで
+# 流したときに、前に包んだアプリの本体まで差し替わるので)。store から消されないように、置き場ごとに GC root の
+# リンクを app/build/roots/ に置く(包み終えてから差し替える)
+mkdir -p "$root/app/build/roots"
+gcroot="$root/app/build/roots/$(printf '%s' "$dest" | shasum -a 256 | cut -c1-16)"
+# 包み終えるまでのあいだ(swift build に時間がかかる)も store から消されないように、まず仮の GC root を置く
+store="$(cd "$root" && nix build .#garenne -o "$gcroot.new" --print-out-paths)"
+for p in garenne garenne-pty; do
+  if [ ! -x "$store/bin/$p" ]; then
+    echo "$store/bin/$p が無い" >&2
+    exit 1
+  fi
+done
+
+(cd "$root/app" && swift build -c release)
+bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
+
+version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/garenne/Cargo.toml" | head -n 1)"
+xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+# 一時の場所に組み立ててから置き換える(途中で止まっても、前のアプリを壊さない)
+tmp="$dest.tmp"
+rm -rf "$tmp"
+mkdir -p "$tmp/Contents/MacOS"
+cp "$bin" "$tmp/Contents/MacOS/Garenne"
+cat > "$tmp/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>Garenne</string>
+  <key>CFBundleIdentifier</key><string>io.github.shiroinock.garenne</string>
+  <key>CFBundleName</key><string>Garenne</string>
+  <key>CFBundleDisplayName</key><string>Garenne</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$(xml "${version:-0.0.0}")</string>
+  <key>CFBundleVersion</key><string>$(xml "${version:-0.0.0}")</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>GarenneGARENNE_BIN</key><string>$(xml "$store/bin/garenne")</string>
+  <key>GarenneGARENNE_PTY</key><string>$(xml "$store/bin/garenne-pty")</string>
+</dict>
+</plist>
+PLIST
+codesign --force --sign - --timestamp=none "$tmp"
+rm -rf "$dest"
+mv "$tmp" "$dest"
+# このアプリが使う本体を、store から消されないようにする(置き場ごとの GC root)
+(cd "$root" && nix build "$store" -o "$gcroot")
+rm -f "$gcroot.new"
+printf '%s\n' "$dest" > "$gcroot.dest"
+# LaunchServices に、書き換えた Info.plist を読み直させる。lsregister は PATH に無く、macOS のこの場所にしか無い
+# (Nix のビルドではない、この Mac で包むだけのスクリプトなので、決まった場所で呼ぶ)
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest" || true
+echo "$dest"
