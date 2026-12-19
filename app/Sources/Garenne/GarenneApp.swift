@@ -376,6 +376,8 @@ enum Launch {
             let candidate = absolute((dir.isEmpty ? "." : String(dir)) + "/" + name)
             if isProgram(candidate) { return candidate }
         }
+        // .app のときは、リポジトリの result を探さない(ただの nix build で別のものを指すので)
+        if Bundle.main.bundleURL.pathExtension == "app" { return nil }
         // swift run の実行ファイルは app/.build/ の下にある。そこから上へたどり、リポジトリの result/bin を探す
         var dir = URL(fileURLWithPath: CommandLine.arguments[0], relativeTo: here).standardizedFileURL
             .resolvingSymlinksInPath().deletingLastPathComponent()
