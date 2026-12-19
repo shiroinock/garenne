@@ -1215,7 +1215,9 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
     if auto && task_busy(core, &t).await {
         return Err(Transient("タスクのセッションが動いている".into()).into());
     }
-    // 止める(頼んだセッションは最後)
+    // 止める(リードは、頼んだセッションでなければ最後。途中で断っても、リードのいないタスクを残さないように。
+    // 頼んだセッションは、答えを返したあと)
+    running.sort_by_key(|r| t.lead.as_deref() == Some(r.as_str()));
     let mut later = None;
     for r in running {
         if from.as_deref() == Some(r.as_str()) {
