@@ -174,6 +174,24 @@ pub enum Op {
     Tasks,
     /// タスク `id` の記録
     Task { id: String },
+    // Decide・Decisions も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// タスク `task` で決めたことを記録する。記録できるのは、そのタスクのリードと窓口(呼び手のセッション)だけ。
+    /// 人の決定は画面の入り口からだけ記録する(まだ無いので、セッションの外からは断る)。答えの `decisions` に返す
+    Decide {
+        task: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+    },
+    /// 決定を引く。`project`・`task` で絞り、`grep` は要約と本文に含まれる語(大文字と小文字を区別しない)
+    Decisions {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grep: Option<String>,
+    },
     // TaskAct も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// タスク `id` に頼む(出す予定の PR・完了・片付け)。頼めるのは、人・窓口・そのタスクのリード。答えの
     /// `tasks` に、頼んだあとのタスクを返す
@@ -328,6 +346,9 @@ pub struct Response {
     /// TaskNew・Tasks・Task・TaskAct の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<crate::task::TaskRec>>,
+    /// Decide・Decisions の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions: Option<Vec<crate::task::IndexedDecision>>,
 }
 
 impl Response {

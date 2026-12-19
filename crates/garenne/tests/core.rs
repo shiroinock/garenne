@@ -1935,3 +1935,59 @@ fn a_leads_sessions_join_its_task_and_report_up() {
     let stopped = |s: &str| l.sessions().into_iter().find(|v| v["id"] == s).unwrap()["stopped"] == true;
     assert!(stopped(&lead) && stopped(&imp));
 }
+
+#[test]
+fn leads_and_the_desk_record_decisions_and_anyone_can_look_them_up() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo_s = repo.to_str().unwrap();
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let other = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let id = ok(&l.cli(&["task", "new", "--cwd", repo_s, "--name", "dec", "決める"])).trim().to_string();
+    let lead = task_json(&l, &id)["lead"].as_str().unwrap().to_string();
+
+    // 人の決定は画面から(まだ入り口が無い)
+    let o = l.cli(&["decision", "add", "--task", &id, "人から"]);
+    assert!(err(&o).contains("画面の入り口"), "{o:?}");
+    // そのタスクのリードと窓口だけが記録できる
+    let o = l.cli_as(Some(&other), &["decision", "add", "--task", &id, "よそから"]);
+    assert!(err(&o).contains("リードと窓口だけ"), "{o:?}");
+    let d1 =
+        ok(&l.cli_as(Some(&lead), &["decision", "add", "--task", &id, "--body", "依存を残すため", "枠を使い回す"]))
+            .trim()
+            .to_string();
+    let d2 =
+        ok(&l.cli_as(Some(&desk), &["decision", "add", "--task", &id, "Worktree は home の下"])).trim().to_string();
+    assert!(d1.starts_with("d-") && d2.starts_with("d-"), "{d1} {d2}");
+
+    // だれでも引ける。語で絞れる(大文字と小文字を区別しない)
+    let list = |args: &[&str]| -> Vec<serde_json::Value> {
+        let mut a = vec!["decision", "list", "--json"];
+        a.extend_from_slice(args);
+        serde_json::from_str(&ok(&l.cli_as(Some(&other), &a))).unwrap()
+    };
+    let all = list(&[]);
+    assert_eq!(all.iter().map(|d| d["id"].as_str().unwrap()).collect::<Vec<_>>(), [d1.as_str(), d2.as_str()]);
+    assert_eq!((all[0]["by"].as_str(), all[0]["role"].as_str()), (Some(lead.as_str()), Some("lead")));
+    assert_eq!((all[1]["by"].as_str(), all[1]["role"].as_str()), (Some(desk.as_str()), Some("desk")));
+    assert_eq!(all[0]["project"], "proj");
+    assert_eq!(list(&["--grep", "WORKTREE"]).len(), 1);
+    assert_eq!(list(&["--grep", "依存"]).len(), 1);
+    assert_eq!(list(&["--project", "proj", "--task", &id]).len(), 2);
+    assert!(list(&["--project", "nothing"]).is_empty());
+    let show = ok(&l.cli(&["decision", "show", &d1]));
+    assert!(show.contains("枠を使い回す") && show.contains("依存を残すため"), "{show}");
+
+    // 索引は data/projects/<プロジェクト>/decisions.jsonl。消しても、本体を立て直すと作り直す
+    let index = dir.join("data/projects/proj/decisions.jsonl");
+    assert_eq!(std::fs::read_to_string(&index).unwrap().lines().count(), 2);
+    std::fs::remove_file(&index).unwrap();
+    let mut l = l;
+    l.core.restart();
+    // 頼みに答えるのは、索引を作り直したあと(ソケットは、その前に開く)
+    let after: Vec<serde_json::Value> = serde_json::from_str(&ok(&l.cli(&["decision", "list", "--json"]))).unwrap();
+    assert_eq!(after.len(), 2);
+    assert_eq!(std::fs::read_to_string(&index).unwrap().lines().count(), 2);
+}

@@ -337,6 +337,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
+    // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
+    tasks.sync_index();
     let core = Arc::new(Core {
         sessions: sessions.clone(),
         sock: sock.to_path_buf(),
@@ -508,7 +510,12 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
             return send(&mut wr, &res).await;
         }
         // git と持ち手とのやりとりがあるので、ここで待つ
-        Op::TaskNew { .. } | Op::Tasks | Op::Task { .. } | Op::TaskAct { .. } => {
+        Op::TaskNew { .. }
+        | Op::Tasks
+        | Op::Task { .. }
+        | Op::TaskAct { .. }
+        | Op::Decide { .. }
+        | Op::Decisions { .. } => {
             let from = req.from.clone();
             let res = task_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
@@ -736,6 +743,48 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
         Op::TaskAct { id, act } => {
             let t = task_act(core, &id, act, from).await?;
             Ok(tasks(vec![t]))
+        }
+        Op::Decide { task, title, body } => {
+            let Some(me) = from else {
+                bail!(
+                    "人の決定は、garenne の画面の入り口から記録する(画面には、まだ入り口が無い)。セッションの中からは、リードか窓口が記録する"
+                );
+            };
+            let title = check_title(&title, "決定の要約")?;
+            if let Some(b) = &body
+                && b.len() > proto::MAX_BODY
+            {
+                bail!("決定の本文が長すぎる({} バイトまで)", proto::MAX_BODY);
+            }
+            // 記録できるのは、そのタスクのリード(今もリードの役)と窓口
+            let me2 = me.clone();
+            let role = with_sessions(core, move |s, _| Ok(s.get(&me2).and_then(|r| r.role))).await?;
+            let t = open_task(core, &task).await?;
+            let lead_here = role == Some(Role::Lead) && t.lead.as_deref() == Some(me.as_str());
+            if role != Some(Role::Desk) && !lead_here {
+                bail!("決定を記録できるのは、そのタスクのリードと窓口だけ");
+            }
+            let role_name = role.map(|r| r.name().to_string());
+            let d = with_tasks(core, move |t| t.decide(&task, &title, body, &me, role_name)).await?;
+            let all = with_tasks(core, |t| Ok(t.decisions())).await?;
+            let one = all.into_iter().filter(|x| x.decision.id == d.id).collect();
+            Ok(Response { ok: true, decisions: Some(one), ..Default::default() })
+        }
+        Op::Decisions { project, task, grep } => {
+            let grep = grep.map(|g| g.to_lowercase());
+            let all = with_tasks(core, |t| Ok(t.decisions())).await?;
+            let hit = all
+                .into_iter()
+                .filter(|d| project.as_ref().is_none_or(|p| &d.project == p))
+                .filter(|d| task.as_ref().is_none_or(|t| &d.task == t))
+                .filter(|d| {
+                    grep.as_ref().is_none_or(|g| {
+                        d.decision.title.to_lowercase().contains(g)
+                            || d.decision.body.as_ref().is_some_and(|b| b.to_lowercase().contains(g))
+                    })
+                })
+                .collect();
+            Ok(Response { ok: true, decisions: Some(hit), ..Default::default() })
         }
         Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows } => {
             let title = check_title(&title, "タスクの題")?;
@@ -1678,9 +1727,10 @@ fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> R
                 })
                 .max_by_key(|r| r.started_ms)
                 .cloned();
-            // 終わりにしてよいのは、PR の予定も完了の印も無く、記録のあるセッションがリードのほかにいないもの
+            // 終わりにしてよいのは、PR の予定も決定も完了の印も無く、記録のあるセッションがリードのほかにいないもの
             // (枠に手が付いていないかは、本体が立ち上がってから git で確かめる)
             let fresh = t.prs.is_empty()
+                && t.decisions.is_empty()
                 && !t.done
                 && t.sessions.iter().all(|m| t.lead.as_deref() == Some(m.as_str()) || s.get(m).is_none());
             (t.id.clone(), lead, fresh)
@@ -1690,7 +1740,7 @@ fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> R
 }
 
 /// リードのいない(記録の無い)開いているタスクを直す:候補のリードが動いていれば入れ直す。無い・終わっていれば、
-/// 立てる途中で止まったと確かに言えるもの(PR の予定も完了の印も無く、枠に手が付いていない)だけタスクを終わりに
+/// 立てる途中で止まったと確かに言えるもの(PR の予定も決定も完了の印も無く、枠に手が付いていない)だけタスクを終わりに
 /// し、ほかはリードのいないまま開いておく(聞けないときは、動いているとみなして入れ直す)
 async fn settle_tasks(core: &Arc<Core>, stale: Stale) {
     for (id, lead, fresh) in stale {
@@ -1748,6 +1798,10 @@ fn lead_prompt(t: &crate::task::TaskRec) -> String {
         "\n作業場所はこの worktree({})で、ブランチは {}({} から切った)。タスクの記録は `garenne task show {}` で読める。\n",
         t.worktree, t.branch, t.start, t.id
     ));
+    p.push_str(
+        "\n設計や進め方で決めたこと(人に確かめて決まったことも)は、`garenne decision add <要約> --body <理由>` で記録する。\
+         迷ったら、前に決まったことを `garenne decision list --grep <語>` で引く(ほかのタスクの決定も引ける)。\n",
+    );
     p.push_str(
         "\n実装を任せるなら、`garenne start claude --role implement <頼むこと>` で立てる。立てたセッションは、\
          このタスクに入る。役はあとから `garenne role <ID> implement` \
@@ -2817,6 +2871,8 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Tasks
         | Op::Task { .. }
         | Op::TaskAct { .. }
+        | Op::Decide { .. }
+        | Op::Decisions { .. }
         | Op::Start { .. }
         | Op::Sessions
         | Op::Stop { .. }
