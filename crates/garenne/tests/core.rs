@@ -1258,23 +1258,39 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     };
     // ラッパーの振り:SIGUSR1 を受けたら印のファイルに書く
     let usr1 = dir.join("usr1");
-    let mut wrapper = Command::new("sh")
-        .arg("-c")
-        .arg(format!("trap 'echo usr1 >> {}' USR1; while :; do sleep 0.1; done", usr1.display()))
-        .spawn()
-        .unwrap();
+    // テストが途中で落ちても止める(残ると、出力の管を持ったままになり、nix のビルドが終わらない)
+    struct Wrapper(std::process::Child);
+    impl Drop for Wrapper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let wrapper = Wrapper(
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!("trap 'echo usr1 >> {}' USR1; while :; do sleep 0.1; done", usr1.display()))
+            .spawn()
+            .unwrap(),
+    );
     let n = std::cell::Cell::new(0u32);
     let token = |n: u32| format!("{:032x}", n + 100);
-    // mod の振り:エージェントが待っている(idle)と、持ち手に送る
-    let idle = |n: u32| {
+    // mod の振り:エージェントが待っている(idle)と、持ち手に送る。本体は持ち手の一覧の写しをあとから受けるので、
+    // 本体の一覧に idle が出るまで待つ(写しが追いつく前に頼むと、idle と分からずに断られる)
+    let idle = |id: &str| {
         let req = garenne_pty::proto::Request {
             v: garenne_pty::proto::VERSION,
             op: garenne_pty::proto::Op::Status {
-                token: token(n),
+                token: token(n.get()),
                 status: garenne_pty::proto::AgentStatus { state: "idle".into(), ..Default::default() },
             },
         };
         assert_eq!(raw(&pty_sock, &req)["ok"], true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !l.sessions().iter().any(|s| s["id"] == id && s["activity"]["state"] == "idle") {
+            assert!(Instant::now() < deadline, "本体の一覧に idle が出ない: {id}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
     };
     let adopt = |pty: &str, resume: Option<&str>, relaunch: bool| -> serde_json::Value {
         n.set(n.get() + 1);
@@ -1289,7 +1305,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
                 cwd: dir.to_string_lossy().into(),
                 codex_home: None,
                 token: token(n.get()),
-                wrapper_pid: Some(wrapper.id()),
+                wrapper_pid: Some(wrapper.0.id()),
                 resume: resume.map(String::from),
                 relaunch,
             },
@@ -1316,7 +1332,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     // 待っている(idle)と分からなければ、立て直さない
     let o = l.cli(&["role", &a, "review", "--relaunch"]);
     assert!(err(&o).contains("idle"), "{o:?}");
-    idle(n.get());
+    idle(&a);
     // セッションの中からは頼めない(窓口でも)
     let d = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let o = l.cli_as(Some(&d), &["role", &a, "review", "--relaunch"]);
@@ -1347,7 +1363,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     // 止めたエージェントの idle は消えるので、新しいエージェントが知らせるまで、次の立て直しは通らない
     let o = l.cli(&["role", &a, "none", "--relaunch"]);
     assert!(err(&o).contains("idle"), "{o:?}");
-    idle(n.get());
+    idle(&a);
 
     // 読むだけの役は、mod が中身を渡したあとに、渡した分まで済ませる
     ok(&l.cli(&["notify", "--to-role", "review", "1 件目"]));
@@ -1386,7 +1402,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     let args: Vec<String> = serde_json::from_value(v["args"].clone()).unwrap();
     assert!(!args.contains(&"--tools".to_string()), "{args:?}");
     assert_eq!(role(&a), serde_json::Value::Null);
-    idle(n.get());
+    idle(&a);
 
     // 立て直す前に終わったら、頼みは消える
     ok(&l.cli(&["role", &a, "review", "--relaunch"]));
@@ -1396,11 +1412,11 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     // 人が立てた resume では、レビューの役を戻さない(道具を絞っていないので)
     let v = adopt(&p1, None, true);
     let b = v["session"].as_str().unwrap().to_string();
-    idle(n.get());
+    idle(&b);
     ok(&l.cli_as(Some(&b), &["conversation", "conv-b"]));
     ok(&l.cli(&["role", &b, "review", "--relaunch"]));
     assert_eq!(as_session(&b, Op::Relaunch)["ok"], true);
-    idle(n.get());
+    idle(&b);
     assert_eq!(role(&b), "review");
     assert_eq!(as_session(&b, Op::Release)["ok"], true);
     let v = adopt(&p1, Some("conv-b"), true);
@@ -1410,12 +1426,10 @@ fn review_role_relaunches_a_pane_agent_read_only() {
 
     // 立て直しを受けられない前の版のラッパーには頼まない(送ると終わってしまうので)
     let c = adopt(&p1, None, false)["session"].as_str().unwrap().to_string();
-    idle(n.get());
+    idle(&c);
     ok(&l.cli_as(Some(&c), &["conversation", "conv-c"]));
     let o = l.cli(&["role", &c, "review", "--relaunch"]);
     assert!(err(&o).contains("受けられない"), "{o:?}");
-    let _ = wrapper.kill();
-    let _ = wrapper.wait();
 }
 
 #[test]
