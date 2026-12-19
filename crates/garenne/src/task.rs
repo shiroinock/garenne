@@ -125,16 +125,7 @@ impl Tasks {
                 Err(e) => eprintln!("garenne: タスク {id} の記録を読めないので飛ばす: {e:#}"),
             }
         }
-        let mut t = Tasks { dir, list, reserved: BTreeSet::new() };
-        // リードがいないまま開いているのは、立てる途中で本体が止まったもの。終わりにして枠を空ける
-        let stale: Vec<String> =
-            t.list.values().filter(|r| !r.closed && r.lead.is_none()).map(|r| r.id.clone()).collect();
-        for id in stale {
-            if let Err(e) = t.close(&id, "リードを立てる途中で本体が止まった") {
-                eprintln!("garenne: タスク {id} を終わりにできない: {e:#}");
-            }
-        }
-        Ok(t)
+        Ok(Tasks { dir, list, reserved: BTreeSet::new() })
     }
 
     pub fn all(&self) -> impl Iterator<Item = &TaskRec> {
@@ -324,9 +315,8 @@ mod tests {
             .unwrap();
 
         let again = Tasks::load(&d).unwrap();
-        let rc = again.get(&c).unwrap();
-        assert!(rc.closed, "{rc:?}");
-        assert_eq!(rc.closed_reason.as_deref(), Some("リードを立てる途中で本体が止まった"));
+        // リードのいないタスクは、読み直しただけでは終わりにしない(本体が動いているリードを探して決める)
+        assert!(!again.get(&c).unwrap().closed);
         let ra = again.get(&a).unwrap();
         assert_eq!(ra.lead.as_deref(), Some("claude-aaaaaa"));
         assert_eq!(ra.sessions, ["claude-aaaaaa", "claude-bbbbbb"]);

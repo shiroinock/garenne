@@ -507,8 +507,8 @@ impl Launcher {
                 &dir.join("bin").join(name),
                 format!(
                     "#!/bin/sh\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.tmp\"\n\
-                     printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\n' \
-                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" >> \"$out.tmp\"\n\
+                     printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\n' \
+                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" >> \"$out.tmp\"\n\
                      mv \"$out.tmp\" \"$out\"\n\
                      if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
@@ -1546,6 +1546,8 @@ fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
     let out = l.out("claude");
     assert!(out.contains(&format!("ENV PWD={}", slot1.display())), "{out:?}");
     assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")), "{out:?}");
+    // 頼んだ人のフォルダの PWD を持ち込まない
+    assert!(out.contains(&format!("ENV RAW_PWD={}", slot1.display())), "{out:?}");
     let all = out.join("\n");
     assert!(all.contains(&format!("タスク {id} のリード")) && all.contains("題: Fix the cleanup"), "{out:?}");
     assert!(all.contains("片付けの説明"), "{out:?}");
@@ -1574,6 +1576,11 @@ fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
     assert!(!o.status.success(), "{o:?}");
 
     // 本体を立て直しても、記録から戻る
+    // リードを入れた記録が書けないまま本体が止まっても、立て直すと、枠の中で動いているリードを入れ直す
+    let ev = dir.join("data/tasks").join(&id).join("events.jsonl");
+    let text = std::fs::read_to_string(&ev).unwrap();
+    let kept: Vec<&str> = text.lines().filter(|l| !l.contains("\"joined\"")).collect();
+    std::fs::write(&ev, kept.join("\n") + "\n").unwrap();
     let mut l = l;
     l.core.restart();
     let list = ok(&l.cli(&["task", "list"]));
@@ -1581,4 +1588,5 @@ fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
         assert!(list.contains(i.as_str()), "{list}");
     }
     assert_eq!(task_json(&l, &id)["lead"], lead.as_str());
+    assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
 }

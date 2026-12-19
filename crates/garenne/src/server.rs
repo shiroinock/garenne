@@ -349,7 +349,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         screen: tokio::sync::watch::channel(0).0,
         summarized: Default::default(),
         relaunch: Default::default(),
-        tasks: Mutex::new(crate::task::Tasks::load(&data_dir_for_tasks)?),
+        tasks: Mutex::new(load_tasks(&data_dir_for_tasks, &sessions)?),
         slots: tokio::sync::Mutex::new(()),
     });
     // 記録にある持ち手と、これから立てる既定の持ち手を見張る(終わったセッションの役を、一覧を待たずに外すため)
@@ -805,6 +805,7 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
             // リードを、枠の中に立てる
             let mut env = env;
             env.insert(crate::task::TASK_ENV.into(), id.clone());
+            // 頼んだ人のフォルダの PWD を持ち込まない(Start が作業フォルダに合わせる)
             let prompt = lead_prompt(&rec);
             let started = Box::pin(sessions_op(
                 core,
@@ -829,9 +830,19 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
                 let r = started?;
                 let lead = r.session.context("リードの ID が返らなかった")?;
                 spawned = Some(lead.clone());
-                // 役が付かなかった(立ってすぐ終わった、など)ものは、リードにしない
+                // 役が付かなかったら、動いているかを聞き直す。終わったと分かったものだけリードにせず、聞けなかった
+                // だけなら役を付け直す(持ち手の答えが遅れただけで、動いているリードを止めないように)
                 if r.role != Some(Role::Lead) {
-                    bail!("{lead} は立ったが、リードの役が付かなかった(すぐ終わったかもしれない)");
+                    let l2 = lead.clone();
+                    let srec = with_sessions(core, move |s, _| s.get(&l2).cloned().context("立てたリードの記録が無い"))
+                        .await?;
+                    if let Ok(false) = agent_running(core, &srec).await {
+                        bail!("{lead} は立ったが、すぐ終わった");
+                    }
+                    let l2 = lead.clone();
+                    with_sessions(core, move |s, _| s.set_role(&l2, Some(Role::Lead)))
+                        .await
+                        .with_context(|| format!("{lead} は立ったが、リードの役を付けられない"))?;
                 }
                 let (id2, lead2) = (id.clone(), lead.clone());
                 let rec = with_tasks(core, move |t| t.join(&id2, &lead2, true)).await?;
@@ -864,6 +875,29 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
         }
         _ => unreachable!(),
     }
+}
+
+/// タスクの記録を読み直す。リードのいないまま開いているタスク(立てる途中で本体が止まったもの)は、枠の中で
+/// リードの役のまま止まっていないセッションがあれば、それをリードとして入れ直し、無ければ終わりにする
+fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> Result<crate::task::Tasks> {
+    let mut tasks = crate::task::Tasks::load(data)?;
+    let stale: Vec<(String, String)> =
+        tasks.all().filter(|t| !t.closed && t.lead.is_none()).map(|t| (t.id.clone(), t.worktree.clone())).collect();
+    let s = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    for (id, wt) in stale {
+        let lead = s
+            .all()
+            .find(|r| !r.stopped && r.role == Some(crate::session::Role::Lead) && r.cwd == wt)
+            .map(|r| r.id.clone());
+        let done = match lead {
+            Some(l) if tasks.of_session(&l).is_none() => tasks.join(&id, &l, true).map(|_| ()),
+            _ => tasks.close(&id, "リードを立てる途中で本体が止まった").map(|_| ()),
+        };
+        if let Err(e) = done {
+            eprintln!("garenne: タスク {id} を直せない: {e:#}");
+        }
+    }
+    Ok(tasks)
 }
 
 /// 押さえたタスクの ID を放す(立てられなかったとき)
@@ -951,6 +985,11 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     );
                 }
             }
+            // 呼んだ人の PWD は、呼んだ人のフォルダを指しているので、作業フォルダに合わせる(PWD を読む道具が、
+            // 違う所で動かないように)
+            let mut env = env;
+            env.insert("PWD".into(), cwd.clone());
+            env.remove("OLDPWD");
             let pty_bin = session::find_pty(&exe).context("PTY の持ち手(garenne-pty)が見つからない")?;
             let claude_mod = session::find_claude_mod(&exe);
             // ID を決めて、記録するまで予約する(同時に立てる頼みと、同じ ID を選ばないように)

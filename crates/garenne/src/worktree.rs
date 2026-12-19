@@ -17,6 +17,10 @@ use std::process::Command;
 /// タスクを立てる頼みが待ち続けないように)
 const NETWORK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// 枠を切り替える・足す git を待つ長さ(hook や LFS の取り込みで固まっても、枠の鍵を持ったまま待ち続けない
+/// ように。大きいリポジトリの取り出しも収まるよう、長めにする)
+const CHECKOUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// git を動かして、標準出力(終わりの改行を除く)を返す。失敗したら標準エラーを添えて返す
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     git_within(dir, args, None)
@@ -222,7 +226,13 @@ impl Repo {
             // 使い回す:今の中身のまま(無視しているファイルは残る)、新しいブランチに切り替える。切り替えで
             // 無視しているファイルを上書きすることになるなら断らせ、その枠は使わない(人の設定のファイルなどを
             // 黙って消さないように)
-            if git(&slot, &["switch", "--quiet", "--no-overwrite-ignore", "--no-track", "-c", branch, start]).is_ok() {
+            if git_within(
+                &slot,
+                &["switch", "--quiet", "--no-overwrite-ignore", "--no-track", "-c", branch, start],
+                Some(CHECKOUT_TIMEOUT),
+            )
+            .is_ok()
+            {
                 return Ok(slot);
             }
         }
@@ -231,7 +241,11 @@ impl Repo {
         let s = slot.to_str().context("枠の場所が UTF-8 でない")?;
         // 人が手で消した枠が git に登録されたまま残っていると足せないので、先に掃除する
         let _ = git(&self.top, &["worktree", "prune"]);
-        git(&self.top, &["worktree", "add", "--quiet", "--no-track", "-b", branch, s, start])?;
+        git_within(
+            &self.top,
+            &["worktree", "add", "--quiet", "--no-track", "-b", branch, s, start],
+            Some(CHECKOUT_TIMEOUT),
+        )?;
         Ok(slot)
     }
 
