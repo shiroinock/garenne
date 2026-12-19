@@ -1134,7 +1134,7 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
     // ネットワークに出る聞き直しと取り直しは、枠の鍵の外でする。見張りが頼むときは、どちらかに失敗したら
     // 一時の失敗として断る(origin のブランチを数えられないまま、届いた commit を残った変更として聞かないように)
     let t = match refresh_prs(core, id).await {
-        Err(e) if auto => return Err(Transient("GitHub に PR の状態を聞けない", format!("{e:#}")).into()),
+        Err(e) if auto => return Err(Transient(GH_UNREACHABLE, format!("{e:#}")).into()),
         r => r?,
     };
     let synced = sync_of(&t).await?;
@@ -1380,7 +1380,11 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
     // GitHub に聞けないあいだも、見送りとして数える(gh の認証が切れたままでも、黙って止まり続けないように)
     if failed {
         let why = told.get(&("refresh", id.clone(), 0)).cloned().unwrap_or_default();
-        put_off(core, &t, told, to.as_deref(), "GitHub に PR の状態を聞けない", &why).await;
+        let to = match to {
+            Some(t) => Some(t),
+            None => contact(core, &t).await,
+        };
+        put_off(core, &t, told, to.as_deref(), GH_UNREACHABLE, &why).await;
         return;
     }
     if !t.blockers().is_empty() {
@@ -1519,6 +1523,9 @@ fn reset_put_off(told: &mut Told, id: &str) {
     told.remove(&("refresh", id.to_string(), 2));
 }
 
+/// 見送りのわけ:GitHub に PR の状態を聞けない
+const GH_UNREACHABLE: &str = "GitHub に PR の状態を聞けない";
+
 /// 見張りが片付けを続けて見送ったら知らせる回数
 const PUT_OFF_TELL: u32 = 3;
 
@@ -1561,10 +1568,18 @@ async fn put_off(
             None => return,
         },
     };
-    let body = format!(
-        "タスク {id}「{}」の見張りで、本体は {n} 回続けて片付けを見送った({why})。様子を見て、片付けてよければ `garenne task clean {id}` を頼む。",
-        t.title
-    );
+    // GitHub に聞けないときは、片付けられる状態かも分からないので、片付けは勧めない
+    let body = if kind == GH_UNREACHABLE {
+        format!(
+            "タスク {id}「{}」の見張りで、本体は {n} 回続けて GitHub に PR の状態を聞けなかった({why})。gh の認証やネットワークを確かめる。",
+            t.title
+        )
+    } else {
+        format!(
+            "タスク {id}「{}」の見張りで、本体は {n} 回続けて片付けを見送った({why})。様子を見て、片付けてよければ `garenne task clean {id}` を頼む。",
+            t.title
+        )
+    };
     // 知らせられたときだけ、知らせたと覚える(届かなければ、次の見張りで知らせ直す)
     if tell(core, t, &to, crate::proto::Kind::Info, body).await {
         told.insert(told_key, String::new());
