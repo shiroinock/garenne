@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // 切り替えの画面(設計の文書(非公開)の「5. 画面」の「普段は窓口だけ」)。作業の窓には普段ペインだけを出し、
@@ -12,7 +13,17 @@ final class SwitcherState: ObservableObject {
     @Published var query = ""
     @Published var selected: String?
 
-    func toggle() { isOpen ? close() : (isOpen = true) }
+    func toggle() { isOpen ? close() : open() }
+
+    func open() {
+        guard !isOpen else { return }
+        isOpen = true
+        // 検索欄に受け手が移るまでの合間に打った字が、下のターミナルに入らないよう、先にターミナルから外す
+        // (アプリが手前に無いあいだは keyWindow が空なので、ターミナルが受け手の窓を探す)
+        for w in NSApp.windows where w.firstResponder is TerminalNSView || w.firstResponder is FocusSink.SinkView {
+            w.makeFirstResponder(nil)
+        }
+    }
 
     func close() {
         guard isOpen else { return }
@@ -68,17 +79,16 @@ struct SwitcherOverlay: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = SwitcherState.shared
     @ObservedObject private var ws = Workspace.shared
-    @FocusState private var searching: Bool
+    /// 開いたときと、キーで選んだときのポインタの位置(そこから動いていなければ、ポインタで選び直さない)
+    @State private var pointerAtKey: NSPoint?
 
     var body: some View {
         ZStack { overlay }
             // 開いているあいだに、ほかの操作(ワークスペースの切り替え・⌘0・⌘] など)で手前のペインが動いたら閉じる
             // (キーは下のターミナルに移るので、開いたままだと打った字が絞り込みに届かない)
+            // (閉じたあと、もう一度手前のペインに受け手を戻す。開いているあいだはターミナルが受け手を取らないので)
             .onChange(of: ws.focusMoves) { _, _ in
-                if state.isOpen {
-                    state.isOpen = false
-                    state.query = ""
-                }
+                if state.isOpen { DispatchQueue.main.async { state.close() } }
             }
     }
 
@@ -101,8 +111,8 @@ struct SwitcherOverlay: View {
             .onAppear {
                 // 選びは、絞り込みの無い一覧から決める(この回の描き方は、前の絞り込みのまま作られていることがある)
                 state.query = ""
+                pointerAtKey = NSEvent.mouseLocation
                 state.selected = initialSelection(SwitchGroup.make(model.sessions, query: "").flatMap(\.items))
-                searching = true
             }
             // 絞り込みが変わったときと、選んでいた行が一覧から消えたとき(外した、など)は、残りの頭を選ぶ
             .onChange(of: flat.map(\.id)) { _, ids in
@@ -115,23 +125,10 @@ struct SwitcherOverlay: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("セッションを探す(ID・役・エージェント・場所)", text: $state.query)
-                    .textFieldStyle(.plain)
-                    .font(.title3)
-                    .focused($searching)
-                    .onSubmit { pick(flat.first { $0.id == state.selected }) }
-                    .onKeyPress(.downArrow) {
-                        move(flat, 1)
-                        return .handled
-                    }
-                    .onKeyPress(.upArrow) {
-                        move(flat, -1)
-                        return .handled
-                    }
-                    .onKeyPress(.escape) {
-                        state.close()
-                        return .handled
-                    }
+                SearchField(text: $state.query, placeholder: "セッションを探す(ID・役・エージェント・場所)",
+                            onMove: { move(flat, $0) },
+                            onSubmit: { pick(flat.first { $0.id == state.selected }) },
+                            onCancel: { state.close() })
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -199,7 +196,11 @@ struct SwitcherOverlay: View {
             .fill(isSelected ? Color.accentColor.opacity(0.25) : .clear))
         .contentShape(Rectangle())
         .onTapGesture { pick(item) }
-        .onHover { if $0 { state.selected = item.id } }
+        // ポインタを動かしたときだけ、ポインタの下の行を選ぶ(キーで選んで一覧がスクロールしたときや、開いたときに
+        // たまたまポインタの下に来た行が、選びを奪わないように)
+        .onHover { inside in
+            if inside, NSEvent.mouseLocation != pointerAtKey { state.selected = item.id }
+        }
     }
 
     /// 手前のペインに出ているか
@@ -220,6 +221,7 @@ struct SwitcherOverlay: View {
 
     private func move(_ flat: [SwitchItem], _ step: Int) {
         guard !flat.isEmpty else { return }
+        pointerAtKey = NSEvent.mouseLocation
         let i = flat.firstIndex { $0.id == state.selected } ?? (step > 0 ? -1 : 0)
         state.selected = flat[(i + step + flat.count) % flat.count].id
     }
@@ -319,5 +321,66 @@ struct WaitingBadge: View {
                 .foregroundStyle(n > 0 ? .orange : .primary)
         }
         .help(n > 0 ? model.waiting.map(\.id).joined(separator: "、") + " が承認か答えを待っている(⌘P)" : "セッションを切り替える(⌘P)")
+    }
+}
+
+/// 切り替えの画面の検索欄(AppKit の NSTextField)。窓に載ったらすぐ受け手を取る(SwiftUI のフォーカスは移る時機が
+/// 定まらず、開いた直後に打った字が落ちるので)。↑↓・⏎・esc は欄の命令として受ける(IME で組み立て中のキーは、
+/// AppKit が先に IME に回すので、候補を選ぶ・組み立てをやめるのに使える)
+struct SearchField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let onMove: (Int) -> Void
+    let onSubmit: () -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> Field {
+        let f = Field()
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = .preferredFont(forTextStyle: .title3)
+        f.placeholderString = placeholder
+        f.delegate = context.coordinator
+        f.stringValue = text
+        return f
+    }
+
+    func updateNSView(_ f: Field, context: Context) {
+        context.coordinator.parent = self
+        if f.stringValue != text { f.stringValue = text }
+    }
+
+    final class Field: NSTextField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let w = self.window else { return }
+                w.makeFirstResponder(self)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: SearchField
+        init(_ parent: SearchField) { self.parent = parent }
+
+        func controlTextDidChange(_ n: Notification) {
+            if let f = n.object as? NSTextField { parent.text = f.stringValue }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+            switch sel {
+            case #selector(NSResponder.moveDown(_:)): parent.onMove(1)
+            case #selector(NSResponder.moveUp(_:)): parent.onMove(-1)
+            case #selector(NSResponder.insertNewline(_:)): parent.onSubmit()
+            case #selector(NSResponder.cancelOperation(_:)): parent.onCancel()
+            default: return false
+            }
+            return true
+        }
     }
 }

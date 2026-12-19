@@ -669,13 +669,16 @@ final class TerminalContainer: NSView {
     /// 手前のペインで、人の操作で手前が変わったあとなら、キーの受け手を取る
     func focusIfAsked() {
         let store = TerminalStore.shared
-        guard wantsFocus, let window, let terminal, terminal.superview === self else { return }
+        // 切り替えの画面が開いているあいだは取らない(あとからつながったターミナルが、検索欄からキーを奪わないように。
+        // 閉じるときに手前のペインへ受け手を戻す)
+        guard wantsFocus, !SwitcherState.shared.isOpen, let window, let terminal, terminal.superview === self else { return }
         // 人の操作で手前が変わったあとか、このペインがターミナルの無いあいだに受け手を持っていた(あとから
         // ターミナルが出た)とき
         guard store.focusHandled != focusMoves || window.firstResponder is FocusSink.SinkView else { return }
         store.focusHandled = focusMoves
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.terminal === terminal, terminal.window === window else { return }
+            guard let self, self.terminal === terminal, terminal.window === window,
+                  !SwitcherState.shared.isOpen else { return }
             window.makeFirstResponder(terminal)
         }
     }
@@ -690,9 +693,9 @@ struct FocusSink: NSViewRepresentable {
 
     func updateNSView(_ v: SinkView, context: Context) {
         let store = TerminalStore.shared
-        guard wantsFocus, store.focusHandled != focusMoves else { return }
+        guard wantsFocus, !SwitcherState.shared.isOpen, store.focusHandled != focusMoves else { return }
         store.focusHandled = focusMoves
-        DispatchQueue.main.async { v.window?.makeFirstResponder(v) }
+        DispatchQueue.main.async { if !SwitcherState.shared.isOpen { v.window?.makeFirstResponder(v) } }
     }
 
     final class SinkView: NSView {
@@ -817,14 +820,25 @@ extension SelfTest {
         step(10) { state("picked"); shot("4-picked") }
         step(11) { key("0", code: 29, flags: .command) }
         step(12) { state("desk"); shot("5-desk") }
+        /// 検索欄が受け手になるのを待ってから動かす(主スレッドが詰まると、決まった時刻では順番が崩れるので)
+        func whenField(_ tries: Int = 40, _ f: @escaping @MainActor () -> Void) {
+            if window()?.firstResponder is NSTextView || tries == 0 { f(); return }
+            step(0.05) { whenField(tries - 1, f) }
+        }
         // 開いたまま絞り込み、⌘0 を押すと閉じる(キーは窓口のターミナルへ)
-        step(12.5) { key("p", code: 35, flags: .command) }
-        step(13) { for (c, k) in [("l", 37), ("e", 14), ("a", 0)] { key(c, code: UInt16(k)) } }
-        step(13.5) { state("lead-typed"); key("0", code: 29, flags: .command) }
+        step(12.5) {
+            key("p", code: 35, flags: .command)
+            whenField {
+                for (c, k) in [("l", 37), ("e", 14), ("a", 0)] { key(c, code: UInt16(k)) }
+                step(0.3) { state("lead-typed"); key("0", code: 29, flags: .command) }
+            }
+        }
         step(14.5) { state("desk-while-open") }
         // 開き直すと、絞り込みは空で、出ていないいちばん上の行を選ぶ
-        step(15) { key("p", code: 35, flags: .command) }
-        step(16) { state("reopened"); key("\u{1b}", code: 53) }
+        step(15) {
+            key("p", code: 35, flags: .command)
+            whenField { step(0.3) { state("reopened"); key("\u{1b}", code: 53) } }
+        }
         step(17) { state("escaped"); log("SELFTEST done") }
     }
 }
