@@ -115,7 +115,9 @@ struct SwitcherOverlay: View {
                 state.selected = initialSelection(SwitchGroup.make(model.sessions, query: "").flatMap(\.items))
             }
             // 絞り込みが変わったときと、選んでいた行が一覧から消えたとき(外した、など)は、残りの頭を選ぶ
+            // (行が並び替わって、止まったままのポインタの下に別の行が来ても、選びを奪わないよう、ポインタの位置も覚え直す)
             .onChange(of: flat.map(\.id)) { _, ids in
+                pointerAtKey = NSEvent.mouseLocation
                 if !ids.contains(where: { $0 == state.selected }) { state.selected = ids.first }
             }
         }
