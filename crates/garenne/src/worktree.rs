@@ -28,9 +28,13 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
 
 /// git を動かす。`timeout` を過ぎたら止めて失敗にする
 fn git_within(dir: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Result<String> {
-    use std::process::Stdio;
     let bin = std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into());
-    let mut child = Command::new(&bin)
+    run_git(&bin, dir, args, timeout)
+}
+
+fn run_git(bin: &std::ffi::OsStr, dir: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Result<String> {
+    use std::process::Stdio;
+    let mut child = Command::new(bin)
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -42,39 +46,64 @@ fn git_within(dir: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("git を動かせない({})", Path::new(&bin).display()))?;
-    // 出力は別の糸で読み切る(溜まって止まらないように)
-    let mut so = child.stdout.take().unwrap();
-    let mut se = child.stderr.take().unwrap();
-    let ro = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut so, &mut b);
-        b
-    });
-    let re = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut se, &mut b);
-        b
-    });
-    let status = match timeout {
-        None => child.wait()?,
-        Some(t) => {
-            let deadline = std::time::Instant::now() + t;
-            loop {
-                if let Some(st) = child.try_wait()? {
-                    break st;
+        .with_context(|| format!("git を動かせない({})", Path::new(bin).display()))?;
+    // 出力は別の糸で少しずつ読んで溜める(溜まって止まらないように)。読み切ったら知らせる
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let bufs: [std::sync::Arc<std::sync::Mutex<Vec<u8>>>; 2] = Default::default();
+    for (i, mut pipe) in [
+        Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
+        Box::new(child.stderr.take().unwrap()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (tx, buf) = (tx.clone(), bufs[i].clone());
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
                 }
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    bail!("git {} が {} 秒で終わらなかった", args.join(" "), t.as_secs());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                buf.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
             }
-        }
+            let _ = tx.send(());
+        });
+    }
+    drop(tx);
+    let deadline = timeout.map(|t| std::time::Instant::now() + t);
+    let status = match deadline {
+        None => child.wait()?,
+        Some(d) => loop {
+            if let Some(st) = child.try_wait()? {
+                break st;
+            }
+            if std::time::Instant::now() >= d {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("git {} が {} 秒で終わらなかった", args.join(" "), timeout.unwrap().as_secs());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        },
     };
-    let out =
-        std::process::Output { status, stdout: ro.join().unwrap_or_default(), stderr: re.join().unwrap_or_default() };
+    // git が終わっても、管を受け継いだ子(ssh の ControlMaster など)が残っていると、読み切るのを待ち続けて
+    // しまう。期限のあるものは期限まで(少なくとも 1 秒)だけ待ち、それまでに読めた分で答える
+    for _ in 0..2 {
+        let done = match deadline {
+            None => rx.recv().is_ok(),
+            Some(d) => {
+                let left =
+                    d.saturating_duration_since(std::time::Instant::now()).max(std::time::Duration::from_secs(1));
+                rx.recv_timeout(left).is_ok()
+            }
+        };
+        if !done {
+            break;
+        }
+    }
+    let take = |b: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>| {
+        std::mem::take(&mut *b.lock().unwrap_or_else(|e| e.into_inner()))
+    };
+    let out = std::process::Output { status, stdout: take(&bufs[0]), stderr: take(&bufs[1]) };
     if !out.status.success() {
         bail!("git {} が失敗した: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -463,6 +492,21 @@ mod tests {
         let s = r.prepare_slot(&root, &BTreeSet::new(), "tester/b-2", "other").unwrap();
         assert_eq!(s, root.join("proj/slot-2"));
         assert_eq!(std::fs::read_to_string(s1.join("config.local")).unwrap(), "MINE\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_child_that_keeps_the_pipes_does_not_hold_the_answer() {
+        // git が、管を受け継いだ子(ssh の ControlMaster のようなもの)を残して終わる
+        let d = scratch("pipes");
+        let fake = d.join("fake-git");
+        std::fs::write(&fake, "#!/bin/sh\n(sleep 30) &\necho done\n").unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let t = std::time::Instant::now();
+        // ほかの試しと並ぶので、GARENNE_GIT を変えずに直に呼ぶ
+        let got = run_git(fake.as_os_str(), &d, &["fetch"], Some(std::time::Duration::from_secs(2)));
+        assert_eq!(got.unwrap(), "done");
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&d);
     }
 

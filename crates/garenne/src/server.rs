@@ -334,7 +334,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
-    let data_dir_for_tasks = data.clone();
+    let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     let core = Arc::new(Core {
         sessions: sessions.clone(),
         sock: sock.to_path_buf(),
@@ -349,9 +349,14 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         screen: tokio::sync::watch::channel(0).0,
         summarized: Default::default(),
         relaunch: Default::default(),
-        tasks: Mutex::new(load_tasks(&data_dir_for_tasks, &sessions)?),
+        tasks: Mutex::new(tasks),
         slots: tokio::sync::Mutex::new(()),
     });
+    // 立てる途中で止まったタスクは、持ち手に聞いてから片付ける(待たずに頼みを受け始める)
+    if !stale_tasks.is_empty() {
+        let c = core.clone();
+        tokio::spawn(async move { settle_tasks(&c, stale_tasks).await });
+    }
     // 記録にある持ち手と、これから立てる既定の持ち手を見張る(終わったセッションの役を、一覧を待たずに外すため)
     {
         let mut socks: std::collections::BTreeSet<String> =
@@ -752,10 +757,6 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
                     return Err(e);
                 }
             };
-            // 枠を選んで記録するまでを1つずつにする(同時に頼まれても、同じ枠を選ばないように)
-            let slots = core.slots.lock().await;
-            // 開いているタスクの枠と、止まっていないセッションが中で動いている枠は使わない
-            let mut used = with_tasks(core, |t| Ok(t.used_worktrees())).await?;
             // 枠の置き場の中で、止まっていない記録のセッションのうち、自分で終わったと分かったものは数えない
             // (終わっても止まった印が付かないので、記録だけで数えると、その枠がずっと使い回されなくなる)
             let root = worktree::root()?;
@@ -770,13 +771,24 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
                     .collect())
             })
             .await?;
-            let mut busy: Vec<std::path::PathBuf> = Vec::new();
+            // 動いているかは、鍵の外でまとめて同時に聞く(記録が増えても、ほかの頼みを待たせないように)
+            let mut asks = tokio::task::JoinSet::new();
             for r in near {
-                // 聞けないものは、動いているとみなす(動いているセッションの枠を使わないように)
-                if !matches!(agent_running(core, &r).await, Ok(false)) {
-                    busy.push(std::fs::canonicalize(&r.cwd).unwrap_or_else(|_| r.cwd.clone().into()));
-                }
+                let c = core.clone();
+                asks.spawn(async move {
+                    // 聞けないものは、動いているとみなす(動いているセッションの枠を使わないように)
+                    let live = !matches!(agent_running(&c, &r).await, Ok(false));
+                    live.then(|| std::fs::canonicalize(&r.cwd).unwrap_or_else(|_| r.cwd.clone().into()))
+                });
             }
+            let mut busy: Vec<std::path::PathBuf> = Vec::new();
+            while let Some(got) = asks.join_next().await {
+                busy.extend(got.ok().flatten());
+            }
+            // 枠を選んで記録するまでを1つずつにする(同時に頼まれても、同じ枠を選ばないように)
+            let slots = core.slots.lock().await;
+            // 開いているタスクの枠は使わない
+            let mut used = with_tasks(core, |t| Ok(t.used_worktrees())).await?;
             let title3 = title.clone();
             let prepared = tokio::task::spawn_blocking(move || -> Result<crate::task::Created> {
                 let dir = repo.slots_dir(&root)?;
@@ -893,35 +905,52 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
     }
 }
 
-/// タスクの記録を読み直す。リードのいないまま開いているタスク(立てる途中で本体が止まったもの)は、枠の中で
-/// リードの役のまま止まっていないセッションがあれば、それをリードとして入れ直し、無ければ終わりにする
-fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> Result<crate::task::Tasks> {
-    let mut tasks = crate::task::Tasks::load(data)?;
-    let stale: Vec<(String, String, u64)> = tasks
+/// タスクの記録を読み直す。あわせて、リードのいないまま開いているタスク(立てる途中で本体が止まったもの)と、
+/// 入れ直す候補のリード(枠の中でリードの役のまま止まっていない、タスクを作ったあとに立ったもののうち、いちばん
+/// 新しいもの)を返す。候補が動いているかは、本体が立ち上がってから `settle_tasks` で聞く
+type Stale = Vec<(String, Option<crate::session::SessionRec>)>;
+
+fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> Result<(crate::task::Tasks, Stale)> {
+    let tasks = crate::task::Tasks::load(data)?;
+    let s = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = tasks
         .all()
         .filter(|t| !t.closed && t.lead.is_none())
-        .map(|t| (t.id.clone(), t.worktree.clone(), t.created_ms))
+        .map(|t| {
+            let lead = s
+                .all()
+                .filter(|r| {
+                    !r.stopped
+                        && r.role == Some(crate::session::Role::Lead)
+                        && r.cwd == t.worktree
+                        && r.started_ms >= t.created_ms
+                })
+                .max_by_key(|r| r.started_ms)
+                .cloned();
+            (t.id.clone(), lead)
+        })
         .collect();
-    let s = sessions.lock().unwrap_or_else(|e| e.into_inner());
-    for (id, wt, created) in stale {
-        // タスクを作ったあとに立ったものだけ(同じ枠を前に使ったタスクの、終わったリードを拾わないように)。
-        // 複数あれば、いちばん新しいもの
-        let lead = s
-            .all()
-            .filter(|r| {
-                !r.stopped && r.role == Some(crate::session::Role::Lead) && r.cwd == wt && r.started_ms >= created
-            })
-            .max_by_key(|r| r.started_ms)
-            .map(|r| r.id.clone());
-        let done = match lead {
-            Some(l) if tasks.of_session(&l).is_none() => tasks.join(&id, &l, true).map(|_| ()),
-            _ => tasks.close(&id, "リードを立てる途中で本体が止まった").map(|_| ()),
+    Ok((tasks, stale))
+}
+
+/// 立てる途中で本体が止まったタスクを片付ける:候補のリードが動いていれば入れ直し、無い・終わっていれば
+/// タスクを終わりにする(聞けないときは、動いているとみなして入れ直す)
+async fn settle_tasks(core: &Arc<Core>, stale: Stale) {
+    for (id, lead) in stale {
+        let live = match &lead {
+            Some(r) => !matches!(agent_running(core, r).await, Ok(false)),
+            None => false,
         };
+        let id2 = id.clone();
+        let done = with_tasks(core, move |t| match lead.filter(|_| live) {
+            Some(l) if t.of_session(&l.id).is_none() => t.join(&id2, &l.id, true).map(|_| ()),
+            _ => t.close(&id2, "リードを立てる途中で本体が止まった").map(|_| ()),
+        })
+        .await;
         if let Err(e) = done {
             eprintln!("garenne: タスク {id} を直せない: {e:#}");
         }
     }
-    Ok(tasks)
 }
 
 /// 押さえたタスクの ID を放す(立てられなかったとき)

@@ -1587,6 +1587,11 @@ fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
     for i in [&id, &id2, &child] {
         assert!(list.contains(i.as_str()), "{list}");
     }
-    assert_eq!(task_json(&l, &id)["lead"], lead.as_str());
+    // 入れ直すのは、本体が立ち上がってから持ち手に聞いたあと
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while task_json(&l, &id)["lead"] != lead.as_str() {
+        assert!(Instant::now() < deadline, "リードを入れ直さない: {}", task_json(&l, &id));
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
 }
