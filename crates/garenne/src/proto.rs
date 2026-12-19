@@ -68,6 +68,32 @@ pub struct Request {
     pub op: Op,
 }
 
+/// タスクに頼むこと
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "act", rename_all = "snake_case")]
+pub enum TaskAct {
+    /// 出す予定の PR を足す
+    Plan { title: String },
+    /// 出す予定の PR `n` に、作った GitHub の PR(番号か URL)を結び付ける
+    Link { n: u32, pr: String },
+    /// まだ作っていない PR の予定 `n` を取りやめる
+    Drop { n: u32 },
+    /// マージされずに閉じた PR `n` に答える:`replace_with` があれば、その題の PR で置き換える。無ければ取りやめる
+    Answer {
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replace_with: Option<String>,
+    },
+    /// 結び付いた PR の状態を GitHub に聞き直す
+    Refresh,
+    /// PR を出さないタスクを、完了と決める
+    Done,
+    /// 枠に残った変更(今の様子のもの)を、片付けで捨ててよいと答える
+    Discard,
+    /// 片付ける:PR の状態と残った変更を確かめ、タスクのセッションを止め、ブランチを消して枠を空ける
+    Clean,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
@@ -139,6 +165,10 @@ pub enum Op {
     Tasks,
     /// タスク `id` の記録
     Task { id: String },
+    // TaskAct も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// タスク `id` に頼む(出す予定の PR・完了・片付け)。頼めるのは、人・窓口・そのタスクのリード。答えの
+    /// `tasks` に、頼んだあとのタスクを返す
+    TaskAct { id: String, act: TaskAct },
     /// 本体が立てたセッションの一覧(持ち手に聞いた、動いているかと、知らせの状態を添える)
     Sessions,
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない(人が画面やターミナルで見るため)
@@ -286,7 +316,7 @@ pub struct Response {
     /// SetRole の答え:役は、立て直したときに付く(ラッパーに立て直しを頼んだ)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relaunching: bool,
-    /// TaskNew・Tasks・Task の答え
+    /// TaskNew・Tasks・Task・TaskAct の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<crate::task::TaskRec>>,
 }

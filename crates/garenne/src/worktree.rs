@@ -33,20 +33,28 @@ fn git_within(dir: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
 }
 
 fn run_git(bin: &std::ffi::OsStr, dir: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Result<String> {
-    use std::process::Stdio;
-    let mut child = Command::new(bin)
-        .arg("-C")
+    let mut cmd = Command::new(bin);
+    cmd.arg("-C")
         .arg(dir)
         .args(args)
         // 人の設定の言葉に左右されないよう、出力を読むものは英語にする
         .env("LC_ALL", "C")
         // 認証を対話で聞かない(本体は端末を持たないので、聞かれると止まる)
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    run(cmd, &format!("git {}", args.join(" ")), timeout)
+}
+
+/// コマンドを動かして、標準出力(終わりの改行を除く)を返す。失敗したら標準エラーを添えて返す。`timeout` を
+/// 過ぎたら止めて失敗にする
+fn run(mut cmd: Command, what: &str, timeout: Option<std::time::Duration>) -> Result<String> {
+    use std::process::Stdio;
+    let bin = cmd.get_program().to_owned();
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("git を動かせない({})", Path::new(bin).display()))?;
+        .with_context(|| format!("{what} を動かせない({})", Path::new(&bin).display()))?;
     // 出力は別の糸で少しずつ読んで溜める(溜まって止まらないように)。読み切ったら知らせる
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let bufs: [std::sync::Arc<std::sync::Mutex<Vec<u8>>>; 2] = Default::default();
@@ -80,7 +88,7 @@ fn run_git(bin: &std::ffi::OsStr, dir: &Path, args: &[&str], timeout: Option<std
             if std::time::Instant::now() >= d {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("git {} が {} 秒で終わらなかった", args.join(" "), timeout.unwrap().as_secs());
+                bail!("{what} が {} 秒で終わらなかった", timeout.unwrap().as_secs());
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         },
@@ -105,7 +113,7 @@ fn run_git(bin: &std::ffi::OsStr, dir: &Path, args: &[&str], timeout: Option<std
     };
     let out = std::process::Output { status, stdout: take(&bufs[0]), stderr: take(&bufs[1]) };
     if !out.status.success() {
-        bail!("git {} が失敗した: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        bail!("{what} が失敗した: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
 }
@@ -293,14 +301,155 @@ impl Repo {
             .zip(std::fs::canonicalize(slot).ok())
             .is_some_and(|(t, s)| t == s);
         let clean = git(slot, &["status", "--porcelain", "--untracked-files=all"]).is_ok_and(|s| s.is_empty());
-        let busy = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"]
-            .iter()
-            .any(|f| {
-                git(slot, &["rev-parse", "--path-format=absolute", "--git-path", f])
-                    .is_ok_and(|p| Path::new(&p).exists())
-            });
+        let busy = !in_progress(slot).is_empty();
         mine && top && clean && !busy
     }
+}
+
+/// GitHub の PR の様子
+#[derive(Debug, Clone, PartialEq)]
+pub struct GhPr {
+    pub url: String,
+    pub state: crate::task::PrState,
+    pub head: Option<String>,
+}
+
+/// GitHub の PR `pr`(番号か URL)の様子を `gh` で聞く。`dir` はリポジトリの中(番号から PR を引くのに使う)。
+/// `gh` は `GARENNE_GH`、無ければ `PATH` の `gh` を使う
+pub fn gh_pr(dir: &Path, pr: &str) -> Result<GhPr> {
+    use crate::task::PrState;
+    if pr.is_empty() || pr.starts_with('-') || pr.chars().any(char::is_whitespace) {
+        bail!("PR の番号か URL でない: {pr:?}");
+    }
+    let bin = std::env::var_os("GARENNE_GH").unwrap_or_else(|| "gh".into());
+    let mut cmd = Command::new(bin);
+    cmd.current_dir(dir)
+        .args(["pr", "view", pr, "--json", "url,state,headRefOid"])
+        // 対話で聞かない(本体は端末を持たないので、聞かれると止まる)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let out = run(cmd, &format!("gh pr view {pr}"), Some(NETWORK_TIMEOUT))?;
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct View {
+        url: String,
+        state: String,
+        #[serde(default)]
+        head_ref_oid: Option<String>,
+    }
+    let v: View = serde_json::from_str(&out).with_context(|| format!("gh の答えが読めない: {out}"))?;
+    let state = match v.state.as_str() {
+        "OPEN" => PrState::Open,
+        "MERGED" => PrState::Merged,
+        "CLOSED" => PrState::Closed,
+        s => bail!("gh が知らない PR の状態を返した: {s}"),
+    };
+    Ok(GhPr { url: v.url, state, head: v.head_ref_oid.filter(|h| !h.is_empty()) })
+}
+
+/// 片付けの前に確かめる、枠に残った変更
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Leftovers {
+    /// 変更のあるファイル(`git status --porcelain` の行)と、途中の操作(rebase など)
+    pub dirty: Vec<String>,
+    /// どこにも届いていない commit(`<短い SHA> <題>`。多ければ頭の分だけ)
+    pub unpushed: Vec<String>,
+    /// この様子の印(捨ててよいと答えたあとに様子が変われば、答えは効かない)
+    pub digest: String,
+}
+
+impl Leftovers {
+    pub fn is_empty(&self) -> bool {
+        self.dirty.is_empty() && self.unpushed.is_empty()
+    }
+}
+
+/// 途中の操作の印(rebase・merge など)
+const IN_PROGRESS: [&str; 6] =
+    ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
+
+fn in_progress(slot: &Path) -> Vec<&'static str> {
+    IN_PROGRESS
+        .iter()
+        .copied()
+        .filter(|f| {
+            git(slot, &["rev-parse", "--path-format=absolute", "--git-path", f]).is_ok_and(|p| Path::new(&p).exists())
+        })
+        .collect()
+}
+
+/// 枠に残った変更を調べる。commit は、分けた元(`start`)・リモートのブランチ・マージされた PR の head
+/// (`merged`)のどれかに入っていれば届いているとみなす(squash でマージされてリモートの枝が消えても、
+/// PR の head に入っていれば失わない)。今の HEAD と、タスクのブランチ `branch` の先を見る
+pub fn leftovers(slot: &Path, branch: &str, start: &str, merged: &[&str]) -> Result<Leftovers> {
+    let mut dirty: Vec<String> =
+        git(slot, &["status", "--porcelain", "--untracked-files=all"])?.lines().map(str::to_string).collect();
+    dirty.extend(in_progress(slot).into_iter().map(|f| format!("(操作の途中: {f})")));
+    let mut tips = vec![git(slot, &["rev-parse", "--verify", "HEAD"])?];
+    if let Ok(b) = git(slot, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
+        tips.push(b);
+    }
+    let mut args: Vec<String> = vec!["log".into(), "--format=%h %s".into()];
+    args.extend(tips.iter().cloned());
+    args.push("--not".into());
+    args.push("--remotes".into());
+    // 消えた元・手元に無い head は外す(在る分だけで見る)
+    for r in std::iter::once(start).chain(merged.iter().copied()) {
+        if git(slot, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_ok() {
+            args.push(r.to_string());
+        }
+    }
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let all: Vec<String> = git(slot, &a)?.lines().map(str::to_string).collect();
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    for part in tips.iter().chain(dirty.iter()).chain(all.iter()) {
+        h.update(part.as_bytes());
+        h.update(b"\n");
+    }
+    let digest = h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut unpushed = all;
+    if unpushed.len() > 20 {
+        let more = unpushed.len() - 20;
+        unpushed.truncate(20);
+        unpushed.push(format!("(ほか {more} 個)"));
+    }
+    Ok(Leftovers { dirty, unpushed, digest })
+}
+
+/// 枠を空ける:残った変更を捨て(`discard` のときだけ。無視しているファイルは残す)、ブランチから外して、
+/// タスクのブランチ `branch` を消す。終わったら、次のタスクが使い回せる(変更の無い)形になっているかを確かめる
+pub fn free_slot(slot: &Path, branch: &str, discard: bool) -> Result<()> {
+    if discard {
+        for f in in_progress(slot) {
+            let abort: &[&str] = match f {
+                "rebase-merge" | "rebase-apply" => &["rebase", "--abort"],
+                "MERGE_HEAD" => &["merge", "--abort"],
+                "CHERRY_PICK_HEAD" => &["cherry-pick", "--abort"],
+                "REVERT_HEAD" => &["revert", "--abort"],
+                _ => &["bisect", "reset"],
+            };
+            let _ = git(slot, abort);
+        }
+        git_within(slot, &["reset", "--hard", "--quiet"], Some(CHECKOUT_TIMEOUT))?;
+        // -x を付けない(無視しているファイル、つまり依存とビルドの結果は残す)
+        git(slot, &["clean", "-f", "-d", "--quiet"])?;
+    } else {
+        // 捨てないなら、触る前に変更が無いことを確かめる(ブランチだけ消して断らないように)
+        let dirty = git(slot, &["status", "--porcelain", "--untracked-files=all"])?;
+        if !dirty.is_empty() || !in_progress(slot).is_empty() {
+            bail!("{} に変更が残っているので空けない:\n{dirty}", slot.display());
+        }
+    }
+    git(slot, &["switch", "--quiet", "--detach"])?;
+    if git(slot, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
+        git(slot, &["branch", "--quiet", "-D", "--", branch])?;
+    }
+    let left = git(slot, &["status", "--porcelain", "--untracked-files=all"])?;
+    if !left.is_empty() || !in_progress(slot).is_empty() {
+        bail!("{} を空けたが、変更が残っている:\n{left}", slot.display());
+    }
+    Ok(())
 }
 
 /// 枠の置き場所の頭(`GARENNE_WORKTREES`、無ければ `$HOME/garenne`)
@@ -382,6 +531,74 @@ mod tests {
         git(&top, &["add", "."]).unwrap();
         git(&top, &["commit", "--quiet", "-m", "first"]).unwrap();
         Repo::find(&top).unwrap()
+    }
+
+    #[test]
+    fn leftovers_count_commits_not_in_any_pr_and_free_slot_keeps_ignored_files() {
+        let d = scratch("left");
+        let r = repo(&d);
+        let origin = d.join("origin.git");
+        git(&d, &["init", "--quiet", "--bare", origin.to_str().unwrap()]).unwrap();
+        git(&r.top, &["remote", "add", "origin", origin.to_str().unwrap()]).unwrap();
+        git(&r.top, &["push", "--quiet", "origin", "main"]).unwrap();
+        let (_, start) = r.start_point(Some("main")).unwrap();
+        assert_eq!(start, "origin/main");
+        let root = d.join("slots");
+        let b = "tester/left-aaaa";
+        let s1 = r.prepare_slot(&root, &BTreeSet::new(), b, &start).unwrap();
+        // 何もしていなければ、残りは無い。無視しているファイルは数えない
+        std::fs::create_dir_all(s1.join("deps")).unwrap();
+        std::fs::write(s1.join("deps/lib"), "built\n").unwrap();
+        assert!(leftovers(&s1, b, &start, &[]).unwrap().is_empty());
+        // 変更と、新しいファイル
+        std::fs::write(s1.join("a.txt"), "changed\n").unwrap();
+        std::fs::write(s1.join("new.txt"), "n\n").unwrap();
+        let l = leftovers(&s1, b, &start, &[]).unwrap();
+        assert_eq!(l.dirty.len(), 2, "{l:?}");
+        assert!(l.unpushed.is_empty());
+        // commit すると、どこにも届いていない commit になる
+        git(&s1, &["add", "."]).unwrap();
+        git(&s1, &["commit", "--quiet", "-m", "work"]).unwrap();
+        let l1 = leftovers(&s1, b, &start, &[]).unwrap();
+        assert!(l1.dirty.is_empty());
+        assert_eq!(l1.unpushed.len(), 1, "{l1:?}");
+        assert!(l1.unpushed[0].ends_with(" work"), "{l1:?}");
+        // push すれば届いている
+        git(&s1, &["push", "--quiet", "origin", b]).unwrap();
+        assert!(leftovers(&s1, b, &start, &[]).unwrap().is_empty());
+        // squash でマージされてリモートの枝が消えても、PR の head に入っていれば届いている
+        git(&s1, &["push", "--quiet", "origin", "--delete", b]).unwrap();
+        git(&s1, &["fetch", "--quiet", "--prune", "origin"]).unwrap();
+        let head = git(&s1, &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(leftovers(&s1, b, &start, &[]).unwrap().digest, l1.digest);
+        assert!(leftovers(&s1, b, &start, &[&head]).unwrap().is_empty());
+        // 手元に無い head は外して見る
+        let missing = "0123456789012345678901234567890123456789";
+        assert_eq!(leftovers(&s1, b, &start, &[missing]).unwrap().unpushed.len(), 1);
+        // さらに commit すると、様子の印が変わる
+        std::fs::write(s1.join("b.txt"), "b\n").unwrap();
+        git(&s1, &["add", "."]).unwrap();
+        git(&s1, &["commit", "--quiet", "-m", "more"]).unwrap();
+        let l2 = leftovers(&s1, b, &start, &[&head]).unwrap();
+        assert_eq!(l2.unpushed.len(), 1, "{l2:?}");
+        assert_ne!(l2.digest, l1.digest);
+
+        // 変更を残したまま空けると、捨てなければ断る
+        std::fs::write(s1.join("a.txt"), "dirty\n").unwrap();
+        std::fs::write(s1.join("junk.txt"), "j\n").unwrap();
+        assert!(free_slot(&s1, b, false).is_err());
+        assert_eq!(git(&s1, &["branch", "--show-current"]).unwrap(), b);
+        // 捨てて空ける:変更と新しいファイルは消え、無視しているファイルは残り、ブランチは消える
+        free_slot(&s1, b, true).unwrap();
+        assert!(!s1.join("junk.txt").exists());
+        assert_eq!(std::fs::read_to_string(s1.join("deps/lib")).unwrap(), "built\n");
+        assert!(git(&r.top, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_err());
+        assert_eq!(git(&s1, &["branch", "--show-current"]).unwrap(), "");
+        // 空けた枠は、次のタスクが使い回す
+        let s2 = r.prepare_slot(&root, &BTreeSet::new(), "tester/next-bbbb", &start).unwrap();
+        assert_eq!(s2, s1);
+        assert_eq!(std::fs::read_to_string(s2.join("deps/lib")).unwrap(), "built\n");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

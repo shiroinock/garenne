@@ -476,7 +476,7 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
             return send(&mut wr, &res).await;
         }
         // git と持ち手とのやりとりがあるので、ここで待つ
-        Op::TaskNew { .. } | Op::Tasks | Op::Task { .. } => {
+        Op::TaskNew { .. } | Op::Tasks | Op::Task { .. } | Op::TaskAct { .. } => {
             let from = req.from.clone();
             let res = task_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
@@ -701,11 +701,12 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
                 with_tasks(core, move |t| t.get(&id).cloned().with_context(|| format!("タスク {id} が無い"))).await?;
             Ok(tasks(vec![t]))
         }
+        Op::TaskAct { id, act } => {
+            let t = task_act(core, &id, act, from).await?;
+            Ok(tasks(vec![t]))
+        }
         Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows } => {
-            let title = title.trim().to_string();
-            if title.is_empty() || title.chars().count() > 200 || title.chars().any(char::is_control) {
-                bail!("タスクの題は、制御文字を含まない 1〜200 文字にする");
-            }
+            let title = check_title(&title, "タスクの題")?;
             if !Path::new(&cwd).is_absolute() {
                 bail!("作業フォルダが絶対パスでない: {cwd}");
             }
@@ -905,6 +906,225 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
     }
 }
 
+/// タスクの題・PR の題に使える形か
+fn check_title(title: &str, what: &str) -> Result<String> {
+    let t = title.trim().to_string();
+    if t.is_empty() || t.chars().count() > 200 || t.chars().any(char::is_control) {
+        bail!("{what}は、制御文字を含まない 1〜200 文字にする");
+    }
+    Ok(t)
+}
+
+/// 開いているタスクの記録
+async fn open_task(core: &Arc<Core>, id: &str) -> Result<crate::task::TaskRec> {
+    let id = id.to_string();
+    with_tasks(core, move |t| {
+        let r = t.get(&id).cloned().with_context(|| format!("タスク {id} が無い"))?;
+        if r.closed {
+            bail!("タスク {id} はもう終わっている");
+        }
+        Ok(r)
+    })
+    .await
+}
+
+/// GitHub に聞く場所(枠が消えていれば、元のチェックアウト)
+fn gh_dir(t: &crate::task::TaskRec) -> std::path::PathBuf {
+    let w = Path::new(&t.worktree);
+    if w.is_dir() { w.to_path_buf() } else { Path::new(&t.repo).to_path_buf() }
+}
+
+/// 結び付いた PR(開いているか閉じたもの)の状態を GitHub に聞き直す。聞けないものがあれば失敗にする
+async fn refresh_prs(core: &Arc<Core>, id: &str) -> Result<crate::task::TaskRec> {
+    use crate::task::PrState;
+    let t = open_task(core, id).await?;
+    let dir = gh_dir(&t);
+    let ask: Vec<(u32, String)> = t
+        .prs
+        .iter()
+        .filter(|p| matches!(p.state, PrState::Open | PrState::Closed))
+        .filter_map(|p| p.url.clone().map(|u| (p.n, u)))
+        .collect();
+    let seen = tokio::task::spawn_blocking(move || {
+        ask.into_iter().map(|(n, url)| crate::worktree::gh_pr(&dir, &url).map(|g| (n, g))).collect::<Result<Vec<_>>>()
+    })
+    .await??;
+    let id = id.to_string();
+    with_tasks(core, move |t| {
+        let mut rec = None;
+        for (n, g) in seen {
+            rec = Some(t.seen(&id, n, g.state, g.head)?);
+        }
+        match rec {
+            Some(r) => Ok(r),
+            None => t.get(&id).cloned().context("タスクが無い"),
+        }
+    })
+    .await
+}
+
+/// タスクに頼む(出す予定の PR・完了・片付け)
+async fn task_act(
+    core: &Arc<Core>,
+    id: &str,
+    act: crate::proto::TaskAct,
+    from: Option<String>,
+) -> Result<crate::task::TaskRec> {
+    use crate::proto::TaskAct;
+    use crate::session::Role;
+    let t = open_task(core, id).await?;
+    // 頼めるのは、人・窓口・そのタスクのリード
+    if let Some(f) = &from {
+        let f2 = f.clone();
+        let role = with_sessions(core, move |s, _| Ok(s.get(&f2).and_then(|r| r.role))).await?;
+        let lead_here = role == Some(Role::Lead) && t.lead.as_deref() == Some(f.as_str());
+        if role != Some(Role::Desk) && !lead_here {
+            bail!("タスク {id} に頼めるのは、人・窓口・そのタスクのリードだけ");
+        }
+    }
+    let id2 = id.to_string();
+    match act {
+        TaskAct::Plan { title } => {
+            let title = check_title(&title, "PR の題")?;
+            with_tasks(core, move |t| t.plan(&id2, &title)).await
+        }
+        TaskAct::Link { n, pr } => {
+            let dir = gh_dir(&t);
+            let g = tokio::task::spawn_blocking(move || crate::worktree::gh_pr(&dir, &pr)).await??;
+            with_tasks(core, move |t| t.link(&id2, n, &g.url, g.state, g.head)).await
+        }
+        TaskAct::Drop { n } => with_tasks(core, move |t| t.drop_plan(&id2, n)).await,
+        TaskAct::Answer { n, replace_with } => {
+            let title = replace_with.map(|r| check_title(&r, "置き換え先の PR の題")).transpose()?;
+            with_tasks(core, move |t| t.answer(&id2, n, title.as_deref())).await
+        }
+        TaskAct::Refresh => refresh_prs(core, id).await,
+        TaskAct::Done => with_tasks(core, move |t| t.done(&id2)).await,
+        TaskAct::Discard => {
+            let left = leftovers_of(&t).await?;
+            if left.is_empty() && t.stranded().is_empty() {
+                bail!("タスク {id} の枠には、捨てる変更が無い");
+            }
+            with_tasks(core, move |t| t.discard(&id2, &left.digest)).await
+        }
+        TaskAct::Clean => clean_task(core, id, from).await,
+    }
+}
+
+/// タスクの枠に残った変更(枠が消えていれば、何も無い)
+async fn leftovers_of(t: &crate::task::TaskRec) -> Result<crate::worktree::Leftovers> {
+    let (slot, branch, start) = (std::path::PathBuf::from(&t.worktree), t.branch.clone(), t.start.clone());
+    let merged: Vec<String> = t.merged_heads().into_iter().map(str::to_string).collect();
+    tokio::task::spawn_blocking(move || {
+        if !slot.is_dir() {
+            return Ok(crate::worktree::Leftovers::default());
+        }
+        let m: Vec<&str> = merged.iter().map(String::as_str).collect();
+        crate::worktree::leftovers(&slot, &branch, &start, &m)
+    })
+    .await?
+}
+
+/// 片付ける(`spec/task_cleanup.qnt` の clean)。PR の状態を聞き直し、片付けの条件と残った変更を確かめてから、
+/// タスクのセッションを止め、ブランチを消して枠を空け、タスクを終わりにする。頼んだのがタスクの中のセッション
+/// なら、答えを返したあとに止める
+async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<crate::task::TaskRec> {
+    // ネットワークに出る聞き直しは、枠の鍵の外でする
+    refresh_prs(core, id).await?;
+    let slots = core.slots.lock().await;
+    let t = open_task(core, id).await?;
+    let blockers = t.blockers();
+    if !blockers.is_empty() {
+        bail!("タスク {id} はまだ片付けられない:\n- {}", blockers.join("\n- "));
+    }
+    let left = leftovers_of(&t).await?;
+    let stranded = t.stranded();
+    let discard = !left.is_empty() || !stranded.is_empty();
+    if discard && t.discarded.as_deref() != Some(left.digest.as_str()) {
+        let mut why = Vec::new();
+        for d in &left.dirty {
+            why.push(format!("変更: {d}"));
+        }
+        for c in &left.unpushed {
+            why.push(format!("どこにも届いていない commit: {c}"));
+        }
+        for p in &stranded {
+            why.push(format!("マージされずに閉じて取りやめた PR {}: {}", p.n, p.url.as_deref().unwrap_or("-")));
+        }
+        bail!(
+            "タスク {id} の枠({})に、マージされていない変更が残っている:\n- {}\n捨ててよければ `garenne task discard {id}` のあと、もう一度片付けを頼む",
+            t.worktree,
+            why.join("\n- ")
+        );
+    }
+    // タスクのセッションを止める(頼んだセッションは最後)。ペインのものは本体から止めないので、止めてもらう
+    let recs: Vec<crate::session::SessionRec> = {
+        let ids = t.sessions.clone();
+        with_sessions(core, move |s, _| Ok(ids.iter().filter_map(|i| s.get(i).cloned()).collect())).await?
+    };
+    // 先に動いているものを確かめる(ペインのものがあれば、どれも止めずに断る)
+    let mut running = Vec::new();
+    for r in recs {
+        if r.stopped || matches!(agent_running(core, &r).await, Ok(false)) {
+            continue;
+        }
+        if r.pane {
+            bail!("{} はシェルのペインで動いているので、本体からは止めない。ペインで止めてから片付けを頼む", r.id);
+        }
+        running.push(r.id);
+    }
+    let mut later = None;
+    for r in running {
+        if from.as_deref() == Some(r.as_str()) {
+            later = Some(r);
+            continue;
+        }
+        Box::pin(sessions_op(core, Op::Stop { id: r.clone() }, None))
+            .await
+            .with_context(|| format!("タスクのセッション {r} を止められない"))?;
+    }
+    // ほかに、枠の中で動いているセッションがあれば空けない(人がそこで立てたものなど)
+    let slot = std::path::PathBuf::from(&t.worktree);
+    let slot_c = std::fs::canonicalize(&slot).unwrap_or_else(|_| slot.clone());
+    let near: Vec<crate::session::SessionRec> = {
+        let (slot, slot_c, me) = (slot.clone(), slot_c.clone(), later.clone());
+        with_sessions(core, move |s, _| {
+            Ok(s.all()
+                .filter(|r| {
+                    !r.stopped
+                        && me.as_deref() != Some(r.id.as_str())
+                        && (Path::new(&r.cwd).starts_with(&slot) || Path::new(&r.cwd).starts_with(&slot_c))
+                })
+                .cloned()
+                .collect())
+        })
+        .await?
+    };
+    for r in near {
+        if !matches!(agent_running(core, &r).await, Ok(false)) {
+            bail!("枠 {} の中で、ほかのセッション {} が動いている。止めてから片付けを頼む", t.worktree, r.id);
+        }
+    }
+    if slot.is_dir() {
+        let branch = t.branch.clone();
+        tokio::task::spawn_blocking(move || crate::worktree::free_slot(&slot, &branch, discard)).await??;
+    }
+    let id2 = id.to_string();
+    let rec = with_tasks(core, move |t| t.close(&id2, "片付けた")).await?;
+    drop(slots);
+    if let Some(me) = later {
+        // 答えが呼び手に届いてから止める
+        let c = core.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Err(e) = Box::pin(sessions_op(&c, Op::Stop { id: me.clone() }, None)).await {
+                eprintln!("garenne: 片付けたタスクのセッション {me} を止められない: {e:#}");
+            }
+        });
+    }
+    Ok(rec)
+}
+
 /// タスクの記録を読み直す。あわせて、リードのいないまま開いているタスク(立てる途中で本体が止まったもの)と、
 /// 入れ直す候補のリード(枠の中でリードの役のまま止まっていない、タスクを作ったあとに立ったもののうち、いちばん
 /// 新しいもの)を返す。候補が動いているかは、本体が立ち上がってから `settle_tasks` で聞く
@@ -973,6 +1193,11 @@ fn lead_prompt(t: &crate::task::TaskRec) -> String {
         "\n作業場所はこの worktree({})で、ブランチは {}({} から切った)。タスクの記録は `garenne task show {}` で読める。\n",
         t.worktree, t.branch, t.start, t.id
     ));
+    p.push_str(
+        "\n出す PR は、計画を決めたら `garenne task pr plan <題>` で1つずつ予定に足し、作ったら \
+         `garenne task pr link <予定の番号> <PR の番号か URL>` で結び付ける。PR を出さないタスクなら、終わったら \
+         `garenne task done`。予定の PR がどれもマージされたら `garenne task clean` で片付ける(このセッションも止まる)。\n",
+    );
     p
 }
 
@@ -1759,6 +1984,7 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::TaskNew { .. }
         | Op::Tasks
         | Op::Task { .. }
+        | Op::TaskAct { .. }
         | Op::Start { .. }
         | Op::Sessions
         | Op::Stop { .. }

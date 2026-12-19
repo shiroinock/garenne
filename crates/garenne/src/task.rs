@@ -47,6 +47,56 @@ pub struct TaskRec {
     /// 終わった理由(リードを立てられなかった、など)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_reason: Option<String>,
+    /// 出す予定の PR(番号の順)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<PlannedPr>,
+    /// PR を出さないタスクで、リードか人が完了と決めた
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+    /// 残った変更を捨ててよいと答えたときの、worktree の様子の印(様子が変われば、答えは効かない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discarded: Option<String>,
+}
+
+/// 出す予定の PR の状態(設計の文書の「3.」の「束ね役を本体にした理由」、`spec/task_cleanup.qnt`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrState {
+    /// まだ作っていない
+    NotCreated,
+    Open,
+    Merged,
+    /// マージされずに閉じた。置き換えるか取りやめるかの答えを待つ
+    Closed,
+    /// 置き換えた(置き換え先を、出す予定に足した)
+    Superseded,
+    /// 取りやめた
+    Cancelled,
+}
+
+impl PrState {
+    /// 終わりの状態(片付けを止めない)
+    pub fn terminal(self) -> bool {
+        matches!(self, PrState::Merged | PrState::Superseded | PrState::Cancelled)
+    }
+}
+
+/// 出す予定の PR
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlannedPr {
+    /// タスクの中の番号(1 から)
+    pub n: u32,
+    pub title: String,
+    pub state: PrState,
+    /// GitHub の PR(作ったら結び付ける)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// 最後に見た PR の head の commit
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// 置き換えた元の PR の番号
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<u32>,
 }
 
 /// タスクを作ったときに残すもの
@@ -67,11 +117,11 @@ pub struct Created {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Line {
+struct Line<E> {
     v: u32,
     at_ms: u64,
     #[serde(flatten)]
-    ev: Event,
+    ev: E,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -87,6 +137,39 @@ enum Event {
     /// タスクが終わった
     Closed {
         reason: String,
+    },
+    /// 出す予定の PR を足した
+    PrPlanned {
+        n: u32,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<u32>,
+    },
+    /// 出す予定の PR に、GitHub の PR を結び付けた
+    PrLinked {
+        n: u32,
+        url: String,
+        state: PrState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+    },
+    /// GitHub で見た PR の状態(開いている・マージ済み・閉じた)
+    PrSeen {
+        n: u32,
+        state: PrState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+    },
+    /// 出す予定の PR を、置き換えた・取りやめた
+    PrSettled {
+        n: u32,
+        state: PrState,
+    },
+    /// PR を出さないタスクで、完了と決めた
+    Done,
+    /// 残った変更を捨ててよいと答えた(そのときの worktree の様子の印)
+    Discarded {
+        digest: String,
     },
 }
 
@@ -169,7 +252,7 @@ impl Tasks {
         let dir = self.dir.join(id);
         garenne_pty::create_private_dir(&dir)?;
         let at_ms = crate::store::now_ms();
-        self.write(id, at_ms, Event::Created(c.clone()))?;
+        self.write(id, at_ms, &Event::Created(c.clone()))?;
         self.reserved.remove(id);
         let rec = from_created(id, at_ms, c);
         self.list.insert(id.to_string(), rec.clone());
@@ -185,25 +268,167 @@ impl Tasks {
         if let Some(other) = self.of_session(session).filter(|o| o.id != id) {
             bail!("{session} はもうタスク {} に入っている", other.id);
         }
-        self.write(id, crate::store::now_ms(), Event::Joined { session: session.to_string(), lead })?;
-        let t = self.list.get_mut(id).unwrap();
-        apply_join(t, session, lead);
-        Ok(t.clone())
+        self.record(id, Event::Joined { session: session.to_string(), lead })
     }
 
     pub fn close(&mut self, id: &str, reason: &str) -> Result<TaskRec> {
         let t = self.list.get(id).with_context(|| format!("タスク {id} が無い"))?;
-        if !t.closed {
-            self.write(id, crate::store::now_ms(), Event::Closed { reason: reason.to_string() })?;
-            let t = self.list.get_mut(id).unwrap();
-            t.closed = true;
-            t.closed_reason = Some(reason.to_string());
+        if t.closed {
+            return Ok(t.clone());
         }
-        Ok(self.list[id].clone())
+        self.record(id, Event::Closed { reason: reason.to_string() })
     }
 
-    fn write(&self, id: &str, at_ms: u64, ev: Event) -> Result<()> {
+    /// 開いているタスク(終わっていれば断る)
+    fn open(&self, id: &str) -> Result<&TaskRec> {
+        let t = self.list.get(id).with_context(|| format!("タスク {id} が無い"))?;
+        if t.closed {
+            bail!("タスク {id} はもう終わっている");
+        }
+        Ok(t)
+    }
+
+    fn pr(&self, id: &str, n: u32) -> Result<&PlannedPr> {
+        self.open(id)?.prs.iter().find(|p| p.n == n).with_context(|| format!("タスク {id} に PR {n} の予定が無い"))
+    }
+
+    /// 書いてから、メモリの姿に当てる
+    fn record(&mut self, id: &str, ev: Event) -> Result<TaskRec> {
+        let at_ms = crate::store::now_ms();
+        self.write(id, at_ms, &ev)?;
+        let t = self.list.get_mut(id).unwrap();
+        apply(t, ev);
+        Ok(t.clone())
+    }
+
+    /// 出す予定の PR を足す
+    pub fn plan(&mut self, id: &str, title: &str) -> Result<TaskRec> {
+        let t = self.open(id)?;
+        if t.done {
+            bail!("タスク {id} は PR を出さずに完了と決めてある");
+        }
+        let n = t.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
+        self.record(id, Event::PrPlanned { n, title: title.to_string(), replaces: None })
+    }
+
+    /// 出す予定の PR に、作った GitHub の PR を結び付ける
+    pub fn link(&mut self, id: &str, n: u32, url: &str, state: PrState, head: Option<String>) -> Result<TaskRec> {
+        let p = self.pr(id, n)?;
+        if p.state != PrState::NotCreated {
+            bail!("PR {n} の予定には、もう PR が結び付いている({})", p.url.as_deref().unwrap_or("-"));
+        }
+        if !matches!(state, PrState::Open | PrState::Merged | PrState::Closed) {
+            bail!("GitHub の PR の状態でない: {state:?}");
+        }
+        if let Some(o) = self
+            .list
+            .values()
+            .flat_map(|t| t.prs.iter().map(move |p| (t, p)))
+            .find(|(t, p)| p.url.as_deref() == Some(url) && !(t.id == id && p.n == n) && !t.closed)
+        {
+            bail!("{url} は、もうタスク {} の PR {} に結び付いている", o.0.id, o.1.n);
+        }
+        self.record(id, Event::PrLinked { n, url: url.to_string(), state, head })
+    }
+
+    /// GitHub で見た状態を入れる(結び付いていて、開いているか閉じたものだけ。変わっていなければ書かない)
+    pub fn seen(&mut self, id: &str, n: u32, state: PrState, head: Option<String>) -> Result<TaskRec> {
+        let p = self.pr(id, n)?;
+        if !matches!(state, PrState::Open | PrState::Merged | PrState::Closed) {
+            bail!("GitHub の PR の状態でない: {state:?}");
+        }
+        if !matches!(p.state, PrState::Open | PrState::Closed)
+            || (p.state == state && (head.is_none() || p.head == head))
+        {
+            return Ok(self.list[id].clone());
+        }
+        self.record(id, Event::PrSeen { n, state, head })
+    }
+
+    /// マージされずに閉じた PR に答える:置き換える(置き換え先を出す予定に足す)か、取りやめる
+    pub fn answer(&mut self, id: &str, n: u32, replace_with: Option<&str>) -> Result<TaskRec> {
+        let p = self.pr(id, n)?;
+        if p.state != PrState::Closed {
+            bail!("PR {n} はマージされずに閉じたものでない(今は {:?})。答えるのは閉じた PR だけ", p.state);
+        }
+        match replace_with {
+            Some(title) => {
+                let next = self.open(id)?.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
+                // 置き換え先を先に足す(途中で落ちても、置き換え先の無い「置き換えた」が残らないように)
+                self.record(id, Event::PrPlanned { n: next, title: title.to_string(), replaces: Some(n) })?;
+                self.record(id, Event::PrSettled { n, state: PrState::Superseded })
+            }
+            None => self.record(id, Event::PrSettled { n, state: PrState::Cancelled }),
+        }
+    }
+
+    /// まだ作っていない PR の予定を取りやめる
+    pub fn drop_plan(&mut self, id: &str, n: u32) -> Result<TaskRec> {
+        let p = self.pr(id, n)?;
+        if p.state != PrState::NotCreated {
+            bail!("PR {n} はもう作ってある。取りやめるのは、まだ作っていない予定だけ(閉じた PR は `task pr answer`)");
+        }
+        self.record(id, Event::PrSettled { n, state: PrState::Cancelled })
+    }
+
+    /// PR を出さないタスクを、完了と決める
+    pub fn done(&mut self, id: &str) -> Result<TaskRec> {
+        if !self.open(id)?.prs.is_empty() {
+            bail!("タスク {id} には出す予定の PR がある。片付けは PR の状態で決まる");
+        }
+        self.record(id, Event::Done)
+    }
+
+    /// 残った変更を捨ててよいと答える
+    pub fn discard(&mut self, id: &str, digest: &str) -> Result<TaskRec> {
+        self.open(id)?;
+        self.record(id, Event::Discarded { digest: digest.to_string() })
+    }
+
+    fn write(&self, id: &str, at_ms: u64, ev: &Event) -> Result<()> {
         append_json(&self.dir.join(id).join("events.jsonl"), &Line { v: LINE_VERSION, at_ms, ev })
+    }
+}
+
+impl TaskRec {
+    /// PR の状態からみて、まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
+    pub fn blockers(&self) -> Vec<String> {
+        let id = &self.id;
+        if self.prs.is_empty() {
+            if self.done {
+                return Vec::new();
+            }
+            return vec![format!(
+                "出す予定の PR が無い(PR を出すなら `garenne task pr plan`、出さないタスクなら `garenne task done {id}`)"
+            )];
+        }
+        self.prs
+            .iter()
+            .filter_map(|p| {
+                let n = p.n;
+                match p.state {
+                    PrState::NotCreated => Some(format!(
+                        "PR {n}「{}」をまだ作っていない(作ったら `garenne task pr link {n} <PR>`、やめるなら `garenne task pr drop {n}`)",
+                        p.title
+                    )),
+                    PrState::Open => Some(format!("PR {n} は開いている({})", p.url.as_deref().unwrap_or("-"))),
+                    PrState::Closed => Some(format!(
+                        "PR {n} はマージされずに閉じた。置き換えるなら `garenne task pr answer {n} --replace-with <題>`、取りやめるなら `garenne task pr answer {n} --cancel`"
+                    )),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    /// マージされずに閉じて取りやめた PR(その変更は、worktree と手元のブランチに取り残されている)
+    pub fn stranded(&self) -> Vec<&PlannedPr> {
+        self.prs.iter().filter(|p| p.state == PrState::Cancelled && p.url.is_some()).collect()
+    }
+
+    /// マージされた PR の head(worktree の commit が、これらに入っていれば届いている)
+    pub fn merged_heads(&self) -> Vec<&str> {
+        self.prs.iter().filter(|p| p.state == PrState::Merged).filter_map(|p| p.head.as_deref()).collect()
     }
 }
 
@@ -224,6 +449,48 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         sessions: Vec::new(),
         closed: false,
         closed_reason: None,
+        prs: Vec::new(),
+        done: false,
+        discarded: None,
+    }
+}
+
+/// 作ったあとの出来事を、メモリの姿に当てる(書くときと読み直すときで同じものを使う)
+fn apply(t: &mut TaskRec, ev: Event) {
+    match ev {
+        Event::Created(_) => {}
+        Event::Joined { session, lead } => apply_join(t, &session, lead),
+        Event::Closed { reason } => {
+            t.closed = true;
+            t.closed_reason = Some(reason);
+        }
+        Event::PrPlanned { n, title, replaces } => {
+            if !t.prs.iter().any(|p| p.n == n) {
+                t.prs.push(PlannedPr { n, title, state: PrState::NotCreated, url: None, head: None, replaces });
+            }
+        }
+        Event::PrLinked { n, url, state, head } => {
+            if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
+                p.url = Some(url);
+                p.state = state;
+                p.head = head;
+            }
+        }
+        Event::PrSeen { n, state, head } => {
+            if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
+                p.state = state;
+                if head.is_some() {
+                    p.head = head;
+                }
+            }
+        }
+        Event::PrSettled { n, state } => {
+            if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
+                p.state = state;
+            }
+        }
+        Event::Done => t.done = true,
+        Event::Discarded { digest } => t.discarded = Some(digest),
     }
 }
 
@@ -241,7 +508,7 @@ fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {
     let mut rec: Option<TaskRec> = None;
     for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
         // 読めない行と版の違う行は飛ばす(セッションの記録と同じ。新しい版の本体が書いた行があっても立ち上がるように)
-        let line: Line = match serde_json::from_slice(raw) {
+        let line: Line<Event> = match serde_json::from_slice(raw) {
             Ok(l) => l,
             Err(e) => {
                 eprintln!("garenne: {} の {} 行目を飛ばす: {e}", path.display(), i + 1);
@@ -256,11 +523,7 @@ fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {
             (Event::Created(c), None) => rec = Some(from_created(id, line.at_ms, c)),
             (Event::Created(_), Some(_)) => bail!("{} の {} 行目で、作り直している", path.display(), i + 1),
             (_, None) => bail!("{} の {} 行目が、作る前にある", path.display(), i + 1),
-            (Event::Joined { session, lead }, Some(t)) => apply_join(t, &session, lead),
-            (Event::Closed { reason }, Some(t)) => {
-                t.closed = true;
-                t.closed_reason = Some(reason);
-            }
+            (ev, Some(t)) => apply(t, ev),
         }
     }
     Ok(rec)
@@ -325,6 +588,73 @@ mod tests {
         let rb = again.get(&b).unwrap();
         assert!(rb.closed);
         assert_eq!(rb.closed_reason.as_deref(), Some("リードを立てられなかった"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn planned_prs_decide_when_a_task_can_be_cleaned() {
+        let d = std::env::temp_dir().join(format!("garenne-tasks-prs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let a = t.mint_id().unwrap();
+        t.create(&a, created("1")).unwrap();
+        // 予定が無ければ片付けない(PR を出さないなら、完了と決める)
+        assert_eq!(t.get(&a).unwrap().blockers().len(), 1);
+        t.plan(&a, "一つ目").unwrap();
+        t.plan(&a, "二つ目").unwrap();
+        assert!(t.done(&a).is_err(), "予定があるのに完了と決めない");
+        assert_eq!(t.get(&a).unwrap().blockers().len(), 2);
+        let u1 = "https://github.com/o/r/pull/1";
+        t.link(&a, 1, u1, PrState::Open, Some("h1".into())).unwrap();
+        assert!(t.link(&a, 1, u1, PrState::Open, None).is_err(), "結び直さない");
+        assert!(t.link(&a, 2, u1, PrState::Open, None).is_err(), "同じ PR を2つの予定に結び付けない");
+        // 閉じていない PR には答えない
+        assert!(t.answer(&a, 1, None).is_err());
+        t.seen(&a, 1, PrState::Merged, Some("h1b".into())).unwrap();
+        // マージされたあとの様子は、もう変えない
+        t.seen(&a, 1, PrState::Open, None).unwrap();
+        assert_eq!(t.get(&a).unwrap().prs[0].state, PrState::Merged);
+        assert_eq!(t.get(&a).unwrap().merged_heads(), ["h1b"]);
+        // 2つ目が未作成なので、まだ片付けない
+        assert_eq!(t.get(&a).unwrap().blockers().len(), 1);
+        let u2 = "https://github.com/o/r/pull/2";
+        t.link(&a, 2, u2, PrState::Open, None).unwrap();
+        t.seen(&a, 2, PrState::Closed, None).unwrap();
+        assert!(t.drop_plan(&a, 2).is_err(), "作ったものは予定から取りやめない");
+        // 閉じた PR を置き換えると、置き換え先が予定に入る
+        let r = t.answer(&a, 2, Some("三つ目")).unwrap();
+        assert_eq!(r.prs[1].state, PrState::Superseded);
+        assert_eq!((r.prs[2].n, r.prs[2].replaces, r.prs[2].state), (3, Some(2), PrState::NotCreated));
+        assert_eq!(r.blockers().len(), 1);
+        assert!(r.stranded().is_empty());
+        // 置き換え先も閉じて、取りやめる
+        t.link(&a, 3, "https://github.com/o/r/pull/3", PrState::Closed, None).unwrap();
+        let r = t.answer(&a, 3, None).unwrap();
+        assert!(r.blockers().is_empty());
+        assert_eq!(r.stranded().iter().map(|p| p.n).collect::<Vec<_>>(), [3]);
+        t.discard(&a, "abc").unwrap();
+
+        // PR を出さないタスク
+        let b = t.mint_id().unwrap();
+        t.create(&b, created("2")).unwrap();
+        t.done(&b).unwrap();
+        assert!(t.plan(&b, "やっぱり").is_err());
+        assert!(t.get(&b).unwrap().blockers().is_empty());
+        // まだ作っていない予定は取りやめられる
+        let c = t.mint_id().unwrap();
+        t.create(&c, created("3")).unwrap();
+        t.plan(&c, "やめる").unwrap();
+        t.drop_plan(&c, 1).unwrap();
+        assert!(t.get(&c).unwrap().blockers().is_empty());
+        t.close(&c, "片付けた").unwrap();
+        assert!(t.plan(&c, "終わったあと").is_err());
+
+        // 読み直しても同じ姿になる
+        let again = Tasks::load(&d).unwrap();
+        for id in [&a, &b, &c] {
+            assert_eq!(again.get(id), t.get(id));
+        }
+        assert_eq!(again.get(&a).unwrap().discarded.as_deref(), Some("abc"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

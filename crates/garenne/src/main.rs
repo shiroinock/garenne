@@ -224,6 +224,80 @@ enum TaskCmd {
         #[arg(long)]
         json: bool,
     },
+    /// 出す予定の PR を扱う
+    Pr {
+        #[command(subcommand)]
+        cmd: PrCmd,
+    },
+    /// 結び付いた PR の状態を GitHub に聞き直す
+    Refresh {
+        /// タスクの ID(既定は GARENNE_TASK_ID)
+        id: Option<String>,
+    },
+    /// PR を出さないタスク(調べものなど)を、完了と決める。片付けは `garenne task clean`
+    Done {
+        /// タスクの ID(既定は GARENNE_TASK_ID)
+        id: Option<String>,
+    },
+    /// 枠に残ったマージされていない変更(今の様子のもの)を、片付けで捨ててよいと答える
+    Discard {
+        /// タスクの ID(既定は GARENNE_TASK_ID)
+        id: Option<String>,
+    },
+    /// 片付ける:出す予定の PR がどれもマージ済み・置き換えた・取りやめのどれかなら(PR を出さないタスクは完了と
+    /// 決めてあれば)、タスクのセッションを止め、ブランチを消して、worktree を枠として空ける(無視しているファイルは
+    /// 残す)。マージされていない変更が残っていれば、`garenne task discard` で答えるまで片付けない
+    Clean {
+        /// タスクの ID(既定は GARENNE_TASK_ID)
+        id: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PrCmd {
+    /// 出す予定の PR を足す。番号を出す
+    Plan {
+        /// PR の題(予定の名前)
+        title: String,
+        /// タスクの ID(既定は GARENNE_TASK_ID)
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// 出す予定の PR に、作った GitHub の PR(番号か URL)を結び付ける
+    Link {
+        /// 出す予定の PR の番号
+        n: u32,
+        /// GitHub の PR の番号か URL
+        pr: String,
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// まだ作っていない PR の予定を取りやめる
+    Drop {
+        n: u32,
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// マージされずに閉じた PR に答える:別の PR で置き換えるか、取りやめるか
+    Answer {
+        n: u32,
+        /// 置き換える(この題の PR を、出す予定に足す)
+        #[arg(long, conflicts_with = "cancel", required_unless_present = "cancel")]
+        replace_with: Option<String>,
+        /// 取りやめる
+        #[arg(long)]
+        cancel: bool,
+        #[arg(long)]
+        task: Option<String>,
+    },
+}
+
+/// タスクの ID:指したもの、無ければタスクの中のセッションの GARENNE_TASK_ID
+fn task_id(id: Option<String>) -> Result<String> {
+    match id.or_else(|| std::env::var(garenne::task::TASK_ENV).ok().filter(|s| !s.is_empty())) {
+        Some(i) => Ok(i),
+        None => anyhow::bail!("タスクの ID を指す(タスクの中のセッションなら {} から取る)", garenne::task::TASK_ENV),
+    }
 }
 
 fn role_of(r: RoleArg) -> Option<garenne::session::Role> {
@@ -721,28 +795,102 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&t)?);
                 return Ok(());
             }
-            println!("タスク {}{}", t.id, if t.closed { "(終わった)" } else { "" });
-            println!("題: {}", visible(&t.title));
-            if let Some(b) = &t.body {
-                println!("説明:");
-                for l in b.lines() {
-                    println!("  {}", visible(l));
-                }
-            }
-            println!("リポジトリ: {}", visible(&t.repo));
-            println!("worktree: {}", visible(&t.worktree));
-            println!("ブランチ: {}({} から)", visible(&t.branch), visible(&t.start));
-            if let Some(p) = &t.parent {
-                println!("親のタスク: {p}");
-            }
-            println!("リード: {}", t.lead.as_deref().unwrap_or("-"));
-            if !t.sessions.is_empty() {
-                println!("セッション: {}", t.sessions.join(" "));
-            }
-            if let Some(r) = &t.closed_reason {
-                println!("終わった理由: {}", visible(r));
+            print_task(&t);
+            Ok(())
+        }
+        TaskCmd::Pr { cmd } => {
+            use garenne::proto::TaskAct;
+            let (id, act) = match cmd {
+                PrCmd::Plan { title, task } => (task, TaskAct::Plan { title }),
+                PrCmd::Link { n, pr, task } => (task, TaskAct::Link { n, pr }),
+                PrCmd::Drop { n, task } => (task, TaskAct::Drop { n }),
+                PrCmd::Answer { n, replace_with, cancel: _, task } => (task, TaskAct::Answer { n, replace_with }),
+            };
+            let plan = matches!(act, TaskAct::Plan { .. });
+            let t = task_act(sock, task_id(id)?, act).await?;
+            if plan {
+                // 足した予定の番号を出す
+                println!("{}", t.prs.iter().map(|p| p.n).max().unwrap_or(0));
+            } else {
+                print_prs(&t);
             }
             Ok(())
         }
+        TaskCmd::Refresh { id } => {
+            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Refresh).await?;
+            print_prs(&t);
+            Ok(())
+        }
+        TaskCmd::Done { id } => {
+            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Done).await?;
+            eprintln!("garenne: タスク {} を完了と決めた。片付けは `garenne task clean {}`", t.id, t.id);
+            Ok(())
+        }
+        TaskCmd::Discard { id } => {
+            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Discard).await?;
+            eprintln!("garenne: タスク {} の枠に残った変更は、片付けで捨てる(様子が変われば、答え直す)", t.id);
+            Ok(())
+        }
+        TaskCmd::Clean { id } => {
+            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Clean).await?;
+            eprintln!("garenne: タスク {} を片付けた。枠 {} は空いた", t.id, visible(&t.worktree));
+            Ok(())
+        }
+    }
+}
+
+async fn task_act(sock: &std::path::Path, id: String, act: garenne::proto::TaskAct) -> Result<garenne::task::TaskRec> {
+    let (res, _) = client::request(sock, Op::TaskAct { id, act }).await?;
+    res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")
+}
+
+fn print_task(t: &garenne::task::TaskRec) {
+    println!("タスク {}{}", t.id, if t.closed { "(終わった)" } else { "" });
+    println!("題: {}", visible(&t.title));
+    if let Some(b) = &t.body {
+        println!("説明:");
+        for l in b.lines() {
+            println!("  {}", visible(l));
+        }
+    }
+    println!("リポジトリ: {}", visible(&t.repo));
+    println!("worktree: {}", visible(&t.worktree));
+    println!("ブランチ: {}({} から)", visible(&t.branch), visible(&t.start));
+    if let Some(p) = &t.parent {
+        println!("親のタスク: {p}");
+    }
+    println!("リード: {}", t.lead.as_deref().unwrap_or("-"));
+    if !t.sessions.is_empty() {
+        println!("セッション: {}", t.sessions.join(" "));
+    }
+    if !t.prs.is_empty() {
+        println!("出す予定の PR:");
+        print_prs(t);
+    } else if t.done {
+        println!("PR を出さずに完了と決めた");
+    }
+    if let Some(r) = &t.closed_reason {
+        println!("終わった理由: {}", visible(r));
+    }
+}
+
+fn print_prs(t: &garenne::task::TaskRec) {
+    use garenne::task::PrState;
+    for p in &t.prs {
+        let state = match p.state {
+            PrState::NotCreated => "未作成",
+            PrState::Open => "開いている",
+            PrState::Merged => "マージ済み",
+            PrState::Closed => "閉じた(答えを待つ)",
+            PrState::Superseded => "置き換えた",
+            PrState::Cancelled => "取りやめ",
+        };
+        let rep = p.replaces.map(|r| format!("(PR {r} の置き換え)")).unwrap_or_default();
+        println!(
+            "  {}\t{state}\t{}\t{}{rep}",
+            p.n,
+            p.url.as_deref().map(visible).unwrap_or("-".into()),
+            visible(&p.title)
+        );
     }
 }

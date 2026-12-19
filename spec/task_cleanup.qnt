@@ -170,6 +170,38 @@ module task_cleanup {
     declaredDone' = declaredDone,
   }
 
+  // まだ作っていない PR の予定を取りやめる(計画が変わった)
+  action dropPlan(p: int): bool = all {
+    not(cleaned),
+    prState.get(p) == NotCreated,
+    prState' = prState.set(p, Cancelled),
+    prWork' = prWork,
+    nextPr' = nextPr,
+    awaitingAnswer' = awaitingAnswer,
+    stranded' = stranded,
+    unpushed' = unpushed,
+    leftoversResolved' = leftoversResolved,
+    cleaned' = cleaned,
+    worksPlanned' = worksPlanned,
+    declaredDone' = declaredDone,
+  }
+
+  // 閉じた PR が、答えの前に GitHub で開き直された。変更は、また開いた PR が運ぶ
+  action reopen(p: int): bool = all {
+    not(cleaned),
+    prState.get(p) == Closed,
+    prState' = prState.set(p, Open),
+    prWork' = prWork,
+    nextPr' = nextPr,
+    awaitingAnswer' = awaitingAnswer.exclude(Set(p)),
+    stranded' = stranded.exclude(Set(p)),
+    unpushed' = unpushed,
+    leftoversResolved' = leftoversResolved,
+    cleaned' = cleaned,
+    worksPlanned' = worksPlanned,
+    declaredDone' = declaredDone,
+  }
+
   // 残った変更を捨ててよいか、リード(いなければ窓口)が答える
   action resolveLeftovers: bool = all {
     not(cleaned),
@@ -272,6 +304,8 @@ module task_cleanup {
       all { prState.keys().contains(p), close(p) },
       all { prState.keys().contains(p), answerSupersede(p) },
       all { prState.keys().contains(p), answerCancel(p) },
+      all { prState.keys().contains(p), dropPlan(p) },
+      all { prState.keys().contains(p), reopen(p) },
       resolveLeftovers,
       editWorktree,
       all { prState.keys().contains(p), pushEdits(p) },
@@ -360,6 +394,22 @@ module task_cleanup {
       .then(answerCancel(2))
       .then(all { assert(not(canClean)), keep })
       .then(resolveLeftovers)
+      .then(clean)
+      .then(all { assert(inv), keep })
+
+  // 筋書き:まだ作っていない予定を取りやめれば、残りがマージされたら片付けられる
+  run dropPlanAllowsCleanTest =
+    initWith(true)
+      .then(create(1)).then(merge(1))
+      .then(dropPlan(2))
+      .then(clean)
+      .then(all { assert(inv), keep })
+
+  // 筋書き:閉じた PR が開き直されたら、答えは要らず、マージされれば片付けられる
+  run reopenedPrNeedsNoAnswerTest =
+    initWith(true)
+      .then(create(1)).then(close(1)).then(reopen(1)).then(merge(1))
+      .then(create(2)).then(merge(2))
       .then(clean)
       .then(all { assert(inv), keep })
 }
