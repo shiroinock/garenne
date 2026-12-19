@@ -34,6 +34,9 @@
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;
+          # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
+          nativeBuildInputs = [ pkgs.makeWrapper ];
+          nativeCheckInputs = [ pkgs.git ];
           cargoBuildFlags = [
             "-p"
             "garenne"
@@ -48,6 +51,8 @@
             mkdir -p $out/share/garenne/mods
             cp -r mods/garenne-claude $out/share/garenne/mods/
             rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
+            # 人の git(設定や認証の手助けを含む)を先に使い、無ければ Nix の git を使う
+            wrapProgram $out/bin/garenne --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
           '';
           meta = {
             description = "garenne の本体と CLI";

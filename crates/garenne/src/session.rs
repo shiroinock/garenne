@@ -232,15 +232,7 @@ impl Sessions {
     /// 決めた ID は、`started` か `release` まで予約する
     pub fn mint_id(&mut self, agent: Agent, taken: impl Fn(&str) -> bool) -> Result<String> {
         for _ in 0..100 {
-            let mut b = [0u8; 4];
-            std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))?;
-            let mut n = u32::from_ne_bytes(b) % 36u32.pow(6);
-            let mut s = String::new();
-            for _ in 0..6 {
-                s.insert(0, char::from_digit(n % 36, 36).unwrap());
-                n /= 36;
-            }
-            let id = format!("{}-{s}", agent.name());
+            let id = format!("{}-{}", agent.name(), random_base36(6)?);
             if !self.list.contains_key(&id) && !self.reserved.contains(&id) && !taken(&id) {
                 self.reserved.insert(id.clone());
                 return Ok(id);
@@ -415,6 +407,19 @@ pub const AUTH_VARS: &[&str] = &[
 ];
 
 /// 立てるときの頼みの中身
+/// 英小文字と数字の、でたらめな `len` 文字(ID に使う)
+pub fn random_base36(len: u32) -> Result<String> {
+    let mut b = [0u8; 8];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))?;
+    let mut n = u64::from_ne_bytes(b) % 36u64.pow(len);
+    let mut s = String::new();
+    for _ in 0..len {
+        s.insert(0, char::from_digit((n % 36) as u32, 36).unwrap());
+        n /= 36;
+    }
+    Ok(s)
+}
+
 pub struct Launch<'a> {
     pub id: &'a str,
     pub agent: Agent,

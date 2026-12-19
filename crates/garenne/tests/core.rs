@@ -507,8 +507,8 @@ impl Launcher {
                 &dir.join("bin").join(name),
                 format!(
                     "#!/bin/sh\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.tmp\"\n\
-                     printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\n' \
-                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" >> \"$out.tmp\"\n\
+                     printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\n' \
+                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" >> \"$out.tmp\"\n\
                      mv \"$out.tmp\" \"$out\"\n\
                      if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
@@ -529,6 +529,7 @@ impl Launcher {
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env("GARENNE_PTY_SOCK", dir.join("pty.sock"))
             .env("GARENNE_PTY_BIN", dir.join("pty-holder"))
+            .env("GARENNE_WORKTREES", dir.join("wt"))
             .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
             .spawn()
             .unwrap();
@@ -1257,23 +1258,39 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     };
     // ラッパーの振り:SIGUSR1 を受けたら印のファイルに書く
     let usr1 = dir.join("usr1");
-    let mut wrapper = Command::new("sh")
-        .arg("-c")
-        .arg(format!("trap 'echo usr1 >> {}' USR1; while :; do sleep 0.1; done", usr1.display()))
-        .spawn()
-        .unwrap();
+    // テストが途中で落ちても止める(残ると、出力の管を持ったままになり、nix のビルドが終わらない)
+    struct Wrapper(std::process::Child);
+    impl Drop for Wrapper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let wrapper = Wrapper(
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!("trap 'echo usr1 >> {}' USR1; while :; do sleep 0.1; done", usr1.display()))
+            .spawn()
+            .unwrap(),
+    );
     let n = std::cell::Cell::new(0u32);
     let token = |n: u32| format!("{:032x}", n + 100);
-    // mod の振り:エージェントが待っている(idle)と、持ち手に送る
-    let idle = |n: u32| {
+    // mod の振り:エージェントが待っている(idle)と、持ち手に送る。本体は持ち手の一覧の写しをあとから受けるので、
+    // 本体の一覧に idle が出るまで待つ(写しが追いつく前に頼むと、idle と分からずに断られる)
+    let idle = |id: &str| {
         let req = garenne_pty::proto::Request {
             v: garenne_pty::proto::VERSION,
             op: garenne_pty::proto::Op::Status {
-                token: token(n),
+                token: token(n.get()),
                 status: garenne_pty::proto::AgentStatus { state: "idle".into(), ..Default::default() },
             },
         };
         assert_eq!(raw(&pty_sock, &req)["ok"], true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !l.sessions().iter().any(|s| s["id"] == id && s["activity"]["state"] == "idle") {
+            assert!(Instant::now() < deadline, "本体の一覧に idle が出ない: {id}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
     };
     let adopt = |pty: &str, resume: Option<&str>, relaunch: bool| -> serde_json::Value {
         n.set(n.get() + 1);
@@ -1288,7 +1305,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
                 cwd: dir.to_string_lossy().into(),
                 codex_home: None,
                 token: token(n.get()),
-                wrapper_pid: Some(wrapper.id()),
+                wrapper_pid: Some(wrapper.0.id()),
                 resume: resume.map(String::from),
                 relaunch,
             },
@@ -1315,7 +1332,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     // 待っている(idle)と分からなければ、立て直さない
     let o = l.cli(&["role", &a, "review", "--relaunch"]);
     assert!(err(&o).contains("idle"), "{o:?}");
-    idle(n.get());
+    idle(&a);
     // セッションの中からは頼めない(窓口でも)
     let d = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let o = l.cli_as(Some(&d), &["role", &a, "review", "--relaunch"]);
@@ -1346,7 +1363,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     // 止めたエージェントの idle は消えるので、新しいエージェントが知らせるまで、次の立て直しは通らない
     let o = l.cli(&["role", &a, "none", "--relaunch"]);
     assert!(err(&o).contains("idle"), "{o:?}");
-    idle(n.get());
+    idle(&a);
 
     // 読むだけの役は、mod が中身を渡したあとに、渡した分まで済ませる
     ok(&l.cli(&["notify", "--to-role", "review", "1 件目"]));
@@ -1385,7 +1402,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     let args: Vec<String> = serde_json::from_value(v["args"].clone()).unwrap();
     assert!(!args.contains(&"--tools".to_string()), "{args:?}");
     assert_eq!(role(&a), serde_json::Value::Null);
-    idle(n.get());
+    idle(&a);
 
     // 立て直す前に終わったら、頼みは消える
     ok(&l.cli(&["role", &a, "review", "--relaunch"]));
@@ -1395,11 +1412,11 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     // 人が立てた resume では、レビューの役を戻さない(道具を絞っていないので)
     let v = adopt(&p1, None, true);
     let b = v["session"].as_str().unwrap().to_string();
-    idle(n.get());
+    idle(&b);
     ok(&l.cli_as(Some(&b), &["conversation", "conv-b"]));
     ok(&l.cli(&["role", &b, "review", "--relaunch"]));
     assert_eq!(as_session(&b, Op::Relaunch)["ok"], true);
-    idle(n.get());
+    idle(&b);
     assert_eq!(role(&b), "review");
     assert_eq!(as_session(&b, Op::Release)["ok"], true);
     let v = adopt(&p1, Some("conv-b"), true);
@@ -1409,12 +1426,10 @@ fn review_role_relaunches_a_pane_agent_read_only() {
 
     // 立て直しを受けられない前の版のラッパーには頼まない(送ると終わってしまうので)
     let c = adopt(&p1, None, false)["session"].as_str().unwrap().to_string();
-    idle(n.get());
+    idle(&c);
     ok(&l.cli_as(Some(&c), &["conversation", "conv-c"]));
     let o = l.cli(&["role", &c, "review", "--relaunch"]);
     assert!(err(&o).contains("受けられない"), "{o:?}");
-    let _ = wrapper.kill();
-    let _ = wrapper.wait();
 }
 
 #[test]
@@ -1499,4 +1514,98 @@ fn wrapper_relaunches_the_agent_with_the_same_id_and_conversation() {
     assert!(!out.contains(&"最初の指示".to_string()), "{out:?}");
     let rec = l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap();
     assert_eq!((rec["role"].as_str(), rec["state"].as_str()), (Some("review"), Some("running")), "{rec}");
+}
+
+fn task_json(l: &Launcher, id: &str) -> serde_json::Value {
+    serde_json::from_slice(&ok(&l.cli(&["task", "show", id, "--json"])).into_bytes()).unwrap()
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = dir.join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "--quiet", "-b", "main"][..],
+        &["config", "user.name", "Tester"],
+        &["config", "user.email", "t@example.com"],
+        &["config", "commit.gpgsign", "false"],
+        &["commit", "--quiet", "--allow-empty", "-m", "first"],
+    ] {
+        git_in(&repo, args);
+    }
+    let repo_s = repo.to_str().unwrap();
+
+    let id =
+        ok(&l.cli(&["task", "new", "--cwd", repo_s, "--body", "片付けの説明", "Fix the cleanup"])).trim().to_string();
+    assert!(id.starts_with("t-"), "{id}");
+    let t = task_json(&l, &id);
+    let short = id.trim_start_matches("t-");
+    assert_eq!(t["branch"], format!("tester/fix-the-cleanup-{short}"));
+    let slot1 = dir.join("wt/proj/slot-1");
+    assert_eq!(t["worktree"], slot1.to_str().unwrap());
+    assert_eq!(t["repo"], repo_s);
+    assert_eq!(t["base"], "main");
+    assert_eq!(git_in(&slot1, &["branch", "--show-current"]), format!("tester/fix-the-cleanup-{short}"));
+    // リードは枠の中で、リードの役で立ち、タスクの ID と題を受け取る
+    let lead = t["lead"].as_str().unwrap().to_string();
+    assert_eq!(t["sessions"], serde_json::json!([lead]));
+    let out = l.out("claude");
+    assert!(out.contains(&format!("ENV PWD={}", slot1.display())), "{out:?}");
+    assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")), "{out:?}");
+    // 頼んだ人のフォルダの PWD を持ち込まない
+    assert!(out.contains(&format!("ENV RAW_PWD={}", slot1.display())), "{out:?}");
+    let all = out.join("\n");
+    assert!(all.contains(&format!("タスク {id} のリード")) && all.contains("題: Fix the cleanup"), "{out:?}");
+    assert!(all.contains("片付けの説明"), "{out:?}");
+    assert_eq!(l.sessions().into_iter().find(|v| v["id"] == lead.as_str()).unwrap()["role"], "lead");
+
+    // 開いているタスクの枠は使わず、次の枠を足す。日本語だけの題は task にする
+    std::fs::remove_file(dir.join("claude.out")).unwrap();
+    let id2 = ok(&l.cli(&["task", "new", "--cwd", repo_s, "片付け"])).trim().to_string();
+    let t2 = task_json(&l, &id2);
+    assert_eq!(t2["worktree"], dir.join("wt/proj/slot-2").to_str().unwrap());
+    assert_eq!(t2["branch"], format!("tester/task-{}", id2.trim_start_matches("t-")));
+    l.out("claude");
+
+    // タスクを頼めるのは、人・窓口・リードだけ。リードが頼むと子のタスクになる
+    let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let o = l.cli_as(Some(&imp), &["task", "new", "--cwd", repo_s, "実装から"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("人・窓口・リードだけ"), "{o:?}");
+    std::fs::remove_file(dir.join("claude.out")).ok();
+    let child =
+        ok(&l.cli_as(Some(&lead), &["task", "new", "--cwd", repo_s, "--name", "child", "子"])).trim().to_string();
+    assert_eq!(task_json(&l, &child)["parent"], id.as_str());
+    assert_eq!(task_json(&l, &child)["by"], lead.as_str());
+
+    // リポジトリの外では立てない
+    let o = l.cli(&["task", "new", "--cwd", dir.to_str().unwrap(), "外"]);
+    assert!(!o.status.success(), "{o:?}");
+
+    // 本体を立て直しても、記録から戻る
+    // リードを入れた記録が書けないまま本体が止まっても、立て直すと、枠の中で動いているリードを入れ直す
+    let ev = dir.join("data/tasks").join(&id).join("events.jsonl");
+    let text = std::fs::read_to_string(&ev).unwrap();
+    let kept: Vec<&str> = text.lines().filter(|l| !l.contains("\"joined\"")).collect();
+    std::fs::write(&ev, kept.join("\n") + "\n").unwrap();
+    let mut l = l;
+    l.core.restart();
+    let list = ok(&l.cli(&["task", "list"]));
+    for i in [&id, &id2, &child] {
+        assert!(list.contains(i.as_str()), "{list}");
+    }
+    // 入れ直すのは、本体が立ち上がってから持ち手に聞いたあと
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while task_json(&l, &id)["lead"] != lead.as_str() {
+        assert!(Instant::now() < deadline, "リードを入れ直さない: {}", task_json(&l, &id));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
 }

@@ -112,6 +112,33 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_role: bool,
     },
+    // TaskNew・Tasks・Task も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// タスクを立てる:`cwd` を含むリポジトリに worktree の枠を用意して新しいブランチを切り、その中にリードの
+    /// セッションを立てる。答えの `tasks` に立てたタスク、`session` にリードの ID を返す
+    TaskNew {
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        cwd: String,
+        /// 枝分かれのもとのブランチ(無ければ origin の既定のブランチ)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        /// ブランチの名前に入れる語(無ければ題から作る)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        agent: crate::session::Agent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        env: std::collections::BTreeMap<String, String>,
+        cols: u16,
+        rows: u16,
+    },
+    /// タスクの一覧
+    Tasks,
+    /// タスク `id` の記録
+    Task { id: String },
     /// 本体が立てたセッションの一覧(持ち手に聞いた、動いているかと、知らせの状態を添える)
     Sessions,
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない(人が画面やターミナルで見るため)
@@ -259,6 +286,9 @@ pub struct Response {
     /// SetRole の答え:役は、立て直したときに付く(ラッパーに立て直しを頼んだ)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relaunching: bool,
+    /// TaskNew・Tasks・Task の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Vec<crate::task::TaskRec>>,
 }
 
 impl Response {
