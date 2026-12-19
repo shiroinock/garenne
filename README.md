@@ -166,7 +166,7 @@ garenne decision show d-k3x9q2                                           # 決�
 
 ### シェルのペインで立てたエージェント
 
-画面のシェルのペインで人が `claude` や `codex` と打っても、garenne につながる。画面はシェルを立てる前に `garenne shell-setup` を呼び、`claude`・`codex` のラッパー(`<データの置き場>/wrap/bin`)を `PATH` の先頭に置く。zsh では `ZDOTDIR` を差し替え、ユーザーの `.zshenv` を読んだうえで、最初のプロンプトの前にラッパーのフォルダを `PATH` の先頭に戻す(`.zshrc` などが `PATH` を並べ直しても、ラッパーが先に来るように)。
+画面のシェルのペインで人が `claude` や `codex` と打っても、garenne につながる。画面はシェルを立てる前に `garenne shell-setup` を呼び、`claude`・`codex` のラッパー(`<データの置き場>/wrap/bin`)を `PATH` の先頭に置く。その次に、画面が使っている `garenne` を呼ぶ台本のフォルダ(`<データの置き場>/wrap/cli/<garenne の場所ごとの印>`)も置く(人がペインで `garenne` を打てるように。画面の `garenne` ごとに分けるので、ペインの中から立てた開発版の画面が、ほかの画面のペインの `garenne` を差し替えない。指す先が消えていれば、立て直すよう案内して 127 で終わる)。画面が PATH から `garenne` を探すときは、`<データの置き場>/wrap` の下を飛ばす(ペインの中から立てた開発版の画面が、ペインを開いた画面の `garenne` を拾わないように)。zsh では `ZDOTDIR` を差し替え、ユーザーの `.zshenv` を読んだうえで、最初のプロンプトの前にラッパーのフォルダと `garenne` の台本のフォルダ(`GARENNE_CLI_DIR`)を `PATH` の先頭に戻す(`.zshrc` などが `PATH` を並べ直しても、ラッパーが先に来るように)。
 
 - ラッパー(`garenne wrap <claude|codex> <引数…>`)は、本体に届け出て、セッションの ID と状態の印をもらう。`garenne-pty` は、シェルのセッション(子に渡した `GARENNE_PTY_SESSION`)に印を付ける。ラッパーは本物を、garenne の mod(Claude Code)や hook(Codex)を付けて立て、`GARENNE_SESSION_ID`・`GARENNE_STATUS_TOKEN`・`GARENNE_AGENT` を渡す。`garenne sessions` と画面の一覧に、ほかのセッションと同じく出る。
 - 本物が終わったら、ラッパーが本体に知らせ、シェルのセッションから印と状態を外す。終了コードは本物のものを返す。
@@ -184,7 +184,7 @@ garenne decision show d-k3x9q2                                           # 決�
 - 1つのシェルのペインで garenne につながるエージェントは1つだけ(状態の印は持ち手のセッションに1つ)。動いているあいだに同じペインでもう1つ立てると、2つ目は知らせを出して、つながずに本物をそのまま立てる。終わったときは、自分の付けた印だけを外す。
 - Codex は、本体と同じ `CODEX_HOME` のときだけつなぐ(声かけは本体の環境で `codex queue` を呼んで積むため)。
 - 端末からのシグナル(Ctrl+C など)は本物が自分で受け、ラッパーは本物が終わるのを見届けるまで残る。ほかのプロセスがラッパーに送ったシグナル(SIGINT・SIGQUIT・SIGHUP・SIGTERM)は本物に回す。
-- 本体と、本体が立てるエージェントには、ラッパーの印(`GARENNE_WRAP_DIR`・`GARENNE_PTY_SESSION`)を受け継がせず、`PATH` からラッパーのフォルダを外す(ペインで `garenne start` を呼んでも、本体の `codex queue` も、ラッパーを通らない)。
+- 本体と、本体が立てるエージェントには、ラッパーの印(`GARENNE_WRAP_DIR`・`GARENNE_CLI_DIR`・`GARENNE_PTY_SESSION`)を受け継がせず、`PATH` からラッパーのフォルダと `garenne` の台本のフォルダを外す(ペインで `garenne start` を呼んでも、本体の `codex queue` も、ラッパーを通らない)。
 - 本体や持ち手が答えないときは待ち続けない(届け出は 10 秒、終わりの知らせは 3 秒まで)。ラッパーが殺されて(`kill -9` など)印が残っても、次に一覧を出すときか、同じペインの次の届け出で、ラッパーがもういないことを確かめて片付ける。
 - 試作の限界:この版より前の `garenne-pty` が動いたままだと、シェルに `GARENNE_PTY_SESSION` が渡らないので、ラッパーはつながずに本物を立てる(持ち手を立て直すと、つながる)。ラッパーを通らずに立てたもの(絶対パスで呼んだもの)は見つけない。zsh のほかのシェルは、`PATH` の先頭に置くだけ(rc が並べ直すと、本物が先に来る)。
 

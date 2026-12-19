@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 pub const PTY_SESSION_ENV: &str = "GARENNE_PTY_SESSION";
 /// ラッパーを置いたフォルダ(本物を探すとき、ここを飛ばす)
 pub const WRAP_DIR_ENV: &str = "GARENNE_WRAP_DIR";
+/// ペインで garenne を打てるように、画面の garenne を呼ぶ台本を置くフォルダ(画面の garenne ごと)
+pub const CLI_DIR_ENV: &str = "GARENNE_CLI_DIR";
 /// 持ち手のセッションの端末の名前(持ち手が子に渡す)
 pub const PTY_TTY_ENV: &str = "GARENNE_PTY_TTY";
 /// zsh の ZDOTDIR を、garenne のものに差し替える前の値
@@ -223,6 +225,31 @@ fn codex_has_hooks() -> bool {
 
 /// 画面がシェルのペインを立てる前に呼ぶ:ラッパーと zsh の読み込みの仕掛けを `<データの置き場>/wrap` に書き、
 /// シェルに渡す環境(差し替えるものだけ)を返す
+/// garenne の場所ごとのフォルダの名前(場所の文字の FNV-1a。版をまたいでも同じになるように、自前で計算する)
+fn exe_key(exe: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in exe.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Nix の wrapProgram が包んだもの(`<bin>/.garenne-wrapped`)なら、包んだ側(`<bin>/garenne`)を返す(包んだ側が足す
+/// PATH の git・gh などを、ラッパーから呼んだときにも受け継ぐように)。そうでなければ、そのまま
+fn nix_wrapper(exe: &Path) -> std::path::PathBuf {
+    let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if let Some(inner) = name.strip_prefix('.').and_then(|n| n.strip_suffix("-wrapped"))
+        && let Some(dir) = exe.parent()
+    {
+        let outer = dir.join(inner);
+        if outer.is_file() {
+            return outer;
+        }
+    }
+    exe.to_path_buf()
+}
+
 pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
     let root = data.join("wrap");
     let bin = root.join("bin");
@@ -230,7 +257,7 @@ pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
     for d in [&root, &bin, &zsh] {
         garenne_pty::create_private_dir(d)?;
     }
-    let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let exe = nix_wrapper(&exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf()));
     let exe_s = exe.to_str().context("garenne の場所が UTF-8 でない")?;
     for a in AGENTS {
         // garenne が見つからない(更新して古い版を消した、など)ときは、ラッパーのフォルダを PATH から外して本物を立てる
@@ -246,13 +273,28 @@ pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
         );
         write_if_changed(&bin.join(a.name()), &script, 0o755)?;
     }
+    // garenne 自身も置く(人がシェルのペインで garenne を打てるように。画面が使っているのと同じもの)。画面の
+    // garenne ごとのフォルダに置く(ペインの中から立てた開発版の画面が、ほかの画面のペインの garenne を差し替えないように)
+    let cli = root.join("cli").join(exe_key(exe_s));
+    garenne_pty::create_private_dir(&root.join("cli"))?;
+    garenne_pty::create_private_dir(&cli)?;
+    let me = format!(
+        "#!/bin/sh\n# garenne の CLI(garenne が書く。手で変えても、画面を立てるたびに書き直す)\n\
+         g={}\nif [ -x \"$g\" ]; then exec \"$g\" \"$@\"; fi\n\
+         echo \"garenne: $g が無い(更新して古い版が消えた?)。画面を立て直す\" >&2\nexit 127\n",
+        sh_quote(exe_s)
+    );
+    write_if_changed(&cli.join("garenne"), &me, 0o755)?;
     write_if_changed(&zsh.join(".zshenv"), ZSHENV, 0o644)?;
     let bin_s = bin.to_str().context("データの置き場が UTF-8 でない")?.to_string();
     let mut env = BTreeMap::new();
     env.insert(WRAP_DIR_ENV.into(), bin_s.clone());
     let path = std::env::var("PATH").unwrap_or_default();
     let rest: Vec<&str> = path.split(':').filter(|p| !p.is_empty() && *p != bin_s).collect();
-    env.insert("PATH".into(), std::iter::once(bin_s.as_str()).chain(rest).collect::<Vec<_>>().join(":"));
+    let cli_s = cli.to_str().context("データの置き場が UTF-8 でない")?.to_string();
+    env.insert(CLI_DIR_ENV.into(), cli_s.clone());
+    let rest: Vec<&str> = rest.into_iter().filter(|p| *p != cli_s).collect();
+    env.insert("PATH".into(), [bin_s.as_str(), cli_s.as_str()].into_iter().chain(rest).collect::<Vec<_>>().join(":"));
     // zsh は rc で PATH を並べ直すことが多いので、ZDOTDIR を差し替えて、最初のプロンプトの前にラッパーを先頭に戻す
     if let Ok(orig) = std::env::var("ZDOTDIR") {
         env.insert(ZDOTDIR_ORIG_ENV.into(), orig);
@@ -273,7 +315,7 @@ unset GARENNE_ZDOTDIR_ORIG
 [[ -r ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
 if [[ -o interactive && -n $GARENNE_WRAP_DIR ]]; then
   _garenne_wrap_path() {
-    path=("$GARENNE_WRAP_DIR" ${path:#$GARENNE_WRAP_DIR})
+    path=("$GARENNE_WRAP_DIR" ${GARENNE_CLI_DIR:+"$GARENNE_CLI_DIR"} ${${path:#$GARENNE_WRAP_DIR}:#$GARENNE_CLI_DIR})
     precmd_functions=(${precmd_functions:#_garenne_wrap_path})
     unfunction _garenne_wrap_path
   }
@@ -840,13 +882,42 @@ mod tests {
     fn setup_writes_wrappers() {
         let t = std::env::temp_dir().join(format!("garenne-wrap-setup-{}", std::process::id()));
         std::fs::create_dir_all(&t).unwrap();
-        let env = setup(&t, Path::new("/bin/echo")).unwrap();
+        // Linux の Nix のビルドの中には /bin/echo が無いので、引数をそのまま出す台本を置く
+        let fake = t.join("fake-garenne");
+        std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$*\"\n").unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let fake = fake.canonicalize().unwrap();
+        let env = setup(&t, &fake).unwrap();
         let bin = t.join("wrap/bin");
         assert_eq!(env[WRAP_DIR_ENV], bin.to_str().unwrap());
         assert!(env["PATH"].starts_with(bin.to_str().unwrap()));
         let s = std::fs::read_to_string(bin.join("claude")).unwrap();
-        assert!(s.contains("g='/bin/echo'") && s.contains("exec \"$g\" wrap claude \"$@\""), "{s}");
+        assert!(s.contains(&format!("g='{}'", fake.display())) && s.contains("exec \"$g\" wrap claude \"$@\""), "{s}");
         assert!(t.join("wrap/zsh/.zshenv").is_file());
+        // garenne 自身も、画面の garenne ごとのフォルダに置き、そのまま引数を渡す。PATH ではラッパーの次に来る
+        let cli = t.join("wrap/cli").join(exe_key(fake.to_str().unwrap()));
+        let out = std::process::Command::new(cli.join("garenne")).args(["a b", "c"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "a b c\n");
+        let path: Vec<&str> = env["PATH"].split(':').collect();
+        assert_eq!(&path[..2], [bin.to_str().unwrap(), cli.to_str().unwrap()]);
+        assert!(!bin.join("garenne").exists());
+        assert_eq!(env[CLI_DIR_ENV], cli.to_str().unwrap());
+        // 別の garenne の画面は、別のフォルダに置く
+        assert_ne!(exe_key("/a/garenne"), exe_key("/b/garenne"));
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn nix_wrapped_programs_are_called_through_their_wrapper() {
+        let t = std::env::temp_dir().join(format!("garenne-wrap-nix-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let inner = t.join(".garenne-wrapped");
+        std::fs::write(&inner, "").unwrap();
+        // 包んだ側が無ければ、そのまま
+        assert_eq!(nix_wrapper(&inner), inner);
+        std::fs::write(t.join("garenne"), "").unwrap();
+        assert_eq!(nix_wrapper(&inner), t.join("garenne"));
+        assert_eq!(nix_wrapper(&t.join("garenne")), t.join("garenne"));
         std::fs::remove_dir_all(&t).unwrap();
     }
 }
