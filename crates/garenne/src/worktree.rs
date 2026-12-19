@@ -236,7 +236,8 @@ impl Repo {
                 return Ok(slot);
             }
         }
-        let n = (1..).find(|n| !taken.contains(n)).unwrap();
+        // 開いているタスクの枠は、フォルダが消えていても番号を使わない(同じ所に別のタスクを作らないように)
+        let n = (1..).find(|n| !taken.contains(n) && !used.contains(&dir.join(format!("slot-{n}")))).unwrap();
         let slot = dir.join(format!("slot-{n}"));
         let s = slot.to_str().context("枠の場所が UTF-8 でない")?;
         // 人が手で消した枠が git に登録されたまま残っていると足せないので、先に掃除する
@@ -435,6 +436,10 @@ mod tests {
         assert_eq!(r.prepare_slot(&root, &BTreeSet::new(), "tester/c-3", "main").unwrap(), s2);
         // 空きが無ければ、消された slot-1 を作り直す(git に登録が残っていても)
         assert_eq!(r.prepare_slot(&root, &[s2.clone()].into(), "tester/d-4", "main").unwrap(), s1);
+        // 開いているタスクの枠が消されていても、その番号には作らない
+        std::fs::remove_dir_all(&s1).unwrap();
+        let s3 = r.prepare_slot(&root, &[s1.clone(), s2.clone()].into(), "tester/e-5", "main").unwrap();
+        assert_eq!(s3, root.join("proj/slot-3"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

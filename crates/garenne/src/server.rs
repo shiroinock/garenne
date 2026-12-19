@@ -756,13 +756,29 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
             let slots = core.slots.lock().await;
             // 開いているタスクの枠と、止まっていないセッションが中で動いている枠は使わない
             let mut used = with_tasks(core, |t| Ok(t.used_worktrees())).await?;
-            let busy: Vec<std::path::PathBuf> = with_sessions(core, |s, _| {
-                Ok(s.all().filter(|r| !r.stopped).map(|r| std::path::PathBuf::from(&r.cwd)).collect())
+            // 枠の置き場の中で、止まっていない記録のセッションのうち、自分で終わったと分かったものは数えない
+            // (終わっても止まった印が付かないので、記録だけで数えると、その枠がずっと使い回されなくなる)
+            let root = worktree::root()?;
+            let root_c = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+            let root2 = root.clone();
+            let near: Vec<crate::session::SessionRec> = with_sessions(core, move |s, _| {
+                Ok(s.all()
+                    .filter(|r| {
+                        !r.stopped && (Path::new(&r.cwd).starts_with(&root2) || Path::new(&r.cwd).starts_with(&root_c))
+                    })
+                    .cloned()
+                    .collect())
             })
             .await?;
+            let mut busy: Vec<std::path::PathBuf> = Vec::new();
+            for r in near {
+                // 聞けないものは、動いているとみなす(動いているセッションの枠を使わないように)
+                if !matches!(agent_running(core, &r).await, Ok(false)) {
+                    busy.push(std::fs::canonicalize(&r.cwd).unwrap_or_else(|_| r.cwd.clone().into()));
+                }
+            }
             let title3 = title.clone();
             let prepared = tokio::task::spawn_blocking(move || -> Result<crate::task::Created> {
-                let root = worktree::root()?;
                 let dir = repo.slots_dir(&root)?;
                 for cwd in busy {
                     // セッションの作業フォルダが枠の中なら、その枠を使っているとみなす
