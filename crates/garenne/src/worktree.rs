@@ -389,7 +389,7 @@ fn owner_repo(url: &str) -> Option<(String, String)> {
 /// 片付けの前に確かめる、枠に残った変更
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Leftovers {
-    /// 変更のあるファイル(`git status --porcelain` の行)と、途中の操作(rebase など)
+    /// 変更のあるファイル(`git status --porcelain` の行)と、途中の操作(rebase など)。多ければ頭の分だけ
     pub dirty: Vec<String>,
     /// どこにも届いていない commit(`<短い SHA> <題>`。多ければ頭の分だけ)
     pub unpushed: Vec<String>,
@@ -417,21 +417,33 @@ fn in_progress(slot: &Path) -> Vec<&'static str> {
         .collect()
 }
 
+/// origin を取り直した結果
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Synced {
+    /// origin を取ってこられた(origin のブランチを、届いた先に数えてよい)。origin が無ければ true
+    pub remotes: bool,
+    /// 手元に無く、取ってこられなかった、マージされた PR の番号
+    pub missing: Vec<u64>,
+}
+
 /// origin を取ってきて、消えたブランチの参照を落とす。マージされた PR の head(`merged` の (番号, head))が
-/// 手元に無ければ、`refs/pull/<番号>/head` を取ってくる。origin を取ってこられたか(リモートのブランチを
-/// 届いた先に数えてよいか)を返す。origin が無ければ、数えるリモートのブランチも無いので true
-pub fn sync_origin(dir: &Path, merged: &[(u64, String)]) -> bool {
+/// 手元に無ければ、`refs/pull/<番号>/head` を取ってくる
+pub fn sync_origin(dir: &Path, merged: &[(u64, String)]) -> Synced {
     if git(dir, &["remote", "get-url", "origin"]).is_err() {
-        return true;
+        return Synced { remotes: true, missing: Vec::new() };
     }
-    let ok = git_within(dir, &["fetch", "--quiet", "--prune", "origin"], Some(NETWORK_TIMEOUT)).is_ok();
+    let remotes = git_within(dir, &["fetch", "--quiet", "--prune", "origin"], Some(NETWORK_TIMEOUT)).is_ok();
+    let mut missing = Vec::new();
     for (n, head) in merged {
         if !has_commit(dir, head) {
             let r = format!("refs/pull/{n}/head");
             let _ = git_within(dir, &["fetch", "--quiet", "origin", &r], Some(NETWORK_TIMEOUT));
+            if !has_commit(dir, head) {
+                missing.push(*n);
+            }
         }
     }
-    ok
+    Synced { remotes, missing }
 }
 
 fn has_commit(dir: &Path, r: &str) -> bool {
@@ -497,13 +509,16 @@ pub fn leftovers(
         h.update(b"\n");
     }
     let digest = h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let mut unpushed = all;
-    if unpushed.len() > 20 {
-        let more = unpushed.len() - 20;
-        unpushed.truncate(20);
-        unpushed.push(format!("(ほか {more} 個)"));
-    }
-    Ok(Leftovers { dirty, unpushed, digest })
+    // 出すのは頭の分だけ(知らせの本文が長くなりすぎないように。印は全部で作ってある)
+    let cap = |mut v: Vec<String>| {
+        if v.len() > 20 {
+            let more = v.len() - 20;
+            v.truncate(20);
+            v.push(format!("(ほか {more} 個)"));
+        }
+        v
+    };
+    Ok(Leftovers { dirty: cap(dirty), unpushed: cap(all), digest })
 }
 
 /// `p` の中身を印に入れる。フォルダ(追跡していない入れ子のリポジトリなど)は、中をたどって、名前と中身を入れる。
@@ -712,7 +727,7 @@ mod tests {
         // squash でマージされてリモートの枝が消えた(手元にはまだ古い参照がある)。取り直すと、古い参照は数えない
         git(&origin, &["branch", "-D", b]).unwrap();
         assert!(leftovers(&s1, true, b, &start, &[], true).unwrap().is_empty());
-        assert!(sync_origin(&s1, &[]));
+        assert_eq!(sync_origin(&s1, &[]), Synced { remotes: true, missing: vec![] });
         let head = git(&s1, &["rev-parse", "HEAD"]).unwrap();
         assert_eq!(leftovers(&s1, true, b, &start, &[], true).unwrap().digest, l1.digest);
         assert!(leftovers(&s1, true, b, &start, &[&head], true).unwrap().is_empty());
@@ -872,11 +887,22 @@ mod tests {
         let fake = d.join("fake-git");
         std::fs::write(&fake, "#!/bin/sh\n(sleep 30) &\necho done\n").unwrap();
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let t = std::time::Instant::now();
-        // ほかの試しと並ぶので、GARENNE_GIT を変えずに直に呼ぶ
-        let got = run_git(fake.as_os_str(), &d, &["fetch"], Some(std::time::Duration::from_secs(2)));
-        assert_eq!(got.unwrap(), "done");
-        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        // ほかの試しと並ぶので、GARENNE_GIT を変えずに直に呼ぶ。書いた直後のスクリプトは、ほかの試しの fork が
+        // 書き込みの口を持っているあいだ起こせない(Text file busy)ので、起こせなければ少し待ってやり直す
+        let mut tries = 0;
+        let (got, took) = loop {
+            let t = std::time::Instant::now();
+            let got = run_git(fake.as_os_str(), &d, &["fetch"], Some(std::time::Duration::from_secs(2)));
+            match got {
+                Err(e) if tries < 5 && e.to_string().contains("動かせない") => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                got => break (got, t.elapsed()),
+            }
+        };
+        assert_eq!(got.map_err(|e| format!("{e:#}")).unwrap(), "done");
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

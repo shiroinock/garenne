@@ -42,6 +42,8 @@ struct Core {
     tasks: Mutex<crate::task::Tasks>,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
     slots: tokio::sync::Mutex<()>,
+    /// PR の状態の聞き直しを1つずつにする鍵(先に聞いた古い様子が、あとに聞いた新しい様子を上書きしないように)
+    refreshing: tokio::sync::Mutex<()>,
 }
 
 /// 立て直しの頼みを、ほかの頼みより先に置いておく時間(ラッパーが取りに来ないまま残ったものを、これを過ぎたら上書きできる)
@@ -351,11 +353,17 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         relaunch: Default::default(),
         tasks: Mutex::new(tasks),
         slots: tokio::sync::Mutex::new(()),
+        refreshing: tokio::sync::Mutex::new(()),
     });
     // 立てる途中で止まったタスクは、持ち手に聞いてから片付ける(待たずに頼みを受け始める)
     if !stale_tasks.is_empty() {
         let c = core.clone();
         tokio::spawn(async move { settle_tasks(&c, stale_tasks).await });
+    }
+    // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける
+    if let Some(every) = task_poll_interval() {
+        let c = core.clone();
+        tokio::spawn(async move { watch_tasks(c, every).await });
     }
     // 記録にある持ち手と、これから立てる既定の持ち手を見張る(終わったセッションの役を、一覧を待たずに外すため)
     {
@@ -936,7 +944,18 @@ fn gh_dir(t: &crate::task::TaskRec) -> std::path::PathBuf {
 
 /// 結び付いた PR(開いているか閉じたもの)の状態を GitHub に聞き直す。聞けないものがあれば失敗にする
 async fn refresh_prs(core: &Arc<Core>, id: &str) -> Result<crate::task::TaskRec> {
+    let (rec, errs) = refresh_some(core, id).await?;
+    if !errs.is_empty() {
+        bail!("PR の状態を GitHub に聞けない:\n- {}", errs.join("\n- "));
+    }
+    Ok(rec)
+}
+
+/// 結び付いた PR の状態を GitHub に聞き直し、聞けたものだけ記録に入れる。聞けなかったものの理由も返す
+/// (1つの PR を聞けなくても、ほかの PR の様子は捨てない)。聞いてから記録するまでを1つずつにする
+async fn refresh_some(core: &Arc<Core>, id: &str) -> Result<(crate::task::TaskRec, Vec<String>)> {
     use crate::task::PrState;
+    let _one = core.refreshing.lock().await;
     let t = open_task(core, id).await?;
     let dir = gh_dir(&t);
     let ask: Vec<(u32, String)> = t
@@ -945,22 +964,27 @@ async fn refresh_prs(core: &Arc<Core>, id: &str) -> Result<crate::task::TaskRec>
         .filter(|p| matches!(p.state, PrState::Open | PrState::Closed))
         .filter_map(|p| p.url.clone().map(|u| (p.n, u)))
         .collect();
-    let seen = tokio::task::spawn_blocking(move || {
-        ask.into_iter().map(|(n, url)| crate::worktree::gh_pr(&dir, &url).map(|g| (n, g))).collect::<Result<Vec<_>>>()
+    let got = tokio::task::spawn_blocking(move || {
+        ask.into_iter().map(|(n, url)| (n, crate::worktree::gh_pr(&dir, &url))).collect::<Vec<_>>()
     })
-    .await??;
+    .await?;
+    let mut errs = Vec::new();
+    let mut seen = Vec::new();
+    for (n, g) in got {
+        match g {
+            Ok(g) => seen.push((n, g)),
+            Err(e) => errs.push(format!("PR {n}: {e:#}")),
+        }
+    }
     let id = id.to_string();
-    with_tasks(core, move |t| {
-        let mut rec = None;
+    let rec = with_tasks(core, move |t| {
         for (n, g) in seen {
-            rec = Some(t.seen(&id, n, g.state, g.head)?);
+            t.seen(&id, n, g.state, g.head)?;
         }
-        match rec {
-            Some(r) => Ok(r),
-            None => t.get(&id).cloned().context("タスクが無い"),
-        }
+        t.get(&id).cloned().context("タスクが無い")
     })
-    .await
+    .await?;
+    Ok((rec, errs))
 }
 
 /// タスクに頼む(出す予定の PR・完了・片付け)
@@ -986,7 +1010,7 @@ async fn task_act(
     let id2 = id.to_string();
     match act {
         TaskAct::Refresh => return refresh_prs(core, id).await,
-        TaskAct::Clean => return clean_task(core, id, from).await,
+        TaskAct::Clean => return clean_task(core, id, from, false).await,
         _ => {}
     }
     // GitHub に聞くものは、先に聞いておく(ネットワークに出るものを、鍵の外でする)
@@ -1014,7 +1038,7 @@ async fn task_act(
     let remotes = match &act {
         TaskAct::Discard => {
             let t = refresh_prs(core, id).await?;
-            sync_of(&t).await?
+            sync_of(&t).await?.remotes
         }
         _ => false,
     };
@@ -1083,9 +1107,9 @@ fn leftover_inputs(t: &crate::task::TaskRec) -> (std::path::PathBuf, bool, Vec<(
     (dir, worktree, merged)
 }
 
-/// origin を取り直す(消えたブランチの参照を落とし、マージされた PR の head を取ってくる)。origin のブランチを
-/// 届いた先に数えてよいかを返す。ネットワークに出るので、枠の鍵の外で呼ぶ
-async fn sync_of(t: &crate::task::TaskRec) -> Result<bool> {
+/// origin を取り直す(消えたブランチの参照を落とし、マージされた PR の head を取ってくる)。ネットワークに
+/// 出るので、枠の鍵の外で呼ぶ
+async fn sync_of(t: &crate::task::TaskRec) -> Result<crate::worktree::Synced> {
     let (dir, _, merged) = leftover_inputs(t);
     Ok(tokio::task::spawn_blocking(move || crate::worktree::sync_origin(&dir, &merged)).await?)
 }
@@ -1106,10 +1130,22 @@ async fn leftovers_of(t: &crate::task::TaskRec, remotes: bool) -> Result<crate::
 /// タスクのセッションを止め、もう一度残った変更を確かめて、ブランチを消して枠を空け、タスクを終わりにする。
 /// 断りうる確かめは、できるだけセッションを止める前にする(断ったときに、リードのいないタスクを残さないように)。
 /// 止めたあとに断るときは、そう伝える。頼んだのがタスクの中のセッションなら、答えを返したあとに止める
-async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<crate::task::TaskRec> {
-    // ネットワークに出る聞き直しと取り直しは、枠の鍵の外でする
-    let t = refresh_prs(core, id).await?;
-    let remotes = sync_of(&t).await?;
+async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool) -> Result<crate::task::TaskRec> {
+    // ネットワークに出る聞き直しと取り直しは、枠の鍵の外でする。見張りが頼むときは、どちらかに失敗したら
+    // 一時の失敗として断る(origin のブランチを数えられないまま、届いた commit を残った変更として聞かないように)
+    let t = match refresh_prs(core, id).await {
+        Err(e) if auto => return Err(Transient(GH_UNREACHABLE, format!("{e:#}")).into()),
+        r => r?,
+    };
+    let synced = sync_of(&t).await?;
+    if auto && !synced.remotes {
+        return Err(Transient("origin から取ってこられない", String::new()).into());
+    }
+    if auto && !synced.missing.is_empty() {
+        let n: Vec<String> = synced.missing.iter().map(|n| format!("PR {n}")).collect();
+        return Err(Transient("マージされた PR の head を取ってこられない", n.join("・")).into());
+    }
+    let remotes = synced.remotes;
     let slots = core.slots.lock().await;
     let t = open_task(core, id).await?;
     let blockers = t.blockers();
@@ -1174,17 +1210,36 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<
             bail!("枠 {} の中で、ほかのセッション {} が動いている。止めてから片付けを頼む", t.worktree, r.id);
         }
     }
-    // 止める(頼んだセッションは最後)
+    // 見張りが頼んだときは、止める直前にもう一度、タスクのセッションが待っているかを確かめる(聞き直しのあいだに
+    // 動き出したセッションを、作業の途中で止めないように)
+    if auto && task_busy(core, &t).await {
+        return Err(Transient("タスクのセッションが動いている", String::new()).into());
+    }
+    // 止める(リードは、頼んだセッションでなければ最後。途中で断っても、リードのいないタスクを残さないように。
+    // 頼んだセッションは、答えを返したあと)
+    running.sort_by_key(|r| t.lead.as_deref() == Some(r.as_str()));
     let mut later = None;
+    let mut stopped_any = false;
     for r in running {
         if from.as_deref() == Some(r.as_str()) {
             later = Some(r);
             continue;
         }
+        // 見張りが頼んだときは、止める直前にもう一度確かめる(ほかのセッションを止めているあいだに動き出した
+        // セッションを、作業の途中で止めないように)。まだどれも止めていなければ、次の見張りに回すだけ
+        if auto && session_busy(core, &r).await {
+            if !stopped_any {
+                return Err(Transient("タスクのセッションが動いている", String::new()).into());
+            }
+            return Err(
+                anyhow::anyhow!("タスクのセッション {r} が動き出したので、止めずにおいた").context(after_stop(id))
+            );
+        }
         Box::pin(sessions_op(core, Op::Stop { id: r.clone() }, None))
             .await
             .with_context(|| format!("タスクのセッション {r} を止められない"))
             .with_context(|| after_stop(id))?;
+        stopped_any = true;
     }
     // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない
     let freed = async {
@@ -1216,6 +1271,362 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<
         });
     }
     Ok(rec)
+}
+
+/// タスクを見張る間(`GARENNE_TASK_POLL_MS`。既定は 5 分、0 なら見張らない)
+fn task_poll_interval() -> Option<Duration> {
+    let ms = match std::env::var("GARENNE_TASK_POLL_MS") {
+        Ok(v) => match v.trim().parse::<u64>() {
+            Ok(n) => n,
+            Err(_) => {
+                eprintln!("garenne: GARENNE_TASK_POLL_MS が数でない({v:?})。既定の 5 分にする");
+                300_000
+            }
+        },
+        Err(_) => 300_000,
+    };
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// 見張りが知らせたこと(同じことを何度も知らせないように)。(種類, タスク, PR の番号) から、知らせた中身へ
+type Told = std::collections::HashMap<(&'static str, String, u32), String>;
+
+/// 開いているタスクを `every` ごとに見張る:結び付いた PR の状態を GitHub に聞き直し、マージされずに閉じた
+/// PR があれば、置き換えるか取りやめるかをリード(いなければ窓口)に聞き、片付けの条件が揃えば片付ける
+/// (設計の文書の「3.」の「束ね役を本体にした理由」)
+async fn watch_tasks(core: Arc<Core>, every: Duration) {
+    let mut told = Told::new();
+    loop {
+        tokio::time::sleep(every).await;
+        let open = match with_tasks(&core, |t| {
+            Ok(t.all().filter(|t| !t.closed && (!t.prs.is_empty() || t.done)).cloned().collect::<Vec<_>>())
+        })
+        .await
+        {
+            Ok(v) => v,
+            // 読めなかった回は飛ばす(覚えを捨てて、同じことを知らせ直さないように)
+            Err(e) => {
+                eprintln!("garenne: タスクの記録を読めないので、この見張りは飛ばす: {e:#}");
+                continue;
+            }
+        };
+        // 終わったタスクの覚えは捨てる
+        told.retain(|(_, id, _), _| open.iter().any(|t| &t.id == id));
+        for t in open {
+            watch_task(&core, t, &mut told).await;
+        }
+    }
+}
+
+async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) {
+    use crate::proto::Kind;
+    use crate::task::PrState;
+    let id = t.id.clone();
+    let linked = t.prs.iter().any(|p| matches!(p.state, PrState::Open | PrState::Closed) && p.url.is_some());
+    let mut failed = false;
+    let t = if linked {
+        match refresh_some(core, &id).await {
+            Ok((r, errs)) => {
+                // 聞けないのは、記録にだけ1度残す(gh の認証が切れた、など。直れば続きから見張る)
+                let key = ("refresh", id.clone(), 0);
+                if errs.is_empty() {
+                    told.remove(&key);
+                } else {
+                    failed = true;
+                    let msg = errs.join("; ");
+                    if told.get(&key) != Some(&msg) {
+                        eprintln!("garenne: タスク {id} の PR の状態を GitHub に聞けない: {msg}");
+                        told.insert(key, msg);
+                    }
+                }
+                r
+            }
+            Err(e) => {
+                eprintln!("garenne: タスク {id} を見張れない: {e:#}");
+                return;
+            }
+        }
+    } else {
+        t
+    };
+    if t.closed {
+        return;
+    }
+    // 閉じたままでなくなった PR(答えた・開き直された)の覚えは捨てる(また閉じたら、聞き直す)
+    told.retain(|(k, i, n), _| {
+        !(*k == "closed" && i == &id && !t.prs.iter().any(|p| p.n == *n && p.state == PrState::Closed))
+    });
+    let closed: Vec<_> = t.prs.iter().filter(|p| p.state == PrState::Closed).collect();
+    let to = if closed.is_empty() && !t.blockers().is_empty() { None } else { contact(core, &t).await };
+    for p in closed {
+        // 知らせた相手が今の宛て先なら、知らせ直さない(相手が答えずに終わったら、今の宛て先に知らせ直す)
+        let key = ("closed", id.clone(), p.n);
+        let Some(to) = &to else { break };
+        if told.get(&key) == Some(to) {
+            continue;
+        }
+        let n = p.n;
+        let body = format!(
+            "タスク {id}「{}」の PR {n}({})が、マージされずに閉じた。置き換えるなら `garenne task pr answer {n} --task {id} --replace-with <題>`、取りやめるなら `garenne task pr answer {n} --task {id} --cancel` で答える。答えるまで、タスクは片付けない。",
+            t.title,
+            p.url.as_deref().unwrap_or("-")
+        );
+        if tell(core, &t, to, Kind::Question, body).await {
+            told.insert(key, to.clone());
+        }
+    }
+    // 聞けなかった PR があるうちは、片付けない(片付けの中でも聞き直して断るので、知らせが重ならないように)
+    // 見送りの数は、続けて見送ったときだけ数える(片付けを試さなかった見張りで、数え直す)
+    // GitHub に聞けないあいだも、見送りとして数える(gh の認証が切れたままでも、黙って止まり続けないように)
+    if failed {
+        let why = told.get(&("refresh", id.clone(), 0)).cloned().unwrap_or_default();
+        let to = match to {
+            Some(t) => Some(t),
+            None => contact(core, &t).await,
+        };
+        put_off(core, &t, told, to.as_deref(), GH_UNREACHABLE, &why).await;
+        return;
+    }
+    if !t.blockers().is_empty() {
+        reset_put_off(told, &id);
+        return;
+    }
+    // 本体が自分で片付けるのは、完了と決めたタスクか、PR を1つでも作ったタスクだけ(予定を取りやめただけの
+    // タスクは、計画を考え直している途中かもしれないので、リードか人が片付けを頼む)
+    if !t.done && !t.prs.iter().any(|p| p.url.is_some()) {
+        reset_put_off(told, &id);
+        return;
+    }
+    // 子のタスクが開いているあいだは片付けない(子のタスクの報告は、このタスクのリードに届くので)
+    let id2 = id.clone();
+    let children = with_tasks(core, move |ts| {
+        Ok(ts.all().filter(|c| !c.closed && c.parent.as_deref() == Some(id2.as_str())).count())
+    })
+    .await
+    .unwrap_or(1);
+    if children > 0 {
+        put_off(core, &t, told, to.as_deref(), "子のタスクが開いている", "").await;
+        return;
+    }
+    // タスクのセッションが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)
+    if task_busy(core, &t).await {
+        put_off(core, &t, told, to.as_deref(), "タスクのセッションが動いている", "").await;
+        return;
+    }
+    match clean_task(core, &id, None, true).await {
+        Ok(rec) => {
+            told.retain(|(_, i, _), _| i != &id);
+            // 窓口に知らせる(リードは片付けで止めたので)。窓口がいなければ、記録(`garenne task list`)に残るだけ
+            if let Ok(desk) = holder_of(core, crate::session::Role::Desk).await {
+                let body = format!("タスク {id}「{}」を、本体が片付けた。枠 {} は空いた。", rec.title, rec.worktree);
+                if let Err(e) = core_notify(core, desk, Kind::Info, body).await {
+                    eprintln!("garenne: タスク {id} を片付けたことを、窓口に知らせられない: {e:#}");
+                }
+            }
+        }
+        Err(e) => {
+            // 一時のこと(GitHub や origin に届かない、リードが動いている)は、記録に残して次の見張りでやり直す
+            if let Some(tr) = e.downcast_ref::<Transient>() {
+                put_off(core, &t, told, to.as_deref(), tr.0, &tr.1).await;
+                return;
+            }
+            reset_put_off(told, &id);
+            // ほかの頼みが先に片付けたなら、何も言わない
+            let id2 = id.clone();
+            if with_tasks(core, move |t| Ok(t.get(&id2).is_none_or(|r| r.closed))).await.unwrap_or(false) {
+                return;
+            }
+            // 片付けられない理由(残った変更など)は、中身か宛て先が変わったときだけ知らせる
+            let msg = format!("{e:#}");
+            let key = ("clean", id.clone(), 0);
+            // 宛て先は選び直す(片付けが止めたリードに送らないように)
+            let to = contact(core, &t).await;
+            let Some(to) = &to else {
+                eprintln!("garenne: タスク {id} を片付けられないが、知らせる先(リードか窓口)が無い: {msg}");
+                return;
+            };
+            let mark = format!("{to}\n{msg}");
+            if told.get(&key) == Some(&mark) {
+                return;
+            }
+            let body = format!(
+                "タスク {id}「{}」の PR がどれも片付けられる状態になったので、本体が片付けようとしたが、できなかった:\n{msg}",
+                t.title
+            );
+            if tell(core, &t, to, Kind::Question, body).await {
+                told.insert(key, mark);
+            }
+        }
+    }
+}
+
+/// 見張りの片付けを、次の見張りに回すわけ(GitHub や origin に届かない、リードが動いている)
+#[derive(Debug)]
+/// (わけの種類, 細かいこと)。数えるのは種類で(エラーの文が毎回違っても、続けて見送ったと数えるように)
+struct Transient(&'static str, String);
+
+impl std::fmt::Display for Transient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.1.is_empty() { f.write_str(self.0) } else { write!(f, "{}: {}", self.0, self.1) }
+    }
+}
+
+impl std::error::Error for Transient {}
+
+/// タスクの中のセッション(リードを含む)のどれかが動いていて、待って(idle)いないか
+async fn task_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
+    for id in &t.sessions {
+        if session_busy(core, id).await {
+            return true;
+        }
+    }
+    false
+}
+
+/// セッション `id` が動いていて、待って(idle)いないか。まだ読んでいない知らせがあれば、動いているとみなす。
+/// 待っていると分からなければ(状態が届いていない、持ち手に聞けない、記録が読めない)も、動いているとみなす(作業中のリードを止めないように)。状態は、本体の写しでなく
+/// 持ち手に直に聞く(写しは、エージェントの状態の変わり目に遅れることがあるので)
+async fn session_busy(core: &Arc<Core>, id: &str) -> bool {
+    let l = id.to_string();
+    let r = match with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
+    if r.stopped {
+        return false;
+    }
+    match agent_running(core, &r).await {
+        Ok(false) => return false,
+        Ok(true) => {}
+        Err(_) => return true,
+    }
+    // まだ読んでいない知らせ(本体が見張りで送ったものを除く)があれば、これから動く(頼みを読まずに止めない
+    // ように。本体の知らせを数えると、ほかの人が答えたあと読まれずに残ったものが、片付けを止め続けるので)
+    let (c, id) = (core.clone(), r.id.clone());
+    match tokio::task::spawn_blocking(move || c.lock().peek_unread(&id)).await {
+        Ok(Ok((unread, _))) if unread.iter().all(|n| n.from == crate::TASK_SENDER) => {}
+        _ => return true,
+    }
+    match ask_pty(&r.pty_sock).await {
+        None => true,
+        Some(list) => {
+            list.into_iter().find(|i| i.id == r.pty).and_then(|i| i.status).is_none_or(|st| st.state != "idle")
+        }
+    }
+}
+
+/// 見張りの見送りの数え(数・知らせた覚え・わけの種類)を捨てる(続けて見送ったときだけ数えるように)
+fn reset_put_off(told: &mut Told, id: &str) {
+    told.remove(&("later", id.to_string(), 0));
+    told.remove(&("later", id.to_string(), 1));
+    told.remove(&("refresh", id.to_string(), 2));
+}
+
+/// 見送りのわけ:GitHub に PR の状態を聞けない
+const GH_UNREACHABLE: &str = "GitHub に PR の状態を聞けない";
+
+/// 見張りが片付けを続けて見送ったら知らせる回数
+const PUT_OFF_TELL: u32 = 3;
+
+/// 見張りが片付けを次に回す。理由が変わったら記録に残して数え直し、同じ理由で続けて `PUT_OFF_TELL` 回見送ったら、
+/// 窓口(いなければリード)に1度だけ知らせる(状態を知らせないリードや、取ってこられない PR の head で、黙って止まり続けないように)
+async fn put_off(
+    core: &Arc<Core>,
+    t: &crate::task::TaskRec,
+    told: &mut Told,
+    to: Option<&str>,
+    kind: &str,
+    detail: &str,
+) {
+    let id = &t.id;
+    let why = if detail.is_empty() { kind.to_string() } else { format!("{kind}: {detail}") };
+    // 種類が変われば、数え直す(新しい種類も、続けば知らせる)。細かいことが変わったら、記録にだけ残す
+    let kind_key = ("refresh", id.clone(), 2);
+    let key = ("refresh", id.clone(), 1);
+    let count_key = ("later", id.clone(), 0);
+    let told_key = ("later", id.clone(), 1);
+    if told.get(&key) != Some(&why) {
+        eprintln!("garenne: タスク {id} の片付けを、次の見張りに回す: {why}");
+        told.insert(key, why.clone());
+    }
+    if told.get(&kind_key).map(String::as_str) != Some(kind) {
+        told.insert(kind_key, kind.to_string());
+        told.remove(&count_key);
+        told.remove(&told_key);
+    }
+    let n = told.get(&count_key).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) + 1;
+    told.insert(count_key, n.to_string());
+    if n < PUT_OFF_TELL || told.contains_key(&told_key) {
+        return;
+    }
+    // 窓口に知らせる(見送りのわけがリードのことでも、動ける人に届くように)。窓口がいなければ、リードに
+    let to = match holder_of(core, crate::session::Role::Desk).await {
+        Ok(d) => d,
+        Err(_) => match to {
+            Some(t) => t.to_string(),
+            None => return,
+        },
+    };
+    // GitHub に聞けないときは、片付けられる状態かも分からないので、片付けは勧めない
+    let body = if kind == GH_UNREACHABLE {
+        format!(
+            "タスク {id}「{}」の見張りで、本体は {n} 回続けて GitHub に PR の状態を聞けなかった({why})。gh の認証やネットワークを確かめる。",
+            t.title
+        )
+    } else {
+        format!(
+            "タスク {id}「{}」の見張りで、本体は {n} 回続けて片付けを見送った({why})。様子を見て、片付けてよければ `garenne task clean {id}` を頼む。",
+            t.title
+        )
+    };
+    // 知らせられたときだけ、知らせたと覚える(届かなければ、次の見張りで知らせ直す)
+    if tell(core, t, &to, crate::proto::Kind::Info, body).await {
+        told.insert(told_key, String::new());
+    }
+}
+
+/// タスクのことを知らせる先:タスクのリード(今もリードの役で、動いているもの)、いなければ窓口
+async fn contact(core: &Arc<Core>, t: &crate::task::TaskRec) -> Option<String> {
+    if let Some(l) = &t.lead {
+        let l2 = l.clone();
+        if let Ok(Some(r)) = with_sessions(core, move |s, _| Ok(s.get(&l2).cloned())).await
+            && !r.stopped
+            && r.role == Some(crate::session::Role::Lead)
+            && !matches!(agent_running(core, &r).await, Ok(false))
+        {
+            return Some(l.clone());
+        }
+    }
+    let desk = holder_of(core, crate::session::Role::Desk).await.ok();
+    if desk.is_none() {
+        eprintln!("garenne: タスク {} のことを知らせる先(リードか窓口)が無い", t.id);
+    }
+    desk
+}
+
+/// タスクのことを `to` に知らせる。知らせられたか
+async fn tell(core: &Arc<Core>, t: &crate::task::TaskRec, to: &str, kind: crate::proto::Kind, body: String) -> bool {
+    match core_notify(core, to.to_string(), kind, body).await {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("garenne: タスク {} のことを {to} に知らせられない: {e:#}", t.id);
+            false
+        }
+    }
+}
+
+/// 本体から知らせを置く(送り手は `TASK_SENDER`)
+async fn core_notify(core: &Arc<Core>, to: String, kind: crate::proto::Kind, body: String) -> Result<()> {
+    let c = core.clone();
+    let req = Request {
+        v: proto::VERSION,
+        from: Some(crate::TASK_SENDER.into()),
+        data: None,
+        op: Op::Notify { to, kind, body },
+    };
+    tokio::task::spawn_blocking(move || answer(&c, req)).await??;
+    Ok(())
 }
 
 /// タスクの記録を読み直す。あわせて、リードのいないまま開いているタスク(立てる途中で本体が止まったもの)と、
@@ -1289,8 +1700,21 @@ fn lead_prompt(t: &crate::task::TaskRec) -> String {
     p.push_str(
         "\n出す PR は、計画を決めたら `garenne task pr plan <題>` で1つずつ予定に足し、作ったら \
          `garenne task pr link <予定の番号> <PR の番号か URL>` で結び付ける。PR を出さないタスクなら、終わったら \
-         `garenne task done`。予定の PR がどれもマージされたら `garenne task clean` で片付ける(このセッションも止まる)。\n",
+         `garenne task done`。\n",
     );
+    // 本体が見張るときだけ、本体が片付けると書く(見張らないなら、自分で片付ける)
+    if task_poll_interval().is_some() {
+        p.push_str(
+            "予定の PR がどれもマージされたら(PR を出さないタスクは done のあと)、`garenne task clean` で片付ける\
+             (このセッションも止まる)。頼み忘れても、このセッションが待っているときに本体が片付ける。マージされずに\
+             閉じた PR や、片付けられない理由は、本体が知らせる。\n",
+        );
+    } else {
+        p.push_str(
+            "予定の PR がどれもマージされたら(PR を出さないタスクは done のあと)、`garenne task clean` で片付ける\
+             (このセッションも止まる)。閉じた PR の状態は `garenne task refresh` で聞き直せる。\n",
+        );
+    }
     p
 }
 
