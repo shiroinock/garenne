@@ -1222,6 +1222,13 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
             later = Some(r);
             continue;
         }
+        // 見張りが頼んだときは、止める直前にもう一度確かめる(ほかのセッションを止めているあいだに動き出した
+        // セッションを、作業の途中で止めないように)
+        if auto && session_busy(core, &r).await {
+            return Err(
+                anyhow::anyhow!("タスクのセッション {r} が動き出したので、止めずにおいた").context(after_stop(id))
+            );
+        }
         Box::pin(sessions_op(core, Op::Stop { id: r.clone() }, None))
             .await
             .with_context(|| format!("タスクのセッション {r} を止められない"))
@@ -1284,11 +1291,18 @@ async fn watch_tasks(core: Arc<Core>, every: Duration) {
     let mut told = Told::new();
     loop {
         tokio::time::sleep(every).await;
-        let open = with_tasks(&core, |t| {
+        let open = match with_tasks(&core, |t| {
             Ok(t.all().filter(|t| !t.closed && (!t.prs.is_empty() || t.done)).cloned().collect::<Vec<_>>())
         })
         .await
-        .unwrap_or_default();
+        {
+            Ok(v) => v,
+            // 読めなかった回は飛ばす(覚えを捨てて、同じことを知らせ直さないように)
+            Err(e) => {
+                eprintln!("garenne: タスクの記録を読めないので、この見張りは飛ばす: {e:#}");
+                continue;
+            }
+        };
         // 終わったタスクの覚えは捨てる
         told.retain(|(_, id, _), _| open.iter().any(|t| &t.id == id));
         for t in open {
@@ -1357,7 +1371,13 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
     // 聞けなかった PR があるうちは、片付けない(片付けの中でも聞き直して断るので、知らせが重ならないように)
     // 見送りの数は、続けて見送ったときだけ数える(片付けを試さなかった見張りで、数え直す)
     let later = ("later", id.clone(), 0);
-    if failed || !t.blockers().is_empty() {
+    // GitHub に聞けないあいだも、見送りとして数える(gh の認証が切れたままでも、黙って止まり続けないように)
+    if failed {
+        let why = told.get(&("refresh", id.clone(), 0)).cloned().unwrap_or_default();
+        put_off(core, &t, told, to.as_deref(), &format!("GitHub に PR の状態を聞けない: {why}")).await;
+        return;
+    }
+    if !t.blockers().is_empty() {
         told.remove(&later);
         return;
     }
@@ -1398,6 +1418,8 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
             // 片付けられない理由(残った変更など)は、中身か宛て先が変わったときだけ知らせる
             let msg = format!("{e:#}");
             let key = ("clean", id.clone(), 0);
+            // 宛て先は選び直す(片付けが止めたリードに送らないように)
+            let to = contact(core, &t).await;
             let Some(to) = &to else {
                 eprintln!("garenne: タスク {id} を片付けられないが、知らせる先(リードか窓口)が無い: {msg}");
                 return;
