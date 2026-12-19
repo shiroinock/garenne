@@ -92,6 +92,11 @@ enum Cmd {
         /// 最初のプロンプト
         prompt: Vec<String>,
     },
+    /// タスク:worktree の枠とブランチを用意して、その中にリードのセッションを立てる
+    Task {
+        #[command(subcommand)]
+        cmd: TaskCmd,
+    },
     /// 本体が立てたセッションの一覧
     Sessions {
         /// JSON で出す
@@ -173,6 +178,52 @@ enum RoleArg {
     Review,
     /// 役を外す
     None,
+}
+
+#[derive(clap::Subcommand)]
+enum TaskCmd {
+    /// タスクを立てる。今のフォルダ(--cwd)のリポジトリに、`~/garenne/<リポジトリ>/slot-<N>` の worktree を用意して
+    /// ブランチ `<持ち主>/<語>-<ID>` を切り、その中にリードのセッションを立てる。空いた枠は、無視しているファイル
+    /// (依存やビルドの結果)を残したまま使い回す。タスクの ID を出す
+    New {
+        /// 題
+        title: String,
+        /// 説明(リードに題と一緒に渡す)
+        #[arg(long)]
+        body: Option<String>,
+        /// 枝分かれのもとのブランチ(既定は origin の既定のブランチ)
+        #[arg(long)]
+        base: Option<String>,
+        /// ブランチの名前に入れる語(既定は題の英数字)
+        #[arg(long)]
+        name: Option<String>,
+        /// リードのエージェント
+        #[arg(long, value_enum, default_value = "claude")]
+        agent: garenne::session::Agent,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        /// リポジトリの中のフォルダ(既定は今のフォルダ)
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+        /// 立てたら、リードにそのままつなぐ
+        #[arg(long)]
+        attach: bool,
+    },
+    /// タスクの一覧
+    List {
+        /// JSON で出す
+        #[arg(long)]
+        json: bool,
+    },
+    /// タスクの記録を出す
+    Show {
+        id: String,
+        /// JSON で出す
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn role_of(r: RoleArg) -> Option<garenne::session::Role> {
@@ -495,6 +546,7 @@ async fn run() -> Result<()> {
             eprintln!("garenne: {id} を立てた");
             attach_to(&sock, &id).await
         }
+        Cmd::Task { cmd } => task_cmd(&sock, cmd).await,
         Cmd::Sessions { json } => {
             let (res, _) = client::request(&sock, Op::Sessions).await?;
             let list = res.sessions.unwrap_or_default();
@@ -618,4 +670,79 @@ fn print_status(st: &Status) -> Result<()> {
     writeln!(out, "{}", serde_json::to_string(st)?)?;
     out.flush()?;
     Ok(())
+}
+
+async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
+    match cmd {
+        TaskCmd::New { title, body, base, name, agent, model, effort, cwd, attach } => {
+            let cwd = match cwd {
+                Some(c) => std::path::absolute(c)?,
+                None => std::env::current_dir()?,
+            };
+            let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
+            let env =
+                std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+            let (cols, rows) = garenne_pty::client::terminal_size();
+            let op = Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows };
+            let (res, _) = client::request(sock, op).await?;
+            let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+            let lead = res.session.context("本体がリードの ID を返さなかった")?;
+            eprintln!(
+                "garenne: タスク {} の worktree は {}(ブランチ {})",
+                t.id,
+                visible(&t.worktree),
+                visible(&t.branch)
+            );
+            eprintln!("garenne: リードは {lead}");
+            if !attach {
+                println!("{}", t.id);
+                return Ok(());
+            }
+            attach_to(sock, &lead).await
+        }
+        TaskCmd::List { json } => {
+            let (res, _) = client::request(sock, Op::Tasks).await?;
+            let list = res.tasks.unwrap_or_default();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for t in &list {
+                    let state = if t.closed { "closed" } else { "open" };
+                    let lead = t.lead.as_deref().unwrap_or("-");
+                    println!("{}\t{state}\t{lead}\t{}\t{}", t.id, visible(&t.branch), visible(&t.title));
+                }
+            }
+            Ok(())
+        }
+        TaskCmd::Show { id, json } => {
+            let (res, _) = client::request(sock, Op::Task { id }).await?;
+            let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&t)?);
+                return Ok(());
+            }
+            println!("タスク {}{}", t.id, if t.closed { "(終わった)" } else { "" });
+            println!("題: {}", visible(&t.title));
+            if let Some(b) = &t.body {
+                println!("説明:");
+                for l in b.lines() {
+                    println!("  {}", visible(l));
+                }
+            }
+            println!("リポジトリ: {}", visible(&t.repo));
+            println!("worktree: {}", visible(&t.worktree));
+            println!("ブランチ: {}({} から)", visible(&t.branch), visible(&t.start));
+            if let Some(p) = &t.parent {
+                println!("親のタスク: {p}");
+            }
+            println!("リード: {}", t.lead.as_deref().unwrap_or("-"));
+            if !t.sessions.is_empty() {
+                println!("セッション: {}", t.sessions.join(" "));
+            }
+            if let Some(r) = &t.closed_reason {
+                println!("終わった理由: {}", visible(r));
+            }
+            Ok(())
+        }
+    }
 }

@@ -110,6 +110,26 @@ garenne role claude-k3x9q2 none --relaunch     # 外す。普段の道具で立�
   - `claude` と `codex` は、`garenne start` を呼んだ人の `PATH` から探す(使う人の版と設定で動かすため。Nix のパッケージはどちらも持たない)。本体のソケットは自分のユーザーにしか開かないので、同じユーザーのプログラムが好きなものを立てられるのは、持ち手と同じ。
   - Codex は、本体と同じ `CODEX_HOME` でしか立てない(声かけは本体の環境で `codex queue` を呼んで積むため)。
 
+### タスク
+
+タスクは、worktree とブランチと、その中で動くリードのセッションの入れ物。
+
+```sh
+garenne task new "Fix the cleanup" --body "説明"   # 今のフォルダのリポジトリにタスクを立て、ID を出す
+garenne task new --base develop --name cleanup 片付け # 分ける元と、ブランチの名前に入れる語を指す
+garenne task list                                     # タスクの一覧(ID・open/closed・リード・ブランチ・題)
+garenne task show t-k3x9q2                            # タスクの記録(--json で JSON)
+```
+
+- **worktree の枠:** `~/garenne/<リポジトリ>/slot-<N>` に置く(頭は `GARENNE_WORKTREES` で変えられる)。終わったタスクの枠は消さずに使い回す。次のタスクは、空いていて変更の無い枠(追跡しているファイルにも、無視していない新しいファイルにも変更が無く、rebase などの途中でもないもの)を選び、そこで新しいブランチに切り替える。無視しているファイル(node_modules・target など)は残るので、依存とビルドの結果をそのまま使える。使える枠が無ければ `git worktree add` で足す。
+  - 同じ名前の別のリポジトリとは、フォルダを `<名前>-2` などに分ける(フォルダの `.garenne-repo` に元のチェックアウトの場所を書いて見分ける)。
+- **ブランチ:** `<持ち主>/<語>-<ID の後ろ>`。持ち主は origin の URL の owner(無ければ git の user.name)。語は `--name`、無ければ題の英数字(無ければ `task`)。分ける元は `--base`、無ければ origin の既定のブランチ。origin があれば取ってきてから、`origin/<base>` から分ける(取ってこられなくても、手元の `origin/<base>` から分ける)。
+- **リード:** 枠の中に、リードの役で立てる(`--agent` で Claude Code か Codex、既定は Claude Code)。最初のプロンプトに、タスクの ID・題・説明・worktree・ブランチを渡す。環境の `GARENNE_TASK_ID` にタスクの ID が入る。リードを立てられなければ、タスクを終わりにする(枠は空き、次のタスクが使い回す)。
+- **頼める人:** 人・窓口・リード。リードが頼むと、リードのタスクの子になる(`parent`)。
+- **記録:** タスクごとに `$GARENNE_DATA_DIR/tasks/<ID>/events.jsonl` に追記する(作った・セッションが入った・終わった)。本体は立ち上がるときに読み直す。
+- git は `GARENNE_GIT`、無ければ `PATH` の `git` を使う(Nix のパッケージは、`PATH` に無ければ Nix の git を使う)。
+- まだ無いもの:出す予定の PR と片付け、決定の記録、リードが実装・レビューのセッションをタスクに入れること、報告の宛て先をリードにする配達の表(段 2 の残り)。
+
 ### シェルのペインで立てたエージェント
 
 画面のシェルのペインで人が `claude` や `codex` と打っても、garenne につながる。画面はシェルを立てる前に `garenne shell-setup` を呼び、`claude`・`codex` のラッパー(`<データの置き場>/wrap/bin`)を `PATH` の先頭に置く。zsh では `ZDOTDIR` を差し替え、ユーザーの `.zshenv` を読んだうえで、最初のプロンプトの前にラッパーのフォルダを `PATH` の先頭に戻す(`.zshrc` などが `PATH` を並べ直しても、ラッパーが先に来るように)。

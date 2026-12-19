@@ -38,6 +38,10 @@ struct Core {
     summarized: Mutex<std::collections::HashMap<String, u64>>,
     /// 人が頼んだ立て直し(セッションごと。ラッパーが本物を止めて Relaunch で取りに来るまで、本体の中だけに持つ)
     relaunch: Mutex<std::collections::HashMap<String, Relaunch>>,
+    /// タスクの記録
+    tasks: Mutex<crate::task::Tasks>,
+    /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
+    slots: tokio::sync::Mutex<()>,
 }
 
 /// 立て直しの頼みを、ほかの頼みより先に置いておく時間(ラッパーが取りに来ないまま残ったものを、これを過ぎたら上書きできる)
@@ -330,6 +334,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
+    let data_dir_for_tasks = data.clone();
     let core = Arc::new(Core {
         sessions: sessions.clone(),
         sock: sock.to_path_buf(),
@@ -344,6 +349,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         screen: tokio::sync::watch::channel(0).0,
         summarized: Default::default(),
         relaunch: Default::default(),
+        tasks: Mutex::new(crate::task::Tasks::load(&data_dir_for_tasks)?),
+        slots: tokio::sync::Mutex::new(()),
     });
     // 記録にある持ち手と、これから立てる既定の持ち手を見張る(終わったセッションの役を、一覧を待たずに外すため)
     {
@@ -461,6 +468,12 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
                 Some(p) => Response { ok: true, screen: Some(p.to_string_lossy().into_owned()), ..Default::default() },
                 None => Response::err("この本体は画面用の口で待てていない(理由は本体の記録にある)"),
             };
+            return send(&mut wr, &res).await;
+        }
+        // git と持ち手とのやりとりがあるので、ここで待つ
+        Op::TaskNew { .. } | Op::Tasks | Op::Task { .. } => {
+            let from = req.from.clone();
+            let res = task_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
         // 持ち手とのやりとりがあるので、ここで待つ
@@ -657,6 +670,175 @@ async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
         eprintln!("garenne: 終わったセッションの役を外せない: {e:#}");
     }
     Ok(views)
+}
+
+async fn with_tasks<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut crate::task::Tasks) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || f(&mut c.tasks.lock().unwrap_or_else(|e| e.into_inner()))).await?
+}
+
+/// タスクを立てる・一覧する・見る
+async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
+    use crate::session::Role;
+    use crate::worktree::{self, Repo};
+    let tasks = |v: Vec<crate::task::TaskRec>| Response { ok: true, tasks: Some(v), ..Default::default() };
+    match op {
+        Op::Tasks => {
+            let mut v: Vec<_> = with_tasks(core, |t| Ok(t.all().cloned().collect())).await?;
+            v.sort_by_key(|t: &crate::task::TaskRec| t.created_ms);
+            Ok(tasks(v))
+        }
+        Op::Task { id } => {
+            let t =
+                with_tasks(core, move |t| t.get(&id).cloned().with_context(|| format!("タスク {id} が無い"))).await?;
+            Ok(tasks(vec![t]))
+        }
+        Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows } => {
+            let title = title.trim().to_string();
+            if title.is_empty() || title.chars().count() > 200 || title.chars().any(char::is_control) {
+                bail!("タスクの題は、制御文字を含まない 1〜200 文字にする");
+            }
+            if !Path::new(&cwd).is_absolute() {
+                bail!("作業フォルダが絶対パスでない: {cwd}");
+            }
+            // タスクを頼めるのは、人・窓口・リード(リードが頼むと、そのタスクの子になる)
+            let parent = match &from {
+                None => None,
+                Some(f) => {
+                    let f2 = f.clone();
+                    let role = with_sessions(core, move |s, _| Ok(s.get(&f2).and_then(|r| r.role))).await?;
+                    match role {
+                        Some(Role::Desk) => None,
+                        Some(Role::Lead) => {
+                            let f2 = f.clone();
+                            let t = with_tasks(core, move |t| Ok(t.of_session(&f2).map(|t| t.id.clone()))).await?;
+                            Some(t.context(
+                                "リードだが、どのタスクにも入っていない。子のタスクは、タスクのリードから頼む",
+                            )?)
+                        }
+                        _ => bail!("タスクを頼めるのは、人・窓口・リードだけ"),
+                    }
+                }
+            };
+            // 枠を選んで記録するまでを1つずつにする(同時に頼まれても、同じ枠を選ばないように)
+            let slots = core.slots.lock().await;
+            let id = with_tasks(core, |t| t.mint_id()).await?;
+            let (id2, title2, name2) = (id.clone(), title.clone(), name.clone());
+            let used = with_tasks(core, |t| Ok(t.used_worktrees())).await?;
+            let prepared = tokio::task::spawn_blocking(move || -> Result<crate::task::Created> {
+                let repo = Repo::find(Path::new(&cwd))?;
+                let root = worktree::root()?;
+                let (base, start) = repo.start_point(base.as_deref())?;
+                let owner = repo.branch_owner().unwrap_or_else(|| "garenne".into());
+                let word = match name2 {
+                    Some(n) => {
+                        let s = worktree::slug(&n);
+                        if s.is_empty() {
+                            bail!("ブランチの名前に入れる語には、英数字を入れる: {n:?}");
+                        }
+                        s
+                    }
+                    None => Some(worktree::slug(&title2)).filter(|s| !s.is_empty()).unwrap_or_else(|| "task".into()),
+                };
+                let short = id2.trim_start_matches("t-");
+                let branch = format!("{owner}/{word}-{short}");
+                let slot = repo.prepare_slot(&root, &used, &branch, &start)?;
+                Ok(crate::task::Created {
+                    title: title2,
+                    body: None,
+                    repo: repo.top.to_string_lossy().into_owned(),
+                    base,
+                    start,
+                    branch,
+                    worktree: slot.to_string_lossy().into_owned(),
+                    parent: None,
+                    by: None,
+                })
+            })
+            .await?;
+            let created = match prepared {
+                Ok(mut c) => {
+                    c.body = body.clone();
+                    c.parent = parent;
+                    c.by = from.clone();
+                    c
+                }
+                Err(e) => {
+                    let id = id.clone();
+                    with_tasks(core, move |t| {
+                        t.release(&id);
+                        Ok(())
+                    })
+                    .await?;
+                    return Err(e);
+                }
+            };
+            let id2 = id.clone();
+            let rec = with_tasks(core, move |t| t.create(&id2, created)).await?;
+            drop(slots);
+
+            // リードを、枠の中に立てる
+            let mut env = env;
+            env.insert(crate::task::TASK_ENV.into(), id.clone());
+            let prompt = lead_prompt(&rec);
+            let started = Box::pin(sessions_op(
+                core,
+                Op::Start {
+                    agent,
+                    model,
+                    effort,
+                    prompt: Some(prompt),
+                    cwd: rec.worktree.clone(),
+                    env,
+                    cols,
+                    rows,
+                    role: Some(Role::Lead),
+                    no_role: false,
+                },
+                from,
+            ))
+            .await
+            .and_then(|r| r.session.context("リードの ID が返らなかった"));
+            match started {
+                Ok(lead) => {
+                    let (id2, lead2) = (id.clone(), lead.clone());
+                    let rec = with_tasks(core, move |t| t.join(&id2, &lead2, true)).await?;
+                    Ok(Response {
+                        ok: true,
+                        session: Some(lead),
+                        role: Some(Role::Lead),
+                        tasks: Some(vec![rec]),
+                        ..Default::default()
+                    })
+                }
+                Err(e) => {
+                    let (id2, why) = (id.clone(), format!("リードを立てられなかった: {e:#}"));
+                    let _ = with_tasks(core, move |t| t.close(&id2, &why)).await;
+                    bail!(
+                        "タスク {id} の worktree は {} に用意したが、リードを立てられなかった(タスクは終わりにした): {e:#}",
+                        rec.worktree
+                    )
+                }
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// リードに渡す最初のプロンプト
+fn lead_prompt(t: &crate::task::TaskRec) -> String {
+    let mut p = format!("garenne のタスク {} のリードとして動く。\n\n題: {}\n", t.id, t.title);
+    if let Some(b) = &t.body {
+        p.push_str(&format!("\n{b}\n"));
+    }
+    p.push_str(&format!(
+        "\n作業場所はこの worktree({})で、ブランチは {}({} から切った)。タスクの記録は `garenne task show {}` で読める。\n",
+        t.worktree, t.branch, t.start, t.id
+    ));
+    p
 }
 
 /// セッションを立てる・一覧する・止める
@@ -1434,6 +1616,9 @@ fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::NotifyRole { .. }
         | Op::Conversation { .. }
         | Op::ScreenSocket
+        | Op::TaskNew { .. }
+        | Op::Tasks
+        | Op::Task { .. }
         | Op::Start { .. }
         | Op::Sessions
         | Op::Stop { .. }

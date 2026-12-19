@@ -507,8 +507,8 @@ impl Launcher {
                 &dir.join("bin").join(name),
                 format!(
                     "#!/bin/sh\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.tmp\"\n\
-                     printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\n' \
-                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" >> \"$out.tmp\"\n\
+                     printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\n' \
+                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" >> \"$out.tmp\"\n\
                      mv \"$out.tmp\" \"$out\"\n\
                      if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
@@ -529,6 +529,7 @@ impl Launcher {
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env("GARENNE_PTY_SOCK", dir.join("pty.sock"))
             .env("GARENNE_PTY_BIN", dir.join("pty-holder"))
+            .env("GARENNE_WORKTREES", dir.join("wt"))
             .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
             .spawn()
             .unwrap();
@@ -1499,4 +1500,85 @@ fn wrapper_relaunches_the_agent_with_the_same_id_and_conversation() {
     assert!(!out.contains(&"最初の指示".to_string()), "{out:?}");
     let rec = l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap();
     assert_eq!((rec["role"].as_str(), rec["state"].as_str()), (Some("review"), Some("running")), "{rec}");
+}
+
+fn task_json(l: &Launcher, id: &str) -> serde_json::Value {
+    serde_json::from_slice(&ok(&l.cli(&["task", "show", id, "--json"])).into_bytes()).unwrap()
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = dir.join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "--quiet", "-b", "main"][..],
+        &["config", "user.name", "Tester"],
+        &["config", "user.email", "t@example.com"],
+        &["config", "commit.gpgsign", "false"],
+        &["commit", "--quiet", "--allow-empty", "-m", "first"],
+    ] {
+        git_in(&repo, args);
+    }
+    let repo_s = repo.to_str().unwrap();
+
+    let id =
+        ok(&l.cli(&["task", "new", "--cwd", repo_s, "--body", "片付けの説明", "Fix the cleanup"])).trim().to_string();
+    assert!(id.starts_with("t-"), "{id}");
+    let t = task_json(&l, &id);
+    let short = id.trim_start_matches("t-");
+    assert_eq!(t["branch"], format!("tester/fix-the-cleanup-{short}"));
+    let slot1 = dir.join("wt/proj/slot-1");
+    assert_eq!(t["worktree"], slot1.to_str().unwrap());
+    assert_eq!(t["repo"], repo_s);
+    assert_eq!(t["base"], "main");
+    assert_eq!(git_in(&slot1, &["branch", "--show-current"]), format!("tester/fix-the-cleanup-{short}"));
+    // リードは枠の中で、リードの役で立ち、タスクの ID と題を受け取る
+    let lead = t["lead"].as_str().unwrap().to_string();
+    assert_eq!(t["sessions"], serde_json::json!([lead]));
+    let out = l.out("claude");
+    assert!(out.contains(&format!("ENV PWD={}", slot1.display())), "{out:?}");
+    assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")), "{out:?}");
+    let all = out.join("\n");
+    assert!(all.contains(&format!("タスク {id} のリード")) && all.contains("題: Fix the cleanup"), "{out:?}");
+    assert!(all.contains("片付けの説明"), "{out:?}");
+    assert_eq!(l.sessions().into_iter().find(|v| v["id"] == lead.as_str()).unwrap()["role"], "lead");
+
+    // 開いているタスクの枠は使わず、次の枠を足す。日本語だけの題は task にする
+    std::fs::remove_file(dir.join("claude.out")).unwrap();
+    let id2 = ok(&l.cli(&["task", "new", "--cwd", repo_s, "片付け"])).trim().to_string();
+    let t2 = task_json(&l, &id2);
+    assert_eq!(t2["worktree"], dir.join("wt/proj/slot-2").to_str().unwrap());
+    assert_eq!(t2["branch"], format!("tester/task-{}", id2.trim_start_matches("t-")));
+    l.out("claude");
+
+    // タスクを頼めるのは、人・窓口・リードだけ。リードが頼むと子のタスクになる
+    let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let o = l.cli_as(Some(&imp), &["task", "new", "--cwd", repo_s, "実装から"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("人・窓口・リードだけ"), "{o:?}");
+    std::fs::remove_file(dir.join("claude.out")).ok();
+    let child =
+        ok(&l.cli_as(Some(&lead), &["task", "new", "--cwd", repo_s, "--name", "child", "子"])).trim().to_string();
+    assert_eq!(task_json(&l, &child)["parent"], id.as_str());
+    assert_eq!(task_json(&l, &child)["by"], lead.as_str());
+
+    // リポジトリの外では立てない
+    let o = l.cli(&["task", "new", "--cwd", dir.to_str().unwrap(), "外"]);
+    assert!(!o.status.success(), "{o:?}");
+
+    // 本体を立て直しても、記録から戻る
+    let mut l = l;
+    l.core.restart();
+    let list = ok(&l.cli(&["task", "list"]));
+    for i in [&id, &id2, &child] {
+        assert!(list.contains(i.as_str()), "{list}");
+    }
+    assert_eq!(task_json(&l, &id)["lead"], lead.as_str());
 }

@@ -12,6 +12,8 @@ pub mod server;
 pub mod session;
 pub mod status;
 pub mod store;
+pub mod task;
+pub mod worktree;
 pub mod wrap;
 
 use std::path::PathBuf;
