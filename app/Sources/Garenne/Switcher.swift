@@ -17,6 +17,8 @@ final class SwitcherState: ObservableObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
+        // 次に開いたとき、前の絞り込みが残らないように
+        query = ""
         // 手前のペインのターミナルに、キーを戻す
         Workspace.shared.refocus()
     }
@@ -69,31 +71,47 @@ struct SwitcherOverlay: View {
     @FocusState private var searching: Bool
 
     var body: some View {
+        ZStack { overlay }
+            // 開いているあいだに、ほかの操作(ワークスペースの切り替え・⌘0・⌘] など)で手前のペインが動いたら閉じる
+            // (キーは下のターミナルに移るので、開いたままだと打った字が絞り込みに届かない)
+            .onChange(of: ws.focusMoves) { _, _ in
+                if state.isOpen {
+                    state.isOpen = false
+                    state.query = ""
+                }
+            }
+    }
+
+    @ViewBuilder private var overlay: some View {
         if state.isOpen {
             let groups = SwitchGroup.make(model.sessions, query: state.query)
             let flat = groups.flatMap(\.items)
-            ZStack(alignment: .top) {
-                // 外をクリックすると閉じる
-                Color.black.opacity(0.15)
-                    .contentShape(Rectangle())
-                    .onTapGesture { state.close() }
-                panel(groups, flat)
-                    .padding(.top, 48)
+            GeometryReader { geo in
+                ZStack(alignment: .top) {
+                    // 外をクリックすると閉じる
+                    Color.black.opacity(0.15)
+                        .contentShape(Rectangle())
+                        .onTapGesture { state.close() }
+                    // 一覧の高さは、低い窓でも末尾が窓の外に切れないよう、窓の高さから検索欄などの分を引いて抑える
+                    panel(groups, flat, listHeight: max(80, min(420, geo.size.height - 48 - 24 - 110)))
+                        .padding(.top, 48)
+                }
             }
             .transition(.opacity)
             .onAppear {
+                // 選びは、絞り込みの無い一覧から決める(この回の描き方は、前の絞り込みのまま作られていることがある)
                 state.query = ""
-                state.selected = initialSelection(flat)
+                state.selected = initialSelection(SwitchGroup.make(model.sessions, query: "").flatMap(\.items))
                 searching = true
             }
-            .onChange(of: state.query) { _, _ in
-                let next = SwitchGroup.make(model.sessions, query: state.query).flatMap(\.items)
-                if !next.contains(where: { $0.id == state.selected }) { state.selected = next.first?.id }
+            // 絞り込みが変わったときと、選んでいた行が一覧から消えたとき(外した、など)は、残りの頭を選ぶ
+            .onChange(of: flat.map(\.id)) { _, ids in
+                if !ids.contains(where: { $0 == state.selected }) { state.selected = ids.first }
             }
         }
     }
 
-    private func panel(_ groups: [SwitchGroup], _ flat: [SwitchItem]) -> some View {
+    private func panel(_ groups: [SwitchGroup], _ flat: [SwitchItem], listHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -125,7 +143,7 @@ struct SwitcherOverlay: View {
                 ScrollViewReader { proxy in
                     ScrollView { rows(groups) }
                         .scrollBounceBehavior(.basedOnSize)
-                        .frame(maxHeight: 420)
+                        .frame(maxHeight: listHeight)
                         .fixedSize(horizontal: false, vertical: true)
                         .onChange(of: state.selected) { _, id in
                             if let id { proxy.scrollTo(id) }
@@ -189,6 +207,8 @@ struct SwitcherOverlay: View {
         switch (item, ws.focusedPane?.content) {
         case (.shell, .shell): true
         case (.session(let s), .session(let id)): s.id == id
+        // シェルのペインで立てたエージェントは、そのシェルのペインが手前なら出ている
+        case (.session(let s), .shell(let key)): s.isPane && Launch.shellPty(key) == s.pty
         default: false
         }
     }

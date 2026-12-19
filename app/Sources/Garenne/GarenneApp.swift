@@ -174,6 +174,12 @@ enum Launch {
         stateDir() + (key == mainShell ? "/terminal.id" : "/terminal-\(key).id")
     }
 
+    /// シェルのペインがつないでいる、持ち手のセッションの ID(ID のファイルがまだ無ければ nil)
+    static func shellPty(_ key: String) -> String? {
+        (try? String(contentsOfFile: idFile(shell: key), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// 閉じたシェルのペインの、持ち手のセッションを止めて、ID のファイルを消す。
     /// 片付けの記録(キー)を、その場で先に書く(途中でアプリが終わっても、次に立ち上げたときに続ける)。
     /// 記録が残っているあいだは、そのキーを新しいシェルに使い直さない(同じ ID のファイルを読んで、新しい

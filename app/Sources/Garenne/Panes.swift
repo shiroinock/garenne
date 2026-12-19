@@ -232,9 +232,7 @@ final class Workspace: ObservableObject {
     @discardableResult
     func showShell(pty: String) -> Bool {
         for (space, pane) in allPanes {
-            guard case .shell(let key) = pane.content,
-                  let id = try? String(contentsOfFile: Launch.idFile(shell: key), encoding: .utf8),
-                  id.trimmingCharacters(in: .whitespacesAndNewlines) == pty else { continue }
+            guard case .shell(let key) = pane.content, Launch.shellPty(key) == pty else { continue }
             focus(space: space, pane: pane.id)
             return true
         }
@@ -819,9 +817,15 @@ extension SelfTest {
         step(10) { state("picked"); shot("4-picked") }
         step(11) { key("0", code: 29, flags: .command) }
         step(12) { state("desk"); shot("5-desk") }
+        // 開いたまま絞り込み、⌘0 を押すと閉じる(キーは窓口のターミナルへ)
         step(12.5) { key("p", code: 35, flags: .command) }
-        step(13.5) { key("\u{1b}", code: 53) }
-        step(14.5) { state("escaped"); log("SELFTEST done") }
+        step(13) { for (c, k) in [("l", 37), ("e", 14), ("a", 0)] { key(c, code: UInt16(k)) } }
+        step(13.5) { state("lead-typed"); key("0", code: 29, flags: .command) }
+        step(14.5) { state("desk-while-open") }
+        // 開き直すと、絞り込みは空で、出ていないいちばん上の行を選ぶ
+        step(15) { key("p", code: 35, flags: .command) }
+        step(16) { state("reopened"); key("\u{1b}", code: 53) }
+        step(17) { state("escaped"); log("SELFTEST done") }
     }
 }
 
