@@ -85,6 +85,9 @@ enum GarenneCLI {
 /// 押し出しで受け取る(本体につなげないあいだは、持ち手に直に聞いて、動いているかだけを直す)
 @MainActor
 final class SessionsModel: ObservableObject {
+    /// 窓は1枚だけなので、共有の1つを使う(メニューの命令からも触る)
+    static let shared = SessionsModel()
+
     @Published var sessions: [SessionView] = []
     /// ペインに開いているセッションごとの、済んでいない知らせ
     @Published var notices: [String: [Notice]] = [:]
@@ -140,7 +143,7 @@ final class SessionsModel: ObservableObject {
     private var peeked: [String: Status] = [:]
     private var fallback: Timer?
 
-    init() {
+    private init() {
         screen.onSnapshot = { [weak self] list in self?.received(list) }
         screen.onLink = { [weak self] reason in self?.linkChanged(reason) }
         screen.start()
@@ -265,6 +268,34 @@ final class SessionsModel: ObservableObject {
         notices = notices.filter { watched.contains($0.key) }
     }
 
+    /// 窓口のセッション
+    var desk: SessionView? { sessions.first { $0.role == .desk } }
+
+    /// 人を待っているセッション(承認・答え・ログイン)。窓口は見えているので数えない
+    var waiting: [SessionView] {
+        sessions.filter { $0.role != .desk && !$0.isStopped && $0.activity?.state == "blocked" }
+    }
+
+    /// そのセッションを手前のペインに出す。シェルのペインで立てたエージェントは、そのシェルのペインに移る
+    /// (持ち手に二重につながないように)
+    func show(_ s: SessionView) {
+        if s.isPane {
+            if !Workspace.shared.showShell(pty: s.pty) { error = "\(s.id) のシェルのペインはもう閉じている" }
+        } else {
+            Workspace.shared.open(.session(s.id))
+        }
+    }
+
+    /// 窓口に戻る
+    func showDesk() {
+        guard let d = desk else {
+            error = "窓口のセッションがまだ無い。⌘P の切り替えの画面で、セッションを右クリックして役を付ける"
+            return
+        }
+        error = nil
+        show(d)
+    }
+
     func start(_ agent: Agent) {
         Task {
             do {
@@ -306,88 +337,6 @@ final class SessionsModel: ObservableObject {
                 error = nil
             } catch {
                 self.error = error.localizedDescription
-            }
-        }
-    }
-}
-
-/// 左の一覧
-struct SessionList: View {
-    @ObservedObject var model: SessionsModel
-    @ObservedObject private var ws = Workspace.shared
-    /// シェルの行の印(セッションの ID は小文字と数字と . _ - だけなので重ならない)
-    static let shellTag = "#shell"
-
-    var body: some View {
-        // 選んでいるのは、手前のペインの中身。選ぶと、手前のペインで開く(どこかに開いていればそこへ移る)。
-        // シェルの行には専用の印を当てる(nil は、空きをクリックして選びを外したときにも書かれるので使わない)
-        let picked = Binding<String?>(
-            get: {
-                switch ws.focusedPane?.content {
-                case .session(let id): id
-                default: SessionList.shellTag
-                }
-            },
-            set: { v in
-                guard let v else { return }
-                if v == SessionList.shellTag {
-                    ws.showShell()
-                } else if let s = model.sessions.first(where: { $0.id == v }), s.isPane {
-                    // シェルのペインのエージェントは、そのシェルのペインに移る(持ち手に二重につながないように)
-                    if !ws.showShell(pty: s.pty) {
-                        model.error = "\(s.id) のシェルのペインはもう閉じている"
-                    }
-                } else {
-                    ws.open(.session(v))
-                }
-            }
-        )
-        List(selection: picked) {
-            WorkspaceBar()
-            Label("シェル", systemImage: "terminal").tag(String?.some(SessionList.shellTag))
-            Section("セッション") {
-                ForEach(model.sessions) { s in
-                    SessionRow(session: s).tag(String?.some(s.id))
-                        .contextMenu {
-                            // 動いているものにだけ付ける(本体も、持ち手で動いていないものは断る)
-                            if !s.isStopped && s.state == "running" {
-                                Menu("役") {
-                                    ForEach(RoleName.assignable, id: \.self) { r in
-                                        Button(RoleName.label(r)) { model.setRole(s.id, r) }.disabled(s.role == r)
-                                    }
-                                    // レビューは読むだけの設定で立て直してから付けるので、まだ付けられない
-                                    Button(RoleName.label(.review)) {}.disabled(true)
-                                    if s.role != nil {
-                                        Divider()
-                                        Button("外す") { model.setRole(s.id, nil) }
-                                    }
-                                }
-                            }
-                            // シェルのペインのエージェントは、本体からは止めない(ペインで止める)
-                            if !s.isPane { Button("止める") { model.stop(s.id) } }
-                            // シェルのペインのエージェントは、終わりを本体に知らせられなかったとき止まった印が付かないので、
-                            // 持ち手で動いていなければ外せるようにする
-                            // (シェルが動いていれば running と出るので、様子によらず外せるようにする)
-                            if (s.isStopped && s.state != "running") || s.isPane {
-                                // 済ませるエージェントがもういないので、人が画面の一覧から外す(記録は残る)
-                                Button("一覧から外す") { model.hide(s.id) }
-                            }
-                        }
-                }
-            }
-        }
-        .listStyle(.sidebar)
-        .toolbar {
-            Menu {
-                Button("Claude Code") { model.start(.claude) }
-                Button("Codex") { model.start(.codex) }
-            } label: {
-                Label("立てる", systemImage: "plus")
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            if let e = model.error {
-                Text(e).font(.caption).foregroundStyle(.red).padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }

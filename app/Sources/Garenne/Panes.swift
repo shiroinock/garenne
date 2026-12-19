@@ -95,7 +95,7 @@ final class Workspace: ObservableObject {
     @Published private(set) var spaces: [WorkspaceLayout] { didSet { save() } }
     @Published private(set) var current: UUID { didSet { save() } }
     /// 人の操作(開く・分ける・閉じる・移る)で手前のペインが変わった回数。ターミナルは、この数が変わったときだけ
-    /// キーの受け手を取る(1 秒おきの読み直しで描き直すたびに、サイドバーからキーを奪わないように)
+    /// キーの受け手を取る(一覧が届いて描き直すたびに、切り替えの画面からキーを奪わないように)
     @Published private(set) var focusMoves = 0
 
     private init() {
@@ -292,6 +292,9 @@ final class Workspace: ObservableObject {
     }
 
     /// 前後のペインへ移る(木の左から右、上から下の順)
+    /// 手前のペインのターミナルに、キーの受け手を戻す(切り替えの画面を閉じたとき)
+    func refocus() { focusMoves += 1 }
+
     func moveFocus(_ step: Int) {
         let ps = panes
         guard let i = ps.firstIndex(where: { $0.id == focused }), ps.count > 1 else { return }
@@ -448,7 +451,7 @@ final class TerminalStore {
 struct PaneNodeView: View {
     let node: PaneNode
     @ObservedObject var model: SessionsModel
-    /// この区画が面している、右の列の縁(窓の角に面したペインの角を、窓と同心に丸めるため)
+    /// この区画が面している、窓の縁(窓の角に面したペインの角を、窓と同心に丸めるため)
     var edges = PaneEdges.all
 
     var body: some View {
@@ -464,7 +467,7 @@ struct PaneNodeView: View {
     }
 }
 
-/// 区画が面している、右の列の縁
+/// 区画が面している、窓の縁
 struct PaneEdges: Equatable {
     var leading: Bool
     var trailing: Bool
@@ -483,58 +486,6 @@ struct PaneEdges: Equatable {
              PaneEdges(leading: leading, trailing: trailing, bottom: bottom))
         }
     }
-}
-
-/// 置いた所の左の縁が、窓の左の縁に届いているかを知らせる(サイドバーの開け閉めは、保った状態から戻すときに
-/// SwiftUI の columnVisibility に出ないので、実際の位置で見る)
-struct WindowEdgeProbe: NSViewRepresentable {
-    let onChange: (Bool) -> Void
-
-    func makeNSView(context: Context) -> Probe { Probe() }
-
-    func updateNSView(_ v: Probe, context: Context) {
-        v.onChange = onChange
-        v.report()
-    }
-
-    final class Probe: NSView {
-        var onChange: ((Bool) -> Void)?
-        private var last: Bool?
-
-        override func layout() {
-            super.layout()
-            report()
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            // 大きさが変わらずに動いたとき(サイドバーの開け閉め)にも測り直す
-            NotificationCenter.default.removeObserver(self)
-            if window != nil {
-                NotificationCenter.default.addObserver(
-                    self, selector: #selector(splitResized), name: NSSplitView.didResizeSubviewsNotification, object: nil)
-            }
-            report()
-        }
-
-        @objc private func splitResized() { report() }
-
-        func report() {
-            // 知らせ先を受け取るまでは測らない(先に測って覚えると、受け取ったあとに同じ値を知らせずに終わる)
-            guard window != nil, let onChange else { return }
-            // 右の列の縁のすき間の内側に置くので、すき間のぶんまでを「届いている」とする
-            let now = convert(bounds, to: nil).minX < PaneFrame.gap + 1
-            guard now != last else { return }
-            last = now
-            // SwiftUI の更新の最中に状態を変えないよう、次の回に知らせる
-            DispatchQueue.main.async { onChange(now) }
-        }
-    }
-}
-
-extension EnvironmentValues {
-    /// サイドバーをしまっているか(右の列の左下が、窓の左下の角に面するか)
-    @Entry var sidebarHidden = false
 }
 
 /// 2つに分けて並べ、間の線を引いて比率を変える
@@ -597,14 +548,13 @@ struct PaneView: View {
     @ObservedObject var model: SessionsModel
     let edges: PaneEdges
     @ObservedObject private var ws = Workspace.shared
-    @Environment(\.sidebarHidden) private var sidebarHidden
 
-    /// 枠の形。窓の角に面した角(右の列の右下と、サイドバーをしまったときの左下)は、窓の角と同心に丸める
+    /// 枠の形。窓の下の角に面した角は、窓の角と同心に丸める
     private var shape: UnevenRoundedRectangle {
         let r = PaneFrame.radius, outer = PaneFrame.windowRadius - PaneFrame.gap
         return UnevenRoundedRectangle(
             topLeadingRadius: r,
-            bottomLeadingRadius: edges.bottom && edges.leading && sidebarHidden ? outer : r,
+            bottomLeadingRadius: edges.bottom && edges.leading ? outer : r,
             bottomTrailingRadius: edges.bottom && edges.trailing ? outer : r,
             topTrailingRadius: r,
             style: .continuous)
@@ -676,7 +626,7 @@ struct TerminalHost: NSViewRepresentable {
 enum PaneFrame {
     /// 角の丸み(窓の角に面していない角)
     static let radius: CGFloat = 8
-    /// ペインの間と、右の列の縁のすき間
+    /// ペインの間と、窓の縁のすき間
     static let gap: CGFloat = 6
     /// 枠の内側の余白(ターミナルと同じ色で埋める)。窓の角に面した大きな丸みでも、いちばん下の行の字が欠けないように
     static let inset: CGFloat = 4
@@ -752,52 +702,6 @@ struct FocusSink: NSViewRepresentable {
     }
 }
 
-/// サイドバーの上の段:ワークスペースの一覧と切り替え
-struct WorkspaceBar: View {
-    @ObservedObject private var ws = Workspace.shared
-    @State private var renaming: UUID?
-    @State private var draft = ""
-
-    var body: some View {
-        Section("ワークスペース") {
-            ForEach(Array(ws.spaces.enumerated()), id: \.element.id) { i, s in
-                HStack {
-                    if renaming == s.id {
-                        TextField("名前", text: $draft)
-                            .onSubmit {
-                                ws.rename(s.id, draft)
-                                renaming = nil
-                            }
-                    } else {
-                        Label(s.name, systemImage: s.id == ws.current ? "square.split.2x1.fill" : "square.split.2x1")
-                            .fontWeight(s.id == ws.current ? .semibold : .regular)
-                    }
-                    Spacer()
-                    if i < 9 { Text("⌘\(i + 1)").font(.caption2).foregroundStyle(.secondary) }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { ws.switchTo(s.id) }
-                .contextMenu {
-                    Button("名前を変える") {
-                        draft = s.name
-                        renaming = s.id
-                    }
-                    if ws.spaces.count > 1 {
-                        Button("閉じる(中のシェルは止まる)") { ws.closeSpace(s.id) }
-                    }
-                }
-            }
-            Button {
-                ws.newSpace()
-            } label: {
-                Label("新しいワークスペース", systemImage: "plus")
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-        }
-    }
-}
-
 #if DEBUG
 /// 試しの手順(GARENNE_SELFTEST=1 のときだけ、デバッグのビルドで動く)。分けて、新しいシェルを終わらせて閉じ、
 /// 残ったターミナルが描かれるかを、窓の番号で撮って確かめる
@@ -816,6 +720,10 @@ enum SelfTest {
                     log("SELFTEST window \(NSApp.windows.first { $0.isVisible }?.windowNumber ?? -1)")
                 }
             }
+        }
+        if mode == "switcher" {
+            switcher()
+            return
         }
         guard mode == "1" else { return }
         let ws = Workspace.shared
@@ -859,4 +767,62 @@ enum SelfTest {
         }
     }
 }
+extension SelfTest {
+    /// 切り替えの画面の試し(GARENNE_SELFTEST=switcher)。キーを窓に送って操作し、手順ごとに窓を撮る
+    /// (GARENNE_SELFTEST_SHOTS のフォルダに、名前.png で置く)
+    static func switcher() {
+        let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"]
+        let st = SwitcherState.shared, ws = Workspace.shared
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible } }
+        func shot(_ name: String) {
+            guard let shots, let w = window() else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
+            try? p.run()
+            p.waitUntilExit()
+            log("SELFTEST shot \(name)")
+        }
+        /// キーを1つ、窓のキーの受け手に送る(押して離す)
+        func key(_ chars: String, code: UInt16, flags: NSEvent.ModifierFlags = []) {
+            guard let w = window() else { return }
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                                            windowNumber: w.windowNumber, context: nil, characters: chars,
+                                            charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) {
+                    if flags.contains(.command), type == .keyDown { _ = NSApp.mainMenu?.performKeyEquivalent(with: e) } else { w.sendEvent(e) }
+                }
+            }
+        }
+        func state(_ what: String) {
+            log("SELFTEST \(what) open=\(st.isOpen) query=\(st.query) selected=\(st.selected ?? "-") "
+                + "focused=\(ws.focusedPane?.content.title ?? "-") responder=\(window()?.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
+        }
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
+        }
+        step(4) {
+            NSApp.activate()
+            window()?.makeKeyAndOrderFront(nil)
+            shot("0-start")
+            key("p", code: 35, flags: .command)
+        }
+        step(5.5) { state("opened"); shot("1-open") }
+        step(6) { for (c, k) in [("i", 34), ("m", 46), ("p", 35)] { key(c, code: UInt16(k)) } }
+        step(7) { state("typed"); shot("2-filter") }
+        step(7.5) {
+            for _ in 0..<3 { key("\u{8}", code: 51) }
+        }
+        step(8) { key(String(UnicodeScalar(NSDownArrowFunctionKey)!), code: 125) }
+        step(8.5) { state("down"); shot("3-down") }
+        step(9) { key("\r", code: 36) }
+        step(10) { state("picked"); shot("4-picked") }
+        step(11) { key("0", code: 29, flags: .command) }
+        step(12) { state("desk"); shot("5-desk") }
+        step(12.5) { key("p", code: 35, flags: .command) }
+        step(13.5) { key("\u{1b}", code: 53) }
+        step(14.5) { state("escaped"); log("SELFTEST done") }
+    }
+}
+
 #endif

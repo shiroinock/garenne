@@ -1,0 +1,303 @@
+import SwiftUI
+
+// 切り替えの画面(設計の文書(非公開)の「5. 画面」の「普段は窓口だけ」)。作業の窓には普段ペインだけを出し、
+// ほかのセッションは、ここで役から選んで呼び出す(Rex のセッションの切り替えの見た目)。
+
+/// 切り替えの画面を出しているか。メニューの命令からも触るので、共有の1つを使う
+@MainActor
+final class SwitcherState: ObservableObject {
+    static let shared = SwitcherState()
+    @Published var isOpen = false
+    /// 絞り込みの言葉と、選んでいる行(試しの手順からも読むので、ここに持つ)
+    @Published var query = ""
+    @Published var selected: String?
+
+    func toggle() { isOpen ? close() : (isOpen = true) }
+
+    func close() {
+        guard isOpen else { return }
+        isOpen = false
+        // 手前のペインのターミナルに、キーを戻す
+        Workspace.shared.refocus()
+    }
+}
+
+/// 切り替えの画面の1行
+enum SwitchItem: Identifiable, Equatable {
+    /// このワークスペースのシェル
+    case shell
+    case session(SessionView)
+
+    var id: String {
+        switch self {
+        case .shell: "#shell"
+        case .session(let s): s.id
+        }
+    }
+
+    static func == (a: SwitchItem, b: SwitchItem) -> Bool { a.id == b.id }
+}
+
+/// 役ごとの組。窓口・リード・実装・レビュー・役なしの順に並べる
+struct SwitchGroup: Identifiable {
+    let role: Role?
+    let items: [SwitchItem]
+    var id: String { role?.rawValue ?? "#none" }
+    var title: String { role.map(RoleName.label) ?? "役なし" }
+
+    static let order: [Role?] = [.desk, .lead, .implement, .review, nil]
+
+    /// 絞り込みの言葉(空白で区切った語をすべて含むもの)で、組を作る。シェルは役なしの組の頭に置く
+    static func make(_ sessions: [SessionView], query: String) -> [SwitchGroup] {
+        let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        func hits(_ text: String) -> Bool { words.allSatisfy { text.lowercased().contains($0) } }
+        return order.compactMap { role in
+            var items = sessions.filter { $0.role == role }
+                .filter { hits([$0.id, $0.agent.rawValue, $0.cwd, $0.role?.rawValue ?? "none", $0.role.map(RoleName.label) ?? "役なし"].joined(separator: " ")) }
+                .map(SwitchItem.session)
+            if role == nil, hits("シェル shell") { items.insert(.shell, at: 0) }
+            return items.isEmpty ? nil : SwitchGroup(role: role, items: items)
+        }
+    }
+}
+
+/// 窓の上に重ねる、切り替えの画面
+struct SwitcherOverlay: View {
+    @ObservedObject var model: SessionsModel
+    @ObservedObject private var state = SwitcherState.shared
+    @ObservedObject private var ws = Workspace.shared
+    @FocusState private var searching: Bool
+
+    var body: some View {
+        if state.isOpen {
+            let groups = SwitchGroup.make(model.sessions, query: state.query)
+            let flat = groups.flatMap(\.items)
+            ZStack(alignment: .top) {
+                // 外をクリックすると閉じる
+                Color.black.opacity(0.15)
+                    .contentShape(Rectangle())
+                    .onTapGesture { state.close() }
+                panel(groups, flat)
+                    .padding(.top, 48)
+            }
+            .transition(.opacity)
+            .onAppear {
+                state.query = ""
+                state.selected = initialSelection(flat)
+                searching = true
+            }
+            .onChange(of: state.query) { _, _ in
+                let next = SwitchGroup.make(model.sessions, query: state.query).flatMap(\.items)
+                if !next.contains(where: { $0.id == state.selected }) { state.selected = next.first?.id }
+            }
+        }
+    }
+
+    private func panel(_ groups: [SwitchGroup], _ flat: [SwitchItem]) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("セッションを探す(ID・役・エージェント・場所)", text: $state.query)
+                    .textFieldStyle(.plain)
+                    .font(.title3)
+                    .focused($searching)
+                    .onSubmit { pick(flat.first { $0.id == state.selected }) }
+                    .onKeyPress(.downArrow) {
+                        move(flat, 1)
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) {
+                        move(flat, -1)
+                        return .handled
+                    }
+                    .onKeyPress(.escape) {
+                        state.close()
+                        return .handled
+                    }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            Divider()
+            if flat.isEmpty {
+                Text("当てはまるセッションが無い").foregroundStyle(.secondary).padding(24)
+            } else {
+                // 少ないときは中身の高さだけ、多いときは高さを止めてスクロールする
+                ScrollViewReader { proxy in
+                    ScrollView { rows(groups) }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: 420)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onChange(of: state.selected) { _, id in
+                            if let id { proxy.scrollTo(id) }
+                        }
+                }
+            }
+            Divider()
+            Text("↑↓ で選ぶ · ⏎ で出す · esc で閉じる · 右クリックで役を付ける · ⌘0 で窓口に戻る")
+                .font(.caption2).foregroundStyle(.secondary)
+                .padding(.vertical, 6)
+        }
+        .frame(width: 560)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
+    }
+
+    private func rows(_ groups: [SwitchGroup]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(groups) { g in
+                Text(g.title).font(.caption.bold()).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
+                ForEach(g.items) { item in
+                    row(item).id(item.id)
+                }
+            }
+        }
+        .padding(8)
+    }
+
+    private func row(_ item: SwitchItem) -> some View {
+        let isSelected = item.id == state.selected
+        return Group {
+            switch item {
+            case .shell:
+                HStack {
+                    Image(systemName: "terminal").frame(width: 16)
+                    Text("シェル")
+                    Spacer()
+                    if isCurrent(item) { Text("出ている").font(.caption).foregroundStyle(.secondary) }
+                }
+                .padding(.vertical, 4)
+            case .session(let s):
+                HStack {
+                    SessionRow(session: s)
+                    if isCurrent(item) { Text("出ている").font(.caption).foregroundStyle(.secondary) }
+                }
+                .contextMenu { SessionMenu(model: model, session: s) }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(isSelected ? Color.accentColor.opacity(0.25) : .clear))
+        .contentShape(Rectangle())
+        .onTapGesture { pick(item) }
+        .onHover { if $0 { state.selected = item.id } }
+    }
+
+    /// 手前のペインに出ているか
+    private func isCurrent(_ item: SwitchItem) -> Bool {
+        switch (item, ws.focusedPane?.content) {
+        case (.shell, .shell): true
+        case (.session(let s), .session(let id)): s.id == id
+        default: false
+        }
+    }
+
+    /// 開いたときに選んでおく行:手前に出ていない、いちばん上のもの(すぐ ⏎ で行き来できるように)
+    private func initialSelection(_ flat: [SwitchItem]) -> String? {
+        (flat.first { !isCurrent($0) } ?? flat.first)?.id
+    }
+
+    private func move(_ flat: [SwitchItem], _ step: Int) {
+        guard !flat.isEmpty else { return }
+        let i = flat.firstIndex { $0.id == state.selected } ?? (step > 0 ? -1 : 0)
+        state.selected = flat[(i + step + flat.count) % flat.count].id
+    }
+
+    private func pick(_ item: SwitchItem?) {
+        guard let item else { return }
+        state.close()
+        switch item {
+        case .shell: ws.showShell()
+        case .session(let s): model.show(s)
+        }
+    }
+}
+
+/// セッションの右クリックのメニュー
+struct SessionMenu: View {
+    @ObservedObject var model: SessionsModel
+    let session: SessionView
+
+    var body: some View {
+        let s = session
+        // 動いているものにだけ付ける(本体も、持ち手で動いていないものは断る)
+        if !s.isStopped && s.state == "running" {
+            Menu("役") {
+                ForEach(RoleName.assignable, id: \.self) { r in
+                    Button(RoleName.label(r)) { model.setRole(s.id, r) }.disabled(s.role == r)
+                }
+                // レビューは読むだけの設定で立て直してから付けるので、画面からはまだ付けられない(CLI の --relaunch で頼む)
+                Button(RoleName.label(.review)) {}.disabled(true)
+                if s.role != nil {
+                    Divider()
+                    Button("外す") { model.setRole(s.id, nil) }
+                }
+            }
+        }
+        // シェルのペインのエージェントは、本体からは止めない(ペインで止める)
+        if !s.isPane { Button("止める") { model.stop(s.id) } }
+        // シェルのペインのエージェントは、終わりを本体に知らせられなかったとき止まった印が付かないので、
+        // 持ち手で動いていなければ外せるようにする
+        // (シェルが動いていれば running と出るので、様子によらず外せるようにする)
+        if (s.isStopped && s.state != "running") || s.isPane {
+            // 済ませるエージェントがもういないので、人が画面の一覧から外す(記録は残る)
+            Button("一覧から外す") { model.hide(s.id) }
+        }
+    }
+}
+
+/// ツールバーのワークスペースのメニュー:切り替え・新しく作る・名前を変える・閉じる
+struct WorkspaceMenu: View {
+    @ObservedObject private var ws = Workspace.shared
+    @State private var renaming = false
+    @State private var draft = ""
+
+    var body: some View {
+        Menu {
+            ForEach(ws.spaces) { s in
+                Button {
+                    ws.switchTo(s.id)
+                } label: {
+                    if s.id == ws.current { Label(s.name, systemImage: "checkmark") } else { Text(s.name) }
+                }
+            }
+            Divider()
+            Button("新しいワークスペース") { ws.newSpace() }
+            Button("名前を変える…") {
+                draft = ws.space.name
+                renaming = true
+            }
+            if ws.spaces.count > 1 {
+                Button("閉じる(中のシェルは止まる)") { ws.closeSpace(ws.current) }
+            }
+        } label: {
+            Label(ws.space.name, systemImage: "square.split.2x1")
+                .labelStyle(.titleAndIcon)
+        }
+        .help("ワークスペース")
+        .alert("ワークスペースの名前", isPresented: $renaming) {
+            TextField("名前", text: $draft)
+            Button("変える") { ws.rename(ws.current, draft) }
+            Button("やめる", role: .cancel) {}
+        }
+    }
+}
+
+/// ツールバーの、人を待っているセッションの印。押すと切り替えの画面を出す
+struct WaitingBadge: View {
+    @ObservedObject var model: SessionsModel
+
+    var body: some View {
+        let n = model.waiting.count
+        Button {
+            SwitcherState.shared.toggle()
+        } label: {
+            Label(n > 0 ? "\(n) 件が人を待っている" : "切り替える",
+                  systemImage: n > 0 ? "hand.raised.fill" : "rectangle.stack")
+                .labelStyle(.titleAndIcon)
+                .foregroundStyle(n > 0 ? .orange : .primary)
+        }
+        .help(n > 0 ? model.waiting.map(\.id).joined(separator: "、") + " が承認か答えを待っている(⌘P)" : "セッションを切り替える(⌘P)")
+    }
+}
