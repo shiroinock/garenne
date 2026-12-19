@@ -1886,6 +1886,9 @@ fn a_leads_sessions_join_its_task_and_report_up() {
         .to_string();
     assert!(l.out("claude").contains(&format!("ENV GARENNE_TASK_ID={id}")));
     assert_eq!(task_json(&l, &id)["sessions"], serde_json::json!([lead, imp]));
+    // リードの役のセッションは、タスクの中に立てられない
+    let o0 = l.cli_as(Some(&lead), &["start", "claude", "--role", "lead", "--cwd", &slot]);
+    assert!(err(&o0).contains("リードの役のセッションを立てられない"), "{o0:?}");
     // タスクの外のセッションが立てたものは入らない
     let o = ok(&l.cli_as(Some(&other), &["start", "claude", "--role", "none"])).trim().to_string();
     assert!(!task_json(&l, &id)["sessions"].as_array().unwrap().iter().any(|s| s == o.as_str()));

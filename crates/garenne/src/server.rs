@@ -752,9 +752,15 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
                         Some(Role::Desk) => None,
                         Some(Role::Lead) => {
                             let f2 = f.clone();
-                            let t = with_tasks(core, move |t| Ok(t.of_session(&f2).map(|t| t.id.clone()))).await?;
+                            // そのタスクのリードであるときだけ(リードの役を持つだけのタスクの中のセッションは、子を立てない)
+                            let t = with_tasks(core, move |t| {
+                                Ok(t.of_session(&f2)
+                                    .filter(|t| t.lead.as_deref() == Some(f2.as_str()))
+                                    .map(|t| t.id.clone()))
+                            })
+                            .await?;
                             Some(t.context(
-                                "リードだが、どのタスクにも入っていない。子のタスクは、タスクのリードから頼む",
+                                "リードだが、どのタスクのリードでもない。子のタスクは、タスクのリードから頼む",
                             )?)
                         }
                         _ => bail!("タスクを頼めるのは、人・窓口・リードだけ"),
@@ -1653,8 +1659,20 @@ async fn core_notify(core: &Arc<Core>, to: String, kind: crate::proto::Kind, bod
 type Stale = Vec<(String, Option<crate::session::SessionRec>)>;
 
 fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> Result<(crate::task::Tasks, Stale)> {
-    let tasks = crate::task::Tasks::load(data)?;
+    let mut tasks = crate::task::Tasks::load(data)?;
     let s = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    // 記録の無いセッションは、タスクから出す(入れてから立てるまでに本体が止まったもの。あとで同じ ID の別の
+    // セッションが、タスクの中のものとして扱われないように)
+    let ghosts: Vec<(String, String)> = tasks
+        .all()
+        .filter(|t| !t.closed)
+        .flat_map(|t| t.sessions.iter().filter(|m| s.get(m).is_none()).map(|m| (t.id.clone(), m.clone())))
+        .collect();
+    for (id, m) in ghosts {
+        if let Err(e) = tasks.leave(&id, &m) {
+            eprintln!("garenne: 記録の無いセッション {m} を、タスク {id} から出せない: {e:#}");
+        }
+    }
     let stale = tasks
         .all()
         .filter(|t| !t.closed && t.lead.is_none())
@@ -1925,6 +1943,10 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     lead_task
                 }
             };
+            // リードが立ててタスクに入るセッションには、リードの役を付けない(リードは人がタスクを立てて付ける)
+            if join.is_some() && role == Some(session::Role::Lead) {
+                bail!("タスクの中には、リードの役のセッションを立てられない。子のタスクは `garenne task new` で頼む");
+            }
             let pty_bin = session::find_pty(&exe).context("PTY の持ち手(garenne-pty)が見つからない")?;
             let claude_mod = session::find_claude_mod(&exe);
             // ID を決めて、記録するまで予約する(同時に立てる頼みと、同じ ID を選ばないように)
