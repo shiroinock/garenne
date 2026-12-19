@@ -2115,7 +2115,20 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 relaunchable: false,
                 read_only,
             };
-            if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
+            // タスクのリードとして立てるものは、記録するのと同じ鍵の中でリードの役を付ける(立ち上がってすぐのリードが
+            // 立てたセッションが、役の付く前に頼んで、タスクの外になってしまわないように)
+            let lead_now = for_task.is_some() && role == Some(session::Role::Lead);
+            let id_for_role = id.clone();
+            if let Err(e) = with_sessions(core, move |s, _| {
+                s.started(rec)?;
+                // 付けられなくても、記録は残す(このあと、ふつうの道で付け直す)
+                if lead_now && let Err(e) = s.set_role(&id_for_role, Some(session::Role::Lead)) {
+                    eprintln!("garenne: タスクのリード {id_for_role} に、記録と一緒に役を付けられない: {e:#}");
+                }
+                Ok(())
+            })
+            .await
+            {
                 // 記録できないセッションは、誰も片付けられないので止める
                 let _ = pty_request(core, &pty_sock, PtyOp::Kill { id: pty }).await;
                 leave(id.clone()).await;
