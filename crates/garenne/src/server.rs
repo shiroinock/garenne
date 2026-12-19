@@ -1355,12 +1355,16 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
         }
     }
     // 聞けなかった PR があるうちは、片付けない(片付けの中でも聞き直して断るので、知らせが重ならないように)
+    // 見送りの数は、続けて見送ったときだけ数える(片付けを試さなかった見張りで、数え直す)
+    let later = ("later", id.clone(), 0);
     if failed || !t.blockers().is_empty() {
+        told.remove(&later);
         return;
     }
     // 本体が自分で片付けるのは、完了と決めたタスクか、PR を1つでも作ったタスクだけ(予定を取りやめただけの
     // タスクは、計画を考え直している途中かもしれないので、リードか人が片付けを頼む)
     if !t.done && !t.prs.iter().any(|p| p.url.is_some()) {
+        told.remove(&later);
         return;
     }
     // リードが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)
@@ -1385,7 +1389,7 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
                 put_off(core, &t, told, to.as_deref(), &tr.0).await;
                 return;
             }
-            told.remove(&("later", id.clone(), 0));
+            told.remove(&later);
             // ほかの頼みが先に片付けたなら、何も言わない
             let id2 = id.clone();
             if with_tasks(core, move |t| Ok(t.get(&id2).is_none_or(|r| r.closed))).await.unwrap_or(false) {
@@ -1443,10 +1447,11 @@ async fn lead_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
         Ok(true) => {}
         Err(_) => return true,
     }
-    // まだ読んでいない知らせがあれば、これから動く(頼みを読まずに止めないように)
+    // まだ読んでいない知らせ(本体が見張りで送ったものを除く)があれば、これから動く(頼みを読まずに止めない
+    // ように。本体の知らせを数えると、ほかの人が答えたあと読まれずに残ったものが、片付けを止め続けるので)
     let (c, id) = (core.clone(), r.id.clone());
-    match tokio::task::spawn_blocking(move || c.lock().status(&id)).await {
-        Ok(Ok(st)) if st.arrived <= st.read => {}
+    match tokio::task::spawn_blocking(move || c.lock().peek_unread(&id)).await {
+        Ok(Ok((unread, _))) if unread.iter().all(|n| n.from == crate::TASK_SENDER) => {}
         _ => return true,
     }
     match ask_pty(&r.pty_sock).await {
@@ -1460,8 +1465,8 @@ async fn lead_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
 /// 見張りが片付けを続けて見送ったら知らせる回数
 const PUT_OFF_TELL: u32 = 3;
 
-/// 見張りが片付けを次に回す。理由が変わったら記録に残し、続けて `PUT_OFF_TELL` 回見送ったら、リード(いなければ
-/// 窓口)に1度だけ知らせる(状態を知らせないリードや、取ってこられない PR の head で、黙って止まり続けないように)
+/// 見張りが片付けを次に回す。理由が変わったら記録に残し、続けて `PUT_OFF_TELL` 回見送ったら、窓口(いなければ
+/// リード)に1度だけ知らせる(状態を知らせないリードや、取ってこられない PR の head で、黙って止まり続けないように)
 async fn put_off(core: &Arc<Core>, t: &crate::task::TaskRec, told: &mut Told, to: Option<&str>, why: &str) {
     let id = &t.id;
     let key = ("refresh", id.clone(), 1);
@@ -1475,7 +1480,15 @@ async fn put_off(core: &Arc<Core>, t: &crate::task::TaskRec, told: &mut Told, to
     if n != PUT_OFF_TELL {
         return;
     }
-    let Some(to) = to else { return };
+    // 窓口に知らせる(見送りのわけがリードのことでも、動ける人に届くように)。窓口がいなければ、リードに
+    let to = match holder_of(core, crate::session::Role::Desk).await {
+        Ok(d) => d,
+        Err(_) => match to {
+            Some(t) => t.to_string(),
+            None => return,
+        },
+    };
+    let to = to.as_str();
     let body = format!(
         "タスク {id}「{}」は片付けられる状態だが、本体は {n} 回続けて片付けを見送った({why})。すぐ片付けるなら `garenne task clean {id}`。",
         t.title
