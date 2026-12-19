@@ -317,6 +317,17 @@ nix build .#garenne                            # 本体と持ち手(result/bin/g
 cd app && swift run
 ```
 
+Finder や Dock から立ち上げるときは、`Garenne.app` に包む。
+
+```sh
+scripts/app.sh                 # release でビルドし、app/build/Garenne.app に包む(置き場は引数で変えられる)
+open app/build/Garenne.app
+```
+
+- 本体と持ち手は、このリポジトリの `result/bin` を使う(`scripts/app.sh` が `nix build .#garenne` を流し、その場所を `Info.plist` の `LSEnvironment` の `GARENNE_BIN`・`GARENNE_PTY` に書く)。`result` を作り直せば、アプリは新しいものを使う。リポジトリを動かしたら、包み直す。
+- Finder や Dock から立ち上げたとき(`TERM` が無いとき)は、ログインシェル(`SHELL`)の PATH を引いて使う(launchd から立ち上がったアプリの PATH には、Nix や Homebrew で入れたものが無いので。画面が立てる本体も、この PATH でエージェントを立てる)。引くのに5秒より長くかかれば、あきらめてそのままの PATH で動く。
+- 署名はアドホック(この Mac で動かすだけ)。
+
 - 持ち手は、`GARENNE_PTY` で指した場所、無ければ `PATH`、無ければこのリポジトリの `result/bin/garenne-pty` から探す。見つからなければ、ターミナルに案内を出す。
 - テーマ・シェルの統合・terminfo は、libghostty と同じ固定した版のビルドのリソースを使う(`scripts/ghosttykit.sh` が `$XDG_DATA_HOME/garenne/ghostty/v1.4.0/share` に置く。`GHOSTTY_RESOURCES_DIR` で変えられる)。Ghostty の設定の `initial-command` は効かない(いつも持ち手につなぐ)。
 - 持ち手との口の版が変わったあとは、前の版の持ち手を止めてから起動する(`pkill -f "garenne-pty serve"`。中のセッションも終わる)。つなげないときは、エラーをウィンドウに出し、キーを押すまで閉じない。

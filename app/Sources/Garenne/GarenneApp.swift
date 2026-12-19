@@ -12,6 +12,8 @@ struct GarenneApp: App {
         // 画面は誰のセッションでもない(エージェントのシェルから立てても、その ID で本体に頼まないように。
         // 画面のシェルとつなぐ子にも渡さない)
         unsetenv("GARENNE_SESSION_ID")
+        // Finder や Dock から立ち上げたときは、ログインシェルの PATH にそろえる
+        LoginEnvironment.adopt()
     }
 
     var body: some Scene {
