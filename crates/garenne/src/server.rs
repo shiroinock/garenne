@@ -1219,14 +1219,18 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
     // 頼んだセッションは、答えを返したあと)
     running.sort_by_key(|r| t.lead.as_deref() == Some(r.as_str()));
     let mut later = None;
+    let mut stopped_any = false;
     for r in running {
         if from.as_deref() == Some(r.as_str()) {
             later = Some(r);
             continue;
         }
         // 見張りが頼んだときは、止める直前にもう一度確かめる(ほかのセッションを止めているあいだに動き出した
-        // セッションを、作業の途中で止めないように)
+        // セッションを、作業の途中で止めないように)。まだどれも止めていなければ、次の見張りに回すだけ
         if auto && session_busy(core, &r).await {
+            if !stopped_any {
+                return Err(Transient("タスクのセッションが動いている", String::new()).into());
+            }
             return Err(
                 anyhow::anyhow!("タスクのセッション {r} が動き出したので、止めずにおいた").context(after_stop(id))
             );
@@ -1235,6 +1239,7 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
             .await
             .with_context(|| format!("タスクのセッション {r} を止められない"))
             .with_context(|| after_stop(id))?;
+        stopped_any = true;
     }
     // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない
     let freed = async {
@@ -1372,7 +1377,6 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
     }
     // 聞けなかった PR があるうちは、片付けない(片付けの中でも聞き直して断るので、知らせが重ならないように)
     // 見送りの数は、続けて見送ったときだけ数える(片付けを試さなかった見張りで、数え直す)
-    let later = ("later", id.clone(), 0);
     // GitHub に聞けないあいだも、見送りとして数える(gh の認証が切れたままでも、黙って止まり続けないように)
     if failed {
         let why = told.get(&("refresh", id.clone(), 0)).cloned().unwrap_or_default();
@@ -1380,13 +1384,13 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
         return;
     }
     if !t.blockers().is_empty() {
-        told.remove(&later);
+        reset_put_off(told, &id);
         return;
     }
     // 本体が自分で片付けるのは、完了と決めたタスクか、PR を1つでも作ったタスクだけ(予定を取りやめただけの
     // タスクは、計画を考え直している途中かもしれないので、リードか人が片付けを頼む)
     if !t.done && !t.prs.iter().any(|p| p.url.is_some()) {
-        told.remove(&later);
+        reset_put_off(told, &id);
         return;
     }
     // 子のタスクが開いているあいだは片付けない(子のタスクの報告は、このタスクのリードに届くので)
@@ -1422,7 +1426,7 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
                 put_off(core, &t, told, to.as_deref(), tr.0, &tr.1).await;
                 return;
             }
-            told.remove(&later);
+            reset_put_off(told, &id);
             // ほかの頼みが先に片付けたなら、何も言わない
             let id2 = id.clone();
             if with_tasks(core, move |t| Ok(t.get(&id2).is_none_or(|r| r.closed))).await.unwrap_or(false) {
@@ -1506,6 +1510,13 @@ async fn session_busy(core: &Arc<Core>, id: &str) -> bool {
             list.into_iter().find(|i| i.id == r.pty).and_then(|i| i.status).is_none_or(|st| st.state != "idle")
         }
     }
+}
+
+/// 見張りの見送りの数え(数・知らせた覚え・わけの種類)を捨てる(続けて見送ったときだけ数えるように)
+fn reset_put_off(told: &mut Told, id: &str) {
+    told.remove(&("later", id.to_string(), 0));
+    told.remove(&("later", id.to_string(), 1));
+    told.remove(&("refresh", id.to_string(), 2));
 }
 
 /// 見張りが片付けを続けて見送ったら知らせる回数
