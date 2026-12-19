@@ -33,6 +33,16 @@ fn git_within(dir: &Path, args: &[&str], timeout: Option<std::time::Duration>) -
 }
 
 fn run_git(bin: &std::ffi::OsStr, dir: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Result<String> {
+    run(git_cmd(bin, dir, args), &format!("git {}", args.join(" ")), timeout)
+}
+
+/// git を動かして、標準出力をバイトのまま返す(ファイルの名前を、UTF-8 でなくても崩さずに読むため)
+fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let bin = std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into());
+    run_bytes(git_cmd(&bin, dir, args), &format!("git {}", args.join(" ")), None)
+}
+
+fn git_cmd(bin: &std::ffi::OsStr, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("-C")
         .arg(dir)
@@ -41,12 +51,18 @@ fn run_git(bin: &std::ffi::OsStr, dir: &Path, args: &[&str], timeout: Option<std
         .env("LC_ALL", "C")
         // 認証を対話で聞かない(本体は端末を持たないので、聞かれると止まる)
         .env("GIT_TERMINAL_PROMPT", "0");
-    run(cmd, &format!("git {}", args.join(" ")), timeout)
+    cmd
 }
 
 /// コマンドを動かして、標準出力(終わりの改行を除く)を返す。失敗したら標準エラーを添えて返す。`timeout` を
 /// 過ぎたら止めて失敗にする
-fn run(mut cmd: Command, what: &str, timeout: Option<std::time::Duration>) -> Result<String> {
+fn run(cmd: Command, what: &str, timeout: Option<std::time::Duration>) -> Result<String> {
+    let out = run_bytes(cmd, what, timeout)?;
+    Ok(String::from_utf8_lossy(&out).trim_end_matches('\n').to_string())
+}
+
+/// コマンドを動かして、標準出力をバイトのまま返す
+fn run_bytes(mut cmd: Command, what: &str, timeout: Option<std::time::Duration>) -> Result<Vec<u8>> {
     use std::process::Stdio;
     let bin = cmd.get_program().to_owned();
     let mut child = cmd
@@ -115,7 +131,7 @@ fn run(mut cmd: Command, what: &str, timeout: Option<std::time::Duration>) -> Re
     if !out.status.success() {
         bail!("{what} が失敗した: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
+    Ok(out.stdout)
 }
 
 /// タスクを立てるリポジトリ
@@ -443,11 +459,17 @@ pub fn leftovers(
         dirty.extend(in_progress(dir).into_iter().map(|f| format!("(操作の途中: {f})")));
         tips.push(git(dir, &["rev-parse", "--verify", "HEAD"])?);
         // 中身も印に入れる(捨ててよいと答えたあとに、同じファイルへ書き足したものまで捨てないように)
-        h.update(git(dir, &["diff", "HEAD", "--binary"])?.as_bytes());
-        for f in git(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?.split('\0').filter(|f| !f.is_empty())
-        {
-            h.update(f.as_bytes());
-            hash_tree(&dir.join(f.trim_end_matches('/')), &mut h);
+        // 人の設定の外の diff や textconv を通さず、中身そのものの差分にする
+        h.update(git_bytes(
+            dir,
+            &["diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none"],
+        )?);
+        use std::os::unix::ffi::OsStrExt;
+        let others = git_bytes(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+        for f in others.split(|&b| b == 0).filter(|f| !f.is_empty()) {
+            h.update(f);
+            let f = f.strip_suffix(b"/").unwrap_or(f);
+            hash_tree(&dir.join(std::ffi::OsStr::from_bytes(f)), &mut h)?;
         }
     }
     if let Ok(b) = git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
@@ -484,33 +506,39 @@ pub fn leftovers(
     Ok(Leftovers { dirty, unpushed, digest })
 }
 
-/// `p` の中身を印に入れる。フォルダ(追跡していない入れ子のリポジトリなど)は、中をたどって、名前と中身を入れる
-fn hash_tree(p: &Path, h: &mut sha2::Sha256) {
+/// `p` の中身を印に入れる。フォルダ(追跡していない入れ子のリポジトリなど)は、中をたどって、名前と中身を入れる。
+/// 読めないものがあれば失敗にする(中身の分からないまま、捨ててよいの答えを効かせないように)
+fn hash_tree(p: &Path, h: &mut sha2::Sha256) -> Result<()> {
     use sha2::Digest;
+    let unreadable = |e: std::io::Error| anyhow::anyhow!("{} を読めない: {e}", p.display());
     match std::fs::symlink_metadata(p) {
         Ok(m) if m.file_type().is_symlink() => {
             h.update(b"l");
-            h.update(std::fs::read_link(p).map(|l| l.into_os_string().into_encoded_bytes()).unwrap_or_default());
+            h.update(std::fs::read_link(p).map_err(unreadable)?.into_os_string().into_encoded_bytes());
         }
         Ok(m) if m.is_dir() => {
             h.update(b"d");
-            let mut names: Vec<_> = std::fs::read_dir(p)
-                .map(|d| d.filter_map(|e| e.ok().map(|e| e.file_name())).collect())
-                .unwrap_or_default();
+            let mut names = Vec::new();
+            for e in std::fs::read_dir(p).map_err(unreadable)? {
+                names.push(e.map_err(unreadable)?.file_name());
+            }
             names.sort();
             for n in names {
                 h.update(n.as_encoded_bytes());
                 h.update(b"/");
-                hash_tree(&p.join(&n), h);
+                hash_tree(&p.join(&n), h)?;
             }
         }
         Ok(_) => {
             h.update(b"f");
-            h.update(std::fs::read(p).unwrap_or_default());
+            h.update(std::fs::read(p).map_err(unreadable)?);
         }
-        Err(_) => h.update(b"-"),
+        // 調べるあいだに消えた
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => h.update(b"-"),
+        Err(e) => return Err(unreadable(e)),
     }
     h.update(b"\0");
+    Ok(())
 }
 
 /// 枠が消えたタスクのブランチを、元のチェックアウト `top` から消す

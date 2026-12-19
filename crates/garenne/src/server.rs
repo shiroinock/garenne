@@ -1003,11 +1003,19 @@ async fn task_act(
         }
         // 答えは、GitHub で開き直されていないかを聞き直してから(開き直された PR を取りやめにしないように)。
         // 捨ててよいの答えも、片付けと同じ PR の状態で様子の印を作るよう、聞き直してから
-        TaskAct::Answer { .. } | TaskAct::Discard => {
+        TaskAct::Answer { .. } => {
             refresh_prs(core, id).await?;
             None
         }
         _ => None,
+    };
+    // 捨ててよいの答えは、片付けと同じ PR の状態と origin の様子で印を作る(聞き直しと取り直しは、鍵の外で)
+    let remotes = match &act {
+        TaskAct::Discard => {
+            let t = refresh_prs(core, id).await?;
+            sync_of(&t).await?
+        }
+        _ => false,
     };
     // 片付けと重ならないよう、枠の鍵を持って変える(片付けが確かめたあとに、予定を足されないように)
     let _slots = core.slots.lock().await;
@@ -1028,7 +1036,7 @@ async fn task_act(
         TaskAct::Done => with_tasks(core, move |t| t.done(&id2)).await,
         TaskAct::Discard => {
             let t = open_task(core, id).await?;
-            let (left, _) = leftovers_of(&t, None).await?;
+            let left = leftovers_of(&t, remotes).await?;
             if left.is_empty() && t.stranded().is_empty() {
                 bail!("タスク {id} の枠には、捨てる変更が無い");
             }
@@ -1057,14 +1065,12 @@ fn settle_digest(t: &crate::task::TaskRec, left: &crate::worktree::Leftovers) ->
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// タスクの枠に残った変更。枠が消えていれば、元のチェックアウトでタスクのブランチだけを見る。`remotes` が
-/// 無ければ、先に origin を取り直して(消えたブランチの参照を落とし、マージされた PR の head を取ってきて)、
-/// origin のブランチを届いた先に数えてよいかを決める。返すのは (残った変更, 数えたか)
-async fn leftovers_of(t: &crate::task::TaskRec, remotes: Option<bool>) -> Result<(crate::worktree::Leftovers, bool)> {
+/// タスクの変更を見る場所(枠が消えていれば元のチェックアウト)と、マージされた PR の (番号, head)
+fn leftover_inputs(t: &crate::task::TaskRec) -> (std::path::PathBuf, bool, Vec<(u64, String)>) {
     let slot = std::path::PathBuf::from(&t.worktree);
-    let top = std::path::PathBuf::from(&t.repo);
-    let (branch, start) = (t.branch.clone(), t.start.clone());
-    let merged: Vec<(u64, String)> = t
+    let worktree = slot.is_dir();
+    let dir = if worktree { slot } else { std::path::PathBuf::from(&t.repo) };
+    let merged = t
         .prs
         .iter()
         .filter(|p| p.state == crate::task::PrState::Merged)
@@ -1073,12 +1079,24 @@ async fn leftovers_of(t: &crate::task::TaskRec, remotes: Option<bool>) -> Result
             Some((n, p.head.clone()?))
         })
         .collect();
+    (dir, worktree, merged)
+}
+
+/// origin を取り直す(消えたブランチの参照を落とし、マージされた PR の head を取ってくる)。origin のブランチを
+/// 届いた先に数えてよいかを返す。ネットワークに出るので、枠の鍵の外で呼ぶ
+async fn sync_of(t: &crate::task::TaskRec) -> Result<bool> {
+    let (dir, _, merged) = leftover_inputs(t);
+    Ok(tokio::task::spawn_blocking(move || crate::worktree::sync_origin(&dir, &merged)).await?)
+}
+
+/// タスクの枠に残った変更。枠が消えていれば、元のチェックアウトでタスクのブランチだけを見る。origin の
+/// ブランチは、`remotes` のときだけ届いた先に数える(`sync_of` で決める)
+async fn leftovers_of(t: &crate::task::TaskRec, remotes: bool) -> Result<crate::worktree::Leftovers> {
+    let (dir, worktree, merged) = leftover_inputs(t);
+    let (branch, start) = (t.branch.clone(), t.start.clone());
     tokio::task::spawn_blocking(move || {
-        let worktree = slot.is_dir();
-        let dir = if worktree { slot } else { top };
-        let remotes = remotes.unwrap_or_else(|| crate::worktree::sync_origin(&dir, &merged));
         let heads: Vec<&str> = merged.iter().map(|(_, h)| h.as_str()).collect();
-        Ok((crate::worktree::leftovers(&dir, worktree, &branch, &start, &heads, remotes)?, remotes))
+        crate::worktree::leftovers(&dir, worktree, &branch, &start, &heads, remotes)
     })
     .await?
 }
@@ -1088,15 +1106,16 @@ async fn leftovers_of(t: &crate::task::TaskRec, remotes: Option<bool>) -> Result
 /// 断りうる確かめは、できるだけセッションを止める前にする(断ったときに、リードのいないタスクを残さないように)。
 /// 止めたあとに断るときは、そう伝える。頼んだのがタスクの中のセッションなら、答えを返したあとに止める
 async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<crate::task::TaskRec> {
-    // ネットワークに出る聞き直しは、枠の鍵の外でする
-    refresh_prs(core, id).await?;
+    // ネットワークに出る聞き直しと取り直しは、枠の鍵の外でする
+    let t = refresh_prs(core, id).await?;
+    let remotes = sync_of(&t).await?;
     let slots = core.slots.lock().await;
     let t = open_task(core, id).await?;
     let blockers = t.blockers();
     if !blockers.is_empty() {
         bail!("タスク {id} はまだ片付けられない:\n- {}", blockers.join("\n- "));
     }
-    let (left, remotes) = leftovers_of(&t, None).await?;
+    let left = leftovers_of(&t, remotes).await?;
     let stranded = t.stranded();
     let discard = !left.is_empty() || !stranded.is_empty();
     let digest = settle_digest(&t, &left);
@@ -1168,7 +1187,7 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<
     }
     // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない
     let freed = async {
-        let (again, _) = leftovers_of(&t, Some(remotes)).await?;
+        let again = leftovers_of(&t, remotes).await?;
         if again.digest != left.digest {
             bail!("枠が、片付けの途中で変わった(セッションを止めるまでに書かれた)");
         }
