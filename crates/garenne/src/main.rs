@@ -47,6 +47,16 @@ enum Cmd {
         /// --follow・--peek・--summary で見るセッション(既定は自分)
         #[arg(long)]
         session: Option<String>,
+        /// 自分宛ての知らせを、通し番号がこの数の手前のものまで済んだとする(読むだけの役の Claude Code に、mod が
+        /// 中身を渡したあとに使う)
+        #[arg(long, hide = true, conflicts_with_all = ["follow", "peek", "summary", "json", "session"])]
+        ack: Option<u64>,
+        /// --peek で出す知らせを、本文の合計がこのバイト数までにする(1件目はいつも出す。mod が一度に読みすぎないように)
+        #[arg(long, hide = true, requires = "peek")]
+        max_bytes: Option<usize>,
+        /// --peek で、通し番号がこの数より前のものを出さない(mod が、もう渡したものを読み直さないように)
+        #[arg(long, hide = true, requires = "peek")]
+        from: Option<u64>,
     },
     /// Codex とのつなぎ
     Codex {
@@ -75,7 +85,8 @@ enum Cmd {
         /// 立てたら、そのままつなぐ
         #[arg(long)]
         attach: bool,
-        /// 付ける役(desk・lead・implement・none)。無ければ、動いている窓口がまだ無いときだけ窓口にする
+        /// 付ける役(desk・lead・implement・review・none)。無ければ、動いている窓口がまだ無いときだけ窓口にする。
+        /// review は Claude Code だけで、読むだけの道具(Read・Grep・Glob)で立てる
         #[arg(long, value_enum)]
         role: Option<RoleArg>,
         /// 最初のプロンプト
@@ -91,9 +102,13 @@ enum Cmd {
     /// セッションのリード・実装を付け外しできる。窓口の役を動かすのは人だけ)
     Role {
         id: String,
-        /// desk(窓口)・lead(リード)・implement(実装)・none(外す)。review(レビュー)はまだ付けられない
+        /// desk(窓口)・lead(リード)・implement(実装)・review(レビュー)・none(外す)
         #[arg(value_enum)]
         role: RoleArg,
+        /// レビューの役を付ける・外すときに、エージェントを止めて同じ会話で立て直してよい(読むだけの道具の縛りを
+        /// 付ける・外すので。シェルのペインで立てた Claude Code だけ。人だけが頼める)
+        #[arg(long)]
+        relaunch: bool,
     },
     /// 本体が立てたセッションを止める(止まっているものは、持ち手の一覧から外す)
     Stop { id: String },
@@ -370,12 +385,41 @@ async fn run() -> Result<()> {
                 print_status(&st)?;
             }
         }
-        Cmd::Inbox { peek: true, session, json, .. } => {
+        Cmd::Inbox { peek: true, session, json, max_bytes, from, .. } => {
             let session = session
                 .or_else(client::caller_session)
                 .with_context(|| format!("見るセッションが無い(--session か {})", garenne::SESSION_ENV))?;
             let (res, _) = client::request(&sock, Op::Peek { session }).await?;
-            print_notices(&res.notices.unwrap_or_default(), json, false)
+            let mut notices = res.notices.unwrap_or_default();
+            if let Some(from) = from {
+                notices.retain(|n| n.seq >= from);
+            }
+            if let Some(max) = max_bytes {
+                let mut total = 0;
+                let keep = notices
+                    .iter()
+                    .take_while(|n| {
+                        total += n.body.len();
+                        total <= max
+                    })
+                    .count()
+                    .max(1);
+                notices.truncate(keep);
+                // 1件目がそれだけで上限を超えるときは、本文を切り、切ったことを本文に書く(出力が大きすぎて、受け手が
+                // 読めなくならないように)
+                if let Some(n) = notices.first_mut()
+                    && n.body.len() > max
+                {
+                    let whole = n.body.len();
+                    let mut cut = max;
+                    while !n.body.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    n.body.truncate(cut);
+                    n.body.push_str(&format!("\n…(長いので {cut} バイトで切った。元は {whole} バイト)"));
+                }
+            }
+            print_notices(&notices, json, false)
         }
         Cmd::Inbox { summary: true, session, .. } => {
             let session = session
@@ -390,6 +434,10 @@ async fn run() -> Result<()> {
                 "text": garenne::proto::summarize(&notices),
             });
             println!("{out}");
+            Ok(())
+        }
+        Cmd::Inbox { ack: Some(upto), .. } => {
+            client::request(&sock, Op::Ack { upto }).await?;
             Ok(())
         }
         Cmd::Inbox { session: Some(_), .. } => bail!("--session は --follow・--peek・--summary と使う"),
@@ -465,10 +513,14 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Role { id, role } => {
-            let (res, _) = client::request(&sock, Op::SetRole { id, role: role_of(role) }).await?;
+        Cmd::Role { id, role, relaunch } => {
+            let (res, _) =
+                client::request(&sock, Op::SetRole { id: id.clone(), role: role_of(role), relaunch }).await?;
             if let Some(prev) = res.unassigned {
                 eprintln!("garenne: {prev} は窓口でなくなった");
+            }
+            if res.relaunching {
+                eprintln!("garenne: {id} の立て直しを頼んだ(役は、同じ会話で立て直したときに付く)");
             }
             Ok(())
         }
@@ -523,8 +575,11 @@ fn visible(s: &str) -> String {
     s.chars()
         .flat_map(|c| {
             // 書式の文字(向きの上書き、幅の無い文字など)も、見えている文と中身がずれるので見える形にする
-            let format =
-                matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+            // 行と段落の区切り(U+2028・U+2029)も、印の付かない改行に見えるので見える形にする
+            let format = matches!(
+                c,
+                '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+            );
             if (c.is_control() && c != '\n' && c != '\t') || format {
                 c.escape_unicode().collect::<Vec<_>>()
             } else {

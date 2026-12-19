@@ -274,6 +274,11 @@ struct SessionView: Codable, Equatable, Sendable {
     /// 持ち手のセッションの ID と、持ち手のソケット
     var pty: String
     var ptySock: String
+    /// 読むだけの道具(READ_ONLY_TOOLS)で立っている。役を外しても縛りは残るので、役とは別に持つ
+    var readOnly: Bool?
+    /// シェルのペインのラッパーが、本体の頼みで本物を立て直せる(SIGUSR1 を受ける)。前の版のラッパーは受けないので、
+    /// 送ると終わってしまう。立て直しは、これがあるものにだけ頼む
+    var relaunchable: Bool?
     /// 人が付けた役
     var role: Role?
     var startedMs: UInt64
@@ -286,6 +291,9 @@ struct SessionView: Codable, Equatable, Sendable {
     var stopped: Bool?
     /// シェルのペインのエージェントのラッパーの PID
     var wrapperPid: UInt32?
+    /// ラッパーのプロセスが立った時刻(届け出のときに本体が読んだ、そのままの値)。立て直しを頼む前に、同じ PID が
+    /// 同じプロセスかを確かめる(使い回された PID のほかのプロセスに、SIGUSR1 を送らないように)
+    var wrapperStart: UInt64?
 
     enum CodingKeys: String, CodingKey {
         case activity
@@ -298,6 +306,8 @@ struct SessionView: Codable, Equatable, Sendable {
         case pane
         case pty
         case ptySock = "pty_sock"
+        case readOnly = "read_only"
+        case relaunchable
         case role
         case startedMs = "started_ms"
         case state
@@ -305,6 +315,7 @@ struct SessionView: Codable, Equatable, Sendable {
         case statusToken = "status_token"
         case stopped
         case wrapperPid = "wrapper_pid"
+        case wrapperStart = "wrapper_start"
     }
 }
 

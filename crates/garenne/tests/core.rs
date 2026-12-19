@@ -510,7 +510,7 @@ impl Launcher {
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\n' \
                      \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" >> \"$out.tmp\"\n\
                      mv \"$out.tmp\" \"$out\"\n\
-                     garenne status blocked --kind permission --msg '許可を待つ'\n\
+                     if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
                     dir.join(format!("{name}.out")).display()
                 ),
@@ -697,8 +697,9 @@ fn core_sets_roles_from_the_human_only() {
     assert!(text.lines().any(|line| line.starts_with(&format!("{b}\tclaude\tdesk\t"))), "{text}");
     // 窓口でないエージェントの中からは変えられない
     assert!(!l.core.cli(Some(&a), &["role", &a, "desk"]).status.success());
-    // レビューの役はまだ付けられない。知らない ID も断る
-    assert!(!l.cli(&["role", &a, "review"]).status.success());
+    // 本体が立てたものに、あとからレビューの役は付けられない(読むだけで立て直せないので)。知らない ID も断る
+    let o = l.cli(&["role", &a, "review", "--relaunch"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--role review"), "{o:?}");
     assert!(!l.cli(&["role", "claude-zzzzzz", "lead"]).status.success());
     // 外せる。止めると役も外れる
     ok(&l.cli(&["role", &b, "none"]));
@@ -747,8 +748,6 @@ fn core_gives_roles_at_start() {
     assert_eq!(role(&e), serde_json::Value::Null);
     let (f, _) = start(&[]);
     assert_eq!(role(&f), "desk");
-    // レビューはまだ断る
-    assert!(!l.cli(&["start", "claude", "--role", "review"]).status.success());
     // エージェントの中から立てたものは、指さなければ役なしで、窓口は指せない
     ok(&l.cli(&["stop", &f]));
     let g = ok(&l.cli_as(Some(&c), &["start", "claude"])).trim().to_string();
@@ -1133,6 +1132,7 @@ fn resume_carries_the_id_role_and_unread_notices() {
                 token,
                 wrapper_pid: Some(std::process::id()),
                 resume: resume.map(String::from),
+                relaunch: false,
             },
         };
         let v = raw(&core_sock, &req);
@@ -1229,4 +1229,274 @@ fn resume_carries_the_id_role_and_unread_notices() {
     ok(&l.cli(&["stop", &e]));
     let v = adopt(&p1, Some("conv-core"));
     assert_eq!(v["session"].as_str(), Some(e.as_str()));
+}
+
+#[test]
+fn review_role_relaunches_a_pane_agent_read_only() {
+    use garenne::proto::{Op, Request};
+    let l = Launcher::new();
+    let dir = l.core.dir.clone();
+    let core_sock = dir.join("core.sock");
+    let pty_sock = dir.join("pty.sock");
+    ok(&l.cli(&["start", "claude", "--role", "none"]));
+    let shell = || -> String {
+        let req = garenne_pty::proto::Request {
+            v: garenne_pty::proto::VERSION,
+            op: garenne_pty::proto::Op::Spawn {
+                cmd: vec!["sleep".into(), "600".into()],
+                cwd: Some(dir.to_string_lossy().into()),
+                env: None,
+                cols: 80,
+                rows: 24,
+                status_token: None,
+            },
+        };
+        let v = raw(&pty_sock, &req);
+        assert_eq!(v["ok"], true, "{v}");
+        v["id"].as_str().unwrap().to_string()
+    };
+    // ラッパーの振り:SIGUSR1 を受けたら印のファイルに書く
+    let usr1 = dir.join("usr1");
+    let mut wrapper = Command::new("sh")
+        .arg("-c")
+        .arg(format!("trap 'echo usr1 >> {}' USR1; while :; do sleep 0.1; done", usr1.display()))
+        .spawn()
+        .unwrap();
+    let n = std::cell::Cell::new(0u32);
+    let token = |n: u32| format!("{:032x}", n + 100);
+    // mod の振り:エージェントが待っている(idle)と、持ち手に送る
+    let idle = |n: u32| {
+        let req = garenne_pty::proto::Request {
+            v: garenne_pty::proto::VERSION,
+            op: garenne_pty::proto::Op::Status {
+                token: token(n),
+                status: garenne_pty::proto::AgentStatus { state: "idle".into(), ..Default::default() },
+            },
+        };
+        assert_eq!(raw(&pty_sock, &req)["ok"], true);
+    };
+    let adopt = |pty: &str, resume: Option<&str>, relaunch: bool| -> serde_json::Value {
+        n.set(n.get() + 1);
+        let req = Request {
+            v: garenne::proto::VERSION,
+            from: None,
+            data: None,
+            op: Op::Adopt {
+                agent: garenne::session::Agent::Claude,
+                pty: pty.into(),
+                pty_sock: pty_sock.to_string_lossy().into(),
+                cwd: dir.to_string_lossy().into(),
+                codex_home: None,
+                token: token(n.get()),
+                wrapper_pid: Some(wrapper.id()),
+                resume: resume.map(String::from),
+                relaunch,
+            },
+        };
+        let v = raw(&core_sock, &req);
+        assert_eq!(v["ok"], true, "{v}");
+        v
+    };
+    let as_session = |id: &str, op: Op| {
+        raw(&core_sock, &Request { v: garenne::proto::VERSION, from: Some(id.into()), data: None, op })
+    };
+    let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+
+    let p1 = shell();
+    let a = adopt(&p1, None, true)["session"].as_str().unwrap().to_string();
+    // 立て直すことを、人が確かめてから頼む
+    let o = l.cli(&["role", &a, "review"]);
+    assert!(err(&o).contains("--relaunch"), "{o:?}");
+    // 会話の ID が無ければ、立て直せない
+    let o = l.cli(&["role", &a, "review", "--relaunch"]);
+    assert!(err(&o).contains("会話の ID"), "{o:?}");
+    ok(&l.cli_as(Some(&a), &["conversation", "conv-r"]));
+    // 待っている(idle)と分からなければ、立て直さない
+    let o = l.cli(&["role", &a, "review", "--relaunch"]);
+    assert!(err(&o).contains("idle"), "{o:?}");
+    idle(n.get());
+    // セッションの中からは頼めない(窓口でも)
+    let d = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let o = l.cli_as(Some(&d), &["role", &a, "review", "--relaunch"]);
+    assert!(err(&o).contains("人が頼む"), "{o:?}");
+    // 頼むと、ラッパーに SIGUSR1 を送り、役は立て直したときに付く
+    let o = l.cli(&["role", &a, "review", "--relaunch"]);
+    assert!(err(&o).contains("立て直しを頼んだ"), "{o:?}");
+    assert_eq!(role(&a), serde_json::Value::Null);
+    // 済む前に重ねて頼むと断る(前の立て直しが、後の頼みを使い切らないように)
+    let o = l.cli(&["role", &a, "none", "--relaunch"]);
+    assert!(err(&o).contains("立て直しの途中"), "{o:?}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !usr1.exists() {
+        assert!(Instant::now() < deadline, "SIGUSR1 が届かない");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let v = as_session(&a, Op::Relaunch);
+    assert_eq!(v["ok"], true, "{v}");
+    let args: Vec<String> = serde_json::from_value(v["args"].clone()).unwrap();
+    let i = args.iter().position(|x| x == "--resume").unwrap();
+    assert_eq!(args[i + 1], "conv-r");
+    let i = args.iter().position(|x| x == "--tools").unwrap();
+    assert_eq!(args[i + 1], "Read,Grep,Glob");
+    assert!(args.contains(&"--plugin-dir".to_string()), "{args:?}");
+    assert_eq!(role(&a), "review");
+    // 頼みは一度きり
+    assert_eq!(as_session(&a, Op::Relaunch)["ok"], false);
+    // 止めたエージェントの idle は消えるので、新しいエージェントが知らせるまで、次の立て直しは通らない
+    let o = l.cli(&["role", &a, "none", "--relaunch"]);
+    assert!(err(&o).contains("idle"), "{o:?}");
+    idle(n.get());
+
+    // 読むだけの役は、mod が中身を渡したあとに、渡した分まで済ませる
+    ok(&l.cli(&["notify", "--to-role", "review", "1 件目"]));
+    ok(&l.cli(&["notify", "--to", &a, "2 件目"]));
+    ok(&l.cli_as(Some(&a), &["inbox", "--ack", "1"]));
+    let peek: Vec<serde_json::Value> =
+        serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", &a, "--json"]))).unwrap();
+    assert_eq!(peek.iter().map(|n| n["body"].as_str().unwrap()).collect::<Vec<_>>(), ["2 件目"]);
+    // mod が読む形:渡し終えた位置から、上限のバイト数まで。1件目が上限を超えれば、本文を切ったと書く
+    let page: Vec<serde_json::Value> = serde_json::from_str(&ok(&l.cli(&[
+        "inbox",
+        "--peek",
+        "--session",
+        &a,
+        "--json",
+        "--from",
+        "1",
+        "--max-bytes",
+        "3",
+    ])))
+    .unwrap();
+    assert_eq!(page.len(), 1);
+    let body = page[0]["body"].as_str().unwrap();
+    assert!(body.starts_with("2 ") && body.contains("切った"), "{body}");
+    // 届いていない先までは済ませず、済んだ位置は戻さない
+    assert!(!l.cli_as(Some(&a), &["inbox", "--ack", "5"]).status.success());
+    ok(&l.cli_as(Some(&a), &["inbox", "--ack", "0"]));
+    assert!(!l.cli(&["inbox", "--ack", "1"]).status.success());
+    let peek: Vec<serde_json::Value> =
+        serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", &a, "--json"]))).unwrap();
+    assert_eq!(peek.len(), 1);
+
+    // 外すときも、普段の道具で立て直す
+    ok(&l.cli(&["role", &a, "none", "--relaunch"]));
+    let v = as_session(&a, Op::Relaunch);
+    let args: Vec<String> = serde_json::from_value(v["args"].clone()).unwrap();
+    assert!(!args.contains(&"--tools".to_string()), "{args:?}");
+    assert_eq!(role(&a), serde_json::Value::Null);
+    idle(n.get());
+
+    // 立て直す前に終わったら、頼みは消える
+    ok(&l.cli(&["role", &a, "review", "--relaunch"]));
+    assert_eq!(as_session(&a, Op::Release)["ok"], true);
+    assert_eq!(as_session(&a, Op::Relaunch)["ok"], false);
+
+    // 人が立てた resume では、レビューの役を戻さない(道具を絞っていないので)
+    let v = adopt(&p1, None, true);
+    let b = v["session"].as_str().unwrap().to_string();
+    idle(n.get());
+    ok(&l.cli_as(Some(&b), &["conversation", "conv-b"]));
+    ok(&l.cli(&["role", &b, "review", "--relaunch"]));
+    assert_eq!(as_session(&b, Op::Relaunch)["ok"], true);
+    idle(n.get());
+    assert_eq!(role(&b), "review");
+    assert_eq!(as_session(&b, Op::Release)["ok"], true);
+    let v = adopt(&p1, Some("conv-b"), true);
+    assert_eq!((v["session"].as_str(), v["resumed"].as_bool()), (Some(b.as_str()), Some(true)));
+    assert!(v["role"].is_null(), "{v}");
+    assert_eq!(as_session(&b, Op::Release)["ok"], true);
+
+    // 立て直しを受けられない前の版のラッパーには頼まない(送ると終わってしまうので)
+    let c = adopt(&p1, None, false)["session"].as_str().unwrap().to_string();
+    idle(n.get());
+    ok(&l.cli_as(Some(&c), &["conversation", "conv-c"]));
+    let o = l.cli(&["role", &c, "review", "--relaunch"]);
+    assert!(err(&o).contains("受けられない"), "{o:?}");
+    let _ = wrapper.kill();
+    let _ = wrapper.wait();
+}
+
+#[test]
+fn core_starts_review_read_only() {
+    let l = Launcher::new();
+    let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();
+    // レビューは、読むだけの道具で立てる(Claude Code だけ)
+    let r = ok(&l.cli(&["start", "claude", "--role", "review"])).trim().to_string();
+    assert_eq!(role(&r), "review");
+    let out = l.out("claude");
+    let i = out.iter().position(|a| a == "--tools").expect("道具を絞っていない");
+    assert_eq!(out[i + 1], "Read,Grep,Glob");
+    assert!(!l.cli(&["start", "codex", "--role", "review"]).status.success());
+    // 読むだけで立てたものは、ほかの役を付けることも、外すこともできない(外すと、読めない声かけが届くので)
+    assert!(!l.cli(&["role", &r, "lead", "--relaunch"]).status.success());
+    let o = l.cli(&["role", &r, "none"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("絞られたまま"), "{o:?}");
+    assert_eq!(role(&r), "review");
+    // 同じ役をもう一度付けるのは、そのまま通る
+    ok(&l.cli(&["role", &r, "review"]));
+}
+
+#[test]
+fn wrapper_relaunches_the_agent_with_the_same_id_and_conversation() {
+    let l = Launcher::new();
+    let dir = l.core.dir.clone();
+    // 持ち手を立たせる(本体がセッションを立てるときに立てる)。振りが書くのを待ってから消す
+    ok(&l.cli(&["start", "claude", "--role", "none"]));
+    l.out("claude");
+    let out_file = dir.join("claude.out");
+    std::fs::remove_file(&out_file).unwrap();
+    // シェルのペインの代わりに、持ち手の中でラッパーを立てる
+    let mut env = std::collections::BTreeMap::new();
+    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+    for (k, v) in [
+        ("PATH", path.as_str()),
+        ("HOME", &std::env::var("HOME").unwrap_or_default()),
+        ("GARENNE_CORE_SOCK", &dir.join("core.sock").to_string_lossy()),
+        ("GARENNE_DATA_DIR", &dir.join("data").to_string_lossy()),
+        ("GARENNE_FAKE_IDLE", "1"),
+    ] {
+        env.insert(k.to_string(), v.to_string());
+    }
+    let req = garenne_pty::proto::Request {
+        v: garenne_pty::proto::VERSION,
+        op: garenne_pty::proto::Op::Spawn {
+            cmd: [env!("CARGO_BIN_EXE_garenne"), "wrap", "claude", "--model", "opus", "最初の指示"]
+                .map(String::from)
+                .to_vec(),
+            cwd: Some(dir.to_string_lossy().into()),
+            env: Some(env),
+            cols: 80,
+            rows: 24,
+            status_token: None,
+        },
+    };
+    let v = raw(&dir.join("pty.sock"), &req);
+    assert_eq!(v["ok"], true, "{v}");
+    let out = l.out("claude");
+    assert!(out.contains(&"最初の指示".to_string()), "{out:?}");
+    let id = out.iter().find_map(|l| l.strip_prefix("ENV GARENNE_SESSION_ID=")).unwrap().to_string();
+    let rec = l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap();
+    assert_eq!(rec["relaunchable"], true, "{rec}");
+    ok(&l.cli_as(Some(&id), &["conversation", "conv-w"]));
+    // 振りが待っている(idle)と送るまで待つ(立て直しは、待っていると分かっているときだけ通る)
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap()["activity"]["state"] != "idle" {
+        assert!(Instant::now() < deadline, "idle にならない");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::fs::remove_file(&out_file).unwrap();
+    ok(&l.cli(&["role", &id, "review", "--relaunch"]));
+    // ラッパーが振りを止め、同じ ID と同じ会話で、読むだけの道具で立て直す。人の引数のモデルは引き継ぎ、最初の指示は渡さない
+    let out = l.out("claude");
+    assert!(out.contains(&format!("ENV GARENNE_SESSION_ID={id}")), "{out:?}");
+    let i = out.iter().position(|a| a == "--resume").expect("resume していない");
+    assert_eq!(out[i + 1], "conv-w");
+    let i = out.iter().position(|a| a == "--tools").expect("道具を絞っていない");
+    assert_eq!(out[i + 1], "Read,Grep,Glob");
+    let i = out.iter().position(|a| a == "--model").unwrap();
+    assert_eq!(out[i + 1], "opus");
+    assert!(!out.contains(&"最初の指示".to_string()), "{out:?}");
+    let rec = l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap();
+    assert_eq!((rec["role"].as_str(), rec["state"].as_str()), (Some("review"), Some("running")), "{rec}");
 }

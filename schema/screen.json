@@ -491,6 +491,14 @@
         "pty_sock": {
           "type": "string"
         },
+        "read_only": {
+          "description": "読むだけの道具(READ_ONLY_TOOLS)で立っている。役を外しても縛りは残るので、役とは別に持つ",
+          "type": "boolean"
+        },
+        "relaunchable": {
+          "description": "シェルのペインのラッパーが、本体の頼みで本物を立て直せる(SIGUSR1 を受ける)。前の版のラッパーは受けないので、\n送ると終わってしまう。立て直しは、これがあるものにだけ頼む",
+          "type": "boolean"
+        },
         "role": {
           "anyOf": [
             {
@@ -536,6 +544,15 @@
         "wrapper_pid": {
           "description": "シェルのペインのエージェントのラッパーの PID",
           "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "wrapper_start": {
+          "description": "ラッパーのプロセスが立った時刻(届け出のときに本体が読んだ、そのままの値)。立て直しを頼む前に、同じ PID が\n同じプロセスかを確かめる(使い回された PID のほかのプロセスに、SIGUSR1 を送らないように)",
+          "format": "uint64",
           "minimum": 0,
           "type": [
             "integer",
