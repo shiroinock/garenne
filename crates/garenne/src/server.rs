@@ -1389,6 +1389,17 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
         told.remove(&later);
         return;
     }
+    // 子のタスクが開いているあいだは片付けない(子のタスクの報告は、このタスクのリードに届くので)
+    let id2 = id.clone();
+    let children = with_tasks(core, move |ts| {
+        Ok(ts.all().filter(|c| !c.closed && c.parent.as_deref() == Some(id2.as_str())).count())
+    })
+    .await
+    .unwrap_or(1);
+    if children > 0 {
+        put_off(core, &t, told, to.as_deref(), "子のタスクが開いている").await;
+        return;
+    }
     // タスクのセッションが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)
     if task_busy(core, &t).await {
         put_off(core, &t, told, to.as_deref(), "タスクのセッションが動いている").await;
@@ -1499,19 +1510,23 @@ async fn session_busy(core: &Arc<Core>, id: &str) -> bool {
 /// 見張りが片付けを続けて見送ったら知らせる回数
 const PUT_OFF_TELL: u32 = 3;
 
-/// 見張りが片付けを次に回す。理由が変わったら記録に残し、続けて `PUT_OFF_TELL` 回見送ったら、窓口(いなければ
-/// リード)に1度だけ知らせる(状態を知らせないリードや、取ってこられない PR の head で、黙って止まり続けないように)
+/// 見張りが片付けを次に回す。理由が変わったら記録に残して数え直し、同じ理由で続けて `PUT_OFF_TELL` 回見送ったら、
+/// 窓口(いなければリード)に1度だけ知らせる(状態を知らせないリードや、取ってこられない PR の head で、黙って止まり続けないように)
 async fn put_off(core: &Arc<Core>, t: &crate::task::TaskRec, told: &mut Told, to: Option<&str>, why: &str) {
     let id = &t.id;
+    // 理由が変われば、数え直す(新しい理由も、続けば知らせる)
     let key = ("refresh", id.clone(), 1);
+    let count_key = ("later", id.clone(), 0);
+    let told_key = ("later", id.clone(), 1);
     if told.get(&key).map(String::as_str) != Some(why) {
         eprintln!("garenne: タスク {id} の片付けを、次の見張りに回す: {why}");
         told.insert(key, why.to_string());
+        told.remove(&count_key);
+        told.remove(&told_key);
     }
-    let count_key = ("later", id.clone(), 0);
     let n = told.get(&count_key).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) + 1;
     told.insert(count_key, n.to_string());
-    if n != PUT_OFF_TELL {
+    if n < PUT_OFF_TELL || told.contains_key(&told_key) {
         return;
     }
     // 窓口に知らせる(見送りのわけがリードのことでも、動ける人に届くように)。窓口がいなければ、リードに
@@ -1522,12 +1537,14 @@ async fn put_off(core: &Arc<Core>, t: &crate::task::TaskRec, told: &mut Told, to
             None => return,
         },
     };
-    let to = to.as_str();
     let body = format!(
         "タスク {id}「{}」の見張りで、本体は {n} 回続けて片付けを見送った({why})。様子を見て、片付けてよければ `garenne task clean {id}` を頼む。",
         t.title
     );
-    tell(core, t, to, crate::proto::Kind::Info, body).await;
+    // 知らせられたときだけ、知らせたと覚える(届かなければ、次の見張りで知らせ直す)
+    if tell(core, t, &to, crate::proto::Kind::Info, body).await {
+        told.insert(told_key, String::new());
+    }
 }
 
 /// タスクのことを知らせる先:タスクのリード(今もリードの役で、動いているもの)、いなければ窓口
