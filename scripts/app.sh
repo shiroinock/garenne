@@ -27,14 +27,15 @@ fi
 # 流したときに、前に包んだアプリの本体まで差し替わるので)。store から消されないように、置き場ごとに GC root の
 # リンクを app/build/roots/ に置く(包み終えてから差し替える)
 mkdir -p "$root/app/build/roots"
-store="$(cd "$root" && nix build .#garenne --no-link --print-out-paths)"
+gcroot="$root/app/build/roots/$(printf '%s' "$dest" | shasum -a 256 | cut -c1-16)"
+# 包み終えるまでのあいだ(swift build に時間がかかる)も store から消されないように、まず仮の GC root を置く
+store="$(cd "$root" && nix build .#garenne -o "$gcroot.new" --print-out-paths)"
 for p in garenne garenne-pty; do
   if [ ! -x "$store/bin/$p" ]; then
     echo "$store/bin/$p が無い" >&2
     exit 1
   fi
 done
-gcroot="$root/app/build/roots/$(printf '%s' "$dest" | shasum -a 256 | cut -c1-16)"
 
 (cd "$root/app" && swift build -c release)
 bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
@@ -71,6 +72,7 @@ rm -rf "$dest"
 mv "$tmp" "$dest"
 # このアプリが使う本体を、store から消されないようにする(置き場ごとの GC root)
 (cd "$root" && nix build "$store" -o "$gcroot")
+rm -f "$gcroot.new"
 printf '%s\n' "$dest" > "$gcroot.dest"
 # LaunchServices に、書き換えた Info.plist を読み直させる。lsregister は PATH に無く、macOS のこの場所にしか無い
 # (Nix のビルドではない、この Mac で包むだけのスクリプトなので、決まった場所で呼ぶ)
