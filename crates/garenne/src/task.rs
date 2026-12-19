@@ -56,6 +56,36 @@ pub struct TaskRec {
     /// 残った変更を捨ててよいと答えたときの、worktree の様子の印(様子が変われば、答えは効かない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discarded: Option<String>,
+    /// このタスクで決めたこと(決めた順)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<Decision>,
+}
+
+/// 決定(設計の文書の「8. タスクと積み上がる場所」の「決定を残す」)。決めたのはセッション(リードか窓口)で、
+/// 人の決定は画面の入り口からだけ記録する(画面の入り口は、まだ無い)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Decision {
+    /// 決定の ID(`d-` に英小文字と数字)
+    pub id: String,
+    /// 決めたことの要約
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// 決めたセッションと、そのときの役
+    pub by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub at_ms: u64,
+}
+
+/// プロジェクトの索引の1行(タスクの記録から作り直せる)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IndexedDecision {
+    pub v: u32,
+    pub task: String,
+    pub project: String,
+    #[serde(flatten)]
+    pub decision: Decision,
 }
 
 /// 出す予定の PR の状態(設計の文書の「3.」の「束ね役を本体にした理由」、`spec/task_cleanup.qnt`)
@@ -174,6 +204,16 @@ enum Event {
     /// 残った変更を捨ててよいと答えた(そのときの worktree の様子の印)
     Discarded {
         digest: String,
+    },
+    /// 決めた
+    Decided {
+        id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        by: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
     },
 }
 
@@ -315,7 +355,7 @@ impl Tasks {
         let at_ms = crate::store::now_ms();
         self.write(id, at_ms, &ev)?;
         let t = self.list.get_mut(id).unwrap();
-        apply(t, ev);
+        apply(t, at_ms, ev);
         Ok(t.clone())
     }
 
@@ -403,6 +443,98 @@ impl Tasks {
         self.record(id, Event::Discarded { digest: digest.to_string() })
     }
 
+    /// 決定を記録する(タスクの記録が正。プロジェクトの索引にも足す。索引に足せなくても、本体が立ち上がるときに
+    /// 足し直すので、決定は記録したとする)
+    pub fn decide(
+        &mut self,
+        id: &str,
+        title: &str,
+        body: Option<String>,
+        by: &str,
+        role: Option<String>,
+    ) -> Result<Decision> {
+        self.open(id)?;
+        let did = self.mint_decision_id()?;
+        let t = self
+            .record(id, Event::Decided { id: did.clone(), title: title.to_string(), body, by: by.to_string(), role })?;
+        let d = t.decisions.iter().find(|d| d.id == did).cloned().context("記録した決定が無い")?;
+        if let Err(e) = self.index_one(&t, &d) {
+            eprintln!("garenne: 決定 {did} を、プロジェクトの索引に足せない(本体が立ち上がるときに足し直す): {e:#}");
+        }
+        Ok(d)
+    }
+
+    /// すべての決定(タスクの ID とプロジェクトの名前を添えて、決めた順)
+    pub fn decisions(&self) -> Vec<IndexedDecision> {
+        let mut v: Vec<IndexedDecision> = self
+            .list
+            .values()
+            .flat_map(|t| {
+                let project = project_of(t);
+                t.decisions.iter().map(move |d| IndexedDecision {
+                    v: LINE_VERSION,
+                    task: t.id.clone(),
+                    project: project.clone(),
+                    decision: d.clone(),
+                })
+            })
+            .collect();
+        v.sort_by(|a, b| (a.decision.at_ms, &a.decision.id).cmp(&(b.decision.at_ms, &b.decision.id)));
+        v
+    }
+
+    fn mint_decision_id(&self) -> Result<String> {
+        let taken: BTreeSet<&str> =
+            self.list.values().flat_map(|t| t.decisions.iter().map(|d| d.id.as_str())).collect();
+        for _ in 0..100 {
+            let id = format!("d-{}", crate::session::random_base36(6)?);
+            if !taken.contains(id.as_str()) {
+                return Ok(id);
+            }
+        }
+        bail!("決定の ID を決められない")
+    }
+
+    fn index_path(&self, project: &str) -> PathBuf {
+        self.dir.parent().unwrap_or(&self.dir).join("projects").join(project).join("decisions.jsonl")
+    }
+
+    fn index_one(&self, t: &TaskRec, d: &Decision) -> Result<()> {
+        let project = project_of(t);
+        let path = self.index_path(&project);
+        garenne_pty::create_private_dir(path.parent().context("索引の置き場が無い")?)?;
+        append_json(&path, &IndexedDecision { v: LINE_VERSION, task: t.id.clone(), project, decision: d.clone() })
+    }
+
+    /// プロジェクトの索引を、タスクの記録と決定の ID で突き合わせて、足りない行を足す(本体が立ち上がるときに)
+    pub fn sync_index(&self) {
+        let mut by_project: BTreeMap<String, Vec<IndexedDecision>> = BTreeMap::new();
+        for d in self.decisions() {
+            by_project.entry(d.project.clone()).or_default().push(d);
+        }
+        for (project, list) in by_project {
+            let path = self.index_path(&project);
+            let have: BTreeSet<String> = match read_repaired(&path) {
+                Ok(Some(buf)) => buf
+                    .split(|&c| c == b'\n')
+                    .filter_map(|l| serde_json::from_slice::<serde_json::Value>(l).ok())
+                    .filter_map(|v| v.get("id").and_then(|i| i.as_str()).map(str::to_string))
+                    .collect(),
+                Ok(None) => BTreeSet::new(),
+                Err(e) => {
+                    eprintln!("garenne: プロジェクト {project} の決定の索引を読めない: {e:#}");
+                    continue;
+                }
+            };
+            for d in list.into_iter().filter(|d| !have.contains(&d.decision.id)) {
+                let t = &self.list[&d.task];
+                if let Err(e) = self.index_one(t, &d.decision) {
+                    eprintln!("garenne: 決定 {} を、プロジェクトの索引に足せない: {e:#}", d.decision.id);
+                }
+            }
+        }
+    }
+
     fn write(&self, id: &str, at_ms: u64, ev: &Event) -> Result<()> {
         append_json(&self.dir.join(id).join("events.jsonl"), &Line { v: LINE_VERSION, at_ms, ev })
     }
@@ -470,11 +602,24 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         prs: Vec::new(),
         done: false,
         discarded: None,
+        decisions: Vec::new(),
     }
 }
 
+/// タスクのプロジェクトの名前:枠を置くフォルダの名前(リポジトリのフォルダの名前。同じ名前の別のリポジトリとは
+/// `-2` などで分けてある)
+pub fn project_of(t: &TaskRec) -> String {
+    Path::new(&t.worktree)
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && !n.starts_with('.'))
+        .unwrap_or("unknown")
+        .to_string()
+}
+
 /// 作ったあとの出来事を、メモリの姿に当てる(書くときと読み直すときで同じものを使う)
-fn apply(t: &mut TaskRec, ev: Event) {
+fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
     match ev {
         Event::Created(_) => {}
         Event::Joined { session, lead } => apply_join(t, &session, lead),
@@ -515,6 +660,11 @@ fn apply(t: &mut TaskRec, ev: Event) {
         }
         Event::Done => t.done = true,
         Event::Discarded { digest } => t.discarded = Some(digest),
+        Event::Decided { id, title, body, by, role } => {
+            if !t.decisions.iter().any(|d| d.id == id) {
+                t.decisions.push(Decision { id, title, body, by, role, at_ms });
+            }
+        }
     }
 }
 
@@ -547,7 +697,7 @@ fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {
             (Event::Created(c), None) => rec = Some(from_created(id, line.at_ms, c)),
             (Event::Created(_), Some(_)) => bail!("{} の {} 行目で、作り直している", path.display(), i + 1),
             (_, None) => bail!("{} の {} 行目が、作る前にある", path.display(), i + 1),
-            (ev, Some(t)) => apply(t, ev),
+            (ev, Some(t)) => apply(t, line.at_ms, ev),
         }
     }
     Ok(rec)
@@ -679,6 +829,41 @@ mod tests {
             assert_eq!(again.get(id), t.get(id));
         }
         assert_eq!(again.get(&a).unwrap().discarded.as_deref(), Some("abc"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn decisions_are_kept_in_the_task_and_indexed_by_project() {
+        let d = std::env::temp_dir().join(format!("garenne-tasks-dec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let a = t.mint_id().unwrap();
+        let mut c = created("1");
+        c.worktree = "/w/proj/slot-1".into();
+        t.create(&a, c).unwrap();
+        let d1 =
+            t.decide(&a, "枠を使い回す", Some("依存を残すため".into()), "claude-aaaaaa", Some("lead".into())).unwrap();
+        assert!(d1.id.starts_with("d-"), "{d1:?}");
+        let d2 = t.decide(&a, "ブランチの名前", None, "claude-bbbbbb", Some("desk".into())).unwrap();
+        let all = t.decisions();
+        assert_eq!(all.iter().map(|x| x.decision.id.clone()).collect::<Vec<_>>(), [d1.id.clone(), d2.id.clone()]);
+        assert_eq!(all[0].project, "proj");
+        let index = d.join("projects/proj/decisions.jsonl");
+        assert_eq!(std::fs::read_to_string(&index).unwrap().lines().count(), 2);
+        // 索引が消えても、立ち上がるときにタスクの記録から作り直す。足りない行だけ足す
+        std::fs::remove_file(&index).unwrap();
+        let again = Tasks::load(&d).unwrap();
+        assert_eq!(again.get(&a).unwrap().decisions, t.get(&a).unwrap().decisions);
+        again.sync_index();
+        again.sync_index();
+        let lines: Vec<IndexedDecision> =
+            std::fs::read_to_string(&index).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].decision, d1);
+        assert_eq!(lines[1].task, a);
+        // 終わったタスクには記録しない
+        t.close(&a, "片付けた").unwrap();
+        assert!(t.decide(&a, "あとから", None, "claude-aaaaaa", None).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -102,6 +102,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TaskCmd,
     },
+    /// 決定:タスクで決めたことを記録し、あとから引く。記録できるのは、タスクのリードと窓口だけ(人の決定は、
+    /// garenne の画面から記録する。画面には、まだ入り口が無い)
+    Decision {
+        #[command(subcommand)]
+        cmd: DecisionCmd,
+    },
     /// 本体が立てたセッションの一覧
     Sessions {
         /// JSON で出す
@@ -255,6 +261,43 @@ enum TaskCmd {
     Clean {
         /// タスクの ID(既定は GARENNE_TASK_ID)
         id: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DecisionCmd {
+    /// 決めたことを記録する。決定の ID を出す
+    Add {
+        /// 決めたことの要約
+        title: String,
+        /// 理由や、比べたほかの案など
+        #[arg(long)]
+        body: Option<String>,
+        /// タスクの ID(既定は GARENNE_TASK_ID)
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// 決定を引く(決めた順)
+    List {
+        /// プロジェクト(リポジトリのフォルダの名前)で絞る
+        #[arg(long)]
+        project: Option<String>,
+        /// タスクで絞る
+        #[arg(long)]
+        task: Option<String>,
+        /// 要約と本文に含まれる語で絞る(大文字と小文字を区別しない)
+        #[arg(long)]
+        grep: Option<String>,
+        /// JSON で出す
+        #[arg(long)]
+        json: bool,
+    },
+    /// 決定を1つ出す
+    Show {
+        id: String,
+        /// JSON で出す
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -627,6 +670,7 @@ async fn run() -> Result<()> {
             attach_to(&sock, &id).await
         }
         Cmd::Task { cmd } => task_cmd(&sock, cmd).await,
+        Cmd::Decision { cmd } => decision_cmd(&sock, cmd).await,
         Cmd::Sessions { json } => {
             let (res, _) = client::request(&sock, Op::Sessions).await?;
             let list = res.sessions.unwrap_or_default();
@@ -840,6 +884,62 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Clean { id } => {
             let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Clean).await?;
             eprintln!("garenne: タスク {} を片付けた。枠 {} は空いた", t.id, visible(&t.worktree));
+            Ok(())
+        }
+    }
+}
+
+async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
+    match cmd {
+        DecisionCmd::Add { title, body, task } => {
+            let op = Op::Decide { task: task_id(task)?, title, body };
+            let (res, _) = client::request(sock, op).await?;
+            let d = res.decisions.and_then(|v| v.into_iter().next()).context("本体が決定を返さなかった")?;
+            println!("{}", d.decision.id);
+            Ok(())
+        }
+        DecisionCmd::List { project, task, grep, json } => {
+            let (res, _) = client::request(sock, Op::Decisions { project, task, grep }).await?;
+            let list = res.decisions.unwrap_or_default();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for d in &list {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        d.decision.id,
+                        visible(&d.project),
+                        d.task,
+                        d.decision.by,
+                        visible(&d.decision.title)
+                    );
+                }
+            }
+            Ok(())
+        }
+        DecisionCmd::Show { id, json } => {
+            let (res, _) = client::request(sock, Op::Decisions { project: None, task: None, grep: None }).await?;
+            let d = res
+                .decisions
+                .unwrap_or_default()
+                .into_iter()
+                .find(|d| d.decision.id == id)
+                .with_context(|| format!("決定 {id} が無い"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&d)?);
+                return Ok(());
+            }
+            println!("決定 {}", d.decision.id);
+            println!("要約: {}", visible(&d.decision.title));
+            if let Some(b) = &d.decision.body {
+                println!("本文:");
+                for l in b.lines() {
+                    println!("  {}", visible(l));
+                }
+            }
+            let role = d.decision.role.as_deref().map(|r| format!("({r})")).unwrap_or_default();
+            println!("決めた: {}{role}", d.decision.by);
+            println!("タスク: {}(プロジェクト {})", d.task, visible(&d.project));
             Ok(())
         }
     }
