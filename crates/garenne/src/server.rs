@@ -822,28 +822,37 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
                 },
                 from,
             ))
-            .await
-            .and_then(|r| {
+            .await;
+            // 立ったセッション(役が付かなくても、記録に入れられなくても、立ってはいる)
+            let mut spawned: Option<String> = None;
+            let joined: Result<(String, crate::task::TaskRec)> = async {
+                let r = started?;
                 let lead = r.session.context("リードの ID が返らなかった")?;
+                spawned = Some(lead.clone());
                 // 役が付かなかった(立ってすぐ終わった、など)ものは、リードにしない
                 if r.role != Some(Role::Lead) {
                     bail!("{lead} は立ったが、リードの役が付かなかった(すぐ終わったかもしれない)");
                 }
-                Ok(lead)
-            });
-            match started {
-                Ok(lead) => {
-                    let (id2, lead2) = (id.clone(), lead.clone());
-                    let rec = with_tasks(core, move |t| t.join(&id2, &lead2, true)).await?;
-                    Ok(Response {
-                        ok: true,
-                        session: Some(lead),
-                        role: Some(Role::Lead),
-                        tasks: Some(vec![rec]),
-                        ..Default::default()
-                    })
-                }
+                let (id2, lead2) = (id.clone(), lead.clone());
+                let rec = with_tasks(core, move |t| t.join(&id2, &lead2, true)).await?;
+                Ok((lead, rec))
+            }
+            .await;
+            match joined {
+                Ok((lead, rec)) => Ok(Response {
+                    ok: true,
+                    session: Some(lead),
+                    role: Some(Role::Lead),
+                    tasks: Some(vec![rec]),
+                    ..Default::default()
+                }),
                 Err(e) => {
+                    // 立ったセッションは止める(終わりにしたタスクのリードのつもりで、枠の中で動き続けないように)
+                    if let Some(s) = spawned
+                        && let Err(se) = Box::pin(sessions_op(core, Op::Stop { id: s.clone() }, None)).await
+                    {
+                        eprintln!("garenne: タスク {id} のために立てた {s} を止められない: {se:#}");
+                    }
                     let (id2, why) = (id.clone(), format!("リードを立てられなかった: {e:#}"));
                     let _ = with_tasks(core, move |t| t.close(&id2, &why)).await;
                     bail!(
