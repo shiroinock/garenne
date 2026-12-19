@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 pub const PTY_SESSION_ENV: &str = "GARENNE_PTY_SESSION";
 /// ラッパーを置いたフォルダ(本物を探すとき、ここを飛ばす)
 pub const WRAP_DIR_ENV: &str = "GARENNE_WRAP_DIR";
+/// ペインで garenne を打てるように、画面の garenne を呼ぶ台本を置くフォルダ(画面の garenne ごと)
+pub const CLI_DIR_ENV: &str = "GARENNE_CLI_DIR";
 /// 持ち手のセッションの端末の名前(持ち手が子に渡す)
 pub const PTY_TTY_ENV: &str = "GARENNE_PTY_TTY";
 /// zsh の ZDOTDIR を、garenne のものに差し替える前の値
@@ -290,6 +292,7 @@ pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
     let path = std::env::var("PATH").unwrap_or_default();
     let rest: Vec<&str> = path.split(':').filter(|p| !p.is_empty() && *p != bin_s).collect();
     let cli_s = cli.to_str().context("データの置き場が UTF-8 でない")?.to_string();
+    env.insert(CLI_DIR_ENV.into(), cli_s.clone());
     let rest: Vec<&str> = rest.into_iter().filter(|p| *p != cli_s).collect();
     env.insert("PATH".into(), [bin_s.as_str(), cli_s.as_str()].into_iter().chain(rest).collect::<Vec<_>>().join(":"));
     // zsh は rc で PATH を並べ直すことが多いので、ZDOTDIR を差し替えて、最初のプロンプトの前にラッパーを先頭に戻す
@@ -312,7 +315,7 @@ unset GARENNE_ZDOTDIR_ORIG
 [[ -r ${ZDOTDIR:-$HOME}/.zshenv ]] && source ${ZDOTDIR:-$HOME}/.zshenv
 if [[ -o interactive && -n $GARENNE_WRAP_DIR ]]; then
   _garenne_wrap_path() {
-    path=("$GARENNE_WRAP_DIR" ${path:#$GARENNE_WRAP_DIR})
+    path=("$GARENNE_WRAP_DIR" ${GARENNE_CLI_DIR:+"$GARENNE_CLI_DIR"} ${${path:#$GARENNE_WRAP_DIR}:#$GARENNE_CLI_DIR})
     precmd_functions=(${precmd_functions:#_garenne_wrap_path})
     unfunction _garenne_wrap_path
   }
@@ -898,6 +901,7 @@ mod tests {
         let path: Vec<&str> = env["PATH"].split(':').collect();
         assert_eq!(&path[..2], [bin.to_str().unwrap(), cli.to_str().unwrap()]);
         assert!(!bin.join("garenne").exists());
+        assert_eq!(env[CLI_DIR_ENV], cli.to_str().unwrap());
         // 別の garenne の画面は、別のフォルダに置く
         assert_ne!(exe_key("/a/garenne"), exe_key("/b/garenne"));
         std::fs::remove_dir_all(&t).unwrap();

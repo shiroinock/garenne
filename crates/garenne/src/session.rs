@@ -112,14 +112,18 @@ pub fn codex_home(codex_home: Option<String>, home: Option<String>) -> Option<St
 
 /// シェルのペインのラッパーの印。garenne が立てるもの(本体・エージェント)には受け継がせない
 /// (本体が呼ぶ `codex queue` や、`garenne start` で立てたエージェントが、ラッパーを通らないように)
-pub const PANE_VARS: &[&str] = &["GARENNE_WRAP_DIR", "GARENNE_PTY_SESSION", "GARENNE_PTY_TTY", "GARENNE_ZDOTDIR_ORIG"];
+pub const PANE_VARS: &[&str] =
+    &["GARENNE_WRAP_DIR", "GARENNE_CLI_DIR", "GARENNE_PTY_SESSION", "GARENNE_PTY_TTY", "GARENNE_ZDOTDIR_ORIG"];
 
 /// 環境から、シェルのペインのラッパーの印を外し、PATH からラッパーのフォルダを外す
 pub fn strip_pane_env(env: &mut BTreeMap<String, String>) {
-    if let Some(dir) = env.get("GARENNE_WRAP_DIR").cloned()
+    // ラッパーのフォルダと、画面の garenne を呼ぶ台本のフォルダを PATH から外す
+    let dirs: Vec<String> =
+        ["GARENNE_WRAP_DIR", "GARENNE_CLI_DIR"].iter().filter_map(|k| env.get(*k).cloned()).collect();
+    if !dirs.is_empty()
         && let Some(path) = env.get("PATH").cloned()
     {
-        let rest: Vec<&str> = path.split(':').filter(|p| *p != dir).collect();
+        let rest: Vec<&str> = path.split(':').filter(|p| !dirs.iter().any(|d| d == p)).collect();
         env.insert("PATH".into(), rest.join(":"));
     }
     for k in PANE_VARS {
@@ -785,5 +789,22 @@ mod tests {
         assert_eq!(e["PATH"], "/:/bin");
         assert_eq!(e["GARENNE_SESSION_ID"], "x-1");
         assert_eq!(e["GARENNE_BIN"], "/g");
+    }
+
+    #[test]
+    fn pane_dirs_are_taken_out_of_the_path() {
+        let mut env: BTreeMap<String, String> = [
+            ("PATH", "/w/bin:/w/cli/k:/usr/bin"),
+            ("GARENNE_WRAP_DIR", "/w/bin"),
+            ("GARENNE_CLI_DIR", "/w/cli/k"),
+            ("HOME", "/h"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        strip_pane_env(&mut env);
+        assert_eq!(env["PATH"], "/usr/bin");
+        assert!(!env.contains_key("GARENNE_WRAP_DIR") && !env.contains_key("GARENNE_CLI_DIR"));
+        assert_eq!(env["HOME"], "/h");
     }
 }
