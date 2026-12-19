@@ -1205,6 +1205,11 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
             bail!("枠 {} の中で、ほかのセッション {} が動いている。止めてから片付けを頼む", t.worktree, r.id);
         }
     }
+    // 見張りが頼んだときは、止める直前にもう一度、リードが待っているかを確かめる(聞き直しのあいだに動き出した
+    // リードを、作業の途中で止めないように)
+    if auto && lead_busy(core, &t).await {
+        return Err(Transient("リードが動いている".into()).into());
+    }
     // 止める(頼んだセッションは最後)
     let mut later = None;
     for r in running {
@@ -1364,14 +1369,11 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
             }
         }
         Err(e) => {
-            // 一時の失敗(GitHub や origin に届かない)は、記録に残して次の見張りでやり直す
+            // 一時のこと(GitHub や origin に届かない、リードが動いている)は、記録に残して次の見張りでやり直す
             if let Some(tr) = e.downcast_ref::<Transient>() {
                 let key = ("refresh", id.clone(), 1);
                 if told.get(&key) != Some(&tr.0) {
-                    eprintln!(
-                        "garenne: タスク {id} を片付けるのに、GitHub か origin に届かない(次の見張りでやり直す): {}",
-                        tr.0
-                    );
+                    eprintln!("garenne: タスク {id} の片付けを、次の見張りに回す: {}", tr.0);
                     told.insert(key, tr.0.clone());
                 }
                 return;
@@ -1403,7 +1405,7 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
     }
 }
 
-/// 見張りの片付けの、一時の失敗(GitHub や origin に届かない)
+/// 見張りの片付けを、次の見張りに回すわけ(GitHub や origin に届かない、リードが動いている)
 #[derive(Debug)]
 struct Transient(String);
 
@@ -1415,18 +1417,25 @@ impl std::fmt::Display for Transient {
 
 impl std::error::Error for Transient {}
 
-/// タスクのリードが動いていて、待って(idle)いないか。状態を知らせないエージェントなら、待っているとみなす
+/// タスクのリードが動いていて、待って(idle)いないか。状態を知らせないエージェントなら、待っているとみなす。
+/// 持ち手に聞けなければ、動いているとみなす(作業中のリードを止めないように)
 async fn lead_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
     let Some(l) = t.lead.clone() else { return false };
     let Ok(Some(r)) = with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await else { return false };
-    if r.stopped || matches!(agent_running(core, &r).await, Ok(false)) {
+    if r.stopped {
         return false;
     }
-    pty_list(core, &r.pty_sock)
-        .await
-        .and_then(|list| list.into_iter().find(|i| i.id == r.pty))
-        .and_then(|i| i.status)
-        .is_some_and(|st| st.state != "idle")
+    match agent_running(core, &r).await {
+        Ok(false) => return false,
+        Ok(true) => {}
+        Err(_) => return true,
+    }
+    match pty_list(core, &r.pty_sock).await {
+        None => true,
+        Some(list) => {
+            list.into_iter().find(|i| i.id == r.pty).and_then(|i| i.status).is_some_and(|st| st.state != "idle")
+        }
+    }
 }
 
 /// タスクのことを知らせる先:タスクのリード(今もリードの役で、動いているもの)、いなければ窓口
