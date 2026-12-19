@@ -479,7 +479,8 @@ impl Tasks {
                 })
             })
             .collect();
-        v.sort_by(|a, b| (a.decision.at_ms, &a.decision.id).cmp(&(b.decision.at_ms, &b.decision.id)));
+        // 時刻だけで並べる(同じミリ秒のものは、タスクの中で記録した順のまま)
+        v.sort_by_key(|d| d.decision.at_ms);
         v
     }
 
@@ -613,7 +614,7 @@ pub fn project_of(t: &TaskRec) -> String {
         .parent()
         .and_then(|p| p.file_name())
         .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty() && !n.starts_with('.'))
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
         .unwrap_or("unknown")
         .to_string()
 }

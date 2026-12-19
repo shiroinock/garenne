@@ -1986,7 +1986,8 @@ fn leads_and_the_desk_record_decisions_and_anyone_can_look_them_up() {
     std::fs::remove_file(&index).unwrap();
     let mut l = l;
     l.core.restart();
-    assert_eq!(std::fs::read_to_string(&index).unwrap().lines().count(), 2);
+    // 頼みに答えるのは、索引を作り直したあと(ソケットは、その前に開く)
     let after: Vec<serde_json::Value> = serde_json::from_str(&ok(&l.cli(&["decision", "list", "--json"]))).unwrap();
     assert_eq!(after.len(), 2);
+    assert_eq!(std::fs::read_to_string(&index).unwrap().lines().count(), 2);
 }

@@ -1727,9 +1727,10 @@ fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> R
                 })
                 .max_by_key(|r| r.started_ms)
                 .cloned();
-            // 終わりにしてよいのは、PR の予定も完了の印も無く、記録のあるセッションがリードのほかにいないもの
+            // 終わりにしてよいのは、PR の予定も決定も完了の印も無く、記録のあるセッションがリードのほかにいないもの
             // (枠に手が付いていないかは、本体が立ち上がってから git で確かめる)
             let fresh = t.prs.is_empty()
+                && t.decisions.is_empty()
                 && !t.done
                 && t.sessions.iter().all(|m| t.lead.as_deref() == Some(m.as_str()) || s.get(m).is_none());
             (t.id.clone(), lead, fresh)
@@ -1739,7 +1740,7 @@ fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> R
 }
 
 /// リードのいない(記録の無い)開いているタスクを直す:候補のリードが動いていれば入れ直す。無い・終わっていれば、
-/// 立てる途中で止まったと確かに言えるもの(PR の予定も完了の印も無く、枠に手が付いていない)だけタスクを終わりに
+/// 立てる途中で止まったと確かに言えるもの(PR の予定も決定も完了の印も無く、枠に手が付いていない)だけタスクを終わりに
 /// し、ほかはリードのいないまま開いておく(聞けないときは、動いているとみなして入れ直す)
 async fn settle_tasks(core: &Arc<Core>, stale: Stale) {
     for (id, lead, fresh) in stale {
