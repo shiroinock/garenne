@@ -5,10 +5,12 @@ import Foundation
 /// launchd から立ち上がったアプリの PATH は `/usr/bin:/bin:/usr/sbin:/sbin` だけで、Nix や Homebrew で入れた
 /// `garenne`・`claude`・`gh` などが見つからない。画面が立てる本体も、その環境を受け継いでエージェントを立てるので、
 /// PATH と XDG の置き場(`XDG_*`)をログインシェルのものにそろえる。作業フォルダは `/` なので、ホームに移る。
-/// ターミナルから立ち上げたとき(`TERM` がある)は、何もしない。
+/// `.app` として立ち上げたときだけ動き、そのうちターミナルから `open` したとき(`TERM` があり、呼んだ側の環境を
+/// 受け継ぐ)は、何もしない(`swift run` は `.app` でないので、呼んだ側の PATH のまま)。
 enum LoginEnvironment {
     static func adopt() {
-        guard ProcessInfo.processInfo.environment["TERM"] == nil else { return }
+        guard Bundle.main.bundleURL.pathExtension == "app",
+              ProcessInfo.processInfo.environment["TERM"] == nil else { return }
         if FileManager.default.currentDirectoryPath == "/" {
             _ = FileManager.default.changeCurrentDirectoryPath(NSHomeDirectory())
         }
@@ -31,15 +33,17 @@ enum LoginEnvironment {
         p.standardOutput = out
         let ended = DispatchSemaphore(value: 0)
         p.terminationHandler = { _ in ended.signal() }
+        // 待つあいだも読む(出力がパイプの大きさを超えても、シェルが書けずに止まらないように)
+        let reader = Reader(out.fileHandleForReading)
         do { try p.run() } catch { return nil }
-        // シェルの設定が止まっても、画面の立ち上がりを止めない(5秒まで待つ)
+        // シェルの設定が止まっても、画面の立ち上がりを止めない(5秒まで待つ。対話シェルは SIGTERM を無視するので SIGKILL)
         if ended.wait(timeout: .now() + .seconds(5)) == .timedOut {
-            p.terminate()
+            kill(p.processIdentifier, SIGKILL)
             return nil
         }
         guard p.terminationReason == .exit, p.terminationStatus == 0 else { return nil }
-        // シェルが裏で立てた子が出力を開いたままでも待たないように、今読める分だけを読む
-        let text = String(decoding: readAvailable(out.fileHandleForReading.fileDescriptor), as: UTF8.self)
+        // シェルが書いた分は、もうパイプにある。裏で立てた子が出力を開いたままでも待たないように、少しだけ待って読む
+        let text = String(decoding: reader.take(within: .milliseconds(300)), as: UTF8.self)
         guard let r = text.range(of: marker, options: .backwards) else { return nil }
         var env: [String: String] = [:]
         for entry in text[r.upperBound...].split(separator: "\0") {
@@ -49,16 +53,28 @@ enum LoginEnvironment {
         return env["PATH"] == nil ? nil : env
     }
 
-    /// 書き手が開いたままでも止まらずに、今パイプにある分を読む
-    private static func readAvailable(_ fd: Int32) -> Data {
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-        var data = Data()
-        var buf = [UInt8](repeating: 0, count: 65536)
-        while true {
-            let n = read(fd, &buf, buf.count)
-            if n > 0 { data.append(buf, count: n) } else if n < 0 && errno == EINTR { continue } else { break }
+    /// パイプを裏で読み続ける。`take` は、書き手が閉じるか、期限が来たときまでに読めた分を返す
+    private final class Reader: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        private let done = DispatchSemaphore(value: 0)
+
+        init(_ handle: FileHandle) {
+            Thread.detachNewThread { [self] in
+                while true {
+                    let chunk = handle.availableData
+                    if chunk.isEmpty { break }
+                    lock.lock(); data.append(chunk); lock.unlock()
+                }
+                done.signal()
+            }
         }
-        return data
+
+        func take(within: DispatchTimeInterval) -> Data {
+            _ = done.wait(timeout: .now() + within)
+            lock.lock(); defer { lock.unlock() }
+            return data
+        }
     }
 
     /// 利用者のログインシェル(SHELL、無ければアカウントの設定、無ければ zsh)
