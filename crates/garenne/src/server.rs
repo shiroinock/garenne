@@ -973,7 +973,8 @@ async fn task_act(
     use crate::proto::TaskAct;
     use crate::session::Role;
     let t = open_task(core, id).await?;
-    // 頼めるのは、人・窓口・そのタスクのリード
+    // 頼めるのは、人・窓口・そのタスクのリード。呼び手は GARENNE_SESSION_ID で見分ける(取り違えを防ぐ印で、
+    // 偽りは防がない。ほかの頼みと同じ)
     if let Some(f) = &from {
         let f2 = f.clone();
         let role = with_sessions(core, move |s, _| Ok(s.get(&f2).and_then(|r| r.role))).await?;
