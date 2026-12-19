@@ -11,6 +11,8 @@ enum LoginEnvironment {
     /// ログインシェルから引かないもの(ターミナルやシェルの名残、garenne が自分で渡すもの)
     private static let skipped: Set<String> = [
         "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "COLORTERM", "SHLVL", "PWD", "OLDPWD", "_",
+        // 端末から決まるもの(引くシェルは端末を持たないので、意味の無い値になる)
+        "GPG_TTY", "TTY", "SSH_TTY",
     ]
 
     /// これで始まるものも引かない。`_` で始まるものは、シェルの初期化の「もう済んだ」の印が多い
@@ -78,8 +80,11 @@ enum LoginEnvironment {
         let reader = Reader(FileHandle(fileDescriptor: readFd, closeOnDealloc: true))
         let ended = DispatchSemaphore(value: 0)
         var status: Int32 = 0
+        var reaped = false
         Thread.detachNewThread {
-            while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            var r: pid_t
+            repeat { r = waitpid(pid, &status, 0) } while r < 0 && errno == EINTR
+            reaped = r == pid
             ended.signal()
         }
         // シェルの設定が止まっても、画面の立ち上がりを止めない(対話は5秒、引き直しは2秒まで待つ。グループごと SIGKILL で止める。
@@ -89,7 +94,8 @@ enum LoginEnvironment {
             return nil
         }
         // 正しく終わったときは、シェルが裏で立てた子(ssh-agent など)を止めない
-        guard (status & 0x7f) == 0, (status >> 8) & 0xff == 0 else { return nil }
+        // 終わったことを確かに受け取れなければ(waitpid の失敗)、引けなかったとする
+        guard reaped, (status & 0x7f) == 0, (status >> 8) & 0xff == 0 else { return nil }
         // シェルが書いた分は、もうパイプにある。少しだけ待って読む
         let text = String(decoding: reader.take(within: .milliseconds(300)), as: UTF8.self)
         // 2つの印のあいだだけを読む(終わるときの .zlogout などの出力が混ざらないように)

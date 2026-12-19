@@ -22,7 +22,7 @@ enum GarenneCLI {
                     env extra: [String: String] = [:]) async throws -> Data {
         let key = program == "garenne" ? "GARENNE_BIN" : "GARENNE_PTY"
         guard let bin = Launch.binary(program, envKey: key) else {
-            throw CLIError.message("\(program) が見つからない。nix build .#garenne を流すか、\(key) を付けて起動する")
+            throw CLIError.message(Launch.notFound(program, envKey: key))
         }
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global().async {

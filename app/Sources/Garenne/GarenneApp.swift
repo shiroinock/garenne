@@ -128,9 +128,17 @@ enum Launch {
     /// 本体が立てたそのセッションにつなぐ
     static func command(attach id: String) -> String {
         guard let garenne = binary("garenne", envKey: "GARENNE_BIN") else {
-            return message("garenne が見つからない。リポジトリで nix build .#garenne を流すか、GARENNE_BIN=<garenne の場所> を付けて起動する")
+            return message(notFound("garenne", envKey: "GARENNE_BIN"))
         }
         return [garenne, "attach", id].map(shellQuote).joined(separator: " ")
+    }
+
+    /// 見つからないときの案内(.app はリポジトリの result を見ないので、包み直すよう案内する)
+    static func notFound(_ name: String, envKey: String) -> String {
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            return "\(name) が見つからない。リポジトリで scripts/app.sh を流して包み直すか、\(envKey)=<\(name) の場所> を付けて起動する"
+        }
+        return "\(name) が見つからない。リポジトリで nix build .#garenne を流すか、\(envKey)=<\(name) の場所> を付けて起動する"
     }
 
     static func message(_ msg: String) -> String {
@@ -142,8 +150,7 @@ enum Launch {
     static func command(shell key: String) -> String {
         guard let pty = binary("garenne-pty", envKey: "GARENNE_PTY") else {
             // 見つからなければ、何をすればよいかをターミナルに出す
-            return message("garenne-pty が見つからない。リポジトリで nix build .#garenne を流すか、"
-                + "GARENNE_PTY=<garenne-pty の場所> を付けて起動する")
+            return message(notFound("garenne-pty", envKey: "GARENNE_PTY"))
         }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         return (shellEnv(shell: shell) + [pty, "open", "--id-file", idFile(shell: key), "--", shell, "-l"])
