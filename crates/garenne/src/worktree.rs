@@ -872,11 +872,22 @@ mod tests {
         let fake = d.join("fake-git");
         std::fs::write(&fake, "#!/bin/sh\n(sleep 30) &\necho done\n").unwrap();
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let t = std::time::Instant::now();
-        // ほかの試しと並ぶので、GARENNE_GIT を変えずに直に呼ぶ
-        let got = run_git(fake.as_os_str(), &d, &["fetch"], Some(std::time::Duration::from_secs(2)));
-        assert_eq!(got.unwrap(), "done");
-        assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+        // ほかの試しと並ぶので、GARENNE_GIT を変えずに直に呼ぶ。書いた直後のスクリプトは、ほかの試しの fork が
+        // 書き込みの口を持っているあいだ起こせない(Text file busy)ので、起こせなければ少し待ってやり直す
+        let mut tries = 0;
+        let (got, took) = loop {
+            let t = std::time::Instant::now();
+            let got = run_git(fake.as_os_str(), &d, &["fetch"], Some(std::time::Duration::from_secs(2)));
+            match got {
+                Err(e) if tries < 5 && e.to_string().contains("動かせない") => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                got => break (got, t.elapsed()),
+            }
+        };
+        assert_eq!(got.map_err(|e| format!("{e:#}")).unwrap(), "done");
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

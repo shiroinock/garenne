@@ -357,6 +357,11 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         let c = core.clone();
         tokio::spawn(async move { settle_tasks(&c, stale_tasks).await });
     }
+    // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける
+    if let Some(every) = task_poll_interval() {
+        let c = core.clone();
+        tokio::spawn(async move { watch_tasks(c, every).await });
+    }
     // 記録にある持ち手と、これから立てる既定の持ち手を見張る(終わったセッションの役を、一覧を待たずに外すため)
     {
         let mut socks: std::collections::BTreeSet<String> =
@@ -1218,6 +1223,163 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<
     Ok(rec)
 }
 
+/// タスクを見張る間(`GARENNE_TASK_POLL_MS`。既定は 5 分、0 なら見張らない)
+fn task_poll_interval() -> Option<Duration> {
+    let ms = match std::env::var("GARENNE_TASK_POLL_MS") {
+        Ok(v) => match v.trim().parse::<u64>() {
+            Ok(n) => n,
+            Err(_) => {
+                eprintln!("garenne: GARENNE_TASK_POLL_MS が数でない({v:?})。既定の 5 分にする");
+                300_000
+            }
+        },
+        Err(_) => 300_000,
+    };
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// 見張りが知らせたこと(同じことを何度も知らせないように)。(種類, タスク, PR の番号) から、知らせた中身へ
+type Told = std::collections::HashMap<(&'static str, String, u32), String>;
+
+/// 開いているタスクを `every` ごとに見張る:結び付いた PR の状態を GitHub に聞き直し、マージされずに閉じた
+/// PR があれば、置き換えるか取りやめるかをリード(いなければ窓口)に聞き、片付けの条件が揃えば片付ける
+/// (設計の文書の「3.」の「束ね役を本体にした理由」)
+async fn watch_tasks(core: Arc<Core>, every: Duration) {
+    let mut told = Told::new();
+    loop {
+        tokio::time::sleep(every).await;
+        let open = with_tasks(&core, |t| {
+            Ok(t.all().filter(|t| !t.closed && (!t.prs.is_empty() || t.done)).cloned().collect::<Vec<_>>())
+        })
+        .await
+        .unwrap_or_default();
+        // 終わったタスクの覚えは捨てる
+        told.retain(|(_, id, _), _| open.iter().any(|t| &t.id == id));
+        for t in open {
+            watch_task(&core, t, &mut told).await;
+        }
+    }
+}
+
+async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) {
+    use crate::proto::Kind;
+    use crate::task::PrState;
+    let id = t.id.clone();
+    let linked = t.prs.iter().any(|p| matches!(p.state, PrState::Open | PrState::Closed) && p.url.is_some());
+    let t = if linked {
+        match refresh_prs(core, &id).await {
+            Ok(r) => {
+                told.remove(&("refresh", id.clone(), 0));
+                r
+            }
+            Err(e) => {
+                // 聞けないのは、記録にだけ1度残す(gh の認証が切れた、など。直れば続きから見張る)
+                let msg = format!("{e:#}");
+                if told.get(&("refresh", id.clone(), 0)) != Some(&msg) {
+                    eprintln!("garenne: タスク {id} の PR の状態を GitHub に聞けない: {msg}");
+                    told.insert(("refresh", id.clone(), 0), msg);
+                }
+                return;
+            }
+        }
+    } else {
+        t
+    };
+    if t.closed {
+        return;
+    }
+    // 閉じたままでなくなった PR(答えた・開き直された)の覚えは捨てる(また閉じたら、聞き直す)
+    told.retain(|(k, i, n), _| {
+        !(*k == "closed" && i == &id && !t.prs.iter().any(|p| p.n == *n && p.state == PrState::Closed))
+    });
+    for p in t.prs.iter().filter(|p| p.state == PrState::Closed) {
+        let key = ("closed", id.clone(), p.n);
+        if told.contains_key(&key) {
+            continue;
+        }
+        let n = p.n;
+        let body = format!(
+            "タスク {id}「{}」の PR {n}({})が、マージされずに閉じた。置き換えるなら `garenne task pr answer {n} --task {id} --replace-with <題>`、取りやめるなら `garenne task pr answer {n} --task {id} --cancel` で答える。答えるまで、タスクは片付けない。",
+            t.title,
+            p.url.as_deref().unwrap_or("-")
+        );
+        if tell(core, &t, Kind::Question, body).await {
+            told.insert(key, String::new());
+        }
+    }
+    if !t.blockers().is_empty() {
+        return;
+    }
+    match clean_task(core, &id, None).await {
+        Ok(rec) => {
+            told.retain(|(_, i, _), _| i != &id);
+            // 窓口に知らせる(リードは片付けで止めたので)
+            if let Ok(desk) = holder_of(core, crate::session::Role::Desk).await {
+                let body = format!("タスク {id}「{}」を、本体が片付けた。枠 {} は空いた。", rec.title, rec.worktree);
+                if let Err(e) = core_notify(core, desk, Kind::Info, body).await {
+                    eprintln!("garenne: タスク {id} を片付けたことを、窓口に知らせられない: {e:#}");
+                }
+            }
+        }
+        Err(e) => {
+            // 片付けられない理由(残った変更など)は、中身が変わったときだけ知らせる
+            let msg = format!("{e:#}");
+            let key = ("clean", id.clone(), 0);
+            if told.get(&key) == Some(&msg) {
+                return;
+            }
+            let body = format!(
+                "タスク {id}「{}」の PR がどれも片付けられる状態になったので、本体が片付けようとしたが、できなかった:\n{msg}",
+                t.title
+            );
+            if tell(core, &t, Kind::Question, body).await {
+                told.insert(key, msg);
+            }
+        }
+    }
+}
+
+/// タスクのことを、動いているリード(いなければ窓口)に知らせる。知らせられたか(宛て先が無ければ、記録に残す)
+async fn tell(core: &Arc<Core>, t: &crate::task::TaskRec, kind: crate::proto::Kind, body: String) -> bool {
+    let mut to = None;
+    if let Some(l) = &t.lead {
+        let l2 = l.clone();
+        if let Ok(Some(r)) = with_sessions(core, move |s, _| Ok(s.get(&l2).cloned())).await
+            && !r.stopped
+            && !matches!(agent_running(core, &r).await, Ok(false))
+        {
+            to = Some(l.clone());
+        }
+    }
+    if to.is_none() {
+        to = holder_of(core, crate::session::Role::Desk).await.ok();
+    }
+    let Some(to) = to else {
+        eprintln!("garenne: タスク {} のことを知らせる先(リードか窓口)が無い: {body}", t.id);
+        return false;
+    };
+    match core_notify(core, to.clone(), kind, body).await {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("garenne: タスク {} のことを {to} に知らせられない: {e:#}", t.id);
+            false
+        }
+    }
+}
+
+/// 本体から知らせを置く(送り手は `TASK_SENDER`)
+async fn core_notify(core: &Arc<Core>, to: String, kind: crate::proto::Kind, body: String) -> Result<()> {
+    let c = core.clone();
+    let req = Request {
+        v: proto::VERSION,
+        from: Some(crate::TASK_SENDER.into()),
+        data: None,
+        op: Op::Notify { to, kind, body },
+    };
+    tokio::task::spawn_blocking(move || answer(&c, req)).await??;
+    Ok(())
+}
+
 /// タスクの記録を読み直す。あわせて、リードのいないまま開いているタスク(立てる途中で本体が止まったもの)と、
 /// 入れ直す候補のリード(枠の中でリードの役のまま止まっていない、タスクを作ったあとに立ったもののうち、いちばん
 /// 新しいもの)を返す。候補が動いているかは、本体が立ち上がってから `settle_tasks` で聞く
@@ -1289,7 +1451,7 @@ fn lead_prompt(t: &crate::task::TaskRec) -> String {
     p.push_str(
         "\n出す PR は、計画を決めたら `garenne task pr plan <題>` で1つずつ予定に足し、作ったら \
          `garenne task pr link <予定の番号> <PR の番号か URL>` で結び付ける。PR を出さないタスクなら、終わったら \
-         `garenne task done`。予定の PR がどれもマージされたら `garenne task clean` で片付ける(このセッションも止まる)。\n",
+         `garenne task done`。予定の PR がどれもマージされたら、本体が片付ける(このセッションも止まる。すぐ片付けるなら `garenne task clean`)。マージされずに閉じた PR や、片付けられない理由は、本体が知らせる。\n",
     );
     p
 }

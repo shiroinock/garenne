@@ -72,6 +72,9 @@ pub fn data_dir() -> PathBuf {
 /// 人を表す送り手の印。セッションの ID には使えない
 pub const HUMAN: &str = "human";
 
+/// 本体がタスクのことで送る知らせの送り手の印(: を含むので、セッションの ID にも人の印にもならない)
+pub const TASK_SENDER: &str = "garenne:task";
+
 /// セッションの ID に使える形。ファイルの名前にするので、小文字の英字・数字と . _ - だけ(大文字と小文字を
 /// 区別しないボリュームで、別の ID が同じファイルにならないように)。. で始めない。人の印 human は使えない
 pub fn valid_session_id(s: &str) -> bool {

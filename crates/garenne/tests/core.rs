@@ -476,15 +476,20 @@ impl Drop for Launcher {
 
 impl Launcher {
     fn new() -> Self {
-        Self::build(false)
+        Self::build(false, &[])
     }
 
     /// 本体が `codex queue` に Codex の振り(fake_codex)を使う形で立てる
     fn with_codex_queue() -> Self {
-        Self::build(true)
+        Self::build(true, &[])
     }
 
-    fn build(codex_queue: bool) -> Self {
+    /// 本体に環境変数を足して立てる
+    fn with_env(env: &[(&str, &str)]) -> Self {
+        Self::build(false, env)
+    }
+
+    fn build(codex_queue: bool, env: &[(&str, &str)]) -> Self {
         use std::os::unix::fs::PermissionsExt;
         let mut core = start();
         let dir = core.dir.clone();
@@ -532,6 +537,7 @@ impl Launcher {
         if codex_queue {
             cmd.env("GARENNE_CODEX_BIN", fake_codex(&dir));
         }
+        cmd.envs(env.iter().copied());
         core.child = cmd
             .arg("serve")
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
@@ -1737,4 +1743,104 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(task_json(&l, &id2)["closed"], true);
+}
+
+/// origin(裸のリポジトリ)付きのリポジトリを `dir/proj` に作る。無視するのは deps/
+fn repo_with_origin(dir: &Path) -> PathBuf {
+    let repo = dir.join("proj");
+    let origin = dir.join("origin.git");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(dir, &["init", "--quiet", "--bare", origin.to_str().unwrap()]);
+    std::fs::write(repo.join(".gitignore"), "deps/\n").unwrap();
+    for args in [
+        &["init", "--quiet", "-b", "main"][..],
+        &["config", "user.name", "Tester"],
+        &["config", "user.email", "t@example.com"],
+        &["config", "commit.gpgsign", "false"],
+        &["add", "."],
+        &["commit", "--quiet", "-m", "first"],
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+        &["push", "--quiet", "origin", "main"],
+    ] {
+        git_in(&repo, args);
+    }
+    repo
+}
+
+#[test]
+fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
+    let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    std::fs::remove_file(dir.join("claude.out")).ok();
+    let id =
+        ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "--name", "watch", "見張り"])).trim().to_string();
+    let t = task_json(&l, &id);
+    let (lead, branch) = (t["lead"].as_str().unwrap().to_string(), t["branch"].as_str().unwrap().to_string());
+    let slot = PathBuf::from(t["worktree"].as_str().unwrap());
+    l.out("claude");
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "plan", "--task", &id, "本体"]));
+    std::fs::write(slot.join("a.txt"), "work\n").unwrap();
+    git_in(&slot, &["add", "."]);
+    git_in(&slot, &["commit", "--quiet", "-m", "work"]);
+    git_in(&slot, &["push", "--quiet", "origin", &branch]);
+    let head = git_in(&slot, &["rev-parse", "HEAD"]);
+    let owner = dir.file_name().unwrap().to_str().unwrap().to_string();
+    let pr = |n: u32, state: &str| {
+        std::fs::write(
+            dir.join(format!("gh-prs/{n}")),
+            format!(
+                "{{\"url\":\"https://github.com/{owner}/origin/pull/{n}\",\"state\":\"{state}\",\"headRefOid\":\"{head}\"}}"
+            ),
+        )
+        .unwrap()
+    };
+    pr(7, "OPEN");
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "7"]));
+    // 本体からの知らせ(送り手は garenne:task)
+    let from_core = |to: &str, has: &str| -> Vec<serde_json::Value> {
+        let peek: Vec<serde_json::Value> =
+            serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", to, "--json"]))).unwrap();
+        peek.into_iter().filter(|n| n["from"] == "garenne:task" && n["body"].as_str().unwrap().contains(has)).collect()
+    };
+    let wait_for = |to: &str, has: &str| -> serde_json::Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(n) = from_core(to, has).into_iter().next() {
+                return n;
+            }
+            assert!(Instant::now() < deadline, "{to} に「{has}」の知らせが届かない: {}", l.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // マージされずに閉じたら、リードに、置き換えるか取りやめるかを聞く(1度だけ)
+    pr(7, "CLOSED");
+    let q = wait_for(&lead, "マージされずに閉じた");
+    assert_eq!(q["kind"], "question");
+    assert!(q["body"].as_str().unwrap().contains(&format!("--task {id} --replace-with")), "{q}");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(from_core(&lead, "マージされずに閉じた").len(), 1);
+    assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
+
+    // 置き換えて、置き換え先がマージされた。残った新しいファイルがあれば、片付けられない理由を1度だけ知らせる
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "answer", "--task", &id, "1", "--replace-with", "やり直し"]));
+    pr(8, "OPEN");
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "2", "8"]));
+    std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
+    pr(8, "MERGED");
+    let q = wait_for(&lead, "junk.txt");
+    assert!(q["body"].as_str().unwrap().contains("片付けようとしたが、できなかった"), "{q}");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(from_core(&lead, "junk.txt").len(), 1);
+    assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
+
+    // 捨ててよいと答えると、本体が片付け、窓口に知らせる
+    ok(&l.cli(&["task", "discard", &id]));
+    wait_for(&desk, "本体が片付けた");
+    let t = task_json(&l, &id);
+    assert_eq!((t["closed"].as_bool(), t["closed_reason"].as_str()), (Some(true), Some("片付けた")));
+    assert!(!slot.join("junk.txt").exists());
+    assert_eq!(l.sessions().into_iter().find(|s| s["id"] == lead.as_str()).unwrap()["stopped"], true);
 }
