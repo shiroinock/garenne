@@ -1716,8 +1716,8 @@ fn lead_prompt(t: &crate::task::TaskRec) -> String {
         t.worktree, t.branch, t.start, t.id
     ));
     p.push_str(
-        "\n実装やレビューを任せるなら、`garenne start claude --role implement <頼むこと>`(レビューは \
-         `--role review`)で立てる。立てたセッションは、このタスクに入る。役はあとから `garenne role <ID> implement` \
+        "\n実装を任せるなら、`garenne start claude --role implement <頼むこと>` で立てる。立てたセッションは、\
+         このタスクに入る。役はあとから `garenne role <ID> implement` \
          で付け外しできる(このタスクの中のセッションだけ)。任せたセッションには、報告と質問を \
          `garenne notify --up --kind report` で送るよう頼む(このセッションに届く)。このセッションの報告と質問も、\
          `garenne notify --up` で上(親のタスクのリードか窓口)に送る。\n",
@@ -1771,16 +1771,15 @@ async fn lead_may_set_role(
     Ok(())
 }
 
-/// セッション `me` が入っている開いているタスクの、リード(`me` 自身を含む)。入っていなければ None。
-/// リードが動いていなければ断る
+/// セッション `me` が入っている開いているタスクの、動いているリード(`me` 自身は除く)。入っていない・リードが
+/// 動いていなければ None
 async fn task_lead_of(core: &Arc<Core>, me: &str) -> Result<Option<String>> {
     let me2 = me.to_string();
     let task = with_tasks(core, move |t| Ok(t.of_session(&me2).cloned())).await?;
-    let Some(task) = task else { return Ok(None) };
-    match contact_lead(core, &task).await {
-        Some(l) => Ok(Some(l)),
-        None => bail!("タスク {} のリードが動いていない", task.id),
-    }
+    // リード自身なら引かない(自分に送らないように。親のタスクのリードへは `--up`)
+    let Some(task) = task.filter(|t| t.lead.as_deref() != Some(me)) else { return Ok(None) };
+    // リードが動いていなければ、役で探す(人がほかのセッションにリードの役を移したときなど)
+    Ok(contact_lead(core, &task).await)
 }
 
 /// タスクのリードが、今もリードの役で動いていれば、その ID
@@ -1891,15 +1890,25 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     None
                 }
                 None => {
+                    // 今もリードの役のときだけ(役を外された元のリードが、タスクにセッションを足さないように)
                     let lead_task = match &from {
                         Some(me) => {
-                            let me = me.clone();
-                            with_tasks(core, move |t| {
-                                Ok(t.of_session(&me)
-                                    .filter(|task| task.lead.as_deref() == Some(me.as_str()))
-                                    .map(|task| task.id.clone()))
+                            let me2 = me.clone();
+                            let is_lead = with_sessions(core, move |s, _| {
+                                Ok(s.get(&me2).and_then(|r| r.role) == Some(session::Role::Lead))
                             })
-                            .await?
+                            .await?;
+                            let me = me.clone();
+                            if is_lead {
+                                with_tasks(core, move |t| {
+                                    Ok(t.of_session(&me)
+                                        .filter(|task| task.lead.as_deref() == Some(me.as_str()))
+                                        .map(|task| task.id.clone()))
+                                })
+                                .await?
+                            } else {
+                                None
+                            }
                         }
                         None => None,
                     };
@@ -1919,6 +1928,37 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             let id =
                 with_sessions(core, move |s, _| s.mint_id(agent, |id| inbox_dir.join(format!("{id}.jsonl")).exists()))
                     .await?;
+            // リードのタスクに入れるのは、立てる前(立ち上がってすぐ上に送る報告が、リードに届くように)。片付けと
+            // 重ならないよう、入れてから記録するまで枠の鍵を持つ(閉じたタスクのセッションが動き続けないように)
+            let _joining = match &join {
+                Some(task) => {
+                    let guard = core.slots.lock().await;
+                    let (t2, id2) = (task.clone(), id.clone());
+                    if let Err(e) = with_tasks(core, move |t| t.join(&t2, &id2, false)).await {
+                        let id = id.clone();
+                        with_sessions(core, move |s, _| {
+                            s.release(&id);
+                            Ok(())
+                        })
+                        .await?;
+                        return Err(e.context(format!("タスク {task} に入れられないので、立てない")));
+                    }
+                    Some(guard)
+                }
+                None => None,
+            };
+            // 立てられなかった・記録できなかったら、タスクから出す
+            let leave = |id: String| {
+                let task = join.clone();
+                async move {
+                    if let Some(task) = task {
+                        let t2 = task.clone();
+                        if let Err(e) = with_tasks(core, move |t| t.leave(&t2, &id)).await {
+                            eprintln!("garenne: 立てられなかったセッションを、タスク {task} から出せない: {e:#}");
+                        }
+                    }
+                }
+            };
             let token = session::status_token()?;
             let l = Launch {
                 id: &id,
@@ -1955,6 +1995,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             let (res, _) = match spawned {
                 Ok(r) => r,
                 Err(e) => {
+                    leave(id.clone()).await;
                     let id = id.clone();
                     with_sessions(core, move |s, _| {
                         s.release(&id);
@@ -1986,17 +2027,10 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             if let Err(e) = with_sessions(core, move |s, _| s.started(rec)).await {
                 // 記録できないセッションは、誰も片付けられないので止める
                 let _ = pty_request(core, &pty_sock, PtyOp::Kill { id: pty }).await;
+                leave(id.clone()).await;
                 return Err(e.context("立てたセッションを記録できないので止めた"));
             }
-            // リードが立てたセッションは、リードのタスクに入れる。入れられなければ止める(タスクの ID を持った
-            // まま、タスクの外で動かないように)
-            if let Some(task) = &join {
-                let (t2, id2) = (task.clone(), id.clone());
-                if let Err(e) = with_tasks(core, move |t| t.join(&t2, &id2, false)).await {
-                    let _ = Box::pin(sessions_op(core, Op::Stop { id: id.clone() }, None)).await;
-                    return Err(e.context(format!("立てたセッションをタスク {task} に入れられないので止めた")));
-                }
-            }
+            drop(_joining);
             // 役は、記録してから付ける(窓口を付けるときに、前の窓口から外す決まりを、手で付けるときと同じにするため)。
             // すぐ終わったものには付けない(動いている窓口から役を外さないように)。
             // 付けられなくても、立てたセッションは止めない(人があとから付けられる)
@@ -2343,6 +2377,7 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             Ok(Response { ok: true, ..Default::default() })
         }
         Op::SetRole { id, role, relaunch } => {
+            let mut in_my_task = false;
             // セッションの中から変えられるのは窓口だけで、ほかのセッションのリード・実装の役を付ける・外すことだけ。
             // 窓口の役そのものを動かす(付ける・外す・移す)のは人だけ(エージェントが窓口を取り違えて動かさないように)
             if let Some(me) = &from {
@@ -2356,6 +2391,14 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                 let (mine, theirs) = with_sessions(core, {
                     let (me, id) = (me.clone(), id.clone());
                     move |s, _| Ok((s.get(&me).and_then(|r| r.role), s.get(&id).and_then(|r| r.role)))
+                })
+                .await?;
+                // 呼び手がリードのタスクの中のセッションか(鍵の中で、リードの決まりを確かめ直すのに使う)
+                let (me2, id2) = (me.clone(), id.clone());
+                in_my_task = with_tasks(core, move |t| {
+                    Ok(t.of_session(&me2).is_some_and(|task| {
+                        task.lead.as_deref() == Some(me2.as_str()) && task.sessions.iter().any(|s| s == &id2)
+                    }))
                 })
                 .await?;
                 // リードは、自分のタスクの中のセッションに、実装の役を付ける・外すことだけできる(タスクの外には
@@ -2396,6 +2439,12 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
                     }
                     if mine == Some(Role::Lead) && prev.is_some_and(|p| p != Role::Implement) {
                         bail!("リードが変えられるのは、実装の役か役の無いセッションだけ");
+                    }
+                    if mine == Some(Role::Lead) && !matches!(role, None | Some(Role::Implement)) {
+                        bail!("リードが付けられるのは実装の役だけ");
+                    }
+                    if mine == Some(Role::Lead) && !in_my_task {
+                        bail!("リードが役を変えられるのは、自分のタスクの中のセッションだけ");
                     }
                     if prev == Some(Role::Desk) {
                         bail!("窓口の役は人が外す。セッションの中からは外せない");
