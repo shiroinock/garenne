@@ -1417,11 +1417,16 @@ impl std::fmt::Display for Transient {
 
 impl std::error::Error for Transient {}
 
-/// タスクのリードが動いていて、待って(idle)いないか。状態を知らせないエージェントなら、待っているとみなす。
-/// 持ち手に聞けなければ、動いているとみなす(作業中のリードを止めないように)
+/// タスクのリードが動いていて、待って(idle)いないか。待っていると分からなければ(状態が届いていない、持ち手に
+/// 聞けない、記録が読めない)、動いているとみなす(作業中のリードを止めないように)。状態は、本体の写しでなく
+/// 持ち手に直に聞く(写しは、エージェントの状態の変わり目に遅れることがあるので)
 async fn lead_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
     let Some(l) = t.lead.clone() else { return false };
-    let Ok(Some(r)) = with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await else { return false };
+    let r = match with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
     if r.stopped {
         return false;
     }
@@ -1430,10 +1435,10 @@ async fn lead_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
         Ok(true) => {}
         Err(_) => return true,
     }
-    match pty_list(core, &r.pty_sock).await {
+    match ask_pty(&r.pty_sock).await {
         None => true,
         Some(list) => {
-            list.into_iter().find(|i| i.id == r.pty).and_then(|i| i.status).is_some_and(|st| st.state != "idle")
+            list.into_iter().find(|i| i.id == r.pty).and_then(|i| i.status).is_none_or(|st| st.state != "idle")
         }
     }
 }
