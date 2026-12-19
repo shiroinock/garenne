@@ -1656,27 +1656,17 @@ async fn core_notify(core: &Arc<Core>, to: String, kind: crate::proto::Kind, bod
 /// タスクの記録を読み直す。あわせて、リードのいないまま開いているタスク(立てる途中で本体が止まったもの)と、
 /// 入れ直す候補のリード(枠の中でリードの役のまま止まっていない、タスクを作ったあとに立ったもののうち、いちばん
 /// 新しいもの)を返す。候補が動いているかは、本体が立ち上がってから `settle_tasks` で聞く
-type Stale = Vec<(String, Option<crate::session::SessionRec>)>;
+type Stale = Vec<(String, Option<crate::session::SessionRec>, bool)>;
 
 fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> Result<(crate::task::Tasks, Stale)> {
-    let mut tasks = crate::task::Tasks::load(data)?;
+    let tasks = crate::task::Tasks::load(data)?;
     let s = sessions.lock().unwrap_or_else(|e| e.into_inner());
-    // 記録の無いセッションは、リードも含めてタスクから出す(入れてから立てるまでに本体が止まったもの。あとで
-    // 同じ ID の別のセッションが、タスクの中のものとして扱われないように)。リードを出したタスクは、下で、枠の中で
-    // 動いているリードを入れ直すか、終わりにする
-    let ghosts: Vec<(String, String)> = tasks
-        .all()
-        .filter(|t| !t.closed)
-        .flat_map(|t| t.sessions.iter().filter(|m| s.get(m).is_none()).map(|m| (t.id.clone(), m.clone())))
-        .collect();
-    for (id, m) in ghosts {
-        if let Err(e) = tasks.leave(&id, &m) {
-            eprintln!("garenne: 記録の無いセッション {m} を、タスク {id} から出せない: {e:#}");
-        }
-    }
+    // リードがいない・リードの記録が無い(入れてから立てるまでに本体が止まった、記録が読めない)タスクは、本体が
+    // 立ち上がってから、入れ直すか終わりにするかを決める。記録の無いセッションは、タスクから出さない(読めない
+    // だけかもしれないので。その ID は、新しいセッションに使い回さない)
     let stale = tasks
         .all()
-        .filter(|t| !t.closed && t.lead.is_none())
+        .filter(|t| !t.closed && t.lead.as_ref().is_none_or(|l| s.get(l).is_none()))
         .map(|t| {
             let lead = s
                 .all()
@@ -1688,34 +1678,47 @@ fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> R
                 })
                 .max_by_key(|r| r.started_ms)
                 .cloned();
-            (t.id.clone(), lead)
+            // 終わりにしてよいのは、PR の予定も完了の印も無く、記録のあるセッションがリードのほかにいないもの
+            // (枠に手が付いていないかは、本体が立ち上がってから git で確かめる)
+            let fresh = t.prs.is_empty()
+                && !t.done
+                && t.sessions.iter().all(|m| t.lead.as_deref() == Some(m.as_str()) || s.get(m).is_none());
+            (t.id.clone(), lead, fresh)
         })
         .collect();
     Ok((tasks, stale))
 }
 
-/// リードのいない開いているタスクを直す:候補のリードが動いていれば入れ直し、無い・終わっていれば、立てる途中で
-/// 止まったものだけタスクを終わりにする(聞けないときは、動いているとみなして入れ直す)
+/// リードのいない(記録の無い)開いているタスクを直す:候補のリードが動いていれば入れ直す。無い・終わっていれば、
+/// 立てる途中で止まったと確かに言えるもの(PR の予定も完了の印も無く、枠に手が付いていない)だけタスクを終わりに
+/// し、ほかはリードのいないまま開いておく(聞けないときは、動いているとみなして入れ直す)
 async fn settle_tasks(core: &Arc<Core>, stale: Stale) {
-    for (id, lead) in stale {
+    for (id, lead, fresh) in stale {
         let live = match &lead {
             Some(r) => !matches!(agent_running(core, r).await, Ok(false)),
             None => false,
         };
         let id2 = id.clone();
-        let done = with_tasks(core, move |t| match lead.filter(|_| live) {
-            Some(l) if t.of_session(&l.id).is_none() => t.join(&id2, &l.id, true).map(|_| ()),
-            _ => {
-                // 終わりにするのは、立てる途中で止まったと言えるもの(PR の予定も完了の印も、ほかのセッションも
-                // 無い)だけ。作業の進んだタスクは、リードのいないまま開いておく(知らせは窓口に届く。リードの記録が
-                // 読めなくなっただけで、動いている PR や変更のある枠を空けないように)
-                let fresh = t.get(&id2).is_some_and(|x| x.prs.is_empty() && !x.done && x.sessions.is_empty());
-                if fresh {
-                    t.close(&id2, "リードを立てる途中で本体が止まった").map(|_| ())
-                } else {
-                    eprintln!("garenne: タスク {id2} のリードが見つからない。リードのいないまま開いておく");
-                    Ok(())
+        let candidate = lead.filter(|_| live);
+        let untouched = if candidate.is_none() && fresh {
+            match with_tasks(core, move |t| Ok(t.get(&id2).map(|x| (x.worktree.clone(), x.start.clone())))).await {
+                Ok(Some((w, st))) => {
+                    tokio::task::spawn_blocking(move || crate::worktree::untouched(Path::new(&w), &st))
+                        .await
+                        .unwrap_or(false)
                 }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        let id2 = id.clone();
+        let done = with_tasks(core, move |t| match candidate {
+            Some(l) if t.of_session(&l.id).is_none() => t.join(&id2, &l.id, true).map(|_| ()),
+            _ if untouched => t.close(&id2, "リードを立てる途中で本体が止まった").map(|_| ()),
+            _ => {
+                eprintln!("garenne: タスク {id2} のリードが見つからない。リードのいないまま開いておく");
+                Ok(())
             }
         })
         .await;
@@ -1966,10 +1969,14 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             // ID を決めて、記録するまで予約する(同時に立てる頼みと、同じ ID を選ばないように)
             let pty_sock = garenne_pty::socket_path();
             let pty_sock_s = pty_sock.to_str().context("持ち手のソケットの場所が UTF-8 でない")?.to_string();
+            // タスクに入っている(入っていた)ID は使わない(記録の無いままタスクに残った ID を、別のセッションが
+            // 受け継がないように)
+            let members = with_tasks(core, |t| Ok(t.members())).await?;
             let inbox_dir = core.data_dir.join("inbox");
-            let id =
-                with_sessions(core, move |s, _| s.mint_id(agent, |id| inbox_dir.join(format!("{id}.jsonl")).exists()))
-                    .await?;
+            let id = with_sessions(core, move |s, _| {
+                s.mint_id(agent, |id| members.contains(id) || inbox_dir.join(format!("{id}.jsonl")).exists())
+            })
+            .await?;
             // リードのタスクに入れるのは、立てる前(立ち上がってすぐ上に送る報告が、リードに届くように)。片付けと
             // 重ならないよう、入れてから記録するまで枠の鍵を持つ(閉じたタスクのセッションが動き続けないように)
             let token = match session::status_token() {
@@ -2232,9 +2239,12 @@ async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<R
             let (id, carried_role) = match carried {
                 Some((prev, role)) => (prev.id, role),
                 None => {
+                    // タスクに入っている(入っていた)ID は使わない(記録の無いままタスクに残った ID を、別のセッションが
+                    // 受け継がないように)
+                    let members = with_tasks(core, |t| Ok(t.members())).await?;
                     let inbox_dir = core.data_dir.join("inbox");
                     let id = with_sessions(core, move |s, _| {
-                        s.mint_id(agent, |id| inbox_dir.join(format!("{id}.jsonl")).exists())
+                        s.mint_id(agent, |id| members.contains(id) || inbox_dir.join(format!("{id}.jsonl")).exists())
                     })
                     .await?;
                     (id, None)

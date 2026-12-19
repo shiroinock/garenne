@@ -556,6 +556,18 @@ fn hash_tree(p: &Path, h: &mut sha2::Sha256) -> Result<()> {
     Ok(())
 }
 
+/// 枠にまだ手が付いていないか:変更が無く、HEAD が分けた元(`start`)のままか。枠が無ければ true、
+/// 調べられなければ false
+pub fn untouched(slot: &Path, start: &str) -> bool {
+    if !slot.is_dir() {
+        return true;
+    }
+    let clean = git(slot, &["status", "--porcelain", "--untracked-files=all"]).is_ok_and(|s| s.is_empty());
+    let head = git(slot, &["rev-parse", "--verify", "HEAD^{commit}"]).ok();
+    let base = git(slot, &["rev-parse", "--verify", &format!("{start}^{{commit}}")]).ok();
+    clean && head.is_some() && head == base
+}
+
 /// 枠が消えたタスクのブランチを、元のチェックアウト `top` から消す
 pub fn drop_branch(top: &Path, branch: &str) -> Result<()> {
     let _ = git(top, &["worktree", "prune"]);

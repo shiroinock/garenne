@@ -228,6 +228,11 @@ impl Tasks {
         self.list.values().find(|t| !t.closed && t.sessions.iter().any(|s| s == session))
     }
 
+    /// どれかのタスクに入っている(入っていた)セッションの ID(新しいセッションに、同じ ID を使い回さないように)
+    pub fn members(&self) -> BTreeSet<String> {
+        self.list.values().flat_map(|t| t.sessions.iter().cloned()).collect()
+    }
+
     /// 終わっていないタスクが使っている枠
     pub fn used_worktrees(&self) -> BTreeSet<PathBuf> {
         self.list.values().filter(|t| !t.closed).map(|t| PathBuf::from(&t.worktree)).collect()
