@@ -447,15 +447,7 @@ pub fn leftovers(
         for f in git(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?.split('\0').filter(|f| !f.is_empty())
         {
             h.update(f.as_bytes());
-            let p = dir.join(f);
-            let body = match std::fs::symlink_metadata(&p) {
-                Ok(m) if m.file_type().is_symlink() => {
-                    std::fs::read_link(&p).map(|l| l.into_os_string().into_encoded_bytes())
-                }
-                _ => std::fs::read(&p),
-            };
-            h.update(body.unwrap_or_default());
-            h.update(b"\0");
+            hash_tree(&dir.join(f.trim_end_matches('/')), &mut h);
         }
     }
     if let Ok(b) = git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
@@ -490,6 +482,35 @@ pub fn leftovers(
         unpushed.push(format!("(ほか {more} 個)"));
     }
     Ok(Leftovers { dirty, unpushed, digest })
+}
+
+/// `p` の中身を印に入れる。フォルダ(追跡していない入れ子のリポジトリなど)は、中をたどって、名前と中身を入れる
+fn hash_tree(p: &Path, h: &mut sha2::Sha256) {
+    use sha2::Digest;
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => {
+            h.update(b"l");
+            h.update(std::fs::read_link(p).map(|l| l.into_os_string().into_encoded_bytes()).unwrap_or_default());
+        }
+        Ok(m) if m.is_dir() => {
+            h.update(b"d");
+            let mut names: Vec<_> = std::fs::read_dir(p)
+                .map(|d| d.filter_map(|e| e.ok().map(|e| e.file_name())).collect())
+                .unwrap_or_default();
+            names.sort();
+            for n in names {
+                h.update(n.as_encoded_bytes());
+                h.update(b"/");
+                hash_tree(&p.join(&n), h);
+            }
+        }
+        Ok(_) => {
+            h.update(b"f");
+            h.update(std::fs::read(p).unwrap_or_default());
+        }
+        Err(_) => h.update(b"-"),
+    }
+    h.update(b"\0");
 }
 
 /// 枠が消えたタスクのブランチを、元のチェックアウト `top` から消す
@@ -689,6 +710,9 @@ mod tests {
         // 追跡していない入れ子のリポジトリも捨てる
         std::fs::create_dir_all(s1.join("vendor/x")).unwrap();
         git(&s1.join("vendor/x"), &["init", "--quiet"]).unwrap();
+        let before = leftovers(&s1, true, b, &start, &[&head], true).unwrap().digest;
+        std::fs::write(s1.join("vendor/x/new.rs"), "work\n").unwrap();
+        assert_ne!(leftovers(&s1, true, b, &start, &[&head], true).unwrap().digest, before);
         // 捨てて空ける:変更と新しいファイルは消え、無視しているファイルは残り、ブランチは消える
         free_slot(&s1, b, true).unwrap();
         assert!(!s1.join("junk.txt").exists() && !s1.join("vendor").exists());
