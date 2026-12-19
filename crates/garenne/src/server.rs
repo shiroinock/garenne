@@ -1134,16 +1134,16 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
     // ネットワークに出る聞き直しと取り直しは、枠の鍵の外でする。見張りが頼むときは、どちらかに失敗したら
     // 一時の失敗として断る(origin のブランチを数えられないまま、届いた commit を残った変更として聞かないように)
     let t = match refresh_prs(core, id).await {
-        Err(e) if auto => return Err(Transient(format!("{e:#}")).into()),
+        Err(e) if auto => return Err(Transient("GitHub に PR の状態を聞けない", format!("{e:#}")).into()),
         r => r?,
     };
     let synced = sync_of(&t).await?;
     if auto && !synced.remotes {
-        return Err(Transient("origin から取ってこられない".into()).into());
+        return Err(Transient("origin から取ってこられない", String::new()).into());
     }
     if auto && !synced.missing.is_empty() {
         let n: Vec<String> = synced.missing.iter().map(|n| format!("PR {n}")).collect();
-        return Err(Transient(format!("マージされた {} の head を取ってこられない", n.join("・"))).into());
+        return Err(Transient("マージされた PR の head を取ってこられない", n.join("・")).into());
     }
     let remotes = synced.remotes;
     let slots = core.slots.lock().await;
@@ -1213,7 +1213,7 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
     // 見張りが頼んだときは、止める直前にもう一度、タスクのセッションが待っているかを確かめる(聞き直しのあいだに
     // 動き出したセッションを、作業の途中で止めないように)
     if auto && task_busy(core, &t).await {
-        return Err(Transient("タスクのセッションが動いている".into()).into());
+        return Err(Transient("タスクのセッションが動いている", String::new()).into());
     }
     // 止める(リードは、頼んだセッションでなければ最後。途中で断っても、リードのいないタスクを残さないように。
     // 頼んだセッションは、答えを返したあと)
@@ -1376,7 +1376,7 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
     // GitHub に聞けないあいだも、見送りとして数える(gh の認証が切れたままでも、黙って止まり続けないように)
     if failed {
         let why = told.get(&("refresh", id.clone(), 0)).cloned().unwrap_or_default();
-        put_off(core, &t, told, to.as_deref(), &format!("GitHub に PR の状態を聞けない: {why}")).await;
+        put_off(core, &t, told, to.as_deref(), "GitHub に PR の状態を聞けない", &why).await;
         return;
     }
     if !t.blockers().is_empty() {
@@ -1397,12 +1397,12 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
     .await
     .unwrap_or(1);
     if children > 0 {
-        put_off(core, &t, told, to.as_deref(), "子のタスクが開いている").await;
+        put_off(core, &t, told, to.as_deref(), "子のタスクが開いている", "").await;
         return;
     }
     // タスクのセッションが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)
     if task_busy(core, &t).await {
-        put_off(core, &t, told, to.as_deref(), "タスクのセッションが動いている").await;
+        put_off(core, &t, told, to.as_deref(), "タスクのセッションが動いている", "").await;
         return;
     }
     match clean_task(core, &id, None, true).await {
@@ -1419,7 +1419,7 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
         Err(e) => {
             // 一時のこと(GitHub や origin に届かない、リードが動いている)は、記録に残して次の見張りでやり直す
             if let Some(tr) = e.downcast_ref::<Transient>() {
-                put_off(core, &t, told, to.as_deref(), &tr.0).await;
+                put_off(core, &t, told, to.as_deref(), tr.0, &tr.1).await;
                 return;
             }
             told.remove(&later);
@@ -1454,11 +1454,12 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
 
 /// 見張りの片付けを、次の見張りに回すわけ(GitHub や origin に届かない、リードが動いている)
 #[derive(Debug)]
-struct Transient(String);
+/// (わけの種類, 細かいこと)。数えるのは種類で(エラーの文が毎回違っても、続けて見送ったと数えるように)
+struct Transient(&'static str, String);
 
 impl std::fmt::Display for Transient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        if self.1.is_empty() { f.write_str(self.0) } else { write!(f, "{}: {}", self.0, self.1) }
     }
 }
 
@@ -1512,15 +1513,27 @@ const PUT_OFF_TELL: u32 = 3;
 
 /// 見張りが片付けを次に回す。理由が変わったら記録に残して数え直し、同じ理由で続けて `PUT_OFF_TELL` 回見送ったら、
 /// 窓口(いなければリード)に1度だけ知らせる(状態を知らせないリードや、取ってこられない PR の head で、黙って止まり続けないように)
-async fn put_off(core: &Arc<Core>, t: &crate::task::TaskRec, told: &mut Told, to: Option<&str>, why: &str) {
+async fn put_off(
+    core: &Arc<Core>,
+    t: &crate::task::TaskRec,
+    told: &mut Told,
+    to: Option<&str>,
+    kind: &str,
+    detail: &str,
+) {
     let id = &t.id;
-    // 理由が変われば、数え直す(新しい理由も、続けば知らせる)
+    let why = if detail.is_empty() { kind.to_string() } else { format!("{kind}: {detail}") };
+    // 種類が変われば、数え直す(新しい種類も、続けば知らせる)。細かいことが変わったら、記録にだけ残す
+    let kind_key = ("refresh", id.clone(), 2);
     let key = ("refresh", id.clone(), 1);
     let count_key = ("later", id.clone(), 0);
     let told_key = ("later", id.clone(), 1);
-    if told.get(&key).map(String::as_str) != Some(why) {
+    if told.get(&key) != Some(&why) {
         eprintln!("garenne: タスク {id} の片付けを、次の見張りに回す: {why}");
-        told.insert(key, why.to_string());
+        told.insert(key, why.clone());
+    }
+    if told.get(&kind_key).map(String::as_str) != Some(kind) {
+        told.insert(kind_key, kind.to_string());
         told.remove(&count_key);
         told.remove(&told_key);
     }
