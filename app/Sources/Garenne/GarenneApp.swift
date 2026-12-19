@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// garenne の画面(試作)。左に、画面のシェルと、本体が立てたセッションを並べる。右に、選んだもののターミナルを1枚出す。
+/// garenne の画面(試作)。窓にはペインだけを出し、ほかのセッションは ⌘P の切り替えの画面から呼び出す。
 /// 画面のシェルは、PTY の持ち手のセッション(ID は terminal.id に覚える)。本体が立てたセッションには `garenne attach` でつなぐ。
 /// 画面を閉じても、選び替えても、持ち手の中のセッションは生き残る。
 @main
@@ -22,21 +22,26 @@ struct GarenneApp: App {
         }
         .commands {
             // メニューの鍵は、ターミナルより先に効く(TerminalNSView.performKeyEquivalent)。
+            // 手前のペインを動かす命令は、切り替えの画面を閉じてから動く(SwitcherState.command)。
             // ⌘W はウィンドウでなくペインを閉じる
             CommandGroup(replacing: .newItem) {
-                Button("新しいワークスペース") { Workspace.shared.newSpace() }.keyboardShortcut("n")
-                Button("右に分ける") { Workspace.shared.split(.horizontal) }.keyboardShortcut("d")
-                Button("下に分ける") { Workspace.shared.split(.vertical) }.keyboardShortcut("d", modifiers: [.command, .shift])
+                Button("新しいワークスペース") { SwitcherState.command { Workspace.shared.newSpace() } }.keyboardShortcut("n")
+                Button("右に分ける") { SwitcherState.command { Workspace.shared.split(.horizontal) } }.keyboardShortcut("d")
+                Button("下に分ける") { SwitcherState.command { Workspace.shared.split(.vertical) } }.keyboardShortcut("d", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .saveItem) {
-                Button("ペインを閉じる") { Workspace.shared.closeFocused() }.keyboardShortcut("w")
+                Button("ペインを閉じる") { SwitcherState.command { Workspace.shared.closeFocused() } }.keyboardShortcut("w")
+            }
+            CommandMenu("セッション") {
+                Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
+                Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
             }
             CommandMenu("ペイン") {
-                Button("次のペイン") { Workspace.shared.moveFocus(1) }.keyboardShortcut("]")
-                Button("前のペイン") { Workspace.shared.moveFocus(-1) }.keyboardShortcut("[")
+                Button("次のペイン") { SwitcherState.command { Workspace.shared.moveFocus(1) } }.keyboardShortcut("]")
+                Button("前のペイン") { SwitcherState.command { Workspace.shared.moveFocus(-1) } }.keyboardShortcut("[")
                 Divider()
                 ForEach(1...9, id: \.self) { n in
-                    Button("ワークスペース \(n)") { Workspace.shared.switchTo(index: n - 1) }
+                    Button("ワークスペース \(n)") { SwitcherState.command { Workspace.shared.switchTo(index: n - 1) } }
                         .keyboardShortcut(KeyEquivalent(Character("\(n)")))
                 }
             }
@@ -65,33 +70,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 struct MainView: View {
-    @StateObject private var model = SessionsModel()
+    @ObservedObject private var model = SessionsModel.shared
     @ObservedObject private var ws = Workspace.shared
-    /// 右の列の左の縁が、窓の左の縁に届いているか(サイドバーをしまったとき。左下のペインの角を、窓の角と同心に丸める)
-    @State private var atWindowLeading = false
 
     var body: some View {
-        NavigationSplitView {
-            SessionList(model: model)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 260)
-        } detail: {
-            PaneNodeView(node: ws.root, model: model)
-                // サイドバーとツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
-                .environment(\.sidebarHidden, atWindowLeading)
-                .background(WindowEdgeProbe { atWindowLeading = $0 })
-                // ペインの枠の外に、少しすき間を取る
-                .padding(PaneFrame.gap)
-                .ignoresSafeArea(edges: .bottom)
-                // 最小の幅は分割ビューの全体ではなく、右の列に付ける(全体に付けると、サイドバーの出し入れが
-                // 引っかかることが知られている)
-                .frame(minWidth: 420, minHeight: 360)
-        }
-        .onAppear {
-            model.watched = ws.openSessions
-            model.visible = ws.visibleSessions
-        }
-        .onChange(of: ws.openSessions) { _, v in model.watched = v }
-        .onChange(of: ws.visibleSessions) { _, v in model.visible = v }
+        // 普段はペインだけを出す(ほかのセッションは並べず、⌘P の切り替えの画面から呼び出す)
+        PaneNodeView(node: ws.root, model: model)
+            // ペインの枠の外に、少しすき間を取る
+            .padding(PaneFrame.gap)
+            // ツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
+            .ignoresSafeArea(edges: .bottom)
+            .frame(minWidth: 420, minHeight: 360)
+            .overlay { SwitcherOverlay(model: model) }
+            .overlay(alignment: .bottom) {
+                if let e = model.error {
+                    Text(e).font(.caption).foregroundStyle(.red).padding(.horizontal, 12).padding(.vertical, 6)
+                        .glassEffect(.regular, in: Capsule())
+                        .padding(.bottom, 16)
+                        .onTapGesture { model.error = nil }
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .navigation) { WorkspaceMenu() }
+                ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button("Claude Code") { model.start(.claude) }
+                        Button("Codex") { model.start(.codex) }
+                    } label: {
+                        Label("立てる", systemImage: "plus")
+                    }
+                }
+            }
+            .onAppear {
+                model.watched = ws.openSessions
+                model.visible = ws.visibleSessions
+            }
+            .onChange(of: ws.openSessions) { _, v in model.watched = v }
+            .onChange(of: ws.visibleSessions) { _, v in model.visible = v }
     }
 }
 
@@ -157,6 +173,12 @@ enum Launch {
     /// 画面のシェルがつなぐセッションの ID を覚えるファイル。セッションに名前は無く、どれが画面のものかは画面が覚える
     static func idFile(shell key: String) -> String {
         stateDir() + (key == mainShell ? "/terminal.id" : "/terminal-\(key).id")
+    }
+
+    /// シェルのペインがつないでいる、持ち手のセッションの ID(ID のファイルがまだ無ければ nil)
+    static func shellPty(_ key: String) -> String? {
+        (try? String(contentsOfFile: idFile(shell: key), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// 閉じたシェルのペインの、持ち手のセッションを止めて、ID のファイルを消す。
