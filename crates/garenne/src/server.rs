@@ -1417,8 +1417,8 @@ impl std::fmt::Display for Transient {
 
 impl std::error::Error for Transient {}
 
-/// タスクのリードが動いていて、待って(idle)いないか。待っていると分からなければ(状態が届いていない、持ち手に
-/// 聞けない、記録が読めない)、動いているとみなす(作業中のリードを止めないように)。状態は、本体の写しでなく
+/// タスクのリードが動いていて、待って(idle)いないか。まだ読んでいない知らせがあれば、動いているとみなす。
+/// 待っていると分からなければ(状態が届いていない、持ち手に聞けない、記録が読めない)も、動いているとみなす(作業中のリードを止めないように)。状態は、本体の写しでなく
 /// 持ち手に直に聞く(写しは、エージェントの状態の変わり目に遅れることがあるので)
 async fn lead_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
     let Some(l) = t.lead.clone() else { return false };
@@ -1434,6 +1434,12 @@ async fn lead_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
         Ok(false) => return false,
         Ok(true) => {}
         Err(_) => return true,
+    }
+    // まだ読んでいない知らせがあれば、これから動く(頼みを読まずに止めないように)
+    let (c, id) = (core.clone(), r.id.clone());
+    match tokio::task::spawn_blocking(move || c.lock().status(&id)).await {
+        Ok(Ok(st)) if st.arrived <= st.read => {}
+        _ => return true,
     }
     match ask_pty(&r.pty_sock).await {
         None => true,
@@ -1557,8 +1563,21 @@ fn lead_prompt(t: &crate::task::TaskRec) -> String {
     p.push_str(
         "\n出す PR は、計画を決めたら `garenne task pr plan <題>` で1つずつ予定に足し、作ったら \
          `garenne task pr link <予定の番号> <PR の番号か URL>` で結び付ける。PR を出さないタスクなら、終わったら \
-         `garenne task done`。予定の PR がどれもマージされたら(PR を出さないタスクは done のあと)、このセッションが待っているときに本体が片付ける(このセッションも止まる。すぐ片付けるなら `garenne task clean`)。マージされずに閉じた PR や、片付けられない理由は、本体が知らせる。\n",
+         `garenne task done`。\n",
     );
+    // 本体が見張るときだけ、本体が片付けると書く(見張らないなら、自分で片付ける)
+    if task_poll_interval().is_some() {
+        p.push_str(
+            "予定の PR がどれもマージされたら(PR を出さないタスクは done のあと)、このセッションが待っているときに本体が\
+             片付ける(このセッションも止まる。すぐ片付けるなら `garenne task clean`)。マージされずに閉じた PR や、\
+             片付けられない理由は、本体が知らせる。\n",
+        );
+    } else {
+        p.push_str(
+            "予定の PR がどれもマージされたら(PR を出さないタスクは done のあと)、`garenne task clean` で片付ける\
+             (このセッションも止まる)。閉じた PR の状態は `garenne task refresh` で聞き直せる。\n",
+        );
+    }
     p
 }
 

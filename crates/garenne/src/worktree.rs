@@ -389,7 +389,7 @@ fn owner_repo(url: &str) -> Option<(String, String)> {
 /// 片付けの前に確かめる、枠に残った変更
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Leftovers {
-    /// 変更のあるファイル(`git status --porcelain` の行)と、途中の操作(rebase など)
+    /// 変更のあるファイル(`git status --porcelain` の行)と、途中の操作(rebase など)。多ければ頭の分だけ
     pub dirty: Vec<String>,
     /// どこにも届いていない commit(`<短い SHA> <題>`。多ければ頭の分だけ)
     pub unpushed: Vec<String>,
@@ -418,17 +418,19 @@ fn in_progress(slot: &Path) -> Vec<&'static str> {
 }
 
 /// origin を取ってきて、消えたブランチの参照を落とす。マージされた PR の head(`merged` の (番号, head))が
-/// 手元に無ければ、`refs/pull/<番号>/head` を取ってくる。origin を取ってこられたか(リモートのブランチを
-/// 届いた先に数えてよいか)を返す。origin が無ければ、数えるリモートのブランチも無いので true
+/// 手元に無ければ、`refs/pull/<番号>/head` を取ってくる。どれも取ってこられたか(リモートのブランチを
+/// 届いた先に数えてよいか、マージされた head が揃ったか)を返す。origin が無ければ、数えるリモートのブランチも無いので true
 pub fn sync_origin(dir: &Path, merged: &[(u64, String)]) -> bool {
     if git(dir, &["remote", "get-url", "origin"]).is_err() {
         return true;
     }
-    let ok = git_within(dir, &["fetch", "--quiet", "--prune", "origin"], Some(NETWORK_TIMEOUT)).is_ok();
+    let mut ok = git_within(dir, &["fetch", "--quiet", "--prune", "origin"], Some(NETWORK_TIMEOUT)).is_ok();
     for (n, head) in merged {
         if !has_commit(dir, head) {
             let r = format!("refs/pull/{n}/head");
             let _ = git_within(dir, &["fetch", "--quiet", "origin", &r], Some(NETWORK_TIMEOUT));
+            // 取ってこられなければ、取り直せなかったとする(マージされた commit を、届いていないと数えないように)
+            ok &= has_commit(dir, head);
         }
     }
     ok
@@ -497,13 +499,16 @@ pub fn leftovers(
         h.update(b"\n");
     }
     let digest = h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let mut unpushed = all;
-    if unpushed.len() > 20 {
-        let more = unpushed.len() - 20;
-        unpushed.truncate(20);
-        unpushed.push(format!("(ほか {more} 個)"));
-    }
-    Ok(Leftovers { dirty, unpushed, digest })
+    // 出すのは頭の分だけ(知らせの本文が長くなりすぎないように。印は全部で作ってある)
+    let cap = |mut v: Vec<String>| {
+        if v.len() > 20 {
+            let more = v.len() - 20;
+            v.truncate(20);
+            v.push(format!("(ほか {more} 個)"));
+        }
+        v
+    };
+    Ok(Leftovers { dirty: cap(dirty), unpushed: cap(all), digest })
 }
 
 /// `p` の中身を印に入れる。フォルダ(追跡していない入れ子のリポジトリなど)は、中をたどって、名前と中身を入れる。
