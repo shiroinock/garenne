@@ -223,6 +223,21 @@ fn codex_has_hooks() -> bool {
 
 /// 画面がシェルのペインを立てる前に呼ぶ:ラッパーと zsh の読み込みの仕掛けを `<データの置き場>/wrap` に書き、
 /// シェルに渡す環境(差し替えるものだけ)を返す
+/// Nix の wrapProgram が包んだもの(`<bin>/.garenne-wrapped`)なら、包んだ側(`<bin>/garenne`)を返す(包んだ側が足す
+/// PATH の git・gh などを、ラッパーから呼んだときにも受け継ぐように)。そうでなければ、そのまま
+fn nix_wrapper(exe: &Path) -> std::path::PathBuf {
+    let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if let Some(inner) = name.strip_prefix('.').and_then(|n| n.strip_suffix("-wrapped"))
+        && let Some(dir) = exe.parent()
+    {
+        let outer = dir.join(inner);
+        if outer.is_file() {
+            return outer;
+        }
+    }
+    exe.to_path_buf()
+}
+
 pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
     let root = data.join("wrap");
     let bin = root.join("bin");
@@ -230,7 +245,7 @@ pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
     for d in [&root, &bin, &zsh] {
         garenne_pty::create_private_dir(d)?;
     }
-    let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let exe = nix_wrapper(&exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf()));
     let exe_s = exe.to_str().context("garenne の場所が UTF-8 でない")?;
     for a in AGENTS {
         // garenne が見つからない(更新して古い版を消した、など)ときは、ラッパーのフォルダを PATH から外して本物を立てる
@@ -848,16 +863,35 @@ mod tests {
     fn setup_writes_wrappers() {
         let t = std::env::temp_dir().join(format!("garenne-wrap-setup-{}", std::process::id()));
         std::fs::create_dir_all(&t).unwrap();
-        let env = setup(&t, Path::new("/bin/echo")).unwrap();
+        // Linux の Nix のビルドの中には /bin/echo が無いので、引数をそのまま出す台本を置く
+        let fake = t.join("fake-garenne");
+        std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$*\"\n").unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let fake = fake.canonicalize().unwrap();
+        let env = setup(&t, &fake).unwrap();
         let bin = t.join("wrap/bin");
         assert_eq!(env[WRAP_DIR_ENV], bin.to_str().unwrap());
         assert!(env["PATH"].starts_with(bin.to_str().unwrap()));
         let s = std::fs::read_to_string(bin.join("claude")).unwrap();
-        assert!(s.contains("g='/bin/echo'") && s.contains("exec \"$g\" wrap claude \"$@\""), "{s}");
+        assert!(s.contains(&format!("g='{}'", fake.display())) && s.contains("exec \"$g\" wrap claude \"$@\""), "{s}");
         assert!(t.join("wrap/zsh/.zshenv").is_file());
         // garenne 自身も置き、そのまま引数を渡す
         let out = std::process::Command::new(bin.join("garenne")).args(["a b", "c"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "a b c\n");
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn nix_wrapped_programs_are_called_through_their_wrapper() {
+        let t = std::env::temp_dir().join(format!("garenne-wrap-nix-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let inner = t.join(".garenne-wrapped");
+        std::fs::write(&inner, "").unwrap();
+        // 包んだ側が無ければ、そのまま
+        assert_eq!(nix_wrapper(&inner), inner);
+        std::fs::write(t.join("garenne"), "").unwrap();
+        assert_eq!(nix_wrapper(&inner), t.join("garenne"));
+        assert_eq!(nix_wrapper(&t.join("garenne")), t.join("garenne"));
         std::fs::remove_dir_all(&t).unwrap();
     }
 }
