@@ -104,6 +104,11 @@ pub enum Op {
     /// 役 `role` を持つセッション宛てに知らせを置く。止まっていないセッションで、その役を持つものがちょうど1つのときだけ
     /// 置く(無い・2つ以上なら断る。取り違えて置かないように)。答えの `session` に宛て先の ID を返す
     NotifyRole { role: crate::session::Role, kind: Kind, body: String },
+    // NotifyUp も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 呼び手(from)の上に知らせを置く(配達の表):タスクの中のセッションならそのタスクのリード、タスクのリードなら
+    /// 親のタスクのリード(親が無ければ窓口)、タスクの外なら窓口。宛て先が動いていなければ窓口。答えの `session` に
+    /// 宛て先の ID を返す
+    NotifyUp { kind: Kind, body: String },
     /// 呼び手(from)宛ての済んでいない知らせを返し、返した最後までを済んだとする(一度にする)
     Inbox,
     /// `session` の状態を返し、変わるたびに流す。読んだことにはしない
@@ -137,6 +142,10 @@ pub enum Op {
         role: Option<crate::session::Role>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_role: bool,
+        /// 本体の中だけで使う:タスク(TaskNew)のリードとして立てる(呼び手のタスクに入れず、タスクの ID を渡す)。
+        /// 口からは渡せない
+        #[serde(skip)]
+        for_task: Option<String>,
     },
     // TaskNew・Tasks・Task も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// タスクを立てる:`cwd` を含むリポジトリに worktree の枠を用意して新しいブランチを切り、その中にリードの

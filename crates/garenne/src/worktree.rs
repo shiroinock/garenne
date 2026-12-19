@@ -556,6 +556,17 @@ fn hash_tree(p: &Path, h: &mut sha2::Sha256) -> Result<()> {
     Ok(())
 }
 
+/// 枠にまだ手が付いていないか:変更が無く、HEAD に分けた元(`start`)に無い commit が無いか(分けた元が
+/// あとで進んでいても、手を付けていなければ true)。枠が無ければ true、調べられなければ false
+pub fn untouched(slot: &Path, start: &str) -> bool {
+    if !slot.is_dir() {
+        return true;
+    }
+    let clean = git(slot, &["status", "--porcelain", "--untracked-files=all"]).is_ok_and(|s| s.is_empty());
+    let ahead = git(slot, &["rev-list", "--count", &format!("{start}..HEAD")]).ok();
+    clean && ahead.as_deref() == Some("0")
+}
+
 /// 枠が消えたタスクのブランチを、元のチェックアウト `top` から消す
 pub fn drop_branch(top: &Path, branch: &str) -> Result<()> {
     let _ = git(top, &["worktree", "prune"]);
@@ -766,6 +777,30 @@ mod tests {
         let s2 = r.prepare_slot(&root, &BTreeSet::new(), "tester/next-bbbb", &start).unwrap();
         assert_eq!(s2, s1);
         assert_eq!(std::fs::read_to_string(s2.join("deps/lib")).unwrap(), "built\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_slot_is_untouched_until_it_gets_its_own_commit_or_changes() {
+        let d = scratch("untouched");
+        let r = repo(&d);
+        let root = d.join("slots");
+        let s1 = r.prepare_slot(&root, &BTreeSet::new(), "tester/u-aaaa", "main").unwrap();
+        assert!(untouched(&s1, "main"));
+        // 分けた元が先に進んでも、手を付けていなければ true
+        std::fs::write(r.top.join("m.txt"), "m\n").unwrap();
+        git(&r.top, &["add", "."]).unwrap();
+        git(&r.top, &["commit", "--quiet", "-m", "main moves"]).unwrap();
+        assert!(untouched(&s1, "main"));
+        // 変更があれば false
+        std::fs::write(s1.join("x.txt"), "x\n").unwrap();
+        assert!(!untouched(&s1, "main"));
+        // 自分の commit があれば false
+        git(&s1, &["add", "."]).unwrap();
+        git(&s1, &["commit", "--quiet", "-m", "mine"]).unwrap();
+        assert!(!untouched(&s1, "main"));
+        // 枠が無ければ true
+        assert!(untouched(&d.join("nowhere"), "main"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

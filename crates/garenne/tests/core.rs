@@ -1084,9 +1084,11 @@ fn desk_sets_lead_and_implement_but_not_desk() {
     // 自分の役は変えられない(窓口を外すのも人だけ)
     let o = as_(&desk, &["role", &desk, "none"]);
     assert!(err(&o).contains("自分の役"), "{o:?}");
-    // 窓口でないセッションは変えられない
+    // 窓口でないセッションは変えられない(リードは、自分のタスクの中のセッションだけ)
     let o = as_(&b, &["role", &c, "implement"]);
-    assert!(err(&o).contains("窓口と人だけ"), "{o:?}");
+    assert!(err(&o).contains("自分のタスクの中"), "{o:?}");
+    let o = as_(&c, &["role", &b, "implement"]);
+    assert!(err(&o).contains("そのタスクのリードだけ"), "{o:?}");
     // 窓口のセッションの役は、ほかからは外せない(人が窓口を b に移したあと、元の窓口から b を外そうとする)
     ok(&l.cli(&["role", &b, "desk"]));
     let o = as_(&desk, &["role", &b, "none"]);
@@ -1862,4 +1864,74 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     ok(&l.cli(&["stop", &lead2]));
     wait_for(&desk, &format!("タスク {id2}「調べもの」を、本体が片付けた"));
     assert_eq!(task_json(&l, &id2)["closed"], true);
+}
+
+#[test]
+fn a_leads_sessions_join_its_task_and_report_up() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo_s = repo.to_str().unwrap();
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let other = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let id = ok(&l.cli(&["task", "new", "--cwd", repo_s, "--name", "one", "一つ目"])).trim().to_string();
+    let lead = task_json(&l, &id)["lead"].as_str().unwrap().to_string();
+    let slot = task_json(&l, &id)["worktree"].as_str().unwrap().to_string();
+
+    // リードが立てたセッションは、リードのタスクに入り、タスクの ID を受け取る
+    std::fs::remove_file(dir.join("claude.out")).ok();
+    let imp = ok(&l.cli_as(Some(&lead), &["start", "claude", "--role", "implement", "--cwd", &slot, "作る"]))
+        .trim()
+        .to_string();
+    assert!(l.out("claude").contains(&format!("ENV GARENNE_TASK_ID={id}")));
+    assert_eq!(task_json(&l, &id)["sessions"], serde_json::json!([lead, imp]));
+    // リードの役のセッションは、タスクの中に立てられない
+    let o0 = l.cli_as(Some(&lead), &["start", "claude", "--role", "lead", "--cwd", &slot]);
+    assert!(err(&o0).contains("リードの役のセッションを立てられない"), "{o0:?}");
+    // タスクの外のセッションが立てたものは入らない
+    let o = ok(&l.cli_as(Some(&other), &["start", "claude", "--role", "none"])).trim().to_string();
+    assert!(!task_json(&l, &id)["sessions"].as_array().unwrap().iter().any(|s| s == o.as_str()));
+
+    // 上に送る:タスクの中ならリード、リードなら窓口
+    let peek = |to: &str| -> Vec<serde_json::Value> {
+        serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", to, "--json"]))).unwrap()
+    };
+    assert_eq!(ok(&l.cli_as(Some(&imp), &["notify", "--up", "--kind", "report", "できた"])).trim(), lead);
+    assert!(peek(&lead).iter().any(|n| n["from"] == imp.as_str() && n["body"] == "できた"));
+    assert_eq!(ok(&l.cli_as(Some(&lead), &["notify", "--up", "--kind", "report", "済んだ"])).trim(), desk);
+    // タスクの外からは窓口に
+    assert_eq!(ok(&l.cli_as(Some(&other), &["notify", "--up", "外から"])).trim(), desk);
+    assert!(!l.cli(&["notify", "--up", "人から"]).status.success());
+
+    // リードが2人いても、タスクの中から lead に宛てると、そのタスクのリードに届く
+    let id2 = ok(&l.cli(&["task", "new", "--cwd", repo_s, "--name", "two", "二つ目"])).trim().to_string();
+    let lead2 = task_json(&l, &id2)["lead"].as_str().unwrap().to_string();
+    assert_eq!(ok(&l.cli_as(Some(&imp), &["notify", "--to-role", "lead", "宛て"])).trim(), lead);
+    let o2 = l.cli(&["notify", "--to-role", "lead", "人から"]);
+    assert!(err(&o2).contains("2 つある"), "{o2:?}");
+
+    // 子のタスクのリードが上に送ると、親のタスクのリードに届く
+    let child =
+        ok(&l.cli_as(Some(&lead), &["task", "new", "--cwd", repo_s, "--name", "child", "子"])).trim().to_string();
+    let lead3 = task_json(&l, &child)["lead"].as_str().unwrap().to_string();
+    assert_eq!(ok(&l.cli_as(Some(&lead3), &["notify", "--up", "子から"])).trim(), lead);
+
+    // リードは、自分のタスクの中のセッションに、実装の役を付け外しできる
+    ok(&l.cli_as(Some(&lead), &["role", &imp, "none"]));
+    ok(&l.cli_as(Some(&lead), &["role", &imp, "implement"]));
+    let o3 = l.cli_as(Some(&lead), &["role", &other, "implement"]);
+    assert!(err(&o3).contains("自分のタスクの中"), "{o3:?}");
+    let o4 = l.cli_as(Some(&lead2), &["role", &imp, "none"]);
+    assert!(err(&o4).contains("自分のタスクの中"), "{o4:?}");
+    let o5 = l.cli_as(Some(&lead), &["role", &imp, "review"]);
+    assert!(!o5.status.success(), "{o5:?}");
+    let o6 = l.cli_as(Some(&imp), &["role", &other, "implement"]);
+    assert!(err(&o6).contains("そのタスクのリードだけ"), "{o6:?}");
+
+    // 片付けると、リードの立てたセッションも止まる
+    ok(&l.cli_as(Some(&lead), &["task", "done", &id]));
+    ok(&l.cli(&["task", "clean", &id]));
+    let stopped = |s: &str| l.sessions().into_iter().find(|v| v["id"] == s).unwrap()["stopped"] == true;
+    assert!(stopped(&lead) && stopped(&imp));
 }

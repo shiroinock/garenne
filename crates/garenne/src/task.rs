@@ -134,6 +134,10 @@ enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lead: bool,
     },
+    /// セッションがタスクから出た(立てられなかった、など)
+    Left {
+        session: String,
+    },
     /// タスクが終わった
     Closed {
         reason: String,
@@ -224,6 +228,11 @@ impl Tasks {
         self.list.values().find(|t| !t.closed && t.sessions.iter().any(|s| s == session))
     }
 
+    /// どれかのタスクに入っている(入っていた)セッションの ID(新しいセッションに、同じ ID を使い回さないように)
+    pub fn members(&self) -> BTreeSet<String> {
+        self.list.values().flat_map(|t| t.sessions.iter().cloned()).collect()
+    }
+
     /// 終わっていないタスクが使っている枠
     pub fn used_worktrees(&self) -> BTreeSet<PathBuf> {
         self.list.values().filter(|t| !t.closed).map(|t| PathBuf::from(&t.worktree)).collect()
@@ -269,6 +278,15 @@ impl Tasks {
             bail!("{session} はもうタスク {} に入っている", other.id);
         }
         self.record(id, Event::Joined { session: session.to_string(), lead })
+    }
+
+    /// セッションをタスクから出す(入れたあとに立てられなかったとき)
+    pub fn leave(&mut self, id: &str, session: &str) -> Result<TaskRec> {
+        let t = self.list.get(id).with_context(|| format!("タスク {id} が無い"))?;
+        if !t.sessions.iter().any(|s| s == session) {
+            return Ok(t.clone());
+        }
+        self.record(id, Event::Left { session: session.to_string() })
     }
 
     pub fn close(&mut self, id: &str, reason: &str) -> Result<TaskRec> {
@@ -460,6 +478,12 @@ fn apply(t: &mut TaskRec, ev: Event) {
     match ev {
         Event::Created(_) => {}
         Event::Joined { session, lead } => apply_join(t, &session, lead),
+        Event::Left { session } => {
+            t.sessions.retain(|s| s != &session);
+            if t.lead.as_deref() == Some(session.as_str()) {
+                t.lead = None;
+            }
+        }
         Event::Closed { reason } => {
             t.closed = true;
             t.closed_reason = Some(reason);
