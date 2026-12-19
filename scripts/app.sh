@@ -3,7 +3,8 @@
 #
 # 画面は Xcode と macOS の SDK でビルドするので、Nix の純粋なビルドにはしない(scripts/ghosttykit.sh と同じ)。
 # 本体と持ち手は、nix build .#garenne の結果を app/build/garenne-result に置き、その場所を
-# Info.plist の LSEnvironment(GARENNE_BIN・GARENNE_PTY)に書く。新しい本体を使うには、包み直す。
+# Info.plist の独自のキー(GarenneGARENNE_BIN・GarenneGARENNE_PTY)に書く。画面だけが読み、環境変数にはしない
+# (ペインのシェルに受け継がれないように)。新しい本体を使うには、包み直す。そこに無ければ、画面は PATH から探す。
 # 署名はアドホック(この Mac で動かすだけのため)。
 #
 # 使い方: scripts/app.sh [置き場](既定は app/build/Garenne.app)
@@ -58,17 +59,15 @@ cat > "$tmp/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$(xml "${version:-0.0.0}")</string>
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>LSEnvironment</key>
-  <dict>
-    <key>GARENNE_BIN</key><string>$(xml "$link/bin/garenne")</string>
-    <key>GARENNE_PTY</key><string>$(xml "$link/bin/garenne-pty")</string>
-  </dict>
+  <key>GarenneGARENNE_BIN</key><string>$(xml "$link/bin/garenne")</string>
+  <key>GarenneGARENNE_PTY</key><string>$(xml "$link/bin/garenne-pty")</string>
 </dict>
 </plist>
 PLIST
 codesign --force --sign - --timestamp=none "$tmp"
 rm -rf "$dest"
 mv "$tmp" "$dest"
-# LaunchServices に、書き換えた Info.plist(LSEnvironment)を読み直させる
+# LaunchServices に、書き換えた Info.plist を読み直させる。lsregister は PATH に無く、macOS のこの場所にしか無い
+# (Nix のビルドではない、この Mac で包むだけのスクリプトなので、決まった場所で呼ぶ)
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest" || true
 echo "$dest"

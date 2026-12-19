@@ -353,7 +353,8 @@ enum Launch {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// プログラムの場所:`envKey` の環境変数、無ければ PATH、無ければこのリポジトリの result/bin(nix build の置き場)
+    /// プログラムの場所:`envKey` の環境変数、無ければ `.app` に包んだときに Info.plist に書いた場所(そこに無ければ
+    /// 次へ)、無ければ PATH、無ければこのリポジトリの result/bin(nix build の置き場)
     static func binary(_ name: String, envKey: String) -> String? {
         let env = ProcessInfo.processInfo.environment
         // 相対パスは、画面を起動した作業フォルダで解決する(ターミナルの子は別の場所から起動される)
@@ -363,6 +364,12 @@ enum Launch {
         if let explicit = env[envKey], !explicit.isEmpty {
             let path = absolute(explicit)
             return isProgram(path) ? path : nil
+        }
+        // 包んだときの場所は Info.plist から読む(環境変数にすると、ペインのシェルや、その中で立てた開発版の画面にも
+        // 受け継がれるので)
+        if let packaged = Bundle.main.object(forInfoDictionaryKey: "Garenne" + envKey) as? String,
+           packaged.hasPrefix("/"), isProgram(packaged) {
+            return packaged
         }
         // PATH の空の項目は作業フォルダのこと(シェルと同じ)
         for dir in (env["PATH"] ?? "").split(separator: ":", omittingEmptySubsequences: false) {
