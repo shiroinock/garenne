@@ -25,6 +25,13 @@ final class SwitcherState: ObservableObject {
         }
     }
 
+    /// 手前のペインを動かす命令(メニュー・ツールバー)。切り替えの画面を閉じてから動く(開いたままだと、キーが
+    /// 下のターミナルに移ったのに画面が残るので)。画面の外で起きたこと(裏のシェルが終わった、など)では閉じない
+    static func command(_ f: () -> Void) {
+        shared.close()
+        f()
+    }
+
     func close() {
         guard isOpen else { return }
         isOpen = false
@@ -82,15 +89,7 @@ struct SwitcherOverlay: View {
     /// 開いたときと、キーで選んだときのポインタの位置(そこから動いていなければ、ポインタで選び直さない)
     @State private var pointerAtKey: NSPoint?
 
-    var body: some View {
-        ZStack { overlay }
-            // 開いているあいだに、ほかの操作(ワークスペースの切り替え・⌘0・⌘] など)で手前のペインが動いたら閉じる
-            // (キーは下のターミナルに移るので、開いたままだと打った字が絞り込みに届かない)
-            // (閉じたあと、もう一度手前のペインに受け手を戻す。開いているあいだはターミナルが受け手を取らないので)
-            .onChange(of: ws.focusMoves) { _, _ in
-                if state.isOpen { DispatchQueue.main.async { state.close() } }
-            }
-    }
+    var body: some View { overlay }
 
     @ViewBuilder private var overlay: some View {
         if state.isOpen {
@@ -281,19 +280,20 @@ struct WorkspaceMenu: View {
         Menu {
             ForEach(ws.spaces) { s in
                 Button {
-                    ws.switchTo(s.id)
+                    SwitcherState.command { ws.switchTo(s.id) }
                 } label: {
                     if s.id == ws.current { Label(s.name, systemImage: "checkmark") } else { Text(s.name) }
                 }
             }
             Divider()
-            Button("新しいワークスペース") { ws.newSpace() }
+            Button("新しいワークスペース") { SwitcherState.command { ws.newSpace() } }
             Button("名前を変える…") {
+                SwitcherState.shared.close()
                 draft = ws.space.name
                 renaming = true
             }
             if ws.spaces.count > 1 {
-                Button("閉じる(中のシェルは止まる)") { ws.closeSpace(ws.current) }
+                Button("閉じる(中のシェルは止まる)") { SwitcherState.command { ws.closeSpace(ws.current) } }
             }
         } label: {
             Label(ws.space.name, systemImage: "square.split.2x1")
@@ -311,9 +311,12 @@ struct WorkspaceMenu: View {
 /// ツールバーの、人を待っているセッションの印。押すと切り替えの画面を出す
 struct WaitingBadge: View {
     @ObservedObject var model: SessionsModel
+    @ObservedObject private var ws = Workspace.shared
 
     var body: some View {
-        let n = model.waiting.count
+        // いま窓に出ているもの(見ればわかる)は数えない
+        let waiting = model.waiting.filter { !ws.isShown($0) }
+        let n = waiting.count
         Button {
             SwitcherState.shared.toggle()
         } label: {
@@ -322,7 +325,7 @@ struct WaitingBadge: View {
                 .labelStyle(.titleAndIcon)
                 .foregroundStyle(n > 0 ? .orange : .primary)
         }
-        .help(n > 0 ? model.waiting.map(\.id).joined(separator: "、") + " が承認か答えを待っている(⌘P)" : "セッションを切り替える(⌘P)")
+        .help(n > 0 ? waiting.map(\.id).joined(separator: "、") + " が承認か答えを待っている(⌘P)" : "セッションを切り替える(⌘P)")
     }
 }
 

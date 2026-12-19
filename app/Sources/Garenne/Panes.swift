@@ -145,6 +145,15 @@ final class Workspace: ObservableObject {
         Set(panes.compactMap { if case .session(let id) = $0.content { id } else { nil } })
     }
 
+    /// そのセッションが、見えているワークスペースのペインに出ているか(シェルのペインで立てたエージェントは、
+    /// そのシェルのペインがあるか)
+    func isShown(_ s: SessionView) -> Bool {
+        if s.isPane {
+            return panes.contains { if case .shell(let k) = $0.content { Launch.shellPty(k) == s.pty } else { false } }
+        }
+        return visibleSessions.contains(s.id)
+    }
+
     /// どれかのワークスペースのペインに開いているセッション(知らせを読む先)
     var openSessions: Set<String> {
         Set(allPanes.compactMap { if case .session(let id) = $0.pane.content { id } else { nil } })
@@ -830,7 +839,14 @@ extension SelfTest {
             key("p", code: 35, flags: .command)
             whenField {
                 for (c, k) in [("l", 37), ("e", 14), ("a", 0)] { key(c, code: UInt16(k)) }
-                step(0.3) { state("lead-typed"); key("0", code: 29, flags: .command) }
+                // 裏のペインが閉じても(シェルが終わった、など)、切り替えの画面は閉じず、キーも検索欄に残る
+                if let other = ws.panes.first(where: { $0.id != ws.focused }) { ws.close(pane: other.id) }
+                step(0.3) {
+                    state("bg-closed")
+                    key("d", code: 2)
+                    state("lead-typed")
+                    key("0", code: 29, flags: .command)
+                }
             }
         }
         step(14.5) { state("desk-while-open") }

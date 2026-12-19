@@ -271,10 +271,10 @@ final class SessionsModel: ObservableObject {
     /// 窓口のセッション
     var desk: SessionView? { sessions.first { $0.role == .desk } }
 
-    /// 人を待っているセッション(承認・答え・ログイン)。窓口は見えているので数えない。動いていないものは数えない
+    /// 人を待っているセッション(承認・答え・ログイン)。動いていないものは数えない
     /// (本体につなげないあいだ、終わったものに前の状態が残るので)
     var waiting: [SessionView] {
-        sessions.filter { $0.role != .desk && !$0.isStopped && $0.state == "running" && $0.activity?.state == "blocked" }
+        sessions.filter { !$0.isStopped && $0.state == "running" && $0.activity?.state == "blocked" }
     }
 
     /// そのセッションを手前のペインに出す。シェルのペインで立てたエージェントは、そのシェルのペインに移る

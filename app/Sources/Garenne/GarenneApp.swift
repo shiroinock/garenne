@@ -22,25 +22,26 @@ struct GarenneApp: App {
         }
         .commands {
             // メニューの鍵は、ターミナルより先に効く(TerminalNSView.performKeyEquivalent)。
+            // 手前のペインを動かす命令は、切り替えの画面を閉じてから動く(SwitcherState.command)。
             // ⌘W はウィンドウでなくペインを閉じる
             CommandGroup(replacing: .newItem) {
-                Button("新しいワークスペース") { Workspace.shared.newSpace() }.keyboardShortcut("n")
-                Button("右に分ける") { Workspace.shared.split(.horizontal) }.keyboardShortcut("d")
-                Button("下に分ける") { Workspace.shared.split(.vertical) }.keyboardShortcut("d", modifiers: [.command, .shift])
+                Button("新しいワークスペース") { SwitcherState.command { Workspace.shared.newSpace() } }.keyboardShortcut("n")
+                Button("右に分ける") { SwitcherState.command { Workspace.shared.split(.horizontal) } }.keyboardShortcut("d")
+                Button("下に分ける") { SwitcherState.command { Workspace.shared.split(.vertical) } }.keyboardShortcut("d", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .saveItem) {
-                Button("ペインを閉じる") { Workspace.shared.closeFocused() }.keyboardShortcut("w")
+                Button("ペインを閉じる") { SwitcherState.command { Workspace.shared.closeFocused() } }.keyboardShortcut("w")
             }
             CommandMenu("セッション") {
                 Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
-                Button("窓口に戻る") { SessionsModel.shared.showDesk() }.keyboardShortcut("0")
+                Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
             }
             CommandMenu("ペイン") {
-                Button("次のペイン") { Workspace.shared.moveFocus(1) }.keyboardShortcut("]")
-                Button("前のペイン") { Workspace.shared.moveFocus(-1) }.keyboardShortcut("[")
+                Button("次のペイン") { SwitcherState.command { Workspace.shared.moveFocus(1) } }.keyboardShortcut("]")
+                Button("前のペイン") { SwitcherState.command { Workspace.shared.moveFocus(-1) } }.keyboardShortcut("[")
                 Divider()
                 ForEach(1...9, id: \.self) { n in
-                    Button("ワークスペース \(n)") { Workspace.shared.switchTo(index: n - 1) }
+                    Button("ワークスペース \(n)") { SwitcherState.command { Workspace.shared.switchTo(index: n - 1) } }
                         .keyboardShortcut(KeyEquivalent(Character("\(n)")))
                 }
             }
