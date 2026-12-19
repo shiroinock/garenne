@@ -51,8 +51,8 @@
             mkdir -p $out/share/garenne/mods
             cp -r mods/garenne-claude $out/share/garenne/mods/
             rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
-            # 人の git(設定や認証の手助けを含む)を先に使い、無ければ Nix の git を使う
-            wrapProgram $out/bin/garenne --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
+            # 人の git と gh(設定や認証の手助けを含む)を先に使い、無ければ Nix のものを使う
+            wrapProgram $out/bin/garenne --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.gh ]}
           '';
           meta = {
             description = "garenne の本体と CLI";
