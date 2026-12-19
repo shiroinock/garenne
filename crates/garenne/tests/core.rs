@@ -1854,7 +1854,10 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     let lead2 = task_json(&l, &id2)["lead"].as_str().unwrap().to_string();
     l.out("claude");
     ok(&l.cli_as(Some(&lead2), &["task", "done", &id2]));
+    // 続けて見送ったら、リードに1度だけ知らせる
+    wait_for(&lead2, "続けて片付けを見送った");
     std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(from_core(&lead2, "続けて片付けを見送った").len(), 1);
     assert_eq!(task_json(&l, &id2)["closed"], serde_json::Value::Null);
     ok(&l.cli(&["stop", &lead2]));
     wait_for(&desk, &format!("タスク {id2}"));

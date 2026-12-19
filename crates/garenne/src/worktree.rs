@@ -417,23 +417,33 @@ fn in_progress(slot: &Path) -> Vec<&'static str> {
         .collect()
 }
 
+/// origin を取り直した結果
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Synced {
+    /// origin を取ってこられた(origin のブランチを、届いた先に数えてよい)。origin が無ければ true
+    pub remotes: bool,
+    /// 手元に無く、取ってこられなかった、マージされた PR の番号
+    pub missing: Vec<u64>,
+}
+
 /// origin を取ってきて、消えたブランチの参照を落とす。マージされた PR の head(`merged` の (番号, head))が
-/// 手元に無ければ、`refs/pull/<番号>/head` を取ってくる。どれも取ってこられたか(リモートのブランチを
-/// 届いた先に数えてよいか、マージされた head が揃ったか)を返す。origin が無ければ、数えるリモートのブランチも無いので true
-pub fn sync_origin(dir: &Path, merged: &[(u64, String)]) -> bool {
+/// 手元に無ければ、`refs/pull/<番号>/head` を取ってくる
+pub fn sync_origin(dir: &Path, merged: &[(u64, String)]) -> Synced {
     if git(dir, &["remote", "get-url", "origin"]).is_err() {
-        return true;
+        return Synced { remotes: true, missing: Vec::new() };
     }
-    let mut ok = git_within(dir, &["fetch", "--quiet", "--prune", "origin"], Some(NETWORK_TIMEOUT)).is_ok();
+    let remotes = git_within(dir, &["fetch", "--quiet", "--prune", "origin"], Some(NETWORK_TIMEOUT)).is_ok();
+    let mut missing = Vec::new();
     for (n, head) in merged {
         if !has_commit(dir, head) {
             let r = format!("refs/pull/{n}/head");
             let _ = git_within(dir, &["fetch", "--quiet", "origin", &r], Some(NETWORK_TIMEOUT));
-            // 取ってこられなければ、取り直せなかったとする(マージされた commit を、届いていないと数えないように)
-            ok &= has_commit(dir, head);
+            if !has_commit(dir, head) {
+                missing.push(*n);
+            }
         }
     }
-    ok
+    Synced { remotes, missing }
 }
 
 fn has_commit(dir: &Path, r: &str) -> bool {
@@ -717,7 +727,7 @@ mod tests {
         // squash でマージされてリモートの枝が消えた(手元にはまだ古い参照がある)。取り直すと、古い参照は数えない
         git(&origin, &["branch", "-D", b]).unwrap();
         assert!(leftovers(&s1, true, b, &start, &[], true).unwrap().is_empty());
-        assert!(sync_origin(&s1, &[]));
+        assert_eq!(sync_origin(&s1, &[]), Synced { remotes: true, missing: vec![] });
         let head = git(&s1, &["rev-parse", "HEAD"]).unwrap();
         assert_eq!(leftovers(&s1, true, b, &start, &[], true).unwrap().digest, l1.digest);
         assert!(leftovers(&s1, true, b, &start, &[&head], true).unwrap().is_empty());

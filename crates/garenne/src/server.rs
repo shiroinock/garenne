@@ -1038,7 +1038,7 @@ async fn task_act(
     let remotes = match &act {
         TaskAct::Discard => {
             let t = refresh_prs(core, id).await?;
-            sync_of(&t).await?
+            sync_of(&t).await?.remotes
         }
         _ => false,
     };
@@ -1107,9 +1107,9 @@ fn leftover_inputs(t: &crate::task::TaskRec) -> (std::path::PathBuf, bool, Vec<(
     (dir, worktree, merged)
 }
 
-/// origin を取り直す(消えたブランチの参照を落とし、マージされた PR の head を取ってくる)。origin のブランチを
-/// 届いた先に数えてよいかを返す。ネットワークに出るので、枠の鍵の外で呼ぶ
-async fn sync_of(t: &crate::task::TaskRec) -> Result<bool> {
+/// origin を取り直す(消えたブランチの参照を落とし、マージされた PR の head を取ってくる)。ネットワークに
+/// 出るので、枠の鍵の外で呼ぶ
+async fn sync_of(t: &crate::task::TaskRec) -> Result<crate::worktree::Synced> {
     let (dir, _, merged) = leftover_inputs(t);
     Ok(tokio::task::spawn_blocking(move || crate::worktree::sync_origin(&dir, &merged)).await?)
 }
@@ -1137,10 +1137,15 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
         Err(e) if auto => return Err(Transient(format!("{e:#}")).into()),
         r => r?,
     };
-    let remotes = sync_of(&t).await?;
-    if auto && !remotes {
+    let synced = sync_of(&t).await?;
+    if auto && !synced.remotes {
         return Err(Transient("origin から取ってこられない".into()).into());
     }
+    if auto && !synced.missing.is_empty() {
+        let n: Vec<String> = synced.missing.iter().map(|n| format!("PR {n}")).collect();
+        return Err(Transient(format!("マージされた {} の head を取ってこられない", n.join("・"))).into());
+    }
+    let remotes = synced.remotes;
     let slots = core.slots.lock().await;
     let t = open_task(core, id).await?;
     let blockers = t.blockers();
@@ -1353,8 +1358,14 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
     if failed || !t.blockers().is_empty() {
         return;
     }
+    // 本体が自分で片付けるのは、完了と決めたタスクか、PR を1つでも作ったタスクだけ(予定を取りやめただけの
+    // タスクは、計画を考え直している途中かもしれないので、リードか人が片付けを頼む)
+    if !t.done && !t.prs.iter().any(|p| p.url.is_some()) {
+        return;
+    }
     // リードが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)
     if lead_busy(core, &t).await {
+        put_off(core, &t, told, to.as_deref(), "リードが動いている").await;
         return;
     }
     match clean_task(core, &id, None, true).await {
@@ -1371,13 +1382,10 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
         Err(e) => {
             // 一時のこと(GitHub や origin に届かない、リードが動いている)は、記録に残して次の見張りでやり直す
             if let Some(tr) = e.downcast_ref::<Transient>() {
-                let key = ("refresh", id.clone(), 1);
-                if told.get(&key) != Some(&tr.0) {
-                    eprintln!("garenne: タスク {id} の片付けを、次の見張りに回す: {}", tr.0);
-                    told.insert(key, tr.0.clone());
-                }
+                put_off(core, &t, told, to.as_deref(), &tr.0).await;
                 return;
             }
+            told.remove(&("later", id.clone(), 0));
             // ほかの頼みが先に片付けたなら、何も言わない
             let id2 = id.clone();
             if with_tasks(core, move |t| Ok(t.get(&id2).is_none_or(|r| r.closed))).await.unwrap_or(false) {
@@ -1447,6 +1455,32 @@ async fn lead_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
             list.into_iter().find(|i| i.id == r.pty).and_then(|i| i.status).is_none_or(|st| st.state != "idle")
         }
     }
+}
+
+/// 見張りが片付けを続けて見送ったら知らせる回数
+const PUT_OFF_TELL: u32 = 3;
+
+/// 見張りが片付けを次に回す。理由が変わったら記録に残し、続けて `PUT_OFF_TELL` 回見送ったら、リード(いなければ
+/// 窓口)に1度だけ知らせる(状態を知らせないリードや、取ってこられない PR の head で、黙って止まり続けないように)
+async fn put_off(core: &Arc<Core>, t: &crate::task::TaskRec, told: &mut Told, to: Option<&str>, why: &str) {
+    let id = &t.id;
+    let key = ("refresh", id.clone(), 1);
+    if told.get(&key).map(String::as_str) != Some(why) {
+        eprintln!("garenne: タスク {id} の片付けを、次の見張りに回す: {why}");
+        told.insert(key, why.to_string());
+    }
+    let count_key = ("later", id.clone(), 0);
+    let n = told.get(&count_key).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) + 1;
+    told.insert(count_key, n.to_string());
+    if n != PUT_OFF_TELL {
+        return;
+    }
+    let Some(to) = to else { return };
+    let body = format!(
+        "タスク {id}「{}」は片付けられる状態だが、本体は {n} 回続けて片付けを見送った({why})。すぐ片付けるなら `garenne task clean {id}`。",
+        t.title
+    );
+    tell(core, t, to, crate::proto::Kind::Info, body).await;
 }
 
 /// タスクのことを知らせる先:タスクのリード(今もリードの役で、動いているもの)、いなければ窓口
@@ -1568,9 +1602,9 @@ fn lead_prompt(t: &crate::task::TaskRec) -> String {
     // 本体が見張るときだけ、本体が片付けると書く(見張らないなら、自分で片付ける)
     if task_poll_interval().is_some() {
         p.push_str(
-            "予定の PR がどれもマージされたら(PR を出さないタスクは done のあと)、このセッションが待っているときに本体が\
-             片付ける(このセッションも止まる。すぐ片付けるなら `garenne task clean`)。マージされずに閉じた PR や、\
-             片付けられない理由は、本体が知らせる。\n",
+            "予定の PR がどれもマージされたら(PR を出さないタスクは done のあと)、`garenne task clean` で片付ける\
+             (このセッションも止まる)。頼み忘れても、このセッションが待っているときに本体が片付ける。マージされずに\
+             閉じた PR や、片付けられない理由は、本体が知らせる。\n",
         );
     } else {
         p.push_str(
