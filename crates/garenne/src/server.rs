@@ -1210,10 +1210,10 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
             bail!("枠 {} の中で、ほかのセッション {} が動いている。止めてから片付けを頼む", t.worktree, r.id);
         }
     }
-    // 見張りが頼んだときは、止める直前にもう一度、リードが待っているかを確かめる(聞き直しのあいだに動き出した
-    // リードを、作業の途中で止めないように)
-    if auto && lead_busy(core, &t).await {
-        return Err(Transient("リードが動いている".into()).into());
+    // 見張りが頼んだときは、止める直前にもう一度、タスクのセッションが待っているかを確かめる(聞き直しのあいだに
+    // 動き出したセッションを、作業の途中で止めないように)
+    if auto && task_busy(core, &t).await {
+        return Err(Transient("タスクのセッションが動いている".into()).into());
     }
     // 止める(頼んだセッションは最後)
     let mut later = None;
@@ -1367,9 +1367,9 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
         told.remove(&later);
         return;
     }
-    // リードが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)
-    if lead_busy(core, &t).await {
-        put_off(core, &t, told, to.as_deref(), "リードが動いている").await;
+    // タスクのセッションが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)
+    if task_busy(core, &t).await {
+        put_off(core, &t, told, to.as_deref(), "タスクのセッションが動いている").await;
         return;
     }
     match clean_task(core, &id, None, true).await {
@@ -1429,11 +1429,21 @@ impl std::fmt::Display for Transient {
 
 impl std::error::Error for Transient {}
 
-/// タスクのリードが動いていて、待って(idle)いないか。まだ読んでいない知らせがあれば、動いているとみなす。
+/// タスクの中のセッション(リードを含む)のどれかが動いていて、待って(idle)いないか
+async fn task_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
+    for id in &t.sessions {
+        if session_busy(core, id).await {
+            return true;
+        }
+    }
+    false
+}
+
+/// セッション `id` が動いていて、待って(idle)いないか。まだ読んでいない知らせがあれば、動いているとみなす。
 /// 待っていると分からなければ(状態が届いていない、持ち手に聞けない、記録が読めない)も、動いているとみなす(作業中のリードを止めないように)。状態は、本体の写しでなく
 /// 持ち手に直に聞く(写しは、エージェントの状態の変わり目に遅れることがあるので)
-async fn lead_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
-    let Some(l) = t.lead.clone() else { return false };
+async fn session_busy(core: &Arc<Core>, id: &str) -> bool {
+    let l = id.to_string();
     let r = match with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await {
         Ok(Some(r)) => r,
         Ok(None) => return false,
