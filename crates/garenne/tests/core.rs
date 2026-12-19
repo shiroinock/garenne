@@ -1822,18 +1822,22 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     assert!(q["body"].as_str().unwrap().contains(&format!("--task {id} --replace-with")), "{q}");
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!(from_core(&lead, "マージされずに閉じた").len(), 1);
+    assert!(from_core(&desk, "マージされずに閉じた").is_empty());
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
+    // リードが答えずに終わったら、窓口に聞き直す
+    ok(&l.cli(&["stop", &lead]));
+    wait_for(&desk, "マージされずに閉じた");
 
     // 置き換えて、置き換え先がマージされた。残った新しいファイルがあれば、片付けられない理由を1度だけ知らせる
-    ok(&l.cli_as(Some(&lead), &["task", "pr", "answer", "--task", &id, "1", "--replace-with", "やり直し"]));
+    ok(&l.cli(&["task", "pr", "answer", "--task", &id, "1", "--replace-with", "やり直し"]));
     pr(8, "OPEN");
-    ok(&l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "2", "8"]));
+    ok(&l.cli(&["task", "pr", "link", "--task", &id, "2", "8"]));
     std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
     pr(8, "MERGED");
-    let q = wait_for(&lead, "junk.txt");
+    let q = wait_for(&desk, "junk.txt");
     assert!(q["body"].as_str().unwrap().contains("片付けようとしたが、できなかった"), "{q}");
     std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(from_core(&lead, "junk.txt").len(), 1);
+    assert_eq!(from_core(&desk, "junk.txt").len(), 1);
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
 
     // 捨ててよいと答えると、本体が片付け、窓口に知らせる
@@ -1843,4 +1847,16 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     assert_eq!((t["closed"].as_bool(), t["closed_reason"].as_str()), (Some(true), Some("片付けた")));
     assert!(!slot.join("junk.txt").exists());
     assert_eq!(l.sessions().into_iter().find(|s| s["id"] == lead.as_str()).unwrap()["stopped"], true);
+
+    // 完了と決めたタスクでも、リードが待っていない(振りは許可を待つ)あいだは片付けない
+    std::fs::remove_file(dir.join("claude.out")).ok();
+    let id2 = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "調べもの"])).trim().to_string();
+    let lead2 = task_json(&l, &id2)["lead"].as_str().unwrap().to_string();
+    l.out("claude");
+    ok(&l.cli_as(Some(&lead2), &["task", "done", &id2]));
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(task_json(&l, &id2)["closed"], serde_json::Value::Null);
+    ok(&l.cli(&["stop", &lead2]));
+    wait_for(&desk, &format!("タスク {id2}"));
+    assert_eq!(task_json(&l, &id2)["closed"], true);
 }
