@@ -347,6 +347,29 @@ pub fn gh_pr(dir: &Path, pr: &str) -> Result<GhPr> {
     Ok(GhPr { url: v.url, state, head: v.head_ref_oid.filter(|h| !h.is_empty()) })
 }
 
+/// PR の URL(`https://<host>/<owner>/<repo>/pull/<番号>`)が、`top` の origin と同じリポジトリのものかを
+/// 確かめる(よそのリポジトリのマージされた PR を結び付けて、作業が届いたとみなさないように)
+pub fn check_same_repo(top: &Path, pr_url: &str) -> Result<()> {
+    let origin = git(top, &["remote", "get-url", "origin"]).context("origin が無いので、PR を結び付けられない")?;
+    let pr = pr_url.trim_end_matches('/');
+    let pr = pr.rsplit_once("/pull/").map(|(a, _)| a).with_context(|| format!("PR の URL でない: {pr_url}"))?;
+    let (a, b) = (owner_repo(pr), owner_repo(&origin));
+    if a.is_none() || a != b {
+        bail!("{pr_url} は、このタスクのリポジトリ(origin は {origin})の PR でない");
+    }
+    Ok(())
+}
+
+/// URL の最後の2つ(`owner/repo`)を、小文字で取り出す
+fn owner_repo(url: &str) -> Option<(String, String)> {
+    let path = url.trim_end_matches('/').trim_end_matches(".git");
+    let path = path.rsplit_once(':').map(|(a, b)| if a.contains("//") { path } else { b }).unwrap_or(path);
+    let mut parts = path.rsplit('/');
+    let repo = parts.next().filter(|s| !s.is_empty())?.to_lowercase();
+    let owner = parts.next().filter(|s| !s.is_empty())?.to_lowercase();
+    Some((owner, repo))
+}
+
 /// 片付けの前に確かめる、枠に残った変更
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Leftovers {
@@ -378,31 +401,83 @@ fn in_progress(slot: &Path) -> Vec<&'static str> {
         .collect()
 }
 
-/// 枠に残った変更を調べる。commit は、分けた元(`start`)・リモートのブランチ・マージされた PR の head
-/// (`merged`)のどれかに入っていれば届いているとみなす(squash でマージされてリモートの枝が消えても、
-/// PR の head に入っていれば失わない)。今の HEAD と、タスクのブランチ `branch` の先を見る
-pub fn leftovers(slot: &Path, branch: &str, start: &str, merged: &[&str]) -> Result<Leftovers> {
-    let mut dirty: Vec<String> =
-        git(slot, &["status", "--porcelain", "--untracked-files=all"])?.lines().map(str::to_string).collect();
-    dirty.extend(in_progress(slot).into_iter().map(|f| format!("(操作の途中: {f})")));
-    let mut tips = vec![git(slot, &["rev-parse", "--verify", "HEAD"])?];
-    if let Ok(b) = git(slot, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
-        tips.push(b);
+/// origin を取ってきて、消えたブランチの参照を落とす。マージされた PR の head(`merged` の (番号, head))が
+/// 手元に無ければ、`refs/pull/<番号>/head` を取ってくる。origin を取ってこられたか(リモートのブランチを
+/// 届いた先に数えてよいか)を返す。origin が無ければ、数えるリモートのブランチも無いので true
+pub fn sync_origin(dir: &Path, merged: &[(u64, String)]) -> bool {
+    if git(dir, &["remote", "get-url", "origin"]).is_err() {
+        return true;
     }
-    let mut args: Vec<String> = vec!["log".into(), "--format=%h %s".into()];
-    args.extend(tips.iter().cloned());
-    args.push("--not".into());
-    args.push("--remotes".into());
-    // 消えた元・手元に無い head は外す(在る分だけで見る)
-    for r in std::iter::once(start).chain(merged.iter().copied()) {
-        if git(slot, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_ok() {
-            args.push(r.to_string());
+    let ok = git_within(dir, &["fetch", "--quiet", "--prune", "origin"], Some(NETWORK_TIMEOUT)).is_ok();
+    for (n, head) in merged {
+        if !has_commit(dir, head) {
+            let r = format!("refs/pull/{n}/head");
+            let _ = git_within(dir, &["fetch", "--quiet", "origin", &r], Some(NETWORK_TIMEOUT));
         }
     }
-    let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    let all: Vec<String> = git(slot, &a)?.lines().map(str::to_string).collect();
+    ok
+}
+
+fn has_commit(dir: &Path, r: &str) -> bool {
+    git(dir, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_ok()
+}
+
+/// 枠に残った変更を調べる。`worktree` なら `dir` は枠で、変更のあるファイルと今の HEAD も見る(枠が消えて
+/// いれば、`dir` は元のチェックアウトで、タスクのブランチ `branch` の先だけを見る)。commit は、分けた元
+/// (`start`)・origin のブランチ(`remotes` のときだけ)・マージされた PR の head(`merged`)のどれかに入って
+/// いれば届いているとみなす(squash でマージされてリモートの枝が消えても、PR の head に入っていれば失わない)
+pub fn leftovers(
+    dir: &Path,
+    worktree: bool,
+    branch: &str,
+    start: &str,
+    merged: &[&str],
+    remotes: bool,
+) -> Result<Leftovers> {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
+    let mut dirty = Vec::new();
+    let mut tips = Vec::new();
+    if worktree {
+        dirty = git(dir, &["status", "--porcelain", "--untracked-files=all"])?.lines().map(str::to_string).collect();
+        dirty.extend(in_progress(dir).into_iter().map(|f| format!("(操作の途中: {f})")));
+        tips.push(git(dir, &["rev-parse", "--verify", "HEAD"])?);
+        // 中身も印に入れる(捨ててよいと答えたあとに、同じファイルへ書き足したものまで捨てないように)
+        h.update(git(dir, &["diff", "HEAD", "--binary"])?.as_bytes());
+        for f in git(dir, &["ls-files", "--others", "--exclude-standard", "-z"])?.split('\0').filter(|f| !f.is_empty())
+        {
+            h.update(f.as_bytes());
+            let p = dir.join(f);
+            let body = match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    std::fs::read_link(&p).map(|l| l.into_os_string().into_encoded_bytes())
+                }
+                _ => std::fs::read(&p),
+            };
+            h.update(body.unwrap_or_default());
+            h.update(b"\0");
+        }
+    }
+    if let Ok(b) = git(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
+        tips.push(b);
+    }
+    let mut all = Vec::new();
+    if !tips.is_empty() {
+        let mut args: Vec<String> = vec!["log".into(), "--format=%h %s".into()];
+        args.extend(tips.iter().cloned());
+        args.push("--not".into());
+        if remotes {
+            args.push("--remotes=origin".into());
+        }
+        // 消えた元・手元に無い head は外す(在る分だけで見る)
+        for r in std::iter::once(start).chain(merged.iter().copied()) {
+            if has_commit(dir, r) {
+                args.push(r.to_string());
+            }
+        }
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        all = git(dir, &a)?.lines().map(str::to_string).collect();
+    }
     for part in tips.iter().chain(dirty.iter()).chain(all.iter()) {
         h.update(part.as_bytes());
         h.update(b"\n");
@@ -415,6 +490,15 @@ pub fn leftovers(slot: &Path, branch: &str, start: &str, merged: &[&str]) -> Res
         unpushed.push(format!("(ほか {more} 個)"));
     }
     Ok(Leftovers { dirty, unpushed, digest })
+}
+
+/// 枠が消えたタスクのブランチを、元のチェックアウト `top` から消す
+pub fn drop_branch(top: &Path, branch: &str) -> Result<()> {
+    let _ = git(top, &["worktree", "prune"]);
+    if git(top, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
+        git(top, &["branch", "--quiet", "-D", "--", branch])?;
+    }
+    Ok(())
 }
 
 /// 枠を空ける:残った変更を捨て(`discard` のときだけ。無視しているファイルは残す)、ブランチから外して、
@@ -502,6 +586,16 @@ mod tests {
     }
 
     #[test]
+    fn pr_urls_are_matched_to_the_origin() {
+        assert_eq!(
+            owner_repo("https://github.com/O/R/pull/3".rsplit_once("/pull/").unwrap().0),
+            owner_repo("git@github.com:o/r.git")
+        );
+        assert_ne!(owner_repo("https://github.com/x/r"), owner_repo("https://github.com/o/r.git"));
+        assert_eq!(owner_repo("r"), None);
+    }
+
+    #[test]
     fn slug_keeps_ascii_words() {
         assert_eq!(slug("Fix the Task cleanup!"), "fix-the-task-cleanup");
         assert_eq!(slug("タスクの片付け"), "");
@@ -549,37 +643,44 @@ mod tests {
         // 何もしていなければ、残りは無い。無視しているファイルは数えない
         std::fs::create_dir_all(s1.join("deps")).unwrap();
         std::fs::write(s1.join("deps/lib"), "built\n").unwrap();
-        assert!(leftovers(&s1, b, &start, &[]).unwrap().is_empty());
+        assert!(leftovers(&s1, true, b, &start, &[], true).unwrap().is_empty());
         // 変更と、新しいファイル
         std::fs::write(s1.join("a.txt"), "changed\n").unwrap();
         std::fs::write(s1.join("new.txt"), "n\n").unwrap();
-        let l = leftovers(&s1, b, &start, &[]).unwrap();
+        let l = leftovers(&s1, true, b, &start, &[], true).unwrap();
         assert_eq!(l.dirty.len(), 2, "{l:?}");
         assert!(l.unpushed.is_empty());
+        // 同じファイルに書き足せば、様子の印が変わる
+        std::fs::write(s1.join("new.txt"), "n\nmore\n").unwrap();
+        assert_ne!(leftovers(&s1, true, b, &start, &[], true).unwrap().digest, l.digest);
         // commit すると、どこにも届いていない commit になる
         git(&s1, &["add", "."]).unwrap();
         git(&s1, &["commit", "--quiet", "-m", "work"]).unwrap();
-        let l1 = leftovers(&s1, b, &start, &[]).unwrap();
+        let l1 = leftovers(&s1, true, b, &start, &[], true).unwrap();
         assert!(l1.dirty.is_empty());
         assert_eq!(l1.unpushed.len(), 1, "{l1:?}");
         assert!(l1.unpushed[0].ends_with(" work"), "{l1:?}");
         // push すれば届いている
         git(&s1, &["push", "--quiet", "origin", b]).unwrap();
-        assert!(leftovers(&s1, b, &start, &[]).unwrap().is_empty());
-        // squash でマージされてリモートの枝が消えても、PR の head に入っていれば届いている
-        git(&s1, &["push", "--quiet", "origin", "--delete", b]).unwrap();
-        git(&s1, &["fetch", "--quiet", "--prune", "origin"]).unwrap();
+        assert!(leftovers(&s1, true, b, &start, &[], true).unwrap().is_empty());
+        // squash でマージされてリモートの枝が消えた(手元にはまだ古い参照がある)。取り直すと、古い参照は数えない
+        git(&origin, &["branch", "-D", b]).unwrap();
+        assert!(leftovers(&s1, true, b, &start, &[], true).unwrap().is_empty());
+        assert!(sync_origin(&s1, &[]));
         let head = git(&s1, &["rev-parse", "HEAD"]).unwrap();
-        assert_eq!(leftovers(&s1, b, &start, &[]).unwrap().digest, l1.digest);
-        assert!(leftovers(&s1, b, &start, &[&head]).unwrap().is_empty());
+        assert_eq!(leftovers(&s1, true, b, &start, &[], true).unwrap().digest, l1.digest);
+        assert!(leftovers(&s1, true, b, &start, &[&head], true).unwrap().is_empty());
+        // 枠が消えていれば、元のチェックアウトでブランチの先だけを見る
+        let top = leftovers(&r.top, false, b, &start, &[], true).unwrap();
+        assert!(top.dirty.is_empty() && top.unpushed.len() == 1, "{top:?}");
         // 手元に無い head は外して見る
         let missing = "0123456789012345678901234567890123456789";
-        assert_eq!(leftovers(&s1, b, &start, &[missing]).unwrap().unpushed.len(), 1);
+        assert_eq!(leftovers(&s1, true, b, &start, &[missing], true).unwrap().unpushed.len(), 1);
         // さらに commit すると、様子の印が変わる
         std::fs::write(s1.join("b.txt"), "b\n").unwrap();
         git(&s1, &["add", "."]).unwrap();
         git(&s1, &["commit", "--quiet", "-m", "more"]).unwrap();
-        let l2 = leftovers(&s1, b, &start, &[&head]).unwrap();
+        let l2 = leftovers(&s1, true, b, &start, &[&head], true).unwrap();
         assert_eq!(l2.unpushed.len(), 1, "{l2:?}");
         assert_ne!(l2.digest, l1.digest);
 

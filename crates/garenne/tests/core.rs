@@ -1667,16 +1667,25 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
     git_in(&slot, &["commit", "--quiet", "-m", "work"]);
     git_in(&slot, &["push", "--quiet", "origin", &branch]);
     let head = git_in(&slot, &["rev-parse", "HEAD"]);
-    let pr = |state: &str| {
+    // origin(<dir>/origin.git)と同じ owner/repo の URL にする
+    let owner = dir.file_name().unwrap().to_str().unwrap().to_string();
+    let write_pr = |n: u32, repo: &str, state: &str| {
         std::fs::write(
-            dir.join("gh-prs/7"),
-            format!("{{\"url\":\"https://github.com/o/r/pull/7\",\"state\":\"{state}\",\"headRefOid\":\"{head}\"}}"),
+            dir.join(format!("gh-prs/{n}")),
+            format!(
+                "{{\"url\":\"https://github.com/{repo}/pull/{n}\",\"state\":\"{state}\",\"headRefOid\":\"{head}\"}}"
+            ),
         )
         .unwrap()
     };
+    let pr = |state: &str| write_pr(7, &format!("{owner}/origin"), state);
     pr("OPEN");
     let o = l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "8"]);
     assert!(err(&o).contains("no pull requests found"), "{o:?}");
+    // よそのリポジトリの PR は結び付けない
+    write_pr(9, "other/repo", "MERGED");
+    let o = l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "9"]);
+    assert!(err(&o).contains("このタスクのリポジトリ"), "{o:?}");
     ok(&l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "7"]));
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "open");
     let o = l.cli(&["task", "clean", &id]);

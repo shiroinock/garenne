@@ -984,13 +984,40 @@ async fn task_act(
     }
     let id2 = id.to_string();
     match act {
+        TaskAct::Refresh => return refresh_prs(core, id).await,
+        TaskAct::Clean => return clean_task(core, id, from).await,
+        _ => {}
+    }
+    // GitHub に聞くものは、先に聞いておく(ネットワークに出るものを、鍵の外でする)
+    let linked = match &act {
+        TaskAct::Link { pr, .. } => {
+            let (dir, pr, top) = (gh_dir(&t), pr.clone(), t.repo.clone());
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    let g = crate::worktree::gh_pr(&dir, &pr)?;
+                    crate::worktree::check_same_repo(Path::new(&top), &g.url)?;
+                    Ok::<_, anyhow::Error>(g)
+                })
+                .await??,
+            )
+        }
+        // 答えは、GitHub で開き直されていないかを聞き直してから(開き直された PR を取りやめにしないように)。
+        // 捨ててよいの答えも、片付けと同じ PR の状態で様子の印を作るよう、聞き直してから
+        TaskAct::Answer { .. } | TaskAct::Discard => {
+            refresh_prs(core, id).await?;
+            None
+        }
+        _ => None,
+    };
+    // 片付けと重ならないよう、枠の鍵を持って変える(片付けが確かめたあとに、予定を足されないように)
+    let _slots = core.slots.lock().await;
+    match act {
         TaskAct::Plan { title } => {
             let title = check_title(&title, "PR の題")?;
             with_tasks(core, move |t| t.plan(&id2, &title)).await
         }
-        TaskAct::Link { n, pr } => {
-            let dir = gh_dir(&t);
-            let g = tokio::task::spawn_blocking(move || crate::worktree::gh_pr(&dir, &pr)).await??;
+        TaskAct::Link { n, .. } => {
+            let g = linked.context("PR を聞いていない")?;
             with_tasks(core, move |t| t.link(&id2, n, &g.url, g.state, g.head)).await
         }
         TaskAct::Drop { n } => with_tasks(core, move |t| t.drop_plan(&id2, n)).await,
@@ -998,36 +1025,61 @@ async fn task_act(
             let title = replace_with.map(|r| check_title(&r, "置き換え先の PR の題")).transpose()?;
             with_tasks(core, move |t| t.answer(&id2, n, title.as_deref())).await
         }
-        TaskAct::Refresh => refresh_prs(core, id).await,
         TaskAct::Done => with_tasks(core, move |t| t.done(&id2)).await,
         TaskAct::Discard => {
-            let left = leftovers_of(&t).await?;
+            let t = open_task(core, id).await?;
+            let (left, _) = leftovers_of(&t, None).await?;
             if left.is_empty() && t.stranded().is_empty() {
                 bail!("タスク {id} の枠には、捨てる変更が無い");
             }
-            with_tasks(core, move |t| t.discard(&id2, &left.digest)).await
+            let digest = settle_digest(&t, &left);
+            with_tasks(core, move |t| t.discard(&id2, &digest)).await
         }
-        TaskAct::Clean => clean_task(core, id, from).await,
+        TaskAct::Refresh | TaskAct::Clean => unreachable!(),
     }
 }
 
-/// タスクの枠に残った変更(枠が消えていれば、何も無い)
-async fn leftovers_of(t: &crate::task::TaskRec) -> Result<crate::worktree::Leftovers> {
-    let (slot, branch, start) = (std::path::PathBuf::from(&t.worktree), t.branch.clone(), t.start.clone());
-    let merged: Vec<String> = t.merged_heads().into_iter().map(str::to_string).collect();
+/// 捨ててよいの答えに結び付ける印:枠の様子と、マージされずに閉じて取りやめた PR
+fn settle_digest(t: &crate::task::TaskRec, left: &crate::worktree::Leftovers) -> String {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(left.digest.as_bytes());
+    for p in t.stranded() {
+        h.update(format!("\n{} {}", p.n, p.url.as_deref().unwrap_or("")).as_bytes());
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// タスクの枠に残った変更。枠が消えていれば、元のチェックアウトでタスクのブランチだけを見る。`remotes` が
+/// 無ければ、先に origin を取り直して(消えたブランチの参照を落とし、マージされた PR の head を取ってきて)、
+/// origin のブランチを届いた先に数えてよいかを決める。返すのは (残った変更, 数えたか)
+async fn leftovers_of(t: &crate::task::TaskRec, remotes: Option<bool>) -> Result<(crate::worktree::Leftovers, bool)> {
+    let slot = std::path::PathBuf::from(&t.worktree);
+    let top = std::path::PathBuf::from(&t.repo);
+    let (branch, start) = (t.branch.clone(), t.start.clone());
+    let merged: Vec<(u64, String)> = t
+        .prs
+        .iter()
+        .filter(|p| p.state == crate::task::PrState::Merged)
+        .filter_map(|p| {
+            let n = p.url.as_deref()?.rsplit('/').next()?.parse().ok()?;
+            Some((n, p.head.clone()?))
+        })
+        .collect();
     tokio::task::spawn_blocking(move || {
-        if !slot.is_dir() {
-            return Ok(crate::worktree::Leftovers::default());
-        }
-        let m: Vec<&str> = merged.iter().map(String::as_str).collect();
-        crate::worktree::leftovers(&slot, &branch, &start, &m)
+        let worktree = slot.is_dir();
+        let dir = if worktree { slot } else { top };
+        let remotes = remotes.unwrap_or_else(|| crate::worktree::sync_origin(&dir, &merged));
+        let heads: Vec<&str> = merged.iter().map(|(_, h)| h.as_str()).collect();
+        Ok((crate::worktree::leftovers(&dir, worktree, &branch, &start, &heads, remotes)?, remotes))
     })
     .await?
 }
 
 /// 片付ける(`spec/task_cleanup.qnt` の clean)。PR の状態を聞き直し、片付けの条件と残った変更を確かめてから、
-/// タスクのセッションを止め、ブランチを消して枠を空け、タスクを終わりにする。頼んだのがタスクの中のセッション
-/// なら、答えを返したあとに止める
+/// タスクのセッションを止め、もう一度残った変更を確かめて、ブランチを消して枠を空け、タスクを終わりにする。
+/// 断りうる確かめは、どれもセッションを止める前にする(断ったときに、リードのいないタスクを残さないように)。
+/// 頼んだのがタスクの中のセッションなら、答えを返したあとに止める
 async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<crate::task::TaskRec> {
     // ネットワークに出る聞き直しは、枠の鍵の外でする
     refresh_prs(core, id).await?;
@@ -1037,10 +1089,11 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<
     if !blockers.is_empty() {
         bail!("タスク {id} はまだ片付けられない:\n- {}", blockers.join("\n- "));
     }
-    let left = leftovers_of(&t).await?;
+    let (left, remotes) = leftovers_of(&t, None).await?;
     let stranded = t.stranded();
     let discard = !left.is_empty() || !stranded.is_empty();
-    if discard && t.discarded.as_deref() != Some(left.digest.as_str()) {
+    let digest = settle_digest(&t, &left);
+    if discard && t.discarded.as_deref() != Some(digest.as_str()) {
         let mut why = Vec::new();
         for d in &left.dirty {
             why.push(format!("変更: {d}"));
@@ -1057,12 +1110,11 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<
             why.join("\n- ")
         );
     }
-    // タスクのセッションを止める(頼んだセッションは最後)。ペインのものは本体から止めないので、止めてもらう
+    // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう
     let recs: Vec<crate::session::SessionRec> = {
         let ids = t.sessions.clone();
         with_sessions(core, move |s, _| Ok(ids.iter().filter_map(|i| s.get(i).cloned()).collect())).await?
     };
-    // 先に動いているものを確かめる(ペインのものがあれば、どれも止めずに断る)
     let mut running = Vec::new();
     for r in recs {
         if r.stopped || matches!(agent_running(core, &r).await, Ok(false)) {
@@ -1073,26 +1125,16 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<
         }
         running.push(r.id);
     }
-    let mut later = None;
-    for r in running {
-        if from.as_deref() == Some(r.as_str()) {
-            later = Some(r);
-            continue;
-        }
-        Box::pin(sessions_op(core, Op::Stop { id: r.clone() }, None))
-            .await
-            .with_context(|| format!("タスクのセッション {r} を止められない"))?;
-    }
     // ほかに、枠の中で動いているセッションがあれば空けない(人がそこで立てたものなど)
     let slot = std::path::PathBuf::from(&t.worktree);
     let slot_c = std::fs::canonicalize(&slot).unwrap_or_else(|_| slot.clone());
     let near: Vec<crate::session::SessionRec> = {
-        let (slot, slot_c, me) = (slot.clone(), slot_c.clone(), later.clone());
+        let (slot, slot_c, mine) = (slot.clone(), slot_c.clone(), t.sessions.clone());
         with_sessions(core, move |s, _| {
             Ok(s.all()
                 .filter(|r| {
                     !r.stopped
-                        && me.as_deref() != Some(r.id.as_str())
+                        && !mine.contains(&r.id)
                         && (Path::new(&r.cwd).starts_with(&slot) || Path::new(&r.cwd).starts_with(&slot_c))
                 })
                 .cloned()
@@ -1105,9 +1147,30 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<
             bail!("枠 {} の中で、ほかのセッション {} が動いている。止めてから片付けを頼む", t.worktree, r.id);
         }
     }
+    // 止める(頼んだセッションは最後)
+    let mut later = None;
+    for r in running {
+        if from.as_deref() == Some(r.as_str()) {
+            later = Some(r);
+            continue;
+        }
+        Box::pin(sessions_op(core, Op::Stop { id: r.clone() }, None))
+            .await
+            .with_context(|| format!("タスクのセッション {r} を止められない"))?;
+    }
+    // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない
+    let (again, _) = leftovers_of(&t, Some(remotes)).await?;
+    if again.digest != left.digest {
+        bail!(
+            "タスク {id} の枠が、片付けの途中で変わった(セッションを止めるまでに書かれた)。様子を見てから、もう一度片付けを頼む"
+        );
+    }
     if slot.is_dir() {
         let branch = t.branch.clone();
         tokio::task::spawn_blocking(move || crate::worktree::free_slot(&slot, &branch, discard)).await??;
+    } else {
+        let (top, branch) = (std::path::PathBuf::from(&t.repo), t.branch.clone());
+        tokio::task::spawn_blocking(move || crate::worktree::drop_branch(&top, &branch)).await??;
     }
     let id2 = id.to_string();
     let rec = with_tasks(core, move |t| t.close(&id2, "片付けた")).await?;
