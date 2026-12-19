@@ -1522,7 +1522,7 @@ async fn put_off(core: &Arc<Core>, t: &crate::task::TaskRec, told: &mut Told, to
     };
     let to = to.as_str();
     let body = format!(
-        "タスク {id}「{}」は片付けられる状態だが、本体は {n} 回続けて片付けを見送った({why})。すぐ片付けるなら `garenne task clean {id}`。",
+        "タスク {id}「{}」の見張りで、本体は {n} 回続けて片付けを見送った({why})。様子を見て、片付けてよければ `garenne task clean {id}` を頼む。",
         t.title
     );
     tell(core, t, to, crate::proto::Kind::Info, body).await;
