@@ -501,8 +501,8 @@ pub fn drop_branch(top: &Path, branch: &str) -> Result<()> {
     Ok(())
 }
 
-/// 枠を空ける:残った変更を捨て(`discard` のときだけ。無視しているファイルは残す)、ブランチから外して、
-/// タスクのブランチ `branch` を消す。終わったら、次のタスクが使い回せる(変更の無い)形になっているかを確かめる
+/// 枠を空ける:残った変更を捨て(`discard` のときだけ。無視しているファイルは残す)、次のタスクが使い回せる
+/// (変更の無い)形になっているかを確かめてから、ブランチから外して、タスクのブランチ `branch` を消す
 pub fn free_slot(slot: &Path, branch: &str, discard: bool) -> Result<()> {
     if discard {
         for f in in_progress(slot) {
@@ -516,22 +516,19 @@ pub fn free_slot(slot: &Path, branch: &str, discard: bool) -> Result<()> {
             let _ = git(slot, abort);
         }
         git_within(slot, &["reset", "--hard", "--quiet"], Some(CHECKOUT_TIMEOUT))?;
-        // -x を付けない(無視しているファイル、つまり依存とビルドの結果は残す)
-        git(slot, &["clean", "-f", "-d", "--quiet"])?;
-    } else {
-        // 捨てないなら、触る前に変更が無いことを確かめる(ブランチだけ消して断らないように)
-        let dirty = git(slot, &["status", "--porcelain", "--untracked-files=all"])?;
-        if !dirty.is_empty() || !in_progress(slot).is_empty() {
-            bail!("{} に変更が残っているので空けない:\n{dirty}", slot.display());
-        }
+        // -x を付けない(無視しているファイル、つまり依存とビルドの結果は残す)。-f を2つ付けて、追跡していない
+        // 入れ子のリポジトリも消す
+        git(slot, &["clean", "-f", "-f", "-d", "--quiet"])?;
+    }
+    // ブランチを消す前に、変更が無いことを確かめる(ブランチだけ消して断り、片付けを頼み直しても進めない形に
+    // しないように)
+    let left = git(slot, &["status", "--porcelain", "--untracked-files=all"])?;
+    if !left.is_empty() || !in_progress(slot).is_empty() {
+        bail!("{} に変更が残っているので空けない:\n{left}", slot.display());
     }
     git(slot, &["switch", "--quiet", "--detach"])?;
     if git(slot, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
         git(slot, &["branch", "--quiet", "-D", "--", branch])?;
-    }
-    let left = git(slot, &["status", "--porcelain", "--untracked-files=all"])?;
-    if !left.is_empty() || !in_progress(slot).is_empty() {
-        bail!("{} を空けたが、変更が残っている:\n{left}", slot.display());
     }
     Ok(())
 }
@@ -689,9 +686,12 @@ mod tests {
         std::fs::write(s1.join("junk.txt"), "j\n").unwrap();
         assert!(free_slot(&s1, b, false).is_err());
         assert_eq!(git(&s1, &["branch", "--show-current"]).unwrap(), b);
+        // 追跡していない入れ子のリポジトリも捨てる
+        std::fs::create_dir_all(s1.join("vendor/x")).unwrap();
+        git(&s1.join("vendor/x"), &["init", "--quiet"]).unwrap();
         // 捨てて空ける:変更と新しいファイルは消え、無視しているファイルは残り、ブランチは消える
         free_slot(&s1, b, true).unwrap();
-        assert!(!s1.join("junk.txt").exists());
+        assert!(!s1.join("junk.txt").exists() && !s1.join("vendor").exists());
         assert_eq!(std::fs::read_to_string(s1.join("deps/lib")).unwrap(), "built\n");
         assert!(git(&r.top, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_err());
         assert_eq!(git(&s1, &["branch", "--show-current"]).unwrap(), "");

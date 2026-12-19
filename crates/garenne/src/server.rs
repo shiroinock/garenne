@@ -1039,6 +1039,13 @@ async fn task_act(
     }
 }
 
+/// 片付けがセッションを止めたあとに断るときに添える
+fn after_stop(id: &str) -> String {
+    format!(
+        "タスク {id} のセッションは止めたが、片付けは済んでいない(タスクは開いたまま)。様子を見て、もう一度 `garenne task clean {id}` を頼めば、続きから片付ける"
+    )
+}
+
 /// 捨ててよいの答えに結び付ける印:枠の様子と、マージされずに閉じて取りやめた PR
 fn settle_digest(t: &crate::task::TaskRec, left: &crate::worktree::Leftovers) -> String {
     use sha2::Digest;
@@ -1078,8 +1085,8 @@ async fn leftovers_of(t: &crate::task::TaskRec, remotes: Option<bool>) -> Result
 
 /// 片付ける(`spec/task_cleanup.qnt` の clean)。PR の状態を聞き直し、片付けの条件と残った変更を確かめてから、
 /// タスクのセッションを止め、もう一度残った変更を確かめて、ブランチを消して枠を空け、タスクを終わりにする。
-/// 断りうる確かめは、どれもセッションを止める前にする(断ったときに、リードのいないタスクを残さないように)。
-/// 頼んだのがタスクの中のセッションなら、答えを返したあとに止める
+/// 断りうる確かめは、できるだけセッションを止める前にする(断ったときに、リードのいないタスクを残さないように)。
+/// 止めたあとに断るときは、そう伝える。頼んだのがタスクの中のセッションなら、答えを返したあとに止める
 async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<crate::task::TaskRec> {
     // ネットワークに出る聞き直しは、枠の鍵の外でする
     refresh_prs(core, id).await?;
@@ -1156,22 +1163,25 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>) -> Result<
         }
         Box::pin(sessions_op(core, Op::Stop { id: r.clone() }, None))
             .await
-            .with_context(|| format!("タスクのセッション {r} を止められない"))?;
+            .with_context(|| format!("タスクのセッション {r} を止められない"))
+            .with_context(|| after_stop(id))?;
     }
     // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない
-    let (again, _) = leftovers_of(&t, Some(remotes)).await?;
-    if again.digest != left.digest {
-        bail!(
-            "タスク {id} の枠が、片付けの途中で変わった(セッションを止めるまでに書かれた)。様子を見てから、もう一度片付けを頼む"
-        );
-    }
-    if slot.is_dir() {
-        let branch = t.branch.clone();
-        tokio::task::spawn_blocking(move || crate::worktree::free_slot(&slot, &branch, discard)).await??;
-    } else {
-        let (top, branch) = (std::path::PathBuf::from(&t.repo), t.branch.clone());
-        tokio::task::spawn_blocking(move || crate::worktree::drop_branch(&top, &branch)).await??;
-    }
+    let freed = async {
+        let (again, _) = leftovers_of(&t, Some(remotes)).await?;
+        if again.digest != left.digest {
+            bail!("枠が、片付けの途中で変わった(セッションを止めるまでに書かれた)");
+        }
+        if slot.is_dir() {
+            let branch = t.branch.clone();
+            tokio::task::spawn_blocking(move || crate::worktree::free_slot(&slot, &branch, discard)).await??;
+        } else {
+            let (top, branch) = (std::path::PathBuf::from(&t.repo), t.branch.clone());
+            tokio::task::spawn_blocking(move || crate::worktree::drop_branch(&top, &branch)).await??;
+        }
+        anyhow::Ok(())
+    };
+    freed.await.with_context(|| after_stop(id))?;
     let id2 = id.to_string();
     let rec = with_tasks(core, move |t| t.close(&id2, "片付けた")).await?;
     drop(slots);
