@@ -1694,8 +1694,8 @@ fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> R
     Ok((tasks, stale))
 }
 
-/// 立てる途中で本体が止まったタスクを片付ける:候補のリードが動いていれば入れ直し、無い・終わっていれば
-/// タスクを終わりにする(聞けないときは、動いているとみなして入れ直す)
+/// リードのいない開いているタスクを直す:候補のリードが動いていれば入れ直し、無い・終わっていれば、立てる途中で
+/// 止まったものだけタスクを終わりにする(聞けないときは、動いているとみなして入れ直す)
 async fn settle_tasks(core: &Arc<Core>, stale: Stale) {
     for (id, lead) in stale {
         let live = match &lead {
@@ -1705,7 +1705,18 @@ async fn settle_tasks(core: &Arc<Core>, stale: Stale) {
         let id2 = id.clone();
         let done = with_tasks(core, move |t| match lead.filter(|_| live) {
             Some(l) if t.of_session(&l.id).is_none() => t.join(&id2, &l.id, true).map(|_| ()),
-            _ => t.close(&id2, "リードを立てる途中で本体が止まった").map(|_| ()),
+            _ => {
+                // 終わりにするのは、立てる途中で止まったと言えるもの(PR の予定も完了の印も、ほかのセッションも
+                // 無い)だけ。作業の進んだタスクは、リードのいないまま開いておく(知らせは窓口に届く。リードの記録が
+                // 読めなくなっただけで、動いている PR や変更のある枠を空けないように)
+                let fresh = t.get(&id2).is_some_and(|x| x.prs.is_empty() && !x.done && x.sessions.is_empty());
+                if fresh {
+                    t.close(&id2, "リードを立てる途中で本体が止まった").map(|_| ())
+                } else {
+                    eprintln!("garenne: タスク {id2} のリードが見つからない。リードのいないまま開いておく");
+                    Ok(())
+                }
+            }
         })
         .await;
         if let Err(e) = done {
