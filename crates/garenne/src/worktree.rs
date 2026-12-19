@@ -13,10 +13,20 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// ネットワークに出る git(fetch・ls-remote)を待つ長さ。過ぎたら止める(つながったまま固まるリモートで、
+/// タスクを立てる頼みが待ち続けないように)
+const NETWORK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// git を動かして、標準出力(終わりの改行を除く)を返す。失敗したら標準エラーを添えて返す
 pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    git_within(dir, args, None)
+}
+
+/// git を動かす。`timeout` を過ぎたら止めて失敗にする
+fn git_within(dir: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Result<String> {
+    use std::process::Stdio;
     let bin = std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into());
-    let out = Command::new(&bin)
+    let mut child = Command::new(&bin)
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -24,9 +34,43 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .env("LC_ALL", "C")
         // 認証を対話で聞かない(本体は端末を持たないので、聞かれると止まる)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .with_context(|| format!("git を動かせない({})", Path::new(&bin).display()))?;
+    // 出力は別の糸で読み切る(溜まって止まらないように)
+    let mut so = child.stdout.take().unwrap();
+    let mut se = child.stderr.take().unwrap();
+    let ro = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut so, &mut b);
+        b
+    });
+    let re = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut se, &mut b);
+        b
+    });
+    let status = match timeout {
+        None => child.wait()?,
+        Some(t) => {
+            let deadline = std::time::Instant::now() + t;
+            loop {
+                if let Some(st) = child.try_wait()? {
+                    break st;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    bail!("git {} が {} 秒で終わらなかった", args.join(" "), t.as_secs());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    };
+    let out =
+        std::process::Output { status, stdout: ro.join().unwrap_or_default(), stderr: re.join().unwrap_or_default() };
     if !out.status.success() {
         bail!("git {} が失敗した: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -97,29 +141,27 @@ impl Repo {
             .or_else(|| git(&self.top, &["config", "user.name"]).ok().map(|n| slug(&n)).filter(|s| !s.is_empty()))
     }
 
-    /// 枝分かれのもと:`base` を指せばそれ、無ければ origin の既定のブランチ、無ければ今のブランチ。
+    /// 枝分かれのもと:`base` を指せばそれ、無ければ origin の既定のブランチ(origin が無いときだけ今のブランチ)。
     /// origin があれば先に取ってきて、`origin/<base>` から分ける。返すのは (ブランチの名前, 分ける元)
     pub fn start_point(&self, base: Option<&str>) -> Result<(String, String)> {
         let has_origin = git(&self.top, &["remote", "get-url", "origin"]).is_ok();
         let base = match base {
             Some(b) => b.to_string(),
-            None => {
-                let head = has_origin
-                    .then(|| git(&self.top, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok())
-                    .flatten()
-                    .and_then(|r| r.strip_prefix("origin/").map(str::to_string));
-                match head {
-                    Some(h) => h,
-                    None => git(&self.top, &["symbolic-ref", "--short", "HEAD"]).context("今のブランチが分からない")?,
-                }
-            }
+            None if has_origin => self.origin_default()?,
+            None => git(&self.top, &["symbolic-ref", "--short", "HEAD"]).context("今のブランチが分からない")?,
         };
-        if base.starts_with('-') {
-            bail!("ブランチの名前に使えない: {base}");
+        // ブランチの名前の形だけを受け付ける(refspec の形 `a:b`・`+a` を fetch に渡して、手元のブランチを
+        // 書き換えないように)
+        if base.starts_with('-')
+            || base.contains([':', '+', '*', '^', '~'])
+            || git(&self.top, &["check-ref-format", "--branch", &base]).is_err()
+        {
+            bail!("分ける元のブランチの名前に使えない: {base}");
         }
         if has_origin {
             // 取ってこられなくても(ネットワークが無い、など)、手元にある origin のものから分ける
-            let _ = git(&self.top, &["fetch", "--quiet", "origin", "--", &base]);
+            let spec = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+            let _ = git_within(&self.top, &["fetch", "--quiet", "origin", "--", &spec], Some(NETWORK_TIMEOUT));
             let remote = format!("origin/{base}");
             if git(&self.top, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{remote}")]).is_ok() {
                 return Ok((base, remote));
@@ -128,6 +170,30 @@ impl Repo {
         git(&self.top, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{base}")])
             .with_context(|| format!("分ける元のブランチ {base} が無い"))?;
         Ok((base.clone(), base))
+    }
+
+    /// origin の既定のブランチ:手元の `origin/HEAD`、無ければ origin に聞き、聞けなければ手元の `origin/main`・
+    /// `origin/master`。どれも無ければ断る(元のチェックアウトの作業中のブランチから、黙って分けないように)
+    fn origin_default(&self) -> Result<String> {
+        if let Some(h) = git(&self.top, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+            .ok()
+            .and_then(|r| r.strip_prefix("origin/").map(str::to_string))
+        {
+            return Ok(h);
+        }
+        if let Ok(out) = git_within(&self.top, &["ls-remote", "--symref", "origin", "HEAD"], Some(NETWORK_TIMEOUT))
+            && let Some(h) = out.lines().find_map(|l| {
+                l.strip_prefix("ref: refs/heads/").and_then(|r| r.split_whitespace().next()).map(str::to_string)
+            })
+        {
+            return Ok(h);
+        }
+        for b in ["main", "master"] {
+            if git(&self.top, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{b}")]).is_ok() {
+                return Ok(b.to_string());
+            }
+        }
+        bail!("origin の既定のブランチが分からない。--base で分ける元を指す")
     }
 
     /// 枠を用意して、新しいブランチ `branch` を `start` から切る。`used` は開いているタスクが使っている枠
@@ -140,23 +206,31 @@ impl Repo {
             bail!("ブランチ {branch} はもうある");
         }
         let dir = self.slots_dir(root)?;
+        // 今ある枠をすべて見る(人が途中の枠を消していても、そのあとの枠を使い回せるように)
         let mut taken = BTreeSet::new();
-        for n in 1.. {
-            let slot = dir.join(format!("slot-{n}"));
-            if !slot.exists() {
-                break;
+        for e in std::fs::read_dir(&dir)? {
+            let name = e?.file_name();
+            if let Some(n) = name.to_str().and_then(|n| n.strip_prefix("slot-")).and_then(|n| n.parse::<u32>().ok()) {
+                taken.insert(n);
             }
-            taken.insert(n);
+        }
+        for &n in &taken {
+            let slot = dir.join(format!("slot-{n}"));
             if used.contains(&slot) || !self.reusable(&slot) {
                 continue;
             }
-            // 使い回す:今の中身のまま(無視しているファイルは残る)、新しいブランチに切り替える
-            git(&slot, &["switch", "--quiet", "--no-track", "-c", branch, start])?;
-            return Ok(slot);
+            // 使い回す:今の中身のまま(無視しているファイルは残る)、新しいブランチに切り替える。切り替えで
+            // 無視しているファイルを上書きすることになるなら断らせ、その枠は使わない(人の設定のファイルなどを
+            // 黙って消さないように)
+            if git(&slot, &["switch", "--quiet", "--no-overwrite-ignore", "--no-track", "-c", branch, start]).is_ok() {
+                return Ok(slot);
+            }
         }
         let n = (1..).find(|n| !taken.contains(n)).unwrap();
         let slot = dir.join(format!("slot-{n}"));
         let s = slot.to_str().context("枠の場所が UTF-8 でない")?;
+        // 人が手で消した枠が git に登録されたまま残っていると足せないので、先に掃除する
+        let _ = git(&self.top, &["worktree", "prune"]);
         git(&self.top, &["worktree", "add", "--quiet", "--no-track", "-b", branch, s, start])?;
         Ok(slot)
     }
@@ -304,6 +378,72 @@ mod tests {
         // 同じブランチは作り直さない
         let err = r.prepare_slot(&root, &BTreeSet::new(), "tester/four-dddd", &start).unwrap_err();
         assert!(err.to_string().contains("もうある"), "{err:#}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn start_point_uses_the_origin_default_and_refuses_refspecs() {
+        let d = scratch("origin");
+        let origin = repo(&d.join("o"));
+        let work = d.join("work");
+        git(&d, &["clone", "--quiet", origin.top.to_str().unwrap(), work.to_str().unwrap()]).unwrap();
+        for args in [
+            &["config", "user.name", "Tester"][..],
+            &["config", "user.email", "t@example.com"],
+            &["config", "commit.gpgsign", "false"],
+        ] {
+            git(&work, args).unwrap();
+        }
+        // 手元に origin/HEAD が無く、作業中のブランチに公開していないコミットがある
+        git(&work, &["remote", "set-head", "origin", "-d"]).unwrap();
+        git(&work, &["switch", "--quiet", "-c", "feature"]).unwrap();
+        git(&work, &["commit", "--quiet", "--allow-empty", "-m", "wip"]).unwrap();
+        let r = Repo::find(&work).unwrap();
+        assert_eq!(r.start_point(None).unwrap(), ("main".to_string(), "origin/main".to_string()));
+        // refspec の形は、fetch に渡す前に断る(手元のブランチを作ったり書き換えたりしない)
+        for bad in ["main:refs/heads/evil", "+main:refs/heads/feature", "-x", "ma*in"] {
+            assert!(r.start_point(Some(bad)).is_err(), "{bad}");
+        }
+        assert!(git(&work, &["rev-parse", "--verify", "--quiet", "refs/heads/evil"]).is_err());
+        assert_eq!(git(&work, &["log", "-1", "--format=%s", "feature"]).unwrap(), "wip");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn removed_slots_are_rebuilt_and_later_slots_still_reused() {
+        let d = scratch("removed");
+        let r = repo(&d);
+        let root = d.join("slots");
+        let s1 = r.prepare_slot(&root, &BTreeSet::new(), "tester/a-1", "main").unwrap();
+        let s2 = r.prepare_slot(&root, &[s1.clone()].into(), "tester/b-2", "main").unwrap();
+        // 人が slot-1 を消しても、そのあとの slot-2 は使い回す
+        std::fs::remove_dir_all(&s1).unwrap();
+        assert_eq!(r.prepare_slot(&root, &BTreeSet::new(), "tester/c-3", "main").unwrap(), s2);
+        // 空きが無ければ、消された slot-1 を作り直す(git に登録が残っていても)
+        assert_eq!(r.prepare_slot(&root, &[s2.clone()].into(), "tester/d-4", "main").unwrap(), s1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn slots_whose_ignored_files_would_be_overwritten_are_skipped() {
+        let d = scratch("ignored");
+        let r = repo(&d);
+        // other では、main で無視している config.local を追跡している
+        std::fs::write(r.top.join("config.local"), "tracked\n").unwrap();
+        git(&r.top, &["switch", "--quiet", "-c", "other"]).unwrap();
+        std::fs::write(r.top.join(".gitignore"), "deps/\n").unwrap();
+        git(&r.top, &["add", "."]).unwrap();
+        git(&r.top, &["commit", "--quiet", "-m", "track config"]).unwrap();
+        git(&r.top, &["switch", "--quiet", "main"]).unwrap();
+        let root = d.join("slots");
+        let s1 = r.prepare_slot(&root, &BTreeSet::new(), "tester/a-1", "main").unwrap();
+        std::fs::write(s1.join(".gitignore"), "deps/\nconfig.local\n").unwrap();
+        git(&s1, &["commit", "--quiet", "-am", "ignore config"]).unwrap();
+        std::fs::write(s1.join("config.local"), "MINE\n").unwrap();
+        // slot-1 で other に切り替えると config.local を上書きするので、slot-1 は使わない
+        let s = r.prepare_slot(&root, &BTreeSet::new(), "tester/b-2", "other").unwrap();
+        assert_eq!(s, root.join("proj/slot-2"));
+        assert_eq!(std::fs::read_to_string(s1.join("config.local")).unwrap(), "MINE\n");
         let _ = std::fs::remove_dir_all(&d);
     }
 

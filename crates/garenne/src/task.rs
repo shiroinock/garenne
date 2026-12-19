@@ -116,11 +116,25 @@ impl Tasks {
             if !valid_task_id(&id) || !entry.file_type()?.is_dir() {
                 continue;
             }
-            if let Some(rec) = load_one(&id, &entry.path().join("events.jsonl"))? {
-                list.insert(id, rec);
+            // 1つのタスクの記録が読めなくても、本体は立ち上げる(ほかのタスクやセッションまで使えなくならないように)
+            match load_one(&id, &entry.path().join("events.jsonl")) {
+                Ok(Some(rec)) => {
+                    list.insert(id, rec);
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("garenne: タスク {id} の記録を読めないので飛ばす: {e:#}"),
             }
         }
-        Ok(Tasks { dir, list, reserved: BTreeSet::new() })
+        let mut t = Tasks { dir, list, reserved: BTreeSet::new() };
+        // リードがいないまま開いているのは、立てる途中で本体が止まったもの。終わりにして枠を空ける
+        let stale: Vec<String> =
+            t.list.values().filter(|r| !r.closed && r.lead.is_none()).map(|r| r.id.clone()).collect();
+        for id in stale {
+            if let Err(e) = t.close(&id, "リードを立てる途中で本体が止まった") {
+                eprintln!("garenne: タスク {id} を終わりにできない: {e:#}");
+            }
+        }
+        Ok(t)
     }
 
     pub fn all(&self) -> impl Iterator<Item = &TaskRec> {
@@ -235,10 +249,17 @@ fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {
     let Some(buf) = read_repaired(path)? else { return Ok(None) };
     let mut rec: Option<TaskRec> = None;
     for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
-        let line: Line =
-            serde_json::from_slice(raw).with_context(|| format!("{} の {} 行目が読めない", path.display(), i + 1))?;
+        // 読めない行と版の違う行は飛ばす(セッションの記録と同じ。新しい版の本体が書いた行があっても立ち上がるように)
+        let line: Line = match serde_json::from_slice(raw) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("garenne: {} の {} 行目を飛ばす: {e}", path.display(), i + 1);
+                continue;
+            }
+        };
         if line.v != LINE_VERSION {
-            bail!("{} の {} 行目の版が違う: {}", path.display(), i + 1, line.v);
+            eprintln!("garenne: {} の {} 行目は版が違うので飛ばす: {}", path.display(), i + 1, line.v);
+            continue;
         }
         match (line.ev, rec.as_mut()) {
             (Event::Created(c), None) => rec = Some(from_created(id, line.at_ms, c)),
@@ -294,7 +315,18 @@ mod tests {
         let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         std::io::Write::write_all(&mut f, b"{\"v\":1,\"at_ms\":1,\"t\":\"clo").unwrap();
 
+        // 立てる途中で止まった(リードのいない)タスクと、読めない行のあるタスク
+        let c = t.mint_id().unwrap();
+        t.create(&c, created("3")).unwrap();
+        let bad = d.join("tasks").join(&b).join("events.jsonl");
+        let mut f2 = std::fs::OpenOptions::new().append(true).open(&bad).unwrap();
+        std::io::Write::write_all(&mut f2, b"not json\n{\"v\":9,\"at_ms\":1,\"t\":\"closed\",\"reason\":\"x\"}\n")
+            .unwrap();
+
         let again = Tasks::load(&d).unwrap();
+        let rc = again.get(&c).unwrap();
+        assert!(rc.closed, "{rc:?}");
+        assert_eq!(rc.closed_reason.as_deref(), Some("リードを立てる途中で本体が止まった"));
         let ra = again.get(&a).unwrap();
         assert_eq!(ra.lead.as_deref(), Some("claude-aaaaaa"));
         assert_eq!(ra.sessions, ["claude-aaaaaa", "claude-bbbbbb"]);

@@ -723,14 +723,12 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
                     }
                 }
             };
-            // 枠を選んで記録するまでを1つずつにする(同時に頼まれても、同じ枠を選ばないように)
-            let slots = core.slots.lock().await;
             let id = with_tasks(core, |t| t.mint_id()).await?;
-            let (id2, title2, name2) = (id.clone(), title.clone(), name.clone());
-            let used = with_tasks(core, |t| Ok(t.used_worktrees())).await?;
-            let prepared = tokio::task::spawn_blocking(move || -> Result<crate::task::Created> {
+            // リポジトリと分ける元を先に決める(ネットワークに出る fetch を、枠の鍵の外でする)
+            let (id2, name2) = (id.clone(), name.clone());
+            let title2 = title.clone();
+            let planned = tokio::task::spawn_blocking(move || -> Result<(Repo, String, String, String)> {
                 let repo = Repo::find(Path::new(&cwd))?;
-                let root = worktree::root()?;
                 let (base, start) = repo.start_point(base.as_deref())?;
                 let owner = repo.branch_owner().unwrap_or_else(|| "garenne".into());
                 let word = match name2 {
@@ -744,10 +742,39 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
                     None => Some(worktree::slug(&title2)).filter(|s| !s.is_empty()).unwrap_or_else(|| "task".into()),
                 };
                 let short = id2.trim_start_matches("t-");
-                let branch = format!("{owner}/{word}-{short}");
+                Ok((repo, base, start, format!("{owner}/{word}-{short}")))
+            })
+            .await?;
+            let (repo, base, start, branch) = match planned {
+                Ok(p) => p,
+                Err(e) => {
+                    release_task(core, &id).await?;
+                    return Err(e);
+                }
+            };
+            // 枠を選んで記録するまでを1つずつにする(同時に頼まれても、同じ枠を選ばないように)
+            let slots = core.slots.lock().await;
+            // 開いているタスクの枠と、止まっていないセッションが中で動いている枠は使わない
+            let mut used = with_tasks(core, |t| Ok(t.used_worktrees())).await?;
+            let busy: Vec<std::path::PathBuf> = with_sessions(core, |s, _| {
+                Ok(s.all().filter(|r| !r.stopped).map(|r| std::path::PathBuf::from(&r.cwd)).collect())
+            })
+            .await?;
+            let title3 = title.clone();
+            let prepared = tokio::task::spawn_blocking(move || -> Result<crate::task::Created> {
+                let root = worktree::root()?;
+                let dir = repo.slots_dir(&root)?;
+                for cwd in busy {
+                    // セッションの作業フォルダが枠の中なら、その枠を使っているとみなす
+                    if let Ok(rest) = cwd.strip_prefix(&dir)
+                        && let Some(first) = rest.components().next()
+                    {
+                        used.insert(dir.join(first));
+                    }
+                }
                 let slot = repo.prepare_slot(&root, &used, &branch, &start)?;
                 Ok(crate::task::Created {
-                    title: title2,
+                    title: title3,
                     body: None,
                     repo: repo.top.to_string_lossy().into_owned(),
                     base,
@@ -767,12 +794,7 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
                     c
                 }
                 Err(e) => {
-                    let id = id.clone();
-                    with_tasks(core, move |t| {
-                        t.release(&id);
-                        Ok(())
-                    })
-                    .await?;
+                    release_task(core, &id).await?;
                     return Err(e);
                 }
             };
@@ -801,7 +823,14 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
                 from,
             ))
             .await
-            .and_then(|r| r.session.context("リードの ID が返らなかった"));
+            .and_then(|r| {
+                let lead = r.session.context("リードの ID が返らなかった")?;
+                // 役が付かなかった(立ってすぐ終わった、など)ものは、リードにしない
+                if r.role != Some(Role::Lead) {
+                    bail!("{lead} は立ったが、リードの役が付かなかった(すぐ終わったかもしれない)");
+                }
+                Ok(lead)
+            });
             match started {
                 Ok(lead) => {
                     let (id2, lead2) = (id.clone(), lead.clone());
@@ -826,6 +855,16 @@ async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Respo
         }
         _ => unreachable!(),
     }
+}
+
+/// 押さえたタスクの ID を放す(立てられなかったとき)
+async fn release_task(core: &Arc<Core>, id: &str) -> Result<()> {
+    let id = id.to_string();
+    with_tasks(core, move |t| {
+        t.release(&id);
+        Ok(())
+    })
+    .await
 }
 
 /// リードに渡す最初のプロンプト
