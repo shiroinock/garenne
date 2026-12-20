@@ -304,6 +304,7 @@ GARENNE_SESSION_ID=lead claude --plugin-dir ~/git/garenne/mods/garenne-claude
 - **立てる・止める:** ツールバーの「+」で Claude Code か Codex をホームのフォルダで立てる。切り替えの画面の右クリックで止める。
 - `garenne` は `GARENNE_BIN`、無ければ `PATH`、無ければリポジトリの `result/bin` から探す(`garenne-pty` も同じく `GARENNE_PTY`)。
 - 字や色は Ghostty の設定(`~/.config/ghostty/config`)をそのまま読む。
+- ファイルや文字をペインに落とすと、貼り付けと同じように入る(ファイルは、シェル向けに `\` で引用した場所。いくつもあれば空白でつなぐ。Ghostty と同じ)。画像を Claude Code に渡すときも、これで場所を入れる。
 - 選んだときに動いていないセッションにはつながず、知らせだけを見せる。つないだあとは、セッションが終わっても出力を残し(終わった理由を読めるように)、キーを押すとペインを閉じる。止めたのに知らせが残るものは、切り替えの画面の右クリックで一覧から外せる(記録は残る)。
 - 画面は `GARENNE_SESSION_ID` を外して動く(エージェントのシェルから立てても、その ID で本体に頼まない)。
 - 試作の限界:立てるときのフォルダとモデルは選べない(CLI の `garenne start` を使う)。

@@ -3,6 +3,8 @@
 // キーと IME の扱いは、Ghostty の macOS アプリ(MIT License、Copyright (c) 2024 Mitchell Hashimoto,
 // Ghostty contributors)の SurfaceView_AppKit.swift と NSEvent+Extension.swift から、試作に要る分だけ移した。
 // https://github.com/ghostty-org/ghostty/tree/v1.4.0/macos/Sources/Ghostty
+// ドラッグ&ドロップは、同じ版の SurfaceView_AppKit.swift(NSDraggingDestination)、Ghostty.Shell.swift(escape)、
+// Helpers/Extensions/NSPasteboard+Extension.swift(getOpinionatedStringContents)から移した。
 // Ghostty のライセンスの全文は app/ThirdParty/ghostty/LICENSE にある。
 
 import AppKit
@@ -78,6 +80,8 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
                 return ghostty_surface_new(app, &cfg)
             }
         }
+        // ファイルや文字を、ターミナルに落とせるようにする
+        registerForDraggedTypes(Array(Self.dropTypes))
         // 大きさを伝えるまでのあいだ、前の絵を引き伸ばさずに左上に置く
         layer?.contentsGravity = .topLeft
         updateSize()
@@ -487,5 +491,48 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         let mods = ghostty_input_scroll_mods_t(
             (event.hasPreciseScrollingDeltas ? 1 : 0) | (Int32(momentum.rawValue) << 1))
         ghostty_surface_mouse_scroll(surface, x, y, mods)
+    }
+}
+
+// MARK: - ドラッグ&ドロップ(Ghostty の SurfaceView_AppKit.swift の NSDraggingDestination から)
+
+extension TerminalNSView {
+    static let dropTypes: Set<NSPasteboard.PasteboardType> = [.string, .fileURL]
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard let types = sender.draggingPasteboard.types, !Set(types).isDisjoint(with: Self.dropTypes) else { return [] }
+        return .copy
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard let content = Self.dropText(sender.draggingPasteboard), !content.isEmpty else { return false }
+        DispatchQueue.main.async { [weak self] in
+            // 落とされた文は信用しないので、貼り付けと同じ確かめを通す(複数行なら確かめる、など)
+            guard let surface = self?.surface else { return }
+            content.withCString { ghostty_surface_paste_text(surface, $0, UInt(content.utf8.count)) }
+        }
+        return true
+    }
+
+    /// 落とされたものを、ターミナルに入れる文にする。ファイルは、シェル向けに引用した場所(いくつもあれば空白でつなぐ)。
+    /// ほかは文字のまま(Ghostty の getOpinionatedStringContents と同じ)
+    static func dropText(_ pb: NSPasteboard) -> String? {
+        let strings = (pb.pasteboardItems ?? []).compactMap { item -> String? in
+            if let plist = item.propertyList(forType: .fileURL),
+               let url = NSURL(pasteboardPropertyList: plist, ofType: .fileURL) as URL?, url.isFileURL {
+                return shellEscape(url.path)
+            }
+            return item.string(forType: .string)
+        }
+        return strings.isEmpty ? nil : strings.joined(separator: " ")
+    }
+
+    /// シェルで意味を持つ字の前に `\` を付ける(Ghostty の Ghostty.Shell.escape と同じ)
+    static func shellEscape(_ str: String) -> String {
+        var result = str
+        for char in "\\ ()[]{}<>\"'`!#$&;|*?\t" {
+            result = result.replacingOccurrences(of: String(char), with: "\\\(char)")
+        }
+        return result
     }
 }
