@@ -409,13 +409,27 @@ final class TerminalStore {
         // 持ち手とやりとりできないとき(止まった、つなげない)は、案内を読めるよう、キーを待つ。
         // セッションは、終わったあとの出力を読めるよう、キーを待つ
         if case .shell(let key) = pane.content {
+            // このペインを作る前に、ID のファイルにあった ID(前のシェルのもの。無ければ nil)
+            let before = Launch.shellPty(key)
             v.onChildExited = { [weak v] ms in
                 // 立ててすぐ終わったもの(シェルを立てられなかった、など)は、案内を読めるよう閉じない
-                // (ID のファイルに残った前のシェルの終わりを、取り違えないように)。ただし、このペインでキーが
-                // 打たれていれば、人が閉じた(Ctrl+D など)ので閉じる(終了コードは届かないので、キーで見分ける)
-                guard ms >= 1000 || v?.hadKeyInput == true else { return }
+                // (ID のファイルに残った前のシェルの終わりを、取り違えないように)。ただし、このペインで新しく
+                // シェルを立て(ID のファイルが新しい ID に替わった)、キーが打たれていれば、人が閉じた(Ctrl+D など)
+                // ので閉じる(終了コードは届かないので、キーと ID で見分ける)
+                let now = Launch.shellPty(key)
+                let typedInFresh = v?.hadKeyInput == true && now != nil && now != before
+                guard ms >= 1000 || typedInFresh else { return }
                 Launch.shellEnded(key) { ended in
-                    if ended { Workspace.shared.close(pane: pane.id) }
+                    if ended {
+                        Workspace.shared.close(pane: pane.id)
+                    } else if typedInFresh {
+                        // 持ち手が終わりをまだ記録していないことがあるので、少し待ってもう一度確かめる
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            Launch.shellEnded(key) { ended in
+                                if ended { Workspace.shared.close(pane: pane.id) }
+                            }
+                        }
+                    }
                 }
             }
         }
