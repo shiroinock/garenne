@@ -514,12 +514,18 @@ extension TerminalNSView {
         return true
     }
 
-    /// 落とされたものを、ターミナルに入れる文にする。ファイルは、シェル向けに引用した場所(いくつもあれば空白でつなぐ)。
-    /// ほかは文字のまま(Ghostty の getOpinionatedStringContents と同じ)
+    /// 落とされたものを、ターミナルに入れる文にする。ファイルは、シェル向けに引用した場所(いくつもあれば空白でつなぐ。
+    /// 名前に制御文字があるものは入れない)。ほかは文字のまま(Ghostty の getOpinionatedStringContents と同じ。文字は、
+    /// 貼り付けの確かめで複数行なら確かめる)
     static func dropText(_ pb: NSPasteboard) -> String? {
         let strings = (pb.pasteboardItems ?? []).compactMap { item -> String? in
             if let plist = item.propertyList(forType: .fileURL),
                let url = NSURL(pasteboardPropertyList: plist, ofType: .fileURL) as URL?, url.isFileURL {
+                // 名前に改行などの制御文字があるファイルは入れない(引用しても、打ち込まれた改行は Enter として効き、
+                // 入力中のコマンドが動いてしまう。Ghostty の containsControlCharacters の説明のとおり、断る)
+                guard !url.path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+                    return nil
+                }
                 return shellEscape(url.path)
             }
             return item.string(forType: .string)
