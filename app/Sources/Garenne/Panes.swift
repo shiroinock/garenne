@@ -622,9 +622,10 @@ struct TerminalHost: NSViewRepresentable {
     func makeNSView(context: Context) -> TerminalContainer { TerminalContainer() }
 
     func updateNSView(_ c: TerminalContainer, context: Context) {
-        c.show(TerminalStore.shared.view(for: pane), pane: pane.id)
+        // 載せ替え(show → adopt)の中でも受け手を取るかを確かめるので、手前かどうかを先に入れる
         c.wantsFocus = wantsFocus
         c.focusMoves = focusMoves
+        c.show(TerminalStore.shared.view(for: pane), pane: pane.id)
         c.focusIfAsked()
     }
 }

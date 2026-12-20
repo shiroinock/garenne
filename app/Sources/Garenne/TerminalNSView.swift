@@ -8,6 +8,7 @@
 // Ghostty のライセンスの全文は app/ThirdParty/ghostty/LICENSE にある。
 
 import AppKit
+import UniformTypeIdentifiers
 import GhosttyKit
 
 final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
@@ -512,8 +513,10 @@ extension TerminalNSView {
         let pb = sender.draggingPasteboard
         // 順に見る:ファイルの場所、書き出す約束、画像のデータ、文字(Safari の画像のように、画像と一緒に URL の文字が
         // 付いてくるものは、画像を入れる。Claude Code に画像を渡すため)
-        let files = Self.dropFiles(pb)
-        if !files.isEmpty {
+        // ファイルの場所が1つでもあれば、ここで終える(名前に制御文字があってはじいたものを、文字として入れないように)
+        if pb.canReadItem(withDataConformingToTypes: [UTType.fileURL.identifier]) {
+            let files = Self.dropFiles(pb)
+            guard !files.isEmpty else { return false }
             paste(files.joined(separator: " "))
             return true
         }
@@ -552,18 +555,23 @@ extension TerminalNSView {
         let queue = OperationQueue()
         let group = DispatchGroup()
         let lock = NSLock()
-        var got: [Int: URL] = [:]
+        // 書き出しの知らせは、約束の中のファイルごとに来る(1つの約束に、いくつものファイルがあることもある)
+        var got: [(Int, Int, URL)] = []
+        var seq = 0
         for (n, p) in promises.enumerated() {
-            group.enter()
+            let count = p.fileNames.count
+            guard count > 0 else { continue }
+            for _ in 0..<count { group.enter() }
             p.receivePromisedFiles(atDestination: dir, options: [:], operationQueue: queue) { url, error in
-                if error == nil {
-                    lock.lock(); got[n] = url; lock.unlock()
-                }
+                lock.lock()
+                if error == nil { got.append((n, seq, url)) }
+                seq += 1
+                lock.unlock()
                 group.leave()
             }
         }
         group.notify(queue: .main) { [weak self] in
-            let paths = got.keys.sorted().compactMap { got[$0] }.map(\.path).filter { !Self.hasControl($0) }.map(Self.shellEscape)
+            let paths = got.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2.path).filter { !Self.hasControl($0) }.map(Self.shellEscape)
             if !paths.isEmpty { self?.paste(paths.joined(separator: " ")) }
         }
     }
