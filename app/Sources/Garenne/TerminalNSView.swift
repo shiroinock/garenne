@@ -511,6 +511,9 @@ extension TerminalNSView {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let pb = sender.draggingPasteboard
+        // 落とした先のペインを手前にし、キーを受けるようにする(落としたあとの Enter が、このペインに届くように)
+        onFocus?()
+        window?.makeFirstResponder(self)
         // 順に見る:ファイルの場所、書き出す約束、画像のデータ、文字(Safari の画像のように、画像と一緒に URL の文字が
         // 付いてくるものは、画像を入れる。Claude Code に画像を渡すため)
         // ファイルの場所が1つでもあれば、ここで終える(名前に制御文字があってはじいたものを、文字として入れないように)
@@ -526,15 +529,19 @@ extension TerminalNSView {
             receive(promises, into: dir)
             return true
         }
-        // 画像のデータ:一時の置き場に PNG で書いてから、その場所を入れる
-        if let data = pb.data(forType: .png) ?? pb.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }),
+        let strings = (pb.pasteboardItems ?? []).compactMap { $0.string(forType: .string) }
+        // 画像のデータ:一時の置き場に PNG で書いてから、その場所を入れる。文字が付いているときは、それが URL だけ
+        // (Safari の画像など)のときに限る(Word などの文章には、描いた絵が付いてくるので、文章を入れる)
+        let onlyURLs = strings.allSatisfy { s in
+            URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(\.scheme).map { ["http", "https", "file", "data"].contains($0.lowercased()) } ?? false
+        }
+        if onlyURLs, let data = pb.data(forType: .png) ?? pb.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }),
            let dir = Self.dropDir() {
             let url = dir.appendingPathComponent("drop.png")
             guard (try? data.write(to: url)) != nil else { return false }
             paste(Self.shellEscape(url.path))
             return true
         }
-        let strings = (pb.pasteboardItems ?? []).compactMap { $0.string(forType: .string) }
         if !strings.isEmpty {
             paste(strings.joined(separator: " "))
             return true
@@ -550,30 +557,41 @@ extension TerminalNSView {
         }
     }
 
-    /// 約束をすべて書き出させてから、書き出せたものの場所を、落とされた順に空白でつないで入れる
+    /// 約束をすべて書き出させてから、書き出せたものの場所を、落とされた順に空白でつないで入れる。書き出しの知らせは、
+    /// 約束の中のファイルごとに来るはずだが、数が合わないこともあるので、約束ごとに「ファイルの名前の数だけ来たら済み」と
+    /// し、それより多い知らせは数えない。30 秒たっても済まなければ、それまでに書き出せたものを入れる
     private func receive(_ promises: [NSFilePromiseReceiver], into dir: URL) {
         let queue = OperationQueue()
-        let group = DispatchGroup()
         let lock = NSLock()
-        // 書き出しの知らせは、約束の中のファイルごとに来る(1つの約束に、いくつものファイルがあることもある)
         var got: [(Int, Int, URL)] = []
-        var seq = 0
-        for (n, p) in promises.enumerated() {
-            let count = p.fileNames.count
-            guard count > 0 else { continue }
-            for _ in 0..<count { group.enter() }
-            p.receivePromisedFiles(atDestination: dir, options: [:], operationQueue: queue) { url, error in
-                lock.lock()
-                if error == nil { got.append((n, seq, url)) }
-                seq += 1
-                lock.unlock()
-                group.leave()
+        var pending = promises.count
+        var finished = false
+        func finish() {
+            lock.lock()
+            guard !finished else { lock.unlock(); return }
+            finished = true
+            let paths = got.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2.path).filter { !Self.hasControl($0) }
+                .map(Self.shellEscape)
+            lock.unlock()
+            DispatchQueue.main.async { [weak self] in
+                if !paths.isEmpty { self?.paste(paths.joined(separator: " ")) }
             }
         }
-        group.notify(queue: .main) { [weak self] in
-            let paths = got.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2.path).filter { !Self.hasControl($0) }.map(Self.shellEscape)
-            if !paths.isEmpty { self?.paste(paths.joined(separator: " ")) }
+        for (n, p) in promises.enumerated() {
+            let expected = max(1, p.fileNames.count)
+            var seen = 0
+            p.receivePromisedFiles(atDestination: dir, options: [:], operationQueue: queue) { url, error in
+                lock.lock()
+                guard seen < expected else { lock.unlock(); return }
+                if error == nil { got.append((n, seen, url)) }
+                seen += 1
+                if seen == expected { pending -= 1 }
+                let done = pending == 0
+                lock.unlock()
+                if done { finish() }
+            }
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { finish() }
     }
 
     /// 落とされたものを書く一時の置き場(利用者ごとの一時フォルダの下に、落とすたびに新しく作る)

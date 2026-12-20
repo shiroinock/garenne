@@ -668,8 +668,9 @@ final class TerminalContainer: NSView {
         if v.superview !== self { addSubview(v) }
         terminal = v
         // 載せ替えたあとにも、受け手を取るかを確かめる(分割が1枚にまとまると、残ったペインの器は作り直され、
-        // ターミナルは古い器が窓から外れたときに載せ替わる。そのとき、ほかに受け手を取りに行くものが無い)
-        focusIfAsked()
+        // ターミナルは古い器が窓から外れたときに載せ替わる。そのとき、ほかに受け手を取りに行くものが無い。
+        // 載せ替えで前の受け手が窓から外れ、受け手が窓そのものになったときも取り戻す)
+        focusIfAsked(afterAdopt: true)
     }
 
     override func viewDidMoveToWindow() {
@@ -680,16 +681,17 @@ final class TerminalContainer: NSView {
     }
 
     /// 手前のペインで、人の操作で手前が変わったあとなら、キーの受け手を取る
-    func focusIfAsked() {
+    func focusIfAsked(afterAdopt: Bool = false) {
         let store = TerminalStore.shared
         // 切り替えの画面が開いているあいだは取らない(あとからつながったターミナルが、検索欄からキーを奪わないように。
         // 閉じるときに手前のペインへ受け手を戻す)
         guard wantsFocus, !SwitcherState.shared.isOpen, let window, let terminal, terminal.superview === self else { return }
         // 人の操作で手前が変わったあとか、このペインがターミナルの無いあいだに受け手を持っていた(あとから
         // ターミナルが出た)とき
-        // 受け手が窓そのものになった(前の受け手が窓から外れた)ときも取り戻す
+        // 載せ替えたときに限り、受け手が窓そのものになった(前の受け手が窓から外れた)ときも取り戻す(ふだんの描き直しで、
+        // 人がよそへ移した受け手を取り返さないように)
         guard store.focusHandled != focusMoves || window.firstResponder is FocusSink.SinkView
-            || window.firstResponder === window else { return }
+            || (afterAdopt && window.firstResponder === window) else { return }
         store.focusHandled = focusMoves
         DispatchQueue.main.async { [weak self] in
             guard let self, self.terminal === terminal, terminal.window === window,
