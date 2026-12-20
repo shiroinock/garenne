@@ -203,7 +203,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     override func keyDown(with event: NSEvent) {
         if event.modifierFlags.intersection([.shift, .control, .option, .command]) == .control,
-           event.charactersIgnoringModifiers?.lowercased() == "d" {
+           event.charactersIgnoringModifiers?.lowercased() == "d" || event.keyCode == 2 /* kVK_ANSI_D(ロシア語などの配列でも) */ {
             sentEOF = true
         }
         guard let surface else {
@@ -540,16 +540,15 @@ extension TerminalNSView {
             return true
         }
         let strings = (pb.pasteboardItems ?? []).compactMap { $0.string(forType: .string) }
-        // 画像のデータ:一時の置き場に PNG で書いてから、その場所を入れる。文字が付いているときは、それが画像を指す URL
-        // だけ(Safari の画像など)のときに限る(Word などの文章やリンクには、描いた絵が付いてくることがあるので、文字を入れる)
-        // 文字が無いか、画像を指す URL(拡張子が画像のもの、data:)だけのとき(リンクを落としたときは URL を入れる)
-        let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "svg", "avif"]
-        let onlyImageURLs = strings.allSatisfy { s in
-            guard let u = URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines)), let scheme = u.scheme?.lowercased() else { return false }
-            if scheme == "data" { return s.lowercased().hasPrefix("data:image/") }
-            return ["http", "https", "file"].contains(scheme) && imageExts.contains(u.pathExtension.lowercased())
+        // 画像のデータ:一時の置き場に PNG で書いてから、その場所を入れる。文字が付いているときは、それが URL だけ
+        // (Safari の画像など)のときに限る(Word などの文章には、描いた絵が付いてくるので、文章を入れる)
+        // 文字が無いか、URL だけのとき(画像の URL には拡張子の無いものが多いので、拡張子では見ない。ブラウザでリンクを
+        // 引いたときの絵は、ふつう貼り付けの中身には入らないので、画像のデータがあれば画像を落としたとみなす)
+        let onlyURLs = strings.allSatisfy { s in
+            URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(\.scheme)
+                .map { ["http", "https", "file", "data"].contains($0.lowercased()) } ?? false
         }
-        if onlyImageURLs, let data = pb.data(forType: .png) ?? pb.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }),
+        if onlyURLs, let data = pb.data(forType: .png) ?? pb.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }),
            let dir = Self.dropDir() {
             let url = dir.appendingPathComponent("drop.png")
             guard (try? data.write(to: url)) != nil else { return false }
@@ -574,7 +573,7 @@ extension TerminalNSView {
     /// 約束をすべて書き出させてから、書き出せたものの場所を、落とされた順に空白でつないで入れる。書き出しの知らせは、
     /// 約束の中のファイルごとに来るはずだが、数が合わないこともあるので、約束ごとに「ファイルの名前の数だけ来たら済み」と
     /// し、それより多い知らせは数えない。知らせが足りないこともあるので、すべての約束から知らせが来たあと、最後の知らせから
-    /// 3 秒、次が来なければ、それまでの分で済ませる。10 分たっても済まなければ、貼らない(書き残すだけ)
+    /// 30 秒、次が来なければ、それまでの分で済ませる。10 分たっても済まなければ、貼らない(書き残すだけ)
     private func receive(_ promises: [NSFilePromiseReceiver], into dir: URL) {
         let queue = OperationQueue()
         let lock = NSLock()
@@ -622,8 +621,9 @@ extension TerminalNSView {
                 if done {
                     finish()
                 } else if allHeard {
-                    // 知らせが名前の数より少ないこともあるので、最後の知らせから 3 秒、次が来なければ、それまでの分で済ませる
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    // 知らせが名前の数より少ないこともあるので、最後の知らせから 30 秒、次が来なければ、それまでの分で済ませる
+                    // (Live Photo の動画のように、同じ約束の中で書き出しに時間のかかるものを、置いていかないように長めに)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
                         lock.lock(); let quiet = last == mine; lock.unlock()
                         if quiet { finish() }
                     }
