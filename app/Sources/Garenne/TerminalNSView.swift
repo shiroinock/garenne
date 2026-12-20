@@ -34,9 +34,9 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     /// 中のコマンドが終わったとき(引数は動いていたミリ秒。Ghostty はキーを押すまで待つ。それより先に閉じたいときに使う)
     var onChildExited: ((UInt64) -> Void)?
-    /// このターミナルでキーが打たれたか(立ててすぐ終わったのが、人が Ctrl+D で閉じたのか、立てられなかったのかを
-    /// 見分けるため)
-    private(set) var hadKeyInput = false
+    /// このターミナルで Ctrl+D が押されたか(立ててすぐ終わったのが、人が Ctrl+D で閉じたのか、立てられなかったのかを
+    /// 見分けるため。ほかのキーは数えない。打ち始めただけで、立てられなかったシェルの案内を消さないように)
+    private(set) var sentEOF = false
 
     init(command: String, workingDirectory: String?) {
         self.command = command
@@ -202,7 +202,10 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyDown(with event: NSEvent) {
-        hadKeyInput = true
+        if event.modifierFlags.intersection([.shift, .control, .option, .command]) == .control,
+           event.charactersIgnoringModifiers?.lowercased() == "d" {
+            sentEOF = true
+        }
         guard let surface else {
             interpretKeyEvents([event])
             return
@@ -566,7 +569,7 @@ extension TerminalNSView {
 
     /// 約束をすべて書き出させてから、書き出せたものの場所を、落とされた順に空白でつないで入れる。書き出しの知らせは、
     /// 約束の中のファイルごとに来るはずだが、数が合わないこともあるので、約束ごとに「ファイルの名前の数だけ来たら済み」と
-    /// し、それより多い知らせは数えない。10 分たっても済まなければ、それまでに書き出せたものを入れる
+    /// し、それより多い知らせは数えない。10 分たっても済まなければ、貼らない(書き残すだけ)
     private func receive(_ promises: [NSFilePromiseReceiver], into dir: URL) {
         let queue = OperationQueue()
         let lock = NSLock()
@@ -587,7 +590,14 @@ extension TerminalNSView {
         for (n, p) in promises.enumerated() {
             let expected = max(1, p.fileNames.count)
             var seen = 0
-            p.receivePromisedFiles(atDestination: dir, options: [:], operationQueue: queue) { url, error in
+            // 約束ごとに別のフォルダに書かせる(同じ名前のファイルがぶつからないように)
+            let sub = dir.appendingPathComponent(String(n), isDirectory: true)
+            guard (try? FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)) != nil else {
+                lock.lock(); pending -= 1; let done = pending == 0; lock.unlock()
+                if done { finish() }
+                continue
+            }
+            p.receivePromisedFiles(atDestination: sub, options: [:], operationQueue: queue) { url, error in
                 lock.lock()
                 guard seen < expected else { lock.unlock(); return }
                 if error == nil { got.append((n, seen, url)) }
@@ -598,11 +608,14 @@ extension TerminalNSView {
                 if done { finish() }
             }
         }
-        // 大きな写真やビデオは書き出しに時間がかかるので、長めに待つ。期限が来たら、そのことを書き残す
+        // 大きな写真やビデオは書き出しに時間がかかるので、長めに待つ。期限が来たら貼らずに書き残すだけにする(遅れて
+        // 貼ると、そのとき打っている文に混ざるので)
         DispatchQueue.main.asyncAfter(deadline: .now() + 600) {
-            lock.lock(); let late = !finished && pending > 0; lock.unlock()
-            if late { NSLog("garenne: 落とされたものの書き出しが 10 分で済まなかった。書き出せた分だけ入れる(\(dir.path))") }
-            finish()
+            lock.lock()
+            let late = !finished
+            finished = true
+            lock.unlock()
+            if late { NSLog("garenne: 落とされたものの書き出しが 10 分で済まなかったので、貼らない(\(dir.path))") }
         }
     }
 
