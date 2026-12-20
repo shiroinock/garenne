@@ -666,6 +666,9 @@ final class TerminalContainer: NSView {
         v.autoresizingMask = [.width, .height]
         if v.superview !== self { addSubview(v) }
         terminal = v
+        // 載せ替えたあとにも、受け手を取るかを確かめる(分割が1枚にまとまると、残ったペインの器は作り直され、
+        // ターミナルは古い器が窓から外れたときに載せ替わる。そのとき、ほかに受け手を取りに行くものが無い)
+        focusIfAsked()
     }
 
     override func viewDidMoveToWindow() {
@@ -683,7 +686,9 @@ final class TerminalContainer: NSView {
         guard wantsFocus, !SwitcherState.shared.isOpen, let window, let terminal, terminal.superview === self else { return }
         // 人の操作で手前が変わったあとか、このペインがターミナルの無いあいだに受け手を持っていた(あとから
         // ターミナルが出た)とき
-        guard store.focusHandled != focusMoves || window.firstResponder is FocusSink.SinkView else { return }
+        // 受け手が窓そのものになった(前の受け手が窓から外れた)ときも取り戻す
+        guard store.focusHandled != focusMoves || window.firstResponder is FocusSink.SinkView
+            || window.firstResponder === window else { return }
         store.focusHandled = focusMoves
         DispatchQueue.main.async { [weak self] in
             guard let self, self.terminal === terminal, terminal.window === window,
@@ -749,6 +754,12 @@ enum SelfTest {
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
         }
+        /// キーの受け手が、手前のペインのターミナルか
+        func responder() -> String {
+            let r = NSApp.windows.first { $0.isVisible }?.firstResponder
+            let mine = ws.focusedPane.map { TerminalStore.shared.view(for: $0) === r } ?? false
+            return "responder=\(r.map { String(describing: Swift.type(of: $0)) } ?? "-") focused-terminal=\(mine)"
+        }
         step(3) {
             log("SELFTEST window \(NSApp.windows.first { $0.isVisible }?.windowNumber ?? -1)")
             type("echo LEFT-ALIVE")
@@ -759,7 +770,7 @@ enum SelfTest {
             ctrlD()
         }
         step(8) {
-            log("SELFTEST closed \(ws.panes.map(\.content))")
+            log("SELFTEST closed \(ws.panes.map(\.content)) \(responder())")
             ws.newSpace()
             ws.split(.vertical)
             log("SELFTEST space2 spaces=\(ws.spaces.count) panes=\(ws.panes.count)")
@@ -768,11 +779,11 @@ enum SelfTest {
             ctrlD()
         }
         step(13) {
-            log("SELFTEST space2-one spaces=\(ws.spaces.count) panes=\(ws.panes.count)")
+            log("SELFTEST space2-one spaces=\(ws.spaces.count) panes=\(ws.panes.count) \(responder())")
             ctrlD()
         }
         step(15) {
-            log("SELFTEST space2-gone spaces=\(ws.spaces.count) current=\(ws.space.name) panes=\(ws.panes.map(\.content))")
+            log("SELFTEST space2-gone spaces=\(ws.spaces.count) current=\(ws.space.name) panes=\(ws.panes.map(\.content)) \(responder())")
             type(" BACK-IN-1")
         }
     }
@@ -806,7 +817,7 @@ extension SelfTest {
         }
         func state(_ what: String) {
             log("SELFTEST \(what) open=\(st.isOpen) query=\(st.query) selected=\(st.selected ?? "-") "
-                + "focused=\(ws.focusedPane?.content.title ?? "-") responder=\(window()?.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
+                + "focused=\(ws.focusedPane?.content.title ?? "-") responder=\(window()?.firstResponder.map { String(describing: Swift.type(of: $0)) } ?? "-")")
         }
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }

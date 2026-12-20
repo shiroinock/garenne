@@ -494,10 +494,14 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     }
 }
 
-// MARK: - ドラッグ&ドロップ(Ghostty の SurfaceView_AppKit.swift の NSDraggingDestination から)
+// MARK: - ドラッグ&ドロップ(Ghostty の SurfaceView_AppKit.swift の NSDraggingDestination から。file promise と画像の
+// データは garenne で足した)
 
 extension TerminalNSView {
-    static let dropTypes: Set<NSPasteboard.PasteboardType> = [.string, .fileURL]
+    /// 受け付けるもの:ファイルの場所(Finder など)、あとで書き出す約束(写真・メールの添付など)、画像のデータ
+    /// (Safari など)、文字
+    static let dropTypes: Set<NSPasteboard.PasteboardType> = Set(
+        [.string, .fileURL, .png, .tiff] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard let types = sender.draggingPasteboard.types, !Set(types).isDisjoint(with: Self.dropTypes) else { return [] }
@@ -505,32 +509,88 @@ extension TerminalNSView {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard let content = Self.dropText(sender.draggingPasteboard), !content.isEmpty else { return false }
+        let pb = sender.draggingPasteboard
+        // 順に見る:ファイルの場所、書き出す約束、画像のデータ、文字(Safari の画像のように、画像と一緒に URL の文字が
+        // 付いてくるものは、画像を入れる。Claude Code に画像を渡すため)
+        let files = Self.dropFiles(pb)
+        if !files.isEmpty {
+            paste(files.joined(separator: " "))
+            return true
+        }
+        // あとで書き出す約束:一時の置き場に書き出させてから、その場所を入れる
+        if let promises = pb.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver],
+           !promises.isEmpty, let dir = Self.dropDir() {
+            receive(promises, into: dir)
+            return true
+        }
+        // 画像のデータ:一時の置き場に PNG で書いてから、その場所を入れる
+        if let data = pb.data(forType: .png) ?? pb.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }),
+           let dir = Self.dropDir() {
+            let url = dir.appendingPathComponent("drop.png")
+            guard (try? data.write(to: url)) != nil else { return false }
+            paste(Self.shellEscape(url.path))
+            return true
+        }
+        let strings = (pb.pasteboardItems ?? []).compactMap { $0.string(forType: .string) }
+        if !strings.isEmpty {
+            paste(strings.joined(separator: " "))
+            return true
+        }
+        return false
+    }
+
+    /// 落とされた文を貼る。落とされた文は信用しないので、貼り付けと同じ確かめを通す(複数行なら確かめる、など)
+    private func paste(_ content: String) {
         DispatchQueue.main.async { [weak self] in
-            // 落とされた文は信用しないので、貼り付けと同じ確かめを通す(複数行なら確かめる、など)
             guard let surface = self?.surface else { return }
             content.withCString { ghostty_surface_paste_text(surface, $0, UInt(content.utf8.count)) }
         }
-        return true
     }
 
-    /// 落とされたものを、ターミナルに入れる文にする。ファイルは、シェル向けに引用した場所(いくつもあれば空白でつなぐ。
-    /// 名前に制御文字があるものは入れない)。ほかは文字のまま(Ghostty の getOpinionatedStringContents と同じ。文字は、
-    /// 貼り付けの確かめで複数行なら確かめる)
-    static func dropText(_ pb: NSPasteboard) -> String? {
-        let strings = (pb.pasteboardItems ?? []).compactMap { item -> String? in
-            if let plist = item.propertyList(forType: .fileURL),
-               let url = NSURL(pasteboardPropertyList: plist, ofType: .fileURL) as URL?, url.isFileURL {
-                // 名前に改行などの制御文字があるファイルは入れない(引用しても、打ち込まれた改行は Enter として効き、
-                // 入力中のコマンドが動いてしまう。Ghostty の containsControlCharacters の説明のとおり、断る)
-                guard !url.path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
-                    return nil
+    /// 約束をすべて書き出させてから、書き出せたものの場所を、落とされた順に空白でつないで入れる
+    private func receive(_ promises: [NSFilePromiseReceiver], into dir: URL) {
+        let queue = OperationQueue()
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var got: [Int: URL] = [:]
+        for (n, p) in promises.enumerated() {
+            group.enter()
+            p.receivePromisedFiles(atDestination: dir, options: [:], operationQueue: queue) { url, error in
+                if error == nil {
+                    lock.lock(); got[n] = url; lock.unlock()
                 }
-                return shellEscape(url.path)
+                group.leave()
             }
-            return item.string(forType: .string)
         }
-        return strings.isEmpty ? nil : strings.joined(separator: " ")
+        group.notify(queue: .main) { [weak self] in
+            let paths = got.keys.sorted().compactMap { got[$0] }.map(\.path).filter { !Self.hasControl($0) }.map(Self.shellEscape)
+            if !paths.isEmpty { self?.paste(paths.joined(separator: " ")) }
+        }
+    }
+
+    /// 落とされたものを書く一時の置き場(利用者ごとの一時フォルダの下に、落とすたびに新しく作る)
+    static func dropDir() -> URL? {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("garenne-drops", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        return (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil ? dir : nil
+    }
+
+    /// 改行などの制御文字を含むか(引用しても、打ち込まれた改行は Enter として効き、入力中のコマンドが動いてしまう。
+    /// Ghostty の containsControlCharacters の説明のとおり、そういう名前は入れない)
+    static func hasControl(_ s: String) -> Bool {
+        s.unicodeScalars.contains { $0.properties.generalCategory == .control }
+    }
+
+    /// 落とされたファイルの場所を、シェル向けに引用して返す(Ghostty の getOpinionatedStringContents のファイルの扱いと
+    /// 同じ)。名前に制御文字があるものは入れない
+    static func dropFiles(_ pb: NSPasteboard) -> [String] {
+        (pb.pasteboardItems ?? []).compactMap { item -> String? in
+            guard let plist = item.propertyList(forType: .fileURL),
+                  let url = NSURL(pasteboardPropertyList: plist, ofType: .fileURL) as URL?, url.isFileURL,
+                  !hasControl(url.path) else { return nil }
+            return shellEscape(url.path)
+        }
     }
 
     /// シェルで意味を持つ字の前に `\` を付ける(Ghostty の Ghostty.Shell.escape と同じ)
