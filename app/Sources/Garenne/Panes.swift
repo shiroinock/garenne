@@ -409,23 +409,19 @@ final class TerminalStore {
         // 持ち手とやりとりできないとき(止まった、つなげない)は、案内を読めるよう、キーを待つ。
         // セッションは、終わったあとの出力を読めるよう、キーを待つ
         if case .shell(let key) = pane.content {
-            // このペインを作る前に、ID のファイルにあった ID(前のシェルのもの。無ければ nil)
-            let before = Launch.shellPty(key)
             v.onChildExited = { [weak v] ms in
-                // 立ててすぐ終わったもの(シェルを立てられなかった、など)は、案内を読めるよう閉じない
-                // (ID のファイルに残った前のシェルの終わりを、取り違えないように)。ただし、このペインで新しく
-                // シェルを立て(ID のファイルが新しい ID に替わった)、Ctrl+D が押されていれば、人が閉じたので閉じる
-                // (終了コードは届かないので、Ctrl+D と ID で見分ける)
-                let now = Launch.shellPty(key)
-                let typedInFresh = v?.sentEOF == true && now != nil && now != before
-                guard ms >= 1000 || typedInFresh else { return }
-                // 持ち手が終わりをまだ記録していないことがあるので、Ctrl+D で閉じたときは(開き直して前のシェルに
-                // つなぎ直したペインでも)、間を延ばしながら 4 回まで確かめ直す(0.25・0.5・1・2 秒)
+                // 立ててすぐ(1 秒より前に)終わったもの(シェルを立てられなかった、など)は、案内を読めるよう閉じない
+                // (ID のファイルに残った前のシェルの終わりを、取り違えないように)。ただし Ctrl+D が押されていれば、
+                // 人が閉じたので閉じる(終了コードは届かないので、Ctrl+D で見分ける)
+                let eof = v?.sentEOF == true
+                guard ms >= 1000 || eof else { return }
+                // 持ち手が終わりをまだ記録していないことがあるので、Ctrl+D で閉じたときは、間を延ばしながら
+                // 4 回まで確かめ直す(0.25・0.5・1・2 秒)
                 func check(_ retries: [Double]) {
                     Launch.shellEnded(key) { ended in
                         if ended {
                             Workspace.shared.close(pane: pane.id)
-                        } else if v?.sentEOF == true, let wait = retries.first {
+                        } else if eof, let wait = retries.first {
                             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { check(Array(retries.dropFirst())) }
                         }
                     }

@@ -540,12 +540,16 @@ extension TerminalNSView {
             return true
         }
         let strings = (pb.pasteboardItems ?? []).compactMap { $0.string(forType: .string) }
-        // 画像のデータ:一時の置き場に PNG で書いてから、その場所を入れる。文字が付いているときは、それが URL だけ
-        // (Safari の画像など)のときに限る(Word などの文章には、描いた絵が付いてくるので、文章を入れる)
-        let onlyURLs = strings.allSatisfy { s in
-            URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(\.scheme).map { ["http", "https", "file", "data"].contains($0.lowercased()) } ?? false
+        // 画像のデータ:一時の置き場に PNG で書いてから、その場所を入れる。文字が付いているときは、それが画像を指す URL
+        // だけ(Safari の画像など)のときに限る(Word などの文章やリンクには、描いた絵が付いてくることがあるので、文字を入れる)
+        // 文字が無いか、画像を指す URL(拡張子が画像のもの、data:)だけのとき(リンクを落としたときは URL を入れる)
+        let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "svg", "avif"]
+        let onlyImageURLs = strings.allSatisfy { s in
+            guard let u = URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines)), let scheme = u.scheme?.lowercased() else { return false }
+            if scheme == "data" { return s.lowercased().hasPrefix("data:image/") }
+            return ["http", "https", "file"].contains(scheme) && imageExts.contains(u.pathExtension.lowercased())
         }
-        if onlyURLs, let data = pb.data(forType: .png) ?? pb.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }),
+        if onlyImageURLs, let data = pb.data(forType: .png) ?? pb.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }),
            let dir = Self.dropDir() {
             let url = dir.appendingPathComponent("drop.png")
             guard (try? data.write(to: url)) != nil else { return false }
@@ -569,8 +573,8 @@ extension TerminalNSView {
 
     /// 約束をすべて書き出させてから、書き出せたものの場所を、落とされた順に空白でつないで入れる。書き出しの知らせは、
     /// 約束の中のファイルごとに来るはずだが、数が合わないこともあるので、約束ごとに「ファイルの名前の数だけ来たら済み」と
-    /// し、それより多い知らせは数えない。知らせが足りないこともあるので、最後の知らせから 3 秒、次が来なければ、それまでの
-    /// 分で済ませる。1 つも知らせが来ないまま 10 分たったら、貼らない(書き残すだけ)
+    /// し、それより多い知らせは数えない。知らせが足りないこともあるので、すべての約束から知らせが来たあと、最後の知らせから
+    /// 3 秒、次が来なければ、それまでの分で済ませる。10 分たっても済まなければ、貼らない(書き残すだけ)
     private func receive(_ promises: [NSFilePromiseReceiver], into dir: URL) {
         let queue = OperationQueue()
         let lock = NSLock()
@@ -579,6 +583,8 @@ extension TerminalNSView {
         var finished = false
         // 届いた知らせの通し番号(最後の知らせから間が空いたかを見るため)
         var last = 0
+        // 1 度でも知らせが来た約束(3 秒の待ちは、すべての約束から知らせが来てから始める。遅い約束を置いていかないように)
+        var heard = Set<Int>()
         func finish() {
             lock.lock()
             guard !finished else { lock.unlock(); return }
@@ -596,7 +602,7 @@ extension TerminalNSView {
             // 約束ごとに別のフォルダに書かせる(同じ名前のファイルがぶつからないように)
             let sub = dir.appendingPathComponent(String(n), isDirectory: true)
             guard (try? FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)) != nil else {
-                lock.lock(); pending -= 1; let done = pending == 0; lock.unlock()
+                lock.lock(); pending -= 1; heard.insert(n); let done = pending == 0; lock.unlock()
                 if done { finish() }
                 continue
             }
@@ -610,10 +616,12 @@ extension TerminalNSView {
                 let done = pending == 0
                 last += 1
                 let mine = last
+                heard.insert(n)
+                let allHeard = heard.count == promises.count
                 lock.unlock()
                 if done {
                     finish()
-                } else {
+                } else if allHeard {
                     // 知らせが名前の数より少ないこともあるので、最後の知らせから 3 秒、次が来なければ、それまでの分で済ませる
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                         lock.lock(); let quiet = last == mine; lock.unlock()
@@ -625,6 +633,8 @@ extension TerminalNSView {
         // 大きな写真やビデオは書き出しに時間がかかるので、長めに待つ。期限が来たら貼らずに書き残すだけにする(遅れて
         // 貼ると、そのとき打っている文に混ざるので)
         DispatchQueue.main.asyncAfter(deadline: .now() + 600) {
+            // 約束は、済むまで持ち続ける(先に手放すと、書き出しの知らせが来ないことがある)
+            withExtendedLifetime(promises) {}
             lock.lock()
             let late = !finished
             finished = true
