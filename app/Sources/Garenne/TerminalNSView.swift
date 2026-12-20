@@ -569,13 +569,16 @@ extension TerminalNSView {
 
     /// 約束をすべて書き出させてから、書き出せたものの場所を、落とされた順に空白でつないで入れる。書き出しの知らせは、
     /// 約束の中のファイルごとに来るはずだが、数が合わないこともあるので、約束ごとに「ファイルの名前の数だけ来たら済み」と
-    /// し、それより多い知らせは数えない。10 分たっても済まなければ、貼らない(書き残すだけ)
+    /// し、それより多い知らせは数えない。知らせが足りないこともあるので、最後の知らせから 3 秒、次が来なければ、それまでの
+    /// 分で済ませる。1 つも知らせが来ないまま 10 分たったら、貼らない(書き残すだけ)
     private func receive(_ promises: [NSFilePromiseReceiver], into dir: URL) {
         let queue = OperationQueue()
         let lock = NSLock()
         var got: [(Int, Int, URL)] = []
         var pending = promises.count
         var finished = false
+        // 届いた知らせの通し番号(最後の知らせから間が空いたかを見るため)
+        var last = 0
         func finish() {
             lock.lock()
             guard !finished else { lock.unlock(); return }
@@ -601,11 +604,22 @@ extension TerminalNSView {
                 lock.lock()
                 guard seen < expected else { lock.unlock(); return }
                 if error == nil { got.append((n, seen, url)) }
-                seen += 1
+                // エラーは、その約束の終わりとして数える(残りの知らせは来ないことがある)
+                seen = error == nil ? seen + 1 : expected
                 if seen == expected { pending -= 1 }
                 let done = pending == 0
+                last += 1
+                let mine = last
                 lock.unlock()
-                if done { finish() }
+                if done {
+                    finish()
+                } else {
+                    // 知らせが名前の数より少ないこともあるので、最後の知らせから 3 秒、次が来なければ、それまでの分で済ませる
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        lock.lock(); let quiet = last == mine; lock.unlock()
+                        if quiet { finish() }
+                    }
+                }
             }
         }
         // 大きな写真やビデオは書き出しに時間がかかるので、長めに待つ。期限が来たら貼らずに書き残すだけにする(遅れて

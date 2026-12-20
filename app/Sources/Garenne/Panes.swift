@@ -419,13 +419,13 @@ final class TerminalStore {
                 let now = Launch.shellPty(key)
                 let typedInFresh = v?.sentEOF == true && now != nil && now != before
                 guard ms >= 1000 || typedInFresh else { return }
-                // 持ち手が終わりをまだ記録していないことがあるので、Ctrl+D で閉じたときは、間を延ばしながら
-                // 4 回まで確かめ直す(0.25・0.5・1・2 秒)
+                // 持ち手が終わりをまだ記録していないことがあるので、Ctrl+D で閉じたときは(開き直して前のシェルに
+                // つなぎ直したペインでも)、間を延ばしながら 4 回まで確かめ直す(0.25・0.5・1・2 秒)
                 func check(_ retries: [Double]) {
                     Launch.shellEnded(key) { ended in
                         if ended {
                             Workspace.shared.close(pane: pane.id)
-                        } else if typedInFresh, let wait = retries.first {
+                        } else if v?.sentEOF == true, let wait = retries.first {
                             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { check(Array(retries.dropFirst())) }
                         }
                     }
