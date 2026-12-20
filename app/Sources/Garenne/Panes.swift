@@ -409,10 +409,11 @@ final class TerminalStore {
         // 持ち手とやりとりできないとき(止まった、つなげない)は、案内を読めるよう、キーを待つ。
         // セッションは、終わったあとの出力を読めるよう、キーを待つ
         if case .shell(let key) = pane.content {
-            v.onChildExited = { ms in
+            v.onChildExited = { [weak v] ms in
                 // 立ててすぐ終わったもの(シェルを立てられなかった、など)は、案内を読めるよう閉じない
-                // (ID のファイルに残った前のシェルの終わりを、取り違えないように)
-                guard ms >= 1000 else { return }
+                // (ID のファイルに残った前のシェルの終わりを、取り違えないように)。ただし、このペインでキーが
+                // 打たれていれば、人が閉じた(Ctrl+D など)ので閉じる(終了コードは届かないので、キーで見分ける)
+                guard ms >= 1000 || v?.hadKeyInput == true else { return }
                 Launch.shellEnded(key) { ended in
                     if ended { Workspace.shared.close(pane: pane.id) }
                 }

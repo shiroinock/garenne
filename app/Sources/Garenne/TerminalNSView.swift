@@ -34,6 +34,9 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     /// 中のコマンドが終わったとき(引数は動いていたミリ秒。Ghostty はキーを押すまで待つ。それより先に閉じたいときに使う)
     var onChildExited: ((UInt64) -> Void)?
+    /// このターミナルでキーが打たれたか(立ててすぐ終わったのが、人が Ctrl+D で閉じたのか、立てられなかったのかを
+    /// 見分けるため)
+    private(set) var hadKeyInput = false
 
     init(command: String, workingDirectory: String?) {
         self.command = command
@@ -199,6 +202,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyDown(with event: NSEvent) {
+        hadKeyInput = true
         guard let surface else {
             interpretKeyEvents([event])
             return
@@ -513,6 +517,9 @@ extension TerminalNSView {
         let pb = sender.draggingPasteboard
         // 落とした先のペインを手前にし、キーを受けるようにする(落としたあとの Enter が、このペインに届くように)
         onFocus?()
+        // ほかのアプリから落としたときは、garenne を前に出す(落としたあとの Enter が、落とし元のアプリに届かないように)
+        NSApp.activate()
+        window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(self)
         // 順に見る:ファイルの場所、書き出す約束、画像のデータ、文字(Safari の画像のように、画像と一緒に URL の文字が
         // 付いてくるものは、画像を入れる。Claude Code に画像を渡すため)
@@ -559,7 +566,7 @@ extension TerminalNSView {
 
     /// 約束をすべて書き出させてから、書き出せたものの場所を、落とされた順に空白でつないで入れる。書き出しの知らせは、
     /// 約束の中のファイルごとに来るはずだが、数が合わないこともあるので、約束ごとに「ファイルの名前の数だけ来たら済み」と
-    /// し、それより多い知らせは数えない。30 秒たっても済まなければ、それまでに書き出せたものを入れる
+    /// し、それより多い知らせは数えない。10 分たっても済まなければ、それまでに書き出せたものを入れる
     private func receive(_ promises: [NSFilePromiseReceiver], into dir: URL) {
         let queue = OperationQueue()
         let lock = NSLock()
@@ -591,7 +598,12 @@ extension TerminalNSView {
                 if done { finish() }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { finish() }
+        // 大きな写真やビデオは書き出しに時間がかかるので、長めに待つ。期限が来たら、そのことを書き残す
+        DispatchQueue.main.asyncAfter(deadline: .now() + 600) {
+            lock.lock(); let late = !finished && pending > 0; lock.unlock()
+            if late { NSLog("garenne: 落とされたものの書き出しが 10 分で済まなかった。書き出せた分だけ入れる(\(dir.path))") }
+            finish()
+        }
     }
 
     /// 落とされたものを書く一時の置き場(利用者ごとの一時フォルダの下に、落とすたびに新しく作る)
@@ -604,8 +616,11 @@ extension TerminalNSView {
 
     /// 改行などの制御文字を含むか(引用しても、打ち込まれた改行は Enter として効き、入力中のコマンドが動いてしまう。
     /// Ghostty の containsControlCharacters の説明のとおり、そういう名前は入れない)
+    /// 表示の向きを変える字(U+202E など)や、行・段落の区切り(U+2028・U+2029)も、見た目をごまかせるので入れない
     static func hasControl(_ s: String) -> Bool {
-        s.unicodeScalars.contains { $0.properties.generalCategory == .control }
+        s.unicodeScalars.contains {
+            [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+        }
     }
 
     /// 落とされたファイルの場所を、シェル向けに引用して返す(Ghostty の getOpinionatedStringContents のファイルの扱いと
