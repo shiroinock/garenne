@@ -328,6 +328,7 @@ open app/build/Garenne.app
 - Finder や Dock から立ち上げたとき(`TERM` が無いとき)は、対話のログインシェル(`SHELL` を `-l -i` で)の環境を引いて使う(launchd から立ち上がったアプリの PATH には、Nix や Homebrew で入れたものが無く、シェルの設定で入れる環境変数も無いので。画面が立てる本体も、この環境でエージェントを立てる)。ターミナルの名残(`TERM`・`SHLVL`・`PWD` など)と端末から決まるもの(`GPG_TTY` など)、`_` で始まるもの(シェルの初期化の「もう済んだ」の印が多く、受け継ぐとペインのシェルが nix-darwin などの設定を飛ばすので)、`GARENNE_*`・`STARSHIP_*`・`P9K_*` は引かない。引くのに5秒より長くかかったり、引けなかったりすれば、`.zshrc` を読まないログインシェル(`-l`)で引き直し(2秒まで)、それでもだめなら標準エラーとシステムのログに書いて、そのままの環境で動く。期限が来たシェルは、そのシェルが立てた子ごと止める。引くあいだ(合わせて7秒まで)、窓が出るのを待たせる。
 - `.app` として立ち上げたときは、作業フォルダが `/` ならホームに移る(ペインのシェルがホームで立つように)。
 - 署名はアドホック(この Mac で動かすだけ)。
+- アイコンは `app/Icon/AppIcon.png`(角を丸めて影を付けた 1024px)から、macOS の `sips`・`iconutil` で `.icns` を作って入れる。元の絵は `app/Icon/artwork.png`(Codex の画像生成で作った。うさぎの巣穴が集まった丘)。
 
 - 持ち手は、`GARENNE_PTY` で指した場所、無ければ `PATH`、無ければこのリポジトリの `result/bin/garenne-pty` から探す。見つからなければ、ターミナルに案内を出す。
 - テーマ・シェルの統合・terminfo は、libghostty と同じ固定した版のビルドのリソースを使う(`scripts/ghosttykit.sh` が `$XDG_DATA_HOME/garenne/ghostty/v1.4.0/share` に置く。`GHOSTTY_RESOURCES_DIR` で変えられる)。Ghostty の設定の `initial-command` は効かない(いつも持ち手につなぐ)。
