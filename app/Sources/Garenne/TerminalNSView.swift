@@ -3,9 +3,12 @@
 // キーと IME の扱いは、Ghostty の macOS アプリ(MIT License、Copyright (c) 2024 Mitchell Hashimoto,
 // Ghostty contributors)の SurfaceView_AppKit.swift と NSEvent+Extension.swift から、試作に要る分だけ移した。
 // https://github.com/ghostty-org/ghostty/tree/v1.4.0/macos/Sources/Ghostty
+// ドラッグ&ドロップは、同じ版の SurfaceView_AppKit.swift(NSDraggingDestination)、Ghostty.Shell.swift(escape)、
+// Helpers/Extensions/NSPasteboard+Extension.swift(getOpinionatedStringContents)から移した。
 // Ghostty のライセンスの全文は app/ThirdParty/ghostty/LICENSE にある。
 
 import AppKit
+import UniformTypeIdentifiers
 import GhosttyKit
 
 final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
@@ -31,6 +34,9 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     /// 中のコマンドが終わったとき(引数は動いていたミリ秒。Ghostty はキーを押すまで待つ。それより先に閉じたいときに使う)
     var onChildExited: ((UInt64) -> Void)?
+    /// このターミナルで Ctrl+D が押されたか(立ててすぐ終わったのが、人が Ctrl+D で閉じたのか、立てられなかったのかを
+    /// 見分けるため。ほかのキーは数えない。打ち始めただけで、立てられなかったシェルの案内を消さないように)
+    private(set) var sentEOF = false
 
     init(command: String, workingDirectory: String?) {
         self.command = command
@@ -78,6 +84,8 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
                 return ghostty_surface_new(app, &cfg)
             }
         }
+        // ファイルや文字を、ターミナルに落とせるようにする
+        registerForDraggedTypes(Array(Self.dropTypes))
         // 大きさを伝えるまでのあいだ、前の絵を引き伸ばさずに左上に置く
         layer?.contentsGravity = .topLeft
         updateSize()
@@ -194,6 +202,10 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.intersection([.shift, .control, .option, .command]) == .control,
+           event.charactersIgnoringModifiers?.lowercased() == "d" || event.keyCode == 2 /* kVK_ANSI_D(ロシア語などの配列でも) */ {
+            sentEOF = true
+        }
         guard let surface else {
             interpretKeyEvents([event])
             return
@@ -487,5 +499,184 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         let mods = ghostty_input_scroll_mods_t(
             (event.hasPreciseScrollingDeltas ? 1 : 0) | (Int32(momentum.rawValue) << 1))
         ghostty_surface_mouse_scroll(surface, x, y, mods)
+    }
+}
+
+// MARK: - ドラッグ&ドロップ(Ghostty の SurfaceView_AppKit.swift の NSDraggingDestination から。file promise と画像の
+// データは garenne で足した)
+
+extension TerminalNSView {
+    /// 受け付けるもの:ファイルの場所(Finder など)、あとで書き出す約束(写真・メールの添付など)、画像のデータ
+    /// (Safari など)、文字
+    static let dropTypes: Set<NSPasteboard.PasteboardType> = Set(
+        [.string, .fileURL, .png, .tiff] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard let types = sender.draggingPasteboard.types, !Set(types).isDisjoint(with: Self.dropTypes) else { return [] }
+        return .copy
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let pb = sender.draggingPasteboard
+        // 落とした先のペインを手前にし、キーを受けるようにする(落としたあとの Enter が、このペインに届くように)
+        onFocus?()
+        // ほかのアプリから落としたときは、garenne を前に出す(落としたあとの Enter が、落とし元のアプリに届かないように)
+        NSApp.activate()
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(self)
+        // 順に見る:ファイルの場所、書き出す約束、画像のデータ、文字(Safari の画像のように、画像と一緒に URL の文字が
+        // 付いてくるものは、画像を入れる。Claude Code に画像を渡すため)
+        // ファイルの場所が1つでもあれば、ここで終える(名前に制御文字があってはじいたものを、文字として入れないように)
+        if pb.canReadItem(withDataConformingToTypes: [UTType.fileURL.identifier]) {
+            let files = Self.dropFiles(pb)
+            guard !files.isEmpty else { return false }
+            paste(files.joined(separator: " "))
+            return true
+        }
+        // あとで書き出す約束:一時の置き場に書き出させてから、その場所を入れる
+        if let promises = pb.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver],
+           !promises.isEmpty, let dir = Self.dropDir() {
+            receive(promises, into: dir)
+            return true
+        }
+        let strings = (pb.pasteboardItems ?? []).compactMap { $0.string(forType: .string) }
+        // 画像のデータ:一時の置き場に PNG で書いてから、その場所を入れる。文字が付いているときは、それが URL だけ
+        // (Safari の画像など)のときに限る(Word などの文章には、描いた絵が付いてくるので、文章を入れる)
+        // 文字が無いか、URL だけのとき(画像の URL には拡張子の無いものが多いので、拡張子では見ない。ブラウザでリンクを
+        // 引いたときの絵は、ふつう貼り付けの中身には入らないので、画像のデータがあれば画像を落としたとみなす)
+        let onlyURLs = strings.allSatisfy { s in
+            URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(\.scheme)
+                .map { ["http", "https", "file", "data"].contains($0.lowercased()) } ?? false
+        }
+        if onlyURLs, let data = pb.data(forType: .png) ?? pb.data(forType: .tiff).flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }),
+           let dir = Self.dropDir() {
+            let url = dir.appendingPathComponent("drop.png")
+            guard (try? data.write(to: url)) != nil else { return false }
+            paste(Self.shellEscape(url.path))
+            return true
+        }
+        if !strings.isEmpty {
+            paste(strings.joined(separator: " "))
+            return true
+        }
+        return false
+    }
+
+    /// 落とされた文を貼る。落とされた文は信用しないので、貼り付けと同じ確かめを通す(複数行なら確かめる、など)
+    private func paste(_ content: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let surface = self?.surface else { return }
+            content.withCString { ghostty_surface_paste_text(surface, $0, UInt(content.utf8.count)) }
+        }
+    }
+
+    /// 約束をすべて書き出させてから、書き出せたものの場所を、落とされた順に空白でつないで入れる。書き出しの知らせは、
+    /// 約束の中のファイルごとに来るはずだが、数が合わないこともあるので、約束ごとに「ファイルの名前の数だけ来たら済み」と
+    /// し、それより多い知らせは数えない。知らせが足りないこともあるので、すべての約束から知らせが来たあと、最後の知らせから
+    /// 30 秒、次が来なければ、それまでの分で済ませる。10 分たっても済まなければ、貼らない(書き残すだけ)
+    private func receive(_ promises: [NSFilePromiseReceiver], into dir: URL) {
+        let queue = OperationQueue()
+        let lock = NSLock()
+        var got: [(Int, Int, URL)] = []
+        var pending = promises.count
+        var finished = false
+        // 届いた知らせの通し番号(最後の知らせから間が空いたかを見るため)
+        var last = 0
+        // 1 度でも知らせが来た約束(3 秒の待ちは、すべての約束から知らせが来てから始める。遅い約束を置いていかないように)
+        var heard = Set<Int>()
+        func finish() {
+            lock.lock()
+            guard !finished else { lock.unlock(); return }
+            finished = true
+            let paths = got.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2.path).filter { !Self.hasControl($0) }
+                .map(Self.shellEscape)
+            lock.unlock()
+            DispatchQueue.main.async { [weak self] in
+                if !paths.isEmpty { self?.paste(paths.joined(separator: " ")) }
+            }
+        }
+        for (n, p) in promises.enumerated() {
+            let expected = max(1, p.fileNames.count)
+            var seen = 0
+            // 約束ごとに別のフォルダに書かせる(同じ名前のファイルがぶつからないように)
+            let sub = dir.appendingPathComponent(String(n), isDirectory: true)
+            guard (try? FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)) != nil else {
+                lock.lock(); pending -= 1; heard.insert(n); let done = pending == 0; lock.unlock()
+                if done { finish() }
+                continue
+            }
+            p.receivePromisedFiles(atDestination: sub, options: [:], operationQueue: queue) { url, error in
+                lock.lock()
+                guard seen < expected else { lock.unlock(); return }
+                if error == nil { got.append((n, seen, url)) }
+                // エラーは、その約束の終わりとして数える(残りの知らせは来ないことがある)
+                seen = error == nil ? seen + 1 : expected
+                if seen == expected { pending -= 1 }
+                let done = pending == 0
+                last += 1
+                let mine = last
+                heard.insert(n)
+                let allHeard = heard.count == promises.count
+                lock.unlock()
+                if done {
+                    finish()
+                } else if allHeard {
+                    // 知らせが名前の数より少ないこともあるので、最後の知らせから 30 秒、次が来なければ、それまでの分で済ませる
+                    // (Live Photo の動画のように、同じ約束の中で書き出しに時間のかかるものを、置いていかないように長めに)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                        lock.lock(); let quiet = last == mine; lock.unlock()
+                        if quiet { finish() }
+                    }
+                }
+            }
+        }
+        // 大きな写真やビデオは書き出しに時間がかかるので、長めに待つ。期限が来たら貼らずに書き残すだけにする(遅れて
+        // 貼ると、そのとき打っている文に混ざるので)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 600) {
+            // 約束は、済むまで持ち続ける(先に手放すと、書き出しの知らせが来ないことがある)
+            withExtendedLifetime(promises) {}
+            lock.lock()
+            let late = !finished
+            finished = true
+            lock.unlock()
+            if late { NSLog("garenne: 落とされたものの書き出しが 10 分で済まなかったので、貼らない(\(dir.path))") }
+        }
+    }
+
+    /// 落とされたものを書く一時の置き場(利用者ごとの一時フォルダの下に、落とすたびに新しく作る)
+    static func dropDir() -> URL? {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("garenne-drops", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        return (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil ? dir : nil
+    }
+
+    /// 改行などの制御文字を含むか(引用しても、打ち込まれた改行は Enter として効き、入力中のコマンドが動いてしまう。
+    /// Ghostty の containsControlCharacters の説明のとおり、そういう名前は入れない)
+    /// 表示の向きを変える字(U+202E など)や、行・段落の区切り(U+2028・U+2029)も、見た目をごまかせるので入れない
+    static func hasControl(_ s: String) -> Bool {
+        s.unicodeScalars.contains {
+            [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+        }
+    }
+
+    /// 落とされたファイルの場所を、シェル向けに引用して返す(Ghostty の getOpinionatedStringContents のファイルの扱いと
+    /// 同じ)。名前に制御文字があるものは入れない
+    static func dropFiles(_ pb: NSPasteboard) -> [String] {
+        (pb.pasteboardItems ?? []).compactMap { item -> String? in
+            guard let plist = item.propertyList(forType: .fileURL),
+                  let url = NSURL(pasteboardPropertyList: plist, ofType: .fileURL) as URL?, url.isFileURL,
+                  !hasControl(url.path) else { return nil }
+            return shellEscape(url.path)
+        }
+    }
+
+    /// シェルで意味を持つ字の前に `\` を付ける(Ghostty の Ghostty.Shell.escape と同じ)
+    static func shellEscape(_ str: String) -> String {
+        var result = str
+        for char in "\\ ()[]{}<>\"'`!#$&;|*?\t" {
+            result = result.replacingOccurrences(of: String(char), with: "\\\(char)")
+        }
+        return result
     }
 }

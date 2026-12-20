@@ -409,13 +409,24 @@ final class TerminalStore {
         // 持ち手とやりとりできないとき(止まった、つなげない)は、案内を読めるよう、キーを待つ。
         // セッションは、終わったあとの出力を読めるよう、キーを待つ
         if case .shell(let key) = pane.content {
-            v.onChildExited = { ms in
-                // 立ててすぐ終わったもの(シェルを立てられなかった、など)は、案内を読めるよう閉じない
-                // (ID のファイルに残った前のシェルの終わりを、取り違えないように)
-                guard ms >= 1000 else { return }
-                Launch.shellEnded(key) { ended in
-                    if ended { Workspace.shared.close(pane: pane.id) }
+            v.onChildExited = { [weak v] ms in
+                // 立ててすぐ(1 秒より前に)終わったもの(シェルを立てられなかった、など)は、案内を読めるよう閉じない
+                // (ID のファイルに残った前のシェルの終わりを、取り違えないように)。ただし Ctrl+D が押されていれば、
+                // 人が閉じたので閉じる(終了コードは届かないので、Ctrl+D で見分ける)
+                let eof = v?.sentEOF == true
+                guard ms >= 1000 || eof else { return }
+                // 持ち手が終わりをまだ記録していないことがあるので、Ctrl+D で閉じたときは、間を延ばしながら
+                // 4 回まで確かめ直す(0.25・0.5・1・2 秒)
+                func check(_ retries: [Double]) {
+                    Launch.shellEnded(key) { ended in
+                        if ended {
+                            Workspace.shared.close(pane: pane.id)
+                        } else if eof, let wait = retries.first {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { check(Array(retries.dropFirst())) }
+                        }
+                    }
                 }
+                check([0.25, 0.5, 1, 2])
             }
         }
         let id = pane.id
@@ -622,9 +633,10 @@ struct TerminalHost: NSViewRepresentable {
     func makeNSView(context: Context) -> TerminalContainer { TerminalContainer() }
 
     func updateNSView(_ c: TerminalContainer, context: Context) {
-        c.show(TerminalStore.shared.view(for: pane), pane: pane.id)
+        // 載せ替え(show → adopt)の中でも受け手を取るかを確かめるので、手前かどうかを先に入れる
         c.wantsFocus = wantsFocus
         c.focusMoves = focusMoves
+        c.show(TerminalStore.shared.view(for: pane), pane: pane.id)
         c.focusIfAsked()
     }
 }
@@ -666,6 +678,10 @@ final class TerminalContainer: NSView {
         v.autoresizingMask = [.width, .height]
         if v.superview !== self { addSubview(v) }
         terminal = v
+        // 載せ替えたあとにも、受け手を取るかを確かめる(分割が1枚にまとまると、残ったペインの器は作り直され、
+        // ターミナルは古い器が窓から外れたときに載せ替わる。そのとき、ほかに受け手を取りに行くものが無い。
+        // 載せ替えで前の受け手が窓から外れ、受け手が窓そのものになったときも取り戻す)
+        focusIfAsked(afterAdopt: true)
     }
 
     override func viewDidMoveToWindow() {
@@ -676,14 +692,17 @@ final class TerminalContainer: NSView {
     }
 
     /// 手前のペインで、人の操作で手前が変わったあとなら、キーの受け手を取る
-    func focusIfAsked() {
+    func focusIfAsked(afterAdopt: Bool = false) {
         let store = TerminalStore.shared
         // 切り替えの画面が開いているあいだは取らない(あとからつながったターミナルが、検索欄からキーを奪わないように。
         // 閉じるときに手前のペインへ受け手を戻す)
         guard wantsFocus, !SwitcherState.shared.isOpen, let window, let terminal, terminal.superview === self else { return }
         // 人の操作で手前が変わったあとか、このペインがターミナルの無いあいだに受け手を持っていた(あとから
         // ターミナルが出た)とき
-        guard store.focusHandled != focusMoves || window.firstResponder is FocusSink.SinkView else { return }
+        // 載せ替えたときに限り、受け手が窓そのものになった(前の受け手が窓から外れた)ときも取り戻す(ふだんの描き直しで、
+        // 人がよそへ移した受け手を取り返さないように)
+        guard store.focusHandled != focusMoves || window.firstResponder is FocusSink.SinkView
+            || (afterAdopt && window.firstResponder === window) else { return }
         store.focusHandled = focusMoves
         DispatchQueue.main.async { [weak self] in
             guard let self, self.terminal === terminal, terminal.window === window,
@@ -749,6 +768,12 @@ enum SelfTest {
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
         }
+        /// キーの受け手が、手前のペインのターミナルか
+        func responder() -> String {
+            let r = NSApp.windows.first { $0.isVisible }?.firstResponder
+            let mine = ws.focusedPane.map { TerminalStore.shared.view(for: $0) === r } ?? false
+            return "responder=\(r.map { String(describing: Swift.type(of: $0)) } ?? "-") focused-terminal=\(mine)"
+        }
         step(3) {
             log("SELFTEST window \(NSApp.windows.first { $0.isVisible }?.windowNumber ?? -1)")
             type("echo LEFT-ALIVE")
@@ -759,7 +784,7 @@ enum SelfTest {
             ctrlD()
         }
         step(8) {
-            log("SELFTEST closed \(ws.panes.map(\.content))")
+            log("SELFTEST closed \(ws.panes.map(\.content)) \(responder())")
             ws.newSpace()
             ws.split(.vertical)
             log("SELFTEST space2 spaces=\(ws.spaces.count) panes=\(ws.panes.count)")
@@ -768,11 +793,11 @@ enum SelfTest {
             ctrlD()
         }
         step(13) {
-            log("SELFTEST space2-one spaces=\(ws.spaces.count) panes=\(ws.panes.count)")
+            log("SELFTEST space2-one spaces=\(ws.spaces.count) panes=\(ws.panes.count) \(responder())")
             ctrlD()
         }
         step(15) {
-            log("SELFTEST space2-gone spaces=\(ws.spaces.count) current=\(ws.space.name) panes=\(ws.panes.map(\.content))")
+            log("SELFTEST space2-gone spaces=\(ws.spaces.count) current=\(ws.space.name) panes=\(ws.panes.map(\.content)) \(responder())")
             type(" BACK-IN-1")
         }
     }
@@ -806,7 +831,7 @@ extension SelfTest {
         }
         func state(_ what: String) {
             log("SELFTEST \(what) open=\(st.isOpen) query=\(st.query) selected=\(st.selected ?? "-") "
-                + "focused=\(ws.focusedPane?.content.title ?? "-") responder=\(window()?.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
+                + "focused=\(ws.focusedPane?.content.title ?? "-") responder=\(window()?.firstResponder.map { String(describing: Swift.type(of: $0)) } ?? "-")")
         }
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
