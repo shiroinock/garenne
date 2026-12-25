@@ -199,7 +199,7 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     // それで立たなければ(壊れている、など)、呼んだ garenne で立て直す
     let me = std::env::current_exe()?;
     let mut tries = vec![];
-    if let Some(p) = crate::session::garenne_for_core(data)
+    if let Some(p) = crate::session::garenne_for_core_noisy(data)
         && p != me
     {
         tries.push(p);
