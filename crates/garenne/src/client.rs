@@ -71,7 +71,64 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
         bail!("記録のファイルが自分の普通のファイルでない: {}", log_path.display());
     }
-    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    // 画面が決めた今の garenne で立てる(古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように)。
+    // それで立たなければ(壊れている、など)、呼んだ garenne で立て直す
+    let me = std::env::current_exe()?;
+    let mut tries = vec![];
+    if let Some(p) = crate::session::garenne_for_core(data)
+        && p != me
+    {
+        tries.push(p);
+    }
+    tries.push(me);
+    let last = tries.len() - 1;
+    for (n, exe) in tries.into_iter().enumerate() {
+        let mut child = match spawn_server(&exe, sock, data, &log) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("garenne: {} で本体を立てられない: {e:#}", exe.display());
+                continue;
+            }
+        };
+        // 立ち上がるのを 30 秒まで待つ。子が終わっても、5 秒は待ち続ける(同時に立てたほかの呼び手の本体が、データの
+        // 置き場を取って立ち上がる途中のことがある。負けた子はすぐ終わるので)
+        let mut up = false;
+        let mut left = 300;
+        while left > 0 {
+            if UnixStream::connect(sock).await.is_ok() {
+                up = true;
+                break;
+            }
+            if left > 50 && matches!(child.try_wait(), Ok(Some(_))) {
+                left = 50;
+            }
+            left -= 1;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let alive = matches!(child.try_wait(), Ok(None));
+        // 次の garenne に移るのは、子が終わったときだけ(遅いだけの今の garenne を止めて、古い版で立てないように)。
+        // 動いたまま立ち上がらなければ、ここで諦める。今の garenne の子は止める(固まったものを残さないように)。
+        // 最後の garenne は止めない(遅いだけなら、あとで立ち上がる。これまでと同じ)
+        if !up && alive && n < last {
+            eprintln!("garenne: {} の本体が 30 秒で立ち上がらないので止める", exe.display());
+            let _ = child.kill();
+        }
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        if up {
+            return Ok(());
+        }
+        if alive {
+            break;
+        }
+    }
+    bail!("本体が立ち上がらない(記録: {})", log_path.display())
+}
+
+/// `exe serve` を別のセッション(setsid)で立てる。立ち上がるのは待たない(終わるのを見るため、子を返す)
+fn spawn_server(exe: &Path, sock: &Path, data: &Path, log: &std::fs::File) -> Result<std::process::Child> {
+    let mut cmd = std::process::Command::new(exe);
     // 本体は長く生きるので、呼んだ人の作業フォルダを使い続けない
     cmd.current_dir("/")
         .arg("serve")
@@ -85,7 +142,7 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
         .env_remove("GARENNE_STATUS_TOKEN")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log);
+        .stderr(log.try_clone()?);
     // シェルのペインから立てても、本体にはラッパーの印を受け継がせない(本体が呼ぶ `codex queue` がラッパーを通って、
     // ペインのエージェントとして届け出ないように)
     let mut pane: std::collections::BTreeMap<String, String> = std::env::vars_os()
@@ -111,15 +168,5 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
             Ok(())
         });
     }
-    let mut child = cmd.spawn().context("本体を立てられない")?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    for _ in 0..50 {
-        if UnixStream::connect(sock).await.is_ok() {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    bail!("本体が立ち上がらない(記録: {})", log_path.display())
+    cmd.spawn().context("本体を立てられない")
 }
