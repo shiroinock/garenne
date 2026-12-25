@@ -148,7 +148,11 @@ enum Cmd {
     },
     /// シェルのペインを立てる前に、claude・codex のラッパーを用意し、シェルに渡す環境を1行の JSON で出す(画面が使う)
     #[command(hide = true)]
-    ShellSetup,
+    ShellSetup {
+        /// この garenne を今のものにする(本体を立てるときも、セッションの PATH もこれを使う)。包んだ画面が付ける
+        #[arg(long)]
+        current: bool,
+    },
     /// PTY の持ち手として動く(試験で、garenne-pty の代わりに使う)
     #[command(hide = true)]
     PtyServe,
@@ -405,8 +409,12 @@ async fn run() -> Result<()> {
     match &cli.cmd {
         Cmd::Serve => return server::serve(&sock, data).await,
         Cmd::PtyServe => return garenne_pty::server::serve(&garenne_pty::socket_path()).await,
-        Cmd::ShellSetup => {
-            let env = garenne::wrap::setup(&data, &std::env::current_exe()?)?;
+        Cmd::ShellSetup { current } => {
+            let exe = std::env::current_exe()?;
+            if *current {
+                garenne::session::claim_garenne_bin(&data, &exe)?;
+            }
+            let env = garenne::wrap::setup(&data, &exe)?;
             println!("{}", serde_json::to_string(&env)?);
             return Ok(());
         }
@@ -502,7 +510,7 @@ async fn run() -> Result<()> {
     }
     client::ensure_server(&sock, &data).await?;
     match cli.cmd {
-        Cmd::Serve | Cmd::Codex { .. } | Cmd::PtyServe | Cmd::ShellSetup | Cmd::Status { .. } => unreachable!(),
+        Cmd::Serve | Cmd::Codex { .. } | Cmd::PtyServe | Cmd::ShellSetup { .. } | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
             // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が
             // 付くので、違う置き場の本体なら断られる(画面が別の置き場の本体のセッションを止めたりしないように)

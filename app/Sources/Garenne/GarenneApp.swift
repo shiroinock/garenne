@@ -159,10 +159,12 @@ enum Launch {
 
     /// シェルに渡す環境(`/usr/bin/env K=V …`)。人がシェルで打った `claude`・`codex` を garenne のラッパーに通し、
     /// mod や hook を付けて立てるため(`garenne shell-setup` がラッパーを用意し、差し替える環境を返す)。
-    /// garenne が見つからない・用意できないときは、何も足さない(シェルはそのまま使える)
+    /// garenne が見つからない・用意できないときは、何も足さない(シェルはそのまま使える)。包んだ画面(.app)は、自分の
+    /// garenne を今のものにする(本体を立てるのも、セッションの PATH もそれになる。リポジトリから立てた開発版の画面は、
+    /// 今のものを差し替えない)
     private static func shellEnv(shell: String) -> [String] {
         guard let garenne = binary("garenne", envKey: "GARENNE_BIN"),
-              let out = run(garenne, ["shell-setup"]),
+              let out = run(garenne, ["shell-setup"] + (Bundle.main.bundleURL.pathExtension == "app" ? ["--current"] : [])),
               let env = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: String] else { return [] }
         // ZDOTDIR の差し替えは zsh のときだけ(ほかのシェルには、PATH の先頭に置くだけ)
         let zsh = (shell as NSString).lastPathComponent == "zsh"

@@ -514,19 +514,41 @@ pub fn agent_args(
 }
 
 /// `garenne` だけを置いたフォルダ(`<データの置き場>/bin`)を用意して返す。子の PATH の先頭に置く
-/// (本体のあるフォルダを置くと、Nix のプロファイルのような共用のフォルダで、ほかのコマンドまで先に来るので)
+/// (本体のあるフォルダを置くと、Nix のプロファイルのような共用のフォルダで、ほかのコマンドまで先に来るので)。
+/// 中の `garenne` は「今の garenne」で、本体もこれで立てる([`current_garenne`])。差し替えるのは画面だけ
+/// ([`claim_garenne_bin`])で、ここでは、まだ無いか、指す先が消えたときだけ `exe` を指させる(古い版のラッパーや
+/// 本体が、新しい版を指していたのを古い版に戻さないように)
 pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
+    link_garenne_bin(data, exe, false)
+}
+
+/// `<データの置き場>/bin/garenne` を `exe` に差し替える(画面が、自分の使う garenne を今のものにする)
+pub fn claim_garenne_bin(data: &Path, exe: &Path) -> Result<PathBuf> {
+    link_garenne_bin(data, exe, true)
+}
+
+fn link_garenne_bin(data: &Path, exe: &Path, claim: bool) -> Result<PathBuf> {
     let dir = data.join("bin");
     garenne_pty::create_private_dir(&dir)?;
     let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
     let link = dir.join("garenne");
-    if std::fs::read_link(&link).ok().as_deref() != Some(target.as_path()) {
+    let keep = std::fs::read_link(&link).ok().as_deref() == Some(target.as_path())
+        || (!claim && current_garenne(data).is_some());
+    if !keep {
         let tmp = dir.join(format!(".garenne.{}", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         std::os::unix::fs::symlink(&target, &tmp)?;
         std::fs::rename(&tmp, &link)?;
     }
     Ok(dir)
+}
+
+/// 今の garenne(`<データの置き場>/bin/garenne` が指す先)。無いか、指す先が消えた・実行できないときは None
+pub fn current_garenne(data: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = data.join("bin").join("garenne").canonicalize().ok()?;
+    let m = std::fs::metadata(&p).ok()?;
+    (m.is_file() && m.permissions().mode() & 0o111 != 0).then_some(p)
 }
 
 /// 子の環境:呼んだ人の環境から認証の変数とエージェントの印を外し、garenne のセッションの印を入れる。
@@ -806,5 +828,40 @@ mod tests {
         assert_eq!(env["PATH"], "/usr/bin");
         assert!(!env.contains_key("GARENNE_WRAP_DIR") && !env.contains_key("GARENNE_CLI_DIR"));
         assert_eq!(env["HOME"], "/h");
+    }
+
+    #[test]
+    fn only_the_screen_replaces_the_current_garenne() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp("current");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = dir.join("data");
+        let exe = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p.canonicalize().unwrap()
+        };
+        let (new, old) = (exe("new"), exe("old"));
+        assert_eq!(current_garenne(&data), None);
+        // まだ無ければ、だれが書いてもよい
+        garenne_bin_dir(&data, &new).unwrap();
+        assert_eq!(current_garenne(&data), Some(new.clone()));
+        // 古い版のラッパーや本体は、今のものを戻さない
+        garenne_bin_dir(&data, &old).unwrap();
+        assert_eq!(current_garenne(&data), Some(new.clone()));
+        // 画面は差し替える
+        claim_garenne_bin(&data, &old).unwrap();
+        assert_eq!(current_garenne(&data), Some(old.clone()));
+        // 指す先が消えたら、次に書いたものを指す
+        std::fs::remove_file(&old).unwrap();
+        assert_eq!(current_garenne(&data), None);
+        garenne_bin_dir(&data, &new).unwrap();
+        assert_eq!(current_garenne(&data), Some(new.clone()));
+        // 実行できないものは今のものにしない
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(current_garenne(&data), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

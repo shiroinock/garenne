@@ -237,7 +237,7 @@ fn exe_key(exe: &str) -> String {
 
 /// Nix の wrapProgram が包んだもの(`<bin>/.garenne-wrapped`)なら、包んだ側(`<bin>/garenne`)を返す(包んだ側が足す
 /// PATH の git・gh などを、ラッパーから呼んだときにも受け継ぐように)。そうでなければ、そのまま
-fn nix_wrapper(exe: &Path) -> std::path::PathBuf {
+pub(crate) fn nix_wrapper(exe: &Path) -> std::path::PathBuf {
     let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if let Some(inner) = name.strip_prefix('.').and_then(|n| n.strip_suffix("-wrapped"))
         && let Some(dir) = exe.parent()

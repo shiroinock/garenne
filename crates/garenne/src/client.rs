@@ -71,7 +71,13 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
         bail!("記録のファイルが自分の普通のファイルでない: {}", log_path.display());
     }
-    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    // 今の garenne で立てる(古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように)。Nix の包みの
+    // 中身を指していれば、包みの方で立てる(包みが足す PATH を、その版のものにするため)
+    let exe = match crate::session::current_garenne(data) {
+        Some(p) => crate::wrap::nix_wrapper(&p),
+        None => std::env::current_exe()?,
+    };
+    let mut cmd = std::process::Command::new(exe);
     // 本体は長く生きるので、呼んだ人の作業フォルダを使い続けない
     cmd.current_dir("/")
         .arg("serve")

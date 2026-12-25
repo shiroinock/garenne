@@ -33,7 +33,7 @@ garenne inbox --peek --session lead              # 済ませずに、済んで�
 - `--to-role` は、その役(`desk`・`lead`・`implement`・`review`)を持つ、止まっていないセッションがちょうど1つのときだけ置く。無いか、2つ以上あれば断る(取り違えて置かないように。そのときは `--to` で ID を指す)。前の版の本体は、この頼みを読めずに断る。
 - `inbox` は、返すことと済んだとすることを一度にする。返す途中で本体が落ちると、その知らせは済んだことになる。
 - 呼び手のセッションは `GARENNE_SESSION_ID` で渡す(本体がセッションを起動するときに入れる)。無ければ人の CLI として受け、送り手は `human` になる。報告(`report`)と質問(`question`)は、ID が無ければ断る。これは宛て先を取り違えないための印で、偽りを防ぐものではない。
-- 本体が動いていなければ、CLI が別のセッション(`setsid`)で立てる。ソケットは `$XDG_RUNTIME_DIR/garenne/core.sock`(無ければ `$XDG_STATE_HOME`、`~/.local/state` の下)。`GARENNE_CORE_SOCK` で変えられる。
+- 本体が動いていなければ、CLI が別のセッション(`setsid`)で立てる。立てるのは、呼んだ `garenne` ではなく、今の `garenne`(`<データの置き場>/bin/garenne` が指すもの)。今の `garenne` は、包んだ画面(Garenne.app)がシェルのペインを立てるたびに自分のものに差し替える(`garenne shell-setup --current`)。ほかの `garenne` は、まだ無いか指す先が消えたときだけ書く(更新したあとに、古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように)。ソケットは `$XDG_RUNTIME_DIR/garenne/core.sock`(無ければ `$XDG_STATE_HOME`、`~/.local/state` の下)。`GARENNE_CORE_SOCK` で変えられる。
 - 記録は `$XDG_DATA_HOME/garenne/inbox/<セッション>.jsonl`(`GARENNE_DATA_DIR` で変えられる)。1行ずつ追記して同期し、途中で切れた最後の行は、次に読み直すときに切り詰める。本体は1台に1つで、データの置き場で鍵を取る(取れなければ、2つ目は断って終わる)。データの置き場とソケットの場所の両方を変えると、別の本体として動く(試験用など。知らせは混ざらない)。
 - `inbox --peek` は、人(セッションの外の CLI と画面)と宛て先自身だけが使える。済んだことにはしない。
 - まだ無いもの:人が画面で済ませる道。

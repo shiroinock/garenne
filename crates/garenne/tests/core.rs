@@ -1991,3 +1991,37 @@ fn leads_and_the_desk_record_decisions_and_anyone_can_look_them_up() {
     assert_eq!(after.len(), 2);
     assert_eq!(std::fs::read_to_string(&index).unwrap().lines().count(), 2);
 }
+
+#[test]
+fn core_is_started_with_the_current_garenne() {
+    use std::os::unix::fs::PermissionsExt;
+    // 古い版の CLI から呼ばれても、画面が決めた今の garenne(<データの置き場>/bin/garenne)で本体を立てる
+    let dir = std::env::temp_dir().join(format!("garenne-current-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("data/bin")).unwrap();
+    let current = dir.join("current");
+    std::fs::write(
+        &current,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = serve ] && echo $$ > '{}'\nexec '{}' \"$@\"\n",
+            dir.join("pid").display(),
+            env!("CARGO_BIN_EXE_garenne")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&current, dir.join("data/bin/garenne")).unwrap();
+    let o = cli_at(&dir, Some("impl-a"), &["notify", "--to", "lead", "x"], None);
+    let pid = std::fs::read_to_string(dir.join("pid")).ok();
+    if let Some(p) = pid.as_deref().and_then(|p| p.trim().parse::<i32>().ok()) {
+        unsafe { libc::kill(p, libc::SIGTERM) };
+    } else if let Ok(o) = Command::new("lsof").arg("-t").arg(dir.join("core.sock")).output() {
+        // 今の garenne で立たなかったときも、立った本体を残さない
+        for p in String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse::<i32>().ok()) {
+            unsafe { libc::kill(p, libc::SIGTERM) };
+        }
+    }
+    ok(&o);
+    assert!(pid.is_some(), "今の garenne で本体が立っていない");
+    let _ = std::fs::remove_dir_all(&dir);
+}
