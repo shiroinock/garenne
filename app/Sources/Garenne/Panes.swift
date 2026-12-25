@@ -94,12 +94,18 @@ final class Workspace: ObservableObject {
 
     @Published private(set) var spaces: [WorkspaceLayout] { didSet { save() } }
     @Published private(set) var current: UUID { didSet { save() } }
+    /// デタッチしたシェルのキー(ペインは無いが、持ち手の中で動き続けている)。並べ方と一緒に保つ。ここに無く、ペインにも
+    /// 無いシェルは、次に立ち上げたときに片付ける(Launch.finishClosing)
+    @Published private(set) var detached: [String] { didSet { save() } }
     /// 人の操作(開く・分ける・閉じる・移る)で手前のペインが変わった回数。ターミナルは、この数が変わったときだけ
     /// キーの受け手を取る(一覧が届いて描き直すたびに、切り替えの画面からキーを奪わないように)
     @Published private(set) var focusMoves = 0
 
     private init() {
-        if let saved = Self.load(), !Self.restorable(saved).isEmpty {
+        let saved = Self.load()
+        let away = (saved?.detached ?? []).filter { !Launch.Closing.contains($0) }
+        detached = away
+        if let saved, !Self.restorable(saved).isEmpty {
             // 片付け中のシェルのペインは戻さない(閉じたあと、並べ方を書き出す前に終わったとき)。
             // 手前のペインが木に無ければ(手で書き換えた、など)、最初のペインにする
             let closing = Set(Launch.Closing.all())
@@ -117,8 +123,8 @@ final class Workspace: ObservableObject {
             spaces = kept
             current = kept.contains { $0.id == saved.current } ? saved.current : kept[0].id
         } else {
-            // 前の main が片付け中なら、別のキーで立てる
-            let key = Launch.Closing.contains(Launch.mainShell)
+            // 前の main が片付け中か、デタッチしてあれば、別のキーで立てる
+            let key = Launch.Closing.contains(Launch.mainShell) || away.contains(Launch.mainShell)
                 ? "shell-" + UUID().uuidString.prefix(8).lowercased() : Launch.mainShell
             let first = Self.fresh(name: "ワークスペース 1", shell: key)
             spaces = [first]
@@ -245,7 +251,73 @@ final class Workspace: ObservableObject {
             focus(space: space, pane: pane.id)
             return true
         }
+        if let key = detached.first(where: { Launch.shellPty($0) == pty }) {
+            attach(key)
+            return true
+        }
         return false
+    }
+
+    // MARK: - デタッチ
+
+    /// 手前のペインを、中のものを動かしたまま閉じる。シェルは持ち手の中で動き続け、切り替えの画面から戻せる
+    /// (セッションのペインは、閉じるだけでもともと動き続ける)
+    func detachFocused() {
+        guard let p = focusedPane else { return }
+        // まだ立ち上がっていない・立てられなかったシェル(持ち手の ID が無い)は、残すものが無いので、ふつうに閉じる
+        if case .shell(let key) = p.content, !detached.contains(key), Launch.shellPty(key)?.isEmpty == false {
+            detached.append(key)
+        }
+        close(pane: p.id)
+        // すぐに書き出す(この直後にアプリが落ちても、次に立ち上げたときに片付けて止めてしまわないように)
+        flush()
+    }
+
+    /// そのエージェントがいる、デタッチしたシェルのキー
+    func detachedShell(of s: SessionView) -> String? {
+        s.isPane ? detached.first { Launch.shellPty($0) == s.pty } : nil
+    }
+
+    /// デタッチしたシェルを、ペインに戻す。もう終わっていれば、戻さずに一覧から外す(そのままつなぐと、
+    /// `garenne-pty open` が別の新しいシェルを立てるので)
+    func attach(_ key: String) {
+        guard detached.contains(key) else { return }
+        Launch.shellState(key) { [self] state in
+            // 確かめているあいだに、もう戻した・止めた
+            guard detached.contains(key) else { return }
+            switch state {
+            case .running:
+                SessionsModel.shared.error = nil
+                open(.shell(key))
+                detached.removeAll { $0 == key }
+            case .ended:
+                stopDetached(key)
+                SessionsModel.shared.error = "デタッチしたシェルは、もう終わっていた"
+            case .unknown:
+                // 動いているかもしれないので、覚えたままにする(つなぐと新しいシェルが立つか、案内だけのペインになり、
+                // それを閉じたときに、残したはずのシェルを止めてしまう)
+                SessionsModel.shared.error = "シェルの持ち手(garenne-pty)に確かめられないので、デタッチしたシェルを戻せない"
+            }
+        }
+    }
+
+    /// デタッチしたシェルを、中のものごと止める
+    func stopDetached(_ key: String) {
+        guard detached.contains(key) else { return }
+        detached.removeAll { $0 == key }
+        Launch.killShell(key)
+    }
+
+    /// 持ち手の中で終わっていたものを、デタッチの一覧から外して片付ける
+    func pruneDetached() {
+        for key in detached {
+            // ID のファイルが無くなっていれば、つなぎ直しようが無い
+            guard Launch.shellPty(key)?.isEmpty == false else {
+                stopDetached(key)
+                continue
+            }
+            Launch.shellEnded(key) { if $0 { Workspace.shared.stopDetached(key) } }
+        }
     }
 
     /// 手前のペインを分け、新しい側にシェルを開く
@@ -327,18 +399,18 @@ final class Workspace: ObservableObject {
         spaces[i].root = next
     }
 
-    /// ペインの中身を手放す:ターミナルを外し、シェルなら持ち手のセッションを止める
+    /// ペインの中身を手放す:ターミナルを外し、シェルなら(デタッチしたのでなければ)持ち手のセッションを止める
     private func release(_ p: Pane) {
         #if DEBUG
         SelfTest.log("SELFTEST release \(p.content)")
         #endif
         TerminalStore.shared.drop(p.id)
-        if case .shell(let key) = p.content { Launch.killShell(key) }
+        if case .shell(let key) = p.content, !detached.contains(key) { Launch.killShell(key) }
     }
 
     /// 開いていないシェルのキー。前からある画面のシェル(main)が閉じていれば、それを使い直す
     private func newShellKey() -> String {
-        let used = Set(allPanes.compactMap { if case .shell(let k) = $0.pane.content { k } else { nil } })
+        let used = Set(allPanes.compactMap { if case .shell(let k) = $0.pane.content { k } else { nil } } + detached)
         // 片付け中のキーは使い直さない(Launch.killShell)
         if !used.contains(Launch.mainShell), !Launch.Closing.contains(Launch.mainShell) { return Launch.mainShell }
         return "shell-" + UUID().uuidString.prefix(8).lowercased()
@@ -349,6 +421,8 @@ final class Workspace: ObservableObject {
     private struct Saved: Codable {
         var spaces: [WorkspaceLayout]
         var current: UUID
+        /// 前の版の並べ方には無い
+        var detached: [String]?
     }
 
     private static var file: URL { URL(fileURLWithPath: Launch.stateDir() + "/layout.json") }
@@ -384,7 +458,7 @@ final class Workspace: ObservableObject {
 
     private func write() {
         pendingSave = nil
-        guard let data = try? JSONEncoder().encode(Saved(spaces: spaces, current: current)) else { return }
+        guard let data = try? JSONEncoder().encode(Saved(spaces: spaces, current: current, detached: detached)) else { return }
         try? FileManager.default.createDirectory(
             at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: Self.file, options: .atomic)
@@ -754,6 +828,10 @@ enum SelfTest {
             switcher()
             return
         }
+        if mode == "detach" {
+            detach()
+            return
+        }
         guard mode == "1" else { return }
         let ws = Workspace.shared
         func type(_ s: String) {
@@ -803,6 +881,53 @@ enum SelfTest {
     }
 }
 extension SelfTest {
+    /// デタッチの試し(GARENNE_SELFTEST=detach)。もうデタッチしたものがあれば(立ち上げ直したあと)、戻して中身が
+    /// 残っているかを見る。無ければ、変数に印を入れてからデタッチする
+    static func detach() {
+        let ws = Workspace.shared
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
+        }
+        func type(_ s: String) {
+            guard let p = ws.focusedPane, let surface = TerminalStore.shared.view(for: p).surface else { return }
+            s.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
+        }
+        func report(_ what: String) {
+            log("SELFTEST \(what) panes=\(ws.panes.map(\.content)) detached=\(ws.detached) "
+                + "pty=\(ws.detached.map { Launch.shellPty($0) ?? "-" })")
+        }
+        let out = Launch.stateDir() + "/selftest"
+        if let key = ws.detached.first {
+            // 持ち手に確かめられないときは、覚えたままにする
+            step(1.5) {
+                let pty = ProcessInfo.processInfo.environment["GARENNE_PTY"] ?? ""
+                setenv("GARENNE_PTY", "/usr/bin/false", 1)
+                ws.attach(key)
+                step(0.7) { report("unknown"); setenv("GARENNE_PTY", pty, 1) }
+            }
+            step(3) { report("restarted"); ws.attach(key) }
+            step(6) { report("attached"); type("echo \"mark=$MARK\" > '\(out)'\n") }
+            step(8) {
+                log("SELFTEST kept \((try? String(contentsOfFile: out, encoding: .utf8)) ?? "-")")
+                ws.detachFocused()
+            }
+            step(9) { ws.stopDetached(key); report("stopped") }
+            step(14) { log("SELFTEST done") }
+        } else {
+            step(3) { type("MARK=still-here\n") }
+            step(5) { ws.detachFocused(); report("detached") }
+            step(8) { ws.pruneDetached() }
+            // 立ち上がる前のシェルは、デタッチしても残らない
+            step(9) { ws.split(.horizontal); ws.detachFocused(); report("too-early") }
+            // デタッチしたあとに終わったシェルは、選んでも戻らず、一覧から外れる
+            step(9.5) { ws.split(.horizontal) }
+            step(12) { type("sleep 3; exit\n") }
+            step(13) { ws.detachFocused(); report("will-end") }
+            step(17) { if let k = ws.detached.last { ws.attach(k) } }
+            step(18) { report("ended"); log("SELFTEST done") }
+        }
+    }
+
     /// 切り替えの画面の試し(GARENNE_SELFTEST=switcher)。キーを窓に送って操作し、手順ごとに窓を撮る
     /// (GARENNE_SELFTEST_SHOTS のフォルダに、名前.png で置く)
     static func switcher() {
