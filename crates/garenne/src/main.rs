@@ -129,6 +129,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: WorkflowCmd,
     },
+    /// 方針(リポジトリとファイルで決まる、テストの進め方・レビューの観点・検査など)を引く・確かめる
+    Policy {
+        #[command(subcommand)]
+        cmd: PolicyCmd,
+    },
     /// 本体が立てたセッションの一覧
     Sessions {
         /// JSON で出す
@@ -524,6 +529,113 @@ fn workflow(cmd: &WorkflowCmd) -> Result<()> {
     Ok(())
 }
 
+#[derive(Subcommand)]
+enum PolicyCmd {
+    /// ファイルごとに、効く方針と、それを決めた規則を出す。リポジトリの方針は、作業フォルダでなく、既定ブランチの
+    /// 先端から読む
+    Show {
+        #[arg(long)]
+        json: bool,
+        /// origin に聞かず、手元にある origin の既定ブランチから読む(古いかもしれない)
+        #[arg(long)]
+        offline: bool,
+        /// 変えたファイル(リポジトリの根からの相対パス)。名前を変えたものは、前と後の両方
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
+    /// 方針ファイルを確かめる。指さなければ、自分の既定と、今の作業フォルダの .garenne/policy.toml。間違いがあれば 1 で終わる
+    Check {
+        /// `.garenne/policy.toml` で終わるものはリポジトリの方針、ほかは自分の既定として確かめる
+        files: Vec<std::path::PathBuf>,
+    },
+}
+
+fn policy(cmd: &PolicyCmd) -> Result<()> {
+    use garenne::policy::{Layer, REPO_FILE, load, read_file, user_file};
+    use garenne::worktree::{Repo, TipFrom, git};
+    let cwd = std::env::current_dir()?;
+    match cmd {
+        PolicyCmd::Show { json, offline, files } => {
+            let (tip, policy) = load(&Repo::find(&cwd)?, user_file().as_deref(), *offline)?;
+            let effects = files.iter().map(|f| policy.effect(f)).collect::<Result<Vec<_>>>()?;
+            if *json {
+                println!("{}", serde_json::json!({ "base": tip, "files": effects }));
+                return Ok(());
+            }
+            let from = match tip.from {
+                TipFrom::Origin => "origin に聞いた先端",
+                TipFrom::Offline => "origin に聞いていない。古いかもしれない",
+                TipFrom::Local => "origin が無いので、今のブランチ",
+            };
+            println!("リポジトリの方針の版: {} の {}({from})", tip.branch, tip.commit);
+            effects.iter().for_each(print_effect);
+        }
+        PolicyCmd::Check { files } => {
+            let targets = if files.is_empty() {
+                let top = git(&cwd, &["rev-parse", "--show-toplevel"]).ok();
+                user_file().into_iter().chain(top.map(|t| std::path::Path::new(&t).join(REPO_FILE))).collect()
+            } else {
+                files.clone()
+            };
+            let mut bad = 0;
+            for f in &targets {
+                let layer = if cwd.join(f).ends_with(REPO_FILE) { Layer::Repo } else { Layer::Default };
+                match read_file(f, layer) {
+                    Ok(Some(rules)) => println!("ok\t{}(規則 {} 個)", f.display(), rules.len()),
+                    // 指さなかったものは、無くてもよい
+                    Ok(None) if files.is_empty() => println!("無い\t{}", f.display()),
+                    r => {
+                        bad += 1;
+                        println!("だめ\t{}", f.display());
+                        let why = r.err().map_or("ファイルが無い".into(), |e| e.root_cause().to_string());
+                        why.lines().for_each(|l| println!("  {l}"));
+                    }
+                }
+            }
+            if bad > 0 {
+                bail!("使えない方針ファイルが {bad} 個ある");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_effect(e: &garenne::policy::Effect) {
+    use garenne::policy::{Approval, Decided, RuleRef, TestMode, VerifyEffect};
+    let by = |rules: &[RuleRef]| rules.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("、");
+    let line =
+        |name: &str, value: &str, rules: &[RuleRef]| println!("  {name}: {} ← {}", visible(value), visible(&by(rules)));
+    let lines = |name: &str, all: &[Decided<String>]| all.iter().for_each(|d| line(name, &d.value, &d.by));
+    println!("\n{}", visible(&e.path));
+    if e.rules.is_empty() {
+        println!("  当たる規則が無い");
+        return;
+    }
+    if let Some(d) = &e.test {
+        let v = match d.value {
+            TestMode::Tdd => "tdd",
+            TestMode::Later => "later",
+            TestMode::None => "none",
+        };
+        line("test", v, &d.by);
+    }
+    lines("review", &e.review);
+    lines("checks", &e.checks);
+    match &e.verify {
+        VerifyEffect::Steps { steps } => lines("verify", steps),
+        VerifyEffect::None { by } => line("verify", "none", by),
+        VerifyEffect::Unset => {}
+    }
+    lines("context", &e.context);
+    if let Some(d) = &e.approval {
+        line("approval", if d.value == Approval::User { "user" } else { "none" }, &d.by);
+    }
+    if let Some(d) = &e.models_review {
+        let allow: Vec<_> = d.value.allow.iter().map(|t| t.name()).collect();
+        line("models.review", &format!("{}(許す範囲: {})", d.value.default.name(), allow.join("・")), &d.by);
+    }
+}
+
 async fn run() -> Result<()> {
     let sock = socket_path();
     let data = data_dir();
@@ -556,6 +668,7 @@ async fn run() -> Result<()> {
         }
         // 定義のファイルを読むだけなので、本体を立てない
         Cmd::Workflow { cmd } => return workflow(cmd),
+        Cmd::Policy { cmd } => return policy(cmd),
         Cmd::RestartStaleCore => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
             return match client::restart_stale_server(&sock, &data).await {
@@ -678,6 +791,7 @@ async fn run() -> Result<()> {
         | Cmd::ShellSetup { .. }
         | Cmd::RestartStaleCore
         | Cmd::Workflow { .. }
+        | Cmd::Policy { .. }
         | Cmd::StepRun { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {

@@ -10,6 +10,7 @@ pub mod blob;
 pub mod client;
 pub mod codex;
 pub mod flow;
+pub mod policy;
 mod process;
 pub mod proto;
 pub mod runner;

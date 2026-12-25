@@ -39,6 +39,11 @@ sig PolicyFile, WorkflowFile in File {}
 
 sig Perspective {}
 sig Check {}
+-- 動かして確かめる手順のファイルと、レビューの前提として渡す文書
+sig Steps {}
+sig Doc {}
+-- verify = "none"
+one sig NoVerify {}
 
 sig Rule {
   layer: one Layer,
@@ -48,6 +53,8 @@ sig Rule {
   test: lone TestMode,
   review: set Perspective,
   checks: set Check,
+  verify: lone (Steps + NoVerify),
+  context: set Doc,
   approval: lone Approval,
   -- models.review = { default = …, allow = […] }
   modelsKeys: set ModelsKey,
@@ -100,12 +107,19 @@ fun winner[f: File, rs: set Rule]: set Rule {
 
 -- 項目ごとの効き方:
 --   test           項目を書いた規則のうち、勝つものの値
---   review・checks 当たる規則のものを全部合わせる
+--   review・checks・context 当たる規則のものを全部合わせる
+--   verify         当たる規則の手順を全部合わせる。"none" は何も足さないだけで、ほかの規則の手順を消さない
 --   approval       外せない規則が当たれば人の承認。そのほかは、項目を書いた規則のうち勝つものの値
 --   models.review  default と allow を組のまま、項目を書いた規則のうち勝つものから取る
 fun testOf[f: File]: set TestMode { winner[f, { r: Rule | some r.test }].test }
 fun reviewOf[f: File]: set Perspective { { r: Rule | f in r.paths }.review }
 fun checksOf[f: File]: set Check { { r: Rule | f in r.paths }.checks }
+fun contextOf[f: File]: set Doc { { r: Rule | f in r.paths }.context }
+fun verifyOf[f: File]: set Steps { { r: Rule | f in r.paths }.verify & Steps }
+-- 手順が無いとき、"none" と書いてあるのか、どの規則も書いていないのかを分ける
+-- (書いていないときだけ、人に「動かして確かめていない」と出すため)
+pred verifyIsNone[f: File] { no verifyOf[f] and NoVerify in { r: Rule | f in r.paths }.verify }
+pred verifyIsUnset[f: File] { no { r: Rule | f in r.paths }.verify }
 pred needsUser[f: File] {
   (some r: Locked | f in r.paths)
   or winner[f, { r: Rule | some r.approval }].approval = UserApproval
@@ -158,6 +172,29 @@ assert checksAreNeverDropped {
   all p: PR, f: p.touches, r: Rule | f in r.paths implies r.checks in prChecks[p]
 }
 check checksAreNeverDropped for 5 but 4 int
+
+-- 不変条件:レビューに渡す前提は、当たるどの規則の文書も含む
+assert contextIsNeverDropped {
+  all f: File, r: Rule | f in r.paths implies r.context in contextOf[f]
+}
+check contextIsNeverDropped for 5 but 4 int
+
+-- 不変条件:動かして確かめる手順は、当たるどの規則の手順も含む(ほかの規則が "none" と書いていても)
+assert verifyStepsAreNeverDropped {
+  all f: File, r: Rule | (f in r.paths and r.verify in Steps) implies r.verify in verifyOf[f]
+}
+check verifyStepsAreNeverDropped for 5 but 4 int
+
+-- 不変条件:「手順がある」「none と書いてある」「書いていない」の、ちょうど1つになる
+assert verifyStateIsExact {
+  all f: File {
+    some verifyOf[f] or verifyIsNone[f] or verifyIsUnset[f]
+    not (some verifyOf[f] and verifyIsNone[f])
+    not (some verifyOf[f] and verifyIsUnset[f])
+    not (verifyIsNone[f] and verifyIsUnset[f])
+  }
+}
+check verifyStateIsExact for 5 but 4 int
 
 -- 不変条件:外せない規則が当たるファイルは、リポジトリが何を書いても人の承認の段が入る
 assert lockedApprovalCannotBeRemoved {
@@ -238,6 +275,17 @@ pred naiveChecksDropDefault {
   }
 }
 run naiveChecksDropDefault for 4 but 4 int expect 1
+
+-- verify も勝つ規則の値だけで決めると、リポジトリの verify = "none" が既定の規則の手順を消してしまう
+pred naiveVerifyNoneRemovesSteps {
+  some f: File, d: Rule {
+    d.layer = DefaultLayer and f in d.paths and d.verify in Steps
+    some d.verify
+    winner[f, { r: Rule | some r.verify }].verify = NoVerify
+    winner[f, { r: Rule | some r.verify }].layer = RepoLayer
+  }
+}
+run naiveVerifyNoneRemovesSteps for 4 but 4 int expect 1
 
 -------------------------------------------------------------------------------
 -- 段階を上げる決まり(「7.」の「モデル」)

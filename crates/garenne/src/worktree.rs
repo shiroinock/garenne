@@ -9,6 +9,7 @@
 //! `PATH` の `git` を使う。
 
 use anyhow::{Context, Result, bail};
+use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -145,6 +146,26 @@ pub struct Repo {
     pub common: PathBuf,
 }
 
+/// 既定ブランチの先端
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Tip {
+    pub branch: String,
+    pub commit: String,
+    pub from: TipFrom,
+}
+
+/// 先端をどこで知ったか
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TipFrom {
+    /// origin に聞いた
+    Origin,
+    /// origin に聞かず、手元にある origin のもの(古いかもしれない)
+    Offline,
+    /// origin が無いので、元のチェックアウトの今のブランチ
+    Local,
+}
+
 impl Repo {
     /// `dir` を含むリポジトリ(dir が worktree の中でも、元のチェックアウトを返す)
     pub fn find(dir: &Path) -> Result<Repo> {
@@ -232,10 +253,7 @@ impl Repo {
     /// origin の既定のブランチ:手元の `origin/HEAD`、無ければ origin に聞き、聞けなければ手元の `origin/main`・
     /// `origin/master`。どれも無ければ断る(元のチェックアウトの作業中のブランチから、黙って分けないように)
     fn origin_default(&self) -> Result<String> {
-        if let Some(h) = git(&self.top, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-            .ok()
-            .and_then(|r| r.strip_prefix("origin/").map(str::to_string))
-        {
+        if let Some(h) = self.origin_head() {
             return Ok(h);
         }
         if let Ok(out) = git_within(&self.top, &["ls-remote", "--symref", "origin", "HEAD"], Some(NETWORK_TIMEOUT))
@@ -251,6 +269,66 @@ impl Repo {
             }
         }
         bail!("origin の既定のブランチが分からない。--base で分ける元を指す")
+    }
+
+    /// 手元の `origin/HEAD` が指すブランチの名前
+    fn origin_head(&self) -> Option<String> {
+        let r = git(&self.top, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok()?;
+        r.strip_prefix("origin/").map(str::to_string)
+    }
+
+    /// 既定ブランチの先端。origin に名前と先端を聞き、手元に無ければ取ってくる。届かなければ断る(古いものを黙って
+    /// 使わないように)。`offline` なら origin に聞かず、手元の `origin/HEAD` のものを返す。origin が無ければ、元の
+    /// チェックアウトの今のブランチ
+    pub fn default_tip(&self, offline: bool) -> Result<Tip> {
+        let commit = |r: &str| git(&self.top, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]);
+        if git(&self.top, &["remote", "get-url", "origin"]).is_err() {
+            let branch = git(&self.top, &["symbolic-ref", "--short", "HEAD"]).context("今のブランチが分からない")?;
+            let commit = commit(&format!("refs/heads/{branch}"))
+                .with_context(|| format!("ブランチ {branch} に、まだコミットが無い"))?;
+            return Ok(Tip { branch, commit, from: TipFrom::Local });
+        }
+        if offline {
+            let branch = self.origin_head().context(
+                "手元の origin/HEAD が無く、既定のブランチが分からない(git remote set-head origin -a で作る)",
+            )?;
+            let commit = commit(&format!("refs/remotes/origin/{branch}"))
+                .with_context(|| format!("手元に origin/{branch} が無い"))?;
+            return Ok(Tip { branch, commit, from: TipFrom::Offline });
+        }
+        let out = git_within(&self.top, &["ls-remote", "--symref", "origin", "HEAD"], Some(NETWORK_TIMEOUT))
+            .context("origin に既定のブランチを聞けない")?;
+        // HEAD で終わる名前のブランチも並ぶので、名前が HEAD そのものの行だけを見る
+        let heads = || out.lines().filter_map(|l| l.strip_suffix("\tHEAD"));
+        let (Some(branch), Some(tip)) =
+            (heads().find_map(|l| l.strip_prefix("ref: refs/heads/")), heads().find(|l| !l.starts_with("ref: ")))
+        else {
+            bail!("origin の既定のブランチが分からない");
+        };
+        let mut tip = tip.to_string();
+        if !has_commit(&self.top, &tip) {
+            let remote = format!("refs/remotes/origin/{branch}");
+            let spec = format!("+refs/heads/{branch}:{remote}");
+            git_within(&self.top, &["fetch", "--quiet", "origin", "--", &spec], Some(NETWORK_TIMEOUT))
+                .with_context(|| format!("origin から {branch} を取ってこられない"))?;
+            // 聞いたあとに進んでいることもあるので、取ってきたものの先端にする
+            tip = commit(&remote)?;
+        }
+        Ok(Tip { branch: branch.to_string(), commit: tip, from: TipFrom::Origin })
+    }
+
+    /// `commit` の中の `path`(根からの相対)のファイルの中身。無ければ None。ファイルでないもの(リンクなど)なら断る
+    pub fn file_at(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        let entry = git(&self.top, &["ls-tree", "--full-tree", commit, "--", path])?;
+        // <mode> <type> <id>\t<path>
+        let mut words = entry.split_whitespace();
+        match (words.next(), words.next(), words.next()) {
+            (None, ..) => Ok(None),
+            (Some("100644" | "100755"), Some("blob"), Some(id)) => {
+                Ok(Some(git_bytes(&self.top, &["cat-file", "blob", id])?))
+            }
+            _ => bail!("ふつうのファイルでない(リンクやフォルダは読まない)"),
+        }
     }
 
     /// 枠を用意して、新しいブランチ `branch` を `start` から切る。`used` は開いているタスクが使っている枠
