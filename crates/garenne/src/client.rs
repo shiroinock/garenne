@@ -82,25 +82,38 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     }
     tries.push(me);
     for exe in tries {
-        match spawn_server(&exe, sock, data, &log) {
-            Ok(()) => {}
+        let mut child = match spawn_server(&exe, sock, data, &log) {
+            Ok(c) => c,
             Err(e) => {
                 eprintln!("garenne: {} で本体を立てられない: {e:#}", exe.display());
                 continue;
             }
-        }
-        for _ in 0..50 {
+        };
+        // 立ち上がるのを 30 秒まで待つ。途中で終わったときだけ、次の garenne で立て直す(遅いだけのときに、次の
+        // garenne を重ねて立てないように)
+        let mut up = false;
+        for _ in 0..300 {
             if UnixStream::connect(sock).await.is_ok() {
-                return Ok(());
+                up = true;
+                break;
+            }
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        if up {
+            return Ok(());
         }
     }
     bail!("本体が立ち上がらない(記録: {})", log_path.display())
 }
 
-/// `exe serve` を別のセッション(setsid)で立てる。立ち上がるのは待たない
-fn spawn_server(exe: &Path, sock: &Path, data: &Path, log: &std::fs::File) -> Result<()> {
+/// `exe serve` を別のセッション(setsid)で立てる。立ち上がるのは待たない(終わるのを見るため、子を返す)
+fn spawn_server(exe: &Path, sock: &Path, data: &Path, log: &std::fs::File) -> Result<std::process::Child> {
     let mut cmd = std::process::Command::new(exe);
     // 本体は長く生きるので、呼んだ人の作業フォルダを使い続けない
     cmd.current_dir("/")
@@ -141,9 +154,5 @@ fn spawn_server(exe: &Path, sock: &Path, data: &Path, log: &std::fs::File) -> Re
             Ok(())
         });
     }
-    let mut child = cmd.spawn().context("本体を立てられない")?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    cmd.spawn().context("本体を立てられない")
 }

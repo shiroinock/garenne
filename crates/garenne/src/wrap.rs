@@ -226,7 +226,7 @@ fn codex_has_hooks() -> bool {
 /// 画面がシェルのペインを立てる前に呼ぶ:ラッパーと zsh の読み込みの仕掛けを `<データの置き場>/wrap` に書き、
 /// シェルに渡す環境(差し替えるものだけ)を返す
 /// garenne の場所ごとのフォルダの名前(場所の文字の FNV-1a。版をまたいでも同じになるように、自前で計算する)
-fn exe_key(exe: &str) -> String {
+pub(crate) fn exe_key(exe: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in exe.bytes() {
         h ^= u64::from(b);

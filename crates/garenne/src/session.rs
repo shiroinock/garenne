@@ -513,14 +513,18 @@ pub fn agent_args(
     Ok(v)
 }
 
-/// `garenne` だけを置いたフォルダ(`<データの置き場>/bin`)を用意して返す。子の PATH の先頭に置く
-/// (本体のあるフォルダを置くと、Nix のプロファイルのような共用のフォルダで、ほかのコマンドまで先に来るので)。
+/// `garenne` だけを置いたフォルダ(`<データの置き場>/bin/<garenne の場所ごとの印>`)を用意して返す。子の PATH の先頭に
+/// 置く(本体のあるフォルダを置くと、Nix のプロファイルのような共用のフォルダで、ほかのコマンドまで先に来るので)。
 /// 中の `garenne` は `exe`(セッションを立てる本体やラッパーのもの。セッションが打つ garenne を、本体と同じ口の版に
-/// するため)
+/// するため)。`exe` ごとに分ける(古い版のラッパーが書き換えて、新しい本体が立てたセッションの garenne を古い版に
+/// しないように)
 pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
-    let dir = data.join("bin");
+    let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let key = crate::wrap::exe_key(target.to_str().context("garenne の場所が UTF-8 でない")?);
+    garenne_pty::create_private_dir(&data.join("bin"))?;
+    let dir = data.join("bin").join(key);
     garenne_pty::create_private_dir(&dir)?;
-    relink(&dir.join("garenne"), &exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf()))?;
+    relink(&dir.join("garenne"), &target)?;
     Ok(dir)
 }
 
@@ -550,9 +554,9 @@ const CURRENT_GARENNE: &str = "current-garenne";
 /// そのセッションは使える)。口の版が同じなら、呼び手の中身が新しくても画面の版を使う。呼んだ方の口の版が新しい
 /// (`nix run` で立てた、など)か、今の garenne が無い・使えなければ None(呼んだ garenne で立てる)。
 /// Nix の包みの中身を指していれば、包みの方を返す(包みが足す PATH を、その版のものにするため)。
-/// データの置き場と印のファイルが自分の持ち物で、ほかの人が書けず、立てるもの(包みと中身)とそのフォルダが自分か
-/// root の持ち物で(Nix の store のものは root の持ち物)、ほかの人が書けないときだけ使う(ほかのユーザーが先に作った
-/// 置き場の、その人が指したものを立てないように)
+/// データの置き場と印のファイルが自分の持ち物で、ほかの人が書けず、立てるもの(包みと中身)と根までの上のフォルダが
+/// 自分か root の持ち物で(Nix の store のものは root の持ち物)、ほかの人が書けないときだけ使う(ほかのユーザーが
+/// 先に作った置き場の、その人が指したものを立てないように)
 pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let me = unsafe { libc::getuid() };
@@ -571,12 +575,24 @@ pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
     }
     let inner = Path::new(lines.next()?).canonicalize().ok()?;
     let outer = crate::wrap::nix_wrapper(&inner).canonicalize().ok()?;
-    let safe = |m: &std::fs::Metadata| (m.uid() == me || m.uid() == 0) && m.mode() & 0o022 == 0;
+    // 上のフォルダは根まで、自分か root の持ち物で、ほかの人が書けないか、root の持ち物で sticky(Nix の store など。
+    // ほかの人は、自分のものしか入れ替えられない)
+    let safe_dir = |m: &std::fs::Metadata| {
+        (m.uid() == me || m.uid() == 0) && (m.mode() & 0o022 == 0 || (m.uid() == 0 && m.mode() & 0o1000 != 0))
+    };
     for p in [&inner, &outer] {
         let m = std::fs::metadata(p).ok()?;
-        let parent = std::fs::metadata(p.parent()?).ok()?;
-        if !m.is_file() || !safe(&m) || !safe(&parent) || m.permissions().mode() & 0o111 == 0 {
+        if !m.is_file()
+            || !(m.uid() == me || m.uid() == 0)
+            || m.mode() & 0o022 != 0
+            || m.permissions().mode() & 0o111 == 0
+        {
             return None;
+        }
+        for a in p.ancestors().skip(1) {
+            if !safe_dir(&std::fs::metadata(a).ok()?) {
+                return None;
+            }
         }
     }
     Some(outer)
@@ -878,6 +894,8 @@ mod tests {
     fn core_garenne_is_the_screens_unless_the_caller_is_newer() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tmp("current");
+        // umask に寄らないように、権限を決める
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let data = dir.join("data");
         let exe = |name: &str| {
             let p = dir.join(name);
@@ -890,7 +908,10 @@ mod tests {
         // セッションの PATH の garenne は、立てた本体やラッパーのもの
         claim_garenne(&data, &new).unwrap();
         garenne_bin_dir(&data, &old).unwrap();
-        assert_eq!(std::fs::canonicalize(data.join("bin/garenne")).unwrap(), old);
+        let bin = garenne_bin_dir(&data, &old).unwrap();
+        assert_eq!(std::fs::canonicalize(bin.join("garenne")).unwrap(), old);
+        // garenne ごとに分ける
+        assert_ne!(garenne_bin_dir(&data, &new).unwrap(), bin);
         // 本体は、画面が決めたもので立てる
         assert_eq!(garenne_for_core(&data), Some(new.clone()));
         // 画面の版が呼んだ garenne より古ければ、使わない

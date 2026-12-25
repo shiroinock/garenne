@@ -620,7 +620,10 @@ fn core_starts_lists_and_stops_sessions() {
     // 声かけのとおり打つ garenne は、この本体のもの
     // (garenne だけを置いたフォルダを PATH の先頭に置き、そこから本体を指す)
     let g = out.iter().find_map(|l| l.strip_prefix("ENV GARENNE=")).unwrap();
-    assert!(g.ends_with("data/bin/garenne"), "{out:?}");
+    assert!(
+        g.ends_with("/garenne") && Path::new(g).parent().unwrap().parent().unwrap().ends_with("data/bin"),
+        "{out:?}"
+    );
     assert_eq!(std::fs::canonicalize(g).unwrap(), std::fs::canonicalize(env!("CARGO_BIN_EXE_garenne")).unwrap());
     assert_eq!(std::fs::read_dir(Path::new(g).parent().unwrap()).unwrap().count(), 1, "garenne のほかに置かない");
     // 作業フォルダは呼んだ人のフォルダ
@@ -1999,6 +2002,10 @@ fn core_is_started_with_the_current_garenne() {
     let dir = std::env::temp_dir().join(format!("garenne-current-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("data")).unwrap();
+    // umask に寄らないように、権限を決める
+    for d in [&dir, &dir.join("data")] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let current = dir.join("current");
     std::fs::write(
         &current,

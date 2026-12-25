@@ -160,17 +160,20 @@ enum Launch {
     }
 
     /// 包んだ画面(.app)が、包んだときの garenne(Info.plist に書いたもの)を使っていれば、それを今のもの(本体を
-    /// 立てるのも、セッションの PATH もそれ)にする。`GARENNE_BIN` や PATH で別の garenne を使っているときと、
-    /// リポジトリから立てた開発版の画面は、今のものを差し替えない
+    /// 立てるときに使う)にする。使っている garenne が Info.plist のものと違う(`GARENNE_BIN` や PATH で別のものを
+    /// 指した)ときと、リポジトリから立てた開発版の画面は、今のものを差し替えない(このときは何も呼ばない)
     static func claimCurrent() {
-        guard let garenne = binary("garenne", envKey: "GARENNE_BIN") else { return }
+        guard let garenne = binary("garenne", envKey: "GARENNE_BIN"), packaged(garenne) else { return }
         _ = setup(garenne)
     }
 
-    private static func setup(_ garenne: String) -> String? {
-        let packaged = Bundle.main.bundleURL.pathExtension == "app"
+    private static func packaged(_ garenne: String) -> Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
             && Bundle.main.object(forInfoDictionaryKey: "GarenneGARENNE_BIN") as? String == garenne
-        return run(garenne, ["shell-setup"] + (packaged ? ["--current"] : []))
+    }
+
+    private static func setup(_ garenne: String) -> String? {
+        run(garenne, ["shell-setup"] + (packaged(garenne) ? ["--current"] : []))
     }
 
     /// シェルに渡す環境(`/usr/bin/env K=V …`)。人がシェルで打った `claude`・`codex` を garenne のラッパーに通し、

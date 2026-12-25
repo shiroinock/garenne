@@ -444,7 +444,7 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
     let v = serde_json::from_str::<serde_json::Value>(&line).ok().and_then(|j| j.get("v")?.as_u64());
     if v != Some(proto::VERSION as u64) {
         // 呼び手が古ければ、本体を立て直しても直らない(画面が決めた今の garenne で立つので)。呼び手を新しくする
-        let what = if v.is_some_and(|v| v < proto::VERSION as u64) {
+        let what = if v.is_none_or(|v| v < proto::VERSION as u64) {
             "呼んだ garenne が古い。画面のペインで打つか、新しい garenne で呼ぶ"
         } else {
             "古い本体を止めて立て直す"
