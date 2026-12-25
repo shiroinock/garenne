@@ -431,3 +431,54 @@ fn leads_and_the_desk_record_decisions_and_anyone_can_look_them_up() {
     assert_eq!(after.len(), 2);
     assert_eq!(std::fs::read_to_string(&index).unwrap().lines().count(), 2);
 }
+
+#[test]
+fn a_lead_removed_while_github_answers_can_no_longer_change_the_task() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let id = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "--name", "gone", "作業"])).trim().to_string();
+    let t = task_json(&l, &id);
+    let lead = t["lead"].as_str().unwrap().to_string();
+    let slot = PathBuf::from(t["worktree"].as_str().unwrap());
+    let owner = dir.file_name().unwrap().to_str().unwrap();
+    let head = git_in(&slot, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        dir.join("gh-prs/7"),
+        format!(
+            "{{\"url\":\"https://github.com/{owner}/origin/pull/7\",\"state\":\"OPEN\",\"headRefOid\":\"{head}\"}}"
+        ),
+    )
+    .unwrap();
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "plan", "--task", &id, "本体"]));
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "7"]));
+    std::fs::write(slot.join("junk.txt"), "x\n").unwrap();
+
+    let wait = dir.join("gh-prs/7.wait");
+    let c = std::ffi::CString::new(wait.to_str().unwrap()).unwrap();
+    for act in ["discard", "clean"] {
+        ok(&l.cli(&["role", &lead, "lead"]));
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let o = std::thread::scope(|s| {
+            let asked = s.spawn(|| l.cli_as(Some(&lead), &["task", act, &id]));
+            // gh が読み始める(本体が答えを待っている)まで待って、役を外す
+            let until = Instant::now() + Duration::from_secs(20);
+            let hold = loop {
+                use std::os::unix::fs::OpenOptionsExt;
+                match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&wait) {
+                    Ok(f) => break f,
+                    Err(e) => assert!(Instant::now() < until, "{act} が gh を呼ばない: {e}"),
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            std::fs::remove_file(&wait).unwrap();
+            let off = l.cli(&["role", &lead, "none"]);
+            drop(hold);
+            ok(&off);
+            asked.join().unwrap()
+        });
+        assert!(String::from_utf8_lossy(&o.stderr).contains("そのタスクのリードだけ"), "{act}: {o:?}");
+        assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
+        assert!(slot.join("junk.txt").exists());
+    }
+}

@@ -155,6 +155,8 @@ pub(super) async fn task_act(
     };
     // 片付けと重ならないよう、枠の鍵を持って変える(片付けが確かめたあとに、予定を足されないように)
     let _slots = core.slots.lock().await;
+    // GitHub・git・鍵を待つあいだに、呼び手の役が外されたかもしれないので、変える前に確かめ直す
+    access::act_on_task(&caller(core, &from).await?, &open_task(core, id).await?)?;
     match act {
         TaskAct::Plan { title } => {
             let title = check_title(&title, "PR の題")?;

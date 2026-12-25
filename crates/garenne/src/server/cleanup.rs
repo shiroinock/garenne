@@ -83,6 +83,8 @@ pub(super) async fn clean_task(
     let remotes = synced.remotes;
     let slots = core.slots.lock().await;
     let t = open_task(core, id).await?;
+    // GitHub・git・鍵を待つあいだに、呼び手の役が外されたかもしれないので、片付ける前に確かめ直す
+    access::act_on_task(&caller(core, &from).await?, &t)?;
     let blockers = t.blockers();
     if !blockers.is_empty() {
         bail!("タスク {id} はまだ片付けられない:\n- {}", blockers.join("\n- "));
