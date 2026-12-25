@@ -13,23 +13,31 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast;
 
+mod adopt;
 mod cleanup;
 mod codex_queue;
 mod deliver;
 mod flows;
 mod pty;
+mod roles;
 mod screen_conn;
 mod sessions;
+mod start;
+mod task_new;
 mod tasks;
 mod watch;
 
+use adopt::*;
 use cleanup::*;
 use codex_queue::*;
 use deliver::*;
 use flows::*;
 use pty::*;
+use roles::*;
 use screen_conn::*;
 use sessions::*;
+use start::*;
+use task_new::*;
 use tasks::*;
 use watch::*;
 

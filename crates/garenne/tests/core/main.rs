@@ -1,0 +1,10 @@
+//! 本体を別のプロセスで立て、CLI と口で確かめる。1つの実行ファイルにまとめる(分けると、順に流れて遅くなる)
+
+mod codex;
+mod flows;
+mod harness;
+mod inbox;
+mod lifecycle;
+mod roles;
+mod sessions;
+mod tasks;

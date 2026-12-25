@@ -1,0 +1,429 @@
+//! 試験の場:本体・持ち手・偽のエージェントを立てる
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+pub struct Core {
+    pub child: Child,
+    pub dir: PathBuf,
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Core {
+    pub fn sock(&self) -> PathBuf {
+        self.dir.join("core.sock")
+    }
+    pub fn data(&self) -> PathBuf {
+        self.dir.join("data")
+    }
+    pub fn cli(&self, session: Option<&str>, args: &[&str]) -> Output {
+        cli_at(&self.dir, session, args, None)
+    }
+    pub fn restart(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.child = spawn_core(&self.dir);
+        wait_sock(&self.sock());
+    }
+}
+
+pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+    c.args(args)
+        .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
+        .env("GARENNE_DATA_DIR", dir.join("data"))
+        .env_remove("GARENNE_SESSION_ID");
+    if let Some(s) = session {
+        c.env("GARENNE_SESSION_ID", s);
+    }
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    if let Some(s) = stdin {
+        child.stdin.take().unwrap().write_all(s.as_bytes()).unwrap();
+    }
+    drop(child.stdin.take());
+    child.wait_with_output().unwrap()
+}
+
+pub fn spawn_core(dir: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_garenne"))
+        .arg("serve")
+        .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
+        .env("GARENNE_DATA_DIR", dir.join("data"))
+        .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
+        .spawn()
+        .unwrap()
+}
+
+pub fn wait_sock(sock: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while UnixStream::connect(sock).is_err() {
+        assert!(Instant::now() < deadline, "本体が立ち上がらない");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+pub fn start() -> Core {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let base = if Path::new("/tmp").is_dir() { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+    let dir = base.join(format!("gcore-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let child = spawn_core(&dir);
+    wait_sock(&dir.join("core.sock"));
+    Core { child, dir }
+}
+
+pub fn ok(o: &Output) -> String {
+    assert!(o.status.success(), "失敗: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout.clone()).unwrap()
+}
+
+pub fn inbox_json(c: &Core, me: &str) -> Vec<serde_json::Value> {
+    serde_json::from_str(&ok(&c.cli(Some(me), &["inbox", "--json"]))).unwrap()
+}
+
+/// Codex の振り:呼ばれた引数を1行ずつファイルに書く。fail-once のファイルがあれば、それを消して1回だけ失敗する
+pub fn fake_codex(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("fake-codex");
+    let log = dir.join("codex.log");
+    let fail = dir.join("fail-once");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\nif [ -e '{f}' ]; then rm '{f}'; exit 1; fi\nprintf '%s\\n' \"$*\" >> '{l}'\n",
+            f = fail.display(),
+            l = log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+pub fn codex_log(dir: &Path, want: usize) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let lines: Vec<String> =
+            std::fs::read_to_string(dir.join("codex.log")).unwrap_or_default().lines().map(str::to_string).collect();
+        if lines.len() >= want {
+            return lines;
+        }
+        assert!(Instant::now() < deadline, "codex queue が {want} 回呼ばれない: {lines:?}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Codex の hook として呼ぶ(codex の場所は GARENNE_CODEX_BIN で振りを指す)
+pub fn codex_hook(dir: &Path, bin: &Path, input: &str) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+    c.args(["codex", "session-start"])
+        .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
+        .env("GARENNE_DATA_DIR", dir.join("data"))
+        .env("GARENNE_SESSION_ID", "impl-x")
+        .env("GARENNE_CODEX_BIN", bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// 本体がセッションを立てる試験の場:持ち手は garenne の隠しコマンドで立て、claude と codex は振りを置く
+pub struct Launcher {
+    pub core: Core,
+}
+
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        // 持ち手は本体と別に立つので、ここで止める
+        if let Ok(pid) = std::fs::read_to_string(self.core.dir.join("pty.pid")) {
+            let _ = Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
+impl Launcher {
+    pub fn new() -> Self {
+        Self::build(false, &[])
+    }
+
+    /// 本体が `codex queue` に Codex の振り(fake_codex)を使う形で立てる
+    pub fn with_codex_queue() -> Self {
+        Self::build(true, &[])
+    }
+
+    /// 本体に環境変数を足して立てる
+    pub fn with_env(env: &[(&str, &str)]) -> Self {
+        Self::build(false, env)
+    }
+
+    pub fn build(codex_queue: bool, env: &[(&str, &str)]) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let mut core = start();
+        let dir = core.dir.clone();
+        let exe = |p: &Path, body: String| {
+            std::fs::write(p, body).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        exe(
+            &dir.join("pty-holder"),
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec '{}' pty-serve\n",
+                dir.join("pty.pid").display(),
+                env!("CARGO_BIN_EXE_garenne")
+            ),
+        );
+        std::fs::create_dir(dir.join("bin")).unwrap();
+        for name in ["claude", "codex"] {
+            // 引数を1行に1つ、続けて環境の一部を書き、あとは止められるまで待つ
+            exe(
+                &dir.join("bin").join(name),
+                format!(
+                    "#!/bin/sh\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.$$\"\n\
+                     printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\n' \
+                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" >> \"$out.$$\"\n\
+                     cp \"$out.$$\" \"$out.$$.c\"; mv \"$out.$$.c\" \"$out.$GARENNE_SESSION_ID\"; mv \"$out.$$\" \"$out\"\n\
+                     if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
+                     case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
+                    dir.join(format!("{name}.out")).display()
+                ),
+            );
+        }
+        // gh の振り:`gh pr view <番号か URL> --json ...` に、gh-prs/<番号> の中身を返す
+        std::fs::create_dir(dir.join("gh-prs")).unwrap();
+        exe(
+            &dir.join("gh"),
+            format!(
+                "#!/bin/sh\nf='{}'/\"$(basename \"$3\")\"\n[ -f \"$f\" ] || {{ echo 'no pull requests found' >&2; exit 1; }}\ncat \"$f\"\n",
+                dir.join("gh-prs").display()
+            ),
+        );
+        // 本体を、持ち手の場所を指して立て直す
+        let _ = core.child.kill();
+        let _ = core.child.wait();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        if codex_queue {
+            cmd.env("GARENNE_CODEX_BIN", fake_codex(&dir));
+        }
+        cmd.envs(env.iter().copied());
+        core.child = Self::serve(cmd, &dir);
+        wait_sock(&core.sock());
+        Launcher { core }
+    }
+
+    pub fn serve(mut cmd: Command, dir: &Path) -> Child {
+        cmd.arg("serve")
+            .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
+            .env("GARENNE_DATA_DIR", dir.join("data"))
+            .env("GARENNE_PTY_SOCK", dir.join("pty.sock"))
+            .env("GARENNE_PTY_BIN", dir.join("pty-holder"))
+            .env("GARENNE_WORKTREES", dir.join("wt"))
+            .env("GARENNE_GH", dir.join("gh"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
+            .spawn()
+            .unwrap()
+    }
+
+    /// 本体だけを殺して、同じ持ち手とデータの置き場で立て直す
+    pub fn crash_and_restart(&mut self) {
+        self.crash();
+        self.restart();
+    }
+
+    pub fn crash(&mut self) {
+        let _ = self.core.child.kill();
+        let _ = self.core.child.wait();
+    }
+
+    pub fn restart(&mut self) {
+        self.core.child = Self::serve(Command::new(env!("CARGO_BIN_EXE_garenne")), &self.core.dir);
+        wait_sock(&self.core.sock());
+    }
+
+    pub fn cli(&self, args: &[&str]) -> Output {
+        self.cli_as(None, args)
+    }
+
+    /// `session` があれば、そのセッションの中から呼ぶ
+    pub fn cli_as(&self, session: Option<&str>, args: &[&str]) -> Output {
+        let dir = &self.core.dir;
+        let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        c.env_remove("GARENNE_SESSION_ID");
+        if let Some(s) = session {
+            c.env("GARENNE_SESSION_ID", s);
+        }
+        c.args(args)
+            .current_dir(dir)
+            .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
+            .env("GARENNE_DATA_DIR", dir.join("data"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("PATH", path)
+            .env("ANTHROPIC_API_KEY", "sk-should-not-pass")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// 振りが書いた引数と環境の行
+    pub fn out(&self, name: &str) -> Vec<String> {
+        self.read_out(name, &format!("{name}.out"))
+    }
+
+    /// セッション `id` の振りが書いたもの
+    pub fn out_of(&self, name: &str, id: &str) -> Vec<String> {
+        self.read_out(name, &format!("{name}.out.{id}"))
+    }
+
+    pub fn read_out(&self, name: &str, file: &str) -> Vec<String> {
+        let p = self.core.dir.join(file);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !p.exists() {
+            assert!(Instant::now() < deadline, "{name} が立たない: {}", self.log());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        std::fs::read_to_string(p).unwrap().lines().map(String::from).collect()
+    }
+
+    pub fn sessions(&self) -> Vec<serde_json::Value> {
+        let o = self.cli(&["sessions", "--json"]);
+        ok(&o);
+        serde_json::from_slice(&o.stdout).unwrap()
+    }
+
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.core.dir.join("log")).unwrap_or_default()
+    }
+}
+
+/// 画面用の口のつなぎ。頼みを書き、答えと一覧を1行ずつ読む
+pub struct Screen {
+    pub rd: BufReader<UnixStream>,
+    pub wr: UnixStream,
+    pub next_id: u64,
+    /// 答えを待つあいだに届いた一覧
+    pub snaps: std::collections::VecDeque<serde_json::Value>,
+}
+
+impl Screen {
+    pub fn connect(dir: &Path) -> Self {
+        // 本体は CLI の口のあとに画面用の口で待つので、できるまで待つ
+        let path = dir.join("core-screen.sock");
+        wait_sock(&path);
+        let s = UnixStream::connect(path).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        Screen { rd: BufReader::new(s.try_clone().unwrap()), wr: s, next_id: 1, snaps: Default::default() }
+    }
+    pub fn line(&mut self) -> serde_json::Value {
+        let mut l = String::new();
+        assert!(self.rd.read_line(&mut l).unwrap() > 0, "画面用の口が閉じた");
+        serde_json::from_str(&l).unwrap()
+    }
+    /// 頼みを送り、答えを返す
+    pub fn ask(&mut self, mut req: serde_json::Value) -> serde_json::Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        req["id"] = id.into();
+        writeln!(self.wr, "{req}").unwrap();
+        loop {
+            let m = self.line();
+            match m["t"].as_str() {
+                Some("reply") if m["id"] == id => return m,
+                Some("snapshot") => self.snaps.push_back(m),
+                _ => panic!("思わない行: {m}"),
+            }
+        }
+    }
+    /// `pred` に合う一覧が届くまで読む(届いたものから順に見る)
+    pub fn snapshot_until(
+        &mut self,
+        what: &str,
+        pred: impl Fn(&[serde_json::Value]) -> bool,
+    ) -> Vec<serde_json::Value> {
+        loop {
+            let m = match self.snaps.pop_front() {
+                Some(m) => m,
+                None => self.line(),
+            };
+            assert_eq!(m["t"], "snapshot", "{m}");
+            let list = m["sessions"].as_array().unwrap().clone();
+            if pred(&list) {
+                return list;
+            }
+            eprintln!("{what} を待つ: {list:?}");
+        }
+    }
+}
+
+/// 1行の JSON で頼み、1行の答えを読む
+pub fn raw<T: serde::Serialize>(sock: &Path, req: &T) -> serde_json::Value {
+    let mut s = UnixStream::connect(sock).unwrap();
+    let mut line = serde_json::to_string(req).unwrap();
+    line.push('\n');
+    s.write_all(line.as_bytes()).unwrap();
+    let mut answer = String::new();
+    BufReader::new(s).read_line(&mut answer).unwrap();
+    serde_json::from_str(&answer).unwrap()
+}
+
+pub fn task_json(l: &Launcher, id: &str) -> serde_json::Value {
+    serde_json::from_slice(&ok(&l.cli(&["task", "show", id, "--json"])).into_bytes()).unwrap()
+}
+
+pub fn git_in(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8(o.stdout).unwrap().trim().to_string()
+}
+
+/// origin(裸のリポジトリ)付きのリポジトリを `dir/proj` に作る。無視するのは deps/
+pub fn repo_with_origin(dir: &Path) -> PathBuf {
+    let repo = dir.join("proj");
+    let origin = dir.join("origin.git");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(dir, &["init", "--quiet", "--bare", origin.to_str().unwrap()]);
+    std::fs::write(repo.join(".gitignore"), "deps/\n").unwrap();
+    for args in [
+        &["init", "--quiet", "-b", "main"][..],
+        &["config", "user.name", "Tester"],
+        &["config", "user.email", "t@example.com"],
+        &["config", "commit.gpgsign", "false"],
+        &["add", "."],
+        &["commit", "--quiet", "-m", "first"],
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+        &["push", "--quiet", "origin", "main"],
+    ] {
+        git_in(&repo, args);
+    }
+    repo
+}
+
+pub fn alive(pid: i64) -> bool {
+    // 回収を待つだけのもの(試験の場によっては回収されない)は、動いていないとみなす
+    let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')));
+    !zombie && unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+pub fn wait_dead(pid: i64) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while alive(pid) {
+        assert!(Instant::now() < until, "{pid} が残っている");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

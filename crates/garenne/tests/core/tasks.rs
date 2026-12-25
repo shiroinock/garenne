@@ -1,0 +1,433 @@
+//! タスク・片付け・決定
+
+use crate::harness::*;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+#[test]
+fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = dir.join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "--quiet", "-b", "main"][..],
+        &["config", "user.name", "Tester"],
+        &["config", "user.email", "t@example.com"],
+        &["config", "commit.gpgsign", "false"],
+        &["commit", "--quiet", "--allow-empty", "-m", "first"],
+    ] {
+        git_in(&repo, args);
+    }
+    let repo_s = repo.to_str().unwrap();
+
+    let id =
+        ok(&l.cli(&["task", "new", "--cwd", repo_s, "--body", "片付けの説明", "Fix the cleanup"])).trim().to_string();
+    assert!(id.starts_with("t-"), "{id}");
+    let t = task_json(&l, &id);
+    let short = id.trim_start_matches("t-");
+    assert_eq!(t["branch"], format!("tester/fix-the-cleanup-{short}"));
+    let slot1 = dir.join("wt/proj/slot-1");
+    assert_eq!(t["worktree"], slot1.to_str().unwrap());
+    assert_eq!(t["repo"], repo_s);
+    assert_eq!(t["base"], "main");
+    assert_eq!(git_in(&slot1, &["branch", "--show-current"]), format!("tester/fix-the-cleanup-{short}"));
+    // リードは枠の中で、リードの役で立ち、タスクの ID と題を受け取る
+    let lead = t["lead"].as_str().unwrap().to_string();
+    assert_eq!(t["sessions"], serde_json::json!([lead]));
+    let out = l.out("claude");
+    assert!(out.contains(&format!("ENV PWD={}", slot1.display())), "{out:?}");
+    assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")), "{out:?}");
+    // 頼んだ人のフォルダの PWD を持ち込まない
+    assert!(out.contains(&format!("ENV RAW_PWD={}", slot1.display())), "{out:?}");
+    let all = out.join("\n");
+    assert!(all.contains(&format!("タスク {id} のリード")) && all.contains("題: Fix the cleanup"), "{out:?}");
+    assert!(all.contains("片付けの説明"), "{out:?}");
+    assert_eq!(l.sessions().into_iter().find(|v| v["id"] == lead.as_str()).unwrap()["role"], "lead");
+
+    // 開いているタスクの枠は使わず、次の枠を足す。日本語だけの題は task にする
+    std::fs::remove_file(dir.join("claude.out")).unwrap();
+    let id2 = ok(&l.cli(&["task", "new", "--cwd", repo_s, "片付け"])).trim().to_string();
+    let t2 = task_json(&l, &id2);
+    assert_eq!(t2["worktree"], dir.join("wt/proj/slot-2").to_str().unwrap());
+    assert_eq!(t2["branch"], format!("tester/task-{}", id2.trim_start_matches("t-")));
+    l.out("claude");
+
+    // タスクを頼めるのは、人・窓口・リードだけ。リードが頼むと子のタスクになる
+    let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let o = l.cli_as(Some(&imp), &["task", "new", "--cwd", repo_s, "実装から"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("人・窓口・リードだけ"), "{o:?}");
+    std::fs::remove_file(dir.join("claude.out")).ok();
+    let child =
+        ok(&l.cli_as(Some(&lead), &["task", "new", "--cwd", repo_s, "--name", "child", "子"])).trim().to_string();
+    assert_eq!(task_json(&l, &child)["parent"], id.as_str());
+    assert_eq!(task_json(&l, &child)["by"], lead.as_str());
+
+    // リポジトリの外では立てない
+    let o = l.cli(&["task", "new", "--cwd", dir.to_str().unwrap(), "外"]);
+    assert!(!o.status.success(), "{o:?}");
+
+    // 本体を立て直しても、記録から戻る
+    // リードを入れた記録が書けないまま本体が止まっても、立て直すと、枠の中で動いているリードを入れ直す
+    let ev = dir.join("data/tasks").join(&id).join("events.jsonl");
+    let text = std::fs::read_to_string(&ev).unwrap();
+    let kept: Vec<&str> = text.lines().filter(|l| !l.contains("\"joined\"")).collect();
+    std::fs::write(&ev, kept.join("\n") + "\n").unwrap();
+    let mut l = l;
+    l.core.restart();
+    let list = ok(&l.cli(&["task", "list"]));
+    for i in [&id, &id2, &child] {
+        assert!(list.contains(i.as_str()), "{list}");
+    }
+    // 入れ直すのは、本体が立ち上がってから持ち手に聞いたあと
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while task_json(&l, &id)["lead"] != lead.as_str() {
+        assert!(Instant::now() < deadline, "リードを入れ直さない: {}", task_json(&l, &id));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
+}
+
+#[test]
+fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = dir.join("proj");
+    let origin = dir.join("origin.git");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&dir, &["init", "--quiet", "--bare", origin.to_str().unwrap()]);
+    std::fs::write(repo.join(".gitignore"), "deps/\n").unwrap();
+    for args in [
+        &["init", "--quiet", "-b", "main"][..],
+        &["config", "user.name", "Tester"],
+        &["config", "user.email", "t@example.com"],
+        &["config", "commit.gpgsign", "false"],
+        &["add", "."],
+        &["commit", "--quiet", "-m", "first"],
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+        &["push", "--quiet", "origin", "main"],
+    ] {
+        git_in(&repo, args);
+    }
+    let repo_s = repo.to_str().unwrap();
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let id = ok(&l.cli(&["task", "new", "--cwd", repo_s, "--name", "work", "作業"])).trim().to_string();
+    let t = task_json(&l, &id);
+    let (lead, branch) = (t["lead"].as_str().unwrap().to_string(), t["branch"].as_str().unwrap().to_string());
+    let slot = dir.join("wt/proj/slot-1");
+    assert_eq!(t["start"], "origin/main");
+    // 依存(無視しているファイル)は片付けても残る
+    std::fs::create_dir_all(slot.join("deps")).unwrap();
+    std::fs::write(slot.join("deps/lib"), "built\n").unwrap();
+
+    // 出す予定の PR が無ければ、片付けない
+    let o = l.cli(&["task", "clean", &id]);
+    assert!(err(&o).contains("出す予定の PR が無い"), "{o:?}");
+    // 予定を足せるのは、人・窓口・そのタスクのリード
+    let other = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let o = l.cli_as(Some(&other), &["task", "pr", "plan", "--task", &id, "よそから"]);
+    assert!(err(&o).contains("そのタスクのリードだけ"), "{o:?}");
+    assert_eq!(ok(&l.cli_as(Some(&lead), &["task", "pr", "plan", "--task", &id, "本体"])).trim(), "1");
+
+    // 作業を commit して push し、PR を結び付ける
+    std::fs::write(slot.join("a.txt"), "work\n").unwrap();
+    git_in(&slot, &["add", "."]);
+    git_in(&slot, &["commit", "--quiet", "-m", "work"]);
+    git_in(&slot, &["push", "--quiet", "origin", &branch]);
+    let head = git_in(&slot, &["rev-parse", "HEAD"]);
+    // origin(<dir>/origin.git)と同じ owner/repo の URL にする
+    let owner = dir.file_name().unwrap().to_str().unwrap().to_string();
+    let write_pr = |n: u32, repo: &str, state: &str| {
+        std::fs::write(
+            dir.join(format!("gh-prs/{n}")),
+            format!(
+                "{{\"url\":\"https://github.com/{repo}/pull/{n}\",\"state\":\"{state}\",\"headRefOid\":\"{head}\"}}"
+            ),
+        )
+        .unwrap()
+    };
+    let pr = |state: &str| write_pr(7, &format!("{owner}/origin"), state);
+    pr("OPEN");
+    let o = l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "8"]);
+    assert!(err(&o).contains("no pull requests found"), "{o:?}");
+    // よそのリポジトリの PR は結び付けない
+    write_pr(9, "other/repo", "MERGED");
+    let o = l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "9"]);
+    assert!(err(&o).contains("このタスクのリポジトリ"), "{o:?}");
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "7"]));
+    assert_eq!(task_json(&l, &id)["prs"][0]["state"], "open");
+    let o = l.cli(&["task", "clean", &id]);
+    assert!(err(&o).contains("PR 1 は開いている"), "{o:?}");
+
+    // squash でマージされ、リモートの枝が消えた。PR の head に入っているので、commit は届いている
+    pr("MERGED");
+    git_in(&slot, &["push", "--quiet", "origin", "--delete", &branch]);
+    git_in(&slot, &["fetch", "--quiet", "--prune", "origin"]);
+    // ただし、新しいファイルが残っていれば、捨ててよいと答えるまで片付けない
+    std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
+    let o = l.cli(&["task", "clean", &id]);
+    assert!(err(&o).contains("マージされていない変更") && err(&o).contains("junk.txt"), "{o:?}");
+    assert_eq!(task_json(&l, &id)["prs"][0]["state"], "merged");
+    ok(&l.cli(&["task", "discard", &id]));
+    // 答えたあとに様子が変われば、答えは効かない
+    std::fs::write(slot.join("junk2.txt"), "j\n").unwrap();
+    let o = l.cli(&["task", "clean", &id]);
+    assert!(err(&o).contains("junk2.txt"), "{o:?}");
+    ok(&l.cli(&["task", "discard", &id]));
+    ok(&l.cli(&["task", "clean", &id]));
+
+    // 片付けると、リードは止まり、ブランチは消え、枠は空く(無視しているファイルは残る)
+    let t = task_json(&l, &id);
+    assert_eq!((t["closed"].as_bool(), t["closed_reason"].as_str()), (Some(true), Some("片付けた")));
+    assert_eq!(l.sessions().into_iter().find(|s| s["id"] == lead.as_str()).unwrap()["stopped"], true);
+    assert!(!slot.join("junk.txt").exists() && !slot.join("junk2.txt").exists());
+    assert_eq!(std::fs::read_to_string(slot.join("deps/lib")).unwrap(), "built\n");
+    assert_eq!(git_in(&slot, &["branch", "--show-current"]), "");
+    let o =
+        Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "--verify", "--quiet", &branch]).output().unwrap();
+    assert!(!o.status.success(), "ブランチが残っている");
+    assert!(!l.cli(&["task", "pr", "plan", "--task", &id, "終わったあと"]).status.success());
+
+    // 次のタスクは空いた枠を使い回す。PR を出さないタスクは、完了と決めてから片付ける
+    std::fs::remove_file(dir.join("claude.out")).ok();
+    let id2 = ok(&l.cli(&["task", "new", "--cwd", repo_s, "調べもの"])).trim().to_string();
+    assert_eq!(task_json(&l, &id2)["worktree"], slot.to_str().unwrap());
+    assert_eq!(std::fs::read_to_string(slot.join("deps/lib")).unwrap(), "built\n");
+    let lead2 = task_json(&l, &id2)["lead"].as_str().unwrap().to_string();
+    l.out("claude");
+    assert!(!l.cli(&["task", "clean", &id2]).status.success());
+    ok(&l.cli_as(Some(&lead2), &["task", "done", &id2]));
+    // リードが自分で片付けを頼むと、答えを返してから止まる
+    ok(&l.cli_as(Some(&lead2), &["task", "clean", &id2]));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while l.sessions().into_iter().find(|s| s["id"] == lead2.as_str()).unwrap()["stopped"] != true {
+        assert!(Instant::now() < deadline, "片付けを頼んだリードが止まらない");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(task_json(&l, &id2)["closed"], true);
+}
+
+#[test]
+fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
+    let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    std::fs::remove_file(dir.join("claude.out")).ok();
+    let id =
+        ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "--name", "watch", "見張り"])).trim().to_string();
+    let t = task_json(&l, &id);
+    let (lead, branch) = (t["lead"].as_str().unwrap().to_string(), t["branch"].as_str().unwrap().to_string());
+    let slot = PathBuf::from(t["worktree"].as_str().unwrap());
+    l.out("claude");
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "plan", "--task", &id, "本体"]));
+    std::fs::write(slot.join("a.txt"), "work\n").unwrap();
+    git_in(&slot, &["add", "."]);
+    git_in(&slot, &["commit", "--quiet", "-m", "work"]);
+    git_in(&slot, &["push", "--quiet", "origin", &branch]);
+    let head = git_in(&slot, &["rev-parse", "HEAD"]);
+    let owner = dir.file_name().unwrap().to_str().unwrap().to_string();
+    let pr = |n: u32, state: &str| {
+        std::fs::write(
+            dir.join(format!("gh-prs/{n}")),
+            format!(
+                "{{\"url\":\"https://github.com/{owner}/origin/pull/{n}\",\"state\":\"{state}\",\"headRefOid\":\"{head}\"}}"
+            ),
+        )
+        .unwrap()
+    };
+    pr(7, "OPEN");
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "7"]));
+    // 本体からの知らせ(送り手は garenne:task)
+    let from_core = |to: &str, has: &str| -> Vec<serde_json::Value> {
+        let peek: Vec<serde_json::Value> =
+            serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", to, "--json"]))).unwrap();
+        peek.into_iter().filter(|n| n["from"] == "garenne:task" && n["body"].as_str().unwrap().contains(has)).collect()
+    };
+    let wait_for = |to: &str, has: &str| -> serde_json::Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(n) = from_core(to, has).into_iter().next() {
+                return n;
+            }
+            assert!(Instant::now() < deadline, "{to} に「{has}」の知らせが届かない: {}", l.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // マージされずに閉じたら、リードに、置き換えるか取りやめるかを聞く(1度だけ)
+    pr(7, "CLOSED");
+    let q = wait_for(&lead, "マージされずに閉じた");
+    assert_eq!(q["kind"], "question");
+    assert!(q["body"].as_str().unwrap().contains(&format!("--task {id} --replace-with")), "{q}");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(from_core(&lead, "マージされずに閉じた").len(), 1);
+    assert!(from_core(&desk, "マージされずに閉じた").is_empty());
+    assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
+    // リードが答えずに終わったら、窓口に聞き直す
+    ok(&l.cli(&["stop", &lead]));
+    wait_for(&desk, "マージされずに閉じた");
+
+    // 置き換えて、置き換え先がマージされた。残った新しいファイルがあれば、片付けられない理由を1度だけ知らせる
+    ok(&l.cli(&["task", "pr", "answer", "--task", &id, "1", "--replace-with", "やり直し"]));
+    pr(8, "OPEN");
+    ok(&l.cli(&["task", "pr", "link", "--task", &id, "2", "8"]));
+    std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
+    pr(8, "MERGED");
+    let q = wait_for(&desk, "junk.txt");
+    assert!(q["body"].as_str().unwrap().contains("片付けようとしたが、できなかった"), "{q}");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(from_core(&desk, "junk.txt").len(), 1);
+    assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
+
+    // 捨ててよいと答えると、本体が片付け、窓口に知らせる
+    ok(&l.cli(&["task", "discard", &id]));
+    wait_for(&desk, "本体が片付けた");
+    let t = task_json(&l, &id);
+    assert_eq!((t["closed"].as_bool(), t["closed_reason"].as_str()), (Some(true), Some("片付けた")));
+    assert!(!slot.join("junk.txt").exists());
+    assert_eq!(l.sessions().into_iter().find(|s| s["id"] == lead.as_str()).unwrap()["stopped"], true);
+
+    // 完了と決めたタスクでも、リードが待っていない(振りは許可を待つ)あいだは片付けない
+    std::fs::remove_file(dir.join("claude.out")).ok();
+    let id2 = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "調べもの"])).trim().to_string();
+    let lead2 = task_json(&l, &id2)["lead"].as_str().unwrap().to_string();
+    l.out("claude");
+    ok(&l.cli_as(Some(&lead2), &["task", "done", &id2]));
+    // 続けて見送ったら、窓口に1度だけ知らせる
+    wait_for(&desk, "続けて片付けを見送った");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(from_core(&desk, "続けて片付けを見送った").len(), 1);
+    assert_eq!(task_json(&l, &id2)["closed"], serde_json::Value::Null);
+    ok(&l.cli(&["stop", &lead2]));
+    wait_for(&desk, &format!("タスク {id2}「調べもの」を、本体が片付けた"));
+    assert_eq!(task_json(&l, &id2)["closed"], true);
+}
+
+#[test]
+fn a_leads_sessions_join_its_task_and_report_up() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo_s = repo.to_str().unwrap();
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let other = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let id = ok(&l.cli(&["task", "new", "--cwd", repo_s, "--name", "one", "一つ目"])).trim().to_string();
+    let lead = task_json(&l, &id)["lead"].as_str().unwrap().to_string();
+    let slot = task_json(&l, &id)["worktree"].as_str().unwrap().to_string();
+
+    // リードが立てたセッションは、リードのタスクに入り、タスクの ID を受け取る
+    let imp = ok(&l.cli_as(Some(&lead), &["start", "claude", "--role", "implement", "--cwd", &slot, "作る"]))
+        .trim()
+        .to_string();
+    // 前に立てたセッションが遅れて書いたものと取り違えないよう、このセッションだけのファイルを読む
+    let out = l.out_of("claude", &imp);
+    assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")), "{out:?}");
+    assert_eq!(task_json(&l, &id)["sessions"], serde_json::json!([lead, imp]));
+    // リードの役のセッションは、タスクの中に立てられない
+    let o0 = l.cli_as(Some(&lead), &["start", "claude", "--role", "lead", "--cwd", &slot]);
+    assert!(err(&o0).contains("リードの役のセッションを立てられない"), "{o0:?}");
+    // タスクの外のセッションが立てたものは入らない
+    let o = ok(&l.cli_as(Some(&other), &["start", "claude", "--role", "none"])).trim().to_string();
+    assert!(!task_json(&l, &id)["sessions"].as_array().unwrap().iter().any(|s| s == o.as_str()));
+
+    // 上に送る:タスクの中ならリード、リードなら窓口
+    let peek = |to: &str| -> Vec<serde_json::Value> {
+        serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", to, "--json"]))).unwrap()
+    };
+    assert_eq!(ok(&l.cli_as(Some(&imp), &["notify", "--up", "--kind", "report", "できた"])).trim(), lead);
+    assert!(peek(&lead).iter().any(|n| n["from"] == imp.as_str() && n["body"] == "できた"));
+    assert_eq!(ok(&l.cli_as(Some(&lead), &["notify", "--up", "--kind", "report", "済んだ"])).trim(), desk);
+    // タスクの外からは窓口に
+    assert_eq!(ok(&l.cli_as(Some(&other), &["notify", "--up", "外から"])).trim(), desk);
+    assert!(!l.cli(&["notify", "--up", "人から"]).status.success());
+
+    // リードが2人いても、タスクの中から lead に宛てると、そのタスクのリードに届く
+    let id2 = ok(&l.cli(&["task", "new", "--cwd", repo_s, "--name", "two", "二つ目"])).trim().to_string();
+    let lead2 = task_json(&l, &id2)["lead"].as_str().unwrap().to_string();
+    assert_eq!(ok(&l.cli_as(Some(&imp), &["notify", "--to-role", "lead", "宛て"])).trim(), lead);
+    let o2 = l.cli(&["notify", "--to-role", "lead", "人から"]);
+    assert!(err(&o2).contains("2 つある"), "{o2:?}");
+
+    // 子のタスクのリードが上に送ると、親のタスクのリードに届く
+    let child =
+        ok(&l.cli_as(Some(&lead), &["task", "new", "--cwd", repo_s, "--name", "child", "子"])).trim().to_string();
+    let lead3 = task_json(&l, &child)["lead"].as_str().unwrap().to_string();
+    assert_eq!(ok(&l.cli_as(Some(&lead3), &["notify", "--up", "子から"])).trim(), lead);
+
+    // リードは、自分のタスクの中のセッションに、実装の役を付け外しできる
+    ok(&l.cli_as(Some(&lead), &["role", &imp, "none"]));
+    ok(&l.cli_as(Some(&lead), &["role", &imp, "implement"]));
+    let o3 = l.cli_as(Some(&lead), &["role", &other, "implement"]);
+    assert!(err(&o3).contains("自分のタスクの中"), "{o3:?}");
+    let o4 = l.cli_as(Some(&lead2), &["role", &imp, "none"]);
+    assert!(err(&o4).contains("自分のタスクの中"), "{o4:?}");
+    let o5 = l.cli_as(Some(&lead), &["role", &imp, "review"]);
+    assert!(!o5.status.success(), "{o5:?}");
+    let o6 = l.cli_as(Some(&imp), &["role", &other, "implement"]);
+    assert!(err(&o6).contains("そのタスクのリードだけ"), "{o6:?}");
+
+    // 片付けると、リードの立てたセッションも止まる
+    ok(&l.cli_as(Some(&lead), &["task", "done", &id]));
+    ok(&l.cli(&["task", "clean", &id]));
+    let stopped = |s: &str| l.sessions().into_iter().find(|v| v["id"] == s).unwrap()["stopped"] == true;
+    assert!(stopped(&lead) && stopped(&imp));
+}
+
+#[test]
+fn leads_and_the_desk_record_decisions_and_anyone_can_look_them_up() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo_s = repo.to_str().unwrap();
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let other = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let id = ok(&l.cli(&["task", "new", "--cwd", repo_s, "--name", "dec", "決める"])).trim().to_string();
+    let lead = task_json(&l, &id)["lead"].as_str().unwrap().to_string();
+
+    // 人の決定は画面から(まだ入り口が無い)
+    let o = l.cli(&["decision", "add", "--task", &id, "人から"]);
+    assert!(err(&o).contains("画面の入り口"), "{o:?}");
+    // そのタスクのリードと窓口だけが記録できる
+    let o = l.cli_as(Some(&other), &["decision", "add", "--task", &id, "よそから"]);
+    assert!(err(&o).contains("リードと窓口だけ"), "{o:?}");
+    let d1 =
+        ok(&l.cli_as(Some(&lead), &["decision", "add", "--task", &id, "--body", "依存を残すため", "枠を使い回す"]))
+            .trim()
+            .to_string();
+    let d2 =
+        ok(&l.cli_as(Some(&desk), &["decision", "add", "--task", &id, "Worktree は home の下"])).trim().to_string();
+    assert!(d1.starts_with("d-") && d2.starts_with("d-"), "{d1} {d2}");
+
+    // だれでも引ける。語で絞れる(大文字と小文字を区別しない)
+    let list = |args: &[&str]| -> Vec<serde_json::Value> {
+        let mut a = vec!["decision", "list", "--json"];
+        a.extend_from_slice(args);
+        serde_json::from_str(&ok(&l.cli_as(Some(&other), &a))).unwrap()
+    };
+    let all = list(&[]);
+    assert_eq!(all.iter().map(|d| d["id"].as_str().unwrap()).collect::<Vec<_>>(), [d1.as_str(), d2.as_str()]);
+    assert_eq!((all[0]["by"].as_str(), all[0]["role"].as_str()), (Some(lead.as_str()), Some("lead")));
+    assert_eq!((all[1]["by"].as_str(), all[1]["role"].as_str()), (Some(desk.as_str()), Some("desk")));
+    assert_eq!(all[0]["project"], "proj");
+    assert_eq!(list(&["--grep", "WORKTREE"]).len(), 1);
+    assert_eq!(list(&["--grep", "依存"]).len(), 1);
+    assert_eq!(list(&["--project", "proj", "--task", &id]).len(), 2);
+    assert!(list(&["--project", "nothing"]).is_empty());
+    let show = ok(&l.cli(&["decision", "show", &d1]));
+    assert!(show.contains("枠を使い回す") && show.contains("依存を残すため"), "{show}");
+
+    // 索引は data/projects/<プロジェクト>/decisions.jsonl。消しても、本体を立て直すと作り直す
+    let index = dir.join("data/projects/proj/decisions.jsonl");
+    assert_eq!(std::fs::read_to_string(&index).unwrap().lines().count(), 2);
+    std::fs::remove_file(&index).unwrap();
+    let mut l = l;
+    l.core.restart();
+    // 頼みに答えるのは、索引を作り直したあと(ソケットは、その前に開く)
+    let after: Vec<serde_json::Value> = serde_json::from_str(&ok(&l.cli(&["decision", "list", "--json"]))).unwrap();
+    assert_eq!(after.len(), 2);
+    assert_eq!(std::fs::read_to_string(&index).unwrap().lines().count(), 2);
+}
