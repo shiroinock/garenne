@@ -510,3 +510,31 @@ fn a_lead_removed_while_github_answers_can_no_longer_change_the_task() {
         assert!(slot.join("junk.txt").exists());
     }
 }
+
+#[test]
+fn a_task_with_only_dropped_plans_is_cleaned_only_after_agreeing() {
+    let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let id = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "考え直す"])).trim().to_string();
+    let t = task_json(&l, &id);
+    let lead = t["lead"].as_str().unwrap().to_string();
+    let slot = PathBuf::from(t["worktree"].as_str().unwrap());
+    ok(&l.cli(&["task", "pr", "plan", "--task", &id, "やめる予定"]));
+    ok(&l.cli(&["task", "pr", "drop", "--task", &id, "1"]));
+    // 予定を取りやめただけでは、片付けない(リードが止まっていても)
+    ok(&l.cli(&["stop", &lead]));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
+
+    // 片付けを頼んで聞かれ、捨ててよいと答えたら、答えたあとに変更が消えていても片付ける
+    std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
+    assert!(!l.cli(&["task", "clean", &id]).status.success());
+    ok(&l.cli(&["answer", &format!("{id}/left-1"), "discard"]));
+    std::fs::remove_file(slot.join("junk.txt")).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while task_json(&l, &id)["closed"] != true {
+        assert!(Instant::now() < until, "片付かない: {}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

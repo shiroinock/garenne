@@ -65,6 +65,10 @@ pub struct TaskRec {
     /// 片付けようとして見つかった、マージされていない変更(いちばん新しく見つけたもの)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<Left>,
+    /// 片付けを頼まれて聞いたことに、捨ててよいと答えた(片付けるつもりだと分かっている。残った変更が消えたり
+    /// 変わったりしても覚えておき、続けると分かったら忘れる)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clean_agreed: bool,
     /// 残った変更を聞いた回数
     #[serde(default)]
     pub left_asked: u32,
@@ -540,7 +544,9 @@ impl Tasks {
             return Ok(t.clone());
         }
         let churning = |l: &Left| l.items == items && l.same > 0 && crate::store::now_ms() < l.at_ms + LEFT_AGAIN_MS;
-        if !again && t.left.as_ref().is_some_and(churning) {
+        // 捨ててよいと答えたあとに変わったものは、間を空けずに聞き直す(答えたのに、片付かないまま黙らないように)
+        let answered = t.left.as_ref().is_some_and(|l| t.discarded.as_deref() == Some(&l.digest));
+        if !again && !answered && t.left.as_ref().is_some_and(churning) {
             return Ok(t.clone());
         }
         self.record(id, Event::LeftFound { digest: digest.to_string(), items })
@@ -790,6 +796,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         decisions: Vec::new(),
         flow: None,
         left: None,
+        clean_agreed: false,
         left_asked: 0,
         answers: Vec::new(),
     }
@@ -825,6 +832,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         Event::PrPlanned { n, title, replaces } => {
             // まだ続けるので、片付けるつもりで聞いたことは無かったことにする(次に片付けるときに、聞き直す)
             t.left = None;
+            t.clean_agreed = false;
             if !t.prs.iter().any(|p| p.n == n) {
                 t.prs.push(PlannedPr { n, title, state: PrState::NotCreated, url: None, head: None, replaces });
             }
@@ -872,9 +880,11 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             }
             // 残すと答えたら、前に(別の様子に)捨ててよいと答えていても、もう効かない
             t.discarded = None;
+            t.clean_agreed = false;
         }
         Event::LeftGone => t.left = None,
         Event::Answered { answer, then } => {
+            t.clean_agreed |= answer.choice == "discard";
             t.answers.push(answer);
             for ev in then {
                 apply(t, at_ms, ev);
@@ -1094,8 +1104,16 @@ mod tests {
         // 同じ顔ぶれのまま中身が変わり続けるなら、1度目だけすぐ聞き直す(頼まれたら、いつでも聞き直す)
         let mut log = |s: &str, again| t.found_left(&a, s, vec!["変更: dev.log".into()], again).unwrap().left_asked;
         assert_eq!([log("l1", false), log("l2", false), log("l3", false), log("l4", true)], [6, 7, 7, 8]);
+        // 捨ててよいと答えたあとに変わったら、間を空けずに聞き直す
+        t.discard(&a, "l4", me()).unwrap();
+        t.found_left(&a, "l5", vec!["変更: dev.log".into()], false).unwrap();
+        assert_eq!(ids(&t), left(9));
+        // 片付けるつもりだと答えたことは、変更が消えても覚えていて、残す・続けると分かったら忘れる
+        assert!(t.left_gone(&a).unwrap().clean_agreed);
+        t.found_left(&a, "l6", vec!["変更: q".into()], false).unwrap();
+        assert!(!t.keep(&a, me()).unwrap().clean_agreed);
         // 聞く前に、捨ててよいと決めることもできる
-        assert_eq!(t.discard(&a, "abc", me()).unwrap().answers.len(), 4);
+        assert_eq!(t.discard(&a, "abc", me()).unwrap().answers.len(), 6);
 
         // PR を出さないタスク
         let b = t.mint_id().unwrap();
