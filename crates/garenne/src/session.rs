@@ -561,13 +561,25 @@ pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let me = unsafe { libc::getuid() };
     let mine = |m: &std::fs::Metadata| m.uid() == me && m.mode() & 0o022 == 0;
-    let file = data.join(CURRENT_GARENNE);
     let d = std::fs::symlink_metadata(data).ok()?;
-    let f = std::fs::symlink_metadata(&file).ok()?;
-    if !d.is_dir() || !mine(&d) || !f.is_file() || !mine(&f) {
+    if !d.is_dir() || !mine(&d) {
         return None;
     }
-    let text = std::fs::read_to_string(&file).ok()?;
+    // 印のファイルはリンクをたどらずに開き、開いたものを確かめて読む
+    let mut f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(data.join(CURRENT_GARENNE))
+            .ok()?
+    };
+    let fm = f.metadata().ok()?;
+    if !fm.is_file() || !mine(&fm) {
+        return None;
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut f, &mut text).ok()?;
     let mut lines = text.lines();
     let v: u32 = lines.next()?.trim().parse().ok()?;
     if v < crate::proto::VERSION {
