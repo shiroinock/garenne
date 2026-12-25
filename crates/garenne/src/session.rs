@@ -592,6 +592,7 @@ pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
     let safe_dir = |m: &std::fs::Metadata| {
         (m.uid() == me || m.uid() == 0) && (m.mode() & 0o022 == 0 || (m.uid() == 0 && m.mode() & 0o1000 != 0))
     };
+    let home = data.canonicalize().ok()?;
     for p in [&inner, &outer] {
         let m = std::fs::metadata(p).ok()?;
         if !m.is_file()
@@ -602,6 +603,11 @@ pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
             return None;
         }
         for a in p.ancestors().skip(1) {
+            // データの置き場の上のフォルダは見ない(そこを入れ替えられる人は、印のファイルごと入れ替えられるので、
+            // 見ても守りにならない。Nix のサンドボックスの / のように、root の持ち物でないこともある)
+            if home.starts_with(a) {
+                continue;
+            }
             if !safe_dir(&std::fs::metadata(a).ok()?) {
                 return None;
             }
