@@ -218,9 +218,14 @@ pub(super) async fn task_act(
             let t = open_task(core, id).await?;
             let left = leftovers_of(&t, remotes).await?;
             if left.is_empty() && t.stranded().is_empty() {
+                with_tasks(core, move |t| t.left_gone(&id2)).await?;
                 bail!("タスク {id} の枠には、捨てる変更が無い");
             }
             let digest = settle_digest(&t, &left);
+            // 聞かれたことへの答えなのに、聞いたときから変わっていれば、今の様子で聞き直す(そのうえで、下で断る)
+            if who.ask.is_some() && t.left.as_ref().is_some_and(|l| l.digest != digest) {
+                note_left(core, id, digest.clone(), left_items(&t, &left), true).await?;
+            }
             recheck_caller(core, &from, id).await?;
             with_tasks(core, move |t| t.discard(&id2, &digest, who)).await
         }

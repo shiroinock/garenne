@@ -71,7 +71,8 @@ pub(super) async fn flow_act(
         TaskAct::FlowRetry => {
             let c = core.clone();
             with_tasks(core, move |t| {
-                if t.asking(&id) {
+                // 聞かれたことへの答えなら、もう聞いていなければ断る(先に再開されたものを、動かし直さないように)
+                if t.asking(&id) || who.ask.is_some() {
                     return t.answer_flow(&id, who, "retry", FlowEvent::Retried);
                 }
                 t.flow(&id, |t| {
@@ -88,7 +89,8 @@ pub(super) async fn flow_act(
         }
         TaskAct::FlowStop => {
             with_tasks(core, move |t| {
-                if t.asking(&id) {
+                // 聞かれたことへの答えなら、もう聞いていなければ断る(先に再開されたものを、止めないように)
+                if t.asking(&id) || who.ask.is_some() {
                     return t.answer_flow(&id, who, "stop", FlowEvent::Stopped);
                 }
                 t.flow(&id, |t| match &t.flow {

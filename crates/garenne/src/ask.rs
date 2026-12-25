@@ -57,8 +57,8 @@ pub fn flow_id(task: &str, asked: u32) -> String {
     format!("{task}/flow-{asked}")
 }
 
-pub fn left_id(task: &str, digest: &str) -> String {
-    format!("{task}/left-{}", digest.get(..8).unwrap_or(digest))
+pub fn left_id(task: &str, asked: u32) -> String {
+    format!("{task}/left-{asked}")
 }
 
 impl TaskRec {
@@ -107,11 +107,11 @@ impl TaskRec {
             && self.blockers().is_empty()
         {
             out.push(ask(
-                left_id(&self.id, &l.digest),
+                left_id(&self.id, l.asked),
                 "片付けると、マージされていない変更が消える。捨ててよいか".into(),
                 Some(format!("枠 {}\n- {}", self.worktree, l.items.join("\n- "))),
                 vec![
-                    choice("discard", "捨てて片付ける", None),
+                    choice("discard", "捨ててよい(片付けは、タスクのセッションの手が空いたときに本体がする)", None),
                     choice("keep", "残す(変わるまで聞き直さず、片付けもしない)", None),
                 ],
             ));

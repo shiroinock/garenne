@@ -303,8 +303,9 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!((left(), from_core(&desk, "junk.txt").len()), (None, 1));
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
-    std::fs::write(slot.join("more.txt"), "m\n").unwrap();
-    wait_for(&desk, "more.txt");
+    // 同じ名前のまま中身が変わっても、新しい ID で聞き直して知らせる
+    std::fs::write(slot.join("junk.txt"), "changed\n").unwrap();
+    wait_for(&desk, &format!("garenne answer {id}/left-2 discard"));
     let second = left().unwrap();
     refused(l.cli(&["answer", &first, "discard"]), "聞いていない");
 

@@ -60,6 +60,38 @@ pub(super) async fn leftovers_of(t: &crate::task::TaskRec, remotes: bool) -> Res
 /// 聞くことに並べる、残った変更の数の上限
 const MAX_LEFT_ITEMS: usize = 50;
 
+/// 枠に残った、マージされていない変更の一覧
+pub(super) fn left_items(t: &crate::task::TaskRec, left: &crate::worktree::Leftovers) -> Vec<String> {
+    let mut why = Vec::new();
+    for d in &left.dirty {
+        why.push(format!("変更: {d}"));
+    }
+    for c in &left.unpushed {
+        why.push(format!("どこにも届いていない commit: {c}"));
+    }
+    for p in t.stranded() {
+        why.push(format!("マージされずに閉じて取りやめた PR {}: {}", p.n, p.url.as_deref().unwrap_or("-")));
+    }
+    why
+}
+
+/// 残った変更を、答えを待っていることとして記録する(多すぎれば、頭だけ)
+pub(super) async fn note_left(
+    core: &Arc<Core>,
+    id: &str,
+    digest: String,
+    mut items: Vec<String>,
+    again: bool,
+) -> Result<()> {
+    let more = items.len().saturating_sub(MAX_LEFT_ITEMS);
+    items.truncate(MAX_LEFT_ITEMS);
+    if more > 0 {
+        items.push(format!("ほか {more} 件"));
+    }
+    let id = id.to_string();
+    with_tasks(core, move |t| t.found_left(&id, &digest, items, again)).await.map(drop)
+}
+
 /// マージされていない変更が残っているので、片付けない(聞くこととして記録してある)
 #[derive(Debug)]
 pub(super) struct LeftBehind(String);
@@ -127,29 +159,14 @@ pub(super) async fn clean_task(
     let discard = !left.is_empty() || !stranded.is_empty();
     let digest = settle_digest(&t, &left);
     if discard && t.discarded.as_deref() != Some(digest.as_str()) {
-        let mut why = Vec::new();
-        for d in &left.dirty {
-            why.push(format!("変更: {d}"));
-        }
-        for c in &left.unpushed {
-            why.push(format!("どこにも届いていない commit: {c}"));
-        }
-        for p in &stranded {
-            why.push(format!("マージされずに閉じて取りやめた PR {}: {}", p.n, p.url.as_deref().unwrap_or("-")));
-        }
+        let why = left_items(&t, &left);
         let msg = format!(
             "タスク {id} の枠({})に、マージされていない変更が残っている:\n- {}\n捨ててよければ `garenne task discard {id}` のあと、もう一度片付けを頼む",
             t.worktree,
             why.join("\n- ")
         );
-        // 答えを待っていることとして記録する(多すぎれば、頭だけ)
-        let more = why.len().saturating_sub(MAX_LEFT_ITEMS);
-        why.truncate(MAX_LEFT_ITEMS);
-        if more > 0 {
-            why.push(format!("ほか {more} 件"));
-        }
-        let id2 = id.to_string();
-        with_tasks(core, move |t| t.found_left(&id2, &digest, why, !auto)).await?;
+        // 答えを待っていることとして記録する
+        note_left(core, id, digest, why, !auto).await?;
         return Err(anyhow::Error::new(LeftBehind(msg)));
     }
     // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう
