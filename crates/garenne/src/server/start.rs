@@ -21,10 +21,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     if read_only && agent != session::Agent::Claude {
         bail!("レビューの役で立てられるのは Claude Code だけ");
     }
-    // 窓口は人が決める(エージェントが立てるセッションは、リードや実装の下で動くもの)
-    if from.is_some() && role == Some(session::Role::Desk) {
-        bail!("窓口は人が決める。エージェントの中からは、窓口のセッションを立てられない");
-    }
+    access::start(from.as_deref(), role)?;
     // 役を指さずに人が立てたもので、動いている窓口がまだ無ければ、窓口にする。動いていないと確かめた窓口を
     // 覚えておき、付けるときに、それ以外の窓口が増えていないかを確かめ直す(同時に立てたものが奪い合わないように)
     let mut dead_desks = std::collections::BTreeSet::new();
@@ -79,27 +76,8 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         }
         None => {
             // 今もリードの役のときだけ(役を外された元のリードが、タスクにセッションを足さないように)
-            let lead_task = match &from {
-                Some(me) => {
-                    let me2 = me.clone();
-                    let is_lead = with_sessions(core, move |s, _| {
-                        Ok(s.get(&me2).and_then(|r| r.role) == Some(session::Role::Lead))
-                    })
-                    .await?;
-                    let me = me.clone();
-                    if is_lead {
-                        with_tasks(core, move |t| {
-                            Ok(t.of_session(&me)
-                                .filter(|task| task.lead.as_deref() == Some(me.as_str()))
-                                .map(|task| task.id.clone()))
-                        })
-                        .await?
-                    } else {
-                        None
-                    }
-                }
-                None => None,
-            };
+            let who = caller(core, &from).await?;
+            let lead_task = with_tasks(core, move |t| Ok(who.led_task(t).map(|t| t.id.clone()))).await?;
             match &lead_task {
                 Some(t) => env.insert(crate::task::TASK_ENV.into(), t.clone()),
                 None => env.remove(crate::task::TASK_ENV),
@@ -107,9 +85,8 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             lead_task
         }
     };
-    // リードが立ててタスクに入るセッションには、リードの役を付けない(リードは人がタスクを立てて付ける)
-    if join.is_some() && for_task.is_none() && role == Some(session::Role::Lead) {
-        bail!("タスクの中には、リードの役のセッションを立てられない。子のタスクは `garenne task new` で頼む");
+    if join.is_some() && for_task.is_none() {
+        access::start_in_task(role)?;
     }
     let pty_bin = session::find_pty(&exe).context("PTY の持ち手(garenne-pty)が見つからない")?;
     let claude_mod = session::find_claude_mod(&exe);
@@ -143,19 +120,13 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             let guard = core.slots.lock().await;
             // 鍵を取ってから、呼び手が今もこのタスクのリードかを確かめ直す
             let (t2, id2) = (task.clone(), id.clone());
-            let me = from.clone().unwrap_or_default();
             let as_lead = for_task.is_some();
-            let me_is_lead = as_lead || {
-                let me = me.clone();
-                with_sessions(core, move |s, _| Ok(s.get(&me).and_then(|r| r.role) == Some(session::Role::Lead)))
-                    .await?
-            };
+            let who = caller(core, &from).await?;
             let joined = with_tasks(core, move |t| {
                 if as_lead {
                     return t.join(&t2, &id2, true);
                 }
-                let still = t.get(&t2).is_some_and(|x| !x.closed && x.lead.as_deref() == Some(me.as_str()));
-                if !me_is_lead || !still {
+                if !t.get(&t2).is_some_and(|x| !x.closed && who.leads(x)) {
                     bail!("呼び手が、もうタスク {t2} のリードでない");
                 }
                 t.join(&t2, &id2, false)

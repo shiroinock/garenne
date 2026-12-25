@@ -106,9 +106,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             if body.len() > proto::MAX_BODY {
                 bail!("本文が長すぎる({} バイトまで)", proto::MAX_BODY);
             }
-            if kind.needs_session() && req.from.is_none() {
-                bail!("{kind:?} の知らせは、セッションからしか送れない({} が無い)", crate::SESSION_ENV);
-            }
+            access::notify(req.from.as_deref(), kind)?;
             let from = req.from.unwrap_or_else(|| crate::HUMAN.into());
             let st = store.notify(&to, &from, kind, body)?;
             // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
@@ -123,12 +121,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             if !crate::valid_session_id(&session) {
                 bail!("セッションの ID に使えない: {session:?}");
             }
-            // 見てよいのは、人(セッションの外の CLI や画面)と、宛て先自身だけ(エージェントどうしで読み合わない)。
-            // 呼び手の GARENNE_SESSION_ID で見分けるだけの、間違いを防ぐ決まり(安全の境界ではない。同じユーザーの
-            // プログラムは、変数を外せば人として頼める。notify と同じ)
-            if req.from.as_ref().is_some_and(|f| f != &session) {
-                bail!("ほかのセッション宛ての知らせは、セッションからは見られない");
-            }
+            access::peek(req.from.as_deref(), &session)?;
             let (n, s) = store.peek_unread(&session)?;
             (s, Some(n))
         }

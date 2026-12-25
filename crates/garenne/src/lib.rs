@@ -4,6 +4,7 @@
 //! 「本体とエージェントのつなぎ方」)。知らせは宛て先のセッションごとに JSONL に追記し、
 //! そのセッションが `garenne inbox` で読んだところまでを済んだとする。
 
+mod access;
 pub mod blob;
 pub mod client;
 pub mod codex;

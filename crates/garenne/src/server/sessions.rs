@@ -74,6 +74,12 @@ pub(super) async fn with_sessions<T: Send + 'static>(
     .await?
 }
 
+/// 頼んだ人(セッションなら、その今の役も)
+pub(super) async fn caller(core: &Arc<Core>, from: &Option<String>) -> Result<access::Caller> {
+    let from = from.clone();
+    with_sessions(core, move |s, _| Ok(access::Caller::of(from.as_deref(), s))).await
+}
+
 /// 本体が立てた・届け出られたセッションの一覧(持ち手での様子と、知らせの状態を添える)。CLI の sessions と、
 /// 画面用の口の snapshot の両方がこれを使う(突き合わせを1か所にするため)
 pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
