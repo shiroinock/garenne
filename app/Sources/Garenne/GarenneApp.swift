@@ -35,6 +35,8 @@ struct GarenneApp: App {
             }
             CommandGroup(replacing: .saveItem) {
                 Button("ペインを閉じる") { SwitcherState.command { Workspace.shared.closeFocused() } }.keyboardShortcut("w")
+                Button("デタッチ(動かしたままペインを閉じる)") { SwitcherState.command { Workspace.shared.detachFocused() } }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
             }
             CommandMenu("セッション") {
                 Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
@@ -243,10 +245,10 @@ enum Launch {
     /// 前に立ち上げていたときに片付け終わらなかったシェルを、片付け直す
     @MainActor
     static func finishClosing() {
-        // 並べ方に無いシェルの ID のファイル(並べ方を書き出す前に落ちた、並べ方が読めなかった、など)も片付けに回す
+        // 並べ方にもデタッチの一覧にも無いシェルの ID のファイル(並べ方を書き出す前に落ちた、並べ方が読めなかった、など)も片付けに回す
         let used = Set(Workspace.shared.spaces.flatMap { $0.root.panes }.compactMap {
             if case .shell(let k) = $0.content { k } else { nil }
-        })
+        } + Workspace.shared.detached)
         for name in (try? FileManager.default.contentsOfDirectory(atPath: stateDir())) ?? [] {
             let key: String? = name == "terminal.id" ? mainShell
                 : (name.hasPrefix("terminal-") && name.hasSuffix(".id")

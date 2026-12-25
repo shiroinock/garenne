@@ -47,11 +47,14 @@ enum SwitchItem: Identifiable, Equatable {
     /// このワークスペースのシェル
     case shell
     case session(SessionView)
+    /// デタッチした、エージェントのいないシェル(エージェントがいるものは、その行から戻す)
+    case detached(String)
 
     var id: String {
         switch self {
         case .shell: "#shell"
         case .session(let s): s.id
+        case .detached(let key): "#detached-\(key)"
         }
     }
 
@@ -68,14 +71,19 @@ struct SwitchGroup: Identifiable {
     static let order: [Role?] = [.desk, .lead, .implement, .review, nil]
 
     /// 絞り込みの言葉(空白で区切った語をすべて含むもの)で、組を作る。シェルは役なしの組の頭に置く
-    static func make(_ sessions: [SessionView], query: String) -> [SwitchGroup] {
+    static func make(_ sessions: [SessionView], detached: [String], query: String) -> [SwitchGroup] {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         func hits(_ text: String) -> Bool { words.allSatisfy { text.lowercased().contains($0) } }
         return order.compactMap { role in
             var items = sessions.filter { $0.role == role }
                 .filter { hits([$0.id, $0.agent.rawValue, $0.cwd, $0.role?.rawValue ?? "none", $0.role.map(RoleName.label) ?? "役なし"].joined(separator: " ")) }
                 .map(SwitchItem.session)
-            if role == nil, hits("シェル shell") { items.insert(.shell, at: 0) }
+            if role == nil {
+                let agents = Set(sessions.filter(\.isPane).map(\.pty))
+                let shells = detached.filter { k in !(Launch.shellPty(k).map(agents.contains) ?? false) }
+                items.insert(contentsOf: shells.filter { hits("シェル shell デタッチ detached \($0)") }.map(SwitchItem.detached), at: 0)
+                if hits("シェル shell") { items.insert(.shell, at: 0) }
+            }
             return items.isEmpty ? nil : SwitchGroup(role: role, items: items)
         }
     }
@@ -93,7 +101,7 @@ struct SwitcherOverlay: View {
 
     @ViewBuilder private var overlay: some View {
         if state.isOpen {
-            let groups = SwitchGroup.make(model.sessions, query: state.query)
+            let groups = SwitchGroup.make(model.sessions, detached: ws.detached, query: state.query)
             let flat = groups.flatMap(\.items)
             GeometryReader { geo in
                 ZStack(alignment: .top) {
@@ -110,8 +118,9 @@ struct SwitcherOverlay: View {
             .onAppear {
                 // 選びは、絞り込みの無い一覧から決める(この回の描き方は、前の絞り込みのまま作られていることがある)
                 state.query = ""
+                ws.pruneDetached()
                 pointerAtKey = NSEvent.mouseLocation
-                state.selected = initialSelection(SwitchGroup.make(model.sessions, query: "").flatMap(\.items))
+                state.selected = initialSelection(SwitchGroup.make(model.sessions, detached: ws.detached, query: "").flatMap(\.items))
             }
             // 絞り込みが変わったときと、選んでいた行が一覧から消えたとき(外した、など)は、残りの頭を選ぶ
             // (行が並び替わって、止まったままのポインタの下に別の行が来ても、選びを奪わないよう、ポインタの位置も覚え直す)
@@ -187,8 +196,21 @@ struct SwitcherOverlay: View {
                 HStack {
                     SessionRow(session: s)
                     if isCurrent(item) { Text("出ている").font(.caption).foregroundStyle(.secondary) }
+                    if ws.detachedShell(of: s) != nil {
+                        Text("デタッチ中").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 .contextMenu { SessionMenu(model: model, session: s) }
+            case .detached(let key):
+                HStack {
+                    Image(systemName: "terminal").frame(width: 16)
+                    Text("シェル")
+                    Text(key).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Text("デタッチ中").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+                .contextMenu { Button("シェルを止める") { ws.stopDetached(key) } }
             }
         }
         .padding(.horizontal, 10)
@@ -233,6 +255,7 @@ struct SwitcherOverlay: View {
         switch item {
         case .shell: ws.showShell()
         case .session(let s): model.show(s)
+        case .detached(let key): ws.attach(key)
         }
     }
 }
@@ -260,6 +283,10 @@ struct SessionMenu: View {
         }
         // シェルのペインのエージェントは、本体からは止めない(ペインで止める)
         if !s.isPane { Button("止める") { model.stop(s.id) } }
+        // デタッチしたものは、止めるペインが無いので、ここからシェルごと止める
+        if let key = Workspace.shared.detachedShell(of: s) {
+            Button("シェルごと止める") { Workspace.shared.stopDetached(key) }
+        }
         // シェルのペインのエージェントは、終わりを本体に知らせられなかったとき止まった印が付かないので、
         // 持ち手で動いていなければ外せるようにする
         // (シェルが動いていれば running と出るので、様子によらず外せるようにする)
