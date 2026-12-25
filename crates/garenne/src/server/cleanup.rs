@@ -57,6 +57,21 @@ pub(super) async fn leftovers_of(t: &crate::task::TaskRec, remotes: bool) -> Res
 }
 
 /// 片付ける(`spec/task_cleanup.qnt` の clean)。PR の状態を聞き直し、片付けの条件と残った変更を確かめてから、
+/// 聞くことに並べる、残った変更の数の上限
+const MAX_LEFT_ITEMS: usize = 50;
+
+/// マージされていない変更が残っているので、片付けない(聞くこととして記録してある)
+#[derive(Debug)]
+pub(super) struct LeftBehind(String);
+
+impl std::fmt::Display for LeftBehind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LeftBehind {}
+
 /// タスクのセッションを止め、もう一度残った変更を確かめて、ブランチを消して枠を空け、タスクを終わりにする。
 /// 断りうる確かめは、できるだけセッションを止める前にする(断ったときに、リードのいないタスクを残さないように)。
 /// 止めたあとに断るときは、そう伝える。頼んだのがタスクの中のセッションなら、答えを返したあとに止める
@@ -122,11 +137,20 @@ pub(super) async fn clean_task(
         for p in &stranded {
             why.push(format!("マージされずに閉じて取りやめた PR {}: {}", p.n, p.url.as_deref().unwrap_or("-")));
         }
-        bail!(
+        let msg = format!(
             "タスク {id} の枠({})に、マージされていない変更が残っている:\n- {}\n捨ててよければ `garenne task discard {id}` のあと、もう一度片付けを頼む",
             t.worktree,
             why.join("\n- ")
         );
+        // 答えを待っていることとして記録する(多すぎれば、頭だけ)
+        let more = why.len().saturating_sub(MAX_LEFT_ITEMS);
+        why.truncate(MAX_LEFT_ITEMS);
+        if more > 0 {
+            why.push(format!("ほか {more} 件"));
+        }
+        let id2 = id.to_string();
+        with_tasks(core, move |t| t.found_left(&id2, &digest, why, !auto)).await?;
+        return Err(anyhow::Error::new(LeftBehind(msg)));
     }
     // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう
     let recs: Vec<crate::session::SessionRec> = {

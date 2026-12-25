@@ -8,6 +8,7 @@ pub(super) async fn flow_act(
     t: &crate::task::TaskRec,
     act: crate::proto::TaskAct,
     from: &Option<String>,
+    who: crate::task::Answering,
 ) -> Result<crate::task::TaskRec> {
     use crate::flow::{FlowEvent, FlowStatus, RunResult};
     use crate::proto::TaskAct;
@@ -70,11 +71,11 @@ pub(super) async fn flow_act(
         TaskAct::FlowRetry => {
             let c = core.clone();
             with_tasks(core, move |t| {
+                if t.asking(&id) {
+                    return t.answer_flow(&id, who, "retry", FlowEvent::Retried);
+                }
                 t.flow(&id, |t| {
                     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
-                    if matches!(f.status, FlowStatus::Asking { .. }) {
-                        return Ok(Some(FlowEvent::Retried));
-                    }
                     // 記録を書けない・知らせられないで止まったもの(することが残っているのに、進める作業がいない)は、
                     // 続きから進める。`flows` の鍵は、ほかでは `tasks` より先に取るので、ここでは待たずに見る
                     if f.action().is_some() && c.flows.try_lock().is_ok_and(|w| !w.contains(&t.id)) {
@@ -87,6 +88,9 @@ pub(super) async fn flow_act(
         }
         TaskAct::FlowStop => {
             with_tasks(core, move |t| {
+                if t.asking(&id) {
+                    return t.answer_flow(&id, who, "stop", FlowEvent::Stopped);
+                }
                 t.flow(&id, |t| match &t.flow {
                     Some(f) if f.active() => Ok(Some(FlowEvent::Stopped)),
                     _ => bail!("進めているワークフローが無い"),
@@ -225,17 +229,17 @@ pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
 }
 
 /// 今の様子の知らせ(段の番・聞くこと・済んだこと)。`n` は、エージェントの段の番号
-pub(super) fn flow_notice(id: &str, f: &crate::flow::Flow, n: u32) -> (crate::proto::Kind, String) {
+pub(super) fn flow_notice(t: &crate::task::TaskRec, f: &crate::flow::Flow, n: u32) -> (crate::proto::Kind, String) {
     use crate::flow::FlowStatus;
     use crate::proto::Kind;
-    let (name, at, hint) = (&f.name, &f.at, log_hint(f, id));
+    let id = &t.id;
+    let (name, at, hint) = (&f.name, &f.at, f.log_hint(id));
     match &f.status {
-        FlowStatus::Asking { reason, .. } => (
-            Kind::Question,
-            format!(
-                "タスク {id} のワークフロー {name} が、段 {at} で止まった: {reason}。{hint}直したら(変更はコミットして)`garenne task flow retry --task {id}` で、この段からやり直す。やめるなら `garenne task flow stop --task {id}`。"
-            ),
-        ),
+        // 聞くことは、ほかの聞くことと同じ形で送る
+        FlowStatus::Asking { .. } => {
+            let ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
+            (Kind::Question, ask.map(|a| a.notice()).unwrap_or_default())
+        }
         FlowStatus::Ready | FlowStatus::Running { .. } => {
             let who = f.agent().map(|(r, t)| format!("、役 {}、重さ {}", r.name(), t.name())).unwrap_or_default();
             (
@@ -255,7 +259,7 @@ pub(super) fn flow_notice(id: &str, f: &crate::flow::Flow, n: u32) -> (crate::pr
 pub(super) async fn retell_flow(core: &Arc<Core>, t: &crate::task::TaskRec) {
     let Some(f) = t.flow.as_ref().filter(|f| f.waiting()) else { return };
     let Some(to) = contact(core, t).await.filter(|to| f.told_to.as_ref() != Some(to)) else { return };
-    let (kind, body) = flow_notice(&t.id, f, f.runs.last().map_or(0, |r| r.n));
+    let (kind, body) = flow_notice(t, f, f.runs.last().map_or(0, |r| r.n));
     if !tell(core, t, &to, kind, body).await {
         return;
     }
@@ -281,7 +285,7 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
     match action {
         Action::Ask(reason) => write(FlowEvent::Asked { reason }).await.map(|_| true),
         Action::Tell => {
-            let (kind, body) = flow_notice(&id, f, 0);
+            let (kind, body) = flow_notice(t, f, 0);
             // 知らせられなければ、知らせたことにしない(見張りの次の回に、もう一度知らせる)
             let Some(to) = contact(core, t).await else { return Ok(false) };
             if !tell(core, t, &to, kind, body).await {
@@ -295,7 +299,7 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
             // 先に知らせてから記録する(知らせられなければ始めず、見張りの次の回に知らせる。あいだに本体が落ちたら、
             // もう一度知らせる。知らせないまま待つことが無いように)
             let n = f.next_run();
-            let (kind, body) = flow_notice(&id, f, n);
+            let (kind, body) = flow_notice(t, f, n);
             let Some(to) = contact(core, t).await else { return Ok(false) };
             if !tell(core, t, &to, kind, body).await {
                 return Ok(false);
@@ -405,13 +409,13 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
                         _ if unstarted => {
                             let why = note.as_deref().unwrap_or("");
                             let reason = format!("段 {} のコマンドを流せない: {why}", f.at);
-                            (RunResult::Failed, Next::Ask { reason })
+                            (RunResult::Failed, Next::Ask { reason, limit: false })
                         }
                         // 混ざった中身で落ちたのかもしれないので、落ちたときも数えずに聞く
                         Some(moved) => {
                             let how = if passed { "通った" } else { "落ちた" };
                             let reason = format!("段 {} のコマンドは{how}が、{moved}", f.at);
-                            (RunResult::Void, Next::Ask { reason })
+                            (RunResult::Void, Next::Ask { reason, limit: false })
                         }
                         _ if passed => (RunResult::Passed, f.after(&wf, true)),
                         _ => (RunResult::Failed, f.after(&wf, false)),
@@ -431,20 +435,5 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
             .await
             .map(|_| true)
         }
-    }
-}
-
-/// すぐ前の段が落ちていれば、その出力の見方
-pub(super) fn log_hint(f: &crate::flow::Flow, id: &str) -> String {
-    use crate::flow::RunResult::{Failed, Void};
-    match f.runs.iter().rev().find(|r| r.result.is_some()) {
-        Some(r) if r.result == Some(Failed) || (r.result == Some(Void) && r.exit != Some(0)) => {
-            let why = r.exit.map(|c| format!("終了コード {c}")).or(r.note.clone()).unwrap_or_default();
-            format!(
-                "前に流した段 {} が落ちた({why})。出力は `garenne task flow log {} --task {id}` で見る。",
-                r.step, r.n
-            )
-        }
-        _ => String::new(),
     }
 }

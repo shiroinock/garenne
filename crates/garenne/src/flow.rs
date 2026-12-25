@@ -31,6 +31,9 @@ pub struct Flow {
     /// 今の段が、続けて途中で止まった回数(段のコマンドが本体を落とすとき、流し直し続けないように)
     #[serde(default)]
     pub cut: u32,
+    /// 止まって聞いた回数(聞くことの ID に使う。ワークフローを始め直しても、続きから数える)
+    #[serde(default)]
+    pub asked: u32,
     /// 段の番か、聞くことを知らせたセッション(いなくなったら、次の宛て先に知らせ直す)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told_to: Option<String>,
@@ -47,7 +50,13 @@ pub enum FlowStatus {
     /// 今の段を動かしている(`run` は動かした番号)
     Running { run: u32 },
     /// 止まって、答えを待っている
-    Asking { reason: String, told: bool },
+    Asking {
+        reason: String,
+        /// 段が上限まで落ちた・戻り先が無い(直せば進むものと違い、続けるかの判断が要る)
+        #[serde(default)]
+        limit: bool,
+        told: bool,
+    },
     /// 最後まで済んだ
     Done { told: bool },
     /// やめた
@@ -101,8 +110,14 @@ pub struct Proc {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "to", rename_all = "snake_case")]
 pub enum Next {
-    Step { step: String },
-    Ask { reason: String },
+    Step {
+        step: String,
+    },
+    Ask {
+        reason: String,
+        #[serde(default)]
+        limit: bool,
+    },
     Finish,
 }
 
@@ -156,6 +171,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
     if let FlowEvent::Started { name, def, first } = ev {
         let base = flow.as_ref().map_or(0, |f| f.next_run() - 1);
         let proc = flow.as_ref().and_then(|f| f.proc);
+        let asked = flow.as_ref().map_or(0, |f| f.asked);
         *flow = Some(Flow {
             name,
             def,
@@ -165,6 +181,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             base,
             proc,
             cut: 0,
+            asked,
             told_to: None,
             runs: Vec::new(),
         });
@@ -220,13 +237,17 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                     f.at = step;
                     FlowStatus::Ready
                 }
-                Next::Ask { reason } => FlowStatus::Asking { reason, told: false },
+                Next::Ask { reason, limit } => {
+                    f.asked += 1;
+                    FlowStatus::Asking { reason, limit, told: false }
+                }
                 Next::Finish => FlowStatus::Done { told: false },
             };
         }
         FlowEvent::Asked { reason } => {
             interrupt(f);
-            f.status = FlowStatus::Asking { reason, told: false };
+            f.asked += 1;
+            f.status = FlowStatus::Asking { reason, limit: false, told: false };
         }
         FlowEvent::Told { to } => {
             f.told_to = Some(to);
@@ -281,6 +302,21 @@ impl Flow {
         }
     }
 
+    /// すぐ前の段が落ちていれば、その出力の見方
+    pub fn log_hint(&self, id: &str) -> String {
+        use RunResult::{Failed, Void};
+        match self.runs.iter().rev().find(|r| r.result.is_some()) {
+            Some(r) if r.result == Some(Failed) || (r.result == Some(Void) && r.exit != Some(0)) => {
+                let why = r.exit.map(|c| format!("終了コード {c}")).or(r.note.clone()).unwrap_or_default();
+                format!(
+                    "前に流した段 {} が落ちた({why})。出力は `garenne task flow log {} --task {id}` で見る。",
+                    r.step, r.n
+                )
+            }
+            _ => String::new(),
+        }
+    }
+
     /// 知らせた相手が動くのを待っている(エージェントの段か、聞いたことの答え)
     pub fn waiting(&self) -> bool {
         match self.status {
@@ -324,7 +360,7 @@ impl Flow {
     /// 今の段が終わったあとの行き先
     pub fn after(&self, wf: &Workflow, passed: bool) -> Next {
         let Some(i) = wf.steps.iter().position(|s| s.id == self.at) else {
-            return Next::Ask { reason: format!("定義に段 {} が無い", self.at) };
+            return Next::Ask { reason: format!("定義に段 {} が無い", self.at), limit: false };
         };
         if passed {
             return match wf.steps.get(i + 1) {
@@ -339,8 +375,8 @@ impl Flow {
         let failed = self.failures.get(&self.at).copied().unwrap_or(0) + 1;
         match back {
             Some(Back { to, max_failures }) if failed < *max_failures => Next::Step { step: to.clone() },
-            Some(_) => Next::Ask { reason: format!("段 {} が {failed} 回落ちた", self.at) },
-            None => Next::Ask { reason: format!("段 {} が落ちた", self.at) },
+            Some(_) => Next::Ask { reason: format!("段 {} が {failed} 回落ちた", self.at), limit: true },
+            None => Next::Ask { reason: format!("段 {} が落ちた", self.at), limit: true },
         }
     }
 }
@@ -404,7 +440,9 @@ mod tests {
         assert_eq!((s.f().at.as_str(), s.f().action()), ("impl", Some(Action::Agent)));
         s.end(true);
         s.end(false);
-        assert!(matches!(&s.f().status, FlowStatus::Asking { reason, told: false } if reason.contains("2 回落ちた")));
+        assert!(
+            matches!(&s.f().status, FlowStatus::Asking { reason, limit: true, told: false } if reason.contains("2 回落ちた"))
+        );
         assert_eq!(s.f().action(), Some(Action::Tell));
         s.ev(FlowEvent::Told { to: "x".into() });
         assert_eq!(s.f().action(), None);

@@ -108,6 +108,33 @@ pub(super) async fn refresh_some(core: &Arc<Core>, id: &str) -> Result<(crate::t
     Ok((rec, errs))
 }
 
+/// 聞いたこと `ask` への答えを、種類ごとの頼みに読み替える
+fn reply_act(t: &crate::task::TaskRec, ask: &str, choice: &str, text: Option<String>) -> Result<crate::proto::TaskAct> {
+    use crate::proto::TaskAct;
+    let asks = t.asks();
+    let a = asks
+        .iter()
+        .find(|a| a.id == ask)
+        .with_context(|| format!("{ask} は聞いていない(もう答えたか、要らなくなった)。`garenne asks` で見る"))?;
+    let keys = || a.choices.iter().map(|c| c.key.as_str()).collect::<Vec<_>>().join("・");
+    let c = a.choices.iter().find(|c| c.key == choice);
+    let c = c.with_context(|| format!("{choice} は選べない。選べるのは {}", keys()))?;
+    match (&c.text, &text) {
+        (Some(what), None) => bail!("{choice} には、{what}を添える"),
+        (None, Some(_)) => bail!("{choice} には、文を添えられない"),
+        _ => {}
+    }
+    let pr = ask.rsplit_once("/pr-").and_then(|(_, n)| n.parse().ok());
+    Ok(match (choice, pr) {
+        ("replace" | "cancel", Some(n)) => TaskAct::Answer { n, replace_with: text },
+        ("discard", _) => TaskAct::Discard,
+        ("keep", _) => TaskAct::Keep,
+        ("retry", _) => TaskAct::FlowRetry,
+        ("stop", _) => TaskAct::FlowStop,
+        _ => bail!("答え方の分からないもの: {ask} {choice}"),
+    })
+}
+
 /// 呼び手が、今もタスク `id` に頼めるか。GitHub・git・鍵を待ったあと、変える直前に呼ぶ
 pub(super) async fn recheck_caller(core: &Arc<Core>, from: &Option<String>, id: &str) -> Result<()> {
     access::act_on_task(&caller(core, from).await?, &open_task(core, id).await?)
@@ -123,6 +150,16 @@ pub(super) async fn task_act(
     use crate::proto::TaskAct;
     let t = open_task(core, id).await?;
     access::act_on_task(&caller(core, &from).await?, &t)?;
+    // 聞いたことへの答えは、種類ごとの頼みに読み替える(どの道から答えても、同じ確かめを通るように)
+    let mut who = crate::task::Answering { by: from.clone(), ask: None };
+    let act = match act {
+        TaskAct::Reply { ask, choice, text } => {
+            let act = reply_act(&t, &ask, &choice, text)?;
+            who.ask = Some(ask);
+            act
+        }
+        act => act,
+    };
     let id2 = id.to_string();
     match act {
         TaskAct::Refresh => return refresh_prs(core, id).await,
@@ -174,7 +211,7 @@ pub(super) async fn task_act(
         TaskAct::Drop { n } => with_tasks(core, move |t| t.drop_plan(&id2, n)).await,
         TaskAct::Answer { n, replace_with } => {
             let title = replace_with.map(|r| check_title(&r, "置き換え先の PR の題")).transpose()?;
-            with_tasks(core, move |t| t.answer(&id2, n, title.as_deref())).await
+            with_tasks(core, move |t| t.answer(&id2, n, title.as_deref(), who)).await
         }
         TaskAct::Done => with_tasks(core, move |t| t.done(&id2)).await,
         TaskAct::Discard => {
@@ -185,14 +222,15 @@ pub(super) async fn task_act(
             }
             let digest = settle_digest(&t, &left);
             recheck_caller(core, &from, id).await?;
-            with_tasks(core, move |t| t.discard(&id2, &digest)).await
+            with_tasks(core, move |t| t.discard(&id2, &digest, who)).await
         }
         TaskAct::FlowStart { .. } | TaskAct::FlowDone { .. } | TaskAct::FlowRetry | TaskAct::FlowStop => {
-            let t = flow_act(core, &t, act, &from).await?;
+            let t = flow_act(core, &t, act, &from, who).await?;
             kick_flow(core, t.id.clone());
             Ok(t)
         }
-        TaskAct::Refresh | TaskAct::Clean => unreachable!(),
+        TaskAct::Keep => with_tasks(core, move |t| t.keep(&id2, who)).await,
+        TaskAct::Refresh | TaskAct::Clean | TaskAct::Reply { .. } => unreachable!(),
     }
 }
 

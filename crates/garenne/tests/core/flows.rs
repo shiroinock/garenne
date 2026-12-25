@@ -107,7 +107,9 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     ok(&flow(&["done", "3"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
     let got = inbox();
-    assert!(got.contains("2 回落ちた") && got.contains("flow retry"), "{got}");
+    let ask = |n: u32| format!("{id}/flow-{n}");
+    assert!(got.contains("2 回落ちた") && got.contains(&format!("garenne answer {} retry", ask(1))), "{got}");
+    assert!(got.contains("flow log 4"), "{got}");
     assert!(err(flow(&["done", "4"])).contains("終わりを待っていない"));
 
     // コミットしていない変更があれば、流さずに聞く。コミットしてやり直せば、最後まで進む
@@ -116,7 +118,12 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     let f = wait_flow(&l, &id, |f| f["status"]["told"] == true);
     assert!(f["status"]["reason"].as_str().unwrap().contains("good.txt"), "{f}");
     commit(&slot, "good.txt");
-    ok(&flow(&["retry"]));
+    // 前に聞いたことへの遅れた答えは、今聞いていることに当てない
+    assert!(err(l.cli_as(Some(&lead), &["answer", &ask(1), "stop"])).contains("聞いていない"));
+    ok(&l.cli_as(Some(&lead), &["answer", &ask(2), "retry"]));
+    let t = task_json(&l, &id);
+    let asked: Vec<_> = t["answers"].as_array().unwrap().iter().map(|a| a["ask"].as_str().unwrap()).collect();
+    assert_eq!(asked, [ask(1), ask(2)]);
     wait_flow(&l, &id, |f| f["status"]["state"] == "done" && f["status"]["told"] == true);
     assert!(inbox().contains("最後まで済んだ"));
     let shown = ok(&l.cli(&["task", "show", &id]));
