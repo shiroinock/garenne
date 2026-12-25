@@ -141,8 +141,11 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
 
 /// セッションを立てる・一覧する・止める
 pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
+    // 使うのは一部の頼みだけだが、どの頼みでも先に調べる(立て直しを受けてエージェントを止めたあとで、分からないと
+    // 気付かないように)
+    let exe = std::env::current_exe()?;
     match op {
-        op @ Op::Start { .. } => start(core, op, from).await,
+        op @ Op::Start { .. } => start(core, op, from, exe).await,
         Op::Sessions => Ok(Response { ok: true, sessions: Some(views(core).await?), ..Default::default() }),
         Op::Conversation { conversation } => {
             let id = from.context("会話の ID は、セッションからしか届けられない")?;
@@ -152,9 +155,9 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             with_sessions(core, move |s, _| s.set_conversation(&id, &conversation)).await?;
             Ok(Response { ok: true, ..Default::default() })
         }
-        op @ Op::Adopt { .. } => adopt(core, op, from).await,
+        op @ Op::Adopt { .. } => adopt(core, op, from, exe).await,
         Op::Release => release(core, from).await,
-        Op::Relaunch => relaunch(core, from).await,
+        Op::Relaunch => relaunch(core, from, exe).await,
         Op::Stop { id } => stop(core, id).await,
         Op::SetRole { id, role, relaunch } => set_role(core, id, role, relaunch, from).await,
         _ => unreachable!(),

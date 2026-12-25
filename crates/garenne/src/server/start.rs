@@ -3,10 +3,9 @@
 use super::*;
 
 /// セッションを立てる(`Op::Start`)
-pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
+pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
     use crate::session::{self, Launch, SessionRec};
     use garenne_pty::proto::Op as PtyOp;
-    let exe = std::env::current_exe()?;
     let Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task } = op else {
         unreachable!()
     };

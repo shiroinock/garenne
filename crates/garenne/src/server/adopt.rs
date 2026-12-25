@@ -14,10 +14,9 @@ pub(super) struct Relaunch {
 }
 
 /// シェルのペインで人が立てたエージェントを、ラッパーが届け出る(`Op::Adopt`)
-pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
+pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
     use crate::session::{self, SessionRec};
     use garenne_pty::proto::Op as PtyOp;
-    let exe = std::env::current_exe()?;
     let Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token, wrapper_pid, resume, relaunch } = op else {
         unreachable!()
     };
@@ -220,10 +219,9 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>) -> Result<Re
 }
 
 /// 頼まれた立て直しを、ラッパーが取りに来る
-pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>) -> Result<Response> {
+pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>, exe: PathBuf) -> Result<Response> {
     use crate::session::{self};
     use garenne_pty::proto::Op as PtyOp;
-    let exe = std::env::current_exe()?;
     let id = from.context("セッションの ID が無い")?;
     let Some(p) = core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) else {
         bail!("立て直しの頼みが無い: {id}");
