@@ -6,7 +6,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -19,7 +19,16 @@ pub const MAX_OUTPUT: u64 = 1 << 30;
 
 const TICK: Duration = Duration::from_millis(50);
 
-/// コマンドの終わり方。見張り役が、標準出力に1行の JSON で書く
+/// 見張り役が本体に伝えること(標準出力に、1行ずつの JSON で書く)
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Report {
+    /// コマンドを立てた(PID)
+    Started(u32),
+    Ended(Ended),
+}
+
+/// コマンドの終わり方
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ended {
@@ -35,8 +44,14 @@ pub enum Ended {
 }
 
 /// 見張り役の仕事:コマンドを立て、出力(標準出力と標準エラー)を `output` に書き、終わり方を返す。`gone` が真に
-/// なったら(本体がいない)、止めて Cancelled を返す
-pub fn supervise(mut cmd: Command, output: &Path, limit: u64, gone: impl Fn() -> bool) -> Result<Ended> {
+/// なったら(本体がいない)、止めて Cancelled を返す。`started` は、立てたコマンドの PID を受け取る
+pub fn supervise(
+    mut cmd: Command,
+    output: &Path,
+    limit: u64,
+    started: impl FnOnce(u32),
+    gone: impl Fn() -> bool,
+) -> Result<Ended> {
     let mut file = std::fs::File::create(output).with_context(|| format!("{} を作れない", output.display()))?;
     // ファイルを直に渡さず、管で受ける(コマンドが /dev/stderr などを開き直すと、ファイルの中身が消えるので)
     let (mut from, to) = std::io::pipe()?;
@@ -48,6 +63,7 @@ pub fn supervise(mut cmd: Command, output: &Path, limit: u64, gone: impl Fn() ->
         Ok(c) => c,
         Err(e) => return Ok(Ended::NotStarted(format!("{name} を立てられない: {e}"))),
     };
+    started(child.id());
     let over = Arc::new(AtomicBool::new(false));
     let (done, finished) = std::sync::mpsc::channel::<std::io::Result<()>>();
     let flag = over.clone();
@@ -115,28 +131,67 @@ pub fn supervisor_main(output: &Path, argv: &[String]) -> Result<()> {
     // 本体が立てる印は、コマンドに渡さない(中で garenne を呼んだとき、セッションからの頼みと取り違えないように)
     cmd.env_remove(crate::SESSION_ENV);
     let gone = || closed.load(Ordering::SeqCst) || unsafe { libc::getppid() } != parent;
-    let ended = supervise(cmd, output, MAX_OUTPUT, gone)?;
-    println!("{}", serde_json::to_string(&ended)?);
+    // 本体がもういなければ書けない。そのときは gone で気付くので、ここでは落ちない
+    let report = |r: Report| {
+        let mut line = serde_json::to_vec(&r).unwrap_or_default();
+        line.push(b'\n');
+        std::io::stdout().write_all(&line).and_then(|_| std::io::stdout().flush()).ok();
+    };
+    let ended = supervise(cmd, output, MAX_OUTPUT, |pid| report(Report::Started(pid)), gone)?;
+    report(Report::Ended(ended));
     Ok(())
 }
 
-/// 見張り役 `cmd` を立てて、終わるまで待つ。`spawned` は立ったすぐあとに PID を受け取る。`keep` は待つあいだ時々
-/// 呼び、偽なら止める
-pub fn run(mut cmd: Command, timeout: Duration, spawned: impl FnOnce(u32), keep: impl Fn() -> bool) -> Result<Ended> {
+/// 見張り役 `cmd` を立てて、終わるまで待つ。`spawned` は、見張り役の PID と、分かったらコマンドの PID を受け取る。
+/// `keep` は待つあいだ時々呼び、偽なら止める
+pub fn run(
+    mut cmd: Command,
+    timeout: Duration,
+    spawned: impl Fn(u32, Option<u32>),
+    keep: impl Fn() -> bool,
+) -> Result<Ended> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .process_group(0)
         .spawn()
         .context("コマンドの見張り役を立てられない")?;
-    spawned(child.id());
+    let me = child.id();
+    spawned(me, None);
+    let from = child.stdout.take().context("見張り役の答えを読めない")?;
+    let (tx, reports) = std::sync::mpsc::channel::<Report>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(from).lines().map_while(Result::ok) {
+            if let Ok(r) = serde_json::from_str(&line) {
+                let _ = tx.send(r);
+            }
+        }
+    });
+    let mut command = None;
+    let mut ended = None;
     let begin = Instant::now();
     let mut tick = 0u32;
     loop {
-        if child.try_wait()?.is_some() {
-            let mut line = String::new();
-            child.stdout.take().context("見張り役の答えを読めない")?.read_to_string(&mut line)?;
-            return serde_json::from_str(line.trim()).context("コマンドの見張り役が、終わり方を返さずに終わった");
+        // 終わったかを先に見る。終わっていれば、書いたものを最後まで読む(読む糸が終わると、受け口が閉じる)
+        let exited = child.try_wait()?.is_some();
+        let got: Vec<Report> = if exited { reports.iter().collect() } else { reports.try_iter().collect() };
+        for r in got {
+            match r {
+                Report::Started(pid) => {
+                    command = Some(pid);
+                    spawned(me, command);
+                }
+                Report::Ended(e) => ended = Some(e),
+            }
+        }
+        if exited {
+            // 見張り役だけが殺されたら、コマンドは残っているので、ここで止める
+            if ended.is_none()
+                && let Some(pid) = command
+            {
+                kill_group(pid);
+            }
+            return ended.context("コマンドの見張り役が、終わり方を返さずに終わった");
         }
         // 終わったかは細かく、ほかは 0.5 秒ごとに見る
         if tick.is_multiple_of(10) {
@@ -160,7 +215,7 @@ fn stop(mut child: Child, why: Ended) -> Result<Ended> {
 }
 
 /// プロセスグループごと止める
-fn kill_group(pid: u32) {
+pub fn kill_group(pid: u32) {
     if let Ok(p) = i32::try_from(pid)
         && p > 1
     {
@@ -176,7 +231,7 @@ mod tests {
         let f = std::env::temp_dir().join(format!("garenne-runner-{name}-{}", std::process::id()));
         let mut c = Command::new("sh");
         c.args(["-c", script]);
-        let e = supervise(c, &f, limit, gone).unwrap();
+        let e = supervise(c, &f, limit, |_| {}, gone).unwrap();
         let out = std::fs::read_to_string(&f).unwrap();
         let _ = std::fs::remove_file(&f);
         (e, out)
@@ -193,7 +248,7 @@ mod tests {
         assert_eq!(sh("over", "echo 12345", 5, || false), (Ended::TooMuchOutput, "12345".into()));
         assert_eq!(sh("flood", "while :; do echo x; done", 1000, || false).0, Ended::TooMuchOutput);
         let f = std::env::temp_dir().join(format!("garenne-runner-none-{}", std::process::id()));
-        let e = supervise(Command::new("/nai/command"), &f, 100, || false).unwrap();
+        let e = supervise(Command::new("/nai/command"), &f, 100, |_| {}, || false).unwrap();
         assert!(matches!(&e, Ended::NotStarted(m) if m.contains("/nai/command")), "{e:?}");
         let _ = std::fs::remove_file(&f);
     }

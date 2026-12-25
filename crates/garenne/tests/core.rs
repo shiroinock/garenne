@@ -2193,7 +2193,13 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     ok(&flow(&["start", "mini"]));
     assert!(err(flow(&["start", "mini"])).contains("もうワークフロー"));
     wait_flow(&l, &id, waiting);
-    assert!(inbox().contains(&format!("garenne task flow done 1 --task {id}")));
+    let got = inbox();
+    assert!(got.contains(&format!("garenne task flow done 1 --task {id}")), "{got}");
+    assert!(got.contains("役 implement、重さ light"), "{got}");
+    // どのブランチにもいないときは、終えられない
+    git_in(&slot, &["checkout", "--quiet", "--detach"]);
+    assert!(err(flow(&["done", "1"])).contains("detached"));
+    git_in(&slot, &["checkout", "--quiet", "-"]);
 
     // 違う番号・コミットしていない変更のあるときは、終えられない(新しいファイルを見せない設定でも気付く)
     assert!(err(flow(&["done", "2"])).contains("終わりを待っていない"));
@@ -2269,13 +2275,7 @@ fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
         }
     };
     ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
-    let running = |step: &'static str, n: u64| {
-        move |f: &serde_json::Value| {
-            f["at"] == step
-                && f["status"]["run"] == n
-                && (step == "impl" || f["runs"][n as usize - 1]["proc"].is_array())
-        }
-    };
+    let running = |step: &'static str, n: u64| move |f: &serde_json::Value| f["at"] == step && f["status"]["run"] == n;
     let inbox_count = |l: &Launcher| {
         let o = ok(&l.cli(&["inbox", "--peek", "--json", "--session", &lead]));
         serde_json::from_str::<Vec<serde_json::Value>>(&o).unwrap().len()
@@ -2295,14 +2295,27 @@ fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
     ok(&l.cli(&["task", "flow", "done", "1", "--task", &id]));
 
     // コマンドを流しているあいだに本体が落ちたら、残ったものを止めて流し直す
-    wait_flow(&l, &id, running("test", 2));
     let old = child();
     assert!(alive(old));
+    let before = wait_flow(&l, &id, |f| f["proc"]["cmd"].is_array());
     l.crash_and_restart();
     let f = wait_flow(&l, &id, running("test", 3));
     assert_eq!(f["runs"][1]["result"], "interrupted");
     assert!(f["failures"].is_null(), "{f}");
     wait_dead(old);
+    // 流しかけの出力は残さない
+    let tmp: Vec<_> =
+        std::fs::read_dir(l.core.dir.join("data/blobs/tmp")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(tmp, [std::ffi::OsString::from(format!("{id}-3"))]);
+
+    // 見張り役だけが殺されても、コマンドは止まり、聞く
+    let old = child();
+    let f = wait_flow(&l, &id, |f| f["proc"]["cmd"].is_array() && f["proc"]["cmd"][0] != before["proc"]["cmd"][0]);
+    unsafe { libc::kill(f["proc"]["pid"].as_i64().unwrap() as i32, libc::SIGKILL) };
+    wait_dead(old);
+    wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
+    ok(&l.cli(&["task", "flow", "retry", "--task", &id]));
+    wait_flow(&l, &id, running("test", 4));
 
     // やめたら、流しているものを止める
     let now = child();
@@ -2310,7 +2323,7 @@ fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
     ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
     wait_dead(now);
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "stopped");
-    assert_eq!(f["runs"][2]["result"], "interrupted");
+    assert_eq!(f["runs"][3]["result"], "interrupted");
 }
 
 #[test]
@@ -2324,17 +2337,31 @@ fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
         ok(&l.cli(&a))
     };
 
-    // 知らせる先がいなければ始めずに待ち、現れたら知らせる
+    // 番を知らせたリードがいなくなり、窓口が現れたら、窓口に知らせ直す
+    let desk = || ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let told = |to: &str, what: &str| {
+        let f = wait_flow(&l, &id, |f| f["told_to"] == to);
+        let got = ok(&l.cli_as(Some(to), &["inbox"]));
+        assert!(got.contains(what), "{got}");
+        f
+    };
+    flow(&["start", "mini"]);
+    told(&lead, "flow done 1");
     ok(&l.cli(&["stop", &lead]));
+    let first = desk();
+    told(&first, "flow done 1");
+    flow(&["stop"]);
+    ok(&l.cli(&["stop", &first]));
+
+    // 知らせる先がいなければ始めずに待ち、現れたら知らせる
     flow(&["start", "mini"]);
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(task_json(&l, &id)["flow"]["status"]["state"], "ready");
-    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
-    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
-    assert!(ok(&l.cli_as(Some(&desk), &["inbox"])).contains("flow done 1"));
+    let f = told(&desk(), "flow done 2");
+    assert_eq!(f["status"]["run"], 2, "{f}");
 
     // 0 で終わっても、コミットしていない変更ができたなら、通ったとしない
-    flow(&["done", "1"]);
+    flow(&["done", "2"]);
     let f = wait_flow(&l, &id, |f| f["status"]["told"] == true);
     assert_eq!(f["runs"][1]["result"], "void", "{f}");
     assert!(f["status"]["reason"].as_str().unwrap().contains("made.txt"), "{f}");
@@ -2343,7 +2370,7 @@ fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
     std::fs::remove_file(slot.join("made.txt")).unwrap();
     commit(&slot, "slow.txt");
     flow(&["retry"]);
-    let f = wait_flow(&l, &id, |f| f["status"]["run"] == 4);
+    let f = wait_flow(&l, &id, |f| f["status"]["run"] == 5);
     assert_eq!((&f["at"], &f["runs"][2]["result"]), (&"impl".into(), &"failed".into()));
     assert!(f["runs"][2]["note"].as_str().unwrap().contains("終わらないので止めた"), "{f}");
 }

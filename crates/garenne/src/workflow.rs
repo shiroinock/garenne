@@ -564,7 +564,7 @@ fn file_text(p: &Path) -> Result<String> {
 // ---- 見せる ----
 
 impl Tier {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Tier::Light => "light",
             Tier::Standard => "standard",

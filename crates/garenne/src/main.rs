@@ -1173,6 +1173,11 @@ fn print_flow(t: &garenne::task::TaskRec) {
         FlowStatus::Stopped => format!("段 {} でやめた", f.at),
     };
     println!("ワークフロー {}: {}", visible(&f.name), visible(&state));
+    if f.active()
+        && let Some((role, tier)) = f.agent()
+    {
+        println!("  今の段: 役 {}、重さ {}", role.name(), tier.name());
+    }
     for r in &f.runs {
         let what = match r.result {
             None => "動かしている",

@@ -24,6 +24,13 @@ pub struct Flow {
     /// 新しい回を終わらせないように)
     #[serde(default)]
     pub base: u32,
+    /// いちばん新しく流したコマンド。本体が落ちたあと、次を流す前と片付ける前に、いなくなったのを確かめる。
+    /// ワークフローを始め直しても引き継ぐ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc: Option<Proc>,
+    /// 段の番か、聞くことを知らせたセッション(いなくなったら、次の宛て先に知らせ直す)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_to: Option<String>,
     /// 動かした段(動かした順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<StepRun>,
@@ -74,9 +81,17 @@ pub struct StepRun {
     pub output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// コマンドの見張り役の PID と、立った時刻(本体が落ちたあと、流し直す前に、いなくなるのを待つため)
+}
+
+/// 流したコマンドのプロセス(PID と、立った時刻)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proc {
+    /// 見張り役
+    pub pid: u32,
+    pub start: u64,
+    /// コマンド(プロセスグループの頭)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proc: Option<(u32, u64)>,
+    pub cmd: Option<(u32, u64)>,
 }
 
 /// 段が終わったあとの行き先
@@ -100,11 +115,12 @@ pub enum FlowEvent {
     Run {
         n: u32,
         head: String,
+        /// 番を知らせたセッション(エージェントの段だけ)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
     },
     Proc {
-        n: u32,
-        pid: u32,
-        start: u64,
+        proc: Proc,
     },
     Ended {
         n: u32,
@@ -123,8 +139,10 @@ pub enum FlowEvent {
     Asked {
         reason: String,
     },
-    /// 聞くこと・済んだことを知らせた
-    Told,
+    /// 段の番・聞くこと・済んだことを、`to` に知らせた
+    Told {
+        to: String,
+    },
     /// 今の段からやり直す
     Retried,
     Stopped,
@@ -134,6 +152,7 @@ pub enum FlowEvent {
 pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
     if let FlowEvent::Started { name, def, first } = ev {
         let base = flow.as_ref().map_or(0, |f| f.next_run() - 1);
+        let proc = flow.as_ref().and_then(|f| f.proc);
         *flow = Some(Flow {
             name,
             def,
@@ -141,6 +160,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             status: FlowStatus::Ready,
             failures: BTreeMap::new(),
             base,
+            proc,
+            told_to: None,
             runs: Vec::new(),
         });
         return;
@@ -155,8 +176,9 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
     };
     match ev {
         FlowEvent::Started { .. } => {}
-        FlowEvent::Run { n, head } => {
+        FlowEvent::Run { n, head, to } => {
             interrupt(f);
+            f.told_to = to;
             f.runs.push(StepRun {
                 n,
                 step: f.at.clone(),
@@ -167,15 +189,10 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 exit: None,
                 output: None,
                 note: None,
-                proc: None,
             });
             f.status = FlowStatus::Running { run: n };
         }
-        FlowEvent::Proc { n, pid, start } => {
-            if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
-                r.proc = Some((pid, start));
-            }
-        }
+        FlowEvent::Proc { proc } => f.proc = Some(proc),
         FlowEvent::Ended { n, result, head, exit, output, note, next } => {
             if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
                 r.ended_ms = Some(at_ms);
@@ -203,10 +220,12 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             interrupt(f);
             f.status = FlowStatus::Asking { reason, told: false };
         }
-        FlowEvent::Told => match &mut f.status {
-            FlowStatus::Asking { told, .. } | FlowStatus::Done { told } => *told = true,
-            _ => {}
-        },
+        FlowEvent::Told { to } => {
+            f.told_to = Some(to);
+            if let FlowStatus::Asking { told, .. } | FlowStatus::Done { told } = &mut f.status {
+                *told = true;
+            }
+        }
         FlowEvent::Retried => {
             f.failures.remove(&f.at);
             f.status = FlowStatus::Ready;
@@ -239,6 +258,24 @@ impl Flow {
 
     pub fn next_run(&self) -> u32 {
         self.runs.last().map_or(self.base, |r| r.n) + 1
+    }
+
+    /// 今の段がエージェントの段なら、その役と重さ
+    pub fn agent(&self) -> Option<(crate::session::Role, crate::workflow::Tier)> {
+        let wf = crate::workflow::parse(&self.def).ok()?;
+        match wf.steps.into_iter().find(|s| s.id == self.at)?.kind {
+            StepKind::Agent { role, tier } => Some((role, tier)),
+            _ => None,
+        }
+    }
+
+    /// 知らせた相手が動くのを待っている(エージェントの段か、聞いたことの答え)
+    pub fn waiting(&self) -> bool {
+        match self.status {
+            FlowStatus::Asking { told, .. } => told,
+            FlowStatus::Running { .. } => self.agent().is_some(),
+            _ => false,
+        }
     }
 
     /// 次にすること。待つだけなら None
@@ -319,7 +356,7 @@ mod tests {
         }
         fn run(&mut self) -> u32 {
             let n = self.f().next_run();
-            self.ev(FlowEvent::Run { n, head: "h".into() });
+            self.ev(FlowEvent::Run { n, head: "h".into(), to: None });
             n
         }
         fn end(&mut self, passed: bool) {
@@ -349,7 +386,7 @@ mod tests {
         s.end(false);
         assert!(matches!(&s.f().status, FlowStatus::Asking { reason, told: false } if reason.contains("2 回落ちた")));
         assert_eq!(s.f().action(), Some(Action::Tell));
-        s.ev(FlowEvent::Told);
+        s.ev(FlowEvent::Told { to: "x".into() });
         assert_eq!(s.f().action(), None);
         // やり直しは同じ段から。数え直すので、次に落ちても直しに戻れる
         s.ev(FlowEvent::Retried);
@@ -363,15 +400,16 @@ mod tests {
         assert!(matches!(s.f().after(&crate::workflow::parse(DEF).unwrap(), false), Next::Ask { .. }));
         s.end(true);
         assert_eq!((s.f().action(), s.f().active()), (Some(Action::Tell), false));
-        s.ev(FlowEvent::Told);
+        s.ev(FlowEvent::Told { to: "x".into() });
         assert_eq!(s.f().action(), None);
     }
 
     #[test]
     fn a_script_left_running_is_run_again_but_an_agent_is_waited_for() {
         let mut s = started();
+        assert!(!s.f().waiting());
         s.run();
-        assert_eq!(s.f().action(), None);
+        assert_eq!((s.f().action(), s.f().waiting()), (None, true));
         let mut s = started();
         s.end(true);
         s.run();
@@ -391,12 +429,14 @@ mod tests {
     fn stopping_ends_the_flow() {
         let mut s = started();
         s.run();
+        let proc = Proc { pid: 7, start: 1, cmd: Some((8, 2)) };
+        s.ev(FlowEvent::Proc { proc });
         s.ev(FlowEvent::Stopped);
         assert_eq!((s.f().action(), s.f().active()), (None, false));
         assert_eq!(s.f().runs[0].result, Some(RunResult::Interrupted));
-        // 始め直しても、番号は続きから
+        // 始め直しても、番号は続きから。前のコマンドも忘れない
         s.ev(FlowEvent::Started { name: "x".into(), def: DEF.into(), first: "impl".into() });
-        assert_eq!((s.f().runs.len(), s.run()), (0, 2));
+        assert_eq!((s.f().runs.len(), s.f().proc, s.run()), (0, Some(proc), 2));
     }
 
     #[test]

@@ -407,7 +407,7 @@ impl Leftovers {
 const IN_PROGRESS: [&str; 6] =
     ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
 
-fn in_progress(slot: &Path) -> Vec<&'static str> {
+pub(crate) fn in_progress(slot: &Path) -> Vec<&'static str> {
     IN_PROGRESS
         .iter()
         .copied()
