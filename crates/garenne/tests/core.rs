@@ -2064,8 +2064,9 @@ fn stale_core_is_restarted_with_the_current_garenne() {
     for f in [&inner, &outer] {
         std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // 画面と同じく、今の garenne(包み)で呼ぶ
     let cli = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_garenne"))
+        Command::new(&outer)
             .args(args)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
@@ -2080,12 +2081,18 @@ fn stale_core_is_restarted_with_the_current_garenne() {
     assert!(o.status.success() && o.stdout.is_empty(), "{o:?}");
     assert!(old.try_wait().unwrap().is_none(), "決まっていないのに止めた");
     // 今の garenne が決まっていて、本体がそれと違えば、止めて立て直す
+    // 前の版の本体が立てたセッションの PATH の garenne
+    std::fs::create_dir_all(dir.join("data/bin")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_garenne"), dir.join("data/bin/garenne")).unwrap();
     let mark = dir.join("data/current-garenne");
     std::fs::write(&mark, format!("{}\n{}\n", 999, inner.display())).unwrap();
     std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o600)).unwrap();
     let o = cli(&["restart-stale-core"]);
     let pid = std::fs::read_to_string(dir.join("pid")).ok().and_then(|p| p.trim().parse::<i32>().ok());
-    let stopped = old.try_wait().unwrap().is_some();
+    // SIGTERM を受けて、頼みが済むのを待ってから、ふつうに終わる
+    let stopped = old.try_wait().unwrap().map(|s| s.success());
+    let relinked = std::fs::canonicalize(dir.join("data/bin/garenne")).ok();
+    let want = inner.canonicalize().ok();
     let _ = old.kill();
     let _ = old.wait();
     // 2回目は、今の garenne で動いているので何もしない
@@ -2095,7 +2102,8 @@ fn stale_core_is_restarted_with_the_current_garenne() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("立て直した"), "{o:?}");
-    assert!(stopped, "前の本体が止まっていない");
+    assert_eq!(stopped, Some(true), "前の本体がふつうに終わっていない");
+    assert_eq!(relinked, want, "セッションの garenne が付け替わっていない");
     assert!(pid.is_some(), "今の garenne で本体が立っていない");
     assert!(again.status.success() && again.stdout.is_empty(), "{again:?}");
 }

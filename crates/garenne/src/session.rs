@@ -528,6 +528,24 @@ pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// セッションの PATH に置いた garenne(`<データの置き場>/bin/garenne` と `bin/<印>/garenne`)を、すべて `exe` に
+/// 付け替える(本体を今の garenne に入れ替えたあと、動いているセッションが打つ garenne を本体と同じ版にするため)
+pub fn relink_session_bins(data: &Path, exe: &Path) -> Result<()> {
+    let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let bin = data.join("bin");
+    let Ok(dirs) = std::fs::read_dir(&bin) else { return Ok(()) };
+    for d in dirs.flatten() {
+        let p = d.path();
+        let link = if d.file_type().is_ok_and(|t| t.is_dir()) { p.join("garenne") } else { p };
+        if link.file_name().is_some_and(|n| n == "garenne")
+            && std::fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink())
+        {
+            relink(&link, &target)?;
+        }
+    }
+    Ok(())
+}
+
 /// `exe` を今の garenne にする(包んだ画面が、自分の garenne を)。`<データの置き場>/current-garenne` に、口の版と
 /// 場所を1行ずつ書く(入れ替えで書くので、版と場所が食い違って見えることはない)。本体を立てるときに使う
 /// ([`garenne_for_core`])

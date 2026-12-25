@@ -401,21 +401,55 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
             }
         });
     }
+    // SIGTERM を受けたら、新しい頼みを受けるのをやめ、受けた頼みが済むのを待ってから終わる(画面が前の版の本体を
+    // 入れ替えるときに、知らせを読んだことにしてから答える前に止まって、知らせを失わないように)
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let busy = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     loop {
-        let stream = match listener.accept().await {
-            Ok((s, _)) => s,
-            Err(e) => {
-                eprintln!("garenne: accept に失敗した: {e}");
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
-            }
+        let stream = tokio::select! {
+            got = listener.accept() => match got {
+                Ok((s, _)) => s,
+                Err(e) => {
+                    eprintln!("garenne: accept に失敗した: {e}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+            },
+            _ = term.recv() => break,
         };
         let core = core.clone();
+        let guard = Busy::new(&busy);
         tokio::spawn(async move {
-            if let Err(e) = handle(stream, core).await {
+            if let Err(e) = handle(stream, core, guard).await {
                 eprintln!("garenne: {e:#}");
             }
         });
+    }
+    drop(listener);
+    // 済むのは 10 秒まで待つ(固まった頼みで、終われなくならないように)
+    for _ in 0..100 {
+        if busy.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!("garenne: SIGTERM を受けたので終わる");
+    Ok(())
+}
+
+/// 受けて、まだ答えていない頼みの数を数える印(落とすと減る)
+struct Busy(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Busy {
+    fn new(n: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Busy(n.clone())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -426,7 +460,7 @@ async fn send(wr: &mut tokio::net::unix::OwnedWriteHalf, res: &Response) -> Resu
     Ok(())
 }
 
-async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
+async fn handle(stream: UnixStream, core: Arc<Core>, busy: Busy) -> Result<()> {
     match stream.peer_cred() {
         Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
         _ => return Ok(()),
@@ -468,7 +502,11 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
         return send(&mut wr, &Response::err(msg)).await;
     }
     let req = match req.op {
-        Op::Follow { session } => return follow(rd, wr, core, session).await,
+        // 流し続けるだけで、読んだことにはしないので、終わるのを待たない
+        Op::Follow { session } => {
+            drop(busy);
+            return follow(rd, wr, core, session).await;
+        }
         // 役から宛て先を決めるのに持ち手に聞くので、ここで待つ
         Op::NotifyRole { role, kind, body } => {
             let from = req.from.clone();
