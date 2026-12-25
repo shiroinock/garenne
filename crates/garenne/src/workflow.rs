@@ -107,15 +107,6 @@ pub struct Workflow {
 
 // ---- 読み込み ----
 
-/// TOML のままの形。段は1つずつ `RawStep` に読む(1つの段の型の間違いで、ほかの段の間違いを隠さないように)
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Raw {
-    description: String,
-    #[serde(default)]
-    step: Vec<toml::Table>,
-}
-
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum RawKind {
@@ -126,7 +117,7 @@ enum RawKind {
     Approval,
 }
 
-/// 種類ごとに使える項目が違うのは `step` で確かめる(どの段の何が違うのかを、段の名前で言うため)
+/// 段の TOML のままの形。種類ごとに使える項目が違うのは `step` で確かめる(どの段の何が違うのかを、段の名前で言うため)
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStep {
@@ -351,7 +342,13 @@ fn check_flow(steps: &[Step], errs: &mut Vec<String>) {
                     go.push(At { pushed: true, ..pass });
                 } else if is_merge(s) {
                     // 関門を通ってからマージまでのあいだに段があると、そこで PR が変わりうるので、すぐ前に求める
-                    if !at.gated {
+                    if at.merged {
+                        tell(
+                            format!("{}/merged", s.id),
+                            &path,
+                            format!("もうマージした head のまま、また {} に来る", s.id),
+                        );
+                    } else if !at.gated {
                         tell(format!("{}/gate", s.id), &path, format!("関門をすぐ前に通らずに {} に来る", s.id));
                     } else if !at.pushed {
                         tell(format!("{}/pr", s.id), &path, format!("PR に入っていない分を残して {} に来る", s.id));
@@ -401,17 +398,39 @@ fn check_flow(steps: &[Step], errs: &mut Vec<String>) {
 
 /// 定義を読んで確かめる。間違いは、見つかったものを全部まとめて返す(TOML として読めないときは、そこだけ)
 pub fn parse(text: &str) -> Result<Workflow> {
-    let raw: Raw = toml::from_str(text).map_err(|e| anyhow::anyhow!("{}", e.to_string().trim_end()))?;
+    // 最上位の項目も段も1つずつ読む(1つの間違いで、ほかの間違いを隠さないように)
+    let mut top: toml::Table = toml::from_str(text).map_err(|e| anyhow::anyhow!("{}", e.to_string().trim_end()))?;
     let mut errs = Vec::new();
-    if raw.description.trim().is_empty() {
-        errs.push("description が空".to_string());
-    }
-    if raw.step.is_empty() {
-        errs.push("段([[step]])が1つも無い".to_string());
-    }
+    let description = match top.remove("description") {
+        Some(toml::Value::String(d)) if !d.trim().is_empty() => d,
+        Some(toml::Value::String(_)) => {
+            errs.push("description が空".to_string());
+            String::new()
+        }
+        Some(_) => {
+            errs.push("description は文字列で書く".to_string());
+            String::new()
+        }
+        None => {
+            errs.push("description が無い".to_string());
+            String::new()
+        }
+    };
+    let raw_steps = match top.remove("step").map(toml::Value::try_into::<Vec<toml::Table>>) {
+        Some(Ok(v)) if !v.is_empty() => v,
+        Some(Err(_)) => {
+            errs.push("段は [[step]] で書く".to_string());
+            Vec::new()
+        }
+        _ => {
+            errs.push("段([[step]])が1つも無い".to_string());
+            Vec::new()
+        }
+    };
+    errs.extend(top.keys().map(|k| format!("最上位に {k:?} は書けない(書けるのは description と [[step]])")));
     let mut ids: Vec<String> = Vec::new();
     let mut steps = Vec::new();
-    for (i, t) in raw.step.into_iter().enumerate() {
+    for (i, t) in raw_steps.into_iter().enumerate() {
         let id = t.get("id").and_then(|v| v.as_str()).map(str::to_string);
         if let Some(id) = &id {
             if !valid_name(id) {
@@ -446,7 +465,7 @@ pub fn parse(text: &str) -> Result<Workflow> {
     if !errs.is_empty() {
         bail!("{}", errs.join("\n"));
     }
-    Ok(Workflow { description: raw.description, steps })
+    Ok(Workflow { description, steps })
 }
 
 // ---- 置き場所 ----
@@ -687,7 +706,7 @@ mod tests {
     #[test]
     fn dead_ends_are_told_with_the_way_there() {
         // できている PR から始める流れ・マージまで行かない流れも通す
-        for ok in ["a", "ac", "acpgm", "arcpgm", "gm", "cgm", "aacpgm", "acpg", "pgm"] {
+        for ok in ["a", "ac", "acpgm", "arcpgm", "gm", "cgm", "aacpgm", "acpg", "pgm", "apgmapgm"] {
             let got = parse(&format!("{HEAD}{}", flow(ok)));
             assert!(got.is_ok(), "{ok}: {:#}", got.unwrap_err());
         }
@@ -700,6 +719,7 @@ mod tests {
             ("m", "m0 と進むと、関門をすぐ前に通らずに m0 に来る"),
             ("acpgcm", "関門をすぐ前に通らずに m5 に来る"),
             ("acpgma", "マージされていない分が残る"),
+            ("acpgmgm", "もうマージした head のまま、また m6 に来る"),
         ] {
             let got = errs(&flow(steps));
             assert!(got.contains(want), "{steps}: {want:?} が無い: {got}");
@@ -774,7 +794,7 @@ mod tests {
                     }
                     gated = Some(head);
                 }
-                b'm' if was_gated != Some(head) || pr != head => return false,
+                b'm' if was_gated != Some(head) || pr != head || merged == Some(head) => return false,
                 b'm' => merged = Some(head),
                 _ => unreachable!(),
             }
@@ -790,6 +810,14 @@ mod tests {
              [[step]]\nid = \"g\"\nkind = \"gate\"\nrequire = [\"nai\"]\n",
         );
         assert_eq!(got.lines().count(), 2, "{got}");
+        // 最上位の間違いがあっても、段の間違いを言う
+        let got = format!("{:#}", parse("namae = 1\n[[step]]\nid = \"a\"\nkind = \"nai\"\n").unwrap_err());
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!(lines.len(), 3, "{got}");
+        for (l, want) in lines.iter().zip(["description が無い", "namae", "段 \"a\""]) {
+            assert!(l.contains(want), "{want:?} が無い: {l}");
+        }
+        assert!(format!("{:#}", parse("description = \"x\"\nstep = 1").unwrap_err()).contains("[[step]] で書く"));
         // 型の間違い・足りない項目がある段があっても、ほかの段の間違いと、段どうしのつながりの間違いを言う
         let got = errs(&format!(
             "{IMPL}[[step]]\nid = \"a\"\nkind = \"review\"\ntier = \"hevy\"\non_fail = \"impl\"\n\
