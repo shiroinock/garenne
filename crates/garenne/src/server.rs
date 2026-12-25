@@ -419,7 +419,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         });
     }
     // SIGTERM を受けたら、新しい頼みは断り(口は開けたままにする。閉じると、呼び手が新しく本体を立てようとして、鍵が
-    // 取れずに失敗するので)、受けた頼みが済むのを 3 秒まで待ってから終わる(画面が前の版の本体を入れ替えるときに、
+    // 取れずに失敗するので)、受けた頼みが済むのを 30 秒まで待ってから終わる(タスクを立てるような、git や持ち手と
+    // やりとりする頼みも済むように)(画面が前の版の本体を入れ替えるときに、
     // 知らせを読んだことにしてから答える前に止まって、知らせを失わないように)。鍵は、プロセスが終わるまで持つ
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
@@ -436,7 +437,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
                 core.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
                 let busy = core.busy.clone();
                 tokio::spawn(async move {
-                    for _ in 0..30 {
+                    for _ in 0..300 {
                         if busy.load(std::sync::atomic::Ordering::SeqCst) == 0 {
                             break;
                         }

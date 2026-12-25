@@ -103,24 +103,44 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
     }
     eprintln!("garenne: 前の版の本体(PID {pid}、{exe})を止めて、{} で立て直す", current.display());
     unsafe { libc::kill(pid, libc::SIGTERM) };
-    // 終わるのを 15 秒まで待つ(本体は、受けた頼みが済むのを 3 秒まで待ってから終わる)。データの置き場の鍵が外れて、ソケットにもつながらなくなったら終わったとする(終わった子が親に
+    // 終わるのを 45 秒まで待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)。データの置き場の鍵が外れて、ソケットにもつながらなくなったら終わったとする(終わった子が親に
     // 回収されるまで、プロセスは残って見えるので)。終わらなければ諦める(重ねて立てないように)
     let mut gone = false;
-    for _ in 0..150 {
-        if !core_lock_held(data) && UnixStream::connect(sock).await.is_err() {
+    for _ in 0..450 {
+        // 前のプロセスが消えたか、鍵が外れて口にもつながらなくなったら終わったとする(消えたのを見る前に、ほかの
+        // 呼び手が新しい本体を立てて、鍵と口を持つことがある。終わった子が親に回収されるまでは、プロセスが残って
+        // 見えるので、鍵と口でも見る)
+        if crate::server::process_start(pid as u32) != Some(started)
+            || (!core_lock_held(data) && UnixStream::connect(sock).await.is_err())
+        {
             gone = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     if !gone {
-        bail!("前の版の本体(PID {pid})が 15 秒で終わらない");
+        bail!("前の版の本体(PID {pid})が 45 秒で終わらない");
     }
     ensure_server(sock, data).await?;
+    // 立ったのが今の garenne かを確かめる(前の本体が終わった隙に、今の garenne を知らない前の版の CLI が、自分の版で
+    // 立てることがある)
+    if !server_runs(sock, &current).await {
+        bail!(
+            "前の版の本体を止めたが、立ったのは今の garenne でない(前の版の garenne が先に立てた)。画面を立ち上げ直す"
+        );
+    }
     // 動いているセッションの PATH の garenne も、今の garenne に付け替える(前の版の garenne のままだと、新しい本体に
     // 口の版が合わないと断られるので)
     crate::session::relink_session_bins(data, &me)?;
     Ok(true)
+}
+
+/// ソケットの本体が、`current`(今の garenne。Nix の包みにそろえたもの)で動いているか
+async fn server_runs(sock: &Path, current: &Path) -> bool {
+    let Ok(stream) = UnixStream::connect(sock).await else { return false };
+    let Some(pid) = stream.peer_cred().ok().and_then(|c| c.pid()) else { return false };
+    let Some(exe) = process_exe(pid as u32).map(|e| e.canonicalize().unwrap_or(e)) else { return false };
+    crate::wrap::nix_wrapper(&exe).canonicalize().unwrap_or(exe) == current
 }
 
 /// データの置き場の本体の鍵(`<データの置き場>/core.lock`)を、だれかが持っているか(試しに取って、すぐ放す)
