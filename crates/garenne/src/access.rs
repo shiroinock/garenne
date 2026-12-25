@@ -12,10 +12,13 @@
 //! | 役を変える | ○ | 窓口の役と、自分の役のほか | 自分のタスクの中の、実装の役だけ | × |
 //! | レビューの役を付け外しする(立て直し) | ○ | × | × | × |
 //! | シェルのペインのエージェントを届け出る | ○(ラッパー) | × | × | × |
+//! | 知らせを送る | 報告と質問のほか | ○ | ○ | ○ |
 //! | 知らせを、済んだとせずに見る | ○ | 自分宛てだけ | 自分宛てだけ | 自分宛てだけ |
 //!
-//! 一覧を見る・セッションを止める・知らせを送るのは、誰でもできる。
+//! 一覧を見る・セッションを止めるのは、誰でもできる。自分宛ての知らせを読む・済ませるのと、上に送るのは、「自分」が
+//! 要るので、セッションからだけ。
 
+use crate::proto::Kind;
 use crate::session::{Role, Sessions};
 use crate::task::{TaskRec, Tasks};
 use anyhow::{Context, Result, bail};
@@ -175,6 +178,14 @@ pub fn adopt(from: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// 種類 `kind` の知らせを送ってよいか(報告と質問は、送ったセッションが分からないと扱えない)
+pub fn notify(from: Option<&str>, kind: Kind) -> Result<()> {
+    if kind.needs_session() && from.is_none() {
+        bail!("{kind:?} の知らせは、セッションからしか送れない({} が無い)", crate::SESSION_ENV);
+    }
+    Ok(())
+}
+
 /// `session` 宛ての知らせを、済んだとせずに見てよいか(エージェントどうしで読み合わない)
 pub fn peek(from: Option<&str>, session: &str) -> Result<()> {
     if from.is_some_and(|f| f != session) {
@@ -292,5 +303,7 @@ mod tests {
         assert!(adopt(None).is_ok() && adopt(me).is_err());
         assert!(peek(None, "claude-xxxxxx").is_ok() && peek(me, "claude-mmmmmm").is_ok());
         assert!(peek(me, "claude-xxxxxx").is_err());
+        assert!(notify(None, Kind::Info).is_ok() && notify(None, Kind::Report).is_err());
+        assert!(notify(None, Kind::Question).is_err() && notify(me, Kind::Question).is_ok());
     }
 }

@@ -106,9 +106,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             if body.len() > proto::MAX_BODY {
                 bail!("本文が長すぎる({} バイトまで)", proto::MAX_BODY);
             }
-            if kind.needs_session() && req.from.is_none() {
-                bail!("{kind:?} の知らせは、セッションからしか送れない({} が無い)", crate::SESSION_ENV);
-            }
+            access::notify(req.from.as_deref(), kind)?;
             let from = req.from.unwrap_or_else(|| crate::HUMAN.into());
             let st = store.notify(&to, &from, kind, body)?;
             // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
