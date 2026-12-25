@@ -424,10 +424,28 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         Cmd::RestartStaleCore => {
-            if client::restart_stale_server(&sock, &data).await? {
-                println!("立て直した");
-            }
-            return Ok(());
+            // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
+            return match client::restart_stale_server(&sock, &data).await {
+                Ok(true) => {
+                    println!("立て直した");
+                    Ok(())
+                }
+                Ok(false) => Ok(()),
+                Err(e) => {
+                    use std::io::Write;
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let mut log = sock.as_os_str().to_owned();
+                    log.push(".log");
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .append(true)
+                        .custom_flags(libc::O_NOFOLLOW)
+                        .open(std::path::PathBuf::from(log))
+                    {
+                        let _ = writeln!(f, "garenne: 前の版の本体を入れ替えられなかった: {e:#}");
+                    }
+                    Err(e)
+                }
+            };
         }
         // 本体には頼まない(hook から速く終わるように)。失敗しても 0 で終わる
         Cmd::Status { state, kind, msg, title } => {

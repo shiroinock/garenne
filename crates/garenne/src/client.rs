@@ -84,17 +84,22 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
         Ok(_) => {}
         Err(e) => {
             let msg = format!("{e:#}");
-            if msg.contains("データの置き場") {
-                return Ok(false);
-            }
             let theirs = msg
                 .split_once("口の版が合わない(本体 ")
                 .and_then(|(_, r)| r.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok());
-            if theirs.is_some_and(|v| v > proto::VERSION) {
-                return Ok(false);
-            }
-            if !core_lock_held(data) {
-                return Ok(false);
+            match theirs {
+                // 古い版の本体:置き場は鍵で見る
+                Some(v) if v < proto::VERSION => {
+                    if !core_lock_held(data) {
+                        return Ok(false);
+                    }
+                }
+                // 新しい版の本体は止めない
+                Some(_) => return Ok(false),
+                // 同じ版で、置き場が合い、画面用の口だけが無い本体は止める。それ以外(置き場が違う、入れ替え中、
+                // 読めない断り)は止めない
+                None if msg.contains("画面用の口で待てていない") => {}
+                None => return Ok(false),
             }
         }
     }
