@@ -47,6 +47,66 @@ pub async fn request_as(sock: &Path, from: Option<String>, op: Op) -> Result<(Re
     Ok((res, stream))
 }
 
+/// 動いている本体が、画面が決めた今の garenne([`crate::session::garenne_for_core`])と違う garenne で動いていれば、
+/// 止めて、今の garenne で立て直す(画面を更新したあとに、前の版の本体が動き続けないように)。止めたら true。
+/// 本体は、ソケットの相手の PID から見つける(口の版に寄らない。前の版の本体は、新しい頼みを読めないので)。
+/// 本体を止めても、セッションは持ち手の中で動き続ける(mod と画面はつなぎ直す)
+pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
+    let Some(current) = crate::session::garenne_for_core(data) else { return Ok(false) };
+    let Ok(stream) = UnixStream::connect(sock).await else { return Ok(false) };
+    let cred = stream.peer_cred().context("ソケットの相手を確かめられない")?;
+    if cred.uid() != unsafe { libc::getuid() } {
+        bail!("ソケットの相手が別のユーザー(uid {})なので止めない: {}", cred.uid(), sock.display());
+    }
+    drop(stream);
+    let pid = cred.pid().context("本体の PID が分からない")?;
+    // 立った時刻を控える(止める前に、同じプロセスかを確かめる。PID が使い回されていないように)
+    let started =
+        crate::server::process_start(pid as u32).with_context(|| format!("本体(PID {pid})の立った時刻が分からない"))?;
+    let Some(exe) = process_exe(pid as u32) else { bail!("本体(PID {pid})の実行ファイルが分からない") };
+    let exe = exe.canonicalize().unwrap_or(exe);
+    // 今の garenne は Nix の包みを指すことがあり、動いている本体は包みの中身なので、包みにそろえて比べる
+    if crate::wrap::nix_wrapper(&exe).canonicalize().unwrap_or_else(|_| exe.clone()) == current {
+        return Ok(false);
+    }
+    if crate::server::process_start(pid as u32) != Some(started) {
+        bail!("本体(PID {pid})が入れ替わったので止めない");
+    }
+    eprintln!("garenne: 前の版の本体(PID {pid}、{})を止めて、{} で立て直す", exe.display(), current.display());
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    // 終わるのを待つ(終わらなければ諦める。重ねて立てないように)
+    let mut gone = false;
+    for _ in 0..50 {
+        // プロセスが消えて、ソケットにもつながらなくなったら終わったとする(消えたように見えてから、口を閉じる
+        // までに間があることがあるので)
+        if crate::server::process_start(pid as u32) != Some(started) && UnixStream::connect(sock).await.is_err() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if !gone {
+        bail!("前の版の本体(PID {pid})が 5 秒で終わらない");
+    }
+    ensure_server(sock, data).await?;
+    Ok(true)
+}
+
+/// プロセスの実行ファイルの場所
+#[cfg(target_os = "macos")]
+fn process_exe(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (n > 0).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n as usize])))
+}
+
+/// プロセスの実行ファイルの場所
+#[cfg(not(target_os = "macos"))]
+fn process_exe(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
 /// 本体が動いていなければ、別のセッション(setsid)で立てる。呼び手が終わっても本体は残る
 pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     if UnixStream::connect(sock).await.is_ok() {
