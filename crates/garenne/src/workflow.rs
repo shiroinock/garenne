@@ -18,6 +18,9 @@ pub const CI: &str = "ci";
 /// 落ちてよい回数・レビューの回数を書いていないときの上限
 pub const DEFAULT_LIMIT: u32 = 3;
 
+/// 段の数の上限(進み方をたどるとき、段の番号を u64 のビットで持つので、64 まで)
+const MAX_STEPS: usize = 64;
+
 /// 同梱する定義(名前と中身)
 const BUNDLED: &[(&str, &str)] = &[("change", include_str!("../workflows/change.toml"))];
 
@@ -278,26 +281,119 @@ fn check_links(ids: &[String], steps: &[Option<Step>], errs: &mut Vec<String>) {
                         Some((_, Some(StepKind::Review { on_limit: OnLimit::Pass, .. }))) => err(format!(
                             "require の {r:?} は、上限のあと流さずに通る(on_limit = \"pass\")ので、関門に使えない"
                         )),
-                        // あいだのエージェントが head を進めると、流し直されないまま古い head で通ったものになり、
-                        // 関門を通れない
-                        Some((j, _)) => {
-                            if let Some(a) = (j + 1..i).find(|&a| matches!(kind(a), Some(StepKind::Agent { .. }))) {
-                                err(format!(
-                                    "require の {r:?} とこの段のあいだに、エージェントの段 {:?} がある({r:?} のあとで head が進むので、通ったことにならない)",
-                                    ids[a]
-                                ));
-                            }
-                        }
+                        Some(_) => {}
                     }
                 }
             }
         }
-        // 関門を通った head だけをマージする。あいだに段があると、そこで head が進みうる
-        if matches!(s.kind, StepKind::Script { script: Script::Builtin(Builtin::Merge), .. }) {
-            let before = i.checked_sub(1);
-            // すぐ前が読めなかった段なら、関門かどうか分からないので言わない
-            if before.is_none_or(|j| kind(j).is_some_and(|k| !matches!(k, StepKind::Gate { .. }))) {
-                err("merge のすぐ前に、関門の段(kind = \"gate\")が要る".into());
+    }
+}
+
+/// 段を進めている途中の様子(進み方を変えるものだけ)
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct At {
+    step: usize,
+    /// 今の head で通っている段(関門が求めるものだけ。段の番号のビット)
+    passed: u64,
+    /// 今の head が PR に入っている
+    pushed: bool,
+    /// すぐ前の関門を、今の head で通った
+    gated: bool,
+    /// 今の head がマージ済み
+    merged: bool,
+}
+
+/// 実際に進めたときの行き詰まりを探す。段ごとに通る・落ちるの両方をたどり、あり得る様子を全部見る。
+///
+/// 写したこと:エージェントの段は head を進め、それまでに通ったものは今の head では通っていないことになる。ほかの段は
+/// head を進めない(`run` のコマンドがコミットすることは考えない)。エージェントの段がまだ来ていないうちは、PR が先に
+/// あるとみなす(依存の更新のように、できている PR から始める流れのため)。回数の上限は見ない(上限に達したら人に
+/// 聞くだけで、進み方は増えないので)。
+fn check_flow(steps: &[Step], errs: &mut Vec<String>) {
+    let find = |id: &str| steps.iter().position(|s| s.id == id);
+    let bit = |i: usize| 1u64 << i;
+    let needed = steps.iter().fold(0, |n, s| match &s.kind {
+        StepKind::Gate { require, .. } => require.iter().filter_map(|r| find(r)).fold(n, |n, j| n | bit(j)),
+        _ => n,
+    });
+    let is_merge = |s: &Step| matches!(s.kind, StepKind::Script { script: Script::Builtin(Builtin::Merge), .. });
+    let merges = steps.iter().any(is_merge);
+
+    let start = At { step: 0, passed: 0, pushed: true, gated: false, merged: false };
+    let mut seen = std::collections::HashSet::from([start]);
+    // 幅優先でたどるので、見つかるのは一番短い進み方
+    let mut queue = std::collections::VecDeque::from([(start, Vec::new())]);
+    let mut told = BTreeSet::new();
+    while let Some((at, mut path)) = queue.pop_front() {
+        let mut tell = |key: String, path: &[usize], why: String| {
+            if told.insert(key) {
+                let way: Vec<&str> = path.iter().map(|&i| steps[i].id.as_str()).collect();
+                errs.push(format!("{} と進むと、{why}", way.join(" → ")));
+            }
+        };
+        let Some(s) = steps.get(at.step) else {
+            if merges && !at.merged {
+                tell("end".into(), &path, "最後まで進んでも、マージされていない分が残る".into());
+            }
+            continue;
+        };
+        path.push(at.step);
+        let next = At { step: at.step + 1, gated: false, ..at };
+        let pass = At { passed: at.passed | (bit(at.step) & needed), ..next };
+        // 落ちたときに戻る先(通ったものは、戻った先のエージェントの段が head を進めるときに消える)
+        let back = |to: &str| find(to).map(|step| At { step, ..next });
+        let mut go = Vec::new();
+        match &s.kind {
+            StepKind::Agent { .. } => go.push(At { passed: 0, pushed: false, merged: false, ..next }),
+            StepKind::Script { script, back: b } => {
+                go.extend(b.as_ref().and_then(|b| back(&b.to)));
+                if *script == Script::Builtin(Builtin::OpenPr) {
+                    go.push(At { pushed: true, ..pass });
+                } else if is_merge(s) {
+                    // 関門を通ってからマージまでのあいだに段があると、そこで PR が変わりうるので、すぐ前に求める
+                    if !at.gated {
+                        tell(format!("{}/gate", s.id), &path, format!("関門をすぐ前に通らずに {} に来る", s.id));
+                    } else if !at.pushed {
+                        tell(format!("{}/pr", s.id), &path, format!("PR に入っていない分を残して {} に来る", s.id));
+                    }
+                    go.push(At { merged: true, ..pass });
+                } else {
+                    go.push(pass);
+                }
+            }
+            StepKind::Review { on_fail, on_limit, .. } => {
+                go.extend(back(on_fail));
+                go.push(pass);
+                // 上限のあとは、流さずに通る
+                if *on_limit == OnLimit::Pass {
+                    go.push(next);
+                }
+            }
+            StepKind::Approval { back: b } => {
+                go.extend(b.as_ref().and_then(|b| back(&b.to)));
+                go.push(pass);
+            }
+            StepKind::Gate { require, back: b } => {
+                let mut open = true;
+                for r in require {
+                    let (ok, why) = match find(r) {
+                        Some(j) => (at.passed & bit(j) != 0, format!("{r} が、今の head では通っていない")),
+                        None => (at.pushed, format!("今の head が PR に入っていないので、{CI} が流れない")),
+                    };
+                    if !ok {
+                        open = false;
+                        tell(format!("{}/{r}", s.id), &path, format!("{} の関門を通れない({why})", s.id));
+                    }
+                }
+                go.extend(b.as_ref().and_then(|b| back(&b.to)));
+                if open {
+                    go.push(At { gated: true, ..pass });
+                }
+            }
+        }
+        for n in go {
+            if seen.insert(n) {
+                queue.push_back((n, path.clone()));
             }
         }
     }
@@ -338,11 +434,19 @@ pub fn parse(text: &str) -> Result<Workflow> {
         // ID が読めない段は、どこからも指せない空の名前で並びだけ残す
         ids.push(id.unwrap_or_default());
     }
+    if steps.len() > MAX_STEPS {
+        errs.push(format!("段が多すぎる({} 個。{MAX_STEPS} 個まで)", steps.len()));
+    }
     check_links(&ids, &steps, &mut errs);
+    let steps: Vec<Step> = steps.into_iter().flatten().collect();
+    // 進み方は、段とつながりが正しいときだけたどれる
+    if errs.is_empty() {
+        check_flow(&steps, &mut errs);
+    }
     if !errs.is_empty() {
         bail!("{}", errs.join("\n"));
     }
-    Ok(Workflow { description: raw.description, steps: steps.into_iter().flatten().collect() })
+    Ok(Workflow { description: raw.description, steps })
 }
 
 // ---- 置き場所 ----
@@ -550,20 +654,133 @@ mod tests {
             (gate("[\"no\"]"), "という段が無い"),
             (format!("{IMPL}{}", gate("[\"impl\"]")), "通ったかどうかを持つ段"),
             (format!("{IMPL}{pass}{}", gate("[\"r\"]")), "関門に使えない"),
-            (format!("{}{IMPL}{}", script("a", ""), gate("[\"ci\", \"a\"]")), "あいだに、エージェントの段 \"impl\""),
-            ("[[step]]\nid = \"m\"\nkind = \"script\"\nbuiltin = \"merge\"\n".into(), "関門の段"),
-            (
-                format!(
-                    "{}{}[[step]]\nid = \"m\"\nkind = \"script\"\nbuiltin = \"merge\"\n",
-                    gate("[\"ci\"]"),
-                    script("a", "")
-                ),
-                "関門の段",
-            ),
         ] {
             let got = errs(&steps);
             assert!(got.contains(want), "{want:?} が無い: {got}\n{steps}");
         }
+    }
+
+    /// 段の並びを短い記法で書く:a=実装 c=検査 r=レビュー(1回で通す) p=open-pr g=関門(前の c と ci) m=merge。
+    /// 落ちたら、最初の実装の段に戻る
+    fn flow(s: &str) -> String {
+        let first = s.find('a');
+        let mut out = String::new();
+        for (i, c) in s.char_indices() {
+            let back = first.filter(|f| *f < i).map(|f| format!("on_fail = \"a{f}\"\n")).unwrap_or_default();
+            out += &format!("[[step]]\nid = \"{c}{i}\"\n");
+            out += &match c {
+                'a' => "kind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n".to_string(),
+                'c' => format!("kind = \"script\"\nbuiltin = \"checks\"\n{back}"),
+                'r' => format!("kind = \"review\"\ntier = \"light\"\nmax_rounds = 1\non_limit = \"pass\"\n{back}"),
+                'p' => "kind = \"script\"\nbuiltin = \"open-pr\"\n".to_string(),
+                'g' => {
+                    let req = s[..i].rfind('c').map(|j| format!("\"c{j}\", ")).unwrap_or_default();
+                    format!("kind = \"gate\"\nrequire = [{req}\"ci\"]\n{back}")
+                }
+                'm' => "kind = \"script\"\nbuiltin = \"merge\"\n".to_string(),
+                _ => unreachable!(),
+            };
+        }
+        out
+    }
+
+    #[test]
+    fn dead_ends_are_told_with_the_way_there() {
+        // できている PR から始める流れ・マージまで行かない流れも通す
+        for ok in ["a", "ac", "acpgm", "arcpgm", "gm", "cgm", "aacpgm", "acpg", "pgm"] {
+            let got = parse(&format!("{HEAD}{}", flow(ok)));
+            assert!(got.is_ok(), "{ok}: {:#}", got.unwrap_err());
+        }
+        for (steps, want) in [
+            // PR を作ったあとに実装が進む
+            ("apagm", "a0 → p1 → a2 → g3 と進むと、g3 の関門を通れない(今の head が PR に入っていない"),
+            ("agm", "a0 → g1 と進むと、g1 の関門を通れない(今の head が PR に入っていない"),
+            // 検査のあとに実装が進む
+            ("acapgm", "g4 の関門を通れない(c1 が、今の head では通っていない)"),
+            ("m", "m0 と進むと、関門をすぐ前に通らずに m0 に来る"),
+            ("acpgcm", "関門をすぐ前に通らずに m5 に来る"),
+            ("acpgma", "マージされていない分が残る"),
+        ] {
+            let got = errs(&flow(steps));
+            assert!(got.contains(want), "{steps}: {want:?} が無い: {got}");
+        }
+        // 関門が ci を求めなくても、PR に入っていない分があればマージに進めない
+        let got = errs(&flow("acgm").replace(", \"ci\"", ""));
+        assert!(got.contains("PR に入っていない分を残して m3 に来る"), "{got}");
+    }
+
+    /// 6 段までの並びを全部作り、受け付けたものが、どう落ちても行き詰まらず、正しい head だけをマージすることを、
+    /// コミットの番号を実際に進めて確かめる(`check_flow` の写し方とは別の書き方で見る)
+    #[test]
+    fn accepted_flows_never_merge_the_wrong_head() {
+        let mut accepted = 0;
+        for n in 1..=6u32 {
+            for mut k in 0..6usize.pow(n) {
+                let s: String = (0..n)
+                    .map(|_| {
+                        let c = b"acrpgm"[k % 6] as char;
+                        k /= 6;
+                        c
+                    })
+                    .collect();
+                // レビューは戻る先の実装の段が要る
+                if s.find('r').is_some_and(|r| s.find('a').is_none_or(|a| a > r)) {
+                    continue;
+                }
+                let ok = parse(&format!("{HEAD}{}", flow(&s))).is_ok();
+                accepted += u32::from(ok);
+                // `fails` のビットで、落ちうる段に来るたびに落とすかを決める
+                let bad = (0..32u32).any(|fails| !runs_well(s.as_bytes(), fails));
+                assert_eq!(ok, !bad, "{s}");
+            }
+        }
+        assert!(accepted > 100, "{accepted}");
+    }
+
+    /// 並びを1回動かす。行き詰まる・違う head をマージする・マージし残すなら false
+    fn runs_well(s: &[u8], mut fails: u32) -> bool {
+        let first = s.iter().position(|c| *c == b'a');
+        let (mut head, mut pr, mut merged, mut gated) = (0, 0, None, None);
+        let mut checked = vec![None; s.len()];
+        let mut i = 0;
+        while i < s.len() {
+            let was_gated = gated.take();
+            let mut fail = || {
+                let f = fails & 1 == 1;
+                fails >>= 1;
+                f && first.is_some_and(|f| f < i)
+            };
+            match s[i] {
+                b'a' => head += 1,
+                b'c' if fail() => {
+                    i = first.unwrap();
+                    continue;
+                }
+                b'c' => checked[i] = Some(head),
+                b'r' if fail() => {
+                    i = first.unwrap();
+                    continue;
+                }
+                b'r' => {}
+                b'p' => pr = head,
+                b'g' => {
+                    let c = s[..i].iter().rposition(|c| *c == b'c');
+                    if pr != head || c.is_some_and(|c| checked[c] != Some(head)) {
+                        return false;
+                    }
+                    if fail() {
+                        i = first.unwrap();
+                        continue;
+                    }
+                    gated = Some(head);
+                }
+                b'm' if was_gated != Some(head) || pr != head => return false,
+                b'm' => merged = Some(head),
+                _ => unreachable!(),
+            }
+            i += 1;
+        }
+        !s.contains(&b'm') || merged == Some(head)
     }
 
     #[test]

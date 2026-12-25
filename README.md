@@ -177,16 +177,16 @@ garenne workflow check           # 使える定義を全部確かめる。ファ
 - 置き場所は、同梱のもの(`crates/garenne/workflows/`)と `$XDG_CONFIG_HOME/garenne/workflows/<名前>.toml`。同じ名前なら自分のものが勝ち、壊れていれば断る(黙って同梱のものに落とさない)。リポジトリの中のものは読まない。
 - 上から順に進む。落ちたら `on_fail` の段(前にあるエージェントの段)に戻り、上限に達したら人に聞く。書けるのはこれだけで、条件式は無い。
 - 知らない項目、種類に合わない項目、無い段への参照は、始める前に全部まとめて断る(TOML として読めないときは、そこだけ)。
+- そのうえで、段が通る場合と落ちる場合をすべてたどり、行き詰まる進み方があれば、その進み方を出して断る。見つけるのは、関門が求めるものが今の head で通っていない、今の head が PR に入っていない、関門をすぐ前に通らずにマージに来る、マージされていない分が残る、の4つ。例:`implement → open-pr → polish → gate と進むと、gate の関門を通れない(今の head が PR に入っていないので、ci が流れない)`。
+  - エージェントの段だけが head を進めるとみなす(`run` のコマンドがコミットすることは考えない)。エージェントの段より前では、PR が先にあるとみなす。
 
 | `kind` | 中身 | 項目 |
 |---|---|---|
 | `agent` | 対話のエージェント | `role`(`lead`・`implement`)、`tier`(`light`・`standard`・`heavy`) |
 | `script` | コマンド | `run`(コマンドと引数。シェルは通さない)か `builtin`(`checks`・`open-pr`・`merge`)。`on_fail`・`max_failures`(この回数だけ落ちたら、戻らずに人に聞く。既定 3) |
 | `review` | 読むだけの非対話のレビュー | `tier`、`on_fail`、`other_agent`(実装と別のエージェントに見せる)、`max_rounds`(流す回数。通った回も数える。既定 3)、`on_limit`(`ask` は人に聞く、`pass` はそのあと流さずに通る。既定 `ask`) |
-| `gate` | 並べたものが今の head で通っているかの確かめ | `require`(前の段の ID と、PR の CI を指す `ci`。`on_limit = "pass"` のレビューと、この段とのあいだにエージェントの段があるものは使えない)、`on_fail`・`max_failures` |
+| `gate` | 並べたものが今の head で通っているかの確かめ | `require`(前の段の ID と、PR の CI を指す `ci`。`on_limit = "pass"` のレビューは使えない)、`on_fail`・`max_failures` |
 | `approval` | 人の承認 | `on_fail`・`max_failures` |
-
-`merge` のすぐ前には関門の段が要る(関門を通った head だけをマージするため)。
 
 ### シェルのペインで立てたエージェント
 
