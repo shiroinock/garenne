@@ -91,15 +91,19 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
         };
         // 立ち上がるのを 30 秒まで待つ。途中で終わったときだけ、次の garenne で立て直す(遅いだけのときに、次の
         // garenne を重ねて立てないように)
+        // 子が終わっても、5 秒は待ち続ける(同時に立てたほかの呼び手の本体が、データの置き場を取って立ち上がる
+        // 途中のことがある。負けた子はすぐ終わるので)
         let mut up = false;
-        for _ in 0..300 {
+        let mut left = 300;
+        while left > 0 {
             if UnixStream::connect(sock).await.is_ok() {
                 up = true;
                 break;
             }
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                break;
+            if left > 50 && matches!(child.try_wait(), Ok(Some(_))) {
+                left = 50;
             }
+            left -= 1;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         std::thread::spawn(move || {
