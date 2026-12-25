@@ -81,7 +81,8 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
         tries.push(p);
     }
     tries.push(me);
-    for exe in tries {
+    let last = tries.len() - 1;
+    for (n, exe) in tries.into_iter().enumerate() {
         let mut child = match spawn_server(&exe, sock, data, &log) {
             Ok(c) => c,
             Err(e) => {
@@ -105,7 +106,8 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
             left -= 1;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        if !up && matches!(child.try_wait(), Ok(None)) {
+        // 最後の garenne は止めない(遅いだけなら、あとで立ち上がる。これまでと同じ)
+        if !up && n < last && matches!(child.try_wait(), Ok(None)) {
             eprintln!("garenne: {} の本体が 10 秒で立ち上がらないので止める", exe.display());
             let _ = child.kill();
         }
