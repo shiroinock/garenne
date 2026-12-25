@@ -99,9 +99,9 @@ garenne role claude-k3x9q2 none --relaunch     # 外す。普段の道具で立�
   - 頼みは本体の中だけに持つ。止めたあとに本体が答えられない(立て直した、など)と、立て直さずに終わる。会話は残っているので、Claude Code が終わりに出す `claude --resume <ID>` で続けられる(人が立てた resume なので、役は戻らない)。
 
 - Claude Code には、同梱の mod を `--plugin-dir` で入れる。Codex には、`garenne codex args` と同じ hook と信頼の印、`shell_environment_policy.set.GARENNE_SESSION_ID` を渡す。
-- 立てる前に、子に渡すのと同じ環境(garenne の印は除く)と作業フォルダで、認証の種類を公式の CLI(`claude auth status`・`codex login status`)に聞く。サブスクリプションだと確かめられなければ(API キー・ほかのプロバイダー・未ログイン・8 秒の時間切れ・読めない答え)立てず、理由と次にすることを、頼んだ人と窓口に知らせる。トークンは読まず、CLI の答えそのものも出さない。手で確かめるのは `garenne auth check claude|codex`。人がシェルのペインで立てるものは確かめない。
+- 立てる前に、子に渡すのと同じ環境(garenne の印は除く)と作業フォルダで、認証の種類を公式の CLI(`claude auth status`・`codex login status`)に聞く。サブスクリプションだと確かめられなければ(API キー・ほかのプロバイダー・未ログイン・全部で 8 秒の時間切れ・読めない答え)立てず、理由と次にすることを、頼んだ人と窓口に知らせる。トークンは読まず、CLI の答えそのものも出さない。手で確かめるのは `garenne auth check claude|codex`。人がシェルのペインで立てるものは確かめない。
   - `claude auth status` は、プロジェクトの設定(`.claude/settings.json`・`.claude/settings.local.json`)の `env` にある API キーを答えに出さない(2.1.358)。そこに認証の変数があれば、値は読まずに名前だけを見て立てない。立てたあとに本当にそのキーが使われるかは確かめていないので、使われるものとみなしている。
-  - Codex は、いつも `-c model_provider="openai"` を付けて立てる(設定で別のプロバイダーを使っていても、garenne から立てたものには効かない。`codex login status` からは、差し替えてあることが分からないため)。端末の管理設定で決めたプロバイダーは `-c` に勝つことがあり、そこまでは確かめない。
+  - Codex は、いつも `-c model_provider="openai"` を付けて立てる(設定で別のプロバイダーを使っていても、garenne から立てたものには効かない。`codex login status` からは、差し替えてあることが分からないため)。設定の `model` は効くので、別のプロバイダーのモデルを書いているなら、`--model` で選ぶ。端末の管理設定で決めたプロバイダーは `-c` に勝つことがあり、そこまでは確かめない。
   - 接続先だけを替える設定(`ANTHROPIC_BASE_URL`・Codex の `openai_base_url`)は、資格情報の種類が変わらないので、そのまま効く。
 - 子の環境は、`garenne start` を呼んだ人の環境から、認証の変数(`ANTHROPIC_API_KEY`・`CLAUDE_CODE_OAUTH_TOKEN`・`OPENAI_API_KEY` など)と、親のエージェントの印(`CLAUDECODE`・`CODEX_SANDBOX*` など)を外して組み立てる(サブスクリプションで動かす。エージェントの中から立てても入れ子にしない)。`GARENNE_SESSION_ID`・`GARENNE_BIN`・本体のソケットとデータの置き場を入れ、`garenne` だけを置いたフォルダ(`<データの置き場>/bin/<garenne の場所ごとの印>`。古い版のラッパーが、新しい本体が立てたセッションの `garenne` を差し替えないように。前の版が使っていた `<データの置き場>/bin/garenne` も、更新の前から動いているセッションのために書く)を `PATH` の先頭に置く(相対の項目は外す)。
 - 立てたセッションは `$XDG_DATA_HOME/garenne/sessions.jsonl` に記録する。持ち手は本体の環境の `GARENNE_PTY_SOCK`(無ければ既定の場所)のものを使い、無ければ立てる。

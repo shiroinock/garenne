@@ -42,6 +42,11 @@ fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     run_bytes(git_cmd(&bin, dir, args), &format!("git {}", args.join(" ")), None)
 }
 
+/// git のコマンド(流し方は呼ぶ側が決める)
+pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
+    git_cmd(&std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into()), dir, args)
+}
+
 fn git_cmd(bin: &std::ffi::OsStr, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("-C")

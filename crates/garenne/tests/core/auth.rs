@@ -19,7 +19,7 @@ fn refuses_other_credentials_and_tells_the_desk() {
         ("codex", API_KEY, "API キー"),
         ("claude", "echo sk-secret; echo sk-secret >&2; exit 0", "確かめられない"),
         ("codex", "echo sk-secret; echo sk-secret >&2; exit 0", "確かめられない"),
-        ("claude", "sleep 60", "3 秒で答えない"),
+        ("claude", "sleep 60", "時間内(3 秒)に答えない"),
         ("codex", "echo 'Not logged in' >&2; exit 1", "`codex login`"),
     ] {
         answer(&l, sh);
@@ -78,4 +78,29 @@ fn a_refused_lead_closes_the_task() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(!o.status.success() && err.contains("サブスクリプションでない"), "{err}");
     assert!(l.sessions().is_empty());
+}
+
+#[test]
+fn a_stuck_git_does_not_hold_the_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = Launcher::with_env(&[("GARENNE_AUTH_TIMEOUT_MS", "1000"), ("GARENNE_GIT", "/nonexistent/git")]);
+    let git = l.core.dir.join("stuck-git");
+    std::fs::write(&git, "#!/bin/sh\nsleep 60\n").unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let repo = l.core.dir.join("r");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    // `garenne auth check` は、本体と同じ確かめを手元でする
+    let begun = std::time::Instant::now();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"))
+        .args(["auth", "check", "claude", "--cwd", repo.to_str().unwrap()])
+        .env("GARENNE_GIT", &git)
+        .env("GARENNE_AUTH_TIMEOUT_MS", "1000")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("時間内(1 秒)に答えない"), "{err}");
+    assert!(begun.elapsed() < std::time::Duration::from_secs(30));
+    // git が無くても、分からないとして断る
+    let o = l.cli(&["start", "claude", "--cwd", repo.to_str().unwrap()]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("確かめられない"));
 }
