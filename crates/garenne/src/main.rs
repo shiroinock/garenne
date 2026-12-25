@@ -541,7 +541,7 @@ enum PolicyCmd {
         offline: bool,
         /// 変えたファイル(リポジトリの根からの相対パス)。名前を変えたものは、前と後の両方
         #[arg(required = true)]
-        files: Vec<String>,
+        files: Vec<std::ffi::OsString>,
     },
     /// 方針ファイルを確かめる。指さなければ、自分の既定と、今の作業フォルダの .garenne/policy.toml。間違いがあれば 1 で終わる
     Check {

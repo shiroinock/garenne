@@ -325,7 +325,17 @@ impl Repo {
         // <mode> <type> <id>\t<path>
         let mut words = entry.split_whitespace();
         match (words.next(), words.next(), words.next()) {
-            (None, ..) => Ok(None),
+            // 途中のフォルダがリンクなどのときも、何も出ない。無いものとして扱わずに断る
+            (None, ..) => match path.rsplit_once('/') {
+                Some((dir, _)) => {
+                    let parent = git(&self.top, &["ls-tree", "--full-tree", commit, "--", dir])?;
+                    match parent.split_whitespace().nth(1) {
+                        None | Some("tree") => Ok(None),
+                        _ => bail!("{dir} がフォルダでない(リンクは読まない)"),
+                    }
+                }
+                None => Ok(None),
+            },
             (Some("100644" | "100755"), Some("blob"), Some(id)) => {
                 Ok(Some(git_bytes(&self.top, &["cat-file", "blob", id])?))
             }

@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Serialize, Serializer};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
@@ -203,6 +204,17 @@ fn pattern(s: &str) -> Result<globset::Glob, String> {
         return Err(format!("** は、/ で区切った1つ分にだけ書ける(a/**/b のように): {s:?}"));
     }
     // * が / をまたがないようにする(*.md は根のものだけ、**/*.md は全部)
+    // ? と […] は1バイトずつにしか当たらず、日本語などの名前に黙って当たらない。app/[id]/x.ts のような名前とも紛らわしい
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => drop(chars.next()),
+            '?' | '[' => {
+                return Err(format!("? と […] は使えない(* か {{a,b}} で書く。文字そのものなら \\{c} と書く): {s:?}"));
+            }
+            _ => {}
+        }
+    }
     // {,.md} の空の側も効かせる(既定では黙って捨てられる)
     GlobBuilder::new(s)
         .literal_separator(true)
@@ -455,14 +467,17 @@ impl Policy {
     }
 
     /// 変えたファイル(リポジトリの根からの相対パス)に効く方針。名前を変えたファイルは、前と後の両方を渡す
-    pub fn effect(&self, path: &str) -> Result<Effect> {
-        let path = path.strip_prefix("./").unwrap_or(path);
+    pub fn effect(&self, path: impl AsRef<std::ffi::OsStr>) -> Result<Effect> {
+        // UTF-8 でない名前もありうるので、バイトのまま照合する(出すときだけ、読める形に直す)
+        let bytes = path.as_ref().as_bytes();
+        let bytes = bytes.strip_prefix(b"./").unwrap_or(bytes);
+        let path = Path::new(std::ffi::OsStr::from_bytes(bytes));
         // ファイルの名前には制御文字もありうるので、形だけを見る
-        if path.split('/').any(|c| matches!(c, "" | "." | "..")) {
+        if bytes.split(|b| *b == b'/').any(|c| matches!(c, b"" | b"." | b"..")) {
             bail!("ファイルは、リポジトリの根からの相対パスで指す: {path:?}");
         }
         let hit: Vec<&Rule> = self.rules.iter().filter(|r| r.globs.is_match(path)).collect();
-        Ok(effect(path, &hit))
+        Ok(effect(&path.to_string_lossy(), &hit))
     }
 }
 
@@ -512,10 +527,17 @@ pub fn user_file() -> Option<PathBuf> {
 /// ファイルを読んで確かめる。無ければ None
 pub fn read_file(p: &Path, layer: Layer) -> Result<Option<Vec<Rule>>> {
     let what = || format!("方針ファイル {} が使えない", p.display());
+    let is_link = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    // 既定ブランチから読むとき(`load`)はリンクをたどらないので、ここで通したものが、あとで断られないようにする
+    if layer == Layer::Repo && (is_link(p) || p.parent().is_some_and(is_link)) {
+        return Err(anyhow::anyhow!("リンクは読まない({REPO_FILE} は、ふつうのファイルで置く)")).with_context(what);
+    }
     match std::fs::read_to_string(p) {
         Ok(text) => parse(&text, layer).map(Some).with_context(what),
-        // リンクはあるのに先が無いときは断る(外せない規則が、黙って消えないように)
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && p.symlink_metadata().is_err() => Ok(None),
+        // 途中のフォルダも含めて、リンクはあるのに先が無いときは断る(外せない規則が、黙って消えないように)
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !p.ancestors().any(|a| is_link(a) && !a.exists()) => {
+            Ok(None)
+        }
         Err(e) => Err(anyhow::anyhow!("読めない(リンクなら、その先を確かめる): {e}")).with_context(what),
     }
 }
@@ -575,7 +597,9 @@ mod tests {
             (paths("\"docs/\""), "\"docs/**\" と書く"),
             (paths("\"!a\""), "除くことはできない"),
             (paths("\"a**\""), "1つ分にだけ"),
-            (paths("\"[a\""), "形が読めない"),
+            (paths("\"{a\""), "形が読めない"),
+            (paths("\"第?章.md\""), "? と […] は使えない"),
+            (paths("\"app/[id]/a\""), "\\[ と書く"),
             (rule("test = \"tdb\""), "3 行目: 規則 1: test: "),
             (paths("\"/a\",\n3,\n\"!b\""), "5 行目: 規則 1: paths: ! で"),
             (rule("typo = 1"), "3 行目: 規則 1: \"typo\" は書けない"),
@@ -636,12 +660,16 @@ mod tests {
             ("{a,b}/*.rs", "b/x.rs", true),
             ("a{,.md}", "a", true),
             ("a{,.md}", "a.md", true),
+            (r"app/\\[id\\]/*", "app/[id]/a", true),
+            ("第*章.{md,日本}", "第一章.日本", true),
             ("日本/**", "日本/語.md", true),
             ("a", "./a", true),
         ] {
             let p = policy("", &format!("[[rule]]\npaths = [\"{pat}\"]\ntest = \"tdd\"\n"));
             assert_eq!(p.effect(path).unwrap().test.is_some(), want, "{pat} {path}");
         }
+        let p = policy("", "[[rule]]\npaths = [\"a/**\"]\ntest = \"tdd\"\n");
+        assert!(p.effect(std::ffi::OsStr::from_bytes(b"a/\xff")).unwrap().test.is_some());
         for path in ["", "/a", "a/../b", "a//b", "a/"] {
             assert!(policy("", "").effect(path).is_err(), "{path}");
         }

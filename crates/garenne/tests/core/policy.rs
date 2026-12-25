@@ -132,6 +132,16 @@ fn a_broken_policy_on_the_default_branch_is_refused() {
     git_in(&repo, &["commit", "--quiet", "-m", "link"]);
     git_in(&repo, &["push", "--quiet", "origin", "main"]);
     assert!(refused(&p.policy(&repo, &["show", "a"])).contains("ふつうのファイルでない"));
+    // フォルダごとリンクでも、無いものとはみなさない。check も同じ答えにする
+    std::fs::rename(repo.join(".garenne"), repo.join("conf")).unwrap();
+    std::os::unix::fs::symlink("conf", repo.join(".garenne")).unwrap();
+    git_in(&repo, &["add", "."]);
+    git_in(&repo, &["commit", "--quiet", "-m", "dir link"]);
+    git_in(&repo, &["push", "--quiet", "origin", "main"]);
+    assert!(refused(&p.policy(&repo, &["show", "a"])).contains("フォルダでない"));
+    assert!(refused(&p.policy(&repo, &["check"])).contains("リンクは読まない"));
+    std::fs::remove_file(repo.join(".garenne")).unwrap();
+    std::fs::rename(repo.join("conf"), repo.join(".garenne")).unwrap();
     // origin が無ければ、今のブランチ
     git_in(&repo, &["remote", "remove", "origin"]);
     commit_file(&repo, TDD);
@@ -166,4 +176,8 @@ fn check_tells_every_mistake() {
     std::os::unix::fs::symlink("nai.toml", &user).unwrap();
     assert!(refused(&p.policy(&repo, &["show", "a"])).contains("リンクなら"));
     refused(&p.policy(&repo, &["check"]));
+    // 途中のフォルダがリンク切れでも同じ
+    std::fs::remove_dir_all(p.0.join("config")).unwrap();
+    std::os::unix::fs::symlink("nai", p.0.join("config")).unwrap();
+    assert!(refused(&p.policy(&repo, &["show", "a"])).contains("リンクなら"));
 }

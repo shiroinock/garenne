@@ -232,7 +232,7 @@ git diff -z --name-only --no-renames origin/main... | xargs -0 garenne policy sh
 ```toml
 # .garenne/policy.toml
 [[rule]]
-paths = ["src/**/*.rs"]            # リポジトリの根から。* は / をまたがない
+paths = ["src/**/*.rs"]            # リポジトリの根から。* は / をまたがない。? と […] は使えない
 test = "tdd"
 review = ["エラーの扱い"]
 checks = ["cargo test"]
