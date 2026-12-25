@@ -183,7 +183,7 @@ garenne workflow check           # 使える定義を全部確かめる。ファ
 | `agent` | 対話のエージェント | `role`(`lead`・`implement`)、`tier`(`light`・`standard`・`heavy`) |
 | `script` | コマンド | `run`(コマンドと引数。シェルは通さない)か `builtin`(`checks`・`open-pr`・`merge`)。`on_fail`・`max_failures`(この回数だけ落ちたら、戻らずに人に聞く。既定 3) |
 | `review` | 読むだけの非対話のレビュー | `tier`、`on_fail`、`other_agent`(実装と別のエージェントに見せる)、`max_rounds`(流す回数。通った回も数える。既定 3)、`on_limit`(`ask` は人に聞く、`pass` はそのあと流さずに通る。既定 `ask`) |
-| `gate` | 並べたものが今の head で通っているかの確かめ | `require`(前の段の ID と、PR の CI を指す `ci`。`on_limit = "pass"` のレビューは使えない)、`on_fail`・`max_failures` |
+| `gate` | 並べたものが今の head で通っているかの確かめ | `require`(前の段の ID と、PR の CI を指す `ci`。`on_limit = "pass"` のレビューと、この段とのあいだにエージェントの段があるものは使えない)、`on_fail`・`max_failures` |
 | `approval` | 人の承認 | `on_fail`・`max_failures` |
 
 `merge` のすぐ前には関門の段が要る(関門を通った head だけをマージするため)。

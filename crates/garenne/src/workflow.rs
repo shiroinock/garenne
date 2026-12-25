@@ -278,7 +278,16 @@ fn check_links(ids: &[String], steps: &[Option<Step>], errs: &mut Vec<String>) {
                         Some((_, Some(StepKind::Review { on_limit: OnLimit::Pass, .. }))) => err(format!(
                             "require の {r:?} は、上限のあと流さずに通る(on_limit = \"pass\")ので、関門に使えない"
                         )),
-                        Some(_) => {}
+                        // あいだのエージェントが head を進めると、流し直されないまま古い head で通ったものになり、
+                        // 関門を通れない
+                        Some((j, _)) => {
+                            if let Some(a) = (j + 1..i).find(|&a| matches!(kind(a), Some(StepKind::Agent { .. }))) {
+                                err(format!(
+                                    "require の {r:?} とこの段のあいだに、エージェントの段 {:?} がある({r:?} のあとで head が進むので、通ったことにならない)",
+                                    ids[a]
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -541,6 +550,7 @@ mod tests {
             (gate("[\"no\"]"), "という段が無い"),
             (format!("{IMPL}{}", gate("[\"impl\"]")), "通ったかどうかを持つ段"),
             (format!("{IMPL}{pass}{}", gate("[\"r\"]")), "関門に使えない"),
+            (format!("{}{IMPL}{}", script("a", ""), gate("[\"ci\", \"a\"]")), "あいだに、エージェントの段 \"impl\""),
             ("[[step]]\nid = \"m\"\nkind = \"script\"\nbuiltin = \"merge\"\n".into(), "関門の段"),
             (
                 format!(
