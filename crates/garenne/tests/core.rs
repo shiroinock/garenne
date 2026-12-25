@@ -1995,7 +1995,7 @@ fn leads_and_the_desk_record_decisions_and_anyone_can_look_them_up() {
 #[test]
 fn core_is_started_with_the_current_garenne() {
     use std::os::unix::fs::PermissionsExt;
-    // 古い版の CLI から呼ばれても、画面が決めた今の garenne(<データの置き場>/current-garenne)で本体を立てる
+    // 古い版の CLI から呼ばれても、画面が決めた今の garenne(<データの置き場>/current-garenne に書いたもの)で本体を立てる
     let dir = std::env::temp_dir().join(format!("garenne-current-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("data")).unwrap();
@@ -2010,8 +2010,9 @@ fn core_is_started_with_the_current_garenne() {
     )
     .unwrap();
     std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::os::unix::fs::symlink(&current, dir.join("data/current-garenne")).unwrap();
-    std::fs::write(dir.join("data/current-garenne.v"), "999").unwrap();
+    let mark = dir.join("data/current-garenne");
+    std::fs::write(&mark, format!("999\n{}\n", current.display())).unwrap();
+    std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o600)).unwrap();
     let o = cli_at(&dir, Some("impl-a"), &["notify", "--to", "lead", "x"], None);
     let pid = std::fs::read_to_string(dir.join("pid")).ok();
     if let Some(p) = pid.as_deref().and_then(|p| p.trim().parse::<i32>().ok()) {

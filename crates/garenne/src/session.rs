@@ -524,31 +524,62 @@ pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `exe` を今の garenne にする(包んだ画面が、自分の garenne を)。印は `<データの置き場>/current-garenne` に置き、
-/// その口の版を `current-garenne.v` に書く。本体を立てるときに使う([`garenne_for_core`])
+/// `exe` を今の garenne にする(包んだ画面が、自分の garenne を)。`<データの置き場>/current-garenne` に、口の版と
+/// 場所を1行ずつ書く(入れ替えで書くので、版と場所が食い違って見えることはない)。本体を立てるときに使う
+/// ([`garenne_for_core`])
 pub fn claim_garenne(data: &Path, exe: &Path) -> Result<()> {
     let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let target = target.to_str().context("garenne の場所が UTF-8 でない")?;
     garenne_pty::create_private_dir(data)?;
-    // 版を先に書く(リンクだけ新しくなって、古い版の数で比べないように)
-    let v = data.join(format!("{CURRENT_GARENNE}.v"));
-    let tmp = data.join(format!(".{CURRENT_GARENNE}.v.{}", std::process::id()));
-    std::fs::write(&tmp, crate::proto::VERSION.to_string())?;
-    std::fs::rename(&tmp, &v)?;
-    relink(&data.join(CURRENT_GARENNE), &target)
+    let tmp = data.join(format!(".{CURRENT_GARENNE}.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        writeln!(f, "{}\n{target}", crate::proto::VERSION)?;
+    }
+    std::fs::rename(&tmp, data.join(CURRENT_GARENNE))?;
+    Ok(())
 }
 
 const CURRENT_GARENNE: &str = "current-garenne";
 
-/// 本体を立てる garenne:画面が決めた今の garenne([`current_garenne`])の口の版が、呼んだ garenne と同じか新しければ
-/// それ(更新したあとに、古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように。そのときの呼び手の
-/// 頼みは断られるが、画面とそのセッションは使える)。口の版が同じなら、呼び手の中身が新しくても画面の版を使う。
-/// 呼んだ方の口の版が新しい(`nix run` で立てた、など)か、今の garenne が無ければ None(呼んだ garenne で立てる)
+/// 本体を立てる garenne:画面が決めた今の garenne の口の版が、呼んだ garenne と同じか新しければそれ(更新したあとに、
+/// 古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように。そのときの呼び手の頼みは断られるが、画面と
+/// そのセッションは使える)。口の版が同じなら、呼び手の中身が新しくても画面の版を使う。呼んだ方の口の版が新しい
+/// (`nix run` で立てた、など)か、今の garenne が無い・使えなければ None(呼んだ garenne で立てる)。
+/// Nix の包みの中身を指していれば、包みの方を返す(包みが足す PATH を、その版のものにするため)。
+/// データの置き場と印のファイルが自分の持ち物で、ほかの人が書けず、立てるもの(包みと中身)とそのフォルダが自分か
+/// root の持ち物で(Nix の store のものは root の持ち物)、ほかの人が書けないときだけ使う(ほかのユーザーが先に作った
+/// 置き場の、その人が指したものを立てないように)
 pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
-    let v: u32 = std::fs::read_to_string(data.join(format!("{CURRENT_GARENNE}.v"))).ok()?.trim().parse().ok()?;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let me = unsafe { libc::getuid() };
+    let mine = |m: &std::fs::Metadata| m.uid() == me && m.mode() & 0o022 == 0;
+    let file = data.join(CURRENT_GARENNE);
+    let d = std::fs::symlink_metadata(data).ok()?;
+    let f = std::fs::symlink_metadata(&file).ok()?;
+    if !d.is_dir() || !mine(&d) || !f.is_file() || !mine(&f) {
+        return None;
+    }
+    let text = std::fs::read_to_string(&file).ok()?;
+    let mut lines = text.lines();
+    let v: u32 = lines.next()?.trim().parse().ok()?;
     if v < crate::proto::VERSION {
         return None;
     }
-    current_garenne(data)
+    let inner = Path::new(lines.next()?).canonicalize().ok()?;
+    let outer = crate::wrap::nix_wrapper(&inner).canonicalize().ok()?;
+    let safe = |m: &std::fs::Metadata| (m.uid() == me || m.uid() == 0) && m.mode() & 0o022 == 0;
+    for p in [&inner, &outer] {
+        let m = std::fs::metadata(p).ok()?;
+        let parent = std::fs::metadata(p.parent()?).ok()?;
+        if !m.is_file() || !safe(&m) || !safe(&parent) || m.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some(outer)
 }
 
 /// `link` を `target` を指すリンクにする(同じなら触らない。差し替えは入れ替えで、途中の形を見せない)
@@ -562,26 +593,6 @@ fn relink(link: &Path, target: &Path) -> Result<()> {
     std::os::unix::fs::symlink(target, &tmp)?;
     std::fs::rename(&tmp, link)?;
     Ok(())
-}
-
-/// 画面が決めた今の garenne(`<データの置き場>/current-garenne` が指す先)。無いか、指す先が消えた・実行できない
-/// ときは None。データの置き場とリンクが自分の持ち物で、置き場をほかの人が書けず、指す先とそのフォルダが自分か root
-/// の持ち物で(Nix の store のものは root の持ち物)、ほかの人が書けないときだけ使う(ほかのユーザーが先に作った置き場の、
-/// その人が指したものを立てないように)
-fn current_garenne(data: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let me = unsafe { libc::getuid() };
-    let link = data.join(CURRENT_GARENNE);
-    let d = std::fs::symlink_metadata(data).ok()?;
-    let l = std::fs::symlink_metadata(&link).ok()?;
-    if d.uid() != me || !d.is_dir() || d.mode() & 0o022 != 0 || l.uid() != me {
-        return None;
-    }
-    let p = link.canonicalize().ok()?;
-    let safe = |m: &std::fs::Metadata| (m.uid() == me || m.uid() == 0) && m.mode() & 0o022 == 0;
-    let m = std::fs::metadata(&p).ok()?;
-    let parent = std::fs::metadata(p.parent()?).ok()?;
-    (m.is_file() && safe(&m) && safe(&parent) && m.permissions().mode() & 0o111 != 0).then_some(p)
 }
 
 /// 子の環境:呼んだ人の環境から認証の変数とエージェントの印を外し、garenne のセッションの印を入れる。
@@ -883,11 +894,25 @@ mod tests {
         // 本体は、画面が決めたもので立てる
         assert_eq!(garenne_for_core(&data), Some(new.clone()));
         // 画面の版が呼んだ garenne より古ければ、使わない
-        std::fs::write(data.join("current-garenne.v"), (crate::proto::VERSION - 1).to_string()).unwrap();
+        let mark = data.join("current-garenne");
+        let write = |v: u32| {
+            std::fs::write(&mark, format!("{v}\n{}\n", new.display())).unwrap();
+            std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write(crate::proto::VERSION - 1);
         assert_eq!(garenne_for_core(&data), None);
-        std::fs::write(data.join("current-garenne.v"), (crate::proto::VERSION + 1).to_string()).unwrap();
+        write(crate::proto::VERSION + 1);
         assert_eq!(garenne_for_core(&data), Some(new.clone()));
+        // Nix の包みの中身を指していれば、包みを立てる
+        let wrapped = exe(".garenne-wrapped");
+        let outer = exe("garenne");
+        claim_garenne(&data, &wrapped).unwrap();
+        assert_eq!(garenne_for_core(&data), Some(outer.clone()));
+        // 包みをほかの人が書けるなら使わない
+        std::fs::set_permissions(&outer, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(garenne_for_core(&data), None);
         // ほかの人が書けるもの、消えたものは使わない
+        claim_garenne(&data, &new).unwrap();
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert_eq!(garenne_for_core(&data), None);
         std::fs::remove_file(&new).unwrap();

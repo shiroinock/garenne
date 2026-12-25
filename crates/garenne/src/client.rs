@@ -71,12 +71,36 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
         bail!("記録のファイルが自分の普通のファイルでない: {}", log_path.display());
     }
-    // 画面が決めた今の garenne で立てる(古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように)。Nix の包みの
-    // 中身を指していれば、包みの方で立てる(包みが足す PATH を、その版のものにするため)
-    let exe = match crate::session::garenne_for_core(data) {
-        Some(p) => crate::wrap::nix_wrapper(&p),
-        None => std::env::current_exe()?,
-    };
+    // 画面が決めた今の garenne で立てる(古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように)。
+    // それで立たなければ(壊れている、など)、呼んだ garenne で立て直す
+    let me = std::env::current_exe()?;
+    let mut tries = vec![];
+    if let Some(p) = crate::session::garenne_for_core(data)
+        && p != me
+    {
+        tries.push(p);
+    }
+    tries.push(me);
+    for exe in tries {
+        match spawn_server(&exe, sock, data, &log) {
+            Ok(()) => {}
+            Err(e) => {
+                eprintln!("garenne: {} で本体を立てられない: {e:#}", exe.display());
+                continue;
+            }
+        }
+        for _ in 0..50 {
+            if UnixStream::connect(sock).await.is_ok() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    bail!("本体が立ち上がらない(記録: {})", log_path.display())
+}
+
+/// `exe serve` を別のセッション(setsid)で立てる。立ち上がるのは待たない
+fn spawn_server(exe: &Path, sock: &Path, data: &Path, log: &std::fs::File) -> Result<()> {
     let mut cmd = std::process::Command::new(exe);
     // 本体は長く生きるので、呼んだ人の作業フォルダを使い続けない
     cmd.current_dir("/")
@@ -91,7 +115,7 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
         .env_remove("GARENNE_STATUS_TOKEN")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log);
+        .stderr(log.try_clone()?);
     // シェルのペインから立てても、本体にはラッパーの印を受け継がせない(本体が呼ぶ `codex queue` がラッパーを通って、
     // ペインのエージェントとして届け出ないように)
     let mut pane: std::collections::BTreeMap<String, String> = std::env::vars_os()
@@ -121,11 +145,5 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     std::thread::spawn(move || {
         let _ = child.wait();
     });
-    for _ in 0..50 {
-        if UnixStream::connect(sock).await.is_ok() {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    bail!("本体が立ち上がらない(記録: {})", log_path.display())
+    Ok(())
 }
