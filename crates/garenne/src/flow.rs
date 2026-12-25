@@ -1,0 +1,385 @@
+//! ワークフローを1つのタスクで進めている様子。出来事から組み立て、次にすることを決める(外には触らない)。
+//! 実際に段を動かすのは本体(`server.rs`)。
+//!
+//! 出来事には、次にどの段へ進むかまで書く。読み直すときに定義から計算し直さないので、本体の版が変わって決まりが
+//! 変わっても、済んだことの意味は変わらない。定義そのものも、始めたときの中身を記録に写して持つ(途中で定義の
+//! ファイルを書き換えても、進めている途中の手順は変わらない)。
+
+use crate::workflow::{Back, Script, StepKind, Workflow};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Flow {
+    pub name: String,
+    /// 始めたときの定義(TOML)
+    pub def: String,
+    /// 今の段
+    pub at: String,
+    pub status: FlowStatus,
+    /// 段ごとの落ちた回数(やり直しを頼まれたら、その段は 0 に戻す)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failures: BTreeMap<String, u32>,
+    /// 動かした段(動かした順。番号は 1 から)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<StepRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FlowStatus {
+    /// 今の段を、これから始める
+    Ready,
+    /// 今の段を動かしている(`run` は動かした番号)
+    Running { run: u32 },
+    /// 止まって、答えを待っている
+    Asking { reason: String, told: bool },
+    /// 最後まで済んだ
+    Done { told: bool },
+    /// やめた
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunResult {
+    Passed,
+    Failed,
+    /// 本体が止まった・やめたので、終わりまで動かなかった
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepRun {
+    pub n: u32,
+    pub step: String,
+    /// どの commit で動かしたか(エージェントの段は、終えたときの commit)
+    pub head: String,
+    pub started_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<RunResult>,
+    /// 終了コード(シグナルで終わった・流せなかったなら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// 出力(成果物の置き場の名前)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// 流しているコマンドの PID と、立った時刻(本体が落ちたあと、残ったものを止めるため)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc: Option<(u32, u64)>,
+}
+
+/// 段が終わったあとの行き先
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "to", rename_all = "snake_case")]
+pub enum Next {
+    Step { step: String },
+    Ask { reason: String },
+    Finish,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "k", rename_all = "snake_case")]
+pub enum FlowEvent {
+    Started {
+        name: String,
+        def: String,
+        first: String,
+    },
+    /// 今の段を動かし始めた
+    Run {
+        n: u32,
+        head: String,
+    },
+    Proc {
+        n: u32,
+        pid: u32,
+        start: u64,
+    },
+    Ended {
+        n: u32,
+        result: RunResult,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        next: Next,
+    },
+    /// 段を動かす前に、聞くことができた
+    Asked {
+        reason: String,
+    },
+    /// 聞くこと・済んだことを知らせた
+    Told,
+    /// 今の段からやり直す
+    Retried,
+    Stopped,
+}
+
+/// 出来事を当てる
+pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
+    if let FlowEvent::Started { name, def, first } = ev {
+        *flow =
+            Some(Flow { name, def, at: first, status: FlowStatus::Ready, failures: BTreeMap::new(), runs: Vec::new() });
+        return;
+    }
+    let Some(f) = flow else { return };
+    // 終わらないまま残った実行に、途中で止まった印を付ける
+    let interrupt = |f: &mut Flow| {
+        if let Some(r) = f.runs.last_mut().filter(|r| r.result.is_none()) {
+            r.result = Some(RunResult::Interrupted);
+            r.ended_ms = Some(at_ms);
+        }
+    };
+    match ev {
+        FlowEvent::Started { .. } => {}
+        FlowEvent::Run { n, head } => {
+            interrupt(f);
+            f.runs.push(StepRun {
+                n,
+                step: f.at.clone(),
+                head,
+                started_ms: at_ms,
+                ended_ms: None,
+                result: None,
+                exit: None,
+                output: None,
+                note: None,
+                proc: None,
+            });
+            f.status = FlowStatus::Running { run: n };
+        }
+        FlowEvent::Proc { n, pid, start } => {
+            if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
+                r.proc = Some((pid, start));
+            }
+        }
+        FlowEvent::Ended { n, result, head, exit, output, note, next } => {
+            if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
+                r.ended_ms = Some(at_ms);
+                r.result = Some(result);
+                r.exit = exit;
+                r.output = output;
+                r.note = note;
+                if let Some(h) = head {
+                    r.head = h;
+                }
+            }
+            if result == RunResult::Failed {
+                *f.failures.entry(f.at.clone()).or_default() += 1;
+            }
+            f.status = match next {
+                Next::Step { step } => {
+                    f.at = step;
+                    FlowStatus::Ready
+                }
+                Next::Ask { reason } => FlowStatus::Asking { reason, told: false },
+                Next::Finish => FlowStatus::Done { told: false },
+            };
+        }
+        FlowEvent::Asked { reason } => f.status = FlowStatus::Asking { reason, told: false },
+        FlowEvent::Told => match &mut f.status {
+            FlowStatus::Asking { told, .. } | FlowStatus::Done { told } => *told = true,
+            _ => {}
+        },
+        FlowEvent::Retried => {
+            f.failures.remove(&f.at);
+            f.status = FlowStatus::Ready;
+        }
+        FlowEvent::Stopped => {
+            interrupt(f);
+            f.status = FlowStatus::Stopped;
+        }
+    }
+}
+
+/// 本体が次にすること
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// エージェントの段を始める(リードに知らせて、`flow done` を待つ)
+    Agent,
+    /// コマンドを流す
+    Script(Vec<String>),
+    /// 止まったこと・済んだことを知らせる
+    Tell,
+    /// 進めない(聞く)
+    Ask(String),
+}
+
+impl Flow {
+    /// 終わっていない(済んだ・やめたのどちらでもない)
+    pub fn active(&self) -> bool {
+        !matches!(self.status, FlowStatus::Done { .. } | FlowStatus::Stopped)
+    }
+
+    pub fn next_run(&self) -> u32 {
+        self.runs.last().map_or(0, |r| r.n) + 1
+    }
+
+    /// 次にすること。待つだけなら None
+    pub fn action(&self) -> Option<Action> {
+        match &self.status {
+            FlowStatus::Asking { told: false, .. } | FlowStatus::Done { told: false } => return Some(Action::Tell),
+            FlowStatus::Asking { .. } | FlowStatus::Done { .. } | FlowStatus::Stopped => return None,
+            FlowStatus::Ready | FlowStatus::Running { .. } => {}
+        }
+        let wf = match crate::workflow::parse(&self.def) {
+            Ok(w) => w,
+            Err(e) => return Some(Action::Ask(format!("始めたときの定義を、今の garenne では使えない: {e:#}"))),
+        };
+        let Some(step) = wf.steps.iter().find(|s| s.id == self.at) else {
+            return Some(Action::Ask(format!("定義に段 {} が無い", self.at)));
+        };
+        match &step.kind {
+            // 始めてあれば、`flow done` を待つ(本体を立て直しても、エージェントは持ち手の中で動き続けている)
+            StepKind::Agent { .. } => (self.status == FlowStatus::Ready).then_some(Action::Agent),
+            // 動かしている印が残っていれば、前の本体が流していたもの。流し直す
+            StepKind::Script { script: Script::Run(argv), .. } => Some(Action::Script(argv.clone())),
+            _ => Some(Action::Ask(format!("段 {} の種類は、まだ動かせない", self.at))),
+        }
+    }
+
+    /// 今の段が終わったあとの行き先
+    pub fn after(&self, wf: &Workflow, passed: bool) -> Next {
+        let Some(i) = wf.steps.iter().position(|s| s.id == self.at) else {
+            return Next::Ask { reason: format!("定義に段 {} が無い", self.at) };
+        };
+        if passed {
+            return match wf.steps.get(i + 1) {
+                Some(s) => Next::Step { step: s.id.clone() },
+                None => Next::Finish,
+            };
+        }
+        let back = match &wf.steps[i].kind {
+            StepKind::Script { back, .. } | StepKind::Gate { back, .. } | StepKind::Approval { back } => back.as_ref(),
+            StepKind::Agent { .. } | StepKind::Review { .. } => None,
+        };
+        let failed = self.failures.get(&self.at).copied().unwrap_or(0) + 1;
+        match back {
+            Some(Back { to, max_failures }) if failed < *max_failures => Next::Step { step: to.clone() },
+            Some(_) => Next::Ask { reason: format!("段 {} が {failed} 回落ちた", self.at) },
+            None => Next::Ask { reason: format!("段 {} が落ちた", self.at) },
+        }
+    }
+}
+
+/// まだ動かせない段(あれば、始める前に断る)
+pub fn unsupported(wf: &Workflow) -> Vec<&str> {
+    wf.steps
+        .iter()
+        .filter(|s| !matches!(s.kind, StepKind::Agent { .. } | StepKind::Script { script: Script::Run(_), .. }))
+        .map(|s| s.id.as_str())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEF: &str = "description = \"x\"\n\
+        [[step]]\nid = \"impl\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n\
+        [[step]]\nid = \"test\"\nkind = \"script\"\nrun = [\"make\"]\non_fail = \"impl\"\nmax_failures = 2\n\
+        [[step]]\nid = \"last\"\nkind = \"script\"\nrun = [\"true\"]\n";
+
+    struct Sim(Option<Flow>);
+
+    impl Sim {
+        fn ev(&mut self, ev: FlowEvent) {
+            // 記録に書いて読み直しても同じになるよう、JSON を通す
+            let ev = serde_json::from_str(&serde_json::to_string(&ev).unwrap()).unwrap();
+            apply(&mut self.0, 1, ev);
+        }
+        fn f(&self) -> &Flow {
+            self.0.as_ref().unwrap()
+        }
+        fn run(&mut self) -> u32 {
+            let n = self.f().next_run();
+            self.ev(FlowEvent::Run { n, head: "h".into() });
+            n
+        }
+        fn end(&mut self, passed: bool) {
+            let n = self.run();
+            let next = self.f().after(&crate::workflow::parse(DEF).unwrap(), passed);
+            let result = if passed { RunResult::Passed } else { RunResult::Failed };
+            self.ev(FlowEvent::Ended { n, result, head: None, exit: None, output: None, note: None, next });
+        }
+    }
+
+    fn started() -> Sim {
+        let mut s = Sim(None);
+        s.ev(FlowEvent::Started { name: "x".into(), def: DEF.into(), first: "impl".into() });
+        s
+    }
+
+    #[test]
+    fn steps_go_in_order_and_back_until_the_limit() {
+        let mut s = started();
+        assert_eq!(s.f().action(), Some(Action::Agent));
+        s.end(true);
+        assert_eq!(s.f().action(), Some(Action::Script(vec!["make".into()])));
+        // 1回目は直しに戻り、2回目で聞く
+        s.end(false);
+        assert_eq!((s.f().at.as_str(), s.f().action()), ("impl", Some(Action::Agent)));
+        s.end(true);
+        s.end(false);
+        assert!(matches!(&s.f().status, FlowStatus::Asking { reason, told: false } if reason.contains("2 回落ちた")));
+        assert_eq!(s.f().action(), Some(Action::Tell));
+        s.ev(FlowEvent::Told);
+        assert_eq!(s.f().action(), None);
+        // やり直しは同じ段から。数え直すので、次に落ちても直しに戻れる
+        s.ev(FlowEvent::Retried);
+        assert_eq!(s.f().action(), Some(Action::Script(vec!["make".into()])));
+        s.end(false);
+        assert_eq!(s.f().at, "impl");
+        s.end(true);
+        s.end(true);
+        // 戻り先の無い段は、落ちたらすぐ聞く
+        assert_eq!(s.f().at, "last");
+        assert!(matches!(s.f().after(&crate::workflow::parse(DEF).unwrap(), false), Next::Ask { .. }));
+        s.end(true);
+        assert_eq!((s.f().action(), s.f().active()), (Some(Action::Tell), false));
+        s.ev(FlowEvent::Told);
+        assert_eq!(s.f().action(), None);
+    }
+
+    #[test]
+    fn a_script_left_running_is_run_again_but_an_agent_is_waited_for() {
+        let mut s = started();
+        s.run();
+        assert_eq!(s.f().action(), None);
+        let mut s = started();
+        s.end(true);
+        s.run();
+        // 本体が落ちて、終わりの無いまま残った
+        assert_eq!(s.f().action(), Some(Action::Script(vec!["make".into()])));
+        s.run();
+        let r: Vec<_> = s.f().runs.iter().map(|r| (r.n, r.result)).collect();
+        assert_eq!(r, [(1, Some(RunResult::Passed)), (2, Some(RunResult::Interrupted)), (3, None)]);
+        // 途中で止まったものは、落ちた回数に入れない
+        assert!(s.f().failures.is_empty());
+    }
+
+    #[test]
+    fn stopping_ends_the_flow() {
+        let mut s = started();
+        s.run();
+        s.ev(FlowEvent::Stopped);
+        assert_eq!((s.f().action(), s.f().active()), (None, false));
+        assert_eq!(s.f().runs[0].result, Some(RunResult::Interrupted));
+    }
+
+    #[test]
+    fn a_definition_that_no_longer_reads_asks() {
+        let mut s = Sim(None);
+        s.ev(FlowEvent::Started { name: "x".into(), def: "nai".into(), first: "a".into() });
+        assert!(matches!(s.f().action(), Some(Action::Ask(_))));
+    }
+}

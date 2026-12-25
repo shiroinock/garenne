@@ -92,6 +92,14 @@ pub enum TaskAct {
     Discard,
     /// 片付ける:PR の状態と残った変更を確かめ、タスクのセッションを止め、ブランチを消して枠を空ける
     Clean,
+    /// ワークフロー `workflow` を始める(進めているものがあれば断る)
+    FlowStart { workflow: String },
+    /// エージェントの段 `step` が終わった(違う段を終わらせないよう、段の名前を指す)
+    FlowDone { step: String },
+    /// 止まって聞いているワークフローを、今の段からやり直す
+    FlowRetry,
+    /// ワークフローをやめる(流しているコマンドは止める)
+    FlowStop,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
