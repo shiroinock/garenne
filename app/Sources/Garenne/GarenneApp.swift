@@ -223,12 +223,20 @@ enum Launch {
         DispatchQueue.global().async { cleanUp(key) }
     }
 
+    /// 持ち手の中のシェルの様子。unknown は、持ち手とやりとりできない・ID が分からない
+    enum ShellState { case running, ended, unknown }
+
     /// シェルのペインの子が終わったとき、そのシェルが持ち手の中で終わったか(終了コードが記録されているか)を
-    /// 確かめて、主スレッドで答える。持ち手とやりとりできない・ID が分からないときは false
+    /// 確かめて、主スレッドで答える。確かめられないときは false
     static func shellEnded(_ key: String, answer: @escaping @MainActor (Bool) -> Void) {
+        shellState(key) { answer($0 == .ended) }
+    }
+
+    /// シェルが持ち手の中で動いているかを確かめて、主スレッドで答える
+    static func shellState(_ key: String, answer: @escaping @MainActor (ShellState) -> Void) {
         let file = idFile(shell: key)
         DispatchQueue.global().async {
-            var ended = false
+            var state = ShellState.unknown
             if let pty = binary("garenne-pty", envKey: "GARENNE_PTY"),
                let id = (try? String(contentsOfFile: file, encoding: .utf8))?
                    .trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty,
@@ -236,9 +244,9 @@ enum Launch {
                let list = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [[String: Any]] {
                 // 終了コードが記録されているか、一覧から外れている(持ち手は終わったものを新しい順に少しだけ残す)
                 let s = list.first { $0["id"] as? String == id }
-                ended = s == nil || s?["exit"] is NSNumber
+                state = s == nil || s?["exit"] is NSNumber ? .ended : .running
             }
-            DispatchQueue.main.async { MainActor.assumeIsolated { answer(ended) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { answer(state) } }
         }
     }
 

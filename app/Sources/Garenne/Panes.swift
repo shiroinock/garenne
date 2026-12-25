@@ -282,15 +282,21 @@ final class Workspace: ObservableObject {
     /// `garenne-pty open` が別の新しいシェルを立てるので)
     func attach(_ key: String) {
         guard detached.contains(key) else { return }
-        Launch.shellEnded(key) { [self] ended in
+        Launch.shellState(key) { [self] state in
             // 確かめているあいだに、もう戻した・止めた
             guard detached.contains(key) else { return }
-            if ended {
-                stopDetached(key)
-                SessionsModel.shared.error = "デタッチしたシェルは、もう終わっていた"
-            } else {
+            switch state {
+            case .running:
+                SessionsModel.shared.error = nil
                 open(.shell(key))
                 detached.removeAll { $0 == key }
+            case .ended:
+                stopDetached(key)
+                SessionsModel.shared.error = "デタッチしたシェルは、もう終わっていた"
+            case .unknown:
+                // 動いているかもしれないので、覚えたままにする(つなぐと新しいシェルが立つか、案内だけのペインになり、
+                // それを閉じたときに、残したはずのシェルを止めてしまう)
+                SessionsModel.shared.error = "シェルの持ち手(garenne-pty)に確かめられないので、デタッチしたシェルを戻せない"
             }
         }
     }
@@ -892,6 +898,13 @@ extension SelfTest {
         }
         let out = Launch.stateDir() + "/selftest"
         if let key = ws.detached.first {
+            // 持ち手に確かめられないときは、覚えたままにする
+            step(1.5) {
+                let pty = ProcessInfo.processInfo.environment["GARENNE_PTY"] ?? ""
+                setenv("GARENNE_PTY", "/usr/bin/false", 1)
+                ws.attach(key)
+                step(0.7) { report("unknown"); setenv("GARENNE_PTY", pty, 1) }
+            }
             step(3) { report("restarted"); ws.attach(key) }
             step(6) { report("attached"); type("echo \"mark=$MARK\" > '\(out)'\n") }
             step(8) {
