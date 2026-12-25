@@ -524,8 +524,45 @@ pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
     garenne_pty::create_private_dir(&data.join("bin"))?;
     let dir = data.join("bin").join(key);
     garenne_pty::create_private_dir(&dir)?;
-    relink(&dir.join("garenne"), &target)?;
+    // もう今の garenne(本体を入れ替えたあとに付け替えたもの)を指していれば、書き換えない(古い版のラッパーが、
+    // 付け替えたものを古い版に戻さないように)
+    let current = garenne_for_core(data);
+    let keep = |link: &Path| {
+        current.as_ref().is_some_and(|c| {
+            link.canonicalize()
+                .ok()
+                .is_some_and(|t| crate::wrap::nix_wrapper(&t).canonicalize().ok().as_ref() == Some(c))
+        })
+    };
+    let link = dir.join("garenne");
+    if !keep(&link) {
+        relink(&link, &target)?;
+    }
+    // 前の版が使っていた共用の場所(`<データの置き場>/bin/garenne`)も、これまでどおり書く(更新の前から動いている
+    // セッションの PATH は、ここを指しているので)
+    let shared = data.join("bin").join("garenne");
+    if !keep(&shared) {
+        relink(&shared, &target)?;
+    }
     Ok(dir)
+}
+
+/// セッションの PATH に置いた garenne(`<データの置き場>/bin/garenne` と `bin/<印>/garenne`)を、すべて `exe` に
+/// 付け替える(本体を今の garenne に入れ替えたあと、動いているセッションが打つ garenne を本体と同じ版にするため)
+pub fn relink_session_bins(data: &Path, exe: &Path) -> Result<()> {
+    let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let bin = data.join("bin");
+    let Ok(dirs) = std::fs::read_dir(&bin) else { return Ok(()) };
+    for d in dirs.flatten() {
+        let p = d.path();
+        let link = if d.file_type().is_ok_and(|t| t.is_dir()) { p.join("garenne") } else { p };
+        if link.file_name().is_some_and(|n| n == "garenne")
+            && std::fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink())
+        {
+            relink(&link, &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// `exe` を今の garenne にする(包んだ画面が、自分の garenne を)。`<データの置き場>/current-garenne` に、口の版と
@@ -558,11 +595,31 @@ const CURRENT_GARENNE: &str = "current-garenne";
 /// 自分か root の持ち物で(Nix の store のものは root の持ち物)、ほかの人が書けないときだけ使う(ほかのユーザーが
 /// 先に作った置き場の、その人が指したものを立てないように)
 pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
+    find_current(data, false)
+}
+
+/// [`garenne_for_core`] と同じで、印があるのに使わないとき、その理由を標準エラーに出す(本体を立てるときに使う)
+pub fn garenne_for_core_noisy(data: &Path) -> Option<PathBuf> {
+    find_current(data, true)
+}
+
+fn find_current(data: &Path, warn: bool) -> Option<PathBuf> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let say = |msg: String| {
+        if warn {
+            eprintln!("garenne: {msg}");
+        }
+    };
     let me = unsafe { libc::getuid() };
     let mine = |m: &std::fs::Metadata| m.uid() == me && m.mode() & 0o022 == 0;
     let d = std::fs::symlink_metadata(data).ok()?;
     if !d.is_dir() || !mine(&d) {
+        if data.join(CURRENT_GARENNE).exists() {
+            say(format!(
+                "{} が自分だけのフォルダでないので、画面が決めた garenne を使わない(chmod 700 で直る)",
+                data.display()
+            ));
+        }
         return None;
     }
     // 印のファイルはリンクをたどらずに開き、開いたものを確かめて読む
@@ -576,6 +633,7 @@ pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
     };
     let fm = f.metadata().ok()?;
     if !fm.is_file() || !mine(&fm) {
+        say(format!("{} が自分だけのファイルでないので使わない", data.join(CURRENT_GARENNE).display()));
         return None;
     }
     let mut text = String::new();
@@ -600,6 +658,7 @@ pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
             || m.mode() & 0o022 != 0
             || m.permissions().mode() & 0o111 == 0
         {
+            say(format!("画面が決めた {} は、自分か root だけのものでないか、実行できないので使わない", p.display()));
             return None;
         }
         for a in p.ancestors().skip(1) {
@@ -609,6 +668,7 @@ pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
                 continue;
             }
             if !safe_dir(&std::fs::metadata(a).ok()?) {
+                say(format!("{} をほかの人が書けるので、画面が決めた {} を使わない", a.display(), p.display()));
                 return None;
             }
         }
@@ -930,6 +990,13 @@ mod tests {
         assert_eq!(std::fs::canonicalize(bin.join("garenne")).unwrap(), old);
         // garenne ごとに分ける
         assert_ne!(garenne_bin_dir(&data, &new).unwrap(), bin);
+        // 前の版が使っていた共用の場所も書く
+        assert_eq!(std::fs::canonicalize(data.join("bin/garenne")).unwrap(), new);
+        // 今の garenne に付け替えたものは、古い版の garenne が書いても戻さない
+        relink_session_bins(&data, &new).unwrap();
+        garenne_bin_dir(&data, &old).unwrap();
+        assert_eq!(std::fs::canonicalize(bin.join("garenne")).unwrap(), new);
+        assert_eq!(std::fs::canonicalize(data.join("bin/garenne")).unwrap(), new);
         // 本体は、画面が決めたもので立てる
         assert_eq!(garenne_for_core(&data), Some(new.clone()));
         // 画面の版が呼んだ garenne より古ければ、使わない

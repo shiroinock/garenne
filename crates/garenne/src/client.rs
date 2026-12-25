@@ -47,6 +47,135 @@ pub async fn request_as(sock: &Path, from: Option<String>, op: Op) -> Result<(Re
     Ok((res, stream))
 }
 
+/// 動いている本体が、画面が決めた今の garenne([`crate::session::garenne_for_core`])と違う garenne で動いていれば、
+/// 止めて、今の garenne で立て直す(画面を更新したあとに、前の版の本体が動き続けないように)。止めたら true。
+/// 本体は、ソケットの相手の PID から見つけ、その実行ファイルで比べる(口の版に寄らない。前の版の本体は、新しい頼みを
+/// 読めないので)。止めないのは、ほかのデータの置き場の本体と、口の版が今の garenne より新しい本体(それを止めると、
+/// その版で動いているセッションの頼みが通らなくなるので)。本体を止めても、セッションは持ち手の中で動き続ける
+/// (mod と画面はつなぎ直す)
+pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
+    let Some(current) = crate::session::garenne_for_core(data) else { return Ok(false) };
+    // 印が自分を指しているときだけ(画面が今のものにできなかったまま、前の印で入れ替えないように)
+    let me = std::env::current_exe()?.canonicalize()?;
+    if crate::wrap::nix_wrapper(&me).canonicalize().unwrap_or_else(|_| me.clone()) != current {
+        return Ok(false);
+    }
+    let Ok(stream) = UnixStream::connect(sock).await else { return Ok(false) };
+    let cred = stream.peer_cred().context("ソケットの相手を確かめられない")?;
+    if cred.uid() != unsafe { libc::getuid() } {
+        bail!("ソケットの相手が別のユーザー(uid {})なので止めない: {}", cred.uid(), sock.display());
+    }
+    drop(stream);
+    let pid = cred.pid().context("本体の PID が分からない")?;
+    // 立った時刻を控える(止める前に、同じプロセスかを確かめる。PID が使い回されていないように)
+    let started =
+        crate::server::process_start(pid as u32).with_context(|| format!("本体(PID {pid})の立った時刻が分からない"))?;
+    // 実行ファイルが分からない(更新のあとの GC で消えた、など)ときは、前の版とみなす
+    let exe = process_exe(pid as u32).map(|e| e.canonicalize().unwrap_or(e));
+    // 今の garenne は Nix の包みを指すことがあり、動いている本体は包みの中身なので、包みにそろえて比べる
+    if exe.as_ref().is_some_and(|e| crate::wrap::nix_wrapper(e).canonicalize().unwrap_or_else(|_| e.clone()) == current)
+    {
+        return Ok(false);
+    }
+    let exe = exe.map_or_else(|| "場所が分からない".to_string(), |e| e.display().to_string());
+    // 口の版とデータの置き場を確かめる。同じ版なら、置き場の違う本体は頼みを断る。版が違えば、断りの文面から本体の
+    // 版を読む(読めなければ、版を持つ前の古い本体とする)。違う版の本体は置き場を見ずに断るので、置き場は鍵で見る
+    match request_as(sock, None, Op::ScreenSocket).await {
+        Ok(_) => {}
+        Err(e) => {
+            let msg = format!("{e:#}");
+            let theirs = msg
+                .split_once("口の版が合わない(本体 ")
+                .and_then(|(_, r)| r.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok());
+            match theirs {
+                // 古い版の本体:置き場は鍵で見る
+                Some(v) if v < proto::VERSION => {
+                    if !core_lock_held(data) {
+                        return Ok(false);
+                    }
+                }
+                // 新しい版の本体は止めない
+                Some(_) => return Ok(false),
+                // 同じ版で、置き場が合い、画面用の口だけが無い本体は止める。それ以外(置き場が違う、入れ替え中、
+                // 読めない断り)は止めない
+                None if msg.contains("画面用の口で待てていない") => {}
+                None => return Ok(false),
+            }
+        }
+    }
+    if crate::server::process_start(pid as u32) != Some(started) {
+        bail!("本体(PID {pid})が入れ替わったので止めない");
+    }
+    eprintln!("garenne: 前の版の本体(PID {pid}、{exe})を止めて、{} で立て直す", current.display());
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    // 終わるのを 45 秒まで待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)。データの置き場の鍵が外れて、ソケットにもつながらなくなったら終わったとする(終わった子が親に
+    // 回収されるまで、プロセスは残って見えるので)。終わらなければ諦める(重ねて立てないように)
+    let mut gone = false;
+    for _ in 0..450 {
+        // 前のプロセスが消えたか、鍵が外れて口にもつながらなくなったら終わったとする(消えたのを見る前に、ほかの
+        // 呼び手が新しい本体を立てて、鍵と口を持つことがある。終わった子が親に回収されるまでは、プロセスが残って
+        // 見えるので、鍵と口でも見る)
+        if crate::server::process_start(pid as u32) != Some(started)
+            || (!core_lock_held(data) && UnixStream::connect(sock).await.is_err())
+        {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if !gone {
+        bail!("前の版の本体(PID {pid})が 45 秒で終わらない");
+    }
+    ensure_server(sock, data).await?;
+    // 立ったのが今の garenne かを確かめる(前の本体が終わった隙に、今の garenne を知らない前の版の CLI が、自分の版で
+    // 立てることがある)
+    if !server_runs(sock, &current).await {
+        bail!(
+            "前の版の本体を止めたが、立ったのは今の garenne でない(前の版の garenne が先に立てた)。画面を立ち上げ直す"
+        );
+    }
+    // 動いているセッションの PATH の garenne も、今の garenne に付け替える(前の版の garenne のままだと、新しい本体に
+    // 口の版が合わないと断られるので)
+    crate::session::relink_session_bins(data, &me)?;
+    Ok(true)
+}
+
+/// ソケットの本体が、`current`(今の garenne。Nix の包みにそろえたもの)で動いているか
+async fn server_runs(sock: &Path, current: &Path) -> bool {
+    let Ok(stream) = UnixStream::connect(sock).await else { return false };
+    let Some(pid) = stream.peer_cred().ok().and_then(|c| c.pid()) else { return false };
+    let Some(exe) = process_exe(pid as u32).map(|e| e.canonicalize().unwrap_or(e)) else { return false };
+    crate::wrap::nix_wrapper(&exe).canonicalize().unwrap_or(exe) == current
+}
+
+/// データの置き場の本体の鍵(`<データの置き場>/core.lock`)を、だれかが持っているか(試しに取って、すぐ放す)
+fn core_lock_held(data: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(f) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(data.join("core.lock"))
+    else {
+        return false;
+    };
+    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 }
+}
+
+/// プロセスの実行ファイルの場所
+#[cfg(target_os = "macos")]
+fn process_exe(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (n > 0).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n as usize])))
+}
+
+/// プロセスの実行ファイルの場所
+#[cfg(not(target_os = "macos"))]
+fn process_exe(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
 /// 本体が動いていなければ、別のセッション(setsid)で立てる。呼び手が終わっても本体は残る
 pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     if UnixStream::connect(sock).await.is_ok() {
@@ -75,7 +204,7 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     // それで立たなければ(壊れている、など)、呼んだ garenne で立て直す
     let me = std::env::current_exe()?;
     let mut tries = vec![];
-    if let Some(p) = crate::session::garenne_for_core(data)
+    if let Some(p) = crate::session::garenne_for_core_noisy(data)
         && p != me
     {
         tries.push(p);

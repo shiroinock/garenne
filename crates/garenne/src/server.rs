@@ -16,6 +16,10 @@ use tokio::sync::broadcast;
 const MAX_LINE: u64 = 8 << 20;
 
 struct Core {
+    /// 受けて、まだ答えていない頼みの数(SIGTERM のあと、済むのを待つため)
+    busy: Arc<std::sync::atomic::AtomicUsize>,
+    /// SIGTERM を受けて、終わろうとしている(新しい頼みは断る)
+    stopping: std::sync::atomic::AtomicBool,
     store: Mutex<Store>,
     changed: broadcast::Sender<Status>,
     data: String,
@@ -309,8 +313,19 @@ fn bind_private(sock: &Path) -> Result<(UnixListener, std::fs::File)> {
 pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     garenne_pty::create_private_dir(&data)?;
     // 本体は1台に1つ。データの置き場で鍵を取ってから読み書きする。鍵は本体が終わるまで持ち続ける
-    let _lock =
-        take_lock(&data.join("core.lock"), "本体はもう動いている。ソケットの場所が違う呼び手がいるかもしれない")?;
+    // 取れなければ 2 秒まで取り直す(画面が前の版の本体を入れ替えるとき、終わったかを見るために鍵を一瞬取るので)
+    let mut tries = 0;
+    let _lock = loop {
+        match take_lock(&data.join("core.lock"), "本体はもう動いている。ソケットの場所が違う呼び手がいるかもしれない")
+        {
+            Ok(l) => break l,
+            Err(_) if tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let (listener, _sock_lock) = bind_private(sock)?;
     eprintln!("garenne: {} で待つ(口の版 {}、データ {})", sock.display(), proto::VERSION, data.display());
     // 画面用の口で待てなくても(パスが長すぎる、など)、CLI の口は続ける(CLI ごと使えなくならないように)
@@ -340,6 +355,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
     tasks.sync_index();
     let core = Arc::new(Core {
+        busy: Default::default(),
+        stopping: Default::default(),
         sessions: sessions.clone(),
         sock: sock.to_path_buf(),
         data_dir,
@@ -401,12 +418,34 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
             }
         });
     }
+    // SIGTERM を受けたら、新しい頼みは断り(口は開けたままにする。閉じると、呼び手が新しく本体を立てようとして、鍵が
+    // 取れずに失敗するので)、受けた頼みが済むのを 30 秒まで待ってから終わる(タスクを立てるような、git や持ち手と
+    // やりとりする頼みも済むように)(画面が前の版の本体を入れ替えるときに、
+    // 知らせを読んだことにしてから答える前に止まって、知らせを失わないように)。鍵は、プロセスが終わるまで持つ
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
-        let stream = match listener.accept().await {
-            Ok((s, _)) => s,
-            Err(e) => {
-                eprintln!("garenne: accept に失敗した: {e}");
-                tokio::time::sleep(Duration::from_millis(200)).await;
+        let stream = tokio::select! {
+            got = listener.accept() => match got {
+                Ok((s, _)) => s,
+                Err(e) => {
+                    eprintln!("garenne: accept に失敗した: {e}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+            },
+            _ = term.recv() => {
+                core.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+                let busy = core.busy.clone();
+                tokio::spawn(async move {
+                    for _ in 0..300 {
+                        if busy.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    eprintln!("garenne: SIGTERM を受けたので終わる");
+                    std::process::exit(0);
+                });
                 continue;
             }
         };
@@ -416,6 +455,25 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
                 eprintln!("garenne: {e:#}");
             }
         });
+    }
+}
+
+/// 終わろうとしているときの断り
+const STOPPING: &str = "本体を入れ替えている。少し待って呼び直す";
+
+/// 受けて、まだ答えていない頼みの数を数える印(落とすと減る)
+struct Busy(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Busy {
+    fn new(n: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Busy(n.clone())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -436,6 +494,11 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
     let mut raw = Vec::new();
     if (&mut rd).take(MAX_LINE).read_until(b'\n', &mut raw).await? == 0 {
         return Ok(());
+    }
+    // 数えてから、終わろうとしていないかを見る(見たあとで数えると、その間に終わってしまうので)
+    let busy = Busy::new(&core.busy);
+    if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        return send(&mut wr, &Response::err(STOPPING)).await;
     }
     let Ok(line) = String::from_utf8(raw) else {
         return send(&mut wr, &Response::err("頼みが UTF-8 でない")).await;
@@ -468,7 +531,11 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
         return send(&mut wr, &Response::err(msg)).await;
     }
     let req = match req.op {
-        Op::Follow { session } => return follow(rd, wr, core, session).await,
+        // 流し続けるだけで、読んだことにはしないので、終わるのを待たない
+        Op::Follow { session } => {
+            drop(busy);
+            return follow(rd, wr, core, session).await;
+        }
         // 役から宛て先を決めるのに持ち手に聞くので、ここで待つ
         Op::NotifyRole { role, kind, body } => {
             let from = req.from.clone();
@@ -3198,9 +3265,16 @@ async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<()> {
             ScreenOp::SetRole { session, role } => Op::SetRole { id: session, role, relaunch: false },
             ScreenOp::Peek { session } => Op::Peek { session },
         };
+        // 終わろうとしていれば断る。数えてから見る
+        let busy = Busy::new(&core.busy);
+        if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            reply(Reply::err(id, STOPPING)).await;
+            continue;
+        }
         // 立てるのは時間がかかるので、ほかの頼みを待たせないよう、別の作業で答える。画面からの頼みは人の頼み
         let (core, tx) = (core.clone(), tx.clone());
         tokio::spawn(async move {
+            let _busy = busy;
             let res = if matches!(op, Op::Peek { .. }) {
                 let c = core.clone();
                 let req = Request { v: proto::VERSION, from: None, data: None, op };

@@ -162,9 +162,12 @@ enum Launch {
     /// 包んだ画面(.app)が、包んだときの garenne(Info.plist に書いたもの)を使っていれば、それを今のもの(本体を
     /// 立てるときに使う)にする。使っている garenne が Info.plist のものと違う(`GARENNE_BIN` や PATH で別のものを
     /// 指した)ときと、リポジトリから立てた開発版の画面は、今のものを差し替えない(このときは何も呼ばない)
+    /// 決めたあとで、前の版の garenne で動いている本体があれば、裏で止めて今の garenne で立て直す(画面を更新したあとに、
+    /// 前の版の本体が動き続けないように。セッションは持ち手の中で動き続け、画面はつなぎ直す)
     static func claimCurrent() {
         guard let garenne = binary("garenne", envKey: "GARENNE_BIN"), packaged(garenne) else { return }
-        _ = setup(garenne)
+        guard setup(garenne) != nil else { return }
+        DispatchQueue.global(qos: .utility).async { _ = run(garenne, ["restart-stale-core"]) }
     }
 
     private static func packaged(_ garenne: String) -> Bool {

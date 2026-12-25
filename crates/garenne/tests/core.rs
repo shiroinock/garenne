@@ -2034,3 +2034,76 @@ fn core_is_started_with_the_current_garenne() {
     assert!(pid.is_some(), "今の garenne で本体が立っていない");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stale_core_is_restarted_with_the_current_garenne() {
+    use std::os::unix::fs::PermissionsExt;
+    // 前の版の garenne で動いている本体は、画面が立ち上げで呼ぶ restart-stale-core で、今の garenne に入れ替わる
+    let dir = std::env::temp_dir().join(format!("garenne-restart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    for d in [&dir, &dir.join("data")] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // 今の garenne は、Nix の包みと同じ形にする(中身は本物の写しの .garenne-wrapped、包みはそれを呼ぶ台本)
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let inner = bin.join(".garenne-wrapped");
+    std::fs::copy(env!("CARGO_BIN_EXE_garenne"), &inner).unwrap();
+    let outer = bin.join("garenne");
+    std::fs::write(
+        &outer,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = serve ] && echo $$ > '{}'\nexec '{}' \"$@\"\n",
+            dir.join("pid").display(),
+            inner.display()
+        ),
+    )
+    .unwrap();
+    for f in [&inner, &outer] {
+        std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // 画面と同じく、今の garenne(包み)で呼ぶ
+    let cli = |args: &[&str]| {
+        Command::new(&outer)
+            .args(args)
+            .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
+            .env("GARENNE_DATA_DIR", dir.join("data"))
+            .env_remove("GARENNE_SESSION_ID")
+            .output()
+            .unwrap()
+    };
+    // 今の garenne が決まっていなければ、何もしない
+    let mut old = spawn_core(&dir);
+    wait_sock(&dir.join("core.sock"));
+    let o = cli(&["restart-stale-core"]);
+    assert!(o.status.success() && o.stdout.is_empty(), "{o:?}");
+    assert!(old.try_wait().unwrap().is_none(), "決まっていないのに止めた");
+    // 今の garenne が決まっていて、本体がそれと違えば、止めて立て直す
+    // 前の版の本体が立てたセッションの PATH の garenne
+    std::fs::create_dir_all(dir.join("data/bin")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_garenne"), dir.join("data/bin/garenne")).unwrap();
+    let mark = dir.join("data/current-garenne");
+    std::fs::write(&mark, format!("{}\n{}\n", 999, inner.display())).unwrap();
+    std::fs::set_permissions(&mark, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let o = cli(&["restart-stale-core"]);
+    let pid = std::fs::read_to_string(dir.join("pid")).ok().and_then(|p| p.trim().parse::<i32>().ok());
+    // SIGTERM を受けて、頼みが済むのを待ってから、ふつうに終わる
+    let stopped = old.try_wait().unwrap().map(|s| s.success());
+    let relinked = std::fs::canonicalize(dir.join("data/bin/garenne")).ok();
+    let want = inner.canonicalize().ok();
+    let _ = old.kill();
+    let _ = old.wait();
+    // 2回目は、今の garenne で動いているので何もしない
+    let again = cli(&["restart-stale-core"]);
+    if let Some(p) = pid {
+        unsafe { libc::kill(p, libc::SIGTERM) };
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("立て直した"), "{o:?}");
+    assert_eq!(stopped, Some(true), "前の本体がふつうに終わっていない");
+    assert_eq!(relinked, want, "セッションの garenne が付け替わっていない");
+    assert!(pid.is_some(), "今の garenne で本体が立っていない");
+    assert!(again.status.success() && again.stdout.is_empty(), "{again:?}");
+}

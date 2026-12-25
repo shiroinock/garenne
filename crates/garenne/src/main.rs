@@ -153,6 +153,10 @@ enum Cmd {
         #[arg(long)]
         current: bool,
     },
+    /// 動いている本体が、画面が決めた今の garenne と違う garenne で動いていれば、止めて今の garenne で立て直す
+    /// (包んだ画面が、立ち上げたときに呼ぶ)
+    #[command(hide = true)]
+    RestartStaleCore,
     /// PTY の持ち手として動く(試験で、garenne-pty の代わりに使う)
     #[command(hide = true)]
     PtyServe,
@@ -419,6 +423,30 @@ async fn run() -> Result<()> {
             println!("{}", serde_json::to_string(&env)?);
             return Ok(());
         }
+        Cmd::RestartStaleCore => {
+            // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
+            return match client::restart_stale_server(&sock, &data).await {
+                Ok(true) => {
+                    println!("立て直した");
+                    Ok(())
+                }
+                Ok(false) => Ok(()),
+                Err(e) => {
+                    use std::io::Write;
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let mut log = sock.as_os_str().to_owned();
+                    log.push(".log");
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .append(true)
+                        .custom_flags(libc::O_NOFOLLOW)
+                        .open(std::path::PathBuf::from(log))
+                    {
+                        let _ = writeln!(f, "garenne: 前の版の本体を入れ替えられなかった: {e:#}");
+                    }
+                    Err(e)
+                }
+            };
+        }
         // 本体には頼まない(hook から速く終わるように)。失敗しても 0 で終わる
         Cmd::Status { state, kind, msg, title } => {
             use clap::ValueEnum;
@@ -511,7 +539,12 @@ async fn run() -> Result<()> {
     }
     client::ensure_server(&sock, &data).await?;
     match cli.cmd {
-        Cmd::Serve | Cmd::Codex { .. } | Cmd::PtyServe | Cmd::ShellSetup { .. } | Cmd::Status { .. } => unreachable!(),
+        Cmd::Serve
+        | Cmd::Codex { .. }
+        | Cmd::PtyServe
+        | Cmd::ShellSetup { .. }
+        | Cmd::RestartStaleCore
+        | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
             // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が
             // 付くので、違う置き場の本体なら断られる(画面が別の置き場の本体のセッションを止めたりしないように)
