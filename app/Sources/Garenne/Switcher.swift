@@ -71,17 +71,19 @@ struct SwitchGroup: Identifiable {
     static let order: [Role?] = [.desk, .lead, .implement, .review, nil]
 
     /// 絞り込みの言葉(空白で区切った語をすべて含むもの)で、組を作る。シェルは役なしの組の頭に置く
-    static func make(_ sessions: [SessionView], detached: [String], query: String) -> [SwitchGroup] {
+    @MainActor static func make(_ sessions: [SessionView], detached: [String], query: String) -> [SwitchGroup] {
+        let ws = Workspace.shared
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         func hits(_ text: String) -> Bool { words.allSatisfy { text.lowercased().contains($0) } }
         return order.compactMap { role in
             var items = sessions.filter { $0.role == role }
-                .filter { hits([$0.id, $0.agent.rawValue, $0.cwd, $0.role?.rawValue ?? "none", $0.role.map(RoleName.label) ?? "役なし"].joined(separator: " ")) }
+                .filter { s in hits([ws.detachedShell(of: s) == nil ? "" : "デタッチ中 detached",
+                                          s.id, s.agent.rawValue, s.cwd, s.role?.rawValue ?? "none", s.role.map(RoleName.label) ?? "役なし"].joined(separator: " ")) }
                 .map(SwitchItem.session)
             if role == nil {
                 let agents = Set(sessions.filter(\.isPane).map(\.pty))
                 let shells = detached.filter { k in !(Launch.shellPty(k).map(agents.contains) ?? false) }
-                items.insert(contentsOf: shells.filter { hits("シェル shell デタッチ detached \($0)") }.map(SwitchItem.detached), at: 0)
+                items.insert(contentsOf: shells.filter { hits("シェル shell デタッチ中 detached \($0)") }.map(SwitchItem.detached), at: 0)
                 if hits("シェル shell") { items.insert(.shell, at: 0) }
             }
             return items.isEmpty ? nil : SwitchGroup(role: role, items: items)

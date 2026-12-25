@@ -264,7 +264,10 @@ final class Workspace: ObservableObject {
     /// (セッションのペインは、閉じるだけでもともと動き続ける)
     func detachFocused() {
         guard let p = focusedPane else { return }
-        if case .shell(let key) = p.content, !detached.contains(key) { detached.append(key) }
+        // まだ立ち上がっていない・立てられなかったシェル(持ち手の ID が無い)は、残すものが無いので、ふつうに閉じる
+        if case .shell(let key) = p.content, !detached.contains(key), Launch.shellPty(key)?.isEmpty == false {
+            detached.append(key)
+        }
         close(pane: p.id)
         // すぐに書き出す(この直後にアプリが落ちても、次に立ち上げたときに片付けて止めてしまわないように)
         flush()
@@ -275,11 +278,21 @@ final class Workspace: ObservableObject {
         s.isPane ? detached.first { Launch.shellPty($0) == s.pty } : nil
     }
 
-    /// デタッチしたシェルを、ペインに戻す
+    /// デタッチしたシェルを、ペインに戻す。もう終わっていれば、戻さずに一覧から外す(そのままつなぐと、
+    /// `garenne-pty open` が別の新しいシェルを立てるので)
     func attach(_ key: String) {
         guard detached.contains(key) else { return }
-        open(.shell(key))
-        detached.removeAll { $0 == key }
+        Launch.shellEnded(key) { [self] ended in
+            // 確かめているあいだに、もう戻した・止めた
+            guard detached.contains(key) else { return }
+            if ended {
+                stopDetached(key)
+                SessionsModel.shared.error = "デタッチしたシェルは、もう終わっていた"
+            } else {
+                open(.shell(key))
+                detached.removeAll { $0 == key }
+            }
+        }
     }
 
     /// デタッチしたシェルを、中のものごと止める
@@ -292,6 +305,11 @@ final class Workspace: ObservableObject {
     /// 持ち手の中で終わっていたものを、デタッチの一覧から外して片付ける
     func pruneDetached() {
         for key in detached {
+            // ID のファイルが無くなっていれば、つなぎ直しようが無い
+            guard Launch.shellPty(key)?.isEmpty == false else {
+                stopDetached(key)
+                continue
+            }
             Launch.shellEnded(key) { if $0 { Workspace.shared.stopDetached(key) } }
         }
     }
@@ -886,7 +904,14 @@ extension SelfTest {
             step(3) { type("MARK=still-here\n") }
             step(5) { ws.detachFocused(); report("detached") }
             step(8) { ws.pruneDetached() }
-            step(10) { report("pruned"); log("SELFTEST done") }
+            // 立ち上がる前のシェルは、デタッチしても残らない
+            step(9) { ws.split(.horizontal); ws.detachFocused(); report("too-early") }
+            // デタッチしたあとに終わったシェルは、選んでも戻らず、一覧から外れる
+            step(9.5) { ws.split(.horizontal) }
+            step(12) { type("sleep 3; exit\n") }
+            step(13) { ws.detachFocused(); report("will-end") }
+            step(17) { if let k = ws.detached.last { ws.attach(k) } }
+            step(18) { report("ended"); log("SELFTEST done") }
         }
     }
 
