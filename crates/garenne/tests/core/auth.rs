@@ -89,16 +89,20 @@ fn a_stuck_git_does_not_hold_the_start() {
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
     let repo = l.core.dir.join("r");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
-    // `garenne auth check` は、本体と同じ確かめを手元でする
+    // `garenne auth check` は、本体と同じ確かめを手元でする。本体は立てない(データの置き場も作らない)
+    let data = l.core.dir.join("unused");
     let begun = std::time::Instant::now();
     let o = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"))
         .args(["auth", "check", "claude", "--cwd", repo.to_str().unwrap()])
         .env("GARENNE_GIT", &git)
+        .env("GARENNE_DATA_DIR", &data)
+        .env("GARENNE_CORE_SOCK", data.join("core.sock"))
         .env("GARENNE_AUTH_TIMEOUT_MS", "1000")
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(!o.status.success() && err.contains("時間内(1 秒)に答えない"), "{err}");
+    assert!(!data.exists(), "本体を立てている");
     assert!(begun.elapsed() < std::time::Duration::from_secs(30));
     // git が無くても、分からないとして断る
     let o = l.cli(&["start", "claude", "--cwd", repo.to_str().unwrap()]);
