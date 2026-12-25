@@ -108,7 +108,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DecisionCmd,
     },
-    /// ワークフロー(タスクを進める段の並び)の定義を見る・確かめる。段を動かす部分は、まだ無い
+    /// ワークフロー(タスクを進める段の並び)の定義を見る・確かめる。動かすのは `garenne task flow`
     Workflow {
         #[command(subcommand)]
         cmd: WorkflowCmd,
@@ -165,6 +165,15 @@ enum Cmd {
     /// PTY の持ち手として動く(試験で、garenne-pty の代わりに使う)
     #[command(hide = true)]
     PtyServe,
+    /// ワークフローの段のコマンドを、見張りながら流す(本体が使う)
+    #[command(hide = true)]
+    StepRun {
+        /// 出力を書くファイル
+        #[arg(long)]
+        output: std::path::PathBuf,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -253,6 +262,11 @@ enum TaskCmd {
         #[command(subcommand)]
         cmd: PrCmd,
     },
+    /// ワークフロー(段の並び)で、タスクを進める。今動かせるのは、agent の段と、run の script の段だけ
+    Flow {
+        #[command(subcommand)]
+        cmd: FlowCmd,
+    },
     /// 結び付いた PR の状態を GitHub に聞き直す
     Refresh {
         /// タスクの ID(既定は GARENNE_TASK_ID)
@@ -274,6 +288,40 @@ enum TaskCmd {
     Clean {
         /// タスクの ID(既定は GARENNE_TASK_ID)
         id: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum FlowCmd {
+    /// ワークフローを始める(名前は `garenne workflow list` で見る)
+    Start {
+        workflow: String,
+        /// タスクの ID(既定は GARENNE_TASK_ID)
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// エージェントの段が終わった。変更はコミットしておく
+    Done {
+        /// 動かした番号(段の番の知らせと、`garenne task show` に出る)
+        n: u32,
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// 止まって聞いているワークフローを、今の段からやり直す(落ちた回数は数え直す)
+    Retry {
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// ワークフローをやめる(流しているコマンドは止める)
+    Stop {
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// 動かした段の出力を出す(番号は `garenne task show` で見る)
+    Log {
+        n: u32,
+        #[arg(long)]
+        task: Option<String>,
     },
 }
 
@@ -474,6 +522,7 @@ async fn run() -> Result<()> {
     match &cli.cmd {
         Cmd::Serve => return server::serve(&sock, data).await,
         Cmd::PtyServe => return garenne_pty::server::serve(&garenne_pty::socket_path()).await,
+        Cmd::StepRun { output, argv } => return garenne::runner::supervisor_main(output, argv),
         Cmd::ShellSetup { current } => {
             let exe = std::env::current_exe()?;
             // 今のものにできなくても、ペインのラッパーは用意する(画面は、失敗するとシェルに何も足さないので)
@@ -608,6 +657,7 @@ async fn run() -> Result<()> {
         | Cmd::ShellSetup { .. }
         | Cmd::RestartStaleCore
         | Cmd::Workflow { .. }
+        | Cmd::StepRun { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
             // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が
@@ -972,6 +1022,31 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             }
             Ok(())
         }
+        TaskCmd::Flow { cmd } => {
+            use garenne::proto::TaskAct;
+            let (id, act) = match cmd {
+                FlowCmd::Start { workflow, task } => {
+                    use garenne::workflow::{load_text, user_dir};
+                    let (def, _) = load_text(user_dir().as_deref(), &workflow)?;
+                    (task, TaskAct::FlowStart { name: workflow, def })
+                }
+                FlowCmd::Done { n, task } => (task, TaskAct::FlowDone { run: n }),
+                FlowCmd::Retry { task } => (task, TaskAct::FlowRetry),
+                FlowCmd::Stop { task } => (task, TaskAct::FlowStop),
+                FlowCmd::Log { n, task } => {
+                    let (res, _) = client::request(sock, Op::Task { id: task_id(task)? }).await?;
+                    let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+                    let run = t.flow.as_ref().and_then(|f| f.runs.iter().find(|r| r.n == n));
+                    let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
+                    let out = run.output.as_ref().with_context(|| format!("段 {}({n})の出力は無い", run.step))?;
+                    // 成果物は書き換わらないので、本体を通さずに読む
+                    std::io::Write::write_all(&mut std::io::stdout(), &garenne::blob::get(&data_dir(), out)?)?;
+                    return Ok(());
+                }
+            };
+            print_flow(&task_act(sock, task_id(id)?, act).await?);
+            Ok(())
+        }
         TaskCmd::Refresh { id } => {
             let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Refresh).await?;
             print_prs(&t);
@@ -1081,8 +1156,40 @@ fn print_task(t: &garenne::task::TaskRec) {
     } else if t.done {
         println!("PR を出さずに完了と決めた");
     }
+    print_flow(t);
     if let Some(r) = &t.closed_reason {
         println!("終わった理由: {}", visible(r));
+    }
+}
+
+fn print_flow(t: &garenne::task::TaskRec) {
+    use garenne::flow::{FlowStatus, RunResult};
+    let Some(f) = &t.flow else { return };
+    let state = match &f.status {
+        FlowStatus::Ready => format!("段 {} をこれから始める", f.at),
+        FlowStatus::Running { run } => format!("段 {} を動かしている({run})", f.at),
+        FlowStatus::Asking { reason, .. } => format!("段 {} で止まって、答えを待っている: {reason}", f.at),
+        FlowStatus::Done { .. } => "最後まで済んだ".into(),
+        FlowStatus::Stopped => format!("段 {} でやめた", f.at),
+    };
+    println!("ワークフロー {}: {}", visible(&f.name), visible(&state));
+    if f.active()
+        && let Some((role, tier)) = f.agent()
+    {
+        println!("  今の段: 役 {}、重さ {}", role.name(), tier.name());
+    }
+    for r in &f.runs {
+        let what = match r.result {
+            None => "動かしている",
+            Some(RunResult::Passed) => "通った",
+            Some(RunResult::Failed) => "落ちた",
+            Some(RunResult::Interrupted) => "途中で止まった",
+            Some(RunResult::Void) => "数えない(途中で中身が変わった)",
+        };
+        let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
+        let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();
+        let head = r.head.get(..7).unwrap_or(&r.head);
+        println!("  {}\t{}\t{what}{why}\t{head}{note}", r.n, visible(&r.step));
     }
 }
 

@@ -511,10 +511,10 @@ impl Launcher {
             exe(
                 &dir.join("bin").join(name),
                 format!(
-                    "#!/bin/sh\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.tmp\"\n\
+                    "#!/bin/sh\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.$$\"\n\
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\n' \
-                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" >> \"$out.tmp\"\n\
-                     mv \"$out.tmp\" \"$out\"\n\
+                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" >> \"$out.$$\"\n\
+                     cp \"$out.$$\" \"$out.$$.c\"; mv \"$out.$$.c\" \"$out.$GARENNE_SESSION_ID\"; mv \"$out.$$\" \"$out\"\n\
                      if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
                     dir.join(format!("{name}.out")).display()
@@ -538,19 +538,39 @@ impl Launcher {
             cmd.env("GARENNE_CODEX_BIN", fake_codex(&dir));
         }
         cmd.envs(env.iter().copied());
-        core.child = cmd
-            .arg("serve")
+        core.child = Self::serve(cmd, &dir);
+        wait_sock(&core.sock());
+        Launcher { core }
+    }
+
+    fn serve(mut cmd: Command, dir: &Path) -> Child {
+        cmd.arg("serve")
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env("GARENNE_PTY_SOCK", dir.join("pty.sock"))
             .env("GARENNE_PTY_BIN", dir.join("pty-holder"))
             .env("GARENNE_WORKTREES", dir.join("wt"))
             .env("GARENNE_GH", dir.join("gh"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
             .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
             .spawn()
-            .unwrap();
-        wait_sock(&core.sock());
-        Launcher { core }
+            .unwrap()
+    }
+
+    /// 本体だけを殺して、同じ持ち手とデータの置き場で立て直す
+    fn crash_and_restart(&mut self) {
+        self.crash();
+        self.restart();
+    }
+
+    fn crash(&mut self) {
+        let _ = self.core.child.kill();
+        let _ = self.core.child.wait();
+    }
+
+    fn restart(&mut self) {
+        self.core.child = Self::serve(Command::new(env!("CARGO_BIN_EXE_garenne")), &self.core.dir);
+        wait_sock(&self.core.sock());
     }
 
     fn cli(&self, args: &[&str]) -> Output {
@@ -570,6 +590,7 @@ impl Launcher {
             .current_dir(dir)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("PATH", path)
             .env("ANTHROPIC_API_KEY", "sk-should-not-pass")
             .stdin(Stdio::null())
@@ -579,7 +600,16 @@ impl Launcher {
 
     /// 振りが書いた引数と環境の行
     fn out(&self, name: &str) -> Vec<String> {
-        let p = self.core.dir.join(format!("{name}.out"));
+        self.read_out(name, &format!("{name}.out"))
+    }
+
+    /// セッション `id` の振りが書いたもの
+    fn out_of(&self, name: &str, id: &str) -> Vec<String> {
+        self.read_out(name, &format!("{name}.out.{id}"))
+    }
+
+    fn read_out(&self, name: &str, file: &str) -> Vec<String> {
+        let p = self.core.dir.join(file);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !p.exists() {
             assert!(Instant::now() < deadline, "{name} が立たない: {}", self.log());
@@ -1883,11 +1913,12 @@ fn a_leads_sessions_join_its_task_and_report_up() {
     let slot = task_json(&l, &id)["worktree"].as_str().unwrap().to_string();
 
     // リードが立てたセッションは、リードのタスクに入り、タスクの ID を受け取る
-    std::fs::remove_file(dir.join("claude.out")).ok();
     let imp = ok(&l.cli_as(Some(&lead), &["start", "claude", "--role", "implement", "--cwd", &slot, "作る"]))
         .trim()
         .to_string();
-    assert!(l.out("claude").contains(&format!("ENV GARENNE_TASK_ID={id}")));
+    // 前に立てたセッションが遅れて書いたものと取り違えないよう、このセッションだけのファイルを読む
+    let out = l.out_of("claude", &imp);
+    assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")), "{out:?}");
     assert_eq!(task_json(&l, &id)["sessions"], serde_json::json!([lead, imp]));
     // リードの役のセッションは、タスクの中に立てられない
     let o0 = l.cli_as(Some(&lead), &["start", "claude", "--role", "lead", "--cwd", &slot]);
@@ -2106,4 +2137,304 @@ fn stale_core_is_restarted_with_the_current_garenne() {
     assert_eq!(relinked, want, "セッションの garenne が付け替わっていない");
     assert!(pid.is_some(), "今の garenne で本体が立っていない");
     assert!(again.status.success() && again.stdout.is_empty(), "{again:?}");
+}
+
+/// ワークフローの試験の場:定義を1つ置き、タスクを1つ立てる。タスクの ID・リード・worktree を返す
+fn flow_task(l: &Launcher, script: &str) -> (String, String, PathBuf) {
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    std::fs::create_dir_all(dir.join("config/garenne/workflows")).unwrap();
+    std::fs::write(
+        dir.join("config/garenne/workflows/mini.toml"),
+        format!(
+            r#"description = "試し"
+[[step]]
+id = "impl"
+kind = "agent"
+role = "implement"
+tier = "light"
+[[step]]
+id = "test"
+kind = "script"
+run = ["sh", "-c", '{script}']
+on_fail = "impl"
+max_failures = 2
+"#
+        ),
+    )
+    .unwrap();
+    let repo = repo_with_origin(&dir);
+    let id = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "流れ"])).trim().to_string();
+    let t = task_json(l, &id);
+    (id, t["lead"].as_str().unwrap().into(), t["worktree"].as_str().unwrap().into())
+}
+
+/// ワークフローが `want` の様子になるまで待つ
+fn wait_flow(l: &Launcher, id: &str, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let f = task_json(l, id)["flow"].take();
+        if want(&f) {
+            return f;
+        }
+        assert!(Instant::now() < until, "ワークフローが進まない: {f}\n{}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn commit(slot: &Path, file: &str) {
+    std::fs::write(slot.join(file), "x\n").unwrap();
+    git_in(slot, &["add", "."]);
+    git_in(slot, &["commit", "--quiet", "-m", file]);
+}
+
+#[test]
+fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
+    let l = Launcher::new();
+    let (id, lead, slot) =
+        flow_task(&l, "echo task=$GARENNE_TASK_ID session=$GARENNE_SESSION_ID; echo err >&2; test -f good.txt");
+    let flow = |args: &[&str]| {
+        let mut a = vec!["task", "flow"];
+        a.extend(args);
+        a.extend(["--task", &id]);
+        l.cli_as(Some(&lead), &a)
+    };
+    let err = |o: Output| {
+        assert!(!o.status.success(), "{o:?}");
+        String::from_utf8(o.stderr).unwrap()
+    };
+    let inbox = || ok(&l.cli_as(Some(&lead), &["inbox"]));
+    let waiting = |f: &serde_json::Value| f["at"] == "impl" && f["status"]["state"] == "running";
+
+    // まだ動かせない段のある定義・無い定義は、始める前に断る
+    assert!(err(flow(&["start", "change"])).contains("まだ動かせない段"));
+    assert!(err(flow(&["start", "nai"])).contains("無い"));
+    ok(&flow(&["start", "mini"]));
+    assert!(err(flow(&["start", "mini"])).contains("もうワークフロー"));
+    wait_flow(&l, &id, waiting);
+    let got = inbox();
+    assert!(got.contains(&format!("garenne task flow done 1 --task {id}")), "{got}");
+    assert!(got.contains("役 implement、重さ light"), "{got}");
+    // どのブランチにもいないときは、終えられない
+    git_in(&slot, &["checkout", "--quiet", "--detach"]);
+    assert!(err(flow(&["done", "1"])).contains("detached"));
+    git_in(&slot, &["checkout", "--quiet", "-"]);
+
+    // 違う番号・コミットしていない変更のあるときは、終えられない(新しいファイルを見せない設定でも気付く)
+    assert!(err(flow(&["done", "2"])).contains("終わりを待っていない"));
+    git_in(&slot, &["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(slot.join("a.txt"), "x").unwrap();
+    assert!(err(flow(&["done", "1"])).contains("a.txt"));
+    commit(&slot, "a.txt");
+    ok(&flow(&["done", "1"]));
+
+    // 落ちたら直しに戻り、出力の見方を添えて知らせる
+    let f = wait_flow(&l, &id, |f| waiting(f) && f["runs"].as_array().unwrap().len() == 3);
+    assert_eq!((&f["runs"][1]["result"], &f["runs"][1]["exit"]), (&"failed".into(), &1.into()));
+    assert_eq!(f["runs"][1]["head"], git_in(&slot, &["rev-parse", "HEAD"]).as_str());
+    assert!(inbox().contains(&format!("garenne task flow log 2 --task {id}")));
+    // 出力は標準エラーも残る。セッションの印は渡さない
+    assert_eq!(ok(&flow(&["log", "2"])), format!("task={id} session=\nerr\n"));
+
+    // 遅れて届いた1回目の done は、次の回を終わらせない
+    assert!(err(flow(&["done", "1"])).contains("終わりを待っていない"));
+    // 2回目で聞く
+    ok(&flow(&["done", "3"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
+    let got = inbox();
+    assert!(got.contains("2 回落ちた") && got.contains("flow retry"), "{got}");
+    assert!(err(flow(&["done", "4"])).contains("終わりを待っていない"));
+
+    // コミットしていない変更があれば、流さずに聞く。コミットしてやり直せば、最後まで進む
+    std::fs::write(slot.join("good.txt"), "x").unwrap();
+    ok(&flow(&["retry"]));
+    let f = wait_flow(&l, &id, |f| f["status"]["told"] == true);
+    assert!(f["status"]["reason"].as_str().unwrap().contains("good.txt"), "{f}");
+    commit(&slot, "good.txt");
+    ok(&flow(&["retry"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done" && f["status"]["told"] == true);
+    assert!(inbox().contains("最後まで済んだ"));
+    let shown = ok(&l.cli(&["task", "show", &id]));
+    assert!(shown.contains("最後まで済んだ") && shown.contains("落ちた(終了コード 1)"), "{shown}");
+    // 済んだら、また始められる
+    ok(&flow(&["start", "mini"]));
+    ok(&flow(&["stop"]));
+    assert!(err(flow(&["stop"])).contains("進めているワークフローが無い"));
+}
+
+fn alive(pid: i64) -> bool {
+    // 回収を待つだけのもの(試験の場によっては回収されない)は、動いていないとみなす
+    let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')));
+    !zombie && unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+fn wait_dead(pid: i64) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while alive(pid) {
+        assert!(Instant::now() < until, "{pid} が残っている");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
+    let mut l = Launcher::new();
+    // deps/ は無視するファイル。裏の子の PID を書かせる
+    let (id, lead, slot) = flow_task(&l, "mkdir -p deps; sleep 600 & echo $! > deps/pid; wait");
+    let child = || {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(p) = std::fs::read_to_string(slot.join("deps/pid")).ok().and_then(|s| s.trim().parse().ok()) {
+                std::fs::remove_file(slot.join("deps/pid")).unwrap();
+                return p;
+            }
+            assert!(Instant::now() < until, "コマンドが動かない");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    let running = |step: &'static str, n: u64| move |f: &serde_json::Value| f["at"] == step && f["status"]["run"] == n;
+    let inbox_count = |l: &Launcher| {
+        let o = ok(&l.cli(&["inbox", "--peek", "--json", "--session", &lead]));
+        serde_json::from_str::<Vec<serde_json::Value>>(&o).unwrap().len()
+    };
+    wait_flow(&l, &id, running("impl", 1));
+    assert_eq!(inbox_count(&l), 1);
+
+    // エージェントの段を待っているあいだに本体が落ちても、そのまま待つ(知らせ直さない)
+    l.crash_and_restart();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(task_json(&l, &id)["flow"]["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox_count(&l), 1);
+    // 待っているあいだも、片付けられない
+    ok(&l.cli(&["task", "done", &id]));
+    let o = l.cli(&["task", "clean", &id]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("を進めている"), "{o:?}");
+    ok(&l.cli(&["task", "flow", "done", "1", "--task", &id]));
+
+    // コマンドを流しているあいだに本体が落ちたら、残ったものを止めて流し直す
+    let old = child();
+    assert!(alive(old));
+    let before = wait_flow(&l, &id, |f| f["proc"]["cmd"].is_array());
+    let half = l.core.dir.join(format!("data/blobs/tmp/{id}-2"));
+    assert!(half.exists());
+    l.crash_and_restart();
+    let f = wait_flow(&l, &id, running("test", 3));
+    assert_eq!(f["runs"][1]["result"], "interrupted");
+    assert!(f["failures"].is_null(), "{f}");
+    wait_dead(old);
+    // 流しかけの出力は残さない
+    assert!(!half.exists());
+
+    // 見張り役だけが殺されても、コマンドは止まり、聞く
+    let old = child();
+    let f = wait_flow(&l, &id, |f| f["proc"]["cmd"].is_array() && f["proc"]["cmd"][0] != before["proc"]["cmd"][0]);
+    unsafe { libc::kill(f["proc"]["pid"].as_i64().unwrap() as i32, libc::SIGKILL) };
+    wait_dead(old);
+    wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
+    ok(&l.cli(&["task", "flow", "retry", "--task", &id]));
+    wait_flow(&l, &id, running("test", 4));
+
+    // やめたら、流しているものを止める
+    let now = child();
+    assert!(alive(now));
+    ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
+    wait_dead(now);
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "stopped");
+    assert_eq!(f["runs"][3]["result"], "interrupted");
+}
+
+#[test]
+fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
+    let l = Launcher::with_env(&[("GARENNE_STEP_TIMEOUT_MS", "1000"), ("GARENNE_TASK_POLL_MS", "200")]);
+    let (id, lead, slot) = flow_task(&l, "test -f slow.txt && sleep 600; echo x > made.txt; test ! -f fail.txt");
+    let flow = |args: &[&str]| {
+        let mut a = vec!["task", "flow"];
+        a.extend(args);
+        a.extend(["--task", &id]);
+        ok(&l.cli(&a))
+    };
+
+    // 番を知らせたリードがいなくなり、窓口が現れたら、窓口に知らせ直す
+    let desk = || ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let told = |to: &str, what: &str| {
+        let f = wait_flow(&l, &id, |f| f["told_to"] == to);
+        let got = ok(&l.cli_as(Some(to), &["inbox"]));
+        assert!(got.contains(what), "{got}");
+        f
+    };
+    flow(&["start", "mini"]);
+    told(&lead, "flow done 1");
+    ok(&l.cli(&["stop", &lead]));
+    let first = desk();
+    told(&first, "flow done 1");
+    flow(&["stop"]);
+    ok(&l.cli(&["stop", &first]));
+
+    // 知らせる先がいなければ始めずに待ち、現れたら知らせる
+    flow(&["start", "mini"]);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(task_json(&l, &id)["flow"]["status"]["state"], "ready");
+    let f = told(&desk(), "flow done 2");
+    assert_eq!(f["status"]["run"], 2, "{f}");
+
+    // 0 で終わっても、コミットしていない変更ができたなら、通ったとしない
+    flow(&["done", "2"]);
+    let f = wait_flow(&l, &id, |f| f["status"]["told"] == true);
+    assert_eq!(f["runs"][1]["result"], "void", "{f}");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("made.txt"), "{f}");
+
+    // 落ちたときも、中身が変わっていれば、落ちた回数に入れずに聞く
+    std::fs::remove_file(slot.join("made.txt")).unwrap();
+    commit(&slot, "fail.txt");
+    flow(&["retry"]);
+    let f = wait_flow(&l, &id, |f| f["status"]["told"] == true && f["runs"].as_array().unwrap().len() == 3);
+    assert_eq!((&f["runs"][2]["result"], &f["runs"][2]["exit"]), (&"void".into(), &1.into()));
+    assert!(f["failures"].is_null(), "{f}");
+
+    // 時間が過ぎたら止めて、落ちたとする
+    std::fs::remove_file(slot.join("made.txt")).unwrap();
+    commit(&slot, "slow.txt");
+    flow(&["retry"]);
+    let f = wait_flow(&l, &id, |f| f["status"]["run"] == 6);
+    assert_eq!((&f["at"], &f["runs"][3]["result"]), (&"impl".into(), &"failed".into()));
+    assert!(f["runs"][3]["note"].as_str().unwrap().contains("終わらないので止めた"), "{f}");
+
+    // ほかは片付けられるのに、ワークフローが待ったままなら、そう知らせる
+    ok(&l.cli(&["task", "done", &id]));
+    let to = f["told_to"].as_str().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !ok(&l.cli_as(Some(to), &["inbox"])).contains("待っているので、片付けない") {
+        assert!(Instant::now() < until, "知らせが来ない: {}", l.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
+    let mut l = Launcher::new();
+    let (id, _, slot) = flow_task(&l, "mkdir -p deps; sleep 600 & echo $! > deps/pid; wait");
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    ok(&l.cli(&["task", "flow", "done", "1", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["proc"]["cmd"].is_array() && slot.join("deps/pid").exists());
+    std::thread::sleep(Duration::from_millis(100));
+    let child: i64 = std::fs::read_to_string(slot.join("deps/pid")).unwrap().trim().parse().unwrap();
+    let kill = |pid: &serde_json::Value, sig| unsafe { libc::kill(pid.as_i64().unwrap() as i32, sig) };
+    // 見張り役が後始末をする前に、本体・見張り役・コマンドの頭を殺し、裏の子だけを残す
+    kill(&f["proc"]["pid"], libc::SIGSTOP);
+    l.crash();
+    kill(&f["proc"]["pid"], libc::SIGKILL);
+    kill(&f["proc"]["cmd"][0], libc::SIGKILL);
+    l.restart();
+    let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
+    let reason = g["status"]["reason"].as_str().unwrap();
+    assert!(reason.contains(&format!("プロセスグループ {}", f["proc"]["cmd"][0])), "{g}");
+    // 勝手には止めない。人が止めてやり直せば、進む
+    assert!(alive(child));
+    unsafe { libc::kill(child as i32, libc::SIGKILL) };
+    wait_dead(child);
+    ok(&l.cli(&["task", "flow", "retry", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["run"] == 3);
+    ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
 }

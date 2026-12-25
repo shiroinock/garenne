@@ -1,5 +1,5 @@
 //! ワークフローの定義:読み込みと、始める前の確かめ(設計の文書の「7. ワークフローと方針」の「定義の書き方」)。
-//! 段を実際に進める部分は、まだ無い。
+//! 進めている様子は `flow.rs`、段を実際に動かすのは本体(`server.rs`)。
 //!
 //! 定義は、段を上から並べた TOML。書けることは「順に進む」「落ちたら前の段に戻る」「上限に達したら人に聞く」だけで、
 //! 条件式や入れ子は持たない。間違いはタスクを始める前に、見つかったものを全部まとめて断る。
@@ -514,37 +514,57 @@ pub fn list(dir: Option<&Path>) -> Result<Vec<(String, Source)>> {
 
 /// 名前の定義を読んで確かめる。自分の定義が壊れていれば断る(黙って同梱のものに落とさない)
 pub fn load(dir: Option<&Path>, name: &str) -> Result<(Source, Workflow)> {
-    let (_, src) = list(dir)?
-        .into_iter()
-        .find(|(n, _)| n == name)
-        .with_context(|| format!("ワークフロー {name:?} が無い(garenne workflow list で見る)"))?;
+    let (_, src) = find(dir, name)?;
     let wf = read(name, &src).with_context(|| format!("ワークフロー {name:?}({src})が使えない"))?;
     Ok((src, wf))
 }
 
 fn read(name: &str, src: &Source) -> Result<Workflow> {
+    parse(&text(name, src)?)
+}
+
+fn text(name: &str, src: &Source) -> Result<String> {
     match src {
         Source::Bundled => {
             let (_, text) = BUNDLED.iter().find(|(n, _)| *n == name).context("同梱に無い")?;
-            parse(text)
+            Ok(text.to_string())
         }
-        Source::File(p) => read_file(p),
+        Source::File(p) => file_text(p),
     }
+}
+
+/// 名前の定義を、確かめたうえで TOML のまま返す(タスクの記録に写すため)
+pub fn load_text(dir: Option<&Path>, name: &str) -> Result<(String, Workflow)> {
+    let (_, src) = find(dir, name)?;
+    let def = text(name, &src).with_context(|| format!("ワークフロー {name:?}({src})が使えない"))?;
+    let wf = parse(&def).with_context(|| format!("ワークフロー {name:?}({src})が使えない"))?;
+    Ok((def, wf))
+}
+
+fn find(dir: Option<&Path>, name: &str) -> Result<(String, Source)> {
+    list(dir)?
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .with_context(|| format!("ワークフロー {name:?} が無い(garenne workflow list で見る)"))
 }
 
 /// ファイルの定義を読んで確かめる
 pub fn read_file(p: &Path) -> Result<Workflow> {
+    parse(&file_text(p)?)
+}
+
+fn file_text(p: &Path) -> Result<String> {
     let name = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if !valid_name(&name) {
         bail!("ファイルの名前(拡張子の前)は、小文字の英字で始め、小文字の英字・数字・- だけで 32 文字まで: {name:?}");
     }
-    parse(&std::fs::read_to_string(p).context("読めない")?)
+    std::fs::read_to_string(p).context("読めない")
 }
 
 // ---- 見せる ----
 
 impl Tier {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Tier::Light => "light",
             Tier::Standard => "standard",

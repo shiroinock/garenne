@@ -59,6 +59,9 @@ pub struct TaskRec {
     /// このタスクで決めたこと(決めた順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<Decision>,
+    /// 進めているワークフロー(いちばん新しく始めたもの)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<crate::flow::Flow>,
 }
 
 /// 決定(設計の文書の「8. タスクと積み上がる場所」の「決定を残す」)。決めたのはセッション(リードか窓口)で、
@@ -214,6 +217,10 @@ enum Event {
         by: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<String>,
+    },
+    /// ワークフローの出来事
+    Flow {
+        flow: crate::flow::FlowEvent,
     },
 }
 
@@ -443,6 +450,20 @@ impl Tasks {
         self.record(id, Event::Discarded { digest: digest.to_string() })
     }
 
+    /// ワークフローの出来事を書く。`decide` は今の様子を見て、書くものを決める(None なら書かない)。見ることと書くことを
+    /// 1つの鍵の中でするので、あいだに様子が変わらない
+    pub fn flow(
+        &mut self,
+        id: &str,
+        decide: impl FnOnce(&TaskRec) -> Result<Option<crate::flow::FlowEvent>>,
+    ) -> Result<TaskRec> {
+        let t = self.open(id)?;
+        match decide(t)? {
+            Some(flow) => self.record(id, Event::Flow { flow }),
+            None => Ok(t.clone()),
+        }
+    }
+
     /// 決定を記録する(タスクの記録が正。プロジェクトの索引にも足す。索引に足せなくても、本体が立ち上がるときに
     /// 足し直すので、決定は記録したとする)
     pub fn decide(
@@ -542,18 +563,33 @@ impl Tasks {
 }
 
 impl TaskRec {
-    /// PR の状態からみて、まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
+    /// まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
     pub fn blockers(&self) -> Vec<String> {
+        self.flow_blocker().into_iter().chain(self.pr_blockers()).collect()
+    }
+
+    /// 進めているワークフロー。この枠とリードを使う(待っている・聞いているあいだも)
+    pub fn flow_blocker(&self) -> Option<String> {
+        let f = self.flow.as_ref().filter(|f| f.active())?;
+        Some(format!(
+            "ワークフロー {} を進めている(段 {}。やめるなら `garenne task flow stop --task {}`)",
+            f.name, f.at, self.id
+        ))
+    }
+
+    /// PR の状態からみて、まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
+    pub fn pr_blockers(&self) -> Vec<String> {
         let id = &self.id;
+        let mut why = Vec::new();
         if self.prs.is_empty() {
-            if self.done {
-                return Vec::new();
+            if !self.done {
+                why.push(format!(
+                    "出す予定の PR が無い(PR を出すなら `garenne task pr plan`、出さないタスクなら `garenne task done {id}`)"
+                ));
             }
-            return vec![format!(
-                "出す予定の PR が無い(PR を出すなら `garenne task pr plan`、出さないタスクなら `garenne task done {id}`)"
-            )];
+            return why;
         }
-        self.prs
+        why.extend(self.prs
             .iter()
             .filter_map(|p| {
                 let n = p.n;
@@ -568,8 +604,8 @@ impl TaskRec {
                     )),
                     _ => None,
                 }
-            })
-            .collect()
+            }));
+        why
     }
 
     /// マージされずに閉じて取りやめた PR(その変更は、worktree と手元のブランチに取り残されている)
@@ -604,6 +640,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         done: false,
         discarded: None,
         decisions: Vec::new(),
+        flow: None,
     }
 }
 
@@ -660,6 +697,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             }
         }
         Event::Done => t.done = true,
+        Event::Flow { flow } => crate::flow::apply(&mut t.flow, at_ms, flow),
         Event::Discarded { digest } => t.discarded = Some(digest),
         Event::Decided { id, title, body, by, role } => {
             if !t.decisions.iter().any(|d| d.id == id) {
