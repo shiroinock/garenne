@@ -13,27 +13,8 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
     if !Path::new(&cwd).is_absolute() {
         bail!("作業フォルダが絶対パスでない: {cwd}");
     }
-    // タスクを頼めるのは、人・窓口・リード(リードが頼むと、そのタスクの子になる)
-    let parent = match &from {
-        None => None,
-        Some(f) => {
-            let f2 = f.clone();
-            let role = with_sessions(core, move |s, _| Ok(s.get(&f2).and_then(|r| r.role))).await?;
-            match role {
-                Some(Role::Desk) => None,
-                Some(Role::Lead) => {
-                    let f2 = f.clone();
-                    // そのタスクのリードであるときだけ(リードの役を持つだけのタスクの中のセッションは、子を立てない)
-                    let t = with_tasks(core, move |t| {
-                        Ok(t.of_session(&f2).filter(|t| t.lead.as_deref() == Some(f2.as_str())).map(|t| t.id.clone()))
-                    })
-                    .await?;
-                    Some(t.context("リードだが、どのタスクのリードでもない。子のタスクは、タスクのリードから頼む")?)
-                }
-                _ => bail!("タスクを頼めるのは、人・窓口・リードだけ"),
-            }
-        }
-    };
+    let who = caller(core, &from).await?;
+    let parent = with_tasks(core, move |t| access::new_task(&who, t)).await?;
     let id = with_tasks(core, |t| t.mint_id()).await?;
     // リポジトリと分ける元を先に決める(ネットワークに出る fetch を、枠の鍵の外でする)
     let (id2, name2) = (id.clone(), name.clone());

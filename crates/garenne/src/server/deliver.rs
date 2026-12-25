@@ -123,12 +123,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             if !crate::valid_session_id(&session) {
                 bail!("セッションの ID に使えない: {session:?}");
             }
-            // 見てよいのは、人(セッションの外の CLI や画面)と、宛て先自身だけ(エージェントどうしで読み合わない)。
-            // 呼び手の GARENNE_SESSION_ID で見分けるだけの、間違いを防ぐ決まり(安全の境界ではない。同じユーザーの
-            // プログラムは、変数を外せば人として頼める。notify と同じ)
-            if req.from.as_ref().is_some_and(|f| f != &session) {
-                bail!("ほかのセッション宛ての知らせは、セッションからは見られない");
-            }
+            access::peek(req.from.as_deref(), &session)?;
             let (n, s) = store.peek_unread(&session)?;
             (s, Some(n))
         }

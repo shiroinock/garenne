@@ -20,9 +20,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let Op::Adopt { agent, pty, pty_sock, cwd, codex_home, token, wrapper_pid, resume, relaunch } = op else {
         unreachable!()
     };
-    if from.is_some() {
-        bail!("エージェントの中からは届け出られない");
-    }
+    access::adopt(from.as_deref())?;
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
         bail!("作業フォルダが無い: {cwd}");
     }

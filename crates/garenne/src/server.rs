@@ -1,5 +1,6 @@
 //! 本体の常駐の部分。ソケットで頼みを受け、知らせの記録を持つ。
 
+use crate::access;
 use crate::process::{group_alive, proc_gone, process_start};
 use crate::proto::{self, Op, Request, Response, Status};
 use crate::store::Store;

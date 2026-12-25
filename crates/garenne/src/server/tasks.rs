@@ -116,18 +116,8 @@ pub(super) async fn task_act(
     from: Option<String>,
 ) -> Result<crate::task::TaskRec> {
     use crate::proto::TaskAct;
-    use crate::session::Role;
     let t = open_task(core, id).await?;
-    // 頼めるのは、人・窓口・そのタスクのリード。呼び手は GARENNE_SESSION_ID で見分ける(取り違えを防ぐ印で、
-    // 偽りは防がない。ほかの頼みと同じ)
-    if let Some(f) = &from {
-        let f2 = f.clone();
-        let role = with_sessions(core, move |s, _| Ok(s.get(&f2).and_then(|r| r.role))).await?;
-        let lead_here = role == Some(Role::Lead) && t.lead.as_deref() == Some(f.as_str());
-        if role != Some(Role::Desk) && !lead_here {
-            bail!("タスク {id} に頼めるのは、人・窓口・そのタスクのリードだけ");
-        }
-    }
+    access::act_on_task(&caller(core, &from).await?, &t)?;
     let id2 = id.to_string();
     match act {
         TaskAct::Refresh => return refresh_prs(core, id).await,
@@ -303,27 +293,16 @@ pub(super) async fn decide(
     body: Option<String>,
     from: Option<String>,
 ) -> Result<Response> {
-    use crate::session::Role;
-    let Some(me) = from else {
-        bail!(
-            "人の決定は、garenne の画面の入り口から記録する(画面には、まだ入り口が無い)。セッションの中からは、リードか窓口が記録する"
-        );
-    };
+    let me = access::decider(from)?;
     let title = check_title(&title, "決定の要約")?;
     if let Some(b) = &body
         && b.len() > proto::MAX_BODY
     {
         bail!("決定の本文が長すぎる({} バイトまで)", proto::MAX_BODY);
     }
-    // 記録できるのは、そのタスクのリード(今もリードの役)と窓口
-    let me2 = me.clone();
-    let role = with_sessions(core, move |s, _| Ok(s.get(&me2).and_then(|r| r.role))).await?;
-    let t = open_task(core, &task).await?;
-    let lead_here = role == Some(Role::Lead) && t.lead.as_deref() == Some(me.as_str());
-    if role != Some(Role::Desk) && !lead_here {
-        bail!("決定を記録できるのは、そのタスクのリードと窓口だけ");
-    }
-    let role_name = role.map(|r| r.name().to_string());
+    let who = caller(core, &Some(me.clone())).await?;
+    access::decide(&who, &open_task(core, &task).await?)?;
+    let role_name = who.role().map(|r| r.name().to_string());
     let d = with_tasks(core, move |t| t.decide(&task, &title, body, &me, role_name)).await?;
     let all = with_tasks(core, |t| Ok(t.decisions())).await?;
     let one = all.into_iter().filter(|x| x.decision.id == d.id).collect();

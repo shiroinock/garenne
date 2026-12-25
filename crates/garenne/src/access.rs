@@ -1,0 +1,296 @@
+//! 誰が何を頼めるかの決まり。ここだけに書き、外には触らない(呼び手とタスクの様子を受け取って、よいか断るかを返す)。
+//!
+//! 呼び手は `GARENNE_SESSION_ID` で見分ける。取り違えを防ぐための印で、偽りは防がない(エージェントが変数を外せば、
+//! 人の頼みになる)。同じユーザーのプログラムを隔てる安全の境界ではない。
+//!
+//! | 頼み | 人 | 窓口 | リード | ほか |
+//! |---|---|---|---|---|
+//! | タスクを立てる | ○ | ○ | 自分のタスクの子として | × |
+//! | タスクを進める・片付ける | ○ | ○ | 自分のタスクだけ | × |
+//! | 決定を記録する | 画面から(入り口はまだ無い) | ○ | 自分のタスクだけ | × |
+//! | セッションを立てる | ○ | 窓口の役は付けられない | 窓口の役は付けられない。自分のタスクの中に、リードは立てられない | 窓口の役は付けられない |
+//! | 役を変える | ○ | 窓口の役と、自分の役のほか | 自分のタスクの中の、実装の役だけ | × |
+//! | レビューの役を付け外しする(立て直し) | ○ | × | × | × |
+//! | シェルのペインのエージェントを届け出る | ○(ラッパー) | × | × | × |
+//! | 知らせを、済んだとせずに見る | ○ | 自分宛てだけ | 自分宛てだけ | 自分宛てだけ |
+//!
+//! 一覧を見る・セッションを止める・知らせを送るのは、誰でもできる。
+
+use crate::session::{Role, Sessions};
+use crate::task::{TaskRec, Tasks};
+use anyhow::{Context, Result, bail};
+
+/// 頼んだ人
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    /// 人(セッションの外の CLI か、画面)
+    Human,
+    /// セッションの中から。役は今のもの
+    Session { id: String, role: Option<Role> },
+}
+
+impl Caller {
+    pub fn of(from: Option<&str>, sessions: &Sessions) -> Caller {
+        match from {
+            None => Caller::Human,
+            Some(id) => Caller::Session { id: id.into(), role: sessions.get(id).and_then(|r| r.role) },
+        }
+    }
+
+    pub fn human(&self) -> bool {
+        *self == Caller::Human
+    }
+
+    pub fn role(&self) -> Option<Role> {
+        match self {
+            Caller::Human => None,
+            Caller::Session { role, .. } => *role,
+        }
+    }
+
+    /// タスク `t` のリードで、今もリードの役か
+    pub fn leads(&self, t: &TaskRec) -> bool {
+        matches!(self, Caller::Session { id, role: Some(Role::Lead) } if t.lead.as_deref() == Some(id))
+    }
+
+    /// 今リードをしている、開いているタスク
+    pub fn led_task<'a>(&self, tasks: &'a Tasks) -> Option<&'a TaskRec> {
+        let Caller::Session { id, .. } = self else { return None };
+        tasks.of_session(id).filter(|t| self.leads(t))
+    }
+
+    /// 人・窓口・`t` のリード
+    fn runs(&self, t: &TaskRec) -> bool {
+        self.human() || self.role() == Some(Role::Desk) || self.leads(t)
+    }
+}
+
+/// タスクを立ててよいか。よければ、親にするタスクの ID を返す(人と窓口が頼むものには、親が無い)
+pub fn new_task(c: &Caller, tasks: &Tasks) -> Result<Option<String>> {
+    match (c, c.role()) {
+        (Caller::Human, _) | (_, Some(Role::Desk)) => Ok(None),
+        // リードの役を持つだけの、タスクの中のセッションは、子を立てない
+        (_, Some(Role::Lead)) => c
+            .led_task(tasks)
+            .map(|t| Some(t.id.clone()))
+            .context("リードだが、どのタスクのリードでもない。子のタスクは、タスクのリードから頼む"),
+        _ => bail!("タスクを頼めるのは、人・窓口・リードだけ"),
+    }
+}
+
+/// タスクを進める・片付けることを頼んでよいか
+pub fn act_on_task(c: &Caller, t: &TaskRec) -> Result<()> {
+    if !c.runs(t) {
+        bail!("タスク {} に頼めるのは、人・窓口・そのタスクのリードだけ", t.id);
+    }
+    Ok(())
+}
+
+/// 決定を記録する人の ID。人の決定は、エージェントが人のふりをして記録しないよう、CLI からは受け付けない
+pub fn decider(from: Option<String>) -> Result<String> {
+    from.context(
+        "人の決定は、garenne の画面の入り口から記録する(画面には、まだ入り口が無い)。セッションの中からは、リードか窓口が記録する",
+    )
+}
+
+/// タスク `t` の決定を記録してよいか(人のものは、先に `decider` で断る)
+pub fn decide(c: &Caller, t: &TaskRec) -> Result<()> {
+    if c.human() || !c.runs(t) {
+        bail!("決定を記録できるのは、そのタスクのリードと窓口だけ");
+    }
+    Ok(())
+}
+
+/// 役 `role` を付けて、セッションを立ててよいか(窓口は人が決める。エージェントが立てるセッションは、リードや実装の
+/// 下で動くもの)
+pub fn start(from: Option<&str>, role: Option<Role>) -> Result<()> {
+    if from.is_some() && role == Some(Role::Desk) {
+        bail!("窓口は人が決める。エージェントの中からは、窓口のセッションを立てられない");
+    }
+    Ok(())
+}
+
+/// タスクのリードが、そのタスクの中に、役 `role` のセッションを立ててよいか(リードは、人がタスクを立てて付ける)
+pub fn start_in_task(role: Option<Role>) -> Result<()> {
+    if role == Some(Role::Lead) {
+        bail!("タスクの中には、リードの役のセッションを立てられない。子のタスクは `garenne task new` で頼む");
+    }
+    Ok(())
+}
+
+/// セッション `target` の役を、今の `now` から `to` に変えてよいか。`in_task` は、`target` が呼び手のリードするタスクの
+/// 中にいるか(`in_led_task`)
+pub fn set_role(c: &Caller, target: &str, now: Option<Role>, to: Option<Role>, in_task: bool) -> Result<()> {
+    let Caller::Session { id, role } = c else { return Ok(()) };
+    // 窓口の役そのものを動かす(付ける・外す・移す)のは人だけ(エージェントが窓口を取り違えて動かさないように)
+    if to == Some(Role::Desk) {
+        bail!("窓口は人が付ける。セッションの中からは付けられない");
+    }
+    if id == target {
+        bail!("自分の役は、セッションの中からは変えられない");
+    }
+    match role {
+        Some(Role::Desk) => {}
+        // リードは、自分のタスクの中のセッションに、実装の役を付ける・外すことだけできる(レビューの役は、読むだけの
+        // 道具で立て直すので、人が頼む)
+        Some(Role::Lead) => {
+            if !matches!(to, None | Some(Role::Implement)) {
+                bail!(
+                    "リードが付けられるのは実装の役だけ(レビューは `--role review` で立てる。リードと窓口は人が付ける)"
+                );
+            }
+            if !matches!(now, None | Some(Role::Implement)) {
+                bail!("リードが変えられるのは、実装の役か役の無いセッションだけ");
+            }
+            if !in_task {
+                bail!("リードが役を変えられるのは、自分のタスクの中のセッションだけ");
+            }
+        }
+        _ => bail!("ほかのセッションの役を変えられるのは、窓口・人・そのタスクのリードだけ"),
+    }
+    if now == Some(Role::Desk) {
+        bail!("窓口の役は人が外す。セッションの中からは外せない");
+    }
+    Ok(())
+}
+
+/// セッション `target` が、`me` のリードする、開いているタスクの中にいるか(`me` が今もリードの役かは見ない)
+pub fn in_led_task(tasks: &Tasks, me: &str, target: &str) -> bool {
+    tasks.of_session(me).is_some_and(|t| t.lead.as_deref() == Some(me) && t.sessions.iter().any(|s| s == target))
+}
+
+/// レビューの役の付け外し(道具の縛りを変える立て直し)を頼んでよいか
+pub fn switch_review(from: Option<&str>) -> Result<()> {
+    if from.is_some() {
+        bail!("レビューの役の付け外しは、立て直しが要るので人が頼む。セッションの中からは頼めない");
+    }
+    Ok(())
+}
+
+/// シェルのペインで立てたエージェントを届け出てよいか(届け出るのは、エージェントの外にいるラッパー)
+pub fn adopt(from: Option<&str>) -> Result<()> {
+    if from.is_some() {
+        bail!("エージェントの中からは届け出られない");
+    }
+    Ok(())
+}
+
+/// `session` 宛ての知らせを、済んだとせずに見てよいか(エージェントどうしで読み合わない)
+pub fn peek(from: Option<&str>, session: &str) -> Result<()> {
+    if from.is_some_and(|f| f != session) {
+        bail!("ほかのセッション宛ての知らせは、セッションからは見られない");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task::Created;
+
+    fn who(id: &str, role: Option<Role>) -> Caller {
+        Caller::Session { id: id.into(), role }
+    }
+
+    /// 2つのタスク:a はリード lead と中のセッション imp、b は別のリード other
+    fn tasks(name: &str) -> (Tasks, String, String, std::path::PathBuf) {
+        let d = std::env::temp_dir().join(format!("garenne-access-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let mut make = |n: &str, lead: &str| {
+            let id = t.mint_id().unwrap();
+            let c = Created {
+                title: n.into(),
+                body: None,
+                repo: "/r".into(),
+                base: "main".into(),
+                start: "origin/main".into(),
+                branch: format!("o/{n}"),
+                worktree: format!("/w/{n}"),
+                parent: None,
+                by: None,
+            };
+            t.create(&id, c).unwrap();
+            t.join(&id, lead, true).unwrap();
+            id
+        };
+        let (a, b) = (make("a", "claude-llllll"), make("b", "claude-oooooo"));
+        t.join(&a, "claude-iiiiii", false).unwrap();
+        (t, a, b, d)
+    }
+
+    #[test]
+    fn only_the_human_the_desk_and_its_lead_run_a_task() {
+        use Role::*;
+        let (t, a, b, d) = tasks("run");
+        let (ta, tb) = (t.get(&a).unwrap(), t.get(&b).unwrap());
+        // (呼び手, a を進める, b を進める, a の決定を記録する, 立てるタスクの親。断るなら Err)
+        let lead = who("claude-llllll", Some(Lead));
+        for (c, on_a, on_b, dec, parent) in [
+            (Caller::Human, true, true, false, Ok(None)),
+            (who("claude-dddddd", Some(Desk)), true, true, true, Ok(None)),
+            (lead, true, false, true, Ok(Some(a.clone()))),
+            // リードの役を外された元のリード・リードの役を持つだけのもの・実装・レビュー・役の無いもの
+            (who("claude-llllll", None), false, false, false, Err(())),
+            (who("claude-iiiiii", Some(Lead)), false, false, false, Err(())),
+            (who("claude-iiiiii", Some(Implement)), false, false, false, Err(())),
+            (who("claude-rrrrrr", Some(Review)), false, false, false, Err(())),
+            (who("claude-xxxxxx", None), false, false, false, Err(())),
+        ] {
+            assert_eq!(act_on_task(&c, ta).is_ok(), on_a, "{c:?}");
+            assert_eq!(act_on_task(&c, tb).is_ok(), on_b, "{c:?}");
+            assert_eq!(decide(&c, ta).is_ok(), dec, "{c:?}");
+            assert_eq!(new_task(&c, &t).map_err(drop), parent, "{c:?}");
+        }
+        assert!(decider(None).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn roles_are_changed_by_the_human_the_desk_and_leads_inside_their_task() {
+        use Role::*;
+        let all = [None, Some(Desk), Some(Lead), Some(Implement), Some(Review)];
+        let me = "claude-mmmmmm";
+        for now in all {
+            for to in all {
+                for in_task in [false, true] {
+                    let ok = |c: &Caller, target: &str| set_role(c, target, now, to, in_task).is_ok();
+                    let what = format!("{now:?} -> {to:?} in_task={in_task}");
+                    assert!(ok(&Caller::Human, me), "{what}");
+                    // 窓口は、窓口の役が絡まなければ変えられる
+                    let desk = who(me, Some(Desk));
+                    assert_eq!(ok(&desk, "claude-tttttt"), now != Some(Desk) && to != Some(Desk), "{what}");
+                    let small = |r| matches!(r, None | Some(Implement));
+                    let lead = who(me, Some(Lead));
+                    assert_eq!(ok(&lead, "claude-tttttt"), in_task && small(now) && small(to), "{what}");
+                    for r in [None, Some(Implement), Some(Review)] {
+                        assert!(!ok(&who(me, r), "claude-tttttt"), "{what}");
+                    }
+                    // 自分の役は変えられない
+                    assert!(!ok(&desk, me) && !ok(&lead, me), "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lead_reaches_only_sessions_in_its_own_task() {
+        let (t, _, _, d) = tasks("reach");
+        assert!(in_led_task(&t, "claude-llllll", "claude-iiiiii"));
+        assert!(!in_led_task(&t, "claude-oooooo", "claude-iiiiii"));
+        assert!(!in_led_task(&t, "claude-iiiiii", "claude-llllll"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn agents_do_not_make_desks_adopt_or_read_others_notices() {
+        let me = Some("claude-mmmmmm");
+        assert!(start(None, Some(Role::Desk)).is_ok() && start(me, Some(Role::Desk)).is_err());
+        assert!(start(me, Some(Role::Implement)).is_ok() && start(me, None).is_ok());
+        assert!(start_in_task(Some(Role::Lead)).is_err() && start_in_task(Some(Role::Implement)).is_ok());
+        assert!(switch_review(None).is_ok() && switch_review(me).is_err());
+        assert!(adopt(None).is_ok() && adopt(me).is_err());
+        assert!(peek(None, "claude-xxxxxx").is_ok() && peek(me, "claude-mmmmmm").is_ok());
+        assert!(peek(me, "claude-xxxxxx").is_err());
+    }
+}

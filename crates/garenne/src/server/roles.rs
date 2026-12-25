@@ -10,40 +10,19 @@ pub(super) async fn set_role(
     relaunch: bool,
     from: Option<String>,
 ) -> Result<Response> {
-    let mut in_my_task = false;
-    // セッションの中から変えられるのは窓口だけで、ほかのセッションのリード・実装の役を付ける・外すことだけ。
-    // 窓口の役そのものを動かす(付ける・外す・移す)のは人だけ(エージェントが窓口を取り違えて動かさないように)
-    if let Some(me) = &from {
-        use crate::session::Role;
-        if matches!(role, Some(Role::Desk)) {
-            bail!("窓口は人が付ける。セッションの中からは付けられない");
-        }
-        if me == &id {
-            bail!("自分の役は、セッションの中からは変えられない");
-        }
-        let (mine, theirs) = with_sessions(core, {
-            let (me, id) = (me.clone(), id.clone());
-            move |s, _| Ok((s.get(&me).and_then(|r| r.role), s.get(&id).and_then(|r| r.role)))
+    // 呼び手のリードするタスクの中のセッションか
+    let in_my_task = || {
+        let (me, id) = (from.clone(), id.clone());
+        with_tasks(core, move |t| Ok(me.is_some_and(|me| access::in_led_task(t, &me, &id))))
+    };
+    let mut in_task = in_my_task().await?;
+    {
+        let (from, id) = (from.clone(), id.clone());
+        with_sessions(core, move |s, _| {
+            let now = s.get(&id).and_then(|r| r.role);
+            access::set_role(&access::Caller::of(from.as_deref(), s), &id, now, role, in_task)
         })
         .await?;
-        // 呼び手がリードのタスクの中のセッションか(鍵の中で、リードの決まりを確かめ直すのに使う)
-        let (me2, id2) = (me.clone(), id.clone());
-        in_my_task = with_tasks(core, move |t| {
-            Ok(t.of_session(&me2).is_some_and(|task| {
-                task.lead.as_deref() == Some(me2.as_str()) && task.sessions.iter().any(|s| s == &id2)
-            }))
-        })
-        .await?;
-        // リードは、自分のタスクの中のセッションに、実装の役を付ける・外すことだけできる(タスクの外には
-        // 付けられない。レビューの役は、読むだけの道具で立て直すので、人が頼む)
-        if mine == Some(Role::Lead) {
-            lead_may_set_role(core, me, &id, role, theirs).await?;
-        } else if mine != Some(Role::Desk) {
-            bail!("ほかのセッションの役を変えられるのは、窓口・人・そのタスクのリードだけ");
-        }
-        if theirs == Some(Role::Desk) {
-            bail!("窓口の役は人が外す。セッションの中からは外せない");
-        }
     }
     let rec = with_sessions(core, {
         let id = id.clone();
@@ -51,7 +30,7 @@ pub(super) async fn set_role(
     })
     .await?;
     // レビューの役は、読むだけの道具で立てたものにだけ付く。付ける・外すのに、道具の縛りを変える立て直しが要る
-    if let Some(res) = review_switch(core, &rec, role, relaunch, from.is_some()).await? {
+    if let Some(res) = review_switch(core, &rec, role, relaunch, from.as_deref()).await? {
         return Ok(res);
     }
     // 持ち手で動いているものにだけ付ける(エージェントが自分で終わったものに、窓口を移さないように)
@@ -60,45 +39,18 @@ pub(super) async fn set_role(
     }
     // リードからの頼みは、片付けと重ならないよう枠の鍵を持ち、書き込む直前に、相手が今もリードのタスクの
     // 中かを確かめ直す
-    let _slots = match &from {
-        Some(me) if in_my_task => {
-            let g = core.slots.lock().await;
-            let (me2, id2) = (me.clone(), id.clone());
-            in_my_task = with_tasks(core, move |t| {
-                Ok(t.of_session(&me2).is_some_and(|task| {
-                    task.lead.as_deref() == Some(me2.as_str()) && task.sessions.iter().any(|s| s == &id2)
-                }))
-            })
-            .await?;
-            Some(g)
-        }
-        _ => None,
+    let _slots = if in_task {
+        let g = core.slots.lock().await;
+        in_task = in_my_task().await?;
+        Some(g)
+    } else {
+        None
     };
     let target = id.clone();
-    let caller = from.clone();
     let (prev, unassigned) = with_sessions(core, move |s, _| {
         let prev = s.get(&id).and_then(|r| r.role);
-        // 窓口からの頼みは、書き込むのと同じ鍵の中で確かめ直す(上で確かめてから、持ち手に聞くあいだに、人が
-        // 窓口を移したかもしれないので)
-        if let Some(me) = &caller {
-            use crate::session::Role;
-            let mine = s.get(me).and_then(|r| r.role);
-            if mine != Some(Role::Desk) && mine != Some(Role::Lead) {
-                bail!("ほかのセッションの役を変えられるのは、窓口・人・そのタスクのリードだけ");
-            }
-            if mine == Some(Role::Lead) && prev.is_some_and(|p| p != Role::Implement) {
-                bail!("リードが変えられるのは、実装の役か役の無いセッションだけ");
-            }
-            if mine == Some(Role::Lead) && !matches!(role, None | Some(Role::Implement)) {
-                bail!("リードが付けられるのは実装の役だけ");
-            }
-            if mine == Some(Role::Lead) && !in_my_task {
-                bail!("リードが役を変えられるのは、自分のタスクの中のセッションだけ");
-            }
-            if prev == Some(Role::Desk) {
-                bail!("窓口の役は人が外す。セッションの中からは外せない");
-            }
-        }
+        // 書き込むのと同じ鍵の中で確かめ直す(上で確かめてから、持ち手に聞くあいだに、人が窓口を移したかもしれないので)
+        access::set_role(&access::Caller::of(from.as_deref(), s), &id, prev, role, in_task)?;
         Ok((prev, s.set_role(&id, role)?))
     })
     .await?;
@@ -112,34 +64,6 @@ pub(super) async fn set_role(
     Ok(Response { ok: true, unassigned, ..Default::default() })
 }
 
-/// リード `me` が、セッション `id` の役を `role` にしてよいか:`me` が開いているタスクのリードで、`id` がその
-/// タスクの中のセッション、変えるのは実装の役を付ける・外すことだけ
-pub(super) async fn lead_may_set_role(
-    core: &Arc<Core>,
-    me: &str,
-    id: &str,
-    role: Option<crate::session::Role>,
-    theirs: Option<crate::session::Role>,
-) -> Result<()> {
-    use crate::session::Role;
-    if !matches!(role, None | Some(Role::Implement)) {
-        bail!("リードが付けられるのは実装の役だけ(レビューは `--role review` で立てる。リードと窓口は人が付ける)");
-    }
-    if !matches!(theirs, None | Some(Role::Implement)) {
-        bail!("リードが変えられるのは、実装の役か役の無いセッションだけ");
-    }
-    let (me2, id2) = (me.to_string(), id.to_string());
-    let ok = with_tasks(core, move |t| {
-        Ok(t.of_session(&me2)
-            .is_some_and(|task| task.lead.as_deref() == Some(me2.as_str()) && task.sessions.iter().any(|s| s == &id2)))
-    })
-    .await?;
-    if !ok {
-        bail!("リードが役を変えられるのは、自分のタスクの中のセッションだけ");
-    }
-    Ok(())
-}
-
 /// レビューの役を付ける・外す頼みのうち、立て直しの要るもの。シェルのペインのものは、ラッパーに立て直しを頼んで
 /// 答えを返す(役は立て直したときに付く)。立て直しの要らないもの(レビューの役に関わらない、本体が読むだけで
 /// 立てたものから外す)は None を返し、ふつうに付ける。立て直せないものは断る
@@ -148,7 +72,7 @@ pub(super) async fn review_switch(
     rec: &crate::session::SessionRec,
     role: Option<crate::session::Role>,
     relaunch: bool,
-    inside: bool,
+    from: Option<&str>,
 ) -> Result<Option<Response>> {
     use crate::session::{Agent, Role};
     let id = &rec.id;
@@ -169,9 +93,7 @@ pub(super) async fn review_switch(
         return Ok(None);
     }
     let to_review = want;
-    if inside {
-        bail!("レビューの役の付け外しは、立て直しが要るので人が頼む。セッションの中からは頼めない");
-    }
+    access::switch_review(from)?;
     if rec.stopped {
         bail!("止まったセッションには役を付けられない: {id}");
     }
