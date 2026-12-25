@@ -70,12 +70,12 @@ pub fn data_dir() -> PathBuf {
         .join("garenne")
 }
 
-/// 人が書く設定の置き場。`$XDG_CONFIG_HOME/garenne`(`~/.config/garenne`)
-pub fn config_dir() -> PathBuf {
+/// 人が書く設定の置き場。`$XDG_CONFIG_HOME/garenne`(`~/.config/garenne`)。どちらの変数も無ければ None
+/// (だれでも書ける /tmp の下には落とさない。設定には、流すコマンドも書けるので)
+pub fn config_dir() -> Option<PathBuf> {
     absolute_env("XDG_CONFIG_HOME")
         .or_else(|| absolute_env("HOME").map(|h| h.join(".config")))
-        .unwrap_or_else(|| fallback_root().join("config"))
-        .join("garenne")
+        .map(|d| d.join("garenne"))
 }
 
 /// 人を表す送り手の印。セッションの ID には使えない

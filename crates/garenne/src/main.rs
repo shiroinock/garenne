@@ -412,16 +412,17 @@ enum WorkflowCmd {
 fn workflow(cmd: &WorkflowCmd) -> Result<()> {
     use garenne::workflow::{list, load, read_file, user_dir};
     let dir = user_dir();
+    let dir = dir.as_deref();
     match cmd {
         WorkflowCmd::List => {
-            for (name, src) in list(&dir)? {
-                let what = load(&dir, &name)
+            for (name, src) in list(dir)? {
+                let what = load(dir, &name)
                     .map_or_else(|_| "壊れている(garenne workflow check で見る)".into(), |w| w.1.description);
                 println!("{name}\t{src}\t{what}");
             }
         }
         WorkflowCmd::Show { name } => {
-            let (src, wf) = load(&dir, name)?;
+            let (src, wf) = load(dir, name)?;
             println!("{name}({src}): {}", wf.description);
             for (i, s) in wf.steps.iter().enumerate() {
                 println!("{}. {}: {}", i + 1, s.id, s.kind);
@@ -429,7 +430,7 @@ fn workflow(cmd: &WorkflowCmd) -> Result<()> {
         }
         WorkflowCmd::Check { files } => {
             let results: Vec<(String, Result<()>)> = if files.is_empty() {
-                list(&dir)?.into_iter().map(|(n, src)| (format!("{n}({src})"), load(&dir, &n).map(drop))).collect()
+                list(dir)?.into_iter().map(|(n, src)| (format!("{n}({src})"), load(dir, &n).map(drop))).collect()
             } else {
                 files.iter().map(|f| (f.display().to_string(), read_file(f).map(drop))).collect()
             };

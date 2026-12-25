@@ -1,7 +1,7 @@
 //! ワークフローの定義:読み込みと、始める前の確かめ(設計の文書の「7. ワークフローと方針」の「定義の書き方」)。
 //! 段を実際に進める部分は、まだ無い。
 //!
-//! 定義は、段を上から並べた TOML。書けることは「順に進む」「落ちたら前の段に戻る」「上限を超えたら人に聞く」だけで、
+//! 定義は、段を上から並べた TOML。書けることは「順に進む」「落ちたら前の段に戻る」「上限に達したら人に聞く」だけで、
 //! 条件式や入れ子は持たない。間違いはタスクを始める前に、見つかったものを全部まとめて断る。
 //!
 //! 置き場所は、同梱のもの(`workflows/*.toml`)と `$XDG_CONFIG_HOME/garenne/workflows/*.toml`。同じ名前なら、後の方が
@@ -104,13 +104,13 @@ pub struct Workflow {
 
 // ---- 読み込み ----
 
-/// TOML のままの形。種類ごとに使える項目が違うのは `step` で確かめる(どの段の何が違うのかを、段の名前で言うため)
+/// TOML のままの形。段は1つずつ `RawStep` に読む(1つの段の型の間違いで、ほかの段の間違いを隠さないように)
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Raw {
     description: String,
     #[serde(default)]
-    step: Vec<RawStep>,
+    step: Vec<toml::Table>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +123,7 @@ enum RawKind {
     Approval,
 }
 
+/// 種類ごとに使える項目が違うのは `step` で確かめる(どの段の何が違うのかを、段の名前で言うため)
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStep {
@@ -237,10 +238,12 @@ fn step(r: RawStep, errs: &mut Vec<String>) -> Option<Step> {
     Some(Step { id, kind })
 }
 
-/// 段どうしのつながりを確かめる
-fn check_links(steps: &[Step], errs: &mut Vec<String>) {
-    let find = |id: &str| steps.iter().position(|s| s.id == id);
-    for (i, s) in steps.iter().enumerate() {
+/// 段どうしのつながりを確かめる。`steps` は、読めなかった段を None で残したもの。`ids` は同じ並びの ID
+fn check_links(ids: &[String], steps: &[Option<Step>], errs: &mut Vec<String>) {
+    let find = |id: &str| ids.iter().position(|s| s == id);
+    // 種類。読めなかった段は None で、その段の種類による間違いは言わない
+    let kind = |j: usize| steps[j].as_ref().map(|s| &s.kind);
+    for (i, s) in steps.iter().enumerate().filter_map(|(i, s)| Some((i, s.as_ref()?))) {
         let mut err = |m: String| errs.push(format!("段 {:?}: {m}", s.id));
         let on_fail = match &s.kind {
             StepKind::Review { on_fail, .. } => Some(on_fail),
@@ -254,7 +257,7 @@ fn check_links(steps: &[Step], errs: &mut Vec<String>) {
                 None => err(format!("on_fail の {to:?} という段が無い")),
                 Some(j) if j >= i => err(format!("on_fail の {to:?} は、この段より前に無い")),
                 // 直せる段に戻らないと、同じものがまた落ちるだけなので
-                Some(j) if !matches!(steps[j].kind, StepKind::Agent { .. }) => {
+                Some(j) if kind(j).is_some_and(|k| !matches!(k, StepKind::Agent { .. })) => {
                     err(format!("on_fail の {to:?} は、エージェントの段でない"))
                 }
                 Some(_) => {}
@@ -266,13 +269,13 @@ fn check_links(steps: &[Step], errs: &mut Vec<String>) {
                 if !seen.insert(r) {
                     err(format!("require に {r:?} が2回ある"));
                 } else if r != CI {
-                    match find(r).map(|j| (j, &steps[j].kind)) {
+                    match find(r).map(|j| (j, kind(j))) {
                         None => err(format!("require の {r:?} という段が無い")),
                         Some((j, _)) if j >= i => err(format!("require の {r:?} は、この段より前に無い")),
-                        Some((_, StepKind::Agent { .. } | StepKind::Gate { .. })) => {
+                        Some((_, Some(StepKind::Agent { .. } | StepKind::Gate { .. }))) => {
                             err(format!("require の {r:?} は、通ったかどうかを持つ段(script・review・approval)でない"))
                         }
-                        Some((_, StepKind::Review { on_limit: OnLimit::Pass, .. })) => err(format!(
+                        Some((_, Some(StepKind::Review { on_limit: OnLimit::Pass, .. }))) => err(format!(
                             "require の {r:?} は、上限のあと流さずに通る(on_limit = \"pass\")ので、関門に使えない"
                         )),
                         Some(_) => {}
@@ -281,15 +284,17 @@ fn check_links(steps: &[Step], errs: &mut Vec<String>) {
             }
         }
         // 関門を通った head だけをマージする。あいだに段があると、そこで head が進みうる
-        if matches!(s.kind, StepKind::Script { script: Script::Builtin(Builtin::Merge), .. })
-            && !i.checked_sub(1).is_some_and(|j| matches!(steps[j].kind, StepKind::Gate { .. }))
-        {
-            err("merge のすぐ前に、関門の段(kind = \"gate\")が要る".into());
+        if matches!(s.kind, StepKind::Script { script: Script::Builtin(Builtin::Merge), .. }) {
+            let before = i.checked_sub(1);
+            // すぐ前が読めなかった段なら、関門かどうか分からないので言わない
+            if before.is_none_or(|j| kind(j).is_some_and(|k| !matches!(k, StepKind::Gate { .. }))) {
+                err("merge のすぐ前に、関門の段(kind = \"gate\")が要る".into());
+            }
         }
     }
 }
 
-/// 定義を読んで確かめる。間違いは、見つかったものを全部まとめて返す
+/// 定義を読んで確かめる。間違いは、見つかったものを全部まとめて返す(TOML として読めないときは、そこだけ)
 pub fn parse(text: &str) -> Result<Workflow> {
     let raw: Raw = toml::from_str(text).map_err(|e| anyhow::anyhow!("{}", e.to_string().trim_end()))?;
     let mut errs = Vec::new();
@@ -299,27 +304,36 @@ pub fn parse(text: &str) -> Result<Workflow> {
     if raw.step.is_empty() {
         errs.push("段([[step]])が1つも無い".to_string());
     }
-    let mut ids = BTreeSet::new();
-    for s in &raw.step {
-        if !valid_name(&s.id) {
-            errs.push(format!("段 {:?}: ID は小文字の英字で始め、小文字の英字・数字・- だけで 32 文字まで", s.id));
-        } else if s.id == CI {
-            errs.push(format!("段 {CI:?}: この名前は、関門の require で PR の CI を指すので使えない"));
+    let mut ids: Vec<String> = Vec::new();
+    let mut steps = Vec::new();
+    for (i, t) in raw.step.into_iter().enumerate() {
+        let id = t.get("id").and_then(|v| v.as_str()).map(str::to_string);
+        if let Some(id) = &id {
+            if !valid_name(id) {
+                errs.push(format!("段 {id:?}: ID は小文字の英字で始め、小文字の英字・数字・- だけで 32 文字まで"));
+            } else if id == CI {
+                errs.push(format!("段 {CI:?}: この名前は、関門の require で PR の CI を指すので使えない"));
+            }
+            if ids.contains(id) {
+                errs.push(format!("段 {id:?}: 同じ ID の段が2つある"));
+            }
         }
-        if !ids.insert(s.id.clone()) {
-            errs.push(format!("段 {:?}: 同じ ID の段が2つある", s.id));
-        }
+        steps.push(match t.try_into::<RawStep>() {
+            Ok(r) => step(r, &mut errs),
+            Err(e) => {
+                let what = id.as_ref().map_or_else(|| format!("{} 番目の段", i + 1), |id| format!("段 {id:?}"));
+                errs.push(format!("{what}: {}", e.to_string().trim_end().replace('\n', " ")));
+                None
+            }
+        });
+        // ID が読めない段は、どこからも指せない空の名前で並びだけ残す
+        ids.push(id.unwrap_or_default());
     }
-    let total = raw.step.len();
-    let steps: Vec<Step> = raw.step.into_iter().filter_map(|s| step(s, &mut errs)).collect();
-    // 読めなかった段があると「無い」と誤って言うので、全部読めたときだけつながりを見る
-    if steps.len() == total {
-        check_links(&steps, &mut errs);
-    }
+    check_links(&ids, &steps, &mut errs);
     if !errs.is_empty() {
         bail!("{}", errs.join("\n"));
     }
-    Ok(Workflow { description: raw.description, steps })
+    Ok(Workflow { description: raw.description, steps: steps.into_iter().flatten().collect() })
 }
 
 // ---- 置き場所 ----
@@ -340,15 +354,16 @@ impl std::fmt::Display for Source {
     }
 }
 
-/// 自分の定義を置くフォルダ
-pub fn user_dir() -> PathBuf {
-    crate::config_dir().join("workflows")
+/// 自分の定義を置くフォルダ(設定の置き場が決まらなければ None で、同梱のものだけを使う)
+pub fn user_dir() -> Option<PathBuf> {
+    Some(crate::config_dir()?.join("workflows"))
 }
 
 /// 使える定義の名前と出どころ(名前の順)。`dir` のものが、同じ名前の同梱のものに勝つ
-pub fn list(dir: &Path) -> Result<Vec<(String, Source)>> {
+pub fn list(dir: Option<&Path>) -> Result<Vec<(String, Source)>> {
     let mut all: std::collections::BTreeMap<String, Source> =
         BUNDLED.iter().map(|(n, _)| (n.to_string(), Source::Bundled)).collect();
+    let Some(dir) = dir else { return Ok(all.into_iter().collect()) };
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(all.into_iter().collect()),
@@ -366,7 +381,7 @@ pub fn list(dir: &Path) -> Result<Vec<(String, Source)>> {
 }
 
 /// 名前の定義を読んで確かめる。自分の定義が壊れていれば断る(黙って同梱のものに落とさない)
-pub fn load(dir: &Path, name: &str) -> Result<(Source, Workflow)> {
+pub fn load(dir: Option<&Path>, name: &str) -> Result<(Source, Workflow)> {
     let (_, src) = list(dir)?
         .into_iter()
         .find(|(n, _)| n == name)
@@ -548,24 +563,37 @@ mod tests {
              [[step]]\nid = \"g\"\nkind = \"gate\"\nrequire = [\"nai\"]\n",
         );
         assert_eq!(got.lines().count(), 2, "{got}");
+        // 型の間違い・足りない項目がある段があっても、ほかの段の間違いと、段どうしのつながりの間違いを言う
+        let got = errs(&format!(
+            "{IMPL}[[step]]\nid = \"a\"\nkind = \"review\"\ntier = \"hevy\"\non_fail = \"impl\"\n\
+             [[step]]\nid = \"b\"\nkind = \"review\"\non_fail = \"impl\"\n\
+             [[step]]\nkind = \"script\"\nrun = [\"x\"]\n\
+             [[step]]\nid = \"g\"\nkind = \"gate\"\nrequire = [\"a\", \"b\", \"cheks\"]\non_fail = \"implment\"\n"
+        ));
+        let lines: Vec<&str> = got.lines().collect();
+        assert_eq!(lines.len(), 5, "{got}");
+        for (l, want) in lines.iter().zip(["hevy", "\"b\": tier が無い", "4 番目の段", "implment", "cheks"]) {
+            assert!(l.contains(want), "{want:?} が無い: {l}");
+        }
     }
 
     #[test]
     fn own_definitions_win_and_broken_ones_do_not_fall_back() {
         let dir = std::env::temp_dir().join(format!("garenne-workflow-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        // フォルダが無ければ、同梱のものだけ
-        assert_eq!(list(&dir).unwrap(), [("change".to_string(), Source::Bundled)]);
+        // フォルダが無いか、決まらなければ、同梱のものだけ
+        assert_eq!(list(None).unwrap(), [("change".to_string(), Source::Bundled)]);
+        assert_eq!(list(Some(&dir)).unwrap(), [("change".to_string(), Source::Bundled)]);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("change.toml"), format!("{HEAD}{IMPL}")).unwrap();
         std::fs::write(dir.join("memo.txt"), "読まない").unwrap();
-        let (src, wf) = load(&dir, "change").unwrap();
+        let (src, wf) = load(Some(&dir), "change").unwrap();
         assert_eq!((src, wf.steps.len()), (Source::File(dir.join("change.toml")), 1));
         std::fs::write(dir.join("change.toml"), "こわれている").unwrap();
-        assert!(load(&dir, "change").is_err());
-        assert!(load(&dir, "nai").is_err());
+        assert!(load(Some(&dir), "change").is_err());
+        assert!(load(Some(&dir), "nai").is_err());
         std::fs::write(dir.join("Bad.toml"), format!("{HEAD}{IMPL}")).unwrap();
-        assert!(format!("{:#}", load(&dir, "Bad").unwrap_err()).contains("ファイルの名前"));
+        assert!(format!("{:#}", load(Some(&dir), "Bad").unwrap_err()).contains("ファイルの名前"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
