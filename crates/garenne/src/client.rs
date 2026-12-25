@@ -68,8 +68,8 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
     drop(stream);
     let pid = cred.pid().context("本体の PID が分からない")?;
     // 立った時刻を控える(止める前に、同じプロセスかを確かめる。PID が使い回されていないように)
-    let started =
-        crate::server::process_start(pid as u32).with_context(|| format!("本体(PID {pid})の立った時刻が分からない"))?;
+    let started = crate::process::process_start(pid as u32)
+        .with_context(|| format!("本体(PID {pid})の立った時刻が分からない"))?;
     // 実行ファイルが分からない(更新のあとの GC で消えた、など)ときは、前の版とみなす
     let exe = process_exe(pid as u32).map(|e| e.canonicalize().unwrap_or(e));
     // 今の garenne は Nix の包みを指すことがあり、動いている本体は包みの中身なので、包みにそろえて比べる
@@ -103,7 +103,7 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
             }
         }
     }
-    if crate::server::process_start(pid as u32) != Some(started) {
+    if crate::process::process_start(pid as u32) != Some(started) {
         bail!("本体(PID {pid})が入れ替わったので止めない");
     }
     eprintln!("garenne: 前の版の本体(PID {pid}、{exe})を止めて、{} で立て直す", current.display());
@@ -115,7 +115,7 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
         // 前のプロセスが消えたか、鍵が外れて口にもつながらなくなったら終わったとする(消えたのを見る前に、ほかの
         // 呼び手が新しい本体を立てて、鍵と口を持つことがある。終わった子が親に回収されるまでは、プロセスが残って
         // 見えるので、鍵と口でも見る)
-        if crate::server::process_start(pid as u32) != Some(started)
+        if crate::process::process_start(pid as u32) != Some(started)
             || (!core_lock_held(data) && UnixStream::connect(sock).await.is_err())
         {
             gone = true;

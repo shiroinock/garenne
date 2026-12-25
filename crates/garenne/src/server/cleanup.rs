@@ -1,0 +1,227 @@
+//! タスクの片付け:残った変更を確かめ、セッションを止め、枠を空ける。
+
+use super::*;
+
+/// 片付けがセッションを止めたあとに断るときに添える
+pub(super) fn after_stop(id: &str) -> String {
+    format!(
+        "タスク {id} のセッションは止めたが、片付けは済んでいない(タスクは開いたまま)。様子を見て、もう一度 `garenne task clean {id}` を頼めば、続きから片付ける"
+    )
+}
+
+/// 捨ててよいの答えに結び付ける印:枠の様子と、マージされずに閉じて取りやめた PR
+pub(super) fn settle_digest(t: &crate::task::TaskRec, left: &crate::worktree::Leftovers) -> String {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(left.digest.as_bytes());
+    for p in t.stranded() {
+        h.update(format!("\n{} {}", p.n, p.url.as_deref().unwrap_or("")).as_bytes());
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// タスクの変更を見る場所(枠が消えていれば元のチェックアウト)と、マージされた PR の (番号, head)
+pub(super) fn leftover_inputs(t: &crate::task::TaskRec) -> (std::path::PathBuf, bool, Vec<(u64, String)>) {
+    let slot = std::path::PathBuf::from(&t.worktree);
+    let worktree = slot.is_dir();
+    let dir = if worktree { slot } else { std::path::PathBuf::from(&t.repo) };
+    let merged = t
+        .prs
+        .iter()
+        .filter(|p| p.state == crate::task::PrState::Merged)
+        .filter_map(|p| {
+            let n = p.url.as_deref()?.rsplit('/').next()?.parse().ok()?;
+            Some((n, p.head.clone()?))
+        })
+        .collect();
+    (dir, worktree, merged)
+}
+
+/// origin を取り直す(消えたブランチの参照を落とし、マージされた PR の head を取ってくる)。ネットワークに
+/// 出るので、枠の鍵の外で呼ぶ
+pub(super) async fn sync_of(t: &crate::task::TaskRec) -> Result<crate::worktree::Synced> {
+    let (dir, _, merged) = leftover_inputs(t);
+    Ok(tokio::task::spawn_blocking(move || crate::worktree::sync_origin(&dir, &merged)).await?)
+}
+
+/// タスクの枠に残った変更。枠が消えていれば、元のチェックアウトでタスクのブランチだけを見る。origin の
+/// ブランチは、`remotes` のときだけ届いた先に数える(`sync_of` で決める)
+pub(super) async fn leftovers_of(t: &crate::task::TaskRec, remotes: bool) -> Result<crate::worktree::Leftovers> {
+    let (dir, worktree, merged) = leftover_inputs(t);
+    let (branch, start) = (t.branch.clone(), t.start.clone());
+    tokio::task::spawn_blocking(move || {
+        let heads: Vec<&str> = merged.iter().map(|(_, h)| h.as_str()).collect();
+        crate::worktree::leftovers(&dir, worktree, &branch, &start, &heads, remotes)
+    })
+    .await?
+}
+
+/// 片付ける(`spec/task_cleanup.qnt` の clean)。PR の状態を聞き直し、片付けの条件と残った変更を確かめてから、
+/// タスクのセッションを止め、もう一度残った変更を確かめて、ブランチを消して枠を空け、タスクを終わりにする。
+/// 断りうる確かめは、できるだけセッションを止める前にする(断ったときに、リードのいないタスクを残さないように)。
+/// 止めたあとに断るときは、そう伝える。頼んだのがタスクの中のセッションなら、答えを返したあとに止める
+pub(super) async fn clean_task(
+    core: &Arc<Core>,
+    id: &str,
+    from: Option<String>,
+    auto: bool,
+) -> Result<crate::task::TaskRec> {
+    // ネットワークに出る聞き直しと取り直しは、枠の鍵の外でする。見張りが頼むときは、どちらかに失敗したら
+    // 一時の失敗として断る(origin のブランチを数えられないまま、届いた commit を残った変更として聞かないように)
+    let t = match refresh_prs(core, id).await {
+        Err(e) if auto => return Err(Transient(GH_UNREACHABLE, format!("{e:#}")).into()),
+        r => r?,
+    };
+    let synced = sync_of(&t).await?;
+    if auto && !synced.remotes {
+        return Err(Transient("origin から取ってこられない", String::new()).into());
+    }
+    if auto && !synced.missing.is_empty() {
+        let n: Vec<String> = synced.missing.iter().map(|n| format!("PR {n}")).collect();
+        return Err(Transient("マージされた PR の head を取ってこられない", n.join("・")).into());
+    }
+    let remotes = synced.remotes;
+    let slots = core.slots.lock().await;
+    let t = open_task(core, id).await?;
+    let blockers = t.blockers();
+    if !blockers.is_empty() {
+        bail!("タスク {id} はまだ片付けられない:\n- {}", blockers.join("\n- "));
+    }
+    // やめたばかりのワークフローのコマンドが止まるのを待つ(枠の鍵を持っているので、新しくは始まらない)
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    let working = || core.flows.lock().unwrap_or_else(|e| e.into_inner()).contains(id);
+    while working() && tokio::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let left_over = match t.flow.as_ref().and_then(|f| f.proc.as_ref()) {
+        Some(p) => command_left(p).await,
+        None => None,
+    };
+    if working() || left_over.is_some() {
+        const WHY: &str = "ワークフローのコマンドが、まだ止まっていない";
+        let left = left_over.map(|l| format!("({l})")).unwrap_or_default();
+        if auto {
+            return Err(Transient(WHY, left).into());
+        }
+        bail!("タスク {id} の{WHY}{left}。少し待って、もう一度頼む");
+    }
+    let left = leftovers_of(&t, remotes).await?;
+    let stranded = t.stranded();
+    let discard = !left.is_empty() || !stranded.is_empty();
+    let digest = settle_digest(&t, &left);
+    if discard && t.discarded.as_deref() != Some(digest.as_str()) {
+        let mut why = Vec::new();
+        for d in &left.dirty {
+            why.push(format!("変更: {d}"));
+        }
+        for c in &left.unpushed {
+            why.push(format!("どこにも届いていない commit: {c}"));
+        }
+        for p in &stranded {
+            why.push(format!("マージされずに閉じて取りやめた PR {}: {}", p.n, p.url.as_deref().unwrap_or("-")));
+        }
+        bail!(
+            "タスク {id} の枠({})に、マージされていない変更が残っている:\n- {}\n捨ててよければ `garenne task discard {id}` のあと、もう一度片付けを頼む",
+            t.worktree,
+            why.join("\n- ")
+        );
+    }
+    // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう
+    let recs: Vec<crate::session::SessionRec> = {
+        let ids = t.sessions.clone();
+        with_sessions(core, move |s, _| Ok(ids.iter().filter_map(|i| s.get(i).cloned()).collect())).await?
+    };
+    let mut running = Vec::new();
+    for r in recs {
+        if r.stopped || matches!(agent_running(core, &r).await, Ok(false)) {
+            continue;
+        }
+        if r.pane {
+            bail!("{} はシェルのペインで動いているので、本体からは止めない。ペインで止めてから片付けを頼む", r.id);
+        }
+        running.push(r.id);
+    }
+    // ほかに、枠の中で動いているセッションがあれば空けない(人がそこで立てたものなど)
+    let slot = std::path::PathBuf::from(&t.worktree);
+    let slot_c = std::fs::canonicalize(&slot).unwrap_or_else(|_| slot.clone());
+    let near: Vec<crate::session::SessionRec> = {
+        let (slot, slot_c, mine) = (slot.clone(), slot_c.clone(), t.sessions.clone());
+        with_sessions(core, move |s, _| {
+            Ok(s.all()
+                .filter(|r| {
+                    !r.stopped
+                        && !mine.contains(&r.id)
+                        && (Path::new(&r.cwd).starts_with(&slot) || Path::new(&r.cwd).starts_with(&slot_c))
+                })
+                .cloned()
+                .collect())
+        })
+        .await?
+    };
+    for r in near {
+        if !matches!(agent_running(core, &r).await, Ok(false)) {
+            bail!("枠 {} の中で、ほかのセッション {} が動いている。止めてから片付けを頼む", t.worktree, r.id);
+        }
+    }
+    // 見張りが頼んだときは、止める直前にもう一度、タスクのセッションが待っているかを確かめる(聞き直しのあいだに
+    // 動き出したセッションを、作業の途中で止めないように)
+    if auto && task_busy(core, &t).await {
+        return Err(Transient("タスクのセッションが動いている", String::new()).into());
+    }
+    // 止める(リードは、頼んだセッションでなければ最後。途中で断っても、リードのいないタスクを残さないように。
+    // 頼んだセッションは、答えを返したあと)
+    running.sort_by_key(|r| t.lead.as_deref() == Some(r.as_str()));
+    let mut later = None;
+    let mut stopped_any = false;
+    for r in running {
+        if from.as_deref() == Some(r.as_str()) {
+            later = Some(r);
+            continue;
+        }
+        // 見張りが頼んだときは、止める直前にもう一度確かめる(ほかのセッションを止めているあいだに動き出した
+        // セッションを、作業の途中で止めないように)。まだどれも止めていなければ、次の見張りに回すだけ
+        if auto && session_busy(core, &r).await {
+            if !stopped_any {
+                return Err(Transient("タスクのセッションが動いている", String::new()).into());
+            }
+            return Err(
+                anyhow::anyhow!("タスクのセッション {r} が動き出したので、止めずにおいた").context(after_stop(id))
+            );
+        }
+        Box::pin(sessions_op(core, Op::Stop { id: r.clone() }, None))
+            .await
+            .with_context(|| format!("タスクのセッション {r} を止められない"))
+            .with_context(|| after_stop(id))?;
+        stopped_any = true;
+    }
+    // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない
+    let freed = async {
+        let again = leftovers_of(&t, remotes).await?;
+        if again.digest != left.digest {
+            bail!("枠が、片付けの途中で変わった(セッションを止めるまでに書かれた)");
+        }
+        if slot.is_dir() {
+            let branch = t.branch.clone();
+            tokio::task::spawn_blocking(move || crate::worktree::free_slot(&slot, &branch, discard)).await??;
+        } else {
+            let (top, branch) = (std::path::PathBuf::from(&t.repo), t.branch.clone());
+            tokio::task::spawn_blocking(move || crate::worktree::drop_branch(&top, &branch)).await??;
+        }
+        anyhow::Ok(())
+    };
+    freed.await.with_context(|| after_stop(id))?;
+    let id2 = id.to_string();
+    let rec = with_tasks(core, move |t| t.close(&id2, "片付けた")).await?;
+    drop(slots);
+    if let Some(me) = later {
+        // 答えが呼び手に届いてから止める
+        let c = core.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Err(e) = Box::pin(sessions_op(&c, Op::Stop { id: me.clone() }, None)).await {
+                eprintln!("garenne: 片付けたタスクのセッション {me} を止められない: {e:#}");
+            }
+        });
+    }
+    Ok(rec)
+}

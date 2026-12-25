@@ -1,0 +1,211 @@
+//! つないだままの口:知らせの購読(follow)と、画面用の口。
+
+use super::*;
+
+/// 状態を返し、変わるたびに流す。呼び手が切れたら終わる
+pub(super) async fn follow(
+    mut rd: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut wr: tokio::net::unix::OwnedWriteHalf,
+    core: Arc<Core>,
+    session: String,
+) -> Result<()> {
+    // 先に購読してから今の状態を読む(あいだの変化を落とさないように)
+    let mut rx = core.changed.subscribe();
+    let c = core.clone();
+    let s = session.clone();
+    let first = tokio::task::spawn_blocking(move || c.lock().status(&s)).await?;
+    let first = match first {
+        Ok(s) => s,
+        Err(e) => return send(&mut wr, &Response::err(format!("{e:#}"))).await,
+    };
+    let mut last = Some(first.clone());
+    send(&mut wr, &Response { ok: true, status: Some(first), ..Default::default() }).await?;
+    let mut sink = [0u8; 64];
+    loop {
+        tokio::select! {
+            // 呼び手が閉じたら終わる(呼び手は何も送らない)
+            n = rd.read(&mut sink) => { if n.unwrap_or(0) == 0 { return Ok(()); } continue; }
+            r = rx.recv() => match r {
+                Ok(s) if s.session == session => {}
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return Ok(()),
+            },
+        }
+        // 流れてきた値ではなく、今の状態を読んで送る(取りこぼしのあとに古い状態が届いて、済んだ位置が
+        // 戻って見えないように)。前に送ったものと同じなら送らない
+        let (c, s) = (core.clone(), session.clone());
+        let st = tokio::task::spawn_blocking(move || c.lock().status(&s)).await??;
+        if Some(&st) == last.as_ref() {
+            continue;
+        }
+        last = Some(st.clone());
+        let mut s = serde_json::to_string(&st)?;
+        s.push('\n');
+        if wr.write_all(s.as_bytes()).await.is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// 画面用の口:一覧が変わったと知らされてから作り直すまで待つ間(続けて変わったものをまとめる)
+pub(super) const SCREEN_SETTLE: Duration = Duration::from_millis(20);
+/// 画面用の口:知らせが無くても一覧を作り直す間(ラッパーが殺されたシェルのペインのエージェントや、見張れない前の版の
+/// 持ち手のセッションは、変わっても知らせが来ないので)。作り直して同じなら流さない
+pub(super) const SCREEN_REFRESH: Duration = Duration::from_secs(5);
+
+/// 画面用の口の1つのつなぎ。頼みを1行ずつ読み、答えと一覧を1行ずつ書く(書くのは1つの作業にまとめる)
+pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<()> {
+    use crate::screen::{Describe, MIN_REVISION, REVISION, Reply, ScreenMessage, ScreenOp, ScreenRequest};
+    match stream.peer_cred() {
+        Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
+        _ => return Ok(()),
+    }
+    let (rd, mut wr) = stream.into_split();
+    let (tx, mut out) = tokio::sync::mpsc::channel::<ScreenMessage>(64);
+    tokio::spawn(async move {
+        while let Some(m) = out.recv().await {
+            let Ok(mut line) = serde_json::to_string(&m) else { continue };
+            line.push('\n');
+            if wr.write_all(line.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+    });
+    let reply = |r: Reply| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(ScreenMessage::Reply(r)).await;
+        }
+    };
+    let mut rd = BufReader::new(rd);
+    let mut hello = false;
+    let mut sub: Option<tokio::task::JoinHandle<()>> = None;
+    let res = loop {
+        let mut raw = Vec::new();
+        match (&mut rd).take(MAX_LINE).read_until(b'\n', &mut raw).await {
+            Ok(0) => break Ok(()),
+            Ok(_) if !raw.ends_with(b"\n") && raw.len() as u64 >= MAX_LINE => {
+                reply(Reply::err(0, "頼みの行が長すぎる")).await;
+                break Ok(());
+            }
+            Ok(_) => {}
+            Err(e) => break Err(e.into()),
+        }
+        let req: ScreenRequest = match serde_json::from_slice(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                // 読めなくても、番号が読めれば番号を付けて断る
+                let id = serde_json::from_slice::<serde_json::Value>(&raw).ok().and_then(|v| v.get("id")?.as_u64());
+                reply(Reply::err(id.unwrap_or(0), format!("頼みが読めない: {e}"))).await;
+                continue;
+            }
+        };
+        let id = req.id;
+        let op = match req.op {
+            ScreenOp::Describe => {
+                let d = Describe { revision: REVISION, min_revision: MIN_REVISION, schema: crate::screen::schema() };
+                reply(Reply { id, ok: true, describe: Some(d), ..Default::default() }).await;
+                continue;
+            }
+            ScreenOp::Hello { revision } => {
+                if (MIN_REVISION..=REVISION).contains(&revision) {
+                    hello = true;
+                    reply(Reply { id, ok: true, ..Default::default() }).await;
+                } else {
+                    let msg = format!("口の版が合わない(本体は {MIN_REVISION}〜{REVISION}、画面は {revision})");
+                    reply(Reply::err(id, msg)).await;
+                }
+                continue;
+            }
+            _ if !hello => {
+                reply(Reply::err(id, "先に hello で版を伝える")).await;
+                continue;
+            }
+            ScreenOp::Subscribe => {
+                // 答えを先に書いてから流し始める(一覧より前に、購読の答えが届くように)。もう流していれば、止めて
+                // 流し直す(送り直した画面にも、最初に今の一覧が届くように)
+                reply(Reply { id, ok: true, ..Default::default() }).await;
+                if let Some(old) = sub.take() {
+                    old.abort();
+                }
+                sub = Some(tokio::spawn(screen_subscribe(core.clone(), tx.clone())));
+                continue;
+            }
+            ScreenOp::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role } => {
+                Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task: None }
+            }
+            ScreenOp::Stop { session } => Op::Stop { id: session },
+            ScreenOp::SetRole { session, role } => Op::SetRole { id: session, role, relaunch: false },
+            ScreenOp::Peek { session } => Op::Peek { session },
+        };
+        // 終わろうとしていれば断る。数えてから見る
+        let busy = Busy::new(&core.busy);
+        if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            reply(Reply::err(id, STOPPING)).await;
+            continue;
+        }
+        // 立てるのは時間がかかるので、ほかの頼みを待たせないよう、別の作業で答える。画面からの頼みは人の頼み
+        let (core, tx) = (core.clone(), tx.clone());
+        tokio::spawn(async move {
+            let _busy = busy;
+            let res = if matches!(op, Op::Peek { .. }) {
+                let c = core.clone();
+                let req = Request { v: proto::VERSION, from: None, data: None, op };
+                match tokio::task::spawn_blocking(move || answer(&c, req)).await {
+                    Ok(r) => r,
+                    Err(e) => Err(anyhow::anyhow!("本体の中で失敗した: {e}")),
+                }
+            } else {
+                sessions_op(&core, op, None).await
+            };
+            let r = match res {
+                Ok(r) if r.ok => Reply {
+                    id,
+                    ok: true,
+                    session: r.session,
+                    role: r.role,
+                    unassigned: r.unassigned,
+                    notices: r.notices,
+                    ..Default::default()
+                },
+                Ok(r) => Reply::err(id, r.error.unwrap_or_default()),
+                Err(e) => Reply::err(id, format!("{e:#}")),
+            };
+            let _ = tx.send(ScreenMessage::Reply(r)).await;
+        });
+    };
+    if let Some(s) = sub {
+        s.abort();
+    }
+    res
+}
+
+/// 画面に一覧を流し続ける。最初は今の一覧で、あとは変わったと知らされるたびに作り直し、前に流したものと違えば流す
+pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sender<crate::screen::ScreenMessage>) {
+    use crate::screen::{ScreenMessage, Snapshot};
+    let mut changed = core.screen.subscribe();
+    let mut last: Option<Snapshot> = None;
+    loop {
+        // 作り直す前に印を付ける(作り直しているあいだの変化は、次の回で拾う)
+        changed.borrow_and_update();
+        match views(&core).await {
+            Ok(sessions) => {
+                let snap = Snapshot { sessions };
+                if last.as_ref() != Some(&snap) {
+                    let msg = ScreenMessage::Snapshot(Snapshot { sessions: snap.sessions.clone() });
+                    if tx.send(msg).await.is_err() {
+                        return;
+                    }
+                    last = Some(snap);
+                }
+            }
+            Err(e) => eprintln!("garenne: 画面に流す一覧を作れない: {e:#}"),
+        }
+        tokio::select! {
+            r = changed.changed() => if r.is_err() { return; },
+            _ = tokio::time::sleep(SCREEN_REFRESH) => {}
+        }
+        tokio::time::sleep(SCREEN_SETTLE).await;
+    }
+}
