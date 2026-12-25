@@ -1,0 +1,388 @@
+//! エージェントを立てる前の、認証の種類の確かめ(設計の文書(非公開)の「6. エージェントの持ち込み」)。
+//!
+//! 環境変数を外しても、設定ファイルから API キーが使われることがある。立ててから確かめると、最初のプロンプトで
+//! もう要求が出ているので、子に渡すのと同じ環境と作業フォルダで、立てる前に公式の CLI に聞く。サブスクリプションだと
+//! 分からなければ(時間切れ・読めない答えも)、立てない。
+//!
+//! トークンには触らない。CLI の答えにはメールアドレスや伏せ字のキーも入るので、種類の項目だけを読み、答えそのものは
+//! エラーにも記録にも出さない。JSON を読めなかったときのエラーも、値を含みうるので出さない。
+//!
+//! CLI の答えだけでは分からないもの(Claude Code 2.1.358・Codex 0.172.0 で確かめた):
+//! - `claude auth status` は、プロジェクトの設定の `env` にある API キーを答えに出さない。公式の文書では、フォルダを
+//!   信頼したあとは `env` の大半が効く。立てたあとに本当にそのキーが使われるかは確かめられていないが、使われるものと
+//!   みなし、設定の変数名だけを見て断る([`project_vars`])。
+//! - `codex login status` は、`model_provider` を差し替えても ChatGPT のログインと答える。確かめるときも立てるときも、
+//!   引数で openai に固定する([`crate::session::CODEX_PROVIDER`])。
+
+use crate::session::{Agent, CLAUDE_AUTH_VARS, CODEX_PROVIDER};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// 認証の種類
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Auth {
+    Subscription,
+    /// サブスクリプションでないもの。`fix` は次にすること
+    Other {
+        kind: String,
+        fix: String,
+    },
+    LoggedOut,
+    /// 確かめられなかった
+    Unknown(String),
+}
+
+impl Auth {
+    fn other(kind: &str, fix: impl Into<String>) -> Self {
+        Auth::Other { kind: kind.into(), fix: fix.into() }
+    }
+
+    /// サブスクリプションでなければ、立てない理由と、次にすること
+    pub fn refusal(&self, agent: Agent) -> Option<String> {
+        let name = agent.name();
+        let login = login_command(agent);
+        Some(match self {
+            Auth::Subscription => return None,
+            Auth::Other { kind, fix } => {
+                format!("{name} の認証がサブスクリプションでない(種類: {kind})。{fix}")
+            }
+            Auth::LoggedOut => format!("{name} にログインしていない。`{login}` でログインする"),
+            Auth::Unknown(why) => format!(
+                "{name} の認証の種類を確かめられない({why})。同じフォルダで `garenne auth check {name}` を流して確かめ、必要なら `{login}` でログインし直す"
+            ),
+        })
+    }
+}
+
+fn login_command(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "claude auth login",
+        Agent::Codex => "codex login",
+    }
+}
+
+/// CLI の答えを待つ長さ。画面が `garenne start` を待つ 10 秒より短くする
+fn time_limit() -> Duration {
+    let ms = std::env::var("GARENNE_AUTH_TIMEOUT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8000);
+    Duration::from_millis(ms)
+}
+
+/// `agent` を `env` と `cwd` で立てたときの認証の種類。`env` は、認証の変数を外したあとの、子に渡すもの
+pub fn check(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path) -> Auth {
+    let args: &[&str] = match agent {
+        Agent::Claude => {
+            match project_vars(cwd) {
+                Ok(None) => {}
+                Ok(Some((file, vars))) => {
+                    let vars = vars.join("・");
+                    return Auth::other(
+                        "プロジェクトの設定の env",
+                        format!("{} の env から {vars} を外す", file.display()),
+                    );
+                }
+                Err(why) => return Auth::Unknown(why),
+            }
+            &["auth", "status"]
+        }
+        Agent::Codex => &["-c", CODEX_PROVIDER, "login", "status"],
+    };
+    let mut cmd = Command::new(agent.name());
+    cmd.args(args).env_clear().envs(env).current_dir(cwd);
+    match ask(cmd, time_limit()) {
+        Ok(a) => match agent {
+            Agent::Claude => claude_answer(&a),
+            Agent::Codex => codex_answer(&a),
+        },
+        Err(why) => Auth::Unknown(why),
+    }
+}
+
+struct Answer {
+    ok: bool,
+    out: Vec<u8>,
+    err: Vec<u8>,
+}
+
+/// 答えとして読む長さの上限(これより長いものは、読めない答えになる)
+const MAX_ANSWER: u64 = 64 << 10;
+
+/// CLI を流して答えを受け取る。時間切れなら、子ごと止める
+fn ask(mut cmd: Command, limit: Duration) -> Result<Answer, String> {
+    let name = cmd.get_program().to_string_lossy().into_owned();
+    let until = Instant::now() + limit;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("{name} を流せない: {e}"))?;
+    let read = |from: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(f) = from {
+                let _ = f.take(MAX_ANSWER).read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        });
+        rx
+    };
+    let out = read(child.stdout.take().map(|s| Box::new(s) as _));
+    let err = read(child.stderr.take().map(|s| Box::new(s) as _));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => break None,
+        }
+    };
+    // 残った子も止める(管を持ち続けて、読み終わらないことが無いように)
+    crate::runner::kill_group(child.id());
+    let Some(status) = status else {
+        let _ = child.wait();
+        return Err(format!("{name} が {} 秒で答えない", limit.as_secs_f32()));
+    };
+    let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
+        rx.recv_timeout(Duration::from_secs(1)).map_err(|_| format!("{name} の答えを読み切れない"))
+    };
+    Ok(Answer { ok: status.success(), out: get(out)?, err: get(err)? })
+}
+
+/// `claude auth status` の答えのうち、種類の項目
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaudeStatus {
+    logged_in: bool,
+    auth_method: String,
+    api_provider: Option<String>,
+    api_key_source: Option<String>,
+    subscription_type: Option<String>,
+}
+
+fn claude_answer(a: &Answer) -> Auth {
+    let Ok(s) = serde_json::from_slice::<ClaudeStatus>(&a.out) else {
+        return Auth::Unknown("claude auth status の答えを読めない".into());
+    };
+    if !s.logged_in {
+        return Auth::LoggedOut;
+    }
+    let vars = || CLAUDE_AUTH_VARS.join("・");
+    match s.auth_method.as_str() {
+        "third_party" => Auth::other(
+            "ほかのプロバイダー(Bedrock・Vertex など)",
+            "Claude Code の設定の env から、CLAUDE_CODE_USE_ で始まる変数を外す",
+        ),
+        "api_key_helper" => Auth::other("apiKeyHelper", "Claude Code の設定から apiKeyHelper を外す"),
+        "api_key" => Auth::other(
+            "API キー",
+            "Claude Code の設定の env から ANTHROPIC_API_KEY を外す。Console でログインしているなら、`claude auth login` で claude.ai にログインし直す",
+        ),
+        "oauth_token" => Auth::other(
+            "環境変数のトークン",
+            "Claude Code の設定の env から ANTHROPIC_AUTH_TOKEN・CLAUDE_CODE_OAUTH_TOKEN を外す",
+        ),
+        "claude.ai" if s.api_key_source.is_some() => {
+            Auth::other("API キー", format!("Claude Code の設定から、apiKeyHelper と、env の {} を外す", vars()))
+        }
+        "claude.ai"
+            if a.ok
+                && s.api_provider.as_deref() == Some("firstParty")
+                && s.subscription_type.is_some_and(|t| !t.is_empty()) =>
+        {
+            Auth::Subscription
+        }
+        "claude.ai" => Auth::Unknown("claude.ai のログインだが、プランが分からない".into()),
+        // 知らない種類。答えの文字は出さない
+        _ => Auth::Unknown("claude auth status が知らない種類を答えた".into()),
+    }
+}
+
+/// `codex login status` は、決まった文を標準エラーに書く(警告などの行が混ざりうるので、行ごとに見る)
+fn codex_answer(a: &Answer) -> Auth {
+    let text = [&a.out[..], b"\n", &a.err[..]].concat();
+    let text = String::from_utf8_lossy(&text);
+    let has = |s: &str| text.lines().any(|l| l.trim().starts_with(s));
+    let relogin = "`codex login` で ChatGPT にログインし直す";
+    if has("API key configured") {
+        Auth::other("API キー", relogin)
+    } else if has("Not logged in") {
+        Auth::LoggedOut
+    } else if a.ok && text.lines().any(|l| l.trim() == "Logged in using ChatGPT") {
+        Auth::Subscription
+    } else if has("Logged in using ChatGPT") {
+        Auth::Unknown("codex login status が、ログインしていると答えたのに失敗で終わった".into())
+    } else if has("Logged in using") {
+        Auth::other("ChatGPT のログインでないもの", relogin)
+    } else {
+        Auth::Unknown("codex login status の答えを読めない".into())
+    }
+}
+
+/// `cwd` で立てた Claude Code が読む、プロジェクトの設定。共有のものは作業フォルダ、手元のものは作業フォルダ・
+/// リポジトリの根・(worktree なら)元のチェックアウトの根から読まれる(公式の文書の settings)
+fn project_settings(cwd: &Path) -> Result<Vec<PathBuf>, String> {
+    let local = ".claude/settings.local.json";
+    let mut files = vec![cwd.join(".claude/settings.json"), cwd.join(local)];
+    // リポジトリの外なら、作業フォルダのものだけ
+    if !cwd.ancestors().any(|d| d.join(".git").exists()) {
+        return Ok(files);
+    }
+    let git = |args: &[&str]| {
+        crate::worktree::git(cwd, args).map_err(|_| format!("{} のリポジトリの根が分からない", cwd.display()))
+    };
+    files.push(Path::new(&git(&["rev-parse", "--show-toplevel"])?).join(local));
+    // 一覧の最初は、いつも元のチェックアウト
+    if let Some(main) =
+        git(&["worktree", "list", "--porcelain"])?.lines().next().and_then(|l| l.strip_prefix("worktree "))
+    {
+        files.push(Path::new(main).join(local));
+    }
+    Ok(files)
+}
+
+/// プロジェクトの設定の `env` にある、認証の変数の名前。値は読み捨てる
+fn project_vars(cwd: &Path) -> Result<Option<(PathBuf, Vec<String>)>, String> {
+    #[derive(Deserialize)]
+    struct Settings {
+        env: Option<BTreeMap<String, serde::de::IgnoredAny>>,
+    }
+    for file in project_settings(cwd)? {
+        let text = match std::fs::read(&file) {
+            Ok(t) => t,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
+            Err(e) => return Err(format!("{} を読めない: {e}", file.display())),
+        };
+        let s: Settings =
+            serde_json::from_slice(&text).map_err(|_| format!("{} を JSON の設定として読めない", file.display()))?;
+        let vars: Vec<String> =
+            s.env.unwrap_or_default().into_keys().filter(|k| CLAUDE_AUTH_VARS.contains(&k.as_str())).collect();
+        if !vars.is_empty() {
+            return Ok(Some((file, vars)));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn claude(json: &str) -> Auth {
+        claude_answer(&Answer { ok: true, out: json.into(), err: Vec::new() })
+    }
+
+    fn codex(ok: bool, err: &str) -> Auth {
+        codex_answer(&Answer { ok, out: Vec::new(), err: err.into() })
+    }
+
+    fn kind(a: &Auth) -> &str {
+        match a {
+            Auth::Other { kind, .. } => kind,
+            _ => panic!("{a:?}"),
+        }
+    }
+
+    #[test]
+    fn claude_kinds() {
+        let sub = r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"a@example.com","subscriptionType":"max"}"#;
+        assert_eq!(claude(sub), Auth::Subscription);
+        // 失敗で終わったら、答えがサブスクリプションでも通さない
+        let failed = claude_answer(&Answer { ok: false, out: sub.into(), err: Vec::new() });
+        assert!(matches!(failed, Auth::Unknown(_)));
+        assert_eq!(claude(r#"{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}"#), Auth::LoggedOut);
+        for (method, want) in
+            [("api_key", "API キー"), ("api_key_helper", "apiKeyHelper"), ("oauth_token", "環境変数のトークン")]
+        {
+            let a = claude(&format!(r#"{{"loggedIn":true,"authMethod":"{method}","apiProvider":"firstParty"}}"#));
+            assert_eq!(kind(&a), want);
+        }
+        let a = claude(r#"{"loggedIn":true,"authMethod":"third_party","apiProvider":"bedrock"}"#);
+        assert!(kind(&a).contains("Bedrock"));
+        let a = claude(
+            r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max","apiKeySource":"x"}"#,
+        );
+        assert_eq!(kind(&a), "API キー");
+        // プランの無いログイン・知らない種類・読めない答えは、サブスクリプションとみなさない
+        for s in [
+            r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":null}"#,
+            r#"{"loggedIn":true,"authMethod":"sk-secret","apiProvider":"firstParty"}"#,
+            r#"{"loggedIn":"sk-secret"}"#,
+            "sk-secret",
+            "",
+        ] {
+            let a = claude(s);
+            assert!(matches!(a, Auth::Unknown(_)), "{s}: {a:?}");
+            // 答えの中身を、断る文に出さない
+            assert!(!a.refusal(Agent::Claude).unwrap().contains("sk-secret"));
+        }
+    }
+
+    #[test]
+    fn codex_kinds() {
+        assert_eq!(codex(true, "Logged in using ChatGPT\n"), Auth::Subscription);
+        assert_eq!(codex(true, "WARN 何か\nLogged in using ChatGPT\n"), Auth::Subscription);
+        assert!(matches!(codex(false, "Logged in using ChatGPT\n"), Auth::Unknown(_)));
+        assert_eq!(codex(false, "Not logged in\n"), Auth::LoggedOut);
+        let a = codex(true, "API key configured - sk-secret\nAuthentication is checked when you send a request.\n");
+        assert_eq!(kind(&a), "API キー");
+        assert!(!a.refusal(Agent::Codex).unwrap().contains("sk-secret"));
+        assert!(matches!(codex(true, "Logged in using access token\n"), Auth::Other { .. }));
+        assert!(matches!(codex(true, ""), Auth::Unknown(_)));
+    }
+
+    #[test]
+    fn ask_stops_at_the_limit_even_if_a_child_keeps_the_pipe() {
+        let sh = |s: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", s]);
+            c
+        };
+        let t = Instant::now();
+        assert!(ask(sh("sleep 30"), Duration::from_millis(200)).is_err_and(|e| e.contains("答えない")));
+        let a = ask(sh("sleep 30 & echo hi; echo no >&2; exit 3"), Duration::from_secs(20)).unwrap();
+        assert_eq!((a.ok, &a.out[..], &a.err[..]), (false, &b"hi\n"[..], &b"no\n"[..]));
+        assert!(t.elapsed() < Duration::from_secs(20));
+        assert!(ask(Command::new("/nonexistent/claude"), Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn project_settings_are_checked_by_name_only() {
+        let dir = std::env::temp_dir().join(format!("garenne-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (main, wt) = (dir.join("main"), dir.join("wt"));
+        for d in [&main, &wt] {
+            std::fs::create_dir_all(d.join(".claude")).unwrap();
+        }
+        assert_eq!(project_vars(&wt), Ok(None));
+        let shared = wt.join(".claude/settings.json");
+        // Claude Code の認証に使わない変数は構わない
+        std::fs::write(&shared, r#"{"env":{"OPENAI_API_KEY":"sk-secret","FOO":"1"},"model":"opus"}"#).unwrap();
+        assert_eq!(project_vars(&wt), Ok(None));
+        std::fs::write(&shared, r#"{"env":{"ANTHROPIC_API_KEY":"sk-secret"}}"#).unwrap();
+        assert_eq!(project_vars(&wt), Ok(Some((shared.clone(), vec!["ANTHROPIC_API_KEY".into()]))));
+        for broken in [r#"{"env":"sk-secret"}"#, "sk-secret"] {
+            std::fs::write(&shared, broken).unwrap();
+            assert!(project_vars(&wt).is_err_and(|e| !e.contains("sk-secret")));
+        }
+        std::fs::remove_file(&shared).unwrap();
+        // worktree では、元のチェックアウトの手元の設定も読まれる
+        let git = |d: &Path, a: &[&str]| crate::worktree::git(d, a).unwrap();
+        git(&main, &["init", "-q"]);
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        git(&main, &[&who[..], &["commit", "-q", "--allow-empty", "-m", "x"]].concat());
+        std::fs::remove_dir_all(&wt).unwrap();
+        git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+        assert_eq!(project_vars(&wt), Ok(None));
+        std::fs::write(main.join(".claude/settings.local.json"), r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"x"}}"#).unwrap();
+        assert_eq!(project_vars(&wt).unwrap().unwrap().1, ["ANTHROPIC_AUTH_TOKEN"]);
+        std::fs::create_dir(wt.join("sub")).unwrap();
+        assert!(project_vars(&wt.join("sub")).unwrap().is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

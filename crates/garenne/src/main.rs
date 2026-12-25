@@ -97,6 +97,11 @@ enum Cmd {
         /// 最初のプロンプト
         prompt: Vec<String>,
     },
+    /// エージェントの認証の種類を確かめる(立てる前に本体がするのと同じ)
+    Auth {
+        #[command(subcommand)]
+        cmd: AuthCmd,
+    },
     /// タスク:worktree の枠とブランチを用意して、その中にリードのセッションを立てる
     Task {
         #[command(subcommand)]
@@ -189,6 +194,18 @@ enum Cmd {
         output: std::path::PathBuf,
         #[arg(last = true, required = true)]
         argv: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuthCmd {
+    /// サブスクリプションで動くかを確かめる。そうでなければ、理由と次にすることを出して失敗で終わる
+    Check {
+        #[arg(value_enum)]
+        agent: garenne::session::Agent,
+        /// 作業フォルダ(既定は今のフォルダ。プロジェクトの設定も見る)
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
     },
 }
 
@@ -845,6 +862,18 @@ async fn run() -> Result<()> {
             }
             eprintln!("garenne: {id} を立てた");
             attach_to(&sock, &id).await
+        }
+        Cmd::Auth { cmd: AuthCmd::Check { agent, cwd } } => {
+            let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
+            let env =
+                std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+            let mut env = garenne::session::clean_env(&env);
+            env.insert("PWD".into(), cwd.to_string_lossy().into_owned());
+            if let Some(why) = garenne::auth::check(agent, &env, &cwd).refusal(agent) {
+                anyhow::bail!("{why}");
+            }
+            println!("{}: サブスクリプション", agent.name());
+            Ok(())
         }
         Cmd::Task { cmd } => task_cmd(&sock, cmd).await,
         Cmd::Asks { task, json } => {
