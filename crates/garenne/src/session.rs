@@ -540,8 +540,9 @@ pub fn claim_garenne(data: &Path, exe: &Path) -> Result<()> {
 const CURRENT_GARENNE: &str = "current-garenne";
 
 /// 本体を立てる garenne:画面が決めた今の garenne([`current_garenne`])の口の版が、呼んだ garenne と同じか新しければ
-/// それ(更新したあとに、古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように)。呼んだ方が新しい
-/// (`nix run` で立てた、など)か、今の garenne が無ければ None(呼んだ garenne で立てる)
+/// それ(更新したあとに、古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように。そのときの呼び手の
+/// 頼みは断られるが、画面とそのセッションは使える)。口の版が同じなら、呼び手の中身が新しくても画面の版を使う。
+/// 呼んだ方の口の版が新しい(`nix run` で立てた、など)か、今の garenne が無ければ None(呼んだ garenne で立てる)
 pub fn garenne_for_core(data: &Path) -> Option<PathBuf> {
     let v: u32 = std::fs::read_to_string(data.join(format!("{CURRENT_GARENNE}.v"))).ok()?.trim().parse().ok()?;
     if v < crate::proto::VERSION {
