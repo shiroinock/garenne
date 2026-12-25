@@ -20,7 +20,11 @@ pub struct Flow {
     /// 段ごとの落ちた回数(やり直しを頼まれたら、その段は 0 に戻す)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub failures: BTreeMap<String, u32>,
-    /// 動かした段(動かした順。番号は 1 から)
+    /// 前のワークフローまでに使った番号(番号はタスクの中で通しにする。始め直したあとに遅れて届いた `flow done` が、
+    /// 新しい回を終わらせないように)
+    #[serde(default)]
+    pub base: u32,
+    /// 動かした段(動かした順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<StepRun>,
 }
@@ -47,6 +51,8 @@ pub enum RunResult {
     Failed,
     /// 本体が止まった・やめたので、終わりまで動かなかった
     Interrupted,
+    /// 0 で終わったが、流しているあいだに worktree が変わったので、どの commit で通ったとも言えない
+    Void,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,7 +74,7 @@ pub struct StepRun {
     pub output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// 流しているコマンドの PID と、立った時刻(本体が落ちたあと、残ったものを止めるため)
+    /// コマンドの見張り役の PID と、立った時刻(本体が落ちたあと、流し直す前に、いなくなるのを待つため)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proc: Option<(u32, u64)>,
 }
@@ -127,8 +133,16 @@ pub enum FlowEvent {
 /// 出来事を当てる
 pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
     if let FlowEvent::Started { name, def, first } = ev {
-        *flow =
-            Some(Flow { name, def, at: first, status: FlowStatus::Ready, failures: BTreeMap::new(), runs: Vec::new() });
+        let base = flow.as_ref().map_or(0, |f| f.next_run() - 1);
+        *flow = Some(Flow {
+            name,
+            def,
+            at: first,
+            status: FlowStatus::Ready,
+            failures: BTreeMap::new(),
+            base,
+            runs: Vec::new(),
+        });
         return;
     }
     let Some(f) = flow else { return };
@@ -185,7 +199,10 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 Next::Finish => FlowStatus::Done { told: false },
             };
         }
-        FlowEvent::Asked { reason } => f.status = FlowStatus::Asking { reason, told: false },
+        FlowEvent::Asked { reason } => {
+            interrupt(f);
+            f.status = FlowStatus::Asking { reason, told: false };
+        }
         FlowEvent::Told => match &mut f.status {
             FlowStatus::Asking { told, .. } | FlowStatus::Done { told } => *told = true,
             _ => {}
@@ -204,7 +221,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
 /// 本体が次にすること
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// エージェントの段を始める(リードに知らせて、`flow done` を待つ)
+    /// エージェントの段を始める(リードに知らせて、`garenne task flow done` を待つ)
     Agent,
     /// コマンドを流す
     Script(Vec<String>),
@@ -221,7 +238,7 @@ impl Flow {
     }
 
     pub fn next_run(&self) -> u32 {
-        self.runs.last().map_or(0, |r| r.n) + 1
+        self.runs.last().map_or(self.base, |r| r.n) + 1
     }
 
     /// 次にすること。待つだけなら None
@@ -365,6 +382,9 @@ mod tests {
         assert_eq!(r, [(1, Some(RunResult::Passed)), (2, Some(RunResult::Interrupted)), (3, None)]);
         // 途中で止まったものは、落ちた回数に入れない
         assert!(s.f().failures.is_empty());
+        // 流し直さずに聞くときも、動かしているままに見せない
+        s.ev(FlowEvent::Asked { reason: "x".into() });
+        assert_eq!(s.f().runs[2].result, Some(RunResult::Interrupted));
     }
 
     #[test]
@@ -374,6 +394,9 @@ mod tests {
         s.ev(FlowEvent::Stopped);
         assert_eq!((s.f().action(), s.f().active()), (None, false));
         assert_eq!(s.f().runs[0].result, Some(RunResult::Interrupted));
+        // 始め直しても、番号は続きから
+        s.ev(FlowEvent::Started { name: "x".into(), def: DEF.into(), first: "impl".into() });
+        assert_eq!((s.f().runs.len(), s.run()), (0, 2));
     }
 
     #[test]

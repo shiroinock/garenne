@@ -1255,20 +1255,16 @@ async fn flow_act(
     use crate::proto::TaskAct;
     let id = t.id.clone();
     match act {
-        TaskAct::FlowStart { workflow } => {
-            let ev = tokio::task::spawn_blocking(move || -> Result<FlowEvent> {
-                let (def, wf) =
-                    crate::workflow::load_text(crate::workflow::user_dir().as_deref(), &workflow)?;
-                let not_yet = crate::flow::unsupported(&wf);
-                if !not_yet.is_empty() {
-                    bail!(
-                        "ワークフロー {workflow} には、まだ動かせない段がある: {}(今動かせるのは agent と、run の script だけ)",
-                        not_yet.join("・")
-                    );
-                }
-                Ok(FlowEvent::Started { name: workflow, def, first: wf.steps[0].id.clone() })
-            })
-            .await??;
+        TaskAct::FlowStart { name, def } => {
+            let wf = crate::workflow::parse(&def).with_context(|| format!("ワークフロー {name} が使えない"))?;
+            let not_yet = crate::flow::unsupported(&wf);
+            if !not_yet.is_empty() {
+                bail!(
+                    "ワークフロー {name} には、まだ動かせない段がある: {}(今動かせるのは agent と、run の script だけ)",
+                    not_yet.join("・")
+                );
+            }
+            let ev = FlowEvent::Started { name, def, first: wf.steps[0].id.clone() };
             with_tasks(core, move |t| {
                 t.flow(&id, |t| match &t.flow {
                     Some(f) if f.active() => {
@@ -1279,7 +1275,7 @@ async fn flow_act(
             })
             .await
         }
-        TaskAct::FlowDone { step } => {
+        TaskAct::FlowDone { run } => {
             let dir = PathBuf::from(&t.worktree);
             let head = tokio::task::spawn_blocking(move || clean_head(&dir)).await??.map_err(|dirty| {
                 anyhow::anyhow!("コミットしていない変更がある。コミットするか捨ててから、もう一度頼む:\n{dirty}")
@@ -1293,7 +1289,7 @@ async fn flow_act(
                         .iter()
                         .any(|s| s.id == f.at && matches!(s.kind, crate::workflow::StepKind::Agent { .. }));
                     match f.status {
-                        FlowStatus::Running { run } if agent && f.at == step => Ok(Some(FlowEvent::Ended {
+                        FlowStatus::Running { run: now } if agent && now == run => Ok(Some(FlowEvent::Ended {
                             n: run,
                             result: RunResult::Passed,
                             head: Some(head),
@@ -1303,7 +1299,7 @@ async fn flow_act(
                             next: f.after(&wf, true),
                         })),
                         _ => bail!(
-                            "段 {step} の終わりを待っていない(今は段 {}。`garenne task show {}` で見る)",
+                            "{run} 番のエージェントの段の終わりを待っていない(今は段 {}。`garenne task show {}` で見る)",
                             f.at,
                             t.id
                         ),
@@ -1313,10 +1309,19 @@ async fn flow_act(
             .await
         }
         TaskAct::FlowRetry => {
+            let c = core.clone();
             with_tasks(core, move |t| {
-                t.flow(&id, |t| match t.flow.as_ref().map(|f| &f.status) {
-                    Some(FlowStatus::Asking { .. }) => Ok(Some(FlowEvent::Retried)),
-                    _ => bail!("やり直せるのは、止まって答えを待っているワークフローだけ"),
+                t.flow(&id, |t| {
+                    let f = t.flow.as_ref().context("ワークフローを進めていない")?;
+                    if matches!(f.status, FlowStatus::Asking { .. }) {
+                        return Ok(Some(FlowEvent::Retried));
+                    }
+                    // 記録を書けない・知らせられないで止まったもの(することが残っているのに、進める作業がいない)は、
+                    // 続きから進める。`flows` の鍵は、ほかでは `tasks` より先に取るので、ここでは待たずに見る
+                    if f.action().is_some() && c.flows.try_lock().is_ok_and(|w| !w.contains(&t.id)) {
+                        return Ok(None);
+                    }
+                    bail!("やり直せるのは、止まって答えを待っているワークフローだけ")
                 })
             })
             .await
@@ -1336,7 +1341,8 @@ async fn flow_act(
 
 /// worktree の今の commit。コミットしていない変更(無視していないファイルを含む)があれば、その一覧を Err に入れて返す
 fn clean_head(dir: &Path) -> Result<std::result::Result<String, String>> {
-    let dirty = crate::worktree::git(dir, &["status", "--porcelain"])?;
+    // 人の設定(status.showUntrackedFiles)に左右されずに、新しいファイルも見る
+    let dirty = crate::worktree::git(dir, &["status", "--porcelain", "--untracked-files=all"])?;
     if !dirty.is_empty() {
         let mut lines: Vec<&str> = dirty.lines().take(20).collect();
         if dirty.lines().count() > lines.len() {
@@ -1381,29 +1387,59 @@ fn kick_flow(core: &Arc<Core>, id: String) {
             .await;
             let Ok(Some((t, action))) = next else { return };
             let telling = action == crate::flow::Action::Tell;
-            let Err(e) = flow_step(&core, &t, action).await else { continue };
-            eprintln!("garenne: タスク {id} のワークフローを進められない: {e:#}");
-            // 止まって聞く形にする(やめられていれば書かない)。それも書けなければ諦める(次に頼まれたときか、本体が
-            // 立ち上がったときに、続きから進める)
-            let (i, why) = (id.clone(), format!("段を進められない: {e:#}"));
-            let asked = with_tasks(&core, move |t| {
-                t.flow(&i, |t| {
-                    use crate::flow::FlowStatus::{Ready, Running};
-                    let going = t.flow.as_ref().is_some_and(|f| matches!(f.status, Ready | Running { .. }));
-                    Ok(going.then_some(crate::flow::FlowEvent::Asked { reason: why }))
+            let failed = match flow_step(&core, &t, action).await {
+                Ok(true) => continue,
+                Ok(false) => None,
+                Err(e) => Some(e),
+            };
+            if let Some(e) = failed {
+                eprintln!("garenne: タスク {id} のワークフローを進められない: {e:#}");
+                // 止まって聞く形にする(やめられていれば書かない)
+                let (i, why) = (id.clone(), format!("段を進められない: {e:#}"));
+                let asked = with_tasks(&core, move |t| {
+                    t.flow(&i, |t| {
+                        use crate::flow::FlowStatus::{Ready, Running};
+                        let going = t.flow.as_ref().is_some_and(|f| matches!(f.status, Ready | Running { .. }));
+                        Ok(going.then_some(crate::flow::FlowEvent::Asked { reason: why }))
+                    })
                 })
+                .await;
+                if !telling && asked.is_ok() {
+                    continue;
+                }
+            }
+            // 知らせる先がいないか、記録を書けない。様子が変わっていなければ抜けて、見張りの次の回か、
+            // `garenne task flow retry` で続きから進める
+            let (c, i) = (core.clone(), id.clone());
+            let left = tokio::task::spawn_blocking(move || {
+                let mut flows = c.flows.lock().unwrap_or_else(|e| e.into_inner());
+                let tasks = c.tasks.lock().unwrap_or_else(|e| e.into_inner());
+                let same = tasks.get(&i).is_none_or(|now| now.closed || now.flow == t.flow);
+                if same {
+                    flows.remove(&i);
+                }
+                same
             })
             .await;
-            if telling || asked.is_err() {
-                core.flows.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            if left.unwrap_or(true) {
                 return;
             }
         }
     });
 }
 
-/// ワークフローを1つ進める
-async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action: crate::flow::Action) -> Result<()> {
+/// 記録した見張り役(PID と立った時刻)が、もう動いていないか
+fn supervisor_gone(pid: u32, start: u64) -> bool {
+    if process_start(pid) != Some(start) {
+        return true;
+    }
+    // 回収されていないだけなら、もう動いていない(コンテナなどで、親のいない子を回収するものがいないとき)
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')))
+}
+
+/// ワークフローを1つ進める。知らせる先がいない・知らせられないので進めなかったら false
+async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action: crate::flow::Action) -> Result<bool> {
     use crate::flow::{Action, FlowEvent, FlowStatus, Next, RunResult};
     use crate::proto::Kind;
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
@@ -1414,7 +1450,7 @@ async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action: crate::fl
         with_tasks(core, move |t| t.flow(&id, |t| Ok((t.flow.as_ref() == Some(&seen)).then_some(ev))))
     };
     match action {
-        Action::Ask(reason) => write(FlowEvent::Asked { reason }).await.map(drop),
+        Action::Ask(reason) => write(FlowEvent::Asked { reason }).await.map(|_| true),
         Action::Tell => {
             let (kind, body) = match &f.status {
                 FlowStatus::Asking { reason, .. } => (
@@ -1427,39 +1463,47 @@ async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action: crate::fl
                 ),
                 _ => (Kind::Info, format!("タスク {id} のワークフロー {} が、最後まで済んだ。", f.name)),
             };
-            if let Some(to) = contact(core, t).await {
-                tell(core, t, &to, kind, body).await;
+            // 知らせられなければ、知らせたことにしない(見張りの次の回に、もう一度知らせる)
+            let Some(to) = contact(core, t).await else { return Ok(false) };
+            if !tell(core, t, &to, kind, body).await {
+                return Ok(false);
             }
-            // 知らせる先がいなくても、知らせたことにする(同じことを試し続けない。`garenne task show` には残る)
-            write(FlowEvent::Told).await.map(drop)
+            write(FlowEvent::Told).await.map(|_| true)
         }
         Action::Agent => {
             let d = dir.clone();
             let head = tokio::task::spawn_blocking(move || crate::worktree::git(&d, &["rev-parse", "HEAD"])).await??;
-            // 先に知らせてから記録する(あいだに本体が落ちたら、もう一度知らせる。知らせないまま待つことが無いように)
+            // 先に知らせてから記録する(知らせられなければ始めず、見張りの次の回に知らせる。あいだに本体が落ちたら、
+            // もう一度知らせる。知らせないまま待つことが無いように)
+            let n = f.next_run();
             let body = format!(
-                "タスク {id} のワークフロー {}:段 {at} の番。{}終わったら、変更をコミットして `garenne task flow done {at} --task {id}` で次の段に進める。",
+                "タスク {id} のワークフロー {}:段 {at} の番({n} 番)。{}終わったら、変更をコミットして `garenne task flow done {n} --task {id}` で次の段に進める。",
                 f.name,
                 log_hint(f, &id)
             );
-            if let Some(to) = contact(core, t).await {
-                tell(core, t, &to, Kind::Info, body).await;
+            let Some(to) = contact(core, t).await else { return Ok(false) };
+            if !tell(core, t, &to, Kind::Info, body).await {
+                return Ok(false);
             }
-            write(FlowEvent::Run { n: f.next_run(), head }).await.map(drop)
+            write(FlowEvent::Run { n, head }).await.map(|_| true)
         }
         Action::Script(argv) => {
-            // 前の本体が流していたものが残っていれば止める(同じ worktree で2つ動かさないように)
-            if let Some((pid, start)) = f.runs.last().filter(|r| r.result.is_none()).and_then(|r| r.proc)
-                && process_start(pid) == Some(start)
-            {
-                crate::runner::kill_group(pid);
+            // 前の本体が立てた見張り役が、コマンドを止めて終わるのを待つ(同じ worktree で2つ動かさないように)
+            if let Some((pid, start)) = f.runs.last().and_then(|r| r.proc) {
+                let until = tokio::time::Instant::now() + Duration::from_secs(10);
+                while !supervisor_gone(pid, start) {
+                    if tokio::time::Instant::now() >= until {
+                        bail!("前に流したコマンドの見張り役(PID {pid})が終わらない");
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
             }
             let d = dir.clone();
             let head = match tokio::task::spawn_blocking(move || clean_head(&d)).await?? {
                 Ok(h) => h,
                 Err(dirty) => {
                     let reason = format!("コミットしていない変更があるので、段を流せない:\n{dirty}\n");
-                    return write(FlowEvent::Asked { reason }).await.map(drop);
+                    return write(FlowEvent::Asked { reason }).await.map(|_| true);
                 }
             };
             let n = f.next_run();
@@ -1471,26 +1515,28 @@ async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action: crate::fl
                 })
             };
             if !current(Some(&started)) {
-                return Ok(());
+                return Ok(true);
             }
             let (c, id2) = (core.clone(), id.clone());
             let (ended, output) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let tmp = c.data_dir.join("blobs/tmp");
                 garenne_pty::create_private_dir(&tmp)?;
                 let file = tmp.join(format!("{id2}-{n}"));
-                let mut cmd = std::process::Command::new(&argv[0]);
-                cmd.args(&argv[1..])
+                let mut cmd = std::process::Command::new(std::env::current_exe()?);
+                cmd.arg("step-run")
+                    .arg("--output")
+                    .arg(&file)
+                    .arg("--")
+                    .args(&argv)
                     .current_dir(&dir)
                     .env("PWD", &dir)
-                    .env(crate::task::TASK_ENV, &id2)
-                    .env_remove(crate::SESSION_ENV);
+                    .env(crate::task::TASK_ENV, &id2);
                 let lock = || c.tasks.lock().unwrap_or_else(|e| e.into_inner());
                 let ended = crate::runner::run(
                     cmd,
-                    &file,
                     step_timeout(),
                     |pid| {
-                        // 書けなくても流し続ける(本体が落ちたときに、残ったものを止められないだけ)
+                        // 書けなくても流し続ける(本体が落ちれば見張り役が止める。次の本体が、それを待てないだけ)
                         if let Some(start) = process_start(pid)
                             && let Err(e) =
                                 lock().flow(&id2, |t| Ok(current(Some(t)).then_some(FlowEvent::Proc { n, pid, start })))
@@ -1506,47 +1552,61 @@ async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action: crate::fl
             })
             .await??;
             use crate::runner::Ended;
-            let (passed, exit, note) = match &ended {
-                Ok(Ended::Cancelled) => return Ok(()),
-                Ok(Ended::Exit(c)) => (*c == 0, Some(*c), None),
+            let mut unstarted = false;
+            let (passed, exit, note) = match ended {
+                Ok(Ended::Cancelled) => return Ok(true),
+                Ok(Ended::Exit(c)) => (c == 0, Some(c), None),
                 Ok(Ended::Signal(s)) => (false, None, Some(format!("シグナル {s} で終わった"))),
                 Ok(Ended::TimedOut) => {
-                    (false, None, Some(format!("{} 秒で終わらないので止めた", step_timeout().as_secs())))
+                    (false, None, Some(format!("{} 秒で終わらないので止めた", step_timeout().as_secs_f32())))
                 }
                 Ok(Ended::TooMuchOutput) => (false, None, Some("出力が多すぎるので止めた".into())),
-                Err(e) => (false, None, Some(format!("{e:#}"))),
+                Ok(Ended::NotStarted(why)) => {
+                    unstarted = true;
+                    (false, None, Some(why))
+                }
+                Err(e) => {
+                    unstarted = true;
+                    (false, None, Some(format!("{e:#}")))
+                }
             };
             let (output, lost) = match output {
                 Ok(o) => (Some(o), None),
                 Err(e) => (None, Some(format!("出力を残せない: {e:#}"))),
             };
             let d = PathBuf::from(&t.worktree);
-            let after = tokio::task::spawn_blocking(move || crate::worktree::git(&d, &["rev-parse", "HEAD"])).await??;
+            // 流しているあいだに変わっていれば、記録した commit で通ったとは言えない
+            let moved = match tokio::task::spawn_blocking(move || clean_head(&d)).await? {
+                Ok(Ok(now)) if now == head => None,
+                Ok(Ok(now)) => Some(format!("流しているあいだに head が {head} から {now} に進んだ")),
+                Ok(Err(dirty)) => Some(format!("流しているあいだに、コミットしていない変更ができた:\n{dirty}\n")),
+                Err(e) => Some(format!("worktree の様子を確かめられない: {e:#}")),
+            };
             let wf = crate::workflow::parse(&f.def)?;
-            let unstarted = ended.is_err();
             with_tasks(core, move |t| {
                 t.flow(&id, |t| {
                     if !current(Some(t)) {
                         return Ok(None);
                     }
                     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
-                    let next = if unstarted {
+                    let (result, next) = match moved {
                         // 流せないもの(コマンドが無い、など)は、直しに戻しても同じなので聞く
-                        Next::Ask {
-                            reason: format!("段 {} のコマンドを流せない: {}", f.at, note.as_deref().unwrap_or("")),
+                        _ if unstarted => {
+                            let why = note.as_deref().unwrap_or("");
+                            let reason = format!("段 {} のコマンドを流せない: {why}", f.at);
+                            (RunResult::Failed, Next::Ask { reason })
                         }
-                    } else if passed && after != head {
-                        // 通ったのは前の commit なので、通ったとは言えない
-                        Next::Ask {
-                            reason: format!("段 {} を流しているあいだに、head が {head} から {after} に進んだ", f.at),
+                        Some(moved) if passed => {
+                            let reason = format!("段 {} のコマンドは 0 で終わったが、{moved}", f.at);
+                            (RunResult::Void, Next::Ask { reason })
                         }
-                    } else {
-                        f.after(&wf, passed)
+                        _ if passed => (RunResult::Passed, f.after(&wf, true)),
+                        _ => (RunResult::Failed, f.after(&wf, false)),
                     };
                     let note = [note, lost].into_iter().flatten().collect::<Vec<_>>().join("。");
                     Ok(Some(FlowEvent::Ended {
                         n,
-                        result: if passed { RunResult::Passed } else { RunResult::Failed },
+                        result,
                         head: None,
                         exit,
                         output,
@@ -1556,7 +1616,7 @@ async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action: crate::fl
                 })
             })
             .await
-            .map(drop)
+            .map(|_| true)
         }
     }
 }
@@ -1654,6 +1714,18 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
     let blockers = t.blockers();
     if !blockers.is_empty() {
         bail!("タスク {id} はまだ片付けられない:\n- {}", blockers.join("\n- "));
+    }
+    // やめたばかりのワークフローのコマンドが止まるのを待つ(枠の鍵を持っているので、新しくは始まらない)
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    while core.flows.lock().unwrap_or_else(|e| e.into_inner()).contains(id) {
+        if tokio::time::Instant::now() >= until {
+            const WHY: &str = "ワークフローのコマンドが、まだ止まっていない";
+            if auto {
+                return Err(Transient(WHY, String::new()).into());
+            }
+            bail!("タスク {id} の{WHY}。少し待って、もう一度頼む");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let left = leftovers_of(&t, remotes).await?;
     let stranded = t.stranded();
@@ -1801,6 +1873,14 @@ async fn watch_tasks(core: Arc<Core>, every: Duration) {
     let mut told = Told::new();
     loop {
         tokio::time::sleep(every).await;
+        // することが残っているのに止まっているワークフロー(知らせる先がいなかった、記録を書けなかった)を進める
+        let stuck = with_tasks(&core, |t| {
+            let has = |t: &&crate::task::TaskRec| !t.closed && t.flow.as_ref().is_some_and(|f| f.action().is_some());
+            Ok(t.all().filter(has).map(|t| t.id.clone()).collect::<Vec<_>>())
+        });
+        for id in stuck.await.unwrap_or_default() {
+            kick_flow(&core, id);
+        }
         let open = match with_tasks(&core, |t| {
             Ok(t.all().filter(|t| !t.closed && (!t.prs.is_empty() || t.done)).cloned().collect::<Vec<_>>())
         })
@@ -2150,9 +2230,10 @@ fn load_tasks(data: &Path, sessions: &Arc<Mutex<crate::session::Sessions>>) -> R
                 })
                 .max_by_key(|r| r.started_ms)
                 .cloned();
-            // 終わりにしてよいのは、PR の予定も決定も完了の印も無く、記録のあるセッションがリードのほかにいないもの
+            // 終わりにしてよいのは、PR の予定もワークフローも決定も完了の印も無く、記録のあるセッションがリードのほかにいないもの
             // (枠に手が付いていないかは、本体が立ち上がってから git で確かめる)
             let fresh = t.prs.is_empty()
+                && t.flow.is_none()
                 && t.decisions.is_empty()
                 && !t.done
                 && t.sessions.iter().all(|m| t.lead.as_deref() == Some(m.as_str()) || s.get(m).is_none());

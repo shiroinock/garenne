@@ -165,6 +165,15 @@ enum Cmd {
     /// PTY の持ち手として動く(試験で、garenne-pty の代わりに使う)
     #[command(hide = true)]
     PtyServe,
+    /// ワークフローの段のコマンドを、見張りながら流す(本体が使う)
+    #[command(hide = true)]
+    StepRun {
+        /// 出力を書くファイル
+        #[arg(long)]
+        output: std::path::PathBuf,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -291,9 +300,10 @@ enum FlowCmd {
         #[arg(long)]
         task: Option<String>,
     },
-    /// エージェントの段 `step` が終わった。変更はコミットしておく
+    /// エージェントの段が終わった。変更はコミットしておく
     Done {
-        step: String,
+        /// 動かした番号(段の番の知らせと、`garenne task show` に出る)
+        n: u32,
         #[arg(long)]
         task: Option<String>,
     },
@@ -512,6 +522,7 @@ async fn run() -> Result<()> {
     match &cli.cmd {
         Cmd::Serve => return server::serve(&sock, data).await,
         Cmd::PtyServe => return garenne_pty::server::serve(&garenne_pty::socket_path()).await,
+        Cmd::StepRun { output, argv } => return garenne::runner::supervisor_main(output, argv),
         Cmd::ShellSetup { current } => {
             let exe = std::env::current_exe()?;
             // 今のものにできなくても、ペインのラッパーは用意する(画面は、失敗するとシェルに何も足さないので)
@@ -646,6 +657,7 @@ async fn run() -> Result<()> {
         | Cmd::ShellSetup { .. }
         | Cmd::RestartStaleCore
         | Cmd::Workflow { .. }
+        | Cmd::StepRun { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
             // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が
@@ -1013,8 +1025,12 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Flow { cmd } => {
             use garenne::proto::TaskAct;
             let (id, act) = match cmd {
-                FlowCmd::Start { workflow, task } => (task, TaskAct::FlowStart { workflow }),
-                FlowCmd::Done { step, task } => (task, TaskAct::FlowDone { step }),
+                FlowCmd::Start { workflow, task } => {
+                    use garenne::workflow::{load_text, user_dir};
+                    let (def, _) = load_text(user_dir().as_deref(), &workflow)?;
+                    (task, TaskAct::FlowStart { name: workflow, def })
+                }
+                FlowCmd::Done { n, task } => (task, TaskAct::FlowDone { run: n }),
                 FlowCmd::Retry { task } => (task, TaskAct::FlowRetry),
                 FlowCmd::Stop { task } => (task, TaskAct::FlowStop),
                 FlowCmd::Log { n, task } => {
@@ -1163,6 +1179,7 @@ fn print_flow(t: &garenne::task::TaskRec) {
             Some(RunResult::Passed) => "通った",
             Some(RunResult::Failed) => "落ちた",
             Some(RunResult::Interrupted) => "途中で止まった",
+            Some(RunResult::Void) => "通ったと言えない",
         };
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();

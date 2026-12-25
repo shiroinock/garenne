@@ -566,14 +566,17 @@ impl TaskRec {
     /// PR の状態からみて、まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
     pub fn blockers(&self) -> Vec<String> {
         let id = &self.id;
-        // 流しているコマンドは、この枠を使っている
-        let running =
-            self.flow.as_ref().filter(|f| f.runs.last().is_some_and(|r| r.result.is_none() && r.proc.is_some()));
-        let mut why: Vec<String> = running
+        // 進めているワークフローは、この枠とリードを使う(待っている・聞いているあいだも)
+        let mut why: Vec<String> = self
+            .flow
+            .iter()
+            .filter(|f| f.active())
             .map(|f| {
-                format!("ワークフローの段 {} を流している(待つか、`garenne task flow stop --task {id}` でやめる)", f.at)
+                format!(
+                    "ワークフロー {} を進めている(段 {}。やめるなら `garenne task flow stop --task {id}`)",
+                    f.name, f.at
+                )
             })
-            .into_iter()
             .collect();
         if self.prs.is_empty() {
             if !self.done {
