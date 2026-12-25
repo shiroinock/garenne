@@ -515,62 +515,61 @@ pub fn agent_args(
 
 /// `garenne` だけを置いたフォルダ(`<データの置き場>/bin`)を用意して返す。子の PATH の先頭に置く
 /// (本体のあるフォルダを置くと、Nix のプロファイルのような共用のフォルダで、ほかのコマンドまで先に来るので)。
-/// 中の `garenne` は「今の garenne」で、本体もこれで立てる([`current_garenne`])。差し替えるのは画面だけ
-/// ([`claim_garenne_bin`])で、ここでは、まだ無いか、指す先が消えたときだけ `exe` を指させる(古い版のラッパーや
-/// 本体が、新しい版を指していたのを古い版に戻さないように)
+/// 中の `garenne` は、画面が決めた今の garenne([`current_garenne`])があればそれを、無ければ `exe` を指す
+/// (古い版のラッパーや本体が、画面の決めた新しい版を古い版に戻さないように)
 pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
-    link_garenne_bin(data, exe, false)
-}
-
-/// `<データの置き場>/bin/garenne` を `exe` に差し替える(画面が、自分の使う garenne を今のものにする)
-pub fn claim_garenne_bin(data: &Path, exe: &Path) -> Result<PathBuf> {
-    link_garenne_bin(data, exe, true)
-}
-
-fn link_garenne_bin(data: &Path, exe: &Path, claim: bool) -> Result<PathBuf> {
+    let target = match current_garenne(data) {
+        Some(p) => p,
+        None => exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf()),
+    };
     let dir = data.join("bin");
     garenne_pty::create_private_dir(&dir)?;
-    let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
-    let link = dir.join("garenne");
-    if std::fs::read_link(&link).ok().as_deref() == Some(target.as_path()) {
-        return Ok(dir);
-    }
-    if !claim {
-        // まだ無ければ、その場で作る(作るあいだに画面が今のものを置いていれば、上書きせずにそちらを使う)
-        match std::os::unix::fs::symlink(&target, &link) {
-            Ok(()) => return Ok(dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    if claim || current_garenne(data).is_none() {
-        let tmp = dir.join(format!(".garenne.{}", std::process::id()));
-        let _ = std::fs::remove_file(&tmp);
-        std::os::unix::fs::symlink(&target, &tmp)?;
-        std::fs::rename(&tmp, &link)?;
-    }
+    relink(&dir.join("garenne"), &target)?;
     Ok(dir)
 }
 
-/// 今の garenne(`<データの置き場>/bin/garenne` が指す先)。無いか、指す先が消えた・実行できないときは None。
-/// データの置き場・`bin`・リンクが自分の持ち物で、`bin` までほかの人が書けないときだけ使う(ほかのユーザーが先に
-/// 作った置き場の、その人が指したものを立てないように)
+/// `exe` を今の garenne にする(包んだ画面が、自分の garenne を)。印は `<データの置き場>/current-garenne` に置き、
+/// 本体を立てるのも([`current_garenne`])、セッションの PATH もそれを使う
+pub fn claim_garenne_bin(data: &Path, exe: &Path) -> Result<PathBuf> {
+    let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    garenne_pty::create_private_dir(data)?;
+    relink(&data.join(CURRENT_GARENNE), &target)?;
+    garenne_bin_dir(data, exe)
+}
+
+const CURRENT_GARENNE: &str = "current-garenne";
+
+/// `link` を `target` を指すリンクにする(同じなら触らない。差し替えは入れ替えで、途中の形を見せない)
+fn relink(link: &Path, target: &Path) -> Result<()> {
+    if std::fs::read_link(link).ok().as_deref() == Some(target) {
+        return Ok(());
+    }
+    let dir = link.parent().context("リンクの置き場が無い")?;
+    let tmp = dir.join(format!(".garenne.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(target, &tmp)?;
+    std::fs::rename(&tmp, link)?;
+    Ok(())
+}
+
+/// 画面が決めた今の garenne(`<データの置き場>/current-garenne` が指す先)。無いか、指す先が消えた・実行できない
+/// ときは None。データの置き場とリンクが自分の持ち物で、置き場をほかの人が書けず、指す先とそのフォルダが自分か root
+/// の持ち物で(Nix の store のものは root の持ち物)、ほかの人が書けないときだけ使う(ほかのユーザーが先に作った置き場の、
+/// その人が指したものを立てないように)
 pub fn current_garenne(data: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let me = unsafe { libc::getuid() };
-    let bin = data.join("bin");
-    let link = bin.join("garenne");
-    for (p, dir) in [(data, true), (bin.as_path(), true), (link.as_path(), false)] {
-        let m = std::fs::symlink_metadata(p).ok()?;
-        if m.uid() != me || (dir && (!m.is_dir() || m.mode() & 0o022 != 0)) {
-            return None;
-        }
+    let link = data.join(CURRENT_GARENNE);
+    let d = std::fs::symlink_metadata(data).ok()?;
+    let l = std::fs::symlink_metadata(&link).ok()?;
+    if d.uid() != me || !d.is_dir() || d.mode() & 0o022 != 0 || l.uid() != me {
+        return None;
     }
     let p = link.canonicalize().ok()?;
+    let safe = |m: &std::fs::Metadata| (m.uid() == me || m.uid() == 0) && m.mode() & 0o022 == 0;
     let m = std::fs::metadata(&p).ok()?;
-    // 指す先も、自分か root の持ち物で、ほかの人が書けないものだけ(Nix の store のものは root の持ち物)
-    let owner = m.uid() == me || m.uid() == 0;
-    (m.is_file() && owner && m.mode() & 0o022 == 0 && m.permissions().mode() & 0o111 != 0).then_some(p)
+    let parent = std::fs::metadata(p.parent()?).ok()?;
+    (m.is_file() && safe(&m) && safe(&parent) && m.permissions().mode() & 0o111 != 0).then_some(p)
 }
 
 /// 子の環境:呼んだ人の環境から認証の変数とエージェントの印を外し、garenne のセッションの印を入れる。
@@ -856,8 +855,6 @@ mod tests {
     fn only_the_screen_replaces_the_current_garenne() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tmp("current");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
         let data = dir.join("data");
         let exe = |name: &str| {
             let p = dir.join(name);
@@ -865,24 +862,26 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             p.canonicalize().unwrap()
         };
+        let linked = || std::fs::canonicalize(data.join("bin/garenne")).unwrap();
         let (new, old) = (exe("new"), exe("old"));
-        assert_eq!(current_garenne(&data), None);
-        // まだ無ければ、だれが書いてもよい
-        garenne_bin_dir(&data, &new).unwrap();
-        assert_eq!(current_garenne(&data), Some(new.clone()));
-        // 古い版のラッパーや本体は、今のものを戻さない
+        // 画面が決めていなければ、書いた garenne を指す(CLI だけで使うときも、更新した版に進む)
         garenne_bin_dir(&data, &old).unwrap();
-        assert_eq!(current_garenne(&data), Some(new.clone()));
-        // 画面は差し替える
+        assert_eq!((current_garenne(&data), linked()), (None, old.clone()));
+        garenne_bin_dir(&data, &new).unwrap();
+        assert_eq!(linked(), new);
+        // 画面が決めたら、古い版のラッパーや本体は、それを戻さない
+        claim_garenne_bin(&data, &new).unwrap();
+        garenne_bin_dir(&data, &old).unwrap();
+        assert_eq!((current_garenne(&data), linked()), (Some(new.clone()), new.clone()));
+        // 指す先が消えたら、書いた garenne を指す
+        std::fs::remove_file(&new).unwrap();
+        assert_eq!(current_garenne(&data), None);
+        garenne_bin_dir(&data, &old).unwrap();
+        assert_eq!(linked(), old);
+        // ほかの人が書けるものは、今のものにしない
         claim_garenne_bin(&data, &old).unwrap();
         assert_eq!(current_garenne(&data), Some(old.clone()));
-        // 指す先が消えたら、次に書いたものを指す
-        std::fs::remove_file(&old).unwrap();
-        assert_eq!(current_garenne(&data), None);
-        garenne_bin_dir(&data, &new).unwrap();
-        assert_eq!(current_garenne(&data), Some(new.clone()));
-        // 実行できないものは今のものにしない
-        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert_eq!(current_garenne(&data), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
