@@ -90,11 +90,10 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
                 continue;
             }
         };
-        // 立ち上がるのを 10 秒まで待つ。子が終わっても、5 秒は待ち続ける(同時に立てたほかの呼び手の本体が、データの
-        // 置き場を取って立ち上がる途中のことがある。負けた子はすぐ終わるので)。立ち上がらなければ、子がまだ動いて
-        // いれば止めてから(重ねて立てないように)、次の garenne で立て直す
+        // 立ち上がるのを 30 秒まで待つ。子が終わっても、5 秒は待ち続ける(同時に立てたほかの呼び手の本体が、データの
+        // 置き場を取って立ち上がる途中のことがある。負けた子はすぐ終わるので)
         let mut up = false;
-        let mut left = 100;
+        let mut left = 300;
         while left > 0 {
             if UnixStream::connect(sock).await.is_ok() {
                 up = true;
@@ -106,9 +105,12 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
             left -= 1;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        let alive = matches!(child.try_wait(), Ok(None));
+        // 次の garenne に移るのは、子が終わったときだけ(遅いだけの今の garenne を止めて、古い版で立てないように)。
+        // 動いたまま立ち上がらなければ、ここで諦める。今の garenne の子は止める(固まったものを残さないように)。
         // 最後の garenne は止めない(遅いだけなら、あとで立ち上がる。これまでと同じ)
-        if !up && n < last && matches!(child.try_wait(), Ok(None)) {
-            eprintln!("garenne: {} の本体が 10 秒で立ち上がらないので止める", exe.display());
+        if !up && alive && n < last {
+            eprintln!("garenne: {} の本体が 30 秒で立ち上がらないので止める", exe.display());
             let _ = child.kill();
         }
         std::thread::spawn(move || {
@@ -116,6 +118,9 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
         });
         if up {
             return Ok(());
+        }
+        if alive {
+            break;
         }
     }
     bail!("本体が立ち上がらない(記録: {})", log_path.display())
