@@ -1,0 +1,49 @@
+# コードを変えて PR を出し、マージする
+description = "コードを変えて PR を出し、マージする"
+
+[[step]]
+id = "implement"
+kind = "agent"
+role = "implement"
+tier = "standard"
+
+# 検査(中身は、リポジトリとファイルごとの方針から集める)
+[[step]]
+id = "checks"
+kind = "script"
+builtin = "checks"
+on_fail = "implement"
+
+# 実装と別のエージェントに 1 回だけ見せる。直したものは、次の review が見る
+[[step]]
+id = "second-eye"
+kind = "review"
+tier = "standard"
+other_agent = true
+on_fail = "implement"
+max_rounds = 1
+on_limit = "pass"
+
+[[step]]
+id = "review"
+kind = "review"
+tier = "heavy"
+on_fail = "implement"
+max_rounds = 3
+on_limit = "ask"
+
+[[step]]
+id = "open-pr"
+kind = "script"
+builtin = "open-pr"
+
+[[step]]
+id = "gate"
+kind = "gate"
+require = ["ci", "checks", "review"]
+on_fail = "implement"
+
+[[step]]
+id = "merge"
+kind = "script"
+builtin = "merge"

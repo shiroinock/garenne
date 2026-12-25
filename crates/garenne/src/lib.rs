@@ -13,6 +13,7 @@ pub mod session;
 pub mod status;
 pub mod store;
 pub mod task;
+pub mod workflow;
 pub mod worktree;
 pub mod wrap;
 
@@ -66,6 +67,14 @@ pub fn data_dir() -> PathBuf {
     absolute_env("XDG_DATA_HOME")
         .or_else(|| absolute_env("HOME").map(|h| h.join(".local/share")))
         .unwrap_or_else(|| fallback_root().join("data"))
+        .join("garenne")
+}
+
+/// 人が書く設定の置き場。`$XDG_CONFIG_HOME/garenne`(`~/.config/garenne`)
+pub fn config_dir() -> PathBuf {
+    absolute_env("XDG_CONFIG_HOME")
+        .or_else(|| absolute_env("HOME").map(|h| h.join(".config")))
+        .unwrap_or_else(|| fallback_root().join("config"))
         .join("garenne")
 }
 

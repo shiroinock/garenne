@@ -108,6 +108,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DecisionCmd,
     },
+    /// ワークフロー(タスクを進める段の並び)の定義を見る・確かめる。段を動かす部分は、まだ無い
+    Workflow {
+        #[command(subcommand)]
+        cmd: WorkflowCmd,
+    },
     /// 本体が立てたセッションの一覧
     Sessions {
         /// JSON で出す
@@ -394,6 +399,61 @@ fn main() {
     }
 }
 
+#[derive(Subcommand)]
+enum WorkflowCmd {
+    /// 使える定義の一覧(名前・出どころ・説明)。壊れているものは、その印を付ける
+    List,
+    /// 定義の段を、書いていない項目の既定も入れて出す
+    Show { name: String },
+    /// 定義を確かめる。ファイルを指さなければ、使えるもの全部。間違いがあれば 1 で終わる
+    Check { files: Vec<std::path::PathBuf> },
+}
+
+fn workflow(cmd: &WorkflowCmd) -> Result<()> {
+    use garenne::workflow::{list, load, read_file, user_dir};
+    let dir = user_dir();
+    match cmd {
+        WorkflowCmd::List => {
+            for (name, src) in list(&dir)? {
+                let what = load(&dir, &name)
+                    .map_or_else(|_| "壊れている(garenne workflow check で見る)".into(), |w| w.1.description);
+                println!("{name}\t{src}\t{what}");
+            }
+        }
+        WorkflowCmd::Show { name } => {
+            let (src, wf) = load(&dir, name)?;
+            println!("{name}({src}): {}", wf.description);
+            for (i, s) in wf.steps.iter().enumerate() {
+                println!("{}. {}: {}", i + 1, s.id, s.kind);
+            }
+        }
+        WorkflowCmd::Check { files } => {
+            let results: Vec<(String, Result<()>)> = if files.is_empty() {
+                list(&dir)?.into_iter().map(|(n, src)| (format!("{n}({src})"), load(&dir, &n).map(drop))).collect()
+            } else {
+                files.iter().map(|f| (f.display().to_string(), read_file(f).map(drop))).collect()
+            };
+            let mut bad = 0;
+            for (what, r) in results {
+                match r {
+                    Ok(()) => println!("ok\t{what}"),
+                    Err(e) => {
+                        bad += 1;
+                        println!("だめ\t{what}");
+                        for l in e.root_cause().to_string().lines() {
+                            println!("  {l}");
+                        }
+                    }
+                }
+            }
+            if bad > 0 {
+                bail!("使えない定義が {bad} 個ある");
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn run() -> Result<()> {
     let sock = socket_path();
     let data = data_dir();
@@ -423,6 +483,8 @@ async fn run() -> Result<()> {
             println!("{}", serde_json::to_string(&env)?);
             return Ok(());
         }
+        // 定義のファイルを読むだけなので、本体を立てない
+        Cmd::Workflow { cmd } => return workflow(cmd),
         Cmd::RestartStaleCore => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
             return match client::restart_stale_server(&sock, &data).await {
@@ -544,6 +606,7 @@ async fn run() -> Result<()> {
         | Cmd::PtyServe
         | Cmd::ShellSetup { .. }
         | Cmd::RestartStaleCore
+        | Cmd::Workflow { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
             // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が
