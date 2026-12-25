@@ -14,7 +14,7 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
         bail!("作業フォルダが絶対パスでない: {cwd}");
     }
     let who = caller(core, &from).await?;
-    let parent = with_tasks(core, move |t| access::new_task(&who, t)).await?;
+    with_tasks(core, move |t| access::new_task(&who, t)).await?;
     let id = with_tasks(core, |t| t.mint_id()).await?;
     // リポジトリと分ける元を先に決める(ネットワークに出る fetch を、枠の鍵の外でする)
     let (id2, name2) = (id.clone(), name.clone());
@@ -72,6 +72,15 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
     }
     // 枠を選んで記録するまでを1つずつにする(同時に頼まれても、同じ枠を選ばないように)
     let slots = core.slots.lock().await;
+    // git と持ち手と鍵を待つあいだに、呼び手の役が外されたかもしれないので、枠を選ぶ前に確かめ直す
+    let who = caller(core, &from).await?;
+    let parent = match with_tasks(core, move |t| access::new_task(&who, t)).await {
+        Ok(p) => p,
+        Err(e) => {
+            release_task(core, &id).await?;
+            return Err(e);
+        }
+    };
     // 開いているタスクの枠は使わない
     let mut used = with_tasks(core, |t| Ok(t.used_worktrees())).await?;
     let title3 = title.clone();

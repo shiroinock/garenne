@@ -203,12 +203,13 @@ impl Launcher {
                 ),
             );
         }
-        // gh の振り:`gh pr view <番号か URL> --json ...` に、gh-prs/<番号> の中身を返す
+        // gh の振り:`gh pr view <番号か URL> --json ...` に、gh-prs/<番号> の中身を返す。
+        // gh-prs/<番号>.wait(名前付きの管)があれば、書く側が閉じるまで答えを待たせる
         std::fs::create_dir(dir.join("gh-prs")).unwrap();
         exe(
             &dir.join("gh"),
             format!(
-                "#!/bin/sh\nf='{}'/\"$(basename \"$3\")\"\n[ -f \"$f\" ] || {{ echo 'no pull requests found' >&2; exit 1; }}\ncat \"$f\"\n",
+                "#!/bin/sh\nf='{}'/\"$(basename \"$3\")\"\n[ -f \"$f\" ] || {{ echo 'no pull requests found' >&2; exit 1; }}\n[ -p \"$f.wait\" ] && cat \"$f.wait\"\ncat \"$f\"\n",
                 dir.join("gh-prs").display()
             ),
         );

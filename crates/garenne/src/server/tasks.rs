@@ -108,6 +108,11 @@ pub(super) async fn refresh_some(core: &Arc<Core>, id: &str) -> Result<(crate::t
     Ok((rec, errs))
 }
 
+/// 呼び手が、今もタスク `id` に頼めるか。GitHub・git・鍵を待ったあと、変える直前に呼ぶ
+pub(super) async fn recheck_caller(core: &Arc<Core>, from: &Option<String>, id: &str) -> Result<()> {
+    access::act_on_task(&caller(core, from).await?, &open_task(core, id).await?)
+}
+
 /// タスクに頼む(出す予定の PR・完了・片付け)
 pub(super) async fn task_act(
     core: &Arc<Core>,
@@ -155,6 +160,8 @@ pub(super) async fn task_act(
     };
     // 片付けと重ならないよう、枠の鍵を持って変える(片付けが確かめたあとに、予定を足されないように)
     let _slots = core.slots.lock().await;
+    // GitHub・git・鍵を待つあいだに、呼び手の役が外されたかもしれないので、変える前に確かめ直す
+    recheck_caller(core, &from, id).await?;
     match act {
         TaskAct::Plan { title } => {
             let title = check_title(&title, "PR の題")?;
@@ -177,10 +184,11 @@ pub(super) async fn task_act(
                 bail!("タスク {id} の枠には、捨てる変更が無い");
             }
             let digest = settle_digest(&t, &left);
+            recheck_caller(core, &from, id).await?;
             with_tasks(core, move |t| t.discard(&id2, &digest)).await
         }
         TaskAct::FlowStart { .. } | TaskAct::FlowDone { .. } | TaskAct::FlowRetry | TaskAct::FlowStop => {
-            let t = flow_act(core, &t, act).await?;
+            let t = flow_act(core, &t, act, &from).await?;
             kick_flow(core, t.id.clone());
             Ok(t)
         }
