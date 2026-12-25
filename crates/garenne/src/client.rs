@@ -103,10 +103,10 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
     }
     eprintln!("garenne: 前の版の本体(PID {pid}、{exe})を止めて、{} で立て直す", current.display());
     unsafe { libc::kill(pid, libc::SIGTERM) };
-    // 終わるのを待つ。データの置き場の鍵が外れて、ソケットにもつながらなくなったら終わったとする(終わった子が親に
+    // 終わるのを 15 秒まで待つ(本体は、受けた頼みが済むのを 3 秒まで待ってから終わる)。データの置き場の鍵が外れて、ソケットにもつながらなくなったら終わったとする(終わった子が親に
     // 回収されるまで、プロセスは残って見えるので)。終わらなければ諦める(重ねて立てないように)
     let mut gone = false;
-    for _ in 0..50 {
+    for _ in 0..150 {
         if !core_lock_held(data) && UnixStream::connect(sock).await.is_err() {
             gone = true;
             break;
@@ -114,7 +114,7 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     if !gone {
-        bail!("前の版の本体(PID {pid})が 5 秒で終わらない");
+        bail!("前の版の本体(PID {pid})が 15 秒で終わらない");
     }
     ensure_server(sock, data).await?;
     // 動いているセッションの PATH の garenne も、今の garenne に付け替える(前の版の garenne のままだと、新しい本体に
