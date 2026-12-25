@@ -514,7 +514,7 @@ impl Launcher {
                     "#!/bin/sh\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.$$\"\n\
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\n' \
                      \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" >> \"$out.$$\"\n\
-                     mv \"$out.$$\" \"$out\"\n\
+                     cp \"$out.$$\" \"$out.$$.c\"; mv \"$out.$$.c\" \"$out.$GARENNE_SESSION_ID\"; mv \"$out.$$\" \"$out\"\n\
                      if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
                     dir.join(format!("{name}.out")).display()
@@ -600,7 +600,16 @@ impl Launcher {
 
     /// 振りが書いた引数と環境の行
     fn out(&self, name: &str) -> Vec<String> {
-        let p = self.core.dir.join(format!("{name}.out"));
+        self.read_out(name, &format!("{name}.out"))
+    }
+
+    /// セッション `id` の振りが書いたもの
+    fn out_of(&self, name: &str, id: &str) -> Vec<String> {
+        self.read_out(name, &format!("{name}.out.{id}"))
+    }
+
+    fn read_out(&self, name: &str, file: &str) -> Vec<String> {
+        let p = self.core.dir.join(file);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !p.exists() {
             assert!(Instant::now() < deadline, "{name} が立たない: {}", self.log());
@@ -1904,20 +1913,11 @@ fn a_leads_sessions_join_its_task_and_report_up() {
     let slot = task_json(&l, &id)["worktree"].as_str().unwrap().to_string();
 
     // リードが立てたセッションは、リードのタスクに入り、タスクの ID を受け取る
-    std::fs::remove_file(dir.join("claude.out")).ok();
     let imp = ok(&l.cli_as(Some(&lead), &["start", "claude", "--role", "implement", "--cwd", &slot, "作る"]))
         .trim()
         .to_string();
-    // 前に立てたセッションが遅れて書いたものを読まないよう、このセッションのものが出るまで待つ
-    let until = Instant::now() + Duration::from_secs(10);
-    let out = loop {
-        let out = l.out("claude");
-        if out.contains(&format!("ENV GARENNE_SESSION_ID={imp}")) {
-            break out;
-        }
-        assert!(Instant::now() < until, "{imp} の出力が出ない: {out:?}");
-        std::thread::sleep(Duration::from_millis(30));
-    };
+    // 前に立てたセッションが遅れて書いたものと取り違えないよう、このセッションだけのファイルを読む
+    let out = l.out_of("claude", &imp);
     assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")), "{out:?}");
     assert_eq!(task_json(&l, &id)["sessions"], serde_json::json!([lead, imp]));
     // リードの役のセッションは、タスクの中に立てられない
@@ -2316,15 +2316,15 @@ fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
     let old = child();
     assert!(alive(old));
     let before = wait_flow(&l, &id, |f| f["proc"]["cmd"].is_array());
+    let half = l.core.dir.join(format!("data/blobs/tmp/{id}-2"));
+    assert!(half.exists());
     l.crash_and_restart();
     let f = wait_flow(&l, &id, running("test", 3));
     assert_eq!(f["runs"][1]["result"], "interrupted");
     assert!(f["failures"].is_null(), "{f}");
     wait_dead(old);
     // 流しかけの出力は残さない
-    let tmp: Vec<_> =
-        std::fs::read_dir(l.core.dir.join("data/blobs/tmp")).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(tmp, [std::ffi::OsString::from(format!("{id}-3"))]);
+    assert!(!half.exists());
 
     // 見張り役だけが殺されても、コマンドは止まり、聞く
     let old = child();
