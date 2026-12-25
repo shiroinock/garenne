@@ -102,6 +102,22 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TaskCmd,
     },
+    /// 答えを待っていることを一覧する(閉じた PR・片付けると消える変更・止まったワークフロー)
+    Asks {
+        /// このタスクのものだけ
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 聞かれたことに答える(`garenne asks` に出る ID と、選ぶもの)
+    Answer {
+        /// 聞かれたことの ID(`t-xxxxxx/pr-1` など)
+        ask: String,
+        choice: String,
+        /// 選ぶものによっては、添える文(置き換え先の PR の題など)
+        text: Option<String>,
+    },
     /// 決定:タスクで決めたことを記録し、あとから引く。記録できるのは、タスクのリードと窓口だけ(人の決定は、
     /// garenne の画面から記録する。画面には、まだ入り口が無い)
     Decision {
@@ -279,6 +295,11 @@ enum TaskCmd {
     },
     /// 枠に残ったマージされていない変更(今の様子のもの)を、片付けで捨ててよいと答える
     Discard {
+        /// タスクの ID(既定は GARENNE_TASK_ID)
+        id: Option<String>,
+    },
+    /// 枠に残ったマージされていない変更を、残すと答える(様子が変わるまで、聞き直さず、片付けもしない)
+    Keep {
         /// タスクの ID(既定は GARENNE_TASK_ID)
         id: Option<String>,
     },
@@ -826,6 +847,32 @@ async fn run() -> Result<()> {
             attach_to(&sock, &id).await
         }
         Cmd::Task { cmd } => task_cmd(&sock, cmd).await,
+        Cmd::Asks { task, json } => {
+            let (res, _) = client::request(&sock, Op::Tasks).await?;
+            let list = res.tasks.unwrap_or_default();
+            if let Some(id) = &task
+                && !list.iter().any(|t| &t.id == id)
+            {
+                bail!("タスク {id} が無い");
+            }
+            let asks: Vec<_> =
+                list.iter().filter(|t| task.as_ref().is_none_or(|id| &t.id == id)).flat_map(|t| t.asks()).collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&asks)?);
+            } else {
+                print_asks(&asks);
+            }
+            Ok(())
+        }
+        Cmd::Answer { ask, choice, text } => {
+            let id = ask.split_once('/').map(|(t, _)| t.to_string());
+            let id = id.with_context(|| format!("聞かれたことの ID でない: {ask:?}(garenne asks で見る)"))?;
+            let t = task_act(&sock, id, garenne::proto::TaskAct::Reply { ask: ask.clone(), choice, text }).await?;
+            if let Some(a) = t.answers.iter().rev().find(|a| a.ask == ask) {
+                eprintln!("garenne: 答えた: {} → {}", visible(&a.question), visible(&a.label));
+            }
+            Ok(())
+        }
         Cmd::Decision { cmd } => decision_cmd(&sock, cmd).await,
         Cmd::Sessions { json } => {
             let (res, _) = client::request(&sock, Op::Sessions).await?;
@@ -1057,6 +1104,11 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             eprintln!("garenne: タスク {} を完了と決めた。片付けは `garenne task clean {}`", t.id, t.id);
             Ok(())
         }
+        TaskCmd::Keep { id } => {
+            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Keep).await?;
+            eprintln!("garenne: タスク {} の枠に残った変更は、残す(様子が変われば、聞き直す)", t.id);
+            Ok(())
+        }
         TaskCmd::Discard { id } => {
             let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Discard).await?;
             eprintln!("garenne: タスク {} の枠に残った変更は、片付けで捨てる(様子が変われば、答え直す)", t.id);
@@ -1157,8 +1209,34 @@ fn print_task(t: &garenne::task::TaskRec) {
         println!("PR を出さずに完了と決めた");
     }
     print_flow(t);
+    let asks = t.asks();
+    if !asks.is_empty() {
+        println!("答えを待っていること:");
+        print_asks(&asks);
+    }
+    if !t.answers.is_empty() {
+        println!("答えたこと:");
+        for a in &t.answers {
+            let text = a.text.as_ref().map(|t| format!("({})", visible(t))).unwrap_or_default();
+            let by = a.by.as_deref().unwrap_or("人の CLI");
+            println!("  {}\t{}{text}\t{by}", visible(&a.question), visible(&a.label));
+        }
+    }
     if let Some(r) = &t.closed_reason {
         println!("終わった理由: {}", visible(r));
+    }
+}
+
+fn print_asks(asks: &[garenne::ask::Ask]) {
+    for a in asks {
+        println!("{}\t{}「{}」", a.id, visible(&a.question), visible(&a.title));
+        for l in a.background.iter().flat_map(|b| b.lines()) {
+            println!("  {}", visible(l));
+        }
+        for c in &a.choices {
+            let text = c.text.as_ref().map(|t| format!(" <{}>", visible(t))).unwrap_or_default();
+            println!("  - {}{text}\t{}", c.key, visible(&c.label));
+        }
     }
 }
 

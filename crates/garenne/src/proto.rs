@@ -84,6 +84,15 @@ pub enum TaskAct {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replace_with: Option<String>,
     },
+    /// 聞いたこと `ask`(`crate::ask::Ask` の ID)に、`choice` で答える
+    Reply {
+        ask: String,
+        choice: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// 枠に残った変更を残すと答える
+    Keep,
     /// 結び付いた PR の状態を GitHub に聞き直す
     Refresh,
     /// PR を出さないタスクを、完了と決める

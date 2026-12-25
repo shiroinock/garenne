@@ -5,6 +5,7 @@
 //! そのセッションが `garenne inbox` で読んだところまでを済んだとする。
 
 mod access;
+pub mod ask;
 pub mod blob;
 pub mod client;
 pub mod codex;

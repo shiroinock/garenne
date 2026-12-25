@@ -109,12 +109,8 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
         if told.get(&key) == Some(to) {
             continue;
         }
-        let n = p.n;
-        let body = format!(
-            "タスク {id}「{}」の PR {n}({})が、マージされずに閉じた。置き換えるなら `garenne task pr answer {n} --task {id} --replace-with <題>`、取りやめるなら `garenne task pr answer {n} --task {id} --cancel` で答える。答えるまで、タスクは片付けない。",
-            t.title,
-            p.url.as_deref().unwrap_or("-")
-        );
+        let ask = crate::ask::pr_id(&id, p.n);
+        let Some(body) = t.asks().into_iter().find(|a| a.id == ask).map(|a| a.notice()) else { continue };
         if tell(core, &t, to, Kind::Question, body).await {
             told.insert(key, to.clone());
         }
@@ -153,8 +149,9 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
         return;
     }
     // 本体が自分で片付けるのは、完了と決めたタスクか、PR を1つでも作ったタスクだけ(予定を取りやめただけの
-    // タスクは、計画を考え直している途中かもしれないので、リードか人が片付けを頼む)
-    if !t.done && !t.prs.iter().any(|p| p.url.is_some()) {
+    // タスクは、計画を考え直している途中かもしれないので、リードか人が片付けを頼む)。片付けを頼まれて
+    // 聞いた変更に、捨ててよいと答えてあれば、片付けるつもりだと分かっている
+    if !t.done && !t.clean_agreed && !t.prs.iter().any(|p| p.url.is_some()) {
         reset_put_off(told, &id);
         return;
     }
@@ -194,7 +191,15 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
             reset_put_off(told, &id);
             // ほかの頼みが先に片付けたなら、何も言わない
             let id2 = id.clone();
-            if with_tasks(core, move |t| Ok(t.get(&id2).is_none_or(|r| r.closed))).await.unwrap_or(false) {
+            let now = with_tasks(core, move |t| Ok(t.get(&id2).cloned())).await.ok().flatten();
+            let Some(now) = now.filter(|r| !r.closed) else { return };
+            // 残った変更は、聞くこととして記録してある。残すと答えてあれば、聞き直さない
+            let left = e.downcast_ref::<LeftBehind>().is_some();
+            let ask = now
+                .asks()
+                .into_iter()
+                .find(|a| now.left.as_ref().is_some_and(|l| a.id == crate::ask::left_id(&id, l.asked)));
+            if left && ask.is_none() {
                 return;
             }
             // 片付けられない理由(残った変更など)は、中身か宛て先が変わったときだけ知らせる
@@ -206,14 +211,21 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
                 eprintln!("garenne: タスク {id} を片付けられないが、知らせる先(リードか窓口)が無い: {msg}");
                 return;
             };
-            let mark = format!("{to}\n{msg}");
+            // 残った変更は、聞くことの ID で見分ける(ファイルの名前が同じまま中身が変わると、文は変わらないので)
+            let mark = match ask.as_ref().filter(|_| left) {
+                Some(a) => format!("{to}\n{}", a.id),
+                None => format!("{to}\n{msg}"),
+            };
             if told.get(&key) == Some(&mark) {
                 return;
             }
-            let body = format!(
-                "タスク {id}「{}」の PR がどれも片付けられる状態になったので、本体が片付けようとしたが、できなかった:\n{msg}",
-                t.title
-            );
+            let body = match ask.filter(|_| left) {
+                Some(a) => a.notice(),
+                None => format!(
+                    "タスク {id}「{}」の PR がどれも片付けられる状態になったので、本体が片付けようとしたが、できなかった:\n{msg}",
+                    t.title
+                ),
+            };
             if tell(core, &t, to, Kind::Question, body).await {
                 told.insert(key, mark);
             }

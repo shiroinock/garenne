@@ -62,6 +62,48 @@ pub struct TaskRec {
     /// 進めているワークフロー(いちばん新しく始めたもの)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<crate::flow::Flow>,
+    /// 片付けようとして見つかった、マージされていない変更(いちばん新しく見つけたもの)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Left>,
+    /// 片付けを頼まれて聞いたことに、捨ててよいと答えた(片付けるつもりだと分かっている。残った変更が消えたり
+    /// 変わったりしても覚えておき、続けると分かったら忘れる)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clean_agreed: bool,
+    /// 残った変更を聞いた回数
+    #[serde(default)]
+    pub left_asked: u32,
+    /// 聞いたことへの答え(答えた順)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<crate::ask::Answer>,
+}
+
+/// 片付けを止めている、マージされていない変更
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Left {
+    /// 何回目に聞いたものか(聞くことの ID に使う)
+    pub asked: u32,
+    /// worktree の様子の印
+    pub digest: String,
+    pub items: Vec<String>,
+    /// 見つけた時刻と、同じ顔ぶれのまま中身だけが変わって聞き直した回数
+    pub at_ms: u64,
+    #[serde(default)]
+    pub same: u32,
+    /// 残すと答えた(様子が変わるまで、聞き直さない)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
+}
+
+/// 残った変更の顔ぶれが同じまま、中身だけが変わり続けるときに、聞き直す間(裏で書かれ続けるログなどで、見張りの
+/// たびに聞かないように。1度目の変化はすぐ聞き直す)
+const LEFT_AGAIN_MS: u64 = 60 * 60 * 1000;
+
+/// 答えた人と、答えているつもりのもの
+#[derive(Debug, Clone, Default)]
+pub struct Answering {
+    pub by: Option<String>,
+    /// 聞くことの ID。今聞いているものと違えば断る(無ければ、今聞いているものに答える)
+    pub ask: Option<String>,
 }
 
 /// 決定(設計の文書の「8. タスクと積み上がる場所」の「決定を残す」)。決めたのはセッション(リードか窓口)で、
@@ -221,6 +263,22 @@ enum Event {
     /// ワークフローの出来事
     Flow {
         flow: crate::flow::FlowEvent,
+    },
+    /// 片付けようとしたら、マージされていない変更が残っていた
+    LeftFound {
+        digest: String,
+        items: Vec<String>,
+    },
+    /// 残った変更は残すと答えた
+    LeftKept {
+        digest: String,
+    },
+    /// 聞いた変更は、もう残っていない
+    LeftGone,
+    /// 聞いたことに答えた。続きの出来事を一緒に書く(片方だけが残らないように)
+    Answered {
+        answer: crate::ask::Answer,
+        then: Vec<Event>,
     },
 }
 
@@ -411,19 +469,108 @@ impl Tasks {
     }
 
     /// マージされずに閉じた PR に答える:置き換える(置き換え先を出す予定に足す)か、取りやめる
-    pub fn answer(&mut self, id: &str, n: u32, replace_with: Option<&str>) -> Result<TaskRec> {
+    pub fn answer(&mut self, id: &str, n: u32, replace_with: Option<&str>, who: Answering) -> Result<TaskRec> {
         let p = self.pr(id, n)?;
         if p.state != PrState::Closed {
             bail!("PR {n} はマージされずに閉じたものでない(今は {:?})。答えるのは閉じた PR だけ", p.state);
         }
+        let ask = crate::ask::pr_id(id, n);
         match replace_with {
             Some(title) => {
                 let next = self.open(id)?.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
-                // 置き換え先を先に足す(途中で落ちても、置き換え先の無い「置き換えた」が残らないように)
-                self.record(id, Event::PrPlanned { n: next, title: title.to_string(), replaces: Some(n) })?;
-                self.record(id, Event::PrSettled { n, state: PrState::Superseded })
+                let then = vec![
+                    Event::PrPlanned { n: next, title: title.to_string(), replaces: Some(n) },
+                    Event::PrSettled { n, state: PrState::Superseded },
+                ];
+                self.settle(id, who, &ask, "replace", Some(title.into()), then)
             }
-            None => self.record(id, Event::PrSettled { n, state: PrState::Cancelled }),
+            None => {
+                let then = vec![Event::PrSettled { n, state: PrState::Cancelled }];
+                self.settle(id, who, &ask, "cancel", None, then)
+            }
+        }
+    }
+
+    /// 今聞いていること `ask` に、`choice` で答える。答えと続きの出来事を、1行で一緒に書く
+    fn settle(
+        &mut self,
+        id: &str,
+        who: Answering,
+        ask: &str,
+        choice: &str,
+        text: Option<String>,
+        then: Vec<Event>,
+    ) -> Result<TaskRec> {
+        if let Some(want) = who.ask.as_deref().filter(|w| *w != ask) {
+            bail!("{want} は、もう聞いていない(今は {ask})。`garenne asks` で見て、答え直す");
+        }
+        let now = self.open(id)?.asks().into_iter().find(|a| a.id == ask);
+        let now = now.with_context(|| format!("{ask} は、もう聞いていない"))?;
+        let c = now.choices.iter().find(|c| c.key == choice).with_context(|| format!("選べない: {choice}"))?;
+        let answer = crate::ask::Answer {
+            ask: now.id.clone(),
+            question: now.question.clone(),
+            choice: c.key.clone(),
+            label: c.label.clone(),
+            text,
+            by: who.by,
+        };
+        self.record(id, Event::Answered { answer, then })
+    }
+
+    /// ワークフローが止まって聞いているか
+    pub fn asking(&self, id: &str) -> bool {
+        let status = self.get(id).and_then(|t| t.flow.as_ref()).map(|f| &f.status);
+        matches!(status, Some(crate::flow::FlowStatus::Asking { .. }))
+    }
+
+    /// 止まって聞いているワークフローに答える
+    pub fn answer_flow(
+        &mut self,
+        id: &str,
+        who: Answering,
+        choice: &str,
+        flow: crate::flow::FlowEvent,
+    ) -> Result<TaskRec> {
+        let asked = self.open(id)?.flow.as_ref().map_or(0, |f| f.asked);
+        self.settle(id, who, &crate::ask::flow_id(id, asked), choice, None, vec![Event::Flow { flow }])
+    }
+
+    /// 片付けようとしたら、マージされていない変更が残っていた。`again` なら、残すと答えたものも聞き直す(見張りの
+    /// 片付けでは聞き直さず、人やリードが片付けを頼んだときだけ聞き直す)
+    pub fn found_left(&mut self, id: &str, digest: &str, items: Vec<String>, again: bool) -> Result<TaskRec> {
+        let t = self.open(id)?;
+        if t.left.as_ref().is_some_and(|l| l.digest == digest && !(l.keep && again)) {
+            return Ok(t.clone());
+        }
+        let churning = |l: &Left| l.items == items && l.same > 0 && crate::store::now_ms() < l.at_ms + LEFT_AGAIN_MS;
+        // 捨ててよいと答えたあとに変わったものは、間を空けずに聞き直す(答えたのに、片付かないまま黙らないように)
+        let answered = t.left.as_ref().is_some_and(|l| t.discarded.as_deref() == Some(&l.digest));
+        if !again && !answered && t.left.as_ref().is_some_and(churning) {
+            return Ok(t.clone());
+        }
+        self.record(id, Event::LeftFound { digest: digest.to_string(), items })
+    }
+
+    /// 聞いた変更は、もう残っていない
+    pub fn left_gone(&mut self, id: &str) -> Result<TaskRec> {
+        let t = self.open(id)?;
+        if t.left.is_none() {
+            return Ok(t.clone());
+        }
+        self.record(id, Event::LeftGone)
+    }
+
+    /// 残った変更を残すと答える。前に捨ててよいと答えたものを、片付く前に取り消すのにも使う
+    pub fn keep(&mut self, id: &str, who: Answering) -> Result<TaskRec> {
+        let t = self.open(id)?;
+        let digest = t.left.as_ref().map(|l| l.digest.clone()).or(t.discarded.clone());
+        let digest = digest.with_context(|| format!("タスク {id} の残った変更は聞いていない"))?;
+        let ask = t.left.as_ref().map(|l| crate::ask::left_id(id, l.asked));
+        let then = Event::LeftKept { digest };
+        match ask.filter(|a| who.ask.is_some() || t.asks().iter().any(|x| x.id == *a)) {
+            Some(ask) => self.settle(id, who, &ask, "keep", None, vec![then]),
+            None => self.record(id, then),
         }
     }
 
@@ -445,9 +592,16 @@ impl Tasks {
     }
 
     /// 残った変更を捨ててよいと答える
-    pub fn discard(&mut self, id: &str, digest: &str) -> Result<TaskRec> {
-        self.open(id)?;
-        self.record(id, Event::Discarded { digest: digest.to_string() })
+    pub fn discard(&mut self, id: &str, digest: &str, who: Answering) -> Result<TaskRec> {
+        let then = Event::Discarded { digest: digest.to_string() };
+        let t = self.open(id)?;
+        let left = t.left.as_ref().filter(|l| l.digest == digest).map(|l| crate::ask::left_id(id, l.asked));
+        match left.filter(|a| t.asks().iter().any(|x| x.id == *a)) {
+            Some(ask) => self.settle(id, who, &ask, "discard", None, vec![then]),
+            // 聞く前に、先に捨ててよいと決めることもできる(そのときは、答えの記録は残らない)
+            None if who.ask.is_none() => self.record(id, then),
+            None => bail!("残った変更が、聞いたときから変わった。`garenne asks` で見て、答え直す"),
+        }
     }
 
     /// ワークフローの出来事を書く。`decide` は今の様子を見て、書くものを決める(None なら書かない)。見ることと書くことを
@@ -641,6 +795,10 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         discarded: None,
         decisions: Vec::new(),
         flow: None,
+        left: None,
+        clean_agreed: false,
+        left_asked: 0,
+        answers: Vec::new(),
     }
 }
 
@@ -672,6 +830,9 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             t.closed_reason = Some(reason);
         }
         Event::PrPlanned { n, title, replaces } => {
+            // まだ続けるので、片付けるつもりで聞いたことは無かったことにする(次に片付けるときに、聞き直す)
+            t.left = None;
+            t.clean_agreed = false;
             if !t.prs.iter().any(|p| p.n == n) {
                 t.prs.push(PlannedPr { n, title, state: PrState::NotCreated, url: None, head: None, replaces });
             }
@@ -698,7 +859,37 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         }
         Event::Done => t.done = true,
         Event::Flow { flow } => crate::flow::apply(&mut t.flow, at_ms, flow),
-        Event::Discarded { digest } => t.discarded = Some(digest),
+        Event::Discarded { digest } => {
+            // 前の様子について聞いていたことは、もう要らない(その様子に戻ったら、聞き直す)
+            t.left = t.left.take().filter(|l| l.digest == digest);
+            t.discarded = Some(digest);
+        }
+        Event::LeftFound { digest, items } => {
+            t.left_asked += 1;
+            let same = t.left.as_ref().filter(|l| l.items == items).map_or(0, |l| l.same + 1);
+            t.left = Some(Left { asked: t.left_asked, digest, items, at_ms, same, keep: false });
+        }
+        Event::LeftKept { digest } => {
+            match t.left.as_mut().filter(|l| l.digest == digest) {
+                Some(l) => l.keep = true,
+                // 聞く前に捨ててよいと決めたものを取り消した。残すと決めたことを覚えて、同じ様子なら聞かない
+                None => {
+                    let asked = t.left_asked;
+                    t.left = Some(Left { asked, digest, items: Vec::new(), at_ms, same: 0, keep: true });
+                }
+            }
+            // 残すと答えたら、前に(別の様子に)捨ててよいと答えていても、もう効かない
+            t.discarded = None;
+            t.clean_agreed = false;
+        }
+        Event::LeftGone => t.left = None,
+        Event::Answered { answer, then } => {
+            t.clean_agreed |= answer.choice == "discard";
+            t.answers.push(answer);
+            for ev in then {
+                apply(t, at_ms, ev);
+            }
+        }
         Event::Decided { id, title, body, by, role } => {
             if !t.decisions.iter().any(|d| d.id == id) {
                 t.decisions.push(Decision { id, title, body, by, role, at_ms });
@@ -805,6 +996,27 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_does_not_stop_a_flow_that_went_on() {
+        use crate::flow::{FlowEvent, FlowStatus};
+        let d = std::env::temp_dir().join(format!("garenne-tasks-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let a = t.mint_id().unwrap();
+        t.create(&a, created("1")).unwrap();
+        let start = FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into() };
+        t.flow(&a, |_| Ok(Some(start))).unwrap();
+        t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into() }))).unwrap();
+        let to = |n: u32| Answering { by: None, ask: Some(format!("{a}/flow-{n}")) };
+        t.answer_flow(&a, to(1), "retry", FlowEvent::Retried).unwrap();
+        assert!(t.answer_flow(&a, to(1), "stop", FlowEvent::Stopped).is_err());
+        t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into() }))).unwrap();
+        assert!(t.answer_flow(&a, to(1), "stop", FlowEvent::Stopped).is_err());
+        let r = t.answer_flow(&a, to(2), "stop", FlowEvent::Stopped).unwrap();
+        assert_eq!((r.answers.len(), r.flow.unwrap().status), (2, FlowStatus::Stopped));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn planned_prs_decide_when_a_task_can_be_cleaned() {
         let d = std::env::temp_dir().join(format!("garenne-tasks-prs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -822,7 +1034,8 @@ mod tests {
         assert!(t.link(&a, 1, u1, PrState::Open, None).is_err(), "結び直さない");
         assert!(t.link(&a, 2, u1, PrState::Open, None).is_err(), "同じ PR を2つの予定に結び付けない");
         // 閉じていない PR には答えない
-        assert!(t.answer(&a, 1, None).is_err());
+        let me = Answering::default;
+        assert!(t.answer(&a, 1, None, me()).is_err());
         t.seen(&a, 1, PrState::Merged, Some("h1b".into())).unwrap();
         // マージされたあとの様子は、もう変えない
         t.seen(&a, 1, PrState::Open, None).unwrap();
@@ -835,17 +1048,72 @@ mod tests {
         t.seen(&a, 2, PrState::Closed, None).unwrap();
         assert!(t.drop_plan(&a, 2).is_err(), "作ったものは予定から取りやめない");
         // 閉じた PR を置き換えると、置き換え先が予定に入る
-        let r = t.answer(&a, 2, Some("三つ目")).unwrap();
+        let asks = t.get(&a).unwrap().asks();
+        assert_eq!(asks.iter().map(|x| x.id.clone()).collect::<Vec<_>>(), [format!("{a}/pr-2")]);
+        let other = Answering { by: None, ask: Some(format!("{a}/pr-9")) };
+        assert!(t.answer(&a, 2, None, other).is_err(), "違うものへの答えは通さない");
+        let r = t.answer(&a, 2, Some("三つ目"), Answering { by: Some("claude-llllll".into()), ask: None }).unwrap();
+        assert!(r.asks().is_empty());
+        let got = &r.answers[0];
+        assert_eq!((got.choice.as_str(), got.text.as_deref()), ("replace", Some("三つ目")));
+        assert_eq!(got.by.as_deref(), Some("claude-llllll"));
         assert_eq!(r.prs[1].state, PrState::Superseded);
         assert_eq!((r.prs[2].n, r.prs[2].replaces, r.prs[2].state), (3, Some(2), PrState::NotCreated));
         assert_eq!(r.blockers().len(), 1);
         assert!(r.stranded().is_empty());
         // 置き換え先も閉じて、取りやめる
         t.link(&a, 3, "https://github.com/o/r/pull/3", PrState::Closed, None).unwrap();
-        let r = t.answer(&a, 3, None).unwrap();
+        let r = t.answer(&a, 3, None, me()).unwrap();
         assert!(r.blockers().is_empty());
         assert_eq!(r.stranded().iter().map(|p| p.n).collect::<Vec<_>>(), [3]);
-        t.discard(&a, "abc").unwrap();
+        // 残った変更:残すと答えたら、様子が変わるか、人やリードが頼むまで聞き直さない
+        let ids = |t: &Tasks| t.get(&a).unwrap().asks().into_iter().map(|x| x.id).collect::<Vec<_>>();
+        let left = |n: u32| [format!("{a}/left-{n}")];
+        let to = |n: u32| Answering { by: None, ask: Some(format!("{a}/left-{n}")) };
+        t.found_left(&a, "abc", vec!["変更: x".into()], false).unwrap();
+        assert_eq!(ids(&t), left(1));
+        assert_eq!(t.keep(&a, me()).unwrap().answers.len(), 3);
+        t.found_left(&a, "abc", vec!["変更: x".into()], false).unwrap();
+        assert!(ids(&t).is_empty());
+        t.found_left(&a, "abc", vec!["変更: x".into()], true).unwrap();
+        assert_eq!(ids(&t), left(2));
+        // 前に聞いたものへの遅れた答えは、様子が同じでも当てない
+        assert!(t.discard(&a, "abc", to(1)).is_err());
+        t.found_left(&a, "def", vec!["変更: y".into()], false).unwrap();
+        assert_eq!(ids(&t), left(3));
+        assert!(t.discard(&a, "ghi", to(3)).is_err(), "聞いたときから変わった");
+        let r = t.discard(&a, "def", to(3)).unwrap();
+        assert_eq!((r.discarded.as_deref(), r.asks().len(), r.answers.len()), (Some("def"), 0, 4));
+        // 読み直しても、答えとその続きは同じ
+        assert_eq!(Tasks::load(&d).unwrap().get(&a).unwrap(), &r);
+        // 片付く前なら、残すに変えられる
+        assert_eq!(t.keep(&a, me()).unwrap().discarded, None);
+        // 残すと答えたら、別の様子に捨ててよいと答えていても効かない
+        t.found_left(&a, "one", vec!["変更: z".into()], false).unwrap();
+        t.discard(&a, "two", me()).unwrap();
+        assert!(ids(&t).is_empty(), "捨ててよいと決めた様子と違うものは、もう聞かない");
+        assert_eq!(t.keep(&a, me()).unwrap().discarded, None);
+        t.found_left(&a, "one", vec!["変更: z".into()], false).unwrap();
+        assert_eq!(ids(&t), left(5));
+        assert!(t.left_gone(&a).unwrap().asks().is_empty());
+        // 聞く前に捨ててよいと決めて取り消しても、同じ様子なら聞かない
+        t.discard(&a, "pre", me()).unwrap();
+        t.keep(&a, me()).unwrap();
+        t.found_left(&a, "pre", vec!["変更: p".into()], false).unwrap();
+        assert!(ids(&t).is_empty());
+        // 同じ顔ぶれのまま中身が変わり続けるなら、1度目だけすぐ聞き直す(頼まれたら、いつでも聞き直す)
+        let mut log = |s: &str, again| t.found_left(&a, s, vec!["変更: dev.log".into()], again).unwrap().left_asked;
+        assert_eq!([log("l1", false), log("l2", false), log("l3", false), log("l4", true)], [6, 7, 7, 8]);
+        // 捨ててよいと答えたあとに変わったら、間を空けずに聞き直す
+        t.discard(&a, "l4", me()).unwrap();
+        t.found_left(&a, "l5", vec!["変更: dev.log".into()], false).unwrap();
+        assert_eq!(ids(&t), left(9));
+        // 片付けるつもりだと答えたことは、変更が消えても覚えていて、残す・続けると分かったら忘れる
+        assert!(t.left_gone(&a).unwrap().clean_agreed);
+        t.found_left(&a, "l6", vec!["変更: q".into()], false).unwrap();
+        assert!(!t.keep(&a, me()).unwrap().clean_agreed);
+        // 聞く前に、捨ててよいと決めることもできる
+        assert_eq!(t.discard(&a, "abc", me()).unwrap().answers.len(), 6);
 
         // PR を出さないタスク
         let b = t.mint_id().unwrap();
