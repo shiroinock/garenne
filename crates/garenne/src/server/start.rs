@@ -1,0 +1,320 @@
+//! セッションを立てる。
+
+use super::*;
+
+/// セッションを立てる(`Op::Start`)
+pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
+    use crate::session::{self, Launch, SessionRec};
+    use garenne_pty::proto::Op as PtyOp;
+    let Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task } = op else {
+        unreachable!()
+    };
+    if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
+        bail!("作業フォルダが無い: {cwd}");
+    }
+    if role.is_some() && no_role {
+        bail!("役を付けるのか付けないのかが、両方指してある");
+    }
+    // レビューの役は、読むだけの道具で立てる(対話のレビューは Claude Code だけ。Codex には、知らせの中身を
+    // 渡す道が無いので)
+    let read_only = role == Some(session::Role::Review);
+    if read_only && agent != session::Agent::Claude {
+        bail!("レビューの役で立てられるのは Claude Code だけ");
+    }
+    // 窓口は人が決める(エージェントが立てるセッションは、リードや実装の下で動くもの)
+    if from.is_some() && role == Some(session::Role::Desk) {
+        bail!("窓口は人が決める。エージェントの中からは、窓口のセッションを立てられない");
+    }
+    // 役を指さずに人が立てたもので、動いている窓口がまだ無ければ、窓口にする。動いていないと確かめた窓口を
+    // 覚えておき、付けるときに、それ以外の窓口が増えていないかを確かめ直す(同時に立てたものが奪い合わないように)
+    let mut dead_desks = std::collections::BTreeSet::new();
+    let auto_desk = role.is_none() && !no_role && from.is_none();
+    let role = if auto_desk {
+        let desks: Vec<SessionRec> =
+            with_sessions(core, |s, _| Ok(s.all().filter(|r| r.role == Some(session::Role::Desk)).cloned().collect()))
+                .await?;
+        let mut live = false;
+        for d in &desks {
+            // 聞けないものは、動いているとみなす(窓口を勝手に移さないように)
+            if agent_running(core, d).await.unwrap_or(true) {
+                live = true;
+            } else {
+                dead_desks.insert(d.id.clone());
+            }
+        }
+        (!live).then_some(session::Role::Desk)
+    } else {
+        role
+    };
+    for v in [&model, &effort].into_iter().flatten() {
+        if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c.is_control()) {
+            bail!("モデルや effort に使えない: {v:?}");
+        }
+    }
+    // Codex のキューは CODEX_HOME ごとにあり、声かけは本体の環境で積むので、違う所では立てない
+    if agent == session::Agent::Codex {
+        // 既定(`$HOME/.codex`)も含めて、実際に使う場所で比べる
+        let home = session::codex_home;
+        let mine = home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok());
+        let theirs = home(env.get("CODEX_HOME").cloned(), env.get("HOME").cloned());
+        if mine != theirs {
+            bail!(
+                "CODEX_HOME が本体({mine:?})と違う({theirs:?})。声かけが届かないので立てない。本体を同じ環境で立て直す"
+            );
+        }
+    }
+    // 呼んだ人の PWD は、呼んだ人のフォルダを指しているので、作業フォルダに合わせる(PWD を読む道具が、
+    // 違う所で動かないように)
+    let mut env = env;
+    env.insert("PWD".into(), cwd.clone());
+    env.remove("OLDPWD");
+    // タスクに入れるか:タスクのリードとして立てるならそのタスク(入れるのは TaskNew)、タスクのリードが
+    // 立てるならリードのタスクに入れる。どちらでもなければ、呼んだ人のタスクの ID を持ち込まない
+    let join = match &for_task {
+        // タスクのリードとして立てる:立てる前にリードとして入れる(立ち上がってすぐのリードの頼みが、タスクの
+        // リードのものとして扱われるように)
+        Some(t) => {
+            env.insert(crate::task::TASK_ENV.into(), t.clone());
+            Some(t.clone())
+        }
+        None => {
+            // 今もリードの役のときだけ(役を外された元のリードが、タスクにセッションを足さないように)
+            let lead_task = match &from {
+                Some(me) => {
+                    let me2 = me.clone();
+                    let is_lead = with_sessions(core, move |s, _| {
+                        Ok(s.get(&me2).and_then(|r| r.role) == Some(session::Role::Lead))
+                    })
+                    .await?;
+                    let me = me.clone();
+                    if is_lead {
+                        with_tasks(core, move |t| {
+                            Ok(t.of_session(&me)
+                                .filter(|task| task.lead.as_deref() == Some(me.as_str()))
+                                .map(|task| task.id.clone()))
+                        })
+                        .await?
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+            match &lead_task {
+                Some(t) => env.insert(crate::task::TASK_ENV.into(), t.clone()),
+                None => env.remove(crate::task::TASK_ENV),
+            };
+            lead_task
+        }
+    };
+    // リードが立ててタスクに入るセッションには、リードの役を付けない(リードは人がタスクを立てて付ける)
+    if join.is_some() && for_task.is_none() && role == Some(session::Role::Lead) {
+        bail!("タスクの中には、リードの役のセッションを立てられない。子のタスクは `garenne task new` で頼む");
+    }
+    let pty_bin = session::find_pty(&exe).context("PTY の持ち手(garenne-pty)が見つからない")?;
+    let claude_mod = session::find_claude_mod(&exe);
+    // ID を決めて、記録するまで予約する(同時に立てる頼みと、同じ ID を選ばないように)
+    let pty_sock = garenne_pty::socket_path();
+    let pty_sock_s = pty_sock.to_str().context("持ち手のソケットの場所が UTF-8 でない")?.to_string();
+    // タスクに入っている(入っていた)ID は使わない(記録の無いままタスクに残った ID を、別のセッションが
+    // 受け継がないように)
+    let members = with_tasks(core, |t| Ok(t.members())).await?;
+    let inbox_dir = core.data_dir.join("inbox");
+    let id = with_sessions(core, move |s, _| {
+        s.mint_id(agent, |id| members.contains(id) || inbox_dir.join(format!("{id}.jsonl")).exists())
+    })
+    .await?;
+    // リードのタスクに入れるのは、立てる前(立ち上がってすぐ上に送る報告が、リードに届くように)。片付けと
+    // 重ならないよう、入れてから記録するまで枠の鍵を持つ(閉じたタスクのセッションが動き続けないように)
+    let token = match session::status_token() {
+        Ok(t) => t,
+        Err(e) => {
+            let id = id.clone();
+            with_sessions(core, move |s, _| {
+                s.release(&id);
+                Ok(())
+            })
+            .await?;
+            return Err(e);
+        }
+    };
+    let _joining = match &join {
+        Some(task) => {
+            let guard = core.slots.lock().await;
+            // 鍵を取ってから、呼び手が今もこのタスクのリードかを確かめ直す
+            let (t2, id2) = (task.clone(), id.clone());
+            let me = from.clone().unwrap_or_default();
+            let as_lead = for_task.is_some();
+            let me_is_lead = as_lead || {
+                let me = me.clone();
+                with_sessions(core, move |s, _| Ok(s.get(&me).and_then(|r| r.role) == Some(session::Role::Lead)))
+                    .await?
+            };
+            let joined = with_tasks(core, move |t| {
+                if as_lead {
+                    return t.join(&t2, &id2, true);
+                }
+                let still = t.get(&t2).is_some_and(|x| !x.closed && x.lead.as_deref() == Some(me.as_str()));
+                if !me_is_lead || !still {
+                    bail!("呼び手が、もうタスク {t2} のリードでない");
+                }
+                t.join(&t2, &id2, false)
+            })
+            .await;
+            if let Err(e) = joined {
+                let id = id.clone();
+                with_sessions(core, move |s, _| {
+                    s.release(&id);
+                    Ok(())
+                })
+                .await?;
+                return Err(e.context(format!("タスク {task} に入れられないので、立てない")));
+            }
+            Some(guard)
+        }
+        None => None,
+    };
+    // 立てられなかった・記録できなかったら、タスクから出す
+    let leave = |id: String| {
+        let task = join.clone();
+        async move {
+            if let Some(task) = task {
+                let t2 = task.clone();
+                if let Err(e) = with_tasks(core, move |t| t.leave(&t2, &id)).await {
+                    eprintln!("garenne: 立てられなかったセッションを、タスク {task} から出せない: {e:#}");
+                }
+            }
+        }
+    };
+    let l = Launch {
+        id: &id,
+        agent,
+        model: model.as_deref(),
+        effort: effort.as_deref(),
+        prompt: prompt.as_deref(),
+        exe: &exe,
+        claude_mod: claude_mod.as_deref(),
+        status: Some((&pty_sock_s, &token)),
+        read_only,
+    };
+    let spawned = async {
+        let cmd = session::argv(&l)?;
+        let bin = session::garenne_bin_dir(&core.data_dir, &exe)?;
+        let env = session::env(&env, &id, &exe, &bin, &core.sock, &core.data_dir);
+        garenne_pty::client::ensure_server_with(&pty_sock, &pty_bin).await?;
+        pty_request(
+            core,
+            &pty_sock,
+            PtyOp::Spawn { cmd, cwd: Some(cwd.clone()), env: Some(env), cols, rows, status_token: Some(token.clone()) },
+        )
+        .await
+        .context("持ち手が立てられなかった")
+    }
+    .await;
+    let (res, _) = match spawned {
+        Ok(r) => r,
+        Err(e) => {
+            leave(id.clone()).await;
+            let id = id.clone();
+            with_sessions(core, move |s, _| {
+                s.release(&id);
+                Ok(())
+            })
+            .await?;
+            return Err(e);
+        }
+    };
+    let Some(pty) = res.id else {
+        leave(id.clone()).await;
+        let id2 = id.clone();
+        with_sessions(core, move |s, _| {
+            s.release(&id2);
+            Ok(())
+        })
+        .await?;
+        bail!("持ち手が ID を返さなかった");
+    };
+    let rec = SessionRec {
+        id: id.clone(),
+        agent,
+        pty: pty.clone(),
+        pty_sock: pty_sock_s.clone(),
+        cwd,
+        started_ms: crate::store::now_ms(),
+        stopped: false,
+        pane: false,
+        status_token: None,
+        wrapper_pid: None,
+        wrapper_start: None,
+        role: None,
+        conversation: None,
+        last_role: None,
+        relaunchable: false,
+        read_only,
+    };
+    // タスクのリードとして立てるものは、記録するのと同じ鍵の中でリードの役を付ける(立ち上がってすぐのリードが
+    // 立てたセッションが、役の付く前に頼んで、タスクの外になってしまわないように)
+    let lead_now = for_task.is_some() && role == Some(session::Role::Lead);
+    let id_for_role = id.clone();
+    if let Err(e) = with_sessions(core, move |s, _| {
+        s.started(rec)?;
+        // 付けられなくても、記録は残す(このあと、ふつうの道で付け直す)
+        if lead_now && let Err(e) = s.set_role(&id_for_role, Some(session::Role::Lead)) {
+            eprintln!("garenne: タスクのリード {id_for_role} に、記録と一緒に役を付けられない: {e:#}");
+        }
+        Ok(())
+    })
+    .await
+    {
+        // 記録できないセッションは、誰も片付けられないので止める
+        let _ = pty_request(core, &pty_sock, PtyOp::Kill { id: pty }).await;
+        leave(id.clone()).await;
+        return Err(e.context("立てたセッションを記録できないので止めた"));
+    }
+    drop(_joining);
+    // 役は、記録してから付ける(窓口を付けるときに、前の窓口から外す決まりを、手で付けるときと同じにするため)。
+    // すぐ終わったものには付けない(動いている窓口から役を外さないように)。
+    // 付けられなくても、立てたセッションは止めない(人があとから付けられる)
+    let mut unassigned = None;
+    let mut role = role;
+    if let Some(r) = role {
+        let rec = with_sessions(core, {
+            let id = id.clone();
+            move |s, _| s.get(&id).cloned().context("記録したセッションが無い")
+        })
+        .await?;
+        let sid = id.clone();
+        let got = match agent_running(core, &rec).await {
+            Ok(true) => {
+                with_sessions(core, move |s, _| {
+                    // 自動で窓口にするときは、立てているあいだにほかの窓口が決まっていれば付けない
+                    let taken = auto_desk
+                        && s.all().any(|o| {
+                            o.id != sid
+                                && o.role == Some(session::Role::Desk)
+                                && !o.stopped
+                                && !dead_desks.contains(&o.id)
+                        });
+                    if taken {
+                        return Ok((false, None));
+                    }
+                    s.set_role(&sid, Some(r)).map(|u| (true, u))
+                })
+                .await
+            }
+            Ok(false) => Err(anyhow::anyhow!("立ててすぐ終わった")),
+            Err(e) => Err(e),
+        };
+        match got {
+            Ok((true, u)) => unassigned = u,
+            Ok((false, _)) => role = None,
+            Err(e) => {
+                eprintln!("garenne: {id} に役を付けられない: {e:#}");
+                role = None;
+            }
+        }
+    }
+    watch_pty(core, &pty_sock_s);
+    requeue_left_desk(core, unassigned.clone().into_iter().collect()).await;
+    Ok(Response { ok: true, session: Some(id), role, unassigned, ..Default::default() })
+}

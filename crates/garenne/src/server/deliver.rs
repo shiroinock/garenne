@@ -1,0 +1,218 @@
+//! 知らせの受け渡しと、宛て先の決め方。
+
+use super::*;
+
+/// タスクのことを知らせる先:タスクのリード(今もリードの役で、動いているもの)、いなければ窓口
+pub(super) async fn contact(core: &Arc<Core>, t: &crate::task::TaskRec) -> Option<String> {
+    if let Some(l) = contact_lead(core, t).await {
+        return Some(l);
+    }
+    let desk = holder_of(core, crate::session::Role::Desk).await.ok();
+    if desk.is_none() {
+        eprintln!("garenne: タスク {} のことを知らせる先(リードか窓口)が無い", t.id);
+    }
+    desk
+}
+
+/// タスクのことを `to` に知らせる。知らせられたか
+pub(super) async fn tell(
+    core: &Arc<Core>,
+    t: &crate::task::TaskRec,
+    to: &str,
+    kind: crate::proto::Kind,
+    body: String,
+) -> bool {
+    match core_notify(core, to.to_string(), kind, body).await {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("garenne: タスク {} のことを {to} に知らせられない: {e:#}", t.id);
+            false
+        }
+    }
+}
+
+/// 本体から知らせを置く(送り手は `TASK_SENDER`)
+pub(super) async fn core_notify(core: &Arc<Core>, to: String, kind: crate::proto::Kind, body: String) -> Result<()> {
+    let c = core.clone();
+    let req = Request {
+        v: proto::VERSION,
+        from: Some(crate::TASK_SENDER.into()),
+        data: None,
+        op: Op::Notify { to, kind, body },
+    };
+    tokio::task::spawn_blocking(move || answer(&c, req)).await??;
+    Ok(())
+}
+
+/// タスクのリードが、今もリードの役で動いていれば、その ID
+pub(super) async fn contact_lead(core: &Arc<Core>, t: &crate::task::TaskRec) -> Option<String> {
+    let l = t.lead.clone()?;
+    let l2 = l.clone();
+    let r = with_sessions(core, move |s, _| Ok(s.get(&l2).cloned())).await.ok()??;
+    (!r.stopped && r.role == Some(crate::session::Role::Lead) && !matches!(agent_running(core, &r).await, Ok(false)))
+        .then_some(l)
+}
+
+/// 配達の表:セッション `me` の上(報告・質問の宛て先)。タスクの中のセッションならそのタスクのリード、タスクの
+/// リードなら親のタスクのリード(親が無ければ窓口)、タスクの外なら窓口。宛て先のリードが動いていなければ窓口
+pub(super) async fn up_of(core: &Arc<Core>, me: &str) -> Result<String> {
+    let me2 = me.to_string();
+    let (task, parent) = with_tasks(core, move |t| {
+        let task = t.of_session(&me2).cloned();
+        let parent =
+            task.as_ref().and_then(|x| x.parent.as_ref()).and_then(|p| t.get(p)).filter(|p| !p.closed).cloned();
+        Ok((task, parent))
+    })
+    .await?;
+    let above = match &task {
+        Some(t) if t.lead.as_deref() != Some(me) => Some(t.clone()),
+        Some(_) => parent,
+        None => None,
+    };
+    if let Some(t) = above
+        && let Some(l) = contact_lead(core, &t).await
+    {
+        return Ok(l);
+    }
+    holder_of(core, crate::session::Role::Desk).await.context("上に送る先(リードか窓口)が無い")
+}
+
+pub(super) fn need_from(from: &Option<String>, what: &str) -> Result<String> {
+    from.clone().with_context(|| format!("{what}は、セッションからしか頼めない({} が無い)", crate::SESSION_ENV))
+}
+
+pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
+    // 役は、知らせの記録の鍵を取る前に読む(セッションの記録の鍵と重ねて取らないように)
+    let role_of = |id: &str| core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(id).and_then(|r| r.role);
+    // Peek には、見たセッションの役も添える(mod が、窓口かを知るため)
+    let peek_role = match &req.op {
+        Op::Peek { session } => role_of(session),
+        _ => None,
+    };
+    // 窓口には、Codex のキューに声かけを積まない(人が次に送ったときに、要約を添える)
+    let desk = match (&req.op, &req.from) {
+        (Op::Notify { to, .. }, _) => role_of(to) == Some(crate::session::Role::Desk),
+        (Op::RegisterCodex { .. } | Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
+        _ => false,
+    };
+    let mut summary = None;
+    // Codex のスレッドを、いまの会話として記録する(resume で同じ ID を引き直すため)
+    let mut conversation: Option<(String, String)> = None;
+    let mut store = core.lock();
+    // Codex のセッション宛てなら、知らせが届いたあとに積む先
+    let mut queue: Option<(String, String)> = None;
+    let (status, notices) = match req.op {
+        Op::Notify { to, kind, body } => {
+            if body.len() > proto::MAX_BODY {
+                bail!("本文が長すぎる({} バイトまで)", proto::MAX_BODY);
+            }
+            if kind.needs_session() && req.from.is_none() {
+                bail!("{kind:?} の知らせは、セッションからしか送れない({} が無い)", crate::SESSION_ENV);
+            }
+            let from = req.from.unwrap_or_else(|| crate::HUMAN.into());
+            let st = store.notify(&to, &from, kind, body)?;
+            // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
+            // 知らせごとに積むと、読むものの無いターンが続く)
+            // 直前に積めなかったセッションには、次の知らせで積み直す(声かけが無いまま止まらないように)
+            if !desk && (st.arrived - st.read == 1 || core.queue.failed(&to)) {
+                queue = store.codex_thread(&to)?.map(|t| (to.clone(), t));
+            }
+            (st, None)
+        }
+        Op::Peek { session } => {
+            if !crate::valid_session_id(&session) {
+                bail!("セッションの ID に使えない: {session:?}");
+            }
+            // 見てよいのは、人(セッションの外の CLI や画面)と、宛て先自身だけ(エージェントどうしで読み合わない)。
+            // 呼び手の GARENNE_SESSION_ID で見分けるだけの、間違いを防ぐ決まり(安全の境界ではない。同じユーザーの
+            // プログラムは、変数を外せば人として頼める。notify と同じ)
+            if req.from.as_ref().is_some_and(|f| f != &session) {
+                bail!("ほかのセッション宛ての知らせは、セッションからは見られない");
+            }
+            let (n, s) = store.peek_unread(&session)?;
+            (s, Some(n))
+        }
+        Op::Inbox => {
+            let me = need_from(&req.from, "inbox を読むの")?;
+            let (n, s) = store.take_unread(&me)?;
+            (s, Some(n))
+        }
+        Op::RegisterCodex { thread } => {
+            if thread.is_empty()
+                || thread.len() > 128
+                || thread.starts_with('-')
+                || thread.chars().any(|c| c.is_control())
+            {
+                bail!("Codex のスレッドの ID に使えない: {thread:?}");
+            }
+            let me = need_from(&req.from, "Codex の届け出")?;
+            let (st, q) = store.register_codex(&me, &thread)?;
+            conversation = Some((me.clone(), thread.clone()));
+            queue = if desk { None } else { q.map(|t| (me, t)) };
+            (st, None)
+        }
+        Op::TakeSummary => {
+            let me = need_from(&req.from, "要約を受け取るの")?;
+            let (n, st) = store.peek_unread(&me)?;
+            if desk {
+                let mark = core.summarized.lock().unwrap_or_else(|e| e.into_inner()).get(&me).copied();
+                if mark.is_none_or(|m| st.arrived > m) && !n.is_empty() {
+                    summary = proto::summarize(&n);
+                }
+            }
+            (st, None)
+        }
+        Op::SummaryShown { upto } => {
+            let me = need_from(&req.from, "要約を渡した知らせ")?;
+            let st = store.status(&me)?;
+            let mut marks = core.summarized.lock().unwrap_or_else(|e| e.into_inner());
+            let m = marks.entry(me).or_default();
+            *m = (*m).max(upto.min(st.arrived));
+            (st, None)
+        }
+        Op::Ack { upto } => store.ack(&need_from(&req.from, "知らせを済ませるの")?, upto).map(|s| (s, None))?,
+        Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
+        Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
+        Op::Follow { .. }
+        | Op::NotifyRole { .. }
+        | Op::NotifyUp { .. }
+        | Op::Conversation { .. }
+        | Op::ScreenSocket
+        | Op::TaskNew { .. }
+        | Op::Tasks
+        | Op::Task { .. }
+        | Op::TaskAct { .. }
+        | Op::Decide { .. }
+        | Op::Decisions { .. }
+        | Op::Start { .. }
+        | Op::Sessions
+        | Op::Stop { .. }
+        | Op::Adopt { .. }
+        | Op::Release
+        | Op::Relaunch
+        | Op::SetRole { .. } => {
+            unreachable!()
+        }
+    };
+    drop(store);
+    if let Some((me, thread)) = conversation {
+        let mut sessions = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = sessions.set_conversation(&me, &thread)
+            && sessions.get(&me).is_some()
+        {
+            eprintln!("garenne: 会話の ID を記録できない({me}): {e:#}");
+        }
+    }
+    // 状態が変わったことを、follow している呼び手に流す(受け手がいなくても構わない)
+    let _ = core.changed.send(status.clone());
+    core.touch();
+    // Codex には、決まった文面の声かけを Codex 自身のキューに積む(PTY には打ち込まない。いつ取り出すかは
+    // Codex が自分の本当の状態で決める)。積むのに失敗しても、知らせは記録にあり、画面に出るので、頼みは成功とする
+    if let Some((session, thread)) = queue {
+        match &core.codex {
+            Some(bin) => core.queue.push(bin.clone(), session, thread),
+            None => eprintln!("garenne: 本体の PATH に codex が無いので、声かけを積めない({session})"),
+        }
+    }
+    Ok(Response { ok: true, status: Some(status), notices, role: peek_role, summary, ..Default::default() })
+}

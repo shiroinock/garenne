@@ -1,0 +1,354 @@
+//! タスクへの頼みの振り分け:一覧する・見る・予定の PR・決定。
+
+use super::*;
+
+pub(super) async fn with_tasks<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut crate::task::Tasks) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || f(&mut c.tasks.lock().unwrap_or_else(|e| e.into_inner()))).await?
+}
+
+/// タスクを立てる・一覧する・見る
+pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
+    let tasks = |v: Vec<crate::task::TaskRec>| Response { ok: true, tasks: Some(v), ..Default::default() };
+    match op {
+        Op::Tasks => {
+            let mut v: Vec<_> = with_tasks(core, |t| Ok(t.all().cloned().collect())).await?;
+            v.sort_by_key(|t: &crate::task::TaskRec| t.created_ms);
+            Ok(tasks(v))
+        }
+        Op::Task { id } => {
+            let t =
+                with_tasks(core, move |t| t.get(&id).cloned().with_context(|| format!("タスク {id} が無い"))).await?;
+            Ok(tasks(vec![t]))
+        }
+        Op::TaskAct { id, act } => {
+            let t = task_act(core, &id, act, from).await?;
+            Ok(tasks(vec![t]))
+        }
+        Op::Decide { task, title, body } => decide(core, task, title, body, from).await,
+        Op::Decisions { project, task, grep } => decisions(core, project, task, grep).await,
+        op @ Op::TaskNew { .. } => task_new(core, op, from).await,
+        _ => unreachable!(),
+    }
+}
+
+/// タスクの題・PR の題に使える形か
+pub(super) fn check_title(title: &str, what: &str) -> Result<String> {
+    let t = title.trim().to_string();
+    if t.is_empty() || t.chars().count() > 200 || t.chars().any(char::is_control) {
+        bail!("{what}は、制御文字を含まない 1〜200 文字にする");
+    }
+    Ok(t)
+}
+
+/// 開いているタスクの記録
+pub(super) async fn open_task(core: &Arc<Core>, id: &str) -> Result<crate::task::TaskRec> {
+    let id = id.to_string();
+    with_tasks(core, move |t| {
+        let r = t.get(&id).cloned().with_context(|| format!("タスク {id} が無い"))?;
+        if r.closed {
+            bail!("タスク {id} はもう終わっている");
+        }
+        Ok(r)
+    })
+    .await
+}
+
+/// GitHub に聞く場所(枠が消えていれば、元のチェックアウト)
+pub(super) fn gh_dir(t: &crate::task::TaskRec) -> std::path::PathBuf {
+    let w = Path::new(&t.worktree);
+    if w.is_dir() { w.to_path_buf() } else { Path::new(&t.repo).to_path_buf() }
+}
+
+/// 結び付いた PR(開いているか閉じたもの)の状態を GitHub に聞き直す。聞けないものがあれば失敗にする
+pub(super) async fn refresh_prs(core: &Arc<Core>, id: &str) -> Result<crate::task::TaskRec> {
+    let (rec, errs) = refresh_some(core, id).await?;
+    if !errs.is_empty() {
+        bail!("PR の状態を GitHub に聞けない:\n- {}", errs.join("\n- "));
+    }
+    Ok(rec)
+}
+
+/// 結び付いた PR の状態を GitHub に聞き直し、聞けたものだけ記録に入れる。聞けなかったものの理由も返す
+/// (1つの PR を聞けなくても、ほかの PR の様子は捨てない)。聞いてから記録するまでを1つずつにする
+pub(super) async fn refresh_some(core: &Arc<Core>, id: &str) -> Result<(crate::task::TaskRec, Vec<String>)> {
+    use crate::task::PrState;
+    let _one = core.refreshing.lock().await;
+    let t = open_task(core, id).await?;
+    let dir = gh_dir(&t);
+    let ask: Vec<(u32, String)> = t
+        .prs
+        .iter()
+        .filter(|p| matches!(p.state, PrState::Open | PrState::Closed))
+        .filter_map(|p| p.url.clone().map(|u| (p.n, u)))
+        .collect();
+    let got = tokio::task::spawn_blocking(move || {
+        ask.into_iter().map(|(n, url)| (n, crate::worktree::gh_pr(&dir, &url))).collect::<Vec<_>>()
+    })
+    .await?;
+    let mut errs = Vec::new();
+    let mut seen = Vec::new();
+    for (n, g) in got {
+        match g {
+            Ok(g) => seen.push((n, g)),
+            Err(e) => errs.push(format!("PR {n}: {e:#}")),
+        }
+    }
+    let id = id.to_string();
+    let rec = with_tasks(core, move |t| {
+        for (n, g) in seen {
+            t.seen(&id, n, g.state, g.head)?;
+        }
+        t.get(&id).cloned().context("タスクが無い")
+    })
+    .await?;
+    Ok((rec, errs))
+}
+
+/// タスクに頼む(出す予定の PR・完了・片付け)
+pub(super) async fn task_act(
+    core: &Arc<Core>,
+    id: &str,
+    act: crate::proto::TaskAct,
+    from: Option<String>,
+) -> Result<crate::task::TaskRec> {
+    use crate::proto::TaskAct;
+    use crate::session::Role;
+    let t = open_task(core, id).await?;
+    // 頼めるのは、人・窓口・そのタスクのリード。呼び手は GARENNE_SESSION_ID で見分ける(取り違えを防ぐ印で、
+    // 偽りは防がない。ほかの頼みと同じ)
+    if let Some(f) = &from {
+        let f2 = f.clone();
+        let role = with_sessions(core, move |s, _| Ok(s.get(&f2).and_then(|r| r.role))).await?;
+        let lead_here = role == Some(Role::Lead) && t.lead.as_deref() == Some(f.as_str());
+        if role != Some(Role::Desk) && !lead_here {
+            bail!("タスク {id} に頼めるのは、人・窓口・そのタスクのリードだけ");
+        }
+    }
+    let id2 = id.to_string();
+    match act {
+        TaskAct::Refresh => return refresh_prs(core, id).await,
+        TaskAct::Clean => return clean_task(core, id, from, false).await,
+        _ => {}
+    }
+    // GitHub に聞くものは、先に聞いておく(ネットワークに出るものを、鍵の外でする)
+    let linked = match &act {
+        TaskAct::Link { pr, .. } => {
+            let (dir, pr, top) = (gh_dir(&t), pr.clone(), t.repo.clone());
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    let g = crate::worktree::gh_pr(&dir, &pr)?;
+                    crate::worktree::check_same_repo(Path::new(&top), &g.url)?;
+                    Ok::<_, anyhow::Error>(g)
+                })
+                .await??,
+            )
+        }
+        // 答えは、GitHub で開き直されていないかを聞き直してから(開き直された PR を取りやめにしないように)。
+        // 捨ててよいの答えも、片付けと同じ PR の状態で様子の印を作るよう、聞き直してから
+        TaskAct::Answer { .. } => {
+            refresh_prs(core, id).await?;
+            None
+        }
+        _ => None,
+    };
+    // 捨ててよいの答えは、片付けと同じ PR の状態と origin の様子で印を作る(聞き直しと取り直しは、鍵の外で)
+    let remotes = match &act {
+        TaskAct::Discard => {
+            let t = refresh_prs(core, id).await?;
+            sync_of(&t).await?.remotes
+        }
+        _ => false,
+    };
+    // 片付けと重ならないよう、枠の鍵を持って変える(片付けが確かめたあとに、予定を足されないように)
+    let _slots = core.slots.lock().await;
+    match act {
+        TaskAct::Plan { title } => {
+            let title = check_title(&title, "PR の題")?;
+            with_tasks(core, move |t| t.plan(&id2, &title)).await
+        }
+        TaskAct::Link { n, .. } => {
+            let g = linked.context("PR を聞いていない")?;
+            with_tasks(core, move |t| t.link(&id2, n, &g.url, g.state, g.head)).await
+        }
+        TaskAct::Drop { n } => with_tasks(core, move |t| t.drop_plan(&id2, n)).await,
+        TaskAct::Answer { n, replace_with } => {
+            let title = replace_with.map(|r| check_title(&r, "置き換え先の PR の題")).transpose()?;
+            with_tasks(core, move |t| t.answer(&id2, n, title.as_deref())).await
+        }
+        TaskAct::Done => with_tasks(core, move |t| t.done(&id2)).await,
+        TaskAct::Discard => {
+            let t = open_task(core, id).await?;
+            let left = leftovers_of(&t, remotes).await?;
+            if left.is_empty() && t.stranded().is_empty() {
+                bail!("タスク {id} の枠には、捨てる変更が無い");
+            }
+            let digest = settle_digest(&t, &left);
+            with_tasks(core, move |t| t.discard(&id2, &digest)).await
+        }
+        TaskAct::FlowStart { .. } | TaskAct::FlowDone { .. } | TaskAct::FlowRetry | TaskAct::FlowStop => {
+            let t = flow_act(core, &t, act).await?;
+            kick_flow(core, t.id.clone());
+            Ok(t)
+        }
+        TaskAct::Refresh | TaskAct::Clean => unreachable!(),
+    }
+}
+
+/// タスクの記録を読み直す。あわせて、リードのいないまま開いているタスク(立てる途中で本体が止まったもの)と、
+/// 入れ直す候補のリード(枠の中でリードの役のまま止まっていない、タスクを作ったあとに立ったもののうち、いちばん
+/// 新しいもの)を返す。候補が動いているかは、本体が立ち上がってから `settle_tasks` で聞く
+pub(super) type Stale = Vec<(String, Option<crate::session::SessionRec>, bool)>;
+
+pub(super) fn load_tasks(
+    data: &Path,
+    sessions: &Arc<Mutex<crate::session::Sessions>>,
+) -> Result<(crate::task::Tasks, Stale)> {
+    let tasks = crate::task::Tasks::load(data)?;
+    let s = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    // リードがいない・リードの記録が無い(入れてから立てるまでに本体が止まった、記録が読めない)タスクは、本体が
+    // 立ち上がってから、入れ直すか終わりにするかを決める。記録の無いセッションは、タスクから出さない(読めない
+    // だけかもしれないので。その ID は、新しいセッションに使い回さない)
+    let stale = tasks
+        .all()
+        .filter(|t| !t.closed && t.lead.as_ref().is_none_or(|l| s.get(l).is_none()))
+        .map(|t| {
+            let lead = s
+                .all()
+                .filter(|r| {
+                    !r.stopped
+                        && r.role == Some(crate::session::Role::Lead)
+                        && r.cwd == t.worktree
+                        && r.started_ms >= t.created_ms
+                })
+                .max_by_key(|r| r.started_ms)
+                .cloned();
+            // 終わりにしてよいのは、PR の予定もワークフローも決定も完了の印も無く、記録のあるセッションがリードのほかにいないもの
+            // (枠に手が付いていないかは、本体が立ち上がってから git で確かめる)
+            let fresh = t.prs.is_empty()
+                && t.flow.is_none()
+                && t.decisions.is_empty()
+                && !t.done
+                && t.sessions.iter().all(|m| t.lead.as_deref() == Some(m.as_str()) || s.get(m).is_none());
+            (t.id.clone(), lead, fresh)
+        })
+        .collect();
+    Ok((tasks, stale))
+}
+
+/// リードのいない(記録の無い)開いているタスクを直す:候補のリードが動いていれば入れ直す。無い・終わっていれば、
+/// 立てる途中で止まったと確かに言えるもの(PR の予定も決定も完了の印も無く、枠に手が付いていない)だけタスクを終わりに
+/// し、ほかはリードのいないまま開いておく(聞けないときは、動いているとみなして入れ直す)
+pub(super) async fn settle_tasks(core: &Arc<Core>, stale: Stale) {
+    for (id, lead, fresh) in stale {
+        let live = match &lead {
+            Some(r) => !matches!(agent_running(core, r).await, Ok(false)),
+            None => false,
+        };
+        let id2 = id.clone();
+        let candidate = lead.filter(|_| live);
+        let untouched = if candidate.is_none() && fresh {
+            match with_tasks(core, move |t| Ok(t.get(&id2).map(|x| (x.worktree.clone(), x.start.clone())))).await {
+                Ok(Some((w, st))) => {
+                    tokio::task::spawn_blocking(move || crate::worktree::untouched(Path::new(&w), &st))
+                        .await
+                        .unwrap_or(false)
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        let id2 = id.clone();
+        let done = with_tasks(core, move |t| match candidate {
+            Some(l) if t.of_session(&l.id).is_none() => t.join(&id2, &l.id, true).map(|_| ()),
+            _ if untouched => t.close(&id2, "リードを立てる途中で本体が止まった").map(|_| ()),
+            _ => {
+                eprintln!("garenne: タスク {id2} のリードが見つからない。リードのいないまま開いておく");
+                Ok(())
+            }
+        })
+        .await;
+        if let Err(e) = done {
+            eprintln!("garenne: タスク {id} を直せない: {e:#}");
+        }
+    }
+}
+
+/// タスクの中から、リードの役に宛てた知らせの宛て先:`me` が入っている開いているタスクの、動いているリード。
+/// リードが動いていなければ窓口。タスクに入っていない・`me` がリード自身なら None(役で探す)
+pub(super) async fn task_lead_of(core: &Arc<Core>, me: &str) -> Result<Option<String>> {
+    let me2 = me.to_string();
+    let task = with_tasks(core, move |t| Ok(t.of_session(&me2).cloned())).await?;
+    // リード自身なら引かない(自分に送らないように。親のタスクのリードへは `--up`)
+    let Some(task) = task.filter(|t| t.lead.as_deref() != Some(me)) else { return Ok(None) };
+    // リードが動いていなければ窓口に(ほかのタスクのリードに届かないように)
+    match contact_lead(core, &task).await {
+        Some(l) => Ok(Some(l)),
+        None => holder_of(core, crate::session::Role::Desk)
+            .await
+            .map(Some)
+            .with_context(|| format!("タスク {} のリードが動いておらず、窓口も無い", task.id)),
+    }
+}
+
+/// 決定を記録する
+pub(super) async fn decide(
+    core: &Arc<Core>,
+    task: String,
+    title: String,
+    body: Option<String>,
+    from: Option<String>,
+) -> Result<Response> {
+    use crate::session::Role;
+    let Some(me) = from else {
+        bail!(
+            "人の決定は、garenne の画面の入り口から記録する(画面には、まだ入り口が無い)。セッションの中からは、リードか窓口が記録する"
+        );
+    };
+    let title = check_title(&title, "決定の要約")?;
+    if let Some(b) = &body
+        && b.len() > proto::MAX_BODY
+    {
+        bail!("決定の本文が長すぎる({} バイトまで)", proto::MAX_BODY);
+    }
+    // 記録できるのは、そのタスクのリード(今もリードの役)と窓口
+    let me2 = me.clone();
+    let role = with_sessions(core, move |s, _| Ok(s.get(&me2).and_then(|r| r.role))).await?;
+    let t = open_task(core, &task).await?;
+    let lead_here = role == Some(Role::Lead) && t.lead.as_deref() == Some(me.as_str());
+    if role != Some(Role::Desk) && !lead_here {
+        bail!("決定を記録できるのは、そのタスクのリードと窓口だけ");
+    }
+    let role_name = role.map(|r| r.name().to_string());
+    let d = with_tasks(core, move |t| t.decide(&task, &title, body, &me, role_name)).await?;
+    let all = with_tasks(core, |t| Ok(t.decisions())).await?;
+    let one = all.into_iter().filter(|x| x.decision.id == d.id).collect();
+    Ok(Response { ok: true, decisions: Some(one), ..Default::default() })
+}
+
+/// 決定を引く
+pub(super) async fn decisions(
+    core: &Arc<Core>,
+    project: Option<String>,
+    task: Option<String>,
+    grep: Option<String>,
+) -> Result<Response> {
+    let grep = grep.map(|g| g.to_lowercase());
+    let all = with_tasks(core, |t| Ok(t.decisions())).await?;
+    let hit = all
+        .into_iter()
+        .filter(|d| project.as_ref().is_none_or(|p| &d.project == p))
+        .filter(|d| task.as_ref().is_none_or(|t| &d.task == t))
+        .filter(|d| {
+            grep.as_ref().is_none_or(|g| {
+                d.decision.title.to_lowercase().contains(g)
+                    || d.decision.body.as_ref().is_some_and(|b| b.to_lowercase().contains(g))
+            })
+        })
+        .collect();
+    Ok(Response { ok: true, decisions: Some(hit), ..Default::default() })
+}

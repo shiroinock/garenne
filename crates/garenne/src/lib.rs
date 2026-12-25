@@ -8,6 +8,7 @@ pub mod blob;
 pub mod client;
 pub mod codex;
 pub mod flow;
+mod process;
 pub mod proto;
 pub mod runner;
 pub mod screen;

@@ -920,14 +920,14 @@ mod tests {
         // git が、管を受け継いだ子(ssh の ControlMaster のようなもの)を残して終わる
         let d = scratch("pipes");
         let fake = d.join("fake-git");
-        std::fs::write(&fake, "#!/bin/sh\n(sleep 30) &\necho done\n").unwrap();
+        std::fs::write(&fake, "#!/bin/sh\n(sleep 60) &\necho done\n").unwrap();
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         // ほかの試しと並ぶので、GARENNE_GIT を変えずに直に呼ぶ。書いた直後のスクリプトは、ほかの試しの fork が
         // 書き込みの口を持っているあいだ起こせない(Text file busy)ので、起こせなければ少し待ってやり直す
         let mut tries = 0;
         let (got, took) = loop {
             let t = std::time::Instant::now();
-            let got = run_git(fake.as_os_str(), &d, &["fetch"], Some(std::time::Duration::from_secs(2)));
+            let got = run_git(fake.as_os_str(), &d, &["fetch"], Some(std::time::Duration::from_secs(20)));
             match got {
                 Err(e) if tries < 5 && e.to_string().contains("動かせない") => {
                     tries += 1;
@@ -937,7 +937,8 @@ mod tests {
             }
         };
         assert_eq!(got.map_err(|e| format!("{e:#}")).unwrap(), "done");
-        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+        // 子は 60 秒残る。混んでいると偽の git が立つのにも時間がかかるので、余裕を持って比べる
+        assert!(took < std::time::Duration::from_secs(40), "{took:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
