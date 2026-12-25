@@ -7,6 +7,7 @@ pub(super) async fn flow_act(
     core: &Arc<Core>,
     t: &crate::task::TaskRec,
     act: crate::proto::TaskAct,
+    from: &Option<String>,
 ) -> Result<crate::task::TaskRec> {
     use crate::flow::{FlowEvent, FlowStatus, RunResult};
     use crate::proto::TaskAct;
@@ -37,6 +38,7 @@ pub(super) async fn flow_act(
             let head = tokio::task::spawn_blocking(move || clean_head(&dir)).await??.map_err(|why| {
                 anyhow::anyhow!("今の worktree では、段を終えられない。直してから、もう一度頼む。{why}")
             })?;
+            recheck_caller(core, from, &id).await?;
             with_tasks(core, move |t| {
                 t.flow(&id, |t| {
                     let f = t.flow.as_ref().context("ワークフローを進めていない")?;

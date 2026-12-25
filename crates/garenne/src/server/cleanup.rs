@@ -170,6 +170,8 @@ pub(super) async fn clean_task(
     if auto && task_busy(core, &t).await {
         return Err(Transient("タスクのセッションが動いている", String::new()).into());
     }
+    // ここから先は途中でやめないので、残った変更などを調べているあいだに、呼び手の役が外されていないかも確かめる
+    recheck_caller(core, &from, id).await?;
     // 止める(リードは、頼んだセッションでなければ最後。途中で断っても、リードのいないタスクを残さないように。
     // 頼んだセッションは、答えを返したあと)
     running.sort_by_key(|r| t.lead.as_deref() == Some(r.as_str()));
