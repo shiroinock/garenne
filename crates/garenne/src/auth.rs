@@ -1,7 +1,7 @@
 //! エージェントを立てる前の、認証の種類の確かめ(設計の文書(非公開)の「6. エージェントの持ち込み」)。
 //!
 //! 環境変数を外しても、設定ファイルから API キーが使われることがある。立ててから確かめると、最初のプロンプトで
-//! もう要求が出ているので、子に渡すのと同じ環境と作業フォルダで、立てる前に公式の CLI に聞く。サブスクリプションだと
+//! もう要求が出ているので、子に渡すのと同じ環境(garenne の印は除く)と作業フォルダで、立てる前に公式の CLI に聞く。サブスクリプションだと
 //! 分からなければ(時間切れ・読めない答えも)、立てない。
 //!
 //! トークンには触らない。CLI の答えにはメールアドレスや伏せ字のキーも入るので、種類の項目だけを読み、答えそのものは
@@ -12,7 +12,11 @@
 //!   信頼したあとは `env` の大半が効く。立てたあとに本当にそのキーが使われるかは確かめられていないが、使われるものと
 //!   みなし、設定の変数名だけを見て断る([`project_vars`])。
 //! - `codex login status` は、`model_provider` を差し替えても ChatGPT のログインと答える。確かめるときも立てるときも、
-//!   引数で openai に固定する([`crate::session::CODEX_PROVIDER`])。
+//!   引数で openai に固定する([`crate::session::CODEX_PROVIDER`])。端末の管理設定は `-c` に勝つことがあり、そこで
+//!   決めたプロバイダーまでは分からない。
+//!
+//! 見るのは資格情報の種類だけ。接続先だけを替える設定(`ANTHROPIC_BASE_URL`・Codex の `openai_base_url`)は、ログインの
+//! 資格情報のまま、プロキシなどを通すために人が決めたものなので、外しも断りもしない。
 
 use crate::session::{Agent, CLAUDE_AUTH_VARS, CODEX_PROVIDER};
 use serde::Deserialize;
@@ -76,7 +80,7 @@ fn time_limit() -> Duration {
 pub fn check(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path) -> Auth {
     let args: &[&str] = match agent {
         Agent::Claude => {
-            match project_vars(cwd) {
+            match project_vars(cwd, env.get("HOME").map(Path::new)) {
                 Ok(None) => {}
                 Ok(Some((file, vars))) => {
                     let vars = vars.join("・");
@@ -225,8 +229,12 @@ fn codex_answer(a: &Answer) -> Auth {
 }
 
 /// `cwd` で立てた Claude Code が読む、プロジェクトの設定。共有のものは作業フォルダ、手元のものは作業フォルダ・
-/// リポジトリの根・(worktree なら)元のチェックアウトの根から読まれる(公式の文書の settings)
-fn project_settings(cwd: &Path) -> Result<Vec<PathBuf>, String> {
+/// リポジトリの根・(worktree なら)元のチェックアウトの根から読まれる。根がホームなら、作業フォルダのものだけ
+/// (公式の文書の settings)
+fn project_settings(cwd: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    // リンクの先のリポジトリを見落とさないように、たどってから探す
+    let cwd = real(cwd);
     let local = ".claude/settings.local.json";
     let mut files = vec![cwd.join(".claude/settings.json"), cwd.join(local)];
     // リポジトリの外なら、作業フォルダのものだけ
@@ -234,25 +242,28 @@ fn project_settings(cwd: &Path) -> Result<Vec<PathBuf>, String> {
         return Ok(files);
     }
     let git = |args: &[&str]| {
-        crate::worktree::git(cwd, args).map_err(|_| format!("{} のリポジトリの根が分からない", cwd.display()))
+        crate::worktree::git(&cwd, args).map_err(|_| format!("{} のリポジトリの根が分からない", cwd.display()))
     };
-    files.push(Path::new(&git(&["rev-parse", "--show-toplevel"])?).join(local));
-    // 一覧の最初は、いつも元のチェックアウト
-    if let Some(main) =
-        git(&["worktree", "list", "--porcelain"])?.lines().next().and_then(|l| l.strip_prefix("worktree "))
-    {
-        files.push(Path::new(main).join(local));
+    let mut roots = Vec::new();
+    // 作業ツリーの無いところ(bare のリポジトリと worktree を並べたフォルダなど)には、根が無い
+    if git(&["rev-parse", "--is-inside-work-tree"])? == "true" {
+        roots.push(git(&["rev-parse", "--show-toplevel"])?);
     }
+    // 一覧の最初は、いつも元のチェックアウト
+    let list = git(&["worktree", "list", "--porcelain"])?;
+    roots.extend(list.lines().next().and_then(|l| l.strip_prefix("worktree ")).map(String::from));
+    let home = home.map(real);
+    files.extend(roots.iter().map(|r| real(Path::new(r))).filter(|r| Some(r) != home.as_ref()).map(|r| r.join(local)));
     Ok(files)
 }
 
 /// プロジェクトの設定の `env` にある、認証の変数の名前。値は読み捨てる
-fn project_vars(cwd: &Path) -> Result<Option<(PathBuf, Vec<String>)>, String> {
+fn project_vars(cwd: &Path, home: Option<&Path>) -> Result<Option<(PathBuf, Vec<String>)>, String> {
     #[derive(Deserialize)]
     struct Settings {
         env: Option<BTreeMap<String, serde::de::IgnoredAny>>,
     }
-    for file in project_settings(cwd)? {
+    for file in project_settings(cwd, home)? {
         let text = match std::fs::read(&file) {
             Ok(t) => t,
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
@@ -355,20 +366,23 @@ mod tests {
     fn project_settings_are_checked_by_name_only() {
         let dir = std::env::temp_dir().join(format!("garenne-auth-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 見つけたファイルは、リンクをたどった場所で返る(macOS の /tmp はリンク)
+        let dir = dir.canonicalize().unwrap();
         let (main, wt) = (dir.join("main"), dir.join("wt"));
         for d in [&main, &wt] {
             std::fs::create_dir_all(d.join(".claude")).unwrap();
         }
-        assert_eq!(project_vars(&wt), Ok(None));
+        assert_eq!(project_vars(&wt, None), Ok(None));
         let shared = wt.join(".claude/settings.json");
         // Claude Code の認証に使わない変数は構わない
         std::fs::write(&shared, r#"{"env":{"OPENAI_API_KEY":"sk-secret","FOO":"1"},"model":"opus"}"#).unwrap();
-        assert_eq!(project_vars(&wt), Ok(None));
+        assert_eq!(project_vars(&wt, None), Ok(None));
         std::fs::write(&shared, r#"{"env":{"ANTHROPIC_API_KEY":"sk-secret"}}"#).unwrap();
-        assert_eq!(project_vars(&wt), Ok(Some((shared.clone(), vec!["ANTHROPIC_API_KEY".into()]))));
+        assert_eq!(project_vars(&wt, None), Ok(Some((shared.clone(), vec!["ANTHROPIC_API_KEY".into()]))));
         for broken in [r#"{"env":"sk-secret"}"#, "sk-secret"] {
             std::fs::write(&shared, broken).unwrap();
-            assert!(project_vars(&wt).is_err_and(|e| !e.contains("sk-secret")));
+            assert!(project_vars(&wt, None).is_err_and(|e| !e.contains("sk-secret")));
         }
         std::fs::remove_file(&shared).unwrap();
         // worktree では、元のチェックアウトの手元の設定も読まれる
@@ -378,11 +392,24 @@ mod tests {
         git(&main, &[&who[..], &["commit", "-q", "--allow-empty", "-m", "x"]].concat());
         std::fs::remove_dir_all(&wt).unwrap();
         git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
-        assert_eq!(project_vars(&wt), Ok(None));
+        assert_eq!(project_vars(&wt, None), Ok(None));
         std::fs::write(main.join(".claude/settings.local.json"), r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"x"}}"#).unwrap();
-        assert_eq!(project_vars(&wt).unwrap().unwrap().1, ["ANTHROPIC_AUTH_TOKEN"]);
+        assert_eq!(project_vars(&wt, None).unwrap().unwrap().1, ["ANTHROPIC_AUTH_TOKEN"]);
         std::fs::create_dir(wt.join("sub")).unwrap();
-        assert!(project_vars(&wt.join("sub")).unwrap().is_some());
+        assert!(project_vars(&wt.join("sub"), None).unwrap().is_some());
+        // リポジトリの中を指すリンクでも見落とさない
+        std::os::unix::fs::symlink(wt.join("sub"), dir.join("link")).unwrap();
+        assert!(project_vars(&dir.join("link"), None).unwrap().is_some());
+        // 根がホームなら、Claude Code は根の手元の設定を読まない
+        std::fs::create_dir(main.join("sub")).unwrap();
+        assert!(project_vars(&main.join("sub"), None).unwrap().is_some());
+        assert_eq!(project_vars(&main.join("sub"), Some(&main)), Ok(None));
+        // bare のリポジトリと worktree を並べたフォルダ
+        let proj = dir.join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        git(&proj, &["init", "-q", "--bare", ".bare"]);
+        std::fs::write(proj.join(".git"), "gitdir: ./.bare\n").unwrap();
+        assert_eq!(project_vars(&proj, None), Ok(None));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
