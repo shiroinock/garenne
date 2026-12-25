@@ -511,10 +511,10 @@ impl Launcher {
             exe(
                 &dir.join("bin").join(name),
                 format!(
-                    "#!/bin/sh\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.tmp\"\n\
+                    "#!/bin/sh\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.$$\"\n\
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\n' \
-                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" >> \"$out.tmp\"\n\
-                     mv \"$out.tmp\" \"$out\"\n\
+                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" >> \"$out.$$\"\n\
+                     mv \"$out.$$\" \"$out\"\n\
                      if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
                     dir.join(format!("{name}.out")).display()
@@ -559,8 +559,16 @@ impl Launcher {
 
     /// 本体だけを殺して、同じ持ち手とデータの置き場で立て直す
     fn crash_and_restart(&mut self) {
+        self.crash();
+        self.restart();
+    }
+
+    fn crash(&mut self) {
         let _ = self.core.child.kill();
         let _ = self.core.child.wait();
+    }
+
+    fn restart(&mut self) {
         self.core.child = Self::serve(Command::new(env!("CARGO_BIN_EXE_garenne")), &self.core.dir);
         wait_sock(&self.core.sock());
     }
@@ -1900,7 +1908,17 @@ fn a_leads_sessions_join_its_task_and_report_up() {
     let imp = ok(&l.cli_as(Some(&lead), &["start", "claude", "--role", "implement", "--cwd", &slot, "作る"]))
         .trim()
         .to_string();
-    assert!(l.out("claude").contains(&format!("ENV GARENNE_TASK_ID={id}")));
+    // 前に立てたセッションが遅れて書いたものを読まないよう、このセッションのものが出るまで待つ
+    let until = Instant::now() + Duration::from_secs(10);
+    let out = loop {
+        let out = l.out("claude");
+        if out.contains(&format!("ENV GARENNE_SESSION_ID={imp}")) {
+            break out;
+        }
+        assert!(Instant::now() < until, "{imp} の出力が出ない: {out:?}");
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")), "{out:?}");
     assert_eq!(task_json(&l, &id)["sessions"], serde_json::json!([lead, imp]));
     // リードの役のセッションは、タスクの中に立てられない
     let o0 = l.cli_as(Some(&lead), &["start", "claude", "--role", "lead", "--cwd", &slot]);
@@ -2329,7 +2347,7 @@ fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
 #[test]
 fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
     let l = Launcher::with_env(&[("GARENNE_STEP_TIMEOUT_MS", "1000"), ("GARENNE_TASK_POLL_MS", "200")]);
-    let (id, lead, slot) = flow_task(&l, "test -f slow.txt && sleep 600; echo x > made.txt");
+    let (id, lead, slot) = flow_task(&l, "test -f slow.txt && sleep 600; echo x > made.txt; test ! -f fail.txt");
     let flow = |args: &[&str]| {
         let mut a = vec!["task", "flow"];
         a.extend(args);
@@ -2366,11 +2384,57 @@ fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
     assert_eq!(f["runs"][1]["result"], "void", "{f}");
     assert!(f["status"]["reason"].as_str().unwrap().contains("made.txt"), "{f}");
 
+    // 落ちたときも、中身が変わっていれば、落ちた回数に入れずに聞く
+    std::fs::remove_file(slot.join("made.txt")).unwrap();
+    commit(&slot, "fail.txt");
+    flow(&["retry"]);
+    let f = wait_flow(&l, &id, |f| f["status"]["told"] == true && f["runs"].as_array().unwrap().len() == 3);
+    assert_eq!((&f["runs"][2]["result"], &f["runs"][2]["exit"]), (&"void".into(), &1.into()));
+    assert!(f["failures"].is_null(), "{f}");
+
     // 時間が過ぎたら止めて、落ちたとする
     std::fs::remove_file(slot.join("made.txt")).unwrap();
     commit(&slot, "slow.txt");
     flow(&["retry"]);
-    let f = wait_flow(&l, &id, |f| f["status"]["run"] == 5);
-    assert_eq!((&f["at"], &f["runs"][2]["result"]), (&"impl".into(), &"failed".into()));
-    assert!(f["runs"][2]["note"].as_str().unwrap().contains("終わらないので止めた"), "{f}");
+    let f = wait_flow(&l, &id, |f| f["status"]["run"] == 6);
+    assert_eq!((&f["at"], &f["runs"][3]["result"]), (&"impl".into(), &"failed".into()));
+    assert!(f["runs"][3]["note"].as_str().unwrap().contains("終わらないので止めた"), "{f}");
+
+    // ほかは片付けられるのに、ワークフローが待ったままなら、そう知らせる
+    ok(&l.cli(&["task", "done", &id]));
+    let to = f["told_to"].as_str().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !ok(&l.cli_as(Some(to), &["inbox"])).contains("待っているので、片付けない") {
+        assert!(Instant::now() < until, "知らせが来ない: {}", l.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
+    let mut l = Launcher::new();
+    let (id, _, slot) = flow_task(&l, "mkdir -p deps; sleep 600 & echo $! > deps/pid; wait");
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    ok(&l.cli(&["task", "flow", "done", "1", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["proc"]["cmd"].is_array() && slot.join("deps/pid").exists());
+    std::thread::sleep(Duration::from_millis(100));
+    let child: i64 = std::fs::read_to_string(slot.join("deps/pid")).unwrap().trim().parse().unwrap();
+    let kill = |pid: &serde_json::Value, sig| unsafe { libc::kill(pid.as_i64().unwrap() as i32, sig) };
+    // 見張り役が後始末をする前に、本体・見張り役・コマンドの頭を殺し、裏の子だけを残す
+    kill(&f["proc"]["pid"], libc::SIGSTOP);
+    l.crash();
+    kill(&f["proc"]["pid"], libc::SIGKILL);
+    kill(&f["proc"]["cmd"][0], libc::SIGKILL);
+    l.restart();
+    let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
+    let reason = g["status"]["reason"].as_str().unwrap();
+    assert!(reason.contains(&format!("プロセスグループ {}", f["proc"]["cmd"][0])), "{g}");
+    // 勝手には止めない。人が止めてやり直せば、進む
+    assert!(alive(child));
+    unsafe { libc::kill(child as i32, libc::SIGKILL) };
+    wait_dead(child);
+    ok(&l.cli(&["task", "flow", "retry", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["run"] == 3);
+    ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
 }

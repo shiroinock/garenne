@@ -1455,19 +1455,44 @@ fn proc_gone(pid: u32, start: u64) -> bool {
         .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')))
 }
 
-/// 前に流したコマンドがいなくなるのを、少し待つ。いなくなったか
-async fn command_gone(p: &crate::flow::Proc) -> bool {
+/// プロセスグループ `pgid` に、動いているものが残っているか(回収を待つだけのものは数えない)
+#[cfg(target_os = "macos")]
+fn group_alive(pgid: u32) -> bool {
+    // macOS は、回収を待つだけのものしかいなければ失敗を返す
+    pgid > 1 && unsafe { libc::kill(-(pgid as i32), 0) } == 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn group_alive(pgid: u32) -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    dir.filter_map(|e| std::fs::read_to_string(e.ok()?.path().join("stat")).ok()).any(|s| {
+        // 名前(括弧の中)のあとは、様子・親の PID・プロセスグループの順
+        let mut rest = s.rsplit(')').next().unwrap_or("").split_whitespace();
+        !matches!(rest.next(), Some("Z") | Some("X") | None) && rest.nth(1).and_then(|g| g.parse().ok()) == Some(pgid)
+    })
+}
+
+/// 前に流したコマンドが、子も含めていなくなるのを、少し待つ。いなくならなければ、残っているものの説明を返す
+async fn command_left(p: &crate::flow::Proc) -> Option<String> {
     let until = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        // 前の本体がいなくなれば、見張り役がコマンドを止めて終わる。見張り役だけが先にいなくなっていたら、ここで止める
-        if proc_gone(p.pid, p.start) {
-            match p.cmd {
-                Some((pid, start)) if !proc_gone(pid, start) => crate::runner::kill_group(pid),
-                _ => return true,
+        // 前の本体がいなくなれば、見張り役がコマンドを止めて終わる
+        let left = if !proc_gone(p.pid, p.start) {
+            format!("見張り役の PID {}", p.pid)
+        } else {
+            let (pid, start) = p.cmd?;
+            if !proc_gone(pid, start) {
+                // 見張り役だけが先にいなくなった。頭が同じものだと確かめられるので、グループごと止める
+                crate::runner::kill_group(pid);
+            } else if process_start(pid).is_some_and(|s| s != start) || !group_alive(pid) {
+                // 同じ番号の別のプロセスがいるなら、元のグループはもう無い(残っているあいだは、番号が使い回されない)
+                return None;
             }
-        }
+            // 頭がいなくなって子だけが残ったものは、流したものだと確かめきれないので、止めずに聞く
+            format!("プロセスグループ {pid}。`ps -g {pid}` などで見て、要らなければ止める")
+        };
         if tokio::time::Instant::now() >= until {
-            return false;
+            return Some(left);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1554,9 +1579,9 @@ async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action: crate::fl
         Action::Script(argv) => {
             // 前の本体が流したコマンドが残っていれば、いなくなるのを待つ(同じ worktree で2つ動かさないように)
             if let Some(p) = &f.proc
-                && !command_gone(p).await
+                && let Some(left) = command_left(p).await
             {
-                bail!("前に流したコマンド(見張り役の PID {})が終わらない", p.pid);
+                bail!("前に流したコマンドが残っている({left})");
             }
             let d = dir.clone();
             let head = match tokio::task::spawn_blocking(move || clean_head(&d)).await?? {
@@ -1656,8 +1681,10 @@ async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action: crate::fl
                             let reason = format!("段 {} のコマンドを流せない: {why}", f.at);
                             (RunResult::Failed, Next::Ask { reason })
                         }
-                        Some(moved) if passed => {
-                            let reason = format!("段 {} のコマンドは 0 で終わったが、{moved}", f.at);
+                        // 混ざった中身で落ちたのかもしれないので、落ちたときも数えずに聞く
+                        Some(moved) => {
+                            let how = if passed { "通った" } else { "落ちた" };
+                            let reason = format!("段 {} のコマンドは{how}が、{moved}", f.at);
                             (RunResult::Void, Next::Ask { reason })
                         }
                         _ if passed => (RunResult::Passed, f.after(&wf, true)),
@@ -1683,8 +1710,9 @@ async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action: crate::fl
 
 /// すぐ前の段が落ちていれば、その出力の見方
 fn log_hint(f: &crate::flow::Flow, id: &str) -> String {
+    use crate::flow::RunResult::{Failed, Void};
     match f.runs.iter().rev().find(|r| r.result.is_some()) {
-        Some(r) if r.result == Some(crate::flow::RunResult::Failed) => {
+        Some(r) if r.result == Some(Failed) || (r.result == Some(Void) && r.exit != Some(0)) => {
             let why = r.exit.map(|c| format!("終了コード {c}")).or(r.note.clone()).unwrap_or_default();
             format!(
                 "前に流した段 {} が落ちた({why})。出力は `garenne task flow log {} --task {id}` で見る。",
@@ -1782,15 +1810,16 @@ async fn clean_task(core: &Arc<Core>, id: &str, from: Option<String>, auto: bool
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let left_over = match t.flow.as_ref().and_then(|f| f.proc.as_ref()) {
-        Some(p) => !command_gone(p).await,
-        None => false,
+        Some(p) => command_left(p).await,
+        None => None,
     };
-    if working() || left_over {
+    if working() || left_over.is_some() {
         const WHY: &str = "ワークフローのコマンドが、まだ止まっていない";
+        let left = left_over.map(|l| format!("({l})")).unwrap_or_default();
         if auto {
-            return Err(Transient(WHY, String::new()).into());
+            return Err(Transient(WHY, left).into());
         }
-        bail!("タスク {id} の{WHY}。少し待って、もう一度頼む");
+        bail!("タスク {id} の{WHY}{left}。少し待って、もう一度頼む");
     }
     let left = leftovers_of(&t, remotes).await?;
     let stranded = t.stranded();
@@ -2044,6 +2073,23 @@ async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: &mut Told) 
     }
     if !t.blockers().is_empty() {
         reset_put_off(told, &id);
+        // ほかは片付けられるのに、ワークフローが待ったままなら知らせる(`flow done` の打ち忘れなどで、黙って枠を
+        // 持ち続けないように)。同じ相手には、同じ段について1度だけ
+        let ready = t.pr_blockers().is_empty() && (t.done || t.prs.iter().any(|p| p.url.is_some()));
+        if ready
+            && let Some(f) = t.flow.as_ref().filter(|f| f.waiting())
+            && let Some(to) = contact(core, &t).await
+        {
+            let key = ("flow", id.clone(), 0);
+            let mark = format!("{to}\n{}\n{}", f.at, f.next_run());
+            let body = format!(
+                "タスク {id}「{}」はほかに片付けられない理由が無いが、ワークフロー {} が段 {} で待っているので、片付けない。続けるなら `garenne task show {id}` で様子を見て進め、もう要らなければ `garenne task flow stop --task {id}` でやめる(やめたら、本体が片付ける)。",
+                t.title, f.name, f.at
+            );
+            if told.get(&key) != Some(&mark) && tell(core, &t, &to, Kind::Info, body).await {
+                told.insert(key, mark);
+            }
+        }
         return;
     }
     // 本体が自分で片付けるのは、完了と決めたタスクか、PR を1つでも作ったタスクだけ(予定を取りやめただけの

@@ -28,6 +28,9 @@ pub struct Flow {
     /// ワークフローを始め直しても引き継ぐ
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proc: Option<Proc>,
+    /// 今の段が、続けて途中で止まった回数(段のコマンドが本体を落とすとき、流し直し続けないように)
+    #[serde(default)]
+    pub cut: u32,
     /// 段の番か、聞くことを知らせたセッション(いなくなったら、次の宛て先に知らせ直す)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told_to: Option<String>,
@@ -58,7 +61,7 @@ pub enum RunResult {
     Failed,
     /// 本体が止まった・やめたので、終わりまで動かなかった
     Interrupted,
-    /// 0 で終わったが、流しているあいだに worktree が変わったので、どの commit で通ったとも言えない
+    /// 流しているあいだに worktree が変わったので、どの commit で通った・落ちたとも言えない
     Void,
 }
 
@@ -161,6 +164,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             failures: BTreeMap::new(),
             base,
             proc,
+            cut: 0,
             told_to: None,
             runs: Vec::new(),
         });
@@ -172,6 +176,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         if let Some(r) = f.runs.last_mut().filter(|r| r.result.is_none()) {
             r.result = Some(RunResult::Interrupted);
             r.ended_ms = Some(at_ms);
+            f.cut += 1;
         }
     };
     match ev {
@@ -204,6 +209,9 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                     r.head = h;
                 }
             }
+            // 終わったのを見届けたので、もう確かめなくてよい
+            f.proc = None;
+            f.cut = 0;
             if result == RunResult::Failed {
                 *f.failures.entry(f.at.clone()).or_default() += 1;
             }
@@ -228,6 +236,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         }
         FlowEvent::Retried => {
             f.failures.remove(&f.at);
+            f.cut = 0;
             f.status = FlowStatus::Ready;
         }
         FlowEvent::Stopped => {
@@ -236,6 +245,9 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         }
     }
 }
+
+/// 同じ段がこの回数だけ続けて途中で止まったら、流し直さずに聞く
+const MAX_CUT: u32 = 3;
 
 /// 本体が次にすること
 #[derive(Debug, Clone, PartialEq)]
@@ -295,7 +307,15 @@ impl Flow {
         match &step.kind {
             // 始めてあれば、`flow done` を待つ(本体を立て直しても、エージェントは持ち手の中で動き続けている)
             StepKind::Agent { .. } => (self.status == FlowStatus::Ready).then_some(Action::Agent),
-            // 動かしている印が残っていれば、前の本体が流していたもの。流し直す
+            // 動かしている印が残っていれば、前の本体が流していたもの。流し直すが、続けて途切れるなら聞く
+            StepKind::Script { script: Script::Run(_), .. }
+                if matches!(self.status, FlowStatus::Running { .. }) && self.cut + 1 >= MAX_CUT =>
+            {
+                Some(Action::Ask(format!(
+                    "段 {} を流しているあいだに、本体が続けて {MAX_CUT} 回止まった(段のコマンドが本体を止めていないか)",
+                    self.at
+                )))
+            }
             StepKind::Script { script: Script::Run(argv), .. } => Some(Action::Script(argv.clone())),
             _ => Some(Action::Ask(format!("段 {} の種類は、まだ動かせない", self.at))),
         }
@@ -423,6 +443,23 @@ mod tests {
         // 流し直さずに聞くときも、動かしているままに見せない
         s.ev(FlowEvent::Asked { reason: "x".into() });
         assert_eq!(s.f().runs[2].result, Some(RunResult::Interrupted));
+    }
+
+    #[test]
+    fn a_step_that_keeps_killing_the_core_asks() {
+        let mut s = started();
+        s.end(true);
+        for _ in 0..2 {
+            s.run();
+            assert!(matches!(s.f().action(), Some(Action::Script(_))));
+        }
+        s.run();
+        let Some(Action::Ask(reason)) = s.f().action() else { panic!("{:?}", s.f().action()) };
+        s.ev(FlowEvent::Asked { reason });
+        // やり直しを頼まれたら、数え直す
+        s.ev(FlowEvent::Retried);
+        s.run();
+        assert!(matches!(s.f().action(), Some(Action::Script(_))));
     }
 
     #[test]

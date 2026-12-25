@@ -1184,7 +1184,7 @@ fn print_flow(t: &garenne::task::TaskRec) {
             Some(RunResult::Passed) => "通った",
             Some(RunResult::Failed) => "落ちた",
             Some(RunResult::Interrupted) => "途中で止まった",
-            Some(RunResult::Void) => "通ったと言えない",
+            Some(RunResult::Void) => "数えない(途中で中身が変わった)",
         };
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();

@@ -19,6 +19,9 @@ pub const MAX_OUTPUT: u64 = 1 << 30;
 
 const TICK: Duration = Duration::from_millis(50);
 
+/// 見張り役に止めさせるのを待つ長さ。過ぎたら、本体が直に止める
+const GRACE: Duration = Duration::from_secs(5);
+
 /// 見張り役が本体に伝えること(標準出力に、1行ずつの JSON で書く)
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -196,10 +199,10 @@ pub fn run(
         // 終わったかは細かく、ほかは 0.5 秒ごとに見る
         if tick.is_multiple_of(10) {
             if !keep() {
-                return stop(child, Ended::Cancelled);
+                return stop(child, command, Ended::Cancelled);
             }
             if begin.elapsed() >= timeout {
-                return stop(child, Ended::TimedOut);
+                return stop(child, command, Ended::TimedOut);
             }
         }
         tick += 1;
@@ -207,10 +210,22 @@ pub fn run(
     }
 }
 
-/// 標準入力を閉じて、見張り役にコマンドを止めさせる
-fn stop(mut child: Child, why: Ended) -> Result<Ended> {
+/// 標準入力を閉じて、見張り役にコマンドを止めさせる。気付かなければ(macOS では、同時に立てた別の子に管の書く側が
+/// 漏れて、閉じたことが届かないことがある)、コマンドと見張り役を直に止める
+fn stop(mut child: Child, command: Option<u32>, why: Ended) -> Result<Ended> {
     drop(child.stdin.take());
-    child.wait()?;
+    let until = Instant::now() + GRACE;
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= until {
+            if let Some(pid) = command {
+                kill_group(pid);
+            }
+            child.kill()?;
+            child.wait()?;
+            break;
+        }
+        std::thread::sleep(TICK);
+    }
     Ok(why)
 }
 
@@ -264,6 +279,21 @@ mod tests {
         let (e, out) = sh("gone", "sleep 60 & echo $!; wait", 100, || begin.elapsed() > Duration::from_secs(1));
         assert_eq!(e, Ended::Cancelled);
         gone(out.trim().parse().unwrap());
+    }
+
+    #[test]
+    fn a_supervisor_that_does_not_notice_is_stopped_with_its_command() {
+        // 標準入力が閉じても気付かない見張り役の振り。コマンドは別のグループで動いている
+        let mut command = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("echo '{{\"started\":{}}}'; exec sleep 60", command.id())]);
+        let seen = AtomicBool::new(false);
+        let begin = Instant::now();
+        let spawned = |_, cmd: Option<u32>| seen.store(cmd.is_some(), Ordering::SeqCst);
+        let e = run(c, Duration::from_secs(60), spawned, || !seen.load(Ordering::SeqCst)).unwrap();
+        assert_eq!(e, Ended::Cancelled);
+        assert_eq!(command.wait().unwrap().signal(), Some(libc::SIGKILL));
+        assert!(begin.elapsed() < Duration::from_secs(30));
     }
 
     fn gone(pid: i32) {
