@@ -149,9 +149,10 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
         return;
     }
     // 本体が自分で片付けるのは、完了と決めたタスクか、PR を1つでも作ったタスクだけ(予定を取りやめただけの
-    // タスクは、計画を考え直している途中かもしれないので、リードか人が片付けを頼む)。残った変更を捨ててよいと
-    // 答えてあれば、片付けるつもりだと分かっている
-    if !t.done && t.discarded.is_none() && !t.prs.iter().any(|p| p.url.is_some()) {
+    // タスクは、計画を考え直している途中かもしれないので、リードか人が片付けを頼む)。片付けを頼まれて
+    // 聞いた変更に、捨ててよいと答えてあれば、片付けるつもりだと分かっている
+    let agreed = t.left.as_ref().is_some_and(|l| t.discarded.as_deref() == Some(&l.digest));
+    if !t.done && !agreed && !t.prs.iter().any(|p| p.url.is_some()) {
         reset_put_off(told, &id);
         return;
     }

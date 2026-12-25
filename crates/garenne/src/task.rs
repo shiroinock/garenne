@@ -81,10 +81,18 @@ pub struct Left {
     /// worktree の様子の印
     pub digest: String,
     pub items: Vec<String>,
+    /// 見つけた時刻と、同じ顔ぶれのまま中身だけが変わって聞き直した回数
+    pub at_ms: u64,
+    #[serde(default)]
+    pub same: u32,
     /// 残すと答えた(様子が変わるまで、聞き直さない)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep: bool,
 }
+
+/// 残った変更の顔ぶれが同じまま、中身だけが変わり続けるときに、聞き直す間(裏で書かれ続けるログなどで、見張りの
+/// たびに聞かないように。1度目の変化はすぐ聞き直す)
+const LEFT_AGAIN_MS: u64 = 60 * 60 * 1000;
 
 /// 答えた人と、答えているつもりのもの
 #[derive(Debug, Clone, Default)]
@@ -531,6 +539,10 @@ impl Tasks {
         if t.left.as_ref().is_some_and(|l| l.digest == digest && !(l.keep && again)) {
             return Ok(t.clone());
         }
+        let churning = |l: &Left| l.items == items && l.same > 0 && crate::store::now_ms() < l.at_ms + LEFT_AGAIN_MS;
+        if !again && t.left.as_ref().is_some_and(churning) {
+            return Ok(t.clone());
+        }
         self.record(id, Event::LeftFound { digest: digest.to_string(), items })
     }
 
@@ -811,6 +823,8 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             t.closed_reason = Some(reason);
         }
         Event::PrPlanned { n, title, replaces } => {
+            // まだ続けるので、片付けるつもりで聞いたことは無かったことにする(次に片付けるときに、聞き直す)
+            t.left = None;
             if !t.prs.iter().any(|p| p.n == n) {
                 t.prs.push(PlannedPr { n, title, state: PrState::NotCreated, url: None, head: None, replaces });
             }
@@ -844,11 +858,17 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         }
         Event::LeftFound { digest, items } => {
             t.left_asked += 1;
-            t.left = Some(Left { asked: t.left_asked, digest, items, keep: false });
+            let same = t.left.as_ref().filter(|l| l.items == items).map_or(0, |l| l.same + 1);
+            t.left = Some(Left { asked: t.left_asked, digest, items, at_ms, same, keep: false });
         }
         Event::LeftKept { digest } => {
-            if let Some(l) = t.left.as_mut().filter(|l| l.digest == digest) {
-                l.keep = true;
+            match t.left.as_mut().filter(|l| l.digest == digest) {
+                Some(l) => l.keep = true,
+                // 聞く前に捨ててよいと決めたものを取り消した。残すと決めたことを覚えて、同じ様子なら聞かない
+                None => {
+                    let asked = t.left_asked;
+                    t.left = Some(Left { asked, digest, items: Vec::new(), at_ms, same: 0, keep: true });
+                }
             }
             // 残すと答えたら、前に(別の様子に)捨ててよいと答えていても、もう効かない
             t.discarded = None;
@@ -1066,6 +1086,14 @@ mod tests {
         t.found_left(&a, "one", vec!["変更: z".into()], false).unwrap();
         assert_eq!(ids(&t), left(5));
         assert!(t.left_gone(&a).unwrap().asks().is_empty());
+        // 聞く前に捨ててよいと決めて取り消しても、同じ様子なら聞かない
+        t.discard(&a, "pre", me()).unwrap();
+        t.keep(&a, me()).unwrap();
+        t.found_left(&a, "pre", vec!["変更: p".into()], false).unwrap();
+        assert!(ids(&t).is_empty());
+        // 同じ顔ぶれのまま中身が変わり続けるなら、1度目だけすぐ聞き直す(頼まれたら、いつでも聞き直す)
+        let mut log = |s: &str, again| t.found_left(&a, s, vec!["変更: dev.log".into()], again).unwrap().left_asked;
+        assert_eq!([log("l1", false), log("l2", false), log("l3", false), log("l4", true)], [6, 7, 7, 8]);
         // 聞く前に、捨ててよいと決めることもできる
         assert_eq!(t.discard(&a, "abc", me()).unwrap().answers.len(), 4);
 

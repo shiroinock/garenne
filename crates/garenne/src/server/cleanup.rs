@@ -158,6 +158,11 @@ pub(super) async fn clean_task(
     let stranded = t.stranded();
     let discard = !left.is_empty() || !stranded.is_empty();
     let digest = settle_digest(&t, &left);
+    if !discard && t.left.is_some() {
+        // このあとの確かめで断っても、もう無い変更を聞き続けないように
+        let id2 = id.to_string();
+        with_tasks(core, move |t| t.left_gone(&id2)).await?;
+    }
     if discard && t.discarded.as_deref() != Some(digest.as_str()) {
         let why = left_items(&t, &left);
         let msg = format!(
@@ -165,8 +170,11 @@ pub(super) async fn clean_task(
             t.worktree,
             why.join("\n- ")
         );
-        // 答えを待っていることとして記録する
-        note_left(core, id, digest, why, !auto).await?;
+        // 答えを待っていることとして記録する。origin に届かないときは、届いている commit まで残ったものに数えて
+        // いるので、前に聞いたことや、残すという答えを置き換えない
+        if remotes {
+            note_left(core, id, digest, why, !auto).await?;
+        }
         return Err(anyhow::Error::new(LeftBehind(msg)));
     }
     // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう

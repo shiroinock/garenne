@@ -224,6 +224,9 @@ pub(super) async fn task_act(
             let digest = settle_digest(&t, &left);
             // 聞かれたことへの答えなのに、聞いたときから変わっていれば、今の様子で聞き直す(そのうえで、下で断る)
             if who.ask.is_some() && t.left.as_ref().is_some_and(|l| l.digest != digest) {
+                if !remotes {
+                    bail!("origin から取ってこられないので、残った変更が聞いたときのままかを確かめられない");
+                }
                 note_left(core, id, digest.clone(), left_items(&t, &left), true).await?;
             }
             recheck_caller(core, &from, id).await?;
