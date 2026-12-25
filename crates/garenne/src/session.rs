@@ -532,9 +532,18 @@ fn link_garenne_bin(data: &Path, exe: &Path, claim: bool) -> Result<PathBuf> {
     garenne_pty::create_private_dir(&dir)?;
     let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
     let link = dir.join("garenne");
-    let keep = std::fs::read_link(&link).ok().as_deref() == Some(target.as_path())
-        || (!claim && current_garenne(data).is_some());
-    if !keep {
+    if std::fs::read_link(&link).ok().as_deref() == Some(target.as_path()) {
+        return Ok(dir);
+    }
+    if !claim {
+        // まだ無ければ、その場で作る(作るあいだに画面が今のものを置いていれば、上書きせずにそちらを使う)
+        match std::os::unix::fs::symlink(&target, &link) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if claim || current_garenne(data).is_none() {
         let tmp = dir.join(format!(".garenne.{}", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         std::os::unix::fs::symlink(&target, &tmp)?;
@@ -543,12 +552,25 @@ fn link_garenne_bin(data: &Path, exe: &Path, claim: bool) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 今の garenne(`<データの置き場>/bin/garenne` が指す先)。無いか、指す先が消えた・実行できないときは None
+/// 今の garenne(`<データの置き場>/bin/garenne` が指す先)。無いか、指す先が消えた・実行できないときは None。
+/// データの置き場・`bin`・リンクが自分の持ち物で、`bin` までほかの人が書けないときだけ使う(ほかのユーザーが先に
+/// 作った置き場の、その人が指したものを立てないように)
 pub fn current_garenne(data: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let p = data.join("bin").join("garenne").canonicalize().ok()?;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let me = unsafe { libc::getuid() };
+    let bin = data.join("bin");
+    let link = bin.join("garenne");
+    for (p, dir) in [(data, true), (bin.as_path(), true), (link.as_path(), false)] {
+        let m = std::fs::symlink_metadata(p).ok()?;
+        if m.uid() != me || (dir && (!m.is_dir() || m.mode() & 0o022 != 0)) {
+            return None;
+        }
+    }
+    let p = link.canonicalize().ok()?;
     let m = std::fs::metadata(&p).ok()?;
-    (m.is_file() && m.permissions().mode() & 0o111 != 0).then_some(p)
+    // 指す先も、自分か root の持ち物で、ほかの人が書けないものだけ(Nix の store のものは root の持ち物)
+    let owner = m.uid() == me || m.uid() == 0;
+    (m.is_file() && owner && m.mode() & 0o022 == 0 && m.permissions().mode() & 0o111 != 0).then_some(p)
 }
 
 /// 子の環境:呼んだ人の環境から認証の変数とエージェントの印を外し、garenne のセッションの印を入れる。

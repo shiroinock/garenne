@@ -411,8 +411,9 @@ async fn run() -> Result<()> {
         Cmd::PtyServe => return garenne_pty::server::serve(&garenne_pty::socket_path()).await,
         Cmd::ShellSetup { current } => {
             let exe = std::env::current_exe()?;
-            if *current {
-                garenne::session::claim_garenne_bin(&data, &exe)?;
+            // 今のものにできなくても、ペインのラッパーは用意する(画面は、失敗するとシェルに何も足さないので)
+            if *current && let Err(e) = garenne::session::claim_garenne_bin(&data, &exe) {
+                eprintln!("garenne: この garenne を今のものにできない: {e:#}");
             }
             let env = garenne::wrap::setup(&data, &exe)?;
             println!("{}", serde_json::to_string(&env)?);

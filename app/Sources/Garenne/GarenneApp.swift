@@ -14,6 +14,8 @@ struct GarenneApp: App {
         unsetenv("GARENNE_SESSION_ID")
         // Finder や Dock から立ち上げたときは、ログインシェルの PATH にそろえる
         LoginEnvironment.adopt()
+        // 本体に頼む前に、自分の garenne を今のものにする(シェルのペインが無くても、古い版の本体を立てないように)
+        Launch.claimCurrent()
     }
 
     var body: some Scene {
@@ -157,14 +159,26 @@ enum Launch {
             .map(shellQuote).joined(separator: " ")
     }
 
+    /// 包んだ画面(.app)が、包んだときの garenne(Info.plist に書いたもの)を使っていれば、それを今のもの(本体を
+    /// 立てるのも、セッションの PATH もそれ)にする。`GARENNE_BIN` や PATH で別の garenne を使っているときと、
+    /// リポジトリから立てた開発版の画面は、今のものを差し替えない
+    static func claimCurrent() {
+        guard let garenne = binary("garenne", envKey: "GARENNE_BIN") else { return }
+        _ = setup(garenne)
+    }
+
+    private static func setup(_ garenne: String) -> String? {
+        let packaged = Bundle.main.bundleURL.pathExtension == "app"
+            && Bundle.main.object(forInfoDictionaryKey: "GarenneGARENNE_BIN") as? String == garenne
+        return run(garenne, ["shell-setup"] + (packaged ? ["--current"] : []))
+    }
+
     /// シェルに渡す環境(`/usr/bin/env K=V …`)。人がシェルで打った `claude`・`codex` を garenne のラッパーに通し、
     /// mod や hook を付けて立てるため(`garenne shell-setup` がラッパーを用意し、差し替える環境を返す)。
-    /// garenne が見つからない・用意できないときは、何も足さない(シェルはそのまま使える)。包んだ画面(.app)は、自分の
-    /// garenne を今のものにする(本体を立てるのも、セッションの PATH もそれになる。リポジトリから立てた開発版の画面は、
-    /// 今のものを差し替えない)
+    /// garenne が見つからない・用意できないときは、何も足さない(シェルはそのまま使える)
     private static func shellEnv(shell: String) -> [String] {
         guard let garenne = binary("garenne", envKey: "GARENNE_BIN"),
-              let out = run(garenne, ["shell-setup"] + (Bundle.main.bundleURL.pathExtension == "app" ? ["--current"] : [])),
+              let out = setup(garenne),
               let env = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: String] else { return [] }
         // ZDOTDIR の差し替えは zsh のときだけ(ほかのシェルには、PATH の先頭に置くだけ)
         let zsh = (shell as NSString).lastPathComponent == "zsh"
