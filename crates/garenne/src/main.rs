@@ -149,7 +149,7 @@ enum Cmd {
     /// シェルのペインを立てる前に、claude・codex のラッパーを用意し、シェルに渡す環境を1行の JSON で出す(画面が使う)
     #[command(hide = true)]
     ShellSetup {
-        /// この garenne を今のものにする(本体を立てるときも、セッションの PATH もこれを使う)。包んだ画面が付ける
+        /// この garenne を今のものにする(本体を立てるときにこれを使う)。包んだ画面が付ける
         #[arg(long)]
         current: bool,
     },
@@ -412,7 +412,7 @@ async fn run() -> Result<()> {
         Cmd::ShellSetup { current } => {
             let exe = std::env::current_exe()?;
             // 今のものにできなくても、ペインのラッパーは用意する(画面は、失敗するとシェルに何も足さないので)
-            if *current && let Err(e) = garenne::session::claim_garenne_bin(&data, &exe) {
+            if *current && let Err(e) = garenne::session::claim_garenne(&data, &exe) {
                 eprintln!("garenne: この garenne を今のものにできない: {e:#}");
             }
             let env = garenne::wrap::setup(&data, &exe)?;

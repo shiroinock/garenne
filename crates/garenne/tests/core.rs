@@ -2011,6 +2011,7 @@ fn core_is_started_with_the_current_garenne() {
     .unwrap();
     std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink(&current, dir.join("data/current-garenne")).unwrap();
+    std::fs::write(dir.join("data/current-garenne.v"), "999").unwrap();
     let o = cli_at(&dir, Some("impl-a"), &["notify", "--to", "lead", "x"], None);
     let pid = std::fs::read_to_string(dir.join("pid")).ok();
     if let Some(p) = pid.as_deref().and_then(|p| p.trim().parse::<i32>().ok()) {

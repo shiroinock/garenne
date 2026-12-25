@@ -71,9 +71,9 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     if !m.is_file() || m.uid() != unsafe { libc::getuid() } {
         bail!("記録のファイルが自分の普通のファイルでない: {}", log_path.display());
     }
-    // 今の garenne で立てる(古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように)。Nix の包みの
+    // 画面が決めた今の garenne で立てる(古い版の CLI やラッパーから呼ばれても、古い版の本体を立てないように)。Nix の包みの
     // 中身を指していれば、包みの方で立てる(包みが足す PATH を、その版のものにするため)
-    let exe = match crate::session::current_garenne(data) {
+    let exe = match crate::session::garenne_for_core(data) {
         Some(p) => crate::wrap::nix_wrapper(&p),
         None => std::env::current_exe()?,
     };
