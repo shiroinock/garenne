@@ -606,7 +606,8 @@ fn print_effect(e: &garenne::policy::Effect) {
     let line =
         |name: &str, value: &str, rules: &[RuleRef]| println!("  {name}: {} ← {}", visible(value), visible(&by(rules)));
     let lines = |name: &str, all: &[Decided<String>]| all.iter().for_each(|d| line(name, &d.value, &d.by));
-    println!("\n{}", visible(&e.path));
+    // 名前の中の改行で、ほかのファイルや項目の行に見せかけられないように
+    println!("\n{}", visible(&e.path.replace('\n', "\\n").replace('\t', "\\t")));
     if e.rules.is_empty() {
         println!("  当たる規則が無い");
         return;

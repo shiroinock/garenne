@@ -271,10 +271,10 @@ impl Repo {
         bail!("origin の既定のブランチが分からない。--base で分ける元を指す")
     }
 
-    /// 手元の `origin/HEAD` が指すブランチの名前
+    /// 手元の `origin/HEAD` が指すブランチの名前(`--short` は、同じ名前のブランチやタグがあると形が変わるので使わない)
     fn origin_head(&self) -> Option<String> {
-        let r = git(&self.top, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok()?;
-        r.strip_prefix("origin/").map(str::to_string)
+        let r = git(&self.top, &["symbolic-ref", "refs/remotes/origin/HEAD"]).ok()?;
+        r.strip_prefix("refs/remotes/origin/").map(str::to_string)
     }
 
     /// 既定ブランチの先端。origin に名前と先端を聞き、手元に無ければ取ってくる。届かなければ断る(古いものを黙って
@@ -283,7 +283,9 @@ impl Repo {
     pub fn default_tip(&self, offline: bool) -> Result<Tip> {
         let commit = |r: &str| git(&self.top, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]);
         if git(&self.top, &["remote", "get-url", "origin"]).is_err() {
-            let branch = git(&self.top, &["symbolic-ref", "--short", "HEAD"]).context("今のブランチが分からない")?;
+            // --short は、同じ名前のタグがあると heads/ の付いた名前を返すので使わない
+            let head = git(&self.top, &["symbolic-ref", "HEAD"]).context("今のブランチが分からない")?;
+            let branch = head.strip_prefix("refs/heads/").context("今のブランチが分からない")?.to_string();
             let commit = commit(&format!("refs/heads/{branch}"))
                 .with_context(|| format!("ブランチ {branch} に、まだコミットが無い"))?;
             return Ok(Tip { branch, commit, from: TipFrom::Local });

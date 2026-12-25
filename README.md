@@ -226,7 +226,7 @@ garenne policy show <ファイル…>  # ファイルごとに、効く方針と
 garenne policy check             # 自分の既定と、作業フォルダの .garenne/policy.toml を確かめる。ファイルを指せば、それだけ。間違いがあれば 1 で終わる
 
 # ブランチで変えたファイルの全部について引く(名前を変えたものは、前と後の両方を渡す)
-git diff -z --name-only --no-renames origin/main... | xargs -0 garenne policy show
+git diff -z --name-only --no-renames origin/main... | xargs -0 garenne policy show --
 ```
 
 ```toml

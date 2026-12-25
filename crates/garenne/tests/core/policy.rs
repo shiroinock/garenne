@@ -108,6 +108,9 @@ fn show_reads_the_tip_of_the_default_branch() {
     assert!(out.contains("test: tdd ← リポジトリの 1 行目(src/**)"), "{out}");
     assert!(out.contains("checks: make ← 既定の 1 行目(**)"), "{out}");
     assert!(!p.0.join("core.sock").exists());
+    // 名前の中の改行で、別の行に見せかけられない
+    let out = ok(&p.policy(&repo, &["show", "--", "-x\n  approval: none"]));
+    assert!(out.contains("-x\\n  approval: none"), "{out}");
 
     // origin に届かなければ断る。--offline なら手元のもので読む
     std::fs::rename(p.0.join("origin.git"), p.0.join("gone.git")).unwrap();
@@ -132,6 +135,8 @@ fn a_broken_policy_on_the_default_branch_is_refused() {
     // origin が無ければ、今のブランチ
     git_in(&repo, &["remote", "remove", "origin"]);
     commit_file(&repo, TDD);
+    // ブランチと同じ名前のタグがあってもよい
+    git_in(&repo, &["tag", "main"]);
     assert!(ok(&p.policy(&repo, &["show", "src/a.rs"])).contains("origin が無いので"));
 }
 
@@ -155,4 +160,10 @@ fn check_tells_every_mistake() {
     let e = refused(&p.policy(&repo, &["check", ".garenne/policy.toml"]));
     assert!(e.contains("2 行目: 規則 1: paths") && e.contains("4 行目: 規則 1: locked"), "{e}");
     assert!(refused(&p.policy(&repo, &["check", "nai.toml"])).contains("ファイルが無い"));
+    // 自分の既定がリンク切れなら、無いとはみなさない
+    let user = p.0.join("config/garenne/policy.toml");
+    std::fs::remove_file(&user).unwrap();
+    std::os::unix::fs::symlink("nai.toml", &user).unwrap();
+    assert!(refused(&p.policy(&repo, &["show", "a"])).contains("リンクなら"));
+    refused(&p.policy(&repo, &["check"]));
 }

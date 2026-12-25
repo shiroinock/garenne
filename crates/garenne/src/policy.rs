@@ -154,13 +154,19 @@ impl Errs<'_> {
         v: &Spanned<DeValue<'_>>,
         check: impl Fn(&str) -> Result<(), String>,
     ) -> Vec<String> {
-        let list: Vec<Spanned<String>> = self.read(what, v).unwrap_or_default();
-        for s in &list {
-            if let Err(m) = check(s.get_ref()) {
-                self.add(s.span().start, format!("{what}: {m}"));
+        let DeValue::Array(list) = v.get_ref() else {
+            self.add(v.span().start, format!("{what}: 文字列の並びで書く"));
+            return Vec::new();
+        };
+        let mut all = Vec::new();
+        for v in list.iter() {
+            let Some(s) = self.read::<String>(what, v) else { continue };
+            if let Err(m) = check(&s) {
+                self.add(v.span().start, format!("{what}: {m}"));
             }
+            all.push(s);
         }
-        list.into_iter().map(Spanned::into_inner).collect()
+        all
     }
 }
 
@@ -197,7 +203,12 @@ fn pattern(s: &str) -> Result<globset::Glob, String> {
         return Err(format!("** は、/ で区切った1つ分にだけ書ける(a/**/b のように): {s:?}"));
     }
     // * が / をまたがないようにする(*.md は根のものだけ、**/*.md は全部)
-    GlobBuilder::new(s).literal_separator(true).build().map_err(|e| format!("パスの形が読めない: {}: {s:?}", e.kind()))
+    // {,.md} の空の側も効かせる(既定では黙って捨てられる)
+    GlobBuilder::new(s)
+        .literal_separator(true)
+        .empty_alternates(true)
+        .build()
+        .map_err(|e| format!("パスの形が読めない: {}: {s:?}", e.kind()))
 }
 
 /// `models.review = { default = …, allow = […] }` を読む
@@ -503,8 +514,9 @@ pub fn read_file(p: &Path, layer: Layer) -> Result<Option<Vec<Rule>>> {
     let what = || format!("方針ファイル {} が使えない", p.display());
     match std::fs::read_to_string(p) {
         Ok(text) => parse(&text, layer).map(Some).with_context(what),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(what),
+        // リンクはあるのに先が無いときは断る(外せない規則が、黙って消えないように)
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && p.symlink_metadata().is_err() => Ok(None),
+        Err(e) => Err(anyhow::anyhow!("読めない(リンクなら、その先を確かめる): {e}")).with_context(what),
     }
 }
 
@@ -565,6 +577,7 @@ mod tests {
             (paths("\"a**\""), "1つ分にだけ"),
             (paths("\"[a\""), "形が読めない"),
             (rule("test = \"tdb\""), "3 行目: 規則 1: test: "),
+            (paths("\"/a\",\n3,\n\"!b\""), "5 行目: 規則 1: paths: ! で"),
             (rule("typo = 1"), "3 行目: 規則 1: \"typo\" は書けない"),
             (rule("review = \"a\""), "3 行目: 規則 1: review: "),
             (rule("review = [\n\"a\",\n\" \"]"), "5 行目: 規則 1: review: 空の文字列"),
@@ -621,6 +634,8 @@ mod tests {
             ("a/**/*.rs", "a/b/c/x.rs", true),
             ("**", ".github/x", true),
             ("{a,b}/*.rs", "b/x.rs", true),
+            ("a{,.md}", "a", true),
+            ("a{,.md}", "a.md", true),
             ("日本/**", "日本/語.md", true),
             ("a", "./a", true),
         ] {
