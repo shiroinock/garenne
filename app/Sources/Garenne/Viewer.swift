@@ -428,6 +428,11 @@ final class FileNode: NSObject {
 
 // MARK: - ペインの中身
 
+/// 境目の線を描かない NSSplitView。自分の線は、中の並びが変わっただけでは描き直されず、ツリーを隠しても前の線が残る
+private final class ClearSplitView: NSSplitView {
+    override var dividerColor: NSColor { .clear }
+}
+
 /// ビューワーのペインの中身:上に場所、左にツリー、右にファイルの中身。ペインごとに1つ、TerminalStore が持つ
 final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSplitViewDelegate {
     private(set) var place: ViewerPlace
@@ -441,7 +446,9 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     private let outline = NSOutlineView()
     private let treeScroll = NSScrollView()
     private let content = NSView()
-    private let split = NSSplitView()
+    private let split = ClearSplitView()
+    /// ツリーと中身の境目の線。中身の左端に置き、ツリーと一緒に隠す
+    private let divider = NSBox()
     private let pathLabel = NSTextField(labelWithString: "")
     private let noticeLabel = NSTextField(labelWithString: "")
 
@@ -514,6 +521,12 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         // ペインの幅が変わったら、中身の側だけを伸び縮みさせる
         split.setHoldingPriority(.defaultLow + 1, forSubviewAt: 0)
 
+        divider.boxType = .custom
+        divider.borderWidth = 0
+        divider.fillColor = .separatorColor
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(divider)
+
         for v in [header, split] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
@@ -527,6 +540,10 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
             split.leadingAnchor.constraint(equalTo: leadingAnchor),
             split.trailingAnchor.constraint(equalTo: trailingAnchor),
             split.bottomAnchor.constraint(equalTo: bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1),
+            divider.topAnchor.constraint(equalTo: content.topAnchor),
+            divider.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
     }
 
@@ -680,6 +697,7 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
 
     @objc private func toggleTree() {
         treeScroll.isHidden.toggle()
+        divider.isHidden = treeScroll.isHidden
         split.adjustSubviews()
         window?.makeFirstResponder(focusTarget)
     }
@@ -921,7 +939,7 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         display = d
         d.view.frame = content.bounds
         d.view.autoresizingMask = [.width, .height]
-        content.addSubview(d.view)
+        content.addSubview(d.view, positioned: .below, relativeTo: divider)
         if focused { window?.makeFirstResponder(focusTarget) }
     }
 
@@ -930,6 +948,15 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     func selectForTest(_ path: String) {
         reveal(path)
         outlineViewSelectionDidChange(Notification(name: NSOutlineView.selectionDidChangeNotification))
+    }
+
+    /// 試しの手順から、ツリーを出す・隠す、境目を引く
+    func toggleTreeForTest() { toggleTree() }
+    func dragDividerForTest(to x: CGFloat) { split.setPosition(x, ofDividerAt: 0) }
+
+    /// ツリーと中身の境目
+    var dividerForTest: String {
+        return "width=\(Int(split.bounds.width)) tree=\(treeScroll.isHidden ? "hidden" : "0-\(Int(treeScroll.frame.maxX))") line=\(divider.isHidden ? "hidden" : "\(Int(split.convert(divider.bounds, from: divider).minX))") content=\(Int(content.frame.minX))-\(Int(content.frame.maxX))"
     }
     #endif
 

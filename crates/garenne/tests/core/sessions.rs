@@ -137,6 +137,14 @@ fn screen_socket_pushes_the_list_and_takes_requests() {
     let p = s.ask(serde_json::json!({"op": "peek", "session": id}));
     assert_eq!(p["notices"][0]["body"], "見て", "{p}");
     assert_eq!(l.sessions()[0]["status"]["read"], 0);
+    // recent は、読んだものも新しいものから返す
+    ok(&l.cli_as(Some(&id), &["inbox"]));
+    ok(&l.core.cli(Some("lead"), &["notify", "--to", &id, "次"]));
+    let p = s.ask(serde_json::json!({"op": "recent", "session": id, "limit": 10}));
+    let got: Vec<_> = p["recent"].as_array().unwrap().iter().map(|n| (&n["body"], &n["read"], &n["from"])).collect();
+    let (yes, no, lead) = (true.into(), false.into(), "lead".into());
+    assert_eq!(got, [(&"次".into(), &no, &lead), (&"見て".into(), &yes, &lead)], "{p}");
+    assert_eq!(l.sessions()[0]["status"]["read"], 1);
 
     // 役を付け替える
     let r = s.ask(serde_json::json!({"op": "set_role", "session": id, "role": "lead"}));

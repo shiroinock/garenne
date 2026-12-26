@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 7;
+pub const REVISION: u32 = 8;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -68,6 +68,9 @@ pub enum ScreenOp {
     },
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
     Peek { session: String },
+    /// `session` 宛ての最近の知らせを、済んだものも含めて、新しいものから `limit` 件まで返す(本文が長ければ、それより
+    /// 少ないことがある)。済んだことにはしない
+    Recent { session: String, limit: u32 },
     /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)か、聞いたセッションに知らせる
     Answer {
         ask: String,
@@ -113,6 +116,29 @@ pub struct Reply {
     /// peek の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notices: Option<Vec<Notice>>,
+    /// recent の答え(新しいものから)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent: Option<Vec<RecentNotice>>,
+}
+
+/// 人に見せる知らせ。送り手が一覧から外れたあとも誰からかが分かるように、本体の記録から添える
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct RecentNotice {
+    #[serde(flatten)]
+    pub notice: Notice,
+    /// 宛て先が読んだ(中身を渡し終えたものも)
+    pub read: bool,
+    /// 送り手の役(終わって外れたなら、外れた役)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    /// 送り手の作業フォルダ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// 送り手のタスクと、その題(終わったタスクも)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 impl Reply {
