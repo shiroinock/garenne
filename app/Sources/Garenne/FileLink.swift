@@ -1,7 +1,46 @@
-import Foundation
+import AppKit
 
 // ターミナルに出たファイルへのリンク(⌘クリック)を、ビューワーで開く場所に直す。Ghostty が見つけた文字の並び(`パス:行` など)か、
 // OSC 8 の file:// を受ける。
+
+/// ブラウザやメールで開くリンク
+enum WebLink {
+    /// 既定のアプリで開いてよい URL か。ターミナルの中身は信用しないので、http・https・mailto だけ(ほかの scheme は、アプリを
+    /// 立ち上げて操作できるものがある)
+    static func url(_ s: String) -> URL? {
+        guard let url = URL(string: encoded(s)), let scheme = url.scheme?.lowercased() else { return nil }
+        // 改行などの制御文字と、ゼロ幅・向きを変える文字は、見た目と行き先を違えられるので断る
+        guard !s.unicodeScalars.contains(where: { [.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) })
+        else { return nil }
+        switch scheme {
+        case "http", "https": return url.host?.isEmpty == false ? url : nil
+        case "mailto": return url
+        default: return nil
+        }
+    }
+
+    /// 日本語などの URL に書けない文字だけを `%XX` に直す。`URL(string:)` に任せると、同じ部分にもとからある `%20` まで `%2520` に
+    /// 直され、別のページになる。ホストは、`URL(string:)` が国際化ドメイン名として直すので触らない
+    private static func encoded(_ s: String) -> String {
+        guard let head = s.range(of: "^[A-Za-z][A-Za-z0-9+.-]*:(//[^/?#]*)?", options: .regularExpression) else { return s }
+        let rest = Array(s[head.upperBound...].utf8)
+        var out = String(s[head]), hash = false
+        for (i, b) in rest.enumerated() {
+            let c = Character(UnicodeScalar(b))
+            let keep = switch c {
+            case "%": i + 2 < rest.count && rest[i + 1...i + 2].allSatisfy { Character(UnicodeScalar($0)).isHexDigit && $0 < 0x80 }
+            case "#": !hash
+            default: b < 0x80 && (c.isLetter || c.isNumber || "-._~:/?@!$&'()*+,;=".contains(c))
+            }
+            if c == "#" { hash = true }
+            out += keep ? String(c) : String(format: "%%%02X", b)
+        }
+        return out
+    }
+
+    /// 開き方(試しの手順では、実際には開かずに記録する)
+    @MainActor static var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
+}
 
 struct FileLink: Equatable {
     var path: String

@@ -214,13 +214,17 @@ final class GhosttyRuntime {
             DispatchQueue.main.async { view?.window?.title = title }
             return true
         case GHOSTTY_ACTION_OPEN_URL:
-            // ⌘クリックしたリンク。ファイルならビューワーで開く。ほか(http など)は扱わない(libghostty は、macOS では確かめていない
-            // リンクを開かない)。リンクでないもの(スクロールバックを書き出して開く、など)は libghostty に任せる
+            // ⌘クリックしたリンク。ファイルならビューワーで、http・https・mailto なら既定のアプリで開く。ほかの scheme は開かない
+            // (libghostty も、macOS では確かめていないリンクを開かない)。リンクでないもの(スクロールバックを書き出して開く、など)は libghostty に任せる
             let kind = action.action.open_url.kind
             guard kind == GHOSTTY_ACTION_OPEN_URL_KIND_UNKNOWN || kind == GHOSTTY_ACTION_OPEN_URL_KIND_OSC8 else { return false }
             guard target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface,
                   let raw = ghostty_surface_userdata(surface), let ptr = action.action.open_url.url else { return false }
             let link = String(decoding: UnsafeRawBufferPointer(start: ptr, count: Int(action.action.open_url.len)), as: UTF8.self)
+            if let url = WebLink.url(link) {
+                DispatchQueue.main.async { MainActor.assumeIsolated { WebLink.open(url) } }
+                return true
+            }
             guard FileLink.isFile(link, osc8: kind == GHOSTTY_ACTION_OPEN_URL_KIND_OSC8) else { return false }
             let key = UInt(bitPattern: raw)
             DispatchQueue.main.async { TerminalNSView.live(key)?.onOpenFile?(link) }

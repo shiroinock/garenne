@@ -1421,6 +1421,21 @@ extension SelfTest {
             where FileLink.isFile(link, osc8: true) != want { bad += 1; log("SELFTEST BAD isFile osc8 \(link)") }
         log("SELFTEST resolved cases=\(cases.count) bad=\(bad)")
 
+        for (link, want) in [("https://example.com/a?b=c#d", true), ("HTTP://example.com", true), ("mailto:a@example.com", true), ("https://例え.jp/日本", true),
+                             ("https:", false), ("vscode://file/x", false), ("javascript:alert(1)", false), ("file:///x", false), ("src/a.rs:3", false)]
+            where (WebLink.url(link) != nil) != want { bad += 1; log("SELFTEST BAD web \(link)") }
+        // もとからある %XX を残し、書けない文字だけを直す
+        for (link, want) in [("https://example.com/a%20b/日本", "https://example.com/a%20b/%E6%97%A5%E6%9C%AC"),
+                             ("https://example.com/%E6%97%A5本?q=%20|x#a%20日#b", "https://example.com/%E6%97%A5%E6%9C%AC?q=%20%7Cx#a%20%E6%97%A5%23b"),
+                             ("https://例え.jp/a%20日", "https://xn--r8jz45g.jp/a%20%E6%97%A5"), ("https://a.b/100%/x%2", "https://a.b/100%25/x%252"),
+                             ("https://[::1]:80/a?b=[1]", "https://[::1]:80/a?b=%5B1%5D"), ("https://a.b?q='1'", "https://a.b?q='1'"),
+                             ("mailto:a@b.c?subject=x%20日", "mailto:a@b.c?subject=x%20%E6%97%A5"), ("https://a.b/\u{200B}x", "nil"), ("https://a.b/\nx", "nil")] {
+            let got = WebLink.url(link)?.absoluteString ?? "nil"
+            if got != want { bad += 1; log("SELFTEST BAD web \(link) -> \(got)") }
+        }
+        log("SELFTEST web bad=\(bad)")
+        WebLink.open = { log("SELFTEST open \($0.absoluteString)") }
+
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
             Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
         }
@@ -1474,7 +1489,14 @@ extension SelfTest {
         step(17.5) { try? fm.removeItem(atPath: "\(files)/repo/src/new.rs"); type("clear; pwd; echo $PWD; echo ./../long.log:90000\n") }
         step(18.5) { click(row: 2) }
         step(20.5) { shot("6-long") }
-        step(21.5) { log("SELFTEST done") }
+        // URL は、文字のものも OSC 8 のものも、開き方に渡る。開かない scheme は渡らない
+        step(21) { type("clear; echo https://example.com/x?y=1\n") }
+        step(22) { click() }
+        step(23) { type("clear; printf '\\033]8;;https://example.com/osc8\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'\n") }
+        step(24) { click() }
+        step(25) { type("clear; printf '\\033]8;;vscode://file/x\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'\n") }
+        step(26) { click() }
+        step(27) { log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、
