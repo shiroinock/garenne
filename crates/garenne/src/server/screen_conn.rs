@@ -256,6 +256,7 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
                 sessions,
                 asks: asks(&core).await?,
                 tasks: task_views(&core, ids).await?,
+                queue: Some(with_queue(&core, |q| q.count()).await?),
             })
         };
         match made.await {

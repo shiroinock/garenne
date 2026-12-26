@@ -11,12 +11,21 @@ const LOOK_ASKER: Duration = Duration::from_secs(3);
 
 const ASKER_ENDED: &str = "頼んだセッションが終わったので、列から外した";
 
-async fn with_queue<T: Send + 'static>(
+pub(super) async fn with_queue<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Queue) -> T + Send + 'static,
 ) -> Result<T> {
     let c = core.clone();
-    Ok(tokio::task::spawn_blocking(move || f(&mut c.heavy_queue.lock().unwrap_or_else(|e| e.into_inner()))).await?)
+    let work = move || {
+        let mut q = c.heavy_queue.lock().unwrap_or_else(|e| e.into_inner());
+        let before = q.count();
+        let got = f(&mut q);
+        if q.count() != before {
+            c.touch();
+        }
+        got
+    };
+    Ok(tokio::task::spawn_blocking(work).await?)
 }
 
 /// 枠の空いているだけ流し始める
@@ -43,7 +52,6 @@ pub(super) fn watch_running(core: &Arc<Core>) {
 fn watch_job(core: &Arc<Core>, job: Job) {
     let Some((pid, start)) = job.proc else { return };
     let core = core.clone();
-    let exit = crate::process::ExitWatch::new(pid, start);
     tokio::spawn(async move {
         let asker = asker_ended(&core, job.by.clone());
         tokio::pin!(asker);
@@ -63,7 +71,7 @@ fn watch_job(core: &Arc<Core>, job: Job) {
                 }
             }
         }
-        let _ = with_queue(&core, move |q| q.finish(job.id, exit.and_then(|e| e.status()))).await;
+        let _ = with_queue(&core, move |q| q.finish(job.id)).await;
         pump(&core).await;
     });
 }
@@ -181,7 +189,7 @@ impl Drop for Turn {
         tokio::spawn(async move {
             let left = move |q: &mut Queue| {
                 q.leave(id);
-                q.finish(id, None);
+                q.finish(id);
             };
             let _ = with_queue(&core, left).await;
             pump(&core).await;
