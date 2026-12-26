@@ -43,11 +43,12 @@ EOF
   cp "$g/bin/claude" "$g/bin/codex"
   # 人のペインのラッパーを外す
   path="$(printf %s "$PATH" | tr : '\n' | grep -v '/garenne/wrap/' | paste -sd: -)"
-  # 人の garenne を指す変数を引き継がないよう、GARENNE_* は全部外してから決める
+  # 人の garenne を指す変数を引き継がないよう、GARENNE_* は外してから決める。ワークフローの段の印(GARENNE_STEP_*)は、
+  # 段が残した子を本体が見つけて止めるのに要るので、残す
   {
     # 展開は、読む側のシェルでする
     # shellcheck disable=SC2016,SC2028
-    echo 'for v in $(env | sed -n "s/^\(GARENNE_[A-Z_]*\)=.*/\1/p"); do unset "$v"; done'
+    echo 'for v in $(env | sed -n "s/^\(GARENNE_[A-Z_]*\)=.*/\1/p" | grep -v "^GARENNE_STEP_"); do unset "$v"; done'
     printf 'export %s=%q\n' \
       G "$g" \
       GARENNE_CORE_SOCK "$g/core.sock" GARENNE_SCREEN_SOCK "$g/screen.sock" GARENNE_PTY_SOCK "$g/pty.sock" \
