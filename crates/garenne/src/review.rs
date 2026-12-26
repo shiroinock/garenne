@@ -7,6 +7,7 @@
 //! 自分で置いたものまでは防がない(docs/SECURITY.md の「守らないもの」)。
 
 use crate::adapter::Adapter;
+use crate::flow::Judgement;
 use crate::policy::{Effect, Policy};
 use crate::profile::Profile;
 use crate::session::{Agent, CODEX_PROVIDER, Role};
@@ -191,9 +192,8 @@ impl Material {
         Ok(())
     }
 
-    /// 指示の文。`at` は材料のフォルダ、`task` はタスクの題と説明、`rejected` は前の回で却下した指摘と
-    /// 理由
-    pub fn prompt(&self, at: &Path, task: &str, rejected: &[(&Finding, &str)]) -> String {
+    /// 指示の文。`at` は材料のフォルダ、`task` はタスクの題と説明、`judged` は前の回までに判定した指摘
+    pub fn prompt(&self, at: &Path, task: &str, judged: &[(&Finding, &Judgement)]) -> String {
         let mut s = format!(
             "作業フォルダのリポジトリの変更を、コードを読んでレビューする。ファイルは変えない。\n\n\
              # 対象\n\
@@ -225,12 +225,15 @@ impl Material {
                 s.push_str(&format!("{}. {a}(対象: {})\n", i + 1, paths.join("、")));
             }
         }
-        if !rejected.is_empty() {
+        if !judged.is_empty() {
             s.push_str(
-                "\n# 前の回で却下した指摘\n次のものは、理由を確かめ、理由が成り立たないときだけ、もう一度指摘する。\n",
+                "\n# 前の回までに判定した指摘(古い順。同じことへの判定が食い違えば、後のものが正しい)\n\
+                 採用したものは、直っているかを確かめ、直っていなければもう一度指摘する。却下したものは、理由を確かめ、理由が成り立たないときだけもう一度指摘する。\n",
             );
-            for (f, why) in rejected {
-                s.push_str(&quote(&format!("{}: {}\n却下の理由: {why}", f.file, f.summary)));
+            for (f, j) in judged {
+                let verdict = if j.accept { "採用" } else { "却下" };
+                let why = j.reason.as_deref().map(|r| format!("(理由: {r})")).unwrap_or_default();
+                s.push_str(&quote(&format!("{verdict}{why} {}: {}", f.file, f.summary)));
                 s.push_str("\n\n");
             }
         }

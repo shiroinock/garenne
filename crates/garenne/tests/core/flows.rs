@@ -509,7 +509,7 @@ fn a_review_waits_for_judgements_and_a_human_can_go_on_at_the_limit() {
     let read = |f: &str| std::fs::read_to_string(l.core.dir.join(f)).unwrap();
     let args = read("review.args");
     assert!(args.starts_with("claude key= -p") && args.contains("--tools Read,Grep,Glob"), "{args}");
-    assert!(read("review.prompt").contains("> 流れ") && !read("review.prompt").contains("却下の理由"));
+    assert!(read("review.prompt").contains("> 流れ") && !read("review.prompt").contains("判定した指摘"));
     // 材料は残さない
     assert!(std::fs::read_dir(l.core.data().join("blobs/tmp")).unwrap().next().is_none());
 
@@ -523,7 +523,7 @@ fn a_review_waits_for_judgements_and_a_human_can_go_on_at_the_limit() {
     assert!(err(flow(&l, &["judge", "1", "--accept", "1,2"])).contains("判定を待っていない"));
     ok(&flow(&l, &["judge", "2", "--accept", "1", "--reject", "2:起きない"]));
 
-    // 採用した指摘を添えて、直しに戻る。次のレビューには、却下したものと理由を渡す
+    // 採用した指摘を添えて、直しに戻る。次のレビューには、これまでの判定を渡す
     wait_flow(&l, &id, turn(3));
     let got = inbox(&l);
     assert!(got.contains("採用した重い指摘") && got.contains("指摘あ") && !got.contains("違う"), "{got}");
@@ -532,7 +532,10 @@ fn a_review_waits_for_judgements_and_a_human_can_go_on_at_the_limit() {
     ok(&flow(&l, &["done", "3"]));
     wait_flow(&l, &id, judging(4));
     let prompt = std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap();
-    assert!(prompt.contains("却下の理由: 起きない") && !prompt.contains("指摘あ"), "{prompt}");
+    assert!(
+        prompt.contains("> 却下(理由: 起きない) a.txt: 違う") && prompt.contains("> 採用 a.txt: 指摘あ"),
+        "{prompt}"
+    );
     ok(&flow(&l, &["judge", "4", "--accept", "1,2"]));
 
     // 上限。人に言われたことを添えれば、このまま進められる。どの commit のことかを言えないときは断る

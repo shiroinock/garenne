@@ -628,12 +628,12 @@ impl Flow {
         Some((run, self.runs.iter().find(|r| r.n == run)?.review.as_ref()?))
     }
 
-    /// 今の段のレビューで、これまでに却下した指摘と理由(次のレビューに渡す)
-    pub fn rejected(&self) -> Vec<(&Finding, &str)> {
+    /// 今の段のレビューで、これまでに判定した指摘(判定した順。次のレビューに渡す)
+    pub fn judged(&self) -> Vec<(&Finding, &Judgement)> {
         let reviews = self.runs.iter().filter(|r| r.step == self.at).filter_map(|r| r.review.as_ref());
         reviews
-            .flat_map(|v| v.judgements.iter().filter(|j| !j.accept).map(move |j| (v, j)))
-            .filter_map(|(v, j)| Some((v.findings.get(j.finding as usize - 1)?, j.reason.as_deref()?)))
+            .flat_map(|v| v.judgements.iter().map(move |j| (v, j)))
+            .filter_map(|(v, j)| Some((v.findings.get(j.finding as usize - 1)?, j)))
             .collect()
     }
 

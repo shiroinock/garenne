@@ -370,7 +370,7 @@ fn prepare_review(t: &TaskRec, f: &Flow, step: crate::flow::ReviewStep, head: &s
     m.write(at)?;
     let task = [Some(t.title.as_str()), t.body.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
-    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.rejected()))?;
+    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged()))?;
     let argv = reviewer.argv(at, &at.join(SCHEMA))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))) };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
