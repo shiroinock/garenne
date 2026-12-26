@@ -272,7 +272,8 @@ pub(super) async fn clean_task(
     let id2 = id.to_string();
     let rec = with_tasks(core, move |t| t.close(&id2, "片付けた")).await?;
     drop(slots);
-    settle_tickets(core).await;
+    let desk = caller(core, &from).await.is_ok_and(|c| c.role() == Some(crate::session::Role::Desk));
+    settle_tickets(core, !desk).await;
     if let Some(me) = later {
         // 答えが呼び手に届いてから止める
         let c = core.clone();

@@ -247,6 +247,20 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     until(&l, "起こさない", || !wakes().is_empty());
     assert!(first.elapsed() > Duration::from_millis(2500), "{:?}", first.elapsed());
     assert!(wakes()[0]["body"].as_str().unwrap().contains(&b));
+    hand_over();
+    // 窓口が自分で片付けて、取りやめで戻ったものでは起こさない。ほかが片付けて枠が空いたら起こす
+    let clean = |who: Option<&str>, t: &str| {
+        ok(&l.cli(&["task", "pr", "plan", "--task", t, "やめる PR"]));
+        ok(&l.cli(&["task", "pr", "drop", "--task", t, "1"]));
+        ok(&l.cli_as(who, &["task", "clean", t]));
+    };
+    let other = ok(&l.cli_as(Some(&desk), &["ticket", "start", &d, "--why", "x"])).trim().to_string();
+    clean(Some(&desk), &other);
+    assert_eq!(ticket(&l, &d)["state"], "todo");
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(wakes().is_empty(), "{:?}", wakes());
+    clean(None, &task);
+    until(&l, "起こさない", || !wakes().is_empty());
     // 起こした回数ときっかけが残る
     let log = std::fs::read_to_string(dir.join("data/tickets.jsonl")).unwrap();
     let woke: Vec<Value> =
@@ -254,6 +268,11 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     let causes: Vec<&Value> = woke.iter().map(|w| &w["causes"]).collect();
     assert_eq!(
         causes,
-        [&serde_json::json!(["written"]), &serde_json::json!(["picked"]), &serde_json::json!(["unblocked"])]
+        [
+            &serde_json::json!(["written"]),
+            &serde_json::json!(["picked"]),
+            &serde_json::json!(["unblocked", "freed"]),
+            &serde_json::json!(["freed"])
+        ]
     );
 }

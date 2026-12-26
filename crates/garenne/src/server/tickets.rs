@@ -369,15 +369,15 @@ fn changed(dir: &Path, start: &str) -> Result<Vec<ChangedFile>> {
 
 /// 終わったタスクの担当のままのチケットを片付ける:そのチケットのために立てて、マージされた PR があるか完了と決めたタスク
 /// なら済み、ほか(取りやめた、あとから渡した、など)なら未着手に戻す
-pub(super) async fn settle_tickets(core: &Arc<Core>) {
+/// `closed` は、窓口でない誰かか本体がタスクを片付けたところか(枠が空いたので、渡せるチケットがあれば窓口を起こす)
+pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
     let settle = async {
         let held = with_tickets(core, |t| {
             let held = |t: &&Ticket| t.assignee().map(|a| (t.id.clone(), a.task.clone(), a.added));
             Ok(t.all().iter().filter_map(held).collect::<Vec<_>>())
         })
         .await?;
-        let before = ready_ids(core).await?;
-        let (mut cause, mut freed) = (Cause::Unblocked, false);
+        let mut before = ready_ids(core).await?;
         for (id, task, added) in held {
             let tk = task.clone();
             let Some(t) = with_tasks(core, move |t| Ok(t.get(&tk).filter(|t| t.closed).cloned())).await? else {
@@ -386,9 +386,9 @@ pub(super) async fn settle_tickets(core: &Arc<Core>) {
             // あとから渡したものは、マージされた PR が渡す前の仕事のものかもしれないので、伝えられていなければ済みにしない
             let finished = !added && (t.done || t.prs.iter().any(|p| p.state == crate::task::PrState::Merged));
             let to = if finished { State::Done } else { State::Todo };
-            freed |= finished;
             if !finished {
-                cause = Cause::Returned;
+                // 取りやめて戻ったものでは起こさない(やめたばかりの作業を、また勧めないように)
+                before.push(id.clone());
             }
             let why = format!("タスク {task} が終わった({})", t.closed_reason.as_deref().unwrap_or("-"));
             let m = moved(to, &Some(crate::TASK_SENDER.into()), Some(why), None);
@@ -401,7 +401,9 @@ pub(super) async fn settle_tickets(core: &Arc<Core>) {
             })
             .await?;
         }
-        core.wake.note(&before, &ready_ids(core).await?, cause, false, freed);
+        if closed {
+            core.wake.note(&before, &ready_ids(core).await?, Cause::Unblocked, false, true);
+        }
         anyhow::Ok(())
     };
     if let Err(e) = settle.await {

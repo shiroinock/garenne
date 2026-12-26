@@ -267,7 +267,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         let c = core.clone();
         tokio::spawn(async move {
             tell_askers(&c).await;
-            settle_tickets(&c).await;
+            settle_tickets(&c, false).await;
         });
     }
     tokio::spawn(wake_desk(core.clone()));

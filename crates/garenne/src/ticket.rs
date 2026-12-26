@@ -136,9 +136,7 @@ pub enum Cause {
     Edited,
     /// 先に済ませるものが済んだ(取りやめた)
     Unblocked,
-    /// 担当のタスクが取りやめになって、未着手に戻った
-    Returned,
-    /// チケットを持つリードが済ませて、手が空いた
+    /// リードがチケットを済ませて手が空いたか、タスクが片付いて枠が空いた
     Freed,
 }
 
@@ -149,8 +147,7 @@ impl Cause {
             Cause::Picked => "候補が選ばれた",
             Cause::Edited => "チケットが直された",
             Cause::Unblocked => "先に済ませるものが済んだ",
-            Cause::Returned => "担当のタスクが取りやめになった",
-            Cause::Freed => "リードがチケットを済ませた",
+            Cause::Freed => "リードの手か、枠が空いた",
         }
     }
 }

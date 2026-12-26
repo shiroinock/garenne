@@ -18,12 +18,17 @@ pub(super) struct Wake {
 impl Wake {
     /// 渡せるチケットが、`before` から増えたか、`freed`(チケットを持つリードの手が空いた)なら、起こすきっかけにする
     pub(super) fn note(&self, before: &[String], after: &[String], cause: Cause, now: bool, freed: bool) {
-        let cause = match after.iter().any(|a| !before.contains(a)) {
-            true => cause,
-            false if freed && !after.is_empty() => Cause::Freed,
-            false => return,
-        };
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push((cause, now));
+        let mut new = Vec::new();
+        if after.iter().any(|a| !before.contains(a)) {
+            new.push((cause, now));
+        }
+        if freed && !after.is_empty() {
+            new.push((Cause::Freed, false));
+        }
+        if new.is_empty() {
+            return;
+        }
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).extend(new);
         self.bell.notify_one();
     }
 }
@@ -43,7 +48,7 @@ pub(super) async fn wake_desk(core: Arc<Core>) {
         while let Some(wait) = try_wake(&core, gap).await {
             // 待つあいだに次のきっかけ(人が書いた、など)が来たら、まとめ直して試す
             tokio::select! {
-                _ = tokio::time::sleep(wait.max(gather)) => {}
+                _ = tokio::time::sleep(wait.max(gather).max(Duration::from_secs(1))) => {}
                 _ = core.wake.bell.notified() => tokio::time::sleep(gather).await,
             }
         }
