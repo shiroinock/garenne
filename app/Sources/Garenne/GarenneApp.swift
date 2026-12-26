@@ -82,7 +82,7 @@ struct MainView: View {
     /// タスクの進み具合を、ツールバーの空きに置ける窓の幅(これより狭いと、ツールバーは項目ごと隠すので、ペインの上に1行取る)
     private static let wide: CGFloat = 960
     /// ツールバーの真ん中に置くときに、左右のもの(窓のボタンとワークスペース・右の印)に残す幅。足りないと、macOS がそれらを隠す
-    private static let others: CGFloat = 520
+    private static let others: CGFloat = 580
 
     var body: some View {
         let task = model.task(of: ws.focusedPane?.content)
