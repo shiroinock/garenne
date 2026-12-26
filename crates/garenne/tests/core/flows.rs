@@ -821,31 +821,42 @@ fn verifying_is_skipped_without_a_procedure_and_run_again_after_the_core_dies() 
 }
 
 #[test]
-fn a_review_sees_what_was_verified_at_the_same_commit() {
+fn a_review_sees_what_every_step_verified_at_the_same_commit() {
     let l = Launcher::new();
-    let (id, _, slot) = task_with(&l, &format!("{VERIFY}[[step]]\n{REVIEW}"));
+    let two = VERIFY.replace("\"ver\"", "\"ver2\"");
+    let (id, _, slot) = task_with(&l, &format!("{VERIFY}[[step]]\n{two}[[step]]\n{REVIEW}"));
     verify_policy(&l, "verify.md");
-    // 確かめる段とレビューの段で、同じ claude の振りを呼ぶので、道具で見分ける
-    answer_verify(&l, "echo picture > \"$ev/a.png\"", &[(1, "passed", &["a.png"])]);
-    let verify = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+    // 確かめる段とレビューの段で、同じ claude の振りを呼ぶので、道具で見分ける。証拠の名前は、大文字と小文字だけが違う
     answer_review(&l, &[]);
     let review = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
-    let sh = format!(
-        "case \"$*\" in *Bash*) {verify}\n;; *) cat \"$(sed -n 's/.*証拠のファイルは \\(.*\\) の、番号.*/\\1/p' \"$cd/review.prompt\")/1/a.png\" > \"$cd/seen\"\n{review}\n;; esac\n"
-    );
-    std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
+    let answer = |before: &str, checks: &[(u32, &str, &[&str])]| {
+        answer_verify(&l, before, checks);
+        let verify = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+        let sh = format!(
+            "case \"$*\" in *Bash*) {verify}\n;; *) m=$(sed -n 's/.*証拠のファイルは \\(.*\\)\\/evidence の、段.*/\\1/p' \"$cd/review.prompt\")\n\
+             cat \"$m/evidence/ver/1/a.png\" \"$m/evidence/ver2/1/b.png\" \"$m/verified.txt\" > \"$cd/seen\"\n{review}\n;; esac\n"
+        );
+        std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
+    };
     let flow = |args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
+    answer("echo one > \"$ev/a.png\"; echo one > \"$ev/A.png\"", &[(1, "unverified", &["a.png", "A.png"])]);
     flow(&["start", "mini"]);
     wait_flow(&l, &id, |f| f["status"]["run"] == 1);
     commit(&slot, "verify.md");
     flow(&["done", "1"]);
+    wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
+    answer("echo two > \"$ev/b.png\"", &[(1, "passed", &["b.png"])]);
+    ok(&l.cli(&["answer", &format!("{id}/flow-1"), "proceed", "--human", "進めて"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done" || f["status"]["state"] == "asking");
     assert_eq!(f["status"]["state"], "done", "{f}");
-    assert_eq!(std::fs::read_to_string(l.core.dir.join("seen")).unwrap(), "picture\n");
-    // 並べた証拠を片付けても、置き場のものは残る
-    let to = l.core.dir.join("out");
-    flow(&["evidence", "2", "--to", to.to_str().unwrap()]);
-    assert_eq!(std::fs::read_to_string(to.join("1/a.png")).unwrap(), "picture\n");
+    let seen = std::fs::read_to_string(l.core.dir.join("seen")).unwrap();
+    assert!(seen.starts_with("one\ntwo\n# 段 ver\n") && seen.contains("# 段 ver2\n"), "{seen}");
     let prompt = std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap();
-    assert!(prompt.contains("verified.txt") && !prompt.contains("人が承知して"), "{prompt}");
+    assert!(prompt.contains("- 段 ver で動かして確かめていないこと"), "{prompt}");
+    // 並べた証拠を片付けても、置き場のものは壊れず、残る
+    let to = l.core.dir.join("out");
+    flow(&["evidence", &f["runs"][3]["n"].to_string(), "--to", to.to_str().unwrap()]);
+    assert_eq!(std::fs::read_to_string(to.join("1/b.png")).unwrap(), "two\n");
+    let one = f["runs"][1]["verify"]["checks"][0]["evidence"][0]["blob"].as_str().unwrap();
+    assert_eq!(garenne::blob::get(&l.core.data(), one).unwrap(), b"one\n");
 }

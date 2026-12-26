@@ -89,9 +89,20 @@ pub fn put_file(data: &Path, file: &mut std::fs::File, limit: u64) -> Result<(St
 /// 中身を `to` から見えるようにする。できれば写さない(ハードリンク)ので、書き換えないものにだけ渡す
 pub fn link(data: &Path, name: &str, to: &Path) -> Result<()> {
     let from = path_of(data, name)?;
-    // ハードリンクを作れないボリュームでは写す
-    let made = std::fs::hard_link(&from, to).or_else(|_| std::fs::copy(&from, to).map(drop));
-    made.with_context(|| format!("成果物を渡せない: {}", to.display()))
+    let at = || format!("成果物を渡せない: {}", to.display());
+    match std::fs::hard_link(&from, to) {
+        // もうあるものには書かない(同じ成果物へのリンクかもしれず、置き場の中身を壊す)
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e).with_context(at),
+        Err(_) => copy_new(&from, to).with_context(at),
+        Ok(()) => Ok(()),
+    }
+}
+
+/// 新しいファイルにだけ写す(ハードリンクを作れないボリュームで使う)
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut from = std::fs::File::open(from)?;
+    let mut to = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to)?;
+    std::io::copy(&mut from, &mut to).map(drop)
 }
 
 /// 名前の中身を読む(名前と合わなければ断る)
@@ -150,6 +161,14 @@ mod tests {
         assert_eq!((size, get(&d, &name).unwrap().len()), (200_000, 200_000));
         assert!(put_file(&d, &mut open(), 199_999).is_err());
         assert_eq!(std::fs::read_dir(d.join("blobs/tmp")).unwrap().count(), 0);
+        // 見せる先にもうあれば断り、置き場の中身を変えない
+        let to = d.join("shown");
+        link(&d, &name, &to).unwrap();
+        assert!(link(&d, &name, &to).is_err() && link(&d, &a, &to).is_err());
+        assert!(copy_new(&path_of(&d, &a).unwrap(), &to).is_err());
+        assert_eq!(get(&d, &name).unwrap().len(), 200_000);
+        copy_new(&path_of(&d, &a).unwrap(), &d.join("copied")).unwrap();
+        assert_eq!(std::fs::read(d.join("copied")).unwrap(), b"abc");
         // 長い出力は、頭と終わりを残す
         let f = d.join("long");
         let mut long = vec![b'a'; (KEEP_HEAD + KEEP_TAIL) as usize];

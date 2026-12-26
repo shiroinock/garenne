@@ -393,18 +393,26 @@ fn prepare_review(
     let reviewer = review::reviewer(profile, m.tier, &m.allowed, step.other_than);
     let env = agent_env(reviewer.agent, &t.worktree)?;
     m.write(at)?;
-    let (verified, waived) = f.verified_at(head);
-    if let Some(v) = verified {
-        let missing = crate::verify::show_evidence(data, &v.checks, &at.join(review::EVIDENCE))?;
-        let mut text = verified_text(v, &[]);
+    let verified = f.verified_at(head);
+    let mut text = String::new();
+    for v in &verified {
+        let Some(r) = v.result else { continue };
+        // 段の ID は、フォルダの名前に使える形だけ
+        let evidence = at.join(review::EVIDENCE);
+        garenne_pty::create_private_dir(&evidence)?;
+        let missing = crate::verify::show_evidence(data, &r.checks, &evidence.join(&v.step))?;
+        text.push_str(&format!("# 段 {}\n{}", v.step, verified_text(r, &[])));
         if !missing.is_empty() {
             text.push_str(&format!("渡せていない証拠(無いことは指摘しない):\n- {}\n", missing.join("\n- ")));
         }
-        std::fs::write(at.join(review::VERIFIED), text)?;
     }
+    if !text.is_empty() {
+        std::fs::write(at.join(review::VERIFIED), &text)?;
+    }
+    let waived: Vec<&str> = verified.iter().filter(|v| v.waived).map(|v| v.step.as_str()).collect();
     let task = task_text(t);
     std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
-    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged(), verified.is_some(), waived))?;
+    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged(), !text.is_empty(), &waived))?;
     let argv = reviewer.argv(at, &at.join(SCHEMA))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))) };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
