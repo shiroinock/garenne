@@ -51,6 +51,10 @@ const EXIT_OWN_FAILURE: i32 = 125;
 
 #[tokio::main]
 async fn main() {
+    // 持ち手(serve)は、出力の先が閉じても動き続ける
+    if std::env::args_os().nth(1).is_none_or(|a| a != "serve") {
+        garenne_pty::quit_when_stdout_closes();
+    }
     if let Err(e) = run().await {
         eprintln!("garenne-pty: {}", garenne_pty::visible(&format!("{e:#}")));
         std::process::exit(EXIT_OWN_FAILURE);

@@ -157,6 +157,29 @@ fn commit_file(repo: &Path, text: &str) {
 }
 
 #[test]
+fn closing_the_output_early_is_quiet_but_never_hides_a_mistake() {
+    let (p, repo) = Place::new("closed");
+    let bad = p.0.join("bad.toml");
+    write(&bad, "x = 1\n");
+    write(&p.0.join("good.toml"), TDD);
+    // 初めの行から書けないよう、読む側を閉じておく
+    let closed = |args: &[&str]| {
+        let (r, w) = std::io::pipe().unwrap();
+        drop(r);
+        let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        c.args(args).current_dir(&repo).env("XDG_CONFIG_HOME", p.0.join("config")).stdout(w);
+        let o = c.output().unwrap();
+        (o.status.code(), String::from_utf8(o.stderr).unwrap())
+    };
+    let quiet = |code| (Some(code), String::new());
+    let bad = bad.to_str().unwrap();
+    assert_eq!(closed(&["workflow", "list"]), quiet(0));
+    assert_eq!(closed(&["policy", "check", "../good.toml"]), quiet(0));
+    assert_eq!(closed(&["policy", "check", "../good.toml", bad]), quiet(1));
+    assert_eq!(closed(&["workflow", "check", bad]), quiet(1));
+}
+
+#[test]
 fn check_tells_every_mistake() {
     let (p, repo) = Place::new("check");
     assert!(ok(&p.policy(&repo, &["check"])).contains("無い\t"));
