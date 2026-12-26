@@ -525,7 +525,7 @@ impl Tasks {
         }
         let now = self.open(id)?.asks().into_iter().find(|a| a.id == ask);
         let now = now.with_context(|| format!("{ask} は、もう聞いていない"))?;
-        if now.human && !who.screen && who.said.is_none() {
+        if now.needs_human(choice) && !who.screen && who.said.is_none() {
             bail!("{}", crate::ask::human_decides(ask, choice));
         }
         let c = now.choices.iter().find(|c| c.key == choice).with_context(|| format!("選べない: {choice}"))?;

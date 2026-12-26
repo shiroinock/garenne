@@ -59,6 +59,9 @@ enum Cmd {
         /// 自分宛ての知らせのうち、この通し番号のもの(`1,3`)の中身を、mod がこれから窓口に渡す(2度渡さない印)
         #[arg(long, hide = true, value_delimiter = ',', conflicts_with_all = ["follow", "peek", "summary", "json", "session", "ack"])]
         shown: Vec<u64>,
+        /// --shown で渡し始めた知らせを、mod が窓口に渡し終えた(もう出さない)
+        #[arg(long, hide = true, value_delimiter = ',', conflicts_with_all = ["follow", "peek", "summary", "json", "session", "ack", "shown"])]
+        given: Vec<u64>,
         /// --peek で出す知らせを、本文の合計がこのバイト数までにする(1件目はいつも出す。mod が一度に読みすぎないように)
         #[arg(long, hide = true, requires = "peek")]
         max_bytes: Option<usize>,
@@ -414,6 +417,16 @@ enum FlowCmd {
     /// 動かした段の出力を出す(番号は `garenne task show` で見る)
     Log {
         n: u32,
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// 動かして確かめる段の証拠(画像・動画・記録)を、フォルダに書き出す
+    Evidence {
+        /// 動かした番号
+        n: u32,
+        /// 書き出す先(まだ無いフォルダ)
+        #[arg(long)]
+        to: std::path::PathBuf,
         #[arg(long)]
         task: Option<String>,
     },
@@ -1113,6 +1126,7 @@ async fn run() -> Result<()> {
                         cut -= 1;
                     }
                     n.body.truncate(cut);
+                    n.cut = true;
                     n.body.push_str(&format!("\n…(長いので {cut} バイトで切った。元は {whole} バイト)"));
                 }
             }
@@ -1139,6 +1153,10 @@ async fn run() -> Result<()> {
         }
         Cmd::Inbox { shown, .. } if !shown.is_empty() => {
             client::request(&sock, Op::Shown { seqs: shown }).await?;
+            Ok(())
+        }
+        Cmd::Inbox { given, .. } if !given.is_empty() => {
+            client::request(&sock, Op::Given { seqs: given }).await?;
             Ok(())
         }
         Cmd::Inbox { session: Some(_), .. } => bail!("--session は --follow・--peek・--summary と使う"),
@@ -1464,6 +1482,17 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     }
                     return Ok(());
                 }
+                FlowCmd::Evidence { n, to, task } => {
+                    let (res, _) = client::request(sock, Op::Task { id: task_id(task)? }).await?;
+                    let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+                    let run = t.flow.as_ref().and_then(|f| f.runs.iter().find(|r| r.n == n));
+                    let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
+                    let v = run.verify.as_ref().with_context(|| format!("段 {}({n})に証拠は無い", run.step))?;
+                    for p in garenne::verify::write_evidence(&data_dir(), &v.checks, &to)? {
+                        println!("{}", visible(&p.display().to_string()));
+                    }
+                    return Ok(());
+                }
             };
             print_flow(&task_act(sock, task_id(id)?, act).await?);
             Ok(())
@@ -1620,7 +1649,8 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
         }
         for c in &a.choices {
             let text = c.text.as_ref().map(|t| format!(" <{}>", visible(t))).unwrap_or_default();
-            println!("  - {}{text}\t{}", c.key, visible(&c.label));
+            let human = if a.needs_human(&c.key) && !a.human { "(人が決める。--human が要る)" } else { "" };
+            println!("  - {}{text}\t{}{human}", c.key, visible(&c.label));
         }
     }
 }

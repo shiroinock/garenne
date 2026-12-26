@@ -111,6 +111,9 @@ impl Answer {
     }
 }
 
+/// 段を済んだことにして進める。ほかの答えはリードが選べる質問でも、これは人が決める
+pub const PROCEED: &str = "proceed";
+
 fn choice(key: &str, label: &str, text: Option<&str>) -> Choice {
     Choice { key: key.into(), label: label.into(), text: text.map(Into::into) }
 }
@@ -168,9 +171,12 @@ impl TaskRec {
                     choice("stop", "ワークフローをやめる", None),
                 ],
             );
-            if *limit {
-                a.choices
-                    .insert(1, choice("proceed", "このまま進める(今の commit で、この段を済んだことにする)", None));
+            // 動かして確かめる段は、流せなかっただけのときも、確かめずに進められる
+            let verifying = f.verifying();
+            if *limit || verifying {
+                let what = if verifying { "確かめずに進める" } else { "このまま進める" };
+                let label = format!("{what}(今の commit で、この段を済んだことにする)");
+                a.choices.insert(1, choice(PROCEED, &label, None));
             }
             // 上限まで落ちたものを続けるかは、人が決める(エージェントが自分で上限を延ばさないように)
             a.human = *limit;
@@ -196,6 +202,11 @@ impl TaskRec {
 }
 
 impl Ask {
+    /// `choice` を選ぶのは人か(CLI からは、人に言われたことを添えたときだけ選べる)
+    pub fn needs_human(&self, choice: &str) -> bool {
+        self.human || choice == PROCEED
+    }
+
     /// 選んだもの。選べないもの・添える文の過不足は断る
     pub fn pick(&self, choice: &str, text: Option<&str>) -> anyhow::Result<Choice> {
         let keys = || self.choices.iter().map(|c| c.key.as_str()).collect::<Vec<_>>().join("・");
@@ -226,10 +237,13 @@ impl Ask {
                 "\nどうするかは人が決める。原因を調べて人に伝え、直せるものは直してコミットしておく。人が画面で答えれば、知らせで届く。人に言われて代わりに答えるなら、言われたことを `--human` に添える(言われていないのに答えない)。",
             );
         }
+        if !self.human && self.choices.iter().any(|c| self.needs_human(&c.key)) {
+            s.push_str("\n`--human` の付くものは、人に言われたときだけ選ぶ。ほかは、決めてよい。");
+        }
         s.push_str("\n答え方:");
         for c in &self.choices {
             let text = c.text.as_ref().map(|t| format!(" <{t}>")).unwrap_or_default();
-            let human = if self.human { " --human \"<人に言われたこと>\"" } else { "" };
+            let human = if self.needs_human(&c.key) { " --human \"<人に言われたこと>\"" } else { "" };
             s.push_str(&format!("\n- {}: `garenne answer {} {}{text}{human}`", c.label, self.id, c.key));
         }
         s

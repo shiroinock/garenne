@@ -662,3 +662,146 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     flow(&l, &["retry"]);
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
+
+const VERIFY: &str = "id = \"ver\"\nkind = \"verify\"\ntier = \"light\"\non_fail = \"impl\"\nmax_failures = 2\n";
+
+/// 自分の既定の方針で、どのファイルにも `verify` を当てる(空なら、どの規則も書かない)
+fn verify_policy(l: &Launcher, verify: &str) {
+    let rule = if verify.is_empty() { "" } else { &format!("[[rule]]\npaths = [\"**\"]\nverify = \"{verify}\"\n") };
+    std::fs::write(l.core.dir.join("config/garenne/policy.toml"), rule).unwrap();
+}
+
+/// 動かして確かめる claude の振り:証拠のフォルダを `$ev` にして `before` を流してから、`checks`(手順・結果・証拠)を答える
+fn answer_verify(l: &Launcher, before: &str, checks: &[(u32, &str, &[&str])]) {
+    let checks: Vec<_> = checks
+        .iter()
+        .map(|(p, r, e)| {
+            serde_json::json!({"procedure": p, "did": format!("{r} を見た"), "result": r, "evidence": e, "note": null})
+        })
+        .collect();
+    let out = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false, "structured_output": { "checks": checks },
+    });
+    let sh = format!(
+        "ev=; for a in \"$@\"; do [ \"$ev\" = next ] && ev=$a; [ \"$a\" = --add-dir ] && ev=next; done\n{before}\ncat <<'EOF'\n{out}\nEOF\n"
+    );
+    std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
+}
+
+#[test]
+fn a_change_is_verified_with_evidence_before_it_goes_on() {
+    let l = Launcher::new();
+    let (id, lead, slot) = task_with(&l, VERIFY);
+    let flow = |args: &[&str]| ok(&l.cli_as(Some(&lead), &[&["task", "flow"], args, &["--task", &id]].concat()));
+    let inbox = || ok(&l.cli_as(Some(&lead), &["inbox"]));
+    let turn = |n: u64| wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == n);
+    let asked = |runs: usize| {
+        wait_flow(&l, &id, |f| {
+            f["status"]["state"] == "asking"
+                && f["status"]["told"] == true
+                && f["runs"].as_array().unwrap().len() == runs
+        })
+    };
+    let err = |o: Output| {
+        assert!(!o.status.success(), "{o:?}");
+        String::from_utf8(o.stderr).unwrap()
+    };
+    verify_policy(&l, "verify.md");
+    // 落ちたら、わけを添えて直しに戻る
+    answer_verify(&l, "echo x > \"$ev/a.log\"", &[(1, "failed", &["a.log"]), (1, "passed", &["a.log"])]);
+    flow(&["start", "mini"]);
+    turn(1);
+    commit(&slot, "verify.md");
+    flow(&["done", "1"]);
+    let f = turn(3);
+    assert_eq!((&f["runs"][1]["result"], &f["failures"]["ver"]), (&"failed".into(), &1.into()), "{f}");
+    let got = inbox();
+    assert!(got.contains("1. [落ちた] failed を見た") && !got.contains("passed を見た"), "{got}");
+    let prompt = std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap();
+    assert!(prompt.contains("1. verify.md(対象: **)") && prompt.contains("> 流れ"), "{prompt}");
+
+    // 証拠の無い「通った」は受け取らない。やり直すのはリードでよいが、確かめずに進めるのは人が決める
+    answer_verify(&l, "", &[(1, "passed", &["a.log"])]);
+    flow(&["done", "3"]);
+    let f = asked(4);
+    assert_eq!((&f["status"]["limit"], &f["runs"][3]["result"]), (&false.into(), &"void".into()), "{f}");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("a.log を受け取れない: ファイルが無い"), "{f}");
+    let got = inbox();
+    assert!(got.contains("proceed --human") && !got.contains("retry --human"), "{got}");
+    let (one, two) = (format!("{id}/flow-1"), format!("{id}/flow-2"));
+    assert!(err(l.cli_as(Some(&lead), &["answer", &one, "proceed"])).contains("人が決める"));
+    // 確かめられなかったものがあれば、人に聞く
+    answer_verify(&l, "", &[(1, "unverified", &[])]);
+    ok(&l.cli_as(Some(&lead), &["answer", &one, "retry"]));
+    let f = asked(5);
+    assert_eq!((&f["status"]["limit"], &f["failures"]["ver"]), (&true.into(), &1.into()), "{f}");
+    assert!(inbox().contains("[確かめられなかった] unverified を見た"));
+    assert!(err(l.cli_as(Some(&lead), &["answer", &two, "retry"])).contains("人が決める"));
+    ok(&l.cli_as(Some(&lead), &["answer", &two, "proceed", "--human", "確かめなくてよい"]));
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    let head = git_in(&slot, &["rev-parse", "HEAD"]);
+    assert_eq!((&f["runs"][5]["result"], &f["runs"][5]["head"]), (&"waived".into(), &head.as_str().into()), "{f}");
+
+    // 証拠は成果物の置き場に写し、書き出せる。材料と、残した子は残さない
+    let left = slot.join("deps/left");
+    let before = format!(
+        "mkdir -p \"$ev/shot\" '{}'; echo picture > \"$ev/shot/a.png\"; set -m; sleep 600 >/dev/null 2>&1 & echo $! > '{}'",
+        slot.join("deps").display(),
+        left.display()
+    );
+    answer_verify(&l, &before, &[(1, "passed", &["shot/a.png"])]);
+    flow(&["start", "mini"]);
+    turn(7);
+    flow(&["done", "7"]);
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(f["runs"][1]["result"], "passed", "{f}");
+    wait_dead(std::fs::read_to_string(&left).unwrap().trim().parse().unwrap());
+    assert!(std::fs::read_dir(l.core.data().join("blobs/tmp")).unwrap().next().is_none());
+    assert!(flow(&["log", "8"]).contains("証拠: shot/a.png(8 バイト)"));
+    let to = l.core.dir.join("out");
+    flow(&["evidence", "8", "--to", to.to_str().unwrap()]);
+    assert_eq!(std::fs::read_to_string(to.join("1/shot/a.png")).unwrap(), "picture\n");
+}
+
+#[test]
+fn verifying_is_skipped_without_a_procedure_and_run_again_after_the_core_dies() {
+    let mut l = Launcher::new();
+    let (id, _, slot) = task_with(&l, VERIFY);
+    let flow = |l: &Launcher, args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
+    let turn = |l: &Launcher, n: u64| wait_flow(l, &id, |f| f["at"] == "impl" && f["status"]["run"] == n);
+    commit(&slot, "verify.md");
+    // 流れることの無いよう、呼ばれたら落ちるようにしておく
+    std::fs::write(l.core.dir.join("review.sh"), "exit 9\n").unwrap();
+    for (n, verify, skip) in [(1, "", "unset"), (3, "none", "none")] {
+        verify_policy(&l, verify);
+        flow(&l, &["start", "mini"]);
+        turn(&l, n);
+        flow(&l, &["done", &n.to_string()]);
+        let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+        assert_eq!((&f["runs"][1]["result"], &f["runs"][1]["skip"]), (&"skipped".into(), &skip.into()), "{f}");
+    }
+
+    // 流しているあいだに本体が落ちたら、残った子を止めて、空の証拠のフォルダから流し直す
+    verify_policy(&l, "verify.md");
+    let pid = l.core.dir.join("review.pid");
+    let before = format!("echo x > \"$ev/old\"; echo $$ > '{}'; sleep 600", pid.display());
+    answer_verify(&l, &before, &[(1, "passed", &["old"])]);
+    flow(&l, &["start", "mini"]);
+    turn(&l, 5);
+    flow(&l, &["done", "5"]);
+    let until = Instant::now() + Duration::from_secs(10);
+    let old = loop {
+        if let Some(p) = std::fs::read_to_string(&pid).ok().and_then(|s| s.trim().parse().ok()) {
+            break p;
+        }
+        assert!(Instant::now() < until, "動かない");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    l.crash();
+    wait_dead(old);
+    answer_verify(&l, "", &[(1, "passed", &["old"])]);
+    l.restart();
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
+    assert_eq!((&f["runs"][1]["result"], &f["runs"][2]["result"]), (&"interrupted".into(), &"void".into()), "{f}");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("old を受け取れない: ファイルが無い"), "{f}");
+}

@@ -87,6 +87,8 @@ pub enum StepKind {
         max_rounds: u32,
         on_limit: OnLimit,
     },
+    /// 方針の手順で、変更を実際に動かして確かめ、結果と証拠を残す。落ちたら `back` に戻る
+    Verify { tier: Tier, back: Back },
     /// 並べたものが、どれも今の head で通っていることを確かめる
     Gate { require: Vec<String>, back: Option<Back> },
     /// 人の承認。`back` が無ければ、断られたらそこで止まる
@@ -113,6 +115,7 @@ enum RawKind {
     Agent,
     Script,
     Review,
+    Verify,
     Gate,
     Approval,
 }
@@ -151,13 +154,13 @@ fn step(r: RawStep, errs: &mut Vec<String>) -> Option<Step> {
     let review = r.kind == Review;
     for (name, set, ok) in [
         ("role", r.role.is_some(), r.kind == Agent),
-        ("tier", r.tier.is_some(), matches!(r.kind, Agent | Review)),
+        ("tier", r.tier.is_some(), matches!(r.kind, Agent | Review | Verify)),
         ("builtin", r.builtin.is_some(), r.kind == Script),
         ("run", r.run.is_some(), r.kind == Script),
         ("other_agent", r.other_agent.is_some(), review),
         ("require", r.require.is_some(), r.kind == Gate),
         ("on_fail", r.on_fail.is_some(), r.kind != Agent),
-        ("max_failures", r.max_failures.is_some(), matches!(r.kind, Script | Gate | Approval)),
+        ("max_failures", r.max_failures.is_some(), matches!(r.kind, Script | Verify | Gate | Approval)),
         ("max_rounds", r.max_rounds.is_some(), review),
         ("on_limit", r.on_limit.is_some(), review),
     ] {
@@ -220,6 +223,15 @@ fn step(r: RawStep, errs: &mut Vec<String>) -> Option<Step> {
                 on_limit: r.on_limit.unwrap_or(OnLimit::Ask),
             }
         }
+        Verify => {
+            if r.tier.is_none() {
+                need("tier");
+            }
+            if back.is_none() {
+                need("on_fail");
+            }
+            StepKind::Verify { tier: r.tier?, back: back? }
+        }
         Gate => {
             let require = r.require.unwrap_or_default();
             if require.is_empty() {
@@ -241,6 +253,7 @@ fn check_links(ids: &[String], steps: &[Option<Step>], errs: &mut Vec<String>) {
         let mut err = |m: String| errs.push(format!("段 {:?}: {m}", s.id));
         let on_fail = match &s.kind {
             StepKind::Review { on_fail, .. } => Some(on_fail),
+            StepKind::Verify { back, .. } => Some(&back.to),
             StepKind::Script { back, .. } | StepKind::Gate { back, .. } | StepKind::Approval { back } => {
                 back.as_ref().map(|b| &b.to)
             }
@@ -266,9 +279,9 @@ fn check_links(ids: &[String], steps: &[Option<Step>], errs: &mut Vec<String>) {
                     match find(r).map(|j| (j, kind(j))) {
                         None => err(format!("require の {r:?} という段が無い")),
                         Some((j, _)) if j >= i => err(format!("require の {r:?} は、この段より前に無い")),
-                        Some((_, Some(StepKind::Agent { .. } | StepKind::Gate { .. }))) => {
-                            err(format!("require の {r:?} は、通ったかどうかを持つ段(script・review・approval)でない"))
-                        }
+                        Some((_, Some(StepKind::Agent { .. } | StepKind::Gate { .. }))) => err(format!(
+                            "require の {r:?} は、通ったかどうかを持つ段(script・verify・review・approval)でない"
+                        )),
                         Some((_, Some(StepKind::Review { on_limit: OnLimit::Pass, .. }))) => err(format!(
                             "require の {r:?} は、上限のあと流さずに通る(on_limit = \"pass\")ので、関門に使えない"
                         )),
@@ -365,6 +378,10 @@ fn check_flow(steps: &[Step], errs: &mut Vec<String>) {
                 if *on_limit == OnLimit::Pass {
                     go.push(next);
                 }
+            }
+            StepKind::Verify { back: b, .. } => {
+                go.extend(back(&b.to));
+                go.push(pass);
             }
             StepKind::Approval { back: b } => {
                 go.extend(b.as_ref().and_then(|b| back(&b.to)));
@@ -603,6 +620,13 @@ impl std::fmt::Display for StepKind {
                     OnLimit::Pass => write!(f, "で、そのあとは流さずに通る"),
                 }
             }
+            StepKind::Verify { tier, back: b } => write!(
+                f,
+                "方針の手順で、動かして確かめる({})。落ちたら {} に戻り、{} 回落ちたら人に聞く。手順が無ければ飛ばす",
+                tier.name(),
+                b.to,
+                b.max_failures
+            ),
             StepKind::Gate { require, back: b } => {
                 write!(f, "関門({} が今の head で通っている)", require.join("・"))?;
                 back(f, b)
@@ -638,8 +662,8 @@ mod tests {
     fn change_stops_after_three_reviews() {
         let wf = parse(BUNDLED[0].1).unwrap();
         let ids: Vec<&str> = wf.steps.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["implement", "checks", "second-eye", "review", "open-pr", "gate", "merge"]);
-        assert!(matches!(wf.steps[3].kind, StepKind::Review { max_rounds: 3, on_limit: OnLimit::Ask, .. }));
+        assert_eq!(ids, ["implement", "checks", "verify", "second-eye", "review", "open-pr", "gate", "merge"]);
+        assert!(matches!(wf.steps[4].kind, StepKind::Review { max_rounds: 3, on_limit: OnLimit::Ask, .. }));
     }
 
     #[test]
@@ -688,6 +712,7 @@ mod tests {
             (script("a", "typo = 1"), "typo"),
             (IMPL.replace("implement", "desk"), "desk は使えない"),
             (IMPL.replace("tier = \"light\"", ""), "tier が無い"),
+            ("[[step]]\nid = \"v\"\nkind = \"verify\"\ntier = \"light\"\n".into(), "on_fail が無い"),
             (gate("[]"), "require が無い"),
             (gate("[\"ci\", \"ci\"]"), "2回ある"),
             (gate("[\"no\"]"), "という段が無い"),
@@ -699,7 +724,7 @@ mod tests {
         }
     }
 
-    /// 段の並びを短い記法で書く:a=実装 c=検査 r=レビュー(1回で通す) p=open-pr g=関門(前の c と ci) m=merge。
+    /// 段の並びを短い記法で書く:a=実装 c=検査 r=レビュー(1回で通す) v=動かして確かめる p=open-pr g=関門(前の c と ci) m=merge。
     /// 落ちたら、最初の実装の段に戻る
     fn flow(s: &str) -> String {
         let first = s.find('a');
@@ -710,6 +735,7 @@ mod tests {
             out += &match c {
                 'a' => "kind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n".to_string(),
                 'c' => format!("kind = \"script\"\nbuiltin = \"checks\"\n{back}"),
+                'v' => format!("kind = \"verify\"\ntier = \"light\"\n{back}"),
                 'r' => format!("kind = \"review\"\ntier = \"light\"\nmax_rounds = 1\non_limit = \"pass\"\n{back}"),
                 'p' => "kind = \"script\"\nbuiltin = \"open-pr\"\n".to_string(),
                 'g' => {
@@ -726,7 +752,7 @@ mod tests {
     #[test]
     fn dead_ends_are_told_with_the_way_there() {
         // できている PR から始める流れ・マージまで行かない流れも通す
-        for ok in ["a", "ac", "acpgm", "arcpgm", "gm", "cgm", "aacpgm", "acpg", "pgm", "apgmapgm"] {
+        for ok in ["a", "ac", "acpgm", "arcpgm", "gm", "cgm", "aacpgm", "acpg", "pgm", "apgmapgm", "acvpgm"] {
             let got = parse(&format!("{HEAD}{}", flow(ok)));
             assert!(got.is_ok(), "{ok}: {:#}", got.unwrap_err());
         }
