@@ -200,7 +200,7 @@ pub struct StepRun {
 }
 
 /// 流したコマンドのプロセス(PID と、立った時刻)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proc {
     /// 見張り役
     pub pid: u32,
@@ -208,6 +208,9 @@ pub struct Proc {
     /// コマンド(プロセスグループの頭)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmd: Option<(u32, u64)>,
+    /// コマンドの環境に入れた印(見張り役が後始末をできなかったとき、残った子を見分ける)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
 }
 
 /// 段が終わったあとの行き先
@@ -300,7 +303,7 @@ pub enum FlowEvent {
 pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
     if let FlowEvent::Started { name, def, first } = ev {
         let base = flow.as_ref().map_or(0, |f| f.next_run() - 1);
-        let proc = flow.as_ref().and_then(|f| f.proc);
+        let proc = flow.as_ref().and_then(|f| f.proc.clone());
         let asked = flow.as_ref().map_or(0, |f| f.asked);
         *flow = Some(Flow {
             name,
@@ -796,14 +799,14 @@ mod tests {
     fn stopping_ends_the_flow() {
         let mut s = started();
         s.run();
-        let proc = Proc { pid: 7, start: 1, cmd: Some((8, 2)) };
-        s.ev(FlowEvent::Proc { proc });
+        let proc = Proc { pid: 7, start: 1, cmd: Some((8, 2)), mark: Some("m".into()) };
+        s.ev(FlowEvent::Proc { proc: proc.clone() });
         s.ev(FlowEvent::Stopped);
         assert_eq!((s.f().action(), s.f().active()), (None, false));
         assert_eq!(s.f().runs[0].result, Some(RunResult::Interrupted));
         // 始め直しても、番号は続きから。前のコマンドも忘れない
         s.ev(FlowEvent::Started { name: "x".into(), def: DEF.into(), first: "impl".into() });
-        assert_eq!((s.f().runs.len(), s.f().proc, s.run()), (0, Some(proc), 2));
+        assert_eq!((s.f().runs.len(), s.f().proc.clone(), s.run()), (0, Some(proc), 2));
     }
 
     #[test]

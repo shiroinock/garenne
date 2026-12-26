@@ -376,13 +376,16 @@ fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
 #[test]
 fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
     let mut l = Launcher::new();
-    let (id, _, slot) = flow_task(&l, "mkdir -p deps; sleep 600 & echo $! > deps/pid; wait");
+    // 1つ目は印があるので止める。2つ目は環境を空にするので、流したものだと確かめられない
+    let script = r#"mkdir -p deps; set -m; sleep 600 & echo $! > deps/marked; set +m; env -i "$(command -v sleep)" 600 & echo $! > deps/pid; wait"#;
+    let (id, _, slot) = flow_task(&l, script);
     ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
     wait_flow(&l, &id, |f| f["status"]["run"] == 1);
     ok(&l.cli(&["task", "flow", "done", "1", "--task", &id]));
     let f = wait_flow(&l, &id, |f| f["proc"]["cmd"].is_array() && slot.join("deps/pid").exists());
     std::thread::sleep(Duration::from_millis(100));
-    let child: i64 = std::fs::read_to_string(slot.join("deps/pid")).unwrap().trim().parse().unwrap();
+    let pid = |f: &str| -> i64 { std::fs::read_to_string(slot.join(f)).unwrap().trim().parse().unwrap() };
+    let (child, marked) = (pid("deps/pid"), pid("deps/marked"));
     let kill = |pid: &serde_json::Value, sig| unsafe { libc::kill(pid.as_i64().unwrap() as i32, sig) };
     // 見張り役が後始末をする前に、本体・見張り役・コマンドの頭を殺し、裏の子だけを残す
     kill(&f["proc"]["pid"], libc::SIGSTOP);
@@ -393,7 +396,8 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
     let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
     let reason = g["status"]["reason"].as_str().unwrap();
     assert!(reason.contains(&format!("プロセスグループ {}", f["proc"]["cmd"][0])), "{g}");
-    // 勝手には止めない。人が止めてやり直せば、進む
+    wait_dead(marked);
+    // 確かめられないものは、勝手には止めない。人が止めてやり直せば、進む
     assert!(alive(child));
     unsafe { libc::kill(child as i32, libc::SIGKILL) };
     wait_dead(child);
