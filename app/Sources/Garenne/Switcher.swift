@@ -99,13 +99,13 @@ enum SwitchTree {
         func hits(_ text: String) -> Bool { words.allSatisfy { text.lowercased().contains($0) } }
         func hits(_ s: SessionView, _ t: TaskView? = nil) -> Bool {
             hits([ws.detachedShell(of: s) == nil ? "" : "デタッチ中 detached", t.map { "\($0.title) \($0.id)" } ?? "",
-                  s.id, s.agent.rawValue, s.cwd, s.role?.rawValue ?? "none", s.role.map(RoleName.label) ?? "役なし"].joined(separator: " "))
+                  s.id, s.agent.rawValue, s.cwd, s.shownRole?.rawValue ?? "none", s.shownRole.map(RoleName.label) ?? "役なし"].joined(separator: " "))
         }
         /// 動いているものを先に、役の順に並べる(同じなら元の順)
         func sorted(_ list: [SessionView]) -> [SessionView] {
             list.enumerated().sorted { a, b in
                 func key(_ x: (offset: Int, element: SessionView)) -> (Int, Int, Int) {
-                    (x.element.isEnded ? 1 : 0, roles.firstIndex(of: x.element.role) ?? roles.count, x.offset)
+                    (x.element.isEnded ? 1 : 0, roles.firstIndex(of: x.element.shownRole) ?? roles.count, x.offset)
                 }
                 return key(a) < key(b)
             }.map(\.element)

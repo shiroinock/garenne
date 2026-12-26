@@ -986,11 +986,12 @@ extension SelfTest {
                 SessionView(agent: .codex, cwd: s.0, id: "codex-out\(i)", pty: "-", ptySock: "-", role: .implement, startedMs: UInt64(s.1), state: "running")
             } + [SessionView(agent: .claude, cwd: "/work", id: "claude-desk", pty: "-", ptySock: "-", role: .desk, startedMs: 0, state: "running"),
                  SessionView(agent: .claude, cwd: "/work", id: "claude-none", pty: "-", ptySock: "-", startedMs: 0, state: "gone")]
-            for s in model.sessions { log("SELFTEST name \(s.id) = \(model.name(of: s.id))") }
-            log("SELFTEST name gone = \(model.name(of: "codex-zzz")) human = \(model.name(of: "human"))")
             model.tasks = samples.map {
                 TaskView(flow: $0.2, id: "t-\($0.0)", lead: "claude-\($0.0)", prs: $0.3, sessions: ["claude-\($0.0)"], title: $0.1)
             }
+            model.tasks[0].sessions.append("codex-out2")
+            for s in model.sessions { log("SELFTEST name \(s.id) = \(model.name(of: s.id))") }
+            log("SELFTEST name \(["codex-zzz", "human", "garenne:task", "impl-a"].map { model.name(of: $0) })")
             model.asks = samples.filter { $0.0.hasSuffix("asking") }.map {
                 Ask(choices: [], human: true, id: "q-\($0.0)", question: "レビューが上限に達した", task: "t-\($0.0)", title: "答え待ちの画面を直す")
             }

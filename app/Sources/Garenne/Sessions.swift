@@ -404,10 +404,11 @@ final class SessionsModel: ObservableObject {
 /// 人に見せるセッションの名前。ID は人には見分けがつかないので出さず、役とエージェントで示す(ID は、ポインタを置いたときの
 /// 説明と、右クリックの「ID をコピー」に残す)
 extension SessionView {
+    /// 人に見せる役。終わると役が外れるので、終わったものは外れた役で示す
+    var shownRole: Role? { role ?? (isEnded ? lastRole : nil) }
+
     var name: String {
-        // 終わると役が外れるので、終わったものは外れた役で示す
-        let r = role ?? (isEnded ? lastRole : nil)
-        return [r.map(RoleName.label), Self.label(agent)].compactMap { $0 }.joined(separator: " · ")
+        [shownRole.map(RoleName.label), Self.label(agent)].compactMap { $0 }.joined(separator: " · ")
     }
 
     static func label(_ agent: Agent) -> String {
@@ -419,16 +420,17 @@ extension SessionView {
 }
 
 extension SessionsModel {
-    /// そのセッションの名前。タスクの外に同じ名前のものが並ぶときは、作業フォルダの名前も、それも同じなら立てた時刻も添える
+    /// そのセッションの名前。同じタスクの中か、タスクの外どうしで同じ名前のものが並ぶときは、作業フォルダの名前も、それも
+    /// 同じなら立てた時刻も添える
     func name(of id: String) -> String {
         guard let s = sessions.first(where: { $0.id == id }) else {
-            // 一覧にもう無い(知らせの送り手など)。ID の頭がエージェントの名前
+            // 一覧に無い(知らせの送り手など)。本体が決めた ID は、頭がエージェントの名前。ほかは、人が決めた ID なのでそのまま出す
             if id == "human" { return "人" }
-            return id.split(separator: "-").first.flatMap { Agent(rawValue: String($0)) }.map(SessionView.label) ?? "セッション"
+            if id.hasPrefix("garenne:") { return "garenne" }
+            return id.split(separator: "-").first.flatMap { Agent(rawValue: String($0)) }.map(SessionView.label) ?? id
         }
-        let inTasks = Set(tasks.filter { !($0.closed ?? false) }.flatMap(\.sessions))
-        guard !inTasks.contains(id) else { return s.name }
-        let same = sessions.filter { $0.id != id && !inTasks.contains($0.id) && $0.name == s.name }
+        let task = openTask(of: id)?.id
+        let same = sessions.filter { $0.id != id && $0.name == s.name && openTask(of: $0.id)?.id == task }
         guard !same.isEmpty else { return s.name }
         let folder = (s.cwd as NSString).lastPathComponent
         let twins = same.contains { ($0.cwd as NSString).lastPathComponent == folder }
@@ -436,9 +438,9 @@ extension SessionsModel {
         return "\(s.name)(\(folder)\(twins ? "、\(started) に開始" : ""))"
     }
 
-    /// そのセッションの入っている、開いているタスクの題
-    func taskTitle(of id: String) -> String? {
-        tasks.first { !($0.closed ?? false) && $0.sessions.contains(id) }?.title
+    /// そのセッションの入っている、開いているタスク
+    func openTask(of id: String) -> TaskView? {
+        tasks.first { !($0.closed ?? false) && $0.sessions.contains(id) }
     }
 }
 
@@ -579,7 +581,7 @@ struct NoticeBanner: View {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(notices) { n in
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("#\(n.seq) \(model.name(of: n.from)) から(\(n.kind.rawValue))").font(.caption).foregroundStyle(.secondary)
+                                    Text("#\(n.seq) \(model.name(of: n.from))\(model.openTask(of: n.from).map { "「\($0.title)」" } ?? "") から(\(n.kind.rawValue))").font(.caption).foregroundStyle(.secondary)
                                         .help(n.from)
                                     Text(n.body).font(.callout).textSelection(.enabled)
                                 }

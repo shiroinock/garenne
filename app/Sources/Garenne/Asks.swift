@@ -93,7 +93,7 @@ struct WaitingList: View {
                             WaitingState.shared.isOpen = false
                             model.show(s)
                         } label: {
-                            SessionRow(session: s, name: model.name(of: s.id), task: model.taskTitle(of: s.id)).contentShape(Rectangle())
+                            SessionRow(session: s, name: model.name(of: s.id), task: model.openTask(of: s.id)?.title).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }

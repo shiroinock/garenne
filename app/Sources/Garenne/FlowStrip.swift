@@ -177,7 +177,6 @@ extension SessionsModel {
             Launch.shellPty(key).flatMap { pty in sessions.first { $0.isPane && $0.pty == pty && !$0.isEnded }?.id }
         default: nil
         }
-        guard let id else { return nil }
-        return tasks.first { !($0.closed ?? false) && $0.sessions.contains(id) }
+        return id.flatMap(openTask(of:))
     }
 }
