@@ -1125,6 +1125,7 @@ extension SelfTest {
         let model = SessionsModel.shared, ws = Workspace.shared, st = InboxState.shared
         log("SELFTEST start")
         for (text, want) in [("見て https://github.com/a/b/pull/3(#2 の上)。", ["https://github.com/a/b/pull/3"]), ("app/x.swift:12 と /tmp/a.md を", ["app/x.swift:12", "/tmp/a.md"]),
+                             ("a/b/register.test.ts:27 と x/y.tar.gz。schema/screen.json. a/b.c/d", ["a/b/register.test.ts:27", "x/y.tar.gz", "schema/screen.json"]),
                              ("(https://en.wikipedia.org/wiki/A_(b)) owner/repo#3 /clear 1/2 main...HEAD", ["https://en.wikipedia.org/wiki/A_(b)"]),
                              ("画像:/private/tmp/s/1-open.png・~/a/b と ../c", ["/private/tmp/s/1-open.png", "~/a/b", "../c"])]
             where NoticeText.found(text).map(\.1) != want { log("SELFTEST BAD links \(NoticeText.found(text).map(\.1))") }
@@ -1185,7 +1186,16 @@ extension SelfTest {
         step(17.5) { shot("9-narrow") }
         step(18.1) { st.close(); if let s = model.sessions.first(where: { $0.role == .lead }) { model.show(s) } }
         step(19.3) { shot("10-pane") }
-        step(20.5) { log("SELFTEST done") }
+        // 重ねた画面を行き来しても、開いているものがキーを受け、閉じればペインに戻る
+        for (t, f, name) in [(20.0, { SwitcherState.shared.open() }, "switcher"), (20.3, { st.open() }, "from-switcher"), (20.6, { OverviewState.shared.open() }, "overview"),
+                             (20.9, { st.open() }, "from-overview"), (21.2, { SwitcherState.shared.open() }, "switcher-again"), (21.5, { SwitcherState.shared.close() }, "closed")] as [(Double, @MainActor () -> Void, String)] {
+            step(t) { f() }
+            step(t + 0.25) {
+                log("SELFTEST keys \(name) inbox=\(st.isOpen) switcher=\(SwitcherState.shared.isOpen) overview=\(OverviewState.shared.isOpen) "
+                    + "responder=\(window()?.firstResponder.map { String(reflecting: type(of: $0)) } ?? "-")")
+            }
+        }
+        step(22) { log("SELFTEST done") }
     }
 
     /// ワークスペースの一覧の試し(GARENNE_SELFTEST=tiles)。中身の違うワークスペースを作り、一覧を開いてキーで選び、窓を

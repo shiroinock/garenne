@@ -166,6 +166,8 @@ final class InboxState: ObservableObject {
         // esc で閉じられるように、キーは一覧が受ける(esc が、後ろのエージェントを割り込まないように)。ペインを押せば、
         // 一覧を出したまま、そのペインで打てる
         SwitcherState.releaseKeys()
+        // 閉じた画面がペインに戻そうとした受け手は、もう戻したことにする(あとからターミナルが、一覧からキーを奪わないように)
+        TerminalStore.shared.focusHandled = Workspace.shared.focusMoves
     }
 
     func close() {
@@ -435,7 +437,7 @@ enum NoticeText {
     private static let targets = try! NSRegularExpression(pattern:
         "https?://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+"
             + "|(?<![A-Za-z0-9/._~@-])(?:(?:~|\\.{1,2})/[A-Za-z0-9_.@+%/-]+|/[A-Za-z0-9_.@+%-]+/[A-Za-z0-9_.@+%/-]+"
-            + "|[A-Za-z0-9_.@+-]+/(?:[A-Za-z0-9_.@+%-]+/)*[A-Za-z0-9_@+%-]*\\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9/]))"
+            + "|[A-Za-z0-9_.@+-]+/(?:[A-Za-z0-9_.@+%-]+/)*[A-Za-z0-9_.@+%-]*\\.[A-Za-z][A-Za-z0-9]{0,7}(?![A-Za-z0-9_@+%/-]|\\.[A-Za-z0-9]))"
             + "(?::[0-9]+(?::[0-9]+)?|#L[0-9]+(?:-L[0-9]+)?)?")
 
     /// 本文のリンク(試しの手順からも読む)
