@@ -37,6 +37,13 @@ test = "none"
 verify = "none"
 models.review = { default = "light", allow = ["light", "standard"] }
 
+# どのレビューにも前提として渡り、何を不具合とみなさないかを決めるので、軽くは変えない
+[[rule]]
+paths = ["docs/SECURITY.md"]
+review = ["書いてあることが、コードの実際の動きと合っているか", "守るものを、理由なく減らしていないか"]
+approval = "user"
+models.review = { default = "standard", allow = ["standard", "heavy"] }
+
 [[rule]]
 paths = [".github/workflows/**"]
 test = "none"
