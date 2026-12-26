@@ -30,13 +30,17 @@ final class SwitcherState: ObservableObject {
 
     func open() {
         guard !isOpen else { return }
-        WaitingState.shared.isOpen = false
         OverviewState.shared.close()
-        // 残すと、こちらを閉じたあとの esc が、一覧でなく後ろのエージェントに届く
-        InboxState.shared.close()
-        BoardState.shared.close()
+        SidebarState.shared.yield()
         isOpen = true
         Self.releaseKeys()
+    }
+
+    /// ペインを閉じる命令:ワークスペースの一覧が開いているか、サイドバーがキーを持っているあいだは、そちらだけを閉じる(後ろのペインの
+    /// シェルを止めないように)
+    static func closeOr(_ f: () -> Void) {
+        if OverviewState.shared.isOpen { OverviewState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
+        else { command(f) }
     }
 
     /// 手前のペインを動かす命令(メニュー・ツールバー)。切り替えの画面を閉じてから動く(開いたままだと、キーが
@@ -44,7 +48,6 @@ final class SwitcherState: ObservableObject {
     static func command(_ f: () -> Void) {
         shared.close()
         OverviewState.shared.close()
-        WaitingState.shared.isOpen = false
         f()
     }
 

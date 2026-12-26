@@ -1,4 +1,5 @@
 import AppKit
+import os
 import Quartz
 import UniformTypeIdentifiers
 
@@ -37,7 +38,8 @@ enum FileContent {
     static let lineLimit = 20_000
 
     /// 読んで、種類を決める(主スレッドの外で呼ぶ)。拡張子より中身で決める(.ts は動画の拡張子でもある、など)
-    static func load(_ path: String) -> FileContent {
+    /// `wanted` が偽なら(もう別のファイルを選んだ)、途中でやめる。そのとき返すものに意味は無い
+    static func load(_ path: String, wanted: () -> Bool) -> FileContent {
         // 名前付きパイプなどを開いて待ち続けないように、待たずに開いてから、ふつうのファイルかを確かめる
         let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return .note("開けない: \(String(cString: strerror(errno)))") }
@@ -46,7 +48,10 @@ enum FileContent {
         guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return .note("ふつうのファイルではないので、出さない") }
         if let type = UTType(filenameExtension: (path as NSString).pathExtension) {
             if type.conforms(to: .svg) { return (try? file.read(upToCount: SVGSource.limit + 1)).flatMap(SVGSource.init).map { .svg($0) } ?? .quickLook }
-            if type.conforms(to: .image) { return ImageFile.load(path).map { .image($0) } ?? .quickLook }
+            if type.conforms(to: .image) { 
+                guard st.st_size <= ImageFile.byteLimit else { return .quickLook }
+                return ImageFile.load(path, wanted: wanted).map { .image($0) } ?? .quickLook
+            }
             // 文字でもあるが、整えた形で見たいもの(RTF など)は Quick Look に任せる
             if [UTType.pdf, .rtf].contains(where: type.conforms(to:)) { return .quickLook }
         }
@@ -958,10 +963,24 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     /// 描いている途中の SVG
     private weak var raster: SVGRaster?
 
+    /// 読むのは1つずつ(↓ を押し続けて通り過ぎたものまで、並んで読まないように)
+    private let reading = DispatchQueue(label: "garenne.viewer.read", qos: .userInitiated, autoreleaseFrequency: .workItem)
+    private var ticket: ReadTicket?
+
+    /// まだ要るかの印(主スレッドで取り消し、読む側が見る)
+    private final class ReadTicket: Sendable {
+        private let live = OSAllocatedUnfairLock(initialState: true)
+        var wanted: Bool { live.withLock { $0 } }
+        func cancel() { live.withLock { $0 = false } }
+    }
+
     private func load(_ path: String) {
         let id = UUID()
         loading = id
         raster?.cancel()
+        ticket?.cancel()
+        let ticket = ReadTicket()
+        self.ticket = ticket
         // 時間がかかるときは、前のファイルの中身を、新しい名前の下に残さない(すぐ読めるものでちらつかないように、少し待つ)
         if shown != path {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -972,9 +991,10 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
             }
         }
         let began = Date()
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        reading.async { [weak self] in
+            guard ticket.wanted else { return }
             let s = Stamp(path)
-            let c = FileContent.load(path)
+            let c = FileContent.load(path, wanted: { ticket.wanted })
             DispatchQueue.main.async {
                 guard let self, self.loading == id else { return }
                 func finish(_ c: FileContent) {
@@ -1056,6 +1076,7 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     func close() {
         loading = nil
         raster?.cancel()
+        ticket?.cancel()
         display?.close()
         display = nil
     }

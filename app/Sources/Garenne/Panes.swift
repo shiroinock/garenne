@@ -1007,6 +1007,14 @@ enum SelfTest {
             board()
             return
         }
+        if mode == "slide" {
+            slide()
+            return
+        }
+        if mode == "sidebar" {
+            sidebar()
+            return
+        }
         if mode == "tiles" {
             tiles()
             return
@@ -1168,7 +1176,7 @@ extension SelfTest {
         // 選べる文の中の URL を、実際に押す(文は、離すのを中で待つので、離すほうを先に列に積む)
         step(12.2) {
             @MainActor func mouse(_ type: NSEvent.EventType) -> NSEvent? {
-                NSEvent.mouseEvent(with: type, location: NSPoint(x: 846, y: 491), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                NSEvent.mouseEvent(with: type, location: NSPoint(x: 870, y: 555), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                    windowNumber: window()?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
             }
             guard let w = window(), let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return }
@@ -1183,21 +1191,20 @@ extension SelfTest {
         step(12.5) { st.grouped = true }
         step(13) { shot("6-grouped") }
         // 撮り終わってから
-        step(13.8) { st.grouped = false; key("\u{1b}", 53) }
-        step(14.3) { shot("7-closed"); st.open() }
-        step(15) { key("w", 13, .command); log("SELFTEST cmd-w open=\(st.isOpen) panes=\(ws.panes.count)") }
+        step(13.8) { st.grouped = false; SidebarState.shared.close() }
+        step(14.3) { shot("7-closed"); SidebarState.shared.open(.inbox) }
         step(15.3) {
             guard let n = st.items.first(where: { $0.kind == .report }), let a = NoticeText.make(n.body, cwd: n.cwd).runs.compactMap(\.link).first(where: { $0.scheme != "https" }) else { return log("SELFTEST BAD no-link") }
             NoticeText.open(a)
         }
         step(16.3) { shot("8-file") }
-        step(16.9) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 460), display: true); st.open() }
+        step(16.9) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 460), display: true); SidebarState.shared.open(.inbox) }
         step(17.5) { shot("9-narrow") }
-        step(18.1) { st.close(); if let s = model.sessions.first(where: { $0.role == .lead }) { model.show(s) } }
+        step(18.1) { SidebarState.shared.close(); if let s = model.sessions.first(where: { $0.role == .lead }) { model.show(s) } }
         step(19.3) { shot("10-pane") }
         // 重ねた画面を行き来しても、開いているものがキーを受け、閉じればペインに戻る
-        for (t, f, name) in [(20.0, { SwitcherState.shared.open() }, "switcher"), (20.3, { st.open() }, "from-switcher"), (20.6, { OverviewState.shared.open() }, "overview"),
-                             (20.9, { st.open() }, "from-overview"), (21.2, { SwitcherState.shared.open() }, "switcher-again"), (21.5, { SwitcherState.shared.close() }, "closed")] as [(Double, @MainActor () -> Void, String)] {
+        for (t, f, name) in [(20.0, { SwitcherState.shared.open() }, "switcher"), (20.3, { SidebarState.shared.open(.inbox) }, "from-switcher"), (20.6, { OverviewState.shared.open() }, "overview"),
+                             (20.9, { SidebarState.shared.open(.inbox) }, "from-overview"), (21.2, { SwitcherState.shared.open() }, "switcher-again"), (21.5, { SwitcherState.shared.close() }, "closed")] as [(Double, @MainActor () -> Void, String)] {
             step(t) { f() }
             step(t + 0.25) {
                 log("SELFTEST keys \(name) inbox=\(st.isOpen) switcher=\(SwitcherState.shared.isOpen) overview=\(OverviewState.shared.isOpen) "
@@ -1680,7 +1687,23 @@ extension SelfTest {
         await open("edge.png")
         key("0", 29, [.command, .option])
         await until("4200 の絵のもとの大きさを貼る") { !(shown()?.stateForTest.contains("tiles=0 ") ?? true) }
-        for n in ["nosize.svg", "pages.tiff"] {
+        // 幅と高さを em で書いたアイコンは、字の大きさ(16)で出す
+        await open("em.svg")
+        check("em のアイコンは 16x16", shown()?.scrollForTest.documentView?.frame.size == NSSize(width: 16, height: 16))
+        // ↓ を押し続けたように、読み終わる前に続けて選ぶ。読むのは、始めのものと最後のもの(とその間に始まった1つ)まで
+        let reads = ImageFile.readsForTest, passed = ["huge.jpg", "photo.jpg", "shot.png", "edge.png", "alpha.png", "huge-alpha.png"]
+        for n in passed {
+            viewer()?.selectForTest("\(files)/\(n)")
+            await pause(0.02)
+        }
+        await open("small.png")
+        await pause(0.3)
+        check("続けて \(passed.count + 1) 枚選んで、読んだのは \(ImageFile.readsForTest - reads) 枚",
+              ImageFile.readsForTest - reads <= 3 && viewer()?.place.file == "\(files)/small.png" && shown() != nil)
+        let before = ImageFile.readsForTest
+        await open("giant.png")
+        log("SELFTEST \(viewer()?.display is QuickLookDisplay && ImageFile.readsForTest == before ? "ok" : "BAD") 500 MB を超える画像は、読まずに Quick Look で出す")
+        for n in ["nosize.svg", "nosize-2to1.svg", "pages.tiff"] {
             await open(n)
             log("SELFTEST \(viewer()?.display is QuickLookDisplay ? "ok" : "BAD") \(n) は Quick Look で出す")
         }
@@ -1737,6 +1760,13 @@ extension SelfTest {
             save("pages.tiff", .tiff, [draw(300, 400), draw(300, 400)])
             try? #"<svg xmlns="http://www.w3.org/2000/svg"><rect width="500" height="50"/></svg>"#
                 .write(toFile: "\(dir)/nosize.svg", atomically: true, encoding: .utf8)
+            try? #"<svg xmlns="http://www.w3.org/2000/svg"><rect width="600" height="300"/></svg>"#
+                .write(toFile: "\(dir)/nosize-2to1.svg", atomically: true, encoding: .utf8)
+            try? #"<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>"#
+                .write(toFile: "\(dir)/em.svg", atomically: true, encoding: .utf8)
+            // 中身の無い(ディスクを使わない)600 MB
+            FileManager.default.createFile(atPath: "\(dir)/giant.png", contents: nil)
+            truncate("\(dir)/giant.png", 600 << 20)
             save("anim.gif", .gif, (0..<8).map { draw(400, 300, shift: $0 * 5) }, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]])
             save("huge.jpg", .jpeg, [draw(10000, 10000)])
             try? "壊れた画像".write(toFile: "\(dir)/broken.png", atomically: true, encoding: .utf8)
@@ -1812,6 +1842,9 @@ extension SelfTest {
         }
         log("SELFTEST web bad=\(bad)")
         WebLink.open = { log("SELFTEST open \($0.absoluteString)") }
+        // 手前に無い窓では、⌘ の付かないクリックは窓を出すだけに使われ、ここまで来ないので、受けるようにする
+        let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
+        class_replaceMethod(TerminalNSView.self, #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(yes), "B@:@")
 
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
             Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
@@ -1830,18 +1863,27 @@ extension SelfTest {
             guard let surface = terminal()?.surface else { return }
             s.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
         }
-        /// 上から数えた行の左のほうを ⌘クリックする
-        func click(row: Int = 0) {
+        /// 上から数えた行の左のほうを ⌘クリック(か、`flags` のクリック)する
+        func click(row: Int = 0, _ flags: NSEvent.ModifierFlags = .command, count: Int = 1) {
             guard let v = terminal(), let w = v.window else { return log("SELFTEST no-terminal") }
             let at = v.convert(NSPoint(x: 40, y: v.bounds.height - 8 - CGFloat(row) * 16), to: nil)
+            // 手の動きと同じ順:何も押さずにマウスを置き、キーを押し、動かさずにクリックして、キーを離す
+            func key(_ down: Bool) {
+                let control = flags.contains(.control)
+                let held = NSEvent.ModifierFlags(rawValue: flags.rawValue | UInt(control ? NX_DEVICELCTLKEYMASK : NX_DEVICELCMDKEYMASK))
+                if let e = NSEvent.keyEvent(with: .flagsChanged, location: at, modifierFlags: down ? held : [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: control ? 0x3B : 0x37) { v.flagsChanged(with: e) }
+            }
+            step(0.1) { key(true) }
+            step(0.4) { key(false) }
             for (kind, wait) in [(NSEvent.EventType.mouseMoved, 0.0), (.leftMouseDown, 0.2), (.leftMouseUp, 0.3)] {
                 step(wait) {
-                    guard let e = NSEvent.mouseEvent(with: kind, location: at, modifierFlags: .command, timestamp: 0, windowNumber: w.windowNumber,
-                                                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+                    guard let e = NSEvent.mouseEvent(with: kind, location: at, modifierFlags: kind == .mouseMoved ? [] : flags, timestamp: 0, windowNumber: w.windowNumber,
+                                                     context: nil, eventNumber: 0, clickCount: count, pressure: 1) else { return }
                     switch kind {
                     case .mouseMoved: v.mouseMoved(with: e)
-                    case .leftMouseDown: v.mouseDown(with: e)
-                    default: v.mouseUp(with: e)
+                    // 本物のクリックと同じく、アプリの列から届ける
+                    default: NSApp.postEvent(e, atStart: false)
                     }
                 }
             }
@@ -1868,12 +1910,36 @@ extension SelfTest {
         step(20.5) { shot("6-long") }
         // URL は、文字のものも OSC 8 のものも、開き方に渡る。開かない scheme は渡らない
         step(21) { type("clear; echo https://example.com/x?y=1\n") }
-        step(22) { click() }
+        step(22) { click(.control) }
         step(23) { type("clear; printf '\\033]8;;https://example.com/osc8\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'\n") }
         step(24) { click() }
         step(25) { type("clear; printf '\\033]8;;vscode://file/x\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'\n") }
         step(26) { click() }
-        step(27) { log("SELFTEST done") }
+        // マウスを自分で受けるプログラムの中でも、⌘クリックで開く。リンクの無いところの⌘クリックは、プログラムに届く
+        let clicks = "\(files)/clicks"
+        var opened = 0, before = 0
+        step(27) { type("clear; printf '\\033[?1003h\\033[?1006h'; stty -icanon -echo; echo https://example.com/captured; printf '\\033]8;;vscode://file/x\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'; cat > '\(clicks)'\n") }
+        func pressed() -> Int { ((try? String(contentsOfFile: clicks, encoding: .utf8)) ?? "").components(separatedBy: "[<0;").count - 1 }
+        step(28) { log("SELFTEST captured=\(terminal()?.surface.map(ghostty_surface_mouse_captured) ?? false)"); click() }
+        step(28.8) { if pressed() != 0 { log("SELFTEST BAD link-click-reached-program") }; click(row: 6) }
+        // 押したのと離したのの2つ。⌃クリックは、リンクなら開き、ほかは ⌃ の印(+16)を付けて届く
+        step(29.6) { log(pressed() == 2 ? "SELFTEST click-reached-program" : "SELFTEST BAD click-lost \(pressed())") }
+        step(30) { click(.control) }
+        step(30.8) { click(row: 6, .control) }
+        step(31.6) {
+            let n = ((try? String(contentsOfFile: clicks, encoding: .utf8)) ?? "").components(separatedBy: "[<16;").count - 1
+            log(n == 2 && pressed() == 2 ? "SELFTEST ctrl-click-reached-program" : "SELFTEST BAD ctrl-click \(n) \(pressed())")
+        }
+        // リンクを ⌘ダブルクリックしたあと(文字が選ばれうる)でも、時間をおいた⌘クリックで開く。⌥⌘ は、リンクを開かずにそのまま届く
+        step(32) { WebLink.open = { _ in opened += 1 }; click(count: 1) }
+        step(32.4) { click(count: 2) }
+        step(33.6) { opened = 0; click() }
+        step(34.4) { log(opened == 1 ? "SELFTEST open-after-double" : "SELFTEST BAD open-after-double \(opened)"); click(row: 0, [.command, .option]) }
+        // 開けないリンクのクリックは、プログラムに届く
+        step(35.4) { before = pressed(); click(row: 1) }
+        step(36.2) { log(pressed() == before + 2 ? "SELFTEST refused-link-reached-program" : "SELFTEST BAD refused-link \(pressed() - before)") }
+        step(35.2) { log(opened == 1 ? "SELFTEST option-passed" : "SELFTEST BAD option-opened"); }
+        step(36.4) { log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、
@@ -1919,26 +1985,28 @@ extension SelfTest {
             }
         }
         func report(_ what: String) {
-            log("SELFTEST \(what) open=\(WaitingState.shared.isOpen) asks=\(model.asks.map { "\($0.id):\($0.onlyHuman)" }) "
+            log("SELFTEST \(what) open=\(SidebarState.shared.isOpen) asks=\(model.asks.map { "\($0.id):\($0.onlyHuman)" }) "
                 + "drafts=\(model.drafts.values.map { "\($0.sending) \($0.error ?? "-")" }) error=\(model.error ?? "-")")
         }
         step(4) {
             NSApp.activate()
             report("listed")
-            WaitingState.shared.isOpen = true
+            SidebarState.shared.open(.waiting)
         }
         step(5.5) {
             shot("1-open")
             // 欄で Tab を押しても、文字は入らず、次の欄へ移る
             @MainActor func tab() {
-                // アプリが手前に無いことがあるので、keyWindow でなく一覧の窓に、入力の列を通して送る
-                guard let w = NSApp.windows.first(where: { $0.isVisible && "\(type(of: $0))".contains("Popover") }) else { return log("SELFTEST tab no-window") }
+                // アプリが手前に無いことがあるので、keyWindow でなく見えている窓に、入力の列を通して送る
+                func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
+                guard let w = NSApp.windows.first(where: \.isVisible), let f = w.contentView.flatMap(field) else { return log("SELFTEST BAD no-field") }
+                w.makeFirstResponder(f)
                 let before = w.firstResponder
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
                     if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                 context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48) { NSApp.postEvent(e, atStart: false) }
                 }
-                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
+                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) inside=\(SidebarState.shared.hasKeys) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
             }
             tab()
         }
@@ -1949,12 +2017,13 @@ extension SelfTest {
             model.answer(a)
             step(1) {
                 report("refused")
+                if NSApp.windows.contains(where: { $0.isVisible && "\(type(of: $0))".contains("SPRounded") }) { log("SELFTEST BAD autofill-window") }
                 model.drafts[a.id]?.note = "直したので、もう一度"
                 step(0.5) { shot("2-refused"); model.answer(a) }
             }
             step(4) {
                 report("answered")
-                // 聞き直された質問の書きかけは、わけとひとことを新しい質問に移す。開いたまま ⌘P を押すと、一覧は閉じる
+                // 聞き直された質問の書きかけは、わけとひとことを新しい質問に移す。開いたまま ⌘P を押しても、一覧は残る
                 model.drafts[a.id] = AskDraft(choice: "retry", note: "書きかけ", error: "変わった")
                 SwitcherState.shared.toggle()
                 guard let now = model.asks.first(where: \.onlyHuman), let other = model.asks.first(where: { !$0.onlyHuman }) else { return }

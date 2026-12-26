@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// チケットと routine の一覧(設計の文書(非公開)の「5. 画面」)。ツールバーの印か ⌘⇧T で、窓口に届いた知らせと同じく窓の右に重ねて出す。
+// チケットと routine の一覧(設計の文書(非公開)の「5. 画面」)。ツールバーの印か ⌘⇧T で、右のサイドバーに出す。
 // ここからの操作は、画面用の口を通り、人がしたこととして本体に残る。
 
 extension TicketView: Identifiable {}
@@ -62,7 +62,7 @@ final class BoardState: ObservableObject {
     @Published var expanded: Set<String> = []
     @Published var showsClosed = false
 
-    @Published var adding = false { didSet { if adding { keepRepo() } else { keyMoves += 1 } } }
+    @Published var adding = false { didSet { if adding { keepRepo() } } }
     @Published var draft = TicketDraft()
     /// 取りやめてよいかを確かめているチケットの、確かめ始めたときの様子(そのあと担当が付くなどしたら、確かめ直す)
     @Published var cancelling: TicketView?
@@ -71,8 +71,6 @@ final class BoardState: ObservableObject {
     /// 頼んでいる途中のものと、断られた理由(チケットの ID・routine の名前・書きかけは "add")
     @Published private(set) var busy: Set<String> = []
     @Published private(set) var errors: [String: String] = [:]
-    /// 増えるたびに、一覧がキーを受け直す(文を書く欄が消えたあとも、esc で閉じられるように)
-    @Published private(set) var keyMoves = 0
 
     private var ask: ((ScreenRequestOp, TimeInterval) async throws -> Reply)?
     private var mark: BoardMark?
@@ -179,29 +177,14 @@ final class BoardState: ObservableObject {
         }
     }
 
-    func toggle() { isOpen ? close() : open() }
-
-    func open() {
-        guard !isOpen else { return }
-        SwitcherState.shared.close()
-        OverviewState.shared.close()
-        InboxState.shared.close()
-        WaitingState.shared.isOpen = false
-        isOpen = true
-        load()
-        // キーの扱いは、窓口に届いた知らせ(InboxState.open)と同じ
-        SwitcherState.releaseKeys()
-        TerminalStore.shared.focusHandled = Workspace.shared.focusMoves
-    }
-
-    func close() {
-        guard isOpen else { return }
-        isOpen = false
-        expanded = []
+    /// サイドバーに出した・隠した。書きかけと、広げた説明は残す
+    func setOpen(_ open: Bool) {
+        guard isOpen != open else { return }
+        isOpen = open
+        if open { return load() }
         errors = [:]
         cancelling = nil
         reviewing = nil
-        Workspace.shared.refocus()
     }
 }
 
@@ -210,7 +193,7 @@ struct BoardBadge: View {
     @ObservedObject private var state = BoardState.shared
 
     var body: some View {
-        Button { state.toggle() } label: {
+        Button { SidebarState.shared.toggle(.board) } label: {
             if state.candidates > 0 {
                 Label("\(state.candidates)", systemImage: "checklist").labelStyle(.titleAndIcon).foregroundStyle(.tint)
             } else {
@@ -221,18 +204,7 @@ struct BoardBadge: View {
     }
 }
 
-struct BoardOverlay: View {
-    @ObservedObject var model: SessionsModel
-    @ObservedObject private var state = BoardState.shared
-
-    var body: some View {
-        if state.isOpen {
-            SidePanel(close: { state.close() }, keyMoves: state.keyMoves) { BoardPanel(model: model) }
-        }
-    }
-}
-
-private struct BoardPanel: View {
+struct BoardPanel: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = BoardState.shared
 
@@ -246,14 +218,13 @@ private struct BoardPanel: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer(minLength: 0)
                 if state.tab == .tickets, !state.adding {
-                    Button { state.adding = true } label: { Label("チケットを書く", systemImage: "plus") }.controlSize(.small)
+                    Button { state.adding = true } label: { Label("チケットを書く", systemImage: "plus") }
                 }
-                Button { state.close() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("閉じる(esc)")
             }
             .padding(12)
             Divider()
             if let e = state.loadError {
-                Text("一覧を読めない(\(e))").font(.caption).foregroundStyle(.red).padding(8)
+                Text("一覧を読めない(\(e))").foregroundStyle(.red).padding(8)
             }
             if let b = state.board {
                 ScrollView {
@@ -264,14 +235,14 @@ private struct BoardPanel: View {
                     .padding(12)
                 }
             } else {
-                Text("読んでいる…").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView("読んでいる…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
 
     @ViewBuilder private func tickets(_ b: Board) -> some View {
         if state.adding { TicketForm(repos: b.repos) }
-        if b.tickets.isEmpty && !state.adding { empty("チケットはまだ無い") }
+        if b.tickets.isEmpty && !state.adding { ContentUnavailableView("チケットはまだ無い", systemImage: "checklist", description: Text("「チケットを書く」で足すか、リードが候補を書くと、ここに出る")) }
         ForEach([TicketState.candidate, .todo, .assigned], id: \.self) { s in
             let list = b.tickets.filter { $0.state == s }
             if !list.isEmpty {
@@ -281,34 +252,34 @@ private struct BoardPanel: View {
         }
         let closed = b.tickets.filter { $0.state == .done || $0.state == .cancelled }
         if !closed.isEmpty {
-            Button { state.showsClosed.toggle() } label: {
-                Label("最近終わったもの · \(closed.count) 件", systemImage: state.showsClosed ? "chevron.down" : "chevron.right").font(.callout.bold())
+            DisclosureGroup("最近終わったもの · \(closed.count) 件", isExpanded: $state.showsClosed) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(closed) { TicketCard(ticket: $0, model: model) }
+                }
+                .padding(.top, 6)
             }
-            .buttonStyle(.plain).padding(.top, 6)
-            if state.showsClosed { ForEach(closed) { TicketCard(ticket: $0, model: model) } }
+            .font(.headline).padding(.top, 6)
         }
     }
 
     @ViewBuilder private func routines(_ b: Board) -> some View {
-        if b.routines.isEmpty { empty("routine はまだ無い。設定の置き場の routines/<名前>.toml に書くと、ここに出る") }
+        if b.routines.isEmpty { ContentUnavailableView("routine はまだ無い", systemImage: "clock.arrow.circlepath", description: Text("設定の置き場の routines/<名前>.toml に書くと、ここに出る")) }
         ForEach(b.routines) { RoutineRow(routine: $0) }
     }
 
-    private func header(_ s: String) -> some View { Text(s).font(.callout.bold()).padding(.top, 6) }
-
-    private func empty(_ s: String) -> some View {
-        Text(s).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
-    }
+    private func header(_ s: String) -> some View { Text(s).font(.headline).padding(.top, 6) }
 }
 
 /// 題と説明を書いて足す
 private struct TicketForm: View {
     let repos: [String]
+    @ObservedObject private var side = SidebarState.shared
     @ObservedObject private var state = BoardState.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            AskField("題", text: $state.draft.title)
+            let sending = state.busy.contains("add")
+            AskField("題", text: $state.draft.title, locked: sending)
             TextEditor(text: $state.draft.body)
                 .font(.body).scrollContentBackground(.hidden)
                 .frame(height: 120)
@@ -320,6 +291,7 @@ private struct TicketForm: View {
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
                 .accessibilityLabel("説明")
+                .disabled(sending)
             HStack {
                 Menu {
                     ForEach(repos, id: \.self) { r in Button(Self.name(r)) { state.draft.repo = r }.help(r) }
@@ -333,14 +305,14 @@ private struct TicketForm: View {
                 .fixedSize()
                 Spacer(minLength: 0)
                 Button("やめる") { state.adding = false }
-                Button(state.busy.contains("add") ? "書いている…" : "足す") { state.add() }
-                    .keyboardShortcut(.return, modifiers: .command).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
+                Button(state.busy.contains("add") ? "書いている…" : "足す") { state.add() }.buttonStyle(.borderedProminent)
+                    // 窓のどこで押しても届くので、ペインで打っているときの ⌘⏎ は受けない
+                    .keyboardShortcut(side.typing ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
             }
-            .controlSize(.small)
+            .disabled(sending)
             FailText(key: "add")
         }
-        .disabled(state.busy.contains("add"))
-        .boardCard()
+        .card()
     }
 
     static func name(_ path: String) -> String { (path as NSString).lastPathComponent }
@@ -352,7 +324,7 @@ private struct FailText: View {
 
     var body: some View {
         if let e = state.errors[key] {
-            Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(e).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -366,15 +338,15 @@ private struct TicketCard: View {
         let t = ticket, closed = t.state == .done || t.state == .cancelled
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(t.state.label).font(.caption.bold()).foregroundStyle(t.state.color)
+                Text(t.state.label).font(.callout.bold()).foregroundStyle(t.state.color)
                 if t.priority != .normal {
-                    Text("優先度 \(t.priority.label)").font(.caption).foregroundStyle(t.priority == .high ? .red : .secondary)
+                    Text("優先度 \(t.priority.label)").font(.callout).foregroundStyle(t.priority == .high ? .red : .secondary)
                 }
-                Text(TicketForm.name(t.repo)).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(t.repo)
+                Text(TicketForm.name(t.repo)).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(t.repo)
                 Spacer(minLength: 0)
                 Text(InboxTime.text(t.movedMs)).font(.caption).foregroundStyle(.secondary).fixedSize().help("今の状態になった時刻")
             }
-            Text(t.title).font(.callout.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(t.title).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let who = t.taskTitle {
                 line("person.fill", "\(t.state == .done ? "担当した仕事" : "担当"):「\(who)」")
             }
@@ -389,29 +361,27 @@ private struct TicketCard: View {
                     Button(open ? "たたむ" : "全部を出す") {
                         if open { state.expanded.remove(t.id) } else { state.expanded.insert(t.id) }
                     }
-                    .buttonStyle(.link).font(.caption)
                 }
             }
+            Text("\(t.by)が書いた").font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(t.by)
             HStack(spacing: 8) {
-                Text("\(t.by)が書いた").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(t.by)
                 Spacer(minLength: 0)
                 if state.busy.contains(t.id) {
                     ProgressView().controlSize(.small)
                 } else if state.asks(state.cancelling, t) {
-                    Text(t.state == .assigned ? "担当のリードに伝えて、取りやめる?" : "取りやめる?").font(.caption).fixedSize()
+                    Text(t.state == .assigned ? "リードに伝えて取りやめる?" : "取りやめる?").lineLimit(1)
                     Button("取りやめる", role: .destructive) { state.cancel(t) }.tint(.red)
                     Button("残す") { state.cancelling = nil }
                 } else {
-                    if t.state == .assigned, let s = lead { Button("ペインに移る") { state.close(); model.show(s) } }
+                    if t.state == .assigned, let s = lead { Button("ペインに移る") { SidebarState.shared.yield(); model.show(s) } }
                     if t.state == .cancelled { Button("未着手に戻す") { state.pick(t) } }
                     if !closed { Button("取りやめる…") { state.cancelling = t } }
                     if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help("未着手にする。窓口がリードに渡せるようになる") }
                 }
             }
-            .controlSize(.small)
             FailText(key: t.id)
         }
-        .boardCard(ticket.state == .candidate ? .orange : nil)
+        .card()
         .opacity(closed ? 0.75 : 1)
         .contextMenu {
             Button("ID をコピー") {
@@ -427,7 +397,7 @@ private struct TicketCard: View {
     }
 
     private func line(_ symbol: String, _ s: String) -> some View {
-        Label(s, systemImage: symbol).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Label(s, systemImage: symbol).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -439,13 +409,13 @@ private struct RoutineRow: View {
         let r = routine
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(r.on ? "オン" : "オフ").font(.caption.bold()).foregroundStyle(r.on ? .green : .secondary)
-                Text(r.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(r.on ? "オン" : "オフ").font(.callout.bold()).foregroundStyle(r.on ? .green : .secondary)
+                Text(r.name).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
-                if let w = r.when { Text(w).font(.caption).foregroundStyle(.secondary).fixedSize() }
+                if let w = r.when { Text(w).font(.callout).foregroundStyle(.secondary).fixedSize() }
             }
-            Text(r.config?.title ?? r.name).font(.callout.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if let e = r.error { Text("設定を読めない:\(e.trimmingCharacters(in: .whitespacesAndNewlines))").font(.caption).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            Text(r.config?.title ?? r.name).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if let e = r.error { Text("設定を読めない:\(e.trimmingCharacters(in: .whitespacesAndNewlines))").foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             row("次", r.nextMs.map(InboxTime.text) ?? "オフなので動かない")
             if let l = r.last {
                 row("前の回", "\(InboxTime.text(l.atMs)) · \(l.state.label)" + (l.state == .done && l.merged?.isEmpty ?? false ? "(マージした PR は無い)" : ""))
@@ -454,7 +424,7 @@ private struct RoutineRow: View {
                         Image(systemName: "arrow.triangle.merge")
                         if let u = p.url.flatMap(WebLink.url) { Button(p.title) { WebLink.open(u) }.buttonStyle(.link) } else { Text(p.title) }
                     }
-                    .font(.caption).foregroundStyle(.secondary).padding(.leading, 52)
+                    .padding(.leading, 70)
                 }
             } else {
                 row("前の回", "まだ無い")
@@ -472,11 +442,10 @@ private struct RoutineRow: View {
                         Button("中身を見てオンにする…") { state.review(r) }
                     }
                 }
-                .controlSize(.small)
             }
             FailText(key: r.name)
         }
-        .boardCard()
+        .card()
     }
 
     /// オンにする前に、頼む中身の全部を見せる
@@ -484,11 +453,11 @@ private struct RoutineRow: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
             Text("オンにすると、書いてある時刻が来るたびに、確かめずに次のチケットを書く。中身が変わったら、オフに戻る。")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             row("題", c.title)
             row("いつ", when)
             row("場所", c.repo)
-            Text(c.goal).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(c.goal).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
             HStack {
@@ -496,26 +465,21 @@ private struct RoutineRow: View {
                 Button("やめる") { state.review(nil) }
                 Button("この中身でオンにする") { state.turnOn() }.buttonStyle(.borderedProminent)
             }
-            .controlSize(.small)
         }
     }
 
     private func row(_ k: String, _ v: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(k).foregroundStyle(.secondary).frame(width: 46, alignment: .leading)
+            Text(k).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
             Text(v).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
-        .font(.caption)
     }
 }
 
-private extension View {
-    func boardCard(_ tint: Color? = nil) -> some View {
-        padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(tint.map { AnyShapeStyle($0.opacity(0.10)) } ?? AnyShapeStyle(.quaternary.opacity(0.5))))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tint?.opacity(0.5) ?? .clear))
+extension View {
+    /// 一覧の1件を入れる枠
+    func card() -> some View {
+        GroupBox { padding(6).frame(maxWidth: .infinity, alignment: .leading) }
     }
 }
 
@@ -579,18 +543,12 @@ extension SelfTest {
         step(14.2) { note("off"); st.tab = .tickets; st.adding = true; st.draft.title = "書きかけ" }
         step(14.6) { write() }
         step(15) { note("writing"); key("\u{1b}", 53) }
-        step(15.4) { note("esc"); if st.isOpen || st.draft.title != "書きかけ" { log("SELFTEST BAD esc") }; st.open() }
-        // 欄を閉じたあとも esc が効く
-        step(15.8) { st.adding = false }
-        step(16.2) { key("\u{1b}", 53) }
-        step(16.6) { note("esc-again"); if st.isOpen { log("SELFTEST BAD esc-again") }; st.open() }
-        step(17) { key("w", 13, .command) }
-        step(17.4) { note("cmd-w"); if st.isOpen { log("SELFTEST BAD cmd-w") } }
-        // 重ねた画面を行き来しても、開いているものがキーを受ける
-        step(17.6) { st.open() }
-        step(18) { InboxState.shared.open() }
-        step(18.4) { note("inbox"); if st.isOpen { log("SELFTEST BAD inbox") }; st.open() }
-        step(18.8) { note("from-inbox"); if !st.isOpen || InboxState.shared.isOpen || window()?.firstResponder is TerminalNSView { log("SELFTEST BAD from-inbox") } }
+        step(15.4) { note("esc"); if st.isOpen || st.draft.title != "書きかけ" { log("SELFTEST BAD esc") }; SidebarState.shared.open(.board) }
+        // 書いている欄を閉じたあとも、サイドバーがキーを持ち続け、esc が効く
+        step(15.8) { write() }
+        step(16) { st.adding = false }
+        step(16.4) { key("\u{1b}", 53) }
+        step(16.8) { note("esc-again"); if st.isOpen { log("SELFTEST BAD esc-again") }; SidebarState.shared.open(.board) }
         step(19) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 500), display: true) }
         step(19.8) { shot("9-narrow") }
         step(20.5) { log("SELFTEST done") }

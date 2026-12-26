@@ -41,11 +41,23 @@ struct ImageFile {
     /// もとの大きさで読む画素の数の上限(1画素4バイトで、1.6 GB まで)
     static let fullPixels: CGFloat = 400_000_000
 
-    /// 読めなければ nil(主スレッドの外で呼ぶ)
-    static func load(_ path: String) -> ImageFile? {
+    /// これより大きいファイルは、丸ごと抱えないように Quick Look に任せる
+    static let byteLimit: Int64 = 500 << 20
+
+    #if DEBUG
+    /// 読んだ回数(試しで数える)
+    nonisolated(unsafe) static var readsForTest = 0
+    #endif
+
+    /// 読めないか、もう要らなければ nil(主スレッドの外で呼ぶ)
+    static func load(_ path: String, wanted: () -> Bool) -> ImageFile? {
+        guard wanted() else { return nil }
+        #if DEBUG
+        readsForTest += 1
+        #endif
         // 読んでいる途中に書き換えられても落ちないように、割り付け(mmap)でなく読み込む
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-              let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+              wanted(), let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let count = CGImageSourceGetCount(src)
         let type = (CGImageSourceGetType(src) as String?).flatMap { UTType($0) }
         // 何ページもある TIFF(スキャンなど)は、ページをめくれる Quick Look に任せる
@@ -56,7 +68,7 @@ struct ImageFile {
             index = (0..<count).max { (pixels(src, $0)?.width ?? 0) < (pixels(src, $1)?.width ?? 0) } ?? index
         }
         guard let size = pixels(src, index), let image = decode(src, index, side: min(CGFloat(previewSide), max(size.width, size.height))),
-              let preview = surface(image) else { return nil }
+              wanted(), let preview = surface(image) else { return nil }
         let alpha = ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
         let animated = count > 1 && (type == .gif || type == .png || type == .webP)
         return ImageFile(size: size, preview: preview, alpha: alpha, data: data, index: index, animated: animated)
@@ -104,19 +116,40 @@ struct ImageFile {
 /// 描く前の SVG(裏で用意する)
 struct SVGSource {
     let html: String
-    /// 絵の、もとの大きさ(NSImage の読み方)
-    let own: NSSize?
+    /// 根に viewBox だけがあるときの、その大きさ。無ければ、WebKit の大きさを使う
+    let viewBox: CGSize?
 
     /// これより大きいものは、WebKit に渡すまでに時間がかかるので Quick Look に任せる
     static let limit = 10 << 20
 
     init?(_ svg: Data) {
         guard svg.count <= Self.limit else { return nil }
-        own = NSImage(data: svg)?.size
+        let root = Root()
+        let parser = XMLParser(data: svg)
+        parser.delegate = root
+        parser.parse()
+        // 割合の大きさは、置いた場所で決まるので、書いていないのと同じ
+        let sized = ["width", "height"].map { root.attributes[$0].map { !$0.contains("%") && $0 != "auto" } ?? false }
+        let box = (root.attributes["viewBox"] ?? "").split(whereSeparator: { $0 == "," || $0.isWhitespace }).compactMap { Double($0) }
+        let hasBox = box.count == 4 && box[2] > 0 && box[3] > 0
+        // 大きさも viewBox も無い絵は、WebKit では 300x150 に切れるので、Quick Look に任せる
+        guard hasBox || sized == [true, true] else { return nil }
+        // viewBox だけの絵は、WebKit では置いた場所の幅に広がる
+        viewBox = hasBox && sized == [false, false] ? CGSize(width: box[2], height: box[3]) : nil
         html = """
             <meta charset=utf-8><style>html,body{margin:0;overflow:hidden}img{display:block}.on{width:100vw;height:100vh}</style>
             <img src="data:image/svg+xml;base64,\(svg.base64EncodedString())">
             """
+    }
+
+    /// 根に書いてあるものだけを読む
+    private final class Root: NSObject, XMLParserDelegate {
+        var attributes: [String: String] = [:]
+
+        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String]) {
+            attributes = a
+            parser.abortParsing()
+        }
     }
 }
 
@@ -127,11 +160,11 @@ final class SVGRaster: NSObject, WKNavigationDelegate {
     private static var running: Set<SVGRaster> = []
     private let web: WKWebView
     private var done: ((ImageFile?) -> Void)?
-    private let own: NSSize?
+    private let viewBox: CGSize?
 
     /// `done` は、必ず1回呼ぶ(描けなければ nil)。途中でやめたら呼ばない
     static func render(_ svg: SVGSource, done: @escaping (ImageFile?) -> Void) -> SVGRaster {
-        let r = SVGRaster(svg.own, done)
+        let r = SVGRaster(svg.viewBox, done)
         running.insert(r)
         r.web.loadHTMLString(svg.html, baseURL: nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak r] in r?.finish(nil) }
@@ -144,13 +177,13 @@ final class SVGRaster: NSObject, WKNavigationDelegate {
         finish(nil)
     }
 
-    private init(_ own: NSSize?, _ done: @escaping (ImageFile?) -> Void) {
+    private init(_ viewBox: CGSize?, _ done: @escaping (ImageFile?) -> Void) {
         let c = WKWebViewConfiguration()
         c.websiteDataStore = .nonPersistent()
         c.defaultWebpagePreferences.allowsContentJavaScript = false
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: c)
         web.appearance = NSAppearance(named: .aqua)
-        self.own = own
+        self.viewBox = viewBox
         self.done = done
         super.init()
         web.navigationDelegate = self
@@ -166,18 +199,7 @@ final class SVGRaster: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         web.evaluateJavaScript("(i=>[i.naturalWidth,i.naturalHeight])(document.images[0])") { [weak self] r, _ in
             guard let self, let n = r as? [Double], n.count == 2, n[0] > 0, n[1] > 0 else { self?.finish(nil); return }
-            // viewBox だけの絵は、WebKit では置いた場所の幅に広がるので、縦横の比が同じなら viewBox の大きさを使う
-            var size = CGSize(width: n[0], height: n[1])
-            if let own = self.own, own.width > 0, own.height > 0 {
-                if abs(own.width * size.height / own.height / size.width - 1) < 0.02 {
-                    size = own
-                } else if size == CGSize(width: 300, height: 150) {
-                    // 大きさも viewBox も無い絵は、WebKit では 300x150 に切れるので、Quick Look に任せる
-                    self.finish(nil)
-                    return
-                }
-            }
-            self.draw(size)
+            self.draw(self.viewBox ?? CGSize(width: n[0], height: n[1]))
         }
     }
 

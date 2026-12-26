@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// 窓口に届いた知らせの一覧(設計の文書(非公開)の「5. 画面」)。どのペインを見ていても、ツールバーの印か ⌘⇧I で窓の右に重ねて出す。
+// 窓口に届いた知らせの一覧(設計の文書(非公開)の「5. 画面」)。どのペインを見ていても、ツールバーの印か ⌘⇧I で右のサイドバーに出す。
 // 見せるだけで、窓口が読んだか(本体の記録)は変えない。人が見たかは、画面が別に覚える。
 
 extension RecentNotice: Identifiable {
@@ -66,6 +66,10 @@ final class InboxState: ObservableObject {
 
     private init() {
         saved = FileManager.default.contents(atPath: Self.file).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
+        // 出したまま離れているあいだに届いたものは、戻ってきたときに見たものとする
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { InboxState.shared.look() }
+        }
     }
 
     private func save() {
@@ -91,12 +95,14 @@ final class InboxState: ObservableObject {
             toast = nil
             toastFrom = nil
         }
+        let first = status?.session != id
         status = st
         // 初めて見る窓口は、窓口が読んだところまでを、見たものとする
         if saved.seen[id] == nil {
             saved.seen[id] = st.read
             save()
         }
+        if first { freshFrom = saved.seen[id] ?? 0 }
         count()
         retry?.cancel()
         retry = nil
@@ -124,7 +130,7 @@ final class InboxState: ObservableObject {
             pop(n)
         }
         toastFrom = max(toastFrom ?? 0, next)
-        if isOpen { markSeen() }
+        if isOpen, NSApp.isActive { markSeen() }
         count()
     }
 
@@ -152,30 +158,23 @@ final class InboxState: ObservableObject {
         }
     }
 
-    func toggle() { isOpen ? close() : open() }
-
-    func open() {
-        guard !isOpen else { return }
-        SwitcherState.shared.close()
-        OverviewState.shared.close()
-        BoardState.shared.close()
-        WaitingState.shared.isOpen = false
-        toast = nil
-        freshFrom = status.flatMap { saved.seen[$0.session] } ?? 0
-        isOpen = true
-        markSeen()
-        // esc で閉じられるように、キーは一覧が受ける(esc が、後ろのエージェントを割り込まないように)。ペインを押せば、
-        // 一覧を出したまま、そのペインで打てる
-        SwitcherState.releaseKeys()
-        // 閉じた画面がペインに戻そうとした受け手は、もう戻したことにする(あとからターミナルが、一覧からキーを奪わないように)
-        TerminalStore.shared.focusHandled = Workspace.shared.focusMoves
+    /// サイドバーに出した・隠した
+    func setOpen(_ open: Bool) {
+        guard isOpen != open else { return }
+        isOpen = open
+        if open {
+            toast = nil
+            freshFrom = status.flatMap { saved.seen[$0.session] } ?? 0
+            markSeen()
+        }
     }
 
-    func close() {
-        guard isOpen else { return }
-        isOpen = false
-        expanded = []
-        Workspace.shared.refocus()
+    /// 人が見た:ここまでに届いていたものは見たものとし、「新しい」の印は、前に見たところから後ろに付ける
+    func look() {
+        // 新しいものが無ければ、印はそのまま(ほかのアプリに移って戻っただけで消さない)
+        guard isOpen, let status, let n = items.first, n.seq >= saved.seen[status.session] ?? 0 else { return }
+        freshFrom = saved.seen[status.session] ?? 0
+        markSeen()
     }
 }
 
@@ -184,7 +183,7 @@ struct InboxBadge: View {
     @ObservedObject private var state = InboxState.shared
 
     var body: some View {
-        Button { state.toggle() } label: {
+        Button { SidebarState.shared.toggle(.inbox) } label: {
             if state.unseen > 0 {
                 Label("\(state.unseen)", systemImage: "tray.full.fill").labelStyle(.titleAndIcon).foregroundStyle(.tint)
             } else {
@@ -195,15 +194,13 @@ struct InboxBadge: View {
     }
 }
 
-/// 窓に重ねる、届いたばかりの知らせと、一覧
+/// 窓に重ねる、届いたばかりの知らせ
 struct InboxOverlay: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = InboxState.shared
 
     var body: some View {
-        if state.isOpen {
-            SidePanel(close: { state.close() }) { InboxPanel(model: model) }
-        } else if let n = state.toast {
+        if let n = state.toast {
             VStack {
                 HStack {
                     Spacer(minLength: 0)
@@ -226,8 +223,8 @@ private struct InboxToast: View {
             Image(systemName: notice.isQuestion ? "questionmark.bubble.fill" : "tray.and.arrow.down.fill")
                 .foregroundStyle(notice.isQuestion ? AnyShapeStyle(.orange) : AnyShapeStyle(.tint))
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(notice.sender(model))から\(notice.kindName)").font(.callout.bold()).lineLimit(1).truncationMode(.middle)
-                Text(notice.headline).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text("\(notice.sender(model))から\(notice.kindName)").font(.headline).lineLimit(1).truncationMode(.middle)
+                Text(notice.headline).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -236,41 +233,11 @@ private struct InboxToast: View {
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.regularMaterial))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
         .contentShape(Rectangle())
-        .onTapGesture { InboxState.shared.open() }
+        .onTapGesture { SidebarState.shared.open(.inbox) }
     }
 }
 
-/// 窓の右に重ねる一覧の枠(窓口に届いた知らせと、チケット)
-struct SidePanel<Content: View>: View {
-    let close: @MainActor () -> Void
-    /// 増えるたびに、キーを受け直す
-    var keyMoves = 0
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        GeometryReader { geo in
-            content
-                .background(PanelKeys(close: close, moves: keyMoves).frame(width: 0, height: 0))
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.regularMaterial))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
-                .shadow(radius: 12, y: 4)
-                // 隙間を押しても、後ろのペインに届かないように
-                .contentShape(Rectangle())
-                .onTapGesture {}
-                .onExitCommand(perform: close)
-                .environment(\.openURL, OpenURLAction { url in
-                    NoticeText.open(url)
-                    return .handled
-                })
-                .frame(width: min(500, geo.size.width - 16), height: geo.size.height - 16)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(8)
-        }
-    }
-}
-
-private struct InboxPanel: View {
+struct InboxPanel: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = InboxState.shared
 
@@ -279,19 +246,18 @@ private struct InboxPanel: View {
             HStack(spacing: 10) {
                 Text("窓口に届いた知らせ").font(.headline)
                 Spacer(minLength: 0)
-                Toggle("タスクごと", isOn: $state.grouped).toggleStyle(.button).controlSize(.small)
-                Button { state.close() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("閉じる(esc)")
+                Toggle("タスクごと", isOn: $state.grouped).toggleStyle(.button)
             }
             .padding(12)
             Divider()
             if state.items.isEmpty {
-                Text("まだ届いていない").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView("まだ届いていない", systemImage: "tray")
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if state.grouped {
                             ForEach(groups, id: \.key) { g in
-                                Text("\(g.title) · \(g.items.count) 件").font(.callout.bold()).padding(.top, 6)
+                                Text("\(g.title) · \(g.items.count) 件").font(.headline).padding(.top, 6)
                                 ForEach(g.items) { InboxCard(notice: $0, model: model) }
                             }
                         } else {
@@ -329,13 +295,13 @@ private struct InboxCard: View {
             HStack(spacing: 6) {
                 if notice.seq >= state.freshFrom { Circle().fill(.tint).frame(width: 7, height: 7).help("前に開いたあとに届いた") }
                 Label(notice.kindName, systemImage: notice.isQuestion ? "questionmark.bubble.fill" : notice.kind == .report ? "doc.text" : "info.circle")
-                    .font(.caption.bold()).foregroundStyle(notice.isQuestion ? .orange : .secondary).fixedSize()
-                Text(notice.sender(model)).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    .font(.callout.bold()).foregroundStyle(notice.isQuestion ? .orange : .secondary).fixedSize()
+                Text(notice.sender(model)).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 Text(InboxTime.text(notice.atMs)).font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             NoticeBody(text: notice.body, cwd: notice.cwd, expand: long && !open ? { state.expanded.insert(notice.seq) } : nil)
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 if long {
                     Button(open ? "たたむ" : "全部を出す") {
                         if open { state.expanded.remove(notice.seq) } else { state.expanded.insert(notice.seq) }
@@ -343,21 +309,15 @@ private struct InboxCard: View {
                 }
                 if let s = model.sessions.first(where: { $0.id == notice.from }) {
                     Button("ペインに移る") {
-                        state.close()
+                        SidebarState.shared.yield()
                         model.show(s)
                     }
                 }
                 Spacer(minLength: 0)
-                Text(notice.read ? "窓口が読んだ" : "窓口はまだ読んでいない").foregroundStyle(.secondary)
+                Text(notice.read ? "窓口が読んだ" : "窓口はまだ読んでいない").font(.callout).foregroundStyle(.secondary)
             }
-            .buttonStyle(.link).font(.caption)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(notice.isQuestion ? AnyShapeStyle(Color.orange.opacity(0.14)) : AnyShapeStyle(.quaternary.opacity(0.5))))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(notice.isQuestion ? Color.orange.opacity(0.6) : .clear))
+        .card()
     }
 }
 
@@ -375,13 +335,13 @@ struct NoticeBody: View {
     let text: String
     let cwd: String?
     /// たたんでいるときだけ渡す。押すと全部を出す
-    var expand: (() -> Void)? = nil
+    var expand: (() -> Void)?
     /// たたんでいるときの行数
     var lines = 6
     @State private var made: AttributedString?
 
     var body: some View {
-        let shown = Text(made ?? AttributedString(text)).font(.callout)
+        let shown = Text(made ?? AttributedString(text))
         Group {
             // 選べる文字は、押すと行数の限りを無視して全部を描き、下のボタンに重なる。たたんでいるあいだは選べないようにする
             if let expand {
@@ -393,6 +353,8 @@ struct NoticeBody: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { if made == nil { made = NoticeText.make(text, cwd: cwd) } }
+        // サイドバーが滑り込む動きに乗せない(前の文と重なって見えるので)
+        .animation(nil, value: made)
     }
 }
 
@@ -428,7 +390,7 @@ enum NoticeText {
                 line.replaceSubrange(r, with: indent + "• ")
             }
             var a = inline(line)
-            if heading { a.font = .callout.bold() }
+            if heading { a.font = .body.bold() }
             out += a
         }
         if links { link(&out, cwd: cwd) }
@@ -437,7 +399,7 @@ enum NoticeText {
 
     private static func mono(_ s: String) -> AttributedString {
         var a = AttributedString(s)
-        a.font = .callout.monospaced()
+        a.font = .body.monospaced()
         return a
     }
 
@@ -450,7 +412,7 @@ enum NoticeText {
             out += AttributedString(s.substring(with: NSRange(location: at, length: m.range.location - at)))
             if m.range(at: 1).location != NSNotFound {
                 var b = AttributedString(s.substring(with: m.range(at: 1)))
-                b.font = .callout.bold()
+                b.font = .body.bold()
                 out += b
             } else {
                 out += mono(s.substring(with: m.range(at: 2)))
@@ -507,44 +469,7 @@ enum NoticeText {
         let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard let path = q.first(where: { $0.name == "p" })?.value else { return }
         // ビューワーは手前のペインの右に開くので、一覧に隠れないように閉じる
-        InboxState.shared.close()
-        BoardState.shared.close()
-        WaitingState.shared.isOpen = false
+        SidebarState.shared.yield()
         Workspace.shared.openLink(path, in: q.first { $0.name == "in" }?.value ?? NSHomeDirectory())
-    }
-}
-
-/// 一覧を開いたときの、キーの受け手(esc で閉じる)
-private struct PanelKeys: NSViewRepresentable {
-    let close: @MainActor () -> Void
-    let moves: Int
-
-    func makeNSView(context: Context) -> KeyView {
-        let v = KeyView()
-        (v.close, v.moves) = (close, moves)
-        return v
-    }
-
-    func updateNSView(_ v: KeyView, context: Context) {
-        guard v.moves != moves else { return }
-        v.moves = moves
-        // 一覧を出したままペインで打っているなら、奪わない
-        guard let w = v.window, !(w.firstResponder is TerminalNSView), !ViewerView.contains(w.firstResponder) else { return }
-        w.makeFirstResponder(v)
-    }
-
-    final class KeyView: NSView {
-        var close: (@MainActor () -> Void)?
-        var moves = 0
-        override var acceptsFirstResponder: Bool { true }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            window?.makeFirstResponder(self)
-        }
-
-        override func keyDown(with event: NSEvent) {
-            if event.keyCode == 53 { close?() }
-        }
     }
 }
