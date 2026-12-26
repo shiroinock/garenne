@@ -1116,6 +1116,7 @@ async fn run() -> Result<()> {
                         cut -= 1;
                     }
                     n.body.truncate(cut);
+                    n.cut = true;
                     n.body.push_str(&format!("\n…(長いので {cut} バイトで切った。元は {whole} バイト)"));
                 }
             }

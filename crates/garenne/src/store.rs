@@ -122,7 +122,15 @@ impl Store {
         if answer.is_some() && b.notices.iter().any(|n| n.answer == answer) {
             return self.status(to);
         }
-        let n = Notice { seq: b.notices.len() as u64, from: from.to_string(), kind, body, at_ms: now_ms(), answer };
+        let n = Notice {
+            seq: b.notices.len() as u64,
+            from: from.to_string(),
+            kind,
+            body,
+            at_ms: now_ms(),
+            answer,
+            cut: false,
+        };
         self.write(to, Event::Notice(n.clone()))?;
         self.inbox(to)?.notices.push(n);
         self.status(to)

@@ -666,6 +666,29 @@ test('窓口への答えは、記録できるまで渡さず、人の送信と�
   expect(core.given).toEqual(['0'])
 })
 
+test('窓口への答えを、切って渡したときと、文が書き換えられたときは、渡し終えたとしない', async ($, on) => {
+  const clock = mock.clock(on)
+  let notices: Notice[] = [{ ...answer(0, '長い答えの頭'), cut: true }]
+  const core = fakeCore(on, {
+    session: 'desk-1',
+    summary: () => ({ role: 'desk', arrived: notices.length, unread: 1, text: null }),
+    notices: () => notices.filter(n => !core.shown.includes(String(n.seq))),
+    // 2つ目は、本文を削って、配達の印だけを残す
+    startTurn: (text, n) => $.turn.start({ text: n === 2 ? text.split('\n').at(-1)! : text, turnId: `t${n}` }),
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  expect(core.submitted[0]).toContain('全文は `garenne inbox` で読む')
+  await $.turn.complete(done('t1'))
+  notices = [...notices, answer(1, '答え:青')]
+  core.push({ arrived: 2, read: 0 })
+  await clock.settle()
+  expect(core.submitted.length).toBe(2)
+  expect(core.shown).toEqual(['0', '1'])
+  expect(core.given).toEqual([])
+})
+
 test('窓口かを聞いているあいだに外れて届いた知らせには、聞き直してから声をかける', async ($, on) => {
   const clock = mock.clock(on)
   let role = 'desk'

@@ -370,6 +370,10 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub answer: Option<String>,
+    /// 本文を途中で切った(`garenne inbox --peek --max-bytes` の出力だけ)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub cut: bool,
 }
 
 /// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身を窓口に渡し終えた数
