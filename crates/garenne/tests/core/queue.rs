@@ -4,7 +4,7 @@ use crate::harness::*;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-fn queue_run(l: &Launcher, from: Option<&str>, args: &[&str]) -> Child {
+pub fn queue_run(l: &Launcher, from: Option<&str>, args: &[&str]) -> Child {
     let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
     c.args(["queue", "run"]).args(args).current_dir(&l.core.dir);
     c.env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
@@ -14,7 +14,7 @@ fn queue_run(l: &Launcher, from: Option<&str>, args: &[&str]) -> Child {
 }
 
 /// 動いているもの・待っているもののコマンドが、この並びになるまで待つ
-fn wait_queue(l: &Launcher, running: &[&str], waiting: &[&str]) -> serde_json::Value {
+pub fn wait_queue(l: &Launcher, running: &[&str], waiting: &[&str]) -> serde_json::Value {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         let q: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();
@@ -76,8 +76,8 @@ fn a_command_runs_as_it_is_after_waiting_for_its_turn() {
     wait_queue(&l, &[], &[]);
     let log = std::fs::read_to_string(l.core.data().join("queue.jsonl")).unwrap();
     let ended = |cmd: &str| {
-        let lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
-        lines.filter(|e| e["t"] == "ended" && e["cmd"] == cmd).next_back().unwrap()
+        let mut lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        lines.rfind(|e| e["t"] == "ended" && e["cmd"] == cmd).unwrap()
     };
     assert!(ended("echo trial")["waited_ms"].as_u64().unwrap() > 0);
     assert!(ended("sleep 601")["ran_ms"].as_u64().unwrap() > 0);

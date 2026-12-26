@@ -167,3 +167,62 @@ pub(super) async fn queue_run(
     with_queue(&core, move |q| q.leave(id)).await?;
     waited
 }
+
+/// 本体が流す段の順番。落とすと、列か枠から外れる
+pub(super) struct Turn {
+    core: Arc<Core>,
+    id: u64,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let (core, id) = (self.core.clone(), self.id);
+        tokio::spawn(async move {
+            let left = move |q: &mut Queue| {
+                q.leave(id);
+                q.finish(id);
+            };
+            let _ = with_queue(&core, left).await;
+            pump(&core).await;
+        });
+    }
+}
+
+/// タスク `t` の段を列に入れ、順番を待つ。`keep` が偽になったら、待つのをやめて None を返す
+pub(super) async fn step_turn(
+    core: &Arc<Core>,
+    t: &crate::task::TaskRec,
+    name: String,
+    keep: impl Fn() -> bool + Clone + Send + 'static,
+) -> Result<Option<Turn>> {
+    use crate::queue::{Priority, Weight};
+    let job = Job {
+        id: 0,
+        by: None,
+        task: Some(t.id.clone()),
+        place: t.repo.clone(),
+        cmd: name,
+        weight: Weight::Heavy,
+        priority: Priority::Normal,
+        queued_ms: crate::store::now_ms(),
+        started_ms: None,
+        // 本体が止まれば段も止まるので、立て直したあとに枠を戻さない
+        proc: None,
+    };
+    let (id, mut started) = with_queue(core, move |q| q.add(job)).await?;
+    let turn = Turn { core: core.clone(), id };
+    pump(core).await;
+    loop {
+        tokio::select! {
+            biased;
+            got = &mut started => {
+                let go = got.is_ok() && tokio::task::spawn_blocking(keep).await?;
+                return Ok(go.then_some(turn));
+            }
+            _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+        }
+        if !tokio::task::spawn_blocking(keep.clone()).await? {
+            return Ok(None);
+        }
+    }
+}
