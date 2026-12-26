@@ -1,0 +1,592 @@
+//! `garenne stats`:本体の記録(時刻つきの追記)から、期間ごとの数字を出す。週ごとの数字は `<データの置き場>/stats.jsonl` に
+//! 1行ずつ残す(定点観測)。
+//!
+//! 記録は読むだけ。題・本文・コマンドの引数・人の書いたものは、数字の側に写さない(コマンドは種類まで)。読めない行は飛ばす。
+
+use crate::flow::{Flow, FlowEvent, Next, RunResult};
+use crate::queue::length;
+use crate::store::{append_json, read_repaired};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// 集計のしかたの版。数え方を変えたら上げる(前の週の行と、そのまま比べてよいかが分かるように)
+const VERSION: u32 = 1;
+
+const DAY: u64 = 24 * 3_600_000;
+
+/// かかった長さの並び
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub count: usize,
+    pub median_ms: u64,
+    pub total_ms: u64,
+}
+
+impl Span {
+    fn of(mut all: Vec<u64>) -> Span {
+        all.sort_unstable();
+        let median_ms = all.get(all.len() / 2).copied().unwrap_or(0);
+        Span { count: all.len(), median_ms, total_ms: all.iter().sum() }
+    }
+}
+
+/// 列で流したコマンドの、種類ごとの数字
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Command {
+    pub name: String,
+    pub light: bool,
+    /// 流した長さ
+    pub ran: Span,
+    /// 流し始めるまでに待った長さ
+    pub waited: Span,
+    /// 終わり方の分かった回数と、そのうち落ちた回数
+    pub known: usize,
+    pub failed: usize,
+    /// 順番が来る前にやめた回数
+    pub left: usize,
+}
+
+/// ワークフローの段ごとの数字
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Step {
+    pub name: String,
+    /// 段の長さ(列で待った長さも入る)
+    pub ran: Span,
+    pub failed: usize,
+    /// 落ちて、前の段に戻った回数
+    pub returned: usize,
+    /// 人が「このまま進める」と決めた回数
+    pub waived: usize,
+    /// 使ったトークンの数(分かった分だけの合計)
+    pub tokens: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Numbers {
+    /// 合計の長いものから
+    pub commands: Vec<Command>,
+    pub steps: Vec<Step>,
+    /// チケットを書いてから、はじめて渡すまで
+    pub ticket_given: Span,
+    /// 渡してから済むまで
+    pub ticket_done: Span,
+    /// PR を結び付けてから、マージされたと本体が見るまで
+    pub pr_merged: Span,
+    /// 人に聞いた数と、答えが出るまでの長さ
+    pub asked: usize,
+    pub answered: Span,
+    /// 窓口を起こした回数
+    pub woke: usize,
+}
+
+/// ある期間(`from_ms` から `to_ms` の手前まで)の数字
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Period {
+    pub v: u32,
+    pub from_ms: u64,
+    pub to_ms: u64,
+    #[serde(flatten)]
+    pub numbers: Numbers,
+}
+
+/// コマンドの種類:プログラムの名前と、決まったものだけは続く語。引数は写さない(秘密が入りうるので)
+pub fn kind(cmd: &str) -> String {
+    /// 続く語も種類のうちに入るもの
+    const SUB: [&str; 12] =
+        ["cargo", "nix", "npm", "pnpm", "yarn", "go", "swift", "git", "gh", "just", "make", "garenne"];
+    let mut words = cmd.split_whitespace().peekable();
+    // 頭の変数の指定は、値ごと捨てる
+    while words.next_if(|w| w.contains('=')).is_some() {}
+    let Some(first) = words.next() else { return "-".into() };
+    let plain = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    let name = first.rsplit('/').next().unwrap_or(first);
+    if !plain(name) {
+        return "(ほか)".into();
+    }
+    // 包むだけのものは、中身で呼ぶ
+    if name == "nix" && matches!(words.peek(), Some(&("develop" | "shell"))) {
+        let rest: Vec<&str> = words.clone().skip_while(|w| !matches!(*w, "-c" | "--command")).skip(1).collect();
+        if !rest.is_empty() {
+            return kind(&rest.join(" "));
+        }
+    }
+    let take = match (name, words.peek()) {
+        ("nix", Some(&"flake")) | ("npm" | "pnpm" | "yarn", Some(&"run")) => 2,
+        (n, _) if SUB.contains(&n) => 1,
+        _ => 0,
+    };
+    let sub = words.take(take).take_while(|w| plain(w) && !w.starts_with(['-', '.']));
+    [name].into_iter().chain(sub).collect::<Vec<_>>().join(" ")
+}
+
+/// 記録の行。途中まで書かれた最後の行や、読めない行は飛ばす
+fn lines(p: &Path) -> Result<Vec<Value>> {
+    let text = match std::fs::read(p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("{} が読めない", p.display())),
+    };
+    Ok(text.split(|&c| c == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect())
+}
+
+/// 記録の全部
+pub struct Records {
+    queue: Vec<Value>,
+    tickets: Vec<Value>,
+    questions: Vec<Value>,
+    /// タスクごと
+    tasks: Vec<Vec<Value>>,
+}
+
+impl Records {
+    pub fn load(data: &Path) -> Result<Records> {
+        let mut tasks = Vec::new();
+        match std::fs::read_dir(data.join("tasks")) {
+            Ok(dir) => {
+                for d in dir {
+                    tasks.push(lines(&d?.path().join("events.jsonl"))?);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).context("タスクの記録が読めない"),
+        }
+        let read = |name: &str| lines(&data.join(name));
+        Ok(Records {
+            queue: read("queue.jsonl")?,
+            tickets: read("tickets.jsonl")?,
+            questions: read("questions.jsonl")?,
+            tasks,
+        })
+    }
+
+    /// 期間の数字。長さのあるものは、終わった時刻で期間に入れる
+    pub fn period(&self, from_ms: u64, to_ms: u64) -> Period {
+        let within = |at: u64| (from_ms..to_ms).contains(&at);
+        let mut n = Numbers { commands: self.commands(&within), steps: self.steps(&within), ..Default::default() };
+        self.tickets(&within, &mut n);
+        self.questions(&within, &mut n);
+        n.pr_merged = self.prs(&within);
+        Period { v: VERSION, from_ms, to_ms, numbers: n }
+    }
+
+    fn commands(&self, within: &impl Fn(u64) -> bool) -> Vec<Command> {
+        #[derive(Default)]
+        struct Sum {
+            ran: Vec<u64>,
+            waited: Vec<u64>,
+            c: Command,
+        }
+        let mut all: BTreeMap<(String, bool), Sum> = BTreeMap::new();
+        for e in self.queue.iter().filter(|e| within(at(e))) {
+            let (ended, left) = (e["t"] == "ended", e["t"] == "left");
+            if !ended && !left {
+                continue;
+            }
+            let key = (kind(e["cmd"].as_str().unwrap_or("")), e["weight"] == "light");
+            let s = all.entry(key).or_default();
+            s.waited.extend(e["waited_ms"].as_u64());
+            if left {
+                s.c.left += 1;
+                continue;
+            }
+            s.ran.extend(e["ran_ms"].as_u64());
+            let (exit, signal) = (e["exit"].as_i64(), e["signal"].as_i64());
+            s.c.known += (exit.is_some() || signal.is_some()) as usize;
+            s.c.failed += (exit.is_some_and(|c| c != 0) || signal.is_some()) as usize;
+        }
+        let mut out: Vec<Command> = all
+            .into_iter()
+            .map(|((name, light), s)| Command { name, light, ran: Span::of(s.ran), waited: Span::of(s.waited), ..s.c })
+            .collect();
+        out.sort_by_key(|c| std::cmp::Reverse(c.ran.total_ms));
+        out
+    }
+
+    fn steps(&self, within: &impl Fn(u64) -> bool) -> Vec<Step> {
+        let mut all: BTreeMap<String, (Vec<u64>, Step)> = BTreeMap::new();
+        for task in &self.tasks {
+            let mut flow: Option<Flow> = None;
+            let mut runs = Vec::new();
+            for (at_ms, ev) in flow_events(task) {
+                if matches!(ev, FlowEvent::Started { .. }) {
+                    runs.extend(flow.iter_mut().flat_map(|f| std::mem::take(&mut f.runs)));
+                }
+                let back = matches!(
+                    &ev,
+                    FlowEvent::Ended { next: Next::Step { .. }, .. }
+                        | FlowEvent::Judged { next: Next::Step { .. }, .. }
+                );
+                crate::flow::apply(&mut flow, at_ms, ev);
+                if back
+                    && within(at_ms)
+                    && let Some(r) = flow.as_ref().and_then(|f| f.runs.last())
+                    && r.result == Some(RunResult::Failed)
+                {
+                    all.entry(r.step.clone()).or_default().1.returned += 1;
+                }
+            }
+            runs.extend(flow.into_iter().flat_map(|f| f.runs));
+            for r in runs {
+                let Some(ended) = r.ended_ms.filter(|e| within(*e)) else { continue };
+                let (ran, s) = all.entry(r.step).or_default();
+                match r.result {
+                    Some(RunResult::Waived) => s.waived += 1,
+                    // 流していない
+                    Some(RunResult::Skipped) => {}
+                    result => {
+                        ran.push(ended.saturating_sub(r.started_ms));
+                        s.failed += (result == Some(RunResult::Failed)) as usize;
+                    }
+                }
+                let used = r.review.and_then(|r| r.usage).or(r.verify.and_then(|v| v.usage));
+                s.tokens += used.map_or(0, |u| u.total);
+            }
+        }
+        let mut out: Vec<Step> =
+            all.into_iter().map(|(name, (ran, s))| Step { name, ran: Span::of(ran), ..s }).collect();
+        out.sort_by_key(|s| std::cmp::Reverse(s.ran.total_ms));
+        out
+    }
+
+    fn tickets(&self, within: &impl Fn(u64) -> bool, n: &mut Numbers) {
+        let mut created: BTreeMap<&str, u64> = BTreeMap::new();
+        let mut given: BTreeMap<&str, u64> = BTreeMap::new();
+        let (mut to_give, mut to_do) = (Vec::new(), Vec::new());
+        for e in &self.tickets {
+            let at = at(e);
+            match e["t"].as_str() {
+                Some("created") => {
+                    created.extend(e["ticket"]["id"].as_str().map(|id| (id, at)));
+                }
+                Some("moved") => {
+                    let Some(id) = e["id"].as_str() else { continue };
+                    match e["moved"]["to"].as_str() {
+                        Some("assigned") => {
+                            // はじめて渡したときだけ数える
+                            if let Some(c) = created.remove(id).filter(|_| within(at)) {
+                                to_give.push(at.saturating_sub(c));
+                            }
+                            given.insert(id, at);
+                        }
+                        Some("done") => {
+                            to_do.extend(given.remove(id).filter(|_| within(at)).map(|g| at.saturating_sub(g)));
+                        }
+                        _ => {
+                            given.remove(id);
+                        }
+                    }
+                }
+                Some("woke") => n.woke += within(at) as usize,
+                _ => {}
+            }
+        }
+        (n.ticket_given, n.ticket_done) = (Span::of(to_give), Span::of(to_do));
+    }
+
+    fn questions(&self, within: &impl Fn(u64) -> bool, n: &mut Numbers) {
+        let mut asked: BTreeMap<&str, u64> = BTreeMap::new();
+        let mut took = Vec::new();
+        for e in &self.questions {
+            let (at, Some(id)) = (at(e), e["id"].as_str()) else { continue };
+            match e["t"].as_str() {
+                Some("asked") => {
+                    n.asked += within(at) as usize;
+                    asked.insert(id, at);
+                }
+                Some("answered") => took.extend(asked.remove(id).filter(|_| within(at)).map(|a| at.saturating_sub(a))),
+                _ => {}
+            }
+        }
+        n.answered = Span::of(took);
+    }
+
+    fn prs(&self, within: &impl Fn(u64) -> bool) -> Span {
+        let mut took = Vec::new();
+        for task in &self.tasks {
+            let mut linked: BTreeMap<u64, u64> = BTreeMap::new();
+            for e in task {
+                let (at, Some(pr)) = (at(e), e["n"].as_u64()) else { continue };
+                if e["t"] == "pr_linked" && e["state"] == "open" {
+                    linked.entry(pr).or_insert(at);
+                } else if e["t"] == "pr_seen" && e["state"] == "merged" {
+                    took.extend(linked.remove(&pr).filter(|_| within(at)).map(|l| at.saturating_sub(l)));
+                }
+            }
+        }
+        Span::of(took)
+    }
+}
+
+fn at(e: &Value) -> u64 {
+    e["at_ms"].as_u64().unwrap_or(0)
+}
+
+/// タスクの記録の中の、ワークフローの出来事(答えと一緒に書いたものも)
+fn flow_events(task: &[Value]) -> Vec<(u64, FlowEvent)> {
+    let mut out = Vec::new();
+    for e in task {
+        let then = e["then"].as_array().filter(|_| e["t"] == "answered");
+        for e2 in std::iter::once(e).chain(then.into_iter().flatten()).filter(|e| e["t"] == "flow") {
+            out.extend(FlowEvent::deserialize(&e2["flow"]).ok().map(|ev| (at(e), ev)));
+        }
+    }
+    out
+}
+
+/// 週の数字をまだ残していなければ、`stats.jsonl` に足す(月曜の 0:00 で区切る。本体が止まっていた週の分も足す)。次に足す
+/// 時刻を返す
+pub fn keep_weekly(data: &Path, now: u64) -> Result<Option<u64>> {
+    let week = crate::routine::When::try_from("FREQ=WEEKLY;BYDAY=MO;BYHOUR=0".to_string())?;
+    let path = data.join("stats.jsonl");
+    let kept = read_repaired(&path)?.unwrap_or_default();
+    let last =
+        kept.split(|&c| c == b'\n').rev().find_map(|l| serde_json::from_slice::<Value>(l).ok()?["to_ms"].as_u64());
+    // はじめては、終わったばかりの1週間から
+    let mut from = match last {
+        Some(at) => at,
+        None => {
+            let Some(end) = week.next_after(now.saturating_sub(7 * DAY)) else { return Ok(None) };
+            let Some(start) = week.next_after(end.saturating_sub(8 * DAY)).filter(|s| *s < end) else {
+                return Ok(None);
+            };
+            start
+        }
+    };
+    let mut records = None;
+    while let Some(to) = week.next_after(from) {
+        if to > now {
+            return Ok(Some(to));
+        }
+        if records.is_none() {
+            records = Some(Records::load(data)?);
+        }
+        if let Some(r) = &records {
+            append_json(&path, &r.period(from, to))?;
+        }
+        from = to;
+    }
+    Ok(None)
+}
+
+/// `garenne stats` の答え
+#[derive(Serialize, Debug)]
+pub struct Report {
+    pub now: Period,
+    /// 前の、同じ長さの期間
+    pub before: Period,
+    pub notes: Vec<&'static str>,
+}
+
+/// 数字に入っていないもの
+const NOTES: [&str; 3] = [
+    "列を使えずに並ばずに流したものは、記録が無いので入っていない",
+    "本体がいないあいだに終わったものは、待った長さだけ入り、流した長さと終わり方は入っていない",
+    "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
+];
+
+pub fn report(data: &Path, days: u32, now: u64) -> Result<Report> {
+    let (r, len) = (Records::load(data)?, u64::from(days) * DAY);
+    let mid = now.saturating_sub(len);
+    Ok(Report { now: r.period(mid, now), before: r.period(mid.saturating_sub(len), mid), notes: NOTES.to_vec() })
+}
+
+/// 人向けの出力。括弧の中は、前の期間の数字
+pub fn print(r: &Report) {
+    use crate::routine::time_label;
+    let (n, b) = (&r.now.numbers, &r.before.numbers);
+    println!("{} から {} まで(括弧の中は、その前の同じ長さの期間)", time_label(r.now.from_ms), time_label(r.now.to_ms));
+    let len = |s: &Span| if s.count == 0 { "-".into() } else { length(s.median_ms) };
+    let sum = |s: &Span| if s.count == 0 { "-".into() } else { length(s.total_ms) };
+    println!("\n列で流したもの(種類\t回数\t真ん中\t合計\t待ちの合計\t落ちた・やめた)");
+    for c in &n.commands {
+        let old = b.commands.iter().find(|o| (&o.name, o.light) == (&c.name, c.light)).cloned().unwrap_or_default();
+        println!(
+            "  {}{}\t{}({})\t{}({})\t{}({})\t{}({})\t{}/{}・{}",
+            crate::visible_line(&c.name),
+            if c.light { "(軽い)" } else { "" },
+            c.ran.count,
+            old.ran.count,
+            len(&c.ran),
+            len(&old.ran),
+            sum(&c.ran),
+            sum(&old.ran),
+            sum(&c.waited),
+            sum(&old.waited),
+            c.failed,
+            c.known,
+            c.left
+        );
+    }
+    println!("\nワークフローの段(段\t回数\t真ん中\t合計\t落ちた\t戻った\tこのまま進めた\tトークン)");
+    for s in &n.steps {
+        let old = b.steps.iter().find(|o| o.name == s.name).cloned().unwrap_or_default();
+        println!(
+            "  {}\t{}({})\t{}({})\t{}({})\t{}({})\t{}({})\t{}({})\t{}({})",
+            crate::visible_line(&s.name),
+            s.ran.count,
+            old.ran.count,
+            len(&s.ran),
+            len(&old.ran),
+            sum(&s.ran),
+            sum(&old.ran),
+            s.failed,
+            old.failed,
+            s.returned,
+            old.returned,
+            s.waived,
+            old.waived,
+            s.tokens,
+            old.tokens
+        );
+    }
+    println!("\n流れ(回数\t真ん中)");
+    for (what, s, old) in [
+        ("チケットを書いてから渡すまで", &n.ticket_given, &b.ticket_given),
+        ("渡してから済むまで", &n.ticket_done, &b.ticket_done),
+        ("PR を結び付けてからマージまで", &n.pr_merged, &b.pr_merged),
+        ("人に聞いてから答えまで", &n.answered, &b.answered),
+    ] {
+        println!("  {what}\t{}({})\t{}({})", s.count, old.count, len(s), len(old));
+    }
+    println!("  人に聞いた数\t{}({})", n.asked, b.asked);
+    println!("  窓口を起こした数\t{}({})", n.woke, b.woke);
+    println!();
+    r.notes.iter().for_each(|w| println!("注意:{w}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const T: u64 = 1_798_000_000_000;
+
+    #[test]
+    fn a_command_is_named_without_its_arguments() {
+        for (cmd, want) in [
+            ("nix flake check --max-jobs 1", "nix flake check"),
+            ("nix build .#app", "nix build"),
+            ("nix develop -c cargo test one_test", "cargo test"),
+            ("nix develop", "nix develop"),
+            ("TOKEN=abc ./scripts/check.sh hunter2", "check.sh"),
+            ("sh -c 'curl -H secret'", "sh"),
+            ("curl hunter2", "curl"),
+            ("npm run test -- x", "npm run test"),
+            ("cargo --version", "cargo"),
+            ("'a b' c", "(ほか)"),
+            ("(実機チェック)", "(ほか)"),
+            ("", "-"),
+        ] {
+            assert_eq!(kind(cmd), want, "{cmd}");
+        }
+    }
+
+    fn records() -> Records {
+        let ended = |at: u64, cmd: &str, ran: u64, exit: Option<i32>| json!({ "t": "ended", "at_ms": at, "cmd": cmd, "weight": "heavy", "waited_ms": 10, "ran_ms": ran, "exit": exit });
+        let flow = |at: u64, ev: Value| json!({ "t": "flow", "at_ms": at, "flow": ev });
+        let run = |at: u64, n: u32| flow(at, json!({ "k": "run", "n": n, "head": "h" }));
+        let review = json!({ "agent": "claude", "tier": "light", "usage": { "total": 50 } });
+        Records {
+            queue: vec![
+                ended(T, "nix flake check -L", 100, Some(0)),
+                ended(T + 1, "nix flake check", 300, Some(1)),
+                ended(T + 2, "nix flake check", 200, None),
+                json!({ "t": "left", "at_ms": T, "cmd": "nix flake check", "weight": "heavy", "waited_ms": 5 }),
+                json!({ "t": "started", "at_ms": T, "cmd": "nix flake check", "weight": "heavy" }),
+                ended(T - 1, "cargo test a", 7, Some(0)),
+            ],
+            tickets: vec![
+                json!({ "t": "created", "at_ms": T - 50, "ticket": { "id": "tk-a" } }),
+                json!({ "t": "moved", "at_ms": T, "id": "tk-a", "moved": { "to": "assigned" } }),
+                json!({ "t": "moved", "at_ms": T + 1, "id": "tk-a", "moved": { "to": "assigned" } }),
+                json!({ "t": "moved", "at_ms": T + 31, "id": "tk-a", "moved": { "to": "done" } }),
+                json!({ "t": "woke", "at_ms": T }),
+            ],
+            questions: vec![
+                json!({ "t": "asked", "at_ms": T, "id": "q-a" }),
+                json!({ "t": "answered", "at_ms": T + 9, "id": "q-a" }),
+                json!({ "t": "asked", "at_ms": T + 1, "id": "q-b" }),
+            ],
+            tasks: vec![vec![
+                json!({ "t": "pr_linked", "at_ms": T - 5, "n": 1, "state": "open" }),
+                json!({ "t": "pr_seen", "at_ms": T + 5, "n": 1, "state": "merged" }),
+                json!({ "t": "pr_seen", "at_ms": T + 6, "n": 1, "state": "merged" }),
+                flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+                run(T, 1),
+                flow(
+                    T + 4,
+                    json!({ "k": "ended", "n": 1, "result": "passed", "next": { "to": "step", "step": "check" } }),
+                ),
+                run(T + 5, 2),
+                flow(
+                    T + 8,
+                    json!({ "k": "ended", "n": 2, "result": "failed", "next": { "to": "step", "step": "impl" } }),
+                ),
+                run(T + 9, 3),
+                flow(
+                    T + 10,
+                    json!({ "k": "ended", "n": 3, "result": "passed", "next": { "to": "step", "step": "check" } }),
+                ),
+                run(T + 11, 4),
+                flow(
+                    T + 12,
+                    json!({ "k": "ended", "n": 4, "result": "failed", "next": { "to": "ask", "reason": "x", "limit": true } }),
+                ),
+                json!({ "t": "answered", "at_ms": T + 13, "then": [
+                    { "t": "flow", "flow": { "k": "passed", "n": 5, "result": "waived", "head": "h", "next": { "to": "step", "step": "eye" } } },
+                ] }),
+                run(T + 14, 6),
+                flow(T + 20, json!({ "k": "reviewed", "n": 6, "review": review, "next": { "to": "finish" } })),
+                // 始め直しても、前の回を数える
+                flow(T + 21, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+            ]],
+        }
+    }
+
+    #[test]
+    fn numbers_are_counted_in_the_period_they_ended() {
+        let r = records();
+        let n = r.period(T, T + 100).numbers;
+        let c = &n.commands[0];
+        assert_eq!((n.commands.len(), c.name.as_str(), c.light), (1, "nix flake check", false));
+        assert_eq!(c.ran, Span { count: 3, median_ms: 200, total_ms: 600 });
+        assert_eq!((c.waited.total_ms, c.known, c.failed, c.left), (35, 2, 1, 1));
+        let step = |name: &str| n.steps.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(step("impl").ran, Span { count: 2, median_ms: 4, total_ms: 5 });
+        let check = step("check");
+        assert_eq!((check.ran.count, check.failed, check.returned, check.waived), (2, 2, 1, 1));
+        assert_eq!((step("eye").tokens, step("eye").ran.total_ms), (50, 6));
+        let one = |ms| Span { count: 1, median_ms: ms, total_ms: ms };
+        assert_eq!((&n.ticket_given, &n.ticket_done, &n.pr_merged), (&one(50), &one(30), &one(10)));
+        assert_eq!((n.asked, &n.answered, n.woke), (2, &one(9), 1));
+        // 前の期間
+        let b = r.period(T - 100, T).numbers;
+        assert_eq!((b.commands.len(), b.commands[0].name.as_str(), b.asked), (1, "cargo test", 0));
+        assert_eq!(b.ticket_given, Span::default());
+    }
+
+    #[test]
+    fn a_line_is_kept_for_every_week() {
+        let dir = std::env::temp_dir().join(format!("garenne-stats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = || -> Vec<Period> {
+            let text = std::fs::read_to_string(dir.join("stats.jsonl")).unwrap();
+            text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        };
+        let next = keep_weekly(&dir, T).unwrap().unwrap();
+        assert_eq!((kept().len(), next > T), (1, true));
+        assert_eq!(keep_weekly(&dir, next - 1).unwrap(), Some(next));
+        assert_eq!(kept().len(), 1);
+        // 3週あいても、週ごとに残す
+        keep_weekly(&dir, next + 15 * DAY).unwrap();
+        let all = kept();
+        assert_eq!(all.len(), 4);
+        assert!(all.windows(2).all(|w| w[0].to_ms == w[1].from_ms));
+        assert!(all.iter().all(|p| p.v == VERSION && p.to_ms - p.from_ms > 6 * DAY));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -149,6 +149,14 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<QueueCmd>,
     },
+    /// 記録から、期間ごとの数字を出す(検査とビルド・ワークフローの段・チケットと PR の流れ・人の待ち)。前の同じ長さの期間と並べる
+    Stats {
+        /// 今までの何日分か
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u32).range(1..=3650))]
+        days: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// 答えを待っていることを一覧する(閉じた PR・片付けると消える変更・止まったワークフロー)
     Asks {
         /// このタスクのものだけ
@@ -940,6 +948,16 @@ async fn run() -> Result<()> {
             let files = garenne::runner::Files { output, input: input.as_deref(), answer: answer.as_deref() };
             return garenne::runner::supervisor_main(files, argv);
         }
+        // 記録を読むだけなので、本体は要らない
+        Cmd::Stats { days, json } => {
+            let r = garenne::stats::report(&data, *days, garenne::routine::now())?;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                garenne::stats::print(&r);
+            }
+            return Ok(());
+        }
         // 本体を使えなくても流す
         Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, argv }), .. } => {
             let ask = garenne::queue::Ask { argv: argv.clone(), weight: *weight, priority: *priority };
@@ -1095,6 +1113,7 @@ async fn run() -> Result<()> {
         | Cmd::Policy { .. }
         | Cmd::Profile { .. }
         | Cmd::StepRun { .. }
+        | Cmd::Stats { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
             // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が
