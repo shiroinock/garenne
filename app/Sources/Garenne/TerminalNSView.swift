@@ -452,17 +452,75 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         super.updateTrackingAreas()
     }
 
+    /// マウスを自分で受けるプログラム(Claude Code など)の中で、押しているリンク。Ghostty は、そこでは ⇧ のあるクリックだけをリンクと
+    /// みるが、⇧ を付けて渡すと選んだ範囲を伸ばすこともあるので、クリックは渡さず、離したときにこちらで開く
+    private var pressedLink: String?
+    /// Ghostty が教えてきた、マウスの下のリンク。`linkUnder` のあいだだけ見る
+    static var overLink: String?
+
     private func mouse(_ state: ghostty_input_mouse_state_e, _ button: ghostty_input_mouse_button_e, _ event: NSEvent) {
         guard let surface else { return }
         mouseMoved(with: event)
-        _ = ghostty_surface_mouse_button(surface, state, button, Self.ghosttyMods(event.modifierFlags))
+        _ = ghostty_surface_mouse_button(surface, state, button, mouseMods(event))
+    }
+
+    /// ⌘ か ⌃ だけを押しているか(リンクを開く。ほかのキーもあれば、選び方を変える操作などなので、そのまま渡す)
+    private func wantsLink(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        return flags == .command || flags == .control
+    }
+
+    private var isCaptured: Bool { surface.map(ghostty_surface_mouse_captured) ?? false }
+
+    /// Ghostty に伝える修飾キー。Ghostty は ⌘ のときにリンクを見るので、⌃ だけのときも ⌘ と伝える(プログラムがマウスを受けていれば、
+    /// ⌃ のままプログラムに届ける)
+    private func mouseMods(_ event: NSEvent) -> ghostty_input_mods_e {
+        Self.ghosttyMods(wantsLink(event) && !isCaptured ? .command : event.modifierFlags)
+    }
+
+    /// マウスの下のリンク。位置を伝えると、Ghostty がその場で探して教えてくる
+    private func linkUnder(_ event: NSEvent) -> String? {
+        // ⇧ は、マウスを受けるプログラムの中でも探させるため。Ghostty は伝えた修飾キーを覚えていてスクロールにも付けるので、終わったらもとに戻す
+        Self.overLink = nil
+        enter(event, Self.ghosttyMods([.command, .shift]))
+        let link = Self.overLink
+        enter(event, Self.ghosttyMods(event.modifierFlags))
+        return link
+    }
+
+    /// マウスを外からいまの場所に入れ直したことにする(Ghostty は、同じところではリンクを探し直さないので)
+    private func enter(_ event: NSEvent, _ mods: ghostty_input_mods_e) {
+        guard let surface else { return }
+        let pos = convert(event.locationInWindow, from: nil)
+        ghostty_surface_mouse_pos(surface, -1, -1, mods)
+        ghostty_surface_mouse_pos(surface, pos.x, frame.height - pos.y, mods)
+    }
+
+    /// リンクを開く。開けないものなら false
+    private func openLink(_ link: String, dry: Bool = false) -> Bool {
+        if let url = WebLink.url(link) {
+            if !dry { WebLink.open(url) }
+        } else if FileLink.isFile(link) {
+            if !dry { onOpenFile?(link) }
+        } else { return false }
+        return true
     }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        // 開けないリンクのクリックは、ふつうのクリックとして渡す
+        pressedLink = wantsLink(event) && isCaptured ? linkUnder(event).flatMap { openLink($0, dry: true) ? $0 : nil } : nil
+        if pressedLink != nil { return }
+        // マウスを置いてから ⌃ を押したときは、Ghostty はまだリンクを探していない
+        if wantsLink(event), !isCaptured { enter(event, mouseMods(event)) }
         mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, event)
     }
-    override func mouseUp(with event: NSEvent) { mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event) }
+    override func mouseUp(with event: NSEvent) {
+        guard let link = pressedLink else { return mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event) }
+        pressedLink = nil
+        // 押したところから離れていたら、やめたとみる
+        if linkUnder(event) == link { _ = openLink(link) }
+    }
     override func rightMouseDown(with event: NSEvent) { mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT, event) }
     override func rightMouseUp(with event: NSEvent) { mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_RIGHT, event) }
     override func otherMouseDown(with event: NSEvent) {
@@ -474,9 +532,9 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
 
     override func mouseMoved(with event: NSEvent) {
-        guard let surface else { return }
+        guard let surface, pressedLink == nil else { return }
         let pos = convert(event.locationInWindow, from: nil)
-        ghostty_surface_mouse_pos(surface, pos.x, frame.height - pos.y, Self.ghosttyMods(event.modifierFlags))
+        ghostty_surface_mouse_pos(surface, pos.x, frame.height - pos.y, mouseMods(event))
     }
     override func mouseDragged(with event: NSEvent) { mouseMoved(with: event) }
     override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
