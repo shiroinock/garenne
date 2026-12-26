@@ -517,6 +517,7 @@ fn a_review_waits_for_judgements_and_a_human_can_go_on_at_the_limit() {
     l.crash_and_restart();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(task_json(&l, &id)["flow"]["runs"].as_array().unwrap().len(), 2);
+    assert!(!ok(&l.cli(&["task", "show", &id])).contains("落ちた"));
     assert!(err(flow(&l, &["judge", "2", "--accept", "1"])).contains("重い指摘 2 の判定が無い"));
     assert!(err(flow(&l, &["judge", "2", "--accept", "1", "--reject", "2"])).contains("理由"));
     assert!(err(flow(&l, &["judge", "1", "--accept", "1,2"])).contains("判定を待っていない"));
