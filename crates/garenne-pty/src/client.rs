@@ -225,19 +225,22 @@ pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
             }
             // 前と同じ大きさでつなぎ直すと、SIGWINCH だけでは描き直さない TUI がある(Claude Code)。流し直しだけでは画面が
             // 崩れるので、高さを一瞬だけ1行縮めて戻し、全体を描き直させる。立てたばかりの端末は大きさが落ち着いていないので、
-            // 少し待ってからにする
-            if tty {
-                tokio::time::sleep(REDRAW_AFTER).await;
-                let (c, r) = terminal_size();
-                if r > 1 {
-                    if send(c, r - 1).await.is_err() {
+            // 少し待ってからにする。あいだに本当に大きさが変わったら、待たずに届ける
+            let steps: &[(Duration, u16)] = if tty { &[(REDRAW_AFTER, 1), (REDRAW_HOLD, 0)] } else { &[] };
+            for &(wait, less) in steps {
+                let until = tokio::time::Instant::now() + wait;
+                loop {
+                    let (less, last) = tokio::select! {
+                        _ = tokio::time::sleep_until(until) => (less, true),
+                        w = winch.recv() => if w.is_some() { (0, false) } else { return },
+                    };
+                    let (c, r) = terminal_size();
+                    if send(c, r.saturating_sub(less).max(1)).await.is_err() {
                         return;
                     }
-                    tokio::time::sleep(REDRAW_HOLD).await;
-                }
-                let (c, r) = terminal_size();
-                if send(c, r).await.is_err() {
-                    return;
+                    if last {
+                        break;
+                    }
                 }
             }
             while winch.recv().await.is_some() {
