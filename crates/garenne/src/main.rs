@@ -130,6 +130,15 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ticket_cmd::TicketCmd,
     },
+    /// 重い処理(ビルド・試験・検査)の列。何も付けなければ、動いているものと待っているものを出す。流すのは
+    /// `garenne queue run -- <コマンド>`
+    #[command(args_conflicts_with_subcommands = true)]
+    Queue {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: Option<QueueCmd>,
+    },
     /// 答えを待っていることを一覧する(閉じた PR・片付けると消える変更・止まったワークフロー)
     Asks {
         /// このタスクのものだけ
@@ -247,6 +256,22 @@ enum Cmd {
         answer: Option<std::path::PathBuf>,
         #[arg(last = true, required = true)]
         argv: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum QueueCmd {
+    /// 順番を待ってからコマンドを流す。出力・終了コード・Ctrl-C は、そのまま流したときと同じ。待つときだけ、標準エラーに
+    /// そう出す。本体を使えなければ、一言出して、並ばずに流す
+    Run {
+        /// heavy(ビルド、試験や検査の全部。1つずつ)か light(試験を1つ2つ、など。並べて流す)
+        #[arg(long, value_enum, default_value = "heavy")]
+        weight: garenne::queue::Weight,
+        /// merge(マージ待ちの検査)・normal・trial(試しの確認)の順に流す。長く待ったものは、追い越されなくなる
+        #[arg(long, value_enum, default_value = "normal")]
+        priority: garenne::queue::Priority,
+        #[arg(last = true, required = true)]
+        argv: Vec<std::ffi::OsString>,
     },
 }
 
@@ -905,6 +930,11 @@ async fn run() -> Result<()> {
             let files = garenne::runner::Files { output, input: input.as_deref(), answer: answer.as_deref() };
             return garenne::runner::supervisor_main(files, argv);
         }
+        // 本体を使えなくても流す
+        Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, argv }), .. } => {
+            let ask = garenne::queue::Ask { argv: argv.clone(), weight: *weight, priority: *priority };
+            return garenne::queue::run(&sock, &data, ask).await;
+        }
         Cmd::ShellSetup { current } => {
             let exe = std::env::current_exe()?;
             // 今のものにできなくても、ペインのラッパーは用意する(画面は、失敗するとシェルに何も足さないので)
@@ -1235,6 +1265,16 @@ async fn run() -> Result<()> {
         }
         Cmd::Task { cmd } => task_cmd(&sock, cmd).await,
         Cmd::Ticket { cmd } => ticket_cmd::run(&sock, cmd).await,
+        Cmd::Queue { json, .. } => {
+            let (res, _) = client::request(&sock, Op::Queue).await?;
+            let q = res.queue.context("本体が列の様子を返さなかった")?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&q)?);
+            } else {
+                garenne::queue::print(&q);
+            }
+            Ok(())
+        }
         Cmd::Asks { task, json } => {
             if let Some(id) = &task {
                 client::request(&sock, Op::Task { id: id.clone() }).await?;

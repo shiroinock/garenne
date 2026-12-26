@@ -194,6 +194,8 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Withdraw { .. }
         | Op::Reply { .. }
         | Op::Asks
+        | Op::Queue
+        | Op::QueueRun { .. }
         | Op::Decisions { .. }
         | Op::Ticket { .. }
         | Op::Start { .. }

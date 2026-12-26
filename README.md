@@ -226,6 +226,28 @@ garenne ticket cancel tk-a1b2c3         # 取りやめる
   - 起こした時刻ときっかけは、`tickets.jsonl` に `woke` の行で残る。日ごとの回数は `jq -r 'select(.t=="woke") | .at_ms/1000 | strflocaltime("%F")' tickets.jsonl | uniq -c` で数えられる。
 - **記録:** `<データの置き場>/tickets.jsonl` に追記する。
 
+### 重い処理の列
+
+ビルドや試験が重なって Mac が重くならないよう、同時に流す量を決め、順番を待たせる。
+
+```sh
+garenne queue run -- nix flake check                      # 順番を待ってから流す
+garenne queue run --priority merge -- nix flake check     # マージ待ちの検査は先に
+garenne queue run --weight light -- cargo test one_test   # 軽いものは、並べて流す
+garenne queue                                             # 動いているもの・待っているものと、見込み(--json も)
+```
+
+- **流し方:** 順番が来ると、`queue run` は自分をそのコマンドに置き換える。出力・終了コード・Ctrl-C は、そのまま流したときと同じ。待つときだけ、標準エラーに1行出す。本体につなげない・本体が古いときは、一言出して並ばずに流す。
+- **量:** 重いもの(既定)は 1 つ、軽いものは 2 つまで。別々に数える。`$XDG_CONFIG_HOME/garenne/queue.toml` の `heavy = 1`・`light = 2` で変える。
+- **順番:** `merge`(マージ待ちの検査)・`normal`(既定)・`trial`(試しの確認)の順。同じ中なら来た順。1段の差は 20 分早く来たのと同じに数えるので、長く待ったものは追い越されなくなる。
+- **頼んだ側が終わったら:** 待っているものは列から外れ、流しているものは本体が止める(止まったと気付くまで数秒かかる)。流しているコマンドの中から `queue run` を呼ぶと、並ばずに流す。
+- **本体を立て直したら:** 流しているものの枠はそのまま残り、待っているものは元の順番で並び直す。
+- **記録:** `<データの置き場>/queue.jsonl` に、待った長さと流した長さが残る(終了コードは残らない)。タスクごとの待ち時間の合計(分)は、次で出せる。
+
+  ```sh
+  jq -rs 'map(select(.t=="ended")) | group_by(.task)[] | [.[0].task // "-", length, (map(.waited_ms)|add/60000|round)] | @tsv' queue.jsonl
+  ```
+
 ### プロファイル(重さの段階からエージェントとモデルを引く)
 
 ワークフローのエージェントの段には、エージェントの名前でなく、重さの段階(`light`・`standard`・`heavy`)を書く。段階をどのエージェントのどのモデルに当てるかは、`$XDG_CONFIG_HOME/garenne/profiles.toml`(`~/.config/garenne/profiles.toml`)に書く。無ければプロファイルを使わない。

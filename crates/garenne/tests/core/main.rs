@@ -9,6 +9,7 @@ mod inbox;
 mod lifecycle;
 mod policy;
 mod profile;
+mod queue;
 mod roles;
 mod sessions;
 mod tasks;

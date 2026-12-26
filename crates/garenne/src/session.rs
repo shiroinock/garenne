@@ -705,6 +705,7 @@ pub fn clean_env(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> 
                 && !AGENT_VARS.contains(&k)
                 && k != crate::process::MARK_ENV
                 && k != garenne_pty::STEP_SOCKS_ENV
+                && k != crate::queue::HELD_ENV
                 && !k.starts_with("CODEX_SANDBOX")
         })
         .map(|(k, v)| (k.clone(), v.clone()))

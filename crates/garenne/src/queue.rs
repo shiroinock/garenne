@@ -1,0 +1,665 @@
+//! 重い処理(ビルド・試験・検査)の列。この Mac で同時に流す量を決め、待つものに順番を付ける。
+//!
+//! `garenne queue run` は、順番が来ると自分をそのコマンドに置き換える(exec)。本体は、そのプロセス(PID と立った時刻)が
+//! いなくなったら枠を空ける。流し始めと終わりを `<データの置き場>/queue.jsonl` に追記し、本体が立ち上がるときに読み直す
+//! (流しているものの枠を戻すため。待っているものは、呼び手が元の順番でつなぎ直す)。
+
+use crate::process::proc_gone;
+use crate::store::{append_json, now_ms, read_repaired};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use tokio::sync::oneshot;
+
+const LINE_VERSION: u32 = 1;
+
+/// 流すコマンドに渡す印:列の枠をもう持っている(値は、枠を出した本体のソケット)。中から `queue run` を呼んでも、自分を
+/// 待って止まらないように
+pub const HELD_ENV: &str = "GARENNE_QUEUE_HELD";
+
+/// 優先度の1段の差を、これだけ早く来たのと同じに数える(長く待ったものが、いつまでも追い越されないように)
+const STEP_MS: u64 = 20 * 60 * 1000;
+
+/// 見込みに使う、前に流した長さの数
+const PAST: usize = 5;
+
+/// 重さ。重さごとに、同時に流す数が決まっている
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Weight {
+    /// 重い(ビルド・試験や検査の全部)
+    Heavy,
+    /// 軽い(試験を1つ2つ、など)
+    Light,
+}
+
+impl Weight {
+    pub fn label(self) -> &'static str {
+        match self {
+            Weight::Heavy => "重い",
+            Weight::Light => "軽い",
+        }
+    }
+}
+
+/// 優先度(先に流す順)
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    /// マージ待ちの検査
+    Merge,
+    Normal,
+    /// 試しの確認
+    Trial,
+}
+
+impl Priority {
+    pub fn label(self) -> &'static str {
+        match self {
+            Priority::Merge => "マージ待ち",
+            Priority::Normal => "ふつう",
+            Priority::Trial => "試し",
+        }
+    }
+}
+
+/// 同時に流す数(`$XDG_CONFIG_HOME/garenne/queue.toml`)
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    pub heavy: usize,
+    pub light: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { heavy: 1, light: 2 }
+    }
+}
+
+impl Limits {
+    fn of(&self, w: Weight) -> usize {
+        match w {
+            Weight::Heavy => self.heavy,
+            Weight::Light => self.light,
+        }
+    }
+
+    /// 設定を読む。読めなければ既定の数にし、そのわけも返す(設定の間違いで、仕事を止めないように)
+    pub fn load() -> (Limits, Option<String>) {
+        let Some(p) = crate::config_dir().map(|d| d.join("queue.toml")) else { return Default::default() };
+        let read = || -> Result<Limits> {
+            let Some(text) = crate::read_setting(&p)? else { return Ok(Limits::default()) };
+            Self::parse(&text)
+        };
+        match read() {
+            Ok(l) => (l, None),
+            Err(e) => (Limits::default(), Some(format!("{} が使えないので、既定の数で流す: {e:#}", p.display()))),
+        }
+    }
+
+    fn parse(text: &str) -> Result<Limits> {
+        let l: Limits = toml::from_str(text)?;
+        if l.heavy == 0 || l.light == 0 {
+            bail!("heavy と light は 1 以上にする");
+        }
+        Ok(l)
+    }
+}
+
+/// 列に入れたもの
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Job {
+    pub id: u64,
+    /// 頼んだセッション(人なら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// リポジトリ(タスクの外なら作業フォルダ)。前に流した長さを、同じ所の同じコマンドから引く
+    pub place: String,
+    pub cmd: String,
+    pub weight: Weight,
+    pub priority: Priority,
+    pub queued_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    /// 流しているプロセスの PID と立った時刻
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc: Option<(u32, u64)>,
+}
+
+impl Job {
+    /// 小さいものから流す
+    fn turn(&self) -> (u64, u64) {
+        (self.queued_ms.saturating_add(self.priority as u64 * STEP_MS), self.id)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Line {
+    v: u32,
+    at_ms: u64,
+    #[serde(flatten)]
+    ev: Event,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum Event {
+    Started(Job),
+    /// 終わった。`waited_ms` は待った長さ、`ran_ms` は流した長さ(本体のいないあいだに終わったものは、分からないので無い)
+    Ended {
+        #[serde(flatten)]
+        job: Job,
+        waited_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ran_ms: Option<u64>,
+    },
+}
+
+/// 列の様子
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct QueueView {
+    pub running: Vec<JobView>,
+    /// 流す順
+    pub waiting: Vec<JobView>,
+    /// 重いもの・軽いものを、同時に流す数
+    pub heavy: usize,
+    pub light: usize,
+    /// 設定が使えない、など
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct JobView {
+    #[serde(flatten)]
+    pub job: Job,
+    /// タスクの題
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 頼んだセッションの役
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<crate::session::Role>,
+    /// 前に流した長さ(近い何回かの真ん中)。初めてなら無い
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usual_ms: Option<u64>,
+    /// 流し始めるまでの見込み(待っているものだけ。前にいるものの長さが分からなければ無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_ms: Option<u64>,
+}
+
+pub struct Queue {
+    path: PathBuf,
+    next: u64,
+    /// 待っているものと、順番が来たと伝える口
+    waiting: Vec<(Job, oneshot::Sender<()>)>,
+    running: Vec<Job>,
+    past: HashMap<(String, String), VecDeque<u64>>,
+}
+
+impl Queue {
+    /// 記録を読む。本体のいないあいだに終わったものは、終わったと書く
+    pub fn load(data_dir: &Path) -> Result<Self> {
+        let path = data_dir.join("queue.jsonl");
+        let mut q = Queue { path, next: 1, waiting: Vec::new(), running: Vec::new(), past: HashMap::new() };
+        let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
+        for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
+            match serde_json::from_slice::<Line>(raw) {
+                Ok(l) if l.v == LINE_VERSION => q.apply(l.ev),
+                Ok(l) => eprintln!("garenne: {} の {} 行目は版が違うので飛ばす: {}", q.path.display(), i + 1, l.v),
+                Err(e) => eprintln!("garenne: {} の {} 行目を飛ばす: {e}", q.path.display(), i + 1),
+            }
+        }
+        let gone = |j: &&Job| j.proc.is_none_or(|(pid, start)| proc_gone(pid, start));
+        for id in q.running.iter().filter(gone).map(|j| j.id).collect::<Vec<_>>() {
+            q.end(id, None);
+        }
+        Ok(q)
+    }
+
+    fn apply(&mut self, ev: Event) {
+        match ev {
+            Event::Started(job) => {
+                self.next = self.next.max(job.id + 1);
+                self.running.push(job);
+            }
+            Event::Ended { job, ran_ms, .. } => {
+                self.running.retain(|j| j.id != job.id);
+                if let Some(ms) = ran_ms {
+                    let past = self.past.entry((job.place, job.cmd)).or_default();
+                    past.push_back(ms);
+                    if past.len() > PAST {
+                        past.pop_front();
+                    }
+                }
+            }
+        }
+    }
+
+    /// 記録して、メモリの姿に当てる。書けなくても列は進める(仕事を止めないように)
+    fn record(&mut self, ev: Event) {
+        let line = Line { v: LINE_VERSION, at_ms: now_ms(), ev };
+        if let Err(e) = append_json(&self.path, &line) {
+            eprintln!("garenne: 列の記録を書けない: {e:#}");
+        }
+        self.apply(line.ev);
+    }
+
+    /// 列に入れる。`job` の `id` はここで決める。返す口に、順番が来たら届く
+    pub fn add(&mut self, mut job: Job) -> (u64, oneshot::Receiver<()>) {
+        // 順番が来たと伝える前に本体が入れ替わったものは、同じプロセスが並び直す。流し始めたことにした枠を戻す
+        for id in
+            self.running.iter().filter(|j| j.proc.is_some() && j.proc == job.proc).map(|j| j.id).collect::<Vec<_>>()
+        {
+            self.end(id, None);
+        }
+        job.id = self.next;
+        self.next += 1;
+        let (tx, rx) = oneshot::channel();
+        let id = job.id;
+        self.waiting.push((job, tx));
+        self.waiting.sort_by_key(|(j, _)| j.turn());
+        (id, rx)
+    }
+
+    /// 待つのをやめたものを外す
+    pub fn leave(&mut self, id: u64) {
+        self.waiting.retain(|(j, _)| j.id != id);
+    }
+
+    /// セッション `by` の頼んだ、待っているものを全部外す(待っている側には、口が閉じて伝わる)
+    pub fn leave_all(&mut self, by: &str) {
+        self.waiting.retain(|(j, _)| j.by.as_deref() != Some(by));
+    }
+
+    /// 枠の空いているだけ流し始め、流し始めたものを返す
+    pub fn start_ready(&mut self, limits: Limits) -> Vec<Job> {
+        let mut started = Vec::new();
+        while let Some(i) = self
+            .waiting
+            .iter()
+            .position(|(j, _)| self.running.iter().filter(|r| r.weight == j.weight).count() < limits.of(j.weight))
+        {
+            let (mut job, tx) = self.waiting.remove(i);
+            // もう待っていない
+            if tx.is_closed() {
+                continue;
+            }
+            job.started_ms = Some(now_ms());
+            self.record(Event::Started(job.clone()));
+            let _ = tx.send(());
+            started.push(job);
+        }
+        started
+    }
+
+    /// 流していたものが終わった
+    pub fn finish(&mut self, id: u64) {
+        self.end(id, Some(now_ms()));
+    }
+
+    fn end(&mut self, id: u64, now: Option<u64>) {
+        let Some(job) = self.running.iter().find(|j| j.id == id).cloned() else { return };
+        let started = job.started_ms.unwrap_or(job.queued_ms);
+        self.record(Event::Ended {
+            waited_ms: started.saturating_sub(job.queued_ms),
+            ran_ms: now.map(|n| n.saturating_sub(started)),
+            job,
+        });
+    }
+
+    pub fn running(&self) -> &[Job] {
+        &self.running
+    }
+
+    fn usual(&self, j: &Job) -> Option<u64> {
+        let mut past: Vec<u64> = self.past.get(&(j.place.clone(), j.cmd.clone()))?.iter().copied().collect();
+        past.sort_unstable();
+        past.get(past.len() / 2).copied()
+    }
+
+    /// 今の様子(題と役は、呼び手が入れる)
+    pub fn view(&self, limits: Limits, warning: Option<String>) -> QueueView {
+        let now = now_ms();
+        let show = |job: &Job, eta_ms| JobView {
+            job: job.clone(),
+            title: None,
+            role: None,
+            usual_ms: self.usual(job),
+            eta_ms,
+        };
+        // 枠ごとの、空くまでの見込み(分からなければ None)
+        let mut lanes: HashMap<bool, Vec<Option<u64>>> = HashMap::new();
+        for w in [Weight::Heavy, Weight::Light] {
+            let mut v: Vec<Option<u64>> = self
+                .running
+                .iter()
+                .filter(|j| j.weight == w)
+                .map(|j| Some(self.usual(j)?.saturating_sub(now.saturating_sub(j.started_ms?))))
+                .collect();
+            // 数を減らしたあとは、流しているものが枠より多いことがある
+            v.resize(v.len().max(limits.of(w)), Some(0));
+            lanes.insert(w == Weight::Heavy, v);
+        }
+        let waiting = self
+            .waiting
+            .iter()
+            .map(|(j, _)| {
+                let lane = lanes.get_mut(&(j.weight == Weight::Heavy)).and_then(|v| {
+                    // 見込みの分かる、いちばん早く空く枠
+                    v.iter_mut().min_by_key(|l| l.unwrap_or(u64::MAX))
+                });
+                let eta = lane.and_then(|l| {
+                    let at = *l;
+                    *l = at.zip(self.usual(j)).map(|(a, u)| a + u);
+                    at
+                });
+                show(j, eta)
+            })
+            .collect();
+        QueueView {
+            running: self.running.iter().map(|j| show(j, None)).collect(),
+            waiting,
+            heavy: limits.heavy,
+            light: limits.light,
+            warning,
+        }
+    }
+}
+
+/// 引数の並びを、シェルに貼れる1行にする
+pub fn command_line(argv: &[String]) -> String {
+    let safe = |a: &str| {
+        !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=@%+,#~".contains(&b)) && a != "~"
+    };
+    let quoted = argv.iter().map(|a| if safe(a) { a.clone() } else { format!("'{}'", a.replace('\'', "'\\''")) });
+    quoted.collect::<Vec<_>>().join(" ")
+}
+
+/// 長さを、人の読む形にする
+pub fn length(ms: u64) -> String {
+    let s = ms / 1000;
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, 0, s) => format!("{s}秒"),
+        (0, m, s) if m < 10 => format!("{m}分{s:02}秒"),
+        (0, m, _) => format!("{m}分"),
+        (h, m, _) => format!("{h}時間{m:02}分"),
+    }
+}
+
+/// 順番を待つ頼み
+pub struct Ask {
+    pub argv: Vec<std::ffi::OsString>,
+    pub weight: Weight,
+    pub priority: Priority,
+}
+
+/// `garenne queue run`:順番を待ち、自分を `argv` に置き換える。戻るのは、流せなかったときだけ。列を使えなければ、
+/// 一言出してそのまま流す
+pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let (bin, args) = ask.argv.split_first().context("流すコマンドが無い")?;
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args(args);
+    // もう枠を持っているものの中なら、並ばない
+    if std::env::var_os(HELD_ENV).is_none_or(|s| s != sock.as_os_str()) {
+        if let Some(why) = wait_turn(sock, data, &ask).await? {
+            eprintln!("garenne: 重い処理の列を使えないので、並ばずに流す({})", crate::visible_line(&why));
+        }
+        cmd.env(HELD_ENV, sock);
+    }
+    let e = cmd.exec();
+    eprintln!("garenne: {} を流せない: {e}", crate::visible_line(&bin.to_string_lossy()));
+    // シェルと同じ終了コード
+    std::process::exit(if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 });
+}
+
+/// 順番を待つ。列を使えなければ、そのわけを返す
+async fn wait_turn(sock: &Path, data: &Path, ask: &Ask) -> Result<Option<String>> {
+    use crate::client;
+    use std::time::Duration;
+    use tokio::io::AsyncBufReadExt;
+    use tokio::time::{Instant, sleep, timeout};
+    let queued_ms = now_ms();
+    let op = || crate::proto::Op::QueueRun {
+        cmd: command_line(&ask.argv.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()),
+        cwd: std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
+        task: std::env::var(crate::task::TASK_ENV).ok().filter(|t| !t.is_empty()),
+        weight: ask.weight,
+        priority: ask.priority,
+        queued_ms,
+    };
+    if let Err(e) = client::ensure_server(sock, data).await {
+        return Ok(Some(format!("{e:#}")));
+    }
+    // 本体が入れ替わっているあいだは、つながらなくても待つ
+    let mut swapping: Option<Instant> = None;
+    let mut told = false;
+    loop {
+        let got = match timeout(Duration::from_secs(10), client::request(sock, op())).await {
+            Ok(r) => r,
+            Err(_) => Err(anyhow::anyhow!("本体が答えない")),
+        };
+        let (res, mut stream) = match got {
+            Ok(x) => x,
+            Err(e) => {
+                let why = format!("{e:#}");
+                if why.contains(crate::server::STOPPING) {
+                    swapping.get_or_insert_with(Instant::now);
+                }
+                match swapping {
+                    Some(at) if at.elapsed() < Duration::from_secs(60) => {
+                        // 誰も立て直さなければ、自分で立てる
+                        if at.elapsed() > Duration::from_secs(10) {
+                            let _ = client::ensure_server(sock, data).await;
+                        }
+                        sleep(Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    _ => return Ok(Some(why)),
+                }
+            }
+        };
+        let mut line = String::new();
+        let mut next = std::pin::pin!(stream.read_line(&mut line));
+        let read = match timeout(Duration::from_millis(500), &mut next).await {
+            Ok(r) => r,
+            Err(_) => {
+                if !told {
+                    told = true;
+                    tell_waiting(&res);
+                }
+                next.await
+            }
+        };
+        if read.unwrap_or(0) == 0 {
+            // 本体が入れ替わった。元の順番で並び直す
+            swapping = Some(Instant::now());
+            sleep(Duration::from_millis(500)).await;
+            continue;
+        }
+        let go: crate::proto::Response = serde_json::from_str(&line).context("本体の答えが読めない")?;
+        if !go.ok {
+            bail!("{}", go.error.unwrap_or_default());
+        }
+        if told {
+            eprintln!("garenne: 順番が来たので流す({}待った)", length(now_ms().saturating_sub(queued_ms)));
+        }
+        return Ok(None);
+    }
+}
+
+fn tell_waiting(res: &crate::proto::Response) {
+    let Some((q, me)) = res.queue.as_ref().zip(res.queued) else { return };
+    let Some(i) = q.waiting.iter().position(|j| j.job.id == me) else { return };
+    let same = |j: &&JobView| j.job.weight == q.waiting[i].job.weight;
+    let eta = q.waiting[i].eta_ms.map(|ms| format!("。あと{}くらい", length(ms))).unwrap_or_default();
+    eprintln!(
+        "garenne: 重い処理の列で待つ({}ものが、動いている {} 件・前に {} 件{eta})。様子は `garenne queue` で見る",
+        q.waiting[i].job.weight.label(),
+        q.running.iter().filter(same).count(),
+        q.waiting[..i].iter().filter(same).count(),
+    );
+}
+
+/// `garenne queue` の出力
+pub fn print(q: &QueueView) {
+    let who = |j: &JobView| match (&j.title, j.role, &j.job.by) {
+        (Some(t), ..) => format!("タスク「{}」", crate::visible_line(t)),
+        (None, Some(crate::session::Role::Desk), _) => "窓口".into(),
+        (None, _, Some(_)) => "タスクの外のセッション".into(),
+        (None, _, None) => "人".into(),
+    };
+    let what = |j: &JobView| {
+        let cmd = crate::visible_line(&j.job.cmd);
+        let cut: String = cmd.chars().take(100).collect();
+        if cut.len() < cmd.len() { format!("{cut}…") } else { cut }
+    };
+    let now = now_ms();
+    let since = |at: u64| length(now.saturating_sub(at));
+    println!("動いているもの({}。重いものは {} つ、軽いものは {} つまで)", q.running.len(), q.heavy, q.light);
+    for j in &q.running {
+        let usual = j.usual_ms.map(|ms| format!("(いつもは{})", length(ms))).unwrap_or_default();
+        let ran = since(j.job.started_ms.unwrap_or(now));
+        println!("  {}\t{ran}{usual}\t{}\t{}", j.job.weight.label(), who(j), what(j));
+    }
+    println!("待っているもの({}。流す順)", q.waiting.len());
+    for j in &q.waiting {
+        let eta = j.eta_ms.map(|ms| format!("(あと{}くらい)", length(ms))).unwrap_or_default();
+        let kind = format!("{}・{}", j.job.weight.label(), j.job.priority.label());
+        println!("  {kind}\t{}待った{eta}\t{}\t{}", since(j.job.queued_ms), who(j), what(j));
+    }
+    if let Some(w) = &q.warning {
+        eprintln!("garenne: 注意:{}", crate::visible(w));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(name: &str) -> (Queue, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("garenne-queue-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (Queue::load(&dir).unwrap(), dir)
+    }
+
+    fn job(cmd: &str, weight: Weight, priority: Priority, queued_ms: u64) -> Job {
+        Job {
+            id: 0,
+            by: None,
+            task: None,
+            place: "/r".into(),
+            cmd: cmd.into(),
+            weight,
+            priority,
+            queued_ms,
+            started_ms: None,
+            proc: None,
+        }
+    }
+
+    fn names(jobs: &[Job]) -> Vec<&str> {
+        jobs.iter().map(|j| j.cmd.as_str()).collect()
+    }
+
+    #[test]
+    fn heavy_ones_run_one_at_a_time_in_order_of_priority_and_arrival() {
+        use Priority::*;
+        let (mut q, dir) = queue("order");
+        let min = 60 * 1000;
+        let mut keep = Vec::new();
+        for (cmd, w, p, at) in [
+            ("first", Weight::Heavy, Normal, 0),
+            ("trial", Weight::Heavy, Trial, 0),
+            ("normal", Weight::Heavy, Normal, min),
+            ("merge", Weight::Heavy, Merge, 2 * min),
+            // 長く待った試しのもの(40 分より前)は、あとから来たマージ待ちに追い越されない
+            ("late-merge", Weight::Heavy, Merge, 41 * min),
+            ("light-1", Weight::Light, Trial, 0),
+            ("light-2", Weight::Light, Normal, min),
+            ("light-3", Weight::Light, Normal, 2 * min),
+        ] {
+            keep.push(q.add(job(cmd, w, p, at)));
+            if cmd == "first" {
+                assert_eq!(names(&q.start_ready(Limits::default())), ["first"]);
+            }
+        }
+        // 軽いものは、重いものと別に、2つまで並ぶ
+        let light = q.start_ready(Limits::default());
+        assert_eq!(names(&light), ["light-2", "light-3"]);
+        // 待つのをやめたものは飛ばす
+        let left = keep.iter().find(|(id, _)| *id == 3).unwrap().0;
+        q.leave(left);
+        let mut order = Vec::new();
+        for _ in 0..3 {
+            let id = q.running().iter().find(|j| j.weight == Weight::Heavy).unwrap().id;
+            q.finish(id);
+            order.extend(q.start_ready(Limits::default()).into_iter().map(|j| j.cmd));
+        }
+        assert_eq!(order, ["merge", "trial", "late-merge"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_was_running_is_kept_over_a_restart_and_lengths_are_learned() {
+        let (mut q, dir) = queue("restart");
+        let me = std::process::id();
+        let proc = Some((me, crate::process::process_start(me).unwrap()));
+        let two = Limits { heavy: 3, light: 1 };
+        let mut keep = Vec::new();
+        for (cmd, proc) in [("alive", proc), ("dead", Some((me, 1))), ("done", None)] {
+            keep.push(q.add(Job { proc, ..job(cmd, Weight::Heavy, Priority::Normal, now_ms()) }));
+        }
+        let ids: Vec<u64> = q.start_ready(two).iter().map(|j| j.id).collect();
+        q.finish(ids[2]);
+        let mut q = Queue::load(&dir).unwrap();
+        assert_eq!(names(q.running()), ["alive"]);
+        // 終わりを見たものだけ、長さを覚えている
+        let known = |q: &Queue, cmd| q.usual(&job(cmd, Weight::Heavy, Priority::Normal, 0)).is_some();
+        assert_eq!([known(&q, "done"), known(&q, "dead")], [true, false]);
+        // 流し始めたと伝わらなかったものが並び直したら、前の枠を戻す
+        let (_, _rx) = q.add(Job { proc, ..job("alive", Weight::Heavy, Priority::Normal, 0) });
+        assert!(q.running().is_empty());
+        assert_eq!(names(&q.start_ready(Limits::default())), ["alive"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_wait_is_estimated_from_past_lengths() {
+        let (mut q, dir) = queue("eta");
+        for ms in [1000, 600_000, 500_000] {
+            let j = Job { started_ms: Some(0), ..job("a", Weight::Heavy, Priority::Normal, 0) };
+            q.apply(Event::Ended { job: j, waited_ms: 0, ran_ms: Some(ms) });
+        }
+        let _a = q.add(job("a", Weight::Heavy, Priority::Normal, 0));
+        q.start_ready(Limits::default());
+        let _b = q.add(job("a", Weight::Heavy, Priority::Normal, 1));
+        let _c = q.add(job("new", Weight::Heavy, Priority::Normal, 2));
+        let _d = q.add(job("a", Weight::Heavy, Priority::Normal, 3));
+        let v = q.view(Limits::default(), None);
+        assert_eq!(v.running[0].usual_ms, Some(500_000));
+        let eta: Vec<_> = v.waiting.iter().map(|j| j.eta_ms).collect();
+        assert!(eta[0].is_some_and(|ms| (490_000..=500_000).contains(&ms)), "{eta:?}");
+        assert!(eta[1].is_some_and(|ms| (990_000..=1_000_000).contains(&ms)), "{eta:?}");
+        // 前に、初めて流すものがいる
+        assert_eq!(eta[2], None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn settings_and_words() {
+        assert_eq!(Limits::parse("light = 4").unwrap(), Limits { heavy: 1, light: 4 });
+        for bad in ["heavy = 0", "havy = 2", "heavy = -1"] {
+            assert!(Limits::parse(bad).is_err(), "{bad}");
+        }
+        let argv: Vec<String> = ["sh", "-c", "echo 'a' b", ""].map(Into::into).into();
+        assert_eq!(command_line(&argv), r"sh -c 'echo '\''a'\'' b' ''");
+        let shown = [5_000, 65_000, 660_000, 3_900_000].map(length);
+        assert_eq!(shown, ["5秒", "1分05秒", "11分", "1時間05分"]);
+    }
+}

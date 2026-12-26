@@ -1,0 +1,169 @@
+//! 重い処理の列(`garenne queue`)への頼み:並ぶ・流し始める・終わりを見る・一覧する。
+
+use super::*;
+use crate::queue::{Job, Limits, Queue, QueueView};
+
+/// 流しているものが終わったかを見る間
+const LOOK: Duration = Duration::from_millis(200);
+
+/// 頼んだセッションが動いているかを見る間。続けて2回いなければ、終わったとみなす
+const LOOK_ASKER: Duration = Duration::from_secs(3);
+
+const ASKER_ENDED: &str = "頼んだセッションが終わったので、列から外した";
+
+async fn with_queue<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut Queue) -> T + Send + 'static,
+) -> Result<T> {
+    let c = core.clone();
+    Ok(tokio::task::spawn_blocking(move || f(&mut c.heavy_queue.lock().unwrap_or_else(|e| e.into_inner()))).await?)
+}
+
+/// 枠の空いているだけ流し始める
+async fn pump(core: &Arc<Core>) {
+    // 終わろうとしているなら始めない(待っているものは、次の本体に並び直す)
+    if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let started = with_queue(core, |q| q.start_ready(Limits::load().0)).await.unwrap_or_default();
+    for job in started {
+        watch_job(core, job);
+    }
+}
+
+/// 前の本体が流し始めて、まだ動いているものの終わりを見る
+pub(super) fn watch_running(core: &Arc<Core>) {
+    let running = core.heavy_queue.lock().unwrap_or_else(|e| e.into_inner()).running().to_vec();
+    for job in running {
+        watch_job(core, job);
+    }
+}
+
+/// 流しているものが終わったら、枠を空けて次を流す。頼んだセッションが先に終わったら、流しているものも止める
+fn watch_job(core: &Arc<Core>, job: Job) {
+    let Some((pid, start)) = job.proc else { return };
+    let core = core.clone();
+    tokio::spawn(async move {
+        let asker = asker_ended(&core, job.by.clone());
+        tokio::pin!(asker);
+        let mut stopping = false;
+        while !proc_gone(pid, start) {
+            tokio::select! {
+                _ = tokio::time::sleep(LOOK) => {}
+                _ = &mut asker, if !stopping => {
+                    stopping = true;
+                    eprintln!("garenne: 頼んだセッションが終わったので、流しているものを止める(PID {pid})");
+                    // 止めて空いた枠で、同じセッションの待っているものを流し始めないように、先に外す
+                    if let Some(by) = job.by.clone() {
+                        let _ = with_queue(&core, move |q| q.leave_all(&by)).await;
+                    }
+                    let stop = move || crate::runner::stop_left(Some((pid, start)), &[], None, false);
+                    let _ = tokio::task::spawn_blocking(stop).await;
+                }
+            }
+        }
+        let _ = with_queue(&core, move |q| q.finish(job.id)).await;
+        pump(&core).await;
+    });
+}
+
+/// 頼んだセッションが終わるまで待つ(人や、本体の知らないセッションなら、いつまでも待つ)
+async fn asker_ended(core: &Arc<Core>, by: Option<String>) {
+    let Some(by) = by else { return std::future::pending().await };
+    let mut gone = 0;
+    while gone < 2 {
+        tokio::time::sleep(LOOK_ASKER).await;
+        let id = by.clone();
+        let rec = with_sessions(core, move |s, _| Ok(s.get(&id).cloned())).await.ok().flatten();
+        let ended = match rec {
+            Some(r) => matches!(agent_running(core, &r).await, Ok(false)),
+            None => false,
+        };
+        gone = if ended { gone + 1 } else { 0 };
+    }
+}
+
+pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
+    let mut v = with_queue(core, |q| {
+        let (limits, warning) = Limits::load();
+        q.view(limits, warning)
+    })
+    .await?;
+    let tasks: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.task.clone()).collect();
+    let by: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.by.clone()).collect();
+    let titles = with_tasks(core, move |t| {
+        Ok(tasks.iter().map(|id| Some(t.get(id.as_deref()?)?.title.clone())).collect::<Vec<_>>())
+    })
+    .await?;
+    let roles =
+        with_sessions(core, move |s, _| Ok(by.iter().map(|id| s.get(id.as_deref()?)?.role).collect::<Vec<_>>()))
+            .await?;
+    for ((j, title), role) in v.running.iter_mut().chain(&mut v.waiting).zip(titles).zip(roles) {
+        (j.title, j.role) = (title, role);
+    }
+    Ok(v)
+}
+
+/// 並んで、順番が来たら1行返す。呼び手は、そのあと自分をコマンドに置き換えるので、`pid` の終わりを見る。
+/// 待つあいだに呼び手が切れたら、列から外す
+pub(super) async fn queue_run(
+    mut rd: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut wr: tokio::net::unix::OwnedWriteHalf,
+    core: Arc<Core>,
+    from: Option<String>,
+    pid: Option<i32>,
+    op: Op,
+) -> Result<()> {
+    let Op::QueueRun { cmd, cwd, task, weight, priority, queued_ms } = op else { unreachable!() };
+    let proc = pid.and_then(|p| u32::try_from(p).ok()).and_then(|p| Some((p, process_start(p)?)));
+    if proc.is_none() {
+        return send(&mut wr, &Response::err("呼び手のプロセスが分からない")).await;
+    }
+    let by = from.clone();
+    let (task, place) = with_tasks(&core, move |t| {
+        let rec = by.as_deref().and_then(|s| t.of_session(s)).or_else(|| t.get(task.as_deref()?));
+        Ok((rec.map(|t| t.id.clone()), rec.map_or(cwd, |t| t.repo.clone())))
+    })
+    .await?;
+    let job = Job {
+        id: 0,
+        by: from.clone(),
+        task,
+        place,
+        cmd,
+        weight,
+        priority,
+        // 時計のずれや戻りで、先頭に割り込まないように
+        queued_ms: queued_ms.min(crate::store::now_ms()),
+        started_ms: None,
+        proc,
+    };
+    let (id, mut turn) = with_queue(&core, move |q| q.add(job)).await?;
+    pump(&core).await;
+    let first = Response { ok: true, queue: Some(queue_view(&core).await?), queued: Some(id), ..Default::default() };
+    let waited = async {
+        send(&mut wr, &first).await?;
+        let mut sink = [0u8; 64];
+        let asker = asker_ended(&core, from);
+        tokio::pin!(asker);
+        loop {
+            tokio::select! {
+                biased;
+                got = &mut turn => {
+                    let res = match got {
+                        Ok(()) => Response { ok: true, ..Default::default() },
+                        Err(_) => Response::err(ASKER_ENDED),
+                    };
+                    return send(&mut wr, &res).await;
+                }
+                // 呼び手は何も送らないので、読めたら切れている
+                n = rd.read(&mut sink) => if n.unwrap_or(0) == 0 { return Ok(()) },
+                _ = &mut asker => return send(&mut wr, &Response::err(ASKER_ENDED)).await,
+            }
+        }
+    }
+    .await;
+    // もう流し始めていれば、何もしない
+    with_queue(&core, move |q| q.leave(id)).await?;
+    waited
+}
