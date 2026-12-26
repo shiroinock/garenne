@@ -245,9 +245,9 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
     let (argv, name) = match argv {
         Some(argv) => (argv.clone(), crate::queue::command_line(&argv)),
         None => {
-            let (d, h, start) = (s.dir(), head.clone(), s.t.start.clone());
+            let (d, h) = (s.dir(), head.clone());
             let checks = tokio::task::spawn_blocking(move || {
-                crate::review::checks(&d, &h, &start, crate::policy::user_file().as_deref())
+                crate::review::checks(&d, &h, crate::policy::user_file().as_deref())
             });
             match checks.await? {
                 Ok(c) if c.is_empty() => return s.no_checks(n).await,
@@ -725,9 +725,9 @@ impl StepCtx<'_> {
         .await
     }
 
-    /// `n` 番を、人に許してもらうまで止める
-    pub(super) async fn need(&self, n: u32, consent: crate::flow::Consent, reason: String) -> Result<bool> {
-        self.end(n, move |_| FlowEvent::Need { n, consent, reason }).await
+    /// `n` 番を、人に許してもらうまで止める。許しは `on`(commit か、リポジトリ)に結び付く
+    pub(super) async fn need(&self, n: u32, consent: crate::flow::Consent, on: String, reason: String) -> Result<bool> {
+        self.end(n, move |_| FlowEvent::Need { n, consent, on, reason }).await
     }
 
     pub(super) async fn void(

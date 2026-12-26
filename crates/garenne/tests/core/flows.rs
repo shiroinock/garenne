@@ -1056,6 +1056,7 @@ fn a_pr_is_opened_and_waits_at_the_gate_for_its_head() {
     std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
     let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
     assert_eq!(f["failures"]["gate"], 1);
+    assert_eq!(f["pr"], "https://github.com/me/proj/pull/7");
     let runs = f["runs"].as_array().unwrap();
     assert!(runs[runs.len() - 2]["note"].as_str().unwrap().contains("CI が落ちた: nix"), "{f}");
     commit(&slot, "b.txt");
@@ -1111,7 +1112,50 @@ fn approval_at_the_gate_is_only_taken_from_the_human() {
     // 次の commit には、前の承認は効かない
     file(".garenne/y");
     start(&l);
+    // 手でマージした人が、直しを足していても
+    std::fs::write(dir.join("head"), "0123456789").unwrap();
     std::fs::write(dir.join("state"), "MERGED").unwrap();
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert!(f["runs"].as_array().unwrap().last().unwrap()["note"].as_str().unwrap().contains("もうマージ"), "{f}");
+}
+
+/// CI が上限まで落ちても、関門は済んだことにできない(方針の承認まで飛ばさないように)。別のブランチから始めたタスクでは、
+/// そのブランチの分の承認も求める。答えを待つあいだに手でマージされたら終わる
+#[test]
+fn the_gate_cannot_be_waived_and_sees_all_of_the_pr() {
+    let l = Launcher::with_env(FAST);
+    let steps = format!("{PR_STEPS}max_failures = 1\n");
+    let (_, _, first) = task_with(&l, &steps);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    std::fs::create_dir_all(first.join(".garenne")).unwrap();
+    commit(&first, ".garenne/x");
+    git_in(&first, &["push", "--quiet", "origin", "HEAD:refs/heads/other"]);
+    let repo = dir.join("proj");
+    let id =
+        ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "--base", "other", "続き"])).trim().to_string();
+    let t = task_json(&l, &id);
+    let (lead, slot) = (t["lead"].as_str().unwrap().to_string(), PathBuf::from(t["worktree"].as_str().unwrap()));
+    fake_github(&l, &slot);
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    std::fs::write(dir.join("body.md"), "本文\n").unwrap();
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    ok(&run(&["task", "pr", "plan", "題", "--body-file", dir.join("body.md").to_str().unwrap(), "--task", &id]));
+    commit(&slot, "a.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    ok(&run(&["task", "flow", "done", "1", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["status"]["limit"] == true && f["status"]["told"] == true);
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    assert!(!run(&["answer", &ask, "proceed", "--human", "進めて"]).status.success());
+
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    ok(&run(&["answer", &ask, "retry", "--human", "もう一度"]));
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "policy");
+    assert!(f["status"]["reason"].as_str().unwrap().contains(".garenne/x"), "{f}");
+
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    ok(&run(&["answer", &format!("{id}/flow-{}", f["asked"]), "retry", "--human", "もう一度"]));
+    wait_flow(&l, &id, |f| f["status"]["limit"] == true);
+    std::fs::write(dir.join("state"), "MERGED").unwrap();
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }

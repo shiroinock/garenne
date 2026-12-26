@@ -122,11 +122,11 @@ pub(super) async fn flow_act(
         TaskAct::FlowAllow => {
             with_tasks(core, move |t| {
                 let f = t.get(&id).and_then(|t| t.flow.as_ref()).context("ワークフローを進めていない")?;
-                // 効くのは、聞いた commit だけ。段は、はじめから確かめ直す
-                let FlowStatus::Asking { consent: Some(consent), head: Some(head), .. } = &f.status else {
+                // 効くのは、聞いたもの(commit か、リポジトリ)だけ。段は、はじめから確かめ直す
+                let FlowStatus::Asking { consent: Some(consent), on: Some(on), .. } = &f.status else {
                     bail!("人の許しを待っているワークフローが無い")
                 };
-                let ev = FlowEvent::Consented { consent: *consent, head: head.clone() };
+                let ev = FlowEvent::Consented { consent: *consent, on: on.clone() };
                 t.answer_flow(&id, who, crate::ask::ALLOW, ev)
             })
             .await

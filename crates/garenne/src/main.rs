@@ -1546,6 +1546,10 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             let (id, act) = match cmd {
                 PrCmd::Plan { title, body_file, task } => {
                     body = body_file.as_deref().map(read).transpose()?;
+                    // 本文の無い予定だけが残らないように、足す前に見る
+                    if body.as_ref().is_some_and(|b| b.trim().is_empty()) {
+                        bail!("PR の本文が空");
+                    }
                     (task, TaskAct::Plan { title })
                 }
                 PrCmd::Write { n, body_file, title, task } => {

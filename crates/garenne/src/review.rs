@@ -126,21 +126,25 @@ pub(crate) struct Change {
     pub effects: Vec<Effect>,
 }
 
-/// worktree `dir` の commit `head` までに変えたファイルと、既定ブランチの先端の方針を引く。`start` は、ブランチを分けた元
-pub(crate) fn change(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -> Result<Change> {
+/// worktree `dir` の commit `head` までに変えたファイルと、既定ブランチの先端の方針を引く。`start` は、ブランチを分けた元。
+/// 無ければ、既定ブランチと違うものの全部(PR に入るもの)を見る
+pub(crate) fn change(dir: &Path, head: &str, start: Option<&str>, user_policy: Option<&Path>) -> Result<Change> {
     let repo = Repo::find(dir)?;
     let (tip, policy) = crate::policy::load(&repo, user_policy, false)?;
-    let base = crate::worktree::fork_point(dir, head, &tip.commit, start)
-        .with_context(|| format!("{} と分かれたところが分からない", tip.branch))?;
+    let base = match start {
+        Some(start) => crate::worktree::fork_point(dir, head, &tip.commit, start),
+        None => crate::worktree::git(dir, &["merge-base", &tip.commit, head]),
+    };
+    let base = base.with_context(|| format!("{} と分かれたところが分からない", tip.branch))?;
     let files = crate::worktree::changed_files(dir, &base, head)?;
     let effects = effects(&policy, &files)?;
     Ok(Change { repo, tip, base, files, effects })
 }
 
-/// worktree `dir` の commit `head` までに変えたファイルの検査(方針の `checks`)を、重なりを除いて、方針に書いた順に集める
-pub fn checks(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -> Result<Vec<String>> {
+/// worktree `dir` の commit `head` までの、PR に入る変更の検査(方針の `checks`)を、重なりを除いて、方針に書いた順に集める
+pub fn checks(dir: &Path, head: &str, user_policy: Option<&Path>) -> Result<Vec<String>> {
     let mut all: Vec<String> = Vec::new();
-    for d in change(dir, head, start, user_policy)?.effects.into_iter().flat_map(|e| e.checks) {
+    for d in change(dir, head, None, user_policy)?.effects.into_iter().flat_map(|e| e.checks) {
         if !all.contains(&d.value) {
             all.push(d.value);
         }
@@ -151,7 +155,7 @@ pub fn checks(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -
 /// worktree `dir` の commit `head` をレビューする材料を集める。方針と前提は、既定ブランチの先端から読む(前提をゆるめる
 /// 変更が、ゆるめたあとの前提でレビューされないように)。`start` は、ブランチを分けた元
 pub fn gather(dir: &Path, head: &str, start: &str, step: Tier, user_policy: Option<&Path>) -> Result<Material> {
-    let Change { repo, tip, base, files, effects } = change(dir, head, start, user_policy)?;
+    let Change { repo, tip, base, files, effects } = change(dir, head, Some(start), user_policy)?;
     if effects.is_empty() {
         bail!("{base} から変えたファイルが無いので、レビューするものが無い");
     }

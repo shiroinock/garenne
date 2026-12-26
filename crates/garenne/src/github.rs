@@ -12,6 +12,8 @@ use std::process::Command;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// push を待つ長さ(pre-push の hook が試験を流すことや、LFS の大きいファイルを送ることがある)
+const PUSH_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// GitHub のリポジトリ
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub fn slug(url: &str) -> Option<Slug> {
         None => url.split_once(':').filter(|(h, _)| !h.contains('/') && h.contains('@'))?,
     };
     let host = host.rsplit('@').next()?.split(':').next()?.to_lowercase();
+    // 443 番で ssh をつなぐときの名前
+    let host = if host == "ssh.github.com" { "github.com".into() } else { host };
     let path = path.trim_matches('/');
     let (owner, repo) = path.strip_suffix(".git").unwrap_or(path).split_once('/')?;
     let ok = |s: &str| {
@@ -46,16 +50,32 @@ pub fn slug(url: &str) -> Option<Slug> {
     (ok(&host) && ok(owner) && ok(repo)).then(|| Slug { host, owner: owner.into(), repo: repo.into() })
 }
 
-/// `dir` の origin のリポジトリ。push する先が違うなら断る
+/// [`slug`] に、ssh の設定の別名(`git@github-work:…`)をほどくのを足したもの
+fn resolved(url: &str) -> Option<Slug> {
+    let mut s = slug(url)?;
+    // 本物のホストの名前には点がある
+    if !s.host.contains('.') && !url.starts_with("http") {
+        let out = Command::new("ssh").args(["-G", "--", &s.host]).stdin(std::process::Stdio::null()).output().ok()?;
+        let real = String::from_utf8_lossy(&out.stdout);
+        let real = real.lines().find_map(|l| l.strip_prefix("hostname "))?.trim().to_lowercase();
+        s.host = if real == "ssh.github.com" { "github.com".into() } else { real };
+    }
+    Some(s)
+}
+
+/// `dir` の origin のリポジトリ。push する先が違うか、2つ以上あるなら断る
 pub fn origin(dir: &Path) -> Result<Slug> {
     let fetch = git(dir, &["remote", "get-url", "origin"]).context("origin が無い")?;
-    if git(dir, &["remote", "get-url", "--push", "origin"])? != fetch {
+    // 取ってくるのは https、push は ssh、のように書き方だけが違うものは、同じとみなす
+    let push = git(dir, &["remote", "get-url", "--push", "--all", "origin"])?;
+    if push != fetch && (push.lines().count() != 1 || resolved(&push).is_none() || resolved(&push) != resolved(&fetch))
+    {
         bail!("origin の、取ってくる先と push する先(pushurl)が違うので、どこに PR を出すか決められない");
     }
-    // 書いたままの URL と、置き換え(url.<base>.insteadOf)のあとの URL の、読める方
+    // 実際に使われる、置き換え(url.<base>.insteadOf)のあとの URL。読めなければ、書いたままの URL
     let written = git(dir, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
-    slug(&written)
-        .or_else(|| slug(&fetch))
+    resolved(&fetch)
+        .or_else(|| resolved(&written))
         .with_context(|| format!("origin({})が、GitHub のリポジトリでない", without_login(&fetch)))
 }
 
@@ -99,7 +119,8 @@ pub fn prs_of(dir: &Path, at: &Slug, branch: &str) -> Result<Vec<Listed>> {
 
 /// `head` を origin の `branch` に push する(force はしない)
 pub fn push(dir: &Path, head: &str, branch: &str) -> Result<()> {
-    git_within(dir, &["push", "--quiet", "origin", &format!("{head}:refs/heads/{branch}")], Some(TIMEOUT)).map(drop)
+    git_within(dir, &["push", "--quiet", "origin", &format!("{head}:refs/heads/{branch}")], Some(PUSH_TIMEOUT))
+        .map(drop)
 }
 
 /// PR を作り、URL を返す。`body` は本文のファイル
@@ -137,11 +158,17 @@ pub struct Seen {
     pub running: usize,
 }
 
+/// ほかの人が付けた名前を、文の中に1行で出せる形にする
+pub fn one_line(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(100).collect();
+    crate::visible(&s)
+}
+
 const QUERY: &str = "query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){\
 state headRefOid baseRefName isDraft mergeable mergeStateStatus commits(last:1){nodes{commit{oid \
 checkSuites(first:100){pageInfo{hasNextPage} nodes{status workflowRun{id}}} \
 statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename \
-... on CheckRun{name status conclusion isRequired(pullRequestNumber:$n)} \
+... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$n) checkSuite{workflowRun{event workflow{name}}}} \
 ... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}}}}";
 
 /// PR の番号(`https://…/pull/<番号>` の終わり)
@@ -183,21 +210,36 @@ fn read_seen(out: &str) -> Result<Seen> {
     }
     let list = |v: &serde_json::Value| v["nodes"].as_array().cloned().unwrap_or_default();
     let mut checks = Vec::new();
-    for c in list(contexts) {
+    let contexts = list(contexts);
+    for c in &contexts {
+        // 同じワークフローの同じ検査が、同じ commit でもう一度流れていれば、新しい方だけを見る(古い方は、途中で
+        // 取り消されていることがある)。まだ始まっていないものは、いちばん新しい
+        let key = |c: &serde_json::Value| {
+            let run = &c["checkSuite"]["workflowRun"];
+            run["workflow"]["name"].as_str().map(|w| (w.to_string(), run["event"].clone(), c["name"].clone()))
+        };
+        let newer =
+            |a: &serde_json::Value, b: &serde_json::Value| match (a["startedAt"].as_str(), b["startedAt"].as_str()) {
+                (a, Some(b)) => a.is_none_or(|a| a > b),
+                (_, None) => false,
+            };
+        if key(c).is_some() && contexts.iter().any(|o| key(o) == key(c) && newer(o, c)) {
+            continue;
+        }
         let required = c["isRequired"].as_bool().context("gh の答えに isRequired が無い")?;
         let (name, ok) = if c["__typename"] == "CheckRun" {
-            let ok = (text(&c, "status")? == "COMPLETED")
+            let ok = (text(c, "status")? == "COMPLETED")
                 .then(|| matches!(c["conclusion"].as_str(), Some("SUCCESS" | "NEUTRAL" | "SKIPPED")));
-            (text(&c, "name")?, ok)
+            (text(c, "name")?, ok)
         } else {
-            let ok = match text(&c, "state")?.as_str() {
+            let ok = match text(c, "state")?.as_str() {
                 "SUCCESS" => Some(true),
                 "PENDING" | "EXPECTED" => None,
                 _ => Some(false),
             };
-            (text(&c, "context")?, ok)
+            (text(c, "context")?, ok)
         };
-        checks.push(Check { name: crate::visible(&name), required, ok });
+        checks.push(Check { name: one_line(&name), required, ok });
     }
     let running = list(suites).iter().filter(|s| !s["workflowRun"].is_null() && s["status"] != "COMPLETED").count();
     Ok(Seen {
@@ -253,6 +295,17 @@ mod tests {
         assert_eq!(s.checks.iter().map(|c| c.ok).collect::<Vec<_>>(), [Some(false), None, Some(true)]);
         assert_eq!(s.running, 1);
         assert!(read_seen(&pr("old", false, run)).is_err());
+        // 同じ検査は新しい方だけ。別のワークフローの同じ名前のものは、どちらも見る
+        let one = |w: &str, at: &str, end: &str| {
+            format!(
+                r#"{{"__typename":"CheckRun","name":"nix\nx","status":"COMPLETED","conclusion":"{end}","startedAt":"{at}","isRequired":false,"checkSuite":{{"workflowRun":{{"event":"pull_request","workflow":{{"name":"{w}"}}}}}}}}"#
+            )
+        };
+        let two = [one("CI", "2026-01-01", "CANCELLED"), one("CI", "2026-01-02", "SUCCESS")].join(",");
+        let s = read_seen(&pr("h", false, &two)).unwrap();
+        assert_eq!(s.checks.iter().map(|c| (c.name.as_str(), c.ok)).collect::<Vec<_>>(), [("nix x", Some(true))]);
+        let two = [one("CI", "2026-01-01", "FAILURE"), one("other", "2026-01-02", "SUCCESS")].join(",");
+        assert_eq!(read_seen(&pr("h", false, &two)).unwrap().checks.len(), 2);
         assert!(read_seen(&pr("h", true, run)).is_err());
         assert!(read_seen(r#"{"data":{"repository":{"pullRequest":null}}}"#).is_err());
     }

@@ -43,7 +43,10 @@ pub struct Flow {
     /// 段の番か、聞くことを知らせたセッション(いなくなったら、次の宛て先に知らせ直す)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told_to: Option<String>,
-    /// 人が許したことと、そのときの commit
+    /// PR を出す段が出した(か、見つけた)PR の URL
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
+    /// 人が許したことと、それが効くもの(commit か、リポジトリ)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consents: Vec<(Consent, String)>,
     /// 動かした段(動かした順)
@@ -73,6 +76,9 @@ pub enum FlowStatus {
         /// 人に許してもらうこと
         #[serde(default, skip_serializing_if = "Option::is_none")]
         consent: Option<Consent>,
+        /// 許しが効くもの
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<String>,
     },
     /// 最後まで済んだ
     Done { told: bool },
@@ -99,7 +105,7 @@ pub enum RunResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Consent {
-    /// 自分のものでないリポジトリに push する(このワークフローのあいだ効く)
+    /// 自分のものでないリポジトリに push する(聞いたリポジトリだけに、このワークフローのあいだ効く)
     Push,
     /// CI の付かない PR を通す(ほかは、聞いた commit だけに効く)
     NoCi,
@@ -424,12 +430,17 @@ pub enum FlowEvent {
     Need {
         n: u32,
         consent: Consent,
+        on: String,
         reason: String,
     },
     /// 人が許した。今の段を、はじめから流し直す
     Consented {
         consent: Consent,
-        head: String,
+        on: String,
+    },
+    /// PR を出した(か、もうある PR を見つけた)
+    Opened {
+        url: String,
     },
     /// 今の段からやり直す
     Retried,
@@ -471,6 +482,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             cut: 0,
             asked,
             told_to: None,
+            pr: None,
             consents: Vec::new(),
             runs: Vec::new(),
         });
@@ -494,7 +506,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             Next::Ask { reason, limit } => {
                 f.asked += 1;
                 let head = f.runs.last().map(|r| r.head.clone());
-                FlowStatus::Asking { reason, limit, told: false, head, consent: None }
+                FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None }
             }
             Next::Finish => FlowStatus::Done { told: false },
         }
@@ -598,7 +610,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         FlowEvent::Asked { reason, limit, head } => {
             interrupt(f);
             f.asked += 1;
-            f.status = FlowStatus::Asking { reason, limit, told: false, head, consent: None };
+            f.status = FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None };
         }
         FlowEvent::Checks { n, checks } => {
             if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
@@ -610,7 +622,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 r.waits.push(Wait { at_ms, on });
             }
         }
-        FlowEvent::Need { n, consent, reason } => {
+        FlowEvent::Need { n, consent, on: what, reason } => {
             if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
                 r.ended_ms = Some(at_ms);
                 r.result = Some(RunResult::Void);
@@ -618,12 +630,14 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             }
             f.cut = 0;
             go(f, Next::Ask { reason, limit: false });
-            if let FlowStatus::Asking { consent: c, .. } = &mut f.status {
+            if let FlowStatus::Asking { consent: c, on, .. } = &mut f.status {
                 *c = Some(consent);
+                *on = Some(what);
             }
         }
-        FlowEvent::Consented { consent, head } => {
-            f.consents.push((consent, head));
+        FlowEvent::Opened { url } => f.pr = Some(url),
+        FlowEvent::Consented { consent, on } => {
+            f.consents.push((consent, on));
             f.cut = 0;
             f.status = FlowStatus::Ready;
         }
@@ -712,9 +726,15 @@ impl Flow {
         !matches!(self.status, FlowStatus::Done { .. } | FlowStatus::Stopped)
     }
 
-    /// 人が `what` を許しているか(`head` に効くものだけ)
-    pub fn consented(&self, what: Consent, head: &str) -> bool {
-        self.consents.iter().any(|(c, h)| *c == what && (what == Consent::Push || h == head))
+    /// 人が、`on` について `what` を許しているか
+    pub fn consented(&self, what: Consent, on: &str) -> bool {
+        self.consents.iter().any(|(c, o)| *c == what && o == on)
+    }
+
+    /// 今の段が、関門か
+    pub fn gating(&self) -> bool {
+        let wf = crate::workflow::parse(&self.def).ok();
+        wf.is_some_and(|w| w.steps.iter().any(|s| s.id == self.at && matches!(s.kind, StepKind::Gate { .. })))
     }
 
     /// 今の段が落ちたときの戻り先

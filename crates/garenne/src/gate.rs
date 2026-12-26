@@ -48,7 +48,10 @@ pub fn judge(f: &Flow, require: &[String], pr: &Seen, base: &str, head: &str, wa
         _ => return Verdict::Stuck("PR が、マージされずに閉じている".into()),
     }
     if pr.base != base {
-        return Verdict::Stuck(format!("PR の向き先が、既定ブランチ {base} でなく {}", crate::visible(&pr.base)));
+        return Verdict::Stuck(format!(
+            "PR の向き先が、既定ブランチ {base} でなく {}",
+            crate::github::one_line(&pr.base)
+        ));
     }
     if pr.head != head {
         if !waited.push {
@@ -112,8 +115,15 @@ fn ci(f: &Flow, pr: &Seen, head: &str, waited: Waited) -> Verdict {
     Verdict::Pass
 }
 
-/// 流したときより方針が増えて、足りなくなったもの(検査と、動かして確かめる手順)。`effects` は今の方針
-pub fn lacking(f: &Flow, require: &[String], effects: &[crate::policy::Effect]) -> Option<String> {
+/// 流したときより方針が増えて、足りなくなったもの(検査と、動かして確かめる手順)。`all` は PR に入る変更の全部の、
+/// `own` はこのタスクの変更の、今の方針(実機チェックは、タスクの変更だけを確かめるので)
+pub fn lacking(
+    f: &Flow,
+    require: &[String],
+    all: &[crate::policy::Effect],
+    own: &[crate::policy::Effect],
+) -> Option<String> {
+    use crate::policy::VerifyEffect;
     use crate::workflow::{Builtin, Script, StepKind};
     let wf = crate::workflow::parse(&f.def).ok()?;
     for s in wf.steps.iter().filter(|s| require.contains(&s.id)) {
@@ -123,14 +133,19 @@ pub fn lacking(f: &Flow, require: &[String], effects: &[crate::policy::Effect]) 
         }
         match s.kind {
             StepKind::Script { script: Script::Builtin(Builtin::Checks), .. } => {
-                let new = effects.iter().flat_map(|e| &e.checks).find(|c| !run.checks.contains(&c.value));
+                let new = all.iter().flat_map(|e| &e.checks).find(|c| !run.checks.contains(&c.value));
                 if let Some(c) = new {
                     return Some(format!("方針に、流していない検査がある: {}", c.value));
                 }
             }
-            StepKind::Verify { .. } if run.result == Some(RunResult::Skipped) => {
-                if effects.iter().any(|e| matches!(e.verify, crate::policy::VerifyEffect::Steps { .. })) {
-                    return Some(format!("段 {} を飛ばしたあとに、方針に動かして確かめる手順が増えた", s.id));
+            StepKind::Verify { .. } => {
+                let done: &[String] = run.verify.as_ref().map_or(&[], |v| &v.procedures);
+                let steps = own.iter().filter_map(|e| match &e.verify {
+                    VerifyEffect::Steps { steps } => Some(steps),
+                    _ => None,
+                });
+                if let Some(p) = steps.flatten().find(|p| !done.contains(&p.value)) {
+                    return Some(format!("方針に、段 {} で確かめていない手順がある: {}", s.id, p.value));
                 }
             }
             _ => {}

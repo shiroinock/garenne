@@ -180,7 +180,8 @@ impl TaskRec {
             );
             // 動かして確かめる段は、流せなかっただけのときも、確かめずに進められる
             let verifying = f.verifying();
-            if *limit || verifying {
+            // 関門は、済んだことにはできない(まだ見ていない、方針の承認まで飛ばすことになるので)
+            if (*limit || verifying) && !f.gating() {
                 let what = if verifying { "確かめずに進める" } else { "このまま進める" };
                 let label = format!("{what}(今の commit で、この段を済んだことにする)");
                 a.choices.insert(1, choice(PROCEED, &label, None));
@@ -192,7 +193,7 @@ impl TaskRec {
                 let (question, label) = match c {
                     Consent::Push => (
                         "自分のものでないリポジトリに push して、PR を出してよいか",
-                        "出してよい(このワークフローのあいだ)",
+                        "出してよい(このリポジトリだけ、このワークフローのあいだ)",
                     ),
                     Consent::NoCi => ("PR に CI が付いていない。関門を通してよいか", "通してよい(今の commit だけ)"),
                     Consent::Policy => {

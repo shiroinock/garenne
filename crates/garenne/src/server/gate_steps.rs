@@ -67,7 +67,8 @@ enum Opened {
         merged: bool,
         note: String,
     },
-    Ask(Consent, String),
+    /// リポジトリに push してよいかを聞く(リポジトリと、わけ)
+    Ask(String, String),
     /// あいだにやめられた
     Stopped,
 }
@@ -96,10 +97,10 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
             Some((plan.title.clone(), body))
         }
     };
-    if !f.consented(Consent::Push, head) {
+    if !f.consented(Consent::Push, &at.to_string()) {
         let me = github::login(dir, &at)?;
         if !me.eq_ignore_ascii_case(&at.owner) {
-            return Ok(Opened::Ask(Consent::Push, format!("{at} の持ち主は、gh のログイン({me})と違う")));
+            return Ok(Opened::Ask(at.to_string(), format!("{at} の持ち主は、gh のログイン({me})と違う")));
         }
     }
     if !going() {
@@ -145,7 +146,7 @@ pub(super) async fn open_pr_step(s: &StepCtx<'_>) -> Result<bool> {
     let got = blocking(move || open_pr(&t, &h, &|| going(&core, &t.id))).await;
     let (url, merged, note) = match got {
         Ok(Opened::Done { url, merged, note }) => (url, merged, note),
-        Ok(Opened::Ask(what, why)) => return s.need(n, what, why).await,
+        Ok(Opened::Ask(at, why)) => return s.need(n, Consent::Push, at, why).await,
         Ok(Opened::Stopped) => return Ok(true),
         Err(e) => return s.void(n, "で、PR を出せなかった", format!("{e:#}"), None, None).await,
     };
@@ -166,6 +167,7 @@ pub(super) async fn open_pr_step(s: &StepCtx<'_>) -> Result<bool> {
             };
             t.link(&id, plan, &url, state, Some(head))?;
         }
+        t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::Opened { url })))?;
         t.flow(&id, |t| {
             Ok(t.flow
                 .as_ref()
@@ -182,12 +184,27 @@ fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) -> Result<V
     let dir = Path::new(&t.worktree);
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let Place { at, branch, base } = place(dir)?;
-    let Some(pr) = current(github::prs_of(dir, &at, &branch)?, head)? else {
-        return Ok(Verdict::Stuck(format!("ブランチ {branch} の PR が無い")));
+    // このワークフローで出した PR(どの head で手でマージされていても、それと分かる)。閉じたか、出していなければ、
+    // ブランチから探す
+    let ours: Option<(String, Seen)> = match &f.pr {
+        Some(url) => Some((url.clone(), github::see(dir, &at, url)?)).filter(|(_, s)| s.state != PrState::Closed),
+        None => None,
     };
-    let seen: Seen = github::see(dir, &at, &pr.url)?;
-    match crate::gate::judge(f, require, &seen, &base, head, waited) {
-        Verdict::Pass => policy(t, require, head),
+    let (url, seen) = match ours {
+        Some(x) => x,
+        None => match current(github::prs_of(dir, &at, &branch)?, head)? {
+            Some(p) => (p.url.clone(), github::see(dir, &at, &p.url)?),
+            None => return Ok(Verdict::Stuck(format!("ブランチ {branch} の PR が無い"))),
+        },
+    };
+    let judge = |seen: &Seen| crate::gate::judge(f, require, seen, &base, head, waited);
+    match judge(&seen) {
+        Verdict::Pass => {}
+        v => return Ok(v),
+    }
+    match policy(t, require, head)? {
+        // 方針を読むあいだに、head が進んだかもしれない
+        Verdict::Pass => Ok(judge(&github::see(dir, &at, &url)?)),
         v => Ok(v),
     }
 }
@@ -196,14 +213,16 @@ fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) -> Result<V
 fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<Verdict> {
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let user = crate::policy::user_file();
-    let Change { effects, .. } = crate::review::change(Path::new(&t.worktree), head, &t.start, user.as_deref())?;
-    if let Some(why) = crate::gate::lacking(f, require, &effects) {
+    let change = |start| crate::review::change(Path::new(&t.worktree), head, start, user.as_deref());
+    // 別のブランチから始めたタスクでも、そのブランチの分まで PR に入るので、その全部を見る
+    let Change { effects, .. } = change(None)?;
+    if let Some(why) = crate::gate::lacking(f, require, &effects, &change(Some(&t.start))?.effects) {
         return Ok(Verdict::Moved(why));
     }
     let asked: Vec<String> = effects
         .iter()
         .filter_map(|e| {
-            e.approval.as_ref().filter(|a| a.value == crate::policy::Approval::User).map(|_| crate::visible(&e.path))
+            e.approval.as_ref().filter(|a| a.value == crate::policy::Approval::User).map(|_| github::one_line(&e.path))
         })
         .collect();
     if !asked.is_empty() && !f.consented(Consent::Policy, head) {
@@ -272,7 +291,7 @@ pub(super) async fn gate_step(s: &StepCtx<'_>, require: Vec<String>) -> Result<b
                             })
                             .await;
                     }
-                    Verdict::Ask(what, why) => return s.need(n, what, why).await,
+                    Verdict::Ask(what, why) => return s.need(n, what, head, why).await,
                     Verdict::Stuck(why) => return s.void(n, "を通れない", why, None, None).await,
                 }
             }
