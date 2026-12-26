@@ -321,7 +321,7 @@ private struct InboxCard: View {
                 Spacer(minLength: 0)
                 Text(Self.time(notice.atMs)).font(.caption).foregroundStyle(.secondary).fixedSize()
             }
-            NoticeBody(text: notice.body, cwd: notice.cwd).lineLimit(long && !open ? 6 : nil)
+            NoticeBody(text: notice.body, cwd: notice.cwd, expand: long && !open ? { state.expanded.insert(notice.seq) } : nil)
             HStack(spacing: 12) {
                 if long {
                     Button(open ? "たたむ" : "全部を出す") {
@@ -358,13 +358,23 @@ private struct InboxCard: View {
 private struct NoticeBody: View {
     let text: String
     let cwd: String?
+    /// たたんでいるときだけ渡す。押すと全部を出す
+    let expand: (() -> Void)?
     @State private var made: AttributedString?
 
     var body: some View {
-        Text(made ?? AttributedString(text)).font(.callout).textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .onAppear { if made == nil { made = NoticeText.make(text, cwd: cwd) } }
+        let shown = Text(made ?? AttributedString(text)).font(.callout)
+        Group {
+            // 選べる文字は、押すと行数の限りを無視して全部を描き、下のボタンに重なる。たたんでいるあいだは選べないようにする
+            if let expand {
+                shown.lineLimit(6).contentShape(Rectangle()).onTapGesture(perform: expand).help("押すと全部を出す")
+            } else {
+                shown.textSelection(.enabled)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { if made == nil { made = NoticeText.make(text, cwd: cwd) } }
     }
 }
 
