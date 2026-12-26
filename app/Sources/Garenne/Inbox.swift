@@ -353,6 +353,8 @@ struct NoticeBody: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { if made == nil { made = NoticeText.make(text, cwd: cwd) } }
+        // サイドバーが滑り込む動きに乗せない(前の文と重なって見えるので)
+        .animation(nil, value: made)
     }
 }
 

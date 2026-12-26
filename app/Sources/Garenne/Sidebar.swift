@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyKit
 import SwiftUI
 
 // 右のサイドバー(設計の文書(非公開)の「5. 画面」):人を待っているもの・窓口に届いた知らせ・チケットを、タブで切り替える。ペインの横に並べ、
@@ -10,6 +11,15 @@ final class SidebarState: ObservableObject {
     enum Tab: String, Codable, CaseIterable { case waiting, inbox, board }
 
     @Published private(set) var isOpen: Bool
+    /// 右の端から出てきているか(動きを付けて変える)と、描いているか(滑り出し終えるまで残す)
+    @Published private(set) var shown: Bool
+    @Published private(set) var mounted: Bool
+    /// ペインを縮めて、場所を空けているか。滑り込み終えてから空け、滑り出す前に戻す(ターミナルの大きさは1度だけ変わり、動いている
+    /// あいだは下にペインがあるので、すき間も見えない)
+    @Published private(set) var settled: Bool
+    /// 開け閉めのたびに増える(途中で押し直したら、前の動きの終わりを見ない)
+    private var turn = 0
+    static var duration = 0.22
     @Published private(set) var tab: Tab
     /// 幅。境目を引いているあいだは変えず、離したときに1度だけ変える(ターミナルの大きさを、何度も変えないように)
     @Published private(set) var width: CGFloat
@@ -36,7 +46,8 @@ final class SidebarState: ObservableObject {
     private init() {
         let s = FileManager.default.contents(atPath: Self.file).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
         let w = min(max(s.width, Self.minWidth), Self.maxWidth)
-        (isOpen, tab, width, ideal) = (s.open, s.tab, w, w)
+        (isOpen, tab, width) = (s.open, s.tab, w)
+        (shown, mounted, settled) = (s.open, s.open, s.open)
         tell()
     }
 
@@ -88,8 +99,9 @@ final class SidebarState: ObservableObject {
         SwitcherState.shared.close()
         OverviewState.shared.close()
         guard !isOpen || tab != t else { return }
-        ideal = docked
+        let was = isOpen
         (isOpen, tab) = (true, t)
+        if !was { slide() }
         changed("open")
     }
 
@@ -97,6 +109,7 @@ final class SidebarState: ObservableObject {
         guard isOpen else { return }
         let had = hasKeys
         (isOpen, hasKeys) = (false, false)
+        slide()
         changed("close")
         // ペインで打っている途中なら、受け手はそのまま
         if had { Workspace.shared.refocus() }
@@ -105,34 +118,36 @@ final class SidebarState: ObservableObject {
     /// ペインを見せるとき:重ねて出しているなら、隠れないように閉じる
     func yield() { if overlaid { close() } }
 
-    /// 出来あいのサイドバーに渡す、開いたときの幅(引いて変えた幅を渡し直すと、引いている途中の幅と争うので、開くときだけ変える)
-    private(set) var ideal: CGFloat
-    private var latest: CGFloat = 0
-    private var settling: Task<Void, Never>?
-
-    /// 出来あいのサイドバーの、いまの幅。境目を引き終えるまで待ってから、ペインの幅に使う
-    func measured(_ w: CGFloat) {
-        latest = w
-        guard settling == nil else { return }
-        settling = Task {
-            var before: CGFloat = 0
-            // 動きが止まり、指も離れるまで
-            repeat {
-                before = latest
-                try? await Task.sleep(nanoseconds: 150_000_000)
-            } while before != latest || NSEvent.pressedMouseButtons & 1 != 0
-            settling = nil
-            if isOpen, !overlaid, latest >= Self.minWidth, latest != docked { resize(latest) }
-        }
-    }
-
     func resize(_ w: CGFloat) {
         width = w
         changed("resize")
     }
 
-    /// ペインに使う幅
-    var panes: CGFloat { isOpen && !overlaid ? windowWidth - docked - 1 : windowWidth }
+    /// ペインの右に空ける幅
+    var reserved: CGFloat { settled && !overlaid ? docked + PaneFrame.gap : 0 }
+
+    /// 引いているあいだに見せる幅
+    func clamp(_ w: CGFloat) -> CGFloat { min(max(w, Self.minWidth), widest).rounded() }
+
+    /// 滑らせる
+    private func slide() {
+        turn += 1
+        let now = turn, open = isOpen
+        if !open { settled = false }
+        mounted = true
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            (shown, settled, mounted) = (open, open, open)
+            return
+        }
+        // 描いてから動かす(出てくる前の場所が決まっていないと、滑らずに現れる)
+        DispatchQueue.main.async { [self] in
+            guard turn == now else { return }
+            withAnimation(.easeOut(duration: Self.duration), completionCriteria: .removed) { shown = open } completion: { [self] in
+                guard turn == now else { return }
+                (settled, mounted) = (open, open)
+            }
+        }
+    }
 
     private func changed(_ what: String) {
         tell()
@@ -160,37 +175,59 @@ final class SidebarState: ObservableObject {
     }
 }
 
-/// 中身を、与えられた場所でなく、決めた幅で置く。サイドバーの開け閉めの動きや、境目を引いているあいだに、ターミナルの大きさを
-/// 何度も変えないため(動きが終わったときの幅に、1度だけ変える)
-struct FixedWidth: Layout {
-    let width: CGFloat
+/// ペインの並びと、その右のサイドバー。ツールバーの下の、ペインの場所の中だけに置く
+struct PanesWithSidebar<Panes: View>: View {
+    @ObservedObject var model: SessionsModel
+    @ViewBuilder let panes: Panes
+    @ObservedObject private var state = SidebarState.shared
+    /// 引いているあいだの、離したときの幅
+    @State private var dragged: CGFloat?
+    @State private var pushed = false
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
+    var body: some View {
+        let width = state.docked
+        ZStack(alignment: .topTrailing) {
+            panes.padding(.trailing, state.reserved)
+            if state.mounted {
+                SidebarPanel(model: model)
+                    .frame(width: width)
+                    .overlay(alignment: .leading) { if state.settled, !state.overlaid { handle } }
+                    .offset(x: state.shown ? 0 : width + 2 * PaneFrame.gap)
+            }
+            // 引いているあいだは、離したときの境目の線だけを見せる(ターミナルの大きさは、離したときに1度だけ変える)
+            if let w = dragged {
+                Capsule().fill(.tint).frame(width: 3).padding(.trailing, w + PaneFrame.gap / 2 - 1.5).allowsHitTesting(false)
+            }
+        }
+        // 滑っているあいだの、大きさの変更(ペインの幅)には動きを付けない
+        .transaction(value: state.settled) { $0.animation = nil }
+    }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for s in subviews { s.place(at: bounds.origin, proposal: ProposedViewSize(width: width > 0 ? width : bounds.width, height: bounds.height)) }
+    private var handle: some View {
+        Color.clear.contentShape(Rectangle()).frame(width: 10).offset(x: -PaneFrame.gap / 2 - 5)
+            .onHover { inside in
+                if inside != pushed {
+                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    pushed = inside
+                }
+            }
+            .onDisappear {
+                if pushed { NSCursor.pop() }
+                pushed = false
+            }
+            .gesture(DragGesture(coordinateSpace: .global)
+                .onChanged { dragged = state.clamp(state.docked - $0.translation.width) }
+                .onEnded { _ in
+                    if let w = dragged { state.resize(w) }
+                    dragged = nil
+                })
     }
 }
 
-/// 並べるとペインが狭くなりすぎる窓で、重ねて出すサイドバー
-struct OverlaidSidebar: View {
-    @ObservedObject var model: SessionsModel
-    @ObservedObject private var state = SidebarState.shared
-
-    var body: some View {
-        if state.isOpen, state.overlaid {
-            GeometryReader { geo in
-                SidebarPanel(model: model)
-                    .background(.regularMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
-                    .shadow(radius: 12, y: 4)
-                    .frame(width: min(state.width, geo.size.width - 16), height: geo.size.height - 16)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(8)
-            }
-        }
-    }
+/// 見た目の案を比べるための切り替え(人が選ぶまでのあいだだけ)
+enum SidebarLook {
+    static let clear = ProcessInfo.processInfo.environment["SIDEBAR_LOOK"]?.contains("clear") ?? false
+    static let window = ProcessInfo.processInfo.environment["SIDEBAR_LOOK"]?.contains("window") ?? false
 }
 
 struct SidebarPanel: View {
@@ -201,6 +238,9 @@ struct SidebarPanel: View {
     @ObservedObject private var ws = Workspace.shared
 
     var body: some View {
+        // ペインの1枚に見えるように、角を同じ形にする(窓の角に面した角は、窓と同心)
+        let r = PaneFrame.radius
+        let shape = UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: PaneFrame.windowRadius - PaneFrame.gap, topTrailingRadius: r, style: .continuous)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Picker("出すもの", selection: Binding(get: { state.tab }, set: { state.open($0) })) {
@@ -221,6 +261,8 @@ struct SidebarPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(SidebarArea())
+        .clipShape(shape)
+        .glassEffect(SidebarLook.clear ? .clear : .regular, in: shape)
         // 重ねて出したとき、隙間を押しても、後ろのペインに届かないように
         .contentShape(Rectangle())
         .onTapGesture {}
@@ -339,7 +381,7 @@ extension SelfTest {
         step(10) {
             resized = 0
             guard let area = st.area else { return }
-            let x = area.convert(area.bounds, to: nil).minX - 1
+            let x = area.convert(area.bounds, to: nil).minX - PaneFrame.gap / 2
             // アプリが手前に無くても、最初のクリックを受けさせる
             if let w = window(), let hit = w.contentView?.superview?.hitTest(NSPoint(x: x, y: 400)) {
                 let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
@@ -371,6 +413,96 @@ extension SelfTest {
         step(16.4) { key("i", 34, [.command, .shift]) }
         step(16.8) { key("i", 34, [.command, .shift]) }
         step(17.2) { check("toggled", !st.isOpen); if let watch { NotificationCenter.default.removeObserver(watch) }; log("SELFTEST done") }
+    }
+}
+#endif
+
+#if DEBUG
+extension SelfTest {
+    /// サイドバーの滑り込みの絵(GARENNE_SELFTEST=slide)。遅くした動きを途中で撮り、ふつうの速さでのコマ落ちも数える。
+    /// 後ろの透け方を見るため、窓の後ろに明るい絵と暗い絵の自分の窓を敷き、その中だけを撮る
+    static func slide() {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
+        let st = SidebarState.shared, ws = Workspace.shared
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            RunLoop.main.add(Timer(timeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }, forMode: .common)
+        }
+        func main() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
+        let back = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        back.isReleasedWhenClosed = false
+        func backdrop(_ bright: Bool) {
+            guard let w = main() else { return }
+            let v = NSHostingView(rootView: ZStack {
+                LinearGradient(colors: bright ? [.white, .cyan, .yellow, .pink] : [.black, .indigo, .black], startPoint: .topLeading, endPoint: .bottomTrailing)
+                VStack { ForEach(0..<14, id: \.self) { _ in Text("机の上の絵 desktop picture 机の上の絵 desktop picture").font(.title.bold()).foregroundStyle(bright ? .black : .white) } }
+            })
+            back.contentView = v
+            back.setFrame(w.frame.insetBy(dx: -30, dy: -30), display: true)
+            (back.level, w.level) = (.floating, .floating)
+            back.orderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            w.makeKeyAndOrderFront(nil)
+        }
+        func shot(_ name: String) {
+            guard let w = main(), let top = NSScreen.screens.first?.frame.maxY else { return }
+            log("SELFTEST shot \(name) shown=\(st.shown) settled=\(st.settled) mounted=\(st.mounted) overlaid=\(st.overlaid) key=\(w.isKeyWindow)")
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            // 後ろに敷いた自分の窓の中だけを撮る
+            let f = w.frame
+            p.arguments = back.isVisible ? ["-x", "-R", "\(f.minX),\(top - f.maxY),\(f.width),\(f.height)", "\(shots)/\(name).png"]
+                : ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
+            try? p.run()
+        }
+        let normal = SidebarState.duration
+        let frames = FrameWatch()
+        log("SELFTEST start")
+        step(2) { st.close(); st.resize(420); main()?.setFrame(NSRect(x: 80, y: 140, width: 1200, height: 800), display: true) }
+        step(2.5) {
+            guard let p = ws.focusedPane, let surface = (TerminalStore.shared.view(for: p) as? TerminalNSView)?.surface else { return }
+            let s = "\nclear; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do printf '%s  \\033[3%dmgarenne the quick brown fox jumps over the lazy dog 0123456789 abcdefghijklmnopqrstuvwxyz garenne the quick brown fox\\033[0m\\n' $i $((i % 7 + 1)); done\n"
+            s.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
+        }
+        step(3.5) { shot("0-closed"); SidebarState.duration = 3 }
+        step(3.8) { if ProcessInfo.processInfo.environment["SIDEBAR_LOOK"] != nil { backdrop(true) } }
+        step(4) { st.open(.waiting) }
+        step(4.8) { shot("1-opening") }
+        step(8) { shot("2-open") }
+        step(8.3) { if back.isVisible { backdrop(false) } }
+        step(8.5) { if back.isVisible { shot("2-open-dark") } }
+        step(8.9) { st.close() }
+        step(9.4) { shot("3-closing") }
+        // 途中で押し直す
+        step(9.8) { st.open(.board) }
+        step(13.6) { shot("4-reopened"); if !(st.isOpen && st.shown && st.settled) { log("SELFTEST BAD reopened") } }
+        step(14.2) { SidebarState.duration = normal; st.close(); st.open(.inbox); st.close(); st.open(.waiting) }
+        step(15) { if !(st.isOpen && st.shown && st.settled && st.mounted) { log("SELFTEST BAD quick") }; st.close() }
+        // ふつうの速さで、コマ落ちを数える
+        for i in 0..<6 { step(15.6 + Double(i) * 0.5) { frames.start(main()); if i % 2 == 0 { st.open(.waiting) } else { st.close() } }; step(15.95 + Double(i) * 0.5) { log("SELFTEST frames \(i % 2 == 0 ? "open" : "close") \(frames.stop())") } }
+        step(19) { back.orderOut(nil); main()?.setFrame(NSRect(x: 80, y: 140, width: 700, height: 640), display: true) }
+        step(19.2) { if ProcessInfo.processInfo.environment["SIDEBAR_LOOK"] != nil { backdrop(true) } }
+        step(19.4) { SidebarState.duration = 3; st.open(.waiting) }
+        step(20.2) { shot("5-narrow-opening") }
+        step(23) { shot("6-narrow") }
+        step(23.6) { back.orderOut(nil) }
+        step(23.8) { log("SELFTEST done") }
+    }
+
+    /// 画面の描き直しの間を測る
+    @MainActor final class FrameWatch: NSObject {
+        private var link: CADisplayLink?
+        private var times: [CFTimeInterval] = []
+        func start(_ w: NSWindow?) {
+            times = []
+            link = w?.contentView?.displayLink(target: self, selector: #selector(tick))
+            link?.add(to: .main, forMode: .common)
+        }
+        @objc private func tick(_ l: CADisplayLink) { times.append(CACurrentMediaTime()) }
+        func stop() -> String {
+            link?.invalidate()
+            let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }
+            return "n=\(gaps.count) max=\(Int(gaps.max() ?? 0))ms over25=\(gaps.count { $0 > 25 })"
+        }
     }
 }
 #endif

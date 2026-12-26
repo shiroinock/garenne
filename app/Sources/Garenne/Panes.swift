@@ -1006,6 +1006,10 @@ enum SelfTest {
             board()
             return
         }
+        if mode == "slide" {
+            slide()
+            return
+        }
         if mode == "sidebar" {
             sidebar()
             return
