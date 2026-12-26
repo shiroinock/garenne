@@ -935,23 +935,25 @@ extension SelfTest {
         }
     }
 
-    /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に Enter と Shift+Enter を送る(何が届いたかは、
+    /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、
     /// SHELL に置いた、読んだ文字を書き出すプログラムで見る)
     static func keys() {
-        func press(_ flags: NSEvent.ModifierFlags) {
+        func press(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) {
             guard let w = NSApp.windows.first(where: { $0.isVisible }) else { return log("SELFTEST no-window") }
-            log("SELFTEST press \(flags.rawValue) responder=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-")")
+            log("SELFTEST press \(code) \(flags.rawValue) responder=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-")")
             for type in [NSEvent.EventType.keyDown, .keyUp] {
                 if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
-                                            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) {
+                                            context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) {
                     if type == .keyDown, w.performKeyEquivalent(with: e) { continue }
                     w.sendEvent(e)
                 }
             }
         }
         for t in [4.0, 8.0] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { press([]) } }
-            DispatchQueue.main.asyncAfter(deadline: .now() + t + 1) { MainActor.assumeIsolated { press(.shift) } }
+            for (i, (chars, code, flags)) in [("\r", 36, []), ("\r", 36, .shift), ("\u{7F}", 51, []), ("\u{7F}", 51, .shift)]
+                .enumerated() as EnumeratedSequence<[(String, UInt16, NSEvent.ModifierFlags)]> {
+                DispatchQueue.main.asyncAfter(deadline: .now() + t + Double(i) * 0.5) { MainActor.assumeIsolated { press(chars, code, flags) } }
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 11) { log("SELFTEST done") }
     }
