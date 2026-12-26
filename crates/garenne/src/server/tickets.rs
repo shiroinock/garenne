@@ -18,9 +18,15 @@ pub(super) async fn ready_ids(core: &Arc<Core>) -> Result<Vec<String>> {
     with_tickets(core, |t| Ok(t.ready().iter().map(|t| t.id.clone()).collect())).await
 }
 
-pub(super) async fn ticket_op(core: &Arc<Core>, act: TicketAct, from: Option<String>) -> Result<Response> {
+/// `screen` は、画面からの頼みか(人の頼みとして記録に印を残す)
+pub(super) async fn ticket_op(
+    core: &Arc<Core>,
+    act: TicketAct,
+    from: Option<String>,
+    screen: bool,
+) -> Result<Response> {
     if matches!(act, TicketAct::List | TicketAct::Leads) {
-        return change(core, act, from.clone(), caller(core, &from).await?).await;
+        return change(core, act, from.clone(), caller(core, &from).await?, screen).await;
     }
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
     let _one = core.giving.lock().await;
@@ -36,7 +42,9 @@ pub(super) async fn ticket_op(core: &Arc<Core>, act: TicketAct, from: Option<Str
     // 人が自分で書いた・選んだものは、待っている場面なので、間を空けずに起こす
     let now = who.human() && matches!(act, TicketAct::Add { .. } | TicketAct::Pick { .. });
     let before = ready_ids(core).await?;
-    let res = change(core, act, from, who.clone()).await?;
+    let res = change(core, act, from, who.clone(), screen).await;
+    core.touch();
+    let res = res?;
     // 窓口が自分で頼んだことでは、窓口を起こさない
     if who.role() != Some(crate::session::Role::Desk) {
         core.wake.note(&before, &ready_ids(core).await?, cause, now, done && !who.human());
@@ -44,7 +52,13 @@ pub(super) async fn ticket_op(core: &Arc<Core>, act: TicketAct, from: Option<Str
     Ok(res)
 }
 
-async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: access::Caller) -> Result<Response> {
+async fn change(
+    core: &Arc<Core>,
+    act: TicketAct,
+    from: Option<String>,
+    who: access::Caller,
+    screen: bool,
+) -> Result<Response> {
     let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
     match act {
         TicketAct::List => {
@@ -67,6 +81,7 @@ async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: acc
                 priority,
                 after,
                 by: from,
+                screen,
                 routine: None,
                 state,
                 created_ms: 0,
@@ -90,14 +105,15 @@ async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: acc
             .await;
             Ok(one(t))
         }
-        TicketAct::Pick { id, said } => {
+        TicketAct::Pick { id, said, seen } => {
             let said = crate::ask::check_note(said)?;
             access::ticket_by_human(&who, said.as_deref(), "チケットを未着手にする")?;
             let old = get(core, &id).await?;
+            check_seen(&old, seen)?;
             if old.state == State::Todo {
                 bail!("チケット {id} は、もう未着手");
             }
-            let t = shift(core, &id, moved(State::Todo, &from, None, said)).await?;
+            let t = shift(core, &id, Move { screen, ..moved(State::Todo, &from, None, said) }).await?;
             tell_holder(
                 core,
                 &old,
@@ -119,14 +135,15 @@ async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: acc
             }
             shift(core, &id, moved(State::Done, &from, None, None)).await.map(one)
         }
-        TicketAct::Cancel { id, said } => {
+        TicketAct::Cancel { id, said, seen } => {
             let said = crate::ask::check_note(said)?;
             let old = get(core, &id).await?;
             access::cancel_ticket(&who, &old, said.as_deref())?;
+            check_seen(&old, seen)?;
             if old.state.closed() {
                 bail!("チケット {id} は、もう{}", old.state.label());
             }
-            let t = shift(core, &id, moved(State::Cancelled, &from, None, said)).await?;
+            let t = shift(core, &id, Move { screen, ..moved(State::Cancelled, &from, None, said) }).await?;
             tell_holder(
                 core,
                 &old,
@@ -226,6 +243,14 @@ async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: acc
     }
 }
 
+/// 頼んだ人が見ていた様子から変わっていれば断る(候補のつもりで、もう渡したものの担当を外さないように)
+fn check_seen(t: &Ticket, seen: Option<State>) -> Result<()> {
+    if seen.is_some_and(|s| s != t.state) {
+        bail!("「{}」は、もう{}になっている。見直してから、もう一度選ぶ", t.title, t.state.label());
+    }
+    Ok(())
+}
+
 async fn get(core: &Arc<Core>, id: &str) -> Result<Ticket> {
     let id = id.to_string();
     with_tickets(core, move |t| t.get(&id).cloned()).await
@@ -237,7 +262,7 @@ async fn shift(core: &Arc<Core>, id: &str, m: Move) -> Result<Ticket> {
 }
 
 fn moved(to: State, by: &Option<String>, why: Option<String>, said: Option<String>) -> Move {
-    Move { to, by: by.clone(), why, said, assignee: None, at_ms: 0 }
+    Move { to, by: by.clone(), screen: false, why, said, assignee: None, at_ms: 0 }
 }
 
 fn reason(why: String) -> Result<String> {
@@ -402,6 +427,7 @@ pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
                 Ok(())
             })
             .await?;
+            core.touch();
         }
         if closed {
             let mut ready = ready_ids(core).await?;

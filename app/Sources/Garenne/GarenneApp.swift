@@ -42,6 +42,7 @@ struct GarenneApp: App {
             CommandMenu("セッション") {
                 Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
                 Button("窓口に届いた知らせ") { InboxState.shared.toggle() }.keyboardShortcut("i", modifiers: [.command, .shift])
+                Button("チケットと routine") { BoardState.shared.toggle() }.keyboardShortcut("t", modifiers: [.command, .shift])
                 Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
             }
             CommandMenu("ペイン") {
@@ -83,9 +84,9 @@ struct MainView: View {
     @ObservedObject private var ws = Workspace.shared
     @State private var width: CGFloat = 0
     /// タスクの進み具合を、ツールバーの空きに置ける窓の幅(これより狭いと、ツールバーは項目ごと隠すので、ペインの上に1行取る)
-    private static let wide: CGFloat = 960
+    private static let wide: CGFloat = 1020
     /// ツールバーの真ん中に置くときに、左右のもの(窓のボタンとワークスペース・右の印)に残す幅。足りないと、macOS がそれらを隠す
-    private static let others: CGFloat = 650
+    private static let others: CGFloat = 710
 
     var body: some View {
         let task = model.task(of: ws.focusedPane?.content)
@@ -110,6 +111,7 @@ struct MainView: View {
             .ignoresSafeArea(edges: .bottom)
             .frame(minWidth: 420, minHeight: 360)
             .overlay { InboxOverlay(model: model) }
+            .overlay { BoardOverlay(model: model) }
             .overlay { OverviewOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay(alignment: .bottom) {
@@ -135,6 +137,7 @@ struct MainView: View {
                 }
                 ToolbarItem(placement: .primaryAction) { QueueBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
+                ToolbarItem(placement: .primaryAction) { BoardBadge() }
                 ToolbarItem(placement: .primaryAction) { InboxBadge() }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }
                 ToolbarItem(placement: .primaryAction) {

@@ -10,13 +10,15 @@
 //! - この口からの頼みは、人の頼みとして扱う(画面は人の入り口なので)。
 
 use crate::proto::{Notice, SessionView};
+use crate::routine::{Config, Skipped};
 use crate::session::{Agent, Role};
+use crate::ticket::{Priority, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 9;
+pub const REVISION: u32 = 10;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -83,6 +85,25 @@ pub enum ScreenOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// チケットと routine の一覧を返す(版 10 から。下の頼みも)。一覧の `board` の印が変わったら読み直す
+    Board,
+    /// チケットを書く(未着手から始まる)
+    TicketAdd {
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        /// リポジトリの中のフォルダ(絶対パス)
+        repo: String,
+        priority: Priority,
+    },
+    /// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
+    TicketPick { ticket: String, seen: State },
+    /// チケットを取りやめる
+    TicketCancel { ticket: String, seen: State },
+    /// routine をオンにする。`config` は人が見て確かめた中身で、今の中身と違えば断る
+    RoutineOn { name: String, config: Config },
+    /// routine をオフにする
+    RoutineOff { name: String },
 }
 
 /// 本体から流すもの
@@ -119,6 +140,99 @@ pub struct Reply {
     /// recent の答え(新しいものから)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recent: Option<Vec<RecentNotice>>,
+    /// board の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<Board>,
+}
+
+/// チケットと routine の一覧
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct Board {
+    /// 済んでいないもの(優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)
+    pub tickets: Vec<TicketView>,
+    pub routines: Vec<RoutineCard>,
+    /// チケットを書く先に選べるリポジトリ(最近使ったものから)
+    pub repos: Vec<String>,
+}
+
+/// 人に見せるチケット。書いた人と担当は、セッションの ID でなく、役と仕事の題で示す
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct TicketView {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub repo: String,
+    pub priority: Priority,
+    pub state: State,
+    /// 書いたのは誰か
+    pub by: String,
+    /// 担当のタスクと、その題
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_title: Option<String>,
+    /// 先に済ませるもののうち、残っているものの題
+    pub waiting: Vec<String>,
+    pub created_ms: u64,
+    /// 今の状態になった時刻
+    pub moved_ms: u64,
+}
+
+/// 人に見せる routine
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct RoutineCard {
+    pub name: String,
+    pub on: bool,
+    /// 頼む中身(読めなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Config>,
+    /// 「毎週土 10:00」のような、いつ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// 設定を読めない理由
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// 次に書く時刻(オンのときだけ)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_ms: Option<u64>,
+    /// 本体がオフに戻した理由
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_why: Option<String>,
+    /// 前の回
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<RoutineRun>,
+    /// 最後の回を飛ばしたなら、その時刻と理由
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Skipped>,
+}
+
+/// routine の回の結果
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct RoutineRun {
+    pub at_ms: u64,
+    /// 書いたチケットの状態
+    pub state: State,
+    pub moved_ms: u64,
+    /// その仕事でマージした PR。動いていたタスクに続けて頼んだものは、前の仕事の PR と見分けられないので無し
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<Vec<MergedPr>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct MergedPr {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// 一覧に添える、チケットと routine の様子
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+pub struct BoardMark {
+    /// 人が選ぶのを待っている候補の数
+    pub candidates: u32,
+    /// `board` の中身が変わると変わる印
+    pub stamp: u32,
 }
 
 /// 人に見せる知らせ。送り手が一覧から外れたあとも誰からかが分かるように、本体の記録から添える
@@ -168,6 +282,9 @@ pub struct Snapshot {
     /// 重い処理の列の数(版 9 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<QueueCount>,
+    /// チケットと routine の様子(版 10 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<BoardMark>,
 }
 
 /// 重い処理の列で、動いているものと待っているものの数(中身は `garenne queue` で見る)

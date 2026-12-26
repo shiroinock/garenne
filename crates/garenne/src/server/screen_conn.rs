@@ -68,11 +68,16 @@ enum Ask {
         text: Option<String>,
         note: Option<String>,
     },
+    Board,
+    Ticket(crate::ticket::TicketAct),
+    Routine(crate::routine::RoutineAct),
 }
 
 /// 画面用の口の1つのつなぎ。頼みを1行ずつ読み、答えと一覧を1行ずつ書く(書くのは1つの作業にまとめる)
 pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<()> {
+    use crate::routine::RoutineAct;
     use crate::screen::{Describe, MIN_REVISION, REVISION, Reply, ScreenMessage, ScreenOp, ScreenRequest};
+    use crate::ticket::TicketAct;
     match stream.peer_cred() {
         Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
         _ => return Ok(()),
@@ -156,6 +161,18 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Peek { session } => Ask::Op(Op::Peek { session }),
             ScreenOp::Recent { session, limit } => Ask::Recent { session, limit },
             ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
+            ScreenOp::Board => Ask::Board,
+            ScreenOp::TicketAdd { title, body, repo, priority } => {
+                Ask::Ticket(TicketAct::Add { title, body, cwd: repo, priority, after: Vec::new() })
+            }
+            ScreenOp::TicketPick { ticket, seen } => {
+                Ask::Ticket(TicketAct::Pick { id: ticket, said: None, seen: Some(seen) })
+            }
+            ScreenOp::TicketCancel { ticket, seen } => {
+                Ask::Ticket(TicketAct::Cancel { id: ticket, said: None, seen: Some(seen) })
+            }
+            ScreenOp::RoutineOn { name, config } => Ask::Routine(RoutineAct::On { name, seen: Some(config) }),
+            ScreenOp::RoutineOff { name } => Ask::Routine(RoutineAct::Off { name }),
         };
         // 終わろうとしていれば断る。数えてから見る
         let busy = Busy::new(&core.busy);
@@ -167,7 +184,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         let (core, tx) = (core.clone(), tx.clone());
         tokio::spawn(async move {
             let _busy = busy;
-            let mut list = None;
+            let (mut list, mut shown) = (None, None);
             let res = match ask {
                 Ask::Recent { session, limit } => recent(&core, session, limit).await.map(|r| {
                     list = Some(r);
@@ -176,6 +193,12 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 Ask::Answer { ask, choice, text, note } => answer_on_screen(&core, ask, choice, text, note)
                     .await
                     .map(|()| Response { ok: true, ..Default::default() }),
+                Ask::Board => board(&core).await.map(|b| {
+                    shown = Some(b);
+                    Response { ok: true, ..Default::default() }
+                }),
+                Ask::Ticket(act) => ticket_op(&core, act, None, true).await,
+                Ask::Routine(act) => routine_op(&core, act, None, true).await,
                 Ask::Op(op @ Op::Peek { .. }) => {
                     let c = core.clone();
                     let req = Request { v: proto::VERSION, from: None, data: None, op };
@@ -195,6 +218,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     unassigned: r.unassigned,
                     notices: r.notices,
                     recent: list,
+                    board: shown,
                     ..Default::default()
                 },
                 Ok(r) => Reply::err(id, r.error.unwrap_or_default()),
@@ -257,6 +281,11 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
                 asks: asks(&core).await?,
                 tasks: task_views(&core, ids).await?,
                 queue: Some(with_queue(&core, |q| q.count()).await?),
+                // routine の設定が読めないときも、ほかの一覧は流す
+                board: board_mark(&core)
+                    .await
+                    .inspect_err(|e| eprintln!("garenne: チケットと routine の様子が分からない: {e:#}"))
+                    .ok(),
             })
         };
         match made.await {

@@ -34,6 +34,7 @@ final class SwitcherState: ObservableObject {
         OverviewState.shared.close()
         // 残すと、こちらを閉じたあとの esc が、一覧でなく後ろのエージェントに届く
         InboxState.shared.close()
+        BoardState.shared.close()
         isOpen = true
         Self.releaseKeys()
     }

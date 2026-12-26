@@ -180,7 +180,7 @@ pub fn finish_ticket(c: &Caller, t: &Ticket, task: Option<&TaskRec>) -> Result<(
 /// 人だけの頼み(routine をオンにする・今すぐ流す)か。オンにすることが、そのあとの回をまとめて承認することになる
 pub fn routine_by_human(c: &Caller, what: &str) -> Result<()> {
     if !c.human() {
-        bail!("{what}のは人だけ。人が、セッションの外のターミナルで打つ");
+        bail!("{what}のは人だけ。人が、garenne の画面(オン・オフ)か、セッションの外のターミナルでする");
     }
     Ok(())
 }
