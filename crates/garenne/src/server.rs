@@ -105,6 +105,7 @@ struct Core {
     /// routine のオンとオフ・書いた回の記録
     routines: Mutex<crate::routine::Routines>,
     usage: Mutex<crate::usage::Usage>,
+    subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
     wake: Wake,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
@@ -233,6 +234,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         Some(_) => crate::usage::Usage::load(&data_dir)?,
         None => Default::default(),
     };
+    let subagents = crate::subagents::Subagents::load(&data_dir)?;
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
@@ -260,6 +262,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         giving: tokio::sync::Mutex::new(()),
         routines: Mutex::new(routines),
         usage: Mutex::new(usage),
+        subagents: Mutex::new(subagents),
         wake: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
@@ -553,7 +556,8 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
         | Op::Release
         | Op::Relaunch
         | Op::SetRole { .. }
-        | Op::Conversation { .. } => {
+        | Op::Conversation { .. }
+        | Op::Subagents { .. } => {
             let from = req.from.clone();
             let res = sessions_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;

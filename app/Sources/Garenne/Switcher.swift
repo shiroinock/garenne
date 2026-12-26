@@ -86,6 +86,8 @@ struct TreeRow: Identifiable {
         case header(String)
         case task(TaskView)
         case item(SwitchItem)
+        /// セッションの中で動いている副エージェント(選べない)
+        case sub(Subagent, of: String)
     }
 
     let kind: Kind
@@ -97,6 +99,7 @@ struct TreeRow: Identifiable {
         case .header(let t): "#header-\(t)"
         case .task(let t): "#task-\(t.id)"
         case .item(let i): i.id
+        case .sub(let a, let session): "#sub-\(session)-\(a.id)"
         }
     }
 
@@ -115,7 +118,8 @@ enum SwitchTree {
         func hits(_ text: String) -> Bool { words.allSatisfy { text.lowercased().contains($0) } }
         func hits(_ s: SessionView, _ t: TaskView? = nil) -> Bool {
             hits([ws.detachedShell(of: s) == nil ? "" : "デタッチ中 detached", t.map { "\($0.title) \($0.id)" } ?? "",
-                  s.id, s.agent.rawValue, s.cwd, s.shownRole?.rawValue ?? "none", s.shownRole.map(RoleName.label) ?? "役なし"].joined(separator: " "))
+                  s.id, s.agent.rawValue, s.cwd, s.shownRole?.rawValue ?? "none", s.shownRole.map(RoleName.label) ?? "役なし",
+                  (s.subagents ?? []).map { "\($0.title) \($0.kind)" }.joined(separator: " ")].joined(separator: " "))
         }
         /// 動いているものを先に、役の順に並べる(同じなら元の順)
         func sorted(_ list: [SessionView]) -> [SessionView] {
@@ -127,12 +131,17 @@ enum SwitchTree {
             }.map(\.element)
         }
 
+        /// セッションの行と、その下で動いている副エージェント
+        func row(_ s: SessionView, _ depth: Int) -> [TreeRow] {
+            [TreeRow(kind: .item(.session(s)), depth: depth)] + subs(s, depth + 1)
+        }
+
         var rows: [TreeRow] = []
         let desks = sessions.filter { $0.role == .desk }
         let shownDesks = desks.filter { hits($0) }
         if !shownDesks.isEmpty {
             rows.append(TreeRow(kind: .header("窓口"), depth: 0))
-            rows += shownDesks.map { TreeRow(kind: .item(.session($0)), depth: 0) }
+            rows += shownDesks.flatMap { row($0, 0) }
         }
 
         let open = tasks.filter { t in !(t.closed ?? false) }
@@ -141,7 +150,7 @@ enum SwitchTree {
         func add(_ t: TaskView, _ depth: Int) -> [TreeRow] {
             let mine = sessions.filter { t.sessions.contains($0.id) && !placed.contains($0.id) }
             placed.formUnion(mine.map(\.id))
-            var out = sorted(mine.filter { hits($0, t) }).map { TreeRow(kind: .item(.session($0)), depth: depth + 1) }
+            var out = sorted(mine.filter { hits($0, t) }).flatMap { row($0, depth + 1) }
             for c in open where c.parent == t.id { out += add(c, depth + 1) }
             // セッションがいないタスクも、題が合えば出す(リードがいないと気付けるように)
             guard !out.isEmpty || hits("\(t.title) \(t.id)") else { return [] }
@@ -162,9 +171,21 @@ enum SwitchTree {
         outside += sorted(rest).map(SwitchItem.session)
         if !outside.isEmpty {
             rows.append(TreeRow(kind: .header("タスクの外"), depth: 0))
-            rows += outside.map { TreeRow(kind: .item($0), depth: 0) }
+            rows += outside.flatMap { i in if case .session(let s) = i { row(s, 0) } else { [TreeRow(kind: .item(i), depth: 0)] } }
         }
         return rows
+    }
+
+    /// 副エージェントの行。副エージェントが立てたものは、その下に1段下げる(立てたものがもう終わっていれば、いちばん上に出す)
+    static func subs(_ s: SessionView, _ depth: Int) -> [TreeRow] {
+        let all = s.subagents ?? []
+        let ids = Set(all.map(\.id))
+        var seen = Set<String>()
+        func add(_ a: Subagent, _ depth: Int) -> [TreeRow] {
+            guard seen.insert(a.id).inserted else { return [] }
+            return [TreeRow(kind: .sub(a, of: s.id), depth: depth)] + all.filter { $0.parent == a.id }.flatMap { add($0, depth + 1) }
+        }
+        return all.filter { !($0.parent.map(ids.contains) ?? false) }.flatMap { add($0, depth) }
     }
 }
 
@@ -206,6 +227,10 @@ struct SwitcherOverlay: View {
             .onChange(of: flat.map(\.id)) { _, ids in
                 pointerAtKey = NSEvent.mouseLocation
                 if !ids.contains(where: { $0 == state.selected }) { state.selected = ids.first }
+            }
+            // 副エージェントの行が増えた・減った・高さが変わったときも、下の行が動くので、ポインタの位置を覚え直す
+            .onChange(of: tree.map { r in if case .sub(let a, _) = r.kind { "\(r.id)\(a.doing == nil ? "" : "+")" } else { r.id } }) {
+                pointerAtKey = NSEvent.mouseLocation
             }
         }
     }
@@ -261,6 +286,8 @@ struct SwitcherOverlay: View {
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                     case .item(let item):
                         row(item)
+                    case .sub(let a, _):
+                        SubagentRow(agent: a).padding(.horizontal, 10).padding(.vertical, 2)
                     }
                 }
                 .padding(.leading, CGFloat(r.depth) * 18)
@@ -353,6 +380,32 @@ struct SwitcherOverlay: View {
         case .session(let s): model.show(s)
         case .detached(let key): ws.attach(key)
         }
+    }
+}
+
+/// 木の、副エージェントの行:題・種類と、立ってからの時間。選べない(ペインに出せる画面を持たないので)
+struct SubagentRow: View {
+    let agent: Subagent
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: agent.waiting ?? false ? "hourglass" : "bolt.fill")
+                .foregroundStyle(.secondary).frame(width: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(agent.title.isEmpty ? agent.kind : agent.title).lineLimit(1)
+                    if !agent.title.isEmpty { Text(agent.kind).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                }
+                if let doing = agent.doing {
+                    Text(doing).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            Text(Date(timeIntervalSince1970: Double(agent.startedMs) / 1000), style: .timer)
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing).fixedSize()
+        }
+        .help(agent.waiting ?? false ? "副エージェント。裏の仕事か知らせを待っている" : "動いている副エージェント")
     }
 }
 

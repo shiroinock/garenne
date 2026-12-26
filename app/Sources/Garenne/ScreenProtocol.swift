@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 11
+let screenRevision: UInt32 = 12
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -595,6 +595,8 @@ struct SessionView: Codable, Equatable, Sendable {
     /// シェルのペインのエージェントに付けた、状態の印(終わったときに、自分の付けた印だけを外すため)
     var statusToken: String?
     var stopped: Bool?
+    /// 中で動いている副エージェント(立った順。終わったものは入らない)
+    var subagents: [Subagent]?
     /// シェルのペインのエージェントのラッパーの PID
     var wrapperPid: UInt32?
     /// ラッパーのプロセスが立った時刻(届け出のときに本体が読んだ、そのままの値)。立て直しを頼む前に、同じ PID が
@@ -620,6 +622,7 @@ struct SessionView: Codable, Equatable, Sendable {
         case status
         case statusToken = "status_token"
         case stopped
+        case subagents
         case wrapperPid = "wrapper_pid"
         case wrapperStart = "wrapper_start"
     }
@@ -678,6 +681,32 @@ struct StepView: Codable, Equatable, Sendable {
     /// 人に見せる名前
     var name: String
     var state: StepState
+}
+
+/// 動いている副エージェントの1つ
+struct Subagent: Codable, Equatable, Sendable {
+    /// いましていること(分かるときだけ。記録には残さない)
+    var doing: String?
+    var id: String
+    /// 種類(general-purpose・Explore など)
+    var kind: String
+    /// 副エージェントの中から立てられたなら、立てたもの
+    var parent: String?
+    var startedMs: UInt64
+    /// 頼みの短い題
+    var title: String
+    /// 自分のターンは終わり、裏の仕事や知らせを待っている
+    var waiting: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case doing
+        case id
+        case kind
+        case parent
+        case startedMs = "started_ms"
+        case title
+        case waiting
+    }
 }
 
 /// タスクの、どのセッションが何をしているかを見せるための姿
