@@ -299,7 +299,7 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
 
 #[test]
 fn an_agent_step_tells_what_the_profile_picks() {
-    let l = Launcher::new();
+    let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
     let (id, lead, slot) = flow_task(&l, "true");
     let file = l.core.dir.join("config/garenne/profiles.toml");
     let notice = || {
@@ -334,4 +334,21 @@ implement.light = { agent = "codex", model = "gpt-x" }
     std::fs::write(&file, text.replace("model = \"haiku\"", "model = \"-sk-secret\"")).unwrap();
     let got = notice();
     assert!(got.contains("garenne profile check") && !got.contains("sk-secret"), "{got}");
+    // リードがいなくなって窓口に知らせるときは、コマンドを出さない(窓口が立てると、タスクに入らないので)
+    std::fs::write(&file, text).unwrap();
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "running");
+    ok(&l.cli(&["stop", &lead]));
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let until = Instant::now() + Duration::from_secs(20);
+    let got = loop {
+        let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
+        if got.contains("段 impl の番") {
+            break got;
+        }
+        assert!(Instant::now() < until, "窓口に知らせ直さない: {got}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(got.contains("codex(モデル gpt-x)に当たる") && got.contains("立てるのはタスクのリード"), "{got}");
+    assert!(!got.contains("garenne start"), "{got}");
 }
