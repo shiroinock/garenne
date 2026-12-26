@@ -241,7 +241,7 @@ struct SwitcherOverlay: View {
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                     case .task(let t):
                         TaskRow(task: t, asks: model.asks.filter { $0.task == t.id },
-                                leadRuns: model.sessions.contains { $0.id == t.lead && !$0.isEnded })
+                                leadRuns: model.sessions.contains { $0.id == t.lead && $0.role == .lead && !$0.isEnded })
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                     case .item(let item):
                         row(item)
@@ -344,7 +344,7 @@ struct SwitcherOverlay: View {
 struct TaskRow: View {
     let task: TaskView
     let asks: [Ask]
-    /// リードが動いているか(いなければ、質問は窓口に届く)
+    /// 今もリードの役で動いているリードがいるか(いなければ、質問は窓口に届く。本体の `contact_lead` と同じ)
     let leadRuns: Bool
 
     var body: some View {
