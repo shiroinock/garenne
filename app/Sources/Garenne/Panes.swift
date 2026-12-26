@@ -1006,6 +1006,14 @@ enum SelfTest {
             board()
             return
         }
+        if mode == "slide" {
+            slide()
+            return
+        }
+        if mode == "sidebar" {
+            sidebar()
+            return
+        }
         if mode == "tiles" {
             tiles()
             return
@@ -1163,7 +1171,7 @@ extension SelfTest {
         // 選べる文の中の URL を、実際に押す(文は、離すのを中で待つので、離すほうを先に列に積む)
         step(12.2) {
             @MainActor func mouse(_ type: NSEvent.EventType) -> NSEvent? {
-                NSEvent.mouseEvent(with: type, location: NSPoint(x: 846, y: 491), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                NSEvent.mouseEvent(with: type, location: NSPoint(x: 870, y: 555), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                    windowNumber: window()?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
             }
             guard let w = window(), let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return }
@@ -1178,21 +1186,20 @@ extension SelfTest {
         step(12.5) { st.grouped = true }
         step(13) { shot("6-grouped") }
         // 撮り終わってから
-        step(13.8) { st.grouped = false; key("\u{1b}", 53) }
-        step(14.3) { shot("7-closed"); st.open() }
-        step(15) { key("w", 13, .command); log("SELFTEST cmd-w open=\(st.isOpen) panes=\(ws.panes.count)") }
+        step(13.8) { st.grouped = false; SidebarState.shared.close() }
+        step(14.3) { shot("7-closed"); SidebarState.shared.open(.inbox) }
         step(15.3) {
             guard let n = st.items.first(where: { $0.kind == .report }), let a = NoticeText.make(n.body, cwd: n.cwd).runs.compactMap(\.link).first(where: { $0.scheme != "https" }) else { return log("SELFTEST BAD no-link") }
             NoticeText.open(a)
         }
         step(16.3) { shot("8-file") }
-        step(16.9) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 460), display: true); st.open() }
+        step(16.9) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 460), display: true); SidebarState.shared.open(.inbox) }
         step(17.5) { shot("9-narrow") }
-        step(18.1) { st.close(); if let s = model.sessions.first(where: { $0.role == .lead }) { model.show(s) } }
+        step(18.1) { SidebarState.shared.close(); if let s = model.sessions.first(where: { $0.role == .lead }) { model.show(s) } }
         step(19.3) { shot("10-pane") }
         // 重ねた画面を行き来しても、開いているものがキーを受け、閉じればペインに戻る
-        for (t, f, name) in [(20.0, { SwitcherState.shared.open() }, "switcher"), (20.3, { st.open() }, "from-switcher"), (20.6, { OverviewState.shared.open() }, "overview"),
-                             (20.9, { st.open() }, "from-overview"), (21.2, { SwitcherState.shared.open() }, "switcher-again"), (21.5, { SwitcherState.shared.close() }, "closed")] as [(Double, @MainActor () -> Void, String)] {
+        for (t, f, name) in [(20.0, { SwitcherState.shared.open() }, "switcher"), (20.3, { SidebarState.shared.open(.inbox) }, "from-switcher"), (20.6, { OverviewState.shared.open() }, "overview"),
+                             (20.9, { SidebarState.shared.open(.inbox) }, "from-overview"), (21.2, { SwitcherState.shared.open() }, "switcher-again"), (21.5, { SwitcherState.shared.close() }, "closed")] as [(Double, @MainActor () -> Void, String)] {
             step(t) { f() }
             step(t + 0.25) {
                 log("SELFTEST keys \(name) inbox=\(st.isOpen) switcher=\(SwitcherState.shared.isOpen) overview=\(OverviewState.shared.isOpen) "
@@ -1680,26 +1687,28 @@ extension SelfTest {
             }
         }
         func report(_ what: String) {
-            log("SELFTEST \(what) open=\(WaitingState.shared.isOpen) asks=\(model.asks.map { "\($0.id):\($0.onlyHuman)" }) "
+            log("SELFTEST \(what) open=\(SidebarState.shared.isOpen) asks=\(model.asks.map { "\($0.id):\($0.onlyHuman)" }) "
                 + "drafts=\(model.drafts.values.map { "\($0.sending) \($0.error ?? "-")" }) error=\(model.error ?? "-")")
         }
         step(4) {
             NSApp.activate()
             report("listed")
-            WaitingState.shared.isOpen = true
+            SidebarState.shared.open(.waiting)
         }
         step(5.5) {
             shot("1-open")
             // 欄で Tab を押しても、文字は入らず、次の欄へ移る
             @MainActor func tab() {
-                // アプリが手前に無いことがあるので、keyWindow でなく一覧の窓に、入力の列を通して送る
-                guard let w = NSApp.windows.first(where: { $0.isVisible && "\(type(of: $0))".contains("Popover") }) else { return log("SELFTEST tab no-window") }
+                // アプリが手前に無いことがあるので、keyWindow でなく見えている窓に、入力の列を通して送る
+                func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
+                guard let w = NSApp.windows.first(where: \.isVisible), let f = w.contentView.flatMap(field) else { return log("SELFTEST BAD no-field") }
+                w.makeFirstResponder(f)
                 let before = w.firstResponder
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
                     if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                 context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48) { NSApp.postEvent(e, atStart: false) }
                 }
-                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
+                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) inside=\(SidebarState.shared.hasKeys) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
             }
             tab()
         }
@@ -1710,12 +1719,13 @@ extension SelfTest {
             model.answer(a)
             step(1) {
                 report("refused")
+                if NSApp.windows.contains(where: { $0.isVisible && "\(type(of: $0))".contains("SPRounded") }) { log("SELFTEST BAD autofill-window") }
                 model.drafts[a.id]?.note = "直したので、もう一度"
                 step(0.5) { shot("2-refused"); model.answer(a) }
             }
             step(4) {
                 report("answered")
-                // 聞き直された質問の書きかけは、わけとひとことを新しい質問に移す。開いたまま ⌘P を押すと、一覧は閉じる
+                // 聞き直された質問の書きかけは、わけとひとことを新しい質問に移す。開いたまま ⌘P を押しても、一覧は残る
                 model.drafts[a.id] = AskDraft(choice: "retry", note: "書きかけ", error: "変わった")
                 SwitcherState.shared.toggle()
                 guard let now = model.asks.first(where: \.onlyHuman), let other = model.asks.first(where: { !$0.onlyHuman }) else { return }

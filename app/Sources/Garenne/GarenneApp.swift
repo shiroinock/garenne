@@ -35,14 +35,15 @@ struct GarenneApp: App {
                 Button("ファイルを見る") { SwitcherState.command { Workspace.shared.openViewer() } }.keyboardShortcut("o")
             }
             CommandGroup(replacing: .saveItem) {
-                Button("ペインを閉じる") { WaitingState.closeOr { SwitcherState.command { Workspace.shared.closeFocused() } } }.keyboardShortcut("w")
-                Button("デタッチ(動かしたままペインを閉じる)") { WaitingState.closeOr { SwitcherState.command { Workspace.shared.detachFocused() } } }
+                Button("ペインを閉じる") { SwitcherState.closeOr { Workspace.shared.closeFocused() } }.keyboardShortcut("w")
+                Button("デタッチ(動かしたままペインを閉じる)") { SwitcherState.closeOr { Workspace.shared.detachFocused() } }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
             }
             CommandMenu("セッション") {
                 Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
-                Button("窓口に届いた知らせ") { InboxState.shared.toggle() }.keyboardShortcut("i", modifiers: [.command, .shift])
-                Button("チケットと routine") { BoardState.shared.toggle() }.keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("人を待っているもの") { SidebarState.shared.toggle(.waiting) }
+                Button("窓口に届いた知らせ") { SidebarState.shared.toggle(.inbox) }.keyboardShortcut("i", modifiers: [.command, .shift])
+                Button("チケットと routine") { SidebarState.shared.toggle(.board) }.keyboardShortcut("t", modifiers: [.command, .shift])
                 Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
             }
             CommandMenu("ペイン") {
@@ -82,17 +83,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct MainView: View {
     @ObservedObject private var model = SessionsModel.shared
     @ObservedObject private var ws = Workspace.shared
-    @State private var width: CGFloat = 0
+    @ObservedObject private var side = SidebarState.shared
     /// タスクの進み具合を、ツールバーの空きに置ける窓の幅(これより狭いと、ツールバーは項目ごと隠すので、ペインの上に1行取る)
     private static let wide: CGFloat = 1020
     /// ツールバーの真ん中に置くときに、左右のもの(窓のボタンとワークスペース・右の印)に残す幅。足りないと、macOS がそれらを隠す
     private static let others: CGFloat = 710
 
     var body: some View {
+        let width = side.windowWidth
         let task = model.task(of: ws.focusedPane?.content)
         let inToolbar = width >= Self.wide
         // 普段はペインだけを出す(ほかのセッションは並べず、⌘P の切り替えの画面から呼び出す)
-        PaneNodeView(node: ws.root, model: model)
+        PanesWithSidebar(model: model) {
+            PaneNodeView(node: ws.root, model: model, edges: PaneEdges(leading: true, trailing: side.reserved == 0, bottom: true))
+        }
             // ペインの枠の外に、少しすき間を取る
             .padding(PaneFrame.gap)
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -106,12 +110,11 @@ struct MainView: View {
                     .frame(height: 18).padding(.horizontal, 12)
                 }
             }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
             // ツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
             .ignoresSafeArea(edges: .bottom)
             .frame(minWidth: 420, minHeight: 360)
-            .overlay { InboxOverlay(model: model) }
-            .overlay { BoardOverlay(model: model) }
+            // サイドバーのタブや閉じるボタンに重ねない
+            .overlay { InboxOverlay(model: model).padding(.trailing, side.isOpen ? side.panel + PaneFrame.gap : 0) }
             .overlay { OverviewOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay(alignment: .bottom) {
@@ -122,6 +125,9 @@ struct MainView: View {
                         .onTapGesture { model.error = nil }
                 }
             }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { side.windowWidth = $0 }
+            // 窓の後ろも少し透かす(サイドバーのガラスに透けるものが、窓の背景の色だけにならないように)
+            .containerBackground(.ultraThinMaterial, for: .window)
             // タスクの題を出すあいだは、窓の題(ターミナルの題)を出さない
             .toolbar(removing: task != nil && inToolbar ? .title : nil)
             .toolbar {

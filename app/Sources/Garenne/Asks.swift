@@ -32,19 +32,6 @@ struct AskDraft: Equatable {
     func said(_ c: Choice) -> String { (c.key == Self.other ? note : text).trimmingCharacters(in: .whitespaces) }
 }
 
-/// 一覧を出しているか(試しの手順からも開くので、共有の1つを使う)
-@MainActor
-final class WaitingState: ObservableObject {
-    static let shared = WaitingState()
-    @Published var isOpen = false
-
-    /// ペインを閉じる命令:一覧を開いているあいだは、一覧だけを閉じる(後ろのペインのシェルを止めないように)
-    static func closeOr(_ f: () -> Void) {
-        if shared.isOpen { shared.isOpen = false } else if OverviewState.shared.isOpen { OverviewState.shared.close() }
-        else if InboxState.shared.isOpen { InboxState.shared.close() } else if BoardState.shared.isOpen { BoardState.shared.close() } else { f() }
-    }
-}
-
 /// ツールバーの、重い処理(ビルド・試験・検査)の列の数。何も無ければ出さない
 struct QueueBadge: View {
     @ObservedObject var model: SessionsModel
@@ -64,30 +51,20 @@ struct QueueBadge: View {
 struct WaitingBadge: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var ws = Workspace.shared
-    @ObservedObject private var state = WaitingState.shared
+    @ObservedObject private var state = SidebarState.shared
 
     var body: some View {
-        // いま窓に出ているもの(見ればわかる)は数えない
-        let sessions = model.waiting.filter { !ws.isShown($0) }
-        let mine = model.asks.filter(\.onlyHuman)
+        let n = WaitingList.count(model)
         let others = model.asks.filter { !$0.onlyHuman }
-        let n = mine.count + sessions.count
-        // 開いているあいだは、最後の1件に答えても閉じずに、待っているものが無いと出す
-        if n > 0 || !others.isEmpty || state.isOpen {
-            Button {
-                SwitcherState.shared.close()
-                OverviewState.shared.close()
-                state.isOpen.toggle()
-            } label: {
+        // 出しているあいだは、最後の1件に答えても残す(同じところを押して閉じられるように)
+        if n > 0 || !others.isEmpty || (state.isOpen && state.tab == .waiting) {
+            Button { state.toggle(.waiting) } label: {
                 Label(n > 0 || others.isEmpty ? "\(n) 件が人を待っている" : "リードが対応中 \(others.count) 件",
                       systemImage: n > 0 ? "hand.raised.fill" : "ellipsis.bubble")
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(n > 0 ? .orange : .secondary)
             }
-            .help("待っているものの一覧を出す")
-            .popover(isPresented: $state.isOpen, arrowEdge: .bottom) {
-                WaitingList(model: model, mine: mine, others: others, sessions: sessions)
-            }
+            .help("待っているものの一覧を、サイドバーに出す")
         }
     }
 }
@@ -95,15 +72,20 @@ struct WaitingBadge: View {
 /// 待っているものの一覧
 struct WaitingList: View {
     @ObservedObject var model: SessionsModel
-    let mine: [Ask]
-    let others: [Ask]
-    let sessions: [SessionView]
+    @ObservedObject private var ws = Workspace.shared
+
+    /// 人を待っている件数
+    @MainActor static func count(_ model: SessionsModel) -> Int { model.asks.count(where: \.onlyHuman) + sessions(model).count }
+
+    /// いま窓に出ているもの(見ればわかる)は数えない
+    @MainActor private static func sessions(_ model: SessionsModel) -> [SessionView] { model.waiting.filter { !Workspace.shared.isShown($0) } }
 
     var body: some View {
+        let mine = model.asks.filter(\.onlyHuman), others = model.asks.filter { !$0.onlyHuman }, sessions = Self.sessions(model)
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if mine.isEmpty && others.isEmpty && sessions.isEmpty {
-                    Text("待っているものは無い").foregroundStyle(.secondary)
+                    ContentUnavailableView("待っているものは無い", systemImage: "hand.raised")
                 }
                 if !mine.isEmpty {
                     header("あなたの答えを待っている")
@@ -113,12 +95,12 @@ struct WaitingList: View {
                     header("セッションが待っている(押すとペインを出す)")
                     ForEach(sessions) { s in
                         Button {
-                            WaitingState.shared.isOpen = false
+                            SidebarState.shared.yield()
                             model.show(s)
                         } label: {
                             SessionRow(session: s, name: model.name(of: s.id), task: model.openTask(of: s.id)?.title).contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain).card()
                     }
                 }
                 if !others.isEmpty {
@@ -126,17 +108,14 @@ struct WaitingList: View {
                     ForEach(others) { AskCard(model: model, ask: $0) }
                 }
             }
-            .padding(16)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(width: 520)
-        .frame(maxHeight: 560)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func header(_ s: String) -> some View {
-        Text(s).font(.caption.bold()).foregroundStyle(.secondary)
+        Text(s).font(.headline)
     }
 }
 
@@ -150,7 +129,7 @@ struct AskCard: View {
         let d = draft.wrappedValue
         let picked = ask.choices.first { $0.key == d.choice }
         VStack(alignment: .leading, spacing: 8) {
-            Text(ask.source(model)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(ask.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 .help([ask.task, ask.from].compactMap { $0 }.joined(separator: "\n"))
             Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let b = ask.background {
@@ -162,23 +141,22 @@ struct AskCard: View {
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
+            .disabled(d.sending)
             // 「どれでもない」の文は、下の欄に書く。ほかの文(置き換え先の PR の題など)は、ひとことと取り違えないよう、欄を分ける
             if let picked, let what = picked.text, picked.key != AskDraft.other {
-                AskField(what, text: draft.text)
+                AskField(what, text: draft.text, locked: d.sending)
             }
             HStack(alignment: .bottom) {
-                AskField(hint(picked), text: Binding(get: { d.note }, set: { write($0, to: draft) }))
-                Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }
-                    .disabled(picked.map { $0.text != nil && d.said($0).isEmpty } ?? true)
+                AskField(hint(picked), text: Binding(get: { d.note }, set: { write($0, to: draft) }), locked: d.sending)
+                Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }.buttonStyle(.borderedProminent)
+                    .disabled(d.sending || (picked.map { $0.text != nil && d.said($0).isEmpty } ?? true))
             }
             if let e = d.error {
-                Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                Text(e).foregroundStyle(.red).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .disabled(d.sending)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary.opacity(0.5)))
+        .card()
         .environment(\.openURL, OpenURLAction { url in
             NoticeText.open(url)
             return .handled
@@ -200,15 +178,20 @@ struct AskCard: View {
     }
 }
 
-/// 答えに添える文の欄。長ければ折り返して伸びる。TextField(NSTextField)だと、一覧に欄がいくつも並んだとき、macOS が
-/// ログインの欄と取り違えて、自動入力の候補の窓を重ねるので、NSTextView の TextEditor にする
+/// 答えに添える文の欄。長ければ折り返して伸びる。
+///
+/// 送っているあいだも `.disabled` にはせず、変えられないだけにする(`locked`)。欄が並ぶところで、受け手だった欄を止めてから戻すと、
+/// macOS がログインの欄と取り違えて、自動入力の候補の窓(SPRoundedWindow)を重ねるので。autocorrectionDisabled、NSTextField の
+/// isAutomaticTextCompletionEnabled = false・contentType = nil・oneTimeCode では消えなかった(2026-12-27 に、試しの手順 asks で確かめた)
 struct AskField: View {
     let prompt: String
     @Binding var text: String
+    let locked: Bool
 
-    init(_ prompt: String, text: Binding<String>) {
+    init(_ prompt: String, text: Binding<String>, locked: Bool = false) {
         self.prompt = prompt
         _text = text
+        self.locked = locked
     }
 
     static func oneLine(_ s: String) -> String {
@@ -218,24 +201,8 @@ struct AskField: View {
 
     var body: some View {
         // 1行のものなので、改行やタブ(貼ったものも)は空白にする(本体は制御文字を断る)
-        TextEditor(text: Binding(get: { text }, set: { text = Self.oneLine($0) }))
-            // Tab(⇧Tab は U+0019)は、文字を入れずに次(前)の欄へ移る。組み立て中の文があれば、IME に任せる
-            .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
-                guard let w = NSApp.currentEvent?.window ?? NSApp.keyWindow, (w.firstResponder as? NSTextView)?.hasMarkedText() != true else { return .ignored }
-                if press.modifiers.contains(.shift) { w.selectPreviousKeyView(nil) } else { w.selectNextKeyView(nil) }
-                return .handled
-            }
-            .font(.body)
-            .scrollContentBackground(.hidden)
-            .scrollDisabled(true)
-            .fixedSize(horizontal: false, vertical: true)
-            .overlay(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text(prompt).foregroundStyle(.placeholder).padding(.leading, 5).allowsHitTesting(false)
-                }
-            }
-            .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+        TextField(prompt, text: Binding(get: { text }, set: { if !locked { text = Self.oneLine($0) } }), axis: .vertical)
+            .textFieldStyle(.roundedBorder)
             .accessibilityLabel(prompt)
     }
 }
