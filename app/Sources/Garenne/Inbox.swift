@@ -130,11 +130,9 @@ final class InboxState: ObservableObject {
 
     private func count() {
         guard let status else { return }
-        let arrived = max(status.arrived, items.first.map { $0.seq + 1 } ?? 0)
-        let from = max(saved.seen[status.session] ?? 0, status.read)
-        // 前に読んでいないものがあっても、窓口に中身を渡し終えたものは読んだとする
-        let given = UInt64(items.count { $0.seq >= from && $0.read })
-        unseen = arrived > from + given ? arrived - from - given : 0
+        // 一覧にあるもの(最近の分)だけを数える。全部の数から引く形にすると、窓口が終わって数が分からないときに、読んだものまで戻る
+        let from = saved.seen[status.session] ?? 0
+        unseen = UInt64(items.count { $0.seq >= from && !$0.read })
     }
 
     private func markSeen() {
