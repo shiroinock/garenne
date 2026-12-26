@@ -108,19 +108,52 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
     let got = inbox();
     let ask = |n: u32| format!("{id}/flow-{n}");
-    assert!(got.contains("2 回落ちた") && got.contains(&format!("garenne answer {} retry", ask(1))), "{got}");
+    // 上限まで落ちたものは、人が画面から答える。答え方の打ち方は案内しない
+    assert!(got.contains("2 回落ちた") && got.contains("人が画面で答える") && !got.contains("garenne answer"), "{got}");
     assert!(got.contains("flow log 4"), "{got}");
     assert!(err(flow(&["done", "4"])).contains("終わりを待っていない"));
 
     // コミットしていない変更があれば、流さずに聞く。コミットしてやり直せば、最後まで進む
     std::fs::write(slot.join("good.txt"), "x").unwrap();
-    ok(&flow(&["retry"]));
+    let mut screen = Screen::subscribed(&l.core.dir);
+    let asks = screen.asks_until("上限の質問", |a| a.len() == 1);
+    assert_eq!((asks[0]["id"].as_str(), asks[0]["human"].as_bool()), (Some(ask(1).as_str()), Some(true)), "{asks:?}");
+    assert!(asks[0]["background"].as_str().unwrap().contains("2 回落ちた"), "{asks:?}");
+    // CLI からは、リードも、セッションの外からも、どの道でも答えられない
+    for from in [Some(lead.as_str()), None] {
+        for choice in ["retry", "stop"] {
+            assert!(err(l.cli_as(from, &["answer", &ask(1), choice])).contains("人が決める"));
+            assert!(err(l.cli_as(from, &["task", "flow", choice, "--task", &id])).contains("人が決める"));
+        }
+    }
+    assert!(ok(&l.cli(&["asks"])).contains("人が画面で答える"));
+    let answer =
+        |choice: &str, note: &str| serde_json::json!({"op": "answer", "ask": ask(1), "choice": choice, "note": note});
+    for (bad, why) in [(answer("nai", ""), "選べない"), (answer("retry", "a\nb"), "1行")] {
+        let r = screen.ask(bad);
+        assert!(r["ok"] == false && r["error"].as_str().unwrap().contains(why), "{r}");
+    }
+    let r = screen.ask(answer("retry", " good.txt を見て "));
+    assert_eq!(r["ok"], true, "{r}");
+    // 答えたことが記録に残り、リードにひとことごと届く。同じ質問には、もう答えられない
+    let a = task_json(&l, &id)["answers"][0].take();
+    assert_eq!(
+        (&a["screen"], &a["note"], &a["by"]),
+        (&true.into(), &"good.txt を見て".into(), &serde_json::Value::Null)
+    );
+    let got = inbox();
+    assert!(got.contains("人が画面で答えた") && got.contains("人のひとこと:good.txt を見て"), "{got}");
+    assert_eq!(screen.ask(answer("stop", ""))["ok"], false);
     let f = wait_flow(&l, &id, |f| f["status"]["told"] == true);
     assert!(f["status"]["reason"].as_str().unwrap().contains("good.txt"), "{f}");
     commit(&slot, "good.txt");
+    // 直せば進むだけのもの(上限でないもの)は、リードも答えられる。押し出しで届く
+    let asks = screen.asks_until("次の質問", |a| a.len() == 1 && a[0]["id"] == ask(2).as_str());
+    assert!(asks[0].get("human").is_none(), "{asks:?}");
     // 前に聞いたことへの遅れた答えは、今聞いていることに当てない
     assert!(err(l.cli_as(Some(&lead), &["answer", &ask(1), "stop"])).contains("聞いていない"));
     ok(&l.cli_as(Some(&lead), &["answer", &ask(2), "retry"]));
+    screen.asks_until("質問が消える", |a| a.is_empty());
     let t = task_json(&l, &id);
     let asked: Vec<_> = t["answers"].as_array().unwrap().iter().map(|a| a["ask"].as_str().unwrap()).collect();
     assert_eq!(asked, [ask(1), ask(2)]);

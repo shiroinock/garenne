@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 1
+let screenRevision: UInt32 = 2
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -19,6 +19,28 @@ struct AgentStatus: Codable, Equatable, Sendable {
     var msg: String?
     var state: String
     var title: String?
+}
+
+/// 答えを待っていること
+struct Ask: Codable, Equatable, Sendable {
+    var background: String?
+    var choices: [Choice]
+    /// 人だけが、画面からだけ答えられる(無ければ、リードと窓口も答えられる)
+    var human: Bool?
+    /// `<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。
+    /// 閉じた PR は、何度聞いても同じことなので変わらない)
+    var id: String
+    var question: String
+    var task: String
+    var title: String
+}
+
+/// 選べること
+struct Choice: Codable, Equatable, Sendable {
+    var key: String
+    var label: String
+    /// 選ぶときに添える文が要るなら、その名前
+    var text: String?
 }
 
 struct Describe: Codable, Equatable, Sendable {
@@ -162,6 +184,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case setRole(ScreenRequestSetRole)
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
     case peek(ScreenRequestPeek)
+    /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)に知らせる
+    case answer(ScreenRequestAnswer)
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: TagKey.self)
@@ -174,6 +198,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "stop": self = .stop(try ScreenRequestStop(from: decoder))
         case "set_role": self = .setRole(try ScreenRequestSetRole(from: decoder))
         case "peek": self = .peek(try ScreenRequestPeek(from: decoder))
+        case "answer": self = .answer(try ScreenRequestAnswer(from: decoder))
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("op"), in: c, debugDescription: "知らない op: \(tag)")
         }
@@ -200,6 +225,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .peek(let v):
             try c.encode("peek", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .answer(let v):
+            try c.encode("answer", forKey: TagKey("op"))
             try v.encode(to: encoder)
         }
     }
@@ -252,6 +280,17 @@ struct ScreenRequestSetRole: Codable, Equatable, Sendable {
 /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
 struct ScreenRequestPeek: Codable, Equatable, Sendable {
     var session: String
+}
+
+/// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)に知らせる
+struct ScreenRequestAnswer: Codable, Equatable, Sendable {
+    var ask: String
+    /// 選んだものの `key`
+    var choice: String
+    /// リードへのひとこと
+    var note: String?
+    /// 選ぶものに `text` があるときに添える文
+    var text: String?
 }
 
 /// 本体が立てたセッションの一覧の1つ
@@ -320,6 +359,8 @@ struct SessionView: Codable, Equatable, Sendable {
 }
 
 struct Snapshot: Codable, Equatable, Sendable {
+    /// タスクが答えを待っていること(古いタスクから)
+    var asks: [Ask]
     /// 本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)
     var sessions: [SessionView]
 }

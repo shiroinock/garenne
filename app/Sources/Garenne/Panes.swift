@@ -832,6 +832,10 @@ enum SelfTest {
             detach()
             return
         }
+        if mode == "asks" {
+            asks()
+            return
+        }
         guard mode == "1" else { return }
         let ws = Workspace.shared
         func type(_ s: String) {
@@ -925,6 +929,49 @@ extension SelfTest {
             step(13) { ws.detachFocused(); report("will-end") }
             step(17) { if let k = ws.detached.last { ws.attach(k) } }
             step(18) { report("ended"); log("SELFTEST done") }
+        }
+    }
+
+    /// 答え待ちの画面の試し(GARENNE_SELFTEST=asks)。一覧を開き、人だけが答えられる質問に、ひとことを添えて「やり直す」と
+    /// 答える(質問は、先に本体に作っておく)。一覧の窓を GARENNE_SELFTEST_SHOTS のフォルダに撮る
+    static func asks() {
+        let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"]
+        let model = SessionsModel.shared
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
+        }
+        func shot(_ name: String) {
+            guard let shots else { return }
+            for (i, w) in NSApp.windows.filter(\.isVisible).enumerated() {
+                log("SELFTEST shot \(name)-\(i) \(type(of: w)) \(w.frame) responder=\(w.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name)-\(i).png"]
+                try? p.run()
+                p.waitUntilExit()
+            }
+        }
+        func report(_ what: String) {
+            log("SELFTEST \(what) open=\(WaitingState.shared.isOpen) asks=\(model.asks.map { "\($0.id):\($0.onlyHuman)" }) "
+                + "drafts=\(model.drafts.values.map { "\($0.sending) \($0.error ?? "-")" }) error=\(model.error ?? "-")")
+        }
+        step(4) {
+            NSApp.activate()
+            report("listed")
+            WaitingState.shared.isOpen = true
+        }
+        step(5.5) {
+            shot("1-open")
+            guard let a = model.asks.first(where: \.onlyHuman) else { return log("SELFTEST done") }
+            // 選べないものを送ると、断った理由が出て、答え直せる
+            model.drafts[a.id] = AskDraft(choice: "retry", note: "長".padding(toLength: 501, withPad: "長", startingAt: 0))
+            model.answer(a)
+            step(1) {
+                report("refused")
+                model.drafts[a.id]?.note = "直したので、もう一度"
+                step(0.5) { shot("2-refused"); model.answer(a) }
+            }
+            step(4) { report("answered"); shot("3-answered"); log("SELFTEST done") }
         }
     }
 

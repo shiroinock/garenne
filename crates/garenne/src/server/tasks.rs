@@ -7,7 +7,17 @@ pub(super) async fn with_tasks<T: Send + 'static>(
     f: impl FnOnce(&mut crate::task::Tasks) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let c = core.clone();
-    tokio::task::spawn_blocking(move || f(&mut c.tasks.lock().unwrap_or_else(|e| e.into_inner()))).await?
+    tokio::task::spawn_blocking(move || {
+        let mut t = c.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        let before = t.writes();
+        let res = f(&mut t);
+        // 記録が変わったら、画面に流す一覧(聞いていること)を作り直す
+        if t.writes() != before {
+            c.touch();
+        }
+        res
+    })
+    .await?
 }
 
 /// タスクを立てる・一覧する・見る
@@ -147,11 +157,54 @@ pub(super) async fn task_act(
     act: crate::proto::TaskAct,
     from: Option<String>,
 ) -> Result<crate::task::TaskRec> {
+    task_act_as(core, id, act, crate::task::Answering { by: from, ..Default::default() }).await
+}
+
+/// 答えを待っていることを、タスクをまたいで集める(古いタスクから)
+pub(super) async fn asks(core: &Arc<Core>) -> Result<Vec<crate::ask::Ask>> {
+    let mut v = with_tasks(core, |t| {
+        Ok(t.all().map(|t| (t.created_ms, t.asks())).filter(|(_, a)| !a.is_empty()).collect::<Vec<_>>())
+    })
+    .await?;
+    v.sort_by_key(|(at, _)| *at);
+    Ok(v.into_iter().flat_map(|(_, a)| a).collect())
+}
+
+/// 人が画面で、聞いたこと `ask` に答える
+pub(super) async fn answer_on_screen(
+    core: &Arc<Core>,
+    ask: String,
+    choice: String,
+    text: Option<String>,
+    note: Option<String>,
+) -> Result<()> {
+    let id = ask.split_once('/').map(|(t, _)| t.to_string());
+    let id = id.with_context(|| format!("聞かれたことの ID でない: {ask:?}"))?;
+    let note = crate::ask::check_note(note)?;
+    let who = crate::task::Answering { screen: true, note, ..Default::default() };
+    task_act_as(core, &id, crate::proto::TaskAct::Reply { ask, choice, text }, who).await.map(drop)
+}
+
+/// 人が画面で答えたことを、リード(いなければ窓口)に知らせる。答えはもう記録してあるので、知らせられなくても失敗にしない
+async fn tell_answered(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &str) {
+    let Some(a) = t.answers.iter().rev().find(|a| a.ask == ask && a.screen) else { return };
+    if let Some(to) = contact(core, t).await {
+        tell(core, t, &to, crate::proto::Kind::Info, a.notice(&t.id, &t.title)).await;
+    }
+}
+
+/// `task_act` の中身。`who` は頼んだ人(`by` が無ければ人)と、画面で答えたか
+async fn task_act_as(
+    core: &Arc<Core>,
+    id: &str,
+    act: crate::proto::TaskAct,
+    mut who: crate::task::Answering,
+) -> Result<crate::task::TaskRec> {
     use crate::proto::TaskAct;
+    let from = who.by.clone();
     let t = open_task(core, id).await?;
     access::act_on_task(&caller(core, &from).await?, &t)?;
     // 聞いたことへの答えは、種類ごとの頼みに読み替える(どの道から答えても、同じ確かめを通るように)
-    let mut who = crate::task::Answering { by: from.clone(), ask: None };
     let act = match act {
         TaskAct::Reply { ask, choice, text } => {
             let act = reply_act(&t, &ask, &choice, text)?;
@@ -196,10 +249,13 @@ pub(super) async fn task_act(
         _ => false,
     };
     // 片付けと重ならないよう、枠の鍵を持って変える(片付けが確かめたあとに、予定を足されないように)
-    let _slots = core.slots.lock().await;
+    let slots = core.slots.lock().await;
     // GitHub・git・鍵を待つあいだに、呼び手の役が外されたかもしれないので、変える前に確かめ直す
     recheck_caller(core, &from, id).await?;
-    match act {
+    let screen = who.ask.clone().filter(|_| who.screen);
+    let flow =
+        matches!(act, TaskAct::FlowStart { .. } | TaskAct::FlowDone { .. } | TaskAct::FlowRetry | TaskAct::FlowStop);
+    let rec = match act {
         TaskAct::Plan { title } => {
             let title = check_title(&title, "PR の題")?;
             with_tasks(core, move |t| t.plan(&id2, &title)).await
@@ -233,13 +289,20 @@ pub(super) async fn task_act(
             with_tasks(core, move |t| t.discard(&id2, &digest, who)).await
         }
         TaskAct::FlowStart { .. } | TaskAct::FlowDone { .. } | TaskAct::FlowRetry | TaskAct::FlowStop => {
-            let t = flow_act(core, &t, act, &from, who).await?;
-            kick_flow(core, t.id.clone());
-            Ok(t)
+            flow_act(core, &t, act, &from, who).await
         }
         TaskAct::Keep => with_tasks(core, move |t| t.keep(&id2, who)).await,
         TaskAct::Refresh | TaskAct::Clean | TaskAct::Reply { .. } => unreachable!(),
+    }?;
+    drop(slots);
+    // 次の段の番より先に、人の答えを知らせる(ひとことを読んでから始められるように)
+    if let Some(ask) = screen {
+        tell_answered(core, &rec, &ask).await;
     }
+    if flow {
+        kick_flow(core, rec.id.clone());
+    }
+    Ok(rec)
 }
 
 /// タスクの記録を読み直す。あわせて、リードのいないまま開いているタスク(立てる途中で本体が止まったもの)と、

@@ -38,6 +38,71 @@
       ],
       "type": "object"
     },
+    "Ask": {
+      "description": "答えを待っていること",
+      "properties": {
+        "background": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/Choice"
+          },
+          "type": "array"
+        },
+        "human": {
+          "description": "人だけが、画面からだけ答えられる(無ければ、リードと窓口も答えられる)",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "`<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。\n閉じた PR は、何度聞いても同じことなので変わらない)",
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "task",
+        "title",
+        "question",
+        "choices"
+      ],
+      "type": "object"
+    },
+    "Choice": {
+      "description": "選べること",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "text": {
+          "description": "選ぶときに添える文が要るなら、その名前",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ],
+      "type": "object"
+    },
     "Describe": {
       "properties": {
         "min_revision": {
@@ -416,6 +481,42 @@
             "session"
           ],
           "type": "object"
+        },
+        {
+          "description": "聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)に知らせる",
+          "properties": {
+            "ask": {
+              "type": "string"
+            },
+            "choice": {
+              "description": "選んだものの `key`",
+              "type": "string"
+            },
+            "note": {
+              "description": "リードへのひとこと",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "answer",
+              "type": "string"
+            },
+            "text": {
+              "description": "選ぶものに `text` があるときに添える文",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "ask",
+            "choice"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -573,6 +674,13 @@
     },
     "Snapshot": {
       "properties": {
+        "asks": {
+          "description": "タスクが答えを待っていること(古いタスクから)",
+          "items": {
+            "$ref": "#/$defs/Ask"
+          },
+          "type": "array"
+        },
         "sessions": {
           "description": "本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)",
           "items": {
@@ -582,7 +690,8 @@
         }
       },
       "required": [
-        "sessions"
+        "sessions",
+        "asks"
       ],
       "type": "object"
     },

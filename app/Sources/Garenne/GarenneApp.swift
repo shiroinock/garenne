@@ -99,6 +99,7 @@ struct MainView: View {
             .toolbar {
                 ToolbarItem(placement: .navigation) { WorkspaceMenu() }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
+                ToolbarItem(placement: .primaryAction) { SwitcherButton() }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button("Claude Code") { model.start(.claude) }

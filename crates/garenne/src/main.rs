@@ -1233,6 +1233,9 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
         for l in a.background.iter().flat_map(|b| b.lines()) {
             println!("  {}", visible(l));
         }
+        if a.human {
+            println!("  人が画面で答える(CLI からは答えられない)");
+        }
         for c in &a.choices {
             let text = c.text.as_ref().map(|t| format!(" <{}>", visible(t))).unwrap_or_default();
             println!("  - {}{text}\t{}", c.key, visible(&c.label));

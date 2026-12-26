@@ -104,6 +104,10 @@ pub struct Answering {
     pub by: Option<String>,
     /// 聞くことの ID。今聞いているものと違えば断る(無ければ、今聞いているものに答える)
     pub ask: Option<String>,
+    /// 人が画面で答えた
+    pub screen: bool,
+    /// 画面で添えたひとこと
+    pub note: Option<String>,
 }
 
 /// 決定(設計の文書の「8. タスクと積み上がる場所」の「決定を残す」)。決めたのはセッション(リードか窓口)で、
@@ -285,6 +289,8 @@ enum Event {
 pub struct Tasks {
     dir: PathBuf,
     list: BTreeMap<String, TaskRec>,
+    /// 記録を書いた数(画面に流す一覧を作り直すかを決めるため)
+    writes: u64,
     /// ID を決めて、記録するまで押さえているもの
     reserved: BTreeSet<String>,
 }
@@ -317,7 +323,7 @@ impl Tasks {
                 Err(e) => eprintln!("garenne: タスク {id} の記録を読めないので飛ばす: {e:#}"),
             }
         }
-        Ok(Tasks { dir, list, reserved: BTreeSet::new() })
+        Ok(Tasks { dir, list, writes: 0, reserved: BTreeSet::new() })
     }
 
     pub fn all(&self) -> impl Iterator<Item = &TaskRec> {
@@ -421,7 +427,13 @@ impl Tasks {
         self.write(id, at_ms, &ev)?;
         let t = self.list.get_mut(id).unwrap();
         apply(t, at_ms, ev);
+        self.writes += 1;
         Ok(t.clone())
+    }
+
+    /// 読み直してから、作ったあとの出来事を記録に書いた数
+    pub fn writes(&self) -> u64 {
+        self.writes
     }
 
     /// 出す予定の PR を足す
@@ -506,6 +518,9 @@ impl Tasks {
         }
         let now = self.open(id)?.asks().into_iter().find(|a| a.id == ask);
         let now = now.with_context(|| format!("{ask} は、もう聞いていない"))?;
+        if now.human && !who.screen {
+            bail!("{}", crate::ask::HUMAN_ONLY);
+        }
         let c = now.choices.iter().find(|c| c.key == choice).with_context(|| format!("選べない: {choice}"))?;
         let answer = crate::ask::Answer {
             ask: now.id.clone(),
@@ -514,6 +529,8 @@ impl Tasks {
             label: c.label.clone(),
             text,
             by: who.by,
+            screen: who.screen,
+            note: who.note,
         };
         self.record(id, Event::Answered { answer, then })
     }
@@ -1006,7 +1023,7 @@ mod tests {
         let start = FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into() };
         t.flow(&a, |_| Ok(Some(start))).unwrap();
         t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into() }))).unwrap();
-        let to = |n: u32| Answering { by: None, ask: Some(format!("{a}/flow-{n}")) };
+        let to = |n: u32| Answering { ask: Some(format!("{a}/flow-{n}")), screen: true, ..Default::default() };
         t.answer_flow(&a, to(1), "retry", FlowEvent::Retried).unwrap();
         assert!(t.answer_flow(&a, to(1), "stop", FlowEvent::Stopped).is_err());
         t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into() }))).unwrap();
@@ -1050,9 +1067,11 @@ mod tests {
         // 閉じた PR を置き換えると、置き換え先が予定に入る
         let asks = t.get(&a).unwrap().asks();
         assert_eq!(asks.iter().map(|x| x.id.clone()).collect::<Vec<_>>(), [format!("{a}/pr-2")]);
-        let other = Answering { by: None, ask: Some(format!("{a}/pr-9")) };
+        let other = Answering { ask: Some(format!("{a}/pr-9")), ..Default::default() };
         assert!(t.answer(&a, 2, None, other).is_err(), "違うものへの答えは通さない");
-        let r = t.answer(&a, 2, Some("三つ目"), Answering { by: Some("claude-llllll".into()), ask: None }).unwrap();
+        let r = t
+            .answer(&a, 2, Some("三つ目"), Answering { by: Some("claude-llllll".into()), ..Default::default() })
+            .unwrap();
         assert!(r.asks().is_empty());
         let got = &r.answers[0];
         assert_eq!((got.choice.as_str(), got.text.as_deref()), ("replace", Some("三つ目")));
@@ -1069,7 +1088,7 @@ mod tests {
         // 残った変更:残すと答えたら、様子が変わるか、人やリードが頼むまで聞き直さない
         let ids = |t: &Tasks| t.get(&a).unwrap().asks().into_iter().map(|x| x.id).collect::<Vec<_>>();
         let left = |n: u32| [format!("{a}/left-{n}")];
-        let to = |n: u32| Answering { by: None, ask: Some(format!("{a}/left-{n}")) };
+        let to = |n: u32| Answering { ask: Some(format!("{a}/left-{n}")), ..Default::default() };
         t.found_left(&a, "abc", vec!["変更: x".into()], false).unwrap();
         assert_eq!(ids(&t), left(1));
         assert_eq!(t.keep(&a, me()).unwrap().answers.len(), 3);
