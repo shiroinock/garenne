@@ -334,6 +334,21 @@ pub enum Op {
     // Given も足しただけなので、口の版は上げない
     /// Shown で渡し始めた知らせ `seqs` を、渡し終えた(そのターンが始まった)。もう済んでいない知らせに出さない
     Given { seqs: Vec<u64> },
+    // QueueRun・Queue も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る。CLI は並ばずに流す)
+    /// 重い処理の列に並ぶ(`crate::queue`)。答えの `queue` に今の様子、`queued` に自分の番号を返し、つないだまま待たせる。
+    /// 順番が来たらもう1行返すので、呼び手は自分をコマンドに置き換える(本体は、そのプロセスの終わりを見て枠を空ける)
+    QueueRun {
+        cmd: String,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        weight: crate::queue::Weight,
+        priority: crate::queue::Priority,
+        /// 並び始めた時刻(本体が入れ替わって並び直すとき、元の順番に戻るため)
+        queued_ms: u64,
+    },
+    /// 重い処理の列の様子(答えの `queue`)
+    Queue,
     // ScreenSocket も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 画面用の口のソケットの場所を返す(動いている本体が実際に待っている場所。待てていなければ断る)
     ScreenSocket,
@@ -444,6 +459,11 @@ pub struct Response {
     pub tickets: Option<Vec<crate::ticket::Ticket>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leads: Option<crate::ticket::Leads>,
+    /// Queue・QueueRun の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<crate::queue::QueueView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<u64>,
 }
 
 impl Response {

@@ -21,6 +21,7 @@ mod deliver;
 mod flows;
 mod pty;
 mod questions;
+mod queue;
 mod roles;
 mod screen_conn;
 mod sessions;
@@ -39,6 +40,7 @@ use deliver::*;
 use flows::*;
 use pty::*;
 use questions::*;
+use queue::*;
 use roles::*;
 use screen_conn::*;
 use sessions::*;
@@ -84,6 +86,8 @@ struct Core {
     tasks: Mutex<crate::task::Tasks>,
     /// エージェントが人に聞いたことの記録
     questions: Mutex<crate::question::Questions>,
+    /// 重い処理の列
+    heavy_queue: Mutex<crate::queue::Queue>,
     /// チケットの記録
     tickets: Mutex<crate::ticket::Tickets>,
     /// チケットを変える頼みを1つずつにする鍵(同じチケットを2人に渡さず、リードの上限も越えないように)
@@ -210,6 +214,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     let data_dir = data.clone();
     let questions = crate::question::Questions::load(&data_dir)?;
     let tickets = crate::ticket::Tickets::load(&data_dir)?;
+    let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
     tasks.sync_index();
@@ -231,6 +236,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         relaunch: Default::default(),
         tasks: Mutex::new(tasks),
         questions: Mutex::new(questions),
+        heavy_queue: Mutex::new(heavy_queue),
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
         wake: Default::default(),
@@ -271,6 +277,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         });
     }
     tokio::spawn(wake_desk(core.clone()));
+    watch_running(&core);
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける
     if let Some(every) = task_poll_interval() {
         let c = core.clone();
@@ -351,7 +358,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
 }
 
 /// 終わろうとしているときの断り
-const STOPPING: &str = "本体を入れ替えている。少し待って呼び直す";
+pub(crate) const STOPPING: &str = "本体を入れ替えている。少し待って呼び直す";
 
 /// 受けて、まだ答えていない頼みの数を数える印(落とすと減る)
 struct Busy(Arc<std::sync::atomic::AtomicUsize>);
@@ -377,10 +384,10 @@ async fn send(wr: &mut tokio::net::unix::OwnedWriteHalf, res: &Response) -> Resu
 }
 
 async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
-    match stream.peer_cred() {
-        Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
+    let pid = match stream.peer_cred() {
+        Ok(c) if c.uid() == unsafe { libc::getuid() } => c.pid(),
         _ => return Ok(()),
-    }
+    };
     let (rd, mut wr) = stream.into_split();
     let mut rd = BufReader::new(rd);
     let mut raw = Vec::new();
@@ -427,6 +434,18 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
         Op::Follow { session } => {
             drop(busy);
             return follow(rd, wr, core, session).await;
+        }
+        // 待っているものは、次の本体に並び直すので、終わるのを待たない
+        op @ Op::QueueRun { .. } => {
+            drop(busy);
+            return queue_run(rd, wr, core, req.from, pid, op).await;
+        }
+        Op::Queue => {
+            let res = match queue_view(&core).await {
+                Ok(q) => Response { ok: true, queue: Some(q), ..Default::default() },
+                Err(e) => Response::err(format!("{e:#}")),
+            };
+            return send(&mut wr, &res).await;
         }
         // 役から宛て先を決めるのに持ち手に聞くので、ここで待つ
         Op::NotifyRole { role, kind, body } => {

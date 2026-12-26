@@ -1,0 +1,116 @@
+//! 重い処理の列
+
+use crate::harness::*;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+fn queue_run(l: &Launcher, from: Option<&str>, args: &[&str]) -> Child {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+    c.args(["queue", "run"]).args(args).current_dir(&l.core.dir);
+    c.env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
+    c.env_remove("GARENNE_SESSION_ID").env_remove("GARENNE_TASK_ID");
+    c.envs(from.map(|f| ("GARENNE_SESSION_ID", f)));
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+}
+
+/// 動いているもの・待っているもののコマンドが、この並びになるまで待つ
+fn wait_queue(l: &Launcher, running: &[&str], waiting: &[&str]) -> serde_json::Value {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let q: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();
+        let of = |k: &str| -> Vec<String> {
+            q[k].as_array().unwrap().iter().map(|j| j["cmd"].as_str().unwrap().to_string()).collect()
+        };
+        if of("running") == running && of("waiting") == waiting {
+            return q;
+        }
+        assert!(Instant::now() < until, "列が {running:?} / {waiting:?} にならない: {q}\n{}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn text(o: &Output) -> (String, String) {
+    (String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+}
+
+#[test]
+fn a_command_runs_as_it_is_after_waiting_for_its_turn() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut l = Launcher::new();
+    // 空いていれば、何も足さずに流す
+    let o = queue_run(&l, None, &["--", "sh", "-c", "echo out; echo err >&2; exit 7"]).wait_with_output().unwrap();
+    assert_eq!((o.status.code(), text(&o)), (Some(7), ("out\n".into(), "err\n".into())));
+    let o = queue_run(&l, None, &["--", "sh", "-c", "kill -INT $$"]).wait_with_output().unwrap();
+    assert_eq!(o.status.signal(), Some(libc::SIGINT));
+    let o = queue_run(&l, None, &["--", "/nai/command"]).wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(127));
+
+    let mut first = queue_run(&l, None, &["--", "sleep", "601"]);
+    wait_queue(&l, &["sleep 601"], &[]);
+    let trial = queue_run(&l, None, &["--priority", "trial", "--", "echo", "trial"]);
+    wait_queue(&l, &["sleep 601"], &["echo trial"]);
+    let mut gave_up = queue_run(&l, None, &["--", "echo", "gave-up"]);
+    // 中から呼んでも、自分を待って止まらない
+    let nested = [env!("CARGO_BIN_EXE_garenne"), "queue", "run", "--", "echo", "nested"];
+    let merge = queue_run(&l, None, &[&["--priority", "merge", "--"][..], &nested].concat());
+    let nested = nested.join(" ");
+    wait_queue(&l, &["sleep 601"], &[&nested, "echo gave-up", "echo trial"]);
+    // 軽いものは待たない
+    let o = queue_run(&l, None, &["--weight", "light", "--", "echo", "light"]).wait_with_output().unwrap();
+    assert_eq!(text(&o), ("light\n".into(), "".into()));
+    // 待つのをやめたら、列から外れる
+    gave_up.kill().unwrap();
+    gave_up.wait().unwrap();
+    wait_queue(&l, &["sleep 601"], &[&nested, "echo trial"]);
+    // 本体を立て直しても、流しているものの枠と、待っているものの順番は変わらない
+    l.crash_and_restart();
+    wait_queue(&l, &["sleep 601"], &[&nested, "echo trial"]);
+    assert!(ok(&l.cli(&["queue"])).contains("sleep 601"));
+    // 流しているものが殺されたら、次が流れる
+    first.kill().unwrap();
+    first.wait().unwrap();
+    for (c, out) in [(merge, "nested\n"), (trial, "trial\n")] {
+        let o = c.wait_with_output().unwrap();
+        assert_eq!((o.status.code(), text(&o).0.as_str()), (Some(0), out));
+    }
+    wait_queue(&l, &[], &[]);
+    let log = std::fs::read_to_string(l.core.data().join("queue.jsonl")).unwrap();
+    let ended = |cmd: &str| {
+        let lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        lines.filter(|e| e["t"] == "ended" && e["cmd"] == cmd).last().unwrap()
+    };
+    assert!(ended("echo trial")["waited_ms"].as_u64().unwrap() > 0);
+    assert!(ended("sleep 601")["ran_ms"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn what_a_session_asked_for_ends_with_it() {
+    let l = Launcher::new();
+    let id = ok(&l.cli(&["start", "claude", "--role", "desk", "hi"])).trim().to_string();
+    let mut running = queue_run(&l, Some(&id), &["--", "sh", "-c", "sleep 602; :"]);
+    let cmd = "sh -c 'sleep 602; :'";
+    wait_queue(&l, &[cmd], &[]);
+    let waiting = queue_run(&l, Some(&id), &["--", "echo", "x"]);
+    wait_queue(&l, &[cmd], &["echo x"]);
+    assert!(ok(&l.cli(&["queue"])).contains("窓口"));
+    ok(&l.cli(&["stop", &id]));
+    assert!(!running.wait().unwrap().success());
+    let o = waiting.wait_with_output().unwrap();
+    assert_eq!((o.status.code(), text(&o).0.as_str()), (Some(1), ""), "{o:?}");
+    assert!(text(&o).1.contains("列で待つ"), "{o:?}");
+    wait_queue(&l, &[], &[]);
+}
+
+#[test]
+fn without_the_core_it_runs_right_away() {
+    // 本体のソケットを作れない場所
+    let o = Command::new(env!("CARGO_BIN_EXE_garenne"))
+        .args(["queue", "run", "--", "sh", "-c", "echo ran; exit 3"])
+        .env("GARENNE_CORE_SOCK", "/dev/null/core.sock")
+        .env("GARENNE_DATA_DIR", "/dev/null/data")
+        .output()
+        .unwrap();
+    let (stdout, stderr) = text(&o);
+    assert_eq!((o.status.code(), stdout.as_str()), (Some(3), "ran\n"));
+    assert!(stderr.contains("並ばずに流す"), "{stderr}");
+}
