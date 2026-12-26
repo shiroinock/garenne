@@ -241,7 +241,7 @@ struct SwitcherOverlay: View {
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                     case .task(let t):
                         TaskRow(task: t, asks: model.asks.filter { $0.task == t.id },
-                                leadRuns: model.sessions.contains { $0.id == t.lead && $0.role == .lead && !$0.isEnded })
+                                leadRuns: model.leadRuns(t))
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                     case .item(let item):
                         row(item)
@@ -340,37 +340,24 @@ struct SwitcherOverlay: View {
     }
 }
 
-/// 木の、タスクの行:題と、ワークフローのどの段か・何を待っているか。選べない(移る先は、下のセッション)
+/// 木の、タスクの行:題と、その下に工程の並び(FlowStrip.swift)。選べない(移る先は、下のセッション)
 struct TaskRow: View {
     let task: TaskView
     let asks: [Ask]
-    /// 今もリードの役で動いているリードがいるか(いなければ、質問は窓口に届く。本体の `contact_lead` と同じ)
     let leadRuns: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "checklist").foregroundStyle(.secondary)
-            Text(task.title).font(.callout.bold()).lineLimit(1)
-            Text(task.id).font(.caption.monospaced()).foregroundStyle(.secondary)
-            Spacer()
-            if asks.contains(where: \.onlyHuman) {
-                Text("あなたの答えを待っている").font(.caption).foregroundStyle(.orange)
-            } else if !asks.isEmpty {
-                Text(leadRuns ? "リードが対応中" : "窓口の答えを待っている").font(.caption).foregroundStyle(.secondary)
-            } else if let f = task.flow {
-                Text(step(f)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "checklist").foregroundStyle(.secondary)
+                Text(task.title).font(.callout.bold()).lineLimit(1)
+                Text(task.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Spacer()
             }
-        }
-        .help("\(task.title)(\(task.id))" + (task.flow.map { "\nワークフロー \($0.name):\(step($0))" } ?? ""))
-    }
-
-    private func step(_ f: FlowView) -> String {
-        switch f.state {
-        case .ready: "段 \(f.step) をこれから始める"
-        case .agent: "段 \(f.step) の番"
-        case .command: "段 \(f.step) を実行中"
-        case .judging: "段 \(f.step) の指摘の判定を待っている"
-        case .asking: "段 \(f.step) で止まっている"
+            .help("\(task.title)(\(task.id))")
+            if task.flow != nil || task.prs != nil || !asks.isEmpty {
+                TaskProgress(task: task, asks: asks, leadRuns: leadRuns).padding(.leading, 22)
+            }
         }
     }
 }

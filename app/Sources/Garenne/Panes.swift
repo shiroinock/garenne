@@ -835,6 +835,10 @@ enum SelfTest {
             asks()
             return
         }
+        if mode == "flow" {
+            flow()
+            return
+        }
         if mode == "keys" {
             keys()
             return
@@ -933,6 +937,67 @@ extension SelfTest {
             step(17) { if let k = ws.detached.last { ws.attach(k) } }
             step(18) { report("ended"); log("SELFTEST done") }
         }
+    }
+
+    /// 工程の並びの試し(GARENNE_SELFTEST=flow)。見本のタスクを画面の写しにだけ入れ(本体には作らない)、手前のペインを1つずつ
+    /// 替えて、広い窓と狭い窓を GARENNE_SELFTEST_SHOTS に撮る。終わりに ⌘P の一覧も撮る
+    static func flow() {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
+        let model = SessionsModel.shared, ws = Workspace.shared
+        let all = [("implement", "実装"), ("checks", "テスト"), ("verify", "実機チェック"), ("second-eye", "別の目のレビュー"),
+                   ("review", "レビュー"), ("open-pr", "PR を出す"), ("gate", "関門"), ("merge", "マージ")]
+        func flow(_ now: Int, _ state: FlowState, visit: UInt32 = 1, marks: [Int: StepState] = [:]) -> FlowView {
+            FlowView(name: "change", state: state, step: all[now].0, steps: all.enumerated().map { i, s in
+                StepView(id: s.0, name: s.1, state: i == now ? .current : i > now ? .later : marks[i] ?? .passed)
+            }, visit: visit)
+        }
+        let samples: [(String, String, FlowView?, PrsView?)] = [
+            ("middle", "ファイルのビューワー", flow(3, .command), nil),
+            ("again", "レビューの段に、動かして確かめた結果と証拠を渡す", flow(0, .agent, visit: 2), nil),
+            ("asking", "答え待ちの画面を直す", flow(4, .asking, visit: 3), nil),
+            ("skipped", "依存の更新", flow(6, .command, marks: [2: .skipped, 4: .waived]), nil),
+            ("prs", "段 3 の残りを片付ける", nil, PrsView(merged: 3, open: ["レビューの段に証拠を渡す", "手順を書く"], total: 7)),
+        ]
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            // asyncAfter は、長い待ちを1割までずらすことがあり、手順どうしが固まるので使わない
+            Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
+        }
+        func shot(_ name: String) {
+            guard let w = NSApp.windows.first(where: \.isVisible) else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
+            try? p.run()
+            p.waitUntilExit()
+            log("SELFTEST shot \(name) \(w.frame.size)")
+        }
+        func size(_ width: CGFloat) {
+            guard let w = NSApp.windows.first(where: \.isVisible) else { return }
+            w.setFrame(NSRect(x: 60, y: 120, width: width, height: 460), display: true)
+        }
+        step(3) {
+            model.sessions = samples.map {
+                SessionView(agent: .claude, cwd: "/", id: "claude-\($0.0)", pty: "-", ptySock: "-", role: .lead, startedMs: 0, state: "running")
+            }
+            model.tasks = samples.map {
+                TaskView(flow: $0.2, id: "t-\($0.0)", lead: "claude-\($0.0)", prs: $0.3, sessions: ["claude-\($0.0)"], title: $0.1)
+            }
+            model.asks = samples.filter { $0.0 == "asking" }.map { _ in
+                Ask(choices: [], human: true, id: "q-1", question: "レビューが上限に達した", task: "t-asking", title: "答え待ちの画面を直す")
+            }
+        }
+        var t = 3.5
+        for (width, label) in [(1500.0, "wide"), (1000.0, "mid"), (440.0, "narrow")] {
+            step(t) { size(width) }
+            for s in samples {
+                step(t + 0.2) { ws.open(.session("claude-\(s.0)")) }
+                step(t + 1) { shot("\(label)-\(s.0)") }
+                t += 1.1
+            }
+        }
+        step(t) { size(1000); SwitcherState.shared.open() }
+        step(t + 1.2) { shot("switcher"); SwitcherState.shared.close(); ws.showShell() }
+        step(t + 2.2) { shot("shell"); log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、

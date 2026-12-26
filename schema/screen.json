@@ -180,6 +180,22 @@
         "step": {
           "description": "今の段",
           "type": "string"
+        },
+        "steps": {
+          "description": "段の並び(始めから終わりまで)。定義を読めなければ空",
+          "items": {
+            "$ref": "#/$defs/StepView"
+          },
+          "type": "array"
+        },
+        "visit": {
+          "description": "今の段に来たのが何回目か(後ろの段で落ちて戻ると増える)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -230,6 +246,34 @@
         "kind",
         "body",
         "at_ms"
+      ],
+      "type": "object"
+    },
+    "PrsView": {
+      "description": "出す予定の PR の進み具合(取りやめたものと、置き換えたものは数えない)",
+      "properties": {
+        "merged": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "open": {
+          "description": "いま開いている PR の題",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "total": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "merged",
+        "open"
       ],
       "type": "object"
     },
@@ -798,6 +842,55 @@
       ],
       "type": "object"
     },
+    "StepState": {
+      "oneOf": [
+        {
+          "const": "passed",
+          "description": "通った",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "流さずに通した",
+          "type": "string"
+        },
+        {
+          "const": "waived",
+          "description": "通っていないが、人がこのまま進めると決めた",
+          "type": "string"
+        },
+        {
+          "const": "current",
+          "description": "今の段",
+          "type": "string"
+        },
+        {
+          "const": "later",
+          "description": "これから(前に流したことがあっても、戻ったあとはこれ)",
+          "type": "string"
+        }
+      ]
+    },
+    "StepView": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "description": "人に見せる名前",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/StepState"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "state"
+      ],
+      "type": "object"
+    },
     "TaskView": {
       "description": "タスクの、どのセッションが何をしているかを見せるための姿",
       "properties": {
@@ -830,6 +923,17 @@
             "string",
             "null"
           ]
+        },
+        "prs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrsView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "出す予定の PR(予定が無ければ無し)"
         },
         "sessions": {
           "description": "リードも含めた、タスクのセッション",

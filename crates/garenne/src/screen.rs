@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 6;
+pub const REVISION: u32 = 7;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -158,6 +158,18 @@ pub struct TaskView {
     /// 進めているワークフロー
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<FlowView>,
+    /// 出す予定の PR(予定が無ければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prs: Option<PrsView>,
+}
+
+/// 出す予定の PR の進み具合(取りやめたものと、置き換えたものは数えない)
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct PrsView {
+    pub total: u32,
+    pub merged: u32,
+    /// いま開いている PR の題
+    pub open: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
@@ -166,6 +178,73 @@ pub struct FlowView {
     /// 今の段
     pub step: String,
     pub state: FlowState,
+    /// 段の並び(始めから終わりまで)。定義を読めなければ空
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepView>,
+    /// 今の段に来たのが何回目か(後ろの段で落ちて戻ると増える)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visit: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct StepView {
+    pub id: String,
+    /// 人に見せる名前
+    pub name: String,
+    pub state: StepState,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    /// 通った
+    Passed,
+    /// 流さずに通した
+    Skipped,
+    /// 通っていないが、人がこのまま進めると決めた
+    Waived,
+    /// 今の段
+    Current,
+    /// これから(前に流したことがあっても、戻ったあとはこれ)
+    Later,
+}
+
+/// 段の並びと、それぞれの様子
+fn steps(f: &crate::flow::Flow) -> Vec<StepView> {
+    use crate::flow::RunResult;
+    let Ok(wf) = crate::workflow::parse(&f.def) else { return Vec::new() };
+    let now = wf.steps.iter().position(|s| s.id == f.at);
+    let state = |i: usize, id: &str| match now {
+        Some(n) if i == n => StepState::Current,
+        // 前の段は、いちばん新しい結果で見る
+        Some(n) if i < n => match f.runs.iter().rev().find(|r| r.step == id).and_then(|r| r.result) {
+            Some(RunResult::Passed) => StepState::Passed,
+            Some(RunResult::Skipped) => StepState::Skipped,
+            Some(RunResult::Waived) => StepState::Waived,
+            _ => StepState::Later,
+        },
+        _ => StepState::Later,
+    };
+    let view = |(i, s): (usize, crate::workflow::Step)| StepView {
+        state: state(i, &s.id),
+        name: s.label.unwrap_or_else(|| s.id.clone()),
+        id: s.id,
+    };
+    wf.steps.into_iter().enumerate().map(view).collect()
+}
+
+/// 今の段に来たのが何回目か。続けて流した分(途中で止まった・その場でやり直した)は1回と数える
+fn visit(f: &crate::flow::Flow) -> u32 {
+    let mut n = 0;
+    let mut before = None;
+    // まだ流していない今の段も、来た回に数える
+    for step in f.runs.iter().map(|r| &r.step).chain([&f.at]) {
+        if *step == f.at && before != Some(step) {
+            n += 1;
+        }
+        before = Some(step);
+    }
+    n
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
@@ -195,7 +274,15 @@ impl TaskView {
                 FlowStatus::Asking { .. } => FlowState::Asking,
                 FlowStatus::Done { .. } | FlowStatus::Stopped => return None,
             };
-            Some(FlowView { name: f.name.clone(), step: f.at.clone(), state })
+            Some(FlowView { name: f.name.clone(), step: f.at.clone(), state, steps: steps(f), visit: Some(visit(f)) })
+        });
+        use crate::task::PrState;
+        let count = |s: PrState| t.prs.iter().filter(|p| p.state == s).count() as u32;
+        let total = t.prs.len() as u32 - count(PrState::Cancelled) - count(PrState::Superseded);
+        let prs = (total > 0).then(|| PrsView {
+            total,
+            merged: count(PrState::Merged),
+            open: t.prs.iter().filter(|p| p.state == PrState::Open).map(|p| p.title.clone()).collect(),
         });
         TaskView {
             id: t.id.clone(),
@@ -205,6 +292,7 @@ impl TaskView {
             sessions: t.sessions.clone(),
             closed: t.closed,
             flow,
+            prs,
         }
     }
 }
@@ -228,6 +316,43 @@ mod swift;
 
 #[cfg(test)]
 mod tests {
+    use super::StepState::{self, Current, Later, Passed, Skipped, Waived};
+    use crate::flow::{Flow, FlowEvent, Next, RunResult, apply};
+
+    /// 工程の並びの様子と、何回目か。戻ったら、先の段の前の結果は見せない
+    #[test]
+    fn flow_steps_show_where_it_is() {
+        let def = "description = \"x\"\n\
+            [[step]]\nid = \"impl\"\nlabel = \"実装\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n\
+            [[step]]\nid = \"test\"\nkind = \"script\"\nrun = [\"make\"]\non_fail = \"impl\"\n\
+            [[step]]\nid = \"last\"\nkind = \"script\"\nrun = [\"true\"]\non_fail = \"impl\"\n";
+        let mut flow: Option<Flow> = None;
+        apply(&mut flow, 1, FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into() });
+        let seen = |f: &Option<Flow>| {
+            let f = f.as_ref().unwrap();
+            (super::steps(f).iter().map(|s| s.state).collect::<Vec<StepState>>(), super::visit(f))
+        };
+        let end = |f: &mut Option<Flow>, result, to: &str| {
+            let n = f.as_ref().unwrap().next_run();
+            let next = Next::Step { step: to.into() };
+            apply(f, 1, FlowEvent::Passed { n, result, head: "h".into(), note: None, next });
+        };
+        assert_eq!(super::steps(flow.as_ref().unwrap())[0].name, "実装");
+        assert_eq!(super::steps(flow.as_ref().unwrap())[1].name, "test");
+        assert_eq!(seen(&flow), (vec![Current, Later, Later], 1));
+        end(&mut flow, RunResult::Passed, "test");
+        end(&mut flow, RunResult::Skipped, "last");
+        assert_eq!(seen(&flow), (vec![Passed, Skipped, Current], 1));
+        // 動かしているあいだも、来た回は同じ
+        apply(&mut flow, 1, FlowEvent::Run { n: 3, head: "h".into(), to: None });
+        assert_eq!(seen(&flow), (vec![Passed, Skipped, Current], 1));
+        end(&mut flow, RunResult::Failed, "impl");
+        assert_eq!(seen(&flow), (vec![Current, Later, Later], 2));
+        end(&mut flow, RunResult::Passed, "test");
+        end(&mut flow, RunResult::Waived, "last");
+        assert_eq!(seen(&flow), (vec![Passed, Waived, Current], 2));
+    }
+
     /// 書き出したものが、リポジトリのファイルと同じか(型を変えて書き出し忘れたら落ちる)。
     /// `GARENNE_WRITE_SCHEMA=1` で流すと書き出す
     fn check_file(rel: &str, want: &str) {
