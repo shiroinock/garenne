@@ -8,15 +8,16 @@ struct FileLink: Equatable {
     /// 1 から数えた行
     var line: Int?
 
-    /// ファイルへのリンクとして扱うか。http などの URL は、これまでどおり既定のアプリで開く
-    static func isFile(_ s: String) -> Bool {
+    /// ファイルへのリンクとして扱うか(http などの URL は扱わない)。`osc8` は、OSC 8 のリンクか(そこには URL しか書けないので、
+    /// `scheme:` の形はどれも URL とみる。文字から拾ったものは `パス:12` と見分けるため、決まった scheme だけ)
+    static func isFile(_ s: String, osc8: Bool = false) -> Bool {
         if s.lowercased().hasPrefix("file:") { return true }
         // `パス:12` を URL の scheme と取り違えないように、Ghostty が拾う scheme だけを外す
         let schemes = ["http://", "https://", "mailto:", "ftp://", "ssh:", "git://", "tel:", "magnet:", "ipfs://", "ipns://",
                        "gemini://", "gopher://", "news:"]
         let lower = s.lowercased()
         if schemes.contains(where: lower.hasPrefix) { return false }
-        // OSC 8 には、どんな scheme も書ける(vscode:// など)
+        if osc8, s.range(of: "^[A-Za-z][A-Za-z0-9+.-]*:(?![0-9])", options: .regularExpression) != nil { return false }
         return s.range(of: "^[A-Za-z][A-Za-z0-9+.-]*://", options: .regularExpression) == nil
     }
 
@@ -25,7 +26,7 @@ struct FileLink: Equatable {
     static func resolve(_ link: String, in folder: String) -> FileLink? {
         var text = link, anchor: Int?
         if link.lowercased().hasPrefix("file:") {
-            guard let url = URL(string: link), url.isFileURL, !url.path.isEmpty else { return nil }
+            guard let url = URL(string: link), url.isFileURL, !url.path.isEmpty, isHere(url.host) else { return nil }
             text = url.path
             anchor = url.fragment.flatMap(line(ofAnchor:))
         }
@@ -39,7 +40,20 @@ struct FileLink: Equatable {
             guard let space = rest.lastIndex(of: " ") else { break }
             rest = String(rest[..<space])
         }
+        // `grep -n` の `パス:行:本文` は、本文の頭まで拾われるので、最初の `:行:` で分ける
+        if let r = text.range(of: ":[0-9]+:", options: .regularExpression), let p = find(String(text[..<r.lowerBound]), in: folder) {
+            return FileLink(path: p, line: line(ofAnchor: String(text[r])))
+        }
         return nil
+    }
+
+    /// file:// のホストが、この Mac か(ssh の先のプログラムが出したリンクで、手元の同じ場所のファイルを開かないように)
+    private static func isHere(_ host: String?) -> Bool {
+        guard let host = host?.lowercased(), !host.isEmpty, host != "localhost" else { return true }
+        var buf = [CChar](repeating: 0, count: 256)
+        guard gethostname(&buf, buf.count) == 0 else { return false }
+        let mine = String(cString: buf).lowercased()
+        return host == mine || host == mine.split(separator: ".").first.map(String.init) || host == ProcessInfo.processInfo.hostName.lowercased()
     }
 
     /// 後ろの `:行`・`:行:桁`・`:行-行`・`#L行` を分ける。文の終わりの記号も外す
@@ -69,8 +83,8 @@ struct FileLink: Equatable {
         for n in names where !n.isEmpty {
             var dir = folder
             while true {
-                let full = folded((dir as NSString).appendingPathComponent(n))
-                if fm.fileExists(atPath: full) { return full }
+                let full = (dir as NSString).appendingPathComponent(n)
+                if fm.fileExists(atPath: full) { return folded(full) }
                 // リポジトリの外までは探さない(リポジトリでなければ、作業フォルダだけ)
                 let parent = (dir as NSString).deletingLastPathComponent
                 if fm.fileExists(atPath: (dir as NSString).appendingPathComponent(".git")) || parent == dir || !inRepository(folder) { break }
@@ -86,7 +100,14 @@ struct FileLink: Equatable {
         for c in path.split(separator: "/") where c != "." {
             if c == ".." { _ = out.popLast() } else { out.append(c) }
         }
-        return "/" + out.joined(separator: "/")
+        let short = "/" + out.joined(separator: "/")
+        // フォルダへのリンクのあとの `..` は、文字で畳むと別の場所を指すことがある。そのときは畳まない
+        func real(_ p: String) -> String? {
+            guard let r = realpath(p, nil) else { return nil }
+            defer { free(r) }
+            return String(cString: r)
+        }
+        return real(short) == real(path) ? short : real(path) ?? path
     }
 
     private static func inRepository(_ folder: String) -> Bool {

@@ -275,8 +275,10 @@ final class TextDisplay: FileDisplay {
         let range = NSRange(location: starts[i], length: max(0, end - starts[i]))
         // 前の行の高さが決まらないと位置がずれるので、そこまでを組んでから動かす
         layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: end))
-        let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-        let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        // 空の行にも高さがあるように、行の断片で見る(最後の、改行のあとの空の行だけは別に持っている)
+        let rect = starts[i] < length
+            ? layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: starts[i]), effectiveRange: nil)
+            : layout.extraLineFragmentRect
         text.setSelectedRange(range)
         // 上から3分の1あたりに置く
         text.scroll(NSPoint(x: 0, y: max(0, rect.minY + text.textContainerOrigin.y - scroll.contentSize.height / 3)))
@@ -759,7 +761,21 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         guard path.hasPrefix(base) else { return }
         var node = root
         for name in path.dropFirst(base.count).split(separator: "/") {
-            guard let next = node.loaded().first(where: { $0.name == name }) else { return }
+            var next = node.loaded().first { $0.name == name }
+            if next == nil, node.apply(FileNode.list(node.path)) {
+                // 読んだあとに作られたファイルかもしれないので、そのフォルダだけ読み直す
+                reloading = true
+                outline.reloadItem(node === root ? nil : node, reloadChildren: true)
+                reloading = false
+                next = node.loaded().first { $0.name == name }
+            }
+            guard let next else {
+                // 隠しているもの(.git の中など)。前のファイルを選んだままにしない
+                reloading = true
+                outline.deselectAll(nil)
+                reloading = false
+                return
+            }
             if node !== root { outline.expandItem(node) }
             node = next
         }

@@ -363,7 +363,12 @@ final class Workspace: ObservableObject {
         let space = current
         Launch.folder(of: [from]) { [self] folder in
             DispatchQueue.global(qos: .userInitiated).async {
-                let found = FileLink.resolve(link, in: folder)
+                // Ghostty は、相対のパスを、ターミナルを立てたときのフォルダ(garenne 自身の作業フォルダ)にあれば、つないで渡してくる。
+                // シェルが移ったあとは違うファイルを指すので、外して、ペインの今のフォルダから先に探す
+                let base = FileManager.default.currentDirectoryPath
+                let prefix = base == "/" ? "/" : base + "/"
+                let found = (link.hasPrefix(prefix) ? FileLink.resolve(String(link.dropFirst(prefix.count)), in: folder) : nil)
+                    ?? FileLink.resolve(link, in: folder)
                 var d: ObjCBool = false
                 let isFolder = found.map { FileManager.default.fileExists(atPath: $0.path, isDirectory: &d) && d.boolValue } ?? false
                 DispatchQueue.main.async { [self] in
@@ -372,6 +377,7 @@ final class Workspace: ObservableObject {
                         SessionsModel.shared.error = "ファイルが見つからない: \(link)"
                         return
                     }
+                    SessionsModel.shared.error = nil
                     let place = isFolder ? ViewerPlace(root: found.path)
                         : ViewerPlace(root: ViewerPlace.contains(folder, found.path) ? folder
                             : (found.path as NSString).deletingLastPathComponent, file: found.path)
@@ -1186,6 +1192,12 @@ extension SelfTest {
         for f in ["repo/src/main.rs", "repo/src/with space.txt", "repo/src/a:3", "out/日本語.txt"] {
             try? body.write(toFile: "\(files)/\(f)", atomically: true, encoding: .utf8)
         }
+        // `far/..` は、文字で畳んだ場所(files)でなく、リンク先の親(repo)を指す
+        for f in ["repo/near.txt", "near.txt"] { try? body.write(toFile: "\(files)/\(f)", atomically: true, encoding: .utf8) }
+        try? fm.createSymbolicLink(atPath: "\(files)/far", withDestinationPath: "repo/src")
+        let gaps = (1...3000).map { $0 % 2 == 0 ? "\n" : "line \($0)\n" }.joined()
+        try? gaps.write(toFile: "\(files)/repo/src/gaps.txt", atomically: true, encoding: .utf8)
+        try? fm.removeItem(atPath: "\(files)/out/new.txt")
         let deep = "\(files)/repo/src/deep"
         let cases: [(String, String?, Int?)] = [
             ("src/main.rs", "repo/src/main.rs", nil), ("src/main.rs:12", "repo/src/main.rs", 12), ("src/main.rs:12:5", "repo/src/main.rs", 12),
@@ -1193,15 +1205,19 @@ extension SelfTest {
             ("../a:3", "repo/src/a:3", nil), ("../with space.txt:4", "repo/src/with space.txt", 4), ("src/main.rs:5 and more.", "repo/src/main.rs", 5),
             ("src/main.rs:12:", "repo/src/main.rs", 12), ("\(files)/out", "out", nil), ("src/none.rs", nil, nil), ("out/日本語.txt", nil, nil),
             ("file://\(files)/out/%E6%97%A5%E6%9C%AC%E8%AA%9E.txt#L8", "out/日本語.txt", 8), ("file://\(files)/repo/src/main.rs:9", "repo/src/main.rs", 9),
-            ("file://localhost\(files)/repo/src/main.rs", "repo/src/main.rs", nil),
+            ("file://localhost\(files)/repo/src/main.rs", "repo/src/main.rs", nil), ("file://buildbox\(files)/repo/src/main.rs", nil, nil),
+            ("src/main.rs:12:fn main", "repo/src/main.rs", 12), ("src/main.rs:12:5:let", "repo/src/main.rs", 12),
+            ("\(files)/far/../near.txt:2", "repo/near.txt", 2),
         ]
         var bad = 0
         for (link, path, line) in cases {
             let got = FileLink.resolve(link, in: deep)
             if got != path.map({ FileLink(path: "\(files)/\($0)", line: line) }) { bad += 1; log("SELFTEST BAD \(link) → \(got.map { "\($0)" } ?? "nil")") }
         }
-        for (link, want) in [("https://a.b/c", false), ("vscode://file/x", false), ("mailto:a@b", false), ("src/a.rs:3", true), ("file:///x", true)]
+        for (link, want) in [("sms:123x", true), ("sms:x", true), ("https://a.b/c", false), ("vscode://file/x", false), ("mailto:a@b", false), ("src/a.rs:3", true), ("file:///x", true)]
             where FileLink.isFile(link) != want { bad += 1; log("SELFTEST BAD isFile \(link)") }
+        for (link, want) in [("sms:x", false), ("vscode:x", false), ("file:///x", true), ("src/a.rs:3", true)]
+            where FileLink.isFile(link, osc8: true) != want { bad += 1; log("SELFTEST BAD isFile osc8 \(link)") }
         log("SELFTEST resolved cases=\(cases.count) bad=\(bad)")
 
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
@@ -1243,7 +1259,18 @@ extension SelfTest {
         step(7) { click() }
         step(9) { shot("2-osc8"); type("clear; echo src/none.rs:3\n") }
         step(10) { click() }
-        step(11.5) { shot("3-missing"); log("SELFTEST done") }
+        // 空の行と、ツリーを読んだあとに作られたファイル
+        step(11.5) { shot("3-missing"); type("clear; echo src/gaps.txt:1500\n") }
+        step(12.5) { click() }
+        step(14) {
+            shot("4-empty-line")
+            try? body.write(toFile: "\(files)/repo/src/new.rs", atomically: true, encoding: .utf8)
+            type("clear; echo src/new.rs:7\n")
+        }
+        step(15) { click() }
+        step(16.5) { shot("5-new") }
+        // 撮り終わるのを待ってから
+        step(17.5) { try? fm.removeItem(atPath: "\(files)/repo/src/new.rs"); log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、
