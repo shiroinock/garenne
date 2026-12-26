@@ -59,6 +59,9 @@ enum Cmd {
         /// 自分宛ての知らせのうち、この通し番号のもの(`1,3`)の中身を、mod がこれから窓口に渡す(2度渡さない印)
         #[arg(long, hide = true, value_delimiter = ',', conflicts_with_all = ["follow", "peek", "summary", "json", "session", "ack"])]
         shown: Vec<u64>,
+        /// --shown で渡し始めた知らせを、mod が窓口に渡し終えた(もう出さない)
+        #[arg(long, hide = true, value_delimiter = ',', conflicts_with_all = ["follow", "peek", "summary", "json", "session", "ack", "shown"])]
+        given: Vec<u64>,
         /// --peek で出す知らせを、本文の合計がこのバイト数までにする(1件目はいつも出す。mod が一度に読みすぎないように)
         #[arg(long, hide = true, requires = "peek")]
         max_bytes: Option<usize>,
@@ -1139,6 +1142,10 @@ async fn run() -> Result<()> {
         }
         Cmd::Inbox { shown, .. } if !shown.is_empty() => {
             client::request(&sock, Op::Shown { seqs: shown }).await?;
+            Ok(())
+        }
+        Cmd::Inbox { given, .. } if !given.is_empty() => {
+            client::request(&sock, Op::Given { seqs: given }).await?;
             Ok(())
         }
         Cmd::Inbox { session: Some(_), .. } => bail!("--session は --follow・--peek・--summary と使う"),

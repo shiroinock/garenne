@@ -328,6 +328,9 @@ pub enum Op {
     /// 呼び手(from)宛ての知らせ `seqs` の中身を、mod がこれから窓口に渡す。次からは答えの印を付けずに見せる(渡す前に
     /// 頼むので、どこで落ちても2度は渡らない)。済んだことにはしない
     Shown { seqs: Vec<u64> },
+    // Given も足しただけなので、口の版は上げない
+    /// Shown で渡し始めた知らせ `seqs` を、渡し終えた(そのターンが始まった)。もう済んでいない知らせに出さない
+    Given { seqs: Vec<u64> },
     // ScreenSocket も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 画面用の口のソケットの場所を返す(動いている本体が実際に待っている場所。待てていなければ断る)
     ScreenSocket,
@@ -369,12 +372,15 @@ pub struct Notice {
     pub answer: Option<String>,
 }
 
-/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`held` は割り込みのあとの待ち
+/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身を窓口に渡し終えた数
+/// (済んでいないのは `arrived - read - given`)。`held` は割り込みのあとの待ち
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Status {
     pub session: String,
     pub arrived: u64,
     pub read: u64,
+    #[serde(default)]
+    pub given: u64,
     pub held: bool,
 }
 

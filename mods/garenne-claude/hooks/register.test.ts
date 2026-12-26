@@ -38,6 +38,7 @@ function fakeCore(
   } = {},
 ) {
   const shown: string[] = []
+  const given: string[] = []
   const acks: { upto: string; session: string | undefined; afterSubmits: number }[] = []
   const turns: string[] = []
   const contexts: (readonly string[] | undefined)[] = []
@@ -63,6 +64,7 @@ function fakeCore(
       }
       shown.push(e.argv[3] ?? '')
     }
+    if (e.argv[1] === 'inbox' && e.argv[2] === '--given') given.push(e.argv[3] ?? '')
     if (e.argv[1] === 'inbox' && e.argv[2] === '--ack') {
       acks.push({ upto: e.argv[3] ?? '', session: e.init?.env?.GARENNE_SESSION_ID, afterSubmits: submitted.length })
       if (opts.ackFails?.()) {
@@ -109,6 +111,7 @@ function fakeCore(
   return {
     acks,
     shown,
+    given,
     turns,
     statuses,
     submitted,
@@ -605,9 +608,9 @@ test('窓口には、人が画面で答えたものだけを中身ごと渡し�
   expect(core.submitted[0]).toContain('> 答え:青')
   expect(core.submitted[0]).toContain('> 答え:赤')
   expect(core.submitted[0]).not.toContain('印の無いもの')
-  // 渡したものだけを本体に記録し、済ませるのは印の無い知らせの手前まで
+  // 渡したものだけを、渡す前と、ターンが始まったあとに本体に記録する
   expect(core.shown).toEqual(['0,2'])
-  expect(core.acks.map(a => a.upto)).toEqual(['1'])
+  expect(core.given).toEqual(['0,2'])
   await $.classic.Interrupt({ source: 'user', reason: 'stop' })
   await $.turn.complete({ ...done('t1'), isAborted: true })
   notices = notices.slice(1)
@@ -625,7 +628,8 @@ test('窓口には、人が画面で答えたものだけを中身ごと渡し�
   expect(core.submitted[2]).toContain('> 答え:緑')
   expect(core.submitted[2]).not.toContain('答え:赤')
   expect(core.shown).toEqual(['0,2', '3'])
-  expect(core.acks.length).toBe(1)
+  expect(core.given).toEqual(['0,2', '3'])
+  expect(core.acks).toEqual([])
   // /clear のあとも、渡し直さない
   await $.turn.complete(done('t3'))
   await $.session.end({ reason: 'clear', sessionId: 's' } as never)
@@ -655,10 +659,11 @@ test('窓口への答えは、記録できるまで渡さず、人の送信と�
   await $.turn.complete(done('h'))
   await clock.settle()
   expect(core.submitted.length).toBe(1)
-  // 遅れて始まったら、済ませる
+  expect(core.given).toEqual([])
+  // 遅れて始まったら、渡し終えたと記録する
   await $.turn.start({ text: core.submitted[0]!, turnId: 'a' })
   await clock.settle()
-  expect(core.acks.map(a => a.upto)).toEqual(['1'])
+  expect(core.given).toEqual(['0'])
 })
 
 test('窓口かを聞いているあいだに外れて届いた知らせには、聞き直してから声をかける', async ($, on) => {

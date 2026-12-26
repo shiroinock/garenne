@@ -27,11 +27,14 @@ struct Line {
 enum Event {
     Notice(Notice),
     /// ここより前を済んだとした
-    /// (`shown` は、窓口に中身を渡した知らせの通し番号。別の出来事にすると、前の版の本体が記録ごと読めなくなる)
+    /// (`shown` は、mod が窓口に中身を渡し始めた知らせの、`given` は、渡し終えた知らせの通し番号。別の出来事にすると、
+    /// 前の版の本体が記録ごと読めなくなる)
     Read {
         upto: u64,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         shown: Vec<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        given: Vec<u64>,
     },
     /// 割り込みのあとの待ちが入った、または解けた
     Held {
@@ -51,8 +54,17 @@ struct Inbox {
     held: bool,
     /// 声かけを積む先(Codex のスレッド)
     codex: Option<String>,
-    /// 窓口に中身を渡した知らせ(前に読んでいないものがあって、まだ済んでいないことがある)
+    /// mod が窓口に中身を渡し始めた知らせ(2度渡さない)
     shown: BTreeSet<u64>,
+    /// 渡し終えた知らせ。前に読んでいないものがあって `read` を進められなくても、済んだものとして扱う
+    given: BTreeSet<u64>,
+}
+
+impl Inbox {
+    /// 済んでいない知らせ
+    fn unread(&self) -> Vec<Notice> {
+        self.notices[self.read as usize..].iter().filter(|n| !self.given.contains(&n.seq)).cloned().collect()
+    }
 }
 
 pub struct Store {
@@ -99,7 +111,8 @@ impl Store {
 
     pub fn status(&mut self, session: &str) -> Result<Status> {
         let b = self.inbox(session)?;
-        Ok(Status { session: session.to_string(), arrived: b.notices.len() as u64, read: b.read, held: b.held })
+        let given = b.given.range(b.read..).count() as u64;
+        Ok(Status { session: session.to_string(), arrived: b.notices.len() as u64, read: b.read, given, held: b.held })
     }
 
     /// `answer` は、人が画面で答えた質問の ID(本体が付ける)。同じ質問の答えがもうあれば、足さない(知らせたことを
@@ -119,7 +132,7 @@ impl Store {
     /// (mod が渡し直さないように)
     pub fn peek_unread(&mut self, session: &str) -> Result<(Vec<Notice>, Status)> {
         let b = self.inbox(session)?;
-        let mut out = b.notices[b.read as usize..].to_vec();
+        let mut out = b.unread();
         for n in out.iter_mut().filter(|n| b.shown.contains(&n.seq)) {
             n.answer = None;
         }
@@ -129,10 +142,10 @@ impl Store {
     /// 済んでいない知らせを返し、返した最後までを済んだとする
     pub fn take_unread(&mut self, session: &str) -> Result<(Vec<Notice>, Status)> {
         let b = self.inbox(session)?;
-        let out: Vec<Notice> = b.notices[b.read as usize..].to_vec();
-        if !out.is_empty() {
-            let upto = b.notices.len() as u64;
-            self.write(session, Event::Read { upto, shown: Vec::new() })?;
+        let out = b.unread();
+        let upto = b.notices.len() as u64;
+        if upto > b.read {
+            self.write(session, Event::Read { upto, shown: Vec::new(), given: Vec::new() })?;
             self.inbox(session)?.read = upto;
         }
         Ok((out, self.status(session)?))
@@ -145,7 +158,7 @@ impl Store {
             bail!("まだ届いていない知らせまでは済ませられない(届いたのは {} 件)", b.notices.len());
         }
         if upto > b.read {
-            self.write(session, Event::Read { upto, shown: Vec::new() })?;
+            self.write(session, Event::Read { upto, shown: Vec::new(), given: Vec::new() })?;
             self.inbox(session)?.read = upto;
         }
         self.status(session)
@@ -162,8 +175,26 @@ impl Store {
         all.extend(seqs);
         if all != b.shown {
             let upto = b.read;
-            self.write(session, Event::Read { upto, shown: seqs.to_vec() })?;
+            self.write(session, Event::Read { upto, shown: seqs.to_vec(), given: Vec::new() })?;
             self.inbox(session)?.shown = all;
+        }
+        self.status(session)
+    }
+
+    /// 知らせ `seqs` の中身を、mod が窓口に渡し終えた。もう出さない(済んだ位置は、渡したものが続いているところまで進める。
+    /// あいだの、見ていない知らせは済ませない)
+    pub fn given(&mut self, session: &str, seqs: &[u64]) -> Result<Status> {
+        let b = self.inbox(session)?;
+        if let Some(n) = seqs.iter().find(|n| !b.shown.contains(n)) {
+            bail!("知らせ {n} は、渡し始めたと記録していない");
+        }
+        let mut all = b.given.clone();
+        all.extend(seqs);
+        if all != b.given {
+            let upto = (b.read..).find(|n| !all.contains(n)).unwrap_or(b.read);
+            self.write(session, Event::Read { upto, shown: Vec::new(), given: seqs.to_vec() })?;
+            let b = self.inbox(session)?;
+            (b.read, b.given) = (upto, all);
         }
         self.status(session)
     }
@@ -281,10 +312,25 @@ pub(crate) fn append_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 fn load(path: PathBuf) -> Result<Inbox> {
     // 無ければ空(状態を見るだけで、ファイルを作らない)
     let Some(buf) = read_repaired(&path)? else {
-        return Ok(Inbox { path, notices: Vec::new(), read: 0, held: false, codex: None, shown: BTreeSet::new() });
+        return Ok(Inbox {
+            path,
+            notices: Vec::new(),
+            read: 0,
+            held: false,
+            codex: None,
+            shown: BTreeSet::new(),
+            given: BTreeSet::new(),
+        });
     };
-    let mut b =
-        Inbox { path: path.clone(), notices: Vec::new(), read: 0, held: false, codex: None, shown: BTreeSet::new() };
+    let mut b = Inbox {
+        path: path.clone(),
+        notices: Vec::new(),
+        read: 0,
+        held: false,
+        codex: None,
+        shown: BTreeSet::new(),
+        given: BTreeSet::new(),
+    };
     for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
         let line: Line =
             serde_json::from_slice(raw).with_context(|| format!("{} の {} 行目が読めない", path.display(), i + 1))?;
@@ -298,9 +344,10 @@ fn load(path: PathBuf) -> Result<Inbox> {
                 }
                 b.notices.push(n);
             }
-            Event::Read { upto, shown } => {
+            Event::Read { upto, shown, given } => {
                 b.read = b.read.max(upto.min(b.notices.len() as u64));
                 b.shown.extend(shown);
+                b.given.extend(given);
             }
             Event::Held { held } => b.held = held,
             Event::Codex { thread } => b.codex = Some(thread),
@@ -333,7 +380,15 @@ mod tests {
             (st.read, left.iter().map(|n| (n.seq, n.answer.clone())).collect()),
             (0, vec![(0, None), (1, None), (2, None)])
         );
-        s.ack("desk", 3).unwrap();
+        // 渡し終えたものは、もう出さない。見ていない知らせ(1)は残る
+        assert!(s.given("desk", &[1]).is_err());
+        assert_eq!(s.given("desk", &[2]).unwrap().read, 0);
+        let st = s.given("desk", &[0]).unwrap();
+        assert_eq!((st.arrived, st.read, st.given), (3, 1, 1));
+        let mut s = Store::new(dir.clone()).unwrap();
+        assert_eq!(s.peek_unread("desk").unwrap().0.iter().map(|n| n.seq).collect::<Vec<_>>(), [1]);
+        let (left, st) = s.take_unread("desk").unwrap();
+        assert_eq!((left.len(), left[0].seq, st.read, st.given), (1, 1, 3, 0));
         assert_eq!(put(&mut s, Some("q-a")), 3);
         std::fs::remove_dir_all(dir).unwrap();
     }
