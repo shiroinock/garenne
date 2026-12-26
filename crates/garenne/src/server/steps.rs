@@ -561,7 +561,10 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     }
     let (result, note) = match verdict {
         Verdict::Unusable(why) => return s.unverified(n, why, Some(output), Some(verified)).await,
-        Verdict::Passed => (RunResult::Passed, None),
+        Verdict::Passed => {
+            let n = verified.checks.iter().filter(|c| c.result == crate::verify::Outcome::Noticed).count();
+            (RunResult::Passed, (n > 0).then(|| format!("気付いたことが {n} 件ある")))
+        }
         Verdict::Failed => (RunResult::Failed, None),
         Verdict::Unverified => (RunResult::Void, Some("確かめられなかったものがある".to_string())),
     };

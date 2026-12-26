@@ -824,7 +824,7 @@ fn verifying_is_skipped_without_a_procedure_and_run_again_after_the_core_dies() 
 fn a_review_sees_what_every_step_verified_at_the_same_commit() {
     let l = Launcher::new();
     let two = VERIFY.replace("\"ver\"", "\"ver2\"");
-    let (id, _, slot) = task_with(&l, &format!("{VERIFY}[[step]]\n{two}[[step]]\n{REVIEW}"));
+    let (id, lead, slot) = task_with(&l, &format!("{VERIFY}[[step]]\n{two}[[step]]\n{REVIEW}"));
     verify_policy(&l, "verify.md");
     // 確かめる段とレビューの段で、同じ claude の振りを呼ぶので、道具で見分ける。証拠の名前は、大文字と小文字だけが違う
     answer_review(&l, &[]);
@@ -845,12 +845,19 @@ fn a_review_sees_what_every_step_verified_at_the_same_commit() {
     commit(&slot, "verify.md");
     flow(&["done", "1"]);
     wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
-    answer("echo two > \"$ev/b.png\"", &[(1, "passed", &["b.png"])]);
+    answer("echo two > \"$ev/b.png\"", &[(1, "passed", &["b.png"]), (1, "noticed", &[])]);
     ok(&l.cli(&["answer", &format!("{id}/flow-1"), "proceed", "--human", "進めて"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done" || f["status"]["state"] == "asking");
     assert_eq!(f["status"]["state"], "done", "{f}");
     let seen = std::fs::read_to_string(l.core.dir.join("seen")).unwrap();
     assert!(seen.starts_with("one\ntwo\n# 段 ver\n") && seen.contains("# 段 ver2\n"), "{seen}");
+    // 気付いたことは、段を落とさずに、レビューと記録に出る
+    assert!(seen.contains("2. [気付いたこと] noticed を見た"), "{seen}");
+    let ver2 = &f["runs"][3];
+    assert_eq!((&ver2["result"], &ver2["note"]), (&"passed".into(), &"気付いたことが 1 件ある".into()), "{f}");
+    assert!(flow(&["log", &ver2["n"].to_string()]).contains("[気付いたこと] noticed を見た"));
+    let told = ok(&l.cli_as(Some(&lead), &["inbox"]));
+    assert!(told.contains("最後まで済んだ") && told.contains("2. [気付いたこと] noticed を見た"), "{told}");
     let prompt = std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap();
     assert!(prompt.contains("- 段 ver で動かして確かめていないこと"), "{prompt}");
     // 並べた証拠を片付けても、置き場のものは壊れず、残る
