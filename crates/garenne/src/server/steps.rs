@@ -266,6 +266,8 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bo
     };
     let (output, lost) = match output {
         Ok(o) => (Some(o), None),
+        // 流していないので、出力は無い
+        Err(_) if changed.is_some() => (None, None),
         Err(e) => (None, Some(format!("出力を残せない: {e:#}"))),
     };
     let moved = s.moved(&head, "流しているあいだに").await?;
