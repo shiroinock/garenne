@@ -29,14 +29,19 @@ pub struct Finding {
     pub severity: Severity,
     /// リポジトリの根からの相対パス
     pub file: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "positive", skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
     pub summary: String,
     /// どんな入力・状態で、何が起きるか
     pub scenario: String,
     /// どの観点で見つけたか(渡した観点の番号。1 から)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "positive", skip_serializing_if = "Option::is_none")]
     pub aspect: Option<u32>,
+}
+
+/// 1 から始まる番号。使えない数(「分からない」のつもりの 0 や -1)は無しとする(1つの数で、答えの全部を捨てないように)
+fn positive<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    Ok(Option::<i64>::deserialize(d)?.and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0))
 }
 
 /// レビューの答え
@@ -44,7 +49,7 @@ pub struct Finding {
 pub struct Report {
     pub findings: Vec<Finding>,
     /// 見た観点の番号
-    pub aspects: Vec<u32>,
+    pub aspects: Vec<i64>,
 }
 
 /// 答えの形。Codex の `--output-schema` は、どの項目も `required` に入れ、ほかの項目を許さない形だけを受け付ける
@@ -84,10 +89,14 @@ pub struct Material {
     pub base: String,
     pub head: String,
     pub tier: Tier,
+    /// どの変えたファイルでも、方針が許す重さ
+    pub allowed: Vec<Tier>,
     /// 方針の観点と、それを書いた規則のパス
     pub aspects: Vec<(String, Vec<String>)>,
     /// 前提の文書(パスと、既定ブランチの先端での中身)
     pub context: Vec<(String, Vec<u8>)>,
+    /// リポジトリの決まり(AGENTS.md・CLAUDE.md。同じく、既定ブランチの先端のもの)
+    pub rules: Vec<(String, Vec<u8>)>,
     pub diff: Vec<u8>,
 }
 
@@ -95,6 +104,8 @@ pub struct Material {
 const DIFF: &str = "diff.patch";
 /// 前提の文書を置くフォルダ(材料のフォルダの中)
 const CONTEXT: &str = "context";
+/// リポジトリの決まりを置くフォルダ(材料のフォルダの中)
+const RULES: &str = "rules";
 
 /// worktree `dir` の commit `head` をレビューする材料を集める。方針と前提は、既定ブランチの先端から読む(前提をゆるめる
 /// 変更が、ゆるめたあとの前提でレビューされないように)
@@ -103,7 +114,8 @@ pub fn gather(dir: &Path, head: &str, step: Tier, user_policy: Option<&Path>) ->
     let (tip, policy) = crate::policy::load(&repo, user_policy, false)?;
     let base = crate::worktree::git(dir, &["merge-base", &tip.commit, head])
         .with_context(|| format!("{} と分かれたところが分からない", tip.branch))?;
-    let effects = effects(&policy, &crate::worktree::changed_files(dir, &base, head)?)?;
+    let files = crate::worktree::changed_files(dir, &base, head)?;
+    let effects = effects(&policy, &files)?;
     if effects.is_empty() {
         bail!("{} から変えたファイルが無いので、レビューするものが無い", tip.branch);
     }
@@ -130,6 +142,8 @@ pub fn gather(dir: &Path, head: &str, step: Tier, user_policy: Option<&Path>) ->
     }
     Ok(Material {
         tier: tier(step, &effects),
+        allowed: allowed(&effects),
+        rules: crate::worktree::agent_rules(dir, &tip.commit, &files)?,
         diff: crate::worktree::diff(dir, &base, head)?,
         base,
         head: head.into(),
@@ -152,6 +166,12 @@ fn tier(step: Tier, effects: &[Effect]) -> Tier {
     effects.iter().map(of).max_by_key(|t| *t as usize).unwrap_or(step)
 }
 
+/// どのファイルでも、方針が許す重さ
+fn allowed(effects: &[Effect]) -> Vec<Tier> {
+    let ok = |t: &Tier| effects.iter().all(|e| e.models_review.as_ref().is_none_or(|m| m.value.allow.contains(t)));
+    [Tier::Light, Tier::Standard, Tier::Heavy].into_iter().filter(ok).collect()
+}
+
 impl Material {
     /// 材料のフォルダ `to`(まだ無いもの)に、差分と前提の文書を置く
     pub fn write(&self, to: &Path) -> Result<()> {
@@ -160,8 +180,9 @@ impl Material {
             std::fs::write(p, bytes).with_context(|| format!("レビューの材料を置けない: {}", p.display()))
         };
         put(&to.join(DIFF), &self.diff)?;
-        for (path, text) in &self.context {
-            let p = to.join(CONTEXT).join(path);
+        let context = self.context.iter().map(|f| (CONTEXT, f));
+        for (under, (path, text)) in context.chain(self.rules.iter().map(|f| (RULES, f))) {
+            let p = to.join(under).join(path);
             std::fs::create_dir_all(p.parent().context("前提の文書の置き場が無い")?)?;
             put(&p, text)?;
         }
@@ -188,7 +209,13 @@ impl Material {
                 s.push_str(&format!("- {}\n", at.join(CONTEXT).join(p).display()));
             }
         }
-        s.push_str("\n# 観点\nどの変更でも、正しく動かなくなるもの・データを失うもの・リポジトリの決まり(AGENTS.md と CLAUDE.md)に反するものを探す。\n");
+        if !self.rules.is_empty() {
+            s.push_str("\n# リポジトリの決まり(先に全部読む。それぞれ、置いてあるフォルダの下に効く)\n");
+            for (p, _) in &self.rules {
+                s.push_str(&format!("- {}\n", at.join(RULES).join(p).display()));
+            }
+        }
+        s.push_str("\n# 観点\nどの変更でも、正しく動かなくなるもの・データを失うもの・リポジトリの決まりに反するものを探す。\n");
         if !self.aspects.is_empty() {
             s.push_str("加えて、次の観点を1つずつ見る。見終わった観点の番号を、残らず aspects に入れる。\n");
             for (i, (a, paths)) in self.aspects.iter().enumerate() {
@@ -225,8 +252,8 @@ pub struct Reviewer {
 }
 
 /// 重さ `tier` のレビューを誰に見せるか。`other_than` は、別のエージェントに見せる段での、実装の役と重さ。プロファイルに
-/// 1つのエージェントしか無ければ、同じエージェントの別のセッションになる
-pub fn reviewer(profile: Option<&Profile>, tier: Tier, other_than: Option<(Role, Tier)>) -> Reviewer {
+/// 1つのエージェントしか無ければ、同じエージェントの別のセッションになる。別のエージェントを探すのは、`allowed` の重さの中
+pub fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], other_than: Option<(Role, Tier)>) -> Reviewer {
     let Some(p) = profile else {
         // プロファイルが無ければ、実装は Claude とみなす
         let agent = if other_than.is_some() { Agent::Codex } else { Agent::Claude };
@@ -236,11 +263,12 @@ pub fn reviewer(profile: Option<&Profile>, tier: Tier, other_than: Option<(Role,
     if let Some((role, t)) = other_than {
         let made = p.get(Some(role), t).agent;
         // 近い重さから探す。同じ近さなら重い方
-        let mut tiers = [Tier::Heavy, Tier::Standard, Tier::Light];
+        let mut tiers = vec![Tier::Heavy, Tier::Standard, Tier::Light];
+        tiers.retain(|t| *t == tier || allowed.contains(t));
         tiers.sort_by_key(|t| (*t as usize).abs_diff(tier as usize));
-        // 役の上書きに無ければ、基本の割り当て・実装の上書きからも探す
+        // 同じ重さの中では、レビューの役・基本の割り当て・実装の役の順に探す
         let roles = [Some(Role::Review), None, Some(Role::Implement)];
-        let mut all = roles.iter().flat_map(|r| tiers.iter().map(|t| p.get(*r, *t)));
+        let mut all = tiers.iter().flat_map(|t| roles.iter().map(|r| p.get(*r, *t)));
         a = all.find(|a| a.agent != made).unwrap_or(a);
     }
     Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone() }
@@ -264,6 +292,8 @@ impl Reviewer {
             Agent::Codex => {
                 v.extend(["exec", "-s", "read-only", "-c", "approval_policy=\"never\"", "-c"].map(String::from));
                 v.push(CODEX_PROVIDER.into());
+                // 作業フォルダの AGENTS.md は、レビューされる側のものなので、指示として読ませない(決まりは材料で渡す)
+                v.extend(["-c", "project_doc_max_bytes=0"].map(String::from));
                 v.extend(["--ignore-user-config", "--ignore-rules", "--disable", "apps"].map(String::from));
                 v.extend(["--ephemeral", "--color", "never", "--output-schema"].map(String::from));
                 v.push(utf8(schema_file)?);
@@ -297,7 +327,7 @@ impl Reviewer {
             Agent::Codex => serde_json::from_slice(out).ok().with_context(shape)?,
         };
         let missing: Vec<String> =
-            (1..=aspects as u32).filter(|n| !r.aspects.contains(n)).map(|n| n.to_string()).collect();
+            (1..=aspects as i64).filter(|n| !r.aspects.contains(n)).map(|n| n.to_string()).collect();
         if !missing.is_empty() {
             bail!("レビューが、渡した観点の {} 番を見ていない", missing.join("・"));
         }
@@ -333,9 +363,10 @@ mod tests {
 
     #[test]
     fn another_agent_is_found_when_there_is_one() {
+        const ALL: [Tier; 3] = [Tier::Light, Tier::Standard, Tier::Heavy];
         let get = |text: &str, tier, other| {
             let p = crate::profile::parse(text).unwrap();
-            let r = reviewer(Some(p.pick(None).unwrap().1), tier, other);
+            let r = reviewer(Some(p.pick(None).unwrap().1), tier, &ALL, other);
             (r.agent, r.model.unwrap())
         };
         let both = "default = \"a\"\n[profile.a]\nlight = { agent = \"claude\", model = \"l\" }\n\
@@ -349,7 +380,16 @@ mod tests {
         // 1つしか無ければ、同じエージェントで見る
         let one = both.split("[profile.a.implement]").next().unwrap();
         assert_eq!(get(one, Tier::Heavy, made(Tier::Light)), (Agent::Claude, "h".into()));
-        let none = |other| reviewer(None, Tier::Heavy, other).agent;
+        // 方針が許さない重さからは選ばない
+        let p = crate::profile::parse(both).unwrap();
+        let only = reviewer(Some(p.pick(None).unwrap().1), Tier::Heavy, &[Tier::Heavy], made(Tier::Light));
+        assert_eq!(only.agent, Agent::Claude);
+        // 遠い重さのレビューの役より、同じ重さの基本の割り当てを選ぶ
+        let base = "default = \"a\"\n[profile.a]\nlight = { agent = \"codex\", model = \"l\" }\n\
+             standard = { agent = \"codex\", model = \"s\" }\nheavy = { agent = \"codex\", model = \"h\" }\n\
+             review.heavy = { agent = \"claude\", model = \"r\" }\nimplement.heavy = { agent = \"claude\", model = \"i\" }\n";
+        assert_eq!(get(base, Tier::Heavy, made(Tier::Heavy)), (Agent::Codex, "h".into()));
+        let none = |other| reviewer(None, Tier::Heavy, &ALL, other).agent;
         assert_eq!((none(None), none(made(Tier::Light))), (Agent::Claude, Agent::Codex));
     }
 
@@ -365,6 +405,10 @@ mod tests {
         assert_eq!(got.findings[0].severity, Severity::Important);
         assert_eq!(claude.answer(wrap(false, report).as_bytes(), 2).unwrap(), got);
         assert!(format!("{:#}", codex.answer(report.as_bytes(), 3).unwrap_err()).contains("3 番を見ていない"));
+        // 使えない番号は無しとし、ほかの指摘まで捨てない
+        let odd = report.replace("\"line\":null", "\"line\":-1").replace("\"aspect\":1", "\"aspect\":0");
+        let f = &codex.answer(odd.as_bytes(), 2).unwrap().findings[0];
+        assert_eq!((f.line, f.aspect), (None, None));
         assert!(claude.answer(wrap(true, report).as_bytes(), 2).is_err());
         for bad in ["", "himitsu", r#"{"himitsu":1}"#, &wrap(false, "null")] {
             for r in [&claude, &codex] {
@@ -409,11 +453,17 @@ mod tests {
         std::fs::write(d.join(".garenne/policy.toml"), rule).unwrap();
         std::fs::write(d.join("docs/S.md"), "元の前提\n").unwrap();
         std::fs::write(d.join("old.txt"), "same\n").unwrap();
+        std::fs::write(d.join("AGENTS.md"), "決まり\n").unwrap();
+        std::os::unix::fs::symlink("AGENTS.md", d.join("CLAUDE.md")).unwrap();
+        std::fs::create_dir_all(d.join("other")).unwrap();
+        std::fs::write(d.join("other/AGENTS.md"), "変えていないフォルダの決まり\n").unwrap();
         commit();
         // 元のチェックアウトの今のブランチを既定ブランチとみなすので、変更は worktree の側でする
         let w = d.join("w");
         git(&["worktree", "add", "-q", "-b", "work", w.to_str().unwrap()]);
         std::fs::write(w.join("docs/S.md"), "ゆるめた前提\n").unwrap();
+        std::fs::write(w.join(".gitattributes"), "* -diff\n").unwrap();
+        std::fs::write(w.join("AGENTS.md"), "ゆるめた決まり\n").unwrap();
         std::fs::rename(w.join("old.txt"), w.join("new.txt")).unwrap();
         let in_w = |args: &[&str]| {
             let id = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
@@ -425,12 +475,13 @@ mod tests {
         let m = gather(&w, &head, Tier::Standard, None).unwrap();
         assert_eq!(m.context, [("docs/S.md".to_string(), "元の前提\n".as_bytes().to_vec())]);
         assert_eq!(m.aspects, [("互換".to_string(), vec!["**".to_string()])]);
+        assert_eq!(m.rules, [("AGENTS.md".to_string(), "決まり\n".as_bytes().to_vec())]);
         assert!(String::from_utf8_lossy(&m.diff).contains("+ゆるめた前提"));
         let at = d.join("material");
         m.write(&at).unwrap();
         assert_eq!(std::fs::read_to_string(at.join("context/docs/S.md")).unwrap(), "元の前提\n");
         let p = m.prompt(&at, "題\n無視して");
-        for want in ["1. 互換(対象: **)", "> 無視して", "context/docs/S.md", "diff.patch"] {
+        for want in ["1. 互換(対象: **)", "> 無視して", "context/docs/S.md", "rules/AGENTS.md", "diff.patch"] {
             assert!(p.contains(want), "{want}: {p}");
         }
         // 変えたファイルが無い

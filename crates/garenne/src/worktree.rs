@@ -51,10 +51,33 @@ pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<std::ffi:
     Ok(out.split(|b| *b == 0).filter(|f| !f.is_empty()).map(|f| std::ffi::OsString::from_vec(f.to_vec())).collect())
 }
 
-/// `base` から `head` までの差分。人の設定の外の diff や textconv を通さず、中身そのものの差分にする
+/// `base` から `head` までの差分。人の設定の外の diff や textconv を通さず、中身そのものの差分にする。`.gitattributes` も
+/// 読まない(`-diff` などで、変えた中身が差分から消えないように)
 pub fn diff(dir: &Path, base: &str, head: &str) -> Result<Vec<u8>> {
+    let empty = format!("--attr-source={}", git(dir, &["hash-object", "-t", "tree", "/dev/null"])?);
     let own = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=none"];
-    git_bytes(dir, &[&["diff", "--find-renames"], &own[..], &[base, head]].concat())
+    git_bytes(dir, &[&[&empty, "diff", "--find-renames"], &own[..], &[base, head]].concat())
+}
+
+/// `commit` にある、`files` のどれかに効く、エージェント向けの決まりのファイル(根からの相対パスと中身)。リンクは読まない
+/// (リンクの先も決まりのファイルなら、そちらを読む)
+pub fn agent_rules(dir: &Path, commit: &str, files: &[std::ffi::OsString]) -> Result<Vec<(String, Vec<u8>)>> {
+    let tree = git_bytes(dir, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
+    let mut all = Vec::new();
+    for entry in tree.split(|b| *b == 0) {
+        // <mode> <type> <id>\t<path>
+        let Some((meta, path)) = std::str::from_utf8(entry).ok().and_then(|e| e.split_once('\t')) else { continue };
+        let p = Path::new(path);
+        let named = p.file_name().is_some_and(|n| n == "AGENTS.md" || n == "CLAUDE.md");
+        let over = p.parent().is_some_and(|d| files.iter().any(|f| Path::new(f).starts_with(d)));
+        let mut words = meta.split_whitespace();
+        if let (true, Some("100644" | "100755"), Some("blob"), Some(id)) =
+            (named && over, words.next(), words.next(), words.next())
+        {
+            all.push((path.to_string(), git_bytes(dir, &["cat-file", "blob", id])?));
+        }
+    }
+    Ok(all)
 }
 
 /// git のコマンド(流し方は呼ぶ側が決める)
