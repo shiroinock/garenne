@@ -157,7 +157,10 @@ pub fn fork_point(dir: &Path, head: &str, tip: &str, start: &str) -> Result<Stri
     let base = git(dir, &["merge-base", tip, head])?;
     // 既定ブランチでないところから始めたなら、そのブランチの変更は含めない
     let Ok(own) = git(dir, &["merge-base", start, head]) else { return Ok(base) };
-    let nearer = own != head && git(dir, &["merge-base", "--is-ancestor", &base, &own]).is_ok();
+    // head が始めた元に含まれているのは、まだコミットが無いか、もとのブランチに取り込まれたとき。取り込まれたのなら、
+    // 既定ブランチから見る
+    let unstarted = || git(dir, &["rev-parse", "--verify", &format!("{start}^{{commit}}")]).is_ok_and(|c| c == head);
+    let nearer = (own != head || unstarted()) && git(dir, &["merge-base", "--is-ancestor", &base, &own]).is_ok();
     Ok(if nearer { own } else { base })
 }
 

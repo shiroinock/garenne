@@ -119,7 +119,7 @@ pub fn gather(dir: &Path, head: &str, start: &str, step: Tier, user_policy: Opti
     let files = crate::worktree::changed_files(dir, &base, head)?;
     let effects = effects(&policy, &files)?;
     if effects.is_empty() {
-        bail!("{} から変えたファイルが無いので、レビューするものが無い", tip.branch);
+        bail!("{base} から変えたファイルが無いので、レビューするものが無い");
     }
     let mut aspects: Vec<(String, Vec<String>)> = Vec::new();
     for d in effects.iter().flat_map(|e| &e.review) {
@@ -336,7 +336,13 @@ impl Reviewer {
         let shape = || format!("{} の答えの形が違う", self.agent.name());
         let r: Report = match self.agent {
             Agent::Claude => {
-                let r: ClaudeResult = serde_json::from_slice(out).ok().with_context(shape)?;
+                // 設定で verbose を有効にしていると、途中のメッセージも入った並びで返る
+                let v: serde_json::Value = serde_json::from_slice(out).ok().with_context(shape)?;
+                let last = match v {
+                    serde_json::Value::Array(all) => all.into_iter().rev().find(|m| m["type"] == "result"),
+                    v => Some(v),
+                };
+                let r: ClaudeResult = last.and_then(|v| serde_json::from_value(v).ok()).with_context(shape)?;
                 if r.is_error {
                     bail!("claude がエラーで終わった({})", crate::visible(&r.subtype));
                 }
@@ -423,6 +429,10 @@ mod tests {
         assert_eq!(got.findings[0].severity, Severity::Important);
         assert_eq!(claude.answer(wrap(false, report).as_bytes(), 2).unwrap(), got);
         assert!(format!("{:#}", codex.answer(report.as_bytes(), 3).unwrap_err()).contains("3 番を見ていない"));
+        // 途中のメッセージも入った並びで返っても読む
+        let list = format!(r#"[{{"type":"system"}},{},{{"type":"rate_limit_event"}}]"#, wrap(false, report));
+        assert_eq!(claude.answer(list.as_bytes(), 2).unwrap(), got);
+        assert!(claude.answer(b"[]", 0).is_err());
         // 使えない番号は無しとし、ほかの指摘まで捨てない
         let odd = report.replace("\"line\":null", "\"line\":-1").replace("\"aspect\":1", "\"aspect\":0");
         let f = &codex.answer(odd.as_bytes(), 2).unwrap().findings[0];
@@ -536,6 +546,13 @@ mod tests {
         let top = in_w(&["rev-parse", "HEAD"]);
         let base = |start| gather(&w, &top, start, Tier::Standard, None).unwrap().base;
         assert_eq!((base("parent"), base("main"), base("nai")), (head.clone(), m.base.clone(), m.base.clone()));
+        // 始めたところから、まだコミットが無い
+        in_w(&["branch", "same"]);
+        let none = gather(&w, &top, "same", Tier::Standard, None).unwrap_err();
+        assert!(format!("{none:#}").contains("レビューするものが無い"));
+        // もとのブランチに取り込まれたあとは、既定ブランチから見る
+        in_w(&["branch", "ahead", &in_w(&["commit-tree", "-p", &top, "-m", "a", &format!("{top}^{{tree}}")])]);
+        assert_eq!(base("ahead"), m.base);
         // 変えたファイルが無い
         let none = gather(&w, &m.base, "main", Tier::Standard, None).unwrap_err();
         assert!(format!("{none:#}").contains("レビューするものが無い"));
