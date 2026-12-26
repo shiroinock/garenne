@@ -17,12 +17,19 @@ extension Ask: Identifiable {
 /// 書きかけの答え。一覧を閉じても残るよう、モデルが質問の ID ごとに持つ
 struct AskDraft: Equatable {
     var choice: String?
-    /// 書いた文。選んだものが文を求めるならその答え、そうでなければ添えるひとこと
+    /// 選んだものに添える文(要るものだけ。「どれでもない」の文は note に書く)
+    var text = ""
     var note = ""
     var sending = false
     /// 答えが通った(次の一覧で、質問ごと消える)
     var sent = false
     var error: String?
+
+    /// 「どれでもない(文で答える)」。エージェントが聞いたものにだけある
+    static let other = "other"
+
+    /// 選んだものに添える文
+    func said(_ c: Choice) -> String { (c.key == Self.other ? note : text).trimmingCharacters(in: .whitespaces) }
 }
 
 /// 一覧を出しているか(試しの手順からも開くので、共有の1つを使う)
@@ -154,11 +161,14 @@ struct AskCard: View {
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
+            // 「どれでもない」の文は、下の欄に書く。ほかの文(置き換え先の PR の題など)は、ひとことと取り違えないよう、欄を分ける
+            if let picked, let what = picked.text, picked.key != AskDraft.other {
+                AskField(what, text: draft.text)
+            }
             HStack(alignment: .bottom) {
-                AskField(picked?.text ?? (ask.from == nil ? "リードへのひとこと(任意)" : "ひとこと(選ばずに書くと、文だけで答える)"),
-                         text: Binding(get: { d.note }, set: { write($0, to: draft) }))
+                AskField(hint(picked), text: Binding(get: { d.note }, set: { write($0, to: draft) }))
                 Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }
-                    .disabled(picked == nil || (picked?.text != nil && d.note.trimmingCharacters(in: .whitespaces).isEmpty))
+                    .disabled(picked.map { $0.text != nil && d.said($0).isEmpty } ?? true)
             }
             if let e = d.error {
                 Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled)
@@ -170,11 +180,17 @@ struct AskCard: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary.opacity(0.5)))
     }
 
+    private func hint(_ picked: Choice?) -> String {
+        if picked?.key == AskDraft.other { return picked?.text ?? "答え" }
+        if ask.from == nil { return "リードへのひとこと(任意)" }
+        return picked == nil ? "選ばずに書くと、文だけで答える" : "ひとこと(任意)"
+    }
+
     /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする(あるのは、エージェントが聞いたものだけ)
     private func write(_ s: String, to draft: Binding<AskDraft>) {
         draft.wrappedValue.note = s
-        if draft.wrappedValue.choice == nil, !s.isEmpty, ask.choices.contains(where: { $0.key == "other" }) {
-            draft.wrappedValue.choice = "other"
+        if draft.wrappedValue.choice == nil, !s.isEmpty, ask.choices.contains(where: { $0.key == AskDraft.other }) {
+            draft.wrappedValue.choice = AskDraft.other
         }
     }
 }
