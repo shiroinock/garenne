@@ -4,6 +4,7 @@
 //! 見せ方と答え方は、ほかの答えを待っていること([`crate::ask`])と同じ。答えは、聞いたセッションに知らせる。
 
 use crate::ask::{Answer, AnswerTold, Ask, Choice};
+use crate::request::Request;
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,9 @@ pub struct Question {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     pub choices: Vec<Choice>,
+    /// 人へのレビュー依頼なら、その中身
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Request>,
     #[serde(skip)]
     pub at_ms: u64,
     #[serde(skip)]
@@ -56,7 +60,7 @@ impl Question {
             title: self.title.clone(),
             from: Some(self.by.clone()),
             question: self.question.clone(),
-            background: self.background.clone(),
+            background: self.review.as_ref().map(Request::text).or(self.background.clone()),
             choices: self.choices.clone(),
             human: true,
             direct: false,
@@ -76,6 +80,12 @@ impl Question {
         if let Some(n) = &a.said {
             s.push_str(&format!("\n人の言葉({} が伝えた):{n}", a.by.as_deref().unwrap_or("CLI")));
         }
+        if let Some(r) = &self.review {
+            s.push_str(&format!("\n人に見せたのは commit {} まで。そのあとの変更は見せていない。", r.head));
+            if !r.approvals.is_empty() {
+                s.push_str("方針が求める承認は、これとは別に、関門で人が答える。");
+            }
+        }
         s
     }
 }
@@ -91,10 +101,25 @@ struct Line {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
-    Asked(Question),
-    Answered { id: String, answer: Answer },
-    Withdrawn { id: String },
-    Told { id: String, told: AnswerTold },
+    Asked(Box<Question>),
+    Answered {
+        id: String,
+        answer: Answer,
+    },
+    Withdrawn {
+        id: String,
+    },
+    Told {
+        id: String,
+        told: AnswerTold,
+    },
+    /// 欠けのあるレビュー依頼を断った(数えるために残す)
+    Refused {
+        by: String,
+        task: String,
+        question: String,
+        why: Vec<String>,
+    },
 }
 
 pub struct Questions {
@@ -102,7 +127,7 @@ pub struct Questions {
     list: BTreeMap<String, Question>,
 }
 
-fn one_line(s: &str, what: &str) -> Result<String> {
+pub(crate) fn one_line(s: &str, what: &str) -> Result<String> {
     let s = s.trim().to_string();
     if s.is_empty() || s.chars().count() > MAX_LINE || s.chars().any(char::is_control) {
         bail!("{what}は、制御文字を含まない 1〜{MAX_LINE} 文字の1行にする");
@@ -131,7 +156,7 @@ impl Questions {
     fn apply(&mut self, at_ms: u64, ev: Event) {
         match ev {
             Event::Asked(q) => {
-                self.list.insert(q.id.clone(), Question { at_ms, ..q });
+                self.list.insert(q.id.clone(), Question { at_ms, ..*q });
             }
             Event::Answered { id, answer } => {
                 if let Some(q) = self.list.get_mut(&id) {
@@ -148,6 +173,7 @@ impl Questions {
                     a.told = Some(told);
                 }
             }
+            Event::Refused { .. } => {}
         }
     }
 
@@ -200,7 +226,42 @@ impl Questions {
         for (i, c) in choices.iter().enumerate() {
             keyed.push(Choice { key: (i + 1).to_string(), label: one_line(c, "選べること")?, text: None });
         }
-        keyed.push(Choice {
+        self.push(by, task, one_line(question, "聞くこと")?, background, keyed, None)
+    }
+
+    /// 人にレビューを頼む。同じタスクの同じブランチの、前の commit への依頼が答えを待っていれば、取り下げる(古いものを
+    /// 見せないように)
+    pub fn request(&mut self, by: &str, task: (String, String), r: Request) -> Result<Question> {
+        let old = |q: &&Question| {
+            q.open()
+                && q.task.as_ref() == Some(&task.0)
+                && q.review.as_ref().is_some_and(|o| o.branch == r.branch && o.head != r.head)
+        };
+        let old: Vec<String> = self.list.values().filter(old).map(|q| q.id.clone()).collect();
+        let question = one_line(&r.draft.question, "聞くこと")?;
+        let q = self.push(by, Some(task), question, None, crate::request::choices(), Some(r))?;
+        for id in old {
+            self.record(Event::Withdrawn { id })?;
+        }
+        Ok(q)
+    }
+
+    /// 欠けのあるレビュー依頼を断ったことを残す
+    pub fn refused(&mut self, by: &str, task: &str, question: &str, why: &[String]) -> Result<()> {
+        let question = question.chars().take(MAX_LINE).collect();
+        self.record(Event::Refused { by: by.into(), task: task.into(), question, why: why.to_vec() })
+    }
+
+    fn push(
+        &mut self,
+        by: &str,
+        task: Option<(String, String)>,
+        question: String,
+        background: Option<String>,
+        mut choices: Vec<Choice>,
+        review: Option<Request>,
+    ) -> Result<Question> {
+        choices.push(Choice {
             key: OTHER.into(), label: "どれでもない(文で答える)".into(), text: Some("答え".into())
         });
         let id = loop {
@@ -215,14 +276,15 @@ impl Questions {
             by: by.into(),
             task,
             title,
-            question: one_line(question, "聞くこと")?,
+            question,
             background,
-            choices: keyed,
+            choices,
+            review,
             at_ms: 0,
             answer: None,
             withdrawn: false,
         };
-        self.record(Event::Asked(q))?;
+        self.record(Event::Asked(Box::new(q)))?;
         Ok(self.list[&id].clone())
     }
 

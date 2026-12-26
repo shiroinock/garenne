@@ -1,5 +1,6 @@
 //! エージェントが人に聞いたこと(`garenne ask`)への頼み:聞く・取り下げる・答える・一覧する。
 
+use super::requests::request_review;
 use super::*;
 use crate::question::{PREFIX, Questions};
 
@@ -48,6 +49,7 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             // 窓口は、画面で答えたときのほかは起こされないので、そう伝えられるよう役も返す
             Ok(Response { asks: Some(vec![q.ask()]), role: rec.role, ..ok() })
         }
+        Op::RequestReview { draft, print } => request_review(core, draft, print, from).await,
         Op::Withdraw { ask } => {
             let me = need_from(&from, "聞いたことを取り下げるの")?;
             with_questions(core, move |q| q.withdraw(&ask, &me)).await.map(|()| ok())
