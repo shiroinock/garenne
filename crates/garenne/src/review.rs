@@ -110,15 +110,33 @@ const CONTEXT: &str = "context";
 /// リポジトリの決まりを置くフォルダ(材料のフォルダの中)
 const RULES: &str = "rules";
 
-/// worktree `dir` の commit `head` をレビューする材料を集める。方針と前提は、既定ブランチの先端から読む(前提をゆるめる
-/// 変更が、ゆるめたあとの前提でレビューされないように)。`start` は、ブランチを分けた元
-pub fn gather(dir: &Path, head: &str, start: &str, step: Tier, user_policy: Option<&Path>) -> Result<Material> {
+/// タスクの変更と、それに当たる方針
+pub(crate) struct Change {
+    pub repo: Repo,
+    /// 既定ブランチの先端(方針を読んだところ)
+    pub tip: crate::worktree::Tip,
+    /// 比べる元(既定ブランチと分かれたところ)
+    pub base: String,
+    pub files: Vec<std::ffi::OsString>,
+    /// 変えたファイルごとの方針
+    pub effects: Vec<Effect>,
+}
+
+/// worktree `dir` の commit `head` までに変えたファイルと、既定ブランチの先端の方針を引く。`start` は、ブランチを分けた元
+pub(crate) fn change(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -> Result<Change> {
     let repo = Repo::find(dir)?;
     let (tip, policy) = crate::policy::load(&repo, user_policy, false)?;
     let base = crate::worktree::fork_point(dir, head, &tip.commit, start)
         .with_context(|| format!("{} と分かれたところが分からない", tip.branch))?;
     let files = crate::worktree::changed_files(dir, &base, head)?;
     let effects = effects(&policy, &files)?;
+    Ok(Change { repo, tip, base, files, effects })
+}
+
+/// worktree `dir` の commit `head` をレビューする材料を集める。方針と前提は、既定ブランチの先端から読む(前提をゆるめる
+/// 変更が、ゆるめたあとの前提でレビューされないように)。`start` は、ブランチを分けた元
+pub fn gather(dir: &Path, head: &str, start: &str, step: Tier, user_policy: Option<&Path>) -> Result<Material> {
+    let Change { repo, tip, base, files, effects } = change(dir, head, start, user_policy)?;
     if effects.is_empty() {
         bail!("{base} から変えたファイルが無いので、レビューするものが無い");
     }
@@ -266,7 +284,7 @@ impl Material {
 }
 
 /// ほかの人が書いた文を、指示と見分けられるように引用の形にする
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     text.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
 }
 
@@ -340,29 +358,7 @@ impl Reviewer {
 
     /// 標準出力から答えを読む。`aspects` は渡した観点の数で、見ていない観点があれば断る。エラーに答えの中身は出さない
     pub fn answer(&self, out: &[u8], aspects: usize) -> Result<Report> {
-        #[derive(Deserialize)]
-        struct ClaudeResult {
-            is_error: bool,
-            subtype: String,
-            structured_output: Option<Report>,
-        }
-        let shape = || format!("{} の答えの形が違う", self.agent.name());
-        let r: Report = match self.agent {
-            Agent::Claude => {
-                // 設定で verbose を有効にしていると、途中のメッセージも入った並びで返る
-                let v: serde_json::Value = serde_json::from_slice(out).ok().with_context(shape)?;
-                let last = match v {
-                    serde_json::Value::Array(all) => all.into_iter().rev().find(|m| m["type"] == "result"),
-                    v => Some(v),
-                };
-                let r: ClaudeResult = last.and_then(|v| serde_json::from_value(v).ok()).with_context(shape)?;
-                if r.is_error {
-                    bail!("claude がエラーで終わった({})", crate::visible(&r.subtype));
-                }
-                r.structured_output.with_context(shape)?
-            }
-            Agent::Codex => serde_json::from_slice(out).ok().with_context(shape)?,
-        };
+        let r: Report = structured(self.agent, out)?;
         let missing: Vec<String> =
             (1..=aspects as i64).filter(|n| !r.aspects.contains(n)).map(|n| n.to_string()).collect();
         if !missing.is_empty() {
@@ -372,10 +368,41 @@ impl Reviewer {
     }
 }
 
+/// 非対話で流したエージェントの標準出力から、スキーマどおりの答えを読む。エラーに答えの中身は出さない
+pub(crate) fn structured<T: serde::de::DeserializeOwned>(agent: Agent, out: &[u8]) -> Result<T> {
+    #[derive(Deserialize)]
+    struct ClaudeResult {
+        is_error: bool,
+        subtype: String,
+        structured_output: Option<serde_json::Value>,
+    }
+    let shape = || format!("{} の答えの形が違う", agent.name());
+    match agent {
+        Agent::Claude => {
+            // 設定で verbose を有効にしていると、途中のメッセージも入った並びで返る
+            let v: serde_json::Value = serde_json::from_slice(out).ok().with_context(shape)?;
+            let last = match v {
+                serde_json::Value::Array(all) => all.into_iter().rev().find(|m| m["type"] == "result"),
+                v => Some(v),
+            };
+            let r: ClaudeResult = last.and_then(|v| serde_json::from_value(v).ok()).with_context(shape)?;
+            if r.is_error {
+                bail!("claude がエラーで終わった({})", crate::visible(&r.subtype));
+            }
+            r.structured_output.and_then(|v| serde_json::from_value(v).ok()).with_context(shape)
+        }
+        Agent::Codex => serde_json::from_slice(out).ok().with_context(shape),
+    }
+}
+
+/// LLM が書いた文を、知らせや端末に1行で出せる形にする
+pub(crate) fn one_line(s: &str) -> String {
+    crate::visible(&s.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 impl Finding {
-    /// 知らせや端末に1行で出せる形にする(LLM が書いた文なので)
     fn shown(self) -> Self {
-        let line = |s: String| crate::visible(&s.split_whitespace().collect::<Vec<_>>().join(" "));
+        let line = |s: String| one_line(&s);
         Finding { file: line(self.file), summary: line(self.summary), scenario: line(self.scenario), ..self }
     }
 }
