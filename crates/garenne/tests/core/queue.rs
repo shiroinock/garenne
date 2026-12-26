@@ -79,6 +79,15 @@ fn a_command_runs_as_it_is_after_waiting_for_its_turn() {
         let mut lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
         lines.rfind(|e| e["t"] == "ended" && e["cmd"] == cmd).unwrap()
     };
+    // 終わり方は、macOS でだけ分かる。待つのをやめたものも残る
+    if cfg!(target_os = "macos") {
+        assert_eq!(ended("sh -c 'echo out; echo err >&2; exit 7'")["exit"], 7);
+        assert_eq!(ended("sh -c 'kill -INT $$'")["signal"], libc::SIGINT);
+        assert_eq!(ended("sleep 601")["signal"], libc::SIGKILL);
+        assert_eq!(ended("echo trial")["exit"], 0);
+    }
+    let left = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).filter(|e| e["t"] == "left");
+    assert_eq!(left.map(|e| e["cmd"].clone()).collect::<Vec<_>>(), ["echo gave-up"]);
     assert!(ended("echo trial")["waited_ms"].as_u64().unwrap() > 0);
     assert!(ended("sleep 601")["ran_ms"].as_u64().unwrap() > 0);
 }

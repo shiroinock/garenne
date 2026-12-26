@@ -156,6 +156,17 @@ enum Event {
         waited_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ran_ms: Option<u64>,
+        /// 終了コードか、終わらせたシグナル(どちらも無ければ、分からない。本体が流した段のものは、タスクの記録にある)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
+    },
+    /// 順番が来る前に、待つのをやめた
+    Left {
+        #[serde(flatten)]
+        job: Job,
+        waited_ms: u64,
     },
 }
 
@@ -215,7 +226,7 @@ impl Queue {
         }
         let gone = |j: &&Job| j.proc.is_none_or(|(pid, start)| proc_gone(pid, start));
         for id in q.running.iter().filter(gone).map(|j| j.id).collect::<Vec<_>>() {
-            q.end(id, None);
+            q.end(id, None, None);
         }
         Ok(q)
     }
@@ -236,6 +247,7 @@ impl Queue {
                     }
                 }
             }
+            Event::Left { job, .. } => self.next = self.next.max(job.id + 1),
         }
     }
 
@@ -254,7 +266,7 @@ impl Queue {
         for id in
             self.running.iter().filter(|j| j.proc.is_some() && j.proc == job.proc).map(|j| j.id).collect::<Vec<_>>()
         {
-            self.end(id, None);
+            self.end(id, None, None);
         }
         job.id = self.next;
         self.next += 1;
@@ -267,12 +279,24 @@ impl Queue {
 
     /// 待つのをやめたものを外す
     pub fn leave(&mut self, id: u64) {
-        self.waiting.retain(|(j, _)| j.id != id);
+        self.give_up(|j| j.id == id);
     }
 
     /// セッション `by` の頼んだ、待っているものを全部外す(待っている側には、口が閉じて伝わる)
     pub fn leave_all(&mut self, by: &str) {
-        self.waiting.retain(|(j, _)| j.by.as_deref() != Some(by));
+        self.give_up(|j| j.by.as_deref() == Some(by));
+    }
+
+    fn give_up(&mut self, who: impl Fn(&Job) -> bool) {
+        let (left, waiting) = std::mem::take(&mut self.waiting).into_iter().partition(|(j, _)| who(j));
+        self.waiting = waiting;
+        for (job, _) in left {
+            self.record_left(job);
+        }
+    }
+
+    fn record_left(&mut self, job: Job) {
+        self.record(Event::Left { waited_ms: now_ms().saturating_sub(job.queued_ms), job });
     }
 
     /// 枠の空いているだけ流し始め、流し始めたものを返す
@@ -286,6 +310,7 @@ impl Queue {
             let (mut job, tx) = self.waiting.remove(i);
             // もう待っていない
             if tx.is_closed() {
+                self.record_left(job);
                 continue;
             }
             job.started_ms = Some(now_ms());
@@ -296,17 +321,20 @@ impl Queue {
         started
     }
 
-    /// 流していたものが終わった
-    pub fn finish(&mut self, id: u64) {
-        self.end(id, Some(now_ms()));
+    /// 流していたものが終わった(`status` は、分かれば終わり方)
+    pub fn finish(&mut self, id: u64, status: Option<std::process::ExitStatus>) {
+        self.end(id, Some(now_ms()), status);
     }
 
-    fn end(&mut self, id: u64, now: Option<u64>) {
+    fn end(&mut self, id: u64, now: Option<u64>, status: Option<std::process::ExitStatus>) {
+        use std::os::unix::process::ExitStatusExt;
         let Some(job) = self.running.iter().find(|j| j.id == id).cloned() else { return };
         let started = job.started_ms.unwrap_or(job.queued_ms);
         self.record(Event::Ended {
             waited_ms: started.saturating_sub(job.queued_ms),
             ran_ms: now.map(|n| n.saturating_sub(started)),
+            exit: status.and_then(|s| s.code()),
+            signal: status.and_then(|s| s.signal()),
             job,
         });
     }
@@ -598,7 +626,7 @@ mod tests {
         let mut order = Vec::new();
         for _ in 0..3 {
             let id = q.running().iter().find(|j| j.weight == Weight::Heavy).unwrap().id;
-            q.finish(id);
+            q.finish(id, None);
             order.extend(q.start_ready(Limits::default()).into_iter().map(|j| j.cmd));
         }
         assert_eq!(order, ["merge", "trial", "late-merge"]);
@@ -616,7 +644,7 @@ mod tests {
             keep.push(q.add(Job { proc, ..job(cmd, Weight::Heavy, Priority::Normal, now_ms()) }));
         }
         let ids: Vec<u64> = q.start_ready(two).iter().map(|j| j.id).collect();
-        q.finish(ids[2]);
+        q.finish(ids[2], None);
         let mut q = Queue::load(&dir).unwrap();
         assert_eq!(names(q.running()), ["alive"]);
         // 終わりを見たものだけ、長さを覚えている
@@ -634,7 +662,7 @@ mod tests {
         let (mut q, dir) = queue("eta");
         for ms in [1000, 600_000, 500_000] {
             let j = Job { started_ms: Some(0), ..job("a", Weight::Heavy, Priority::Normal, 0) };
-            q.apply(Event::Ended { job: j, waited_ms: 0, ran_ms: Some(ms) });
+            q.apply(Event::Ended { job: j, waited_ms: 0, ran_ms: Some(ms), exit: None, signal: None });
         }
         let _a = q.add(job("a", Weight::Heavy, Priority::Normal, 0));
         q.start_ready(Limits::default());

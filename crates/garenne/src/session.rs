@@ -4,7 +4,7 @@
 //! 立てたセッションは `sessions.jsonl` に記録する(どの ID が、どのエージェントの、どの持ち手のセッションか)。
 
 use crate::adapter::Adapter;
-use crate::store::{append_json, read_repaired};
+use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -158,6 +158,9 @@ enum Event {
 #[derive(Serialize, Deserialize)]
 struct Line {
     v: u32,
+    /// 書いた時刻(前の版の行には無い)
+    #[serde(default)]
+    at_ms: u64,
     #[serde(flatten)]
     ev: Event,
 }
@@ -255,7 +258,7 @@ impl Sessions {
     pub fn started(&mut self, rec: SessionRec) -> Result<()> {
         self.reserved.remove(&rec.id);
         let id = rec.id.clone();
-        append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Started(rec.clone()) })?;
+        append_json(&self.path, &Line { v: LINE_VERSION, at_ms: now_ms(), ev: Event::Started(rec.clone()) })?;
         self.list.insert(rec.id.clone(), rec);
         self.revision += 1;
         if let Some(conv) = self.pending_conversation.remove(&id) {
@@ -280,7 +283,10 @@ impl Sessions {
         if rec.stopped {
             bail!("止まったセッションには役を付けられない: {id}");
         }
-        append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Role { id: id.to_string(), role } })?;
+        append_json(
+            &self.path,
+            &Line { v: LINE_VERSION, at_ms: now_ms(), ev: Event::Role { id: id.to_string(), role } },
+        )?;
         self.revision += 1;
         Ok(apply_role(&mut self.list, id, role))
     }
@@ -289,7 +295,10 @@ impl Sessions {
     /// `started_ms` は終わりを確かめた起動のもの(あいだに resume で同じ ID が立て直されていたら、外さない)
     pub fn clear_role(&mut self, id: &str, started_ms: u64) -> Result<()> {
         if self.list.get(id).is_some_and(|r| r.role.is_some() && r.started_ms == started_ms) {
-            append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Lapsed { id: id.to_string() } })?;
+            append_json(
+                &self.path,
+                &Line { v: LINE_VERSION, at_ms: now_ms(), ev: Event::Lapsed { id: id.to_string() } },
+            )?;
             if let Some(r) = self.list.get_mut(id) {
                 lapse(r);
             }
@@ -310,7 +319,7 @@ impl Sessions {
             return Ok(());
         }
         let ev = Event::Conversation { id: id.to_string(), conversation: conversation.to_string() };
-        append_json(&self.path, &Line { v: LINE_VERSION, ev })?;
+        append_json(&self.path, &Line { v: LINE_VERSION, at_ms: now_ms(), ev })?;
         assign_conversation(&mut self.list, id, conversation);
         self.revision += 1;
         Ok(())
@@ -332,7 +341,7 @@ impl Sessions {
     }
 
     pub fn stopped(&mut self, id: &str) -> Result<()> {
-        append_json(&self.path, &Line { v: LINE_VERSION, ev: Event::Stopped { id: id.to_string() } })?;
+        append_json(&self.path, &Line { v: LINE_VERSION, at_ms: now_ms(), ev: Event::Stopped { id: id.to_string() } })?;
         if let Some(r) = self.list.get_mut(id) {
             stop(r);
         }
