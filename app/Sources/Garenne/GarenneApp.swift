@@ -160,7 +160,7 @@ enum Launch {
             return message(notFound("garenne-pty", envKey: "GARENNE_PTY"))
         }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        return (shellEnv(shell: shell) + [pty, "open", "--id-file", idFile(shell: key), "--", shell, "-l"])
+        return (shellEnv(shell: shell) + [pty, "open", "--id-file", idFile(shell: key), "--cwd", FileManager.default.currentDirectoryPath, "--", shell, "-l"])
             .map(shellQuote).joined(separator: " ")
     }
 
@@ -210,6 +210,14 @@ enum Launch {
         let state = env["XDG_STATE_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
             ?? (NSHomeDirectory() + "/.local/state")
         return "\(state)/garenne/screen"
+    }
+
+    /// ターミナル(libghostty の surface)を立てるフォルダ。Ghostty は、⌘クリックされた相対のパスを、このフォルダからつないで、あれば
+    /// 絶対のパスにして渡してくる。シェルは持ち手の中の別のフォルダにいるので、つなぐと違うファイルになる。何も無い(`..` で
+    /// 上がっても無い)フォルダにして、出ていたままの文字を受け取る。シェルのフォルダは、持ち手に `--cwd` で渡す
+    static func surfaceDir() -> String {
+        let dir = stateDir() + "/surface/-/-/-/-"
+        return (try? privateDir(dir)) != nil ? dir : FileManager.default.currentDirectoryPath
     }
 
     /// 画面のシェルがつなぐセッションの ID を覚えるファイル。セッションに名前は無く、どれが画面のものかは画面が覚える

@@ -363,12 +363,7 @@ final class Workspace: ObservableObject {
         let space = current
         Launch.folder(of: [from]) { [self] folder in
             DispatchQueue.global(qos: .userInitiated).async {
-                // Ghostty は、相対のパスを、ターミナルを立てたときのフォルダ(garenne 自身の作業フォルダ)にあれば、つないで渡してくる。
-                // シェルが移ったあとは違うファイルを指すので、外して、ペインの今のフォルダから先に探す
-                let base = FileManager.default.currentDirectoryPath
-                let prefix = base == "/" ? "/" : base + "/"
-                let found = (link.hasPrefix(prefix) ? FileLink.resolve(String(link.dropFirst(prefix.count)), in: folder) : nil)
-                    ?? FileLink.resolve(link, in: folder)
+                let found = FileLink.resolve(link, in: folder)
                 var d: ObjCBool = false
                 let isFolder = found.map { FileManager.default.fileExists(atPath: $0.path, isDirectory: &d) && d.boolValue } ?? false
                 DispatchQueue.main.async { [self] in
@@ -610,7 +605,7 @@ final class TerminalStore {
 
     private func terminal(for pane: Pane) -> TerminalNSView {
         let v = TerminalNSView(command: Launch.command(for: pane.content),
-                               workingDirectory: FileManager.default.currentDirectoryPath)
+                               workingDirectory: Launch.surfaceDir())
         // シェルは、持ち手の中で終わったと確かめられたら、すぐペインごと閉じる(Ctrl+D で一度に閉じる)。
         // 持ち手とやりとりできないとき(止まった、つなげない)は、案内を読めるよう、キーを待つ。
         // セッションは、終わったあとの出力を読めるよう、キーを待つ
@@ -1197,7 +1192,8 @@ extension SelfTest {
         try? fm.createSymbolicLink(atPath: "\(files)/far", withDestinationPath: "repo/src")
         let gaps = (1...3000).map { $0 % 2 == 0 ? "\n" : "line \($0)\n" }.joined()
         try? gaps.write(toFile: "\(files)/repo/src/gaps.txt", atomically: true, encoding: .utf8)
-        try? fm.removeItem(atPath: "\(files)/out/new.txt")
+        let long = (1...110_000).map { "\($0) some log line with text to fill the row\n" }.joined()
+        try? long.write(toFile: "\(files)/repo/src/long.log", atomically: true, encoding: .utf8)
         let deep = "\(files)/repo/src/deep"
         let cases: [(String, String?, Int?)] = [
             ("src/main.rs", "repo/src/main.rs", nil), ("src/main.rs:12", "repo/src/main.rs", 12), ("src/main.rs:12:5", "repo/src/main.rs", 12),
@@ -1207,6 +1203,7 @@ extension SelfTest {
             ("file://\(files)/out/%E6%97%A5%E6%9C%AC%E8%AA%9E.txt#L8", "out/日本語.txt", 8), ("file://\(files)/repo/src/main.rs:9", "repo/src/main.rs", 9),
             ("file://localhost\(files)/repo/src/main.rs", "repo/src/main.rs", nil), ("file://buildbox\(files)/repo/src/main.rs", nil, nil),
             ("src/main.rs:12:fn main", "repo/src/main.rs", 12), ("src/main.rs:12:5:let", "repo/src/main.rs", 12),
+            ("file://\(files)/out%20gone/x.txt", nil, nil), ("\(files)/out gone/x.txt", nil, nil), ("../near.rs", nil, nil), ("../near.txt", nil, nil),
             ("\(files)/far/../near.txt:2", "repo/near.txt", 2),
         ]
         var bad = 0
@@ -1237,10 +1234,10 @@ extension SelfTest {
             guard let surface = terminal()?.surface else { return }
             s.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
         }
-        /// いちばん上の行の左のほうを ⌘クリックする
-        func click() {
+        /// 上から数えた行の左のほうを ⌘クリックする
+        func click(row: Int = 0) {
             guard let v = terminal(), let w = v.window else { return log("SELFTEST no-terminal") }
-            let at = v.convert(NSPoint(x: 40, y: v.bounds.height - 8), to: nil)
+            let at = v.convert(NSPoint(x: 40, y: v.bounds.height - 8 - CGFloat(row) * 16), to: nil)
             for (kind, wait) in [(NSEvent.EventType.mouseMoved, 0.0), (.leftMouseDown, 0.2), (.leftMouseUp, 0.3)] {
                 step(wait) {
                     guard let e = NSEvent.mouseEvent(with: kind, location: at, modifierFlags: .command, timestamp: 0, windowNumber: w.windowNumber,
@@ -1270,7 +1267,10 @@ extension SelfTest {
         step(15) { click() }
         step(16.5) { shot("5-new") }
         // 撮り終わるのを待ってから
-        step(17.5) { try? fm.removeItem(atPath: "\(files)/repo/src/new.rs"); log("SELFTEST done") }
+        step(17.5) { try? fm.removeItem(atPath: "\(files)/repo/src/new.rs"); type("clear; pwd; echo $PWD; echo ./../long.log:90000\n") }
+        step(18.5) { click(row: 2) }
+        step(20.5) { shot("6-long") }
+        step(21.5) { log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、

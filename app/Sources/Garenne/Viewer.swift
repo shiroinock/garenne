@@ -268,7 +268,7 @@ final class TextDisplay: FileDisplay {
     }
 
     func go(to line: Int) {
-        guard let layout = text.layoutManager, let container = text.textContainer else { return }
+        guard let layout = text.layoutManager else { return }
         let starts = ruler.lineStarts, length = text.textStorage?.length ?? 0
         let i = min(max(line, 1), starts.count) - 1
         let end = i + 1 < starts.count ? starts[i + 1] - 1 : length

@@ -34,10 +34,13 @@ struct FileLink: Equatable {
         // それでも無ければ、空白のところまで縮めていく(Ghostty は、後ろに続く文まで拾うことがある)
         var rest = text
         while !rest.isEmpty {
-            if let p = find(rest, in: folder) { return FileLink(path: p, line: anchor) }
+            // 縮めたものは、ファイルだけを受ける(名前に空白のあるファイルが無くなっていたとき、頭の同じフォルダを開かないように)
+            let ok = { (p: String) in rest == text || !isFolder(p) }
+            if let p = find(rest, in: folder), ok(p) { return FileLink(path: p, line: anchor) }
             let (name, n) = splitLine(rest)
-            if name != rest, let p = find(name, in: folder) { return FileLink(path: p, line: n ?? anchor) }
-            guard let space = rest.lastIndex(of: " ") else { break }
+            if name != rest, let p = find(name, in: folder), ok(p) { return FileLink(path: p, line: n ?? anchor) }
+            // file:// は場所がはっきりしているので、縮めない
+            guard text == link, let space = rest.lastIndex(of: " ") else { break }
             rest = String(rest[..<space])
         }
         // `grep -n` の `パス:行:本文` は、本文の頭まで拾われるので、最初の `:行:` で分ける
@@ -85,6 +88,8 @@ struct FileLink: Equatable {
             while true {
                 let full = (dir as NSString).appendingPathComponent(n)
                 if fm.fileExists(atPath: full) { return folded(full) }
+                // `../` は、作業フォルダから見たものなので、上へはたどらない
+                if n.hasPrefix("../") { break }
                 // リポジトリの外までは探さない(リポジトリでなければ、作業フォルダだけ)
                 let parent = (dir as NSString).deletingLastPathComponent
                 if fm.fileExists(atPath: (dir as NSString).appendingPathComponent(".git")) || parent == dir || !inRepository(folder) { break }
@@ -108,6 +113,11 @@ struct FileLink: Equatable {
             return String(cString: r)
         }
         return real(short) == real(path) ? short : real(path) ?? path
+    }
+
+    private static func isFolder(_ path: String) -> Bool {
+        var d: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &d) && d.boolValue
     }
 
     private static func inRepository(_ folder: String) -> Bool {
