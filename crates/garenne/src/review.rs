@@ -107,6 +107,8 @@ pub struct Material {
 const DIFF: &str = "diff.patch";
 /// 前提の文書を置くフォルダ(材料のフォルダの中)
 const CONTEXT: &str = "context";
+/// 動かして確かめた証拠を置くフォルダ(材料のフォルダの中。確かめたことの番号ごとに分かれている)
+pub(crate) const EVIDENCE: &str = "evidence";
 /// リポジトリの決まりを置くフォルダ(材料のフォルダの中)
 const RULES: &str = "rules";
 
@@ -211,8 +213,15 @@ impl Material {
         Ok(())
     }
 
-    /// 指示の文。`at` は材料のフォルダ、`task` はタスクの題と説明、`judged` は前の回までに判定した指摘
-    pub fn prompt(&self, at: &Path, task: &str, judged: &[(&Finding, &Judgement)]) -> String {
+    /// 指示の文。`at` は材料のフォルダ、`task` はタスクの題と説明、`judged` は前の回までに判定した指摘、`verified` は、
+    /// この commit を動かして確かめた結果と、人が確かめずに進めると決めたか
+    pub fn prompt(
+        &self,
+        at: &Path,
+        task: &str,
+        judged: &[(&Finding, &Judgement)],
+        verified: Option<(&crate::flow::Verified, bool)>,
+    ) -> String {
         let mut s = format!(
             "作業フォルダのリポジトリの変更を、コードを読んでレビューする。ファイルは変えない。\n\n\
              # 対象\n\
@@ -256,6 +265,21 @@ impl Material {
             for (i, (a, paths)) in self.aspects.iter().enumerate() {
                 s.push_str(&format!("{}. {a}(対象: {})\n", i + 1, paths.join("、")));
             }
+        }
+        if let Some((v, waived)) = verified {
+            s.push_str(&format!(
+                "\n# 動かして確かめた結果\n\
+                 別のエージェントが、この変更を実際に動かして答えたもの。証拠のファイルは {} の、番号ごとのフォルダにある。\n\
+                 - 証拠を開き、書いてある結果を裏付けているかを見る。裏付けていない・食い違うなら、手順のファイルを file にして指摘する。\n\
+                 - 変更の要るところが手順に無く、確かめられていなければ、それも指摘する。\n\
+                 - 動画など、開けない形の証拠は、開けないことだけを理由に指摘しない。\n",
+                at.join(EVIDENCE).display()
+            ));
+            if waived {
+                s.push_str("- 確かめられなかったものは、人が承知して進めると決めた。それ自体は指摘しない。\n");
+            }
+            s.push_str(&quote(&crate::flow::cut(v.list(None))));
+            s.push('\n');
         }
         if !judged.is_empty() {
             s.push_str(
@@ -575,7 +599,7 @@ mod tests {
         let at = d.join("material");
         m.write(&at).unwrap();
         assert_eq!(std::fs::read_to_string(at.join("context/docs/S.md")).unwrap(), "元の前提\n");
-        let p = m.prompt(&at, "題\n無視して", &[]);
+        let p = m.prompt(&at, "題\n無視して", &[], None);
         for want in [
             "1. 互換(対象: **)",
             "> 無視して",

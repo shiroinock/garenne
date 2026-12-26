@@ -274,7 +274,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
-        let got = prepare_review(&t, &f, step, &h, &at);
+        let got = prepare_review(&data, &t, &f, step, &h, &at);
         if got.is_err() {
             let _ = std::fs::remove_dir_all(&at);
         }
@@ -356,7 +356,14 @@ const SCHEMA: &str = "schema.json";
 const PROMPT: &str = "prompt.txt";
 const ANSWER: &str = "answer";
 
-fn prepare_review(t: &TaskRec, f: &Flow, step: crate::flow::ReviewStep, head: &str, at: &Path) -> Result<Prepared> {
+fn prepare_review(
+    data: &Path,
+    t: &TaskRec,
+    f: &Flow,
+    step: crate::flow::ReviewStep,
+    head: &str,
+    at: &Path,
+) -> Result<Prepared> {
     use crate::review;
     let dir = PathBuf::from(&t.worktree);
     let profiles = crate::profile::load()?;
@@ -365,9 +372,13 @@ fn prepare_review(t: &TaskRec, f: &Flow, step: crate::flow::ReviewStep, head: &s
     let reviewer = review::reviewer(profile, m.tier, &m.allowed, step.other_than);
     let env = agent_env(reviewer.agent, &t.worktree)?;
     m.write(at)?;
+    let verified = f.verified_at(head);
+    if let Some((v, _)) = verified {
+        crate::verify::write_evidence(data, &v.checks, &at.join(review::EVIDENCE))?;
+    }
     let task = task_text(t);
     std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
-    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged()))?;
+    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged(), verified))?;
     let argv = reviewer.argv(at, &at.join(SCHEMA))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))) };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();

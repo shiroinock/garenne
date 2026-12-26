@@ -805,3 +805,29 @@ fn verifying_is_skipped_without_a_procedure_and_run_again_after_the_core_dies() 
     assert_eq!((&f["runs"][1]["result"], &f["runs"][2]["result"]), (&"interrupted".into(), &"void".into()), "{f}");
     assert!(f["status"]["reason"].as_str().unwrap().contains("old を受け取れない: ファイルが無い"), "{f}");
 }
+
+#[test]
+fn a_review_sees_what_was_verified_at_the_same_commit() {
+    let l = Launcher::new();
+    let (id, _, slot) = task_with(&l, &format!("{VERIFY}[[step]]\n{REVIEW}"));
+    verify_policy(&l, "verify.md");
+    // 確かめる段とレビューの段で、同じ claude の振りを呼ぶので、道具で見分ける
+    answer_verify(&l, "echo picture > \"$ev/a.png\"", &[(1, "passed", &["a.png"])]);
+    let verify = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+    answer_review(&l, &[]);
+    let review = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+    let sh = format!(
+        "case \"$*\" in *Bash*) {verify}\n;; *) cat \"$(sed -n 's/.*証拠のファイルは \\(.*\\) の、番号.*/\\1/p' \"$cd/review.prompt\")/1/a.png\" > \"$cd/seen\"\n{review}\n;; esac\n"
+    );
+    std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
+    let flow = |args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
+    flow(&["start", "mini"]);
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    commit(&slot, "verify.md");
+    flow(&["done", "1"]);
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done" || f["status"]["state"] == "asking");
+    assert_eq!(f["status"]["state"], "done", "{f}");
+    assert_eq!(std::fs::read_to_string(l.core.dir.join("seen")).unwrap(), "picture\n");
+    let prompt = std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap();
+    assert!(prompt.contains("> 1. [通った] passed を見た") && !prompt.contains("人が承知して"), "{prompt}");
+}

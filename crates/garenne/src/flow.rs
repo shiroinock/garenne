@@ -578,6 +578,14 @@ impl Flow {
         }
     }
 
+    /// commit `head` を動かして確かめた、いちばん新しい結果と、人が確かめずに進めると決めたか(レビューに渡す)
+    pub fn verified_at(&self, head: &str) -> Option<(&Verified, bool)> {
+        let i = self.runs.iter().rposition(|r| r.head == head && r.verify.is_some())?;
+        let run = &self.runs[i];
+        let waived = |r: &StepRun| r.step == run.step && r.head == head && r.result == Some(RunResult::Waived);
+        Some((run.verify.as_ref()?, self.runs[i..].iter().any(waived)))
+    }
+
     /// 今の段が、動かして確かめる段か
     pub fn verifying(&self) -> bool {
         let wf = crate::workflow::parse(&self.def).ok();
