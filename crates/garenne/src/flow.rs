@@ -211,6 +211,9 @@ pub struct Proc {
     /// コマンドの環境に入れた印(見張り役が後始末をできなかったとき、残った子を見分ける)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<String>,
+    /// 止め切れずに残ったもの(PID と立った時刻)。いなくなるまで、次を流さない
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<(u32, u64)>,
 }
 
 /// 段が終わったあとの行き先
@@ -799,7 +802,7 @@ mod tests {
     fn stopping_ends_the_flow() {
         let mut s = started();
         s.run();
-        let proc = Proc { pid: 7, start: 1, cmd: Some((8, 2)), mark: Some("m".into()) };
+        let proc = Proc { pid: 7, start: 1, cmd: Some((8, 2)), mark: Some("m".into()), left: vec![(9, 3)] };
         s.ev(FlowEvent::Proc { proc: proc.clone() });
         s.ev(FlowEvent::Stopped);
         assert_eq!((s.f().action(), s.f().active()), (None, false));

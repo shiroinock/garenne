@@ -179,6 +179,11 @@ impl Family {
         Family { seen: root.into_iter().collect(), asked: Default::default(), mark: mark.map(Into::into) }
     }
 
+    /// 前に止め切れなかったものを足す(もういなければ、次に見たときに忘れる)
+    pub fn also(&mut self, left: &[(u32, u64)]) {
+        self.seen.extend(left.iter().copied());
+    }
+
     /// 今の子孫を覚える
     pub fn look(&mut self) {
         self.add(&running());
@@ -221,10 +226,10 @@ impl Family {
         self.seen.extend(all.iter().filter(marked).map(|p| (p.pid, p.start)));
     }
 
-    /// 残っているものを全部止める。止めるあいだに増えたものも止め、`wait` のうちに止め切れなかったものの PID を返す
+    /// 残っているものを全部止める。止めるあいだに増えたものも止め、`wait` のうちに止め切れなかったものの PID と立った時刻を返す
     /// (いなくなれば空)。
     /// 半分の時間までは、自分で後始末をして終わるのを待つ(git が裏で流す掃除などが、ロックのファイルを残さないように)
-    pub fn stop(&mut self, wait: std::time::Duration) -> Vec<u32> {
+    pub fn stop(&mut self, wait: std::time::Duration) -> Vec<(u32, u64)> {
         let begin = std::time::Instant::now();
         loop {
             self.look_all();
@@ -240,7 +245,7 @@ impl Family {
                 }
             }
             if begin.elapsed() >= wait {
-                let mut left: Vec<u32> = self.seen.keys().copied().collect();
+                let mut left: Vec<(u32, u64)> = self.seen.iter().map(|(p, s)| (*p, *s)).collect();
                 left.sort_unstable();
                 return left;
             }
