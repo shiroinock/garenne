@@ -62,10 +62,10 @@ final class BoardState: ObservableObject {
     @Published var expanded: Set<String> = []
     @Published var showsClosed = false
 
-    @Published var adding = false { didSet { if !adding { keyMoves += 1 } } }
+    @Published var adding = false { didSet { if adding { keepRepo() } else { keyMoves += 1 } } }
     @Published var draft = TicketDraft()
-    /// 取りやめてよいかを確かめているチケット
-    @Published var cancelling: String?
+    /// 取りやめてよいかを確かめているチケットの、確かめ始めたときの様子(そのあと担当が付くなどしたら、確かめ直す)
+    @Published var cancelling: TicketView?
     /// オンにする前に中身を見せている routine と、見せた中身(見せたものを、そのまま本体に渡す)
     @Published private(set) var reviewing: (name: String, when: String, config: RoutineConfig)?
     /// 頼んでいる途中のものと、断られた理由(チケットの ID・routine の名前・書きかけは "add")
@@ -95,6 +95,8 @@ final class BoardState: ObservableObject {
             do {
                 let got = try await ask(.board, 10).board
                 (board, loaded, loadError) = (got, at, nil)
+                if adding { keepRepo() }
+                if let c = cancelling, !(got?.tickets.contains { asks(c, $0) } ?? false) { cancelling = nil }
             } catch {
                 loadError = error.localizedDescription
             }
@@ -127,6 +129,12 @@ final class BoardState: ObservableObject {
     }
 
     var repo: String? { draft.repo ?? board?.repos.first }
+
+    /// はじめに見せたリポジトリを、書いているあいだに替えない(一覧は最近使った順なので、ほかで使われると先頭が替わる)
+    private func keepRepo() { if draft.repo == nil { draft.repo = board?.repos.first } }
+
+    /// `c` の様子で確かめているのが、いまの `t` のことか
+    func asks(_ c: TicketView?, _ t: TicketView) -> Bool { c?.id == t.id && c?.state == t.state && c?.movedMs == t.movedMs }
 
     var canAdd: Bool { !draft.title.trimmingCharacters(in: .whitespaces).isEmpty && repo != nil && !busy.contains("add") }
 
@@ -389,14 +397,14 @@ private struct TicketCard: View {
                 Spacer(minLength: 0)
                 if state.busy.contains(t.id) {
                     ProgressView().controlSize(.small)
-                } else if state.cancelling == t.id {
+                } else if state.asks(state.cancelling, t) {
                     Text(t.state == .assigned ? "担当のリードに伝えて、取りやめる?" : "取りやめる?").font(.caption).fixedSize()
                     Button("取りやめる", role: .destructive) { state.cancel(t) }.tint(.red)
                     Button("残す") { state.cancelling = nil }
                 } else {
                     if t.state == .assigned, let s = lead { Button("ペインに移る") { state.close(); model.show(s) } }
                     if t.state == .cancelled { Button("未着手に戻す") { state.pick(t) } }
-                    if !closed { Button("取りやめる…") { state.cancelling = t.id } }
+                    if !closed { Button("取りやめる…") { state.cancelling = t } }
                     if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help("未着手にする。窓口がリードに渡せるようになる") }
                 }
             }
@@ -440,8 +448,8 @@ private struct RoutineRow: View {
             if let e = r.error { Text("設定を読めない:\(e.trimmingCharacters(in: .whitespacesAndNewlines))").font(.caption).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             row("次", r.nextMs.map(InboxTime.text) ?? "オフなので動かない")
             if let l = r.last {
-                row("前の回", "\(InboxTime.text(l.atMs)) · \(l.state.label)" + (l.state == .done && l.merged.isEmpty ? "(マージした PR は無い)" : ""))
-                ForEach(l.merged, id: \.self.title) { p in
+                row("前の回", "\(InboxTime.text(l.atMs)) · \(l.state.label)" + (l.state == .done && l.merged?.isEmpty ?? false ? "(マージした PR は無い)" : ""))
+                ForEach(l.merged ?? [], id: \.self.title) { p in
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.triangle.merge")
                         if let u = p.url.flatMap(WebLink.url) { Button(p.title) { WebLink.open(u) }.buttonStyle(.link) } else { Text(p.title) }
@@ -556,9 +564,9 @@ extension SelfTest {
         step(5.9) { st.add() }
         step(6.5) { if let t = st.board?.tickets.first(where: { $0.state == .candidate }) { st.pick(t) } else { log("SELFTEST BAD no-candidate") } }
         step(7.2) { shot("3-picked") }
-        step(7.8) { st.cancelling = st.board?.tickets.first { $0.title == "画面から書いたもの" }?.id }
+        step(7.8) { st.cancelling = st.board?.tickets.first { $0.title == "画面から書いたもの" } }
         step(8.2) { shot("4-confirm") }
-        step(8.8) { if let t = st.board?.tickets.first(where: { $0.id == st.cancelling }) { st.cancel(t) }; st.showsClosed = true }
+        step(8.8) { if let t = st.cancelling { st.cancel(t) } else { log("SELFTEST BAD not-cancelling") }; st.showsClosed = true }
         step(9.5) { shot("5-cancelled") }
         step(10.1) { st.tab = .routines }
         step(10.5) { shot("6-routines") }

@@ -214,8 +214,9 @@ pub struct RoutineRun {
     /// 書いたチケットの状態
     pub state: State,
     pub moved_ms: u64,
-    /// その仕事でマージした PR
-    pub merged: Vec<MergedPr>,
+    /// その仕事でマージした PR。動いていたタスクに続けて頼んだものは、前の仕事の PR と見分けられないので無し
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged: Option<Vec<MergedPr>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]

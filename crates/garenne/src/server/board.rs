@@ -4,7 +4,7 @@ use super::*;
 use crate::screen::{Board, BoardMark, MergedPr, RoutineCard, RoutineRun, TicketView};
 use crate::session::Role;
 use crate::task::{PrState, TaskRec};
-use crate::ticket::{State, Ticket};
+use crate::ticket::{Assignee, State, Ticket};
 use std::collections::BTreeMap;
 
 /// 終わったチケットを出す数
@@ -44,8 +44,22 @@ impl Names {
 
     /// いちばん後に渡した先
     fn last_task(&self, t: &Ticket) -> Option<&TaskRec> {
-        self.tasks.get(&t.moves.iter().rev().find_map(|m| m.assignee.as_ref())?.task)
+        self.tasks.get(&last_assignee(t)?.task)
     }
+
+    /// そのチケットのために立てたタスクでマージした PR。分からなければ無し
+    fn merged(&self, t: &Ticket) -> Option<Vec<MergedPr>> {
+        if !matches!(t.state, State::Assigned | State::Done) || last_assignee(t).is_some_and(|a| a.added) {
+            return None;
+        }
+        let prs = self.last_task(t).map_or(&[][..], |t| &t.prs);
+        let merged = prs.iter().filter(|p| p.state == PrState::Merged);
+        Some(merged.map(|p| MergedPr { title: p.title.clone(), url: p.url.clone() }).collect())
+    }
+}
+
+fn last_assignee(t: &Ticket) -> Option<&Assignee> {
+    t.moves.iter().rev().find_map(|m| m.assignee.as_ref())
 }
 
 fn moved_ms(t: &Ticket) -> u64 {
@@ -65,10 +79,7 @@ pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
             at_ms: t.created_ms,
             state: t.state,
             moved_ms: moved_ms(t),
-            merged: names.last_task(t).map_or_else(Vec::new, |t| {
-                let merged = t.prs.iter().filter(|p| p.state == PrState::Merged);
-                merged.map(|p| MergedPr { title: p.title.clone(), url: p.url.clone() }).collect()
-            }),
+            merged: names.merged(t),
         });
         RoutineCard {
             when: r.config.as_ref().map(|c| c.when.label()),

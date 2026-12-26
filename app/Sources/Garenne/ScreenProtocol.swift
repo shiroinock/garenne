@@ -261,8 +261,8 @@ struct RoutineConfig: Codable, Equatable, Sendable {
 /// routine の回の結果
 struct RoutineRun: Codable, Equatable, Sendable {
     var atMs: UInt64
-    /// その仕事でマージした PR
-    var merged: [MergedPr]
+    /// その仕事でマージした PR。動いていたタスクに続けて頼んだものは、前の仕事の PR と見分けられないので無し
+    var merged: [MergedPr]?
     var movedMs: UInt64
     /// 書いたチケットの状態
     var state: TicketState

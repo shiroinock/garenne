@@ -527,7 +527,9 @@ private struct PanelKeys: NSViewRepresentable {
     func updateNSView(_ v: KeyView, context: Context) {
         guard v.moves != moves else { return }
         v.moves = moves
-        v.window?.makeFirstResponder(v)
+        // 一覧を出したままペインで打っているなら、奪わない
+        guard let w = v.window, !(w.firstResponder is TerminalNSView), !ViewerView.contains(w.firstResponder) else { return }
+        w.makeFirstResponder(v)
     }
 
     final class KeyView: NSView {

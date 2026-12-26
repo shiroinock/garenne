@@ -670,11 +670,14 @@
           "type": "integer"
         },
         "merged": {
-          "description": "その仕事でマージした PR",
+          "description": "その仕事でマージした PR。動いていたタスクに続けて頼んだものは、前の仕事の PR と見分けられないので無し",
           "items": {
             "$ref": "#/$defs/MergedPr"
           },
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "moved_ms": {
           "format": "uint64",
@@ -689,8 +692,7 @@
       "required": [
         "at_ms",
         "state",
-        "moved_ms",
-        "merged"
+        "moved_ms"
       ],
       "type": "object"
     },
