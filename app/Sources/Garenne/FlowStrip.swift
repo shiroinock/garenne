@@ -40,6 +40,7 @@ struct TaskProgress: View {
                     line { track(now, names: true); count(now); trailing }
                 }
                 line { track(now, names: false); count(now); trailing }
+                if showsTitle { line { title(76); mark(steps[now]); count(now); trailing } }
                 line { mark(steps[now]); count(now); trailing }
                 line { mark(steps[now]); count(now) }
             } else {
@@ -47,12 +48,14 @@ struct TaskProgress: View {
                 if showsTitle {
                     line { title(260); if let p { Text(p.long).lineLimit(1).frame(maxWidth: 320) }; trailing }
                     line { title(180); if let p { Text(p.short) }; trailing }
-                    line { title(90); if let p { Text(p.short) } }
+                    line { title(110); if let p { Text(p.short) }; trailing }
+                    line { title(76); if let p { Text(p.short) }; trailing }
                 } else {
                     line { if let p { Text(p.long) }; trailing }
                     line { if let p { Text(p.short) }; trailing }
                 }
-                line { if let p { Text(p.short) } else { trailing } }
+                // 待っていることがあれば、数より先に出す
+                if note != nil { line { trailing } } else { line { if let p { Text(p.short) } } }
             }
         }
         .font(.system(size: 11))

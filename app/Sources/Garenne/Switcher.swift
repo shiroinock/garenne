@@ -425,7 +425,8 @@ struct WorkspaceMenu: View {
                 Button("閉じる(中のシェルは止まる)") { SwitcherState.command { ws.closeSpace(ws.current) } }
             }
         } label: {
-            Label(ws.space.name, systemImage: "square.split.2x1")
+            // 長い名前は切る(ツールバーが足りなくなると、macOS がほかのボタンを隠すので)
+            Label(ws.space.name.count > 10 ? ws.space.name.prefix(9) + "…" : ws.space.name, systemImage: "square.split.2x1")
                 .labelStyle(.titleAndIcon)
         }
         .help("ワークスペース")

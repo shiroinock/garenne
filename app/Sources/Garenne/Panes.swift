@@ -957,6 +957,7 @@ extension SelfTest {
             ("asking", "答え待ちの画面を直す", flow(4, .asking, visit: 3), nil),
             ("skipped", "依存の更新", flow(6, .command, marks: [2: .skipped, 4: .waived]), nil),
             ("prs", "段 3 の残りを片付ける", nil, PrsView(merged: 3, open: ["レビューの段に証拠を渡す", "手順を書く"], total: 7)),
+            ("prs-asking", "とても長い題の付いた、ワークフローを使わないタスク", nil, PrsView(merged: 3, open: [], total: 7)),
         ]
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
             // asyncAfter は、長い待ちを1割までずらすことがあり、手順どうしが固まるので使わない
@@ -982,13 +983,13 @@ extension SelfTest {
             model.tasks = samples.map {
                 TaskView(flow: $0.2, id: "t-\($0.0)", lead: "claude-\($0.0)", prs: $0.3, sessions: ["claude-\($0.0)"], title: $0.1)
             }
-            model.asks = samples.filter { $0.0 == "asking" }.map { _ in
-                Ask(choices: [], human: true, id: "q-1", question: "レビューが上限に達した", task: "t-asking", title: "答え待ちの画面を直す")
+            model.asks = samples.filter { $0.0.hasSuffix("asking") }.map {
+                Ask(choices: [], human: true, id: "q-\($0.0)", question: "レビューが上限に達した", task: "t-\($0.0)", title: "答え待ちの画面を直す")
             }
         }
         var t = 3.5
         for (width, label) in [(1500.0, "wide"), (1000.0, "mid"), (440.0, "narrow")] {
-            step(t) { size(width) }
+            step(t) { size(width); ws.rename(ws.space.id, "とても長い名前のワークスペース") }
             for s in samples {
                 step(t + 0.2) { ws.open(.session("claude-\(s.0)")) }
                 step(t + 1) { shot("\(label)-\(s.0)") }
@@ -997,7 +998,8 @@ extension SelfTest {
         }
         step(t) { size(1000); SwitcherState.shared.open() }
         step(t + 1.2) { shot("switcher"); SwitcherState.shared.close(); ws.showShell() }
-        step(t + 2.2) { shot("shell"); log("SELFTEST done") }
+        step(t + 1.8) { size(440) }
+        step(t + 2.6) { shot("shell"); log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、

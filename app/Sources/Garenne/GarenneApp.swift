@@ -92,10 +92,14 @@ struct MainView: View {
             // ペインの枠の外に、少しすき間を取る
             .padding(PaneFrame.gap)
             .safeAreaInset(edge: .top, spacing: 0) {
-                if let task, !inToolbar {
-                    FocusedTaskProgress(model: model, task: task)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .frame(height: 18).padding(.horizontal, 12)
+                // タスクでないペインに移っても、行は空けたままにする(移るたびにターミナルの大きさが変わり、中のプログラムが
+                // 描き直すので)。開いているタスクが無ければ取らない
+                if !inToolbar, model.tasks.contains(where: { !($0.closed ?? false) }) {
+                    ZStack(alignment: .leading) {
+                        Color.clear
+                        if let task { FocusedTaskProgress(model: model, task: task) }
+                    }
+                    .frame(height: 18).padding(.horizontal, 12)
                 }
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
