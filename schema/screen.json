@@ -765,9 +765,15 @@
       "type": "object"
     },
     "Status": {
-      "description": "宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`held` は割り込みのあとの待ち",
+      "description": "宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身を窓口に渡し終えた数\n(済んでいないのは `arrived - read - given`)。`held` は割り込みのあとの待ち",
       "properties": {
         "arrived": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "given": {
+          "default": 0,
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
