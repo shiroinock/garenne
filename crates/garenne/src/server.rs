@@ -423,7 +423,8 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
                     _ => holder_of(&core, role).await?,
                 };
                 let c = core.clone();
-                let req = Request { v: req.v, from, data: None, op: Op::Notify { to: to.clone(), kind, body } };
+                let req =
+                    Request { v: req.v, from, data: None, op: Op::Notify { to: to.clone(), kind, body, answer: None } };
                 let mut res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
                 res.session = Some(to);
                 anyhow::Ok(res)
@@ -440,7 +441,8 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
                     .with_context(|| format!("上に送るのは、セッションからだけ({} が無い)", crate::SESSION_ENV))?;
                 let to = up_of(&core, &me).await?;
                 let c = core.clone();
-                let req = Request { v: req.v, from, data: None, op: Op::Notify { to: to.clone(), kind, body } };
+                let req =
+                    Request { v: req.v, from, data: None, op: Op::Notify { to: to.clone(), kind, body, answer: None } };
                 let mut res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
                 res.session = Some(to);
                 anyhow::Ok(res)

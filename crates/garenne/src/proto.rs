@@ -132,7 +132,14 @@ impl TaskAct {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     /// `to` 宛てに知らせを置く
-    Notify { to: String, kind: Kind, body: String },
+    Notify {
+        to: String,
+        kind: Kind,
+        body: String,
+        /// 人が画面で答えた質問の ID。本体の中だけで付け、呼び手の頼みからは読まない(偽れないように)
+        #[serde(skip)]
+        answer: Option<String>,
+    },
     // NotifyRole も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る。Notify に役の項目を
     // 足すと、前の版の本体が項目を読み飛ばして、空の宛て先に置いてしまうので、別の頼みにした)
     /// 役 `role` を持つセッション宛てに知らせを置く。止まっていないセッションで、その役を持つものがちょうど1つのときだけ
@@ -317,6 +324,10 @@ pub enum Op {
     /// 呼び手(from)宛ての知らせを、通し番号 `upto` の手前までを済んだとする(読むだけの役は `garenne inbox` を呼べない
     /// ので、mod が中身を渡し、そのターンが始まってから頼む)。届いた数より先は断る。済んだ位置は戻さない
     Ack { upto: u64 },
+    // Shown も足しただけなので、口の版は上げない
+    /// 呼び手(from)宛ての知らせ `seqs` の中身を、mod がこれから窓口に渡す。次からは答えの印を付けずに見せる(渡す前に
+    /// 頼むので、どこで落ちても2度は渡らない)。済んだことにはしない
+    Shown { seqs: Vec<u64> },
     // ScreenSocket も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 画面用の口のソケットの場所を返す(動いている本体が実際に待っている場所。待てていなければ断る)
     ScreenSocket,
@@ -351,6 +362,11 @@ pub struct Notice {
     pub body: String,
     /// 届いた時刻(UNIX のミリ秒)
     pub at_ms: u64,
+    /// 人が画面で答えた質問(`garenne ask`)の ID。付けるのは本体だけで、ほかの知らせには無い(送り手の "human" は、
+    /// ID を持たない呼び手のどれにも付くので、人の答えの印にはならない)。mod が、窓口に中身を渡してよいかを見る
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub answer: Option<String>,
 }
 
 /// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`held` は割り込みのあとの待ち

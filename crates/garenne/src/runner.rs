@@ -37,8 +37,22 @@ const GRACE: Duration = Duration::from_secs(5);
 enum Report {
     /// コマンドを立てた(PID と立った時刻)
     Started(u32, Option<u64>),
-    Ended(Ended),
+    /// 終わり方と、止め切れずに残ったものの PID と立った時刻
+    Ended(Ended, Vec<(u32, u64)>),
 }
+
+/// 段のコマンドは終わったが、止め切れないものが残っている(次の段と、同じ worktree で並んで動かないように、進めない)
+#[derive(Debug)]
+pub struct Left(pub Vec<(u32, u64)>);
+
+impl std::fmt::Display for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pids: Vec<String> = self.0.iter().map(|(pid, _)| pid.to_string()).collect();
+        write!(f, "止めても終わらないプロセスが残っている(PID {})", pids.join("・"))
+    }
+}
+
+impl std::error::Error for Left {}
 
 /// コマンドの終わり方
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +102,7 @@ fn copy(mut from: std::io::PipeReader, mut file: std::fs::File, limit: u64, over
 }
 
 /// 見張り役の仕事:コマンドを立て、出力を `files` に書き、終わり方を返す。`gone` が真に
-/// なったら(本体がいない)、止めて Cancelled を返す。`started` は、立てたコマンドの PID を受け取る。`mark` は、
+/// なったら(本体がいない)、止めて Cancelled を返す。終わり方のあとに、止め切れなかったものの PID と立った時刻も返す。`started` は、立てたコマンドの PID を受け取る。`mark` は、
 /// コマンドの環境に入れてある印
 pub fn supervise(
     mut cmd: Command,
@@ -97,7 +111,7 @@ pub fn supervise(
     mark: Option<&str>,
     started: impl FnOnce(u32),
     gone: impl Fn() -> bool,
-) -> Result<Ended> {
+) -> Result<(Ended, Vec<(u32, u64)>)> {
     let create = |p: &Path| std::fs::File::create(p).with_context(|| format!("{} を作れない", p.display()));
     // ファイルを直に渡さず、管で受ける(コマンドが /dev/stderr などを開き直すと、ファイルの中身が消えるので)
     let (from, to) = std::io::pipe()?;
@@ -120,7 +134,7 @@ pub fn supervise(
     drop(cmd);
     let mut child = match spawned {
         Ok(c) => c,
-        Err(e) => return Ok(Ended::NotStarted(format!("{name} を立てられない: {e}"))),
+        Err(e) => return Ok((Ended::NotStarted(format!("{name} を立てられない: {e}")), Vec::new())),
     };
     let pid = child.id();
     // まだ回収していないので、この番号はコマンドのもの
@@ -161,7 +175,7 @@ pub fn supervise(
     // 先に覚える(グループごと止めると、その中のものから、別のグループの子をたどれなくなる)
     family.look_all();
     kill_group(child.id());
-    family.stop(STOPPING);
+    let left = family.stop(STOPPING);
     // 残りの出力を読み切る。見つけられなかった子が管を持ち続けることがあるので、待つのは少しだけ
     let until = Instant::now() + Duration::from_secs(2);
     for _ in 0..copies {
@@ -172,7 +186,7 @@ pub fn supervise(
     if ended != Ended::Cancelled && over.load(Ordering::SeqCst) {
         ended = Ended::TooMuchOutput;
     }
-    Ok(ended)
+    Ok((ended, left))
 }
 
 /// 見張り役(`garenne step-run`)の本体。標準入力が閉じるか、親が変わったら、本体がいないとみなす
@@ -197,7 +211,7 @@ pub fn supervisor_main(files: Files, argv: &[String]) -> Result<()> {
         std::io::stdout().write_all(&line).and_then(|_| std::io::stdout().flush()).ok();
     };
     let mark = std::env::var(MARK_ENV).ok();
-    let ended = supervise(
+    let (ended, left) = supervise(
         cmd,
         files,
         MAX_OUTPUT,
@@ -205,12 +219,12 @@ pub fn supervisor_main(files: Files, argv: &[String]) -> Result<()> {
         |pid| report(Report::Started(pid, process_start(pid))),
         gone,
     )?;
-    report(Report::Ended(ended));
+    report(Report::Ended(ended, left));
     Ok(())
 }
 
 /// 見張り役 `cmd` を立てて、終わるまで待つ。`mark` は、このコマンドだけの印([`crate::process::new_mark`])。`spawned` は、見張り役の PID と、分かったらコマンドの PID を受け取る。
-/// `keep` は待つあいだ時々呼び、偽なら止める
+/// `keep` は待つあいだ時々呼び、偽なら止める。止め切れないものが残れば、終わり方の代わりに [`Left`] を返す
 pub fn run(
     mut cmd: Command,
     mark: &str,
@@ -250,23 +264,27 @@ pub fn run(
                     command = start.map(|s| (pid, s));
                     spawned(me, command);
                 }
-                Report::Ended(e) => ended = Some(e),
+                Report::Ended(e, left) => ended = Some((e, left)),
             }
         }
         if exited {
             // 見張り役だけが殺されたら、コマンドは残っているので、ここで止める
-            if ended.is_none() {
-                stop_left(command, Some(mark), true);
+            let left = match &mut ended {
+                Some((_, left)) => std::mem::take(left),
+                None => stop_left(command, &[], Some(mark), true),
+            };
+            if !left.is_empty() {
+                return Err(Left(left).into());
             }
-            return ended.context("コマンドの見張り役が、終わり方を返さずに終わった");
+            return ended.map(|(e, _)| e).context("コマンドの見張り役が、終わり方を返さずに終わった");
         }
         // 終わったかは細かく、ほかは 0.5 秒ごとに見る
         if tick.is_multiple_of(10) {
             if !keep() {
-                return stop(child, command, mark, Ended::Cancelled);
+                return stop(child, reports, command, mark, Ended::Cancelled);
             }
             if begin.elapsed() >= timeout {
-                return stop(child, command, mark, Ended::TimedOut);
+                return stop(child, reports, command, mark, Ended::TimedOut);
             }
         }
         tick += 1;
@@ -275,27 +293,51 @@ pub fn run(
 }
 
 /// 標準入力を閉じて、見張り役にコマンドを止めさせる。気付かなければ(macOS では、同時に立てた別の子に管の書く側が
-/// 漏れて、閉じたことが届かないことがある)、コマンドと見張り役を直に止める
-fn stop(mut child: Child, command: Option<(u32, u64)>, mark: &str, why: Ended) -> Result<Ended> {
+/// 漏れて、閉じたことが届かないことがある)、コマンドと見張り役を直に止める。
+/// 止め切れないものが残れば [`Left`] を返す(`reports` は、見張り役が伝えてくること)
+fn stop(
+    mut child: Child,
+    reports: std::sync::mpsc::Receiver<Report>,
+    command: Option<(u32, u64)>,
+    mark: &str,
+    why: Ended,
+) -> Result<Ended> {
     drop(child.stdin.take());
     let until = Instant::now() + GRACE;
     while child.try_wait()?.is_none() {
         if Instant::now() >= until {
             child.kill()?;
             child.wait()?;
-            stop_left(command, Some(mark), true);
+            let left = stop_left(command, &[], Some(mark), true);
+            if !left.is_empty() {
+                return Err(Left(left).into());
+            }
             break;
         }
         std::thread::sleep(TICK);
+    }
+    for r in reports.iter() {
+        if let Report::Ended(_, left) = r
+            && !left.is_empty()
+        {
+            return Err(Left(left).into());
+        }
     }
     Ok(why)
 }
 
 /// 見張り役がいなくなったあとに残ったコマンド(分かっていれば、その頭の PID と立った時刻)と、その子孫・印 `mark` の
-/// 付いたものを止める。止め切れなければ偽。頭がもういないときに同じグループに残ったものは、`fresh`(流していた本体が、
+/// 付いたものを止め、止め切れなかったものの PID と立った時刻を返す。`before` は、
+/// 前に止め切れなかったもの。頭がもういないときに同じグループに残ったものは、`fresh`(流していた本体が、
 /// すぐに止める)のときだけ止める(あとからでは、流したものだと確かめきれない)
-pub(crate) fn stop_left(command: Option<(u32, u64)>, mark: Option<&str>, fresh: bool) -> bool {
+pub(crate) fn stop_left(
+    command: Option<(u32, u64)>,
+    before: &[(u32, u64)],
+    mark: Option<&str>,
+    fresh: bool,
+) -> Vec<(u32, u64)> {
     let mut family = Family::new(command, mark);
+    family.also(before);
     family.look_all();
     if let Some((pid, start)) = command
         && process_start(pid).map_or(fresh, |now| now == start)
@@ -330,7 +372,7 @@ mod tests {
         let mut c = Command::new("sh");
         c.args(["-c", "echo log >&2; cat"]);
         let files = Files { output: &output, input: Some(&input), answer: Some(&answer) };
-        assert_eq!(supervise(c, files, 100, None, |_| {}, || false).unwrap(), Ended::Exit(0));
+        assert_eq!(supervise(c, files, 100, None, |_| {}, || false).unwrap().0, Ended::Exit(0));
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "log\n");
         assert_eq!(std::fs::read_to_string(&answer).unwrap(), "hi\n");
         for f in [&output, &input, &answer] {
@@ -338,11 +380,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_could_not_be_stopped_is_told_instead_of_the_end() {
+        // 止め切れなかったと言う見張り役の振り
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo '{\"ended\":[{\"exit\":0},[[12,1],[34,2]]]}'"]);
+        let e = run(c, "x", Duration::from_secs(60), |_, _| {}, || true).unwrap_err();
+        assert_eq!(e.downcast_ref::<Left>().unwrap().0, [(12, 1), (34, 2)]);
+        assert!(e.to_string().contains("PID 12・34"), "{e}");
+        // 時間切れ・中止で、見張り役に止めさせたときも同じ
+        for (limit, keep) in [(Duration::ZERO, true), (Duration::from_secs(60), false)] {
+            let mut c = Command::new("sh");
+            c.args(["-c", "cat >/dev/null; echo '{\"ended\":[\"cancelled\",[[12,1]]]}'"]);
+            let e = run(c, "x", limit, |_, _| {}, || keep).unwrap_err();
+            assert_eq!(e.downcast_ref::<Left>().unwrap().0, [(12, 1)]);
+        }
+    }
+
+    #[test]
+    fn what_was_left_before_is_stopped_again_only_if_it_is_the_same() {
+        let mut c = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+        let left = (c.id(), process_start(c.id()).unwrap());
+        assert!(stop_left(None, &[(left.0, left.1 + 1)], None, false).is_empty());
+        assert!(c.try_wait().unwrap().is_none());
+        assert!(stop_left(None, &[left], None, false).is_empty());
+        assert!(c.wait().unwrap().signal().is_some());
+    }
+
     fn sh(name: &str, script: &str, limit: u64, gone: impl Fn() -> bool) -> (Ended, String) {
         let f = std::env::temp_dir().join(format!("garenne-runner-{name}-{}", std::process::id()));
         let mut c = Command::new("sh");
         c.args(["-c", script]);
-        let e = supervise(c, only(&f), limit, None, |_| {}, gone).unwrap();
+        let e = supervise(c, only(&f), limit, None, |_| {}, gone).unwrap().0;
         let out = std::fs::read_to_string(&f).unwrap();
         let _ = std::fs::remove_file(&f);
         (e, out)
@@ -359,7 +428,7 @@ mod tests {
         assert_eq!(sh("over", "echo 12345", 5, || false), (Ended::TooMuchOutput, "12345".into()));
         assert_eq!(sh("flood", "while :; do echo x; done", 1000, || false).0, Ended::TooMuchOutput);
         let f = std::env::temp_dir().join(format!("garenne-runner-none-{}", std::process::id()));
-        let e = supervise(Command::new("/nai/command"), only(&f), 100, None, |_| {}, || false).unwrap();
+        let e = supervise(Command::new("/nai/command"), only(&f), 100, None, |_| {}, || false).unwrap().0;
         assert!(matches!(&e, Ended::NotStarted(m) if m.contains("/nai/command")), "{e:?}");
         let _ = std::fs::remove_file(&f);
     }
@@ -388,7 +457,7 @@ mod tests {
         let f = std::env::temp_dir().join(format!("garenne-runner-marked-{}", std::process::id()));
         let mut c = Command::new("sh");
         c.args(["-c", "set -m; (sleep 60 & echo $!)"]).env(MARK_ENV, &mark);
-        assert_eq!(supervise(c, only(&f), 100, Some(&mark), |_| {}, || false).unwrap(), Ended::Exit(0));
+        assert_eq!(supervise(c, only(&f), 100, Some(&mark), |_| {}, || false).unwrap().0, Ended::Exit(0));
         gone(std::fs::read_to_string(&f).unwrap().trim().parse().unwrap());
         let _ = std::fs::remove_file(&f);
     }
@@ -403,10 +472,10 @@ mod tests {
         let start = process_start(head.id()).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         // 立った時刻が違えば、番号を使い回した別のものなので、触らない
-        assert!(stop_left(Some((head.id(), start + 1)), None, true));
+        assert!(stop_left(Some((head.id(), start + 1)), &[], None, true).is_empty());
         assert!(head.try_wait().unwrap().is_none());
         std::thread::scope(|s| {
-            s.spawn(|| assert!(stop_left(Some((head.id(), start)), None, false)));
+            s.spawn(|| assert!(stop_left(Some((head.id(), start)), &[], None, false).is_empty()));
         });
         head.wait().unwrap();
         gone(std::fs::read_to_string(&f).unwrap().trim().parse().unwrap());
@@ -424,9 +493,9 @@ mod tests {
         head.stdout.take().unwrap().read_to_string(&mut out).unwrap();
         head.wait().unwrap();
         let child: i32 = out.trim().parse().unwrap();
-        assert!(stop_left(Some(root), None, false));
+        assert!(stop_left(Some(root), &[], None, false).is_empty());
         assert_eq!(unsafe { libc::kill(child, 0) }, 0);
-        stop_left(Some(root), None, true);
+        stop_left(Some(root), &[], None, true);
         gone(child);
     }
 

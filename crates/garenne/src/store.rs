@@ -6,7 +6,7 @@
 use crate::proto::{Kind, Notice, Status};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -27,8 +27,11 @@ struct Line {
 enum Event {
     Notice(Notice),
     /// ここより前を済んだとした
+    /// (`shown` は、窓口に中身を渡した知らせの通し番号。別の出来事にすると、前の版の本体が記録ごと読めなくなる)
     Read {
         upto: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        shown: Vec<u64>,
     },
     /// 割り込みのあとの待ちが入った、または解けた
     Held {
@@ -48,6 +51,8 @@ struct Inbox {
     held: bool,
     /// 声かけを積む先(Codex のスレッド)
     codex: Option<String>,
+    /// 窓口に中身を渡した知らせ(前に読んでいないものがあって、まだ済んでいないことがある)
+    shown: BTreeSet<u64>,
 }
 
 pub struct Store {
@@ -97,18 +102,27 @@ impl Store {
         Ok(Status { session: session.to_string(), arrived: b.notices.len() as u64, read: b.read, held: b.held })
     }
 
-    pub fn notify(&mut self, to: &str, from: &str, kind: Kind, body: String) -> Result<Status> {
+    /// `answer` は、人が画面で答えた質問の ID(本体が付ける)。同じ質問の答えがもうあれば、足さない(知らせたことを
+    /// 書く前に本体が落ちて、知らせ直したもの)
+    pub fn notify(&mut self, to: &str, from: &str, kind: Kind, body: String, answer: Option<String>) -> Result<Status> {
         let b = self.inbox(to)?;
-        let n = Notice { seq: b.notices.len() as u64, from: from.to_string(), kind, body, at_ms: now_ms() };
+        if answer.is_some() && b.notices.iter().any(|n| n.answer == answer) {
+            return self.status(to);
+        }
+        let n = Notice { seq: b.notices.len() as u64, from: from.to_string(), kind, body, at_ms: now_ms(), answer };
         self.write(to, Event::Notice(n.clone()))?;
         self.inbox(to)?.notices.push(n);
         self.status(to)
     }
 
-    /// 済んでいない知らせを返す。済んだことにはしない(画面が見せるため)
+    /// 済んでいない知らせを返す。済んだことにはしない(画面が見せるため)。もう窓口に中身を渡した答えには、印を付けない
+    /// (mod が渡し直さないように)
     pub fn peek_unread(&mut self, session: &str) -> Result<(Vec<Notice>, Status)> {
         let b = self.inbox(session)?;
-        let out = b.notices[b.read as usize..].to_vec();
+        let mut out = b.notices[b.read as usize..].to_vec();
+        for n in out.iter_mut().filter(|n| b.shown.contains(&n.seq)) {
+            n.answer = None;
+        }
         Ok((out, self.status(session)?))
     }
 
@@ -118,7 +132,7 @@ impl Store {
         let out: Vec<Notice> = b.notices[b.read as usize..].to_vec();
         if !out.is_empty() {
             let upto = b.notices.len() as u64;
-            self.write(session, Event::Read { upto })?;
+            self.write(session, Event::Read { upto, shown: Vec::new() })?;
             self.inbox(session)?.read = upto;
         }
         Ok((out, self.status(session)?))
@@ -131,8 +145,25 @@ impl Store {
             bail!("まだ届いていない知らせまでは済ませられない(届いたのは {} 件)", b.notices.len());
         }
         if upto > b.read {
-            self.write(session, Event::Read { upto })?;
+            self.write(session, Event::Read { upto, shown: Vec::new() })?;
             self.inbox(session)?.read = upto;
+        }
+        self.status(session)
+    }
+
+    /// 知らせ `seqs` の中身を、mod がこれから窓口に渡す。次からは答えの印を付けずに見せる。済んだことにはしない(渡せ
+    /// なくても、人が次に送ったときの要約と `garenne inbox` に出る)
+    pub fn shown(&mut self, session: &str, seqs: &[u64]) -> Result<Status> {
+        let b = self.inbox(session)?;
+        if let Some(n) = seqs.iter().find(|n| **n >= b.notices.len() as u64) {
+            bail!("知らせ {n} は届いていない(届いたのは {} 件)", b.notices.len());
+        }
+        let mut all = b.shown.clone();
+        all.extend(seqs);
+        if all != b.shown {
+            let upto = b.read;
+            self.write(session, Event::Read { upto, shown: seqs.to_vec() })?;
+            self.inbox(session)?.shown = all;
         }
         self.status(session)
     }
@@ -250,9 +281,10 @@ pub(crate) fn append_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 fn load(path: PathBuf) -> Result<Inbox> {
     // 無ければ空(状態を見るだけで、ファイルを作らない)
     let Some(buf) = read_repaired(&path)? else {
-        return Ok(Inbox { path, notices: Vec::new(), read: 0, held: false, codex: None });
+        return Ok(Inbox { path, notices: Vec::new(), read: 0, held: false, codex: None, shown: BTreeSet::new() });
     };
-    let mut b = Inbox { path: path.clone(), notices: Vec::new(), read: 0, held: false, codex: None };
+    let mut b =
+        Inbox { path: path.clone(), notices: Vec::new(), read: 0, held: false, codex: None, shown: BTreeSet::new() };
     for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
         let line: Line =
             serde_json::from_slice(raw).with_context(|| format!("{} の {} 行目が読めない", path.display(), i + 1))?;
@@ -266,10 +298,43 @@ fn load(path: PathBuf) -> Result<Inbox> {
                 }
                 b.notices.push(n);
             }
-            Event::Read { upto } => b.read = b.read.max(upto.min(b.notices.len() as u64)),
+            Event::Read { upto, shown } => {
+                b.read = b.read.max(upto.min(b.notices.len() as u64));
+                b.shown.extend(shown);
+            }
             Event::Held { held } => b.held = held,
             Event::Codex { thread } => b.codex = Some(thread),
         }
     }
     Ok(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_is_handed_over_once_and_stays_unread() {
+        let dir = std::env::temp_dir().join(format!("garenne-store-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::new(dir.clone()).unwrap();
+        let put = |s: &mut Store, answer: Option<&str>| {
+            s.notify("desk", "human", Kind::Info, "x".into(), answer.map(Into::into)).unwrap().arrived
+        };
+        assert_eq!([put(&mut s, Some("q-a")), put(&mut s, None), put(&mut s, Some("q-b"))], [1, 2, 3]);
+        // 同じ質問の答えは重ねない
+        assert_eq!(put(&mut s, Some("q-b")), 3);
+        assert_eq!(s.shown("desk", &[0, 2]).unwrap().read, 0);
+        assert!(s.shown("desk", &[3]).is_err());
+        // 読み直しても、渡したことを覚えている
+        let mut s = Store::new(dir.clone()).unwrap();
+        let (left, st) = s.peek_unread("desk").unwrap();
+        assert_eq!(
+            (st.read, left.iter().map(|n| (n.seq, n.answer.clone())).collect()),
+            (0, vec![(0, None), (1, None), (2, None)])
+        );
+        s.ack("desk", 3).unwrap();
+        assert_eq!(put(&mut s, Some("q-a")), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
