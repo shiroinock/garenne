@@ -154,7 +154,8 @@ struct AskCard: View {
                 .help([ask.task, ask.from].compactMap { $0 }.joined(separator: "\n"))
             Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let b = ask.background {
-                Text(b).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                // 知らせの本文と同じに、URL とファイルを押せるようにする
+                NoticeBody(text: b, cwd: model.cwd(of: ask))
             }
             Picker("答え", selection: draft.choice) {
                 ForEach(ask.choices, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
@@ -178,6 +179,10 @@ struct AskCard: View {
         .disabled(d.sending)
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary.opacity(0.5)))
+        .environment(\.openURL, OpenURLAction { url in
+            NoticeText.open(url)
+            return .handled
+        })
     }
 
     private func hint(_ picked: Choice?) -> String {

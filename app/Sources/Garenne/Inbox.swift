@@ -355,11 +355,11 @@ private struct InboxCard: View {
 }
 
 /// 本文。見やすく直すのは1度だけにする(一覧は、知らせが届くたびに描き直すので)
-private struct NoticeBody: View {
+struct NoticeBody: View {
     let text: String
     let cwd: String?
     /// たたんでいるときだけ渡す。押すと全部を出す
-    let expand: (() -> Void)?
+    var expand: (() -> Void)? = nil
     @State private var made: AttributedString?
 
     var body: some View {
@@ -490,6 +490,7 @@ enum NoticeText {
         guard let path = q.first(where: { $0.name == "p" })?.value else { return }
         // ビューワーは手前のペインの右に開くので、一覧に隠れないように閉じる
         InboxState.shared.close()
+        WaitingState.shared.isOpen = false
         Workspace.shared.openLink(path, in: q.first { $0.name == "in" }?.value ?? NSHomeDirectory())
     }
 }
