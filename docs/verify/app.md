@@ -30,6 +30,8 @@ scripts/verify.sh app <置き場> asks 16
 | `switcher` | 切り替えの画面(⌘P) | `SELFTEST done`。`SELFTEST BAD` が無く、`desk` の行の `focused` が窓口の ID |
 | `asks` | 人が決める質問への答え | `SELFTEST answered`。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出る |
 | `board` | チケットと routine の一覧(⌘⇧T) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、秒は 32 |
+| `image` | ビューワーの画像の拡大・縮小(見本は自分で作る) | `SELFTEST done`。`SELFTEST BAD` が無い。ピンチは合成した出来事で確かめ、窓をマウスの下に動かす。`SELFTEST skip` ならピンチは確かめられていない |
+| `viewer` | ビューワーのツリーと、種類ごとの表示 | `SELFTEST done`。先に、見るファイル(`a.swift` を含む)を `$G/files/` に置く。秒は 70 |
 | `1` | ペインを分けて閉じる・ワークスペース | `SELFTEST space2-gone`(秒は 17) |
 | `detach` | デタッチして戻す | コードの `detach()` を見る |
 | `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |

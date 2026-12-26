@@ -1,6 +1,7 @@
 import AppKit
 import GhosttyKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // ペイン:作業の窓を分割の木で区切り、葉(ペイン)ごとに中身を1つ置く(設計の文書(非公開)の「5. 画面」の「ペイン」)。
 // 並べ方の組はワークスペースとして名前を付けて持ち、切り替える(タブは持たない)。
@@ -1018,6 +1019,10 @@ enum SelfTest {
             viewer()
             return
         }
+        if mode == "image" {
+            Task { await image() }
+            return
+        }
         if mode == "links" {
             links()
             return
@@ -1492,6 +1497,245 @@ extension SelfTest {
             step(t + 0.4) { log("SELFTEST divider \(m.0) \(current()?.dividerForTest ?? "-")"); shot(m.0) }
         }
         step(end + 11 + Double(moves.count) * 1.2) { log("SELFTEST done") }
+    }
+
+    /// 画像の拡大・縮小の試し(GARENNE_SELFTEST=image)。GARENNE_SELFTEST_FILES の下に見本を作って順に開き、キー・ダブルクリック・
+    /// ピンチ(合成した出来事)・幅の変わり方を確かめて、窓を GARENNE_SELFTEST_SHOTS に撮る。大きい絵では、主スレッドが止まる長さも測る
+    static func image() async {
+        let env = ProcessInfo.processInfo.environment
+        guard let files = env["GARENNE_SELFTEST_FILES"], let shots = env["GARENNE_SELFTEST_SHOTS"] else { return }
+        let ws = Workspace.shared
+        func pause(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func until(_ what: String, _ ok: () -> Bool) async {
+            for _ in 0..<500 {
+                if ok() { return }
+                await pause(0.02)
+            }
+            log("SELFTEST BAD 待っても変わらない: \(what)")
+        }
+        func check(_ what: String, _ ok: Bool) { log("SELFTEST \(ok ? "ok" : "BAD") \(what) \(shown()?.stateForTest ?? "-")") }
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible } }
+        func viewer() -> ViewerView? { ws.focusedPane.flatMap { TerminalStore.shared.view(for: $0) as? ViewerView } }
+        func shown() -> ImageDisplay? { viewer()?.display as? ImageDisplay }
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 0.01 * max(abs(b), 0.01) }
+        func shot(_ name: String) async {
+            guard let w = window() else { return }
+            // 描き終わってから撮る
+            await pause(0.25)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
+            await withCheckedContinuation { c in
+                p.terminationHandler = { _ in c.resume() }
+                if (try? p.run()) == nil { p.terminationHandler = nil; c.resume() }
+            }
+        }
+        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) {
+            guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
+                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
+            if !w.performKeyEquivalent(with: e) { _ = NSApp.mainMenu?.performKeyEquivalent(with: e) }
+        }
+        func doubleClick(_ at: NSPoint) {
+            guard let w = window() else { return }
+            for (n, type) in [(1, NSEvent.EventType.leftMouseDown), (1, .leftMouseUp), (2, .leftMouseDown), (2, .leftMouseUp)] {
+                if let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: n, pressure: 1) { w.sendEvent(e) }
+            }
+        }
+        /// トラックパッドのピンチと同じ出来事(公開の作り方が無いので、CGEvent の番号で組む。作れなければ false)
+        func pinch(_ amounts: [Double], at: NSPoint) async -> Bool {
+            guard let w = window(), let scroll = shown()?.scrollForTest else { return false }
+            // NSScrollView は、出来事の場所でなく、いまのマウスの場所を中心にする。人のマウスは動かさず、窓のほうを動かして合わせる
+            let mouse = NSEvent.mouseLocation
+            w.setFrameOrigin(NSPoint(x: mouse.x - at.x, y: mouse.y - at.y))
+            for (phase, amount) in [(1, 0.0)] + amounts.map({ (2, $0) }) + [(4, 0.0)] {
+                guard let e = CGEvent(source: nil) else { return false }
+                e.type = CGEventType(rawValue: 29)!
+                for (field, v) in [(110, 8), (132, phase), (51, w.windowNumber), (91, w.windowNumber), (92, w.windowNumber)] {
+                    e.setIntegerValueField(CGEventField(rawValue: UInt32(field))!, value: Int64(v))
+                }
+                e.setDoubleValueField(CGEventField(rawValue: 113)!, value: amount)
+                guard let ns = NSEvent(cgEvent: e), ns.type == .magnify else { return false }
+                scroll.magnify(with: ns)
+                await pause(0.016)
+            }
+            return true
+        }
+        /// `f` を1コマごとに呼び、主スレッドがいちばん長く止まった長さ(ミリ秒)を返す
+        func worst(_ frames: Int, _ f: (Int) -> Void) async -> Int {
+            var last = Date(), w = 0.0
+            for i in 0..<frames {
+                f(i)
+                await pause(0.008)
+                w = max(w, Date().timeIntervalSince(last) - 0.008)
+                last = Date()
+            }
+            return Int(w * 1000)
+        }
+        func open(_ name: String) async {
+            viewer()?.selectForTest("\(files)/\(name)")
+            let before = shown().map(ObjectIdentifier.init), began = Date()
+            await until("\(name) を出す") { viewer()?.place.file == "\(files)/\(name)" && viewer()?.isLoadedForTest == true }
+            await pause(0.02)
+            log("SELFTEST open \(name) \(Int(Date().timeIntervalSince(began) * 1000))ms new=\(shown().map(ObjectIdentifier.init) != before) \(shown()?.stateForTest ?? "\(viewer()?.display.map { "\(type(of: $0))" } ?? "-")")")
+        }
+
+        ImageSamples.write(to: files)
+        await until("シェルが出る") { ws.focusedPane.flatMap { TerminalStore.shared.view(for: $0) as? TerminalNSView }?.surface != nil }
+        window()?.setContentSize(NSSize(width: 1300, height: 800))
+        ws.openLink("\(files)/shot.png", in: files)
+        await until("ビューワーが出る") { shown() != nil && viewer()?.isLoadedForTest == true }
+        await pause(0.3)
+        let scale = window()?.backingScaleFactor ?? 1
+
+        // 全体・キー・幅
+        check("開いたら全体", shown()?.isFit == true && (shown()?.zoom ?? 9) < 1)
+        await shot("1-fit")
+        let narrow = shown()?.zoom ?? 0
+        window()?.setContentSize(NSSize(width: 1500, height: 800))
+        await pause(0.3)
+        check("幅が変わったら合わせ直す", shown()?.isFit == true && (shown()?.zoom ?? 0) > narrow)
+        key("0", 29, [.command, .option])
+        check("⌥⌘0 で等倍", near(shown()?.zoom ?? 0, 1) && near(shown()?.scrollForTest.documentView?.frame.width ?? 0, 2940 / scale))
+        await shot("2-actual")
+        window()?.setContentSize(NSSize(width: 1300, height: 800))
+        await pause(0.3)
+        check("等倍のときは、幅が変わっても保つ", near(shown()?.zoom ?? 0, 1))
+        key("+", 24, [.command, .shift])
+        check("⌘+ で拡大", near(shown()?.zoom ?? 0, 1.25))
+        key("-", 27, .command)
+        key("-", 27, .command)
+        check("⌘- で縮小", near(shown()?.zoom ?? 0, 0.75))
+        key("9", 25, [.command, .option])
+        check("⌥⌘9 で全体", shown()?.isFit == true)
+
+        // ダブルクリック:押したところが動かない
+        if let at = shown()?.placeForTest(0.5, 0.5) {
+            doubleClick(at)
+            // 後ろの窓では、クリックは次の番に届く
+            await pause(0.1)
+            let now = shown()?.placeForTest(0.5, 0.5) ?? .zero
+            check("ダブルクリックで等倍(ずれ \(Int(hypot(now.x - at.x, now.y - at.y))))", near(shown()?.zoom ?? 0, 1) && hypot(now.x - at.x, now.y - at.y) < 3)
+            doubleClick(at)
+            await pause(0.1)
+            check("もう一度で全体", shown()?.isFit == true)
+        }
+        // ピンチ:指の下が動かない
+        if let at = shown()?.placeForTest(0.4, 0.6) {
+            let from = shown()?.zoom ?? 0
+            if await pinch(Array(repeating: 0.08, count: 20), at: at), (shown()?.zoom ?? 0) > from * 1.5 {
+                let now = shown()?.placeForTest(0.4, 0.6) ?? .zero
+                check("ピンチで拡大(ずれ \(Int(hypot(now.x - at.x, now.y - at.y))))", shown()?.isFit == false && hypot(now.x - at.x, now.y - at.y) < 6)
+                await shot("3-pinch")
+            } else {
+                log("SELFTEST skip ピンチの合成が効かない \(shown()?.stateForTest ?? "-")")
+            }
+        }
+
+        // 1万px:開く・拡大・動かす
+        let opening = Task { await worst(120) { _ in } }
+        await open("huge.jpg")
+        log("SELFTEST stall 開く \(await opening.value)ms")
+        await shot("4-huge-fit")
+        let zooming = await worst(90) { i in
+            guard let s = shown()?.scrollForTest else { return }
+            s.setMagnification((shown()?.zoom ?? 1) * 1.03, centeredAt: NSPoint(x: s.contentView.bounds.midX, y: s.contentView.bounds.midY))
+        }
+        await until("もとの大きさを貼る") { !(shown()?.stateForTest.contains("tiles=0 ") ?? true) }
+        key("0", 29, [.command, .option])
+        let scrolling = await worst(90) { i in
+            guard let s = shown()?.scrollForTest else { return }
+            s.contentView.scroll(to: NSPoint(x: 200 + i * 40, y: 200 + i * 30))
+            s.reflectScrolledClipView(s.contentView)
+        }
+        let idle = await worst(90) { _ in }
+        log("SELFTEST stall 何もしない \(idle)ms 拡大 \(zooming)ms 動かす \(scrolling)ms \(shown()?.stateForTest ?? "-")")
+        check("止まるのは 100ms まで", max(zooming, scrolling) <= 100)
+        await shot("5-huge-actual")
+        // 透ける大きい絵は、タイルがそろってから入れ替わる(二重に重なると濃くなる)
+        await open("huge-alpha.png")
+        key("0", 29, [.command, .option])
+        await until("透ける絵のもとの大きさを貼る") { !(shown()?.stateForTest.contains("tiles=0 ") ?? true) }
+        await shot("5-huge-alpha")
+
+        // ほかの種類
+        for (i, n) in ["small.png", "photo.jpg", "alpha.png", "anim.gif", "diagram.svg"].enumerated() {
+            await open(n)
+            check("\(n) は全体で出る", shown()?.isFit == true)
+            await shot("\(6 + i)-\(n)")
+        }
+        key("0", 29, [.command, .option])
+        key("+", 24, [.command, .shift])
+        key("+", 24, [.command, .shift])
+        key("+", 24, [.command, .shift])
+        await shot("11-svg-zoomed")
+        await open("broken.png")
+        log("SELFTEST broken.png は \(viewer()?.display.map { "\(type(of: $0))" } ?? "-")")
+        await open("doc.pdf")
+        await pause(0.8)
+        await shot("12-pdf")
+        ws.flush()
+        log("SELFTEST done")
+    }
+
+    /// 画像の試しの見本
+    enum ImageSamples {
+        static func write(to dir: String) {
+            func draw(_ w: Int, _ h: Int, alpha: Bool = false, shift: Int = 0) -> CGImage? {
+                guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                        bitmapInfo: (alpha ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue) else { return nil }
+                if !alpha {
+                    c.setFillColor(CGColor(srgbRed: 0.95, green: 0.95, blue: 0.9, alpha: 1))
+                    c.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                }
+                NSGraphicsContext.saveGraphicsState()
+                defer { NSGraphicsContext.restoreGraphicsState() }
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+                let s = max(20, max(w, h) / 20)
+                for y in stride(from: 0, to: h, by: s) {
+                    for x in stride(from: 0, to: w, by: s) {
+                        if (x / s + y / s) % 2 == 0 {
+                            c.setFillColor(CGColor(srgbRed: CGFloat(x) / CGFloat(w), green: CGFloat(y) / CGFloat(h), blue: 0.6, alpha: alpha ? 0.6 : 1))
+                            c.fill(CGRect(x: x + shift, y: y, width: s, height: s))
+                        }
+                        ("\(x),\(h - y)" as NSString).draw(at: NSPoint(x: x + 2, y: y + 2), withAttributes: [.font: NSFont.systemFont(ofSize: CGFloat(s) / 5)])
+                    }
+                }
+                // 端まで出ているかを見るための枠
+                c.setStrokeColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+                c.setLineWidth(CGFloat(max(2, w / 200)))
+                c.stroke(CGRect(x: 0, y: 0, width: w, height: h))
+                return c.makeImage()
+            }
+            func save(_ name: String, _ type: UTType, _ images: [CGImage?], _ p: [CFString: Any] = [:]) {
+                guard let o = CGImageDestinationCreateWithURL(URL(fileURLWithPath: "\(dir)/\(name)") as CFURL, type.identifier as CFString, images.count, nil) else { return }
+                for case let i? in images { CGImageDestinationAddImage(o, i, p as CFDictionary) }
+                CGImageDestinationFinalize(o)
+            }
+            save("shot.png", .png, [draw(2940, 1912)])
+            save("small.png", .png, [draw(300, 200)])
+            // 縦に回す印の付いた写真
+            save("photo.jpg", .jpeg, [draw(3000, 2000)], [kCGImagePropertyOrientation: 6])
+            save("alpha.png", .png, [draw(800, 600, alpha: true)])
+            save("huge-alpha.png", .png, [draw(6000, 4000, alpha: true)])
+            save("anim.gif", .gif, (0..<8).map { draw(400, 300, shift: $0 * 5) }, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]])
+            save("huge.jpg", .jpeg, [draw(10000, 10000)])
+            try? "壊れた画像".write(toFile: "\(dir)/broken.png", atomically: true, encoding: .utf8)
+            try? """
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 200"><style>.b{fill:#cde;stroke:#246;stroke-width:3} text{font:16px sans-serif}</style>\
+                <defs><marker id="m" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0L6,3L0,6z"/></marker></defs>\
+                <rect class="b" x="10" y="10" width="120" height="60" rx="8"/><foreignObject x="20" y="20" width="100" height="40">\
+                <div xmlns="http://www.w3.org/1999/xhtml">HTML 文字</div></foreignObject><path d="M130 40H200" stroke="black" marker-end="url(#m)"/>\
+                <text x="200" y="45">日本語 text</text></svg>
+                """.write(toFile: "\(dir)/diagram.svg", atomically: true, encoding: .utf8)
+            var page = CGRect(x: 0, y: 0, width: 595, height: 842)
+            if let c = CGContext(URL(fileURLWithPath: "\(dir)/doc.pdf") as CFURL, mediaBox: &page, nil) {
+                c.beginPDFPage(nil)
+                if let i = draw(500, 700) { c.draw(i, in: CGRect(x: 48, y: 71, width: 500, height: 700)) }
+                c.endPDFPage()
+                c.closePDF()
+            }
+        }
     }
 
     /// ファイルへのリンクの試し(GARENNE_SELFTEST=links)。GARENNE_SELFTEST_FILES の下に見本を作り、リンクの読み方を確かめてから、
