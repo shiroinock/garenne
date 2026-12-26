@@ -189,7 +189,8 @@ pub fn commit_at(dir: &Path) -> Option<String> {
     if top != std::fs::canonicalize(dir).ok()? {
         return None;
     }
-    let clean = git(&["status", "--porcelain", "--untracked-files=all"])?.is_empty();
+    // エージェントの git とぶつからないように、index の鍵を取らない
+    let clean = git(&["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"])?.is_empty();
     clean.then(|| git(&["rev-parse", "HEAD"])).flatten()
 }
 
@@ -388,6 +389,11 @@ impl Queue {
 
     pub fn started_at(&mut self, id: u64) -> Option<(PathBuf, String)> {
         self.heads.remove(&id)
+    }
+
+    /// 終わったのに、まだ記録していないものがあるか
+    pub fn settling(&self) -> bool {
+        self.running.iter().any(|j| j.proc.is_some_and(|(pid, start)| proc_gone(pid, start)))
     }
 
     /// commit `head` で流し終えたもの(古いものから)

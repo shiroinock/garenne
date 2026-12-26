@@ -17,6 +17,11 @@ pub(super) async fn request_review(
     let t = t.filter(|t| who.leads(t)).context(
         "人にレビューを頼めるのは、タスクのリードだけ(ほかのセッションは、`garenne notify --up` でリードに頼む)",
     )?;
+    // 流し終えたばかりの検査が記録されるのを、少し待つ
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    while with_queue(core, |q| q.settling()).await? && tokio::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let (c, t2, d) = (core.clone(), t.clone(), draft.clone());
     let got = tokio::task::spawn_blocking(move || gather(&c, &t2, d)).await??;
     let r = match got {

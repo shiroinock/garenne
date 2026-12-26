@@ -54,7 +54,6 @@ fn a_review_is_requested_in_one_shape_or_refused() {
     let check = |cwd: &std::path::Path| {
         let mut c = queue_run_in(&l, &lead, cwd);
         assert!(c.wait().unwrap().success());
-        crate::queue::wait_queue(&l, &[], &[]);
     };
     // コミットしていない変更のあるところで流したものは、数えない
     std::fs::write(slot.join("new.txt"), "").unwrap();

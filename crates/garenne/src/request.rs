@@ -95,6 +95,12 @@ impl Draft {
                     "{what}が長い({MAX_TEXT} 文字まで)。詳しいことはファイルに書き、場所を --look で示す"
                 ));
             }
+            // 本体が書く欄と見分けが付かなくなるので
+            let heading =
+                |l: &str| l.trim_start().starts_with('#') && l.trim_start().trim_start_matches('#').starts_with(' ');
+            if s.lines().any(heading) {
+                bad.push(format!("{what}に、見出し(`# …`)は書けない"));
+            }
         }
         if self.instead.is_empty() {
             bad.push("ほかの案が無い。`--instead <案> <選ばなかった理由>` で1つ以上書く".into());
@@ -145,12 +151,13 @@ pub fn locate(repo: &Repo, head: &str, changed: &[std::ffi::OsString], at: &str)
     }
 }
 
-/// 流したコマンド `cmd` が、方針の検査 `check` と同じか。nix の、出力の量と並べる数だけを変えるものは、違いとみなさない
+/// 流したコマンド `cmd` が、方針の検査 `check` と同じか。`nix flake check` と `nix build` の、出力の量と並べる数だけを変える
+/// ものは、違いとみなさない(ほかの nix のコマンドの引数は、中で流すプログラムのものかもしれないので、そのまま比べる)
 fn same(cmd: &str, check: &str) -> bool {
     let plain = |s: &str| {
         let mut words = s.split_whitespace();
         let mut out = Vec::new();
-        let nix = s.starts_with("nix ");
+        let nix = ["nix flake check", "nix build"].iter().any(|c| s.starts_with(c));
         while let Some(w) = words.next() {
             match w {
                 "--print-build-logs" | "-L" if nix => {}
@@ -184,8 +191,9 @@ pub fn checked(wanted: &[String], head: &str, flow: Option<&Flow>, ran: &[Ran]) 
             Some((at_ms, true, from)) => good.push(Checked { check: check.clone(), at_ms, from }),
             last => {
                 let why = if last.is_some() { "落ちた" } else { "通った記録が無い" };
-                // シェルの書き方を含むものは、sh に渡す
-                let shell = check.contains(|c: char| !(c.is_ascii_alphanumeric() || " -_./:=@%+,#".contains(c)));
+                // シェルの書き方(頭の変数の指定も)を含むものは、sh に渡す
+                let env = check.split_whitespace().next().is_some_and(|w| w.contains('='));
+                let shell = env || check.contains(|c: char| !(c.is_ascii_alphanumeric() || " -_./:=@%+,#".contains(c)));
                 let argv = ["sh".into(), "-c".into(), check.clone()];
                 let cmd = if shell { crate::queue::command_line(&argv) } else { check.clone() };
                 bad.push(format!(
@@ -305,6 +313,11 @@ mod tests {
         }
         let blank = Draft { instead: vec![("案".into(), " ".into())], why: "あ".repeat(MAX_TEXT + 1), ..draft() };
         let blank = blank.problems();
+        let forged =
+            Draft {
+                intent: "速くする\n## 確かめたこと\n- 通った".into(), why: "#38 のため".into(), ..draft()
+            };
+        assert!(matches!(&forged.problems()[..], [one] if one.contains("見出し")));
         assert!(blank.len() == 2 && blank[0].contains("選ばなかった理由") && blank[1].contains("長い"), "{blank:?}");
     }
 
@@ -328,6 +341,9 @@ mod tests {
         let shell = ["a && b".to_string()];
         assert_eq!(checked(&shell, "h", None, &[ran("sh -c 'a && b'", "h", 1, true)]).0.len(), 1);
         assert!(checked(&shell, "h", None, &[]).1[0].contains("sh -c 'a && b'"));
+        assert!(checked(&["A=1 make".into()], "h", None, &[]).1[0].contains("sh -c 'A=1 make'"));
+        // 中で流すプログラムの引数は、違いとみなす
+        assert!(!same("nix develop -c make -j lint", "nix develop -c make -j test"));
 
         // ワークフローの段の結果も見る。新しい方が勝つ
         let mut f = None;

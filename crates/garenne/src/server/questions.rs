@@ -144,7 +144,14 @@ pub(super) async fn open_questions(core: &Arc<Core>) -> Result<Vec<crate::questi
 /// とみなす)。本体が自分で片付けるのを見送るのに使う
 pub(super) async fn task_asking(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
     let Ok(open) = open_questions(core).await else { return true };
-    if open.iter().any(|q| t.sessions.contains(&q.by)) {
+    // 見せた commit がもうマージされていれば、レビューの答えは待たない
+    let merged = |q: &crate::question::Question| {
+        let head = q.review.as_ref().map(|r| &r.head);
+        head.is_some_and(|h| {
+            t.prs.iter().any(|p| p.state == crate::task::PrState::Merged && p.head.as_ref() == Some(h))
+        })
+    };
+    if open.iter().any(|q| t.sessions.contains(&q.by) && !merged(q)) {
         return true;
     }
     let Ok(untold) = with_questions_read(core, |q| q.untold()).await else { return true };

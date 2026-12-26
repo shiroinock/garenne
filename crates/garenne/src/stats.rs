@@ -84,9 +84,11 @@ pub struct Numbers {
     /// 人に聞いた数と、答えが出るまでの長さ
     pub asked: usize,
     pub answered: Span,
-    /// そのうち、人へのレビュー依頼の数と、直してほしいと言われた数・欠けがあって断った数
+    /// そのうち、人へのレビュー依頼の数と、答えの数(うち、直してほしいと言われた数)・欠けがあって断った数
     #[serde(default)]
     pub reviews: usize,
+    #[serde(default)]
+    pub reviews_answered: usize,
     #[serde(default)]
     pub reviews_fix: usize,
     #[serde(default)]
@@ -330,8 +332,9 @@ impl Records {
                     }
                 }
                 Some("answered") => {
-                    let fix = reviews.contains(id) && e["answer"]["choice"] == crate::request::FIX;
-                    n.reviews_fix += (fix && within(at)) as usize;
+                    let review = reviews.contains(id) && within(at);
+                    n.reviews_answered += review as usize;
+                    n.reviews_fix += (review && e["answer"]["choice"] == crate::request::FIX) as usize;
                     took.extend(asked.remove(id).filter(|_| within(at)).map(|a| at.saturating_sub(a)));
                 }
                 _ => {}
@@ -498,8 +501,15 @@ pub fn print(r: &Report) {
     }
     println!("  人に聞いた数\t{}({})", n.asked, b.asked);
     println!(
-        "  レビューを頼んだ数\t{}({})\t直してほしい {}({})\t欠けがあって断った {}({})",
-        n.reviews, b.reviews, n.reviews_fix, b.reviews_fix, n.reviews_refused, b.reviews_refused
+        "  レビューを頼んだ数\t{}({})\t答え {}({})\t直してほしい {}({})\t欠けがあって断った {}({})",
+        n.reviews,
+        b.reviews,
+        n.reviews_answered,
+        b.reviews_answered,
+        n.reviews_fix,
+        b.reviews_fix,
+        n.reviews_refused,
+        b.reviews_refused
     );
     println!("  窓口を起こした数\t{}({})", n.woke, b.woke);
     println!("\nClaude と Codex の枠(使った割合の合計\tいちばん高かった割合)");
@@ -623,7 +633,8 @@ mod tests {
         assert_eq!((&n.ticket_given, &n.ticket_done, &n.pr_merged), (&one(50), &one(30), &one(10)));
         assert_eq!((n.asked, &n.answered, n.woke), (2, &one(9), 1));
         assert_eq!((n.reviews, n.reviews_fix, n.reviews_refused), (1, 0, 1));
-        assert_eq!(r.period(T + 100, T + 200).numbers.reviews_fix, 1);
+        let next = r.period(T + 100, T + 200).numbers;
+        assert_eq!((next.reviews_answered, next.reviews_fix), (1, 1));
         // 判定が次の週になったレビューは、判定した週に落ちたと数える。途中で止まったものの長さは数えない
         let flow = |at: u64, ev: Value| json!({ "t": "flow", "at_ms": at, "flow": ev });
         let finding = json!({ "severity": "important", "file": "a", "line": 1, "summary": "s", "scenario": "c" });
