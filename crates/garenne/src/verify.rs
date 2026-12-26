@@ -402,7 +402,7 @@ pub fn write_evidence(data: &Path, checks: &[Check], to: &Path) -> Result<Vec<Pa
     for (i, c) in checks.iter().enumerate() {
         for e in &c.evidence {
             // 名前には、置いたときのフォルダも入っている。どの件のものか分かるよう、件の番号のフォルダに分ける
-            let at = to.join((i + 1).to_string()).join(relative(to, &e.name)?);
+            let at = to.join((i + 1).to_string()).join(inside(Path::new(&e.name))?);
             std::fs::create_dir_all(at.parent().context("場所が無い")?)?;
             let bytes = crate::blob::get(data, &e.blob)?;
             let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&at);
@@ -420,6 +420,11 @@ fn relative(dir: &Path, name: &str) -> Result<PathBuf> {
     // リンクを解いた形の絶対パスで書いてあることもある(macOS の /tmp など)
     let real = dir.canonicalize().context("証拠のフォルダが無い")?;
     let p = p.strip_prefix(dir).or_else(|_| p.strip_prefix(&real)).unwrap_or(p);
+    inside(p)
+}
+
+/// フォルダの中を指す相対パスか(絶対パス・`..`・空は断る)
+fn inside(p: &Path) -> Result<PathBuf> {
     let rel: PathBuf = p.components().filter(|c| *c != Component::CurDir).collect();
     if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         bail!("証拠のフォルダの中のファイルでない");
@@ -530,6 +535,14 @@ mod tests {
         assert_eq!(write_evidence(&data, &two.checks, &to).unwrap().len(), 2);
         assert_eq!(std::fs::read_to_string(to.join("1/s  1")).unwrap(), "two");
         assert!(write_evidence(&data, &two.checks, &to).is_err());
+        // 書き出す先と同じ名前のフォルダにある証拠も、そのままの場所に書き出す
+        let to = d.join("sub");
+        let same = Check { evidence: ok.checks[0].evidence.clone(), ..two.checks[0].clone() };
+        let e = Evidence { name: to.display().to_string(), ..same.evidence[0].clone() };
+        assert_eq!(write_evidence(&data, &[same], &to).unwrap(), [to.join("1/a.png"), to.join("1/sub/b.log")]);
+        // 記録がおかしくても、フォルダの外には書かない
+        let bad = Check { evidence: vec![e], ..two.checks[0].clone() };
+        assert!(write_evidence(&data, &[bad], &d.join("bad")).is_err());
         // 落ちたものがあれば、ほかに足りないものがあっても直しに戻す
         let mixed = get(&[(1, "failed", &[]), (1, "passed", &["nai.png"]), (1, "unverified", &[])], 1);
         assert_eq!((mixed.verdict(), mixed.checks[1].result), (Verdict::Failed, Outcome::Unverified));
