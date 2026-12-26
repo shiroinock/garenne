@@ -4,7 +4,7 @@ use crate::harness::*;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-fn queue_run(l: &Launcher, from: Option<&str>, args: &[&str]) -> Child {
+pub fn queue_run(l: &Launcher, from: Option<&str>, args: &[&str]) -> Child {
     let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
     c.args(["queue", "run"]).args(args).current_dir(&l.core.dir);
     c.env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
@@ -14,7 +14,7 @@ fn queue_run(l: &Launcher, from: Option<&str>, args: &[&str]) -> Child {
 }
 
 /// 動いているもの・待っているもののコマンドが、この並びになるまで待つ
-fn wait_queue(l: &Launcher, running: &[&str], waiting: &[&str]) -> serde_json::Value {
+pub fn wait_queue(l: &Launcher, running: &[&str], waiting: &[&str]) -> serde_json::Value {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         let q: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();

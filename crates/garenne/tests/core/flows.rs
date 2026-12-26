@@ -860,3 +860,38 @@ fn a_review_sees_what_every_step_verified_at_the_same_commit() {
     let one = f["runs"][1]["verify"]["checks"][0]["evidence"][0]["blob"].as_str().unwrap();
     assert_eq!(garenne::blob::get(&l.core.data(), one).unwrap(), b"one\n");
 }
+
+#[test]
+fn script_steps_wait_in_the_heavy_queue() {
+    use crate::queue::{queue_run, wait_queue};
+    let l = Launcher::new();
+    // 段の中から `queue run` を呼んでも、自分を待って止まらない
+    let script = format!("{} queue run -- echo ran", env!("CARGO_BIN_EXE_garenne"));
+    let (id, lead, slot) = flow_task(&l, &script);
+    let flow = |args: &[&str]| {
+        ok(&l.cli_as(Some(&lead), &[&["task", "flow"][..], args, &["--task", &id]].concat()));
+    };
+    let shown = format!("sh -c '{script}'");
+    let mut first = queue_run(&l, None, &["--", "sleep", "603"]);
+    wait_queue(&l, &["sleep 603"], &[]);
+    // 待つあいだにやめたら、列から外れる
+    flow(&["start", "mini"]);
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    commit(&slot, "a.txt");
+    flow(&["done", "1"]);
+    wait_queue(&l, &["sleep 603"], &[&shown]);
+    assert!(ok(&l.cli(&["queue"])).contains("タスク「流れ」"));
+    flow(&["stop"]);
+    wait_queue(&l, &["sleep 603"], &[]);
+    // 枠が空いたら流れて、終わったら枠を返す
+    flow(&["start", "mini"]);
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    let n = f["runs"].as_array().unwrap().last().unwrap()["n"].to_string();
+    flow(&["done", &n]);
+    wait_queue(&l, &["sleep 603"], &[&shown]);
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(f["runs"].as_array().unwrap().last().unwrap()["result"], "passed", "{f}");
+    wait_queue(&l, &[], &[]);
+}
