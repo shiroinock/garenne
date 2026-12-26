@@ -356,7 +356,7 @@ fn prepare_review(t: &TaskRec, f: &Flow, step: crate::flow::ReviewStep, head: &s
     let dir = PathBuf::from(&t.worktree);
     let profiles = crate::profile::load()?;
     let profile = profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p);
-    let m = review::gather(&dir, head, step.tier, crate::policy::user_file().as_deref())?;
+    let m = review::gather(&dir, head, &t.start, step.tier, crate::policy::user_file().as_deref())?;
     let reviewer = review::reviewer(profile, m.tier, &m.allowed, step.other_than);
     let mut env = crate::session::clean_env(
         &std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect(),
