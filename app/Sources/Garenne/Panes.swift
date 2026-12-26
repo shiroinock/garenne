@@ -356,6 +356,43 @@ final class Workspace: ObservableObject {
         }
     }
 
+    /// ターミナルのリンクのファイルを、ビューワーで開く。このワークスペースにビューワーがあればそれを使い(根がそのファイルを含むものを
+    /// 先に)、無ければリンクのあったペインの右に開く
+    func openLink(_ link: String, from id: UUID) {
+        guard let from = panes.first(where: { $0.id == id }) else { return }
+        let space = current
+        Launch.folder(of: [from]) { [self] folder in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let found = FileLink.resolve(link, in: folder)
+                var d: ObjCBool = false
+                let isFolder = found.map { FileManager.default.fileExists(atPath: $0.path, isDirectory: &d) && d.boolValue } ?? false
+                DispatchQueue.main.async { [self] in
+                    guard current == space, panes.contains(where: { $0.id == id }) else { return }
+                    guard let found else {
+                        SessionsModel.shared.error = "ファイルが見つからない: \(link)"
+                        return
+                    }
+                    let place = isFolder ? ViewerPlace(root: found.path)
+                        : ViewerPlace(root: ViewerPlace.contains(folder, found.path) ? folder
+                            : (found.path as NSString).deletingLastPathComponent, file: found.path)
+                    show(place, line: found.line, nextTo: id)
+                }
+            }
+        }
+    }
+
+    private func show(_ place: ViewerPlace, line: Int?, nextTo id: UUID) {
+        let viewers = panes.compactMap { p -> (Pane, String)? in if case .viewer(let v) = p.content { (p, v.root) } else { nil } }
+        if let (p, _) = viewers.first(where: { ViewerPlace.contains($0.1, place.file ?? place.root) }) ?? viewers.first {
+            TerminalStore.shared.viewer(in: p)?.open(place, line: line)
+            focus(space: current, pane: p.id)
+        } else {
+            addRight(of: id, .viewer(place))
+            // 作ったばかりのビューワーは、もう読み始めている。行だけを伝える
+            if let line, let p = focusedPane { TerminalStore.shared.viewer(in: p)?.go(to: line) }
+        }
+    }
+
     private func addRight(of pane: UUID, _ content: PaneContent) {
         let fresh = Pane(content: content)
         replace(pane) { p in .split(id: UUID(), axis: .horizontal, ratio: 0.5, first: .leaf(p), second: .leaf(fresh)) }
@@ -562,6 +599,9 @@ final class TerminalStore {
         return v
     }
 
+    /// そのペインのビューワー(ビューワーでなければ nil)
+    func viewer(in pane: Pane) -> ViewerView? { view(for: pane) as? ViewerView }
+
     private func terminal(for pane: Pane) -> TerminalNSView {
         let v = TerminalNSView(command: Launch.command(for: pane.content),
                                workingDirectory: FileManager.default.currentDirectoryPath)
@@ -592,6 +632,7 @@ final class TerminalStore {
         let id = pane.id
         // 中のプログラムが終わったあとのキーでは、そのペインを閉じる
         v.onClose = { Workspace.shared.close(pane: id) }
+        v.onOpenFile = { Workspace.shared.openLink($0, from: id) }
         v.onFocus = { Workspace.shared.noteFocus(pane: id) }
         return v
     }
@@ -937,6 +978,10 @@ enum SelfTest {
             viewer()
             return
         }
+        if mode == "links" {
+            links()
+            return
+        }
         if mode == "keys" {
             keys()
             return
@@ -1128,6 +1173,77 @@ extension SelfTest {
             ws.flush()
             log("SELFTEST done")
         }
+    }
+
+    /// ファイルへのリンクの試し(GARENNE_SELFTEST=links)。GARENNE_SELFTEST_FILES の下に見本を作り、リンクの読み方を確かめてから、
+    /// ターミナルに出したパスと OSC 8 を ⌘クリックして、窓を GARENNE_SELFTEST_SHOTS に撮る
+    static func links() {
+        let env = ProcessInfo.processInfo.environment
+        guard let files = env["GARENNE_SELFTEST_FILES"], let shots = env["GARENNE_SELFTEST_SHOTS"] else { return }
+        let ws = Workspace.shared, fm = FileManager.default
+        for d in ["repo/.git", "repo/src/deep", "out"] { try? fm.createDirectory(atPath: "\(files)/\(d)", withIntermediateDirectories: true) }
+        let body = (1...3000).map { "line \($0)\n" }.joined()
+        for f in ["repo/src/main.rs", "repo/src/with space.txt", "repo/src/a:3", "out/日本語.txt"] {
+            try? body.write(toFile: "\(files)/\(f)", atomically: true, encoding: .utf8)
+        }
+        let deep = "\(files)/repo/src/deep"
+        let cases: [(String, String?, Int?)] = [
+            ("src/main.rs", "repo/src/main.rs", nil), ("src/main.rs:12", "repo/src/main.rs", 12), ("src/main.rs:12:5", "repo/src/main.rs", 12),
+            ("../main.rs:7-9", "repo/src/main.rs", 7), ("b/src/main.rs", "repo/src/main.rs", nil), ("src/main.rs#L20-L30", "repo/src/main.rs", 20),
+            ("../a:3", "repo/src/a:3", nil), ("../with space.txt:4", "repo/src/with space.txt", 4), ("src/main.rs:5 and more.", "repo/src/main.rs", 5),
+            ("src/main.rs:12:", "repo/src/main.rs", 12), ("\(files)/out", "out", nil), ("src/none.rs", nil, nil), ("out/日本語.txt", nil, nil),
+            ("file://\(files)/out/%E6%97%A5%E6%9C%AC%E8%AA%9E.txt#L8", "out/日本語.txt", 8), ("file://\(files)/repo/src/main.rs:9", "repo/src/main.rs", 9),
+            ("file://localhost\(files)/repo/src/main.rs", "repo/src/main.rs", nil),
+        ]
+        var bad = 0
+        for (link, path, line) in cases {
+            let got = FileLink.resolve(link, in: deep)
+            if got != path.map({ FileLink(path: "\(files)/\($0)", line: line) }) { bad += 1; log("SELFTEST BAD \(link) → \(got.map { "\($0)" } ?? "nil")") }
+        }
+        for (link, want) in [("https://a.b/c", false), ("vscode://file/x", false), ("mailto:a@b", false), ("src/a.rs:3", true), ("file:///x", true)]
+            where FileLink.isFile(link) != want { bad += 1; log("SELFTEST BAD isFile \(link)") }
+        log("SELFTEST resolved cases=\(cases.count) bad=\(bad)")
+
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
+        }
+        func shot(_ name: String) {
+            guard let w = NSApp.windows.first(where: \.isVisible) else { return }
+            log("SELFTEST \(name) panes=\(ws.panes.map(\.content.title)) focused=\(ws.focusedPane?.content.title ?? "-") "
+                + "responder=\(w.firstResponder.map { "\(Swift.type(of: $0))" } ?? "-") error=\(SessionsModel.shared.error ?? "-")")
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
+            try? p.run()
+        }
+        func terminal() -> TerminalNSView? { ws.panes.first.flatMap { TerminalStore.shared.view(for: $0) as? TerminalNSView } }
+        func type(_ s: String) {
+            guard let surface = terminal()?.surface else { return }
+            s.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
+        }
+        /// いちばん上の行の左のほうを ⌘クリックする
+        func click() {
+            guard let v = terminal(), let w = v.window else { return log("SELFTEST no-terminal") }
+            let at = v.convert(NSPoint(x: 40, y: v.bounds.height - 8), to: nil)
+            for (kind, wait) in [(NSEvent.EventType.mouseMoved, 0.0), (.leftMouseDown, 0.2), (.leftMouseUp, 0.3)] {
+                step(wait) {
+                    guard let e = NSEvent.mouseEvent(with: kind, location: at, modifierFlags: .command, timestamp: 0, windowNumber: w.windowNumber,
+                                                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+                    switch kind {
+                    case .mouseMoved: v.mouseMoved(with: e)
+                    case .leftMouseDown: v.mouseDown(with: e)
+                    default: v.mouseUp(with: e)
+                    }
+                }
+            }
+        }
+        step(3) { NSApp.activate(); type("cd '\(deep)'; clear; echo src/main.rs:1500\n") }
+        step(4) { click() }
+        step(6) { shot("1-path"); type("clear; printf '\\033]8;;file://\(files)/out/%%E6%%97%%A5%%E6%%9C%%AC%%E8%%AA%%9E.txt#L2999\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'\n") }
+        step(7) { click() }
+        step(9) { shot("2-osc8"); type("clear; echo src/none.rs:3\n") }
+        step(10) { click() }
+        step(11.5) { shot("3-missing"); log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、

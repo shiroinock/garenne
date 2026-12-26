@@ -12,6 +12,11 @@ struct ViewerPlace: Codable, Hashable {
     var root: String
     /// 中身を出しているファイル
     var file: String?
+
+    /// `path` が、フォルダ `root` の中か(`root` そのものも)
+    static func contains(_ root: String, _ path: String) -> Bool {
+        path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
+    }
 }
 
 // MARK: - 中身を読む
@@ -142,6 +147,8 @@ protocol FileDisplay: AnyObject {
     var focusTarget: NSView? { get }
     /// 検索(⌘F・⌘G)
     func find(_ action: NSTextFinder.Action)
+    /// その行を見せる(1 から数える)。行の無い種類は何もしない
+    func go(to line: Int)
     /// 同じファイルの新しい中身に差し替える。できなければ false(作り直す)
     func update(_ content: FileContent) -> Bool
     /// 使い終わった
@@ -152,6 +159,7 @@ extension FileDisplay {
     var notice: String? { nil }
     var focusTarget: NSView? { nil }
     func find(_ action: NSTextFinder.Action) {}
+    func go(to line: Int) {}
     func update(_ content: FileContent) -> Bool { false }
     func close() {}
 }
@@ -257,6 +265,22 @@ final class TextDisplay: FileDisplay {
         text.layoutManager?.ensureLayout(forBoundingRect: NSRect(origin: at, size: scroll.contentSize), in: text.textContainer!)
         text.scroll(at)
         return true
+    }
+
+    func go(to line: Int) {
+        guard let layout = text.layoutManager, let container = text.textContainer else { return }
+        let starts = ruler.lineStarts, length = text.textStorage?.length ?? 0
+        let i = min(max(line, 1), starts.count) - 1
+        let end = i + 1 < starts.count ? starts[i + 1] - 1 : length
+        let range = NSRange(location: starts[i], length: max(0, end - starts[i]))
+        // 前の行の高さが決まらないと位置がずれるので、そこまでを組んでから動かす
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: end))
+        let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+        text.setSelectedRange(range)
+        // 上から3分の1あたりに置く
+        text.scroll(NSPoint(x: 0, y: max(0, rect.minY + text.textContainerOrigin.y - scroll.contentSize.height / 3)))
+        text.showFindIndicator(for: range)
     }
 
     func find(_ action: NSTextFinder.Action) {
@@ -515,6 +539,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
             placedDivider = true
             split.setPosition(min(220, split.bounds.width * 0.35), ofDividerAt: 0)
         }
+        // 並べ終わってから動かす(並べている途中に動かすと、幅が変わって位置がずれる)
+        if wantedLine != nil { DispatchQueue.main.async { [weak self] in self?.goIfReady() } }
     }
 
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate p: CGFloat, ofSubviewAt i: Int) -> CGFloat { 80 }
@@ -602,6 +628,40 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     }
 
     // MARK: 場所
+
+    /// 外から(ターミナルのリンクから)開く。そのファイルが今の根の外なら、根も替える
+    func open(_ to: ViewerPlace, line: Int?) {
+        let target = to.file ?? to.root
+        if to.file == nil || !ViewerPlace.contains(place.root, target) {
+            place.file = to.file ?? place.file
+            setRoot(to.root)
+        }
+        guard let f = to.file else { return }
+        wantedLine = line
+        place.file = f
+        reveal(f)
+        // 開いているファイルでも、変わっているかもしれないので読み直す
+        load(f)
+        changed()
+    }
+
+    /// 読んでいるファイルの、その行へ(読み終わって、大きさが決まってから動く)
+    func go(to line: Int) {
+        wantedLine = line
+        goIfReady()
+    }
+
+    /// これから見せる行
+    private var wantedLine: Int?
+
+    private func goIfReady() {
+        guard let line = wantedLine, loading == nil, shown == place.file, window != nil, content.bounds.width > 1 else { return }
+        wantedLine = nil
+        display?.go(to: line)
+        // 続けて矢印や Page Down で読めるように、受け手を本文に移す
+        lastFocus = display?.focusTarget
+        if hasFocus { window?.makeFirstResponder(focusTarget) }
+    }
 
     private func changed() {
         updateHeader()
@@ -761,6 +821,7 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !reloading, let n = outline.item(atRow: outline.selectedRow) as? FileNode, !n.isFolder, n.path != place.file else { return }
         place.file = n.path
+        wantedLine = nil
         load(n.path)
         changed()
     }
@@ -816,6 +877,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         if shown != path || display?.update(c) != true { put(makeDisplay(c, path: path)) }
         shown = path
         updateHeader()
+        // 差し替えた表示が並んでから
+        if wantedLine != nil { DispatchQueue.main.async { [weak self] in self?.goIfReady() } }
     }
 
     /// 中身の種類から、表示を作る(種類を足すところ)

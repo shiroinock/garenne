@@ -213,6 +213,15 @@ final class GhosttyRuntime {
             let view = TerminalNSView.from(ghostty_surface_userdata(surface))
             DispatchQueue.main.async { view?.window?.title = title }
             return true
+        case GHOSTTY_ACTION_OPEN_URL:
+            // ⌘クリックしたリンク。ファイルならビューワーで開き、ほか(http など)は libghostty に任せる(既定のアプリで開く)
+            guard target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface,
+                  let raw = ghostty_surface_userdata(surface), let ptr = action.action.open_url.url else { return false }
+            let link = String(decoding: UnsafeRawBufferPointer(start: ptr, count: Int(action.action.open_url.len)), as: UTF8.self)
+            guard FileLink.isFile(link) else { return false }
+            let key = UInt(bitPattern: raw)
+            DispatchQueue.main.async { TerminalNSView.live(key)?.onOpenFile?(link) }
+            return true
         case GHOSTTY_ACTION_SHOW_CHILD_EXITED:
             // 子が終わった。Ghostty の案内(キーを押すまで待つ)はそのまま出し、ペインに知らせる。シェルのペインは、
             // 持ち手の中でシェルが終わったと確かめられたら、すぐ閉じる(Ctrl+D で一度に閉じる)。
