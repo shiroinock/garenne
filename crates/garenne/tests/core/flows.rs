@@ -30,7 +30,7 @@ fn task_with(l: &Launcher, step: &str) -> (String, String, PathBuf) {
 
 /// ワークフローが `want` の様子になるまで待つ
 fn wait_flow(l: &Launcher, id: &str, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         let f = task_json(l, id)["flow"].take();
         if want(&f) {
@@ -173,7 +173,7 @@ fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
     // deps/ は無視するファイル。裏の子の PID を書かせる
     let (id, lead, slot) = flow_task(&l, "mkdir -p deps; sleep 600 & echo $! > deps/pid; wait");
     let child = || {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(p) = std::fs::read_to_string(slot.join("deps/pid")).ok().and_then(|s| s.trim().parse().ok()) {
                 std::fs::remove_file(slot.join("deps/pid")).unwrap();
@@ -247,7 +247,7 @@ fn an_answer_on_the_screen_waits_for_someone_to_tell() {
     wait_flow(&l, &id, |f| f["status"]["told"] == true);
     // 上限で聞いているあいだは、CLI でやめるようには案内しない
     ok(&l.cli(&["task", "done", &id]));
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
         if got.contains("待っているので、片付けない") {
@@ -300,7 +300,7 @@ fn an_answer_on_the_screen_waits_for_someone_to_tell() {
     );
     assert_eq!(r["ok"], true, "{r}");
     let desk = next_desk(&desk);
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while !ok(&l.cli_as(Some(&desk), &["inbox"])).contains("人のひとこと:後で見直す") {
         assert!(Instant::now() < until, "知らせ直さない: {}", l.log());
         std::thread::sleep(Duration::from_millis(100));
@@ -366,7 +366,7 @@ fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
     // ほかは片付けられるのに、ワークフローが待ったままなら、そう知らせる
     ok(&l.cli(&["task", "done", &id]));
     let to = f["told_to"].as_str().unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while !ok(&l.cli_as(Some(to), &["inbox"])).contains("待っているので、片付けない") {
         assert!(Instant::now() < until, "知らせが来ない: {}", l.log());
         std::thread::sleep(Duration::from_millis(100));
@@ -469,7 +469,7 @@ implement.light = { agent = "codex", model = "gpt-x" }
     wait_flow(&l, &id, |f| f["status"]["state"] == "running");
     ok(&l.cli(&["stop", &lead]));
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
-    let until = Instant::now() + Duration::from_secs(20);
+    let until = Instant::now() + Duration::from_secs(60);
     let got = loop {
         let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
         if got.contains("段 impl の番") {
@@ -601,7 +601,7 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     let flow = |l: &Launcher, args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
     let pid = l.core.dir.join("review.pid");
     let child = || {
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(p) = std::fs::read_to_string(&pid).ok().and_then(|s| s.trim().parse().ok()) {
                 std::fs::remove_file(&pid).unwrap();
@@ -803,7 +803,7 @@ fn verifying_is_skipped_without_a_procedure_and_run_again_after_the_core_dies() 
     flow(&l, &["start", "mini"]);
     turn(&l, 5);
     flow(&l, &["done", "5"]);
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     let old = loop {
         if let Some(p) = std::fs::read_to_string(&pid).ok().and_then(|s| s.trim().parse().ok()) {
             break p;

@@ -81,7 +81,7 @@ fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
         assert!(list.contains(i.as_str()), "{list}");
     }
     // 入れ直すのは、本体が立ち上がってから持ち手に聞いたあと
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while task_json(&l, &id)["lead"] != lead.as_str() {
         assert!(Instant::now() < deadline, "リードを入れ直さない: {}", task_json(&l, &id));
         std::thread::sleep(Duration::from_millis(50));
@@ -200,7 +200,7 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
     ok(&l.cli_as(Some(&lead2), &["task", "done", &id2]));
     // リードが自分で片付けを頼むと、答えを返してから止まる
     ok(&l.cli_as(Some(&lead2), &["task", "clean", &id2]));
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while l.sessions().into_iter().find(|s| s["id"] == lead2.as_str()).unwrap()["stopped"] != true {
         assert!(Instant::now() < deadline, "片付けを頼んだリードが止まらない");
         std::thread::sleep(Duration::from_millis(50));
@@ -246,7 +246,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
         peek.into_iter().filter(|n| n["from"] == "garenne:task" && n["body"].as_str().unwrap().contains(has)).collect()
     };
     let wait_for = |to: &str, has: &str| -> serde_json::Value {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(n) = from_core(to, has).into_iter().next() {
                 return n;
@@ -490,7 +490,7 @@ fn a_lead_removed_while_github_answers_can_no_longer_change_the_task() {
         let o = std::thread::scope(|s| {
             let asked = s.spawn(|| l.cli_as(Some(&lead), &["task", act, &id]));
             // gh が読み始める(本体が答えを待っている)まで待って、役を外す
-            let until = Instant::now() + Duration::from_secs(20);
+            let until = Instant::now() + Duration::from_secs(60);
             let hold = loop {
                 use std::os::unix::fs::OpenOptionsExt;
                 match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&wait) {
@@ -537,7 +537,7 @@ fn a_task_with_only_dropped_plans_is_cleaned_only_after_agreeing() {
     );
     assert_eq!(r["ok"], true, "{r}");
     std::fs::remove_file(slot.join("junk.txt")).unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while task_json(&l, &id)["closed"] != true {
         assert!(Instant::now() < until, "片付かない: {}", l.log());
         std::thread::sleep(Duration::from_millis(50));

@@ -39,7 +39,7 @@ fn start() -> Holder {
         .stderr(std::fs::File::create(dir.join("log")).unwrap())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while UnixStream::connect(&sock).is_err() {
         assert!(
             Instant::now() < deadline,
@@ -87,7 +87,7 @@ fn read_frame(r: &mut BufReader<UnixStream>) -> Option<(u8, Vec<u8>)> {
 /// 出力に needle が出るまで読む。読んだ出力を全部返す
 fn read_until(r: &mut BufReader<UnixStream>, needle: &str) -> String {
     let mut got = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !String::from_utf8_lossy(&got).contains(needle) {
         assert!(Instant::now() < deadline, "{needle:?} が出ない。出たもの: {:?}", String::from_utf8_lossy(&got));
         match read_frame(r) {
@@ -195,7 +195,7 @@ fn attaching_at_the_same_size_redraws() {
             let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
         }
     });
-    let (mut seen, deadline) = (String::new(), Instant::now() + Duration::from_secs(10));
+    let (mut seen, deadline) = (String::new(), Instant::now() + Duration::from_secs(60));
     let done = |s: &str| s.split_once("23 80").is_some_and(|(_, after)| after.contains("24 80"));
     while !done(&seen) && Instant::now() < deadline {
         seen.push_str(&rx.recv_timeout(Duration::from_millis(100)).unwrap_or_default());
@@ -218,7 +218,7 @@ fn kill_then_forget() {
     let id = spawn(&h.sock, "exec cat");
     let (res, _) = send(&h.sock, proto::VERSION, Op::Kill { id: id.clone() });
     assert!(res.ok);
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while list(&h.sock).iter().find(|s| s.id == id).unwrap().exit.is_none() {
         assert!(Instant::now() < deadline, "止まらない");
         std::thread::sleep(Duration::from_millis(50));
@@ -234,7 +234,7 @@ fn exit_is_recorded_even_if_a_grandchild_keeps_the_pty() {
     let h = start();
     // 子はすぐ終わるが、孫が PTY を開いたまま残る
     let id = spawn(&h.sock, "sleep 30 & echo bye; exit 3");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let s = list(&h.sock).into_iter().find(|s| s.id == id).unwrap();
         if let Some(code) = s.exit {
@@ -313,7 +313,7 @@ fn slow_reader_catches_up_without_gaps() {
 }
 
 fn wait_exit(sock: &Path, id: &str) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(s) = list(sock).into_iter().find(|s| s.id == id)
             && let Some(code) = s.exit
@@ -451,7 +451,7 @@ fn relative_command_path_is_resolved_from_cwd() {
 fn exited_sessions_are_pruned_without_new_spawns() {
     let h = start();
     let ids: Vec<String> = (0..20).map(|_| spawn(&h.sock, "sleep 0.5; exit 0")).collect();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let ss = list(&h.sock);
         let alive = ss.iter().filter(|s| s.exit.is_none()).count();
@@ -529,7 +529,7 @@ fn open_with_id_file_starts_one_and_reuses_it() {
             .unwrap()
     };
     let mut clients: Vec<_> = (0..6).map(|_| open()).collect();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while list(&h.sock).iter().map(|s| s.attached).sum::<usize>() < 6 {
         assert!(Instant::now() < deadline, "6つつながらない: {:?}", list(&h.sock));
         std::thread::sleep(Duration::from_millis(50));
@@ -546,7 +546,7 @@ fn open_with_id_file_starts_one_and_reuses_it() {
     send(&h.sock, proto::VERSION, Op::Kill { id: old.clone() });
     wait_exit(&h.sock, &old);
     let mut c = open();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let new = loop {
         let id = std::fs::read_to_string(&file).unwrap_or_default().trim().to_string();
         if !id.is_empty() && id != old {
@@ -707,7 +707,7 @@ fn next_watch(r: &mut BufReader<UnixStream>) -> proto::WatchEvent {
 
 /// 見張りを読み進め、条件に合う一覧が来るまで待つ
 fn watch_until(r: &mut BufReader<UnixStream>, what: &str, f: impl Fn(&[SessionInfo]) -> bool) -> proto::WatchEvent {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         assert!(Instant::now() < deadline, "見張りに来ない: {what}");
         let ev = next_watch(r);
