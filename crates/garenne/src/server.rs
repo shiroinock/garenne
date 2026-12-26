@@ -29,6 +29,7 @@ mod steps;
 mod task_new;
 mod tasks;
 mod tickets;
+mod wake;
 mod watch;
 
 use adopt::*;
@@ -46,6 +47,7 @@ use steps::*;
 use task_new::*;
 use tasks::*;
 use tickets::*;
+use wake::*;
 use watch::*;
 
 /// 頼みの1行の上限(本文を含む)
@@ -86,6 +88,8 @@ struct Core {
     tickets: Mutex<crate::ticket::Tickets>,
     /// チケットを変える頼みを1つずつにする鍵(同じチケットを2人に渡さず、リードの上限も越えないように)
     giving: tokio::sync::Mutex<()>,
+    /// 渡せるチケットで窓口を起こすきっかけ
+    wake: Wake,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
     slots: tokio::sync::Mutex<()>,
     /// PR の状態の聞き直しを1つずつにする鍵(先に聞いた古い様子が、あとに聞いた新しい様子を上書きしないように)
@@ -229,6 +233,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         questions: Mutex::new(questions),
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
+        wake: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
         telling: tokio::sync::Mutex::new(()),
@@ -265,6 +270,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
             settle_tickets(&c).await;
         });
     }
+    tokio::spawn(wake_desk(core.clone()));
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける
     if let Some(every) = task_poll_interval() {
         let c = core.clone();

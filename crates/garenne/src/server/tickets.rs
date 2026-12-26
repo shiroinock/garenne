@@ -1,9 +1,11 @@
 //! チケットへの頼み:書く・直す・選ぶ・渡す・済ませる・渡す先を決める材料を集める。
 
 use super::*;
-use crate::ticket::{Assignee, ChangedFile, Held, LeadView, Leads, Move, OpenPr, State, Ticket, TicketAct, Tickets};
+use crate::ticket::{
+    Assignee, Cause, ChangedFile, Held, LeadView, Leads, Move, OpenPr, State, Ticket, TicketAct, Tickets,
+};
 
-async fn with_tickets<T: Send + 'static>(
+pub(super) async fn with_tickets<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Tickets) -> Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -11,14 +13,37 @@ async fn with_tickets<T: Send + 'static>(
     tokio::task::spawn_blocking(move || f(&mut c.tickets.lock().unwrap_or_else(|e| e.into_inner()))).await?
 }
 
+/// いま渡せるチケットの ID
+async fn ready_ids(core: &Arc<Core>) -> Result<Vec<String>> {
+    with_tickets(core, |t| Ok(t.ready().iter().map(|t| t.id.clone()).collect())).await
+}
+
 pub(super) async fn ticket_op(core: &Arc<Core>, act: TicketAct, from: Option<String>) -> Result<Response> {
-    let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
     let who = caller(core, &from).await?;
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
-    let _one = match act {
-        TicketAct::List | TicketAct::Leads => None,
-        _ => Some(core.giving.lock().await),
+    if matches!(act, TicketAct::List | TicketAct::Leads) {
+        return change(core, act, from, &who).await;
+    }
+    let _one = core.giving.lock().await;
+    let cause = match act {
+        TicketAct::Add { .. } => Cause::Written,
+        TicketAct::Pick { .. } => Cause::Picked,
+        TicketAct::Edit { .. } => Cause::Edited,
+        _ => Cause::Unblocked,
     };
+    let done = matches!(act, TicketAct::Done { .. });
+    let before = ready_ids(core).await?;
+    let res = change(core, act, from, &who).await?;
+    // 窓口が自分で頼んだことでは、窓口を起こさない
+    if who.role() != Some(crate::session::Role::Desk) {
+        core.wake.note(&before, &ready_ids(core).await?, cause, who.human(), done && !who.human());
+    }
+    Ok(res)
+}
+
+async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: &access::Caller) -> Result<Response> {
+    let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
+    let who = who.clone();
     match act {
         TicketAct::List => {
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
@@ -336,6 +361,8 @@ pub(super) async fn settle_tickets(core: &Arc<Core>) {
             Ok(t.all().iter().filter_map(|t| Some((t.id.clone(), t.assignee()?.task.clone()))).collect::<Vec<_>>())
         })
         .await?;
+        let before = ready_ids(core).await?;
+        let (mut cause, mut freed) = (Cause::Unblocked, false);
         for (id, task) in held {
             let tk = task.clone();
             let Some(t) = with_tasks(core, move |t| Ok(t.get(&tk).filter(|t| t.closed).cloned())).await? else {
@@ -343,6 +370,10 @@ pub(super) async fn settle_tickets(core: &Arc<Core>) {
             };
             let finished = t.done || t.prs.iter().any(|p| p.state == crate::task::PrState::Merged);
             let to = if finished { State::Done } else { State::Todo };
+            freed |= finished;
+            if !finished {
+                cause = Cause::Returned;
+            }
             let why = format!("タスク {task} が終わった({})", t.closed_reason.as_deref().unwrap_or("-"));
             let m = moved(to, &Some(crate::TASK_SENDER.into()), Some(why), None);
             with_tickets(core, move |ts| {
@@ -354,6 +385,7 @@ pub(super) async fn settle_tickets(core: &Arc<Core>) {
             })
             .await?;
         }
+        core.wake.note(&before, &ready_ids(core).await?, cause, false, freed);
         anyhow::Ok(())
     };
     if let Err(e) = settle.await {

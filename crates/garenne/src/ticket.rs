@@ -127,6 +127,34 @@ impl Ticket {
     }
 }
 
+/// 窓口を起こしたきっかけ
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    Written,
+    Picked,
+    Edited,
+    /// 先に済ませるものが済んだ(取りやめた)
+    Unblocked,
+    /// 担当のタスクが取りやめになって、未着手に戻った
+    Returned,
+    /// チケットを持つリードが済ませて、手が空いた
+    Freed,
+}
+
+impl Cause {
+    pub fn label(self) -> &'static str {
+        match self {
+            Cause::Written => "チケットが書かれた",
+            Cause::Picked => "候補が選ばれた",
+            Cause::Edited => "チケットが直された",
+            Cause::Unblocked => "先に済ませるものが済んだ",
+            Cause::Returned => "担当のタスクが取りやめになった",
+            Cause::Freed => "リードがチケットを済ませた",
+        }
+    }
+}
+
 /// 直すこと(無いものは変えない)
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Edit {
@@ -286,14 +314,31 @@ struct Line {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
-    Created { ticket: Ticket },
-    Edited { id: String, edit: Edit },
-    Moved { id: String, moved: Move },
+    Created {
+        ticket: Ticket,
+    },
+    Edited {
+        id: String,
+        edit: Edit,
+    },
+    Moved {
+        id: String,
+        moved: Move,
+    },
+    /// 窓口を起こした(`tickets` は、そのとき渡せたものと、状態を変えた回数)。多すぎるかを、あとで数える
+    Woke {
+        to: String,
+        causes: Vec<Cause>,
+        tickets: Vec<(String, usize)>,
+    },
 }
 
 pub struct Tickets {
     path: PathBuf,
     list: BTreeMap<String, Ticket>,
+    /// 窓口に知らせたもの(状態を変えた回数と組。同じ様子のものを、何度も知らせないように)と、最後に知らせた時刻
+    woken: std::collections::BTreeSet<(String, usize)>,
+    last_woke: u64,
 }
 
 fn check_body(body: Option<String>) -> Result<Option<String>> {
@@ -306,7 +351,12 @@ fn check_body(body: Option<String>) -> Result<Option<String>> {
 
 impl Tickets {
     pub fn load(data_dir: &Path) -> Result<Self> {
-        let mut t = Tickets { path: data_dir.join("tickets.jsonl"), list: BTreeMap::new() };
+        let mut t = Tickets {
+            path: data_dir.join("tickets.jsonl"),
+            list: BTreeMap::new(),
+            woken: Default::default(),
+            last_woke: 0,
+        };
         let Some(buf) = read_repaired(&t.path)? else { return Ok(t) };
         for (i, raw) in buf.split(|&c| c == b'\n').enumerate().filter(|(_, l)| !l.is_empty()) {
             // 読めない行と版の違う行は飛ばす(質問の記録と同じ)
@@ -346,15 +396,39 @@ impl Tickets {
                 t.state = moved.to;
                 t.moves.push(Move { at_ms, ..moved });
             }
+            Event::Woke { tickets, .. } => {
+                self.woken.extend(tickets);
+                self.last_woke = at_ms;
+            }
         }
     }
 
     /// 書いてから、メモリの姿に当てる
     fn record(&mut self, id: &str, ev: Event) -> Result<Ticket> {
+        self.write(ev)?;
+        self.get(id).cloned()
+    }
+
+    fn write(&mut self, ev: Event) -> Result<()> {
         let line = Line { v: LINE_VERSION, at_ms: now_ms(), ev };
         append_json(&self.path, &line)?;
         self.apply(line.at_ms, line.ev);
-        self.get(id).cloned()
+        Ok(())
+    }
+
+    /// 渡せるチケット `ready` があると、窓口 `to` に知らせた
+    pub fn woke(&mut self, to: &str, causes: Vec<Cause>, ready: &[Ticket]) -> Result<()> {
+        let tickets = ready.iter().map(|t| (t.id.clone(), t.moves.len())).collect();
+        self.write(Event::Woke { to: to.into(), causes, tickets })
+    }
+
+    /// 今の様子のまま、もう窓口に知らせたか
+    pub fn woken(&self, t: &Ticket) -> bool {
+        self.woken.contains(&(t.id.clone(), t.moves.len()))
+    }
+
+    pub fn last_woke(&self) -> u64 {
+        self.last_woke
     }
 
     pub fn get(&self, id: &str) -> Result<&Ticket> {

@@ -1,0 +1,114 @@
+//! 渡せるチケットがあると、窓口に知らせて起こす。
+//!
+//! 知らせには本体だけが付けられる印(`wake`)を付け、Claude Code の窓口には mod が中身を渡す。文は本体が作り、チケットの題や
+//! 説明(ほかのセッションが書いた文)は入れない。起こしすぎないよう、きっかけを少しまとめ、前に起こしてから間を空ける(人が自分で
+//! 書いた・選んだものは、待っている場面なので空けない)。
+
+use super::*;
+use crate::ticket::{Cause, Ticket};
+
+/// 窓口を起こすきっかけを溜めて、まとめて知らせる
+#[derive(Default)]
+pub(super) struct Wake {
+    /// (きっかけ, 人が頼んだか)
+    pending: Mutex<Vec<(Cause, bool)>>,
+    bell: tokio::sync::Notify,
+}
+
+impl Wake {
+    /// 渡せるチケットが、`before` から増えたか、`freed`(チケットを持つリードの手が空いた)なら、起こすきっかけにする
+    pub(super) fn note(&self, before: &[String], after: &[String], cause: Cause, by_human: bool, freed: bool) {
+        let cause = match after.iter().any(|a| !before.contains(a)) {
+            true => cause,
+            false if freed && !after.is_empty() => Cause::Freed,
+            false => return,
+        };
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push((cause, by_human));
+        self.bell.notify_one();
+    }
+}
+
+fn ms(var: &str, default: u64) -> u64 {
+    std::env::var(var).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+}
+
+/// きっかけを待ち、まとめて窓口に知らせる
+pub(super) async fn wake_desk(core: Arc<Core>) {
+    // まとめる長さと、前に起こしてから空ける長さ
+    let gather = Duration::from_millis(ms("GARENNE_WAKE_GATHER_MS", 60_000));
+    let gap = ms("GARENNE_WAKE_GAP_MS", 600_000);
+    loop {
+        core.wake.bell.notified().await;
+        tokio::time::sleep(gather).await;
+        while let Some(wait) = try_wake(&core, gap).await {
+            // 待つあいだに次のきっかけ(人が書いた、など)が来たら、まとめ直して試す
+            tokio::select! {
+                _ = tokio::time::sleep(wait.max(gather)) => {}
+                _ = core.wake.bell.notified() => tokio::time::sleep(gather).await,
+            }
+        }
+    }
+}
+
+/// 溜まったきっかけで窓口を起こす。まだ起こせなければ、次に試すまでの間を返す
+async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
+    let pending = core.wake.pending.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let n = pending.len();
+    let freed = pending.iter().any(|(c, _)| *c == Cause::Freed);
+    // 渡せるものと、まだ知らせていないものがあるか、前に起こした時刻
+    let look = with_tickets(core, |t| {
+        let ready: Vec<Ticket> = t.ready().into_iter().cloned().collect();
+        Ok((ready.iter().any(|r| !t.woken(r)), ready, t.last_woke()))
+    });
+    let settled = async {
+        let (fresh, ready, last) = look.await?;
+        if ready.is_empty() || !(fresh || freed) {
+            return Ok(None);
+        }
+        // 窓口がいなければ、できるまで待つ
+        let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return Ok(Some(Duration::ZERO)) };
+        // 前の知らせをまだ渡せていなければ、足さない(窓口は、読んだときの様子を見て決めるので)
+        let (c, d) = (core.clone(), desk.clone());
+        if tokio::task::spawn_blocking(move || c.lock().wake_waiting(&d)).await?? {
+            return Ok(None);
+        }
+        let since = crate::store::now_ms().saturating_sub(last);
+        if since < gap && !pending.iter().any(|(_, human)| *human) {
+            return Ok(Some(Duration::from_millis(gap - since)));
+        }
+        let mut causes: Vec<Cause> = pending.iter().map(|(c, _)| *c).collect();
+        causes.sort();
+        causes.dedup();
+        let body = text(&ready, &causes);
+        let (c, d) = (core.clone(), desk.clone());
+        let status = tokio::task::spawn_blocking(move || c.lock().wake(&d, crate::TASK_SENDER, body)).await??;
+        let _ = core.changed.send(status);
+        core.touch();
+        with_tickets(core, move |t| t.woke(&desk, causes, &ready)).await?;
+        anyhow::Ok(None)
+    };
+    let wait = settled.await.unwrap_or_else(|e| {
+        eprintln!("garenne: 渡せるチケットを窓口に知らせられない: {e:#}");
+        None
+    });
+    if wait.is_none() {
+        core.wake.pending.lock().unwrap_or_else(|e| e.into_inner()).drain(..n);
+    }
+    wait
+}
+
+/// 知らせに並べるチケットの数
+const MAX_IDS: usize = 20;
+
+fn text(ready: &[Ticket], causes: &[Cause]) -> String {
+    let ids: Vec<&str> = ready.iter().take(MAX_IDS).map(|t| t.id.as_str()).collect();
+    let more = if ready.len() > MAX_IDS { " ほか" } else { "" };
+    let causes: Vec<&str> = causes.iter().map(|c| c.label()).collect();
+    format!(
+        "渡せるチケットが {} 件ある({}{more})。きっかけ:{}。\n`garenne ticket leads` で材料を見て、続けて頼む(give)か、新しい\
+         リードを立てる(start)か、順番を待つかを決める。どれも未着手のもので、聞かずに渡してよい。",
+        ready.len(),
+        ids.join("・"),
+        causes.join("、")
+    )
+}
