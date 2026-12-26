@@ -48,6 +48,8 @@ struct ImageFile {
               let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let count = CGImageSourceGetCount(src)
         let type = (CGImageSourceGetType(src) as String?).flatMap { UTType($0) }
+        // 何ページもある TIFF(スキャンなど)は、ページをめくれる Quick Look に任せる
+        if type == .tiff, count > 1 { return nil }
         var index = CGImageSourceGetPrimaryImageIndex(src)
         // アイコンは、大きさの違う絵の組なので、いちばん大きいものを出す
         if type == .icns || type == .ico {
@@ -99,6 +101,25 @@ struct ImageFile {
     }
 }
 
+/// 描く前の SVG(裏で用意する)
+struct SVGSource {
+    let html: String
+    /// 絵の、もとの大きさ(NSImage の読み方)
+    let own: NSSize?
+
+    /// これより大きいものは、WebKit に渡すまでに時間がかかるので Quick Look に任せる
+    static let limit = 10 << 20
+
+    init?(_ svg: Data) {
+        guard svg.count <= Self.limit else { return nil }
+        own = NSImage(data: svg)?.size
+        html = """
+            <meta charset=utf-8><style>html,body{margin:0;overflow:hidden}img{display:block}.on{width:100vw;height:100vh}</style>
+            <img src="data:image/svg+xml;base64,\(svg.base64EncodedString())">
+            """
+    }
+}
+
 /// SVG を WebKit で描いて、絵にする(NSImage は、矢印の頭・書体・中の HTML を落とす)。`img` として読むので、中のスクリプトは
 /// 動かず、外のものも取りに行かない
 @MainActor
@@ -106,27 +127,30 @@ final class SVGRaster: NSObject, WKNavigationDelegate {
     private static var running: Set<SVGRaster> = []
     private let web: WKWebView
     private var done: ((ImageFile?) -> Void)?
-    /// 絵の、もとの大きさ(NSImage の読み方)
-    private var own: NSSize?
+    private let own: NSSize?
 
-    /// `done` は、必ず1回呼ぶ(描けなければ nil)
-    static func render(_ svg: Data, done: @escaping (ImageFile?) -> Void) {
-        let r = SVGRaster(done)
-        r.own = NSImage(data: svg)?.size
+    /// `done` は、必ず1回呼ぶ(描けなければ nil)。途中でやめたら呼ばない
+    static func render(_ svg: SVGSource, done: @escaping (ImageFile?) -> Void) -> SVGRaster {
+        let r = SVGRaster(svg.own, done)
         running.insert(r)
-        r.web.loadHTMLString("""
-            <meta charset=utf-8><style>html,body{margin:0;overflow:hidden}img{display:block}.on{width:100vw;height:100vh}</style>
-            <img src="data:image/svg+xml;base64,\(svg.base64EncodedString())">
-            """, baseURL: nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { r.finish(nil) }
+        r.web.loadHTMLString(svg.html, baseURL: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak r] in r?.finish(nil) }
+        return r
     }
 
-    private init(_ done: @escaping (ImageFile?) -> Void) {
+    func cancel() {
+        done = nil
+        web.stopLoading()
+        finish(nil)
+    }
+
+    private init(_ own: NSSize?, _ done: @escaping (ImageFile?) -> Void) {
         let c = WKWebViewConfiguration()
         c.websiteDataStore = .nonPersistent()
         c.defaultWebpagePreferences.allowsContentJavaScript = false
         web = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: c)
         web.appearance = NSAppearance(named: .aqua)
+        self.own = own
         self.done = done
         super.init()
         web.navigationDelegate = self
@@ -144,7 +168,15 @@ final class SVGRaster: NSObject, WKNavigationDelegate {
             guard let self, let n = r as? [Double], n.count == 2, n[0] > 0, n[1] > 0 else { self?.finish(nil); return }
             // viewBox だけの絵は、WebKit では置いた場所の幅に広がるので、縦横の比が同じなら viewBox の大きさを使う
             var size = CGSize(width: n[0], height: n[1])
-            if let own = self.own, own.width > 0, own.height > 0, abs(own.width * size.height / own.height / size.width - 1) < 0.02 { size = own }
+            if let own = self.own, own.width > 0, own.height > 0 {
+                if abs(own.width * size.height / own.height / size.width - 1) < 0.02 {
+                    size = own
+                } else if size == CGSize(width: 300, height: 150) {
+                    // 大きさも viewBox も無い絵は、WebKit では 300x150 に切れるので、Quick Look に任せる
+                    self.finish(nil)
+                    return
+                }
+            }
             self.draw(size)
         }
     }
@@ -180,6 +212,8 @@ private final class ImageCanvas: NSView {
     /// 描き終わるまでは、中身の無いタイル
     private var tiles: [Int: CALayer] = [:]
     private var alpha = false
+    /// 透ける絵で、タイルに入れ替えたあとか
+    private var swapped = false
     private static let tile = 1024
     private static let queue = DispatchQueue(label: "garenne.viewer.tiles", qos: .userInitiated, attributes: .concurrent)
 
@@ -221,6 +255,7 @@ private final class ImageCanvas: NSView {
     func dropTiles() {
         for t in tiles.values { t.removeFromSuperlayer() }
         tiles = [:]
+        swapped = false
         base.isHidden = false
     }
 
@@ -242,7 +277,7 @@ private final class ImageCanvas: NSView {
                 let t = CALayer()
                 Self.prepare(t)
                 t.frame = CGRect(x: px.minX / k, y: px.minY / k, width: px.width / k, height: px.height / k)
-                t.isHidden = alpha
+                t.isHidden = alpha && !swapped
                 layer.addSublayer(t)
                 tiles[key] = t
                 Self.queue.async { [weak self] in
@@ -261,12 +296,13 @@ private final class ImageCanvas: NSView {
         arrange()
     }
 
-    /// 透ける絵は、二重に重なって濃くならないように、タイルがそろったら下の絵と入れ替える(透けない絵は、重ねたままでよい)
+    /// 透ける絵は、二重に重なって濃くならないように、タイルがそろったら下の絵と入れ替える(透けない絵は、重ねたままでよい)。
+    /// そのあとに見えてきたところは、描けたものから出す(下の絵に戻すと、動かすたびに全体がぼけてちらつく)
     private func arrange() {
-        guard alpha else { return }
-        let ready = !tiles.isEmpty && tiles.values.allSatisfy { $0.contents != nil }
-        base.isHidden = ready
-        for t in tiles.values { t.isHidden = !ready }
+        guard alpha, !swapped, !tiles.isEmpty, tiles.values.allSatisfy({ $0.contents != nil }) else { return }
+        swapped = true
+        base.isHidden = true
+        for t in tiles.values { t.isHidden = false }
     }
 
     var tileCount: Int { tiles.values.count { $0.contents != nil } }
@@ -331,7 +367,6 @@ final class ImageDisplay: ZoomDisplay {
     /// もとの大きさを読んでいる途中の印(中身が替わったら、前のものは捨てる)
     private var fullLoad: UUID?
     private var animation: AnimationStop?
-    private var uses: [String: Int] = [:]
 
     /// 止めるまで動く絵を止める印(ImageIO の呼び返しから見る)
     private final class AnimationStop { var stopped = false }
@@ -394,11 +429,9 @@ final class ImageDisplay: ZoomDisplay {
         watches.forEach(NotificationCenter.default.removeObserver)
         watches = []
         fullLoad = nil
-        if !uses.isEmpty { ViewerLog.write("zoom", uses) }
-        uses = [:]
     }
 
-    private func count(_ use: String) { uses[use, default: 0] += 1 }
+    private func count(_ use: String) { ViewerLog.write("zoom", ["by": use]) }
 
     private func show() {
         full = nil
@@ -454,7 +487,10 @@ final class ImageDisplay: ZoomDisplay {
         switch command {
         case .zoomIn: set(Self.steps.first { $0 > now * 1.01 } ?? 32)
         case .zoomOut: set(Self.steps.last { $0 < now * 0.99 } ?? 0)
-        case .actual: set(1)
+        case .actual:
+            set(1)
+            // 全体が等倍で収まっていても、選んだのは等倍なので、幅が変わっても保つ
+            isFit = false
         case .fit: fit()
         }
     }
@@ -483,7 +519,7 @@ final class ImageDisplay: ZoomDisplay {
     private func moved() {
         onZoom?()
         let shown = CGFloat(file.preview.width)
-        guard file.data != nil, !file.animated, shown < file.size.width, zoom * file.size.width > shown * 1.05 else {
+        guard file.data != nil, !file.animated, shown < file.size.width, zoom * file.size.width > shown + 1 else {
             if canvas.hasTiles { canvas.dropTiles() }
             return
         }

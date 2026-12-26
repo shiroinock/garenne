@@ -1503,7 +1503,10 @@ extension SelfTest {
     /// ピンチ(合成した出来事)・幅の変わり方を確かめて、窓を GARENNE_SELFTEST_SHOTS に撮る。大きい絵では、主スレッドが止まる長さも測る
     static func image() async {
         let env = ProcessInfo.processInfo.environment
-        guard let files = env["GARENNE_SELFTEST_FILES"], let shots = env["GARENNE_SELFTEST_SHOTS"] else { return }
+        guard let dir = env["GARENNE_SELFTEST_FILES"], let shots = env["GARENNE_SELFTEST_SHOTS"] else { return }
+        // ほかの試しのために置いたファイルを、見本で上書きしない
+        let files = dir + "/image-samples"
+        try? FileManager.default.createDirectory(atPath: files, withIntermediateDirectories: true)
         let ws = Workspace.shared
         func pause(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
         func until(_ what: String, _ ok: () -> Bool) async {
@@ -1662,6 +1665,10 @@ extension SelfTest {
         for (i, n) in ["small.png", "photo.jpg", "alpha.png", "anim.gif", "diagram.svg"].enumerated() {
             await open(n)
             check("\(n) は全体で出る", shown()?.isFit == true)
+            if n == "small.png" {
+                key("0", 29, [.command, .option])
+                check("全体が等倍でも、選んだ等倍は等倍のまま", shown()?.isFit == false)
+            }
             await shot("\(6 + i)-\(n)")
         }
         key("0", 29, [.command, .option])
@@ -1669,6 +1676,14 @@ extension SelfTest {
         key("+", 24, [.command, .shift])
         key("+", 24, [.command, .shift])
         await shot("11-svg-zoomed")
+        // 4096 を少しだけ超える絵も、等倍ではもとの画素で出す
+        await open("edge.png")
+        key("0", 29, [.command, .option])
+        await until("4200 の絵のもとの大きさを貼る") { !(shown()?.stateForTest.contains("tiles=0 ") ?? true) }
+        for n in ["nosize.svg", "pages.tiff"] {
+            await open(n)
+            log("SELFTEST \(viewer()?.display is QuickLookDisplay ? "ok" : "BAD") \(n) は Quick Look で出す")
+        }
         await open("broken.png")
         log("SELFTEST broken.png は \(viewer()?.display.map { "\(type(of: $0))" } ?? "-")")
         await open("doc.pdf")
@@ -1718,6 +1733,10 @@ extension SelfTest {
             save("photo.jpg", .jpeg, [draw(3000, 2000)], [kCGImagePropertyOrientation: 6])
             save("alpha.png", .png, [draw(800, 600, alpha: true)])
             save("huge-alpha.png", .png, [draw(6000, 4000, alpha: true)])
+            save("edge.png", .png, [draw(4200, 2800)])
+            save("pages.tiff", .tiff, [draw(300, 400), draw(300, 400)])
+            try? #"<svg xmlns="http://www.w3.org/2000/svg"><rect width="500" height="50"/></svg>"#
+                .write(toFile: "\(dir)/nosize.svg", atomically: true, encoding: .utf8)
             save("anim.gif", .gif, (0..<8).map { draw(400, 300, shift: $0 * 5) }, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.1]])
             save("huge.jpg", .jpeg, [draw(10000, 10000)])
             try? "壊れた画像".write(toFile: "\(dir)/broken.png", atomically: true, encoding: .utf8)

@@ -25,8 +25,8 @@ struct ViewerPlace: Codable, Hashable {
 enum FileContent {
     case text(TextFile)
     case image(ImageFile)
-    /// SVG の中身。描くのは主スレッドの WebKit なので、ViewerView が ImageFile にしてから出す
-    case svg(Data)
+    /// SVG。描くのは主スレッドの WebKit なので、ViewerView が ImageFile にしてから出す
+    case svg(SVGSource)
     case quickLook
     /// 中身を出さずに、わけだけを出す
     case note(String)
@@ -45,7 +45,7 @@ enum FileContent {
         var st = stat()
         guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return .note("ふつうのファイルではないので、出さない") }
         if let type = UTType(filenameExtension: (path as NSString).pathExtension) {
-            if type.conforms(to: .svg) { return (try? file.readToEnd()).map { .svg($0) } ?? .quickLook }
+            if type.conforms(to: .svg) { return (try? file.read(upToCount: SVGSource.limit + 1)).flatMap(SVGSource.init).map { .svg($0) } ?? .quickLook }
             if type.conforms(to: .image) { return ImageFile.load(path).map { .image($0) } ?? .quickLook }
             // 文字でもあるが、整えた形で見たいもの(RTF など)は Quick Look に任せる
             if [UTType.pdf, .rtf].contains(where: type.conforms(to:)) { return .quickLook }
@@ -955,9 +955,13 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     /// 今の表示が出しているファイル
     private var shown: String?
 
+    /// 描いている途中の SVG
+    private weak var raster: SVGRaster?
+
     private func load(_ path: String) {
         let id = UUID()
         loading = id
+        raster?.cancel()
         // 時間がかかるときは、前のファイルの中身を、新しい名前の下に残さない(すぐ読めるものでちらつかないように、少し待つ)
         if shown != path {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -983,8 +987,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
                     if case .image(let i) = c { f.merge(["w": Int(i.size.width), "h": Int(i.size.height), "result": "ok"]) { $1 } }
                     ViewerLog.write("image", began: began, f)
                 }
-                if case .svg(let data) = c {
-                    SVGRaster.render(data) { finish($0.map { .image($0) } ?? .quickLook) }
+                if case .svg(let svg) = c {
+                    self.raster = SVGRaster.render(svg) { finish($0.map { .image($0) } ?? .quickLook) }
                 } else {
                     finish(c)
                 }
@@ -1051,6 +1055,7 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     /// ペインを閉じた
     func close() {
         loading = nil
+        raster?.cancel()
         display?.close()
         display = nil
     }
