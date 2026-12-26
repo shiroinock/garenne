@@ -451,7 +451,7 @@ pub fn repo_with_origin(dir: &Path) -> PathBuf {
     let repo = dir.join("proj");
     let origin = dir.join("origin.git");
     std::fs::create_dir_all(&repo).unwrap();
-    git_in(dir, &["init", "--quiet", "--bare", origin.to_str().unwrap()]);
+    git_in(dir, &["init", "--quiet", "--bare", "-b", "main", origin.to_str().unwrap()]);
     std::fs::write(repo.join(".gitignore"), "deps/\n").unwrap();
     for args in [
         &["init", "--quiet", "-b", "main"][..],
