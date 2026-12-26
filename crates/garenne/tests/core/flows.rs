@@ -296,3 +296,38 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
     wait_flow(&l, &id, |f| f["status"]["run"] == 3);
     ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
 }
+
+#[test]
+fn an_agent_step_tells_what_the_profile_picks() {
+    let l = Launcher::new();
+    let (id, lead, _) = flow_task(&l, "true");
+    let file = l.core.dir.join("config/garenne/profiles.toml");
+    let notice = || {
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+        wait_flow(&l, &id, |f| f["status"]["state"] == "running");
+        let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
+        got
+    };
+    // プロファイルが無ければ、何も添えない
+    let got = notice();
+    assert!(got.contains("役 implement、重さ light") && !got.contains("プロファイル"), "{got}");
+    let text = r#"default = "p"
+[profile.p]
+light = { agent = "claude", model = "haiku" }
+standard = { agent = "claude", model = "sonnet" }
+heavy = { agent = "claude", model = "opus" }
+implement.light = { agent = "codex", model = "gpt-x" }
+"#;
+    std::fs::write(&file, text).unwrap();
+    let got = notice();
+    assert!(got.contains("プロファイル p では codex(モデル gpt-x)に当たる"), "{got}");
+    assert!(got.contains("`garenne start --tier light --role implement <頼むこと>`"), "{got}");
+    // リードがそのとおりに立てると、タスクに入る
+    let s = ok(&l.cli_as(Some(&lead), &["start", "--tier", "light", "--role", "implement", "x"])).trim().to_string();
+    assert!(l.out_of("codex", &s).contains(&format!("ENV GARENNE_TASK_ID={id}")));
+    // 壊れていても、段は進める。中身は出さない
+    std::fs::write(&file, text.replace("model = \"haiku\"", "model = \"-sk-secret\"")).unwrap();
+    let got = notice();
+    assert!(got.contains("garenne profile check") && !got.contains("sk-secret"), "{got}");
+}

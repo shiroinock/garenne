@@ -25,7 +25,7 @@ const MAX_STEPS: usize = 64;
 const BUNDLED: &[(&str, &str)] = &[("change", include_str!("../workflows/change.toml"))];
 
 /// 重さの段階。どのエージェントとモデルに当てるかは、プロファイルが決める
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     Light,
@@ -136,7 +136,7 @@ struct RawStep {
 }
 
 /// 段の ID と定義の名前に使える形
-fn valid_name(s: &str) -> bool {
+pub(crate) fn valid_name(s: &str) -> bool {
     s.len() <= 32
         && s.starts_with(|c: char| c.is_ascii_lowercase())
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

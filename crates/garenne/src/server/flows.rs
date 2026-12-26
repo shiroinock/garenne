@@ -244,16 +244,42 @@ pub(super) fn flow_notice(t: &crate::task::TaskRec, f: &crate::flow::Flow, n: u3
         }
         FlowStatus::Ready | FlowStatus::Running { .. } => {
             let who = f.agent().map(|(r, t)| format!("、役 {}、重さ {}", r.name(), t.name())).unwrap_or_default();
+            let start = f.agent().map(|(r, t)| start_hint(r, t, crate::profile::load())).unwrap_or_default();
             (
                 Kind::Info,
                 format!(
-                    "タスク {id} のワークフロー {name}:段 {at} の番({n} 番{who})。{hint}終わったら、変更をコミットして `garenne task flow done {n} --task {id}` で次の段に進める。"
+                    "タスク {id} のワークフロー {name}:段 {at} の番({n} 番{who})。{hint}{start}終わったら、変更をコミットして `garenne task flow done {n} --task {id}` で次の段に進める。"
                 ),
             )
         }
         FlowStatus::Done { .. } | FlowStatus::Stopped => {
             (Kind::Info, format!("タスク {id} のワークフロー {name} が、最後まで済んだ。"))
         }
+    }
+}
+
+/// 段のエージェントを、プロファイルの割り当てで立てるコマンド。プロファイルが無ければ何も言わない。リードが自分で進める段
+/// (立てる役でないもの)にも言わない。引くのは本体の環境の設定なので、立てるときに引き直したものと違えば、立てるときの方が勝つ
+fn start_hint(
+    role: crate::session::Role,
+    tier: crate::workflow::Tier,
+    profiles: Result<Option<crate::profile::Profiles>>,
+) -> String {
+    use crate::session::Role;
+    if !matches!(role, Role::Implement | Role::Review) {
+        return String::new();
+    }
+    match profiles.and_then(|p| {
+        p.map(|p| p.pick(None).map(|(n, p)| (n.to_string(), p.get(Some(role), tier).clone()))).transpose()
+    }) {
+        Ok(None) => String::new(),
+        Ok(Some((name, a))) => format!(
+            "プロファイル {name} では {a}に当たる。立てるなら `garenne start --tier {} --role {} <頼むこと>`。",
+            tier.name(),
+            role.name()
+        ),
+        // 間違いの中身は、設定の文を含みうるので出さない
+        Err(_) => "プロファイルが使えない(`garenne profile check` で間違いを見る)。".into(),
     }
 }
 
