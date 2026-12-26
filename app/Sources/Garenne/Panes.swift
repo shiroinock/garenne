@@ -868,9 +868,16 @@ final class TerminalContainer: NSView {
         guard store.focusHandled != focusMoves || window.firstResponder is FocusSink.SinkView
             || (afterAdopt && window.firstResponder === window) else { return }
         store.focusHandled = focusMoves
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.terminal === terminal, terminal.window === window,
-                  !SwitcherState.shared.isOpen else { return }
+        // 並べ方が変わる途中は、この器が捨てられて、中身が新しい器に移っていることがあるので、器でなく中身とペインで見る
+        let pane = pane
+        DispatchQueue.main.async {
+            // 待つあいだに、手前がほかのペインに移った(受け手を奪い返すと、手前まで戻ってしまう)
+            guard Workspace.shared.focused == pane, !SwitcherState.shared.isOpen else { return }
+            // 器の間を移っている途中なら、次に窓に載ったときに取り直す
+            guard let window = terminal.window else {
+                store.focusHandled = -1
+                return
+            }
             window.makeFirstResponder((terminal as? ViewerView)?.focusTarget ?? terminal)
         }
     }
@@ -1038,7 +1045,8 @@ extension SelfTest {
         let ws = Workspace.shared
         func window() -> NSWindow? { NSApp.windows.first { $0.isVisible } }
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
+            // asyncAfter は、長い待ちを1割までずらすことがあり、手順どうしが固まるので使わない
+            Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
         }
         func shot(_ name: String) {
             let r = window()?.firstResponder.map { "\(type(of: $0))" } ?? "-"
@@ -1048,7 +1056,7 @@ extension SelfTest {
             p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
             try? p.run()
-            p.waitUntilExit()
+            // 終わりは待たない(待つと主スレッドが止まり、次の手順と詰まって、キーの受け手の様子が実際と変わる)
         }
         func current() -> ViewerView? { ws.focusedPane.flatMap { TerminalStore.shared.view(for: $0) as? ViewerView } }
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
