@@ -36,7 +36,7 @@ final class InboxState: ObservableObject {
     @Published private(set) var isOpen = false
     /// 新しいものから
     @Published private(set) var items: [RecentNotice] = []
-    /// 人がまだ見ていない件数
+    /// 人も窓口も、まだ読んでいない件数(窓口が読めば、要ることは窓口が人に伝えるので、数えない)
     @Published private(set) var unseen: UInt64 = 0
     /// 届いたばかりで、小さく出しているもの
     @Published private(set) var toast: RecentNotice?
@@ -130,9 +130,9 @@ final class InboxState: ObservableObject {
 
     private func count() {
         guard let status else { return }
-        let arrived = max(status.arrived, items.first.map { $0.seq + 1 } ?? 0)
-        let seen = saved.seen[status.session] ?? 0
-        unseen = arrived > seen ? arrived - seen : 0
+        // 一覧にあるもの(最近の分)だけを数える。全部の数から引く形にすると、窓口が終わって数が分からないときに、読んだものまで戻る
+        let from = saved.seen[status.session] ?? 0
+        unseen = UInt64(items.count { $0.seq >= from && !$0.read })
     }
 
     private func markSeen() {
@@ -190,7 +190,7 @@ struct InboxBadge: View {
                 Label("窓口に届いた知らせ", systemImage: "tray")
             }
         }
-        .help(state.unseen > 0 ? "窓口に届いた知らせ(まだ見ていないもの \(state.unseen) 件)⌘⇧I" : "窓口に届いた知らせ(⌘⇧I)")
+        .help(state.unseen > 0 ? "窓口に届いた知らせ(まだ読んでいないもの \(state.unseen) 件)⌘⇧I" : "窓口に届いた知らせ(⌘⇧I)")
     }
 }
 
