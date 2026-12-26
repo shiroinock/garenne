@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import GhosttyKit
 import IOSurface
 import SwiftUI
 
@@ -17,6 +18,38 @@ final class OverviewState: ObservableObject {
     /// 横に並べている数(↑↓ で動く幅。並べたときに決まる)
     var columns = 1
 
+    // ズーム。タイルの並び全体を、カメラのように拡大・縮小する(動かすのは絵だけで、下のペインの大きさには触らない)。
+
+    /// 拡大した並びの、倍率と左上の位置
+    struct Camera: Equatable {
+        var scale: CGFloat = 1
+        var offset = CGSize.zero
+    }
+
+    /// 描いているか(閉じたあとも、広がり終えるまで残す)
+    @Published private(set) var mounted = false
+    @Published private(set) var camera = Camera()
+    /// 選んだタイルのほかのもの(ほかのタイル・文・後ろの幕)の濃さ
+    @Published private(set) var reveal = 1.0
+    /// 全体の濃さ(広がり終わりに、下の本物へ溶けるように)
+    @Published private(set) var solid = 1.0
+    /// 広がる・縮むタイル
+    @Published private(set) var hero: UUID?
+    /// 閉じているあいだに見せる並び(新しいワークスペースを作っても、広がっているタイルが動かないように)
+    @Published private(set) var frozen: [WorkspaceLayout]?
+    /// ペインの並ぶ場所(窓の中の位置)と、一覧の左上
+    var area = CGRect.zero
+    var origin = CGPoint.zero
+    /// タイルの絵の位置(等倍のとき。一覧の左上から)
+    private var tiles: [UUID?: CGRect] = [:]
+    /// 始めの位置が決まるのを待っている
+    private var pending = false
+    /// 開け閉めのたびに増える(途中で押し直したら、前の動きの終わりを見ない)
+    private var turn = 0
+    static var duration = 0.25
+    /// タイルの絵の、枠の内側の余白
+    static let inset: CGFloat = 3
+
     func toggle() { isOpen ? close() : open() }
 
     func open() {
@@ -24,17 +57,89 @@ final class OverviewState: ObservableObject {
         SwitcherState.shared.close()
         SidebarState.shared.yield()
         let ws = Workspace.shared
-        PaneSnapshots.shared.take(ws.panes)
+        PaneSnapshots.shared.take(ws.panes, full: !still)
         selected = ws.current
         isOpen = true
+        turn += 1
+        frozen = nil
         SwitcherState.releaseKeys()
+        if mounted {
+            // 広がっている途中:いまの見た目から縮める
+            animate { self.settle() }
+        } else if still {
+            settle()
+            mounted = true
+        } else {
+            // 並べてみて、自分のタイルの位置が決まってから始める(placed)
+            (hero, pending, reveal, solid) = (ws.current, true, 0, 0)
+            mounted = true
+        }
     }
+
+    /// タイルの絵の位置が決まった
+    func placed(_ id: UUID?, _ rect: CGRect) {
+        tiles[id] = rect
+        guard pending, id == hero else { return }
+        pending = false
+        let now = turn
+        DispatchQueue.main.async { [self] in
+            guard now == turn else { return }
+            // 本物にぴったり重ねてから、縮める
+            (camera, solid) = (fit(hero) ?? Camera(), 1)
+            DispatchQueue.main.async { [self] in
+                if now == turn { animate { self.settle() } }
+            }
+        }
+    }
+
+    func forget(_ id: UUID?) { tiles[id] = nil }
 
     /// 閉じて、手前のペインにキーを戻す
     func close() {
         guard isOpen else { return }
-        isOpen = false
+        zoomIn(Workspace.shared.current)
         Workspace.shared.refocus()
+    }
+
+    private var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    private func settle() { (camera, reveal, solid) = (Camera(), 1, 1) }
+
+    private func animate(_ f: () -> Void) { withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: Self.duration), f) }
+
+    /// そのタイルの絵を、ペインの場所にぴったり重ねるカメラ
+    private func fit(_ id: UUID?) -> Camera? {
+        guard let r = tiles[id]?.insetBy(dx: Self.inset, dy: Self.inset), r.width > 1, area.width > 1 else { return nil }
+        let k = area.width / r.width
+        return Camera(scale: k, offset: CGSize(width: area.minX - origin.x - r.minX * k, height: area.minY - origin.y - r.minY * k))
+    }
+
+    /// 閉じる。`id` のタイルを、ペインの場所まで広げる
+    private func zoomIn(_ id: UUID?) {
+        isOpen = false
+        turn += 1
+        let now = turn, waiting = pending
+        pending = false
+        // まだ何も見せていないうちに閉じたら、動かさない
+        guard !still, !waiting else { return end() }
+        frozen = Workspace.shared.spaces
+        hero = id
+        animate {
+            // スクロールで外れていて位置が分からなければ、薄くなるだけにする
+            if let c = fit(id) { camera = c }
+            reveal = 0
+        }
+        // 縮めた絵のぼやけが、急に本物に替わって見えないように、重なってから溶かす
+        withAnimation(.linear(duration: Self.duration * 0.3).delay(Self.duration * 0.85), completionCriteria: .removed) { solid = 0 } completion: { [self] in
+            if now == turn { end() }
+        }
+    }
+
+    private func end() {
+        (mounted, frozen) = (false, nil)
+        tiles = [:]
+        settle()
+        PaneSnapshots.shared.dropFull()
     }
 
     func move(_ step: Int) {
@@ -51,7 +156,9 @@ final class OverviewState: ObservableObject {
         let ws = Workspace.shared
         // 選んでいたものが閉じていたら、何もしない(別のものへ移らないように)
         guard isOpen, id == nil || ws.spaces.contains(where: { $0.id == id }) else { return }
-        isOpen = false
+        selected = id
+        // 本物を先に替えて、キーもすぐ渡す(その上で、絵が広がる)
+        zoomIn(id)
         if let id { ws.switchTo(id) } else { ws.newSpace() }
         ws.refocus()
     }
@@ -62,29 +169,37 @@ final class OverviewState: ObservableObject {
 final class PaneSnapshots {
     static let shared = PaneSnapshots()
     private var images: [UUID: NSImage] = [:]
+    /// 縮めない絵(一覧を出しているあいだだけ。ズームの始まりと終わりに、本物と同じ大きさで見せる)
+    private var full: [UUID: NSImage] = [:]
     private let context = CIContext()
     /// 縮めた絵の長い辺(ピクセル)
     private static let side: CGFloat = 900
 
-    subscript(_ pane: UUID) -> NSImage? { images[pane] }
+    subscript(_ pane: UUID) -> NSImage? { full[pane] ?? images[pane] }
 
-    func drop(_ pane: UUID) { images.removeValue(forKey: pane) }
+    func drop(_ pane: UUID) {
+        images.removeValue(forKey: pane)
+        full.removeValue(forKey: pane)
+    }
 
-    func take(_ panes: [Pane]) {
+    func dropFull() { full = [:] }
+
+    func take(_ panes: [Pane], full wantsFull: Bool = false) {
         for p in panes {
             // 窓に出ていないものは、前に撮ったものを残す
             guard let v = TerminalStore.shared.existing(p.id), v.window != nil, v.bounds.width > 1, v.bounds.height > 1,
-                  let image = v is TerminalNSView ? terminal(v) : view(v) else { continue }
+                  let image = v is TerminalNSView ? terminal(v, side: Self.side) : view(v) else { continue }
             images[p.id] = image
+            if wantsFull, v is TerminalNSView { full[p.id] = terminal(v, side: .infinity) }
         }
     }
 
     /// ターミナル:libghostty は、描いた絵を IOSurface で layer の中身に置く
-    private func terminal(_ v: NSView) -> NSImage? {
+    private func terminal(_ v: NSView, side: CGFloat) -> NSImage? {
         guard let contents = v.layer?.contents, CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() else { return nil }
         let surface = unsafeDowncast(contents as AnyObject, to: IOSurface.self)
         let full = CIImage(ioSurface: surface)
-        let scale = min(1, Self.side / max(full.extent.width, full.extent.height))
+        let scale = min(1, side / max(full.extent.width, full.extent.height))
         let small = full.transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: true)
         // ここで描き終える(IOSurface は、次の絵に使い回される)
         return context.createCGImage(small, from: small.extent).map { NSImage(cgImage: $0, size: v.bounds.size) }
@@ -107,23 +222,32 @@ struct OverviewOverlay: View {
     @ObservedObject private var ws = Workspace.shared
 
     private static let gap: CGFloat = 20
+    fileprivate static let space = "overview"
     /// タイルの、絵の下の文の高さ
     private static let caption: CGFloat = 62
 
     var body: some View {
-        if state.isOpen {
+        if state.mounted {
             GeometryReader { geo in
-                let n = ws.spaces.count + 1
-                let (columns, width) = Self.fit(n, in: geo.size)
-                let picture = CGSize(width: width, height: width * geo.size.height / max(geo.size.width, 1))
+                let spaces = state.frozen ?? ws.spaces
+                // 絵の縦横の比は、ペインの場所にそろえる(広げたときに、本物とぴったり重なるように)
+                let area = state.area.width > 1 ? state.area.size : geo.size
+                let ratio = area.height / max(area.width, 1), edge = 2 * OverviewState.inset
+                let (columns, width) = Self.fit(spaces.count + 1, in: geo.size, ratio: ratio)
+                let picture = CGSize(width: width, height: (width - edge) * ratio + edge)
                 ZStack {
-                    Rectangle().fill(.regularMaterial)
+                    // 動いているあいだ、下の本物と絵が二重に見えないように、ペインの場所をふさぐ
+                    Color(nsColor: .windowBackgroundColor)
+                        .frame(width: state.area.width, height: state.area.height)
+                        .position(x: state.area.midX - geo.frame(in: .global).minX, y: state.area.midY - geo.frame(in: .global).minY)
+                    Rectangle().fill(.regularMaterial).opacity(state.reveal)
                     ScrollViewReader { scroll in
                         ScrollView {
                             LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: Self.gap), count: columns), spacing: Self.gap) {
-                                ForEach(Array(ws.spaces.enumerated()), id: \.element.id) { i, s in
+                                ForEach(Array(spaces.enumerated()), id: \.element.id) { i, s in
                                     tile(s.id) { WorkspaceTile(space: s, number: i + 1, isCurrent: s.id == ws.current, picture: picture,
-                                                                     caption: Self.caption, model: model) }
+                                                                     caption: Self.caption, scale: (width - edge) / max(area.width, 1),
+                                                                     reveal: state.reveal, model: model) }
                                 }
                                 tile(nil) { newTile(picture) }
                             }
@@ -137,21 +261,29 @@ struct OverviewOverlay: View {
                         .scrollBounceBehavior(.basedOnSize)
                         .onChange(of: state.selected) { _, id in scroll.scrollTo(id.map(\.uuidString) ?? "new") }
                     }
-                    OverviewKeys().frame(width: 0, height: 0)
+                    .coordinateSpace(.named(Self.space))
+                    .scaleEffect(state.camera.scale, anchor: .topLeading)
+                    .offset(state.camera.offset)
+                    // 閉じ始めたら、キーは本物のペインが受ける
+                    if state.isOpen { OverviewKeys().frame(width: 0, height: 0) }
                 }
+                .clipped()
+                .opacity(state.solid)
+                .allowsHitTesting(state.isOpen)
                 .onAppear { state.columns = columns }
+                .onGeometryChange(for: CGPoint.self, of: { $0.frame(in: .global).origin }) { state.origin = $0 }
                 .onChange(of: columns) { _, c in state.columns = c }
             }
         }
     }
 
     /// スクロールせずに全部が入る、いちばん大きいタイル。小さくなりすぎるなら、スクロールさせる
-    private static func fit(_ n: Int, in size: CGSize) -> (Int, CGFloat) {
-        let ratio = size.height / max(size.width, 1)
+    private static func fit(_ n: Int, in size: CGSize, ratio: CGFloat) -> (Int, CGFloat) {
         func width(_ c: Int) -> CGFloat {
             let rows = CGFloat((n + c - 1) / c)
             let byWidth = (size.width - gap * CGFloat(c + 1)) / CGFloat(c)
-            let byHeight = ((size.height - gap * (rows + 1)) / rows - caption) / max(ratio, 0.1)
+            let edge = 2 * OverviewState.inset
+            let byHeight = ((size.height - gap * (rows + 1)) / rows - caption - edge) / max(ratio, 0.1) + edge
             return min(byWidth, byHeight)
         }
         let best = (1...n).max { width($0) < width($1) } ?? 1
@@ -165,10 +297,13 @@ struct OverviewOverlay: View {
         content()
             .padding(6)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(state.selected == i ? Color.accentColor.opacity(0.22) : .clear))
+                .fill(state.selected == i ? Color.accentColor.opacity(0.22 * state.reveal) : .clear))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(state.selected == i ? Color.accentColor : .clear, lineWidth: 3))
+                .strokeBorder(state.selected == i ? Color.accentColor.opacity(state.reveal) : .clear, lineWidth: 3))
             .padding(-6)
+            // 広がる・縮むタイルだけは、いつも見せる(中の文は、タイルの側で薄くする)
+            .opacity(state.hero == i ? 1 : state.reveal)
+            .zIndex(state.hero == i ? 1 : 0)
             .contentShape(Rectangle())
             .onTapGesture { state.pick(i) }
             .id(i.map(\.uuidString) ?? "new")
@@ -180,6 +315,7 @@ struct OverviewOverlay: View {
                 .strokeBorder(.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
                 .overlay { Image(systemName: "plus").font(.system(size: 28)).foregroundStyle(.secondary) }
                 .frame(width: picture.width, height: picture.height)
+                .modifier(TilePlace(id: nil))
             Text("新しいワークスペース").font(.callout).foregroundStyle(.secondary)
                 .frame(width: picture.width, height: Self.caption - 6, alignment: .topLeading)
         }
@@ -193,6 +329,10 @@ struct WorkspaceTile: View {
     let isCurrent: Bool
     let picture: CGSize
     let caption: CGFloat
+    /// 本物のペインに対する、絵の縮み
+    let scale: CGFloat
+    /// 絵のほかのものの濃さ
+    let reveal: Double
     @ObservedObject var model: SessionsModel
 
     var body: some View {
@@ -206,13 +346,14 @@ struct WorkspaceTile: View {
             || model.asks.contains { a in a.onlyHuman && (tasks.contains { $0.id == a.task } || sessions.contains { $0.id == a.from }) }
         let works = sessions.contains { $0.activity?.state == "working" && !$0.isEnded }
         VStack(alignment: .leading, spacing: 6) {
-            MiniPanes(node: space.root, model: model)
-                .padding(3)
+            MiniPanes(node: space.root, scale: scale, model: model)
+                .padding(OverviewState.inset)
                 .frame(width: picture.width, height: picture.height)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(Color(nsColor: .windowBackgroundColor).opacity(reveal))
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(waits ? Color.orange : Color(nsColor: .separatorColor), lineWidth: waits ? 2 : 1))
+                    .strokeBorder(waits ? Color.orange : Color(nsColor: .separatorColor), lineWidth: waits ? 2 : 1).opacity(reveal))
+                .modifier(TilePlace(id: space.id))
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text("\(number)").font(.caption.monospacedDigit().bold()).foregroundStyle(.secondary)
@@ -239,7 +380,19 @@ struct WorkspaceTile: View {
                 }
             }
             .frame(width: picture.width, height: caption - 6, alignment: .topLeading)
+            .opacity(reveal)
         }
+    }
+}
+
+/// タイルの絵の位置を、ズームのために知らせる
+private struct TilePlace: ViewModifier {
+    let id: UUID?
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(OverviewOverlay.space)) }) { OverviewState.shared.placed(id, $0) }
+            .onDisappear { OverviewState.shared.forget(id) }
     }
 }
 
@@ -257,6 +410,8 @@ private struct TileMark: LabelStyle {
 /// ペインの並びのままの、縮小した絵。撮れていないペインは、枠と名前で出す
 private struct MiniPanes: View {
     let node: PaneNode
+    /// 本物に対する縮み(すき間・余白・角の丸みを、同じ割合で縮める)
+    let scale: CGFloat
     @ObservedObject var model: SessionsModel
 
     var body: some View {
@@ -265,7 +420,8 @@ private struct MiniPanes: View {
             GeometryReader { g in
                 if let image = PaneSnapshots.shared[p.id] {
                     Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                        .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
+                        .frame(width: max(0, g.size.width - 2 * PaneFrame.inset * scale), height: max(0, g.size.height - 2 * PaneFrame.inset * scale), alignment: .topLeading)
+                        .padding(PaneFrame.inset * scale)
                 } else {
                     VStack(spacing: 4) {
                         Image(systemName: p.content.symbol)
@@ -276,16 +432,17 @@ private struct MiniPanes: View {
                 }
             }
             .background(p.content.isTerminal ? Color(nsColor: GhosttyRuntime.shared.background) : Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: PaneFrame.radius * scale, style: .continuous))
         case .split(_, let axis, let ratio, let a, let b):
             GeometryReader { g in
-                let total = (axis == .horizontal ? g.size.width : g.size.height) - 3
+                let gap = PaneFrame.gap * scale
+                let total = (axis == .horizontal ? g.size.width : g.size.height) - gap
                 let first = max(0, total * ratio), second = max(0, total - first)
-                let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 3))
+                let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: gap)) : AnyLayout(VStackLayout(spacing: gap))
                 layout {
-                    AnyView(MiniPanes(node: a, model: model))
+                    AnyView(MiniPanes(node: a, scale: scale, model: model))
                         .frame(width: axis == .horizontal ? first : nil, height: axis == .vertical ? first : nil)
-                    AnyView(MiniPanes(node: b, model: model))
+                    AnyView(MiniPanes(node: b, scale: scale, model: model))
                         .frame(width: axis == .horizontal ? second : nil, height: axis == .vertical ? second : nil)
                 }
             }
@@ -323,3 +480,84 @@ private struct OverviewKeys: NSViewRepresentable {
         }
     }
 }
+
+#if DEBUG
+extension SelfTest {
+    /// 一覧のズームの試し(GARENNE_SELFTEST=zoom)。遅くした動きを途中で撮り、ふつうの速さで続けて押したときの落ち着き先・キーの
+    /// 受け手・ターミナルの大きさ・コマ落ちを見る
+    static func zoom() {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
+        let ws = Workspace.shared, st = OverviewState.shared
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            RunLoop.main.add(Timer(timeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }, forMode: .common)
+        }
+        func main() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
+        func shot(_ name: String) {
+            guard let w = main() else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
+            try? p.run()
+        }
+        func surface() -> TerminalNSView? { ws.focusedPane.flatMap { TerminalStore.shared.view(for: $0) as? TerminalNSView } }
+        func fill(_ color: Int) {
+            guard let s = surface()?.surface else { return }
+            let t = "\nclear; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18; do printf '\\033[3\(color)m%s garenne the quick brown fox jumps over the lazy dog 0123456789\\033[0m\\n' $i; done\n"
+            t.withCString { ghostty_surface_text(s, $0, UInt(strlen($0))) }
+        }
+        func check(_ name: String, _ ok: Bool) {
+            log("SELFTEST \(ok ? "ok" : "BAD") \(name) open=\(st.isOpen) mounted=\(st.mounted) scale=\(st.camera.scale) reveal=\(st.reveal) space=\(ws.space.name) "
+                + "responder=\(main()?.firstResponder.map { "\(Swift.type(of: $0))" } ?? "-")")
+        }
+        let normal = OverviewState.duration, frames = FrameWatch()
+        var ids: [UUID] = [], sizes: [NSSize] = []
+        log("SELFTEST start")
+        step(1.5) { SidebarState.shared.close(); main()?.setFrame(NSRect(x: 80, y: 140, width: 1200, height: 760), display: true) }
+        step(2.5) { fill(2); ws.split(.horizontal) }
+        step(3.5) { fill(3) }
+        step(4) { ids.append(ws.current); ws.newSpace() }
+        step(5) { fill(5); ids.append(ws.current) }
+        step(5.6) { ws.newSpace() }
+        step(6.4) { fill(6); ids.append(ws.current); ws.switchTo(ids[0]) }
+        step(7.2) { shot("0-before"); sizes.append(surface()?.frame.size ?? .zero); OverviewState.duration = 900 }
+        // 始まりの絵が、本物とぴったり重なっているか(ほとんど動かない速さで撮る)
+        step(7.3) { st.open() }
+        step(7.4) { shot("0-start") }
+        step(7.5) { OverviewState.duration = 0.02; st.close() }
+        step(7.58) { OverviewState.duration = 2 }
+        step(7.6) { st.open() }
+        for (i, t) in [7.75, 8.0, 8.3, 8.7].enumerated() { step(t) { shot("1-opening-\(i)") } }
+        step(10.2) { shot("2-open"); check("open", st.isOpen && st.camera == .init()) }
+        step(10.6) { st.pick(ids[1]) }
+        step(10.7) { check("picked", st.mounted && ws.current == ids[1] && surface() === main()?.firstResponder) }
+        for (i, t) in [10.9, 11.2, 11.6, 12.2].enumerated() { step(t) { shot("3-picking-\(i)") } }
+        step(13.1) { shot("4-after"); check("settled", !st.mounted) }
+        step(13.4) { OverviewState.duration = normal; ws.switchTo(ids[0]) }
+        // esc は元のタイルから。途中で押し直しても、続けて押しても、最後に押したとおりになる
+        step(14) { st.open() }
+        step(14.1) { st.close() }
+        step(14.2) { st.open() }
+        step(14.8) { check("reopened", st.isOpen && st.mounted && st.camera == .init() && st.reveal == 1 && st.solid == 1) }
+        step(14.9) { st.close(); st.open(); st.close() }
+        step(15.6) { check("closed", !st.isOpen && !st.mounted && ws.current == ids[0] && surface() === main()?.firstResponder) }
+        step(15.7) { st.open(); st.close() }
+        step(15.9) { check("at-once", !st.isOpen && !st.mounted) }
+        step(16) { st.open() }
+        step(16.1) { st.pick(ids[2]) }
+        step(16.7) { check("picked-midway", ws.current == ids[2] && !st.mounted && surface() === main()?.firstResponder) }
+        for i in 0..<6 {
+            step(17 + Double(i) * 0.6) { frames.start(main()); if i % 2 == 0 { st.open() } else { st.pick(ids[i / 2 % 2]) } }
+            step(17.4 + Double(i) * 0.6) { log("SELFTEST frames \(i % 2 == 0 ? "open" : "pick") \(frames.stop())") }
+        }
+        step(21) { ws.switchTo(ids[0]) }
+        step(21.3) {
+            sizes.append(surface()?.frame.size ?? .zero)
+            check("size \(sizes)", sizes[0] == sizes[1])
+            st.open()
+        }
+        step(21.8) { let n = ws.spaces.count; OverviewState.duration = 2; st.pick(nil); check("new", ws.spaces.count == n + 1) }
+        step(22.4) { shot("5-new") }
+        step(24.2) { OverviewState.duration = normal; check("new-settled", !st.mounted); log("SELFTEST done") }
+    }
+}
+#endif
