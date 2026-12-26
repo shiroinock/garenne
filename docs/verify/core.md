@@ -1,0 +1,71 @@
+# 本体・持ち手・CLI を動かして確かめる
+
+`crates/` を変えたときの手順。人が使っている garenne に触らないよう、別の置き場に本体を立てて確かめる。用意と後始末は `scripts/verify.sh` がする。
+
+## 1. 用意する
+
+```sh
+nix develop -c cargo build
+scripts/verify.sh new        # 置き場を作り、場所(/tmp/gv.…)を出す
+```
+
+置き場の `env.sh` を読むと、garenne の CLI・本体・持ち手が、どれもこのチェックアウトの `target/debug` のものになり、データもソケットも置き場の中に入る。`claude` と `codex` は、待つだけの偽物になる。
+
+環境変数はシェルが変わると消えるので、**コマンドを流すたびに、最初に `. <置き場>/env.sh` を読む**。garenne の中のシェルには人の garenne を指す変数が初めから入っているので、読まずに流すと人の本体に頼んでしまう。`garenne` は `$GARENNE_BIN`、持ち手は `$GARENNE_PTY` と書いて呼ぶ(`PATH` の `garenne` は、人のもの)。
+
+## 2. 確かめる
+
+どの変更でも、次を見る。
+
+1. `$GARENNE_BIN sessions` で本体が立ち、一覧が空で終わる。人のセッションが出たら、`env.sh` を読んでいない。何も頼まずにやり直す。
+2. `$GARENNE_BIN asks`・`$GARENNE_BIN workflow check`・`$GARENNE_BIN policy check` が、エラー無しで終わる。
+3. 偽物のセッションを立てると一覧に出て、知らせが届く。
+
+   ```sh
+   a=$($GARENNE_BIN start claude --role desk --cwd "$G/work" hi)
+   $GARENNE_BIN notify --to "$a" "メモ"
+   $GARENNE_BIN sessions
+   $GARENNE_BIN inbox --peek --session "$a"
+   ```
+
+4. 本体だけを止めて立て直しても、同じセッションと知らせが残っている。
+
+   ```sh
+   kill $(lsof -t "$G/core.sock"); sleep 1
+   $GARENNE_BIN sessions
+   $GARENNE_BIN inbox --peek --session <3 で立てた ID>
+   ```
+
+**変更に関わるものだけを答えに入れる。** 「確かめられなかった」が1つでもあると、段は止まって人に聞く。下で確かめられないとしているものも、変更に関わらなければ答えに入れない。
+
+加えて、変更に関わるコマンドを、ふつうの場合と断られる場合の両方で動かし、出る文と終了コードを見る。変更の目的に書いてあることが、実際にそうなるかを見る。
+
+- タスクやワークフローに関わるなら、`$G/repo` に小さな git のリポジトリを作って使う(下の「止まったワークフローを作る」)。このリポジトリや、人のリポジトリではタスクを立てない。
+- `review` と `verify` の段は、偽物では失敗する。答えが要るなら、`$G/bin/claude` を、決まった答えを返すものに書き換える(書き方の例は `crates/garenne/tests/core/flows.rs` の `answer_review` と `answer_verify`)。本物の `claude`・`codex` でしか見られないことは、確かめられなかったとする。
+- GitHub に書くもの(PR を作る・マージする)は動かさない。確かめられなかったとする。
+
+### 止まったワークフローを作る
+
+人が決める質問(やり直す・このまま進める・やめる)が1つできる。
+
+```sh
+mkdir -p "$G/repo" "$G/config/garenne/workflows"
+git -C "$G/repo" init -q -b main
+git -C "$G/repo" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
+printf 'description = "必ず落ちる"\n[[step]]\nid = "bad"\nkind = "script"\nrun = ["false"]\n' > "$G/config/garenne/workflows/bad.toml"
+t=$($GARENNE_BIN task new --cwd "$G/repo" 試しのタスク)
+$GARENNE_BIN task flow start bad --task "$t"; sleep 1
+$GARENNE_BIN asks
+```
+
+## 3. 証拠を残す
+
+流したコマンド・出力・終了コードを、確かめたことごとに1つのファイルに書く。本体の記録(`$G/core.sock.log`)も証拠に入れる。
+
+## 4. 止める
+
+```sh
+scripts/verify.sh stop <置き場>
+```
+
+「止まった」と出れば、済んでいる。それ以外で終わったら、残っているものを note に書く。名前で探して止めない(`pkill garenne` などは、人の本体とセッションまで止める)。

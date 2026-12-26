@@ -1,0 +1,57 @@
+# 画面を動かして確かめる
+
+`app/` を変えたときの手順(macOS だけ)。人が使っている Garenne.app には触らない。
+
+## 1. 用意する
+
+先に、[本体の手順](core.md)の「1. 用意する」と、「2. 確かめる」の 3 と「止まったワークフローを作る」を流す(窓口・人が決める質問が無いと、画面の試しが空振りするため)。そのうえで、画面をビルドする。
+
+```sh
+[ -e app/Frameworks/GhosttyKit.xcframework ] || {
+  mkdir -p app/Frameworks
+  ln -s "$(git worktree list --porcelain | sed -n '1s/^worktree //p')/app/Frameworks/GhosttyKit.xcframework" app/Frameworks/
+}
+swift build --package-path app
+```
+
+GhosttyKit は、元のチェックアウトにあるものを使う(git は無視する)。そこにも無ければ作らず、確かめられなかったとする(作るのに長くかかる)。
+
+## 2. 試しの手順を流す
+
+デバッグのビルドには、自分で操作して窓を撮る試しの手順(`app/Sources/Garenne/Panes.swift` の `SelfTest`)が入っている。人が Mac を使っていれば、短いあいだ窓が前に出る。
+
+```sh
+scripts/verify.sh app <置き場> switcher
+scripts/verify.sh app <置き場> asks 16
+```
+
+| 試し | 見るもの | 終わりと、見るところ |
+|---|---|---|
+| `switcher` | 切り替えの画面(⌘P) | `SELFTEST done`。`SELFTEST BAD` が無く、`desk` の行の `focused` が窓口の ID |
+| `asks` | 人が決める質問への答え | `SELFTEST answered`。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出る |
+| `1` | ペインを分けて閉じる・ワークスペース | `SELFTEST space2-gone`(秒は 17) |
+| `detach` | デタッチして戻す | コードの `detach()` を見る |
+| `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |
+
+`keys` は届いた文字を、`detach` は切り替えの試し(`switcher`)のあとに流したときの結果を、当てにしない(届いた文字は残らず、画面の並びは前の試しから残る)。
+
+## 3. 確かめる
+
+1. どの変更でも `switcher` を流し、上の表のところと、撮った窓が崩れていないこと(文字が欠けていない、重なっていない)を見る。画像は必ず開いて見る。
+2. 変えたところに当たるものを、上の表から選んで流す。
+3. 変えたところが試しの手順に無ければ、`scripts/verify.sh app <置き場> window 5` で立てたままにし、出た窓の番号を `screencapture -x -o -l <番号> <ファイル>` で撮る。画面の全体は撮らない(人の画面が写るため)。キーやマウスの操作が要り、試しの手順で動かせないものは、確かめられなかったとし、足りない試しの手順を note に書く。
+
+**変更に関わるものだけを答えに入れる。** 「確かめられなかった」が1つでもあると、段は止まって人に聞く。下で確かめられないとしているものも、変更に関わらなければ答えに入れない。
+
+次のものは、変更に関わるなら、確かめられなかったとする。
+
+- 日本語の IME(入力とキーの扱いを変えたとき。試しの手順では動かせない)。
+- 窓を立てられない・撮れないとき(画面の無いところや sandbox の中で動いている、画面収録の許可が無い)。
+
+## 4. 証拠を残す
+
+撮った画像と、`SELFTEST` の行の入った記録を証拠にする(場所は `scripts/verify.sh app` が出す)。
+
+## 5. 止める
+
+`scripts/verify.sh stop <置き場>` で、画面も一緒に止まる。
