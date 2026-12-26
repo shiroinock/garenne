@@ -170,6 +170,22 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<Vec<crate::ask::Ask>> {
     Ok(v.into_iter().flat_map(|(_, a)| a).collect())
 }
 
+/// 画面に流すタスク:開いているものと、終わったがセッションが一覧(`ids`)に残っているもの(古いものから)
+pub(super) async fn task_views(
+    core: &Arc<Core>,
+    ids: std::collections::BTreeSet<String>,
+) -> Result<Vec<crate::screen::TaskView>> {
+    let mut v = with_tasks(core, move |t| {
+        Ok(t.all()
+            .filter(|t| !t.closed || t.sessions.iter().any(|s| ids.contains(s)))
+            .map(|t| (t.created_ms, crate::screen::TaskView::of(t)))
+            .collect::<Vec<_>>())
+    })
+    .await?;
+    v.sort_by_key(|(at, _)| *at);
+    Ok(v.into_iter().map(|(_, t)| t).collect())
+}
+
 /// 人が画面で、聞いたこと `ask` に答える
 pub(super) async fn answer_on_screen(
     core: &Arc<Core>,
