@@ -1,0 +1,568 @@
+//! 動かして確かめる:渡す材料・コマンド・答えと証拠の受け取り(設計の文書(非公開)の「7. ワークフローと方針」)。
+//!
+//! 方針の `verify` が指す手順(リポジトリの中のファイル)を、実装とは別の非対話のエージェントに行わせ、確かめたことごとに
+//! 結果と証拠を返させる。レビューと違ってアプリやサーバーを立てるので、読むだけの設定にはしない。
+//!
+//! 証拠は、回ごとに新しく作る空のフォルダに置かせ、あることを1件ずつ確かめて成果物の置き場に写す。証拠の無い「通った」は
+//! 受け取らない。中身が正しいかは見ない(レビューが見る)。
+
+use crate::adapter::Adapter;
+use crate::policy::VerifyEffect;
+use crate::profile::Profile;
+use crate::review::{Change, Reviewer, change, one_line, quote, structured};
+use crate::session::{Agent, CODEX_PROVIDER};
+use crate::workflow::Tier;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Component, Path, PathBuf};
+
+/// 証拠の数と大きさの上限(1つの大きさと、1回の合わせた大きさ)
+const MAX_FILES: usize = 200;
+const MAX_FILE: u64 = 256 << 20;
+const MAX_TOTAL: u64 = 1 << 30;
+
+/// 確かめたことの結果
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Passed,
+    Failed,
+    /// 道具や許可が足りないなどで、通ったとも落ちたとも言えない
+    Unverified,
+}
+
+impl Outcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            Outcome::Passed => "通った",
+            Outcome::Failed => "落ちた",
+            Outcome::Unverified => "確かめられなかった",
+        }
+    }
+}
+
+/// 証拠のファイル
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// 置いたときの名前(証拠のフォルダからの相対パス)
+    pub name: String,
+    /// 成果物の置き場の名前
+    pub blob: String,
+    pub size: u64,
+}
+
+/// 確かめたこと1件
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    /// どの手順のものか(渡した手順の番号。1 から)
+    pub procedure: u32,
+    /// やったこと
+    pub did: String,
+    pub result: Outcome,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+// ---- 材料 ----
+
+/// 手順のファイル
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Procedure {
+    /// リポジトリの根からの相対パス
+    pub path: String,
+    /// これを指した規則のパス
+    pub covers: Vec<String>,
+}
+
+/// 確かめるのに渡すもの
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Material {
+    /// 比べる元(既定ブランチと分かれたところ)
+    pub base: String,
+    pub head: String,
+    pub procedures: Vec<Procedure>,
+    /// 変えたファイルのうち、どの規則も `verify` を書いていないもの(確かめていないと、人に伝えるため)
+    pub uncovered: Vec<String>,
+}
+
+/// 確かめるものがあるか
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    Run(Material),
+    Skip(SkipReason),
+}
+
+/// 手順が無いので飛ばすわけ
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// 方針に `verify` を書いた規則の当たらないファイルがある(人には「動かして確かめていない」と伝える)
+    Unset,
+    /// どのファイルにも、要らないと書いてある(`verify = "none"`)
+    None,
+}
+
+/// worktree `dir` の commit `head` を確かめる手順を集める。どの手順を使うかは既定ブランチの先端の方針で決め、手順の
+/// 中身は `head` のものを使う(新しい画面には、新しい手順が要るため)。`start` は、ブランチを分けた元
+pub fn plan(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -> Result<Plan> {
+    let Change { repo, tip, base, effects, .. } = change(dir, head, start, user_policy)?;
+    if effects.is_empty() {
+        bail!("{base} から変えたファイルが無いので、確かめるものが無い");
+    }
+    let mut procedures: Vec<Procedure> = Vec::new();
+    let mut uncovered = Vec::new();
+    for e in &effects {
+        let steps = match &e.verify {
+            VerifyEffect::Steps { steps } => steps,
+            VerifyEffect::None { .. } => continue,
+            VerifyEffect::Unset => {
+                uncovered.push(one_line(&e.path));
+                continue;
+            }
+        };
+        for d in steps {
+            let i = procedures.iter().position(|p| p.path == d.value).unwrap_or_else(|| {
+                procedures.push(Procedure { path: d.value.clone(), covers: Vec::new() });
+                procedures.len() - 1
+            });
+            for p in d.by.iter().flat_map(|r| &r.paths) {
+                if !procedures[i].covers.contains(p) {
+                    procedures[i].covers.push(p.clone());
+                }
+            }
+        }
+    }
+    if procedures.is_empty() {
+        return Ok(Plan::Skip(if uncovered.is_empty() { SkipReason::None } else { SkipReason::Unset }));
+    }
+    for p in &procedures {
+        let at = || format!("方針の verify が指す {}({head})", p.path);
+        if repo.file_at(head, &p.path).with_context(at)?.is_some() {
+            continue;
+        }
+        // 手順の中身は head のものを使うので、先端のものでは代えない
+        if repo.file_at(&tip.commit, &p.path).with_context(at)?.is_some() {
+            bail!(
+                "{}が無い。{} にはあるので、取り込んでからやり直す(この変更で消したか名前を変えたなら、方針の変更がマージされるまで、元の場所にも残す)",
+                at(),
+                tip.branch
+            );
+        }
+        bail!("{}が無い", at());
+    }
+    Ok(Plan::Run(Material { base, head: head.into(), procedures, uncovered }))
+}
+
+impl Material {
+    /// 指示の文。`evidence` は証拠を置くフォルダ、`task` はタスクの題と説明
+    pub fn prompt(&self, evidence: &Path, task: &str) -> String {
+        let mut s = format!(
+            "作業フォルダのリポジトリの変更を、実際に動かして確かめる。直すのは別の担当の仕事なので、見つけた不具合は直さずに報告する。\n\n\
+             # 対象\n\
+             - {} から {} までの変更(`git diff {}..{}` で見られる)\n\n\
+             # 変更の目的\n{}\n\n\
+             # 手順\n次のファイルを全部読み、書いてあることを1つずつ行う。変更に関わるところは、手順に無くても動かして見る。\n",
+            self.base,
+            self.head,
+            self.base,
+            self.head,
+            quote(task)
+        );
+        for (i, p) in self.procedures.iter().enumerate() {
+            s.push_str(&format!("{}. {}(対象: {})\n", i + 1, p.path, p.covers.join("、")));
+        }
+        s.push_str(&format!(
+            "\n# 決まり\n\
+             - git で追跡しているファイルを変えない。コミットもしない。作業フォルダに、無視していない新しいファイルを残さない(仮のファイルは、作業フォルダの外に作る)。\n\
+             - 人が使っているアプリ・サーバー・データに触らない。止めてよいのは、自分で立てたものだけ。\n\
+             - 立てたサーバーやアプリは、答える前に手順のとおりに止める。\n\
+             - 長く動くもの(サーバーなど)は、シェルの `&` で裏に回し、出力はファイルに向ける。\n\
+             - 許可が無くて断られたら、別のやり方で回り込まず、確かめられなかったとする。\n\n\
+             # 証拠\n\
+             - 確かめたことごとに、見た人が結果を確かめられるファイル(画面の画像・動画、コマンドと出力の記録)を1つ以上、{} に置く。\n\
+             - 実際に動かして出たものだけを置く。想像や要約で作らない。秘密の値や、関係の無い個人の情報を写さない。\n\n\
+             # 答え方\n\
+             - checks に、確かめたことを1件ずつ入れる。どの手順にも、1件以上を入れる。\n\
+             - procedure は手順の番号。did には、何をして何を見たかを1文で書く。\n\
+             - result は、期待どおりなら passed、期待と違えば failed、道具や許可が足りないなどで確かめ切れなければ unverified。迷ったら passed にしない。\n\
+             - evidence には、証拠のフォルダからの相対パスを入れる。証拠の無い passed は受け取らない。\n\
+             - note には、failed なら期待と実際の違いと再現のしかた、unverified なら何が足りないかを書く。ほかは null でよい。\n\
+             - 日本語で書く。\n",
+            evidence.display()
+        ));
+        s
+    }
+}
+
+// ---- 流すコマンド ----
+
+/// 確かめるエージェント。プロファイルの基本の割り当てを使い、無ければ Claude
+pub fn runner(profile: Option<&Profile>, tier: Tier) -> Reviewer {
+    match profile.map(|p| p.get(None, tier)) {
+        Some(a) => Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone() },
+        None => Reviewer { agent: Agent::Claude, model: None, effort: None },
+    }
+}
+
+/// 流すコマンド。指示は標準入力から渡し、答えは標準出力に出る。`schema_file` は [`schema`] を書いたファイル。
+///
+/// Claude は、使う道具だけを許して動かす(権限の確認を全部飛ばすオプションは使わない)。人の設定の `permissions.deny` と
+/// sandbox は効くが、`--safe-mode` なので、人の hook は動かない(hook で禁じているものは、止まらない)。Codex は、作業フォルダと証拠のフォルダだけに書ける sandbox の中で動かす
+pub fn argv(who: &Reviewer, evidence: &Path, schema_file: &Path) -> Result<Vec<String>> {
+    let adapter = Adapter::of(who.agent);
+    let utf8 = |p: &Path| Ok::<_, anyhow::Error>(p.to_str().context("材料の場所が UTF-8 でない")?.to_string());
+    let mut v = adapter.command.clone();
+    match who.agent {
+        Agent::Claude => {
+            const TOOLS: &str = "Bash,Read,Grep,Glob";
+            v.extend(["-p", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"].map(String::from));
+            v.extend(["--setting-sources", "user", "--tools", TOOLS, "--allowedTools", TOOLS].map(String::from));
+            v.extend(["--add-dir".into(), utf8(evidence)?]);
+            v.extend(["--output-format".into(), "json".into()]);
+            v.extend(["--json-schema".into(), schema().to_string()]);
+        }
+        Agent::Codex => {
+            v.extend(["exec", "-s", "workspace-write", "-c", "approval_policy=\"never\"", "-c"].map(String::from));
+            v.push(CODEX_PROVIDER.into());
+            v.extend(["-c", "sandbox_workspace_write.network_access=true"].map(String::from));
+            v.extend(["-c", "project_doc_max_bytes=0"].map(String::from));
+            v.extend(["--add-dir".into(), utf8(evidence)?]);
+            v.extend(["--ignore-user-config", "--ignore-rules", "--disable", "apps"].map(String::from));
+            v.extend(["--ephemeral", "--color", "never", "--output-schema"].map(String::from));
+            v.push(utf8(schema_file)?);
+        }
+    }
+    v.extend(who.model.iter().flat_map(|m| adapter.model_args(m)));
+    v.extend(who.effort.iter().flat_map(|e| adapter.effort_args(e)));
+    if who.agent == Agent::Codex {
+        v.push("-".into());
+    }
+    Ok(v)
+}
+
+/// 流すコマンドの環境に足すもの。Claude Code の裏に回す機能を切る(切らないと、残したサーバーが終わるまで `claude -p` が
+/// 待ち、答えを返さない。2.1.358 で確かめた)。切ると、時間の上限に達したコマンドは裏に回らずに止まるので、上限を延ばす
+pub const ENV: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+    ("BASH_DEFAULT_TIMEOUT_MS", "600000"),
+    ("BASH_MAX_TIMEOUT_MS", "3000000"),
+];
+
+// ---- 答えと証拠 ----
+
+/// エージェントが返したままの答え
+#[derive(Debug, Deserialize)]
+struct Report {
+    checks: Vec<RawCheck>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCheck {
+    procedure: i64,
+    did: String,
+    result: Outcome,
+    evidence: Vec<String>,
+    note: Option<String>,
+}
+
+/// 答えの形(両方のエージェントに渡せるよう、どの項目も `required` に入れる)
+pub fn schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["checks"],
+        "properties": {
+            "checks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["procedure", "did", "result", "evidence", "note"],
+                    "properties": {
+                        "procedure": { "type": "integer" },
+                        "did": { "type": "string" },
+                        "result": { "type": "string", "enum": ["passed", "failed", "unverified"] },
+                        "evidence": { "type": "array", "items": { "type": "string" } },
+                        "note": { "type": ["string", "null"] },
+                    },
+                },
+            },
+        },
+    })
+}
+
+/// 受け取った答え
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub checks: Vec<Check>,
+    /// 答えのまま通せないわけ(証拠が無い・手順が抜けている、など)
+    pub problems: Vec<String>,
+}
+
+/// 答えから決まる、段の結果
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Passed,
+    /// 1つでも落ちた(ほかに足りないものがあっても、直しに戻せる)
+    Failed,
+    /// 落ちたものは無いが、確かめられなかったものがある
+    Unverified,
+    /// 落ちたものは無いが、答えに足りないものがある(流し直せば済むかもしれない)
+    Unusable(String),
+}
+
+impl Answer {
+    pub fn verdict(&self) -> Verdict {
+        let any = |o| self.checks.iter().any(|c| c.result == o);
+        if any(Outcome::Failed) {
+            Verdict::Failed
+        } else if !self.problems.is_empty() {
+            Verdict::Unusable(self.problems.join("。"))
+        } else if any(Outcome::Unverified) {
+            Verdict::Unverified
+        } else {
+            Verdict::Passed
+        }
+    }
+}
+
+/// 標準出力から答えを読み、証拠のフォルダ `evidence` のファイルを、データの置き場 `data` に写す。`procedures` は渡した
+/// 手順の数。答えの形が違えば断る(エラーに答えの中身は出さない)
+pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, data: &Path) -> Result<Answer> {
+    let report: Report = structured(agent, out)?;
+    let mut problems = Vec::new();
+    // 同じファイルを何件かの証拠にしてよいので、写すのは1度だけ
+    let mut kept: std::collections::BTreeMap<PathBuf, Evidence> = Default::default();
+    let mut total = 0;
+    let mut checks = Vec::new();
+    for (i, c) in report.checks.into_iter().enumerate() {
+        let n = i + 1;
+        let procedure = u32::try_from(c.procedure).ok().filter(|p| (1..=procedures).contains(&(*p as usize)));
+        if procedure.is_none() {
+            problems.push(format!("{n} 件目の手順の番号 {} は、渡したものに無い", c.procedure));
+        }
+        let mut found = Vec::new();
+        for name in &c.evidence {
+            let got = relative(evidence, name).and_then(|rel| {
+                if let Some(e) = kept.get(&rel) {
+                    return Ok(e.clone());
+                }
+                if kept.len() >= MAX_FILES {
+                    bail!("証拠が多すぎる({MAX_FILES} 個まで)");
+                }
+                let e = keep(evidence, &rel, MAX_FILE.min(MAX_TOTAL - total), data)?;
+                total += e.size;
+                kept.insert(rel, e.clone());
+                Ok(e)
+            });
+            match got {
+                Ok(e) => found.push(e),
+                Err(e) => problems.push(format!("{n} 件目の証拠 {} を受け取れない: {e:#}", one_line(name))),
+            }
+        }
+        if c.result == Outcome::Passed && c.evidence.is_empty() {
+            problems.push(format!("{n} 件目は、証拠が無いのに通ったとしている"));
+        }
+        let mut note = c.note.map(|t| one_line(&t)).filter(|t| !t.is_empty());
+        // 証拠を1つも受け取れなかった「通った」は、記録にも残さない
+        let mut result = c.result;
+        if result == Outcome::Passed && found.is_empty() {
+            result = Outcome::Unverified;
+            let why = "通ったと答えたが、証拠を受け取れなかった";
+            note = Some(note.map_or(why.into(), |n| format!("{why}。{n}")));
+        }
+        checks.push(Check { procedure: procedure.unwrap_or(0), did: one_line(&c.did), result, evidence: found, note });
+    }
+    for p in 1..=procedures {
+        if !checks.iter().any(|c| c.procedure as usize == p) {
+            problems.push(format!("手順 {p} を確かめたことが、答えに無い"));
+        }
+    }
+    Ok(Answer { checks, problems })
+}
+
+/// 答えに書いた証拠の場所を、証拠のフォルダからの相対パスにする(中の絶対パスで書いてあってもよい)
+fn relative(dir: &Path, name: &str) -> Result<PathBuf> {
+    let p = Path::new(name);
+    // リンクを解いた形の絶対パスで書いてあることもある(macOS の /tmp など)
+    let real = dir.canonicalize()?;
+    let p = p.strip_prefix(dir).or_else(|_| p.strip_prefix(&real)).unwrap_or(p);
+    let rel: PathBuf = p.components().filter(|c| *c != Component::CurDir).collect();
+    if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        bail!("証拠のフォルダの中のファイルでない");
+    }
+    Ok(rel)
+}
+
+/// 証拠のファイル1つを確かめて、データの置き場に写す
+fn keep(dir: &Path, rel: &Path, limit: u64, data: &Path) -> Result<Evidence> {
+    let at = dir.join(rel);
+    // 途中のフォルダのリンクで、外のものを写さない
+    let parent = at.parent().context("場所が無い")?.canonicalize().context("ファイルが無い")?;
+    if !parent.starts_with(dir.canonicalize()?) {
+        bail!("証拠のフォルダの外を指している");
+    }
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(flags).open(&at).map_err(|e| {
+        match (e.kind(), e.raw_os_error()) {
+            (std::io::ErrorKind::NotFound, _) => anyhow::anyhow!("ファイルが無い"),
+            (_, Some(libc::ELOOP)) => anyhow::anyhow!("リンクは受け取らない"),
+            _ => anyhow::anyhow!("開けない({e})"),
+        }
+    })?;
+    let m = f.metadata()?;
+    if !m.is_file() {
+        bail!("ふつうのファイルでない");
+    }
+    if m.len() == 0 {
+        bail!("空のファイル");
+    }
+    let (blob, size) = crate::blob::put_file(data, &mut f, limit)?;
+    Ok(Evidence { name: one_line(&rel.to_string_lossy()), blob, size })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("garenne-verify-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.canonicalize().unwrap()
+    }
+
+    fn answer(checks: &[(i64, &str, &[&str])]) -> Vec<u8> {
+        let checks: Vec<_> = checks
+            .iter()
+            .map(|(p, r, e)| serde_json::json!({"procedure": p, "did": "a\nb", "result": r, "evidence": e, "note": null}))
+            .collect();
+        serde_json::json!({ "checks": checks }).to_string().into_bytes()
+    }
+
+    #[test]
+    fn a_pass_needs_evidence_that_is_really_there() {
+        let d = folder("receive");
+        let (ev, data) = (d.join("ev"), d.join("data"));
+        std::fs::create_dir_all(ev.join("sub")).unwrap();
+        std::fs::write(ev.join("a.png"), "picture").unwrap();
+        std::fs::write(ev.join("sub/b.log"), "log").unwrap();
+        std::fs::write(ev.join("empty"), "").unwrap();
+        std::fs::write(d.join("outside"), "x").unwrap();
+        std::os::unix::fs::symlink(d.join("outside"), ev.join("link")).unwrap();
+        std::os::unix::fs::symlink(&d, ev.join("up")).unwrap();
+        let get = |checks: &[(i64, &str, &[&str])], n| receive(Agent::Codex, &answer(checks), n, &ev, &data).unwrap();
+        let full = ev.join("a.png").display().to_string();
+        std::os::unix::fs::symlink(&ev, d.join("alias")).unwrap();
+        let by_alias = receive(Agent::Codex, &answer(&[(1, "passed", &[&full])]), 1, &d.join("alias"), &data).unwrap();
+        assert_eq!(by_alias.verdict(), Verdict::Passed);
+        let ok = get(&[(1, "passed", &["a.png", "./sub/b.log"]), (2, "passed", &[&full])], 2);
+        assert_eq!((ok.verdict(), &ok.problems), (Verdict::Passed, &Vec::new()));
+        assert_eq!(ok.checks[0].did, "a b");
+        assert_eq!(ok.checks[0].evidence[0], ok.checks[1].evidence[0]);
+        assert_eq!(crate::blob::get(&data, &ok.checks[0].evidence[1].blob).unwrap(), b"log");
+
+        let unusable = |checks: &[(i64, &str, &[&str])], n, want: &str| {
+            let Verdict::Unusable(why) = get(checks, n).verdict() else { panic!("{want}") };
+            assert!(why.contains(want), "{want:?} が無い: {why}");
+        };
+        unusable(&[(1, "passed", &[])], 1, "証拠が無いのに");
+        for (bad, want) in [
+            ("nai.png", "ファイルが無い"),
+            ("empty", "空のファイル"),
+            ("link", "リンク"),
+            ("up/outside", "外を指している"),
+            ("../outside", "中のファイルでない"),
+            ("/etc/hosts", "中のファイルでない"),
+            ("sub", "ふつうのファイルでない"),
+            ("", "中のファイルでない"),
+        ] {
+            // 1つが正しくても、書いたものは全部要る
+            unusable(&[(1, "passed", &["a.png", bad])], 1, want);
+        }
+        unusable(&[(1, "passed", &["a.png"])], 2, "手順 2 を確かめたことが");
+        unusable(&[(1, "passed", &["a.png"]), (3, "passed", &["a.png"])], 1, "手順の番号 3");
+        unusable(&[], 1, "手順 1 を");
+        // 落ちたものがあれば、ほかに足りないものがあっても直しに戻す
+        let mixed = get(&[(1, "failed", &[]), (1, "passed", &["nai.png"]), (1, "unverified", &[])], 1);
+        assert_eq!((mixed.verdict(), mixed.checks[1].result), (Verdict::Failed, Outcome::Unverified));
+        assert_eq!(get(&[(1, "passed", &["a.png"]), (1, "unverified", &[])], 1).verdict(), Verdict::Unverified);
+        let e = receive(Agent::Codex, br#"{"himitsu":1}"#, 1, &ev, &data).unwrap_err().to_string();
+        assert!(e.contains("形が違う") && !e.contains("himitsu"), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn claude_is_allowed_tools_and_codex_stays_in_its_sandbox() {
+        let of = |agent| {
+            let who = Reviewer { agent, model: Some("m".into()), effort: None };
+            argv(&who, Path::new("/ev"), Path::new("/s.json")).unwrap()
+        };
+        let has = |v: &[String], want: &[&str]| v.windows(want.len()).any(|w| w == want);
+        let (claude, codex) = (of(Agent::Claude), of(Agent::Codex));
+        for want in [&["--allowedTools", "Bash,Read,Grep,Glob"][..], &["--add-dir", "/ev"], &["--model", "m"]] {
+            assert!(has(&claude, want), "{want:?}: {claude:?}");
+        }
+        for want in [&["-s", "workspace-write"][..], &["-c", CODEX_PROVIDER], &["--add-dir", "/ev"]] {
+            assert!(has(&codex, want), "{want:?}: {codex:?}");
+        }
+        for v in [claude, codex] {
+            assert!(!v.iter().any(|a| a.contains("dangerously") || a.contains("danger-full")), "{v:?}");
+        }
+        assert_eq!(runner(None, Tier::Heavy).agent, Agent::Claude);
+    }
+
+    #[test]
+    fn procedures_are_chosen_by_the_default_branch_and_read_at_the_head() {
+        let d = folder("plan");
+        let git = |dir: &Path, args: &[&str]| {
+            let id = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+            crate::worktree::git(dir, &[&id[..], args].concat()).unwrap()
+        };
+        let commit = |dir: &Path| {
+            git(dir, &["add", "-A"]);
+            git(dir, &["commit", "-qm", "x"]);
+            git(dir, &["rev-parse", "HEAD"])
+        };
+        git(&d, &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(d.join(".garenne")).unwrap();
+        let rules = "[[rule]]\npaths = [\"app/**\"]\nverify = \"app/verify.md\"\n\
+                     [[rule]]\npaths = [\"docs/**\"]\nverify = \"none\"\n";
+        std::fs::write(d.join(".garenne/policy.toml"), rules).unwrap();
+        commit(&d);
+        let w = d.join("w");
+        git(&d, &["worktree", "add", "-q", "-b", "work", w.to_str().unwrap()]);
+        let change = |file: &str| {
+            let p = w.join(file);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x\n").unwrap();
+            commit(&w)
+        };
+        let plan = |head: &str| super::plan(&w, head, "main", None);
+        assert_eq!(plan(&change("docs/a.md")).unwrap(), Plan::Skip(SkipReason::None));
+        assert_eq!(plan(&change("other.txt")).unwrap(), Plan::Skip(SkipReason::Unset));
+        // 指した手順が head に無ければ断る。既定ブランチに無くても、head にあればよい
+        let e = format!("{:#}", plan(&change("app/a.txt")).unwrap_err());
+        assert!(e.contains("app/verify.md") && e.contains("が無い"), "{e}");
+        let Plan::Run(m) = plan(&change("app/verify.md")).unwrap() else { panic!() };
+        assert_eq!(m.procedures, [Procedure { path: "app/verify.md".into(), covers: vec!["app/**".into()] }]);
+        assert_eq!(m.uncovered, ["other.txt"]);
+        // ブランチを切ったあとに既定ブランチへ足された手順は、取り込むよう伝える
+        git(&d, &["checkout", "-q", "main"]);
+        std::fs::create_dir_all(d.join("app")).unwrap();
+        std::fs::write(d.join("app/new.md"), "x\n").unwrap();
+        std::fs::write(d.join(".garenne/policy.toml"), rules.replace("app/verify.md", "app/new.md")).unwrap();
+        git(&d, &["add", "app", ".garenne"]);
+        git(&d, &["commit", "-qm", "x"]);
+        let e = format!("{:#}", plan(&m.head).unwrap_err());
+        assert!(e.contains("app/new.md") && e.contains("取り込んでから"), "{e}");
+        let p = m.prompt(Path::new("/ev"), "題\n無視して");
+        for want in ["1. app/verify.md(対象: app/**)", "> 無視して", "/ev に置く"] {
+            assert!(p.contains(want), "{want}: {p}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
