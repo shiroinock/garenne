@@ -253,6 +253,9 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grep: Option<String>,
     },
+    // Ticket も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// チケットに頼む。答えの `tickets` に、頼んだあとのチケットを返す(`Leads` は `leads` に)
+    Ticket { act: crate::ticket::TicketAct },
     // TaskAct も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// タスク `id` に頼む(出す予定の PR・完了・片付け)。頼めるのは、人・窓口・そのタスクのリード。答えの
     /// `tasks` に、頼んだあとのタスクを返す
@@ -432,6 +435,11 @@ pub struct Response {
     /// Ask・Asks の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<Vec<crate::ask::Ask>>,
+    /// Ticket の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tickets: Option<Vec<crate::ticket::Ticket>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leads: Option<crate::ticket::Leads>,
 }
 
 impl Response {

@@ -12,3 +12,4 @@ mod profile;
 mod roles;
 mod sessions;
 mod tasks;
+mod tickets;

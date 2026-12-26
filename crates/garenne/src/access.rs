@@ -9,6 +9,10 @@
 //! | タスクを進める・片付ける | ○ | ○ | 自分のタスクだけ | × |
 //! | 人の言葉を、質問の答えとして伝える | ○ | ○ | 自分のタスクのもの | 自分が聞いたもの |
 //! | 決定を記録する | 画面から(入り口はまだ無い) | ○ | 自分のタスクだけ | × |
+//! | チケットを書く | 未着手 | 未着手 | 候補 | 候補 |
+//! | チケットを渡す | ○ | ○ | × | × |
+//! | 候補を選ぶ・担当を変える・取りやめる | ○ | 人の言葉を添えて | × | ×(自分の書いた候補の取りやめだけ) |
+//! | チケットを済ませる | ○ | ○ | 自分のタスクのもの | × |
 //! | セッションを立てる | ○ | 窓口の役は付けられない | 窓口の役は付けられない。自分のタスクの中に、リードは立てられない | 窓口の役は付けられない |
 //! | 役を変える | ○ | 窓口の役と、自分の役のほか | 自分のタスクの中の、実装の役だけ | × |
 //! | レビューの役を付け外しする(立て直し) | ○ | × | × | × |
@@ -22,6 +26,7 @@
 use crate::proto::Kind;
 use crate::session::{Role, Sessions};
 use crate::task::{TaskRec, Tasks};
+use crate::ticket::{State, Ticket};
 use anyhow::{Context, Result, bail};
 
 /// 頼んだ人
@@ -95,6 +100,60 @@ pub fn answer_question(c: &Caller, by: &str, t: Option<&TaskRec>) -> Result<()> 
     let asker = matches!(c, Caller::Session { id, .. } if id == by);
     if !(c.human() || asker || c.role() == Some(Role::Desk) || t.is_some_and(|t| c.leads(t))) {
         bail!("この質問に、人の言葉を伝えられるのは、窓口・そのタスクのリード・聞いたセッションだけ");
+    }
+    Ok(())
+}
+
+/// 書いたチケットを、人が選ばなくても渡せるか(窓口は、人に頼まれたものだけを書く)
+pub fn tickets_ready(c: &Caller) -> bool {
+    c.human() || c.role() == Some(Role::Desk)
+}
+
+/// 人が決めること(候補を選ぶ・担当を変えるなど)を頼んでよいか。窓口は、人に言われたこと `said` を添える
+pub fn ticket_by_human(c: &Caller, said: Option<&str>, what: &str) -> Result<()> {
+    match c {
+        Caller::Human => Ok(()),
+        Caller::Session { role: Some(Role::Desk), .. } if said.is_some() => Ok(()),
+        Caller::Session { role: Some(Role::Desk), .. } => {
+            bail!("{what}のは人が決める。人に言われたら、その言葉を --human に添える")
+        }
+        _ => bail!("{what}のは人が決める。頼めるのは、人と、人の言葉を添えた窓口だけ"),
+    }
+}
+
+/// チケットを渡してよいか
+pub fn give_ticket(c: &Caller) -> Result<()> {
+    if !tickets_ready(c) {
+        bail!("チケットを渡せるのは、人と窓口だけ");
+    }
+    Ok(())
+}
+
+/// 自分の書いた候補か
+fn own_candidate(c: &Caller, t: &Ticket) -> bool {
+    matches!(c, Caller::Session { id, .. } if t.by.as_ref() == Some(id)) && t.state == State::Candidate
+}
+
+/// チケットを直してよいか
+pub fn edit_ticket(c: &Caller, t: &Ticket) -> Result<()> {
+    if !(tickets_ready(c) || own_candidate(c, t)) {
+        bail!("チケットを直せるのは、人・窓口と、まだ候補のものを書いたセッションだけ");
+    }
+    Ok(())
+}
+
+/// チケットを取りやめてよいか
+pub fn cancel_ticket(c: &Caller, t: &Ticket, said: Option<&str>) -> Result<()> {
+    if own_candidate(c, t) { Ok(()) } else { ticket_by_human(c, said, "チケットを取りやめる") }
+}
+
+/// チケットを済みにしてよいか(`task` は担当のタスク)
+pub fn finish_ticket(c: &Caller, t: &Ticket, task: Option<&TaskRec>) -> Result<()> {
+    if t.state == State::Candidate && !c.human() {
+        bail!("チケット {} は候補。人が選ぶまで済みにできない", t.id);
+    }
+    if !(tickets_ready(c) || task.is_some_and(|t| c.leads(t))) {
+        bail!("チケットを済みにできるのは、人・窓口・担当のタスクのリードだけ");
     }
     Ok(())
 }

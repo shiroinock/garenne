@@ -1,0 +1,385 @@
+//! チケットへの頼み:書く・直す・選ぶ・渡す・済ませる・渡す先を決める材料を集める。
+
+use super::*;
+use crate::ticket::{Assignee, ChangedFile, Held, LeadView, Leads, Move, OpenPr, State, Ticket, TicketAct, Tickets};
+
+async fn with_tickets<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut Tickets) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || f(&mut c.tickets.lock().unwrap_or_else(|e| e.into_inner()))).await?
+}
+
+pub(super) async fn ticket_op(core: &Arc<Core>, act: TicketAct, from: Option<String>) -> Result<Response> {
+    let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
+    // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
+    let _one = match act {
+        TicketAct::List | TicketAct::Leads => None,
+        _ => Some(core.giving.lock().await),
+    };
+    // 役は、待ったあとに見る(待つあいだに、窓口から外れたかもしれないので)
+    let who = caller(core, &from).await?;
+    match act {
+        TicketAct::List => {
+            let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
+            Ok(Response { ok: true, tickets: Some(all), ..Default::default() })
+        }
+        TicketAct::Leads => Ok(Response { ok: true, leads: Some(leads(core).await?), ..Default::default() }),
+        TicketAct::Add { title, body, cwd, priority, after } => {
+            let title = check_title(&title, "チケットの題")?;
+            if !Path::new(&cwd).is_absolute() {
+                bail!("作業フォルダが絶対パスでない: {cwd}");
+            }
+            let repo = tokio::task::spawn_blocking(move || crate::worktree::Repo::find(Path::new(&cwd))).await??;
+            let state = if access::tickets_ready(&who) { State::Todo } else { State::Candidate };
+            let t = Ticket {
+                id: String::new(),
+                title,
+                body,
+                repo: repo.top.to_string_lossy().into_owned(),
+                priority,
+                after,
+                by: from,
+                state,
+                created_ms: 0,
+                moves: Vec::new(),
+            };
+            with_tickets(core, move |ts| ts.add(t)).await.map(one)
+        }
+        TicketAct::Edit { id, mut edit } => {
+            edit.title = edit.title.map(|t| check_title(&t, "チケットの題")).transpose()?;
+            let t = with_tickets(core, move |ts| {
+                access::edit_ticket(&who, ts.get(&id)?)?;
+                ts.edit(&id, edit)
+            })
+            .await?;
+            tell_holder(
+                core,
+                &t,
+                &from,
+                &format!("チケット {} が書き直された。`garenne ticket show {}` で読む。", t.id, t.id),
+            )
+            .await;
+            Ok(one(t))
+        }
+        TicketAct::Pick { id, said } => {
+            let said = crate::ask::check_note(said)?;
+            access::ticket_by_human(&who, said.as_deref(), "チケットを未着手にする")?;
+            let old = get(core, &id).await?;
+            if old.state == State::Todo {
+                bail!("チケット {id} は、もう未着手");
+            }
+            let t = shift(core, &id, moved(State::Todo, &from, None, said)).await?;
+            tell_holder(
+                core,
+                &old,
+                &from,
+                &format!("チケット {id} の担当から外れた。手を付けていれば、止めて様子を伝える。"),
+            )
+            .await;
+            Ok(one(t))
+        }
+        TicketAct::Done { id } => {
+            let old = get(core, &id).await?;
+            let task = match old.assignee().map(|a| a.task.clone()) {
+                Some(a) => with_tasks(core, move |t| Ok(t.get(&a).cloned())).await?,
+                None => None,
+            };
+            access::finish_ticket(&who, &old, task.as_ref())?;
+            if old.state.closed() {
+                bail!("チケット {id} は、もう{}", old.state.label());
+            }
+            shift(core, &id, moved(State::Done, &from, None, None)).await.map(one)
+        }
+        TicketAct::Cancel { id, said } => {
+            let said = crate::ask::check_note(said)?;
+            let old = get(core, &id).await?;
+            access::cancel_ticket(&who, &old, said.as_deref())?;
+            if old.state.closed() {
+                bail!("チケット {id} は、もう{}", old.state.label());
+            }
+            let t = shift(core, &id, moved(State::Cancelled, &from, None, said)).await?;
+            tell_holder(
+                core,
+                &old,
+                &from,
+                &format!("チケット {id} は取りやめになった。手を付けていれば、止めて様子を伝える。"),
+            )
+            .await;
+            Ok(one(t))
+        }
+        TicketAct::Give { id, task, why, said } => {
+            let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
+            let old = givable(core, &who, &id, said.as_deref()).await?;
+            if old.assignee().is_some_and(|a| a.task == task) {
+                bail!("チケット {id} は、もうタスク {task} が抱えている");
+            }
+            let t = open_task(core, &task).await?;
+            if t.repo != old.repo {
+                bail!("チケット {id} のリポジトリ({})と、タスク {task} のリポジトリ({})が違う", old.repo, t.repo);
+            }
+            if t.done {
+                bail!("タスク {task} はもう完了と決めてあり、PR を足せないので、続けて頼めない");
+            }
+            let Some(lead) = contact_lead(core, &t).await else {
+                bail!("タスク {task} のリードが動いていないので、続けて頼めない");
+            };
+            // 先に記録する(届いたのに、誰の担当でもないままにしないように)。届けられなければ、元に戻す
+            let to = Assignee { task: task.clone(), lead: Some(lead.clone()), added: true };
+            let mut m = moved(State::Assigned, &from, Some(why.clone()), said);
+            m.assignee = Some(to);
+            let t = shift(core, &id, m).await?;
+            let body = format!(
+                "{}\n今の仕事の切りがよいところで始める。PR を出すなら `garenne task pr plan` で予定に足す。",
+                brief(&t, &why)
+            );
+            if let Err(e) = send_as(core, &from, &lead, body).await {
+                let why = Some("リードに知らせられなかった".into());
+                let mut m = moved(old.state, &Some(crate::TASK_SENDER.into()), why, None);
+                m.assignee = old.assignee().cloned();
+                shift(core, &id, m).await?;
+                return Err(e.context(format!("{lead} に知らせられないので、チケット {id} は渡していない")));
+            }
+            tell_holder(
+                core,
+                &old,
+                &from,
+                &format!("チケット {id} は、タスク {task} に移った。手を付けていれば、止めて様子を伝える。"),
+            )
+            .await;
+            Ok(Response { session: Some(lead), ..one(t) })
+        }
+        TicketAct::Start { id, why, said, base, name, agent, model, effort, env, cols, rows } => {
+            let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
+            let old = givable(core, &who, &id, said.as_deref()).await?;
+            let (max, running) = (crate::ticket::max_leads()?, running_leads(core).await?);
+            // 担当を変えてよいという言葉は、人数を増やしてよいという言葉ではない
+            if running >= max && old.state == State::Assigned {
+                bail!(
+                    "動いているリードが {running} 人いて、上限({max} 人)に達している。人が増やしてよいと言ったら、先に \
+                     `garenne ticket pick {id}` で担当を外し、その言葉を --human に添えて、もう一度頼む"
+                );
+            }
+            if running >= max && said.is_none() {
+                bail!(
+                    "動いているリードが {running} 人いて、上限({max} 人)に達している。今いるリードに続けて頼む(`garenne ticket give`)か、\
+                     空くのを待つ。人が増やしてよいと言ったら、その言葉を --human に添える"
+                );
+            }
+            let op = Op::TaskNew {
+                title: old.title.clone(),
+                body: Some(brief(&old, &why)),
+                cwd: old.repo.clone(),
+                base,
+                name,
+                agent,
+                model,
+                effort,
+                env,
+                cols,
+                rows,
+            };
+            let res = task_new(core, op, from.clone()).await?;
+            let task = res.tasks.as_ref().and_then(|v| v.first()).context("タスクが返らなかった")?.id.clone();
+            let mut m = moved(State::Assigned, &from, Some(why), said);
+            m.assignee = Some(Assignee { task: task.clone(), lead: res.session.clone(), added: false });
+            let t = shift(core, &id, m)
+                .await
+                .with_context(|| format!("タスク {task} は立てたが、チケット {id} の担当を記録できない"))?;
+            tell_holder(
+                core,
+                &old,
+                &from,
+                &format!("チケット {id} は、タスク {task} に移った。手を付けていれば、止めて様子を伝える。"),
+            )
+            .await;
+            Ok(Response { tickets: Some(vec![t]), ..res })
+        }
+    }
+}
+
+async fn get(core: &Arc<Core>, id: &str) -> Result<Ticket> {
+    let id = id.to_string();
+    with_tickets(core, move |t| t.get(&id).cloned()).await
+}
+
+async fn shift(core: &Arc<Core>, id: &str, m: Move) -> Result<Ticket> {
+    let id = id.to_string();
+    with_tickets(core, move |t| t.shift(&id, m)).await
+}
+
+fn moved(to: State, by: &Option<String>, why: Option<String>, said: Option<String>) -> Move {
+    Move { to, by: by.clone(), why, said, assignee: None, at_ms: 0 }
+}
+
+fn reason(why: String) -> Result<String> {
+    crate::ask::check_note(Some(why))?.context("渡す先を選んだ理由を、1行で書く(--why)")
+}
+
+/// 渡してよいチケットか
+async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<&str>) -> Result<Ticket> {
+    access::give_ticket(who)?;
+    let i = id.to_string();
+    let (t, waiting) = with_tickets(core, move |ts| {
+        let t = ts.get(&i)?;
+        Ok((t.clone(), ts.waiting(t)))
+    })
+    .await?;
+    match t.state {
+        State::Todo => {}
+        State::Assigned => access::ticket_by_human(who, said, "担当を変える")?,
+        State::Candidate => bail!("チケット {id} は候補。人が選ぶ(`garenne ticket pick`)まで渡せない"),
+        State::Done | State::Cancelled => bail!("チケット {id} は、もう{}", t.state.label()),
+    }
+    if !waiting.is_empty() {
+        bail!("チケット {id} の前に済ませるものが残っている: {}", waiting.join("・"));
+    }
+    Ok(t)
+}
+
+/// リードに渡す文
+fn brief(t: &Ticket, why: &str) -> String {
+    let mut s = format!("チケット {}「{}」を頼む(優先度 {})。\n選んだ理由: {why}\n", t.id, t.title, t.priority.label());
+    if let Some(b) = &t.body {
+        s.push_str(&format!("\n{b}\n"));
+    }
+    s.push_str(&format!("\nこのチケットが済んだら `garenne ticket done {}` で伝える。", t.id));
+    s
+}
+
+/// 頼んだ人を送り手にして知らせる(本体からの知らせにすると、見張りが、読む前のタスクを片付けうるので)
+async fn send_as(core: &Arc<Core>, from: &Option<String>, to: &str, body: String) -> Result<()> {
+    let from = from.as_deref().unwrap_or(crate::HUMAN);
+    core_notify_as(core, from, to.into(), crate::proto::Kind::Info, body, None).await.map(drop)
+}
+
+/// 担当のリードが動いていて、頼んだ本人でなければ、チケットが変わったことを知らせる
+async fn tell_holder(core: &Arc<Core>, t: &Ticket, from: &Option<String>, body: &str) {
+    let Some(task) = t.assignee().map(|a| a.task.clone()) else { return };
+    let Ok(Some(task)) = with_tasks(core, move |ts| Ok(ts.get(&task).filter(|t| !t.closed).cloned())).await else {
+        return;
+    };
+    let Some(lead) = contact_lead(core, &task).await.filter(|l| Some(l) != from.as_ref()) else { return };
+    if let Err(e) = send_as(core, from, &lead, body.into()).await {
+        eprintln!("garenne: チケット {} のことを {lead} に知らせられない: {e:#}", t.id);
+    }
+}
+
+async fn open_tasks(core: &Arc<Core>) -> Result<Vec<crate::task::TaskRec>> {
+    let mut v = with_tasks(core, |t| Ok(t.all().filter(|t| !t.closed).cloned().collect::<Vec<_>>())).await?;
+    v.sort_by_key(|t| t.created_ms);
+    Ok(v)
+}
+
+async fn running_leads(core: &Arc<Core>) -> Result<u32> {
+    let mut n = 0;
+    for t in open_tasks(core).await? {
+        n += contact_lead(core, &t).await.is_some() as u32;
+    }
+    Ok(n)
+}
+
+/// 渡す先を決める材料を集める
+async fn leads(core: &Arc<Core>) -> Result<Leads> {
+    let max = crate::ticket::max_leads()?;
+    let mut tasks = Vec::new();
+    for t in open_tasks(core).await? {
+        let running = contact_lead(core, &t).await.is_some();
+        let (c, lead) = (core.clone(), t.lead.clone());
+        let (dir, start) = (t.worktree.clone(), t.start.clone());
+        let (unread, files) = tokio::task::spawn_blocking(move || {
+            let st = lead.and_then(|l| c.lock().status(&l).ok());
+            (st.map_or(0, |s| s.arrived - s.read - s.given), changed(Path::new(&dir), &start))
+        })
+        .await?;
+        let (files, files_error) = match files {
+            Ok(f) => (f, None),
+            Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+        };
+        let id = t.id.clone();
+        let tickets = with_tickets(core, move |ts| {
+            let held = |t: &Ticket| Held { id: t.id.clone(), title: t.title.clone(), priority: t.priority };
+            Ok(ts.held(&id).into_iter().map(held).collect())
+        })
+        .await?;
+        tasks.push(LeadView {
+            free: running && !task_busy(core, &t).await,
+            running,
+            unread,
+            tickets,
+            files,
+            files_error,
+            prs: t
+                .prs
+                .iter()
+                .filter(|p| p.state == crate::task::PrState::Open)
+                .filter_map(|p| Some(OpenPr { title: p.title.clone(), url: p.url.clone()? }))
+                .collect(),
+            task: t.id,
+            title: t.title,
+            repo: t.repo,
+            branch: t.branch,
+            lead: t.lead,
+        });
+    }
+    let ready = with_tickets(core, |t| Ok(t.ready().into_iter().cloned().collect())).await?;
+    Ok(Leads { max, running: tasks.iter().filter(|t| t.running).count() as u32, tasks, ready })
+}
+
+/// 分けた元 `start` から、ブランチで変えているファイル
+fn changed(dir: &Path, start: &str) -> Result<Vec<ChangedFile>> {
+    use crate::worktree::{changed_files, git, uncommitted_files};
+    let base = git(dir, &["merge-base", start, "HEAD"])?;
+    let mut all: std::collections::BTreeMap<String, (bool, bool)> = Default::default();
+    for f in changed_files(dir, &base, "HEAD")? {
+        all.entry(f.to_string_lossy().into_owned()).or_default().0 = true;
+    }
+    for f in uncommitted_files(dir)? {
+        all.entry(f.to_string_lossy().into_owned()).or_default().1 = true;
+    }
+    Ok(all.into_iter().map(|(path, (committed, uncommitted))| ChangedFile { path, committed, uncommitted }).collect())
+}
+
+/// 終わったタスクの担当のままのチケットを片付ける:そのチケットのために立てて、マージされた PR があるか完了と決めたタスク
+/// なら済み、ほか(取りやめた、あとから渡した、など)なら未着手に戻す
+pub(super) async fn settle_tickets(core: &Arc<Core>) {
+    let settle = async {
+        let held = with_tickets(core, |t| {
+            let held = |t: &&Ticket| t.assignee().map(|a| (t.id.clone(), a.task.clone(), a.added));
+            Ok(t.all().iter().filter_map(held).collect::<Vec<_>>())
+        })
+        .await?;
+        for (id, task, added) in held {
+            let tk = task.clone();
+            let Some(t) = with_tasks(core, move |t| Ok(t.get(&tk).filter(|t| t.closed).cloned())).await? else {
+                continue;
+            };
+            // あとから渡したものは、マージされた PR が渡す前の仕事のものかもしれないので、伝えられていなければ済みにしない
+            let finished = !added && (t.done || t.prs.iter().any(|p| p.state == crate::task::PrState::Merged));
+            let to = if finished { State::Done } else { State::Todo };
+            let why = format!("タスク {task} が終わった({})", t.closed_reason.as_deref().unwrap_or("-"));
+            let m = moved(to, &Some(crate::TASK_SENDER.into()), Some(why), None);
+            with_tickets(core, move |ts| {
+                // 調べるあいだに渡し直されていれば、触らない
+                if ts.get(&id)?.assignee().is_some_and(|a| a.task == task) {
+                    ts.shift(&id, m)?;
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = settle.await {
+        eprintln!("garenne: 終わったタスクのチケットを片付けられない: {e:#}");
+    }
+}
+
+/// タスクに、あとから渡して、まだ済んでいないチケットがあるか(前の PR がどれもマージ済みでも、本体が自分で片付けない)
+pub(super) async fn holds_added_ticket(core: &Arc<Core>, task: &str) -> bool {
+    let task = task.to_string();
+    with_tickets(core, move |t| Ok(t.held(&task).iter().any(|t| t.assignee().is_some_and(|a| a.added))))
+        .await
+        .unwrap_or(true)
+}

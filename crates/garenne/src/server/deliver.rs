@@ -195,6 +195,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Reply { .. }
         | Op::Asks
         | Op::Decisions { .. }
+        | Op::Ticket { .. }
         | Op::Start { .. }
         | Op::Sessions
         | Op::Stop { .. }

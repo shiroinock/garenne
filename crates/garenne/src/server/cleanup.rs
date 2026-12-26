@@ -222,6 +222,9 @@ pub(super) async fn clean_task(
     if auto && task_asking(core, &t).await {
         return Err(Transient("人の答えを待っている", String::new()).into());
     }
+    if auto && holds_added_ticket(core, id).await {
+        return Err(Transient("あとから渡したチケットが済んでいない", String::new()).into());
+    }
     // ここから先は途中でやめないので、残った変更などを調べているあいだに、呼び手の役が外されていないかも確かめる
     recheck_caller(core, &from, id).await?;
     // 止める(リードは、頼んだセッションでなければ最後。途中で断っても、リードのいないタスクを残さないように。
@@ -269,6 +272,7 @@ pub(super) async fn clean_task(
     let id2 = id.to_string();
     let rec = with_tasks(core, move |t| t.close(&id2, "片付けた")).await?;
     drop(slots);
+    settle_tickets(core).await;
     if let Some(me) = later {
         // 答えが呼び手に届いてから止める
         let c = core.clone();
