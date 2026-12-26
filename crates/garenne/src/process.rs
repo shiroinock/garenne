@@ -54,14 +54,294 @@ pub(crate) fn group_alive(pgid: u32) -> bool {
     })
 }
 
+/// 動いているプロセス(回収を待つだけのものは除く)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Running {
+    pid: u32,
+    parent: u32,
+    start: u64,
+}
+
+/// 今動いている、自分のユーザーのプロセス(500 個で 0.4 ミリ秒ほど)
+#[cfg(target_os = "macos")]
+fn running() -> Vec<Running> {
+    const PROC_UID_ONLY: u32 = 4;
+    const SZOMB: u32 = 5;
+    let uid = unsafe { libc::geteuid() };
+    let mut pids: Vec<libc::pid_t> = vec![0; 1024];
+    loop {
+        let size = std::mem::size_of_val(&pids[..]) as libc::c_int;
+        let n = unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, pids.as_mut_ptr().cast(), size) };
+        let n = usize::try_from(n).unwrap_or(0) / size_of::<libc::pid_t>();
+        // 一杯なら、入り切らなかったものがあるかもしれない
+        if n < pids.len() {
+            pids.truncate(n);
+            break;
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
+    let info = |pid: libc::pid_t| {
+        let mut i: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut i).cast(), size) };
+        (n == size && i.pbi_status != SZOMB).then(|| Running {
+            pid: i.pbi_pid,
+            parent: i.pbi_ppid,
+            start: i.pbi_start_tvsec * 1_000_000 + i.pbi_start_tvusec,
+        })
+    };
+    pids.into_iter().filter(|p| *p > 0).filter_map(info).collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn running() -> Vec<Running> {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let info = |e: std::fs::DirEntry| {
+        let pid = e.file_name().to_str()?.parse().ok()?;
+        let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+        // 名前(括弧の中)のあとは、様子・親の PID …。立った時刻は、そこから数えて 20 番目
+        let rest: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+        let dead = matches!(rest.first(), Some(&"Z") | Some(&"X") | None);
+        (!dead).then_some(Running { pid, parent: rest.get(1)?.parse().ok()?, start: rest.get(19)?.parse().ok()? })
+    };
+    dir.filter_map(|e| info(e.ok()?)).collect()
+}
+
+/// プロセスを立てたときの環境に `var`(`名前=値`)があるか。読めなければ偽(macOS の `/bin` などの標準のものは読めない)
+#[cfg(target_os = "macos")]
+fn has_env(pid: u32, var: &str) -> bool {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+    let mut size: libc::size_t = 0;
+    let none = std::ptr::null_mut();
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, none, &mut size, none, 0) } != 0 {
+        return false;
+    }
+    let mut buf = vec![0u8; size];
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut size, none, 0) } != 0 {
+        return false;
+    }
+    buf.truncate(size);
+    // 引数の数・実行ファイルの場所・詰めもの・引数・環境の順。引数に同じ文があるだけのものは、数えない
+    let Some((argc, rest)) = buf.split_first_chunk::<4>() else { return false };
+    let argc = usize::try_from(i32::from_ne_bytes(*argc)).unwrap_or(0);
+    let Some(end) = rest.iter().position(|b| *b == 0) else { return false };
+    let Some(args) = rest[end..].iter().position(|b| *b != 0) else { return false };
+    rest[end + args..].split(|b| *b == 0).skip(argc).any(|e| e == var.as_bytes())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn has_env(pid: u32, var: &str) -> bool {
+    std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| e.split(|b| *b == 0).any(|e| e == var.as_bytes()))
+}
+
+/// macOS が、アプリとその子孫をまとめる番号(coalition)。子は親のものを継ぎ、親がいなくなっても変わらない。`open` で
+/// 立てたアプリは launchd が立てるので、別の番号になる。分からなければ None
+#[cfg(target_os = "macos")]
+fn coalition(pid: u32) -> Option<u64> {
+    // libc に無い。XNU の bsd/sys/proc_info.h の PROC_PIDCOALITIONINFO と struct proc_pidcoalitioninfo
+    const PROC_PIDCOALITIONINFO: libc::c_int = 20;
+    let mut info = [0u64; 5];
+    let size = size_of_val(&info) as libc::c_int;
+    let n = unsafe { libc::proc_pidinfo(pid as libc::c_int, PROC_PIDCOALITIONINFO, 0, info.as_mut_ptr().cast(), size) };
+    (n == size && info[0] != 0).then_some(info[0])
+}
+
+#[cfg(not(target_os = "macos"))]
+fn coalition(_: u32) -> Option<u64> {
+    Some(0)
+}
+
+/// 段の印を渡す環境変数
+pub(crate) const MARK_ENV: &str = "GARENNE_STEP_MARK";
+
+/// 流すコマンド1つごとの、当てられない印。値の後ろに、立てた側の coalition を付ける(`open` は環境をアプリに渡すので、
+/// 段が開いた人のブラウザなどにも印が付く。それを止めないように)。coalition が分からなければ、印では何も止めない
+pub(crate) fn new_mark() -> anyhow::Result<String> {
+    let of = coalition(std::process::id()).map(|c| c.to_string()).unwrap_or_default();
+    Ok(format!("{}-{of}", crate::session::random_base36(12)?))
+}
+
+/// 段のコマンドと、その子孫。別のプロセスグループに移ったものも、親が先に終わったものも覚えておき、まとめて止める。
+///
+/// 数えるのは、覚えたものの子(PID と立った時刻で見分ける)と、印の付いたもの。見る間もなく親を離れて、環境も読めない
+/// もの(macOS の標準のもの)は見つけられない
+pub(crate) struct Family {
+    /// PID と立った時刻
+    seen: std::collections::HashMap<u32, u64>,
+    /// 終わるよう頼んだ(SIGTERM を送った)もの
+    asked: std::collections::HashSet<(u32, u64)>,
+    mark: Option<String>,
+}
+
+impl Family {
+    /// `root` は、頭の PID と、立てたときに見た立った時刻(あとから引き直すと、番号を使い回した別のものを頭とみなす)
+    pub fn new(root: Option<(u32, u64)>, mark: Option<&str>) -> Family {
+        Family { seen: root.into_iter().collect(), asked: Default::default(), mark: mark.map(Into::into) }
+    }
+
+    /// 前に止め切れなかったものを足す(もういなければ、次に見たときに忘れる)
+    pub fn also(&mut self, left: &[(u32, u64)]) {
+        self.seen.extend(left.iter().copied());
+    }
+
+    /// 今の子孫を覚える
+    pub fn look(&mut self) {
+        self.add(&running());
+    }
+
+    /// 印の付いたものと、その子孫も覚える(環境を引くので、`look` より重い。止める前に使う)
+    pub fn look_all(&mut self) {
+        let all = running();
+        self.add(&all);
+        self.add_marked(&all);
+        self.add(&all);
+    }
+
+    fn add(&mut self, all: &[Running]) {
+        // 終わったものは忘れる(番号を使い回した別のものの子を、数えないように)
+        let now: std::collections::HashMap<u32, u64> = all.iter().map(|p| (p.pid, p.start)).collect();
+        self.seen.retain(|pid, start| now.get(pid) == Some(start));
+        let me = std::process::id();
+        loop {
+            let new: Vec<_> = all
+                .iter()
+                .filter(|p| p.pid != me && !self.seen.contains_key(&p.pid))
+                .filter(|p| self.seen.get(&p.parent).is_some_and(|start| *start <= p.start))
+                .map(|p| (p.pid, p.start))
+                .collect();
+            if new.is_empty() {
+                return;
+            }
+            self.seen.extend(new);
+        }
+    }
+
+    /// 印の付いたものを覚える
+    fn add_marked(&mut self, all: &[Running]) {
+        let Some(mark) = &self.mark else { return };
+        let Some(of) = mark.rsplit_once('-').and_then(|(_, c)| c.parse().ok()) else { return };
+        let var = format!("{MARK_ENV}={mark}");
+        let me = std::process::id();
+        let marked = |p: &&Running| p.pid != me && coalition(p.pid) == Some(of) && has_env(p.pid, &var);
+        self.seen.extend(all.iter().filter(marked).map(|p| (p.pid, p.start)));
+    }
+
+    /// 残っているものを全部止める。止めるあいだに増えたものも止め、`wait` のうちに止め切れなかったものの PID と立った時刻を返す
+    /// (いなくなれば空)。
+    /// 半分の時間までは、自分で後始末をして終わるのを待つ(git が裏で流す掃除などが、ロックのファイルを残さないように)
+    pub fn stop(&mut self, wait: std::time::Duration) -> Vec<(u32, u64)> {
+        let begin = std::time::Instant::now();
+        loop {
+            self.look_all();
+            if self.seen.is_empty() {
+                return Vec::new();
+            }
+            let force = begin.elapsed() >= wait / 2;
+            for (pid, start) in &self.seen {
+                // 一覧を見てから番号が使い回されていないかを、直前にも確かめる
+                let ours = *pid > 1 && process_start(*pid) == Some(*start);
+                if ours && (self.asked.insert((*pid, *start)) || force) {
+                    unsafe { libc::kill(*pid as i32, if force { libc::SIGKILL } else { libc::SIGTERM }) };
+                }
+            }
+            if begin.elapsed() >= wait {
+                let mut left: Vec<(u32, u64)> = self.seen.iter().map(|(p, s)| (*p, *s)).collect();
+                left.sort_unstable();
+                return left;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::process::{Child, Command};
+    use std::time::Duration;
+
+    fn sleep(mark: Option<&str>) -> Child {
+        let mut c = Command::new("sleep");
+        c.arg("60").env_remove(MARK_ENV);
+        c.envs(mark.map(|m| (MARK_ENV, m))).spawn().unwrap()
+    }
+
+    /// 5 秒のうちに終わるか
+    fn killed(c: &mut Child) -> bool {
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < until {
+            if c.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn only_descendants_seen_with_the_same_start_are_counted() {
+        let p = |pid, parent, start| Running { pid, parent, start };
+        let mut f = Family::new(Some((10, 100)), None);
+        f.add(&[p(10, 1, 100), p(12, 11, 102), p(11, 10, 101), p(20, 1, 50)]);
+        assert_eq!(f.seen, [(10, 100), (11, 101), (12, 102)].into());
+        // 親が終わっても、覚えた子は忘れない。使い回された番号(11)と、その子は数えない
+        f.add(&[p(12, 1, 102), p(11, 1, 200), p(13, 11, 201), p(14, 12, 202)]);
+        assert_eq!(f.seen, [(12, 102), (14, 202)].into());
+    }
+
+    #[test]
+    fn only_the_same_mark_from_the_same_place_is_stopped() {
+        let mark = new_mark().unwrap();
+        let (value, of) = mark.rsplit_once('-').unwrap();
+        // 別の段の印・印の無いもの・引数に同じ文があるだけのもの・`open` で立てたアプリのように、出どころの違うもの
+        let elsewhere = format!("{value}-{}", of.parse::<u64>().unwrap() + 1);
+        let script = format!("sleep 60; : {MARK_ENV}={mark}");
+        let mut others = [
+            sleep(Some(&new_mark().unwrap())),
+            sleep(None),
+            Command::new("sh").args(["-c", &script, &format!("{MARK_ENV}={mark}")]).spawn().unwrap(),
+            sleep(Some(&elsewhere)),
+        ];
+        let mut ours = sleep(Some(&mark));
+        std::thread::sleep(Duration::from_millis(200));
+        for m in [&mark, &elsewhere] {
+            assert!(Family::new(None, Some(m)).stop(Duration::from_secs(5)).is_empty());
+        }
+        assert!(killed(&mut ours));
+        let left: Vec<bool> = others.iter_mut().map(|c| c.try_wait().unwrap().is_none()).collect();
+        for c in &mut others {
+            // `sh` の子も残さない
+            Family::new(process_start(c.id()).map(|s| (c.id(), s)), None).stop(Duration::from_secs(5));
+            let _ = c.wait();
+        }
+        assert_eq!(left, [true; 4]);
+    }
+
+    #[test]
+    fn they_are_asked_to_end_before_being_killed() {
+        let mark = new_mark().unwrap();
+        let f = std::env::temp_dir().join(format!("garenne-family-{}", std::process::id()));
+        let of = |script: &str| {
+            let mut c = Command::new("sh").args(["-c", script, "sh"]).arg(&f).env(MARK_ENV, &mark).spawn().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            let root = (c.id(), process_start(c.id()).unwrap());
+            assert!(Family::new(Some(root), None).stop(Duration::from_secs(2)).is_empty());
+            c.wait().unwrap()
+        };
+        // 後始末をして終わる。聞かないものは止める
+        let s = of("trap 'echo bye > \"$1\"; exit 0' TERM; while :; do sleep 0.05; done");
+        assert_eq!((s.code(), std::fs::read_to_string(&f).unwrap().as_str()), (Some(0), "bye\n"));
+        let s = of("trap '' TERM; while :; do sleep 0.05; done");
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&s), Some(libc::SIGKILL));
+        let _ = std::fs::remove_file(&f);
+    }
+
     #[test]
     fn process_start_is_stable_for_the_same_process() {
-        let me = super::process_start(std::process::id()).expect("自分の立った時刻が分からない");
-        assert_eq!(super::process_start(std::process::id()), Some(me));
-        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
-        let other = super::process_start(child.id());
+        let me = process_start(std::process::id()).expect("自分の立った時刻が分からない");
+        assert_eq!(process_start(std::process::id()), Some(me));
+        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        let other = process_start(child.id());
         let _ = child.kill();
         let _ = child.wait();
         assert!(other.is_some_and(|o| o >= me), "{other:?} {me}");

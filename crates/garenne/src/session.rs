@@ -692,7 +692,8 @@ fn relink(link: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 呼んだ人の環境から、認証の変数・エージェントの印・シェルのペインの印と、PATH の相対の項目を外したもの
+/// 呼んだ人の環境から、認証の変数・エージェントの印・シェルのペインの印・段の印(段の中から立てたセッションを、段の
+/// 終わりに止めないように)と、PATH の相対の項目を外したもの
 /// (相対の項目は、作業フォルダが呼んだ人と違うので、別のものを指してしまう)
 pub fn clean_env(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = caller
@@ -702,6 +703,8 @@ pub fn clean_env(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> 
             !CLAUDE_AUTH_VARS.contains(&k)
                 && !CODEX_AUTH_VARS.contains(&k)
                 && !AGENT_VARS.contains(&k)
+                && k != crate::process::MARK_ENV
+                && k != garenne_pty::STEP_SOCKS_ENV
                 && !k.starts_with("CODEX_SANDBOX")
         })
         .map(|(k, v)| (k.clone(), v.clone()))

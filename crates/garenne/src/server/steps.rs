@@ -22,16 +22,23 @@ pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
         let left = if !proc_gone(p.pid, p.start) {
             format!("見張り役の PID {}", p.pid)
         } else {
-            let (pid, start) = p.cmd?;
-            if !proc_gone(pid, start) {
-                // 見張り役だけが先にいなくなった。頭が同じものだと確かめられるので、グループごと止める
-                crate::runner::kill_group(pid);
-            } else if process_start(pid).is_some_and(|s| s != start) || !group_alive(pid) {
-                // 同じ番号の別のプロセスがいるなら、元のグループはもう無い(残っているあいだは、番号が使い回されない)
-                return None;
+            // 見張り役だけが先にいなくなった。頭が同じものだと確かめられれば、その子孫ごと止める。頭がいなくなっていても、
+            // 印の付いたものは、流したものだと確かめられるので止める
+            let (cmd, before, mark) = (p.cmd, p.left.clone(), p.mark.clone());
+            let stop = move || crate::runner::stop_left(cmd, &before, mark.as_deref(), false);
+            let stuck = tokio::task::spawn_blocking(stop).await.unwrap_or_default();
+            if stuck.is_empty() {
+                let (pid, start) = p.cmd?;
+                if process_start(pid).is_some_and(|s| s != start) || !group_alive(pid) {
+                    // 同じ番号の別のプロセスがいるなら、元のグループはもう無い(残っているあいだは、番号が使い回されない)
+                    return None;
+                }
+                // 頭がいなくなり、印も読めない子だけが残ったものは、流したものだと確かめきれないので、止めずに聞く
+                format!("プロセスグループ {pid}。`ps -g {pid}` などで見て、要らなければ止める")
+            } else {
+                // 終わるのに時間がかかっているだけかもしれないので、時間まで試す
+                crate::runner::Left(stuck).to_string()
             }
-            // 頭がいなくなって子だけが残ったものは、流したものだと確かめきれないので、止めずに聞く
-            format!("プロセスグループ {pid}。`ps -g {pid}` などで見て、要らなければ止める")
         };
         if tokio::time::Instant::now() >= until {
             return Some(left);
@@ -99,7 +106,8 @@ impl<'a> StepCtx<'a> {
         Ok(running(Some(&started), n).then_some((n, head)))
     }
 
-    /// `n` 番のコマンドを見張り役で流し、終わり方と、出力を読んだ `read` の結果を返す。やめられたら止める
+    /// `n` 番のコマンドを見張り役で流し、終わり方と、出力を読んだ `read` の結果を返す。やめられたら止める。
+    /// 止め切れないものが残ったら、そのわけを Err で返す
     async fn command<T: Send + 'static>(
         &self,
         n: u32,
@@ -120,15 +128,26 @@ impl<'a> StepCtx<'a> {
                 cmd.arg("--input").arg(input).arg("--answer").arg(answer);
             }
             cmd.arg("--").args(&run.argv).current_dir(&dir).env("PWD", &dir).env(crate::task::TASK_ENV, &id);
+            // 段の中から、この本体と持ち手を立て直させない(段の終わりに、一緒に止めてしまうので)
+            cmd.env(garenne_pty::STEP_SOCKS_ENV, garenne_pty::step_socks(&[&c.sock, &garenne_pty::socket_path()]));
+            let mark = crate::process::new_mark()?;
             let lock = || c.tasks.lock().unwrap_or_else(|e| e.into_inner());
             let ended = crate::runner::run(
                 cmd,
+                &mark,
                 step_timeout(),
                 |pid, command| {
                     // 書けなくても流し続ける(本体が落ちれば見張り役が止める。次の本体が、それを待てないだけ)
                     let Some(start) = process_start(pid) else { return };
-                    let cmd = command.and_then(|c| Some((c, process_start(c)?)));
-                    let ev = FlowEvent::Proc { proc: crate::flow::Proc { pid, start, cmd } };
+                    let ev = FlowEvent::Proc {
+                        proc: crate::flow::Proc {
+                            pid,
+                            start,
+                            cmd: command,
+                            mark: Some(mark.clone()),
+                            left: Vec::new(),
+                        },
+                    };
                     if let Err(e) = lock().flow(&id, |t| Ok(running(Some(t), n).then_some(ev))) {
                         eprintln!("garenne: タスク {id} の段の PID を書けない: {e:#}");
                     }
@@ -137,7 +156,18 @@ impl<'a> StepCtx<'a> {
             );
             let got = read(&c.data_dir, &file);
             let _ = std::fs::remove_file(&file);
-            Ok((ended, got))
+            match ended {
+                // 終わったことにしない。残ったものを記録し、次に流す前に、いなくなったかを確かめる
+                Err(e) if e.is::<crate::runner::Left>() => {
+                    let left = e.downcast_ref::<crate::runner::Left>().map(|l| l.0.clone()).unwrap_or_default();
+                    lock().flow(&id, |t| {
+                        let proc = t.flow.as_ref().and_then(|f| f.proc.clone());
+                        Ok(proc.map(|p| FlowEvent::Proc { proc: crate::flow::Proc { left, ..p } }))
+                    })?;
+                    Err(e)
+                }
+                ended => Ok((ended, got)),
+            }
         })
         .await?
     }
@@ -412,5 +442,23 @@ impl StepCtx<'_> {
             note: Some(why),
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn what_was_left_is_stopped_before_the_next_run() {
+        // 見張り役と頭はもういない。印も無く、前に止め切れなかったことだけが残っている
+        let mut c = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let left = vec![(c.id(), process_start(c.id()).unwrap())];
+        let mut p = crate::flow::Proc { pid: u32::MAX / 4, start: 1, cmd: None, mark: None, left: Vec::new() };
+        assert_eq!(command_left(&p).await, None);
+        assert!(c.try_wait().unwrap().is_none());
+        p.left = left;
+        assert_eq!(command_left(&p).await, None);
+        assert!(!c.wait().unwrap().success());
     }
 }

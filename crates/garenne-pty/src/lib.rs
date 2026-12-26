@@ -55,6 +55,29 @@ pub fn socket_path() -> PathBuf {
     base.join("garenne/pty.sock")
 }
 
+/// ワークフローの段を流している本体が、自分と持ち手のソケットの場所を、段のコマンドに伝える環境変数(1行に1つ)
+pub const STEP_SOCKS_ENV: &str = "GARENNE_STEP_SOCKS";
+
+/// `STEP_SOCKS_ENV` の値
+pub fn step_socks(socks: &[&Path]) -> std::ffi::OsString {
+    let all: Vec<&std::ffi::OsStr> = socks.iter().map(|p| p.as_os_str()).collect();
+    all.join(std::ffi::OsStr::new("\n"))
+}
+
+/// 段の中から、その段を流している本体や持ち手を立てようとしていれば断る。段が立てたものは段の終わりに止めるので、
+/// 人が使うものを段の中で立てると、中のセッションごと止まる(ほかの場所を指して試しに立てるのはよい)
+pub fn refuse_in_step(sock: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let of = std::env::var_os(STEP_SOCKS_ENV).unwrap_or_default();
+    if of.as_bytes().split(|b| *b == b'\n').any(|s| s == sock.as_os_str().as_bytes()) {
+        return Err(std::io::Error::other(format!(
+            "ワークフローの段の中からは立てない(段の終わりに止まるので): {}",
+            sock.display()
+        )));
+    }
+    Ok(())
+}
+
 /// 1行で出すところに入れる文を、見える形にする([`visible`] に加えて、改行とタブも。行や欄を足して見せられないように)
 pub fn visible_line(s: &str) -> String {
     visible(s).replace('\n', "\\n").replace('\t', "\\t")
