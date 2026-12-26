@@ -59,6 +59,18 @@ fn running(t: Option<&TaskRec>, n: u32) -> bool {
     t.is_some_and(|t| !t.closed && t.flow.as_ref().is_some_and(|f| f.status == FlowStatus::Running { run: n }))
 }
 
+/// 順番を待つあいだに worktree が変わったので、流さなかった(段が落ちたのではないので、回数に数えない)
+#[derive(Debug)]
+struct Changed(String);
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Changed {}
+
 /// 流すコマンド
 struct Run {
     argv: Vec<String>,
@@ -127,7 +139,7 @@ impl<'a> StepCtx<'a> {
             turn = step_turn(self.core, self.t, name, keep).await?;
             skip = match turn {
                 None => Some(Ok(Ended::Cancelled)),
-                Some(_) => self.moved(head, "順番を待つあいだに").await?.map(|why| Err(anyhow::anyhow!("{why}"))),
+                Some(_) => self.moved(head, "順番を待つあいだに").await?.map(|why| Err(Changed(why).into())),
             };
         }
         let (c, id, dir) = (self.core.clone(), self.t.id.clone(), self.dir());
@@ -230,6 +242,7 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bo
     let run = Run { queue: Some(crate::queue::command_line(&argv)), argv, env: None, files: None };
     let (ended, output) = s.command(n, &head, run, crate::blob::put_output).await?;
     let mut unstarted = false;
+    let mut changed = None;
     let (passed, exit, note) = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
         Ok(Ended::Exit(c)) => (c == 0, Some(c), None),
@@ -241,6 +254,10 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bo
         Ok(Ended::NotStarted(why)) => {
             unstarted = true;
             (false, None, Some(why))
+        }
+        Err(e) if e.is::<Changed>() => {
+            changed = Some(e.to_string());
+            (false, None, changed.clone())
         }
         Err(e) => {
             unstarted = true;
@@ -261,6 +278,10 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bo
             }
             let f = t.flow.as_ref().context("ワークフローを進めていない")?;
             let (result, next) = match moved {
+                _ if changed.is_some() => {
+                    let reason = format!("段 {} を流さなかった。{}", f.at, changed.as_deref().unwrap_or(""));
+                    (RunResult::Void, Next::Ask { reason, limit: false })
+                }
                 // 流せないもの(コマンドが無い、など)は、直しに戻しても同じなので聞く
                 _ if unstarted => {
                     let why = note.as_deref().unwrap_or("");

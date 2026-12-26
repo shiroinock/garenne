@@ -895,6 +895,8 @@ fn script_steps_wait_in_the_heavy_queue() {
     first.wait().unwrap();
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
     assert!(f["status"].to_string().contains("順番を待つあいだに"), "{f}");
+    // 落ちた回数には数えない
+    assert_eq!(f["runs"].as_array().unwrap().last().unwrap()["result"], "void", "{f}");
     flow(&["retry"]);
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(f["runs"].as_array().unwrap().last().unwrap()["result"], "passed", "{f}");
