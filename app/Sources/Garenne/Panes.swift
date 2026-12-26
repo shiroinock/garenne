@@ -459,8 +459,7 @@ final class Workspace: ObservableObject {
     private func write() {
         pendingSave = nil
         guard let data = try? JSONEncoder().encode(Saved(spaces: spaces, current: current, detached: detached)) else { return }
-        try? FileManager.default.createDirectory(
-            at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Launch.privateDir(Self.file.deletingLastPathComponent().path)
         try? data.write(to: Self.file, options: .atomic)
     }
 }
