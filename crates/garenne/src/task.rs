@@ -552,7 +552,7 @@ impl Tasks {
                 "これは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて答えることはできない"
             );
         }
-        let by_hand = now.direct && who.by.is_none();
+        let by_hand = (now.direct || now.desk) && who.by.is_none();
         if now.needs_human(choice) && !who.screen && !by_hand && who.said.is_none() {
             bail!("{}", crate::ask::human_decides(ask, choice));
         }

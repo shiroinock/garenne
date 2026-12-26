@@ -33,6 +33,9 @@ pub struct Ask {
     /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub direct: bool,
+    /// 人の言葉を伝えて許せるのは、窓口だけ
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desk: bool,
 }
 
 /// 選べること
@@ -152,6 +155,7 @@ impl TaskRec {
             choices,
             human: false,
             direct: false,
+            desk: false,
         };
         let mut out = Vec::new();
         for p in self.prs.iter().filter(|p| p.state == PrState::Closed) {
@@ -196,6 +200,15 @@ impl TaskRec {
                         "出してよい(このリポジトリだけ、このワークフローのあいだ)",
                     ),
                     Consent::NoCi => ("PR に CI が付いていない。関門を通してよいか", "通してよい(今の commit だけ)"),
+                    Consent::Merge => ("マージしてよいか", "マージする(今の commit だけ)"),
+                    Consent::Resend => (
+                        "マージを、もう一度頼んでよいか",
+                        "もう一度頼む(GitHub で、まだマージされていないのを見てから)",
+                    ),
+                    Consent::Policy if f.before_merge() => (
+                        "この変更を承認して、マージしてよいか(方針が、人の承認を求めている)",
+                        "承認してマージする(今の commit だけ)",
+                    ),
                     Consent::Policy => {
                         ("この変更を承認するか(方針が、人の承認を求めている)", "承認する(今の commit だけ)")
                     }
@@ -208,7 +221,8 @@ impl TaskRec {
                 a.choices.retain(|c| c.key != PROCEED);
                 a.choices.insert(0, choice(ALLOW, label, None));
                 a.direct = *c == Consent::Policy;
-                a.human = a.direct;
+                a.desk = matches!(c, Consent::Merge | Consent::Resend);
+                a.human = a.direct || a.desk;
             }
             out.push(a);
         }
@@ -234,7 +248,8 @@ impl TaskRec {
 impl Ask {
     /// `choice` を選ぶのは人か(CLI からは、人に言われたことを添えたときだけ選べる)
     pub fn needs_human(&self, choice: &str) -> bool {
-        self.human || choice == PROCEED || choice == ALLOW
+        // 許しを待つあいだも、直してやり直す・やめるのは、リードが決めてよい
+        (self.human && !self.direct && !self.desk) || choice == PROCEED || choice == ALLOW
     }
 
     /// 選んだもの。選べないもの・添える文の過不足は断る
@@ -272,6 +287,9 @@ impl Ask {
         }
         if self.direct {
             s.push_str("\nこれは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて許すことはできない。");
+        }
+        if self.desk {
+            s.push_str("\n人の言葉を伝えて許せるのは、窓口だけ。リードなら、窓口に知らせて待つ。");
         }
         s.push_str("\n答え方:");
         for c in &self.choices {
