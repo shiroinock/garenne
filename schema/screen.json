@@ -53,6 +53,10 @@
           },
           "type": "array"
         },
+        "direct": {
+          "description": "人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない",
+          "type": "boolean"
+        },
         "from": {
           "description": "聞いたセッション(本体が聞いたものには無い)",
           "type": [
@@ -194,6 +198,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "waiting": {
+          "description": "関門で待っているもの(「〜を待っている」と見せる)",
+          "type": [
+            "string",
             "null"
           ]
         }

@@ -59,6 +59,7 @@ impl Question {
             background: self.background.clone(),
             choices: self.choices.clone(),
             human: true,
+            direct: false,
         }
     }
 

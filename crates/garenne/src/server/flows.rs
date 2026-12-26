@@ -19,7 +19,7 @@ pub(super) async fn flow_act(
             let not_yet = crate::flow::unsupported(&wf);
             if !not_yet.is_empty() {
                 bail!(
-                    "ワークフロー {name} には、まだ動かせない段がある: {}(今動かせるのは agent・review・verify と、run の script だけ)",
+                    "ワークフロー {name} には、まだ動かせない段がある: {}(今動かせるのは agent・review・verify と、マージのほかの script・gate だけ)",
                     not_yet.join("・")
                 );
             }
@@ -104,12 +104,30 @@ pub(super) async fn flow_act(
             with_tasks(core, move |t| {
                 let f = t.get(&id).and_then(|t| t.flow.as_ref()).context("ワークフローを進めていない")?;
                 let next = f.after(&crate::workflow::parse(&f.def)?, true);
-                let FlowStatus::Asking { reason, .. } = &f.status else {
+                let FlowStatus::Asking { reason, head: asked, .. } = &f.status else {
                     bail!("止まって聞いているワークフローが無い")
                 };
+                // 決めてよいのは、人が聞かれた commit のことだけ(そのあとに入ったものは、だれも見ていない)
+                if let Some(asked) = asked.as_ref().filter(|a| **a != head) {
+                    bail!(
+                        "聞いたあとに、commit が {asked} から {head} に進んだので、このまま進めるとは決められない。この段からやり直す(retry)"
+                    );
+                }
                 let note = Some(format!("人が、このまま進めると決めた({reason})"));
                 let ev = FlowEvent::Passed { n: f.next_run(), result: RunResult::Waived, head, note, next };
                 t.answer_flow(&id, who, "proceed", ev)
+            })
+            .await
+        }
+        TaskAct::FlowAllow => {
+            with_tasks(core, move |t| {
+                let f = t.get(&id).and_then(|t| t.flow.as_ref()).context("ワークフローを進めていない")?;
+                // 効くのは、聞いたもの(commit か、リポジトリ)だけ。段は、はじめから確かめ直す
+                let FlowStatus::Asking { consent: Some(consent), on: Some(on), .. } = &f.status else {
+                    bail!("人の許しを待っているワークフローが無い")
+                };
+                let ev = FlowEvent::Consented { consent: *consent, on: on.clone() };
+                t.answer_flow(&id, who, crate::ask::ALLOW, ev)
             })
             .await
         }
@@ -203,7 +221,7 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
             // 記録するのは、知らせる先がいなくてもする)
             let alone = {
                 use crate::flow::Action::*;
-                matches!(action, Script(_) | Review(_) | Verify(_) | Skip | Ask { .. })
+                matches!(action, Script(_) | Checks | OpenPr | Gate(_) | Review(_) | Verify(_) | Skip | Ask { .. })
             };
             let ready = tell_answers(&core, &id).await || alone;
             let stepped = if ready { flow_step(&core, &t, action).await } else { Ok(false) };
@@ -220,7 +238,7 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
                     t.flow(&i, |t| {
                         use crate::flow::FlowStatus::{Ready, Running};
                         let going = t.flow.as_ref().is_some_and(|f| matches!(f.status, Ready | Running { .. }));
-                        Ok(going.then_some(crate::flow::FlowEvent::Asked { reason: why, limit: false }))
+                        Ok(going.then_some(crate::flow::FlowEvent::Asked { reason: why, limit: false, head: None }))
                     })
                 })
                 .await;
@@ -358,7 +376,12 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
     use crate::flow::{Action, FlowEvent};
     let s = StepCtx::new(core, t)?;
     match action {
-        Action::Ask { reason, limit } => s.write(FlowEvent::Asked { reason, limit }).await.map(|_| true),
+        Action::Ask { reason, limit } => {
+            // 聞くのは、commit が分からなくてもする
+            let d = PathBuf::from(&t.worktree);
+            let head = tokio::task::spawn_blocking(move || crate::worktree::git(&d, &["rev-parse", "HEAD"]).ok());
+            s.write(FlowEvent::Asked { reason, limit, head: head.await? }).await.map(|_| true)
+        }
         Action::Tell => {
             // 知らせられなければ、知らせたことにしない(見張りの次の回に、もう一度知らせる)
             let Some(to) = contact(core, t).await else { return Ok(false) };
@@ -369,7 +392,10 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
             s.write(FlowEvent::Told { to }).await.map(|_| true)
         }
         Action::Agent => agent_step(&s).await,
-        Action::Script(argv) => script_step(&s, argv).await,
+        Action::Script(argv) => script_step(&s, Some(argv)).await,
+        Action::OpenPr => open_pr_step(&s).await,
+        Action::Gate(require) => gate_step(&s, require).await,
+        Action::Checks => script_step(&s, None).await,
         Action::Review(r) => review_step(&s, r).await,
         Action::Verify(tier) => verify_step(&s, tier).await,
         Action::Skip => skip_step(&s).await,

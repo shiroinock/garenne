@@ -168,6 +168,9 @@ pub struct PlannedPr {
     /// タスクの中の番号(1 から)
     pub n: u32,
     pub title: String,
+    /// リードが書いた本文(本体が PR を作るときに使う)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
     pub state: PrState,
     /// GitHub の PR(作ったら結び付ける)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,6 +232,13 @@ enum Event {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replaces: Option<u32>,
+    },
+    /// まだ作っていない PR の、本文(と題)を書いた
+    PrWritten {
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        body: String,
     },
     /// 出す予定の PR に、GitHub の PR を結び付けた
     PrLinked {
@@ -453,6 +463,18 @@ impl Tasks {
         self.record(id, Event::PrPlanned { n, title: title.to_string(), replaces: None })
     }
 
+    /// まだ作っていない PR の、本文(と題)を書く
+    pub fn write_pr(&mut self, id: &str, n: u32, title: Option<String>, body: String) -> Result<TaskRec> {
+        if self.pr(id, n)?.state != PrState::NotCreated {
+            bail!("PR {n} は、もう作ってある。本文は GitHub で直す");
+        }
+        // GitHub の本文の上限
+        if body.trim().is_empty() || body.chars().count() > 65_536 {
+            bail!("PR の本文は、空でない 65536 文字までにする");
+        }
+        self.record(id, Event::PrWritten { n, title, body })
+    }
+
     /// 出す予定の PR に、作った GitHub の PR を結び付ける
     pub fn link(&mut self, id: &str, n: u32, url: &str, state: PrState, head: Option<String>) -> Result<TaskRec> {
         let p = self.pr(id, n)?;
@@ -525,7 +547,13 @@ impl Tasks {
         }
         let now = self.open(id)?.asks().into_iter().find(|a| a.id == ask);
         let now = now.with_context(|| format!("{ask} は、もう聞いていない"))?;
-        if now.needs_human(choice) && !who.screen && who.said.is_none() {
+        if now.direct && choice == crate::ask::ALLOW && !who.screen && who.by.is_some() {
+            bail!(
+                "これは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて答えることはできない"
+            );
+        }
+        let by_hand = now.direct && who.by.is_none();
+        if now.needs_human(choice) && !who.screen && !by_hand && who.said.is_none() {
             bail!("{}", crate::ask::human_decides(ask, choice));
         }
         let c = now.choices.iter().find(|c| c.key == choice).with_context(|| format!("選べない: {choice}"))?;
@@ -876,7 +904,21 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             t.left = None;
             t.clean_agreed = false;
             if !t.prs.iter().any(|p| p.n == n) {
-                t.prs.push(PlannedPr { n, title, state: PrState::NotCreated, url: None, head: None, replaces });
+                t.prs.push(PlannedPr {
+                    n,
+                    title,
+                    body: None,
+                    state: PrState::NotCreated,
+                    url: None,
+                    head: None,
+                    replaces,
+                });
+            }
+        }
+        Event::PrWritten { n, title, body } => {
+            if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
+                p.title = title.unwrap_or(std::mem::take(&mut p.title));
+                p.body = Some(body);
             }
         }
         Event::PrLinked { n, url, state, head } => {
@@ -1050,11 +1092,11 @@ mod tests {
         t.create(&a, created("1")).unwrap();
         let start = FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into() };
         t.flow(&a, |_| Ok(Some(start))).unwrap();
-        t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false }))).unwrap();
+        t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false, head: None }))).unwrap();
         let to = |n: u32| Answering { ask: Some(format!("{a}/flow-{n}")), screen: true, ..Default::default() };
         t.answer_flow(&a, to(1), "retry", FlowEvent::Retried).unwrap();
         assert!(t.answer_flow(&a, to(1), "stop", FlowEvent::Stopped).is_err());
-        t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false }))).unwrap();
+        t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false, head: None }))).unwrap();
         assert!(t.answer_flow(&a, to(1), "stop", FlowEvent::Stopped).is_err());
         let r = t.answer_flow(&a, to(2), "stop", FlowEvent::Stopped).unwrap();
         assert_eq!((r.answers.len(), r.flow.unwrap().status), (2, FlowStatus::Stopped));

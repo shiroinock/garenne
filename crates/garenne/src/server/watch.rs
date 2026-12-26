@@ -46,7 +46,20 @@ pub(super) async fn watch_tasks(core: Arc<Core>, every: Duration) {
                 .collect::<Vec<_>>())
         });
         for t in flows.await.unwrap_or_default() {
-            if t.flow.as_ref().is_some_and(|f| f.action().is_some()) {
+            // 関門で答えを待つあいだに手でマージされたら、答えを待たずに段を流し直す(もうマージされたのを見て終わる)
+            let merged = |t: &crate::task::TaskRec| {
+                let f = t.flow.as_ref().filter(|f| f.gating());
+                f.filter(|f| matches!(f.status, crate::flow::FlowStatus::Asking { .. })).is_some_and(|f| {
+                    let here = |p: &&crate::task::PlannedPr| p.url.is_some() && p.url == f.pr;
+                    t.prs.iter().find(here).is_some_and(|p| p.state == crate::task::PrState::Merged)
+                })
+            };
+            if merged(&t) {
+                let id = t.id.clone();
+                let ev = crate::flow::FlowEvent::Retried;
+                let _ = with_tasks(&core, move |t| t.flow(&id, |t| Ok(merged(t).then_some(ev)))).await;
+                kick_flow(&core, t.id);
+            } else if t.flow.as_ref().is_some_and(|f| f.action().is_some()) {
                 kick_flow(&core, t.id);
             } else {
                 retell_flow(&core, &t).await;

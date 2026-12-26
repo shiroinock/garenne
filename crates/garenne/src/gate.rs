@@ -1,0 +1,242 @@
+//! マージの関門:見えているものから、通すか・待つか・戻すか・聞くかを決める(外には触らない)。
+//! 決まりは `spec/workflow_restart.qnt` に合わせる:どの結果も、PR の今の head のものだけを数える。
+
+use crate::flow::{Consent, Flow, RunResult};
+use crate::github::Seen;
+use crate::task::PrState;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Verdict {
+    Pass,
+    /// 手などで、もうマージされていた
+    Merged,
+    /// 待っているもの(人に見せる)
+    Wait(String),
+    /// 直しに戻す
+    Fail(String),
+    /// 確かめたものと、PR の head が違う(落ちたのではないので、回数に数えずに直しに戻す)
+    Moved(String),
+    /// 人の答えが要る
+    Ask(Consent, String),
+    /// 人かリードが何とかするまで、進めない
+    Stuck(String),
+}
+
+/// 関門を始めてから、これだけ待ってもよいか
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Waited {
+    /// push したものが、PR に映るまで
+    pub push: bool,
+    /// CI が1つも付かないとき
+    pub ci: bool,
+}
+
+/// 段 `step` が、commit `head` で通っているか。飛ばしたものと、人がその head で進めると決めたものも数える
+fn passed(f: &Flow, step: &str, head: &str) -> bool {
+    // いちばん新しい結果だけを見る(前に通っていても、あとで落ちたなら通っていない)
+    let last = f.runs.iter().rev().find(|r| r.step == step && r.result.is_some());
+    last.is_some_and(|r| {
+        r.head == head && matches!(r.result, Some(RunResult::Passed | RunResult::Skipped | RunResult::Waived))
+    })
+}
+
+/// GitHub と段の結果だけで決まるところ。`base` は既定ブランチ、`head` は関門を始めたときの commit
+pub fn judge(f: &Flow, require: &[String], pr: &Seen, base: &str, head: &str, waited: Waited) -> Verdict {
+    match pr.state {
+        PrState::Merged => return Verdict::Merged,
+        PrState::Open => {}
+        _ => return Verdict::Stuck("PR が、マージされずに閉じている".into()),
+    }
+    if pr.base != base {
+        return Verdict::Stuck(format!(
+            "PR の向き先が、既定ブランチ {base} でなく {}",
+            crate::github::one_line(&pr.base)
+        ));
+    }
+    if pr.head != head {
+        if !waited.push {
+            return Verdict::Wait("push したものが PR に映るの".into());
+        }
+        return Verdict::Moved(format!("PR の head({})が、確かめた commit({head})と違う", pr.head));
+    }
+    let missing: Vec<&str> =
+        require.iter().filter(|r| *r != crate::workflow::CI && !passed(f, r, head)).map(String::as_str).collect();
+    if !missing.is_empty() {
+        return Verdict::Moved(format!("段 {} が、今の commit({head})では通っていない", missing.join("・")));
+    }
+    if pr.mergeable == "CONFLICTING" || pr.merge_state == "DIRTY" {
+        return Verdict::Fail(format!("{base} とぶつかっている。取り込んで直す"));
+    }
+    if pr.merge_state == "BEHIND" {
+        return Verdict::Fail(format!("GitHub が、{base} の新しい分を取り込むことを求めている"));
+    }
+    if require.iter().any(|r| r == crate::workflow::CI) {
+        match ci(f, pr, head, waited) {
+            Verdict::Pass => {}
+            v => return v,
+        }
+    }
+    if pr.draft {
+        return Verdict::Wait("PR の下書き(draft)が外れるの".into());
+    }
+    if pr.mergeable != "MERGEABLE" {
+        return Verdict::Wait("GitHub が、マージできるかを調べるの".into());
+    }
+    match pr.merge_state.as_str() {
+        "CLEAN" | "HAS_HOOKS" | "UNSTABLE" => Verdict::Pass,
+        "BLOCKED" => Verdict::Wait("GitHub がマージを許すの(必須の検査か、レビューの承認が足りない)".into()),
+        _ => Verdict::Wait("GitHub が、マージできるかを調べるの".into()),
+    }
+}
+
+/// 必須の検査があれば、それが全部通っていること。1つも無ければ、付いた CI の全部
+fn ci(f: &Flow, pr: &Seen, head: &str, waited: Waited) -> Verdict {
+    let required = pr.checks.iter().any(|c| c.required);
+    let want: Vec<_> = pr.checks.iter().filter(|c| c.required || !required).collect();
+    let names =
+        |ok: Option<bool>| want.iter().filter(|c| c.ok == ok).map(|c| c.name.as_str()).collect::<Vec<_>>().join("・");
+    let failed = names(Some(false));
+    if !failed.is_empty() {
+        return Verdict::Fail(format!("CI が落ちた: {failed}"));
+    }
+    let left = names(None);
+    if !left.is_empty() {
+        return Verdict::Wait(format!("CI({left})"));
+    }
+    if !required && pr.running > 0 {
+        return Verdict::Wait("CI(これから付くもの)".into());
+    }
+    if want.is_empty() && !f.consented(Consent::NoCi, head) {
+        if !waited.ci {
+            return Verdict::Wait("CI が付くの".into());
+        }
+        return Verdict::Ask(Consent::NoCi, "PR に、CI が1つも付いていない".into());
+    }
+    Verdict::Pass
+}
+
+/// 流したときより方針が増えて、足りなくなったもの(検査と、動かして確かめる手順)。`all` は PR に入る変更の全部の、
+/// `own` はこのタスクの変更の、今の方針(実機チェックは、タスクの変更だけを確かめるので)
+pub fn lacking(
+    f: &Flow,
+    require: &[String],
+    all: &[crate::policy::Effect],
+    own: &[crate::policy::Effect],
+) -> Option<String> {
+    use crate::policy::VerifyEffect;
+    use crate::workflow::{Builtin, Script, StepKind};
+    let wf = crate::workflow::parse(&f.def).ok()?;
+    for s in wf.steps.iter().filter(|s| require.contains(&s.id)) {
+        let Some(run) = f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some()) else { continue };
+        if run.result == Some(RunResult::Waived) {
+            continue;
+        }
+        match s.kind {
+            StepKind::Script { script: Script::Builtin(Builtin::Checks), .. } => {
+                let new = all.iter().flat_map(|e| &e.checks).find(|c| !run.checks.contains(&c.value));
+                if let Some(c) = new {
+                    return Some(format!("方針に、流していない検査がある: {}", c.value));
+                }
+            }
+            StepKind::Verify { .. } => {
+                let done: &[String] = run.verify.as_ref().map_or(&[], |v| &v.procedures);
+                let steps = own.iter().filter_map(|e| match &e.verify {
+                    VerifyEffect::Steps { steps } => Some(steps),
+                    _ => None,
+                });
+                if let Some(p) = steps.flatten().find(|p| !done.contains(&p.value)) {
+                    return Some(format!("方針に、段 {} で確かめていない手順がある: {}", s.id, p.value));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flow::{FlowEvent, Next, apply};
+    use crate::github::Check;
+
+    const DONE: Waited = Waited { push: true, ci: true };
+
+    fn flow(results: &[(&str, &str, RunResult)]) -> Flow {
+        let mut f = None;
+        apply(&mut f, 1, FlowEvent::Started { name: "x".into(), def: "".into(), first: "impl".into() });
+        for (i, (step, head, result)) in results.iter().enumerate() {
+            f.as_mut().unwrap().at = step.to_string();
+            let ev = FlowEvent::Passed {
+                n: i as u32 + 1,
+                result: *result,
+                head: head.to_string(),
+                note: None,
+                next: Next::Step { step: "gate".into() },
+            };
+            apply(&mut f, 1, ev);
+        }
+        f.unwrap()
+    }
+
+    fn pr(checks: &[(&str, bool, Option<bool>)]) -> Seen {
+        Seen {
+            state: PrState::Open,
+            head: "h".into(),
+            base: "main".into(),
+            draft: false,
+            mergeable: "MERGEABLE".into(),
+            merge_state: "CLEAN".into(),
+            checks: checks.iter().map(|(n, r, ok)| Check { name: n.to_string(), required: *r, ok: *ok }).collect(),
+            running: 0,
+        }
+    }
+
+    fn of(f: &Flow, pr: &Seen) -> Verdict {
+        judge(f, &["ci".into(), "checks".into()], pr, "main", "h", DONE)
+    }
+
+    #[test]
+    fn only_results_at_the_current_head_count() {
+        use RunResult::*;
+        let green = pr(&[("a", false, Some(true))]);
+        for ok in [Passed, Skipped, Waived] {
+            assert_eq!(of(&flow(&[("checks", "h", ok)]), &green), Verdict::Pass);
+            assert!(matches!(of(&flow(&[("checks", "old", ok)]), &green), Verdict::Moved(_)));
+        }
+        assert!(matches!(of(&flow(&[]), &green), Verdict::Moved(_)));
+        // 前に通っていても、あとで落ちたら通らない
+        for bad in [Failed, Void, Interrupted] {
+            assert!(matches!(of(&flow(&[("checks", "h", Passed), ("checks", "h", bad)]), &green), Verdict::Moved(_)));
+        }
+        let f = flow(&[("checks", "h", Passed)]);
+        let moved = Seen { head: "new".into(), ..green.clone() };
+        assert!(matches!(of(&f, &moved), Verdict::Moved(_)));
+        let soon = judge(&f, &["ci".into()], &moved, "main", "h", Waited { push: false, ci: false });
+        assert!(matches!(soon, Verdict::Wait(_)));
+        assert!(matches!(of(&f, &Seen { base: "other".into(), ..green.clone() }), Verdict::Stuck(_)));
+        assert!(matches!(of(&f, &Seen { state: PrState::Closed, ..green.clone() }), Verdict::Stuck(_)));
+        assert_eq!(of(&f, &Seen { state: PrState::Merged, ..moved }), Verdict::Merged);
+    }
+
+    #[test]
+    fn ci_is_all_of_it_unless_some_are_required() {
+        let f = flow(&[("checks", "h", RunResult::Passed)]);
+        let (yes, no) = (Some(true), Some(false));
+        assert!(matches!(of(&f, &pr(&[("a", false, yes), ("b", false, no)])), Verdict::Fail(s) if s.contains('b')));
+        assert_eq!(of(&f, &pr(&[("a", true, yes), ("b", false, no)])), Verdict::Pass);
+        assert!(matches!(of(&f, &pr(&[("a", true, None), ("b", false, yes)])), Verdict::Wait(s) if s == "CI(a)"));
+        // 1つも無ければ、待ってから聞く。これから付くものがあれば待つ
+        assert!(matches!(of(&f, &pr(&[])), Verdict::Ask(Consent::NoCi, _)));
+        let early = Waited { push: true, ci: false };
+        assert!(matches!(judge(&f, &["ci".into()], &pr(&[]), "main", "h", early), Verdict::Wait(_)));
+        assert!(matches!(of(&f, &Seen { running: 1, ..pr(&[("a", false, yes)]) }), Verdict::Wait(_)));
+        // 必須の検査がまだ報告していないと、GitHub が止めている
+        let green = pr(&[("a", true, yes)]);
+        assert!(matches!(of(&f, &Seen { merge_state: "BLOCKED".into(), ..green.clone() }), Verdict::Wait(_)));
+        assert!(matches!(of(&f, &Seen { merge_state: "BEHIND".into(), ..green.clone() }), Verdict::Fail(_)));
+        assert!(matches!(of(&f, &Seen { mergeable: "CONFLICTING".into(), ..green.clone() }), Verdict::Fail(_)));
+        assert!(matches!(of(&f, &Seen { mergeable: "UNKNOWN".into(), ..green.clone() }), Verdict::Wait(_)));
+        assert!(matches!(of(&f, &Seen { draft: true, ..green }), Verdict::Wait(_)));
+    }
+}
