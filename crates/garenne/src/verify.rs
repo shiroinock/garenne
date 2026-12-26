@@ -320,7 +320,17 @@ impl Answer {
         if any(Outcome::Failed) {
             Verdict::Failed
         } else if !self.problems.is_empty() {
-            Verdict::Unusable(self.problems.join("。"))
+            // 知らせに載せるので、多ければ頭だけにする(全部は、段の出力に残す)
+            const SHOWN: usize = 5;
+            let cut = |p: &String| match p.char_indices().nth(300) {
+                Some((i, _)) => format!("{}…", &p[..i]),
+                None => p.clone(),
+            };
+            let mut why: Vec<String> = self.problems.iter().take(SHOWN).map(cut).collect();
+            if self.problems.len() > SHOWN {
+                why.push(format!("ほか {} 件", self.problems.len() - SHOWN));
+            }
+            Verdict::Unusable(why.join("。"))
         } else if any(Outcome::Unverified) {
             Verdict::Unverified
         } else {
@@ -359,6 +369,7 @@ pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, dat
                 Ok(e)
             });
             match got {
+                Ok(e) if found.contains(&e) => {}
                 Ok(e) => found.push(e),
                 Err(e) => problems.push(format!("{n} 件目の証拠 {} を受け取れない: {e:#}", one_line(name))),
             }
@@ -393,7 +404,10 @@ pub fn write_evidence(data: &Path, checks: &[Check], to: &Path) -> Result<Vec<Pa
             // 名前には、置いたときのフォルダも入っている。どの件のものか分かるよう、件の番号のフォルダに分ける
             let at = to.join((i + 1).to_string()).join(relative(to, &e.name)?);
             std::fs::create_dir_all(at.parent().context("場所が無い")?)?;
-            std::fs::write(&at, crate::blob::get(data, &e.blob)?)?;
+            let bytes = crate::blob::get(data, &e.blob)?;
+            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&at);
+            let mut file = file.with_context(|| format!("{} に書けない", at.display()))?;
+            std::io::Write::write_all(&mut file, &bytes)?;
             done.push(at);
         }
     }
@@ -437,7 +451,8 @@ fn keep(dir: &Path, rel: &Path, limit: u64, data: &Path) -> Result<Evidence> {
         bail!("空のファイル");
     }
     let (blob, size) = crate::blob::put_file(data, &mut f, limit)?;
-    Ok(Evidence { name: one_line(&rel.to_string_lossy()), blob, size })
+    // 空白は詰めない(別のファイルが同じ名前にならないように)
+    Ok(Evidence { name: garenne_pty::visible_line(&rel.to_string_lossy()), blob, size })
 }
 
 #[cfg(test)]
@@ -502,6 +517,19 @@ mod tests {
         unusable(&[(1, "passed", &["a.png"])], 2, "手順 2 を確かめたことが");
         unusable(&[(1, "passed", &["a.png"]), (3, "passed", &["a.png"])], 1, "手順の番号 3");
         unusable(&[], 1, "手順 1 を");
+        // 足りないものが多くても、理由は知らせに載る長さにする
+        let many: Vec<String> = (0..3000).map(|i| format!("{i}-{}", "長".repeat(1000))).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let Verdict::Unusable(why) = get(&[(1, "passed", &many)], 1).verdict() else { panic!() };
+        assert!(why.len() < 10_000 && why.contains("ほか 2995 件"), "{}", why.len());
+        // 空白の数だけが違う名前も、別々に書き出す
+        std::fs::write(ev.join("s 1"), "one").unwrap();
+        std::fs::write(ev.join("s  1"), "two").unwrap();
+        let two = get(&[(1, "passed", &["s 1", "s  1", "s 1"])], 1);
+        let to = d.join("out");
+        assert_eq!(write_evidence(&data, &two.checks, &to).unwrap().len(), 2);
+        assert_eq!(std::fs::read_to_string(to.join("1/s  1")).unwrap(), "two");
+        assert!(write_evidence(&data, &two.checks, &to).is_err());
         // 落ちたものがあれば、ほかに足りないものがあっても直しに戻す
         let mixed = get(&[(1, "failed", &[]), (1, "passed", &["nai.png"]), (1, "unverified", &[])], 1);
         assert_eq!((mixed.verdict(), mixed.checks[1].result), (Verdict::Failed, Outcome::Unverified));

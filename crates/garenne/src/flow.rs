@@ -496,7 +496,9 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         }
         FlowEvent::Retried => {
             // コミットし忘れなどで止まったものは、直してやり直しても数えたままにする(気付かないうちに上限が延びないように)
-            if matches!(f.status, FlowStatus::Asking { limit: true, .. }) {
+            // 動かして確かめられなくて人に聞いたものも、上限に達したのではないので、数えたままにする
+            let void = f.runs.last().is_some_and(|r| r.result == Some(RunResult::Void));
+            if matches!(f.status, FlowStatus::Asking { limit: true, .. }) && !void {
                 f.failures.remove(&f.at);
                 // レビューは、もう1回だけ流す
                 if let Some(r) = f.rounds.get_mut(&f.at) {
@@ -1043,8 +1045,15 @@ mod tests {
         end(&mut s, RunResult::Void, Some(Next::Ask { reason: "r".into(), limit: false }));
         s.ev(FlowEvent::Retried);
         assert_eq!(s.f().failures.get("ver"), Some(&1));
+        // 確かめられなかったので人に聞いたときも、同じ
+        end(&mut s, RunResult::Void, Some(Next::Ask { reason: "r".into(), limit: true }));
+        s.ev(FlowEvent::Retried);
+        assert_eq!(s.f().failures.get("ver"), Some(&1));
         end(&mut s, RunResult::Failed, None);
         assert!(matches!(&s.f().status, FlowStatus::Asking { limit: true, .. }), "{:?}", s.f().status);
+        // 上限に達したあとは、初めから数える
+        s.ev(FlowEvent::Retried);
+        assert!(s.f().failures.is_empty());
     }
 
     #[test]
