@@ -1179,6 +1179,8 @@ async fn run() -> Result<()> {
         Cmd::Inbox { session: Some(_), .. } => bail!("--session は --follow・--peek・--summary と使う"),
         Cmd::Inbox { json, .. } => {
             let (res, _) = client::request(&sock, Op::Inbox).await?;
+            // もう済みにしたので、見せられなかったのに通ったとはしない
+            garenne_pty::fail_if_stdout_closes();
             print_notices(&res.notices.unwrap_or_default(), json, true)
         }
         Cmd::Conversation { id } => {
