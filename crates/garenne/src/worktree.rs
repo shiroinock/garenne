@@ -1249,14 +1249,20 @@ mod tests {
         // ほかの試しと並ぶので、GARENNE_GIT を変えずに直に呼ぶ。書いた直後のスクリプトは、ほかの試しの fork が
         // 書き込みの口を持っているあいだ起こせない(Text file busy)ので、起こせなければ少し待ってやり直す
         let mut tries = 0;
+        // 通るときは期限いっぱいまで必ず待つので、期限は短くする。混んでいて、そのあいだに偽の git が終わらないか
+        // 出力を読めなければ、期限を延ばして1度だけやり直す
+        let mut limit = std::time::Duration::from_secs(4);
+        let long = std::time::Duration::from_secs(20);
         let (got, took) = loop {
             let t = std::time::Instant::now();
-            let got = run_git(fake.as_os_str(), &d, &["fetch"], Some(std::time::Duration::from_secs(20)));
+            let got = run_git(fake.as_os_str(), &d, &["fetch"], Some(limit));
             match got {
                 Err(e) if tries < 5 && e.to_string().contains("動かせない") => {
                     tries += 1;
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
+                Err(e) if limit < long && e.to_string().contains("終わらなかった") => limit = long,
+                Ok(o) if limit < long && o.is_empty() => limit = long,
                 got => break (got, t.elapsed()),
             }
         };

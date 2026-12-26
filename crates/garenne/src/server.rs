@@ -285,6 +285,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         });
     }
     tokio::spawn(wake_desk(core.clone()));
+    tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));
     watch_running(&core);
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける

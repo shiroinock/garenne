@@ -344,8 +344,8 @@ final class SessionsModel: ObservableObject {
         d.error = nil
         drafts[ask.id] = d
         let note = d.note.trimmingCharacters(in: .whitespaces)
-        let op = ScreenRequestAnswer(ask: ask.id, choice: c.key, note: note.isEmpty ? nil : note,
-                                     text: c.text == nil ? nil : d.text)
+        let op = ScreenRequestAnswer(ask: ask.id, choice: c.key, note: c.key == AskDraft.other || note.isEmpty ? nil : note,
+                                     text: c.text == nil ? nil : d.said(c))
         Task {
             var failed: String?
             // GitHub や origin に聞き直してから答えるものがあるので、期限は長めにする

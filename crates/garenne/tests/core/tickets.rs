@@ -192,6 +192,55 @@ fn a_cleaned_up_task_settles_its_tickets() {
 }
 
 #[test]
+fn reports_wake_the_desk_without_their_text() {
+    let l = Launcher::with_env(&[("GARENNE_REPORT_WAKE_MS", "300")]);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let send = |kind: &str, body: &str| ok(&l.cli_as(Some(&imp), &["notify", "--to", &desk, "--kind", kind, body]));
+    let wakes = || unread(&l, &desk).into_iter().filter(|n| n["wake"] == true).collect::<Vec<_>>();
+    let quiet = || std::thread::sleep(Duration::from_millis(900));
+
+    // ふつうの知らせでは起こさない
+    send("info", "ひとこと");
+    quiet();
+    assert!(wakes().is_empty(), "{:?}", wakes());
+    // 続けて届いた報告と質問は、まとめて1度だけ知らせる。送り手の文は入れない
+    send("report", "秘密の報告");
+    send("question", "秘密の質問");
+    until(&l, "起こさない", || !wakes().is_empty());
+    let w = wakes();
+    assert_eq!((w.len(), &w[0]["from"]), (1, &"garenne:task".into()));
+    assert!(!w[0]["body"].as_str().unwrap().contains("秘密"), "{w:?}");
+    // まだ渡せていなければ、足さない
+    send("report", "続き");
+    quiet();
+    assert_eq!(wakes().len(), 1);
+    // 渡し終えて、まだ読んでいないあいだは、同じ報告で繰り返さない。新しく届けば起こす
+    let hand_over = || {
+        let seq = wakes()[0]["seq"].to_string();
+        ok(&l.cli_as(Some(&desk), &["inbox", "--shown", &seq]));
+        ok(&l.cli_as(Some(&desk), &["inbox", "--given", &seq]));
+    };
+    hand_over();
+    send("report", "1つ目");
+    std::thread::sleep(Duration::from_millis(100));
+    send("report", "2つ目");
+    until(&l, "起こさない", || !wakes().is_empty());
+    hand_over();
+    quiet();
+    assert!(wakes().is_empty(), "{:?}", wakes());
+    // 読んだあとに届けば、また起こす。知らせる前に読まれていれば、起こさない
+    ok(&l.cli_as(Some(&desk), &["inbox"]));
+    send("report", "次");
+    until(&l, "起こさない", || !wakes().is_empty());
+    ok(&l.cli_as(Some(&desk), &["inbox"]));
+    send("report", "すぐ読む");
+    ok(&l.cli_as(Some(&desk), &["inbox"]));
+    quiet();
+    assert!(wakes().is_empty(), "{:?}", wakes());
+}
+
+#[test]
 fn ready_tickets_wake_the_desk_without_nagging() {
     let l = Launcher::with_env(&[("GARENNE_WAKE_GATHER_MS", "400"), ("GARENNE_WAKE_GAP_MS", "3000")]);
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
