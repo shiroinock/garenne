@@ -498,7 +498,8 @@ fn main() {
     }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("非同期の仕掛けを立てられない");
     if let Err(e) = rt.block_on(run()) {
-        eprintln!("garenne: {e:#}");
+        // 書いた値や外の道具の文が入ることがあるので、端末の制御文字は見える形にする
+        eprintln!("garenne: {}", visible(&format!("{e:#}")));
         std::process::exit(1);
     }
 }
@@ -1365,7 +1366,13 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
                     let out = run.output.as_ref().with_context(|| format!("段 {}({n})の出力は無い", run.step))?;
                     // 成果物は書き換わらないので、本体を通さずに読む
-                    std::io::Write::write_all(&mut std::io::stdout(), &garenne::blob::get(&data_dir(), out)?)?;
+                    let out = garenne::blob::get(&data_dir(), out)?;
+                    // 端末に出すときだけ、画面を操作する文字を通さない(ファイルやほかのコマンドには、そのまま渡す)
+                    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                        print!("{}", garenne::visible_output(&out));
+                    } else {
+                        std::io::Write::write_all(&mut std::io::stdout(), &out)?;
+                    }
                     return Ok(());
                 }
             };

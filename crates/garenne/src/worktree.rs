@@ -166,7 +166,7 @@ fn run_bytes(mut cmd: Command, what: &str, timeout: Option<std::time::Duration>)
     };
     let out = std::process::Output { status, stdout: take(&bufs[0]), stderr: take(&bufs[1]) };
     if !out.status.success() {
-        bail!("{what} が失敗した: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!("{what} が失敗した: {}", without_login(String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(out.stdout)
 }
@@ -497,9 +497,24 @@ pub fn check_same_repo(top: &Path, pr_url: &str) -> Result<()> {
     let pr = pr.rsplit_once("/pull/").map(|(a, _)| a).with_context(|| format!("PR の URL でない: {pr_url}"))?;
     let (a, b) = (owner_repo(pr), owner_repo(&origin));
     if a.is_none() || a != b {
-        bail!("{pr_url} は、このタスクのリポジトリ(origin は {origin})の PR でない");
+        bail!("{pr_url} は、このタスクのリポジトリ(origin は {})の PR でない", without_login(&origin));
     }
     Ok(())
+}
+
+/// 文の中の URL から、ログインの情報(`https://名前:トークン@…` の `@` まで)を抜く。エラーや記録に出さないように
+pub(crate) fn without_login(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        // ホストのところまでに `@` があれば、最後の `@` までがログインの情報
+        let end =
+            tail.find(|c: char| matches!(c, '/' | '?' | '#' | '\'' | '"') || c.is_whitespace()).unwrap_or(tail.len());
+        rest = tail[..end].rfind('@').map_or(tail, |at| &tail[at + 1..]);
+    }
+    out + rest
 }
 
 /// URL の最後の2つ(`owner/repo`)を、小文字で取り出す
@@ -791,6 +806,15 @@ mod tests {
         );
         assert_ne!(owner_repo("https://github.com/x/r"), owner_repo("https://github.com/o/r.git"));
         assert_eq!(owner_repo("r"), None);
+        // ログインの情報は、エラーに出す前に抜く
+        for (url, want) in [
+            ("https://me:gh@p_x@github.com/o/r.git", "https://github.com/o/r.git"),
+            ("https://tok@github.com", "https://github.com"),
+            ("'ssh://git@h/o' https://h/a@b", "'ssh://h/o' https://h/a@b"),
+            ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+        ] {
+            assert_eq!(without_login(url), want);
+        }
     }
 
     #[test]

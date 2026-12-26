@@ -600,7 +600,7 @@ extension TerminalNSView {
             var seen = 0
             // 約束ごとに別のフォルダに書かせる(同じ名前のファイルがぶつからないように)
             let sub = dir.appendingPathComponent(String(n), isDirectory: true)
-            guard (try? FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)) != nil else {
+            guard (try? Launch.privateDir(sub.path)) != nil else {
                 lock.lock(); pending -= 1; heard.insert(n); let done = pending == 0; lock.unlock()
                 if done { finish() }
                 continue
@@ -648,7 +648,7 @@ extension TerminalNSView {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("garenne-drops", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        return (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil ? dir : nil
+        return (try? Launch.privateDir(dir.path)) != nil ? dir : nil
     }
 
     /// 改行などの制御文字を含むか(引用しても、打ち込まれた改行は Enter として効き、入力中のコマンドが動いてしまう。

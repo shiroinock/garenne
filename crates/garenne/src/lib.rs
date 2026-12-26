@@ -135,3 +135,32 @@ pub fn visible(s: &str) -> String {
         })
         .collect()
 }
+
+/// コマンドの出力を、端末に出せる形にする。色や太字の指定(`ESC [ … m`)は抜き、行の終わりの CR も落とし、ほかの制御文字は
+/// 見える形にする
+pub fn visible_output(out: &[u8]) -> String {
+    let text = String::from_utf8_lossy(out).replace("\r\n", "\n");
+    let mut plain = String::new();
+    let mut rest = text.as_str();
+    while let Some(i) = rest.find("\u{1b}[") {
+        plain.push_str(&rest[..i]);
+        let tail = &rest[i + 2..];
+        let n = tail.bytes().take_while(|b| b.is_ascii_digit() || matches!(b, b';' | b':')).count();
+        if tail[n..].starts_with('m') {
+            rest = &tail[n + 1..];
+        } else {
+            plain.push_str("\u{1b}[");
+            rest = tail;
+        }
+    }
+    visible(&(plain + rest))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn output_keeps_words_but_not_terminal_controls() {
+        let out = b"\x1b[1;31merror\x1b[0m: a\r\n\x1b[2Jb\x07\xff\x1b[38:5:1mc\x1b[";
+        assert_eq!(super::visible_output(out), "error: a\n\\u{1b}[2Jb\\u{7}\u{fffd}c\\u{1b}[");
+    }
+}
