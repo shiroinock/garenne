@@ -765,7 +765,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
             if next == nil, node.apply(FileNode.list(node.path)) {
                 // 読んだあとに作られたファイルかもしれないので、そのフォルダだけ読み直す
                 reloading = true
-                outline.reloadItem(node === root ? nil : node, reloadChildren: true)
+                // reloadItem だと、作り直した行の名前が描かれないことがあったので、refresh と同じく全体を並べ直す(開いているフォルダは残る)
+                outline.reloadData()
                 reloading = false
                 next = node.loaded().first { $0.name == name }
             }
