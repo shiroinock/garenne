@@ -126,14 +126,7 @@ fn reply_act(t: &crate::task::TaskRec, ask: &str, choice: &str, text: Option<Str
         .iter()
         .find(|a| a.id == ask)
         .with_context(|| format!("{ask} は聞いていない(もう答えたか、要らなくなった)。`garenne asks` で見る"))?;
-    let keys = || a.choices.iter().map(|c| c.key.as_str()).collect::<Vec<_>>().join("・");
-    let c = a.choices.iter().find(|c| c.key == choice);
-    let c = c.with_context(|| format!("{choice} は選べない。選べるのは {}", keys()))?;
-    match (&c.text, &text) {
-        (Some(what), None) => bail!("{choice} には、{what}を添える"),
-        (None, Some(_)) => bail!("{choice} には、文を添えられない"),
-        _ => {}
-    }
+    a.pick(choice, text.as_deref())?;
     let pr = ask.rsplit_once("/pr-").and_then(|(_, n)| n.parse().ok());
     Ok(match (choice, pr) {
         ("replace" | "cancel", Some(n)) => TaskAct::Answer { n, replace_with: text },
@@ -161,14 +154,14 @@ pub(super) async fn task_act(
     task_act_as(core, id, act, crate::task::Answering { by: from, ..Default::default() }).await
 }
 
-/// 答えを待っていることを、タスクをまたいで集める(古いタスクから)
+/// 答えを待っていることを集める(タスクのものを古いタスクから、そのあとにエージェントが聞いたもの)
 pub(super) async fn asks(core: &Arc<Core>) -> Result<Vec<crate::ask::Ask>> {
     let mut v = with_tasks(core, |t| {
         Ok(t.all().map(|t| (t.created_ms, t.asks())).filter(|(_, a)| !a.is_empty()).collect::<Vec<_>>())
     })
     .await?;
     v.sort_by_key(|(at, _)| *at);
-    Ok(v.into_iter().flat_map(|(_, a)| a).collect())
+    Ok(v.into_iter().flat_map(|(_, a)| a).chain(open_questions(core).await?.iter().map(|q| q.ask())).collect())
 }
 
 /// 画面に流すタスク:開いているものと、終わったがセッションが一覧(`ids`)に残っているもの(古いものから)
@@ -195,10 +188,13 @@ pub(super) async fn answer_on_screen(
     text: Option<String>,
     note: Option<String>,
 ) -> Result<()> {
-    let id = ask.split_once('/').map(|(t, _)| t.to_string());
-    let id = id.with_context(|| format!("聞かれたことの ID でない: {ask:?}"))?;
     let note = crate::ask::check_note(note)?;
     let who = crate::task::Answering { screen: true, note, ..Default::default() };
+    if is_question(&ask) {
+        return answer_question(core, ask, choice, text, who).await;
+    }
+    let id = ask.split_once('/').map(|(t, _)| t.to_string());
+    let id = id.with_context(|| format!("聞かれたことの ID でない: {ask:?}"))?;
     task_act_as(core, &id, crate::proto::TaskAct::Reply { ask, choice, text, said: None }, who).await.map(drop)
 }
 

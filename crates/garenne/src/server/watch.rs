@@ -27,6 +27,7 @@ pub(super) async fn watch_tasks(core: Arc<Core>, every: Duration) {
     let mut told = Told::new();
     loop {
         tokio::time::sleep(every).await;
+        tell_askers(&core).await;
         // 人が画面で答えたのに、知らせる先がいなかったもの・読まれないまま相手がいなくなったものを知らせる
         // (終わったタスクのものは、窓口に)
         let answered = with_tasks(&core, |t| {
@@ -187,6 +188,11 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
     let untold = with_tasks(core, move |t| Ok(t.get(&id2).is_some_and(|t| t.untold().next().is_some())));
     if untold.await.unwrap_or(true) && contact_lead(core, &t).await.is_some() {
         put_off(core, &t, told, to.as_deref(), "人の答えを、まだ知らせていない", "").await;
+        return;
+    }
+    // 人に聞いて待っているあいだも片付けない(聞いたことが、答える前に消えないように)
+    if task_asking(core, &t).await {
+        put_off(core, &t, told, to.as_deref(), "人の答えを待っている", "").await;
         return;
     }
     // タスクのセッションが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)

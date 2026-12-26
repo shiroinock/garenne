@@ -211,6 +211,10 @@ pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
          迷ったら、前に決まったことを `garenne decision list --grep <語>` で引く(ほかのタスクの決定も引ける)。\n",
     );
     p.push_str(
+        "\n人に決めてもらうことがあれば、`garenne ask <聞くこと> --choice <選べること> --choice <…> --background <背景と自分の見立て>` で\
+         聞く。人の画面に出て、答えは知らせで届く。人が口で答えたら、その言葉を `--human` に添えて `garenne answer` で記録する。\n",
+    );
+    p.push_str(
         "\n実装を任せるなら、`garenne start claude --role implement <頼むこと>` で立てる。立てたセッションは、\
          このタスクに入る。役はあとから `garenne role <ID> implement` \
          で付け外しできる(このタスクの中のセッションだけ)。任せたセッションには、報告と質問を \

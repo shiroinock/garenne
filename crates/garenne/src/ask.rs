@@ -12,11 +12,17 @@ use serde::{Deserialize, Serialize};
 /// 答えを待っていること
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Ask {
-    /// `<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。
+    /// エージェントが聞いたものは `q-<英数字>`、ほかは `<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。
     /// 閉じた PR は、何度聞いても同じことなので変わらない)
     pub id: String,
-    pub task: String,
-    pub title: String,
+    /// 何についてのものか(タスクの外のエージェントが聞いたものには無い)と、その題
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// 聞いたセッション(本体が聞いたものには無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
@@ -74,7 +80,7 @@ pub struct AnswerTold {
 /// 人が決めることに、人に言われたことを添えずに CLI から答えようとしたときに断る文
 pub fn human_decides(ask: &str, choice: &str) -> String {
     format!(
-        "上限まで落ちた段をどうするかは、人が決める。人に言われたのなら、`garenne answer {ask} {choice} --human \"<人に言われたこと>\"` で答える(人は、garenne の画面の「人を待っている」からも答えられる)"
+        "これは人が決める。人に言われたのなら、`garenne answer {ask} {choice} --human \"<人に言われたこと>\"` で答える(人は、garenne の画面の「人を待っている」からも答えられる)"
     )
 }
 
@@ -129,8 +135,9 @@ impl TaskRec {
         }
         let ask = |id: String, question: String, background: Option<String>, choices: Vec<Choice>| Ask {
             id,
-            task: self.id.clone(),
-            title: self.title.clone(),
+            task: Some(self.id.clone()),
+            title: Some(self.title.clone()),
+            from: None,
             question,
             background,
             choices,
@@ -189,9 +196,27 @@ impl TaskRec {
 }
 
 impl Ask {
+    /// 選んだもの。選べないもの・添える文の過不足は断る
+    pub fn pick(&self, choice: &str, text: Option<&str>) -> anyhow::Result<Choice> {
+        let keys = || self.choices.iter().map(|c| c.key.as_str()).collect::<Vec<_>>().join("・");
+        let Some(c) = self.choices.iter().find(|c| c.key == choice) else {
+            anyhow::bail!("{choice} は選べない。選べるのは {}", keys());
+        };
+        match (&c.text, text) {
+            (Some(what), None) => anyhow::bail!("{choice} には、{what}を添える"),
+            (None, Some(_)) => anyhow::bail!("{choice} には、文を添えられない"),
+            _ => Ok(c.clone()),
+        }
+    }
+
     /// リードや窓口に送る知らせの文
     pub fn notice(&self) -> String {
-        let mut s = format!("タスク {}「{}」:{}", self.task, self.title, self.question);
+        let mut s = format!(
+            "タスク {}「{}」:{}",
+            self.task.as_deref().unwrap_or("-"),
+            self.title.as_deref().unwrap_or("-"),
+            self.question
+        );
         if let Some(b) = &self.background {
             s.push('\n');
             s.push_str(b);

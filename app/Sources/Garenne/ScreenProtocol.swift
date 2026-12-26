@@ -25,14 +25,17 @@ struct AgentStatus: Codable, Equatable, Sendable {
 struct Ask: Codable, Equatable, Sendable {
     var background: String?
     var choices: [Choice]
+    /// 聞いたセッション(本体が聞いたものには無い)
+    var from: String?
     /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、リードと窓口が決めてよい)
     var human: Bool?
-    /// `<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。
+    /// エージェントが聞いたものは `q-<英数字>`、ほかは `<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。
     /// 閉じた PR は、何度聞いても同じことなので変わらない)
     var id: String
     var question: String
-    var task: String
-    var title: String
+    /// 何についてのものか(タスクの外のエージェントが聞いたものには無い)と、その題
+    var task: String?
+    var title: String?
 }
 
 /// 選べること
@@ -204,7 +207,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case setRole(ScreenRequestSetRole)
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
     case peek(ScreenRequestPeek)
-    /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)に知らせる
+    /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)か、聞いたセッションに知らせる
     case answer(ScreenRequestAnswer)
 
     init(from decoder: Decoder) throws {
@@ -302,7 +305,7 @@ struct ScreenRequestPeek: Codable, Equatable, Sendable {
     var session: String
 }
 
-/// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)に知らせる
+/// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)か、聞いたセッションに知らせる
 struct ScreenRequestAnswer: Codable, Equatable, Sendable {
     var ask: String
     /// 選んだものの `key`
@@ -379,7 +382,7 @@ struct SessionView: Codable, Equatable, Sendable {
 }
 
 struct Snapshot: Codable, Equatable, Sendable {
-    /// タスクが答えを待っていること(古いタスクから)
+    /// 答えを待っていること(タスクのものと、エージェントが聞いたもの)
     var asks: [Ask]
     /// 本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)
     var sessions: [SessionView]

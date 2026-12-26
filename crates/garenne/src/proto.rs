@@ -211,6 +211,26 @@ pub enum Op {
     // Decide・Decisions も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// タスク `task` で決めたことを記録する。記録できるのは、そのタスクのリードと窓口(呼び手のセッション)だけ。
     /// 人の決定は画面の入り口からだけ記録する(まだ無いので、セッションの外からは断る)。答えの `decisions` に返す
+    /// 人に聞く。答えの `asks` に、聞いたものを1つ返す。聞いたセッションに、答えを知らせで届ける
+    Ask {
+        question: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<String>,
+        choices: Vec<String>,
+    },
+    /// 聞いたことを取り下げる
+    Withdraw { ask: String },
+    /// エージェントが聞いたことに、人に言われたこと `said` を添えて答える
+    Reply {
+        ask: String,
+        choice: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+    },
+    /// 答えを待っていることの一覧(タスクのものと、エージェントが聞いたもの)
+    Asks,
     Decide {
         task: String,
         title: String,
@@ -383,6 +403,9 @@ pub struct Response {
     /// Decide・Decisions の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decisions: Option<Vec<crate::task::IndexedDecision>>,
+    /// Ask・Asks の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Vec<crate::ask::Ask>>,
 }
 
 impl Response {

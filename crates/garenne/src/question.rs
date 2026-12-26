@@ -1,0 +1,311 @@
+//! エージェントが人に聞いたこと(`garenne ask`)。タスクの外からも聞けるので、タスクの記録とは別に
+//! `<データの置き場>/questions.jsonl` に追記し、本体が立ち上がるときに読み直す。
+//!
+//! 見せ方と答え方は、ほかの答えを待っていること([`crate::ask`])と同じ。答えは、聞いたセッションに知らせる。
+
+use crate::ask::{Answer, AnswerTold, Ask, Choice};
+use crate::store::{append_json, now_ms, read_repaired};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const LINE_VERSION: u32 = 1;
+
+/// 質問の ID の頭
+pub const PREFIX: &str = "q-";
+
+/// どの質問にも足す、選べることの外の答え(用意された中から選ばされないように)
+const OTHER: &str = "other";
+
+const MAX_CHOICES: usize = 8;
+const MAX_LINE: usize = 300;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    pub id: String,
+    /// 聞いたセッション
+    pub by: String,
+    /// 聞いたときに入っていたタスク
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    pub choices: Vec<Choice>,
+    #[serde(skip)]
+    pub at_ms: u64,
+    #[serde(skip)]
+    pub answer: Option<Answer>,
+    /// 聞いたセッションが取り下げた
+    #[serde(skip)]
+    pub withdrawn: bool,
+}
+
+impl Question {
+    pub fn open(&self) -> bool {
+        self.answer.is_none() && !self.withdrawn
+    }
+
+    pub fn ask(&self) -> Ask {
+        Ask {
+            id: self.id.clone(),
+            task: self.task.clone(),
+            title: self.title.clone(),
+            from: Some(self.by.clone()),
+            question: self.question.clone(),
+            background: self.background.clone(),
+            choices: self.choices.clone(),
+            human: true,
+        }
+    }
+
+    /// 答えを、聞いたセッションに送る知らせの文
+    pub fn notice(&self, a: &Answer) -> String {
+        let mut s = format!("聞いたこと({})に、人が答えた。\n聞いたこと:{}\n答え:{}", self.id, self.question, a.label);
+        if let Some(t) = &a.text {
+            s.push_str(&format!(":{t}"));
+        }
+        if let Some(n) = &a.note {
+            s.push_str(&format!("\n人のひとこと:{n}"));
+        }
+        if let Some(n) = &a.said {
+            s.push_str(&format!("\n人の言葉({} が伝えた):{n}", a.by.as_deref().unwrap_or("CLI")));
+        }
+        s
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Line {
+    v: u32,
+    at_ms: u64,
+    #[serde(flatten)]
+    ev: Event,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum Event {
+    Asked(Question),
+    Answered { id: String, answer: Answer },
+    Withdrawn { id: String },
+    Told { id: String, told: AnswerTold },
+}
+
+pub struct Questions {
+    path: PathBuf,
+    list: BTreeMap<String, Question>,
+}
+
+fn one_line(s: &str, what: &str) -> Result<String> {
+    let s = s.trim().to_string();
+    if s.is_empty() || s.chars().count() > MAX_LINE || s.chars().any(char::is_control) {
+        bail!("{what}は、制御文字を含まない 1〜{MAX_LINE} 文字の1行にする");
+    }
+    Ok(s)
+}
+
+impl Questions {
+    pub fn load(data_dir: &Path) -> Result<Self> {
+        let path = data_dir.join("questions.jsonl");
+        let mut q = Questions { path, list: BTreeMap::new() };
+        let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
+        for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
+            // 読めない行と版の違う行は飛ばす(タスクの記録と同じ)
+            match serde_json::from_slice::<Line>(raw) {
+                Ok(l) if l.v == LINE_VERSION => q.apply(l.at_ms, l.ev),
+                Ok(l) => {
+                    eprintln!("garenne: {} の {} 行目は版が違うので飛ばす: {}", q.path.display(), i + 1, l.v)
+                }
+                Err(e) => eprintln!("garenne: {} の {} 行目を飛ばす: {e}", q.path.display(), i + 1),
+            }
+        }
+        Ok(q)
+    }
+
+    fn apply(&mut self, at_ms: u64, ev: Event) {
+        match ev {
+            Event::Asked(q) => {
+                self.list.insert(q.id.clone(), Question { at_ms, ..q });
+            }
+            Event::Answered { id, answer } => {
+                if let Some(q) = self.list.get_mut(&id) {
+                    q.answer = Some(answer);
+                }
+            }
+            Event::Withdrawn { id } => {
+                if let Some(q) = self.list.get_mut(&id) {
+                    q.withdrawn = true;
+                }
+            }
+            Event::Told { id, told } => {
+                if let Some(a) = self.list.get_mut(&id).and_then(|q| q.answer.as_mut()) {
+                    a.told = Some(told);
+                }
+            }
+        }
+    }
+
+    /// 書いてから、メモリの姿に当てる
+    fn record(&mut self, ev: Event) -> Result<()> {
+        let line = Line { v: LINE_VERSION, at_ms: now_ms(), ev };
+        append_json(&self.path, &line)?;
+        self.apply(line.at_ms, line.ev);
+        Ok(())
+    }
+
+    /// 答えも取り下げもまだのもの(古いものから)
+    pub fn open(&self) -> Vec<&Question> {
+        let mut v: Vec<_> = self.list.values().filter(|q| q.open()).collect();
+        v.sort_by_key(|q| q.at_ms);
+        v
+    }
+
+    /// 答えたのに、まだ聞いたセッションに知らせていないもの
+    pub fn untold(&self) -> Vec<(Question, Answer)> {
+        let left = |a: &&Answer| a.told.is_none();
+        self.list.values().filter_map(|q| Some((q.clone(), q.answer.as_ref().filter(left)?.clone()))).collect()
+    }
+
+    /// 今も答えを待っている質問
+    pub fn get_open(&self, id: &str) -> Result<&Question> {
+        self.list
+            .get(id)
+            .filter(|q| q.open())
+            .with_context(|| format!("{id} は聞いていない(もう答えたか、取り下げた)。`garenne asks` で見る"))
+    }
+
+    /// 聞く。選べることには、順に `1`・`2`・… の鍵を付け、選べることの外の答えを足す
+    pub fn add(
+        &mut self,
+        by: &str,
+        task: Option<(String, String)>,
+        question: &str,
+        background: Option<String>,
+        choices: &[String],
+    ) -> Result<Question> {
+        if !(2..=MAX_CHOICES).contains(&choices.len()) {
+            bail!("選べることは、2〜{MAX_CHOICES} 個にする");
+        }
+        let background = background.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+        if background.as_ref().is_some_and(|b| b.len() > crate::proto::MAX_BODY) {
+            bail!("背景が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を書く", crate::proto::MAX_BODY);
+        }
+        let mut keyed = Vec::new();
+        for (i, c) in choices.iter().enumerate() {
+            keyed.push(Choice { key: (i + 1).to_string(), label: one_line(c, "選べること")?, text: None });
+        }
+        keyed.push(Choice {
+            key: OTHER.into(), label: "どれでもない(文で答える)".into(), text: Some("答え".into())
+        });
+        let id = loop {
+            let id = format!("{PREFIX}{}", crate::session::random_base36(6)?);
+            if !self.list.contains_key(&id) {
+                break id;
+            }
+        };
+        let (task, title) = task.unzip();
+        let q = Question {
+            id: id.clone(),
+            by: by.into(),
+            task,
+            title,
+            question: one_line(question, "聞くこと")?,
+            background,
+            choices: keyed,
+            at_ms: 0,
+            answer: None,
+            withdrawn: false,
+        };
+        self.record(Event::Asked(q))?;
+        Ok(self.list[&id].clone())
+    }
+
+    /// 答える。`who` に、人が画面で答えたことか、人に言われたことがなければ断る
+    pub fn answer(
+        &mut self,
+        id: &str,
+        choice: &str,
+        text: Option<String>,
+        who: crate::task::Answering,
+    ) -> Result<Question> {
+        let q = self.get_open(id)?;
+        if !who.screen && who.said.is_none() {
+            bail!("{}", crate::ask::human_decides(id, choice));
+        }
+        let c = q.ask().pick(choice, text.as_deref())?;
+        let text = text.map(|t| one_line(&t, "答えの文")).transpose()?;
+        let answer = Answer {
+            ask: q.id.clone(),
+            question: q.question.clone(),
+            choice: c.key,
+            label: c.label,
+            text,
+            by: who.by,
+            screen: who.screen,
+            note: who.note,
+            said: who.said,
+            told: None,
+        };
+        self.record(Event::Answered { id: id.into(), answer })?;
+        Ok(self.list[id].clone())
+    }
+
+    /// 聞いたセッション `by` が取り下げる
+    pub fn withdraw(&mut self, id: &str, by: &str) -> Result<()> {
+        if self.get_open(id)?.by != by {
+            bail!("{id} を取り下げられるのは、聞いたセッションだけ");
+        }
+        self.record(Event::Withdrawn { id: id.into() })
+    }
+
+    pub fn told(&mut self, id: &str, told: AnswerTold) -> Result<()> {
+        self.record(Event::Told { id: id.into(), told })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task::Answering;
+
+    #[test]
+    fn questions_and_answers_survive_a_restart() {
+        let d = std::env::temp_dir().join(format!("garenne-questions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut q = Questions::load(&d).unwrap();
+        let two = ["赤".to_string(), "青".to_string()];
+        let ask = |q: &mut Questions, n: &[String], text: &str| q.add("claude-aaaaaa", None, text, None, n);
+        for (n, text) in [(&two[..1], "色は"), (&two[..], ""), (&two[..], "a\nb")] {
+            assert!(ask(&mut q, n, text).is_err(), "{n:?} {text:?}");
+        }
+        assert!(ask(&mut q, &["a".into(), "".into()], "色は").is_err());
+        let a = ask(&mut q, &two, "色は").unwrap();
+        let b = ask(&mut q, &two, "形は").unwrap();
+        assert_eq!(a.choices.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["1", "2", "other"]);
+        // 人が画面で答えるか、人の言葉を添えなければ、答えられない
+        let said = || Answering { by: Some("claude-llllll".into()), said: Some("青で".into()), ..Default::default() };
+        assert!(q.answer(&a.id, "2", None, Answering::default()).is_err());
+        assert!(q.answer(&a.id, "3", None, said()).is_err());
+        assert!(q.answer(&a.id, "2", Some("文".into()), said()).is_err());
+        assert!(q.answer(&a.id, "other", None, said()).is_err());
+        q.answer(&a.id, "2", None, said()).unwrap();
+        assert!(q.answer(&a.id, "1", None, said()).is_err(), "2度は答えられない");
+        assert!(q.withdraw(&b.id, "claude-bbbbbb").is_err());
+        // 読み直しても同じ
+        let mut q = Questions::load(&d).unwrap();
+        assert_eq!(q.open(), [&Question { at_ms: q.list[&b.id].at_ms, ..b.clone() }]);
+        let (at, got) = q.untold().remove(0);
+        assert_eq!((at.id.as_str(), got.label.as_str()), (a.id.as_str(), "青"));
+        assert!(at.notice(&got).contains("人の言葉(claude-llllll が伝えた):青で"));
+        q.told(&a.id, AnswerTold { to: a.by.clone(), upto: 1 }).unwrap();
+        q.withdraw(&b.id, &b.by).unwrap();
+        let q = Questions::load(&d).unwrap();
+        assert!(q.open().is_empty() && q.untold().is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

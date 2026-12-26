@@ -181,6 +181,10 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Task { .. }
         | Op::TaskAct { .. }
         | Op::Decide { .. }
+        | Op::Ask { .. }
+        | Op::Withdraw { .. }
+        | Op::Reply { .. }
+        | Op::Asks
         | Op::Decisions { .. }
         | Op::Start { .. }
         | Op::Sessions

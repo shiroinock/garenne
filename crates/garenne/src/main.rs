@@ -125,6 +125,22 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// 人に聞く(エージェントのセッションから)。ID を出してすぐ終わり、答えは知らせで届く。人は、garenne の画面で答えるか、
+    /// 口で言う(言われたセッションが `garenne answer <ID> <選ぶもの> --human "<言われたこと>"` で記録する)
+    Ask {
+        /// 聞くこと(1行)
+        #[arg(required_unless_present = "withdraw")]
+        question: Option<String>,
+        /// 選べること(1行。2〜8 個並べる)。「どれでもない(文で答える)」は、いつも足す
+        #[arg(long = "choice", value_name = "選べること")]
+        choices: Vec<String>,
+        /// 決めるのに要る背景(何が起きたか・それぞれの良し悪し・自分の見立て)。`-` なら標準入力から読む
+        #[arg(long)]
+        background: Option<String>,
+        /// 聞いたことを取り下げる(もう要らなくなった)
+        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "choices", "background"])]
+        withdraw: Option<String>,
+    },
     /// 聞かれたことに答える(`garenne asks` に出る ID と、選ぶもの)
     Answer {
         /// 聞かれたことの ID(`t-xxxxxx/pr-1` など)
@@ -1175,20 +1191,53 @@ async fn run() -> Result<()> {
         }
         Cmd::Task { cmd } => task_cmd(&sock, cmd).await,
         Cmd::Asks { task, json } => {
-            let (res, _) = client::request(&sock, Op::Tasks).await?;
-            let list = res.tasks.unwrap_or_default();
-            if let Some(id) = &task
-                && !list.iter().any(|t| &t.id == id)
-            {
-                bail!("タスク {id} が無い");
+            if let Some(id) = &task {
+                client::request(&sock, Op::Task { id: id.clone() }).await?;
             }
-            let asks: Vec<_> =
-                list.iter().filter(|t| task.as_ref().is_none_or(|id| &t.id == id)).flat_map(|t| t.asks()).collect();
+            let (res, _) = client::request(&sock, Op::Asks).await?;
+            let mut asks = res.asks.unwrap_or_default();
+            asks.retain(|a| task.is_none() || a.task == task);
             if json {
                 println!("{}", serde_json::to_string_pretty(&asks)?);
             } else {
                 print_asks(&asks);
             }
+            Ok(())
+        }
+        Cmd::Ask { withdraw: Some(ask), .. } => {
+            client::request(&sock, Op::Withdraw { ask }).await?;
+            Ok(())
+        }
+        Cmd::Ask { question, choices, background, .. } => {
+            let background = match background.as_deref() {
+                Some("-") => {
+                    let mut raw = Vec::new();
+                    std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("背景を読めない")?;
+                    if raw.len() > MAX_BODY {
+                        bail!("背景が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を書く");
+                    }
+                    Some(String::from_utf8(raw).context("背景が UTF-8 でない")?)
+                }
+                _ => background,
+            };
+            let op = Op::Ask { question: question.unwrap_or_default(), background, choices };
+            let (res, _) = client::request(&sock, op).await?;
+            let a = res.asks.and_then(|mut v| v.pop()).context("本体が聞いたことを返さなかった")?;
+            println!("{}", a.id);
+            let how = if res.role == Some(garenne::session::Role::Desk) {
+                "答えは知らせで届くが、窓口は知らせでは起こされない。人が次に話しかけたときに `garenne inbox` で読む"
+            } else {
+                "答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)"
+            };
+            eprintln!(
+                "garenne: 人に聞いた。{how}。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
+                a.id, a.id
+            );
+            Ok(())
+        }
+        Cmd::Answer { ask, choice, text, human } if ask.starts_with(garenne::question::PREFIX) => {
+            client::request(&sock, Op::Reply { ask, choice, text, said: human }).await?;
+            eprintln!("garenne: 答えた");
             Ok(())
         }
         Cmd::Answer { ask, choice, text, human } => {
@@ -1553,7 +1602,9 @@ fn print_task(t: &garenne::task::TaskRec) {
 
 fn print_asks(asks: &[garenne::ask::Ask]) {
     for a in asks {
-        println!("{}\t{}「{}」", a.id, visible(&a.question), visible(&a.title));
+        let title = a.title.as_ref().map(|t| format!("「{}」", visible(t))).unwrap_or_default();
+        let from = a.from.as_ref().map(|f| format!("({f} から)")).unwrap_or_default();
+        println!("{}\t{}{title}{from}", a.id, visible(&a.question));
         for l in a.background.iter().flat_map(|b| b.lines()) {
             println!("  {}", visible(l));
         }

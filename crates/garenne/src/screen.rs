@@ -68,7 +68,7 @@ pub enum ScreenOp {
     },
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
     Peek { session: String },
-    /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)に知らせる
+    /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)か、聞いたセッションに知らせる
     Answer {
         ask: String,
         /// 選んだものの `key`
@@ -135,7 +135,7 @@ pub struct Describe {
 pub struct Snapshot {
     /// 本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)
     pub sessions: Vec<SessionView>,
-    /// タスクが答えを待っていること(古いタスクから)
+    /// 答えを待っていること(タスクのものと、エージェントが聞いたもの)
     pub asks: Vec<crate::ask::Ask>,
     /// 開いているタスクと、終わったがセッションが一覧に残っているタスク(古いものから)
     pub tasks: Vec<TaskView>,
