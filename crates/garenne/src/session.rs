@@ -708,9 +708,10 @@ pub fn clean_env(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> 
         .collect();
     strip_pane_env(&mut env);
     // Xcode の更新で消えた SDK などを指したままなら渡さない(macOS の `/usr/bin/git` などが、開発ツールを入れるかを
-    // 画面で聞いてくる。長く動いているセッションから立てると、古い場所を引き継ぐ)
+    // 画面で聞いてくる。長く動いているセッションから立てると、古い場所を引き継ぐ)。
+    // `macosx` のような名前や、権限が無くて確かめられないものは残す
     for k in ["SDKROOT", "DEVELOPER_DIR"] {
-        if env.get(k).is_some_and(|v| v.starts_with('/') && !Path::new(v).exists()) {
+        if env.get(k).is_some_and(|v| v.starts_with('/') && matches!(Path::new(v).try_exists(), Ok(false))) {
             env.remove(k);
         }
     }
