@@ -11,6 +11,7 @@ pub mod blob;
 pub mod client;
 pub mod codex;
 pub mod flow;
+pub mod policy;
 mod process;
 pub mod proto;
 pub mod runner;
@@ -99,4 +100,23 @@ pub fn valid_session_id(s: &str) -> bool {
         && !s.starts_with('.')
         && s != HUMAN
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// 端末の制御文字を見える形にする(本文で画面を消したり、見出しを書き換えたりできないように)。改行とタブは通す
+pub fn visible(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| {
+            // 書式の文字(向きの上書き、幅の無い文字など)も、見えている文と中身がずれるので見える形にする
+            // 行と段落の区切り(U+2028・U+2029)も、印の付かない改行に見えるので見える形にする
+            let format = matches!(
+                c,
+                '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+            );
+            if (c.is_control() && c != '\n' && c != '\t') || format {
+                c.escape_unicode().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
 }
