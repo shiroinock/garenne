@@ -86,6 +86,11 @@ pub fn put_file(data: &Path, file: &mut std::fs::File, limit: u64) -> Result<(St
     written
 }
 
+/// 中身を写さずに、`to` から見えるようにする(ハードリンク)。書き換えないものにだけ渡す
+pub fn link(data: &Path, name: &str, to: &Path) -> Result<()> {
+    std::fs::hard_link(path_of(data, name)?, to).with_context(|| format!("成果物を渡せない: {}", to.display()))
+}
+
 /// 名前の中身を読む(名前と合わなければ断る)
 pub fn get(data: &Path, name: &str) -> Result<Vec<u8>> {
     let path = path_of(data, name)?;

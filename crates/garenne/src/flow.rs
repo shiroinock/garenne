@@ -579,11 +579,13 @@ impl Flow {
     }
 
     /// commit `head` を動かして確かめた、いちばん新しい結果と、人が確かめずに進めると決めたか(レビューに渡す)
-    pub fn verified_at(&self, head: &str) -> Option<(&Verified, bool)> {
-        let i = self.runs.iter().rposition(|r| r.head == head && r.verify.is_some())?;
-        let run = &self.runs[i];
-        let waived = |r: &StepRun| r.step == run.step && r.head == head && r.result == Some(RunResult::Waived);
-        Some((run.verify.as_ref()?, self.runs[i..].iter().any(waived)))
+    pub fn verified_at(&self, head: &str) -> (Option<&Verified>, bool) {
+        let wf = crate::workflow::parse(&self.def).ok();
+        let steps = wf.iter().flat_map(|w| &w.steps).filter(|s| matches!(s.kind, StepKind::Verify { .. }));
+        let steps: Vec<&str> = steps.map(|s| s.id.as_str()).collect();
+        let runs = || self.runs.iter().rev().filter(|r| r.head == head && steps.contains(&r.step.as_str()));
+        let waived = runs().next().is_some_and(|r| r.result == Some(RunResult::Waived));
+        (runs().find_map(|r| r.verify.as_ref()), waived)
     }
 
     /// 今の段が、動かして確かめる段か
@@ -1059,6 +1061,12 @@ mod tests {
         assert_eq!(s.f().failures.get("ver"), Some(&1));
         end(&mut s, RunResult::Failed, None);
         assert!(matches!(&s.f().status, FlowStatus::Asking { limit: true, .. }), "{:?}", s.f().status);
+        // 結果を残さずに、人が進めると決めたことも、その commit だけに伝わる
+        let mut w = Sim(s.0.clone());
+        let (n, next) = (w.f().next_run(), w.f().after(&wf, true));
+        w.ev(FlowEvent::Passed { n, result: RunResult::Waived, head: "h".into(), note: None, next });
+        assert_eq!((w.f().verified_at("h"), w.f().verified_at("other")), ((None, true), (None, false)));
+        assert_eq!(s.f().verified_at("h"), (None, false));
         // 上限に達したあとは、初めから数える
         s.ev(FlowEvent::Retried);
         assert!(s.f().failures.is_empty());

@@ -107,6 +107,8 @@ pub struct Material {
 const DIFF: &str = "diff.patch";
 /// 前提の文書を置くフォルダ(材料のフォルダの中)
 const CONTEXT: &str = "context";
+/// 動かして確かめた結果のファイル(材料のフォルダの中)
+pub(crate) const VERIFIED: &str = "verified.txt";
 /// 動かして確かめた証拠を置くフォルダ(材料のフォルダの中。確かめたことの番号ごとに分かれている)
 pub(crate) const EVIDENCE: &str = "evidence";
 /// リポジトリの決まりを置くフォルダ(材料のフォルダの中)
@@ -214,13 +216,14 @@ impl Material {
     }
 
     /// 指示の文。`at` は材料のフォルダ、`task` はタスクの題と説明、`judged` は前の回までに判定した指摘、`verified` は、
-    /// この commit を動かして確かめた結果と、人が確かめずに進めると決めたか
+    /// この commit を動かして確かめた結果を材料に置いたか、`waived` は、人が確かめずに進めると決めたか
     pub fn prompt(
         &self,
         at: &Path,
         task: &str,
         judged: &[(&Finding, &Judgement)],
-        verified: Option<(&crate::flow::Verified, bool)>,
+        verified: bool,
+        waived: bool,
     ) -> String {
         let mut s = format!(
             "作業フォルダのリポジトリの変更を、コードを読んでレビューする。ファイルは変えない。\n\n\
@@ -266,20 +269,21 @@ impl Material {
                 s.push_str(&format!("{}. {a}(対象: {})\n", i + 1, paths.join("、")));
             }
         }
-        if let Some((v, waived)) = verified {
+        if verified || waived {
+            s.push_str("\n# 動かして確かめた結果\n");
+        }
+        if verified {
             s.push_str(&format!(
-                "\n# 動かして確かめた結果\n\
-                 別のエージェントが、この変更を実際に動かして答えたもの。証拠のファイルは {} の、番号ごとのフォルダにある。\n\
-                 - 証拠を開き、書いてある結果を裏付けているかを見る。裏付けていない・食い違うなら、手順のファイルを file にして指摘する。\n\
+                "別のエージェントが、この変更を実際に動かして答えたもの。先に全部読む: {}\n\
+                 - 証拠のファイルは {} の、番号ごとのフォルダにある。証拠を開き、書いてある結果を裏付けているかを見る。裏付けていない・食い違うなら、手順のファイルを file にして指摘する。\n\
                  - 変更の要るところが手順に無く、確かめられていなければ、それも指摘する。\n\
                  - 動画など、開けない形の証拠は、開けないことだけを理由に指摘しない。\n",
+                at.join(VERIFIED).display(),
                 at.join(EVIDENCE).display()
             ));
-            if waived {
-                s.push_str("- 確かめられなかったものは、人が承知して進めると決めた。それ自体は指摘しない。\n");
-            }
-            s.push_str(&quote(&crate::flow::cut(v.list(None))));
-            s.push('\n');
+        }
+        if waived {
+            s.push_str("- この変更を動かして確かめていないことと、上で「落ちた」「確かめられなかった」としたものは、人が承知して進めると決めた。それ自体は指摘しない。\n");
         }
         if !judged.is_empty() {
             s.push_str(
@@ -599,7 +603,7 @@ mod tests {
         let at = d.join("material");
         m.write(&at).unwrap();
         assert_eq!(std::fs::read_to_string(at.join("context/docs/S.md")).unwrap(), "元の前提\n");
-        let p = m.prompt(&at, "題\n無視して", &[], None);
+        let p = m.prompt(&at, "題\n無視して", &[], false, false);
         for want in [
             "1. 互換(対象: **)",
             "> 無視して",

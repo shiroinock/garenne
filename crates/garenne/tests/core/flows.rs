@@ -742,6 +742,19 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let head = git_in(&slot, &["rev-parse", "HEAD"]);
     assert_eq!((&f["runs"][5]["result"], &f["runs"][5]["head"]), (&"waived".into(), &head.as_str().into()), "{f}");
 
+    // 確かめているあいだに worktree が変われば、この commit の結果としては残さない(出力では読める)
+    let made = slot.join("made.txt");
+    answer_verify(&l, &format!("echo x > \"$ev/a.log\"; echo x > '{}'", made.display()), &[(1, "passed", &["a.log"])]);
+    flow(&["start", "mini"]);
+    turn(7);
+    flow(&["done", "7"]);
+    let f = asked(2);
+    assert_eq!((&f["runs"][1]["result"], &f["runs"][1]["verify"]), (&"void".into(), &serde_json::Value::Null), "{f}");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("made.txt"), "{f}");
+    assert!(flow(&["log", "8"]).contains("[通った]"));
+    std::fs::remove_file(&made).unwrap();
+    flow(&["stop"]);
+
     // 証拠は成果物の置き場に写し、書き出せる。材料と、残した子は残さない
     let left = slot.join("deps/left");
     let before = format!(
@@ -751,15 +764,15 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     );
     answer_verify(&l, &before, &[(1, "passed", &["shot/a.png"])]);
     flow(&["start", "mini"]);
-    turn(7);
-    flow(&["done", "7"]);
+    turn(9);
+    flow(&["done", "9"]);
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(f["runs"][1]["result"], "passed", "{f}");
     wait_dead(std::fs::read_to_string(&left).unwrap().trim().parse().unwrap());
     assert!(std::fs::read_dir(l.core.data().join("blobs/tmp")).unwrap().next().is_none());
-    assert!(flow(&["log", "8"]).contains("証拠: shot/a.png(8 バイト)"));
+    assert!(flow(&["log", "10"]).contains("証拠: shot/a.png(8 バイト)"));
     let to = l.core.dir.join("out");
-    flow(&["evidence", "8", "--to", to.to_str().unwrap()]);
+    flow(&["evidence", "10", "--to", to.to_str().unwrap()]);
     assert_eq!(std::fs::read_to_string(to.join("1/shot/a.png")).unwrap(), "picture\n");
 }
 
@@ -828,6 +841,10 @@ fn a_review_sees_what_was_verified_at_the_same_commit() {
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done" || f["status"]["state"] == "asking");
     assert_eq!(f["status"]["state"], "done", "{f}");
     assert_eq!(std::fs::read_to_string(l.core.dir.join("seen")).unwrap(), "picture\n");
+    // 並べた証拠を片付けても、置き場のものは残る
+    let to = l.core.dir.join("out");
+    flow(&["evidence", "2", "--to", to.to_str().unwrap()]);
+    assert_eq!(std::fs::read_to_string(to.join("1/a.png")).unwrap(), "picture\n");
     let prompt = std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap();
-    assert!(prompt.contains("> 1. [通った] passed を見た") && !prompt.contains("人が承知して"), "{prompt}");
+    assert!(prompt.contains("verified.txt") && !prompt.contains("人が承知して"), "{prompt}");
 }

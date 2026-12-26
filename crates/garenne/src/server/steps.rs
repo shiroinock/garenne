@@ -372,13 +372,18 @@ fn prepare_review(
     let reviewer = review::reviewer(profile, m.tier, &m.allowed, step.other_than);
     let env = agent_env(reviewer.agent, &t.worktree)?;
     m.write(at)?;
-    let verified = f.verified_at(head);
-    if let Some((v, _)) = verified {
-        crate::verify::write_evidence(data, &v.checks, &at.join(review::EVIDENCE))?;
+    let (verified, waived) = f.verified_at(head);
+    if let Some(v) = verified {
+        let missing = crate::verify::show_evidence(data, &v.checks, &at.join(review::EVIDENCE))?;
+        let mut text = verified_text(v, &[]);
+        if !missing.is_empty() {
+            text.push_str(&format!("渡せていない証拠(無いことは指摘しない):\n- {}\n", missing.join("\n- ")));
+        }
+        std::fs::write(at.join(review::VERIFIED), text)?;
     }
     let task = task_text(t);
     std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
-    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged(), verified))?;
+    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged(), verified.is_some(), waived))?;
     let argv = reviewer.argv(at, &at.join(SCHEMA))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))) };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
@@ -521,7 +526,8 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, text.as_bytes())).await??;
     // 確かめているあいだに中身が変わったなら、どの commit の結果とも言えない
     if let Some(moved) = s.moved(&head).await? {
-        return s.unverified(n, moved, Some(output), Some(verified)).await;
+        // 結果は出力にだけ残す(この commit の結果として、レビューに渡さないように)
+        return s.unverified(n, moved, Some(output), None).await;
     }
     let (result, note) = match verdict {
         Verdict::Unusable(why) => return s.unverified(n, why, Some(output), Some(verified)).await,
