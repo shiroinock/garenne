@@ -1581,9 +1581,18 @@ extension SelfTest {
         func click(row: Int = 0, _ flags: NSEvent.ModifierFlags = .command, count: Int = 1) {
             guard let v = terminal(), let w = v.window else { return log("SELFTEST no-terminal") }
             let at = v.convert(NSPoint(x: 40, y: v.bounds.height - 8 - CGFloat(row) * 16), to: nil)
+            // 手の動きと同じ順:何も押さずにマウスを置き、キーを押し、動かさずにクリックして、キーを離す
+            func key(_ down: Bool) {
+                let control = flags.contains(.control)
+                let held = NSEvent.ModifierFlags(rawValue: flags.rawValue | UInt(control ? NX_DEVICELCTLKEYMASK : NX_DEVICELCMDKEYMASK))
+                if let e = NSEvent.keyEvent(with: .flagsChanged, location: at, modifierFlags: down ? held : [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: control ? 0x3B : 0x37) { v.flagsChanged(with: e) }
+            }
+            step(0.1) { key(true) }
+            step(0.4) { key(false) }
             for (kind, wait) in [(NSEvent.EventType.mouseMoved, 0.0), (.leftMouseDown, 0.2), (.leftMouseUp, 0.3)] {
                 step(wait) {
-                    guard let e = NSEvent.mouseEvent(with: kind, location: at, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
+                    guard let e = NSEvent.mouseEvent(with: kind, location: at, modifierFlags: kind == .mouseMoved ? [] : flags, timestamp: 0, windowNumber: w.windowNumber,
                                                      context: nil, eventNumber: 0, clickCount: count, pressure: 1) else { return }
                     switch kind {
                     case .mouseMoved: v.mouseMoved(with: e)
@@ -1622,8 +1631,8 @@ extension SelfTest {
         step(26) { click() }
         // マウスを自分で受けるプログラムの中でも、⌘クリックで開く。リンクの無いところの⌘クリックは、プログラムに届く
         let clicks = "\(files)/clicks"
-        var opened = 0
-        step(27) { type("clear; printf '\\033[?1003h\\033[?1006h'; stty -icanon -echo; echo https://example.com/captured; cat > '\(clicks)'\n") }
+        var opened = 0, before = 0
+        step(27) { type("clear; printf '\\033[?1003h\\033[?1006h'; stty -icanon -echo; echo https://example.com/captured; printf '\\033]8;;vscode://file/x\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'; cat > '\(clicks)'\n") }
         func pressed() -> Int { ((try? String(contentsOfFile: clicks, encoding: .utf8)) ?? "").components(separatedBy: "[<0;").count - 1 }
         step(28) { log("SELFTEST captured=\(terminal()?.surface.map(ghostty_surface_mouse_captured) ?? false)"); click() }
         step(28.8) { if pressed() != 0 { log("SELFTEST BAD link-click-reached-program") }; click(row: 6) }
@@ -1640,8 +1649,11 @@ extension SelfTest {
         step(32.4) { click(count: 2) }
         step(33.6) { opened = 0; click() }
         step(34.4) { log(opened == 1 ? "SELFTEST open-after-double" : "SELFTEST BAD open-after-double \(opened)"); click(row: 0, [.command, .option]) }
+        // 開けないリンクのクリックは、プログラムに届く
+        step(35.4) { before = pressed(); click(row: 1) }
+        step(36.2) { log(pressed() == before + 2 ? "SELFTEST refused-link-reached-program" : "SELFTEST BAD refused-link \(pressed() - before)") }
         step(35.2) { log(opened == 1 ? "SELFTEST option-passed" : "SELFTEST BAD option-opened"); }
-        step(35.4) { log("SELFTEST done") }
+        step(36.4) { log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、

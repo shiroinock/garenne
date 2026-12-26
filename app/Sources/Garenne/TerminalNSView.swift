@@ -480,32 +480,46 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     /// マウスの下のリンク。位置を伝えると、Ghostty がその場で探して教えてくる
     private func linkUnder(_ event: NSEvent) -> String? {
-        guard let surface else { return nil }
-        let pos = convert(event.locationInWindow, from: nil)
-        // 同じところは探し直さないので、いったん外に出す(あとから出たリンクも見つかるように)。⇧ は、マウスを受けるプログラムの中でも
-        // 探させるため。Ghostty は伝えた修飾キーを覚えていてスクロールにも付けるので、終わったらもとに戻す
-        func move(_ mods: ghostty_input_mods_e) {
-            ghostty_surface_mouse_pos(surface, -1, -1, mods)
-            Self.overLink = nil
-            ghostty_surface_mouse_pos(surface, pos.x, frame.height - pos.y, mods)
-        }
-        move(Self.ghosttyMods([.command, .shift]))
+        // ⇧ は、マウスを受けるプログラムの中でも探させるため。Ghostty は伝えた修飾キーを覚えていてスクロールにも付けるので、終わったらもとに戻す
+        Self.overLink = nil
+        enter(event, Self.ghosttyMods([.command, .shift]))
         let link = Self.overLink
-        move(Self.ghosttyMods(event.modifierFlags))
+        enter(event, Self.ghosttyMods(event.modifierFlags))
         return link
+    }
+
+    /// マウスを外からいまの場所に入れ直したことにする(Ghostty は、同じところではリンクを探し直さないので)
+    private func enter(_ event: NSEvent, _ mods: ghostty_input_mods_e) {
+        guard let surface else { return }
+        let pos = convert(event.locationInWindow, from: nil)
+        ghostty_surface_mouse_pos(surface, -1, -1, mods)
+        ghostty_surface_mouse_pos(surface, pos.x, frame.height - pos.y, mods)
+    }
+
+    /// リンクを開く。開けないものなら false
+    private func openLink(_ link: String, dry: Bool = false) -> Bool {
+        if let url = WebLink.url(link) {
+            if !dry { WebLink.open(url) }
+        } else if FileLink.isFile(link) {
+            if !dry { onOpenFile?(link) }
+        } else { return false }
+        return true
     }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        pressedLink = wantsLink(event) && isCaptured ? linkUnder(event) : nil
-        if pressedLink == nil { mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, event) }
+        // 開けないリンクのクリックは、ふつうのクリックとして渡す
+        pressedLink = wantsLink(event) && isCaptured ? linkUnder(event).flatMap { openLink($0, dry: true) ? $0 : nil } : nil
+        if pressedLink != nil { return }
+        // マウスを置いてから ⌃ を押したときは、Ghostty はまだリンクを探していない
+        if wantsLink(event), !isCaptured { enter(event, mouseMods(event)) }
+        mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, event)
     }
     override func mouseUp(with event: NSEvent) {
         guard let link = pressedLink else { return mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event) }
         pressedLink = nil
         // 押したところから離れていたら、やめたとみる
-        guard linkUnder(event) == link else { return }
-        if let url = WebLink.url(link) { WebLink.open(url) } else if FileLink.isFile(link) { onOpenFile?(link) }
+        if linkUnder(event) == link { _ = openLink(link) }
     }
     override func rightMouseDown(with event: NSEvent) { mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT, event) }
     override func rightMouseUp(with event: NSEvent) { mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_RIGHT, event) }
