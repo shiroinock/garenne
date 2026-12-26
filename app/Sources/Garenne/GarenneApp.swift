@@ -47,6 +47,7 @@ struct GarenneApp: App {
                 Button("次のペイン") { SwitcherState.command { Workspace.shared.moveFocus(1) } }.keyboardShortcut("]")
                 Button("前のペイン") { SwitcherState.command { Workspace.shared.moveFocus(-1) } }.keyboardShortcut("[")
                 Divider()
+                Button("ワークスペースの一覧") { OverviewState.shared.toggle() }.keyboardShortcut("e", modifiers: [.command, .shift])
                 ForEach(1...9, id: \.self) { n in
                     Button("ワークスペース \(n)") { SwitcherState.command { Workspace.shared.switchTo(index: n - 1) } }
                         .keyboardShortcut(KeyEquivalent(Character("\(n)")))
@@ -107,6 +108,7 @@ struct MainView: View {
             // ツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
             .ignoresSafeArea(edges: .bottom)
             .frame(minWidth: 420, minHeight: 360)
+            .overlay { OverviewOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay(alignment: .bottom) {
                 if let e = model.error {

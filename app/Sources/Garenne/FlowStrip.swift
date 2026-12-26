@@ -171,12 +171,18 @@ extension SessionsModel {
 
     /// そのペインのセッション(シェルのペインなら、そこで動いているエージェント)が入っている、開いているタスク
     func task(of pane: PaneContent?) -> TaskView? {
-        let id: String? = switch pane {
-        case .session(let id): id
+        // 一覧に載る前でも、タスクに入っていれば出せるように、セッションは ID のまま見る
+        if case .session(let id) = pane { return openTask(of: id) }
+        return pane.flatMap(session(in:)).flatMap { openTask(of: $0.id) }
+    }
+
+    /// そのペインのセッション(シェルのペインなら、そこで動いているエージェント)
+    func session(in pane: PaneContent) -> SessionView? {
+        switch pane {
+        case .session(let id): sessions.first { $0.id == id }
         case .shell(let key):
-            Launch.shellPty(key).flatMap { pty in sessions.first { $0.isPane && $0.pty == pty && !$0.isEnded }?.id }
-        default: nil
+            Launch.shellPty(key).flatMap { pty in sessions.first { $0.isPane && $0.pty == pty && !$0.isEnded } }
+        case .viewer: nil
         }
-        return id.flatMap(openTask(of:))
     }
 }

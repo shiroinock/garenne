@@ -15,11 +15,12 @@ final class SwitcherState: ObservableObject {
 
     func toggle() { isOpen ? close() : open() }
 
-    func open() {
-        guard !isOpen else { return }
-        WaitingState.shared.isOpen = false
-        isOpen = true
-        // 検索欄に受け手が移るまでの合間に打った字が、下のターミナルやビューワーに入らないよう、先に外す
+    /// 窓に重ねた画面(切り替えの画面か、ワークスペースの一覧)がキーを受けているか。そのあいだ、ペインは受け手を取らない
+    static var takesKeys: Bool { shared.isOpen || OverviewState.shared.isOpen }
+
+    /// ペインからキーの受け手を外す(重ねた画面を開くとき)
+    static func releaseKeys() {
+        // 重ねた画面(検索欄など)に受け手が移るまでの合間に打った字が、下のターミナルやビューワーに入らないよう、先に外す
         // (アプリが手前に無いあいだは keyWindow が空なので、ターミナルが受け手の窓を探す)
         for w in NSApp.windows where w.firstResponder is TerminalNSView || w.firstResponder is FocusSink.SinkView
             || ViewerView.contains(w.firstResponder) {
@@ -27,10 +28,19 @@ final class SwitcherState: ObservableObject {
         }
     }
 
+    func open() {
+        guard !isOpen else { return }
+        WaitingState.shared.isOpen = false
+        OverviewState.shared.close()
+        isOpen = true
+        Self.releaseKeys()
+    }
+
     /// 手前のペインを動かす命令(メニュー・ツールバー)。切り替えの画面を閉じてから動く(開いたままだと、キーが
     /// 下のターミナルに移ったのに画面が残るので)。画面の外で起きたこと(裏のシェルが終わった、など)では閉じない
     static func command(_ f: () -> Void) {
         shared.close()
+        OverviewState.shared.close()
         WaitingState.shared.isOpen = false
         f()
     }

@@ -31,6 +31,8 @@ enum PaneContent: Codable, Hashable {
         case .viewer: "doc.text"
         }
     }
+
+    var isTerminal: Bool { if case .viewer = self { false } else { true } }
 }
 
 struct Pane: Codable, Identifiable, Hashable {
@@ -98,7 +100,13 @@ final class Workspace: ObservableObject {
     static let shared = Workspace()
 
     @Published private(set) var spaces: [WorkspaceLayout] { didSet { save() } }
-    @Published private(set) var current: UUID { didSet { save() } }
+    @Published private(set) var current: UUID {
+        willSet {
+            // 隠れる前に、一覧のタイルに出す絵を撮る
+            if newValue != current, let old = spaces.first(where: { $0.id == current }) { PaneSnapshots.shared.take(old.root.panes) }
+        }
+        didSet { save() }
+    }
     /// デタッチしたシェルのキー(ペインは無いが、持ち手の中で動き続けている)。並べ方と一緒に保つ。ここに無く、ペインにも
     /// 無いシェルは、次に立ち上げたときに片付ける(Launch.finishClosing)
     @Published private(set) var detached: [String] { didSet { save() } }
@@ -593,6 +601,9 @@ final class TerminalStore {
         return v
     }
 
+    /// もう作ってあるもの(無ければ作らない)
+    func existing(_ pane: UUID) -> NSView? { views[pane] }
+
     private func viewer(_ id: UUID, _ place: ViewerPlace) -> ViewerView {
         let v = ViewerView(place: place)
         v.onChange = { Workspace.shared.noteViewer(pane: id, $0) }
@@ -640,6 +651,7 @@ final class TerminalStore {
 
     func drop(_ pane: UUID) {
         containers.removeValue(forKey: pane)
+        PaneSnapshots.shared.drop(pane)
         guard let v = views.removeValue(forKey: pane) else { return }
         // ⌘W のように、そのターミナル自身がキーを扱っている最中に呼ばれることがあるので、手放すのは次の回にする
         DispatchQueue.main.async {
@@ -903,7 +915,7 @@ final class TerminalContainer: NSView {
         let store = TerminalStore.shared
         // 切り替えの画面が開いているあいだは取らない(あとからつながったターミナルが、検索欄からキーを奪わないように。
         // 閉じるときに手前のペインへ受け手を戻す)
-        guard wantsFocus, !SwitcherState.shared.isOpen, let window, let terminal, terminal.superview === self else { return }
+        guard wantsFocus, !SwitcherState.takesKeys, let window, let terminal, terminal.superview === self else { return }
         // 人の操作で手前が変わったあとか、このペインがターミナルの無いあいだに受け手を持っていた(あとから
         // ターミナルが出た)とき
         // 載せ替えたときに限り、受け手が窓そのものになった(前の受け手が窓から外れた)ときも取り戻す(ふだんの描き直しで、
@@ -915,7 +927,7 @@ final class TerminalContainer: NSView {
         let pane = pane
         DispatchQueue.main.async {
             // 待つあいだに、手前がほかのペインに移った(受け手を奪い返すと、手前まで戻ってしまう)
-            guard Workspace.shared.focused == pane, !SwitcherState.shared.isOpen else { return }
+            guard Workspace.shared.focused == pane, !SwitcherState.takesKeys else { return }
             // 器の間を移っている途中なら、次に窓に載ったときに取り直す
             guard let window = terminal.window else {
                 store.focusHandled = -1
@@ -935,9 +947,9 @@ struct FocusSink: NSViewRepresentable {
 
     func updateNSView(_ v: SinkView, context: Context) {
         let store = TerminalStore.shared
-        guard wantsFocus, !SwitcherState.shared.isOpen, store.focusHandled != focusMoves else { return }
+        guard wantsFocus, !SwitcherState.takesKeys, store.focusHandled != focusMoves else { return }
         store.focusHandled = focusMoves
-        DispatchQueue.main.async { if !SwitcherState.shared.isOpen { v.window?.makeFirstResponder(v) } }
+        DispatchQueue.main.async { if !SwitcherState.takesKeys { v.window?.makeFirstResponder(v) } }
     }
 
     final class SinkView: NSView {
@@ -974,6 +986,10 @@ enum SelfTest {
         }
         if mode == "asks" {
             asks()
+            return
+        }
+        if mode == "tiles" {
+            tiles()
             return
         }
         if mode == "flow" {
@@ -1086,6 +1102,117 @@ extension SelfTest {
             step(17) { if let k = ws.detached.last { ws.attach(k) } }
             step(18) { report("ended"); log("SELFTEST done") }
         }
+    }
+
+    /// ワークスペースの一覧の試し(GARENNE_SELFTEST=tiles)。中身の違うワークスペースを作り、一覧を開いてキーで選び、窓を
+    /// GARENNE_SELFTEST_SHOTS に撮る。セッションとタスクは、画面の写しにだけ入れた見本
+    static func tiles() {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
+        let model = SessionsModel.shared, ws = Workspace.shared, st = OverviewState.shared
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            // asyncAfter は、長い待ちを1割までずらすことがあり、手順どうしが固まるので使わない
+            Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
+        }
+        func window() -> NSWindow? { NSApp.windows.first(where: \.isVisible) }
+        func shot(_ name: String) {
+            guard let w = window() else { return }
+            log("SELFTEST \(name) open=\(st.isOpen) selected=\(ws.spaces.first { $0.id == st.selected }?.name ?? "新") space=\(ws.space.name) spaces=\(ws.spaces.count) "
+                + "responder=\(w.firstResponder.map { "\(Swift.type(of: $0))" } ?? "-")")
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
+            try? p.run()
+        }
+        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            guard let w = window() else { return }
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
+                                            context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) {
+                    if type == .keyDown, flags.contains(.command), w.performKeyEquivalent(with: e) || NSApp.mainMenu?.performKeyEquivalent(with: e) == true { continue }
+                    w.sendEvent(e)
+                }
+            }
+        }
+        func type(_ s: String) {
+            guard let p = ws.focusedPane, let surface = (TerminalStore.shared.view(for: p) as? TerminalNSView)?.surface else { return }
+            s.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
+        }
+        let names = ["実装", "テスト", "実機チェック", "レビュー", "PR を出す", "関門", "マージ"]
+        func flow(_ now: Int, _ state: FlowState) -> FlowView {
+            FlowView(name: "change", state: state, step: "s\(now)", steps: names.enumerated().map { i, n in
+                StepView(id: "s\(i)", name: n, state: i == now ? .current : i > now ? .later : .passed)
+            }, visit: 1)
+        }
+        step(2.5) {
+            NSApp.activate()
+            window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 720), display: true)
+            model.sessions = ["work", "ask"].map {
+                SessionView(activity: $0 == "work" ? AgentStatus(state: "working") : nil, agent: .claude, cwd: "/", id: "claude-\($0)", pty: "-", ptySock: "-",
+                            role: .lead, startedMs: 0, state: "running")
+            }
+            model.tasks = [TaskView(flow: flow(2, .command), id: "t-work", lead: "claude-work", prs: nil, sessions: ["claude-work"], title: "ファイルのビューワー"),
+                           TaskView(flow: flow(3, .asking), id: "t-ask", lead: "claude-ask", prs: nil, sessions: ["claude-ask"], title: "答え待ちの画面を直す")]
+            model.asks = [Ask(choices: [], human: true, id: "q-1", question: "上限に達した", task: "t-ask", title: "答え待ちの画面を直す")]
+            type("ls -la /usr/share | head -30\n")
+            key("o", 31, .command)
+        }
+        step(4) { ws.newSpace(); ws.rename(ws.current, "リードの作業") }
+        step(5) { ws.open(.session("claude-work")) }
+        step(6) { ws.newSpace(); ws.open(.session("claude-ask")) }
+        step(7) { ws.newSpace(); ws.split(.vertical) }
+        // 一度も絵の撮れていないワークスペース
+        step(8) { ws.spaces[2].root.panes.forEach { PaneSnapshots.shared.drop($0.id) } }
+        step(8.5) {
+            let t0 = Date()
+            key("e", 14, [.command, .shift])
+            log("SELFTEST opened in \(Int(Date().timeIntervalSince(t0) * 1000))ms")
+        }
+        step(9.5) { shot("1-open"); key("\u{F702}", 123) }
+        step(10) { shot("2-left"); key("\r", 36) }
+        step(11) { shot("3-picked") }
+        // 撮り終わってから次の鍵を送る
+        step(11.5) { key("e", 14, [.command, .shift]) }
+        step(12) { key("1", 18) }
+        step(12.7) { shot("4-number") }
+        step(13.2) { key("e", 14, [.command, .shift]) }
+        step(13.5) { key("\u{1b}", 53) }
+        step(14) { shot("5-escaped") }
+        step(14.4) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 460), display: true) }
+        step(14.8) { key("e", 14, [.command, .shift]) }
+        step(15.5) { shot("6-narrow"); key("\u{F702}", 123) }
+        step(16) { key("\r", 36) }
+        step(17) { shot("7-new"); key("e", 14, [.command, .shift]) }
+        // 開いたままの ⌘W は、一覧だけを閉じる。余白のクリックでも閉じる。開いているあいだに裏のワークスペースが閉じても、選びはずれない
+        step(17.5) { key("w", 13, .command); log("SELFTEST cmd-w open=\(st.isOpen) panes=\(ws.panes.count) spaces=\(ws.spaces.count)") }
+        step(18) { key("e", 14, [.command, .shift]) }
+        func click(_ x: CGFloat, _ y: CGFloat) {
+            guard let w = window() else { return }
+            // 裏で流しているとアプリが手前に無く、最初のクリックは窓を手前にするだけで終わる。人の画面の前面を奪わずに試すため、
+            // 押す先の view に、最初のクリックも受けさせる
+            if let hit = w.contentView?.superview?.hitTest(NSPoint(x: x, y: y)) {
+                let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
+                class_replaceMethod(Swift.type(of: hit), #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(yes), "B@:@")
+            }
+            for (type, wait) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseUp, 0.05)] {
+                step(wait) {
+                    if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
+                }
+            }
+        }
+        // 2列のタイルの間(余白)と、左のタイル
+        step(18.4) { click(230, 200) }
+        step(18.7) { log("SELFTEST margin-click open=\(st.isOpen)"); st.open() }
+        step(19) { click(120, 200) }
+        step(19.2) { log("SELFTEST tile-click open=\(st.isOpen) space=\(ws.space.name)"); st.open() }
+        step(19.6) {
+            st.selected = ws.spaces[3].id
+            let want = ws.spaces[3].name
+            ws.closeSpace(ws.spaces[1].id)
+            key("\r", 36)
+            log("SELFTEST closed-behind want=\(want) got=\(ws.space.name) open=\(st.isOpen)")
+        }
+        step(20) { log("SELFTEST done") }
     }
 
     /// 工程の並びの試し(GARENNE_SELFTEST=flow)。見本のタスクを画面の写しにだけ入れ(本体には作らない)、手前のペインを1つずつ
