@@ -274,7 +274,7 @@ struct SwitcherOverlay: View {
                 .padding(.vertical, 4)
             case .session(let s):
                 HStack {
-                    SessionRow(session: s).opacity(s.isEnded ? 0.5 : 1)
+                    SessionRow(session: s, name: model.name(of: s.id)).opacity(s.isEnded ? 0.5 : 1)
                     if isCurrent(item) { Text("出ている").font(.caption).foregroundStyle(.secondary) }
                     if ws.detachedShell(of: s) != nil {
                         Text("デタッチ中").font(.caption).foregroundStyle(.secondary)
@@ -351,15 +351,22 @@ struct TaskRow: View {
             HStack(spacing: 6) {
                 Image(systemName: "checklist").foregroundStyle(.secondary)
                 Text(task.title).font(.callout.bold()).lineLimit(1)
-                Text(task.id).font(.caption.monospaced()).foregroundStyle(.secondary)
                 Spacer()
             }
+            .contentShape(Rectangle())
             .help("\(task.title)(\(task.id))")
+            .contextMenu { Button("ID をコピー") { copyID(task.id) } }
             if task.flow != nil || task.prs != nil || !asks.isEmpty {
                 TaskProgress(task: task, asks: asks, leadRuns: leadRuns).padding(.leading, 22)
             }
         }
     }
+}
+
+/// ID をクリップボードに置く(CLI に渡すときのため)
+@MainActor private func copyID(_ id: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(id, forType: .string)
 }
 
 /// セッションの右クリックのメニュー
@@ -396,6 +403,8 @@ struct SessionMenu: View {
             // 済ませるエージェントがもういないので、人が画面の一覧から外す(記録は残る)
             Button("一覧から外す") { model.hide(s.id) }
         }
+        Divider()
+        Button("ID をコピー") { copyID(s.id) }
     }
 }
 

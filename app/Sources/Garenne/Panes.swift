@@ -13,10 +13,10 @@ enum PaneContent: Codable, Hashable {
     /// 本体が立てたセッション(`garenne attach` でつなぐ)
     case session(String)
 
-    var title: String {
+    @MainActor var title: String {
         switch self {
         case .shell: "シェル"
-        case .session(let id): id
+        case .session(let id): SessionsModel.shared.name(of: id)
         }
     }
 
@@ -660,7 +660,7 @@ struct PaneView: View {
                     .padding(PaneFrame.inset)
                     .background(Color(nsColor: GhosttyRuntime.shared.background))
             case .session(let id):
-                NoticeBanner(notices: model.notices[id] ?? []).id(id)
+                NoticeBanner(notices: model.notices[id] ?? [], model: model).id(id)
                 if model.attached.contains(id) {
                     TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
                         .padding(PaneFrame.inset)
@@ -670,7 +670,8 @@ struct PaneView: View {
                     let s = model.sessions.first { $0.id == id }
                     VStack(spacing: 6) {
                         // 一覧に載るまでは、つながずに待つ(立てた直後に終わったものに、つないでしまわないように)
-                        Text(s.map { "\($0.id) は動いていない(\($0.state))" } ?? "\(id) を待っている").font(.headline)
+                        Text(s == nil ? "\(model.name(of: id)) が立つのを待っている" : "\(model.name(of: id)) は動いていない(\(s?.state ?? "-"))").font(.headline)
+                            .help(id)
                         Text(s == nil
                             ? "一覧に現れなければ、もう無いセッション。⌘W でペインを閉じる"
                             : "済んでいない知らせは上に出る。止めたものは、右クリックで一覧から外せる")
@@ -980,6 +981,13 @@ extension SelfTest {
             model.sessions = samples.map {
                 SessionView(agent: .claude, cwd: "/", id: "claude-\($0.0)", pty: "-", ptySock: "-", role: .lead, startedMs: 0, state: "running")
             }
+            // タスクの外に、同じ役・同じエージェントのもの(フォルダが違うもの・同じもの)と、役の無いもの
+            model.sessions += [("/work/garenne", 0), ("/work/lievre", 0), ("/work/lievre", 3_600_000)].enumerated().map { i, s in
+                SessionView(agent: .codex, cwd: s.0, id: "codex-out\(i)", pty: "-", ptySock: "-", role: .implement, startedMs: UInt64(s.1), state: "running")
+            } + [SessionView(agent: .claude, cwd: "/work", id: "claude-desk", pty: "-", ptySock: "-", role: .desk, startedMs: 0, state: "running"),
+                 SessionView(agent: .claude, cwd: "/work", id: "claude-none", pty: "-", ptySock: "-", startedMs: 0, state: "gone")]
+            for s in model.sessions { log("SELFTEST name \(s.id) = \(model.name(of: s.id))") }
+            log("SELFTEST name gone = \(model.name(of: "codex-zzz")) human = \(model.name(of: "human"))")
             model.tasks = samples.map {
                 TaskView(flow: $0.2, id: "t-\($0.0)", lead: "claude-\($0.0)", prs: $0.3, sessions: ["claude-\($0.0)"], title: $0.1)
             }
@@ -997,7 +1005,8 @@ extension SelfTest {
             }
         }
         step(t) { size(1000); SwitcherState.shared.open() }
-        step(t + 1.2) { shot("switcher"); SwitcherState.shared.close(); ws.showShell() }
+        step(t + 0.9) { shot("switcher"); SwitcherState.shared.query = "タスクの外 codex" ; SwitcherState.shared.query = "codex" }
+        step(t + 1.5) { shot("switcher-codex"); SwitcherState.shared.close(); ws.showShell() }
         step(t + 1.8) { size(440) }
         step(t + 2.6) { shot("shell"); log("SELFTEST done") }
     }
