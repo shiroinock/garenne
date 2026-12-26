@@ -100,13 +100,13 @@ enum SwitchTree {
         func hits(_ text: String) -> Bool { words.allSatisfy { text.lowercased().contains($0) } }
         func hits(_ s: SessionView, _ t: TaskView? = nil) -> Bool {
             hits([ws.detachedShell(of: s) == nil ? "" : "デタッチ中 detached", t.map { "\($0.title) \($0.id)" } ?? "",
-                  s.id, s.agent.rawValue, s.cwd, s.role?.rawValue ?? "none", s.role.map(RoleName.label) ?? "役なし"].joined(separator: " "))
+                  s.id, s.agent.rawValue, s.cwd, s.shownRole?.rawValue ?? "none", s.shownRole.map(RoleName.label) ?? "役なし"].joined(separator: " "))
         }
         /// 動いているものを先に、役の順に並べる(同じなら元の順)
         func sorted(_ list: [SessionView]) -> [SessionView] {
             list.enumerated().sorted { a, b in
                 func key(_ x: (offset: Int, element: SessionView)) -> (Int, Int, Int) {
-                    (x.element.isEnded ? 1 : 0, roles.firstIndex(of: x.element.role) ?? roles.count, x.offset)
+                    (x.element.isEnded ? 1 : 0, roles.firstIndex(of: x.element.shownRole) ?? roles.count, x.offset)
                 }
                 return key(a) < key(b)
             }.map(\.element)
@@ -242,7 +242,7 @@ struct SwitcherOverlay: View {
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                     case .task(let t):
                         TaskRow(task: t, asks: model.asks.filter { $0.task == t.id },
-                                leadRuns: model.sessions.contains { $0.id == t.lead && $0.role == .lead && !$0.isEnded })
+                                leadRuns: model.leadRuns(t))
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                     case .item(let item):
                         row(item)
@@ -275,7 +275,7 @@ struct SwitcherOverlay: View {
                 .padding(.vertical, 4)
             case .session(let s):
                 HStack {
-                    SessionRow(session: s).opacity(s.isEnded ? 0.5 : 1)
+                    SessionRow(session: s, name: model.name(of: s.id)).opacity(s.isEnded ? 0.5 : 1)
                     if isCurrent(item) { Text("出ている").font(.caption).foregroundStyle(.secondary) }
                     if ws.detachedShell(of: s) != nil {
                         Text("デタッチ中").font(.caption).foregroundStyle(.secondary)
@@ -341,39 +341,33 @@ struct SwitcherOverlay: View {
     }
 }
 
-/// 木の、タスクの行:題と、ワークフローのどの段か・何を待っているか。選べない(移る先は、下のセッション)
+/// 木の、タスクの行:題と、その下に工程の並び(FlowStrip.swift)。選べない(移る先は、下のセッション)
 struct TaskRow: View {
     let task: TaskView
     let asks: [Ask]
-    /// 今もリードの役で動いているリードがいるか(いなければ、質問は窓口に届く。本体の `contact_lead` と同じ)
     let leadRuns: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "checklist").foregroundStyle(.secondary)
-            Text(task.title).font(.callout.bold()).lineLimit(1)
-            Text(task.id).font(.caption.monospaced()).foregroundStyle(.secondary)
-            Spacer()
-            if asks.contains(where: \.onlyHuman) {
-                Text("あなたの答えを待っている").font(.caption).foregroundStyle(.orange)
-            } else if !asks.isEmpty {
-                Text(leadRuns ? "リードが対応中" : "窓口の答えを待っている").font(.caption).foregroundStyle(.secondary)
-            } else if let f = task.flow {
-                Text(step(f)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "checklist").foregroundStyle(.secondary)
+                Text(task.title).font(.callout.bold()).lineLimit(1)
+                Spacer()
+            }
+            .contentShape(Rectangle())
+            .help("\(task.title)(\(task.id))")
+            .contextMenu { Button("ID をコピー") { copyID(task.id) } }
+            if task.flow != nil || task.prs != nil || !asks.isEmpty {
+                TaskProgress(task: task, asks: asks, leadRuns: leadRuns).padding(.leading, 22)
             }
         }
-        .help("\(task.title)(\(task.id))" + (task.flow.map { "\nワークフロー \($0.name):\(step($0))" } ?? ""))
     }
+}
 
-    private func step(_ f: FlowView) -> String {
-        switch f.state {
-        case .ready: "段 \(f.step) をこれから始める"
-        case .agent: "段 \(f.step) の番"
-        case .command: "段 \(f.step) を実行中"
-        case .judging: "段 \(f.step) の指摘の判定を待っている"
-        case .asking: "段 \(f.step) で止まっている"
-        }
-    }
+/// ID をクリップボードに置く(CLI に渡すときのため)
+@MainActor private func copyID(_ id: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(id, forType: .string)
 }
 
 /// セッションの右クリックのメニュー
@@ -410,6 +404,8 @@ struct SessionMenu: View {
             // 済ませるエージェントがもういないので、人が画面の一覧から外す(記録は残る)
             Button("一覧から外す") { model.hide(s.id) }
         }
+        Divider()
+        Button("ID をコピー") { copyID(s.id) }
     }
 }
 
@@ -439,7 +435,8 @@ struct WorkspaceMenu: View {
                 Button("閉じる(中のシェルは止まる)") { SwitcherState.command { ws.closeSpace(ws.current) } }
             }
         } label: {
-            Label(ws.space.name, systemImage: "square.split.2x1")
+            // 長い名前は切る(ツールバーが足りなくなると、macOS がほかのボタンを隠すので)
+            Label(ws.space.name.count > 10 ? ws.space.name.prefix(9) + "…" : ws.space.name, systemImage: "square.split.2x1")
                 .labelStyle(.titleAndIcon)
         }
         .help("ワークスペース")

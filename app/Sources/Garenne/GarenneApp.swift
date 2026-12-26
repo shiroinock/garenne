@@ -79,12 +79,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct MainView: View {
     @ObservedObject private var model = SessionsModel.shared
     @ObservedObject private var ws = Workspace.shared
+    @State private var width: CGFloat = 0
+    /// タスクの進み具合を、ツールバーの空きに置ける窓の幅(これより狭いと、ツールバーは項目ごと隠すので、ペインの上に1行取る)
+    private static let wide: CGFloat = 960
+    /// ツールバーの真ん中に置くときに、左右のもの(窓のボタンとワークスペース・右の印)に残す幅。足りないと、macOS がそれらを隠す
+    private static let others: CGFloat = 580
 
     var body: some View {
+        let task = model.task(of: ws.focusedPane?.content)
+        let inToolbar = width >= Self.wide
         // 普段はペインだけを出す(ほかのセッションは並べず、⌘P の切り替えの画面から呼び出す)
         PaneNodeView(node: ws.root, model: model)
             // ペインの枠の外に、少しすき間を取る
             .padding(PaneFrame.gap)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                // タスクでないペインに移っても、行は空けたままにする(移るたびにターミナルの大きさが変わり、中のプログラムが
+                // 描き直すので)。開いているタスクが無ければ取らない
+                if !inToolbar, model.tasks.contains(where: { !($0.closed ?? false) }) {
+                    ZStack(alignment: .leading) {
+                        Color.clear
+                        if let task { FocusedTaskProgress(model: model, task: task) }
+                    }
+                    .frame(height: 18).padding(.horizontal, 12)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
             // ツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
             .ignoresSafeArea(edges: .bottom)
             .frame(minWidth: 420, minHeight: 360)
@@ -97,8 +116,18 @@ struct MainView: View {
                         .onTapGesture { model.error = nil }
                 }
             }
+            // タスクの題を出すあいだは、窓の題(ターミナルの題)を出さない
+            .toolbar(removing: task != nil && inToolbar ? .title : nil)
             .toolbar {
                 ToolbarItem(placement: .navigation) { WorkspaceMenu() }
+                // ターミナルの行を減らさないように、ツールバーの空いているところに置く
+                if let task, inToolbar {
+                    ToolbarItem(placement: .principal) {
+                        FocusedTaskProgress(model: model, task: task)
+                            .frame(width: width - Self.others)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }
                 ToolbarItem(placement: .primaryAction) {

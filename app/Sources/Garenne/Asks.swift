@@ -9,9 +9,8 @@ extension Ask: Identifiable {
     var onlyHuman: Bool { human ?? false }
 
     /// 何についての、誰からのものか
-    var source: String {
-        let about = task.map { "\(title ?? "")(\($0))" }
-        return [about, from.map { "\($0) から" }].compactMap { $0 }.joined(separator: " · ")
+    @MainActor func source(_ model: SessionsModel) -> String {
+        [task.map { title ?? $0 }, from.map { "\(model.name(of: $0)) から" }].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -94,7 +93,7 @@ struct WaitingList: View {
                             WaitingState.shared.isOpen = false
                             model.show(s)
                         } label: {
-                            SessionRow(session: s).contentShape(Rectangle())
+                            SessionRow(session: s, name: model.name(of: s.id), task: model.openTask(of: s.id)?.title).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -128,7 +127,8 @@ struct AskCard: View {
         let d = draft.wrappedValue
         let picked = ask.choices.first { $0.key == d.choice }
         VStack(alignment: .leading, spacing: 8) {
-            Text(ask.source).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(ask.source(model)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                .help([ask.task, ask.from].compactMap { $0 }.joined(separator: "\n"))
             Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let b = ask.background {
                 Text(b).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

@@ -3,6 +3,7 @@ description = "コードを変えて PR を出し、マージする"
 
 [[step]]
 id = "implement"
+label = "実装"
 kind = "agent"
 role = "implement"
 tier = "standard"
@@ -10,6 +11,7 @@ tier = "standard"
 # 検査(中身は、リポジトリとファイルごとの方針から集める)
 [[step]]
 id = "checks"
+label = "テスト"
 kind = "script"
 builtin = "checks"
 on_fail = "implement"
@@ -17,6 +19,7 @@ on_fail = "implement"
 # 変更を実際に動かして確かめる(手順は、方針の verify が指す。無ければ飛ばす)
 [[step]]
 id = "verify"
+label = "実機チェック"
 kind = "verify"
 tier = "standard"
 on_fail = "implement"
@@ -25,6 +28,7 @@ max_failures = 3
 # 実装と別のエージェントに 1 回だけ見せる。直したものは、次の review が見る
 [[step]]
 id = "second-eye"
+label = "別の目のレビュー"
 kind = "review"
 tier = "standard"
 other_agent = true
@@ -34,6 +38,7 @@ on_limit = "pass"
 
 [[step]]
 id = "review"
+label = "レビュー"
 kind = "review"
 tier = "heavy"
 on_fail = "implement"
@@ -42,16 +47,19 @@ on_limit = "ask"
 
 [[step]]
 id = "open-pr"
+label = "PR を出す"
 kind = "script"
 builtin = "open-pr"
 
 [[step]]
 id = "gate"
+label = "関門"
 kind = "gate"
 require = ["ci", "checks", "verify", "review"]
 on_fail = "implement"
 
 [[step]]
 id = "merge"
+label = "マージ"
 kind = "script"
 builtin = "merge"

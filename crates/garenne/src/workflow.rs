@@ -98,6 +98,8 @@ pub enum StepKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub id: String,
+    /// 人に見せる名前。書いていなければ ID を見せる
+    pub label: Option<String>,
     pub kind: StepKind,
 }
 
@@ -125,6 +127,7 @@ enum RawKind {
 #[serde(deny_unknown_fields)]
 struct RawStep {
     id: String,
+    label: Option<String>,
     kind: RawKind,
     role: Option<Role>,
     tier: Option<Tier>,
@@ -152,6 +155,10 @@ fn step(r: RawStep, errs: &mut Vec<String>) -> Option<Step> {
     // その種類で使わない項目が書いてあれば断る(効くと思って書いたものを、黙って読み飛ばさないように)
     use RawKind::*;
     let review = r.kind == Review;
+    // 画面で工程を横に並べるので、短い1行だけ
+    if r.label.as_ref().is_some_and(|l| l.trim().is_empty() || l.chars().count() > 16 || l.contains(char::is_control)) {
+        err("label は、16 字までの1行".into());
+    }
     for (name, set, ok) in [
         ("role", r.role.is_some(), r.kind == Agent),
         ("tier", r.tier.is_some(), matches!(r.kind, Agent | Review | Verify)),
@@ -241,7 +248,7 @@ fn step(r: RawStep, errs: &mut Vec<String>) -> Option<Step> {
         }
         Approval => StepKind::Approval { back },
     };
-    Some(Step { id, kind })
+    Some(Step { id, label: r.label, kind })
 }
 
 /// 段どうしのつながりを確かめる。`steps` は、読めなかった段を None で残したもの。`ids` は同じ並びの ID

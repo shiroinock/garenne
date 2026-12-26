@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 6
+let screenRevision: UInt32 = 7
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -79,6 +79,10 @@ struct FlowView: Codable, Equatable, Sendable {
     var state: FlowState
     /// 今の段
     var step: String
+    /// 段の並び(始めから終わりまで)。定義を読めなければ空
+    var steps: [StepView]?
+    /// 今の段に来たのが何回目か(後ろの段で落ちて戻ると増える)
+    var visit: UInt32?
 }
 
 /// 知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る
@@ -106,6 +110,14 @@ struct Notice: Codable, Equatable, Sendable {
         case kind
         case seq
     }
+}
+
+/// 出す予定の PR の進み具合(取りやめたものと、置き換えたものは数えない)
+struct PrsView: Codable, Equatable, Sendable {
+    var merged: UInt32
+    /// いま開いている PR の題
+    var open: [String]
+    var total: UInt32
 }
 
 struct Reply: Codable, Equatable, Sendable {
@@ -400,6 +412,26 @@ struct Status: Codable, Equatable, Sendable {
     var session: String
 }
 
+enum StepState: String, Codable, Equatable, Sendable, CaseIterable {
+    /// 通った
+    case passed
+    /// 流さずに通した
+    case skipped
+    /// 通っていないが、人がこのまま進めると決めた
+    case waived
+    /// 今の段
+    case current
+    /// これから(前に流したことがあっても、戻ったあとはこれ)
+    case later
+}
+
+struct StepView: Codable, Equatable, Sendable {
+    var id: String
+    /// 人に見せる名前
+    var name: String
+    var state: StepState
+}
+
 /// タスクの、どのセッションが何をしているかを見せるための姿
 struct TaskView: Codable, Equatable, Sendable {
     /// もう終わった
@@ -409,6 +441,8 @@ struct TaskView: Codable, Equatable, Sendable {
     var id: String
     var lead: String?
     var parent: String?
+    /// 出す予定の PR(予定が無ければ無し)
+    var prs: PrsView?
     /// リードも含めた、タスクのセッション
     var sessions: [String]
     var title: String
