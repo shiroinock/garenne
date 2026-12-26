@@ -278,7 +278,8 @@ private struct TicketForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            AskField("題", text: $state.draft.title)
+            let sending = state.busy.contains("add")
+            AskField("題", text: $state.draft.title, locked: sending)
             TextEditor(text: $state.draft.body)
                 .font(.body).scrollContentBackground(.hidden)
                 .frame(height: 120)
@@ -290,6 +291,7 @@ private struct TicketForm: View {
                 .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
                 .accessibilityLabel("説明")
+                .disabled(sending)
             HStack {
                 Menu {
                     ForEach(repos, id: \.self) { r in Button(Self.name(r)) { state.draft.repo = r }.help(r) }
@@ -308,7 +310,6 @@ private struct TicketForm: View {
             }
             FailText(key: "add")
         }
-        .disabled(state.busy.contains("add"))
         .card()
     }
 

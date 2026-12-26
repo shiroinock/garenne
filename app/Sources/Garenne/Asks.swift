@@ -141,21 +141,21 @@ struct AskCard: View {
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
+            .disabled(d.sending)
             // 「どれでもない」の文は、下の欄に書く。ほかの文(置き換え先の PR の題など)は、ひとことと取り違えないよう、欄を分ける
             if let picked, let what = picked.text, picked.key != AskDraft.other {
-                AskField(what, text: draft.text)
+                AskField(what, text: draft.text, locked: d.sending)
             }
             HStack(alignment: .bottom) {
-                AskField(hint(picked), text: Binding(get: { d.note }, set: { write($0, to: draft) }))
+                AskField(hint(picked), text: Binding(get: { d.note }, set: { write($0, to: draft) }), locked: d.sending)
                 Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }.buttonStyle(.borderedProminent)
-                    .disabled(picked.map { $0.text != nil && d.said($0).isEmpty } ?? true)
+                    .disabled(d.sending || (picked.map { $0.text != nil && d.said($0).isEmpty } ?? true))
             }
             if let e = d.error {
                 Text(e).foregroundStyle(.red).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .disabled(d.sending)
         .card()
         .environment(\.openURL, OpenURLAction { url in
             NoticeText.open(url)
@@ -178,14 +178,20 @@ struct AskCard: View {
     }
 }
 
-/// 答えに添える文の欄。長ければ折り返して伸びる
+/// 答えに添える文の欄。長ければ折り返して伸びる。
+///
+/// 送っているあいだも `.disabled` にはせず、変えられないだけにする(`locked`)。欄が並ぶところで、受け手だった欄を止めてから戻すと、
+/// macOS がログインの欄と取り違えて、自動入力の候補の窓(SPRoundedWindow)を重ねるので。autocorrectionDisabled、NSTextField の
+/// isAutomaticTextCompletionEnabled = false・contentType = nil・oneTimeCode では消えなかった(2026-12-27 に、試しの手順 asks で確かめた)
 struct AskField: View {
     let prompt: String
     @Binding var text: String
+    let locked: Bool
 
-    init(_ prompt: String, text: Binding<String>) {
+    init(_ prompt: String, text: Binding<String>, locked: Bool = false) {
         self.prompt = prompt
         _text = text
+        self.locked = locked
     }
 
     static func oneLine(_ s: String) -> String {
@@ -195,7 +201,7 @@ struct AskField: View {
 
     var body: some View {
         // 1行のものなので、改行やタブ(貼ったものも)は空白にする(本体は制御文字を断る)
-        TextField(prompt, text: Binding(get: { text }, set: { text = Self.oneLine($0) }), axis: .vertical)
+        TextField(prompt, text: Binding(get: { text }, set: { if !locked { text = Self.oneLine($0) } }), axis: .vertical)
             .textFieldStyle(.roundedBorder)
             .accessibilityLabel(prompt)
     }

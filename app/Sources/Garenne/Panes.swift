@@ -1680,7 +1680,7 @@ extension SelfTest {
                     if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                 context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48) { NSApp.postEvent(e, atStart: false) }
                 }
-                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
+                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) inside=\(SidebarState.shared.hasKeys) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
             }
             tab()
         }
@@ -1691,6 +1691,7 @@ extension SelfTest {
             model.answer(a)
             step(1) {
                 report("refused")
+                if NSApp.windows.contains(where: { $0.isVisible && "\(type(of: $0))".contains("SPRounded") }) { log("SELFTEST BAD autofill-window") }
                 model.drafts[a.id]?.note = "直したので、もう一度"
                 step(0.5) { shot("2-refused"); model.answer(a) }
             }

@@ -28,7 +28,7 @@ scripts/verify.sh app <置き場> asks 16
 | 試し | 見るもの | 終わりと、見るところ |
 |---|---|---|
 | `switcher` | 切り替えの画面(⌘P) | `SELFTEST done`。`SELFTEST BAD` が無く、`desk` の行の `focused` が窓口の ID |
-| `asks` | 人が決める質問への答え | `SELFTEST answered`。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出る |
+| `asks` | 人が決める質問への答え | `SELFTEST answered`。`SELFTEST BAD` が無い(自動入力の候補の窓が出ていない)。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出る |
 | `sidebar` | 右のサイドバー(開け閉め・キー・幅・狭い窓) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため) |
 | `board` | チケットと routine の一覧(⌘⇧T) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、秒は 32 |
 | `1` | ペインを分けて閉じる・ワークスペース | `SELFTEST space2-gone`(秒は 17) |
