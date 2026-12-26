@@ -48,6 +48,12 @@ impl Profile {
         self.overrides.iter().find(|(r, t, _)| Some(*r) == role && *t == tier).map(|(_, _, a)| a)
     }
 
+    /// レビューの役に Codex が当たる段階(対話のレビューは Claude Code でしか立てられないので、`garenne start` は断る)
+    pub fn unstartable_reviews(&self) -> Vec<Tier> {
+        let review = |t: &&Tier| self.get(Some(Role::Review), **t).agent != Agent::Claude;
+        Tier::value_variants().iter().filter(review).copied().collect()
+    }
+
     /// この段階を、役が上書きしているか
     pub fn overridden(&self, role: Role, tier: Tier) -> bool {
         self.over(Some(role), tier).is_some()
@@ -106,7 +112,12 @@ impl Errors {
 
 /// 書いてある文を読んで確かめる。間違いは、見つかったものを全部まとめて(1行に1つ)返す
 pub fn parse(text: &str) -> Result<Profiles> {
-    let top: Table = toml::from_str(text).map_err(|e| anyhow::anyhow!("TOML として読めない: {e}"))?;
+    let top: Table = toml::from_str(text).map_err(|e: toml::de::Error| {
+        // エラーをそのまま出すと、書いてある行(キーそのものを書いているかもしれない)まで出るので、行の番号だけにする
+        let line = e.span().map(|s| text.bytes().take(s.start).filter(|b| *b == b'\n').count() + 1);
+        let at = line.map(|n| format!("{n} 行目: ")).unwrap_or_default();
+        anyhow::anyhow!("{at}TOML として読めない: {}", crate::visible(e.message()))
+    })?;
     let mut errs = Errors::default();
     let mut profiles = BTreeMap::new();
     // 間違いのあるプロファイルも、名前は書いてあるものとして数える(default の間違いと重ねて言わないように)
@@ -256,6 +267,8 @@ heavy    = { agent = "codex", model = "gpt" }
         assert_eq!(got(Some(Role::Implement), Tier::Heavy), "codex(モデル gpt、effort high)");
         assert!(both.overridden(Role::Implement, Tier::Heavy) && !both.overridden(Role::Implement, Tier::Light));
         assert_eq!(all.pick(Some("codex-only")).unwrap().1.get(None, Tier::Light).agent, Agent::Codex);
+        assert_eq!(both.unstartable_reviews(), []);
+        assert_eq!(all.pick(Some("codex-only")).unwrap().1.unstartable_reviews().len(), 3);
         assert!(all.pick(Some("nai")).unwrap_err().to_string().contains("both・codex-only"));
     }
 
@@ -306,6 +319,12 @@ heavy    = { agent = "codex", model = "gpt" }
         let got = parse(&two).unwrap_err().to_string();
         assert_eq!(got.lines().count(), 4, "{got}");
         assert!(!got.contains("sk-secret") && !got.contains("default"), "{got}");
+    }
+
+    #[test]
+    fn a_syntax_error_shows_the_line_number_but_not_the_line() {
+        let got = parse("default = \"p\"\n[profile.p]\nlight = { auth = \"sk-secret }\n").unwrap_err().to_string();
+        assert!(got.starts_with("3 行目: TOML として読めない") && !got.contains("sk-secret"), "{got}");
     }
 
     #[test]

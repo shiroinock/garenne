@@ -596,16 +596,18 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
             if !others.is_empty() {
                 println!("ほかのプロファイル: {}", others.join("・"));
             }
+            warn_reviews(name, p);
         }
         ProfileCmd::Check { file } => {
             let p = file.clone().or_else(user_file).with_context(no_profiles)?;
             match read_file(&p)? {
-                Some(all) => println!(
-                    "ok\t{}({}、既定は {})",
-                    p.display(),
-                    all.names().collect::<Vec<_>>().join("・"),
-                    all.default
-                ),
+                Some(all) => {
+                    let names: Vec<_> = all.names().collect();
+                    println!("ok\t{}({}、既定は {})", p.display(), names.join("・"), all.default);
+                    for n in names {
+                        warn_reviews(n, all.pick(Some(n))?.1);
+                    }
+                }
                 // 指さなかったものは、無くてもよい
                 None if file.is_none() => println!("無い\t{}", p.display()),
                 None => bail!("ファイルが無い: {}", p.display()),
@@ -613,6 +615,17 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// レビューの役で立てられない段階を知らせる(間違いではない)
+fn warn_reviews(name: &str, p: &garenne::profile::Profile) {
+    let tiers: Vec<_> = p.unstartable_reviews().iter().map(|t| t.name()).collect();
+    if !tiers.is_empty() {
+        eprintln!(
+            "garenne: 注意:プロファイル {name} の {} は、--role review では立てられない(レビューの役は Claude Code だけ)",
+            tiers.join("・")
+        );
+    }
 }
 
 fn no_profiles() -> String {
@@ -635,7 +648,7 @@ fn joined(words: &[String]) -> Option<String> {
 }
 
 /// エージェントの名前で立てる(`words` の最初が名前)
-fn start_by_name(words: Vec<String>, model: Option<String>, effort: Option<String>) -> Result<Starting> {
+fn start_by_name(words: &[String], model: Option<String>, effort: Option<String>) -> Result<Starting> {
     use clap::ValueEnum;
     let (name, prompt) = words.split_first().context("エージェント(claude・codex)か、--tier を書く")?;
     let agent = garenne::session::Agent::from_str(name, false)
@@ -648,17 +661,20 @@ fn start_by_tier(
     tier: garenne::workflow::Tier,
     profile: Option<&str>,
     role: Option<garenne::session::Role>,
-    words: Vec<String>,
+    words: &[String],
 ) -> Result<Starting> {
     use clap::ValueEnum;
-    if let Some(w) = words.first().filter(|w| garenne::session::Agent::from_str(w, false).is_ok()) {
+    // `--` のあとの語は、エージェントの名前と同じでもプロンプト
+    let after = std::env::args_os().skip_while(|a| a != "--").skip(1).count();
+    let bare = words.len() > after;
+    if let Some(w) = words.first().filter(|w| bare && garenne::session::Agent::from_str(w, false).is_ok()) {
         bail!("--tier を付けたら、エージェント({w})は書かない(プロファイルが決める)");
     }
     let all = garenne::profile::load()?.with_context(no_profiles)?;
     let (name, p) = all.pick(profile)?;
     let a = p.get(role, tier).clone();
     eprintln!("garenne: プロファイル {name} の {} は {a}", tier.name());
-    Ok(Starting { agent: a.agent, model: Some(a.model), effort: a.effort, prompt: joined(&words) })
+    Ok(Starting { agent: a.agent, model: Some(a.model), effort: a.effort, prompt: joined(words) })
 }
 
 #[derive(Subcommand)]
@@ -934,6 +950,16 @@ async fn run() -> Result<()> {
         }
         _ => {}
     }
+    // 書き間違いは、本体を立てる前に断る
+    let starting = match &cli.cmd {
+        Cmd::Start { words, model, effort, tier: None, .. } => {
+            Some(start_by_name(words, model.clone(), effort.clone())?)
+        }
+        Cmd::Start { words, tier: Some(t), profile, role, .. } => {
+            Some(start_by_tier(*t, profile.as_deref(), role.and_then(role_of), words)?)
+        }
+        _ => None,
+    };
     client::ensure_server(&sock, &data).await?;
     match cli.cmd {
         Cmd::Serve
@@ -1075,12 +1101,8 @@ async fn run() -> Result<()> {
             client::request(&sock, op).await?;
             Ok(())
         }
-        Cmd::Start { words, model, effort, tier, profile, cwd, attach, role } => {
-            let what = match tier {
-                Some(t) => start_by_tier(t, profile.as_deref(), role.and_then(role_of), words)?,
-                None => start_by_name(words, model, effort)?,
-            };
-            let Starting { agent, model, effort, prompt } = what;
+        Cmd::Start { cwd, attach, role, .. } => {
+            let Starting { agent, model, effort, prompt } = starting.context("立てるものを読んでいない")?;
             let cwd = match cwd {
                 Some(c) => std::path::absolute(c)?,
                 None => std::env::current_dir()?,

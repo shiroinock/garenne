@@ -202,6 +202,7 @@ garenne start --tier standard --role implement "…"      # 引いて立てる�
 - `--tier` を付けたら、エージェントの名前・`--model`・`--effort` は書けない。`--role` を書かなければ、役ごとの上書きは当てない。名前で立てる `garenne start claude` は、プロファイルを見ない。
 - エージェントの段の番の知らせに、当たるエージェントとモデルと、立てるコマンドを添える。本体が自動で立てることはしない。知らせは本体の環境の設定から、`garenne start` は呼んだ人の環境の設定から引く。
 - 当たったエージェントが入っていない・サブスクリプションでログインしていないときは、立てずに断る。黙って別のものに替えない。
+- レビューの役(`--role review`)で立てられるのは Claude Code だけ。その役に Codex が当たるプロファイルも書けるが、立てるときに断る(`check` と `show` が注意を出す)。
 - API キーの割り当ては、まだ使えない(`auth` に書けるのは `"subscription"` だけ)。
 - コマンドと、モデル・effort の渡し方は、同梱のアダプター([`crates/garenne/agents/`](crates/garenne/agents))に書いてある。
 

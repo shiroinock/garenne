@@ -300,7 +300,7 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
 #[test]
 fn an_agent_step_tells_what_the_profile_picks() {
     let l = Launcher::new();
-    let (id, lead, _) = flow_task(&l, "true");
+    let (id, lead, slot) = flow_task(&l, "true");
     let file = l.core.dir.join("config/garenne/profiles.toml");
     let notice = || {
         ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
@@ -322,10 +322,14 @@ implement.light = { agent = "codex", model = "gpt-x" }
     std::fs::write(&file, text).unwrap();
     let got = notice();
     assert!(got.contains("プロファイル p では codex(モデル gpt-x)に当たる"), "{got}");
-    assert!(got.contains("`garenne start --tier light --role implement <頼むこと>`"), "{got}");
+    let cwd = slot.to_str().unwrap();
+    assert!(got.contains(&format!("`garenne start --tier light --role implement --cwd '{cwd}' <頼むこと>`")), "{got}");
     // リードがそのとおりに立てると、タスクに入る
-    let s = ok(&l.cli_as(Some(&lead), &["start", "--tier", "light", "--role", "implement", "x"])).trim().to_string();
-    assert!(l.out_of("codex", &s).contains(&format!("ENV GARENNE_TASK_ID={id}")));
+    let s = ok(&l.cli_as(Some(&lead), &["start", "--tier", "light", "--role", "implement", "--cwd", cwd, "x"]))
+        .trim()
+        .to_string();
+    let out = l.out_of("codex", &s);
+    assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")) && out.contains(&format!("ENV PWD={cwd}")), "{out:?}");
     // 壊れていても、段は進める。中身は出さない
     std::fs::write(&file, text.replace("model = \"haiku\"", "model = \"-sk-secret\"")).unwrap();
     let got = notice();

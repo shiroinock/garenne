@@ -53,6 +53,10 @@ fn a_tier_picks_the_agent_and_model() {
     let out = l.out_of("claude", &id);
     assert!(has(&out, &["--model", "one"]) && !out.contains(&"--effort".to_string()), "{out:?}");
 
+    // `--` のあとは、エージェントの名前と同じ語でもプロンプト
+    let id = ok(&l.cli(&["start", "--tier", "heavy", "--role", "none", "--", "codex", "の設定"])).trim().to_string();
+    assert!(has(&l.out_of("claude", &id), &["--", "codex の設定"]));
+
     // 取り違えそうな組み合わせは断る
     assert!(err(&l, &["start", "claude", "--tier", "light"]).contains("書かない"));
     assert!(err(&l, &["start", "--tier", "light", "--model", "x"]).contains("--model"));
@@ -63,7 +67,7 @@ fn a_tier_picks_the_agent_and_model() {
     for args in [&["start", "--tier", "heavy"][..], &["profile", "check"], &["profile", "show"]] {
         assert!(err(&l, args).contains("profile.both.implement.light.agent"), "{args:?}");
     }
-    assert_eq!(l.sessions().len(), 3);
+    assert_eq!(l.sessions().len(), 4);
     ok(&l.cli(&["start", "claude", "--role", "none"]));
 }
 
@@ -79,5 +83,23 @@ fn profile_show_prints_what_each_tier_gets() {
     let one = show(&["--role", "implement"]);
     assert!(one.contains("\nlight\tcodex(") && one.contains("\nheavy\tclaude(モデル opus)"), "{one}");
     assert!(show(&["--profile", "solo"]).starts_with("プロファイル solo\n"));
-    assert!(ok(&l.cli(&["profile", "check"])).contains("both・solo、既定は both"));
+    let o = l.cli(&["profile", "check"]);
+    assert!(ok(&o).contains("both・solo、既定は both") && o.stderr.is_empty());
+    // レビューの役に Codex が当たるものは、立てられないことを知らせる
+    write(&l, &PROFILES.replace("both.implement", "both.review"));
+    for args in [["profile", "check"], ["profile", "show"]] {
+        let o = l.cli(&args);
+        ok(&o);
+        assert!(String::from_utf8_lossy(&o.stderr).contains("both の light は、--role review では立てられない"));
+    }
+}
+
+#[test]
+fn a_wrong_start_does_not_launch_the_core() {
+    let mut l = Launcher::new();
+    l.crash();
+    std::fs::remove_file(l.core.sock()).unwrap();
+    assert!(err(&l, &["start", "claud"]).contains("知らないエージェント"));
+    assert!(err(&l, &["start", "--tier", "light"]).contains("プロファイルが無い"));
+    assert!(!l.core.sock().exists());
 }

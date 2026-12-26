@@ -244,7 +244,8 @@ pub(super) fn flow_notice(t: &crate::task::TaskRec, f: &crate::flow::Flow, n: u3
         }
         FlowStatus::Ready | FlowStatus::Running { .. } => {
             let who = f.agent().map(|(r, t)| format!("、役 {}、重さ {}", r.name(), t.name())).unwrap_or_default();
-            let start = f.agent().map(|(r, t)| start_hint(r, t, crate::profile::load())).unwrap_or_default();
+            let start =
+                f.agent().map(|(r, tier)| start_hint(r, tier, &t.worktree, crate::profile::load())).unwrap_or_default();
             (
                 Kind::Info,
                 format!(
@@ -263,9 +264,10 @@ pub(super) fn flow_notice(t: &crate::task::TaskRec, f: &crate::flow::Flow, n: u3
 fn start_hint(
     role: crate::session::Role,
     tier: crate::workflow::Tier,
+    dir: &str,
     profiles: Result<Option<crate::profile::Profiles>>,
 ) -> String {
-    use crate::session::Role;
+    use crate::session::{Agent, Role};
     if !matches!(role, Role::Implement | Role::Review) {
         return String::new();
     }
@@ -273,10 +275,14 @@ fn start_hint(
         p.map(|p| p.pick(None).map(|(n, p)| (n.to_string(), p.get(Some(role), tier).clone()))).transpose()
     }) {
         Ok(None) => String::new(),
+        Ok(Some((name, a))) if role == Role::Review && a.agent != Agent::Claude => format!(
+            "プロファイル {name} では {a}に当たるが、レビューの役で立てられるのは Claude Code だけ(割り当てを変えるか、`garenne start claude --role review` で立てる)。"
+        ),
         Ok(Some((name, a))) => format!(
-            "プロファイル {name} では {a}に当たる。立てるなら `garenne start --tier {} --role {} <頼むこと>`。",
+            "プロファイル {name} では {a}に当たる。立てるなら `garenne start --tier {} --role {} --cwd {} <頼むこと>`。",
             tier.name(),
-            role.name()
+            role.name(),
+            crate::wrap::sh_quote(dir)
         ),
         // 間違いの中身は、設定の文を含みうるので出さない
         Err(_) => "プロファイルが使えない(`garenne profile check` で間違いを見る)。".into(),
