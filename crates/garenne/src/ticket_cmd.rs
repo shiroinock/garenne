@@ -104,8 +104,9 @@ pub enum TicketCmd {
         /// ブランチの名前に入れる語(既定は題の英数字)
         #[arg(long)]
         name: Option<String>,
-        #[arg(long, value_enum, default_value = "claude")]
-        agent: garenne::session::Agent,
+        /// 既定は claude。枠が余りそうなので routine が書いたチケットなら、余っているほう
+        #[arg(long, value_enum)]
+        agent: Option<garenne::session::Agent>,
         #[arg(long)]
         model: Option<String>,
         #[arg(long)]
@@ -201,6 +202,14 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             let env =
                 std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
             let (cols, rows) = garenne_pty::client::terminal_size();
+            let agent = match agent {
+                Some(a) => a,
+                None => {
+                    let all = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
+                    let spare = all.into_iter().find(|t| t.id == id).and_then(|t| t.spare);
+                    spare.unwrap_or(garenne::session::Agent::Claude)
+                }
+            };
             let act = TicketAct::Start { id, why, said: human, base, name, agent, model, effort, env, cols, rows };
             let res = ask(sock, act).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
@@ -275,6 +284,9 @@ fn print_line(t: &Ticket, waiting: &[String], names: &Names) {
     if !waiting.is_empty() {
         notes.push(format!("先に {}", waiting.join("・")));
     }
+    if let Some(a) = t.spare {
+        notes.push(format!("{} の余った枠で", a.name()));
+    }
     let notes = if notes.is_empty() { String::new() } else { format!("({})", notes.join("、")) };
     println!(
         "{}\t{}\t{}\t{}{notes}\t{}",
@@ -294,6 +306,9 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
     match &t.routine {
         Some(r) => println!("書いた: 本体(routine {})", visible_line(r)),
         None => println!("書いた: {}{}", names.who(t.by.as_deref()), on_screen(t.screen)),
+    }
+    if let Some(a) = t.spare {
+        println!("枠: {} の週の枠が余りそうなので書いた(新しいリードは {} で立てる)", a.name(), a.name());
     }
     if !t.after.is_empty() {
         let left =

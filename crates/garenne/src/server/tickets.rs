@@ -83,6 +83,7 @@ async fn change(
                 by: from,
                 screen,
                 routine: None,
+                spare: None,
                 state,
                 created_ms: 0,
                 moves: Vec::new(),
@@ -324,7 +325,7 @@ async fn open_tasks(core: &Arc<Core>) -> Result<Vec<crate::task::TaskRec>> {
     Ok(v)
 }
 
-async fn running_leads(core: &Arc<Core>) -> Result<u32> {
+pub(super) async fn running_leads(core: &Arc<Core>) -> Result<u32> {
     let mut n = 0;
     for t in open_tasks(core).await? {
         n += contact_lead(core, &t).await.is_some() as u32;

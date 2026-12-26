@@ -130,6 +130,9 @@ pub struct Ticket {
     /// 書いた routine の名前(`by` は本体の印になる)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<String>,
+    /// 週の枠が余りそうなので書いた。余っているエージェント(新しいリードは、これで立てる)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spare: Option<crate::session::Agent>,
     pub state: State,
     #[serde(default)]
     pub created_ms: u64,
@@ -549,6 +552,7 @@ mod tests {
             by: None,
             screen: false,
             routine: None,
+            spare: None,
             state: State::Todo,
             created_ms: 0,
             moves: Vec::new(),

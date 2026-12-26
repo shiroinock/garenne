@@ -240,6 +240,8 @@ enum Role: String, Codable, Equatable, Sendable, CaseIterable {
 
 /// 人に見せる routine
 struct RoutineCard: Codable, Equatable, Sendable {
+    /// その時刻に確かめる条件(「週の枠が余りそうなときだけ」など)
+    var condition: String?
     /// 頼む中身(読めなければ無し)
     var config: RoutineConfig?
     /// 設定を読めない理由
@@ -258,6 +260,7 @@ struct RoutineCard: Codable, Equatable, Sendable {
     var when: String?
 
     enum CodingKeys: String, CodingKey {
+        case condition
         case config
         case error
         case last
@@ -276,6 +279,8 @@ struct RoutineConfig: Codable, Equatable, Sendable {
     var goal: String
     /// 手元のリポジトリの場所(絶対パスか `~/`)
     var repo: String
+    /// 枠が余りそうなときだけ書く(無ければ、時刻が来たらいつも書く)
+    var spare: RoutineSpare?
     /// チケットの題
     var title: String
     /// いつ(rrule のうち、毎日と曜日だけ)
@@ -297,6 +302,14 @@ struct RoutineRun: Codable, Equatable, Sendable {
         case movedMs = "moved_ms"
         case state
     }
+}
+
+/// 枠が余りそうなときだけ始める条件
+struct RoutineSpare: Codable, Equatable, Sendable {
+    /// 枠を見るエージェント。先に書いたものから見て、余りそうなものに渡す
+    var agents: [Agent]
+    /// 人の分として残す割合(%)。週の終わりの見込みの余りが、これより少なければ始めない
+    var keep: UInt32?
 }
 
 /// 本体から流すもの

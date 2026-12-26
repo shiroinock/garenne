@@ -190,6 +190,9 @@ pub struct RoutineCard {
     /// 「毎週土 10:00」のような、いつ
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
+    /// その時刻に確かめる条件(「週の枠が余りそうなときだけ」など)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
     /// 設定を読めない理由
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

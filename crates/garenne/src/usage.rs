@@ -65,6 +65,16 @@ pub fn file(data: &Path) -> PathBuf {
     data.join("usage.jsonl")
 }
 
+/// 記録の行(古いものから)。読めない行は飛ばす
+pub fn lines(data: &Path) -> anyhow::Result<Vec<Line>> {
+    let text = match std::fs::read(file(data)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(text.split(|&c| c == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect())
+}
+
 const HOUR: u64 = 3_600_000;
 
 /// 1つの枠が、1度戻って次の回になったと見なす、戻る時刻のずれ(同じ回でも、答えるたびに少しずれうる)
@@ -81,8 +91,8 @@ impl Usage {
     /// 前の本体が残した最後の数字から始める
     pub fn load(data: &Path) -> anyhow::Result<Usage> {
         let mut u = Usage::default();
-        let text = crate::store::read_repaired(&file(data))?.unwrap_or_default();
-        for l in text.split(|&c| c == b'\n').filter_map(|l| serde_json::from_slice::<Line>(l).ok()) {
+        crate::store::read_repaired(&file(data))?;
+        for l in lines(data)? {
             u.apply(&l);
             u.kept.insert(l.agent.name(), l);
         }
@@ -336,7 +346,7 @@ pub struct Spent {
 }
 
 /// 同じ回のうちの、丸めなどでの揺れと見なす下がり方。これより下がったら、早めに 0% に戻されたと見なす
-const WOBBLE: u32 = 5;
+pub(crate) const WOBBLE: u32 = 5;
 
 /// 記録の行(古いものから)から、期間に増えた分を数える
 pub fn spent(lines: &[Line], within: impl Fn(u64) -> bool) -> Vec<Spent> {
@@ -369,7 +379,7 @@ pub fn spent(lines: &[Line], within: impl Fn(u64) -> bool) -> Vec<Spent> {
 }
 
 /// 戻る時刻が `a` から `b` に変わったのは、次の回になったからか
-fn later_round(a: Option<u64>, b: Option<u64>) -> bool {
+pub(crate) fn later_round(a: Option<u64>, b: Option<u64>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if b > a + NEXT_ROUND)
 }
 

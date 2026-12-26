@@ -607,6 +607,13 @@
     "RoutineCard": {
       "description": "人に見せる routine",
       "properties": {
+        "condition": {
+          "description": "その時刻に確かめる条件(「週の枠が余りそうなときだけ」など)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "config": {
           "anyOf": [
             {
@@ -695,6 +702,17 @@
           "description": "手元のリポジトリの場所(絶対パスか `~/`)",
           "type": "string"
         },
+        "spare": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineSpare"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "枠が余りそうなときだけ書く(無ければ、時刻が来たらいつも書く)"
+        },
         "title": {
           "description": "チケットの題",
           "type": "string"
@@ -744,6 +762,30 @@
         "at_ms",
         "state",
         "moved_ms"
+      ],
+      "type": "object"
+    },
+    "RoutineSpare": {
+      "additionalProperties": false,
+      "description": "枠が余りそうなときだけ始める条件",
+      "properties": {
+        "agents": {
+          "description": "枠を見るエージェント。先に書いたものから見て、余りそうなものに渡す",
+          "items": {
+            "$ref": "#/$defs/Agent"
+          },
+          "type": "array"
+        },
+        "keep": {
+          "default": 40,
+          "description": "人の分として残す割合(%)。週の終わりの見込みの余りが、これより少なければ始めない",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agents"
       ],
       "type": "object"
     },

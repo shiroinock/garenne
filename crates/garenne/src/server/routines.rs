@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::routine::{Config, Event, LastTicket, RoutineAct, RoutineView, Routines, names, now, read};
+use crate::session::Agent;
+use crate::spare::{Look, Spare};
 use crate::ticket::{Cause, State, Ticket};
 
 async fn with_routines<T: Send + 'static>(
@@ -46,7 +48,28 @@ pub(super) async fn watch_routines(core: Arc<Core>) {
     }
 }
 
+/// 枠を見る時刻が来た routine があり、使用量の数字が古ければ、聞き直す(Mac が起きた直後に、古い数字のせいで見送らないように)
+async fn freshen_usage(core: &Arc<Core>) -> Result<()> {
+    if usage_poll_interval().is_none() {
+        return Ok(());
+    }
+    let due = with_routines(core, |r| {
+        let due = r.known().values().filter(|k| k.next_ms().is_some_and(|at| at <= now()));
+        Ok(due.filter_map(|k| k.on.as_ref()?.spare.clone()).flat_map(|s| s.agents).collect::<Vec<_>>())
+    })
+    .await?;
+    for agent in [Agent::Claude, Agent::Codex].into_iter().filter(|a| due.contains(a)) {
+        let usage = core.usage.lock().unwrap_or_else(|e| e.into_inner()).all();
+        let at = usage.iter().find(|u| u.agent == agent).and_then(|u| u.at_ms);
+        if at.is_none_or(|at| now().saturating_sub(at) > crate::spare::FRESH) {
+            ask_usage(core, agent).await;
+        }
+    }
+    Ok(())
+}
+
 async fn tick(core: &Arc<Core>) -> Result<()> {
+    freshen_usage(core).await?;
     let _one = core.giving.lock().await;
     turn_off_changed(core).await?;
     let known = with_routines(core, |r| Ok(r.known().clone())).await?;
@@ -63,19 +86,66 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         // 前の回が残っていれば飛ばす。書いたあと、書いたと記録する前に本体が落ちたときも、ここで飛ばして2枚にしない
         let ev = match open_ticket(core, &name).await? {
             Some(t) => {
-                Event::Skipped { why: format!("前の回のチケット {} が{}のまま", t.id, t.state.label()) }
+                let why = format!("前の回のチケット {} が{}のまま", t.id, t.state.label());
+                Event::Skipped { why, looks: Vec::new() }
             }
-            None => match write_ticket(core, &name, config, false).await {
-                Ok(t) => Event::Wrote { ticket: t.id, by_hand: false },
-                Err(e) => Event::Skipped { why: format!("チケットを書けない: {e:#}") },
-            },
+            None => {
+                let (picked, looks) = match &config.spare {
+                    None => (Ok(None), Vec::new()),
+                    Some(s) => pick_spare(core, s).await,
+                };
+                match picked {
+                    Err(why) => Event::Skipped { why, looks },
+                    Ok(spare) => match write_ticket(core, &name, config, spare.as_ref(), false).await {
+                        Ok(t) => Event::Wrote { ticket: t.id, by_hand: false, spare: spare.map(|l| l.agent), looks },
+                        Err(e) => Event::Skipped { why: format!("チケットを書けない: {e:#}"), looks },
+                    },
+                }
+            }
         };
-        if let Event::Skipped { why } = &ev {
+        if let Event::Skipped { why, .. } = &ev {
             eprintln!("garenne: routine {name} を飛ばした: {why}");
         }
         record(core, &name, ev).await?;
     }
     Ok(())
+}
+
+/// 枠の余りを見て、渡すエージェントを選ぶ(`giving` の鍵を持って呼ぶ)。始めないなら、そのわけ。分からないことがあれば始めない
+async fn pick_spare(core: &Arc<Core>, s: &Spare) -> (std::result::Result<Option<Look>, String>, Vec<Look>) {
+    let (c, s) = (core.clone(), s.clone());
+    let looks = tokio::task::spawn_blocking(move || -> Result<Vec<Look>> {
+        let lines = crate::usage::lines(&c.data_dir)?;
+        let usage = c.usage.lock().unwrap_or_else(|e| e.into_inner()).all();
+        let of = |a| usage.iter().find(|u| u.agent == a);
+        Ok(s.agents.iter().map(|a| crate::spare::look(*a, s.keep, of(*a), &lines, now())).collect())
+    });
+    let looks = match looks.await.map_err(Into::into).flatten() {
+        Ok(l) => l,
+        Err(e) => return (Err(format!("枠の余りが分からない: {e:#}")), Vec::new()),
+    };
+    let busy = async {
+        let (open, ready) = with_tickets(core, |ts| {
+            let open = ts.all().into_iter().find(|t| t.spare.is_some() && !t.state.closed()).map(|t| t.id.clone());
+            Ok((open, ts.ready().len()))
+        })
+        .await?;
+        if let Some(id) = open {
+            return Ok(Some(format!("余った枠で始めたチケット {id} が、まだ終わっていない")));
+        }
+        if ready > 0 {
+            return Ok(Some(format!("渡せるチケットが {ready} 件待っている")));
+        }
+        let (max, running) = (crate::ticket::max_leads()?, running_leads(core).await?);
+        anyhow::Ok((running >= max).then(|| format!("動いているリードが {running} 人いて、空きが無い(上限 {max} 人)")))
+    };
+    let picked = match (busy.await, looks.iter().find(|l| l.why.is_none())) {
+        (Err(e), _) => Err(format!("始めてよいかが分からない: {e:#}")),
+        (Ok(Some(why)), _) => Err(why),
+        (Ok(None), Some(l)) => Ok(Some(l.clone())),
+        (Ok(None), None) => Err(looks.iter().map(Look::text).collect::<Vec<_>>().join("。")),
+    };
+    (picked, looks)
 }
 
 /// オンにしたときと中身が変わったものを、オフに戻す
@@ -123,17 +193,29 @@ async fn open_ticket(core: &Arc<Core>, name: &str) -> Result<Option<Ticket>> {
 }
 
 /// チケットを未着手で書き、窓口を起こすきっかけにする(`giving` の鍵を持って呼ぶ)
-async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, by_hand: bool) -> Result<Ticket> {
+async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&Look>, by_hand: bool) -> Result<Ticket> {
+    let mut body = c.goal.clone();
+    if let Some(l) = spare {
+        let note = format!(
+            "\n\n(本体から)週の枠が余りそうなので始めた:{}。新しいリードは {} で立てる。",
+            l.text(),
+            l.agent.name()
+        );
+        if body.len() + note.len() <= crate::ticket::MAX_BODY {
+            body += &note;
+        }
+    }
     let t = Ticket {
         id: String::new(),
         title: c.title.clone(),
-        body: Some(c.goal.clone()),
+        body: Some(body),
         repo: repo_of(c).await?,
         priority: Default::default(),
         after: Vec::new(),
         by: Some(crate::TASK_SENDER.into()),
         screen: false,
         routine: Some(name.into()),
+        spare: spare.map(|l| l.agent),
         state: State::Todo,
         created_ms: 0,
         moves: Vec::new(),
@@ -196,8 +278,9 @@ pub(super) async fn routine_op(
             if let Some(t) = open_ticket(core, &name).await? {
                 bail!("前の回のチケット {} が{}のまま。済ませるか取りやめてから流す", t.id, t.state.label());
             }
-            let t = write_ticket(core, &name, &config, true).await?;
-            record(core, &name, Event::Wrote { ticket: t.id.clone(), by_hand: true }).await?;
+            let t = write_ticket(core, &name, &config, None, true).await?;
+            let ev = Event::Wrote { ticket: t.id.clone(), by_hand: true, spare: None, looks: Vec::new() };
+            record(core, &name, ev).await?;
             tickets = Some(vec![t]);
             Some(name)
         }
