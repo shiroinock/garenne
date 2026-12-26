@@ -8,6 +8,8 @@ extension SessionView: Identifiable {
     var held: Bool { status?.held ?? false }
     var isStopped: Bool { stopped ?? false }
     var isPane: Bool { pane ?? false }
+    /// 終わっている(シェルのペインのエージェントは、終わってもシェルが動いて見えるので、記録で見る)
+    var isEnded: Bool { isStopped || state == "exited" || state == "gone" }
 }
 
 extension Notice: Identifiable {
@@ -93,6 +95,8 @@ final class SessionsModel: ObservableObject {
     @Published var notices: [String: [Notice]] = [:]
     /// タスクが答えを待っていること(本体につなげないあいだは空)
     @Published var asks: [Ask] = []
+    /// タスク(切り替えの画面の木に使う。本体につなげないあいだは、前のものを残す)
+    @Published var tasks: [TaskView] = []
     /// 書きかけの答え(質問の ID ごと)
     @Published var drafts: [String: AskDraft] = [:]
     @Published var error: String?
@@ -156,6 +160,7 @@ final class SessionsModel: ObservableObject {
     private func received(_ snap: Snapshot) {
         all = snap.sessions
         asks = snap.asks
+        tasks = snap.tasks
         settleDrafts()
         show()
         loadNotices()

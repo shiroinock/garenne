@@ -206,8 +206,15 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
     loop {
         // 作り直す前に印を付ける(作り直しているあいだの変化は、次の回で拾う)
         changed.borrow_and_update();
-        let made =
-            async { Ok::<_, anyhow::Error>(Snapshot { sessions: views(&core).await?, asks: asks(&core).await? }) };
+        let made = async {
+            let sessions = views(&core).await?;
+            let ids = sessions.iter().map(|s| s.rec.id.clone()).collect();
+            Ok::<_, anyhow::Error>(Snapshot {
+                sessions,
+                asks: asks(&core).await?,
+                tasks: task_views(&core, ids).await?,
+            })
+        };
         match made.await {
             Ok(snap) => {
                 if last.as_ref() != Some(&snap) {

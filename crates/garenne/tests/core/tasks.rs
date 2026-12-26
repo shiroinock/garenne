@@ -548,3 +548,34 @@ fn a_task_with_only_dropped_plans_is_cleaned_only_after_agreeing() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+#[test]
+fn the_screen_gets_which_session_works_on_which_task() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    std::fs::create_dir_all(dir.join("config/garenne/workflows")).unwrap();
+    let def =
+        "description = \"試し\"\n[[step]]\nid = \"impl\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n";
+    std::fs::write(dir.join("config/garenne/workflows/one.toml"), def).unwrap();
+    let repo = repo_with_origin(&dir);
+    let new = |from: Option<&str>, title: &str| {
+        ok(&l.cli_as(from, &["task", "new", "--cwd", repo.to_str().unwrap(), title])).trim().to_string()
+    };
+    let mut s = Screen::subscribed(&l.core.dir);
+    let a = new(None, "親");
+    let lead = task_json(&l, &a)["lead"].as_str().unwrap().to_string();
+    let b = new(Some(&lead), "子");
+    ok(&l.cli(&["task", "flow", "start", "one", "--task", &a]));
+    let got = s.until("tasks", "段の番", |t| t.len() == 2 && t[0]["flow"]["state"] == "agent");
+    assert_eq!(
+        (&got[0]["id"], &got[0]["lead"], &got[0]["flow"]["step"]),
+        (&a.into(), &lead.as_str().into(), &"impl".into())
+    );
+    assert_eq!((&got[1]["id"], &got[1]["parent"]), (&b.as_str().into(), &got[0]["id"]));
+    assert!(got[1]["flow"].is_null() && got[1]["sessions"][0] == got[1]["lead"], "{got:?}");
+    // 終わっても、セッションが一覧に残っているあいだは、終わったものとして届く
+    ok(&l.cli(&["task", "done", &b]));
+    ok(&l.cli(&["task", "clean", &b]));
+    let got = s.until("tasks", "終わった", |t| t.len() == 2 && t[1]["closed"] == true);
+    assert_eq!(got[1]["id"], b.as_str());
+}

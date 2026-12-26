@@ -63,33 +63,92 @@ enum SwitchItem: Identifiable, Equatable {
     static func == (a: SwitchItem, b: SwitchItem) -> Bool { a.id == b.id }
 }
 
-/// 役ごとの組。窓口・リード・実装・レビュー・役なしの順に並べる
-struct SwitchGroup: Identifiable {
-    let role: Role?
-    let items: [SwitchItem]
-    var id: String { role?.rawValue ?? "#none" }
-    var title: String { role.map(RoleName.label) ?? "役なし" }
+/// 切り替えの画面の木の1行
+struct TreeRow: Identifiable {
+    enum Kind {
+        /// 組の見出し(窓口・タスクの外)
+        case header(String)
+        case task(TaskView)
+        case item(SwitchItem)
+    }
 
-    static let order: [Role?] = [.desk, .lead, .implement, .review, nil]
+    let kind: Kind
+    /// 字下げの深さ
+    let depth: Int
 
-    /// 絞り込みの言葉(空白で区切った語をすべて含むもの)で、組を作る。シェルは役なしの組の頭に置く
-    @MainActor static func make(_ sessions: [SessionView], detached: [String], query: String) -> [SwitchGroup] {
+    var id: String {
+        switch kind {
+        case .header(let t): "#header-\(t)"
+        case .task(let t): "#task-\(t.id)"
+        case .item(let i): i.id
+        }
+    }
+
+    var item: SwitchItem? { if case .item(let i) = kind { i } else { nil } }
+}
+
+/// 窓口 → タスク(子のタスクは親の下)→ その中のセッション、の木。タスクに入っていないものは、最後にまとめる
+enum SwitchTree {
+    static let roles: [Role?] = [.desk, .lead, .implement, .review, nil]
+
+    /// 絞り込みの言葉(空白で区切った語をすべて含むもの)に合う行だけで作る。タスクの題と ID は、その中のセッションの
+    /// 言葉としても数える
+    @MainActor static func make(_ sessions: [SessionView], tasks: [TaskView], detached: [String], query: String) -> [TreeRow] {
         let ws = Workspace.shared
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         func hits(_ text: String) -> Bool { words.allSatisfy { text.lowercased().contains($0) } }
-        return order.compactMap { role in
-            var items = sessions.filter { $0.role == role }
-                .filter { s in hits([ws.detachedShell(of: s) == nil ? "" : "デタッチ中 detached",
-                                          s.id, s.agent.rawValue, s.cwd, s.role?.rawValue ?? "none", s.role.map(RoleName.label) ?? "役なし"].joined(separator: " ")) }
-                .map(SwitchItem.session)
-            if role == nil {
-                let agents = Set(sessions.filter(\.isPane).map(\.pty))
-                let shells = detached.filter { k in !(Launch.shellPty(k).map(agents.contains) ?? false) }
-                items.insert(contentsOf: shells.filter { hits("シェル shell デタッチ中 detached \($0)") }.map(SwitchItem.detached), at: 0)
-                if hits("シェル shell") { items.insert(.shell, at: 0) }
-            }
-            return items.isEmpty ? nil : SwitchGroup(role: role, items: items)
+        func hits(_ s: SessionView, _ t: TaskView? = nil) -> Bool {
+            hits([ws.detachedShell(of: s) == nil ? "" : "デタッチ中 detached", t.map { "\($0.title) \($0.id)" } ?? "",
+                  s.id, s.agent.rawValue, s.cwd, s.role?.rawValue ?? "none", s.role.map(RoleName.label) ?? "役なし"].joined(separator: " "))
         }
+        /// 動いているものを先に、役の順に並べる(同じなら元の順)
+        func sorted(_ list: [SessionView]) -> [SessionView] {
+            list.enumerated().sorted { a, b in
+                func key(_ x: (offset: Int, element: SessionView)) -> (Int, Int, Int) {
+                    (x.element.isEnded ? 1 : 0, roles.firstIndex(of: x.element.role) ?? roles.count, x.offset)
+                }
+                return key(a) < key(b)
+            }.map(\.element)
+        }
+
+        var rows: [TreeRow] = []
+        let desks = sessions.filter { $0.role == .desk }
+        let shownDesks = desks.filter { hits($0) }
+        if !shownDesks.isEmpty {
+            rows.append(TreeRow(kind: .header("窓口"), depth: 0))
+            rows += shownDesks.map { TreeRow(kind: .item(.session($0)), depth: 0) }
+        }
+
+        let open = tasks.filter { t in !(t.closed ?? false) }
+        let openIDs = Set(open.map(\.id))
+        var placed = Set(desks.map(\.id))
+        func add(_ t: TaskView, _ depth: Int) -> [TreeRow] {
+            let mine = sessions.filter { t.sessions.contains($0.id) && !placed.contains($0.id) }
+            placed.formUnion(mine.map(\.id))
+            var out = sorted(mine.filter { hits($0, t) }).map { TreeRow(kind: .item(.session($0)), depth: depth + 1) }
+            for c in open where c.parent == t.id { out += add(c, depth + 1) }
+            // セッションがいないタスクも、題が合えば出す(リードがいないと気付けるように)
+            guard !out.isEmpty || hits("\(t.title) \(t.id)") else { return [] }
+            return [TreeRow(kind: .task(t), depth: depth)] + out
+        }
+        // 親がもう終わっているタスクは、いちばん上に出す
+        for t in open where !(t.parent.map(openIDs.contains) ?? false) { rows += add(t, 0) }
+
+        // 片付いたタスクの、終わったセッションは、探したときだけ出す(済んでいない知らせが残るものは出す)
+        let done = Set(tasks.filter { $0.closed ?? false }.flatMap(\.sessions))
+        let rest = sessions.filter {
+            !placed.contains($0.id) && hits($0) && !(words.isEmpty && done.contains($0.id) && $0.isEnded && $0.unread == 0)
+        }
+        var outside: [SwitchItem] = hits("シェル shell") ? [.shell] : []
+        let agents = Set(sessions.filter(\.isPane).map(\.pty))
+        outside += detached.filter { k in !(Launch.shellPty(k).map(agents.contains) ?? false) }
+            .filter { hits("シェル shell デタッチ中 detached \($0)") }.map(SwitchItem.detached)
+        outside += sorted(rest).map(SwitchItem.session)
+        if !outside.isEmpty {
+            rows.append(TreeRow(kind: .header("タスクの外"), depth: 0))
+            rows += outside.map { TreeRow(kind: .item($0), depth: 0) }
+        }
+        return rows
     }
 }
 
@@ -105,8 +164,8 @@ struct SwitcherOverlay: View {
 
     @ViewBuilder private var overlay: some View {
         if state.isOpen {
-            let groups = SwitchGroup.make(model.sessions, detached: ws.detached, query: state.query)
-            let flat = groups.flatMap(\.items)
+            let tree = SwitchTree.make(model.sessions, tasks: model.tasks, detached: ws.detached, query: state.query)
+            let flat = tree.compactMap(\.item)
             GeometryReader { geo in
                 ZStack(alignment: .top) {
                     // 外をクリックすると閉じる
@@ -114,7 +173,7 @@ struct SwitcherOverlay: View {
                         .contentShape(Rectangle())
                         .onTapGesture { state.close() }
                     // 一覧の高さは、低い窓でも末尾が窓の外に切れないよう、窓の高さから検索欄などの分を引いて抑える
-                    panel(groups, flat, listHeight: max(80, min(420, geo.size.height - 48 - 24 - 110)))
+                    panel(tree, flat, listHeight: max(80, min(420, geo.size.height - 48 - 24 - 110)))
                         .padding(.top, 48)
                 }
             }
@@ -124,7 +183,7 @@ struct SwitcherOverlay: View {
                 state.query = ""
                 ws.pruneDetached()
                 pointerAtKey = NSEvent.mouseLocation
-                state.selected = initialSelection(SwitchGroup.make(model.sessions, detached: ws.detached, query: "").flatMap(\.items))
+                state.selected = initialSelection(SwitchTree.make(model.sessions, tasks: model.tasks, detached: ws.detached, query: "").compactMap(\.item))
             }
             // 絞り込みが変わったときと、選んでいた行が一覧から消えたとき(外した、など)は、残りの頭を選ぶ
             // (行が並び替わって、止まったままのポインタの下に別の行が来ても、選びを奪わないよう、ポインタの位置も覚え直す)
@@ -135,11 +194,11 @@ struct SwitcherOverlay: View {
         }
     }
 
-    private func panel(_ groups: [SwitchGroup], _ flat: [SwitchItem], listHeight: CGFloat) -> some View {
+    private func panel(_ tree: [TreeRow], _ flat: [SwitchItem], listHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                SearchField(text: $state.query, placeholder: "セッションを探す(ID・役・エージェント・場所)",
+                SearchField(text: $state.query, placeholder: "セッションを探す(タスク・ID・役・エージェント・場所)",
                             onMove: { move(flat, $0) },
                             onSubmit: { pick(flat.first { $0.id == state.selected }) },
                             onCancel: { state.close() })
@@ -152,7 +211,7 @@ struct SwitcherOverlay: View {
             } else {
                 // 少ないときは中身の高さだけ、多いときは高さを止めてスクロールする
                 ScrollViewReader { proxy in
-                    ScrollView { rows(groups) }
+                    ScrollView { rows(tree) }
                         .scrollBounceBehavior(.basedOnSize)
                         .frame(maxHeight: listHeight)
                         .fixedSize(horizontal: false, vertical: true)
@@ -171,13 +230,28 @@ struct SwitcherOverlay: View {
         .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
     }
 
-    private func rows(_ groups: [SwitchGroup]) -> some View {
+    private func rows(_ tree: [TreeRow]) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(groups) { g in
-                Text(g.title).font(.caption.bold()).foregroundStyle(.secondary)
-                    .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
-                ForEach(g.items) { item in
-                    row(item).id(item.id)
+            ForEach(tree) { r in
+                Group {
+                    switch r.kind {
+                    case .header(let title):
+                        Text(title).font(.caption.bold()).foregroundStyle(.secondary)
+                            .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
+                    case .task(let t):
+                        TaskRow(task: t, asks: model.asks.filter { $0.task == t.id })
+                            .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
+                    case .item(let item):
+                        row(item)
+                    }
+                }
+                .padding(.leading, CGFloat(r.depth) * 18)
+                // どのタスクの中かが分かるように、深さごとに縦の線を引く
+                .overlay(alignment: .leading) {
+                    HStack(spacing: 17) {
+                        ForEach(0..<r.depth, id: \.self) { _ in Rectangle().fill(.quaternary).frame(width: 1) }
+                    }
+                    .padding(.leading, 16)
                 }
             }
         }
@@ -198,7 +272,7 @@ struct SwitcherOverlay: View {
                 .padding(.vertical, 4)
             case .session(let s):
                 HStack {
-                    SessionRow(session: s)
+                    SessionRow(session: s).opacity(s.isEnded ? 0.5 : 1)
                     if isCurrent(item) { Text("出ている").font(.caption).foregroundStyle(.secondary) }
                     if ws.detachedShell(of: s) != nil {
                         Text("デタッチ中").font(.caption).foregroundStyle(.secondary)
@@ -260,6 +334,38 @@ struct SwitcherOverlay: View {
         case .shell: ws.showShell()
         case .session(let s): model.show(s)
         case .detached(let key): ws.attach(key)
+        }
+    }
+}
+
+/// 木の、タスクの行:題と、ワークフローのどの段か・何を待っているか。選べない(移る先は、下のセッション)
+struct TaskRow: View {
+    let task: TaskView
+    let asks: [Ask]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checklist").foregroundStyle(.secondary)
+            Text(task.title).font(.callout.bold()).lineLimit(1)
+            Text(task.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+            Spacer()
+            if asks.contains(where: \.onlyHuman) {
+                Text("あなたの答えを待っている").font(.caption).foregroundStyle(.orange)
+            } else if !asks.isEmpty {
+                Text("リードが対応中").font(.caption).foregroundStyle(.secondary)
+            } else if let f = task.flow {
+                Text(step(f)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .help("\(task.title)(\(task.id))" + (task.flow.map { "\nワークフロー \($0.name):\(step($0))" } ?? ""))
+    }
+
+    private func step(_ f: FlowView) -> String {
+        switch f.state {
+        case .ready: "段 \(f.step) をこれから始める"
+        case .agent: "段 \(f.step) の番"
+        case .command: "段 \(f.step) を実行中"
+        case .asking: "段 \(f.step) で止まっている"
         }
     }
 }
