@@ -133,6 +133,7 @@ fn reply_act(t: &crate::task::TaskRec, ask: &str, choice: &str, text: Option<Str
         ("discard", _) => TaskAct::Discard,
         ("keep", _) => TaskAct::Keep,
         ("retry", _) => TaskAct::FlowRetry,
+        (crate::ask::ALLOW, _) => TaskAct::FlowAllow,
         ("proceed", _) => TaskAct::FlowProceed,
         ("stop", _) => TaskAct::FlowStop,
         _ => bail!("答え方の分からないもの: {ask} {choice}"),
@@ -307,6 +308,10 @@ async fn task_act_as(
         TaskAct::Plan { title } => {
             let title = check_title(&title, "PR の題")?;
             with_tasks(core, move |t| t.plan(&id2, &title)).await
+        }
+        TaskAct::WritePr { n, title, body } => {
+            let title = title.map(|t| check_title(&t, "PR の題")).transpose()?;
+            with_tasks(core, move |t| t.write_pr(&id2, n, title, body)).await
         }
         TaskAct::Link { n, .. } => {
             let g = linked.context("PR を聞いていない")?;

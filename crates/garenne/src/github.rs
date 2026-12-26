@@ -1,0 +1,312 @@
+//! GitHub への頼み(`gh` を動かす)。返ってくる題・名前・文は、ほかの人も書けるので、読む材料としてだけ扱う。
+//!
+//! どのリポジトリに頼むかは、いつも origin から決めて名指しする(`gh` に選ばせると、フォークでは元のリポジトリに
+//! 頼むことがあるため)。
+
+use crate::task::PrState;
+use crate::worktree::{git, git_within, without_login};
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_secs(120);
+/// push を待つ長さ(pre-push の hook が試験を流すことや、LFS の大きいファイルを送ることがある)
+const PUSH_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// GitHub のリポジトリ
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slug {
+    pub host: String,
+    pub owner: String,
+    pub repo: String,
+}
+
+impl std::fmt::Display for Slug {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}/{}", self.host, self.owner, self.repo)
+    }
+}
+
+/// `https://host/owner/repo(.git)`・`ssh://git@host/owner/repo`・`git@host:owner/repo` を読む
+pub fn slug(url: &str) -> Option<Slug> {
+    let (host, path) = match url.split_once("://") {
+        Some(("https" | "http" | "ssh" | "git", rest)) => rest.split_once('/')?,
+        Some(_) => return None,
+        // 手元のフォルダ(/a/b や C:\a)でなく、scp の形だけ
+        None => url.split_once(':').filter(|(h, _)| !h.contains('/') && h.contains('@'))?,
+    };
+    let host = host.rsplit('@').next()?.split(':').next()?.to_lowercase();
+    // 443 番で ssh をつなぐときの名前
+    let host = if host == "ssh.github.com" { "github.com".into() } else { host };
+    let path = path.trim_matches('/');
+    let (owner, repo) = path.strip_suffix(".git").unwrap_or(path).split_once('/')?;
+    let ok = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('-')
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    (ok(&host) && ok(owner) && ok(repo)).then(|| Slug { host, owner: owner.into(), repo: repo.into() })
+}
+
+/// [`slug`] に、ssh の設定の別名(`git@github-work:…`)をほどくのを足したもの
+fn resolved(url: &str) -> Option<Slug> {
+    let mut s = slug(url)?;
+    // 本物のホストの名前には点がある
+    if !s.host.contains('.') && !url.starts_with("http") {
+        let out = Command::new("ssh").args(["-G", "--", &s.host]).stdin(std::process::Stdio::null()).output().ok()?;
+        let real = String::from_utf8_lossy(&out.stdout);
+        let real = real.lines().find_map(|l| l.strip_prefix("hostname "))?.trim().to_lowercase();
+        s.host = if real == "ssh.github.com" { "github.com".into() } else { real };
+    }
+    Some(s)
+}
+
+/// `dir` の origin のリポジトリ。push する先が違うか、2つ以上あるなら断る
+pub fn origin(dir: &Path) -> Result<Slug> {
+    let fetch = git(dir, &["remote", "get-url", "origin"]).context("origin が無い")?;
+    // 取ってくるのは https、push は ssh、のように書き方だけが違うものは、同じとみなす
+    let push = git(dir, &["remote", "get-url", "--push", "--all", "origin"])?;
+    if push != fetch && (push.lines().count() != 1 || resolved(&push).is_none() || resolved(&push) != resolved(&fetch))
+    {
+        bail!("origin の、取ってくる先と push する先(pushurl)が違うので、どこに PR を出すか決められない");
+    }
+    // 実際に使われる、置き換え(url.<base>.insteadOf)のあとの URL。読めなければ、書いたままの URL
+    let written = git(dir, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
+    resolved(&fetch)
+        .or_else(|| resolved(&written))
+        .with_context(|| format!("origin({})が、GitHub のリポジトリでない", without_login(&fetch)))
+}
+
+fn gh(dir: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = Command::new(std::env::var_os("GARENNE_GH").unwrap_or_else(|| "gh".into()));
+    cmd.current_dir(dir).args(args).env("GH_PROMPT_DISABLED", "1").env("GIT_TERMINAL_PROMPT", "0");
+    crate::worktree::run(
+        cmd,
+        &format!("gh {}", args.iter().take(2).copied().collect::<Vec<_>>().join(" ")),
+        Some(TIMEOUT),
+    )
+}
+
+/// `gh` でログインしている人
+pub fn login(dir: &Path, at: &Slug) -> Result<String> {
+    let name = gh(dir, &["api", "user", "--hostname", &at.host, "--jq", ".login"])?;
+    if name.trim().is_empty() {
+        bail!("gh のログインの名前が分からない");
+    }
+    Ok(name.trim().into())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listed {
+    pub url: String,
+    pub state: String,
+    pub head_ref_oid: String,
+    pub base_ref_name: String,
+    pub is_cross_repository: bool,
+}
+
+/// ブランチ `branch` から出した PR(フォークの同じ名前のブランチのものは除く)
+pub fn prs_of(dir: &Path, at: &Slug, branch: &str) -> Result<Vec<Listed>> {
+    let repo = at.to_string();
+    let fields = "url,state,headRefOid,baseRefName,isCrossRepository";
+    let args = ["pr", "list", "-R", &repo, "--head", branch, "--state", "all", "--limit", "100", "--json", fields];
+    let all: Vec<Listed> = serde_json::from_str(&gh(dir, &args)?).context("gh の PR の一覧が読めない")?;
+    Ok(all.into_iter().filter(|p| !p.is_cross_repository).collect())
+}
+
+/// `head` を origin の `branch` に push する(force はしない)
+pub fn push(dir: &Path, head: &str, branch: &str) -> Result<()> {
+    git_within(dir, &["push", "--quiet", "origin", &format!("{head}:refs/heads/{branch}")], Some(PUSH_TIMEOUT))
+        .map(drop)
+}
+
+/// PR を作り、URL を返す。`body` は本文のファイル
+pub fn create(dir: &Path, at: &Slug, branch: &str, base: &str, title: &str, body: &Path) -> Result<String> {
+    let (repo, body) = (at.to_string(), body.to_str().context("本文のファイルの場所が UTF-8 でない")?);
+    // 値が - で始まっても、別の指定に読まれないように、= でつなぐ
+    let (title, head, base) = (format!("--title={title}"), format!("--head={branch}"), format!("--base={base}"));
+    let out = gh(dir, &["pr", "create", "-R", &repo, &title, &head, &base, "--body-file", body])?;
+    let url = out.lines().rev().map(str::trim).find(|l| l.starts_with("https://") && l.contains("/pull/"));
+    url.map(Into::into).with_context(|| format!("gh pr create が、PR の URL を返さなかった: {out}"))
+}
+
+/// CI の1つ
+#[derive(Debug, Clone, PartialEq)]
+pub struct Check {
+    pub name: String,
+    pub required: bool,
+    /// 通った・落ちた。まだなら None
+    pub ok: Option<bool>,
+}
+
+/// 関門が見る、PR の様子(1回の問い合わせで、head と CI を一緒に読む)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    pub state: PrState,
+    pub head: String,
+    pub base: String,
+    pub draft: bool,
+    /// MERGEABLE・CONFLICTING・UNKNOWN
+    pub mergeable: String,
+    /// CLEAN・BLOCKED・BEHIND など
+    pub merge_state: String,
+    pub checks: Vec<Check>,
+    /// まだ終わっていない GitHub Actions のワークフロー(これから CI を足すかもしれない)
+    pub running: usize,
+}
+
+/// ほかの人が付けた名前を、文の中に1行で出せる形にする
+pub fn one_line(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(100).collect();
+    crate::visible(&s)
+}
+
+const QUERY: &str = "query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){\
+state headRefOid baseRefName isDraft mergeable mergeStateStatus commits(last:1){nodes{commit{oid \
+checkSuites(first:100){pageInfo{hasNextPage} nodes{status workflowRun{id}}} \
+statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename \
+... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$n) checkSuite{workflowRun{event workflow{name}}}} \
+... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}}}}";
+
+/// PR の番号(`https://…/pull/<番号>` の終わり)
+pub fn number(url: &str) -> Result<u64> {
+    let n = url.trim_end_matches('/').rsplit_once("/pull/").and_then(|(_, n)| n.parse().ok());
+    n.with_context(|| format!("PR の URL でない: {}", without_login(url)))
+}
+
+pub fn see(dir: &Path, at: &Slug, url: &str) -> Result<Seen> {
+    let (owner, repo) = (format!("owner={}", at.owner), format!("repo={}", at.repo));
+    let (n, q) = (format!("n={}", number(url)?), format!("query={QUERY}"));
+    let args = ["api", "graphql", "--hostname", &at.host, "-f", &owner, "-f", &repo, "-F", &n, "-f", &q];
+    read_seen(&gh(dir, &args)?)
+}
+
+fn read_seen(out: &str) -> Result<Seen> {
+    let v: serde_json::Value = serde_json::from_str(out).context("gh の答えが読めない")?;
+    let pr = &v["data"]["repository"]["pullRequest"];
+    let text = |v: &serde_json::Value, k: &str| {
+        v[k].as_str().map(String::from).with_context(|| format!("gh の答えに {k} が無い"))
+    };
+    let state = match text(pr, "state")?.as_str() {
+        "OPEN" => PrState::Open,
+        "MERGED" => PrState::Merged,
+        "CLOSED" => PrState::Closed,
+        s => bail!("gh が知らない PR の状態を返した: {s}"),
+    };
+    let head = text(pr, "headRefOid")?;
+    let commit = &pr["commits"]["nodes"][0]["commit"];
+    // 読んだ CI が、別の commit のものなら使わない
+    if state == PrState::Open && commit["oid"].as_str() != Some(&head) {
+        bail!("PR の head と、CI の付いた commit が食い違っている");
+    }
+    let suites = &commit["checkSuites"];
+    let contexts = &commit["statusCheckRollup"]["contexts"];
+    // 読み切れないものを、通ったことにしない
+    if [suites, contexts].iter().any(|c| c["pageInfo"]["hasNextPage"] == true) {
+        bail!("CI が 100 を超えていて、全部は確かめられない");
+    }
+    let list = |v: &serde_json::Value| v["nodes"].as_array().cloned().unwrap_or_default();
+    let mut checks = Vec::new();
+    let contexts = list(contexts);
+    for c in &contexts {
+        // 同じワークフローの同じ検査が、同じ commit でもう一度流れていれば、新しい方だけを見る(古い方は、途中で
+        // 取り消されていることがある)。まだ始まっていないものは、いちばん新しい
+        let key = |c: &serde_json::Value| {
+            let run = &c["checkSuite"]["workflowRun"];
+            run["workflow"]["name"].as_str().map(|w| (w.to_string(), run["event"].clone(), c["name"].clone()))
+        };
+        let newer =
+            |a: &serde_json::Value, b: &serde_json::Value| match (a["startedAt"].as_str(), b["startedAt"].as_str()) {
+                (a, Some(b)) => a.is_none_or(|a| a > b),
+                (_, None) => false,
+            };
+        if key(c).is_some() && contexts.iter().any(|o| key(o) == key(c) && newer(o, c)) {
+            continue;
+        }
+        let required = c["isRequired"].as_bool().context("gh の答えに isRequired が無い")?;
+        let (name, ok) = if c["__typename"] == "CheckRun" {
+            let ok = (text(c, "status")? == "COMPLETED")
+                .then(|| matches!(c["conclusion"].as_str(), Some("SUCCESS" | "NEUTRAL" | "SKIPPED")));
+            (text(c, "name")?, ok)
+        } else {
+            let ok = match text(c, "state")?.as_str() {
+                "SUCCESS" => Some(true),
+                "PENDING" | "EXPECTED" => None,
+                _ => Some(false),
+            };
+            (text(c, "context")?, ok)
+        };
+        checks.push(Check { name: one_line(&name), required, ok });
+    }
+    let running = list(suites).iter().filter(|s| !s["workflowRun"].is_null() && s["status"] != "COMPLETED").count();
+    Ok(Seen {
+        state,
+        head,
+        base: text(pr, "baseRefName")?,
+        draft: pr["isDraft"].as_bool().unwrap_or(false),
+        mergeable: text(pr, "mergeable")?,
+        merge_state: text(pr, "mergeStateStatus")?,
+        checks,
+        running,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repositories_are_read_from_urls() {
+        let is = |u: &str| slug(u).map(|s| s.to_string());
+        let want = Some("github.com/me/a.b".to_string());
+        for u in [
+            "https://github.com/me/a.b.git",
+            "https://user:tok@GitHub.com/me/a.b/",
+            "ssh://git@github.com:22/me/a.b.git",
+            "git@github.com:me/a.b.git",
+        ] {
+            assert_eq!(is(u), want, "{u}");
+        }
+        for u in [
+            "/tmp/x/origin.git",
+            "file:///tmp/a/b",
+            "https://github.com/me",
+            "git@github.com:me/a/b",
+            "https://github.com/-R/b",
+        ] {
+            assert_eq!(is(u), None, "{u}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_not_taken_as_passed() {
+        let pr = |oid: &str, more: bool, nodes: &str| {
+            format!(
+                r#"{{"data":{{"repository":{{"pullRequest":{{"state":"OPEN","headRefOid":"h","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","commits":{{"nodes":[{{"commit":{{"oid":"{oid}","checkSuites":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{{"status":"QUEUED","workflowRun":null}},{{"status":"IN_PROGRESS","workflowRun":{{"id":"x"}}}}]}},"statusCheckRollup":{{"contexts":{{"pageInfo":{{"hasNextPage":{more}}},"nodes":[{nodes}]}}}}}}}}]}}}}}}}}}}"#
+            )
+        };
+        let run = r#"{"__typename":"CheckRun","name":"a","status":"COMPLETED","conclusion":"CANCELLED","isRequired":true},
+            {"__typename":"CheckRun","name":"b","status":"QUEUED","conclusion":null,"isRequired":false},
+            {"__typename":"StatusContext","context":"c","state":"SUCCESS","isRequired":false}"#;
+        let s = read_seen(&pr("h", false, run)).unwrap();
+        assert_eq!(s.checks.iter().map(|c| c.ok).collect::<Vec<_>>(), [Some(false), None, Some(true)]);
+        assert_eq!(s.running, 1);
+        assert!(read_seen(&pr("old", false, run)).is_err());
+        // 同じ検査は新しい方だけ。別のワークフローの同じ名前のものは、どちらも見る
+        let one = |w: &str, at: &str, end: &str| {
+            format!(
+                r#"{{"__typename":"CheckRun","name":"nix\nx","status":"COMPLETED","conclusion":"{end}","startedAt":"{at}","isRequired":false,"checkSuite":{{"workflowRun":{{"event":"pull_request","workflow":{{"name":"{w}"}}}}}}}}"#
+            )
+        };
+        let two = [one("CI", "2026-01-01", "CANCELLED"), one("CI", "2026-01-02", "SUCCESS")].join(",");
+        let s = read_seen(&pr("h", false, &two)).unwrap();
+        assert_eq!(s.checks.iter().map(|c| (c.name.as_str(), c.ok)).collect::<Vec<_>>(), [("nix x", Some(true))]);
+        let two = [one("CI", "2026-01-01", "FAILURE"), one("other", "2026-01-02", "SUCCESS")].join(",");
+        assert_eq!(read_seen(&pr("h", false, &two)).unwrap().checks.len(), 2);
+        assert!(read_seen(&pr("h", true, run)).is_err());
+        assert!(read_seen(r#"{"data":{"repository":{"pullRequest":null}}}"#).is_err());
+    }
+}

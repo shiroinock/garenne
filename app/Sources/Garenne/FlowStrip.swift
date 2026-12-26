@@ -24,7 +24,7 @@ struct TaskProgress: View {
         return switch task.flow?.state {
         case .judging: "指摘の判定待ち"
         case .asking: "止まっている"
-        default: nil
+        default: task.flow?.waiting.map { "\($0)を待っている" }
         }
     }
 

@@ -334,6 +334,9 @@ pub struct FlowView {
     /// 段の並び(始めから終わりまで)。定義を読めなければ空
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<StepView>,
+    /// 関門で待っているもの(「〜を待っている」と見せる)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
     /// 今の段に来たのが何回目か(後ろの段で落ちて戻ると増える)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visit: Option<u32>,
@@ -427,7 +430,14 @@ impl TaskView {
                 FlowStatus::Asking { .. } => FlowState::Asking,
                 FlowStatus::Done { .. } | FlowStatus::Stopped => return None,
             };
-            Some(FlowView { name: f.name.clone(), step: f.at.clone(), state, steps: steps(f), visit: Some(visit(f)) })
+            Some(FlowView {
+                name: f.name.clone(),
+                step: f.at.clone(),
+                state,
+                steps: steps(f),
+                waiting: f.waits_on().map(Into::into),
+                visit: Some(visit(f)),
+            })
         });
         use crate::task::PrState;
         let count = |s: PrState| t.prs.iter().filter(|p| p.state == s).count() as u32;

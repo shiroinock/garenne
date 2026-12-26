@@ -112,7 +112,7 @@ pub enum SkipReason {
 /// worktree `dir` の commit `head` を確かめる手順を集める。どの手順を使うかは既定ブランチの先端の方針で決め、手順の
 /// 中身は `head` のものを使う(新しい画面には、新しい手順が要るため)。`start` は、ブランチを分けた元
 pub fn plan(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -> Result<Plan> {
-    let Change { repo, tip, base, effects, .. } = change(dir, head, start, user_policy)?;
+    let Change { repo, tip, base, effects, .. } = change(dir, head, Some(start), user_policy)?;
     if effects.is_empty() {
         bail!("{base} から変えたファイルが無いので、確かめるものが無い");
     }

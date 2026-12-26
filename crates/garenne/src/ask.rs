@@ -30,6 +30,9 @@ pub struct Ask {
     /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、リードと窓口が決めてよい)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub human: bool,
+    /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
 }
 
 /// 選べること
@@ -114,6 +117,9 @@ impl Answer {
 /// 段を済んだことにして進める。ほかの答えはリードが選べる質問でも、これは人が決める
 pub const PROCEED: &str = "proceed";
 
+/// 聞いたことを許して、段を進める。人が決める
+pub const ALLOW: &str = "allow";
+
 fn choice(key: &str, label: &str, text: Option<&str>) -> Choice {
     Choice { key: key.into(), label: label.into(), text: text.map(Into::into) }
 }
@@ -145,6 +151,7 @@ impl TaskRec {
             background,
             choices,
             human: false,
+            direct: false,
         };
         let mut out = Vec::new();
         for p in self.prs.iter().filter(|p| p.state == PrState::Closed) {
@@ -159,7 +166,7 @@ impl TaskRec {
             ));
         }
         if let Some(f) = &self.flow
-            && let FlowStatus::Asking { reason, limit, .. } = &f.status
+            && let FlowStatus::Asking { reason, limit, consent, .. } = &f.status
         {
             let hint = f.log_hint(&self.id);
             let mut a = ask(
@@ -173,13 +180,36 @@ impl TaskRec {
             );
             // 動かして確かめる段は、流せなかっただけのときも、確かめずに進められる
             let verifying = f.verifying();
-            if *limit || verifying {
+            // 関門は、済んだことにはできない(まだ見ていない、方針の承認まで飛ばすことになるので)
+            if (*limit || verifying) && !f.gating() {
                 let what = if verifying { "確かめずに進める" } else { "このまま進める" };
                 let label = format!("{what}(今の commit で、この段を済んだことにする)");
                 a.choices.insert(1, choice(PROCEED, &label, None));
             }
             // 上限まで落ちたものを続けるかは、人が決める(エージェントが自分で上限を延ばさないように)
             a.human = *limit;
+            if let Some(c) = consent {
+                use crate::flow::Consent;
+                let (question, label) = match c {
+                    Consent::Push => (
+                        "自分のものでないリポジトリに push して、PR を出してよいか",
+                        "出してよい(このリポジトリだけ、このワークフローのあいだ)",
+                    ),
+                    Consent::NoCi => ("PR に CI が付いていない。関門を通してよいか", "通してよい(今の commit だけ)"),
+                    Consent::Policy => {
+                        ("この変更を承認するか(方針が、人の承認を求めている)", "承認する(今の commit だけ)")
+                    }
+                };
+                a.question = question.into();
+                a.background = Some(match f.runs.last().filter(|_| *c != Consent::Push) {
+                    Some(r) => format!("{reason}\ncommit: {}", r.head),
+                    None => reason.clone(),
+                });
+                a.choices.retain(|c| c.key != PROCEED);
+                a.choices.insert(0, choice(ALLOW, label, None));
+                a.direct = *c == Consent::Policy;
+                a.human = a.direct;
+            }
             out.push(a);
         }
         if let Some(l) = &self.left
@@ -204,7 +234,7 @@ impl TaskRec {
 impl Ask {
     /// `choice` を選ぶのは人か(CLI からは、人に言われたことを添えたときだけ選べる)
     pub fn needs_human(&self, choice: &str) -> bool {
-        self.human || choice == PROCEED
+        self.human || choice == PROCEED || choice == ALLOW
     }
 
     /// 選んだもの。選べないもの・添える文の過不足は断る
@@ -239,6 +269,9 @@ impl Ask {
         }
         if !self.human && self.choices.iter().any(|c| self.needs_human(&c.key)) {
             s.push_str("\n`--human` の付くものは、人に言われたときだけ選ぶ。ほかは、決めてよい。");
+        }
+        if self.direct {
+            s.push_str("\nこれは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて許すことはできない。");
         }
         s.push_str("\n答え方:");
         for c in &self.choices {

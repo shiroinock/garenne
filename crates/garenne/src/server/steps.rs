@@ -49,13 +49,13 @@ pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
 
 /// 段を流すときに見ているタスクと、そのワークフローの様子
 pub(super) struct StepCtx<'a> {
-    core: &'a Arc<Core>,
-    t: &'a TaskRec,
+    pub(super) core: &'a Arc<Core>,
+    pub(super) t: &'a TaskRec,
     pub(super) f: &'a Flow,
 }
 
 /// 今も `n` 番を動かしているか(やめられた・タスクが終わったら偽)
-fn running(t: Option<&TaskRec>, n: u32) -> bool {
+pub(super) fn running(t: Option<&TaskRec>, n: u32) -> bool {
     t.is_some_and(|t| !t.closed && t.flow.as_ref().is_some_and(|f| f.status == FlowStatus::Running { run: n }))
 }
 
@@ -99,7 +99,7 @@ impl<'a> StepCtx<'a> {
 
     /// 本体の子として流す段を始め、番号と、流す commit を返す。流さないとき(今の worktree では流せないので聞いた・
     /// あいだにやめられた)は None
-    async fn begin(&self) -> Result<Option<(u32, String)>> {
+    pub(super) async fn begin(&self) -> Result<Option<(u32, String)>> {
         // 前の本体が流したコマンドが残っていれば、いなくなるのを待つ(同じ worktree で2つ動かさないように)
         if let Some(p) = &self.f.proc
             && let Some(left) = command_left(p).await
@@ -111,7 +111,7 @@ impl<'a> StepCtx<'a> {
             Ok(h) => h,
             Err(why) => {
                 let reason = format!("今の worktree では、段を流せない。{why}");
-                self.write(FlowEvent::Asked { reason, limit: false }).await?;
+                self.write(FlowEvent::Asked { reason, limit: false, head: None }).await?;
                 return Ok(None);
             }
         };
@@ -236,10 +236,33 @@ pub(super) async fn agent_step(s: &StepCtx<'_>) -> Result<bool> {
     s.write(FlowEvent::Run { n, head, to: Some(to) }).await.map(|_| true)
 }
 
-/// スクリプトの段:コマンドを流し、終了コードで次を決める
-pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bool> {
+/// 検査を上から順に流し、落ちたところで止める。どれを流しているかも出力に残す
+const RUN_CHECKS: &str = r#"for c in "$@"; do printf '$ %s\n' "$c"; sh -c "$c" || exit; done"#;
+
+/// スクリプトの段:コマンドを流し、終了コードで次を決める。`argv` が無ければ、方針の `checks` を集めて流す
+pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
-    let run = Run { queue: Some(crate::queue::command_line(&argv)), argv, env: None, files: None };
+    let (argv, name) = match argv {
+        Some(argv) => (argv.clone(), crate::queue::command_line(&argv)),
+        None => {
+            let (d, h) = (s.dir(), head.clone());
+            let checks = tokio::task::spawn_blocking(move || {
+                crate::review::checks(&d, &h, crate::policy::user_file().as_deref())
+            });
+            match checks.await? {
+                Ok(c) if c.is_empty() => return s.no_checks(n).await,
+                Ok(c) => {
+                    let name = c.join(" && ");
+                    let checks = c.clone();
+                    s.end(n, move |_| FlowEvent::Checks { n, checks }).await?;
+                    let argv = ["sh", "-c", RUN_CHECKS, "checks"].map(String::from).into_iter().chain(c).collect();
+                    (argv, name)
+                }
+                Err(e) => return s.void(n, "の検査を集められなかった", format!("{e:#}"), None, None).await,
+            }
+        }
+    };
+    let run = Run { queue: Some(name), argv, env: None, files: None };
     let (ended, output) = s.command(n, &head, run, crate::blob::put_output).await?;
     let mut unstarted = false;
     let mut changed = None;
@@ -662,7 +685,7 @@ fn review_text(r: &crate::flow::Review) -> String {
 
 impl StepCtx<'_> {
     /// `n` 番の終わりを書く(もう動かしていなければ書かない)
-    async fn end(&self, n: u32, ev: impl FnOnce(&Flow) -> FlowEvent + Send + 'static) -> Result<bool> {
+    pub(super) async fn end(&self, n: u32, ev: impl FnOnce(&Flow) -> FlowEvent + Send + 'static) -> Result<bool> {
         let id = self.t.id.clone();
         with_tasks(self.core, move |t| t.flow(&id, |t| Ok(t.flow.as_ref().filter(|_| running(Some(t), n)).map(ev))))
             .await
@@ -685,7 +708,29 @@ impl StepCtx<'_> {
         self.void(n, "で、動かして確かめた答えを使えない", why, output, verify).await
     }
 
-    async fn void(
+    /// 方針に、変えたファイルの検査が無い。流さずに通す
+    async fn no_checks(&self, n: u32) -> Result<bool> {
+        let wf = crate::workflow::parse(&self.f.def)?;
+        self.end(n, move |f| FlowEvent::Ended {
+            n,
+            result: RunResult::Skipped,
+            head: None,
+            exit: None,
+            output: None,
+            note: Some("方針に、変えたファイルの検査(checks)が無いので飛ばした".into()),
+            verify: None,
+            skip: None,
+            next: f.after(&wf, true),
+        })
+        .await
+    }
+
+    /// `n` 番を、人に許してもらうまで止める。許しは `on`(commit か、リポジトリ)に結び付く
+    pub(super) async fn need(&self, n: u32, consent: crate::flow::Consent, on: String, reason: String) -> Result<bool> {
+        self.end(n, move |_| FlowEvent::Need { n, consent, on, reason }).await
+    }
+
+    pub(super) async fn void(
         &self,
         n: u32,
         what: &'static str,

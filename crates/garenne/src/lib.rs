@@ -12,6 +12,8 @@ pub mod blob;
 pub mod client;
 pub mod codex;
 pub mod flow;
+pub mod gate;
+pub mod github;
 pub mod policy;
 mod process;
 pub mod profile;
