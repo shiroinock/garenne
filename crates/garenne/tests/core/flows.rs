@@ -824,7 +824,7 @@ fn verifying_is_skipped_without_a_procedure_and_run_again_after_the_core_dies() 
 fn a_review_sees_what_every_step_verified_at_the_same_commit() {
     let l = Launcher::new();
     let two = VERIFY.replace("\"ver\"", "\"ver2\"");
-    let (id, _, slot) = task_with(&l, &format!("{VERIFY}[[step]]\n{two}[[step]]\n{REVIEW}"));
+    let (id, lead, slot) = task_with(&l, &format!("{VERIFY}[[step]]\n{two}[[step]]\n{REVIEW}"));
     verify_policy(&l, "verify.md");
     // 確かめる段とレビューの段で、同じ claude の振りを呼ぶので、道具で見分ける。証拠の名前は、大文字と小文字だけが違う
     answer_review(&l, &[]);
@@ -856,6 +856,8 @@ fn a_review_sees_what_every_step_verified_at_the_same_commit() {
     let ver2 = &f["runs"][3];
     assert_eq!((&ver2["result"], &ver2["note"]), (&"passed".into(), &"気付いたことが 1 件ある".into()), "{f}");
     assert!(flow(&["log", &ver2["n"].to_string()]).contains("[気付いたこと] noticed を見た"));
+    let told = ok(&l.cli_as(Some(&lead), &["inbox"]));
+    assert!(told.contains("最後まで済んだ") && told.contains("2. [気付いたこと] noticed を見た"), "{told}");
     let prompt = std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap();
     assert!(prompt.contains("- 段 ver で動かして確かめていないこと"), "{prompt}");
     // 並べた証拠を片付けても、置き場のものは壊れず、残る

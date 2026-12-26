@@ -288,7 +288,13 @@ pub(super) fn flow_notice(
             )
         }
         FlowStatus::Done { .. } | FlowStatus::Stopped => {
-            (Kind::Info, format!("タスク {id} のワークフロー {name} が、最後まで済んだ。"))
+            // 気付いたことは段を止めないので、ここで見せないと、だれも見ないまま終わる
+            let seen = f.runs.iter().rev().find_map(|r| Some((r.n, r.verify.as_ref()?)));
+            let noticed = seen.map(|(n, v)| (n, crate::flow::cut(v.list(Some(crate::verify::Outcome::Noticed)))));
+            let more = noticed.filter(|(_, l)| !l.is_empty()).map(|(n, l)| {
+                format!("\n動かして確かめたとき({n} 番)に気付いたこと(段は落としていない。直すかどうかを決める):\n{l}")
+            });
+            (Kind::Info, format!("タスク {id} のワークフロー {name} が、最後まで済んだ。{}", more.unwrap_or_default()))
         }
     }
 }
