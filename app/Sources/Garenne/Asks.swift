@@ -17,8 +17,7 @@ extension Ask: Identifiable {
 /// 書きかけの答え。一覧を閉じても残るよう、モデルが質問の ID ごとに持つ
 struct AskDraft: Equatable {
     var choice: String?
-    /// 選んだものに添える文(要るものだけ)
-    var text = ""
+    /// 書いた文。選んだものが文を求めるならその答え、そうでなければ添えるひとこと
     var note = ""
     var sending = false
     /// 答えが通った(次の一覧で、質問ごと消える)
@@ -155,13 +154,11 @@ struct AskCard: View {
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
-            if let what = picked?.text {
-                AskField(what, text: draft.text)
-            }
             HStack(alignment: .bottom) {
-                AskField(ask.from == nil ? "リードへのひとこと(任意)" : "ひとこと(任意)", text: draft.note)
+                AskField(picked?.text ?? (ask.from == nil ? "リードへのひとこと(任意)" : "ひとこと(選ばずに書くと、文だけで答える)"),
+                         text: Binding(get: { d.note }, set: { write($0, to: draft) }))
                 Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }
-                    .disabled(picked == nil || (picked?.text != nil && d.text.trimmingCharacters(in: .whitespaces).isEmpty))
+                    .disabled(picked == nil || (picked?.text != nil && d.note.trimmingCharacters(in: .whitespaces).isEmpty))
             }
             if let e = d.error {
                 Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled)
@@ -171,6 +168,14 @@ struct AskCard: View {
         .disabled(d.sending)
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary.opacity(0.5)))
+    }
+
+    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする(あるのは、エージェントが聞いたものだけ)
+    private func write(_ s: String, to draft: Binding<AskDraft>) {
+        draft.wrappedValue.note = s
+        if draft.wrappedValue.choice == nil, !s.isEmpty, ask.choices.contains(where: { $0.key == "other" }) {
+            draft.wrappedValue.choice = "other"
+        }
     }
 }
 
