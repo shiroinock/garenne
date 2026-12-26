@@ -241,6 +241,8 @@ impl Launcher {
         }
         // 混んでいるときに、振りの CLI の答えを待ちきれずに落ちないように
         cmd.env("GARENNE_AUTH_TIMEOUT_MS", "60000");
+        // 報告が届いたことを窓口に知らせるのは、それを確かめる試験だけにする(ほかの試験の、知らせの数を変えないように)
+        cmd.env("GARENNE_REPORT_WAKE_MS", "3600000");
         cmd.envs(env.iter().copied());
         core.child = Self::serve(cmd, &dir);
         wait_sock(&core.sock());
@@ -298,6 +300,7 @@ impl Launcher {
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("PATH", path)
             .env("GARENNE_AUTH_TIMEOUT_MS", "60000")
+            .env("GARENNE_REPORT_WAKE_MS", "3600000")
             .env("ANTHROPIC_API_KEY", "sk-should-not-pass")
             .stdin(Stdio::null())
             .output()

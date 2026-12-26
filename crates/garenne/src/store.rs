@@ -129,9 +129,14 @@ impl Store {
         self.put(to, from, Kind::Info, body, None, true)
     }
 
-    /// 窓口を起こす知らせで、まだ中身を渡しても読んでもいないものがあるか
-    pub fn wake_waiting(&mut self, session: &str) -> Result<bool> {
-        Ok(self.peek_unread(session)?.0.iter().any(|n| n.wake))
+    /// 窓口を起こす知らせのうち、本文が `which` のもので、まだ中身を渡しても読んでもいないものがあるか
+    pub fn wake_waiting(&mut self, session: &str, which: impl Fn(&str) -> bool) -> Result<bool> {
+        Ok(self.peek_unread(session)?.0.iter().any(|n| n.wake && which(&n.body)))
+    }
+
+    /// ほかのセッションからの報告か質問で、読んでいないものがあるか
+    pub fn reports_waiting(&mut self, session: &str) -> Result<bool> {
+        Ok(self.peek_unread(session)?.0.iter().any(|n| n.kind.needs_session()))
     }
 
     fn put(
