@@ -44,7 +44,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         role
     };
     for v in [&model, &effort].into_iter().flatten() {
-        if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c.is_control()) {
+        if !crate::adapter::usable_value(v) {
             bail!("モデルや effort に使えない: {v:?}");
         }
     }

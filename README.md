@@ -45,6 +45,7 @@ garenne inbox --peek --session lead              # 済ませずに、済んで�
 ```sh
 garenne start claude --model sonnet -- "最初のプロンプト"   # ID を出す。--attach で、そのままつなぐ
 garenne start codex --model gpt-6.2-sol --effort high --cwd ~/git/foo
+garenne start --tier standard --role implement -- "最初のプロンプト"   # エージェントとモデルを、プロファイル(下の「プロファイル」)から引く
 garenne sessions                                          # ID・エージェント・役・様子(running・exited・gone)・作業フォルダ
 garenne attach claude-k3x9q2
 garenne stop claude-k3x9q2                                # 止める。止まったものをもう一度止めると、持ち手の一覧から外れる
@@ -175,6 +176,35 @@ garenne decision show d-k3x9q2                                           # 決�
 - **記録できる人:** そのタスクのリード(今もリードの役のもの)と窓口だけ。決めた人の欄には、そのセッションの ID と役が入る。人の決定は garenne の画面の入り口からだけ記録する(画面には、まだ入り口が無い。人の CLI からは断る)。リードが人に確かめて決まったことも、リードの決定として記録する。
 - **置き場:** 正は、タスクの記録(`tasks/<ID>/events.jsonl`)。プロジェクトごとの索引(`projects/<プロジェクト>/decisions.jsonl`)も足す。プロジェクトの名前は、枠を置くフォルダの名前(リポジトリのフォルダの名前。同じ名前の別のリポジトリとは `-2` などで分けてある)。索引は、本体が立ち上がるときにタスクの記録と決定の ID で突き合わせ、足りない行を足す。
 - **引く:** だれでも引ける。`--grep` は、要約と本文に含まれる語(大文字と小文字を区別しない)。終わったタスクの決定も引ける。終わったタスクには、決定を足せない。
+
+### プロファイル(重さの段階からエージェントとモデルを引く)
+
+ワークフローのエージェントの段には、エージェントの名前でなく、重さの段階(`light`・`standard`・`heavy`)を書く。段階をどのエージェントのどのモデルに当てるかは、`$XDG_CONFIG_HOME/garenne/profiles.toml`(`~/.config/garenne/profiles.toml`)に書く。無ければプロファイルを使わない。
+
+```toml
+default = "both"               # いつも使うプロファイル
+
+[profile.both]                 # 3つの段階を全部書く。effort は書かなくてよい
+light    = { agent = "claude", model = "haiku" }
+standard = { agent = "claude", model = "sonnet" }
+heavy    = { agent = "claude", model = "opus" }
+
+[profile.both.implement]       # 役(desk・lead・implement・review)ごとの上書き。書かない段階は、上の割り当てに当たる
+standard = { agent = "codex", model = "gpt-6.2-sol", effort = "medium" }
+```
+
+```sh
+garenne profile check                                   # 確かめる。ファイルを指せば、そのファイル。間違いがあれば、全部出して 1 で終わる
+garenne profile show                                    # 段階ごとに、当たるものを出す(--profile <名前>・--role <役>)
+garenne start --tier standard --role implement "…"      # 引いて立てる。別のプロファイルは --profile <名前>
+```
+
+- `--tier` を付けたら、エージェントの名前・`--model`・`--effort` は書けない。`--role` を書かなければ、役ごとの上書きは当てない。名前で立てる `garenne start claude` は、プロファイルを見ない。
+- エージェントの段の番の知らせに、当たるエージェントとモデルと、立てるコマンドを添える(コマンドはタスクのリードにだけ。ほかのセッションが立てると、タスクに入らないので)。本体が自動で立てることはしない。知らせは本体の環境の設定から、`garenne start` は呼んだ人の環境の設定から引く。
+- 当たったエージェントが入っていない・サブスクリプションでログインしていないときは、立てずに断る。黙って別のものに替えない。
+- レビューの役(`--role review`)で立てられるのは Claude Code だけ。その役に Codex が当たるプロファイルも書けるが、立てるときに断る(`check` と `show` が注意を出す)。
+- API キーの割り当ては、まだ使えない(`auth` に書けるのは `"subscription"` だけ)。
+- コマンドと、モデル・effort の渡し方は、同梱のアダプター([`crates/garenne/agents/`](crates/garenne/agents))に書いてある。
 
 ### ワークフロー
 

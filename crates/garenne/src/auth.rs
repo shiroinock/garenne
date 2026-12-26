@@ -99,8 +99,9 @@ pub fn check(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path) -> Auth {
         }
         Agent::Codex => &["-c", CODEX_PROVIDER, "login", "status"],
     };
-    let mut cmd = Command::new(agent.name());
-    cmd.args(args).env_clear().envs(env).current_dir(cwd);
+    let command = &crate::adapter::Adapter::of(agent).command;
+    let mut cmd = Command::new(&command[0]);
+    cmd.args(&command[1..]).args(args).env_clear().envs(env).current_dir(cwd);
     match ask(cmd, limit) {
         Ok(a) => match agent {
             Agent::Claude => claude_answer(&a),

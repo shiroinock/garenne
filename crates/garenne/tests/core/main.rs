@@ -7,6 +7,7 @@ mod harness;
 mod inbox;
 mod lifecycle;
 mod policy;
+mod profile;
 mod roles;
 mod sessions;
 mod tasks;

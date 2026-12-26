@@ -1,0 +1,5 @@
+[agent]
+id = "claude"
+command = ["claude"]
+model_flag = ["--model", "{model}"]
+effort_flag = ["--effort", "{effort}"]

@@ -230,8 +230,13 @@ pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
     }
 }
 
-/// 今の様子の知らせ(段の番・聞くこと・済んだこと)。`n` は、エージェントの段の番号
-pub(super) fn flow_notice(t: &crate::task::TaskRec, f: &crate::flow::Flow, n: u32) -> (crate::proto::Kind, String) {
+/// 今の様子の、`to` への知らせ(段の番・聞くこと・済んだこと)。`n` は、エージェントの段の番号
+pub(super) fn flow_notice(
+    t: &crate::task::TaskRec,
+    f: &crate::flow::Flow,
+    n: u32,
+    to: &str,
+) -> (crate::proto::Kind, String) {
     use crate::flow::FlowStatus;
     use crate::proto::Kind;
     let id = &t.id;
@@ -244,10 +249,13 @@ pub(super) fn flow_notice(t: &crate::task::TaskRec, f: &crate::flow::Flow, n: u3
         }
         FlowStatus::Ready | FlowStatus::Running { .. } => {
             let who = f.agent().map(|(r, t)| format!("、役 {}、重さ {}", r.name(), t.name())).unwrap_or_default();
+            // 立てたセッションがタスクに入るのは、タスクのリードが立てたときだけ
+            let dir = (t.lead.as_deref() == Some(to)).then_some(t.worktree.as_str());
+            let start = f.agent().map(|(r, tier)| start_hint(r, tier, dir, crate::profile::load())).unwrap_or_default();
             (
                 Kind::Info,
                 format!(
-                    "タスク {id} のワークフロー {name}:段 {at} の番({n} 番{who})。{hint}終わったら、変更をコミットして `garenne task flow done {n} --task {id}` で次の段に進める。"
+                    "タスク {id} のワークフロー {name}:段 {at} の番({n} 番{who})。{hint}{start}終わったら、変更をコミットして `garenne task flow done {n} --task {id}` で次の段に進める。"
                 ),
             )
         }
@@ -257,11 +265,45 @@ pub(super) fn flow_notice(t: &crate::task::TaskRec, f: &crate::flow::Flow, n: u3
     }
 }
 
+/// 段に当たるエージェントとモデルと、それをタスクの worktree `dir` に立てるコマンド。`dir` が無ければ(タスクのリード宛てで
+/// なければ)、コマンドの代わりに、立てるのはリードだと言う。プロファイルが無いときと、リードが自分で進める段には、何も
+/// 言わない。引くのは本体の環境の設定なので、立てるときに引き直したものと違えば、立てるときの方が勝つ
+fn start_hint(
+    role: crate::session::Role,
+    tier: crate::workflow::Tier,
+    dir: Option<&str>,
+    profiles: Result<Option<crate::profile::Profiles>>,
+) -> String {
+    // エージェントの段の役は、lead か implement だけ
+    if role == crate::session::Role::Lead {
+        return String::new();
+    }
+    let picked = profiles.and_then(|p| {
+        p.map(|p| p.pick(None).map(|(n, p)| (n.to_string(), p.get(Some(role), tier).clone()))).transpose()
+    });
+    let (name, a) = match picked {
+        Ok(None) => return String::new(),
+        Ok(Some(x)) => x,
+        // 間違いの中身は、設定の文を含みうるので出さない
+        Err(_) => return "プロファイルが使えない(`garenne profile check` で間違いを見る)。".into(),
+    };
+    let how = match dir {
+        Some(d) => format!(
+            "立てるなら `garenne start --tier {} --role {} --cwd {} <頼むこと>`",
+            tier.name(),
+            role.name(),
+            crate::wrap::sh_quote(d)
+        ),
+        None => "立てるのはタスクのリード(ほかのセッションが立てると、タスクに入らない)".into(),
+    };
+    format!("プロファイル {name} では {a}に当たる。{how}。")
+}
+
 /// 番や質問を知らせた相手がいなくなっていたら、今の宛て先に知らせ直す
 pub(super) async fn retell_flow(core: &Arc<Core>, t: &crate::task::TaskRec) {
     let Some(f) = t.flow.as_ref().filter(|f| f.waiting()) else { return };
     let Some(to) = contact(core, t).await.filter(|to| f.told_to.as_ref() != Some(to)) else { return };
-    let (kind, body) = flow_notice(t, f, f.runs.last().map_or(0, |r| r.n));
+    let (kind, body) = flow_notice(t, f, f.runs.last().map_or(0, |r| r.n), &to);
     if !tell(core, t, &to, kind, body).await {
         return;
     }
@@ -287,9 +329,9 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
     match action {
         Action::Ask(reason) => write(FlowEvent::Asked { reason }).await.map(|_| true),
         Action::Tell => {
-            let (kind, body) = flow_notice(t, f, 0);
             // 知らせられなければ、知らせたことにしない(見張りの次の回に、もう一度知らせる)
             let Some(to) = contact(core, t).await else { return Ok(false) };
+            let (kind, body) = flow_notice(t, f, 0, &to);
             if !tell(core, t, &to, kind, body).await {
                 return Ok(false);
             }
@@ -301,8 +343,8 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
             // 先に知らせてから記録する(知らせられなければ始めず、見張りの次の回に知らせる。あいだに本体が落ちたら、
             // もう一度知らせる。知らせないまま待つことが無いように)
             let n = f.next_run();
-            let (kind, body) = flow_notice(t, f, n);
             let Some(to) = contact(core, t).await else { return Ok(false) };
+            let (kind, body) = flow_notice(t, f, n, &to);
             if !tell(core, t, &to, kind, body).await {
                 return Ok(false);
             }

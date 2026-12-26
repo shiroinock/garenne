@@ -3,6 +3,7 @@
 //! 本体がセッションの ID を決め、エージェントごとの引数と環境を組み立てて、PTY の持ち手の上に立てる。
 //! 立てたセッションは `sessions.jsonl` に記録する(どの ID が、どのエージェントの、どの持ち手のセッションか)。
 
+use crate::adapter::Adapter;
 use crate::store::{append_json, read_repaired};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -455,33 +456,21 @@ pub struct Launch<'a> {
 
 /// 子のコマンド
 pub fn argv(l: &Launch) -> Result<Vec<String>> {
-    let mut v: Vec<String> = vec![l.agent.name().into()];
+    let adapter = Adapter::of(l.agent);
+    let mut v = adapter.command.clone();
     v.extend(agent_args(l.agent, l.id, l.exe, l.claude_mod, l.status)?);
     match l.agent {
-        Agent::Claude => {
-            if let Some(m) = l.model {
-                v.extend(["--model".into(), m.into()]);
-            }
-            if let Some(e) = l.effort {
-                v.extend(["--effort".into(), e.into()]);
-            }
-            if l.read_only {
-                v.extend(read_only_args());
-            }
-        }
+        Agent::Claude if l.read_only => v.extend(read_only_args()),
+        Agent::Claude => {}
         Agent::Codex => {
             if l.read_only {
                 bail!("読むだけで立てられるのは Claude Code だけ");
             }
             v.extend(["-c".into(), CODEX_PROVIDER.into()]);
-            if let Some(m) = l.model {
-                v.extend(["-m".into(), m.into()]);
-            }
-            if let Some(e) = l.effort {
-                v.extend(["-c".into(), format!("model_reasoning_effort={}", serde_json::to_string(e)?)]);
-            }
         }
     }
+    v.extend(l.model.map(|m| adapter.model_args(m)).unwrap_or_default());
+    v.extend(l.effort.map(|e| adapter.effort_args(e)).unwrap_or_default());
     // 最初のプロンプトは `--` のあとに置く(- で始まる文がオプションと読まれないように)
     if let Some(p) = l.prompt {
         v.extend(["--".into(), p.into()]);

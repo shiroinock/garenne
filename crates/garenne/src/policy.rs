@@ -532,14 +532,9 @@ pub fn read_file(p: &Path, layer: Layer) -> Result<Option<Vec<Rule>>> {
     if layer == Layer::Repo && (is_link(p) || p.parent().is_some_and(is_link)) {
         return Err(anyhow::anyhow!("リンクは読まない({REPO_FILE} は、ふつうのファイルで置く)")).with_context(what);
     }
-    match std::fs::read_to_string(p) {
-        Ok(text) => parse(&text, layer).map(Some).with_context(what),
-        // 途中のフォルダも含めて、リンクはあるのに先が無いときは断る(外せない規則が、黙って消えないように)
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !p.ancestors().any(|a| is_link(a) && !a.exists()) => {
-            Ok(None)
-        }
-        Err(e) => Err(anyhow::anyhow!("読めない(リンクなら、その先を確かめる): {e}")).with_context(what),
-    }
+    // リンクはあるのに先が無いときは断られる(外せない規則が、黙って消えないように)
+    let text = crate::read_setting(p).with_context(what)?;
+    text.map(|t| parse(&t, layer)).transpose().with_context(what)
 }
 
 /// リポジトリに効く方針を、既定ブランチの先端(返す `Tip`)から読む。`offline` なら origin に聞かず、手元にある origin の

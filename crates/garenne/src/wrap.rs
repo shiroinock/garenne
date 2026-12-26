@@ -323,7 +323,7 @@ if [[ -o interactive && -n $GARENNE_WRAP_DIR ]]; then
 fi
 "#;
 
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
