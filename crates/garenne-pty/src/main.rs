@@ -52,7 +52,7 @@ const EXIT_OWN_FAILURE: i32 = 125;
 #[tokio::main]
 async fn main() {
     if let Err(e) = run().await {
-        eprintln!("garenne-pty: {e:#}");
+        eprintln!("garenne-pty: {}", garenne_pty::visible(&format!("{e:#}")));
         std::process::exit(EXIT_OWN_FAILURE);
     }
 }

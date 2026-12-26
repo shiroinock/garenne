@@ -98,9 +98,10 @@ fn run(cmd: Command, what: &str, timeout: Option<std::time::Duration>) -> Result
     Ok(String::from_utf8_lossy(&out).trim_end_matches('\n').to_string())
 }
 
-/// コマンドを動かして、標準出力をバイトのまま返す
+/// コマンドを動かして、標準出力をバイトのまま返す。エラーには、URL のログインの情報を出さない
 fn run_bytes(mut cmd: Command, what: &str, timeout: Option<std::time::Duration>) -> Result<Vec<u8>> {
     use std::process::Stdio;
+    let what = &without_login(what);
     let bin = cmd.get_program().to_owned();
     let mut child = cmd
         .stdin(Stdio::null())
@@ -509,9 +510,8 @@ pub(crate) fn without_login(s: &str) -> String {
     while let Some(i) = rest.find("://") {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
-        // ホストのところまでに `@` があれば、最後の `@` までがログインの情報
-        let end =
-            tail.find(|c: char| matches!(c, '/' | '?' | '#' | '\'' | '"') || c.is_whitespace()).unwrap_or(tail.len());
+        // ホストのところまでに `@` があれば、最後の `@` までがログインの情報(引用符は、パスワードにも使える)
+        let end = tail.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(tail.len());
         rest = tail[..end].rfind('@').map_or(tail, |at| &tail[at + 1..]);
     }
     out + rest
@@ -761,8 +761,12 @@ pub fn root() -> Result<PathBuf> {
 /// git の remote の URL から、持ち主(`owner/repo` の owner)を取り出す
 fn owner_of(url: &str) -> Option<String> {
     let path = url.trim_end_matches('/').trim_end_matches(".git");
-    // https://host/owner/repo、ssh://git@host/owner/repo、git@host:owner/repo
-    let path = path.rsplit_once(':').map(|(a, b)| if a.contains("//") { path } else { b }).unwrap_or(path);
+    // https://host/owner/repo、ssh://git@host/owner/repo、git@host:owner/repo。URL なら、ホストまで(ログインの情報も
+    // 入っている)を外す
+    let path = match path.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?.1,
+        None => path.rsplit_once(':').map_or(path, |(_, b)| b),
+    };
     let mut parts = path.rsplit('/');
     let _repo = parts.next()?;
     let owner = parts.next()?;
@@ -812,9 +816,20 @@ mod tests {
             ("https://tok@github.com", "https://github.com"),
             ("'ssh://git@h/o' https://h/a@b", "'ssh://h/o' https://h/a@b"),
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+            ("https://me:p'w\"x@h/o/r が無い", "https://h/o/r が無い"),
         ] {
             assert_eq!(without_login(url), want);
         }
+        for (url, want) in [
+            ("https://me:tok@h/Own/r.git", Some("own")),
+            ("ssh://git@h:22/own/r", Some("own")),
+            ("git@h:own/r.git", Some("own")),
+            ("https://tok@gist.github.com/abc.git", None),
+        ] {
+            assert_eq!(owner_of(url).as_deref(), want, "{url}");
+        }
+        let e = gh_pr(Path::new("/nonexistent"), "https://me:tok@h/o/r/pull/5").unwrap_err();
+        assert!(!format!("{e:#}").contains("tok"), "{e:#}");
     }
 
     #[test]

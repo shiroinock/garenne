@@ -523,14 +523,14 @@ fn workflow(cmd: &WorkflowCmd) -> Result<()> {
             for (name, src) in list(dir)? {
                 let what = load(dir, &name)
                     .map_or_else(|_| "壊れている(garenne workflow check で見る)".into(), |w| w.1.description);
-                println!("{name}\t{src}\t{what}");
+                println!("{}\t{src}\t{}", visible(&name), visible(&what));
             }
         }
         WorkflowCmd::Show { name } => {
             let (src, wf) = load(dir, name)?;
-            println!("{name}({src}): {}", wf.description);
+            println!("{}({src}): {}", visible(name), visible(&wf.description));
             for (i, s) in wf.steps.iter().enumerate() {
-                println!("{}. {}: {}", i + 1, s.id, s.kind);
+                println!("{}. {}: {}", i + 1, visible(&s.id), visible(&s.kind.to_string()));
             }
         }
         WorkflowCmd::Check { files } => {
@@ -541,13 +541,14 @@ fn workflow(cmd: &WorkflowCmd) -> Result<()> {
             };
             let mut bad = 0;
             for (what, r) in results {
+                let what = visible(&what);
                 match r {
                     Ok(()) => println!("ok\t{what}"),
                     Err(e) => {
                         bad += 1;
                         println!("だめ\t{what}");
                         for l in e.root_cause().to_string().lines() {
-                            println!("  {l}");
+                            println!("  {}", visible(l));
                         }
                     }
                 }
@@ -607,13 +608,16 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
             match read_file(&p)? {
                 Some(all) => {
                     let names: Vec<_> = all.names().collect();
-                    println!("ok\t{}({}、既定は {})", p.display(), names.join("・"), all.default);
+                    println!(
+                        "{}",
+                        visible(&format!("ok\t{}({}、既定は {})", p.display(), names.join("・"), all.default))
+                    );
                     for n in names {
                         warn_reviews(n, all.pick(Some(n))?.1);
                     }
                 }
                 // 指さなかったものは、無くてもよい
-                None if file.is_none() => println!("無い\t{}", p.display()),
+                None if file.is_none() => println!("無い\t{}", visible(&p.display().to_string())),
                 None => bail!("ファイルが無い: {}", p.display()),
             }
         }
@@ -736,14 +740,14 @@ fn policy(cmd: &PolicyCmd) -> Result<()> {
             for f in &targets {
                 let layer = if cwd.join(f).ends_with(REPO_FILE) { Layer::Repo } else { Layer::Default };
                 match read_file(f, layer) {
-                    Ok(Some(rules)) => println!("ok\t{}(規則 {} 個)", f.display(), rules.len()),
+                    Ok(Some(rules)) => println!("ok\t{}(規則 {} 個)", visible(&f.display().to_string()), rules.len()),
                     // 指さなかったものは、無くてもよい
-                    Ok(None) if files.is_empty() => println!("無い\t{}", f.display()),
+                    Ok(None) if files.is_empty() => println!("無い\t{}", visible(&f.display().to_string())),
                     r => {
                         bad += 1;
-                        println!("だめ\t{}", f.display());
+                        println!("だめ\t{}", visible(&f.display().to_string()));
                         let why = r.err().map_or("ファイルが無い".into(), |e| e.root_cause().to_string());
-                        why.lines().for_each(|l| println!("  {l}"));
+                        why.lines().for_each(|l| println!("  {}", visible(l)));
                     }
                 }
             }

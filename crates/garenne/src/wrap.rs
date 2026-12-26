@@ -352,6 +352,11 @@ fn exec_plain(real: &Path, args: &[std::ffi::OsString], remove: &[&str]) -> ! {
     std::process::exit(127);
 }
 
+/// 端末に出すエラーの文(制御文字は見える形にする)
+fn shown(e: &anyhow::Error) -> String {
+    crate::visible(&format!("{e:#}"))
+}
+
 /// `garenne wrap <エージェント> <引数…>`。戻らない
 pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -> ! {
     let Some(agent) = AGENTS.into_iter().find(|a| a.name() == agent) else {
@@ -395,7 +400,7 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
     let (bin, exe) = match prepared {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("garenne: 用意ができないので、garenne につながずに立てる: {e:#}");
+            eprintln!("garenne: 用意ができないので、garenne につながずに立てる: {}", shown(&e));
             exec_plain(&real, args, &[]);
         }
     };
@@ -425,7 +430,7 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
     let (id, extra) = match adopted {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("garenne: 本体に届け出られないので、garenne につながずに立てる: {e:#}");
+            eprintln!("garenne: 本体に届け出られないので、garenne につながずに立てる: {}", shown(&e));
             // 本体が印を付けたあとに答えが途切れたときのために、持ち手から自分の印を外す(付いていなければ何もしない)
             let _ = rt.block_on(within(CLEAR_WAIT, clear_token(&pty, &token)));
             restore_signals(&old);
@@ -442,7 +447,7 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
             None => match launch(&real, &extra, &args, &id, &token, sock, data, &exe, &bin, old) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("garenne: {e:#}");
+                    eprintln!("garenne: {}", shown(&e));
                     break 127;
                 }
             },
@@ -476,7 +481,8 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
                 RELAUNCHING.store(false, std::sync::atomic::Ordering::SeqCst);
                 restore_signals(&old);
                 eprintln!(
-                    "garenne: {id} を立て直せない: {e:#}(会話は残っている。上に出た `claude --resume` で続けられる)"
+                    "garenne: {id} を立て直せない: {}(会話は残っている。上に出た `claude --resume` で続けられる)",
+                    shown(&e)
                 );
                 break code;
             }
@@ -486,7 +492,7 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
         crate::client::request_as(sock, Some(id.clone()), Op::Release).await.map(|_| ())
     }));
     if let Err(e) = released {
-        eprintln!("garenne: 終わったことを本体に知らせられない({id}): {e:#}");
+        eprintln!("garenne: 終わったことを本体に知らせられない({id}): {}", shown(&e));
         // 本体が止まっていても、持ち手からは自分の印を外す(同じペインで次のエージェントを届け出られるように)
         let _ = rt.block_on(within(CLEAR_WAIT, clear_token(&pty, &token)));
     }
