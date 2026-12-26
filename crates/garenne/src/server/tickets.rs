@@ -19,12 +19,13 @@ async fn ready_ids(core: &Arc<Core>) -> Result<Vec<String>> {
 }
 
 pub(super) async fn ticket_op(core: &Arc<Core>, act: TicketAct, from: Option<String>) -> Result<Response> {
-    let who = caller(core, &from).await?;
-    // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
     if matches!(act, TicketAct::List | TicketAct::Leads) {
-        return change(core, act, from, &who).await;
+        return change(core, act, from.clone(), caller(core, &from).await?).await;
     }
+    // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
     let _one = core.giving.lock().await;
+    // 役は、待ったあとに見る(待つあいだに、窓口から外れたかもしれないので)
+    let who = caller(core, &from).await?;
     let cause = match act {
         TicketAct::Add { .. } => Cause::Written,
         TicketAct::Pick { .. } => Cause::Picked,
@@ -33,7 +34,7 @@ pub(super) async fn ticket_op(core: &Arc<Core>, act: TicketAct, from: Option<Str
     };
     let done = matches!(act, TicketAct::Done { .. });
     let before = ready_ids(core).await?;
-    let res = change(core, act, from, &who).await?;
+    let res = change(core, act, from, who.clone()).await?;
     // 窓口が自分で頼んだことでは、窓口を起こさない
     if who.role() != Some(crate::session::Role::Desk) {
         core.wake.note(&before, &ready_ids(core).await?, cause, who.human(), done && !who.human());
@@ -41,9 +42,8 @@ pub(super) async fn ticket_op(core: &Arc<Core>, act: TicketAct, from: Option<Str
     Ok(res)
 }
 
-async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: &access::Caller) -> Result<Response> {
+async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: access::Caller) -> Result<Response> {
     let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
-    let who = who.clone();
     match act {
         TicketAct::List => {
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
@@ -143,10 +143,13 @@ async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: &ac
             if t.repo != old.repo {
                 bail!("チケット {id} のリポジトリ({})と、タスク {task} のリポジトリ({})が違う", old.repo, t.repo);
             }
+            if t.done {
+                bail!("タスク {task} はもう完了と決めてあり、PR を足せないので、続けて頼めない");
+            }
             let Some(lead) = contact_lead(core, &t).await else {
                 bail!("タスク {task} のリードが動いていないので、続けて頼めない");
             };
-            // 先に記録する(届いたのに、誰の担当でもないままにしないように)。届けられなければ、未着手に戻す
+            // 先に記録する(届いたのに、誰の担当でもないままにしないように)。届けられなければ、元に戻す
             let to = Assignee { task: task.clone(), lead: Some(lead.clone()), added: true };
             let mut m = moved(State::Assigned, &from, Some(why.clone()), said);
             m.assignee = Some(to);
@@ -156,9 +159,11 @@ async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: &ac
                 brief(&t, &why)
             );
             if let Err(e) = send_as(core, &from, &lead, body).await {
-                let core_by = Some(crate::TASK_SENDER.to_string());
-                shift(core, &id, moved(State::Todo, &core_by, Some("リードに知らせられなかった".into()), None)).await?;
-                return Err(e.context(format!("{lead} に知らせられないので、チケット {id} は未着手に戻した")));
+                let why = Some("リードに知らせられなかった".into());
+                let mut m = moved(old.state, &Some(crate::TASK_SENDER.into()), why, None);
+                m.assignee = old.assignee().cloned();
+                shift(core, &id, m).await?;
+                return Err(e.context(format!("{lead} に知らせられないので、チケット {id} は渡していない")));
             }
             tell_holder(
                 core,
@@ -173,6 +178,13 @@ async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: &ac
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
             let old = givable(core, &who, &id, said.as_deref()).await?;
             let (max, running) = (crate::ticket::max_leads()?, running_leads(core).await?);
+            // 担当を変えてよいという言葉は、人数を増やしてよいという言葉ではない
+            if running >= max && old.state == State::Assigned {
+                bail!(
+                    "動いているリードが {running} 人いて、上限({max} 人)に達している。人が増やしてよいと言ったら、先に \
+                     `garenne ticket pick {id}` で担当を外し、その言葉を --human に添えて、もう一度頼む"
+                );
+            }
             if running >= max && said.is_none() {
                 bail!(
                     "動いているリードが {running} 人いて、上限({max} 人)に達している。今いるリードに続けて頼む(`garenne ticket give`)か、\
@@ -353,22 +365,24 @@ fn changed(dir: &Path, start: &str) -> Result<Vec<ChangedFile>> {
     Ok(all.into_iter().map(|(path, (committed, uncommitted))| ChangedFile { path, committed, uncommitted }).collect())
 }
 
-/// 終わったタスクの担当のままのチケットを片付ける:マージされた PR があるか、完了と決めたタスクなら済み、ほか(取りやめた、
-/// リードを立てられなかった)なら未着手に戻す
+/// 終わったタスクの担当のままのチケットを片付ける:そのチケットのために立てて、マージされた PR があるか完了と決めたタスク
+/// なら済み、ほか(取りやめた、あとから渡した、など)なら未着手に戻す
 pub(super) async fn settle_tickets(core: &Arc<Core>) {
     let settle = async {
         let held = with_tickets(core, |t| {
-            Ok(t.all().iter().filter_map(|t| Some((t.id.clone(), t.assignee()?.task.clone()))).collect::<Vec<_>>())
+            let held = |t: &&Ticket| t.assignee().map(|a| (t.id.clone(), a.task.clone(), a.added));
+            Ok(t.all().iter().filter_map(held).collect::<Vec<_>>())
         })
         .await?;
         let before = ready_ids(core).await?;
         let (mut cause, mut freed) = (Cause::Unblocked, false);
-        for (id, task) in held {
+        for (id, task, added) in held {
             let tk = task.clone();
             let Some(t) = with_tasks(core, move |t| Ok(t.get(&tk).filter(|t| t.closed).cloned())).await? else {
                 continue;
             };
-            let finished = t.done || t.prs.iter().any(|p| p.state == crate::task::PrState::Merged);
+            // あとから渡したものは、マージされた PR が渡す前の仕事のものかもしれないので、伝えられていなければ済みにしない
+            let finished = !added && (t.done || t.prs.iter().any(|p| p.state == crate::task::PrState::Merged));
             let to = if finished { State::Done } else { State::Todo };
             freed |= finished;
             if !finished {
