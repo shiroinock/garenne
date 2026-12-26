@@ -348,7 +348,7 @@ fn exec_plain(real: &Path, args: &[std::ffi::OsString], remove: &[&str]) -> ! {
         cmd.env_remove(k);
     }
     let e = cmd.exec();
-    eprintln!("garenne: {} を立てられない: {e}", real.display());
+    eprintln!("garenne: {} を立てられない: {e}", crate::visible_line(&real.display().to_string()));
     std::process::exit(127);
 }
 

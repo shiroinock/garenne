@@ -117,7 +117,7 @@ pub fn valid_session_id(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-pub use garenne_pty::visible;
+pub use garenne_pty::{visible, visible_line};
 
 /// コマンドの出力を、端末に出せる形にする。色や太字の指定(`ESC [ … m`)は抜き、行の終わりの CR も落とし、ほかの制御文字は
 /// 見える形にする
@@ -145,5 +145,6 @@ mod tests {
     fn output_keeps_words_but_not_terminal_controls() {
         let out = b"\x1b[1;31merror\x1b[0m: a\r\n\x1b[2Jb\x07\xff\x1b[38:5:1mc\x1b[";
         assert_eq!(super::visible_output(out), "error: a\n\\u{1b}[2Jb\\u{7}\u{fffd}c\\u{1b}[");
+        assert_eq!(super::visible_line("a\nok\tb\u{1b}"), "a\\nok\\tb\\u{1b}");
     }
 }

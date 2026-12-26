@@ -55,6 +55,11 @@ pub fn socket_path() -> PathBuf {
     base.join("garenne/pty.sock")
 }
 
+/// 1行で出すところに入れる文を、見える形にする([`visible`] に加えて、改行とタブも。行や欄を足して見せられないように)
+pub fn visible_line(s: &str) -> String {
+    visible(s).replace('\n', "\\n").replace('\t', "\\t")
+}
+
 /// 端末の制御文字を見える形にする(本文で画面を消したり、見出しを書き換えたりできないように)。改行とタブは通す
 pub fn visible(s: &str) -> String {
     s.chars()

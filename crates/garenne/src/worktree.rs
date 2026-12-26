@@ -462,7 +462,7 @@ pub struct GhPr {
 pub fn gh_pr(dir: &Path, pr: &str) -> Result<GhPr> {
     use crate::task::PrState;
     if pr.is_empty() || pr.starts_with('-') || pr.chars().any(char::is_whitespace) {
-        bail!("PR の番号か URL でない: {pr:?}");
+        bail!("PR の番号か URL でない: {:?}", without_login(pr));
     }
     let bin = std::env::var_os("GARENNE_GH").unwrap_or_else(|| "gh".into());
     let mut cmd = Command::new(bin);
@@ -511,7 +511,13 @@ pub(crate) fn without_login(s: &str) -> String {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
         // ホストのところまでに `@` があれば、最後の `@` までがログインの情報(引用符は、パスワードにも使える)
-        let end = tail.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(tail.len());
+        let url = &tail[..tail.find(char::is_whitespace).unwrap_or(tail.len())];
+        let host = &url[..url.find(['/', '?', '#']).unwrap_or(url.len())];
+        // `名前:ab/cd@…` のように、パスワードに `/` などがそのまま入っていることもある(`:` のあとがポートの番号でない)
+        let end = match host.split_once(':') {
+            Some((_, p)) if !host.contains('@') && !p.bytes().all(|b| b.is_ascii_digit()) => url.len(),
+            _ => host.len(),
+        };
         rest = tail[..end].rfind('@').map_or(tail, |at| &tail[at + 1..]);
     }
     out + rest
@@ -816,6 +822,8 @@ mod tests {
             ("https://tok@github.com", "https://github.com"),
             ("'ssh://git@h/o' https://h/a@b", "'ssh://h/o' https://h/a@b"),
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+            ("https://me:ab/c?d#e@h/o/r は", "https://h/o/r は"),
+            ("https://h:8080/a@b", "https://h:8080/a@b"),
             ("https://me:p'w\"x@h/o/r が無い", "https://h/o/r が無い"),
         ] {
             assert_eq!(without_login(url), want);
@@ -828,8 +836,10 @@ mod tests {
         ] {
             assert_eq!(owner_of(url).as_deref(), want, "{url}");
         }
-        let e = gh_pr(Path::new("/nonexistent"), "https://me:tok@h/o/r/pull/5").unwrap_err();
-        assert!(!format!("{e:#}").contains("tok"), "{e:#}");
+        for pr in ["https://me:tok@h/o/r/pull/5", "https://me:tok@h/o/r/pull/5 "] {
+            let e = gh_pr(Path::new("/nonexistent"), pr).unwrap_err();
+            assert!(!format!("{e:#}").contains("tok"), "{e:#}");
+        }
     }
 
     #[test]

@@ -215,7 +215,7 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
         let mut child = match spawn_server(&exe, sock, data, &log) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("garenne: {} で本体を立てられない: {e:#}", exe.display());
+                eprintln!("garenne: {}", crate::visible(&format!("{} で本体を立てられない: {e:#}", exe.display())));
                 continue;
             }
         };
