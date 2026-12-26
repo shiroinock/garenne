@@ -54,7 +54,11 @@ pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<std::ffi:
 /// まだコミットしていない変更のあるファイル(根からの相対パス。無視していない新しいファイルを含む)
 pub fn uncommitted_files(dir: &Path) -> Result<Vec<std::ffi::OsString>> {
     use std::os::unix::ffi::OsStringExt;
-    let out = git_bytes(dir, &["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"])?;
+    let out = git_bytes(
+        dir,
+        // 作業中のリードの git とぶつからないよう、index の鍵を取らない
+        &["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"],
+    )?;
     // 1つは「状態の2文字・空白・パス」
     Ok(out.split(|b| *b == 0).filter_map(|e| Some(std::ffi::OsString::from_vec(e.get(3..)?.to_vec()))).collect())
 }

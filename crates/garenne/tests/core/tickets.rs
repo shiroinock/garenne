@@ -115,6 +115,9 @@ fn tickets_are_written_picked_given_and_finished() {
     std::fs::write(dir.join("config/garenne/tickets.toml"), "max_leads = 1\n").unwrap();
     refused(l.cli_as(desk_, &["ticket", "start", &b, "--why", "急ぎ"]), "上限(1 人)");
     let task2 = run(&l, desk_, &["start", &b, "--why", "急ぎ", "--human", "増やしてよい"]);
+    // 担当を変えてよいという言葉だけでは、上限を超えられない
+    let o = l.cli_as(desk_, &["ticket", "start", &c, "--why", "x", "--human", "別のリードに移して"]);
+    refused(o, "担当を外し");
 
     // 担当を変えるのは人が決める。外れたリードにも伝える
     refused(l.cli_as(desk_, &["ticket", "give", &c, "--to", &task2, "--why", "x"]), "--human");
@@ -175,4 +178,15 @@ fn a_cleaned_up_task_settles_its_tickets() {
     assert_eq!(task_json(&l, &tc)["closed"], Value::Null);
     ok(&l.cli_as(Some(&lead), &["ticket", "done", &b]));
     until(&l, "片付かない", || ticket(&l, &c)["state"] == "done");
+
+    // あとから渡したものは、済ませたと伝えないまま片付ければ、未着手に戻る。完了と決めたタスクには渡せない
+    let (d, td) = start("Delta");
+    let e = ok(&l.cli(&["ticket", "add", "Epsilon", "--cwd", repo])).trim().to_string();
+    ok(&l.cli(&["ticket", "give", &e, "--to", &td, "--why", "続けて"]));
+    ok(&l.cli(&["task", "done", &td]));
+    refused(l.cli(&["ticket", "give", &b, "--to", &td, "--why", "x"]), "もう済み");
+    let f = ok(&l.cli(&["ticket", "add", "Zeta", "--cwd", repo])).trim().to_string();
+    refused(l.cli(&["ticket", "give", &f, "--to", &td, "--why", "x"]), "完了と決めて");
+    ok(&l.cli(&["task", "clean", &td]));
+    assert_eq!((&ticket(&l, &d)["state"], &ticket(&l, &e)["state"]), (&"done".into(), &"todo".into()));
 }
