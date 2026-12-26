@@ -2,91 +2,114 @@
   description = "garenne: 自分用の、コーディングエージェントの作業環境";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  # 部品(依存の crate)のビルドを、自分のコードと分けて使い回すため
+  inputs.crane.url = "github:ipetkov/crane";
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      crane,
+    }:
     let
       systems = [
         "aarch64-darwin"
         "x86_64-linux"
         "aarch64-linux"
       ];
+      # 部品だけを先にビルドしたもの。Cargo.toml と Cargo.lock が変わらなければ、作り直さない。2つのパッケージで同じものを使う
+      rust =
+        pkgs:
+        let
+          craneLib = crane.mkLib pkgs;
+          common = {
+            version = "0.1.0";
+            strictDeps = true;
+          };
+        in
+        {
+          inherit craneLib;
+          common = common // {
+            cargoArtifacts = craneLib.buildDepsOnly (
+              common
+              // {
+                pname = "garenne";
+                src = craneLib.cleanCargoSource ./.;
+                # clippy などは Nix では流さないので、cargo check の分は作らない
+                cargoCheckCommand = "true";
+              }
+            );
+          };
+        };
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
       # 今は設計のモデルの検査(default)と、PTY の持ち手(garenne-pty)と、本体(garenne)を出す
       packages = forAllSystems (pkgs: {
         # 本体は、セッションを立てるのに持ち手と Claude Code の mod を使うので、どちらも同梱する
-        garenne = pkgs.rustPlatform.buildRustPackage {
-          pname = "garenne";
-          version = "0.1.0";
-          src = pkgs.lib.fileset.toSource {
-            root = ./.;
-            fileset = pkgs.lib.fileset.unions [
-              ./Cargo.toml
-              ./Cargo.lock
-              ./crates
-              ./schema
-              # 画面の Swift の型は Schema から書き出したもので、書き出し忘れを試験で見る
-              ./app/Sources/Garenne/ScreenProtocol.swift
-              # 自分の方針ファイルが読めることを、試験で見る
-              ./.garenne
-              ./mods/garenne-claude/.claude-plugin
-              ./mods/garenne-claude/hooks
-            ];
-          };
-          cargoLock.lockFile = ./Cargo.lock;
-          # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
-          nativeBuildInputs = [ pkgs.makeWrapper ];
-          nativeCheckInputs = [ pkgs.git ];
-          cargoBuildFlags = [
-            "-p"
-            "garenne"
-            "-p"
-            "garenne-pty"
-          ];
-          cargoTestFlags = [
-            "-p"
-            "garenne"
-          ];
-          postInstall = ''
-            mkdir -p $out/share/garenne/mods
-            cp -r mods/garenne-claude $out/share/garenne/mods/
-            rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
-            # 人の git と gh(設定や認証の手助けを含む)を先に使い、無ければ Nix のものを使う
-            wrapProgram $out/bin/garenne --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.gh ]}
-          '';
-          meta = {
-            description = "garenne の本体と CLI";
-            mainProgram = "garenne";
-          };
-        };
+        garenne = (rust pkgs).craneLib.buildPackage (
+          (rust pkgs).common
+          // {
+            pname = "garenne";
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./crates
+                ./schema
+                # 画面の Swift の型は Schema から書き出したもので、書き出し忘れを試験で見る
+                ./app/Sources/Garenne/ScreenProtocol.swift
+                # 自分の方針ファイルが読めることを、試験で見る
+                ./.garenne
+                ./mods/garenne-claude/.claude-plugin
+                ./mods/garenne-claude/hooks
+              ];
+            };
+            # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            nativeCheckInputs = [ pkgs.git ];
+            cargoExtraArgs = "--locked -p garenne -p garenne-pty";
+            # garenne-pty の試験は、garenne-pty のほうで流す
+            checkPhaseCargoCommand = "cargoWithProfile test --locked -p garenne";
+            postInstall = ''
+              mkdir -p $out/share/garenne/mods
+              cp -r mods/garenne-claude $out/share/garenne/mods/
+              rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
+              # 人の git と gh(設定や認証の手助けを含む)を先に使い、無ければ Nix のものを使う
+              wrapProgram $out/bin/garenne --suffix PATH : ${
+                pkgs.lib.makeBinPath [
+                  pkgs.git
+                  pkgs.gh
+                ]
+              }
+            '';
+            meta = {
+              description = "garenne の本体と CLI";
+              mainProgram = "garenne";
+            };
+          }
+        );
 
-        garenne-pty = pkgs.rustPlatform.buildRustPackage {
-          pname = "garenne-pty";
-          version = "0.1.0";
-          src = pkgs.lib.fileset.toSource {
-            root = ./.;
-            fileset = pkgs.lib.fileset.unions [
-              ./Cargo.toml
-              ./Cargo.lock
-              ./crates
-            ];
-          };
-          cargoLock.lockFile = ./Cargo.lock;
-          cargoBuildFlags = [
-            "-p"
-            "garenne-pty"
-          ];
-          cargoTestFlags = [
-            "-p"
-            "garenne-pty"
-          ];
-          meta = {
-            description = "garenne の PTY の持ち手";
-            mainProgram = "garenne-pty";
-          };
-        };
+        garenne-pty = (rust pkgs).craneLib.buildPackage (
+          (rust pkgs).common
+          // {
+            pname = "garenne-pty";
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./crates
+              ];
+            };
+            cargoExtraArgs = "--locked -p garenne-pty";
+            meta = {
+              description = "garenne の PTY の持ち手";
+              mainProgram = "garenne-pty";
+            };
+          }
+        );
 
         default = pkgs.writeShellApplication {
           name = "garenne-spec-check";
@@ -125,7 +148,7 @@
       });
 
       checks = forAllSystems (pkgs: {
-        # 持ち手のビルドと試験(cargo test は buildRustPackage の中で流れる)
+        # 持ち手のビルドと試験(cargo test はビルドの中で流れる)
         garenne-pty = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne-pty;
         garenne = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne;
         spec =
