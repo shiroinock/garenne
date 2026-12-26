@@ -1,0 +1,350 @@
+//! `garenne ticket` の CLI
+
+use anyhow::{Context, Result, bail};
+use clap::Subcommand;
+use garenne::proto::{Op, Response};
+use garenne::ticket::{Edit, Leads, MAX_BODY, Priority, State, Ticket, TicketAct};
+use garenne::{client, visible, visible_line};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// 人に見せるときに並べる、変えているファイルの数(全部は --json で見る)
+const SHOW_FILES: usize = 30;
+
+#[derive(Subcommand)]
+pub enum TicketCmd {
+    /// 書いて、ID を出す。人と窓口が書いたものは未着手(すぐ渡せる)、ほかのセッションが書いたものは候補(人が選ぶまで
+    /// 渡せない)から始まる。窓口は、人に頼まれたものだけを書く
+    Add {
+        title: String,
+        /// 説明(渡すときにリードへ届く)。`-` なら標準入力から読む
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long, value_enum, default_value = "normal")]
+        priority: Priority,
+        /// 先に済ませるチケット(いくつでも)
+        #[arg(long, value_name = "ID", value_delimiter = ',')]
+        after: Vec<String>,
+        /// リポジトリの中のフォルダ(既定は今のフォルダ)
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+    },
+    /// 一覧(状態・優先度・リポジトリ・題と担当・ID)
+    List {
+        /// 済み・取りやめも出す
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 1つを、説明と、状態を変えた記録も含めて出す
+    Show {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 直す(指したものだけ)
+    Edit {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        /// `-` なら標準入力から読む。空なら消す
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long, value_enum)]
+        priority: Option<Priority>,
+        /// 先に済ませるチケットを、これに置き換える
+        #[arg(long, value_name = "ID", value_delimiter = ',', conflicts_with = "no_after")]
+        after: Vec<String>,
+        /// 先に済ませるチケットを無くす
+        #[arg(long)]
+        no_after: bool,
+    },
+    /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す。人が決める
+    Pick {
+        id: String,
+        /// 人に言われたこと(窓口が代わりに頼むときに要る)
+        #[arg(long, value_name = "言われたこと")]
+        human: Option<String>,
+    },
+    /// 渡す先を決める材料を出す:開いているタスクごとの、リードの様子・抱えているチケット・変えているファイル・開いている PR と、
+    /// いま渡せるチケット
+    ///
+    /// 渡し方の目安:同じファイルを触っているリードがいれば、そのリードに続けて頼む(give)。近いが、そのリードの仕事が
+    /// 溜まっていれば、急ぎなら新しいリード(start)、急がなければ順番を待つ。どれとも重ならなければ新しいリード(start)。
+    #[command(verbatim_doc_comment)]
+    Leads {
+        #[arg(long)]
+        json: bool,
+    },
+    /// 開いているタスクのリードに、続けて頼む(知らせで届く)。担当の付け替えにも使う(窓口が付け替えるなら --human が要る)
+    Give {
+        id: String,
+        /// 渡す先のタスク
+        #[arg(long, value_name = "タスクの ID")]
+        to: String,
+        /// この渡し先を選んだ理由(1行。チケットに残る)
+        #[arg(long)]
+        why: String,
+        #[arg(long, value_name = "言われたこと")]
+        human: Option<String>,
+    },
+    /// 新しいタスクを立てて渡す。タスクの ID を出す。動いているリードが上限(既定は 3 人。設定の tickets.toml の max_leads)に
+    /// 達していれば断る(人の言葉を --human に添えれば通す)
+    Start {
+        id: String,
+        /// 新しいリードにする理由(1行。チケットに残る)
+        #[arg(long)]
+        why: String,
+        #[arg(long, value_name = "言われたこと")]
+        human: Option<String>,
+        /// 枝分かれのもとのブランチ(既定は origin の既定のブランチ)
+        #[arg(long)]
+        base: Option<String>,
+        /// ブランチの名前に入れる語(既定は題の英数字)
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, value_enum, default_value = "claude")]
+        agent: garenne::session::Agent,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+    },
+    /// 済ませたと伝える(担当のタスクのリード・窓口・人)。伝えなくても、タスクが片付けば済みになる
+    Done { id: String },
+    /// 取りやめる。人が決める(自分の書いた候補は、書いたセッションが取りやめられる)
+    Cancel {
+        id: String,
+        #[arg(long, value_name = "言われたこと")]
+        human: Option<String>,
+    },
+}
+
+/// `-` なら標準入力から読む
+fn body_of(body: Option<String>) -> Result<Option<String>> {
+    if body.as_deref() != Some("-") {
+        return Ok(body);
+    }
+    let mut raw = Vec::new();
+    std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("説明を読めない")?;
+    if raw.len() > MAX_BODY {
+        bail!("説明が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を書く");
+    }
+    Ok(Some(String::from_utf8(raw).context("説明が UTF-8 でない")?))
+}
+
+async fn ask(sock: &Path, act: TicketAct) -> Result<Response> {
+    Ok(client::request(sock, Op::Ticket { act }).await?.0)
+}
+
+fn first(res: Response) -> Result<Ticket> {
+    res.tickets.and_then(|v| v.into_iter().next()).context("本体がチケットを返さなかった")
+}
+
+pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
+    match cmd {
+        TicketCmd::Add { title, body, priority, after, cwd } => {
+            let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
+            let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
+            let t = first(ask(sock, TicketAct::Add { title, body: body_of(body)?, cwd, priority, after }).await?)?;
+            if t.state == State::Candidate {
+                eprintln!("garenne: 候補として書いた(人が選ぶまで渡せない)");
+            }
+            println!("{}", t.id);
+        }
+        TicketCmd::List { all, json } => {
+            let list = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
+            let shown: Vec<&Ticket> = list.iter().filter(|t| all || !t.state.closed()).collect();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&shown)?);
+                return Ok(());
+            }
+            let names = Names::load(sock).await?;
+            for t in shown {
+                print_line(t, &waiting(t, &list), &names);
+            }
+        }
+        TicketCmd::Show { id, json } => {
+            let list = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
+            let t = list.iter().find(|t| t.id == id).with_context(|| format!("チケット {id} が無い"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(t)?);
+            } else {
+                print_ticket(t, &waiting(t, &list), &Names::load(sock).await?);
+            }
+        }
+        TicketCmd::Edit { id, title, body, priority, after, no_after } => {
+            let after = (no_after || !after.is_empty()).then_some(after);
+            let edit = Edit { title, body: body_of(body)?, priority, after };
+            if edit == Edit::default() {
+                bail!("直すものを指す(--title・--body・--priority・--after・--no-after)");
+            }
+            ask(sock, TicketAct::Edit { id, edit }).await?;
+        }
+        TicketCmd::Pick { id, human } => {
+            ask(sock, TicketAct::Pick { id, said: human }).await?;
+        }
+        TicketCmd::Leads { json } => {
+            let l = ask(sock, TicketAct::Leads).await?.leads.context("本体が材料を返さなかった")?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&l)?);
+            } else {
+                print_leads(&l, &Names::load(sock).await?);
+            }
+        }
+        TicketCmd::Give { id, to, why, human } => {
+            ask(sock, TicketAct::Give { id, task: to.clone(), why, said: human }).await?;
+            eprintln!("garenne: {}のリードに頼んだ", Names::load(sock).await?.task(&to));
+        }
+        TicketCmd::Start { id, why, human, base, name, agent, model, effort } => {
+            let env =
+                std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+            let (cols, rows) = garenne_pty::client::terminal_size();
+            let act = TicketAct::Start { id, why, said: human, base, name, agent, model, effort, env, cols, rows };
+            let res = ask(sock, act).await?;
+            let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+            eprintln!("garenne: 「{}」のリードを立てた(ブランチ {})", visible_line(&t.title), visible(&t.branch));
+            println!("{}", t.id);
+        }
+        TicketCmd::Done { id } => {
+            ask(sock, TicketAct::Done { id }).await?;
+        }
+        TicketCmd::Cancel { id, human } => {
+            ask(sock, TicketAct::Cancel { id, said: human }).await?;
+        }
+    }
+    Ok(())
+}
+
+/// 先に済ませるもののうち、残っているもの
+fn waiting(t: &Ticket, all: &[Ticket]) -> Vec<String> {
+    let closed = |id: &String| all.iter().any(|a| a.id == *id && a.state.closed());
+    t.after.iter().filter(|a| !closed(a)).cloned().collect()
+}
+
+fn repo_name(repo: &str) -> String {
+    visible_line(repo.rsplit('/').next().unwrap_or(repo))
+}
+
+/// セッションとタスクを、仕事と役で呼ぶための名簿(ID は、人が見ても区別がつかないので)
+struct Names {
+    tasks: Vec<garenne::task::TaskRec>,
+    desk: Option<String>,
+}
+
+impl Names {
+    async fn load(sock: &Path) -> Result<Names> {
+        let tasks = client::request(sock, Op::Tasks).await?.0.tasks.unwrap_or_default();
+        let sessions = client::request(sock, Op::Sessions).await?.0.sessions.unwrap_or_default();
+        let desk = |s: &garenne::proto::SessionView| s.rec.role == Some(garenne::session::Role::Desk);
+        Ok(Names { tasks, desk: sessions.into_iter().find(desk).map(|s| s.rec.id) })
+    }
+
+    fn task(&self, id: &str) -> String {
+        let t = self.tasks.iter().find(|t| t.id == id);
+        t.map_or_else(|| "記録の無いタスク".into(), |t| format!("「{}」", visible_line(&t.title)))
+    }
+
+    /// 書いた・渡したセッション(無ければ人)
+    fn who(&self, by: Option<&str>) -> String {
+        let Some(id) = by else { return "人".into() };
+        if id == garenne::TASK_SENDER {
+            return "本体".into();
+        }
+        if self.desk.as_deref() == Some(id) {
+            return "窓口".into();
+        }
+        match self.tasks.iter().rev().find(|t| t.sessions.iter().any(|s| s == id)) {
+            Some(t) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", visible_line(&t.title)),
+            Some(t) => format!("「{}」の中のセッション", visible_line(&t.title)),
+            None => "ほかのセッション".into(),
+        }
+    }
+}
+
+fn print_line(t: &Ticket, waiting: &[String], names: &Names) {
+    let mut notes = Vec::new();
+    if let Some(a) = t.assignee() {
+        notes.push(format!("{}のリードが担当", names.task(&a.task)));
+    }
+    if !waiting.is_empty() {
+        notes.push(format!("先に {}", waiting.join("・")));
+    }
+    let notes = if notes.is_empty() { String::new() } else { format!("({})", notes.join("、")) };
+    println!(
+        "{}\t{}\t{}\t{}{notes}\t{}",
+        t.state.label(),
+        t.priority.label(),
+        repo_name(&t.repo),
+        visible_line(&t.title),
+        t.id
+    );
+}
+
+fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
+    println!("{}({})", visible_line(&t.title), t.state.label());
+    println!("ID: {}", t.id);
+    println!("優先度: {}", t.priority.label());
+    println!("リポジトリ: {}", visible_line(&t.repo));
+    println!("書いた: {}", names.who(t.by.as_deref()));
+    if !t.after.is_empty() {
+        let left =
+            if waiting.is_empty() { "どれも済んだ".into() } else { format!("残り {}", waiting.join("・")) };
+        println!("先に済ませるもの: {}({left})", t.after.join("・"));
+    }
+    if let Some(a) = t.assignee() {
+        println!("担当: {}のリード(タスク {})", names.task(&a.task), a.task);
+    }
+    if let Some(b) = &t.body {
+        println!("説明:");
+        b.lines().for_each(|l| println!("  {}", visible(l)));
+    }
+    if !t.moves.is_empty() {
+        println!("これまで:");
+    }
+    for m in &t.moves {
+        let to = m.assignee.as_ref().map(|a| format!("({}のリード)", names.task(&a.task))).unwrap_or_default();
+        println!("  {}{to}\t{}", m.to.label(), names.who(m.by.as_deref()));
+        if let Some(w) = &m.why {
+            println!("    理由: {}", visible_line(w));
+        }
+        if let Some(s) = &m.said {
+            println!("    人の言葉: {}", visible_line(s));
+        }
+    }
+}
+
+fn print_leads(l: &Leads, names: &Names) {
+    println!("動いているリード: {} 人(上限 {} 人)", l.running, l.max);
+    for t in &l.tasks {
+        let state = match (t.running, t.free) {
+            (false, _) => "動いていない",
+            (_, true) => "手が空いている",
+            _ => "作業中",
+        };
+        println!("\n「{}」のリード: {state}(済んでいない知らせ {} 件)", visible_line(&t.title), t.unread);
+        println!("  タスク: {}(リポジトリ {}、ブランチ {})", t.task, repo_name(&t.repo), visible_line(&t.branch));
+        for h in &t.tickets {
+            println!("  チケット: {}(優先度 {})\t{}", visible_line(&h.title), h.priority.label(), h.id);
+        }
+        for p in &t.prs {
+            println!("  開いている PR: {} {}", visible_line(&p.title), visible_line(&p.url));
+        }
+        if let Some(e) = &t.files_error {
+            println!("  変えているファイル: 調べられない({})", visible_line(e));
+            continue;
+        }
+        println!("  変えているファイル: {} 個", t.files.len());
+        for f in t.files.iter().take(SHOW_FILES) {
+            println!("    {}{}", visible_line(&f.path), if f.uncommitted { "(未コミット)" } else { "" });
+        }
+        if t.files.len() > SHOW_FILES {
+            println!("    ほか {} 個(--json で全部出す)", t.files.len() - SHOW_FILES);
+        }
+    }
+    println!("\nいま渡せるチケット: {} 件", l.ready.len());
+    for t in &l.ready {
+        print_line(t, &[], names);
+    }
+}

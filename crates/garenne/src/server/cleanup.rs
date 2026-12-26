@@ -269,6 +269,7 @@ pub(super) async fn clean_task(
     let id2 = id.to_string();
     let rec = with_tasks(core, move |t| t.close(&id2, "片付けた")).await?;
     drop(slots);
+    settle_tickets(core).await;
     if let Some(me) = later {
         // 答えが呼び手に届いてから止める
         let c = core.clone();

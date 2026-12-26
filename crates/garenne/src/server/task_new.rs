@@ -222,6 +222,10 @@ pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
          `garenne notify --up` で上(親のタスクのリードか窓口)に送る。\n",
     );
     p.push_str(
+        "\nこのタスクに入れない別の仕事に気付いたら、`garenne ticket add <題> --body <説明>` で候補として書き残す\
+         (やるかどうかは人が選ぶ)。\n",
+    );
+    p.push_str(
         "\n出す PR は、計画を決めたら `garenne task pr plan <題>` で1つずつ予定に足し、作ったら \
          `garenne task pr link <予定の番号> <PR の番号か URL>` で結び付ける。PR を出さないタスクなら、終わったら \
          `garenne task done`。\n",

@@ -51,6 +51,14 @@ pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<std::ffi:
     Ok(out.split(|b| *b == 0).filter(|f| !f.is_empty()).map(|f| std::ffi::OsString::from_vec(f.to_vec())).collect())
 }
 
+/// まだコミットしていない変更のあるファイル(根からの相対パス。無視していない新しいファイルを含む)
+pub fn uncommitted_files(dir: &Path) -> Result<Vec<std::ffi::OsString>> {
+    use std::os::unix::ffi::OsStringExt;
+    let out = git_bytes(dir, &["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"])?;
+    // 1つは「状態の2文字・空白・パス」
+    Ok(out.split(|b| *b == 0).filter_map(|e| Some(std::ffi::OsString::from_vec(e.get(3..)?.to_vec()))).collect())
+}
+
 /// `base` から `head` までの差分。人の設定の外の diff や textconv を通さず、中身そのものの差分にする。作業フォルダの
 /// `.gitattributes` も読まない(`-diff` などで、変えた中身が差分から消えないように)
 pub fn diff(dir: &Path, base: &str, head: &str) -> Result<Vec<u8>> {
