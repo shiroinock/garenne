@@ -169,6 +169,7 @@ final class SessionsModel: ObservableObject {
         if let u = snap.usage, u != usage { usage = u }
         settleDrafts()
         show()
+        Notifier.shared.sync(self)
         loadNotices()
         InboxState.shared.sync(all) { [screen] in try await screen.ask($0) }
         BoardState.shared.sync(snap.board) { [screen] in try await screen.ask($0, timeout: $1) }
