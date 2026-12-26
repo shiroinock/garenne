@@ -19,7 +19,8 @@ async fn record(core: &Arc<Core>, name: &str, ev: Event) -> Result<()> {
 
 /// 時刻を見続ける。長く眠らず、短い間で見直す(Mac が寝ていたら、起きてすぐ気付くように)
 pub(super) async fn watch_routines(core: Arc<Core>) {
-    let every = std::env::var("GARENNE_ROUTINE_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(30_000);
+    let every =
+        std::env::var("GARENNE_ROUTINE_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(30_000).max(10);
     loop {
         if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return;
@@ -36,8 +37,10 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
     turn_off_changed(core).await?;
     let known = with_routines(core, |r| Ok(r.known().clone())).await?;
     for (name, k) in known {
-        if k.untold {
-            tell_off(core, &name, k.off_why.as_deref().unwrap_or("-")).await?;
+        if k.untold
+            && let Err(e) = tell_off(core, &name, k.off_why.as_deref().unwrap_or("-")).await
+        {
+            eprintln!("garenne: routine {name} をオフに戻したことを窓口に知らせられない: {e:#}");
         }
         let (Some(config), Some(next)) = (&k.on, k.next_ms()) else { continue };
         if next > now() {

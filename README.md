@@ -231,7 +231,7 @@ garenne ticket cancel tk-a1b2c3         # 取りやめる
 決まった時刻に、本体がチケットを1枚書く。毎週の手入れのように、頼む中身がいつも同じものに使う。書いたあとは、ふつうのチケットと同じ(未着手で始まり、窓口が渡す)。
 
 ```toml
-# $XDG_CONFIG_HOME/garenne/routines/<名前>.toml(名前は英数字と - _)。4つとも要る
+# $XDG_CONFIG_HOME/garenne/routines/<名前>.toml(名前は英小文字・数字と - _)。4つとも要る
 title = "不安定な試験を直す"                    # チケットの題
 goal = "CI の記録から不安定な試験を探し、根本の原因を直す"   # チケットの説明。どうなっていてほしいかを書く
 when = "FREQ=WEEKLY;BYDAY=SA;BYHOUR=10"         # 毎日なら FREQ=DAILY;BYHOUR=9。BYDAY は , で並べられ、BYMINUTE も書ける

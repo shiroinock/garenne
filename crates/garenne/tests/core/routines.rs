@@ -66,6 +66,7 @@ fn a_routine_writes_one_ticket_when_its_time_comes() {
     refused(&l, Some(&desk), &["routine", "on", "care"], "人だけ");
     refused(&l, Some(&desk), &["routine", "run", "care"], "人だけ");
     refused(&l, None, &["routine", "on", "nai"], "ファイルが無い");
+    refused(&l, None, &["routine", "on", "Care"], "英小文字");
     let on = ok(&l.cli(&["routine", "on", "care"]));
     assert!(on.contains("オン") && on.contains("毎週土 10:00") && on.contains("直す"), "{on}");
     quiet(0);

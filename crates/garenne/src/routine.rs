@@ -308,10 +308,11 @@ fn dir() -> Result<PathBuf> {
     Ok(crate::config_dir().context("設定の置き場が分からない(XDG_CONFIG_HOME も HOME も無い)")?.join("routines"))
 }
 
+/// 大文字は使わない(大文字と小文字を区別しないボリュームで、同じファイルが2つの routine にならないように)
 fn check_name(name: &str) -> Result<()> {
-    let ok = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
     if name.is_empty() || name.len() > 64 || !name.bytes().all(ok) {
-        bail!("routine の名前(ファイルの名前)は、英数字と - _ だけの 64 文字までにする");
+        bail!("routine の名前(ファイルの名前)は、英小文字・数字と - _ だけの 64 文字までにする");
     }
     Ok(())
 }
