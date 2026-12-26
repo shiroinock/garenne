@@ -170,6 +170,10 @@ impl Drop for RawMode {
     }
 }
 
+/// つないでから、描き直させるまでの間と、1行縮めておく長さ(短いと、忙しい TUI が縮んだことに気付かないまま元の大きさを読む)
+const REDRAW_AFTER: Duration = Duration::from_millis(300);
+const REDRAW_HOLD: Duration = Duration::from_millis(250);
+
 /// 手元の端末を、持ち手のセッションにつなぐ。セッションが終わるか、持ち手が切ったら戻る。
 /// セッションが終わっていれば、その終了コードを返す。SIGTERM・SIGHUP で止められたら 128+シグナル(セッションは生きている)
 pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
@@ -182,6 +186,7 @@ pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
     // シグナルの受け取りを、raw にする前に用意する(あいだに届くと、端末を戻さずに死ぬので)
     let mut term = signal(SignalKind::terminate())?;
     let mut hup = signal(SignalKind::hangup())?;
+    let tty = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
     let _raw = RawMode::enable();
 
     // 入力:手元の stdin を枠にして送る
@@ -206,16 +211,38 @@ pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
         let wr = wr.clone();
         tokio::spawn(async move {
             let Ok(mut winch) = signal(SignalKind::window_change()) else { return };
+            let send = |c: u16, r: u16| {
+                let wr = wr.clone();
+                async move {
+                    let frame = proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(c, r));
+                    wr.lock().await.write_all(&frame).await
+                }
+            };
             // 受け取りを始める前に大きさが変わっていたかもしれないので、まず今の大きさを送る
             let (c, r) = terminal_size();
-            let frame = proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(c, r));
-            if wr.lock().await.write_all(&frame).await.is_err() {
+            if send(c, r).await.is_err() {
                 return;
+            }
+            // 前と同じ大きさでつなぎ直すと、SIGWINCH だけでは描き直さない TUI がある(Claude Code)。流し直しだけでは画面が
+            // 崩れるので、高さを一瞬だけ1行縮めて戻し、全体を描き直させる。立てたばかりの端末は大きさが落ち着いていないので、
+            // 少し待ってからにする
+            if tty {
+                tokio::time::sleep(REDRAW_AFTER).await;
+                let (c, r) = terminal_size();
+                if r > 1 {
+                    if send(c, r - 1).await.is_err() {
+                        return;
+                    }
+                    tokio::time::sleep(REDRAW_HOLD).await;
+                }
+                let (c, r) = terminal_size();
+                if send(c, r).await.is_err() {
+                    return;
+                }
             }
             while winch.recv().await.is_some() {
                 let (c, r) = terminal_size();
-                let frame = proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(c, r));
-                if wr.lock().await.write_all(&frame).await.is_err() {
+                if send(c, r).await.is_err() {
                     break;
                 }
             }

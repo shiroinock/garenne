@@ -173,6 +173,35 @@ fn resize_reaches_the_child() {
     read_until(&mut r, "40 120");
 }
 
+/// 前と同じ大きさの端末でつないでも、高さを一瞬変えて描き直させる
+#[test]
+fn attaching_at_the_same_size_redraws() {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    let h = start();
+    let id = spawn(&h.sock, "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done");
+    let size = PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 };
+    let pty = native_pty_system().openpty(size).unwrap();
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_garenne-pty"));
+    cmd.args(["attach", &id]);
+    cmd.env("GARENNE_PTY_SOCK", &h.sock);
+    let mut child = pty.slave.spawn_command(cmd).unwrap();
+    let mut out = pty.master.try_clone_reader().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = out.read(&mut buf) {
+            let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+        }
+    });
+    let (mut seen, deadline) = (String::new(), Instant::now() + Duration::from_secs(10));
+    let done = |s: &str| s.split_once("23 80").is_some_and(|(_, after)| after.contains("24 80"));
+    while !done(&seen) && Instant::now() < deadline {
+        seen.push_str(&rx.recv_timeout(Duration::from_millis(100)).unwrap_or_default());
+    }
+    let _ = child.kill();
+    assert!(done(&seen), "{seen}");
+}
+
 #[test]
 fn version_mismatch_is_refused() {
     let h = start();
