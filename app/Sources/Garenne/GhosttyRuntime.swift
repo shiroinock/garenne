@@ -176,7 +176,7 @@ final class GhosttyRuntime {
         let dir = "\(cache)/garenne"
         let path = "\(dir)/ghostty-overrides.conf"
         do {
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try Launch.privateDir(dir)
             try text.write(toFile: path, atomically: true, encoding: .utf8)
         } catch {
             // 上書きを書けないと、利用者の initial-command で持ち手につながらなくなる。始めずに止める

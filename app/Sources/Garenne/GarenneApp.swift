@@ -196,6 +196,12 @@ enum Launch {
         return pairs.isEmpty ? [] : ["/usr/bin/env"] + pairs
     }
 
+    /// 自分だけが使えるフォルダ(0700)を作る。途中のフォルダも同じ。もうあれば、そのまま使う(権限は変えない)
+    static func privateDir(_ path: String) throws {
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
     /// 画面のものを置くところ($XDG_STATE_HOME/garenne/screen)
     static func stateDir() -> String {
         let env = ProcessInfo.processInfo.environment
@@ -363,7 +369,7 @@ enum Launch {
             lock.lock()
             defer { lock.unlock() }
             let next = f(read())
-            try? FileManager.default.createDirectory(atPath: stateDir(), withIntermediateDirectories: true)
+            try? privateDir(stateDir())
             if next.isEmpty {
                 try? FileManager.default.removeItem(atPath: file)
             } else {

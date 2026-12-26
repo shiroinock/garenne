@@ -52,7 +52,7 @@ const EXIT_OWN_FAILURE: i32 = 125;
 #[tokio::main]
 async fn main() {
     if let Err(e) = run().await {
-        eprintln!("garenne-pty: {e:#}");
+        eprintln!("garenne-pty: {}", garenne_pty::visible(&format!("{e:#}")));
         std::process::exit(EXIT_OWN_FAILURE);
     }
 }
@@ -71,7 +71,7 @@ fn caller_env() -> std::collections::BTreeMap<String, String> {
             (k, _) => {
                 eprintln!(
                     "garenne-pty: UTF-8 でない環境変数は子に渡さない: {}",
-                    k.unwrap_or_else(|k| k.to_string_lossy().into_owned())
+                    garenne_pty::visible_line(&k.unwrap_or_else(|k| k.to_string_lossy().into_owned()))
                 );
                 None
             }

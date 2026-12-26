@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use garenne::proto::{Kind, MAX_BODY, Op, Status};
-use garenne::{client, codex, data_dir, server, socket_path, visible};
+use garenne::{client, codex, data_dir, server, socket_path, visible, visible_line};
 use std::io::Read;
 use tokio::io::AsyncBufReadExt;
 
@@ -498,7 +498,8 @@ fn main() {
     }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("非同期の仕掛けを立てられない");
     if let Err(e) = rt.block_on(run()) {
-        eprintln!("garenne: {e:#}");
+        // 書いた値や外の道具の文が入ることがあるので、端末の制御文字は見える形にする
+        eprintln!("garenne: {}", visible(&format!("{e:#}")));
         std::process::exit(1);
     }
 }
@@ -522,14 +523,14 @@ fn workflow(cmd: &WorkflowCmd) -> Result<()> {
             for (name, src) in list(dir)? {
                 let what = load(dir, &name)
                     .map_or_else(|_| "壊れている(garenne workflow check で見る)".into(), |w| w.1.description);
-                println!("{name}\t{src}\t{what}");
+                println!("{}\t{}\t{}", visible_line(&name), visible_line(&src.to_string()), visible_line(&what));
             }
         }
         WorkflowCmd::Show { name } => {
             let (src, wf) = load(dir, name)?;
-            println!("{name}({src}): {}", wf.description);
+            println!("{}({}): {}", visible_line(name), visible_line(&src.to_string()), visible_line(&wf.description));
             for (i, s) in wf.steps.iter().enumerate() {
-                println!("{}. {}: {}", i + 1, s.id, s.kind);
+                println!("{}. {}: {}", i + 1, visible_line(&s.id), visible_line(&s.kind.to_string()));
             }
         }
         WorkflowCmd::Check { files } => {
@@ -540,13 +541,14 @@ fn workflow(cmd: &WorkflowCmd) -> Result<()> {
             };
             let mut bad = 0;
             for (what, r) in results {
+                let what = visible_line(&what);
                 match r {
                     Ok(()) => println!("ok\t{what}"),
                     Err(e) => {
                         bad += 1;
                         println!("だめ\t{what}");
                         for l in e.root_cause().to_string().lines() {
-                            println!("  {l}");
+                            println!("  {}", visible(l));
                         }
                     }
                 }
@@ -606,13 +608,18 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
             match read_file(&p)? {
                 Some(all) => {
                     let names: Vec<_> = all.names().collect();
-                    println!("ok\t{}({}、既定は {})", p.display(), names.join("・"), all.default);
+                    println!(
+                        "ok\t{}({}、既定は {})",
+                        visible_line(&p.display().to_string()),
+                        visible_line(&names.join("・")),
+                        visible_line(&all.default)
+                    );
                     for n in names {
                         warn_reviews(n, all.pick(Some(n))?.1);
                     }
                 }
                 // 指さなかったものは、無くてもよい
-                None if file.is_none() => println!("無い\t{}", p.display()),
+                None if file.is_none() => println!("無い\t{}", visible_line(&p.display().to_string())),
                 None => bail!("ファイルが無い: {}", p.display()),
             }
         }
@@ -718,7 +725,7 @@ fn policy(cmd: &PolicyCmd) -> Result<()> {
                 TipFrom::Offline => "origin に聞いていない。古いかもしれない",
                 TipFrom::Local => "origin が無いので、今のブランチ",
             };
-            println!("リポジトリの方針の版: {} の {}({from})", tip.branch, tip.commit);
+            println!("リポジトリの方針の版: {} の {}({from})", visible_line(&tip.branch), tip.commit);
             effects.iter().for_each(print_effect);
         }
         PolicyCmd::Check { files } => {
@@ -735,14 +742,16 @@ fn policy(cmd: &PolicyCmd) -> Result<()> {
             for f in &targets {
                 let layer = if cwd.join(f).ends_with(REPO_FILE) { Layer::Repo } else { Layer::Default };
                 match read_file(f, layer) {
-                    Ok(Some(rules)) => println!("ok\t{}(規則 {} 個)", f.display(), rules.len()),
+                    Ok(Some(rules)) => {
+                        println!("ok\t{}(規則 {} 個)", visible_line(&f.display().to_string()), rules.len())
+                    }
                     // 指さなかったものは、無くてもよい
-                    Ok(None) if files.is_empty() => println!("無い\t{}", f.display()),
+                    Ok(None) if files.is_empty() => println!("無い\t{}", visible_line(&f.display().to_string())),
                     r => {
                         bad += 1;
-                        println!("だめ\t{}", f.display());
+                        println!("だめ\t{}", visible_line(&f.display().to_string()));
                         let why = r.err().map_or("ファイルが無い".into(), |e| e.root_cause().to_string());
-                        why.lines().for_each(|l| println!("  {l}"));
+                        why.lines().for_each(|l| println!("  {}", visible(l)));
                     }
                 }
             }
@@ -761,7 +770,7 @@ fn print_effect(e: &garenne::policy::Effect) {
         |name: &str, value: &str, rules: &[RuleRef]| println!("  {name}: {} ← {}", visible(value), visible(&by(rules)));
     let lines = |name: &str, all: &[Decided<String>]| all.iter().for_each(|d| line(name, &d.value, &d.by));
     // 名前の中の改行で、ほかのファイルや項目の行に見せかけられないように
-    println!("\n{}", visible(&e.path.replace('\n', "\\n").replace('\t', "\\t")));
+    println!("\n{}", visible_line(&e.path));
     if e.rules.is_empty() {
         println!("  当たる規則が無い");
         return;
@@ -829,7 +838,7 @@ async fn run() -> Result<()> {
             let exe = std::env::current_exe()?;
             // 今のものにできなくても、ペインのラッパーは用意する(画面は、失敗するとシェルに何も足さないので)
             if *current && let Err(e) = garenne::session::claim_garenne(&data, &exe) {
-                eprintln!("garenne: この garenne を今のものにできない: {e:#}");
+                eprintln!("garenne: この garenne を今のものにできない: {}", visible(&format!("{e:#}")));
             }
             let env = garenne::wrap::setup(&data, &exe)?;
             println!("{}", serde_json::to_string(&env)?);
@@ -947,7 +956,7 @@ async fn run() -> Result<()> {
         Cmd::Codex { cmd: CodexCmd::SessionStart } => {
             // hook の失敗で Codex を止めないよう、いつも 0 で終わる(うまくいかなければ知らせるだけ)
             if let Err(e) = codex_session_start(&sock, &data).await {
-                eprintln!("garenne: Codex のスレッドを届け出られない: {e:#}");
+                eprintln!("garenne: Codex のスレッドを届け出られない: {}", visible(&format!("{e:#}")));
             }
             return Ok(());
         }
@@ -1365,7 +1374,13 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
                     let out = run.output.as_ref().with_context(|| format!("段 {}({n})の出力は無い", run.step))?;
                     // 成果物は書き換わらないので、本体を通さずに読む
-                    std::io::Write::write_all(&mut std::io::stdout(), &garenne::blob::get(&data_dir(), out)?)?;
+                    let out = garenne::blob::get(&data_dir(), out)?;
+                    // 端末に出すときだけ、画面を操作する文字を通さない(ファイルやほかのコマンドには、そのまま渡す)
+                    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                        print!("{}", garenne::visible_output(&out));
+                    } else {
+                        std::io::Write::write_all(&mut std::io::stdout(), &out)?;
+                    }
                     return Ok(());
                 }
             };

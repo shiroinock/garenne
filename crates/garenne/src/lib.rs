@@ -117,21 +117,34 @@ pub fn valid_session_id(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// 端末の制御文字を見える形にする(本文で画面を消したり、見出しを書き換えたりできないように)。改行とタブは通す
-pub fn visible(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| {
-            // 書式の文字(向きの上書き、幅の無い文字など)も、見えている文と中身がずれるので見える形にする
-            // 行と段落の区切り(U+2028・U+2029)も、印の付かない改行に見えるので見える形にする
-            let format = matches!(
-                c,
-                '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
-            );
-            if (c.is_control() && c != '\n' && c != '\t') || format {
-                c.escape_unicode().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect()
+pub use garenne_pty::{visible, visible_line};
+
+/// コマンドの出力を、端末に出せる形にする。色や太字の指定(`ESC [ … m`)は抜き、行の終わりの CR も落とし、ほかの制御文字は
+/// 見える形にする
+pub fn visible_output(out: &[u8]) -> String {
+    let text = String::from_utf8_lossy(out).replace("\r\n", "\n");
+    let mut plain = String::new();
+    let mut rest = text.as_str();
+    while let Some(i) = rest.find("\u{1b}[") {
+        plain.push_str(&rest[..i]);
+        let tail = &rest[i + 2..];
+        let n = tail.bytes().take_while(|b| b.is_ascii_digit() || matches!(b, b';' | b':')).count();
+        if tail[n..].starts_with('m') {
+            rest = &tail[n + 1..];
+        } else {
+            plain.push_str("\u{1b}[");
+            rest = tail;
+        }
+    }
+    visible(&(plain + rest))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn output_keeps_words_but_not_terminal_controls() {
+        let out = b"\x1b[1;31merror\x1b[0m: a\r\n\x1b[2Jb\x07\xff\x1b[38:5:1mc\x1b[";
+        assert_eq!(super::visible_output(out), "error: a\n\\u{1b}[2Jb\\u{7}\u{fffd}c\\u{1b}[");
+        assert_eq!(super::visible_line("a\nok\tb\u{1b}"), "a\\nok\\tb\\u{1b}");
+    }
 }
