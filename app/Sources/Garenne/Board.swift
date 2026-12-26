@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// チケットと routine の一覧(設計の文書(非公開)の「5. 画面」)。ツールバーの印か ⌘⇧T で、窓口に届いた知らせと同じく窓の右に重ねて出す。
+// チケットと routine の一覧(設計の文書(非公開)の「5. 画面」)。ツールバーの印か ⌘⇧T で、右のサイドバーに出す。
 // ここからの操作は、画面用の口を通り、人がしたこととして本体に残る。
 
 extension TicketView: Identifiable {}
@@ -62,7 +62,7 @@ final class BoardState: ObservableObject {
     @Published var expanded: Set<String> = []
     @Published var showsClosed = false
 
-    @Published var adding = false { didSet { if adding { keepRepo() } else { keyMoves += 1 } } }
+    @Published var adding = false { didSet { if adding { keepRepo() } else { SidebarState.shared.keepKeys() } } }
     @Published var draft = TicketDraft()
     /// 取りやめてよいかを確かめているチケットの、確かめ始めたときの様子(そのあと担当が付くなどしたら、確かめ直す)
     @Published var cancelling: TicketView?
@@ -71,8 +71,6 @@ final class BoardState: ObservableObject {
     /// 頼んでいる途中のものと、断られた理由(チケットの ID・routine の名前・書きかけは "add")
     @Published private(set) var busy: Set<String> = []
     @Published private(set) var errors: [String: String] = [:]
-    /// 増えるたびに、一覧がキーを受け直す(文を書く欄が消えたあとも、esc で閉じられるように)
-    @Published private(set) var keyMoves = 0
 
     private var ask: ((ScreenRequestOp, TimeInterval) async throws -> Reply)?
     private var mark: BoardMark?
@@ -179,29 +177,14 @@ final class BoardState: ObservableObject {
         }
     }
 
-    func toggle() { isOpen ? close() : open() }
-
-    func open() {
-        guard !isOpen else { return }
-        SwitcherState.shared.close()
-        OverviewState.shared.close()
-        InboxState.shared.close()
-        WaitingState.shared.isOpen = false
-        isOpen = true
-        load()
-        // キーの扱いは、窓口に届いた知らせ(InboxState.open)と同じ
-        SwitcherState.releaseKeys()
-        TerminalStore.shared.focusHandled = Workspace.shared.focusMoves
-    }
-
-    func close() {
-        guard isOpen else { return }
-        isOpen = false
-        expanded = []
+    /// サイドバーに出した・隠した。書きかけと、広げた説明は残す
+    func setOpen(_ open: Bool) {
+        guard isOpen != open else { return }
+        isOpen = open
+        if open { return load() }
         errors = [:]
         cancelling = nil
         reviewing = nil
-        Workspace.shared.refocus()
     }
 }
 
@@ -210,7 +193,7 @@ struct BoardBadge: View {
     @ObservedObject private var state = BoardState.shared
 
     var body: some View {
-        Button { state.toggle() } label: {
+        Button { SidebarState.shared.toggle(.board) } label: {
             if state.candidates > 0 {
                 Label("\(state.candidates)", systemImage: "checklist").labelStyle(.titleAndIcon).foregroundStyle(.tint)
             } else {
@@ -221,18 +204,7 @@ struct BoardBadge: View {
     }
 }
 
-struct BoardOverlay: View {
-    @ObservedObject var model: SessionsModel
-    @ObservedObject private var state = BoardState.shared
-
-    var body: some View {
-        if state.isOpen {
-            SidePanel(close: { state.close() }, keyMoves: state.keyMoves) { BoardPanel(model: model) }
-        }
-    }
-}
-
-private struct BoardPanel: View {
+struct BoardPanel: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = BoardState.shared
 
@@ -248,7 +220,6 @@ private struct BoardPanel: View {
                 if state.tab == .tickets, !state.adding {
                     Button { state.adding = true } label: { Label("チケットを書く", systemImage: "plus") }.controlSize(.small)
                 }
-                Button { state.close() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("閉じる(esc)")
             }
             .padding(12)
             Divider()
@@ -402,7 +373,7 @@ private struct TicketCard: View {
                     Button("取りやめる", role: .destructive) { state.cancel(t) }.tint(.red)
                     Button("残す") { state.cancelling = nil }
                 } else {
-                    if t.state == .assigned, let s = lead { Button("ペインに移る") { state.close(); model.show(s) } }
+                    if t.state == .assigned, let s = lead { Button("ペインに移る") { SidebarState.shared.yield(); model.show(s) } }
                     if t.state == .cancelled { Button("未着手に戻す") { state.pick(t) } }
                     if !closed { Button("取りやめる…") { state.cancelling = t } }
                     if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help("未着手にする。窓口がリードに渡せるようになる") }
@@ -579,18 +550,12 @@ extension SelfTest {
         step(14.2) { note("off"); st.tab = .tickets; st.adding = true; st.draft.title = "書きかけ" }
         step(14.6) { write() }
         step(15) { note("writing"); key("\u{1b}", 53) }
-        step(15.4) { note("esc"); if st.isOpen || st.draft.title != "書きかけ" { log("SELFTEST BAD esc") }; st.open() }
-        // 欄を閉じたあとも esc が効く
-        step(15.8) { st.adding = false }
-        step(16.2) { key("\u{1b}", 53) }
-        step(16.6) { note("esc-again"); if st.isOpen { log("SELFTEST BAD esc-again") }; st.open() }
-        step(17) { key("w", 13, .command) }
-        step(17.4) { note("cmd-w"); if st.isOpen { log("SELFTEST BAD cmd-w") } }
-        // 重ねた画面を行き来しても、開いているものがキーを受ける
-        step(17.6) { st.open() }
-        step(18) { InboxState.shared.open() }
-        step(18.4) { note("inbox"); if st.isOpen { log("SELFTEST BAD inbox") }; st.open() }
-        step(18.8) { note("from-inbox"); if !st.isOpen || InboxState.shared.isOpen || window()?.firstResponder is TerminalNSView { log("SELFTEST BAD from-inbox") } }
+        step(15.4) { note("esc"); if st.isOpen || st.draft.title != "書きかけ" { log("SELFTEST BAD esc") }; SidebarState.shared.open(.board) }
+        // 書いている欄を閉じたあとも、サイドバーがキーを持ち続け、esc が効く
+        step(15.8) { write() }
+        step(16) { st.adding = false }
+        step(16.4) { key("\u{1b}", 53) }
+        step(16.8) { note("esc-again"); if st.isOpen { log("SELFTEST BAD esc-again") }; SidebarState.shared.open(.board) }
         step(19) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 500), display: true) }
         step(19.8) { shot("9-narrow") }
         step(20.5) { log("SELFTEST done") }

@@ -32,19 +32,6 @@ struct AskDraft: Equatable {
     func said(_ c: Choice) -> String { (c.key == Self.other ? note : text).trimmingCharacters(in: .whitespaces) }
 }
 
-/// 一覧を出しているか(試しの手順からも開くので、共有の1つを使う)
-@MainActor
-final class WaitingState: ObservableObject {
-    static let shared = WaitingState()
-    @Published var isOpen = false
-
-    /// ペインを閉じる命令:一覧を開いているあいだは、一覧だけを閉じる(後ろのペインのシェルを止めないように)
-    static func closeOr(_ f: () -> Void) {
-        if shared.isOpen { shared.isOpen = false } else if OverviewState.shared.isOpen { OverviewState.shared.close() }
-        else if InboxState.shared.isOpen { InboxState.shared.close() } else if BoardState.shared.isOpen { BoardState.shared.close() } else { f() }
-    }
-}
-
 /// ツールバーの、重い処理(ビルド・試験・検査)の列の数。何も無ければ出さない
 struct QueueBadge: View {
     @ObservedObject var model: SessionsModel
@@ -64,30 +51,20 @@ struct QueueBadge: View {
 struct WaitingBadge: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var ws = Workspace.shared
-    @ObservedObject private var state = WaitingState.shared
+    @ObservedObject private var state = SidebarState.shared
 
     var body: some View {
-        // いま窓に出ているもの(見ればわかる)は数えない
-        let sessions = model.waiting.filter { !ws.isShown($0) }
-        let mine = model.asks.filter(\.onlyHuman)
+        let n = WaitingList.count(model)
         let others = model.asks.filter { !$0.onlyHuman }
-        let n = mine.count + sessions.count
-        // 開いているあいだは、最後の1件に答えても閉じずに、待っているものが無いと出す
-        if n > 0 || !others.isEmpty || state.isOpen {
-            Button {
-                SwitcherState.shared.close()
-                OverviewState.shared.close()
-                state.isOpen.toggle()
-            } label: {
+        // 出しているあいだは、最後の1件に答えても残す(同じところを押して閉じられるように)
+        if n > 0 || !others.isEmpty || (state.isOpen && state.tab == .waiting) {
+            Button { state.toggle(.waiting) } label: {
                 Label(n > 0 || others.isEmpty ? "\(n) 件が人を待っている" : "リードが対応中 \(others.count) 件",
                       systemImage: n > 0 ? "hand.raised.fill" : "ellipsis.bubble")
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(n > 0 ? .orange : .secondary)
             }
-            .help("待っているものの一覧を出す")
-            .popover(isPresented: $state.isOpen, arrowEdge: .bottom) {
-                WaitingList(model: model, mine: mine, others: others, sessions: sessions)
-            }
+            .help("待っているものの一覧を、サイドバーに出す")
         }
     }
 }
@@ -95,11 +72,16 @@ struct WaitingBadge: View {
 /// 待っているものの一覧
 struct WaitingList: View {
     @ObservedObject var model: SessionsModel
-    let mine: [Ask]
-    let others: [Ask]
-    let sessions: [SessionView]
+    @ObservedObject private var ws = Workspace.shared
+
+    /// 人を待っている件数
+    @MainActor static func count(_ model: SessionsModel) -> Int { model.asks.count(where: \.onlyHuman) + sessions(model).count }
+
+    /// いま窓に出ているもの(見ればわかる)は数えない
+    @MainActor private static func sessions(_ model: SessionsModel) -> [SessionView] { model.waiting.filter { !Workspace.shared.isShown($0) } }
 
     var body: some View {
+        let mine = model.asks.filter(\.onlyHuman), others = model.asks.filter { !$0.onlyHuman }, sessions = Self.sessions(model)
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if mine.isEmpty && others.isEmpty && sessions.isEmpty {
@@ -113,7 +95,7 @@ struct WaitingList: View {
                     header("セッションが待っている(押すとペインを出す)")
                     ForEach(sessions) { s in
                         Button {
-                            WaitingState.shared.isOpen = false
+                            SidebarState.shared.yield()
                             model.show(s)
                         } label: {
                             SessionRow(session: s, name: model.name(of: s.id), task: model.openTask(of: s.id)?.title).contentShape(Rectangle())
@@ -126,13 +108,10 @@ struct WaitingList: View {
                     ForEach(others) { AskCard(model: model, ask: $0) }
                 }
             }
-            .padding(16)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(width: 520)
-        .frame(maxHeight: 560)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func header(_ s: String) -> some View {

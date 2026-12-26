@@ -1,0 +1,364 @@
+import AppKit
+import SwiftUI
+
+// 右のサイドバー(設計の文書(非公開)の「5. 画面」):人を待っているもの・窓口に届いた知らせ・チケットを、タブで切り替える。ペインの横に並べ、
+// 開いたままペインで打てる。キーは、サイドバーを押すまで取らない。
+
+@MainActor
+final class SidebarState: ObservableObject {
+    static let shared = SidebarState()
+    enum Tab: String, Codable, CaseIterable { case waiting, inbox, board }
+
+    @Published private(set) var isOpen: Bool
+    @Published private(set) var tab: Tab
+    /// 幅。境目を引いているあいだは変えず、離したときに1度だけ変える(ターミナルの大きさを、何度も変えないように)
+    @Published private(set) var width: CGFloat
+    /// 窓の幅(まだ分からなければ 0)
+    @Published var windowWidth: CGFloat = 0
+    /// 増えるたびに、サイドバーがキーを受け直す
+    @Published private(set) var keyMoves = 0
+    /// サイドバーの広がり(キーの受け手が中にあるかを見る)
+    weak var area: SidebarArea.AreaView?
+
+    static let minWidth: CGFloat = 300, maxWidth: CGFloat = 800
+    /// 横に並べるときに、ペインに残す幅(窓の最小の幅と同じ)
+    static let minPanes: CGFloat = 420
+
+    private struct Saved: Codable {
+        var open = false
+        var tab = Tab.waiting
+        var width = 420.0
+    }
+
+    private static var file: String { Launch.stateDir() + "/sidebar.json" }
+
+    private init() {
+        let s = FileManager.default.contents(atPath: Self.file).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
+        (isOpen, tab, width) = (s.open, s.tab, min(max(s.width, Self.minWidth), Self.maxWidth))
+        tell()
+    }
+
+    /// 並べるとペインが狭くなりすぎるので、重ねて出すか
+    var overlaid: Bool { windowWidth > 0 && windowWidth - width - 3 * PaneFrame.gap < Self.minPanes }
+
+    /// サイドバーの中が、キーを受けているか
+    var hasKeys: Bool {
+        guard isOpen, let area, let r = area.window?.firstResponder as? NSView, !(r is TerminalNSView), !(r is FocusSink.SinkView), !ViewerView.contains(r)
+        else { return false }
+        return r === area || area.convert(area.bounds, to: nil).contains(r.convert(NSPoint(x: r.bounds.midX, y: r.visibleRect.midY), to: nil))
+    }
+
+    /// そのタブを出す。もう出ていれば閉じる
+    func toggle(_ t: Tab) { isOpen && tab == t ? close() : open(t) }
+
+    func open(_ t: Tab) {
+        // 切り替えの画面とワークスペースの一覧は、窓を覆うので先に閉じる
+        SwitcherState.shared.close()
+        OverviewState.shared.close()
+        guard !isOpen || tab != t else { return }
+        // 前のタブの欄にキーがあれば、消える前にサイドバーが受け直す
+        if hasKeys { keyMoves += 1 }
+        (isOpen, tab) = (true, t)
+        changed("open")
+    }
+
+    func close() {
+        guard isOpen else { return }
+        let had = hasKeys
+        isOpen = false
+        changed("close")
+        // ペインで打っている途中なら、受け手はそのまま
+        if had { Workspace.shared.refocus() }
+    }
+
+    /// ペインを見せるとき:重ねて出しているなら、隠れないように閉じる
+    func yield() { if overlaid { close() } }
+
+    func resize(_ w: CGFloat) {
+        guard w != width else { return }
+        width = w
+        changed("resize")
+    }
+
+    /// 欄が消えたあとも、サイドバーがキーを持っていたなら持ち続ける
+    func keepKeys() { if hasKeys { keyMoves += 1 } }
+
+    /// 引いているあいだに見せる幅。ペインに残す幅より広げない
+    func clamp(_ w: CGFloat) -> CGFloat {
+        min(max(w, Self.minWidth), max(Self.minWidth, min(Self.maxWidth, windowWidth - 3 * PaneFrame.gap - Self.minPanes))).rounded()
+    }
+
+    private func changed(_ what: String) {
+        tell()
+        try? Launch.privateDir(Launch.stateDir())
+        if let d = try? JSONEncoder().encode(Saved(open: isOpen, tab: tab, width: width)) {
+            try? d.write(to: URL(fileURLWithPath: Self.file), options: .atomic)
+        }
+        Self.record(what, tab, width, overlaid)
+    }
+
+    private func tell() {
+        InboxState.shared.setOpen(isOpen && tab == .inbox)
+        BoardState.shared.setOpen(isOpen && tab == .board)
+    }
+
+    /// 開け閉めと幅を変えたことを、時刻つきで残す(使われ方を、あとで数えられるように)
+    private static func record(_ what: String, _ tab: Tab, _ width: CGFloat, _ overlaid: Bool) {
+        struct Line: Encodable { let at_ms: UInt64, what: String, tab: Tab, width: Int, overlaid: Bool }
+        guard var d = try? JSONEncoder().encode(Line(at_ms: UInt64(Date().timeIntervalSince1970 * 1000), what: what, tab: tab, width: Int(width), overlaid: overlaid)) else { return }
+        d.append(0x0A)
+        let fd = Darwin.open(Launch.stateDir() + "/sidebar.jsonl", O_WRONLY | O_APPEND | O_CREAT, 0o600)
+        guard fd >= 0 else { return }
+        _ = d.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        Darwin.close(fd)
+    }
+}
+
+/// ペインの右に並べるサイドバーと、幅を変える境目
+struct DockedSidebar: View {
+    @ObservedObject var model: SessionsModel
+    @ObservedObject private var state = SidebarState.shared
+    /// 引いているあいだの、離したときの幅
+    @State private var dragged: CGFloat?
+    @State private var pushed = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Color.clear.frame(width: PaneFrame.gap).overlay {
+                Color.clear.contentShape(Rectangle()).frame(width: 8)
+                    .onHover { inside in
+                        if inside != pushed {
+                            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                            pushed = inside
+                        }
+                    }
+                    .onDisappear {
+                        if pushed { NSCursor.pop() }
+                        pushed = false
+                    }
+                    .gesture(DragGesture(coordinateSpace: .global)
+                        .onChanged { dragged = state.clamp(state.width - $0.translation.width) }
+                        .onEnded { _ in
+                            if let w = dragged { state.resize(w) }
+                            dragged = nil
+                        })
+            }
+            SidebarPanel(model: model, docked: true).frame(width: state.width)
+        }
+        // 引いているあいだは、離したときの境目の線だけを見せる
+        .overlay(alignment: .leading) {
+            if let w = dragged {
+                Capsule().fill(.tint).frame(width: 3).offset(x: state.width - w).allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// 並べるとペインが狭くなりすぎる窓で、重ねて出すサイドバー
+struct OverlaidSidebar: View {
+    @ObservedObject var model: SessionsModel
+    @ObservedObject private var state = SidebarState.shared
+
+    var body: some View {
+        if state.isOpen, state.overlaid {
+            GeometryReader { geo in
+                SidebarPanel(model: model, docked: false)
+                    .shadow(radius: 12, y: 4)
+                    .frame(width: min(state.width, geo.size.width - 16), height: geo.size.height - 16)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(8)
+            }
+        }
+    }
+}
+
+private struct SidebarPanel: View {
+    @ObservedObject var model: SessionsModel
+    let docked: Bool
+    @ObservedObject private var state = SidebarState.shared
+    @ObservedObject private var inbox = InboxState.shared
+    @ObservedObject private var board = BoardState.shared
+    @ObservedObject private var ws = Workspace.shared
+
+    var body: some View {
+        // 窓の角に面した角は、ペインと同じく窓と同心に丸める
+        let r = PaneFrame.radius
+        let shape = UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: docked ? PaneFrame.windowRadius - PaneFrame.gap : r,
+                                           topTrailingRadius: r, style: .continuous)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Picker("出すもの", selection: Binding(get: { state.tab }, set: { state.open($0) })) {
+                    Text(title("待っている", WaitingList.count(model))).tag(SidebarState.Tab.waiting)
+                    Text(title("知らせ", Int(inbox.unseen))).tag(SidebarState.Tab.inbox)
+                    Text(title("チケット", Int(board.candidates))).tag(SidebarState.Tab.board)
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                Button { state.close() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("サイドバーを閉じる")
+            }
+            .padding(10)
+            Divider()
+            switch state.tab {
+            case .waiting: WaitingList(model: model)
+            case .inbox: InboxPanel(model: model)
+            case .board: BoardPanel(model: model)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(SidebarArea(moves: state.keyMoves))
+        .background(shape.fill(.regularMaterial))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color(nsColor: .separatorColor)))
+        // 重ねて出したとき、隙間を押しても、後ろのペインに届かないように
+        .contentShape(Rectangle())
+        .onTapGesture {}
+        // 欄に書いている途中の esc
+        .onExitCommand { state.close() }
+        .environment(\.openURL, OpenURLAction { url in
+            NoticeText.open(url)
+            return .handled
+        })
+    }
+
+    private func title(_ s: String, _ n: Int) -> String { n > 0 ? "\(s) \(n)" : s }
+}
+
+/// サイドバーの広がりと、キーの受け手。押されたらキーを受け、esc で閉じる(押されるまでは、ペインのキーを奪わない)
+struct SidebarArea: NSViewRepresentable {
+    let moves: Int
+
+    func makeNSView(context: Context) -> AreaView {
+        let v = AreaView()
+        v.moves = moves
+        return v
+    }
+
+    func updateNSView(_ v: AreaView, context: Context) {
+        guard v.moves != moves else { return }
+        v.moves = moves
+        v.window?.makeFirstResponder(v)
+    }
+
+    final class AreaView: NSView {
+        var moves = 0
+        private var monitor: Any?
+
+        override var acceptsFirstResponder: Bool { true }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            SidebarState.shared.area = self
+            // 押した先(ボタンや選べる文)がどれでも、先に受け手になる。欄なら、このあと欄が受け直す
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
+                MainActor.assumeIsolated {
+                    if let self, let w = self.window, e.window === w, !SwitcherState.takesKeys, !SidebarState.shared.hasKeys,
+                       self.bounds.contains(self.convert(e.locationInWindow, from: nil)) { w.makeFirstResponder(self) }
+                }
+                return e
+            }
+        }
+
+        override func keyDown(with event: NSEvent) {
+            if event.keyCode == 53 { SidebarState.shared.close() }
+        }
+    }
+}
+
+#if DEBUG
+extension SelfTest {
+    /// サイドバーの試し(GARENNE_SELFTEST=sidebar)。人が決める質問・知らせ・候補は、先に用意しておく(docs/verify/app.md)
+    static func sidebar() {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
+        let st = SidebarState.shared, ws = Workspace.shared
+        /// 手前のペインのターミナルの幅が変わった回数
+        var resized = 0, last: CGFloat = 0, watch: NSObjectProtocol?
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            // 境目を引いているあいだ(event tracking)も動かす
+            RunLoop.main.add(Timer(timeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }, forMode: .common)
+        }
+        func window() -> NSWindow? { NSApp.windows.first(where: \.isVisible) }
+        func terminal() -> NSView? { ws.focusedPane.map { TerminalStore.shared.view(for: $0) } }
+        func check(_ name: String, _ ok: Bool) {
+            log("SELFTEST \(ok ? "ok" : "BAD") \(name) open=\(st.isOpen) tab=\(st.tab) width=\(st.width) overlaid=\(st.overlaid) keys=\(st.hasKeys) resized=\(resized) "
+                + "terminal=\(terminal()?.frame.width ?? -1) panes=\(ws.panes.count) responder=\(window()?.firstResponder.map { "\(type(of: $0))" } ?? "-")")
+        }
+        func shot(_ name: String) {
+            guard let w = window() else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
+            try? p.run()
+        }
+        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
+                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
+            if flags.contains(.command) { _ = NSApp.mainMenu?.performKeyEquivalent(with: e) } else { w.sendEvent(e) }
+        }
+        func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+            guard let w = window(), let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                               windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+            NSApp.postEvent(e, atStart: false)
+        }
+        /// サイドバーの下のほうの、何も無いところを押す
+        func press() {
+            guard let w = window() else { return }
+            mouse(.leftMouseDown, w.frame.width - 60, 30)
+            mouse(.leftMouseUp, w.frame.width - 60, 30)
+        }
+        log("SELFTEST start")
+        step(2) { st.close(); st.resize(420); window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 800), display: true) }
+        step(3) {
+            NSApp.activate()
+            last = terminal()?.frame.width ?? 0
+            terminal()?.postsFrameChangedNotifications = true
+            watch = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: terminal(), queue: nil) { _ in
+                MainActor.assumeIsolated {
+                    if let now = terminal()?.frame.width, now != last { (resized, last) = (resized + 1, now) }
+                }
+            }
+            key("i", 34, [.command, .shift])
+        }
+        // 開いてもペインがキーを持ったままで、幅は1度だけ変わる
+        step(4) { check("open", st.isOpen && st.tab == .inbox && !st.hasKeys && resized == 1 && window()?.firstResponder is TerminalNSView); shot("1-inbox") }
+        step(4.6) { key("t", 17, [.command, .shift]) }
+        step(5.2) { check("tab", st.tab == .board && resized == 1); shot("2-board") }
+        step(5.8) { st.open(.waiting) }
+        step(6.4) { check("waiting", st.tab == .waiting && resized == 1); shot("3-waiting") }
+        // ペインがキーを持っているあいだの esc は、ペインに届く
+        step(7) { key("\u{1b}", 53) }
+        step(7.3) { check("esc-pane", st.isOpen); press() }
+        step(7.8) { check("pressed", st.hasKeys); key("\u{1b}", 53) }
+        step(8.2) { check("esc", !st.isOpen && resized == 2 && window()?.firstResponder is TerminalNSView); st.open(.board) }
+        step(8.6) { press() }
+        step(9) { key("w", 13, .command) }
+        step(9.4) { check("cmd-w", !st.isOpen && ws.panes.count == 1); st.open(.waiting) }
+        // 境目を引く:離すまで、ペインの幅は変わらない
+        step(10) {
+            resized = 0
+            let x = (window()?.frame.width ?? 0) - PaneFrame.gap - st.width - PaneFrame.gap / 2
+            // アプリが手前に無くても、最初のクリックを受けさせる
+            if let w = window(), let hit = w.contentView?.superview?.hitTest(NSPoint(x: x, y: 400)) {
+                let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
+                class_replaceMethod(Swift.type(of: hit), #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(yes), "B@:@")
+            }
+            mouse(.leftMouseDown, x, 400)
+            for i in 1...8 { step(Double(i) * 0.05) { mouse(.leftMouseDragged, x - CGFloat(i) * 10, 400) } }
+            step(0.7) { check("dragging", resized == 0); shot("4-dragging") }
+            step(1.3) { mouse(.leftMouseUp, x - 80, 400) }
+        }
+        step(12) { check("dragged", resized == 1 && st.width == 500); shot("5-dragged") }
+        // 覆う画面を開いて閉じても、サイドバーは残る
+        step(12.6) { SwitcherState.shared.open() }
+        step(13) { check("switcher", st.isOpen && SwitcherState.shared.isOpen); shot("6-switcher"); SwitcherState.shared.close() }
+        step(13.5) { check("back", st.isOpen && window()?.firstResponder is TerminalNSView); ws.split(.horizontal) }
+        step(14.5) { shot("7-split") }
+        step(15) { window()?.setFrame(NSRect(x: 60, y: 120, width: 700, height: 600), display: true) }
+        step(15.8) { check("narrow", st.overlaid); shot("8-narrow") }
+        step(16.4) { key("i", 34, [.command, .shift]) }
+        step(16.8) { key("i", 34, [.command, .shift]) }
+        step(17.2) { check("toggled", !st.isOpen); if let watch { NotificationCenter.default.removeObserver(watch) }; log("SELFTEST done") }
+    }
+}
+#endif

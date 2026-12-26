@@ -22,9 +22,6 @@ final class OverviewState: ObservableObject {
     func open() {
         guard !isOpen else { return }
         SwitcherState.shared.close()
-        InboxState.shared.close()
-        BoardState.shared.close()
-        WaitingState.shared.isOpen = false
         let ws = Workspace.shared
         PaneSnapshots.shared.take(ws.panes)
         selected = ws.current
