@@ -5,13 +5,16 @@
 //! そのセッションが `garenne inbox` で読んだところまでを済んだとする。
 
 mod access;
+pub mod adapter;
 pub mod ask;
+pub mod auth;
 pub mod blob;
 pub mod client;
 pub mod codex;
 pub mod flow;
 pub mod policy;
 mod process;
+pub mod profile;
 pub mod proto;
 pub mod runner;
 pub mod screen;
@@ -83,6 +86,19 @@ pub fn config_dir() -> Option<PathBuf> {
     absolute_env("XDG_CONFIG_HOME")
         .or_else(|| absolute_env("HOME").map(|h| h.join(".config")))
         .map(|d| d.join("garenne"))
+}
+
+/// 人が書く設定のファイルを読む。無ければ None。途中のフォルダも含めて、リンクはあるのに先が無いときは断る
+/// (書いたはずの設定が、黙って消えないように)
+pub(crate) fn read_setting(p: &std::path::Path) -> anyhow::Result<Option<String>> {
+    let is_link = |p: &std::path::Path| p.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    match std::fs::read_to_string(p) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !p.ancestors().any(|a| is_link(a) && !a.exists()) => {
+            Ok(None)
+        }
+        Err(e) => Err(anyhow::anyhow!("読めない(リンクなら、その先を確かめる): {e}")),
+    }
 }
 
 /// 人を表す送り手の印。セッションの ID には使えない

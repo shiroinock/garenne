@@ -1,0 +1,5 @@
+[agent]
+id = "codex"
+command = ["codex"]
+model_flag = ["-m", "{model}"]
+effort_flag = ["-c", 'model_reasoning_effort="{effort}"']

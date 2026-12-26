@@ -3,6 +3,7 @@
 //! 本体がセッションの ID を決め、エージェントごとの引数と環境を組み立てて、PTY の持ち手の上に立てる。
 //! 立てたセッションは `sessions.jsonl` に記録する(どの ID が、どのエージェントの、どの持ち手のセッションか)。
 
+use crate::adapter::Adapter;
 use crate::store::{append_json, read_repaired};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -397,18 +398,31 @@ pub fn status_token() -> Result<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// サブスクリプションで動かすので、子の環境から外す認証の変数(設計の文書の「6.」の「子のプロセスの環境は
-/// 本体が組み立てる」)。設定ファイルからの抜け道(apiKeyHelper など)を起動前に確かめるのは、まだ無い
-pub const AUTH_VARS: &[&str] = &[
+/// サブスクリプションで動かすので、子の環境から外す認証の変数のうち、Claude Code のもの(設計の文書の「6.」の
+/// 「子のプロセスの環境は本体が組み立てる」)。設定ファイルからの抜け道は、立てる前に `auth.rs` が確かめる
+pub const CLAUDE_AUTH_VARS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_PROFILE",
+    "ANTHROPIC_FEDERATION_RULE_ID",
+    "ANTHROPIC_IDENTITY_TOKEN_FILE",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
     "CLAUDE_CODE_USE_BEDROCK",
-    "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
-    "OPENAI_API_KEY",
-    "CODEX_API_KEY",
+    "CLAUDE_CODE_USE_GATEWAY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_VERTEX",
 ];
+
+/// 同じく、Codex のもの
+pub const CODEX_AUTH_VARS: &[&str] = &["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+
+/// Codex のプロバイダーを固定する `-c` の値。設定で差し替えてあると、ChatGPT のログインが使われないのに、
+/// `codex login status` からは分からないため
+pub const CODEX_PROVIDER: &str = "model_provider=\"openai\"";
 
 /// 立てるときの頼みの中身
 /// 英小文字と数字の、でたらめな `len` 文字(ID に使う)
@@ -442,32 +456,21 @@ pub struct Launch<'a> {
 
 /// 子のコマンド
 pub fn argv(l: &Launch) -> Result<Vec<String>> {
-    let mut v: Vec<String> = vec![l.agent.name().into()];
+    let adapter = Adapter::of(l.agent);
+    let mut v = adapter.command.clone();
     v.extend(agent_args(l.agent, l.id, l.exe, l.claude_mod, l.status)?);
     match l.agent {
-        Agent::Claude => {
-            if let Some(m) = l.model {
-                v.extend(["--model".into(), m.into()]);
-            }
-            if let Some(e) = l.effort {
-                v.extend(["--effort".into(), e.into()]);
-            }
-            if l.read_only {
-                v.extend(read_only_args());
-            }
-        }
+        Agent::Claude if l.read_only => v.extend(read_only_args()),
+        Agent::Claude => {}
         Agent::Codex => {
             if l.read_only {
                 bail!("読むだけで立てられるのは Claude Code だけ");
             }
-            if let Some(m) = l.model {
-                v.extend(["-m".into(), m.into()]);
-            }
-            if let Some(e) = l.effort {
-                v.extend(["-c".into(), format!("model_reasoning_effort={}", serde_json::to_string(e)?)]);
-            }
+            v.extend(["-c".into(), CODEX_PROVIDER.into()]);
         }
     }
+    v.extend(l.model.map(|m| adapter.model_args(m)).unwrap_or_default());
+    v.extend(l.effort.map(|e| adapter.effort_args(e)).unwrap_or_default());
     // 最初のプロンプトは `--` のあとに置く(- で始まる文がオプションと読まれないように)
     if let Some(p) = l.prompt {
         v.extend(["--".into(), p.into()]);
@@ -689,8 +692,28 @@ fn relink(link: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 子の環境:呼んだ人の環境から認証の変数とエージェントの印を外し、garenne のセッションの印を入れる。
-/// `bin` は `garenne` だけを置いたフォルダ
+/// 呼んだ人の環境から、認証の変数・エージェントの印・シェルのペインの印と、PATH の相対の項目を外したもの
+/// (相対の項目は、作業フォルダが呼んだ人と違うので、別のものを指してしまう)
+pub fn clean_env(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = caller
+        .iter()
+        .filter(|(k, _)| {
+            let k = k.as_str();
+            !CLAUDE_AUTH_VARS.contains(&k)
+                && !CODEX_AUTH_VARS.contains(&k)
+                && !AGENT_VARS.contains(&k)
+                && !k.starts_with("CODEX_SANDBOX")
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    strip_pane_env(&mut env);
+    if let Some(path) = env.get_mut("PATH") {
+        *path = path.split(':').filter(|p| p.starts_with('/')).collect::<Vec<_>>().join(":");
+    }
+    env
+}
+
+/// 子の環境:[`clean_env`] に、garenne のセッションの印を入れる。`bin` は `garenne` だけを置いたフォルダ
 pub fn env(
     caller: &BTreeMap<String, String>,
     id: &str,
@@ -699,20 +722,11 @@ pub fn env(
     sock: &Path,
     data: &Path,
 ) -> BTreeMap<String, String> {
-    let mut env: BTreeMap<String, String> = caller
-        .iter()
-        .filter(|(k, _)| {
-            !AUTH_VARS.contains(&k.as_str()) && !AGENT_VARS.contains(&k.as_str()) && !k.starts_with("CODEX_SANDBOX")
-        })
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    strip_pane_env(&mut env);
+    let mut env = clean_env(caller);
     env.insert(crate::SESSION_ENV.into(), id.into());
-    // 声かけのとおり `garenne inbox` と打てば、この本体の garenne が走るよう、PATH の先頭に置く。
-    // 相対の項目は外す(作業フォルダが呼んだ人と違うので、別のものを指してしまう)
-    let mut path: Vec<&str> = bin.to_str().into_iter().collect();
+    // 声かけのとおり `garenne inbox` と打てば、この本体の garenne が走るよう、PATH の先頭に置く
     let caller_path = env.get("PATH").cloned().unwrap_or_default();
-    path.extend(caller_path.split(':').filter(|p| p.starts_with('/')));
+    let path: Vec<&str> = bin.to_str().into_iter().chain(caller_path.split(':').filter(|p| !p.is_empty())).collect();
     env.insert("PATH".into(), path.join(":"));
     env.insert("GARENNE_BIN".into(), exe.to_string_lossy().into_owned());
     env.insert("GARENNE_CORE_SOCK".into(), sock.to_string_lossy().into_owned());
@@ -795,8 +809,17 @@ mod tests {
         assert!(v.iter().any(|a| a.starts_with("hooks.SessionStart=")));
         assert!(v.iter().any(|a| a == "shell_environment_policy.set.GARENNE_SESSION_ID=\"x-abc123\""));
         assert_eq!(
-            &v[v.len() - 6..],
-            ["-m", "sonnet", "-c", "model_reasoning_effort=\"high\"", "--", "-n で始まる指示"]
+            &v[v.len() - 8..],
+            [
+                "-c",
+                "model_provider=\"openai\"",
+                "-m",
+                "sonnet",
+                "-c",
+                "model_reasoning_effort=\"high\"",
+                "--",
+                "-n で始まる指示"
+            ]
         );
         assert!(v.iter().any(|a| a == "shell_environment_policy.set.GARENNE_STATUS_TOKEN=\"tok\""));
         assert!(v.iter().any(|a| a == "shell_environment_policy.set.GARENNE_PTY_SOCK=\"/s.sock\""));

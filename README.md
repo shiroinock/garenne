@@ -45,6 +45,7 @@ garenne inbox --peek --session lead              # 済ませずに、済んで�
 ```sh
 garenne start claude --model sonnet -- "最初のプロンプト"   # ID を出す。--attach で、そのままつなぐ
 garenne start codex --model gpt-6.2-sol --effort high --cwd ~/git/foo
+garenne start --tier standard --role implement -- "最初のプロンプト"   # エージェントとモデルを、プロファイル(下の「プロファイル」)から引く
 garenne sessions                                          # ID・エージェント・役・様子(running・exited・gone)・作業フォルダ
 garenne attach claude-k3x9q2
 garenne stop claude-k3x9q2                                # 止める。止まったものをもう一度止めると、持ち手の一覧から外れる
@@ -99,6 +100,10 @@ garenne role claude-k3x9q2 none --relaunch     # 外す。普段の道具で立�
   - 頼みは本体の中だけに持つ。止めたあとに本体が答えられない(立て直した、など)と、立て直さずに終わる。会話は残っているので、Claude Code が終わりに出す `claude --resume <ID>` で続けられる(人が立てた resume なので、役は戻らない)。
 
 - Claude Code には、同梱の mod を `--plugin-dir` で入れる。Codex には、`garenne codex args` と同じ hook と信頼の印、`shell_environment_policy.set.GARENNE_SESSION_ID` を渡す。
+- 立てる前に、子に渡すのと同じ環境(garenne の印は除く)と作業フォルダで、認証の種類を公式の CLI(`claude auth status`・`codex login status`)に聞く。サブスクリプションだと確かめられなければ(API キー・ほかのプロバイダー・未ログイン・全部で 8 秒の時間切れ・読めない答え)立てず、理由と次にすることを、頼んだ人と窓口に知らせる。トークンは読まず、CLI の答えそのものも出さない。手で確かめるのは `garenne auth check claude|codex`。人がシェルのペインで立てるものは確かめない。
+  - `claude auth status` は、プロジェクトの設定(`.claude/settings.json`・`.claude/settings.local.json`)の `env` にある API キーを答えに出さない(2.1.358)。そこに認証の変数があれば、値は読まずに名前だけを見て立てない(空の値や `"0"` でも、名前があれば立てない。要らなければ設定から消す)。立てたあとに本当にそのキーが使われるかは確かめていないので、使われるものとみなしている。
+  - Codex は、いつも `-c model_provider="openai"` を付けて立てる(設定で別のプロバイダーを使っていても、garenne から立てたものには効かない。`codex login status` からは、差し替えてあることが分からないため)。設定の `model` は効くので、別のプロバイダーのモデルを書いているなら、`--model` で選ぶ。端末の管理設定で決めたプロバイダーは `-c` に勝つことがあり、そこまでは確かめない。
+  - 接続先だけを替える設定(`ANTHROPIC_BASE_URL`・Codex の `openai_base_url`)は、資格情報の種類が変わらないので、そのまま効く。
 - 子の環境は、`garenne start` を呼んだ人の環境から、認証の変数(`ANTHROPIC_API_KEY`・`CLAUDE_CODE_OAUTH_TOKEN`・`OPENAI_API_KEY` など)と、親のエージェントの印(`CLAUDECODE`・`CODEX_SANDBOX*` など)を外して組み立てる(サブスクリプションで動かす。エージェントの中から立てても入れ子にしない)。`GARENNE_SESSION_ID`・`GARENNE_BIN`・本体のソケットとデータの置き場を入れ、`garenne` だけを置いたフォルダ(`<データの置き場>/bin/<garenne の場所ごとの印>`。古い版のラッパーが、新しい本体が立てたセッションの `garenne` を差し替えないように。前の版が使っていた `<データの置き場>/bin/garenne` も、更新の前から動いているセッションのために書く)を `PATH` の先頭に置く(相対の項目は外す)。
 - 立てたセッションは `$XDG_DATA_HOME/garenne/sessions.jsonl` に記録する。持ち手は本体の環境の `GARENNE_PTY_SOCK`(無ければ既定の場所)のものを使い、無ければ立てる。
 - 持ち手は `GARENNE_PTY_BIN`、無ければ本体の隣、無ければ `PATH` から探す。mod は `GARENNE_CLAUDE_MOD`、無ければ `share/garenne/mods/`(Nix のパッケージ)、無ければリポジトリの `mods/` から探す。`nix build .#garenne` は、本体と持ち手と mod を一緒に入れる。
@@ -173,6 +178,35 @@ garenne decision show d-k3x9q2                                           # 決�
 - **記録できる人:** そのタスクのリード(今もリードの役のもの)と窓口だけ。決めた人の欄には、そのセッションの ID と役が入る。人の決定は garenne の画面の入り口からだけ記録する(画面には、まだ入り口が無い。人の CLI からは断る)。リードが人に確かめて決まったことも、リードの決定として記録する。
 - **置き場:** 正は、タスクの記録(`tasks/<ID>/events.jsonl`)。プロジェクトごとの索引(`projects/<プロジェクト>/decisions.jsonl`)も足す。プロジェクトの名前は、枠を置くフォルダの名前(リポジトリのフォルダの名前。同じ名前の別のリポジトリとは `-2` などで分けてある)。索引は、本体が立ち上がるときにタスクの記録と決定の ID で突き合わせ、足りない行を足す。
 - **引く:** だれでも引ける。`--grep` は、要約と本文に含まれる語(大文字と小文字を区別しない)。終わったタスクの決定も引ける。終わったタスクには、決定を足せない。
+
+### プロファイル(重さの段階からエージェントとモデルを引く)
+
+ワークフローのエージェントの段には、エージェントの名前でなく、重さの段階(`light`・`standard`・`heavy`)を書く。段階をどのエージェントのどのモデルに当てるかは、`$XDG_CONFIG_HOME/garenne/profiles.toml`(`~/.config/garenne/profiles.toml`)に書く。無ければプロファイルを使わない。
+
+```toml
+default = "both"               # いつも使うプロファイル
+
+[profile.both]                 # 3つの段階を全部書く。effort は書かなくてよい
+light    = { agent = "claude", model = "haiku" }
+standard = { agent = "claude", model = "sonnet" }
+heavy    = { agent = "claude", model = "opus" }
+
+[profile.both.implement]       # 役(desk・lead・implement・review)ごとの上書き。書かない段階は、上の割り当てに当たる
+standard = { agent = "codex", model = "gpt-6.2-sol", effort = "medium" }
+```
+
+```sh
+garenne profile check                                   # 確かめる。ファイルを指せば、そのファイル。間違いがあれば、全部出して 1 で終わる
+garenne profile show                                    # 段階ごとに、当たるものを出す(--profile <名前>・--role <役>)
+garenne start --tier standard --role implement "…"      # 引いて立てる。別のプロファイルは --profile <名前>
+```
+
+- `--tier` を付けたら、エージェントの名前・`--model`・`--effort` は書けない。`--role` を書かなければ、役ごとの上書きは当てない。名前で立てる `garenne start claude` は、プロファイルを見ない。
+- エージェントの段の番の知らせに、当たるエージェントとモデルと、立てるコマンドを添える(コマンドはタスクのリードにだけ。ほかのセッションが立てると、タスクに入らないので)。本体が自動で立てることはしない。知らせは本体の環境の設定から、`garenne start` は呼んだ人の環境の設定から引く。
+- 当たったエージェントが入っていない・サブスクリプションでログインしていないときは、立てずに断る。黙って別のものに替えない。
+- レビューの役(`--role review`)で立てられるのは Claude Code だけ。その役に Codex が当たるプロファイルも書けるが、立てるときに断る(`check` と `show` が注意を出す)。
+- API キーの割り当ては、まだ使えない(`auth` に書けるのは `"subscription"` だけ)。
+- コマンドと、モデル・effort の渡し方は、同梱のアダプター([`crates/garenne/agents/`](crates/garenne/agents))に書いてある。
 
 ### ワークフロー
 

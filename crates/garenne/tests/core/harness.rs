@@ -189,17 +189,21 @@ impl Launcher {
         );
         std::fs::create_dir(dir.join("bin")).unwrap();
         for name in ["claude", "codex"] {
-            // 引数を1行に1つ、続けて環境の一部を書き、あとは止められるまで待つ
+            // 認証の種類を聞かれたら、サブスクリプションと答える(auth.sh があれば、それに答えさせる)。
+            // ほかは、引数を1行に1つ、続けて環境の一部を書き、あとは止められるまで待つ
             exe(
                 &dir.join("bin").join(name),
                 format!(
-                    "#!/bin/sh\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.$$\"\n\
+                    "#!/bin/sh\ncase \"$*\" in\n*'auth status'|*'login status') if [ -e '{auth}' ]; then . '{auth}'; fi\n\
+                     echo '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"subscriptionType\":\"max\"}}'\n\
+                     echo 'Logged in using ChatGPT' >&2; exit 0;;\nesac\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.$$\"\n\
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\n' \
                      \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" >> \"$out.$$\"\n\
                      cp \"$out.$$\" \"$out.$$.c\"; mv \"$out.$$.c\" \"$out.$GARENNE_SESSION_ID\"; mv \"$out.$$\" \"$out\"\n\
                      if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
-                    dir.join(format!("{name}.out")).display()
+                    dir.join(format!("{name}.out")).display(),
+                    auth = dir.join("auth.sh").display()
                 ),
             );
         }

@@ -44,7 +44,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         role
     };
     for v in [&model, &effort].into_iter().flatten() {
-        if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c.is_control()) {
+        if !crate::adapter::usable_value(v) {
             bail!("モデルや effort に使えない: {v:?}");
         }
     }
@@ -65,6 +65,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let mut env = env;
     env.insert("PWD".into(), cwd.clone());
     env.remove("OLDPWD");
+    check_auth(core, agent, &env, &cwd, &from).await?;
     // タスクに入れるか:タスクのリードとして立てるならそのタスク(入れるのは TaskNew)、タスクのリードが
     // 立てるならリードのタスクに入れる。どちらでもなければ、呼んだ人のタスクの ID を持ち込まない
     let join = match &for_task {
@@ -288,4 +289,30 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     watch_pty(core, &pty_sock_s);
     requeue_left_desk(core, unassigned.clone().into_iter().collect()).await;
     Ok(Response { ok: true, session: Some(id), role, unassigned, ..Default::default() })
+}
+
+/// 立てる前に、認証がサブスクリプションかを確かめる。違えば窓口に理由を知らせて断る。ID を決める前・タスクに入れる前に
+/// する(CLI の答えを待つあいだ、枠の鍵を持たないように)
+async fn check_auth(
+    core: &Arc<Core>,
+    agent: crate::session::Agent,
+    env: &std::collections::BTreeMap<String, String>,
+    cwd: &str,
+    from: &Option<String>,
+) -> Result<()> {
+    let (env, dir) = (crate::session::clean_env(env), PathBuf::from(cwd));
+    let auth = tokio::task::spawn_blocking(move || crate::auth::check(agent, &env, &dir)).await?;
+    let Some(why) = auth.refusal(agent) else { return Ok(()) };
+    let why = format!("{} を立てなかった。{why}", agent.name());
+    // 頼んだのが窓口なら、エラーで分かる
+    if let Ok(desk) = holder_of(core, crate::session::Role::Desk).await
+        && from.as_ref() != Some(&desk)
+    {
+        let who = from.as_deref().unwrap_or("人");
+        let body = format!("{why}\n(頼んだのは {who}、作業フォルダは {cwd})");
+        if let Err(e) = core_notify(core, desk, crate::proto::Kind::Info, body).await {
+            eprintln!("garenne: 立てなかったことを窓口に知らせられない: {e:#}");
+        }
+    }
+    bail!("{why}")
 }

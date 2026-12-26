@@ -390,3 +390,59 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
     wait_flow(&l, &id, |f| f["status"]["run"] == 3);
     ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
 }
+
+#[test]
+fn an_agent_step_tells_what_the_profile_picks() {
+    let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
+    let (id, lead, slot) = flow_task(&l, "true");
+    let file = l.core.dir.join("config/garenne/profiles.toml");
+    let notice = || {
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+        wait_flow(&l, &id, |f| f["status"]["state"] == "running");
+        let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
+        got
+    };
+    // プロファイルが無ければ、何も添えない
+    let got = notice();
+    assert!(got.contains("役 implement、重さ light") && !got.contains("プロファイル"), "{got}");
+    let text = r#"default = "p"
+[profile.p]
+light = { agent = "claude", model = "haiku" }
+standard = { agent = "claude", model = "sonnet" }
+heavy = { agent = "claude", model = "opus" }
+implement.light = { agent = "codex", model = "gpt-x" }
+"#;
+    std::fs::write(&file, text).unwrap();
+    let got = notice();
+    assert!(got.contains("プロファイル p では codex(モデル gpt-x)に当たる"), "{got}");
+    let cwd = slot.to_str().unwrap();
+    assert!(got.contains(&format!("`garenne start --tier light --role implement --cwd '{cwd}' <頼むこと>`")), "{got}");
+    // リードがそのとおりに立てると、タスクに入る
+    let s = ok(&l.cli_as(Some(&lead), &["start", "--tier", "light", "--role", "implement", "--cwd", cwd, "x"]))
+        .trim()
+        .to_string();
+    let out = l.out_of("codex", &s);
+    assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")) && out.contains(&format!("ENV PWD={cwd}")), "{out:?}");
+    // 壊れていても、段は進める。中身は出さない
+    std::fs::write(&file, text.replace("model = \"haiku\"", "model = \"-sk-secret\"")).unwrap();
+    let got = notice();
+    assert!(got.contains("garenne profile check") && !got.contains("sk-secret"), "{got}");
+    // リードがいなくなって窓口に知らせるときは、コマンドを出さない(窓口が立てると、タスクに入らないので)
+    std::fs::write(&file, text).unwrap();
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "running");
+    ok(&l.cli(&["stop", &lead]));
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let until = Instant::now() + Duration::from_secs(20);
+    let got = loop {
+        let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
+        if got.contains("段 impl の番") {
+            break got;
+        }
+        assert!(Instant::now() < until, "窓口に知らせ直さない: {got}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(got.contains("codex(モデル gpt-x)に当たる") && got.contains("立てるのはタスクのリード"), "{got}");
+    assert!(!got.contains("garenne start"), "{got}");
+}
