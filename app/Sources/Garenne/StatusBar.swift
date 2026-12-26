@@ -56,11 +56,11 @@ extension AgentUsage {
     /// いちばん詰まっている枠(もう戻ったはずのものは除く)
     func tightest(_ now: Date) -> UsageWindow? { windows.filter { !$0.isOver(now) }.max { $0.used < $1.used } }
 
-    /// 数字を取ってから長くたっているなら、「40分前」(聞く間は5分)
+    /// 数字を取ってから長くたっているか、いま取れないなら、「40分前」(聞く間は5分)
     func old(_ now: Date) -> String? {
         guard let atMs else { return nil }
-        let min = Int(now.timeIntervalSince1970 - Double(atMs) / 1000) / 60
-        return min < 15 ? nil : min < 60 ? "\(min)分前" : min < 48 * 60 ? "\(min / 60)時間前" : "\(min / 1440)日前"
+        let min = max(1, Int(now.timeIntervalSince1970 - Double(atMs) / 1000) / 60)
+        return why == nil && min < 15 ? nil : min < 60 ? "\(min)分前" : min < 48 * 60 ? "\(min / 60)時間前" : "\(min / 1440)日前"
     }
 }
 
@@ -78,6 +78,8 @@ private struct UsageMeter: View {
                 row(w, old, meter: true, resets: true)
                 row(w, old, meter: true, resets: false)
                 row(w, old, meter: false, resets: false)
+                // それでも入らなければ、名前の途中で切る(窓より広がって、ペインを動かさないように)
+                row(w, nil, meter: false, resets: false, fixed: false)
             }
             .contentShape(Rectangle())
         }
@@ -88,19 +90,24 @@ private struct UsageMeter: View {
         .popover(isPresented: $open, arrowEdge: .top) { UsageDetail(usage: usage, now: now) }
     }
 
-    @ViewBuilder private func row(_ w: UsageWindow?, _ old: String?, meter: Bool, resets: Bool) -> some View {
+    @ViewBuilder private func row(_ w: UsageWindow?, _ old: String?, meter: Bool, resets: Bool, fixed: Bool = true) -> some View {
         HStack(spacing: 6) {
             Text(usage.name).fontWeight(.medium)
             if let w {
                 if meter { UsageGauge(window: w).frame(width: 64) }
-                Text("\(w.name) \(w.used)%").monospacedDigit().foregroundStyle(w.used >= 75 ? AnyShapeStyle(w.tint) : AnyShapeStyle(.primary))
+                HStack(spacing: 4) {
+                    Text(w.name)
+                    // 名前を切っても、割合は残す
+                    Text("\(w.used)%").monospacedDigit().fixedSize()
+                }
+                .foregroundStyle(w.used >= 75 ? AnyShapeStyle(w.tint) : AnyShapeStyle(.primary))
                 if resets, let at = w.resets(now) { Text("\(at) に戻る").foregroundStyle(.secondary) }
                 if let old { Text("(\(old))").foregroundStyle(.secondary) }
             } else {
                 Text("不明").foregroundStyle(.secondary)
             }
         }
-        .lineLimit(1).fixedSize()
+        .lineLimit(1).fixedSize(horizontal: fixed, vertical: true)
         .opacity(old == nil ? 1 : 0.7)
     }
 }
@@ -191,12 +198,21 @@ extension SelfTest {
         step(6.6) { shot("2-narrow", main()) }
         step(7) { size(440) }
         step(7.6) { shot("3-narrowest", main()) }
-        step(8) {
+        step(7.7) {
+            model.usage = [usage(.claude, [("週(とても長い名前のモデルのための枠)", 60, 5000)], at: -400), usage(.codex, [("週(とても長い名前のモデルのための枠)", 78, 4000)], at: -400)]
+        }
+        step(8.1) {
+            shot("3b-long", main())
+            let w = SidebarState.shared.windowWidth
+            log("SELFTEST width \(w)")
+            if w > 441 { log("SELFTEST BAD width") }
+        }
+        step(8.3) {
             size(1200)
             model.usage = [usage(.claude, [("週", 60, -5)], at: -400), usage(.codex, [], at: nil, why: "codex の答えに、使用量が無い")]
         }
-        step(8.6) { shot("4-unknown", main()); heights.append(height()) }
-        step(9) { bar.set(false, forKey: StatusBarState.key) }
+        step(8.9) { shot("4-unknown", main()); heights.append(height()) }
+        step(9.1) { bar.set(false, forKey: StatusBarState.key) }
         step(9.6) { shot("5-hidden", main()); heights.append(height()) }
         step(10) { bar.set(true, forKey: StatusBarState.key) }
         step(10.6) {

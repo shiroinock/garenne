@@ -107,12 +107,22 @@ impl Usage {
         }
     }
 
+    /// もう CLI が入っていない
+    pub fn forget(&mut self, agent: Agent) {
+        self.now.remove(agent.name());
+    }
+
     /// 聞いた結果を入れる。記録に足す行なら true
     pub fn take(&mut self, l: Line) -> bool {
         self.apply(&l);
         let same = |k: &Line| {
-            let used = |l: &Line| l.windows.iter().map(|w| (w.name.clone(), w.used)).collect::<Vec<_>>();
-            k.why == l.why && used(k) == used(&l) && l.at_ms.saturating_sub(k.at_ms) < HOUR
+            // 戻る時刻は答えるたびに少しずれうるので、次の回になったかだけを見る
+            let windows = k.windows.len() == l.windows.len()
+                && k.windows
+                    .iter()
+                    .zip(&l.windows)
+                    .all(|(a, b)| a.name == b.name && a.used == b.used && !later_round(a.resets_ms, b.resets_ms));
+            k.why == l.why && windows && l.at_ms.saturating_sub(k.at_ms) < HOUR
         };
         if self.kept.get(l.agent.name()).is_some_and(same) {
             return false;
@@ -124,11 +134,14 @@ impl Usage {
 
 /// `agent` の使用量を聞く。CLI が入っていなければ `None`
 pub fn read(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path, now: u64) -> Option<Line> {
-    let program = &crate::adapter::Adapter::of(agent).command[0];
-    let found = env.get("PATH").is_some_and(|p| std::env::split_paths(p).any(|d| d.join(program).is_file()));
-    if !found {
-        return None;
-    }
+    let program = match agent {
+        // 声かけに使うのと同じもの(`GARENNE_CODEX_BIN` か PATH)
+        Agent::Codex => crate::codex::find_codex()?,
+        Agent::Claude => {
+            let name = &crate::adapter::Adapter::of(agent).command[0];
+            std::env::split_paths(env.get("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())?
+        }
+    };
     let mut cmd = Command::new(program);
     cmd.env_clear().envs(env).current_dir(cwd);
     let got = match agent {
@@ -183,6 +196,9 @@ fn short(s: &str) -> String {
     crate::visible_line(s).chars().take(MAX_NAME).collect()
 }
 
+/// いま戻るところと見なす、過ぎた長さ
+const JUST_NOW: u64 = 5 * 60_000;
+
 /// `Jan 1, 2027 at 2pm (UTC)`・`Jan 1 at 2:59pm (UTC)`・`2:59pm (UTC)`。年や日が無ければ、`now` のあとで最初に来るもの
 fn utc_time(s: &str, now: u64) -> Option<u64> {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -222,7 +238,8 @@ fn utc_time(s: &str, now: u64) -> Option<u64> {
     }
     let ms = |mut t: libc::tm| u64::try_from(unsafe { libc::timegm(&mut t) }).ok().map(|s| s * 1000);
     let at = ms(t)?;
-    if at >= now || year_known {
+    // 分までしか書かれないので、いま戻るところのものは、少し前の時刻に見える
+    if at + JUST_NOW >= now || year_known {
         return Some(at);
     }
     if day.is_some() {
@@ -318,14 +335,21 @@ pub struct Spent {
     pub peak: u32,
 }
 
+/// 同じ回のうちの、丸めなどでの揺れと見なす下がり方。これより下がったら、早めに 0% に戻されたと見なす
+const WOBBLE: u32 = 5;
+
 /// 記録の行(古いものから)から、期間に増えた分を数える
 pub fn spent(lines: &[Line], within: impl Fn(u64) -> bool) -> Vec<Spent> {
-    let mut last: BTreeMap<(&str, &str), &UsageWindow> = BTreeMap::new();
+    // 枠ごとの、今の回でいちばん高かった割合と、戻る時刻(揺れて下がって上がった分を、二重に数えないように)
+    let mut round: BTreeMap<(&str, &str), (u32, Option<u64>)> = BTreeMap::new();
     let mut all: BTreeMap<(&str, &str), Spent> = BTreeMap::new();
     for l in lines {
         for w in &l.windows {
             let key = (l.agent.name(), w.name.as_str());
-            let before = last.insert(key, w);
+            let before = round.get(&key).copied();
+            let next = before.is_some_and(|(high, resets)| w.used + WOBBLE < high || later_round(resets, w.resets_ms));
+            let high = before.filter(|_| !next).map_or(0, |b| b.0);
+            round.insert(key, (high.max(w.used), w.resets_ms.or(before.and_then(|b| b.1))));
             if !within(l.at_ms) {
                 continue;
             }
@@ -336,15 +360,17 @@ pub fn spent(lines: &[Line], within: impl Fn(u64) -> bool) -> Vec<Spent> {
             });
             s.peak = s.peak.max(w.used);
             // はじめて見た割合は、いつ使った分か分からないので数えない
-            let Some(b) = before else { continue };
-            let next_round = match (b.resets_ms, w.resets_ms) {
-                (Some(b), Some(w)) => w > b + NEXT_ROUND,
-                _ => w.used < b.used,
-            };
-            s.spent += if next_round { w.used } else { w.used.saturating_sub(b.used) };
+            if before.is_some() {
+                s.spent += w.used.saturating_sub(high);
+            }
         }
     }
     all.into_values().collect()
+}
+
+/// 戻る時刻が `a` から `b` に変わったのは、次の回になったからか
+fn later_round(a: Option<u64>, b: Option<u64>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if b > a + NEXT_ROUND)
 }
 
 #[cfg(test)]
@@ -387,7 +413,9 @@ mod tests {
     fn a_time_without_a_day_is_the_next_one() {
         let day = 24 * HOUR;
         assert_eq!(utc_time("5:56am (UTC)", NOW), Some(NOW));
-        assert_eq!(utc_time("5:55am (UTC)", NOW), Some(NOW - 60_000 + day));
+        // 書かれるのは分までなので、秒の分だけ過ぎて見えるものは、翌日にしない
+        assert_eq!(utc_time("5:56am (UTC)", NOW + 20_000), Some(NOW));
+        assert_eq!(utc_time("5:46am (UTC)", NOW), Some(NOW - 600_000 + day));
         assert_eq!(utc_time("12am (UTC)", NOW), Some(NOW - 356 * 60_000 + day));
         // 年が過ぎていれば来年
         assert_eq!(utc_time("Dec 26 at 5:56am (UTC)", NOW), Some(NOW + 364 * day));
@@ -428,6 +456,9 @@ mod tests {
         assert!(u.take(line(5, 6, None)));
         assert!(u.all()[0].why.is_none());
         assert!(u.take(line(5 + HOUR, 6, None)), "変わらなくても、1時間ごとに残す");
+        let mut next = line(6 + HOUR, 6, None);
+        next.windows[0].resets_ms = Some(20 * HOUR);
+        assert!(u.take(next), "同じ割合でも、次の回なら残す");
     }
 
     #[test]
@@ -439,11 +470,13 @@ mod tests {
             why: None,
         };
         let (a, b) = (100 * HOUR, 268 * HOUR);
+        let early = [line(1, 80, a), line(2, 3, a)];
+        assert_eq!(spent(&early, |_| true)[0].spent, 3, "早めに戻されたら、戻ったあとの分から数える");
         // 同じ回の小さな揺れ(12 → 11)は、使ったと数えない
         let lines =
             [line(1, 10, a), line(2, 12, a), line(3, 11, a + 1000), line(4, 30, a), line(5, 4, b), line(6, 9, b)];
         let got = |from: u64| spent(&lines, |at| at >= from);
-        assert_eq!((got(0)[0].spent, got(0)[0].peak), (2 + 19 + 4 + 5, 30));
+        assert_eq!((got(0)[0].spent, got(0)[0].peak), (2 + 18 + 4 + 5, 30));
         assert_eq!((got(5)[0].spent, got(5)[0].peak), (4 + 5, 9));
         assert_eq!(got(7), []);
     }

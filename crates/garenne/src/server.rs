@@ -228,7 +228,11 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     let questions = crate::question::Questions::load(&data_dir)?;
     let tickets = crate::ticket::Tickets::load(&data_dir)?;
     let routines = crate::routine::Routines::load(&data_dir)?;
-    let usage = crate::usage::Usage::load(&data_dir)?;
+    // 聞かないなら、前の数字も出さない
+    let usage = match usage_poll_interval() {
+        Some(_) => crate::usage::Usage::load(&data_dir)?,
+        None => Default::default(),
+    };
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
