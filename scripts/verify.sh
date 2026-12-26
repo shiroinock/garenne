@@ -37,7 +37,7 @@ case "$*" in
 *schema*) echo '試しの偽物なので答えない' >&2; exit 1 ;;
 esac
 echo '試しの偽物'
-exec sleep 600
+exec sleep 86400
 EOF
   chmod +x "$g/bin/claude"
   cp "$g/bin/claude" "$g/bin/codex"
@@ -79,10 +79,10 @@ app() {
   echo "記録: $G/$mode.log  撮ったもの: $G/shots/$mode"
 }
 
-# PID が $1 のプロセスを止め、いなくなるのを待つ
+# PID が $1 のプロセスを止め、いなくなるのを待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)
 end() {
   kill "$1" 2>/dev/null || return 0
-  for ((i = 0; i < 50; i++)); do
+  for ((i = 0; i < 400; i++)); do
     kill -0 "$1" 2>/dev/null || return 0
     sleep 0.1
   done
