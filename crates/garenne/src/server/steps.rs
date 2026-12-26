@@ -26,16 +26,19 @@ pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
             // 印の付いたものは、流したものだと確かめられるので止める
             let (cmd, mark) = (p.cmd, p.mark.clone());
             let stop = move || crate::runner::stop_left(cmd, mark.as_deref(), false);
-            if !tokio::task::spawn_blocking(stop).await.unwrap_or(false) {
-                return Some("止めても終わらないプロセス".into());
+            let stuck = tokio::task::spawn_blocking(stop).await.unwrap_or_default();
+            if stuck.is_empty() {
+                let (pid, start) = p.cmd?;
+                if process_start(pid).is_some_and(|s| s != start) || !group_alive(pid) {
+                    // 同じ番号の別のプロセスがいるなら、元のグループはもう無い(残っているあいだは、番号が使い回されない)
+                    return None;
+                }
+                // 頭がいなくなり、印も読めない子だけが残ったものは、流したものだと確かめきれないので、止めずに聞く
+                format!("プロセスグループ {pid}。`ps -g {pid}` などで見て、要らなければ止める")
+            } else {
+                // 終わるのに時間がかかっているだけかもしれないので、時間まで試す
+                crate::runner::Left(stuck).to_string()
             }
-            let (pid, start) = p.cmd?;
-            if process_start(pid).is_some_and(|s| s != start) || !group_alive(pid) {
-                // 同じ番号の別のプロセスがいるなら、元のグループはもう無い(残っているあいだは、番号が使い回されない)
-                return None;
-            }
-            // 頭がいなくなり、印も読めない子だけが残ったものは、流したものだと確かめきれないので、止めずに聞く
-            format!("プロセスグループ {pid}。`ps -g {pid}` などで見て、要らなければ止める")
         };
         if tokio::time::Instant::now() >= until {
             return Some(left);
@@ -103,7 +106,8 @@ impl<'a> StepCtx<'a> {
         Ok(running(Some(&started), n).then_some((n, head)))
     }
 
-    /// `n` 番のコマンドを見張り役で流し、終わり方と、出力を読んだ `read` の結果を返す。やめられたら止める
+    /// `n` 番のコマンドを見張り役で流し、終わり方と、出力を読んだ `read` の結果を返す。やめられたら止める。
+    /// 止め切れないものが残ったら、そのわけを Err で返す
     async fn command<T: Send + 'static>(
         &self,
         n: u32,
@@ -146,7 +150,11 @@ impl<'a> StepCtx<'a> {
             );
             let got = read(&c.data_dir, &file);
             let _ = std::fs::remove_file(&file);
-            Ok((ended, got))
+            match ended {
+                // 終わったことにしない(流したコマンドの記録が残り、次に流す前に、もう一度確かめる)
+                Err(e) if e.is::<crate::runner::Left>() => Err(e),
+                ended => Ok((ended, got)),
+            }
         })
         .await?
     }
