@@ -28,7 +28,7 @@ pub(super) async fn watch_tasks(core: Arc<Core>, every: Duration) {
     loop {
         tokio::time::sleep(every).await;
         tell_askers(&core).await;
-        settle_tickets(&core).await;
+        settle_tickets(&core, false).await;
         // 人が画面で答えたのに、知らせる先がいなかったもの・読まれないまま相手がいなくなったものを知らせる
         // (終わったタスクのものは、窓口に)
         let answered = with_tasks(&core, |t| {

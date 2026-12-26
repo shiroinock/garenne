@@ -1,9 +1,11 @@
 //! チケットへの頼み:書く・直す・選ぶ・渡す・済ませる・渡す先を決める材料を集める。
 
 use super::*;
-use crate::ticket::{Assignee, ChangedFile, Held, LeadView, Leads, Move, OpenPr, State, Ticket, TicketAct, Tickets};
+use crate::ticket::{
+    Assignee, Cause, ChangedFile, Held, LeadView, Leads, Move, OpenPr, State, Ticket, TicketAct, Tickets,
+};
 
-async fn with_tickets<T: Send + 'static>(
+pub(super) async fn with_tickets<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Tickets) -> Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -11,15 +13,39 @@ async fn with_tickets<T: Send + 'static>(
     tokio::task::spawn_blocking(move || f(&mut c.tickets.lock().unwrap_or_else(|e| e.into_inner()))).await?
 }
 
+/// いま渡せるチケットの ID
+async fn ready_ids(core: &Arc<Core>) -> Result<Vec<String>> {
+    with_tickets(core, |t| Ok(t.ready().iter().map(|t| t.id.clone()).collect())).await
+}
+
 pub(super) async fn ticket_op(core: &Arc<Core>, act: TicketAct, from: Option<String>) -> Result<Response> {
-    let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
+    if matches!(act, TicketAct::List | TicketAct::Leads) {
+        return change(core, act, from.clone(), caller(core, &from).await?).await;
+    }
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
-    let _one = match act {
-        TicketAct::List | TicketAct::Leads => None,
-        _ => Some(core.giving.lock().await),
-    };
+    let _one = core.giving.lock().await;
     // 役は、待ったあとに見る(待つあいだに、窓口から外れたかもしれないので)
     let who = caller(core, &from).await?;
+    let cause = match act {
+        TicketAct::Add { .. } => Cause::Written,
+        TicketAct::Pick { .. } => Cause::Picked,
+        TicketAct::Edit { .. } => Cause::Edited,
+        _ => Cause::Unblocked,
+    };
+    let done = matches!(act, TicketAct::Done { .. });
+    // 人が自分で書いた・選んだものは、待っている場面なので、間を空けずに起こす
+    let now = who.human() && matches!(act, TicketAct::Add { .. } | TicketAct::Pick { .. });
+    let before = ready_ids(core).await?;
+    let res = change(core, act, from, who.clone()).await?;
+    // 窓口が自分で頼んだことでは、窓口を起こさない
+    if who.role() != Some(crate::session::Role::Desk) {
+        core.wake.note(&before, &ready_ids(core).await?, cause, now, done && !who.human());
+    }
+    Ok(res)
+}
+
+async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: access::Caller) -> Result<Response> {
+    let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
     match act {
         TicketAct::List => {
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
@@ -343,13 +369,17 @@ fn changed(dir: &Path, start: &str) -> Result<Vec<ChangedFile>> {
 
 /// 終わったタスクの担当のままのチケットを片付ける:そのチケットのために立てて、マージされた PR があるか完了と決めたタスク
 /// なら済み、ほか(取りやめた、あとから渡した、など)なら未着手に戻す
-pub(super) async fn settle_tickets(core: &Arc<Core>) {
+/// `closed` は、窓口でない誰かか本体がタスクを片付けたところか(枠が空いたので、渡せるチケットがあれば窓口を起こす)
+pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
     let settle = async {
         let held = with_tickets(core, |t| {
             let held = |t: &&Ticket| t.assignee().map(|a| (t.id.clone(), a.task.clone(), a.added));
             Ok(t.all().iter().filter_map(held).collect::<Vec<_>>())
         })
         .await?;
+        let before = ready_ids(core).await?;
+        // 取りやめて戻ったもの。これだけでは起こさない(やめたばかりの作業を、また勧めないように)
+        let mut returned = Vec::new();
         for (id, task, added) in held {
             let tk = task.clone();
             let Some(t) = with_tasks(core, move |t| Ok(t.get(&tk).filter(|t| t.closed).cloned())).await? else {
@@ -358,6 +388,9 @@ pub(super) async fn settle_tickets(core: &Arc<Core>) {
             // あとから渡したものは、マージされた PR が渡す前の仕事のものかもしれないので、伝えられていなければ済みにしない
             let finished = !added && (t.done || t.prs.iter().any(|p| p.state == crate::task::PrState::Merged));
             let to = if finished { State::Done } else { State::Todo };
+            if !finished {
+                returned.push(id.clone());
+            }
             let why = format!("タスク {task} が終わった({})", t.closed_reason.as_deref().unwrap_or("-"));
             let m = moved(to, &Some(crate::TASK_SENDER.into()), Some(why), None);
             with_tickets(core, move |ts| {
@@ -368,6 +401,11 @@ pub(super) async fn settle_tickets(core: &Arc<Core>) {
                 Ok(())
             })
             .await?;
+        }
+        if closed {
+            let mut ready = ready_ids(core).await?;
+            ready.retain(|id| !returned.contains(id));
+            core.wake.note(&before, &ready, Cause::Unblocked, false, true);
         }
         anyhow::Ok(())
     };

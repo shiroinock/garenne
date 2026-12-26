@@ -118,10 +118,32 @@ impl Store {
     /// `answer` は、人が画面で答えた質問の ID(本体が付ける)。同じ質問の答えがもうあれば、足さない(知らせたことを
     /// 書く前に本体が落ちて、知らせ直したもの)
     pub fn notify(&mut self, to: &str, from: &str, kind: Kind, body: String, answer: Option<String>) -> Result<Status> {
-        let b = self.inbox(to)?;
-        if answer.is_some() && b.notices.iter().any(|n| n.answer == answer) {
+        if answer.is_some() && self.inbox(to)?.notices.iter().any(|n| n.answer == answer) {
             return self.status(to);
         }
+        self.put(to, from, kind, body, answer, false)
+    }
+
+    /// 窓口 `to` を起こす知らせを置く
+    pub fn wake(&mut self, to: &str, from: &str, body: String) -> Result<Status> {
+        self.put(to, from, Kind::Info, body, None, true)
+    }
+
+    /// 窓口を起こす知らせで、まだ中身を渡しても読んでもいないものがあるか
+    pub fn wake_waiting(&mut self, session: &str) -> Result<bool> {
+        Ok(self.peek_unread(session)?.0.iter().any(|n| n.wake))
+    }
+
+    fn put(
+        &mut self,
+        to: &str,
+        from: &str,
+        kind: Kind,
+        body: String,
+        answer: Option<String>,
+        wake: bool,
+    ) -> Result<Status> {
+        let b = self.inbox(to)?;
         let n = Notice {
             seq: b.notices.len() as u64,
             from: from.to_string(),
@@ -129,6 +151,7 @@ impl Store {
             body,
             at_ms: now_ms(),
             answer,
+            wake,
             cut: false,
         };
         self.write(to, Event::Notice(n.clone()))?;
@@ -136,13 +159,14 @@ impl Store {
         self.status(to)
     }
 
-    /// 済んでいない知らせを返す。済んだことにはしない(画面が見せるため)。もう窓口に中身を渡した答えには、印を付けない
+    /// 済んでいない知らせを返す。済んだことにはしない(画面が見せるため)。もう窓口に中身を渡したものには、印を付けない
     /// (mod が渡し直さないように)
     pub fn peek_unread(&mut self, session: &str) -> Result<(Vec<Notice>, Status)> {
         let b = self.inbox(session)?;
         let mut out = b.unread();
         for n in out.iter_mut().filter(|n| b.shown.contains(&n.seq)) {
             n.answer = None;
+            n.wake = false;
         }
         Ok((out, self.status(session)?))
     }

@@ -373,6 +373,10 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub answer: Option<String>,
+    /// 窓口を起こす知らせ(渡せるチケットがある)。付けるのは本体だけで、文も本体が作る。mod が、窓口に中身を渡す
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub wake: bool,
     /// 本文を途中で切った(`garenne inbox --peek --max-bytes` の出力だけ)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]

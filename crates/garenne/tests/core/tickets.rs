@@ -190,3 +190,99 @@ fn a_cleaned_up_task_settles_its_tickets() {
     ok(&l.cli(&["task", "clean", &td]));
     assert_eq!((&ticket(&l, &d)["state"], &ticket(&l, &e)["state"]), (&"done".into(), &"todo".into()));
 }
+
+#[test]
+fn ready_tickets_wake_the_desk_without_nagging() {
+    let l = Launcher::with_env(&[("GARENNE_WAKE_GATHER_MS", "400"), ("GARENNE_WAKE_GAP_MS", "3000")]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let add = |who: Option<&str>, args: &[&str]| {
+        ok(&l.cli_as(who, &[&["ticket", "add", "--cwd", repo], args].concat())).trim().to_string()
+    };
+    let wakes = || unread(&l, &desk).into_iter().filter(|n| n["wake"] == true).collect::<Vec<_>>();
+    // mod が渡し終えたことにする
+    let hand_over = || {
+        let seq = wakes()[0]["seq"].to_string();
+        ok(&l.cli_as(Some(&desk), &["inbox", "--shown", &seq]));
+        ok(&l.cli_as(Some(&desk), &["inbox", "--given", &seq]));
+    };
+    let quiet = || {
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(wakes().is_empty(), "{:?}", wakes());
+    };
+
+    // 窓口が自分で書いたものと、候補では起こさない
+    let a = add(Some(&desk), &["Alpha"]);
+    let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let c = add(Some(&imp), &["秘密の題"]);
+    quiet();
+    // 人が続けて書いたものは、まとめて1度だけ知らせる。題は入れない
+    let b = add(None, &["Beta", "--after", &a]);
+    let d = add(None, &["Delta"]);
+    until(&l, "起こさない", || !wakes().is_empty());
+    let w = wakes();
+    let body = w[0]["body"].as_str().unwrap();
+    assert_eq!((w.len(), &w[0]["from"]), (1, &"garenne:task".into()));
+    assert!(body.contains("2 件") && body.contains(&a) && body.contains(&d) && !body.contains("Delta"), "{body}");
+    assert!(!body.contains(&b) && !body.contains(&c), "{body}");
+    // まだ渡していない知らせがあれば、足さない。渡し終えても、同じチケットでは起こさない
+    let e = add(None, &["Epsilon"]);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(wakes().len(), 1);
+    hand_over();
+    quiet();
+
+    // 人が選んだものは、間を空けずに起こす
+    ok(&l.cli(&["ticket", "pick", &c]));
+    until(&l, "起こさない", || !wakes().is_empty());
+    let first = Instant::now();
+    assert!(wakes()[0]["body"].as_str().unwrap().contains(&e));
+    hand_over();
+    // リードが済ませて、先に済ませるものを待っていたチケットが渡せるようになったら、間を空けて起こす
+    let task = ok(&l.cli_as(Some(&desk), &["ticket", "start", &a, "--why", "x"])).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ok(&l.cli_as(Some(&lead), &["ticket", "done", &a]));
+    until(&l, "起こさない", || !wakes().is_empty());
+    assert!(first.elapsed() > Duration::from_millis(2500), "{:?}", first.elapsed());
+    assert!(wakes()[0]["body"].as_str().unwrap().contains(&b));
+    hand_over();
+    // 窓口が自分で片付けて、取りやめで戻ったものでは起こさない。ほかが片付けて枠が空いたら起こす
+    let clean = |who: Option<&str>, t: &str| {
+        ok(&l.cli(&["task", "pr", "plan", "--task", t, "やめる PR"]));
+        ok(&l.cli(&["task", "pr", "drop", "--task", t, "1"]));
+        ok(&l.cli_as(who, &["task", "clean", t]));
+    };
+    let other = ok(&l.cli_as(Some(&desk), &["ticket", "start", &d, "--why", "x"])).trim().to_string();
+    clean(Some(&desk), &other);
+    assert_eq!(ticket(&l, &d)["state"], "todo");
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(wakes().is_empty(), "{:?}", wakes());
+    clean(None, &task);
+    until(&l, "起こさない", || !wakes().is_empty());
+    // ほかに渡せるものが無ければ、誰が片付けても、取りやめで戻ったものだけでは起こさない
+    hand_over();
+    let last = ok(&l.cli_as(Some(&desk), &["ticket", "start", &d, "--why", "x"])).trim().to_string();
+    for t in [&b, &c, &e] {
+        ok(&l.cli(&["ticket", "cancel", t]));
+    }
+    clean(None, &last);
+    assert_eq!(ticket(&l, &d)["state"], "todo");
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(wakes().is_empty(), "{:?}", wakes());
+    // 起こした回数ときっかけが残る
+    let log = std::fs::read_to_string(dir.join("data/tickets.jsonl")).unwrap();
+    let woke: Vec<Value> =
+        log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|v: &Value| v["t"] == "woke").collect();
+    let causes: Vec<&Value> = woke.iter().map(|w| &w["causes"]).collect();
+    assert_eq!(
+        causes,
+        [
+            &serde_json::json!(["written"]),
+            &serde_json::json!(["picked"]),
+            &serde_json::json!(["unblocked", "freed"]),
+            &serde_json::json!(["freed"])
+        ]
+    );
+}
