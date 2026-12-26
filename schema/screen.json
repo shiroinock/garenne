@@ -154,7 +154,12 @@
         },
         {
           "const": "command",
-          "description": "本体がコマンドを流している",
+          "description": "本体がコマンドかレビューを流している",
+          "type": "string"
+        },
+        {
+          "const": "judging",
+          "description": "レビューの指摘の、採用か却下を待っている",
           "type": "string"
         },
         {

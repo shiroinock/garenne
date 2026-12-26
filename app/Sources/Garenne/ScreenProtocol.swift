@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 4
+let screenRevision: UInt32 = 5
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -66,8 +66,10 @@ enum FlowState: String, Codable, Equatable, Sendable, CaseIterable {
     case ready
     /// エージェントが段を終えるのを待っている
     case agent
-    /// 本体がコマンドを流している
+    /// 本体がコマンドかレビューを流している
     case command
+    /// レビューの指摘の、採用か却下を待っている
+    case judging
     /// 止まって、答えを待っている
     case asking
 }

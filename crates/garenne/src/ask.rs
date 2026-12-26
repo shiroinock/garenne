@@ -168,6 +168,10 @@ impl TaskRec {
                     choice("stop", "ワークフローをやめる", None),
                 ],
             );
+            if *limit {
+                a.choices
+                    .insert(1, choice("proceed", "このまま進める(今の commit で、この段を済んだことにする)", None));
+            }
             // 上限まで落ちたものを続けるかは、人が決める(エージェントが自分で上限を延ばさないように)
             a.human = *limit;
             out.push(a);

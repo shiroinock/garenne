@@ -369,6 +369,7 @@ struct TaskRow: View {
         case .ready: "段 \(f.step) をこれから始める"
         case .agent: "段 \(f.step) の番"
         case .command: "段 \(f.step) を実行中"
+        case .judging: "段 \(f.step) の指摘の判定を待っている"
         case .asking: "段 \(f.step) で止まっている"
         }
     }

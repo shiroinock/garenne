@@ -133,6 +133,7 @@ fn reply_act(t: &crate::task::TaskRec, ask: &str, choice: &str, text: Option<Str
         ("discard", _) => TaskAct::Discard,
         ("keep", _) => TaskAct::Keep,
         ("retry", _) => TaskAct::FlowRetry,
+        ("proceed", _) => TaskAct::FlowProceed,
         ("stop", _) => TaskAct::FlowStop,
         _ => bail!("答え方の分からないもの: {ask} {choice}"),
     })
@@ -300,9 +301,9 @@ async fn task_act_as(
     // GitHub・git・鍵を待つあいだに、呼び手の役が外されたかもしれないので、変える前に確かめ直す
     recheck_caller(core, &from, id).await?;
     let screen = who.screen;
-    let flow =
-        matches!(act, TaskAct::FlowStart { .. } | TaskAct::FlowDone { .. } | TaskAct::FlowRetry | TaskAct::FlowStop);
+    let flow = act.is_flow();
     let rec = match act {
+        act if flow => flow_act(core, &t, act, &from, who).await,
         TaskAct::Plan { title } => {
             let title = check_title(&title, "PR の題")?;
             with_tasks(core, move |t| t.plan(&id2, &title)).await
@@ -335,11 +336,8 @@ async fn task_act_as(
             recheck_caller(core, &from, id).await?;
             with_tasks(core, move |t| t.discard(&id2, &digest, who)).await
         }
-        TaskAct::FlowStart { .. } | TaskAct::FlowDone { .. } | TaskAct::FlowRetry | TaskAct::FlowStop => {
-            flow_act(core, &t, act, &from, who).await
-        }
         TaskAct::Keep => with_tasks(core, move |t| t.keep(&id2, who)).await,
-        TaskAct::Refresh | TaskAct::Clean | TaskAct::Reply { .. } => unreachable!(),
+        _ => unreachable!(),
     }?;
     drop(slots);
     // 次の段の番より先に、人の答えを知らせる(ひとことを読んでから始められるように)

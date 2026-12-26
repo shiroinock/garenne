@@ -5,7 +5,8 @@
 //! 変わっても、済んだことの意味は変わらない。定義そのものも、始めたときの中身を記録に写して持つ(途中で定義の
 //! ファイルを書き換えても、進めている途中の手順は変わらない)。
 
-use crate::workflow::{Back, Script, StepKind, Workflow};
+use crate::review::{Finding, Severity};
+use crate::workflow::{Back, OnLimit, Script, StepKind, Tier, Workflow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -20,6 +21,10 @@ pub struct Flow {
     /// 段ごとの落ちた回数(上限まで落ちたあとに、人が続けると決めたら、その段は 0 に戻す)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub failures: BTreeMap<String, u32>,
+    /// レビューの段ごとの、終わりまで流した回数(上限のあとに、人がもう1回と決めたら1つ戻し、このまま進めると決めたら
+    /// 0 に戻す)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rounds: BTreeMap<String, u32>,
     /// 前のワークフローまでに使った番号(番号はタスクの中で通しにする。始め直したあとに遅れて届いた `flow done` が、
     /// 新しい回を終わらせないように)
     #[serde(default)]
@@ -49,6 +54,8 @@ pub enum FlowStatus {
     Ready,
     /// 今の段を動かしている(`run` は動かした番号)
     Running { run: u32 },
+    /// レビューの重い指摘を、採用するか却下するかの判定を待っている(`run` はレビューの番号)
+    Judging { run: u32, told: bool },
     /// 止まって、答えを待っている
     Asking {
         reason: String,
@@ -72,6 +79,101 @@ pub enum RunResult {
     Interrupted,
     /// 流しているあいだに worktree が変わったので、どの commit で通った・落ちたとも言えない
     Void,
+    /// 上限まで流したあとなので、流さずに通した(`on_limit = "pass"`)
+    Skipped,
+    /// 上限のあと、人がこのまま進めると決めた(通ったのではない。効くのは、記録した commit だけ)
+    Waived,
+}
+
+/// レビューの答えと、リードの判定
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Review {
+    /// 見せたエージェントとモデル(モデルが無ければ、CLI の既定)
+    pub agent: crate::session::Agent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 方針から決めた重さ
+    pub tier: String,
+    /// 見た観点
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aspects: Vec<String>,
+    /// 指摘。1 から数えた番号で指す
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub judgements: Vec<Judgement>,
+}
+
+/// 指摘1つへの判定
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Judgement {
+    pub finding: u32,
+    pub accept: bool,
+    /// 却下なら必ずある
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl Review {
+    /// 指摘と番号
+    pub fn numbered(&self) -> impl Iterator<Item = (u32, &Finding)> {
+        (1..).zip(&self.findings)
+    }
+
+    fn accepted(&self, n: u32) -> bool {
+        self.judgements.iter().any(|j| j.finding == n && j.accept)
+    }
+
+    /// 採用した重い指摘
+    pub fn accepted_important(&self) -> impl Iterator<Item = (u32, &Finding)> {
+        self.numbered().filter(|(n, f)| f.severity == Severity::Important && self.accepted(*n))
+    }
+
+    /// 判定が使えるか:重い指摘の全部に1つずつあり、却下には理由がある
+    pub fn check(&self, all: &[Judgement]) -> anyhow::Result<()> {
+        let mut seen = std::collections::BTreeSet::new();
+        for j in all {
+            if j.finding == 0 || j.finding as usize > self.findings.len() {
+                anyhow::bail!("指摘 {} は無い(1 から {} まで)", j.finding, self.findings.len());
+            }
+            if !seen.insert(j.finding) {
+                anyhow::bail!("指摘 {} の判定が2つある", j.finding);
+            }
+            if !j.accept && j.reason.as_deref().is_none_or(|r| r.trim().is_empty()) {
+                anyhow::bail!("指摘 {} を却下する理由を書く(--reject \"{}:理由\")", j.finding, j.finding);
+            }
+        }
+        let left: Vec<String> = self
+            .numbered()
+            .filter(|(n, f)| f.severity == Severity::Important && !seen.contains(n))
+            .map(|(n, _)| n.to_string())
+            .collect();
+        if !left.is_empty() {
+            anyhow::bail!("重い指摘 {} の判定が無い", left.join("・"));
+        }
+        Ok(())
+    }
+
+    /// 指摘を並べた文
+    pub fn list<'a>(&self, findings: impl Iterator<Item = (u32, &'a Finding)>) -> String {
+        let mut s = String::new();
+        for (n, f) in findings {
+            let weight = match f.severity {
+                Severity::Important => "重い",
+                Severity::Nit => "nit",
+            };
+            let line = f.line.map(|l| format!(":{l}")).unwrap_or_default();
+            s.push_str(&format!("{n}. [{weight}] {}{line} {}\n   場面: {}\n", f.file, f.summary, f.scenario));
+            if let Some(a) = f.aspect.and_then(|a| self.aspects.get(a as usize - 1)) {
+                s.push_str(&format!("   観点: {a}\n"));
+            }
+            if let Some(j) = self.judgements.iter().find(|j| j.finding == n) {
+                let why = j.reason.as_deref().map(|r| format!("({r})")).unwrap_or_default();
+                s.push_str(&format!("   判定: {}{why}\n", if j.accept { "採用" } else { "却下" }));
+            }
+        }
+        s
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93,6 +195,8 @@ pub struct StepRun {
     pub output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
 }
 
 /// 流したコマンドのプロセス(PID と、立った時刻)
@@ -153,9 +257,35 @@ pub enum FlowEvent {
         note: Option<String>,
         next: Next,
     },
+    /// レビューの答えが返った。`next` が無ければ、リードの判定を待つ
+    Reviewed {
+        n: u32,
+        review: Review,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<Next>,
+    },
+    /// リードが、`n` 番のレビューの指摘を判定した
+    Judged {
+        n: u32,
+        judgements: Vec<Judgement>,
+        next: Next,
+    },
+    /// 今の段を流さずに進めた(`result` は Skipped か Waived)
+    Passed {
+        n: u32,
+        result: RunResult,
+        head: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        next: Next,
+    },
     /// 段を動かす前に、聞くことができた
     Asked {
         reason: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        limit: bool,
     },
     /// 段の番・聞くこと・済んだことを、`to` に知らせた
     Told {
@@ -178,6 +308,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             at: first,
             status: FlowStatus::Ready,
             failures: BTreeMap::new(),
+            rounds: BTreeMap::new(),
             base,
             proc,
             cut: 0,
@@ -196,6 +327,19 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             f.cut += 1;
         }
     };
+    let go = |f: &mut Flow, next: Next| {
+        f.status = match next {
+            Next::Step { step } => {
+                f.at = step;
+                FlowStatus::Ready
+            }
+            Next::Ask { reason, limit } => {
+                f.asked += 1;
+                FlowStatus::Asking { reason, limit, told: false }
+            }
+            Next::Finish => FlowStatus::Done { told: false },
+        }
+    };
     match ev {
         FlowEvent::Started { .. } => {}
         FlowEvent::Run { n, head, to } => {
@@ -211,6 +355,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 exit: None,
                 output: None,
                 note: None,
+                review: None,
             });
             f.status = FlowStatus::Running { run: n };
         }
@@ -232,26 +377,65 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             if result == RunResult::Failed {
                 *f.failures.entry(f.at.clone()).or_default() += 1;
             }
-            f.status = match next {
-                Next::Step { step } => {
-                    f.at = step;
-                    FlowStatus::Ready
-                }
-                Next::Ask { reason, limit } => {
-                    f.asked += 1;
-                    FlowStatus::Asking { reason, limit, told: false }
-                }
-                Next::Finish => FlowStatus::Done { told: false },
-            };
+            go(f, next);
         }
-        FlowEvent::Asked { reason } => {
+        FlowEvent::Reviewed { n, review, output, next } => {
+            if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
+                r.ended_ms = Some(at_ms);
+                r.review = Some(review);
+                r.output = output;
+                // 重い指摘があれば、通ったか落ちたかは判定で決まる
+                r.result = next.is_some().then_some(RunResult::Passed);
+            }
+            f.proc = None;
+            f.cut = 0;
+            *f.rounds.entry(f.at.clone()).or_default() += 1;
+            match next {
+                Some(next) => go(f, next),
+                None => f.status = FlowStatus::Judging { run: n, told: false },
+            }
+        }
+        FlowEvent::Judged { n, judgements, next } => {
+            if let Some(r) = f.runs.iter_mut().find(|r| r.n == n)
+                && let Some(review) = &mut r.review
+            {
+                review.judgements = judgements;
+                let bad = review.accepted_important().next().is_some();
+                r.result = Some(if bad { RunResult::Failed } else { RunResult::Passed });
+            }
+            go(f, next);
+        }
+        FlowEvent::Passed { n, result, head, note, next } => {
+            if result == RunResult::Waived {
+                // 決めたのは今の head のことなので、直したあとにまた来たら、初めから数える
+                f.failures.remove(&f.at);
+                f.rounds.remove(&f.at);
+            }
+            f.runs.push(StepRun {
+                n,
+                step: f.at.clone(),
+                head,
+                started_ms: at_ms,
+                ended_ms: Some(at_ms),
+                result: Some(result),
+                exit: None,
+                output: None,
+                note,
+                review: None,
+            });
+            f.cut = 0;
+            go(f, next);
+        }
+        FlowEvent::Asked { reason, limit } => {
             interrupt(f);
             f.asked += 1;
-            f.status = FlowStatus::Asking { reason, limit: false, told: false };
+            f.status = FlowStatus::Asking { reason, limit, told: false };
         }
         FlowEvent::Told { to } => {
             f.told_to = Some(to);
-            if let FlowStatus::Asking { told, .. } | FlowStatus::Done { told } = &mut f.status {
+            if let FlowStatus::Asking { told, .. } | FlowStatus::Judging { told, .. } | FlowStatus::Done { told } =
+                &mut f.status
+            {
                 *told = true;
             }
         }
@@ -259,6 +443,10 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             // コミットし忘れなどで止まったものは、直してやり直しても数えたままにする(気付かないうちに上限が延びないように)
             if matches!(f.status, FlowStatus::Asking { limit: true, .. }) {
                 f.failures.remove(&f.at);
+                // レビューは、もう1回だけ流す
+                if let Some(r) = f.rounds.get_mut(&f.at) {
+                    *r = r.saturating_sub(1);
+                }
             }
             f.cut = 0;
             f.status = FlowStatus::Ready;
@@ -280,10 +468,36 @@ pub enum Action {
     Agent,
     /// コマンドを流す
     Script(Vec<String>),
-    /// 止まったこと・済んだことを知らせる
+    /// レビューを流す
+    Review(ReviewStep),
+    /// 上限まで流したレビューを、流さずに通す
+    Skip,
+    /// 判定してほしいこと・止まったこと・済んだことを知らせる
     Tell,
-    /// 進めない(聞く)
-    Ask(String),
+    /// 進めない(聞く)。`limit` は、上限に達したので人が決めるもの
+    Ask { reason: String, limit: bool },
+}
+
+fn ask(reason: String) -> Action {
+    Action::Ask { reason, limit: false }
+}
+
+/// 流すレビューの段
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewStep {
+    pub tier: Tier,
+    /// 実装と別のエージェントに見せるときの、実装の役と重さ(戻り先の段のもの)
+    pub other_than: Option<(crate::session::Role, Tier)>,
+}
+
+/// 知らせに載せる長さに切る(載らない分は `flow log` で見せる)
+pub fn cut(s: String) -> String {
+    const MAX: usize = 60_000;
+    if s.len() <= MAX {
+        return s;
+    }
+    let end = (0..=MAX).rev().find(|i| s.is_char_boundary(*i)).unwrap_or(0);
+    format!("{}\n(長いので切った。残りは `garenne task flow log` で見る)\n", &s[..end])
 }
 
 impl Flow {
@@ -309,12 +523,20 @@ impl Flow {
     pub fn log_hint(&self, id: &str) -> String {
         use RunResult::{Failed, Void};
         match self.runs.iter().rev().find(|r| r.result.is_some()) {
+            Some(StepRun { review: Some(review), step, n, .. }) => {
+                let list = cut(review.list(review.accepted_important()));
+                if list.is_empty() {
+                    return String::new();
+                }
+                format!(
+                    "段 {step} のレビュー({n} 番)で、採用した重い指摘:\n{list}全部の指摘は `garenne task flow log {n} --task {id}` で見る。"
+                )
+            }
             Some(r) if r.result == Some(Failed) || (r.result == Some(Void) && r.exit != Some(0)) => {
                 let why = r.exit.map(|c| format!("終了コード {c}")).or(r.note.clone()).unwrap_or_default();
-                format!(
-                    "前に流した段 {} が落ちた({why})。出力は `garenne task flow log {} --task {id}` で見る。",
-                    r.step, r.n
-                )
+                let log =
+                    r.output.as_ref().map(|_| format!("出力は `garenne task flow log {} --task {id}` で見る。", r.n));
+                format!("前に流した段 {} が落ちた({why})。{}", r.step, log.unwrap_or_default())
             }
             _ => String::new(),
         }
@@ -323,7 +545,7 @@ impl Flow {
     /// 知らせた相手が動くのを待っている(エージェントの段か、聞いたことの答え)
     pub fn waiting(&self) -> bool {
         match self.status {
-            FlowStatus::Asking { told, .. } => told,
+            FlowStatus::Asking { told, .. } | FlowStatus::Judging { told, .. } => told,
             FlowStatus::Running { .. } => self.agent().is_some(),
             _ => false,
         }
@@ -332,32 +554,87 @@ impl Flow {
     /// 次にすること。待つだけなら None
     pub fn action(&self) -> Option<Action> {
         match &self.status {
-            FlowStatus::Asking { told: false, .. } | FlowStatus::Done { told: false } => return Some(Action::Tell),
-            FlowStatus::Asking { .. } | FlowStatus::Done { .. } | FlowStatus::Stopped => return None,
+            FlowStatus::Asking { told: false, .. }
+            | FlowStatus::Judging { told: false, .. }
+            | FlowStatus::Done { told: false } => return Some(Action::Tell),
+            FlowStatus::Asking { .. } | FlowStatus::Judging { .. } | FlowStatus::Done { .. } | FlowStatus::Stopped => {
+                return None;
+            }
             FlowStatus::Ready | FlowStatus::Running { .. } => {}
         }
         let wf = match crate::workflow::parse(&self.def) {
             Ok(w) => w,
-            Err(e) => return Some(Action::Ask(format!("始めたときの定義を、今の garenne では使えない: {e:#}"))),
+            Err(e) => return Some(ask(format!("始めたときの定義を、今の garenne では使えない: {e:#}"))),
         };
         let Some(step) = wf.steps.iter().find(|s| s.id == self.at) else {
-            return Some(Action::Ask(format!("定義に段 {} が無い", self.at)));
+            return Some(ask(format!("定義に段 {} が無い", self.at)));
         };
         match &step.kind {
             // 始めてあれば、`flow done` を待つ(本体を立て直しても、エージェントは持ち手の中で動き続けている)
             StepKind::Agent { .. } => (self.status == FlowStatus::Ready).then_some(Action::Agent),
             // 動かしている印が残っていれば、前の本体が流していたもの。流し直すが、続けて途切れるなら聞く
-            StepKind::Script { script: Script::Run(_), .. }
+            StepKind::Script { script: Script::Run(_), .. } | StepKind::Review { .. }
                 if matches!(self.status, FlowStatus::Running { .. }) && self.cut + 1 >= MAX_CUT =>
             {
-                Some(Action::Ask(format!(
+                Some(ask(format!(
                     "段 {} を流しているあいだに、本体が続けて {MAX_CUT} 回止まった(段のコマンドが本体を止めていないか)",
                     self.at
                 )))
             }
             StepKind::Script { script: Script::Run(argv), .. } => Some(Action::Script(argv.clone())),
-            _ => Some(Action::Ask(format!("段 {} の種類は、まだ動かせない", self.at))),
+            StepKind::Review { max_rounds, on_limit, .. } if self.rounds_done() >= *max_rounds => {
+                Some(match on_limit {
+                    OnLimit::Pass => Action::Skip,
+                    OnLimit::Ask => Action::Ask {
+                        reason: format!("段 {} のレビューを、もう {max_rounds} 回流した", self.at),
+                        limit: true,
+                    },
+                })
+            }
+            StepKind::Review { tier, other_agent, on_fail, .. } => {
+                let made = wf.steps.iter().find(|s| s.id == *on_fail).and_then(|s| match s.kind {
+                    StepKind::Agent { role, tier } => Some((role, tier)),
+                    _ => None,
+                });
+                Some(Action::Review(ReviewStep { tier: *tier, other_than: made.filter(|_| *other_agent) }))
+            }
+            _ => Some(ask(format!("段 {} の種類は、まだ動かせない", self.at))),
         }
+    }
+
+    /// 今の段のレビューを、終わりまで流した回数
+    fn rounds_done(&self) -> u32 {
+        self.rounds.get(&self.at).copied().unwrap_or(0)
+    }
+
+    /// 重い指摘を採用したあとの行き先:直しに戻る。上限なら人に聞く
+    pub fn after_accepting(&self, wf: &Workflow) -> Next {
+        match wf.steps.iter().find(|s| s.id == self.at).map(|s| &s.kind) {
+            Some(StepKind::Review { on_fail, max_rounds, on_limit, .. }) => {
+                let done = self.rounds_done();
+                if *on_limit == OnLimit::Ask && done >= *max_rounds {
+                    let reason = format!("段 {} のレビューを {done} 回流しても、採用した重い指摘が残った", self.at);
+                    return Next::Ask { reason, limit: true };
+                }
+                Next::Step { step: on_fail.clone() }
+            }
+            _ => Next::Ask { reason: format!("定義の段 {} が、レビューでない", self.at), limit: false },
+        }
+    }
+
+    /// 判定を待っているレビュー
+    pub fn judging(&self) -> Option<(u32, &Review)> {
+        let FlowStatus::Judging { run, .. } = self.status else { return None };
+        Some((run, self.runs.iter().find(|r| r.n == run)?.review.as_ref()?))
+    }
+
+    /// 今の段のレビューで、これまでに判定した指摘(判定した順。次のレビューに渡す)
+    pub fn judged(&self) -> Vec<(&Finding, &Judgement)> {
+        let reviews = self.runs.iter().filter(|r| r.step == self.at).filter_map(|r| r.review.as_ref());
+        reviews
+            .flat_map(|v| v.judgements.iter().map(move |j| (v, j)))
+            .filter_map(|(v, j)| Some((v.findings.get(j.finding as usize - 1)?, j)))
+            .collect()
     }
 
     /// 今の段が終わったあとの行き先
@@ -388,7 +665,12 @@ impl Flow {
 pub fn unsupported(wf: &Workflow) -> Vec<&str> {
     wf.steps
         .iter()
-        .filter(|s| !matches!(s.kind, StepKind::Agent { .. } | StepKind::Script { script: Script::Run(_), .. }))
+        .filter(|s| {
+            !matches!(
+                s.kind,
+                StepKind::Agent { .. } | StepKind::Review { .. } | StepKind::Script { script: Script::Run(_), .. }
+            )
+        })
         .map(|s| s.id.as_str())
         .collect()
 }
@@ -485,11 +767,11 @@ mod tests {
         let mut t = started();
         t.end(true);
         t.end(false);
-        t.ev(FlowEvent::Asked { reason: "コミットしていない".into() });
+        t.ev(FlowEvent::Asked { reason: "コミットしていない".into(), limit: false });
         t.ev(FlowEvent::Retried);
         assert_eq!(t.f().failures.get("test"), Some(&1));
         // 流し直さずに聞くときも、動かしているままに見せない
-        s.ev(FlowEvent::Asked { reason: "x".into() });
+        s.ev(FlowEvent::Asked { reason: "x".into(), limit: false });
         assert_eq!(s.f().runs[2].result, Some(RunResult::Interrupted));
     }
 
@@ -502,8 +784,8 @@ mod tests {
             assert!(matches!(s.f().action(), Some(Action::Script(_))));
         }
         s.run();
-        let Some(Action::Ask(reason)) = s.f().action() else { panic!("{:?}", s.f().action()) };
-        s.ev(FlowEvent::Asked { reason });
+        let Some(Action::Ask { reason, limit }) = s.f().action() else { panic!("{:?}", s.f().action()) };
+        s.ev(FlowEvent::Asked { reason, limit });
         // やり直しを頼まれたら、数え直す
         s.ev(FlowEvent::Retried);
         s.run();
@@ -528,6 +810,130 @@ mod tests {
     fn a_definition_that_no_longer_reads_asks() {
         let mut s = Sim(None);
         s.ev(FlowEvent::Started { name: "x".into(), def: "nai".into(), first: "a".into() });
-        assert!(matches!(s.f().action(), Some(Action::Ask(_))));
+        assert!(matches!(s.f().action(), Some(Action::Ask { .. })));
+    }
+
+    const REVIEW: &str = "description = \"x\"\n\
+        [[step]]\nid = \"impl\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n\
+        [[step]]\nid = \"eye\"\nkind = \"review\"\ntier = \"light\"\nother_agent = true\non_fail = \"impl\"\n\
+        max_rounds = 1\non_limit = \"pass\"\n\
+        [[step]]\nid = \"rev\"\nkind = \"review\"\ntier = \"heavy\"\non_fail = \"impl\"\nmax_rounds = 2\n";
+
+    fn review(important: usize) -> Review {
+        let f = |severity| Finding {
+            severity,
+            file: "a.rs".into(),
+            line: Some(1),
+            summary: "s".into(),
+            scenario: "c".into(),
+            aspect: None,
+        };
+        let mut findings = vec![f(Severity::Important); important];
+        findings.push(f(Severity::Nit));
+        Review {
+            agent: crate::session::Agent::Claude,
+            model: None,
+            tier: "heavy".into(),
+            aspects: Vec::new(),
+            findings,
+            judgements: Vec::new(),
+        }
+    }
+
+    /// 重い指摘を1つ返し、採用するか却下する
+    fn round(s: &mut Sim, accept: bool) {
+        assert!(matches!(s.f().action(), Some(Action::Review(_))), "{:?}", s.f().action());
+        let n = s.run();
+        s.ev(FlowEvent::Reviewed { n, review: review(1), output: None, next: None });
+        assert_eq!((s.f().action(), s.f().waiting()), (Some(Action::Tell), false));
+        s.ev(FlowEvent::Told { to: "x".into() });
+        // 判定を待つあいだは、本体が落ちても流し直さない
+        assert_eq!((s.f().action(), s.f().waiting()), (None, true));
+        let wf = crate::workflow::parse(REVIEW).unwrap();
+        let next = if accept { s.f().after_accepting(&wf) } else { s.f().after(&wf, true) };
+        let judgements = vec![Judgement { finding: 1, accept, reason: Some("r".into()) }];
+        s.ev(FlowEvent::Judged { n, judgements, next });
+    }
+
+    #[test]
+    fn reviews_go_back_on_accepted_findings_until_the_limit() {
+        let mut s = Sim(None);
+        s.ev(FlowEvent::Started { name: "x".into(), def: REVIEW.into(), first: "impl".into() });
+        let wf = crate::workflow::parse(REVIEW).unwrap();
+        let implement = |s: &mut Sim| {
+            assert_eq!(s.f().at, "impl");
+            let n = s.run();
+            let next = s.f().after(&wf, true);
+            s.ev(FlowEvent::Ended {
+                n,
+                result: RunResult::Passed,
+                head: None,
+                exit: None,
+                output: None,
+                note: None,
+                next,
+            });
+        };
+        implement(&mut s);
+        let light = Tier::Light;
+        let other = Some((crate::session::Role::Implement, light));
+        assert_eq!(s.f().action(), Some(Action::Review(ReviewStep { tier: light, other_than: other })));
+        // on_limit = "pass" は、上限の回でも直しに戻り、次に来たら流さずに通す
+        round(&mut s, true);
+        implement(&mut s);
+        assert_eq!(s.f().action(), Some(Action::Skip));
+        let pass = |s: &mut Sim, result| {
+            let (n, next) = (s.f().next_run(), s.f().after(&wf, true));
+            s.ev(FlowEvent::Passed { n, result, head: "h".into(), note: None, next });
+        };
+        pass(&mut s, RunResult::Skipped);
+        // 却下すれば進む。採用すれば、上限までは直しに戻る
+        assert_eq!(s.f().at, "rev");
+        let before = s.f().clone();
+        round(&mut s, false);
+        assert_eq!(s.f().status, FlowStatus::Done { told: false });
+        assert_eq!(s.f().runs.last().unwrap().result, Some(RunResult::Passed));
+        s.0 = Some(before);
+        round(&mut s, true);
+        assert!(s.f().log_hint("t").contains("a.rs:1 s"));
+        // 長い指摘でも、知らせの長さの上限に収まる
+        let mut long = s.f().clone();
+        long.runs.last_mut().unwrap().review.as_mut().unwrap().findings[0].summary = "長".repeat(200_000);
+        assert!(long.log_hint("t").len() < crate::proto::MAX_BODY / 2);
+        implement(&mut s);
+        pass(&mut s, RunResult::Skipped);
+        round(&mut s, true);
+        assert!(matches!(&s.f().status, FlowStatus::Asking { limit: true, .. }), "{:?}", s.f().status);
+        // やり直すと答えたら、もう1回だけ流す
+        let asked = s.f().clone();
+        s.ev(FlowEvent::Retried);
+        round(&mut s, true);
+        assert!(matches!(&s.f().status, FlowStatus::Asking { limit: true, .. }), "{:?}", s.f().status);
+        // このまま進めると答えたら進む。通ったこととは別に記録する
+        s.0 = Some(asked);
+        pass(&mut s, RunResult::Waived);
+        assert_eq!(s.f().status, FlowStatus::Done { told: false });
+        assert_eq!(s.f().runs.last().unwrap().result, Some(RunResult::Waived));
+        assert!(!s.f().rounds.contains_key("rev"));
+    }
+
+    #[test]
+    fn judgements_cover_every_important_finding() {
+        let r = review(2);
+        let j = |finding, accept, reason: &str| Judgement {
+            finding,
+            accept,
+            reason: (!reason.is_empty()).then(|| reason.to_string()),
+        };
+        assert!(r.check(&[j(1, true, ""), j(2, false, "成り立たない")]).is_ok());
+        for (all, want) in [
+            (vec![j(1, true, "")], "重い指摘 2 の判定が無い"),
+            (vec![j(1, true, ""), j(2, false, "")], "理由"),
+            (vec![j(1, true, ""), j(1, true, ""), j(2, true, "")], "2つある"),
+            (vec![j(1, true, ""), j(2, true, ""), j(4, true, "")], "指摘 4 は無い"),
+        ] {
+            let e = r.check(&all).unwrap_err().to_string();
+            assert!(e.contains(want), "{e}");
+        }
     }
 }

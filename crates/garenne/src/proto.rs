@@ -110,10 +110,22 @@ pub enum TaskAct {
     /// エージェントの段が終わった。`run` は動かした番号(遅れて届いた頼みが、同じ段の次の回を終わらせないように、
     /// 段の名前でなく番号で指す)
     FlowDone { run: u32 },
+    /// レビュー `run` の指摘を判定する(重い指摘は全部)
+    FlowJudge { run: u32, judgements: Vec<crate::flow::Judgement> },
+    /// 上限で止まった段を、済んだことにして進める
+    FlowProceed,
     /// 止まって聞いているワークフローを、今の段からやり直す。記録を書けずに止まったものは、続きから進める
     FlowRetry,
     /// ワークフローをやめる(流しているコマンドは止める)
     FlowStop,
+}
+
+impl TaskAct {
+    /// ワークフローを進める頼みか
+    pub fn is_flow(&self) -> bool {
+        use TaskAct::*;
+        matches!(self, FlowStart { .. } | FlowDone { .. } | FlowJudge { .. } | FlowProceed | FlowRetry | FlowStop)
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug)]
