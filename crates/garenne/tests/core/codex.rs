@@ -17,6 +17,7 @@ fn codex_session_gets_queued_nudges() {
         .env("GARENNE_CORE_SOCK", c.sock())
         .env("GARENNE_DATA_DIR", c.data())
         .env("GARENNE_CODEX_BIN", &bin)
+        .env("GARENNE_USAGE_POLL_MS", "0")
         .stderr(Stdio::null())
         .spawn()
         .unwrap();

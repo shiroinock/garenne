@@ -86,6 +86,9 @@ pub struct Numbers {
     pub answered: Span,
     /// 窓口を起こした回数
     pub woke: usize,
+    /// Claude と Codex の枠を使った割合
+    #[serde(default)]
+    pub usage: Vec<crate::usage::Spent>,
 }
 
 /// ある期間(`from_ms` から `to_ms` の手前まで)の数字
@@ -143,6 +146,7 @@ pub struct Records {
     queue: Vec<Value>,
     tickets: Vec<Value>,
     questions: Vec<Value>,
+    usage: Vec<crate::usage::Line>,
     /// タスクごと
     tasks: Vec<Vec<Value>>,
 }
@@ -172,6 +176,7 @@ impl Records {
             queue: read("queue.jsonl")?,
             tickets: read("tickets.jsonl")?,
             questions: read("questions.jsonl")?,
+            usage: read("usage.jsonl")?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
             tasks,
         })
     }
@@ -183,6 +188,7 @@ impl Records {
         self.tickets(&within, &mut n);
         self.questions(&within, &mut n);
         n.pr_merged = self.prs(&within);
+        n.usage = crate::usage::spent(&self.usage, within);
         Period { v: VERSION, from_ms, to_ms, numbers: n }
     }
 
@@ -395,10 +401,11 @@ pub struct Report {
 }
 
 /// 数字に入っていないもの
-const NOTES: [&str; 3] = [
+const NOTES: [&str; 4] = [
     "列を使えずに並ばずに流したものは、記録が無いので入っていない",
     "本体がいないあいだに終わったものは、待った長さだけ入り、流した長さと終わり方は入っていない",
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
+    "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
 ];
 
 pub fn report(data: &Path, days: u32, now: u64) -> Result<Report> {
@@ -474,6 +481,14 @@ pub fn print(r: &Report) {
     }
     println!("  人に聞いた数\t{}({})", n.asked, b.asked);
     println!("  窓口を起こした数\t{}({})", n.woke, b.woke);
+    println!("\nClaude と Codex の枠(使った割合の合計\tいちばん高かった割合)");
+    let gone = b.usage.iter().filter(|o| !n.usage.iter().any(|u| (&u.agent, &u.name) == (&o.agent, &o.name)));
+    let gone = gone.map(|o| crate::usage::Spent { agent: o.agent.clone(), name: o.name.clone(), ..Default::default() });
+    for u in n.usage.iter().cloned().chain(gone) {
+        let old = b.usage.iter().find(|o| (&o.agent, &o.name) == (&u.agent, &u.name)).cloned().unwrap_or_default();
+        let name = crate::visible_line(&u.name);
+        println!("  {} {name}\t{}%({}%)\t{}%({}%)", u.agent, u.spent, old.spent, u.peak, old.peak);
+    }
     println!();
     r.notes.iter().for_each(|w| println!("注意:{w}"));
 }
@@ -526,6 +541,7 @@ mod tests {
                 json!({ "t": "moved", "at_ms": T + 31, "id": "tk-a", "moved": { "to": "done" } }),
                 json!({ "t": "woke", "at_ms": T }),
             ],
+            usage: Vec::new(),
             questions: vec![
                 json!({ "t": "asked", "at_ms": T, "id": "q-a" }),
                 json!({ "t": "answered", "at_ms": T + 9, "id": "q-a" }),
@@ -601,6 +617,7 @@ mod tests {
             queue: Vec::new(),
             tickets: Vec::new(),
             questions: Vec::new(),
+            usage: Vec::new(),
         };
         let eye = |from, to| late.period(from, to).numbers.steps.remove(0);
         let (first, next) = (eye(T, T + 50), eye(T + 50, T + 100));

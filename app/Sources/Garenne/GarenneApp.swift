@@ -7,6 +7,7 @@ import SwiftUI
 @main
 struct GarenneApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @AppStorage(StatusBarState.key) private var bar = true
 
     init() {
         // 画面は誰のセッションでもない(エージェントのシェルから立てても、その ID で本体に頼まないように。
@@ -38,6 +39,9 @@ struct GarenneApp: App {
                 Button("ペインを閉じる") { SwitcherState.closeOr { Workspace.shared.closeFocused() } }.keyboardShortcut("w")
                 Button("デタッチ(動かしたままペインを閉じる)") { SwitcherState.closeOr { Workspace.shared.detachFocused() } }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
+            }
+            CommandGroup(before: .toolbar) {
+                Toggle("ステータスバー", isOn: $bar)
             }
             CommandMenu("セッション") {
                 Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
@@ -84,6 +88,7 @@ struct MainView: View {
     @ObservedObject private var model = SessionsModel.shared
     @ObservedObject private var ws = Workspace.shared
     @ObservedObject private var side = SidebarState.shared
+    @AppStorage(StatusBarState.key) private var bar = true
     /// タスクの進み具合を、ツールバーの空きに置ける窓の幅(これより狭いと、ツールバーは項目ごと隠すので、ペインの上に1行取る)
     private static let wide: CGFloat = 1020
     /// ツールバーの真ん中に置くときに、左右のもの(窓のボタンとワークスペース・右の印)に残す幅。足りないと、macOS がそれらを隠す
@@ -94,11 +99,15 @@ struct MainView: View {
         let task = model.task(of: ws.focusedPane?.content)
         let inToolbar = width >= Self.wide
         // 普段はペインだけを出す(ほかのセッションは並べず、⌘P の切り替えの画面から呼び出す)
-        PanesWithSidebar(model: model) {
-            PaneNodeView(node: ws.root, model: model, edges: PaneEdges(leading: true, trailing: side.reserved == 0, bottom: true))
-        }
+        VStack(spacing: 0) {
+            PanesWithSidebar(model: model, bottom: !bar) {
+                PaneNodeView(node: ws.root, model: model, edges: PaneEdges(leading: true, trailing: side.reserved == 0, bottom: !bar))
+            }
             // ペインの枠の外に、少しすき間を取る
-            .padding(PaneFrame.gap)
+            .padding([.top, .horizontal], PaneFrame.gap)
+            .padding(.bottom, bar ? 2 : PaneFrame.gap)
+            if bar { StatusBar(model: model) }
+        }
             .safeAreaInset(edge: .top, spacing: 0) {
                 // タスクでないペインに移っても、行は空けたままにする(移るたびにターミナルの大きさが変わり、中のプログラムが
                 // 描き直すので)。開いているタスクが無ければ取らない
@@ -121,7 +130,7 @@ struct MainView: View {
                 if let e = model.error {
                     Text(e).font(.caption).foregroundStyle(.red).padding(.horizontal, 12).padding(.vertical, 6)
                         .glassEffect(.regular, in: Capsule())
-                        .padding(.bottom, 16)
+                        .padding(.bottom, 16 + (bar ? StatusBarState.height : 0))
                         .onTapGesture { model.error = nil }
                 }
             }
@@ -136,12 +145,10 @@ struct MainView: View {
                 if let task, inToolbar {
                     ToolbarItem(placement: .principal) {
                         FocusedTaskProgress(model: model, task: task)
-                            // 重い処理の列の印が出ているあいだは、その幅も残す
-                            .frame(width: width - Self.others - (QueueBadge.shows(model) ? 100 : 0))
+                            .frame(width: width - Self.others)
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
-                ToolbarItem(placement: .primaryAction) { QueueBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { BoardBadge() }
                 ToolbarItem(placement: .primaryAction) { InboxBadge() }

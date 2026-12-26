@@ -99,6 +99,8 @@ final class SessionsModel: ObservableObject {
     @Published var tasks: [TaskView] = []
     /// 重い処理の列の数(本体につなげないあいだは無し)
     @Published var queue: QueueCount?
+    /// Claude と Codex の使用量(本体につなげないあいだは、前のものを残す。いつの数字かは一緒に出す)
+    @Published var usage: [AgentUsage] = []
     /// 書きかけの答え(質問の ID ごと)
     @Published var drafts: [String: AskDraft] = [:]
     @Published var error: String?
@@ -164,6 +166,7 @@ final class SessionsModel: ObservableObject {
         asks = snap.asks
         tasks = snap.tasks
         queue = snap.queue
+        if let u = snap.usage, u != usage { usage = u }
         settleDrafts()
         show()
         loadNotices()

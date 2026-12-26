@@ -32,7 +32,7 @@ struct AskDraft: Equatable {
     func said(_ c: Choice) -> String { (c.key == Self.other ? note : text).trimmingCharacters(in: .whitespaces) }
 }
 
-/// ツールバーの、重い処理(ビルド・試験・検査)の列の数。何も無ければ出さない
+/// ステータスバーの、重い処理(ビルド・試験・検査)の列の数。何も無ければ出さない
 struct QueueBadge: View {
     @ObservedObject var model: SessionsModel
 
@@ -40,8 +40,8 @@ struct QueueBadge: View {
 
     var body: some View {
         if let q = model.queue, Self.shows(model) {
-            Label(q.waiting > 0 ? "\(q.running)・待ち \(q.waiting)" : "\(q.running)", systemImage: "hourglass")
-                .labelStyle(.titleAndIcon).monospacedDigit().foregroundStyle(.secondary).padding(.horizontal, 6)
+            Label(q.waiting > 0 ? "重い処理 \(q.running)・待ち \(q.waiting)" : "重い処理 \(q.running)", systemImage: "hourglass")
+                .labelStyle(.titleAndIcon).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 .help("重い処理の列:動いているもの \(q.running) 件、待っているもの \(q.waiting) 件。中身は `garenne queue` で見る")
         }
     }

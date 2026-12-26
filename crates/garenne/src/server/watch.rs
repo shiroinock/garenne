@@ -4,11 +4,16 @@ use super::*;
 
 /// タスクを見張る間(`GARENNE_TASK_POLL_MS`。既定は 5 分、0 なら見張らない)
 pub(super) fn task_poll_interval() -> Option<Duration> {
-    let ms = match std::env::var("GARENNE_TASK_POLL_MS") {
+    poll_interval("GARENNE_TASK_POLL_MS")
+}
+
+/// 間を変える変数 `name`(ミリ秒。0 なら見ない)。無ければ 5 分
+pub(super) fn poll_interval(name: &str) -> Option<Duration> {
+    let ms = match std::env::var(name) {
         Ok(v) => match v.trim().parse::<u64>() {
             Ok(n) => n,
             Err(_) => {
-                eprintln!("garenne: GARENNE_TASK_POLL_MS が数でない({v:?})。既定の 5 分にする");
+                eprintln!("garenne: {name} が数でない({v:?})。既定の 5 分にする");
                 300_000
             }
         },

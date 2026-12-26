@@ -38,6 +38,42 @@
       ],
       "type": "object"
     },
+    "AgentUsage": {
+      "description": "エージェントごとの使用量",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/Agent"
+        },
+        "at_ms": {
+          "description": "その数字を取った時刻",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "why": {
+          "description": "最後に聞いたときに取れなかったわけ(取れたなら無し)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "windows": {
+          "description": "最後に取れた数字(まだ取れたことが無ければ空)",
+          "items": {
+            "$ref": "#/$defs/UsageWindow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "agent",
+        "windows"
+      ],
+      "type": "object"
+    },
     "Ask": {
       "description": "答えを待っていること",
       "properties": {
@@ -1326,6 +1362,16 @@
             "$ref": "#/$defs/TaskView"
           },
           "type": "array"
+        },
+        "usage": {
+          "description": "Claude と Codex の使用量(版 11 から。まだ聞いていないか、CLI が入っていないものは入れない)",
+          "items": {
+            "$ref": "#/$defs/AgentUsage"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1587,6 +1633,35 @@
         "waiting",
         "created_ms",
         "moved_ms"
+      ],
+      "type": "object"
+    },
+    "UsageWindow": {
+      "description": "使用量の枠の1つ",
+      "properties": {
+        "name": {
+          "description": "人に見せる名前(「週」「5時間」「週(Fable)」など)",
+          "type": "string"
+        },
+        "resets_ms": {
+          "description": "0% に戻る時刻(分からなければ無し)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "used": {
+          "description": "使った割合(%)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "used"
       ],
       "type": "object"
     }

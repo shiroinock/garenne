@@ -51,6 +51,7 @@ fn second_core_is_refused() {
     let other = c.dir.join("other.sock");
     let out = Command::new(env!("CARGO_BIN_EXE_garenne"))
         .arg("serve")
+        .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_CORE_SOCK", &other)
         .env("GARENNE_DATA_DIR", c.data())
         .output()
@@ -61,6 +62,7 @@ fn second_core_is_refused() {
     // 別のデータの置き場で、同じソケットに立てても、動いている本体のソケットを奪わない
     let out = Command::new(env!("CARGO_BIN_EXE_garenne"))
         .arg("serve")
+        .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_CORE_SOCK", c.sock())
         .env("GARENNE_DATA_DIR", c.dir.join("data2"))
         .output()

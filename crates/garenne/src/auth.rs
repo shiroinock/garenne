@@ -113,20 +113,20 @@ pub fn check(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path) -> Auth {
 
 /// 期限と、そこまでの長さ(断る文に出す)
 #[derive(Clone, Copy)]
-struct Limit {
+pub(crate) struct Limit {
     until: Instant,
     len: Duration,
 }
 
 impl Limit {
-    fn new(len: Duration) -> Self {
+    pub(crate) fn new(len: Duration) -> Self {
         Limit { until: Instant::now() + len, len }
     }
 }
 
-struct Answer {
-    ok: bool,
-    out: Vec<u8>,
+pub(crate) struct Answer {
+    pub(crate) ok: bool,
+    pub(crate) out: Vec<u8>,
     err: Vec<u8>,
 }
 
@@ -134,7 +134,7 @@ struct Answer {
 const MAX_ANSWER: u64 = 64 << 10;
 
 /// コマンドを流して答えを受け取る。時間切れなら、子ごと止める
-fn ask(mut cmd: Command, limit: Limit) -> Result<Answer, String> {
+pub(crate) fn ask(mut cmd: Command, limit: Limit) -> Result<Answer, String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
         .stdin(Stdio::null())
