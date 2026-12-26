@@ -1571,13 +1571,13 @@ extension SelfTest {
             s.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
         }
         /// 上から数えた行の左のほうを ⌘クリック(か、`flags` のクリック)する
-        func click(row: Int = 0, _ flags: NSEvent.ModifierFlags = .command) {
+        func click(row: Int = 0, _ flags: NSEvent.ModifierFlags = .command, count: Int = 1) {
             guard let v = terminal(), let w = v.window else { return log("SELFTEST no-terminal") }
             let at = v.convert(NSPoint(x: 40, y: v.bounds.height - 8 - CGFloat(row) * 16), to: nil)
             for (kind, wait) in [(NSEvent.EventType.mouseMoved, 0.0), (.leftMouseDown, 0.2), (.leftMouseUp, 0.3)] {
                 step(wait) {
                     guard let e = NSEvent.mouseEvent(with: kind, location: at, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
-                                                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+                                                     context: nil, eventNumber: 0, clickCount: count, pressure: 1) else { return }
                     switch kind {
                     case .mouseMoved: v.mouseMoved(with: e)
                     // 本物のクリックと同じく、アプリの列から届ける
@@ -1615,6 +1615,7 @@ extension SelfTest {
         step(26) { click() }
         // マウスを自分で受けるプログラムの中でも、⌘クリックで開く。リンクの無いところの⌘クリックは、プログラムに届く
         let clicks = "\(files)/clicks"
+        var opened = 0
         step(27) { type("clear; printf '\\033[?1003h\\033[?1006h'; stty -icanon -echo; echo https://example.com/captured; cat > '\(clicks)'\n") }
         func pressed() -> Int { ((try? String(contentsOfFile: clicks, encoding: .utf8)) ?? "").components(separatedBy: "[<0;").count - 1 }
         step(28) { log("SELFTEST captured=\(terminal()?.surface.map(ghostty_surface_mouse_captured) ?? false)"); click() }
@@ -1627,7 +1628,13 @@ extension SelfTest {
             let n = ((try? String(contentsOfFile: clicks, encoding: .utf8)) ?? "").components(separatedBy: "[<16;").count - 1
             log(n == 2 && pressed() == 2 ? "SELFTEST ctrl-click-reached-program" : "SELFTEST BAD ctrl-click \(n) \(pressed())")
         }
-        step(32) { log("SELFTEST done") }
+        // リンクを ⌘ダブルクリックしたあと(文字が選ばれうる)でも、時間をおいた⌘クリックで開く。⌥⌘ は、リンクを開かずにそのまま届く
+        step(32) { WebLink.open = { _ in opened += 1 }; click(count: 1) }
+        step(32.4) { click(count: 2) }
+        step(33.6) { opened = 0; click() }
+        step(34.4) { log(opened == 1 ? "SELFTEST open-after-double" : "SELFTEST BAD open-after-double \(opened)"); click(row: 0, [.command, .option]) }
+        step(35.2) { log(opened == 1 ? "SELFTEST option-passed" : "SELFTEST BAD option-opened"); }
+        step(35.4) { log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、

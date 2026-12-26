@@ -168,9 +168,10 @@ final class GhosttyRuntime {
         // 利用者の設定が allow でも断る
         // シェルの統合は切る(libghostty が起動するのはシェルではなく garenne-pty なので、統合の引数
         // (bash の --posix など)を差し込まれると、garenne-pty が知らない引数として断る)
+        // マウスの下のリンクの中身を、いつも教えてもらう(TerminalNSView の linkUnder)
         // コマンドが終わっても、キーを押すまで閉じない(持ち手につなげないときの案内やエラーを読めるように)。
         // シェルのペインは、子が終わった知らせ(SHOW_CHILD_EXITED)を受けて、その場でペインごと閉じる
-        let text = "initial-command =\nclipboard-read = deny\nshell-integration = none\nwait-after-command = true\n"
+        let text = "initial-command =\nclipboard-read = deny\nshell-integration = none\nwait-after-command = true\nlink-previews = true\n"
         let env = ProcessInfo.processInfo.environment
         let cache = env["XDG_CACHE_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? (NSHomeDirectory() + "/.cache")
         let dir = "\(cache)/garenne"
@@ -213,9 +214,12 @@ final class GhosttyRuntime {
             let view = TerminalNSView.from(ghostty_surface_userdata(surface))
             DispatchQueue.main.async { view?.window?.title = title }
             return true
-        case GHOSTTY_ACTION_MOUSE_SHAPE:
-            // 形は変えない。リンクの上に来たことだけを使う(TerminalNSView の isOverLink の中から、同じスレッドで呼ばれる)
-            if action.action.mouse_shape == GHOSTTY_MOUSE_SHAPE_POINTER, Thread.isMainThread { MainActor.assumeIsolated { TerminalNSView.sawLink = true } }
+        case GHOSTTY_ACTION_MOUSE_OVER_LINK:
+            // TerminalNSView の linkUnder の中から、同じスレッドで呼ばれる(リンクから出たときは、空で来る)
+            let over = action.action.mouse_over_link
+            guard Thread.isMainThread, let ptr = over.url, over.len > 0 else { return false }
+            let link = String(decoding: UnsafeRawBufferPointer(start: ptr, count: Int(over.len)), as: UTF8.self)
+            MainActor.assumeIsolated { TerminalNSView.overLink = link }
             return false
         case GHOSTTY_ACTION_OPEN_URL:
             // ⌘クリックしたリンク。ファイルならビューワーで、http・https・mailto なら既定のアプリで開く。ほかの scheme は開かない
