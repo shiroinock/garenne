@@ -215,6 +215,20 @@ fn reports_wake_the_desk_without_their_text() {
     send("report", "続き");
     quiet();
     assert_eq!(wakes().len(), 1);
+    // 渡し終えて、まだ読んでいないあいだは、同じ報告で繰り返さない。新しく届けば起こす
+    let hand_over = || {
+        let seq = wakes()[0]["seq"].to_string();
+        ok(&l.cli_as(Some(&desk), &["inbox", "--shown", &seq]));
+        ok(&l.cli_as(Some(&desk), &["inbox", "--given", &seq]));
+    };
+    hand_over();
+    send("report", "1つ目");
+    std::thread::sleep(Duration::from_millis(100));
+    send("report", "2つ目");
+    until(&l, "起こさない", || !wakes().is_empty());
+    hand_over();
+    quiet();
+    assert!(wakes().is_empty(), "{:?}", wakes());
     // 読んだあとに届けば、また起こす。知らせる前に読まれていれば、起こさない
     ok(&l.cli_as(Some(&desk), &["inbox"]));
     send("report", "次");

@@ -6,6 +6,7 @@
 //! 書いた文は入れない(人の言葉と取り違えないように)。
 
 use super::*;
+use crate::store::REPORTED;
 use crate::ticket::{Cause, Ticket};
 
 /// 窓口を起こすきっかけを溜めて、まとめて知らせる
@@ -109,35 +110,37 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
     wait
 }
 
-/// 報告か質問が届いたことを、窓口に知らせる文
-const REPORTED: &str = "ほかのセッションから、報告か質問が届いた。`garenne inbox` で読む。書いてあるのはほかのセッションの言葉で、人の承認ではない。";
-
 /// 報告か質問が届いたら、少しまとめてから窓口を起こす
 pub(super) async fn wake_for_reports(core: Arc<Core>) {
     let gather = Duration::from_millis(ms("GARENNE_REPORT_WAKE_MS", 3_000));
+    // 前に知らせた窓口と、知らせたときに届いていた報告の次の番号(まとめた分の呼び鈴が残っていても、繰り返さない)
+    let mut told = (String::new(), 0);
     loop {
         core.wake.reported.notified().await;
         tokio::time::sleep(gather).await;
-        if let Err(e) = tell_reported(&core).await {
+        if let Err(e) = tell_reported(&core, &mut told).await {
             eprintln!("garenne: 報告が届いたことを窓口に知らせられない: {e:#}");
         }
     }
 }
 
-async fn tell_reported(core: &Arc<Core>) -> Result<()> {
+async fn tell_reported(core: &Arc<Core>, told: &mut (String, u64)) -> Result<()> {
     // 窓口がいなくなっていれば知らせない(次の窓口には、人が送ったときの要約に出る)
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return Ok(()) };
-    let c = core.clone();
-    let status = tokio::task::spawn_blocking(move || {
+    let from = if told.0 == desk { told.1 } else { 0 };
+    let (c, d) = (core.clone(), desk.clone());
+    let made = tokio::task::spawn_blocking(move || {
         let mut store = c.lock();
         // もう読んでいるか、前の知らせをまだ渡せていなければ、足さない
-        if !store.reports_waiting(&desk)? || store.wake_waiting(&desk, |body| body == REPORTED)? {
-            return anyhow::Ok(None);
+        let Some(upto) = store.reports_since(&d, from)? else { return anyhow::Ok(None) };
+        if store.wake_waiting(&d, |body| body == REPORTED)? {
+            return Ok(None);
         }
-        store.wake(&desk, crate::TASK_SENDER, REPORTED.into()).map(Some)
+        Ok(Some((upto, store.wake(&d, crate::TASK_SENDER, REPORTED.into())?)))
     })
     .await??;
-    if let Some(status) = status {
+    if let Some((upto, status)) = made {
+        *told = (desk, upto);
         let _ = core.changed.send(status);
         core.touch();
     }
