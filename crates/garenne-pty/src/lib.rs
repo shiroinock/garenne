@@ -78,6 +78,29 @@ pub fn refuse_in_step(sock: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// 標準出力を先に閉じられて終わるときの終了コード
+static CLOSED_EXIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// `garenne asks | head -1` のように、読む側が標準出力を先に閉じたら、panic の文を出さずに終わるようにする
+pub fn quit_when_stdout_closes() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // println! は、書けないと panic する。わけは文でしか分からない
+        let closed = info
+            .payload_as_str()
+            .is_some_and(|s| s.starts_with("failed printing to stdout") && s.contains("Broken pipe"));
+        if closed {
+            std::process::exit(CLOSED_EXIT.load(std::sync::atomic::Ordering::Relaxed));
+        }
+        default(info);
+    }));
+}
+
+/// 間違いが見つかったので、このあと標準出力を閉じられても、通ったとはしない。結果を出し始める前に呼ぶ
+pub fn fail_if_stdout_closes() {
+    CLOSED_EXIT.store(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 1行で出すところに入れる文を、見える形にする([`visible`] に加えて、改行とタブも。行や欄を足して見せられないように)
 pub fn visible_line(s: &str) -> String {
     visible(s).replace('\n', "\\n").replace('\t', "\\t")

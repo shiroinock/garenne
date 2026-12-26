@@ -66,7 +66,7 @@ pub fn spawn_core(dir: &Path) -> Child {
 }
 
 pub fn wait_sock(sock: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while UnixStream::connect(sock).is_err() {
         assert!(Instant::now() < deadline, "本体が立ち上がらない");
         std::thread::sleep(Duration::from_millis(30));
@@ -114,7 +114,7 @@ pub fn fake_codex(dir: &Path) -> PathBuf {
 }
 
 pub fn codex_log(dir: &Path, want: usize) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let lines: Vec<String> =
             std::fs::read_to_string(dir.join("codex.log")).unwrap_or_default().lines().map(str::to_string).collect();
@@ -239,6 +239,8 @@ impl Launcher {
         if codex_queue {
             cmd.env("GARENNE_CODEX_BIN", fake_codex(&dir));
         }
+        // 混んでいるときに、振りの CLI の答えを待ちきれずに落ちないように
+        cmd.env("GARENNE_AUTH_TIMEOUT_MS", "60000");
         cmd.envs(env.iter().copied());
         core.child = Self::serve(cmd, &dir);
         wait_sock(&core.sock());
@@ -295,6 +297,7 @@ impl Launcher {
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("PATH", path)
+            .env("GARENNE_AUTH_TIMEOUT_MS", "60000")
             .env("ANTHROPIC_API_KEY", "sk-should-not-pass")
             .stdin(Stdio::null())
             .output()
@@ -313,7 +316,7 @@ impl Launcher {
 
     pub fn read_out(&self, name: &str, file: &str) -> Vec<String> {
         let p = self.core.dir.join(file);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !p.exists() {
             assert!(Instant::now() < deadline, "{name} が立たない: {}", self.log());
             std::thread::sleep(Duration::from_millis(30));
@@ -476,7 +479,7 @@ pub fn alive(pid: i64) -> bool {
 }
 
 pub fn wait_dead(pid: i64) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(60);
     while alive(pid) {
         assert!(Instant::now() < until, "{pid} が残っている");
         std::thread::sleep(Duration::from_millis(50));

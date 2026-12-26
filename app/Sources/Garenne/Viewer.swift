@@ -550,6 +550,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     // MARK: 並べる
 
     private var placedDivider = false
+    /// 隠す前の、ツリーの幅
+    private var treeWidth: CGFloat?
 
     override func layout() {
         super.layout()
@@ -696,9 +698,12 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     }
 
     @objc private func toggleTree() {
+        if !treeScroll.isHidden { treeWidth = treeScroll.frame.width }
         treeScroll.isHidden.toggle()
         divider.isHidden = treeScroll.isHidden
         split.adjustSubviews()
+        // NSSplitView に任せると、中身と割り合って前より狭くなる
+        if !treeScroll.isHidden, let treeWidth { split.setPosition(treeWidth, ofDividerAt: 0) }
         window?.makeFirstResponder(focusTarget)
     }
 

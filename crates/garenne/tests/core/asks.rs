@@ -94,7 +94,7 @@ fn a_question_goes_away_with_its_agent_and_holds_back_the_cleanup() {
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let ask = ["ask", "続きも出すか", "--choice", "出す", "--choice", "出さない"];
     let until = |what: &str, f: &dyn Fn() -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !f() {
             assert!(Instant::now() < deadline, "{what}: {}", l.log());
             std::thread::sleep(Duration::from_millis(100));

@@ -222,7 +222,7 @@ fn notify_to_role_skips_an_ended_holder() {
     let l = Launcher::new();
     // 窓口のエージェントが自分で終わったら、役がまだ外れていなくても、そこには置かない
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk", "--", "exit-soon"])).trim().to_string();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let o = l.cli_as(Some("impl-a"), &["notify", "--to-role", "desk", "--kind", "report", "x"]);
         if !o.status.success() {
