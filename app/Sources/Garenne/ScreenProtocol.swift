@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 2
+let screenRevision: UInt32 = 3
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -56,6 +56,24 @@ struct Describe: Codable, Equatable, Sendable {
         case revision
         case schema
     }
+}
+
+enum FlowState: String, Codable, Equatable, Sendable, CaseIterable {
+    /// これから始める
+    case ready
+    /// エージェントが段を終えるのを待っている
+    case agent
+    /// 本体がコマンドを流している
+    case command
+    /// 止まって、答えを待っている
+    case asking
+}
+
+struct FlowView: Codable, Equatable, Sendable {
+    var name: String
+    var state: FlowState
+    /// 今の段
+    var step: String
 }
 
 /// 知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る
@@ -363,6 +381,8 @@ struct Snapshot: Codable, Equatable, Sendable {
     var asks: [Ask]
     /// 本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)
     var sessions: [SessionView]
+    /// 開いているタスクと、終わったがセッションが一覧に残っているタスク(古いものから)
+    var tasks: [TaskView]
 }
 
 /// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`held` は割り込みのあとの待ち
@@ -371,6 +391,20 @@ struct Status: Codable, Equatable, Sendable {
     var held: Bool
     var read: UInt64
     var session: String
+}
+
+/// タスクの、どのセッションが何をしているかを見せるための姿
+struct TaskView: Codable, Equatable, Sendable {
+    /// もう終わった
+    var closed: Bool?
+    /// 進めているワークフロー
+    var flow: FlowView?
+    var id: String
+    var lead: String?
+    var parent: String?
+    /// リードも含めた、タスクのセッション
+    var sessions: [String]
+    var title: String
 }
 
 /// 型の決まっていない JSON の値

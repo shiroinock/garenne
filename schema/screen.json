@@ -128,6 +128,50 @@
       ],
       "type": "object"
     },
+    "FlowState": {
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "これから始める",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "エージェントが段を終えるのを待っている",
+          "type": "string"
+        },
+        {
+          "const": "command",
+          "description": "本体がコマンドを流している",
+          "type": "string"
+        },
+        {
+          "const": "asking",
+          "description": "止まって、答えを待っている",
+          "type": "string"
+        }
+      ]
+    },
+    "FlowView": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/FlowState"
+        },
+        "step": {
+          "description": "今の段",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "step",
+        "state"
+      ],
+      "type": "object"
+    },
     "Kind": {
       "description": "知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る",
       "enum": [
@@ -687,11 +731,19 @@
             "$ref": "#/$defs/SessionView"
           },
           "type": "array"
+        },
+        "tasks": {
+          "description": "開いているタスクと、終わったがセッションが一覧に残っているタスク(古いものから)",
+          "items": {
+            "$ref": "#/$defs/TaskView"
+          },
+          "type": "array"
         }
       },
       "required": [
         "sessions",
-        "asks"
+        "asks",
+        "tasks"
       ],
       "type": "object"
     },
@@ -720,6 +772,57 @@
         "arrived",
         "read",
         "held"
+      ],
+      "type": "object"
+    },
+    "TaskView": {
+      "description": "タスクの、どのセッションが何をしているかを見せるための姿",
+      "properties": {
+        "closed": {
+          "description": "もう終わった",
+          "type": "boolean"
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "進めているワークフロー"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lead": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "リードも含めた、タスクのセッション",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "sessions"
       ],
       "type": "object"
     }
