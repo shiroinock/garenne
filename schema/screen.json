@@ -53,28 +53,40 @@
           },
           "type": "array"
         },
+        "from": {
+          "description": "聞いたセッション(本体が聞いたものには無い)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "human": {
           "description": "人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、リードと窓口が決めてよい)",
           "type": "boolean"
         },
         "id": {
-          "description": "`<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。\n閉じた PR は、何度聞いても同じことなので変わらない)",
+          "description": "エージェントが聞いたものは `q-<英数字>`、ほかは `<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。\n閉じた PR は、何度聞いても同じことなので変わらない)",
           "type": "string"
         },
         "question": {
           "type": "string"
         },
         "task": {
-          "type": "string"
+          "description": "何についてのものか(タスクの外のエージェントが聞いたものには無い)と、その題",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "title": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "id",
-        "task",
-        "title",
         "question",
         "choices"
       ],
@@ -527,7 +539,7 @@
           "type": "object"
         },
         {
-          "description": "聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)に知らせる",
+          "description": "聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)か、聞いたセッションに知らせる",
           "properties": {
             "ask": {
               "type": "string"
@@ -719,7 +731,7 @@
     "Snapshot": {
       "properties": {
         "asks": {
-          "description": "タスクが答えを待っていること(古いタスクから)",
+          "description": "答えを待っていること(タスクのものと、エージェントが聞いたもの)",
           "items": {
             "$ref": "#/$defs/Ask"
           },

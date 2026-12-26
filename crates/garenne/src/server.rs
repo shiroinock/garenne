@@ -20,6 +20,7 @@ mod codex_queue;
 mod deliver;
 mod flows;
 mod pty;
+mod questions;
 mod roles;
 mod screen_conn;
 mod sessions;
@@ -35,6 +36,7 @@ use codex_queue::*;
 use deliver::*;
 use flows::*;
 use pty::*;
+use questions::*;
 use roles::*;
 use screen_conn::*;
 use sessions::*;
@@ -76,6 +78,8 @@ struct Core {
     relaunch: Mutex<std::collections::HashMap<String, Relaunch>>,
     /// タスクの記録
     tasks: Mutex<crate::task::Tasks>,
+    /// エージェントが人に聞いたことの記録
+    questions: Mutex<crate::question::Questions>,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
     slots: tokio::sync::Mutex<()>,
     /// PR の状態の聞き直しを1つずつにする鍵(先に聞いた古い様子が、あとに聞いた新しい様子を上書きしないように)
@@ -194,6 +198,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
+    let questions = crate::question::Questions::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
     tasks.sync_index();
@@ -214,6 +219,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         summarized: Default::default(),
         relaunch: Default::default(),
         tasks: Mutex::new(tasks),
+        questions: Mutex::new(questions),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
         telling: tokio::sync::Mutex::new(()),
@@ -241,6 +247,11 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         .collect();
     for id in going {
         kick_flow(&core, id);
+    }
+    // 前の本体が、知らせる前に止まった答えを知らせる
+    {
+        let c = core.clone();
+        tokio::spawn(async move { tell_askers(&c).await });
     }
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける
     if let Some(every) = task_poll_interval() {
@@ -454,6 +465,11 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
         | Op::Decisions { .. } => {
             let from = req.from.clone();
             let res = task_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            return send(&mut wr, &res).await;
+        }
+        Op::Ask { .. } | Op::Withdraw { .. } | Op::Reply { .. } | Op::Asks => {
+            let from = req.from.clone();
+            let res = question_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
         // 持ち手とのやりとりがあるので、ここで待つ

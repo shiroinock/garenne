@@ -1,0 +1,63 @@
+//! エージェントが人に聞く(`garenne ask`)
+
+use crate::harness::*;
+
+#[test]
+fn an_agent_asks_a_human_and_gets_the_answer() {
+    let mut l = Launcher::new();
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let other = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let err = |o: std::process::Output| {
+        assert!(!o.status.success(), "{o:?}");
+        String::from_utf8(o.stderr).unwrap()
+    };
+    let ask = ["ask", "色はどちらにするか", "--choice", "赤", "--choice", "青", "--background", "青がよいと思う"];
+    // 答えを知らせる先が分からないものは聞けない
+    assert!(err(l.cli(&ask)).contains("セッションから"));
+    assert!(err(l.cli_as(Some("claude-zzzzzz"), &ask)).contains("動いているセッションでない"));
+    assert!(err(l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤"])).contains("2〜8 個"));
+
+    // 画面に出て、選んで答えると、聞いたセッションに届く
+    let mut s = Screen::subscribed(&l.core.dir);
+    let id = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
+    let asks = s.asks_until("質問", |a| a.len() == 1);
+    assert_eq!(
+        (&asks[0]["id"], &asks[0]["from"], &asks[0]["human"]),
+        (&id.as_str().into(), &me.as_str().into(), &true.into())
+    );
+    assert!(asks[0]["task"].is_null() && asks[0]["choices"].as_array().unwrap().len() == 3, "{asks:?}");
+    // 本体が落ちても、聞いたことは残る
+    l.crash_and_restart();
+    let mut s = Screen::subscribed(&l.core.dir);
+    s.asks_until("落ちたあとの質問", |a| a.len() == 1);
+    let r = s.ask(serde_json::json!({"op": "answer", "ask": id, "choice": "2", "note": "濃いめで"}));
+    assert_eq!(r["ok"], true, "{r}");
+    s.asks_until("答えた", |a| a.is_empty());
+    let got = ok(&l.cli_as(Some(&me), &["inbox"]));
+    assert!(got.contains("答え:青") && got.contains("人のひとこと:濃いめで") && got.contains(&id), "{got}");
+    assert_eq!(s.ask(serde_json::json!({"op": "answer", "ask": id, "choice": "1"}))["ok"], false);
+
+    // 口で答えたことは、人の言葉を添えて記録する。関係の無いセッションは伝えられない
+    let id = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
+    assert!(ok(&l.cli(&["asks"])).contains(&format!("({me} から)")));
+    let said = ["answer", &id, "other", "緑", "--human", "緑にして"];
+    assert!(err(l.cli_as(Some(&me), &said[..4])).contains("人が決める"));
+    assert!(err(l.cli_as(Some(&other), &said)).contains("聞いたセッションだけ"));
+    ok(&l.cli(&["role", &other, "desk"]));
+    ok(&l.cli_as(Some(&other), &said));
+    let got = ok(&l.cli_as(Some(&me), &["inbox"]));
+    assert!(got.contains("(文で答える):緑") && got.contains(&format!("人の言葉({other} が伝えた):緑にして")), "{got}");
+
+    // 聞いた本人が記録したら、自分には知らせない。取り下げられるのは聞いた本人だけで、終わったセッションのものは出ない
+    let id = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
+    ok(&l.cli_as(Some(&me), &["answer", &id, "1", "--human", "赤"]));
+    assert!(ok(&l.cli_as(Some(&me), &["inbox"])).contains("済んでいない知らせは無い"));
+    let id = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
+    assert!(err(l.cli_as(Some(&other), &["ask", "--withdraw", &id])).contains("聞いたセッションだけ"));
+    ok(&l.cli_as(Some(&me), &["ask", "--withdraw", &id]));
+    assert!(!ok(&l.cli(&["asks"])).contains(&id));
+    let id = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
+    assert!(ok(&l.cli(&["asks"])).contains(&id));
+    ok(&l.cli(&["stop", &me]));
+    assert!(!ok(&l.cli(&["asks"])).contains(&id));
+}
