@@ -5,6 +5,7 @@ use garenne::{client, codex, data_dir, server, socket_path, visible, visible_lin
 use std::io::Read;
 use tokio::io::AsyncBufReadExt;
 
+mod routine_cmd;
 mod ticket_cmd;
 
 /// garenne の本体と CLI
@@ -129,6 +130,15 @@ enum Cmd {
     Ticket {
         #[command(subcommand)]
         cmd: ticket_cmd::TicketCmd,
+    },
+    /// routine:決まった時刻に、本体がチケットを1枚書く。何も付けなければ、名前・オンか・次はいつ・前の回のチケットを出す。
+    /// 中身は `$XDG_CONFIG_HOME/garenne/routines/<名前>.toml` に書く。既定はオフ
+    #[command(args_conflicts_with_subcommands = true)]
+    Routine {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: Option<routine_cmd::RoutineCmd>,
     },
     /// 重い処理(ビルド・試験・検査)の列。何も付けなければ、動いているものと待っているものを出す。流すのは
     /// `garenne queue run -- <コマンド>`
@@ -1265,6 +1275,7 @@ async fn run() -> Result<()> {
         }
         Cmd::Task { cmd } => task_cmd(&sock, cmd).await,
         Cmd::Ticket { cmd } => ticket_cmd::run(&sock, cmd).await,
+        Cmd::Routine { json, cmd } => routine_cmd::run(&sock, json, cmd).await,
         Cmd::Queue { json, .. } => {
             let (res, _) = client::request(&sock, Op::Queue).await?;
             let q = res.queue.context("本体が列の様子を返さなかった")?;

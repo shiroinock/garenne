@@ -11,6 +11,7 @@ mod policy;
 mod profile;
 mod queue;
 mod roles;
+mod routines;
 mod sessions;
 mod tasks;
 mod tickets;

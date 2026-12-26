@@ -14,7 +14,7 @@ pub(super) async fn with_tickets<T: Send + 'static>(
 }
 
 /// いま渡せるチケットの ID
-async fn ready_ids(core: &Arc<Core>) -> Result<Vec<String>> {
+pub(super) async fn ready_ids(core: &Arc<Core>) -> Result<Vec<String>> {
     with_tickets(core, |t| Ok(t.ready().iter().map(|t| t.id.clone()).collect())).await
 }
 
@@ -67,6 +67,7 @@ async fn change(core: &Arc<Core>, act: TicketAct, from: Option<String>, who: acc
                 priority,
                 after,
                 by: from,
+                routine: None,
                 state,
                 created_ms: 0,
                 moves: Vec::new(),

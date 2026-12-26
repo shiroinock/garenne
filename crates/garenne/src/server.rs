@@ -23,6 +23,7 @@ mod pty;
 mod questions;
 mod queue;
 mod roles;
+mod routines;
 mod screen_conn;
 mod sessions;
 mod start;
@@ -42,6 +43,7 @@ use pty::*;
 use questions::*;
 use queue::*;
 use roles::*;
+use routines::*;
 use screen_conn::*;
 use sessions::*;
 use start::*;
@@ -92,6 +94,8 @@ struct Core {
     tickets: Mutex<crate::ticket::Tickets>,
     /// チケットを変える頼みを1つずつにする鍵(同じチケットを2人に渡さず、リードの上限も越えないように)
     giving: tokio::sync::Mutex<()>,
+    /// routine のオンとオフ・書いた回の記録
+    routines: Mutex<crate::routine::Routines>,
     /// 渡せるチケットで窓口を起こすきっかけ
     wake: Wake,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
@@ -214,6 +218,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     let data_dir = data.clone();
     let questions = crate::question::Questions::load(&data_dir)?;
     let tickets = crate::ticket::Tickets::load(&data_dir)?;
+    let routines = crate::routine::Routines::load(&data_dir)?;
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
@@ -239,6 +244,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         heavy_queue: Mutex::new(heavy_queue),
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
+        routines: Mutex::new(routines),
         wake: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
@@ -277,6 +283,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         });
     }
     tokio::spawn(wake_desk(core.clone()));
+    tokio::spawn(watch_routines(core.clone()));
     watch_running(&core);
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける
     if let Some(every) = task_poll_interval() {
@@ -513,6 +520,10 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
         }
         Op::Ticket { act } => {
             let res = ticket_op(&core, act, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            return send(&mut wr, &res).await;
+        }
+        Op::Routine { act } => {
+            let res = routine_op(&core, act, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
         // 持ち手とのやりとりがあるので、ここで待つ

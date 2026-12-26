@@ -256,6 +256,9 @@ pub enum Op {
     // Ticket も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// チケットに頼む。答えの `tickets` に、頼んだあとのチケットを返す(`Leads` は `leads` に)
     Ticket { act: crate::ticket::TicketAct },
+    // Routine も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// routine に頼む。答えの `routines` に、頼んだあとの様子を返す(`Run` は、書いたチケットを `tickets` に)
+    Routine { act: crate::routine::RoutineAct },
     // TaskAct も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// タスク `id` に頼む(出す予定の PR・完了・片付け)。頼めるのは、人・窓口・そのタスクのリード。答えの
     /// `tasks` に、頼んだあとのタスクを返す
@@ -459,6 +462,9 @@ pub struct Response {
     pub tickets: Option<Vec<crate::ticket::Ticket>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leads: Option<crate::ticket::Leads>,
+    /// Routine の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routines: Option<Vec<crate::routine::RoutineView>>,
     /// Queue・QueueRun の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<crate::queue::QueueView>,
