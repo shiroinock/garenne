@@ -42,6 +42,7 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
     c.args(args)
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
         .env("GARENNE_DATA_DIR", dir.join("data"))
+        .env("GARENNE_USAGE_POLL_MS", "0")
         .env_remove("GARENNE_SESSION_ID");
     if let Some(s) = session {
         c.env("GARENNE_SESSION_ID", s);
@@ -60,6 +61,7 @@ pub fn spawn_core(dir: &Path) -> Child {
         .arg("serve")
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
         .env("GARENNE_DATA_DIR", dir.join("data"))
+        .env("GARENNE_USAGE_POLL_MS", "0")
         .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
         .spawn()
         .unwrap()
@@ -243,6 +245,8 @@ impl Launcher {
         cmd.env("GARENNE_AUTH_TIMEOUT_MS", "60000");
         // 報告が届いたことを窓口に知らせるのは、それを確かめる試験だけにする(ほかの試験の、知らせの数を変えないように)
         cmd.env("GARENNE_REPORT_WAKE_MS", "3600000");
+        // 使用量を聞くのも、それを確かめる試験だけにする
+        cmd.env("GARENNE_USAGE_POLL_MS", "0");
         cmd.envs(env.iter().copied());
         core.child = Self::serve(cmd, &dir);
         wait_sock(&core.sock());
@@ -276,7 +280,11 @@ impl Launcher {
     }
 
     pub fn restart(&mut self) {
-        self.core.child = Self::serve(Command::new(env!("CARGO_BIN_EXE_garenne")), &self.core.dir);
+        self.core.child = {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
+            cmd.env("GARENNE_USAGE_POLL_MS", "0");
+            Self::serve(cmd, &self.core.dir)
+        };
         wait_sock(&self.core.sock());
     }
 

@@ -35,6 +35,9 @@ case "$*" in
 *'auth status'*) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'; exit 0 ;;
 *'login status'*) echo 'Logged in using ChatGPT' >&2; exit 0 ;;
 *schema*) echo '試しの偽物なので答えない' >&2; exit 1 ;;
+*/usage*) echo '{"result":"Current session: 41% used · resets 11:59pm (UTC)\\nCurrent week (all models): 13% used · resets Jan 1, 2100 at 2pm (UTC)"}'; exit 0 ;;
+*app-server*) read -r _; read -r _; read -r _
+  echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":6,"windowDurationMins":10080,"resetsAt":4102495200}}}}'; exit 0 ;;
 esac
 echo '試しの偽物'
 exec sleep 86400

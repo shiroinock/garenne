@@ -34,6 +34,7 @@ mod steps;
 mod task_new;
 mod tasks;
 mod tickets;
+mod usage;
 mod wake;
 mod watch;
 
@@ -57,6 +58,7 @@ use steps::*;
 use task_new::*;
 use tasks::*;
 use tickets::*;
+use usage::*;
 use wake::*;
 use watch::*;
 
@@ -102,6 +104,7 @@ struct Core {
     giving: tokio::sync::Mutex<()>,
     /// routine のオンとオフ・書いた回の記録
     routines: Mutex<crate::routine::Routines>,
+    usage: Mutex<crate::usage::Usage>,
     /// 渡せるチケットで窓口を起こすきっかけ
     wake: Wake,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
@@ -225,6 +228,11 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     let questions = crate::question::Questions::load(&data_dir)?;
     let tickets = crate::ticket::Tickets::load(&data_dir)?;
     let routines = crate::routine::Routines::load(&data_dir)?;
+    // 聞かないなら、前の数字も出さない
+    let usage = match usage_poll_interval() {
+        Some(_) => crate::usage::Usage::load(&data_dir)?,
+        None => Default::default(),
+    };
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
@@ -251,6 +259,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
         routines: Mutex::new(routines),
+        usage: Mutex::new(usage),
         wake: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
@@ -291,6 +300,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));
+    if let Some(every) = usage_poll_interval() {
+        tokio::spawn(watch_usage(core.clone(), every));
+    }
     watch_running(&core);
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける
     if let Some(every) = task_poll_interval() {

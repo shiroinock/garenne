@@ -186,6 +186,8 @@ final class SidebarState: ObservableObject {
 /// ペインの並びと、その右のサイドバー。ツールバーの下の、ペインの場所の中だけに置く
 struct PanesWithSidebar<Panes: View>: View {
     @ObservedObject var model: SessionsModel
+    /// 下の縁が、窓の下の縁か(ステータスバーがあれば、違う)
+    var bottom = true
     @ViewBuilder let panes: Panes
     @ObservedObject private var state = SidebarState.shared
     /// 引いているあいだの、離したときの幅
@@ -197,7 +199,7 @@ struct PanesWithSidebar<Panes: View>: View {
         ZStack(alignment: .topTrailing) {
             panes.padding(.trailing, state.reserved)
             if state.mounted {
-                SidebarPanel(model: model)
+                SidebarPanel(model: model, bottom: bottom)
                     .frame(width: width)
                     .overlay(alignment: .leading) { if state.settled, !state.overlaid { handle } }
                     .offset(x: state.shown ? 0 : width + 2 * PaneFrame.gap)
@@ -238,6 +240,7 @@ struct PanesWithSidebar<Panes: View>: View {
 
 struct SidebarPanel: View {
     @ObservedObject var model: SessionsModel
+    var bottom = true
     @ObservedObject private var state = SidebarState.shared
     @ObservedObject private var inbox = InboxState.shared
     @ObservedObject private var board = BoardState.shared
@@ -246,7 +249,7 @@ struct SidebarPanel: View {
     var body: some View {
         // ペインの1枚に見えるように、角を同じ形にする(窓の角に面した角は、窓と同心)
         let r = PaneFrame.radius
-        let shape = UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: PaneFrame.windowRadius - PaneFrame.gap, topTrailingRadius: r, style: .continuous)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: bottom ? PaneFrame.windowRadius - PaneFrame.gap : r, topTrailingRadius: r, style: .continuous)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Picker("出すもの", selection: Binding(get: { state.tab }, set: { state.open($0) })) {

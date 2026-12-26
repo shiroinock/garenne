@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 10
+let screenRevision: UInt32 = 11
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -19,6 +19,24 @@ struct AgentStatus: Codable, Equatable, Sendable {
     var msg: String?
     var state: String
     var title: String?
+}
+
+/// エージェントごとの使用量
+struct AgentUsage: Codable, Equatable, Sendable {
+    var agent: Agent
+    /// その数字を取った時刻
+    var atMs: UInt64?
+    /// 最後に聞いたときに取れなかったわけ(取れたなら無し)
+    var why: String?
+    /// 最後に取れた数字(まだ取れたことが無ければ空)
+    var windows: [UsageWindow]
+
+    enum CodingKeys: String, CodingKey {
+        case agent
+        case atMs = "at_ms"
+        case why
+        case windows
+    }
 }
 
 /// 答えを待っていること
@@ -628,6 +646,8 @@ struct Snapshot: Codable, Equatable, Sendable {
     var sessions: [SessionView]
     /// 開いているタスクと、終わったがセッションが一覧に残っているタスク(古いものから)
     var tasks: [TaskView]
+    /// Claude と Codex の使用量(版 11 から。まだ聞いていないか、CLI が入っていないものは入れない)
+    var usage: [AgentUsage]?
 }
 
 /// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身を窓口に渡し終えた数
@@ -727,6 +747,22 @@ struct TicketView: Codable, Equatable, Sendable {
         case taskTitle = "task_title"
         case title
         case waiting
+    }
+}
+
+/// 使用量の枠の1つ
+struct UsageWindow: Codable, Equatable, Sendable {
+    /// 人に見せる名前(「週」「5時間」「週(Fable)」など)
+    var name: String
+    /// 0% に戻る時刻(分からなければ無し)
+    var resetsMs: UInt64?
+    /// 使った割合(%)
+    var used: UInt32
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case resetsMs = "resets_ms"
+        case used
     }
 }
 

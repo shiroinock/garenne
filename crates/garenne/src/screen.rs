@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 10;
+pub const REVISION: u32 = 11;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -285,6 +285,9 @@ pub struct Snapshot {
     /// チケットと routine の様子(版 10 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<BoardMark>,
+    /// Claude と Codex の使用量(版 11 から。まだ聞いていないか、CLI が入っていないものは入れない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Vec<crate::usage::AgentUsage>>,
 }
 
 /// 重い処理の列で、動いているものと待っているものの数(中身は `garenne queue` で見る)
