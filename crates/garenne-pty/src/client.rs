@@ -120,12 +120,21 @@ pub async fn ensure_server_with(path: &Path, exe: &Path) -> Result<()> {
     }
     let mut child = cmd.spawn().context("持ち手を立てられない")?;
     // 持ち手が先に終わったら(別の持ち手が立っていたなど)、ゾンビにしないよう待つ
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    for _ in 0..50 {
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let ended = ended.clone();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+    }
+    // Mac が混んでいると、立ち上がるだけで何秒もかかるので、30 秒まで待つ。もう終わっていれば、長くは待たない
+    for i in 0..300 {
         if UnixStream::connect(path).await.is_ok() {
             return Ok(());
+        }
+        if i >= 50 && ended.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -170,6 +179,10 @@ impl Drop for RawMode {
     }
 }
 
+/// つないでから、描き直させるまでの間と、1行縮めておく長さ(短いと、忙しい TUI が縮んだことに気付かないまま元の大きさを読む)
+const REDRAW_AFTER: Duration = Duration::from_millis(300);
+const REDRAW_HOLD: Duration = Duration::from_millis(250);
+
 /// 手元の端末を、持ち手のセッションにつなぐ。セッションが終わるか、持ち手が切ったら戻る。
 /// セッションが終わっていれば、その終了コードを返す。SIGTERM・SIGHUP で止められたら 128+シグナル(セッションは生きている)
 pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
@@ -182,6 +195,7 @@ pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
     // シグナルの受け取りを、raw にする前に用意する(あいだに届くと、端末を戻さずに死ぬので)
     let mut term = signal(SignalKind::terminate())?;
     let mut hup = signal(SignalKind::hangup())?;
+    let tty = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
     let _raw = RawMode::enable();
 
     // 入力:手元の stdin を枠にして送る
@@ -206,16 +220,41 @@ pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
         let wr = wr.clone();
         tokio::spawn(async move {
             let Ok(mut winch) = signal(SignalKind::window_change()) else { return };
+            let send = |c: u16, r: u16| {
+                let wr = wr.clone();
+                async move {
+                    let frame = proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(c, r));
+                    wr.lock().await.write_all(&frame).await
+                }
+            };
             // 受け取りを始める前に大きさが変わっていたかもしれないので、まず今の大きさを送る
             let (c, r) = terminal_size();
-            let frame = proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(c, r));
-            if wr.lock().await.write_all(&frame).await.is_err() {
+            if send(c, r).await.is_err() {
                 return;
+            }
+            // 前と同じ大きさでつなぎ直すと、SIGWINCH だけでは描き直さない TUI がある(Claude Code)。流し直しだけでは画面が
+            // 崩れるので、高さを一瞬だけ1行縮めて戻し、全体を描き直させる。立てたばかりの端末は大きさが落ち着いていないので、
+            // 少し待ってからにする。あいだに本当に大きさが変わったら、待たずに届ける
+            let steps: &[(Duration, u16)] = if tty { &[(REDRAW_AFTER, 1), (REDRAW_HOLD, 0)] } else { &[] };
+            for &(wait, less) in steps {
+                let until = tokio::time::Instant::now() + wait;
+                loop {
+                    let (less, last) = tokio::select! {
+                        _ = tokio::time::sleep_until(until) => (less, true),
+                        w = winch.recv() => if w.is_some() { (0, false) } else { return },
+                    };
+                    let (c, r) = terminal_size();
+                    if send(c, r.saturating_sub(less).max(1)).await.is_err() {
+                        return;
+                    }
+                    if last {
+                        break;
+                    }
+                }
             }
             while winch.recv().await.is_some() {
                 let (c, r) = terminal_size();
-                let frame = proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(c, r));
-                if wr.lock().await.write_all(&frame).await.is_err() {
+                if send(c, r).await.is_err() {
                     break;
                 }
             }

@@ -53,7 +53,7 @@ fn codex_session_gets_queued_nudges() {
     // 積むのに失敗したら、読まれていない知らせがあっても、次の知らせで積み直す
     std::fs::write(c.dir.join("fail-once"), "").unwrap();
     ok(&c.cli(Some("lead"), &["notify", "--to", "impl-x", "four"]));
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while c.dir.join("fail-once").exists() {
         assert!(Instant::now() < deadline, "codex queue が呼ばれない");
         std::thread::sleep(Duration::from_millis(30));

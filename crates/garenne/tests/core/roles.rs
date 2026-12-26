@@ -40,7 +40,7 @@ fn core_sets_roles_from_the_human_only() {
     // 自分で終わったエージェントからは、一覧を出すときに役が外れ、もう付けられない
     let c = ok(&l.cli(&["start", "claude", "--", "exit-soon"])).trim().to_string();
     ok(&l.cli(&["role", &c, "lead"]));
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while l.sessions().into_iter().find(|s| s["id"] == c.as_str()).unwrap()["state"] != "exited" {
         assert!(Instant::now() < deadline, "終わらない");
         std::thread::sleep(Duration::from_millis(100));
@@ -98,7 +98,7 @@ fn core_clears_the_role_when_the_agent_ends_without_listing() {
             v["t"] == "lapsed" && v["id"] == c.as_str()
         })
     };
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !cleared() {
         assert!(Instant::now() < deadline, "役が外れない: {}", std::fs::read_to_string(&log).unwrap_or_default());
         std::thread::sleep(Duration::from_millis(100));

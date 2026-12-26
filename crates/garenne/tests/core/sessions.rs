@@ -38,7 +38,7 @@ fn core_starts_lists_and_stops_sessions() {
     assert!(out.contains(&format!("ENV PWD={}", here.display())), "{out:?}");
 
     // hook のように garenne status で書いた状態が、持ち手を通って一覧に出る
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let list = l.sessions();
         if list[0]["activity"]["state"] == "blocked" {
@@ -71,7 +71,7 @@ fn core_starts_lists_and_stops_sessions() {
     assert!(!l.cli(&["inbox", "--session", &id]).status.success());
 
     ok(&l.cli(&["stop", &id]));
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let list = l.sessions();
         assert_eq!(list[0]["stopped"], true);
@@ -352,7 +352,7 @@ fn wrapper_relaunches_the_agent_with_the_same_id_and_conversation() {
     assert_eq!(rec["relaunchable"], true, "{rec}");
     ok(&l.cli_as(Some(&id), &["conversation", "conv-w"]));
     // 振りが待っている(idle)と送るまで待つ(立て直しは、待っていると分かっているときだけ通る)
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap()["activity"]["state"] != "idle" {
         assert!(Instant::now() < deadline, "idle にならない");
         std::thread::sleep(Duration::from_millis(50));
