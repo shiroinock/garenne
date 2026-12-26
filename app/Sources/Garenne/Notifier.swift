@@ -20,6 +20,12 @@ final class Notifier: NSObject, ObservableObject {
         let body: String
         var ask: String?
         var session: String?
+        /// 同じセッションの、別の待ちと見分ける印(コマンドが入るので、知らせにも記録にも写さない)
+        var mark: String?
+        /// 待ち始めたところを見た時刻
+        var born = Date()
+
+        func same(_ o: Item) -> Bool { key == o.key && mark == o.mark }
     }
 
     /// 通知を押して開いた質問(一覧がそこまで送り、少しのあいだ枠を付ける)
@@ -27,20 +33,25 @@ final class Notifier: NSObject, ObservableObject {
 
     /// 今、人を待っているもの
     private var items: [String: Item] = [:]
-    /// もう知らせたか、見せたもの
+    private var order: [String] = []
+    /// もう知らせたか、人が答えたとみなしたもの
     private var told: Set<String> = []
     private var sent: [String: Date] = [:]
     /// 一覧が届く前に押されたもの(通知から立ち上がったとき)
     private var pressed: String?
     private var ready = false
+    /// セッションのペインで、人が最後にキーを打った時刻
+    private var typed: [String: Date] = [:]
+    /// 最後に音を鳴らした時刻(まとめて出すときに、1度だけ鳴らす)
+    private var rang = Date.distantPast
 
     /// swift build のままの実行ファイルには名前(bundle ID)が無く、通知の仕組みを呼ぶと落ちる
     private let center = Bundle.main.bundleIdentifier == nil ? nil : UNUserNotificationCenter.current()
 
     #if DEBUG
-    /// 試しで、手前に無いことにする
-    private var away = false
-    private var inFront: Bool { !away && NSApp.isActive }
+    /// 試しで、手前にあるか無いかを決める
+    private var pretend: Bool?
+    private var inFront: Bool { pretend ?? NSApp.isActive }
     #else
     private var inFront: Bool { NSApp.isActive }
     #endif
@@ -51,15 +62,26 @@ final class Notifier: NSObject, ObservableObject {
     func start() {
         center?.delegate = self
         if Self.isOn { askPermission() }
+        // 手前にあるあいだに見送ったものを、離れたときに見直す
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.review() }
+        }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            MainActor.assumeIsolated {
+                if !e.modifierFlags.contains(.command), e.window?.firstResponder is TerminalNSView,
+                   let s = Workspace.shared.focusedPane.flatMap({ SessionsModel.shared.session(in: $0.content) }) { self?.typed[s.id] = Date() }
+            }
+            return e
+        }
     }
 
     func switched(_ on: Bool) {
         ViewerLog.write(on ? "on" : "off", to: "notify.jsonl", [:])
         guard on else {
             center?.removeAllDeliveredNotifications()
-            sent = [:]
             return
         }
+        review()
         askPermission(settings: true)
     }
 
@@ -69,6 +91,7 @@ final class Notifier: NSObject, ObservableObject {
         Task {
             let ok = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
             ViewerLog.write("permission", to: "notify.jsonl", ["ok": ok])
+            if ok { review() }
             if !ok, settings, let id = Bundle.main.bundleIdentifier,
                let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
                 NSWorkspace.shared.open(url)
@@ -78,8 +101,10 @@ final class Notifier: NSObject, ObservableObject {
 
     /// 本体の一覧が届くたびに呼ぶ
     func sync(_ model: SessionsModel) {
+        let first = !ready
         ready = true
-        var now: [String: Item] = [:], order: [String] = []
+        var now: [String: Item] = [:]
+        order = []
         for a in model.asks where a.onlyHuman {
             let title = a.title ?? a.from.map { model.name(of: $0) } ?? "garenne"
             let i = Item(key: "ask:\(a.id)", title: title, body: Self.short(a.question), ask: a.id)
@@ -95,16 +120,18 @@ final class Notifier: NSObject, ObservableObject {
             case "auth": "ログインを待っている"
             default: "あなたを待っている"
             }
-            let i = Item(key: "session:\(s.id):\(s.activity?.kind ?? "-")", title: task ?? name, body: task == nil ? what : "\(name) が\(what)", session: s.id)
+            let i = Item(key: "session:\(s.id):\(s.activity?.kind ?? "-")", title: task ?? name, body: task == nil ? what : "\(name) が\(what)", session: s.id, mark: s.activity?.msg)
             now[i.key] = i
             order.append(i.key)
         }
         let before = items
         items = now
-        for (k, i) in before where now[k] == nil { ended(k, i) }
-        for k in order where before[k] == nil && !told.contains(k) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.delay) { [weak self] in MainActor.assumeIsolated { self?.consider(k) } }
+        for (k, i) in before {
+            // 続いている待ちは、始まりを引き継ぐ
+            if let n = now[k], n.same(i) { items[k]?.born = i.born } else { ended(k, i) }
         }
+        for k in order where before[k]?.born != items[k]?.born { schedule(k) }
+        if first { adopt() }
         if let k = pressed {
             pressed = nil
             show(k)
@@ -113,11 +140,44 @@ final class Notifier: NSObject, ObservableObject {
 
     private static func short(_ s: String) -> String { s.count > 120 ? s.prefix(120) + "…" : s }
 
-    private func consider(_ k: String) {
-        guard let i = items[k], told.insert(k).inserted else { return }
-        // 手前にあれば、ツールバーの印で分かる
+    /// 前に立ち上げたときに出した通知を引き取る:片付いたものは消し、まだ待っているものは、もう一度は知らせない
+    private func adopt() {
+        guard let center else { return }
+        Task {
+            let old = await center.deliveredNotifications().map(\.request.identifier)
+            center.removeDeliveredNotifications(withIdentifiers: old.filter { items[$0] == nil })
+            told.formUnion(old.filter { items[$0] != nil })
+        }
+    }
+
+    /// まだ知らせていないものを、少し待って見直す
+    private func review() {
+        for k in order where !told.contains(k) { schedule(k) }
+    }
+
+    private func schedule(_ k: String) {
+        guard let born = items[k]?.born, !told.contains(k) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.delay) { [weak self] in MainActor.assumeIsolated { self?.consider(k, born) } }
+    }
+
+    private func consider(_ k: String, _ born: Date) {
+        // 待っているあいだに片付いて、別の待ちに替わっていれば、そちらの番に任せる
+        guard let i = items[k], i.born == born, !told.contains(k) else { return }
+        let model = SessionsModel.shared
+        // 本体につなげなくなって、画面の一覧から消えたもの。次に一覧が届いたら、待ち始めから数え直す
+        guard i.ask.map({ id in model.asks.contains { $0.id == id } }) ?? model.waiting.contains(where: { $0.id == i.session }) else {
+            items[k] = nil
+            return
+        }
+        // 手前にあれば、ツールバーの印で分かる(離れたときに見直す)
         guard !inFront, Self.isOn else {
             ViewerLog.write("silent", to: "notify.jsonl", ["key": k, "why": Self.isOn ? "front" : "off"])
+            return
+        }
+        told.insert(k)
+        // 承認しても、道具が動き終わるまでは「待っている」のまま。待ち始めてからそのペインで打っていれば、もう答えたとみなす
+        if let id = i.session, let at = typed[id], at > born {
+            ViewerLog.write("silent", to: "notify.jsonl", ["key": k, "why": "typed"])
             return
         }
         let began = Date()
@@ -130,15 +190,21 @@ final class Notifier: NSObject, ObservableObject {
             return
         }
         let c = UNMutableNotificationContent()
-        (c.title, c.body, c.sound) = (i.title, i.body, .default)
+        (c.title, c.body) = (i.title, i.body)
+        if began.timeIntervalSince(rang) > 1 {
+            c.sound = .default
+            rang = began
+        }
         Task {
             do {
                 try await center.add(UNNotificationRequest(identifier: k, content: c, trigger: nil))
                 ViewerLog.write("sent", to: "notify.jsonl", ["key": k])
-                // 渡しているあいだに片付いたものは、残さない
-                if items[k] == nil { center.removeDeliveredNotifications(withIdentifiers: [k]) }
+                // 渡しているあいだに片付いたか、切られたものは、残さない
+                if items[k] == nil || !Self.isOn { center.removeDeliveredNotifications(withIdentifiers: [k]) }
             } catch {
-                // 許可されていないときも、ここに来る
+                // 許可されていないときも、ここに来る。許可されるか、次に手前から離れたときに、もう一度試す
+                told.remove(k)
+                sent[k] = nil
                 ViewerLog.write("failed", to: "notify.jsonl", ["key": k, "code": (error as NSError).code])
             }
         }
@@ -147,9 +213,9 @@ final class Notifier: NSObject, ObservableObject {
     /// もう待っていない。質問の ID は使い回されないので、知らせた印を残す(本体が立て直ったときに、もう一度鳴らさないように)
     private func ended(_ k: String, _ i: Item) {
         if i.session != nil { told.remove(k) }
+        center?.removeDeliveredNotifications(withIdentifiers: [k])
         guard let at = sent.removeValue(forKey: k) else { return }
         ViewerLog.write("ended", to: "notify.jsonl", began: at, ["key": k])
-        center?.removeDeliveredNotifications(withIdentifiers: [k])
     }
 
     /// 通知が押された
@@ -201,7 +267,7 @@ struct TargetMark: ViewModifier {
 extension Notifier {
     /// 通知の試し(GARENNE_SELFTEST=notify)。本物の通知は出さず、出すはずの文を記録に出す。押したことにして、開くところを撮る
     func selfTest() {
-        away = true
+        pretend = true
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
         }
@@ -213,7 +279,16 @@ extension Notifier {
             try? p.run()
             p.waitUntilExit()
         }
-        step(8) { [self] in
+        step(6) { [self] in
+            // 手前にあるあいだは知らせず、離れたら、まだ待っているものを知らせる。そのペインで打ったものは、答えたとみなす
+            if !sent.isEmpty { SelfTest.log("SELFTEST BAD front") }
+            let gone = items.values.filter { $0.session != nil }.sorted { $0.key < $1.key }.dropFirst().first
+            if let id = gone?.session { typed[id] = Date() }
+            pretend = false
+            review()
+            step(3.5) { [self] in if let k = gone?.key, sent[k] != nil { SelfTest.log("SELFTEST BAD typed") } }
+        }
+        step(10) { [self] in
             SelfTest.log("SELFTEST waiting=\(items.count) sent=\(sent.count)")
             NSApp.windows.first(where: \.isVisible)?.setFrame(NSRect(x: 80, y: 60, width: 1000, height: 620), display: true)
             // いちばん下の質問を押したことにする
