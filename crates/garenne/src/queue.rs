@@ -161,6 +161,9 @@ enum Event {
         exit: Option<i32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signal: Option<i32>,
+        /// どの commit のきれいな checkout で流したか(変更があった・流すあいだに変わった・根で流していないなら無い)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
     },
     /// 順番が来る前に、待つのをやめた
     Left {
@@ -168,6 +171,27 @@ enum Event {
         job: Job,
         waited_ms: u64,
     },
+}
+
+/// commit `head` のきれいな checkout で流し終えた記録(人へのレビュー依頼の「確かめたこと」に使う)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ran {
+    pub cmd: String,
+    pub head: String,
+    pub at_ms: u64,
+    pub ok: bool,
+}
+
+/// `dir` がリポジトリの根で、コミットしていない変更が無ければ、今の commit
+pub fn commit_at(dir: &Path) -> Option<String> {
+    let git = |args: &[&str]| crate::worktree::git(dir, args).ok();
+    let top = std::fs::canonicalize(git(&["rev-parse", "--show-toplevel"])?).ok()?;
+    if top != std::fs::canonicalize(dir).ok()? {
+        return None;
+    }
+    // エージェントの git とぶつからないように、index の鍵を取らない
+    let clean = git(&["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"])?.is_empty();
+    clean.then(|| git(&["rev-parse", "HEAD"])).flatten()
 }
 
 /// 列の様子
@@ -211,6 +235,9 @@ pub struct Queue {
     past: HashMap<(String, String), VecDeque<u64>>,
     /// 終わり方の見張り。流し始めてすぐ終わるものも見られるように、並んだときに付ける
     exits: HashMap<u64, ExitWatch>,
+    /// 流し始めたときの、きれいな checkout の場所と commit(本体を立て直すと忘れる)
+    heads: HashMap<u64, (PathBuf, String)>,
+    ran: Vec<Ran>,
 }
 
 impl Queue {
@@ -224,18 +251,20 @@ impl Queue {
             running: Vec::new(),
             past: HashMap::new(),
             exits: HashMap::new(),
+            heads: HashMap::new(),
+            ran: Vec::new(),
         };
         let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
         for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
             match serde_json::from_slice::<Line>(raw) {
-                Ok(l) if l.v == LINE_VERSION => q.apply(l.ev),
+                Ok(l) if l.v == LINE_VERSION => q.apply(l.at_ms, l.ev),
                 Ok(l) => eprintln!("garenne: {} の {} 行目は版が違うので飛ばす: {}", q.path.display(), i + 1, l.v),
                 Err(e) => eprintln!("garenne: {} の {} 行目を飛ばす: {e}", q.path.display(), i + 1),
             }
         }
         let gone = |j: &&Job| j.proc.is_none_or(|(pid, start)| proc_gone(pid, start));
         for id in q.running.iter().filter(gone).map(|j| j.id).collect::<Vec<_>>() {
-            q.end(id, None);
+            q.end(id, None, None);
         }
         for j in q.running.clone() {
             q.watch_exit(&j);
@@ -247,14 +276,18 @@ impl Queue {
         self.exits.extend(job.proc.and_then(|(pid, start)| Some((job.id, ExitWatch::new(pid, start)?))));
     }
 
-    fn apply(&mut self, ev: Event) {
+    fn apply(&mut self, at_ms: u64, ev: Event) {
         match ev {
             Event::Started(job) => {
                 self.next = self.next.max(job.id + 1);
                 self.running.push(job);
             }
-            Event::Ended { job, ran_ms, .. } => {
+            Event::Ended { job, ran_ms, exit, signal, head, .. } => {
                 self.running.retain(|j| j.id != job.id);
+                // 終わり方の分からないものは、通ったとも落ちたとも言えない
+                if let Some(head) = head.filter(|_| exit.is_some() || signal.is_some()) {
+                    self.ran.push(Ran { cmd: job.cmd.clone(), head, at_ms, ok: exit == Some(0) });
+                }
                 if let Some(ms) = ran_ms {
                     let past = self.past.entry((job.place, job.cmd)).or_default();
                     past.push_back(ms);
@@ -273,7 +306,7 @@ impl Queue {
         if let Err(e) = append_json(&self.path, &line) {
             eprintln!("garenne: 列の記録を書けない: {e:#}");
         }
-        self.apply(line.ev);
+        self.apply(line.at_ms, line.ev);
     }
 
     /// 列に入れる。`job` の `id` はここで決める。返す口に、順番が来たら届く
@@ -282,7 +315,7 @@ impl Queue {
         for id in
             self.running.iter().filter(|j| j.proc.is_some() && j.proc == job.proc).map(|j| j.id).collect::<Vec<_>>()
         {
-            self.end(id, None);
+            self.end(id, None, None);
         }
         job.id = self.next;
         self.next += 1;
@@ -341,10 +374,34 @@ impl Queue {
 
     /// 流していたものが終わった
     pub fn finish(&mut self, id: u64) {
-        self.end(id, Some(now_ms()));
+        self.finish_at(id, None);
     }
 
-    fn end(&mut self, id: u64, now: Option<u64>) {
+    /// 同じく。`head` は、流し始めから終わりまで変わらなかった commit
+    pub fn finish_at(&mut self, id: u64, head: Option<String>) {
+        self.end(id, Some(now_ms()), head);
+    }
+
+    /// 流し始めるもの `id` の、きれいな checkout の場所と commit を覚える
+    pub fn starts_at(&mut self, id: u64, dir: PathBuf, head: String) {
+        self.heads.insert(id, (dir, head));
+    }
+
+    pub fn started_at(&mut self, id: u64) -> Option<(PathBuf, String)> {
+        self.heads.remove(&id)
+    }
+
+    /// 終わったのに、まだ記録していないものがあるか
+    pub fn settling(&self) -> bool {
+        self.running.iter().any(|j| j.proc.is_some_and(|(pid, start)| proc_gone(pid, start)))
+    }
+
+    /// commit `head` で流し終えたもの(古いものから)
+    pub fn ran_at(&self, head: &str) -> Vec<Ran> {
+        self.ran.iter().filter(|r| r.head == head).cloned().collect()
+    }
+
+    fn end(&mut self, id: u64, now: Option<u64>, head: Option<String>) {
         use std::os::unix::process::ExitStatusExt;
         let Some(job) = self.running.iter().find(|j| j.id == id).cloned() else { return };
         let started = job.started_ms.unwrap_or(job.queued_ms);
@@ -354,6 +411,7 @@ impl Queue {
             ran_ms: now.map(|n| n.saturating_sub(started)),
             exit: status.and_then(|s| s.code()),
             signal: status.and_then(|s| s.signal()),
+            head,
             job,
         });
     }
@@ -685,7 +743,7 @@ mod tests {
         let (mut q, dir) = queue("eta");
         for ms in [1000, 600_000, 500_000] {
             let j = Job { started_ms: Some(0), ..job("a", Weight::Heavy, Priority::Normal, 0) };
-            q.apply(Event::Ended { job: j, waited_ms: 0, ran_ms: Some(ms), exit: None, signal: None });
+            q.apply(0, Event::Ended { job: j, waited_ms: 0, ran_ms: Some(ms), exit: None, signal: None, head: None });
         }
         let _a = q.add(job("a", Weight::Heavy, Priority::Normal, 0));
         q.start_ready(Limits::default());

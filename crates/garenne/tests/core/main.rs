@@ -11,6 +11,7 @@ mod lifecycle;
 mod policy;
 mod profile;
 mod queue;
+mod requests;
 mod roles;
 mod routines;
 mod sessions;

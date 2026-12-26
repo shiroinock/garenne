@@ -232,6 +232,13 @@ pub enum Op {
         background: Option<String>,
         choices: Vec<String>,
     },
+    // RequestReview も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 人にレビューを頼む(`crate::request`)。欠けがあれば断る。答えの `asks` に1つ返す。`print` なら、出さずに中身だけを返す
+    RequestReview {
+        draft: crate::request::Draft,
+        #[serde(default)]
+        print: bool,
+    },
     /// 聞いたことを取り下げる
     Withdraw { ask: String },
     /// エージェントが聞いたことに、人に言われたこと `said` を添えて答える
@@ -461,7 +468,10 @@ pub struct Response {
     /// Decide・Decisions の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decisions: Option<Vec<crate::task::IndexedDecision>>,
-    /// Ask・Asks の答え
+    /// RequestReview の `print` の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Ask・Asks・RequestReview の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<Vec<crate::ask::Ask>>,
     /// Ticket の答え

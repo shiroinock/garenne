@@ -286,6 +286,7 @@ impl Ask {
             s.push_str("\n`--human` の付くものは、人に言われたときだけ選ぶ。ほかは、決めてよい。");
         }
         if self.direct {
+            s.push_str("\n人が判断できるように、`garenne request-review` で、意図・理由・見てほしいところを出しておく(まだなら)。");
             s.push_str("\nこれは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて許すことはできない。");
         }
         if self.desk {

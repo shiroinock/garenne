@@ -25,6 +25,7 @@ mod merge_steps;
 mod pty;
 mod questions;
 mod queue;
+mod requests;
 mod roles;
 mod routines;
 mod screen_conn;
@@ -532,7 +533,7 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
             let res = task_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
-        Op::Ask { .. } | Op::Withdraw { .. } | Op::Reply { .. } | Op::Asks => {
+        Op::Ask { .. } | Op::RequestReview { .. } | Op::Withdraw { .. } | Op::Reply { .. } | Op::Asks => {
             let from = req.from.clone();
             let res = question_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
