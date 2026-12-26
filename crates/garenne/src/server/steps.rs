@@ -111,7 +111,7 @@ impl<'a> StepCtx<'a> {
             Ok(h) => h,
             Err(why) => {
                 let reason = format!("今の worktree では、段を流せない。{why}");
-                self.write(FlowEvent::Asked { reason, limit: false }).await?;
+                self.write(FlowEvent::Asked { reason, limit: false, head: None }).await?;
                 return Ok(None);
             }
         };

@@ -1050,11 +1050,11 @@ mod tests {
         t.create(&a, created("1")).unwrap();
         let start = FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into() };
         t.flow(&a, |_| Ok(Some(start))).unwrap();
-        t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false }))).unwrap();
+        t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false, head: None }))).unwrap();
         let to = |n: u32| Answering { ask: Some(format!("{a}/flow-{n}")), screen: true, ..Default::default() };
         t.answer_flow(&a, to(1), "retry", FlowEvent::Retried).unwrap();
         assert!(t.answer_flow(&a, to(1), "stop", FlowEvent::Stopped).is_err());
-        t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false }))).unwrap();
+        t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false, head: None }))).unwrap();
         assert!(t.answer_flow(&a, to(1), "stop", FlowEvent::Stopped).is_err());
         let r = t.answer_flow(&a, to(2), "stop", FlowEvent::Stopped).unwrap();
         assert_eq!((r.answers.len(), r.flow.unwrap().status), (2, FlowStatus::Stopped));

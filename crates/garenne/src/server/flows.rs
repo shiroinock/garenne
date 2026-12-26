@@ -104,9 +104,15 @@ pub(super) async fn flow_act(
             with_tasks(core, move |t| {
                 let f = t.get(&id).and_then(|t| t.flow.as_ref()).context("ワークフローを進めていない")?;
                 let next = f.after(&crate::workflow::parse(&f.def)?, true);
-                let FlowStatus::Asking { reason, .. } = &f.status else {
+                let FlowStatus::Asking { reason, head: asked, .. } = &f.status else {
                     bail!("止まって聞いているワークフローが無い")
                 };
+                // 決めてよいのは、人が聞かれた commit のことだけ(そのあとに入ったものは、だれも見ていない)
+                if let Some(asked) = asked.as_ref().filter(|a| **a != head) {
+                    bail!(
+                        "聞いたあとに、commit が {asked} から {head} に進んだので、このまま進めるとは決められない。この段からやり直す(retry)"
+                    );
+                }
                 let note = Some(format!("人が、このまま進めると決めた({reason})"));
                 let ev = FlowEvent::Passed { n: f.next_run(), result: RunResult::Waived, head, note, next };
                 t.answer_flow(&id, who, "proceed", ev)
@@ -220,7 +226,7 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
                     t.flow(&i, |t| {
                         use crate::flow::FlowStatus::{Ready, Running};
                         let going = t.flow.as_ref().is_some_and(|f| matches!(f.status, Ready | Running { .. }));
-                        Ok(going.then_some(crate::flow::FlowEvent::Asked { reason: why, limit: false }))
+                        Ok(going.then_some(crate::flow::FlowEvent::Asked { reason: why, limit: false, head: None }))
                     })
                 })
                 .await;
@@ -358,7 +364,12 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
     use crate::flow::{Action, FlowEvent};
     let s = StepCtx::new(core, t)?;
     match action {
-        Action::Ask { reason, limit } => s.write(FlowEvent::Asked { reason, limit }).await.map(|_| true),
+        Action::Ask { reason, limit } => {
+            // 聞くのは、commit が分からなくてもする
+            let d = PathBuf::from(&t.worktree);
+            let head = tokio::task::spawn_blocking(move || crate::worktree::git(&d, &["rev-parse", "HEAD"]).ok());
+            s.write(FlowEvent::Asked { reason, limit, head: head.await? }).await.map(|_| true)
+        }
         Action::Tell => {
             // 知らせられなければ、知らせたことにしない(見張りの次の回に、もう一度知らせる)
             let Some(to) = contact(core, t).await else { return Ok(false) };

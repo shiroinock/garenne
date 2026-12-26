@@ -572,7 +572,10 @@ fn a_review_waits_for_judgements_and_a_human_can_go_on_at_the_limit() {
     let go = ["answer", &ask, "proceed", "--human", "このまま進めて"];
     std::fs::write(slot.join("c.txt"), "x").unwrap();
     assert!(err(l.cli_as(Some(&lead), &go)).contains("c.txt"));
+    // 聞いたあとに進んだ commit は、だれも見ていないので断る
     commit(&slot, "c.txt");
+    assert!(err(l.cli_as(Some(&lead), &go)).contains("聞いたあとに"));
+    git_in(&slot, &["reset", "--quiet", "--hard", "HEAD~1"]);
     ok(&l.cli_as(Some(&lead), &go));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     let last = &f["runs"][4];

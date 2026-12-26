@@ -64,6 +64,9 @@ pub enum FlowStatus {
         #[serde(default)]
         limit: bool,
         told: bool,
+        /// どの commit のことを聞いているか(前の版の記録には無い)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
     },
     /// 最後まで済んだ
     Done { told: bool },
@@ -369,6 +372,8 @@ pub enum FlowEvent {
         reason: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         limit: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
     },
     /// 段の番・聞くこと・済んだことを、`to` に知らせた
     Told {
@@ -418,7 +423,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             }
             Next::Ask { reason, limit } => {
                 f.asked += 1;
-                FlowStatus::Asking { reason, limit, told: false }
+                let head = f.runs.last().map(|r| r.head.clone());
+                FlowStatus::Asking { reason, limit, told: false, head }
             }
             Next::Finish => FlowStatus::Done { told: false },
         }
@@ -515,10 +521,10 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             f.cut = 0;
             go(f, next);
         }
-        FlowEvent::Asked { reason, limit } => {
+        FlowEvent::Asked { reason, limit, head } => {
             interrupt(f);
             f.asked += 1;
-            f.status = FlowStatus::Asking { reason, limit, told: false };
+            f.status = FlowStatus::Asking { reason, limit, told: false, head };
         }
         FlowEvent::Told { to } => {
             f.told_to = Some(to);
@@ -874,7 +880,7 @@ mod tests {
         s.end(true);
         s.end(false);
         assert!(
-            matches!(&s.f().status, FlowStatus::Asking { reason, limit: true, told: false } if reason.contains("2 回落ちた"))
+            matches!(&s.f().status, FlowStatus::Asking { reason, limit: true, told: false, .. } if reason.contains("2 回落ちた"))
         );
         assert_eq!(s.f().action(), Some(Action::Tell));
         s.ev(FlowEvent::Told { to: "x".into() });
@@ -915,11 +921,11 @@ mod tests {
         let mut t = started();
         t.end(true);
         t.end(false);
-        t.ev(FlowEvent::Asked { reason: "コミットしていない".into(), limit: false });
+        t.ev(FlowEvent::Asked { reason: "コミットしていない".into(), limit: false, head: None });
         t.ev(FlowEvent::Retried);
         assert_eq!(t.f().failures.get("test"), Some(&1));
         // 流し直さずに聞くときも、動かしているままに見せない
-        s.ev(FlowEvent::Asked { reason: "x".into(), limit: false });
+        s.ev(FlowEvent::Asked { reason: "x".into(), limit: false, head: None });
         assert_eq!(s.f().runs[2].result, Some(RunResult::Interrupted));
     }
 
@@ -933,7 +939,7 @@ mod tests {
         }
         s.run();
         let Some(Action::Ask { reason, limit }) = s.f().action() else { panic!("{:?}", s.f().action()) };
-        s.ev(FlowEvent::Asked { reason, limit });
+        s.ev(FlowEvent::Asked { reason, limit, head: None });
         // やり直しを頼まれたら、数え直す
         s.ev(FlowEvent::Retried);
         s.run();
