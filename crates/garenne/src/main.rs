@@ -1051,7 +1051,7 @@ async fn run() -> Result<()> {
                 bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
             }
             let op = match (to, to_role) {
-                (Some(to), _) => Op::Notify { to, kind, body },
+                (Some(to), _) => Op::Notify { to, kind, body, answer: None },
                 (None, Some(role)) => Op::NotifyRole { role, kind, body },
                 (None, None) if up => Op::NotifyUp { kind, body },
                 (None, None) => unreachable!(),
@@ -1225,7 +1225,7 @@ async fn run() -> Result<()> {
             let a = res.asks.and_then(|mut v| v.pop()).context("本体が聞いたことを返さなかった")?;
             println!("{}", a.id);
             let how = if res.role == Some(garenne::session::Role::Desk) {
-                "答えは知らせで届くが、窓口は知らせでは起こされない。人が次に話しかけたときに `garenne inbox` で読む"
+                "人が画面で答えれば、Claude Code の窓口には答えが届く(ターンを終えて待ってよい)。Codex の窓口は、人が次に話しかけたときに `garenne inbox` で読む"
             } else {
                 "答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)"
             };

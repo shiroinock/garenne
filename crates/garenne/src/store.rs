@@ -97,9 +97,10 @@ impl Store {
         Ok(Status { session: session.to_string(), arrived: b.notices.len() as u64, read: b.read, held: b.held })
     }
 
-    pub fn notify(&mut self, to: &str, from: &str, kind: Kind, body: String) -> Result<Status> {
+    /// `answer` は、人が画面で答えた質問の ID(本体が付ける)
+    pub fn notify(&mut self, to: &str, from: &str, kind: Kind, body: String, answer: Option<String>) -> Result<Status> {
         let b = self.inbox(to)?;
-        let n = Notice { seq: b.notices.len() as u64, from: from.to_string(), kind, body, at_ms: now_ms() };
+        let n = Notice { seq: b.notices.len() as u64, from: from.to_string(), kind, body, at_ms: now_ms(), answer };
         self.write(to, Event::Notice(n.clone()))?;
         self.inbox(to)?.notices.push(n);
         self.status(to)

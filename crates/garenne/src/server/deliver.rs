@@ -33,19 +33,22 @@ pub(super) async fn tell(
 
 /// 本体から知らせを置く(送り手は `TASK_SENDER`)
 pub(super) async fn core_notify(core: &Arc<Core>, to: String, kind: crate::proto::Kind, body: String) -> Result<()> {
-    core_notify_as(core, crate::TASK_SENDER, to, kind, body).await.map(drop)
+    core_notify_as(core, crate::TASK_SENDER, to, kind, body, None).await.map(drop)
 }
 
-/// 本体から、`from` を送り手として知らせを置く。置いたあとの、宛て先の知らせの様子を返す
+/// 本体から、`from` を送り手として知らせを置く(`answer` は、人が画面で答えた質問の ID)。置いたあとの、宛て先の
+/// 知らせの様子を返す
 pub(super) async fn core_notify_as(
     core: &Arc<Core>,
     from: &str,
     to: String,
     kind: crate::proto::Kind,
     body: String,
+    answered: Option<String>,
 ) -> Result<Option<proto::Status>> {
     let c = core.clone();
-    let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, op: Op::Notify { to, kind, body } };
+    let op = Op::Notify { to, kind, body, answer: answered };
+    let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, op };
     Ok(tokio::task::spawn_blocking(move || answer(&c, req)).await??.status)
 }
 
@@ -107,13 +110,13 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
     let (status, notices) = match req.op {
-        Op::Notify { to, kind, body } => {
+        Op::Notify { to, kind, body, answer } => {
             if body.len() > proto::MAX_BODY {
                 bail!("本文が長すぎる({} バイトまで)", proto::MAX_BODY);
             }
             access::notify(req.from.as_deref(), kind)?;
             let from = req.from.unwrap_or_else(|| crate::HUMAN.into());
-            let st = store.notify(&to, &from, kind, body)?;
+            let st = store.notify(&to, &from, kind, body, answer)?;
             // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
             // 知らせごとに積むと、読むものの無いターンが続く)
             // 直前に積めなかったセッションには、次の知らせで積み直す(声かけが無いまま止まらないように)

@@ -34,6 +34,12 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
     let r = s.ask(serde_json::json!({"op": "answer", "ask": id, "choice": "2", "note": "濃いめで"}));
     assert_eq!(r["ok"], true, "{r}");
     s.asks_until("答えた", |a| a.is_empty());
+    // 画面での答えには、質問の ID の印が付く
+    let peek = |who: &str| {
+        let s = ok(&l.cli(&["inbox", "--peek", "--json", "--session", who]));
+        serde_json::from_str::<serde_json::Value>(&s).unwrap()
+    };
+    assert_eq!(peek(&me)[0]["answer"], id.as_str());
     let got = ok(&l.cli_as(Some(&me), &["inbox"]));
     assert!(got.contains("答え:青") && got.contains("人のひとこと:濃いめで") && got.contains(&id), "{got}");
     assert_eq!(s.ask(serde_json::json!({"op": "answer", "ask": id, "choice": "1"}))["ok"], false);
@@ -46,6 +52,13 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
     assert!(err(l.cli_as(Some(&other), &said)).contains("聞いたセッションだけ"));
     ok(&l.cli(&["role", &other, "desk"]));
     ok(&l.cli_as(Some(&other), &said));
+    // ほかのセッションが伝えた答えと、ID の無い呼び手の知らせには、印が付かない
+    ok(&l.cli(&["notify", "--to", &me, "人のふり"]));
+    let v = peek(&me);
+    assert!(
+        v[0]["from"] == "human" && v[0]["answer"].is_null() && v[1]["from"] == "human" && v[1]["answer"].is_null(),
+        "{v}"
+    );
     let got = ok(&l.cli_as(Some(&me), &["inbox"]));
     assert!(got.contains("(文で答える):緑") && got.contains(&format!("人の言葉({other} が伝えた):緑にして")), "{got}");
 
@@ -98,9 +111,9 @@ fn a_question_goes_away_with_its_agent_and_holds_back_the_cleanup() {
     assert!(ok(&l.cli(&["asks"])).contains(&id));
     assert_eq!(task_json(&l, &task)["closed"], serde_json::Value::Null);
 
-    // 窓口は知らせでは起こされないので、そう伝える
+    // 窓口には、答えの届き方が違うことを伝える
     let o = l.cli_as(Some(&desk), &ask);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("窓口は知らせでは起こされない"), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Claude Code の窓口には答えが届く"), "{o:?}");
 
     // 切り捨てた背景では聞かない(上限のすぐあとに改行があっても)
     let long = format!("{}\n大事な行", "a".repeat(256 * 1024));

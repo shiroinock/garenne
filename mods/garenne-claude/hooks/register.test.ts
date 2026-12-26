@@ -565,6 +565,53 @@ test('レビューの役には、声かけの代わりに中身を引用で渡�
   expect(core.submitted.length).toBe(1)
 })
 
+const answer = (seq: number, body: string): Notice => ({ ...notice(seq, body, 'human'), kind: 'info', answer: `q-${seq}` })
+
+test('窓口には、人が画面で答えたものだけを中身ごと渡し、ほかの知らせは済ませない', { timeoutMs: 15_000 }, async ($, on) => {
+  const clock = mock.clock(on)
+  let notices: Notice[] = []
+  const core = fakeCore(on, {
+    session: 'desk-1',
+    summary: () => ({ role: 'desk', arrived: notices.length, unread: notices.length, text: '要約' }),
+    notices: () => notices,
+    startTurn: (text, n) => $.turn.start({ text, turnId: `t${n}` }),
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  // 送り手が human でも、本体の印が無ければ渡さない
+  notices = [answer(0, '答え:青'), notice(1, '印の無いもの', 'human'), answer(2, '答え:赤')]
+  core.setDraft('打ちかけ')
+  core.push({ arrived: 3, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+  core.setDraft('')
+  await clock.advance(DRAFT_RECHECK_MS)
+  await clock.settle()
+  expect(core.submitted.length).toBe(1)
+  expect(core.submitted[0]).toContain('人が garenne の画面で答えた')
+  expect(core.submitted[0]).toContain('> 答え:青')
+  expect(core.submitted[0]).toContain('> 答え:赤')
+  expect(core.submitted[0]).not.toContain('印の無いもの')
+  // 済ませるのは、印の無い知らせの手前まで。残っても、同じ答えは渡し直さない
+  expect(core.acks.map(a => a.upto)).toEqual(['1'])
+  await $.classic.Interrupt({ source: 'user', reason: 'stop' })
+  await $.turn.complete({ ...done('t1'), isAborted: true })
+  notices = notices.slice(1)
+  core.push({ arrived: 3, read: 1 })
+  await clock.settle()
+  await $.prompt.submit(human('つぎ'))
+  await $.turn.complete(done('t2'))
+  await clock.settle()
+  expect(core.submitted.length).toBe(2)
+  // 報告のうしろに届いた答えは渡すが、報告を済ませない
+  notices = [...notices, answer(3, '答え:緑')]
+  core.push({ arrived: 4, read: 1 })
+  await clock.settle()
+  expect(core.submitted.length).toBe(3)
+  expect(core.submitted[2]).toContain('> 答え:緑')
+  expect(core.submitted[2]).not.toContain('答え:赤')
+  expect(core.acks.length).toBe(1)
+})
+
 test('レビューの役でも、入力欄に下書きがあれば待つ', async ($, on) => {
   const clock = mock.clock(on)
   const core = fakeCore(on, {
