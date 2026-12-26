@@ -7,7 +7,7 @@
 - タスクに、資料・成果物・指摘のスレッドが積み上がり、直った経緯を追える。
 - Claude Code と Codex を入れ替えて使える。ほかのエージェントも持ち込める。
 
-実装は試作を始めたところ。設計の文書は非公開。設計のうち状態機械の部分は Quint、方針の重ね方とプロファイルの上書きは Alloy の[モデル](spec/README.md)で検査している。
+実装は試作を始めたところ。設計の文書は非公開。何を守り、何を守らないかは [docs/SECURITY.md](docs/SECURITY.md)。設計のうち状態機械の部分は Quint、方針の重ね方とプロファイルの上書きは Alloy の[モデル](spec/README.md)で検査している。
 
 ```sh
 nix run github:shiroinock/garenne   # 設計のモデルを検査する

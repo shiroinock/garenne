@@ -4,6 +4,7 @@
 paths = ["**"]
 review = ["公開してよい中身か(非公開の設計の文書や、個人の情報を写していない)", "日本語の分かりやすさ"]
 checks = ["nix flake check --print-build-logs", "nix build --print-build-logs"]
+context = ["docs/SECURITY.md"]
 models.review = { default = "standard", allow = ["standard", "heavy"] }
 
 [[rule]]
