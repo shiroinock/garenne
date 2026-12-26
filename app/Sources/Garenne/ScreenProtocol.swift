@@ -25,6 +25,8 @@ struct AgentStatus: Codable, Equatable, Sendable {
 struct Ask: Codable, Equatable, Sendable {
     var background: String?
     var choices: [Choice]
+    /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
+    var direct: Bool?
     /// 聞いたセッション(本体が聞いたものには無い)
     var from: String?
     /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、リードと窓口が決めてよい)
@@ -83,6 +85,8 @@ struct FlowView: Codable, Equatable, Sendable {
     var steps: [StepView]?
     /// 今の段に来たのが何回目か(後ろの段で落ちて戻ると増える)
     var visit: UInt32?
+    /// 関門で待っているもの(「〜を待っている」と見せる)
+    var waiting: String?
 }
 
 /// 知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る

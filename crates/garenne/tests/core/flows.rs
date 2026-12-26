@@ -948,3 +948,170 @@ fn checks_come_from_the_policy() {
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(f["runs"][1]["result"], "skipped");
 }
+
+/// GitHub の振り:PR を1つ持ち、頼まれたことを `gh.calls` に残す。`ci` と `head` のファイルで、CI と PR の head を決める
+fn fake_github(l: &Launcher, slot: &Path) -> PathBuf {
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let origin = dir.join("origin.git");
+    git_in(slot, &["config", &format!("url.{}.insteadOf", origin.display()), "https://github.com/me/proj"]);
+    git_in(slot, &["remote", "set-url", "origin", "https://github.com/me/proj"]);
+    for (f, text) in [("owner", "me"), ("state", "OPEN"), ("ci", "")] {
+        std::fs::write(dir.join(f), text).unwrap();
+    }
+    let script = r#"#!/bin/sh
+cd 'DIR'
+echo "$1 $2 $3 $4" >> gh.calls
+branch=$(cat branch)
+[ -e head ] && head=$(cat head) || head=$(git -C origin.git rev-parse --verify --quiet "refs/heads/$branch")
+state=$(cat state)
+case "$1 $2" in
+'api user') cat owner;;
+'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/7\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
+'pr create') for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/7;;
+'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/7\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
+'api graphql') echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
+*) echo "知らない頼み: $*" >&2; exit 1;;
+esac
+"#;
+    std::fs::write(dir.join("gh"), script.replace("DIR", dir.to_str().unwrap())).unwrap();
+    std::fs::write(dir.join("branch"), git_in(slot, &["branch", "--show-current"])).unwrap();
+    dir
+}
+
+fn ci(status: &str, conclusion: &str) -> String {
+    format!(
+        r#"{{"__typename":"CheckRun","name":"nix","status":"{status}","conclusion":"{conclusion}","isRequired":false}}"#
+    )
+}
+
+const PR_STEPS: &str = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\non_fail = \"impl\"\n\
+    [[step]]\nid = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+    [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\", \"checks\"]\non_fail = \"impl\"\n";
+
+const FAST: &[(&str, &str)] =
+    &[("GARENNE_GATE_POLL_MS", "50"), ("GARENNE_GATE_GRACE_MS", "300"), ("GARENNE_TASK_POLL_MS", "200")];
+
+/// 本体を殺して、同じ間隔で立て直す
+fn restart_fast(l: &mut Launcher) {
+    l.crash();
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+    c.envs(FAST.iter().copied());
+    l.core.child = Launcher::serve(c, &l.core.dir);
+    wait_sock(&l.core.sock());
+}
+
+/// PR を出し、CI を待ち、落ちたら直しに戻り、今の head で全部通ったら関門を通る
+#[test]
+fn a_pr_is_opened_and_waits_at_the_gate_for_its_head() {
+    let l = Launcher::with_env(FAST);
+    let (id, lead, slot) = task_with(&l, PR_STEPS);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    let done = |n: &str| ok(&run(&["task", "flow", "done", n, "--task", &id]));
+    let calls = || std::fs::read_to_string(dir.join("gh.calls")).unwrap_or_default();
+    let turn = |n: u64| wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == n);
+    let asking = |step: &str| {
+        wait_flow(&l, &id, |f| f["at"] == step && f["status"]["state"] == "asking" && f["status"]["told"] == true)
+    };
+    commit(&slot, "a.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    turn(1);
+    done("1");
+
+    // 題と本文は本体が作らない。無ければ、push もせずに聞く
+    let f = asking("open-pr");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("task pr plan"), "{f}");
+    assert!(!git_in(&slot, &["ls-remote", "origin"]).contains("refs/heads/") || !dir.join("made").exists());
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文 `x`\n").unwrap();
+    ok(&run(&["task", "pr", "plan", "題 $x", "--body-file", body.to_str().unwrap(), "--task", &id]));
+
+    // 持ち主が違えば、push の前に人に聞く
+    std::fs::write(dir.join("owner"), "someone").unwrap();
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "push" && f["status"]["told"] == true);
+    assert!(!git_in(&slot, &["ls-remote", "origin"]).contains("merge") && !calls().contains("pr create"), "{f}");
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    assert!(!run(&["answer", &ask, "allow"]).status.success());
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    ok(&run(&["answer", &ask, "allow", "--human", "出して"]));
+
+    // 書いたとおりの題と本文で出し、CI を待つ
+    let waiting = |on: &str| {
+        wait_flow(&l, &id, |f| {
+            let w = f["runs"].as_array().and_then(|r| r.last()?["waits"].as_array()?.last().cloned());
+            w.is_some_and(|w| w["on"] == on && w["at_ms"].as_u64() > Some(0))
+        })
+    };
+    waiting("CI(nix)");
+    let made = std::fs::read_to_string(dir.join("made")).unwrap();
+    assert!(
+        made.contains("github.com/me/proj") && made.contains("--title=題 $x") && made.ends_with("本文 `x`\n"),
+        "{made}"
+    );
+    assert!(ok(&l.cli(&["task", "show", &id])).contains("CI(nix)を待っている"));
+    assert_eq!(task_json(&l, &id)["prs"][0]["state"], "open");
+
+    // CI が落ちたら、わけを添えて直しに戻る
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    assert_eq!(f["failures"]["gate"], 1);
+    let runs = f["runs"].as_array().unwrap();
+    assert!(runs[runs.len() - 2]["note"].as_str().unwrap().contains("CI が落ちた: nix"), "{f}");
+    commit(&slot, "b.txt");
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    done(&f["status"]["run"].to_string());
+
+    // もうある PR に push し、作り直さない。待つあいだに PR の head が動いたら、数えずに直しに戻る
+    waiting("CI(nix)");
+    assert_eq!(calls().matches("pr create").count(), 1);
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    std::fs::write(dir.join("head"), "0123456789").unwrap();
+    let f = wait_flow(&l, &id, |f| {
+        f["at"] == "impl" && f["status"]["state"] == "running" || f["status"]["state"] == "done"
+    });
+    assert_eq!((&f["at"], &f["failures"]["gate"]), (&"impl".into(), &1.into()), "{f}");
+    std::fs::remove_file(dir.join("head")).unwrap();
+    done(&f["status"]["run"].to_string());
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(f["runs"].as_array().unwrap().last().unwrap()["result"], "passed");
+}
+
+/// 方針が求める承認は、人が自分で答えたときだけ効く。待つあいだに手でマージされたら、答えを待たずに終わる
+#[test]
+fn approval_at_the_gate_is_only_taken_from_the_human() {
+    let mut l = Launcher::with_env(FAST);
+    let (id, lead, slot) = task_with(&l, PR_STEPS);
+    let dir = fake_github(&l, &slot);
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    let file = |f: &str| {
+        std::fs::create_dir_all(slot.join(".garenne")).unwrap();
+        commit(&slot, f);
+    };
+    let start = |l: &Launcher| {
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+        let f = wait_flow(l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+        wait_flow(l, &id, |f| f["status"]["consent"] == "policy" && f["status"]["told"] == true)
+    };
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
+    file(".garenne/x");
+    let f = start(&l);
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    let no = l.cli_as(Some(&lead), &["answer", &ask, "allow", "--human", "承認する"]);
+    assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("自分で答える"), "{no:?}");
+    // 本体が落ちても、待ち続ける
+    restart_fast(&mut l);
+    assert_eq!(task_json(&l, &id)["flow"]["status"]["consent"], "policy");
+    ok(&l.cli(&["answer", &ask, "allow"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+
+    // 次の commit には、前の承認は効かない
+    file(".garenne/y");
+    start(&l);
+    std::fs::write(dir.join("state"), "MERGED").unwrap();
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert!(f["runs"].as_array().unwrap().last().unwrap()["note"].as_str().unwrap().contains("もうマージ"), "{f}");
+}

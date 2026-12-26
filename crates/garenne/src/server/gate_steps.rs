@@ -1,0 +1,292 @@
+//! PR を出す段と、関門の段(通すかどうかの決まりは `crate::gate`)。
+
+use super::*;
+use crate::flow::{Consent, FlowEvent, Next, RunResult};
+use crate::gate::{Verdict, Waited};
+use crate::github::{self, Listed, Seen, Slug};
+use crate::review::Change;
+use crate::task::{PrState, TaskRec};
+use crate::worktree::{Repo, git};
+
+fn ms(name: &str, default: u64) -> Duration {
+    Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default))
+}
+
+/// 関門が GitHub に聞く間
+fn gate_poll() -> Duration {
+    ms("GARENNE_GATE_POLL_MS", 30_000)
+}
+
+/// push が PR に映るのと、CI が付くのを待つ長さ
+fn gate_grace() -> Duration {
+    ms("GARENNE_GATE_GRACE_MS", 180_000)
+}
+
+/// 続けてこの回数だけ GitHub に聞けなければ、待たずに人かリードに聞く
+const MAX_ERRORS: u32 = 10;
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f).await?
+}
+
+/// 今のブランチの PR を出すのに要るもの
+struct Place {
+    at: Slug,
+    branch: String,
+    /// 既定ブランチ
+    base: String,
+}
+
+fn place(dir: &Path) -> Result<Place> {
+    let at = github::origin(dir)?;
+    let branch = git(dir, &["branch", "--show-current"])?;
+    let base = Repo::find(dir)?.default_tip(false)?.branch;
+    if branch.is_empty() {
+        bail!("どのブランチにもいない");
+    }
+    if branch == base {
+        bail!("既定ブランチ {base} にいるので、PR を出せない。作業のブランチに切り替える");
+    }
+    Ok(Place { at, branch, base })
+}
+
+/// 開いている PR。無ければ、`head` のままマージされたもの
+fn current(prs: Vec<Listed>, head: &str) -> Result<Option<Listed>> {
+    let mut open: Vec<Listed> = prs.iter().filter(|p| p.state == "OPEN").cloned().collect();
+    if open.len() > 1 {
+        let urls: Vec<&str> = open.iter().map(|p| p.url.as_str()).collect();
+        bail!("このブランチの開いた PR が、2つ以上ある({})", urls.join("、"));
+    }
+    Ok(open.pop().or_else(|| prs.into_iter().find(|p| p.state == "MERGED" && p.head_ref_oid == head)))
+}
+
+/// PR を出した結果
+enum Opened {
+    Done {
+        url: String,
+        merged: bool,
+        note: String,
+    },
+    Ask(Consent, String),
+    /// あいだにやめられた
+    Stopped,
+}
+
+/// push して、PR が無ければ作る。どこで落ちても、流し直せば続きからになる
+fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> {
+    let dir = Path::new(&t.worktree);
+    let f = t.flow.as_ref().context("ワークフローを進めていない")?;
+    let Place { at, branch, base } = place(dir)?;
+    let have = current(github::prs_of(dir, &at, &branch)?, head)?;
+    if let Some(p) = have.as_ref().filter(|p| p.state == "MERGED") {
+        return Ok(Opened::Done { url: p.url.clone(), merged: true, note: "もうマージされていた".into() });
+    }
+    if let Some(p) = have.as_ref().filter(|p| p.base_ref_name != base) {
+        bail!("PR {} の向き先が、既定ブランチ {base} でない", p.url);
+    }
+    // 題と本文は、リードが書いたものだけを使う。push する前に、そろっているかを見る
+    let text = match &have {
+        Some(_) => None,
+        None => {
+            let plan = t.prs.iter().find(|p| p.state == PrState::NotCreated);
+            let plan = plan.context("出す予定の PR が無い。`garenne task pr plan <題> --body-file <本文>` で足す")?;
+            let body = plan.body.clone().with_context(|| {
+                format!("PR {} の本文が無い。`garenne task pr write {} --body-file <本文>` で書く", plan.n, plan.n)
+            })?;
+            Some((plan.title.clone(), body))
+        }
+    };
+    if !f.consented(Consent::Push, head) {
+        let me = github::login(dir, &at)?;
+        if !me.eq_ignore_ascii_case(&at.owner) {
+            return Ok(Opened::Ask(Consent::Push, format!("{at} の持ち主は、gh のログイン({me})と違う")));
+        }
+    }
+    if !going() {
+        return Ok(Opened::Stopped);
+    }
+    github::push(dir, head, &branch)?;
+    let Some((title, body)) = text else {
+        let url = have.map(|p| p.url).unwrap_or_default();
+        return Ok(Opened::Done { note: format!("もうある PR に push した: {url}"), url, merged: false });
+    };
+    if !going() {
+        return Ok(Opened::Stopped);
+    }
+    let mut file = tempfile(&body)?;
+    let made = github::create(dir, &at, &branch, &base, &title, &file.0);
+    file.remove();
+    let url = made?;
+    Ok(Opened::Done { note: format!("PR を作った: {url}"), url, merged: false })
+}
+
+/// 本文を渡す、自分だけが読めるファイル
+struct Body(PathBuf);
+
+impl Body {
+    fn remove(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn tempfile(text: &str) -> Result<Body> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let p = std::env::temp_dir().join(format!("garenne-pr-{}", crate::process::new_mark()?));
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p)?;
+    f.write_all(text.as_bytes())?;
+    Ok(Body(p))
+}
+
+pub(super) async fn open_pr_step(s: &StepCtx<'_>) -> Result<bool> {
+    let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    let (core, t, h) = (s.core.clone(), s.t.clone(), head.clone());
+    let going = move |c: &Arc<Core>, id: &str| running(c.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(id), n);
+    let got = blocking(move || open_pr(&t, &h, &|| going(&core, &t.id))).await;
+    let (url, merged, note) = match got {
+        Ok(Opened::Done { url, merged, note }) => (url, merged, note),
+        Ok(Opened::Ask(what, why)) => return s.need(n, what, why).await,
+        Ok(Opened::Stopped) => return Ok(true),
+        Err(e) => return s.void(n, "で、PR を出せなかった", format!("{e:#}"), None, None).await,
+    };
+    let wf = crate::workflow::parse(&s.f.def)?;
+    let id = s.t.id.clone();
+    let state = if merged { PrState::Merged } else { PrState::Open };
+    with_tasks(s.core, move |t| {
+        let rec = t.get(&id).context("タスクが無い")?;
+        // もう結び付けてあれば、そのまま
+        if !rec.closed && !rec.prs.iter().any(|p| p.url.as_deref() == Some(&url)) {
+            let plan = rec.prs.iter().find(|p| p.state == PrState::NotCreated).map(|p| p.n);
+            let plan = match plan {
+                Some(n) => n,
+                None => {
+                    let title = rec.title.clone();
+                    t.plan(&id, &title)?.prs.last().context("足した予定が無い")?.n
+                }
+            };
+            t.link(&id, plan, &url, state, Some(head))?;
+        }
+        t.flow(&id, |t| {
+            Ok(t.flow
+                .as_ref()
+                .filter(|_| running(Some(t), n))
+                .map(|f| FlowEvent::ended(n, RunResult::Passed, note, f.after(&wf, true))))
+        })
+    })
+    .await
+    .map(|_| true)
+}
+
+/// 関門を1回見る
+fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) -> Result<Verdict> {
+    let dir = Path::new(&t.worktree);
+    let f = t.flow.as_ref().context("ワークフローを進めていない")?;
+    let Place { at, branch, base } = place(dir)?;
+    let Some(pr) = current(github::prs_of(dir, &at, &branch)?, head)? else {
+        return Ok(Verdict::Stuck(format!("ブランチ {branch} の PR が無い")));
+    };
+    let seen: Seen = github::see(dir, &at, &pr.url)?;
+    match crate::gate::judge(f, require, &seen, &base, head, waited) {
+        Verdict::Pass => policy(t, require, head),
+        v => Ok(v),
+    }
+}
+
+/// 取り直した既定ブランチの先端の方針で、流したものが足りているかと、人の承認が要るかを見る
+fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<Verdict> {
+    let f = t.flow.as_ref().context("ワークフローを進めていない")?;
+    let user = crate::policy::user_file();
+    let Change { effects, .. } = crate::review::change(Path::new(&t.worktree), head, &t.start, user.as_deref())?;
+    if let Some(why) = crate::gate::lacking(f, require, &effects) {
+        return Ok(Verdict::Moved(why));
+    }
+    let asked: Vec<String> = effects
+        .iter()
+        .filter_map(|e| {
+            e.approval.as_ref().filter(|a| a.value == crate::policy::Approval::User).map(|_| crate::visible(&e.path))
+        })
+        .collect();
+    if !asked.is_empty() && !f.consented(Consent::Policy, head) {
+        return Ok(Verdict::Ask(Consent::Policy, format!("方針が人の承認を求めるファイル:\n- {}", asked.join("\n- "))));
+    }
+    Ok(Verdict::Pass)
+}
+
+pub(super) async fn gate_step(s: &StepCtx<'_>, require: Vec<String>) -> Result<bool> {
+    let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    let wf = crate::workflow::parse(&s.f.def)?;
+    let from = tokio::time::Instant::now();
+    let (mut errors, mut green) = (0, false);
+    loop {
+        // 様子は、毎回読み直す(待つあいだに、やめられることがある)
+        let id = s.t.id.clone();
+        let t = with_tasks(s.core, move |t| Ok(t.get(&id).cloned())).await?;
+        let Some(t) = t.filter(|t| running(Some(t), n)) else { return Ok(true) };
+        let late = from.elapsed() >= gate_grace();
+        let (r, h) = (require.clone(), head.clone());
+        let got = blocking(move || look(&t, &r, &h, Waited { push: late, ci: late })).await;
+        let wait = match got {
+            Err(e) => {
+                errors += 1;
+                green = false;
+                if errors >= MAX_ERRORS {
+                    return s.void(n, "で、GitHub や方針を確かめられない", format!("{e:#}"), None, None).await;
+                }
+                format!(
+                    "GitHub に聞けるようになるの({})",
+                    crate::visible(&format!("{e:#}")).chars().take(200).collect::<String>()
+                )
+            }
+            Ok(v) => {
+                errors = 0;
+                match v {
+                    // 遅れて付く CI を見落とさないよう、続けて2回見て通す
+                    Verdict::Pass if !green => {
+                        green = true;
+                        "もう一度確かめるの".into()
+                    }
+                    Verdict::Wait(on) => {
+                        green = false;
+                        on
+                    }
+                    Verdict::Pass | Verdict::Merged => {
+                        let note =
+                            if v == Verdict::Merged { "もうマージされていた" } else { "関門を通った" };
+                        return s
+                            .end(n, move |f| FlowEvent::ended(n, RunResult::Passed, note.into(), f.after(&wf, true)))
+                            .await;
+                    }
+                    Verdict::Fail(why) => {
+                        return s
+                            .end(n, move |f| FlowEvent::ended(n, RunResult::Failed, why, f.after(&wf, false)))
+                            .await;
+                    }
+                    Verdict::Moved(why) => {
+                        return s
+                            .end(n, move |f| {
+                                let next = match f.back(&wf) {
+                                    Some(step) => Next::Step { step },
+                                    None => Next::Ask { reason: why.clone(), limit: false },
+                                };
+                                FlowEvent::ended(n, RunResult::Void, why, next)
+                            })
+                            .await;
+                    }
+                    Verdict::Ask(what, why) => return s.need(n, what, why).await,
+                    Verdict::Stuck(why) => return s.void(n, "を通れない", why, None, None).await,
+                }
+            }
+        };
+        let id = s.t.id.clone();
+        with_tasks(s.core, move |t| {
+            t.flow(&id, |t| {
+                let run = t.flow.as_ref().filter(|_| running(Some(t), n)).and_then(|f| f.runs.last());
+                // 待つものが変わったときだけ書く
+                let new = run.is_some_and(|r| r.waits.last().is_none_or(|w| w.on != wait));
+                Ok(new.then_some(FlowEvent::Waiting { n, on: wait }))
+            })
+        })
+        .await?;
+        tokio::time::sleep(gate_poll()).await;
+    }
+}

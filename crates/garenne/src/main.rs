@@ -525,7 +525,21 @@ enum PrCmd {
     Plan {
         /// PR の題(予定の名前)
         title: String,
+        /// PR の本文のファイル(ワークフローの、PR を出す段が使う)
+        #[arg(long)]
+        body_file: Option<std::path::PathBuf>,
         /// タスクの ID(既定は GARENNE_TASK_ID)
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// まだ作っていない PR の、本文(と題)を書く。ワークフローの、PR を出す段が使う
+    Write {
+        /// 出す予定の PR の番号
+        n: u32,
+        #[arg(long)]
+        body_file: std::path::PathBuf,
+        #[arg(long)]
+        title: Option<String>,
         #[arg(long)]
         task: Option<String>,
     },
@@ -1526,17 +1540,31 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         }
         TaskCmd::Pr { cmd } => {
             use garenne::proto::TaskAct;
+            let read =
+                |p: &std::path::Path| std::fs::read_to_string(p).with_context(|| format!("{} を読めない", p.display()));
+            let mut body = None;
             let (id, act) = match cmd {
-                PrCmd::Plan { title, task } => (task, TaskAct::Plan { title }),
+                PrCmd::Plan { title, body_file, task } => {
+                    body = body_file.as_deref().map(read).transpose()?;
+                    (task, TaskAct::Plan { title })
+                }
+                PrCmd::Write { n, body_file, title, task } => {
+                    (task, TaskAct::WritePr { n, title, body: read(&body_file)? })
+                }
                 PrCmd::Link { n, pr, task } => (task, TaskAct::Link { n, pr }),
                 PrCmd::Drop { n, task } => (task, TaskAct::Drop { n }),
                 PrCmd::Answer { n, replace_with, cancel: _, task } => (task, TaskAct::Answer { n, replace_with }),
             };
             let plan = matches!(act, TaskAct::Plan { .. });
-            let t = task_act(sock, task_id(id)?, act).await?;
+            let id = task_id(id)?;
+            let t = task_act(sock, id.clone(), act).await?;
             if plan {
                 // 足した予定の番号を出す
-                println!("{}", t.prs.iter().map(|p| p.n).max().unwrap_or(0));
+                let n = t.prs.iter().map(|p| p.n).max().unwrap_or(0);
+                println!("{n}");
+                if let Some(body) = body {
+                    task_act(sock, id, TaskAct::WritePr { n, title: None, body }).await?;
+                }
             } else {
                 print_prs(&t);
             }
@@ -1769,6 +1797,9 @@ fn print_flow(t: &garenne::task::TaskRec) {
     let Some(f) = &t.flow else { return };
     let state = match &f.status {
         FlowStatus::Ready => format!("段 {} をこれから始める", f.at),
+        FlowStatus::Running { .. } if f.waits_on().is_some() => {
+            format!("段 {}: {}を待っている", f.at, f.waits_on().unwrap_or(""))
+        }
         FlowStatus::Running { run } => format!("段 {} を動かしている({run})", f.at),
         FlowStatus::Judging { run, .. } => format!("段 {} のレビュー({run})の、指摘の判定を待っている", f.at),
         FlowStatus::Asking { reason, .. } => format!("段 {} で止まって、答えを待っている: {reason}", f.at),

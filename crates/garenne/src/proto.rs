@@ -94,6 +94,8 @@ pub enum TaskAct {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<String>,
     },
+    /// まだ作っていない PR の、本文(と題)を書く
+    WritePr { n: u32, title: Option<String>, body: String },
     /// 枠に残った変更を残すと答える
     Keep,
     /// 結び付いた PR の状態を GitHub に聞き直す
@@ -114,6 +116,8 @@ pub enum TaskAct {
     FlowJudge { run: u32, judgements: Vec<crate::flow::Judgement> },
     /// 上限で止まった段を、済んだことにして進める
     FlowProceed,
+    /// 段を進める前に聞いたことを、人が許す
+    FlowAllow,
     /// 止まって聞いているワークフローを、今の段からやり直す。記録を書けずに止まったものは、続きから進める
     FlowRetry,
     /// ワークフローをやめる(流しているコマンドは止める)
@@ -124,7 +128,10 @@ impl TaskAct {
     /// ワークフローを進める頼みか
     pub fn is_flow(&self) -> bool {
         use TaskAct::*;
-        matches!(self, FlowStart { .. } | FlowDone { .. } | FlowJudge { .. } | FlowProceed | FlowRetry | FlowStop)
+        matches!(
+            self,
+            FlowStart { .. } | FlowDone { .. } | FlowJudge { .. } | FlowProceed | FlowAllow | FlowRetry | FlowStop
+        )
     }
 }
 

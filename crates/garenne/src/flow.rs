@@ -43,6 +43,9 @@ pub struct Flow {
     /// 段の番か、聞くことを知らせたセッション(いなくなったら、次の宛て先に知らせ直す)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told_to: Option<String>,
+    /// 人が許したことと、そのときの commit
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consents: Vec<(Consent, String)>,
     /// 動かした段(動かした順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<StepRun>,
@@ -67,6 +70,9 @@ pub enum FlowStatus {
         /// どの commit のことを聞いているか(前の版の記録には無い)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         head: Option<String>,
+        /// 人に許してもらうこと
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        consent: Option<Consent>,
     },
     /// 最後まで済んだ
     Done { told: bool },
@@ -87,6 +93,25 @@ pub enum RunResult {
     Skipped,
     /// 上限のあとや、動かして確かめられなかったときに、人がこのまま進めると決めた(通ったのではない。効くのは、記録した commit だけ)
     Waived,
+}
+
+/// 段を進める前に、人に許してもらうこと
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Consent {
+    /// 自分のものでないリポジトリに push する(このワークフローのあいだ効く)
+    Push,
+    /// CI の付かない PR を通す(ほかは、聞いた commit だけに効く)
+    NoCi,
+    /// 方針が求める承認。画面か、人のターミナルからだけ受ける
+    Policy,
+}
+
+/// 関門で待ったもの
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wait {
+    pub at_ms: u64,
+    pub on: String,
 }
 
 /// エージェントが使ったトークンの数(CLI の出力に出ていた分だけ)
@@ -273,6 +298,12 @@ pub struct StepRun {
     /// 動かして確かめる段を、手順が無いので飛ばしたわけ
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip: Option<SkipReason>,
+    /// 流した検査(方針から集めたもの)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
+    /// 待ったもの(古い順)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<Wait>,
 }
 
 /// 流したコマンドのプロセス(PID と、立った時刻)
@@ -379,9 +410,47 @@ pub enum FlowEvent {
     Told {
         to: String,
     },
+    /// 方針から集めた検査
+    Checks {
+        n: u32,
+        checks: Vec<String>,
+    },
+    /// 関門が、`on` を待ち始めた
+    Waiting {
+        n: u32,
+        on: String,
+    },
+    /// 進めるのに、人の許しが要る(`n` 番はここで終わる)
+    Need {
+        n: u32,
+        consent: Consent,
+        reason: String,
+    },
+    /// 人が許した。今の段を、はじめから流し直す
+    Consented {
+        consent: Consent,
+        head: String,
+    },
     /// 今の段からやり直す
     Retried,
     Stopped,
+}
+
+impl FlowEvent {
+    /// 出力の無い段の終わり
+    pub fn ended(n: u32, result: RunResult, note: String, next: Next) -> FlowEvent {
+        FlowEvent::Ended {
+            n,
+            result,
+            head: None,
+            exit: None,
+            output: None,
+            note: Some(note),
+            verify: None,
+            skip: None,
+            next,
+        }
+    }
 }
 
 /// 出来事を当てる
@@ -402,6 +471,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             cut: 0,
             asked,
             told_to: None,
+            consents: Vec::new(),
             runs: Vec::new(),
         });
         return;
@@ -424,7 +494,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             Next::Ask { reason, limit } => {
                 f.asked += 1;
                 let head = f.runs.last().map(|r| r.head.clone());
-                FlowStatus::Asking { reason, limit, told: false, head }
+                FlowStatus::Asking { reason, limit, told: false, head, consent: None }
             }
             Next::Finish => FlowStatus::Done { told: false },
         }
@@ -447,6 +517,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 review: None,
                 verify: None,
                 skip: None,
+                checks: Vec::new(),
+                waits: Vec::new(),
             });
             f.status = FlowStatus::Running { run: n };
         }
@@ -517,6 +589,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 review: None,
                 verify: None,
                 skip: None,
+                checks: Vec::new(),
+                waits: Vec::new(),
             });
             f.cut = 0;
             go(f, next);
@@ -524,7 +598,34 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         FlowEvent::Asked { reason, limit, head } => {
             interrupt(f);
             f.asked += 1;
-            f.status = FlowStatus::Asking { reason, limit, told: false, head };
+            f.status = FlowStatus::Asking { reason, limit, told: false, head, consent: None };
+        }
+        FlowEvent::Checks { n, checks } => {
+            if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
+                r.checks = checks;
+            }
+        }
+        FlowEvent::Waiting { n, on } => {
+            if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
+                r.waits.push(Wait { at_ms, on });
+            }
+        }
+        FlowEvent::Need { n, consent, reason } => {
+            if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
+                r.ended_ms = Some(at_ms);
+                r.result = Some(RunResult::Void);
+                r.note = Some(reason.clone());
+            }
+            f.cut = 0;
+            go(f, Next::Ask { reason, limit: false });
+            if let FlowStatus::Asking { consent: c, .. } = &mut f.status {
+                *c = Some(consent);
+            }
+        }
+        FlowEvent::Consented { consent, head } => {
+            f.consents.push((consent, head));
+            f.cut = 0;
+            f.status = FlowStatus::Ready;
         }
         FlowEvent::Told { to } => {
             f.told_to = Some(to);
@@ -567,6 +668,10 @@ pub enum Action {
     Script(Vec<String>),
     /// 方針から集めた検査を流す
     Checks,
+    /// push して PR を出す
+    OpenPr,
+    /// 並べたものが、今の head で通っているのを待つ
+    Gate(Vec<String>),
     /// レビューを流す
     Review(ReviewStep),
     /// 動かして確かめる
@@ -605,6 +710,28 @@ impl Flow {
     /// 終わっていない(済んだ・やめたのどちらでもない)
     pub fn active(&self) -> bool {
         !matches!(self.status, FlowStatus::Done { .. } | FlowStatus::Stopped)
+    }
+
+    /// 人が `what` を許しているか(`head` に効くものだけ)
+    pub fn consented(&self, what: Consent, head: &str) -> bool {
+        self.consents.iter().any(|(c, h)| *c == what && (what == Consent::Push || h == head))
+    }
+
+    /// 今の段が落ちたときの戻り先
+    pub fn back(&self, wf: &Workflow) -> Option<String> {
+        match &wf.steps.iter().find(|s| s.id == self.at)?.kind {
+            StepKind::Script { back, .. } | StepKind::Gate { back, .. } | StepKind::Approval { back } => {
+                back.as_ref().map(|b| b.to.clone())
+            }
+            StepKind::Verify { back, .. } => Some(back.to.clone()),
+            StepKind::Agent { .. } | StepKind::Review { .. } => None,
+        }
+    }
+
+    /// 今の段が、関門で待っているもの
+    pub fn waits_on(&self) -> Option<&str> {
+        let FlowStatus::Running { run } = self.status else { return None };
+        Some(&self.runs.iter().find(|r| r.n == run)?.waits.last()?.on)
     }
 
     pub fn next_run(&self) -> u32 {
@@ -721,6 +848,8 @@ impl Flow {
             }
             StepKind::Script { script: Script::Run(argv), .. } => Some(Action::Script(argv.clone())),
             StepKind::Script { script: Script::Builtin(Builtin::Checks), .. } => Some(Action::Checks),
+            StepKind::Script { script: Script::Builtin(Builtin::OpenPr), .. } => Some(Action::OpenPr),
+            StepKind::Gate { require, .. } => Some(Action::Gate(require.clone())),
             StepKind::Review { max_rounds, on_limit, .. } if self.rounds_done() >= *max_rounds => {
                 Some(match on_limit {
                     OnLimit::Pass => Action::Skip,
@@ -812,7 +941,11 @@ pub fn unsupported(wf: &Workflow) -> Vec<&str> {
                 StepKind::Agent { .. }
                     | StepKind::Review { .. }
                     | StepKind::Verify { .. }
-                    | StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. }
+                    | StepKind::Script {
+                        script: Script::Run(_) | Script::Builtin(Builtin::Checks | Builtin::OpenPr),
+                        ..
+                    }
+                    | StepKind::Gate { .. }
             )
         })
         .map(|s| s.id.as_str())

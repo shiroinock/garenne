@@ -49,13 +49,13 @@ pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
 
 /// 段を流すときに見ているタスクと、そのワークフローの様子
 pub(super) struct StepCtx<'a> {
-    core: &'a Arc<Core>,
-    t: &'a TaskRec,
+    pub(super) core: &'a Arc<Core>,
+    pub(super) t: &'a TaskRec,
     pub(super) f: &'a Flow,
 }
 
 /// 今も `n` 番を動かしているか(やめられた・タスクが終わったら偽)
-fn running(t: Option<&TaskRec>, n: u32) -> bool {
+pub(super) fn running(t: Option<&TaskRec>, n: u32) -> bool {
     t.is_some_and(|t| !t.closed && t.flow.as_ref().is_some_and(|f| f.status == FlowStatus::Running { run: n }))
 }
 
@@ -99,7 +99,7 @@ impl<'a> StepCtx<'a> {
 
     /// 本体の子として流す段を始め、番号と、流す commit を返す。流さないとき(今の worktree では流せないので聞いた・
     /// あいだにやめられた)は None
-    async fn begin(&self) -> Result<Option<(u32, String)>> {
+    pub(super) async fn begin(&self) -> Result<Option<(u32, String)>> {
         // 前の本体が流したコマンドが残っていれば、いなくなるのを待つ(同じ worktree で2つ動かさないように)
         if let Some(p) = &self.f.proc
             && let Some(left) = command_left(p).await
@@ -253,6 +253,8 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
                 Ok(c) if c.is_empty() => return s.no_checks(n).await,
                 Ok(c) => {
                     let name = c.join(" && ");
+                    let checks = c.clone();
+                    s.end(n, move |_| FlowEvent::Checks { n, checks }).await?;
                     let argv = ["sh", "-c", RUN_CHECKS, "checks"].map(String::from).into_iter().chain(c).collect();
                     (argv, name)
                 }
@@ -683,7 +685,7 @@ fn review_text(r: &crate::flow::Review) -> String {
 
 impl StepCtx<'_> {
     /// `n` 番の終わりを書く(もう動かしていなければ書かない)
-    async fn end(&self, n: u32, ev: impl FnOnce(&Flow) -> FlowEvent + Send + 'static) -> Result<bool> {
+    pub(super) async fn end(&self, n: u32, ev: impl FnOnce(&Flow) -> FlowEvent + Send + 'static) -> Result<bool> {
         let id = self.t.id.clone();
         with_tasks(self.core, move |t| t.flow(&id, |t| Ok(t.flow.as_ref().filter(|_| running(Some(t), n)).map(ev))))
             .await
@@ -723,7 +725,12 @@ impl StepCtx<'_> {
         .await
     }
 
-    async fn void(
+    /// `n` 番を、人に許してもらうまで止める
+    pub(super) async fn need(&self, n: u32, consent: crate::flow::Consent, reason: String) -> Result<bool> {
+        self.end(n, move |_| FlowEvent::Need { n, consent, reason }).await
+    }
+
+    pub(super) async fn void(
         &self,
         n: u32,
         what: &'static str,

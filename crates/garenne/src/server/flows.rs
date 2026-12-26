@@ -19,7 +19,7 @@ pub(super) async fn flow_act(
             let not_yet = crate::flow::unsupported(&wf);
             if !not_yet.is_empty() {
                 bail!(
-                    "ワークフロー {name} には、まだ動かせない段がある: {}(今動かせるのは agent・review・verify と、run か builtin = \"checks\" の script だけ)",
+                    "ワークフロー {name} には、まだ動かせない段がある: {}(今動かせるのは agent・review・verify と、マージのほかの script・gate だけ)",
                     not_yet.join("・")
                 );
             }
@@ -119,6 +119,18 @@ pub(super) async fn flow_act(
             })
             .await
         }
+        TaskAct::FlowAllow => {
+            with_tasks(core, move |t| {
+                let f = t.get(&id).and_then(|t| t.flow.as_ref()).context("ワークフローを進めていない")?;
+                // 効くのは、聞いた commit だけ。段は、はじめから確かめ直す
+                let FlowStatus::Asking { consent: Some(consent), head: Some(head), .. } = &f.status else {
+                    bail!("人の許しを待っているワークフローが無い")
+                };
+                let ev = FlowEvent::Consented { consent: *consent, head: head.clone() };
+                t.answer_flow(&id, who, crate::ask::ALLOW, ev)
+            })
+            .await
+        }
         TaskAct::FlowRetry => {
             let c = core.clone();
             with_tasks(core, move |t| {
@@ -209,7 +221,7 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
             // 記録するのは、知らせる先がいなくてもする)
             let alone = {
                 use crate::flow::Action::*;
-                matches!(action, Script(_) | Checks | Review(_) | Verify(_) | Skip | Ask { .. })
+                matches!(action, Script(_) | Checks | OpenPr | Gate(_) | Review(_) | Verify(_) | Skip | Ask { .. })
             };
             let ready = tell_answers(&core, &id).await || alone;
             let stepped = if ready { flow_step(&core, &t, action).await } else { Ok(false) };
@@ -381,6 +393,8 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
         }
         Action::Agent => agent_step(&s).await,
         Action::Script(argv) => script_step(&s, Some(argv)).await,
+        Action::OpenPr => open_pr_step(&s).await,
+        Action::Gate(require) => gate_step(&s, require).await,
         Action::Checks => script_step(&s, None).await,
         Action::Review(r) => review_step(&s, r).await,
         Action::Verify(tier) => verify_step(&s, tier).await,

@@ -28,7 +28,7 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// git を動かす。`timeout` を過ぎたら止めて失敗にする
-fn git_within(dir: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Result<String> {
+pub(crate) fn git_within(dir: &Path, args: &[&str], timeout: Option<std::time::Duration>) -> Result<String> {
     let bin = std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into());
     run_git(&bin, dir, args, timeout)
 }
@@ -241,7 +241,7 @@ fn git_cmd(bin: &std::ffi::OsStr, dir: &Path, args: &[&str]) -> Command {
 
 /// コマンドを動かして、標準出力(終わりの改行を除く)を返す。失敗したら標準エラーを添えて返す。`timeout` を
 /// 過ぎたら止めて失敗にする
-fn run(cmd: Command, what: &str, timeout: Option<std::time::Duration>) -> Result<String> {
+pub(crate) fn run(cmd: Command, what: &str, timeout: Option<std::time::Duration>) -> Result<String> {
     let out = run_bytes(cmd, what, timeout)?;
     Ok(String::from_utf8_lossy(&out).trim_end_matches('\n').to_string())
 }
