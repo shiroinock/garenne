@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 5
+let screenRevision: UInt32 = 6
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -390,9 +390,11 @@ struct Snapshot: Codable, Equatable, Sendable {
     var tasks: [TaskView]
 }
 
-/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`held` は割り込みのあとの待ち
+/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身を窓口に渡し終えた数
+/// (済んでいないのは `arrived - read - given`)。`held` は割り込みのあとの待ち
 struct Status: Codable, Equatable, Sendable {
     var arrived: UInt64
+    var given: UInt64?
     var held: Bool
     var read: UInt64
     var session: String

@@ -47,6 +47,45 @@ pub fn put(data: &Path, bytes: &[u8]) -> Result<String> {
     Ok(name)
 }
 
+/// ファイルの中身を、省かずに置く(画像や動画など。全部をメモリには読まない)。`limit` バイトを超えたら断る。名前と
+/// 大きさを返す
+pub fn put_file(data: &Path, file: &mut std::fs::File, limit: u64) -> Result<(String, u64)> {
+    // 名前は読み終わるまで決まらないので、同じボリュームの仮の場所に書いてから移す
+    let tmp_dir = data.join("blobs/tmp");
+    garenne_pty::create_private_dir(&tmp_dir)?;
+    let tmp = tmp_dir.join(format!("blob.{}.{}", std::process::id(), crate::session::random_base36(8)?));
+    let written = (|| -> Result<(String, u64)> {
+        let mut to = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        let (mut hash, mut size, mut buf) = (Sha256::new(), 0u64, vec![0; 64 << 10]);
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            size += n as u64;
+            if size > limit {
+                bail!("大きすぎる({limit} バイトまで)");
+            }
+            hash.update(&buf[..n]);
+            to.write_all(&buf[..n])?;
+        }
+        to.sync_data()?;
+        let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let name = format!("sha256:{hex}");
+        let path = path_of(data, &name)?;
+        let dir = path.parent().context("置き場が無い")?;
+        garenne_pty::create_private_dir(dir)?;
+        // もうあっても中身は同じ(壊れていれば、これで直る)
+        std::fs::rename(&tmp, &path)?;
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok((name, size))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// 名前の中身を読む(名前と合わなければ断る)
 pub fn get(data: &Path, name: &str) -> Result<Vec<u8>> {
     let path = path_of(data, name)?;
@@ -95,6 +134,14 @@ mod tests {
         for bad in ["", "sha256:", "sha256:../../x", "abc"] {
             assert!(get(&d, bad).is_err(), "{bad}");
         }
+        // ファイルは省かずに置く。大きすぎれば断り、仮のファイルを残さない
+        let big = d.join("big");
+        std::fs::write(&big, vec![b'z'; 200_000]).unwrap();
+        let open = || std::fs::File::open(&big).unwrap();
+        let (name, size) = put_file(&d, &mut open(), 200_000).unwrap();
+        assert_eq!((size, get(&d, &name).unwrap().len()), (200_000, 200_000));
+        assert!(put_file(&d, &mut open(), 199_999).is_err());
+        assert_eq!(std::fs::read_dir(d.join("blobs/tmp")).unwrap().count(), 0);
         // 長い出力は、頭と終わりを残す
         let f = d.join("long");
         let mut long = vec![b'a'; (KEEP_HEAD + KEEP_TAIL) as usize];

@@ -39,7 +39,7 @@ type Status = { session: string; arrived: number; read: number; held: boolean }
 export type Summary = { role: string | null; arrived?: number; unread: number; text: string | null }
 
 /** 知らせの中身の形(`garenne inbox --peek --json` の1つ) */
-export type Notice = { seq: number; from: string; kind: string; body: string; at_ms: number; answer?: string }
+export type Notice = { seq: number; from: string; kind: string; body: string; at_ms: number; answer?: string; cut?: boolean }
 
 /** 1回で渡す中身の上限(文字)。超える分は次のターンで渡す(1件目はいつも入れる) */
 export const DELIVER_MAX_CHARS = 100_000
@@ -63,7 +63,8 @@ export function parseNotices(out: string): Notice[] | undefined {
       typeof o.kind === 'string' &&
       typeof o.body === 'string' &&
       typeof o.at_ms === 'number' &&
-      (o.answer === undefined || typeof o.answer === 'string')
+      (o.answer === undefined || typeof o.answer === 'string') &&
+      (o.cut === undefined || typeof o.cut === 'boolean')
     )
   }
   return v.every(ok) ? v : undefined
@@ -103,7 +104,8 @@ export function deliverText(notices: readonly Notice[], answers = false): { text
     upto = n.seq + 1
   }
   const rest = notices.length - parts.length
-  const tail = rest > 0 ? `\n\n(残りの ${rest} 件は、このターンのあとに渡す)` : ''
+  const cut = answers && notices[0]!.cut ? '\n\n(切ったものの全文は `garenne inbox` で読む)' : ''
+  const tail = cut + (rest > 0 ? `\n\n(残りの ${rest} 件は、このターンのあとに渡す)` : '')
   const text =
     `${answers ? FROM_ASK : FROM_SESSIONS}\n\n` +
     parts.join('\n\n') +
@@ -169,7 +171,8 @@ type PendingAck = {
   session: string
   garenne: string
   turn: number
-  answers: boolean
+  /** 窓口への人の答えなら、渡した文と、その文で全部を渡し終える知らせの通し番号(切ったものは入れない) */
+  answers?: { text: string; whole: number[] }
 }
 
 /** mod の手元の状態(読み込み直すと初めからになり、済んでいない知らせに声をかけ直す) */
@@ -434,15 +437,13 @@ async function deliver($: Ctx, gen: number, answersTo?: number): Promise<'none' 
   // 済ませるのは、この文のターンが始まったとき(turn.start)。送信の答えより先に来るので、送る前に置く。
   // ターンとは、文の終わりに付けた配達の印で結び付ける(ほかの plugin が文を少し変えても、結び付くように)
   const tag = `(garenne の配達 ${s.generation}-${++s.deliverySeq})`
-  const pending: PendingAck = { tag, from, upto: out.upto, session, garenne: s.garenne, turn: s.turnSeq, answers }
+  const pending: PendingAck = { tag, from, upto: out.upto, session, garenne: s.garenne, turn: s.turnSeq }
   if (answers) {
     const seqs = left.map(n => n.seq).filter(q => q < out.upto)
-    // 済ませるのは、答えが続いているところまで(あいだの報告を、窓口が見ないまま済ませないように)
-    pending.from = seqs[0]!
-    pending.upto = seqs[0]! + seqs.findIndex((q, i) => seqs[i + 1] !== q + 1) + 1
+    pending.answers = { text: out.text, whole: seqs.filter(q => !left.some(n => n.seq === q && n.cut)) }
     // 渡す前に、渡すと本体に記録する(記録できなければ渡さない)。このあとどこで失敗しても2度は渡らず、渡せなかった
     // ものは、人が次に送ったときの要約に出る
-    if (!(await claim($, session, seqs))) {
+    if (!(await tellAnswers($, s.garenne, session, '--shown', seqs))) {
       if (gen === s.generation) s.nudgedUpto = before
       cool($, gen)
       return
@@ -461,17 +462,23 @@ async function deliver($: Ctx, gen: number, answersTo?: number): Promise<'none' 
   }
 }
 
-/** 人の答え `seqs` を窓口に渡すと、本体に記録する。できたか */
-async function claim($: Ctx, session: string, seqs: readonly number[]): Promise<boolean> {
+/** 人の答え `seqs` を、窓口に渡し始める(--shown)・渡し終えた(--given)と、本体に記録する。できたか */
+async function tellAnswers(
+  $: Ctx,
+  garenne: string,
+  session: string,
+  what: '--shown' | '--given',
+  seqs: readonly number[],
+): Promise<boolean> {
   try {
-    const r = await $.process.run([s.garenne, 'inbox', '--shown', seqs.join(',')], {
+    const r = await $.process.run([garenne, 'inbox', what, seqs.join(',')], {
       env: { GARENNE_SESSION_ID: session },
       timeoutMs: DELIVER_TIMEOUT_MS,
     })
     if (r.exitCode === 0) return true
-    $.ui.log(`garenne inbox --shown に失敗した: ${r.stderr.trim()}`, { to: 'debug' })
+    $.ui.log(`garenne inbox ${what} に失敗した: ${r.stderr.trim()}`, { to: 'debug' })
   } catch (err) {
-    $.ui.log(`garenne inbox --shown を呼べない: ${String(err)}`, { to: 'debug' })
+    $.ui.log(`garenne inbox ${what} を呼べない: ${String(err)}`, { to: 'debug' })
   }
   return false
 }
@@ -718,10 +725,15 @@ export const register: Register = on => {
       if (i >= 0) {
         const [p] = s.pendingAcks.splice(i, 1)
         const done = Math.max(s.read, s.ackedUpto)
-        if (p!.from <= done) {
+        if (p!.answers) {
+          // 文が変わっていれば(人が取り戻して書き換えた、など)、届いたとは言えない。そのときや記録できないときは、済んで
+          // いないまま残る(次の inbox にもう一度出るだけで、渡し直さない)
+          const { text, whole } = p!.answers
+          if (whole.length > 0 && e.text.includes(text)) void tellAnswers($, p!.garenne, p!.session, '--given', whole)
+        } else if (p!.from <= done) {
           // 前を全部渡せた続きなので、ここまで済ませる(済んだと本体が答えてから、続きの数に入れる)
           void ack($, p!)
-        } else if (!p!.answers && s.nudgedUpto !== undefined) {
+        } else if (s.nudgedUpto !== undefined) {
           // 前に渡した文のターンが始まらなかった(取り戻された、書き換えられた、など)。見ていない知らせまで済ませない
           // よう、ここでは済ませず、抜けたところから渡し直す(重複しうる)
           s.nudgedUpto = Math.min(s.nudgedUpto, done)

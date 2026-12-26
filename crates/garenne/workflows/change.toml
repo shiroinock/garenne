@@ -14,6 +14,14 @@ kind = "script"
 builtin = "checks"
 on_fail = "implement"
 
+# 変更を実際に動かして確かめる(手順は、方針の verify が指す。無ければ飛ばす)
+[[step]]
+id = "verify"
+kind = "verify"
+tier = "standard"
+on_fail = "implement"
+max_failures = 3
+
 # 実装と別のエージェントに 1 回だけ見せる。直したものは、次の review が見る
 [[step]]
 id = "second-eye"
@@ -40,7 +48,7 @@ builtin = "open-pr"
 [[step]]
 id = "gate"
 kind = "gate"
-require = ["ci", "checks", "review"]
+require = ["ci", "checks", "verify", "review"]
 on_fail = "implement"
 
 [[step]]
