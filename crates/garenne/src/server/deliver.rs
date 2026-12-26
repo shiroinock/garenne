@@ -117,6 +117,10 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             access::notify(req.from.as_deref(), kind)?;
             let from = req.from.unwrap_or_else(|| crate::HUMAN.into());
             let st = store.notify(&to, &from, kind, body, answer)?;
+            // 窓口には、届いたことだけを決まった文で知らせて起こす(中身は窓口が自分で読む)
+            if desk && kind.needs_session() && from != to {
+                core.wake.reported.notify_one();
+            }
             // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
             // 知らせごとに積むと、読むものの無いターンが続く)
             // 直前に積めなかったセッションには、次の知らせで積み直す(声かけが無いまま止まらないように)

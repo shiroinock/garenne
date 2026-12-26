@@ -451,6 +451,13 @@ extension SessionsModel {
         name(of: id) + (openTask(of: id).map { "「\($0.title)」" } ?? "")
     }
 
+    /// 質問の背景に出る相対パスの基準:聞いたセッションの場所。本体が聞いたものは、そのタスクのセッションの場所(worktree)
+    func cwd(of ask: Ask) -> String? {
+        let t = tasks.first { $0.id == ask.task }
+        let ids = [ask.from, t?.lead].compactMap { $0 } + (t?.sessions ?? [])
+        return ids.lazy.compactMap { id in self.all.first { $0.id == id }?.cwd }.first
+    }
+
     /// そのセッションの入っている、開いているタスク
     func openTask(of id: String) -> TaskView? {
         tasks.first { !($0.closed ?? false) && $0.sessions.contains(id) }

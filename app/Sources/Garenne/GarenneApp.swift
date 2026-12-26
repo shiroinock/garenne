@@ -94,9 +94,8 @@ struct MainView: View {
         let task = model.task(of: ws.focusedPane?.content)
         let inToolbar = width >= Self.wide
         // 普段はペインだけを出す(ほかのセッションは並べず、⌘P の切り替えの画面から呼び出す)
-        HStack(spacing: 0) {
+        FixedWidth(width: side.panes - 2 * PaneFrame.gap) {
             PaneNodeView(node: ws.root, model: model, edges: PaneEdges(leading: true, trailing: !docked, bottom: true))
-            if docked { DockedSidebar(model: model) }
         }
             // ペインの枠の外に、少しすき間を取る
             .padding(PaneFrame.gap)
@@ -111,7 +110,6 @@ struct MainView: View {
                     .frame(height: 18).padding(.horizontal, 12)
                 }
             }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { side.windowWidth = $0 }
             // ツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
             .ignoresSafeArea(edges: .bottom)
             .frame(minWidth: 420, minHeight: 360)
@@ -127,6 +125,12 @@ struct MainView: View {
                         .onTapGesture { model.error = nil }
                 }
             }
+            .inspector(isPresented: Binding(get: { side.isOpen && !side.overlaid }, set: { if !$0, !side.overlaid { side.close() } })) {
+                SidebarPanel(model: model, docked: true)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { side.measured($0) }
+                    .inspectorColumnWidth(min: SidebarState.minWidth, ideal: side.ideal, max: SidebarState.maxWidth)
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { side.windowWidth = $0 }
             // タスクの題を出すあいだは、窓の題(ターミナルの題)を出さない
             .toolbar(removing: task != nil && inToolbar ? .title : nil)
             .toolbar {

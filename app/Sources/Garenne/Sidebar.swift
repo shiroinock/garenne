@@ -34,7 +34,8 @@ final class SidebarState: ObservableObject {
 
     private init() {
         let s = FileManager.default.contents(atPath: Self.file).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
-        (isOpen, tab, width) = (s.open, s.tab, min(max(s.width, Self.minWidth), Self.maxWidth))
+        let w = min(max(s.width, Self.minWidth), Self.maxWidth)
+        (isOpen, tab, width, ideal) = (s.open, s.tab, w, w)
         tell()
     }
 
@@ -58,6 +59,7 @@ final class SidebarState: ObservableObject {
         guard !isOpen || tab != t else { return }
         // 前のタブの欄にキーがあれば、消える前にサイドバーが受け直す
         if hasKeys { keyMoves += 1 }
+        ideal = width
         (isOpen, tab) = (true, t)
         changed("open")
     }
@@ -74,19 +76,37 @@ final class SidebarState: ObservableObject {
     /// ペインを見せるとき:重ねて出しているなら、隠れないように閉じる
     func yield() { if overlaid { close() } }
 
+    /// 出来あいのサイドバーに渡す、開いたときの幅(引いて変えた幅を渡し直すと、引いている途中の幅と争うので、開くときだけ変える)
+    private(set) var ideal: CGFloat
+    private var latest: CGFloat = 0
+    private var settling: Task<Void, Never>?
+
+    /// 出来あいのサイドバーの、いまの幅。境目を引き終えるまで待ってから、ペインの幅に使う
+    func measured(_ w: CGFloat) {
+        latest = w
+        guard settling == nil else { return }
+        settling = Task {
+            var before: CGFloat = 0
+            // 動きが止まり、指も離れるまで
+            repeat {
+                before = latest
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            } while before != latest || NSEvent.pressedMouseButtons & 1 != 0
+            settling = nil
+            if isOpen, !overlaid, latest >= Self.minWidth, latest != width { resize(latest) }
+        }
+    }
+
     func resize(_ w: CGFloat) {
-        guard w != width else { return }
         width = w
         changed("resize")
     }
 
+    /// ペインに使う幅
+    var panes: CGFloat { isOpen && !overlaid ? windowWidth - width - 1 : windowWidth }
+
     /// 欄が消えたあとも、サイドバーがキーを持っていたなら持ち続ける
     func keepKeys() { if hasKeys { keyMoves += 1 } }
-
-    /// 引いているあいだに見せる幅。ペインに残す幅より広げない
-    func clamp(_ w: CGFloat) -> CGFloat {
-        min(max(w, Self.minWidth), max(Self.minWidth, min(Self.maxWidth, windowWidth - 3 * PaneFrame.gap - Self.minPanes))).rounded()
-    }
 
     private func changed(_ what: String) {
         tell()
@@ -114,43 +134,15 @@ final class SidebarState: ObservableObject {
     }
 }
 
-/// ペインの右に並べるサイドバーと、幅を変える境目
-struct DockedSidebar: View {
-    @ObservedObject var model: SessionsModel
-    @ObservedObject private var state = SidebarState.shared
-    /// 引いているあいだの、離したときの幅
-    @State private var dragged: CGFloat?
-    @State private var pushed = false
+/// 中身を、与えられた場所でなく、決めた幅で置く。サイドバーの開け閉めの動きや、境目を引いているあいだに、ターミナルの大きさを
+/// 何度も変えないため(動きが終わったときの幅に、1度だけ変える)
+struct FixedWidth: Layout {
+    let width: CGFloat
 
-    var body: some View {
-        HStack(spacing: 0) {
-            Color.clear.frame(width: PaneFrame.gap).overlay {
-                Color.clear.contentShape(Rectangle()).frame(width: 8)
-                    .onHover { inside in
-                        if inside != pushed {
-                            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                            pushed = inside
-                        }
-                    }
-                    .onDisappear {
-                        if pushed { NSCursor.pop() }
-                        pushed = false
-                    }
-                    .gesture(DragGesture(coordinateSpace: .global)
-                        .onChanged { dragged = state.clamp(state.width - $0.translation.width) }
-                        .onEnded { _ in
-                            if let w = dragged { state.resize(w) }
-                            dragged = nil
-                        })
-            }
-            SidebarPanel(model: model, docked: true).frame(width: state.width)
-        }
-        // 引いているあいだは、離したときの境目の線だけを見せる
-        .overlay(alignment: .leading) {
-            if let w = dragged {
-                Capsule().fill(.tint).frame(width: 3).offset(x: state.width - w).allowsHitTesting(false)
-            }
-        }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for s in subviews { s.place(at: bounds.origin, proposal: ProposedViewSize(width: width > 0 ? width : bounds.width, height: bounds.height)) }
     }
 }
 
@@ -172,7 +164,7 @@ struct OverlaidSidebar: View {
     }
 }
 
-private struct SidebarPanel: View {
+struct SidebarPanel: View {
     @ObservedObject var model: SessionsModel
     let docked: Bool
     @ObservedObject private var state = SidebarState.shared
@@ -337,7 +329,8 @@ extension SelfTest {
         // 境目を引く:離すまで、ペインの幅は変わらない
         step(10) {
             resized = 0
-            let x = (window()?.frame.width ?? 0) - PaneFrame.gap - st.width - PaneFrame.gap / 2
+            guard let area = st.area else { return }
+            let x = area.convert(area.bounds, to: nil).minX - 1
             // アプリが手前に無くても、最初のクリックを受けさせる
             if let w = window(), let hit = w.contentView?.superview?.hitTest(NSPoint(x: x, y: 400)) {
                 let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
@@ -345,8 +338,8 @@ extension SelfTest {
             }
             mouse(.leftMouseDown, x, 400)
             for i in 1...8 { step(Double(i) * 0.05) { mouse(.leftMouseDragged, x - CGFloat(i) * 10, 400) } }
-            step(0.7) { check("dragging", resized == 0); shot("4-dragging") }
-            step(1.3) { mouse(.leftMouseUp, x - 80, 400) }
+            step(0.5) { check("dragging", resized == 0); shot("4-dragging") }
+            step(0.55) { mouse(.leftMouseUp, x - 80, 400) }
         }
         step(12) { check("dragged", resized == 1 && st.width == 500); shot("5-dragged") }
         // 覆う画面を開いて閉じても、サイドバーは残る
