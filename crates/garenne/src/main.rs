@@ -554,6 +554,10 @@ fn main() {
         };
         garenne::wrap::run(agent, &argv[3..], &socket_path(), &data_dir());
     }
+    // 本体と持ち手は、出力の先が閉じても動き続ける
+    if argv.get(1).is_none_or(|a| a != "serve" && a != "pty-serve") {
+        garenne_pty::quit_when_stdout_closes();
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("非同期の仕掛けを立てられない");
     if let Err(e) = rt.block_on(run()) {
         // 書いた値や外の道具の文が入ることがあるので、端末の制御文字は見える形にする
@@ -597,13 +601,15 @@ fn workflow(cmd: &WorkflowCmd) -> Result<()> {
             } else {
                 files.iter().map(|f| (f.display().to_string(), read_file(f).map(drop))).collect()
             };
-            let mut bad = 0;
+            let bad = results.iter().filter(|(_, r)| r.is_err()).count();
+            if bad > 0 {
+                garenne_pty::fail_if_stdout_closes();
+            }
             for (what, r) in results {
                 let what = visible_line(&what);
                 match r {
                     Ok(()) => println!("ok\t{what}"),
                     Err(e) => {
-                        bad += 1;
                         println!("だめ\t{what}");
                         for l in e.root_cause().to_string().lines() {
                             println!("  {}", visible(l));
@@ -796,17 +802,21 @@ fn policy(cmd: &PolicyCmd) -> Result<()> {
             } else {
                 files.clone()
             };
-            let mut bad = 0;
-            for f in &targets {
-                let layer = if cwd.join(f).ends_with(REPO_FILE) { Layer::Repo } else { Layer::Default };
-                match read_file(f, layer) {
+            let read = |f| read_file(f, if cwd.join(f).ends_with(REPO_FILE) { Layer::Repo } else { Layer::Default });
+            let results: Vec<_> = targets.iter().map(|f| (f, read(f))).collect();
+            // 指さなかったものは、無くてもよい
+            let fine = |r: &Result<Option<_>>| matches!(r, Ok(Some(_))) || matches!(r, Ok(None) if files.is_empty());
+            let bad = results.iter().filter(|(_, r)| !fine(r)).count();
+            if bad > 0 {
+                garenne_pty::fail_if_stdout_closes();
+            }
+            for (f, r) in results {
+                match r {
                     Ok(Some(rules)) => {
                         println!("ok\t{}(規則 {} 個)", visible_line(&f.display().to_string()), rules.len())
                     }
-                    // 指さなかったものは、無くてもよい
                     Ok(None) if files.is_empty() => println!("無い\t{}", visible_line(&f.display().to_string())),
                     r => {
-                        bad += 1;
                         println!("だめ\t{}", visible_line(&f.display().to_string()));
                         let why = r.err().map_or("ファイルが無い".into(), |e| e.root_cause().to_string());
                         why.lines().for_each(|l| println!("  {}", visible(l)));
@@ -1169,6 +1179,8 @@ async fn run() -> Result<()> {
         Cmd::Inbox { session: Some(_), .. } => bail!("--session は --follow・--peek・--summary と使う"),
         Cmd::Inbox { json, .. } => {
             let (res, _) = client::request(&sock, Op::Inbox).await?;
+            // もう済みにしたので、見せられなかったのに通ったとはしない
+            garenne_pty::fail_if_stdout_closes();
             print_notices(&res.notices.unwrap_or_default(), json, true)
         }
         Cmd::Conversation { id } => {
