@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 2;
+pub const REVISION: u32 = 3;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 1;
@@ -137,6 +137,73 @@ pub struct Snapshot {
     pub sessions: Vec<SessionView>,
     /// タスクが答えを待っていること(古いタスクから)
     pub asks: Vec<crate::ask::Ask>,
+    /// 開いているタスクと、終わったがセッションが一覧に残っているタスク(古いものから)
+    pub tasks: Vec<TaskView>,
+}
+
+/// タスクの、どのセッションが何をしているかを見せるための姿
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct TaskView {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
+    /// リードも含めた、タスクのセッション
+    pub sessions: Vec<String>,
+    /// もう終わった
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+    /// 進めているワークフロー
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<FlowView>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct FlowView {
+    pub name: String,
+    /// 今の段
+    pub step: String,
+    pub state: FlowState,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowState {
+    /// これから始める
+    Ready,
+    /// エージェントが段を終えるのを待っている
+    Agent,
+    /// 本体がコマンドを流している
+    Command,
+    /// 止まって、答えを待っている
+    Asking,
+}
+
+impl TaskView {
+    pub fn of(t: &crate::task::TaskRec) -> Self {
+        use crate::flow::FlowStatus;
+        let flow = t.flow.as_ref().filter(|_| !t.closed).and_then(|f| {
+            let state = match &f.status {
+                FlowStatus::Ready => FlowState::Ready,
+                FlowStatus::Running { .. } if f.agent().is_some() => FlowState::Agent,
+                FlowStatus::Running { .. } => FlowState::Command,
+                FlowStatus::Asking { .. } => FlowState::Asking,
+                FlowStatus::Done { .. } | FlowStatus::Stopped => return None,
+            };
+            Some(FlowView { name: f.name.clone(), step: f.at.clone(), state })
+        });
+        TaskView {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            parent: t.parent.clone(),
+            lead: t.lead.clone(),
+            sessions: t.sessions.clone(),
+            closed: t.closed,
+            flow,
+        }
+    }
 }
 
 /// Schema の根。画面からの頼みと、本体から流すものの両方を持つ(どちらの向きの型も、ここから作れるように)
