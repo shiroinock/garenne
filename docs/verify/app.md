@@ -53,6 +53,17 @@ mkdir -p "$G/config/garenne/routines"
 printf 'title = "手入れ"\ngoal = "直す"\nwhen = "FREQ=WEEKLY;BYDAY=SA;BYHOUR=10"\nrepo = "%s"\n' "$G/repo" > "$G/config/garenne/routines/care.toml"
 ```
 
+### 副エージェントを用意する
+
+切り替えの画面(`switcher`)で、セッションの下に副エージェントが出るのを見るときに流す。`started_ms` は始まった時刻(ミリ秒)。
+
+```sh
+echo '{"running":[{"id":"a","title":"流れを調べる","kind":"Explore","started_ms":'$(($(date +%s) * 1000))'},{"id":"b","title":"中の仕事","kind":"general-purpose","started_ms":'$(($(date +%s) * 1000))',"parent":"a"}]}' |
+  GARENNE_SESSION_ID=$s $GARENNE_BIN subagents
+```
+
+`{"running":[]}` を送ると消える。
+
 ## 3. 確かめる
 
 1. どの変更でも `switcher` を流し、上の表のところと、撮った窓が崩れていないこと(文字が欠けていない、重なっていない)を見る。画像は必ず開いて見る。

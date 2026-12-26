@@ -372,3 +372,46 @@ fn wrapper_relaunches_the_agent_with_the_same_id_and_conversation() {
     let rec = l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap();
     assert_eq!((rec["role"].as_str(), rec["state"].as_str()), (Some("review"), Some("running")), "{rec}");
 }
+
+#[test]
+fn subagents_are_shown_under_their_session_until_they_end() {
+    let l = Launcher::new();
+    let id = ok(&l.cli(&["start", "claude", "hi"])).trim().to_string();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let titles = |s: &mut Screen, want: &[&str]| {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            let m = s.line();
+            let all = m["sessions"][0]["subagents"].as_array().cloned().unwrap_or_default();
+            let got: Vec<_> = all.iter().filter_map(|a| a["title"].as_str()).collect();
+            if m["sessions"].is_array() && got == want {
+                return;
+            }
+            assert!(Instant::now() < until, "{m}");
+        }
+    };
+    let report = |from: Option<&str>, body: &str| cli_at(&l.core.dir, from, &["subagents"], Some(body));
+    let a = |id: &str| format!(r#"{{"id":"{id}","title":"{id} の仕事","kind":"Explore","started_ms":1}}"#);
+    ok(&report(Some(&id), &format!(r#"{{"running":[{},{}]}}"#, a("x"), a("y"))));
+    titles(&mut s, &["x の仕事", "y の仕事"]);
+    ok(&report(Some(&id), &format!(r#"{{"running":[{}],"ended":{{"x":"done"}}}}"#, a("y"))));
+    titles(&mut s, &["y の仕事"]);
+    // 人や、知らないセッションからは受けない
+    assert!(!report(None, r#"{"running":[]}"#).status.success());
+    assert!(!report(Some("claude-zzzzzz"), r#"{"running":[]}"#).status.success());
+    // セッションが終わったら、残っていたものも消え、終わりが記録に残る
+    ok(&l.cli(&["stop", &id]));
+    titles(&mut s, &[]);
+    assert!(!report(Some(&id), &format!(r#"{{"running":[{}]}}"#, a("z"))).status.success());
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let kept = std::fs::read_to_string(l.core.data().join("subagents.jsonl")).unwrap();
+        let ended: Vec<_> = kept.lines().filter(|l| l.contains(r#""t":"ended""#)).collect();
+        if ended.len() == 2 {
+            assert!(ended[0].contains(r#""outcome":"done""#) && ended[1].contains(r#""outcome":"unknown""#), "{kept}");
+            break;
+        }
+        assert!(Instant::now() < until, "{kept}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

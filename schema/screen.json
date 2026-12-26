@@ -1271,6 +1271,13 @@
           "default": false,
           "type": "boolean"
         },
+        "subagents": {
+          "description": "中で動いている副エージェント(立った順。終わったものは入らない)",
+          "items": {
+            "$ref": "#/$defs/Subagent"
+          },
+          "type": "array"
+        },
         "wrapper_pid": {
           "description": "シェルのペインのエージェントのラッパーの PID",
           "format": "uint32",
@@ -1461,6 +1468,52 @@
         "id",
         "name",
         "state"
+      ],
+      "type": "object"
+    },
+    "Subagent": {
+      "description": "動いている副エージェントの1つ",
+      "properties": {
+        "doing": {
+          "description": "いましていること(分かるときだけ。記録には残さない)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "種類(general-purpose・Explore など)",
+          "type": "string"
+        },
+        "parent": {
+          "description": "副エージェントの中から立てられたなら、立てたもの",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "頼みの短い題",
+          "type": "string"
+        },
+        "waiting": {
+          "description": "自分のターンは終わり、裏の仕事や知らせを待っている",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "started_ms"
       ],
       "type": "object"
     },
