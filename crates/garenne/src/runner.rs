@@ -281,10 +281,10 @@ pub fn run(
         // 終わったかは細かく、ほかは 0.5 秒ごとに見る
         if tick.is_multiple_of(10) {
             if !keep() {
-                return stop(child, command, mark, Ended::Cancelled);
+                return stop(child, reports, command, mark, Ended::Cancelled);
             }
             if begin.elapsed() >= timeout {
-                return stop(child, command, mark, Ended::TimedOut);
+                return stop(child, reports, command, mark, Ended::TimedOut);
             }
         }
         tick += 1;
@@ -293,8 +293,15 @@ pub fn run(
 }
 
 /// 標準入力を閉じて、見張り役にコマンドを止めさせる。気付かなければ(macOS では、同時に立てた別の子に管の書く側が
-/// 漏れて、閉じたことが届かないことがある)、コマンドと見張り役を直に止める
-fn stop(mut child: Child, command: Option<(u32, u64)>, mark: &str, why: Ended) -> Result<Ended> {
+/// 漏れて、閉じたことが届かないことがある)、コマンドと見張り役を直に止める。
+/// 止め切れないものが残れば [`Left`] を返す(`reports` は、見張り役が伝えてくること)
+fn stop(
+    mut child: Child,
+    reports: std::sync::mpsc::Receiver<Report>,
+    command: Option<(u32, u64)>,
+    mark: &str,
+    why: Ended,
+) -> Result<Ended> {
     drop(child.stdin.take());
     let until = Instant::now() + GRACE;
     while child.try_wait()?.is_none() {
@@ -308,6 +315,13 @@ fn stop(mut child: Child, command: Option<(u32, u64)>, mark: &str, why: Ended) -
             break;
         }
         std::thread::sleep(TICK);
+    }
+    for r in reports.iter() {
+        if let Report::Ended(_, left) = r
+            && !left.is_empty()
+        {
+            return Err(Left(left).into());
+        }
     }
     Ok(why)
 }
@@ -374,6 +388,13 @@ mod tests {
         let e = run(c, "x", Duration::from_secs(60), |_, _| {}, || true).unwrap_err();
         assert_eq!(e.downcast_ref::<Left>().unwrap().0, [(12, 1), (34, 2)]);
         assert!(e.to_string().contains("PID 12・34"), "{e}");
+        // 時間切れ・中止で、見張り役に止めさせたときも同じ
+        for (limit, keep) in [(Duration::ZERO, true), (Duration::from_secs(60), false)] {
+            let mut c = Command::new("sh");
+            c.args(["-c", "cat >/dev/null; echo '{\"ended\":[\"cancelled\",[[12,1]]]}'"]);
+            let e = run(c, "x", limit, |_, _| {}, || keep).unwrap_err();
+            assert_eq!(e.downcast_ref::<Left>().unwrap().0, [(12, 1)]);
+        }
     }
 
     #[test]
