@@ -28,6 +28,8 @@ mod start;
 mod steps;
 mod task_new;
 mod tasks;
+mod tickets;
+mod wake;
 mod watch;
 
 use adopt::*;
@@ -44,6 +46,8 @@ use start::*;
 use steps::*;
 use task_new::*;
 use tasks::*;
+use tickets::*;
+use wake::*;
 use watch::*;
 
 /// 頼みの1行の上限(本文を含む)
@@ -80,6 +84,12 @@ struct Core {
     tasks: Mutex<crate::task::Tasks>,
     /// エージェントが人に聞いたことの記録
     questions: Mutex<crate::question::Questions>,
+    /// チケットの記録
+    tickets: Mutex<crate::ticket::Tickets>,
+    /// チケットを変える頼みを1つずつにする鍵(同じチケットを2人に渡さず、リードの上限も越えないように)
+    giving: tokio::sync::Mutex<()>,
+    /// 渡せるチケットで窓口を起こすきっかけ
+    wake: Wake,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
     slots: tokio::sync::Mutex<()>,
     /// PR の状態の聞き直しを1つずつにする鍵(先に聞いた古い様子が、あとに聞いた新しい様子を上書きしないように)
@@ -199,6 +209,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
     let questions = crate::question::Questions::load(&data_dir)?;
+    let tickets = crate::ticket::Tickets::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
     tasks.sync_index();
@@ -220,6 +231,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         relaunch: Default::default(),
         tasks: Mutex::new(tasks),
         questions: Mutex::new(questions),
+        tickets: Mutex::new(tickets),
+        giving: tokio::sync::Mutex::new(()),
+        wake: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
         telling: tokio::sync::Mutex::new(()),
@@ -248,11 +262,15 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     for id in going {
         kick_flow(&core, id);
     }
-    // 前の本体が、知らせる前に止まった答えを知らせる
+    // 前の本体が、知らせる前に止まった答えを知らせ、終わったタスクのチケットを片付ける
     {
         let c = core.clone();
-        tokio::spawn(async move { tell_askers(&c).await });
+        tokio::spawn(async move {
+            tell_askers(&c).await;
+            settle_tickets(&c, false).await;
+        });
     }
+    tokio::spawn(wake_desk(core.clone()));
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける
     if let Some(every) = task_poll_interval() {
         let c = core.clone();
@@ -472,6 +490,10 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
         Op::Ask { .. } | Op::Withdraw { .. } | Op::Reply { .. } | Op::Asks => {
             let from = req.from.clone();
             let res = question_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            return send(&mut wr, &res).await;
+        }
+        Op::Ticket { act } => {
+            let res = ticket_op(&core, act, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
         // 持ち手とのやりとりがあるので、ここで待つ

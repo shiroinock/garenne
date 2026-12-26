@@ -1,0 +1,288 @@
+//! チケット
+
+use crate::harness::*;
+use serde_json::Value;
+use std::process::Output;
+use std::time::{Duration, Instant};
+
+fn refused(o: Output, why: &str) {
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(why), "{o:?}");
+}
+
+fn ticket(l: &Launcher, id: &str) -> Value {
+    serde_json::from_str(&ok(&l.cli(&["ticket", "show", id, "--json"]))).unwrap()
+}
+
+fn leads(l: &Launcher) -> Value {
+    serde_json::from_str(&ok(&l.cli(&["ticket", "leads", "--json"]))).unwrap()
+}
+
+fn unread(l: &Launcher, who: &str) -> Vec<Value> {
+    serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", who, "--json"]))).unwrap()
+}
+
+fn until(l: &Launcher, what: &str, f: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < deadline, "{what}: {}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn tickets_are_written_picked_given_and_finished() {
+    let mut l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let run = |l: &Launcher, who: Option<&str>, args: &[&str]| {
+        ok(&l.cli_as(who, &[&["ticket"], args].concat())).trim().to_string()
+    };
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let (desk_, imp_) = (Some(desk.as_str()), Some(imp.as_str()));
+
+    // 人と窓口が書いたものは未着手、ほかは候補
+    let a = run(&l, None, &["add", "Alpha", "--cwd", repo, "--body", "アルファの説明"]);
+    let b = run(&l, desk_, &["add", "Beta", "--cwd", repo, "--priority", "high", "--after", &a]);
+    let c = run(&l, imp_, &["add", "Gamma", "--cwd", repo]);
+    assert_eq!(ticket(&l, &a)["state"], "todo");
+    assert_eq!(ticket(&l, &b)["state"], "todo");
+    assert_eq!((&ticket(&l, &c)["state"], &ticket(&l, &c)["by"]), (&"candidate".into(), &imp.as_str().into()));
+
+    // 候補は、人が選ぶまで渡せない。窓口は、人の言葉を添えて選ぶ
+    refused(l.cli_as(desk_, &["ticket", "start", &c, "--why", "x"]), "人が選ぶ");
+    refused(l.cli_as(desk_, &["ticket", "pick", &c]), "--human");
+    refused(l.cli_as(imp_, &["ticket", "pick", &c, "--human", "よい"]), "人が決める");
+    run(&l, desk_, &["pick", &c, "--human", "それもやって"]);
+    assert_eq!(ticket(&l, &c)["moves"][0]["said"], "それもやって");
+    refused(l.cli_as(imp_, &["ticket", "edit", &c, "--title", "書き換え"]), "直せるのは");
+    // 先に済ませるものが残っていれば渡せない。渡せるのは人と窓口だけで、理由が要る
+    refused(l.cli_as(desk_, &["ticket", "start", &b, "--why", "x"]), "前に済ませるものが残っている");
+    refused(l.cli_as(imp_, &["ticket", "start", &a, "--why", "x"]), "人と窓口だけ");
+    refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", " "]), "理由");
+
+    // 新しいリードに渡す
+    let task = run(&l, desk_, &["start", &a, "--why", "どのリードとも重ならない"]);
+    let t = task_json(&l, &task);
+    let lead = t["lead"].as_str().unwrap().to_string();
+    let lead_ = Some(lead.as_str());
+    let prompt = l.out_of("claude", &lead).join("\n");
+    assert!(prompt.contains("アルファの説明") && prompt.contains(&format!("garenne ticket done {a}")), "{prompt}");
+    let got = ticket(&l, &a);
+    assert_eq!(got["state"], "assigned");
+    assert_eq!(got["moves"][0]["why"], "どのリードとも重ならない");
+    assert_eq!(got["moves"][0]["assignee"], serde_json::json!({ "task": task, "lead": lead }));
+
+    // 材料:変えているファイル(コミット済みと未コミット)と、抱えているチケット、渡せるもの
+    let slot = std::path::PathBuf::from(t["worktree"].as_str().unwrap());
+    std::fs::write(slot.join("a.txt"), "a\n").unwrap();
+    git_in(&slot, &["add", "."]);
+    git_in(&slot, &["commit", "--quiet", "-m", "work"]);
+    std::fs::write(slot.join("新しい.txt"), "b\n").unwrap();
+    let m = leads(&l);
+    assert_eq!((&m["max"], &m["running"], &m["ready"][0]["id"]), (&3.into(), &1.into(), &c.as_str().into()));
+    let v = &m["tasks"][0];
+    assert_eq!((&v["running"], &v["free"], &v["tickets"][0]["id"]), (&true.into(), &false.into(), &a.as_str().into()));
+    assert_eq!(
+        v["files"],
+        serde_json::json!([
+            { "path": "a.txt", "committed": true, "uncommitted": false },
+            { "path": "新しい.txt", "committed": false, "uncommitted": true },
+        ])
+    );
+    // 人向けの出力は、セッションの ID でなく、仕事と役で呼ぶ
+    for args in [&["ticket", "leads"][..], &["ticket", "list"], &["ticket", "show", &a]] {
+        let out = ok(&l.cli(args));
+        assert!(out.contains("「Alpha」のリード") && !out.contains(&lead), "{out}");
+    }
+
+    // 続けて頼む:知らせで届き、理由が残る
+    run(&l, desk_, &["give", &c, "--to", &task, "--why", "同じファイルを触っている"]);
+    let n = unread(&l, &lead);
+    assert_eq!(n[0]["from"], desk.as_str());
+    let body = n[0]["body"].as_str().unwrap();
+    assert!(body.contains("Gamma") && body.contains("同じファイルを触っている"), "{body}");
+    assert_eq!(ticket(&l, &c)["moves"][1]["assignee"]["added"], true);
+
+    // 済んだと伝えられるのは、担当のリード。先のものが済めば渡せる
+    refused(l.cli_as(imp_, &["ticket", "done", &a]), "担当のタスクのリードだけ");
+    run(&l, lead_, &["done", &a]);
+    assert_eq!(leads(&l)["ready"][0]["id"], b.as_str());
+
+    // 上限を超えるなら、人の言葉が要る
+    std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+    std::fs::write(dir.join("config/garenne/tickets.toml"), "max_leads = 1\n").unwrap();
+    refused(l.cli_as(desk_, &["ticket", "start", &b, "--why", "急ぎ"]), "上限(1 人)");
+    let task2 = run(&l, desk_, &["start", &b, "--why", "急ぎ", "--human", "増やしてよい"]);
+    // 担当を変えてよいという言葉だけでは、上限を超えられない
+    let o = l.cli_as(desk_, &["ticket", "start", &c, "--why", "x", "--human", "別のリードに移して"]);
+    refused(o, "担当を外し");
+
+    // 担当を変えるのは人が決める。外れたリードにも伝える
+    refused(l.cli_as(desk_, &["ticket", "give", &c, "--to", &task2, "--why", "x"]), "--human");
+    run(&l, None, &["give", &c, "--to", &task2, "--why", "こちらが近い"]);
+    assert_eq!(ticket(&l, &c)["moves"][2]["assignee"]["task"], task2.as_str());
+    assert!(unread(&l, &lead).last().unwrap()["body"].as_str().unwrap().contains("に移った"));
+
+    // 本体を立て直しても残る
+    let before = ticket(&l, &c);
+    l.crash_and_restart();
+    assert_eq!(ticket(&l, &c), before);
+
+    // 書いた本人は、候補のうちは直せて取りやめられる
+    let d = run(&l, imp_, &["add", "Delta", "--cwd", repo]);
+    run(&l, imp_, &["edit", &d, "--title", "Delta 2"]);
+    run(&l, imp_, &["cancel", &d]);
+    assert!(!ok(&l.cli(&["ticket", "list"])).contains(&d));
+    assert!(ok(&l.cli(&["ticket", "list", "--all"])).contains("Delta 2"));
+}
+
+#[test]
+fn a_cleaned_up_task_settles_its_tickets() {
+    let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let start = |title: &str| {
+        let id = ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
+        // 振りの claude は、これがあると待っている(idle)と伝える
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let d = &l.core.dir;
+        let path = format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap());
+        let o = c.args(["ticket", "start", &id, "--why", "試す"]).env_remove("GARENNE_SESSION_ID");
+        let o = o.env("GARENNE_CORE_SOCK", d.join("core.sock")).env("GARENNE_DATA_DIR", d.join("data"));
+        let o = o.env("PATH", path).env("GARENNE_FAKE_IDLE", "1").output().unwrap();
+        (id, ok(&o).trim().to_string())
+    };
+    // 完了と決めたタスクが片付けば、済みになる
+    let (a, ta) = start("Alpha");
+    ok(&l.cli(&["task", "done", &ta]));
+    until(&l, "片付かない", || ticket(&l, &a)["state"] == "done");
+    assert_eq!(task_json(&l, &ta)["closed"], true);
+
+    // PR を取りやめて片付けたら、未着手に戻る
+    let (b, tb) = start("Beta");
+    ok(&l.cli(&["task", "pr", "plan", "--task", &tb, "やめる PR"]));
+    ok(&l.cli(&["task", "pr", "drop", "--task", &tb, "1"]));
+    ok(&l.cli(&["task", "clean", &tb]));
+    assert_eq!(ticket(&l, &b)["state"], "todo");
+
+    // あとから渡したチケットが済むまでは、本体が自分で片付けない
+    let (c, tc) = start("Gamma");
+    ok(&l.cli(&["ticket", "give", &b, "--to", &tc, "--why", "続けて"]));
+    let lead = task_json(&l, &tc)["lead"].as_str().unwrap().to_string();
+    ok(&l.cli_as(Some(&lead), &["inbox"]));
+    ok(&l.cli(&["task", "done", &tc]));
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(task_json(&l, &tc)["closed"], Value::Null);
+    ok(&l.cli_as(Some(&lead), &["ticket", "done", &b]));
+    until(&l, "片付かない", || ticket(&l, &c)["state"] == "done");
+
+    // あとから渡したものは、済ませたと伝えないまま片付ければ、未着手に戻る。完了と決めたタスクには渡せない
+    let (d, td) = start("Delta");
+    let e = ok(&l.cli(&["ticket", "add", "Epsilon", "--cwd", repo])).trim().to_string();
+    ok(&l.cli(&["ticket", "give", &e, "--to", &td, "--why", "続けて"]));
+    ok(&l.cli(&["task", "done", &td]));
+    refused(l.cli(&["ticket", "give", &b, "--to", &td, "--why", "x"]), "もう済み");
+    let f = ok(&l.cli(&["ticket", "add", "Zeta", "--cwd", repo])).trim().to_string();
+    refused(l.cli(&["ticket", "give", &f, "--to", &td, "--why", "x"]), "完了と決めて");
+    ok(&l.cli(&["task", "clean", &td]));
+    assert_eq!((&ticket(&l, &d)["state"], &ticket(&l, &e)["state"]), (&"done".into(), &"todo".into()));
+}
+
+#[test]
+fn ready_tickets_wake_the_desk_without_nagging() {
+    let l = Launcher::with_env(&[("GARENNE_WAKE_GATHER_MS", "400"), ("GARENNE_WAKE_GAP_MS", "3000")]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let add = |who: Option<&str>, args: &[&str]| {
+        ok(&l.cli_as(who, &[&["ticket", "add", "--cwd", repo], args].concat())).trim().to_string()
+    };
+    let wakes = || unread(&l, &desk).into_iter().filter(|n| n["wake"] == true).collect::<Vec<_>>();
+    // mod が渡し終えたことにする
+    let hand_over = || {
+        let seq = wakes()[0]["seq"].to_string();
+        ok(&l.cli_as(Some(&desk), &["inbox", "--shown", &seq]));
+        ok(&l.cli_as(Some(&desk), &["inbox", "--given", &seq]));
+    };
+    let quiet = || {
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(wakes().is_empty(), "{:?}", wakes());
+    };
+
+    // 窓口が自分で書いたものと、候補では起こさない
+    let a = add(Some(&desk), &["Alpha"]);
+    let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let c = add(Some(&imp), &["秘密の題"]);
+    quiet();
+    // 人が続けて書いたものは、まとめて1度だけ知らせる。題は入れない
+    let b = add(None, &["Beta", "--after", &a]);
+    let d = add(None, &["Delta"]);
+    until(&l, "起こさない", || !wakes().is_empty());
+    let w = wakes();
+    let body = w[0]["body"].as_str().unwrap();
+    assert_eq!((w.len(), &w[0]["from"]), (1, &"garenne:task".into()));
+    assert!(body.contains("2 件") && body.contains(&a) && body.contains(&d) && !body.contains("Delta"), "{body}");
+    assert!(!body.contains(&b) && !body.contains(&c), "{body}");
+    // まだ渡していない知らせがあれば、足さない。渡し終えても、同じチケットでは起こさない
+    let e = add(None, &["Epsilon"]);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(wakes().len(), 1);
+    hand_over();
+    quiet();
+
+    // 人が選んだものは、間を空けずに起こす
+    ok(&l.cli(&["ticket", "pick", &c]));
+    until(&l, "起こさない", || !wakes().is_empty());
+    let first = Instant::now();
+    assert!(wakes()[0]["body"].as_str().unwrap().contains(&e));
+    hand_over();
+    // リードが済ませて、先に済ませるものを待っていたチケットが渡せるようになったら、間を空けて起こす
+    let task = ok(&l.cli_as(Some(&desk), &["ticket", "start", &a, "--why", "x"])).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ok(&l.cli_as(Some(&lead), &["ticket", "done", &a]));
+    until(&l, "起こさない", || !wakes().is_empty());
+    assert!(first.elapsed() > Duration::from_millis(2500), "{:?}", first.elapsed());
+    assert!(wakes()[0]["body"].as_str().unwrap().contains(&b));
+    hand_over();
+    // 窓口が自分で片付けて、取りやめで戻ったものでは起こさない。ほかが片付けて枠が空いたら起こす
+    let clean = |who: Option<&str>, t: &str| {
+        ok(&l.cli(&["task", "pr", "plan", "--task", t, "やめる PR"]));
+        ok(&l.cli(&["task", "pr", "drop", "--task", t, "1"]));
+        ok(&l.cli_as(who, &["task", "clean", t]));
+    };
+    let other = ok(&l.cli_as(Some(&desk), &["ticket", "start", &d, "--why", "x"])).trim().to_string();
+    clean(Some(&desk), &other);
+    assert_eq!(ticket(&l, &d)["state"], "todo");
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(wakes().is_empty(), "{:?}", wakes());
+    clean(None, &task);
+    until(&l, "起こさない", || !wakes().is_empty());
+    // ほかに渡せるものが無ければ、誰が片付けても、取りやめで戻ったものだけでは起こさない
+    hand_over();
+    let last = ok(&l.cli_as(Some(&desk), &["ticket", "start", &d, "--why", "x"])).trim().to_string();
+    for t in [&b, &c, &e] {
+        ok(&l.cli(&["ticket", "cancel", t]));
+    }
+    clean(None, &last);
+    assert_eq!(ticket(&l, &d)["state"], "todo");
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(wakes().is_empty(), "{:?}", wakes());
+    // 起こした回数ときっかけが残る
+    let log = std::fs::read_to_string(dir.join("data/tickets.jsonl")).unwrap();
+    let woke: Vec<Value> =
+        log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|v: &Value| v["t"] == "woke").collect();
+    let causes: Vec<&Value> = woke.iter().map(|w| &w["causes"]).collect();
+    assert_eq!(
+        causes,
+        [
+            &serde_json::json!(["written"]),
+            &serde_json::json!(["picked"]),
+            &serde_json::json!(["unblocked", "freed"]),
+            &serde_json::json!(["freed"])
+        ]
+    );
+}

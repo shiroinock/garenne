@@ -5,6 +5,8 @@ use garenne::{client, codex, data_dir, server, socket_path, visible, visible_lin
 use std::io::Read;
 use tokio::io::AsyncBufReadExt;
 
+mod ticket_cmd;
+
 /// garenne の本体と CLI
 #[derive(Parser)]
 #[command(version)]
@@ -122,6 +124,11 @@ enum Cmd {
     Task {
         #[command(subcommand)]
         cmd: TaskCmd,
+    },
+    /// チケット:この Mac の中だけの、これからやる作業の書き置き。書く・見る・渡す先を決める材料を出す・渡す・済ませる
+    Ticket {
+        #[command(subcommand)]
+        cmd: ticket_cmd::TicketCmd,
     },
     /// 答えを待っていることを一覧する(閉じた PR・片付けると消える変更・止まったワークフロー)
     Asks {
@@ -1215,6 +1222,7 @@ async fn run() -> Result<()> {
             attach_to(&sock, &id).await
         }
         Cmd::Task { cmd } => task_cmd(&sock, cmd).await,
+        Cmd::Ticket { cmd } => ticket_cmd::run(&sock, cmd).await,
         Cmd::Asks { task, json } => {
             if let Some(id) = &task {
                 client::request(&sock, Op::Task { id: id.clone() }).await?;

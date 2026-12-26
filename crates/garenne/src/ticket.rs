@@ -1,0 +1,570 @@
+//! この Mac の中だけのチケット(これからやる作業の書き置き)。`<データの置き場>/tickets.jsonl` に出来事を追記し、本体が
+//! 立ち上がるときに読み直す。外(GitHub など)には出さない。
+//!
+//! 人か窓口が書いたものは未着手から始まり、ほかのセッションが書いたものは候補で、人が選ぶまで渡せない。
+
+use crate::store::{append_json, now_ms, read_repaired};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const LINE_VERSION: u32 = 1;
+
+/// チケットの ID の頭
+const PREFIX: &str = "tk-";
+
+/// 説明の上限(バイト)。渡すときに、知らせやリードの最初のプロンプトに入れるので、知らせの上限より小さくする
+pub const MAX_BODY: usize = 64 * 1024;
+
+/// 同時に動かすリードの数の、既定の上限
+const MAX_LEADS: u32 = 3;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
+impl Priority {
+    pub fn label(self) -> &'static str {
+        match self {
+            Priority::High => "高",
+            Priority::Normal => "中",
+            Priority::Low => "低",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// リードなどが書いた。人が選ぶまで渡せない
+    Candidate,
+    Todo,
+    Assigned,
+    Done,
+    Cancelled,
+}
+
+impl State {
+    pub fn label(self) -> &'static str {
+        match self {
+            State::Candidate => "候補",
+            State::Todo => "未着手",
+            State::Assigned => "担当あり",
+            State::Done => "済み",
+            State::Cancelled => "取りやめ",
+        }
+    }
+
+    pub fn closed(self) -> bool {
+        matches!(self, State::Done | State::Cancelled)
+    }
+}
+
+/// 渡した先
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Assignee {
+    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
+    /// もう動いていたタスクに、続けて頼んだ(このチケットのために立てたタスクでない)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
+}
+
+/// 状態を変えた記録
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Move {
+    pub to: State,
+    /// 変えたセッション(人なら無し。本体なら `garenne:task`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// 渡す先を選んだ理由など
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// 人に言われたこと
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<Assignee>,
+    #[serde(default)]
+    pub at_ms: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// 元のチェックアウトの場所
+    pub repo: String,
+    #[serde(default)]
+    pub priority: Priority,
+    /// 先に済ませるチケット
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+    /// 書いたセッション(人なら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub state: State,
+    #[serde(default)]
+    pub created_ms: u64,
+    /// 状態を変えた記録(古いものから)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<Move>,
+}
+
+impl Ticket {
+    /// いま渡してある先
+    pub fn assignee(&self) -> Option<&Assignee> {
+        self.moves.last().filter(|_| self.state == State::Assigned)?.assignee.as_ref()
+    }
+}
+
+/// 窓口を起こしたきっかけ
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    Written,
+    Picked,
+    Edited,
+    /// 先に済ませるものが済んだ(取りやめた)
+    Unblocked,
+    /// リードがチケットを済ませて手が空いたか、タスクが片付いて枠が空いた
+    Freed,
+}
+
+impl Cause {
+    pub fn label(self) -> &'static str {
+        match self {
+            Cause::Written => "チケットが書かれた",
+            Cause::Picked => "候補が選ばれた",
+            Cause::Edited => "チケットが直された",
+            Cause::Unblocked => "先に済ませるものが済んだ",
+            Cause::Freed => "リードの手か、枠が空いた",
+        }
+    }
+}
+
+/// 直すこと(無いものは変えない)
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Edit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<Priority>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Vec<String>>,
+}
+
+/// チケットに頼むこと
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(tag = "act", rename_all = "snake_case")]
+pub enum TicketAct {
+    /// 書く。`cwd` を含むリポジトリのチケットになる
+    Add {
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        cwd: String,
+        #[serde(default)]
+        priority: Priority,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        after: Vec<String>,
+    },
+    List,
+    Edit {
+        id: String,
+        edit: Edit,
+    },
+    /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す
+    Pick {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+    },
+    /// 開いているタスクのリードに、続けて頼む
+    Give {
+        id: String,
+        task: String,
+        why: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+    },
+    /// 新しいタスクを立てて渡す
+    Start {
+        id: String,
+        why: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        agent: crate::session::Agent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        env: BTreeMap<String, String>,
+        cols: u16,
+        rows: u16,
+    },
+    Done {
+        id: String,
+    },
+    Cancel {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+    },
+    /// 渡す先を決める材料
+    Leads,
+}
+
+/// 渡す先を決める材料
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Leads {
+    /// 同時に動かすリードの上限と、いま動いている数
+    pub max: u32,
+    pub running: u32,
+    pub tasks: Vec<LeadView>,
+    /// いま渡せるチケット(優先度の高いもの、古いものから)
+    pub ready: Vec<Ticket>,
+}
+
+/// 開いているタスクと、そのリードの様子
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LeadView {
+    pub task: String,
+    pub title: String,
+    pub repo: String,
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
+    /// リードが動いているか
+    pub running: bool,
+    /// 手が空いているか(リードが動いていて、タスクのセッションがどれも待っていて、読んでいない頼みも無い)
+    pub free: bool,
+    /// リードの、済んでいない知らせの数
+    pub unread: u64,
+    /// 抱えているチケット
+    pub tickets: Vec<Held>,
+    /// ブランチで変えているファイル
+    pub files: Vec<ChangedFile>,
+    /// ファイルを調べられなかった理由
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_error: Option<String>,
+    /// 開いている PR(本体が最後に見た様子)
+    pub prs: Vec<OpenPr>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub id: String,
+    pub title: String,
+    pub priority: Priority,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: String,
+    pub committed: bool,
+    pub uncommitted: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct OpenPr {
+    pub title: String,
+    pub url: String,
+}
+
+/// 同時に動かすリードの上限(`$XDG_CONFIG_HOME/garenne/tickets.toml` の `max_leads`)
+pub fn max_leads() -> Result<u32> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Settings {
+        max_leads: Option<u32>,
+    }
+    let Some(p) = crate::config_dir().map(|d| d.join("tickets.toml")) else { return Ok(MAX_LEADS) };
+    let what = || format!("{} が読めない", p.display());
+    let Some(text) = crate::read_setting(&p).with_context(what)? else { return Ok(MAX_LEADS) };
+    Ok(toml::from_str::<Settings>(&text).with_context(what)?.max_leads.unwrap_or(MAX_LEADS))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Line {
+    v: u32,
+    at_ms: u64,
+    #[serde(flatten)]
+    ev: Event,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum Event {
+    Created {
+        ticket: Ticket,
+    },
+    Edited {
+        id: String,
+        edit: Edit,
+    },
+    Moved {
+        id: String,
+        moved: Move,
+    },
+    /// 窓口を起こした(`tickets` は、そのとき渡せたものと、状態を変えた回数)。多すぎるかを、あとで数える
+    Woke {
+        to: String,
+        causes: Vec<Cause>,
+        tickets: Vec<(String, usize)>,
+    },
+}
+
+pub struct Tickets {
+    path: PathBuf,
+    list: BTreeMap<String, Ticket>,
+    /// 窓口に知らせたもの(状態を変えた回数と組。同じ様子のものを、何度も知らせないように)と、最後に知らせた時刻
+    woken: std::collections::BTreeSet<(String, usize)>,
+    last_woke: u64,
+}
+
+fn check_body(body: Option<String>) -> Result<Option<String>> {
+    let body = body.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+    if body.as_ref().is_some_and(|b| b.len() > MAX_BODY) {
+        bail!("説明が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を書く");
+    }
+    Ok(body)
+}
+
+impl Tickets {
+    pub fn load(data_dir: &Path) -> Result<Self> {
+        let mut t = Tickets {
+            path: data_dir.join("tickets.jsonl"),
+            list: BTreeMap::new(),
+            woken: Default::default(),
+            last_woke: 0,
+        };
+        let Some(buf) = read_repaired(&t.path)? else { return Ok(t) };
+        for (i, raw) in buf.split(|&c| c == b'\n').enumerate().filter(|(_, l)| !l.is_empty()) {
+            // 読めない行と版の違う行は飛ばす(質問の記録と同じ)
+            match serde_json::from_slice::<Line>(raw) {
+                Ok(l) if l.v == LINE_VERSION => t.apply(l.at_ms, l.ev),
+                Ok(l) => {
+                    eprintln!("garenne: {} の {} 行目は版が違うので飛ばす: {}", t.path.display(), i + 1, l.v)
+                }
+                Err(e) => eprintln!("garenne: {} の {} 行目を飛ばす: {e}", t.path.display(), i + 1),
+            }
+        }
+        Ok(t)
+    }
+
+    fn apply(&mut self, at_ms: u64, ev: Event) {
+        match ev {
+            Event::Created { ticket } => {
+                self.list.insert(ticket.id.clone(), Ticket { created_ms: at_ms, ..ticket });
+            }
+            Event::Edited { id, edit } => {
+                let Some(t) = self.list.get_mut(&id) else { return };
+                if let Some(v) = edit.title {
+                    t.title = v;
+                }
+                if let Some(v) = edit.body {
+                    t.body = Some(v).filter(|b| !b.is_empty());
+                }
+                if let Some(v) = edit.priority {
+                    t.priority = v;
+                }
+                if let Some(v) = edit.after {
+                    t.after = v;
+                }
+            }
+            Event::Moved { id, moved } => {
+                let Some(t) = self.list.get_mut(&id) else { return };
+                t.state = moved.to;
+                t.moves.push(Move { at_ms, ..moved });
+            }
+            Event::Woke { tickets, .. } => {
+                self.woken.extend(tickets);
+                self.last_woke = at_ms;
+            }
+        }
+    }
+
+    /// 書いてから、メモリの姿に当てる
+    fn record(&mut self, id: &str, ev: Event) -> Result<Ticket> {
+        self.write(ev)?;
+        self.get(id).cloned()
+    }
+
+    fn write(&mut self, ev: Event) -> Result<()> {
+        let line = Line { v: LINE_VERSION, at_ms: now_ms(), ev };
+        append_json(&self.path, &line)?;
+        self.apply(line.at_ms, line.ev);
+        Ok(())
+    }
+
+    /// 渡せるチケット `ready` があると、窓口 `to` に知らせた
+    pub fn woke(&mut self, to: &str, causes: Vec<Cause>, ready: &[Ticket]) -> Result<()> {
+        let tickets = ready.iter().map(|t| (t.id.clone(), t.moves.len())).collect();
+        self.write(Event::Woke { to: to.into(), causes, tickets })
+    }
+
+    /// 今の様子のまま、もう窓口に知らせたか
+    pub fn woken(&self, t: &Ticket) -> bool {
+        self.woken.contains(&(t.id.clone(), t.moves.len()))
+    }
+
+    pub fn last_woke(&self) -> u64 {
+        self.last_woke
+    }
+
+    pub fn get(&self, id: &str) -> Result<&Ticket> {
+        self.list.get(id).with_context(|| format!("チケット {id} が無い。`garenne ticket list --all` で見る"))
+    }
+
+    /// 古いものから
+    pub fn all(&self) -> Vec<&Ticket> {
+        let mut v: Vec<_> = self.list.values().collect();
+        v.sort_by_key(|t| t.created_ms);
+        v
+    }
+
+    /// 先に済ませるもののうち、まだ残っているもの(取りやめたものは待たない)
+    pub fn waiting(&self, t: &Ticket) -> Vec<String> {
+        let left = |id: &&String| self.list.get(*id).is_none_or(|a| !a.state.closed());
+        t.after.iter().filter(left).cloned().collect()
+    }
+
+    /// いま渡せるもの(優先度の高いもの、古いものから)
+    pub fn ready(&self) -> Vec<&Ticket> {
+        let mut v = self.all();
+        v.retain(|t| t.state == State::Todo && self.waiting(t).is_empty());
+        v.sort_by_key(|t| t.priority);
+        v
+    }
+
+    /// タスク `task` が抱えているもの
+    pub fn held(&self, task: &str) -> Vec<&Ticket> {
+        let mut v = self.all();
+        v.retain(|t| t.assignee().is_some_and(|a| a.task == task));
+        v
+    }
+
+    /// `id` の先に済ませるものに `after` を置けるか。並びを崩さず重なりを除いて返す
+    fn check_after(&self, id: Option<&str>, after: Vec<String>) -> Result<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        for a in after {
+            self.get(&a)?;
+            if !out.contains(&a) {
+                out.push(a);
+            }
+        }
+        let Some(id) = id else { return Ok(out) };
+        // たどって自分に戻るなら、どちらも渡せなくなる
+        let (mut left, mut seen) = (out.clone(), std::collections::BTreeSet::new());
+        while let Some(a) = left.pop() {
+            if a == id {
+                bail!("先に済ませるものが、{id} 自身に戻ってくる");
+            }
+            if seen.insert(a.clone()) {
+                left.extend(self.list.get(&a).into_iter().flat_map(|t| t.after.clone()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// 書く。題は呼び手が確かめたもの
+    pub fn add(&mut self, t: Ticket) -> Result<Ticket> {
+        let (body, after) = (check_body(t.body)?, self.check_after(None, t.after)?);
+        let id = loop {
+            let id = format!("{PREFIX}{}", crate::session::random_base36(6)?);
+            if !self.list.contains_key(&id) {
+                break id;
+            }
+        };
+        self.record(&id, Event::Created { ticket: Ticket { id: id.clone(), body, after, ..t } })
+    }
+
+    pub fn edit(&mut self, id: &str, edit: Edit) -> Result<Ticket> {
+        self.get(id)?;
+        let body = match edit.body {
+            Some(b) => Some(check_body(Some(b))?.unwrap_or_default()),
+            None => None,
+        };
+        let after = edit.after.map(|a| self.check_after(Some(id), a)).transpose()?;
+        self.record(id, Event::Edited { id: id.into(), edit: Edit { body, after, ..edit } })
+    }
+
+    pub fn shift(&mut self, id: &str, moved: Move) -> Result<Ticket> {
+        self.get(id)?;
+        self.record(id, Event::Moved { id: id.into(), moved })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ticket(title: &str, priority: Priority, after: &[&str]) -> Ticket {
+        Ticket {
+            id: String::new(),
+            title: title.into(),
+            body: None,
+            repo: "/r".into(),
+            priority,
+            after: after.iter().map(|s| s.to_string()).collect(),
+            by: None,
+            state: State::Todo,
+            created_ms: 0,
+            moves: Vec::new(),
+        }
+    }
+
+    fn to(state: State, assignee: Option<Assignee>) -> Move {
+        Move { to: state, by: None, why: None, said: None, assignee, at_ms: 0 }
+    }
+
+    #[test]
+    fn tickets_wait_for_what_comes_first_and_survive_a_reload() {
+        let dir = std::env::temp_dir().join(format!("garenne-tickets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut t = Tickets::load(&dir).unwrap();
+        let a = t.add(ticket("a", Priority::Low, &[])).unwrap().id;
+        let b = t.add(ticket("b", Priority::High, &[&a, &a])).unwrap().id;
+        let c = t.add(ticket("c", Priority::Normal, &[])).unwrap().id;
+        assert!(t.add(ticket("d", Priority::Normal, &["tk-none"])).is_err());
+        let ready = |t: &Tickets| t.ready().iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ready(&t), [c.clone(), a.clone()]);
+        assert_eq!(t.waiting(t.get(&b).unwrap()), std::slice::from_ref(&a));
+        // 輪になるもの・自分自身は断る
+        for after in [&a, &b] {
+            assert!(t.edit(&a, Edit { after: Some(vec![after.clone()]), ..Default::default() }).is_err());
+        }
+        t.edit(&c, Edit { body: Some("説明".into()), priority: Some(Priority::Low), ..Default::default() }).unwrap();
+        let who = Assignee { task: "t-1".into(), lead: None, added: false };
+        t.shift(&a, to(State::Assigned, Some(who.clone()))).unwrap();
+        assert_eq!((t.held("t-1").len(), ready(&t)), (1, vec![c.clone()]));
+        t.shift(&a, to(State::Done, None)).unwrap();
+        assert_eq!((t.held("t-1").len(), ready(&t)), (0, vec![b.clone(), c.clone()]));
+
+        // 途中で切れた行があっても、読み直して同じ姿に戻る
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("tickets.jsonl")).unwrap();
+        f.write_all(b"{\"v\":1,\"at_ms\"").unwrap();
+        let again = Tickets::load(&dir).unwrap();
+        assert_eq!(again.list, t.list);
+        assert_eq!(again.get(&a).unwrap().moves[0].assignee, Some(who));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -637,6 +637,33 @@ test('窓口には、人が画面で答えたものだけを中身ごと渡し�
   expect(core.submitted.length).toBe(3)
 })
 
+test('窓口に、渡せるチケットの知らせを中身ごと渡し、人の答えとは混ぜない', async ($, on) => {
+  const clock = mock.clock(on)
+  const tickets: Notice = { ...notice(1, '渡せるチケットが 1 件ある', 'garenne:task'), kind: 'info', wake: true }
+  const notices = [answer(0, '答え:青'), tickets, notice(2, '印の無いもの', 'garenne:task')]
+  const core = fakeCore(on, {
+    session: 'desk-1',
+    summary: () => ({ role: 'desk', arrived: 3, unread: 3, text: '要約' }),
+    notices: () => notices.filter(n => !core.shown.includes(String(n.seq))),
+    startTurn: (text, n) => $.turn.start({ text, turnId: `t${n}` }),
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 3, read: 0 })
+  await clock.settle()
+  expect(core.submitted.length).toBe(1)
+  expect(core.submitted[0]).toContain('答え:青')
+  expect(core.submitted[0]).not.toContain('渡せるチケット')
+  await $.turn.complete(done('t1'))
+  await clock.settle()
+  expect(core.submitted.length).toBe(2)
+  expect(core.submitted[1]).toContain('人の言葉ではない')
+  expect(core.submitted[1]).toContain('> 渡せるチケットが 1 件ある')
+  await $.turn.complete(done('t2'))
+  await clock.settle()
+  expect(core.submitted.length).toBe(2)
+  expect(core.given).toEqual(['0', '1'])
+})
+
 test('窓口への答えは、記録できるまで渡さず、人の送信と入れ違いになっても2度渡さない', { timeoutMs: 15_000 }, async ($, on) => {
   const clock = mock.clock(on)
   let fail = true

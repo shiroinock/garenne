@@ -28,6 +28,7 @@ pub(super) async fn watch_tasks(core: Arc<Core>, every: Duration) {
     loop {
         tokio::time::sleep(every).await;
         tell_askers(&core).await;
+        settle_tickets(&core, false).await;
         // 人が画面で答えたのに、知らせる先がいなかったもの・読まれないまま相手がいなくなったものを知らせる
         // (終わったタスクのものは、窓口に)
         let answered = with_tasks(&core, |t| {
@@ -193,6 +194,11 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
     // 人に聞いて待っているあいだも片付けない(聞いたことが、答える前に消えないように)
     if task_asking(core, &t).await {
         put_off(core, &t, told, to.as_deref(), "人の答えを待っている", "").await;
+        return;
+    }
+    // あとから渡したチケットが済むまでは片付けない(前の PR がどれもマージ済みでも、手を付ける前に止めないように)
+    if holds_added_ticket(core, &id).await {
+        put_off(core, &t, told, to.as_deref(), "あとから渡したチケットが済んでいない", "").await;
         return;
     }
     // タスクのセッションが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)

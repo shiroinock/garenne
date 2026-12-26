@@ -25,6 +25,7 @@ pub mod session;
 pub mod status;
 pub mod store;
 pub mod task;
+pub mod ticket;
 pub mod verify;
 pub mod workflow;
 pub mod worktree;
