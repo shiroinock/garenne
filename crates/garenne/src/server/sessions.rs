@@ -114,6 +114,7 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
     .await?
     .into_iter();
     let mut ended = Vec::new();
+    let mut without = Vec::new();
     let views: Vec<proto::SessionView> = recs
         .into_iter()
         .map(|rec| {
@@ -130,11 +131,36 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             } else {
                 rec
             };
+            // 終わったセッションの中では、もう何も動いていない
+            let subs = core.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            let mut subagents = subs.of(&rec.id).to_vec();
+            drop(subs);
+            if !subagents.is_empty() && (rec.stopped || matches!(state, "exited" | "gone")) {
+                without.push(rec.id.clone());
+                subagents.clear();
+            }
             // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
             let rec = SessionRec { status_token: None, ..rec };
-            proto::SessionView { rec, state: state.into(), exit, status: statuses.next().flatten(), activity }
+            proto::SessionView {
+                rec,
+                state: state.into(),
+                exit,
+                status: statuses.next().flatten(),
+                activity,
+                subagents,
+            }
         })
         .collect();
+    if !without.is_empty() {
+        let c = core.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let mut subs = c.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            without.iter().try_for_each(|id| subs.forget(id, crate::routine::now()))
+        });
+        if let Err(e) = done.await.map_err(Into::into).flatten() {
+            eprintln!("garenne: 副エージェントの終わりを残せない: {e:#}");
+        }
+    }
     // 書けなくても一覧は返す(画面が一覧ごと出なくならないように。次の一覧で書き直す)
     if !ended.is_empty()
         && let Err(e) =
@@ -159,6 +185,19 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
                 bail!("会話の ID に使えない: {conversation:?}");
             }
             with_sessions(core, move |s, _| s.set_conversation(&id, &conversation)).await?;
+            Ok(Response { ok: true, ..Default::default() })
+        }
+        Op::Subagents { report } => {
+            let id = from.context("副エージェントは、セッションからしか届けられない")?;
+            with_sessions(core, move |s, c| {
+                s.get(&id).filter(|r| !r.stopped).with_context(|| format!("動いているセッションに無い: {id}"))?;
+                let mut subs = c.subagents.lock().unwrap_or_else(|e| e.into_inner());
+                if subs.report(&id, report, crate::routine::now())? {
+                    c.touch();
+                }
+                Ok(())
+            })
+            .await?;
             Ok(Response { ok: true, ..Default::default() })
         }
         op @ Op::Adopt { .. } => adopt(core, op, from, exe).await,

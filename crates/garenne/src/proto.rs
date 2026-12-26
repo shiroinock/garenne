@@ -319,6 +319,9 @@ pub enum Op {
     // Conversation も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)のいまの会話の ID を記録する(Claude Code の mod が、会話が始まるたびに送る)
     Conversation { conversation: String },
+    // Subagents も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 呼び手(from)の中で、いま動いている副エージェントの全部(Claude Code の mod が、変わるたびに送る)
+    Subagents { report: crate::subagents::Report },
     /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
     /// 印を外し(状態も消える)、記録を止まったものにする
     Release,
@@ -380,6 +383,9 @@ pub struct SessionView {
     /// blocked には `kind`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<garenne_pty::proto::AgentStatus>,
+    /// 中で動いている副エージェント(立った順。終わったものは入らない)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<crate::subagents::Subagent>,
 }
 
 /// 届いた知らせ

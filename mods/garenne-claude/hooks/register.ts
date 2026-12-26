@@ -23,8 +23,10 @@
 //
 // もう1つ、エージェントの状態(動いている・承認や答えを待っている・待っている)を `garenne status` で
 // PTY の持ち手に送る(画面の一覧に出す)。変わったときだけ、起きた順に送る。
+// さらに、中で動いている副エージェント(題・種類・始まった時刻)の全部を、変わったときに `garenne subagents` で本体に
+// 送る(切り替えの画面の木に出す)。頼みの本文と答えは送らない。
 // garenne のセッションの印(GARENNE_SESSION_ID)が無ければ、何もしない。
-import type { Hook, Register } from 'claude-code'
+import type { AgentInfo, Hook, Register } from 'claude-code'
 
 /** 声かけの文面。ほかのセッションが書いた文は入れない */
 export const NUDGE = '本体から知らせが届いた。`garenne inbox` で読む。'
@@ -167,6 +169,36 @@ export function permissionMsg(tool: string, input: unknown): string {
   return chars.length > STATUS_MSG_MAX ? `${chars.slice(0, STATUS_MSG_MAX - 1).join('')}…` : chars.join('')
 }
 
+/** 本体に送る副エージェントの1つ */
+export type Sub = {
+  id: string
+  title: string
+  kind: string
+  started_ms: number
+  parent?: string
+  doing?: string
+  waiting?: true
+}
+type Outcome = 'done' | 'stopped' | 'failed'
+
+/** 副エージェントが動いているあいだ、一覧を読み直す間隔(していることの変化と、出来事の来ない終わりを拾う) */
+export const SUBS_RECHECK_MS = 5000
+
+/** `$.agent.list()` のうち、まだ終わっていないもの */
+export function runningSubs(list: readonly AgentInfo[]): Sub[] {
+  return list
+    .filter(a => a.status === 'pending' || a.status === 'running' || a.status === 'waiting' || a.status === 'idle')
+    .map(a => ({
+      id: a.id,
+      title: a.description,
+      kind: a.type,
+      started_ms: Math.round(a.startTime),
+      ...(a.parentId ? { parent: a.parentId } : {}),
+      ...(a.label && a.label !== a.description ? { doing: a.label } : {}),
+      ...(a.status === 'waiting' || a.status === 'idle' ? { waiting: true as const } : {}),
+    }))
+}
+
 type Ctx = Parameters<Hook<'session.start'>>[0]
 
 type PendingAck = {
@@ -216,6 +248,16 @@ const s = {
   statusChain: Promise.resolve() as Promise<void>,
   // 人に問うている承認の数(道具ごと)。全部済むまで working に戻さない
   asks: new Map<string, number>(),
+  // 副エージェント:本体に届いた一覧(JSON。まだ届けていなければ undefined)と、その中の ID
+  subsSent: undefined as string | undefined,
+  subsKnown: [] as string[],
+  // 終わったターンの終わり方(次に届けるときに添える)
+  subsEnded: new Map<string, Outcome>(),
+  // 届けている最中と、そのあいだにまた変わった印。前の版の本体なら、もう送らない
+  subsBusy: false,
+  subsAgain: false,
+  subsOff: false,
+  subsTimer: undefined as { cancel(): void } | undefined,
   // 窓口で、ここまでに届いた知らせは、人の送信に要約を添えた(新しく届くまで、添え直さない)
   summarizedUpto: undefined as number | undefined,
   // 中身を渡した送信(積まれた順)。そのターンが始まったら、upto まで済ませる。窓口への人の答え(answers)は
@@ -233,6 +275,7 @@ const s = {
 
 function reset(): void {
   s.draftTimer?.cancel()
+  s.subsTimer?.cancel()
   void s.follow?.return({ code: null, signal: null })
   Object.assign(s, {
     session: undefined,
@@ -251,6 +294,13 @@ function reset(): void {
     unsynced: false,
     lastStatus: '',
     asks: new Map<string, number>(),
+    subsSent: undefined,
+    subsKnown: [],
+    subsEnded: new Map<string, Outcome>(),
+    subsBusy: false,
+    subsAgain: false,
+    subsOff: false,
+    subsTimer: undefined,
     summarizedUpto: undefined,
     pendingAcks: [],
     ackedUpto: 0,
@@ -611,6 +661,68 @@ function settleAsk($: Ctx, tool: string): void {
   if (s.asks.size === 0) sendStatus($, { state: s.busy ? 'working' : 'idle' })
 }
 
+/** いま動いている副エージェントの全部を、前に届けたものと違えば本体に届ける。失敗しても、エージェントの邪魔はしない */
+async function syncSubs($: Ctx): Promise<void> {
+  if (!s.session || s.subsOff) return
+  if (s.subsBusy) {
+    s.subsAgain = true
+    return
+  }
+  s.subsBusy = true
+  const gen = s.generation
+  const [session, garenne] = [s.session, s.garenne]
+  let retry = false
+  try {
+    do {
+      s.subsAgain = false
+      const list = await $.agent.list()
+      if (gen !== s.generation) return
+      const running = runningSubs(list)
+      const key = JSON.stringify(running)
+      retry = running.length > 0
+      if (key === s.subsSent) continue
+      const ended: Record<string, Outcome> = {}
+      for (const id of s.subsKnown.filter(k => !running.some(a => a.id === k))) {
+        const status = list.find(a => a.id === id)?.status
+        const how =
+          status === 'killed' ? 'stopped' : status === 'failed' ? 'failed' : (s.subsEnded.get(id) ?? (status === 'completed' ? 'done' : undefined))
+        if (how) ended[id] = how
+      }
+      const r = await $.process.run([garenne, 'subagents'], {
+        env: { GARENNE_SESSION_ID: session },
+        stdin: JSON.stringify({ running, ended }),
+        timeoutMs: DELIVER_TIMEOUT_MS,
+      })
+      if (gen !== s.generation) return
+      if (r.exitCode !== 0) {
+        // 前の版の本体の CLI は、この命令を知らない(clap の断り方)
+        s.subsOff = r.exitCode === 2
+        retry = !s.subsOff
+        $.ui.log(`garenne subagents に失敗した: ${r.stderr.trim()}`, { to: 'debug' })
+        break
+      }
+      s.subsSent = key
+      s.subsKnown = running.map(a => a.id)
+      for (const id of [...s.subsEnded.keys()]) if (!s.subsKnown.includes(id)) s.subsEnded.delete(id)
+    } while (s.subsAgain)
+  } catch (err) {
+    if (gen !== s.generation) return
+    retry = s.subsKnown.length > 0
+    $.ui.log(`副エージェントを届けられない: ${String(err)}`, { to: 'debug' })
+  } finally {
+    if (gen === s.generation) {
+      s.subsBusy = false
+      s.subsTimer?.cancel()
+      s.subsTimer = retry
+        ? $.clock.after(SUBS_RECHECK_MS, () => {
+            s.subsTimer = undefined
+            void syncSubs($)
+          })
+        : undefined
+    }
+  }
+}
+
 async function sendTurn($: Ctx, event: 'interrupted' | 'human-line', session: string, garenne: string): Promise<void> {
   try {
     const r = await $.process.run([garenne, 'turn', event], {
@@ -687,6 +799,8 @@ export const register: Register = on => {
     // 立ち上がった直後は、人の入力を待っている(最初のプロンプトがあれば、すぐ turn.start で working になる)
     if (!s.busy) sendStatus($, { state: 'idle' })
     void follow($, id, gen)
+    // 読み込み直したときや、resume で立て直したときに、本体の持つ一覧を今に揃える
+    void syncSubs($)
     return started
   })
 
@@ -751,6 +865,12 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('agent.spawn', async ($, e, next) => {
+    const r = await next(e)
+    if (r.deny === undefined) void syncSubs($)
+    return r
+  })
+
   // 人に承認を問うとき(auto モードの分類器が決めるものは来ない)、承認を待っていると送る。問いの道具なら、
   // 答えを待っている。tool.call や tool.run の hook は使わない(道具に当たる hook があると、WebFetch や
   // WebSearch が裏に回れなくなるので)
@@ -805,6 +925,9 @@ export const register: Register = on => {
       // follow を立て直したときの声かけ直しを、ターンの最中に持ち越していた分
       takeRenudge()
       void tryNudge($)
+    } else if (s.session) {
+      s.subsEnded.set(e.agentId, e.reason === 'answer' ? 'done' : e.reason === 'aborted' ? 'stopped' : 'failed')
+      void syncSubs($)
     }
     return done
   })

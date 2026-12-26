@@ -80,6 +80,9 @@ enum Cmd {
     /// いまの会話の ID を本体に知らせる(Claude Code の mod が、会話が始まるたびに使う。resume で同じ ID を引き直すため)
     #[command(hide = true)]
     Conversation { id: String },
+    /// 中で動いている副エージェントの全部を、標準入力の JSON で本体に知らせる(Claude Code の mod が、変わるたびに使う)
+    #[command(hide = true)]
+    Subagents,
     /// ターンの出来事を本体に知らせる(Claude Code の mod が使う)
     Turn {
         #[arg(value_enum)]
@@ -1258,6 +1261,12 @@ async fn run() -> Result<()> {
         }
         Cmd::Conversation { id } => {
             client::request(&sock, Op::Conversation { conversation: id }).await?;
+            Ok(())
+        }
+        Cmd::Subagents => {
+            let report = serde_json::from_reader(std::io::stdin().take(MAX_BODY as u64))
+                .context("副エージェントの一覧が読めない")?;
+            client::request(&sock, Op::Subagents { report }).await?;
             Ok(())
         }
         Cmd::Turn { event } => {
