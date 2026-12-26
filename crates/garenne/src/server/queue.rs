@@ -71,7 +71,10 @@ fn watch_job(core: &Arc<Core>, job: Job) {
                 }
             }
         }
-        let _ = with_queue(&core, move |q| q.finish(job.id)).await;
+        let started = with_queue(&core, move |q| q.started_at(job.id)).await.ok().flatten();
+        let look = move || started.filter(|(dir, head)| crate::queue::commit_at(dir).as_ref() == Some(head));
+        let head = tokio::task::spawn_blocking(look).await.ok().flatten().map(|(_, head)| head);
+        let _ = with_queue(&core, move |q| q.finish_at(job.id, head)).await;
         pump(&core).await;
     });
 }
@@ -128,6 +131,7 @@ pub(super) async fn queue_run(
     if proc.is_none() {
         return send(&mut wr, &Response::err("呼び手のプロセスが分からない")).await;
     }
+    let dir = PathBuf::from(&cwd);
     let by = from.clone();
     let (task, place) = with_tasks(&core, move |t| {
         let rec = by.as_deref().and_then(|s| t.of_session(s)).or_else(|| t.get(task.as_deref()?));
@@ -160,7 +164,15 @@ pub(super) async fn queue_run(
                 biased;
                 got = &mut turn => {
                     let res = match got {
-                        Ok(()) => Response { ok: true, ..Default::default() },
+                        Ok(()) => {
+                            // コマンドが何かを変える前に、どの commit で流すのかを見ておく
+                            let d = dir.clone();
+                            let head = tokio::task::spawn_blocking(move || crate::queue::commit_at(&d)).await?;
+                            if let Some(head) = head {
+                                with_queue(&core, move |q| q.starts_at(id, dir, head)).await?;
+                            }
+                            Response { ok: true, ..Default::default() }
+                        }
                         Err(_) => Response::err(ASKER_ENDED),
                     };
                     return send(&mut wr, &res).await;

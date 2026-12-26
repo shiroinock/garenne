@@ -5,12 +5,17 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 pub fn queue_run(l: &Launcher, from: Option<&str>, args: &[&str]) -> Child {
+    queue_command(l, from, args).spawn().unwrap()
+}
+
+pub fn queue_command(l: &Launcher, from: Option<&str>, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
     c.args(["queue", "run"]).args(args).current_dir(&l.core.dir);
     c.env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
     c.env_remove("GARENNE_SESSION_ID").env_remove("GARENNE_TASK_ID");
     c.envs(from.map(|f| ("GARENNE_SESSION_ID", f)));
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c
 }
 
 /// 動いているもの・待っているもののコマンドが、この並びになるまで待つ

@@ -1999,6 +1999,8 @@ extension SelfTest {
         step(4) {
             NSApp.activate()
             report("listed")
+            // レビュー依頼のような長いものも、一度に写るように
+            NSApp.windows.first(where: \.isVisible)?.setFrame(NSRect(x: 80, y: 60, width: 900, height: 960), display: true)
             SidebarState.shared.open(.waiting)
         }
         step(5.5) {

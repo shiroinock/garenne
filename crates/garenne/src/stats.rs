@@ -84,6 +84,15 @@ pub struct Numbers {
     /// 人に聞いた数と、答えが出るまでの長さ
     pub asked: usize,
     pub answered: Span,
+    /// そのうち、人へのレビュー依頼の数と、答えの数(うち、直してほしいと言われた数)・欠けがあって断った数
+    #[serde(default)]
+    pub reviews: usize,
+    #[serde(default)]
+    pub reviews_answered: usize,
+    #[serde(default)]
+    pub reviews_fix: usize,
+    #[serde(default)]
+    pub reviews_refused: usize,
     /// 窓口を起こした回数
     pub woke: usize,
     /// Claude と Codex の枠を使った割合
@@ -309,14 +318,25 @@ impl Records {
     fn questions(&self, within: &impl Fn(u64) -> bool, n: &mut Numbers) {
         let mut asked: BTreeMap<&str, u64> = BTreeMap::new();
         let mut took = Vec::new();
+        let mut reviews = std::collections::BTreeSet::new();
+        n.reviews_refused = self.questions.iter().filter(|e| e["t"] == "refused" && within(at(e))).count();
         for e in &self.questions {
             let (at, Some(id)) = (at(e), e["id"].as_str()) else { continue };
             match e["t"].as_str() {
                 Some("asked") => {
                     n.asked += within(at) as usize;
                     asked.insert(id, at);
+                    if e["review"].is_object() {
+                        n.reviews += within(at) as usize;
+                        reviews.insert(id);
+                    }
                 }
-                Some("answered") => took.extend(asked.remove(id).filter(|_| within(at)).map(|a| at.saturating_sub(a))),
+                Some("answered") => {
+                    let review = reviews.contains(id) && within(at);
+                    n.reviews_answered += review as usize;
+                    n.reviews_fix += (review && e["answer"]["choice"] == crate::request::FIX) as usize;
+                    took.extend(asked.remove(id).filter(|_| within(at)).map(|a| at.saturating_sub(a)));
+                }
                 _ => {}
             }
         }
@@ -480,6 +500,17 @@ pub fn print(r: &Report) {
         println!("  {what}\t{}({})\t{}({})", s.count, old.count, len(s), len(old));
     }
     println!("  人に聞いた数\t{}({})", n.asked, b.asked);
+    println!(
+        "  レビューを頼んだ数\t{}({})\t答え {}({})\t直してほしい {}({})\t欠けがあって断った {}({})",
+        n.reviews,
+        b.reviews,
+        n.reviews_answered,
+        b.reviews_answered,
+        n.reviews_fix,
+        b.reviews_fix,
+        n.reviews_refused,
+        b.reviews_refused
+    );
     println!("  窓口を起こした数\t{}({})", n.woke, b.woke);
     println!("\nClaude と Codex の枠(使った割合の合計\tいちばん高かった割合)");
     let gone = b.usage.iter().filter(|o| !n.usage.iter().any(|u| (&u.agent, &u.name) == (&o.agent, &o.name)));
@@ -545,7 +576,9 @@ mod tests {
             questions: vec![
                 json!({ "t": "asked", "at_ms": T, "id": "q-a" }),
                 json!({ "t": "answered", "at_ms": T + 9, "id": "q-a" }),
-                json!({ "t": "asked", "at_ms": T + 1, "id": "q-b" }),
+                json!({ "t": "asked", "at_ms": T + 1, "id": "q-b", "review": { "head": "h" } }),
+                json!({ "t": "answered", "at_ms": T + 100, "id": "q-b", "answer": { "choice": "fix" } }),
+                json!({ "t": "refused", "at_ms": T + 2, "by": "a", "why": ["x"] }),
             ],
             tasks: vec![vec![
                 json!({ "t": "pr_linked", "at_ms": T - 5, "n": 1, "state": "open" }),
@@ -599,6 +632,9 @@ mod tests {
         let one = |ms| Span { count: 1, median_ms: ms, total_ms: ms };
         assert_eq!((&n.ticket_given, &n.ticket_done, &n.pr_merged), (&one(50), &one(30), &one(10)));
         assert_eq!((n.asked, &n.answered, n.woke), (2, &one(9), 1));
+        assert_eq!((n.reviews, n.reviews_fix, n.reviews_refused), (1, 0, 1));
+        let next = r.period(T + 100, T + 200).numbers;
+        assert_eq!((next.reviews_answered, next.reviews_fix), (1, 1));
         // 判定が次の週になったレビューは、判定した週に落ちたと数える。途中で止まったものの長さは数えない
         let flow = |at: u64, ev: Value| json!({ "t": "flow", "at_ms": at, "flow": ev });
         let finding = json!({ "severity": "important", "file": "a", "line": 1, "summary": "s", "scenario": "c" });
