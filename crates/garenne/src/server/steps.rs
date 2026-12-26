@@ -25,7 +25,7 @@ pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
             // 見張り役だけが先にいなくなった。頭が同じものだと確かめられれば、その子孫ごと止める。頭がいなくなっていても、
             // 印の付いたものは、流したものだと確かめられるので止める
             let (cmd, mark) = (p.cmd, p.mark.clone());
-            let stop = move || crate::runner::stop_left(cmd, mark.as_deref());
+            let stop = move || crate::runner::stop_left(cmd, mark.as_deref(), false);
             if !tokio::task::spawn_blocking(stop).await.unwrap_or(false) {
                 return Some("止めても終わらないプロセス".into());
             }

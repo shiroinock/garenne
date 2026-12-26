@@ -256,7 +256,7 @@ pub fn run(
         if exited {
             // 見張り役だけが殺されたら、コマンドは残っているので、ここで止める
             if ended.is_none() {
-                stop_left(command, Some(mark));
+                stop_left(command, Some(mark), true);
             }
             return ended.context("コマンドの見張り役が、終わり方を返さずに終わった");
         }
@@ -283,7 +283,7 @@ fn stop(mut child: Child, command: Option<(u32, u64)>, mark: &str, why: Ended) -
         if Instant::now() >= until {
             child.kill()?;
             child.wait()?;
-            stop_left(command, Some(mark));
+            stop_left(command, Some(mark), true);
             break;
         }
         std::thread::sleep(TICK);
@@ -292,12 +292,13 @@ fn stop(mut child: Child, command: Option<(u32, u64)>, mark: &str, why: Ended) -
 }
 
 /// 見張り役がいなくなったあとに残ったコマンド(分かっていれば、その頭の PID と立った時刻)と、その子孫・印 `mark` の
-/// 付いたものを止める。止め切れなければ偽
-pub(crate) fn stop_left(command: Option<(u32, u64)>, mark: Option<&str>) -> bool {
+/// 付いたものを止める。止め切れなければ偽。頭がもういないときに同じグループに残ったものは、`fresh`(流していた本体が、
+/// すぐに止める)のときだけ止める(あとからでは、流したものだと確かめきれない)
+pub(crate) fn stop_left(command: Option<(u32, u64)>, mark: Option<&str>, fresh: bool) -> bool {
     let mut family = Family::new(command, mark);
     family.look_all();
     if let Some((pid, start)) = command
-        && process_start(pid) == Some(start)
+        && process_start(pid).map_or(fresh, |now| now == start)
     {
         kill_group(pid);
     }
@@ -402,14 +403,31 @@ mod tests {
         let start = process_start(head.id()).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         // 立った時刻が違えば、番号を使い回した別のものなので、触らない
-        assert!(stop_left(Some((head.id(), start + 1)), None));
+        assert!(stop_left(Some((head.id(), start + 1)), None, true));
         assert!(head.try_wait().unwrap().is_none());
         std::thread::scope(|s| {
-            s.spawn(|| assert!(stop_left(Some((head.id(), start)), None)));
+            s.spawn(|| assert!(stop_left(Some((head.id(), start)), None, false)));
         });
         head.wait().unwrap();
         gone(std::fs::read_to_string(&f).unwrap().trim().parse().unwrap());
         let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn a_child_left_in_the_group_without_its_head_is_stopped_only_right_away() {
+        let mut c = Command::new("sh");
+        // 頭は先に終わる。印は無い
+        c.args(["-c", "sleep 60 >/dev/null & echo $!"]).process_group(0).stdout(Stdio::piped());
+        let mut head = c.spawn().unwrap();
+        let root = (head.id(), process_start(head.id()).unwrap());
+        let mut out = String::new();
+        head.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        head.wait().unwrap();
+        let child: i32 = out.trim().parse().unwrap();
+        assert!(stop_left(Some(root), None, false));
+        assert_eq!(unsafe { libc::kill(child, 0) }, 0);
+        stop_left(Some(root), None, true);
+        gone(child);
     }
 
     #[test]

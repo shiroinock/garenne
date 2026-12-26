@@ -60,6 +60,8 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
     if crate::wrap::nix_wrapper(&me).canonicalize().unwrap_or_else(|_| me.clone()) != current {
         return Ok(false);
     }
+    // 段の中からは立て直せないので、止める前に断る
+    garenne_pty::refuse_in_step(sock)?;
     let Ok(stream) = UnixStream::connect(sock).await else { return Ok(false) };
     let cred = stream.peer_cred().context("ソケットの相手を確かめられない")?;
     if cred.uid() != unsafe { libc::getuid() } {
