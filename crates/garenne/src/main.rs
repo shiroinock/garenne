@@ -420,6 +420,16 @@ enum FlowCmd {
         #[arg(long)]
         task: Option<String>,
     },
+    /// 動かして確かめる段の証拠(画像・動画・記録)を、フォルダに書き出す
+    Evidence {
+        /// 動かした番号
+        n: u32,
+        /// 書き出す先(まだ無いフォルダ)
+        #[arg(long)]
+        to: std::path::PathBuf,
+        #[arg(long)]
+        task: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1472,6 +1482,17 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     }
                     return Ok(());
                 }
+                FlowCmd::Evidence { n, to, task } => {
+                    let (res, _) = client::request(sock, Op::Task { id: task_id(task)? }).await?;
+                    let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+                    let run = t.flow.as_ref().and_then(|f| f.runs.iter().find(|r| r.n == n));
+                    let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
+                    let v = run.verify.as_ref().with_context(|| format!("段 {}({n})に証拠は無い", run.step))?;
+                    for p in garenne::verify::write_evidence(&data_dir(), &v.checks, &to)? {
+                        println!("{}", visible(&p.display().to_string()));
+                    }
+                    return Ok(());
+                }
             };
             print_flow(&task_act(sock, task_id(id)?, act).await?);
             Ok(())
@@ -1628,7 +1649,8 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
         }
         for c in &a.choices {
             let text = c.text.as_ref().map(|t| format!(" <{}>", visible(t))).unwrap_or_default();
-            println!("  - {}{text}\t{}", c.key, visible(&c.label));
+            let human = if a.needs_human(&c.key) && !a.human { "(人が決める。--human が要る)" } else { "" };
+            println!("  - {}{text}\t{}{human}", c.key, visible(&c.label));
         }
     }
 }
