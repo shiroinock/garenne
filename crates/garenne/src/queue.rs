@@ -4,7 +4,7 @@
 //! いなくなったら枠を空ける。流し始めと終わりを `<データの置き場>/queue.jsonl` に追記し、本体が立ち上がるときに読み直す
 //! (流しているものの枠を戻すため。待っているものは、呼び手が元の順番でつなぎ直す)。
 
-use crate::process::proc_gone;
+use crate::process::{ExitWatch, proc_gone};
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -156,6 +156,17 @@ enum Event {
         waited_ms: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ran_ms: Option<u64>,
+        /// 終了コードか、終わらせたシグナル(どちらも無ければ、分からない。本体が流した段のものは、タスクの記録にある)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
+    },
+    /// 順番が来る前に、待つのをやめた
+    Left {
+        #[serde(flatten)]
+        job: Job,
+        waited_ms: u64,
     },
 }
 
@@ -198,13 +209,22 @@ pub struct Queue {
     waiting: Vec<(Job, oneshot::Sender<()>)>,
     running: Vec<Job>,
     past: HashMap<(String, String), VecDeque<u64>>,
+    /// 終わり方の見張り。流し始めてすぐ終わるものも見られるように、並んだときに付ける
+    exits: HashMap<u64, ExitWatch>,
 }
 
 impl Queue {
     /// 記録を読む。本体のいないあいだに終わったものは、終わったと書く
     pub fn load(data_dir: &Path) -> Result<Self> {
         let path = data_dir.join("queue.jsonl");
-        let mut q = Queue { path, next: 1, waiting: Vec::new(), running: Vec::new(), past: HashMap::new() };
+        let mut q = Queue {
+            path,
+            next: 1,
+            waiting: Vec::new(),
+            running: Vec::new(),
+            past: HashMap::new(),
+            exits: HashMap::new(),
+        };
         let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
         for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
             match serde_json::from_slice::<Line>(raw) {
@@ -217,7 +237,14 @@ impl Queue {
         for id in q.running.iter().filter(gone).map(|j| j.id).collect::<Vec<_>>() {
             q.end(id, None);
         }
+        for j in q.running.clone() {
+            q.watch_exit(&j);
+        }
         Ok(q)
+    }
+
+    fn watch_exit(&mut self, job: &Job) {
+        self.exits.extend(job.proc.and_then(|(pid, start)| Some((job.id, ExitWatch::new(pid, start)?))));
     }
 
     fn apply(&mut self, ev: Event) {
@@ -236,6 +263,7 @@ impl Queue {
                     }
                 }
             }
+            Event::Left { job, .. } => self.next = self.next.max(job.id + 1),
         }
     }
 
@@ -260,6 +288,7 @@ impl Queue {
         self.next += 1;
         let (tx, rx) = oneshot::channel();
         let id = job.id;
+        self.watch_exit(&job);
         self.waiting.push((job, tx));
         self.waiting.sort_by_key(|(j, _)| j.turn());
         (id, rx)
@@ -267,12 +296,25 @@ impl Queue {
 
     /// 待つのをやめたものを外す
     pub fn leave(&mut self, id: u64) {
-        self.waiting.retain(|(j, _)| j.id != id);
+        self.give_up(|j| j.id == id);
     }
 
     /// セッション `by` の頼んだ、待っているものを全部外す(待っている側には、口が閉じて伝わる)
     pub fn leave_all(&mut self, by: &str) {
-        self.waiting.retain(|(j, _)| j.by.as_deref() != Some(by));
+        self.give_up(|j| j.by.as_deref() == Some(by));
+    }
+
+    fn give_up(&mut self, who: impl Fn(&Job) -> bool) {
+        let (left, waiting) = std::mem::take(&mut self.waiting).into_iter().partition(|(j, _)| who(j));
+        self.waiting = waiting;
+        for (job, _) in left {
+            self.record_left(job);
+        }
+    }
+
+    fn record_left(&mut self, job: Job) {
+        self.exits.remove(&job.id);
+        self.record(Event::Left { waited_ms: now_ms().saturating_sub(job.queued_ms), job });
     }
 
     /// 枠の空いているだけ流し始め、流し始めたものを返す
@@ -286,6 +328,7 @@ impl Queue {
             let (mut job, tx) = self.waiting.remove(i);
             // もう待っていない
             if tx.is_closed() {
+                self.record_left(job);
                 continue;
             }
             job.started_ms = Some(now_ms());
@@ -302,11 +345,15 @@ impl Queue {
     }
 
     fn end(&mut self, id: u64, now: Option<u64>) {
+        use std::os::unix::process::ExitStatusExt;
         let Some(job) = self.running.iter().find(|j| j.id == id).cloned() else { return };
         let started = job.started_ms.unwrap_or(job.queued_ms);
+        let status = self.exits.remove(&id).filter(|_| now.is_some()).and_then(|w| w.status());
         self.record(Event::Ended {
             waited_ms: started.saturating_sub(job.queued_ms),
             ran_ms: now.map(|n| n.saturating_sub(started)),
+            exit: status.and_then(|s| s.code()),
+            signal: status.and_then(|s| s.signal()),
             job,
         });
     }
@@ -638,7 +685,7 @@ mod tests {
         let (mut q, dir) = queue("eta");
         for ms in [1000, 600_000, 500_000] {
             let j = Job { started_ms: Some(0), ..job("a", Weight::Heavy, Priority::Normal, 0) };
-            q.apply(Event::Ended { job: j, waited_ms: 0, ran_ms: Some(ms) });
+            q.apply(Event::Ended { job: j, waited_ms: 0, ran_ms: Some(ms), exit: None, signal: None });
         }
         let _a = q.add(job("a", Weight::Heavy, Priority::Normal, 0));
         q.start_ready(Limits::default());

@@ -359,6 +359,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         // 答えは標準出力にある。エラーの文も標準出力に出ることがあるので、読めなければ記録に足す
         let out = std::fs::read(at.join(ANSWER)).unwrap_or_default();
         let report = reviewer.answer(&out, count);
+        let used = crate::review::usage(reviewer.agent, &out, &std::fs::read(log).unwrap_or_default());
         let kept = match &report {
             Ok(_) => None,
             Err(_) => {
@@ -368,9 +369,9 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
             }
         };
         let _ = std::fs::remove_dir_all(&at);
-        (report, kept)
+        (report, kept, used)
     };
-    let (ended, (report, kept)) = s.command(n, &head, p.run, read).await?;
+    let (ended, (report, kept, usage)) = s.command(n, &head, p.run, read).await?;
     let name = p.reviewer.agent.name();
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
@@ -388,6 +389,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         aspects: p.aspects,
         findings: report.findings,
         judgements: Vec::new(),
+        usage,
     };
     let text = review_text(&review);
     let (data, t2) = (s.core.data_dir.clone(), text.clone());
@@ -570,6 +572,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     let (agent, count, tmp) = (who.agent, m.procedures.len(), at.clone());
     let read = move |data: &Path, log: &Path| {
         let out = std::fs::read(tmp.join(ANSWER)).unwrap_or_default();
+        let used = crate::review::usage(agent, &out, &std::fs::read(log).unwrap_or_default());
         let answer = crate::verify::receive(agent, &out, count, &tmp.join(EVIDENCE), data);
         // 読めなければ、答えのままを記録に足して残す
         let kept = answer.is_err().then(|| {
@@ -578,9 +581,9 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
             crate::blob::put_output(data, log).ok()
         });
         let _ = std::fs::remove_dir_all(&tmp);
-        (answer, kept.flatten())
+        (answer, kept.flatten(), used)
     };
-    let (ended, (answer, kept)) = s.command(n, &head, run, read).await?;
+    let (ended, (answer, kept, usage)) = s.command(n, &head, run, read).await?;
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
         e => bad_end(agent.name(), e),
@@ -599,6 +602,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         checks: answer.checks,
         uncovered: m.uncovered,
         moved: false,
+        usage,
     };
     let text = verified_text(&verified, &answer.problems);
     let data = s.core.data_dir.clone();
