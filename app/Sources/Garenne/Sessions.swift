@@ -97,6 +97,8 @@ final class SessionsModel: ObservableObject {
     @Published var asks: [Ask] = []
     /// タスク(切り替えの画面の木に使う。本体につなげないあいだは、前のものを残す)
     @Published var tasks: [TaskView] = []
+    /// 重い処理の列の数(本体につなげないあいだは無し)
+    @Published var queue: QueueCount?
     /// 書きかけの答え(質問の ID ごと)
     @Published var drafts: [String: AskDraft] = [:]
     @Published var error: String?
@@ -161,6 +163,7 @@ final class SessionsModel: ObservableObject {
         all = snap.sessions
         asks = snap.asks
         tasks = snap.tasks
+        queue = snap.queue
         settleDrafts()
         show()
         loadNotices()
@@ -185,6 +188,7 @@ final class SessionsModel: ObservableObject {
             peeked = [:]
             // 答えようが無いので、聞いていることも出さない(書きかけは、つながり直すまで残す)
             asks = []
+            queue = nil
             if fallback == nil {
                 let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
                     Task { @MainActor in await self?.askHolders() }

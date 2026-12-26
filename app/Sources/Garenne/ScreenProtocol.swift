@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 8
+let screenRevision: UInt32 = 9
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -118,6 +118,12 @@ struct PrsView: Codable, Equatable, Sendable {
     /// いま開いている PR の題
     var open: [String]
     var total: UInt32
+}
+
+/// 重い処理の列で、動いているものと待っているものの数(中身は `garenne queue` で見る)
+struct QueueCount: Codable, Equatable, Sendable {
+    var running: UInt32
+    var waiting: UInt32
 }
 
 /// 人に見せる知らせ。送り手が一覧から外れたあとも誰からかが分かるように、本体の記録から添える
@@ -446,6 +452,8 @@ struct SessionView: Codable, Equatable, Sendable {
 struct Snapshot: Codable, Equatable, Sendable {
     /// 答えを待っていること(タスクのものと、エージェントが聞いたもの)
     var asks: [Ask]
+    /// 重い処理の列の数(版 9 から)
+    var queue: QueueCount?
     /// 本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)
     var sessions: [SessionView]
     /// 開いているタスクと、終わったがセッションが一覧に残っているタスク(古いものから)

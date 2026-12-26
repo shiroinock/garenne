@@ -362,6 +362,10 @@ impl Queue {
         &self.running
     }
 
+    pub fn count(&self) -> crate::screen::QueueCount {
+        crate::screen::QueueCount { running: self.running.len() as u32, waiting: self.waiting.len() as u32 }
+    }
+
     fn usual(&self, j: &Job) -> Option<u64> {
         let mut past: Vec<u64> = self.past.get(&(j.place.clone(), j.cmd.clone()))?.iter().copied().collect();
         past.sort_unstable();

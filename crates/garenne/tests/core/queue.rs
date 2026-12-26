@@ -123,3 +123,21 @@ fn without_the_core_it_runs_right_away() {
     assert_eq!((o.status.code(), stdout.as_str()), (Some(3), "ran\n"));
     assert!(stderr.contains("並ばずに流す"), "{stderr}");
 }
+
+#[test]
+fn the_screen_is_told_the_counts() {
+    let l = Launcher::new();
+    let mut screen = Screen::subscribed(&l.core.dir);
+    let mut until = |running: u32, waiting: u32| {
+        let want = serde_json::json!({"running": running, "waiting": waiting});
+        while screen.line()["queue"] != want {}
+    };
+    let mut first = queue_run(&l, None, &["--", "sleep", "604"]);
+    until(1, 0);
+    let second = queue_run(&l, None, &["--", "true"]);
+    until(1, 1);
+    first.kill().unwrap();
+    first.wait().unwrap();
+    second.wait_with_output().unwrap();
+    until(0, 0);
+}

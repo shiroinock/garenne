@@ -39,6 +39,21 @@ final class WaitingState: ObservableObject {
     }
 }
 
+/// ツールバーの、重い処理(ビルド・試験・検査)の列の数。何も無ければ出さない
+struct QueueBadge: View {
+    @ObservedObject var model: SessionsModel
+
+    static func shows(_ model: SessionsModel) -> Bool { model.queue.map { $0.running + $0.waiting > 0 } ?? false }
+
+    var body: some View {
+        if let q = model.queue, Self.shows(model) {
+            Label(q.waiting > 0 ? "\(q.running)・待ち \(q.waiting)" : "\(q.running)", systemImage: "hourglass")
+                .labelStyle(.titleAndIcon).monospacedDigit().foregroundStyle(.secondary).padding(.horizontal, 6)
+                .help("重い処理の列:動いているもの \(q.running) 件、待っているもの \(q.waiting) 件。中身は `garenne queue` で見る")
+        }
+    }
+}
+
 /// ツールバーの、人を待っているものの印。押すと一覧を出す。待っているものが無ければ出さない
 struct WaitingBadge: View {
     @ObservedObject var model: SessionsModel
