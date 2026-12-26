@@ -113,25 +113,30 @@ impl<'a> StepCtx<'a> {
     async fn command<T: Send + 'static>(
         &self,
         n: u32,
+        head: &str,
         run: Run,
         read: impl FnOnce(&Path, &Path) -> T + Send + 'static,
     ) -> Result<(Result<Ended>, T)> {
-        // 順番を待つ長さは、時間切れに数えない。待つあいだにやめられたら流さない
+        // 順番を待つ長さは、時間切れに数えない。待つあいだにやめられたか、worktree が
+        // 変わっていたら流さない(流しても、どの commit の結果とも言えないので)
         let mut turn = None;
-        let mut cancelled = false;
+        let mut skip = None;
         if let Some(name) = run.queue.clone() {
             let (c, id) = (self.core.clone(), self.t.id.clone());
             let keep = move || running(c.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&id), n);
             turn = step_turn(self.core, self.t, name, keep).await?;
-            cancelled = turn.is_none();
+            skip = match turn {
+                None => Some(Ok(Ended::Cancelled)),
+                Some(_) => self.moved(head, "順番を待つあいだに").await?.map(|why| Err(anyhow::anyhow!("{why}"))),
+            };
         }
         let (c, id, dir) = (self.core.clone(), self.t.id.clone(), self.dir());
         let got = tokio::task::spawn_blocking(move || -> Result<_> {
             let tmp = c.data_dir.join(STEP_TMP);
             garenne_pty::create_private_dir(&tmp)?;
             let file = tmp.join(format!("{id}-{n}"));
-            if cancelled {
-                return Ok((Ok(Ended::Cancelled), read(&c.data_dir, &file)));
+            if let Some(ended) = skip {
+                return Ok((ended, read(&c.data_dir, &file)));
             }
             let mut cmd = std::process::Command::new(std::env::current_exe()?);
             if let Some(env) = &run.env {
@@ -192,13 +197,13 @@ impl<'a> StepCtx<'a> {
         got
     }
 
-    /// 流しているあいだに worktree が `head` から変わっていれば、そのわけ(記録した commit で通ったとは言えない)
-    async fn moved(&self, head: &str) -> Result<Option<String>> {
+    /// worktree が `head` から変わっていれば、`when`(変わったかもしれない間)を付けて、そのわけ(記録した commit で通ったとは言えない)
+    async fn moved(&self, head: &str, when: &str) -> Result<Option<String>> {
         let d = self.dir();
         Ok(match tokio::task::spawn_blocking(move || clean_head(&d)).await? {
             Ok(Ok(now)) if now == head => None,
-            Ok(Ok(now)) => Some(format!("流しているあいだに head が {head} から {now} に進んだ")),
-            Ok(Err(why)) => Some(format!("流しているあいだに worktree が変わった。{why}")),
+            Ok(Ok(now)) => Some(format!("{when} head が {head} から {now} に進んだ")),
+            Ok(Err(why)) => Some(format!("{when} worktree が変わった。{why}")),
             Err(e) => Some(format!("worktree の様子を確かめられない: {e:#}")),
         })
     }
@@ -223,7 +228,7 @@ pub(super) async fn agent_step(s: &StepCtx<'_>) -> Result<bool> {
 pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
     let run = Run { queue: Some(crate::queue::command_line(&argv)), argv, env: None, files: None };
-    let (ended, output) = s.command(n, run, crate::blob::put_output).await?;
+    let (ended, output) = s.command(n, &head, run, crate::blob::put_output).await?;
     let mut unstarted = false;
     let (passed, exit, note) = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
@@ -246,7 +251,7 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bo
         Ok(o) => (Some(o), None),
         Err(e) => (None, Some(format!("出力を残せない: {e:#}"))),
     };
-    let moved = s.moved(&head).await?;
+    let moved = s.moved(&head, "流しているあいだに").await?;
     let wf = crate::workflow::parse(&s.f.def)?;
     let id = s.t.id.clone();
     with_tasks(s.core, move |t| {
@@ -342,7 +347,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         let _ = std::fs::remove_dir_all(&at);
         (report, kept)
     };
-    let (ended, (report, kept)) = s.command(n, p.run, read).await?;
+    let (ended, (report, kept)) = s.command(n, &head, p.run, read).await?;
     let name = p.reviewer.agent.name();
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
@@ -365,7 +370,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let (data, t2) = (s.core.data_dir.clone(), text.clone());
     let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, t2.as_bytes())).await??;
     // どの commit への答えかを言えないので使わないが、中身は読めるように残す
-    if let Some(moved) = s.moved(&head).await? {
+    if let Some(moved) = s.moved(&head, "流しているあいだに").await? {
         return s.unreviewed(n, moved, Some(output)).await;
     }
     let heavy = review.findings.iter().any(|f| f.severity == crate::review::Severity::Important);
@@ -552,7 +557,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         let _ = std::fs::remove_dir_all(&tmp);
         (answer, kept.flatten())
     };
-    let (ended, (answer, kept)) = s.command(n, run, read).await?;
+    let (ended, (answer, kept)) = s.command(n, &head, run, read).await?;
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
         e => bad_end(agent.name(), e),
@@ -576,7 +581,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     let data = s.core.data_dir.clone();
     let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, text.as_bytes())).await??;
     // 確かめているあいだに中身が変わったなら、どの commit の結果とも言えない
-    if let Some(moved) = s.moved(&head).await? {
+    if let Some(moved) = s.moved(&head, "流しているあいだに").await? {
         verified.moved = true;
         return s.unverified(n, moved, Some(output), Some(verified)).await;
     }

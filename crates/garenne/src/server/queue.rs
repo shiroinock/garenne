@@ -215,11 +215,13 @@ pub(super) async fn step_turn(
     loop {
         tokio::select! {
             biased;
-            got = &mut started => return Ok(got.is_ok().then_some(turn)),
+            got = &mut started => {
+                let go = got.is_ok() && tokio::task::spawn_blocking(keep).await?;
+                return Ok(go.then_some(turn));
+            }
             _ = tokio::time::sleep(Duration::from_millis(500)) => {}
         }
-        let keep = keep.clone();
-        if !tokio::task::spawn_blocking(keep).await? {
+        if !tokio::task::spawn_blocking(keep.clone()).await? {
             return Ok(None);
         }
     }

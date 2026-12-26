@@ -889,8 +889,13 @@ fn script_steps_wait_in_the_heavy_queue() {
     let n = f["runs"].as_array().unwrap().last().unwrap()["n"].to_string();
     flow(&["done", &n]);
     wait_queue(&l, &["sleep 603"], &[&shown]);
+    // 待つあいだに worktree が変わったら、流さずに聞く
+    commit(&slot, "b.txt");
     first.kill().unwrap();
     first.wait().unwrap();
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
+    assert!(f["status"].to_string().contains("順番を待つあいだに"), "{f}");
+    flow(&["retry"]);
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(f["runs"].as_array().unwrap().last().unwrap()["result"], "passed", "{f}");
     wait_queue(&l, &[], &[]);

@@ -76,8 +76,8 @@ fn a_command_runs_as_it_is_after_waiting_for_its_turn() {
     wait_queue(&l, &[], &[]);
     let log = std::fs::read_to_string(l.core.data().join("queue.jsonl")).unwrap();
     let ended = |cmd: &str| {
-        let lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
-        lines.filter(|e| e["t"] == "ended" && e["cmd"] == cmd).next_back().unwrap()
+        let mut lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        lines.rfind(|e| e["t"] == "ended" && e["cmd"] == cmd).unwrap()
     };
     assert!(ended("echo trial")["waited_ms"].as_u64().unwrap() > 0);
     assert!(ended("sleep 601")["ran_ms"].as_u64().unwrap() > 0);
