@@ -384,11 +384,27 @@ pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, dat
     Ok(Answer { checks, problems })
 }
 
+/// 確かめたことの証拠を、フォルダ `to`(まだ無いもの)に書き出す。書いた場所を返す
+pub fn write_evidence(data: &Path, checks: &[Check], to: &Path) -> Result<Vec<PathBuf>> {
+    std::fs::create_dir(to).with_context(|| format!("{} を作れない(まだ無いフォルダを指す)", to.display()))?;
+    let mut done = Vec::new();
+    for (i, c) in checks.iter().enumerate() {
+        for e in &c.evidence {
+            // 名前には、置いたときのフォルダも入っている。どの件のものか分かるよう、件の番号のフォルダに分ける
+            let at = to.join((i + 1).to_string()).join(relative(to, &e.name)?);
+            std::fs::create_dir_all(at.parent().context("場所が無い")?)?;
+            std::fs::write(&at, crate::blob::get(data, &e.blob)?)?;
+            done.push(at);
+        }
+    }
+    Ok(done)
+}
+
 /// 答えに書いた証拠の場所を、証拠のフォルダからの相対パスにする(中の絶対パスで書いてあってもよい)
 fn relative(dir: &Path, name: &str) -> Result<PathBuf> {
     let p = Path::new(name);
     // リンクを解いた形の絶対パスで書いてあることもある(macOS の /tmp など)
-    let real = dir.canonicalize()?;
+    let real = dir.canonicalize().context("証拠のフォルダが無い")?;
     let p = p.strip_prefix(dir).or_else(|_| p.strip_prefix(&real)).unwrap_or(p);
     let rel: PathBuf = p.components().filter(|c| *c != Component::CurDir).collect();
     if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {

@@ -238,6 +238,8 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bo
                 exit,
                 output,
                 note: (!note.is_empty()).then_some(note),
+                verify: None,
+                skip: None,
                 next,
             }))
         })
@@ -303,13 +305,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let name = p.reviewer.agent.name();
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
-        Ok(Ended::Exit(0)) => None,
-        Ok(Ended::Exit(c)) => Some(format!("{name} が終了コード {c} で終わった")),
-        Ok(Ended::Signal(g)) => Some(format!("{name} がシグナル {g} で終わった")),
-        Ok(Ended::TimedOut) => Some(format!("{name} が {} 秒で終わらないので止めた", step_timeout().as_secs_f32())),
-        Ok(Ended::TooMuchOutput) => Some(format!("{name} の出力が多すぎるので止めた")),
-        Ok(Ended::NotStarted(why)) => Some(why),
-        Err(e) => Some(format!("{e:#}")),
+        e => bad_end(name, e),
     };
     let report = match (why, report) {
         (Some(why), _) => return s.unreviewed(n, why, kept).await,
@@ -367,23 +363,186 @@ fn prepare_review(t: &TaskRec, f: &Flow, step: crate::flow::ReviewStep, head: &s
     let profile = profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p);
     let m = review::gather(&dir, head, &t.start, step.tier, crate::policy::user_file().as_deref())?;
     let reviewer = review::reviewer(profile, m.tier, &m.allowed, step.other_than);
-    let mut env = crate::session::clean_env(
-        &std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect(),
-    );
-    env.insert(crate::session::AGENT_ENV.into(), "1".into());
-    env.insert("PWD".into(), t.worktree.clone());
-    env.remove("OLDPWD");
-    if let Some(why) = crate::auth::check(reviewer.agent, &env, &dir).refusal(reviewer.agent) {
-        bail!("{why}");
-    }
+    let env = agent_env(reviewer.agent, &t.worktree)?;
     m.write(at)?;
-    let task = [Some(t.title.as_str()), t.body.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    let task = task_text(t);
     std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
     std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged()))?;
     let argv = reviewer.argv(at, &at.join(SCHEMA))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))) };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
     Ok(Prepared { at: at.into(), run, reviewer, tier: m.tier, aspects })
+}
+
+/// 本体が直に流すエージェントの環境。認証がサブスクリプションでなければ断る
+fn agent_env(agent: crate::session::Agent, worktree: &str) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut env = crate::session::clean_env(
+        &std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect(),
+    );
+    env.insert(crate::session::AGENT_ENV.into(), "1".into());
+    env.insert("PWD".into(), worktree.into());
+    env.remove("OLDPWD");
+    if let Some(why) = crate::auth::check(agent, &env, Path::new(worktree)).refusal(agent) {
+        bail!("{why}");
+    }
+    Ok(env)
+}
+
+/// タスクの題と説明
+fn task_text(t: &TaskRec) -> String {
+    [Some(t.title.as_str()), t.body.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+}
+
+/// エージェントが答えを返さずに終わったなら、そのわけ
+fn bad_end(name: &str, ended: Result<Ended>) -> Option<String> {
+    Some(match ended {
+        Ok(Ended::Exit(0)) => return None,
+        Ok(Ended::Exit(c)) => format!("{name} が終了コード {c} で終わった"),
+        Ok(Ended::Signal(g)) => format!("{name} がシグナル {g} で終わった"),
+        Ok(Ended::TimedOut) => format!("{name} が {} 秒で終わらないので止めた", step_timeout().as_secs_f32()),
+        Ok(Ended::TooMuchOutput) => format!("{name} の出力が多すぎるので止めた"),
+        Ok(Ended::NotStarted(why)) => why,
+        Ok(Ended::Cancelled) => "やめた".into(),
+        Err(e) => format!("{e:#}"),
+    })
+}
+
+/// 動かして確かめる用意(流すもの・動かすエージェント・材料)。手順が無ければ、飛ばすわけ
+type ToVerify = std::result::Result<(Run, crate::review::Reviewer, crate::verify::Material), crate::verify::SkipReason>;
+
+/// 材料のフォルダの中の、証拠を置かせるフォルダ
+const EVIDENCE: &str = "evidence";
+
+fn prepare_verify(t: &TaskRec, tier: crate::workflow::Tier, head: &str, at: &Path) -> Result<ToVerify> {
+    use crate::verify;
+    let dir = PathBuf::from(&t.worktree);
+    let m = match verify::plan(&dir, head, &t.start, crate::policy::user_file().as_deref())? {
+        verify::Plan::Run(m) => m,
+        verify::Plan::Skip(why) => return Ok(Err(why)),
+    };
+    let profiles = crate::profile::load()?;
+    let who = verify::runner(profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p), tier);
+    let mut env = agent_env(who.agent, &t.worktree)?;
+    env.extend(verify::ENV.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    // 回ごとに新しく作るので、前の回の証拠は混ざらない
+    let evidence = at.join(EVIDENCE);
+    garenne_pty::create_private_dir(&evidence)?;
+    std::fs::write(at.join(SCHEMA), verify::schema().to_string())?;
+    std::fs::write(at.join(PROMPT), m.prompt(&evidence, &task_text(t)))?;
+    let argv = verify::argv(&who, &evidence, &at.join(SCHEMA))?;
+    Ok(Ok((Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))) }, who, m)))
+}
+
+/// 動かして確かめる段:手順のとおりに動かさせ、結果と証拠を受け取る。落ちたら直しに戻り、確かめられなかったら人に聞く。
+/// 流せなかったときと、答えが使えないときは、回数に数えずに聞く
+pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) -> Result<bool> {
+    use crate::verify::{SkipReason, Verdict};
+    let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    let (data, t, h) = (s.core.data_dir.clone(), s.t.clone(), head.clone());
+    let at = data.join(STEP_TMP).join(format!("{}-{n}-verify", t.id));
+    let to = at.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let got = prepare_verify(&t, tier, &h, &to);
+        if !matches!(got, Ok(Ok(_))) {
+            let _ = std::fs::remove_dir_all(&to);
+        }
+        got
+    })
+    .await?;
+    let wf = crate::workflow::parse(&s.f.def)?;
+    let (run, who, m) = match prepared {
+        Ok(Ok(x)) => x,
+        Ok(Err(why)) => {
+            let note = match why {
+                SkipReason::Unset => "方針に、動かして確かめる手順(verify)が無いので飛ばした",
+                SkipReason::None => "方針に、動かして確かめなくてよい(verify = \"none\")とあるので飛ばした",
+            };
+            return s
+                .end(n, move |f| FlowEvent::Ended {
+                    n,
+                    result: RunResult::Skipped,
+                    head: None,
+                    exit: None,
+                    output: None,
+                    note: Some(note.into()),
+                    verify: None,
+                    skip: Some(why),
+                    next: f.after(&wf, true),
+                })
+                .await;
+        }
+        Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
+    };
+    let (agent, count, tmp) = (who.agent, m.procedures.len(), at.clone());
+    let read = move |data: &Path, log: &Path| {
+        let out = std::fs::read(tmp.join(ANSWER)).unwrap_or_default();
+        let answer = crate::verify::receive(agent, &out, count, &tmp.join(EVIDENCE), data);
+        // 読めなければ、答えのままを記録に足して残す
+        let kept = answer.is_err().then(|| {
+            let add = std::fs::OpenOptions::new().append(true).open(log);
+            let _ = add.and_then(|mut f| std::io::Write::write_all(&mut f, &out));
+            crate::blob::put_output(data, log).ok()
+        });
+        let _ = std::fs::remove_dir_all(&tmp);
+        (answer, kept.flatten())
+    };
+    let (ended, (answer, kept)) = s.command(n, run, read).await?;
+    let why = match ended {
+        Ok(Ended::Cancelled) => return Ok(true),
+        e => bad_end(agent.name(), e),
+    };
+    let answer = match (why, answer) {
+        (Some(why), _) => return s.unverified(n, why, kept, None).await,
+        (None, Err(e)) => return s.unverified(n, format!("{e:#}"), kept, None).await,
+        (None, Ok(a)) => a,
+    };
+    let verdict = answer.verdict();
+    let verified = crate::flow::Verified {
+        agent,
+        model: who.model,
+        tier: tier.name().into(),
+        procedures: m.procedures.into_iter().map(|p| p.path).collect(),
+        checks: answer.checks,
+        uncovered: m.uncovered,
+    };
+    let text = verified_text(&verified, &answer.problems);
+    let data = s.core.data_dir.clone();
+    let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, text.as_bytes())).await??;
+    // 確かめているあいだに中身が変わったなら、どの commit の結果とも言えない
+    if let Some(moved) = s.moved(&head).await? {
+        return s.unverified(n, moved, Some(output), Some(verified)).await;
+    }
+    let (result, note) = match verdict {
+        Verdict::Unusable(why) => return s.unverified(n, why, Some(output), Some(verified)).await,
+        Verdict::Passed => (RunResult::Passed, None),
+        Verdict::Failed => (RunResult::Failed, None),
+        Verdict::Unverified => (RunResult::Void, Some("確かめられなかったものがある".to_string())),
+    };
+    s.end(n, move |f| {
+        let next = match result {
+            RunResult::Void => Next::Ask {
+                reason: format!("段 {} で、動かして確かめられなかったものがある", f.at),
+                limit: true,
+            },
+            r => f.after(&wf, r == RunResult::Passed),
+        };
+        let output = Some(output);
+        FlowEvent::Ended { n, result, head: None, exit: None, output, note, verify: Some(verified), skip: None, next }
+    })
+    .await
+}
+
+/// `garenne task flow log` で見せる、動かして確かめた結果
+fn verified_text(v: &crate::flow::Verified, problems: &[String]) -> String {
+    let model = v.model.as_deref().map(|m| format!("、モデル {m}")).unwrap_or_default();
+    let mut s = format!("動かして確かめた: {}{model}、重さ {}\n{}", v.agent.name(), v.tier, v.list(None));
+    if !problems.is_empty() {
+        s.push_str(&format!("答えに足りないもの:\n- {}\n", problems.join("\n- ")));
+    }
+    if !v.uncovered.is_empty() {
+        s.push_str(&format!("方針に手順の無いファイル:\n- {}\n", v.uncovered.join("\n- ")));
+    }
+    s
 }
 
 /// `garenne task flow log` で見せる、レビューの答え
@@ -409,16 +568,38 @@ impl StepCtx<'_> {
 
     /// `n` 番のレビューを流せなかった。回数に数えずに聞く(直せば進むものなので、リードがやり直してよい)
     async fn unreviewed(&self, n: u32, why: String, output: Option<String>) -> Result<bool> {
+        self.void(n, "のレビューを流せなかった", why, output, None).await
+    }
+
+    /// `n` 番で動かして確かめる段を流せなかったか、答えが使えない。同じく、数えずに聞く
+    async fn unverified(
+        &self,
+        n: u32,
+        why: String,
+        output: Option<String>,
+        verify: Option<crate::flow::Verified>,
+    ) -> Result<bool> {
+        self.void(n, "で、動かして確かめた答えを使えない", why, output, verify).await
+    }
+
+    async fn void(
+        &self,
+        n: u32,
+        what: &'static str,
+        why: String,
+        output: Option<String>,
+        verify: Option<crate::flow::Verified>,
+    ) -> Result<bool> {
         self.end(n, move |f| FlowEvent::Ended {
             n,
             result: RunResult::Void,
             head: None,
             exit: None,
             output,
-            next: Next::Ask {
-                reason: format!("段 {} のレビューを流せなかった: {why}", f.at), limit: false
-            },
+            next: Next::Ask { reason: format!("段 {} {what}: {why}", f.at), limit: false },
             note: Some(why),
+            verify,
+            skip: None,
         })
         .await
     }
