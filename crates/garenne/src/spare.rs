@@ -19,6 +19,9 @@ pub const FRESH: u64 = 30 * 60_000;
 /// この1日に使った割合(%)が、これより小さければ、急に増えたとは見なさない
 const JUMP: u32 = 10;
 
+/// 始める1枚の仕事が使う分の見積もり(%)。人の分に食い込まないように、残す割合に足す。`garenne stats` の数字を見て直す
+const WORK: u32 = 10;
+
 /// 週の枠の、使用量の記録での名前
 pub const WEEKLY: &str = "週";
 
@@ -29,7 +32,7 @@ pub const WEEKLY: &str = "週";
 pub struct Spare {
     /// 枠を見るエージェント。先に書いたものから見て、余りそうなものに渡す
     pub agents: Vec<Agent>,
-    /// 人の分として残す割合(%)。週の終わりの見込みの余りが、これより少なければ始めない
+    /// 人の分として残す割合(%)。週の終わりの見込みの余りが、これと、始める仕事の分(10%)の合計より少なければ始めない
     #[serde(default = "keep")]
     pub keep: u32,
 }
@@ -51,7 +54,7 @@ impl Spare {
 
     pub fn label(&self) -> String {
         let agents: Vec<&str> = self.agents.iter().map(|a| a.name()).collect();
-        format!("週の枠({})が、終わりに {}% 以上余りそうなときだけ", agents.join("、無ければ "), self.keep)
+        format!("週の枠({})が、人の分の {}% を残しても余りそうなときだけ", agents.join("、無ければ "), self.keep)
     }
 }
 
@@ -141,8 +144,8 @@ fn judge(l: &mut Look, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> 
     if recent >= JUMP && f64::from(recent) > usual * 2.0 {
         return Err(format!("この1日で急に増えた({before}% から {}%)", w.used));
     }
-    if left < i64::from(l.keep) {
-        return Err(format!("人の分に残す {}% より少ない", l.keep));
+    if left < i64::from(l.keep + WORK) {
+        return Err(format!("人の分の {}% と、この仕事の分の {WORK}% を残せない", l.keep));
     }
     Ok(())
 }
@@ -180,9 +183,9 @@ mod tests {
         let l = at(day(4), &[line(day(3), 15), line(day(4), 20)]);
         assert_eq!((l.left, l.elapsed, &l.why), (Some(65), Some(57), &None), "{}", l.text());
         for (now, lines, why) in [
-            (day(4), vec![line(day(3), 30), line(day(4), 40)], "残す 40%"),
+            (day(4), vec![line(day(3), 30), line(day(4), 40)], "人の分の 40%"),
             // 平均の速さなら 42% 余るが、この1日の速さでは余らない
-            (day(4), vec![line(day(3), 20), line(day(4), 33)], "残す 40%"),
+            (day(4), vec![line(day(3), 20), line(day(4), 33)], "人の分の 40%"),
             (day(5), vec![line(day(4), 24), line(day(5), 45)], "急に増えた"),
             (day(3), vec![line(day(2), 1), line(day(3), 1)], "前半"),
             (day(5), vec![line(day(5) - HOUR, 5), line(day(5), 5)], "1日前"),

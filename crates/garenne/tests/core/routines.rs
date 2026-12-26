@@ -179,7 +179,9 @@ fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
     used(5);
     set(T + 2 * DAY);
     codex_seen(5, T + 2 * DAY);
-    assert!(ok(&l.cli(&["routine", "on", "care"])).contains("週の枠(claude、無ければ codex)が、終わりに 40% 以上"));
+    assert!(
+        ok(&l.cli(&["routine", "on", "care"])).contains("週の枠(claude、無ければ codex)が、人の分の 40% を残しても")
+    );
 
     // 週の前半は始めず、見送ったわけと数字を残す
     set(T + 2 * DAY + 6 * HOUR);
@@ -208,12 +210,18 @@ fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
     let id = t["id"].as_str().unwrap().to_string();
     assert!(ok(&l.cli(&["ticket", "show", &id])).contains("codex の週の枠が余りそう"));
 
+    // 余っていないほうのモデルの名前では立てず、余っていないほうのリードにも(人の言葉が無ければ)渡さない
+    let start = ["ticket", "start", &id, "--why", "x", "--model", "opus"];
+    refused(&l, None, &start, "--agent codex も付けて");
+    let task = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "claude の仕事"])).trim().to_string();
+    refused(&l, None, &["ticket", "give", &id, "--to", &task, "--why", "x"], "codex でない");
+
     // 人の頼んだチケットが待っていれば始めない
     ok(&l.cli(&["ticket", "done", &id]));
     let mine = ok(&l.cli(&["ticket", "add", "人の頼み", "--cwd", repo.to_str().unwrap()])).trim().to_string();
     set(T + 5 * DAY + 6 * HOUR);
     until(&l, "見送らない", || looked("more").len() == 2);
-    assert!(looked("more")[1]["why"].as_str().unwrap().contains("1 件待っている"), "{:?}", looked("more"));
+    assert!(looked("more")[1]["why"].as_str().unwrap().contains("未着手のチケットが 1 件"), "{:?}", looked("more"));
     ok(&l.cli(&["ticket", "done", &mine]));
 
     // この1日で急に増えたら始めない

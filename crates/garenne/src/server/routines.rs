@@ -87,7 +87,11 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         let ev = match open_ticket(core, &name).await? {
             Some(t) => {
                 let why = format!("前の回のチケット {} が{}のまま", t.id, t.state.label());
-                Event::Skipped { why, looks: Vec::new() }
+                let looks = match &config.spare {
+                    None => Vec::new(),
+                    Some(s) => look_at(core, s).await.unwrap_or_default(),
+                };
+                Event::Skipped { why, looks }
             }
             None => {
                 let (picked, looks) = match &config.spare {
@@ -111,30 +115,36 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
     Ok(())
 }
 
-/// 枠の余りを見て、渡すエージェントを選ぶ(`giving` の鍵を持って呼ぶ)。始めないなら、そのわけ。分からないことがあれば始めない
-async fn pick_spare(core: &Arc<Core>, s: &Spare) -> (std::result::Result<Option<Look>, String>, Vec<Look>) {
+async fn look_at(core: &Arc<Core>, s: &Spare) -> Result<Vec<Look>> {
     let (c, s) = (core.clone(), s.clone());
-    let looks = tokio::task::spawn_blocking(move || -> Result<Vec<Look>> {
+    tokio::task::spawn_blocking(move || {
         let lines = crate::usage::lines(&c.data_dir)?;
         let usage = c.usage.lock().unwrap_or_else(|e| e.into_inner()).all();
         let of = |a| usage.iter().find(|u| u.agent == a);
         Ok(s.agents.iter().map(|a| crate::spare::look(*a, s.keep, of(*a), &lines, now())).collect())
-    });
-    let looks = match looks.await.map_err(Into::into).flatten() {
+    })
+    .await?
+}
+
+/// 枠の余りを見て、渡すエージェントを選ぶ(`giving` の鍵を持って呼ぶ)。始めないなら、そのわけ。分からないことがあれば始めない
+async fn pick_spare(core: &Arc<Core>, s: &Spare) -> (std::result::Result<Option<Look>, String>, Vec<Look>) {
+    let looks = match look_at(core, s).await {
         Ok(l) => l,
         Err(e) => return (Err(format!("枠の余りが分からない: {e:#}")), Vec::new()),
     };
     let busy = async {
-        let (open, ready) = with_tickets(core, |ts| {
-            let open = ts.all().into_iter().find(|t| t.spare.is_some() && !t.state.closed()).map(|t| t.id.clone());
-            Ok((open, ts.ready().len()))
+        let (open, todo) = with_tickets(core, |ts| {
+            let all = ts.all();
+            let open = all.iter().find(|t| t.spare.is_some() && !t.state.closed()).map(|t| t.id.clone());
+            // 先に済ませるものを待っていて、まだ渡せないものも数える
+            Ok((open, all.iter().filter(|t| t.state == State::Todo).count()))
         })
         .await?;
         if let Some(id) = open {
             return Ok(Some(format!("余った枠で始めたチケット {id} が、まだ終わっていない")));
         }
-        if ready > 0 {
-            return Ok(Some(format!("渡せるチケットが {ready} 件待っている")));
+        if todo > 0 {
+            return Ok(Some(format!("未着手のチケットが {todo} 件待っている")));
         }
         let (max, running) = (crate::ticket::max_leads()?, running_leads(core).await?);
         anyhow::Ok((running >= max).then(|| format!("動いているリードが {running} 人いて、空きが無い(上限 {max} 人)")))

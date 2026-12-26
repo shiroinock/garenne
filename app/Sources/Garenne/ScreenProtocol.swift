@@ -308,7 +308,7 @@ struct RoutineRun: Codable, Equatable, Sendable {
 struct RoutineSpare: Codable, Equatable, Sendable {
     /// 枠を見るエージェント。先に書いたものから見て、余りそうなものに渡す
     var agents: [Agent]
-    /// 人の分として残す割合(%)。週の終わりの見込みの余りが、これより少なければ始めない
+    /// 人の分として残す割合(%)。週の終わりの見込みの余りが、これと、始める仕事の分(10%)の合計より少なければ始めない
     var keep: UInt32?
 }
 

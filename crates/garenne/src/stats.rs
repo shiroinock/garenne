@@ -414,19 +414,23 @@ impl Records {
             let (Some(id), Some(agent)) = (e["ticket"].as_str(), e["spare"].as_str()) else { continue };
             let from = at(e);
             n.started += within(from) as usize;
-            let moves = self.tickets.iter().filter(|m| m["t"] == "moved" && m["id"] == id);
+            let moves: Vec<_> = self.tickets.iter().filter(|m| m["t"] == "moved" && m["id"] == id).collect();
             let (mut merged, mut closed) = (None, None);
-            for m in moves {
+            for (i, m) in moves.iter().enumerate() {
                 let to = m["moved"]["to"].as_str();
                 closed = matches!(to, Some("done" | "cancelled")).then(|| at(m)).or(closed);
                 let Some(task) = m["moved"]["assignee"]["task"].as_str() else { continue };
                 let events = self.tasks.iter().filter(|(t, _)| t == task).flat_map(|(_, e)| e);
-                merged = [merged, first_merge(events, at(m))].into_iter().flatten().min();
+                // 渡しているあいだに結び付けた PR だけを、この仕事のものと見る(マージは、済ませたあとでもよい)
+                let held = at(m)..moves.get(i + 1).map_or(u64::MAX, |m| at(m));
+                merged = [merged, first_merge(events, held)].into_iter().flatten().min();
             }
             n.merged += merged.is_some_and(within) as usize;
             let Some(to) = closed.filter(|c| within(*c)) else { continue };
             n.closed += 1;
-            let spent = crate::usage::spent(&self.usage, |at| (from..=to).contains(&at));
+            // 使用量は間を空けて聞くので、終わったあとの最初の数字までを見る
+            let seen = self.usage.iter().find(|l| l.agent.name() == agent && l.at_ms >= to).map_or(to, |l| l.at_ms);
+            let spent = crate::usage::spent(&self.usage, |at| (from..=seen).contains(&at));
             let week = spent.iter().find(|s| s.agent == agent && s.name == crate::spare::WEEKLY);
             *n.used.entry(agent.into()).or_default() += week.map_or(0, |s| s.spent);
         }
@@ -434,12 +438,12 @@ impl Records {
     }
 }
 
-/// `from` のあとに結び付けた PR が、はじめにマージされた時刻(渡す前からの PR は、前の仕事のものなので見ない)
-fn first_merge<'a>(events: impl Iterator<Item = &'a Value>, from: u64) -> Option<u64> {
+/// `held` のあいだに結び付けた PR が、はじめにマージされた時刻
+fn first_merge<'a>(events: impl Iterator<Item = &'a Value>, held: std::ops::Range<u64>) -> Option<u64> {
     let mut linked = std::collections::BTreeSet::new();
-    for e in events.filter(|e| at(e) >= from) {
+    for e in events {
         let Some(pr) = e["n"].as_u64() else { continue };
-        if e["t"] == "pr_linked" {
+        if e["t"] == "pr_linked" && held.contains(&at(e)) {
             linked.insert(pr);
         }
         if e["state"] == "merged" && linked.contains(&pr) {
@@ -812,17 +816,19 @@ mod tests {
                     json!({ "t": "pr_seen", "at_ms": T + 25, "n": 1, "state": "merged" }),
                     json!({ "t": "pr_linked", "at_ms": T + 30, "n": 2, "state": "open" }),
                     json!({ "t": "pr_seen", "at_ms": T + 50, "n": 2, "state": "merged" }),
+                    json!({ "t": "pr_linked", "at_ms": T + 65, "n": 3, "state": "open" }),
+                    json!({ "t": "pr_seen", "at_ms": T + 90, "n": 3, "state": "merged" }),
                 ],
             )],
-            usage: vec![week(T, 10), week(T + 40, 13), week(T + 70, 20)],
+            usage: vec![week(T, 10), week(T + 40, 13), week(T + 70, 14), week(T + 80, 20)],
             queue: Vec::new(),
             questions: Vec::new(),
             subagents: Vec::new(),
         };
         let of = |from, to| r.period(from, to).numbers.spare;
-        let used = BTreeMap::from([("codex".to_string(), 3)]);
+        let used = BTreeMap::from([("codex".to_string(), 4)]);
         assert_eq!(of(T, T + 100), SpareRuns { started: 1, passed: 1, closed: 1, merged: 1, used });
-        // 渡す前から結び付いていた PR のマージは、数えない
+        // 渡す前から結び付いていた PR と、担当を外れたあとの PR のマージは、数えない
         assert_eq!((of(T, T + 40).merged, of(T + 40, T + 55).merged), (0, 1));
     }
 

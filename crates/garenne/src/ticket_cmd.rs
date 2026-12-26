@@ -207,7 +207,15 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 None => {
                     let all = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
                     let spare = all.into_iter().find(|t| t.id == id).and_then(|t| t.spare);
-                    spare.unwrap_or(garenne::session::Agent::Claude)
+                    let agent = spare.unwrap_or(garenne::session::Agent::Claude);
+                    // 窓口がいつも指す Claude のモデルの名前を、Codex に渡さないように
+                    if model.is_some() && agent != garenne::session::Agent::Claude {
+                        bail!(
+                            "このチケットは {0} の余った枠で始めるもの。--model を指すなら、--agent {0} も付けて、{0} のモデルを書く",
+                            agent.name()
+                        );
+                    }
+                    agent
                 }
             };
             let act = TicketAct::Start { id, why, said: human, base, name, agent, model, effort, env, cols, rows };
