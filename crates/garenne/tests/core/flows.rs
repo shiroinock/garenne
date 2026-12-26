@@ -108,19 +108,58 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
     let got = inbox();
     let ask = |n: u32| format!("{id}/flow-{n}");
-    assert!(got.contains("2 回落ちた") && got.contains(&format!("garenne answer {} retry", ask(1))), "{got}");
+    // 上限まで落ちたものは、人が決める。代わりに答えるなら、人に言われたことを添えるよう案内する
+    assert!(
+        got.contains("2 回落ちた")
+            && got.contains("人が決める")
+            && got.contains(&format!("garenne answer {} retry --human", ask(1))),
+        "{got}"
+    );
     assert!(got.contains("flow log 4"), "{got}");
     assert!(err(flow(&["done", "4"])).contains("終わりを待っていない"));
 
     // コミットしていない変更があれば、流さずに聞く。コミットしてやり直せば、最後まで進む
     std::fs::write(slot.join("good.txt"), "x").unwrap();
-    ok(&flow(&["retry"]));
+    let mut screen = Screen::subscribed(&l.core.dir);
+    let asks = screen.asks_until("上限の質問", |a| a.len() == 1);
+    assert_eq!((asks[0]["id"].as_str(), asks[0]["human"].as_bool()), (Some(ask(1).as_str()), Some(true)), "{asks:?}");
+    assert!(asks[0]["background"].as_str().unwrap().contains("2 回落ちた"), "{asks:?}");
+    // CLI からは、リードも、セッションの外からも、人に言われたことを添えなければ、どの道でも答えられない
+    for from in [Some(lead.as_str()), None] {
+        for choice in ["retry", "stop"] {
+            assert!(err(l.cli_as(from, &["answer", &ask(1), choice])).contains("人が決める"));
+            assert!(err(l.cli_as(from, &["answer", &ask(1), choice, "--human", " "])).contains("人が決める"));
+            assert!(err(l.cli_as(from, &["task", "flow", choice, "--task", &id])).contains("人が決める"));
+        }
+    }
+    assert!(ok(&l.cli(&["asks"])).contains("人が決める"));
+    let answer =
+        |choice: &str, note: &str| serde_json::json!({"op": "answer", "ask": ask(1), "choice": choice, "note": note});
+    for (bad, why) in [(answer("nai", ""), "選べない"), (answer("retry", "a\nb"), "1行")] {
+        let r = screen.ask(bad);
+        assert!(r["ok"] == false && r["error"].as_str().unwrap().contains(why), "{r}");
+    }
+    let r = screen.ask(answer("retry", " good.txt を見て "));
+    assert_eq!(r["ok"], true, "{r}");
+    // 答えたことが記録に残り、リードにひとことごと届く。同じ質問には、もう答えられない
+    let a = task_json(&l, &id)["answers"][0].take();
+    assert_eq!(
+        (&a["screen"], &a["note"], &a["by"]),
+        (&true.into(), &"good.txt を見て".into(), &serde_json::Value::Null)
+    );
+    let got = inbox();
+    assert!(got.contains("人が画面で答えた") && got.contains("人のひとこと:good.txt を見て"), "{got}");
+    assert_eq!(screen.ask(answer("stop", ""))["ok"], false);
     let f = wait_flow(&l, &id, |f| f["status"]["told"] == true);
     assert!(f["status"]["reason"].as_str().unwrap().contains("good.txt"), "{f}");
     commit(&slot, "good.txt");
+    // 直せば進むだけのもの(上限でないもの)は、リードも答えられる。押し出しで届く
+    let asks = screen.asks_until("次の質問", |a| a.len() == 1 && a[0]["id"] == ask(2).as_str());
+    assert!(asks[0].get("human").is_none(), "{asks:?}");
     // 前に聞いたことへの遅れた答えは、今聞いていることに当てない
     assert!(err(l.cli_as(Some(&lead), &["answer", &ask(1), "stop"])).contains("聞いていない"));
     ok(&l.cli_as(Some(&lead), &["answer", &ask(2), "retry"]));
+    screen.asks_until("質問が消える", |a| a.is_empty());
     let t = task_json(&l, &id);
     let asked: Vec<_> = t["answers"].as_array().unwrap().iter().map(|a| a["ask"].as_str().unwrap()).collect();
     assert_eq!(asked, [ask(1), ask(2)]);
@@ -200,6 +239,78 @@ fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
     wait_dead(now);
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "stopped");
     assert_eq!(f["runs"][3]["result"], "interrupted");
+}
+
+#[test]
+fn an_answer_on_the_screen_waits_for_someone_to_tell() {
+    let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
+    let (id, lead, _) = flow_task(&l, "exit 1");
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    for run in [1, 3] {
+        wait_flow(&l, &id, |f| f["status"]["run"] == run);
+        ok(&l.cli(&["task", "flow", "done", &run.to_string(), "--task", &id]));
+    }
+    wait_flow(&l, &id, |f| f["status"]["told"] == true);
+    // 上限で聞いているあいだは、CLI でやめるようには案内しない
+    ok(&l.cli(&["task", "done", &id]));
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
+        if got.contains("待っているので、片付けない") {
+            assert!(got.contains("人が決める") && !got.contains("flow stop"), "{got}");
+            break;
+        }
+        assert!(Instant::now() < until, "知らせが来ない: {}", l.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // リードも窓口もいないときに答えても、あとから立った窓口に、次の段の番より先に届く(届くのは1度だけ)
+    ok(&l.cli(&["stop", &lead]));
+    let mut s = Screen::subscribed(&l.core.dir);
+    let r = s.ask(
+        serde_json::json!({"op": "answer", "ask": format!("{id}/flow-1"), "choice": "retry", "note": "先に設定を見て"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "ready");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(task_json(&l, &id)["answers"][0].get("told").is_none());
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    wait_flow(&l, &id, |f| f["told_to"] == desk.as_str());
+    let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
+    let (note, turn) = (got.find("人のひとこと:先に設定を見て"), got.find("garenne task flow done"));
+    assert!(note.is_some() && note < turn && got.matches("人のひとこと").count() == 1, "{got}");
+    assert_eq!(task_json(&l, &id)["answers"][0]["told"]["to"], desk.as_str());
+    // 済ませた知らせは、相手がいなくなっても知らせ直さない。読まれないままいなくなったら、次の窓口に知らせ直す
+    let next_desk = |old: &str| {
+        ok(&l.cli(&["stop", old]));
+        ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string()
+    };
+    let desk = next_desk(&desk);
+    let f = wait_flow(&l, &id, |f| f["told_to"] == desk.as_str());
+    assert!(!ok(&l.cli_as(Some(&desk), &["inbox"])).contains("人のひとこと"));
+    // やり直したコマンドの段で1回落ちているので、あと1回で上限になる
+    ok(&l.cli(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["told"] == true);
+    // 人に言われた窓口が、言われたことを添えてやり直す。記録に残り、回数は数え直す
+    let args = ["answer", &format!("{id}/flow-2"), "retry", "--human", "方針を変えてやり直して"];
+    ok(&l.cli_as(Some(&desk), &args));
+    let a = task_json(&l, &id)["answers"][1].take();
+    assert_eq!((&a["by"], &a["said"]), (&desk.as_str().into(), &"方針を変えてやり直して".into()));
+    assert!(a.get("screen").is_none(), "{a}");
+    assert!(ok(&l.cli(&["task", "show", &id])).contains("人の指示: 方針を変えてやり直して"));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    assert_eq!(f["failures"]["test"], 1, "{f}");
+    ok(&l.cli(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["told"] == true);
+    let r = s.ask(
+        serde_json::json!({"op": "answer", "ask": format!("{id}/flow-3"), "choice": "stop", "note": "後で見直す"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let desk = next_desk(&desk);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !ok(&l.cli_as(Some(&desk), &["inbox"])).contains("人のひとこと:後で見直す") {
+        assert!(Instant::now() < until, "知らせ直さない: {}", l.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]

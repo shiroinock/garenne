@@ -27,6 +27,14 @@ pub(super) async fn watch_tasks(core: Arc<Core>, every: Duration) {
     let mut told = Told::new();
     loop {
         tokio::time::sleep(every).await;
+        // 人が画面で答えたのに、知らせる先がいなかったもの・読まれないまま相手がいなくなったものを知らせる
+        // (終わったタスクのものは、窓口に)
+        let answered = with_tasks(&core, |t| {
+            Ok(t.all().filter(|t| t.answers.iter().any(|a| a.screen)).map(|t| t.id.clone()).collect::<Vec<_>>())
+        });
+        for id in answered.await.unwrap_or_default() {
+            tell_answers(&core, &id).await;
+        }
         // することが残っているのに止まっているワークフロー(知らせる先がいなかった、記録を書けなかった)を進め、
         // 知らせた相手がいなくなったものは、知らせ直す
         let flows = with_tasks(&core, |t| {
@@ -138,8 +146,15 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
         {
             let key = ("flow", id.clone(), 0);
             let mark = format!("{to}\n{}\n{}", f.at, f.next_run());
+            let how = if t.human_flow() {
+                "続けるか、やめるかは人が決める(`garenne asks` で見る。やめたら、本体が片付ける)。".to_string()
+            } else {
+                format!(
+                    "続けるなら `garenne task show {id}` で様子を見て進め、もう要らなければ `garenne task flow stop --task {id}` でやめる(やめたら、本体が片付ける)。"
+                )
+            };
             let body = format!(
-                "タスク {id}「{}」はほかに片付けられない理由が無いが、ワークフロー {} が段 {} で待っているので、片付けない。続けるなら `garenne task show {id}` で様子を見て進め、もう要らなければ `garenne task flow stop --task {id}` でやめる(やめたら、本体が片付ける)。",
+                "タスク {id}「{}」はほかに片付けられない理由が無いが、ワークフロー {} が段 {} で待っているので、片付けない。{how}",
                 t.title, f.name, f.at
             );
             if told.get(&key) != Some(&mark) && tell(core, &t, &to, Kind::Info, body).await {
@@ -164,6 +179,14 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
     .unwrap_or(1);
     if children > 0 {
         put_off(core, &t, told, to.as_deref(), "子のタスクが開いている", "").await;
+        return;
+    }
+    // 動いているリードに、人が画面で答えたことを知らせ終えるまで片付けない(ひとことを読む前に止めないように。
+    // リードがいなければ、片付けたあとでも窓口に知らせる)
+    let id2 = id.clone();
+    let untold = with_tasks(core, move |t| Ok(t.get(&id2).is_some_and(|t| t.untold().next().is_some())));
+    if untold.await.unwrap_or(true) && contact_lead(core, &t).await.is_some() {
+        put_off(core, &t, told, to.as_deref(), "人の答えを、まだ知らせていない", "").await;
         return;
     }
     // タスクのセッションが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)

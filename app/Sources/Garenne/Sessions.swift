@@ -91,6 +91,10 @@ final class SessionsModel: ObservableObject {
     @Published var sessions: [SessionView] = []
     /// ペインに開いているセッションごとの、済んでいない知らせ
     @Published var notices: [String: [Notice]] = [:]
+    /// タスクが答えを待っていること(本体につなげないあいだは空)
+    @Published var asks: [Ask] = []
+    /// 書きかけの答え(質問の ID ごと)
+    @Published var drafts: [String: AskDraft] = [:]
     @Published var error: String?
     /// ペインに開いているセッション
     var watched: Set<String> = [] {
@@ -149,8 +153,10 @@ final class SessionsModel: ObservableObject {
         screen.start()
     }
 
-    private func received(_ list: [SessionView]) {
-        all = list
+    private func received(_ snap: Snapshot) {
+        all = snap.sessions
+        asks = snap.asks
+        settleDrafts()
         show()
         loadNotices()
     }
@@ -171,6 +177,8 @@ final class SessionsModel: ObservableObject {
             // 古い知らせは見せない(済んだかどうか分からないので)
             notices = [:]
             peeked = [:]
+            // 答えようが無いので、聞いていることも出さない(書きかけは、つながり直すまで残す)
+            asks = []
             if fallback == nil {
                 let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
                     Task { @MainActor in await self?.askHolders() }
@@ -314,6 +322,50 @@ final class SessionsModel: ObservableObject {
                 Workspace.shared.open(.session(id))
             } catch {
                 self.error = error.localizedDescription
+            }
+        }
+    }
+
+    /// 聞かれたことに、書きかけのとおり答える。答えたものは、次に届く一覧から消える
+    func answer(_ ask: Ask) {
+        guard var d = drafts[ask.id], !d.sending, let c = ask.choices.first(where: { $0.key == d.choice }) else { return }
+        d.sending = true
+        d.error = nil
+        drafts[ask.id] = d
+        let note = d.note.trimmingCharacters(in: .whitespaces)
+        let op = ScreenRequestAnswer(ask: ask.id, choice: c.key, note: note.isEmpty ? nil : note,
+                                     text: c.text == nil ? nil : d.text)
+        Task {
+            var failed: String?
+            // GitHub や origin に聞き直してから答えるものがあるので、期限は長めにする
+            do { try await screen.ask(.answer(op), timeout: 120) } catch { failed = error.localizedDescription }
+            // 答えが通ったものは、一覧から消えるまで、もう押せないままにする
+            if let failed {
+                drafts[ask.id]?.sending = false
+                drafts[ask.id]?.error = failed
+            } else {
+                drafts[ask.id]?.sent = true
+            }
+            if screen.linked { settleDrafts() }
+        }
+    }
+
+    /// もう聞いていないものの書きかけを片付ける(送っている途中のものは、答えが返るまで残す)。聞き直されて ID が
+    /// 変わったなら、わけとひとことを新しい質問に移す。質問ごと無くなったのに断られていれば、わけを窓の下に出す
+    private func settleDrafts() {
+        for (id, d) in drafts where !asks.contains(where: { $0.id == id }) && (!d.sending || d.sent) {
+            drafts[id] = nil
+            if d.sent { continue }
+            // `<タスク>/<種類>-<回>`。閉じた PR(pr)の番号は PR の番号で、回ではないので移さない
+            let kind = id.prefix(through: id.lastIndex(of: "-") ?? id.startIndex)
+            if !kind.hasSuffix("/pr-"), let next = asks.first(where: { $0.id.hasPrefix(kind) }) {
+                if d.error == nil && d.note.isEmpty { continue }
+                var moved = drafts[next.id] ?? AskDraft()
+                if moved.note.isEmpty { moved.note = d.note }
+                moved.error = moved.error ?? "聞くことが変わったので、答え直す" + (d.error.map { "(\($0))" } ?? "")
+                drafts[next.id] = moved
+            } else if let e = d.error {
+                error = "答えようとしたことは、もう聞いていない(\(e))"
             }
         }
     }

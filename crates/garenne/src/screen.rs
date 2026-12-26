@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 1;
+pub const REVISION: u32 = 2;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 1;
@@ -68,6 +68,18 @@ pub enum ScreenOp {
     },
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
     Peek { session: String },
+    /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)に知らせる
+    Answer {
+        ask: String,
+        /// 選んだものの `key`
+        choice: String,
+        /// 選ぶものに `text` があるときに添える文
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// リードへのひとこと
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 /// 本体から流すもの
@@ -119,10 +131,12 @@ pub struct Describe {
     pub schema: serde_json::Value,
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, JsonSchema)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct Snapshot {
     /// 本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)
     pub sessions: Vec<SessionView>,
+    /// タスクが答えを待っていること(古いタスクから)
+    pub asks: Vec<crate::ask::Ask>,
 }
 
 /// Schema の根。画面からの頼みと、本体から流すものの両方を持つ(どちらの向きの型も、ここから作れるように)

@@ -354,6 +354,28 @@ impl Screen {
             }
         }
     }
+    /// 版を伝えて、一覧を流してもらう
+    pub fn subscribed(dir: &Path) -> Self {
+        let mut s = Screen::connect(dir);
+        for op in [serde_json::json!({"op": "hello", "revision": 2}), serde_json::json!({"op": "subscribe"})] {
+            assert_eq!(s.ask(op)["ok"], true);
+        }
+        s
+    }
+    /// 聞いていることが `pred` に合う一覧が届くまで読む
+    pub fn asks_until(&mut self, what: &str, pred: impl Fn(&[serde_json::Value]) -> bool) -> Vec<serde_json::Value> {
+        loop {
+            let m = match self.snaps.pop_front() {
+                Some(m) => m,
+                None => self.line(),
+            };
+            let asks = m["asks"].as_array().unwrap().clone();
+            if pred(&asks) {
+                return asks;
+            }
+            eprintln!("{what} を待つ: {asks:?}");
+        }
+    }
     /// `pred` に合う一覧が届くまで読む(届いたものから順に見る)
     pub fn snapshot_until(
         &mut self,

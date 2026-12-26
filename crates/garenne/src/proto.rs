@@ -90,6 +90,9 @@ pub enum TaskAct {
         choice: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+        /// 人に言われたこと(人が決めることに、リードや窓口が代わりに答えるときに要る)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
     },
     /// 枠に残った変更を残すと答える
     Keep,

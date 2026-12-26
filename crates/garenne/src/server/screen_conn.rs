@@ -54,6 +54,18 @@ pub(super) const SCREEN_SETTLE: Duration = Duration::from_millis(20);
 /// 持ち手のセッションは、変わっても知らせが来ないので)。作り直して同じなら流さない
 pub(super) const SCREEN_REFRESH: Duration = Duration::from_secs(5);
 
+/// 別の作業で答える、画面からの頼み
+enum Ask {
+    /// CLI の口と同じもの
+    Op(Op),
+    Answer {
+        ask: String,
+        choice: String,
+        text: Option<String>,
+        note: Option<String>,
+    },
+}
+
 /// 画面用の口の1つのつなぎ。頼みを1行ずつ読み、答えと一覧を1行ずつ書く(書くのは1つの作業にまとめる)
 pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<()> {
     use crate::screen::{Describe, MIN_REVISION, REVISION, Reply, ScreenMessage, ScreenOp, ScreenRequest};
@@ -102,7 +114,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             }
         };
         let id = req.id;
-        let op = match req.op {
+        let ask = match req.op {
             ScreenOp::Describe => {
                 let d = Describe { revision: REVISION, min_revision: MIN_REVISION, schema: crate::screen::schema() };
                 reply(Reply { id, ok: true, describe: Some(d), ..Default::default() }).await;
@@ -133,11 +145,12 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 continue;
             }
             ScreenOp::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role } => {
-                Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task: None }
+                Ask::Op(Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task: None })
             }
-            ScreenOp::Stop { session } => Op::Stop { id: session },
-            ScreenOp::SetRole { session, role } => Op::SetRole { id: session, role, relaunch: false },
-            ScreenOp::Peek { session } => Op::Peek { session },
+            ScreenOp::Stop { session } => Ask::Op(Op::Stop { id: session }),
+            ScreenOp::SetRole { session, role } => Ask::Op(Op::SetRole { id: session, role, relaunch: false }),
+            ScreenOp::Peek { session } => Ask::Op(Op::Peek { session }),
+            ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
         };
         // 終わろうとしていれば断る。数えてから見る
         let busy = Busy::new(&core.busy);
@@ -149,15 +162,19 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         let (core, tx) = (core.clone(), tx.clone());
         tokio::spawn(async move {
             let _busy = busy;
-            let res = if matches!(op, Op::Peek { .. }) {
-                let c = core.clone();
-                let req = Request { v: proto::VERSION, from: None, data: None, op };
-                match tokio::task::spawn_blocking(move || answer(&c, req)).await {
-                    Ok(r) => r,
-                    Err(e) => Err(anyhow::anyhow!("本体の中で失敗した: {e}")),
+            let res = match ask {
+                Ask::Answer { ask, choice, text, note } => answer_on_screen(&core, ask, choice, text, note)
+                    .await
+                    .map(|()| Response { ok: true, ..Default::default() }),
+                Ask::Op(op @ Op::Peek { .. }) => {
+                    let c = core.clone();
+                    let req = Request { v: proto::VERSION, from: None, data: None, op };
+                    match tokio::task::spawn_blocking(move || answer(&c, req)).await {
+                        Ok(r) => r,
+                        Err(e) => Err(anyhow::anyhow!("本体の中で失敗した: {e}")),
+                    }
                 }
-            } else {
-                sessions_op(&core, op, None).await
+                Ask::Op(op) => sessions_op(&core, op, None).await,
             };
             let r = match res {
                 Ok(r) if r.ok => Reply {
@@ -189,11 +206,12 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
     loop {
         // 作り直す前に印を付ける(作り直しているあいだの変化は、次の回で拾う)
         changed.borrow_and_update();
-        match views(&core).await {
-            Ok(sessions) => {
-                let snap = Snapshot { sessions };
+        let made =
+            async { Ok::<_, anyhow::Error>(Snapshot { sessions: views(&core).await?, asks: asks(&core).await? }) };
+        match made.await {
+            Ok(snap) => {
                 if last.as_ref() != Some(&snap) {
-                    let msg = ScreenMessage::Snapshot(Snapshot { sessions: snap.sessions.clone() });
+                    let msg = ScreenMessage::Snapshot(snap.clone());
                     if tx.send(msg).await.is_err() {
                         return;
                     }

@@ -17,7 +17,7 @@ pub struct Flow {
     /// 今の段
     pub at: String,
     pub status: FlowStatus,
-    /// 段ごとの落ちた回数(やり直しを頼まれたら、その段は 0 に戻す)
+    /// 段ごとの落ちた回数(上限まで落ちたあとに、人が続けると決めたら、その段は 0 に戻す)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub failures: BTreeMap<String, u32>,
     /// 前のワークフローまでに使った番号(番号はタスクの中で通しにする。始め直したあとに遅れて届いた `flow done` が、
@@ -256,7 +256,10 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             }
         }
         FlowEvent::Retried => {
-            f.failures.remove(&f.at);
+            // コミットし忘れなどで止まったものは、直してやり直しても数えたままにする(気付かないうちに上限が延びないように)
+            if matches!(f.status, FlowStatus::Asking { limit: true, .. }) {
+                f.failures.remove(&f.at);
+            }
             f.cut = 0;
             f.status = FlowStatus::Ready;
         }
@@ -478,6 +481,13 @@ mod tests {
         assert_eq!(r, [(1, Some(RunResult::Passed)), (2, Some(RunResult::Interrupted)), (3, None)]);
         // 途中で止まったものは、落ちた回数に入れない
         assert!(s.f().failures.is_empty());
+        // 上限の前に聞いたことにやり直すと答えても、落ちた回数は残る
+        let mut t = started();
+        t.end(true);
+        t.end(false);
+        t.ev(FlowEvent::Asked { reason: "コミットしていない".into() });
+        t.ev(FlowEvent::Retried);
+        assert_eq!(t.f().failures.get("test"), Some(&1));
         // 流し直さずに聞くときも、動かしているままに見せない
         s.ev(FlowEvent::Asked { reason: "x".into() });
         assert_eq!(s.f().runs[2].result, Some(RunResult::Interrupted));

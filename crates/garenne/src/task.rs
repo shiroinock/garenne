@@ -104,6 +104,12 @@ pub struct Answering {
     pub by: Option<String>,
     /// 聞くことの ID。今聞いているものと違えば断る(無ければ、今聞いているものに答える)
     pub ask: Option<String>,
+    /// 人が画面で答えた
+    pub screen: bool,
+    /// 画面で添えたひとこと
+    pub note: Option<String>,
+    /// 人に言われたこと
+    pub said: Option<String>,
 }
 
 /// 決定(設計の文書の「8. タスクと積み上がる場所」の「決定を残す」)。決めたのはセッション(リードか窓口)で、
@@ -280,11 +286,18 @@ enum Event {
         answer: crate::ask::Answer,
         then: Vec<Event>,
     },
+    /// 人が画面で答えたことを、リードか窓口に知らせた
+    AnswerTold {
+        ask: String,
+        told: crate::ask::AnswerTold,
+    },
 }
 
 pub struct Tasks {
     dir: PathBuf,
     list: BTreeMap<String, TaskRec>,
+    /// 記録を書いた数(画面に流す一覧を作り直すかを決めるため)
+    writes: u64,
     /// ID を決めて、記録するまで押さえているもの
     reserved: BTreeSet<String>,
 }
@@ -317,7 +330,7 @@ impl Tasks {
                 Err(e) => eprintln!("garenne: タスク {id} の記録を読めないので飛ばす: {e:#}"),
             }
         }
-        Ok(Tasks { dir, list, reserved: BTreeSet::new() })
+        Ok(Tasks { dir, list, writes: 0, reserved: BTreeSet::new() })
     }
 
     pub fn all(&self) -> impl Iterator<Item = &TaskRec> {
@@ -421,7 +434,13 @@ impl Tasks {
         self.write(id, at_ms, &ev)?;
         let t = self.list.get_mut(id).unwrap();
         apply(t, at_ms, ev);
+        self.writes += 1;
         Ok(t.clone())
+    }
+
+    /// 読み直してから、作ったあとの出来事を記録に書いた数
+    pub fn writes(&self) -> u64 {
+        self.writes
     }
 
     /// 出す予定の PR を足す
@@ -506,6 +525,9 @@ impl Tasks {
         }
         let now = self.open(id)?.asks().into_iter().find(|a| a.id == ask);
         let now = now.with_context(|| format!("{ask} は、もう聞いていない"))?;
+        if now.human && !who.screen && who.said.is_none() {
+            bail!("{}", crate::ask::human_decides(ask, choice));
+        }
         let c = now.choices.iter().find(|c| c.key == choice).with_context(|| format!("選べない: {choice}"))?;
         let answer = crate::ask::Answer {
             ask: now.id.clone(),
@@ -514,8 +536,17 @@ impl Tasks {
             label: c.label.clone(),
             text,
             by: who.by,
+            screen: who.screen,
+            note: who.note,
+            said: who.said,
+            told: None,
         };
         self.record(id, Event::Answered { answer, then })
+    }
+
+    /// 人が画面で答えたことを、リードか窓口に知らせた(もう終わったタスクでも書く)
+    pub fn answer_told(&mut self, id: &str, ask: &str, told: crate::ask::AnswerTold) -> Result<TaskRec> {
+        self.record(id, Event::AnswerTold { ask: ask.to_string(), told })
     }
 
     /// ワークフローが止まって聞いているか
@@ -725,10 +756,21 @@ impl TaskRec {
     /// 進めているワークフロー。この枠とリードを使う(待っている・聞いているあいだも)
     pub fn flow_blocker(&self) -> Option<String> {
         let f = self.flow.as_ref().filter(|f| f.active())?;
-        Some(format!(
-            "ワークフロー {} を進めている(段 {}。やめるなら `garenne task flow stop --task {}`)",
-            f.name, f.at, self.id
-        ))
+        let stop = match self.human_flow() {
+            true => "どうするかは人が決める。`garenne asks` で見る".to_string(),
+            false => format!("やめるなら `garenne task flow stop --task {}`", self.id),
+        };
+        Some(format!("ワークフロー {} を進めている(段 {}。{stop})", f.name, f.at))
+    }
+
+    /// ワークフローが、人が決めることを聞いているか
+    pub fn human_flow(&self) -> bool {
+        self.flow.as_ref().is_some_and(|f| matches!(f.status, crate::flow::FlowStatus::Asking { limit: true, .. }))
+    }
+
+    /// 人が画面で答えたのに、まだリードにも窓口にも知らせていないもの
+    pub fn untold(&self) -> impl Iterator<Item = &crate::ask::Answer> {
+        self.answers.iter().filter(|a| a.screen && a.told.is_none())
     }
 
     /// PR の状態からみて、まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
@@ -890,6 +932,9 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 apply(t, at_ms, ev);
             }
         }
+        Event::AnswerTold { ask, told } => {
+            t.answers.iter_mut().filter(|a| a.ask == ask).for_each(|a| a.told = Some(told.clone()));
+        }
         Event::Decided { id, title, body, by, role } => {
             if !t.decisions.iter().any(|d| d.id == id) {
                 t.decisions.push(Decision { id, title, body, by, role, at_ms });
@@ -1006,7 +1051,7 @@ mod tests {
         let start = FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into() };
         t.flow(&a, |_| Ok(Some(start))).unwrap();
         t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into() }))).unwrap();
-        let to = |n: u32| Answering { by: None, ask: Some(format!("{a}/flow-{n}")) };
+        let to = |n: u32| Answering { ask: Some(format!("{a}/flow-{n}")), screen: true, ..Default::default() };
         t.answer_flow(&a, to(1), "retry", FlowEvent::Retried).unwrap();
         assert!(t.answer_flow(&a, to(1), "stop", FlowEvent::Stopped).is_err());
         t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into() }))).unwrap();
@@ -1050,9 +1095,11 @@ mod tests {
         // 閉じた PR を置き換えると、置き換え先が予定に入る
         let asks = t.get(&a).unwrap().asks();
         assert_eq!(asks.iter().map(|x| x.id.clone()).collect::<Vec<_>>(), [format!("{a}/pr-2")]);
-        let other = Answering { by: None, ask: Some(format!("{a}/pr-9")) };
+        let other = Answering { ask: Some(format!("{a}/pr-9")), ..Default::default() };
         assert!(t.answer(&a, 2, None, other).is_err(), "違うものへの答えは通さない");
-        let r = t.answer(&a, 2, Some("三つ目"), Answering { by: Some("claude-llllll".into()), ask: None }).unwrap();
+        let r = t
+            .answer(&a, 2, Some("三つ目"), Answering { by: Some("claude-llllll".into()), ..Default::default() })
+            .unwrap();
         assert!(r.asks().is_empty());
         let got = &r.answers[0];
         assert_eq!((got.choice.as_str(), got.text.as_deref()), ("replace", Some("三つ目")));
@@ -1069,7 +1116,7 @@ mod tests {
         // 残った変更:残すと答えたら、様子が変わるか、人やリードが頼むまで聞き直さない
         let ids = |t: &Tasks| t.get(&a).unwrap().asks().into_iter().map(|x| x.id).collect::<Vec<_>>();
         let left = |n: u32| [format!("{a}/left-{n}")];
-        let to = |n: u32| Answering { by: None, ask: Some(format!("{a}/left-{n}")) };
+        let to = |n: u32| Answering { ask: Some(format!("{a}/left-{n}")), ..Default::default() };
         t.found_left(&a, "abc", vec!["変更: x".into()], false).unwrap();
         assert_eq!(ids(&t), left(1));
         assert_eq!(t.keep(&a, me()).unwrap().answers.len(), 3);

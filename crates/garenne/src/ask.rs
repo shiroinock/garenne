@@ -6,9 +6,11 @@
 
 use crate::flow::FlowStatus;
 use crate::task::{PrState, TaskRec};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// 答えを待っていること
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Ask {
     /// `<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。
     /// 閉じた PR は、何度聞いても同じことなので変わらない)
@@ -19,9 +21,13 @@ pub struct Ask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     pub choices: Vec<Choice>,
+    /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、リードと窓口が決めてよい)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub human: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// 選べること
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Choice {
     pub key: String,
     pub label: String,
@@ -40,9 +46,63 @@ pub struct Answer {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// 答えたセッション(セッションの外の CLI からなら無し)
+    /// 答えたセッション(人が答えたなら無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// 人が画面で答えた
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen: bool,
+    /// 画面で添えた、リードへのひとこと
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// 人に言われたこと(人の指示を、リードや窓口が伝えた)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// 画面で答えたことを知らせた先(まだなら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<AnswerTold>,
+}
+
+/// 画面で答えたことを、誰に知らせたか
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerTold {
+    pub to: String,
+    /// `to` に届いた知らせの、ここまでに入っている(ここまで済ませていれば、読んだと分かる)
+    pub upto: u64,
+}
+
+/// 人が決めることに、人に言われたことを添えずに CLI から答えようとしたときに断る文
+pub fn human_decides(ask: &str, choice: &str) -> String {
+    format!(
+        "上限まで落ちた段をどうするかは、人が決める。人に言われたのなら、`garenne answer {ask} {choice} --human \"<人に言われたこと>\"` で答える(人は、garenne の画面の「人を待っている」からも答えられる)"
+    )
+}
+
+/// ひとこと・人に言われたことの長さの上限(文字)
+const MAX_NOTE: usize = 500;
+
+/// 画面で添えたひとことや、人に言われたことを整える(空なら無し)
+pub fn check_note(note: Option<String>) -> anyhow::Result<Option<String>> {
+    let Some(n) = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) else { return Ok(None) };
+    if n.chars().count() > MAX_NOTE || n.chars().any(char::is_control) {
+        anyhow::bail!("ひとことは、制御文字を含まない {MAX_NOTE} 文字までの1行にする");
+    }
+    Ok(Some(n))
+}
+
+impl Answer {
+    /// 人が画面で答えたことを、リードや窓口に送る知らせの文
+    pub fn notice(&self, task: &str, title: &str) -> String {
+        let mut s =
+            format!("タスク {task}「{title}」:人が画面で答えた。\n聞いたこと:{}\n答え:{}", self.question, self.label);
+        if let Some(t) = &self.text {
+            s.push_str(&format!("({t})"));
+        }
+        if let Some(n) = &self.note {
+            s.push_str(&format!("\n人のひとこと:{n}"));
+        }
+        s
+    }
 }
 
 fn choice(key: &str, label: &str, text: Option<&str>) -> Choice {
@@ -74,6 +134,7 @@ impl TaskRec {
             question,
             background,
             choices,
+            human: false,
         };
         let mut out = Vec::new();
         for p in self.prs.iter().filter(|p| p.state == PrState::Closed) {
@@ -88,10 +149,10 @@ impl TaskRec {
             ));
         }
         if let Some(f) = &self.flow
-            && let FlowStatus::Asking { reason, .. } = &f.status
+            && let FlowStatus::Asking { reason, limit, .. } = &f.status
         {
             let hint = f.log_hint(&self.id);
-            out.push(ask(
+            let mut a = ask(
                 flow_id(&self.id, f.asked),
                 format!("ワークフロー {} が、段 {} で止まった。どうするか", f.name, f.at),
                 Some(if hint.is_empty() { reason.clone() } else { format!("{reason}\n{hint}") }),
@@ -99,7 +160,10 @@ impl TaskRec {
                     choice("retry", "この段からやり直す(直したものは、先にコミットしておく)", None),
                     choice("stop", "ワークフローをやめる", None),
                 ],
-            ));
+            );
+            // 上限まで落ちたものを続けるかは、人が決める(エージェントが自分で上限を延ばさないように)
+            a.human = *limit;
+            out.push(a);
         }
         if let Some(l) = &self.left
             && !l.keep
@@ -128,10 +192,16 @@ impl Ask {
             s.push('\n');
             s.push_str(b);
         }
+        if self.human {
+            s.push_str(
+                "\nどうするかは人が決める。原因を調べて人に伝え、直せるものは直してコミットしておく。人が画面で答えれば、知らせで届く。人に言われて代わりに答えるなら、言われたことを `--human` に添える(言われていないのに答えない)。",
+            );
+        }
         s.push_str("\n答え方:");
         for c in &self.choices {
             let text = c.text.as_ref().map(|t| format!(" <{t}>")).unwrap_or_default();
-            s.push_str(&format!("\n- {}: `garenne answer {} {}{text}`", c.label, self.id, c.key));
+            let human = if self.human { " --human \"<人に言われたこと>\"" } else { "" };
+            s.push_str(&format!("\n- {}: `garenne answer {} {}{text}{human}`", c.label, self.id, c.key));
         }
         s
     }

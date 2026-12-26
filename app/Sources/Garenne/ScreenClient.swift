@@ -6,7 +6,7 @@ import Foundation
 @MainActor
 final class ScreenClient {
     /// 一覧の全体が届いた
-    var onSnapshot: ([SessionView]) -> Void = { _ in }
+    var onSnapshot: (Snapshot) -> Void = { _ in }
     /// つながった(nil)か、切れた(理由)
     var onLink: (String?) -> Void = { _ in }
 
@@ -173,7 +173,7 @@ final class ScreenClient {
             }
             switch m {
             case .reply(let r): pending.removeValue(forKey: r.id)?.resume(returning: r)
-            case .snapshot(let s): onSnapshot(s.sessions)
+            case .snapshot(let s): onSnapshot(s)
             }
         }
     }

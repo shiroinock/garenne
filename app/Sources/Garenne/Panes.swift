@@ -832,6 +832,10 @@ enum SelfTest {
             detach()
             return
         }
+        if mode == "asks" {
+            asks()
+            return
+        }
         guard mode == "1" else { return }
         let ws = Workspace.shared
         func type(_ s: String) {
@@ -925,6 +929,75 @@ extension SelfTest {
             step(13) { ws.detachFocused(); report("will-end") }
             step(17) { if let k = ws.detached.last { ws.attach(k) } }
             step(18) { report("ended"); log("SELFTEST done") }
+        }
+    }
+
+    /// 答え待ちの画面の試し(GARENNE_SELFTEST=asks)。一覧を開き、人が決める質問に、ひとことを添えて「やり直す」と
+    /// 答える(質問は、先に本体に作っておく)。一覧の窓を GARENNE_SELFTEST_SHOTS のフォルダに撮る
+    static func asks() {
+        let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"]
+        let model = SessionsModel.shared
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
+        }
+        func shot(_ name: String) {
+            guard let shots else { return }
+            for (i, w) in NSApp.windows.filter(\.isVisible).enumerated() {
+                log("SELFTEST shot \(name)-\(i) \(type(of: w)) \(w.frame) responder=\(w.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name)-\(i).png"]
+                try? p.run()
+                p.waitUntilExit()
+            }
+        }
+        func report(_ what: String) {
+            log("SELFTEST \(what) open=\(WaitingState.shared.isOpen) asks=\(model.asks.map { "\($0.id):\($0.onlyHuman)" }) "
+                + "drafts=\(model.drafts.values.map { "\($0.sending) \($0.error ?? "-")" }) error=\(model.error ?? "-")")
+        }
+        step(4) {
+            NSApp.activate()
+            report("listed")
+            WaitingState.shared.isOpen = true
+        }
+        step(5.5) {
+            shot("1-open")
+            // 欄で Tab を押しても、文字は入らず、次の欄へ移る
+            @MainActor func tab() {
+                // アプリが手前に無いことがあるので、keyWindow でなく一覧の窓に、入力の列を通して送る
+                guard let w = NSApp.windows.first(where: { $0.isVisible && "\(type(of: $0))".contains("Popover") }) else { return log("SELFTEST tab no-window") }
+                let before = w.firstResponder
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
+                                                context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48) { NSApp.postEvent(e, atStart: false) }
+                }
+                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
+            }
+            tab()
+        }
+        step(6.5) {
+            guard let a = model.asks.first(where: \.onlyHuman) else { return log("SELFTEST done") }
+            // 選べないものを送ると、断った理由が出て、答え直せる
+            model.drafts[a.id] = AskDraft(choice: "retry", note: "長".padding(toLength: 501, withPad: "長", startingAt: 0))
+            model.answer(a)
+            step(1) {
+                report("refused")
+                model.drafts[a.id]?.note = "直したので、もう一度"
+                step(0.5) { shot("2-refused"); model.answer(a) }
+            }
+            step(4) {
+                report("answered")
+                // 聞き直された質問の書きかけは、わけとひとことを新しい質問に移す。開いたまま ⌘P を押すと、一覧は閉じる
+                model.drafts[a.id] = AskDraft(choice: "retry", note: "書きかけ", error: "変わった")
+                SwitcherState.shared.toggle()
+                guard let now = model.asks.first(where: \.onlyHuman), let other = model.asks.first(where: { !$0.onlyHuman }) else { return }
+                model.drafts[other.id] = AskDraft(choice: "cancel", note: String(repeating: "長", count: 501))
+                model.answer(other)
+                step(1) {
+                    report("moved \(model.drafts[now.id]?.note ?? "-") / \(model.drafts[now.id]?.error ?? "-") switcher=\(SwitcherState.shared.isOpen)")
+                    log("SELFTEST done")
+                }
+            }
         }
     }
 

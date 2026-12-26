@@ -34,8 +34,8 @@ struct GarenneApp: App {
                 Button("下に分ける") { SwitcherState.command { Workspace.shared.split(.vertical) } }.keyboardShortcut("d", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .saveItem) {
-                Button("ペインを閉じる") { SwitcherState.command { Workspace.shared.closeFocused() } }.keyboardShortcut("w")
-                Button("デタッチ(動かしたままペインを閉じる)") { SwitcherState.command { Workspace.shared.detachFocused() } }
+                Button("ペインを閉じる") { WaitingState.closeOr { SwitcherState.command { Workspace.shared.closeFocused() } } }.keyboardShortcut("w")
+                Button("デタッチ(動かしたままペインを閉じる)") { WaitingState.closeOr { SwitcherState.command { Workspace.shared.detachFocused() } } }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
             }
             CommandMenu("セッション") {
@@ -99,6 +99,7 @@ struct MainView: View {
             .toolbar {
                 ToolbarItem(placement: .navigation) { WorkspaceMenu() }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
+                ToolbarItem(placement: .primaryAction) { SwitcherButton() }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button("Claude Code") { model.start(.claude) }

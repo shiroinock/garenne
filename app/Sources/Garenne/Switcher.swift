@@ -17,6 +17,7 @@ final class SwitcherState: ObservableObject {
 
     func open() {
         guard !isOpen else { return }
+        WaitingState.shared.isOpen = false
         isOpen = true
         // 検索欄に受け手が移るまでの合間に打った字が、下のターミナルに入らないよう、先にターミナルから外す
         // (アプリが手前に無いあいだは keyWindow が空なので、ターミナルが受け手の窓を探す)
@@ -29,6 +30,7 @@ final class SwitcherState: ObservableObject {
     /// 下のターミナルに移ったのに画面が残るので)。画面の外で起きたこと(裏のシェルが終わった、など)では閉じない
     static func command(_ f: () -> Void) {
         shared.close()
+        WaitingState.shared.isOpen = false
         f()
     }
 
@@ -337,24 +339,15 @@ struct WorkspaceMenu: View {
     }
 }
 
-/// ツールバーの、人を待っているセッションの印。押すと切り替えの画面を出す
-struct WaitingBadge: View {
-    @ObservedObject var model: SessionsModel
-    @ObservedObject private var ws = Workspace.shared
-
+/// ツールバーの、切り替えの画面を出すボタン
+struct SwitcherButton: View {
     var body: some View {
-        // いま窓に出ているもの(見ればわかる)は数えない
-        let waiting = model.waiting.filter { !ws.isShown($0) }
-        let n = waiting.count
         Button {
             SwitcherState.shared.toggle()
         } label: {
-            Label(n > 0 ? "\(n) 件が人を待っている" : "切り替える",
-                  systemImage: n > 0 ? "hand.raised.fill" : "rectangle.stack")
-                .labelStyle(.titleAndIcon)
-                .foregroundStyle(n > 0 ? .orange : .primary)
+            Label("切り替える", systemImage: "rectangle.stack")
         }
-        .help(n > 0 ? waiting.map(\.id).joined(separator: "、") + " が承認か答えを待っている(⌘P)" : "セッションを切り替える(⌘P)")
+        .help("セッションを切り替える(⌘P)")
     }
 }
 
