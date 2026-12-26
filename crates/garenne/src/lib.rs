@@ -6,6 +6,7 @@
 
 mod access;
 pub mod ask;
+pub mod auth;
 pub mod blob;
 pub mod client;
 pub mod codex;

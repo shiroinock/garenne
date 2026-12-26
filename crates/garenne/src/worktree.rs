@@ -43,6 +43,42 @@ fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     run_bytes(git_cmd(&bin, dir, args), &format!("git {}", args.join(" ")), None)
 }
 
+/// git のコマンド(流し方は呼ぶ側が決める)
+fn git_command(dir: &Path, args: &[&str]) -> Command {
+    git_cmd(&std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into()), dir, args)
+}
+
+/// 見るリポジトリや設定を差し替える変数(`git rev-parse --local-env-vars` と、探す範囲を狭めるもの)
+const GIT_REPO_VARS: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
+/// [`git_command`] を、本体のものでなく `env` の環境で動かすもの。`dir` のリポジトリを見るように、
+/// [`GIT_REPO_VARS`] は外す。git の場所は、いつもどおり本体の `GARENNE_GIT` が勝つ
+pub(crate) fn git_command_as(env: &std::collections::BTreeMap<String, String>, dir: &Path, args: &[&str]) -> Command {
+    let base = git_command(dir, args);
+    let mut cmd = Command::new(base.get_program());
+    cmd.args(base.get_args()).env_clear();
+    cmd.envs(env.iter().filter(|(k, _)| !GIT_REPO_VARS.contains(&k.as_str())));
+    cmd.envs(base.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    cmd
+}
+
 fn git_cmd(bin: &std::ffi::OsStr, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("-C")
