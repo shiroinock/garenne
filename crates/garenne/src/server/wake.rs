@@ -10,20 +10,20 @@ use crate::ticket::{Cause, Ticket};
 /// 窓口を起こすきっかけを溜めて、まとめて知らせる
 #[derive(Default)]
 pub(super) struct Wake {
-    /// (きっかけ, 人が頼んだか)
+    /// (きっかけ, 前に起こしてからの間を空けないか)
     pending: Mutex<Vec<(Cause, bool)>>,
     bell: tokio::sync::Notify,
 }
 
 impl Wake {
     /// 渡せるチケットが、`before` から増えたか、`freed`(チケットを持つリードの手が空いた)なら、起こすきっかけにする
-    pub(super) fn note(&self, before: &[String], after: &[String], cause: Cause, by_human: bool, freed: bool) {
+    pub(super) fn note(&self, before: &[String], after: &[String], cause: Cause, now: bool, freed: bool) {
         let cause = match after.iter().any(|a| !before.contains(a)) {
             true => cause,
             false if freed && !after.is_empty() => Cause::Freed,
             false => return,
         };
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push((cause, by_human));
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push((cause, now));
         self.bell.notify_one();
     }
 }
@@ -54,6 +54,10 @@ pub(super) async fn wake_desk(core: Arc<Core>) {
 async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
     let pending = core.wake.pending.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let n = pending.len();
+    // まとめて知らせたあとに、呼び鈴だけが残っていた
+    if n == 0 {
+        return None;
+    }
     let freed = pending.iter().any(|(c, _)| *c == Cause::Freed);
     // 渡せるものと、まだ知らせていないものがあるか、前に起こした時刻
     let look = with_tickets(core, |t| {
@@ -73,7 +77,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
             return Ok(None);
         }
         let since = crate::store::now_ms().saturating_sub(last);
-        if since < gap && !pending.iter().any(|(_, human)| *human) {
+        if since < gap && !pending.iter().any(|(_, now)| *now) {
             return Ok(Some(Duration::from_millis(gap - since)));
         }
         let mut causes: Vec<Cause> = pending.iter().map(|(c, _)| *c).collect();

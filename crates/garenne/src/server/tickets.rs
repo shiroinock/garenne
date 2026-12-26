@@ -33,11 +33,13 @@ pub(super) async fn ticket_op(core: &Arc<Core>, act: TicketAct, from: Option<Str
         _ => Cause::Unblocked,
     };
     let done = matches!(act, TicketAct::Done { .. });
+    // 人が自分で書いた・選んだものは、待っている場面なので、間を空けずに起こす
+    let now = who.human() && matches!(act, TicketAct::Add { .. } | TicketAct::Pick { .. });
     let before = ready_ids(core).await?;
     let res = change(core, act, from, who.clone()).await?;
     // 窓口が自分で頼んだことでは、窓口を起こさない
     if who.role() != Some(crate::session::Role::Desk) {
-        core.wake.note(&before, &ready_ids(core).await?, cause, who.human(), done && !who.human());
+        core.wake.note(&before, &ready_ids(core).await?, cause, now, done && !who.human());
     }
     Ok(res)
 }
