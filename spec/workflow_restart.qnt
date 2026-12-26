@@ -17,6 +17,8 @@ module workflow_restart {
   type StepState = NotStarted | Running | Judging | Asking | Done
   type Kind = Interactive | Script | Headless | Watch
   type Ci = Pending | Green | Red
+  // マージの頼みについて、本体が記録していること。Unknown:返事を聞く前に本体が落ちて、届いたか分からない
+  type Reply = NoRequest | Waiting | Unknown
 
   pure val STEPS = 0.to(4)
   pure val KIND = Map(0 -> Interactive, 1 -> Script, 2 -> Headless, 3 -> Watch, 4 -> Script)
@@ -45,8 +47,9 @@ module workflow_restart {
     passedAt: int -> int,
     // head ごとの CI
     ci: int -> Ci,
-    // 関門を通った head(通っていなければ -1)
+    // 関門が見て通した head(通っていなければ -1)と、通したときの PR の head
     gatedHead: int,
+    prHeadAtGate: int,
     // 人が自分の設定で、聞かずにマージすると決めている
     auto: bool,
     // マージしてよいかを聞いた head と、よいと答えた head
@@ -54,7 +57,9 @@ module workflow_restart {
     approvedHead: int,
     // 人かリードがワークフローをやめた
     stopped: bool,
-    // GitHub に送って、まだ結果の出ていないマージの頼みの数と、その頼みが指す head
+    reply: Reply,
+    // GitHub に送って、まだ届いても消えてもいないマージの頼みの数と、その頼みが指す head。
+    // 本体からは見えないので、本体の動きの条件には使わない
     inflight: int,
     requestHead: int,
     // 本体の頼みで GitHub のマージが起きた回数と、マージした head
@@ -63,8 +68,8 @@ module workflow_restart {
     // PR がマージ済みか(手でマージされたものも含む)と、手でマージされたか
     prMerged: bool,
     byHand: bool,
-    // やめたあとに、本体の頼みでマージが起きた
-    mergedAfterStop: bool,
+    // やめたあとに、本体がマージを頼んだ
+    requestedAfterStop: bool,
     crashes: int,
   }
 
@@ -86,6 +91,7 @@ module workflow_restart {
   val inv_mergeOnce = s.merges <= 1
   // 不変条件:関門を通ったなら、checks・レビュー・CI は、どれもその head で通っている(前の head の結果では通らない)
   val inv_gateSameHead = s.gatedHead != -1 implies and {
+    s.gatedHead == s.prHeadAtGate,
     resultsOk(s, s.gatedHead),
     s.ci.get(s.gatedHead) == Green,
   }
@@ -94,8 +100,15 @@ module workflow_restart {
     s.mergedHead == s.gatedHead,
     s.auto or s.approvedHead == s.mergedHead,
   }
-  // 不変条件:やめたあとに、本体の頼みでマージが起きない
-  val inv_noMergeAfterStop = not(s.mergedAfterStop)
+  // 不変条件:やめたあとに、マージが動き出さない(頼まない。本体の子として動く段も、立て直しで起きてこない)。
+  // やめる前に頼んだものの返事を、本体が落ちて聞けなかったときだけは、やめたあとにマージが届きうる
+  val inv_noMergeAfterStop = and {
+    not(s.requestedAfterStop),
+    s.stopped implies and {
+      s.reply != Waiting,
+      STEPS.forall(i => runsInDaemon(KIND.get(i)) implies not(s.alive.get(i))),
+    },
+  }
   // 不変条件:本体と PTY の持ち手が動いているとき、始めた段の実行は生きている
   // (どの段も、立て直したあとに止まったまま残らない。やめたワークフローは除く)
   val inv_noStuckStep = (s.daemonUp and s.holderUp and not(s.stopped)) implies
@@ -125,17 +138,19 @@ module workflow_restart {
     passedAt: STEPS.mapBy(_ => -1),
     ci: HEADS.mapBy(_ => Pending),
     gatedHead: -1,
+    prHeadAtGate: -1,
     auto: auto,
     askedHead: -1,
     approvedHead: -1,
     stopped: false,
+    reply: NoRequest,
     inflight: 0,
     requestHead: -1,
     merges: 0,
     mergedHead: -1,
     prMerged: false,
     byHand: false,
-    mergedAfterStop: false,
+    requestedAfterStop: false,
     crashes: 0,
   }
 
@@ -171,13 +186,18 @@ module workflow_restart {
   }
 
   // 段を終える。checks・レビュー・関門は、通ったか(ok)も記録する。どの head で通ったかは、始めたときの head。
-  // 関門は、待つあいだに head が動いていれば通らない。マージの段は、マージ済みなのを見て終わる
+  // 関門は、待つあいだに head が動いていれば通らず、CI を待つだけのうちは落ちもしない。マージの段は、マージ済みなのを
+  // 見て終わる(手でマージされたら、人の答えを待たずに終わる)
   def canFinish(i: int, ok: bool): bool = and {
     going,
-    s.stage.get(i) == Running,
-    s.alive.get(i),
+    (s.stage.get(i) == Running and s.alive.get(i)) or (i == MERGE_STEP and s.stage.get(i) == Asking),
     (i == GATE_STEP and ok) implies (s.prMerged or (gateOk and s.passedAt.get(i) == s.prHead)),
-    i == MERGE_STEP implies (s.prMerged and s.inflight == 0),
+    (i == GATE_STEP and not(ok)) implies or {
+      s.ci.get(s.prHead) == Red,
+      s.passedAt.get(i) != s.prHead,
+      not(resultsOk(s, s.prHead)),
+    },
+    i == MERGE_STEP implies (s.prMerged and s.reply != Waiting),
   }
 
   action finish(i: int, ok: bool): bool = all {
@@ -187,7 +207,9 @@ module workflow_restart {
       stage: s.stage.set(i, Done),
       alive: s.alive.set(i, false),
       passed: s.passed.set(i, ok or i == 0 or i == MERGE_STEP),
-      gatedHead: if (i == GATE_STEP and ok and not(s.prMerged)) s.prHead else s.gatedHead,
+      gatedHead: if (i == GATE_STEP and ok and not(s.prMerged)) s.passedAt.get(i) else s.gatedHead,
+      prHeadAtGate: if (i == GATE_STEP and ok and not(s.prMerged)) s.prHead else s.prHeadAtGate,
+      reply: if (i == MERGE_STEP) NoRequest else s.reply,
     },
   }
 
@@ -206,13 +228,19 @@ module workflow_restart {
     s' = { ...s, stage: s.stage.set(REVIEW_STEP, Done), passed: s.passed.set(REVIEW_STEP, ok) },
   }
 
-  // 通らなかった段を、人がこのまま進めると決める。効くのは、決めたときの head だけ
-  action proceed(i: int): bool = all {
+  // 通らなかった段を、人がこのまま進めると決める。効くのは、人が見た結果の head だけ(そのあとに head が動いていたら
+  // 受けない)
+  def canProceed(i: int): bool = and {
     going,
     Set(1, REVIEW_STEP).contains(i),
     s.stage.get(i) == Done,
     not(s.passed.get(i)),
-    s' = { ...s, passed: s.passed.set(i, true), passedAt: s.passedAt.set(i, s.prHead) },
+    s.passedAt.get(i) == s.prHead,
+  }
+
+  action proceed(i: int): bool = all {
+    canProceed(i),
+    s' = { ...s, passed: s.passed.set(i, true) },
   }
 
   // GitHub の CI が、今の head について終わる
@@ -221,15 +249,17 @@ module workflow_restart {
     s' = { ...s, ci: s.ci.set(s.prHead, if (ok) Green else Red) },
   }
 
-  // マージしてよいかを人に聞き、答えを待つ
+  // マージしてよいかを人に聞き、答えを待つ。前の頼みが届いたか分からないときは、聞かずにマージする設定でも、
+  // 頼み直す前に聞く
   action askMerge: bool = all {
     going,
     s.stage.get(MERGE_STEP) == Running,
     s.alive.get(MERGE_STEP),
-    not(s.auto),
     not(s.prMerged),
-    s.inflight == 0,
-    s.approvedHead != s.gatedHead,
+    or {
+      s.reply == Unknown,
+      s.reply == NoRequest and not(s.auto) and s.approvedHead != s.gatedHead,
+    },
     s' = {
       ...s,
       stage: s.stage.set(MERGE_STEP, Asking),
@@ -238,35 +268,48 @@ module workflow_restart {
     },
   }
 
-  // 人がよいと答える。答えは、聞いた head に結び付ける。段は、はじめから流し直す(待つあいだに head が動いたかもしれない)
-  def canApprove: bool = going and s.stage.get(MERGE_STEP) == Asking
+  // 人が、head h についての質問に、よいと答える。答えは h に結び付け、今聞いている質問への答えでなければ受けない。
+  // 段は、はじめから流し直す(待つあいだに head が動いたかもしれない)
+  def canApprove(h: int): bool = going and s.stage.get(MERGE_STEP) == Asking and s.askedHead == h
 
-  action approve: bool = all {
-    canApprove,
+  action approve(h: int): bool = all {
+    canApprove(h),
+    // 置いている仮定:返事を聞けなかった頼みは、人が答えるまでに、届くか消えるかが決まっている
+    s.inflight == 0,
     s' = {
       ...s,
       stage: s.stage.set(MERGE_STEP, Running),
       alive: s.alive.set(MERGE_STEP, true),
-      approvedHead: s.askedHead,
+      approvedHead: h,
+      reply: NoRequest,
     },
   }
 
-  // マージを GitHub に頼む。直前に、もうマージされていないか・前の頼みが残っていないか・関門を通った head のままかを見る。
+  // マージを GitHub に頼む。直前に、もうマージされていないか・前の頼みの結果が分かっているか・関門を通った head のままかを見る。
   // やめるのと、頼むのは、同じ鍵の中でする(やめたあとに頼まない)
   def canRequest: bool = and {
     going,
     s.stage.get(MERGE_STEP) == Running,
     s.alive.get(MERGE_STEP),
     not(s.prMerged),
-    s.inflight == 0,
+    s.reply == NoRequest,
     s.gatedHead == s.prHead,
     s.auto or s.approvedHead == s.gatedHead,
   }
 
   action requestMerge: bool = all {
     canRequest,
-    s' = { ...s, inflight: s.inflight + 1, requestHead: s.gatedHead },
+    s' = {
+      ...s,
+      reply: Waiting,
+      inflight: s.inflight + 1,
+      requestHead: s.gatedHead,
+      requestedAfterStop: s.requestedAfterStop or s.stopped,
+    },
   }
+
+  // 返事を聞いた本体の記録。待っていなければ(本体が落ちていれば)、返事は届かない
+  def heard: Reply = if (s.reply == Waiting) NoRequest else s.reply
 
   // 頼みが GitHub に届く(本体が落ちたあとに届くこともある)。GitHub は、指した head が今の head でないものと、
   // 手でマージ済みのものを断る。本体の頼みどうしの重なりは、GitHub に頼らずに本体が防ぐので、ここでは断らない
@@ -275,20 +318,20 @@ module workflow_restart {
     if (s.requestHead == s.prHead and not(s.byHand))
       s' = {
         ...s,
+        reply: heard,
         inflight: s.inflight - 1,
         merges: s.merges + 1,
         prMerged: true,
         mergedHead: s.requestHead,
-        mergedAfterStop: s.mergedAfterStop or s.stopped,
       }
     else
-      s' = { ...s, inflight: s.inflight - 1 },
+      s' = { ...s, reply: heard, inflight: s.inflight - 1 },
   }
 
   // 頼みが届かずに消える(本体と一緒に落ちた、ネットワークが切れた)
   action requestLost: bool = all {
     s.inflight > 0,
-    s' = { ...s, inflight: s.inflight - 1 },
+    s' = { ...s, reply: heard, inflight: s.inflight - 1 },
   }
 
   // 人やリードが、GitHub の画面などから手でマージする
@@ -297,8 +340,8 @@ module workflow_restart {
     s' = { ...s, prMerged: true, byHand: true },
   }
 
-  // やめる。マージを頼んでいるあいだは断る(結果が出てからやめる)
-  def canStop: bool = going and s.inflight == 0
+  // やめる。マージを頼んで返事を待っているあいだは断る(返事を聞いてからやめる)
+  def canStop: bool = going and s.reply != Waiting
 
   action stop: bool = all {
     canStop,
@@ -313,7 +356,7 @@ module workflow_restart {
   action rework: bool = all {
     going,
     not(s.prMerged),
-    s.inflight == 0,
+    s.reply == NoRequest,
     Set(1, REVIEW_STEP, GATE_STEP).exists(i =>
       s.stage.get(i) == Done and (not(s.passed.get(i)) or s.passedAt.get(i) != s.prHead)),
     s' = {
@@ -323,6 +366,7 @@ module workflow_restart {
       passed: STEPS.mapBy(_ => false),
       passedAt: STEPS.mapBy(_ => -1),
       gatedHead: -1,
+      prHeadAtGate: -1,
     },
   }
 
@@ -343,6 +387,7 @@ module workflow_restart {
       alive: STEPS.mapBy(i =>
         if (s.stage.get(i) == Running and runsInDaemon(KIND.get(i))) false else s.alive.get(i)),
       daemonUp: false,
+      reply: if (s.reply == Waiting) Unknown else s.reply,
       crashes: s.crashes + 1,
     },
   }
@@ -403,13 +448,16 @@ module workflow_restart {
         start(i)
       },
       {
-        nondet i = STEPS.filter(i => s.stage.get(i) == Running).oneOf()
+        nondet i = STEPS.filter(i => canFinish(i, dice > 1)).oneOf()
         finish(i, dice > 1)
       },
       judge(dice > 1),
       ciEnds(dice > 1),
       askMerge,
-      approve,
+      {
+        nondet h = HEADS.oneOf()
+        approve(h)
+      },
       requestMerge,
       requestLands,
       daemonRestart,
@@ -419,7 +467,7 @@ module workflow_restart {
       all { dice == 2, proceed(1) },
       all { dice == 3, proceed(REVIEW_STEP) },
       all { dice == 4, pushHead },
-      all { dice == 5, requestLost },
+      all { dice <= 5, requestLost },
       all { dice == 6, mergeByHand },
       all { dice == 7, stop },
       all { dice == 8, daemonCrash },
@@ -451,7 +499,7 @@ module workflow_restart {
       .then(finish(4, true))
       .then(all { assert(s.merges == 1 and inv), keep })
 
-  // 頼みを送ったまま本体が落ち、立て直したあとに届く。届くか消えるかが決まるまで、次を頼まない
+  // 頼みを送ったまま本体が落ち、立て直したあとに届く。届いたか分からないうちは、次を頼まない
   run requestOutlivesTheDaemonTest =
     toMerge(true)
       .then(requestMerge)
@@ -463,13 +511,16 @@ module workflow_restart {
       .then(finish(4, true))
       .then(all { assert(s.merges == 1 and inv), keep })
 
-  // 頼みが届かずに消えたら、立て直したあとに頼み直せる
-  run lostRequestIsSentAgainTest =
+  // 頼みが届かずに消えても、本体には分からない。聞かずにマージする設定でも、人に聞いてから頼み直す
+  run lostRequestIsSentAgainAfterAskingTest =
     toMerge(true)
       .then(requestMerge)
       .then(daemonCrash)
       .then(requestLost)
       .then(daemonRestart)
+      .then(all { assert(not(canRequest)), keep })
+      .then(askMerge)
+      .then(approve(0))
       .then(requestMerge)
       .then(requestLands)
       .then(finish(4, true))
@@ -483,7 +534,7 @@ module workflow_restart {
       .then(daemonCrash)
       .then(daemonRestart)
       .then(all { assert(not(canRequest)), keep })
-      .then(approve)
+      .then(approve(0))
       .then(requestMerge)
       .then(requestLands)
       .then(finish(4, true))
@@ -494,10 +545,25 @@ module workflow_restart {
     toMerge(false)
       .then(askMerge)
       .then(pushHead)
-      .then(approve)
+      .then(approve(0))
       .then(all { assert(not(canRequest)), keep })
       .then(rework)
       .then(all { assert(s.gatedHead == -1 and s.merges == 0 and inv), keep })
+
+  // 前の head についての答えが、次の head について聞いているときに遅れて届いても、受けない
+  run lateApprovalIsRefusedTest =
+    toMerge(false)
+      .then(askMerge)
+      .then(pushHead)
+      .then(approve(0))
+      .then(rework)
+      .then(start(0)).then(finish(0, true))
+      .then(start(1)).then(finish(1, true))
+      .then(start(2)).then(finish(2, true))
+      .then(start(3)).then(ciEnds(true)).then(finish(3, true))
+      .then(start(4))
+      .then(askMerge)
+      .then(all { assert(not(canApprove(0)) and canApprove(1) and inv), keep })
 
   // 頼んだあとに head が進んだら、GitHub が断る(関門を通った head を指して頼むので)
   run headMovesUnderTheRequestTest =
@@ -513,11 +579,19 @@ module workflow_restart {
     toMerge(false)
       .then(askMerge)
       .then(stop)
-      .then(all { assert(not(canApprove)), keep })
+      .then(all { assert(not(canApprove(0))), keep })
       .then(daemonCrash)
       .then(daemonRestart)
       .then(all { assert(not(canRequest)), keep })
       .then(all { assert(s.merges == 0 and not(s.alive.get(4)) and inv), keep })
+
+  // マージの段を動かしているときにやめたら、本体を立て直しても、段は起きてこない
+  run stoppedMergeStaysDownTest =
+    toMerge(true)
+      .then(stop)
+      .then(daemonCrash)
+      .then(daemonRestart)
+      .then(all { assert(not(s.alive.get(4)) and not(canRequest) and inv), keep })
 
   // 頼んでいるあいだはやめられない。結果が出れば、やめられる
   run stopWaitsForTheRequestTest =
@@ -528,13 +602,11 @@ module workflow_restart {
       .then(stop)
       .then(all { assert(s.merges == 1 and inv), keep })
 
-  // 答えを待つあいだに手でマージされたら、頼まずに終わる
+  // 答えを待つあいだに手でマージされたら、答えを待たず、頼まずに終わる
   run mergedByHandTest =
     toMerge(false)
       .then(askMerge)
       .then(mergeByHand)
-      .then(approve)
-      .then(all { assert(not(canRequest)), keep })
       .then(finish(4, true))
       .then(all { assert(s.merges == 0 and s.stage.get(4) == Done and inv), keep })
 
@@ -545,7 +617,7 @@ module workflow_restart {
       .then(start(1)).then(finish(1, true))
       .then(start(2)).then(finish(2, true))
       .then(start(3))
-      .then(all { assert(not(canFinish(3, true))), keep })
+      .then(all { assert(not(canFinish(3, true)) and not(canFinish(3, false))), keep })
       .then(daemonCrash)
       .then(daemonRestart)
       .then(all { assert(s.alive.get(3)), keep })
@@ -613,6 +685,15 @@ module workflow_restart {
       .then(start(3)).then(ciEnds(true))
       .then(all { assert(s.passedAt.get(1) == 0 and s.prHead == 1), keep })
       .then(all { assert(not(canFinish(3, true))), keep })
+
+  // 落ちたのを人が見たあとに head が進んだら、このまま進めるとは決められない(だれも見ていない head なので)
+  run proceedAfterPushIsRefusedTest =
+    initWith(true)
+      .then(start(0)).then(finish(0, true))
+      .then(start(1)).then(finish(1, false))
+      .then(all { assert(canProceed(1)), keep })
+      .then(pushHead)
+      .then(all { assert(not(canProceed(1))), keep })
 
   // checks が通らなければ関門を通れない。人がこのまま進めると決めれば通れるが、効くのはその head だけ
   run proceedIsForOneHeadTest =
