@@ -1610,7 +1610,11 @@ extension SelfTest {
         step(24) { click() }
         step(25) { type("clear; printf '\\033]8;;vscode://file/x\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'\n") }
         step(26) { click() }
-        step(27) { log("SELFTEST done") }
+        // マウスを自分で受けるプログラムの中でも、⌘クリックで開く
+        step(27) { type("clear; printf '\\033[?1003h\\033[?1006h'; echo https://example.com/captured\n") }
+        step(28) { log("SELFTEST captured=\(terminal()?.surface.map(ghostty_surface_mouse_captured) ?? false)"); click() }
+        step(29) { type("\u{3}printf '\\033[?1003l\\033[?1006l'\n") }
+        step(30) { log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、

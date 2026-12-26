@@ -455,7 +455,15 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     private func mouse(_ state: ghostty_input_mouse_state_e, _ button: ghostty_input_mouse_button_e, _ event: NSEvent) {
         guard let surface else { return }
         mouseMoved(with: event)
-        _ = ghostty_surface_mouse_button(surface, state, button, Self.ghosttyMods(event.modifierFlags))
+        _ = ghostty_surface_mouse_button(surface, state, button, mouseMods(event))
+    }
+
+    /// マウスを自分で受けるプログラム(Claude Code など)の中では、Ghostty は ⌘⇧ のときだけをリンクとして扱い、⌘ だけならプログラムに渡す。
+    /// ⌘ だけでもリンクを開けるように、⇧ を補う(端末のマウスの決まりに ⌘ は無いので、⌘ を使うプログラムの操作は失わない)
+    private func mouseMods(_ event: NSEvent) -> ghostty_input_mods_e {
+        var flags = event.modifierFlags
+        if flags.contains(.command), let surface, ghostty_surface_mouse_captured(surface) { flags.insert(.shift) }
+        return Self.ghosttyMods(flags)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -476,7 +484,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     override func mouseMoved(with event: NSEvent) {
         guard let surface else { return }
         let pos = convert(event.locationInWindow, from: nil)
-        ghostty_surface_mouse_pos(surface, pos.x, frame.height - pos.y, Self.ghosttyMods(event.modifierFlags))
+        ghostty_surface_mouse_pos(surface, pos.x, frame.height - pos.y, mouseMods(event))
     }
     override func mouseDragged(with event: NSEvent) { mouseMoved(with: event) }
     override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
