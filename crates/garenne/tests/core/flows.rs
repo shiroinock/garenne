@@ -742,16 +742,17 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let head = git_in(&slot, &["rev-parse", "HEAD"]);
     assert_eq!((&f["runs"][5]["result"], &f["runs"][5]["head"]), (&"waived".into(), &head.as_str().into()), "{f}");
 
-    // 確かめているあいだに worktree が変われば、この commit の結果としては残さない(出力では読める)
+    // 確かめているあいだに worktree が変われば、この commit の結果とは言えない印を付ける(証拠は書き出せる)
     let made = slot.join("made.txt");
     answer_verify(&l, &format!("echo x > \"$ev/a.log\"; echo x > '{}'", made.display()), &[(1, "passed", &["a.log"])]);
     flow(&["start", "mini"]);
     turn(7);
     flow(&["done", "7"]);
     let f = asked(2);
-    assert_eq!((&f["runs"][1]["result"], &f["runs"][1]["verify"]), (&"void".into(), &serde_json::Value::Null), "{f}");
+    assert_eq!((&f["runs"][1]["result"], &f["runs"][1]["verify"]["moved"]), (&"void".into(), &true.into()), "{f}");
     assert!(f["status"]["reason"].as_str().unwrap().contains("made.txt"), "{f}");
     assert!(flow(&["log", "8"]).contains("[通った]"));
+    flow(&["evidence", "8", "--to", l.core.dir.join("moved").to_str().unwrap()]);
     std::fs::remove_file(&made).unwrap();
     flow(&["stop"]);
 

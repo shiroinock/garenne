@@ -119,6 +119,9 @@ pub struct Verified {
     /// 変えたファイルのうち、方針に `verify` の無いもの
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncovered: Vec<String>,
+    /// 流しているあいだに worktree が変わったので、記録した commit の結果とは言えない(レビューに渡さない)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
 }
 
 impl Verified {
@@ -585,7 +588,9 @@ impl Flow {
         let steps: Vec<&str> = steps.map(|s| s.id.as_str()).collect();
         let runs = || self.runs.iter().rev().filter(|r| r.head == head && steps.contains(&r.step.as_str()));
         let waived = runs().next().is_some_and(|r| r.result == Some(RunResult::Waived));
-        (runs().find_map(|r| r.verify.as_ref()), waived)
+        // 人が決めた印の手前の、いちばん新しい回だけを見る(あとで飛ばしたなら、古い結果は渡さない)
+        let last = runs().find(|r| r.result != Some(RunResult::Waived));
+        (last.and_then(|r| r.verify.as_ref()).filter(|v| !v.moved), waived)
     }
 
     /// 今の段が、動かして確かめる段か
@@ -1067,6 +1072,25 @@ mod tests {
         w.ev(FlowEvent::Passed { n, result: RunResult::Waived, head: "h".into(), note: None, next });
         assert_eq!((w.f().verified_at("h"), w.f().verified_at("other")), ((None, true), (None, false)));
         assert_eq!(s.f().verified_at("h"), (None, false));
+        // 結果のある回のあとに、同じ commit で飛ばしたら、古い結果は渡さない。途中で変わった回の結果も渡さない
+        let v = |moved| Verified {
+            agent: crate::session::Agent::Claude,
+            model: None,
+            tier: "light".into(),
+            procedures: Vec::new(),
+            checks: Vec::new(),
+            uncovered: Vec::new(),
+            moved,
+        };
+        let mut f = s.f().clone();
+        let last = f.runs.len() - 1;
+        f.runs[last].verify = Some(v(true));
+        assert_eq!(f.verified_at("h").0, None);
+        f.runs[last].verify = Some(v(false));
+        assert!(f.verified_at("h").0.is_some());
+        let skipped = StepRun { n: 99, result: Some(RunResult::Skipped), verify: None, ..f.runs[last].clone() };
+        f.runs.push(skipped);
+        assert_eq!(f.verified_at("h").0, None);
         // 上限に達したあとは、初めから数える
         s.ev(FlowEvent::Retried);
         assert!(s.f().failures.is_empty());

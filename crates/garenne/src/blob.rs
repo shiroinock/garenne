@@ -86,9 +86,12 @@ pub fn put_file(data: &Path, file: &mut std::fs::File, limit: u64) -> Result<(St
     written
 }
 
-/// 中身を写さずに、`to` から見えるようにする(ハードリンク)。書き換えないものにだけ渡す
+/// 中身を `to` から見えるようにする。できれば写さない(ハードリンク)ので、書き換えないものにだけ渡す
 pub fn link(data: &Path, name: &str, to: &Path) -> Result<()> {
-    std::fs::hard_link(path_of(data, name)?, to).with_context(|| format!("成果物を渡せない: {}", to.display()))
+    let from = path_of(data, name)?;
+    // ハードリンクを作れないボリュームでは写す
+    let made = std::fs::hard_link(&from, to).or_else(|_| std::fs::copy(&from, to).map(drop));
+    made.with_context(|| format!("成果物を渡せない: {}", to.display()))
 }
 
 /// 名前の中身を読む(名前と合わなければ断る)

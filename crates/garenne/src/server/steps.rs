@@ -513,21 +513,22 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         (None, Ok(a)) => a,
     };
     let verdict = answer.verdict();
-    let verified = crate::flow::Verified {
+    let mut verified = crate::flow::Verified {
         agent,
         model: who.model,
         tier: tier.name().into(),
         procedures: m.procedures.into_iter().map(|p| p.path).collect(),
         checks: answer.checks,
         uncovered: m.uncovered,
+        moved: false,
     };
     let text = verified_text(&verified, &answer.problems);
     let data = s.core.data_dir.clone();
     let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, text.as_bytes())).await??;
     // 確かめているあいだに中身が変わったなら、どの commit の結果とも言えない
     if let Some(moved) = s.moved(&head).await? {
-        // 結果は出力にだけ残す(この commit の結果として、レビューに渡さないように)
-        return s.unverified(n, moved, Some(output), None).await;
+        verified.moved = true;
+        return s.unverified(n, moved, Some(output), Some(verified)).await;
     }
     let (result, note) = match verdict {
         Verdict::Unusable(why) => return s.unverified(n, why, Some(output), Some(verified)).await,
