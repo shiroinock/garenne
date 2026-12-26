@@ -123,7 +123,13 @@ pub(super) async fn open_questions(core: &Arc<Core>) -> Result<Vec<crate::questi
             let got = pty_list(core, &rec.pty_sock).await;
             live.insert(rec.pty_sock.clone(), got);
         }
-        if !matches!(pty_state(&rec, live[&rec.pty_sock].as_deref()).0, "exited" | "gone") {
+        let ended = match pty_state(&rec, live[&rec.pty_sock].as_deref()).0 {
+            "exited" | "gone" => true,
+            // 持ち手が落ちてソケットのファイルだけが残ったもの(つなげない)は、終わっている
+            "unknown" => UnixStream::connect(&rec.pty_sock).await.is_err(),
+            _ => false,
+        };
+        if !ended {
             out.push(q);
         }
     }

@@ -107,4 +107,15 @@ fn a_question_goes_away_with_its_agent_and_holds_back_the_cleanup() {
     let args = ["ask", "色は", "--choice", "赤", "--choice", "青", "--background", "-"];
     let o = cli_at(&l.core.dir, Some(&desk), &args, Some(&long));
     assert!(String::from_utf8_lossy(&o.stderr).contains("背景が長すぎる"), "{o:?}");
+
+    // 持ち手が落ちて、つなげないソケットだけが残っても、質問は消え、タスクも片付く
+    assert!(ok(&l.cli(&["asks"])).contains(&id));
+    let pid_file = dir.join("pty.pid");
+    let pid: i64 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    std::fs::remove_file(&pid_file).unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    wait_dead(pid);
+    assert!(dir.join("pty.sock").exists());
+    until("持ち手ごと落ちたエージェントの質問が残る", &|| ok(&l.cli(&["asks"])).trim().is_empty());
+    until("タスクが片付かない", &|| task_json(&l, &task)["closed"] == true);
 }
