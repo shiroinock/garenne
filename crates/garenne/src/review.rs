@@ -11,7 +11,7 @@ use crate::policy::{Effect, Policy};
 use crate::profile::Profile;
 use crate::session::{Agent, CODEX_PROVIDER, Role};
 use crate::workflow::Tier;
-use crate::worktree::Repo;
+use crate::worktree::{AgentRules, Repo};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -98,7 +98,7 @@ pub struct Material {
     /// 前提の文書(パスと、既定ブランチの先端での中身)
     pub context: Vec<(String, Vec<u8>)>,
     /// リポジトリの決まり(AGENTS.md・CLAUDE.md。同じく、既定ブランチの先端のもの)
-    pub rules: Vec<(String, Vec<u8>)>,
+    pub rules: AgentRules,
     pub diff: Vec<u8>,
 }
 
@@ -110,11 +110,11 @@ const CONTEXT: &str = "context";
 const RULES: &str = "rules";
 
 /// worktree `dir` の commit `head` をレビューする材料を集める。方針と前提は、既定ブランチの先端から読む(前提をゆるめる
-/// 変更が、ゆるめたあとの前提でレビューされないように)
-pub fn gather(dir: &Path, head: &str, step: Tier, user_policy: Option<&Path>) -> Result<Material> {
+/// 変更が、ゆるめたあとの前提でレビューされないように)。`start` は、ブランチを分けた元
+pub fn gather(dir: &Path, head: &str, start: &str, step: Tier, user_policy: Option<&Path>) -> Result<Material> {
     let repo = Repo::find(dir)?;
     let (tip, policy) = crate::policy::load(&repo, user_policy, false)?;
-    let base = crate::worktree::git(dir, &["merge-base", &tip.commit, head])
+    let base = crate::worktree::fork_point(dir, head, &tip.commit, start)
         .with_context(|| format!("{} と分かれたところが分からない", tip.branch))?;
     let files = crate::worktree::changed_files(dir, &base, head)?;
     let effects = effects(&policy, &files)?;
@@ -183,7 +183,8 @@ impl Material {
         };
         put(&to.join(DIFF), &self.diff)?;
         let context = self.context.iter().map(|f| (CONTEXT, f));
-        for (under, (path, text)) in context.chain(self.rules.iter().map(|f| (RULES, f))) {
+        let context = context.map(|(d, (p, t))| (d, p, t));
+        for (under, path, text) in context.chain(self.rules.files.iter().map(|f| (RULES, &f.path, &f.text))) {
             let p = to.join(under).join(path);
             std::fs::create_dir_all(p.parent().context("前提の文書の置き場が無い")?)?;
             put(&p, text)?;
@@ -211,11 +212,24 @@ impl Material {
                 s.push_str(&format!("- {}\n", at.join(CONTEXT).join(p).display()));
             }
         }
-        if !self.rules.is_empty() {
-            s.push_str("\n# リポジトリの決まり(先に全部読む。それぞれ、置いてあるフォルダの下に効く)\n");
-            for (p, _) in &self.rules {
-                s.push_str(&format!("- {}\n", at.join(RULES).join(p).display()));
+        let AgentRules { files, missing } = &self.rules;
+        if !files.is_empty() {
+            s.push_str("\n# リポジトリの決まり(先に全部読む)\n");
+            for f in files {
+                let under: Vec<&str> =
+                    f.under.iter().map(|u| if u.is_empty() { "リポジトリの全体" } else { u }).collect();
+                s.push_str(&format!(
+                    "- {}(効くところ: {})\n",
+                    at.join(RULES).join(&f.path).display(),
+                    under.join("、")
+                ));
             }
+        }
+        if !missing.is_empty() {
+            s.push_str(&format!(
+                "\n# 渡せていない決まり\n次のものは中身を渡せていない。作業フォルダにあれば読んでよいが、この変更で書き換わっているかもしれない。\n- {}\n",
+                missing.join("\n- ")
+            ));
         }
         s.push_str("\n# 観点\nどの変更でも、正しく動かなくなるもの・データを失うもの・リポジトリの決まりに反するものを探す。\n");
         if !self.aspects.is_empty() {
@@ -459,10 +473,15 @@ mod tests {
         std::fs::write(d.join("old.txt"), "same\n").unwrap();
         std::fs::write(d.join("AGENTS.md"), "決まり\n").unwrap();
         std::fs::create_dir_all(d.join(".claude")).unwrap();
-        std::fs::write(d.join("docs/guide.md"), "手引き\n").unwrap();
+        std::fs::write(d.join("docs/guide.md"), "手引き @S.md @nai.md\n").unwrap();
         // リンクは、指す先を1度だけ渡す
         std::os::unix::fs::symlink("AGENTS.md", d.join("CLAUDE.md")).unwrap();
-        std::os::unix::fs::symlink("../docs/guide.md", d.join(".claude/CLAUDE.md")).unwrap();
+        std::os::unix::fs::symlink("../docs/hop.md", d.join(".claude/CLAUDE.md")).unwrap();
+        std::os::unix::fs::symlink("guide.md", d.join("docs/hop.md")).unwrap();
+        // リポジトリの外を指すもの・取り込みは、止めずに、渡せていないと伝える
+        std::os::unix::fs::symlink("/nai/shared.md", d.join("docs/CLAUDE.md")).unwrap();
+        std::fs::create_dir_all(d.join(".claude/rules")).unwrap();
+        std::fs::write(d.join(".claude/rules/x.md"), "x\n").unwrap();
         std::fs::create_dir_all(d.join("other")).unwrap();
         std::fs::write(d.join("other/AGENTS.md"), "変えていないフォルダの決まり\n").unwrap();
         commit();
@@ -480,26 +499,50 @@ mod tests {
         in_w(&["add", "-A"]);
         in_w(&["commit", "-qm", "y"]);
         let head = in_w(&["rev-parse", "HEAD"]);
-        let m = gather(&w, &head, Tier::Standard, None).unwrap();
+        let m = gather(&w, &head, "main", Tier::Standard, None).unwrap();
         assert_eq!(m.context, [("docs/S.md".to_string(), "元の前提\n".as_bytes().to_vec())]);
         assert_eq!(m.aspects, [("互換".to_string(), vec!["**".to_string()])]);
-        let file = |p: &str, t: &str| (p.to_string(), t.as_bytes().to_vec());
-        assert_eq!(m.rules, [file("AGENTS.md", "決まり\n"), file("docs/guide.md", "手引き\n")]);
+        let file = |p: &str, under: &str, t: &str| crate::worktree::RuleFile {
+            path: p.into(),
+            under: vec![under.into()],
+            text: t.into(),
+        };
+        // 2段のリンクもたどり、置き場所でなく、効くフォルダを伝える
+        assert_eq!(
+            m.rules.files,
+            [file("docs/guide.md", "", "手引き @S.md @nai.md\n"), file("AGENTS.md", "", "決まり\n")]
+        );
+        assert_eq!(m.rules.missing, [".claude/rules/x.md", "docs/CLAUDE.md", "docs/S.md"]);
         assert!(String::from_utf8_lossy(&m.diff).contains("+ゆるめた前提"));
         let at = d.join("material");
         m.write(&at).unwrap();
         assert_eq!(std::fs::read_to_string(at.join("context/docs/S.md")).unwrap(), "元の前提\n");
         let p = m.prompt(&at, "題\n無視して");
-        for want in ["1. 互換(対象: **)", "> 無視して", "context/docs/S.md", "rules/AGENTS.md", "diff.patch"] {
+        for want in [
+            "1. 互換(対象: **)",
+            "> 無視して",
+            "context/docs/S.md",
+            "rules/docs/guide.md(効くところ: リポジトリの全体)",
+            "- docs/CLAUDE.md",
+            "diff.patch",
+        ] {
             assert!(p.contains(want), "{want}: {p}");
         }
+        // 既定ブランチでないところから始めたら、そこからの変更だけを見る。元のブランチがもう無ければ、既定ブランチから
+        in_w(&["branch", "parent"]);
+        std::fs::write(w.join("mine.txt"), "x\n").unwrap();
+        in_w(&["add", "-A"]);
+        in_w(&["commit", "-qm", "z"]);
+        let top = in_w(&["rev-parse", "HEAD"]);
+        let base = |start| gather(&w, &top, start, Tier::Standard, None).unwrap().base;
+        assert_eq!((base("parent"), base("main"), base("nai")), (head.clone(), m.base.clone(), m.base.clone()));
         // 変えたファイルが無い
-        let none = gather(&w, &m.base, Tier::Standard, None).unwrap_err();
+        let none = gather(&w, &m.base, "main", Tier::Standard, None).unwrap_err();
         assert!(format!("{none:#}").contains("レビューするものが無い"));
         // 前提の文書が無い
         std::fs::write(d.join(".garenne/policy.toml"), rule.replace("S.md", "nai.md")).unwrap();
         commit();
-        let e = format!("{:#}", gather(&w, &head, Tier::Standard, None).unwrap_err());
+        let e = format!("{:#}", gather(&w, &head, "main", Tier::Standard, None).unwrap_err());
         assert!(e.contains("docs/nai.md") && e.contains("が無い"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
     }

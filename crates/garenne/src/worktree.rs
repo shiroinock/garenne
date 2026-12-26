@@ -61,9 +61,25 @@ pub fn diff(dir: &Path, base: &str, head: &str) -> Result<Vec<u8>> {
     run_bytes(cmd, "git diff", None)
 }
 
-/// `commit` にある、`files` のどれかに効く、エージェント向けの決まりのファイル(根からの相対パスと中身)。リンクなら、
-/// 同じ commit の中の、指す先のものを返す
-pub fn agent_rules(dir: &Path, commit: &str, files: &[std::ffi::OsString]) -> Result<Vec<(String, Vec<u8>)>> {
+/// エージェント向けの決まり(AGENTS.md・CLAUDE.md)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentRules {
+    pub files: Vec<RuleFile>,
+    /// 見つけたが、中身を渡せないもの(たどれないリンク・`@` で取り込むファイル・`.claude/rules/`)
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleFile {
+    /// 中身のあるファイル(根からの相対。リンクなら、指す先)
+    pub path: String,
+    /// 効くフォルダ(根からの相対。空なら、リポジトリの全体)
+    pub under: Vec<String>,
+    pub text: Vec<u8>,
+}
+
+/// `commit` にある決まりのうち、`files` のどれかに効くもの。リンクは、同じ commit の中でたどる
+pub fn agent_rules(dir: &Path, commit: &str, files: &[std::ffi::OsString]) -> Result<AgentRules> {
     let tree = git_bytes(dir, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
     let tree = String::from_utf8_lossy(&tree);
     // <mode> <type> <id>\t<path>
@@ -76,34 +92,73 @@ pub fn agent_rules(dir: &Path, commit: &str, files: &[std::ffi::OsString]) -> Re
         })
         .collect();
     let blob = |id: &str| git_bytes(dir, &["cat-file", "blob", id]);
-    let mut all = std::collections::BTreeMap::new();
-    for (path, (mode, id)) in &entries {
+    let applies = |d: &Path| files.iter().any(|f| Path::new(f).starts_with(d));
+    let mut out = AgentRules::default();
+    for path in entries.keys() {
         let p = Path::new(path);
+        let parent = p.parent().unwrap_or(Path::new(""));
+        if let Some((d, _)) = format!("/{path}").split_once("/.claude/rules/") {
+            if applies(Path::new(d.trim_start_matches('/'))) {
+                out.missing.push(path.to_string());
+            }
+            continue;
+        }
         if !p.file_name().is_some_and(|n| n == "AGENTS.md" || n == "CLAUDE.md") {
             continue;
         }
         // `.claude/CLAUDE.md` は、その1つ上のフォルダに効く
-        let under = p.parent().and_then(|d| if d.ends_with(".claude") { d.parent() } else { Some(d) });
-        if !under.is_some_and(|d| files.iter().any(|f| Path::new(f).starts_with(d))) {
+        let under = if parent.ends_with(".claude") { parent.parent().unwrap_or(parent) } else { parent };
+        if !applies(under) {
             continue;
         }
-        let (mut path, mut mode, mut id) = (path.to_string(), *mode, *id);
-        if mode == "120000" {
-            let to = String::from_utf8_lossy(&blob(id)?).into_owned();
-            let to = inside(p.parent().unwrap_or(Path::new("")), &to);
-            let Some((to, (m, i))) = to.and_then(|t| entries.get(t.as_str()).map(|e| (t, *e))) else {
-                bail!("{path} のリンクの先を、リポジトリの中に見つけられない");
-            };
-            (path, mode, id) = (to, m, i);
+        let mut at = Some(path.to_string());
+        let mut found = None;
+        for _ in 0..8 {
+            let Some((a, (mode, id))) = at.take().and_then(|a| entries.get(a.as_str()).map(|e| (a, *e))) else { break };
+            match mode {
+                "120000" => {
+                    let to = String::from_utf8_lossy(&blob(id)?).into_owned();
+                    at = inside(Path::new(&a).parent().unwrap_or(Path::new("")), &to);
+                }
+                "100644" | "100755" => {
+                    found = Some((a, id));
+                    break;
+                }
+                _ => break,
+            }
         }
-        if !matches!(mode, "100644" | "100755") {
-            bail!("{path} が、ふつうのファイルでない");
-        }
-        if let std::collections::btree_map::Entry::Vacant(e) = all.entry(path) {
-            e.insert(blob(id)?);
+        let Some((real, id)) = found else {
+            out.missing.push(path.to_string());
+            continue;
+        };
+        let under = under.to_string_lossy().into_owned();
+        match out.files.iter_mut().find(|f| f.path == real) {
+            Some(f) if f.under.contains(&under) => {}
+            Some(f) => f.under.push(under),
+            None => out.files.push(RuleFile { path: real, under: vec![under], text: blob(id)? }),
         }
     }
-    Ok(all.into_iter().collect())
+    // `@` の取り込みは、たどらずに名前だけを出す
+    for f in &out.files {
+        let from = Path::new(&f.path).parent().unwrap_or(Path::new(""));
+        for word in String::from_utf8_lossy(&f.text).split_whitespace().filter_map(|w| w.strip_prefix('@')) {
+            let Some(to) = inside(from, word).filter(|t| entries.contains_key(t.as_str())) else { continue };
+            if !out.missing.contains(&to) && !out.files.iter().any(|f| f.path == to) {
+                out.missing.push(to);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `head` の変更を比べる元の commit:既定ブランチの先端 `tip` か、始めた元 `start` と分かれたところの、`head` に近い方。
+/// `start` がもう無ければ `tip` だけを見る
+pub fn fork_point(dir: &Path, head: &str, tip: &str, start: &str) -> Result<String> {
+    let base = git(dir, &["merge-base", tip, head])?;
+    // 既定ブランチでないところから始めたなら、そのブランチの変更は含めない
+    let Ok(own) = git(dir, &["merge-base", start, head]) else { return Ok(base) };
+    let nearer = own != head && git(dir, &["merge-base", "--is-ancestor", &base, &own]).is_ok();
+    Ok(if nearer { own } else { base })
 }
 
 /// フォルダ `dir`(根からの相対)から見た `to` を、根からの相対にする。根の外に出るなら None
