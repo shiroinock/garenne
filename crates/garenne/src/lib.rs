@@ -14,6 +14,7 @@ pub mod codex;
 pub mod flow;
 pub mod gate;
 pub mod github;
+pub mod merge;
 pub mod policy;
 mod process;
 pub mod profile;
@@ -146,6 +147,31 @@ pub fn visible_output(out: &[u8]) -> String {
         }
     }
     visible(&(plain + rest))
+}
+
+/// 使い終われば消える、自分だけが読めるファイル
+pub(crate) struct PrivateFile(PathBuf);
+
+impl PrivateFile {
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) fn private_file(text: &str) -> anyhow::Result<PrivateFile> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let p = std::env::temp_dir().join(format!("garenne-{}", process::new_mark()?));
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p)?;
+    let file = PrivateFile(p);
+    f.write_all(text.as_bytes())?;
+    Ok(file)
 }
 
 #[cfg(test)]

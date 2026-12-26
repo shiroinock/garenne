@@ -43,6 +43,8 @@ pub enum Builtin {
     OpenPr,
     /// PR をマージする(すぐ前の関門を通った head だけ)
     Merge,
+    /// 採用しなかった小さい指摘を、設定で名指しした issue に残す
+    Nits,
 }
 
 /// レビューの上限に達したときの扱い
@@ -101,6 +103,13 @@ pub struct Step {
     /// 人に見せる名前。書いていなければ ID を見せる
     pub label: Option<String>,
     pub kind: StepKind,
+}
+
+impl Step {
+    /// 関門かマージの段か(人が、済んだことにはできない)
+    pub fn guards(&self) -> bool {
+        matches!(self.kind, StepKind::Gate { .. } | StepKind::Script { script: Script::Builtin(Builtin::Merge), .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -611,6 +620,7 @@ impl std::fmt::Display for StepKind {
                     Script::Builtin(Builtin::Checks) => write!(f, "方針の検査を流す")?,
                     Script::Builtin(Builtin::OpenPr) => write!(f, "PR を作る")?,
                     Script::Builtin(Builtin::Merge) => write!(f, "PR をマージする")?,
+                    Script::Builtin(Builtin::Nits) => write!(f, "採用しなかった小さい指摘を issue に残す")?,
                     Script::Run(argv) => write!(f, "コマンド {argv:?}")?,
                 }
                 back(f, b)
@@ -669,7 +679,7 @@ mod tests {
     fn change_stops_after_three_reviews() {
         let wf = parse(BUNDLED[0].1).unwrap();
         let ids: Vec<&str> = wf.steps.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["implement", "checks", "verify", "second-eye", "review", "open-pr", "gate", "merge"]);
+        assert_eq!(ids, ["implement", "checks", "verify", "second-eye", "review", "open-pr", "gate", "merge", "nits"]);
         assert!(matches!(wf.steps[4].kind, StepKind::Review { max_rounds: 3, on_limit: OnLimit::Ask, .. }));
     }
 
