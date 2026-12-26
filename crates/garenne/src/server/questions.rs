@@ -45,7 +45,7 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             let task =
                 with_tasks(core, move |t| Ok(t.of_session(&me2).map(|t| (t.id.clone(), t.title.clone())))).await?;
             let q = with_questions(core, move |q| q.add(&me, task, &question, background, &choices)).await?;
-            // 窓口は、知らせが届いても起こされないので、そう伝えられるよう役も返す
+            // 窓口は、画面で答えたときのほかは起こされないので、そう伝えられるよう役も返す
             Ok(Response { asks: Some(vec![q.ask()]), role: rec.role, ..ok() })
         }
         Op::Withdraw { ask } => {
@@ -92,7 +92,9 @@ pub(super) async fn tell_askers(core: &Arc<Core>) {
         let upto = if a.by.as_ref() == Some(&to) {
             0
         } else {
-            match core_notify_as(core, crate::HUMAN, to.clone(), crate::proto::Kind::Info, q.notice(&a)).await {
+            let on_screen = a.screen.then(|| q.id.clone());
+            let kind = crate::proto::Kind::Info;
+            match core_notify_as(core, crate::HUMAN, to.clone(), kind, q.notice(&a), on_screen).await {
                 Ok(st) => st.map_or(0, |s| s.arrived),
                 Err(e) => {
                     eprintln!("garenne: {} の答えを {to} に知らせられない: {e:#}", q.id);
