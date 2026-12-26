@@ -16,10 +16,10 @@ enum PaneContent: Codable, Hashable {
     /// ファイルのビューワー
     case viewer(ViewerPlace)
 
-    var title: String {
+    @MainActor var title: String {
         switch self {
         case .shell: "シェル"
-        case .session(let id): id
+        case .session(let id): SessionsModel.shared.name(of: id)
         case .viewer(let p): ((p.file ?? p.root) as NSString).lastPathComponent
         }
     }
@@ -793,7 +793,7 @@ struct PaneView: View {
             case .viewer:
                 TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
             case .session(let id):
-                NoticeBanner(notices: model.notices[id] ?? []).id(id)
+                NoticeBanner(notices: model.notices[id] ?? [], model: model).id(id)
                 if model.attached.contains(id) {
                     TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
                         .padding(PaneFrame.inset)
@@ -803,7 +803,8 @@ struct PaneView: View {
                     let s = model.sessions.first { $0.id == id }
                     VStack(spacing: 6) {
                         // 一覧に載るまでは、つながずに待つ(立てた直後に終わったものに、つないでしまわないように)
-                        Text(s.map { "\($0.id) は動いていない(\($0.state))" } ?? "\(id) を待っている").font(.headline)
+                        Text(s == nil ? "\(model.fullName(of: id)) が立つのを待っている" : "\(model.fullName(of: id)) は動いていない(\(s?.state ?? "-"))").font(.headline)
+                            .help(id)
                         Text(s == nil
                             ? "一覧に現れなければ、もう無いセッション。⌘W でペインを閉じる"
                             : "済んでいない知らせは上に出る。止めたものは、右クリックで一覧から外せる")
@@ -975,6 +976,10 @@ enum SelfTest {
             asks()
             return
         }
+        if mode == "flow" {
+            flow()
+            return
+        }
         if mode == "viewer" {
             viewer()
             return
@@ -1081,6 +1086,78 @@ extension SelfTest {
             step(17) { if let k = ws.detached.last { ws.attach(k) } }
             step(18) { report("ended"); log("SELFTEST done") }
         }
+    }
+
+    /// 工程の並びの試し(GARENNE_SELFTEST=flow)。見本のタスクを画面の写しにだけ入れ(本体には作らない)、手前のペインを1つずつ
+    /// 替えて、広い窓と狭い窓を GARENNE_SELFTEST_SHOTS に撮る。終わりに ⌘P の一覧も撮る
+    static func flow() {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
+        let model = SessionsModel.shared, ws = Workspace.shared
+        let all = [("implement", "実装"), ("checks", "テスト"), ("verify", "実機チェック"), ("second-eye", "別の目のレビュー"),
+                   ("review", "レビュー"), ("open-pr", "PR を出す"), ("gate", "関門"), ("merge", "マージ")]
+        func flow(_ now: Int, _ state: FlowState, visit: UInt32 = 1, marks: [Int: StepState] = [:]) -> FlowView {
+            FlowView(name: "change", state: state, step: all[now].0, steps: all.enumerated().map { i, s in
+                StepView(id: s.0, name: s.1, state: i == now ? .current : i > now ? .later : marks[i] ?? .passed)
+            }, visit: visit)
+        }
+        let samples: [(String, String, FlowView?, PrsView?)] = [
+            ("middle", "ファイルのビューワー", flow(3, .command), nil),
+            ("again", "レビューの段に、動かして確かめた結果と証拠を渡す", flow(0, .agent, visit: 2), nil),
+            ("asking", "答え待ちの画面を直す", flow(4, .asking, visit: 3), nil),
+            ("skipped", "依存の更新", flow(6, .command, marks: [2: .skipped, 4: .waived]), nil),
+            ("prs", "段 3 の残りを片付ける", nil, PrsView(merged: 3, open: ["レビューの段に証拠を渡す", "手順を書く"], total: 7)),
+            ("prs-asking", "とても長い題の付いた、ワークフローを使わないタスク", nil, PrsView(merged: 3, open: [], total: 7)),
+        ]
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            // asyncAfter は、長い待ちを1割までずらすことがあり、手順どうしが固まるので使わない
+            Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
+        }
+        func shot(_ name: String) {
+            guard let w = NSApp.windows.first(where: \.isVisible) else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
+            try? p.run()
+            p.waitUntilExit()
+            log("SELFTEST shot \(name) \(w.frame.size)")
+        }
+        func size(_ width: CGFloat) {
+            guard let w = NSApp.windows.first(where: \.isVisible) else { return }
+            w.setFrame(NSRect(x: 60, y: 120, width: width, height: 460), display: true)
+        }
+        step(3) {
+            model.sessions = samples.map {
+                SessionView(agent: .claude, cwd: "/", id: "claude-\($0.0)", pty: "-", ptySock: "-", role: .lead, startedMs: 0, state: "running")
+            }
+            // タスクの外に、同じ役・同じエージェントのもの(フォルダが違うもの・同じもの)と、役の無いもの
+            model.sessions += [("/work/garenne", 0), ("/work/lievre", 0), ("/work/lievre", 3_600_000)].enumerated().map { i, s in
+                SessionView(agent: .codex, cwd: s.0, id: "codex-out\(i)", pty: "-", ptySock: "-", role: .implement, startedMs: UInt64(s.1), state: "running")
+            } + [SessionView(agent: .claude, cwd: "/work", id: "claude-desk", pty: "-", ptySock: "-", role: .desk, startedMs: 0, state: "running"),
+                 SessionView(agent: .claude, cwd: "/work", id: "claude-none", pty: "-", ptySock: "-", startedMs: 0, state: "gone")]
+            model.tasks = samples.map {
+                TaskView(flow: $0.2, id: "t-\($0.0)", lead: "claude-\($0.0)", prs: $0.3, sessions: ["claude-\($0.0)"], title: $0.1)
+            }
+            model.tasks[0].sessions.append("codex-out2")
+            for s in model.sessions { log("SELFTEST name \(s.id) = \(model.name(of: s.id))") }
+            log("SELFTEST name \(["codex-zzz", "human", "garenne:task", "impl-a"].map { model.name(of: $0) })")
+            model.asks = samples.filter { $0.0.hasSuffix("asking") }.map {
+                Ask(choices: [], human: true, id: "q-\($0.0)", question: "レビューが上限に達した", task: "t-\($0.0)", title: "答え待ちの画面を直す")
+            }
+        }
+        var t = 3.5
+        for (width, label) in [(1500.0, "wide"), (1000.0, "mid"), (440.0, "narrow")] {
+            step(t) { size(width); ws.rename(ws.space.id, "とても長い名前のワークスペース") }
+            for s in samples {
+                step(t + 0.2) { ws.open(.session("claude-\(s.0)")) }
+                step(t + 1) { shot("\(label)-\(s.0)") }
+                t += 1.1
+            }
+        }
+        step(t) { size(1000); SwitcherState.shared.open() }
+        step(t + 0.9) { shot("switcher"); SwitcherState.shared.query = "タスクの外 codex" ; SwitcherState.shared.query = "codex" }
+        step(t + 1.5) { shot("switcher-codex"); SwitcherState.shared.close(); ws.showShell() }
+        step(t + 1.8) { size(440) }
+        step(t + 2.6) { shot("shell"); log("SELFTEST done") }
     }
 
     /// ビューワーの試し(GARENNE_SELFTEST=viewer)。見るファイルは GARENNE_SELFTEST_FILES のフォルダに先に置く。手前のシェルを

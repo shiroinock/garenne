@@ -294,7 +294,7 @@ final class SessionsModel: ObservableObject {
     /// (持ち手に二重につながないように)
     func show(_ s: SessionView) {
         if s.isPane {
-            if !Workspace.shared.showShell(pty: s.pty) { error = "\(s.id) のシェルのペインはもう閉じている" }
+            if !Workspace.shared.showShell(pty: s.pty) { error = "\(fullName(of: s.id)) のシェルのペインはもう閉じている" }
         } else {
             Workspace.shared.open(.session(s.id))
         }
@@ -401,14 +401,66 @@ final class SessionsModel: ObservableObject {
     }
 }
 
+/// 人に見せるセッションの名前。ID は人には見分けがつかないので出さず、役とエージェントで示す(ID は、ポインタを置いたときの
+/// 説明と、右クリックの「ID をコピー」に残す)
+extension SessionView {
+    /// 人に見せる役。終わると役が外れるので、終わったものは外れた役で示す
+    var shownRole: Role? { role ?? (isEnded ? lastRole : nil) }
+
+    var name: String {
+        [shownRole.map(RoleName.label), Self.label(agent)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func label(_ agent: Agent) -> String {
+        switch agent {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        }
+    }
+}
+
+extension SessionsModel {
+    /// そのセッションの名前。同じタスクの中か、タスクの外どうしで同じ名前のものが並ぶときは、作業フォルダの名前も、それも
+    /// 同じなら立てた時刻も添える
+    func name(of id: String) -> String {
+        // 終わって一覧から外れたもの(知らせの送り手など)も、本体の記録が残っているあいだは、役まで分かる
+        guard let s = sessions.first(where: { $0.id == id }) ?? all.first(where: { $0.id == id }) else {
+            // 一覧に無い(知らせの送り手など)。本体が決めた ID は、頭がエージェントの名前。ほかは、人が決めた ID なのでそのまま出す
+            if id == "human" { return "人" }
+            if id.hasPrefix("garenne:") { return "garenne" }
+            return id.split(separator: "-").first.flatMap { Agent(rawValue: String($0)) }.map(SessionView.label) ?? id
+        }
+        let task = openTask(of: id)?.id
+        let same = sessions.filter { $0.id != id && $0.name == s.name && openTask(of: $0.id)?.id == task }
+        guard !same.isEmpty else { return s.name }
+        let folder = (s.cwd as NSString).lastPathComponent
+        let twins = same.contains { ($0.cwd as NSString).lastPathComponent == folder }
+        let started = Date(timeIntervalSince1970: Double(s.startedMs) / 1000).formatted(date: .numeric, time: .standard)
+        return "\(s.name)(\(folder)\(twins ? "、\(started) に開始" : ""))"
+    }
+
+    /// タスクの題も添えた名前(どのタスクのものかが、まわりから分からないところで使う)
+    func fullName(of id: String) -> String {
+        name(of: id) + (openTask(of: id).map { "「\($0.title)」" } ?? "")
+    }
+
+    /// そのセッションの入っている、開いているタスク
+    func openTask(of id: String) -> TaskView? {
+        tasks.first { !($0.closed ?? false) && $0.sessions.contains(id) }
+    }
+}
+
 struct SessionRow: View {
     let session: SessionView
+    let name: String
+    /// どのタスクのものか(タスクの下に並べないところで添える)
+    var task: String?
 
     var body: some View {
         HStack {
             Circle().fill(color).frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
-                Text(session.id).font(.body.monospaced())
+                Text(name).font(.body.weight(.medium)).lineLimit(1)
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 // エージェントの状態の説明は、ポインタを置かなくても見えるよう、行に出す
                 if let a = ActivityBadge(activity: session.activity) {
@@ -416,11 +468,6 @@ struct SessionRow: View {
                 }
             }
             Spacer()
-            if let r = session.role {
-                Text(RoleName.label(r)).font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().strokeBorder(.secondary.opacity(0.6)))
-                    .help("役")
-            }
             if let a = ActivityBadge(activity: session.activity) {
                 a
             }
@@ -433,6 +480,7 @@ struct SessionRow: View {
                     .help("済んでいない知らせ")
             }
         }
+        .help("\(name)\n\(session.id)\n\(session.cwd)")
     }
 
     private var color: Color {
@@ -445,7 +493,7 @@ struct SessionRow: View {
 
     private var subtitle: String {
         let state = session.state == "exited" ? "exited(\(session.exit.map(String.init) ?? "?"))" : session.state
-        return "\(session.agent.rawValue) · \(state) · \(session.cwd)"
+        return [task, state, session.cwd].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -521,6 +569,7 @@ struct ActivityBadge: View {
 /// 選んだセッションの済んでいない知らせ。済ませるのはエージェント(`garenne inbox`)なので、ここでは見せるだけ
 struct NoticeBanner: View {
     let notices: [Notice]
+    @ObservedObject var model: SessionsModel
     @State private var open = false
 
     var body: some View {
@@ -538,7 +587,8 @@ struct NoticeBanner: View {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(notices) { n in
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("#\(n.seq) \(n.from) から(\(n.kind.rawValue))").font(.caption).foregroundStyle(.secondary)
+                                    Text("#\(n.seq) \(model.fullName(of: n.from)) から(\(n.kind.rawValue))").font(.caption).foregroundStyle(.secondary)
+                                        .help(n.from)
                                     Text(n.body).font(.callout).textSelection(.enabled)
                                 }
                             }
