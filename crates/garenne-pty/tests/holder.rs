@@ -183,6 +183,8 @@ fn attaching_at_the_same_size_redraws() {
     let pty = native_pty_system().openpty(size).unwrap();
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_garenne-pty"));
     cmd.args(["attach", &id]);
+    // 既定はホームで、Nix のビルドの中には無い
+    cmd.cwd("/");
     cmd.env("GARENNE_PTY_SOCK", &h.sock);
     let mut child = pty.slave.spawn_command(cmd).unwrap();
     let mut out = pty.master.try_clone_reader().unwrap();
