@@ -171,6 +171,22 @@ impl Store {
         Ok((out, self.status(session)?))
     }
 
+    /// 最近の知らせと、済んだか。新しいものから `limit` 件まで。本文の合計が `max_bytes` を超えるところで止める(1件目は
+    /// いつも返す)。済んだことにはしない
+    pub fn recent(&mut self, session: &str, limit: usize, max_bytes: usize) -> Result<Vec<(Notice, bool)>> {
+        let b = self.inbox(session)?;
+        let mut left = max_bytes;
+        let mut out = Vec::new();
+        for n in b.notices.iter().rev().take(limit) {
+            if n.body.len() > left && !out.is_empty() {
+                break;
+            }
+            left = left.saturating_sub(n.body.len());
+            out.push((n.clone(), n.seq < b.read || b.given.contains(&n.seq)));
+        }
+        Ok(out)
+    }
+
     /// 済んでいない知らせを返し、返した最後までを済んだとする
     pub fn take_unread(&mut self, session: &str) -> Result<(Vec<Notice>, Status)> {
         let b = self.inbox(session)?;
@@ -391,6 +407,28 @@ fn load(path: PathBuf) -> Result<Inbox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_keeps_read_ones_and_stops_at_the_limits() {
+        let dir = std::env::temp_dir().join(format!("garenne-recent-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::new(dir.clone()).unwrap();
+        for i in 0..4 {
+            s.notify("desk", "lead", Kind::Report, format!("{i}{}", "x".repeat(9)), None).unwrap();
+        }
+        s.ack("desk", 2).unwrap();
+        let got = |s: &mut Store, limit, bytes| -> Vec<(u64, bool)> {
+            s.recent("desk", limit, bytes).unwrap().iter().map(|(n, read)| (n.seq, *read)).collect()
+        };
+        assert_eq!(got(&mut s, 10, 1000), [(3, false), (2, false), (1, true), (0, true)]);
+        assert_eq!(got(&mut s, 3, 1000), [(3, false), (2, false), (1, true)]);
+        assert_eq!(got(&mut s, 10, 25), [(3, false), (2, false)]);
+        // 1件だけで上限を超えても、その1件は返す
+        assert_eq!(got(&mut s, 10, 1), [(3, false)]);
+        // 見ても、済んだことにはならない
+        assert_eq!(s.status("desk").unwrap().read, 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn an_answer_is_handed_over_once_and_stays_unread() {

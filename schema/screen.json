@@ -277,6 +277,77 @@
       ],
       "type": "object"
     },
+    "RecentNotice": {
+      "description": "人に見せる知らせ。送り手が一覧から外れたあとも誰からかが分かるように、本体の記録から添える",
+      "properties": {
+        "at_ms": {
+          "description": "届いた時刻(UNIX のミリ秒)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "body": {
+          "type": "string"
+        },
+        "cwd": {
+          "description": "送り手の作業フォルダ",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "送り手のセッションの ID。人なら \"human\"",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "read": {
+          "description": "宛て先が読んだ(中身を渡し終えたものも)",
+          "type": "boolean"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Role"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "送り手の役(終わって外れたなら、外れた役)"
+        },
+        "seq": {
+          "description": "宛て先ごとの通し番号(0 から)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "task": {
+          "description": "送り手のタスクと、その題(終わったタスクも)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "seq",
+        "from",
+        "kind",
+        "body",
+        "at_ms",
+        "read"
+      ],
+      "type": "object"
+    },
     "Reply": {
       "properties": {
         "describe": {
@@ -313,6 +384,16 @@
         },
         "ok": {
           "type": "boolean"
+        },
+        "recent": {
+          "description": "recent の答え(新しいものから)",
+          "items": {
+            "$ref": "#/$defs/RecentNotice"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "role": {
           "anyOf": [
@@ -584,6 +665,29 @@
           "required": [
             "op",
             "session"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`session` 宛ての最近の知らせを、済んだものも含めて、新しいものから `limit` 件まで返す(本文が長ければ、それより\n少ないことがある)。済んだことにはしない",
+          "properties": {
+            "limit": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "recent",
+              "type": "string"
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "session",
+            "limit"
           ],
           "type": "object"
         },

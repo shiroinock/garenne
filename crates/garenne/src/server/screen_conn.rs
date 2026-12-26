@@ -58,6 +58,10 @@ pub(super) const SCREEN_REFRESH: Duration = Duration::from_secs(5);
 enum Ask {
     /// CLI の口と同じもの
     Op(Op),
+    Recent {
+        session: String,
+        limit: u32,
+    },
     Answer {
         ask: String,
         choice: String,
@@ -150,6 +154,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Stop { session } => Ask::Op(Op::Stop { id: session }),
             ScreenOp::SetRole { session, role } => Ask::Op(Op::SetRole { id: session, role, relaunch: false }),
             ScreenOp::Peek { session } => Ask::Op(Op::Peek { session }),
+            ScreenOp::Recent { session, limit } => Ask::Recent { session, limit },
             ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
         };
         // 終わろうとしていれば断る。数えてから見る
@@ -162,7 +167,12 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         let (core, tx) = (core.clone(), tx.clone());
         tokio::spawn(async move {
             let _busy = busy;
+            let mut list = None;
             let res = match ask {
+                Ask::Recent { session, limit } => recent(&core, session, limit).await.map(|r| {
+                    list = Some(r);
+                    Response { ok: true, ..Default::default() }
+                }),
                 Ask::Answer { ask, choice, text, note } => answer_on_screen(&core, ask, choice, text, note)
                     .await
                     .map(|()| Response { ok: true, ..Default::default() }),
@@ -184,6 +194,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     role: r.role,
                     unassigned: r.unassigned,
                     notices: r.notices,
+                    recent: list,
                     ..Default::default()
                 },
                 Ok(r) => Reply::err(id, r.error.unwrap_or_default()),
@@ -196,6 +207,38 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         s.abort();
     }
     res
+}
+
+/// 最近の知らせの、返す数と本文の合計の上限(1行の JSON で返すので、大きくなりすぎないように)
+const RECENT_MAX: usize = 200;
+const RECENT_BYTES: usize = 512 * 1024;
+
+/// `session` 宛ての最近の知らせに、送り手の役とタスクを添える
+async fn recent(core: &Arc<Core>, session: String, limit: u32) -> Result<Vec<crate::screen::RecentNotice>> {
+    let c = core.clone();
+    let got =
+        tokio::task::spawn_blocking(move || c.lock().recent(&session, (limit as usize).min(RECENT_MAX), RECENT_BYTES));
+    let mut out: Vec<_> = {
+        let got = got.await??;
+        let sessions = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let of = |(notice, read): (proto::Notice, bool)| {
+            let r = sessions.get(&notice.from);
+            let role = r.as_ref().and_then(|r| r.role.or(r.last_role));
+            let cwd = r.as_ref().map(|r| r.cwd.clone());
+            crate::screen::RecentNotice { notice, read, role, cwd, task: None, title: None }
+        };
+        got.into_iter().map(of).collect()
+    };
+    with_tasks(core, move |t| {
+        for n in &mut out {
+            // 続きのタスクを受けたセッションは、開いているほうのタスクで示す
+            let mine =
+                t.all().filter(|t| t.sessions.contains(&n.notice.from)).max_by_key(|t| (!t.closed, t.created_ms));
+            (n.task, n.title) = mine.map(|t| (t.id.clone(), t.title.clone())).unzip();
+        }
+        Ok(out)
+    })
+    .await
 }
 
 /// 画面に一覧を流し続ける。最初は今の一覧で、あとは変わったと知らされるたびに作り直し、前に流したものと違えば流す

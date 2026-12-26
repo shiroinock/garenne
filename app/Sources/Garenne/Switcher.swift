@@ -32,6 +32,8 @@ final class SwitcherState: ObservableObject {
         guard !isOpen else { return }
         WaitingState.shared.isOpen = false
         OverviewState.shared.close()
+        // 残すと、こちらを閉じたあとの esc が、一覧でなく後ろのエージェントに届く
+        InboxState.shared.close()
         isOpen = true
         Self.releaseKeys()
     }
