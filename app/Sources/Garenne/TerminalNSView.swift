@@ -28,6 +28,9 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     /// キーの受け手になったとき(クリックされた、など)。手前のペインを合わせるのに使う
     var onFocus: (() -> Void)?
 
+    /// ファイルへのリンクが ⌘クリックされたとき(引数は、パスか file:// のまま)
+    var onOpenFile: ((String) -> Void)?
+
     func closeRequested() {
         if let onClose { onClose() } else { window?.close() }
     }
