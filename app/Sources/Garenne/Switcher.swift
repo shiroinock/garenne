@@ -15,9 +15,13 @@ final class SwitcherState: ObservableObject {
 
     func toggle() { isOpen ? close() : open() }
 
+    /// 窓に重ねた画面(切り替えの画面か、ワークスペースの一覧)がキーを受けているか。そのあいだ、ペインは受け手を取らない
+    static var takesKeys: Bool { shared.isOpen || OverviewState.shared.isOpen }
+
     func open() {
         guard !isOpen else { return }
         WaitingState.shared.isOpen = false
+        OverviewState.shared.close()
         isOpen = true
         // 検索欄に受け手が移るまでの合間に打った字が、下のターミナルやビューワーに入らないよう、先に外す
         // (アプリが手前に無いあいだは keyWindow が空なので、ターミナルが受け手の窓を探す)
@@ -31,6 +35,7 @@ final class SwitcherState: ObservableObject {
     /// 下のターミナルに移ったのに画面が残るので)。画面の外で起きたこと(裏のシェルが終わった、など)では閉じない
     static func command(_ f: () -> Void) {
         shared.close()
+        OverviewState.shared.close()
         WaitingState.shared.isOpen = false
         f()
     }

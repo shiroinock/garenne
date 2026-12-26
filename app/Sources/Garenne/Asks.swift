@@ -54,6 +54,7 @@ struct WaitingBadge: View {
         if n > 0 || !others.isEmpty || state.isOpen {
             Button {
                 SwitcherState.shared.close()
+                OverviewState.shared.close()
                 state.isOpen.toggle()
             } label: {
                 Label(n > 0 || others.isEmpty ? "\(n) 件が人を待っている" : "リードが対応中 \(others.count) 件",
