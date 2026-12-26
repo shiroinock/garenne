@@ -1167,7 +1167,7 @@ extension SelfTest {
         // 選べる文の中の URL を、実際に押す(文は、離すのを中で待つので、離すほうを先に列に積む)
         step(12.2) {
             @MainActor func mouse(_ type: NSEvent.EventType) -> NSEvent? {
-                NSEvent.mouseEvent(with: type, location: NSPoint(x: 846, y: 491), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                NSEvent.mouseEvent(with: type, location: NSPoint(x: 870, y: 555), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                    windowNumber: window()?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
             }
             guard let w = window(), let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return }
@@ -1182,7 +1182,7 @@ extension SelfTest {
         step(12.5) { st.grouped = true }
         step(13) { shot("6-grouped") }
         // 撮り終わってから
-        step(13.8) { st.grouped = false; key("\u{1b}", 53) }
+        step(13.8) { st.grouped = false; SidebarState.shared.close() }
         step(14.3) { shot("7-closed"); SidebarState.shared.open(.inbox) }
         step(15.3) {
             guard let n = st.items.first(where: { $0.kind == .report }), let a = NoticeText.make(n.body, cwd: n.cwd).runs.compactMap(\.link).first(where: { $0.scheme != "https" }) else { return log("SELFTEST BAD no-link") }

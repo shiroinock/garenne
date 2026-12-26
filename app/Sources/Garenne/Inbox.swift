@@ -219,8 +219,8 @@ private struct InboxToast: View {
             Image(systemName: notice.isQuestion ? "questionmark.bubble.fill" : "tray.and.arrow.down.fill")
                 .foregroundStyle(notice.isQuestion ? AnyShapeStyle(.orange) : AnyShapeStyle(.tint))
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(notice.sender(model))から\(notice.kindName)").font(.callout.bold()).lineLimit(1).truncationMode(.middle)
-                Text(notice.headline).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text("\(notice.sender(model))から\(notice.kindName)").font(.headline).lineLimit(1).truncationMode(.middle)
+                Text(notice.headline).font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -242,18 +242,18 @@ struct InboxPanel: View {
             HStack(spacing: 10) {
                 Text("窓口に届いた知らせ").font(.headline)
                 Spacer(minLength: 0)
-                Toggle("タスクごと", isOn: $state.grouped).toggleStyle(.button).controlSize(.small)
+                Toggle("タスクごと", isOn: $state.grouped).toggleStyle(.button)
             }
             .padding(12)
             Divider()
             if state.items.isEmpty {
-                Text("まだ届いていない").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView("まだ届いていない", systemImage: "tray")
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if state.grouped {
                             ForEach(groups, id: \.key) { g in
-                                Text("\(g.title) · \(g.items.count) 件").font(.callout.bold()).padding(.top, 6)
+                                Text("\(g.title) · \(g.items.count) 件").font(.headline).padding(.top, 6)
                                 ForEach(g.items) { InboxCard(notice: $0, model: model) }
                             }
                         } else {
@@ -291,13 +291,13 @@ private struct InboxCard: View {
             HStack(spacing: 6) {
                 if notice.seq >= state.freshFrom { Circle().fill(.tint).frame(width: 7, height: 7).help("前に開いたあとに届いた") }
                 Label(notice.kindName, systemImage: notice.isQuestion ? "questionmark.bubble.fill" : notice.kind == .report ? "doc.text" : "info.circle")
-                    .font(.caption.bold()).foregroundStyle(notice.isQuestion ? .orange : .secondary).fixedSize()
-                Text(notice.sender(model)).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    .font(.callout.bold()).foregroundStyle(notice.isQuestion ? .orange : .secondary).fixedSize()
+                Text(notice.sender(model)).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 Text(InboxTime.text(notice.atMs)).font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             NoticeBody(text: notice.body, cwd: notice.cwd, expand: long && !open ? { state.expanded.insert(notice.seq) } : nil)
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 if long {
                     Button(open ? "たたむ" : "全部を出す") {
                         if open { state.expanded.remove(notice.seq) } else { state.expanded.insert(notice.seq) }
@@ -310,16 +310,10 @@ private struct InboxCard: View {
                     }
                 }
                 Spacer(minLength: 0)
-                Text(notice.read ? "窓口が読んだ" : "窓口はまだ読んでいない").foregroundStyle(.secondary)
+                Text(notice.read ? "窓口が読んだ" : "窓口はまだ読んでいない").font(.callout).foregroundStyle(.secondary)
             }
-            .buttonStyle(.link).font(.caption)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(notice.isQuestion ? AnyShapeStyle(Color.orange.opacity(0.14)) : AnyShapeStyle(.quaternary.opacity(0.5))))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(notice.isQuestion ? Color.orange.opacity(0.6) : .clear))
+        .card()
     }
 }
 
@@ -343,7 +337,7 @@ struct NoticeBody: View {
     @State private var made: AttributedString?
 
     var body: some View {
-        let shown = Text(made ?? AttributedString(text)).font(.callout)
+        let shown = Text(made ?? AttributedString(text))
         Group {
             // 選べる文字は、押すと行数の限りを無視して全部を描き、下のボタンに重なる。たたんでいるあいだは選べないようにする
             if let expand {
@@ -390,7 +384,7 @@ enum NoticeText {
                 line.replaceSubrange(r, with: indent + "• ")
             }
             var a = inline(line)
-            if heading { a.font = .callout.bold() }
+            if heading { a.font = .body.bold() }
             out += a
         }
         if links { link(&out, cwd: cwd) }
@@ -399,7 +393,7 @@ enum NoticeText {
 
     private static func mono(_ s: String) -> AttributedString {
         var a = AttributedString(s)
-        a.font = .callout.monospaced()
+        a.font = .body.monospaced()
         return a
     }
 
@@ -412,7 +406,7 @@ enum NoticeText {
             out += AttributedString(s.substring(with: NSRange(location: at, length: m.range.location - at)))
             if m.range(at: 1).location != NSNotFound {
                 var b = AttributedString(s.substring(with: m.range(at: 1)))
-                b.font = .callout.bold()
+                b.font = .body.bold()
                 out += b
             } else {
                 out += mono(s.substring(with: m.range(at: 2)))

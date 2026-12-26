@@ -85,7 +85,7 @@ struct WaitingList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if mine.isEmpty && others.isEmpty && sessions.isEmpty {
-                    Text("待っているものは無い").foregroundStyle(.secondary)
+                    ContentUnavailableView("待っているものは無い", systemImage: "hand.raised")
                 }
                 if !mine.isEmpty {
                     header("あなたの答えを待っている")
@@ -100,7 +100,7 @@ struct WaitingList: View {
                         } label: {
                             SessionRow(session: s, name: model.name(of: s.id), task: model.openTask(of: s.id)?.title).contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain).card()
                     }
                 }
                 if !others.isEmpty {
@@ -115,7 +115,7 @@ struct WaitingList: View {
     }
 
     private func header(_ s: String) -> some View {
-        Text(s).font(.caption.bold()).foregroundStyle(.secondary)
+        Text(s).font(.headline)
     }
 }
 
@@ -129,7 +129,7 @@ struct AskCard: View {
         let d = draft.wrappedValue
         let picked = ask.choices.first { $0.key == d.choice }
         VStack(alignment: .leading, spacing: 8) {
-            Text(ask.source(model)).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(ask.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 .help([ask.task, ask.from].compactMap { $0 }.joined(separator: "\n"))
             Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let b = ask.background {
@@ -147,17 +147,16 @@ struct AskCard: View {
             }
             HStack(alignment: .bottom) {
                 AskField(hint(picked), text: Binding(get: { d.note }, set: { write($0, to: draft) }))
-                Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }
+                Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }.buttonStyle(.borderedProminent)
                     .disabled(picked.map { $0.text != nil && d.said($0).isEmpty } ?? true)
             }
             if let e = d.error {
-                Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                Text(e).foregroundStyle(.red).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .disabled(d.sending)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary.opacity(0.5)))
+        .card()
         .environment(\.openURL, OpenURLAction { url in
             NoticeText.open(url)
             return .handled

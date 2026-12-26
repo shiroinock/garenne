@@ -475,10 +475,10 @@ struct SessionRow: View {
             Circle().fill(color).frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
                 Text(name).font(.body.weight(.medium)).lineLimit(1)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 // エージェントの状態の説明は、ポインタを置かなくても見えるよう、行に出す
                 if let a = ActivityBadge(activity: session.activity) {
-                    Text(a.help).font(.caption).foregroundStyle(a.color).lineLimit(2)
+                    Text(a.help).font(.subheadline).foregroundStyle(a.color).lineLimit(2)
                 }
             }
             Spacer()

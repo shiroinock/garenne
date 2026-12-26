@@ -154,7 +154,10 @@ struct OverlaidSidebar: View {
     var body: some View {
         if state.isOpen, state.overlaid {
             GeometryReader { geo in
-                SidebarPanel(model: model, docked: false)
+                SidebarPanel(model: model)
+                    .background(.regularMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
                     .shadow(radius: 12, y: 4)
                     .frame(width: min(state.width, geo.size.width - 16), height: geo.size.height - 16)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -166,17 +169,12 @@ struct OverlaidSidebar: View {
 
 struct SidebarPanel: View {
     @ObservedObject var model: SessionsModel
-    let docked: Bool
     @ObservedObject private var state = SidebarState.shared
     @ObservedObject private var inbox = InboxState.shared
     @ObservedObject private var board = BoardState.shared
     @ObservedObject private var ws = Workspace.shared
 
     var body: some View {
-        // 窓の角に面した角は、ペインと同じく窓と同心に丸める
-        let r = PaneFrame.radius
-        let shape = UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: docked ? PaneFrame.windowRadius - PaneFrame.gap : r,
-                                           topTrailingRadius: r, style: .continuous)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Picker("出すもの", selection: Binding(get: { state.tab }, set: { state.open($0) })) {
@@ -185,7 +183,7 @@ struct SidebarPanel: View {
                     Text(title("チケット", Int(board.candidates))).tag(SidebarState.Tab.board)
                 }
                 .pickerStyle(.segmented).labelsHidden()
-                Button { state.close() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help("サイドバーを閉じる")
+                Button("サイドバーを閉じる", systemImage: "xmark") { state.close() }.labelStyle(.iconOnly).help("サイドバーを閉じる")
             }
             .padding(10)
             Divider()
@@ -197,9 +195,6 @@ struct SidebarPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(SidebarArea(moves: state.keyMoves))
-        .background(shape.fill(.regularMaterial))
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Color(nsColor: .separatorColor)))
         // 重ねて出したとき、隙間を押しても、後ろのペインに届かないように
         .contentShape(Rectangle())
         .onTapGesture {}

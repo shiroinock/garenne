@@ -218,13 +218,13 @@ struct BoardPanel: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer(minLength: 0)
                 if state.tab == .tickets, !state.adding {
-                    Button { state.adding = true } label: { Label("チケットを書く", systemImage: "plus") }.controlSize(.small)
+                    Button { state.adding = true } label: { Label("チケットを書く", systemImage: "plus") }
                 }
             }
             .padding(12)
             Divider()
             if let e = state.loadError {
-                Text("一覧を読めない(\(e))").font(.caption).foregroundStyle(.red).padding(8)
+                Text("一覧を読めない(\(e))").foregroundStyle(.red).padding(8)
             }
             if let b = state.board {
                 ScrollView {
@@ -235,14 +235,14 @@ struct BoardPanel: View {
                     .padding(12)
                 }
             } else {
-                Text("読んでいる…").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView("読んでいる…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
 
     @ViewBuilder private func tickets(_ b: Board) -> some View {
         if state.adding { TicketForm(repos: b.repos) }
-        if b.tickets.isEmpty && !state.adding { empty("チケットはまだ無い") }
+        if b.tickets.isEmpty && !state.adding { ContentUnavailableView("チケットはまだ無い", systemImage: "checklist", description: Text("「チケットを書く」で足すか、リードが候補を書くと、ここに出る")) }
         ForEach([TicketState.candidate, .todo, .assigned], id: \.self) { s in
             let list = b.tickets.filter { $0.state == s }
             if !list.isEmpty {
@@ -252,24 +252,22 @@ struct BoardPanel: View {
         }
         let closed = b.tickets.filter { $0.state == .done || $0.state == .cancelled }
         if !closed.isEmpty {
-            Button { state.showsClosed.toggle() } label: {
-                Label("最近終わったもの · \(closed.count) 件", systemImage: state.showsClosed ? "chevron.down" : "chevron.right").font(.callout.bold())
+            DisclosureGroup("最近終わったもの · \(closed.count) 件", isExpanded: $state.showsClosed) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(closed) { TicketCard(ticket: $0, model: model) }
+                }
+                .padding(.top, 6)
             }
-            .buttonStyle(.plain).padding(.top, 6)
-            if state.showsClosed { ForEach(closed) { TicketCard(ticket: $0, model: model) } }
+            .font(.headline).padding(.top, 6)
         }
     }
 
     @ViewBuilder private func routines(_ b: Board) -> some View {
-        if b.routines.isEmpty { empty("routine はまだ無い。設定の置き場の routines/<名前>.toml に書くと、ここに出る") }
+        if b.routines.isEmpty { ContentUnavailableView("routine はまだ無い", systemImage: "clock.arrow.circlepath", description: Text("設定の置き場の routines/<名前>.toml に書くと、ここに出る")) }
         ForEach(b.routines) { RoutineRow(routine: $0) }
     }
 
-    private func header(_ s: String) -> some View { Text(s).font(.callout.bold()).padding(.top, 6) }
-
-    private func empty(_ s: String) -> some View {
-        Text(s).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 40)
-    }
+    private func header(_ s: String) -> some View { Text(s).font(.headline).padding(.top, 6) }
 }
 
 /// 題と説明を書いて足す
@@ -304,14 +302,13 @@ private struct TicketForm: View {
                 .fixedSize()
                 Spacer(minLength: 0)
                 Button("やめる") { state.adding = false }
-                Button(state.busy.contains("add") ? "書いている…" : "足す") { state.add() }
+                Button(state.busy.contains("add") ? "書いている…" : "足す") { state.add() }.buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
             }
-            .controlSize(.small)
             FailText(key: "add")
         }
         .disabled(state.busy.contains("add"))
-        .boardCard()
+        .card()
     }
 
     static func name(_ path: String) -> String { (path as NSString).lastPathComponent }
@@ -323,7 +320,7 @@ private struct FailText: View {
 
     var body: some View {
         if let e = state.errors[key] {
-            Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(e).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -337,15 +334,15 @@ private struct TicketCard: View {
         let t = ticket, closed = t.state == .done || t.state == .cancelled
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(t.state.label).font(.caption.bold()).foregroundStyle(t.state.color)
+                Text(t.state.label).font(.callout.bold()).foregroundStyle(t.state.color)
                 if t.priority != .normal {
-                    Text("優先度 \(t.priority.label)").font(.caption).foregroundStyle(t.priority == .high ? .red : .secondary)
+                    Text("優先度 \(t.priority.label)").font(.callout).foregroundStyle(t.priority == .high ? .red : .secondary)
                 }
-                Text(TicketForm.name(t.repo)).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(t.repo)
+                Text(TicketForm.name(t.repo)).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(t.repo)
                 Spacer(minLength: 0)
                 Text(InboxTime.text(t.movedMs)).font(.caption).foregroundStyle(.secondary).fixedSize().help("今の状態になった時刻")
             }
-            Text(t.title).font(.callout.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(t.title).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let who = t.taskTitle {
                 line("person.fill", "\(t.state == .done ? "担当した仕事" : "担当"):「\(who)」")
             }
@@ -360,16 +357,15 @@ private struct TicketCard: View {
                     Button(open ? "たたむ" : "全部を出す") {
                         if open { state.expanded.remove(t.id) } else { state.expanded.insert(t.id) }
                     }
-                    .buttonStyle(.link).font(.caption)
                 }
             }
+            Text("\(t.by)が書いた").font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(t.by)
             HStack(spacing: 8) {
-                Text("\(t.by)が書いた").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(t.by)
                 Spacer(minLength: 0)
                 if state.busy.contains(t.id) {
                     ProgressView().controlSize(.small)
                 } else if state.asks(state.cancelling, t) {
-                    Text(t.state == .assigned ? "担当のリードに伝えて、取りやめる?" : "取りやめる?").font(.caption).fixedSize()
+                    Text(t.state == .assigned ? "リードに伝えて取りやめる?" : "取りやめる?").lineLimit(1)
                     Button("取りやめる", role: .destructive) { state.cancel(t) }.tint(.red)
                     Button("残す") { state.cancelling = nil }
                 } else {
@@ -379,10 +375,9 @@ private struct TicketCard: View {
                     if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help("未着手にする。窓口がリードに渡せるようになる") }
                 }
             }
-            .controlSize(.small)
             FailText(key: t.id)
         }
-        .boardCard(ticket.state == .candidate ? .orange : nil)
+        .card()
         .opacity(closed ? 0.75 : 1)
         .contextMenu {
             Button("ID をコピー") {
@@ -398,7 +393,7 @@ private struct TicketCard: View {
     }
 
     private func line(_ symbol: String, _ s: String) -> some View {
-        Label(s, systemImage: symbol).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Label(s, systemImage: symbol).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -410,13 +405,13 @@ private struct RoutineRow: View {
         let r = routine
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(r.on ? "オン" : "オフ").font(.caption.bold()).foregroundStyle(r.on ? .green : .secondary)
-                Text(r.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(r.on ? "オン" : "オフ").font(.callout.bold()).foregroundStyle(r.on ? .green : .secondary)
+                Text(r.name).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
-                if let w = r.when { Text(w).font(.caption).foregroundStyle(.secondary).fixedSize() }
+                if let w = r.when { Text(w).font(.callout).foregroundStyle(.secondary).fixedSize() }
             }
-            Text(r.config?.title ?? r.name).font(.callout.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if let e = r.error { Text("設定を読めない:\(e.trimmingCharacters(in: .whitespacesAndNewlines))").font(.caption).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            Text(r.config?.title ?? r.name).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if let e = r.error { Text("設定を読めない:\(e.trimmingCharacters(in: .whitespacesAndNewlines))").foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             row("次", r.nextMs.map(InboxTime.text) ?? "オフなので動かない")
             if let l = r.last {
                 row("前の回", "\(InboxTime.text(l.atMs)) · \(l.state.label)" + (l.state == .done && l.merged?.isEmpty ?? false ? "(マージした PR は無い)" : ""))
@@ -425,7 +420,7 @@ private struct RoutineRow: View {
                         Image(systemName: "arrow.triangle.merge")
                         if let u = p.url.flatMap(WebLink.url) { Button(p.title) { WebLink.open(u) }.buttonStyle(.link) } else { Text(p.title) }
                     }
-                    .font(.caption).foregroundStyle(.secondary).padding(.leading, 52)
+                    .padding(.leading, 70)
                 }
             } else {
                 row("前の回", "まだ無い")
@@ -443,11 +438,10 @@ private struct RoutineRow: View {
                         Button("中身を見てオンにする…") { state.review(r) }
                     }
                 }
-                .controlSize(.small)
             }
             FailText(key: r.name)
         }
-        .boardCard()
+        .card()
     }
 
     /// オンにする前に、頼む中身の全部を見せる
@@ -455,11 +449,11 @@ private struct RoutineRow: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
             Text("オンにすると、書いてある時刻が来るたびに、確かめずに次のチケットを書く。中身が変わったら、オフに戻る。")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             row("題", c.title)
             row("いつ", when)
             row("場所", c.repo)
-            Text(c.goal).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(c.goal).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
             HStack {
@@ -467,26 +461,21 @@ private struct RoutineRow: View {
                 Button("やめる") { state.review(nil) }
                 Button("この中身でオンにする") { state.turnOn() }.buttonStyle(.borderedProminent)
             }
-            .controlSize(.small)
         }
     }
 
     private func row(_ k: String, _ v: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(k).foregroundStyle(.secondary).frame(width: 46, alignment: .leading)
+            Text(k).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
             Text(v).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
-        .font(.caption)
     }
 }
 
-private extension View {
-    func boardCard(_ tint: Color? = nil) -> some View {
-        padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(tint.map { AnyShapeStyle($0.opacity(0.10)) } ?? AnyShapeStyle(.quaternary.opacity(0.5))))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(tint?.opacity(0.5) ?? .clear))
+extension View {
+    /// 一覧の1件を入れる枠
+    func card() -> some View {
+        GroupBox { padding(6).frame(maxWidth: .infinity, alignment: .leading) }
     }
 }
 
