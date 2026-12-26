@@ -24,6 +24,7 @@ pub mod runner;
 pub mod screen;
 pub mod server;
 pub mod session;
+pub mod stats;
 pub mod status;
 pub mod store;
 pub mod task;

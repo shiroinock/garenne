@@ -17,16 +17,28 @@ async fn record(core: &Arc<Core>, name: &str, ev: Event) -> Result<()> {
     with_routines(core, move |r| r.record(&name, now(), ev)).await
 }
 
-/// 時刻を見続ける。長く眠らず、短い間で見直す(Mac が寝ていたら、起きてすぐ気付くように)
+/// 時刻を見続ける。週が変わったら、その週の数字も残す(`crate::stats`)。長く眠らず、短い間で見直す(Mac が寝ていたら、起きてすぐ気付くように)
 pub(super) async fn watch_routines(core: Arc<Core>) {
     let every =
         std::env::var("GARENNE_ROUTINE_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(30_000).max(10);
+    let mut next_stats = 0;
     loop {
         if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         if let Err(e) = tick(&core).await {
             eprintln!("garenne: routine を見られない: {e:#}");
+        }
+        if now() >= next_stats {
+            let dir = core.data_dir.clone();
+            let kept = tokio::task::spawn_blocking(move || crate::stats::keep_weekly(&dir, now())).await;
+            next_stats = match kept.map_err(Into::into).flatten() {
+                Ok(next) => next.unwrap_or(u64::MAX),
+                Err(e) => {
+                    eprintln!("garenne: 週の数字を残せない: {e:#}");
+                    now() + 3_600_000
+                }
+            };
         }
         tokio::time::sleep(Duration::from_millis(every)).await;
     }

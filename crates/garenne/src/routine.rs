@@ -402,6 +402,8 @@ mod tests {
             format!("title = \"t\"\ngoal = \"{goal}\"\nwhen = \"FREQ=DAILY;BYHOUR=9\"\nrepo = \"{repo}\"\n")
         };
         assert_eq!(Config::parse(&toml("g", "/r")).unwrap().repo, "/r");
+        let sample = include_str!("../routines/fast-checks.toml").replace("~/", "/");
+        assert_eq!(Config::parse(&sample).unwrap().when.label(), "毎週土 10:00");
         assert!(Config::parse(&toml(" ", "/r")).is_err());
         assert!(Config::parse(&toml("g", "owner/name")).is_err());
         assert!(Config::parse(&(toml("g", "/r") + "wen = 1\n")).is_err());
