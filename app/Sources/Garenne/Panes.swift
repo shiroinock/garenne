@@ -1011,6 +1011,10 @@ enum SelfTest {
             statusBar()
             return
         }
+        if mode == "zoom" {
+            zoom()
+            return
+        }
         if mode == "slide" {
             slide()
             return

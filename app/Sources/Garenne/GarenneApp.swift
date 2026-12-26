@@ -102,6 +102,7 @@ struct MainView: View {
         VStack(spacing: 0) {
             PanesWithSidebar(model: model, bottom: !bar) {
                 PaneNodeView(node: ws.root, model: model, edges: PaneEdges(leading: true, trailing: side.reserved == 0, bottom: !bar))
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { OverviewState.shared.area = $0 }
             }
             // ペインの枠の外に、少しすき間を取る
             .padding([.top, .horizontal], PaneFrame.gap)
