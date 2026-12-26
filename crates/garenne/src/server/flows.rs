@@ -19,7 +19,7 @@ pub(super) async fn flow_act(
             let not_yet = crate::flow::unsupported(&wf);
             if !not_yet.is_empty() {
                 bail!(
-                    "ワークフロー {name} には、まだ動かせない段がある: {}(今動かせるのは agent と、run の script だけ)",
+                    "ワークフロー {name} には、まだ動かせない段がある: {}(今動かせるのは agent と review と、run の script だけ)",
                     not_yet.join("・")
                 );
             }
@@ -65,6 +65,49 @@ pub(super) async fn flow_act(
                         ),
                     }
                 })
+            })
+            .await
+        }
+        TaskAct::FlowJudge { run, judgements } => {
+            with_tasks(core, move |t| {
+                t.flow(&id, |t| {
+                    let f = t.flow.as_ref().context("ワークフローを進めていない")?;
+                    let Some((_, review)) = f.judging().filter(|(n, _)| *n == run) else {
+                        bail!(
+                            "{run} 番のレビューの判定を待っていない(今は段 {}。`garenne task show {}` で見る)",
+                            f.at,
+                            t.id
+                        )
+                    };
+                    review.check(&judgements)?;
+                    let wf = crate::workflow::parse(&f.def)?;
+                    let mut judged = review.clone();
+                    judged.judgements = judgements.clone();
+                    let bad = judged.accepted_important().next().is_some();
+                    let next = if bad { f.after_accepting(&wf) } else { f.after(&wf, true) };
+                    Ok(Some(FlowEvent::Judged { n: run, judgements, next }))
+                })
+            })
+            .await
+        }
+        TaskAct::FlowProceed => {
+            // 済んだことにするのは、今の commit。どの中身のことかを言えないなら断る
+            let dir = PathBuf::from(&t.worktree);
+            let head = tokio::task::spawn_blocking(move || clean_head(&dir)).await??.map_err(|why| {
+                anyhow::anyhow!(
+                    "今の worktree では、どの commit で進めるのかを決められない。直してから、もう一度答える。{why}"
+                )
+            })?;
+            recheck_caller(core, from, &id).await?;
+            with_tasks(core, move |t| {
+                let f = t.get(&id).and_then(|t| t.flow.as_ref()).context("ワークフローを進めていない")?;
+                let next = f.after(&crate::workflow::parse(&f.def)?, true);
+                let FlowStatus::Asking { reason, .. } = &f.status else {
+                    bail!("止まって聞いているワークフローが無い")
+                };
+                let note = Some(format!("人が、このまま進めると決めた({reason})"));
+                let ev = FlowEvent::Passed { n: f.next_run(), result: RunResult::Waived, head, note, next };
+                t.answer_flow(&id, who, "proceed", ev)
             })
             .await
         }
@@ -156,7 +199,10 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
             let telling = action == crate::flow::Action::Tell;
             // 人が画面で答えたことを、次の段の番や質問より先に知らせる(コマンドを流すのと、聞くことを
             // 記録するのは、知らせる先がいなくてもする)
-            let alone = matches!(action, crate::flow::Action::Script(_) | crate::flow::Action::Ask(_));
+            let alone = {
+                use crate::flow::Action::*;
+                matches!(action, Script(_) | Review(_) | Skip | Ask { .. })
+            };
             let ready = tell_answers(&core, &id).await || alone;
             let stepped = if ready { flow_step(&core, &t, action).await } else { Ok(false) };
             let failed = match stepped {
@@ -172,7 +218,7 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
                     t.flow(&i, |t| {
                         use crate::flow::FlowStatus::{Ready, Running};
                         let going = t.flow.as_ref().is_some_and(|f| matches!(f.status, Ready | Running { .. }));
-                        Ok(going.then_some(crate::flow::FlowEvent::Asked { reason: why }))
+                        Ok(going.then_some(crate::flow::FlowEvent::Asked { reason: why, limit: false }))
                     })
                 })
                 .await;
@@ -217,6 +263,16 @@ pub(super) fn flow_notice(
             let ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
             (Kind::Question, ask.map(|a| a.notice()).unwrap_or_default())
         }
+        FlowStatus::Judging { run, .. } => {
+            let review = f.judging().map(|(_, r)| r);
+            let list = review.map(|r| cut(r.list(r.numbered()))).unwrap_or_default();
+            (
+                Kind::Info,
+                format!(
+                    "タスク {id} のワークフロー {name}:段 {at} のレビュー({run} 番)に、重い指摘がある。1つずつコードで確かめ、採用か却下を決める(成り立たない指摘は、却下するのが正しい)。\n{list}\n決めたら `garenne task flow judge {run} --accept 1,2 --reject \"3:却下の理由\" --task {id}`(重い指摘は全部。nit は書かなくてよい)。採用した重い指摘があれば直しに戻り、無ければ次の段に進む。"
+                ),
+            )
+        }
         FlowStatus::Ready | FlowStatus::Running { .. } => {
             let who = f.agent().map(|(r, t)| format!("、役 {}、重さ {}", r.name(), t.name())).unwrap_or_default();
             // 立てたセッションがタスクに入るのは、タスクのリードが立てたときだけ
@@ -233,6 +289,16 @@ pub(super) fn flow_notice(
             (Kind::Info, format!("タスク {id} のワークフロー {name} が、最後まで済んだ。"))
         }
     }
+}
+
+/// 知らせに載せる長さに切る(載らない分は `flow log` で見せる)
+pub(super) fn cut(s: String) -> String {
+    const MAX: usize = 60_000;
+    if s.len() <= MAX {
+        return s;
+    }
+    let end = (0..=MAX).rev().find(|i| s.is_char_boundary(*i)).unwrap_or(0);
+    format!("{}\n(長いので切った。残りは `garenne task flow log` で見る)\n", &s[..end])
 }
 
 /// 段に当たるエージェントとモデルと、それをタスクの worktree `dir` に立てるコマンド。`dir` が無ければ(タスクのリード宛てで
@@ -291,7 +357,7 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
     use crate::flow::{Action, FlowEvent};
     let s = StepCtx::new(core, t)?;
     match action {
-        Action::Ask(reason) => s.write(FlowEvent::Asked { reason }).await.map(|_| true),
+        Action::Ask { reason, limit } => s.write(FlowEvent::Asked { reason, limit }).await.map(|_| true),
         Action::Tell => {
             // 知らせられなければ、知らせたことにしない(見張りの次の回に、もう一度知らせる)
             let Some(to) = contact(core, t).await else { return Ok(false) };
@@ -303,5 +369,7 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
         }
         Action::Agent => agent_step(&s).await,
         Action::Script(argv) => script_step(&s, argv).await,
+        Action::Review(r) => review_step(&s, r).await,
+        Action::Skip => skip_step(&s).await,
     }
 }

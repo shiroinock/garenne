@@ -369,6 +369,19 @@ enum FlowCmd {
         #[arg(long)]
         task: Option<String>,
     },
+    /// レビューの指摘を、採用するか却下するか決める。採用した重い指摘があれば直しに戻り、無ければ次の段に進む
+    Judge {
+        /// レビューの番号(判定を頼む知らせと、`garenne task show` に出る)
+        n: u32,
+        /// 採用する指摘の番号(`1,3` か、わけを添えて `1:わけ`)
+        #[arg(long)]
+        accept: Vec<String>,
+        /// 却下する指摘の番号と理由(`2:理由`)
+        #[arg(long)]
+        reject: Vec<String>,
+        #[arg(long)]
+        task: Option<String>,
+    },
     /// 止まって聞いているワークフローを、今の段からやり直す(落ちた回数は残す)
     Retry {
         #[arg(long)]
@@ -1365,6 +1378,9 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     (task, TaskAct::FlowStart { name: workflow, def })
                 }
                 FlowCmd::Done { n, task } => (task, TaskAct::FlowDone { run: n }),
+                FlowCmd::Judge { n, accept, reject, task } => {
+                    (task, TaskAct::FlowJudge { run: n, judgements: judgements(&accept, &reject)? })
+                }
                 FlowCmd::Retry { task } => (task, TaskAct::FlowRetry),
                 FlowCmd::Stop { task } => (task, TaskAct::FlowStop),
                 FlowCmd::Log { n, task } => {
@@ -1536,12 +1552,32 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
     }
 }
 
+/// `--accept 1,3`・`--accept 1:わけ`・`--reject 2:理由` を読む
+fn judgements(accept: &[String], reject: &[String]) -> Result<Vec<garenne::flow::Judgement>> {
+    let mut all = Vec::new();
+    for (list, accept) in [(accept, true), (reject, false)] {
+        for s in list {
+            let (ns, reason) = match s.split_once([':', ':']) {
+                Some((n, r)) => (n, Some(r.trim().to_string()).filter(|r| !r.is_empty())),
+                None => (s.as_str(), None),
+            };
+            for n in ns.split(',') {
+                let finding =
+                    n.trim().parse().with_context(|| format!("指摘の番号でない: {n:?}(書き方は 1,3 か 2:理由)"))?;
+                all.push(garenne::flow::Judgement { finding, accept, reason: reason.clone() });
+            }
+        }
+    }
+    Ok(all)
+}
+
 fn print_flow(t: &garenne::task::TaskRec) {
     use garenne::flow::{FlowStatus, RunResult};
     let Some(f) = &t.flow else { return };
     let state = match &f.status {
         FlowStatus::Ready => format!("段 {} をこれから始める", f.at),
         FlowStatus::Running { run } => format!("段 {} を動かしている({run})", f.at),
+        FlowStatus::Judging { run, .. } => format!("段 {} のレビュー({run})の、指摘の判定を待っている", f.at),
         FlowStatus::Asking { reason, .. } => format!("段 {} で止まって、答えを待っている: {reason}", f.at),
         FlowStatus::Done { .. } => "最後まで済んだ".into(),
         FlowStatus::Stopped => format!("段 {} でやめた", f.at),
@@ -1558,7 +1594,9 @@ fn print_flow(t: &garenne::task::TaskRec) {
             Some(RunResult::Passed) => "通った",
             Some(RunResult::Failed) => "落ちた",
             Some(RunResult::Interrupted) => "途中で止まった",
-            Some(RunResult::Void) => "数えない(途中で中身が変わった)",
+            Some(RunResult::Void) => "数えない",
+            Some(RunResult::Skipped) => "流さずに通した",
+            Some(RunResult::Waived) => "人が進めると決めた",
         };
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();

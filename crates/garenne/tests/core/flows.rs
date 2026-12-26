@@ -5,29 +5,23 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-/// ワークフローの試験の場:定義を1つ置き、タスクを1つ立てる。タスクの ID・リード・worktree を返す
+/// ワークフローの試験の場:実装のあとにコマンドを流す定義を置き、タスクを1つ立てる。タスクの ID・リード・worktree を返す
 fn flow_task(l: &Launcher, script: &str) -> (String, String, PathBuf) {
-    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
-    std::fs::create_dir_all(dir.join("config/garenne/workflows")).unwrap();
-    std::fs::write(
-        dir.join("config/garenne/workflows/mini.toml"),
-        format!(
-            r#"description = "試し"
-[[step]]
-id = "impl"
-kind = "agent"
-role = "implement"
-tier = "light"
-[[step]]
-id = "test"
-kind = "script"
-run = ["sh", "-c", '{script}']
-on_fail = "impl"
-max_failures = 2
-"#
+    task_with(
+        l,
+        &format!(
+            "id = \"test\"\nkind = \"script\"\nrun = [\"sh\", \"-c\", '{script}']\non_fail = \"impl\"\nmax_failures = 2\n"
         ),
     )
-    .unwrap();
+}
+
+/// 実装のあとの段を指して、`flow_task` と同じ場を作る
+fn task_with(l: &Launcher, step: &str) -> (String, String, PathBuf) {
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    std::fs::create_dir_all(dir.join("config/garenne/workflows")).unwrap();
+    let head =
+        "description = \"試し\"\n[[step]]\nid = \"impl\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n";
+    std::fs::write(dir.join("config/garenne/workflows/mini.toml"), format!("{head}[[step]]\n{step}")).unwrap();
     let repo = repo_with_origin(&dir);
     let id = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "流れ"])).trim().to_string();
     let t = task_json(l, &id);
@@ -462,4 +456,180 @@ implement.light = { agent = "codex", model = "gpt-x" }
     };
     assert!(got.contains("codex(モデル gpt-x)に当たる") && got.contains("立てるのはタスクのリード"), "{got}");
     assert!(!got.contains("garenne start"), "{got}");
+}
+
+/// レビューの振りに、指摘(重さと要約)を答えさせる
+fn answer_review(l: &Launcher, findings: &[(&str, &str)]) {
+    let findings: Vec<_> = findings
+        .iter()
+        .map(|(severity, summary)| {
+            serde_json::json!({"severity": severity, "file": "a.txt", "line": 1, "summary": summary,
+                "scenario": "場面", "aspect": null})
+        })
+        .collect();
+    let out = serde_json::json!({"type": "result", "subtype": "success", "is_error": false,
+        "structured_output": {"findings": findings, "aspects": []}});
+    std::fs::write(l.core.dir.join("review.sh"), format!("cat <<'END'\n{out}\nEND\n")).unwrap();
+}
+
+const REVIEW: &str = "id = \"rev\"\nkind = \"review\"\ntier = \"heavy\"\non_fail = \"impl\"\nmax_rounds = 2\n";
+
+#[test]
+fn a_review_waits_for_judgements_and_a_human_can_go_on_at_the_limit() {
+    let mut l = Launcher::with_env(&[("ANTHROPIC_API_KEY", "sk-should-not-pass")]);
+    let (id, lead, slot) = task_with(&l, REVIEW);
+    let flow = |l: &Launcher, args: &[&str]| {
+        let mut a = vec!["task", "flow"];
+        a.extend(args);
+        a.extend(["--task", &id]);
+        l.cli_as(Some(&lead), &a)
+    };
+    let err = |o: Output| {
+        assert!(!o.status.success(), "{o:?}");
+        String::from_utf8(o.stderr).unwrap()
+    };
+    let inbox = |l: &Launcher| ok(&l.cli_as(Some(&lead), &["inbox"]));
+    let judging = |n: u64| {
+        move |f: &serde_json::Value| {
+            f["status"]["state"] == "judging" && f["status"]["run"] == n && f["status"]["told"] == true
+        }
+    };
+    let turn = |n: u64| move |f: &serde_json::Value| f["at"] == "impl" && f["status"]["run"] == n;
+    answer_review(&l, &[("important", "指摘あ\u{1b}[2J"), ("important", "違う"), ("nit", "細かい")]);
+    ok(&flow(&l, &["start", "mini"]));
+    wait_flow(&l, &id, turn(1));
+    commit(&slot, "a.txt");
+    ok(&flow(&l, &["done", "1"]));
+
+    // 指摘をリードに知らせて、判定を待つ。答えの制御文字は、そのまま出さない
+    wait_flow(&l, &id, judging(2));
+    let got = inbox(&l);
+    assert!(got.contains("1. [重い] a.txt:1 指摘あ") && got.contains("3. [nit] a.txt:1 細かい"), "{got}");
+    assert!(got.contains("garenne task flow judge 2 --accept") && !got.contains('\u{1b}'), "{got}");
+    let read = |f: &str| std::fs::read_to_string(l.core.dir.join(f)).unwrap();
+    let args = read("review.args");
+    assert!(args.starts_with("claude key= -p") && args.contains("--tools Read,Grep,Glob"), "{args}");
+    assert!(read("review.prompt").contains("> 流れ") && !read("review.prompt").contains("却下の理由"));
+    // 材料は残さない
+    assert!(std::fs::read_dir(l.core.data().join("blobs/tmp")).unwrap().next().is_none());
+
+    // 判定を待つあいだに本体が落ちても、流し直さずに待つ
+    l.crash_and_restart();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(task_json(&l, &id)["flow"]["runs"].as_array().unwrap().len(), 2);
+    assert!(err(flow(&l, &["judge", "2", "--accept", "1"])).contains("重い指摘 2 の判定が無い"));
+    assert!(err(flow(&l, &["judge", "2", "--accept", "1", "--reject", "2"])).contains("理由"));
+    assert!(err(flow(&l, &["judge", "1", "--accept", "1,2"])).contains("判定を待っていない"));
+    ok(&flow(&l, &["judge", "2", "--accept", "1", "--reject", "2:起きない"]));
+
+    // 採用した指摘を添えて、直しに戻る。次のレビューには、却下したものと理由を渡す
+    wait_flow(&l, &id, turn(3));
+    let got = inbox(&l);
+    assert!(got.contains("採用した重い指摘") && got.contains("指摘あ") && !got.contains("違う"), "{got}");
+    assert!(ok(&flow(&l, &["log", "2"])).contains("3. [nit]"));
+    commit(&slot, "b.txt");
+    ok(&flow(&l, &["done", "3"]));
+    wait_flow(&l, &id, judging(4));
+    let prompt = std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap();
+    assert!(prompt.contains("却下の理由: 起きない") && !prompt.contains("指摘あ"), "{prompt}");
+    ok(&flow(&l, &["judge", "4", "--accept", "1,2"]));
+
+    // 上限。人に言われたことを添えれば、このまま進められる。どの commit のことかを言えないときは断る
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
+    assert_eq!(f["status"]["limit"], true, "{f}");
+    let ask = format!("{id}/flow-1");
+    let got = inbox(&l);
+    assert!(got.contains(&format!("garenne answer {ask} proceed --human")) && got.contains("違う"), "{got}");
+    assert!(err(l.cli_as(Some(&lead), &["answer", &ask, "proceed"])).contains("人が決める"));
+    let go = ["answer", &ask, "proceed", "--human", "このまま進めて"];
+    std::fs::write(slot.join("c.txt"), "x").unwrap();
+    assert!(err(l.cli_as(Some(&lead), &go)).contains("c.txt"));
+    commit(&slot, "c.txt");
+    ok(&l.cli_as(Some(&lead), &go));
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    let last = &f["runs"][4];
+    assert_eq!(
+        (&last["result"], &last["head"]),
+        (&"waived".into(), &git_in(&slot, &["rev-parse", "HEAD"]).as_str().into()),
+        "{f}"
+    );
+    assert!(ok(&l.cli(&["task", "show", &id])).contains("人が進めると決めた"));
+
+    // 重い指摘が無ければ、判定を待たずに進み、小さい指摘は見せる
+    answer_review(&l, &[("nit", "細かいだけ")]);
+    ok(&flow(&l, &["start", "mini"]));
+    wait_flow(&l, &id, turn(6));
+    ok(&flow(&l, &["done", "6"]));
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done" && f["status"]["told"] == true);
+    assert_eq!(f["runs"][1]["result"], "passed", "{f}");
+    assert!(inbox(&l).contains("細かいだけ"));
+}
+
+#[test]
+fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
+    let mut l = Launcher::new();
+    let (id, _, slot) = task_with(&l, REVIEW);
+    let review = |l: &Launcher, sh: &str| std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
+    let flow = |l: &Launcher, args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
+    let pid = l.core.dir.join("review.pid");
+    let child = || {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(p) = std::fs::read_to_string(&pid).ok().and_then(|s| s.trim().parse().ok()) {
+                std::fs::remove_file(&pid).unwrap();
+                return p;
+            }
+            assert!(Instant::now() < until, "レビューが動かない");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let asking = |l: &Launcher, runs: usize| {
+        let f = wait_flow(l, &id, |f| f["status"]["told"] == true && f["runs"].as_array().unwrap().len() == runs);
+        // どれも回数に数えず、リードがやり直せる
+        assert_eq!((&f["status"]["limit"], &f["runs"][runs - 1]["result"]), (&false.into(), &"void".into()), "{f}");
+        assert!(f["rounds"].is_null() && f["failures"].is_null(), "{f}");
+        f["status"]["reason"].as_str().unwrap().to_string()
+    };
+    review(&l, "echo $$ > \"$cd/review.pid\"; sleep 600\n");
+    flow(&l, &["start", "mini"]);
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    commit(&slot, "a.txt");
+    flow(&l, &["done", "1"]);
+    let old = child();
+    l.crash_and_restart();
+    wait_dead(old);
+    let f = wait_flow(&l, &id, |f| f["status"]["run"] == 3);
+    assert_eq!(f["runs"][1]["result"], "interrupted", "{f}");
+    let now = child();
+
+    // 流しているあいだに worktree が変われば、答えを使わない
+    std::fs::write(slot.join("made.txt"), "x").unwrap();
+    answer_review(&l, &[]);
+    unsafe { libc::kill(now as i32, libc::SIGKILL) };
+    assert!(asking(&l, 3).contains("シグナル 9"));
+    std::fs::remove_file(slot.join("made.txt")).unwrap();
+    let made = slot.join("made.txt");
+    let good = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+    review(&l, &format!("echo x > '{}'\n{good}", made.display()));
+    flow(&l, &["retry"]);
+    assert!(asking(&l, 4).contains("made.txt"));
+    std::fs::remove_file(&made).unwrap();
+
+    // 答えの形が違う(中身は理由に出さず、出力に残す)・サブスクリプションでない
+    review(&l, "echo himitsu; echo log >&2\n");
+    flow(&l, &["retry"]);
+    let why = asking(&l, 5);
+    assert!(why.contains("形が違う") && !why.contains("himitsu"), "{why}");
+    let log = flow(&l, &["log", "5"]);
+    assert!(log.contains("himitsu") && log.contains("log"), "{log}");
+    std::fs::write(l.core.dir.join("auth.sh"), "echo '{\"loggedIn\":false,\"authMethod\":\"none\"}'; exit 1\n")
+        .unwrap();
+    flow(&l, &["retry"]);
+    assert!(asking(&l, 6).contains("ログインしていない"));
+    std::fs::remove_file(l.core.dir.join("auth.sh")).unwrap();
+
+    // 直せば、指摘が無いので最後まで進む
+    review(&l, &good);
+    flow(&l, &["retry"]);
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }

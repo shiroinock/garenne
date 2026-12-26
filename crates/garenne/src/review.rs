@@ -191,8 +191,9 @@ impl Material {
         Ok(())
     }
 
-    /// 指示の文。`at` は材料のフォルダ、`task` はタスクの題と説明
-    pub fn prompt(&self, at: &Path, task: &str) -> String {
+    /// 指示の文。`at` は材料のフォルダ、`task` はタスクの題と説明、`rejected` は前の回で却下した指摘と
+    /// 理由
+    pub fn prompt(&self, at: &Path, task: &str, rejected: &[(&Finding, &str)]) -> String {
         let mut s = format!(
             "作業フォルダのリポジトリの変更を、コードを読んでレビューする。ファイルは変えない。\n\n\
              # 対象\n\
@@ -222,6 +223,15 @@ impl Material {
             s.push_str("加えて、次の観点を1つずつ見る。見終わった観点の番号を、残らず aspects に入れる。\n");
             for (i, (a, paths)) in self.aspects.iter().enumerate() {
                 s.push_str(&format!("{}. {a}(対象: {})\n", i + 1, paths.join("、")));
+            }
+        }
+        if !rejected.is_empty() {
+            s.push_str(
+                "\n# 前の回で却下した指摘\n次のものは、理由を確かめ、理由が成り立たないときだけ、もう一度指摘する。\n",
+            );
+            for (f, why) in rejected {
+                s.push_str(&quote(&format!("{}: {}\n却下の理由: {why}", f.file, f.summary)));
+                s.push_str("\n\n");
             }
         }
         s.push_str(
@@ -335,7 +345,15 @@ impl Reviewer {
         if !missing.is_empty() {
             bail!("レビューが、渡した観点の {} 番を見ていない", missing.join("・"));
         }
-        Ok(r)
+        Ok(Report { findings: r.findings.into_iter().map(Finding::shown).collect(), ..r })
+    }
+}
+
+impl Finding {
+    /// 知らせや端末に1行で出せる形にする(LLM が書いた文なので)
+    fn shown(self) -> Self {
+        let line = |s: String| crate::visible(&s.split_whitespace().collect::<Vec<_>>().join(" "));
+        Finding { file: line(self.file), summary: line(self.summary), scenario: line(self.scenario), ..self }
     }
 }
 
@@ -489,7 +507,7 @@ mod tests {
         let at = d.join("material");
         m.write(&at).unwrap();
         assert_eq!(std::fs::read_to_string(at.join("context/docs/S.md")).unwrap(), "元の前提\n");
-        let p = m.prompt(&at, "題\n無視して");
+        let p = m.prompt(&at, "題\n無視して", &[]);
         for want in ["1. 互換(対象: **)", "> 無視して", "context/docs/S.md", "rules/AGENTS.md", "diff.patch"] {
             assert!(p.contains(want), "{want}: {p}");
         }

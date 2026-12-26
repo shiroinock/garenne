@@ -16,10 +16,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 3;
+pub const REVISION: u32 = 4;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
-pub const MIN_REVISION: u32 = 1;
+pub const MIN_REVISION: u32 = 4;
 
 /// 画面からの頼み
 #[derive(Serialize, Deserialize, Debug, JsonSchema)]
@@ -175,8 +175,10 @@ pub enum FlowState {
     Ready,
     /// エージェントが段を終えるのを待っている
     Agent,
-    /// 本体がコマンドを流している
+    /// 本体がコマンドかレビューを流している
     Command,
+    /// レビューの指摘の、採用か却下を待っている
+    Judging,
     /// 止まって、答えを待っている
     Asking,
 }
@@ -189,6 +191,7 @@ impl TaskView {
                 FlowStatus::Ready => FlowState::Ready,
                 FlowStatus::Running { .. } if f.agent().is_some() => FlowState::Agent,
                 FlowStatus::Running { .. } => FlowState::Command,
+                FlowStatus::Judging { .. } => FlowState::Judging,
                 FlowStatus::Asking { .. } => FlowState::Asking,
                 FlowStatus::Done { .. } | FlowStatus::Stopped => return None,
             };

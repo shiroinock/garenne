@@ -52,6 +52,15 @@ fn running(t: Option<&TaskRec>, n: u32) -> bool {
     t.is_some_and(|t| !t.closed && t.flow.as_ref().is_some_and(|f| f.status == FlowStatus::Running { run: n }))
 }
 
+/// 流すコマンド
+struct Run {
+    argv: Vec<String>,
+    /// 子の環境の全部(無ければ、本体のもの)
+    env: Option<std::collections::BTreeMap<String, String>>,
+    /// 標準入力に渡すファイルと、標準出力だけを書くファイル
+    files: Option<(PathBuf, PathBuf)>,
+}
+
 impl<'a> StepCtx<'a> {
     pub(super) fn new(core: &'a Arc<Core>, t: &'a TaskRec) -> Result<Self> {
         Ok(StepCtx { core, t, f: t.flow.as_ref().context("ワークフローを進めていない")? })
@@ -81,7 +90,7 @@ impl<'a> StepCtx<'a> {
             Ok(h) => h,
             Err(why) => {
                 let reason = format!("今の worktree では、段を流せない。{why}");
-                self.write(FlowEvent::Asked { reason }).await?;
+                self.write(FlowEvent::Asked { reason, limit: false }).await?;
                 return Ok(None);
             }
         };
@@ -90,22 +99,27 @@ impl<'a> StepCtx<'a> {
         Ok(running(Some(&started), n).then_some((n, head)))
     }
 
-    /// `n` 番のコマンドを見張り役で流し、終わり方と、残した出力の名前を返す。やめられたら止める
-    async fn command(&self, n: u32, argv: Vec<String>) -> Result<(Result<Ended>, Result<String>)> {
+    /// `n` 番のコマンドを見張り役で流し、終わり方と、出力を読んだ `read` の結果を返す。やめられたら止める
+    async fn command<T: Send + 'static>(
+        &self,
+        n: u32,
+        run: Run,
+        read: impl FnOnce(&Path, &Path) -> T + Send + 'static,
+    ) -> Result<(Result<Ended>, T)> {
         let (c, id, dir) = (self.core.clone(), self.t.id.clone(), self.dir());
         tokio::task::spawn_blocking(move || -> Result<_> {
             let tmp = c.data_dir.join(STEP_TMP);
             garenne_pty::create_private_dir(&tmp)?;
             let file = tmp.join(format!("{id}-{n}"));
             let mut cmd = std::process::Command::new(std::env::current_exe()?);
-            cmd.arg("step-run")
-                .arg("--output")
-                .arg(&file)
-                .arg("--")
-                .args(&argv)
-                .current_dir(&dir)
-                .env("PWD", &dir)
-                .env(crate::task::TASK_ENV, &id);
+            if let Some(env) = &run.env {
+                cmd.env_clear().envs(env);
+            }
+            cmd.arg("step-run").arg("--output").arg(&file);
+            if let Some((input, answer)) = &run.files {
+                cmd.arg("--input").arg(input).arg("--answer").arg(answer);
+            }
+            cmd.arg("--").args(&run.argv).current_dir(&dir).env("PWD", &dir).env(crate::task::TASK_ENV, &id);
             let lock = || c.tasks.lock().unwrap_or_else(|e| e.into_inner());
             let ended = crate::runner::run(
                 cmd,
@@ -121,9 +135,9 @@ impl<'a> StepCtx<'a> {
                 },
                 || running(lock().get(&id), n),
             );
-            let output = crate::blob::put_output(&c.data_dir, &file);
+            let got = read(&c.data_dir, &file);
             let _ = std::fs::remove_file(&file);
-            Ok((ended, output))
+            Ok((ended, got))
         })
         .await?
     }
@@ -158,7 +172,8 @@ pub(super) async fn agent_step(s: &StepCtx<'_>) -> Result<bool> {
 /// スクリプトの段:コマンドを流し、終了コードで次を決める
 pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
-    let (ended, output) = s.command(n, argv).await?;
+    let run = Run { argv, env: None, files: None };
+    let (ended, output) = s.command(n, run, crate::blob::put_output).await?;
     let mut unstarted = false;
     let (passed, exit, note) = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
@@ -220,4 +235,181 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bo
     })
     .await
     .map(|_| true)
+}
+
+/// 上限まで流したレビューの段を、流さずに通す
+pub(super) async fn skip_step(s: &StepCtx<'_>) -> Result<bool> {
+    let d = s.dir();
+    let head = tokio::task::spawn_blocking(move || crate::worktree::git(&d, &["rev-parse", "HEAD"])).await??;
+    let next = s.f.after(&crate::workflow::parse(&s.f.def)?, true);
+    let note = Some("決めた回数を流したあとなので、流さずに通した".into());
+    let ev = FlowEvent::Passed { n: s.f.next_run(), result: RunResult::Skipped, head, note, next };
+    s.write(ev).await.map(|_| true)
+}
+
+/// レビューを流す用意
+struct Prepared {
+    /// 材料のフォルダ
+    at: PathBuf,
+    run: Run,
+    reviewer: crate::review::Reviewer,
+    tier: crate::workflow::Tier,
+    aspects: Vec<String>,
+}
+
+/// レビューの段:材料を集め、読むだけのエージェントに見せて、答えを受け取る。流せなかったときは、回数に数えずに聞く
+pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) -> Result<bool> {
+    let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
+    let prepared = tokio::task::spawn_blocking(move || {
+        let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
+        let got = prepare_review(&t, &f, step, &h, &at);
+        if got.is_err() {
+            let _ = std::fs::remove_dir_all(&at);
+        }
+        got
+    })
+    .await?;
+    let p = match prepared {
+        Ok(p) => p,
+        Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
+    };
+    let (reviewer, count, at) = (p.reviewer.clone(), p.aspects.len(), p.at.clone());
+    let read = move |data: &Path, log: &Path| {
+        // 答えは標準出力にある。エラーの文も標準出力に出ることがあるので、読めなければ記録に足す
+        let out = std::fs::read(at.join(ANSWER)).unwrap_or_default();
+        let report = reviewer.answer(&out, count);
+        let kept = match &report {
+            Ok(_) => None,
+            Err(_) => {
+                let add = std::fs::OpenOptions::new().append(true).open(log);
+                let _ = add.and_then(|mut f| std::io::Write::write_all(&mut f, &out));
+                crate::blob::put_output(data, log).ok()
+            }
+        };
+        let _ = std::fs::remove_dir_all(&at);
+        (report, kept)
+    };
+    let (ended, (report, kept)) = s.command(n, p.run, read).await?;
+    let name = p.reviewer.agent.name();
+    let why = match ended {
+        Ok(Ended::Cancelled) => return Ok(true),
+        Ok(Ended::Exit(0)) => None,
+        Ok(Ended::Exit(c)) => Some(format!("{name} が終了コード {c} で終わった")),
+        Ok(Ended::Signal(g)) => Some(format!("{name} がシグナル {g} で終わった")),
+        Ok(Ended::TimedOut) => Some(format!("{name} が {} 秒で終わらないので止めた", step_timeout().as_secs_f32())),
+        Ok(Ended::TooMuchOutput) => Some(format!("{name} の出力が多すぎるので止めた")),
+        Ok(Ended::NotStarted(why)) => Some(why),
+        Err(e) => Some(format!("{e:#}")),
+    };
+    let report = match (why, report) {
+        (Some(why), _) => return s.unreviewed(n, why, kept).await,
+        (None, Err(e)) => return s.unreviewed(n, format!("{e:#}"), kept).await,
+        (None, Ok(r)) => r,
+    };
+    if let Some(moved) = s.moved(&head).await? {
+        return s.unreviewed(n, moved, None).await;
+    }
+    let review = crate::flow::Review {
+        agent: p.reviewer.agent,
+        model: p.reviewer.model,
+        tier: p.tier.name().into(),
+        aspects: p.aspects,
+        findings: report.findings,
+        judgements: Vec::new(),
+    };
+    let text = review_text(&review);
+    let (data, t2) = (s.core.data_dir.clone(), text.clone());
+    let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, t2.as_bytes())).await??;
+    let heavy = review.findings.iter().any(|f| f.severity == crate::review::Severity::Important);
+    // 判定の要らない指摘だけなら、見せるだけで先に進む(知らせられなくても、`flow log` に残る)
+    if !heavy
+        && !review.findings.is_empty()
+        && let Some(to) = contact(s.core, s.t).await
+    {
+        let body = format!(
+            "タスク {}:段 {} のレビュー({n} 番)に、重い指摘は無かった。小さい指摘だけなので、次の段に進む。\n{}",
+            s.t.id,
+            s.f.at,
+            cut(text)
+        );
+        tell(s.core, s.t, &to, crate::proto::Kind::Info, body).await;
+    }
+    let wf = crate::workflow::parse(&s.f.def)?;
+    s.end(n, move |f| FlowEvent::Reviewed {
+        n,
+        review,
+        output: Some(output),
+        next: (!heavy).then(|| f.after(&wf, true)),
+    })
+    .await
+}
+
+/// 材料のフォルダの中の、答えのスキーマ・指示・答え
+const SCHEMA: &str = "schema.json";
+const PROMPT: &str = "prompt.txt";
+const ANSWER: &str = "answer";
+
+fn prepare_review(t: &TaskRec, f: &Flow, step: crate::flow::ReviewStep, head: &str, at: &Path) -> Result<Prepared> {
+    use crate::review;
+    let dir = PathBuf::from(&t.worktree);
+    let profiles = crate::profile::load()?;
+    let profile = profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p);
+    let m = review::gather(&dir, head, step.tier, crate::policy::user_file().as_deref())?;
+    let reviewer = review::reviewer(profile, m.tier, &m.allowed, step.other_than);
+    let mut env = crate::session::clean_env(
+        &std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect(),
+    );
+    env.insert(crate::session::AGENT_ENV.into(), "1".into());
+    env.insert("PWD".into(), t.worktree.clone());
+    env.remove("OLDPWD");
+    if let Some(why) = crate::auth::check(reviewer.agent, &env, &dir).refusal(reviewer.agent) {
+        bail!("{why}");
+    }
+    m.write(at)?;
+    let task = [Some(t.title.as_str()), t.body.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
+    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.rejected()))?;
+    let argv = reviewer.argv(at, &at.join(SCHEMA))?;
+    let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))) };
+    let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
+    Ok(Prepared { at: at.into(), run, reviewer, tier: m.tier, aspects })
+}
+
+/// `garenne task flow log` で見せる、レビューの答え
+fn review_text(r: &crate::flow::Review) -> String {
+    let model = r.model.as_deref().map(|m| format!("、モデル {m}")).unwrap_or_default();
+    let mut s = format!("レビュー: {}{model}、重さ {}\n", r.agent.name(), r.tier);
+    if !r.aspects.is_empty() {
+        s.push_str(&format!("見た観点: {}\n", r.aspects.join("、")));
+    }
+    let list = r.list(r.numbered());
+    s.push_str(if list.is_empty() { "指摘は無い。\n" } else { &list });
+    s
+}
+
+impl StepCtx<'_> {
+    /// `n` 番の終わりを書く(もう動かしていなければ書かない)
+    async fn end(&self, n: u32, ev: impl FnOnce(&Flow) -> FlowEvent + Send + 'static) -> Result<bool> {
+        let id = self.t.id.clone();
+        with_tasks(self.core, move |t| t.flow(&id, |t| Ok(t.flow.as_ref().filter(|_| running(Some(t), n)).map(ev))))
+            .await
+            .map(|_| true)
+    }
+
+    /// `n` 番のレビューを流せなかった。回数に数えずに聞く(直せば進むものなので、リードがやり直してよい)
+    async fn unreviewed(&self, n: u32, why: String, output: Option<String>) -> Result<bool> {
+        self.end(n, move |f| FlowEvent::Ended {
+            n,
+            result: RunResult::Void,
+            head: None,
+            exit: None,
+            output,
+            next: Next::Ask {
+                reason: format!("段 {} のレビューを流せなかった: {why}", f.at), limit: false
+            },
+            note: Some(why),
+        })
+        .await
+    }
 }

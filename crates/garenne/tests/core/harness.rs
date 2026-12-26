@@ -207,6 +207,21 @@ impl Launcher {
                 ),
             );
         }
+        // 本体が直に流す claude と codex(レビュー)の振り。本物を呼ばないように、本体の PATH の先頭にいつも置く。
+        // 認証を聞かれたら上と同じに答え、レビューなら、指示・引数・環境を書いてから review.sh に答えさせる
+        std::fs::create_dir(dir.join("core-bin")).unwrap();
+        for name in ["claude", "codex"] {
+            exe(
+                &dir.join("core-bin").join(name),
+                format!(
+                    "#!/bin/sh\ncd='{d}'\ncase \"$*\" in\n*'auth status'|*'login status') if [ -e \"$cd/auth.sh\" ]; then . \"$cd/auth.sh\"; fi\n\
+                     echo '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"subscriptionType\":\"max\"}}'\n\
+                     echo 'Logged in using ChatGPT' >&2; exit 0;;\n*schema*) cat > \"$cd/review.prompt\"; echo \"{name} key=$ANTHROPIC_API_KEY $*\" > \"$cd/review.args\"\n\
+                     . \"$cd/review.sh\"; exit;;\nesac\nexit 1\n",
+                    d = dir.display()
+                ),
+            );
+        }
         // gh の振り:`gh pr view <番号か URL> --json ...` に、gh-prs/<番号> の中身を返す。
         // gh-prs/<番号>.wait(名前付きの管)があれば、書く側が閉じるまで答えを待たせる
         std::fs::create_dir(dir.join("gh-prs")).unwrap();
@@ -239,6 +254,7 @@ impl Launcher {
             .env("GARENNE_WORKTREES", dir.join("wt"))
             .env("GARENNE_GH", dir.join("gh"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("PATH", format!("{}:{}", dir.join("core-bin").display(), std::env::var("PATH").unwrap_or_default()))
             .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
             .spawn()
             .unwrap()

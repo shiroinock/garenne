@@ -10,11 +10,13 @@
 // 本体と PTY の持ち手は、どちらも落ちることがある。落ちたら本体が立て直し、
 // 始まりだけ残った段を、段の種類ごとに決めたやり方で続ける。
 module workflow_restart {
-  type StepState = NotStarted | Running | Done
+  // Judging:レビューの答えを受け取り、リードが指摘を判定するのを待っている(実行はもう終わっている)
+  type StepState = NotStarted | Running | Judging | Done
   type Kind = Interactive | Script | Headless
 
   pure val STEPS = 0.to(3)
   pure val KIND = Map(0 -> Interactive, 1 -> Script, 2 -> Headless, 3 -> Script)
+  pure val REVIEW_STEP = 2
   pure val MERGE_STEP = 3
   // 落ちる回数で、検査の範囲を区切る
   pure val MAX_CRASHES = 3
@@ -157,6 +159,43 @@ module workflow_restart {
     mergedHead' = mergedHead,
   }
 
+  // レビューの答えに重い指摘があり、リードの判定を待つ。答えは記録してあるので、実行は要らない
+  action answered: bool = all {
+    daemonUp,
+    stage.get(REVIEW_STEP) == Running,
+    alive.get(REVIEW_STEP),
+    stage' = stage.set(REVIEW_STEP, Judging),
+    alive' = alive.set(REVIEW_STEP, false),
+    daemonUp' = daemonUp,
+    holderUp' = holderUp,
+    merges' = merges,
+    prMerged' = prMerged,
+    sessionSettingsOk' = sessionSettingsOk,
+    crashes' = crashes,
+    passed' = passed,
+    prHead' = prHead,
+    passedAt' = passedAt,
+    mergedHead' = mergedHead,
+  }
+
+  // リードが判定する。採用した重い指摘が無ければ通る(ok)。どの head で通ったかは、レビューを始めたときの head
+  action judge(ok: bool): bool = all {
+    daemonUp,
+    stage.get(REVIEW_STEP) == Judging,
+    stage' = stage.set(REVIEW_STEP, Done),
+    alive' = alive,
+    daemonUp' = daemonUp,
+    holderUp' = holderUp,
+    merges' = merges,
+    prMerged' = prMerged,
+    sessionSettingsOk' = sessionSettingsOk,
+    crashes' = crashes,
+    passed' = passed.set(REVIEW_STEP, ok),
+    prHead' = prHead,
+    passedAt' = passedAt,
+    mergedHead' = mergedHead,
+  }
+
   // 通らなかった段や、前の head で通った段があれば、実装の段からやり直す
   action rework: bool = all {
     daemonUp,
@@ -293,6 +332,8 @@ module workflow_restart {
     any {
       start(i),
       finish(i, ok),
+      answered,
+      judge(ok),
       rework,
       pushHead,
       mergeEffect,
@@ -330,6 +371,20 @@ module workflow_restart {
       .then(daemonRestart)
       .then(all { assert(alive.get(2) and inv), keep })
       .then(finish(2, true))
+
+  // 筋書き:レビューの答えが返ったあと、判定を待つあいだに本体が落ちても、流し直さずに判定を待ち続ける。
+  // 判定で通ったのは、レビューを始めたときの head
+  run judgingSurvivesDaemonRestartTest =
+    init
+      .then(start(0)).then(finish(0, true))
+      .then(start(1)).then(finish(1, true))
+      .then(start(2)).then(answered)
+      .then(daemonCrash)
+      .then(daemonRestart)
+      .then(all { assert(stage.get(2) == Judging and not(alive.get(2)) and inv), keep })
+      .then(pushHead)
+      .then(judge(true))
+      .then(all { assert(passedAt.get(2) == 0 and not(gateOk)), keep })
 
   // 筋書き:checks とレビューが通ったあとに head が進んだら、マージせず、やり直す
   run newHeadBlocksMergeTest =
