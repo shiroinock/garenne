@@ -234,7 +234,8 @@ struct BoardPanel: View {
                     }
                     .padding(12)
                 }
-            } else {
+            } else if state.isOpen {
+                // 閉じているあいだは読まないので、窓の外で回し続けない
                 ProgressView("読んでいる…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
