@@ -1220,6 +1220,15 @@ extension SelfTest {
         for (link, want) in [("https://example.com/a?b=c#d", true), ("HTTP://example.com", true), ("mailto:a@example.com", true), ("https://例え.jp/日本", true),
                              ("https:", false), ("vscode://file/x", false), ("javascript:alert(1)", false), ("file:///x", false), ("src/a.rs:3", false)]
             where (WebLink.url(link) != nil) != want { bad += 1; log("SELFTEST BAD web \(link)") }
+        // もとからある %XX を残し、書けない文字だけを直す
+        for (link, want) in [("https://example.com/a%20b/日本", "https://example.com/a%20b/%E6%97%A5%E6%9C%AC"),
+                             ("https://example.com/%E6%97%A5本?q=%20|x#a%20日#b", "https://example.com/%E6%97%A5%E6%9C%AC?q=%20%7Cx#a%20%E6%97%A5%23b"),
+                             ("https://例え.jp/a%20日", "https://xn--r8jz45g.jp/a%20%E6%97%A5"), ("https://a.b/100%/x%2", "https://a.b/100%25/x%252"),
+                             ("https://[::1]:80/a?b=[1]", "https://[::1]:80/a?b=%5B1%5D"), ("https://a.b?q='1'", "https://a.b?q='1'"),
+                             ("mailto:a@b.c?subject=x%20日", "mailto:a@b.c?subject=x%20%E6%97%A5"), ("https://a.b/\u{200B}x", "nil"), ("https://a.b/\nx", "nil")] {
+            let got = WebLink.url(link)?.absoluteString ?? "nil"
+            if got != want { bad += 1; log("SELFTEST BAD web \(link) -> \(got)") }
+        }
         log("SELFTEST web bad=\(bad)")
         WebLink.open = { log("SELFTEST open \($0.absoluteString)") }
 
