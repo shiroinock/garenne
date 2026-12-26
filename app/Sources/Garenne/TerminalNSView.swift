@@ -296,7 +296,9 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         guard let surface else { return }
         var ev = keyEvent(event, action, translationMods: translationMods)
         ev.composing = composing
-        if let text, !text.isEmpty, !composing {
+        // Enter・Tab・Backspace などの制御文字は、文として渡さない(渡すと、Shift が文を打つのに使われたとみなされ、Shift+Enter が
+        // ただの Enter になる。符号化は libghostty がする。Ghostty と同じ)
+        if let text, let first = text.utf8.first, first >= 0x20, first != 0x7F, !composing {
             text.withCString { ptr in
                 ev.text = ptr
                 _ = ghostty_surface_key(surface, ev)
