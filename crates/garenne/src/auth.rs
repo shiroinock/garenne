@@ -81,13 +81,16 @@ pub fn check(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path) -> Auth {
     let limit = Limit::new(time_limit());
     let args: &[&str] = match agent {
         Agent::Claude => {
-            match project_vars(cwd, env.get("HOME").map(Path::new), limit) {
+            match project_vars(cwd, env, limit) {
                 Ok(None) => {}
                 Ok(Some((file, vars))) => {
                     let vars = vars.join("・");
                     return Auth::other(
                         "プロジェクトの設定の env",
-                        format!("{} の env から {vars} を外す", file.display()),
+                        format!(
+                            "{} の env から {vars} を外す(値は読まないので、空や \"0\" でも、名前があれば立てない)",
+                            file.display()
+                        ),
                     );
                 }
                 Err(why) => return Auth::Unknown(why),
@@ -126,7 +129,7 @@ struct Answer {
     err: Vec<u8>,
 }
 
-/// 答えとして読む長さの上限(これより長いものは、読めない答えになる)
+/// 答えとして取っておく長さの上限。残りは読み捨てる(読むのをやめると、書いている側が SIGPIPE で落ちる)
 const MAX_ANSWER: u64 = 64 << 10;
 
 /// コマンドを流して答えを受け取る。時間切れなら、子ごと止める
@@ -143,10 +146,13 @@ fn ask(mut cmd: Command, limit: Limit) -> Result<Answer, String> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            if let Some(f) = from {
-                let _ = f.take(MAX_ANSWER).read_to_end(&mut buf);
-            }
+            let Some(mut f) = from else {
+                let _ = tx.send(buf);
+                return;
+            };
+            let _ = f.by_ref().take(MAX_ANSWER).read_to_end(&mut buf);
             let _ = tx.send(buf);
+            let _ = std::io::copy(&mut f, &mut std::io::sink());
         });
         rx
     };
@@ -244,7 +250,7 @@ fn codex_answer(a: &Answer) -> Auth {
 /// `cwd` で立てた Claude Code が読む、プロジェクトの設定。共有のものは作業フォルダ、手元のものは作業フォルダ・
 /// リポジトリの根・(worktree なら)元のチェックアウトの根から読まれる。根がホームなら、作業フォルダのものだけ
 /// (公式の文書の settings)
-fn project_settings(cwd: &Path, home: Option<&Path>, limit: Limit) -> Result<Vec<PathBuf>, String> {
+fn project_settings(cwd: &Path, env: &BTreeMap<String, String>, limit: Limit) -> Result<Vec<PathBuf>, String> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     // リンクの先のリポジトリを見落とさないように、たどってから探す
     let cwd = real(cwd);
@@ -255,7 +261,7 @@ fn project_settings(cwd: &Path, home: Option<&Path>, limit: Limit) -> Result<Vec
         return Ok(files);
     }
     let git = |args: &[&str]| {
-        let a = ask(crate::worktree::git_command(&cwd, args), limit)?;
+        let a = ask(crate::worktree::git_command_as(env, &cwd, args), limit)?;
         Ok::<_, String>((a.ok, String::from_utf8_lossy(&a.out).into_owned()))
     };
     let unknown = || format!("{} のリポジトリの根が分からない", cwd.display());
@@ -273,7 +279,7 @@ fn project_settings(cwd: &Path, home: Option<&Path>, limit: Limit) -> Result<Vec
         return Err(unknown());
     }
     roots.extend(list.lines().next().and_then(|l| l.strip_prefix("worktree ")).map(String::from));
-    let home = home.map(real);
+    let home = env.get("HOME").map(|h| real(Path::new(h)));
     files.extend(roots.iter().map(|r| real(Path::new(r))).filter(|r| Some(r) != home.as_ref()).map(|r| r.join(local)));
     Ok(files)
 }
@@ -294,13 +300,17 @@ fn hidden(var: &str) -> bool {
 }
 
 /// プロジェクトの設定の `env` にある、認証の変数の名前。値は読み捨てる。CLI が答えに出すもの([`REPORTED`])は、
-/// 切ってあるか("0")まで CLI が見分けるので、ここでは見ない
-fn project_vars(cwd: &Path, home: Option<&Path>, limit: Limit) -> Result<Option<(PathBuf, Vec<String>)>, String> {
+/// 切ってあるか("0")まで CLI が見分けるので、ここでは見ない。ほかは、空や "0" でも名前があれば返す
+fn project_vars(
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    limit: Limit,
+) -> Result<Option<(PathBuf, Vec<String>)>, String> {
     #[derive(Deserialize)]
     struct Settings {
         env: Option<BTreeMap<String, serde::de::IgnoredAny>>,
     }
-    for file in project_settings(cwd, home, limit)? {
+    for file in project_settings(cwd, env, limit)? {
         let text = match std::fs::read(&file) {
             Ok(t) => t,
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
@@ -334,7 +344,13 @@ mod tests {
     }
 
     fn vars(cwd: &Path, home: Option<&Path>) -> Result<Option<(PathBuf, Vec<String>)>, String> {
-        project_vars(cwd, home, Limit::new(Duration::from_secs(30)))
+        let mut env: BTreeMap<String, String> = std::env::vars().filter(|(k, _)| k != "HOME").collect();
+        env.extend(home.map(|h| ("HOME".into(), h.to_str().unwrap().into())));
+        vars_as(cwd, &env)
+    }
+
+    fn vars_as(cwd: &Path, env: &BTreeMap<String, String>) -> Result<Option<(PathBuf, Vec<String>)>, String> {
+        project_vars(cwd, env, Limit::new(Duration::from_secs(30)))
     }
 
     fn kind(a: &Auth) -> &str {
@@ -403,6 +419,9 @@ mod tests {
         assert!(ask(sh("sleep 30"), Limit::new(Duration::from_millis(200))).is_err_and(|e| e.contains("答えない")));
         let a = ask(sh("sleep 30 & echo hi; echo no >&2; exit 3"), Limit::new(Duration::from_secs(20))).unwrap();
         assert_eq!((a.ok, &a.out[..], &a.err[..]), (false, &b"hi\n"[..], &b"no\n"[..]));
+        // 長い答えは頭だけを取っておき、書いている側は落とさない
+        let long = ask(sh("head -c 1000000 /dev/zero && echo done >&2"), Limit::new(Duration::from_secs(20))).unwrap();
+        assert_eq!((long.ok, long.out.len() as u64, &long.err[..]), (true, MAX_ANSWER, &b"done\n"[..]));
         assert!(t.elapsed() < Duration::from_secs(20));
         assert!(ask(Command::new("/nonexistent/claude"), Limit::new(Duration::from_secs(1))).is_err());
     }
@@ -433,6 +452,9 @@ mod tests {
         assert_eq!(vars(&wt, None), Ok(None));
         std::fs::write(&shared, r#"{"env":{"ANTHROPIC_API_KEY":"sk-secret"}}"#).unwrap();
         assert_eq!(vars(&wt, None), Ok(Some((shared.clone(), vec!["ANTHROPIC_API_KEY".into()]))));
+        // 値は読まないので、空や "0" でも断る
+        std::fs::write(&shared, r#"{"env":{"ANTHROPIC_API_KEY":"","CLAUDE_CODE_USE_GATEWAY":"0"}}"#).unwrap();
+        assert_eq!(vars(&wt, None).unwrap().unwrap().1, ["ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_GATEWAY"]);
         for broken in [r#"{"env":"sk-secret"}"#, "sk-secret"] {
             std::fs::write(&shared, broken).unwrap();
             assert!(vars(&wt, None).is_err_and(|e| !e.contains("sk-secret")));
@@ -447,6 +469,29 @@ mod tests {
         git(&main, &["worktree", "add", "-q", wt.to_str().unwrap()]);
         assert_eq!(vars(&wt, None), Ok(None));
         std::fs::write(main.join(".claude/settings.local.json"), r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"x"}}"#).unwrap();
+        assert_eq!(vars(&wt, None).unwrap().unwrap().1, ["ANTHROPIC_AUTH_TOKEN"]);
+        // 頼んだ人の環境に別のリポジトリを指す変数があっても、作業フォルダのリポジトリを見る
+        let other = dir.join("other");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "-q"]);
+        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        env.insert("GIT_DIR".into(), other.join(".git").to_str().unwrap().into());
+        env.insert("GIT_WORK_TREE".into(), other.to_str().unwrap().into());
+        assert_eq!(vars_as(&wt, &env).unwrap().unwrap().1, ["ANTHROPIC_AUTH_TOKEN"]);
+        // git は、頼んだ人の PATH から探す
+        if std::env::var_os("GARENNE_GIT").is_none() {
+            env.insert("PATH".into(), other.to_str().unwrap().into());
+            assert!(vars_as(&wt, &env).is_err_and(|e| e.contains("git を流せない")));
+        }
+        // worktree の一覧が長くても(MAX_ANSWER を超えても)見つける
+        for i in 0..500 {
+            let d = main.join(format!(".git/worktrees/many{i}"));
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("gitdir"), format!("/nonexistent/{}/{i}/.git\n", "x".repeat(200))).unwrap();
+            std::fs::write(d.join("HEAD"), format!("ref: refs/heads/many{i}\n")).unwrap();
+            std::fs::write(d.join("commondir"), "../..\n").unwrap();
+        }
+        assert!(git(&main, &["worktree", "list", "--porcelain"]).len() as u64 > MAX_ANSWER);
         assert_eq!(vars(&wt, None).unwrap().unwrap().1, ["ANTHROPIC_AUTH_TOKEN"]);
         std::fs::create_dir(wt.join("sub")).unwrap();
         assert!(vars(&wt.join("sub"), None).unwrap().is_some());
