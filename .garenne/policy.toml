@@ -1,0 +1,44 @@
+# garenne 自身の方針。書き方は README の「方針」。`garenne policy check` で確かめる。
+
+[[rule]]
+paths = ["**"]
+review = ["公開してよい中身か(非公開の設計の文書や、個人の情報を写していない)", "日本語の分かりやすさ"]
+checks = ["nix flake check --print-build-logs", "nix build --print-build-logs"]
+models.review = { default = "standard", allow = ["standard", "heavy"] }
+
+[[rule]]
+paths = ["crates/**"]
+test = "later"
+review = ["エラーの扱い", "本体が落ちたあとの続きからの再開", "動いている古い版との互換"]
+
+[[rule]]
+paths = ["crates/garenne/src/policy.rs", "spec/policy.als"]
+review = ["モデル(spec/policy.als)と実装の重ね方が合っているか"]
+
+[[rule]]
+paths = ["spec/**"]
+test = "none"
+verify = "none"
+review = ["不変条件が弱くなっていないか", "写している決まりとの対応"]
+
+[[rule]]
+paths = ["mods/**"]
+test = "later"
+review = ["人の入力や下書きの邪魔をしないか"]
+
+[[rule]]
+paths = ["app/**"]
+review = ["日本語の IME とキーの扱い", "本体の口の型(schema/screen.json)との一致"]
+
+[[rule]]
+paths = ["docs/**", "**/*.md"]
+test = "none"
+verify = "none"
+models.review = { default = "light", allow = ["light", "standard"] }
+
+[[rule]]
+paths = [".github/workflows/**"]
+test = "none"
+verify = "none"
+review = ["アクションを SHA で固定しているか", "permissions が最小か", "secrets の扱い"]
+approval = "user"
