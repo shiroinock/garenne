@@ -210,6 +210,12 @@ enum Cmd {
         /// 出力を書くファイル
         #[arg(long)]
         output: std::path::PathBuf,
+        /// 標準入力に渡すファイル(無ければ空)
+        #[arg(long)]
+        input: Option<std::path::PathBuf>,
+        /// 標準出力だけを分けて書くファイル(無ければ、標準エラーと一緒に output に書く)
+        #[arg(long)]
+        answer: Option<std::path::PathBuf>,
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
@@ -833,7 +839,10 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         Cmd::PtyServe => return garenne_pty::server::serve(&garenne_pty::socket_path()).await,
-        Cmd::StepRun { output, argv } => return garenne::runner::supervisor_main(output, argv),
+        Cmd::StepRun { output, input, answer, argv } => {
+            let files = garenne::runner::Files { output, input: input.as_deref(), answer: answer.as_deref() };
+            return garenne::runner::supervisor_main(files, argv);
+        }
         Cmd::ShellSetup { current } => {
             let exe = std::env::current_exe()?;
             // 今のものにできなくても、ペインのラッパーは用意する(画面は、失敗するとシェルに何も足さないので)
