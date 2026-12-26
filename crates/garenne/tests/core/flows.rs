@@ -909,3 +909,39 @@ fn script_steps_wait_in_the_heavy_queue() {
     assert_eq!(f["runs"].as_array().unwrap().last().unwrap()["result"], "passed", "{f}");
     wait_queue(&l, &[], &[]);
 }
+
+/// 方針の検査を順に流し、落ちたところで止めて直しに戻る。検査が無ければ、飛ばしたと記録して進む
+#[test]
+fn checks_come_from_the_policy() {
+    let l = Launcher::new();
+    let (id, lead, slot) =
+        task_with(&l, "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\non_fail = \"impl\"\n");
+    let conf = std::fs::canonicalize(&l.core.dir).unwrap().join("config/garenne/policy.toml");
+    let all = "[[rule]]\npaths = [\"**\"]\nchecks = [\"echo one\", \"test ! -e bad\", \"echo 'it is' three\"]\n\
+               [[rule]]\npaths = [\"*\"]\nchecks = [\"echo one\"]\n";
+    std::fs::write(&conf, all).unwrap();
+    commit(&slot, "bad");
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+    let done = |n: &str| ok(&l.cli_as(Some(&lead), &["task", "flow", "done", n, "--task", &id]));
+    let waiting = |n: u64| wait_flow(&l, &id, |f| f["status"]["state"] == "running" && f["status"]["run"] == n);
+    waiting(1);
+    done("1");
+    let f = waiting(3);
+    assert_eq!((&f["at"], &f["runs"][1]["result"]), (&"impl".into(), &"failed".into()));
+    let log = ok(&l.cli_as(Some(&lead), &["task", "flow", "log", "2", "--task", &id]));
+    assert!(log.contains("$ echo one\none\n$ test ! -e bad") && !log.contains("three"), "{log}");
+    git_in(&slot, &["rm", "--quiet", "bad"]);
+    commit(&slot, "good");
+    done("3");
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(f["runs"][3]["result"], "passed");
+    let log = ok(&l.cli_as(Some(&lead), &["task", "flow", "log", "4", "--task", &id]));
+    assert_eq!((log.matches("$ echo one").count(), log.contains("it is three")), (1, true), "{log}");
+
+    std::fs::write(&conf, "").unwrap();
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+    waiting(5);
+    done("5");
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(f["runs"][1]["result"], "skipped");
+}

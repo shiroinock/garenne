@@ -137,6 +137,17 @@ pub(crate) fn change(dir: &Path, head: &str, start: &str, user_policy: Option<&P
     Ok(Change { repo, tip, base, files, effects })
 }
 
+/// worktree `dir` の commit `head` までに変えたファイルの検査(方針の `checks`)を、重なりを除いて、方針に書いた順に集める
+pub fn checks(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -> Result<Vec<String>> {
+    let mut all: Vec<String> = Vec::new();
+    for d in change(dir, head, start, user_policy)?.effects.into_iter().flat_map(|e| e.checks) {
+        if !all.contains(&d.value) {
+            all.push(d.value);
+        }
+    }
+    Ok(all)
+}
+
 /// worktree `dir` の commit `head` をレビューする材料を集める。方針と前提は、既定ブランチの先端から読む(前提をゆるめる
 /// 変更が、ゆるめたあとの前提でレビューされないように)。`start` は、ブランチを分けた元
 pub fn gather(dir: &Path, head: &str, start: &str, step: Tier, user_policy: Option<&Path>) -> Result<Material> {

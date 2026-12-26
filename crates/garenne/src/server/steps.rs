@@ -236,10 +236,31 @@ pub(super) async fn agent_step(s: &StepCtx<'_>) -> Result<bool> {
     s.write(FlowEvent::Run { n, head, to: Some(to) }).await.map(|_| true)
 }
 
-/// スクリプトの段:コマンドを流し、終了コードで次を決める
-pub(super) async fn script_step(s: &StepCtx<'_>, argv: Vec<String>) -> Result<bool> {
+/// 検査を上から順に流し、落ちたところで止める。どれを流しているかも出力に残す
+const RUN_CHECKS: &str = r#"for c in "$@"; do printf '$ %s\n' "$c"; sh -c "$c" || exit; done"#;
+
+/// スクリプトの段:コマンドを流し、終了コードで次を決める。`argv` が無ければ、方針の `checks` を集めて流す
+pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
-    let run = Run { queue: Some(crate::queue::command_line(&argv)), argv, env: None, files: None };
+    let (argv, name) = match argv {
+        Some(argv) => (argv.clone(), crate::queue::command_line(&argv)),
+        None => {
+            let (d, h, start) = (s.dir(), head.clone(), s.t.start.clone());
+            let checks = tokio::task::spawn_blocking(move || {
+                crate::review::checks(&d, &h, &start, crate::policy::user_file().as_deref())
+            });
+            match checks.await? {
+                Ok(c) if c.is_empty() => return s.no_checks(n).await,
+                Ok(c) => {
+                    let name = c.join(" && ");
+                    let argv = ["sh", "-c", RUN_CHECKS, "checks"].map(String::from).into_iter().chain(c).collect();
+                    (argv, name)
+                }
+                Err(e) => return s.void(n, "の検査を集められなかった", format!("{e:#}"), None, None).await,
+            }
+        }
+    };
+    let run = Run { queue: Some(name), argv, env: None, files: None };
     let (ended, output) = s.command(n, &head, run, crate::blob::put_output).await?;
     let mut unstarted = false;
     let mut changed = None;
@@ -683,6 +704,23 @@ impl StepCtx<'_> {
         verify: Option<crate::flow::Verified>,
     ) -> Result<bool> {
         self.void(n, "で、動かして確かめた答えを使えない", why, output, verify).await
+    }
+
+    /// 方針に、変えたファイルの検査が無い。流さずに通す
+    async fn no_checks(&self, n: u32) -> Result<bool> {
+        let wf = crate::workflow::parse(&self.f.def)?;
+        self.end(n, move |f| FlowEvent::Ended {
+            n,
+            result: RunResult::Skipped,
+            head: None,
+            exit: None,
+            output: None,
+            note: Some("方針に、変えたファイルの検査(checks)が無いので飛ばした".into()),
+            verify: None,
+            skip: None,
+            next: f.after(&wf, true),
+        })
+        .await
     }
 
     async fn void(

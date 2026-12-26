@@ -19,7 +19,7 @@ pub(super) async fn flow_act(
             let not_yet = crate::flow::unsupported(&wf);
             if !not_yet.is_empty() {
                 bail!(
-                    "ワークフロー {name} には、まだ動かせない段がある: {}(今動かせるのは agent・review・verify と、run の script だけ)",
+                    "ワークフロー {name} には、まだ動かせない段がある: {}(今動かせるのは agent・review・verify と、run か builtin = \"checks\" の script だけ)",
                     not_yet.join("・")
                 );
             }
@@ -203,7 +203,7 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
             // 記録するのは、知らせる先がいなくてもする)
             let alone = {
                 use crate::flow::Action::*;
-                matches!(action, Script(_) | Review(_) | Verify(_) | Skip | Ask { .. })
+                matches!(action, Script(_) | Checks | Review(_) | Verify(_) | Skip | Ask { .. })
             };
             let ready = tell_answers(&core, &id).await || alone;
             let stepped = if ready { flow_step(&core, &t, action).await } else { Ok(false) };
@@ -369,7 +369,8 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
             s.write(FlowEvent::Told { to }).await.map(|_| true)
         }
         Action::Agent => agent_step(&s).await,
-        Action::Script(argv) => script_step(&s, argv).await,
+        Action::Script(argv) => script_step(&s, Some(argv)).await,
+        Action::Checks => script_step(&s, None).await,
         Action::Review(r) => review_step(&s, r).await,
         Action::Verify(tier) => verify_step(&s, tier).await,
         Action::Skip => skip_step(&s).await,

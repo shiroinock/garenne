@@ -7,7 +7,7 @@
 
 use crate::review::{Finding, Severity};
 use crate::verify::{Check, Outcome, SkipReason};
-use crate::workflow::{Back, OnLimit, Script, StepKind, Tier, Workflow};
+use crate::workflow::{Back, Builtin, OnLimit, Script, StepKind, Tier, Workflow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -559,6 +559,8 @@ pub enum Action {
     Agent,
     /// コマンドを流す
     Script(Vec<String>),
+    /// 方針から集めた検査を流す
+    Checks,
     /// レビューを流す
     Review(ReviewStep),
     /// 動かして確かめる
@@ -701,7 +703,9 @@ impl Flow {
             // 始めてあれば、`flow done` を待つ(本体を立て直しても、エージェントは持ち手の中で動き続けている)
             StepKind::Agent { .. } => (self.status == FlowStatus::Ready).then_some(Action::Agent),
             // 動かしている印が残っていれば、前の本体が流していたもの。流し直すが、続けて途切れるなら聞く
-            StepKind::Script { script: Script::Run(_), .. } | StepKind::Review { .. } | StepKind::Verify { .. }
+            StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. }
+            | StepKind::Review { .. }
+            | StepKind::Verify { .. }
                 if matches!(self.status, FlowStatus::Running { .. }) && self.cut + 1 >= MAX_CUT =>
             {
                 Some(ask(format!(
@@ -710,6 +714,7 @@ impl Flow {
                 )))
             }
             StepKind::Script { script: Script::Run(argv), .. } => Some(Action::Script(argv.clone())),
+            StepKind::Script { script: Script::Builtin(Builtin::Checks), .. } => Some(Action::Checks),
             StepKind::Review { max_rounds, on_limit, .. } if self.rounds_done() >= *max_rounds => {
                 Some(match on_limit {
                     OnLimit::Pass => Action::Skip,
@@ -801,7 +806,7 @@ pub fn unsupported(wf: &Workflow) -> Vec<&str> {
                 StepKind::Agent { .. }
                     | StepKind::Review { .. }
                     | StepKind::Verify { .. }
-                    | StepKind::Script { script: Script::Run(_), .. }
+                    | StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. }
             )
         })
         .map(|s| s.id.as_str())
