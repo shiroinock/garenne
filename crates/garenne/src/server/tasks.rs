@@ -182,7 +182,7 @@ pub(super) async fn answer_on_screen(
     let id = id.with_context(|| format!("聞かれたことの ID でない: {ask:?}"))?;
     let note = crate::ask::check_note(note)?;
     let who = crate::task::Answering { screen: true, note, ..Default::default() };
-    task_act_as(core, &id, crate::proto::TaskAct::Reply { ask, choice, text }, who).await.map(drop)
+    task_act_as(core, &id, crate::proto::TaskAct::Reply { ask, choice, text, said: None }, who).await.map(drop)
 }
 
 /// 人が画面で答えたことのうち、まだ知らせていないものと、知らせた相手が読まないまま宛て先でなくなったものを、
@@ -240,9 +240,10 @@ async fn task_act_as(
     access::act_on_task(&caller(core, &from).await?, &t)?;
     // 聞いたことへの答えは、種類ごとの頼みに読み替える(どの道から答えても、同じ確かめを通るように)
     let act = match act {
-        TaskAct::Reply { ask, choice, text } => {
+        TaskAct::Reply { ask, choice, text, said } => {
             let act = reply_act(&t, &ask, &choice, text)?;
             who.ask = Some(ask);
+            who.said = crate::ask::check_note(said)?;
             act
         }
         act => act,

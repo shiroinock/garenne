@@ -147,7 +147,7 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
             let key = ("flow", id.clone(), 0);
             let mark = format!("{to}\n{}\n{}", f.at, f.next_run());
             let how = if t.human_flow() {
-                "続けるか、やめるかは、人が画面の「人を待っている」から答える(やめたら、本体が片付ける)。".to_string()
+                "続けるか、やめるかは人が決める(`garenne asks` で見る。やめたら、本体が片付ける)。".to_string()
             } else {
                 format!(
                     "続けるなら `garenne task show {id}` で様子を見て進め、もう要らなければ `garenne task flow stop --task {id}` でやめる(やめたら、本体が片付ける)。"

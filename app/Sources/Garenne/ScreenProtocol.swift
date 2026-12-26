@@ -25,7 +25,7 @@ struct AgentStatus: Codable, Equatable, Sendable {
 struct Ask: Codable, Equatable, Sendable {
     var background: String?
     var choices: [Choice]
-    /// 人だけが、画面からだけ答えられる(無ければ、リードと窓口も答えられる)
+    /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、リードと窓口が決めてよい)
     var human: Bool?
     /// `<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。
     /// 閉じた PR は、何度聞いても同じことなので変わらない)

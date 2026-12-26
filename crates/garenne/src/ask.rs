@@ -21,7 +21,7 @@ pub struct Ask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
     pub choices: Vec<Choice>,
-    /// 人だけが、画面からだけ答えられる(無ければ、リードと窓口も答えられる)
+    /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、リードと窓口が決めてよい)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub human: bool,
 }
@@ -55,6 +55,9 @@ pub struct Answer {
     /// 画面で添えた、リードへのひとこと
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 人に言われたこと(人の指示を、リードや窓口が伝えた)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
     /// 画面で答えたことを知らせた先(まだなら無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<AnswerTold>,
@@ -68,14 +71,17 @@ pub struct AnswerTold {
     pub upto: u64,
 }
 
-/// 上限まで落ちた段について、CLI から答えようとしたときに断る文
-pub const HUMAN_ONLY: &str =
-    "上限まで落ちた段をどうするかは人が決める。答えられるのは、garenne の画面の「人を待っている」からだけ";
+/// 人が決めることに、人に言われたことを添えずに CLI から答えようとしたときに断る文
+pub fn human_decides(ask: &str, choice: &str) -> String {
+    format!(
+        "上限まで落ちた段をどうするかは、人が決める。人に言われたのなら、`garenne answer {ask} {choice} --human \"<人に言われたこと>\"` で答える(人は、garenne の画面の「人を待っている」からも答えられる)"
+    )
+}
 
-/// ひとことの長さの上限(文字)
+/// ひとこと・人に言われたことの長さの上限(文字)
 const MAX_NOTE: usize = 500;
 
-/// 画面で添えたひとことを整える(空なら無し)
+/// 画面で添えたひとことや、人に言われたことを整える(空なら無し)
 pub fn check_note(note: Option<String>) -> anyhow::Result<Option<String>> {
     let Some(n) = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) else { return Ok(None) };
     if n.chars().count() > MAX_NOTE || n.chars().any(char::is_control) {
@@ -187,17 +193,15 @@ impl Ask {
             s.push_str(b);
         }
         if self.human {
-            let labels: Vec<_> = self.choices.iter().map(|c| c.label.as_str()).collect();
-            s.push_str(&format!(
-                "\n人が画面で答える(リードと窓口は答えられない。選べるのは、{})。答えは知らせで届く。原因を調べて人に伝え、直せるものは直してコミットしておく。",
-                labels.join("・")
-            ));
-            return s;
+            s.push_str(
+                "\nどうするかは人が決める。原因を調べて人に伝え、直せるものは直してコミットしておく。人が画面で答えれば、知らせで届く。人に言われて代わりに答えるなら、言われたことを `--human` に添える(言われていないのに答えない)。",
+            );
         }
         s.push_str("\n答え方:");
         for c in &self.choices {
             let text = c.text.as_ref().map(|t| format!(" <{t}>")).unwrap_or_default();
-            s.push_str(&format!("\n- {}: `garenne answer {} {}{text}`", c.label, self.id, c.key));
+            let human = if self.human { " --human \"<人に言われたこと>\"" } else { "" };
+            s.push_str(&format!("\n- {}: `garenne answer {} {}{text}{human}`", c.label, self.id, c.key));
         }
         s
     }

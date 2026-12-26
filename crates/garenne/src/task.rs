@@ -108,6 +108,8 @@ pub struct Answering {
     pub screen: bool,
     /// 画面で添えたひとこと
     pub note: Option<String>,
+    /// 人に言われたこと
+    pub said: Option<String>,
 }
 
 /// 決定(設計の文書の「8. タスクと積み上がる場所」の「決定を残す」)。決めたのはセッション(リードか窓口)で、
@@ -523,8 +525,8 @@ impl Tasks {
         }
         let now = self.open(id)?.asks().into_iter().find(|a| a.id == ask);
         let now = now.with_context(|| format!("{ask} は、もう聞いていない"))?;
-        if now.human && !who.screen {
-            bail!("{}", crate::ask::HUMAN_ONLY);
+        if now.human && !who.screen && who.said.is_none() {
+            bail!("{}", crate::ask::human_decides(ask, choice));
         }
         let c = now.choices.iter().find(|c| c.key == choice).with_context(|| format!("選べない: {choice}"))?;
         let answer = crate::ask::Answer {
@@ -536,6 +538,7 @@ impl Tasks {
             by: who.by,
             screen: who.screen,
             note: who.note,
+            said: who.said,
             told: None,
         };
         self.record(id, Event::Answered { answer, then })
@@ -754,13 +757,13 @@ impl TaskRec {
     pub fn flow_blocker(&self) -> Option<String> {
         let f = self.flow.as_ref().filter(|f| f.active())?;
         let stop = match self.human_flow() {
-            true => "どうするかは、人が画面で答える".to_string(),
+            true => "どうするかは人が決める。`garenne asks` で見る".to_string(),
             false => format!("やめるなら `garenne task flow stop --task {}`", self.id),
         };
         Some(format!("ワークフロー {} を進めている(段 {}。{stop})", f.name, f.at))
     }
 
-    /// ワークフローが、人だけが画面で答えられることを聞いているか
+    /// ワークフローが、人が決めることを聞いているか
     pub fn human_flow(&self) -> bool {
         self.flow.as_ref().is_some_and(|f| matches!(f.status, crate::flow::FlowStatus::Asking { limit: true, .. }))
     }

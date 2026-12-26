@@ -108,8 +108,13 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
     let got = inbox();
     let ask = |n: u32| format!("{id}/flow-{n}");
-    // 上限まで落ちたものは、人が画面から答える。答え方の打ち方は案内しない
-    assert!(got.contains("2 回落ちた") && got.contains("人が画面で答える") && !got.contains("garenne answer"), "{got}");
+    // 上限まで落ちたものは、人が決める。代わりに答えるなら、人に言われたことを添えるよう案内する
+    assert!(
+        got.contains("2 回落ちた")
+            && got.contains("人が決める")
+            && got.contains(&format!("garenne answer {} retry --human", ask(1))),
+        "{got}"
+    );
     assert!(got.contains("flow log 4"), "{got}");
     assert!(err(flow(&["done", "4"])).contains("終わりを待っていない"));
 
@@ -119,14 +124,15 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     let asks = screen.asks_until("上限の質問", |a| a.len() == 1);
     assert_eq!((asks[0]["id"].as_str(), asks[0]["human"].as_bool()), (Some(ask(1).as_str()), Some(true)), "{asks:?}");
     assert!(asks[0]["background"].as_str().unwrap().contains("2 回落ちた"), "{asks:?}");
-    // CLI からは、リードも、セッションの外からも、どの道でも答えられない
+    // CLI からは、リードも、セッションの外からも、人に言われたことを添えなければ、どの道でも答えられない
     for from in [Some(lead.as_str()), None] {
         for choice in ["retry", "stop"] {
             assert!(err(l.cli_as(from, &["answer", &ask(1), choice])).contains("人が決める"));
+            assert!(err(l.cli_as(from, &["answer", &ask(1), choice, "--human", " "])).contains("人が決める"));
             assert!(err(l.cli_as(from, &["task", "flow", choice, "--task", &id])).contains("人が決める"));
         }
     }
-    assert!(ok(&l.cli(&["asks"])).contains("人が画面で答える"));
+    assert!(ok(&l.cli(&["asks"])).contains("人が決める"));
     let answer =
         |choice: &str, note: &str| serde_json::json!({"op": "answer", "ask": ask(1), "choice": choice, "note": note});
     for (bad, why) in [(answer("nai", ""), "選べない"), (answer("retry", "a\nb"), "1行")] {
@@ -251,7 +257,7 @@ fn an_answer_on_the_screen_waits_for_someone_to_tell() {
     loop {
         let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
         if got.contains("待っているので、片付けない") {
-            assert!(got.contains("人が画面の") && !got.contains("flow stop"), "{got}");
+            assert!(got.contains("人が決める") && !got.contains("flow stop"), "{got}");
             break;
         }
         assert!(Instant::now() < until, "知らせが来ない: {}", l.log());
@@ -284,8 +290,19 @@ fn an_answer_on_the_screen_waits_for_someone_to_tell() {
     // やり直したコマンドの段で1回落ちているので、あと1回で上限になる
     ok(&l.cli(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
     wait_flow(&l, &id, |f| f["status"]["told"] == true);
+    // 人に言われた窓口が、言われたことを添えてやり直す。記録に残り、回数は数え直す
+    let args = ["answer", &format!("{id}/flow-2"), "retry", "--human", "方針を変えてやり直して"];
+    ok(&l.cli_as(Some(&desk), &args));
+    let a = task_json(&l, &id)["answers"][1].take();
+    assert_eq!((&a["by"], &a["said"]), (&desk.as_str().into(), &"方針を変えてやり直して".into()));
+    assert!(a.get("screen").is_none(), "{a}");
+    assert!(ok(&l.cli(&["task", "show", &id])).contains("人の指示: 方針を変えてやり直して"));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    assert_eq!(f["failures"]["test"], 1, "{f}");
+    ok(&l.cli(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["told"] == true);
     let r = s.ask(
-        serde_json::json!({"op": "answer", "ask": format!("{id}/flow-2"), "choice": "stop", "note": "後で見直す"}),
+        serde_json::json!({"op": "answer", "ask": format!("{id}/flow-3"), "choice": "stop", "note": "後で見直す"}),
     );
     assert_eq!(r["ok"], true, "{r}");
     let desk = next_desk(&desk);

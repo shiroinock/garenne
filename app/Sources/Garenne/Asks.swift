@@ -5,7 +5,7 @@ import SwiftUI
 // 人を待っているセッションのペインを出す。
 
 extension Ask: Identifiable {
-    /// 人だけが答えられるか(そうでなければ、リードか窓口が答えられる)
+    /// 人が決めることか(そうでなければ、リードか窓口が決めてよい)
     var onlyHuman: Bool { human ?? false }
 }
 

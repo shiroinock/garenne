@@ -132,6 +132,9 @@ enum Cmd {
         choice: String,
         /// 選ぶものによっては、添える文(置き換え先の PR の題など)
         text: Option<String>,
+        /// 人に言われたこと。人が決めること(上限まで落ちた段)に、頼まれて代わりに答えるときに要る
+        #[arg(long, value_name = "言われたこと")]
+        human: Option<String>,
     },
     /// 決定:タスクで決めたことを記録し、あとから引く。記録できるのは、タスクのリードと窓口だけ(人の決定は、
     /// garenne の画面から記録する。画面には、まだ入り口が無い)
@@ -360,7 +363,7 @@ enum FlowCmd {
         #[arg(long)]
         task: Option<String>,
     },
-    /// 止まって聞いているワークフローを、今の段からやり直す(落ちた回数は数え直す)
+    /// 止まって聞いているワークフローを、今の段からやり直す(落ちた回数は残す)
     Retry {
         #[arg(long)]
         task: Option<String>,
@@ -1157,10 +1160,11 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
-        Cmd::Answer { ask, choice, text } => {
+        Cmd::Answer { ask, choice, text, human } => {
             let id = ask.split_once('/').map(|(t, _)| t.to_string());
             let id = id.with_context(|| format!("聞かれたことの ID でない: {ask:?}(garenne asks で見る)"))?;
-            let t = task_act(&sock, id, garenne::proto::TaskAct::Reply { ask: ask.clone(), choice, text }).await?;
+            let act = garenne::proto::TaskAct::Reply { ask: ask.clone(), choice, text, said: human };
+            let t = task_act(&sock, id, act).await?;
             if let Some(a) = t.answers.iter().rev().find(|a| a.ask == ask) {
                 eprintln!("garenne: 答えた: {} → {}", visible(&a.question), visible(&a.label));
             }
@@ -1497,6 +1501,9 @@ fn print_task(t: &garenne::task::TaskRec) {
             if let Some(n) = &a.note {
                 println!("    ひとこと: {}", visible(n));
             }
+            if let Some(n) = &a.said {
+                println!("    人の指示: {}", visible(n));
+            }
         }
     }
     if let Some(r) = &t.closed_reason {
@@ -1511,7 +1518,7 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
             println!("  {}", visible(l));
         }
         if a.human {
-            println!("  人が画面で答える(CLI からは答えられない)");
+            println!("  人が決める(画面で答えるか、人に言われたことを --human に添えて答える)");
         }
         for c in &a.choices {
             let text = c.text.as_ref().map(|t| format!(" <{}>", visible(t))).unwrap_or_default();

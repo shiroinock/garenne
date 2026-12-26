@@ -932,7 +932,7 @@ extension SelfTest {
         }
     }
 
-    /// 答え待ちの画面の試し(GARENNE_SELFTEST=asks)。一覧を開き、人だけが答えられる質問に、ひとことを添えて「やり直す」と
+    /// 答え待ちの画面の試し(GARENNE_SELFTEST=asks)。一覧を開き、人が決める質問に、ひとことを添えて「やり直す」と
     /// 答える(質問は、先に本体に作っておく)。一覧の窓を GARENNE_SELFTEST_SHOTS のフォルダに撮る
     static func asks() {
         let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"]
