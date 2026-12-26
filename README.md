@@ -226,6 +226,31 @@ garenne ticket cancel tk-a1b2c3         # 取りやめる
   - 起こした時刻ときっかけは、`tickets.jsonl` に `woke` の行で残る。日ごとの回数は `jq -r 'select(.t=="woke") | .at_ms/1000 | strflocaltime("%F")' tickets.jsonl | uniq -c` で数えられる。
 - **記録:** `<データの置き場>/tickets.jsonl` に追記する。
 
+### routine
+
+決まった時刻に、本体がチケットを1枚書く。毎週の手入れのように、頼む中身がいつも同じものに使う。書いたあとは、ふつうのチケットと同じ(未着手で始まり、窓口が渡す)。
+
+```toml
+# $XDG_CONFIG_HOME/garenne/routines/<名前>.toml(名前は英小文字・数字と - _)。4つとも要る
+title = "不安定な試験を直す"                    # チケットの題
+goal = "CI の記録から不安定な試験を探し、根本の原因を直す"   # チケットの説明。どうなっていてほしいかを書く
+when = "FREQ=WEEKLY;BYDAY=SA;BYHOUR=10"         # 毎日なら FREQ=DAILY;BYHOUR=9。BYDAY は , で並べられ、BYMINUTE も書ける
+repo = "~/git/garenne"                          # 手元のリポジトリの場所
+```
+
+```sh
+garenne routine               # 名前・オンか・次はいつ・前の回のチケット(--json も)
+garenne routine on flaky      # オンにする(人だけ)
+garenne routine run flaky     # 今すぐ1回流す(人だけ。オフのままでも)。チケットの ID を出す
+garenne routine off flaky     # オフにする(人と窓口)
+```
+
+- **既定はオフ。** オンにしたときの中身を記録し、中身が変わったら(読めなくなった・消えたときも)本体がオフに戻して、窓口に知らせる。コメントや空白だけの変更では戻さない。
+- **重ねない:** 前の回のチケットが済みにも取りやめにもなっていなければ、その回は書かずに飛ばし、飛ばしたことを一覧に出す。
+- **溜めない:** Mac が寝ていた・本体が止まっていたら、起きたときに1回だけ書く。
+- **時刻:** この Mac の時刻。本体が 30 秒ごとに見る(`GARENNE_ROUTINE_POLL_MS` で変えられる)。
+- **記録:** `<データの置き場>/routines.jsonl` に、オンとオフ・書いた回・飛ばした回が時刻つきで残る。
+
 ### 重い処理の列
 
 ビルドや試験が重なって Mac が重くならないよう、同時に流す量を決め、順番を待たせる。

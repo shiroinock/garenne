@@ -112,6 +112,9 @@ pub struct Ticket {
     /// 書いたセッション(人なら無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// 書いた routine の名前(`by` は本体の印になる)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<String>,
     pub state: State,
     #[serde(default)]
     pub created_ms: u64,
@@ -524,6 +527,7 @@ mod tests {
             priority,
             after: after.iter().map(|s| s.to_string()).collect(),
             by: None,
+            routine: None,
             state: State::Todo,
             created_ms: 0,
             moves: Vec::new(),
