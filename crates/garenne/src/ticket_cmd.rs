@@ -287,7 +287,10 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
     println!("ID: {}", t.id);
     println!("優先度: {}", t.priority.label());
     println!("リポジトリ: {}", visible_line(&t.repo));
-    println!("書いた: {}", names.who(t.by.as_deref()));
+    match &t.routine {
+        Some(r) => println!("書いた: 本体(routine {})", visible_line(r)),
+        None => println!("書いた: {}", names.who(t.by.as_deref())),
+    }
     if !t.after.is_empty() {
         let left =
             if waiting.is_empty() { "どれも済んだ".into() } else { format!("残り {}", waiting.join("・")) };

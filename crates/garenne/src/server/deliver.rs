@@ -198,6 +198,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::QueueRun { .. }
         | Op::Decisions { .. }
         | Op::Ticket { .. }
+        | Op::Routine { .. }
         | Op::Start { .. }
         | Op::Sessions
         | Op::Stop { .. }

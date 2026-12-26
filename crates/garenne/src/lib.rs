@@ -19,6 +19,7 @@ pub mod proto;
 pub mod question;
 pub mod queue;
 pub mod review;
+pub mod routine;
 pub mod runner;
 pub mod screen;
 pub mod server;

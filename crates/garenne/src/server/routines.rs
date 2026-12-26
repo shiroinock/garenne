@@ -1,0 +1,203 @@
+//! routine の時刻を見て、チケットを書く。オンとオフ・今すぐ流す・一覧の頼みも受ける。
+
+use super::*;
+use crate::routine::{Config, Event, LastTicket, RoutineAct, RoutineView, Routines, names, now, read};
+use crate::ticket::{Cause, State, Ticket};
+
+async fn with_routines<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut Routines) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || f(&mut c.routines.lock().unwrap_or_else(|e| e.into_inner()))).await?
+}
+
+async fn record(core: &Arc<Core>, name: &str, ev: Event) -> Result<()> {
+    let name = name.to_string();
+    with_routines(core, move |r| r.record(&name, now(), ev)).await
+}
+
+/// 時刻を見続ける。長く眠らず、短い間で見直す(Mac が寝ていたら、起きてすぐ気付くように)
+pub(super) async fn watch_routines(core: Arc<Core>) {
+    let every = std::env::var("GARENNE_ROUTINE_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(30_000);
+    loop {
+        if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if let Err(e) = tick(&core).await {
+            eprintln!("garenne: routine を見られない: {e:#}");
+        }
+        tokio::time::sleep(Duration::from_millis(every)).await;
+    }
+}
+
+async fn tick(core: &Arc<Core>) -> Result<()> {
+    let _one = core.giving.lock().await;
+    turn_off_changed(core).await?;
+    let known = with_routines(core, |r| Ok(r.known().clone())).await?;
+    for (name, k) in known {
+        if k.untold {
+            tell_off(core, &name, k.off_why.as_deref().unwrap_or("-")).await?;
+        }
+        let (Some(config), Some(next)) = (&k.on, k.next_ms()) else { continue };
+        if next > now() {
+            continue;
+        }
+        // 前の回が残っていれば飛ばす。書いたあと、書いたと記録する前に本体が落ちたときも、ここで飛ばして2枚にしない
+        let ev = match open_ticket(core, &name).await? {
+            Some(t) => {
+                Event::Skipped { why: format!("前の回のチケット {} が{}のまま", t.id, t.state.label()) }
+            }
+            None => match write_ticket(core, &name, config, false).await {
+                Ok(t) => Event::Wrote { ticket: t.id, by_hand: false },
+                Err(e) => Event::Skipped { why: format!("チケットを書けない: {e:#}") },
+            },
+        };
+        if let Event::Skipped { why } = &ev {
+            eprintln!("garenne: routine {name} を飛ばした: {why}");
+        }
+        record(core, &name, ev).await?;
+    }
+    Ok(())
+}
+
+/// オンにしたときと中身が変わったものを、オフに戻す
+async fn turn_off_changed(core: &Arc<Core>) -> Result<()> {
+    with_routines(core, |r| {
+        let on: Vec<(String, Config)> =
+            r.known().iter().filter_map(|(n, k)| Some((n.clone(), k.on.clone()?))).collect();
+        for (name, was) in on {
+            let why = match read(&name) {
+                Ok(c) if c == was => continue,
+                Ok(_) => "設定の中身が、オンにしたときから変わった".into(),
+                Err(e) => format!("{e:#}"),
+            };
+            r.record(&name, now(), Event::Off { why: Some(why) })?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// オフに戻したことを窓口に知らせる。窓口がいなければ、次に見るときに回す
+async fn tell_off(core: &Arc<Core>, name: &str, why: &str) -> Result<()> {
+    let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return Ok(()) };
+    let body = format!(
+        "routine {name} をオフに戻した:{why}。\nもう一度動かすなら、人が中身を確かめて、ターミナルで `garenne routine on {name}` を打つ\
+         (セッションの中からはオンにできない)。"
+    );
+    core_notify_as(core, crate::TASK_SENDER, desk, crate::proto::Kind::Info, body, None).await?;
+    record(core, name, Event::Told).await
+}
+
+/// 前の回のチケット
+async fn last_ticket(core: &Arc<Core>, name: &str) -> Result<Option<Ticket>> {
+    let name = name.to_string();
+    with_tickets(core, move |ts| {
+        Ok(ts.all().into_iter().rfind(|t| t.routine.as_deref() == Some(name.as_str())).cloned())
+    })
+    .await
+}
+
+async fn open_ticket(core: &Arc<Core>, name: &str) -> Result<Option<Ticket>> {
+    Ok(last_ticket(core, name).await?.filter(|t| !t.state.closed()))
+}
+
+/// チケットを未着手で書き、窓口を起こすきっかけにする(`giving` の鍵を持って呼ぶ)
+async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, by_hand: bool) -> Result<Ticket> {
+    let t = Ticket {
+        id: String::new(),
+        title: c.title.clone(),
+        body: Some(c.goal.clone()),
+        repo: repo_of(c).await?,
+        priority: Default::default(),
+        after: Vec::new(),
+        by: Some(crate::TASK_SENDER.into()),
+        routine: Some(name.into()),
+        state: State::Todo,
+        created_ms: 0,
+        moves: Vec::new(),
+    };
+    let before = ready_ids(core).await?;
+    let t = with_tickets(core, move |ts| ts.add(t)).await?;
+    core.wake.note(&before, &ready_ids(core).await?, Cause::Written, by_hand, false);
+    Ok(t)
+}
+
+async fn repo_of(c: &Config) -> Result<String> {
+    let dir = PathBuf::from(&c.repo);
+    let repo = tokio::task::spawn_blocking(move || crate::worktree::Repo::find(&dir)).await??;
+    Ok(repo.top.to_string_lossy().into_owned())
+}
+
+pub(super) async fn routine_op(core: &Arc<Core>, act: RoutineAct, from: Option<String>) -> Result<Response> {
+    let _one = core.giving.lock().await;
+    let who = caller(core, &from).await?;
+    turn_off_changed(core).await?;
+    let load = |name: &str| {
+        let name = name.to_string();
+        tokio::task::spawn_blocking(move || read(&name))
+    };
+    let mut tickets = None;
+    let only = match act {
+        RoutineAct::List => None,
+        RoutineAct::On { name } => {
+            access::routine_by_human(&who, "routine をオンにする")?;
+            let config = load(&name).await??;
+            repo_of(&config).await?;
+            let n = name.clone();
+            if with_routines(core, move |r| Ok(r.get(&n).on.is_some())).await? {
+                bail!("routine {name} は、もうオン");
+            }
+            record(core, &name, Event::On { config }).await?;
+            Some(name)
+        }
+        RoutineAct::Off { name } => {
+            access::routine_off(&who)?;
+            let n = name.clone();
+            if with_routines(core, move |r| Ok(r.get(&n).on.is_none())).await? {
+                bail!("routine {name} は、オンになっていない");
+            }
+            record(core, &name, Event::Off { why: None }).await?;
+            Some(name)
+        }
+        RoutineAct::Run { name } => {
+            access::routine_by_human(&who, "routine を今すぐ流す")?;
+            let config = load(&name).await??;
+            if let Some(t) = open_ticket(core, &name).await? {
+                bail!("前の回のチケット {} が{}のまま。済ませるか取りやめてから流す", t.id, t.state.label());
+            }
+            let t = write_ticket(core, &name, &config, true).await?;
+            record(core, &name, Event::Wrote { ticket: t.id.clone(), by_hand: true }).await?;
+            tickets = Some(vec![t]);
+            Some(name)
+        }
+    };
+    let mut routines = views(core).await?;
+    routines.retain(|r| only.as_ref().is_none_or(|n| r.name == *n));
+    Ok(Response { ok: true, tickets, routines: Some(routines), ..Default::default() })
+}
+
+async fn views(core: &Arc<Core>) -> Result<Vec<RoutineView>> {
+    let mut out = Vec::new();
+    for name in tokio::task::spawn_blocking(names).await?? {
+        let n = name.clone();
+        let (k, got) = with_routines(core, move |r| Ok((r.get(&n), read(&n)))).await?;
+        let last = last_ticket(core, &name).await?;
+        let (config, error) = match got {
+            Ok(c) => (Some(c), None),
+            Err(e) => (None, Some(format!("{e:#}"))),
+        };
+        out.push(RoutineView {
+            on: k.on.is_some(),
+            next_ms: k.next_ms(),
+            last: last.map(|t| LastTicket { id: t.id, title: t.title, state: t.state, created_ms: t.created_ms }),
+            off_why: k.off_why,
+            skipped: k.skipped,
+            config,
+            error,
+            name,
+        });
+    }
+    Ok(out)
+}
