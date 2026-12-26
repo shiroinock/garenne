@@ -47,8 +47,7 @@ final class SwitcherState: ObservableObject {
     /// 下のターミナルに移ったのに画面が残るので)。画面の外で起きたこと(裏のシェルが終わった、など)では閉じない
     static func command(_ f: () -> Void) {
         shared.close()
-        OverviewState.shared.close()
-        f()
+        OverviewState.shared.leave(f)
     }
 
     func close() {

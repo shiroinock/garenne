@@ -15,6 +15,8 @@ final class OverviewState: ObservableObject {
     /// 選んでいるワークスペース。nil は、最後の「新しいワークスペース」(番号で持つと、開いているあいだに裏のワークスペースが
     /// 閉じたとき、別のタイルを指す)
     @Published var selected: UUID?
+    /// 開いたときのワークスペース(「いまここ」と出す)
+    private(set) var here: UUID?
     /// 横に並べている数(↑↓ で動く幅。並べたときに決まる)
     var columns = 1
 
@@ -44,9 +46,20 @@ final class OverviewState: ObservableObject {
     private var tiles: [UUID?: CGRect] = [:]
     /// 始めの位置が決まるのを待っている
     private var pending = false
+    /// 始めの位置に重ねて描いた(この変化が描かれてから、縮め始める)
+    @Published private(set) var aligned = 0
+    /// 動きを付けるときに増える(この変化と一緒に変わった値だけが動く)
+    @Published private(set) var goal = 0
+    /// 描き始めるたびに増える(前の並びを使い回さず、位置を必ず知らせ直すように)
+    @Published private(set) var mount = 0
+    /// 開くたびに増える(キーの受け手を作り直すため)
+    @Published private(set) var opened = 0
     /// 開け閉めのたびに増える(途中で押し直したら、前の動きの終わりを見ない)
     private var turn = 0
     static var duration = 0.25
+    static var move: Animation { .timingCurve(0.2, 0.8, 0.2, 1, duration: duration) }
+    /// 縮めた絵のぼやけが、急に本物に替わって見えないように、重なってから溶かす
+    static var dissolve: Animation { .linear(duration: duration * 0.3).delay(duration * 0.85) }
     /// タイルの絵の、枠の内側の余白
     static let inset: CGFloat = 3
 
@@ -58,20 +71,24 @@ final class OverviewState: ObservableObject {
         SidebarState.shared.yield()
         let ws = Workspace.shared
         PaneSnapshots.shared.take(ws.panes, full: !still)
-        selected = ws.current
+        (selected, here) = (ws.current, ws.current)
         isOpen = true
         turn += 1
+        opened += 1
         frozen = nil
         SwitcherState.releaseKeys()
         if mounted {
             // 広がっている途中:いまの見た目から縮める
-            animate { self.settle() }
-        } else if still {
             settle()
-            mounted = true
+            goal += 1
         } else {
-            // 並べてみて、自分のタイルの位置が決まってから始める(placed)
-            (hero, pending, reveal, solid) = (ws.current, true, 0, 0)
+            mount += 1
+            if still {
+                settle()
+            } else {
+                // 並べてみて、自分のタイルの位置が決まってから始める(placed)
+                (hero, pending, reveal, solid) = (ws.current, true, 0, 0)
+            }
             mounted = true
         }
     }
@@ -84,28 +101,39 @@ final class OverviewState: ObservableObject {
         let now = turn
         DispatchQueue.main.async { [self] in
             guard now == turn else { return }
-            // 本物にぴったり重ねてから、縮める
+            // 本物にぴったり重ねて描いてから、縮める(begin)
             (camera, solid) = (fit(hero) ?? Camera(), 1)
-            DispatchQueue.main.async { [self] in
-                if now == turn { animate { self.settle() } }
-            }
+            aligned += 1
         }
+    }
+
+    /// 始めの絵が描かれた
+    func begin() {
+        guard isOpen else { return }
+        settle()
+        goal += 1
     }
 
     func forget(_ id: UUID?) { tiles[id] = nil }
 
     /// 閉じて、手前のペインにキーを戻す
-    func close() {
-        guard isOpen else { return }
-        zoomIn(Workspace.shared.current)
+    func close() { leave {} }
+
+    /// 閉じて `f` を行い、そのあと手前になったワークスペースのタイルを広げる
+    func leave(_ f: () -> Void) {
+        guard isOpen else { return f() }
+        // 先に閉じたことにする(`f` の中でペインがキーを受けられるように)。見せる並びは、閉じる前のもの
+        isOpen = false
+        let before = Workspace.shared.spaces
+        f()
+        let to = Workspace.shared.current
+        zoomIn(before.contains { $0.id == to } ? to : nil, before)
         Workspace.shared.refocus()
     }
 
     private var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     private func settle() { (camera, reveal, solid) = (Camera(), 1, 1) }
-
-    private func animate(_ f: () -> Void) { withAnimation(.timingCurve(0.2, 0.8, 0.2, 1, duration: Self.duration), f) }
 
     /// そのタイルの絵を、ペインの場所にぴったり重ねるカメラ
     private func fit(_ id: UUID?) -> Camera? {
@@ -114,23 +142,18 @@ final class OverviewState: ObservableObject {
         return Camera(scale: k, offset: CGSize(width: area.minX - origin.x - r.minX * k, height: area.minY - origin.y - r.minY * k))
     }
 
-    /// 閉じる。`id` のタイルを、ペインの場所まで広げる
-    private func zoomIn(_ id: UUID?) {
-        isOpen = false
+    /// `id` のタイルを、ペインの場所まで広げて消す。`spaces` は、そのあいだ見せる並び
+    private func zoomIn(_ id: UUID?, _ spaces: [WorkspaceLayout]) {
         turn += 1
         let now = turn, waiting = pending
         pending = false
         // まだ何も見せていないうちに閉じたら、動かさない
         guard !still, !waiting else { return end() }
-        frozen = Workspace.shared.spaces
-        hero = id
-        animate {
-            // スクロールで外れていて位置が分からなければ、薄くなるだけにする
-            if let c = fit(id) { camera = c }
-            reveal = 0
-        }
-        // 縮めた絵のぼやけが、急に本物に替わって見えないように、重なってから溶かす
-        withAnimation(.linear(duration: Self.duration * 0.3).delay(Self.duration * 0.85), completionCriteria: .removed) { solid = 0 } completion: { [self] in
+        (frozen, hero, selected) = (spaces, id, id)
+        if let c = fit(id) { camera = c }
+        (reveal, solid) = (0, 0)
+        goal += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration * 1.15 + 0.05) { [self] in
             if now == turn { end() }
         }
     }
@@ -156,11 +179,8 @@ final class OverviewState: ObservableObject {
         let ws = Workspace.shared
         // 選んでいたものが閉じていたら、何もしない(別のものへ移らないように)
         guard isOpen, id == nil || ws.spaces.contains(where: { $0.id == id }) else { return }
-        selected = id
         // 本物を先に替えて、キーもすぐ渡す(その上で、絵が広がる)
-        zoomIn(id)
-        if let id { ws.switchTo(id) } else { ws.newSpace() }
-        ws.refocus()
+        leave { if let id { ws.switchTo(id) } else { ws.newSpace() } }
     }
 }
 
@@ -243,9 +263,9 @@ struct OverviewOverlay: View {
                     Rectangle().fill(.regularMaterial).opacity(state.reveal)
                     ScrollViewReader { scroll in
                         ScrollView {
-                            LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: Self.gap), count: columns), spacing: Self.gap) {
+                            TileGrid(columns: columns, tile: CGSize(width: width, height: picture.height + Self.caption), gap: Self.gap) {
                                 ForEach(Array(spaces.enumerated()), id: \.element.id) { i, s in
-                                    tile(s.id) { WorkspaceTile(space: s, number: i + 1, isCurrent: s.id == ws.current, picture: picture,
+                                    tile(s.id) { WorkspaceTile(space: s, number: i + 1, isCurrent: s.id == state.here, picture: picture,
                                                                      caption: Self.caption, scale: (width - edge) / max(area.width, 1),
                                                                      reveal: state.reveal, model: model) }
                                 }
@@ -259,21 +279,28 @@ struct OverviewOverlay: View {
                         }
                         .onAppear { scroll.scrollTo(state.selected.map(\.uuidString) ?? "new") }
                         .scrollBounceBehavior(.basedOnSize)
-                        .onChange(of: state.selected) { _, id in scroll.scrollTo(id.map(\.uuidString) ?? "new") }
+                        // 外れているタイルへも広げられるように、切り取るのは外側(clipped)だけにする
+                        .scrollClipDisabled()
+                        // 閉じるときは動かさない(広げる先の位置が変わらないように)
+                        .onChange(of: state.selected) { _, id in if state.isOpen { scroll.scrollTo(id.map(\.uuidString) ?? "new") } }
                     }
                     .coordinateSpace(.named(Self.space))
                     .scaleEffect(state.camera.scale, anchor: .topLeading)
                     .offset(state.camera.offset)
                     // 閉じ始めたら、キーは本物のペインが受ける
-                    if state.isOpen { OverviewKeys().frame(width: 0, height: 0) }
+                    if state.isOpen { OverviewKeys().id(state.opened).frame(width: 0, height: 0).transition(.identity) }
                 }
                 .clipped()
+                // 動きは値の変化に付ける(withAnimation だと、同じときに変わるほかの値と一緒に扱われて、動かずに終わることがある)
+                .animation(OverviewState.move, value: state.goal)
                 .opacity(state.solid)
+                .animation(state.isOpen ? nil : OverviewState.dissolve, value: state.solid)
+                .onChange(of: state.aligned) { state.begin() }
                 .allowsHitTesting(state.isOpen)
-                .onAppear { state.columns = columns }
                 .onGeometryChange(for: CGPoint.self, of: { $0.frame(in: .global).origin }) { state.origin = $0 }
-                .onChange(of: columns) { _, c in state.columns = c }
+                .onChange(of: columns, initial: true) { _, c in state.columns = c }
             }
+            .id(state.mount)
         }
     }
 
@@ -318,6 +345,25 @@ struct OverviewOverlay: View {
                 .modifier(TilePlace(id: nil))
             Text("新しいワークスペース").font(.callout).foregroundStyle(.secondary)
                 .frame(width: picture.width, height: Self.caption - 6, alignment: .topLeading)
+        }
+    }
+}
+
+/// 同じ大きさのタイルを、左上から並べる。スクロールで外れているタイルも作る(LazyVGrid は作らないので、そこへ広げられない)
+private struct TileGrid: Layout {
+    let columns: Int
+    let tile: CGSize
+    let gap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = (subviews.count + columns - 1) / columns
+        return CGSize(width: CGFloat(columns) * (tile.width + gap) - gap, height: max(0, CGFloat(rows) * (tile.height + gap) - gap))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (i, v) in subviews.enumerated() {
+            let at = CGPoint(x: bounds.minX + CGFloat(i % columns) * (tile.width + gap), y: bounds.minY + CGFloat(i / columns) * (tile.height + gap))
+            v.place(at: at, proposal: ProposedViewSize(tile))
         }
     }
 }
@@ -414,13 +460,19 @@ private struct MiniPanes: View {
     let scale: CGFloat
     @ObservedObject var model: SessionsModel
 
+    private func hasBanner(_ p: Pane) -> Bool {
+        if case .session(let id) = p.content { !(model.notices[id] ?? []).isEmpty } else { false }
+    }
+
     var body: some View {
         switch node {
         case .leaf(let p):
             GeometryReader { g in
                 if let image = PaneSnapshots.shared[p.id] {
                     Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                        .frame(width: max(0, g.size.width - 2 * PaneFrame.inset * scale), height: max(0, g.size.height - 2 * PaneFrame.inset * scale), alignment: .topLeading)
+                        .frame(width: max(0, g.size.width - 2 * PaneFrame.inset * scale), height: max(0, g.size.height - 2 * PaneFrame.inset * scale),
+                               // 上に知らせが出ているペインは、ターミナルが下に寄っている
+                               alignment: hasBanner(p) ? .bottomLeading : .topLeading)
                         .padding(PaneFrame.inset * scale)
                 } else {
                     VStack(spacing: 4) {
@@ -531,13 +583,13 @@ extension SelfTest {
         step(10.6) { st.pick(ids[1]) }
         step(10.7) { check("picked", st.mounted && ws.current == ids[1] && surface() === main()?.firstResponder) }
         for (i, t) in [10.9, 11.2, 11.6, 12.2].enumerated() { step(t) { shot("3-picking-\(i)") } }
-        step(13.1) { shot("4-after"); check("settled", !st.mounted) }
-        step(13.4) { OverviewState.duration = normal; ws.switchTo(ids[0]) }
+        step(13.35) { shot("4-after"); check("settled", !st.mounted) }
+        step(13.6) { OverviewState.duration = normal; ws.switchTo(ids[0]) }
         // esc は元のタイルから。途中で押し直しても、続けて押しても、最後に押したとおりになる
         step(14) { st.open() }
         step(14.1) { st.close() }
         step(14.2) { st.open() }
-        step(14.8) { check("reopened", st.isOpen && st.mounted && st.camera == .init() && st.reveal == 1 && st.solid == 1) }
+        step(14.8) { check("reopened", main()?.firstResponder.map { "\(Swift.type(of: $0))" } == "KeyView" && st.isOpen && st.mounted && st.camera == .init() && st.reveal == 1 && st.solid == 1) }
         step(14.9) { st.close(); st.open(); st.close() }
         step(15.6) { check("closed", !st.isOpen && !st.mounted && ws.current == ids[0] && surface() === main()?.firstResponder) }
         step(15.7) { st.open(); st.close() }
@@ -545,19 +597,31 @@ extension SelfTest {
         step(16) { st.open() }
         step(16.1) { st.pick(ids[2]) }
         step(16.7) { check("picked-midway", ws.current == ids[2] && !st.mounted && surface() === main()?.firstResponder) }
+        // ⌘1〜⌘9 のように、一覧の外の命令で替えたときも、行き先のタイルが広がる
+        step(16.75) { st.open() }
+        step(17.15) { SwitcherState.command { ws.switchTo(ids[1]) }; check("command", st.mounted && st.hero == ids[1] && ws.current == ids[1]) }
         for i in 0..<6 {
-            step(17 + Double(i) * 0.6) { frames.start(main()); if i % 2 == 0 { st.open() } else { st.pick(ids[i / 2 % 2]) } }
-            step(17.4 + Double(i) * 0.6) { log("SELFTEST frames \(i % 2 == 0 ? "open" : "pick") \(frames.stop())") }
+            step(17.6 + Double(i) * 0.6) { frames.start(main()); if i % 2 == 0 { st.open() } else { st.pick(ids[i / 2 % 2]) } }
+            step(18 + Double(i) * 0.6) { log("SELFTEST frames \(i % 2 == 0 ? "open" : "pick") \(frames.stop())") }
         }
-        step(21) { ws.switchTo(ids[0]) }
-        step(21.3) {
+        step(21.5) { ws.switchTo(ids[0]) }
+        step(21.7) {
             sizes.append(surface()?.frame.size ?? .zero)
             check("size \(sizes)", sizes[0] == sizes[1])
             st.open()
         }
-        step(21.8) { let n = ws.spaces.count; OverviewState.duration = 2; st.pick(nil); check("new", ws.spaces.count == n + 1) }
-        step(22.4) { shot("5-new") }
-        step(24.2) { OverviewState.duration = normal; check("new-settled", !st.mounted); log("SELFTEST done") }
+        step(22.1) { let n = ws.spaces.count; OverviewState.duration = 2; st.pick(nil); check("new", ws.spaces.count == n + 1) }
+        step(22.7) { shot("5-new") }
+        step(24.8) { OverviewState.duration = normal; check("new-settled", !st.mounted) }
+        // スクロールする狭い窓で、見えていないタイルへ移る・見えていない元のタイルへ戻る
+        step(25) { main()?.setFrame(NSRect(x: 80, y: 140, width: 480, height: 420), display: true); for _ in 0..<4 { ws.newSpace() } }
+        step(26) { ws.switchTo(ids[0]); st.open() }
+        step(26.5) { shot("6a-top"); log("SELFTEST narrow scale=\(st.camera.scale) solid=\(st.solid) reveal=\(st.reveal) area=\(st.area)") }
+        step(26.7) { st.selected = nil }
+        step(27) { shot("6-scrolled") }
+        step(27.4) { OverviewState.duration = 2; st.close(); check("far-back", st.camera.offset.height > 0 && st.camera.scale > 1) }
+        step(27.6) { shot("7-far-back") }
+        step(30) { check("far-settled", !st.mounted && ws.current == ids[0]); OverviewState.duration = normal; log("SELFTEST done") }
     }
 }
 #endif
