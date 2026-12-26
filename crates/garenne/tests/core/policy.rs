@@ -160,6 +160,11 @@ fn commit_file(repo: &Path, text: &str) {
 fn check_tells_every_mistake() {
     let (p, repo) = Place::new("check");
     assert!(ok(&p.policy(&repo, &["check"])).contains("無い\t"));
+    // git が作業フォルダを言えなければ、リポジトリの方針を見ずに通さない。ファイルを指せば、リポジトリの外でも確かめる
+    let e = refused(&p.policy(&p.0, &["check"]));
+    assert!(e.contains("作業フォルダが分からず"), "{e}");
+    write(&p.0.join("a.toml"), TDD);
+    ok(&p.policy(&p.0, &["check", "a.toml"]));
     // 作業フォルダの、まだコミットしていないものを確かめる
     write(&repo.join(".garenne/policy.toml"), TDD);
     p.user_policy("[[rule]]\npaths = [\"a\"]\napproval = \"user\"\nlocked = true\n");

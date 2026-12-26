@@ -34,7 +34,7 @@ abstract sig Layer {}
 one sig DefaultLayer, RepoLayer extends Layer {}
 
 sig File {}
--- 方針ファイル自体(.garenne/**)と、.github/workflows/**
+-- 方針ファイル自体(.garenne/**)と、.github/workflows/**。フォルダそのもの(リンクへの置き換え)も含む
 sig PolicyFile, WorkflowFile in File {}
 
 sig Perspective {}

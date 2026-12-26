@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use garenne::proto::{Kind, MAX_BODY, Op, Status};
-use garenne::{client, codex, data_dir, server, socket_path};
+use garenne::{client, codex, data_dir, server, socket_path, visible};
 use std::io::Read;
 use tokio::io::AsyncBufReadExt;
 
@@ -543,7 +543,7 @@ enum PolicyCmd {
         #[arg(required = true)]
         files: Vec<std::ffi::OsString>,
     },
-    /// 方針ファイルを確かめる。指さなければ、自分の既定と、今の作業フォルダの .garenne/policy.toml。間違いがあれば 1 で終わる
+    /// 方針ファイルを確かめる。指さなければ、自分の既定と、今の作業フォルダの .garenne/policy.toml(リポジトリの外では断る)。間違いがあれば 1 で終わる
     Check {
         /// `.garenne/policy.toml` で終わるものはリポジトリの方針、ほかは自分の既定として確かめる
         files: Vec<std::path::PathBuf>,
@@ -572,8 +572,11 @@ fn policy(cmd: &PolicyCmd) -> Result<()> {
         }
         PolicyCmd::Check { files } => {
             let targets = if files.is_empty() {
-                let top = git(&cwd, &["rev-parse", "--show-toplevel"]).ok();
-                user_file().into_iter().chain(top.map(|t| std::path::Path::new(&t).join(REPO_FILE))).collect()
+                // 作業フォルダが分からないまま、リポジトリの方針を見ずに通さない
+                let top = git(&cwd, &["rev-parse", "--show-toplevel"]).with_context(|| {
+                    format!("作業フォルダが分からず、{REPO_FILE} を確かめられない(リポジトリの外では、ファイルを指す)")
+                })?;
+                user_file().into_iter().chain([std::path::Path::new(&top).join(REPO_FILE)]).collect()
             } else {
                 files.clone()
             };
@@ -1062,25 +1065,6 @@ fn print_notices(notices: &[garenne::proto::Notice], json: bool, marked: bool) -
         }
     }
     Ok(())
-}
-
-/// 端末の制御文字を見える形にする(本文で画面を消したり、見出しを書き換えたりできないように)。改行とタブは通す
-fn visible(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| {
-            // 書式の文字(向きの上書き、幅の無い文字など)も、見えている文と中身がずれるので見える形にする
-            // 行と段落の区切り(U+2028・U+2029)も、印の付かない改行に見えるので見える形にする
-            let format = matches!(
-                c,
-                '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
-            );
-            if (c.is_control() && c != '\n' && c != '\t') || format {
-                c.escape_unicode().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect()
 }
 
 /// Codex の SessionStart の hook:標準入力の JSON の session_id を、このセッションの Codex のスレッドとして届け出る

@@ -223,7 +223,7 @@ garenne task flow log <番号>     # 動かした段の出力(番号は garenne 
 
 ```sh
 garenne policy show <ファイル…>  # ファイルごとに、効く方針と、それを決めた規則を出す(--json もある)
-garenne policy check             # 自分の既定と、作業フォルダの .garenne/policy.toml を確かめる。ファイルを指せば、それだけ。間違いがあれば 1 で終わる
+garenne policy check             # 自分の既定と、作業フォルダの .garenne/policy.toml を確かめる。ファイルを指せば、それだけ(リポジトリの外では、指さないと断る)。間違いがあれば 1 で終わる
 
 # ブランチで変えたファイルの全部について引く(名前を変えたものは、前と後の両方を渡す)
 git diff -z --name-only --no-renames origin/main... | xargs -0 garenne policy show --
@@ -232,7 +232,7 @@ git diff -z --name-only --no-renames origin/main... | xargs -0 garenne policy sh
 ```toml
 # .garenne/policy.toml
 [[rule]]
-paths = ["src/**/*.rs"]            # リポジトリの根から。* は / をまたがない。? と […] は使えない
+paths = ["src/**/*.rs"]            # リポジトリの根から。* は / をまたがない。?・[…]・{…} は使えない(並べて書く)
 test = "tdd"
 review = ["エラーの扱い"]
 checks = ["cargo test"]
@@ -252,7 +252,7 @@ models.review = { default = "standard", allow = ["standard", "heavy"] }
 | `locked` | `true` なら、リポジトリから外せない規則。自分の既定にだけ書け、`approval = "user"` が要る | |
 
 - **重ね方:** 自分の既定(`$XDG_CONFIG_HOME/garenne/policy.toml`)の上に、リポジトリの `.garenne/policy.toml` を重ねる。勝つのは、その項目を書いた規則のうち、リポジトリのもの、同じファイルの中では後に書いたもの。
-- **最初から持つ外せない規則:** `.github/workflows/**` と `.garenne/**` を変えるときは、人の承認を求める。
+- **最初から持つ外せない規則:** `.github/workflows/**` と `.garenne/**` を変えるときは、人の承認を求める。フォルダそのもの(`.github`・`.github/workflows`・`.garenne`)をリンクなどに置き換えるときも同じ。
 - **読む版:** リポジトリの方針は、作業フォルダでなく、既定ブランチの先端から読む。方針の変更は、マージされてから効く。先端は origin に聞き、届かなければ断る。`--offline` を付けると、手元にある origin の既定ブランチから読み、そのことを出力に書く。origin が無いリポジトリでは、元のチェックアウトの今のブランチから読む。
 - 書き間違い(知らない項目、`default` が `allow` の外、など)は、読むときに、行と規則の番号を付けて全部まとめて断る。`context` と `verify` が指すファイルがあるかは見ない。
 

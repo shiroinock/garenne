@@ -21,15 +21,16 @@ use toml::de::{DeTable, DeValue};
 /// リポジトリの中の方針ファイル
 pub const REPO_FILE: &str = ".garenne/policy.toml";
 
-/// 最初から持つ、外せない規則
+/// 最初から持つ、外せない規則。フォルダそのものも並べる(フォルダをリンクに置き換える変更は、その名前だけの変更になり、
+/// `/**` に当たらないため)
 const BUNDLED: &str = r#"
 [[rule]]
-paths = [".github/workflows/**"]
+paths = [".github", ".github/workflows", ".github/workflows/**"]
 approval = "user"
 locked = true
 
 [[rule]]
-paths = [".garenne/**"]
+paths = [".garenne", ".garenne/**"]
 approval = "user"
 locked = true
 "#;
@@ -139,8 +140,9 @@ impl Errs<'_> {
     fn line(&self, offset: usize) -> usize {
         self.text.as_bytes().iter().take(offset).filter(|b| **b == b'\n').count() + 1
     }
+    /// 間違いを足す。文には書いた値がそのまま入ることがあるので、端末の制御文字は見える形にする
     fn add(&mut self, offset: usize, m: impl std::fmt::Display) {
-        self.list.push((self.line(offset), m.to_string().replace('\n', " ")));
+        self.list.push((self.line(offset), crate::visible(&m.to_string().replace('\n', " "))));
     }
     /// 値を `T` として読む。読めなければ、間違いに足して None
     fn read<T: DeserializeOwned>(&mut self, what: &str, v: &Spanned<DeValue<'_>>) -> Option<T> {
@@ -204,23 +206,21 @@ fn pattern(s: &str) -> Result<globset::Glob, String> {
         return Err(format!("** は、/ で区切った1つ分にだけ書ける(a/**/b のように): {s:?}"));
     }
     // * が / をまたがないようにする(*.md は根のものだけ、**/*.md は全部)
+    // {…} は、中の1つが当たらない形({infra/,secrets/} など)でも、黙って通ってしまう。並びで書けば1つずつ確かめられる
     // ? と […] は1バイトずつにしか当たらず、日本語などの名前に黙って当たらない。app/[id]/x.ts のような名前とも紛らわしい
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
         match c {
             '\\' => drop(chars.next()),
-            '?' | '[' => {
-                return Err(format!("? と […] は使えない(* か {{a,b}} で書く。文字そのものなら \\{c} と書く): {s:?}"));
+            '?' | '[' | '{' => {
+                return Err(format!(
+                    "?・[…]・{{…}} は使えない(* で書くか、paths に並べて書く。文字そのものなら \\{c} と書く): {s:?}"
+                ));
             }
             _ => {}
         }
     }
-    // {,.md} の空の側も効かせる(既定では黙って捨てられる)
-    GlobBuilder::new(s)
-        .literal_separator(true)
-        .empty_alternates(true)
-        .build()
-        .map_err(|e| format!("パスの形が読めない: {}: {s:?}", e.kind()))
+    GlobBuilder::new(s).literal_separator(true).build().map_err(|e| format!("パスの形が読めない: {}: {s:?}", e.kind()))
 }
 
 /// `models.review = { default = …, allow = […] }` を読む
@@ -597,8 +597,10 @@ mod tests {
             (paths("\"docs/\""), "\"docs/**\" と書く"),
             (paths("\"!a\""), "除くことはできない"),
             (paths("\"a**\""), "1つ分にだけ"),
-            (paths("\"{a\""), "形が読めない"),
-            (paths("\"第?章.md\""), "? と […] は使えない"),
+            (paths("\"a}\""), "形が読めない"),
+            (paths("\"{infra/,secrets/}\""), "{…} は使えない"),
+            (paths("\"a{,.md}\""), "{…} は使えない"),
+            (paths("\"第?章.md\""), "?・[…]・{…} は使えない"),
             (paths("\"app/[id]/a\""), "\\[ と書く"),
             (rule("test = \"tdb\""), "3 行目: 規則 1: test: "),
             (paths("\"/a\",\n3,\n\"!b\""), "5 行目: 規則 1: paths: ! で"),
@@ -646,6 +648,21 @@ mod tests {
         assert!(heads[0].starts_with("1 行目: 最上位"), "{got}");
     }
 
+    /// 間違いの文に書いた値が入っても、端末の制御文字や向きを変える文字は、そのまま出さない
+    #[test]
+    fn mistakes_do_not_carry_terminal_controls() {
+        let rule = "[[rule]]\npaths = [\"a\"]\n";
+        for text in [
+            format!("{rule}test = \"\\u001b[2J\\r\\u202e\"\n"),
+            format!("{rule}approval = \"\\u001b[2J\\r\\u202e\"\n"),
+            format!("{rule}models.review = {{ default = \"\\u001b\\r\\u202e\", allow = [\"light\"] }}\n"),
+        ] {
+            let got = errs(&text, Layer::Repo);
+            assert!(!got.contains(['\u{1b}', '\r', '\u{202e}']), "{got:?}");
+            assert!(got.contains("\\u{1b}") && got.contains("\\u{202e}"), "{got:?}");
+        }
+    }
+
     #[test]
     fn paths_match_like_the_written_form() {
         for (pat, path, want) in [
@@ -657,11 +674,9 @@ mod tests {
             ("a/**/*.rs", "a/x.rs", true),
             ("a/**/*.rs", "a/b/c/x.rs", true),
             ("**", ".github/x", true),
-            ("{a,b}/*.rs", "b/x.rs", true),
-            ("a{,.md}", "a", true),
-            ("a{,.md}", "a.md", true),
+            (r"\\{a,b\\}/*", "{a,b}/x", true),
             (r"app/\\[id\\]/*", "app/[id]/a", true),
-            ("第*章.{md,日本}", "第一章.日本", true),
+            ("第*章.日本", "第一章.日本", true),
             ("日本/**", "日本/語.md", true),
             ("a", "./a", true),
         ] {
@@ -733,7 +748,8 @@ models.review = { default = "heavy", allow = ["heavy"] }
         let locked = "[[rule]]\npaths = [\"b\"]\napproval = \"user\"\nlocked = true\n";
         let p = policy(&format!("{DEFAULT}{locked}"), "[[rule]]\npaths = [\"**\"]\napproval = \"none\"\n");
         let approval = |p: &Policy, f: &str| p.effect(f).unwrap().approval.map(|d| (d.value, lines(&d.by)));
-        for f in [".github/workflows/ci.yml", ".garenne/policy.toml", "b"] {
+        // フォルダそのもの(リンクに置き換える変更)にも当たる
+        for f in [".github/workflows/ci.yml", ".github/workflows", ".github", ".garenne/policy.toml", ".garenne", "b"] {
             assert_eq!(approval(&p, f).unwrap().0, Approval::User, "{f}");
         }
         // 外せない規則が当たらなければ、勝った規則の値
