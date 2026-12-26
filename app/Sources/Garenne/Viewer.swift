@@ -364,8 +364,9 @@ final class FileNode: NSObject {
 
     /// フォルダの中を読んで、出す順に並べる(主スレッドの外からも呼べる)
     static func list(_ path: String) -> [Entry] {
+        // リンクのままだと読めないので、実体の場所で読む(`nix build` の result など。出す場所は、下でリンクのほうから作る)
         let urls = (try? FileManager.default.contentsOfDirectory(
-            at: URL(fileURLWithPath: path, isDirectory: true), includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])) ?? []
+            at: URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath(), includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])) ?? []
         let found = urls.prefix(limit).compactMap { url -> (name: String, entry: Entry)? in
             let name = url.lastPathComponent
             guard !hidden.contains(name) else { return nil }
@@ -539,6 +540,13 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     }
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// その受け手が、どれかのビューワーの中にあるか
+    static func contains(_ r: NSResponder?) -> Bool {
+        var v = r as? NSView
+        while let at = v, !(at is ViewerView) { v = at.superview }
+        return v != nil
+    }
 
     private var hasFocus: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) ?? false }
 
@@ -783,6 +791,15 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     private func load(_ path: String) {
         let id = UUID()
         loading = id
+        // 時間がかかるときは、前のファイルの中身を、新しい名前の下に残さない(すぐ読めるものでちらつかないように、少し待つ)
+        if shown != path {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self, self.loading == id else { return }
+                self.shown = nil
+                self.put(NoteDisplay("読んでいる…"))
+                self.updateHeader()
+            }
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let s = Stamp(path)
             let c = FileContent.load(path)

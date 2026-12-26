@@ -1111,7 +1111,15 @@ extension SelfTest {
         step(end + 6) { ws.switchTo(index: 0) }
         step(end + 7) { shot("5-space"); key("o", 31, .command) }
         step(end + 8) { shot("6-second"); key("w", 13, .command) }
-        step(end + 9) { shot("7-closed"); ws.flush(); log("SELFTEST done") }
+        step(end + 9) { shot("7-closed"); current()?.selectForTest((files as NSString).appendingPathComponent("z-link/x.md")) }
+        step(end + 10) {
+            shot("8-link")
+            SwitcherState.shared.open()
+            log("SELFTEST switcher in-viewer=\(ViewerView.contains(window()?.firstResponder))")
+            SwitcherState.shared.close()
+            ws.flush()
+            log("SELFTEST done")
+        }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、
