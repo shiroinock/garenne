@@ -119,6 +119,9 @@ pub struct Verified {
     /// 変えたファイルのうち、方針に `verify` の無いもの
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncovered: Vec<String>,
+    /// 流しているあいだに worktree が変わったので、記録した commit の結果とは言えない(レビューに渡さない)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
 }
 
 impl Verified {
@@ -139,6 +142,15 @@ impl Verified {
         }
         s
     }
+}
+
+/// ある commit を、動かして確かめる段の1つで確かめた様子
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifiedAt<'a> {
+    pub step: String,
+    pub result: Option<&'a Verified>,
+    /// 人が、確かめずに(落ちたまま)進めると決めた
+    pub waived: bool,
 }
 
 /// 指摘1つへの判定
@@ -579,6 +591,21 @@ impl Flow {
             StepKind::Agent { role, tier } => Some((role, tier)),
             _ => None,
         }
+    }
+
+    /// commit `head` を動かして確かめた、段ごとの結果(レビューに渡す。定義の順)
+    pub fn verified_at(&self, head: &str) -> Vec<VerifiedAt<'_>> {
+        let wf = crate::workflow::parse(&self.def).ok();
+        let steps = wf.into_iter().flat_map(|w| w.steps).filter(|s| matches!(s.kind, StepKind::Verify { .. }));
+        let of = |step: String| {
+            let runs = || self.runs.iter().rev().filter(|r| r.head == head && r.step == step);
+            let waived = runs().next().is_some_and(|r| r.result == Some(RunResult::Waived));
+            // 人が決めた印の手前の、いちばん新しい回だけを見る(あとで飛ばしたなら、古い結果は渡さない)
+            let last = runs().find(|r| r.result != Some(RunResult::Waived));
+            let result = last.and_then(|r| r.verify.as_ref()).filter(|v| !v.moved);
+            VerifiedAt { step, result, waived }
+        };
+        steps.map(|s| of(s.id)).filter(|v| v.result.is_some() || v.waived).collect()
     }
 
     /// 今の段が、動かして確かめる段か
@@ -1054,6 +1081,32 @@ mod tests {
         assert_eq!(s.f().failures.get("ver"), Some(&1));
         end(&mut s, RunResult::Failed, None);
         assert!(matches!(&s.f().status, FlowStatus::Asking { limit: true, .. }), "{:?}", s.f().status);
+        // 結果を残さずに、人が進めると決めたことも、その commit だけに伝わる
+        let mut w = Sim(s.0.clone());
+        let (n, next) = (w.f().next_run(), w.f().after(&wf, true));
+        w.ev(FlowEvent::Passed { n, result: RunResult::Waived, head: "h".into(), note: None, next });
+        let only = VerifiedAt { step: "ver".into(), result: None, waived: true };
+        assert_eq!((w.f().verified_at("h"), w.f().verified_at("other")), (vec![only], Vec::new()));
+        assert_eq!(s.f().verified_at("h"), []);
+        // 結果のある回のあとに、同じ commit で飛ばしたら、古い結果は渡さない。途中で変わった回の結果も渡さない
+        let v = |moved| Verified {
+            agent: crate::session::Agent::Claude,
+            model: None,
+            tier: "light".into(),
+            procedures: Vec::new(),
+            checks: Vec::new(),
+            uncovered: Vec::new(),
+            moved,
+        };
+        let mut f = s.f().clone();
+        let last = f.runs.len() - 1;
+        f.runs[last].verify = Some(v(true));
+        assert_eq!(f.verified_at("h"), []);
+        f.runs[last].verify = Some(v(false));
+        assert!(f.verified_at("h")[0].result.is_some());
+        let skipped = StepRun { n: 99, result: Some(RunResult::Skipped), verify: None, ..f.runs[last].clone() };
+        f.runs.push(skipped);
+        assert_eq!(f.verified_at("h"), []);
         // 上限に達したあとは、初めから数える
         s.ev(FlowEvent::Retried);
         assert!(s.f().failures.is_empty());

@@ -742,6 +742,20 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let head = git_in(&slot, &["rev-parse", "HEAD"]);
     assert_eq!((&f["runs"][5]["result"], &f["runs"][5]["head"]), (&"waived".into(), &head.as_str().into()), "{f}");
 
+    // 確かめているあいだに worktree が変われば、この commit の結果とは言えない印を付ける(証拠は書き出せる)
+    let made = slot.join("made.txt");
+    answer_verify(&l, &format!("echo x > \"$ev/a.log\"; echo x > '{}'", made.display()), &[(1, "passed", &["a.log"])]);
+    flow(&["start", "mini"]);
+    turn(7);
+    flow(&["done", "7"]);
+    let f = asked(2);
+    assert_eq!((&f["runs"][1]["result"], &f["runs"][1]["verify"]["moved"]), (&"void".into(), &true.into()), "{f}");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("made.txt"), "{f}");
+    assert!(flow(&["log", "8"]).contains("[通った]"));
+    flow(&["evidence", "8", "--to", l.core.dir.join("moved").to_str().unwrap()]);
+    std::fs::remove_file(&made).unwrap();
+    flow(&["stop"]);
+
     // 証拠は成果物の置き場に写し、書き出せる。材料と、残した子は残さない
     let left = slot.join("deps/left");
     let before = format!(
@@ -751,15 +765,15 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     );
     answer_verify(&l, &before, &[(1, "passed", &["shot/a.png"])]);
     flow(&["start", "mini"]);
-    turn(7);
-    flow(&["done", "7"]);
+    turn(9);
+    flow(&["done", "9"]);
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(f["runs"][1]["result"], "passed", "{f}");
     wait_dead(std::fs::read_to_string(&left).unwrap().trim().parse().unwrap());
     assert!(std::fs::read_dir(l.core.data().join("blobs/tmp")).unwrap().next().is_none());
-    assert!(flow(&["log", "8"]).contains("証拠: shot/a.png(8 バイト)"));
+    assert!(flow(&["log", "10"]).contains("証拠: shot/a.png(8 バイト)"));
     let to = l.core.dir.join("out");
-    flow(&["evidence", "8", "--to", to.to_str().unwrap()]);
+    flow(&["evidence", "10", "--to", to.to_str().unwrap()]);
     assert_eq!(std::fs::read_to_string(to.join("1/shot/a.png")).unwrap(), "picture\n");
 }
 
@@ -804,4 +818,45 @@ fn verifying_is_skipped_without_a_procedure_and_run_again_after_the_core_dies() 
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
     assert_eq!((&f["runs"][1]["result"], &f["runs"][2]["result"]), (&"interrupted".into(), &"void".into()), "{f}");
     assert!(f["status"]["reason"].as_str().unwrap().contains("old を受け取れない: ファイルが無い"), "{f}");
+}
+
+#[test]
+fn a_review_sees_what_every_step_verified_at_the_same_commit() {
+    let l = Launcher::new();
+    let two = VERIFY.replace("\"ver\"", "\"ver2\"");
+    let (id, _, slot) = task_with(&l, &format!("{VERIFY}[[step]]\n{two}[[step]]\n{REVIEW}"));
+    verify_policy(&l, "verify.md");
+    // 確かめる段とレビューの段で、同じ claude の振りを呼ぶので、道具で見分ける。証拠の名前は、大文字と小文字だけが違う
+    answer_review(&l, &[]);
+    let review = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+    let answer = |before: &str, checks: &[(u32, &str, &[&str])]| {
+        answer_verify(&l, before, checks);
+        let verify = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+        let sh = format!(
+            "case \"$*\" in *Bash*) {verify}\n;; *) m=$(sed -n 's/.*証拠のファイルは \\(.*\\)\\/evidence の、段.*/\\1/p' \"$cd/review.prompt\")\n\
+             cat \"$m/evidence/ver/1/a.png\" \"$m/evidence/ver2/1/b.png\" \"$m/verified.txt\" > \"$cd/seen\"\n{review}\n;; esac\n"
+        );
+        std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
+    };
+    let flow = |args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
+    answer("echo one > \"$ev/a.png\"; echo one > \"$ev/A.png\"", &[(1, "unverified", &["a.png", "A.png"])]);
+    flow(&["start", "mini"]);
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    commit(&slot, "verify.md");
+    flow(&["done", "1"]);
+    wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
+    answer("echo two > \"$ev/b.png\"", &[(1, "passed", &["b.png"])]);
+    ok(&l.cli(&["answer", &format!("{id}/flow-1"), "proceed", "--human", "進めて"]));
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done" || f["status"]["state"] == "asking");
+    assert_eq!(f["status"]["state"], "done", "{f}");
+    let seen = std::fs::read_to_string(l.core.dir.join("seen")).unwrap();
+    assert!(seen.starts_with("one\ntwo\n# 段 ver\n") && seen.contains("# 段 ver2\n"), "{seen}");
+    let prompt = std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap();
+    assert!(prompt.contains("- 段 ver で動かして確かめていないこと"), "{prompt}");
+    // 並べた証拠を片付けても、置き場のものは壊れず、残る
+    let to = l.core.dir.join("out");
+    flow(&["evidence", &f["runs"][3]["n"].to_string(), "--to", to.to_str().unwrap()]);
+    assert_eq!(std::fs::read_to_string(to.join("1/b.png")).unwrap(), "two\n");
+    let one = f["runs"][1]["verify"]["checks"][0]["evidence"][0]["blob"].as_str().unwrap();
+    assert_eq!(garenne::blob::get(&l.core.data(), one).unwrap(), b"one\n");
 }

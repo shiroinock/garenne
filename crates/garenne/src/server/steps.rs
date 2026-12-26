@@ -295,7 +295,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
-        let got = prepare_review(&t, &f, step, &h, &at);
+        let got = prepare_review(&data, &t, &f, step, &h, &at);
         if got.is_err() {
             let _ = std::fs::remove_dir_all(&at);
         }
@@ -377,7 +377,14 @@ const SCHEMA: &str = "schema.json";
 const PROMPT: &str = "prompt.txt";
 const ANSWER: &str = "answer";
 
-fn prepare_review(t: &TaskRec, f: &Flow, step: crate::flow::ReviewStep, head: &str, at: &Path) -> Result<Prepared> {
+fn prepare_review(
+    data: &Path,
+    t: &TaskRec,
+    f: &Flow,
+    step: crate::flow::ReviewStep,
+    head: &str,
+    at: &Path,
+) -> Result<Prepared> {
     use crate::review;
     let dir = PathBuf::from(&t.worktree);
     let profiles = crate::profile::load()?;
@@ -386,9 +393,26 @@ fn prepare_review(t: &TaskRec, f: &Flow, step: crate::flow::ReviewStep, head: &s
     let reviewer = review::reviewer(profile, m.tier, &m.allowed, step.other_than);
     let env = agent_env(reviewer.agent, &t.worktree)?;
     m.write(at)?;
+    let verified = f.verified_at(head);
+    let mut text = String::new();
+    for v in &verified {
+        let Some(r) = v.result else { continue };
+        // 段の ID は、フォルダの名前に使える形だけ
+        let evidence = at.join(review::EVIDENCE);
+        garenne_pty::create_private_dir(&evidence)?;
+        let missing = crate::verify::show_evidence(data, &r.checks, &evidence.join(&v.step))?;
+        text.push_str(&format!("# 段 {}\n{}", v.step, verified_text(r, &[])));
+        if !missing.is_empty() {
+            text.push_str(&format!("渡せていない証拠(無いことは指摘しない):\n- {}\n", missing.join("\n- ")));
+        }
+    }
+    if !text.is_empty() {
+        std::fs::write(at.join(review::VERIFIED), &text)?;
+    }
+    let waived: Vec<&str> = verified.iter().filter(|v| v.waived).map(|v| v.step.as_str()).collect();
     let task = task_text(t);
     std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
-    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged()))?;
+    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged(), !text.is_empty(), &waived))?;
     let argv = reviewer.argv(at, &at.join(SCHEMA))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))) };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
@@ -518,19 +542,21 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         (None, Ok(a)) => a,
     };
     let verdict = answer.verdict();
-    let verified = crate::flow::Verified {
+    let mut verified = crate::flow::Verified {
         agent,
         model: who.model,
         tier: tier.name().into(),
         procedures: m.procedures.into_iter().map(|p| p.path).collect(),
         checks: answer.checks,
         uncovered: m.uncovered,
+        moved: false,
     };
     let text = verified_text(&verified, &answer.problems);
     let data = s.core.data_dir.clone();
     let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, text.as_bytes())).await??;
     // 確かめているあいだに中身が変わったなら、どの commit の結果とも言えない
     if let Some(moved) = s.moved(&head).await? {
+        verified.moved = true;
         return s.unverified(n, moved, Some(output), Some(verified)).await;
     }
     let (result, note) = match verdict {
