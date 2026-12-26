@@ -28,7 +28,12 @@ final class SidebarState: ObservableObject {
     /// サイドバーの広がり(押されたか・受け手が中にあるかを見る)
     private(set) weak var area: SidebarArea.AreaView?
     /// サイドバーの中がキーを受けている。取り違えると ⌘W が後ろのシェルを止めるので、受け手が移るたびに決め直す
-    private(set) var hasKeys = false
+    private(set) var hasKeys = false {
+        // 受け手は描き直しの途中でも移るので、見た目には少しあとで伝える
+        didSet { if hasKeys != oldValue { DispatchQueue.main.async { [self] in if typing != hasKeys { typing = hasKeys } } } }
+    }
+    /// hasKeys と同じ(見た目を変えるため)
+    @Published private(set) var typing = false
     private var responder: NSKeyValueObservation?
 
     static let minWidth: CGFloat = 300, maxWidth: CGFloat = 800
@@ -58,6 +63,8 @@ final class SidebarState: ObservableObject {
     /// 横に並べるときの、いちばん広い幅と、いまの幅(覚えている幅が窓に対して広すぎれば、縮めて並べる)
     var widest: CGFloat { windowWidth > 0 ? max(Self.minWidth, min(Self.maxWidth, room)) : Self.maxWidth }
     var docked: CGFloat { min(width, widest) }
+    /// 出しているサイドバーの幅。重ねて出すときは、覚えている幅のまま(窓には収める)
+    var panel: CGFloat { overlaid ? min(width, windowWidth - 2 * PaneFrame.gap) : docked }
 
     func attach(_ v: SidebarArea.AreaView, _ w: NSWindow) {
         area = v
@@ -85,7 +92,8 @@ final class SidebarState: ObservableObject {
     }
 
     private func inside(_ r: NSResponder?) -> Bool {
-        guard let area, let v = r as? NSView, !(v is TerminalNSView), !(v is FocusSink.SinkView), !ViewerView.contains(v) else { return false }
+        // 切り替えの画面などが覆っているあいだの受け手は、その画面のもの
+        guard !SwitcherState.takesKeys, let area, let v = r as? NSView, !(v is TerminalNSView), !(v is FocusSink.SinkView), !ViewerView.contains(v) else { return false }
         // 縦は見ない(欄は、スクロールで隠れていても受け手のまま)
         let column = area.convert(area.bounds, to: nil), x = v.convert(NSPoint(x: v.bounds.midX, y: 0), to: nil).x
         return v === area || (column.minX...column.maxX).contains(x)
@@ -185,7 +193,7 @@ struct PanesWithSidebar<Panes: View>: View {
     @State private var pushed = false
 
     var body: some View {
-        let width = state.docked
+        let width = state.panel
         ZStack(alignment: .topTrailing) {
             panes.padding(.trailing, state.reserved)
             if state.mounted {
@@ -193,6 +201,8 @@ struct PanesWithSidebar<Panes: View>: View {
                     .frame(width: width)
                     .overlay(alignment: .leading) { if state.settled, !state.overlaid { handle } }
                     .offset(x: state.shown ? 0 : width + 2 * PaneFrame.gap)
+                    // 滑り出しているあいだは押せない(キーの受け手だけが移って、行き場が無くならないように)
+                    .allowsHitTesting(state.isOpen)
             }
             // 引いているあいだは、離したときの境目の線だけを見せる(ターミナルの大きさは、離したときに1度だけ変える)
             if let w = dragged {
@@ -214,6 +224,8 @@ struct PanesWithSidebar<Panes: View>: View {
             .onDisappear {
                 if pushed { NSCursor.pop() }
                 pushed = false
+                // 引いている途中で閉じると、終わりが届かない
+                dragged = nil
             }
             .gesture(DragGesture(coordinateSpace: .global)
                 .onChanged { dragged = state.clamp(state.docked - $0.translation.width) }
@@ -291,7 +303,7 @@ struct SidebarArea: NSViewRepresentable {
             // 押した先(ボタンや選べる文)がどれでも、先に受け手になる。欄なら、このあと欄が受け直す
             monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
                 MainActor.assumeIsolated {
-                    if let self, let w = self.window, e.window === w, !SwitcherState.takesKeys, !SidebarState.shared.hasKeys,
+                    if let self, let w = self.window, e.window === w, SidebarState.shared.isOpen, !SwitcherState.takesKeys, !SidebarState.shared.hasKeys,
                        self.bounds.contains(self.convert(e.locationInWindow, from: nil)) { w.makeFirstResponder(self) }
                 }
                 return e
@@ -398,8 +410,10 @@ extension SelfTest {
         step(12.45) { check("field-gone", st.hasKeys && window()?.firstResponder === st.area) }
         step(12.5) { ws.refocus() }
         // 覆う画面を開いて閉じても、サイドバーは残る
+        step(12.55) { st.resize(690) }
         step(12.6) { SwitcherState.shared.open() }
-        step(13) { check("switcher", st.isOpen && SwitcherState.shared.isOpen); shot("6-switcher"); SwitcherState.shared.close() }
+        step(13) { check("switcher", st.isOpen && SwitcherState.shared.isOpen && !st.hasKeys); shot("6-switcher"); SwitcherState.shared.close() }
+        step(13.45) { st.resize(500) }
         step(13.5) { check("back", st.isOpen && window()?.firstResponder is TerminalNSView); ws.split(.horizontal) }
         step(14.5) { shot("7-split") }
         step(14.8) { st.close() }
@@ -407,7 +421,9 @@ extension SelfTest {
         step(15.8) { check("narrow", st.overlaid); shot("8-narrow") }
         step(16.4) { key("i", 34, [.command, .shift]) }
         step(16.8) { key("i", 34, [.command, .shift]) }
-        step(17.2) { check("toggled", !st.isOpen); if let watch { NotificationCenter.default.removeObserver(watch) }; log("SELFTEST done") }
+        step(17.2) { check("toggled", !st.isOpen); st.open(.waiting) }
+        step(17.8) { st.close(); press() }
+        step(18.6) { check("pressed-while-closing", !st.isOpen && window()?.firstResponder is TerminalNSView); if let watch { NotificationCenter.default.removeObserver(watch) }; log("SELFTEST done") }
     }
 }
 #endif

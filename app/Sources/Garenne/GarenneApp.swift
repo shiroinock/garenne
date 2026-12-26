@@ -113,7 +113,8 @@ struct MainView: View {
             // ツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
             .ignoresSafeArea(edges: .bottom)
             .frame(minWidth: 420, minHeight: 360)
-            .overlay { InboxOverlay(model: model) }
+            // サイドバーのタブや閉じるボタンに重ねない
+            .overlay { InboxOverlay(model: model).padding(.trailing, side.isOpen ? side.panel + PaneFrame.gap : 0) }
             .overlay { OverviewOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay(alignment: .bottom) {

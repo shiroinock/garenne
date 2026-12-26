@@ -137,8 +137,7 @@ final class BoardState: ObservableObject {
     var canAdd: Bool { !draft.title.trimmingCharacters(in: .whitespaces).isEmpty && repo != nil && !busy.contains("add") }
 
     func add() {
-        // ⌘⏎ は窓のどこで押しても届くので、ペインで打っているときのものは受けない
-        guard canAdd, let repo, SidebarState.shared.hasKeys else { return }
+        guard canAdd, let repo else { return }
         let sent = draft
         let body = sent.body.trimmingCharacters(in: .whitespacesAndNewlines)
         send(.ticketAdd(ScreenRequestTicketAdd(body: body.isEmpty ? nil : body, priority: sent.priority, repo: repo, title: sent.title)), "add") { [self] in
@@ -274,6 +273,7 @@ struct BoardPanel: View {
 /// 題と説明を書いて足す
 private struct TicketForm: View {
     let repos: [String]
+    @ObservedObject private var side = SidebarState.shared
     @ObservedObject private var state = BoardState.shared
 
     var body: some View {
@@ -306,8 +306,10 @@ private struct TicketForm: View {
                 Spacer(minLength: 0)
                 Button("やめる") { state.adding = false }
                 Button(state.busy.contains("add") ? "書いている…" : "足す") { state.add() }.buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.return, modifiers: .command).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
+                    // 窓のどこで押しても届くので、ペインで打っているときの ⌘⏎ は受けない
+                    .keyboardShortcut(side.typing ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
             }
+            .disabled(sending)
             FailText(key: "add")
         }
         .card()
