@@ -375,7 +375,7 @@ struct NoticeBody: View {
     let text: String
     let cwd: String?
     /// たたんでいるときだけ渡す。押すと全部を出す
-    let expand: (() -> Void)?
+    var expand: (() -> Void)? = nil
     /// たたんでいるときの行数
     var lines = 6
     @State private var made: AttributedString?
@@ -509,6 +509,7 @@ enum NoticeText {
         // ビューワーは手前のペインの右に開くので、一覧に隠れないように閉じる
         InboxState.shared.close()
         BoardState.shared.close()
+        WaitingState.shared.isOpen = false
         Workspace.shared.openLink(path, in: q.first { $0.name == "in" }?.value ?? NSHomeDirectory())
     }
 }
