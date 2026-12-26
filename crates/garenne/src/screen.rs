@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 8;
+pub const REVISION: u32 = 9;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -165,6 +165,16 @@ pub struct Snapshot {
     pub asks: Vec<crate::ask::Ask>,
     /// 開いているタスクと、終わったがセッションが一覧に残っているタスク(古いものから)
     pub tasks: Vec<TaskView>,
+    /// 重い処理の列の数(版 9 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<QueueCount>,
+}
+
+/// 重い処理の列で、動いているものと待っているものの数(中身は `garenne queue` で見る)
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+pub struct QueueCount {
+    pub running: u32,
+    pub waiting: u32,
 }
 
 /// タスクの、どのセッションが何をしているかを見せるための姿

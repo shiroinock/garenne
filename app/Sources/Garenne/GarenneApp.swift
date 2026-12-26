@@ -128,10 +128,12 @@ struct MainView: View {
                 if let task, inToolbar {
                     ToolbarItem(placement: .principal) {
                         FocusedTaskProgress(model: model, task: task)
-                            .frame(width: width - Self.others)
+                            // 重い処理の列の印が出ているあいだは、その幅も残す
+                            .frame(width: width - Self.others - (QueueBadge.shows(model) ? 100 : 0))
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
+                ToolbarItem(placement: .primaryAction) { QueueBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { InboxBadge() }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }
