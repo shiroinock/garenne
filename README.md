@@ -500,7 +500,7 @@ garenne status idle | done | error | clear
 
 Claude Code のセッションが中で立てた副エージェント(Agent ツールなど)を、切り替えの画面(⌘P)の木で、そのセッションの下に出す。題・種類・立ってからの時間を見せ、終わると消える。副エージェントが立てたものは、さらに1段下げる。ペインに出せる画面は持たないので、選べない。
 
-- mod が、立つ・終わるたび(`agent.spawn` と、副エージェントの `turn.complete`)と、動いているあいだ5秒ごとに `$.agent.list()` を読み、前と違えば、動いているものの全部を `garenne subagents`(標準入力の JSON)で本体に送る。差分でなく全部なので、取りこぼしても次で揃う。
+- mod が、立つ・終わるたび(`agent.spawn` と、副エージェントの `turn.start`・`turn.complete`)・本体につなぎ直したときと、動いているあいだ5秒ごとに `$.agent.list()` を読み、前と違えば、動いているものの全部を `garenne subagents`(標準入力の JSON)で本体に送る。差分でなく全部なので、取りこぼしても次で揃う。
 - 送るのは、題(`description`)・種類・始まった時刻・立てたもの・終わり方と、Claude Code が作っていれば「いましていること」の1行。頼みの本文と答えは送らない。
 - **記録:** 始まりと終わりが、題と終わり方(`done`・`stopped`・`failed`・`unknown`)と時刻つきで `<データの置き場>/subagents.jsonl` に残る。「いましていること」は残さない。
 - 出ないもの:Workflow の中のエージェント(`$.agent.list()` に載らない)と、Codex の副エージェント。

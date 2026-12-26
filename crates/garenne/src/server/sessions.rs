@@ -136,7 +136,7 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             let mut subagents = subs.of(&rec.id).to_vec();
             drop(subs);
             if !subagents.is_empty() && (rec.stopped || matches!(state, "exited" | "gone")) {
-                without.push(rec.id.clone());
+                without.push((rec.id.clone(), rec.started_ms));
                 subagents.clear();
             }
             // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
@@ -152,12 +152,13 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
         })
         .collect();
     if !without.is_empty() {
-        let c = core.clone();
-        let done = tokio::task::spawn_blocking(move || {
+        let done = with_sessions(core, move |s, c| {
             let mut subs = c.subagents.lock().unwrap_or_else(|e| e.into_inner());
-            without.iter().try_for_each(|id| subs.forget(id, crate::routine::now()))
+            // 一覧を作るあいだに、同じ ID で立て直されたものには触らない
+            let same = |(id, at): &&(String, u64)| s.get(id).is_none_or(|r| r.started_ms == *at);
+            without.iter().filter(same).try_for_each(|(id, _)| subs.forget(id, crate::routine::now()))
         });
-        if let Err(e) = done.await.map_err(Into::into).flatten() {
+        if let Err(e) = done.await {
             eprintln!("garenne: 副エージェントの終わりを残せない: {e:#}");
         }
     }

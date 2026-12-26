@@ -228,6 +228,10 @@ struct SwitcherOverlay: View {
                 pointerAtKey = NSEvent.mouseLocation
                 if !ids.contains(where: { $0 == state.selected }) { state.selected = ids.first }
             }
+            // 副エージェントの行が増えた・減った・高さが変わったときも、下の行が動くので、ポインタの位置を覚え直す
+            .onChange(of: tree.map { r in if case .sub(let a, _) = r.kind { "\(r.id)\(a.doing == nil ? "" : "+")" } else { r.id } }) {
+                pointerAtKey = NSEvent.mouseLocation
+            }
         }
     }
 

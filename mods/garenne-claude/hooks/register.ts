@@ -183,6 +183,9 @@ type Outcome = 'done' | 'stopped' | 'failed'
 
 /** 副エージェントが動いているあいだ、一覧を読み直す間隔(していることの変化と、出来事の来ない終わりを拾う) */
 export const SUBS_RECHECK_MS = 5000
+/** 続けてこの回数だけ届けられなかったら、間を空ける(本体の知らないセッションで、断られ続けることがある) */
+export const SUBS_TRIES = 5
+const SUBS_SLOW_MS = 300_000
 
 /** `$.agent.list()` のうち、まだ終わっていないもの */
 export function runningSubs(list: readonly AgentInfo[]): Sub[] {
@@ -248,7 +251,7 @@ const s = {
   statusChain: Promise.resolve() as Promise<void>,
   // 人に問うている承認の数(道具ごと)。全部済むまで working に戻さない
   asks: new Map<string, number>(),
-  // 副エージェント:本体に届いた一覧(JSON。まだ届けていなければ undefined)と、その中の ID
+  // 副エージェント:本体に届いた一覧(JSON。まだ届けていないか、届いたか分からなければ undefined)と、本体が持ちうる ID
   subsSent: undefined as string | undefined,
   subsKnown: [] as string[],
   // 終わったターンの終わり方(次に届けるときに添える)
@@ -257,6 +260,8 @@ const s = {
   subsBusy: false,
   subsAgain: false,
   subsOff: false,
+  // 続けて届けられなかった回数
+  subsFails: 0,
   subsTimer: undefined as { cancel(): void } | undefined,
   // 窓口で、ここまでに届いた知らせは、人の送信に要約を添えた(新しく届くまで、添え直さない)
   summarizedUpto: undefined as number | undefined,
@@ -300,6 +305,7 @@ function reset(): void {
     subsBusy: false,
     subsAgain: false,
     subsOff: false,
+    subsFails: 0,
     subsTimer: undefined,
     summarizedUpto: undefined,
     pendingAcks: [],
@@ -597,6 +603,10 @@ function apply($: Ctx, st: Status): void {
     }
     // 済んでいない知らせに声をかけ直す(設計の文書のとおり、重複しうる)
     s.renudgePending = true
+    // 立ち上がったとき・読み込み直したとき・本体が入れ替わったときに、本体の持つ副エージェントの一覧を今に揃える
+    s.subsSent = undefined
+    s.subsFails = 0
+    void syncSubs($)
   }
   s.arrived = st.arrived
   s.read = st.read
@@ -671,15 +681,14 @@ async function syncSubs($: Ctx): Promise<void> {
   s.subsBusy = true
   const gen = s.generation
   const [session, garenne] = [s.session, s.garenne]
-  let retry = false
+  let running: Sub[] = []
   try {
     do {
       s.subsAgain = false
       const list = await $.agent.list()
       if (gen !== s.generation) return
-      const running = runningSubs(list)
+      running = runningSubs(list)
       const key = JSON.stringify(running)
-      retry = running.length > 0
       if (key === s.subsSent) continue
       const ended: Record<string, Outcome> = {}
       for (const id of s.subsKnown.filter(k => !running.some(a => a.id === k))) {
@@ -688,6 +697,9 @@ async function syncSubs($: Ctx): Promise<void> {
           status === 'killed' ? 'stopped' : status === 'failed' ? 'failed' : (s.subsEnded.get(id) ?? (status === 'completed' ? 'done' : undefined))
         if (how) ended[id] = how
       }
+      // 答えが来なくても、本体は受けていることがある。届いたと分かるまでは、次も必ず送る
+      s.subsSent = undefined
+      s.subsKnown = [...new Set([...s.subsKnown, ...running.map(a => a.id)])]
       const r = await $.process.run([garenne, 'subagents'], {
         env: { GARENNE_SESSION_ID: session },
         stdin: JSON.stringify({ running, ended }),
@@ -697,24 +709,27 @@ async function syncSubs($: Ctx): Promise<void> {
       if (r.exitCode !== 0) {
         // 前の版の本体の CLI は、この命令を知らない(clap の断り方)
         s.subsOff = r.exitCode === 2
-        retry = !s.subsOff
+        s.subsFails++
         $.ui.log(`garenne subagents に失敗した: ${r.stderr.trim()}`, { to: 'debug' })
         break
       }
+      s.subsFails = 0
       s.subsSent = key
       s.subsKnown = running.map(a => a.id)
       for (const id of [...s.subsEnded.keys()]) if (!s.subsKnown.includes(id)) s.subsEnded.delete(id)
     } while (s.subsAgain)
   } catch (err) {
     if (gen !== s.generation) return
-    retry = s.subsKnown.length > 0
+    s.subsFails++
     $.ui.log(`副エージェントを届けられない: ${String(err)}`, { to: 'debug' })
   } finally {
     if (gen === s.generation) {
       s.subsBusy = false
       s.subsTimer?.cancel()
-      s.subsTimer = retry
-        ? $.clock.after(SUBS_RECHECK_MS, () => {
+      const tired = s.subsFails >= SUBS_TRIES
+      const again = running.length > 0 || s.subsKnown.length > 0 || (s.subsFails > 0 && !tired)
+      s.subsTimer = again && !s.subsOff
+        ? $.clock.after(tired ? SUBS_SLOW_MS : SUBS_RECHECK_MS, () => {
             s.subsTimer = undefined
             void syncSubs($)
           })
@@ -799,8 +814,6 @@ export const register: Register = on => {
     // 立ち上がった直後は、人の入力を待っている(最初のプロンプトがあれば、すぐ turn.start で working になる)
     if (!s.busy) sendStatus($, { state: 'idle' })
     void follow($, id, gen)
-    // 読み込み直したときや、resume で立て直したときに、本体の持つ一覧を今に揃える
-    void syncSubs($)
     return started
   })
 
@@ -861,6 +874,9 @@ export const register: Register = on => {
           s.nudgedUpto = Math.min(s.nudgedUpto, done)
         }
       }
+    } else if (!s.subsKnown.includes(e.agentId)) {
+      // agent.spawn の来ないもの(fork で動くスキルなど)は、ターンの始まりで知る
+      void syncSubs($)
     }
     return next(e)
   })

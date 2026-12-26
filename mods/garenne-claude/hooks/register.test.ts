@@ -5,6 +5,7 @@ import {
   DRAFT_RECHECK_MS,
   NUDGE,
   SUBS_RECHECK_MS,
+  SUBS_TRIES,
   type Notice,
   deliverText,
   humanLine,
@@ -965,6 +966,7 @@ test('副エージェントの始まりと終わりを届け、変わらなけ�
   let exit = 0
   const core = fakeCore(on, { session: 'lead', agents: () => list, subagentsExit: () => exit })
   await $.session.start({ cwd: '/w', resume: RESUME } as never)
+  core.push({})
   await clock.settle()
   // 立ち上がったら、本体の持つ一覧を今(空)に揃える
   expect(core.subagents).toEqual([{ running: [], ended: {} }])
@@ -986,13 +988,41 @@ test('副エージェントの始まりと終わりを届け、変わらなけ�
   expect(core.subagents.at(-1)).toEqual({ running: [], ended: { a: 'stopped' } })
   await clock.advance(SUBS_RECHECK_MS * 3)
   expect(core.subagents.length).toBe(3)
+  // 始まりが届いたか分からないまま終わっても、一覧が前と同じだからと送るのをやめない
+  list = [agent('b')]
+  exit = 1
+  await $.agent.spawn(spawn)
+  await clock.settle()
+  list = []
+  exit = 0
+  await $.turn.complete({ ...done('t2'), agentId: 'b' } as never)
+  await clock.settle()
+  expect(core.subagents.at(-1)).toEqual({ running: [], ended: { b: 'done' } })
+  // agent.spawn の来ないものは、ターンの始まりで届ける
+  list = [agent('c')]
+  await $.turn.start({ turnId: 't3', text: '', agentId: 'c' } as never)
+  await clock.settle()
+  expect(core.subagents.at(-1)!.running.length).toBe(1)
+})
+
+test('断られ続けたら、副エージェントが無いあいだは送り直さない', async ($, on) => {
+  const clock = mock.clock(on)
+  let calls = 0
+  const core = fakeCore(on, { session: 'lead', subagentsExit: () => (calls++, 1) })
+  await $.session.start({ cwd: '/w', resume: RESUME } as never)
+  core.push({})
+  await clock.settle()
+  await clock.advance(SUBS_RECHECK_MS * SUBS_TRIES * 2)
+  expect(calls).toBe(SUBS_TRIES)
 })
 
 test('前の版の本体には、副エージェントを送り続けない', async ($, on) => {
   const clock = mock.clock(on)
   let calls = 0
-  fakeCore(on, { session: 'lead', agents: () => [agent('a')], subagentsExit: () => (calls++, 2) })
+  const core = fakeCore(on, { session: 'lead', agents: () => [agent('a')], subagentsExit: () => (calls++, 2) })
   await $.session.start({ cwd: '/w', resume: RESUME } as never)
+  core.push({})
+  await clock.settle()
   await clock.advance(SUBS_RECHECK_MS * 3)
   expect(calls).toBe(1)
 })
