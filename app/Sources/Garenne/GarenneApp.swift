@@ -35,6 +35,8 @@ struct GarenneApp: App {
             }
             CommandGroup(replacing: .saveItem) {
                 Button("ペインを閉じる") { SwitcherState.command { Workspace.shared.closeFocused() } }.keyboardShortcut("w")
+                Button("デタッチ(動かしたままペインを閉じる)") { SwitcherState.command { Workspace.shared.detachFocused() } }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
             }
             CommandMenu("セッション") {
                 Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
@@ -221,12 +223,20 @@ enum Launch {
         DispatchQueue.global().async { cleanUp(key) }
     }
 
+    /// 持ち手の中のシェルの様子。unknown は、持ち手とやりとりできない・ID が分からない
+    enum ShellState { case running, ended, unknown }
+
     /// シェルのペインの子が終わったとき、そのシェルが持ち手の中で終わったか(終了コードが記録されているか)を
-    /// 確かめて、主スレッドで答える。持ち手とやりとりできない・ID が分からないときは false
+    /// 確かめて、主スレッドで答える。確かめられないときは false
     static func shellEnded(_ key: String, answer: @escaping @MainActor (Bool) -> Void) {
+        shellState(key) { answer($0 == .ended) }
+    }
+
+    /// シェルが持ち手の中で動いているかを確かめて、主スレッドで答える
+    static func shellState(_ key: String, answer: @escaping @MainActor (ShellState) -> Void) {
         let file = idFile(shell: key)
         DispatchQueue.global().async {
-            var ended = false
+            var state = ShellState.unknown
             if let pty = binary("garenne-pty", envKey: "GARENNE_PTY"),
                let id = (try? String(contentsOfFile: file, encoding: .utf8))?
                    .trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty,
@@ -234,19 +244,19 @@ enum Launch {
                let list = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [[String: Any]] {
                 // 終了コードが記録されているか、一覧から外れている(持ち手は終わったものを新しい順に少しだけ残す)
                 let s = list.first { $0["id"] as? String == id }
-                ended = s == nil || s?["exit"] is NSNumber
+                state = s == nil || s?["exit"] is NSNumber ? .ended : .running
             }
-            DispatchQueue.main.async { MainActor.assumeIsolated { answer(ended) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { answer(state) } }
         }
     }
 
     /// 前に立ち上げていたときに片付け終わらなかったシェルを、片付け直す
     @MainActor
     static func finishClosing() {
-        // 並べ方に無いシェルの ID のファイル(並べ方を書き出す前に落ちた、並べ方が読めなかった、など)も片付けに回す
+        // 並べ方にもデタッチの一覧にも無いシェルの ID のファイル(並べ方を書き出す前に落ちた、並べ方が読めなかった、など)も片付けに回す
         let used = Set(Workspace.shared.spaces.flatMap { $0.root.panes }.compactMap {
             if case .shell(let k) = $0.content { k } else { nil }
-        })
+        } + Workspace.shared.detached)
         for name in (try? FileManager.default.contentsOfDirectory(atPath: stateDir())) ?? [] {
             let key: String? = name == "terminal.id" ? mainShell
                 : (name.hasPrefix("terminal-") && name.hasSuffix(".id")
