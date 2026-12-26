@@ -261,6 +261,16 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     assert!(wakes().is_empty(), "{:?}", wakes());
     clean(None, &task);
     until(&l, "起こさない", || !wakes().is_empty());
+    // ほかに渡せるものが無ければ、誰が片付けても、取りやめで戻ったものだけでは起こさない
+    hand_over();
+    let last = ok(&l.cli_as(Some(&desk), &["ticket", "start", &d, "--why", "x"])).trim().to_string();
+    for t in [&b, &c, &e] {
+        ok(&l.cli(&["ticket", "cancel", t]));
+    }
+    clean(None, &last);
+    assert_eq!(ticket(&l, &d)["state"], "todo");
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(wakes().is_empty(), "{:?}", wakes());
     // 起こした回数ときっかけが残る
     let log = std::fs::read_to_string(dir.join("data/tickets.jsonl")).unwrap();
     let woke: Vec<Value> =

@@ -377,7 +377,9 @@ pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
             Ok(t.all().iter().filter_map(held).collect::<Vec<_>>())
         })
         .await?;
-        let mut before = ready_ids(core).await?;
+        let before = ready_ids(core).await?;
+        // 取りやめて戻ったもの。これだけでは起こさない(やめたばかりの作業を、また勧めないように)
+        let mut returned = Vec::new();
         for (id, task, added) in held {
             let tk = task.clone();
             let Some(t) = with_tasks(core, move |t| Ok(t.get(&tk).filter(|t| t.closed).cloned())).await? else {
@@ -387,8 +389,7 @@ pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
             let finished = !added && (t.done || t.prs.iter().any(|p| p.state == crate::task::PrState::Merged));
             let to = if finished { State::Done } else { State::Todo };
             if !finished {
-                // 取りやめて戻ったものでは起こさない(やめたばかりの作業を、また勧めないように)
-                before.push(id.clone());
+                returned.push(id.clone());
             }
             let why = format!("タスク {task} が終わった({})", t.closed_reason.as_deref().unwrap_or("-"));
             let m = moved(to, &Some(crate::TASK_SENDER.into()), Some(why), None);
@@ -402,7 +403,9 @@ pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
             .await?;
         }
         if closed {
-            core.wake.note(&before, &ready_ids(core).await?, Cause::Unblocked, false, true);
+            let mut ready = ready_ids(core).await?;
+            ready.retain(|id| !returned.contains(id));
+            core.wake.note(&before, &ready, Cause::Unblocked, false, true);
         }
         anyhow::Ok(())
     };
