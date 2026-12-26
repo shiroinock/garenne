@@ -1,6 +1,7 @@
 //! エージェントが人に聞く(`garenne ask`)
 
 use crate::harness::*;
+use std::time::{Duration, Instant};
 
 #[test]
 fn an_agent_asks_a_human_and_gets_the_answer() {
@@ -60,4 +61,50 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
     assert!(ok(&l.cli(&["asks"])).contains(&id));
     ok(&l.cli(&["stop", &me]));
     assert!(!ok(&l.cli(&["asks"])).contains(&id));
+}
+
+#[test]
+fn a_question_goes_away_with_its_agent_and_holds_back_the_cleanup() {
+    let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let ask = ["ask", "続きも出すか", "--choice", "出す", "--choice", "出さない"];
+    let until = |what: &str, f: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !f() {
+            assert!(Instant::now() < deadline, "{what}: {}", l.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    // 止められたのでなく、自分で終わったエージェントの質問も出なくなる
+    let gone = ok(&l.cli(&["start", "claude", "--role", "none", "--", "exit-soon"])).trim().to_string();
+    let id = ok(&l.cli_as(Some(&gone), &ask)).trim().to_string();
+    until("終わったエージェントの質問が残る", &|| !ok(&l.cli(&["asks"])).contains(&id));
+    let rec = l.sessions().into_iter().find(|s| s["id"] == gone.as_str()).unwrap();
+    assert_eq!((&rec["state"], rec["stopped"] == true), (&"exited".into(), false));
+
+    // 人の答えを待っているあいだは、終わったタスクも本体が片付けない
+    let task = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "調べもの"])).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    let asked = l.cli_as(Some(&lead), &ask);
+    assert!(String::from_utf8_lossy(&asked.stderr).contains("ターンを終えてよい"), "{asked:?}");
+    let id = ok(&asked).trim().to_string();
+    ok(&l.cli_as(Some(&lead), &["task", "done", &task]));
+    until("待っていることを知らせない", &|| {
+        ok(&l.cli(&["inbox", "--peek", "--session", &desk])).contains("人の答えを待っている")
+    });
+    assert!(ok(&l.cli(&["asks"])).contains(&id));
+    assert_eq!(task_json(&l, &task)["closed"], serde_json::Value::Null);
+
+    // 窓口は知らせでは起こされないので、そう伝える
+    let o = l.cli_as(Some(&desk), &ask);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("窓口は知らせでは起こされない"), "{o:?}");
+
+    // 切り捨てた背景では聞かない(上限のすぐあとに改行があっても)
+    let long = format!("{}\n大事な行", "a".repeat(256 * 1024));
+    let args = ["ask", "色は", "--choice", "赤", "--choice", "青", "--background", "-"];
+    let o = cli_at(&l.core.dir, Some(&desk), &args, Some(&long));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("背景が長すぎる"), "{o:?}");
 }

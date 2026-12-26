@@ -190,6 +190,11 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
         put_off(core, &t, told, to.as_deref(), "人の答えを、まだ知らせていない", "").await;
         return;
     }
+    // 人に聞いて待っているあいだも片付けない(聞いたことが、答える前に消えないように)
+    if task_asking(core, &t).await {
+        put_off(core, &t, told, to.as_deref(), "人の答えを待っている", "").await;
+        return;
+    }
     // タスクのセッションが動いているあいだ(待っていない)は片付けない(終わりの報告などを、途中で切らないように)
     if task_busy(core, &t).await {
         put_off(core, &t, told, to.as_deref(), "タスクのセッションが動いている", "").await;

@@ -160,7 +160,7 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<Vec<crate::ask::Ask>> {
     })
     .await?;
     v.sort_by_key(|(at, _)| *at);
-    Ok(v.into_iter().flat_map(|(_, a)| a).chain(open_questions(core).await?).collect())
+    Ok(v.into_iter().flat_map(|(_, a)| a).chain(open_questions(core).await?.iter().map(|q| q.ask())).collect())
 }
 
 /// 画面に流すタスク:開いているものと、終わったがセッションが一覧(`ids`)に残っているもの(古いものから)

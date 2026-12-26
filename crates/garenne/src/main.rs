@@ -1189,18 +1189,26 @@ async fn run() -> Result<()> {
         Cmd::Ask { question, choices, background, .. } => {
             let background = match background.as_deref() {
                 Some("-") => {
-                    let mut raw = String::new();
-                    std::io::stdin().take(MAX_BODY as u64 + 1).read_to_string(&mut raw).context("背景を読めない")?;
-                    Some(raw)
+                    let mut raw = Vec::new();
+                    std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("背景を読めない")?;
+                    if raw.len() > MAX_BODY {
+                        bail!("背景が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を書く");
+                    }
+                    Some(String::from_utf8(raw).context("背景が UTF-8 でない")?)
                 }
                 _ => background,
             };
             let op = Op::Ask { question: question.unwrap_or_default(), background, choices };
             let (res, _) = client::request(&sock, op).await?;
-            let a = res.asks.and_then(|v| v.into_iter().next()).context("本体が聞いたことを返さなかった")?;
+            let a = res.asks.and_then(|mut v| v.pop()).context("本体が聞いたことを返さなかった")?;
             println!("{}", a.id);
+            let how = if res.role == Some(garenne::session::Role::Desk) {
+                "答えは知らせで届くが、窓口は知らせでは起こされない。人が次に話しかけたときに `garenne inbox` で読む"
+            } else {
+                "答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)"
+            };
             eprintln!(
-                "garenne: 人に聞いた。答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
+                "garenne: 人に聞いた。{how}。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
                 a.id, a.id
             );
             Ok(())
