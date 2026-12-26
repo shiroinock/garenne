@@ -35,6 +35,7 @@ function fakeCore(
     ackFails?: () => boolean
   } = {},
 ) {
+  const shown: string[] = []
   const acks: { upto: string; session: string | undefined; afterSubmits: number }[] = []
   const turns: string[] = []
   const contexts: (readonly string[] | undefined)[] = []
@@ -54,6 +55,7 @@ function fakeCore(
       const stdout = `${JSON.stringify(opts.notices?.() ?? [])}\n`
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
+    if (e.argv[1] === 'inbox' && e.argv[2] === '--shown') shown.push(e.argv[3] ?? '')
     if (e.argv[1] === 'inbox' && e.argv[2] === '--ack') {
       acks.push({ upto: e.argv[3] ?? '', session: e.init?.env?.GARENNE_SESSION_ID, afterSubmits: submitted.length })
       if (opts.ackFails?.()) {
@@ -99,6 +101,7 @@ function fakeCore(
   })
   return {
     acks,
+    shown,
     turns,
     statuses,
     submitted,
@@ -591,8 +594,8 @@ test('窓口には、人が画面で答えたものだけを中身ごと渡し�
   expect(core.submitted[0]).toContain('> 答え:青')
   expect(core.submitted[0]).toContain('> 答え:赤')
   expect(core.submitted[0]).not.toContain('印の無いもの')
-  // 済ませるのは、印の無い知らせの手前まで。残っても、同じ答えは渡し直さない
-  expect(core.acks.map(a => a.upto)).toEqual(['1'])
+  // 渡したものだけを本体に伝える。本体に伝わる前でも、同じ答えは渡し直さない
+  expect(core.shown).toEqual(['0,2'])
   await $.classic.Interrupt({ source: 'user', reason: 'stop' })
   await $.turn.complete({ ...done('t1'), isAborted: true })
   notices = notices.slice(1)
@@ -609,7 +612,37 @@ test('窓口には、人が画面で答えたものだけを中身ごと渡し�
   expect(core.submitted.length).toBe(3)
   expect(core.submitted[2]).toContain('> 答え:緑')
   expect(core.submitted[2]).not.toContain('答え:赤')
-  expect(core.acks.length).toBe(1)
+  expect(core.shown).toEqual(['0,2', '3'])
+  expect(core.acks).toEqual([])
+  // /clear のあとも、渡し直さない
+  await $.turn.complete(done('t3'))
+  await $.session.end({ reason: 'clear', sessionId: 's' } as never)
+  await clock.settle()
+  expect(core.submitted.length).toBe(3)
+})
+
+test('窓口かを聞いているあいだに外れて届いた知らせには、聞き直してから声をかける', async ($, on) => {
+  const clock = mock.clock(on)
+  let role = 'desk'
+  let notices = [notice(0, '前の報告')]
+  const core = fakeCore(on, {
+    session: 'desk-1',
+    summary: () => ({ role, arrived: notices.length, unread: notices.length, text: '要約' }),
+    notices: () => {
+      // 役を聞いたあと、中身を読む前に、窓口から外れて次の報告が届く
+      if (role === 'desk') {
+        role = 'lead'
+        notices = [...notices, notice(1, '外れたあとの報告')]
+        core.push({ arrived: 2, read: 0 })
+      }
+      return notices
+    },
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
 })
 
 test('レビューの役でも、入力欄に下書きがあれば待つ', async ($, on) => {

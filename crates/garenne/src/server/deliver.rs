@@ -172,6 +172,9 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             (st, None)
         }
         Op::Ack { upto } => store.ack(&need_from(&req.from, "知らせを済ませるの")?, upto).map(|s| (s, None))?,
+        Op::Shown { seqs } => {
+            store.shown(&need_from(&req.from, "知らせを渡したと伝えるの")?, &seqs).map(|s| (s, None))?
+        }
         Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
         Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
         Op::Follow { .. }

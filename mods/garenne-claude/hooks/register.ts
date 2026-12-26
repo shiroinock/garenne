@@ -210,10 +210,10 @@ const s = {
   asks: new Map<string, number>(),
   // 窓口で、ここまでに届いた知らせは、人の送信に要約を添えた(新しく届くまで、添え直さない)
   summarizedUpto: undefined as number | undefined,
-  // 中身を渡した送信(積まれた順)。そのターンが始まったら、upto まで済ませる。窓口への人の答えなら、渡した知らせの
-  // 通し番号を answers に持つ
+  // 中身を渡した送信(積まれた順)。そのターンが始まったら、upto まで済ませる。窓口への人の答えなら、answers に持つ
+  // 通し番号のものを渡したと、本体に伝える(どこまで済ませるかは本体が決める)
   pendingAcks: [] as PendingAck[],
-  // 窓口で、もう中身を渡した人の答え(通し番号。前に読んでいない報告があって済ませられなくても、渡し直さないように)
+  // 窓口で、もう中身を渡した人の答え(通し番号)。本体にも渡したと伝えるので、伝わるまでのあいだ渡し直さないためのもの
   answered: new Set<number>(),
   // 主のループのターンの通し番号(turn.start のたびに増やす。渡した文のターンが始まらなかったかを見るため)
   turnSeq: 0,
@@ -311,6 +311,7 @@ async function tryNudge($: Ctx): Promise<void> {
   try {
     // 窓口には声をかけず、画面での人の答えだけを渡す(ほかは、人が次に送ったときに要約を添える)。窓口かは、直前に聞く。
     // 前の版の本体なら、前のとおり声をかける。ほかの失敗では、窓口に打ち込まないよう、間を置いて聞き直す
+    const arrived = s.arrived
     const sum = await fetchSummary($)
     if (gen !== s.generation) return
     if (sum === 'error') {
@@ -318,7 +319,8 @@ async function tryNudge($: Ctx): Promise<void> {
       return
     }
     if (sum !== 'old' && sum.role === 'desk') {
-      while (gen === s.generation && due() && (await deliver($, gen, true)) === 'none');
+      // 見るのは、役を聞く前に届いていたものまで(あとで届いたものは、役を聞き直してから見る)
+      if ((await deliver($, gen, arrived)) === 'none') void Promise.resolve().then(() => tryNudge($))
       return
     }
     // 読むだけの役には、声かけの代わりに中身を渡す(渡したあと、残りがあれば下で確かめ直す)
@@ -370,13 +372,13 @@ async function tryNudge($: Ctx): Promise<void> {
 const DELIVER_TIMEOUT_MS = 5000
 
 /** 済んでいない知らせの中身を渡す(tryNudge の中から。入力欄が空のときだけ)。渡した送信のターンが始まってから、本体に
- *  済ませるよう頼む。`answers` なら、窓口に、人が画面で答えたものだけを渡す(読んだ中に無ければ、そこまでを見たとして
- *  'none' を返す) */
-async function deliver($: Ctx, gen: number, answers = false): Promise<'none' | void> {
+ *  済ませるよう頼む。`answersTo` があれば窓口で、その通し番号の手前から、人が画面で答えたものだけを渡す(読んだ中に
+ *  無ければ、そこまでを見たとして 'none' を返す) */
+async function deliver($: Ctx, gen: number, answersTo?: number): Promise<'none' | void> {
   const session = s.session
   if (!session) return
   const env = { GARENNE_SESSION_ID: session }
-  const arrived = s.arrived
+  const answers = answersTo !== undefined
   let notices: Notice[] | undefined
   try {
     // 一度に読むのは、まだ渡していないところから、1 回に渡す分まで(大きな知らせが溜まっても、出力が切れて読めなく
@@ -400,13 +402,14 @@ async function deliver($: Ctx, gen: number, answers = false): Promise<'none' | v
   // もう渡したもの(声かけ済みの位置より前)と、済んだものは渡さない
   const from = Math.max(s.read, s.nudgedUpto ?? 0)
   let left = notices.filter(n => n.seq >= from)
-  if (answers) {
+  if (answersTo !== undefined) {
+    left = left.filter(n => n.seq < answersTo)
     const seen = left.at(-1)
     left = left.filter(
       n => n.answer !== undefined && !s.answered.has(n.seq) && !s.pendingAcks.some(p => p.answers?.includes(n.seq)),
     )
     if (left.length === 0) {
-      s.nudgedUpto = seen ? seen.seq + 1 : Math.max(from, arrived)
+      s.nudgedUpto = seen ? seen.seq + 1 : Math.max(from, answersTo)
       return 'none'
     }
   }
@@ -438,11 +441,7 @@ async function deliver($: Ctx, gen: number, answers = false): Promise<'none' | v
   const tag = `(garenne の配達 ${s.generation}-${++s.deliverySeq})`
   const pending: PendingAck = { tag, from, upto: out.upto, session, garenne: s.garenne, turn: s.turnSeq }
   if (answers) {
-    // 済ませるのは、答えが続いているところまで(あいだの報告を、窓口が見ないまま済ませないように)
-    const seqs = left.map(n => n.seq).filter(q => q < out.upto)
-    pending.answers = seqs
-    pending.from = seqs[0]!
-    pending.upto = seqs[0]! + seqs.findIndex((q, i) => seqs[i + 1] !== q + 1) + 1
+    pending.answers = left.map(n => n.seq).filter(q => q < out.upto)
   }
   s.pendingAcks.push(pending)
   try {
@@ -478,6 +477,19 @@ async function ack($: Ctx, p: { from: number; upto: number; session: string; gar
   } else if (s.nudgedUpto !== undefined) {
     // 済ませられなかった分は、渡し直す(重複しうる)。今のターンのあとに渡す
     s.nudgedUpto = Math.min(s.nudgedUpto, p.from)
+  }
+}
+
+/** 窓口に渡した答えを、本体に伝える。失敗しても、この mod のあいだは渡し直さない */
+async function shown($: Ctx, p: PendingAck, seqs: readonly number[]): Promise<void> {
+  try {
+    const r = await $.process.run([p.garenne, 'inbox', '--shown', seqs.join(',')], {
+      env: { GARENNE_SESSION_ID: p.session },
+      timeoutMs: DELIVER_TIMEOUT_MS,
+    })
+    if (r.exitCode !== 0) $.ui.log(`garenne inbox --shown に失敗した: ${r.stderr.trim()}`, { to: 'debug' })
+  } catch (err) {
+    $.ui.log(`garenne inbox --shown を呼べない: ${String(err)}`, { to: 'debug' })
   }
 }
 
@@ -680,7 +692,6 @@ export const register: Register = on => {
       if (s.nudgedUpto !== undefined) s.nudgedUpto = s.read
       // 新しい会話には、要約を添え直す
       s.summarizedUpto = undefined
-      s.answered.clear()
       void tryNudge($)
       return r
     }
@@ -702,11 +713,11 @@ export const register: Register = on => {
         if (p!.answers) {
           for (const q of p!.answers) s.answered.add(q)
           s.redeliveries = 0
-        }
-        if (p!.from <= done) {
+          void shown($, p!, p!.answers)
+        } else if (p!.from <= done) {
           // 前を全部渡せた続きなので、ここまで済ませる(済んだと本体が答えてから、続きの数に入れる)
           void ack($, p!)
-        } else if (!p!.answers && s.nudgedUpto !== undefined) {
+        } else if (s.nudgedUpto !== undefined) {
           // 前に渡した文のターンが始まらなかった(取り戻された、書き換えられた、など)。見ていない知らせまで済ませない
           // よう、ここでは済ませず、抜けたところから渡し直す(重複しうる)
           s.nudgedUpto = Math.min(s.nudgedUpto, done)

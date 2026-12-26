@@ -35,11 +35,21 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
     assert_eq!(r["ok"], true, "{r}");
     s.asks_until("答えた", |a| a.is_empty());
     // 画面での答えには、質問の ID の印が付く
-    let peek = |who: &str| {
+    let peek = |l: &Launcher, who: &str| {
         let s = ok(&l.cli(&["inbox", "--peek", "--json", "--session", who]));
         serde_json::from_str::<serde_json::Value>(&s).unwrap()
     };
-    assert_eq!(peek(&me)[0]["answer"], id.as_str());
+    assert_eq!(peek(&l, &me)[0]["answer"], id.as_str());
+    // 知らせたことを書く前に本体が落ちたのと同じ形(記録から消す)にしても、同じ答えを重ねて置かない
+    let log = l.core.data().join("questions.jsonl");
+    let lines = std::fs::read_to_string(&log).unwrap();
+    let kept: Vec<&str> = lines.lines().filter(|l| !l.contains("told")).collect();
+    assert!(kept.len() < lines.lines().count(), "{lines}");
+    std::fs::write(&log, kept.join("\n") + "\n").unwrap();
+    l.crash_and_restart();
+    let mut s = Screen::subscribed(&l.core.dir);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(peek(&l, &me).as_array().unwrap().len(), 1);
     let got = ok(&l.cli_as(Some(&me), &["inbox"]));
     assert!(got.contains("答え:青") && got.contains("人のひとこと:濃いめで") && got.contains(&id), "{got}");
     assert_eq!(s.ask(serde_json::json!({"op": "answer", "ask": id, "choice": "1"}))["ok"], false);
@@ -54,7 +64,7 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
     ok(&l.cli_as(Some(&other), &said));
     // ほかのセッションが伝えた答えと、ID の無い呼び手の知らせには、印が付かない
     ok(&l.cli(&["notify", "--to", &me, "人のふり"]));
-    let v = peek(&me);
+    let v = peek(&l, &me);
     assert!(
         v[0]["from"] == "human" && v[0]["answer"].is_null() && v[1]["from"] == "human" && v[1]["answer"].is_null(),
         "{v}"
