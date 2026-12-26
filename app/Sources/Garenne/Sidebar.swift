@@ -11,15 +11,19 @@ final class SidebarState: ObservableObject {
     enum Tab: String, Codable, CaseIterable { case waiting, inbox, board }
 
     @Published private(set) var isOpen: Bool
-    /// 右の端から出てきているか(動きを付けて変える)と、描いているか(滑り出し終えるまで残す)
+    /// 右の端から出てきているか(動きを付けて変える)
     @Published private(set) var shown: Bool
-    @Published private(set) var mounted: Bool
-    /// ペインを縮めて、場所を空けているか。滑り込み終えてから空け、滑り出す前に戻す(ターミナルの大きさは1度だけ変わり、動いている
-    /// あいだは下にペインがあるので、すき間も見えない)
+    /// ペインを縮めて、場所を空けているか
     @Published private(set) var settled: Bool
+    /// 滑っている途中か
+    @Published private(set) var moving = false
     /// 開け閉めのたびに増える(途中で押し直したら、前の動きの終わりを見ない)
     private var turn = 0
-    static var duration = 0.22
+    static var duration = 0.16
+    /// 滑る動き(「視差効果を減らす」がオンなら無し)
+    static var motion: Animation? {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .timingCurve(0.2, 0.8, 0.3, 1, duration: duration)
+    }
     @Published private(set) var tab: Tab
     /// 幅。境目を引いているあいだは変えず、離したときに1度だけ変える(ターミナルの大きさを、何度も変えないように)
     @Published private(set) var width: CGFloat
@@ -52,7 +56,7 @@ final class SidebarState: ObservableObject {
         let s = FileManager.default.contents(atPath: Self.file).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
         let w = min(max(s.width, Self.minWidth), Self.maxWidth)
         (isOpen, tab, width) = (s.open, s.tab, w)
-        (shown, mounted, settled) = (s.open, s.open, s.open)
+        (shown, settled) = (s.open, s.open)
         tell()
     }
 
@@ -93,10 +97,15 @@ final class SidebarState: ObservableObject {
 
     private func inside(_ r: NSResponder?) -> Bool {
         // 切り替えの画面などが覆っているあいだの受け手は、その画面のもの
-        guard !SwitcherState.takesKeys, let area, let v = r as? NSView, !(v is TerminalNSView), !(v is FocusSink.SinkView), !ViewerView.contains(v) else { return false }
+        guard !SwitcherState.takesKeys, let v = r as? NSView, !(v is TerminalNSView), !(v is FocusSink.SinkView), !ViewerView.contains(v) else { return false }
         // 縦は見ない(欄は、スクロールで隠れていても受け手のまま)
-        let column = area.convert(area.bounds, to: nil), x = v.convert(NSPoint(x: v.bounds.midX, y: 0), to: nil).x
-        return v === area || (column.minX...column.maxX).contains(x)
+        return v === area || column(v.convert(NSPoint(x: v.bounds.midX, y: 0), to: nil).x)
+    }
+
+    /// 窓の中の横の位置が、着いたあとのサイドバーの中か(view の場所は、滑っているあいだは当てにならない)
+    func column(_ x: CGFloat) -> Bool {
+        let right = windowWidth - PaneFrame.gap
+        return (right - panel...right).contains(x)
     }
 
     /// そのタブを出す。もう出ていれば閉じる
@@ -137,23 +146,26 @@ final class SidebarState: ObservableObject {
     /// 引いているあいだに見せる幅
     func clamp(_ w: CGFloat) -> CGFloat { min(max(w, Self.minWidth), widest).rounded() }
 
-    /// 滑らせる
+    /// 滑らせる。中身はいつも窓の右の外に置いてあるので、押したその場で動き出せる
     private func slide() {
         turn += 1
         let now = turn, open = isOpen
-        if !open { settled = false }
-        mounted = true
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            (shown, settled, mounted) = (open, open, open)
+        // 開くときは、先に場所を空ける(ターミナルの上を滑ると、着くまでガラスに窓の後ろの色が透けず、着いてから見た目が変わる)
+        if open { settled = true }
+        shown = open
+        guard Self.motion != nil else {
+            (settled, moving) = (open, false)
             return
         }
-        // 描いてから動かす(出てくる前の場所が決まっていないと、滑らずに現れる)
-        DispatchQueue.main.async { [self] in
-            guard turn == now else { return }
-            withAnimation(.easeOut(duration: Self.duration), completionCriteria: .removed) { shown = open } completion: { [self] in
-                guard turn == now else { return }
-                (settled, mounted) = (open, open)
-            }
+        moving = true
+        // 着いたら必ず描き直す(何も変えないと、中の AppKit の欄や押す先の場所が、動く前のまま残ることがある)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration + 0.05) { [self] in
+            if turn == now { moving = false }
+        }
+        guard !open else { return }
+        // 閉じるときは、ほとんど出たところで広げる(出きるのを待つと、もう1段の動きに見える)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration * 0.75) { [self] in
+            if turn == now { settled = false }
         }
     }
 
@@ -183,6 +195,26 @@ final class SidebarState: ObservableObject {
     }
 }
 
+/// 右への滑り
+struct Slide: ViewModifier, Animatable {
+    var x: CGFloat
+    #if DEBUG
+    /// 試しで、動いた時刻を測る
+    nonisolated(unsafe) static var seen: ((CGFloat) -> Void)?
+    #endif
+    var animatableData: CGFloat {
+        get { x }
+        set {
+            x = newValue
+            #if DEBUG
+            Self.seen?(newValue)
+            #endif
+        }
+    }
+
+    func body(content: Content) -> some View { content.offset(x: x) }
+}
+
 /// ペインの並びと、その右のサイドバー。ツールバーの下の、ペインの場所の中だけに置く
 struct PanesWithSidebar<Panes: View>: View {
     @ObservedObject var model: SessionsModel
@@ -198,21 +230,22 @@ struct PanesWithSidebar<Panes: View>: View {
         let width = state.panel
         ZStack(alignment: .topTrailing) {
             panes.padding(.trailing, state.reserved)
-            if state.mounted {
-                SidebarPanel(model: model, bottom: bottom)
-                    .frame(width: width)
-                    .overlay(alignment: .leading) { if state.settled, !state.overlaid { handle } }
-                    .offset(x: state.shown ? 0 : width + 2 * PaneFrame.gap)
-                    // 滑り出しているあいだは押せない(キーの受け手だけが移って、行き場が無くならないように)
-                    .allowsHitTesting(state.isOpen)
-            }
+                // ペインの幅には動きを付けない(ターミナルの大きさは、1度だけ変える)
+                .transaction(value: state.settled) { $0.animation = nil }
+            // 閉じているあいだも、窓の右の外に置いておく(開くたびに中身を組み立てると、押してから動き出すまでが遅れる)
+            SidebarPanel(model: model, bottom: bottom)
+                .frame(width: width)
+                .overlay(alignment: .leading) { if state.isOpen, !state.moving, !state.overlaid { handle } }
+                // 動きは、場所の値に付ける(withAnimation だと、同じときに変わるほかの値と一緒に扱われて、滑らずに消えることがある)
+                .animation(SidebarState.motion) { $0.modifier(Slide(x: state.shown ? 0 : width + 2 * PaneFrame.gap)) }
+                // 滑り出しているあいだは押せない(キーの受け手だけが移って、行き場が無くならないように)
+                .allowsHitTesting(state.isOpen)
+                .accessibilityHidden(!state.isOpen)
             // 引いているあいだは、離したときの境目の線だけを見せる(ターミナルの大きさは、離したときに1度だけ変える)
             if let w = dragged {
                 Capsule().fill(.tint).frame(width: 3).padding(.trailing, w + PaneFrame.gap / 2 - 1.5).allowsHitTesting(false)
             }
         }
-        // 滑っているあいだの、大きさの変更(ペインの幅)には動きを付けない
-        .transaction(value: state.settled) { $0.animation = nil }
     }
 
     private var handle: some View {
@@ -307,7 +340,7 @@ struct SidebarArea: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
                 MainActor.assumeIsolated {
                     if let self, let w = self.window, e.window === w, SidebarState.shared.isOpen, !SwitcherState.takesKeys, !SidebarState.shared.hasKeys,
-                       self.bounds.contains(self.convert(e.locationInWindow, from: nil)) { w.makeFirstResponder(self) }
+                       SidebarState.shared.column(e.locationInWindow.x), (0...self.bounds.height).contains(self.convert(e.locationInWindow, from: nil).y) { w.makeFirstResponder(self) }
                 }
                 return e
             }
@@ -357,8 +390,8 @@ extension SelfTest {
         /// サイドバーの下のほうの、何も無いところを押す
         func press() {
             guard let w = window() else { return }
-            mouse(.leftMouseDown, w.frame.width - 60, 30)
-            mouse(.leftMouseUp, w.frame.width - 60, 30)
+            mouse(.leftMouseDown, w.frame.width - 60, 80)
+            mouse(.leftMouseUp, w.frame.width - 60, 80)
         }
         log("SELFTEST start")
         step(2) { st.close(); st.resize(420); window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 800), display: true) }
@@ -459,7 +492,7 @@ extension SelfTest {
         }
         func shot(_ name: String) {
             guard let w = main(), let top = NSScreen.screens.first?.frame.maxY else { return }
-            log("SELFTEST shot \(name) shown=\(st.shown) settled=\(st.settled) mounted=\(st.mounted) overlaid=\(st.overlaid) key=\(w.isKeyWindow)")
+            log("SELFTEST shot \(name) shown=\(st.shown) settled=\(st.settled) overlaid=\(st.overlaid) key=\(w.isKeyWindow)")
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             // 後ろに敷いた自分の窓の中だけを撮る
@@ -490,9 +523,31 @@ extension SelfTest {
         step(9.8) { st.open(.board) }
         step(13.6) { shot("4-reopened"); if !(st.isOpen && st.shown && st.settled) { log("SELFTEST BAD reopened") } }
         step(14.2) { SidebarState.duration = normal; st.close(); st.open(.inbox); st.close(); st.open(.waiting) }
-        step(15) { if !(st.isOpen && st.shown && st.settled && st.mounted) { log("SELFTEST BAD quick") }; st.close() }
-        // ふつうの速さで、コマ落ちを数える
-        for i in 0..<6 { step(15.6 + Double(i) * 0.5) { frames.start(main()); if i % 2 == 0 { st.open(.waiting) } else { st.close() } }; step(15.95 + Double(i) * 0.5) { log("SELFTEST frames \(i % 2 == 0 ? "open" : "close") \(frames.stop())") } }
+        step(15) { if !(st.isOpen && st.shown && st.settled) { log("SELFTEST BAD quick") }; st.close() }
+        // ふつうの速さで、押してから動き出すまで・着くまで・ターミナルの大きさが変わるまでと、コマ落ちを数える
+        var t0 = 0.0, moves: [(Double, CGFloat)] = [], sizes: [Double] = []
+        step(15.4) {
+            back.orderOut(nil)
+            let v = ws.focusedPane.map { TerminalStore.shared.view(for: $0) }
+            v?.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: v, queue: nil) { _ in
+                MainActor.assumeIsolated { sizes.append((CACurrentMediaTime() - t0) * 1000) }
+            }
+            Slide.seen = { x in moves.append(((CACurrentMediaTime() - t0) * 1000, x)) }
+        }
+        for i in 0..<8 {
+            step(15.6 + Double(i) * 0.42) {
+                (t0, moves, sizes) = (CACurrentMediaTime(), [], [])
+                frames.start(main())
+                if i % 2 == 0 { st.open(.waiting) } else { st.close() }
+            }
+            step(15.98 + Double(i) * 0.42) {
+                let start = moves.first?.1 ?? 0, end = moves.last?.1 ?? 0
+                if Set(moves.map { Int($0.1) }).count < 5 { log("SELFTEST BAD jumped") }
+                let first = moves.first { abs($0.1 - start) > 0.5 }?.0 ?? -1, last = moves.first { abs($0.1 - end) < 0.5 }?.0 ?? -1
+                log("SELFTEST timing \(i % 2 == 0 ? "open" : "close") first=\(Int(first))ms arrived=\(Int(last))ms resized=\(sizes.map { Int($0) }) \(frames.stop())")
+            }
+        }
         step(19) { back.orderOut(nil); main()?.setFrame(NSRect(x: 80, y: 140, width: 700, height: 640), display: true) }
         step(19.2) { backdrop(true) }
         step(19.4) { SidebarState.duration = 3; st.open(.waiting) }
