@@ -43,6 +43,20 @@ fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     run_bytes(git_cmd(&bin, dir, args), &format!("git {}", args.join(" ")), None)
 }
 
+/// `base` から `head` までに変わったファイル(根からの相対パス)。名前を変えたものは、前と後の両方を返す
+pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<std::ffi::OsString>> {
+    use std::os::unix::ffi::OsStringExt;
+    let args = ["diff", "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", base, head];
+    let out = git_bytes(dir, &args)?;
+    Ok(out.split(|b| *b == 0).filter(|f| !f.is_empty()).map(|f| std::ffi::OsString::from_vec(f.to_vec())).collect())
+}
+
+/// `base` から `head` までの差分。人の設定の外の diff や textconv を通さず、中身そのものの差分にする
+pub fn diff(dir: &Path, base: &str, head: &str) -> Result<Vec<u8>> {
+    let own = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=none"];
+    git_bytes(dir, &[&["diff", "--find-renames"], &own[..], &[base, head]].concat())
+}
+
 /// git のコマンド(流し方は呼ぶ側が決める)
 fn git_command(dir: &Path, args: &[&str]) -> Command {
     git_cmd(&std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into()), dir, args)
