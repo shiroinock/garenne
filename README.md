@@ -246,7 +246,7 @@ garenne queue                                             # 動いているも�
 - **記録:** `<データの置き場>/queue.jsonl` に、待った長さと流した長さ、終了コード(シグナルで終わったなら、その番号)が残る。順番が来る前にやめたものは `left` の行で残る。終了コードは macOS でだけ分かり、本体が流した段のものは、タスクの記録にある。タスクごとの待ち時間の合計(分)は、次で出せる。
 
   ```sh
-  jq -rs 'map(select(.t=="ended")) | group_by(.task)[] | [.[0].task // "-", length, (map(.waited_ms)|add/60000|round)] | @tsv' queue.jsonl
+  jq -rs 'map(select(.t=="ended" or .t=="left")) | group_by(.task)[] | [.[0].task // "-", length, (map(.waited_ms)|add/60000|round)] | @tsv' queue.jsonl
   ```
 
 ### プロファイル(重さの段階からエージェントとモデルを引く)
