@@ -43,6 +43,9 @@ pub struct Flow {
     /// 段の番か、聞くことを知らせたセッション(いなくなったら、次の宛て先に知らせ直す)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told_to: Option<String>,
+    /// マージを頼み、まだ結果を確かめていない番号
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<u32>,
     /// PR を出す段が出した(か、見つけた)PR の URL
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<String>,
@@ -111,6 +114,10 @@ pub enum Consent {
     NoCi,
     /// 方針が求める承認。画面か、人のターミナルからだけ受ける
     Policy,
+    /// マージする
+    Merge,
+    /// 返事を確かめられなかったマージを、頼み直す(その番号の頼みだけに効く)
+    Resend,
 }
 
 /// 関門で待ったもの
@@ -437,6 +444,13 @@ pub enum FlowEvent {
     Consented {
         consent: Consent,
         on: String,
+        /// マージもしてよい
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        merge: bool,
+    },
+    /// これからマージを頼む
+    MergeSent {
+        n: u32,
     },
     /// PR を出した(か、もうある PR を見つけた)
     Opened {
@@ -482,6 +496,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             cut: 0,
             asked,
             told_to: None,
+            sent: None,
             pr: None,
             consents: Vec::new(),
             runs: Vec::new(),
@@ -551,6 +566,10 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             // 終わったのを見届けたので、もう確かめなくてよい
             f.proc = None;
             f.cut = 0;
+            // マージされたか、head が変わる(前の頼みは、head が違うので GitHub が断る)。止まって聞くだけなら、残す
+            if !matches!(next, Next::Ask { .. }) {
+                f.sent = None;
+            }
             if result == RunResult::Failed {
                 *f.failures.entry(f.at.clone()).or_default() += 1;
             }
@@ -636,7 +655,11 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             }
         }
         FlowEvent::Opened { url } => f.pr = Some(url),
-        FlowEvent::Consented { consent, on } => {
+        FlowEvent::MergeSent { n } => f.sent = Some(n),
+        FlowEvent::Consented { consent, on, merge } => {
+            if merge {
+                f.consents.push((Consent::Merge, on.clone()));
+            }
             f.consents.push((consent, on));
             f.cut = 0;
             f.status = FlowStatus::Ready;
@@ -686,6 +709,10 @@ pub enum Action {
     OpenPr,
     /// 並べたものが、今の head で通っているのを待つ
     Gate(Vec<String>),
+    /// マージする
+    Merge,
+    /// 小さい指摘を issue に残す
+    Nits,
     /// レビューを流す
     Review(ReviewStep),
     /// 動かして確かめる
@@ -731,10 +758,22 @@ impl Flow {
         self.consents.iter().any(|(c, o)| *c == what && o == on)
     }
 
-    /// 今の段が、関門か
+    /// 今の段のすぐ次が、マージか
+    pub fn before_merge(&self) -> bool {
+        let Ok(wf) = crate::workflow::parse(&self.def) else { return false };
+        let next = wf.steps.iter().position(|s| s.id == self.at).and_then(|i| wf.steps.get(i + 1));
+        next.is_some_and(|s| matches!(s.kind, StepKind::Script { script: Script::Builtin(Builtin::Merge), .. }))
+    }
+
+    /// マージを頼んで、返事を待っている
+    pub fn merging(&self) -> bool {
+        matches!(self.status, FlowStatus::Running { run } if self.sent == Some(run))
+    }
+
+    /// 今の段が、関門かマージか
     pub fn gating(&self) -> bool {
         let wf = crate::workflow::parse(&self.def).ok();
-        wf.is_some_and(|w| w.steps.iter().any(|s| s.id == self.at && matches!(s.kind, StepKind::Gate { .. })))
+        wf.is_some_and(|w| w.steps.iter().any(|s| s.id == self.at && s.guards()))
     }
 
     /// 今の段が落ちたときの戻り先
@@ -869,6 +908,8 @@ impl Flow {
             StepKind::Script { script: Script::Run(argv), .. } => Some(Action::Script(argv.clone())),
             StepKind::Script { script: Script::Builtin(Builtin::Checks), .. } => Some(Action::Checks),
             StepKind::Script { script: Script::Builtin(Builtin::OpenPr), .. } => Some(Action::OpenPr),
+            StepKind::Script { script: Script::Builtin(Builtin::Merge), .. } => Some(Action::Merge),
+            StepKind::Script { script: Script::Builtin(Builtin::Nits), .. } => Some(Action::Nits),
             StepKind::Gate { require, .. } => Some(Action::Gate(require.clone())),
             StepKind::Review { max_rounds, on_limit, .. } if self.rounds_done() >= *max_rounds => {
                 Some(match on_limit {
@@ -953,23 +994,8 @@ impl Flow {
 
 /// まだ動かせない段(あれば、始める前に断る)
 pub fn unsupported(wf: &Workflow) -> Vec<&str> {
-    wf.steps
-        .iter()
-        .filter(|s| {
-            !matches!(
-                s.kind,
-                StepKind::Agent { .. }
-                    | StepKind::Review { .. }
-                    | StepKind::Verify { .. }
-                    | StepKind::Script {
-                        script: Script::Run(_) | Script::Builtin(Builtin::Checks | Builtin::OpenPr),
-                        ..
-                    }
-                    | StepKind::Gate { .. }
-            )
-        })
-        .map(|s| s.id.as_str())
-        .collect()
+    let not_yet = wf.steps.iter().filter(|s| matches!(s.kind, StepKind::Approval { .. }));
+    not_yet.map(|s| s.id.as_str()).collect()
 }
 
 #[cfg(test)]

@@ -53,6 +53,10 @@
           },
           "type": "array"
         },
+        "desk": {
+          "description": "人の言葉を伝えて許せるのは、窓口だけ",
+          "type": "boolean"
+        },
         "direct": {
           "description": "人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない",
           "type": "boolean"

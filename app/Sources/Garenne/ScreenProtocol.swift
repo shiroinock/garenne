@@ -25,6 +25,8 @@ struct AgentStatus: Codable, Equatable, Sendable {
 struct Ask: Codable, Equatable, Sendable {
     var background: String?
     var choices: [Choice]
+    /// 人の言葉を伝えて許せるのは、窓口だけ
+    var desk: Bool?
     /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
     var direct: Bool?
     /// 聞いたセッション(本体が聞いたものには無い)

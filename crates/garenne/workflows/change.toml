@@ -63,3 +63,11 @@ id = "merge"
 label = "マージ"
 kind = "script"
 builtin = "merge"
+on_fail = "implement"
+
+# 採用しなかった小さい指摘を、設定で名指しした issue に残す(設定が無ければ、記録に残すだけ)
+[[step]]
+id = "nits"
+label = "小さい指摘"
+kind = "script"
+builtin = "nits"

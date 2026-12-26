@@ -32,7 +32,7 @@ pub struct Waited {
 }
 
 /// 段 `step` が、commit `head` で通っているか。飛ばしたものと、人がその head で進めると決めたものも数える
-fn passed(f: &Flow, step: &str, head: &str) -> bool {
+pub fn passed(f: &Flow, step: &str, head: &str) -> bool {
     // いちばん新しい結果だけを見る(前に通っていても、あとで落ちたなら通っていない)
     let last = f.runs.iter().rev().find(|r| r.step == step && r.result.is_some());
     last.is_some_and(|r| {

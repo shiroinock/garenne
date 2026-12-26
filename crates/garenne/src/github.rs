@@ -254,6 +254,47 @@ fn read_seen(out: &str) -> Result<Seen> {
     })
 }
 
+/// PR をマージする(マージコミットだけ。`head` から動いていたら、GitHub が断る)
+pub fn merge(dir: &Path, at: &Slug, url: &str, head: &str) -> Result<()> {
+    gh(dir, &["pr", "merge", url, "-R", &at.to_string(), "--merge", "--match-head-commit", head]).map(drop)
+}
+
+/// issue `n` の、`mark` の入った自分のコメントの URL
+pub fn comment_with(dir: &Path, at: &Slug, n: u64, mark: &str) -> Result<Option<String>> {
+    let me = login(dir, at)?;
+    let path = format!("repos/{}/{}/issues/{n}/comments?per_page=100", at.owner, at.repo);
+    let out = gh(
+        dir,
+        &["api", &path, "--hostname", &at.host, "--paginate", "--jq", ".[] | {body, html_url, login: .user.login}"],
+    )?;
+    for line in out.lines().filter(|l| !l.trim().is_empty()) {
+        let c: serde_json::Value = serde_json::from_str(line).context("gh のコメントの一覧が読めない")?;
+        // 印は誰でも書けるので、自分のものだけを見る
+        if c["login"] == me.as_str() && c["body"].as_str().is_some_and(|b| b.contains(mark)) {
+            return Ok(Some(c["html_url"].as_str().unwrap_or_default().into()));
+        }
+    }
+    Ok(None)
+}
+
+/// 開いている issue `n` にコメントを書き、URL を返す
+pub fn comment(dir: &Path, at: &Slug, n: u64, body: &str) -> Result<String> {
+    let path = format!("repos/{}/{}/issues/{n}", at.owner, at.repo);
+    let kind = gh(
+        dir,
+        &["api", &path, "--hostname", &at.host, "--jq", ".state + (if .pull_request then \" pr\" else \"\" end)"],
+    )?;
+    if kind.trim() != "open" {
+        bail!("#{n} は、開いている issue でない");
+    }
+    let file = crate::private_file(body)?;
+    let arg = format!("body=@{}", file.path().display());
+    gh(
+        dir,
+        &["api", &format!("{path}/comments"), "--hostname", &at.host, "-X", "POST", "-F", &arg, "--jq", ".html_url"],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

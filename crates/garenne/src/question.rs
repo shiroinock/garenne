@@ -60,6 +60,7 @@ impl Question {
             choices: self.choices.clone(),
             human: true,
             direct: false,
+            desk: false,
         }
     }
 
