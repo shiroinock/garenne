@@ -219,6 +219,9 @@ pub(super) async fn clean_task(
     if auto && task_busy(core, &t).await {
         return Err(Transient("タスクのセッションが動いている", String::new()).into());
     }
+    if auto && task_asking(core, &t).await {
+        return Err(Transient("人の答えを待っている", String::new()).into());
+    }
     // ここから先は途中でやめないので、残った変更などを調べているあいだに、呼び手の役が外されていないかも確かめる
     recheck_caller(core, &from, id).await?;
     // 止める(リードは、頼んだセッションでなければ最後。途中で断っても、リードのいないタスクを残さないように。

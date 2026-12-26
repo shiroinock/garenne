@@ -1,0 +1,156 @@
+//! エージェントが人に聞いたこと(`garenne ask`)への頼み:聞く・取り下げる・答える・一覧する。
+
+use super::*;
+use crate::question::{PREFIX, Questions};
+
+pub(super) async fn with_questions<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut Questions) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || {
+        let res = f(&mut c.questions.lock().unwrap_or_else(|e| e.into_inner()));
+        c.touch();
+        res
+    })
+    .await?
+}
+
+/// 読むだけ(画面に、変わったと知らせない)
+async fn with_questions_read<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&Questions) -> T + Send + 'static,
+) -> Result<T> {
+    let c = core.clone();
+    Ok(tokio::task::spawn_blocking(move || f(&c.questions.lock().unwrap_or_else(|e| e.into_inner()))).await?)
+}
+
+/// 質問の ID か(タスクの、答えを待っていることの ID でなく)
+pub(super) fn is_question(ask: &str) -> bool {
+    ask.starts_with(PREFIX)
+}
+
+pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
+    let ok = || Response { ok: true, ..Default::default() };
+    match op {
+        Op::Asks => Ok(Response { asks: Some(asks(core).await?), ..ok() }),
+        Op::Ask { question, background, choices } => {
+            let me = need_from(&from, "人に聞くの")?;
+            let me2 = me.clone();
+            let rec = with_sessions(core, move |s, _| Ok(s.get(&me2).cloned())).await?;
+            let Some(rec) = rec.filter(|r| !r.stopped) else {
+                bail!("{me} は、本体が知っている動いているセッションでない(答えを知らせる先が分からない)");
+            };
+            let me2 = me.clone();
+            let task =
+                with_tasks(core, move |t| Ok(t.of_session(&me2).map(|t| (t.id.clone(), t.title.clone())))).await?;
+            let q = with_questions(core, move |q| q.add(&me, task, &question, background, &choices)).await?;
+            // 窓口は、知らせが届いても起こされないので、そう伝えられるよう役も返す
+            Ok(Response { asks: Some(vec![q.ask()]), role: rec.role, ..ok() })
+        }
+        Op::Withdraw { ask } => {
+            let me = need_from(&from, "聞いたことを取り下げるの")?;
+            with_questions(core, move |q| q.withdraw(&ask, &me)).await.map(|()| ok())
+        }
+        Op::Reply { ask, choice, text, said } => {
+            let said = crate::ask::check_note(said)?;
+            let who = crate::task::Answering { by: from, said, ..Default::default() };
+            answer_question(core, ask, choice, text, who).await.map(|()| ok())
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// 聞いたことに答え、聞いたセッションに知らせる
+pub(super) async fn answer_question(
+    core: &Arc<Core>,
+    ask: String,
+    choice: String,
+    text: Option<String>,
+    who: crate::task::Answering,
+) -> Result<()> {
+    let id = ask.clone();
+    let q = with_questions(core, move |q| q.get_open(&id).cloned()).await?;
+    // 人に言われたことを伝えられるのは、窓口・そのタスクのリード・聞いたセッション自身
+    let me = caller(core, &who.by).await?;
+    let task = q.task.clone();
+    let task = with_tasks(core, move |t| Ok(task.and_then(|i| t.get(&i).cloned()))).await?;
+    access::answer_question(&me, &q.by, task.as_ref())?;
+    with_questions(core, move |q| q.answer(&ask, &choice, text, who)).await?;
+    tell_askers(core).await;
+    Ok(())
+}
+
+/// 答えたのに、まだ聞いたセッションに知らせていないものを知らせる(答えはもう記録してあるので、知らせられなければ、
+/// 次の答えか、見張りの次の回か、本体が立ち上がり直したときにもう一度試す)
+pub(super) async fn tell_askers(core: &Arc<Core>) {
+    let _one = core.telling.lock().await;
+    let Ok(left) = with_questions_read(core, |q| q.untold()).await else { return };
+    for (q, a) in left {
+        let to = q.by.clone();
+        // 聞いたセッションが自分で人の言葉を記録したなら、もう知っている
+        let upto = if a.by.as_ref() == Some(&to) {
+            0
+        } else {
+            match core_notify_as(core, crate::HUMAN, to.clone(), crate::proto::Kind::Info, q.notice(&a)).await {
+                Ok(st) => st.map_or(0, |s| s.arrived),
+                Err(e) => {
+                    eprintln!("garenne: {} の答えを {to} に知らせられない: {e:#}", q.id);
+                    continue;
+                }
+            }
+        };
+        let id = q.id.clone();
+        if let Err(e) = with_questions(core, move |q| q.told(&id, crate::ask::AnswerTold { to, upto })).await {
+            eprintln!("garenne: {} の答えを知らせたことを書けない: {e:#}", q.id);
+        }
+    }
+}
+
+/// 答えを待っている質問。聞いたセッションが終わっているものは出さない(答えを使う相手がいないので。同じ ID で
+/// 再開すれば、また出る)。持ち手に聞けず、終わったか分からないものは出す
+pub(super) async fn open_questions(core: &Arc<Core>) -> Result<Vec<crate::question::Question>> {
+    let open = with_questions_read(core, |q| q.open().into_iter().cloned().collect::<Vec<_>>()).await?;
+    let mut out = Vec::new();
+    let mut live: std::collections::BTreeMap<String, Option<Vec<garenne_pty::proto::SessionInfo>>> = Default::default();
+    for q in open {
+        let by = q.by.clone();
+        let Some(rec) = with_sessions(core, move |s, _| Ok(s.get(&by).cloned())).await? else { continue };
+        if rec.stopped || (rec.pane && !wrapper_alive(&rec)) {
+            continue;
+        }
+        if !live.contains_key(&rec.pty_sock) {
+            let got = pty_list(core, &rec.pty_sock).await;
+            live.insert(rec.pty_sock.clone(), got);
+        }
+        let ended = match pty_state(&rec, live[&rec.pty_sock].as_deref()).0 {
+            "exited" | "gone" => true,
+            // 持ち手が落ちてソケットのファイルだけが残ったもの(つなげない)は、終わっている
+            "unknown" => UnixStream::connect(&rec.pty_sock).await.is_err(),
+            _ => false,
+        };
+        if !ended {
+            out.push(q);
+        }
+    }
+    Ok(out)
+}
+
+/// タスクの動いているセッションが、人の答えを待っているか、答えをまだ知らされていないか(分からなければ、待っている
+/// とみなす)。本体が自分で片付けるのを見送るのに使う
+pub(super) async fn task_asking(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
+    let Ok(open) = open_questions(core).await else { return true };
+    if open.iter().any(|q| t.sessions.contains(&q.by)) {
+        return true;
+    }
+    let Ok(untold) = with_questions_read(core, |q| q.untold()).await else { return true };
+    for (q, _) in untold.into_iter().filter(|(q, _)| t.sessions.contains(&q.by)) {
+        let by = q.by.clone();
+        match with_sessions(core, move |s, _| Ok(s.get(&by).cloned())).await {
+            Ok(Some(r)) if matches!(agent_running(core, &r).await, Ok(false)) => {}
+            Ok(None) => {}
+            _ => return true,
+        }
+    }
+    false
+}

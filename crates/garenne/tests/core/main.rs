@@ -1,5 +1,6 @@
 //! 本体を別のプロセスで立て、CLI と口で確かめる。1つの実行ファイルにまとめる(分けると、順に流れて遅くなる)
 
+mod asks;
 mod auth;
 mod codex;
 mod flows;

@@ -363,7 +363,8 @@ final class SessionsModel: ObservableObject {
             if d.sent { continue }
             // `<タスク>/<種類>-<回>`。閉じた PR(pr)の番号は PR の番号で、回ではないので移さない
             let kind = id.prefix(through: id.lastIndex(of: "-") ?? id.startIndex)
-            if !kind.hasSuffix("/pr-"), let next = asks.first(where: { $0.id.hasPrefix(kind) }) {
+            // エージェントが聞いたもの(q-…)は、どれも別の質問なので移さない
+            if id.contains("/"), !kind.hasSuffix("/pr-"), let next = asks.first(where: { $0.id.hasPrefix(kind) }) {
                 if d.error == nil && d.note.isEmpty { continue }
                 var moved = drafts[next.id] ?? AskDraft()
                 if moved.note.isEmpty { moved.note = d.note }

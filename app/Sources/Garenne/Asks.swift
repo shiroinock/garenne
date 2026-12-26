@@ -7,6 +7,12 @@ import SwiftUI
 extension Ask: Identifiable {
     /// 人が決めることか(そうでなければ、リードか窓口が決めてよい)
     var onlyHuman: Bool { human ?? false }
+
+    /// 何についての、誰からのものか
+    var source: String {
+        let about = task.map { "\(title ?? "")(\($0))" }
+        return [about, from.map { "\($0) から" }].compactMap { $0 }.joined(separator: " · ")
+    }
 }
 
 /// 書きかけの答え。一覧を閉じても残るよう、モデルが質問の ID ごとに持つ
@@ -122,7 +128,7 @@ struct AskCard: View {
         let d = draft.wrappedValue
         let picked = ask.choices.first { $0.key == d.choice }
         VStack(alignment: .leading, spacing: 8) {
-            Text("\(ask.title)(\(ask.task))").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(ask.source).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let b = ask.background {
                 Text(b).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -136,7 +142,7 @@ struct AskCard: View {
                 AskField(what, text: draft.text)
             }
             HStack(alignment: .bottom) {
-                AskField("リードへのひとこと(任意)", text: draft.note)
+                AskField(ask.from == nil ? "リードへのひとこと(任意)" : "ひとこと(任意)", text: draft.note)
                 Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }
                     .disabled(picked == nil || (picked?.text != nil && d.text.trimmingCharacters(in: .whitespaces).isEmpty))
             }
