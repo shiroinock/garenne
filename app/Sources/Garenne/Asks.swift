@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // 答え待ちの画面(設計の文書(非公開)の「5. 画面」)。ツールバーの「○ 件が人を待っている」から開き、質問に答える・
@@ -161,9 +162,20 @@ struct AskField: View {
         _text = text
     }
 
+    static func oneLine(_ s: String) -> String {
+        let bad = CharacterSet.newlines.union(.controlCharacters)
+        return String(String.UnicodeScalarView(s.unicodeScalars.map { bad.contains($0) && $0.properties.generalCategory != .format ? " " : $0 }))
+    }
+
     var body: some View {
-        // 1行のものなので、改行(貼ったものも)は空白にする
-        TextEditor(text: Binding(get: { text }, set: { text = $0.components(separatedBy: .newlines).joined(separator: " ") }))
+        // 1行のものなので、改行やタブ(貼ったものも)は空白にする(本体は制御文字を断る)
+        TextEditor(text: Binding(get: { text }, set: { text = Self.oneLine($0) }))
+            // Tab(⇧Tab は U+0019)は、文字を入れずに次(前)の欄へ移る。組み立て中の文があれば、IME に任せる
+            .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
+                guard let w = NSApp.currentEvent?.window ?? NSApp.keyWindow, (w.firstResponder as? NSTextView)?.hasMarkedText() != true else { return .ignored }
+                if press.modifiers.contains(.shift) { w.selectPreviousKeyView(nil) } else { w.selectNextKeyView(nil) }
+                return .handled
+            }
             .font(.body)
             .scrollContentBackground(.hidden)
             .scrollDisabled(true)

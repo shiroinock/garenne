@@ -530,11 +530,21 @@ fn a_task_with_only_dropped_plans_is_cleaned_only_after_agreeing() {
     // 片付けを頼んで聞かれ、捨ててよいと答えたら、答えたあとに変更が消えていても片付ける
     std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
     assert!(!l.cli(&["task", "clean", &id]).status.success());
-    ok(&l.cli(&["answer", &format!("{id}/left-1"), "discard"]));
+    // 画面で答えると、知らせる先(リードと窓口)がいなくても片付け、あとから立った窓口に知らせる
+    let mut s = Screen::subscribed(&l.core.dir);
+    let r = s.ask(
+        serde_json::json!({"op": "answer", "ask": format!("{id}/left-1"), "choice": "discard", "note": "要らない"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
     std::fs::remove_file(slot.join("junk.txt")).unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     while task_json(&l, &id)["closed"] != true {
         assert!(Instant::now() < until, "片付かない: {}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    while !ok(&l.cli_as(Some(&desk), &["inbox"])).contains("人のひとこと:要らない") {
+        assert!(Instant::now() < until, "窓口に知らせない: {}", l.log());
         std::thread::sleep(Duration::from_millis(50));
     }
 }

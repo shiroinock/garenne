@@ -272,7 +272,28 @@ fn an_answer_on_the_screen_waits_for_someone_to_tell() {
     let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
     let (note, turn) = (got.find("人のひとこと:先に設定を見て"), got.find("garenne task flow done"));
     assert!(note.is_some() && note < turn && got.matches("人のひとこと").count() == 1, "{got}");
-    assert_eq!(task_json(&l, &id)["answers"][0]["told"], true);
+    assert_eq!(task_json(&l, &id)["answers"][0]["told"]["to"], desk.as_str());
+    // 済ませた知らせは、相手がいなくなっても知らせ直さない。読まれないままいなくなったら、次の窓口に知らせ直す
+    let next_desk = |old: &str| {
+        ok(&l.cli(&["stop", old]));
+        ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string()
+    };
+    let desk = next_desk(&desk);
+    let f = wait_flow(&l, &id, |f| f["told_to"] == desk.as_str());
+    assert!(!ok(&l.cli_as(Some(&desk), &["inbox"])).contains("人のひとこと"));
+    // やり直したコマンドの段で1回落ちているので、あと1回で上限になる
+    ok(&l.cli(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["told"] == true);
+    let r = s.ask(
+        serde_json::json!({"op": "answer", "ask": format!("{id}/flow-2"), "choice": "stop", "note": "後で見直す"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let desk = next_desk(&desk);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !ok(&l.cli_as(Some(&desk), &["inbox"])).contains("人のひとこと:後で見直す") {
+        assert!(Instant::now() < until, "知らせ直さない: {}", l.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]

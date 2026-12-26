@@ -33,21 +33,20 @@ pub(super) async fn tell(
 
 /// 本体から知らせを置く(送り手は `TASK_SENDER`)
 pub(super) async fn core_notify(core: &Arc<Core>, to: String, kind: crate::proto::Kind, body: String) -> Result<()> {
-    core_notify_as(core, crate::TASK_SENDER, to, kind, body).await
+    core_notify_as(core, crate::TASK_SENDER, to, kind, body).await.map(drop)
 }
 
-/// 本体から、`from` を送り手として知らせを置く
+/// 本体から、`from` を送り手として知らせを置く。置いたあとの、宛て先の知らせの様子を返す
 pub(super) async fn core_notify_as(
     core: &Arc<Core>,
     from: &str,
     to: String,
     kind: crate::proto::Kind,
     body: String,
-) -> Result<()> {
+) -> Result<Option<proto::Status>> {
     let c = core.clone();
     let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, op: Op::Notify { to, kind, body } };
-    tokio::task::spawn_blocking(move || answer(&c, req)).await??;
-    Ok(())
+    Ok(tokio::task::spawn_blocking(move || answer(&c, req)).await??.status)
 }
 
 /// タスクのリードが、今もリードの役で動いていれば、その ID

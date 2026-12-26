@@ -55,9 +55,17 @@ pub struct Answer {
     /// 画面で添えた、リードへのひとこと
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// 画面で答えたことを、リードか窓口に知らせた(`Event::AnswerTold`)
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub told: bool,
+    /// 画面で答えたことを知らせた先(まだなら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<AnswerTold>,
+}
+
+/// 画面で答えたことを、誰に知らせたか
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerTold {
+    pub to: String,
+    /// `to` に届いた知らせの、ここまでに入っている(ここまで済ませていれば、読んだと分かる)
+    pub upto: u64,
 }
 
 /// 上限まで落ちた段について、CLI から答えようとしたときに断る文

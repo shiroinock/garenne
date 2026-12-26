@@ -185,23 +185,41 @@ pub(super) async fn answer_on_screen(
     task_act_as(core, &id, crate::proto::TaskAct::Reply { ask, choice, text }, who).await.map(drop)
 }
 
-/// 人が画面で答えたことのうち、まだ知らせていないものを、リード(いなければ窓口)に知らせる。全部知らせられたか
-/// (答えはもう記録してあるので、知らせられなければ、ワークフローを進めるときか見張りの次の回にもう一度試す)
+/// 人が画面で答えたことのうち、まだ知らせていないものと、知らせた相手が読まないまま宛て先でなくなったものを、
+/// リード(いなければ窓口)に知らせる。残らず知らせてあるか(答えはもう記録してあるので、知らせられなければ、
+/// ワークフローを進めるときか見張りの次の回にもう一度試す)
 pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
     let _one = core.telling.lock().await;
     let i = id.to_string();
     let Ok(Some(t)) = with_tasks(core, move |t| Ok(t.get(&i).cloned())).await else { return false };
-    for a in t.untold() {
+    for a in t.answers.iter().filter(|a| a.screen) {
+        if let Some(told) = a.told.clone() {
+            let c = core.clone();
+            let read = tokio::task::spawn_blocking(move || {
+                Ok::<_, anyhow::Error>(c.lock().status(&told.to)?.read >= told.upto)
+            });
+            // 確かめられなければ、読んだとみなす(同じ答えを、見張りのたびに知らせ直さないように)
+            if !matches!(read.await, Ok(Ok(false))) {
+                continue;
+            }
+        }
         let Some(to) = contact(core, &t).await else { return false };
+        if a.told.as_ref().is_some_and(|told| told.to == to) {
+            continue;
+        }
         // ひとことのあるものは、人からの知らせとして置く(読む前に、手が空いているとみて片付けないように)
         let from = if a.note.is_some() { crate::HUMAN } else { crate::TASK_SENDER };
         let body = a.notice(&t.id, &t.title);
-        if let Err(e) = core_notify_as(core, from, to.clone(), crate::proto::Kind::Info, body).await {
-            eprintln!("garenne: タスク {id} の答えを {to} に知らせられない: {e:#}");
-            return false;
-        }
+        let upto = match core_notify_as(core, from, to.clone(), crate::proto::Kind::Info, body).await {
+            Ok(st) => st.map_or(0, |s| s.arrived),
+            Err(e) => {
+                eprintln!("garenne: タスク {id} の答えを {to} に知らせられない: {e:#}");
+                return false;
+            }
+        };
         let (i, ask) = (id.to_string(), a.ask.clone());
-        if let Err(e) = with_tasks(core, move |t| t.answer_told(&i, &ask)).await {
+        let told = crate::ask::AnswerTold { to, upto };
+        if let Err(e) = with_tasks(core, move |t| t.answer_told(&i, &ask, told)).await {
             eprintln!("garenne: タスク {id} の答えを知らせたことを書けない: {e:#}");
             return false;
         }

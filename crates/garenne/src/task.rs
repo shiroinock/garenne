@@ -287,6 +287,7 @@ enum Event {
     /// 人が画面で答えたことを、リードか窓口に知らせた
     AnswerTold {
         ask: String,
+        told: crate::ask::AnswerTold,
     },
 }
 
@@ -535,14 +536,14 @@ impl Tasks {
             by: who.by,
             screen: who.screen,
             note: who.note,
-            told: false,
+            told: None,
         };
         self.record(id, Event::Answered { answer, then })
     }
 
     /// 人が画面で答えたことを、リードか窓口に知らせた(もう終わったタスクでも書く)
-    pub fn answer_told(&mut self, id: &str, ask: &str) -> Result<TaskRec> {
-        self.record(id, Event::AnswerTold { ask: ask.to_string() })
+    pub fn answer_told(&mut self, id: &str, ask: &str, told: crate::ask::AnswerTold) -> Result<TaskRec> {
+        self.record(id, Event::AnswerTold { ask: ask.to_string(), told })
     }
 
     /// ワークフローが止まって聞いているか
@@ -766,7 +767,7 @@ impl TaskRec {
 
     /// 人が画面で答えたのに、まだリードにも窓口にも知らせていないもの
     pub fn untold(&self) -> impl Iterator<Item = &crate::ask::Answer> {
-        self.answers.iter().filter(|a| a.screen && !a.told)
+        self.answers.iter().filter(|a| a.screen && a.told.is_none())
     }
 
     /// PR の状態からみて、まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
@@ -928,8 +929,8 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 apply(t, at_ms, ev);
             }
         }
-        Event::AnswerTold { ask } => {
-            t.answers.iter_mut().filter(|a| a.ask == ask).for_each(|a| a.told = true);
+        Event::AnswerTold { ask, told } => {
+            t.answers.iter_mut().filter(|a| a.ask == ask).for_each(|a| a.told = Some(told.clone()));
         }
         Event::Decided { id, title, body, by, role } => {
             if !t.decisions.iter().any(|d| d.id == id) {

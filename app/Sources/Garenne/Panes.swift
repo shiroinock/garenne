@@ -962,6 +962,20 @@ extension SelfTest {
         }
         step(5.5) {
             shot("1-open")
+            // 欄で Tab を押しても、文字は入らず、次の欄へ移る
+            @MainActor func tab() {
+                // アプリが手前に無いことがあるので、keyWindow でなく一覧の窓に、入力の列を通して送る
+                guard let w = NSApp.windows.first(where: { $0.isVisible && "\(type(of: $0))".contains("Popover") }) else { return log("SELFTEST tab no-window") }
+                let before = w.firstResponder
+                for type in [NSEvent.EventType.keyDown, .keyUp] {
+                    if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
+                                                context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48) { NSApp.postEvent(e, atStart: false) }
+                }
+                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
+            }
+            tab()
+        }
+        step(6.5) {
             guard let a = model.asks.first(where: \.onlyHuman) else { return log("SELFTEST done") }
             // 選べないものを送ると、断った理由が出て、答え直せる
             model.drafts[a.id] = AskDraft(choice: "retry", note: "長".padding(toLength: 501, withPad: "長", startingAt: 0))
