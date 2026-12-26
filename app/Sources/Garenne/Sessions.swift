@@ -156,8 +156,7 @@ final class SessionsModel: ObservableObject {
     private func received(_ snap: Snapshot) {
         all = snap.sessions
         asks = snap.asks
-        // もう聞いていないものの書きかけは捨てる(聞き直されると ID が変わる)
-        drafts = drafts.filter { d in asks.contains { $0.id == d.key } }
+        settleDrafts()
         show()
         loadNotices()
     }
@@ -341,9 +340,33 @@ final class SessionsModel: ObservableObject {
             // GitHub や origin に聞き直してから答えるものがあるので、期限は長めにする
             do { try await screen.ask(.answer(op), timeout: 120) } catch { failed = error.localizedDescription }
             // 答えが通ったものは、一覧から消えるまで、もう押せないままにする
-            guard let failed, drafts[ask.id] != nil else { return }
-            drafts[ask.id]?.sending = false
-            drafts[ask.id]?.error = failed
+            if let failed {
+                drafts[ask.id]?.sending = false
+                drafts[ask.id]?.error = failed
+            } else {
+                drafts[ask.id]?.sent = true
+            }
+            if screen.linked { settleDrafts() }
+        }
+    }
+
+    /// もう聞いていないものの書きかけを片付ける(送っている途中のものは、答えが返るまで残す)。聞き直されて ID が
+    /// 変わったなら、わけとひとことを新しい質問に移す。質問ごと無くなったのに断られていれば、わけを窓の下に出す
+    private func settleDrafts() {
+        for (id, d) in drafts where !asks.contains(where: { $0.id == id }) && (!d.sending || d.sent) {
+            drafts[id] = nil
+            if d.sent { continue }
+            // `<タスク>/<種類>-<回>`。閉じた PR(pr)の番号は PR の番号で、回ではないので移さない
+            let kind = id.prefix(through: id.lastIndex(of: "-") ?? id.startIndex)
+            if !kind.hasSuffix("/pr-"), let next = asks.first(where: { $0.id.hasPrefix(kind) }) {
+                if d.error == nil && d.note.isEmpty { continue }
+                var moved = drafts[next.id] ?? AskDraft()
+                if moved.note.isEmpty { moved.note = d.note }
+                moved.error = moved.error ?? "聞くことが変わったので、答え直す" + (d.error.map { "(\($0))" } ?? "")
+                drafts[next.id] = moved
+            } else if let e = d.error {
+                error = "答えようとしたことは、もう聞いていない(\(e))"
+            }
         }
     }
 

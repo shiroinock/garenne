@@ -78,6 +78,8 @@ struct Core {
     slots: tokio::sync::Mutex<()>,
     /// PR の状態の聞き直しを1つずつにする鍵(先に聞いた古い様子が、あとに聞いた新しい様子を上書きしないように)
     refreshing: tokio::sync::Mutex<()>,
+    /// 人が画面で答えたことを知らせるのを1つずつにする鍵(同じ答えを2度知らせないように)
+    telling: tokio::sync::Mutex<()>,
     /// ワークフローを進める作業が動いているタスク(1つのタスクで2つ動かさないように)
     flows: Mutex<std::collections::BTreeSet<String>>,
 }
@@ -212,6 +214,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         tasks: Mutex::new(tasks),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
+        telling: tokio::sync::Mutex::new(()),
         flows: Default::default(),
     });
     // 立てる途中で止まったタスクは、持ち手に聞いてから片付ける(待たずに頼みを受け始める)

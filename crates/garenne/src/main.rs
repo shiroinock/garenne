@@ -1317,8 +1317,11 @@ fn print_task(t: &garenne::task::TaskRec) {
         println!("答えたこと:");
         for a in &t.answers {
             let text = a.text.as_ref().map(|t| format!("({})", visible(t))).unwrap_or_default();
-            let by = a.by.as_deref().unwrap_or("人の CLI");
+            let by = a.by.as_deref().unwrap_or(if a.screen { "人の画面" } else { "人の CLI" });
             println!("  {}\t{}{text}\t{by}", visible(&a.question), visible(&a.label));
+            if let Some(n) = &a.note {
+                println!("    ひとこと: {}", visible(n));
+            }
         }
     }
     if let Some(r) = &t.closed_reason {

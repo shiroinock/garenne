@@ -163,7 +163,11 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
             .await;
             let Ok(Some((t, action))) = next else { return };
             let telling = action == crate::flow::Action::Tell;
-            let failed = match flow_step(&core, &t, action).await {
+            // 人が画面で答えたことを、次の段の番や質問より先に知らせる(コマンドの段は、知らせる先がいなくても流す)
+            let script = matches!(action, crate::flow::Action::Script(_));
+            let ready = t.untold().next().is_none() || tell_answers(&core, &id).await || script;
+            let stepped = if ready { flow_step(&core, &t, action).await } else { Ok(false) };
+            let failed = match stepped {
                 Ok(true) => continue,
                 Ok(false) => None,
                 Err(e) => Some(e),

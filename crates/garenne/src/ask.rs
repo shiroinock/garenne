@@ -55,6 +55,9 @@ pub struct Answer {
     /// 画面で添えた、リードへのひとこと
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 画面で答えたことを、リードか窓口に知らせた(`Event::AnswerTold`)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
 }
 
 /// 上限まで落ちた段について、CLI から答えようとしたときに断る文

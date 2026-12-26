@@ -236,6 +236,46 @@ fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
 }
 
 #[test]
+fn an_answer_on_the_screen_waits_for_someone_to_tell() {
+    let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
+    let (id, lead, _) = flow_task(&l, "exit 1");
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    for run in [1, 3] {
+        wait_flow(&l, &id, |f| f["status"]["run"] == run);
+        ok(&l.cli(&["task", "flow", "done", &run.to_string(), "--task", &id]));
+    }
+    wait_flow(&l, &id, |f| f["status"]["told"] == true);
+    // 上限で聞いているあいだは、CLI でやめるようには案内しない
+    ok(&l.cli(&["task", "done", &id]));
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
+        if got.contains("待っているので、片付けない") {
+            assert!(got.contains("人が画面の") && !got.contains("flow stop"), "{got}");
+            break;
+        }
+        assert!(Instant::now() < until, "知らせが来ない: {}", l.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // リードも窓口もいないときに答えても、あとから立った窓口に、次の段の番より先に届く(届くのは1度だけ)
+    ok(&l.cli(&["stop", &lead]));
+    let mut s = Screen::subscribed(&l.core.dir);
+    let r = s.ask(
+        serde_json::json!({"op": "answer", "ask": format!("{id}/flow-1"), "choice": "retry", "note": "先に設定を見て"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "ready");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(task_json(&l, &id)["answers"][0].get("told").is_none());
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    wait_flow(&l, &id, |f| f["told_to"] == desk.as_str());
+    let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
+    let (note, turn) = (got.find("人のひとこと:先に設定を見て"), got.find("garenne task flow done"));
+    assert!(note.is_some() && note < turn && got.matches("人のひとこと").count() == 1, "{got}");
+    assert_eq!(task_json(&l, &id)["answers"][0]["told"], true);
+}
+
+#[test]
 fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
     let l = Launcher::with_env(&[("GARENNE_STEP_TIMEOUT_MS", "1000"), ("GARENNE_TASK_POLL_MS", "200")]);
     let (id, lead, slot) = flow_task(&l, "test -f slow.txt && sleep 600; echo x > made.txt; test ! -f fail.txt");

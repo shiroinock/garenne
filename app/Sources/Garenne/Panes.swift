@@ -971,7 +971,19 @@ extension SelfTest {
                 model.drafts[a.id]?.note = "直したので、もう一度"
                 step(0.5) { shot("2-refused"); model.answer(a) }
             }
-            step(4) { report("answered"); shot("3-answered"); log("SELFTEST done") }
+            step(4) {
+                report("answered")
+                // 聞き直された質問の書きかけは、わけとひとことを新しい質問に移す。開いたまま ⌘P を押すと、一覧は閉じる
+                model.drafts[a.id] = AskDraft(choice: "retry", note: "書きかけ", error: "変わった")
+                SwitcherState.shared.toggle()
+                guard let now = model.asks.first(where: \.onlyHuman), let other = model.asks.first(where: { !$0.onlyHuman }) else { return }
+                model.drafts[other.id] = AskDraft(choice: "cancel", note: String(repeating: "長", count: 501))
+                model.answer(other)
+                step(1) {
+                    report("moved \(model.drafts[now.id]?.note ?? "-") / \(model.drafts[now.id]?.error ?? "-") switcher=\(SwitcherState.shared.isOpen)")
+                    log("SELFTEST done")
+                }
+            }
         }
     }
 

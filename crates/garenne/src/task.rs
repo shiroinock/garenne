@@ -284,6 +284,10 @@ enum Event {
         answer: crate::ask::Answer,
         then: Vec<Event>,
     },
+    /// 人が画面で答えたことを、リードか窓口に知らせた
+    AnswerTold {
+        ask: String,
+    },
 }
 
 pub struct Tasks {
@@ -531,8 +535,14 @@ impl Tasks {
             by: who.by,
             screen: who.screen,
             note: who.note,
+            told: false,
         };
         self.record(id, Event::Answered { answer, then })
+    }
+
+    /// 人が画面で答えたことを、リードか窓口に知らせた(もう終わったタスクでも書く)
+    pub fn answer_told(&mut self, id: &str, ask: &str) -> Result<TaskRec> {
+        self.record(id, Event::AnswerTold { ask: ask.to_string() })
     }
 
     /// ワークフローが止まって聞いているか
@@ -742,10 +752,21 @@ impl TaskRec {
     /// 進めているワークフロー。この枠とリードを使う(待っている・聞いているあいだも)
     pub fn flow_blocker(&self) -> Option<String> {
         let f = self.flow.as_ref().filter(|f| f.active())?;
-        Some(format!(
-            "ワークフロー {} を進めている(段 {}。やめるなら `garenne task flow stop --task {}`)",
-            f.name, f.at, self.id
-        ))
+        let stop = match self.human_flow() {
+            true => "どうするかは、人が画面で答える".to_string(),
+            false => format!("やめるなら `garenne task flow stop --task {}`", self.id),
+        };
+        Some(format!("ワークフロー {} を進めている(段 {}。{stop})", f.name, f.at))
+    }
+
+    /// ワークフローが、人だけが画面で答えられることを聞いているか
+    pub fn human_flow(&self) -> bool {
+        self.flow.as_ref().is_some_and(|f| matches!(f.status, crate::flow::FlowStatus::Asking { limit: true, .. }))
+    }
+
+    /// 人が画面で答えたのに、まだリードにも窓口にも知らせていないもの
+    pub fn untold(&self) -> impl Iterator<Item = &crate::ask::Answer> {
+        self.answers.iter().filter(|a| a.screen && !a.told)
     }
 
     /// PR の状態からみて、まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
@@ -906,6 +927,9 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             for ev in then {
                 apply(t, at_ms, ev);
             }
+        }
+        Event::AnswerTold { ask } => {
+            t.answers.iter_mut().filter(|a| a.ask == ask).for_each(|a| a.told = true);
         }
         Event::Decided { id, title, body, by, role } => {
             if !t.decisions.iter().any(|d| d.id == id) {

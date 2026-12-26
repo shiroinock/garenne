@@ -15,6 +15,8 @@ struct AskDraft: Equatable {
     var text = ""
     var note = ""
     var sending = false
+    /// 答えが通った(次の一覧で、質問ごと消える)
+    var sent = false
     var error: String?
 }
 
@@ -23,6 +25,11 @@ struct AskDraft: Equatable {
 final class WaitingState: ObservableObject {
     static let shared = WaitingState()
     @Published var isOpen = false
+
+    /// ペインを閉じる命令:一覧を開いているあいだは、一覧だけを閉じる(後ろのペインのシェルを止めないように)
+    static func closeOr(_ f: () -> Void) {
+        if shared.isOpen { shared.isOpen = false } else { f() }
+    }
 }
 
 /// ツールバーの、人を待っているものの印。押すと一覧を出す。待っているものが無ければ出さない

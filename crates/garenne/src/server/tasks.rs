@@ -185,12 +185,28 @@ pub(super) async fn answer_on_screen(
     task_act_as(core, &id, crate::proto::TaskAct::Reply { ask, choice, text }, who).await.map(drop)
 }
 
-/// 人が画面で答えたことを、リード(いなければ窓口)に知らせる。答えはもう記録してあるので、知らせられなくても失敗にしない
-async fn tell_answered(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &str) {
-    let Some(a) = t.answers.iter().rev().find(|a| a.ask == ask && a.screen) else { return };
-    if let Some(to) = contact(core, t).await {
-        tell(core, t, &to, crate::proto::Kind::Info, a.notice(&t.id, &t.title)).await;
+/// 人が画面で答えたことのうち、まだ知らせていないものを、リード(いなければ窓口)に知らせる。全部知らせられたか
+/// (答えはもう記録してあるので、知らせられなければ、ワークフローを進めるときか見張りの次の回にもう一度試す)
+pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
+    let _one = core.telling.lock().await;
+    let i = id.to_string();
+    let Ok(Some(t)) = with_tasks(core, move |t| Ok(t.get(&i).cloned())).await else { return false };
+    for a in t.untold() {
+        let Some(to) = contact(core, &t).await else { return false };
+        // ひとことのあるものは、人からの知らせとして置く(読む前に、手が空いているとみて片付けないように)
+        let from = if a.note.is_some() { crate::HUMAN } else { crate::TASK_SENDER };
+        let body = a.notice(&t.id, &t.title);
+        if let Err(e) = core_notify_as(core, from, to.clone(), crate::proto::Kind::Info, body).await {
+            eprintln!("garenne: タスク {id} の答えを {to} に知らせられない: {e:#}");
+            return false;
+        }
+        let (i, ask) = (id.to_string(), a.ask.clone());
+        if let Err(e) = with_tasks(core, move |t| t.answer_told(&i, &ask)).await {
+            eprintln!("garenne: タスク {id} の答えを知らせたことを書けない: {e:#}");
+            return false;
+        }
     }
+    true
 }
 
 /// `task_act` の中身。`who` は頼んだ人(`by` が無ければ人)と、画面で答えたか
@@ -252,7 +268,7 @@ async fn task_act_as(
     let slots = core.slots.lock().await;
     // GitHub・git・鍵を待つあいだに、呼び手の役が外されたかもしれないので、変える前に確かめ直す
     recheck_caller(core, &from, id).await?;
-    let screen = who.ask.clone().filter(|_| who.screen);
+    let screen = who.screen;
     let flow =
         matches!(act, TaskAct::FlowStart { .. } | TaskAct::FlowDone { .. } | TaskAct::FlowRetry | TaskAct::FlowStop);
     let rec = match act {
@@ -296,8 +312,8 @@ async fn task_act_as(
     }?;
     drop(slots);
     // 次の段の番より先に、人の答えを知らせる(ひとことを読んでから始められるように)
-    if let Some(ask) = screen {
-        tell_answered(core, &rec, &ask).await;
+    if screen {
+        tell_answers(core, id).await;
     }
     if flow {
         kick_flow(core, rec.id.clone());

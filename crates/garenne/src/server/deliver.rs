@@ -33,13 +33,19 @@ pub(super) async fn tell(
 
 /// 本体から知らせを置く(送り手は `TASK_SENDER`)
 pub(super) async fn core_notify(core: &Arc<Core>, to: String, kind: crate::proto::Kind, body: String) -> Result<()> {
+    core_notify_as(core, crate::TASK_SENDER, to, kind, body).await
+}
+
+/// 本体から、`from` を送り手として知らせを置く
+pub(super) async fn core_notify_as(
+    core: &Arc<Core>,
+    from: &str,
+    to: String,
+    kind: crate::proto::Kind,
+    body: String,
+) -> Result<()> {
     let c = core.clone();
-    let req = Request {
-        v: proto::VERSION,
-        from: Some(crate::TASK_SENDER.into()),
-        data: None,
-        op: Op::Notify { to, kind, body },
-    };
+    let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, op: Op::Notify { to, kind, body } };
     tokio::task::spawn_blocking(move || answer(&c, req)).await??;
     Ok(())
 }

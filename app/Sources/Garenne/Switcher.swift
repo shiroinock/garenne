@@ -17,6 +17,7 @@ final class SwitcherState: ObservableObject {
 
     func open() {
         guard !isOpen else { return }
+        WaitingState.shared.isOpen = false
         isOpen = true
         // 検索欄に受け手が移るまでの合間に打った字が、下のターミナルに入らないよう、先にターミナルから外す
         // (アプリが手前に無いあいだは keyWindow が空なので、ターミナルが受け手の窓を探す)
@@ -29,6 +30,7 @@ final class SwitcherState: ObservableObject {
     /// 下のターミナルに移ったのに画面が残るので)。画面の外で起きたこと(裏のシェルが終わった、など)では閉じない
     static func command(_ f: () -> Void) {
         shared.close()
+        WaitingState.shared.isOpen = false
         f()
     }
 
@@ -341,7 +343,6 @@ struct WorkspaceMenu: View {
 struct SwitcherButton: View {
     var body: some View {
         Button {
-            WaitingState.shared.isOpen = false
             SwitcherState.shared.toggle()
         } label: {
             Label("切り替える", systemImage: "rectangle.stack")
