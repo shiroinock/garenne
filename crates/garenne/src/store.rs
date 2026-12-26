@@ -151,7 +151,8 @@ impl Store {
         self.status(session)
     }
 
-    /// 知らせ `seqs` の中身を、窓口に渡した。渡したものが続いているところまでを済んだとする(見ていない知らせは済ませない)
+    /// 知らせ `seqs` の中身を、mod がこれから窓口に渡す。次からは答えの印を付けずに見せる。済んだことにはしない(渡せ
+    /// なくても、人が次に送ったときの要約と `garenne inbox` に出る)
     pub fn shown(&mut self, session: &str, seqs: &[u64]) -> Result<Status> {
         let b = self.inbox(session)?;
         if let Some(n) = seqs.iter().find(|n| **n >= b.notices.len() as u64) {
@@ -160,10 +161,9 @@ impl Store {
         let mut all = b.shown.clone();
         all.extend(seqs);
         if all != b.shown {
-            let upto = (b.read..).find(|n| !all.contains(n)).unwrap_or(b.read);
+            let upto = b.read;
             self.write(session, Event::Read { upto, shown: seqs.to_vec() })?;
-            let b = self.inbox(session)?;
-            (b.read, b.shown) = (upto, all);
+            self.inbox(session)?.shown = all;
         }
         self.status(session)
     }
@@ -314,7 +314,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_shown_answer_is_not_shown_again_and_does_not_read_past_unseen_notices() {
+    fn an_answer_is_handed_over_once_and_stays_unread() {
         let dir = std::env::temp_dir().join(format!("garenne-store-{}-{}", std::process::id(), now_ms()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Store::new(dir.clone()).unwrap();
@@ -322,17 +322,18 @@ mod tests {
             s.notify("desk", "human", Kind::Info, "x".into(), answer.map(Into::into)).unwrap().arrived
         };
         assert_eq!([put(&mut s, Some("q-a")), put(&mut s, None), put(&mut s, Some("q-b"))], [1, 2, 3]);
-        // 同じ質問の答えは、済んだあとでも重ねない
+        // 同じ質問の答えは重ねない
         assert_eq!(put(&mut s, Some("q-b")), 3);
-        assert_eq!(s.shown("desk", &[0, 2]).unwrap().read, 1);
+        assert_eq!(s.shown("desk", &[0, 2]).unwrap().read, 0);
         assert!(s.shown("desk", &[3]).is_err());
         // 読み直しても、渡したことを覚えている
         let mut s = Store::new(dir.clone()).unwrap();
         let (left, st) = s.peek_unread("desk").unwrap();
         assert_eq!(
             (st.read, left.iter().map(|n| (n.seq, n.answer.clone())).collect()),
-            (1, vec![(1, None), (2, None)])
+            (0, vec![(0, None), (1, None), (2, None)])
         );
+        s.ack("desk", 3).unwrap();
         assert_eq!(put(&mut s, Some("q-a")), 3);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -56,7 +56,7 @@ enum Cmd {
         /// 中身を渡したあとに使う)
         #[arg(long, hide = true, conflicts_with_all = ["follow", "peek", "summary", "json", "session"])]
         ack: Option<u64>,
-        /// 自分宛ての知らせのうち、この通し番号のもの(`1,3`)の中身を、mod が窓口に渡した
+        /// 自分宛ての知らせのうち、この通し番号のもの(`1,3`)の中身を、mod がこれから窓口に渡す(2度渡さない印)
         #[arg(long, hide = true, value_delimiter = ',', conflicts_with_all = ["follow", "peek", "summary", "json", "session", "ack"])]
         shown: Vec<u64>,
         /// --peek で出す知らせを、本文の合計がこのバイト数までにする(1件目はいつも出す。mod が一度に読みすぎないように)
