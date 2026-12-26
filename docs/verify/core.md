@@ -14,18 +14,22 @@ nix develop -c cargo build
 
 ```sh
 G=$(mktemp -d /tmp/gv.XXXXXX)   # ソケットの場所の長さに上限があるので、短い場所にする
+mkdir "$G/bin"                  # 本物の claude・codex を呼ばないよう、失敗するだけの偽物を先頭に置く
+for c in claude codex; do printf '#!/bin/sh\necho "試しの偽物の %s" >&2\nexit 1\n' $c > "$G/bin/$c"; chmod +x "$G/bin/$c"; done
+P=$(printf %s "$PATH" | tr : '\n' | grep -v '/garenne/wrap/' | paste -sd: -)   # 人のペインのラッパーを外す
 cat > "$G/env.sh" <<EOF
 G=$G
 export GARENNE_CORE_SOCK=$G/core.sock GARENNE_SCREEN_SOCK=$G/screen.sock GARENNE_PTY_SOCK=$G/pty.sock
 export GARENNE_DATA_DIR=$G/data GARENNE_WORKTREES=$G/wt XDG_CONFIG_HOME=$G/config XDG_STATE_HOME=$G/state
-export GARENNE_BIN=$PWD/target/debug/garenne GARENNE_PTY=$PWD/target/debug/garenne-pty
+export PATH="$G/bin:$P"
+export GARENNE_BIN="$PWD/target/debug/garenne" GARENNE_PTY="$PWD/target/debug/garenne-pty"
 unset GARENNE_SESSION_ID GARENNE_TASK_ID GARENNE_AGENT GARENNE_STATUS_TOKEN GARENNE_PTY_SESSION GARENNE_PTY_TTY
 unset GARENNE_WRAP_DIR GARENNE_CLI_DIR GARENNE_ZDOTDIR_ORIG
 EOF
 echo "$G"
 ```
 
-環境変数はシェルが変わると消えるので、コマンドを流すたびに、最初に `. <出た場所>/env.sh` を読む。読み忘れると、人の本体に頼んでしまう。
+環境変数はシェルが変わると消えるので、コマンドを流すたびに、最初に `. <出た場所>/env.sh` を読む。garenne の中のシェルには、人の `GARENNE_BIN` などが初めから入っているので、読み忘れたり途中で失敗したりすると、人の本体に頼んでしまう。読んだらエラーが出ていないことを見て、最初の1回は `echo $GARENNE_BIN $GARENNE_CORE_SOCK` が、この作業フォルダの `target/debug` と、出た場所を指すことを確かめる。
 
 `$GARENNE_BIN sessions` を流すと、本体が立つ。`$G/core.sock` ができ、一覧が空なら、別の置き場で動いている。人のセッションが一覧に出たら、`env.sh` を読んでいないので、何も頼まずに読み直す。
 
@@ -40,7 +44,7 @@ echo "$G"
 加えて、変更に関わるコマンドを、ふつうの場合と断られる場合の両方で動かし、出る文と終了コードを見る。変更の目的に書いてあることが、実際にそうなるかを見る。
 
 - タスクやワークフローに関わるなら、`$G/repo` に小さな git のリポジトリを作って使う。このリポジトリや、人のリポジトリではタスクを立てない。
-- エージェントを立てるところ(`garenne start`・`garenne task new`・`review` と `verify` の段)は、本物の `claude`・`codex` を呼ばない。`PATH` の先頭に、決まった答えを返すだけの `claude` と `codex` を置いて流す(書き方の例は `crates/garenne/tests/core/harness.rs`)。それで見られないことは、確かめられなかったとする。
+- エージェントを立てるところ(`garenne start`・`garenne task new`・`review` と `verify` の段)は、本物の `claude`・`codex` を呼ばない。要るなら、`$G/bin` の偽物を、決まった答えを返すものに書き換える(書き方の例は `crates/garenne/tests/core/harness.rs`)。`review` と `verify` の段は、頼んだシェルでなく本体の `PATH` で流れるので、`env.sh` を読まずに立てた本体では流さない。偽物で見られないことは、確かめられなかったとする。
 - GitHub に書くもの(PR を作る・マージする)は動かさない。確かめられなかったとする。
 
 ## 4. 証拠を残す
