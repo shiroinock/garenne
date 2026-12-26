@@ -1,435 +1,649 @@
 // 段と再起動のモデル。
 // 設計の文書(非公開)の「4. 構成」(本体と PTY の持ち手を分ける)と、
-// 「7. ワークフローと方針」の「途中からの再開」を写す。
+// 「7. ワークフローと方針」の「途中からの再開」「レビューの上限」を写す。
 //
-// ワークフローは4つの段を順に進める:
+// ワークフローは5つの段を順に進める:
 //   0 実装(対話のエージェントの段。PTY の持ち手の中で動く)
 //   1 checks(スクリプトの段。本体の子として動く)
 //   2 レビュー(読むだけの非対話の段。本体の子として動く)
-//   3 マージ(スクリプトの段。マージの関門)
+//   3 関門(見張りの段。1・2 と CI が、今の head で通っているのを待つ)
+//   4 マージ(スクリプトの段。人に聞いてから、GitHub に頼む)
 // 本体と PTY の持ち手は、どちらも落ちることがある。落ちたら本体が立て直し、
 // 始まりだけ残った段を、段の種類ごとに決めたやり方で続ける。
+// リードや人は、段の外で push することも、手でマージすることも、途中でやめることもある。
 module workflow_restart {
   // Judging:レビューの答えを受け取り、リードが指摘を判定するのを待っている(実行はもう終わっている)
-  type StepState = NotStarted | Running | Judging | Done
-  type Kind = Interactive | Script | Headless
+  // Asking:人の答えを待っている(同じく、実行は無い)
+  type StepState = NotStarted | Running | Judging | Asking | Done
+  type Kind = Interactive | Script | Headless | Watch
+  type Ci = Pending | Green | Red
 
-  pure val STEPS = 0.to(3)
-  pure val KIND = Map(0 -> Interactive, 1 -> Script, 2 -> Headless, 3 -> Script)
+  pure val STEPS = 0.to(4)
+  pure val KIND = Map(0 -> Interactive, 1 -> Script, 2 -> Headless, 3 -> Watch, 4 -> Script)
   pure val REVIEW_STEP = 2
-  pure val MERGE_STEP = 3
+  pure val GATE_STEP = 3
+  pure val MERGE_STEP = 4
   // 落ちる回数で、検査の範囲を区切る
   pure val MAX_CRASHES = 3
   // PR の head が進む回数で、検査の範囲を区切る
   pure val MAX_HEADS = 2
+  pure val HEADS = 0.to(MAX_HEADS)
 
-  var stage: int -> StepState
-  // その段の実行(プロセスや対話のセッション)が生きている
-  var alive: int -> bool
-  var daemonUp: bool
-  var holderUp: bool
-  // GitHub で実際にマージが起きた回数と、PR がマージ済みか
-  var merges: int
-  var prMerged: bool
-  // 対話のセッションが、最初の起動と同じ設定(hook・セッションの ID・環境)で動いている。
-  // PTY の持ち手が落ちるとセッションごと失われ、立て直すときに記録から組み直す
-  var sessionSettingsOk: bool
-  // 段の結果。checks が通ったか、レビューに重い指摘が無かったか
-  var passed: int -> bool
-  // PR の head(push のたびに進む)と、各段が終わったときの head、マージした head
-  var prHead: int
-  var passedAt: int -> int
-  var mergedHead: int
-  var crashes: int
+  type State = {
+    stage: int -> StepState,
+    // その段の実行(プロセスや対話のセッション)が生きている
+    alive: int -> bool,
+    daemonUp: bool,
+    holderUp: bool,
+    // 対話のセッションが、最初の起動と同じ設定(hook・セッションの ID・環境)で動いている。
+    // PTY の持ち手が落ちるとセッションごと失われ、立て直すときに記録から組み直す
+    sessionSettingsOk: bool,
+    // 段の結果。checks が通ったか、レビューに重い指摘が無かったか(人がこのまま進めると決めたものも通ったと数える)
+    passed: int -> bool,
+    // PR の head(push のたびに進む)と、各段の結果がどの head のものか
+    prHead: int,
+    passedAt: int -> int,
+    // head ごとの CI
+    ci: int -> Ci,
+    // 関門を通った head(通っていなければ -1)
+    gatedHead: int,
+    // 人が自分の設定で、聞かずにマージすると決めている
+    auto: bool,
+    // マージしてよいかを聞いた head と、よいと答えた head
+    askedHead: int,
+    approvedHead: int,
+    // 人かリードがワークフローをやめた
+    stopped: bool,
+    // GitHub に送って、まだ結果の出ていないマージの頼みの数と、その頼みが指す head
+    inflight: int,
+    requestHead: int,
+    // 本体の頼みで GitHub のマージが起きた回数と、マージした head
+    merges: int,
+    mergedHead: int,
+    // PR がマージ済みか(手でマージされたものも含む)と、手でマージされたか
+    prMerged: bool,
+    byHand: bool,
+    // やめたあとに、本体の頼みでマージが起きた
+    mergedAfterStop: bool,
+    crashes: int,
+  }
+
+  var s: State
 
   pure def runsInDaemon(k: Kind): bool = match k {
     | Interactive => false
     | _ => true
   }
 
+  // checks とレビューの結果が、どちらも head h で通ったものか
+  pure def resultsOk(x: State, h: int): bool =
+    Set(1, REVIEW_STEP).forall(i => x.stage.get(i) == Done and x.passed.get(i) and x.passedAt.get(i) == h)
+
   // 不変条件:段は順に進む。始めた段より前の段は、全部終わっている
   val inv_order = STEPS.forall(i =>
-    stage.get(i) != NotStarted implies STEPS.forall(j => j < i implies stage.get(j) == Done))
-  // 不変条件:本体が落ちてマージの段を流し直しても、マージは1回しか起きない
-  val inv_mergeOnce = merges <= 1
-  // 不変条件:マージは checks とレビューが終わってから(関門を飛ばさない)
-  // そのうえ、checks とレビューが通ったのは、マージした head と同じ head
-  val inv_mergeAfterGate = prMerged implies and {
-    stage.get(1) == Done, passed.get(1), passedAt.get(1) == mergedHead,
-    stage.get(2) == Done, passed.get(2), passedAt.get(2) == mergedHead,
+    s.stage.get(i) != NotStarted implies STEPS.forall(j => j < i implies s.stage.get(j) == Done))
+  // 不変条件:本体が落ちてマージの段を流し直しても、本体の頼みでマージが起きるのは1回だけ
+  val inv_mergeOnce = s.merges <= 1
+  // 不変条件:関門を通ったなら、checks・レビュー・CI は、どれもその head で通っている(前の head の結果では通らない)
+  val inv_gateSameHead = s.gatedHead != -1 implies and {
+    resultsOk(s, s.gatedHead),
+    s.ci.get(s.gatedHead) == Green,
   }
+  // 不変条件:本体の頼みでマージされたのは、関門を通り、人がよいと答えた(か、聞かないと決めてある)head
+  val inv_mergeAfterGate = s.merges > 0 implies and {
+    s.mergedHead == s.gatedHead,
+    s.auto or s.approvedHead == s.mergedHead,
+  }
+  // 不変条件:やめたあとに、本体の頼みでマージが起きない
+  val inv_noMergeAfterStop = not(s.mergedAfterStop)
   // 不変条件:本体と PTY の持ち手が動いているとき、始めた段の実行は生きている
-  // (どの段も、立て直したあとに止まったまま残らない)
-  val inv_noStuckStep = (daemonUp and holderUp) implies
-    STEPS.forall(i => stage.get(i) == Running implies alive.get(i))
+  // (どの段も、立て直したあとに止まったまま残らない。やめたワークフローは除く)
+  val inv_noStuckStep = (s.daemonUp and s.holderUp and not(s.stopped)) implies
+    STEPS.forall(i => s.stage.get(i) == Running implies s.alive.get(i))
   // 不変条件:resume で立て直したセッションも、最初の起動と同じ設定で動く
   val inv_resumeKeepsSettings =
-    (holderUp and stage.get(0) == Running and alive.get(0)) implies sessionSettingsOk
+    (s.holderUp and s.stage.get(0) == Running and s.alive.get(0)) implies s.sessionSettingsOk
 
   val inv = and {
     inv_order,
     inv_mergeOnce,
+    inv_gateSameHead,
     inv_mergeAfterGate,
+    inv_noMergeAfterStop,
     inv_noStuckStep,
     inv_resumeKeepsSettings,
   }
 
-  action init = all {
-    stage' = STEPS.mapBy(_ => NotStarted),
-    alive' = STEPS.mapBy(_ => false),
-    daemonUp' = true,
-    holderUp' = true,
-    merges' = 0,
-    prMerged' = false,
-    sessionSettingsOk' = true,
-    crashes' = 0,
-    passed' = STEPS.mapBy(_ => false),
-    prHead' = 0,
-    passedAt' = STEPS.mapBy(_ => -1),
-    mergedHead' = -1,
+  action initWith(auto: bool): bool = s' = {
+    stage: STEPS.mapBy(_ => NotStarted),
+    alive: STEPS.mapBy(_ => false),
+    daemonUp: true,
+    holderUp: true,
+    sessionSettingsOk: true,
+    passed: STEPS.mapBy(_ => false),
+    prHead: 0,
+    passedAt: STEPS.mapBy(_ => -1),
+    ci: HEADS.mapBy(_ => Pending),
+    gatedHead: -1,
+    auto: auto,
+    askedHead: -1,
+    approvedHead: -1,
+    stopped: false,
+    inflight: 0,
+    requestHead: -1,
+    merges: 0,
+    mergedHead: -1,
+    prMerged: false,
+    byHand: false,
+    mergedAfterStop: false,
+    crashes: 0,
   }
 
-  // 通った結果が、今の head のものか
-  def gateOk: bool = and {
-    passed.get(1), passedAt.get(1) == prHead,
-    passed.get(2), passedAt.get(2) == prHead,
+  action init = {
+    nondet auto = Set(true, false).oneOf()
+    initWith(auto)
+  }
+
+  // 関門が見るもの:checks・レビュー・CI が、どれも今の head で通っている
+  def gateOk: bool = resultsOk(s, s.prHead) and s.ci.get(s.prHead) == Green
+
+  // 本体がワークフローを進められる
+  def going: bool = s.daemonUp and not(s.stopped)
+
+  def canStart(i: int): bool = and {
+    going,
+    s.stage.get(i) == NotStarted,
+    STEPS.forall(j => j < i implies s.stage.get(j) == Done),
+    KIND.get(i) == Interactive implies s.holderUp,
+    // 関門に落ちたまま、マージの段に進まない(手でマージされていれば、そう記録して終わるために進む)
+    i == MERGE_STEP implies (s.passed.get(GATE_STEP) or s.prMerged),
   }
 
   action start(i: int): bool = all {
-    daemonUp,
-    stage.get(i) == NotStarted,
-    STEPS.forall(j => j < i implies stage.get(j) == Done),
-    KIND.get(i) == Interactive implies holderUp,
-    i == MERGE_STEP implies gateOk,
-    stage' = stage.set(i, Running),
-    alive' = alive.set(i, true),
-    daemonUp' = daemonUp,
-    holderUp' = holderUp,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = sessionSettingsOk,
-    crashes' = crashes,
-    passed' = passed,
-    prHead' = prHead,
-    // 段は、始めたときの head を取り出して動く
-    passedAt' = passedAt.set(i, prHead),
-    mergedHead' = mergedHead,
+    canStart(i),
+    s' = {
+      ...s,
+      stage: s.stage.set(i, Running),
+      alive: s.alive.set(i, true),
+      // 段は、始めたときの head を取り出して動く
+      passedAt: s.passedAt.set(i, s.prHead),
+    },
   }
 
-  // マージの段の中で、GitHub のマージが起きる(終わりを記録する前に本体が落ちうる)。
-  // 設計の文書のとおり、マージの前に「もうマージされていないか」を確かめる
-  action mergeEffect: bool = all {
-    daemonUp,
-    stage.get(MERGE_STEP) == Running,
-    alive.get(MERGE_STEP),
-    not(prMerged),
-    // マージの直前に、通った結果が今の head のものかを確かめ直す(head を指定してマージする)
-    gateOk,
-    stage' = stage,
-    alive' = alive,
-    daemonUp' = daemonUp,
-    holderUp' = holderUp,
-    merges' = merges + 1,
-    prMerged' = true,
-    sessionSettingsOk' = sessionSettingsOk,
-    crashes' = crashes,
-    passed' = passed,
-    prHead' = prHead,
-    passedAt' = passedAt,
-    mergedHead' = prHead,
+  // 段を終える。checks・レビュー・関門は、通ったか(ok)も記録する。どの head で通ったかは、始めたときの head。
+  // 関門は、待つあいだに head が動いていれば通らない。マージの段は、マージ済みなのを見て終わる
+  def canFinish(i: int, ok: bool): bool = and {
+    going,
+    s.stage.get(i) == Running,
+    s.alive.get(i),
+    (i == GATE_STEP and ok) implies (s.prMerged or (gateOk and s.passedAt.get(i) == s.prHead)),
+    i == MERGE_STEP implies (s.prMerged and s.inflight == 0),
   }
 
-  // 段を終える。checks とレビューは、通ったか(ok)も記録する。どの head で通ったかは、始めたときの head
   action finish(i: int, ok: bool): bool = all {
-    daemonUp,
-    stage.get(i) == Running,
-    alive.get(i),
-    i == MERGE_STEP implies prMerged,
-    stage' = stage.set(i, Done),
-    alive' = alive.set(i, false),
-    daemonUp' = daemonUp,
-    holderUp' = holderUp,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = sessionSettingsOk,
-    crashes' = crashes,
-    passed' = passed.set(i, ok or i == 0 or i == MERGE_STEP),
-    prHead' = prHead,
-    passedAt' = passedAt,
-    mergedHead' = mergedHead,
+    canFinish(i, ok),
+    s' = {
+      ...s,
+      stage: s.stage.set(i, Done),
+      alive: s.alive.set(i, false),
+      passed: s.passed.set(i, ok or i == 0 or i == MERGE_STEP),
+      gatedHead: if (i == GATE_STEP and ok and not(s.prMerged)) s.prHead else s.gatedHead,
+    },
   }
 
   // レビューの答えに重い指摘があり、リードの判定を待つ。答えは記録してあるので、実行は要らない
   action answered: bool = all {
-    daemonUp,
-    stage.get(REVIEW_STEP) == Running,
-    alive.get(REVIEW_STEP),
-    stage' = stage.set(REVIEW_STEP, Judging),
-    alive' = alive.set(REVIEW_STEP, false),
-    daemonUp' = daemonUp,
-    holderUp' = holderUp,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = sessionSettingsOk,
-    crashes' = crashes,
-    passed' = passed,
-    prHead' = prHead,
-    passedAt' = passedAt,
-    mergedHead' = mergedHead,
+    going,
+    s.stage.get(REVIEW_STEP) == Running,
+    s.alive.get(REVIEW_STEP),
+    s' = { ...s, stage: s.stage.set(REVIEW_STEP, Judging), alive: s.alive.set(REVIEW_STEP, false) },
   }
 
   // リードが判定する。採用した重い指摘が無ければ通る(ok)。どの head で通ったかは、レビューを始めたときの head
   action judge(ok: bool): bool = all {
-    daemonUp,
-    stage.get(REVIEW_STEP) == Judging,
-    stage' = stage.set(REVIEW_STEP, Done),
-    alive' = alive,
-    daemonUp' = daemonUp,
-    holderUp' = holderUp,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = sessionSettingsOk,
-    crashes' = crashes,
-    passed' = passed.set(REVIEW_STEP, ok),
-    prHead' = prHead,
-    passedAt' = passedAt,
-    mergedHead' = mergedHead,
+    going,
+    s.stage.get(REVIEW_STEP) == Judging,
+    s' = { ...s, stage: s.stage.set(REVIEW_STEP, Done), passed: s.passed.set(REVIEW_STEP, ok) },
   }
 
-  // 通らなかった段や、前の head で通った段があれば、実装の段からやり直す
+  // 通らなかった段を、人がこのまま進めると決める。効くのは、決めたときの head だけ
+  action proceed(i: int): bool = all {
+    going,
+    Set(1, REVIEW_STEP).contains(i),
+    s.stage.get(i) == Done,
+    not(s.passed.get(i)),
+    s' = { ...s, passed: s.passed.set(i, true), passedAt: s.passedAt.set(i, s.prHead) },
+  }
+
+  // GitHub の CI が、今の head について終わる
+  action ciEnds(ok: bool): bool = all {
+    s.ci.get(s.prHead) == Pending,
+    s' = { ...s, ci: s.ci.set(s.prHead, if (ok) Green else Red) },
+  }
+
+  // マージしてよいかを人に聞き、答えを待つ
+  action askMerge: bool = all {
+    going,
+    s.stage.get(MERGE_STEP) == Running,
+    s.alive.get(MERGE_STEP),
+    not(s.auto),
+    not(s.prMerged),
+    s.inflight == 0,
+    s.approvedHead != s.gatedHead,
+    s' = {
+      ...s,
+      stage: s.stage.set(MERGE_STEP, Asking),
+      alive: s.alive.set(MERGE_STEP, false),
+      askedHead: s.gatedHead,
+    },
+  }
+
+  // 人がよいと答える。答えは、聞いた head に結び付ける。段は、はじめから流し直す(待つあいだに head が動いたかもしれない)
+  def canApprove: bool = going and s.stage.get(MERGE_STEP) == Asking
+
+  action approve: bool = all {
+    canApprove,
+    s' = {
+      ...s,
+      stage: s.stage.set(MERGE_STEP, Running),
+      alive: s.alive.set(MERGE_STEP, true),
+      approvedHead: s.askedHead,
+    },
+  }
+
+  // マージを GitHub に頼む。直前に、もうマージされていないか・前の頼みが残っていないか・関門を通った head のままかを見る。
+  // やめるのと、頼むのは、同じ鍵の中でする(やめたあとに頼まない)
+  def canRequest: bool = and {
+    going,
+    s.stage.get(MERGE_STEP) == Running,
+    s.alive.get(MERGE_STEP),
+    not(s.prMerged),
+    s.inflight == 0,
+    s.gatedHead == s.prHead,
+    s.auto or s.approvedHead == s.gatedHead,
+  }
+
+  action requestMerge: bool = all {
+    canRequest,
+    s' = { ...s, inflight: s.inflight + 1, requestHead: s.gatedHead },
+  }
+
+  // 頼みが GitHub に届く(本体が落ちたあとに届くこともある)。GitHub は、指した head が今の head でないものと、
+  // 手でマージ済みのものを断る。本体の頼みどうしの重なりは、GitHub に頼らずに本体が防ぐので、ここでは断らない
+  action requestLands: bool = all {
+    s.inflight > 0,
+    if (s.requestHead == s.prHead and not(s.byHand))
+      s' = {
+        ...s,
+        inflight: s.inflight - 1,
+        merges: s.merges + 1,
+        prMerged: true,
+        mergedHead: s.requestHead,
+        mergedAfterStop: s.mergedAfterStop or s.stopped,
+      }
+    else
+      s' = { ...s, inflight: s.inflight - 1 },
+  }
+
+  // 頼みが届かずに消える(本体と一緒に落ちた、ネットワークが切れた)
+  action requestLost: bool = all {
+    s.inflight > 0,
+    s' = { ...s, inflight: s.inflight - 1 },
+  }
+
+  // 人やリードが、GitHub の画面などから手でマージする
+  action mergeByHand: bool = all {
+    not(s.prMerged),
+    s' = { ...s, prMerged: true, byHand: true },
+  }
+
+  // やめる。マージを頼んでいるあいだは断る(結果が出てからやめる)
+  def canStop: bool = going and s.inflight == 0
+
+  action stop: bool = all {
+    canStop,
+    s' = {
+      ...s,
+      stopped: true,
+      alive: STEPS.mapBy(i => if (runsInDaemon(KIND.get(i))) false else s.alive.get(i)),
+    },
+  }
+
+  // 通らなかった段や、前の head の結果があれば、実装の段からやり直す
   action rework: bool = all {
-    daemonUp,
-    not(prMerged),
-    Set(1, 2).exists(i => stage.get(i) == Done and (not(passed.get(i)) or passedAt.get(i) != prHead)),
-    stage' = STEPS.mapBy(_ => NotStarted),
-    alive' = STEPS.mapBy(_ => false),
-    daemonUp' = daemonUp,
-    holderUp' = holderUp,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = sessionSettingsOk,
-    crashes' = crashes,
-    passed' = STEPS.mapBy(_ => false),
-    prHead' = prHead,
-    passedAt' = STEPS.mapBy(_ => -1),
-    mergedHead' = mergedHead,
+    going,
+    not(s.prMerged),
+    s.inflight == 0,
+    Set(1, REVIEW_STEP, GATE_STEP).exists(i =>
+      s.stage.get(i) == Done and (not(s.passed.get(i)) or s.passedAt.get(i) != s.prHead)),
+    s' = {
+      ...s,
+      stage: STEPS.mapBy(_ => NotStarted),
+      alive: STEPS.mapBy(_ => false),
+      passed: STEPS.mapBy(_ => false),
+      passedAt: STEPS.mapBy(_ => -1),
+      gatedHead: -1,
+    },
   }
 
   // PR に新しいコミットが push され、head が進む(リードや人が、段の外で push することもある)
   action pushHead: bool = all {
-    not(prMerged),
-    prHead < MAX_HEADS,
-    stage' = stage,
-    alive' = alive,
-    daemonUp' = daemonUp,
-    holderUp' = holderUp,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = sessionSettingsOk,
-    crashes' = crashes,
-    passed' = passed,
-    prHead' = prHead + 1,
-    passedAt' = passedAt,
-    mergedHead' = mergedHead,
+    not(s.prMerged),
+    s.prHead < MAX_HEADS,
+    s' = { ...s, prHead: s.prHead + 1 },
   }
 
-  // 本体が落ちる。本体の子として動いていた段(スクリプト・非対話)の実行も止まる。
-  // PTY の持ち手の中の対話のセッションは生き残る
+  // 本体が落ちる。本体の子として動いていた段(スクリプト・非対話・見張り)の実行も止まる。
+  // PTY の持ち手の中の対話のセッションは生き残る。GitHub に送った頼みは、届くことも消えることもある
   action daemonCrash: bool = all {
-    daemonUp,
-    crashes < MAX_CRASHES,
-    stage' = stage,
-    alive' = STEPS.mapBy(i =>
-      if (stage.get(i) == Running and runsInDaemon(KIND.get(i))) false else alive.get(i)),
-    daemonUp' = false,
-    holderUp' = holderUp,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = sessionSettingsOk,
-    crashes' = crashes + 1,
-    passed' = passed,
-    prHead' = prHead,
-    passedAt' = passedAt,
-    mergedHead' = mergedHead,
+    s.daemonUp,
+    s.crashes < MAX_CRASHES,
+    s' = {
+      ...s,
+      alive: STEPS.mapBy(i =>
+        if (s.stage.get(i) == Running and runsInDaemon(KIND.get(i))) false else s.alive.get(i)),
+      daemonUp: false,
+      crashes: s.crashes + 1,
+    },
   }
 
   // PTY の持ち手が落ちる。対話のセッションが止まる
   action holderCrash: bool = all {
-    holderUp,
-    crashes < MAX_CRASHES,
-    stage' = stage,
-    alive' = STEPS.mapBy(i =>
-      if (stage.get(i) == Running and KIND.get(i) == Interactive) false else alive.get(i)),
-    daemonUp' = daemonUp,
-    holderUp' = false,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = false,
-    crashes' = crashes + 1,
-    passed' = passed,
-    prHead' = prHead,
-    passedAt' = passedAt,
-    mergedHead' = mergedHead,
+    s.holderUp,
+    s.crashes < MAX_CRASHES,
+    s' = {
+      ...s,
+      alive: STEPS.mapBy(i =>
+        if (s.stage.get(i) == Running and KIND.get(i) == Interactive) false else s.alive.get(i)),
+      holderUp: false,
+      sessionSettingsOk: false,
+      crashes: s.crashes + 1,
+    },
   }
 
   // 本体が立ち上がり直す。始まりだけ残った段を、種類ごとに続ける:
-  //   スクリプト・非対話の段は流し直す(スクリプトは流し直しても同じ結果になるように作る)
+  //   スクリプト・非対話・見張りの段は流し直す(スクリプトは流し直しても同じ結果になるように作る)
   //   対話の段は、PTY の持ち手が生きていればつなぎ直す。落ちていれば、持ち手を立て直し、
   //   最初の起動と同じ設定を記録から組み直して resume する
+  // やめたワークフローの段は、続けない(対話のセッションは、段と関わりなく持ち手の中で生きている)
   action daemonRestart: bool = all {
-    not(daemonUp),
-    stage' = stage,
-    alive' = STEPS.mapBy(i => if (stage.get(i) == Running) true else alive.get(i)),
-    daemonUp' = true,
-    holderUp' = true,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = if (holderUp) sessionSettingsOk else true,
-    crashes' = crashes,
-    passed' = passed,
-    prHead' = prHead,
-    passedAt' = passedAt,
-    mergedHead' = mergedHead,
+    not(s.daemonUp),
+    s' = {
+      ...s,
+      alive: STEPS.mapBy(i =>
+        if (s.stage.get(i) == Running and not(s.stopped)) true else s.alive.get(i)),
+      daemonUp: true,
+      holderUp: true,
+      sessionSettingsOk: if (s.holderUp) s.sessionSettingsOk else true,
+    },
   }
 
   // 本体は動いたまま、PTY の持ち手だけを立て直して resume する
   action holderRestart: bool = all {
-    daemonUp,
-    not(holderUp),
-    stage' = stage,
-    alive' = STEPS.mapBy(i =>
-      if (stage.get(i) == Running and KIND.get(i) == Interactive) true else alive.get(i)),
-    daemonUp' = daemonUp,
-    holderUp' = true,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = true,
-    crashes' = crashes,
-    passed' = passed,
-    prHead' = prHead,
-    passedAt' = passedAt,
-    mergedHead' = mergedHead,
+    s.daemonUp,
+    not(s.holderUp),
+    s' = {
+      ...s,
+      alive: STEPS.mapBy(i =>
+        if (s.stage.get(i) == Running and KIND.get(i) == Interactive) true else s.alive.get(i)),
+      holderUp: true,
+      sessionSettingsOk: true,
+    },
   }
 
-  action keep: bool = all {
-    stage' = stage,
-    alive' = alive,
-    daemonUp' = daemonUp,
-    holderUp' = holderUp,
-    merges' = merges,
-    prMerged' = prMerged,
-    sessionSettingsOk' = sessionSettingsOk,
-    crashes' = crashes,
-    passed' = passed,
-    prHead' = prHead,
-    passedAt' = passedAt,
-    mergedHead' = mergedHead,
-  }
+  action keep: bool = s' = s
 
+  // 起こりうることを全部並べる。乱択では、割り込み(落ちる・やめる・手でマージする・通らない・head が進む)が
+  // 多いとマージまで届かず、不変条件が何も確かめないまま通るので、割り込みはまれにだけ選ぶ(選ばれないものは無い)
   action step = {
-    nondet i = STEPS.oneOf()
-    nondet ok = Set(true, false).oneOf()
+    nondet dice = 1.to(12).oneOf()
     any {
-      start(i),
-      finish(i, ok),
-      answered,
-      judge(ok),
-      rework,
-      pushHead,
-      mergeEffect,
-      daemonCrash,
-      holderCrash,
+      {
+        nondet i = STEPS.filter(i => canStart(i)).oneOf()
+        start(i)
+      },
+      {
+        nondet i = STEPS.filter(i => s.stage.get(i) == Running).oneOf()
+        finish(i, dice > 1)
+      },
+      judge(dice > 1),
+      ciEnds(dice > 1),
+      askMerge,
+      approve,
+      requestMerge,
+      requestLands,
       daemonRestart,
       holderRestart,
+      rework,
+      all { dice == 1, answered },
+      all { dice == 2, proceed(1) },
+      all { dice == 3, proceed(REVIEW_STEP) },
+      all { dice == 4, pushHead },
+      all { dice == 5, requestLost },
+      all { dice == 6, mergeByHand },
+      all { dice == 7, stop },
+      all { dice == 8, daemonCrash },
+      all { dice == 9, holderCrash },
       keep,
     }
   }
 
-  // 筋書き:マージが起きた直後、終わりを記録する前に本体が落ちる。
-  // 立て直してマージの段を流し直しても、マージは1回だけ
+  // ---- 筋書き ----
+
+  // マージの段を始めたところまで(聞かずにマージするか、を選ぶ)
+  run toMerge(auto: bool): bool =
+    initWith(auto)
+      .then(start(0)).then(finish(0, true))
+      .then(start(1)).then(finish(1, true))
+      .then(start(2)).then(finish(2, true))
+      .then(start(3)).then(ciEnds(true)).then(finish(3, true))
+      .then(start(4))
+
+  // マージが起きた直後、終わりを記録する前に本体が落ちる。
+  // 立て直してマージの段を流し直しても、もう頼まず、マージは1回だけ
   run mergeThenCrashTest =
-    init
+    toMerge(true)
+      .then(requestMerge)
+      .then(requestLands)
+      .then(daemonCrash)
+      .then(daemonRestart)
+      .then(all { assert(not(canRequest)), keep })
+      .then(finish(4, true))
+      .then(all { assert(s.merges == 1 and inv), keep })
+
+  // 頼みを送ったまま本体が落ち、立て直したあとに届く。届くか消えるかが決まるまで、次を頼まない
+  run requestOutlivesTheDaemonTest =
+    toMerge(true)
+      .then(requestMerge)
+      .then(daemonCrash)
+      .then(daemonRestart)
+      .then(all { assert(not(canRequest)), keep })
+      .then(requestLands)
+      .then(all { assert(not(canRequest)), keep })
+      .then(finish(4, true))
+      .then(all { assert(s.merges == 1 and inv), keep })
+
+  // 頼みが届かずに消えたら、立て直したあとに頼み直せる
+  run lostRequestIsSentAgainTest =
+    toMerge(true)
+      .then(requestMerge)
+      .then(daemonCrash)
+      .then(requestLost)
+      .then(daemonRestart)
+      .then(requestMerge)
+      .then(requestLands)
+      .then(finish(4, true))
+      .then(all { assert(s.merges == 1 and inv), keep })
+
+  // 既定では、人がよいと答えるまで頼まない。待つあいだに本体が落ちても、待ち続ける
+  run mergeWaitsForTheHumanTest =
+    toMerge(false)
+      .then(all { assert(not(canRequest)), keep })
+      .then(askMerge)
+      .then(daemonCrash)
+      .then(daemonRestart)
+      .then(all { assert(not(canRequest)), keep })
+      .then(approve)
+      .then(requestMerge)
+      .then(requestLands)
+      .then(finish(4, true))
+      .then(all { assert(s.merges == 1 and s.approvedHead == s.mergedHead and inv), keep })
+
+  // 聞いているあいだに head が進んだら、よいと答えられても、進んだ head はマージしない
+  run approvalIsForOneHeadTest =
+    toMerge(false)
+      .then(askMerge)
+      .then(pushHead)
+      .then(approve)
+      .then(all { assert(not(canRequest)), keep })
+      .then(rework)
+      .then(all { assert(s.gatedHead == -1 and s.merges == 0 and inv), keep })
+
+  // 頼んだあとに head が進んだら、GitHub が断る(関門を通った head を指して頼むので)
+  run headMovesUnderTheRequestTest =
+    toMerge(true)
+      .then(requestMerge)
+      .then(pushHead)
+      .then(requestLands)
+      .then(all { assert(s.merges == 0 and not(s.prMerged) and inv), keep })
+      .then(rework)
+
+  // 答えを待つあいだにやめたら、遅れて答えが届いても、本体を立て直しても、マージは動き出さない
+  run stopWhileAskingTest =
+    toMerge(false)
+      .then(askMerge)
+      .then(stop)
+      .then(all { assert(not(canApprove)), keep })
+      .then(daemonCrash)
+      .then(daemonRestart)
+      .then(all { assert(not(canRequest)), keep })
+      .then(all { assert(s.merges == 0 and not(s.alive.get(4)) and inv), keep })
+
+  // 頼んでいるあいだはやめられない。結果が出れば、やめられる
+  run stopWaitsForTheRequestTest =
+    toMerge(true)
+      .then(requestMerge)
+      .then(all { assert(not(canStop)), keep })
+      .then(requestLands)
+      .then(stop)
+      .then(all { assert(s.merges == 1 and inv), keep })
+
+  // 答えを待つあいだに手でマージされたら、頼まずに終わる
+  run mergedByHandTest =
+    toMerge(false)
+      .then(askMerge)
+      .then(mergeByHand)
+      .then(approve)
+      .then(all { assert(not(canRequest)), keep })
+      .then(finish(4, true))
+      .then(all { assert(s.merges == 0 and s.stage.get(4) == Done and inv), keep })
+
+  // CI を待つあいだに本体が落ちても、立て直したあと待ち続け、通ってから進む
+  run gateWaitsAcrossRestartTest =
+    initWith(true)
       .then(start(0)).then(finish(0, true))
       .then(start(1)).then(finish(1, true))
       .then(start(2)).then(finish(2, true))
       .then(start(3))
-      .then(mergeEffect)
+      .then(all { assert(not(canFinish(3, true))), keep })
       .then(daemonCrash)
       .then(daemonRestart)
-      .then(all { assert(prMerged and alive.get(3)), keep })
+      .then(all { assert(s.alive.get(3)), keep })
+      .then(ciEnds(true))
       .then(finish(3, true))
-      .then(all { assert(merges == 1 and inv), keep })
+      .then(all { assert(s.gatedHead == 0 and inv), keep })
 
-  // 筋書き:レビューの途中で本体が落ちても、立て直したあとレビューは流し直されて終わる
+  // CI が落ちたら関門を通らず、実装の段からやり直す
+  run redCiBlocksGateTest =
+    initWith(true)
+      .then(start(0)).then(finish(0, true))
+      .then(start(1)).then(finish(1, true))
+      .then(start(2)).then(finish(2, true))
+      .then(start(3)).then(ciEnds(false))
+      .then(all { assert(not(canFinish(3, true))), keep })
+      .then(finish(3, false))
+      .then(all { assert(not(canStart(4))), keep })
+      .then(rework)
+
+  // レビューの途中で本体が落ちても、立て直したあとレビューは流し直されて終わる
   run reviewSurvivesDaemonRestartTest =
-    init
+    initWith(false)
       .then(start(0)).then(finish(0, true))
       .then(start(1)).then(finish(1, true))
       .then(start(2))
       .then(daemonCrash)
-      .then(all { assert(not(alive.get(2))), keep })
+      .then(all { assert(not(s.alive.get(2))), keep })
       .then(daemonRestart)
-      .then(all { assert(alive.get(2) and inv), keep })
+      .then(all { assert(s.alive.get(2) and inv), keep })
       .then(finish(2, true))
 
-  // 筋書き:レビューの答えが返ったあと、判定を待つあいだに本体が落ちても、流し直さずに判定を待ち続ける。
+  // レビューの答えが返ったあと、判定を待つあいだに本体が落ちても、流し直さずに判定を待ち続ける。
   // 判定で通ったのは、レビューを始めたときの head
   run judgingSurvivesDaemonRestartTest =
-    init
+    initWith(false)
       .then(start(0)).then(finish(0, true))
       .then(start(1)).then(finish(1, true))
       .then(start(2)).then(answered)
       .then(daemonCrash)
       .then(daemonRestart)
-      .then(all { assert(stage.get(2) == Judging and not(alive.get(2)) and inv), keep })
+      .then(all { assert(s.stage.get(2) == Judging and not(s.alive.get(2)) and inv), keep })
       .then(pushHead)
       .then(judge(true))
-      .then(all { assert(passedAt.get(2) == 0 and not(gateOk)), keep })
+      .then(all { assert(s.passedAt.get(2) == 0 and not(gateOk)), keep })
 
-  // 筋書き:checks とレビューが通ったあとに head が進んだら、マージせず、やり直す
-  run newHeadBlocksMergeTest =
-    init
+  // checks とレビューが通ったあとに head が進んだら、進んだ head の CI が通っても関門を通らず、やり直す
+  run newHeadBlocksGateTest =
+    initWith(true)
       .then(start(0)).then(finish(0, true))
       .then(start(1)).then(finish(1, true))
       .then(start(2)).then(finish(2, true))
+      .then(start(3))
       .then(pushHead)
-      .then(all { assert(not(gateOk)), keep })
+      .then(ciEnds(true))
+      .then(all { assert(not(canFinish(3, true))), keep })
       .then(rework)
-      .then(all { assert(stage.get(0) == NotStarted and inv), keep })
+      .then(all { assert(s.stage.get(0) == NotStarted and inv), keep })
 
-  // 筋書き:checks の途中で head が進んだら、終わっても前の head の結果として扱い、マージしない
+  // checks の途中で head が進んだら、終わっても前の head の結果として扱い、関門を通らない
   run pushDuringChecksTest =
-    init
+    initWith(true)
       .then(start(0)).then(finish(0, true))
       .then(start(1)).then(pushHead).then(finish(1, true))
       .then(start(2)).then(finish(2, true))
-      .then(all { assert(passedAt.get(1) == 0 and prHead == 1 and not(gateOk)), keep })
+      .then(start(3)).then(ciEnds(true))
+      .then(all { assert(s.passedAt.get(1) == 0 and s.prHead == 1), keep })
+      .then(all { assert(not(canFinish(3, true))), keep })
 
-  // 筋書き:checks が通らなければ、マージの段は始められず、実装の段からやり直す
-  run failedChecksBlockMergeTest =
-    init
+  // checks が通らなければ関門を通れない。人がこのまま進めると決めれば通れるが、効くのはその head だけ
+  run proceedIsForOneHeadTest =
+    initWith(true)
       .then(start(0)).then(finish(0, true))
       .then(start(1)).then(finish(1, false))
       .then(start(2)).then(finish(2, true))
-      .then(all { assert(not(passed.get(1)) and stage.get(2) == Done), keep })
+      .then(ciEnds(true))
+      .then(all { assert(not(gateOk)), keep })
+      .then(proceed(1))
+      .then(all { assert(gateOk), keep })
+      .then(pushHead)
+      .then(ciEnds(true))
+      .then(all { assert(not(gateOk)), keep })
       .then(rework)
-      .then(all { assert(stage.get(0) == NotStarted), keep })
 
-  // 筋書き:実装の途中で PTY の持ち手が落ちても、立て直すと最初の起動と同じ設定で続く
+  // 実装の途中で PTY の持ち手が落ちても、立て直すと最初の起動と同じ設定で続く
   run holderCrashResumesWithSettingsTest =
-    init
+    initWith(false)
       .then(start(0))
       .then(holderCrash)
-      .then(all { assert(not(sessionSettingsOk)), keep })
+      .then(all { assert(not(s.sessionSettingsOk)), keep })
       .then(holderRestart)
-      .then(all { assert(sessionSettingsOk and alive.get(0) and inv), keep })
+      .then(all { assert(s.sessionSettingsOk and s.alive.get(0) and inv), keep })
 
-  // 筋書き:実装の途中で本体が落ちても、対話のセッションは PTY の持ち手の中で生き残る
+  // 実装の途中で本体が落ちても、対話のセッションは PTY の持ち手の中で生き残る
   run interactiveSurvivesDaemonCrashTest =
-    init
+    initWith(false)
       .then(start(0))
       .then(daemonCrash)
-      .then(all { assert(alive.get(0)), keep })
+      .then(all { assert(s.alive.get(0)), keep })
       .then(daemonRestart)
       .then(finish(0, true))
 }
