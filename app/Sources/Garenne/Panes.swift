@@ -1116,7 +1116,7 @@ extension SelfTest {
         func window() -> NSWindow? { NSApp.windows.first(where: \.isVisible) }
         func shot(_ name: String) {
             guard let w = window() else { return }
-            log("SELFTEST \(name) open=\(st.isOpen) selected=\(st.selected) space=\(ws.space.name) spaces=\(ws.spaces.count) "
+            log("SELFTEST \(name) open=\(st.isOpen) selected=\(ws.spaces.first { $0.id == st.selected }?.name ?? "新") space=\(ws.space.name) spaces=\(ws.spaces.count) "
                 + "responder=\(w.firstResponder.map { "\(Swift.type(of: $0))" } ?? "-")")
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -1181,8 +1181,38 @@ extension SelfTest {
         step(14.8) { key("e", 14, [.command, .shift]) }
         step(15.5) { shot("6-narrow"); key("\u{F702}", 123) }
         step(16) { key("\r", 36) }
-        step(17) { shot("7-new") }
-        step(18) { log("SELFTEST done") }
+        step(17) { shot("7-new"); key("e", 14, [.command, .shift]) }
+        // 開いたままの ⌘W は、一覧だけを閉じる。余白のクリックでも閉じる。開いているあいだに裏のワークスペースが閉じても、選びはずれない
+        step(17.5) { key("w", 13, .command); log("SELFTEST cmd-w open=\(st.isOpen) panes=\(ws.panes.count) spaces=\(ws.spaces.count)") }
+        step(18) { key("e", 14, [.command, .shift]) }
+        func click(_ x: CGFloat, _ y: CGFloat) {
+            guard let w = window() else { return }
+            // 裏で流しているとアプリが手前に無く、最初のクリックは窓を手前にするだけで終わる。人の画面の前面を奪わずに試すため、
+            // 押す先の view に、最初のクリックも受けさせる
+            if let hit = w.contentView?.superview?.hitTest(NSPoint(x: x, y: y)) {
+                let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
+                class_replaceMethod(Swift.type(of: hit), #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(yes), "B@:@")
+            }
+            for (type, wait) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseUp, 0.05)] {
+                step(wait) {
+                    if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
+                }
+            }
+        }
+        // 2列のタイルの間(余白)と、左のタイル
+        step(18.4) { click(230, 200) }
+        step(18.7) { log("SELFTEST margin-click open=\(st.isOpen)"); st.open() }
+        step(19) { click(120, 200) }
+        step(19.2) { log("SELFTEST tile-click open=\(st.isOpen) space=\(ws.space.name)"); st.open() }
+        step(19.6) {
+            st.selected = ws.spaces[3].id
+            let want = ws.spaces[3].name
+            ws.closeSpace(ws.spaces[1].id)
+            key("\r", 36)
+            log("SELFTEST closed-behind want=\(want) got=\(ws.space.name) open=\(st.isOpen)")
+        }
+        step(20) { log("SELFTEST done") }
     }
 
     /// 工程の並びの試し(GARENNE_SELFTEST=flow)。見本のタスクを画面の写しにだけ入れ(本体には作らない)、手前のペインを1つずつ

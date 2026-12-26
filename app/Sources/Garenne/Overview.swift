@@ -11,8 +11,9 @@ import SwiftUI
 final class OverviewState: ObservableObject {
     static let shared = OverviewState()
     @Published private(set) var isOpen = false
-    /// 選んでいるタイル(ワークスペースの順。最後は「新しいワークスペース」)
-    @Published var selected = 0
+    /// 選んでいるワークスペース。nil は、最後の「新しいワークスペース」(番号で持つと、開いているあいだに裏のワークスペースが
+    /// 閉じたとき、別のタイルを指す)
+    @Published var selected: UUID?
     /// 横に並べている数(↑↓ で動く幅。並べたときに決まる)
     var columns = 1
 
@@ -24,8 +25,9 @@ final class OverviewState: ObservableObject {
         WaitingState.shared.isOpen = false
         let ws = Workspace.shared
         PaneSnapshots.shared.take(ws.panes)
-        selected = ws.spaces.firstIndex { $0.id == ws.current } ?? 0
+        selected = ws.current
         isOpen = true
+        SwitcherState.releaseKeys()
     }
 
     /// 閉じて、手前のペインにキーを戻す
@@ -36,18 +38,21 @@ final class OverviewState: ObservableObject {
     }
 
     func move(_ step: Int) {
-        let n = Workspace.shared.spaces.count + 1
-        let next = selected + step
-        // 左右は端で折り返し、上下は端で止まる
-        if abs(step) == 1 { selected = (next + n) % n } else if (0..<n).contains(next) { selected = next }
+        let ids: [UUID?] = Workspace.shared.spaces.map(\.id) + [nil]
+        // 選んでいたものが閉じていたら、いまのワークスペースから動く
+        let at = ids.firstIndex(of: selected) ?? ids.firstIndex(of: Workspace.shared.current) ?? 0
+        let next = at + step
+        // 左右は端で折り返し、上下は端で止まる(1列のときは、上下も左右と同じに動く)
+        if abs(step) == 1 { selected = ids[(next + ids.count) % ids.count] } else if ids.indices.contains(next) { selected = ids[next] }
     }
 
     /// そのタイルに切り替えて閉じる
-    func pick(_ i: Int) {
+    func pick(_ id: UUID?) {
         let ws = Workspace.shared
-        guard isOpen, (0...ws.spaces.count).contains(i) else { return }
+        // 選んでいたものが閉じていたら、何もしない(別のものへ移らないように)
+        guard isOpen, id == nil || ws.spaces.contains(where: { $0.id == id }) else { return }
         isOpen = false
-        if i == ws.spaces.count { ws.newSpace() } else { ws.switchTo(index: i) }
+        if let id { ws.switchTo(id) } else { ws.newSpace() }
         ws.refocus()
     }
 }
@@ -103,7 +108,7 @@ struct OverviewOverlay: View {
 
     private static let gap: CGFloat = 20
     /// タイルの、絵の下の文の高さ
-    private static let caption: CGFloat = 46
+    private static let caption: CGFloat = 62
 
     var body: some View {
         if state.isOpen {
@@ -112,21 +117,25 @@ struct OverviewOverlay: View {
                 let (columns, width) = Self.fit(n, in: geo.size)
                 let picture = CGSize(width: width, height: width * geo.size.height / max(geo.size.width, 1))
                 ZStack {
-                    Rectangle().fill(.regularMaterial).contentShape(Rectangle()).onTapGesture { state.close() }
+                    Rectangle().fill(.regularMaterial)
                     ScrollViewReader { scroll in
                         ScrollView {
                             LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: Self.gap), count: columns), spacing: Self.gap) {
                                 ForEach(Array(ws.spaces.enumerated()), id: \.element.id) { i, s in
-                                    tile(i, picture) { WorkspaceTile(space: s, number: i + 1, isCurrent: s.id == ws.current, picture: picture,
+                                    tile(s.id) { WorkspaceTile(space: s, number: i + 1, isCurrent: s.id == ws.current, picture: picture,
                                                                      caption: Self.caption, model: model) }
                                 }
-                                tile(ws.spaces.count, picture) { newTile(picture) }
+                                tile(nil) { newTile(picture) }
                             }
                             .padding(Self.gap)
-                            .frame(minHeight: geo.size.height)
+                            .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                            // 余白のクリックは ScrollView が受けるので、中身の側で閉じる
+                            .contentShape(Rectangle())
+                            .onTapGesture { state.close() }
                         }
+                        .onAppear { scroll.scrollTo(state.selected.map(\.uuidString) ?? "new") }
                         .scrollBounceBehavior(.basedOnSize)
-                        .onChange(of: state.selected) { _, i in scroll.scrollTo(i) }
+                        .onChange(of: state.selected) { _, id in scroll.scrollTo(id.map(\.uuidString) ?? "new") }
                     }
                     OverviewKeys().frame(width: 0, height: 0)
                 }
@@ -152,7 +161,7 @@ struct OverviewOverlay: View {
         return (c, max(120, (size.width - gap * CGFloat(c + 1)) / CGFloat(c)))
     }
 
-    private func tile(_ i: Int, _ picture: CGSize, @ViewBuilder _ content: () -> some View) -> some View {
+    private func tile(_ i: UUID?, @ViewBuilder _ content: () -> some View) -> some View {
         content()
             .padding(6)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -162,7 +171,7 @@ struct OverviewOverlay: View {
             .padding(-6)
             .contentShape(Rectangle())
             .onTapGesture { state.pick(i) }
-            .id(i)
+            .id(i.map(\.uuidString) ?? "new")
     }
 
     private func newTile(_ picture: CGSize) -> some View {
@@ -213,20 +222,34 @@ struct WorkspaceTile: View {
                     if waits {
                         Label("待っている", systemImage: "hand.raised.fill").font(.caption).foregroundStyle(.orange).fixedSize()
                             .help("人の答えを待っているものがある")
-                    } else if works {
-                        Label("動いている", systemImage: "circle.dotted").font(.caption).foregroundStyle(.green).fixedSize()
+                    }
+                    if works {
+                        // 待っているものもあれば、印だけにする
+                        Label("動いている", systemImage: "circle.dotted").labelStyle(TileMark(short: waits)).font(.caption).foregroundStyle(.green).fixedSize()
                             .help("エージェントが動いている")
                     }
                 }
                 if let t = tasks.first {
                     HStack(spacing: 6) {
-                        TaskProgress(task: t, asks: model.asks.filter { $0.task == t.id }, leadRuns: model.leadRuns(t), showsTitle: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(t.title).font(.caption.weight(.semibold)).lineLimit(1)
                         if tasks.count > 1 { Text("ほか \(tasks.count - 1)").font(.caption2).foregroundStyle(.secondary).fixedSize() }
                     }
+                    TaskProgress(task: t, asks: model.asks.filter { $0.task == t.id }, leadRuns: model.leadRuns(t))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .frame(width: picture.width, height: caption - 6, alignment: .topLeading)
+        }
+    }
+}
+
+/// 印と文。`short` なら印だけ
+private struct TileMark: LabelStyle {
+    let short: Bool
+    func makeBody(configuration c: Configuration) -> some View {
+        HStack(spacing: 4) {
+            c.icon
+            if !short { c.title }
         }
     }
 }
@@ -241,7 +264,7 @@ private struct MiniPanes: View {
         case .leaf(let p):
             GeometryReader { g in
                 if let image = PaneSnapshots.shared[p.id] {
-                    Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fill)
+                    Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                         .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
                 } else {
                     VStack(spacing: 4) {
@@ -295,7 +318,7 @@ private struct OverviewKeys: NSViewRepresentable {
             default:
                 // 数字は、そのワークスペースへ(⌘1〜⌘9 と同じ番号)
                 if event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
-                   let n = Int(event.charactersIgnoringModifiers ?? ""), n >= 1, n <= Workspace.shared.spaces.count { state.pick(n - 1) }
+                   let n = Int(event.charactersIgnoringModifiers ?? ""), n >= 1, n <= Workspace.shared.spaces.count { state.pick(Workspace.shared.spaces[n - 1].id) }
             }
         }
     }
