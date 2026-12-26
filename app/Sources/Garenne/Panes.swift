@@ -1376,8 +1376,24 @@ extension SelfTest {
             log("SELFTEST switcher in-viewer=\(ViewerView.contains(window()?.firstResponder))")
             SwitcherState.shared.close()
             ws.flush()
-            log("SELFTEST done")
         }
+        // ツリーと中身の境目:隠す・幅を変える・出し直す・引く、のどれでも、線が境目にあり、隠したら無い
+        func width(_ w: CGFloat) {
+            guard let win = window() else { return }
+            win.setFrame(NSRect(x: win.frame.minX, y: win.frame.minY, width: w, height: win.frame.height), display: true)
+        }
+        let moves: [(String, @MainActor () -> Void)] = [
+            ("9-tree", { width(1400); current()?.dragDividerForTest(to: 150) }), ("10-tree-hidden", { current()?.toggleTreeForTest() }), ("11-hidden-wide", { width(1500) }),
+            ("12-tree-shown", { current()?.toggleTreeForTest() }), ("13-dragged", { current()?.dragDividerForTest(to: 260) }),
+            ("14-dragged-narrow", { width(1200) }), ("15-hidden-again", { current()?.toggleTreeForTest() }),
+            ("16-shown-again", { current()?.toggleTreeForTest() }), ("17-pane-split", { ws.split(.vertical); key("[", 33, .command) }),
+        ]
+        for (i, m) in moves.enumerated() {
+            let t = end + 11 + Double(i) * 1.2
+            step(t) { m.1() }
+            step(t + 0.4) { log("SELFTEST divider \(m.0) \(current()?.dividerForTest ?? "-")"); shot(m.0) }
+        }
+        step(end + 11 + Double(moves.count) * 1.2) { log("SELFTEST done") }
     }
 
     /// ファイルへのリンクの試し(GARENNE_SELFTEST=links)。GARENNE_SELFTEST_FILES の下に見本を作り、リンクの読み方を確かめてから、
