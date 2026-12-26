@@ -86,6 +86,21 @@ pub enum RunResult {
     Waived,
 }
 
+/// エージェントが使ったトークンの数(CLI の出力に出ていた分だけ)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub total: u64,
+    /// 内訳(Claude だけ)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+}
+
 /// レビューの答えと、リードの判定
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Review {
@@ -103,6 +118,8 @@ pub struct Review {
     pub findings: Vec<Finding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub judgements: Vec<Judgement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 /// 動かして確かめた結果
@@ -122,6 +139,8 @@ pub struct Verified {
     /// 流しているあいだに worktree が変わったので、記録した commit の結果とは言えない(レビューに渡さない)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 impl Verified {
@@ -961,6 +980,7 @@ mod tests {
             aspects: Vec::new(),
             findings,
             judgements: Vec::new(),
+            usage: None,
         }
     }
 
@@ -1097,6 +1117,7 @@ mod tests {
             checks: Vec::new(),
             uncovered: Vec::new(),
             moved,
+            usage: None,
         };
         let mut f = s.f().clone();
         let last = f.runs.len() - 1;

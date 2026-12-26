@@ -43,6 +43,7 @@ pub(super) fn watch_running(core: &Arc<Core>) {
 fn watch_job(core: &Arc<Core>, job: Job) {
     let Some((pid, start)) = job.proc else { return };
     let core = core.clone();
+    let exit = crate::process::ExitWatch::new(pid, start);
     tokio::spawn(async move {
         let asker = asker_ended(&core, job.by.clone());
         tokio::pin!(asker);
@@ -62,7 +63,7 @@ fn watch_job(core: &Arc<Core>, job: Job) {
                 }
             }
         }
-        let _ = with_queue(&core, move |q| q.finish(job.id)).await;
+        let _ = with_queue(&core, move |q| q.finish(job.id, exit.and_then(|e| e.status()))).await;
         pump(&core).await;
     });
 }
@@ -180,7 +181,7 @@ impl Drop for Turn {
         tokio::spawn(async move {
             let left = move |q: &mut Queue| {
                 q.leave(id);
-                q.finish(id);
+                q.finish(id, None);
             };
             let _ = with_queue(&core, left).await;
             pump(&core).await;

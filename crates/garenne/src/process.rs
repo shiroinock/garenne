@@ -37,6 +37,52 @@ pub(crate) fn proc_gone(pid: u32, start: u64) -> bool {
         .is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')))
 }
 
+/// 子でないプロセスの終わり方を知るための見張り。終わる前に作っておき、いなくなったあとに `status` で聞く。
+/// 分かるのは macOS だけ(Linux は、親にしか教えない)
+pub(crate) struct ExitWatch(#[cfg(target_os = "macos")] std::os::fd::OwnedFd);
+
+impl ExitWatch {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn new(pid: u32, start: u64) -> Option<ExitWatch> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let fd = unsafe { libc::kqueue() };
+        if fd < 0 {
+            return None;
+        }
+        let kq = unsafe { OwnedFd::from_raw_fd(fd) };
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
+        ev.ident = pid as usize;
+        ev.filter = libc::EVFILT_PROC;
+        ev.flags = libc::EV_ADD | libc::EV_ONESHOT;
+        ev.fflags = libc::NOTE_EXIT | libc::NOTE_EXITSTATUS;
+        let n = unsafe { libc::kevent(kq.as_raw_fd(), &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        // 同じ PID の別のプロセスを見張っていないか、付けたあとで確かめる
+        (n == 0 && process_start(pid) == Some(start)).then_some(ExitWatch(kq))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn new(_: u32, _: u64) -> Option<ExitWatch> {
+        None
+    }
+
+    /// いなくなったプロセスの終わり方
+    #[cfg(target_os = "macos")]
+    pub(crate) fn status(&self) -> Option<std::process::ExitStatus> {
+        use std::os::{fd::AsRawFd, unix::process::ExitStatusExt};
+        let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
+        let wait = libc::timespec { tv_sec: 0, tv_nsec: 100_000_000 };
+        let n = unsafe { libc::kevent(self.0.as_raw_fd(), std::ptr::null(), 0, &mut ev, 1, &wait) };
+        let known = n == 1 && ev.flags & libc::EV_ERROR == 0 && ev.fflags & libc::NOTE_EXITSTATUS != 0;
+        known.then(|| std::process::ExitStatus::from_raw(ev.data as i32))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn status(&self) -> Option<std::process::ExitStatus> {
+        None
+    }
+}
+
 /// プロセスグループ `pgid` に、動いているものが残っているか(回収を待つだけのものは数えない)
 #[cfg(target_os = "macos")]
 pub(crate) fn group_alive(pgid: u32) -> bool {

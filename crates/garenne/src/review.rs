@@ -401,6 +401,38 @@ impl Reviewer {
     }
 }
 
+/// 使ったトークンの数を読む。Claude は標準出力 `out` の JSON に、Codex は標準エラー `log` の終わりに出す
+pub(crate) fn usage(agent: Agent, out: &[u8], log: &[u8]) -> Option<crate::flow::Usage> {
+    match agent {
+        Agent::Claude => {
+            let v: serde_json::Value = serde_json::from_slice(out).ok()?;
+            let last = match &v {
+                serde_json::Value::Array(all) => all.iter().rev().find(|m| m["type"] == "result")?,
+                v => v,
+            };
+            let of = |k: &str| last["usage"][k].as_u64();
+            let (input, output) = (of("input_tokens"), of("output_tokens"));
+            let (cache_write, cache_read) = (of("cache_creation_input_tokens"), of("cache_read_input_tokens"));
+            let all = [input, output, cache_write, cache_read];
+            let total = all.iter().flatten().sum();
+            all.iter().any(Option::is_some).then_some(crate::flow::Usage {
+                total,
+                input,
+                cache_write,
+                cache_read,
+                output,
+            })
+        }
+        Agent::Codex => {
+            let text = String::from_utf8_lossy(log);
+            let mut lines = text.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+            let number = lines.next()?.replace(',', "");
+            (lines.next()? == "tokens used").then_some(())?;
+            Some(crate::flow::Usage { total: number.parse().ok()?, ..Default::default() })
+        }
+    }
+}
+
 /// 非対話で流したエージェントの標準出力から、スキーマどおりの答えを読む。エラーに答えの中身は出さない
 pub(crate) fn structured<T: serde::de::DeserializeOwned>(agent: Agent, out: &[u8]) -> Result<T> {
     #[derive(Deserialize)]
@@ -444,6 +476,18 @@ impl Finding {
 mod tests {
     use super::*;
     use crate::policy::{Layer, parse};
+
+    #[test]
+    fn the_tokens_used_are_read_when_they_are_there() {
+        let json = r#"{"type":"result","usage":{"input_tokens":3,"cache_creation_input_tokens":20,"cache_read_input_tokens":100,"output_tokens":7}}"#;
+        let u = usage(Agent::Claude, json.as_bytes(), b"").unwrap();
+        assert_eq!((u.total, u.input, u.cache_read), (130, Some(3), Some(100)));
+        assert_eq!(usage(Agent::Claude, format!("[{{}},{json}]").as_bytes(), b""), Some(u));
+        assert_eq!(usage(Agent::Claude, b"{\"type\":\"result\"}", b""), None);
+        let u = usage(Agent::Codex, b"{}", b"codex\nok\ntokens used\n12,345\n").unwrap();
+        assert_eq!((u.total, u.input), (12345, None));
+        assert_eq!(usage(Agent::Codex, b"{}", b"warning\n"), None);
+    }
 
     fn policy(repo: &str) -> Policy {
         Policy::new(Vec::new(), parse(repo, Layer::Repo).unwrap())
