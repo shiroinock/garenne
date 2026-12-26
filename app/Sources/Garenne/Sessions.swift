@@ -4,7 +4,7 @@ import SwiftUI
 // SessionView・Notice などの型は、画面用の口の Schema から書き出したもの(ScreenProtocol.swift)
 
 extension SessionView: Identifiable {
-    var unread: UInt64 { status.map { $0.arrived - $0.read } ?? 0 }
+    var unread: UInt64 { status.map { $0.arrived - $0.read - ($0.given ?? 0) } ?? 0 }
     var held: Bool { status?.held ?? false }
     var isStopped: Bool { stopped ?? false }
     var isPane: Bool { pane ?? false }
