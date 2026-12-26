@@ -5,6 +5,7 @@ mod flows;
 mod harness;
 mod inbox;
 mod lifecycle;
+mod policy;
 mod roles;
 mod sessions;
 mod tasks;
