@@ -294,7 +294,7 @@ final class SessionsModel: ObservableObject {
     /// (持ち手に二重につながないように)
     func show(_ s: SessionView) {
         if s.isPane {
-            if !Workspace.shared.showShell(pty: s.pty) { error = "\(name(of: s.id)) のシェルのペインはもう閉じている" }
+            if !Workspace.shared.showShell(pty: s.pty) { error = "\(fullName(of: s.id)) のシェルのペインはもう閉じている" }
         } else {
             Workspace.shared.open(.session(s.id))
         }
@@ -423,7 +423,8 @@ extension SessionsModel {
     /// そのセッションの名前。同じタスクの中か、タスクの外どうしで同じ名前のものが並ぶときは、作業フォルダの名前も、それも
     /// 同じなら立てた時刻も添える
     func name(of id: String) -> String {
-        guard let s = sessions.first(where: { $0.id == id }) else {
+        // 終わって一覧から外れたもの(知らせの送り手など)も、本体の記録が残っているあいだは、役まで分かる
+        guard let s = sessions.first(where: { $0.id == id }) ?? all.first(where: { $0.id == id }) else {
             // 一覧に無い(知らせの送り手など)。本体が決めた ID は、頭がエージェントの名前。ほかは、人が決めた ID なのでそのまま出す
             if id == "human" { return "人" }
             if id.hasPrefix("garenne:") { return "garenne" }
@@ -434,8 +435,13 @@ extension SessionsModel {
         guard !same.isEmpty else { return s.name }
         let folder = (s.cwd as NSString).lastPathComponent
         let twins = same.contains { ($0.cwd as NSString).lastPathComponent == folder }
-        let started = Date(timeIntervalSince1970: Double(s.startedMs) / 1000).formatted(date: .numeric, time: .shortened)
+        let started = Date(timeIntervalSince1970: Double(s.startedMs) / 1000).formatted(date: .numeric, time: .standard)
         return "\(s.name)(\(folder)\(twins ? "、\(started) に開始" : ""))"
+    }
+
+    /// タスクの題も添えた名前(どのタスクのものかが、まわりから分からないところで使う)
+    func fullName(of id: String) -> String {
+        name(of: id) + (openTask(of: id).map { "「\($0.title)」" } ?? "")
     }
 
     /// そのセッションの入っている、開いているタスク
@@ -581,7 +587,7 @@ struct NoticeBanner: View {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(notices) { n in
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("#\(n.seq) \(model.name(of: n.from))\(model.openTask(of: n.from).map { "「\($0.title)」" } ?? "") から(\(n.kind.rawValue))").font(.caption).foregroundStyle(.secondary)
+                                    Text("#\(n.seq) \(model.fullName(of: n.from)) から(\(n.kind.rawValue))").font(.caption).foregroundStyle(.secondary)
                                         .help(n.from)
                                     Text(n.body).font(.callout).textSelection(.enabled)
                                 }

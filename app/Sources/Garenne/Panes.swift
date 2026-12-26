@@ -670,7 +670,7 @@ struct PaneView: View {
                     let s = model.sessions.first { $0.id == id }
                     VStack(spacing: 6) {
                         // 一覧に載るまでは、つながずに待つ(立てた直後に終わったものに、つないでしまわないように)
-                        Text(s == nil ? "\(model.name(of: id)) が立つのを待っている" : "\(model.name(of: id)) は動いていない(\(s?.state ?? "-"))").font(.headline)
+                        Text(s == nil ? "\(model.fullName(of: id)) が立つのを待っている" : "\(model.fullName(of: id)) は動いていない(\(s?.state ?? "-"))").font(.headline)
                             .help(id)
                         Text(s == nil
                             ? "一覧に現れなければ、もう無いセッション。⌘W でペインを閉じる"
