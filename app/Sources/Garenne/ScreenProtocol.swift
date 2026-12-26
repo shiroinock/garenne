@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 7
+let screenRevision: UInt32 = 8
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -120,6 +120,40 @@ struct PrsView: Codable, Equatable, Sendable {
     var total: UInt32
 }
 
+/// 人に見せる知らせ。送り手が一覧から外れたあとも誰からかが分かるように、本体の記録から添える
+struct RecentNotice: Codable, Equatable, Sendable {
+    /// 届いた時刻(UNIX のミリ秒)
+    var atMs: UInt64
+    var body: String
+    /// 送り手の作業フォルダ
+    var cwd: String?
+    /// 送り手のセッションの ID。人なら "human"
+    var from: String
+    var kind: Kind
+    /// 宛て先が読んだ(中身を渡し終えたものも)
+    var read: Bool
+    /// 送り手の役(終わって外れたなら、外れた役)
+    var role: Role?
+    /// 宛て先ごとの通し番号(0 から)
+    var seq: UInt64
+    /// 送り手のタスクと、その題(終わったタスクも)
+    var task: String?
+    var title: String?
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case body
+        case cwd
+        case from
+        case kind
+        case read
+        case role
+        case seq
+        case task
+        case title
+    }
+}
+
 struct Reply: Codable, Equatable, Sendable {
     /// describe の答え
     var describe: Describe?
@@ -128,6 +162,8 @@ struct Reply: Codable, Equatable, Sendable {
     /// peek の答え
     var notices: [Notice]?
     var ok: Bool
+    /// recent の答え(新しいものから)
+    var recent: [RecentNotice]?
     /// start の答え:付けた役
     var role: Role?
     /// start の答え:立てたセッションの ID
@@ -219,6 +255,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case setRole(ScreenRequestSetRole)
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
     case peek(ScreenRequestPeek)
+    /// `session` 宛ての最近の知らせを、済んだものも含めて、新しいものから `limit` 件まで返す(本文が長ければ、それより
+    /// 少ないことがある)。済んだことにはしない
+    case recent(ScreenRequestRecent)
     /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)か、聞いたセッションに知らせる
     case answer(ScreenRequestAnswer)
 
@@ -233,6 +272,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "stop": self = .stop(try ScreenRequestStop(from: decoder))
         case "set_role": self = .setRole(try ScreenRequestSetRole(from: decoder))
         case "peek": self = .peek(try ScreenRequestPeek(from: decoder))
+        case "recent": self = .recent(try ScreenRequestRecent(from: decoder))
         case "answer": self = .answer(try ScreenRequestAnswer(from: decoder))
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("op"), in: c, debugDescription: "知らない op: \(tag)")
@@ -260,6 +300,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .peek(let v):
             try c.encode("peek", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .recent(let v):
+            try c.encode("recent", forKey: TagKey("op"))
             try v.encode(to: encoder)
         case .answer(let v):
             try c.encode("answer", forKey: TagKey("op"))
@@ -314,6 +357,13 @@ struct ScreenRequestSetRole: Codable, Equatable, Sendable {
 
 /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
 struct ScreenRequestPeek: Codable, Equatable, Sendable {
+    var session: String
+}
+
+/// `session` 宛ての最近の知らせを、済んだものも含めて、新しいものから `limit` 件まで返す(本文が長ければ、それより
+/// 少ないことがある)。済んだことにはしない
+struct ScreenRequestRecent: Codable, Equatable, Sendable {
+    var limit: UInt32
     var session: String
 }
 

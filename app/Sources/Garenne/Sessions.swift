@@ -164,6 +164,7 @@ final class SessionsModel: ObservableObject {
         settleDrafts()
         show()
         loadNotices()
+        InboxState.shared.sync(all) { [screen] in try await screen.ask($0) }
     }
 
     private func show() {
@@ -198,6 +199,7 @@ final class SessionsModel: ObservableObject {
             fallback = nil
             // 最初の一覧は、つながったと決まる前に届くことがあるので、ここでも読む
             loadNotices()
+            if !all.isEmpty { InboxState.shared.sync(all) { [screen] in try await screen.ask($0) } }
         }
     }
 

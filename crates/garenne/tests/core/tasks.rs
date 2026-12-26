@@ -573,9 +573,22 @@ fn the_screen_gets_which_session_works_on_which_task() {
     );
     assert_eq!((&got[1]["id"], &got[1]["parent"]), (&b.as_str().into(), &got[0]["id"]));
     assert!(got[1]["flow"].is_null() && got[1]["sessions"][0] == got[1]["lead"], "{got:?}");
+    // 窓口への知らせには、送り手の役とタスクの題が付く(終わったあとも)
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let child = got[1]["lead"].as_str().unwrap().to_string();
+    ok(&l.cli_as(Some(&child), &["notify", "--to", &desk, "--kind", "report", "できた"]));
+    let recent = |s: &mut Screen| {
+        let r = s.ask(serde_json::json!({"op": "recent", "session": desk, "limit": 10}));
+        let all = r["recent"].as_array().unwrap_or_else(|| panic!("{r}")).clone();
+        let n = all.iter().find(|n| n["body"] == "できた").unwrap().clone();
+        (n["role"].clone(), n["title"].clone(), n["task"].clone())
+    };
+    let want = ("lead".into(), "子".into(), b.as_str().into());
+    assert_eq!(recent(&mut s), want);
     // 終わっても、セッションが一覧に残っているあいだは、終わったものとして届く
     ok(&l.cli(&["task", "done", &b]));
     ok(&l.cli(&["task", "clean", &b]));
     let got = s.until("tasks", "終わった", |t| t.len() == 2 && t[1]["closed"] == true);
     assert_eq!(got[1]["id"], b.as_str());
+    assert_eq!(recent(&mut s), want);
 }
