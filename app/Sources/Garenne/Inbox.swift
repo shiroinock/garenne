@@ -95,12 +95,14 @@ final class InboxState: ObservableObject {
             toast = nil
             toastFrom = nil
         }
+        let first = status?.session != id
         status = st
         // 初めて見る窓口は、窓口が読んだところまでを、見たものとする
         if saved.seen[id] == nil {
             saved.seen[id] = st.read
             save()
         }
+        if first { freshFrom = saved.seen[id] ?? 0 }
         count()
         retry?.cancel()
         retry = nil
@@ -162,14 +164,16 @@ final class InboxState: ObservableObject {
         isOpen = open
         if open {
             toast = nil
-            look()
+            freshFrom = status.flatMap { saved.seen[$0.session] } ?? 0
+            markSeen()
         }
     }
 
     /// 人が見た:ここまでに届いていたものは見たものとし、「新しい」の印は、前に見たところから後ろに付ける
     func look() {
-        guard isOpen else { return }
-        freshFrom = status.flatMap { saved.seen[$0.session] } ?? 0
+        // 新しいものが無ければ、印はそのまま(ほかのアプリに移って戻っただけで消さない)
+        guard isOpen, let status, let n = items.first, n.seq >= saved.seen[status.session] ?? 0 else { return }
+        freshFrom = saved.seen[status.session] ?? 0
         markSeen()
     }
 }

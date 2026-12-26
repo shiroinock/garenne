@@ -31,6 +31,7 @@ final class SwitcherState: ObservableObject {
     func open() {
         guard !isOpen else { return }
         OverviewState.shared.close()
+        SidebarState.shared.yield()
         isOpen = true
         Self.releaseKeys()
     }
@@ -38,7 +39,7 @@ final class SwitcherState: ObservableObject {
     /// ペインを閉じる命令:ワークスペースの一覧が開いているか、サイドバーがキーを持っているあいだは、そちらだけを閉じる(後ろのペインの
     /// シェルを止めないように)
     static func closeOr(_ f: () -> Void) {
-        if OverviewState.shared.isOpen { OverviewState.shared.close() } else if !shared.isOpen, SidebarState.shared.hasKeys { SidebarState.shared.close() }
+        if OverviewState.shared.isOpen { OverviewState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
         else { command(f) }
     }
 

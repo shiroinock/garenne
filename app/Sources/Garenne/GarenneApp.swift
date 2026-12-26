@@ -128,7 +128,7 @@ struct MainView: View {
             .inspector(isPresented: Binding(get: { side.isOpen && !side.overlaid }, set: { if !$0, !side.overlaid { side.close() } })) {
                 SidebarPanel(model: model)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { side.measured($0) }
-                    .inspectorColumnWidth(min: SidebarState.minWidth, ideal: side.ideal, max: SidebarState.maxWidth)
+                    .inspectorColumnWidth(min: SidebarState.minWidth, ideal: side.ideal, max: side.widest)
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { side.windowWidth = $0 }
             // タスクの題を出すあいだは、窓の題(ターミナルの題)を出さない

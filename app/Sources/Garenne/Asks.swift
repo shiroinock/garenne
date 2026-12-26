@@ -178,8 +178,7 @@ struct AskCard: View {
     }
 }
 
-/// 答えに添える文の欄。長ければ折り返して伸びる。TextField(NSTextField)だと、一覧に欄がいくつも並んだとき、macOS が
-/// ログインの欄と取り違えて、自動入力の候補の窓を重ねるので、NSTextView の TextEditor にする
+/// 答えに添える文の欄。長ければ折り返して伸びる
 struct AskField: View {
     let prompt: String
     @Binding var text: String
@@ -196,24 +195,8 @@ struct AskField: View {
 
     var body: some View {
         // 1行のものなので、改行やタブ(貼ったものも)は空白にする(本体は制御文字を断る)
-        TextEditor(text: Binding(get: { text }, set: { text = Self.oneLine($0) }))
-            // Tab(⇧Tab は U+0019)は、文字を入れずに次(前)の欄へ移る。組み立て中の文があれば、IME に任せる
-            .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")]) { press in
-                guard let w = NSApp.currentEvent?.window ?? NSApp.keyWindow, (w.firstResponder as? NSTextView)?.hasMarkedText() != true else { return .ignored }
-                if press.modifiers.contains(.shift) { w.selectPreviousKeyView(nil) } else { w.selectNextKeyView(nil) }
-                return .handled
-            }
-            .font(.body)
-            .scrollContentBackground(.hidden)
-            .scrollDisabled(true)
-            .fixedSize(horizontal: false, vertical: true)
-            .overlay(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text(prompt).foregroundStyle(.placeholder).padding(.leading, 5).allowsHitTesting(false)
-                }
-            }
-            .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+        TextField(prompt, text: Binding(get: { text }, set: { text = Self.oneLine($0) }), axis: .vertical)
+            .textFieldStyle(.roundedBorder)
             .accessibilityLabel(prompt)
     }
 }

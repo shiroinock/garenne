@@ -62,7 +62,7 @@ final class BoardState: ObservableObject {
     @Published var expanded: Set<String> = []
     @Published var showsClosed = false
 
-    @Published var adding = false { didSet { if adding { keepRepo() } else { SidebarState.shared.keepKeys() } } }
+    @Published var adding = false { didSet { if adding { keepRepo() } } }
     @Published var draft = TicketDraft()
     /// 取りやめてよいかを確かめているチケットの、確かめ始めたときの様子(そのあと担当が付くなどしたら、確かめ直す)
     @Published var cancelling: TicketView?
@@ -137,7 +137,8 @@ final class BoardState: ObservableObject {
     var canAdd: Bool { !draft.title.trimmingCharacters(in: .whitespaces).isEmpty && repo != nil && !busy.contains("add") }
 
     func add() {
-        guard canAdd, let repo else { return }
+        // ⌘⏎ は窓のどこで押しても届くので、ペインで打っているときのものは受けない
+        guard canAdd, let repo, SidebarState.shared.hasKeys else { return }
         let sent = draft
         let body = sent.body.trimmingCharacters(in: .whitespacesAndNewlines)
         send(.ticketAdd(ScreenRequestTicketAdd(body: body.isEmpty ? nil : body, priority: sent.priority, repo: repo, title: sent.title)), "add") { [self] in

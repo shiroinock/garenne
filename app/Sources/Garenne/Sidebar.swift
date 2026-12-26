@@ -15,10 +15,11 @@ final class SidebarState: ObservableObject {
     @Published private(set) var width: CGFloat
     /// 窓の幅(まだ分からなければ 0)
     @Published var windowWidth: CGFloat = 0
-    /// 増えるたびに、サイドバーがキーを受け直す
-    @Published private(set) var keyMoves = 0
-    /// サイドバーの広がり(キーの受け手が中にあるかを見る)
-    weak var area: SidebarArea.AreaView?
+    /// サイドバーの広がり(押されたか・受け手が中にあるかを見る)
+    private(set) weak var area: SidebarArea.AreaView?
+    /// サイドバーの中がキーを受けている。取り違えると ⌘W が後ろのシェルを止めるので、受け手が移るたびに決め直す
+    private(set) var hasKeys = false
+    private var responder: NSKeyValueObservation?
 
     static let minWidth: CGFloat = 300, maxWidth: CGFloat = 800
     /// 横に並べるときに、ペインに残す幅(窓の最小の幅と同じ)
@@ -39,14 +40,44 @@ final class SidebarState: ObservableObject {
         tell()
     }
 
+    /// 横に並べるときに、サイドバーに使える幅
+    private var room: CGFloat { windowWidth - 3 * PaneFrame.gap - Self.minPanes }
     /// 並べるとペインが狭くなりすぎるので、重ねて出すか
-    var overlaid: Bool { windowWidth > 0 && windowWidth - width - 3 * PaneFrame.gap < Self.minPanes }
+    var overlaid: Bool { windowWidth > 0 && room < Self.minWidth }
+    /// 横に並べるときの、いちばん広い幅と、いまの幅(覚えている幅が窓に対して広すぎれば、縮めて並べる)
+    var widest: CGFloat { windowWidth > 0 ? max(Self.minWidth, min(Self.maxWidth, room)) : Self.maxWidth }
+    var docked: CGFloat { min(width, widest) }
 
-    /// サイドバーの中が、キーを受けているか
-    var hasKeys: Bool {
-        guard isOpen, let area, let r = area.window?.firstResponder as? NSView, !(r is TerminalNSView), !(r is FocusSink.SinkView), !ViewerView.contains(r)
-        else { return false }
-        return r === area || area.convert(area.bounds, to: nil).contains(r.convert(NSPoint(x: r.bounds.midX, y: r.visibleRect.midY), to: nil))
+    func attach(_ v: SidebarArea.AreaView, _ w: NSWindow) {
+        area = v
+        responder = w.observe(\.firstResponder) { _, _ in
+            MainActor.assumeIsolated { SidebarState.shared.responderMoved() }
+        }
+        // 重ねて出すのと並べるのが替わって作り直されたときも、キーを持っていたなら持ち続ける
+        if hasKeys { w.makeFirstResponder(v) }
+    }
+
+    private func responderMoved() {
+        guard isOpen, let area, let w = area.window else { return hasKeys = false }
+        let r = w.firstResponder
+        // 受けていた欄が消えた(窓そのものが受け手になった)か、Tab で外に出たら、サイドバーが受け直す
+        let lost = r == nil || r === w
+        let tabbed = NSApp.currentEvent.map { $0.type == .keyDown && $0.keyCode == 48 } ?? false
+        if hasKeys, !SwitcherState.takesKeys, lost || (tabbed && !inside(r)) {
+            DispatchQueue.main.async { [self] in
+                guard isOpen, hasKeys, let area = self.area, let w = area.window, w.firstResponder === w || !inside(w.firstResponder) else { return }
+                w.makeFirstResponder(area)
+            }
+        } else {
+            hasKeys = inside(r)
+        }
+    }
+
+    private func inside(_ r: NSResponder?) -> Bool {
+        guard let area, let v = r as? NSView, !(v is TerminalNSView), !(v is FocusSink.SinkView), !ViewerView.contains(v) else { return false }
+        // 縦は見ない(欄は、スクロールで隠れていても受け手のまま)
+        let column = area.convert(area.bounds, to: nil), x = v.convert(NSPoint(x: v.bounds.midX, y: 0), to: nil).x
+        return v === area || (column.minX...column.maxX).contains(x)
     }
 
     /// そのタブを出す。もう出ていれば閉じる
@@ -57,9 +88,7 @@ final class SidebarState: ObservableObject {
         SwitcherState.shared.close()
         OverviewState.shared.close()
         guard !isOpen || tab != t else { return }
-        // 前のタブの欄にキーがあれば、消える前にサイドバーが受け直す
-        if hasKeys { keyMoves += 1 }
-        ideal = width
+        ideal = docked
         (isOpen, tab) = (true, t)
         changed("open")
     }
@@ -67,7 +96,7 @@ final class SidebarState: ObservableObject {
     func close() {
         guard isOpen else { return }
         let had = hasKeys
-        isOpen = false
+        (isOpen, hasKeys) = (false, false)
         changed("close")
         // ペインで打っている途中なら、受け手はそのまま
         if had { Workspace.shared.refocus() }
@@ -93,7 +122,7 @@ final class SidebarState: ObservableObject {
                 try? await Task.sleep(nanoseconds: 150_000_000)
             } while before != latest || NSEvent.pressedMouseButtons & 1 != 0
             settling = nil
-            if isOpen, !overlaid, latest >= Self.minWidth, latest != width { resize(latest) }
+            if isOpen, !overlaid, latest >= Self.minWidth, latest != docked { resize(latest) }
         }
     }
 
@@ -103,10 +132,7 @@ final class SidebarState: ObservableObject {
     }
 
     /// ペインに使う幅
-    var panes: CGFloat { isOpen && !overlaid ? windowWidth - width - 1 : windowWidth }
-
-    /// 欄が消えたあとも、サイドバーがキーを持っていたなら持ち続ける
-    func keepKeys() { if hasKeys { keyMoves += 1 } }
+    var panes: CGFloat { isOpen && !overlaid ? windowWidth - docked - 1 : windowWidth }
 
     private func changed(_ what: String) {
         tell()
@@ -194,7 +220,7 @@ struct SidebarPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(SidebarArea(moves: state.keyMoves))
+        .background(SidebarArea())
         // 重ねて出したとき、隙間を押しても、後ろのペインに届かないように
         .contentShape(Rectangle())
         .onTapGesture {}
@@ -211,22 +237,10 @@ struct SidebarPanel: View {
 
 /// サイドバーの広がりと、キーの受け手。押されたらキーを受け、esc で閉じる(押されるまでは、ペインのキーを奪わない)
 struct SidebarArea: NSViewRepresentable {
-    let moves: Int
-
-    func makeNSView(context: Context) -> AreaView {
-        let v = AreaView()
-        v.moves = moves
-        return v
-    }
-
-    func updateNSView(_ v: AreaView, context: Context) {
-        guard v.moves != moves else { return }
-        v.moves = moves
-        v.window?.makeFirstResponder(v)
-    }
+    func makeNSView(context: Context) -> AreaView { AreaView() }
+    func updateNSView(_ v: AreaView, context: Context) {}
 
     final class AreaView: NSView {
-        var moves = 0
         private var monitor: Any?
 
         override var acceptsFirstResponder: Bool { true }
@@ -235,8 +249,8 @@ struct SidebarArea: NSViewRepresentable {
             super.viewDidMoveToWindow()
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
-            guard window != nil else { return }
-            SidebarState.shared.area = self
+            guard let window else { return }
+            SidebarState.shared.attach(self, window)
             // 押した先(ボタンや選べる文)がどれでも、先に受け手になる。欄なら、このあと欄が受け直す
             monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
                 MainActor.assumeIsolated {
@@ -337,12 +351,22 @@ extension SelfTest {
             step(0.55) { mouse(.leftMouseUp, x - 80, 400) }
         }
         step(12) { check("dragged", resized == 1 && st.width == 500); shot("5-dragged") }
+        // 書いていた欄が消えても、Tab で外に出ても、サイドバーがキーを持ち続ける(⌘W で後ろのシェルを止めない)
+        step(12.1) { st.open(.board); BoardState.shared.tab = .tickets; BoardState.shared.adding = true }
+        step(12.2) {
+            func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
+            if let w = window(), let f = w.contentView.flatMap(field) { w.makeFirstResponder(f) } else { log("SELFTEST BAD no-field") }
+        }
+        step(12.3) { check("field", st.hasKeys); BoardState.shared.adding = false }
+        step(12.45) { check("field-gone", st.hasKeys && window()?.firstResponder === st.area) }
+        step(12.5) { ws.refocus() }
         // 覆う画面を開いて閉じても、サイドバーは残る
         step(12.6) { SwitcherState.shared.open() }
         step(13) { check("switcher", st.isOpen && SwitcherState.shared.isOpen); shot("6-switcher"); SwitcherState.shared.close() }
         step(13.5) { check("back", st.isOpen && window()?.firstResponder is TerminalNSView); ws.split(.horizontal) }
         step(14.5) { shot("7-split") }
-        step(15) { window()?.setFrame(NSRect(x: 60, y: 120, width: 700, height: 600), display: true) }
+        step(14.8) { st.close() }
+        step(15) { window()?.setFrame(NSRect(x: 60, y: 120, width: 700, height: 600), display: true); st.open(.waiting) }
         step(15.8) { check("narrow", st.overlaid); shot("8-narrow") }
         step(16.4) { key("i", 34, [.command, .shift]) }
         step(16.8) { key("i", 34, [.command, .shift]) }

@@ -1672,7 +1672,7 @@ extension SelfTest {
             // 欄で Tab を押しても、文字は入らず、次の欄へ移る
             @MainActor func tab() {
                 // アプリが手前に無いことがあるので、keyWindow でなく見えている窓に、入力の列を通して送る
-                func field(_ v: NSView) -> NSTextView? { (v as? NSTextView).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
+                func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
                 guard let w = NSApp.windows.first(where: \.isVisible), let f = w.contentView.flatMap(field) else { return log("SELFTEST BAD no-field") }
                 w.makeFirstResponder(f)
                 let before = w.firstResponder
