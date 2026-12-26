@@ -120,12 +120,21 @@ pub async fn ensure_server_with(path: &Path, exe: &Path) -> Result<()> {
     }
     let mut child = cmd.spawn().context("持ち手を立てられない")?;
     // 持ち手が先に終わったら(別の持ち手が立っていたなど)、ゾンビにしないよう待つ
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    for _ in 0..50 {
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let ended = ended.clone();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+    }
+    // Mac が混んでいると、立ち上がるだけで何秒もかかるので、30 秒まで待つ。もう終わっていれば、長くは待たない
+    for i in 0..300 {
         if UnixStream::connect(path).await.is_ok() {
             return Ok(());
+        }
+        if i >= 50 && ended.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

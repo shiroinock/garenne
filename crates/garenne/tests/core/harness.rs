@@ -239,6 +239,8 @@ impl Launcher {
         if codex_queue {
             cmd.env("GARENNE_CODEX_BIN", fake_codex(&dir));
         }
+        // 混んでいるときに、振りの CLI の答えを待ちきれずに落ちないように
+        cmd.env("GARENNE_AUTH_TIMEOUT_MS", "60000");
         cmd.envs(env.iter().copied());
         core.child = Self::serve(cmd, &dir);
         wait_sock(&core.sock());
@@ -295,6 +297,7 @@ impl Launcher {
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("PATH", path)
+            .env("GARENNE_AUTH_TIMEOUT_MS", "60000")
             .env("ANTHROPIC_API_KEY", "sk-should-not-pass")
             .stdin(Stdio::null())
             .output()
