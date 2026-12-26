@@ -15,6 +15,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast;
 
 mod adopt;
+mod board;
 mod cleanup;
 mod codex_queue;
 mod deliver;
@@ -35,6 +36,7 @@ mod wake;
 mod watch;
 
 use adopt::*;
+use board::*;
 use cleanup::*;
 use codex_queue::*;
 use deliver::*;
@@ -519,11 +521,11 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
             return send(&mut wr, &res).await;
         }
         Op::Ticket { act } => {
-            let res = ticket_op(&core, act, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            let res = ticket_op(&core, act, req.from, false).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
         Op::Routine { act } => {
-            let res = routine_op(&core, act, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            let res = routine_op(&core, act, req.from, false).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
         // 持ち手とのやりとりがあるので、ここで待つ

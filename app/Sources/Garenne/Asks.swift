@@ -35,7 +35,7 @@ final class WaitingState: ObservableObject {
     /// ペインを閉じる命令:一覧を開いているあいだは、一覧だけを閉じる(後ろのペインのシェルを止めないように)
     static func closeOr(_ f: () -> Void) {
         if shared.isOpen { shared.isOpen = false } else if OverviewState.shared.isOpen { OverviewState.shared.close() }
-        else if InboxState.shared.isOpen { InboxState.shared.close() } else { f() }
+        else if InboxState.shared.isOpen { InboxState.shared.close() } else if BoardState.shared.isOpen { BoardState.shared.close() } else { f() }
     }
 }
 

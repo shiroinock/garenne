@@ -168,6 +168,7 @@ final class SessionsModel: ObservableObject {
         show()
         loadNotices()
         InboxState.shared.sync(all) { [screen] in try await screen.ask($0) }
+        BoardState.shared.sync(snap.board) { [screen] in try await screen.ask($0, timeout: $1) }
     }
 
     private func show() {

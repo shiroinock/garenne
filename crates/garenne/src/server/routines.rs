@@ -14,7 +14,9 @@ async fn with_routines<T: Send + 'static>(
 
 async fn record(core: &Arc<Core>, name: &str, ev: Event) -> Result<()> {
     let name = name.to_string();
-    with_routines(core, move |r| r.record(&name, now(), ev)).await
+    let res = with_routines(core, move |r| r.record(&name, now(), ev)).await;
+    core.touch();
+    res
 }
 
 /// 時刻を見続ける。週が変わったら、その週の数字も残す(`crate::stats`)。長く眠らず、短い間で見直す(Mac が寝ていたら、起きてすぐ気付くように)
@@ -78,7 +80,8 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
 
 /// オンにしたときと中身が変わったものを、オフに戻す
 async fn turn_off_changed(core: &Arc<Core>) -> Result<()> {
-    with_routines(core, |r| {
+    let core2 = core.clone();
+    with_routines(core, move |r| {
         let on: Vec<(String, Config)> =
             r.known().iter().filter_map(|(n, k)| Some((n.clone(), k.on.clone()?))).collect();
         for (name, was) in on {
@@ -87,7 +90,8 @@ async fn turn_off_changed(core: &Arc<Core>) -> Result<()> {
                 Ok(_) => "設定の中身が、オンにしたときから変わった".into(),
                 Err(e) => format!("{e:#}"),
             };
-            r.record(&name, now(), Event::Off { why: Some(why) })?;
+            r.record(&name, now(), Event::Off { why: Some(why), screen: false })?;
+            core2.touch();
         }
         Ok(())
     })
@@ -98,7 +102,7 @@ async fn turn_off_changed(core: &Arc<Core>) -> Result<()> {
 async fn tell_off(core: &Arc<Core>, name: &str, why: &str) -> Result<()> {
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return Ok(()) };
     let body = format!(
-        "routine {name} をオフに戻した:{why}。\nもう一度動かすなら、人が中身を確かめて、ターミナルで `garenne routine on {name}` を打つ\
+        "routine {name} をオフに戻した:{why}。\nもう一度動かすなら、人が中身を確かめて、画面の「チケットと routine」(⌘⇧T)でオンにするか、ターミナルで `garenne routine on {name}` を打つ\
          (セッションの中からはオンにできない)。"
     );
     core_notify_as(core, crate::TASK_SENDER, desk, crate::proto::Kind::Info, body, None).await?;
@@ -128,6 +132,7 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, by_hand: bool) -
         priority: Default::default(),
         after: Vec::new(),
         by: Some(crate::TASK_SENDER.into()),
+        screen: false,
         routine: Some(name.into()),
         state: State::Todo,
         created_ms: 0,
@@ -145,7 +150,13 @@ async fn repo_of(c: &Config) -> Result<String> {
     Ok(repo.top.to_string_lossy().into_owned())
 }
 
-pub(super) async fn routine_op(core: &Arc<Core>, act: RoutineAct, from: Option<String>) -> Result<Response> {
+/// `screen` は、画面からの頼みか
+pub(super) async fn routine_op(
+    core: &Arc<Core>,
+    act: RoutineAct,
+    from: Option<String>,
+    screen: bool,
+) -> Result<Response> {
     let _one = core.giving.lock().await;
     let who = caller(core, &from).await?;
     turn_off_changed(core).await?;
@@ -156,15 +167,18 @@ pub(super) async fn routine_op(core: &Arc<Core>, act: RoutineAct, from: Option<S
     let mut tickets = None;
     let only = match act {
         RoutineAct::List => None,
-        RoutineAct::On { name } => {
+        RoutineAct::On { name, seen } => {
             access::routine_by_human(&who, "routine をオンにする")?;
             let config = load(&name).await??;
+            if seen.is_some_and(|s| s != config) {
+                bail!("routine {name} の中身が、見せたものから変わった。もう一度中身を確かめてからオンにする");
+            }
             repo_of(&config).await?;
             let n = name.clone();
             if with_routines(core, move |r| Ok(r.get(&n).on.is_some())).await? {
                 bail!("routine {name} は、もうオン");
             }
-            record(core, &name, Event::On { config }).await?;
+            record(core, &name, Event::On { config, screen }).await?;
             Some(name)
         }
         RoutineAct::Off { name } => {
@@ -173,7 +187,7 @@ pub(super) async fn routine_op(core: &Arc<Core>, act: RoutineAct, from: Option<S
             if with_routines(core, move |r| Ok(r.get(&n).on.is_none())).await? {
                 bail!("routine {name} は、オンになっていない");
             }
-            record(core, &name, Event::Off { why: None }).await?;
+            record(core, &name, Event::Off { why: None, screen }).await?;
             Some(name)
         }
         RoutineAct::Run { name } => {
@@ -188,12 +202,12 @@ pub(super) async fn routine_op(core: &Arc<Core>, act: RoutineAct, from: Option<S
             Some(name)
         }
     };
-    let mut routines = views(core).await?;
+    let mut routines = routine_views(core).await?;
     routines.retain(|r| only.as_ref().is_none_or(|n| r.name == *n));
     Ok(Response { ok: true, tickets, routines: Some(routines), ..Default::default() })
 }
 
-async fn views(core: &Arc<Core>) -> Result<Vec<RoutineView>> {
+pub(super) async fn routine_views(core: &Arc<Core>) -> Result<Vec<RoutineView>> {
     let mut out = Vec::new();
     for name in tokio::task::spawn_blocking(names).await?? {
         let n = name.clone();

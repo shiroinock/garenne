@@ -29,11 +29,23 @@ scripts/verify.sh app <置き場> asks 16
 |---|---|---|
 | `switcher` | 切り替えの画面(⌘P) | `SELFTEST done`。`SELFTEST BAD` が無く、`desk` の行の `focused` が窓口の ID |
 | `asks` | 人が決める質問への答え | `SELFTEST answered`。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出る |
+| `board` | チケットと routine の一覧(⌘⇧T) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、秒は 32 |
 | `1` | ペインを分けて閉じる・ワークスペース | `SELFTEST space2-gone`(秒は 17) |
 | `detach` | デタッチして戻す | コードの `detach()` を見る |
 | `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |
 
 `keys` は届いた文字を、`detach` は切り替えの試し(`switcher`)のあとに流したときの結果を、当てにしない(届いた文字は残らず、画面の並びは前の試しから残る)。
+
+### チケットと routine を用意する
+
+候補が1つと、オフの routine が1つ要る(本体の手順の「止まったワークフローを作る」で作った `$G/repo` を使う)。
+
+```sh
+s=$($GARENNE_BIN start claude --role implement --cwd "$G/work" hi)
+GARENNE_SESSION_ID=$s $GARENNE_BIN ticket add 試しの候補 --cwd "$G/repo" --body 説明
+mkdir -p "$G/config/garenne/routines"
+printf 'title = "手入れ"\ngoal = "直す"\nwhen = "FREQ=WEEKLY;BYDAY=SA;BYHOUR=10"\nrepo = "%s"\n' "$G/repo" > "$G/config/garenne/routines/care.toml"
+```
 
 ## 3. 確かめる
 

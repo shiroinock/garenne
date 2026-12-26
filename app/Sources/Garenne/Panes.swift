@@ -1002,6 +1002,10 @@ enum SelfTest {
             inbox()
             return
         }
+        if mode == "board" {
+            board()
+            return
+        }
         if mode == "tiles" {
             tiles()
             return

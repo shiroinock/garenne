@@ -20,7 +20,7 @@ pub enum RoutineCmd {
 pub async fn run(sock: &Path, json: bool, cmd: Option<RoutineCmd>) -> Result<()> {
     let act = match &cmd {
         None => RoutineAct::List,
-        Some(RoutineCmd::On { name }) => RoutineAct::On { name: name.clone() },
+        Some(RoutineCmd::On { name }) => RoutineAct::On { name: name.clone(), seen: None },
         Some(RoutineCmd::Off { name }) => RoutineAct::Off { name: name.clone() },
         Some(RoutineCmd::Run { name }) => RoutineAct::Run { name: name.clone() },
     };

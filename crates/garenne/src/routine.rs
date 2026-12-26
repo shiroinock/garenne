@@ -5,6 +5,7 @@
 
 use crate::store::{append_json, read_repaired};
 use anyhow::{Context, Result, bail};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,14 +13,16 @@ use std::path::{Path, PathBuf};
 const LINE_VERSION: u32 = 1;
 
 /// 頼む中身
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(rename = "RoutineConfig")]
 pub struct Config {
     /// チケットの題
     pub title: String,
     /// どうなっていてほしいか(チケットの説明になる)
     pub goal: String,
     /// いつ(rrule のうち、毎日と曜日だけ)
+    #[schemars(with = "String")]
     pub when: When,
     /// 手元のリポジトリの場所(絶対パスか `~/`)
     pub repo: String,
@@ -150,9 +153,18 @@ pub fn time_label(ms: u64) -> String {
 #[serde(tag = "act", rename_all = "snake_case")]
 pub enum RoutineAct {
     List,
-    On { name: String },
-    Off { name: String },
-    Run { name: String },
+    On {
+        name: String,
+        /// 人が見て確かめた中身。今の中身と違えば断る(無ければ見ない)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<Config>,
+    },
+    Off {
+        name: String,
+    },
+    Run {
+        name: String,
+    },
 }
 
 /// 一覧の1つ
@@ -188,7 +200,7 @@ pub struct LastTicket {
     pub created_ms: u64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct Skipped {
     pub at_ms: u64,
     pub why: String,
@@ -207,11 +219,19 @@ struct Line {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Event {
     /// 人がオンにした(そのときの中身)
-    On { config: Config },
+    On {
+        config: Config,
+        /// 画面でオンにした
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        screen: bool,
+    },
     /// オフにした。`why` は、本体が戻したときの理由(窓口に知らせる)
     Off {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
+        /// 人が画面でオフにした
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        screen: bool,
     },
     /// 本体がオフに戻したことを、窓口に知らせた
     Told,
@@ -266,10 +286,10 @@ impl Routines {
     fn apply(&mut self, l: Line) {
         let k = self.known.entry(l.name).or_default();
         match l.ev {
-            Event::On { config } => {
+            Event::On { config, .. } => {
                 *k = Known { on: Some(config), since_ms: l.at_ms, skipped: k.skipped.take(), ..Default::default() }
             }
-            Event::Off { why } => {
+            Event::Off { why, .. } => {
                 k.on = None;
                 k.untold = why.is_some();
                 k.off_why = why;
@@ -417,7 +437,7 @@ mod tests {
         let mut r = Routines::load(&dir).unwrap();
         let w = when("FREQ=DAILY;BYHOUR=9").unwrap();
         let config = Config { title: "t".into(), goal: "g".into(), when: w.clone(), repo: "/r".into() };
-        r.record("a", T, Event::On { config: config.clone() }).unwrap();
+        r.record("a", T, Event::On { config: config.clone(), screen: false }).unwrap();
         assert_eq!(r.get("a").next_ms(), w.next_after(T));
         // 10 日止まっていたあとに1回書けば、次はその後の回
         let late = T + 240 * HOUR;
@@ -425,7 +445,7 @@ mod tests {
         r.record("a", late, Event::Wrote { ticket: "tk-1".into(), by_hand: false }).unwrap();
         assert_eq!(r.get("a").next_ms(), w.next_after(late));
         r.record("a", late + 1, Event::Skipped { why: "x".into() }).unwrap();
-        r.record("a", late + 2, Event::Off { why: Some("変わった".into()) }).unwrap();
+        r.record("a", late + 2, Event::Off { why: Some("変わった".into()), screen: false }).unwrap();
         let k = Routines::load(&dir).unwrap().get("a");
         assert_eq!((k.next_ms(), k.untold, k.off_why.as_deref()), (None, true, Some("変わった")));
         assert_eq!(k.skipped.unwrap().at_ms, late + 1);
