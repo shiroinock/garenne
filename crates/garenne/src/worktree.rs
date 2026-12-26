@@ -462,7 +462,11 @@ pub struct GhPr {
 pub fn gh_pr(dir: &Path, pr: &str) -> Result<GhPr> {
     use crate::task::PrState;
     if pr.is_empty() || pr.starts_with('-') || pr.chars().any(char::is_whitespace) {
-        bail!("PR の番号か URL でない: {:?}", without_login(pr));
+        // URL なら、ログインの情報が空白で切れて入っていることもあるので、書かれたものを出さない
+        if pr.contains("://") {
+            bail!("PR の URL に、空白などの使えない文字が入っている");
+        }
+        bail!("PR の番号か URL でない: {pr:?}");
     }
     let bin = std::env::var_os("GARENNE_GH").unwrap_or_else(|| "gh".into());
     let mut cmd = Command::new(bin);
@@ -503,22 +507,17 @@ pub fn check_same_repo(top: &Path, pr_url: &str) -> Result<()> {
     Ok(())
 }
 
-/// 文の中の URL から、ログインの情報(`https://名前:トークン@…` の `@` まで)を抜く。エラーや記録に出さないように
+/// 文の中の URL から、ログインの情報(`https://名前:トークン@…` の `@` まで)を抜く。エラーや記録に出さないように。
+/// トークンには `/` や引用符がそのまま入っていることもあるので、見分けずに、空白までのいちばん後ろの `@` まで抜く
+/// (道の中の `@` で抜きすぎても、エラーの文なので困らない)
 pub(crate) fn without_login(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(i) = rest.find("://") {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
-        // ホストのところまでに `@` があれば、最後の `@` までがログインの情報(引用符は、パスワードにも使える)
         let url = &tail[..tail.find(char::is_whitespace).unwrap_or(tail.len())];
-        let host = &url[..url.find(['/', '?', '#']).unwrap_or(url.len())];
-        // `名前:ab/cd@…` のように、パスワードに `/` などがそのまま入っていることもある(`:` のあとがポートの番号でない)
-        let end = match host.split_once(':') {
-            Some((_, p)) if !host.contains('@') && !p.bytes().all(|b| b.is_ascii_digit()) => url.len(),
-            _ => host.len(),
-        };
-        rest = tail[..end].rfind('@').map_or(tail, |at| &tail[at + 1..]);
+        rest = url.rfind('@').map_or(tail, |at| &tail[at + 1..]);
     }
     out + rest
 }
@@ -820,10 +819,12 @@ mod tests {
         for (url, want) in [
             ("https://me:gh@p_x@github.com/o/r.git", "https://github.com/o/r.git"),
             ("https://tok@github.com", "https://github.com"),
-            ("'ssh://git@h/o' https://h/a@b", "'ssh://h/o' https://h/a@b"),
+            ("'ssh://git@h/o' https://h/a", "'ssh://h/o' https://h/a"),
             ("git@github.com:o/r.git", "git@github.com:o/r.git"),
             ("https://me:ab/c?d#e@h/o/r は", "https://h/o/r は"),
-            ("https://h:8080/a@b", "https://h:8080/a@b"),
+            ("https://h:8080/a", "https://h:8080/a"),
+            ("https://me:p@ss/wd@h/o/r", "https://h/o/r"),
+            ("https://me:12/ab@h/o/r https://to/ken@h/o", "https://h/o/r https://h/o"),
             ("https://me:p'w\"x@h/o/r が無い", "https://h/o/r が無い"),
         ] {
             assert_eq!(without_login(url), want);
@@ -836,7 +837,7 @@ mod tests {
         ] {
             assert_eq!(owner_of(url).as_deref(), want, "{url}");
         }
-        for pr in ["https://me:tok@h/o/r/pull/5", "https://me:tok@h/o/r/pull/5 "] {
+        for pr in ["https://me:tok@h/o/r/pull/5", "https://me:tok@h/o/r/pull/5 ", "https://me:a tok@h/o/r/pull/5"] {
             let e = gh_pr(Path::new("/nonexistent"), pr).unwrap_err();
             assert!(!format!("{e:#}").contains("tok"), "{e:#}");
         }
