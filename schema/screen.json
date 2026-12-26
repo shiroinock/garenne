@@ -96,6 +96,59 @@
       ],
       "type": "object"
     },
+    "Board": {
+      "description": "チケットと routine の一覧",
+      "properties": {
+        "repos": {
+          "description": "チケットを書く先に選べるリポジトリ(最近使ったものから)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "routines": {
+          "items": {
+            "$ref": "#/$defs/RoutineCard"
+          },
+          "type": "array"
+        },
+        "tickets": {
+          "description": "済んでいないもの(優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)",
+          "items": {
+            "$ref": "#/$defs/TicketView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tickets",
+        "routines",
+        "repos"
+      ],
+      "type": "object"
+    },
+    "BoardMark": {
+      "description": "一覧に添える、チケットと routine の様子",
+      "properties": {
+        "candidates": {
+          "description": "人が選ぶのを待っている候補の数",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stamp": {
+          "description": "`board` の中身が変わると変わる印",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "candidates",
+        "stamp"
+      ],
+      "type": "object"
+    },
     "Choice": {
       "description": "選べること",
       "properties": {
@@ -224,6 +277,23 @@
         "question"
       ],
       "type": "string"
+    },
+    "MergedPr": {
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
     },
     "Notice": {
       "description": "届いた知らせ",
@@ -381,6 +451,17 @@
     },
     "Reply": {
       "properties": {
+        "board": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Board"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "board の答え"
+        },
         "describe": {
           "anyOf": [
             {
@@ -482,6 +563,149 @@
           "type": "string"
         }
       ]
+    },
+    "RoutineCard": {
+      "description": "人に見せる routine",
+      "properties": {
+        "config": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "頼む中身(読めなければ無し)"
+        },
+        "error": {
+          "description": "設定を読めない理由",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RoutineRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "前の回"
+        },
+        "name": {
+          "type": "string"
+        },
+        "next_ms": {
+          "description": "次に書く時刻(オンのときだけ)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "off_why": {
+          "description": "本体がオフに戻した理由",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "skipped": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Skipped"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "最後の回を飛ばしたなら、その時刻と理由"
+        },
+        "when": {
+          "description": "「毎週土 10:00」のような、いつ",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "on"
+      ],
+      "type": "object"
+    },
+    "RoutineConfig": {
+      "additionalProperties": false,
+      "description": "頼む中身",
+      "properties": {
+        "goal": {
+          "description": "どうなっていてほしいか(チケットの説明になる)",
+          "type": "string"
+        },
+        "repo": {
+          "description": "手元のリポジトリの場所(絶対パスか `~/`)",
+          "type": "string"
+        },
+        "title": {
+          "description": "チケットの題",
+          "type": "string"
+        },
+        "when": {
+          "description": "いつ(rrule のうち、毎日と曜日だけ)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "goal",
+        "when",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "RoutineRun": {
+      "description": "routine の回の結果",
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "merged": {
+          "description": "その仕事でマージした PR。動いていたタスクに続けて頼んだものは、前の仕事の PR と見分けられないので無し",
+          "items": {
+            "$ref": "#/$defs/MergedPr"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "moved_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/TicketState",
+          "description": "書いたチケットの状態"
+        }
+      },
+      "required": [
+        "at_ms",
+        "state",
+        "moved_ms"
+      ],
+      "type": "object"
     },
     "ScreenMessage": {
       "description": "本体から流すもの",
@@ -757,6 +981,131 @@
             "choice"
           ],
           "type": "object"
+        },
+        {
+          "description": "チケットと routine の一覧を返す(版 10 から。下の頼みも)。一覧の `board` の印が変わったら読み直す",
+          "properties": {
+            "op": {
+              "const": "board",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "チケットを書く(未着手から始まる)",
+          "properties": {
+            "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "ticket_add",
+              "type": "string"
+            },
+            "priority": {
+              "$ref": "#/$defs/TicketPriority"
+            },
+            "repo": {
+              "description": "リポジトリの中のフォルダ(絶対パス)",
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "title",
+            "repo",
+            "priority"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る",
+          "properties": {
+            "op": {
+              "const": "ticket_pick",
+              "type": "string"
+            },
+            "seen": {
+              "$ref": "#/$defs/TicketState"
+            },
+            "ticket": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "ticket",
+            "seen"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "チケットを取りやめる",
+          "properties": {
+            "op": {
+              "const": "ticket_cancel",
+              "type": "string"
+            },
+            "seen": {
+              "$ref": "#/$defs/TicketState"
+            },
+            "ticket": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "ticket",
+            "seen"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "routine をオンにする。`config` は人が見て確かめた中身で、今の中身と違えば断る",
+          "properties": {
+            "config": {
+              "$ref": "#/$defs/RoutineConfig"
+            },
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "const": "routine_on",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "name",
+            "config"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "routine をオフにする",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "const": "routine_off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "name"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -912,6 +1261,23 @@
       ],
       "type": "object"
     },
+    "Skipped": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "why": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "at_ms",
+        "why"
+      ],
+      "type": "object"
+    },
     "Snapshot": {
       "properties": {
         "asks": {
@@ -920,6 +1286,17 @@
             "$ref": "#/$defs/Ask"
           },
           "type": "array"
+        },
+        "board": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardMark"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "チケットと routine の様子(版 10 から)"
         },
         "queue": {
           "anyOf": [
@@ -1096,6 +1473,116 @@
         "id",
         "title",
         "sessions"
+      ],
+      "type": "object"
+    },
+    "TicketPriority": {
+      "enum": [
+        "high",
+        "normal",
+        "low"
+      ],
+      "type": "string"
+    },
+    "TicketState": {
+      "oneOf": [
+        {
+          "const": "candidate",
+          "description": "リードなどが書いた。人が選ぶまで渡せない",
+          "type": "string"
+        },
+        {
+          "const": "todo",
+          "description": "未着手",
+          "type": "string"
+        },
+        {
+          "const": "assigned",
+          "description": "渡した",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "済み",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "取りやめた",
+          "type": "string"
+        }
+      ]
+    },
+    "TicketView": {
+      "description": "人に見せるチケット。書いた人と担当は、セッションの ID でなく、役と仕事の題で示す",
+      "properties": {
+        "body": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "by": {
+          "description": "書いたのは誰か",
+          "type": "string"
+        },
+        "created_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "moved_ms": {
+          "description": "今の状態になった時刻",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "priority": {
+          "$ref": "#/$defs/TicketPriority"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TicketState"
+        },
+        "task": {
+          "description": "担当のタスクと、その題",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "waiting": {
+          "description": "先に済ませるもののうち、残っているものの題",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "repo",
+        "priority",
+        "state",
+        "by",
+        "waiting",
+        "created_ms",
+        "moved_ms"
       ],
       "type": "object"
     }

@@ -2,6 +2,7 @@
 
 mod asks;
 mod auth;
+mod board;
 mod codex;
 mod flows;
 mod harness;

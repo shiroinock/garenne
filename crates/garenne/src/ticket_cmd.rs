@@ -183,7 +183,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             ask(sock, TicketAct::Edit { id, edit }).await?;
         }
         TicketCmd::Pick { id, human } => {
-            ask(sock, TicketAct::Pick { id, said: human }).await?;
+            ask(sock, TicketAct::Pick { id, said: human, seen: None }).await?;
         }
         TicketCmd::Leads { json } => {
             let l = ask(sock, TicketAct::Leads).await?.leads.context("本体が材料を返さなかった")?;
@@ -211,7 +211,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             ask(sock, TicketAct::Done { id }).await?;
         }
         TicketCmd::Cancel { id, human } => {
-            ask(sock, TicketAct::Cancel { id, said: human }).await?;
+            ask(sock, TicketAct::Cancel { id, said: human, seen: None }).await?;
         }
     }
     Ok(())
@@ -263,6 +263,10 @@ impl Names {
     }
 }
 
+fn on_screen(screen: bool) -> &'static str {
+    if screen { "(画面)" } else { "" }
+}
+
 fn print_line(t: &Ticket, waiting: &[String], names: &Names) {
     let mut notes = Vec::new();
     if let Some(a) = t.assignee() {
@@ -289,7 +293,7 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
     println!("リポジトリ: {}", visible_line(&t.repo));
     match &t.routine {
         Some(r) => println!("書いた: 本体(routine {})", visible_line(r)),
-        None => println!("書いた: {}", names.who(t.by.as_deref())),
+        None => println!("書いた: {}{}", names.who(t.by.as_deref()), on_screen(t.screen)),
     }
     if !t.after.is_empty() {
         let left =
@@ -308,7 +312,7 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
     }
     for m in &t.moves {
         let to = m.assignee.as_ref().map(|a| format!("({}のリード)", names.task(&a.task))).unwrap_or_default();
-        println!("  {}{to}\t{}", m.to.label(), names.who(m.by.as_deref()));
+        println!("  {}{to}\t{}{}", m.to.label(), names.who(m.by.as_deref()), on_screen(m.screen));
         if let Some(w) = &m.why {
             println!("    理由: {}", visible_line(w));
         }

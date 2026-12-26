@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 9
+let screenRevision: UInt32 = 10
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -38,6 +38,23 @@ struct Ask: Codable, Equatable, Sendable {
     /// 何についてのものか(タスクの外のエージェントが聞いたものには無い)と、その題
     var task: String?
     var title: String?
+}
+
+/// チケットと routine の一覧
+struct Board: Codable, Equatable, Sendable {
+    /// チケットを書く先に選べるリポジトリ(最近使ったものから)
+    var repos: [String]
+    var routines: [RoutineCard]
+    /// 済んでいないもの(優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)
+    var tickets: [TicketView]
+}
+
+/// 一覧に添える、チケットと routine の様子
+struct BoardMark: Codable, Equatable, Sendable {
+    /// 人が選ぶのを待っている候補の数
+    var candidates: UInt32
+    /// `board` の中身が変わると変わる印
+    var stamp: UInt32
 }
 
 /// 選べること
@@ -94,6 +111,11 @@ enum Kind: String, Codable, Equatable, Sendable, CaseIterable {
     case info
     case report
     case question
+}
+
+struct MergedPr: Codable, Equatable, Sendable {
+    var title: String
+    var url: String?
 }
 
 /// 届いた知らせ
@@ -165,6 +187,8 @@ struct RecentNotice: Codable, Equatable, Sendable {
 }
 
 struct Reply: Codable, Equatable, Sendable {
+    /// board の答え
+    var board: Board?
     /// describe の答え
     var describe: Describe?
     var error: String?
@@ -192,6 +216,67 @@ enum Role: String, Codable, Equatable, Sendable, CaseIterable {
     case implement
     /// レビュー。読むだけの設定で立て直してから付けるので、まだ付けられない
     case review
+}
+
+/// 人に見せる routine
+struct RoutineCard: Codable, Equatable, Sendable {
+    /// 頼む中身(読めなければ無し)
+    var config: RoutineConfig?
+    /// 設定を読めない理由
+    var error: String?
+    /// 前の回
+    var last: RoutineRun?
+    var name: String
+    /// 次に書く時刻(オンのときだけ)
+    var nextMs: UInt64?
+    /// 本体がオフに戻した理由
+    var offWhy: String?
+    var on: Bool
+    /// 最後の回を飛ばしたなら、その時刻と理由
+    var skipped: Skipped?
+    /// 「毎週土 10:00」のような、いつ
+    var when: String?
+
+    enum CodingKeys: String, CodingKey {
+        case config
+        case error
+        case last
+        case name
+        case nextMs = "next_ms"
+        case offWhy = "off_why"
+        case on
+        case skipped
+        case when
+    }
+}
+
+/// 頼む中身
+struct RoutineConfig: Codable, Equatable, Sendable {
+    /// どうなっていてほしいか(チケットの説明になる)
+    var goal: String
+    /// 手元のリポジトリの場所(絶対パスか `~/`)
+    var repo: String
+    /// チケットの題
+    var title: String
+    /// いつ(rrule のうち、毎日と曜日だけ)
+    var when: String
+}
+
+/// routine の回の結果
+struct RoutineRun: Codable, Equatable, Sendable {
+    var atMs: UInt64
+    /// その仕事でマージした PR。動いていたタスクに続けて頼んだものは、前の仕事の PR と見分けられないので無し
+    var merged: [MergedPr]?
+    var movedMs: UInt64
+    /// 書いたチケットの状態
+    var state: TicketState
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case merged
+        case movedMs = "moved_ms"
+        case state
+    }
 }
 
 /// 本体から流すもの
@@ -270,6 +355,18 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case recent(ScreenRequestRecent)
     /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)か、聞いたセッションに知らせる
     case answer(ScreenRequestAnswer)
+    /// チケットと routine の一覧を返す(版 10 から。下の頼みも)。一覧の `board` の印が変わったら読み直す
+    case board
+    /// チケットを書く(未着手から始まる)
+    case ticketAdd(ScreenRequestTicketAdd)
+    /// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
+    case ticketPick(ScreenRequestTicketPick)
+    /// チケットを取りやめる
+    case ticketCancel(ScreenRequestTicketCancel)
+    /// routine をオンにする。`config` は人が見て確かめた中身で、今の中身と違えば断る
+    case routineOn(ScreenRequestRoutineOn)
+    /// routine をオフにする
+    case routineOff(ScreenRequestRoutineOff)
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: TagKey.self)
@@ -284,6 +381,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "peek": self = .peek(try ScreenRequestPeek(from: decoder))
         case "recent": self = .recent(try ScreenRequestRecent(from: decoder))
         case "answer": self = .answer(try ScreenRequestAnswer(from: decoder))
+        case "board": self = .board
+        case "ticket_add": self = .ticketAdd(try ScreenRequestTicketAdd(from: decoder))
+        case "ticket_pick": self = .ticketPick(try ScreenRequestTicketPick(from: decoder))
+        case "ticket_cancel": self = .ticketCancel(try ScreenRequestTicketCancel(from: decoder))
+        case "routine_on": self = .routineOn(try ScreenRequestRoutineOn(from: decoder))
+        case "routine_off": self = .routineOff(try ScreenRequestRoutineOff(from: decoder))
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("op"), in: c, debugDescription: "知らない op: \(tag)")
         }
@@ -316,6 +419,23 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .answer(let v):
             try c.encode("answer", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .board:
+            try c.encode("board", forKey: TagKey("op"))
+        case .ticketAdd(let v):
+            try c.encode("ticket_add", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .ticketPick(let v):
+            try c.encode("ticket_pick", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .ticketCancel(let v):
+            try c.encode("ticket_cancel", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .routineOn(let v):
+            try c.encode("routine_on", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .routineOff(let v):
+            try c.encode("routine_off", forKey: TagKey("op"))
             try v.encode(to: encoder)
         }
     }
@@ -388,6 +508,38 @@ struct ScreenRequestAnswer: Codable, Equatable, Sendable {
     var text: String?
 }
 
+/// チケットを書く(未着手から始まる)
+struct ScreenRequestTicketAdd: Codable, Equatable, Sendable {
+    var body: String?
+    var priority: TicketPriority
+    /// リポジトリの中のフォルダ(絶対パス)
+    var repo: String
+    var title: String
+}
+
+/// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
+struct ScreenRequestTicketPick: Codable, Equatable, Sendable {
+    var seen: TicketState
+    var ticket: String
+}
+
+/// チケットを取りやめる
+struct ScreenRequestTicketCancel: Codable, Equatable, Sendable {
+    var seen: TicketState
+    var ticket: String
+}
+
+/// routine をオンにする。`config` は人が見て確かめた中身で、今の中身と違えば断る
+struct ScreenRequestRoutineOn: Codable, Equatable, Sendable {
+    var config: RoutineConfig
+    var name: String
+}
+
+/// routine をオフにする
+struct ScreenRequestRoutineOff: Codable, Equatable, Sendable {
+    var name: String
+}
+
 /// 本体が立てたセッションの一覧の1つ
 struct SessionView: Codable, Equatable, Sendable {
     /// エージェントの状態(hook が持ち手に送ったもの。`state` は idle・working・done・blocked・error。
@@ -453,9 +605,21 @@ struct SessionView: Codable, Equatable, Sendable {
     }
 }
 
+struct Skipped: Codable, Equatable, Sendable {
+    var atMs: UInt64
+    var why: String
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case why
+    }
+}
+
 struct Snapshot: Codable, Equatable, Sendable {
     /// 答えを待っていること(タスクのものと、エージェントが聞いたもの)
     var asks: [Ask]
+    /// チケットと routine の様子(版 10 から)
+    var board: BoardMark?
     /// 重い処理の列の数(版 9 から)
     var queue: QueueCount?
     /// 本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)
@@ -508,6 +672,60 @@ struct TaskView: Codable, Equatable, Sendable {
     /// リードも含めた、タスクのセッション
     var sessions: [String]
     var title: String
+}
+
+enum TicketPriority: String, Codable, Equatable, Sendable, CaseIterable {
+    case high
+    case normal
+    case low
+}
+
+enum TicketState: String, Codable, Equatable, Sendable, CaseIterable {
+    /// リードなどが書いた。人が選ぶまで渡せない
+    case candidate
+    /// 未着手
+    case todo
+    /// 渡した
+    case assigned
+    /// 済み
+    case done
+    /// 取りやめた
+    case cancelled
+}
+
+/// 人に見せるチケット。書いた人と担当は、セッションの ID でなく、役と仕事の題で示す
+struct TicketView: Codable, Equatable, Sendable {
+    var body: String?
+    /// 書いたのは誰か
+    var by: String
+    var createdMs: UInt64
+    var id: String
+    /// 今の状態になった時刻
+    var movedMs: UInt64
+    var priority: TicketPriority
+    var repo: String
+    var state: TicketState
+    /// 担当のタスクと、その題
+    var task: String?
+    var taskTitle: String?
+    var title: String
+    /// 先に済ませるもののうち、残っているものの題
+    var waiting: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case body
+        case by
+        case createdMs = "created_ms"
+        case id
+        case movedMs = "moved_ms"
+        case priority
+        case repo
+        case state
+        case task
+        case taskTitle = "task_title"
+        case title
+        case waiting
+    }
 }
 
 /// 型の決まっていない JSON の値

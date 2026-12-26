@@ -5,6 +5,7 @@
 
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -20,8 +21,11 @@ pub const MAX_BODY: usize = 64 * 1024;
 /// 同時に動かすリードの数の、既定の上限
 const MAX_LEADS: u32 = 3;
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
+#[derive(
+    Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
+#[schemars(rename = "TicketPriority")]
 pub enum Priority {
     High,
     #[default]
@@ -39,14 +43,19 @@ impl Priority {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(rename = "TicketState")]
 pub enum State {
     /// リードなどが書いた。人が選ぶまで渡せない
     Candidate,
+    /// 未着手
     Todo,
+    /// 渡した
     Assigned,
+    /// 済み
     Done,
+    /// 取りやめた
     Cancelled,
 }
 
@@ -84,6 +93,9 @@ pub struct Move {
     /// 変えたセッション(人なら無し。本体なら `garenne:task`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// 人が画面で変えた
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen: bool,
     /// 渡す先を選んだ理由など
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
@@ -112,6 +124,9 @@ pub struct Ticket {
     /// 書いたセッション(人なら無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// 人が画面で書いた
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen: bool,
     /// 書いた routine の名前(`by` は本体の印になる)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<String>,
@@ -193,6 +208,9 @@ pub enum TicketAct {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<String>,
+        /// 頼んだ人が見ていた状態。もう変わっていれば断る(無ければ見ない)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<State>,
     },
     /// 開いているタスクのリードに、続けて頼む
     Give {
@@ -228,6 +246,8 @@ pub enum TicketAct {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<State>,
     },
     /// 渡す先を決める材料
     Leads,
@@ -527,6 +547,7 @@ mod tests {
             priority,
             after: after.iter().map(|s| s.to_string()).collect(),
             by: None,
+            screen: false,
             routine: None,
             state: State::Todo,
             created_ms: 0,
@@ -535,7 +556,7 @@ mod tests {
     }
 
     fn to(state: State, assignee: Option<Assignee>) -> Move {
-        Move { to: state, by: None, why: None, said: None, assignee, at_ms: 0 }
+        Move { to: state, by: None, screen: false, why: None, said: None, assignee, at_ms: 0 }
     }
 
     #[test]

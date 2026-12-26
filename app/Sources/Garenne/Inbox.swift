@@ -158,6 +158,7 @@ final class InboxState: ObservableObject {
         guard !isOpen else { return }
         SwitcherState.shared.close()
         OverviewState.shared.close()
+        BoardState.shared.close()
         WaitingState.shared.isOpen = false
         toast = nil
         freshFrom = status.flatMap { saved.seen[$0.session] } ?? 0
@@ -201,12 +202,7 @@ struct InboxOverlay: View {
 
     var body: some View {
         if state.isOpen {
-            GeometryReader { geo in
-                InboxPanel(model: model)
-                    .frame(width: min(500, geo.size.width - 16), height: geo.size.height - 16)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(8)
-            }
+            SidePanel(close: { state.close() }) { InboxPanel(model: model) }
         } else if let n = state.toast {
             VStack {
                 HStack {
@@ -244,6 +240,36 @@ private struct InboxToast: View {
     }
 }
 
+/// 窓の右に重ねる一覧の枠(窓口に届いた知らせと、チケット)
+struct SidePanel<Content: View>: View {
+    let close: @MainActor () -> Void
+    /// 増えるたびに、キーを受け直す
+    var keyMoves = 0
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        GeometryReader { geo in
+            content
+                .background(PanelKeys(close: close, moves: keyMoves).frame(width: 0, height: 0))
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.regularMaterial))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
+                .shadow(radius: 12, y: 4)
+                // 隙間を押しても、後ろのペインに届かないように
+                .contentShape(Rectangle())
+                .onTapGesture {}
+                .onExitCommand(perform: close)
+                .environment(\.openURL, OpenURLAction { url in
+                    NoticeText.open(url)
+                    return .handled
+                })
+                .frame(width: min(500, geo.size.width - 16), height: geo.size.height - 16)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(8)
+        }
+    }
+}
+
 private struct InboxPanel: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = InboxState.shared
@@ -276,19 +302,6 @@ private struct InboxPanel: View {
                 }
             }
         }
-        .background(InboxKeys().frame(width: 0, height: 0))
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.regularMaterial))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
-        .shadow(radius: 12, y: 4)
-        // 隙間を押しても、後ろのペインに届かないように
-        .contentShape(Rectangle())
-        .onTapGesture {}
-        .onExitCommand { state.close() }
-        .environment(\.openURL, OpenURLAction { url in
-            NoticeText.open(url)
-            return .handled
-        })
     }
 
     /// タスクごと(新しい知らせのあったタスクから)。タスクの外のものは、まとめて1つ
@@ -319,7 +332,7 @@ private struct InboxCard: View {
                     .font(.caption.bold()).foregroundStyle(notice.isQuestion ? .orange : .secondary).fixedSize()
                 Text(notice.sender(model)).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
-                Text(Self.time(notice.atMs)).font(.caption).foregroundStyle(.secondary).fixedSize()
+                Text(InboxTime.text(notice.atMs)).font(.caption).foregroundStyle(.secondary).fixedSize()
             }
             NoticeBody(text: notice.body, cwd: notice.cwd, expand: long && !open ? { state.expanded.insert(notice.seq) } : nil)
             HStack(spacing: 12) {
@@ -346,8 +359,11 @@ private struct InboxCard: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .strokeBorder(notice.isQuestion ? Color.orange.opacity(0.6) : .clear))
     }
+}
 
-    static func time(_ ms: UInt64) -> String {
+enum InboxTime {
+    /// 今日なら時刻だけ、ほかは日付も
+    static func text(_ ms: UInt64) -> String {
         let d = Date(timeIntervalSince1970: Double(ms) / 1000)
         return Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened)
             : d.formatted(.dateTime.month().day().hour().minute())
@@ -360,6 +376,8 @@ struct NoticeBody: View {
     let cwd: String?
     /// たたんでいるときだけ渡す。押すと全部を出す
     var expand: (() -> Void)? = nil
+    /// たたんでいるときの行数
+    var lines = 6
     @State private var made: AttributedString?
 
     var body: some View {
@@ -367,7 +385,7 @@ struct NoticeBody: View {
         Group {
             // 選べる文字は、押すと行数の限りを無視して全部を描き、下のボタンに重なる。たたんでいるあいだは選べないようにする
             if let expand {
-                shown.lineLimit(6).contentShape(Rectangle()).onTapGesture(perform: expand).help("押すと全部を出す")
+                shown.lineLimit(lines).contentShape(Rectangle()).onTapGesture(perform: expand).help("押すと全部を出す")
             } else {
                 shown.textSelection(.enabled)
             }
@@ -490,17 +508,34 @@ enum NoticeText {
         guard let path = q.first(where: { $0.name == "p" })?.value else { return }
         // ビューワーは手前のペインの右に開くので、一覧に隠れないように閉じる
         InboxState.shared.close()
+        BoardState.shared.close()
         WaitingState.shared.isOpen = false
         Workspace.shared.openLink(path, in: q.first { $0.name == "in" }?.value ?? NSHomeDirectory())
     }
 }
 
 /// 一覧を開いたときの、キーの受け手(esc で閉じる)
-private struct InboxKeys: NSViewRepresentable {
-    func makeNSView(context: Context) -> KeyView { KeyView() }
-    func updateNSView(_ v: KeyView, context: Context) {}
+private struct PanelKeys: NSViewRepresentable {
+    let close: @MainActor () -> Void
+    let moves: Int
+
+    func makeNSView(context: Context) -> KeyView {
+        let v = KeyView()
+        (v.close, v.moves) = (close, moves)
+        return v
+    }
+
+    func updateNSView(_ v: KeyView, context: Context) {
+        guard v.moves != moves else { return }
+        v.moves = moves
+        // 一覧を出したままペインで打っているなら、奪わない
+        guard let w = v.window, !(w.firstResponder is TerminalNSView), !ViewerView.contains(w.firstResponder) else { return }
+        w.makeFirstResponder(v)
+    }
 
     final class KeyView: NSView {
+        var close: (@MainActor () -> Void)?
+        var moves = 0
         override var acceptsFirstResponder: Bool { true }
 
         override func viewDidMoveToWindow() {
@@ -509,7 +544,7 @@ private struct InboxKeys: NSViewRepresentable {
         }
 
         override func keyDown(with event: NSEvent) {
-            if event.keyCode == 53 { InboxState.shared.close() }
+            if event.keyCode == 53 { close?() }
         }
     }
 }
