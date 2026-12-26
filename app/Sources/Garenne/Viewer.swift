@@ -1,9 +1,10 @@
 import AppKit
+import os
 import Quartz
 import UniformTypeIdentifiers
 
 // ファイルのビューワー:フォルダのツリーと、選んだファイルの中身を1つのペインに出す(設計の文書(非公開)の「5. 画面」の「ペイン」)。
-// 中身の表示は FileDisplay の形で、種類ごとに差し替える(文字は TextDisplay、画像・PDF・動画などは QuickLookDisplay)。
+// 中身の表示は FileDisplay の形で、種類ごとに差し替える(文字は TextDisplay、画像は ImageDisplay、PDF・動画などは QuickLookDisplay)。
 // 種類を足すときは、FileContent に場合を足し、ViewerView.makeDisplay で表示を作る。
 
 /// ビューワーが見ているところ(並べ方と一緒に保つ)
@@ -24,6 +25,9 @@ struct ViewerPlace: Codable, Hashable {
 /// 読んだファイルの中身。何で表示するかを決める
 enum FileContent {
     case text(TextFile)
+    case image(ImageFile)
+    /// SVG。描くのは主スレッドの WebKit なので、ViewerView が ImageFile にしてから出す
+    case svg(SVGSource)
     case quickLook
     /// 中身を出さずに、わけだけを出す
     case note(String)
@@ -34,16 +38,23 @@ enum FileContent {
     static let lineLimit = 20_000
 
     /// 読んで、種類を決める(主スレッドの外で呼ぶ)。拡張子より中身で決める(.ts は動画の拡張子でもある、など)
-    static func load(_ path: String) -> FileContent {
+    /// `wanted` が偽なら(もう別のファイルを選んだ)、途中でやめる。そのとき返すものに意味は無い
+    static func load(_ path: String, wanted: () -> Bool) -> FileContent {
         // 名前付きパイプなどを開いて待ち続けないように、待たずに開いてから、ふつうのファイルかを確かめる
         let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return .note("開けない: \(String(cString: strerror(errno)))") }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var st = stat()
         guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return .note("ふつうのファイルではないので、出さない") }
-        // 文字でもあるが、絵や整えた形で見たいもの(SVG・RTF など)は Quick Look に任せる
-        if let type = UTType(filenameExtension: (path as NSString).pathExtension),
-           [UTType.image, .pdf, .rtf].contains(where: type.conforms(to:)) { return .quickLook }
+        if let type = UTType(filenameExtension: (path as NSString).pathExtension) {
+            if type.conforms(to: .svg) { return (try? file.read(upToCount: SVGSource.limit + 1)).flatMap(SVGSource.init).map { .svg($0) } ?? .quickLook }
+            if type.conforms(to: .image) { 
+                guard st.st_size <= ImageFile.byteLimit else { return .quickLook }
+                return ImageFile.load(path, wanted: wanted).map { .image($0) } ?? .quickLook
+            }
+            // 文字でもあるが、整えた形で見たいもの(RTF など)は Quick Look に任せる
+            if [UTType.pdf, .rtf].contains(where: type.conforms(to:)) { return .quickLook }
+        }
         do {
             let head = try file.read(upToCount: 8192) ?? Data()
             let utf16 = head.starts(with: [0xFF, 0xFE]) || head.starts(with: [0xFE, 0xFF])
@@ -184,7 +195,7 @@ final class NoteDisplay: FileDisplay {
     }
 }
 
-/// 画像・PDF・動画など、文字でないもの(Quick Look に任せる)
+/// PDF・動画・読めない画像など(Quick Look に任せる)
 final class QuickLookDisplay: FileDisplay {
     private let preview: QLPreviewView
     var view: NSView { preview }
@@ -451,6 +462,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     private let divider = NSBox()
     private let pathLabel = NSTextField(labelWithString: "")
     private let noticeLabel = NSTextField(labelWithString: "")
+    /// いまの倍率(拡大・縮小できる表示のときだけ出す)
+    private let zoomButton = NSButton(title: "", target: nil, action: nil)
 
     init(place: ViewerPlace) {
         self.place = place
@@ -486,11 +499,22 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         pathLabel.lineBreakMode = .byTruncatingMiddle
         noticeLabel.lineBreakMode = .byTruncatingTail
         noticeLabel.textColor = .systemOrange
+        zoomButton.isBordered = false
+        zoomButton.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        zoomButton.contentTintColor = .secondaryLabelColor
+        zoomButton.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 8, weight: .regular))
+        zoomButton.imagePosition = .imageTrailing
+        zoomButton.toolTip = "いまの倍率(押すと、全体・等倍を選べる)"
+        zoomButton.refusesFirstResponder = true
+        zoomButton.target = self
+        zoomButton.action = #selector(showZoomMenu)
+        zoomButton.isHidden = true
         pathLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let header = NSStackView(views: [
             button("sidebar.left", "ツリーを出す・隠す", #selector(toggleTree)),
             button("arrow.up", "上のフォルダへ", #selector(goUp)),
-            pathLabel, noticeLabel,
+            pathLabel, noticeLabel, zoomButton,
             button("arrow.clockwise", "読み直す(⌘R)", #selector(refreshClicked)),
         ])
         header.spacing = 8
@@ -643,10 +667,56 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         case (.command, "g"): display?.find(.nextMatch)
         case ([.command, .shift], "g"): display?.find(.previousMatch)
         case (.command, "r"): refresh(force: true)
+        // 「+」は、US の配列では ⌘=(⇧ を押しても)、JIS では ⌘; に当たる。⌘0 と ⌘9 は、メニューが使っている
+        case (.command, "+"), (.command, "="), (.command, ";"), ([.command, .shift], "+"):
+            guard zoom(.zoomIn) else { return super.performKeyEquivalent(with: event) }
+        case (.command, "-"): guard zoom(.zoomOut) else { return super.performKeyEquivalent(with: event) }
+        case ([.command, .option], "0"): guard zoom(.actual) else { return super.performKeyEquivalent(with: event) }
+        case ([.command, .option], "9"): guard zoom(.fit) else { return super.performKeyEquivalent(with: event) }
         default: return super.performKeyEquivalent(with: event)
         }
         return true
     }
+
+    // MARK: 拡大・縮小
+
+    /// 拡大・縮小できる表示でなければ false
+    private func zoom(_ c: ZoomCommand) -> Bool {
+        guard let d = display as? ZoomDisplay else { return false }
+        d.zoom(c)
+        return true
+    }
+
+    private func updateZoom() {
+        let d = display as? ZoomDisplay
+        zoomButton.isHidden = d == nil
+        guard let d else { return }
+        let title = "\(d.zoom < 0.1 ? String(format: "%.1f", d.zoom * 100) : "\(Int((d.zoom * 100).rounded()))")%"
+        if zoomButton.title != title { zoomButton.title = title }
+    }
+
+    /// メニューバーに置くと、ターミナルの ⌘+ などを奪うので、倍率のところから出す(鍵は performKeyEquivalent が受ける)
+    @objc private func showZoomMenu() {
+        guard let d = display as? ZoomDisplay else { return }
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, _ key: String, _ mods: NSEvent.ModifierFlags, on: Bool = false) {
+            let i = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            i.keyEquivalentModifierMask = mods
+            i.target = self
+            i.state = on ? .on : .off
+        }
+        add("全体", #selector(zoomFit), "9", [.command, .option], on: d.isFit)
+        add("等倍", #selector(zoomActual), "0", [.command, .option], on: abs(d.zoom - 1) < 0.005)
+        menu.addItem(.separator())
+        add("拡大", #selector(zoomIn), "+", .command)
+        add("縮小", #selector(zoomOut), "-", .command)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: zoomButton.bounds.maxY + 4), in: zoomButton)
+    }
+
+    @objc private func zoomFit() { _ = zoom(.fit) }
+    @objc private func zoomActual() { _ = zoom(.actual) }
+    @objc private func zoomIn() { _ = zoom(.zoomIn) }
+    @objc private func zoomOut() { _ = zoom(.zoomOut) }
 
     // MARK: 場所
 
@@ -695,6 +765,7 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         pathLabel.toolTip = path
         noticeLabel.stringValue = display?.notice ?? ""
         noticeLabel.toolTip = display?.notice
+        updateZoom()
     }
 
     @objc private func toggleTree() {
@@ -889,9 +960,27 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     /// 今の表示が出しているファイル
     private var shown: String?
 
+    /// 描いている途中の SVG
+    private weak var raster: SVGRaster?
+
+    /// 読むのは1つずつ(↓ を押し続けて通り過ぎたものまで、並んで読まないように)
+    private let reading = DispatchQueue(label: "garenne.viewer.read", qos: .userInitiated, autoreleaseFrequency: .workItem)
+    private var ticket: ReadTicket?
+
+    /// まだ要るかの印(主スレッドで取り消し、読む側が見る)
+    private final class ReadTicket: Sendable {
+        private let live = OSAllocatedUnfairLock(initialState: true)
+        var wanted: Bool { live.withLock { $0 } }
+        func cancel() { live.withLock { $0 = false } }
+    }
+
     private func load(_ path: String) {
         let id = UUID()
         loading = id
+        raster?.cancel()
+        ticket?.cancel()
+        let ticket = ReadTicket()
+        self.ticket = ticket
         // 時間がかかるときは、前のファイルの中身を、新しい名前の下に残さない(すぐ読めるものでちらつかないように、少し待つ)
         if shown != path {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -901,14 +990,28 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
                 self.updateHeader()
             }
         }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let began = Date()
+        reading.async { [weak self] in
+            guard ticket.wanted else { return }
             let s = Stamp(path)
-            let c = FileContent.load(path)
+            let c = FileContent.load(path, wanted: { ticket.wanted })
             DispatchQueue.main.async {
                 guard let self, self.loading == id else { return }
-                self.loading = nil
-                self.stamp = s
-                self.show(c, path: path)
+                func finish(_ c: FileContent) {
+                    guard self.loading == id else { return }
+                    self.loading = nil
+                    self.stamp = s
+                    self.show(c, path: path)
+                    guard UTType(filenameExtension: (path as NSString).pathExtension)?.conforms(to: .image) == true else { return }
+                    var f: [String: Any] = ["ext": (path as NSString).pathExtension.lowercased(), "bytes": s.size, "result": "quicklook"]
+                    if case .image(let i) = c { f.merge(["w": Int(i.size.width), "h": Int(i.size.height), "result": "ok"]) { $1 } }
+                    ViewerLog.write("image", began: began, f)
+                }
+                if case .svg(let svg) = c {
+                    self.raster = SVGRaster.render(svg) { finish($0.map { .image($0) } ?? .quickLook) }
+                } else {
+                    finish(c)
+                }
             }
         }
     }
@@ -925,7 +1028,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     private func makeDisplay(_ c: FileContent, path: String) -> FileDisplay {
         switch c {
         case .text(let f): TextDisplay(f)
-        case .quickLook: QuickLookDisplay(path) ?? NoteDisplay("Quick Look で出せない")
+        case .image(let f): ImageDisplay(f)
+        case .svg, .quickLook: QuickLookDisplay(path) ?? NoteDisplay("Quick Look で出せない")
         case .note(let s): NoteDisplay(s)
         }
     }
@@ -945,6 +1049,7 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         d.view.frame = content.bounds
         d.view.autoresizingMask = [.width, .height]
         content.addSubview(d.view, positioned: .below, relativeTo: divider)
+        (d as? ZoomDisplay)?.onZoom = { [weak self] in self?.updateZoom() }
         if focused { window?.makeFirstResponder(focusTarget) }
     }
 
@@ -954,6 +1059,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         reveal(path)
         outlineViewSelectionDidChange(Notification(name: NSOutlineView.selectionDidChangeNotification))
     }
+
+    var isLoadedForTest: Bool { loading == nil && shown == place.file }
 
     /// 試しの手順から、ツリーを出す・隠す、境目を引く
     func toggleTreeForTest() { toggleTree() }
@@ -968,6 +1075,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     /// ペインを閉じた
     func close() {
         loading = nil
+        raster?.cancel()
+        ticket?.cancel()
         display?.close()
         display = nil
     }

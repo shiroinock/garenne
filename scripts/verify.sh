@@ -67,8 +67,8 @@ app() {
   [ -n "$mode" ] || die "GARENNE_SELFTEST の値を渡す"
   [ -x "$bin" ] || die "app/.build/debug/Garenne が無い。先に swift build --package-path app を流す"
   stop_app
-  mkdir -p "$G/shots/$mode"
-  SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" nohup "$bin" > "$G/$mode.log" 2>&1 &
+  mkdir -p "$G/shots/$mode" "$G/files"
+  SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" nohup "$bin" > "$G/$mode.log" 2>&1 &
   pid=$!
   echo "$pid" > "$G/app.pid"
   for ((i = 0; i < wait; i++)); do

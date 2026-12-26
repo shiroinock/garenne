@@ -32,6 +32,8 @@ scripts/verify.sh app <置き場> asks 16
 | `sidebar` | 右のサイドバー(開け閉め・キー・幅・狭い窓) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため) |
 | `slide` | サイドバーの滑り込みとガラス(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`frames` は、滑るあいだの描き直しの間。用意は `sidebar` と同じ |
 | `board` | チケットと routine の一覧(⌘⇧T) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、秒は 32 |
+| `image` | ビューワーの画像の拡大・縮小(見本は自分で作る) | `SELFTEST done`。`SELFTEST BAD` が無い。ピンチは合成した出来事で確かめ、窓をマウスの下に動かす。`SELFTEST skip` ならピンチは確かめられていない |
+| `viewer` | ビューワーのツリーと、種類ごとの表示 | `SELFTEST done`。先に、見るファイル(`a.swift` を含む)を `$G/files/` に置く。秒は 70 |
 | `1` | ペインを分けて閉じる・ワークスペース | `SELFTEST space2-gone`(秒は 17) |
 | `detach` | デタッチして戻す | コードの `detach()` を見る |
 | `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |
