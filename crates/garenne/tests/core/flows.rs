@@ -845,12 +845,17 @@ fn a_review_sees_what_every_step_verified_at_the_same_commit() {
     commit(&slot, "verify.md");
     flow(&["done", "1"]);
     wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
-    answer("echo two > \"$ev/b.png\"", &[(1, "passed", &["b.png"])]);
+    answer("echo two > \"$ev/b.png\"", &[(1, "passed", &["b.png"]), (1, "noticed", &[])]);
     ok(&l.cli(&["answer", &format!("{id}/flow-1"), "proceed", "--human", "進めて"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done" || f["status"]["state"] == "asking");
     assert_eq!(f["status"]["state"], "done", "{f}");
     let seen = std::fs::read_to_string(l.core.dir.join("seen")).unwrap();
     assert!(seen.starts_with("one\ntwo\n# 段 ver\n") && seen.contains("# 段 ver2\n"), "{seen}");
+    // 気付いたことは、段を落とさずに、レビューと記録に出る
+    assert!(seen.contains("2. [気付いたこと] noticed を見た"), "{seen}");
+    let ver2 = &f["runs"][3];
+    assert_eq!((&ver2["result"], &ver2["note"]), (&"passed".into(), &"気付いたことが 1 件ある".into()), "{f}");
+    assert!(flow(&["log", &ver2["n"].to_string()]).contains("[気付いたこと] noticed を見た"));
     let prompt = std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap();
     assert!(prompt.contains("- 段 ver で動かして確かめていないこと"), "{prompt}");
     // 並べた証拠を片付けても、置き場のものは壊れず、残る

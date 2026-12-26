@@ -27,7 +27,10 @@ const MAX_TOTAL: u64 = 1 << 30;
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Passed,
+    /// 変更の目的を満たしていないか、この変更で新しく壊れた
     Failed,
+    /// 変更の前からの動きや、範囲の外で気付いたこと。段の結果には数えない
+    Noticed,
     /// 道具や許可が足りないなどで、通ったとも落ちたとも言えない
     Unverified,
 }
@@ -37,6 +40,7 @@ impl Outcome {
         match self {
             Outcome::Passed => "通った",
             Outcome::Failed => "落ちた",
+            Outcome::Noticed => "気付いたこと",
             Outcome::Unverified => "確かめられなかった",
         }
     }
@@ -185,11 +189,16 @@ impl Material {
              - 確かめたことごとに、見た人が結果を確かめられるファイル(画面の画像・動画、コマンドと出力の記録)を1つ以上、{} に置く。\n\
              - 実際に動かして出たものだけを置く。想像や要約で作らない。秘密の値や、関係の無い個人の情報を写さない。\n\n\
              # 答え方\n\
-             - checks に、確かめたことを1件ずつ入れる。どの手順にも、1件以上を入れる。\n\
+             - checks に、確かめたことを1件ずつ入れる。どの手順にも、noticed のほかに1件以上を入れる。\n\
              - procedure は手順の番号。did には、何をして何を見たかを1文で書く。\n\
-             - result は、期待どおりなら passed、期待と違えば failed、道具や許可が足りないなどで確かめ切れなければ unverified。迷ったら passed にしない。\n\
+             - result は、次のどれかにする。迷ったら passed にしない。\n\
+             \x20 - passed: 期待どおり。\n\
+             \x20 - failed: 変更の目的に書いてあることを満たしていないか、この変更で新しく壊れた(目的に書いていなくても、前は正しく動いていたもの)。failed が1つでもあると、実装に戻る。\n\
+             \x20 - noticed: 期待と違うが、変更の前から同じ動きのもの。目的に書いていないことで、直すかどうかの判断が要るもの。段は落とさず、レビューと人に伝わる。\n\
+             \x20 - unverified: 道具や許可が足りないなどで、確かめ切れない。\n\
+             - 期待と違ったら、failed とする前に、変更の前からの動きかを見る。まず差分を読み、それで分かれば動かして比べなくてよい。分からなければ、変更前のものを手早く動かせるときだけ、作業フォルダの外に用意して比べる(作業フォルダの commit は切り替えない)。それでも分からなければ failed とし、分からないと note に書く。\n\
              - evidence には、証拠のフォルダからの相対パスを入れる。証拠の無い passed は受け取らない。\n\
-             - note には、failed なら期待と実際の違いと再現のしかた、unverified なら何が足りないかを書く。ほかは null でよい。\n\
+             - note には、failed と noticed なら期待と実際の違いと再現のしかた(noticed は、前からの動きか範囲の外と見たわけも)、unverified なら何が足りないかを書く。ほかは null でよい。\n\
              - 日本語で書く。\n",
             evidence.display()
         ));
@@ -284,7 +293,7 @@ pub fn schema() -> serde_json::Value {
                     "properties": {
                         "procedure": { "type": "integer" },
                         "did": { "type": "string" },
-                        "result": { "type": "string", "enum": ["passed", "failed", "unverified"] },
+                        "result": { "type": "string", "enum": ["passed", "failed", "noticed", "unverified"] },
                         "evidence": { "type": "array", "items": { "type": "string" } },
                         "note": { "type": ["string", "null"] },
                     },
@@ -350,6 +359,7 @@ pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, dat
     let mut checks = Vec::new();
     for (i, c) in report.checks.into_iter().enumerate() {
         let n = i + 1;
+        let before = problems.len();
         let procedure = u32::try_from(c.procedure).ok().filter(|p| (1..=procedures).contains(&(*p as usize)));
         if procedure.is_none() {
             problems.push(format!("{n} 件目の手順の番号 {} は、渡したものに無い", c.procedure));
@@ -385,10 +395,15 @@ pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, dat
             let why = "通ったと答えたが、証拠を受け取れなかった";
             note = Some(note.map_or(why.into(), |n| format!("{why}。{n}")));
         }
+        // 気付いたことは段を止めないので、足りないものは note に残す
+        if result == Outcome::Noticed && problems.len() > before {
+            let why = problems.split_off(before).join("。");
+            note = Some(note.map_or(why.clone(), |n| format!("{n}({why})")));
+        }
         checks.push(Check { procedure: procedure.unwrap_or(0), did: one_line(&c.did), result, evidence: found, note });
     }
     for p in 1..=procedures {
-        if !checks.iter().any(|c| c.procedure as usize == p) {
+        if !checks.iter().any(|c| c.procedure as usize == p && c.result != Outcome::Noticed) {
             problems.push(format!("手順 {p} を確かめたことが、答えに無い"));
         }
     }
@@ -572,6 +587,11 @@ mod tests {
         let mixed = get(&[(1, "failed", &[]), (1, "passed", &["nai.png"]), (1, "unverified", &[])], 1);
         assert_eq!((mixed.verdict(), mixed.checks[1].result), (Verdict::Failed, Outcome::Unverified));
         assert_eq!(get(&[(1, "passed", &["a.png"]), (1, "unverified", &[])], 1).verdict(), Verdict::Unverified);
+        // 気付いたことは、証拠が足りなくても段を落とさず止めない。それだけでは、手順を確かめたことにならない
+        let noticed = get(&[(1, "passed", &["a.png"]), (1, "noticed", &["nai.png"])], 1);
+        assert_eq!((noticed.verdict(), noticed.checks[1].result), (Verdict::Passed, Outcome::Noticed));
+        assert!(noticed.checks[1].note.as_ref().unwrap().contains("ファイルが無い"));
+        unusable(&[(1, "noticed", &["a.png"])], 1, "手順 1 を確かめたことが");
         let e = receive(Agent::Codex, br#"{"himitsu":1}"#, 1, &ev, &data).unwrap_err().to_string();
         assert!(e.contains("形が違う") && !e.contains("himitsu"), "{e}");
         let _ = std::fs::remove_dir_all(&d);

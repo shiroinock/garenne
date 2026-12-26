@@ -40,6 +40,16 @@ scripts/verify.sh new        # 置き場を作り、場所(/tmp/gv.…)を出す
 
 加えて、変更に関わるコマンドを、ふつうの場合と断られる場合の両方で動かし、出る文と終了コードを見る。変更の目的に書いてあることが、実際にそうなるかを見る。
 
+期待と違う動きが、変更の前からのものかを差分で決められないときは、変更前のものを別の場所でビルドして比べる(30 秒ほど)。
+
+```sh
+b=$(mktemp -d /tmp/gb.XXXXXX)
+git archive "$(git merge-base origin/main HEAD)" | tar -x -C "$b"
+nix develop -c cargo build --manifest-path "$b/Cargo.toml" --target-dir "$b/target"
+```
+
+できた `$b/target/debug/garenne` を、`env.sh` を読んだうえで流す。本体も変更前のものが要るときだけ、置き場をもう1つ作る(`$b/scripts/verify.sh new`)。終わったら `$b` を消す。
+
 - タスクやワークフローに関わるなら、`$G/repo` に小さな git のリポジトリを作って使う(下の「止まったワークフローを作る」)。このリポジトリや、人のリポジトリではタスクを立てない。
 - `review` と `verify` の段は、偽物では失敗する。答えが要るなら、`$G/bin/claude` を、決まった答えを返すものに書き換える(書き方の例は `crates/garenne/tests/core/flows.rs` の `answer_review` と `answer_verify`)。本物の `claude`・`codex` でしか見られないことは、確かめられなかったとする。
 - GitHub に書くもの(PR を作る・マージする)は動かさない。確かめられなかったとする。
