@@ -32,6 +32,7 @@ struct GarenneApp: App {
                 Button("新しいワークスペース") { SwitcherState.command { Workspace.shared.newSpace() } }.keyboardShortcut("n")
                 Button("右に分ける") { SwitcherState.command { Workspace.shared.split(.horizontal) } }.keyboardShortcut("d")
                 Button("下に分ける") { SwitcherState.command { Workspace.shared.split(.vertical) } }.keyboardShortcut("d", modifiers: [.command, .shift])
+                Button("ファイルを見る") { SwitcherState.command { Workspace.shared.openViewer() } }.keyboardShortcut("o")
             }
             CommandGroup(replacing: .saveItem) {
                 Button("ペインを閉じる") { WaitingState.closeOr { SwitcherState.command { Workspace.shared.closeFocused() } } }.keyboardShortcut("w")
@@ -156,6 +157,7 @@ enum Launch {
         switch content {
         case .shell(let key): command(shell: key)
         case .session(let id): command(attach: id)
+        case .viewer: message("ビューワーのペインに、ターミナルは無い")
         }
     }
 
@@ -284,6 +286,52 @@ enum Launch {
             }
             DispatchQueue.main.async { MainActor.assumeIsolated { answer(state) } }
         }
+    }
+
+    /// ペインの作業フォルダを、前から順に見て、最初に分かったものを主スレッドで答える(どれも分からなければホーム)。
+    /// シェルは、持ち手の中のシェルのプロセスの、今の作業フォルダ。本体が立てたセッションは、立てたときのフォルダ
+    @MainActor
+    static func folder(of panes: [Pane], answer: @escaping @MainActor (String) -> Void) {
+        enum Source { case path(String), pty(String) }
+        let sources = panes.compactMap { p -> Source? in
+            switch p.content {
+            case .shell(let key): shellPty(key).map { .pty($0) }
+            case .session(let id): SessionsModel.shared.sessions.first { $0.id == id }.map { .path($0.cwd) }
+            case .viewer(let v): .path(v.root)
+            }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            // 持ち手に聞くのは、要るときに1度だけ
+            lazy var list: [[String: Any]] = {
+                guard let pty = binary("garenne-pty", envKey: "GARENNE_PTY"), let out = run(pty, ["list"]) else { return [] }
+                return (try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [[String: Any]]) ?? []
+            }()
+            var found = NSHomeDirectory()
+            for s in sources {
+                let path: String? = switch s {
+                case .path(let p): p
+                case .pty(let id):
+                    list.first { $0["id"] as? String == id && !($0["exit"] is NSNumber) }
+                        .flatMap { ($0["pid"] as? NSNumber)?.int32Value }.flatMap(workingFolder(of:))
+                }
+                var d: ObjCBool = false
+                if let path, FileManager.default.fileExists(atPath: path, isDirectory: &d), d.boolValue {
+                    found = path
+                    break
+                }
+            }
+            let root = found
+            DispatchQueue.main.async { MainActor.assumeIsolated { answer(root) } }
+        }
+    }
+
+    /// プロセスの今の作業フォルダ
+    private static func workingFolder(of pid: Int32) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafeBytes(of: info.pvi_cdir.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return path.isEmpty ? nil : path
     }
 
     /// 前に立ち上げていたときに片付け終わらなかったシェルを、片付け直す

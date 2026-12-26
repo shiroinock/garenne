@@ -414,6 +414,26 @@ pub fn write_evidence(data: &Path, checks: &[Check], to: &Path) -> Result<Vec<Pa
     Ok(done)
 }
 
+/// 読むだけのエージェントに見せるため、証拠を写さずにフォルダ `to`(まだ無いもの)に並べる。並べ方は [`write_evidence`] と
+/// 同じ。渡せなかったものを返す(1つ欠けただけで、レビューの全部を止めないように)
+pub fn show_evidence(data: &Path, checks: &[Check], to: &Path) -> Result<Vec<String>> {
+    garenne_pty::create_private_dir(to)?;
+    let mut missing = Vec::new();
+    for (i, c) in checks.iter().enumerate() {
+        for e in &c.evidence {
+            let put = || -> Result<()> {
+                let at = to.join((i + 1).to_string()).join(inside(Path::new(&e.name))?);
+                std::fs::create_dir_all(at.parent().context("場所が無い")?)?;
+                crate::blob::link(data, &e.blob, &at)
+            };
+            if put().is_err() {
+                missing.push(format!("{}/{}", i + 1, e.name));
+            }
+        }
+    }
+    Ok(missing)
+}
+
 /// 答えに書いた証拠の場所を、証拠のフォルダからの相対パスにする(中の絶対パスで書いてあってもよい)
 fn relative(dir: &Path, name: &str) -> Result<PathBuf> {
     let p = Path::new(name);
@@ -540,6 +560,11 @@ mod tests {
         let same = Check { evidence: ok.checks[0].evidence.clone(), ..two.checks[0].clone() };
         let e = Evidence { name: to.display().to_string(), ..same.evidence[0].clone() };
         assert_eq!(write_evidence(&data, &[same], &to).unwrap(), [to.join("1/a.png"), to.join("1/sub/b.log")]);
+        // 渡せないものがあっても、ほかは並べる
+        let mut lost = two.checks[0].clone();
+        lost.evidence[0].blob = format!("sha256:{}", "0".repeat(64));
+        assert_eq!(show_evidence(&data, &[lost], &d.join("show")).unwrap(), ["1/s 1"]);
+        assert_eq!(std::fs::read_to_string(d.join("show/1/s  1")).unwrap(), "two");
         // 記録がおかしくても、フォルダの外には書かない
         let bad = Check { evidence: vec![e], ..two.checks[0].clone() };
         assert!(write_evidence(&data, &[bad], &d.join("bad")).is_err());

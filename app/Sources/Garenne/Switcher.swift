@@ -19,9 +19,10 @@ final class SwitcherState: ObservableObject {
         guard !isOpen else { return }
         WaitingState.shared.isOpen = false
         isOpen = true
-        // 検索欄に受け手が移るまでの合間に打った字が、下のターミナルに入らないよう、先にターミナルから外す
+        // 検索欄に受け手が移るまでの合間に打った字が、下のターミナルやビューワーに入らないよう、先に外す
         // (アプリが手前に無いあいだは keyWindow が空なので、ターミナルが受け手の窓を探す)
-        for w in NSApp.windows where w.firstResponder is TerminalNSView || w.firstResponder is FocusSink.SinkView {
+        for w in NSApp.windows where w.firstResponder is TerminalNSView || w.firstResponder is FocusSink.SinkView
+            || ViewerView.contains(w.firstResponder) {
             w.makeFirstResponder(nil)
         }
     }
