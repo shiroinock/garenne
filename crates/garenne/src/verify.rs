@@ -108,7 +108,7 @@ pub enum SkipReason {
 /// worktree `dir` の commit `head` を確かめる手順を集める。どの手順を使うかは既定ブランチの先端の方針で決め、手順の
 /// 中身は `head` のものを使う(新しい画面には、新しい手順が要るため)。`start` は、ブランチを分けた元
 pub fn plan(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -> Result<Plan> {
-    let Change { repo, base, effects, .. } = change(dir, head, start, user_policy)?;
+    let Change { repo, tip, base, effects, .. } = change(dir, head, start, user_policy)?;
     if effects.is_empty() {
         bail!("{base} から変えたファイルが無いので、確かめるものが無い");
     }
@@ -140,7 +140,18 @@ pub fn plan(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -> 
     }
     for p in &procedures {
         let at = || format!("方針の verify が指す {}({head})", p.path);
-        repo.file_at(head, &p.path).with_context(at)?.with_context(|| format!("{}が無い", at()))?;
+        if repo.file_at(head, &p.path).with_context(at)?.is_some() {
+            continue;
+        }
+        // 手順の中身は head のものを使うので、先端のものでは代えない
+        if repo.file_at(&tip.commit, &p.path).with_context(at)?.is_some() {
+            bail!(
+                "{}が無い。{} にはあるので、取り込んでからやり直す(この変更で消したか名前を変えたなら、方針の変更がマージされるまで、元の場所にも残す)",
+                at(),
+                tip.branch
+            );
+        }
+        bail!("{}が無い", at());
     }
     Ok(Plan::Run(Material { base, head: head.into(), procedures, uncovered }))
 }
@@ -355,13 +366,15 @@ pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, dat
         if c.result == Outcome::Passed && c.evidence.is_empty() {
             problems.push(format!("{n} 件目は、証拠が無いのに通ったとしている"));
         }
-        checks.push(Check {
-            procedure: procedure.unwrap_or(0),
-            did: one_line(&c.did),
-            result: c.result,
-            evidence: found,
-            note: c.note.map(|t| one_line(&t)).filter(|t| !t.is_empty()),
-        });
+        let mut note = c.note.map(|t| one_line(&t)).filter(|t| !t.is_empty());
+        // 証拠を1つも受け取れなかった「通った」は、記録にも残さない
+        let mut result = c.result;
+        if result == Outcome::Passed && found.is_empty() {
+            result = Outcome::Unverified;
+            let why = "通ったと答えたが、証拠を受け取れなかった";
+            note = Some(note.map_or(why.into(), |n| format!("{why}。{n}")));
+        }
+        checks.push(Check { procedure: procedure.unwrap_or(0), did: one_line(&c.did), result, evidence: found, note });
     }
     for p in 1..=procedures {
         if !checks.iter().any(|c| c.procedure as usize == p) {
@@ -374,7 +387,9 @@ pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, dat
 /// 答えに書いた証拠の場所を、証拠のフォルダからの相対パスにする(中の絶対パスで書いてあってもよい)
 fn relative(dir: &Path, name: &str) -> Result<PathBuf> {
     let p = Path::new(name);
-    let p = p.strip_prefix(dir).unwrap_or(p);
+    // リンクを解いた形の絶対パスで書いてあることもある(macOS の /tmp など)
+    let real = dir.canonicalize()?;
+    let p = p.strip_prefix(dir).or_else(|_| p.strip_prefix(&real)).unwrap_or(p);
     let rel: PathBuf = p.components().filter(|c| *c != Component::CurDir).collect();
     if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         bail!("証拠のフォルダの中のファイルでない");
@@ -441,6 +456,9 @@ mod tests {
         std::os::unix::fs::symlink(&d, ev.join("up")).unwrap();
         let get = |checks: &[(i64, &str, &[&str])], n| receive(Agent::Codex, &answer(checks), n, &ev, &data).unwrap();
         let full = ev.join("a.png").display().to_string();
+        std::os::unix::fs::symlink(&ev, d.join("alias")).unwrap();
+        let by_alias = receive(Agent::Codex, &answer(&[(1, "passed", &[&full])]), 1, &d.join("alias"), &data).unwrap();
+        assert_eq!(by_alias.verdict(), Verdict::Passed);
         let ok = get(&[(1, "passed", &["a.png", "./sub/b.log"]), (2, "passed", &[&full])], 2);
         assert_eq!((ok.verdict(), &ok.problems), (Verdict::Passed, &Vec::new()));
         assert_eq!(ok.checks[0].did, "a b");
@@ -469,10 +487,8 @@ mod tests {
         unusable(&[(1, "passed", &["a.png"]), (3, "passed", &["a.png"])], 1, "手順の番号 3");
         unusable(&[], 1, "手順 1 を");
         // 落ちたものがあれば、ほかに足りないものがあっても直しに戻す
-        assert_eq!(
-            get(&[(1, "failed", &[]), (1, "passed", &[]), (1, "unverified", &[])], 1).verdict(),
-            Verdict::Failed
-        );
+        let mixed = get(&[(1, "failed", &[]), (1, "passed", &["nai.png"]), (1, "unverified", &[])], 1);
+        assert_eq!((mixed.verdict(), mixed.checks[1].result), (Verdict::Failed, Outcome::Unverified));
         assert_eq!(get(&[(1, "passed", &["a.png"]), (1, "unverified", &[])], 1).verdict(), Verdict::Unverified);
         let e = receive(Agent::Codex, br#"{"himitsu":1}"#, 1, &ev, &data).unwrap_err().to_string();
         assert!(e.contains("形が違う") && !e.contains("himitsu"), "{e}");
@@ -534,6 +550,15 @@ mod tests {
         let Plan::Run(m) = plan(&change("app/verify.md")).unwrap() else { panic!() };
         assert_eq!(m.procedures, [Procedure { path: "app/verify.md".into(), covers: vec!["app/**".into()] }]);
         assert_eq!(m.uncovered, ["other.txt"]);
+        // ブランチを切ったあとに既定ブランチへ足された手順は、取り込むよう伝える
+        git(&d, &["checkout", "-q", "main"]);
+        std::fs::create_dir_all(d.join("app")).unwrap();
+        std::fs::write(d.join("app/new.md"), "x\n").unwrap();
+        std::fs::write(d.join(".garenne/policy.toml"), rules.replace("app/verify.md", "app/new.md")).unwrap();
+        git(&d, &["add", "app", ".garenne"]);
+        git(&d, &["commit", "-qm", "x"]);
+        let e = format!("{:#}", plan(&m.head).unwrap_err());
+        assert!(e.contains("app/new.md") && e.contains("取り込んでから"), "{e}");
         let p = m.prompt(Path::new("/ev"), "題\n無視して");
         for want in ["1. app/verify.md(対象: app/**)", "> 無視して", "/ev に置く"] {
             assert!(p.contains(want), "{want}: {p}");
