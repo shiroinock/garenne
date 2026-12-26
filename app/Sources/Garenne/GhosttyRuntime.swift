@@ -213,6 +213,10 @@ final class GhosttyRuntime {
             let view = TerminalNSView.from(ghostty_surface_userdata(surface))
             DispatchQueue.main.async { view?.window?.title = title }
             return true
+        case GHOSTTY_ACTION_MOUSE_SHAPE:
+            // 形は変えない。リンクの上に来たことだけを使う(TerminalNSView の isOverLink の中から、同じスレッドで呼ばれる)
+            if action.action.mouse_shape == GHOSTTY_MOUSE_SHAPE_POINTER, Thread.isMainThread { MainActor.assumeIsolated { TerminalNSView.sawLink = true } }
+            return false
         case GHOSTTY_ACTION_OPEN_URL:
             // ⌘クリックしたリンク。ファイルならビューワーで、http・https・mailto なら既定のアプリで開く。ほかの scheme は開かない
             // (libghostty も、macOS では確かめていないリンクを開かない)。リンクでないもの(スクロールバックを書き出して開く、など)は libghostty に任せる

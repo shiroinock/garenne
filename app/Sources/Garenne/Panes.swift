@@ -1549,6 +1549,9 @@ extension SelfTest {
         }
         log("SELFTEST web bad=\(bad)")
         WebLink.open = { log("SELFTEST open \($0.absoluteString)") }
+        // 手前に無い窓では、⌘ の付かないクリックは窓を出すだけに使われ、ここまで来ないので、受けるようにする
+        let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
+        class_replaceMethod(TerminalNSView.self, #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(yes), "B@:@")
 
         func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
             Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
@@ -1567,18 +1570,18 @@ extension SelfTest {
             guard let surface = terminal()?.surface else { return }
             s.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
         }
-        /// 上から数えた行の左のほうを ⌘クリックする
-        func click(row: Int = 0) {
+        /// 上から数えた行の左のほうを ⌘クリック(か、`flags` のクリック)する
+        func click(row: Int = 0, _ flags: NSEvent.ModifierFlags = .command) {
             guard let v = terminal(), let w = v.window else { return log("SELFTEST no-terminal") }
             let at = v.convert(NSPoint(x: 40, y: v.bounds.height - 8 - CGFloat(row) * 16), to: nil)
             for (kind, wait) in [(NSEvent.EventType.mouseMoved, 0.0), (.leftMouseDown, 0.2), (.leftMouseUp, 0.3)] {
                 step(wait) {
-                    guard let e = NSEvent.mouseEvent(with: kind, location: at, modifierFlags: .command, timestamp: 0, windowNumber: w.windowNumber,
+                    guard let e = NSEvent.mouseEvent(with: kind, location: at, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
                                                      context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
                     switch kind {
                     case .mouseMoved: v.mouseMoved(with: e)
-                    case .leftMouseDown: v.mouseDown(with: e)
-                    default: v.mouseUp(with: e)
+                    // 本物のクリックと同じく、アプリの列から届ける
+                    default: NSApp.postEvent(e, atStart: false)
                     }
                 }
             }
@@ -1605,16 +1608,26 @@ extension SelfTest {
         step(20.5) { shot("6-long") }
         // URL は、文字のものも OSC 8 のものも、開き方に渡る。開かない scheme は渡らない
         step(21) { type("clear; echo https://example.com/x?y=1\n") }
-        step(22) { click() }
+        step(22) { click(.control) }
         step(23) { type("clear; printf '\\033]8;;https://example.com/osc8\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'\n") }
         step(24) { click() }
         step(25) { type("clear; printf '\\033]8;;vscode://file/x\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'\n") }
         step(26) { click() }
-        // マウスを自分で受けるプログラムの中でも、⌘クリックで開く
-        step(27) { type("clear; printf '\\033[?1003h\\033[?1006h'; echo https://example.com/captured\n") }
+        // マウスを自分で受けるプログラムの中でも、⌘クリックで開く。リンクの無いところの⌘クリックは、プログラムに届く
+        let clicks = "\(files)/clicks"
+        step(27) { type("clear; printf '\\033[?1003h\\033[?1006h'; stty -icanon -echo; echo https://example.com/captured; cat > '\(clicks)'\n") }
+        func pressed() -> Int { ((try? String(contentsOfFile: clicks, encoding: .utf8)) ?? "").components(separatedBy: "[<0;").count - 1 }
         step(28) { log("SELFTEST captured=\(terminal()?.surface.map(ghostty_surface_mouse_captured) ?? false)"); click() }
-        step(29) { type("\u{3}printf '\\033[?1003l\\033[?1006l'\n") }
-        step(30) { log("SELFTEST done") }
+        step(28.8) { if pressed() != 0 { log("SELFTEST BAD link-click-reached-program") }; click(row: 6) }
+        // 押したのと離したのの2つ。⌃クリックは、リンクなら開き、ほかは ⌃ の印(+16)を付けて届く
+        step(29.6) { log(pressed() == 2 ? "SELFTEST click-reached-program" : "SELFTEST BAD click-lost \(pressed())") }
+        step(30) { click(.control) }
+        step(30.8) { click(row: 6, .control) }
+        step(31.6) {
+            let n = ((try? String(contentsOfFile: clicks, encoding: .utf8)) ?? "").components(separatedBy: "[<16;").count - 1
+            log(n == 2 && pressed() == 2 ? "SELFTEST ctrl-click-reached-program" : "SELFTEST BAD ctrl-click \(n) \(pressed())")
+        }
+        step(32) { log("SELFTEST done") }
     }
 
     /// キーの試し(GARENNE_SELFTEST=keys)。手前のターミナルに、4 秒後と 8 秒後に、Enter と Backspace を、Shift なしとありで送る(何が届いたかは、
