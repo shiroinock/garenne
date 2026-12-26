@@ -261,7 +261,10 @@ impl Request {
             |v: &[(String, String)]| list(v.iter().map(|(a, b)| format!("{} … {}", a.trim(), b.trim())).collect());
         part("意図", d.intent.clone());
         part("妥当だと考える理由", format!("{}\n\nほかの案と、選ばなかった理由:\n{}", d.why.trim(), pairs(&d.instead)));
-        part("とくに見てほしいところ", pairs(&d.look));
+        // 根のファイルも、画面で押せる場所だと分かるように `./` を付ける
+        let place = |at: &str| if at.contains('/') { at.to_string() } else { format!("./{at}") };
+        let look: Vec<_> = d.look.iter().map(|(at, what)| (place(at.trim()), what.clone())).collect();
+        part("とくに見てほしいところ", pairs(&look));
         let checks = self.checks.iter().map(|c| format!("通った:`{}`({}、{})", c.check, time_label(c.at_ms), c.from));
         let mut done: Vec<String> = checks.collect();
         if done.is_empty() {
@@ -351,7 +354,7 @@ mod tests {
             approvals: vec![("リポジトリの 3 行目(docs/**)".into(), vec!["docs/a.md".into()])],
         };
         let s = r.text();
-        for want in ["commit 0123456789(", "pull/1", "## 意図\n速くする", "- 別の案 … 遅い", "- a.rs:1 … 境目"]
+        for want in ["commit 0123456789(", "pull/1", "## 意図\n速くする", "- 別の案 … 遅い", "- ./a.rs:1 … 境目"]
         {
             assert!(s.contains(want), "{want}: {s}");
         }
