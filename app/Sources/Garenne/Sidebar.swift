@@ -224,12 +224,6 @@ struct PanesWithSidebar<Panes: View>: View {
     }
 }
 
-/// 見た目の案を比べるための切り替え(人が選ぶまでのあいだだけ)
-enum SidebarLook {
-    static let clear = ProcessInfo.processInfo.environment["SIDEBAR_LOOK"]?.contains("clear") ?? false
-    static let window = ProcessInfo.processInfo.environment["SIDEBAR_LOOK"]?.contains("window") ?? false
-}
-
 struct SidebarPanel: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = SidebarState.shared
@@ -262,7 +256,8 @@ struct SidebarPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(SidebarArea())
         .clipShape(shape)
-        .glassEffect(SidebarLook.clear ? .clear : .regular, in: shape)
+        // 標準のガラス。いちばん透けるもの(.clear)は、重ねて出したときに下のターミナルの字が混ざって読めない
+        .glassEffect(.regular, in: shape)
         // 重ねて出したとき、隙間を押しても、後ろのペインに届かないように
         .contentShape(Rectangle())
         .onTapGesture {}
@@ -434,7 +429,7 @@ extension SelfTest {
             guard let w = main() else { return }
             let v = NSHostingView(rootView: ZStack {
                 LinearGradient(colors: bright ? [.white, .cyan, .yellow, .pink] : [.black, .indigo, .black], startPoint: .topLeading, endPoint: .bottomTrailing)
-                VStack { ForEach(0..<14, id: \.self) { _ in Text("机の上の絵 desktop picture 机の上の絵 desktop picture").font(.title.bold()).foregroundStyle(bright ? .black : .white) } }
+                VStack { ForEach(0..<14, id: \.self) { _ in Text("窓の後ろの絵 desktop picture 窓の後ろの絵 desktop picture").font(.title.bold()).foregroundStyle(bright ? .black : .white) } }
             })
             back.contentView = v
             back.setFrame(w.frame.insetBy(dx: -30, dy: -30), display: true)
@@ -464,7 +459,7 @@ extension SelfTest {
             s.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
         }
         step(3.5) { shot("0-closed"); SidebarState.duration = 3 }
-        step(3.8) { if ProcessInfo.processInfo.environment["SIDEBAR_LOOK"] != nil { backdrop(true) } }
+        step(3.8) { backdrop(true) }
         step(4) { st.open(.waiting) }
         step(4.8) { shot("1-opening") }
         step(8) { shot("2-open") }
@@ -480,7 +475,7 @@ extension SelfTest {
         // ふつうの速さで、コマ落ちを数える
         for i in 0..<6 { step(15.6 + Double(i) * 0.5) { frames.start(main()); if i % 2 == 0 { st.open(.waiting) } else { st.close() } }; step(15.95 + Double(i) * 0.5) { log("SELFTEST frames \(i % 2 == 0 ? "open" : "close") \(frames.stop())") } }
         step(19) { back.orderOut(nil); main()?.setFrame(NSRect(x: 80, y: 140, width: 700, height: 640), display: true) }
-        step(19.2) { if ProcessInfo.processInfo.environment["SIDEBAR_LOOK"] != nil { backdrop(true) } }
+        step(19.2) { backdrop(true) }
         step(19.4) { SidebarState.duration = 3; st.open(.waiting) }
         step(20.2) { shot("5-narrow-opening") }
         step(23) { shot("6-narrow") }

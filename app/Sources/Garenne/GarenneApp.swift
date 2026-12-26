@@ -125,7 +125,8 @@ struct MainView: View {
                 }
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { side.windowWidth = $0 }
-            .containerBackground(SidebarLook.window ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.windowBackground), for: .window)
+            // 窓の後ろも少し透かす(サイドバーのガラスに透けるものが、窓の背景の色だけにならないように)
+            .containerBackground(.ultraThinMaterial, for: .window)
             // タスクの題を出すあいだは、窓の題(ターミナルの題)を出さない
             .toolbar(removing: task != nil && inToolbar ? .title : nil)
             .toolbar {
