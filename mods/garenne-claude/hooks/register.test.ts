@@ -1,9 +1,11 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { On, SessionResume } from 'claude-code'
+import type { AgentInfo, On, SessionResume } from 'claude-code'
 import {
   DELIVER_MAX_CHARS,
   DRAFT_RECHECK_MS,
   NUDGE,
+  SUBS_RECHECK_MS,
+  SUBS_TRIES,
   type Notice,
   deliverText,
   humanLine,
@@ -13,6 +15,7 @@ import {
   parseNotices,
   parseSummary,
   permissionMsg,
+  runningSubs,
   statusArgs,
 } from './register'
 
@@ -35,6 +38,9 @@ function fakeCore(
     shownFails?: () => boolean
     // inbox --ack を失敗させるか
     ackFails?: () => boolean
+    // 動いている副エージェントと、garenne subagents の終了コード
+    agents?: () => AgentInfo[]
+    subagentsExit?: () => number
   } = {},
 ) {
   const shown: string[] = []
@@ -45,12 +51,18 @@ function fakeCore(
   const conversations: { id: string; session: string | undefined }[] = []
   let summaryCalls = 0
   const statuses: string[][] = []
+  const subagents: { running: unknown[]; ended: object }[] = []
   const submitted: string[] = []
   let draft = ''
   const queue: Status[] = []
   let wake: (() => void) | undefined
   on('env.get', async (_$, e) => ({ value: e.name === 'GARENNE_SESSION_ID' ? (opts.session ?? '') : '' }))
   on('process.run', async (_$, e) => {
+    if (e.argv[1] === 'subagents') {
+      const exitCode = opts.subagentsExit?.() ?? 0
+      if (exitCode === 0) subagents.push(JSON.parse(String(e.init?.stdin)))
+      return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     if (e.argv[1] === 'turn') turns.push(e.argv[2] ?? '')
     if (e.argv[1] === 'status') statuses.push(e.argv.slice(2))
     if (e.argv[1] === 'conversation') conversations.push({ id: e.argv[2] ?? '', session: e.init?.env?.GARENNE_SESSION_ID })
@@ -90,6 +102,8 @@ function fakeCore(
       await new Promise<void>(r => (wake = r))
     }
   })
+  on('agent.list', () => ({ value: opts.agents?.() ?? [] }))
+  on('agent.spawn', () => ({ model: 'm', agentId: 'a' }))
   on('prompt.read', async () => ({ value: { text: draft, cursor: draft.length } }))
   // エンジンの代わりに、テストが起こす出来事に答える
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
@@ -114,6 +128,7 @@ function fakeCore(
     given,
     turns,
     statuses,
+    subagents,
     submitted,
     contexts,
     conversations,
@@ -926,4 +941,88 @@ test('知らせの出力の形を確かめる', () => {
   expect(parseNotices('[{"seq":0}]')).toBeUndefined()
   expect(parseNotices('{}')).toBeUndefined()
   expect(parseNotices('x')).toBeUndefined()
+})
+
+const agent = (id: string, more: Partial<AgentInfo> = {}) =>
+  ({ id, description: `${id} の仕事`, label: `${id} の仕事`, type: 'Explore', status: 'running', startTime: 5, ...more }) as AgentInfo
+const spawn = { tool_use_id: 'u', prompt: '秘密の頼み', description: 'x', subagentType: 'Explore', background: true, fork: false } as never
+
+test('動いている副エージェントだけを、題と種類で表す', () => {
+  const list = [
+    agent('a', { label: '読んでいる', parentId: 'p' }),
+    agent('b', { status: 'waiting' }),
+    agent('c', { status: 'completed' }),
+    agent('d', { status: 'killed' }),
+  ]
+  expect(runningSubs(list)).toEqual([
+    { id: 'a', title: 'a の仕事', kind: 'Explore', started_ms: 5, parent: 'p', doing: '読んでいる' },
+    { id: 'b', title: 'b の仕事', kind: 'Explore', started_ms: 5, waiting: true },
+  ])
+})
+
+test('副エージェントの始まりと終わりを届け、変わらなければ送らず、本体が落ちていれば送り直す', async ($, on) => {
+  const clock = mock.clock(on)
+  let list: AgentInfo[] = []
+  let exit = 0
+  const core = fakeCore(on, { session: 'lead', agents: () => list, subagentsExit: () => exit })
+  await $.session.start({ cwd: '/w', resume: RESUME } as never)
+  core.push({})
+  await clock.settle()
+  // 立ち上がったら、本体の持つ一覧を今(空)に揃える
+  expect(core.subagents).toEqual([{ running: [], ended: {} }])
+  list = [agent('a')]
+  await $.agent.spawn(spawn)
+  await clock.settle()
+  expect(core.subagents.length).toBe(2)
+  expect(JSON.stringify(core.subagents)).not.toContain('秘密')
+  await clock.advance(SUBS_RECHECK_MS)
+  expect(core.subagents.length).toBe(2)
+  // 終わりを届けられなくても、間を置いて送り直す
+  list = []
+  exit = 1
+  await $.turn.complete({ ...done('t'), agentId: 'a', reason: 'aborted', isAborted: true } as never)
+  await clock.settle()
+  expect(core.subagents.length).toBe(2)
+  exit = 0
+  await clock.advance(SUBS_RECHECK_MS)
+  expect(core.subagents.at(-1)).toEqual({ running: [], ended: { a: 'stopped' } })
+  await clock.advance(SUBS_RECHECK_MS * 3)
+  expect(core.subagents.length).toBe(3)
+  // 始まりが届いたか分からないまま終わっても、一覧が前と同じだからと送るのをやめない
+  list = [agent('b')]
+  exit = 1
+  await $.agent.spawn(spawn)
+  await clock.settle()
+  list = []
+  exit = 0
+  await $.turn.complete({ ...done('t2'), agentId: 'b' } as never)
+  await clock.settle()
+  expect(core.subagents.at(-1)).toEqual({ running: [], ended: { b: 'done' } })
+  // agent.spawn の来ないものは、ターンの始まりで届ける
+  list = [agent('c')]
+  await $.turn.start({ turnId: 't3', text: '', agentId: 'c' } as never)
+  await clock.settle()
+  expect(core.subagents.at(-1)!.running.length).toBe(1)
+})
+
+test('断られ続けたら、副エージェントが無いあいだは送り直さない', async ($, on) => {
+  const clock = mock.clock(on)
+  let calls = 0
+  const core = fakeCore(on, { session: 'lead', subagentsExit: () => (calls++, 1) })
+  await $.session.start({ cwd: '/w', resume: RESUME } as never)
+  core.push({})
+  await clock.settle()
+  await clock.advance(SUBS_RECHECK_MS * SUBS_TRIES * 2)
+  expect(calls).toBe(SUBS_TRIES)
+})
+
+test('前の版の本体には、副エージェントを送り続けない', async ($, on) => {
+  const clock = mock.clock(on)
+  let calls = 0
+  const core = fakeCore(on, { session: 'lead', agents: () => [agent('a')], subagentsExit: () => (calls++, 2) })
+  await $.session.start({ cwd: '/w', resume: RESUME } as never)
+  core.push({})
+  await clock.settle()
+  await clock.advance(SUBS_RECHECK_MS * 3)
+  expect(calls).toBe(1)
 })

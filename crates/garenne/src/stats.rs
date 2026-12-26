@@ -84,8 +84,22 @@ pub struct Numbers {
     /// 人に聞いた数と、答えが出るまでの長さ
     pub asked: usize,
     pub answered: Span,
+    /// そのうち、人へのレビュー依頼の数と、答えの数(うち、直してほしいと言われた数)・欠けがあって断った数
+    #[serde(default)]
+    pub reviews: usize,
+    #[serde(default)]
+    pub reviews_answered: usize,
+    #[serde(default)]
+    pub reviews_fix: usize,
+    #[serde(default)]
+    pub reviews_refused: usize,
     /// 窓口を起こした回数
     pub woke: usize,
+    /// 副エージェントが立ってから終わるまで(終わり方の分かったものだけ)と、そのうち止められた・失敗した数
+    #[serde(default)]
+    pub subagents: Span,
+    #[serde(default)]
+    pub subagents_cut: usize,
     /// Claude と Codex の枠を使った割合
     #[serde(default)]
     pub usage: Vec<crate::usage::Spent>,
@@ -146,6 +160,7 @@ pub struct Records {
     queue: Vec<Value>,
     tickets: Vec<Value>,
     questions: Vec<Value>,
+    subagents: Vec<Value>,
     usage: Vec<crate::usage::Line>,
     /// タスクごと
     tasks: Vec<Vec<Value>>,
@@ -176,6 +191,7 @@ impl Records {
             queue: read("queue.jsonl")?,
             tickets: read("tickets.jsonl")?,
             questions: read("questions.jsonl")?,
+            subagents: read("subagents.jsonl")?,
             usage: read("usage.jsonl")?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
             tasks,
         })
@@ -188,6 +204,7 @@ impl Records {
         self.tickets(&within, &mut n);
         self.questions(&within, &mut n);
         n.pr_merged = self.prs(&within);
+        self.subagents(&within, &mut n);
         n.usage = crate::usage::spent(&self.usage, within);
         Period { v: VERSION, from_ms, to_ms, numbers: n }
     }
@@ -309,18 +326,47 @@ impl Records {
     fn questions(&self, within: &impl Fn(u64) -> bool, n: &mut Numbers) {
         let mut asked: BTreeMap<&str, u64> = BTreeMap::new();
         let mut took = Vec::new();
+        let mut reviews = std::collections::BTreeSet::new();
+        n.reviews_refused = self.questions.iter().filter(|e| e["t"] == "refused" && within(at(e))).count();
         for e in &self.questions {
             let (at, Some(id)) = (at(e), e["id"].as_str()) else { continue };
             match e["t"].as_str() {
                 Some("asked") => {
                     n.asked += within(at) as usize;
                     asked.insert(id, at);
+                    if e["review"].is_object() {
+                        n.reviews += within(at) as usize;
+                        reviews.insert(id);
+                    }
                 }
-                Some("answered") => took.extend(asked.remove(id).filter(|_| within(at)).map(|a| at.saturating_sub(a))),
+                Some("answered") => {
+                    let review = reviews.contains(id) && within(at);
+                    n.reviews_answered += review as usize;
+                    n.reviews_fix += (review && e["answer"]["choice"] == crate::request::FIX) as usize;
+                    took.extend(asked.remove(id).filter(|_| within(at)).map(|a| at.saturating_sub(a)));
+                }
                 _ => {}
             }
         }
         n.answered = Span::of(took);
+    }
+
+    fn subagents(&self, within: &impl Fn(u64) -> bool, n: &mut Numbers) {
+        let mut started: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+        let mut took = Vec::new();
+        for e in &self.subagents {
+            let Some(session) = e["session"].as_str() else { continue };
+            if let Some(id) = e["agent"]["id"].as_str() {
+                started.insert((session, id), at(e));
+            } else if let Some(from) = e["id"].as_str().and_then(|id| started.remove(&(session, id)))
+                && within(at(e))
+                && e["outcome"] != "unknown"
+            {
+                took.push(at(e).saturating_sub(from));
+                n.subagents_cut += (e["outcome"] != "done") as usize;
+            }
+        }
+        n.subagents = Span::of(took);
     }
 
     fn prs(&self, within: &impl Fn(u64) -> bool) -> Span {
@@ -476,10 +522,23 @@ pub fn print(r: &Report) {
         ("渡してから済むまで", &n.ticket_done, &b.ticket_done),
         ("PR を結び付けてからマージまで", &n.pr_merged, &b.pr_merged),
         ("人に聞いてから答えまで", &n.answered, &b.answered),
+        ("副エージェントが立ってから終わるまで", &n.subagents, &b.subagents),
     ] {
         println!("  {what}\t{}({})\t{}({})", s.count, old.count, len(s), len(old));
     }
+    println!("  止められた・失敗した副エージェントの数\t{}({})", n.subagents_cut, b.subagents_cut);
     println!("  人に聞いた数\t{}({})", n.asked, b.asked);
+    println!(
+        "  レビューを頼んだ数\t{}({})\t答え {}({})\t直してほしい {}({})\t欠けがあって断った {}({})",
+        n.reviews,
+        b.reviews,
+        n.reviews_answered,
+        b.reviews_answered,
+        n.reviews_fix,
+        b.reviews_fix,
+        n.reviews_refused,
+        b.reviews_refused
+    );
     println!("  窓口を起こした数\t{}({})", n.woke, b.woke);
     println!("\nClaude と Codex の枠(使った割合の合計\tいちばん高かった割合)");
     let gone = b.usage.iter().filter(|o| !n.usage.iter().any(|u| (&u.agent, &u.name) == (&o.agent, &o.name)));
@@ -541,11 +600,21 @@ mod tests {
                 json!({ "t": "moved", "at_ms": T + 31, "id": "tk-a", "moved": { "to": "done" } }),
                 json!({ "t": "woke", "at_ms": T }),
             ],
+            subagents: vec![
+                json!({ "t": "started", "at_ms": T - 1, "session": "s", "agent": { "id": "a" } }),
+                json!({ "t": "started", "at_ms": T, "session": "s", "agent": { "id": "b" } }),
+                json!({ "t": "started", "at_ms": T, "session": "s", "agent": { "id": "c" } }),
+                json!({ "t": "ended", "at_ms": T + 3, "session": "s", "id": "a", "outcome": "done" }),
+                json!({ "t": "ended", "at_ms": T + 6, "session": "s", "id": "b", "outcome": "stopped" }),
+                json!({ "t": "ended", "at_ms": T + 9, "session": "s", "id": "c", "outcome": "unknown" }),
+            ],
             usage: Vec::new(),
             questions: vec![
                 json!({ "t": "asked", "at_ms": T, "id": "q-a" }),
                 json!({ "t": "answered", "at_ms": T + 9, "id": "q-a" }),
-                json!({ "t": "asked", "at_ms": T + 1, "id": "q-b" }),
+                json!({ "t": "asked", "at_ms": T + 1, "id": "q-b", "review": { "head": "h" } }),
+                json!({ "t": "answered", "at_ms": T + 100, "id": "q-b", "answer": { "choice": "fix" } }),
+                json!({ "t": "refused", "at_ms": T + 2, "by": "a", "why": ["x"] }),
             ],
             tasks: vec![vec![
                 json!({ "t": "pr_linked", "at_ms": T - 5, "n": 1, "state": "open" }),
@@ -599,6 +668,9 @@ mod tests {
         let one = |ms| Span { count: 1, median_ms: ms, total_ms: ms };
         assert_eq!((&n.ticket_given, &n.ticket_done, &n.pr_merged), (&one(50), &one(30), &one(10)));
         assert_eq!((n.asked, &n.answered, n.woke), (2, &one(9), 1));
+        assert_eq!((n.reviews, n.reviews_fix, n.reviews_refused), (1, 0, 1));
+        let next = r.period(T + 100, T + 200).numbers;
+        assert_eq!((next.reviews_answered, next.reviews_fix), (1, 1));
         // 判定が次の週になったレビューは、判定した週に落ちたと数える。途中で止まったものの長さは数えない
         let flow = |at: u64, ev: Value| json!({ "t": "flow", "at_ms": at, "flow": ev });
         let finding = json!({ "severity": "important", "file": "a", "line": 1, "summary": "s", "scenario": "c" });
@@ -617,6 +689,7 @@ mod tests {
             queue: Vec::new(),
             tickets: Vec::new(),
             questions: Vec::new(),
+            subagents: Vec::new(),
             usage: Vec::new(),
         };
         let eye = |from, to| late.period(from, to).numbers.steps.remove(0);
@@ -626,6 +699,9 @@ mod tests {
         let b = r.period(T - 100, T).numbers;
         assert_eq!((b.commands.len(), b.commands[0].name.as_str(), b.asked), (1, "cargo test", 0));
         assert_eq!(b.ticket_given, Span::default());
+        // 副エージェント:終わり方の分からないものは、長さに入れない
+        let n = r.period(T, T + 100).numbers;
+        assert_eq!((n.subagents.count, n.subagents.total_ms, n.subagents_cut), (2, 10, 1));
     }
 
     #[test]

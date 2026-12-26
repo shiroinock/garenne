@@ -80,6 +80,9 @@ enum Cmd {
     /// いまの会話の ID を本体に知らせる(Claude Code の mod が、会話が始まるたびに使う。resume で同じ ID を引き直すため)
     #[command(hide = true)]
     Conversation { id: String },
+    /// 中で動いている副エージェントの全部を、標準入力の JSON で本体に知らせる(Claude Code の mod が、変わるたびに使う)
+    #[command(hide = true)]
+    Subagents,
     /// ターンの出来事を本体に知らせる(Claude Code の mod が使う)
     Turn {
         #[arg(value_enum)]
@@ -180,6 +183,30 @@ enum Cmd {
         /// 聞いたことを取り下げる(もう要らなくなった)
         #[arg(long, value_name = "ID", conflicts_with_all = ["question", "choices", "background"])]
         withdraw: Option<String>,
+    },
+    /// 変更を人に見てもらう(タスクのリードから)。決まった形にそろえて、人の画面に出す。答えは知らせで届く
+    ///
+    /// 確かめたことは書かない。方針の検査が今の commit で通った記録(ワークフローの段か `garenne queue run`)と、実機チェックの
+    /// 結果を、本体が埋める。欠けがあれば、足りないものを並べて断る。出したものは `garenne ask --withdraw <ID>` で取り下げる
+    RequestReview {
+        /// 人に決めてほしいこと(1行)
+        question: String,
+        /// なぜこの変更をするか
+        #[arg(long, default_value = "")]
+        intent: String,
+        /// なぜこのやり方が妥当だと考えるか
+        #[arg(long, default_value = "")]
+        why: String,
+        /// ほかの案と、選ばなかった理由(1つ以上。並べて書ける)
+        #[arg(long, num_args = 2, value_names = ["案", "理由"])]
+        instead: Vec<String>,
+        /// とくに見てほしいところ(1つ以上。並べて書ける)。場所は `<根からのパス>:<行>` か `:<行>-<行>`。画像などの成果物は、
+        /// 絶対パスか URL
+        #[arg(long, num_args = 2, value_names = ["場所", "見てほしいこと"])]
+        look: Vec<String>,
+        /// 出さずに、そろっているかを確かめて中身を出す(Markdown。PR の本文に使える)
+        #[arg(long)]
+        print: bool,
     },
     /// 聞かれたことに答える(`garenne asks` に出る ID と、選ぶもの)
     Answer {
@@ -1260,6 +1287,12 @@ async fn run() -> Result<()> {
             client::request(&sock, Op::Conversation { conversation: id }).await?;
             Ok(())
         }
+        Cmd::Subagents => {
+            let report = serde_json::from_reader(std::io::stdin().take(MAX_BODY as u64))
+                .context("副エージェントの一覧が読めない")?;
+            client::request(&sock, Op::Subagents { report }).await?;
+            Ok(())
+        }
         Cmd::Turn { event } => {
             let op = match event {
                 TurnEvent::Interrupted => Op::Interrupted,
@@ -1361,6 +1394,23 @@ async fn run() -> Result<()> {
             eprintln!(
                 "garenne: 人に聞いた。{how}。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
                 a.id, a.id
+            );
+            Ok(())
+        }
+        Cmd::RequestReview { question, intent, why, instead, look, print } => {
+            // clap が2つずつに決めている
+            let pairs = |v: Vec<String>| v.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect();
+            let draft = garenne::request::Draft { question, intent, why, instead: pairs(instead), look: pairs(look) };
+            let (res, _) = client::request(&sock, Op::RequestReview { draft, print }).await?;
+            if let Some(t) = res.text {
+                print!("{}", visible(&t));
+                return Ok(());
+            }
+            let a = res.asks.and_then(|mut v| v.pop()).context("本体が頼んだものを返さなかった")?;
+            println!("{}", a.id);
+            eprintln!(
+                "garenne: 人にレビューを頼んだ。答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)。見せたのは今の commit まで。進めたら、もう一度頼む(前のものは本体が取り下げる)。口で答えをもらったら `garenne answer {} <ok か fix> --human \"<言われたこと>\"`",
+                a.id
             );
             Ok(())
         }
