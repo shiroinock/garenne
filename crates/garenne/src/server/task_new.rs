@@ -222,7 +222,8 @@ pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
          `garenne notify --up` で上(親のタスクのリードか窓口)に送る。\n",
     );
     p.push_str(
-        "\n重い処理(ビルド・試験や検査の全部)は、頭に `garenne queue run --` を付けて流す(ほかのタスクと重ならないよう、\
+        "\n重い処理(ビルド・試験や検査の全部)は、頭に `garenne queue run --` を付けて流す(例:\
+         `garenne queue run -- nix flake check`、`garenne queue run -- nix develop -c cargo test`。ほかのタスクと重ならないよう、\
          順番を待つ。待つことがあるので、裏で流すか、時間切れを長くする)。マージ待ちの検査なら `--priority merge`、試しの\
          確認なら `--priority trial`、試験を1つ2つだけなら `--weight light` を足す。実装を任せたセッションにも、そう頼む。\
          様子は `garenne queue` で見る。\n",
