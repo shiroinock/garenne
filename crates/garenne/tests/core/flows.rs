@@ -614,6 +614,7 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     review(&l, &format!("echo x > '{}'\n{good}", made.display()));
     flow(&l, &["retry"]);
     assert!(asking(&l, 4).contains("made.txt"));
+    assert!(flow(&l, &["log", "4"]).contains("指摘は無い"));
     std::fs::remove_file(&made).unwrap();
 
     // 答えの形が違う(中身は理由に出さず、出力に残す)・サブスクリプションでない

@@ -384,8 +384,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 r.ended_ms = Some(at_ms);
                 r.review = Some(review);
                 r.output = output;
-                // 判定を待つあいだも、途中で止まったものとは扱わない(答えは受け取ってあるので、流し直さない)
-                r.result = Some(if next.is_some() { RunResult::Passed } else { RunResult::Failed });
+                // 重い指摘があれば、通ったか落ちたかは判定で決まる
+                r.result = next.is_some().then_some(RunResult::Passed);
             }
             f.proc = None;
             f.cut = 0;
@@ -490,6 +490,16 @@ pub struct ReviewStep {
     pub other_than: Option<(crate::session::Role, Tier)>,
 }
 
+/// 知らせに載せる長さに切る(載らない分は `flow log` で見せる)
+pub fn cut(s: String) -> String {
+    const MAX: usize = 60_000;
+    if s.len() <= MAX {
+        return s;
+    }
+    let end = (0..=MAX).rev().find(|i| s.is_char_boundary(*i)).unwrap_or(0);
+    format!("{}\n(長いので切った。残りは `garenne task flow log` で見る)\n", &s[..end])
+}
+
 impl Flow {
     /// 終わっていない(済んだ・やめたのどちらでもない)
     pub fn active(&self) -> bool {
@@ -514,7 +524,7 @@ impl Flow {
         use RunResult::{Failed, Void};
         match self.runs.iter().rev().find(|r| r.result.is_some()) {
             Some(StepRun { review: Some(review), step, n, .. }) => {
-                let list = review.list(review.accepted_important());
+                let list = cut(review.list(review.accepted_important()));
                 if list.is_empty() {
                     return String::new();
                 }
@@ -524,10 +534,9 @@ impl Flow {
             }
             Some(r) if r.result == Some(Failed) || (r.result == Some(Void) && r.exit != Some(0)) => {
                 let why = r.exit.map(|c| format!("終了コード {c}")).or(r.note.clone()).unwrap_or_default();
-                format!(
-                    "前に流した段 {} が落ちた({why})。出力は `garenne task flow log {} --task {id}` で見る。",
-                    r.step, r.n
-                )
+                let log =
+                    r.output.as_ref().map(|_| format!("出力は `garenne task flow log {} --task {id}` で見る。", r.n));
+                format!("前に流した段 {} が落ちた({why})。{}", r.step, log.unwrap_or_default())
             }
             _ => String::new(),
         }
@@ -887,6 +896,10 @@ mod tests {
         s.0 = Some(before);
         round(&mut s, true);
         assert!(s.f().log_hint("t").contains("a.rs:1 s"));
+        // 長い指摘でも、知らせの長さの上限に収まる
+        let mut long = s.f().clone();
+        long.runs.last_mut().unwrap().review.as_mut().unwrap().findings[0].summary = "長".repeat(200_000);
+        assert!(long.log_hint("t").len() < crate::proto::MAX_BODY / 2);
         implement(&mut s);
         pass(&mut s, RunResult::Skipped);
         round(&mut s, true);

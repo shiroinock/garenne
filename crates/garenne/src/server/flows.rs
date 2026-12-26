@@ -265,7 +265,7 @@ pub(super) fn flow_notice(
         }
         FlowStatus::Judging { run, .. } => {
             let review = f.judging().map(|(_, r)| r);
-            let list = review.map(|r| cut(r.list(r.numbered()))).unwrap_or_default();
+            let list = review.map(|r| crate::flow::cut(r.list(r.numbered()))).unwrap_or_default();
             (
                 Kind::Info,
                 format!(
@@ -289,16 +289,6 @@ pub(super) fn flow_notice(
             (Kind::Info, format!("タスク {id} のワークフロー {name} が、最後まで済んだ。"))
         }
     }
-}
-
-/// 知らせに載せる長さに切る(載らない分は `flow log` で見せる)
-pub(super) fn cut(s: String) -> String {
-    const MAX: usize = 60_000;
-    if s.len() <= MAX {
-        return s;
-    }
-    let end = (0..=MAX).rev().find(|i| s.is_char_boundary(*i)).unwrap_or(0);
-    format!("{}\n(長いので切った。残りは `garenne task flow log` で見る)\n", &s[..end])
 }
 
 /// 段に当たるエージェントとモデルと、それをタスクの worktree `dir` に立てるコマンド。`dir` が無ければ(タスクのリード宛てで

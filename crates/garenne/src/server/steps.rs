@@ -307,9 +307,6 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         (None, Err(e)) => return s.unreviewed(n, format!("{e:#}"), kept).await,
         (None, Ok(r)) => r,
     };
-    if let Some(moved) = s.moved(&head).await? {
-        return s.unreviewed(n, moved, None).await;
-    }
     let review = crate::flow::Review {
         agent: p.reviewer.agent,
         model: p.reviewer.model,
@@ -321,6 +318,10 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let text = review_text(&review);
     let (data, t2) = (s.core.data_dir.clone(), text.clone());
     let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, t2.as_bytes())).await??;
+    // どの commit への答えかを言えないので使わないが、中身は読めるように残す
+    if let Some(moved) = s.moved(&head).await? {
+        return s.unreviewed(n, moved, Some(output)).await;
+    }
     let heavy = review.findings.iter().any(|f| f.severity == crate::review::Severity::Important);
     // 判定の要らない指摘だけなら、見せるだけで先に進む(知らせられなくても、`flow log` に残る)
     if !heavy
@@ -331,7 +332,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
             "タスク {}:段 {} のレビュー({n} 番)に、重い指摘は無かった。小さい指摘だけなので、次の段に進む。\n{}",
             s.t.id,
             s.f.at,
-            cut(text)
+            crate::flow::cut(text)
         );
         tell(s.core, s.t, &to, crate::proto::Kind::Info, body).await;
     }
