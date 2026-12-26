@@ -789,19 +789,8 @@ struct PaneView: View {
     let edges: PaneEdges
     @ObservedObject private var ws = Workspace.shared
 
-    /// 枠の形。窓の下の角に面した角は、窓の角と同心に丸める
-    private var shape: UnevenRoundedRectangle {
-        let r = PaneFrame.radius, outer = PaneFrame.windowRadius - PaneFrame.gap
-        return UnevenRoundedRectangle(
-            topLeadingRadius: r,
-            bottomLeadingRadius: edges.bottom && edges.leading ? outer : r,
-            bottomTrailingRadius: edges.bottom && edges.trailing ? outer : r,
-            topTrailingRadius: r,
-            style: .continuous)
-    }
-
     var body: some View {
-        let isFocused = ws.focused == pane.id
+        let isFocused = ws.focused == pane.id, shape = PaneFrame.shape(edges)
         VStack(spacing: 0) {
             switch pane.content {
             case .shell:
@@ -842,8 +831,7 @@ struct PaneView: View {
         .clipShape(shape)
         .overlay {
             shape
-                .strokeBorder(isFocused && ws.panes.count > 1
-                    ? Color.accentColor.opacity(0.7) : Color(nsColor: .separatorColor), lineWidth: 1)
+                .strokeBorder(PaneFrame.border(isFocused && ws.panes.count > 1), lineWidth: 1)
                 .allowsHitTesting(false)
         }
     }
@@ -877,6 +865,22 @@ enum PaneFrame {
     /// 窓の角の丸み(macOS 26 のツールバー付きの窓。撮った窓の角の曲がりの長さから見積もった値。窓の角に面した
     /// ペインの角は、これからすき間を引いた丸みにする)
     static let windowRadius: CGFloat = 28
+
+    /// 枠の形。窓の下の角に面した角は、窓の角と同心に丸める(一覧の絵も同じ形にする)
+    static func shape(_ edges: PaneEdges) -> UnevenRoundedRectangle {
+        let r = radius, outer = windowRadius - gap
+        return UnevenRoundedRectangle(
+            topLeadingRadius: r,
+            bottomLeadingRadius: edges.bottom && edges.leading ? outer : r,
+            bottomTrailingRadius: edges.bottom && edges.trailing ? outer : r,
+            topTrailingRadius: r,
+            style: .continuous)
+    }
+
+    /// 枠の色。ペインが2枚以上あるときの、手前のペインは色を変える
+    static func border(_ focused: Bool) -> Color {
+        focused ? Color.accentColor.opacity(0.7) : Color(nsColor: .separatorColor)
+    }
 }
 
 final class TerminalContainer: NSView {
@@ -1009,6 +1013,10 @@ enum SelfTest {
         }
         if mode == "status" {
             statusBar()
+            return
+        }
+        if mode == "zoomback" {
+            Task { await zoomBack() }
             return
         }
         if mode == "zoom" {
