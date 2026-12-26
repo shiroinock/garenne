@@ -56,6 +56,9 @@ enum Cmd {
         /// 中身を渡したあとに使う)
         #[arg(long, hide = true, conflicts_with_all = ["follow", "peek", "summary", "json", "session"])]
         ack: Option<u64>,
+        /// 自分宛ての知らせのうち、この通し番号のもの(`1,3`)の中身を、mod がこれから窓口に渡す(2度渡さない印)
+        #[arg(long, hide = true, value_delimiter = ',', conflicts_with_all = ["follow", "peek", "summary", "json", "session", "ack"])]
+        shown: Vec<u64>,
         /// --peek で出す知らせを、本文の合計がこのバイト数までにする(1件目はいつも出す。mod が一度に読みすぎないように)
         #[arg(long, hide = true, requires = "peek")]
         max_bytes: Option<usize>,
@@ -1051,7 +1054,7 @@ async fn run() -> Result<()> {
                 bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
             }
             let op = match (to, to_role) {
-                (Some(to), _) => Op::Notify { to, kind, body },
+                (Some(to), _) => Op::Notify { to, kind, body, answer: None },
                 (None, Some(role)) => Op::NotifyRole { role, kind, body },
                 (None, None) if up => Op::NotifyUp { kind, body },
                 (None, None) => unreachable!(),
@@ -1132,6 +1135,10 @@ async fn run() -> Result<()> {
         }
         Cmd::Inbox { ack: Some(upto), .. } => {
             client::request(&sock, Op::Ack { upto }).await?;
+            Ok(())
+        }
+        Cmd::Inbox { shown, .. } if !shown.is_empty() => {
+            client::request(&sock, Op::Shown { seqs: shown }).await?;
             Ok(())
         }
         Cmd::Inbox { session: Some(_), .. } => bail!("--session は --follow・--peek・--summary と使う"),
@@ -1225,7 +1232,7 @@ async fn run() -> Result<()> {
             let a = res.asks.and_then(|mut v| v.pop()).context("本体が聞いたことを返さなかった")?;
             println!("{}", a.id);
             let how = if res.role == Some(garenne::session::Role::Desk) {
-                "答えは知らせで届くが、窓口は知らせでは起こされない。人が次に話しかけたときに `garenne inbox` で読む"
+                "人が画面で答えれば、Claude Code の窓口には答えが届く(ターンを終えて待ってよい)。Codex の窓口は、人が次に話しかけたときに `garenne inbox` で読む"
             } else {
                 "答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)"
             };

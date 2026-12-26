@@ -31,10 +31,13 @@ function fakeCore(
     drop?: (n: number) => boolean
     // inbox --peek --json の答え(済んでいない知らせ)
     notices?: () => Notice[]
+    // inbox --shown を失敗させるか
+    shownFails?: () => boolean
     // inbox --ack を失敗させるか
     ackFails?: () => boolean
   } = {},
 ) {
+  const shown: string[] = []
   const acks: { upto: string; session: string | undefined; afterSubmits: number }[] = []
   const turns: string[] = []
   const contexts: (readonly string[] | undefined)[] = []
@@ -53,6 +56,12 @@ function fakeCore(
     if (e.argv[1] === 'inbox' && e.argv[2] === '--peek') {
       const stdout = `${JSON.stringify(opts.notices?.() ?? [])}\n`
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (e.argv[1] === 'inbox' && e.argv[2] === '--shown') {
+      if (opts.shownFails?.()) {
+        return { value: { exitCode: 1, stdout: '', stderr: '失敗', isStdoutTruncated: false, isStderrTruncated: false } }
+      }
+      shown.push(e.argv[3] ?? '')
     }
     if (e.argv[1] === 'inbox' && e.argv[2] === '--ack') {
       acks.push({ upto: e.argv[3] ?? '', session: e.init?.env?.GARENNE_SESSION_ID, afterSubmits: submitted.length })
@@ -99,6 +108,7 @@ function fakeCore(
   })
   return {
     acks,
+    shown,
     turns,
     statuses,
     submitted,
@@ -563,6 +573,116 @@ test('レビューの役には、声かけの代わりに中身を引用で渡�
   core.push({ session: 'rev-1', arrived: 2, read: 2 })
   await clock.settle()
   expect(core.submitted.length).toBe(1)
+})
+
+const answer = (seq: number, body: string): Notice => ({ ...notice(seq, body, 'human'), kind: 'info', answer: `q-${seq}` })
+
+test('窓口には、人が画面で答えたものだけを中身ごと渡し、ほかの知らせは済ませない', { timeoutMs: 15_000 }, async ($, on) => {
+  const clock = mock.clock(on)
+  let notices: Notice[] = []
+  const core = fakeCore(on, {
+    session: 'desk-1',
+    summary: () => ({ role: 'desk', arrived: notices.length, unread: notices.length, text: '要約' }),
+    // 本体のように、渡すと記録したものからは印を外す
+    notices: () => {
+      const given = core.shown.flatMap(l => l.split(',').map(Number))
+      return notices.map(n => (given.includes(n.seq) ? { ...n, answer: undefined } : n))
+    },
+    startTurn: (text, n) => $.turn.start({ text, turnId: `t${n}` }),
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  // 送り手が human でも、本体の印が無ければ渡さない
+  notices = [answer(0, '答え:青'), notice(1, '印の無いもの', 'human'), answer(2, '答え:赤')]
+  core.setDraft('打ちかけ')
+  core.push({ arrived: 3, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+  core.setDraft('')
+  await clock.advance(DRAFT_RECHECK_MS)
+  await clock.settle()
+  expect(core.submitted.length).toBe(1)
+  expect(core.submitted[0]).toContain('人が garenne の画面で答えた')
+  expect(core.submitted[0]).toContain('> 答え:青')
+  expect(core.submitted[0]).toContain('> 答え:赤')
+  expect(core.submitted[0]).not.toContain('印の無いもの')
+  // 渡したものだけを本体に記録し、済ませるのは印の無い知らせの手前まで
+  expect(core.shown).toEqual(['0,2'])
+  expect(core.acks.map(a => a.upto)).toEqual(['1'])
+  await $.classic.Interrupt({ source: 'user', reason: 'stop' })
+  await $.turn.complete({ ...done('t1'), isAborted: true })
+  notices = notices.slice(1)
+  core.push({ arrived: 3, read: 1 })
+  await clock.settle()
+  await $.prompt.submit(human('つぎ'))
+  await $.turn.complete(done('t2'))
+  await clock.settle()
+  expect(core.submitted.length).toBe(2)
+  // 報告のうしろに届いた答えは渡すが、報告を済ませない
+  notices = [...notices, answer(3, '答え:緑')]
+  core.push({ arrived: 4, read: 1 })
+  await clock.settle()
+  expect(core.submitted.length).toBe(3)
+  expect(core.submitted[2]).toContain('> 答え:緑')
+  expect(core.submitted[2]).not.toContain('答え:赤')
+  expect(core.shown).toEqual(['0,2', '3'])
+  expect(core.acks.length).toBe(1)
+  // /clear のあとも、渡し直さない
+  await $.turn.complete(done('t3'))
+  await $.session.end({ reason: 'clear', sessionId: 's' } as never)
+  await clock.settle()
+  expect(core.submitted.length).toBe(3)
+})
+
+test('窓口への答えは、記録できるまで渡さず、人の送信と入れ違いになっても2度渡さない', { timeoutMs: 15_000 }, async ($, on) => {
+  const clock = mock.clock(on)
+  let fail = true
+  const core = fakeCore(on, {
+    session: 'desk-1',
+    summary: () => ({ role: 'desk', arrived: 1, unread: 1, text: null }),
+    notices: () => [core.shown.length > 0 ? { ...answer(0, '答え:青'), answer: undefined } : answer(0, '答え:青')],
+    shownFails: () => fail,
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  expect(core.submitted).toEqual([])
+  fail = false
+  await clock.advance(10_000)
+  await clock.settle()
+  expect(core.submitted.length).toBe(1)
+  // 先に人のターンが始まって終わっても、積まれている答えを渡し直さない
+  await $.turn.start({ text: '人の1行', turnId: 'h' })
+  await $.turn.complete(done('h'))
+  await clock.settle()
+  expect(core.submitted.length).toBe(1)
+  // 遅れて始まったら、済ませる
+  await $.turn.start({ text: core.submitted[0]!, turnId: 'a' })
+  await clock.settle()
+  expect(core.acks.map(a => a.upto)).toEqual(['1'])
+})
+
+test('窓口かを聞いているあいだに外れて届いた知らせには、聞き直してから声をかける', async ($, on) => {
+  const clock = mock.clock(on)
+  let role = 'desk'
+  let notices = [notice(0, '前の報告')]
+  const core = fakeCore(on, {
+    session: 'desk-1',
+    summary: () => ({ role, arrived: notices.length, unread: notices.length, text: '要約' }),
+    notices: () => {
+      // 役を聞いたあと、中身を読む前に、窓口から外れて次の報告が届く
+      if (role === 'desk') {
+        role = 'lead'
+        notices = [...notices, notice(1, '外れたあとの報告')]
+        core.push({ arrived: 2, read: 0 })
+      }
+      return notices
+    },
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  core.push({ arrived: 1, read: 0 })
+  await clock.settle()
+  await clock.settle()
+  expect(core.submitted).toEqual([NUDGE])
 })
 
 test('レビューの役でも、入力欄に下書きがあれば待つ', async ($, on) => {

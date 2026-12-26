@@ -223,7 +223,7 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
         // ひとことのあるものは、人からの知らせとして置く(読む前に、手が空いているとみて片付けないように)
         let from = if a.note.is_some() { crate::HUMAN } else { crate::TASK_SENDER };
         let body = a.notice(&t.id, &t.title);
-        let upto = match core_notify_as(core, from, to.clone(), crate::proto::Kind::Info, body).await {
+        let upto = match core_notify_as(core, from, to.clone(), crate::proto::Kind::Info, body, None).await {
             Ok(st) => st.map_or(0, |s| s.arrived),
             Err(e) => {
                 eprintln!("garenne: タスク {id} の答えを {to} に知らせられない: {e:#}");

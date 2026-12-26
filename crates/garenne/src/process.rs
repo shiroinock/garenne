@@ -179,6 +179,11 @@ impl Family {
         Family { seen: root.into_iter().collect(), asked: Default::default(), mark: mark.map(Into::into) }
     }
 
+    /// 前に止め切れなかったものを足す(もういなければ、次に見たときに忘れる)
+    pub fn also(&mut self, left: &[(u32, u64)]) {
+        self.seen.extend(left.iter().copied());
+    }
+
     /// 今の子孫を覚える
     pub fn look(&mut self) {
         self.add(&running());
@@ -221,14 +226,15 @@ impl Family {
         self.seen.extend(all.iter().filter(marked).map(|p| (p.pid, p.start)));
     }
 
-    /// 残っているものを全部止める。止めるあいだに増えたものも止め、いなくなったら真。`wait` のうちに止め切れなければ偽。
+    /// 残っているものを全部止める。止めるあいだに増えたものも止め、`wait` のうちに止め切れなかったものの PID と立った時刻を返す
+    /// (いなくなれば空)。
     /// 半分の時間までは、自分で後始末をして終わるのを待つ(git が裏で流す掃除などが、ロックのファイルを残さないように)
-    pub fn stop(&mut self, wait: std::time::Duration) -> bool {
+    pub fn stop(&mut self, wait: std::time::Duration) -> Vec<(u32, u64)> {
         let begin = std::time::Instant::now();
         loop {
             self.look_all();
             if self.seen.is_empty() {
-                return true;
+                return Vec::new();
             }
             let force = begin.elapsed() >= wait / 2;
             for (pid, start) in &self.seen {
@@ -239,7 +245,9 @@ impl Family {
                 }
             }
             if begin.elapsed() >= wait {
-                return false;
+                let mut left: Vec<(u32, u64)> = self.seen.iter().map(|(p, s)| (*p, *s)).collect();
+                left.sort_unstable();
+                return left;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -297,7 +305,7 @@ mod tests {
         let mut ours = sleep(Some(&mark));
         std::thread::sleep(Duration::from_millis(200));
         for m in [&mark, &elsewhere] {
-            assert!(Family::new(None, Some(m)).stop(Duration::from_secs(5)));
+            assert!(Family::new(None, Some(m)).stop(Duration::from_secs(5)).is_empty());
         }
         assert!(killed(&mut ours));
         let left: Vec<bool> = others.iter_mut().map(|c| c.try_wait().unwrap().is_none()).collect();
@@ -317,7 +325,7 @@ mod tests {
             let mut c = Command::new("sh").args(["-c", script, "sh"]).arg(&f).env(MARK_ENV, &mark).spawn().unwrap();
             std::thread::sleep(Duration::from_millis(300));
             let root = (c.id(), process_start(c.id()).unwrap());
-            assert!(Family::new(Some(root), None).stop(Duration::from_secs(2)));
+            assert!(Family::new(Some(root), None).stop(Duration::from_secs(2)).is_empty());
             c.wait().unwrap()
         };
         // 後始末をして終わる。聞かないものは止める

@@ -24,18 +24,21 @@ pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
         } else {
             // 見張り役だけが先にいなくなった。頭が同じものだと確かめられれば、その子孫ごと止める。頭がいなくなっていても、
             // 印の付いたものは、流したものだと確かめられるので止める
-            let (cmd, mark) = (p.cmd, p.mark.clone());
-            let stop = move || crate::runner::stop_left(cmd, mark.as_deref(), false);
-            if !tokio::task::spawn_blocking(stop).await.unwrap_or(false) {
-                return Some("止めても終わらないプロセス".into());
+            let (cmd, before, mark) = (p.cmd, p.left.clone(), p.mark.clone());
+            let stop = move || crate::runner::stop_left(cmd, &before, mark.as_deref(), false);
+            let stuck = tokio::task::spawn_blocking(stop).await.unwrap_or_default();
+            if stuck.is_empty() {
+                let (pid, start) = p.cmd?;
+                if process_start(pid).is_some_and(|s| s != start) || !group_alive(pid) {
+                    // 同じ番号の別のプロセスがいるなら、元のグループはもう無い(残っているあいだは、番号が使い回されない)
+                    return None;
+                }
+                // 頭がいなくなり、印も読めない子だけが残ったものは、流したものだと確かめきれないので、止めずに聞く
+                format!("プロセスグループ {pid}。`ps -g {pid}` などで見て、要らなければ止める")
+            } else {
+                // 終わるのに時間がかかっているだけかもしれないので、時間まで試す
+                crate::runner::Left(stuck).to_string()
             }
-            let (pid, start) = p.cmd?;
-            if process_start(pid).is_some_and(|s| s != start) || !group_alive(pid) {
-                // 同じ番号の別のプロセスがいるなら、元のグループはもう無い(残っているあいだは、番号が使い回されない)
-                return None;
-            }
-            // 頭がいなくなり、印も読めない子だけが残ったものは、流したものだと確かめきれないので、止めずに聞く
-            format!("プロセスグループ {pid}。`ps -g {pid}` などで見て、要らなければ止める")
         };
         if tokio::time::Instant::now() >= until {
             return Some(left);
@@ -103,7 +106,8 @@ impl<'a> StepCtx<'a> {
         Ok(running(Some(&started), n).then_some((n, head)))
     }
 
-    /// `n` 番のコマンドを見張り役で流し、終わり方と、出力を読んだ `read` の結果を返す。やめられたら止める
+    /// `n` 番のコマンドを見張り役で流し、終わり方と、出力を読んだ `read` の結果を返す。やめられたら止める。
+    /// 止め切れないものが残ったら、そのわけを Err で返す
     async fn command<T: Send + 'static>(
         &self,
         n: u32,
@@ -136,7 +140,13 @@ impl<'a> StepCtx<'a> {
                     // 書けなくても流し続ける(本体が落ちれば見張り役が止める。次の本体が、それを待てないだけ)
                     let Some(start) = process_start(pid) else { return };
                     let ev = FlowEvent::Proc {
-                        proc: crate::flow::Proc { pid, start, cmd: command, mark: Some(mark.clone()) },
+                        proc: crate::flow::Proc {
+                            pid,
+                            start,
+                            cmd: command,
+                            mark: Some(mark.clone()),
+                            left: Vec::new(),
+                        },
                     };
                     if let Err(e) = lock().flow(&id, |t| Ok(running(Some(t), n).then_some(ev))) {
                         eprintln!("garenne: タスク {id} の段の PID を書けない: {e:#}");
@@ -146,7 +156,18 @@ impl<'a> StepCtx<'a> {
             );
             let got = read(&c.data_dir, &file);
             let _ = std::fs::remove_file(&file);
-            Ok((ended, got))
+            match ended {
+                // 終わったことにしない。残ったものを記録し、次に流す前に、いなくなったかを確かめる
+                Err(e) if e.is::<crate::runner::Left>() => {
+                    let left = e.downcast_ref::<crate::runner::Left>().map(|l| l.0.clone()).unwrap_or_default();
+                    lock().flow(&id, |t| {
+                        let proc = t.flow.as_ref().and_then(|f| f.proc.clone());
+                        Ok(proc.map(|p| FlowEvent::Proc { proc: crate::flow::Proc { left, ..p } }))
+                    })?;
+                    Err(e)
+                }
+                ended => Ok((ended, got)),
+            }
         })
         .await?
     }
@@ -421,5 +442,23 @@ impl StepCtx<'_> {
             note: Some(why),
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn what_was_left_is_stopped_before_the_next_run() {
+        // 見張り役と頭はもういない。印も無く、前に止め切れなかったことだけが残っている
+        let mut c = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let left = vec![(c.id(), process_start(c.id()).unwrap())];
+        let mut p = crate::flow::Proc { pid: u32::MAX / 4, start: 1, cmd: None, mark: None, left: Vec::new() };
+        assert_eq!(command_left(&p).await, None);
+        assert!(c.try_wait().unwrap().is_none());
+        p.left = left;
+        assert_eq!(command_left(&p).await, None);
+        assert!(!c.wait().unwrap().success());
     }
 }
