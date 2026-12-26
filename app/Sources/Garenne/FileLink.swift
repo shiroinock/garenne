@@ -1,7 +1,24 @@
-import Foundation
+import AppKit
 
 // ターミナルに出たファイルへのリンク(⌘クリック)を、ビューワーで開く場所に直す。Ghostty が見つけた文字の並び(`パス:行` など)か、
 // OSC 8 の file:// を受ける。
+
+/// ブラウザやメールで開くリンク
+enum WebLink {
+    /// 既定のアプリで開いてよい URL か。ターミナルの中身は信用しないので、http・https・mailto だけ(ほかの scheme は、アプリを
+    /// 立ち上げて操作できるものがある)
+    static func url(_ s: String) -> URL? {
+        guard let url = URL(string: s), let scheme = url.scheme?.lowercased() else { return nil }
+        switch scheme {
+        case "http", "https": return url.host?.isEmpty == false ? url : nil
+        case "mailto": return url
+        default: return nil
+        }
+    }
+
+    /// 開き方(試しの手順では、実際には開かずに記録する)
+    @MainActor static var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
+}
 
 struct FileLink: Equatable {
     var path: String
