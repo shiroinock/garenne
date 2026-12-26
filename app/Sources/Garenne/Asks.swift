@@ -155,7 +155,7 @@ struct AskCard: View {
             Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let b = ask.background {
                 // 知らせの本文と同じに、URL とファイルを押せるようにする
-                NoticeBody(text: b, cwd: model.sessions.first { $0.id == ask.from }?.cwd)
+                NoticeBody(text: b, cwd: model.cwd(of: ask))
             }
             Picker("答え", selection: draft.choice) {
                 ForEach(ask.choices, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
