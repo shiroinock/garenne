@@ -77,6 +77,7 @@ pub async fn ensure_server_with(path: &Path, exe: &Path) -> Result<()> {
     if UnixStream::connect(path).await.is_ok() {
         return Ok(());
     }
+    crate::refuse_in_step(path)?;
     let exe = exe.to_path_buf();
     // 名前に .log を足す(ソケットの名前が .log で終わっても、同じ場所にならないように)
     let log_path = {

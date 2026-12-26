@@ -168,18 +168,28 @@ pub(crate) fn new_mark() -> anyhow::Result<String> {
 pub(crate) struct Family {
     /// PID と立った時刻
     seen: std::collections::HashMap<u32, u64>,
+    /// 終わるよう頼んだ(SIGTERM を送った)もの
+    asked: std::collections::HashSet<(u32, u64)>,
     mark: Option<String>,
 }
 
 impl Family {
-    pub fn new(root: Option<u32>, mark: Option<&str>) -> Family {
-        let seen = root.and_then(|pid| Some((pid, process_start(pid)?))).into_iter().collect();
-        Family { seen, mark: mark.map(Into::into) }
+    /// `root` は、頭の PID と、立てたときに見た立った時刻(あとから引き直すと、番号を使い回した別のものを頭とみなす)
+    pub fn new(root: Option<(u32, u64)>, mark: Option<&str>) -> Family {
+        Family { seen: root.into_iter().collect(), asked: Default::default(), mark: mark.map(Into::into) }
     }
 
     /// 今の子孫を覚える
     pub fn look(&mut self) {
         self.add(&running());
+    }
+
+    /// 印の付いたものと、その子孫も覚える(環境を引くので、`look` より重い。止める前に使う)
+    pub fn look_all(&mut self) {
+        let all = running();
+        self.add(&all);
+        self.add_marked(&all);
+        self.add(&all);
     }
 
     fn add(&mut self, all: &[Running]) {
@@ -211,24 +221,24 @@ impl Family {
         self.seen.extend(all.iter().filter(marked).map(|p| (p.pid, p.start)));
     }
 
-    /// 残っているものを全部止める。止めるあいだに増えたものも止め、いなくなったら真。`wait` のうちに止め切れなければ偽
+    /// 残っているものを全部止める。止めるあいだに増えたものも止め、いなくなったら真。`wait` のうちに止め切れなければ偽。
+    /// 半分の時間までは、自分で後始末をして終わるのを待つ(git が裏で流す掃除などが、ロックのファイルを残さないように)
     pub fn stop(&mut self, wait: std::time::Duration) -> bool {
-        let until = std::time::Instant::now() + wait;
+        let begin = std::time::Instant::now();
         loop {
-            let all = running();
-            self.add(&all);
-            self.add_marked(&all);
-            self.add(&all);
+            self.look_all();
             if self.seen.is_empty() {
                 return true;
             }
+            let force = begin.elapsed() >= wait / 2;
             for (pid, start) in &self.seen {
                 // 一覧を見てから番号が使い回されていないかを、直前にも確かめる
-                if *pid > 1 && process_start(*pid) == Some(*start) {
-                    unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+                let ours = *pid > 1 && process_start(*pid) == Some(*start);
+                if ours && (self.asked.insert((*pid, *start)) || force) {
+                    unsafe { libc::kill(*pid as i32, if force { libc::SIGKILL } else { libc::SIGTERM }) };
                 }
             }
-            if std::time::Instant::now() >= until {
+            if begin.elapsed() >= wait {
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -263,7 +273,7 @@ mod tests {
     #[test]
     fn only_descendants_seen_with_the_same_start_are_counted() {
         let p = |pid, parent, start| Running { pid, parent, start };
-        let mut f = Family { seen: [(10, 100)].into(), mark: None };
+        let mut f = Family::new(Some((10, 100)), None);
         f.add(&[p(10, 1, 100), p(12, 11, 102), p(11, 10, 101), p(20, 1, 50)]);
         assert_eq!(f.seen, [(10, 100), (11, 101), (12, 102)].into());
         // 親が終わっても、覚えた子は忘れない。使い回された番号(11)と、その子は数えない
@@ -293,10 +303,29 @@ mod tests {
         let left: Vec<bool> = others.iter_mut().map(|c| c.try_wait().unwrap().is_none()).collect();
         for c in &mut others {
             // `sh` の子も残さない
-            Family::new(Some(c.id()), None).stop(Duration::from_secs(5));
+            Family::new(process_start(c.id()).map(|s| (c.id(), s)), None).stop(Duration::from_secs(5));
             let _ = c.wait();
         }
         assert_eq!(left, [true; 4]);
+    }
+
+    #[test]
+    fn they_are_asked_to_end_before_being_killed() {
+        let mark = new_mark().unwrap();
+        let f = std::env::temp_dir().join(format!("garenne-family-{}", std::process::id()));
+        let of = |script: &str| {
+            let mut c = Command::new("sh").args(["-c", script, "sh"]).arg(&f).env(MARK_ENV, &mark).spawn().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            let root = (c.id(), process_start(c.id()).unwrap());
+            assert!(Family::new(Some(root), None).stop(Duration::from_secs(2)));
+            c.wait().unwrap()
+        };
+        // 後始末をして終わる。聞かないものは止める
+        let s = of("trap 'echo bye > \"$1\"; exit 0' TERM; while :; do sleep 0.05; done");
+        assert_eq!((s.code(), std::fs::read_to_string(&f).unwrap().as_str()), (Some(0), "bye\n"));
+        let s = of("trap '' TERM; while :; do sleep 0.05; done");
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&s), Some(libc::SIGKILL));
+        let _ = std::fs::remove_file(&f);
     }
 
     #[test]

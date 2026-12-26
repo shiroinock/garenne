@@ -22,17 +22,15 @@ pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
         let left = if !proc_gone(p.pid, p.start) {
             format!("見張り役の PID {}", p.pid)
         } else {
+            // 見張り役だけが先にいなくなった。頭が同じものだと確かめられれば、その子孫ごと止める。頭がいなくなっていても、
             // 印の付いたものは、流したものだと確かめられるので止める
-            if let Some(mark) = p.mark.clone()
-                && !tokio::task::spawn_blocking(move || crate::runner::stop_marked(&mark)).await.unwrap_or(false)
-            {
+            let (cmd, mark) = (p.cmd, p.mark.clone());
+            let stop = move || crate::runner::stop_left(cmd, mark.as_deref());
+            if !tokio::task::spawn_blocking(stop).await.unwrap_or(false) {
                 return Some("止めても終わらないプロセス".into());
             }
             let (pid, start) = p.cmd?;
-            if !proc_gone(pid, start) {
-                // 見張り役だけが先にいなくなった。頭が同じものだと確かめられるので、グループごと止める
-                crate::runner::kill_group(pid);
-            } else if process_start(pid).is_some_and(|s| s != start) || !group_alive(pid) {
+            if process_start(pid).is_some_and(|s| s != start) || !group_alive(pid) {
                 // 同じ番号の別のプロセスがいるなら、元のグループはもう無い(残っているあいだは、番号が使い回されない)
                 return None;
             }
@@ -126,6 +124,8 @@ impl<'a> StepCtx<'a> {
                 cmd.arg("--input").arg(input).arg("--answer").arg(answer);
             }
             cmd.arg("--").args(&run.argv).current_dir(&dir).env("PWD", &dir).env(crate::task::TASK_ENV, &id);
+            // 段の中から、この本体と持ち手を立て直させない(段の終わりに、一緒に止めてしまうので)
+            cmd.env(garenne_pty::STEP_SOCKS_ENV, garenne_pty::step_socks(&[&c.sock, &garenne_pty::socket_path()]));
             let mark = crate::process::new_mark()?;
             let lock = || c.tasks.lock().unwrap_or_else(|e| e.into_inner());
             let ended = crate::runner::run(
@@ -135,8 +135,9 @@ impl<'a> StepCtx<'a> {
                 |pid, command| {
                     // 書けなくても流し続ける(本体が落ちれば見張り役が止める。次の本体が、それを待てないだけ)
                     let Some(start) = process_start(pid) else { return };
-                    let cmd = command.and_then(|c| Some((c, process_start(c)?)));
-                    let ev = FlowEvent::Proc { proc: crate::flow::Proc { pid, start, cmd, mark: Some(mark.clone()) } };
+                    let ev = FlowEvent::Proc {
+                        proc: crate::flow::Proc { pid, start, cmd: command, mark: Some(mark.clone()) },
+                    };
                     if let Err(e) = lock().flow(&id, |t| Ok(running(Some(t), n).then_some(ev))) {
                         eprintln!("garenne: タスク {id} の段の PID を書けない: {e:#}");
                     }

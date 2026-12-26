@@ -181,6 +181,7 @@ pub async fn ensure_server(sock: &Path, data: &Path) -> Result<()> {
     if UnixStream::connect(sock).await.is_ok() {
         return Ok(());
     }
+    garenne_pty::refuse_in_step(sock)?;
     let log_path = {
         let mut p = sock.as_os_str().to_owned();
         p.push(".log");

@@ -407,6 +407,26 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
 }
 
 #[test]
+fn a_step_does_not_start_the_core_that_runs_it() {
+    let mut l = Launcher::new();
+    let (id, _, slot) = flow_task(&l, "mkdir -p deps; printenv GARENNE_STEP_SOCKS > deps/socks");
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    ok(&l.cli(&["task", "flow", "done", "1", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    let socks = std::fs::read_to_string(slot.join("deps/socks")).unwrap();
+    l.crash();
+    let core = |sock: &Path| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+        c.args(["asks"]).env("GARENNE_STEP_SOCKS", socks.trim_end()).env("GARENNE_CORE_SOCK", sock);
+        c.env("GARENNE_DATA_DIR", l.core.dir.join("data")).output().unwrap()
+    };
+    let o = core(&l.core.dir.join("core.sock"));
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("段の中からは立てない"), "{o:?}");
+    l.restart();
+}
+
+#[test]
 fn an_agent_step_tells_what_the_profile_picks() {
     let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
     let (id, lead, slot) = flow_task(&l, "true");

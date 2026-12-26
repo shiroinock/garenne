@@ -6,7 +6,7 @@
 //! 子は別のプロセスグループに移ることがある(Claude Code は、コマンドを1つずつ別のグループで立てる)ので、グループの
 //! ほかに、子孫をたどって止める([`Family`])。
 
-use crate::process::{Family, MARK_ENV};
+use crate::process::{Family, MARK_ENV, process_start};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -35,8 +35,8 @@ const GRACE: Duration = Duration::from_secs(5);
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Report {
-    /// コマンドを立てた(PID)
-    Started(u32),
+    /// コマンドを立てた(PID と立った時刻)
+    Started(u32, Option<u64>),
     Ended(Ended),
 }
 
@@ -122,7 +122,9 @@ pub fn supervise(
         Ok(c) => c,
         Err(e) => return Ok(Ended::NotStarted(format!("{name} を立てられない: {e}"))),
     };
-    let mut family = Family::new(Some(child.id()), mark);
+    let pid = child.id();
+    // まだ回収していないので、この番号はコマンドのもの
+    let mut family = Family::new(process_start(pid).map(|s| (pid, s)), mark);
     started(child.id());
     let over = Arc::new(AtomicBool::new(false));
     let (done, finished) = std::sync::mpsc::channel::<std::io::Result<()>>();
@@ -143,11 +145,12 @@ pub fn supervise(
         }
         let stop =
             if gone() { Some(Ended::Cancelled) } else { over.load(Ordering::SeqCst).then_some(Ended::TooMuchOutput) };
-        if tick.is_multiple_of(LOOK) || stop.is_some() {
+        if tick.is_multiple_of(LOOK) {
             family.look();
         }
         tick = tick.wrapping_add(1);
         if let Some(why) = stop {
+            family.look_all();
             kill_group(child.id());
             child.wait()?;
             break why;
@@ -155,6 +158,8 @@ pub fn supervise(
         std::thread::sleep(TICK);
     };
     // 裏に残した子も止める(次の段と同じ worktree を触り続けないように)
+    // 先に覚える(グループごと止めると、その中のものから、別のグループの子をたどれなくなる)
+    family.look_all();
     kill_group(child.id());
     family.stop(STOPPING);
     // 残りの出力を読み切る。見つけられなかった子が管を持ち続けることがあるので、待つのは少しだけ
@@ -192,7 +197,14 @@ pub fn supervisor_main(files: Files, argv: &[String]) -> Result<()> {
         std::io::stdout().write_all(&line).and_then(|_| std::io::stdout().flush()).ok();
     };
     let mark = std::env::var(MARK_ENV).ok();
-    let ended = supervise(cmd, files, MAX_OUTPUT, mark.as_deref(), |pid| report(Report::Started(pid)), gone)?;
+    let ended = supervise(
+        cmd,
+        files,
+        MAX_OUTPUT,
+        mark.as_deref(),
+        |pid| report(Report::Started(pid, process_start(pid))),
+        gone,
+    )?;
     report(Report::Ended(ended));
     Ok(())
 }
@@ -203,7 +215,7 @@ pub fn run(
     mut cmd: Command,
     mark: &str,
     timeout: Duration,
-    spawned: impl Fn(u32, Option<u32>),
+    spawned: impl Fn(u32, Option<(u32, u64)>),
     keep: impl Fn() -> bool,
 ) -> Result<Ended> {
     let mut child = cmd
@@ -234,8 +246,8 @@ pub fn run(
         let got: Vec<Report> = if exited { reports.iter().collect() } else { reports.try_iter().collect() };
         for r in got {
             match r {
-                Report::Started(pid) => {
-                    command = Some(pid);
+                Report::Started(pid, start) => {
+                    command = start.map(|s| (pid, s));
                     spawned(me, command);
                 }
                 Report::Ended(e) => ended = Some(e),
@@ -244,7 +256,7 @@ pub fn run(
         if exited {
             // 見張り役だけが殺されたら、コマンドは残っているので、ここで止める
             if ended.is_none() {
-                stop_left(command, mark);
+                stop_left(command, Some(mark));
             }
             return ended.context("コマンドの見張り役が、終わり方を返さずに終わった");
         }
@@ -264,20 +276,14 @@ pub fn run(
 
 /// 標準入力を閉じて、見張り役にコマンドを止めさせる。気付かなければ(macOS では、同時に立てた別の子に管の書く側が
 /// 漏れて、閉じたことが届かないことがある)、コマンドと見張り役を直に止める
-fn stop(mut child: Child, command: Option<u32>, mark: &str, why: Ended) -> Result<Ended> {
+fn stop(mut child: Child, command: Option<(u32, u64)>, mark: &str, why: Ended) -> Result<Ended> {
     drop(child.stdin.take());
     let until = Instant::now() + GRACE;
     while child.try_wait()?.is_none() {
         if Instant::now() >= until {
-            // 子孫をたどれるように、頭より先に覚える
-            let mut family = Family::new(command, Some(mark));
-            family.look();
             child.kill()?;
             child.wait()?;
-            if let Some(pid) = command {
-                kill_group(pid);
-            }
-            family.stop(STOPPING);
+            stop_left(command, Some(mark));
             break;
         }
         std::thread::sleep(TICK);
@@ -285,19 +291,17 @@ fn stop(mut child: Child, command: Option<u32>, mark: &str, why: Ended) -> Resul
     Ok(why)
 }
 
-/// 見張り役がいなくなったあとに残ったコマンド(分かっていれば、その頭の PID)と、その子孫を止める
-fn stop_left(command: Option<u32>, mark: &str) {
-    let mut family = Family::new(command, Some(mark));
-    family.look();
-    if let Some(pid) = command {
+/// 見張り役がいなくなったあとに残ったコマンド(分かっていれば、その頭の PID と立った時刻)と、その子孫・印 `mark` の
+/// 付いたものを止める。止め切れなければ偽
+pub(crate) fn stop_left(command: Option<(u32, u64)>, mark: Option<&str>) -> bool {
+    let mut family = Family::new(command, mark);
+    family.look_all();
+    if let Some((pid, start)) = command
+        && process_start(pid) == Some(start)
+    {
         kill_group(pid);
     }
-    family.stop(STOPPING);
-}
-
-/// 印 `mark` の付いたもので、残っているものとその子孫を止める。止め切れなければ偽
-pub(crate) fn stop_marked(mark: &str) -> bool {
-    Family::new(None, Some(mark)).stop(STOPPING)
+    family.stop(STOPPING)
 }
 
 /// プロセスグループごと止める
@@ -389,14 +393,41 @@ mod tests {
     }
 
     #[test]
+    fn what_a_dead_supervisor_left_is_stopped_from_the_head() {
+        let f = std::env::temp_dir().join(format!("garenne-runner-left-{}", std::process::id()));
+        // 印の無い(環境を読めないものと同じ)、別のグループの子
+        let mut c = Command::new("sh");
+        c.args(["-c", "set -m; sleep 60 & echo $! > \"$1\"; wait", "sh"]).arg(&f).process_group(0);
+        let mut head = c.spawn().unwrap();
+        let start = process_start(head.id()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        // 立った時刻が違えば、番号を使い回した別のものなので、触らない
+        assert!(stop_left(Some((head.id(), start + 1)), None));
+        assert!(head.try_wait().unwrap().is_none());
+        std::thread::scope(|s| {
+            s.spawn(|| assert!(stop_left(Some((head.id(), start)), None)));
+        });
+        head.wait().unwrap();
+        gone(std::fs::read_to_string(&f).unwrap().trim().parse().unwrap());
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
     fn a_supervisor_that_does_not_notice_is_stopped_with_its_command() {
         // 標準入力が閉じても気付かない見張り役の振り。コマンドは別のグループで動いている
         let mut command = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
         let mut c = Command::new("sh");
-        c.args(["-c", &format!("echo '{{\"started\":{}}}'; exec sleep 60", command.id())]);
+        c.args([
+            "-c",
+            &format!(
+                "echo '{{\"started\":[{},{}]}}'; exec sleep 60",
+                command.id(),
+                process_start(command.id()).unwrap()
+            ),
+        ]);
         let seen = AtomicBool::new(false);
         let begin = Instant::now();
-        let spawned = |_, cmd: Option<u32>| seen.store(cmd.is_some(), Ordering::SeqCst);
+        let spawned = |_, cmd: Option<(u32, u64)>| seen.store(cmd.is_some(), Ordering::SeqCst);
         let e = run(c, "x", Duration::from_secs(60), spawned, || !seen.load(Ordering::SeqCst)).unwrap();
         assert_eq!(e, Ended::Cancelled);
         assert_eq!(command.wait().unwrap().signal(), Some(libc::SIGKILL));
