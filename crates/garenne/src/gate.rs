@@ -188,6 +188,7 @@ mod tests {
             mergeable: "MERGEABLE".into(),
             merge_state: "CLEAN".into(),
             checks: checks.iter().map(|(n, r, ok)| Check { name: n.to_string(), required: *r, ok: *ok }).collect(),
+            queue: false,
             running: 0,
         }
     }

@@ -43,9 +43,9 @@ pub struct Flow {
     /// 段の番か、聞くことを知らせたセッション(いなくなったら、次の宛て先に知らせ直す)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told_to: Option<String>,
-    /// マージを頼み、まだ結果を確かめていない番号
+    /// いちばん新しくマージを頼んだ番号と、指した commit
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sent: Option<u32>,
+    pub sent: Option<(u32, String)>,
     /// PR を出す段が出した(か、見つけた)PR の URL
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<String>,
@@ -451,6 +451,7 @@ pub enum FlowEvent {
     /// これからマージを頼む
     MergeSent {
         n: u32,
+        head: String,
     },
     /// PR を出した(か、もうある PR を見つけた)
     Opened {
@@ -566,10 +567,6 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             // 終わったのを見届けたので、もう確かめなくてよい
             f.proc = None;
             f.cut = 0;
-            // マージされたか、head が変わる(前の頼みは、head が違うので GitHub が断る)。止まって聞くだけなら、残す
-            if !matches!(next, Next::Ask { .. }) {
-                f.sent = None;
-            }
             if result == RunResult::Failed {
                 *f.failures.entry(f.at.clone()).or_default() += 1;
             }
@@ -654,8 +651,14 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 *on = Some(what);
             }
         }
-        FlowEvent::Opened { url } => f.pr = Some(url),
-        FlowEvent::MergeSent { n } => f.sent = Some(n),
+        FlowEvent::Opened { url } => {
+            // 別の PR に替わったら、前の PR について許したことは効かない
+            if f.pr.as_ref().is_some_and(|p| *p != url) {
+                f.consents.retain(|(c, _)| *c == Consent::Push);
+            }
+            f.pr = Some(url);
+        }
+        FlowEvent::MergeSent { n, head } => f.sent = Some((n, head)),
         FlowEvent::Consented { consent, on, merge } => {
             if merge {
                 f.consents.push((Consent::Merge, on.clone()));
@@ -767,7 +770,7 @@ impl Flow {
 
     /// マージを頼んで、返事を待っている
     pub fn merging(&self) -> bool {
-        matches!(self.status, FlowStatus::Running { run } if self.sent == Some(run))
+        matches!(self.status, FlowStatus::Running { run } if self.sent.as_ref().is_some_and(|(n, _)| *n == run))
     }
 
     /// 今の段が、関門かマージか

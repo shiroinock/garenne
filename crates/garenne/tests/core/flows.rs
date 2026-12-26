@@ -66,7 +66,9 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     let waiting = |f: &serde_json::Value| f["at"] == "impl" && f["status"]["state"] == "running";
 
     // まだ動かせない段のある定義・無い定義は、始める前に断る
-    assert!(err(flow(&["start", "change"])).contains("まだ動かせない段"));
+    let wait = "description = \"x\"\n[[step]]\nid = \"ok\"\nkind = \"approval\"\n";
+    std::fs::write(l.core.dir.join("config/garenne/workflows/wait.toml"), wait).unwrap();
+    assert!(err(flow(&["start", "wait"])).contains("まだ動かせない段"));
     assert!(err(flow(&["start", "nai"])).contains("無い"));
     ok(&flow(&["start", "mini"]));
     assert!(err(flow(&["start", "mini"])).contains("もうワークフロー"));
@@ -955,7 +957,7 @@ fn fake_github(l: &Launcher, slot: &Path) -> PathBuf {
     let origin = dir.join("origin.git");
     git_in(slot, &["config", &format!("url.{}.insteadOf", origin.display()), "https://github.com/me/proj"]);
     git_in(slot, &["remote", "set-url", "origin", "https://github.com/me/proj"]);
-    for (f, text) in [("owner", "me"), ("state", "OPEN"), ("ci", "")] {
+    for (f, text) in [("owner", "me"), ("state", "OPEN"), ("ci", ""), ("no", "7")] {
         std::fs::write(dir.join(f), text).unwrap();
     }
     let script = r#"#!/bin/sh
@@ -966,10 +968,10 @@ branch=$(cat branch)
 state=$(cat state)
 case "$1 $2" in
 'api user') cat owner;;
-'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/7\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
-'pr create') for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/7;;
-'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/7\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
-'api graphql') echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
+'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
+'pr create') for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
+'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
+'api graphql') echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
 'api repos/me/proj/issues/2/comments'*) if [ "$5" = -X ]; then f=$(echo "$8" | sed 's/^body=@//'); cat "$f" >> comments; echo posted; elif [ -e comments ]; then echo '{"body":"'"$(head -1 comments)"'","html_url":"there","login":"me"}'; fi;;
@@ -1212,7 +1214,7 @@ fn merging_waits_for_the_human() {
     let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
     ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
-    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow", "--human", "マージして"]));
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     let merges = std::fs::read_to_string(dir.join("merges")).unwrap();
     let head = f["runs"][0]["head"].as_str().unwrap();
@@ -1231,7 +1233,7 @@ fn a_merge_is_not_asked_twice_after_the_core_dies() {
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     assert!(std::process::Command::new("mkfifo").arg(dir.join("hold")).status().unwrap().success());
     let (id, lead, _) = merge_task(&l, AUTO);
-    let sent = |l: &Launcher| wait_flow(l, &id, |f| f["sent"].is_u64() && lines(dir.join("merges")) == 1);
+    let sent = |l: &Launcher| wait_flow(l, &id, |f| f["sent"].is_array() && lines(dir.join("merges")) == 1);
     sent(&l);
     // 頼んでいるあいだは、やめられない
     assert!(!l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]).status.success());
@@ -1255,7 +1257,7 @@ fn an_unanswered_merge_is_asked_about_before_it_is_sent_again() {
     assert!(std::process::Command::new("mkfifo").arg(dir.join("hold")).status().unwrap().success());
     std::fs::write(dir.join("refuse"), "").unwrap();
     let (id, _, _) = merge_task(&l, AUTO);
-    wait_flow(&l, &id, |f| f["sent"].is_u64() && lines(dir.join("merges")) == 1);
+    wait_flow(&l, &id, |f| f["sent"].is_array() && lines(dir.join("merges")) == 1);
     l.crash();
     // 残った gh を終わらせる
     std::fs::write(dir.join("hold"), "").unwrap();
@@ -1275,4 +1277,28 @@ fn an_unanswered_merge_is_asked_about_before_it_is_sent_again() {
     ok(&l.cli(&["answer", &ask, "allow", "--human", "もう一度"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(lines(dir.join("merges")), 3);
+}
+
+/// 許したあとに PR が出し直されたら、前の許しではマージしない。順番待ちを使うリポジトリでは、頼まない
+#[test]
+fn consent_to_merge_is_for_one_pr() {
+    let mut l = Launcher::with_env(FAST);
+    let (id, _, dir) = merge_task(&l, "");
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    l.crash();
+    // 7 番は閉じて、同じ commit の 8 番が開いている
+    std::fs::write(dir.join("no"), "8").unwrap();
+    let script = std::fs::read_to_string(dir.join("gh")).unwrap();
+    let script = script.replace("'api graphql') ", "'api graphql') case \"$*\" in *n=7*) state=CLOSED;; esac; ");
+    std::fs::write(dir.join("gh"), script).unwrap();
+    restart_fast(&mut l);
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    assert_eq!(lines(dir.join("merges")), 0, "{f}");
+
+    std::fs::write(dir.join("queue"), "").unwrap();
+    ok(&l.cli(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "merge" && f["status"]["state"] == "asking");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("merge queue"), "{f}");
+    assert_eq!((lines(dir.join("merges")), &f["consents"]), (0, &serde_json::Value::Null));
 }

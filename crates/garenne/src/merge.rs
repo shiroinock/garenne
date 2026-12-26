@@ -79,10 +79,11 @@ pub fn nits(f: &Flow) -> Vec<Nit> {
     let mut all: Vec<Nit> = Vec::new();
     for r in &f.runs {
         let Some(review) = &r.review else { continue };
-        for (n, x) in review.numbered().filter(|(_, x)| x.severity == Severity::Nit) {
+        for (n, x) in review.numbered() {
             let judged = review.judgements.iter().find(|j| j.finding == n);
             all.retain(|o| (&o.file, &o.summary) != (&x.file, &x.summary));
-            if judged.is_some_and(|j| j.accept) {
+            // あとで重い指摘になったものは、判定が済んでいる
+            if x.severity != Severity::Nit || judged.is_some_and(|j| j.accept) {
                 continue;
             }
             all.push(Nit {
@@ -115,7 +116,8 @@ fn plain(s: &str) -> String {
             c => out.push(c),
         }
     }
-    out
+    // 裸の URL と GH-12 も、リンクになる
+    out.replace("://", ":\u{200b}//").replace("GH-", "GH\u{200b}-")
 }
 
 /// URL の道に入れられる形
@@ -182,12 +184,20 @@ mod tests {
             head: "abc".into(),
             file: "a b/(c).rs".into(),
             line: Some(3),
-            summary: "@someone を見る\n- [x] <img> #1".into(),
+            summary: "@someone を見る\n- [x] <img> #1 https://example.com/x GH-1".into(),
             scenario: "場面".into(),
             reason: None,
         };
         let s = comment(&at, "https://github.com/me/proj/pull/7", &[nit]);
         assert!(s.contains("https://github.com/me/proj/blob/abc/a%20b/%28c%29.rs#L3"), "{s}");
-        assert!(!s.contains("@s") && !s.contains("#1") && s.contains("\\<img") && !s.contains("\n- [x]"), "{s}");
+        assert!(
+            !s.contains("@s")
+                && !s.contains("#1")
+                && !s.contains("https://example")
+                && !s.contains("GH-1")
+                && s.contains("\\<img")
+                && !s.contains("\n- [x]"),
+            "{s}"
+        );
     }
 }

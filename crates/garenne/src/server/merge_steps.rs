@@ -23,8 +23,10 @@ enum Ready {
     Go {
         at: github::Slug,
         url: String,
+        /// 確かめたときの、PR の向き先
+        base: String,
     },
-    No(String, Verdict),
+    No(Looked),
     /// 人に聞く(許しが効くものと、わけ)
     Ask(Consent, String, String),
 }
@@ -38,17 +40,33 @@ fn ready(t: &TaskRec, head: &str, waited: Waited) -> Result<Ready> {
         bail!("マージの段のすぐ前に、関門が無い");
     };
     // 関門と同じ確かめを、もう一度する(聞いて待つあいだに、head も方針も CI も変わりうる)
-    let (url, verdict) = look(t, require, head, waited)?;
-    if verdict != Verdict::Pass {
-        return Ok(Ready::No(url, verdict));
+    let l = look(t, require, head, waited)?;
+    if !matches!(l.verdict, Verdict::Pass | Verdict::Merged) {
+        return Ok(Ready::No(l));
+    }
+    // 関門が見たのと別の PR(閉じて、同じ commit で出し直したものなど)は、関門からやり直す
+    if f.pr.as_ref() != Some(&l.url) {
+        let why = format!("PR が、関門を通ったものから {} に替わった", l.url);
+        return Ok(Ready::No(Looked { verdict: Verdict::Moved(why), ..l }));
+    }
+    if l.verdict == Verdict::Merged {
+        return Ok(Ready::No(l));
     }
     if !crate::gate::passed(f, gate, head) {
-        return Ok(Ready::No(url, Verdict::Moved(format!("今の commit({head})では、関門を通っていない"))));
+        let why = format!("今の commit({head})では、関門を通っていない");
+        return Ok(Ready::No(Looked { verdict: Verdict::Moved(why), ..l }));
     }
+    // 頼むと「あとで自動でマージする」予約になり、やめても取り消されず、方式も選べない
+    if l.queue {
+        let why = "マージの順番待ち(merge queue)を使うリポジトリには、まだ対応していない。手でマージする".into();
+        return Ok(Ready::No(Looked { verdict: Verdict::Stuck(why), ..l }));
+    }
+    let (url, base) = (l.url, l.base);
     // 前に頼んだものの返事を聞いていなければ、聞かずにマージする設定でも、頼み直す前に聞く
-    if let Some(sent) = f.sent.filter(|n| !f.consented(Consent::Resend, &n.to_string())) {
+    let unknown = |(n, h): &&(u32, String)| h == head && !f.consented(Consent::Resend, &n.to_string());
+    if let Some((sent, _)) = f.sent.as_ref().filter(unknown) {
         let why = format!(
-            "{url} のマージを頼んだが({sent} 番)、返事を確かめられなかった。GitHub では、まだマージされていない"
+            "{url} のマージを頼んだが({sent} 番)、返事を確かめられなかった。GitHub では、まだマージされていない。ワークフローをやめても、頼んだ分は取り消されない"
         );
         return Ok(Ready::Ask(Consent::Resend, sent.to_string(), why));
     }
@@ -56,21 +74,21 @@ fn ready(t: &TaskRec, head: &str, waited: Waited) -> Result<Ready> {
     if merge::setting(&at)?.merge == When::Ask && !f.consented(Consent::Merge, head) {
         return Ok(Ready::Ask(Consent::Merge, head.to_string(), format!("関門を通った: {url}")));
     }
-    Ok(Ready::Go { at, url })
+    Ok(Ready::Go { at, url, base })
 }
 
 pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
     let from = tokio::time::Instant::now();
     let mut errors = 0;
-    let (at, url) = loop {
+    let (at, url, base) = loop {
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();
         let h = head.clone();
         let wait = match blocking(move || ready(&t, &h, Waited { push: late, ci: late })).await {
-            Ok(Ready::Go { at, url }) => break (at, url),
+            Ok(Ready::Go { at, url, base }) => break (at, url, base),
             Ok(Ready::Ask(what, on, why)) => return s.need(n, what, on, why).await,
-            Ok(Ready::No(url, v)) => match settle(s, n, &head, &url, v).await? {
+            Ok(Ready::No(l)) => match settle(s, n, &head, l).await? {
                 Some(on) => {
                     errors = 0;
                     on
@@ -89,9 +107,10 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         tokio::time::sleep(gate_poll()).await;
     };
     // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと分かる
-    let id = s.t.id.clone();
-    let sent =
-        with_tasks(s.core, move |t| t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::MergeSent { n }))));
+    let (id, h) = (s.t.id.clone(), head.clone());
+    let sent = with_tasks(s.core, move |t| {
+        t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::MergeSent { n, head: h })))
+    });
     if !running(Some(&sent.await?), n) {
         return Ok(true);
     }
@@ -105,7 +124,15 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         }
         let (d, a, u) = (PathBuf::from(&s.t.worktree), at.clone(), url.clone());
         match blocking(move || github::see(&d, &a, &u)).await {
-            Ok(p) if p.state == PrState::Merged => return merged(s, n, &url, Some(p.head), "マージした").await,
+            Ok(p) if p.state == PrState::Merged => {
+                // 向き先は、頼みで指せない。最後の確かめのあとに変えられていたら、分かるようにする
+                let what = if p.base == base {
+                    "マージした".to_string()
+                } else {
+                    format!("マージしたが、PR の向き先が {base} から {} に変えられていた", github::one_line(&p.base))
+                };
+                return merged(s, n, &url, Some(p.head), &what).await;
+            }
             // 断られたのなら、待っても変わらない
             Ok(_) if asked.is_err() => break,
             Ok(_) => why = "頼みは通ったが、まだマージされていない(マージの順番待ちなど)".into(),
@@ -162,6 +189,8 @@ fn leave(t: &TaskRec, going: &dyn Fn() -> bool) -> Result<Left> {
         )));
     };
     let Some(pr) = &f.pr else { return Ok(Left::Skipped("このワークフローで出した PR が無い".into())) };
+    // 記録した PR と違うリポジトリ(origin を切り替えたなど)の issue には書かない
+    github::number(&at, pr)?;
     // 二重に書かない(書いたあと、記録する前に落ちることがある)
     let mark = merge::mark(pr);
     if let Some(url) = github::comment_with(dir, &at, issue, &mark)? {
@@ -189,6 +218,10 @@ pub(super) async fn nits_step(s: &StepCtx<'_>) -> Result<bool> {
     let t = s.write(FlowEvent::Run { n, head, to: None }).await?;
     if !running(Some(&t), n) {
         return Ok(true);
+    }
+    // 前の本体が送りかけたものが、届いて一覧に出るのを待つ
+    if s.f.runs.last().is_some_and(|r| r.step == s.f.at && r.result.is_none()) {
+        tokio::time::sleep(gate_poll().min(Duration::from_secs(10))).await;
     }
     let (core, id) = (s.core.clone(), s.t.id.clone());
     let going = move || running(core.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&id), n);

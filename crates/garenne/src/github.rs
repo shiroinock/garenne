@@ -154,6 +154,8 @@ pub struct Seen {
     /// CLEAN・BLOCKED・BEHIND など
     pub merge_state: String,
     pub checks: Vec<Check>,
+    /// マージの順番待ち(merge queue)を使う
+    pub queue: bool,
     /// まだ終わっていない GitHub Actions のワークフロー(これから CI を足すかもしれない)
     pub running: usize,
 }
@@ -165,21 +167,25 @@ pub fn one_line(s: &str) -> String {
 }
 
 const QUERY: &str = "query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){\
-state headRefOid baseRefName isDraft mergeable mergeStateStatus commits(last:1){nodes{commit{oid \
+state headRefOid baseRefName isDraft mergeable mergeStateStatus isMergeQueueEnabled commits(last:1){nodes{commit{oid \
 checkSuites(first:100){pageInfo{hasNextPage} nodes{status workflowRun{id}}} \
 statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename \
 ... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$n) checkSuite{workflowRun{event workflow{name}}}} \
 ... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}}}}";
 
-/// PR の番号(`https://…/pull/<番号>` の終わり)
-pub fn number(url: &str) -> Result<u64> {
-    let n = url.trim_end_matches('/').rsplit_once("/pull/").and_then(|(_, n)| n.parse().ok());
-    n.with_context(|| format!("PR の URL でない: {}", without_login(url)))
+/// リポジトリ `at` の PR の番号。ほかのリポジトリの PR なら断る(番号だけで見ると、同じ番号の別の PR と取り違える)
+pub fn number(at: &Slug, url: &str) -> Result<u64> {
+    let (repo, n) = url.trim_end_matches('/').rsplit_once("/pull/").context("PR の URL でない")?;
+    let same = slug(repo).is_some_and(|s| s.to_string().eq_ignore_ascii_case(&at.to_string()));
+    if !same {
+        bail!("PR {} は、origin({at})の PR でない", without_login(url));
+    }
+    n.parse().with_context(|| format!("PR の URL でない: {}", without_login(url)))
 }
 
 pub fn see(dir: &Path, at: &Slug, url: &str) -> Result<Seen> {
     let (owner, repo) = (format!("owner={}", at.owner), format!("repo={}", at.repo));
-    let (n, q) = (format!("n={}", number(url)?), format!("query={QUERY}"));
+    let (n, q) = (format!("n={}", number(at, url)?), format!("query={QUERY}"));
     let args = ["api", "graphql", "--hostname", &at.host, "-f", &owner, "-f", &repo, "-F", &n, "-f", &q];
     read_seen(&gh(dir, &args)?)
 }
@@ -249,6 +255,7 @@ fn read_seen(out: &str) -> Result<Seen> {
         draft: pr["isDraft"].as_bool().unwrap_or(false),
         mergeable: text(pr, "mergeable")?,
         merge_state: text(pr, "mergeStateStatus")?,
+        queue: pr["isMergeQueueEnabled"].as_bool().context("gh の答えに isMergeQueueEnabled が無い")?,
         checks,
         running,
     })
@@ -256,7 +263,8 @@ fn read_seen(out: &str) -> Result<Seen> {
 
 /// PR をマージする(マージコミットだけ。`head` から動いていたら、GitHub が断る)
 pub fn merge(dir: &Path, at: &Slug, url: &str, head: &str) -> Result<()> {
-    gh(dir, &["pr", "merge", url, "-R", &at.to_string(), "--merge", "--match-head-commit", head]).map(drop)
+    let n = number(at, url)?.to_string();
+    gh(dir, &["pr", "merge", &n, "-R", &at.to_string(), "--merge", "--match-head-commit", head]).map(drop)
 }
 
 /// issue `n` の、`mark` の入った自分のコメントの URL
@@ -323,10 +331,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pr_of_another_repository_is_refused() {
+        let at = slug("https://github.com/me/proj").unwrap();
+        assert_eq!(number(&at, "https://github.com/Me/proj/pull/7").unwrap(), 7);
+        assert!(number(&at, "https://github.com/other/proj/pull/7").is_err());
+        assert!(number(&at, "https://ghe.example.com/me/proj/pull/7").is_err());
+    }
+
+    #[test]
     fn what_cannot_be_read_is_not_taken_as_passed() {
         let pr = |oid: &str, more: bool, nodes: &str| {
             format!(
-                r#"{{"data":{{"repository":{{"pullRequest":{{"state":"OPEN","headRefOid":"h","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","commits":{{"nodes":[{{"commit":{{"oid":"{oid}","checkSuites":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{{"status":"QUEUED","workflowRun":null}},{{"status":"IN_PROGRESS","workflowRun":{{"id":"x"}}}}]}},"statusCheckRollup":{{"contexts":{{"pageInfo":{{"hasNextPage":{more}}},"nodes":[{nodes}]}}}}}}}}]}}}}}}}}}}"#
+                r#"{{"data":{{"repository":{{"pullRequest":{{"state":"OPEN","headRefOid":"h","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","isMergeQueueEnabled":false,"commits":{{"nodes":[{{"commit":{{"oid":"{oid}","checkSuites":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{{"status":"QUEUED","workflowRun":null}},{{"status":"IN_PROGRESS","workflowRun":{{"id":"x"}}}}]}},"statusCheckRollup":{{"contexts":{{"pageInfo":{{"hasNextPage":{more}}},"nodes":[{nodes}]}}}}}}}}]}}}}}}}}}}"#
             )
         };
         let run = r#"{"__typename":"CheckRun","name":"a","status":"COMPLETED","conclusion":"CANCELLED","isRequired":true},
