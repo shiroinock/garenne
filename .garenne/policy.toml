@@ -10,6 +10,7 @@ models.review = { default = "standard", allow = ["standard", "heavy"] }
 [[rule]]
 paths = ["crates/**"]
 test = "later"
+verify = "docs/verify/core.md"
 review = ["エラーの扱い", "本体が落ちたあとの続きからの再開", "動いている古い版との互換"]
 
 [[rule]]
@@ -29,6 +30,7 @@ review = ["人の入力や下書きの邪魔をしないか"]
 
 [[rule]]
 paths = ["app/**"]
+verify = "docs/verify/app.md"
 review = ["日本語の IME とキーの扱い", "本体の口の型(schema/screen.json)との一致"]
 
 [[rule]]
