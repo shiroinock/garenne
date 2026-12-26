@@ -707,6 +707,14 @@ pub fn clean_env(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> 
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     strip_pane_env(&mut env);
+    // Xcode の更新で消えた SDK などを指したままなら渡さない(macOS の `/usr/bin/git` などが、開発ツールを入れるかを
+    // 画面で聞いてくる。長く動いているセッションから立てると、古い場所を引き継ぐ)。
+    // `macosx` のような名前や、権限が無くて確かめられないものは残す
+    for k in ["SDKROOT", "DEVELOPER_DIR"] {
+        if env.get(k).is_some_and(|v| v.starts_with('/') && matches!(Path::new(v).try_exists(), Ok(false))) {
+            env.remove(k);
+        }
+    }
     if let Some(path) = env.get_mut("PATH") {
         *path = path.split(':').filter(|p| p.starts_with('/')).collect::<Vec<_>>().join(":");
     }
@@ -965,10 +973,14 @@ mod tests {
             ("OPENAI_API_KEY".to_string(), "sk".to_string()),
             ("CLAUDECODE".to_string(), "1".to_string()),
             ("CODEX_SANDBOX_NETWORK_DISABLED".to_string(), "1".to_string()),
+            ("SDKROOT".to_string(), "/nonexistent/MacOSX1.sdk".to_string()),
+            ("DEVELOPER_DIR".to_string(), "/".to_string()),
         ]);
         let e = env(&caller, "x-1", Path::new("/g"), Path::new("/"), Path::new("/s"), Path::new("/d"));
         assert!(!e.contains_key("ANTHROPIC_API_KEY") && !e.contains_key("OPENAI_API_KEY"));
         assert!(!e.contains_key("CLAUDECODE") && !e.contains_key("CODEX_SANDBOX_NETWORK_DISABLED"));
+        // もう無い SDK は渡さず、あるものは残す
+        assert!(!e.contains_key("SDKROOT") && e["DEVELOPER_DIR"] == "/");
         assert_eq!(e["PATH"], "/:/bin");
         assert_eq!(e["GARENNE_SESSION_ID"], "x-1");
         assert_eq!(e["GARENNE_BIN"], "/g");
