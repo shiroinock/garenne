@@ -135,9 +135,9 @@ enum SwitchTree {
         for t in open where !(t.parent.map(openIDs.contains) ?? false) { rows += add(t, 0) }
 
         // 片付いたタスクの、終わったセッションは、探したときだけ出す(済んでいない知らせが残るものは出す)
-        let done = Set(tasks.filter { $0.closed ?? false }.flatMap(\.sessions))
+        let done = Dictionary(tasks.filter { $0.closed ?? false }.flatMap { t in t.sessions.map { ($0, t) } }, uniquingKeysWith: { $1 })
         let rest = sessions.filter {
-            !placed.contains($0.id) && hits($0) && !(words.isEmpty && done.contains($0.id) && $0.isEnded && $0.unread == 0)
+            !placed.contains($0.id) && hits($0, done[$0.id]) && !(words.isEmpty && done[$0.id] != nil && $0.isEnded && $0.unread == 0)
         }
         var outside: [SwitchItem] = hits("シェル shell") ? [.shell] : []
         let agents = Set(sessions.filter(\.isPane).map(\.pty))
@@ -206,8 +206,9 @@ struct SwitcherOverlay: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             Divider()
-            if flat.isEmpty {
-                Text("当てはまるセッションが無い").foregroundStyle(.secondary).padding(24)
+            // セッションのいないタスクだけが当たったときも、その行を出す
+            if tree.isEmpty {
+                Text("当てはまるものが無い").foregroundStyle(.secondary).padding(24)
             } else {
                 // 少ないときは中身の高さだけ、多いときは高さを止めてスクロールする
                 ScrollViewReader { proxy in
@@ -239,7 +240,8 @@ struct SwitcherOverlay: View {
                         Text(title).font(.caption.bold()).foregroundStyle(.secondary)
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                     case .task(let t):
-                        TaskRow(task: t, asks: model.asks.filter { $0.task == t.id })
+                        TaskRow(task: t, asks: model.asks.filter { $0.task == t.id },
+                                leadRuns: model.sessions.contains { $0.id == t.lead && !$0.isEnded })
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                     case .item(let item):
                         row(item)
@@ -342,6 +344,8 @@ struct SwitcherOverlay: View {
 struct TaskRow: View {
     let task: TaskView
     let asks: [Ask]
+    /// リードが動いているか(いなければ、質問は窓口に届く)
+    let leadRuns: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -352,7 +356,7 @@ struct TaskRow: View {
             if asks.contains(where: \.onlyHuman) {
                 Text("あなたの答えを待っている").font(.caption).foregroundStyle(.orange)
             } else if !asks.isEmpty {
-                Text("リードが対応中").font(.caption).foregroundStyle(.secondary)
+                Text(leadRuns ? "リードが対応中" : "窓口の答えを待っている").font(.caption).foregroundStyle(.secondary)
             } else if let f = task.flow {
                 Text(step(f)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
