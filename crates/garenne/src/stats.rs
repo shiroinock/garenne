@@ -28,7 +28,13 @@ pub struct Span {
 impl Span {
     fn of(mut all: Vec<u64>) -> Span {
         all.sort_unstable();
-        let median_ms = all.get(all.len() / 2).copied().unwrap_or(0);
+        let mid = all.len() / 2;
+        let median_ms = match all.len() {
+            0 => 0,
+            // 偶数なら、真ん中の2つの平均
+            n if n % 2 == 0 => (all[mid - 1] + all[mid]) / 2,
+            _ => all[mid],
+        };
         Span { count: all.len(), median_ms, total_ms: all.iter().sum() }
     }
 }
@@ -147,7 +153,15 @@ impl Records {
         match std::fs::read_dir(data.join("tasks")) {
             Ok(dir) => {
                 for d in dir {
-                    tasks.push(lines(&d?.path().join("events.jsonl"))?);
+                    // フォルダに紛れたもの(.DS_Store など)は見ない。1つ読めなくても、ほかは数える
+                    let d = d?;
+                    if !d.file_name().to_str().is_some_and(crate::task::valid_task_id) {
+                        continue;
+                    }
+                    match lines(&d.path().join("events.jsonl")) {
+                        Ok(l) => tasks.push(l),
+                        Err(e) => eprintln!("garenne: 数字に入れない: {e:#}"),
+                    }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -214,18 +228,21 @@ impl Records {
                 if matches!(ev, FlowEvent::Started { .. }) {
                     runs.extend(flow.iter_mut().flat_map(|f| std::mem::take(&mut f.runs)));
                 }
-                let back = matches!(
-                    &ev,
-                    FlowEvent::Ended { next: Next::Step { .. }, .. }
-                        | FlowEvent::Judged { next: Next::Step { .. }, .. }
-                );
+                // 落ちたかは、終わったときか、指摘を判定したときに決まる(判定は、レビューが終わった次の週のこともある)
+                let back = match &ev {
+                    FlowEvent::Ended { next, .. } | FlowEvent::Judged { next, .. } => {
+                        Some(matches!(next, Next::Step { .. }))
+                    }
+                    _ => None,
+                };
                 crate::flow::apply(&mut flow, at_ms, ev);
-                if back
-                    && within(at_ms)
+                if let Some(back) = back.filter(|_| within(at_ms))
                     && let Some(r) = flow.as_ref().and_then(|f| f.runs.last())
                     && r.result == Some(RunResult::Failed)
                 {
-                    all.entry(r.step.clone()).or_default().1.returned += 1;
+                    let s = &mut all.entry(r.step.clone()).or_default().1;
+                    s.failed += 1;
+                    s.returned += back as usize;
                 }
             }
             runs.extend(flow.into_iter().flat_map(|f| f.runs));
@@ -234,12 +251,9 @@ impl Records {
                 let (ran, s) = all.entry(r.step).or_default();
                 match r.result {
                     Some(RunResult::Waived) => s.waived += 1,
-                    // 流していない
-                    Some(RunResult::Skipped) => {}
-                    result => {
-                        ran.push(ended.saturating_sub(r.started_ms));
-                        s.failed += (result == Some(RunResult::Failed)) as usize;
-                    }
+                    // 流していないか、いつ止まったか分からない(次に流したときに、止まっていたと分かる)
+                    Some(RunResult::Skipped | RunResult::Interrupted) => {}
+                    _ => ran.push(ended.saturating_sub(r.started_ms)),
                 }
                 let used = r.review.and_then(|r| r.usage).or(r.verify.and_then(|v| v.usage));
                 s.tokens += used.map_or(0, |u| u.total);
@@ -401,10 +415,12 @@ pub fn print(r: &Report) {
     let len = |s: &Span| if s.count == 0 { "-".into() } else { length(s.median_ms) };
     let sum = |s: &Span| if s.count == 0 { "-".into() } else { length(s.total_ms) };
     println!("\n列で流したもの(種類\t回数\t真ん中\t合計\t待ちの合計\t落ちた・やめた)");
-    for c in &n.commands {
+    let gone = b.commands.iter().filter(|o| !n.commands.iter().any(|c| (&c.name, c.light) == (&o.name, o.light)));
+    let gone = gone.map(|o| Command { name: o.name.clone(), light: o.light, ..Default::default() });
+    for c in n.commands.iter().cloned().chain(gone) {
         let old = b.commands.iter().find(|o| (&o.name, o.light) == (&c.name, c.light)).cloned().unwrap_or_default();
         println!(
-            "  {}{}\t{}({})\t{}({})\t{}({})\t{}({})\t{}/{}・{}",
+            "  {}{}\t{}({})\t{}({})\t{}({})\t{}({})\t{}/{}({}/{})・{}({})",
             crate::visible_line(&c.name),
             if c.light { "(軽い)" } else { "" },
             c.ran.count,
@@ -417,11 +433,16 @@ pub fn print(r: &Report) {
             sum(&old.waited),
             c.failed,
             c.known,
-            c.left
+            old.failed,
+            old.known,
+            c.left,
+            old.left
         );
     }
     println!("\nワークフローの段(段\t回数\t真ん中\t合計\t落ちた\t戻った\tこのまま進めた\tトークン)");
-    for s in &n.steps {
+    let gone = b.steps.iter().filter(|o| !n.steps.iter().any(|s| s.name == o.name));
+    let gone = gone.map(|o| Step { name: o.name.clone(), ..Default::default() });
+    for s in n.steps.iter().cloned().chain(gone) {
         let old = b.steps.iter().find(|o| o.name == s.name).cloned().unwrap_or_default();
         println!(
             "  {}\t{}({})\t{}({})\t{}({})\t{}({})\t{}({})\t{}({})\t{}({})",
@@ -555,13 +576,35 @@ mod tests {
         assert_eq!(c.ran, Span { count: 3, median_ms: 200, total_ms: 600 });
         assert_eq!((c.waited.total_ms, c.known, c.failed, c.left), (35, 2, 1, 1));
         let step = |name: &str| n.steps.iter().find(|s| s.name == name).unwrap();
-        assert_eq!(step("impl").ran, Span { count: 2, median_ms: 4, total_ms: 5 });
+        assert_eq!(step("impl").ran, Span { count: 2, median_ms: 2, total_ms: 5 });
         let check = step("check");
         assert_eq!((check.ran.count, check.failed, check.returned, check.waived), (2, 2, 1, 1));
         assert_eq!((step("eye").tokens, step("eye").ran.total_ms), (50, 6));
         let one = |ms| Span { count: 1, median_ms: ms, total_ms: ms };
         assert_eq!((&n.ticket_given, &n.ticket_done, &n.pr_merged), (&one(50), &one(30), &one(10)));
         assert_eq!((n.asked, &n.answered, n.woke), (2, &one(9), 1));
+        // 判定が次の週になったレビューは、判定した週に落ちたと数える。途中で止まったものの長さは数えない
+        let flow = |at: u64, ev: Value| json!({ "t": "flow", "at_ms": at, "flow": ev });
+        let finding = json!({ "severity": "important", "file": "a", "line": 1, "summary": "s", "scenario": "c" });
+        let review = json!({ "agent": "codex", "tier": "light", "findings": [finding] });
+        let late = Records {
+            tasks: vec![vec![
+                flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "eye" })),
+                flow(T, json!({ "k": "run", "n": 1, "head": "h" })),
+                flow(T + 20, json!({ "k": "run", "n": 2, "head": "h" })),
+                flow(T + 30, json!({ "k": "reviewed", "n": 2, "review": review })),
+                flow(
+                    T + 60,
+                    json!({ "k": "judged", "n": 2, "judgements": [{ "finding": 1, "accept": true }], "next": { "to": "step", "step": "impl" } }),
+                ),
+            ]],
+            queue: Vec::new(),
+            tickets: Vec::new(),
+            questions: Vec::new(),
+        };
+        let eye = |from, to| late.period(from, to).numbers.steps.remove(0);
+        let (first, next) = (eye(T, T + 50), eye(T + 50, T + 100));
+        assert_eq!((first.ran.total_ms, first.failed, next.failed, next.returned), (10, 0, 1, 1));
         // 前の期間
         let b = r.period(T - 100, T).numbers;
         assert_eq!((b.commands.len(), b.commands[0].name.as_str(), b.asked), (1, "cargo test", 0));
@@ -577,6 +620,8 @@ mod tests {
             let text = std::fs::read_to_string(dir.join("stats.jsonl")).unwrap();
             text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
         };
+        std::fs::create_dir_all(dir.join("tasks")).unwrap();
+        std::fs::write(dir.join("tasks/.DS_Store"), "").unwrap();
         let next = keep_weekly(&dir, T).unwrap().unwrap();
         assert_eq!((kept().len(), next > T), (1, true));
         assert_eq!(keep_weekly(&dir, next - 1).unwrap(), Some(next));
