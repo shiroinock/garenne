@@ -45,8 +45,15 @@ enum FileContent {
             if !utf16, head.contains(0) { return .quickLook }
             var data = head + (try file.read(upToCount: textLimit - head.count) ?? Data())
             let cut = Int(st.st_size) > data.count
-            // 途中で切るときは、行の終わりで切る(字の途中で切らないように)
-            if cut, !utf16, let end = data.lastIndex(of: 0x0A) { data = data.prefix(through: end) }
+            // 途中で切るときは、字の途中で切らないように、近くにある行の終わりで切る。最後の行がとても長ければ、行ごと捨てずに
+            // UTF-8 の字の境で切る(そのあと cutLongLines が短くする)
+            if cut, !utf16 {
+                if let end = data.lastIndex(of: 0x0A), data.endIndex - end < lineLimit {
+                    data = data.prefix(through: end)
+                } else if let lead = data.suffix(4).lastIndex(where: { $0 & 0xC0 != 0x80 }), data[lead] >= 0xC0 {
+                    data = data.prefix(upTo: lead)
+                }
+            }
             guard let (text, encoding) = decode(data, utf16: utf16) else { return .quickLook }
             return .text(TextFile(text, encoding: encoding, size: Int(st.st_size), cut: cut))
         } catch {
@@ -59,10 +66,12 @@ enum FileContent {
         if utf16 { return String(data: data, encoding: .utf16).map { ($0, "UTF-16") } }
         if data.contains(0) { return nil }
         if let s = String(data: data, encoding: .utf8) { return (s, nil) }
-        // 少しだけ壊れた UTF-8(ログなど)は、壊れた字を置き換えて出す。多ければ、日本語の古い符号を試す
+        // 少しだけ壊れた UTF-8(ログなど)は、壊れた字を置き換えて出す。ASCII でない字の多くが壊れていれば、日本語の古い符号を
+        // 試す(ファイル全体の大きさと比べると、ほとんどが英数字の Shift_JIS を取り違えるので)
         let lossy = String(decoding: data, as: UTF8.self)
         let bad = lossy.unicodeScalars.reduce(0) { $1 == "\u{FFFD}" ? $0 + 1 : $0 }
-        if bad * 1000 < data.count { return (lossy, "壊れた字のある UTF-8") }
+        let wide = data.reduce(0) { $1 >= 0x80 ? $0 + 1 : $0 }
+        if bad * 20 < wide { return (lossy, "壊れた字のある UTF-8") }
         if let s = String(data: data, encoding: .japaneseEUC) { return (s, "EUC-JP") }
         if let s = String(data: data, encoding: .shiftJIS) { return (s, "Shift_JIS") }
         return bad * 10 < data.count ? (lossy, "壊れた字のある UTF-8") : nil
@@ -344,19 +353,22 @@ final class FileNode: NSObject {
     }
 
     func loaded() -> [FileNode] {
-        if children == nil { reload() }
+        if children == nil { apply(Self.list(path)) }
         return children ?? []
     }
 
-    /// 読み直す。残っているものは同じ物を使う(開いているフォルダが閉じないように)
-    func reload() {
-        guard isFolder else { return }
-        let old = Dictionary((children ?? []).map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+    struct Entry {
+        let path: String
+        let isFolder: Bool
+    }
+
+    /// フォルダの中を読んで、出す順に並べる(主スレッドの外からも呼べる)
+    static func list(_ path: String) -> [Entry] {
         let urls = (try? FileManager.default.contentsOfDirectory(
             at: URL(fileURLWithPath: path, isDirectory: true), includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])) ?? []
-        let found = urls.prefix(Self.limit).compactMap { url -> FileNode? in
+        let found = urls.prefix(limit).compactMap { url -> (name: String, entry: Entry)? in
             let name = url.lastPathComponent
-            guard !Self.hidden.contains(name) else { return nil }
+            guard !hidden.contains(name) else { return nil }
             let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             var folder = v?.isDirectory ?? false
             let full = (path as NSString).appendingPathComponent(name)
@@ -364,12 +376,24 @@ final class FileNode: NSObject {
                 var d: ObjCBool = false
                 folder = FileManager.default.fileExists(atPath: full, isDirectory: &d) && d.boolValue
             }
-            if let o = old[full], o.isFolder == folder { return o }
-            return FileNode(path: full, isFolder: folder)
+            return (name, Entry(path: full, isFolder: folder))
         }
-        children = found.sorted {
-            $0.isFolder != $1.isFolder ? $0.isFolder : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        return found.sorted {
+            $0.entry.isFolder != $1.entry.isFolder ? $0.entry.isFolder : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }.map(\.entry)
+    }
+
+    /// 読んだものに差し替える。残っているものは同じ物を使う(開いているフォルダが閉じないように)。変わったかを返す
+    @discardableResult
+    func apply(_ list: [Entry]) -> Bool {
+        if let c = children, c.count == list.count,
+           zip(c, list).allSatisfy({ $0.path == $1.path && $0.isFolder == $1.isFolder }) { return false }
+        let old = Dictionary((children ?? []).map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        children = list.map { e in
+            if let o = old[e.path], o.isFolder == e.isFolder { return o }
+            return FileNode(path: e.path, isFolder: e.isFolder)
         }
+        return true
     }
 
     func forget() { children = nil }
@@ -525,7 +549,7 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         hadFocus = false
         guard let window else { return }
         // 窓の外(エディタなど)から戻ったときと、このペインに移ったときに、変わったものを読み直す
-        NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: NSWindow.didBecomeKeyNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshIfChanged), name: NSWindow.didBecomeKeyNotification, object: window)
         responderWatch = window.observe(\.firstResponder) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.responderChanged() }
         }
@@ -563,7 +587,7 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         case (.command, "f"): display?.find(.showFindInterface)
         case (.command, "g"): display?.find(.nextMatch)
         case ([.command, .shift], "g"): display?.find(.previousMatch)
-        case (.command, "r"): refresh()
+        case (.command, "r"): refresh(force: true)
         default: return super.performKeyEquivalent(with: event)
         }
         return true
@@ -600,30 +624,60 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         let old = place.root
         place.root = path
         root = FileNode(path: path, isFolder: true)
+        refreshes += 1
         outline.reloadData()
         reveal(place.file ?? old)
         if place.file == nil { showHint() }
         changed()
     }
 
-    @objc private func refreshClicked() { refresh() }
+    @objc private func refreshClicked() { refresh(force: true) }
 
-    /// ツリーと、変わっていればファイルの中身を読み直す
-    @objc func refresh() {
+    @objc private func refreshIfChanged() { refresh() }
+
+    /// 読み直しの通し番号(続けて頼まれたら、最後のものだけを当てる)
+    private var refreshes = 0
+
+    /// ツリーと、変わっていればファイルの中身を読み直す(`force` なら、中身はいつも)
+    func refresh(force: Bool = false) {
+        if let f = place.file, loading == nil, force || Stamp(f) != stamp { load(f) }
+        var open = [root]
         func walk(_ n: FileNode) {
-            n.reload()
             for c in n.children ?? [] where c.isFolder {
-                if outline.isItemExpanded(c) { walk(c) } else { c.forget() }
+                if outline.isItemExpanded(c) {
+                    open.append(c)
+                    walk(c)
+                } else {
+                    c.forget()
+                }
             }
         }
         walk(root)
+        refreshes += 1
+        let id = refreshes, folders = open
+        // ペインに移るたびに読むので、多いフォルダや遅いボリュームで画面を止めないように、裏で読む
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let lists = folders.map { FileNode.list($0.path) }
+            DispatchQueue.main.async { self?.apply(lists, to: folders, id: id) }
+        }
+    }
+
+    private func apply(_ lists: [[FileNode.Entry]], to folders: [FileNode], id: Int) {
+        guard id == refreshes else { return }
+        // 押しているあいだは行を動かさない(このペインを押して手前にしたとき、押した行がずれて別のファイルを開かないように)
+        guard NSEvent.pressedMouseButtons == 0 else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.apply(lists, to: folders, id: id) }
+            return
+        }
+        var changed = false
+        for (n, l) in zip(folders, lists) where n.apply(l) { changed = true }
+        guard changed else { return }
         reloading = true
         let selected = (outline.item(atRow: outline.selectedRow) as? FileNode)?.path
         outline.reloadData()
         let row = (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? FileNode)?.path == selected }
         if let row { outline.selectRowIndexes([row], byExtendingSelection: false) } else { outline.deselectAll(nil) }
         reloading = false
-        if let f = place.file, loading == nil, Stamp(f) != stamp { load(f) }
     }
 
     // MARK: ツリー
@@ -763,7 +817,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     }
 
     private func put(_ d: FileDisplay) {
-        let focused = display?.focusTarget.map { window?.firstResponder === $0 } ?? false
+        // 前の中身(検索の欄も)が受け手だったら、受け手が窓そのものになって、キーがどこにも届かなくならないように移す
+        let focused = display.map { d in (window?.firstResponder as? NSView)?.isDescendant(of: d.view) ?? false } ?? false
         display?.view.removeFromSuperview()
         display?.close()
         display = d
