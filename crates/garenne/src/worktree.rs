@@ -43,6 +43,142 @@ fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     run_bytes(git_cmd(&bin, dir, args), &format!("git {}", args.join(" ")), None)
 }
 
+/// `base` から `head` までに変わったファイル(根からの相対パス)。名前を変えたものは、前と後の両方を返す
+pub fn changed_files(dir: &Path, base: &str, head: &str) -> Result<Vec<std::ffi::OsString>> {
+    use std::os::unix::ffi::OsStringExt;
+    let args = ["diff", "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", base, head];
+    let out = git_bytes(dir, &args)?;
+    Ok(out.split(|b| *b == 0).filter(|f| !f.is_empty()).map(|f| std::ffi::OsString::from_vec(f.to_vec())).collect())
+}
+
+/// `base` から `head` までの差分。人の設定の外の diff や textconv を通さず、中身そのものの差分にする。作業フォルダの
+/// `.gitattributes` も読まない(`-diff` などで、変えた中身が差分から消えないように)
+pub fn diff(dir: &Path, base: &str, head: &str) -> Result<Vec<u8>> {
+    let args = ["diff", "--find-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative"];
+    let mut cmd = git_command(dir, &[&args[..], &["--ignore-submodules=none", base, head]].concat());
+    // 引数の --attr-source と違い、知らない古い git(2.41 より前)でも、読み飛ばされるだけで差分は取れる
+    cmd.env("GIT_ATTR_SOURCE", git(dir, &["hash-object", "-t", "tree", "/dev/null"])?);
+    run_bytes(cmd, "git diff", None)
+}
+
+/// エージェント向けの決まり(AGENTS.md・CLAUDE.md)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentRules {
+    pub files: Vec<RuleFile>,
+    /// 見つけたが、中身を渡せないもの(たどれないリンク・`@` で取り込むファイル・`.claude/rules/`)
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleFile {
+    /// 中身のあるファイル(根からの相対。リンクなら、指す先)
+    pub path: String,
+    /// 効くフォルダ(根からの相対。空なら、リポジトリの全体)
+    pub under: Vec<String>,
+    pub text: Vec<u8>,
+}
+
+/// `commit` にある決まりのうち、`files` のどれかに効くもの。リンクは、同じ commit の中でたどる
+pub fn agent_rules(dir: &Path, commit: &str, files: &[std::ffi::OsString]) -> Result<AgentRules> {
+    let tree = git_bytes(dir, &["ls-tree", "-r", "-z", "--full-tree", commit])?;
+    let tree = String::from_utf8_lossy(&tree);
+    // <mode> <type> <id>\t<path>
+    let entries: std::collections::BTreeMap<&str, (&str, &str)> = tree
+        .split('\0')
+        .filter_map(|e| {
+            let (meta, path) = e.split_once('\t')?;
+            let mut words = meta.split(' ');
+            Some((path, (words.next()?, words.nth(1)?)))
+        })
+        .collect();
+    let blob = |id: &str| git_bytes(dir, &["cat-file", "blob", id]);
+    let applies = |d: &Path| files.iter().any(|f| Path::new(f).starts_with(d));
+    let mut out = AgentRules::default();
+    for path in entries.keys() {
+        let p = Path::new(path);
+        let parent = p.parent().unwrap_or(Path::new(""));
+        if let Some((d, _)) = format!("/{path}").split_once("/.claude/rules/") {
+            if applies(Path::new(d.trim_start_matches('/'))) {
+                out.missing.push(path.to_string());
+            }
+            continue;
+        }
+        if !p.file_name().is_some_and(|n| n == "AGENTS.md" || n == "CLAUDE.md") {
+            continue;
+        }
+        // `.claude/CLAUDE.md` は、その1つ上のフォルダに効く
+        let under = if parent.ends_with(".claude") { parent.parent().unwrap_or(parent) } else { parent };
+        if !applies(under) {
+            continue;
+        }
+        let mut at = Some(path.to_string());
+        let mut found = None;
+        for _ in 0..8 {
+            let Some((a, (mode, id))) = at.take().and_then(|a| entries.get(a.as_str()).map(|e| (a, *e))) else { break };
+            match mode {
+                "120000" => {
+                    let to = String::from_utf8_lossy(&blob(id)?).into_owned();
+                    at = inside(Path::new(&a).parent().unwrap_or(Path::new("")), &to);
+                }
+                "100644" | "100755" => {
+                    found = Some((a, id));
+                    break;
+                }
+                _ => break,
+            }
+        }
+        let Some((real, id)) = found else {
+            out.missing.push(path.to_string());
+            continue;
+        };
+        let under = under.to_string_lossy().into_owned();
+        match out.files.iter_mut().find(|f| f.path == real) {
+            Some(f) if f.under.contains(&under) => {}
+            Some(f) => f.under.push(under),
+            None => out.files.push(RuleFile { path: real, under: vec![under], text: blob(id)? }),
+        }
+    }
+    // `@` の取り込みは、たどらずに名前だけを出す
+    for f in &out.files {
+        let from = Path::new(&f.path).parent().unwrap_or(Path::new(""));
+        for word in String::from_utf8_lossy(&f.text).split_whitespace().filter_map(|w| w.strip_prefix('@')) {
+            let Some(to) = inside(from, word).filter(|t| entries.contains_key(t.as_str())) else { continue };
+            if !out.missing.contains(&to) && !out.files.iter().any(|f| f.path == to) {
+                out.missing.push(to);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `head` の変更を比べる元の commit:既定ブランチの先端 `tip` か、始めた元 `start` と分かれたところの、`head` に近い方。
+/// `start` がもう無ければ `tip` だけを見る
+pub fn fork_point(dir: &Path, head: &str, tip: &str, start: &str) -> Result<String> {
+    let base = git(dir, &["merge-base", tip, head])?;
+    // 既定ブランチでないところから始めたなら、そのブランチの変更は含めない
+    let Ok(own) = git(dir, &["merge-base", start, head]) else { return Ok(base) };
+    // head が始めた元に含まれているのは、まだコミットが無いか、もとのブランチに取り込まれたとき。取り込まれたのなら、
+    // 既定ブランチから見る
+    let unstarted = || git(dir, &["rev-parse", "--verify", &format!("{start}^{{commit}}")]).is_ok_and(|c| c == head);
+    let nearer = (own != head || unstarted()) && git(dir, &["merge-base", "--is-ancestor", &base, &own]).is_ok();
+    Ok(if nearer { own } else { base })
+}
+
+/// フォルダ `dir`(根からの相対)から見た `to` を、根からの相対にする。根の外に出るなら None
+fn inside(dir: &Path, to: &str) -> Option<String> {
+    use std::path::Component;
+    let mut out: Vec<&str> = dir.iter().filter_map(|c| c.to_str()).collect();
+    for c in Path::new(to).components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => drop(out.pop()?),
+            Component::Normal(c) => out.push(c.to_str()?),
+            _ => return None,
+        }
+    }
+    Some(out.join("/"))
+}
+
 /// git のコマンド(流し方は呼ぶ側が決める)
 fn git_command(dir: &Path, args: &[&str]) -> Command {
     git_cmd(&std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into()), dir, args)

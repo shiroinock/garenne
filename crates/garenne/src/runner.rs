@@ -46,19 +46,64 @@ pub enum Ended {
     Cancelled,
 }
 
-/// 見張り役の仕事:コマンドを立て、出力(標準出力と標準エラー)を `output` に書き、終わり方を返す。`gone` が真に
+/// コマンドの入力と出力のファイル
+#[derive(Debug, Clone, Copy)]
+pub struct Files<'a> {
+    /// 出力(標準出力と標準エラー)を書く
+    pub output: &'a Path,
+    /// 標準入力に渡す(無ければ空)
+    pub input: Option<&'a Path>,
+    /// 標準出力だけを、`output` でなくここに書く
+    pub answer: Option<&'a Path>,
+}
+
+/// 管 `from` を読み切って `file` に書く。`limit` を超えた分は捨てて、`over` を立てる
+fn copy(mut from: std::io::PipeReader, mut file: std::fs::File, limit: u64, over: &AtomicBool) -> std::io::Result<()> {
+    let mut buf = vec![0; 64 << 10];
+    let mut left = limit;
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                let take = (n as u64).min(left) as usize;
+                file.write_all(&buf[..take])?;
+                left -= take as u64;
+                if take < n {
+                    over.store(true, Ordering::SeqCst);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// 見張り役の仕事:コマンドを立て、出力を `files` に書き、終わり方を返す。`gone` が真に
 /// なったら(本体がいない)、止めて Cancelled を返す。`started` は、立てたコマンドの PID を受け取る
 pub fn supervise(
     mut cmd: Command,
-    output: &Path,
+    files: Files,
     limit: u64,
     started: impl FnOnce(u32),
     gone: impl Fn() -> bool,
 ) -> Result<Ended> {
-    let mut file = std::fs::File::create(output).with_context(|| format!("{} を作れない", output.display()))?;
+    let create = |p: &Path| std::fs::File::create(p).with_context(|| format!("{} を作れない", p.display()));
     // ファイルを直に渡さず、管で受ける(コマンドが /dev/stderr などを開き直すと、ファイルの中身が消えるので)
-    let (mut from, to) = std::io::pipe()?;
-    let spawned = cmd.stdin(Stdio::null()).stdout(to.try_clone()?).stderr(to).process_group(0).spawn();
+    let (from, to) = std::io::pipe()?;
+    let mut pipes = vec![(from, create(files.output)?)];
+    let stdout = match files.answer {
+        Some(p) => {
+            let (from, to) = std::io::pipe()?;
+            pipes.push((from, create(p)?));
+            to
+        }
+        None => to.try_clone()?,
+    };
+    let stdin = match files.input {
+        Some(p) => std::fs::File::open(p).with_context(|| format!("{} を読めない", p.display()))?.into(),
+        None => Stdio::null(),
+    };
+    let spawned = cmd.stdin(stdin).stdout(stdout).stderr(to).process_group(0).spawn();
     let name = Path::new(cmd.get_program()).display().to_string();
     // 管の書く側を手元に残さない(残すと、コマンドが終わっても読み終わらない)
     drop(cmd);
@@ -69,28 +114,13 @@ pub fn supervise(
     started(child.id());
     let over = Arc::new(AtomicBool::new(false));
     let (done, finished) = std::sync::mpsc::channel::<std::io::Result<()>>();
-    let flag = over.clone();
-    std::thread::spawn(move || {
-        let mut buf = vec![0; 64 << 10];
-        let mut left = limit;
-        let _ = done.send(loop {
-            match from.read(&mut buf) {
-                Ok(0) => break Ok(()),
-                Ok(n) => {
-                    let take = (n as u64).min(left) as usize;
-                    if let Err(e) = file.write_all(&buf[..take]) {
-                        break Err(e);
-                    }
-                    left -= take as u64;
-                    if take < n {
-                        flag.store(true, Ordering::SeqCst);
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => break Err(e),
-            }
+    let copies = pipes.len();
+    for (from, file) in pipes {
+        let (done, flag) = (done.clone(), over.clone());
+        std::thread::spawn(move || {
+            let _ = done.send(copy(from, file, limit, &flag));
         });
-    });
+    }
     let mut ended = loop {
         if let Some(st) = child.try_wait()? {
             break match st.code() {
@@ -110,8 +140,11 @@ pub fn supervise(
     // 裏に残した子も止める(次の段と同じ worktree を触り続けないように)
     kill_group(child.id());
     // 残りの出力を読み切る。グループを抜けた子が管を持ち続けることがあるので、待つのは少しだけ
-    if let Ok(r) = finished.recv_timeout(Duration::from_secs(2)) {
-        r.context("出力を書けない")?;
+    let until = Instant::now() + Duration::from_secs(2);
+    for _ in 0..copies {
+        if let Ok(r) = finished.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            r.context("出力を書けない")?;
+        }
     }
     if ended != Ended::Cancelled && over.load(Ordering::SeqCst) {
         ended = Ended::TooMuchOutput;
@@ -120,7 +153,7 @@ pub fn supervise(
 }
 
 /// 見張り役(`garenne step-run`)の本体。標準入力が閉じるか、親が変わったら、本体がいないとみなす
-pub fn supervisor_main(output: &Path, argv: &[String]) -> Result<()> {
+pub fn supervisor_main(files: Files, argv: &[String]) -> Result<()> {
     let parent = unsafe { libc::getppid() };
     let closed = Arc::new(AtomicBool::new(false));
     let flag = closed.clone();
@@ -140,7 +173,7 @@ pub fn supervisor_main(output: &Path, argv: &[String]) -> Result<()> {
         line.push(b'\n');
         std::io::stdout().write_all(&line).and_then(|_| std::io::stdout().flush()).ok();
     };
-    let ended = supervise(cmd, output, MAX_OUTPUT, |pid| report(Report::Started(pid)), gone)?;
+    let ended = supervise(cmd, files, MAX_OUTPUT, |pid| report(Report::Started(pid)), gone)?;
     report(Report::Ended(ended));
     Ok(())
 }
@@ -242,11 +275,31 @@ pub fn kill_group(pid: u32) {
 mod tests {
     use super::*;
 
+    fn only(output: &Path) -> Files<'_> {
+        Files { output, input: None, answer: None }
+    }
+
+    #[test]
+    fn the_answer_is_kept_apart_from_the_log() {
+        let at = |n: &str| std::env::temp_dir().join(format!("garenne-runner-{n}-{}", std::process::id()));
+        let (output, input, answer) = (at("log"), at("in"), at("answer"));
+        std::fs::write(&input, "hi\n").unwrap();
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo log >&2; cat"]);
+        let files = Files { output: &output, input: Some(&input), answer: Some(&answer) };
+        assert_eq!(supervise(c, files, 100, |_| {}, || false).unwrap(), Ended::Exit(0));
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "log\n");
+        assert_eq!(std::fs::read_to_string(&answer).unwrap(), "hi\n");
+        for f in [&output, &input, &answer] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
     fn sh(name: &str, script: &str, limit: u64, gone: impl Fn() -> bool) -> (Ended, String) {
         let f = std::env::temp_dir().join(format!("garenne-runner-{name}-{}", std::process::id()));
         let mut c = Command::new("sh");
         c.args(["-c", script]);
-        let e = supervise(c, &f, limit, |_| {}, gone).unwrap();
+        let e = supervise(c, only(&f), limit, |_| {}, gone).unwrap();
         let out = std::fs::read_to_string(&f).unwrap();
         let _ = std::fs::remove_file(&f);
         (e, out)
@@ -263,7 +316,7 @@ mod tests {
         assert_eq!(sh("over", "echo 12345", 5, || false), (Ended::TooMuchOutput, "12345".into()));
         assert_eq!(sh("flood", "while :; do echo x; done", 1000, || false).0, Ended::TooMuchOutput);
         let f = std::env::temp_dir().join(format!("garenne-runner-none-{}", std::process::id()));
-        let e = supervise(Command::new("/nai/command"), &f, 100, |_| {}, || false).unwrap();
+        let e = supervise(Command::new("/nai/command"), only(&f), 100, |_| {}, || false).unwrap();
         assert!(matches!(&e, Ended::NotStarted(m) if m.contains("/nai/command")), "{e:?}");
         let _ = std::fs::remove_file(&f);
     }
