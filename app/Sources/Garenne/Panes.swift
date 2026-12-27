@@ -1011,6 +1011,10 @@ enum SelfTest {
             inbox()
             return
         }
+        if mode == "task" {
+            TaskPageState.shared.selfTest()
+            return
+        }
         if mode == "board" {
             board()
             return

@@ -1,7 +1,7 @@
 //! 画面用の口の JSON Schema から、画面(Swift)の型を書き出す(試験から呼ぶ)。
 //!
 //! 汎用の生成器ではなく、この口の Schema に出てくる形だけを扱う(外の道具の版で出力が変わらないように):
-//! - 文字列の列挙(`enum`、または `const` を並べた `oneOf`)→ `enum X: String`
+//! - 文字列の列挙(`enum`、または `const` と `enum` を並べた `oneOf`)→ `enum X: String`
 //! - オブジェクト → `struct`
 //! - タグ付きの union(`oneOf` のどれにも、`const` の付いた同じ項目がある)→ 値付きの `enum`。共通の項目(`properties`)
 //!   があれば、それを持つ `struct` と、タグの項目の名前の `enum` に分ける
@@ -104,13 +104,17 @@ fn string_enum(def: &Value) -> Option<Vec<(String, Option<String>)>> {
     if let Some(vals) = def["enum"].as_array() {
         return Some(vals.iter().map(|v| (v.as_str().expect("文字列でない列挙").to_string(), None)).collect());
     }
-    let one = def["oneOf"].as_array()?;
-    one.iter()
-        .map(|v| {
+    let mut out = Vec::new();
+    for v in def["oneOf"].as_array()? {
+        // 説明の無い値は、まとめて1つの `enum` になっている
+        if v.get("enum").is_some() {
+            out.extend(string_enum(v)?);
+        } else {
             let c = v.get("const")?.as_str()?;
-            Some((c.to_string(), v["description"].as_str().map(String::from)))
-        })
-        .collect()
+            out.push((c.to_string(), v["description"].as_str().map(String::from)));
+        }
+    }
+    Some(out)
 }
 
 fn doc(out: &mut String, indent: &str, d: Option<&str>) {

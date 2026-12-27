@@ -139,6 +139,14 @@
     "Board": {
       "description": "チケットと routine の一覧",
       "properties": {
+        "closed_tasks": {
+          "default": [],
+          "description": "終わったタスク(立てたのが新しいものから)",
+          "items": {
+            "$ref": "#/$defs/TaskRef"
+          },
+          "type": "array"
+        },
         "repos": {
           "description": "チケットを書く先に選べるリポジトリ(最近使ったものから)",
           "items": {
@@ -212,6 +220,38 @@
       ],
       "type": "object"
     },
+    "DecisionView": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "body": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "by": {
+          "description": "決めたのは誰か",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "by",
+        "at_ms"
+      ],
+      "type": "object"
+    },
     "Describe": {
       "properties": {
         "min_revision": {
@@ -234,6 +274,74 @@
         "revision",
         "min_revision",
         "schema"
+      ],
+      "type": "object"
+    },
+    "Evidence": {
+      "description": "証拠のファイル",
+      "properties": {
+        "blob": {
+          "description": "成果物の置き場の名前",
+          "type": "string"
+        },
+        "name": {
+          "description": "置いたときの名前(証拠のフォルダからの相対パス)",
+          "type": "string"
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "blob",
+        "size"
+      ],
+      "type": "object"
+    },
+    "FindingView": {
+      "properties": {
+        "accepted": {
+          "description": "採用したか(判定がまだか、要らないものなら無し)",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scenario": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "severity",
+        "file",
+        "summary",
+        "scenario"
       ],
       "type": "object"
     },
@@ -367,6 +475,91 @@
         "kind",
         "body",
         "at_ms"
+      ],
+      "type": "object"
+    },
+    "Outcome": {
+      "description": "確かめたことの結果",
+      "oneOf": [
+        {
+          "enum": [
+            "passed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "変更の目的を満たしていないか、この変更で新しく壊れた",
+          "type": "string"
+        },
+        {
+          "const": "noticed",
+          "description": "変更の前からの動きや、範囲の外で気付いたこと。段の結果には数えない",
+          "type": "string"
+        },
+        {
+          "const": "unverified",
+          "description": "道具や許可が足りないなどで、通ったとも落ちたとも言えない",
+          "type": "string"
+        }
+      ]
+    },
+    "PrState": {
+      "description": "出す予定の PR の状態(設計の文書の「3.」の「束ね役を本体にした理由」、`spec/task_cleanup.qnt`)",
+      "oneOf": [
+        {
+          "enum": [
+            "open",
+            "merged"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "not_created",
+          "description": "まだ作っていない",
+          "type": "string"
+        },
+        {
+          "const": "closed",
+          "description": "マージされずに閉じた。置き換えるか取りやめるかの答えを待つ",
+          "type": "string"
+        },
+        {
+          "const": "superseded",
+          "description": "置き換えた(置き換え先を、出す予定に足した)",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "取りやめた",
+          "type": "string"
+        }
+      ]
+    },
+    "PrView": {
+      "properties": {
+        "n": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/PrState"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "n",
+        "title",
+        "state"
       ],
       "type": "object"
     },
@@ -537,6 +730,13 @@
         "ok": {
           "type": "boolean"
         },
+        "path": {
+          "description": "task_file の答え",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "recent": {
           "description": "recent の答え(新しいものから)",
           "items": {
@@ -565,6 +765,17 @@
             "null"
           ]
         },
+        "task": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskPage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "task の答え"
+        },
         "unassigned": {
           "description": "start と set_role の答え:窓口を付けたときに、窓口から外れたセッション",
           "type": [
@@ -576,6 +787,34 @@
       "required": [
         "id",
         "ok"
+      ],
+      "type": "object"
+    },
+    "ReportView": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "body": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "cwd": {
+          "description": "送り手の作業フォルダ(本文のリンクを開くときの元)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "by",
+        "body",
+        "at_ms"
       ],
       "type": "object"
     },
@@ -786,6 +1025,118 @@
       },
       "required": [
         "agents"
+      ],
+      "type": "object"
+    },
+    "RunResult": {
+      "oneOf": [
+        {
+          "enum": [
+            "passed",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "interrupted",
+          "description": "本体が止まった・やめたので、終わりまで動かなかった",
+          "type": "string"
+        },
+        {
+          "const": "void",
+          "description": "通ったとも落ちたとも言えない(流しているあいだに worktree が変わった、答えが使えない、確かめられなかった)",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "流さずに通した(上限まで流したあとの `on_limit = \"pass\"` か、確かめる手順が無い)",
+          "type": "string"
+        },
+        {
+          "const": "waived",
+          "description": "上限のあとや、動かして確かめられなかったときに、人がこのまま進めると決めた(通ったのではない。効くのは、記録した commit だけ)",
+          "type": "string"
+        }
+      ]
+    },
+    "RunView": {
+      "description": "工程を1回動かした結果",
+      "properties": {
+        "checks": {
+          "description": "流した検査",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ended_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "findings": {
+          "description": "レビューの指摘",
+          "items": {
+            "$ref": "#/$defs/FindingView"
+          },
+          "type": "array"
+        },
+        "n": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "工程の、人に見せる名前",
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "description": "出力(`task_file` で開く)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "まだ終わっていなければ無し"
+        },
+        "started_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verified": {
+          "description": "動かして確かめたこと",
+          "items": {
+            "$ref": "#/$defs/VerifiedView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "n",
+        "name",
+        "started_ms",
+        "checks",
+        "findings",
+        "verified"
       ],
       "type": "object"
     },
@@ -1078,6 +1429,51 @@
           "type": "object"
         },
         {
+          "description": "1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも",
+          "properties": {
+            "op": {
+              "const": "task",
+              "type": "string"
+            },
+            "task": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "task"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "仕事の記録にある成果物(証拠と出力)を、名前の付いた読むだけのファイルにして、場所を返す",
+          "properties": {
+            "blob": {
+              "type": "string"
+            },
+            "name": {
+              "description": "証拠の名前(出力なら無し)",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "task_file",
+              "type": "string"
+            },
+            "task": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "task",
+            "blob"
+          ],
+          "type": "object"
+        },
+        {
           "description": "チケットを書く(未着手から始まる)",
           "properties": {
             "body": {
@@ -1350,6 +1746,21 @@
       ],
       "type": "object"
     },
+    "Severity": {
+      "description": "指摘の重さ",
+      "oneOf": [
+        {
+          "const": "important",
+          "description": "直さないと、実際に壊れる・決まりを破る",
+          "type": "string"
+        },
+        {
+          "const": "nit",
+          "description": "直した方がよいが、このままでも困らない",
+          "type": "string"
+        }
+      ]
+    },
     "Skipped": {
       "properties": {
         "at_ms": {
@@ -1559,6 +1970,110 @@
       ],
       "type": "object"
     },
+    "TaskPage": {
+      "properties": {
+        "body": {
+          "description": "立てたときの説明(チケットから立てたなら、チケットの写しなので無し)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": "string"
+        },
+        "by": {
+          "description": "立てたのは誰か",
+          "type": "string"
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "created_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "decisions": {
+          "description": "決めたこと(決めた順)",
+          "items": {
+            "$ref": "#/$defs/DecisionView"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "more_reports": {
+          "description": "出し切れなかった、古い報告がある",
+          "type": "boolean"
+        },
+        "prs": {
+          "items": {
+            "$ref": "#/$defs/PrView"
+          },
+          "type": "array"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "reports": {
+          "description": "この仕事のセッションが上げた報告(新しいものから)",
+          "items": {
+            "$ref": "#/$defs/ReportView"
+          },
+          "type": "array"
+        },
+        "runs": {
+          "description": "動かした工程(動かした順)",
+          "items": {
+            "$ref": "#/$defs/RunView"
+          },
+          "type": "array"
+        },
+        "tickets": {
+          "description": "渡したチケット(渡した順)",
+          "items": {
+            "$ref": "#/$defs/TicketView"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "repo",
+        "branch",
+        "by",
+        "created_ms",
+        "closed",
+        "tickets",
+        "prs",
+        "runs",
+        "decisions",
+        "reports",
+        "more_reports"
+      ],
+      "type": "object"
+    },
+    "TaskRef": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "type": "object"
+    },
     "TaskView": {
       "description": "タスクの、どのセッションが何をしているかを見せるための姿",
       "properties": {
@@ -1609,6 +2124,15 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "stamp": {
+          "description": "記録が変わると変わる印(版 13 から)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "title": {
           "type": "string"
@@ -1757,6 +2281,35 @@
       "required": [
         "name",
         "used"
+      ],
+      "type": "object"
+    },
+    "VerifiedView": {
+      "properties": {
+        "did": {
+          "type": "string"
+        },
+        "evidence": {
+          "description": "証拠(`task_file` で開く)",
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          },
+          "type": "array"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/Outcome"
+        }
+      },
+      "required": [
+        "did",
+        "result",
+        "evidence"
       ],
       "type": "object"
     }

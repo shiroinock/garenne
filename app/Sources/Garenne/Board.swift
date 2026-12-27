@@ -421,6 +421,7 @@ private struct TicketCard: View {
                     Button("残す") { state.cancelling = nil }
                 } else {
                     if t.state == .assigned, let s = model.sessions.first(where: { $0.id == lead }) { Button("ペインに移る") { SidebarState.shared.yield(); model.show(s) } }
+                    if let id = t.task { Button("仕事を見る") { TaskPageState.shared.toggle(id) }.help("頼んだこと・PR・工程・決めたこと・画像をまとめて見る") }
                     if t.state == .cancelled { Button("未着手に戻す") { state.pick(t) } }
                     if !closed { Button("取りやめる…") { state.cancelling = t } }
                     if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help("未着手にする。窓口がリードに渡せるようになる") }

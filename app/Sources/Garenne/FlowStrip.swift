@@ -154,13 +154,17 @@ struct TaskProgress: View {
     }
 }
 
-/// 手前のペインのタスクの進み具合。窓の上に置く
+/// 手前のペインのタスクの進み具合。窓の上に置く。押すと、その仕事の中身をサイドバーに出す
 struct FocusedTaskProgress: View {
     @ObservedObject var model: SessionsModel
     let task: TaskView
 
     var body: some View {
-        TaskProgress(task: task, asks: model.asks.filter { $0.task == task.id }, leadRuns: model.leadRuns(task), showsTitle: true)
+        Button { TaskPageState.shared.toggle(task.id) } label: {
+            TaskProgress(task: task, asks: model.asks.filter { $0.task == task.id }, leadRuns: model.leadRuns(task), showsTitle: true)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

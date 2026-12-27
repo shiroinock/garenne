@@ -105,6 +105,12 @@ fn tickets_are_written_picked_given_and_finished() {
     assert!(body.contains("Gamma") && body.contains("同じファイルを触っている"), "{body}");
     assert_eq!(ticket(&l, &c)["moves"][1]["assignee"]["added"], true);
 
+    // 画面の仕事の中身には、渡したチケットが渡した順に出る。チケットから立てた仕事の説明は写しなので付けない
+    let mut s = Screen::subscribed(&l.core.dir);
+    let r = s.ask(serde_json::json!({"op": "task", "task": task}));
+    let titles: Vec<_> = r["task"]["tickets"].as_array().unwrap().iter().map(|t| t["title"].clone()).collect();
+    assert!(titles == ["Alpha", "Gamma"] && r["task"]["body"].is_null(), "{r}");
+
     // 済んだと伝えられるのは、担当のリード。先のものが済めば渡せる
     refused(l.cli_as(imp_, &["ticket", "done", &a]), "担当のタスクのリードだけ");
     run(&l, lead_, &["done", &a]);
@@ -178,6 +184,17 @@ fn a_cleaned_up_task_settles_its_tickets() {
     assert_eq!(task_json(&l, &tc)["closed"], Value::Null);
     ok(&l.cli_as(Some(&lead), &["ticket", "done", &b]));
     until(&l, "片付かない", || ticket(&l, &c)["state"] == "done");
+
+    // 直に立てた仕事なら、チケットを足しても、立てたときの説明が画面に残る。終わった仕事は、画面の一覧から選べる
+    let t = ok(&l.cli(&["task", "new", "--cwd", repo, "Zeta", "--body", "説明"])).trim().to_string();
+    let z = ok(&l.cli(&["ticket", "add", "Eta", "--cwd", repo])).trim().to_string();
+    ok(&l.cli(&["ticket", "give", &z, "--to", &t, "--why", "続けて"]));
+    let mut s = Screen::subscribed(&l.core.dir);
+    let r = s.ask(serde_json::json!({"op": "task", "task": t}));
+    assert!(r["task"]["tickets"][0]["title"] == "Eta" && r["task"]["body"] == "説明", "{r}");
+    let r = s.ask(serde_json::json!({"op": "board"}));
+    let past: Vec<_> = r["board"]["closed_tasks"].as_array().unwrap().iter().map(|t| t["id"].clone()).collect();
+    assert!(past.contains(&tc.as_str().into()) && !past.contains(&t.as_str().into()), "{r}");
 
     // あとから渡したものは、済ませたと伝えないまま片付ければ、未着手に戻る。完了と決めたタスクには渡せない
     let (d, td) = start("Delta");
