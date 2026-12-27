@@ -8,6 +8,7 @@ import SwiftUI
 struct GarenneApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @AppStorage(StatusBarState.key) private var bar = true
+    @AppStorage(Notifier.key) private var notify = true
 
     init() {
         // 画面は誰のセッションでもない(エージェントのシェルから立てても、その ID で本体に頼まないように。
@@ -49,6 +50,8 @@ struct GarenneApp: App {
                 Button("窓口に届いた知らせ") { SidebarState.shared.toggle(.inbox) }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("チケットと routine") { SidebarState.shared.toggle(.board) }.keyboardShortcut("t", modifiers: [.command, .shift])
                 Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
+                Divider()
+                Toggle("答えを待っているときに通知する", isOn: Binding(get: { notify }, set: { notify = $0; Notifier.shared.switched($0) }))
             }
             CommandMenu("ペイン") {
                 Button("次のペイン") { SwitcherState.command { Workspace.shared.moveFocus(1) } }.keyboardShortcut("]")
@@ -71,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         _ = GhosttyRuntime.shared
         Launch.finishClosing()
+        MainActor.assumeIsolated { Notifier.shared.start() }
         #if DEBUG
         SelfTest.run()
         #endif

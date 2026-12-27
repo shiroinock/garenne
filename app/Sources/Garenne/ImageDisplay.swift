@@ -595,11 +595,11 @@ final class ImageDisplay: ZoomDisplay {
 // MARK: - 記録
 
 /// ビューワーで開いた画像の記録(`$XDG_STATE_HOME/garenne/screen/viewer.jsonl`)。開くまでの長さと、拡大・縮小の使われ方を後から数える。
-/// ファイルの名前は書かない
+/// ファイルの名前は書かない。通知の記録(`notify.jsonl`)も、同じ形で書く
 enum ViewerLog {
     private static let queue = DispatchQueue(label: "garenne.viewer.log", qos: .utility)
 
-    static func write(_ t: String, began: Date? = nil, _ fields: [String: Any]) {
+    static func write(_ t: String, to file: String = "viewer.jsonl", began: Date? = nil, _ fields: [String: Any]) {
         var f = fields
         let now = Date()
         f["t"] = t
@@ -611,7 +611,7 @@ enum ViewerLog {
         guard var line = try? JSONSerialization.data(withJSONObject: f, options: .sortedKeys) else { return }
         line.append(0x0A)
         queue.async {
-            let path = Launch.stateDir() + "/viewer.jsonl"
+            let path = Launch.stateDir() + "/" + file
             let fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
             guard fd >= 0 else { return }
             line.withUnsafeBytes { _ = Darwin.write(fd, $0.baseAddress, $0.count) }
