@@ -49,6 +49,7 @@ struct GarenneApp: App {
                 Button("人を待っているもの") { SidebarState.shared.toggle(.waiting) }
                 Button("窓口に届いた知らせ") { SidebarState.shared.toggle(.inbox) }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("チケットと routine") { SidebarState.shared.toggle(.board) }.keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("仕事の中身") { SidebarState.shared.toggle(.task) }.keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
                 Divider()
                 Toggle("答えを待っているときに通知する", isOn: Binding(get: { notify }, set: { notify = $0; Notifier.shared.switched($0) }))
