@@ -711,6 +711,24 @@ extension SelfTest {
             }
         }
         Slide.seen = nil
+        // 用意が間に合わない開き方(骨組みが出る)を、1コマずつ書き出す。測るのとは別に流す(録ると重くなるので)
+        if let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"], let w = main() {
+            for (other, tab) in [(tabs[1], tabs[0]), (tabs[0], tabs[1])] {
+                st.open(other)
+                await rest(1)
+                let r = WindowRecorder()
+                do { try await r.start(w) } catch { log("SELFTEST BAD record \(tab) \(error)"); continue }
+                st.close()
+                await rest(0.22)
+                let ready = st.built.contains(tab), zero = CACurrentMediaTime()
+                st.open(tab)
+                await rest(0.8)
+                let got = await r.stop(into: "\(shots)/\(tab)", zero: zero, area: CGRect(origin: .zero, size: w.frame.size))
+                log("SELFTEST skeleton \(tab) ready=\(ready) frames=\(got.count)")
+                st.close()
+                await rest(1)
+            }
+        }
         log("SELFTEST done")
     }
 
