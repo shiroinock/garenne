@@ -41,6 +41,9 @@ struct GarenneApp: App {
                 Button("デタッチ(動かしたままペインを閉じる)") { SwitcherState.closeOr { Workspace.shared.detachFocused() } }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
             }
+            CommandGroup(after: .pasteboard) {
+                Button("選んだ文を引用") { Quote.shared.run() }.keyboardShortcut("c", modifiers: [.command, .shift])
+            }
             CommandGroup(before: .toolbar) {
                 Toggle("ステータスバー", isOn: $bar)
             }
@@ -73,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         _ = GhosttyRuntime.shared
+        Quote.shared.start()
         Launch.finishClosing()
         MainActor.assumeIsolated { Notifier.shared.start() }
         #if DEBUG

@@ -1019,6 +1019,10 @@ enum SelfTest {
             statusBar()
             return
         }
+        if mode == "quote" {
+            Task { await quote() }
+            return
+        }
         if mode == "zoomback" {
             Task { await zoomBack() }
             return

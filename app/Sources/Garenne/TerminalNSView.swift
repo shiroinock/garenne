@@ -511,16 +511,50 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         // 開けないリンクのクリックは、ふつうのクリックとして渡す
         pressedLink = wantsLink(event) && isCaptured ? linkUnder(event).flatMap { openLink($0, dry: true) ? $0 : nil } : nil
         if pressedLink != nil { return }
+        (copied, pressed) = (nil, isCaptured ? NSPasteboard.general.changeCount : nil)
         // マウスを置いてから ⌃ を押したときは、Ghostty はまだリンクを探していない
         if wantsLink(event), !isCaptured { enter(event, mouseMods(event)) }
         mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, event)
     }
     override func mouseUp(with event: NSEvent) {
-        guard let link = pressedLink else { return mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event) }
+        guard let link = pressedLink else {
+            mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event)
+            if let pressed { noteCopy(since: pressed) }
+            return
+        }
         pressedLink = nil
         // 押したところから離れていたら、やめたとみる
         if linkUnder(event) == link { _ = openLink(link) }
     }
+
+    // MARK: - 選んだ文
+
+    /// 押したときの、クリップボードの版(中のプログラムがマウスを受けているときだけ)
+    private var pressed: Int?
+    /// 中のプログラムが、ここで選ばれた文を写したクリップボードの版
+    private var copied: Int?
+
+    /// 中のプログラムがマウスを受けていると(Claude Code や Codex)、選んだ文は外から読めない。放した直後にクリップボードへ
+    /// 写されたら、それを選んだ文とみなす
+    private func noteCopy(since before: Int, tries: Int = 10) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            // 待つあいだに押し直されたら、そちらに任せる
+            guard let self, pressed == before, copied == nil else { return }
+            let now = NSPasteboard.general.changeCount
+            if now != before { copied = now } else if tries > 1 { noteCopy(since: before, tries: tries - 1) }
+        }
+    }
+
+    /// 選んである文(無ければ nil)
+    var selectedText: String? {
+        if let copied, copied == NSPasteboard.general.changeCount { return NSPasteboard.general.string(forType: .string) }
+        guard let surface, ghostty_surface_has_selection(surface) else { return nil }
+        var t = ghostty_text_s()
+        guard ghostty_surface_read_selection(surface, &t) else { return nil }
+        defer { ghostty_surface_free_text(surface, &t) }
+        return t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) }
+    }
+
     override func rightMouseDown(with event: NSEvent) { mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT, event) }
     override func rightMouseUp(with event: NSEvent) { mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_RIGHT, event) }
     override func otherMouseDown(with event: NSEvent) {
