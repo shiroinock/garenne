@@ -109,6 +109,8 @@ final class InboxState: ObservableObject {
         Task {
             do {
                 let r = try await ask(.recent(ScreenRequestRecent(limit: Self.limit, session: id)))
+                // 滑っている途中に届いたら、着いてから入れ替える
+                await SidebarState.shared.rest()
                 // 読んでいるあいだに変わっていれば、あとの答えを使う
                 guard status == st, let got = r.recent else { return }
                 show(got, id)

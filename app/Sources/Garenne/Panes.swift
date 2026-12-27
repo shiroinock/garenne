@@ -1023,6 +1023,10 @@ enum SelfTest {
             zoom()
             return
         }
+        if let mode, mode.hasPrefix("first-") {
+            Task { await firstOpen(mode == "first-inbox" ? [.inbox, .board] : [.board, .inbox]) }
+            return
+        }
         if mode == "slide" {
             slide()
             return
