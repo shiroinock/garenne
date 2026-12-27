@@ -33,6 +33,8 @@ draw()
 while data := os.read(0, 65536):
     log.write(data)
     got += data
+    if b"NOBRACKET" in data:
+        write("\x1b[?2004l")
     if re.search(rb"\x1b\[<0;\d+;\d+m", data):
         write("\x1b]52;c;" + base64.b64encode("TUI の中で選んだ文".encode()).decode() + "\x07")
     draw()

@@ -27,9 +27,11 @@ final class Quote {
         guard let from = source() else {
             return refuse("選んだ文が無い(ターミナルの中のプログラムがマウスを受けているときは、⇧ を押しながら引くと選べる)", "empty", nil)
         }
-        let text = Self.format(from.text), count = ["from": from.kind, "chars": from.text.count, "lines": text.split(separator: "\n").count] as [String: Any]
-        guard !text.isEmpty else { return refuse("選んだ文が無い", "empty", count) }
+        var count = ["from": from.kind, "chars": from.text.count] as [String: Any]
         guard from.text.count <= Self.limit else { return refuse("選んだ文が長すぎる(\(from.text.count) 文字。\(Self.limit) 文字まで)", "long", count) }
+        let text = Self.format(from.text)
+        guard !text.isEmpty else { return refuse("選んだ文が無い", "empty", count) }
+        count["lines"] = text.split(separator: "\n").count
         guard let (pane, session) = target() else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", count) }
         // 選択肢の画面に入れると、文が消えるか、答えとして受け取られかねない
         guard session.activity?.state != "blocked" else {
@@ -38,9 +40,16 @@ final class Quote {
         guard let v = TerminalStore.shared.existing(pane) as? TerminalNSView, let surface = v.surface else {
             return refuse("\(model.fullName(of: session.id)) のペインにつながっていない", "detached", count)
         }
-        model.error = nil
-        // 人の貼り付けと同じ道。プログラムが bracketed paste を使っていなければ(改行で送信されうるので)、Ghostty が確かめを求める
+        // 人の貼り付けと同じ道。プログラムが bracketed paste を使っていなければ(改行で送信されうるので)、Ghostty が確かめを求めるので、断る
+        v.quoting = true
         text.withCString { ghostty_surface_paste_text(surface, $0, UInt(text.utf8.count)) }
+        guard v.quoting else {
+            return refuse("\(model.fullName(of: session.id)) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", count)
+        }
+        v.quoting = false
+        model.error = nil
+        // 重ねて出しているサイドバーは、入れた先を隠すので閉じる
+        SidebarState.shared.yield()
         ws.focus(space: ws.current, pane: pane)
         ViewerLog.write("quoted", to: "quote.jsonl", count.merging(["to": session.agent.rawValue]) { a, _ in a })
     }
@@ -57,7 +66,9 @@ final class Quote {
         if let t = r as? TerminalNSView { return t.selectedText.map { ($0, "terminal") } }
         let kind = SidebarState.shared.hasKeys ? "sidebar" : "viewer"
         if let t = r as? NSText {
-            let text = (t.string as NSString).substring(with: t.selectedRange)
+            // ⌘ や ⌥ を押しながら引くと、離れたところも選べる
+            let ranges = (t as? NSTextView)?.selectedRanges.map(\.rangeValue) ?? [t.selectedRange]
+            let text = ranges.map { (t.string as NSString).substring(with: $0) }.joined(separator: "\n")
             return text.isEmpty ? nil : (text, kind)
         }
         // ほか(Quick Look の中など)は、macOS の「サービス」に渡すのと同じ口で読む(クリップボードを変えないように)。この口は、型として
@@ -219,7 +230,7 @@ extension SelfTest {
         func text(in v: NSView) -> NSTextView? { (v as? NSTextView) ?? v.subviews.lazy.compactMap { text(in: $0) }.first }
         if let p = ws.focusedPane, let v = TerminalStore.shared.viewer(in: p), let t = text(in: v) {
             main()?.makeFirstResponder(t)
-            t.setSelectedRange(NSRange(location: 0, length: 19))
+            t.selectedRanges = [NSRange(location: 0, length: 9), NSRange(location: 10, length: 9)].map { NSValue(range: $0) }
         } else { log("SELFTEST BAD viewer-text") }
         shot("2-viewer")
         press()
@@ -250,12 +261,12 @@ extension SelfTest {
             press()
             await rest(1)
             check("captured", model.error == nil && ws.focused == pane && v.selectedText != nil)
-            // 別のところで写し直したら、選んだ文とはみなさない
-            board.clearContents()
-            board.setString("ほかで写したもの", forType: .string)
+            // 打ち始めたら、選んだ文とはみなさない
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: main()?.windowNumber ?? 0, context: nil,
+                             characters: "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6).map { v.keyDown(with: $0) }
             press()
             await rest(0.3)
-            check("stale-clipboard", model.error?.hasPrefix("選んだ文が無い") == true)
+            check("typed", model.error?.hasPrefix("選んだ文が無い") == true)
         }
         // 答えを待っているエージェントには入れない
         ws.focus(space: ws.current, pane: shell)
@@ -270,6 +281,12 @@ extension SelfTest {
         } else { log("SELFTEST BAD no-activity") }
         await rest(0.3)
         shot("4-blocked")
+        // bracketed paste を使っていない入力欄には入れない(偽のエージェントは、この文を受けると使うのをやめる)
+        say("NOBRACKET", pane)
+        await rest(0.5)
+        press()
+        await rest(0.5)
+        check("unsafe", model.error?.contains("複数行の貼り付け") == true && ws.focused == shell)
         board.clearContents()
         if !kept.isEmpty { board.writeObjects(kept) }
         log("SELFTEST done")
