@@ -391,6 +391,7 @@ struct SidebarPanel: View {
         // 欄に書いている途中の esc
         .onExitCommand { state.close() }
         .environment(\.openURL, OpenURLAction { url in
+            if state.tab == .task { TaskPageState.shared.noteLink() }
             NoticeText.open(url)
             return .handled
         })

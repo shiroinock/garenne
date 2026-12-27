@@ -4,6 +4,7 @@ use super::board::{Names, last_assignee, ticket_view};
 use super::*;
 use crate::page::{DecisionView, PrView, ReportView, TaskPage};
 use crate::task::TaskRec;
+use crate::ticket::State;
 
 /// 出す報告の数と、本文の合計の上限(1行の JSON で返すので、大きくなりすぎないように)
 const REPORTS: usize = 50;
@@ -21,7 +22,8 @@ pub(super) async fn task_page(core: &Arc<Core>, id: String) -> Result<TaskPage> 
                 .into_iter()
                 .filter_map(|t| {
                     let given = t.moves.iter().rev().find(|m| m.assignee.is_some())?.at_ms;
-                    (last_assignee(t)?.task == id)
+                    // 渡せずに戻したものと、取りやめたものは入れない
+                    (matches!(t.state, State::Assigned | State::Done) && last_assignee(t)?.task == id)
                         .then(|| (given, t.clone(), ts.waiting(t).into_iter().map(title).collect::<Vec<_>>()))
                 })
                 .collect();
@@ -30,6 +32,7 @@ pub(super) async fn task_page(core: &Arc<Core>, id: String) -> Result<TaskPage> 
         })
         .await?
     };
+    let copied = tickets.iter().any(|(_, t, _)| last_assignee(t).is_some_and(|a| !a.added));
     let c = core.clone();
     let from = t.sessions.clone();
     let sent = tokio::task::spawn_blocking(move || c.lock().reports_by(&from)).await??;
@@ -57,7 +60,7 @@ pub(super) async fn task_page(core: &Arc<Core>, id: String) -> Result<TaskPage> 
     Ok(TaskPage {
         id: t.id.clone(),
         title: t.title.clone(),
-        body: t.body.clone(),
+        body: t.body.clone().filter(|_| !copied),
         repo: t.repo.clone(),
         branch: t.branch.clone(),
         by: names.who(t.by.as_deref()),
@@ -87,12 +90,15 @@ fn decision(names: &Names, t: &TaskRec, d: &crate::task::Decision) -> DecisionVi
 }
 
 /// 記録にある成果物を、名前の付いた読むだけのファイルにして、場所を返す
-pub(super) async fn task_file(core: &Arc<Core>, task: String, blob: String) -> Result<String> {
+pub(super) async fn task_file(core: &Arc<Core>, task: String, blob: String, name: Option<String>) -> Result<String> {
     let name = {
         let blob = blob.clone();
         with_tasks(core, move |t| {
             let t = t.get(&task).with_context(|| format!("タスクが無い: {task}"))?;
-            t.flow.as_ref().and_then(|f| crate::page::file_name(f, &blob)).context("この仕事の記録に無いファイル")
+            t.flow
+                .as_ref()
+                .and_then(|f| crate::page::file_name(f, &blob, name.as_deref()))
+                .context("この仕事の記録に無いファイル")
         })
         .await?
     };

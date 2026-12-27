@@ -54,8 +54,10 @@ extension Outcome {
 /// 実機チェックの画像か動画
 struct Shot: Identifiable, Equatable {
     enum Source: Hashable {
-        /// 工程の証拠(成果物の置き場の名前)
-        case evidence(String)
+        /// 工程の証拠(成果物の置き場の名前と、証拠の名前)
+        case evidence(String, String)
+        /// 工程の出力
+        case output(String)
         /// 報告に書いてあった場所
         case file(String)
     }
@@ -74,7 +76,7 @@ struct Shot: Identifiable, Equatable {
         var out: [Shot] = []
         for r in p.runs {
             for e in r.verified.flatMap(\.evidence) where isMedia(e.name) {
-                out.append(Shot(source: .evidence(e.blob), name: (e.name as NSString).lastPathComponent, from: r.name, atMs: r.endedMs ?? r.startedMs))
+                out.append(Shot(source: .evidence(e.blob, e.name), name: (e.name as NSString).lastPathComponent, from: r.name, atMs: r.endedMs ?? r.startedMs))
             }
         }
         for r in p.reports {
@@ -109,7 +111,10 @@ final class TaskPageState: ObservableObject {
     /// 本体から一覧が届いた。出していれば読み直す
     func sync(ask: @escaping (ScreenRequestOp, TimeInterval) async throws -> Reply) {
         self.ask = ask
-        if isOpen { load() }
+        guard isOpen else { return }
+        // 立ち上げたときや、仕事が無いときに出したなら、まだ選べていない
+        if id == nil, choose(), let id { ViewerLog.write("open", to: "task.jsonl", ["task": id]) }
+        load()
     }
 
     /// その仕事を出す。もう出ていれば閉じる
@@ -121,6 +126,7 @@ final class TaskPageState: ObservableObject {
 
     func show(_ task: String) {
         guard id != task else { return }
+        if isOpen, let id { ViewerLog.write("close", to: "task.jsonl", ["task": id]) }
         (id, page, shots, loadError, expanded) = (task, nil, [], nil, [])
         if isOpen {
             ViewerLog.write("open", to: "task.jsonl", ["task": task])
@@ -131,15 +137,21 @@ final class TaskPageState: ObservableObject {
     func setOpen(_ open: Bool) {
         guard isOpen != open else { return }
         isOpen = open
-        if open, id == nil {
-            // まだ選んでいなければ、手前のペインの仕事
-            let m = SessionsModel.shared
-            id = (m.task(of: Workspace.shared.focusedPane?.content) ?? m.tasks.last { !($0.closed ?? false) })?.id
-        }
+        if open, id == nil { choose() }
         guard let id else { return }
         ViewerLog.write(open ? "open" : "close", to: "task.jsonl", ["task": id])
         if open { load() }
     }
+
+    /// 手前のペインの仕事(無ければ、いちばん新しい開いている仕事)を選ぶ
+    @discardableResult private func choose() -> Bool {
+        let m = SessionsModel.shared
+        id = (m.task(of: Workspace.shared.focusedPane?.content) ?? m.tasks.last { !($0.closed ?? false) })?.id
+        return id != nil
+    }
+
+    /// 報告などの本文のリンクから開いた
+    func noteLink() { if let id { ViewerLog.write("file", to: "task.jsonl", ["task": id, "kind": "link"]) } }
 
     private func load() {
         guard let ask, let id else { return }
@@ -166,11 +178,13 @@ final class TaskPageState: ObservableObject {
                     if shots != found { shots = found }
                 }
                 if loadError != failed { loadError = failed }
+                // 静かなあいだは一覧も届かないので、自分で読み直す
+                if failed != nil { stale = true }
             } else {
                 stale = true
             }
             // 続けて変わるあいだは、間を空ける(別の仕事に替わったときは、待たない)
-            if self.id == id { try? await Task.sleep(for: .seconds(1)) }
+            if self.id == id { try? await Task.sleep(for: .seconds(failed == nil ? 1 : 2)) }
             loading = false
             if isOpen, stale { load() }
         }
@@ -180,10 +194,14 @@ final class TaskPageState: ObservableObject {
     func path(_ s: Shot.Source) async throws -> String? {
         switch s {
         case .file(let p): return p
-        case .evidence(let blob):
-            guard let ask, let id else { return nil }
-            return try await ask(.taskFile(ScreenRequestTaskFile(blob: blob, task: id)), 30).path
+        case .evidence(let blob, let name): return try await copy(blob, name)
+        case .output(let blob): return try await copy(blob, nil)
         }
+    }
+
+    private func copy(_ blob: String, _ name: String?) async throws -> String? {
+        guard let ask, let id else { return nil }
+        return try await ask(.taskFile(ScreenRequestTaskFile(blob: blob, name: name, task: id)), 30).path
     }
 
     /// 横のペインのビューワーで開く
@@ -204,6 +222,7 @@ final class TaskPageState: ObservableObject {
 struct TaskPanel: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = TaskPageState.shared
+    @ObservedObject private var board = BoardState.shared
 
     /// はじめに出す数
     private static let reports = 3, shots = 6
@@ -213,8 +232,9 @@ struct TaskPanel: View {
             HStack(spacing: 8) {
                 Menu {
                     ForEach(open, id: \.id) { t in Button(t.title) { state.show(t.id) } }
+                    if !past.isEmpty { Menu("終わった仕事") { ForEach(past, id: \.id) { t in Button(t.title) { state.show(t.id) } } } }
                 } label: { Text(state.page?.title ?? model.tasks.first { $0.id == state.id }?.title ?? "仕事を選ぶ").lineLimit(1) }
-                    .disabled(open.isEmpty)
+                    .disabled(open.isEmpty && past.isEmpty)
                     .help("見る仕事を替える")
                 Spacer(minLength: 0)
                 if let s = lead { Button("ペインに移る") { SidebarState.shared.yield(); model.show(s) }.fixedSize().help("リードのペインに移る") }
@@ -238,7 +258,7 @@ struct TaskPanel: View {
                 }
                 .id(p.id)
             } else if state.id == nil {
-                ContentUnavailableView("開いている仕事が無い", systemImage: "folder", description: Text("終わった仕事は、チケットの札の「仕事を見る」から開ける"))
+                ContentUnavailableView("開いている仕事が無い", systemImage: "folder", description: Text("終わった仕事は、上のメニューか、チケットの札の「仕事を見る」から開ける"))
             } else if state.loadError == nil {
                 SidebarSkeleton()
             }
@@ -246,6 +266,8 @@ struct TaskPanel: View {
     }
 
     private var open: [TaskView] { model.tasks.filter { !($0.closed ?? false) } }
+
+    private var past: [TaskRef] { board.board?.closedTasks ?? [] }
 
     /// 動いているリード
     private var lead: SessionView? {
@@ -257,7 +279,7 @@ struct TaskPanel: View {
 
     @ViewBuilder private func asked(_ p: TaskPage) -> some View {
         header("頼んだこと")
-        if p.tickets.isEmpty {
+        if p.body != nil || p.tickets.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 caption("\(p.by)が立てた", p.createdMs)
                 Text(p.title).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -265,7 +287,6 @@ struct TaskPanel: View {
             }
             .card()
         }
-        // チケットから立てた仕事の説明は、チケットの写しなので出さない
         ForEach(p.tickets) { t in
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -457,12 +478,12 @@ private struct RunRow: View {
                     Text(v.did).textSelection(.enabled)
                     if let n = v.note { Text(n).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
                     ForEach(Array(v.evidence.enumerated()), id: \.offset) { _, e in
-                        Button { state.open(.evidence(e.blob), kind: "evidence") } label: { Label(e.name, systemImage: Shot.isMedia(e.name) ? "photo" : "doc.text") }.buttonStyle(.link)
+                        Button { state.open(.evidence(e.blob, e.name), kind: "evidence") } label: { Label(e.name, systemImage: Shot.isMedia(e.name) ? "photo" : "doc.text") }.buttonStyle(.link)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            if let o = run.output { Button("ログを見る") { state.open(.evidence(o), kind: "log") } }
+            if let o = run.output { Button("ログを見る") { state.open(.output(o), kind: "log") } }
         }
     }
 

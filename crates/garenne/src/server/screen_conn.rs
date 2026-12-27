@@ -73,6 +73,7 @@ enum Ask {
     TaskFile {
         task: String,
         blob: String,
+        name: Option<String>,
     },
     Ticket(crate::ticket::TicketAct),
     Routine(crate::routine::RoutineAct),
@@ -168,7 +169,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
             ScreenOp::Board => Ask::Board,
             ScreenOp::Task { task } => Ask::Task(task),
-            ScreenOp::TaskFile { task, blob } => Ask::TaskFile { task, blob },
+            ScreenOp::TaskFile { task, blob, name } => Ask::TaskFile { task, blob, name },
             ScreenOp::TicketAdd { title, body, repo, priority } => {
                 Ask::Ticket(TicketAct::Add { title, body, cwd: repo, priority, after: Vec::new() })
             }
@@ -208,7 +209,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     page = Some(p);
                     Response { ok: true, ..Default::default() }
                 }),
-                Ask::TaskFile { task, blob } => task_file(&core, task, blob).await.map(|p| {
+                Ask::TaskFile { task, blob, name } => task_file(&core, task, blob, name).await.map(|p| {
                     path = Some(p);
                     Response { ok: true, ..Default::default() }
                 }),

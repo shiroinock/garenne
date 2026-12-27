@@ -821,7 +821,9 @@ fn the_screen_shows_what_a_task_was_asked_and_did() {
 
     // 証拠は、種類の分かる名前の、読むだけのファイルで渡す。ほかの仕事や、記録に無いものは渡さない
     let e = &ver["verified"][0]["evidence"][0];
-    let mut file = |task: &str, blob: &serde_json::Value| s.ask(json!({"op": "task_file", "task": task, "blob": blob}));
+    let mut file = |task: &str, blob: &serde_json::Value| {
+        s.ask(json!({"op": "task_file", "task": task, "blob": blob, "name": "shot/a.png"}))
+    };
     let got = file(&id, &e["blob"]);
     let path = PathBuf::from(got["path"].as_str().unwrap_or_else(|| panic!("{got}")));
     assert!(path.ends_with("a.png") && std::fs::read_to_string(&path).unwrap() == "picture\n");

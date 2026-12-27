@@ -139,6 +139,14 @@
     "Board": {
       "description": "チケットと routine の一覧",
       "properties": {
+        "closed_tasks": {
+          "default": [],
+          "description": "終わったタスク(立てたのが新しいものから)",
+          "items": {
+            "$ref": "#/$defs/TaskRef"
+          },
+          "type": "array"
+        },
         "repos": {
           "description": "チケットを書く先に選べるリポジトリ(最近使ったものから)",
           "items": {
@@ -1443,6 +1451,13 @@
             "blob": {
               "type": "string"
             },
+            "name": {
+              "description": "証拠の名前(出力なら無し)",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "op": {
               "const": "task_file",
               "type": "string"
@@ -1958,7 +1973,7 @@
     "TaskPage": {
       "properties": {
         "body": {
-          "description": "立てたときの説明",
+          "description": "立てたときの説明(チケットから立てたなら、チケットの写しなので無し)",
           "type": [
             "string",
             "null"
@@ -2041,6 +2056,21 @@
         "decisions",
         "reports",
         "more_reports"
+      ],
+      "type": "object"
+    },
+    "TaskRef": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
       ],
       "type": "object"
     },

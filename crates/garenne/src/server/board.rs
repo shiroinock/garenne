@@ -1,13 +1,13 @@
 //! 画面に出す、チケットと routine の一覧。セッションの ID は、役と仕事の題に直す。
 
 use super::*;
-use crate::screen::{Board, BoardMark, MergedPr, RoutineCard, RoutineRun, TicketView};
+use crate::screen::{Board, BoardMark, MergedPr, RoutineCard, RoutineRun, TaskRef, TicketView};
 use crate::session::Role;
 use crate::task::{PrState, TaskRec};
 use crate::ticket::{Assignee, State, Ticket};
 use std::collections::BTreeMap;
 
-/// 終わったチケットを出す数
+/// 終わったチケットとタスクを出す数
 const CLOSED: usize = 30;
 
 pub(super) struct Names {
@@ -167,12 +167,16 @@ pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
     repos.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
     let repos = repos.into_iter().map(|(r, _)| r.to_string()).collect();
 
+    let mut past: Vec<_> = names.tasks.values().filter(|t| t.closed).collect();
+    past.sort_by_key(|t| std::cmp::Reverse(t.created_ms));
+    let past = past.into_iter().take(CLOSED).map(|t| TaskRef { id: t.id.clone(), title: t.title.clone() }).collect();
+
     let (mut closed, mut open): (Vec<_>, Vec<_>) = all.into_iter().partition(|(t, _)| t.state.closed());
     open.sort_by_key(|(t, _)| t.priority);
     closed.sort_by_key(|(t, _)| std::cmp::Reverse(moved_ms(t)));
     closed.truncate(CLOSED);
     let view = |(t, waiting)| ticket_view(&names, t, waiting);
-    Ok(Board { tickets: open.into_iter().chain(closed).map(view).collect(), routines, repos })
+    Ok(Board { tickets: open.into_iter().chain(closed).map(view).collect(), routines, closed_tasks: past, repos })
 }
 
 /// 一覧に添える印。中身が同じなら同じになる

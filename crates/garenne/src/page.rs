@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 pub struct TaskPage {
     pub id: String,
     pub title: String,
-    /// 立てたときの説明
+    /// 立てたときの説明(チケットから立てたなら、チケットの写しなので無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     pub repo: String,
@@ -161,13 +161,18 @@ fn run(r: &StepRun, name: &str) -> RunView {
     }
 }
 
-/// その仕事の記録にある成果物なら、開くときの名前
-pub fn file_name(f: &Flow, blob: &str) -> Option<String> {
+/// その仕事の記録にある成果物なら、開くときの名前。`name` は証拠の名前(中身が同じ別の名前の証拠と見分ける。出力なら無し)
+pub fn file_name(f: &Flow, blob: &str, name: Option<&str>) -> Option<String> {
     f.runs.iter().find_map(|r| {
-        if r.output.as_deref() == Some(blob) {
-            return Some(format!("{}-{}.log", r.step, r.n));
-        }
-        let e = r.verify.iter().flat_map(|v| &v.checks).flat_map(|c| &c.evidence).find(|e| e.blob == blob)?;
+        let Some(name) = name else {
+            return (r.output.as_deref() == Some(blob)).then(|| format!("{}-{}.log", r.step, r.n));
+        };
+        let e = r
+            .verify
+            .iter()
+            .flat_map(|v| &v.checks)
+            .flat_map(|c| &c.evidence)
+            .find(|e| e.blob == blob && e.name == name)?;
         Some(std::path::Path::new(&e.name).file_name()?.to_string_lossy().into_owned())
     })
 }

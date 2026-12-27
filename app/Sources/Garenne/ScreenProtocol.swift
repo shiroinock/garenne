@@ -62,11 +62,20 @@ struct Ask: Codable, Equatable, Sendable {
 
 /// チケットと routine の一覧
 struct Board: Codable, Equatable, Sendable {
+    /// 終わったタスク(立てたのが新しいものから)
+    var closedTasks: [TaskRef]?
     /// チケットを書く先に選べるリポジトリ(最近使ったものから)
     var repos: [String]
     var routines: [RoutineCard]
     /// 済んでいないもの(優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)
     var tickets: [TicketView]
+
+    enum CodingKeys: String, CodingKey {
+        case closedTasks = "closed_tasks"
+        case repos
+        case routines
+        case tickets
+    }
 }
 
 /// 一覧に添える、チケットと routine の様子
@@ -695,6 +704,8 @@ struct ScreenRequestTask: Codable, Equatable, Sendable {
 /// 仕事の記録にある成果物(証拠と出力)を、名前の付いた読むだけのファイルにして、場所を返す
 struct ScreenRequestTaskFile: Codable, Equatable, Sendable {
     var blob: String
+    /// 証拠の名前(出力なら無し)
+    var name: String?
     var task: String
 }
 
@@ -888,7 +899,7 @@ struct Subagent: Codable, Equatable, Sendable {
 }
 
 struct TaskPage: Codable, Equatable, Sendable {
-    /// 立てたときの説明
+    /// 立てたときの説明(チケットから立てたなら、チケットの写しなので無し)
     var body: String?
     var branch: String
     /// 立てたのは誰か
@@ -926,6 +937,11 @@ struct TaskPage: Codable, Equatable, Sendable {
         case tickets
         case title
     }
+}
+
+struct TaskRef: Codable, Equatable, Sendable {
+    var id: String
+    var title: String
 }
 
 /// タスクの、どのセッションが何をしているかを見せるための姿
