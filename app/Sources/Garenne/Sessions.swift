@@ -591,9 +591,12 @@ struct NoticeBanner: View {
     @ObservedObject var model: SessionsModel
     /// 一覧の絵として、本物の上に重ねるときの、地の濃さ。本物に重なるにつれて消し、半透明の地が二重にならないようにする
     var cover: Double?
+    @ObservedObject private var overview = OverviewState.shared
 
     var body: some View {
         let notices = model.notices[session] ?? [], open = model.openNotices.contains(session)
+        // 上に一覧の絵が重なっているあいだは、本物の字を隠す(絵の地が透けたとき、字が二重に見えないように)
+        let covered = cover == nil && overview.flying && overview.solid == 1
         if !notices.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
@@ -619,6 +622,7 @@ struct NoticeBanner: View {
                     .frame(maxHeight: 200)
                 }
             }
+            .opacity(covered ? 0 : 1)
             .padding(10)
             .background {
                 ZStack {

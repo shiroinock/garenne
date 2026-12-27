@@ -61,9 +61,9 @@ final class WindowRecorder: NSObject, SCStreamOutput, @unchecked Sendable {
             out.map { CGImageDestinationAddImage($0, image, nil); CGImageDestinationFinalize($0) }
         }
         guard let last = got.last else { return [] }
-        // 試しはデバッグのビルドで流すので、間を空けて見る
+        // 試しはデバッグのビルドで流すので、間を空けて見る。字の升の幅が間の倍数だと、いつも字の同じところを拾うので、行ごとにずらす
         let points = stride(from: Int(area.minY), to: min(Int(area.maxY), last.height), by: 3).flatMap { y in
-            stride(from: Int(area.minX), to: min(Int(area.maxX), last.width), by: 7).map { x in y * last.row + x * 4 }
+            stride(from: Int(area.minX) + y % 7, to: min(Int(area.maxX), last.width), by: 7).map { x in y * last.row + x * 4 }
         }
         func values(_ d: Data) -> [Int] {
             d.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
