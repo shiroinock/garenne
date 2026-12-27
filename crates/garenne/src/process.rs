@@ -199,6 +199,8 @@ pub(crate) struct Seen {
     /// 立ってからの長さ
     pub age_ms: u64,
     pub argv: Vec<String>,
+    /// 作業フォルダ(読めなければ無し)
+    pub cwd: Option<std::path::PathBuf>,
     env: Vec<Vec<u8>>,
 }
 
@@ -208,15 +210,39 @@ impl Seen {
         let v = self.env.iter().find_map(|e| e.strip_prefix(name.as_bytes())?.strip_prefix(b"="))?;
         (!v.is_empty()).then(|| std::ffi::OsStr::from_bytes(v).into())
     }
+
+    /// 場所を書いた変数。相対なら、そのプロセスの作業フォルダから引く(分からなければ None)
+    pub fn path(&self, name: &str) -> Option<std::path::PathBuf> {
+        let p = self.env(name)?;
+        if p.is_absolute() { Some(p) } else { Some(self.cwd.as_ref()?.join(p)) }
+    }
 }
 
 pub(crate) fn seen() -> Vec<Seen> {
     let look = |r: Running| {
         let (argv, env) = args_env(r.pid)?;
         let argv = argv.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-        Some(Seen { pid: r.pid, age_ms: age_ms(r.start), argv, env })
+        Some(Seen { pid: r.pid, age_ms: age_ms(r.start), argv, cwd: cwd(r.pid), env })
     };
     running().into_iter().filter_map(look).collect()
+}
+
+/// プロセスの作業フォルダ
+#[cfg(target_os = "macos")]
+fn cwd(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    let got =
+        unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size) };
+    // 場所は、全部が 0 で埋まった `MAXPATHLEN` の長さの欄に入る(libc の型は、それを 32 ずつに割っている)
+    let path: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().map(|c| *c as u8).take_while(|c| *c != 0).collect();
+    (got == size && !path.is_empty()).then(|| std::ffi::OsStr::from_bytes(&path).into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn cwd(pid: u32) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
 /// 立った時刻のそのままの値から、立ってからの長さを出す

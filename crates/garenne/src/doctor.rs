@@ -64,7 +64,7 @@ pub struct Slot {
     /// 元のチェックアウト
     pub repo: PathBuf,
     pub bytes: u64,
-    /// 次の仕事に使い回せないわけ(使い回せるなら無し)
+    /// 空いていると言い切れない(消すと、使っているものや commit を失いかねない)わけ
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
     /// 元のチェックアウトがもう無い
@@ -123,13 +123,14 @@ const FILES: [(&str, Check); 9] = [
 pub async fn run(data: &Path) -> Result<Report> {
     let at_ms = now_ms();
     let mut r = Report::default();
-    let known = records(data, &mut r);
+    let known = records(data, &mut r, true);
     let alive = alive(&known.sessions, &mut r.unknown).await;
     let pty = garenne_pty::socket_path();
     let ptys: BTreeSet<PathBuf> = known.sessions.values().map(|s| PathBuf::from(&s.pty_sock)).chain([pty]).collect();
-    r.left = left(&crate::process::seen(), data, &ptys, &known, &alive);
+    let seen = crate::process::seen();
+    r.left = left(&seen, data, &ptys, &known, &alive);
     match crate::worktree::root() {
-        Ok(root) => slots(&root, &known, &mut r),
+        Ok(root) => slots(&root, data, &seen, &known, &alive, &mut r),
         Err(e) => r.unknown.push(format!("枠の置き場が分からない: {e:#}")),
     }
     if data.is_dir() {
@@ -148,6 +149,8 @@ pub async fn run(data: &Path) -> Result<Report> {
         if let Err(e) = read_repaired(&file).and_then(|_| append_json(&file, &line)) {
             r.unknown.push(format!("点検した記録を残せない: {e:#}"));
         }
+    } else {
+        r.unknown.push(format!("データの置き場が無い(点検した記録も残していない): {}", data.display()));
     }
     Ok(r)
 }
@@ -162,18 +165,15 @@ struct Known {
 }
 
 /// ファイルを読む。無ければ None。書いている途中の行を、壊れと間違えないように、改行で終わっていなければ少し待って読み直す
-fn read(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    let mut last = 0;
-    loop {
-        match std::fs::read(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Ok(b) if last < 3 && b.last().is_some_and(|c| *c != b'\n') => {
-                last += 1;
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            got => return got.map(Some),
+fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+    for _ in 0..3 {
+        let got = crate::store::read_only(path)?;
+        if got.as_ref().is_none_or(|b| b.last().is_none_or(|c| *c == b'\n')) {
+            return Ok(got);
         }
+        std::thread::sleep(Duration::from_millis(100));
     }
+    crate::store::read_only(path)
 }
 
 /// 記録を読み、読めない行を `out` に足す。返すのは、完全な行だけの中身
@@ -181,7 +181,9 @@ fn file(path: &Path, check: Option<Check>, out: &mut Vec<Broken>) -> Option<Vec<
     let mut buf = match read(path) {
         Ok(b) => b?,
         Err(e) => {
-            out.push(Broken { file: path.into(), line: None, why: format!("読めない({e})"), whole: true });
+            out.push(Broken {
+                file: path.into(), line: None, why: format!("本体が開けない({e:#})"), whole: true
+            });
             return None;
         }
     };
@@ -218,7 +220,8 @@ fn entries(dir: &Path, unknown: &mut Vec<String>) -> Vec<PathBuf> {
     }
 }
 
-fn records(data: &Path, r: &mut Report) -> Known {
+/// 記録を読む。`deep` なら、段の出力と証拠の中身まで確かめる
+fn records(data: &Path, r: &mut Report, deep: bool) -> Known {
     let mut known = Known::default();
     let whole = |path: &Path, e: anyhow::Error| Broken {
         file: path.into(),
@@ -264,7 +267,7 @@ fn records(data: &Path, r: &mut Report) -> Known {
     for dir in entries(&data.join("projects"), &mut r.unknown) {
         file(&dir.join("decisions.jsonl"), Some(crate::task::check_decision), &mut r.broken);
     }
-    for name in blobs {
+    for name in blobs.into_iter().filter(|_| deep) {
         if let Err(e) = crate::blob::get(data, &name) {
             let file =
                 data.join("blobs/sha256").join(&name["sha256:".len()..][..2]).join(&name["sha256:".len()..][2..]);
@@ -296,6 +299,10 @@ async fn alive(sessions: &BTreeMap<String, SessionRec>, unknown: &mut Vec<String
     let mut running: BTreeMap<&str, Option<BTreeSet<String>>> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for s in sessions.values() {
+        if s.stopped {
+            out.insert(s.id.clone(), false);
+            continue;
+        }
         // シェルのペインで人が立てたものは、エージェントが終わってもシェルが残るので、ラッパーで見る
         if let (true, Some(pid), Some(start)) = (s.pane, s.wrapper_pid, s.wrapper_start) {
             out.insert(s.id.clone(), !crate::process::proc_gone(pid, start));
@@ -307,6 +314,8 @@ async fn alive(sessions: &BTreeMap<String, SessionRec>, unknown: &mut Vec<String
                 Ok(Ok((res, _))) => Some(
                     res.sessions.unwrap_or_default().into_iter().filter(|s| s.exit.is_none()).map(|s| s.id).collect(),
                 ),
+                // 持ち手がもういないなら、そのセッションも終わっている
+                Ok(Err(e)) if gone(&e) => Some(BTreeSet::new()),
                 _ => {
                     unknown.push(format!("持ち手に聞けないので、そのセッションの残りものは見ていない: {}", s.pty_sock));
                     None
@@ -321,33 +330,31 @@ async fn alive(sessions: &BTreeMap<String, SessionRec>, unknown: &mut Vec<String
     out
 }
 
+/// ソケットで、だれも待っていない
+fn gone(e: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    e.downcast_ref::<std::io::Error>().is_some_and(|e| matches!(e.kind(), NotFound | ConnectionRefused))
+}
+
 /// リンクをたどった場所(無ければそのまま)。`/tmp` と `/private/tmp` のような違いで、別の場所と見なさないため
 fn real(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.into())
 }
 
-/// garenne の本体・持ち手・画面なら、つなぐソケットと、置き場を言うときの場所
-fn serving(p: &Seen) -> Option<(PathBuf, PathBuf)> {
+/// garenne の本体・持ち手・画面なら、つなぐソケットと、置き場(分かれば。持ち手には無い)
+fn serving(p: &Seen) -> Option<(PathBuf, Option<PathBuf>)> {
     let sub = p.argv.get(1).map(String::as_str);
-    let core = |p: &Seen| {
-        let sock = p.env("GARENNE_CORE_SOCK")?;
-        let place = p.env("GARENNE_DATA_DIR").unwrap_or_else(|| sock.clone());
-        Some((sock, place))
-    };
     match (name(&p.argv), sub) {
-        ("garenne", Some("serve")) | ("Garenne", _) => core(p),
-        ("garenne-pty", Some("serve")) | ("garenne", Some("pty-serve")) => {
-            let sock = p.env("GARENNE_PTY_SOCK")?;
-            Some((sock.clone(), sock))
-        }
+        ("garenne", Some("serve")) | ("Garenne", _) => Some((p.path("GARENNE_CORE_SOCK")?, p.path("GARENNE_DATA_DIR"))),
+        ("garenne-pty", Some("serve")) | ("garenne", Some("pty-serve")) => Some((p.path("GARENNE_PTY_SOCK")?, None)),
         _ => None,
     }
 }
 
-/// ふつうに使うときの置き場(環境で変えていないとき)。試しの置き場から点検しても、人の本体を残りものと言わないため
-fn usual(p: &Seen, place: &Path) -> bool {
-    let Some(home) = p.env("HOME") else { return false };
-    [".local/share/garenne", ".local/state/garenne"].iter().any(|d| place.starts_with(home.join(d)))
+/// ふつうに使うときの場所か(環境で変えていないとき)。試しの置き場から点検しても、人の本体を残りものと言わないため
+fn usual(p: &Seen, sock: &Path) -> bool {
+    let home = p.env("HOME").map(|h| h.join(".local/state/garenne"));
+    home.is_some_and(|h| sock.starts_with(h)) || sock.starts_with("/run/user")
 }
 
 /// まとめて出すプロセスと、その場所・仕事
@@ -360,7 +367,8 @@ fn left(
     known: &Known,
     alive: &BTreeMap<String, bool>,
 ) -> Vec<Left> {
-    let (data, ptys) = (real(data), ptys.iter().map(|p| real(p)).collect::<BTreeSet<_>>());
+    let data = real(data);
+    let mine: BTreeSet<PathBuf> = ptys.iter().chain([&crate::socket_path()]).map(|p| real(p)).collect();
     let me = std::process::id();
     // 仕事が分かれば仕事ごと、分からなければ場所ごとにまとめる(1つの仕事が、試しをいくつも残すことがある)
     let mut groups: BTreeMap<(LeftKind, String), Group> = BTreeMap::new();
@@ -372,8 +380,7 @@ fn left(
     let text = |p: &Seen, name: &str| p.env(name)?.into_os_string().into_string().ok();
     for p in all.iter().filter(|p| p.pid != me) {
         if let Some((sock, place)) = serving(p) {
-            let mine = real(&place) == data || ptys.contains(&real(&place));
-            if mine || usual(p, &place) {
+            if mine.contains(&real(&sock)) || place.is_some_and(|d| real(&d) == data) || usual(p, &sock) {
                 continue;
             }
             let task = text(p, "GARENNE_TASK_ID").and_then(|t| known.tasks.get(&t));
@@ -386,6 +393,10 @@ fn left(
             let dir = sock.parent().unwrap_or(&sock).to_path_buf();
             let key = task.map_or_else(|| dir.to_string_lossy().into_owned(), |t| t.id.clone());
             add(kind, key, p, dir, task);
+            continue;
+        }
+        // `open` で立てたアプリ(人のブラウザなど)も環境を受け継ぐが、セッションのものではない
+        if p.argv.first().is_some_and(|a| a.contains(".app/Contents/")) {
             continue;
         }
         let session = text(p, crate::SESSION_ENV).and_then(|s| known.sessions.get(&s));
@@ -415,13 +426,20 @@ fn name(argv: &[String]) -> &str {
     name.strip_prefix('.').and_then(|n| n.strip_suffix("-wrapped")).unwrap_or(name)
 }
 
-/// プログラムの種類(引数は写さない。秘密が入りうるので)
+/// 出してよいプログラムの名前(引数は、秘密が入りうるので写さない。garenne だけは、続く語まで)
 fn program(argv: &[String]) -> String {
-    let words: Vec<&str> = [name(argv)].into_iter().chain(argv.iter().skip(1).map(String::as_str)).collect();
-    crate::stats::kind(&words.join(" "))
+    match (name(argv), argv.get(1)) {
+        ("garenne", Some(_)) => crate::stats::kind(&format!("garenne {}", argv[1])),
+        (n, _) => n.to_string(),
+    }
 }
 
-fn slots(root: &Path, known: &Known, r: &mut Report) {
+/// 開いているタスクの枠
+fn used(tasks: &BTreeMap<String, TaskRec>) -> BTreeSet<PathBuf> {
+    tasks.values().filter(|t| !t.closed).map(|t| real(Path::new(&t.worktree))).collect()
+}
+
+fn slots(root: &Path, data: &Path, seen: &[Seen], known: &Known, alive: &BTreeMap<String, bool>, r: &mut Report) {
     if known.tasks_broken {
         r.unknown.push(
             "読めないタスクの記録があるので、使っていない枠は見ていない(使っている枠を、使っていないと言いかねない)"
@@ -429,11 +447,16 @@ fn slots(root: &Path, known: &Known, r: &mut Report) {
         );
         return;
     }
-    let used: BTreeSet<PathBuf> =
-        known.tasks.values().filter(|t| !t.closed).map(|t| real(Path::new(&t.worktree))).collect();
     for t in known.tasks.values().filter(|t| !t.closed && !Path::new(&t.worktree).is_dir()) {
         r.unknown.push(format!("進めている仕事の枠が無い: {}({})", t.worktree, t.title));
     }
+    let ours: BTreeSet<PathBuf> = known.tasks.values().map(|t| real(Path::new(&t.worktree))).collect();
+    // 中で動いているもの:プロセスの作業フォルダと、終わったと言えないセッションのフォルダ
+    let sessions =
+        known.sessions.values().filter(|s| alive.get(&s.id) != Some(&false)).map(|s| real(Path::new(&s.cwd)));
+    let inside: BTreeSet<PathBuf> = seen.iter().filter_map(|p| Some(real(p.cwd.as_ref()?))).chain(sessions).collect();
+    let open = used(&known.tasks);
+    let mut found = Vec::new();
     for dir in entries(&real(root), &mut r.unknown) {
         // 印のあるフォルダだけが、garenne の枠の置き場
         let Ok(top) = std::fs::read_to_string(dir.join(".garenne-repo")) else { continue };
@@ -441,17 +464,30 @@ fn slots(root: &Path, known: &Known, r: &mut Report) {
         let orphan = !repo.is_dir();
         for path in entries(&dir, &mut r.unknown) {
             let name = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("slot-"));
-            if name.is_none_or(|n| n.parse::<u32>().is_err()) || used.contains(&real(&path)) {
+            if name.is_none_or(|n| n.parse::<u32>().is_err()) || open.contains(&path) {
                 continue;
             }
-            let blocked = if orphan { None } else { blocked(&path) };
-            r.slots.push(Slot { bytes: size(&path), repo: repo.clone(), blocked, orphan, path });
+            let blocked = if inside.iter().any(|d| d.starts_with(&path)) {
+                Some("中で動いているものがある".into())
+            } else if !ours.contains(&path) {
+                Some("この置き場の記録に無い(ほかの置き場の仕事が使っているかもしれない)".into())
+            } else if orphan {
+                None
+            } else {
+                blocked(&path)
+            };
+            found.push(Slot { bytes: size(&path), repo: repo.clone(), blocked, orphan, path });
         }
     }
-    r.slots.sort_by_key(|s| std::cmp::Reverse(s.bytes));
+    // 見ているあいだに仕事が使い始めた枠を外す
+    let mut now = Report::default();
+    let open = used(&records(data, &mut now, false).tasks);
+    found.retain(|s| !open.contains(&s.path));
+    found.sort_by_key(|s| std::cmp::Reverse(s.bytes));
+    r.slots = found;
 }
 
-/// 次の仕事に使い回せないわけ
+/// 空いていると言い切れないわけ
 fn blocked(slot: &Path) -> Option<String> {
     let git = |args: &[&str]| crate::worktree::git_within(slot, args, Some(Duration::from_secs(60)));
     // 枠そのものが worktree でないと、外側のリポジトリの様子を答えてしまう
@@ -464,7 +500,19 @@ fn blocked(slot: &Path) -> Option<String> {
         Ok(_) => {}
         Err(e) => return Some(format!("git で様子を見られない({})", e.to_string().lines().next().unwrap_or(""))),
     }
-    (!crate::worktree::in_progress(slot).is_empty()).then(|| "rebase や merge の途中".into())
+    if !crate::worktree::in_progress(slot).is_empty() {
+        return Some("rebase や merge の途中".into());
+    }
+    // 片付けた枠は、どのブランチにもいない。いるなら、仕事を立てている途中か、人が使っている
+    if let Ok(b) = git(&["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+        return Some(format!("ブランチ {b} にいる"));
+    }
+    // 枠を消すと、どこからもたどれなくなる commit
+    match git(&["rev-list", "--count", "HEAD", "--not", "--branches", "--remotes", "--tags"]) {
+        Ok(n) if n == "0" => None,
+        Ok(n) => Some(format!("どのブランチにも無い commit が {n} 件ある")),
+        Err(_) => Some("commit がどこかに残っているかを確かめられない".into()),
+    }
 }
 
 /// フォルダが使っているディスクの大きさ(リンクはたどらない。読めないところは飛ばす)
@@ -532,22 +580,28 @@ pub fn print(r: &Report) {
         line(format!("    場所: {}{more}", l.places.first().map(|p| p.display().to_string()).unwrap_or_default()));
         line(format!("    {} が {} 個。いちばん長いもので {}", l.programs.join("・"), l.pids.len(), length(l.age_ms)));
         let pids: Vec<_> = l.pids.iter().map(u32::to_string).collect();
-        line(format!("    止めるなら: kill {}", pids.join(" ")));
+        let when = if l.kind == LeftKind::Elsewhere {
+            "使っていないと確かめてから止めるなら"
+        } else {
+            "止めるなら"
+        };
+        line(format!("    {when}: kill {}", pids.join(" ")));
     }
 
     let sum = r.slots.iter().map(|s| s.bytes).sum();
     line(format!("使っていない枠: {} 個(合わせて {})", r.slots.len(), bytes(sum)));
     for s in &r.slots {
         let state = match (&s.blocked, s.orphan) {
+            (Some(why), _) => format!("使っているかもしれない:{why}"),
             (_, true) => format!("元のリポジトリが無い({})", s.repo.display()),
-            (Some(why), _) => format!("次の仕事に使い回せない:{why}"),
-            _ => "次の仕事に使い回せる".into(),
+            _ => "空いている".into(),
         };
         line(format!("  {}: {}、{state}", s.path.display(), bytes(s.bytes)));
         match (&s.blocked, s.orphan) {
-            (_, true) => line("    中身を確かめてから、フォルダを消す".into()),
-            (Some(_), _) => line("    中身を確かめて、要るものを commit するか捨てる".into()),
-            _ => line(format!("    消すなら: git -C {} worktree remove {}", quoted(&s.repo), quoted(&s.path))),
+            (None, false) => {
+                line(format!("    消すなら: git -C {} worktree remove {}", quoted(&s.repo), quoted(&s.path)))
+            }
+            _ => line("    中身を確かめてから決める".into()),
         }
     }
     if r.slots.iter().any(|s| s.blocked.is_none() && !s.orphan) {

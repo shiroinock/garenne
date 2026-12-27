@@ -350,6 +350,14 @@ fn open(path: &Path, create: bool) -> Result<Option<File>> {
     Ok(Some(file))
 }
 
+/// 記録を、本体と同じ開き方で読む(本体が断るものは、同じく断る)。何も書き換えない。無ければ None
+pub(crate) fn read_only(path: &Path) -> Result<Option<Vec<u8>>> {
+    let Some(mut file) = open(path, false)? else { return Ok(None) };
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    Ok(Some(buf))
+}
+
 /// 記録を読み、途中で切れた最後の行を切り詰めて、完全な行だけを返す(無ければ None。ファイルを作らない)
 pub(crate) fn read_repaired(path: &Path) -> Result<Option<Vec<u8>>> {
     let Some(mut file) = open(path, false)? else {

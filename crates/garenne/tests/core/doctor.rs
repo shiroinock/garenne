@@ -104,9 +104,44 @@ fn the_doctor_finds_broken_records_leftover_processes_and_idle_slots() {
     assert!(text.contains(&format!("worktree remove {done_slot}")) && !text.contains(&going_slot), "{text}");
     // セッションの ID は、人に見せない
     assert!(!text.contains(&lead), "{text}");
-    // 変更の残った枠は、使い回せないわけを添える
-    std::fs::write(Path::new(&done_slot).join("left.txt"), "x").unwrap();
-    assert!(look(&l)["slots"][0]["blocked"].as_str().unwrap().contains("1 件"));
+    // 使っているかもしれない枠には、わけを添えて、消すコマンドを出さない
+    let slot = Path::new(&done_slot);
+    let blocked = |why: &str| {
+        let r = look(&l);
+        assert!(r["slots"][0]["blocked"].as_str().unwrap_or("").contains(why), "{why}: {r}");
+        assert!(!doctor(&l, &[]).contains("worktree remove"));
+    };
+    std::fs::write(slot.join("left.txt"), "x").unwrap();
+    blocked("変更が 1 件");
+    git_in(slot, &["add", "."]);
+    git_in(slot, &["commit", "--quiet", "-m", "どこにも無い"]);
+    blocked("どのブランチにも無い commit が 1 件");
+    git_in(slot, &["switch", "--quiet", "-c", "by-hand"]);
+    blocked("ブランチ by-hand");
+    git_in(slot, &["switch", "--quiet", "--detach", "origin/main"]);
+    let inside = Kill(
+        Command::new(env!("CARGO_BIN_EXE_garenne"))
+            .args(["inbox", "--follow", "--session", "x-9"])
+            .current_dir(slot)
+            .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
+            .env("GARENNE_DATA_DIR", l.core.data())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    blocked("中で動いている");
+    drop(inside);
+    assert!(look(&l)["slots"][0]["blocked"].is_null());
+    // ほかの置き場から見ると、記録に無い枠なので、空いているとは言わない。その置き場に、フォルダも作らない
+    let away = dir.join("away");
+    let o = Command::new(env!("CARGO_BIN_EXE_garenne"))
+        .arg("doctor")
+        .envs([("GARENNE_DATA_DIR", &away), ("GARENNE_WORKTREES", &dir.join("wt"))])
+        .output()
+        .unwrap();
+    let text = ok(&o);
+    assert!(text.contains(&going_slot) && !text.contains("worktree remove") && !away.exists(), "{text}");
 
     // つなぐソケットが消えたもの(仕事が分からなくても、残りものと言える)
     let lost = elsewhere(&dir.join("lost"), "t-unknown");
@@ -152,5 +187,11 @@ fn the_doctor_finds_broken_records_leftover_processes_and_idle_slots() {
         last["at_ms"].as_u64() > Some(0)
             && last["broken"].as_u64() == Some(r["broken"].as_array().unwrap().len() as u64)
     );
-    assert_eq!(log.lines().count(), 7);
+    assert!(log.lines().count() > 10);
+
+    // 本体が開けないもの(リンク)は、中身が正しくても、使えないと言う
+    let tickets = data.join("tickets.jsonl");
+    std::os::unix::fs::symlink("elsewhere.jsonl", &tickets).unwrap();
+    std::fs::write(data.join("elsewhere.jsonl"), "").unwrap();
+    assert!(of(&look(&l), "/tickets.jsonl")[0].1);
 }
