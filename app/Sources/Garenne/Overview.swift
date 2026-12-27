@@ -308,7 +308,9 @@ struct OverviewOverlay: View {
                                                                      edges: edges,
                                                                      reveal: state.reveal, flying: state.flying && state.hero == s.id, model: model) }
                                 }
+                                // 新しく作るときは絵が無いので、幕と一緒に消す(広がった印が、本物の上に残って急に消えないように)
                                 tile(nil) { newTile(picture) }
+                                    .opacity(state.isOpen ? 1 : state.cover).animation(state.isOpen ? nil : OverviewState.coverOut, value: state.cover)
                             }
                             .padding(.vertical, Self.gap)
                             .padding(.leading, margin)
@@ -329,7 +331,7 @@ struct OverviewOverlay: View {
                     .offset(state.camera.offset)
                     .modifier(Arrival(scale: state.camera.scale) { state.arrived($0) })
                     if state.flying, let s = spaces.first(where: { $0.id == state.hero }), let f = state.flight {
-                        MiniPanes(node: s.root, scale: 1, edges: edges, focused: s.root.panes.count > 1 ? s.focused : nil, live: true, model: model)
+                        MiniPanes(node: s.root, scale: 1, edges: edges, focused: s.root.panes.count > 1 ? s.focused : nil, live: true, cover: state.cover, model: model)
                             .frame(width: area.width, height: area.height)
                             .scaleEffect(f.scale, anchor: .topLeading)
                             .offset(f.offset)
@@ -549,40 +551,40 @@ private struct MiniPanes: View {
     let focused: UUID?
     /// 撮った絵でなく、ターミナルのいまの絵を映す
     let live: Bool
+    /// 下の本物を隠している濃さ(知らせの帯の地だけに使う)
+    var cover = 1.0
     @ObservedObject var model: SessionsModel
-
-    private func hasBanner(_ p: Pane) -> Bool {
-        if case .session(let id) = p.content { !(model.notices[id] ?? []).isEmpty } else { false }
-    }
 
     var body: some View {
         switch node {
         case .leaf(let p):
             let inset = p.content.isTerminal ? PaneFrame.inset : 0, shape = PaneFrame.shape(edges)
-            GeometryReader { g in
-                if live, let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.layer?.contents != nil {
-                    TerminalMirror(terminal: v)
-                        .frame(width: min(v.bounds.width, max(0, g.size.width - 2 * inset)), height: min(v.bounds.height, max(0, g.size.height - 2 * inset)))
-                        // 上に知らせが出ているペインは、ターミナルが下に寄っている
-                        .frame(width: max(0, g.size.width - 2 * inset), height: max(0, g.size.height - 2 * inset), alignment: hasBanner(p) ? .bottomLeading : .topLeading)
-                        .padding(inset)
-                } else if let image = PaneSnapshots.shared[p.id] {
-                    Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                        .frame(width: max(0, g.size.width - 2 * inset), height: max(0, g.size.height - 2 * inset),
-                               // 上に知らせが出ているペインは、ターミナルが下に寄っている
-                               alignment: hasBanner(p) ? .bottomLeading : .topLeading)
-                        .padding(inset)
-                } else {
-                    VStack(spacing: 4) {
-                        Image(systemName: p.content.symbol)
-                        Text(p.content.title).font(.caption).lineLimit(2).multilineTextAlignment(.center)
+            VStack(spacing: 0) {
+                // 上に知らせが出ているペインは、ターミナルがその下にある
+                if case .session(let id) = p.content { NoticeBanner(session: id, model: model, cover: cover) }
+                GeometryReader { g in
+                    let room = CGSize(width: max(0, g.size.width - 2 * inset), height: max(0, g.size.height - 2 * inset))
+                    if live, let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.layer?.contents != nil {
+                        TerminalMirror(terminal: v)
+                            .frame(width: min(v.bounds.width, room.width), height: min(v.bounds.height, room.height))
+                            .frame(width: room.width, height: room.height, alignment: .topLeading)
+                            .padding(inset)
+                    } else if let image = PaneSnapshots.shared[p.id] {
+                        Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                            .frame(width: room.width, height: room.height, alignment: .topLeading)
+                            .padding(inset)
+                    } else {
+                        VStack(spacing: 4) {
+                            Image(systemName: p.content.symbol)
+                            Text(p.content.title).font(.caption).lineLimit(2).multilineTextAlignment(.center)
+                        }
+                        .foregroundStyle(.secondary)
+                        .frame(width: g.size.width * scale, height: g.size.height * scale)
+                        .scaleEffect(1 / max(scale, 0.01), anchor: .topLeading)
                     }
-                    .foregroundStyle(.secondary)
-                    .frame(width: g.size.width * scale, height: g.size.height * scale)
-                    .scaleEffect(1 / max(scale, 0.01), anchor: .topLeading)
                 }
+                .background(p.content.isTerminal ? Color(nsColor: GhosttyRuntime.shared.background) : Color(nsColor: .textBackgroundColor))
             }
-            .background(p.content.isTerminal ? Color(nsColor: GhosttyRuntime.shared.background) : Color(nsColor: .textBackgroundColor))
             .clipShape(shape)
             .overlay { shape.strokeBorder(PaneFrame.border(focused == p.id), lineWidth: 1) }
         case .split(_, let axis, let ratio, let a, let b):
@@ -592,9 +594,9 @@ private struct MiniPanes: View {
                 let first = max(0, total * ratio), second = max(0, total - first)
                 let layout = axis == .horizontal ? AnyLayout(HStackLayout(spacing: gap)) : AnyLayout(VStackLayout(spacing: gap))
                 layout {
-                    AnyView(MiniPanes(node: a, scale: scale, edges: ea, focused: focused, live: live, model: model))
+                    AnyView(MiniPanes(node: a, scale: scale, edges: ea, focused: focused, live: live, cover: cover, model: model))
                         .frame(width: axis == .horizontal ? first : nil, height: axis == .vertical ? first : nil)
-                    AnyView(MiniPanes(node: b, scale: scale, edges: eb, focused: focused, live: live, model: model))
+                    AnyView(MiniPanes(node: b, scale: scale, edges: eb, focused: focused, live: live, cover: cover, model: model))
                         .frame(width: axis == .horizontal ? second : nil, height: axis == .vertical ? second : nil)
                 }
             }
@@ -785,7 +787,8 @@ extension SelfTest {
         func fill(_ color: Int) {
             type("clear; printf '\\033[2 q'; for i in $(seq 1 24); do printf '\\033[3\(color)m%s garenne the quick brown fox jumps over the lazy dog 0123456789\\033[0m\\n' $i; done\n")
         }
-        func record(_ name: String, _ close: () -> Void) async {
+        /// `settles` は、重なったあとに変わらないはずか(新しいシェルは、立ってから字を出す)
+        func record(_ name: String, settles: Bool = true, _ close: () -> Void) async {
             st.open()
             await rest(0.8)
             guard let w = main() else { return }
@@ -801,7 +804,7 @@ extension SelfTest {
             // (流れ続ける出力の分は残る)
             let late = got.filter { $0.ms > 200 }, end = got.last?.light ?? 0
             let dip = end - (late.map(\.light).min() ?? 0), left = got.filter { $0.ms >= 340 }.map(\.diff).max() ?? 99
-            log("SELFTEST \(got.count > 9 && !st.mounted && dip < 2 && left < 1 ? "ok" : "BAD") \(name) frames=\(got.count) dip=\(dip) left=\(left) area=\(area)")
+            log("SELFTEST \(got.count > 9 && !st.mounted && dip < 2 && (left < 1 || !settles) ? "ok" : "BAD") \(name) frames=\(got.count) dip=\(dip) left=\(left) area=\(area)")
         }
         log("SELFTEST start")
         await rest(1.5)
@@ -836,6 +839,21 @@ extension SelfTest {
         await rest(1)
         await record("sidebar") { st.close() }
         await record("sidebar-other") { st.pick(second) }
+        SidebarState.shared.close()
+        // 上に知らせの出ているペイン(開いたとき・たたんだとき)
+        let model = SessionsModel.shared
+        if let s = model.sessions.first(where: { !(model.notices[$0.id] ?? []).isEmpty && !$0.isEnded }) {
+            ws.newSpace()
+            ws.open(.session(s.id))
+            await rest(1.5)
+            await record("banner") { st.close() }
+            model.openNotices.insert(s.id)
+            await rest(0.5)
+            await record("banner-open") { st.close() }
+        } else {
+            log("SELFTEST BAD no-banner")
+        }
+        await record("new", settles: false) { st.pick(nil) }
         log("SELFTEST done")
     }
 }

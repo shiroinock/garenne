@@ -800,7 +800,7 @@ struct PaneView: View {
             case .viewer:
                 TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
             case .session(let id):
-                NoticeBanner(notices: model.notices[id] ?? [], model: model).id(id)
+                NoticeBanner(session: id, model: model).id(id)
                 if model.attached.contains(id) {
                     TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
                         .padding(PaneFrame.inset)

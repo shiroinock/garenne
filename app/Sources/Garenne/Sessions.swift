@@ -128,6 +128,8 @@ final class SessionsModel: ObservableObject {
     /// ターミナルをつなぐセッション。開いたときに動いていれば、つなぐ。つないだあとは、一覧の様子が
     /// 変わっても外さない(終わったあとの出力が読めるように。持ち手の答えが遅れて unknown になっても切らない)
     @Published var attached: Set<String> = []
+    /// ペインの上の知らせを広げているセッション(ワークスペースの一覧の絵も、同じ形で見せる)
+    @Published var openNotices: Set<String> = []
 
     private func syncAttached() {
         // ペインに開いているもの(watched)と見えているもの(visible)の両方に入っているものだけ(入れ替えの途中で、
@@ -585,15 +587,17 @@ struct ActivityBadge: View {
 
 /// 選んだセッションの済んでいない知らせ。済ませるのはエージェント(`garenne inbox`)なので、ここでは見せるだけ
 struct NoticeBanner: View {
-    let notices: [Notice]
+    let session: String
     @ObservedObject var model: SessionsModel
-    @State private var open = false
+    /// 一覧の絵として、本物の上に重ねるときの、地の濃さ。本物に重なるにつれて消し、半透明の地が二重にならないようにする
+    var cover: Double?
 
     var body: some View {
+        let notices = model.notices[session] ?? [], open = model.openNotices.contains(session)
         if !notices.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    open.toggle()
+                    if open { model.openNotices.remove(session) } else { model.openNotices.insert(session) }
                 } label: {
                     Label("済んでいない知らせ \(notices.count) 件", systemImage: open ? "chevron.down" : "chevron.right")
                         .font(.callout.bold())
@@ -616,7 +620,14 @@ struct NoticeBanner: View {
                 }
             }
             .padding(10)
-            .background(.yellow.opacity(0.15))
+            .background {
+                ZStack {
+                    if cover != nil { Color(nsColor: .windowBackgroundColor) }
+                    Color.yellow.opacity(0.15)
+                }
+                .opacity(cover ?? 1)
+                .animation(cover == nil ? nil : OverviewState.coverOut, value: cover)
+            }
         }
     }
 }
