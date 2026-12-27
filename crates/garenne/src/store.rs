@@ -197,6 +197,24 @@ impl Store {
         Ok(out)
     }
 
+    /// `from` のセッションが上げた報告。宛て先を問わず、新しいものから
+    pub fn reports_by(&mut self, from: &[String]) -> Result<Vec<Notice>> {
+        let mut out = Vec::new();
+        for f in std::fs::read_dir(&self.dir)? {
+            let name = f?.file_name();
+            let Some(to) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else { continue };
+            // 読めない記録が1つあっても、ほかの報告は出す
+            match self.inbox(to) {
+                Ok(b) => {
+                    out.extend(b.notices.iter().filter(|n| n.kind == Kind::Report && from.contains(&n.from)).cloned())
+                }
+                Err(e) => eprintln!("garenne: 報告を探せない: {e:#}"),
+            }
+        }
+        out.sort_by_key(|n| std::cmp::Reverse(n.at_ms));
+        Ok(out)
+    }
+
     /// 済んでいない知らせを返し、返した最後までを済んだとする
     pub fn take_unread(&mut self, session: &str) -> Result<(Vec<Notice>, Status)> {
         let b = self.inbox(session)?;

@@ -23,7 +23,7 @@ const MAX_FILE: u64 = 256 << 20;
 const MAX_TOTAL: u64 = 1 << 30;
 
 /// 確かめたことの結果
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Passed,
@@ -47,7 +47,7 @@ impl Outcome {
 }
 
 /// 証拠のファイル
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Evidence {
     /// 置いたときの名前(証拠のフォルダからの相対パス)
     pub name: String,

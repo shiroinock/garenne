@@ -69,6 +69,12 @@ enum Ask {
         note: Option<String>,
     },
     Board,
+    Task(String),
+    TaskFile {
+        task: String,
+        blob: String,
+        name: Option<String>,
+    },
     Ticket(crate::ticket::TicketAct),
     Routine(crate::routine::RoutineAct),
 }
@@ -162,6 +168,8 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Recent { session, limit } => Ask::Recent { session, limit },
             ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
             ScreenOp::Board => Ask::Board,
+            ScreenOp::Task { task } => Ask::Task(task),
+            ScreenOp::TaskFile { task, blob, name } => Ask::TaskFile { task, blob, name },
             ScreenOp::TicketAdd { title, body, repo, priority } => {
                 Ask::Ticket(TicketAct::Add { title, body, cwd: repo, priority, after: Vec::new() })
             }
@@ -184,7 +192,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         let (core, tx) = (core.clone(), tx.clone());
         tokio::spawn(async move {
             let _busy = busy;
-            let (mut list, mut shown) = (None, None);
+            let (mut list, mut shown, mut page, mut path) = (None, None, None, None);
             let res = match ask {
                 Ask::Recent { session, limit } => recent(&core, session, limit).await.map(|r| {
                     list = Some(r);
@@ -195,6 +203,14 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     .map(|()| Response { ok: true, ..Default::default() }),
                 Ask::Board => board(&core).await.map(|b| {
                     shown = Some(b);
+                    Response { ok: true, ..Default::default() }
+                }),
+                Ask::Task(id) => task_page(&core, id).await.map(|p| {
+                    page = Some(p);
+                    Response { ok: true, ..Default::default() }
+                }),
+                Ask::TaskFile { task, blob, name } => task_file(&core, task, blob, name).await.map(|p| {
+                    path = Some(p);
                     Response { ok: true, ..Default::default() }
                 }),
                 Ask::Ticket(act) => ticket_op(&core, act, None, true).await,
@@ -219,6 +235,8 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     notices: r.notices,
                     recent: list,
                     board: shown,
+                    task: page,
+                    path,
                     ..Default::default()
                 },
                 Ok(r) => Reply::err(id, r.error.unwrap_or_default()),

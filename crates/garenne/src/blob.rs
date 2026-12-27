@@ -98,6 +98,31 @@ pub fn link(data: &Path, name: &str, to: &Path) -> Result<()> {
     }
 }
 
+/// 人が開くときのために、名前の付いた読むだけの写しを置き、場所を返す(置き場の名前には拡張子が無く、種類が分からないので)。
+/// リンクにしないのは、開いたアプリが書き換えても、置き場の中身を守るため
+pub fn show(data: &Path, name: &str, as_name: &str) -> Result<PathBuf> {
+    let from = path_of(data, name)?;
+    let dir = data.join("shown").join(&name["sha256:".len()..]);
+    let to = dir.join(as_name);
+    let len = std::fs::metadata(&from).with_context(|| format!("成果物を読めない: {}", from.display()))?.len();
+    if std::fs::metadata(&to).is_ok_and(|m| m.is_file() && m.len() == len) {
+        return Ok(to);
+    }
+    garenne_pty::create_private_dir(&dir)?;
+    // 書きかけを開かないように、写し終えてから名前を付ける
+    let tmp = dir.join(format!(".{}.{}", std::process::id(), crate::session::random_base36(8)?));
+    let put = (|| {
+        std::fs::copy(&from, &tmp)?;
+        std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o400))?;
+        std::fs::rename(&tmp, &to)
+    })();
+    if put.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    put.with_context(|| format!("成果物の写しを置けない: {}", to.display()))?;
+    Ok(to)
+}
+
 /// 新しいファイルにだけ写す(ハードリンクを作れないボリュームで使う)
 fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut from = std::fs::File::open(from)?;

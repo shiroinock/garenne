@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 12;
+pub const REVISION: u32 = 13;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -87,6 +87,16 @@ pub enum ScreenOp {
     },
     /// チケットと routine の一覧を返す(版 10 から。下の頼みも)。一覧の `board` の印が変わったら読み直す
     Board,
+    /// 1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも
+    Task { task: String },
+    /// 仕事の記録にある成果物(証拠と出力)を、名前の付いた読むだけのファイルにして、場所を返す
+    TaskFile {
+        task: String,
+        blob: String,
+        /// 証拠の名前(出力なら無し)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// チケットを書く(未着手から始まる)
     TicketAdd {
         title: String,
@@ -143,6 +153,12 @@ pub struct Reply {
     /// board の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<Board>,
+    /// task の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::page::TaskPage>,
+    /// task_file の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// チケットと routine の一覧
@@ -151,8 +167,17 @@ pub struct Board {
     /// 済んでいないもの(優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)
     pub tickets: Vec<TicketView>,
     pub routines: Vec<RoutineCard>,
+    /// 終わったタスク(立てたのが新しいものから)
+    #[serde(default)]
+    pub closed_tasks: Vec<TaskRef>,
     /// チケットを書く先に選べるリポジトリ(最近使ったものから)
     pub repos: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct TaskRef {
+    pub id: String,
+    pub title: String,
 }
 
 /// 人に見せるチケット。書いた人と担当は、セッションの ID でなく、役と仕事の題で示す
@@ -320,6 +345,9 @@ pub struct TaskView {
     /// 出す予定の PR(予定が無ければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prs: Option<PrsView>,
+    /// 記録が変わると変わる印(版 13 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<u32>,
 }
 
 /// 出す予定の PR の進み具合(取りやめたものと、置き換えたものは数えない)
@@ -424,6 +452,14 @@ pub enum FlowState {
     Asking,
 }
 
+/// 中身が同じなら同じになる印
+pub fn stamp(v: &impl Serialize) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    serde_json::to_string(v).unwrap_or_default().hash(&mut h);
+    h.finish() as u32
+}
+
 impl TaskView {
     pub fn of(t: &crate::task::TaskRec) -> Self {
         use crate::flow::FlowStatus;
@@ -462,6 +498,7 @@ impl TaskView {
             closed: t.closed,
             flow,
             prs,
+            stamp: Some(stamp(t)),
         }
     }
 }
