@@ -25,7 +25,7 @@ pub(super) async fn watch_usage(core: Arc<Core>, every: Duration) {
     }
 }
 
-async fn ask_usage(core: &Arc<Core>, agent: Agent) {
+pub(super) async fn ask_usage(core: &Arc<Core>, agent: Agent) {
     let c = core.clone();
     let done = tokio::task::spawn_blocking(move || -> Result<()> {
         let env = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));

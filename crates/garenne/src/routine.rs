@@ -1,8 +1,11 @@
-//! routine:決まった時刻に、本体がチケットを1枚書く(設計の文書(非公開)の「11.」の routine の、粗い版)。
+//! routine:決まった時刻に、本体がチケットを1枚書く(設計の文書(非公開)の「11.」の routine の、粗い版)。`[spare]` が
+//! あれば、その時刻に枠の余りを見立て(`crate::spare`)、余りそうなときだけ書く。
 //!
 //! 頼む中身は、人が `$XDG_CONFIG_HOME/garenne/routines/<名前>.toml` に書く。オンにできるのは人だけで、そのときの中身を
 //! `<データの置き場>/routines.jsonl` に記録する。中身が変わったら、本体がオフに戻す。
 
+use crate::session::Agent;
+use crate::spare::{Look, Spare};
 use crate::store::{append_json, read_repaired};
 use anyhow::{Context, Result, bail};
 use schemars::JsonSchema;
@@ -26,6 +29,9 @@ pub struct Config {
     pub when: When,
     /// 手元のリポジトリの場所(絶対パスか `~/`)
     pub repo: String,
+    /// 枠が余りそうなときだけ書く(無ければ、時刻が来たらいつも書く)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spare: Option<Spare>,
 }
 
 impl Config {
@@ -46,18 +52,22 @@ impl Config {
         if !Path::new(&c.repo).is_absolute() {
             bail!("repo は、手元のリポジトリの場所を、絶対パスか ~/ で書く");
         }
+        if let Some(s) = &c.spare {
+            s.check()?;
+        }
         Ok(c)
     }
 }
 
-/// いつ。`FREQ=DAILY;BYHOUR=9` か `FREQ=WEEKLY;BYDAY=SA;BYHOUR=10`(`BYDAY` は `,` で並べられる。`BYMINUTE` は無ければ 0)。
+/// いつ。`FREQ=DAILY;BYHOUR=9` か `FREQ=WEEKLY;BYDAY=SA;BYHOUR=10`(`BYDAY` と `BYHOUR` は `,` で並べられる。`BYMINUTE` は無ければ 0)。
 /// 時刻はこの Mac の時刻
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(try_from = "String", into = "String")]
 pub struct When {
     /// 日曜から
     days: [bool; 7],
-    hour: u8,
+    /// 早いものから、重なり無し
+    hours: Vec<u8>,
     minute: u8,
 }
 
@@ -90,17 +100,19 @@ impl TryFrom<String> for When {
             }
             _ => bail!("when は FREQ=DAILY;BYHOUR=9 か FREQ=WEEKLY;BYDAY=SA;BYHOUR=10 の形で書く"),
         };
-        let mut num = |k: &str, max: u8| -> Result<Option<u8>> {
-            let Some(v) = parts.remove(k) else { return Ok(None) };
-            let n = v.parse().ok().filter(|n| *n <= max);
-            Ok(Some(n.with_context(|| format!("when の {k} は 0〜{max} の数を1つ書く"))?))
+        let num = |k: &str, v: &str, max: u8| -> Result<u8> {
+            let n = v.trim().parse().ok().filter(|n| *n <= max);
+            n.with_context(|| format!("when の {k} は 0〜{max} の数で書く"))
         };
-        let hour = num("BYHOUR", 23)?.context("when に BYHOUR(時)が無い")?;
-        let minute = num("BYMINUTE", 59)?.unwrap_or(0);
+        let hours = parts.remove("BYHOUR").context("when に BYHOUR(時)が無い")?;
+        let mut hours = hours.split(',').map(|h| num("BYHOUR", h, 23)).collect::<Result<Vec<_>>>()?;
+        hours.sort_unstable();
+        hours.dedup();
+        let minute = parts.remove("BYMINUTE").map(|m| num("BYMINUTE", m, 59)).transpose()?.unwrap_or(0);
         if let Some(k) = parts.keys().next() {
             bail!("when の {k} は使えない(使えるのは FREQ・BYDAY・BYHOUR・BYMINUTE)");
         }
-        Ok(When { days, hour, minute })
+        Ok(When { days, hours, minute })
     }
 }
 
@@ -108,7 +120,8 @@ impl From<When> for String {
     fn from(w: When) -> String {
         let days: Vec<&str> = DAYS.iter().zip(w.days).filter(|(_, on)| *on).map(|((n, _), _)| *n).collect();
         let freq = if days.len() == 7 { "FREQ=DAILY".into() } else { format!("FREQ=WEEKLY;BYDAY={}", days.join(",")) };
-        format!("{freq};BYHOUR={};BYMINUTE={}", w.hour, w.minute)
+        let hours: Vec<String> = w.hours.iter().map(u8::to_string).collect();
+        format!("{freq};BYHOUR={};BYMINUTE={}", hours.join(","), w.minute)
     }
 }
 
@@ -116,15 +129,16 @@ impl When {
     pub fn label(&self) -> String {
         let days: Vec<&str> = DAYS.iter().zip(self.days).filter(|(_, on)| *on).map(|((_, l), _)| *l).collect();
         let days = if days.len() == 7 { "毎日".into() } else { format!("毎週{}", days.join("・")) };
-        format!("{days} {}:{:02}", self.hour, self.minute)
+        let times: Vec<String> = self.hours.iter().map(|h| format!("{h}:{:02}", self.minute)).collect();
+        format!("{days} {}", times.join("・"))
     }
 
     /// `ms` より後の、最初の回
     pub fn next_after(&self, ms: u64) -> Option<u64> {
         let from = local(ms)?;
-        (0..=8).find_map(|d| {
+        (0..=8).flat_map(|d| self.hours.iter().map(move |h| (d, *h))).find_map(|(d, hour)| {
             let mut t = from;
-            (t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec) = (t.tm_mday + d, self.hour.into(), self.minute.into(), 0);
+            (t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec) = (t.tm_mday + d, hour.into(), self.minute.into(), 0);
             // 夏時間かは、その日で決め直す
             t.tm_isdst = -1;
             // 月をまたぐ日付と曜日は、mktime が直す
@@ -240,9 +254,20 @@ pub enum Event {
         ticket: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_hand: bool,
+        /// 週の枠が余りそうなので書いた(余っているエージェント)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spare: Option<Agent>,
+        /// そのときの見立て
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        looks: Vec<Look>,
     },
     /// 時刻は来たが、書かなかった
-    Skipped { why: String },
+    Skipped {
+        why: String,
+        /// 枠の余りを見たなら、そのときの見立て
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        looks: Vec<Look>,
+    },
 }
 
 /// 1つの routine の、記録から分かる様子
@@ -299,7 +324,7 @@ impl Routines {
                 k.since_ms = l.at_ms;
                 k.skipped = None;
             }
-            Event::Skipped { why } => {
+            Event::Skipped { why, .. } => {
                 k.since_ms = l.at_ms;
                 k.skipped = Some(Skipped { at_ms: l.at_ms, why });
             }
@@ -403,6 +428,14 @@ mod tests {
         let next = d.next_after(T).unwrap();
         assert_eq!((d.label().as_str(), d.next_after(next - 1)), ("毎日 9:00", Some(next)));
         assert!(d.next_after(next).unwrap() > next);
+        // 1日に何度か
+        let d = when("FREQ=DAILY;BYHOUR=21,9,13,9").unwrap();
+        assert_eq!(
+            (d.label().as_str(), when(&String::from(d.clone())).unwrap()),
+            ("毎日 9:00・13:00・21:00", d.clone())
+        );
+        assert_eq!([4, 12].map(|h| d.next_after(next + h * HOUR - 1)), [4, 12].map(|h| Some(next + h * HOUR)));
+        assert_eq!(d.next_after(next + 12 * HOUR), Some(next + 24 * HOUR));
     }
 
     #[test]
@@ -413,6 +446,7 @@ mod tests {
             ("FREQ=WEEKLY;BYDAY=XX;BYHOUR=10", "曜日"),
             ("FREQ=DAILY", "BYHOUR"),
             ("FREQ=DAILY;BYHOUR=24", "0〜23"),
+            ("FREQ=DAILY;BYHOUR=9,", "0〜23"),
             ("FREQ=DAILY;BYHOUR=9;COUNT=3", "COUNT は使えない"),
         ] {
             let e = when(bad).unwrap_err().to_string();
@@ -424,6 +458,12 @@ mod tests {
         assert_eq!(Config::parse(&toml("g", "/r")).unwrap().repo, "/r");
         let sample = include_str!("../routines/fast-checks.toml").replace("~/", "/");
         assert_eq!(Config::parse(&sample).unwrap().when.label(), "毎週土 10:00");
+        for sample in [include_str!("../routines/deps-update.toml"), include_str!("../routines/speed-up.toml")] {
+            let c = Config::parse(&sample.replace("~/", "/")).unwrap();
+            assert_eq!(c.spare.unwrap().keep, 40);
+        }
+        assert!(Config::parse(&(toml("g", "/r") + "[spare]\nagents = [\"codex\"]\n")).unwrap().spare.is_some());
+        assert!(Config::parse(&(toml("g", "/r") + "[spare]\nagents = []\n")).is_err());
         assert!(Config::parse(&toml(" ", "/r")).is_err());
         assert!(Config::parse(&toml("g", "owner/name")).is_err());
         assert!(Config::parse(&(toml("g", "/r") + "wen = 1\n")).is_err());
@@ -436,15 +476,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut r = Routines::load(&dir).unwrap();
         let w = when("FREQ=DAILY;BYHOUR=9").unwrap();
-        let config = Config { title: "t".into(), goal: "g".into(), when: w.clone(), repo: "/r".into() };
+        let config = Config { title: "t".into(), goal: "g".into(), when: w.clone(), repo: "/r".into(), spare: None };
         r.record("a", T, Event::On { config: config.clone(), screen: false }).unwrap();
         assert_eq!(r.get("a").next_ms(), w.next_after(T));
         // 10 日止まっていたあとに1回書けば、次はその後の回
         let late = T + 240 * HOUR;
         assert!(r.get("a").next_ms().unwrap() < late);
-        r.record("a", late, Event::Wrote { ticket: "tk-1".into(), by_hand: false }).unwrap();
+        r.record("a", late, Event::Wrote { ticket: "tk-1".into(), by_hand: false, spare: None, looks: vec![] })
+            .unwrap();
         assert_eq!(r.get("a").next_ms(), w.next_after(late));
-        r.record("a", late + 1, Event::Skipped { why: "x".into() }).unwrap();
+        r.record("a", late + 1, Event::Skipped { why: "x".into(), looks: vec![] }).unwrap();
         r.record("a", late + 2, Event::Off { why: Some("変わった".into()), screen: false }).unwrap();
         let k = Routines::load(&dir).unwrap().get("a");
         assert_eq!((k.next_ms(), k.untold, k.off_why.as_deref()), (None, true, Some("変わった")));

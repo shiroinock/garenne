@@ -458,6 +458,7 @@ private struct RoutineRow: View {
             }
             Text(r.config?.title ?? r.name).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let e = r.error { Text("設定を読めない:\(e.trimmingCharacters(in: .whitespacesAndNewlines))").foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            if let c = r.condition { row("条件", c) }
             row("次", r.nextMs.map(InboxTime.text) ?? "オフなので動かない")
             if let l = r.last {
                 row("前の回", "\(InboxTime.text(l.atMs)) · \(l.state.label)" + (l.state == .done && l.merged?.isEmpty ?? false ? "(マージした PR は無い)" : ""))
@@ -498,6 +499,7 @@ private struct RoutineRow: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             row("題", c.title)
             row("いつ", when)
+            if let c = routine.condition { row("条件", c) }
             row("場所", c.repo)
             Text(c.goal).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)

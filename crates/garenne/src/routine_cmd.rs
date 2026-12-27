@@ -61,6 +61,9 @@ fn print(r: &RoutineView) {
     if let Some(c) = &r.config {
         println!("  いつ: {}(リポジトリ {})", c.when.label(), visible_line(&c.repo));
     }
+    if let Some(s) = r.config.as_ref().and_then(|c| c.spare.as_ref()) {
+        println!("  条件: {}", s.label());
+    }
     if let Some(ms) = r.next_ms {
         println!("  次: {}", time_label(ms));
     }

@@ -1003,6 +1003,10 @@ enum SelfTest {
             asks()
             return
         }
+        if mode == "notify" {
+            Notifier.shared.selfTest()
+            return
+        }
         if mode == "inbox" {
             inbox()
             return

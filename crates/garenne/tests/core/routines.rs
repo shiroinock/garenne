@@ -117,3 +117,120 @@ fn a_routine_writes_one_ticket_when_its_time_comes() {
     assert!(ok(&l.cli(&["routine"])).contains("読めない"));
     let _ = std::fs::remove_file(clock);
 }
+
+#[test]
+fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
+    const HOUR: u64 = 3_600_000;
+    let clock = std::env::temp_dir().join(format!("garenne-clock-spare-{}", std::process::id()));
+    let set = |ms: u64| {
+        let new = clock.with_extension("new");
+        std::fs::write(&new, ms.to_string()).unwrap();
+        std::fs::rename(new, &clock).unwrap();
+    };
+    set(T);
+    let l = Launcher::with_env(&[
+        ("GARENNE_ROUTINE_CLOCK", clock.to_str().unwrap()),
+        ("GARENNE_ROUTINE_POLL_MS", "50"),
+        ("GARENNE_USAGE_POLL_MS", "300"),
+    ]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    // 週は T から始まる。claude は使い切りそうで、codex は余りそう
+    let resets = (T + 7 * DAY) / 1000;
+    let fake = |name: &str, script: String| {
+        let p = dir.join("core-bin").join(name);
+        let tmp = p.with_extension("new");
+        std::fs::write(&tmp, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::rename(tmp, p).unwrap();
+    };
+    let used = |codex: u32| {
+        fake("claude", "exit 1".into());
+        fake(
+            "codex",
+            format!(
+                "read a; read b; read c\necho '{{\"id\":2,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":{codex},\"windowDurationMins\":10080,\"resetsAt\":{resets}}}}}}}}}'\nexec sleep 600"
+            ),
+        );
+    };
+    let conf = dir.join("config/garenne/routines");
+    std::fs::create_dir_all(&conf).unwrap();
+    for name in ["care", "more"] {
+        let text = format!(
+            "title = \"{name}\"\ngoal = \"直す\"\nwhen = \"FREQ=DAILY;BYHOUR=0,6,12,18\"\nrepo = \"{}\"\n[spare]\nagents = [\"claude\", \"codex\"]\n",
+            repo.display()
+        );
+        std::fs::write(conf.join(format!("{name}.toml")), text).unwrap();
+    }
+    let codex_seen = |used: u32, at: u64| {
+        let seen = || {
+            let text = std::fs::read_to_string(l.core.data().join("usage.jsonl")).unwrap_or_default();
+            text.lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .any(|v| v["agent"] == "codex" && v["windows"][0]["used"] == used && v["at_ms"].as_u64().unwrap() >= at)
+        };
+        until(&l, "使用量を残さない", seen);
+    };
+    let looked = |name: &str| -> Vec<Value> {
+        let text = std::fs::read_to_string(l.core.data().join("routines.jsonl")).unwrap();
+        let all = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+        all.filter(|v| v["name"] == name && v["t"] != "on").collect()
+    };
+    used(5);
+    set(T + 2 * DAY);
+    codex_seen(5, T + 2 * DAY);
+    assert!(
+        ok(&l.cli(&["routine", "on", "care"])).contains("週の枠(claude、無ければ codex)が、人の分の 40% を残しても")
+    );
+
+    // 週の前半は始めず、見送ったわけと数字を残す
+    set(T + 2 * DAY + 6 * HOUR);
+    until(&l, "見送らない", || looked("care").len() == 1);
+    let s = &looked("care")[0];
+    assert!(s["t"] == "skipped" && s["why"].as_str().unwrap().contains("前半"), "{s}");
+    assert_eq!((&s["looks"][1]["agent"], &s["looks"][1]["used"]), (&"codex".into(), &5.into()));
+    assert!(tickets(&l).is_empty());
+
+    // 後半で余りそうなら、余っているほうに渡すチケットを1枚書く。長く空いたあとでも、数字を聞き直す
+    ok(&l.cli(&["routine", "on", "more"]));
+    used(10);
+    set(T + 5 * DAY);
+    until(&l, "書かない", || !tickets(&l).is_empty() && looked("more").len() == 1);
+    let t = tickets(&l).remove(0);
+    assert_eq!((&t["title"], &t["spare"], tickets(&l).len()), (&"care".into(), &"codex".into(), 1));
+    assert!(t["body"].as_str().unwrap().contains("新しいリードは codex で立てる"), "{t}");
+    // 平均の速さなら 86% 余るが、前の数字からの 5% を1日で使ったと見て、少なめに見込む
+    let wrote = looked("care").pop().unwrap();
+    assert_eq!(
+        (&wrote["t"], &wrote["spare"], &wrote["looks"][1]["left"]),
+        (&"wrote".into(), &"codex".into(), &80.into())
+    );
+    // 余った枠で始めるのは、全部で1枚まで
+    assert!(looked("more")[0]["why"].as_str().unwrap().contains("まだ終わっていない"), "{:?}", looked("more"));
+    let id = t["id"].as_str().unwrap().to_string();
+    assert!(ok(&l.cli(&["ticket", "show", &id])).contains("codex の週の枠が余りそう"));
+
+    // 余っていないほうのモデルの名前では立てず、余っていないほうのリードにも(人の言葉が無ければ)渡さない
+    let start = ["ticket", "start", &id, "--why", "x", "--model", "opus"];
+    refused(&l, None, &start, "--agent codex も付けて");
+    let task = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "claude の仕事"])).trim().to_string();
+    refused(&l, None, &["ticket", "give", &id, "--to", &task, "--why", "x"], "codex でない");
+
+    // 人の頼んだチケットが待っていれば始めない
+    ok(&l.cli(&["ticket", "done", &id]));
+    let mine = ok(&l.cli(&["ticket", "add", "人の頼み", "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    set(T + 5 * DAY + 6 * HOUR);
+    until(&l, "見送らない", || looked("more").len() == 2);
+    assert!(looked("more")[1]["why"].as_str().unwrap().contains("未着手のチケットが 1 件"), "{:?}", looked("more"));
+    ok(&l.cli(&["ticket", "done", &mine]));
+
+    // この1日で急に増えたら始めない
+    used(60);
+    set(T + 5 * DAY + 12 * HOUR);
+    until(&l, "見送らない", || looked("more").len() == 3);
+    assert!(looked("more")[2]["why"].as_str().unwrap().contains("急に増えた"), "{:?}", looked("more"));
+    assert_eq!(tickets(&l).len(), 2);
+    let stats: Value = serde_json::from_str(&ok(&l.cli(&["stats", "--json"]))).unwrap();
+    assert!(stats["now"]["spare"].is_object(), "{stats}");
+    let _ = std::fs::remove_file(clock);
+}
