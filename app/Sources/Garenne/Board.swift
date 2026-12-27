@@ -76,13 +76,24 @@ final class BoardState: ObservableObject {
     private var mark: BoardMark?
     private var loaded: BoardMark?
     private var loading = false
+    private var later: Task<Void, Never>?
 
-    /// 本体から一覧が届いた。開いていて、中身が変わっていれば読み直す
+    /// 本体から一覧が届いた。中身が変わっていれば読み直す。閉じているあいだも読んでおく(開いてから読むと、届いたものを組み立てるのが、
+    /// 滑っている途中に重なる)。続けて変わるときは、少し待ってまとめる
     func sync(_ mark: BoardMark?, ask: @escaping (ScreenRequestOp, TimeInterval) async throws -> Reply) {
         self.ask = ask
         self.mark = mark
         if candidates != mark?.candidates ?? 0 { candidates = mark?.candidates ?? 0 }
-        if isOpen { load() }
+        if isOpen { load() } else { loadLater() }
+    }
+
+    private func loadLater() {
+        guard later == nil, board == nil || loaded != mark || loadError != nil else { return }
+        later = Task {
+            try? await Task.sleep(for: .seconds(board == nil ? 0 : 1))
+            later = nil
+            load()
+        }
     }
 
     private func load() {
@@ -92,6 +103,8 @@ final class BoardState: ObservableObject {
         Task {
             do {
                 let got = try await ask(.board, 10).board
+                // 滑っている途中に届いたら、着いてから入れ替える
+                await SidebarState.shared.rest()
                 (board, loaded, loadError) = (got, at, nil)
                 if adding { keepRepo() }
                 if let c = cancelling, !(got?.tickets.contains { asks(c, $0) } ?? false) { cancelling = nil }
@@ -99,7 +112,8 @@ final class BoardState: ObservableObject {
                 loadError = error.localizedDescription
             }
             loading = false
-            if !isOpen { return }
+            // 閉じているあいだに読めなかったら、次に届いたときか、開いたときに読み直す
+            if !isOpen { return loadError == nil ? loadLater() : () }
             // 読んでいるあいだに変わっていれば、もう一度読む。読めなければ、間を置いて読み直す
             if loadError != nil { try? await Task.sleep(nanoseconds: 2_000_000_000) }
             if isOpen, loadError != nil || loaded != mark { load() }
@@ -122,7 +136,7 @@ final class BoardState: ObservableObject {
             }
             busy.remove(key)
             loaded = nil
-            if isOpen { load() }
+            if isOpen { load() } else { loadLater() }
         }
     }
 
@@ -207,6 +221,8 @@ struct BoardBadge: View {
 struct BoardPanel: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = BoardState.shared
+    /// いま出している札の数。見える分から先に出し、残りは少しずつ足す(一度に組み立てると、数百ミリ秒止まる)
+    @State private var limit = 6
 
     var body: some View {
         VStack(spacing: 0) {
@@ -234,9 +250,18 @@ struct BoardPanel: View {
                     }
                     .padding(12)
                 }
-            } else if state.isOpen {
-                // 閉じているあいだは読まないので、窓の外で回し続けない
-                ProgressView("読んでいる…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                .task {
+                    while limit < b.tickets.count {
+                        try? await Task.sleep(for: .milliseconds(16))
+                        if Task.isCancelled { return }
+                        await SidebarState.shared.rest()
+                        limit += 3
+                    }
+                    // 出し終えたら、あとから増えたものはそのまま出す
+                    limit = .max
+                }
+            } else {
+                SidebarSkeleton()
             }
         }
     }
@@ -245,22 +270,40 @@ struct BoardPanel: View {
         if state.adding { TicketForm(repos: b.repos) }
         if b.tickets.isEmpty && !state.adding { ContentUnavailableView("チケットはまだ無い", systemImage: "checklist", description: Text("「チケットを書く」で足すか、リードが候補を書くと、ここに出る")) }
         ForEach([TicketState.candidate, .todo, .assigned], id: \.self) { s in
-            let list = b.tickets.filter { $0.state == s }
-            if !list.isEmpty {
+            let list = b.tickets.filter { $0.state == s }, before = b.tickets.count { Self.order($0) < Self.order(s) }
+            if !list.isEmpty, before < limit {
                 header(s == .candidate ? "候補 · \(list.count) 件(選ぶまで、始まらない)" : "\(s.label) · \(list.count) 件")
-                ForEach(list) { TicketCard(ticket: $0, model: model) }
+                ForEach(list.prefix(limit - before)) { TicketCard(ticket: $0, lead: lead($0), model: model) }
             }
         }
         let closed = b.tickets.filter { $0.state == .done || $0.state == .cancelled }
-        if !closed.isEmpty {
+        if !closed.isEmpty, b.tickets.count - closed.count < limit {
             DisclosureGroup("最近終わったもの · \(closed.count) 件", isExpanded: $state.showsClosed) {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(closed) { TicketCard(ticket: $0, model: model) }
+                    ForEach(closed.prefix(limit - b.tickets.count + closed.count)) { TicketCard(ticket: $0, lead: lead($0), model: model) }
                 }
                 .padding(.top, 6)
             }
             .font(.headline).padding(.top, 6)
         }
+    }
+
+    /// 出す順
+    private static func order(_ s: TicketState) -> Int {
+        switch s {
+        case .candidate: 0
+        case .todo: 1
+        case .assigned: 2
+        case .done, .cancelled: 3
+        }
+    }
+
+    private static func order(_ t: TicketView) -> Int { order(t.state) }
+
+    /// 担当しているリードの、動いているセッション
+    private func lead(_ t: TicketView) -> String? {
+        let id = model.tasks.first { $0.id == t.task }?.lead
+        return model.sessions.first { $0.id == id && !$0.isEnded }?.id
     }
 
     @ViewBuilder private func routines(_ b: Board) -> some View {
@@ -332,7 +375,10 @@ private struct FailText: View {
 
 private struct TicketCard: View {
     let ticket: TicketView
-    @ObservedObject var model: SessionsModel
+    /// 担当しているリードのセッション
+    let lead: String?
+    /// 見張らない(セッションの様子が変わるたびに、全部の札を描き直さないように)
+    let model: SessionsModel
     @ObservedObject private var state = BoardState.shared
 
     var body: some View {
@@ -374,7 +420,7 @@ private struct TicketCard: View {
                     Button("取りやめる", role: .destructive) { state.cancel(t) }.tint(.red)
                     Button("残す") { state.cancelling = nil }
                 } else {
-                    if t.state == .assigned, let s = lead { Button("ペインに移る") { SidebarState.shared.yield(); model.show(s) } }
+                    if t.state == .assigned, let s = model.sessions.first(where: { $0.id == lead }) { Button("ペインに移る") { SidebarState.shared.yield(); model.show(s) } }
                     if t.state == .cancelled { Button("未着手に戻す") { state.pick(t) } }
                     if !closed { Button("取りやめる…") { state.cancelling = t } }
                     if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help("未着手にする。窓口がリードに渡せるようになる") }
@@ -390,11 +436,6 @@ private struct TicketCard: View {
                 NSPasteboard.general.setString(t.id, forType: .string)
             }
         }
-    }
-
-    private var lead: SessionView? {
-        let id = model.tasks.first { $0.id == ticket.task }?.lead
-        return model.sessions.first { $0.id == id && !$0.isEnded }
     }
 
     private func line(_ symbol: String, _ s: String) -> some View {

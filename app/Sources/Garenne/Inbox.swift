@@ -36,6 +36,8 @@ final class InboxState: ObservableObject {
     @Published private(set) var isOpen = false
     /// 新しいものから
     @Published private(set) var items: [RecentNotice] = []
+    /// 一覧をまだ1度も読めていない(窓口がいるのに、空だと見せないように)
+    @Published private(set) var isWaiting = false
     /// 人も窓口も、まだ読んでいない件数(窓口が読めば、要ることは窓口が人に伝えるので、数えない)
     @Published private(set) var unseen: UInt64 = 0
     /// 届いたばかりで、小さく出しているもの
@@ -91,6 +93,7 @@ final class InboxState: ObservableObject {
         guard st != status || retry != nil else { return }
         if status?.session != id {
             items = []
+            isWaiting = true
             expanded = []
             toast = nil
             toastFrom = nil
@@ -109,6 +112,8 @@ final class InboxState: ObservableObject {
         Task {
             do {
                 let r = try await ask(.recent(ScreenRequestRecent(limit: Self.limit, session: id)))
+                // 滑っている途中に届いたら、着いてから入れ替える
+                await SidebarState.shared.rest()
                 // 読んでいるあいだに変わっていれば、あとの答えを使う
                 guard status == st, let got = r.recent else { return }
                 show(got, id)
@@ -125,6 +130,7 @@ final class InboxState: ObservableObject {
 
     private func show(_ got: [RecentNotice], _ id: String) {
         items = got
+        isWaiting = false
         let next = (got.first?.seq).map { $0 + 1 } ?? 0
         if let from = toastFrom, !isOpen, let n = got.first(where: { $0.seq >= from && $0.from != "human" }) {
             pop(n)
@@ -250,7 +256,9 @@ struct InboxPanel: View {
             }
             .padding(12)
             Divider()
-            if state.items.isEmpty {
+            if state.items.isEmpty, state.isWaiting {
+                SidebarSkeleton()
+            } else if state.items.isEmpty {
                 ContentUnavailableView("まだ届いていない", systemImage: "tray")
             } else {
                 ScrollView {

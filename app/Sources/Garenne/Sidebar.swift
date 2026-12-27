@@ -19,6 +19,9 @@ final class SidebarState: ObservableObject {
     @Published private(set) var moving = false
     /// 閉じ終わるたびに増える。見えないうちに中身を作り直し、次に開くときは一覧の先頭から見せる
     @Published private(set) var round = 0
+    /// 中身を組み立ててあるタブ。閉じているあいだに、3つとも窓の外で組み立てておく(チケットが何十件もあると、組み立てに数百ミリ秒
+    /// かかり、滑り出しに重なると止まって見える)。開いて着いたら、出しているものだけにする
+    @Published private(set) var built: Set<Tab> = []
     private var openedAt = 0.0
     /// サイドバーの外で、最後にキーを受けていたもの
     private weak var outside: NSView?
@@ -62,7 +65,10 @@ final class SidebarState: ObservableObject {
         let w = min(max(s.width, Self.minWidth), Self.maxWidth)
         (isOpen, tab, width) = (s.open, s.tab, w)
         (shown, settled) = (s.open, s.open)
+        built = s.open ? [s.tab] : []
         tell()
+        // 立ち上げたばかりの混み合いが済んでから
+        if !s.open { prepare(after: 0.5) }
     }
 
     /// 横に並べるときに、サイドバーに使える幅
@@ -145,7 +151,7 @@ final class SidebarState: ObservableObject {
         guard !isOpen || tab != t else { return }
         let was = isOpen
         (isOpen, tab) = (true, t)
-        if !was { slide() }
+        if !was { slide() } else if !moving { built = [t] }
         changed("open")
     }
 
@@ -182,7 +188,7 @@ final class SidebarState: ObservableObject {
         shown = open
         guard Self.motion != nil else {
             (settled, moving) = (open, false)
-            if !open { round += 1 }
+            landed()
             return
         }
         moving = true
@@ -190,7 +196,7 @@ final class SidebarState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration + 0.05) { [self] in
             guard turn == now else { return }
             moving = false
-            if !open { round += 1 }
+            landed()
         }
         guard !open else { return }
         // 閉じるときは、ほとんど出たところで広げる(出きるのを待つと、もう1段の動きに見える)
@@ -198,6 +204,33 @@ final class SidebarState: ObservableObject {
         if CACurrentMediaTime() - openedAt < 0.03 { settled = false }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration * 0.75) { [self] in
             if turn == now { settled = false }
+        }
+    }
+
+    /// 開ききった・閉じきった
+    private func landed() {
+        if isOpen {
+            // 用意が間に合わなかったタブは、ここで組み立てる(滑っているあいだは、骨組みを出している)
+            built = [tab]
+        } else {
+            round += 1
+            built = []
+            prepare(after: 0)
+        }
+    }
+
+    /// 滑り終わるまで待つ(滑っている途中に、一覧を組み立て直さないように)
+    func rest() async {
+        while moving { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// 閉じているあいだに、タブを1つずつ組み立てる(続けて主スレッドをふさがないように、間を空ける)
+    private func prepare(after wait: Double) {
+        let now = turn
+        for (i, t) in ([tab] + Tab.allCases.filter { $0 != tab }).enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait + Double(i) * 0.15) { [self] in
+                if turn == now, !isOpen { built.insert(t) }
+            }
         }
     }
 
@@ -332,11 +365,18 @@ struct SidebarPanel: View {
             }
             .padding(10)
             Divider()
-            switch state.tab {
-            case .waiting: WaitingList(model: model)
-            case .inbox: InboxPanel(model: model)
-            case .board: BoardPanel(model: model)
+            ZStack(alignment: .top) {
+                if !state.built.contains(state.tab) { SidebarSkeleton().transition(.opacity) }
+                ForEach(SidebarState.Tab.allCases, id: \.self) { t in
+                    if state.built.contains(t) {
+                        content(t).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .opacity(t == state.tab ? 1 : 0).allowsHitTesting(t == state.tab).accessibilityHidden(t != state.tab)
+                            .transition(.opacity)
+                    }
+                }
             }
+            // 骨組みから中身へは、短く溶かす
+            .animation(state.isOpen ? .easeOut(duration: 0.12) : nil, value: state.built.contains(state.tab))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(SidebarArea())
@@ -354,7 +394,35 @@ struct SidebarPanel: View {
         })
     }
 
+    @ViewBuilder private func content(_ t: SidebarState.Tab) -> some View {
+        switch t {
+        case .waiting: WaitingList(model: model)
+        case .inbox: InboxPanel(model: model)
+        case .board: BoardPanel(model: model)
+        }
+    }
+
     private func title(_ s: String, _ n: Int) -> String { n > 0 ? "\(s) \(n)" : s }
+}
+
+/// 中身が用意できるまでの、札の形の骨組み
+struct SidebarSkeleton: View {
+    var body: some View {
+        VStack(spacing: 10) {
+            ForEach(0..<4, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("種類 送り手の名前").font(.callout)
+                    Text("題と同じくらいの長さの仮の文字").font(.headline)
+                    Text("本文と同じくらいの長さの仮の文字を、2行分だけ置いておく。本文と同じくらいの長さの仮の文字を置いておく。").lineLimit(2)
+                }
+                .card()
+            }
+        }
+        .padding(12)
+        .redacted(reason: .placeholder)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("読んでいる")
+    }
 }
 
 /// サイドバーの広がりと、キーの受け手。押されたらキーを受け、esc で閉じる(押されるまでは、ペインのキーを奪わない)
@@ -605,18 +673,96 @@ extension SelfTest {
         step(23.8) { log("SELFTEST done") }
     }
 
+    /// サイドバーを立ち上げてから初めて開くときの試し(GARENNE_SELFTEST=first-board・first-inbox)。チケットと知らせを、先に数十件用意して
+    /// おく。タブごとに2回開き、動き出すまで・着くまで・滑っているあいだと着いたあとの、いちばん長いコマの間を測る
+    static func firstOpen(_ tabs: [SidebarState.Tab]) async {
+        let st = SidebarState.shared, frames = FrameWatch()
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func main() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
+        st.close()
+        await rest(1)
+        main()?.setFrame(NSRect(x: 80, y: 140, width: 1200, height: 800), display: true)
+        log("SELFTEST start")
+        await rest(4)
+        // 最後は、閉じてすぐ(用意が済む前)に、ほかのタブを開く
+        for (n, tab) in (tabs + tabs).enumerated() {
+            for i in 1...(n < tabs.count ? 2 : 1) {
+                var t0 = 0.0, moves: [Double] = []
+                Slide.seen = { _ in moves.append(CACurrentMediaTime()) }
+                frames.start(main())
+                await rest(0.1)
+                t0 = CACurrentMediaTime()
+                let ready = st.built.contains(tab)
+                st.open(tab)
+                await rest(1)
+                let end = moves.last ?? t0, first = moves.first ?? t0
+                func ms(_ t: Double) -> Int { Int((t - t0) * 1000) }
+                let slide = frames.longest(t0, end), after = frames.longest(end, .infinity)
+                let busy = (frames.blocked(t0, end), frames.blocked(end, .infinity))
+                _ = frames.stop()
+                log("SELFTEST first \(tab)\(n < tabs.count ? " \(i)回目" : n == 3 ? " 閉じてすぐ" : " ほかのタブのあと") ready=\(ready) first=\(ms(first))ms arrived=\(ms(end))ms sliding=\(slide)ms after=\(after)ms blocked=\(busy.0)ms/\(busy.1)ms "
+                    + "tickets=\(BoardState.shared.board?.tickets.count ?? -1) notices=\(InboxState.shared.items.count)")
+                frames.start(main())
+                let shut = CACurrentMediaTime()
+                st.close()
+                await rest(n == 2 ? 0.22 : 1)
+                log("SELFTEST closing blocked=\(frames.blocked(shut, .infinity))ms built=\(st.built.count)")
+                _ = frames.stop()
+            }
+        }
+        Slide.seen = nil
+        // 用意が間に合わない開き方(骨組みが出る)を、1コマずつ書き出す。測るのとは別に流す(録ると重くなるので)
+        if let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"], let w = main() {
+            for (other, tab) in [(tabs[1], tabs[0]), (tabs[0], tabs[1])] {
+                st.open(other)
+                await rest(1)
+                let r = WindowRecorder()
+                do { try await r.start(w) } catch { log("SELFTEST BAD record \(tab) \(error)"); continue }
+                st.close()
+                await rest(0.22)
+                let ready = st.built.contains(tab), zero = CACurrentMediaTime()
+                st.open(tab)
+                await rest(0.8)
+                let got = await r.stop(into: "\(shots)/\(tab)", zero: zero, area: CGRect(origin: .zero, size: w.frame.size))
+                log("SELFTEST skeleton \(tab) ready=\(ready) frames=\(got.count)")
+                st.close()
+                await rest(1)
+            }
+        }
+        log("SELFTEST done")
+    }
+
     /// 画面の描き直しの間を測る
     @MainActor final class FrameWatch: NSObject {
         private var link: CADisplayLink?
         private var times: [CFTimeInterval] = []
+        /// 主スレッドが続けてふさがったところ(始まりと長さ。画面がロックされていても分かる)
+        private var blocks: [(at: CFTimeInterval, for: CFTimeInterval)] = []
+        private var observer: CFRunLoopObserver?
         func start(_ w: NSWindow?) {
-            times = []
+            (times, blocks) = ([], [])
+            var woke = CACurrentMediaTime()
+            let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity([.afterWaiting, .beforeWaiting]).rawValue, true, .max) { [weak self] _, a in
+                let now = CACurrentMediaTime()
+                if a == .afterWaiting { woke = now } else { MainActor.assumeIsolated { self?.blocks.append((woke, now - woke)) } }
+            }
+            CFRunLoopAddObserver(CFRunLoopGetMain(), o, .commonModes)
+            observer = o
             link = w?.contentView?.displayLink(target: self, selector: #selector(tick))
             link?.add(to: .main, forMode: .common)
         }
         @objc private func tick(_ l: CADisplayLink) { times.append(CACurrentMediaTime()) }
+        /// その時刻から後ろで始まり、`to` より前に始まった、いちばん長いコマの間(ミリ秒)
+        func longest(_ from: CFTimeInterval, _ to: CFTimeInterval) -> Int {
+            Int((zip(times.dropFirst(), times).filter { $0.0 > from && $0.1 < to }.map { $0 - $1 }.max() ?? 0) * 1000)
+        }
+        /// `from` から `to` までに終わらず続いた、いちばん長いふさがり(ミリ秒)
+        func blocked(_ from: CFTimeInterval, _ to: CFTimeInterval) -> Int {
+            Int((blocks.filter { $0.at + $0.for > from && $0.at < to }.map(\.for).max() ?? 0) * 1000)
+        }
         func stop() -> String {
             link?.invalidate()
+            if let observer { CFRunLoopObserverInvalidate(observer) }
             let gaps = zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }
             return "n=\(gaps.count) max=\(Int(gaps.max() ?? 0))ms over25=\(gaps.count { $0 > 25 })"
         }
