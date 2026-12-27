@@ -167,6 +167,52 @@ struct Line {
 
 const LINE_VERSION: u32 = 1;
 
+/// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
+pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
+    crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 記録の中身から、セッションの一覧を組み立てる。飛ばした行は `skipped` に渡す
+pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeMap<String, SessionRec> {
+    let mut list = BTreeMap::new();
+    for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
+        // 読めない行(新しい版が書いた出来事など)は飛ばす(本体ごと立たなくならないように)
+        let line: Line = match serde_json::from_slice(raw) {
+            Ok(l) => l,
+            Err(e) => {
+                skipped(format!("{} の {} 行目を飛ばす: {e}", path.display(), i + 1));
+                continue;
+            }
+        };
+        if line.v != LINE_VERSION {
+            skipped(format!("{} の {} 行目は版が違うので飛ばす: {}", path.display(), i + 1, line.v));
+            continue;
+        }
+        match line.ev {
+            Event::Started(r) => {
+                list.insert(r.id.clone(), r);
+            }
+            Event::Stopped { id } => {
+                if let Some(r) = list.get_mut(&id) {
+                    stop(r);
+                }
+            }
+            Event::Role { id, role } => {
+                apply_role(&mut list, &id, role);
+            }
+            Event::Lapsed { id } => {
+                if let Some(r) = list.get_mut(&id) {
+                    lapse(r);
+                }
+            }
+            Event::Conversation { id, conversation } => {
+                assign_conversation(&mut list, &id, &conversation);
+            }
+        }
+    }
+    list
+}
+
 pub struct Sessions {
     path: PathBuf,
     list: BTreeMap<String, SessionRec>,
@@ -181,44 +227,8 @@ pub struct Sessions {
 impl Sessions {
     pub fn load(data_dir: &Path) -> Result<Self> {
         let path = data_dir.join("sessions.jsonl");
-        let mut list = BTreeMap::new();
-        if let Some(buf) = read_repaired(&path)? {
-            for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
-                // 読めない行(新しい版が書いた出来事など)は飛ばす(本体ごと立たなくならないように)
-                let line: Line = match serde_json::from_slice(raw) {
-                    Ok(l) => l,
-                    Err(e) => {
-                        eprintln!("garenne: {} の {} 行目を飛ばす: {e}", path.display(), i + 1);
-                        continue;
-                    }
-                };
-                if line.v != LINE_VERSION {
-                    eprintln!("garenne: {} の {} 行目は版が違うので飛ばす: {}", path.display(), i + 1, line.v);
-                    continue;
-                }
-                match line.ev {
-                    Event::Started(r) => {
-                        list.insert(r.id.clone(), r);
-                    }
-                    Event::Stopped { id } => {
-                        if let Some(r) = list.get_mut(&id) {
-                            stop(r);
-                        }
-                    }
-                    Event::Role { id, role } => {
-                        apply_role(&mut list, &id, role);
-                    }
-                    Event::Lapsed { id } => {
-                        if let Some(r) = list.get_mut(&id) {
-                            lapse(r);
-                        }
-                    }
-                    Event::Conversation { id, conversation } => {
-                        assign_conversation(&mut list, &id, &conversation);
-                    }
-                }
-            }
-        }
+        let buf = read_repaired(&path)?.unwrap_or_default();
+        let list = parse(&path, &buf, |what| eprintln!("garenne: {what}"));
         Ok(Sessions { path, list, reserved: Default::default(), pending_conversation: Default::default(), revision: 0 })
     }
 

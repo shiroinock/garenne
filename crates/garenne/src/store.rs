@@ -387,17 +387,27 @@ pub(crate) fn append_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 
 fn load(path: PathBuf) -> Result<Inbox> {
     // 無ければ空(状態を見るだけで、ファイルを作らない)
-    let Some(buf) = read_repaired(&path)? else {
-        return Ok(Inbox {
-            path,
-            notices: Vec::new(),
-            read: 0,
-            held: false,
-            codex: None,
-            shown: BTreeSet::new(),
-            given: BTreeSet::new(),
-        });
-    };
+    let buf = read_repaired(&path)?.unwrap_or_default();
+    parse(path, &buf)
+}
+
+/// 1行が `T` として読め、版が `version` か(版の無い記録なら None)。読めなければ、そのわけ
+pub(crate) fn check_line<T: serde::de::DeserializeOwned>(raw: &[u8], version: Option<u32>) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_slice(raw).map_err(|e| format!("JSON として読めない({e})"))?;
+    // 版が違えば中身の形も違ってよいので、先に見る
+    match (version, v["v"].as_u64()) {
+        (Some(want), Some(got)) if got != u64::from(want) => return Err(format!("版が違う({got})")),
+        _ => {}
+    }
+    serde_json::from_slice::<T>(raw).map(drop).map_err(|e| format!("知らない形({e})"))
+}
+
+/// 受け取り箱の記録が読めるか(1行でも読めなければ、箱ごと使えない)
+pub(crate) fn check_inbox(path: &Path, buf: &[u8]) -> Result<()> {
+    parse(path.to_path_buf(), buf).map(drop)
+}
+
+fn parse(path: PathBuf, buf: &[u8]) -> Result<Inbox> {
     let mut b = Inbox {
         path: path.clone(),
         notices: Vec::new(),

@@ -122,6 +122,11 @@ enum Event {
     },
 }
 
+/// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
+pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
+    crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
 pub struct Questions {
     path: PathBuf,
     list: BTreeMap<String, Question>,

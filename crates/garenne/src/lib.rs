@@ -11,6 +11,7 @@ pub mod auth;
 pub mod blob;
 pub mod client;
 pub mod codex;
+pub mod doctor;
 pub mod flow;
 pub mod gate;
 pub mod github;

@@ -153,31 +153,84 @@ fn running() -> Vec<Running> {
     dir.filter_map(|e| info(e.ok()?)).collect()
 }
 
-/// プロセスを立てたときの環境に `var`(`名前=値`)があるか。読めなければ偽(macOS の `/bin` などの標準のものは読めない)
+/// プロセスを立てたときの、引数と環境
+type ArgsEnv = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+
+/// プロセスを立てたときの引数と環境。読めなければ None(macOS の `/bin` などの標準のものは、環境が読めない)
 #[cfg(target_os = "macos")]
-fn has_env(pid: u32, var: &str) -> bool {
+fn args_env(pid: u32) -> Option<ArgsEnv> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
     let mut size: libc::size_t = 0;
     let none = std::ptr::null_mut();
     if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, none, &mut size, none, 0) } != 0 {
-        return false;
+        return None;
     }
     let mut buf = vec![0u8; size];
     if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut size, none, 0) } != 0 {
-        return false;
+        return None;
     }
     buf.truncate(size);
-    // 引数の数・実行ファイルの場所・詰めもの・引数・環境の順。引数に同じ文があるだけのものは、数えない
-    let Some((argc, rest)) = buf.split_first_chunk::<4>() else { return false };
+    // 引数の数・実行ファイルの場所・詰めもの・引数・環境の順
+    let (argc, rest) = buf.split_first_chunk::<4>()?;
     let argc = usize::try_from(i32::from_ne_bytes(*argc)).unwrap_or(0);
-    let Some(end) = rest.iter().position(|b| *b == 0) else { return false };
-    let Some(args) = rest[end..].iter().position(|b| *b != 0) else { return false };
-    rest[end + args..].split(|b| *b == 0).skip(argc).any(|e| e == var.as_bytes())
+    let end = rest.iter().position(|b| *b == 0)?;
+    let args = rest[end..].iter().position(|b| *b != 0)?;
+    let mut all = rest[end + args..].split(|b| *b == 0).map(<[u8]>::to_vec);
+    Some((all.by_ref().take(argc).collect(), all.collect()))
 }
 
 #[cfg(not(target_os = "macos"))]
+fn args_env(pid: u32) -> Option<ArgsEnv> {
+    let read = |name: &str| {
+        let all = std::fs::read(format!("/proc/{pid}/{name}")).ok()?;
+        Some(all.split(|b| *b == 0).map(<[u8]>::to_vec).collect())
+    };
+    Some((read("cmdline")?, read("environ")?))
+}
+
+/// プロセスを立てたときの環境に `var`(`名前=値`)があるか。引数に同じ文があるだけのものは、数えない
 fn has_env(pid: u32, var: &str) -> bool {
-    std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| e.split(|b| *b == 0).any(|e| e == var.as_bytes()))
+    args_env(pid).is_some_and(|(_, env)| env.iter().any(|e| e == var.as_bytes()))
+}
+
+/// 今動いている、自分のユーザーのプロセスと、立てたときの引数・環境(読めないものは除く)
+pub(crate) struct Seen {
+    pub pid: u32,
+    /// 立ってからの長さ
+    pub age_ms: u64,
+    pub argv: Vec<String>,
+    env: Vec<Vec<u8>>,
+}
+
+impl Seen {
+    pub fn env(&self, name: &str) -> Option<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStrExt;
+        let v = self.env.iter().find_map(|e| e.strip_prefix(name.as_bytes())?.strip_prefix(b"="))?;
+        (!v.is_empty()).then(|| std::ffi::OsStr::from_bytes(v).into())
+    }
+}
+
+pub(crate) fn seen() -> Vec<Seen> {
+    let look = |r: Running| {
+        let (argv, env) = args_env(r.pid)?;
+        let argv = argv.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+        Some(Seen { pid: r.pid, age_ms: age_ms(r.start), argv, env })
+    };
+    running().into_iter().filter_map(look).collect()
+}
+
+/// 立った時刻のそのままの値から、立ってからの長さを出す
+#[cfg(target_os = "macos")]
+fn age_ms(start: u64) -> u64 {
+    crate::store::now_ms().saturating_sub(start / 1000)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn age_ms(start: u64) -> u64 {
+    let up = std::fs::read_to_string("/proc/uptime").unwrap_or_default();
+    let up: f64 = up.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    let tick = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
+    ((up * 1000.0) as u64).saturating_sub(start * 1000 / tick)
 }
 
 /// macOS が、アプリとその子孫をまとめる番号(coalition)。子は親のものを継ぎ、親がいなくなっても変わらない。`open` で
