@@ -66,6 +66,22 @@ fn moved_ms(t: &Ticket) -> u64 {
     t.moves.last().map_or(t.created_ms, |m| m.at_ms)
 }
 
+/// routine の一覧を読めないわけを出すカード。チケットの一覧まで出なくならないように、routine の側にだけ出す
+fn unread_routines(e: &anyhow::Error) -> RoutineCard {
+    RoutineCard {
+        name: "routines".into(),
+        on: false,
+        config: None,
+        when: None,
+        condition: None,
+        error: Some(format!("{e:#}")),
+        next_ms: None,
+        off_why: None,
+        last: None,
+        skipped: None,
+    }
+}
+
 pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
     let names = Names::load(core).await?;
     let all: Vec<(Ticket, Vec<String>)> = with_tickets(core, |ts| {
@@ -74,7 +90,11 @@ pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
     })
     .await?;
 
-    let routines = routine_views(core).await?.into_iter().map(|r| {
+    let (views, unread) = match routine_views(core).await {
+        Ok(v) => (v, None),
+        Err(e) => (Vec::new(), Some(unread_routines(&e))),
+    };
+    let routines = views.into_iter().map(|r| {
         let last = r.last.and_then(|l| all.iter().find(|(t, _)| t.id == l.id)).map(|(t, _)| RoutineRun {
             at_ms: t.created_ms,
             state: t.state,
@@ -94,7 +114,7 @@ pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
             skipped: r.skipped,
         }
     });
-    let routines: Vec<_> = routines.collect();
+    let routines: Vec<_> = routines.chain(unread).collect();
 
     // 最近使ったものから
     let mut used: BTreeMap<&str, u64> = BTreeMap::new();

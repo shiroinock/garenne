@@ -111,3 +111,31 @@ fn a_routine_is_turned_on_after_its_content_is_shown() {
     let r = done(s.ask(json!({"op": "board"})))["board"]["routines"][1].clone();
     assert_eq!(r["last"]["state"], "done", "{r}");
 }
+
+#[test]
+fn tickets_are_listed_even_if_the_routines_folder_is_unreadable() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let conf = dir.join("config/garenne/routines");
+    std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+    std::fs::write(&conf, "").unwrap();
+    let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let mut s = Screen::subscribed(&l.core.dir);
+
+    // 候補の数も一覧も出て、読めないわけは routine の側に出る
+    ok(&l.cli_as(Some(&imp), &["ticket", "add", "Alpha", "--cwd", repo.to_str().unwrap()]));
+    while s.line()["board"]["candidates"] != 1 {}
+    assert_eq!(ticket(&mut s, "Alpha")["state"], "candidate");
+    let mut list = || done(s.ask(json!({"op": "board"})))["board"]["routines"].clone();
+    let r = list();
+    assert!(r.as_array().unwrap().len() == 1 && r[0]["on"] == false, "{r}");
+    assert!(r[0]["error"].as_str().unwrap().contains("config/garenne/routines が読めない"), "{r}");
+
+    // 読めるようになれば、本体を立て直さなくても戻る
+    std::fs::remove_file(&conf).unwrap();
+    std::fs::create_dir(&conf).unwrap();
+    assert_eq!(list(), json!([]));
+    std::fs::write(conf.join("broken.toml"), "title = 1\n").unwrap();
+    assert_eq!(list()[0]["name"], "broken");
+}
