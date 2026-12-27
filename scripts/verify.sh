@@ -5,6 +5,8 @@
 #   scripts/verify.sh new               置き場を作り、場所を出す(先に cargo build で target/debug を作っておく)
 #   scripts/verify.sh app <置き場> <GARENNE_SELFTEST の値> [秒]
 #                                       画面を立て、試しの手順が終わるまで(か、秒まで)待つ。画面は動いたまま残す
+#   scripts/verify.sh task <置き場>     チケット・PR の予定・工程の結果・証拠・決めたこと・報告のある仕事を1つ作る(偽物の claude は、
+#                                       確かめる段で「通った」と答えるものに書き換える)
 #   scripts/verify.sh stop <置き場>     置き場で立てた画面・本体・持ち手を止め、止まったことを確かめる
 set -euo pipefail
 
@@ -83,6 +85,57 @@ app() {
   echo "記録: $G/$mode.log  撮ったもの: $G/shots/$mode"
 }
 
+task() {
+  local desk k t lead slot
+  enter "${1:-}"
+  mkdir -p "$G/show" "$G/config/garenne/workflows"
+  git -C "$G/show" init -q -b main
+  echo '動かして、窓を撮る。' > "$G/show/verify.md"
+  git -C "$G/show" add .
+  git -C "$G/show" -c user.name=t -c user.email=t@example.com commit -q -m x
+  printf '[[rule]]\npaths = ["**"]\nverify = "verify.md"\n' > "$G/config/garenne/policy.toml"
+  printf '%s\n' 'description = "見せるため"' \
+    '[[step]]' 'id = "impl"' 'label = "実装"' 'kind = "agent"' 'role = "implement"' 'tier = "light"' \
+    '[[step]]' 'id = "test"' 'label = "試験"' 'kind = "script"' 'run = ["sh", "-c", "echo 試験の出力; sleep 1"]' 'on_fail = "impl"' \
+    '[[step]]' 'id = "ver"' 'label = "実機チェック"' 'kind = "verify"' 'tier = "light"' 'on_fail = "impl"' \
+    > "$G/config/garenne/workflows/show.toml"
+  sips -s format png /System/Library/CoreServices/Finder.app/Contents/Resources/Finder.icns --out "$G/window.png" > /dev/null
+  cat > "$G/bin/claude-verify" <<'EOF'
+#!/bin/sh
+case "$*" in *schema*) ;; *) exec "$G/bin/codex" "$@" ;; esac
+for a in "$@"; do [ "$ev" = next ] && ev=$a; [ "$a" = --add-dir ] && ev=next; done
+mkdir -p "$ev/shot"; cp "$G/window.png" "$ev/shot/window.png"; echo ログ > "$ev/run.log"
+echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"checks":[{"procedure":1,"did":"窓を立てて、一覧が出るのを見た","result":"passed","evidence":["shot/window.png","run.log"],"note":null},{"procedure":1,"did":"狭い窓で、右端の文字が欠ける(変更の前から)","result":"noticed","evidence":[],"note":"幅 420 のとき"}]}}'
+EOF
+  chmod +x "$G/bin/claude-verify"
+  mv "$G/bin/claude-verify" "$G/bin/claude"
+  desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
+  k="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket add 一覧に絞り込みを足す --cwd "$G/show" --body $'目的:多いときに、見たいものだけを出せるようにする。\n- 題で絞る\n- 状態で絞る\n- 閉じたら、絞り込みは外す\n- 速さは変えない')"
+  t="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket start "$k" --why 手が空いた)"
+  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
+  slot="$("$GARENNE_BIN" task show "$t" | sed -n 's/^worktree: //p')"
+  export GARENNE_SESSION_ID="$lead"
+  "$GARENNE_BIN" task flow start show --task "$t"
+  sleep 1
+  echo x > "$slot/a.txt"
+  git -C "$slot" add .
+  git -C "$slot" -c user.name=t -c user.email=t@example.com commit -q -m a
+  "$GARENNE_BIN" task flow done 1 --task "$t"
+  "$GARENNE_BIN" task pr plan 一覧に絞り込みを足す --task "$t"
+  "$GARENNE_BIN" task pr plan 絞り込みの欄を、キーだけで使えるようにする --task "$t"
+  "$GARENNE_BIN" decision add 絞り込みは題と状態だけにする --body '中身まで探すと、一覧が遅れるため。要るようになったら足す。' --task "$t"
+  "$GARENNE_BIN" notify --up --kind report "マージできる状態になった。
+
+- 検査は全部通った
+- 画像:$G/window.png
+- もう無い画像:$G/none.png"
+  for ((i = 0; i < 30; i++)); do
+    if "$GARENNE_BIN" task show "$t" | grep -q '最後まで済んだ'; then echo "用意した: $t"; return; fi
+    sleep 1
+  done
+  die "工程が終わらない: $("$GARENNE_BIN" task show "$t" | tail -5)"
+}
+
 # PID が $1 のプロセスを止め、いなくなるのを待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)
 end() {
   kill "$1" 2>/dev/null || return 0
@@ -121,6 +174,7 @@ stop() {
 case "${1:-}" in
   new) new ;;
   app) shift; app "$@" ;;
+  task) shift; task "$@" ;;
   stop) shift; stop "$@" ;;
-  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] | stop <置き場>" ;;
+  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] | task <置き場> | stop <置き場>" ;;
 esac

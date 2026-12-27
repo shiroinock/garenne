@@ -8,7 +8,7 @@ import SwiftUI
 @MainActor
 final class SidebarState: ObservableObject {
     static let shared = SidebarState()
-    enum Tab: String, Codable, CaseIterable { case waiting, inbox, board }
+    enum Tab: String, Codable, CaseIterable { case waiting, inbox, board, task }
 
     @Published private(set) var isOpen: Bool
     /// 右の端から出てきているか(動きを付けて変える)
@@ -246,6 +246,7 @@ final class SidebarState: ObservableObject {
     private func tell() {
         InboxState.shared.setOpen(isOpen && tab == .inbox)
         BoardState.shared.setOpen(isOpen && tab == .board)
+        TaskPageState.shared.setOpen(isOpen && tab == .task)
     }
 
     /// 開け閉めと幅を変えたことを、時刻つきで残す(使われ方を、あとで数えられるように)
@@ -359,6 +360,7 @@ struct SidebarPanel: View {
                     Text(title("待っている", WaitingList.count(model))).tag(SidebarState.Tab.waiting)
                     Text(title("知らせ", Int(inbox.unseen))).tag(SidebarState.Tab.inbox)
                     Text(title("チケット", Int(board.candidates))).tag(SidebarState.Tab.board)
+                    Text("仕事").tag(SidebarState.Tab.task)
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 Button("サイドバーを閉じる", systemImage: "xmark") { state.close() }.labelStyle(.iconOnly).help("サイドバーを閉じる")
@@ -399,6 +401,7 @@ struct SidebarPanel: View {
         case .waiting: WaitingList(model: model)
         case .inbox: InboxPanel(model: model)
         case .board: BoardPanel(model: model)
+        case .task: TaskPanel(model: model)
         }
     }
 

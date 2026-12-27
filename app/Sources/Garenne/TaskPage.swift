@@ -212,7 +212,7 @@ struct TaskPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Menu {
-                    ForEach(open) { t in Button(t.title) { state.show(t.id) } }
+                    ForEach(open, id: \.id) { t in Button(t.title) { state.show(t.id) } }
                 } label: { Text(state.page?.title ?? model.tasks.first { $0.id == state.id }?.title ?? "仕事を選ぶ").lineLimit(1) }
                     .disabled(open.isEmpty)
                     .help("見る仕事を替える")
@@ -512,3 +512,75 @@ private struct ShotTile: View {
         ] as CFDictionary)
     }
 }
+
+#if DEBUG
+extension TaskPageState {
+    /// 仕事の中身の試し(GARENNE_SELFTEST=task)。PR・工程・画像のある仕事は、先に用意しておく(docs/verify/app.md)
+    func selfTest() {
+        let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] ?? "."
+        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
+        }
+        func window() -> NSWindow? { NSApp.windows.first(where: \.isVisible) }
+        func shot(_ name: String) {
+            guard let w = window() else { return }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
+            try? p.run()
+        }
+        func check(_ name: String, _ ok: Bool) { if !ok { SelfTest.log("SELFTEST BAD \(name)") } }
+        func scroll(_ to: CGFloat) {
+            func find(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(find) }
+            guard let area = SidebarState.shared.area, let root = window()?.contentView else { return }
+            let column = area.convert(area.bounds, to: nil)
+            for s in find(root) where column.intersects(s.convert(s.bounds, to: nil)) {
+                guard let d = s.documentView, d.frame.height > s.contentSize.height + 1 else { continue }
+                s.contentView.scroll(to: NSPoint(x: 0, y: (d.frame.height - s.contentSize.height) * to))
+                s.reflectScrolledClipView(s.contentView)
+            }
+        }
+        step(2) { window()?.setFrame(NSRect(x: 60, y: 60, width: 1300, height: 900), display: true) }
+        step(3) {
+            guard let t = SessionsModel.shared.tasks.last(where: { !($0.closed ?? false) }) else { return SelfTest.log("SELFTEST BAD no-task\nSELFTEST done") }
+            self.toggle(t.id)
+        }
+        step(5) { [self] in
+            SelfTest.log("SELFTEST page prs=\(page?.prs.count ?? -1) runs=\(page?.runs.count ?? -1) decisions=\(page?.decisions.count ?? -1) reports=\(page?.reports.count ?? -1) shots=\(self.shots.count) error=\(loadError ?? "-")")
+            check("closed", SidebarState.shared.isOpen && SidebarState.shared.tab == .task)
+            check("no-page", page != nil)
+            shot("1-top")
+        }
+        step(6) { [self] in for r in page?.runs ?? [] { expanded.insert("run-\(r.n)") } }
+        step(6.6) { shot("2-runs") }
+        step(7.2) { scroll(1) }
+        step(8) { shot("3-bottom") }
+        // 証拠の画像と、報告の画像を、横のペインのビューワーで開く
+        step(8.6) { [self] in
+            if let s = self.shots.first(where: { if case .evidence = $0.source { true } else { false } }) { open(s.source, kind: "shot") } else { check("no-evidence", false) }
+        }
+        step(10.5) {
+            check("viewer", Workspace.shared.panes.contains { if case .viewer(let v) = $0.content { v.file?.hasSuffix(".png") ?? false } else { false } })
+            check("error", SessionsModel.shared.error == nil)
+            shot("4-viewer")
+        }
+        step(11.2) { [self] in id.map(toggle); check("still-open", !SidebarState.shared.isOpen) }
+        // 窓の上の、仕事の題と進み具合を押す
+        step(11.6) { [self] in
+            let m = SessionsModel.shared, lead = m.tasks.first { $0.id == id }?.lead
+            if let s = m.sessions.first(where: { $0.id == lead }) { m.show(s) } else { check("no-lead", false) }
+        }
+        step(12.6) {
+            guard let w = window() else { return }
+            for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let e = NSEvent.mouseEvent(with: t, location: NSPoint(x: w.frame.width / 2, y: w.frame.height - 26), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
+            }
+        }
+        step(13.6) { check("strip", SidebarState.shared.isOpen && SidebarState.shared.tab == .task); shot("5-strip") }
+        step(14.4) { SidebarState.shared.open(.task); window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 600), display: true) }
+        step(15.6) { shot("6-narrow") }
+        step(16.4) { SelfTest.log("SELFTEST done") }
+    }
+}
+#endif
