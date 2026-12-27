@@ -83,6 +83,7 @@ async fn change(
                 by: from,
                 screen,
                 routine: None,
+                spare: None,
                 state,
                 created_ms: 0,
                 moves: Vec::new(),
@@ -169,6 +170,17 @@ async fn change(
             let Some(lead) = contact_lead(core, &t).await else {
                 bail!("タスク {task} のリードが動いていないので、続けて頼めない");
             };
+            if let Some(a) = old.spare.filter(|_| said.is_none()) {
+                let of = |r: &crate::session::SessionRec| r.agent;
+                let lead_agent = core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&lead).map(of);
+                if lead_agent != Some(a) {
+                    bail!(
+                        "チケット {id} は {0} の余った枠で始めるもので、タスク {task} のリードは {0} でない。新しいリードを立てる\
+                         (`garenne ticket start`)。人がそれでよいと言ったら、その言葉を --human に添える",
+                        a.name()
+                    );
+                }
+            }
             // 先に記録する(届いたのに、誰の担当でもないままにしないように)。届けられなければ、元に戻す
             let to = Assignee { task: task.clone(), lead: Some(lead.clone()), added: true };
             let mut m = moved(State::Assigned, &from, Some(why.clone()), said);
@@ -324,7 +336,7 @@ async fn open_tasks(core: &Arc<Core>) -> Result<Vec<crate::task::TaskRec>> {
     Ok(v)
 }
 
-async fn running_leads(core: &Arc<Core>) -> Result<u32> {
+pub(super) async fn running_leads(core: &Arc<Core>) -> Result<u32> {
     let mut n = 0;
     for t in open_tasks(core).await? {
         n += contact_lead(core, &t).await.is_some() as u32;

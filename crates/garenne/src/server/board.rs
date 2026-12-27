@@ -83,6 +83,7 @@ pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
         });
         RoutineCard {
             when: r.config.as_ref().map(|c| c.when.label()),
+            condition: r.config.as_ref().and_then(|c| c.spare.as_ref()).map(|s| s.label()),
             name: r.name,
             on: r.on,
             config: r.config,

@@ -103,6 +103,24 @@ pub struct Numbers {
     /// Claude と Codex の枠を使った割合
     #[serde(default)]
     pub usage: Vec<crate::usage::Spent>,
+    /// 週の枠が余りそうなときだけ始める routine
+    #[serde(default)]
+    pub spare: SpareRuns,
+}
+
+/// 週の枠が余りそうなときだけ始める routine の数字
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpareRuns {
+    /// 始めた回数
+    pub started: usize,
+    /// 枠を見たうえで、見送った回数
+    pub passed: usize,
+    /// 済んだ・取りやめた回数
+    pub closed: usize,
+    /// PR がマージまで行ったチケットの数(はじめのマージの時刻で数える)
+    pub merged: usize,
+    /// 期間に終わったものが開いていたあいだに、週の枠が増えた割合(ほかの仕事が使った分も混ざる)
+    pub used: BTreeMap<String, u32>,
 }
 
 /// ある期間(`from_ms` から `to_ms` の手前まで)の数字
@@ -162,8 +180,9 @@ pub struct Records {
     questions: Vec<Value>,
     subagents: Vec<Value>,
     usage: Vec<crate::usage::Line>,
-    /// タスクごと
-    tasks: Vec<Vec<Value>>,
+    routines: Vec<Value>,
+    /// タスクごと(ID と記録)
+    tasks: Vec<(String, Vec<Value>)>,
 }
 
 impl Records {
@@ -174,11 +193,10 @@ impl Records {
                 for d in dir {
                     // フォルダに紛れたもの(.DS_Store など)は見ない。1つ読めなくても、ほかは数える
                     let d = d?;
-                    if !d.file_name().to_str().is_some_and(crate::task::valid_task_id) {
-                        continue;
-                    }
+                    let name = d.file_name();
+                    let Some(id) = name.to_str().filter(|n| crate::task::valid_task_id(n)) else { continue };
                     match lines(&d.path().join("events.jsonl")) {
-                        Ok(l) => tasks.push(l),
+                        Ok(l) => tasks.push((id.to_string(), l)),
                         Err(e) => eprintln!("garenne: 数字に入れない: {e:#}"),
                     }
                 }
@@ -193,6 +211,7 @@ impl Records {
             questions: read("questions.jsonl")?,
             subagents: read("subagents.jsonl")?,
             usage: read("usage.jsonl")?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
+            routines: read("routines.jsonl")?,
             tasks,
         })
     }
@@ -206,6 +225,7 @@ impl Records {
         n.pr_merged = self.prs(&within);
         self.subagents(&within, &mut n);
         n.usage = crate::usage::spent(&self.usage, within);
+        n.spare = self.spare(&within);
         Period { v: VERSION, from_ms, to_ms, numbers: n }
     }
 
@@ -244,7 +264,7 @@ impl Records {
 
     fn steps(&self, within: &impl Fn(u64) -> bool) -> Vec<Step> {
         let mut all: BTreeMap<String, (Vec<u64>, Step)> = BTreeMap::new();
-        for task in &self.tasks {
+        for (_, task) in &self.tasks {
             let mut flow: Option<Flow> = None;
             let mut runs = Vec::new();
             for (at_ms, ev) in flow_events(task) {
@@ -371,7 +391,7 @@ impl Records {
 
     fn prs(&self, within: &impl Fn(u64) -> bool) -> Span {
         let mut took = Vec::new();
-        for task in &self.tasks {
+        for (_, task) in &self.tasks {
             let mut linked: BTreeMap<u64, u64> = BTreeMap::new();
             for e in task {
                 let (at, Some(pr)) = (at(e), e["n"].as_u64()) else { continue };
@@ -384,6 +404,53 @@ impl Records {
         }
         Span::of(took)
     }
+
+    fn spare(&self, within: &impl Fn(u64) -> bool) -> SpareRuns {
+        let mut n = SpareRuns::default();
+        for e in &self.routines {
+            if e["t"] == "skipped" && e["looks"].as_array().is_some_and(|l| !l.is_empty()) {
+                n.passed += within(at(e)) as usize;
+            }
+            let (Some(id), Some(agent)) = (e["ticket"].as_str(), e["spare"].as_str()) else { continue };
+            let from = at(e);
+            n.started += within(from) as usize;
+            let moves: Vec<_> = self.tickets.iter().filter(|m| m["t"] == "moved" && m["id"] == id).collect();
+            let (mut merged, mut closed) = (None, None);
+            for (i, m) in moves.iter().enumerate() {
+                let to = m["moved"]["to"].as_str();
+                closed = matches!(to, Some("done" | "cancelled")).then(|| at(m)).or(closed);
+                let Some(task) = m["moved"]["assignee"]["task"].as_str() else { continue };
+                let events = self.tasks.iter().filter(|(t, _)| t == task).flat_map(|(_, e)| e);
+                // 渡しているあいだに結び付けた PR だけを、この仕事のものと見る(マージは、済ませたあとでもよい)
+                let held = at(m)..moves.get(i + 1).map_or(u64::MAX, |m| at(m));
+                merged = [merged, first_merge(events, held)].into_iter().flatten().min();
+            }
+            n.merged += merged.is_some_and(within) as usize;
+            let Some(to) = closed.filter(|c| within(*c)) else { continue };
+            n.closed += 1;
+            // 使用量は間を空けて聞くので、終わったあとの最初の数字までを見る
+            let seen = self.usage.iter().find(|l| l.agent.name() == agent && l.at_ms >= to).map_or(to, |l| l.at_ms);
+            let spent = crate::usage::spent(&self.usage, |at| (from..=seen).contains(&at));
+            let week = spent.iter().find(|s| s.agent == agent && s.name == crate::spare::WEEKLY);
+            *n.used.entry(agent.into()).or_default() += week.map_or(0, |s| s.spent);
+        }
+        n
+    }
+}
+
+/// `held` のあいだに結び付けた PR が、はじめにマージされた時刻
+fn first_merge<'a>(events: impl Iterator<Item = &'a Value>, held: std::ops::Range<u64>) -> Option<u64> {
+    let mut linked = std::collections::BTreeSet::new();
+    for e in events {
+        let Some(pr) = e["n"].as_u64() else { continue };
+        if e["t"] == "pr_linked" && held.contains(&at(e)) {
+            linked.insert(pr);
+        }
+        if e["state"] == "merged" && linked.contains(&pr) {
+            return Some(at(e));
+        }
+    }
+    None
 }
 
 fn at(e: &Value) -> u64 {
@@ -447,11 +514,12 @@ pub struct Report {
 }
 
 /// 数字に入っていないもの
-const NOTES: [&str; 4] = [
+const NOTES: [&str; 5] = [
     "列を使えずに並ばずに流したものは、記録が無いので入っていない",
     "本体がいないあいだに終わったものは、待った長さだけ入り、流した長さと終わり方は入っていない",
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
+    "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
 ];
 
 pub fn report(data: &Path, days: u32, now: u64) -> Result<Report> {
@@ -548,6 +616,16 @@ pub fn print(r: &Report) {
         let name = crate::visible_line(&u.name);
         println!("  {} {name}\t{}%({}%)\t{}%({}%)", u.agent, u.spent, old.spent, u.peak, old.peak);
     }
+    let (s, old) = (&n.spare, &b.spare);
+    println!(
+        "\n余った枠で始めた routine\t始めた {}({})\t見送った {}({})\t終わった {}({})\tマージまで行った {}({})",
+        s.started, old.started, s.passed, old.passed, s.closed, old.closed, s.merged, old.merged
+    );
+    let agents: std::collections::BTreeSet<_> = s.used.keys().chain(old.used.keys()).collect();
+    for a in agents {
+        let of = |m: &BTreeMap<String, u32>| m.get(a).copied().unwrap_or(0);
+        println!("  {} の週の枠\t{}%({}%)", crate::visible_line(a), of(&s.used), of(&old.used));
+    }
     println!();
     r.notes.iter().for_each(|w| println!("注意:{w}"));
 }
@@ -609,6 +687,7 @@ mod tests {
                 json!({ "t": "ended", "at_ms": T + 9, "session": "s", "id": "c", "outcome": "unknown" }),
             ],
             usage: Vec::new(),
+            routines: Vec::new(),
             questions: vec![
                 json!({ "t": "asked", "at_ms": T, "id": "q-a" }),
                 json!({ "t": "answered", "at_ms": T + 9, "id": "q-a" }),
@@ -616,39 +695,42 @@ mod tests {
                 json!({ "t": "answered", "at_ms": T + 100, "id": "q-b", "answer": { "choice": "fix" } }),
                 json!({ "t": "refused", "at_ms": T + 2, "by": "a", "why": ["x"] }),
             ],
-            tasks: vec![vec![
-                json!({ "t": "pr_linked", "at_ms": T - 5, "n": 1, "state": "open" }),
-                json!({ "t": "pr_seen", "at_ms": T + 5, "n": 1, "state": "merged" }),
-                json!({ "t": "pr_seen", "at_ms": T + 6, "n": 1, "state": "merged" }),
-                flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
-                run(T, 1),
-                flow(
-                    T + 4,
-                    json!({ "k": "ended", "n": 1, "result": "passed", "next": { "to": "step", "step": "check" } }),
-                ),
-                run(T + 5, 2),
-                flow(
-                    T + 8,
-                    json!({ "k": "ended", "n": 2, "result": "failed", "next": { "to": "step", "step": "impl" } }),
-                ),
-                run(T + 9, 3),
-                flow(
-                    T + 10,
-                    json!({ "k": "ended", "n": 3, "result": "passed", "next": { "to": "step", "step": "check" } }),
-                ),
-                run(T + 11, 4),
-                flow(
-                    T + 12,
-                    json!({ "k": "ended", "n": 4, "result": "failed", "next": { "to": "ask", "reason": "x", "limit": true } }),
-                ),
-                json!({ "t": "answered", "at_ms": T + 13, "then": [
+            tasks: vec![(
+                "t-a".into(),
+                vec![
+                    json!({ "t": "pr_linked", "at_ms": T - 5, "n": 1, "state": "open" }),
+                    json!({ "t": "pr_seen", "at_ms": T + 5, "n": 1, "state": "merged" }),
+                    json!({ "t": "pr_seen", "at_ms": T + 6, "n": 1, "state": "merged" }),
+                    flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+                    run(T, 1),
+                    flow(
+                        T + 4,
+                        json!({ "k": "ended", "n": 1, "result": "passed", "next": { "to": "step", "step": "check" } }),
+                    ),
+                    run(T + 5, 2),
+                    flow(
+                        T + 8,
+                        json!({ "k": "ended", "n": 2, "result": "failed", "next": { "to": "step", "step": "impl" } }),
+                    ),
+                    run(T + 9, 3),
+                    flow(
+                        T + 10,
+                        json!({ "k": "ended", "n": 3, "result": "passed", "next": { "to": "step", "step": "check" } }),
+                    ),
+                    run(T + 11, 4),
+                    flow(
+                        T + 12,
+                        json!({ "k": "ended", "n": 4, "result": "failed", "next": { "to": "ask", "reason": "x", "limit": true } }),
+                    ),
+                    json!({ "t": "answered", "at_ms": T + 13, "then": [
                     { "t": "flow", "flow": { "k": "passed", "n": 5, "result": "waived", "head": "h", "next": { "to": "step", "step": "eye" } } },
                 ] }),
-                run(T + 14, 6),
-                flow(T + 20, json!({ "k": "reviewed", "n": 6, "review": review, "next": { "to": "finish" } })),
-                // 始め直しても、前の回を数える
-                flow(T + 21, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
-            ]],
+                    run(T + 14, 6),
+                    flow(T + 20, json!({ "k": "reviewed", "n": 6, "review": review, "next": { "to": "finish" } })),
+                    // 始め直しても、前の回を数える
+                    flow(T + 21, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+                ],
+            )],
         }
     }
 
@@ -676,16 +758,20 @@ mod tests {
         let finding = json!({ "severity": "important", "file": "a", "line": 1, "summary": "s", "scenario": "c" });
         let review = json!({ "agent": "codex", "tier": "light", "findings": [finding] });
         let late = Records {
-            tasks: vec![vec![
-                flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "eye" })),
-                flow(T, json!({ "k": "run", "n": 1, "head": "h" })),
-                flow(T + 20, json!({ "k": "run", "n": 2, "head": "h" })),
-                flow(T + 30, json!({ "k": "reviewed", "n": 2, "review": review })),
-                flow(
-                    T + 60,
-                    json!({ "k": "judged", "n": 2, "judgements": [{ "finding": 1, "accept": true }], "next": { "to": "step", "step": "impl" } }),
-                ),
-            ]],
+            tasks: vec![(
+                "t-b".into(),
+                vec![
+                    flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "eye" })),
+                    flow(T, json!({ "k": "run", "n": 1, "head": "h" })),
+                    flow(T + 20, json!({ "k": "run", "n": 2, "head": "h" })),
+                    flow(T + 30, json!({ "k": "reviewed", "n": 2, "review": review })),
+                    flow(
+                        T + 60,
+                        json!({ "k": "judged", "n": 2, "judgements": [{ "finding": 1, "accept": true }], "next": { "to": "step", "step": "impl" } }),
+                    ),
+                ],
+            )],
+            routines: Vec::new(),
             queue: Vec::new(),
             tickets: Vec::new(),
             questions: Vec::new(),
@@ -702,6 +788,48 @@ mod tests {
         // 副エージェント:終わり方の分からないものは、長さに入れない
         let n = r.period(T, T + 100).numbers;
         assert_eq!((n.subagents.count, n.subagents.total_ms, n.subagents_cut), (2, 10, 1));
+    }
+
+    #[test]
+    fn work_started_on_spare_quota_is_followed_to_its_merge() {
+        let week = |at_ms: u64, used: u32| {
+            let windows = vec![crate::usage::UsageWindow { name: "週".into(), used, resets_ms: Some(T + 9 * DAY) }];
+            crate::usage::Line { at_ms, agent: crate::session::Agent::Codex, windows, why: None }
+        };
+        let give = |at: u64, id: &str, task: &str| json!({ "t": "moved", "at_ms": at, "id": id, "moved": { "to": "assigned", "assignee": { "task": task } } });
+        let r = Records {
+            routines: vec![
+                json!({ "t": "skipped", "at_ms": T, "why": "x", "looks": [{ "agent": "codex", "keep": 40 }] }),
+                json!({ "t": "skipped", "at_ms": T, "why": "前の回" }),
+                json!({ "t": "wrote", "at_ms": T + 10, "ticket": "tk-a", "spare": "codex" }),
+                json!({ "t": "wrote", "at_ms": T + 11, "ticket": "tk-b" }),
+            ],
+            tickets: vec![
+                give(T + 20, "tk-a", "t-a"),
+                give(T + 20, "tk-b", "t-b"),
+                json!({ "t": "moved", "at_ms": T + 60, "id": "tk-a", "moved": { "to": "done" } }),
+            ],
+            tasks: vec![(
+                "t-a".into(),
+                vec![
+                    json!({ "t": "pr_linked", "at_ms": T + 5, "n": 1, "state": "open" }),
+                    json!({ "t": "pr_seen", "at_ms": T + 25, "n": 1, "state": "merged" }),
+                    json!({ "t": "pr_linked", "at_ms": T + 30, "n": 2, "state": "open" }),
+                    json!({ "t": "pr_seen", "at_ms": T + 50, "n": 2, "state": "merged" }),
+                    json!({ "t": "pr_linked", "at_ms": T + 65, "n": 3, "state": "open" }),
+                    json!({ "t": "pr_seen", "at_ms": T + 90, "n": 3, "state": "merged" }),
+                ],
+            )],
+            usage: vec![week(T, 10), week(T + 40, 13), week(T + 70, 14), week(T + 80, 20)],
+            queue: Vec::new(),
+            questions: Vec::new(),
+            subagents: Vec::new(),
+        };
+        let of = |from, to| r.period(from, to).numbers.spare;
+        let used = BTreeMap::from([("codex".to_string(), 4)]);
+        assert_eq!(of(T, T + 100), SpareRuns { started: 1, passed: 1, closed: 1, merged: 1, used });
+        // 渡す前から結び付いていた PR と、担当を外れたあとの PR のマージは、数えない
+        assert_eq!((of(T, T + 40).merged, of(T + 40, T + 55).merged), (0, 1));
     }
 
     #[test]
