@@ -10,20 +10,20 @@ use std::collections::BTreeMap;
 /// 終わったチケットを出す数
 const CLOSED: usize = 30;
 
-struct Names {
-    tasks: BTreeMap<String, TaskRec>,
+pub(super) struct Names {
+    pub(super) tasks: BTreeMap<String, TaskRec>,
     roles: BTreeMap<String, Role>,
 }
 
 impl Names {
-    async fn load(core: &Arc<Core>) -> Result<Names> {
+    pub(super) async fn load(core: &Arc<Core>) -> Result<Names> {
         let tasks = with_tasks(core, |t| Ok(t.all().map(|t| (t.id.clone(), t.clone())).collect())).await?;
         let sessions = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let roles = sessions.all().filter_map(|r| Some((r.id.clone(), r.role.or(r.last_role)?))).collect();
         Ok(Names { tasks, roles })
     }
 
-    fn who(&self, by: Option<&str>) -> String {
+    pub(super) fn who(&self, by: Option<&str>) -> String {
         let Some(id) = by else { return "人".into() };
         if id == crate::TASK_SENDER {
             return "本体".into();
@@ -42,6 +42,25 @@ impl Names {
         }
     }
 
+    /// 仕事 `t` の中の人に見せる呼び名(題は、もう画面に出ているので付けない)
+    pub(super) fn who_in(&self, t: &TaskRec, id: &str) -> String {
+        if t.lead.as_deref() == Some(id) {
+            return "リード".into();
+        }
+        match self.roles.get(id) {
+            Some(Role::Implement) if t.sessions.iter().any(|s| s == id) => "実装".into(),
+            Some(Role::Review) if t.sessions.iter().any(|s| s == id) => "レビュー".into(),
+            _ if t.sessions.iter().any(|s| s == id) => "この仕事のセッション".into(),
+            _ => self.who((id != "human").then_some(id)),
+        }
+    }
+
+    /// そのセッションが、その時刻にしていた仕事(続きの仕事を受けたセッションは、あとの仕事にも入っているので)
+    pub(super) fn task_at(&self, session: &str, at_ms: u64) -> Option<&TaskRec> {
+        let mine = self.tasks.values().filter(|t| t.created_ms <= at_ms && t.sessions.iter().any(|s| s == session));
+        mine.max_by_key(|t| t.created_ms)
+    }
+
     /// いちばん後に渡した先
     fn last_task(&self, t: &Ticket) -> Option<&TaskRec> {
         self.tasks.get(&last_assignee(t)?.task)
@@ -58,7 +77,7 @@ impl Names {
     }
 }
 
-fn last_assignee(t: &Ticket) -> Option<&Assignee> {
+pub(super) fn last_assignee(t: &Ticket) -> Option<&Assignee> {
     t.moves.iter().rev().find_map(|m| m.assignee.as_ref())
 }
 
@@ -79,6 +98,27 @@ fn unread_routines(e: &anyhow::Error) -> RoutineCard {
         off_why: None,
         last: None,
         skipped: None,
+    }
+}
+
+pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> TicketView {
+    let task = names.last_task(&t).filter(|_| matches!(t.state, State::Assigned | State::Done));
+    TicketView {
+        by: match &t.routine {
+            Some(r) => format!("routine {r}"),
+            None => names.who(t.by.as_deref()),
+        },
+        task: task.map(|t| t.id.clone()),
+        task_title: task.map(|t| t.title.clone()),
+        waiting: if t.state.closed() { Vec::new() } else { waiting },
+        created_ms: t.created_ms,
+        moved_ms: moved_ms(&t),
+        id: t.id,
+        title: t.title,
+        body: t.body,
+        repo: t.repo,
+        priority: t.priority,
+        state: t.state,
     }
 }
 
@@ -131,35 +171,13 @@ pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
     open.sort_by_key(|(t, _)| t.priority);
     closed.sort_by_key(|(t, _)| std::cmp::Reverse(moved_ms(t)));
     closed.truncate(CLOSED);
-    let view = |(t, waiting): (Ticket, Vec<String>)| {
-        let task = names.last_task(&t).filter(|_| matches!(t.state, State::Assigned | State::Done));
-        TicketView {
-            by: match &t.routine {
-                Some(r) => format!("routine {r}"),
-                None => names.who(t.by.as_deref()),
-            },
-            task: task.map(|t| t.id.clone()),
-            task_title: task.map(|t| t.title.clone()),
-            waiting: if t.state.closed() { Vec::new() } else { waiting },
-            created_ms: t.created_ms,
-            moved_ms: moved_ms(&t),
-            id: t.id,
-            title: t.title,
-            body: t.body,
-            repo: t.repo,
-            priority: t.priority,
-            state: t.state,
-        }
-    };
+    let view = |(t, waiting)| ticket_view(&names, t, waiting);
     Ok(Board { tickets: open.into_iter().chain(closed).map(view).collect(), routines, repos })
 }
 
 /// 一覧に添える印。中身が同じなら同じになる
 pub(super) async fn board_mark(core: &Arc<Core>) -> Result<BoardMark> {
-    use std::hash::{Hash, Hasher};
     let b = board(core).await?;
-    let mut h = std::hash::DefaultHasher::new();
-    serde_json::to_string(&b)?.hash(&mut h);
     let candidates = b.tickets.iter().filter(|t| t.state == State::Candidate).count() as u32;
-    Ok(BoardMark { candidates, stamp: h.finish() as u32 })
+    Ok(BoardMark { candidates, stamp: crate::screen::stamp(&b) })
 }

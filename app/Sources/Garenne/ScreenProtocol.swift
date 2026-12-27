@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 12
+let screenRevision: UInt32 = 13
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -85,6 +85,23 @@ struct Choice: Codable, Equatable, Sendable {
     var text: String?
 }
 
+struct DecisionView: Codable, Equatable, Sendable {
+    var atMs: UInt64
+    var body: String?
+    /// 決めたのは誰か
+    var by: String
+    var id: String
+    var title: String
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case body
+        case by
+        case id
+        case title
+    }
+}
+
 struct Describe: Codable, Equatable, Sendable {
     /// 受け付ける最も古い版
     var minRevision: UInt32
@@ -98,6 +115,26 @@ struct Describe: Codable, Equatable, Sendable {
         case revision
         case schema
     }
+}
+
+/// 証拠のファイル
+struct Evidence: Codable, Equatable, Sendable {
+    /// 成果物の置き場の名前
+    var blob: String
+    /// 置いたときの名前(証拠のフォルダからの相対パス)
+    var name: String
+    var size: UInt64
+}
+
+struct FindingView: Codable, Equatable, Sendable {
+    /// 採用したか(判定がまだか、要らないものなら無し)
+    var accepted: Bool?
+    var file: String
+    var line: UInt32?
+    var reason: String?
+    var scenario: String
+    var severity: Severity
+    var summary: String
 }
 
 enum FlowState: String, Codable, Equatable, Sendable, CaseIterable {
@@ -158,6 +195,38 @@ struct Notice: Codable, Equatable, Sendable {
     }
 }
 
+/// 確かめたことの結果
+enum Outcome: String, Codable, Equatable, Sendable, CaseIterable {
+    case passed
+    /// 変更の目的を満たしていないか、この変更で新しく壊れた
+    case failed
+    /// 変更の前からの動きや、範囲の外で気付いたこと。段の結果には数えない
+    case noticed
+    /// 道具や許可が足りないなどで、通ったとも落ちたとも言えない
+    case unverified
+}
+
+/// 出す予定の PR の状態(設計の文書の「3.」の「束ね役を本体にした理由」、`spec/task_cleanup.qnt`)
+enum PrState: String, Codable, Equatable, Sendable, CaseIterable {
+    case open
+    case merged
+    /// まだ作っていない
+    case notCreated = "not_created"
+    /// マージされずに閉じた。置き換えるか取りやめるかの答えを待つ
+    case closed
+    /// 置き換えた(置き換え先を、出す予定に足した)
+    case superseded
+    /// 取りやめた
+    case cancelled
+}
+
+struct PrView: Codable, Equatable, Sendable {
+    var n: UInt32
+    var state: PrState
+    var title: String
+    var url: String?
+}
+
 /// 出す予定の PR の進み具合(取りやめたものと、置き換えたものは数えない)
 struct PrsView: Codable, Equatable, Sendable {
     var merged: UInt32
@@ -216,14 +285,33 @@ struct Reply: Codable, Equatable, Sendable {
     /// peek の答え
     var notices: [Notice]?
     var ok: Bool
+    /// task_file の答え
+    var path: String?
     /// recent の答え(新しいものから)
     var recent: [RecentNotice]?
     /// start の答え:付けた役
     var role: Role?
     /// start の答え:立てたセッションの ID
     var session: String?
+    /// task の答え
+    var task: TaskPage?
     /// start と set_role の答え:窓口を付けたときに、窓口から外れたセッション
     var unassigned: String?
+}
+
+struct ReportView: Codable, Equatable, Sendable {
+    var atMs: UInt64
+    var body: String
+    var by: String
+    /// 送り手の作業フォルダ(本文のリンクを開くときの元)
+    var cwd: String?
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case body
+        case by
+        case cwd
+    }
 }
 
 /// セッションに人が付ける役(設計の文書の「5. 画面」の「エージェントを見つけて、役を付ける」)
@@ -312,6 +400,52 @@ struct RoutineSpare: Codable, Equatable, Sendable {
     var keep: UInt32?
 }
 
+enum RunResult: String, Codable, Equatable, Sendable, CaseIterable {
+    case passed
+    case failed
+    /// 本体が止まった・やめたので、終わりまで動かなかった
+    case interrupted
+    /// 通ったとも落ちたとも言えない(流しているあいだに worktree が変わった、答えが使えない、確かめられなかった)
+    case void
+    /// 流さずに通した(上限まで流したあとの `on_limit = "pass"` か、確かめる手順が無い)
+    case skipped
+    /// 上限のあとや、動かして確かめられなかったときに、人がこのまま進めると決めた(通ったのではない。効くのは、記録した commit だけ)
+    case waived
+}
+
+/// 工程を1回動かした結果
+struct RunView: Codable, Equatable, Sendable {
+    /// 流した検査
+    var checks: [String]
+    var endedMs: UInt64?
+    /// レビューの指摘
+    var findings: [FindingView]
+    var n: UInt32
+    /// 工程の、人に見せる名前
+    var name: String
+    var note: String?
+    /// 出力(`task_file` で開く)
+    var output: String?
+    /// まだ終わっていなければ無し
+    var result: RunResult?
+    var startedMs: UInt64
+    /// 動かして確かめたこと
+    var verified: [VerifiedView]
+
+    enum CodingKeys: String, CodingKey {
+        case checks
+        case endedMs = "ended_ms"
+        case findings
+        case n
+        case name
+        case note
+        case output
+        case result
+        case startedMs = "started_ms"
+        case verified
+    }
+}
+
 /// 本体から流すもの
 enum ScreenMessage: Codable, Equatable, Sendable {
     /// 頼み `id` への答え
@@ -390,6 +524,10 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case answer(ScreenRequestAnswer)
     /// チケットと routine の一覧を返す(版 10 から。下の頼みも)。一覧の `board` の印が変わったら読み直す
     case board
+    /// 1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも
+    case task(ScreenRequestTask)
+    /// 仕事の記録にある成果物(証拠と出力)を、名前の付いた読むだけのファイルにして、場所を返す
+    case taskFile(ScreenRequestTaskFile)
     /// チケットを書く(未着手から始まる)
     case ticketAdd(ScreenRequestTicketAdd)
     /// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
@@ -415,6 +553,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "recent": self = .recent(try ScreenRequestRecent(from: decoder))
         case "answer": self = .answer(try ScreenRequestAnswer(from: decoder))
         case "board": self = .board
+        case "task": self = .task(try ScreenRequestTask(from: decoder))
+        case "task_file": self = .taskFile(try ScreenRequestTaskFile(from: decoder))
         case "ticket_add": self = .ticketAdd(try ScreenRequestTicketAdd(from: decoder))
         case "ticket_pick": self = .ticketPick(try ScreenRequestTicketPick(from: decoder))
         case "ticket_cancel": self = .ticketCancel(try ScreenRequestTicketCancel(from: decoder))
@@ -455,6 +595,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .board:
             try c.encode("board", forKey: TagKey("op"))
+        case .task(let v):
+            try c.encode("task", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .taskFile(let v):
+            try c.encode("task_file", forKey: TagKey("op"))
+            try v.encode(to: encoder)
         case .ticketAdd(let v):
             try c.encode("ticket_add", forKey: TagKey("op"))
             try v.encode(to: encoder)
@@ -539,6 +685,17 @@ struct ScreenRequestAnswer: Codable, Equatable, Sendable {
     var note: String?
     /// 選ぶものに `text` があるときに添える文
     var text: String?
+}
+
+/// 1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも
+struct ScreenRequestTask: Codable, Equatable, Sendable {
+    var task: String
+}
+
+/// 仕事の記録にある成果物(証拠と出力)を、名前の付いた読むだけのファイルにして、場所を返す
+struct ScreenRequestTaskFile: Codable, Equatable, Sendable {
+    var blob: String
+    var task: String
 }
 
 /// チケットを書く(未着手から始まる)
@@ -641,6 +798,14 @@ struct SessionView: Codable, Equatable, Sendable {
     }
 }
 
+/// 指摘の重さ
+enum Severity: String, Codable, Equatable, Sendable, CaseIterable {
+    /// 直さないと、実際に壊れる・決まりを破る
+    case important
+    /// 直した方がよいが、このままでも困らない
+    case nit
+}
+
 struct Skipped: Codable, Equatable, Sendable {
     var atMs: UInt64
     var why: String
@@ -722,6 +887,47 @@ struct Subagent: Codable, Equatable, Sendable {
     }
 }
 
+struct TaskPage: Codable, Equatable, Sendable {
+    /// 立てたときの説明
+    var body: String?
+    var branch: String
+    /// 立てたのは誰か
+    var by: String
+    var closed: Bool
+    var createdMs: UInt64
+    /// 決めたこと(決めた順)
+    var decisions: [DecisionView]
+    var id: String
+    /// 出し切れなかった、古い報告がある
+    var moreReports: Bool
+    var prs: [PrView]
+    var repo: String
+    /// この仕事のセッションが上げた報告(新しいものから)
+    var reports: [ReportView]
+    /// 動かした工程(動かした順)
+    var runs: [RunView]
+    /// 渡したチケット(渡した順)
+    var tickets: [TicketView]
+    var title: String
+
+    enum CodingKeys: String, CodingKey {
+        case body
+        case branch
+        case by
+        case closed
+        case createdMs = "created_ms"
+        case decisions
+        case id
+        case moreReports = "more_reports"
+        case prs
+        case repo
+        case reports
+        case runs
+        case tickets
+        case title
+    }
+}
+
 /// タスクの、どのセッションが何をしているかを見せるための姿
 struct TaskView: Codable, Equatable, Sendable {
     /// もう終わった
@@ -735,6 +941,8 @@ struct TaskView: Codable, Equatable, Sendable {
     var prs: PrsView?
     /// リードも含めた、タスクのセッション
     var sessions: [String]
+    /// 記録が変わると変わる印(版 13 から)
+    var stamp: UInt32?
     var title: String
 }
 
@@ -806,6 +1014,14 @@ struct UsageWindow: Codable, Equatable, Sendable {
         case resetsMs = "resets_ms"
         case used
     }
+}
+
+struct VerifiedView: Codable, Equatable, Sendable {
+    var did: String
+    /// 証拠(`task_file` で開く)
+    var evidence: [Evidence]
+    var note: String?
+    var result: Outcome
 }
 
 /// 型の決まっていない JSON の値

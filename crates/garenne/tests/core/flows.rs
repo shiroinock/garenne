@@ -783,6 +783,60 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
 }
 
 #[test]
+fn the_screen_shows_what_a_task_was_asked_and_did() {
+    use serde_json::json;
+    let l = Launcher::new();
+    let (id, lead, slot) = task_with(&l, &VERIFY.replace("kind", "label = \"動かす\"\nkind"));
+    let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
+    verify_policy(&l, "verify.md");
+    answer_verify(&l, "mkdir \"$ev/shot\"; echo picture > \"$ev/shot/a.png\"", &[(1, "passed", &["shot/a.png"])]);
+    run(&["task", "flow", "start", "mini", "--task", &id]);
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == 1);
+    commit(&slot, "verify.md");
+    run(&["task", "flow", "done", "1", "--task", &id]);
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let stamp = |v: &[serde_json::Value]| v.iter().find(|t| t["id"] == *id).map(|t| t["stamp"].clone());
+    let before = stamp(s.line()["tasks"].as_array().unwrap());
+    run(&["decision", "add", "決めた", "--body", "わけ", "--task", &id]);
+    // 決めたことだけが増えても、画面が読み直せるように、印が変わる
+    while stamp(s.line()["tasks"].as_array().unwrap()) == before {}
+    run(&["notify", "--up", "--kind", "report", "撮った: /tmp/x.png"]);
+    run(&["notify", "--up", "--kind", "info", "ただの知らせ"]);
+    ok(&l.cli_as(Some(&desk), &["notify", "--to", &lead, "--kind", "report", "ほかからの報告"]));
+
+    let r = s.ask(json!({"op": "task", "task": id}));
+    let t = &r["task"];
+    assert_eq!((&t["title"], &t["by"], &t["closed"]), (&"流れ".into(), &"人".into(), &false.into()), "{r}");
+    assert_eq!((&t["decisions"][0]["title"], &t["decisions"][0]["by"]), (&"決めた".into(), &"リード".into()), "{r}");
+    let reports = t["reports"].as_array().unwrap();
+    assert!(reports.len() == 1 && reports[0]["body"] == "撮った: /tmp/x.png" && reports[0]["by"] == "リード", "{r}");
+    let ver = &t["runs"][1];
+    assert_eq!((&ver["name"], &ver["result"]), (&"動かす".into(), &"passed".into()), "{r}");
+    assert!(ver["started_ms"].is_u64() && ver["ended_ms"].is_u64(), "{r}");
+    // 人に見せるものに、セッションの ID を入れない
+    assert!(!r.to_string().contains(&lead) && !r.to_string().contains(&desk), "{r}");
+
+    // 証拠は、種類の分かる名前の、読むだけのファイルで渡す。ほかの仕事や、記録に無いものは渡さない
+    let e = &ver["verified"][0]["evidence"][0];
+    let mut file = |task: &str, blob: &serde_json::Value| s.ask(json!({"op": "task_file", "task": task, "blob": blob}));
+    let got = file(&id, &e["blob"]);
+    let path = PathBuf::from(got["path"].as_str().unwrap_or_else(|| panic!("{got}")));
+    assert!(path.ends_with("a.png") && std::fs::read_to_string(&path).unwrap() == "picture\n");
+    assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
+    assert_eq!(file(&id, &e["blob"])["path"], got["path"]);
+    let none = format!("sha256:{}", "0".repeat(64));
+    for (task, blob, why) in
+        [(&*id, none.as_str(), "記録に無い"), (&*id, "../x", "記録に無い"), ("t-000000", &none, "タスクが無い")]
+    {
+        let r = file(task, &blob.into());
+        assert!(r["ok"] == false && r["error"].as_str().unwrap().contains(why), "{r}");
+    }
+}
+
+#[test]
 fn verifying_is_skipped_without_a_procedure_and_run_again_after_the_core_dies() {
     let mut l = Launcher::new();
     let (id, _, slot) = task_with(&l, VERIFY);

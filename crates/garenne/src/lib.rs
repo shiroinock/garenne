@@ -15,6 +15,7 @@ pub mod flow;
 pub mod gate;
 pub mod github;
 pub mod merge;
+pub mod page;
 pub mod policy;
 mod process;
 pub mod profile;
