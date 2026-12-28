@@ -68,18 +68,8 @@ pub(super) async fn task_page(core: &Arc<Core>, id: String) -> Result<TaskPage> 
         created_ms: t.created_ms,
         closed: t.closed,
         tickets: tickets.into_iter().map(|(_, t, waiting)| ticket_view(&names, t, waiting)).collect(),
-        prs: t
-            .prs
-            .iter()
-            .map(|p| PrView {
-                n: p.n,
-                title: p.title.clone(),
-                state: p.state,
-                url: p.url.clone(),
-                ticket: p.ticket.clone(),
-            })
-            .collect(),
-        runs: t.flow.as_ref().map(crate::page::runs).unwrap_or_default(),
+        prs: t.prs.iter().map(PrView::of).collect(),
+        runs: t.flows().flat_map(crate::page::runs).collect(),
         runs_ticket: t.flow.as_ref().and_then(|f| f.ticket.clone()),
         decisions: t.decisions.iter().map(|d| decision(&names, t, d)).collect(),
         more_reports: reports.len() < total,
@@ -103,9 +93,8 @@ pub(super) async fn task_file(core: &Arc<Core>, task: String, blob: String, name
         let blob = blob.clone();
         with_tasks(core, move |t| {
             let t = t.get(&task).with_context(|| format!("タスクが無い: {task}"))?;
-            t.flow
-                .as_ref()
-                .and_then(|f| crate::page::file_name(f, &blob, name.as_deref()))
+            t.flows()
+                .find_map(|f| crate::page::file_name(f, &blob, name.as_deref()))
                 .context("この仕事の記録に無いファイル")
         })
         .await?

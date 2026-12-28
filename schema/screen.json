@@ -154,6 +154,14 @@
           },
           "type": "array"
         },
+        "loose": {
+          "default": [],
+          "description": "チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 16 から)",
+          "items": {
+            "$ref": "#/$defs/LooseTask"
+          },
+          "type": "array"
+        },
         "repos": {
           "description": "チケットを書く先に選べるリポジトリ(最近使ったものから)",
           "items": {
@@ -433,6 +441,47 @@
       ],
       "type": "string"
     },
+    "LooseTask": {
+      "description": "チケット無しで始めたタスク",
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "moved_ms": {
+          "description": "立てた(終わったものなら、終わった)時刻",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "prs": {
+          "items": {
+            "$ref": "#/$defs/PrView"
+          },
+          "type": "array"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/StepView"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "closed",
+        "moved_ms",
+        "prs",
+        "steps"
+      ],
+      "type": "object"
+    },
     "MergedPr": {
       "properties": {
         "title": {
@@ -447,6 +496,36 @@
       },
       "required": [
         "title"
+      ],
+      "type": "object"
+    },
+    "MoveView": {
+      "description": "チケットの状態を変えた記録",
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "by": {
+          "description": "変えたのは誰か",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TicketState"
+        },
+        "why": {
+          "description": "渡す先を選んだ理由など",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "by",
+        "at_ms"
       ],
       "type": "object"
     },
@@ -553,6 +632,23 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "opened_ms": {
+          "description": "出した時刻と、マージした・閉じた・取りやめた時刻(版 16 から)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "settled_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "state": {
           "$ref": "#/$defs/PrState"
@@ -1150,6 +1246,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "ticket": {
+          "description": "どのチケットのものか(分からなければ無し。版 16 から)",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "verified": {
           "description": "動かして確かめたこと",
@@ -2245,14 +2348,38 @@
           "minimum": 0,
           "type": "integer"
         },
+        "moves": {
+          "description": "状態を変えた記録(古いものから。版 16 から)",
+          "items": {
+            "$ref": "#/$defs/MoveView"
+          },
+          "type": "array"
+        },
         "priority": {
           "$ref": "#/$defs/TicketPriority"
+        },
+        "prs": {
+          "description": "担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 16 から)",
+          "items": {
+            "$ref": "#/$defs/PrView"
+          },
+          "type": "array"
         },
         "repo": {
           "type": "string"
         },
+        "sole": {
+          "description": "担当のタスクが受けたチケットは、これだけ(版 16 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか\n書いてないものも、このチケットのものと言える",
+          "type": "boolean"
+        },
         "state": {
           "$ref": "#/$defs/TicketState"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/StepView"
+          },
+          "type": "array"
         },
         "task": {
           "description": "担当のタスクと、その題",

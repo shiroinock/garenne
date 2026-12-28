@@ -49,6 +49,25 @@ pub struct PrView {
     /// どのチケットのものか(分からなければ無し。版 15 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// 出した時刻と、マージした・閉じた・取りやめた時刻(版 16 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_ms: Option<u64>,
+}
+
+impl PrView {
+    pub fn of(p: &crate::task::PlannedPr) -> Self {
+        PrView {
+            n: p.n,
+            title: p.title.clone(),
+            state: p.state,
+            url: p.url.clone(),
+            ticket: p.ticket.clone(),
+            opened_ms: p.opened_ms,
+            settled_ms: p.settled_ms,
+        }
+    }
 }
 
 /// 工程を1回動かした結果
@@ -74,6 +93,9 @@ pub struct RunView {
     /// 出力(`task_file` で開く)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// どのチケットのものか(分からなければ無し。版 16 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
@@ -128,7 +150,8 @@ pub struct ReportView {
 pub fn runs(f: &Flow) -> Vec<RunView> {
     let steps = crate::workflow::parse(&f.def).map(|w| w.steps).unwrap_or_default();
     let names: BTreeMap<_, _> = steps.into_iter().filter_map(|s| Some((s.id, s.label?))).collect();
-    f.runs.iter().map(|r| run(r, names.get(&r.step).unwrap_or(&r.step))).collect()
+    let view = |r: &StepRun| RunView { ticket: f.ticket.clone(), ..run(r, names.get(&r.step).unwrap_or(&r.step)) };
+    f.runs.iter().map(view).collect()
 }
 
 fn run(r: &StepRun, name: &str) -> RunView {
@@ -167,6 +190,7 @@ fn run(r: &StepRun, name: &str) -> RunView {
         findings: r.review.as_ref().map(finding).unwrap_or_default(),
         verified: r.verify.as_ref().map(verified).unwrap_or_default(),
         output: r.output.clone(),
+        ticket: None,
     }
 }
 

@@ -9,6 +9,7 @@
 //! - `subscribe` のあとは、一覧が変わるたびに、一覧の全体(`snapshot`)を流す。最初の1つは今の一覧。
 //! - この口からの頼みは、人の頼みとして扱う(画面は人の入り口なので)。
 
+use crate::page::PrView;
 use crate::proto::{Notice, SessionView};
 use crate::routine::{Config, Skipped};
 use crate::session::{Agent, Role};
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 15;
+pub const REVISION: u32 = 16;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -152,7 +153,7 @@ pub struct Reply {
     pub recent: Option<Vec<RecentNotice>>,
     /// board の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub board: Option<Board>,
+    pub board: Option<Box<Board>>,
     /// task の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<Box<crate::page::TaskPage>>,
@@ -172,6 +173,21 @@ pub struct Board {
     pub closed_tasks: Vec<TaskRef>,
     /// チケットを書く先に選べるリポジトリ(最近使ったものから)
     pub repos: Vec<String>,
+    /// チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 16 から)
+    #[serde(default)]
+    pub loose: Vec<LooseTask>,
+}
+
+/// チケット無しで始めたタスク
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct LooseTask {
+    pub id: String,
+    pub title: String,
+    pub closed: bool,
+    /// 立てた(終わったものなら、終わった)時刻
+    pub moved_ms: u64,
+    pub prs: Vec<PrView>,
+    pub steps: Vec<StepView>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
@@ -202,6 +218,30 @@ pub struct TicketView {
     pub created_ms: u64,
     /// 今の状態になった時刻
     pub moved_ms: u64,
+    /// 担当のタスクが受けたチケットは、これだけ(版 16 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
+    /// 書いてないものも、このチケットのものと言える
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sole: bool,
+    /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 16 から)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prs: Vec<PrView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepView>,
+    /// 状態を変えた記録(古いものから。版 16 から)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<MoveView>,
+}
+
+/// チケットの状態を変えた記録
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct MoveView {
+    pub state: State,
+    /// 変えたのは誰か
+    pub by: String,
+    /// 渡す先を選んだ理由など
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    pub at_ms: u64,
 }
 
 /// 人に見せる routine
@@ -400,10 +440,11 @@ pub enum StepState {
 }
 
 /// 段の並びと、それぞれの様子
-fn steps(f: &crate::flow::Flow) -> Vec<StepView> {
-    use crate::flow::RunResult;
+pub fn steps(f: &crate::flow::Flow) -> Vec<StepView> {
+    use crate::flow::{FlowStatus, RunResult};
     let Ok(wf) = crate::workflow::parse(&f.def) else { return Vec::new() };
-    let now = wf.steps.iter().position(|s| s.id == f.at);
+    let done = matches!(f.status, FlowStatus::Done { .. });
+    let now = if done { Some(wf.steps.len()) } else { wf.steps.iter().position(|s| s.id == f.at) };
     let state = |i: usize, id: &str| match now {
         Some(n) if i == n => StepState::Current,
         // 前の段は、いちばん新しい結果で見る
