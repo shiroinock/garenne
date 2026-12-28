@@ -1080,7 +1080,10 @@ enum SelfTest {
             keys()
             return
         }
-        guard mode == "1" else { return }
+        guard mode == "1" else {
+            if let mode, mode != "window" { log("SELFTEST BAD 知らない試し: \(mode)") }
+            return
+        }
         let ws = Workspace.shared
         func type(_ s: String) {
             guard let p = ws.focusedPane, let surface = (TerminalStore.shared.view(for: p) as? TerminalNSView)?.surface else { return }

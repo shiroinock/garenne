@@ -88,12 +88,11 @@ app() {
   echo "$mode" > "$G/app.mode"
   for ((i = 0; i < wait; i++)); do
     sleep 1
-    if grep -q 'SELFTEST done' "$G/$mode.log"; then break; fi
+    if grep -qE 'SELFTEST (done|BAD 知らない試し)' "$G/$mode.log"; then break; fi
     kill -0 "$pid" 2>/dev/null || die "画面が途中で終わった(記録: $G/$mode.log)"
   done
-  # 許可の行は、試しの名前を間違えていても出る
-  grep SELFTEST "$G/$mode.log" || true
-  grep SELFTEST "$G/$mode.log" | grep -qv '画面収録の許可=' || die "試しの手順が動いていない(記録: $G/$mode.log)"
+  grep SELFTEST "$G/$mode.log" || die "試しの手順が動いていない(記録: $G/$mode.log)"
+  if grep -q 'SELFTEST BAD 知らない試し' "$G/$mode.log"; then die "試しの名前が違う: $mode"; fi
   echo "記録: $G/$mode.log  撮ったもの: $G/shots/$mode"
 }
 
