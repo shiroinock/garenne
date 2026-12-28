@@ -214,11 +214,12 @@ fn no_gap_while_the_screen_is_being_sent() {
     let h = start(real());
     let id = h.spawn(
         "i=0; while [ $i -lt 20000 ]; do echo old-$i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done; \
-         echo ready; read x; seq -f 'new-%.0f-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy' 1 60000; echo finished; exec cat",
+         echo ready; read x; seq -f 'new-%.0f-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy' 1 22000; echo finished; exec cat",
     );
     let (_, mut r) = h.attach(&id, 80, 24);
     read_until(&mut r, "ready");
-    // もう1つの口で開き直し、読まずにおく。そのあいだに 4 MB ほど出させる
+    // もう1つの口で開き直し、読まずにおく。そのあいだに、最近の出力の量(1 MiB)より多い 1.4 MB ほどを出させる。
+    // 追いついたあとの遅れは待たせない作りなので、残りがその量に収まる大きさにする
     let (restored, mut slow) = h.attach(&id, 80, 24);
     assert!(restored);
     input(&mut r, "go\n");
@@ -226,7 +227,7 @@ fn no_gap_while_the_screen_is_being_sent() {
     std::thread::sleep(Duration::from_secs(1));
     let got = String::from_utf8(read_until(&mut slow, "finished")).unwrap();
     let new: Vec<u32> = got.split("new-").skip(1).map(|s| s.split('-').next().unwrap().parse().unwrap()).collect();
-    assert!(new.iter().copied().eq(1..=60000), "抜けか重なりがある({} 行)", new.len());
+    assert!(new.iter().copied().eq(1..=22000), "抜けか重なりがある({} 行)", new.len());
 }
 
 /// 書き出しを頼まれたところで固まっても、待たせるのは1回だけで、何も残らない
