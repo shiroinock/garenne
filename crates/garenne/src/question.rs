@@ -69,6 +69,7 @@ impl Question {
             human: true,
             direct: false,
             desk: false,
+            stuck: false,
         }
     }
 

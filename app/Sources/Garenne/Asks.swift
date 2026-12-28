@@ -6,7 +6,7 @@ import SwiftUI
 
 extension Ask: Identifiable {
     /// 人が決めることか(そうでなければ、リードか窓口が決めてよい)
-    var onlyHuman: Bool { human ?? false }
+    var onlyHuman: Bool { human ?? false || stuck ?? false }
 
     /// 何についての、誰からのものか
     @MainActor func source(_ model: SessionsModel) -> String {

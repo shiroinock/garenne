@@ -35,7 +35,10 @@ pub(super) fn is_question(ask: &str) -> bool {
 pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
     let ok = || Response { ok: true, ..Default::default() };
     match op {
-        Op::Asks => Ok(Response { asks: Some(asks(core).await?), ..ok() }),
+        Op::Asks => {
+            let (shown, quiet) = asks(core).await?;
+            Ok(Response { asks: Some(shown), quiet: Some(quiet), ..ok() })
+        }
         Op::Ask { question, background, choices, ticket } => {
             let me = need_from(&from, "人に聞くの")?;
             let me2 = me.clone();

@@ -212,7 +212,13 @@ pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
     );
     p.push_str(
         "\n人に決めてもらうことがあれば、`garenne ask <聞くこと> --choice <選べること> --choice <…> --background <背景と自分の見立て>` で\
-         聞く。人の画面に出て、答えは知らせで届く。人が口で答えたら、その言葉を `--human` に添えて `garenne answer` で記録する。\n",
+         聞く。人の画面に出て、答えは知らせで届く。人が口で答えたら、その言葉を `--human` に添えて `garenne answer` で記録する。\
+         答えなくても進めることや、答えるのに要るもの(確かめの結果・画像・見立て)がそろっていないことは、まだ聞かない。\n",
+    );
+    p.push_str(
+        "\nマージの前などに確かめることがあれば(人が「スクショを見てから」と言ったときも)、先に `garenne task hold add <何を待つか>` で\
+         付けておく。済むまで、本体はこのタスクについて人に聞かない。済んだら `garenne task hold done <番号> --note <確かめた結果>` で、\
+         結果を添えて聞く。\n",
     );
     p.push_str(
         "\n変更を人に見てほしいときは、`garenne request-review <聞くこと>` で頼む(意図・妥当だと考える理由・ほかの案・見てほしいところを\

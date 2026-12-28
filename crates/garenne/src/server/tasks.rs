@@ -171,14 +171,38 @@ pub(super) async fn task_act(
     task_act_as(core, id, act, crate::task::Answering { by: from, ..Default::default() }).await
 }
 
-/// 答えを待っていることを集める(タスクのものを古いタスクから、そのあとにエージェントが聞いたもの)
-pub(super) async fn asks(core: &Arc<Core>) -> Result<Vec<crate::ask::Ask>> {
-    let mut v = with_tasks(core, |t| {
-        Ok(t.all().map(|t| (t.created_ms, t.asks())).filter(|(_, a)| !a.is_empty()).collect::<Vec<_>>())
-    })
-    .await?;
-    v.sort_by_key(|(at, _)| *at);
-    Ok(v.into_iter().flat_map(|(_, a)| a).chain(open_questions(core).await?.iter().map(|q| q.ask())).collect())
+/// 人に出す、答えを待っていること(タスクのものを古いタスクから、そのあとにエージェントが聞いたもの)と、まだ人に
+/// 出していないこと。タスクの質問を人に見せるかは、ここだけで決める
+pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<crate::ask::Quiet>)> {
+    let mut v = with_tasks(core, |t| Ok(t.all().filter(|t| !t.asks().is_empty()).cloned().collect::<Vec<_>>())).await?;
+    v.sort_by_key(|t| t.created_ms);
+    let (mut shown, mut quiet) = (Vec::new(), Vec::new());
+    for t in v {
+        // リードに任せるのは、知らせる先(いなければ窓口)がいるときだけ
+        let mut handled = None;
+        for mut ask in t.asks() {
+            let why = match t.quiet(&ask.id) {
+                Some(why) if why == crate::ask::LEAD => {
+                    if handled.is_none() {
+                        handled = Some(contact(core, &t).await.is_some());
+                    }
+                    handled.unwrap_or_default().then_some(why)
+                }
+                why => why,
+            };
+            match why {
+                Some(why) => quiet.push(crate::ask::Quiet { ask, why }),
+                None => {
+                    let fix = t.flow.as_ref().filter(|f| f.lead_can_fix());
+                    ask.stuck = fix.is_some_and(|f| ask.id == crate::ask::flow_id(&t.id, f.asked));
+                    shown.push(ask);
+                }
+            }
+        }
+    }
+    // エージェントが聞いたものは、聞いた側が今要ると決めて出し、要らなくなれば取り下げる
+    shown.extend(open_questions(core).await?.iter().map(|q| q.ask()));
+    Ok((shown, quiet))
 }
 
 /// 画面に流すタスク:開いているものと、終わったがセッションが一覧(`ids`)に残っているもの(古いものから)
@@ -332,6 +356,18 @@ async fn task_act_as(
         TaskAct::Link { n, .. } => {
             let g = linked.context("PR を聞いていない")?;
             with_tasks(core, move |t| t.link(&id2, n, &g.url, g.state, g.head)).await
+        }
+        TaskAct::Hold { why } => with_tasks(core, move |t| t.hold(&id2, &why, from)).await,
+        TaskAct::HoldDone { n, note } => {
+            let dir = PathBuf::from(&t.worktree);
+            let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"])).await?;
+            // 結果を残すなら、どの中身を確かめたのかが要る(違う commit の質問に、断り書き無しで付かないように)
+            let head = match head {
+                Ok(h) => Some(h),
+                Err(e) if note.is_some() => return Err(e.context("どの commit で確かめたのかを読めない")),
+                Err(_) => None,
+            };
+            with_tasks(core, move |t| t.hold_done(&id2, n, note, head, from)).await
         }
         TaskAct::Drop { n } => with_tasks(core, move |t| t.drop_plan(&id2, n)).await,
         TaskAct::Answer { n, replace_with } => {

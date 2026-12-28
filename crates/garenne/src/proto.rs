@@ -133,6 +133,14 @@ pub enum TaskAct {
     FlowRetry,
     /// ワークフローをやめる(流しているコマンドは止める)
     FlowStop,
+    /// 人に聞く前に待つことを付ける。済むまで、本体がこのタスクについて聞くことを、人に出さない
+    Hold { why: String },
+    /// 待つこと `n` が済んだ。`note` は確かめた結果(マージの質問に添える)
+    HoldDone {
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 impl TaskAct {
@@ -521,6 +529,9 @@ pub struct Response {
     /// Ask・Asks・RequestReview の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<Vec<crate::ask::Ask>>,
+    /// Asks の答え:まだ人に出していないこと
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<Vec<crate::ask::Quiet>>,
     /// Ticket の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tickets: Option<Vec<crate::ticket::Ticket>>,

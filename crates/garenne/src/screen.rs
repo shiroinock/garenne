@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 16;
+pub const REVISION: u32 = 17;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -173,7 +173,7 @@ pub struct Board {
     pub closed_tasks: Vec<TaskRef>,
     /// チケットを書く先に選べるリポジトリ(最近使ったものから)
     pub repos: Vec<String>,
-    /// チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 16 から)
+    /// チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 17 から)
     #[serde(default)]
     pub loose: Vec<LooseTask>,
 }
@@ -218,16 +218,16 @@ pub struct TicketView {
     pub created_ms: u64,
     /// 今の状態になった時刻
     pub moved_ms: u64,
-    /// 担当のタスクが受けたチケットは、これだけ(版 16 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
+    /// 担当のタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
     /// 書いてないものも、このチケットのものと言える
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sole: bool,
-    /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 16 から)
+    /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prs: Vec<PrView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<StepView>,
-    /// 状態を変えた記録(古いものから。版 16 から)
+    /// 状態を変えた記録(古いものから。版 17 から)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<MoveView>,
 }
@@ -521,7 +521,10 @@ impl TaskView {
                 step: f.at.clone(),
                 state,
                 steps: steps(f),
-                waiting: f.waits_on().map(Into::into),
+                waiting: match state {
+                    FlowState::Asking => t.quiet(&crate::ask::flow_id(&t.id, f.asked)),
+                    _ => f.waits_on().map(Into::into),
+                },
                 visit: Some(visit(f)),
             })
         });
