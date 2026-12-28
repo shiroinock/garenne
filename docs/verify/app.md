@@ -37,7 +37,7 @@ scripts/verify.sh app <置き場> asks 16
 | `asks` | 人が決める質問への答え | `SELFTEST answered`。`SELFTEST BAD` が無い(自動入力の候補の窓が出ていない)。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出る |
 | `pictures` | 質問の説明に書かれた画像(その場に並ぶ・押すと横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、窓口から `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
 | `notify` | 答えを待っているときの通知(本物は出さず、出すはずの文を記録に出す)と、押したときに開くところ | `SELFTEST done`。`SELFTEST BAD` が無い。`SELFTEST notify` の行に、背景・コマンド・ID が入っていない。撮ったもので、いちばん下の質問に枠が付いている |
-| `sidebar` | 右のサイドバー(開け閉め・キー・幅・狭い窓・閉じているあいだ) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため) |
+| `sidebar` | 右のサイドバー(開け閉め・キー・幅・狭い窓・閉じているあいだ) | `SELFTEST done`。`SELFTEST BAD` が無い。`1-inbox-area` は、サイドバーのところだけを view で撮ったもので、`1-inbox` の右側と同じ絵になる。先に、下の「チケットと routine を用意する」を流し、`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため) |
 | `zoom` | ワークスペースの一覧のズーム(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-before` と `0-start` がぴったり重なる。`frames` は、動くあいだの描き直しの間 |
 | `zoomback` | 一覧から戻るときのチラつき(ふつうの速さで閉じて、出たコマを全部録る) | `SELFTEST done`。`SELFTEST BAD` が無い。`dip` は広がり終わりに暗くなった量、`left` は重なったあとに残った差。秒は 180。先に、本体の手順の 3 のように、窓口に知らせを送っておく(読まない)。ロック中は流せない |
 | `first-board`・`first-inbox` | 立ち上げてから初めてサイドバーを開くとき(タブごとに2回・ほかのタブのあと・閉じてすぐ) | `SELFTEST done`。`first` の行の `sliding` は滑っているあいだの、`after` は着いたあとの、いちばん長いコマの間。`blocked` は主スレッドが続けてふさがった長さ(ロック中でも出る)。先に、`ticket add` と `notify` でチケットと知らせを40件ほど入れておく。終わりに、骨組みが出る開き方の全コマを、タブごとのフォルダに書き出す |

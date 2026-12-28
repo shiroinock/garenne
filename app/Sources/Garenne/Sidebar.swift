@@ -512,7 +512,10 @@ extension SelfTest {
             key("i", 34, [.command, .shift])
         }
         // 開いてもペインがキーを持ったままで、幅は1度だけ変わる
-        step(4) { check("open", st.isOpen && st.tab == .inbox && !st.hasKeys && resized == 1 && window()?.firstResponder is TerminalNSView); shot("1-inbox") }
+        step(4) { check("open", st.isOpen && st.tab == .inbox && !st.hasKeys && resized == 1 && window()?.firstResponder is TerminalNSView); shot("1-inbox")
+            // サイドバーのところだけ(部品に view を渡すほう)
+            SelfTest.shoot(view: st.area, "\(shots)/1-inbox-area.png")
+        }
         step(4.6) { key("t", 17, [.command, .shift]) }
         step(5.2) { check("tab", st.tab == .board && resized == 1); shot("2-board") }
         step(5.8) { st.open(.waiting) }

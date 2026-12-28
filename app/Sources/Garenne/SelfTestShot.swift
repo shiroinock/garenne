@@ -48,7 +48,17 @@ extension SelfTest {
     /// `wait` を false にする
     static func shoot(_ w: NSWindow?, _ path: String, behind: [NSWindow] = [], wait: Bool = true) {
         guard let w else { return log("SELFTEST BAD shot \(name(path)) 窓が出ていない") }
-        let shot = WindowShot(w, behind: behind), done = DispatchSemaphore(value: 0)
+        shoot(WindowShot(w, behind: behind), path, wait: wait)
+    }
+
+    /// view のところだけを `path` に撮る
+    static func shoot(view: NSView?, _ path: String) {
+        guard let shot = view.flatMap(WindowShot.init) else { return log("SELFTEST BAD shot \(name(path)) 窓に出ていない") }
+        shoot(shot, path, wait: true)
+    }
+
+    private static func shoot(_ shot: WindowShot, _ path: String, wait: Bool) {
+        let done = DispatchSemaphore(value: 0)
         taking.withLock { $0.count += 1 }
         Task.detached(priority: .userInitiated) {
             await save(shot, path)
