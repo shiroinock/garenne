@@ -188,7 +188,8 @@ pub(super) fn clean_head(dir: &Path) -> Result<std::result::Result<String, Strin
         return Ok(Err("どのブランチにもいない(detached HEAD)".into()));
     }
     // 人の設定(status.showUntrackedFiles)に左右されずに、新しいファイルも見る
-    let dirty = crate::worktree::git(dir, &["status", "--porcelain", "--untracked-files=all"])?;
+    // 見張りからも見るので、作業中の git とぶつからないよう、index のロックを取らない
+    let dirty = crate::worktree::git(dir, &["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"])?;
     if !dirty.is_empty() {
         let mut lines: Vec<&str> = dirty.lines().take(20).collect();
         if dirty.lines().count() > lines.len() {
