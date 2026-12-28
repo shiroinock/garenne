@@ -349,6 +349,10 @@ struct NoticeBody: View {
     /// たたんでいるときの行数
     var lines = 6
     @State private var made: AttributedString?
+    /// 本文の画像(読めたものがあるときだけ)。たたんでいるあいだは出さない
+    @State private var pictured: PicturedText?
+    /// 画像を読み終えた
+    @State private var looked = false
 
     var body: some View {
         let shown = Text(made ?? AttributedString(text))
@@ -356,15 +360,29 @@ struct NoticeBody: View {
             // 選べる文字は、押すと行数の限りを無視して全部を描き、下のボタンに重なる。たたんでいるあいだは選べないようにする
             if let expand {
                 shown.lineLimit(lines).contentShape(Rectangle()).onTapGesture(perform: expand).help("押すと全部を出す")
+            } else if let pictured {
+                PicturedBody(text: pictured, cwd: cwd)
             } else {
                 shown.textSelection(.enabled)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear { if made == nil { made = NoticeText.make(text, cwd: cwd) } }
+        .onAppear {
+            if made == nil { made = NoticeText.make(text, cwd: cwd) }
+            if expand == nil, pictured == nil { pictured = PicturedText.draft(text) }
+        }
         // サイドバーが滑り込む動きに乗せない(前の文と重なって見えるので)
         .animation(nil, value: made)
+        .task(id: expand == nil) {
+            guard expand == nil, !looked else { return }
+            if pictured == nil { pictured = PicturedText.draft(text) }
+            let t = text
+            let got = await Task.detached(priority: .userInitiated) { PicturedText.make(t) }.value
+            await SidebarState.shared.rest()
+            if Task.isCancelled { return }
+            (pictured, looked) = (got, true)
+        }
     }
 }
 
@@ -374,7 +392,8 @@ enum NoticeText {
     /// ファイルのリンクの scheme(この画面の中だけで使う)
     private static let scheme = "garenne-file"
 
-    static func make(_ body: String, cwd: String? = nil, links: Bool = true) -> AttributedString {
+    /// `names` は、場所の代わりに見せる名前(画像を並べて出したもの)
+    static func make(_ body: String, cwd: String? = nil, links: Bool = true, names: [String: String] = [:]) -> AttributedString {
         var out = AttributedString()
         var code = false
         for (i, raw) in body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
@@ -403,7 +422,7 @@ enum NoticeText {
             if heading { a.font = .body.bold() }
             out += a
         }
-        if links { link(&out, cwd: cwd) }
+        if links { link(&out, cwd: cwd, names: names) }
         return out
     }
 
@@ -454,8 +473,9 @@ enum NoticeText {
         }
     }
 
-    private static func link(_ a: inout AttributedString, cwd: String?) {
-        for (r, t) in found(String(a.characters)) {
+    private static func link(_ a: inout AttributedString, cwd: String?, names: [String: String]) {
+        // 名前に替えると後ろがずれるので、後ろから
+        for (r, t) in found(String(a.characters)).reversed() {
             guard let range = Range(r, in: a) else { continue }
             if t.hasPrefix("http") {
                 a[range].link = WebLink.url(t)
@@ -466,8 +486,16 @@ enum NoticeText {
                 c.path = "/"
                 c.queryItems = [URLQueryItem(name: "p", value: t), URLQueryItem(name: "in", value: cwd)]
                 a[range].link = c.url
+                // 打つためのコマンドの中の場所は、書いてあるまま残す(場所だけを ` で囲んだものは替える)
+                if let name = names[t], !inCommand(a, range) { a.characters.replaceSubrange(range, with: name) }
             }
         }
+    }
+
+    /// コード(` か ```)の中で、ほかの文字と並んでいるか
+    private static func inCommand(_ a: AttributedString, _ r: Range<AttributedString.Index>) -> Bool {
+        guard let run = a.runs[\.font].first(where: { $0.1.contains(r.lowerBound) }), run.0 == .body.monospaced() else { return false }
+        return run.1 != r
     }
 
     /// リンクを開く。ターミナルのリンクと同じく、ファイルはビューワーで、URL は既定のアプリで

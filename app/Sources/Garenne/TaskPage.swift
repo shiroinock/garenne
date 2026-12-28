@@ -520,17 +520,9 @@ private struct ShotTile: View {
         .help("\(shot.name) をビューワーで開く")
         .task(id: shot.id) {
             guard image == nil, let p = try? await TaskPageState.shared.path(shot.source) else { return failed = image == nil }
-            image = await Task.detached(priority: .utility) { Self.thumbnail(p) }.value
+            image = await Task.detached(priority: .utility) { Picture.thumbnail(p) }.value
             failed = image == nil
         }
-    }
-
-    nonisolated private static func thumbnail(_ path: String) -> CGImage? {
-        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(src, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true, kCGImageSourceThumbnailMaxPixelSize: 480,
-        ] as CFDictionary)
     }
 }
 
