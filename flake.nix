@@ -38,6 +38,7 @@
             version = "0.1.0";
             strictDeps = true;
             buildInputs = [ (libghostty-vt pkgs) ];
+            LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
           };
         in
         {
@@ -183,6 +184,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           buildInputs = [ (libghostty-vt pkgs) ];
+          LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
           packages = [
             pkgs.cargo
             pkgs.rustc
