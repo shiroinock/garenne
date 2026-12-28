@@ -30,7 +30,7 @@ mkdir -p "$root/app/build/roots"
 gcroot="$root/app/build/roots/$(printf '%s' "$dest" | shasum -a 256 | cut -c1-16)"
 # 包み終えるまでのあいだ(swift build に時間がかかる)も store から消されないように、まず仮の GC root を置く
 store="$(cd "$root" && nix build .#garenne -o "$gcroot.new" --print-out-paths)"
-for p in garenne garenne-pty; do
+for p in garenne garenne-pty garenne-vt; do
   if [ ! -x "$store/bin/$p" ]; then
     echo "$store/bin/$p が無い" >&2
     exit 1
