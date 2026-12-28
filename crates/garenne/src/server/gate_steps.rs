@@ -66,6 +66,8 @@ enum Opened {
         url: String,
         merged: bool,
         note: String,
+        /// PR を作るのに、題と本文を使った予定
+        plan: Option<u32>,
     },
     /// リポジトリに push してよいかを聞く(リポジトリと、わけ)
     Ask(String, String),
@@ -80,7 +82,9 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     let Place { at, branch, base } = place(dir)?;
     let have = current(github::prs_of(dir, &at, &branch)?, head)?;
     if let Some(p) = have.as_ref().filter(|p| p.state == "MERGED") {
-        return Ok(Opened::Done { url: p.url.clone(), merged: true, note: "もうマージされていた".into() });
+        return Ok(Opened::Done {
+            url: p.url.clone(), merged: true, note: "もうマージされていた".into(), plan: None
+        });
     }
     if let Some(p) = have.as_ref().filter(|p| p.base_ref_name != base) {
         bail!("PR {} の向き先が、既定ブランチ {base} でない", p.url);
@@ -89,12 +93,12 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     let text = match &have {
         Some(_) => None,
         None => {
-            let plan = t.prs.iter().find(|p| p.state == PrState::NotCreated);
+            let plan = t.next_pr();
             let plan = plan.context("出す予定の PR が無い。`garenne task pr plan <題> --body-file <本文>` で足す")?;
             let body = plan.body.clone().with_context(|| {
                 format!("PR {} の本文が無い。`garenne task pr write {} --body-file <本文>` で書く", plan.n, plan.n)
             })?;
-            Some((plan.title.clone(), body))
+            Some((plan.n, plan.title.clone(), body))
         }
     };
     if !f.consented(Consent::Push, &at.to_string()) {
@@ -107,16 +111,18 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
         return Ok(Opened::Stopped);
     }
     github::push(dir, head, &branch)?;
-    let Some((title, body)) = text else {
+    let Some((n, title, body)) = text else {
         let url = have.map(|p| p.url).unwrap_or_default();
-        return Ok(Opened::Done { note: format!("もうある PR に push した: {url}"), url, merged: false });
+        return Ok(Opened::Done {
+            note: format!("もうある PR に push した: {url}"), url, merged: false, plan: None
+        });
     };
     if !going() {
         return Ok(Opened::Stopped);
     }
     let made = github::create(dir, &at, &branch, &base, &title, crate::private_file(&body)?.path());
     let url = made?;
-    Ok(Opened::Done { note: format!("PR を作った: {url}"), url, merged: false })
+    Ok(Opened::Done { note: format!("PR を作った: {url}"), url, merged: false, plan: Some(n) })
 }
 
 pub(super) async fn open_pr_step(s: &StepCtx<'_>) -> Result<bool> {
@@ -124,8 +130,8 @@ pub(super) async fn open_pr_step(s: &StepCtx<'_>) -> Result<bool> {
     let (core, t, h) = (s.core.clone(), s.t.clone(), head.clone());
     let going = move |c: &Arc<Core>, id: &str| running(c.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(id), n);
     let got = blocking(move || open_pr(&t, &h, &|| going(&core, &t.id))).await;
-    let (url, merged, note) = match got {
-        Ok(Opened::Done { url, merged, note }) => (url, merged, note),
+    let (url, merged, note, plan) = match got {
+        Ok(Opened::Done { url, merged, note, plan }) => (url, merged, note, plan),
         Ok(Opened::Ask(at, why)) => return s.need(n, Consent::Push, at, why).await,
         Ok(Opened::Stopped) => return Ok(true),
         Err(e) => return s.void(n, "で、PR を出せなかった", format!("{e:#}"), None, None).await,
@@ -134,7 +140,7 @@ pub(super) async fn open_pr_step(s: &StepCtx<'_>) -> Result<bool> {
     let id = s.t.id.clone();
     let state = if merged { PrState::Merged } else { PrState::Open };
     with_tasks(s.core, move |t| {
-        link(t, &id, &url, state, Some(head))?;
+        link(t, &id, &url, state, Some(head), plan)?;
         t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::Opened { url })))?;
         t.flow(&id, |t| {
             Ok(t.flow
@@ -265,24 +271,33 @@ async fn found(s: &StepCtx<'_>, n: u32, l: &Looked) -> Result<()> {
     let (id, url, head) = (s.t.id.clone(), l.url.clone(), l.head.clone());
     let state = if l.verdict == Verdict::Merged { PrState::Merged } else { PrState::Open };
     with_tasks(s.core, move |t| {
-        link(t, &id, &url, state, head)?;
+        link(t, &id, &url, state, head, None)?;
         t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::Opened { url })))
     })
     .await
     .map(drop)
 }
 
-/// PR を、出す予定に結び付ける(もう結び付けてあれば、そのまま。予定が無ければ足す)
-fn link(t: &mut crate::task::Tasks, id: &str, url: &str, state: PrState, head: Option<String>) -> Result<()> {
+/// PR を、出す予定に結び付ける(もう結び付けてあれば、そのまま。予定が無ければ足す)。`made` は、題と本文を使った予定
+/// (作っているあいだに足された予定に、取り違えて付けないように)
+fn link(
+    t: &mut crate::task::Tasks,
+    id: &str,
+    url: &str,
+    state: PrState,
+    head: Option<String>,
+    made: Option<u32>,
+) -> Result<()> {
     let rec = t.get(id).context("タスクが無い")?;
     if rec.closed || rec.prs.iter().any(|p| p.url.as_deref() == Some(url)) {
         return Ok(());
     }
-    let plan = match rec.prs.iter().find(|p| p.state == PrState::NotCreated).map(|p| p.n) {
+    let made = made.filter(|n| rec.prs.iter().any(|p| p.n == *n && p.state == PrState::NotCreated));
+    let plan = match made.or_else(|| rec.next_pr().map(|p| p.n)) {
         Some(n) => n,
         None => {
-            let title = rec.title.clone();
-            t.plan(id, &title)?.prs.last().context("足した予定が無い")?.n
+            let (title, ticket) = (rec.title.clone(), rec.flow.as_ref().and_then(|f| f.ticket.clone()));
+            t.plan(id, &title, ticket)?.prs.last().context("足した予定が無い")?.n
         }
     };
     t.link(id, plan, url, state, head).map(drop)

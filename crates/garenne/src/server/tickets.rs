@@ -18,6 +18,60 @@ pub(super) async fn ready_ids(core: &Arc<Core>) -> Result<Vec<String>> {
     with_tickets(core, |t| Ok(t.ready().iter().map(|t| t.id.clone()).collect())).await
 }
 
+/// タスク `task` の PR・ワークフロー・質問・報告が、どのチケットのものか。指したものがあれば確かめて使い、無ければ、担当している
+/// チケットが1枚のときだけ付ける。2枚以上なら付けずに(時刻などから推し量ると間違えるので)、付け方を返す
+pub(super) async fn link_ticket(
+    core: &Arc<Core>,
+    task: Option<&str>,
+    wanted: Option<String>,
+) -> Result<(Option<String>, Option<String>)> {
+    let Some(task) = task.map(str::to_string) else {
+        if wanted.is_some() {
+            bail!("チケットを指せるのは、タスクの中だけ");
+        }
+        return Ok((None, None));
+    };
+    with_tickets(core, move |ts| {
+        if let Some(id) = wanted {
+            // 渡されたことのあるもの(済んだあとに報告することもある)
+            let given = |m: &Move| m.assignee.as_ref().is_some_and(|a| a.task == task);
+            if !ts.get(&id)?.moves.iter().any(given) {
+                bail!("チケット {id} は、タスク {task} に渡されていない");
+            }
+            return Ok((Some(id), None));
+        }
+        let held = ts.held(&task);
+        Ok(match held[..] {
+            [] => (None, None),
+            [t] => (Some(t.id.clone()), None),
+            _ => {
+                let all: Vec<_> = held.iter().map(|t| format!("{}「{}」", t.id, t.title)).collect();
+                let hint = format!(
+                    "担当しているチケットが {} 枚あるので、どれのものかを記録していない。次からは --ticket で指す: {}",
+                    held.len(),
+                    all.join("・")
+                );
+                (None, Some(hint))
+            }
+        })
+    })
+    .await
+}
+
+/// 知らせが、どのチケットのことか(送り手のタスクから)
+pub(super) async fn link_notice(
+    core: &Arc<Core>,
+    from: &Option<String>,
+    kind: crate::proto::Kind,
+    wanted: Option<String>,
+) -> Result<(Option<String>, Option<String>)> {
+    let from = from.clone();
+    let task = with_tasks(core, move |t| Ok(from.and_then(|me| t.of_session(&me)).map(|t| t.id.clone()))).await?;
+    let (ticket, hint) = link_ticket(core, task.as_deref(), wanted).await?;
+    // ただの知らせには、付け方までは言わない
+    Ok((ticket, hint.filter(|_| kind.needs_session())))
+}
+
 /// `screen` は、画面からの頼みか(人の頼みとして記録に印を残す)
 pub(super) async fn ticket_op(
     core: &Arc<Core>,
@@ -187,7 +241,8 @@ async fn change(
             m.assignee = Some(to);
             let t = shift(core, &id, m).await?;
             let body = format!(
-                "{}\n今の仕事の切りがよいところで始める。PR を出すなら `garenne task pr plan` で予定に足す。",
+                "{}\n今の仕事の切りがよいところで始める。PR を出すなら `garenne task pr plan` で予定に足す。ほかのチケットも担当しているあいだは、\
+                 PR の予定・ワークフロー・質問・報告に `--ticket {id}` を付ける。",
                 brief(&t, &why)
             );
             if let Err(e) = send_as(core, &from, &lead, body).await {

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 14;
+pub const REVISION: u32 = 15;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -155,7 +155,7 @@ pub struct Reply {
     pub board: Option<Board>,
     /// task の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task: Option<crate::page::TaskPage>,
+    pub task: Option<Box<crate::page::TaskPage>>,
     /// task_file の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -533,7 +533,11 @@ mod tests {
             [[step]]\nid = \"test\"\nkind = \"script\"\nrun = [\"make\"]\non_fail = \"impl\"\n\
             [[step]]\nid = \"last\"\nkind = \"script\"\nrun = [\"true\"]\non_fail = \"impl\"\n";
         let mut flow: Option<Flow> = None;
-        apply(&mut flow, 1, FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into() });
+        apply(
+            &mut flow,
+            1,
+            FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into(), ticket: None },
+        );
         let seen = |f: &Option<Flow>| {
             let f = f.as_ref().unwrap();
             (super::steps(f).iter().map(|s| s.state).collect::<Vec<StepState>>(), super::visit(f))

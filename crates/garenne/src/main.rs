@@ -35,6 +35,9 @@ enum Cmd {
         up: bool,
         #[arg(long, value_enum, default_value = "info")]
         kind: Kind,
+        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
+        #[arg(long, value_name = "ID")]
+        ticket: Option<String>,
         body: Vec<String>,
     },
     /// 自分(GARENNE_SESSION_ID)宛ての済んでいない知らせを読み、読んだところまでを済んだとする
@@ -186,8 +189,11 @@ enum Cmd {
         /// 決めるのに要る背景(何が起きたか・それぞれの良し悪し・自分の見立て)。`-` なら標準入力から読む
         #[arg(long)]
         background: Option<String>,
+        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
+        #[arg(long, value_name = "ID")]
+        ticket: Option<String>,
         /// 聞いたことを取り下げる(もう要らなくなった)
-        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "choices", "background"])]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "choices", "background", "ticket"])]
         withdraw: Option<String>,
     },
     /// 変更を人に見てもらう(タスクのリードから)。決まった形にそろえて、人の画面に出す。答えは知らせで届く
@@ -213,6 +219,9 @@ enum Cmd {
         /// 出さずに、そろっているかを確かめて中身を出す(Markdown。PR の本文に使える)
         #[arg(long)]
         print: bool,
+        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
+        #[arg(long, value_name = "ID")]
+        ticket: Option<String>,
     },
     /// 聞かれたことに答える(`garenne asks` に出る ID と、選ぶもの)
     Answer {
@@ -463,6 +472,9 @@ enum FlowCmd {
     /// ワークフローを始める(名前は `garenne workflow list` で見る)
     Start {
         workflow: String,
+        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
+        #[arg(long, value_name = "ID")]
+        ticket: Option<String>,
         /// タスクの ID(既定は GARENNE_TASK_ID)
         #[arg(long)]
         task: Option<String>,
@@ -561,6 +573,9 @@ enum PrCmd {
         /// PR の本文のファイル(ワークフローの、PR を出す段が使う)
         #[arg(long)]
         body_file: Option<std::path::PathBuf>,
+        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
+        #[arg(long, value_name = "ID")]
+        ticket: Option<String>,
         /// タスクの ID(既定は GARENNE_TASK_ID)
         #[arg(long)]
         task: Option<String>,
@@ -1180,7 +1195,7 @@ async fn run() -> Result<()> {
             println!("{}", res.screen.context("本体が画面用の口の場所を返さなかった")?);
             Ok(())
         }
-        Cmd::Notify { to, to_role, up, kind, body } => {
+        Cmd::Notify { to, to_role, up, kind, ticket, body } => {
             if body.is_empty() && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
                 bail!("本文が無い(引数か標準入力で渡す)");
             }
@@ -1200,13 +1215,15 @@ async fn run() -> Result<()> {
             if body.len() > MAX_BODY {
                 bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
             }
+            let wanted = ticket.clone();
             let op = match (to, to_role) {
-                (Some(to), _) => Op::Notify { to, kind, body, answer: None },
-                (None, Some(role)) => Op::NotifyRole { role, kind, body },
-                (None, None) if up => Op::NotifyUp { kind, body },
+                (Some(to), _) => Op::Notify { to, kind, body, answer: None, ticket },
+                (None, Some(role)) => Op::NotifyRole { role, kind, body, ticket },
+                (None, None) if up => Op::NotifyUp { kind, body, ticket },
                 (None, None) => unreachable!(),
             };
             let (res, _) = client::request(&sock, op).await?;
+            print_link(&res, wanted.as_deref());
             // 役で宛てたとき・上に送ったときは、どのセッションに置いたかを出す
             if let Some(id) = res.session {
                 println!("{id}");
@@ -1387,7 +1404,7 @@ async fn run() -> Result<()> {
             client::request(&sock, Op::Withdraw { ask }).await?;
             Ok(())
         }
-        Cmd::Ask { question, choices, background, .. } => {
+        Cmd::Ask { question, choices, background, ticket, .. } => {
             let background = match background.as_deref() {
                 Some("-") => {
                     let mut raw = Vec::new();
@@ -1399,8 +1416,10 @@ async fn run() -> Result<()> {
                 }
                 _ => background,
             };
-            let op = Op::Ask { question: question.unwrap_or_default(), background, choices };
+            let wanted = ticket.clone();
+            let op = Op::Ask { question: question.unwrap_or_default(), background, choices, ticket };
             let (res, _) = client::request(&sock, op).await?;
+            print_link(&res, wanted.as_deref());
             let a = res.asks.and_then(|mut v| v.pop()).context("本体が聞いたことを返さなかった")?;
             println!("{}", a.id);
             let how = if res.role == Some(garenne::session::Role::Desk) {
@@ -1414,11 +1433,14 @@ async fn run() -> Result<()> {
             );
             Ok(())
         }
-        Cmd::RequestReview { question, intent, why, instead, look, print } => {
+        Cmd::RequestReview { question, intent, why, instead, look, print, ticket } => {
             // clap が2つずつに決めている
             let pairs = |v: Vec<String>| v.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect();
             let draft = garenne::request::Draft { question, intent, why, instead: pairs(instead), look: pairs(look) };
-            let (res, _) = client::request(&sock, Op::RequestReview { draft, print }).await?;
+            // 形を見るだけのときは、記録しない
+            let wanted = ticket.clone().filter(|_| !print);
+            let (res, _) = client::request(&sock, Op::RequestReview { draft, print, ticket }).await?;
+            print_link(&res, wanted.as_deref());
             if let Some(t) = res.text {
                 print!("{}", visible(&t));
                 return Ok(());
@@ -1611,13 +1633,13 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 |p: &std::path::Path| std::fs::read_to_string(p).with_context(|| format!("{} を読めない", p.display()));
             let mut body = None;
             let (id, act) = match cmd {
-                PrCmd::Plan { title, body_file, task } => {
+                PrCmd::Plan { title, body_file, ticket, task } => {
                     body = body_file.as_deref().map(read).transpose()?;
                     // 本文の無い予定だけが残らないように、足す前に見る
                     if body.as_ref().is_some_and(|b| b.trim().is_empty()) {
                         bail!("PR の本文が空");
                     }
-                    (task, TaskAct::Plan { title })
+                    (task, TaskAct::Plan { title, ticket })
                 }
                 PrCmd::Write { n, body_file, title, task } => {
                     (task, TaskAct::WritePr { n, title, body: read(&body_file)? })
@@ -1644,10 +1666,10 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Flow { cmd } => {
             use garenne::proto::TaskAct;
             let (id, act) = match cmd {
-                FlowCmd::Start { workflow, task } => {
+                FlowCmd::Start { workflow, ticket, task } => {
                     use garenne::workflow::{load_text, user_dir};
                     let (def, _) = load_text(user_dir().as_deref(), &workflow)?;
-                    (task, TaskAct::FlowStart { name: workflow, def })
+                    (task, TaskAct::FlowStart { name: workflow, def, ticket })
                 }
                 FlowCmd::Done { n, task } => (task, TaskAct::FlowDone { run: n }),
                 FlowCmd::Judge { n, accept, reject, task } => {
@@ -1770,8 +1792,27 @@ async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
     }
 }
 
+/// どのチケットのものかを付けられなかったことを出す。`wanted` は、指したチケット(前の版の本体は、読み飛ばして成功を返す)
+fn print_link(res: &garenne::proto::Response, wanted: Option<&str>) {
+    if let Some(id) = wanted.filter(|_| res.ticket.is_none()) {
+        eprintln!(
+            "garenne: 頼んだことは済んだが、チケット {} のものだとは記録されていない(動いている本体が前の版)。本体を新しくしてから頼んだものに付く",
+            visible(id)
+        );
+    }
+    if let Some(h) = &res.hint {
+        eprintln!("garenne: {}", visible(h));
+    }
+}
+
 async fn task_act(sock: &std::path::Path, id: String, act: garenne::proto::TaskAct) -> Result<garenne::task::TaskRec> {
+    use garenne::proto::TaskAct;
+    let wanted = match &act {
+        TaskAct::Plan { ticket, .. } | TaskAct::FlowStart { ticket, .. } => ticket.clone(),
+        _ => None,
+    };
     let (res, _) = client::request(sock, Op::TaskAct { id, act }).await?;
+    print_link(&res, wanted.as_deref());
     res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")
 }
 
@@ -1913,8 +1954,9 @@ fn print_prs(t: &garenne::task::TaskRec) {
             PrState::Cancelled => "取りやめ",
         };
         let rep = p.replaces.map(|r| format!("(PR {r} の置き換え)")).unwrap_or_default();
+        let of = p.ticket.as_ref().map(|t| format!("(チケット {t})")).unwrap_or_default();
         println!(
-            "  {}\t{state}\t{}\t{}{rep}",
+            "  {}\t{state}\t{}\t{}{rep}{of}",
             p.n,
             p.url.as_deref().map(visible).unwrap_or("-".into()),
             visible(&p.title)

@@ -352,3 +352,86 @@ fn ready_tickets_wake_the_desk_without_nagging() {
         ]
     );
 }
+
+#[test]
+fn work_is_linked_to_its_ticket() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
+    let (a, b, c) = (add("Alpha"), add("Beta"), add("Gamma"));
+    let task = ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    let me = Some(lead.as_str());
+    let run = |args: &[&str]| {
+        let o = l.cli_as(me, args);
+        ok(&o);
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let ask = |more: &[&str]| run(&[&["ask", "どちら", "--choice", "あ", "--choice", "い"], more].concat());
+    let tickets = |v: &Value| v.as_array().unwrap().iter().map(|x| x["ticket"].clone()).collect::<Vec<_>>();
+    let asks = || tickets(&serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap());
+
+    // 担当しているものが1枚なら、書かなくても付く
+    assert!(!run(&["task", "pr", "plan", "一", "--task", &task]).contains("--ticket"));
+    ask(&[]);
+    run(&["notify", "--up", "--kind", "report", "済んだ"]);
+    assert_eq!(tickets(&task_json(&l, &task)["prs"]), [a.as_str()]);
+    assert_eq!(asks(), [a.as_str()]);
+
+    // 2枚になったら、推し量らずに付け方を出す。指せば付く
+    ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
+    assert!(run(&["task", "pr", "plan", "二", "--task", &task]).contains("--ticket"));
+    run(&["task", "pr", "plan", "三", "--task", &task, "--ticket", &b]);
+    assert!(ask(&[]).contains("--ticket"));
+    ask(&["--ticket", &b]);
+    assert!(run(&["notify", "--up", "--kind", "report", "どちらか"]).contains("--ticket"));
+    assert!(!run(&["notify", "--up", "メモ"]).contains("--ticket"));
+    // 付いたものには、記録されていないとは言わない
+    let quiet = run(&["notify", "--up", "--kind", "report", "--ticket", &b, "Beta のこと"]);
+    assert!(quiet.is_empty(), "{quiet}");
+    let none = Value::Null;
+    assert_eq!(tickets(&task_json(&l, &task)["prs"]), [a.as_str().into(), none.clone(), b.as_str().into()]);
+    assert_eq!(asks(), [a.as_str().into(), none.clone(), b.as_str().into()]);
+    let sent: Vec<_> = unread(&l, &desk).into_iter().filter(|n| n["kind"] == "report").collect();
+    assert_eq!(tickets(&sent.into()), [a.as_str().into(), none.clone(), b.as_str().into()]);
+
+    // このタスクに渡していないもの・タスクの外からは断る。済んだものは指せる
+    refused(l.cli_as(me, &["task", "pr", "plan", "四", "--task", &task, "--ticket", &c]), "渡されていない");
+    refused(l.cli_as(Some(&desk), &["notify", "--to", &lead, "--ticket", &a, "x"]), "タスクの中だけ");
+    run(&["ticket", "done", &a]);
+    run(&["notify", "--up", "--kind", "report", "--ticket", &a, "済んだあとの報告"]);
+
+    // 画面にも出る
+    let r = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "task", "task": task}));
+    assert_eq!(tickets(&r["task"]["prs"]), [a.as_str().into(), none.clone(), b.as_str().into()]);
+    assert_eq!(tickets(&r["task"]["reports"]), [a.as_str().into(), b.as_str().into(), none, a.as_str().into()]);
+}
+
+/// 前の版の本体は `--ticket` を読み飛ばして成功を返すので、記録されていないことを CLI が知らせる
+#[test]
+fn an_older_core_that_drops_the_ticket_is_told() {
+    let mut l = Launcher::new();
+    l.crash();
+    let sock = l.core.sock();
+    let _ = std::fs::remove_file(&sock);
+    let old = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Write};
+        for s in old.incoming() {
+            // 起動を待つ側などが、つないですぐ切ることもある
+            let mut s = s.unwrap();
+            let _ = std::io::BufReader::new(s.try_clone().unwrap()).read_line(&mut String::new());
+            let _ = s.write_all(b"{\"ok\":true}\n");
+        }
+    });
+    let told = |args: &[&str]| {
+        let o = l.cli(&[&["notify", "--up"], args].concat());
+        ok(&o);
+        String::from_utf8_lossy(&o.stderr).contains("記録されていない")
+    };
+    assert!(told(&["--ticket", "tk-abcdef", "x"]));
+    assert!(!told(&["x"]));
+}
