@@ -7,6 +7,7 @@
 
 pub mod client;
 pub mod proto;
+mod screen;
 pub mod server;
 
 use std::path::{Path, PathBuf};

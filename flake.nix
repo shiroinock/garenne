@@ -4,12 +4,18 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   # 部品(依存の crate)のビルドを、自分のコードと分けて使い回すため
   inputs.crane.url = "github:ipetkov/crane";
+  # 端末の解析器(libghostty-vt)。画面(scripts/ghosttykit.sh)と同じ版(v1.4.0)にそろえる
+  inputs.ghostty = {
+    url = "github:ghostty-org/ghostty/83fb95624b0439ee660c2679b43b38c8b63769cd";
+    flake = false;
+  };
 
   outputs =
     {
       self,
       nixpkgs,
       crane,
+      ghostty,
     }:
     let
       systems = [
@@ -17,6 +23,12 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
+      libghostty-vt =
+        pkgs:
+        pkgs.callPackage "${ghostty}/nix/libghostty-vt.nix" {
+          revision = "v1.4.0";
+          optimize = "ReleaseFast";
+        };
       # 部品だけを先にビルドしたもの。Cargo.toml と Cargo.lock が変わらなければ、作り直さない。2つのパッケージで同じものを使う
       rust =
         pkgs:
@@ -25,6 +37,7 @@
           common = {
             version = "0.1.0";
             strictDeps = true;
+            buildInputs = [ (libghostty-vt pkgs) ];
           };
         in
         {
@@ -69,8 +82,8 @@
             # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
             nativeBuildInputs = [ pkgs.makeWrapper ];
             nativeCheckInputs = [ pkgs.git ];
-            cargoExtraArgs = "--locked -p garenne -p garenne-pty";
-            # garenne-pty の試験は、garenne-pty のほうで流す
+            cargoExtraArgs = "--locked -p garenne -p garenne-pty -p garenne-vt";
+            # garenne-pty と garenne-vt の試験は、garenne-pty のほうで流す
             checkPhaseCargoCommand = "cargoWithProfile test --locked -p garenne";
             postInstall = ''
               mkdir -p $out/share/garenne/mods
@@ -103,7 +116,8 @@
                 ./crates
               ];
             };
-            cargoExtraArgs = "--locked -p garenne-pty";
+            # 端末の状態を覚える子(garenne-vt)も、隣に置く
+            cargoExtraArgs = "--locked -p garenne-pty -p garenne-vt";
             meta = {
               description = "garenne の PTY の持ち手";
               mainProgram = "garenne-pty";
@@ -168,6 +182,7 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
+          buildInputs = [ (libghostty-vt pkgs) ];
           packages = [
             pkgs.cargo
             pkgs.rustc

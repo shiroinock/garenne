@@ -23,7 +23,7 @@ enter() {
 
 new() {
   local g path b
-  for b in garenne garenne-pty; do
+  for b in garenne garenne-pty garenne-vt; do
     [ -x "$root/target/debug/$b" ] || die "target/debug/$b が無い。先に nix develop -c cargo build を流す"
   done
   # ソケットの場所の長さに上限があるので、短い場所にする

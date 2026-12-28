@@ -1,6 +1,7 @@
 //! 持ち手:PTY を持ち続け、呼び手からの頼みごとに答える。
 
 use crate::proto::{self, Op, Request, Response, SessionInfo};
+use crate::screen;
 use anyhow::{Context, Result, bail};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::{BTreeMap, VecDeque};
@@ -9,37 +10,43 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 
-/// つなぎ直したときに流し直す、最近の出力の量
-const REPLAY_BYTES: usize = 1 << 20;
+/// 端末の状態を戻せないときに流し直す、最近の出力の量
+pub(crate) const REPLAY_BYTES: usize = 1 << 20;
 use proto::MAX_FRAME;
 /// 呼び手に一度に送る量
-const CHUNK: usize = 64 << 10;
+pub(crate) const CHUNK: usize = 64 << 10;
 
 /// 出力。位置(始めからのバイト数)で持ち、呼び手ごとにどこまで送ったかを位置で追う。
 /// 遅れた呼び手も、最近の出力の範囲にいるうちは抜けなく追いつく
-struct Output {
-    recent: VecDeque<u8>,
+pub(crate) struct Output {
+    pub recent: VecDeque<u8>,
     /// recent の頭の位置
-    start: u64,
+    pub start: u64,
     /// 子が終わり、PTY の出力も読み終えた(または待ちきった)ときの出力の終わりの位置。
     /// 呼び手にはここまで送ったら終了コードを送る(孫が出し続けても、終了コードが届かなくならないように)
-    closed_at: Option<u64>,
+    pub closed_at: Option<u64>,
+    /// garenne-vt に流すものの帳面
+    pub feed: screen::Feed,
 }
 
 impl Output {
-    fn end(&self) -> u64 {
+    pub fn end(&self) -> u64 {
         self.start + self.recent.len() as u64
+    }
+    /// 位置で指した範囲の出力(最近の出力に入っている範囲だけ)
+    pub fn range(&self, from: u64, to: u64) -> Vec<u8> {
+        self.recent.range((from - self.start) as usize..(to - self.start) as usize).copied().collect()
     }
 }
 
-struct Session {
-    id: String,
+pub(crate) struct Session {
+    pub id: String,
     /// ID の数字(並べるときと、引くときに使う)
     num: u64,
     cmd: Vec<String>,
@@ -50,7 +57,13 @@ struct Session {
     /// 待ち行列には上限があり、満ちたら呼び手からの受け取りを待たせる。子が終わったら外す(スレッドも終わる)
     input: Mutex<Option<tokio::sync::mpsc::Sender<Vec<u8>>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    out: Mutex<Output>,
+    pub out: Mutex<Output>,
+    /// out が変わったことを、garenne-vt に流すスレッドと、それを待つ読み取りに知らせる
+    pub wake: Condvar,
+    /// 端末の状態を覚える子(garenne-vt)。固まったときに止めるために持つ
+    pub vt: Mutex<Option<std::process::Child>>,
+    /// つなぎ直しの記録のファイル
+    pub records: std::path::PathBuf,
     /// 出力が増えたか閉じたら、値を変えて呼び手を起こす
     changed: watch::Sender<()>,
     /// 子の終了コード。子の回収と記録は、この鍵の中で一度にする(SIGKILL を送る側も同じ鍵の中で、
@@ -92,6 +105,8 @@ struct State {
     next: u64,
     /// 持ち手のソケット(状態を送る先として、印のあるセッションに渡す)
     sock: std::path::PathBuf,
+    /// 端末の状態を覚えるプログラム(garenne-vt)。無ければ、最近の出力の流し直しだけにする
+    vt: Option<std::path::PathBuf>,
     /// 立てている途中のセッションの印(子は立ったが、まだ sessions に載せていない)
     starting: std::collections::HashSet<String>,
     listing: Listing,
@@ -120,6 +135,15 @@ const WATCH_SETTLE: Duration = Duration::from_millis(20);
 
 /// 持ち手を動かす。同じソケットで別の持ち手が動いていれば断る
 pub async fn serve(path: &Path) -> Result<()> {
+    let vt = screen::find();
+    if vt.is_none() {
+        eprintln!("garenne-pty: garenne-vt を使わない(つなぎ直しでは、最近の出力だけを流し直す)");
+    }
+    serve_with(path, vt).await
+}
+
+/// 端末の状態を覚えるプログラム(garenne-vt)を指して、持ち手を動かす
+pub async fn serve_with(path: &Path, vt: Option<std::path::PathBuf>) -> Result<()> {
     let dir = path.parent().context("ソケットの場所にフォルダが無い")?;
     crate::create_private_dir(dir).with_context(|| format!("{} を作れない", dir.display()))?;
     // 持ち手は1つだけ。確かめ・消す・待つのあいだに別の持ち手が割り込まないよう、鍵を取ってからする
@@ -175,6 +199,7 @@ pub async fn serve(path: &Path) -> Result<()> {
     let state: Shared = Arc::new(Mutex::new(State {
         epoch: base36(epoch * 36u128.pow(6) + noise),
         sock: path.to_path_buf(),
+        vt,
         ..State::default()
     }));
     loop {
@@ -564,6 +589,13 @@ fn start(
     let (input, mut input_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
     let (changed, _) = watch::channel(());
 
+    let (vt, records) = {
+        let st = state.lock().unwrap();
+        let mut p = st.sock.as_os_str().to_owned();
+        p.push(".restore.jsonl");
+        (st.vt.clone(), std::path::PathBuf::from(p))
+    };
+    let feed = screen::Feed::new(vt.is_some(), cols, rows);
     let session = Arc::new(Session {
         id: id.clone(),
         num,
@@ -572,7 +604,10 @@ fn start(
         master: Mutex::new(Some(pair.master)),
         input: Mutex::new(Some(input)),
         killer: Mutex::new(killer),
-        out: Mutex::new(Output { recent: VecDeque::new(), start: 0, closed_at: None }),
+        out: Mutex::new(Output { recent: VecDeque::new(), start: 0, closed_at: None, feed }),
+        wake: Condvar::new(),
+        vt: Mutex::new(None),
+        records,
         changed,
         exit: Mutex::new(None),
         attached: Mutex::new(0),
@@ -598,6 +633,12 @@ fn start(
             }
         }
     });
+
+    // 端末の状態:出力を garenne-vt に流す
+    if let Some(exe) = vt {
+        let session = session.clone();
+        std::thread::spawn(move || screen::feed(&session, &exe));
+    }
 
     // 読み取り:PTY の出力を最近の出力に足す。読み終えたら知らせる
     let (eof_tx, eof_rx) = mpsc::channel::<()>();
@@ -650,6 +691,7 @@ fn start(
             let mut out = session.out.lock().unwrap();
             out.closed_at = Some(out.end());
         }
+        session.wake.notify_all();
         // 入力の口と PTY を閉じる(書き込みのスレッドも終わる)。出力の記録と終了コードは残す
         session.input.lock().unwrap().take();
         session.master.lock().unwrap().take();
@@ -674,6 +716,8 @@ fn push_output(session: &Session, bytes: &[u8]) {
     trim(&mut out);
     drop(out);
     session.changed.send_replace(());
+    session.wake.notify_all();
+    screen::wait_for_room(session);
 }
 
 /// 送られた状態を、最新の状態にする。子が終わったあとに来たものでは変えない
@@ -766,18 +810,32 @@ async fn attach(
     rows: u16,
 ) -> Result<()> {
     // attached は呼ぶ側が数えてある。ここでは、終わるときに減らす
-    let mut changed = s.changed.subscribe();
-    // 最新の状態も渡す(状態は hook がソケットで送るので、流し直しには出てこない)
-    let status = s.status.lock().unwrap().clone();
-    if let Err(e) = reply(&mut wr, Response { id: Some(s.id.clone()), status, ..Response::ok() }).await {
-        *s.attached.lock().unwrap() -= 1;
-        s.listing.changed();
-        return Err(e);
-    }
-    let res = pump(&s, rd, &mut wr, &mut changed, cols, rows).await;
+    let res = attach_counted(&s, rd, &mut wr, cols, rows).await;
     *s.attached.lock().unwrap() -= 1;
     s.listing.changed();
     res
+}
+
+async fn attach_counted(
+    s: &Arc<Session>,
+    rd: BufReader<tokio::net::unix::OwnedReadHalf>,
+    wr: &mut tokio::net::unix::OwnedWriteHalf,
+    cols: u16,
+    rows: u16,
+) -> Result<()> {
+    let mut changed = s.changed.subscribe();
+    // つなぐ側の大きさに合わせてから、端末の状態を書き出す
+    if s.alive() {
+        resize(s, cols, rows);
+    }
+    let begun = std::time::Instant::now();
+    let restored = screen::restore(s).await;
+    screen::record_attach(s, &restored, begun.elapsed());
+    // 最新の状態も渡す(状態は hook がソケットで送るので、流し直しには出てこない)
+    let status = s.status.lock().unwrap().clone();
+    let ok = Response { id: Some(s.id.clone()), status, restored: restored.is_ok(), ..Response::ok() };
+    reply(wr, ok).await?;
+    pump(s, rd, wr, &mut changed, restored.ok()).await
 }
 
 async fn pump(
@@ -785,11 +843,10 @@ async fn pump(
     mut rd: BufReader<tokio::net::unix::OwnedReadHalf>,
     wr: &mut tokio::net::unix::OwnedWriteHalf,
     changed: &mut watch::Receiver<()>,
-    cols: u16,
-    rows: u16,
+    restored: Option<screen::Restored>,
 ) -> Result<()> {
-    if s.alive() {
-        resize(s, cols, rows);
+    // 流し直しだけでは画面が崩れうるので、描き直させる(端末の状態を戻せたら要らない)
+    if restored.is_none() && s.alive() {
         redraw(s);
     }
     // 呼び手からの枠を読む。read_exact は select の中で取り消すと読みかけを失うので、別のタスクで読む
@@ -827,8 +884,19 @@ async fn pump(
     };
     tokio::pin!(input);
 
-    // 最近の出力の頭から送り始める(流し直し)
-    let mut off = s.out.lock().unwrap().start;
+    // 端末の状態を書き出したものを送り、その続きの出力から始める。無ければ、最近の出力の頭から(流し直し)
+    let mut off = restored.as_ref().map_or_else(|| s.out.lock().unwrap().start, |r| r.at);
+    for part in restored.iter().flat_map(|r| r.bytes.chunks(CHUNK)) {
+        let frame = proto::encode_frame(proto::OUT_DATA, part);
+        let sent = tokio::select! {
+            r = wr.write_all(&frame) => r.is_ok(),
+            _ = &mut input => false,
+        };
+        if !sent {
+            input.abort();
+            return Ok(());
+        }
+    }
     loop {
         changed.borrow_and_update();
         let (chunk, gap, closed) = {
@@ -883,6 +951,13 @@ fn resize(s: &Session, cols: u16, rows: u16) {
         return;
     }
     if let Some(m) = s.master.lock().unwrap().as_ref() {
+        // 帳面と PTY を、master の鍵の中で続けて変える(2つの呼び手の大きさが、互い違いに残らないように)
+        {
+            let mut out = s.out.lock().unwrap();
+            let end = out.end();
+            out.feed.resized(end, cols, rows);
+        }
+        s.wake.notify_all();
         let _ = m.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
     }
 }

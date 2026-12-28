@@ -2,7 +2,7 @@
 //!
 //! 呼び手は Unix ソケットにつなぎ、頼みごとを JSON の1行で送る。持ち手は答えを JSON の1行で返す。
 //! `attach` の答えが ok なら、そのあとは同じソケットが端末の入出力になる:
-//! - 持ち手から呼び手へ:枠で、PTY の出力(最初に、最近の出力を流し直す)と、セッションが終わったら終了コードを流す
+//! - 持ち手から呼び手へ:枠で、PTY の出力(最初に、端末の状態を書き出したものか、最近の出力を流す)と、セッションが終わったら終了コードを流す
 //! - 呼び手から持ち手へ:枠で、入力と大きさを流す。呼び手は送る側だけを閉じない(閉じたら、持ち手は
 //!   呼び手が切ったとみなして、出力も止める)
 //!
@@ -26,6 +26,16 @@ pub const OUT_EXIT: u8 = 1;
 pub const FRAME_INPUT: u8 = 0;
 /// 呼び手から持ち手への枠:大きさを変える(中身は cols と rows の u16 をビッグエンディアンで)
 pub const FRAME_RESIZE: u8 = 1;
+
+/// 持ち手と、その子の garenne-vt(端末の解析器)のあいだの口の版。引数で渡し、合わなければ garenne-vt が終わる
+pub const VT_VERSION: u32 = 1;
+/// 持ち手から garenne-vt への枠:PTY の出力。答えは無い
+pub const VT_DATA: u8 = 0;
+/// 持ち手から garenne-vt への枠:大きさが変わった(中身は FRAME_RESIZE と同じ)。答えは無い
+pub const VT_RESIZE: u8 = 1;
+/// 持ち手から garenne-vt への枠:今の状態を書き出す(中身は空)。答えは、書き出したものの長さと、履歴を含めた行数
+/// (どちらも u32 のビッグエンディアン)と、書き出したもの
+pub const VT_RESTORE: u8 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {
@@ -96,14 +106,26 @@ pub struct Response {
     /// この世代に追いついていれば、この頼みの結果が写しに入っている
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<u64>,
+    /// つないだとき:流し直しではなく、端末の状態(履歴・モード・カーソル)を書き出したものを送る。呼び手は、
+    /// 描き直させなくてよい(前の版の持ち手は付けないので、false になる)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored: bool,
 }
 
 impl Response {
     pub fn ok() -> Self {
-        Self { ok: true, error: None, id: None, sessions: None, status: None, generation: None }
+        Self { ok: true, error: None, id: None, sessions: None, status: None, generation: None, restored: false }
     }
     pub fn err(e: impl ToString) -> Self {
-        Self { ok: false, error: Some(e.to_string()), id: None, sessions: None, status: None, generation: None }
+        Self {
+            ok: false,
+            error: Some(e.to_string()),
+            id: None,
+            sessions: None,
+            status: None,
+            generation: None,
+            restored: false,
+        }
     }
 }
 
