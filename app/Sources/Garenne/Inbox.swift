@@ -349,6 +349,8 @@ struct NoticeBody: View {
     @State private var made: AttributedString?
     /// 本文の画像(読めたものがあるときだけ)。たたんでいるあいだは出さない
     @State private var pictured: PicturedText?
+    /// 画像を読み終えた
+    @State private var looked = false
 
     var body: some View {
         let shown = Text(made ?? AttributedString(text))
@@ -364,15 +366,20 @@ struct NoticeBody: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear { if made == nil { made = NoticeText.make(text, cwd: cwd) } }
+        .onAppear {
+            if made == nil { made = NoticeText.make(text, cwd: cwd) }
+            if expand == nil, pictured == nil { pictured = PicturedText.draft(text) }
+        }
         // サイドバーが滑り込む動きに乗せない(前の文と重なって見えるので)
         .animation(nil, value: made)
         .task(id: expand == nil) {
-            guard expand == nil, pictured == nil, PicturedText.mayHave(text) else { return }
+            guard expand == nil, !looked else { return }
+            if pictured == nil { pictured = PicturedText.draft(text) }
             let t = text
             let got = await Task.detached(priority: .userInitiated) { PicturedText.make(t) }.value
             await SidebarState.shared.rest()
-            pictured = got
+            if Task.isCancelled { return }
+            (pictured, looked) = (got, true)
         }
     }
 }
@@ -477,9 +484,16 @@ enum NoticeText {
                 c.path = "/"
                 c.queryItems = [URLQueryItem(name: "p", value: t), URLQueryItem(name: "in", value: cwd)]
                 a[range].link = c.url
-                if let name = names[t] { a.characters.replaceSubrange(range, with: name) }
+                // 打つためのコマンドの中の場所は、書いてあるまま残す(場所だけを ` で囲んだものは替える)
+                if let name = names[t], !inCommand(a, range) { a.characters.replaceSubrange(range, with: name) }
             }
         }
+    }
+
+    /// コード(` か ```)の中で、ほかの文字と並んでいるか
+    private static func inCommand(_ a: AttributedString, _ r: Range<AttributedString.Index>) -> Bool {
+        guard let run = a.runs[\.font].first(where: { $0.1.contains(r.lowerBound) }), run.0 == .body.monospaced() else { return false }
+        return run.1 != r
     }
 
     /// リンクを開く。ターミナルのリンクと同じく、ファイルはビューワーで、URL は既定のアプリで

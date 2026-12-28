@@ -1,15 +1,18 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // 文に書かれた画像(手元のファイルの場所)を、その場に縮めて並べる。質問の説明・知らせ・報告・看板で使う。押すと、文字の
 // リンクと同じく、横のペインのビューワーで開く。URL の画像は取りに行かない。
 
-/// 読めた画像
+/// 文に書かれた画像
 struct Picture: Identifiable {
+    /// 書いてあった場所(`~` だけを開いたもの)
     let path: String
-    /// 人に見せる名前(同じ名前のものが並ぶときは、フォルダも付ける)
+    /// 人に見せる名前(同じ名前のものが並ぶときは、見分けの付くところまでフォルダも付ける)
     let name: String
-    let thumbnail: CGImage
+    /// まだ読んでいなければ nil(場所だけを取っておく)
+    let thumbnail: CGImage?
     var id: String { path }
 
     /// `side` は、長い辺の画素の数。読めなければ nil(主スレッドの外で呼ぶ)
@@ -33,56 +36,81 @@ struct PicturedText {
     /// 文の中の場所と、代わりに見せる名前
     let names: [String: String]
 
-    private static let kinds: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff"]
     /// 1つの文で読む数
     private static let limit = 40
+    /// 日本語や空白の入った場所(リンクは ASCII の範囲だけを拾うので)。どこまでが場所かは決めきれないので、読めたものだけを使う。
+    /// 重なるものも全部拾えるように、先読みで書く
+    private static let loose = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9/._~@-])(?=((?:~/|/)(?!/)[^\\n`\"「」]+?\\.[A-Za-z]{3,5}(?![A-Za-z0-9])))")
 
-    /// 絶対の場所か `~/` で書かれた画像
-    private static func paths(_ line: String) -> [String] {
-        NoticeText.found(line).map(\.1).filter {
-            ($0.hasPrefix("/") || $0.hasPrefix("~/")) && kinds.contains(($0 as NSString).pathExtension.lowercased())
-        }
+    private static func isImage(_ t: String) -> Bool {
+        (t.hasPrefix("/") || t.hasPrefix("~/")) && UTType(filenameExtension: (t as NSString).pathExtension)?.conforms(to: .image) ?? false
     }
 
-    /// 画像の場所が書いてあるか(ファイルは見ない)
-    static func mayHave(_ body: String) -> Bool { !paths(body).isEmpty }
+    /// 絶対の場所か `~/` で書かれた画像を、書いてある順に。`all` なら、場所かどうかがはっきりしないものも
+    private static func paths(_ text: String, all: Bool) -> [String] {
+        var out = NoticeText.found(text).map { ($0.0.location, $0.1) }
+        if all {
+            let s = text as NSString
+            out += loose.matches(in: text, range: NSRange(location: 0, length: s.length)).map { ($0.range(at: 1).location, s.substring(with: $0.range(at: 1))) }
+        }
+        return out.filter { isImage($0.1) }.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
+    /// 読む前の形。画像の場所だけを取っておき、読めたあとに下の札やボタンがずれないようにする(ファイルは見ない)
+    static func draft(_ body: String) -> PicturedText? {
+        make(body, all: false, read: Dictionary(paths(body, all: false).prefix(limit).map { ($0, (real: $0, image: nil)) }, uniquingKeysWith: { a, _ in a }))
+    }
 
     /// 読める画像が無ければ nil(ファイルを読むので、主スレッドの外で呼ぶ)
     static func make(_ body: String) -> PicturedText? {
-        var read: [String: (path: String, image: CGImage)] = [:]
-        for t in paths(body) where read[t] == nil && read.count < limit {
-            let path = ((t as NSString).expandingTildeInPath as NSString).resolvingSymlinksInPath
+        var read: [String: (real: String, image: CGImage?)] = [:]
+        for t in paths(body, all: true) where read[t] == nil && read.count < limit {
+            let real = ((t as NSString).expandingTildeInPath as NSString).resolvingSymlinksInPath
             // 名前付きパイプなどを開いて止まらないように、ふつうのファイルだけを読む
-            guard (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false,
-                  let image = Picture.thumbnail(path) else { continue }
-            read[t] = (path, image)
+            guard (try? URL(fileURLWithPath: real).resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false,
+                  let image = Picture.thumbnail(real) else { continue }
+            read[t] = (real, image)
         }
+        return make(body, all: true, read: read)
+    }
+
+    /// 見分けの付くところまで、上のフォルダを付けた名前
+    private static func names(_ paths: Set<String>) -> [String: String] {
+        let parts = Dictionary(uniqueKeysWithValues: paths.map { ($0, ($0 as NSString).pathComponents) })
+        var out: [String: String] = [:]
+        for (p, c) in parts {
+            var n = 1
+            while n < c.count, parts.contains(where: { $0.key != p && $0.value.suffix(n) == c.suffix(n) }) { n += 1 }
+            out[p] = NSString.path(withComponents: Array(c.suffix(n)))
+        }
+        return out
+    }
+
+    /// `read` は、書いてあった場所ごとの、実際の場所と画像
+    private static func make(_ body: String, all: Bool, read: [String: (real: String, image: CGImage?)]) -> PicturedText? {
         guard !read.isEmpty else { return nil }
-        let last = Dictionary(grouping: Set(read.values.map(\.path)), by: { ($0 as NSString).lastPathComponent })
-        let names = read.mapValues { r in
-            let name = (r.path as NSString).lastPathComponent
-            return last[name]?.count == 1 ? name : (((r.path as NSString).deletingLastPathComponent as NSString).lastPathComponent as NSString).appendingPathComponent(name)
-        }
+        let full = read.keys.reduce(into: [String: String]()) { $0[$1] = ($1 as NSString).expandingTildeInPath }
+        let unique = names(Set(full.values)), names = full.mapValues { unique[$0] ?? $0 }
 
         // 画像のある行が続くあいだは(空の行を挟んでも)ためて、その後ろに並べる。``` の中では切らない
-        var pieces: [Piece] = [], lines: [String] = [], row: [Picture] = [], code = false
+        var pieces: [Piece] = [], lines: [String] = [], row: [Picture] = [], seen: Set<String> = [], code = false
         func flush() {
             guard !row.isEmpty else { return }
             var blank: [String] = []
             while let l = lines.last, l.allSatisfy(\.isWhitespace) { blank.append(lines.removeLast()) }
             pieces += [.text(lines.joined(separator: "\n")), .pictures(row)]
-            (lines, row) = ([], [])
+            (lines, row, seen) = ([], [], [])
         }
         for raw in body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            let line = String(raw), here = paths(line).filter { read[$0] != nil }
+            let line = String(raw), here = paths(line, all: all).filter { read[$0] != nil }
             if !code, here.isEmpty, !line.allSatisfy(\.isWhitespace) { flush() }
             // 並べた画像のすぐ後ろの空の行は、すき間があるので要らない
             if lines.isEmpty, !pieces.isEmpty, line.allSatisfy(\.isWhitespace) { continue }
             if line.drop(while: \.isWhitespace).hasPrefix("```") { code.toggle() }
             lines.append(line)
             for t in here {
-                guard let r = read[t], !row.contains(where: { $0.path == r.path }) else { continue }
-                row.append(Picture(path: r.path, name: names[t] ?? t, thumbnail: r.image))
+                guard let r = read[t], seen.insert(r.real).inserted else { continue }
+                row.append(Picture(path: full[t] ?? t, name: names[t] ?? t, thumbnail: r.image))
             }
         }
         flush()
@@ -96,12 +124,12 @@ struct PictureRow: View {
     let pictures: [Picture]
 
     var body: some View {
-        LazyVGrid(columns: pictures.count == 1 ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 130), spacing: 8, alignment: .top)],
+        LazyVGrid(columns: pictures.count == 1 ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 120), spacing: 8, alignment: .top)],
                   alignment: .leading, spacing: 8) {
             ForEach(pictures) { p in
                 Button { Self.open(p) } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        Image(decorative: p.thumbnail, scale: 2).resizable().scaledToFit()
+                        Group { if let t = p.thumbnail { Image(decorative: t, scale: 2).resizable().scaledToFit() } else { Color.clear } }
                             .frame(maxWidth: .infinity).frame(height: pictures.count == 1 ? 180 : 110)
                             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary))
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -110,7 +138,7 @@ struct PictureRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("\(p.name) をビューワーで開く")
+                .help("\(p.path) をビューワーで開く")
                 .accessibilityLabel("画像 \(p.name) をビューワーで開く")
             }
         }
@@ -176,6 +204,17 @@ enum PicturesTest {
         check("split", shape("頭\n- 前:\(a)\n\n- 後:\(b)\n\n終わり") == ["頭\n- 前:\(a)\n\n- 後:\(b)", "[a/x.png,b/x.png]", "終わり"])
         check("code", shape("```\n\(a)\nx\n```\n終わり") == ["```\n\(a)\nx\n```", "[x.png]", "終わり"])
         check("unreadable", shape("\(dir)/bad.png \(dir)/none.png https://example.com/a/x.png a/x.png").isEmpty)
+        for (from, to) in [("a/x.png", "a/same/s.png"), ("b/x.png", "b/same/s.png"), ("a/x.png", "案 1.png"), ("a/x.png", "y.tif")] {
+            try? FileManager.default.createDirectory(atPath: ("\(dir)/\(to)" as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try? FileManager.default.copyItem(atPath: "\(dir)/\(from)", toPath: "\(dir)/\(to)")
+        }
+        try? FileManager.default.createSymbolicLink(atPath: "\(dir)/link.png", withDestinationPath: a)
+        check("parents", shape("\(dir)/a/same/s.png \(dir)/b/same/s.png").last == "[a/same/s.png,b/same/s.png]")
+        check("loose", shape("見て:\(dir)/案 1.png と \(dir)/y.tif").last == "[案 1.png,y.tif]")
+        check("symlink", shape("\(dir)/link.png").last == "[link.png]")
+        let kept = String(NoticeText.make("`cp \(a) \(b)`\n```\ncp \(a) z\n```\n`\(a)`", names: [a: "a/x.png", b: "b/x.png"]).characters)
+        check("command", kept == "cp \(a) \(b)\n```\ncp \(a) z\n```\na/x.png")
+        check("draft", PicturedText.draft("前:\(a)\n後:\(b)")?.pieces.count == 2)
         let named = NoticeText.make("前:\(a)、後:\(b)。", names: [a: "a/x.png", b: "b/x.png"])
         check("names", String(named.characters) == "前:a/x.png、後:b/x.png。" && named.runs.filter { $0.link != nil }.count == 2)
         try? FileManager.default.removeItem(atPath: dir)
