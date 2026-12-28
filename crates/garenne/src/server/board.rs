@@ -208,18 +208,23 @@ pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
     past.sort_by_key(|t| std::cmp::Reverse(t.created_ms));
     let past = past.into_iter().take(CLOSED).map(|t| TaskRef { id: t.id.clone(), title: t.title.clone() }).collect();
 
-    // 札に担当として出ているタスク。チケットを TODO に戻したり、ほかに渡したりして外れたものは、動いていれば自分の札で出す
-    let held: BTreeSet<&str> = all
-        .iter()
-        .filter(|(t, _)| !matches!(t.state, State::Candidate | State::Todo))
-        .filter_map(|(t, _)| Some(last_assignee(t)?.task.as_str()))
-        .collect();
+    // 開いているタスクが、チケットの札で見えているか:いま受けているチケットがあるか、受けたものを全部済ませた。
+    // どちらでもなければ(TODO に戻した・ほかに渡した・取りやめた)、自分の札で出す
+    let with = |state: State| -> BTreeSet<(&str, &str)> {
+        let of = all.iter().filter(|(t, _)| t.state == state);
+        of.filter_map(|(t, _)| Some((last_assignee(t)?.task.as_str(), t.id.as_str()))).collect()
+    };
+    let (busy, finished) = (with(State::Assigned), with(State::Done));
+    let held = |task: &str| {
+        busy.iter().any(|(t, _)| *t == task)
+            || names.given.get(task).is_some_and(|g| g.iter().all(|id| finished.contains(&(task, id.as_str()))))
+    };
     let mut loose: Vec<_> = names
         .tasks
         .values()
         // 立てられなかったものと、何も届けずに終わったものは出さない
         .filter(|t| !t.closed || t.done || t.prs.iter().any(|p| p.state == PrState::Merged))
-        .filter(|t| if t.closed { !names.given.contains_key(&t.id) } else { !held.contains(t.id.as_str()) })
+        .filter(|t| if t.closed { !names.given.contains_key(&t.id) } else { !held(&t.id) })
         .map(|t| LooseTask {
             id: t.id.clone(),
             title: t.title.clone(),
