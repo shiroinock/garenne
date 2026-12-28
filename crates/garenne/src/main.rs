@@ -1751,7 +1751,19 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     return Ok(());
                 }
             };
-            print_flow(&task_act(sock, task_id(id)?, act).await?);
+            let raised = matches!(act, TaskAct::FlowRaise { .. });
+            let t = task_act(sock, task_id(id)?, act).await?;
+            print_flow(&t);
+            if raised {
+                let left: Vec<_> = t.open_holds().map(|h| h.why.as_str()).collect();
+                match left.is_empty() {
+                    true => eprintln!("garenne: 見立てを添えて、人に出した"),
+                    false => eprintln!(
+                        "garenne: 見立ては残したが、「{}」が済むまで人には出ない(済んだら `garenne task hold done`)",
+                        visible(&left.join("・"))
+                    ),
+                }
+            }
             Ok(())
         }
         TaskCmd::Hold { cmd } => {

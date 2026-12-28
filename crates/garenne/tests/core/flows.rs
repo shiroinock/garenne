@@ -1324,7 +1324,7 @@ fn merging_waits_for_the_human() {
 /// リードに任せる止まり方でも、知らせる先がいなくなれば人に出す(どこで見ても、同じように見せる)
 #[test]
 fn a_stop_nobody_can_fix_is_shown_to_the_human() {
-    let l = Launcher::new();
+    let l = Launcher::with_env(FAST);
     // 段のコマンドが、コミットしていないファイルを残す
     let (id, lead, _) = flow_task(&l, "echo x > made.txt");
     ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
@@ -1335,9 +1335,24 @@ fn a_stop_nobody_can_fix_is_shown_to_the_human() {
     let show = || ok(&l.cli(&["task", "show", &id]));
     assert!(ok(&l.cli(&["asks", "--json"])).trim() == "[]" && show().contains(quiet), "{}", show());
     // 付けた条件があれば、知らせる先がいなくなっても、済むまでは出さない
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
+    // 上げても、条件が済むまでは出ない。返事と、あとから受け取った窓口への知らせに、そう書く
+    let o = l.cli_as(Some(&lead), &["task", "flow", "raise", "見立て", "--task", &id]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stderr).contains("済むまで人には出ない"), "{o:?}");
     ok(&l.cli(&["stop", &lead]));
-    std::thread::sleep(Duration::from_millis(500));
+    let until = Instant::now() + Duration::from_secs(30);
+    let told = loop {
+        let got = ok(&l.cli_as(Some(&desk), &["inbox", "--peek"]));
+        if got.contains("/flow-") {
+            break got;
+        }
+        assert!(Instant::now() < until, "窓口に知らせ直さない");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(told.contains("もう上げてある") && told.contains("人の画面には出さない"), "{told}");
+    assert!(!told.contains("flow raise"), "{told}");
+    ok(&l.cli(&["stop", &desk]));
     assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]");
     ok(&l.cli(&["task", "hold", "done", "1", "--task", &id]));
     let until = Instant::now() + Duration::from_secs(30);
@@ -1371,7 +1386,7 @@ fn a_question_is_shown_only_when_nothing_is_waited_for() {
     };
     hidden(&l);
     let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
-    assert!(got.contains("人の画面には出していない") && got.contains("task hold done"), "{got}");
+    assert!(got.contains("人の画面には出さない") && got.contains("task hold done"), "{got}");
     // 本体を立て直しても、条件は残る
     restart_fast(&mut l);
     hidden(&l);
