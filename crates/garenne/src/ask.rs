@@ -23,6 +23,9 @@ pub struct Ask {
     /// 聞いたセッション(本体が聞いたものには無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// どのチケットのものか(分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
@@ -184,6 +187,7 @@ impl TaskRec {
             task: Some(self.id.clone()),
             title: Some(self.title.clone()),
             from: None,
+            ticket: None,
             question,
             background,
             choices,
@@ -193,7 +197,7 @@ impl TaskRec {
         };
         let mut out = Vec::new();
         for p in self.prs.iter().filter(|p| p.state == PrState::Closed) {
-            out.push(ask(
+            let a = ask(
                 pr_id(&self.id, p.n),
                 format!("PR {}「{}」が、マージされずに閉じた。どうするか", p.n, p.title),
                 p.url.clone(),
@@ -201,7 +205,8 @@ impl TaskRec {
                     choice("replace", "別の PR で置き換える", Some("置き換え先の PR の題")),
                     choice("cancel", "取りやめる", None),
                 ],
-            ));
+            );
+            out.push(Ask { ticket: p.ticket.clone(), ..a });
         }
         if let Some(f) = &self.flow
             && let FlowStatus::Asking { reason, limit, consent, .. } = &f.status
@@ -216,6 +221,7 @@ impl TaskRec {
                     choice("stop", "ワークフローをやめる", None),
                 ],
             );
+            a.ticket = f.ticket.clone();
             // 動かして確かめる段は、流せなかっただけのときも、確かめずに進められる
             let verifying = f.verifying();
             // 関門は、済んだことにはできない(まだ見ていない、方針の承認まで飛ばすことになるので)

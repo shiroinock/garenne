@@ -35,14 +35,29 @@ pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> R
             Ok(tasks(vec![t]))
         }
         Op::TaskAct { id, act } => {
+            let (act, hint) = link_act(core, &id, act).await?;
             let t = task_act(core, &id, act, from).await?;
-            Ok(tasks(vec![t]))
+            Ok(Response { hint, ..tasks(vec![t]) })
         }
         Op::Decide { task, title, body } => decide(core, task, title, body, from).await,
         Op::Decisions { project, task, grep } => decisions(core, project, task, grep).await,
         op @ Op::TaskNew { .. } => task_new(core, op, from).await,
         _ => unreachable!(),
     }
+}
+
+/// PR の予定とワークフローに、どのチケットのものかを付ける
+async fn link_act(
+    core: &Arc<Core>,
+    id: &str,
+    mut act: crate::proto::TaskAct,
+) -> Result<(crate::proto::TaskAct, Option<String>)> {
+    use crate::proto::TaskAct;
+    let mut hint = None;
+    if let TaskAct::Plan { ticket, .. } | TaskAct::FlowStart { ticket, .. } = &mut act {
+        (*ticket, hint) = super::tickets::link_ticket(core, Some(id), ticket.take()).await?;
+    }
+    Ok((act, hint))
 }
 
 /// タスクの題・PR の題に使える形か
@@ -305,9 +320,9 @@ async fn task_act_as(
     let flow = act.is_flow();
     let rec = match act {
         act if flow => flow_act(core, &t, act, &from, who).await,
-        TaskAct::Plan { title } => {
+        TaskAct::Plan { title, ticket } => {
             let title = check_title(&title, "PR の題")?;
-            with_tasks(core, move |t| t.plan(&id2, &title)).await
+            with_tasks(core, move |t| t.plan(&id2, &title, ticket)).await
         }
         TaskAct::WritePr { n, title, body } => {
             let title = title.map(|t| check_title(&t, "PR の題")).transpose()?;

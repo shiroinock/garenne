@@ -55,6 +55,7 @@ pub(super) async fn task_page(core: &Arc<Core>, id: String) -> Result<TaskPage> 
             cwd: cwds.get(&n.from).cloned(),
             body: n.body,
             at_ms: n.at_ms,
+            ticket: n.ticket,
         });
     }
     Ok(TaskPage {
@@ -70,9 +71,16 @@ pub(super) async fn task_page(core: &Arc<Core>, id: String) -> Result<TaskPage> 
         prs: t
             .prs
             .iter()
-            .map(|p| PrView { n: p.n, title: p.title.clone(), state: p.state, url: p.url.clone() })
+            .map(|p| PrView {
+                n: p.n,
+                title: p.title.clone(),
+                state: p.state,
+                url: p.url.clone(),
+                ticket: p.ticket.clone(),
+            })
             .collect(),
         runs: t.flow.as_ref().map(crate::page::runs).unwrap_or_default(),
+        runs_ticket: t.flow.as_ref().and_then(|f| f.ticket.clone()),
         decisions: t.decisions.iter().map(|d| decision(&names, t, d)).collect(),
         more_reports: reports.len() < total,
         reports,

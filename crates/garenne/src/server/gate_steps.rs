@@ -89,7 +89,7 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     let text = match &have {
         Some(_) => None,
         None => {
-            let plan = t.prs.iter().find(|p| p.state == PrState::NotCreated);
+            let plan = t.next_pr();
             let plan = plan.context("出す予定の PR が無い。`garenne task pr plan <題> --body-file <本文>` で足す")?;
             let body = plan.body.clone().with_context(|| {
                 format!("PR {} の本文が無い。`garenne task pr write {} --body-file <本文>` で書く", plan.n, plan.n)
@@ -278,11 +278,11 @@ fn link(t: &mut crate::task::Tasks, id: &str, url: &str, state: PrState, head: O
     if rec.closed || rec.prs.iter().any(|p| p.url.as_deref() == Some(url)) {
         return Ok(());
     }
-    let plan = match rec.prs.iter().find(|p| p.state == PrState::NotCreated).map(|p| p.n) {
+    let plan = match rec.next_pr().map(|p| p.n) {
         Some(n) => n,
         None => {
-            let title = rec.title.clone();
-            t.plan(id, &title)?.prs.last().context("足した予定が無い")?.n
+            let (title, ticket) = (rec.title.clone(), rec.flow.as_ref().and_then(|f| f.ticket.clone()));
+            t.plan(id, &title, ticket)?.prs.last().context("足した予定が無い")?.n
         }
     };
     t.link(id, plan, url, state, head).map(drop)

@@ -8,6 +8,7 @@ pub(super) async fn request_review(
     core: &Arc<Core>,
     draft: Draft,
     print: bool,
+    ticket: Option<String>,
     from: Option<String>,
 ) -> Result<Response> {
     let me = need_from(&from, "人にレビューを頼むの")?;
@@ -37,8 +38,9 @@ pub(super) async fn request_review(
     if print {
         return Ok(Response { ok: true, text: Some(r.text()), ..Default::default() });
     }
-    let q = with_questions(core, move |q| q.request(&me, (t.id, t.title), r)).await?;
-    Ok(Response { ok: true, asks: Some(vec![q.ask()]), ..Default::default() })
+    let (ticket, hint) = super::tickets::link_ticket(core, Some(&t.id), ticket).await?;
+    let q = with_questions(core, move |q| q.request(&me, (t.id, t.title), ticket, r)).await?;
+    Ok(Response { ok: true, hint, asks: Some(vec![q.ask()]), ..Default::default() })
 }
 
 /// 記録と方針を集める。欠けがあれば、その全部を Err に入れて返す

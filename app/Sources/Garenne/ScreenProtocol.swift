@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 14
+let screenRevision: UInt32 = 15
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -57,6 +57,8 @@ struct Ask: Codable, Equatable, Sendable {
     var question: String
     /// 何についてのものか(タスクの外のエージェントが聞いたものには無い)と、その題
     var task: String?
+    /// どのチケットのものか(分からなければ無し)
+    var ticket: String?
     var title: String?
 }
 
@@ -236,6 +238,8 @@ enum PrState: String, Codable, Equatable, Sendable, CaseIterable {
 struct PrView: Codable, Equatable, Sendable {
     var n: UInt32
     var state: PrState
+    /// どのチケットのものか(分からなければ無し。版 15 から)
+    var ticket: String?
     var title: String
     var url: String?
 }
@@ -322,12 +326,15 @@ struct ReportView: Codable, Equatable, Sendable {
     var by: String
     /// 送り手の作業フォルダ(本文のリンクを開くときの元)
     var cwd: String?
+    /// どのチケットのことか(分からなければ無し。版 15 から)
+    var ticket: String?
 
     enum CodingKeys: String, CodingKey {
         case atMs = "at_ms"
         case body
         case by
         case cwd
+        case ticket
     }
 }
 
@@ -925,6 +932,8 @@ struct TaskPage: Codable, Equatable, Sendable {
     var reports: [ReportView]
     /// 動かした工程(動かした順)
     var runs: [RunView]
+    /// 工程が、どのチケットのものか(分からなければ無し。版 15 から)
+    var runsTicket: String?
     /// 渡したチケット(渡した順)
     var tickets: [TicketView]
     var title: String
@@ -942,6 +951,7 @@ struct TaskPage: Codable, Equatable, Sendable {
         case repo
         case reports
         case runs
+        case runsTicket = "runs_ticket"
         case tickets
         case title
     }
