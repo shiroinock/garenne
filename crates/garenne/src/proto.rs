@@ -415,6 +415,10 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]
     pub wake: bool,
+    /// ほかが聞いたことに人が答えたのを、窓口にも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
+    /// 小さく出すことと件数から外す
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub echo: bool,
     /// 本文を途中で切った(`garenne inbox --peek --max-bytes` の出力だけ)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]

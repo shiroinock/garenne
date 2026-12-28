@@ -352,6 +352,17 @@ async fn task_act_as(
     if flow {
         kick_flow(core, rec.id.clone());
     }
+    // どのコマンドで答えても、答えが記録に増えていれば窓口にも知らせる
+    if rec.answers.len() > t.answers.len()
+        && let Some(ask) = rec.answers.last().map(|a| a.ask.clone())
+    {
+        // 答えを誰に知らせたかは、今の記録で見る(リードがいなければ、もう窓口に届いている)
+        let id = id.to_string();
+        let t = with_tasks(core, move |t| Ok(t.get(&id).cloned())).await.ok().flatten();
+        if let Some((t, a)) = t.as_ref().and_then(|t| Some((t, t.answers.iter().rfind(|a| a.ask == ask)?))) {
+            tell_desk(core, a, Some((&t.id, &t.title)), a.told.as_ref().map(|told| told.to.as_str())).await;
+        }
+    }
     Ok(rec)
 }
 

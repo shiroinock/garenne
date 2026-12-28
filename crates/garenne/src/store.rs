@@ -125,12 +125,17 @@ impl Store {
         if answer.is_some() && self.inbox(to)?.notices.iter().any(|n| n.answer == answer) {
             return self.status(to);
         }
-        self.put(to, from, kind, body, answer, false)
+        self.put(to, Notice { answer, ..draft(from, kind, body) })
     }
 
     /// 窓口 `to` を起こす知らせを置く
     pub fn wake(&mut self, to: &str, from: &str, body: String) -> Result<Status> {
-        self.put(to, from, Kind::Info, body, None, true)
+        self.put(to, Notice { wake: true, ..draft(from, Kind::Info, body) })
+    }
+
+    /// ほかが聞いたことに人が答えたのを、窓口 `to` にも伝える(起こさない)
+    pub fn echo(&mut self, to: &str, from: &str, body: String) -> Result<Status> {
+        self.put(to, Notice { echo: true, ..draft(from, Kind::Info, body) })
     }
 
     /// 窓口を起こす知らせのうち、本文が `which` のもので、まだ中身を渡しても読んでもいないものがあるか
@@ -144,26 +149,8 @@ impl Store {
         Ok(last.map(|n| n.seq + 1).filter(|upto| *upto > from))
     }
 
-    fn put(
-        &mut self,
-        to: &str,
-        from: &str,
-        kind: Kind,
-        body: String,
-        answer: Option<String>,
-        wake: bool,
-    ) -> Result<Status> {
-        let b = self.inbox(to)?;
-        let n = Notice {
-            seq: b.notices.len() as u64,
-            from: from.to_string(),
-            kind,
-            body,
-            at_ms: now_ms(),
-            answer,
-            wake,
-            cut: false,
-        };
+    fn put(&mut self, to: &str, n: Notice) -> Result<Status> {
+        let n = Notice { seq: self.inbox(to)?.notices.len() as u64, ..n };
         self.write(to, Event::Notice(n.clone()))?;
         self.inbox(to)?.notices.push(n);
         self.status(to)
@@ -299,6 +286,12 @@ impl Store {
         }
         self.status(session)
     }
+}
+
+/// これから置く知らせ(通し番号は、置くときに付ける)
+fn draft(from: &str, kind: Kind, body: String) -> Notice {
+    let from = from.to_string();
+    Notice { seq: 0, from, kind, body, at_ms: now_ms(), answer: None, wake: false, echo: false, cut: false }
 }
 
 /// 1行を一度に書いて同期する。失敗したら書く前の長さに戻す(書きかけの行のあとに、次の行を続けないように)

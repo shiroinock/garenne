@@ -78,8 +78,11 @@ pub(super) async fn answer_question(
     let task = q.task.clone();
     let task = with_tasks(core, move |t| Ok(task.and_then(|i| t.get(&i).cloned()))).await?;
     access::answer_question(&me, &q.by, task.as_ref())?;
-    with_questions(core, move |q| q.answer(&ask, &choice, text, who)).await?;
+    let q = with_questions(core, move |q| q.answer(&ask, &choice, text, who)).await?;
     tell_askers(core).await;
+    if let Some(a) = &q.answer {
+        tell_desk(core, a, q.task.as_deref().zip(q.title.as_deref()), Some(&q.by)).await;
+    }
     Ok(())
 }
 
