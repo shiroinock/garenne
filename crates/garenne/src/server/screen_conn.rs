@@ -202,7 +202,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     .await
                     .map(|()| Response { ok: true, ..Default::default() }),
                 Ask::Board => board(&core).await.map(|b| {
-                    shown = Some(b);
+                    shown = Some(Box::new(b));
                     Response { ok: true, ..Default::default() }
                 }),
                 Ask::Task(id) => task_page(&core, id).await.map(|p| {

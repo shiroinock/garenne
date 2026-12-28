@@ -1015,8 +1015,8 @@ enum SelfTest {
             inbox()
             return
         }
-        if mode == "task" {
-            TaskPageState.shared.selfTest()
+        if mode == "kanban" {
+            Task { await kanban() }
             return
         }
         if mode == "board" {

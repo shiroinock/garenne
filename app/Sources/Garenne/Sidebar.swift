@@ -8,7 +8,7 @@ import SwiftUI
 @MainActor
 final class SidebarState: ObservableObject {
     static let shared = SidebarState()
-    enum Tab: String, Codable, CaseIterable { case waiting, inbox, board, task }
+    enum Tab: String, Codable, CaseIterable { case waiting, inbox, board }
 
     @Published private(set) var isOpen: Bool
     /// 右の端から出てきているか(動きを付けて変える)
@@ -56,6 +56,17 @@ final class SidebarState: ObservableObject {
         var open = false
         var tab = Tab.waiting
         var width = 420.0
+
+        init() {}
+
+        /// 前の版だけにあったタブで閉じていても、幅は引き継ぐ
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            let known = try? c.decode(Tab.self, forKey: .tab)
+            (open, tab, width) = (try c.decode(Bool.self, forKey: .open) && known != nil, known ?? .waiting, try c.decode(Double.self, forKey: .width))
+        }
+
+        init(open: Bool, tab: Tab, width: Double) { (self.open, self.tab, self.width) = (open, tab, width) }
     }
 
     private static var file: String { Launch.stateDir() + "/sidebar.json" }
@@ -148,6 +159,7 @@ final class SidebarState: ObservableObject {
         // 切り替えの画面とワークスペースの一覧は、窓を覆うので先に閉じる
         SwitcherState.shared.close()
         OverviewState.shared.close()
+        KanbanState.shared.close()
         guard !isOpen || tab != t else { return }
         let was = isOpen
         (isOpen, tab) = (true, t)
@@ -165,8 +177,11 @@ final class SidebarState: ObservableObject {
         if had { Workspace.shared.refocus() }
     }
 
-    /// ペインを見せるとき:重ねて出しているなら、隠れないように閉じる
-    func yield() { if overlaid { close() } }
+    /// ペインを見せるとき:看板と、重ねて出しているサイドバーは、隠さないように閉じる
+    func yield() {
+        KanbanState.shared.close()
+        if overlaid { close() }
+    }
 
     func resize(_ w: CGFloat) {
         width = w
@@ -246,7 +261,6 @@ final class SidebarState: ObservableObject {
     private func tell() {
         InboxState.shared.setOpen(isOpen && tab == .inbox)
         BoardState.shared.setOpen(isOpen && tab == .board)
-        TaskPageState.shared.setOpen(isOpen && tab == .task)
     }
 
     /// 開け閉めと幅を変えたことを、時刻つきで残す(使われ方を、あとで数えられるように)
@@ -360,7 +374,6 @@ struct SidebarPanel: View {
                     Text(title("待っている", WaitingList.count(model))).tag(SidebarState.Tab.waiting)
                     Text(title("知らせ", Int(inbox.unseen))).tag(SidebarState.Tab.inbox)
                     Text(title("チケット", Int(board.candidates))).tag(SidebarState.Tab.board)
-                    Text("仕事").tag(SidebarState.Tab.task)
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 Button("サイドバーを閉じる", systemImage: "xmark") { state.close() }.labelStyle(.iconOnly).help("サイドバーを閉じる")
@@ -391,7 +404,6 @@ struct SidebarPanel: View {
         // 欄に書いている途中の esc
         .onExitCommand { state.close() }
         .environment(\.openURL, OpenURLAction { url in
-            if state.tab == .task { TaskPageState.shared.noteLink() }
             NoticeText.open(url)
             return .handled
         })
@@ -402,7 +414,6 @@ struct SidebarPanel: View {
         case .waiting: WaitingList(model: model)
         case .inbox: InboxPanel(model: model)
         case .board: BoardPanel(model: model)
-        case .task: TaskPanel(model: model)
         }
     }
 

@@ -135,6 +135,8 @@ struct WaitingList: View {
 struct AskCard: View {
     @ObservedObject var model: SessionsModel
     let ask: Ask
+    /// 選ぶところを、長い説明より先に出す(看板)
+    var answersFirst = false
 
     var body: some View {
         let draft = Binding(get: { model.drafts[ask.id] ?? AskDraft() }, set: { model.drafts[ask.id] = $0 })
@@ -144,10 +146,7 @@ struct AskCard: View {
             Text(ask.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 .help([ask.task, ask.from].compactMap { $0 }.joined(separator: "\n"))
             Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if let b = ask.background {
-                // 知らせの本文と同じに、URL とファイルを押せるようにする
-                NoticeBody(text: b, cwd: model.cwd(of: ask))
-            }
+            if !answersFirst { background }
             Picker("答え", selection: draft.choice) {
                 ForEach(ask.choices, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
             }
@@ -167,12 +166,20 @@ struct AskCard: View {
                 Text(e).foregroundStyle(.red).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if answersFirst { background }
         }
         .card()
         .environment(\.openURL, OpenURLAction { url in
             NoticeText.open(url)
             return .handled
         })
+    }
+
+    @ViewBuilder private var background: some View {
+        if let b = ask.background {
+            // 知らせの本文と同じに、URL とファイルを押せるようにする
+            NoticeBody(text: b, cwd: model.cwd(of: ask))
+        }
     }
 
     private func hint(_ picked: Choice?) -> String {

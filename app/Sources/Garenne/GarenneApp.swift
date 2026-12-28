@@ -52,7 +52,7 @@ struct GarenneApp: App {
                 Button("人を待っているもの") { SidebarState.shared.toggle(.waiting) }
                 Button("窓口に届いた知らせ") { SidebarState.shared.toggle(.inbox) }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("チケットと routine") { SidebarState.shared.toggle(.board) }.keyboardShortcut("t", modifiers: [.command, .shift])
-                Button("仕事の中身") { SidebarState.shared.toggle(.task) }.keyboardShortcut("j", modifiers: [.command, .shift])
+                Button(KanbanText.title) { KanbanState.shared.toggle() }.keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
                 Divider()
                 Toggle("答えを待っているときに通知する", isOn: Binding(get: { notify }, set: { notify = $0; Notifier.shared.switched($0) }))
@@ -74,8 +74,14 @@ struct GarenneApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // swift run で .app の外から動かしても、前に出る普通のアプリとして振る舞う
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
+        #if DEBUG
+        // 人の前に窓を出さずに流す試し
+        let quiet = SelfTest.quiet
+        #else
+        let quiet = false
+        #endif
+        NSApp.setActivationPolicy(quiet ? .accessory : .regular)
+        if !quiet { NSApp.activate() }
         _ = GhosttyRuntime.shared
         Quote.shared.start()
         Launch.finishClosing()
@@ -135,6 +141,7 @@ struct MainView: View {
             // サイドバーのタブや閉じるボタンに重ねない
             .overlay { InboxOverlay(model: model).padding(.trailing, side.isOpen ? side.panel + PaneFrame.gap : 0) }
             .overlay { OverviewOverlay(model: model) }
+            .overlay { KanbanOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay(alignment: .bottom) {
                 if let e = model.error {
