@@ -661,7 +661,12 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     std::fs::remove_file(&made).unwrap();
 
     // 答えの形が違う(中身は理由に出さず、出力に残す)・サブスクリプションでない
-    let shown = |l: &Launcher| ok(&l.cli(&["asks", "--json"])).contains("/flow-");
+    let shown = |l: &Launcher| {
+        let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+        // 出すときは、人の番だと分かる印を付ける
+        assert!(asks.as_array().unwrap().iter().all(|a| a["human"] == true), "{asks}");
+        asks[0]["id"].is_string()
+    };
     assert!(!shown(&l));
     review(&l, "echo himitsu; echo log >&2\n");
     flow(&l, &["retry"]);

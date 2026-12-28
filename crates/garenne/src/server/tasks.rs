@@ -180,7 +180,7 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
     for t in v {
         // リードに任せるのは、知らせる先(いなければ窓口)がいるときだけ
         let mut handled = None;
-        for ask in t.asks() {
+        for mut ask in t.asks() {
             let why = match t.quiet(&ask.id) {
                 Some(why) if why == crate::ask::LEAD => {
                     if handled.is_none() {
@@ -192,7 +192,12 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
             };
             match why {
                 Some(why) => quiet.push(crate::ask::Quiet { ask, why }),
-                None => shown.push(ask),
+                None => {
+                    // リードだけでは片付かないので、人の番だと見せる(件数と通知にも入る)。リードが直せたら、リードも答えられる
+                    let fix = t.flow.as_ref().filter(|f| f.lead_can_fix());
+                    ask.human |= fix.is_some_and(|f| ask.id == crate::ask::flow_id(&t.id, f.asked));
+                    shown.push(ask);
+                }
             }
         }
     }
