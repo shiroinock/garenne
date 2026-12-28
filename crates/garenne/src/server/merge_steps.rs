@@ -71,7 +71,9 @@ fn ready(t: &TaskRec, head: &str, waited: Waited) -> Result<Ready> {
         return Ok(Ready::Ask(Consent::Resend, sent.to_string(), why));
     }
     let at = github::origin(Path::new(&t.worktree))?;
-    if merge::setting(&at)?.merge == When::Ask && !f.consented(Consent::Merge, head) {
+    // 聞かずにマージする設定でも、待つことが残っているあいだは進めない
+    let ask = merge::setting(&at)?.merge == When::Ask || t.open_holds().next().is_some();
+    if ask && !f.consented(Consent::Merge, head) {
         return Ok(Ready::Ask(Consent::Merge, head.to_string(), format!("関門を通った: {url}")));
     }
     Ok(Ready::Go { at, url, base })
@@ -86,7 +88,27 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         let late = from.elapsed() >= gate_grace();
         let h = head.clone();
         let wait = match blocking(move || ready(&t, &h, Waited { push: late, ci: late })).await {
-            Ok(Ready::Go { at, url, base }) => break (at, url, base),
+            Ok(Ready::Go { at, url, base }) => {
+                // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
+                // 分かる。確かめているあいだに待つことが付いていたら、書かずに確かめ直す(聞く側に回る)
+                let (id, h) = (s.t.id.clone(), head.clone());
+                let sent = with_tasks(s.core, move |t| {
+                    t.flow(&id, |t| {
+                        let held = t.open_holds().next().is_some();
+                        let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));
+                        let go = running(Some(t), n) && (ok || !held);
+                        Ok(go.then_some(FlowEvent::MergeSent { n, head: h }))
+                    })
+                });
+                let t = sent.await?;
+                if !running(Some(&t), n) {
+                    return Ok(true);
+                }
+                if t.flow.as_ref().is_some_and(|f| f.merging()) {
+                    break (at, url, base);
+                }
+                continue;
+            }
             Ok(Ready::Ask(what, on, why)) => return s.need(n, what, on, why).await,
             Ok(Ready::No(l)) => match settle(s, n, &head, l).await? {
                 Some(on) => {
@@ -106,14 +128,6 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         waiting(s, n, wait).await?;
         tokio::time::sleep(gate_poll()).await;
     };
-    // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと分かる
-    let (id, h) = (s.t.id.clone(), head.clone());
-    let sent = with_tasks(s.core, move |t| {
-        t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::MergeSent { n, head: h })))
-    });
-    if !running(Some(&sent.await?), n) {
-        return Ok(true);
-    }
     let (d, a, u, h) = (PathBuf::from(&s.t.worktree), at.clone(), url.clone(), head.clone());
     let asked = blocking(move || github::merge(&d, &a, &u, &h)).await;
     // 終了コードでなく、PR の様子で決める

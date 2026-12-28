@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 15
+let screenRevision: UInt32 = 16
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -55,6 +55,9 @@ struct Ask: Codable, Equatable, Sendable {
     /// 閉じた PR は、何度聞いても同じことなので変わらない)
     var id: String
     var question: String
+    /// リードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら
+    /// リードも答えられる
+    var stuck: Bool?
     /// 何についてのものか(タスクの外のエージェントが聞いたものには無い)と、その題
     var task: String?
     /// どのチケットのものか(分からなければ無し)

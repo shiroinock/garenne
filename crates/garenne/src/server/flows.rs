@@ -188,7 +188,8 @@ pub(super) fn clean_head(dir: &Path) -> Result<std::result::Result<String, Strin
         return Ok(Err("どのブランチにもいない(detached HEAD)".into()));
     }
     // 人の設定(status.showUntrackedFiles)に左右されずに、新しいファイルも見る
-    let dirty = crate::worktree::git(dir, &["status", "--porcelain", "--untracked-files=all"])?;
+    // 見張りからも見るので、作業中の git とぶつからないよう、index のロックを取らない
+    let dirty = crate::worktree::git(dir, &["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"])?;
     if !dirty.is_empty() {
         let mut lines: Vec<&str> = dirty.lines().take(20).collect();
         if dirty.lines().count() > lines.len() {
@@ -294,7 +295,13 @@ pub(super) fn flow_notice(
         // 聞くことは、ほかの聞くことと同じ形で送る
         FlowStatus::Asking { .. } => {
             let ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
-            (Kind::Question, ask.map(|a| a.notice()).unwrap_or_default())
+            let mut body = ask.as_ref().map(|a| a.notice()).unwrap_or_default();
+            if let Some(why) = ask.filter(|_| !f.lead_can_fix()).and_then(|a| t.quiet(&a.id)) {
+                body.push_str(&format!(
+                    "\n「{why}」が済むまで、人の画面には出していない。済んだら `garenne task hold done <番号> --note <確かめた結果> --task {id}`(番号は `garenne task show {id}` で見る)。"
+                ));
+            }
+            (Kind::Question, body)
         }
         FlowStatus::Judging { run, .. } => {
             let review = f.judging().map(|(_, r)| r);
