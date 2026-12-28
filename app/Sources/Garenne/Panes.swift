@@ -1385,7 +1385,7 @@ extension SelfTest {
             Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
         }
         func shot(_ name: String) {
-            SelfTest.shoot(NSApp.windows.first(where: \.isVisible), "\(shots)/\(name).png", wait: true)
+            SelfTest.shoot(NSApp.windows.first(where: \.isVisible), "\(shots)/\(name).png")
             log("SELFTEST shot \(name) \(NSApp.windows.first(where: \.isVisible)?.frame.size ?? .zero)")
         }
         func size(_ width: CGFloat) {
@@ -1442,7 +1442,6 @@ extension SelfTest {
             let r = window()?.firstResponder.map { "\(type(of: $0))" } ?? "-"
             log("SELFTEST \(name) panes=\(ws.panes.map(\.content.title)) focused=\(ws.focusedPane?.content.title ?? "-") responder=\(r)")
             SelfTest.shoot(window(), "\(shots)/\(name).png")
-            // 終わりは待たない(待つと主スレッドが止まり、次の手順と詰まって、キーの受け手の様子が実際と変わる)
         }
         func current() -> ViewerView? { ws.focusedPane.flatMap { TerminalStore.shared.view(for: $0) as? ViewerView } }
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
@@ -1993,7 +1992,7 @@ extension SelfTest {
             guard let shots else { return }
             for (i, w) in NSApp.windows.filter(\.isVisible).enumerated() {
                 log("SELFTEST shot \(name)-\(i) \(type(of: w)) \(w.frame) responder=\(w.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
-                SelfTest.shoot(w, "\(shots)/\(name)-\(i).png", wait: true)
+                SelfTest.shoot(w, "\(shots)/\(name)-\(i).png")
             }
         }
         func report(_ what: String) {
@@ -2059,7 +2058,7 @@ extension SelfTest {
         func window() -> NSWindow? { NSApp.windows.first { $0.isVisible } }
         func shot(_ name: String) {
             guard let shots else { return }
-            SelfTest.shoot(window(), "\(shots)/\(name).png", wait: true)
+            SelfTest.shoot(window(), "\(shots)/\(name).png")
             log("SELFTEST shot \(name)")
         }
         /// キーを1つ、窓のキーの受け手に送る(押して離す)

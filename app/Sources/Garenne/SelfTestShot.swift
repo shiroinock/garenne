@@ -44,8 +44,9 @@ extension SelfTest {
     }
 
     /// 窓を `path` に撮る。撮れなかったら、どの画面かを `SELFTEST BAD` で記録に出す。
-    /// `wait` は、撮り終わるまで主スレッドを止める(続けて画面を変える手順で、変わる前を撮るため)
-    static func shoot(_ w: NSWindow?, _ path: String, behind: [NSWindow] = [], wait: Bool = false) {
+    /// 続けて画面を変える手順でも変わる前が写るように、撮り終わるまで主スレッドを止める。動きの途中を撮るときは、動きが止まるので
+    /// `wait` を false にする
+    static func shoot(_ w: NSWindow?, _ path: String, behind: [NSWindow] = [], wait: Bool = true) {
         guard let w else { return log("SELFTEST BAD shot \(name(path)) 窓が出ていない") }
         let shot = WindowShot(w, behind: behind), done = DispatchSemaphore(value: 0)
         taking.withLock { $0.count += 1 }

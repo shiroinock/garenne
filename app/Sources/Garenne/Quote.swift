@@ -136,7 +136,7 @@ extension SelfTest {
         func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
         func main() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
         func shot(_ name: String) {
-            SelfTest.shoot(main(), "\(shots)/\(name).png", wait: true)
+            SelfTest.shoot(main(), "\(shots)/\(name).png")
         }
         func press() {
             // 字まで本物のキーと同じになるように、キーの番号から作る

@@ -695,7 +695,7 @@ extension SelfTest {
         }
         func main() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
         func shot(_ name: String) {
-            SelfTest.shoot(main(), "\(shots)/\(name).png")
+            SelfTest.shoot(main(), "\(shots)/\(name).png", wait: false)
         }
         func surface() -> TerminalNSView? { ws.focusedPane.flatMap { TerminalStore.shared.view(for: $0) as? TerminalNSView } }
         func fill(_ color: Int) {

@@ -80,6 +80,8 @@ app() {
   # 同じ場所の実行ファイルを2つ同時に動かすと、先のほうが窓を撮れなくなる(app/Sources/WindowShot)ので、置き場ごとに写す
   bin="$G/app/Garenne"
   cp -f "$built" "$bin"
+  # 合図で撮ったものは、立て直すと番号が初めに戻るので、前の分を残さない
+  rm -f "$G/shots/$mode"/now-*.png
   env SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" ${front:+GARENNE_SELFTEST_FRONT="$front"} nohup "$bin" > "$G/$mode.log" 2>&1 &
   pid=$!
   echo "$pid" > "$G/app.pid"
@@ -89,12 +91,14 @@ app() {
     if grep -q 'SELFTEST done' "$G/$mode.log"; then break; fi
     kill -0 "$pid" 2>/dev/null || die "画面が途中で終わった(記録: $G/$mode.log)"
   done
-  grep SELFTEST "$G/$mode.log" || die "試しの手順が動いていない(記録: $G/$mode.log)"
+  # 許可の行は、試しの名前を間違えていても出る
+  grep SELFTEST "$G/$mode.log" || true
+  grep SELFTEST "$G/$mode.log" | grep -qv '画面収録の許可=' || die "試しの手順が動いていない(記録: $G/$mode.log)"
   echo "記録: $G/$mode.log  撮ったもの: $G/shots/$mode"
 }
 
 shot() {
-  local pid log mode before
+  local pid log mode before n
   enter "${1:-}"
   [ -f "$G/app.pid" ] || die "画面が立っていない。先に verify.sh app <置き場> window 5 を流す"
   pid="$(cat "$G/app.pid")" mode="$(cat "$G/app.mode")"
@@ -105,8 +109,9 @@ shot() {
   for ((i = 0; i < 100; i++)); do
     sleep 0.1
     [ "$(grep -c 'SELFTEST now' "$log" || true)" = "$before" ] || {
-      grep SELFTEST "$log" | grep -E 'shot now-|SELFTEST now' | tail -n 5
-      ls "$G/shots/$mode/now-$((before + 1))"-*.png
+      n=$((before + 1))
+      if grep "SELFTEST BAD shot now-$n-" "$log"; then die "撮れなかった窓がある(記録: $log)"; fi
+      ls "$G/shots/$mode/now-$n"-*.png
       return
     }
   done

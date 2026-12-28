@@ -608,7 +608,7 @@ extension SelfTest {
         func shot(_ name: String) {
             guard let w = main() else { return log("SELFTEST BAD shot \(name) 窓が出ていない") }
             log("SELFTEST shot \(name) shown=\(st.shown) settled=\(st.settled) overlaid=\(st.overlaid) key=\(w.isKeyWindow)")
-            SelfTest.shoot(w, "\(shots)/\(name).png", behind: back.isVisible ? [back] : [])
+            SelfTest.shoot(w, "\(shots)/\(name).png", behind: back.isVisible ? [back] : [], wait: false)
         }
         let normal = SidebarState.duration
         let frames = FrameWatch()
