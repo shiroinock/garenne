@@ -165,11 +165,7 @@ extension SelfTest {
         }
         func main() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
         func shot(_ name: String, _ w: NSWindow?) {
-            guard let w else { return log("SELFTEST BAD no-window \(name)") }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
+            SelfTest.shoot(w, "\(shots)/\(name).png")
         }
         func height() -> CGFloat {
             Workspace.shared.focusedPane.flatMap { TerminalStore.shared.view(for: $0).frame.height } ?? 0
@@ -181,7 +177,7 @@ extension SelfTest {
         }
         var heights: [CGFloat] = []
         log("SELFTEST start")
-        step(1.5) { bar.set(true, forKey: StatusBarState.key); size(1200); NSApp.activate(ignoringOtherApps: true); main()?.makeKeyAndOrderFront(nil) }
+        step(1.5) { bar.set(true, forKey: StatusBarState.key); size(1200); SelfTest.front(main()) }
         step(4) {
             let got = model.usage.map { "\($0.agent.rawValue):\($0.windows.map { "\($0.name)=\($0.used)" })" }
             log("SELFTEST usage \(got)")
@@ -192,7 +188,7 @@ extension SelfTest {
             model.usage = [usage(.claude, [("5時間", 92, 80), ("週", 60, 5000)], at: -3), usage(.codex, [("週", 78, 4000)], at: -40, why: "codex app-server が答えない")]
             model.queue = QueueCount(running: 1, waiting: 3)
         }
-        step(5.2) { NSApp.activate(ignoringOtherApps: true) }
+        step(5.2) { SelfTest.front(main()) }
         step(5.6) { log("SELFTEST key \(main()?.isKeyWindow ?? false)"); shot("1-tight", main()) }
         step(6) { size(700) }
         step(6.6) { shot("2-narrow", main()) }

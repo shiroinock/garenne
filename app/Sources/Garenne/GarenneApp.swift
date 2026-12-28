@@ -75,7 +75,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // swift run で .app の外から動かしても、前に出る普通のアプリとして振る舞う
         NSApp.setActivationPolicy(.regular)
+        #if DEBUG
+        if !SelfTest.isQuiet { NSApp.activate() }
+        #else
         NSApp.activate()
+        #endif
         _ = GhosttyRuntime.shared
         Quote.shared.start()
         Launch.finishClosing()

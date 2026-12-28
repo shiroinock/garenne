@@ -136,12 +136,7 @@ extension SelfTest {
         func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
         func main() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
         func shot(_ name: String) {
-            guard let w = main() else { return }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
-            p.waitUntilExit()
+            SelfTest.shoot(main(), "\(shots)/\(name).png", wait: true)
         }
         func press() {
             // 字まで本物のキーと同じになるように、キーの番号から作る
@@ -191,7 +186,7 @@ extension SelfTest {
             ("blank", Quote.format(" \n\n"), ""),
         ] { log("SELFTEST \(got == want ? "ok" : "BAD") format-\(name)") }
         await rest(3)
-        NSApp.activate()
+        SelfTest.front()
         SidebarState.shared.close()
         main()?.setFrame(NSRect(x: 80, y: 100, width: 1400, height: 800), display: true)
         await rest(1)

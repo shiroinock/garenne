@@ -5,12 +5,16 @@
 #   scripts/verify.sh new               置き場を作り、場所を出す(先に cargo build で target/debug を作っておく)
 #   scripts/verify.sh app <置き場> <GARENNE_SELFTEST の値> [秒]
 #                                       画面を立て、試しの手順が終わるまで(か、秒まで)待つ。画面は動いたまま残す
+#                                       窓は人の前に出さない(GARENNE_SELFTEST_FRONT=1 を付けると、前に出す)
+#   scripts/verify.sh shot <置き場>     app で立てた画面の、いま出ている窓を全部撮り、場所を出す
 #   scripts/verify.sh task <置き場>     チケット・PR の予定・工程の結果・証拠・決めたこと・報告のある仕事を1つ作る(偽物の claude は、
 #                                       確かめる段で「通った」と答えるものに書き換える)
 #   scripts/verify.sh stop <置き場>     置き場で立てた画面・本体・持ち手を止め、止まったことを確かめる
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# 置き場に入ると GARENNE_* を外すので、先に取っておく
+front="${GARENNE_SELFTEST_FRONT:-}"
 die() { echo "verify.sh: $*" >&2; exit 1; }
 
 # 引数の置き場が、new で作ったものかを確かめて、環境を読む
@@ -67,15 +71,19 @@ EOF
 }
 
 app() {
-  local mode="${2:-}" wait="${3:-40}" bin="$root/app/.build/debug/Garenne" pid
+  local mode="${2:-}" wait="${3:-40}" built="$root/app/.build/debug/Garenne" bin pid
   enter "${1:-}"
   [ -n "$mode" ] || die "GARENNE_SELFTEST の値を渡す"
-  [ -x "$bin" ] || die "app/.build/debug/Garenne が無い。先に swift build --package-path app を流す"
+  [ -x "$built" ] || die "app/.build/debug/Garenne が無い。先に swift build --package-path app を流す"
   stop_app
-  mkdir -p "$G/shots/$mode" "$G/files"
-  SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" nohup "$bin" > "$G/$mode.log" 2>&1 &
+  mkdir -p "$G/shots/$mode" "$G/files" "$G/app"
+  # 同じ場所の実行ファイルを2つ同時に動かすと、先のほうが窓を撮れなくなる(app/Sources/WindowShot)ので、置き場ごとに写す
+  bin="$G/app/Garenne"
+  cp -f "$built" "$bin"
+  env SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" ${front:+GARENNE_SELFTEST_FRONT="$front"} nohup "$bin" > "$G/$mode.log" 2>&1 &
   pid=$!
   echo "$pid" > "$G/app.pid"
+  echo "$mode" > "$G/app.mode"
   for ((i = 0; i < wait; i++)); do
     sleep 1
     if grep -q 'SELFTEST done' "$G/$mode.log"; then break; fi
@@ -83,6 +91,26 @@ app() {
   done
   grep SELFTEST "$G/$mode.log" || die "試しの手順が動いていない(記録: $G/$mode.log)"
   echo "記録: $G/$mode.log  撮ったもの: $G/shots/$mode"
+}
+
+shot() {
+  local pid log mode before
+  enter "${1:-}"
+  [ -f "$G/app.pid" ] || die "画面が立っていない。先に verify.sh app <置き場> window 5 を流す"
+  pid="$(cat "$G/app.pid")" mode="$(cat "$G/app.mode")"
+  log="$G/$mode.log"
+  is_app "$pid" || die "画面が動いていない(記録: $log)"
+  before="$(grep -c 'SELFTEST now' "$log" || true)"
+  kill -USR1 "$pid"
+  for ((i = 0; i < 100; i++)); do
+    sleep 0.1
+    [ "$(grep -c 'SELFTEST now' "$log" || true)" = "$before" ] || {
+      grep SELFTEST "$log" | grep -E 'shot now-|SELFTEST now' | tail -n 5
+      ls "$G/shots/$mode/now-$((before + 1))"-*.png
+      return
+    }
+  done
+  die "撮れない(記録: $log)"
 }
 
 task() {
@@ -146,12 +174,14 @@ end() {
   die "PID $1 が止まらない"
 }
 
+# PID が $1 のものが、この置き場の画面か(番号を使い回した別のものに触らないように、中身も見る)
+is_app() { case "$(ps -o command= -p "$1" 2>/dev/null)" in "$G/app/Garenne"*) ;; *) return 1 ;; esac; }
+
 stop_app() {
   local pid
   [ -f "$G/app.pid" ] || return 0
   pid="$(cat "$G/app.pid")"
-  # 番号を使い回した別のものを止めないように、中身も見る
-  case "$(ps -o command= -p "$pid" 2>/dev/null)" in "$root/app/.build/debug/Garenne"*) end "$pid" ;; esac
+  if is_app "$pid"; then end "$pid"; fi
   rm -f "$G/app.pid"
 }
 
@@ -174,7 +204,8 @@ stop() {
 case "${1:-}" in
   new) new ;;
   app) shift; app "$@" ;;
+  shot) shift; shot "$@" ;;
   task) shift; task "$@" ;;
   stop) shift; stop "$@" ;;
-  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] | task <置き場> | stop <置き場>" ;;
+  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] | shot <置き場> | task <置き場> | stop <置き場>" ;;
 esac

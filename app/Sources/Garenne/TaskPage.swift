@@ -536,11 +536,7 @@ extension TaskPageState {
         }
         func window() -> NSWindow? { NSApp.windows.first(where: \.isVisible) }
         func shot(_ name: String) {
-            guard let w = window() else { return }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
+            SelfTest.shoot(window(), "\(shots)/\(name).png")
         }
         func check(_ name: String, _ ok: Bool) { if !ok { SelfTest.log("SELFTEST BAD \(name)") } }
         func scroll(_ to: CGFloat) {

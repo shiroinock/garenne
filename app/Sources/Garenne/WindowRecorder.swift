@@ -10,7 +10,7 @@ final class WindowRecorder: NSObject, SCStreamOutput, @unchecked Sendable {
 
     @MainActor func start(_ window: NSWindow) async throws {
         let scale = window.backingScaleFactor, number = CGWindowID(window.windowNumber), size = window.frame.size
-        let all = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let all = try await SCShareableContent.currentProcess
         guard let w = all.windows.first(where: { $0.windowID == number }) else { throw CocoaError(.featureUnsupported) }
         let c = SCStreamConfiguration()
         (c.width, c.height) = (Int(size.width * scale), Int(size.height * scale))

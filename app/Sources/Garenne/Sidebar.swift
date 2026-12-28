@@ -480,11 +480,7 @@ extension SelfTest {
                 + "terminal=\(terminal()?.frame.width ?? -1) panes=\(ws.panes.count) responder=\(window()?.firstResponder.map { "\(type(of: $0))" } ?? "-")")
         }
         func shot(_ name: String) {
-            guard let w = window() else { return }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
+            SelfTest.shoot(window(), "\(shots)/\(name).png")
         }
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
@@ -505,7 +501,7 @@ extension SelfTest {
         log("SELFTEST start")
         step(2) { st.close(); st.resize(420); window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 800), display: true) }
         step(3) {
-            NSApp.activate()
+            SelfTest.front()
             last = terminal()?.frame.width ?? 0
             terminal()?.postsFrameChangedNotifications = true
             watch = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: terminal(), queue: nil) { _ in
@@ -605,21 +601,14 @@ extension SelfTest {
             })
             back.contentView = v
             back.setFrame(w.frame.insetBy(dx: -30, dy: -30), display: true)
-            (back.level, w.level) = (.floating, .floating)
-            back.orderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            w.makeKeyAndOrderFront(nil)
+            if !SelfTest.isQuiet { (back.level, w.level) = (.floating, .floating) }
+            back.order(.below, relativeTo: w.windowNumber)
+            SelfTest.front(w)
         }
         func shot(_ name: String) {
-            guard let w = main(), let top = NSScreen.screens.first?.frame.maxY else { return }
+            guard let w = main() else { return log("SELFTEST BAD shot \(name) 窓が出ていない") }
             log("SELFTEST shot \(name) shown=\(st.shown) settled=\(st.settled) overlaid=\(st.overlaid) key=\(w.isKeyWindow)")
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            // 後ろに敷いた自分の窓の中だけを撮る
-            let f = w.frame
-            p.arguments = back.isVisible ? ["-x", "-R", "\(f.minX),\(top - f.maxY),\(f.width),\(f.height)", "\(shots)/\(name).png"]
-                : ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
+            SelfTest.shoot(w, "\(shots)/\(name).png", behind: back.isVisible ? [back] : [])
         }
         let normal = SidebarState.duration
         let frames = FrameWatch()

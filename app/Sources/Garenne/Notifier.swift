@@ -272,12 +272,8 @@ extension Notifier {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
         }
         func shot(_ name: String) {
-            guard let to = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"], let w = NSApp.windows.first(where: \.isVisible) else { return }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(to)/\(name).png"]
-            try? p.run()
-            p.waitUntilExit()
+            guard let to = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"], !to.isEmpty else { return }
+            SelfTest.shoot(NSApp.windows.first(where: \.isVisible), "\(to)/\(name).png", wait: true)
         }
         step(6) { [self] in
             // 手前にあるあいだは知らせず、離れたら、まだ待っているものを知らせる。そのペインで打ったものは、答えたとみなす
