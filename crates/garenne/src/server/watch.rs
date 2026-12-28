@@ -25,13 +25,58 @@ pub(super) fn poll_interval(name: &str) -> Option<Duration> {
 /// 見張りが知らせたこと(同じことを何度も知らせないように)。(種類, タスク, PR の番号) から、知らせた中身へ
 pub(super) type Told = std::collections::HashMap<(&'static str, String, u32), String>;
 
+/// 長く待っていると窓口に知らせたもの(タスクと、待っているもの)と、その時刻
+type Waited = std::collections::HashMap<(String, String), u64>;
+
+/// 人に出さずに待っているものが長く続いたら、窓口に知らせる(人には出さない)。続いていれば、間を空けてまた知らせる
+async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
+    let long = std::env::var("GARENNE_HOLD_LONG_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2 * 60 * 60 * 1000);
+    let now = crate::store::now_ms();
+    let waits = with_tasks(core, |t| {
+        Ok(t.all()
+            .filter(|t| !t.closed)
+            .flat_map(|t| {
+                let holds = t.open_holds().map(|h| (h.n.to_string(), h.why.clone(), h.at_ms));
+                let stuck = t
+                    .flow
+                    .as_ref()
+                    .filter(|f| t.quiet(&crate::ask::flow_id(&t.id, f.asked)).as_deref() == Some(crate::ask::LEAD));
+                let stuck = stuck.and_then(|f| {
+                    Some((crate::ask::flow_id(&t.id, f.asked), crate::ask::LEAD.to_string(), f.runs.last()?.ended_ms?))
+                });
+                holds.chain(stuck).map(|(k, why, at)| ((t.id.clone(), k), t.title.clone(), why, at)).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>())
+    });
+    let Ok(waits) = waits.await else { return };
+    waited.retain(|k, _| waits.iter().any(|(w, ..)| w == k));
+    for (key, title, why, at) in waits {
+        let last = waited.get(&key).map_or(at, |t| t + 11 * long);
+        if now < last + long {
+            continue;
+        }
+        let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
+        let id = &key.0;
+        let body = format!(
+            "タスク {id}「{title}」は、「{why}」を {} 分待っている。人には出していない。進んでいるかをリードに確かめ、要らなくなった条件は `garenne task hold done <番号> --task {id}` で外す(`garenne task show {id}` で見る)。",
+            now.saturating_sub(at) / 60_000
+        );
+        match core_notify(core, desk, crate::proto::Kind::Info, body).await {
+            Ok(_) => _ = waited.insert(key, now),
+            Err(e) => eprintln!("garenne: タスク {id} が長く待っていることを、窓口に知らせられない: {e:#}"),
+        }
+    }
+}
+
 /// 開いているタスクを `every` ごとに見張る:結び付いた PR の状態を GitHub に聞き直し、マージされずに閉じた
 /// PR があれば、置き換えるか取りやめるかをリード(いなければ窓口)に聞き、片付けの条件が揃えば片付ける
 /// (設計の文書の「3.」の「束ね役を本体にした理由」)
 pub(super) async fn watch_tasks(core: Arc<Core>, every: Duration) {
     let mut told = Told::new();
+    let mut waited = Waited::new();
     loop {
         tokio::time::sleep(every).await;
+        tell_long_waits(&core, &mut waited).await;
         tell_askers(&core).await;
         settle_tickets(&core, false).await;
         // 人が画面で答えたのに、知らせる先がいなかったもの・読まれないまま相手がいなくなったものを知らせる
@@ -59,7 +104,21 @@ pub(super) async fn watch_tasks(core: Arc<Core>, every: Duration) {
                     t.prs.iter().find(here).is_some_and(|p| p.state == crate::task::PrState::Merged)
                 })
             };
-            if merged(&t) {
+            // 聞いた commit から進んだら、答えても効かないので、聞くのをやめて段を流し直す
+            let moved = match t.flow.as_ref().and_then(|f| f.asked_commit()) {
+                Some(on) => {
+                    let (dir, on) = (PathBuf::from(&t.worktree), on.to_string());
+                    let head = tokio::task::spawn_blocking(move || clean_head(&dir)).await;
+                    matches!(head, Ok(Ok(Ok(h))) if h != on)
+                }
+                None => false,
+            };
+            if moved {
+                let (id, seen) = (t.id.clone(), t.flow.clone());
+                let ev = crate::flow::FlowEvent::Retried;
+                let _ = with_tasks(&core, move |t| t.flow(&id, |t| Ok((t.flow == seen).then_some(ev)))).await;
+                kick_flow(&core, t.id);
+            } else if merged(&t) {
                 let id = t.id.clone();
                 let ev = crate::flow::FlowEvent::Retried;
                 let _ = with_tasks(&core, move |t| t.flow(&id, |t| Ok(merged(t).then_some(ev)))).await;

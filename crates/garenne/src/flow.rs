@@ -786,6 +786,29 @@ impl Flow {
         wf.is_some_and(|w| w.steps.iter().any(|s| s.id == self.at && s.guards()))
     }
 
+    /// リードが直してやり直せば済む止まり方か(上限でも、人の許しを待っているのでもない)
+    pub fn lead_can_fix(&self) -> bool {
+        matches!(self.status, FlowStatus::Asking { limit: false, consent: None, .. })
+    }
+
+    /// 今の段が、通ったとも落ちたとも言えないまま、続けて止まった回数(本体が落ちるなどで途中で切れた回は、数えずに飛ばす)
+    pub fn stalls(&self) -> usize {
+        let here = self.runs.iter().rev().take_while(|r| r.step == self.at);
+        here.filter(|r| r.result != Some(RunResult::Interrupted))
+            .take_while(|r| r.result == Some(RunResult::Void))
+            .count()
+    }
+
+    /// 今の commit についてだけ聞いているなら、その commit
+    pub fn asked_commit(&self) -> Option<&str> {
+        match &self.status {
+            FlowStatus::Asking { consent: Some(Consent::Merge | Consent::Policy | Consent::NoCi), on, .. } => {
+                on.as_deref()
+            }
+            _ => None,
+        }
+    }
+
     /// 今の段が落ちたときの戻り先
     pub fn back(&self, wf: &Workflow) -> Option<String> {
         match &wf.steps.iter().find(|s| s.id == self.at)?.kind {

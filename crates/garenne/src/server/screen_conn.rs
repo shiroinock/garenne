@@ -296,7 +296,7 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
             let ids = sessions.iter().map(|s| s.rec.id.clone()).collect();
             Ok::<_, anyhow::Error>(Snapshot {
                 sessions,
-                asks: asks(&core).await?,
+                asks: asks(&core).await?.0,
                 tasks: task_views(&core, ids).await?,
                 queue: Some(with_queue(&core, |q| q.count()).await?),
                 // routine の設定が読めないときも、ほかの一覧は流す

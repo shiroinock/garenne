@@ -294,7 +294,13 @@ pub(super) fn flow_notice(
         // 聞くことは、ほかの聞くことと同じ形で送る
         FlowStatus::Asking { .. } => {
             let ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
-            (Kind::Question, ask.map(|a| a.notice()).unwrap_or_default())
+            let mut body = ask.as_ref().map(|a| a.notice()).unwrap_or_default();
+            if let Some(why) = ask.and_then(|a| t.quiet(&a.id)).filter(|w| w != crate::ask::LEAD) {
+                body.push_str(&format!(
+                    "\n「{why}」が済むまで、人の画面には出していない。済んだら `garenne task hold done <番号> --note <確かめた結果> --task {id}`(番号は `garenne task show {id}` で見る)。"
+                ));
+            }
+            (Kind::Question, body)
         }
         FlowStatus::Judging { run, .. } => {
             let review = f.judging().map(|(_, r)| r);

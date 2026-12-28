@@ -438,6 +438,11 @@ enum TaskCmd {
         #[command(subcommand)]
         cmd: FlowCmd,
     },
+    /// 人に聞く前に待つこと。残っているあいだ、本体がこのタスクについて聞くこと(マージの前など)を、人に出さない
+    Hold {
+        #[command(subcommand)]
+        cmd: HoldCmd,
+    },
     /// 結び付いた PR の状態を GitHub に聞き直す
     Refresh {
         /// タスクの ID(既定は GARENNE_TASK_ID)
@@ -561,6 +566,28 @@ enum DecisionCmd {
         /// JSON で出す
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum HoldCmd {
+    /// 待つことを付ける。まだ来ていない段の質問にも効く
+    Add {
+        /// 何を待つか(「スクショの確認」のように書く。画面に「〜を待っている」と出る)
+        why: String,
+        /// タスクの ID(既定は GARENNE_TASK_ID)
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// 済んだ。ほかに待つことが無ければ、そのとき質問が人に出る
+    Done {
+        /// 待つことの番号(`garenne task show` で見る)
+        n: u32,
+        /// 確かめた結果。マージの質問に添える(画像は、絶対パスを書くとその場に並ぶ)
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        task: Option<String>,
     },
 }
 
@@ -1393,10 +1420,19 @@ async fn run() -> Result<()> {
             let (res, _) = client::request(&sock, Op::Asks).await?;
             let mut asks = res.asks.unwrap_or_default();
             asks.retain(|a| task.is_none() || a.task == task);
+            let quiet = res.quiet.unwrap_or_default();
+            let quiet: Vec<_> = quiet.into_iter().filter(|q| task.is_none() || q.ask.task == task).collect();
             if json {
                 println!("{}", serde_json::to_string_pretty(&asks)?);
             } else {
                 print_asks(&asks);
+                if !quiet.is_empty() {
+                    println!("まだ人に出していないこと:");
+                }
+                for q in &quiet {
+                    println!("「{}」を待っている", visible(&q.why));
+                    print_asks(std::slice::from_ref(&q.ask));
+                }
             }
             Ok(())
         }
@@ -1708,6 +1744,24 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             print_flow(&task_act(sock, task_id(id)?, act).await?);
             Ok(())
         }
+        TaskCmd::Hold { cmd } => {
+            use garenne::proto::TaskAct;
+            let (id, act) = match cmd {
+                HoldCmd::Add { why, task } => (task, TaskAct::Hold { why }),
+                HoldCmd::Done { n, note, task } => (task, TaskAct::HoldDone { n, note }),
+            };
+            let add = matches!(act, TaskAct::Hold { .. });
+            let t = task_act(sock, task_id(id)?, act).await?;
+            if add {
+                println!("{}", t.holds.last().map_or(0, |h| h.n));
+            }
+            let left: Vec<_> = t.open_holds().map(|h| h.why.as_str()).collect();
+            match left.is_empty() {
+                true => eprintln!("garenne: 待つことは残っていない。聞くことがあれば、人に出る"),
+                false => eprintln!("garenne: 済むまで、人に出さない: {}", visible(&left.join("・"))),
+            }
+            Ok(())
+        }
         TaskCmd::Refresh { id } => {
             let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Refresh).await?;
             print_prs(&t);
@@ -1842,10 +1896,24 @@ fn print_task(t: &garenne::task::TaskRec) {
         println!("PR を出さずに完了と決めた");
     }
     print_flow(t);
+    if !t.holds.is_empty() {
+        println!("人に聞く前に待つこと:");
+        for h in &t.holds {
+            println!("  {}\t{}\t{}", h.n, if h.done.is_some() { "済んだ" } else { "待っている" }, visible(&h.why));
+            for l in h.done.iter().flat_map(|d| &d.note).flat_map(|n| n.lines()) {
+                println!("    {}", visible(l));
+            }
+        }
+    }
     let asks = t.asks();
     if !asks.is_empty() {
         println!("答えを待っていること:");
-        print_asks(&asks);
+        for a in &asks {
+            if let Some(why) = t.quiet(&a.id) {
+                println!("(「{}」を待っているので、まだ人に出していない)", visible(&why));
+            }
+            print_asks(std::slice::from_ref(a));
+        }
     }
     if !t.answers.is_empty() {
         println!("答えたこと:");

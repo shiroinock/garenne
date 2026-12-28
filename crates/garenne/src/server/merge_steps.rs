@@ -71,7 +71,9 @@ fn ready(t: &TaskRec, head: &str, waited: Waited) -> Result<Ready> {
         return Ok(Ready::Ask(Consent::Resend, sent.to_string(), why));
     }
     let at = github::origin(Path::new(&t.worktree))?;
-    if merge::setting(&at)?.merge == When::Ask && !f.consented(Consent::Merge, head) {
+    // 聞かずにマージする設定でも、待つことが残っているあいだは進めない
+    let ask = merge::setting(&at)?.merge == When::Ask || t.open_holds().next().is_some();
+    if ask && !f.consented(Consent::Merge, head) {
         return Ok(Ready::Ask(Consent::Merge, head.to_string(), format!("関門を通った: {url}")));
     }
     Ok(Ready::Go { at, url, base })

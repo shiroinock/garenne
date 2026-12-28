@@ -477,7 +477,10 @@ impl TaskView {
                 step: f.at.clone(),
                 state,
                 steps: steps(f),
-                waiting: f.waits_on().map(Into::into),
+                waiting: match state {
+                    FlowState::Asking => t.quiet(&crate::ask::flow_id(&t.id, f.asked)),
+                    _ => f.waits_on().map(Into::into),
+                },
                 visit: Some(visit(f)),
             })
         });

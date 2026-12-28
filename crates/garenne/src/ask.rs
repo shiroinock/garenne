@@ -176,8 +176,40 @@ pub fn left_id(task: &str, asked: u32) -> String {
     format!("{task}/left-{asked}")
 }
 
+/// 同じ段がこの回数だけ続けて止まったら、リードだけでは片付かないとみて、人にも出す
+const STALLS: usize = 3;
+
+/// リードが片付けるので人に出していないときの、待っているもの
+pub const LEAD: &str = "リードの対応";
+
+/// まだ人に出していないことと、待っているもの
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quiet {
+    pub ask: Ask,
+    pub why: String,
+}
+
 impl TaskRec {
-    /// 答えを待っていること
+    /// まだ済んでいない、人に聞く前に待つこと
+    pub fn open_holds(&self) -> impl Iterator<Item = &crate::task::Hold> {
+        self.holds.iter().filter(|h| h.done.is_none())
+    }
+
+    /// 聞いていること `ask` を、まだ人に出さないなら、待っているもの。人が答えないと進めず、答えるのに要るものが
+    /// そろっているときだけ出す(隠しても、ID を指せば答えられる)
+    pub fn quiet(&self, ask: &str) -> Option<String> {
+        if let Some(f) = &self.flow
+            && ask == flow_id(&self.id, f.asked)
+            && f.lead_can_fix()
+            && f.stalls() < STALLS
+        {
+            return Some(LEAD.into());
+        }
+        let why: Vec<_> = self.open_holds().map(|h| h.why.as_str()).collect();
+        (!why.is_empty()).then(|| why.join("・"))
+    }
+
+    /// 答えを待っていること(まだ人に出していないものも入れる)
     pub fn asks(&self) -> Vec<Ask> {
         if self.closed {
             return Vec::new();
@@ -262,6 +294,18 @@ impl TaskRec {
                 a.choices.insert(0, choice(ALLOW, label, None));
                 a.direct = *c == Consent::Policy;
                 a.desk = matches!(c, Consent::Merge | Consent::Resend);
+                // 待つあいだに確かめた結果(このワークフローを始めてからのもの)
+                if matches!(c, Consent::Merge | Consent::Policy) {
+                    let from = f.runs.first().map_or(0, |r| r.started_ms);
+                    let seen = self.holds.iter().filter_map(|h| Some((h, h.done.as_ref()?)));
+                    let list: String = seen
+                        .filter(|(_, d)| d.at_ms >= from)
+                        .filter_map(|(h, d)| Some(format!("\n{}:\n{}", h.why, d.note.as_ref()?)))
+                        .collect();
+                    if let Some(b) = a.background.as_mut().filter(|_| !list.is_empty()) {
+                        b.push_str(&format!("\n\n確かめたこと{list}"));
+                    }
+                }
                 a.human = a.direct || a.desk;
             }
             out.push(a);
