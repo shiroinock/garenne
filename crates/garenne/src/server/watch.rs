@@ -25,8 +25,8 @@ pub(super) fn poll_interval(name: &str) -> Option<Duration> {
 /// 見張りが知らせたこと(同じことを何度も知らせないように)。(種類, タスク, PR の番号) から、知らせた中身へ
 pub(super) type Told = std::collections::HashMap<(&'static str, String, u32), String>;
 
-/// 人に出さずに待っている質問(タスクと質問の ID)の、待ち始めと、最後に窓口に知らせた時刻
-type Waited = std::collections::HashMap<(String, String), (u64, Option<u64>)>;
+/// 人に出さずに待っている質問(タスク・質問の ID・待っているもの)について、最後に窓口に知らせた時刻
+type Waited = std::collections::HashMap<(String, String, String), u64>;
 
 /// 人に出さずに待っている質問が長く続いたら、窓口に知らせる(人には出さない)。続いていれば、間を空けてまた知らせる
 async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
@@ -35,22 +35,22 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
     // 待つことを付けただけで、まだ何も聞いていないタスクは、だれも待たせていないので入れない
     let waits = with_tasks(core, |t| {
         let of = |t: &crate::task::TaskRec| {
-            let asked = t.flow.as_ref().map(|f| (crate::ask::flow_id(&t.id, f.asked), f.asked_ms));
             let quiet = t.asks().into_iter().filter_map(|a| Some((t.quiet(&a.id)?, a.id)));
-            let since = |id: &String| asked.as_ref().filter(|(a, _)| a == id).and_then(|(_, at)| *at);
-            quiet.map(|(why, id)| (since(&id), (t.id.clone(), id), t.title.clone(), why)).collect::<Vec<_>>()
+            // 時刻の分からないもの(前の版の記録)は、知らせる時刻を決められないので入れない
+            quiet
+                .filter_map(|(why, id)| Some((t.quiet_since(&id)?, (t.id.clone(), id, why), t.title.clone())))
+                .collect::<Vec<_>>()
         };
         Ok(t.all().flat_map(of).collect::<Vec<_>>())
     });
     let Ok(waits) = waits.await else { return };
-    waited.retain(|k, _| waits.iter().any(|(_, w, ..)| w == k));
-    for (since, key, title, why) in waits {
-        let (since, last) = *waited.entry(key.clone()).or_insert((since.unwrap_or(now), None));
-        if now < last.map_or(since + long, |t| t + 12 * long) {
+    waited.retain(|k, _| waits.iter().any(|(_, w, _)| w == k));
+    for (since, key, title) in waits {
+        if now < waited.get(&key).map_or(since + long, |t| t + 12 * long) {
             continue;
         }
         let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
-        let id = &key.0;
+        let (id, why) = (&key.0, &key.2);
         let how = if why == crate::ask::LEAD {
             format!("リードが片付けるのを待っている。リードに様子を聞く(`garenne task show {id}` で見る)。")
         } else {
@@ -61,7 +61,7 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
         let min = now.saturating_sub(since) / 60_000;
         let body = format!("タスク {id}「{title}」は、「{why}」を {min} 分待っている。人には出していない。{how}");
         match core_notify(core, desk, crate::proto::Kind::Info, body).await {
-            Ok(_) => _ = waited.insert(key, (since, Some(now))),
+            Ok(_) => _ = waited.insert(key, now),
             Err(e) => eprintln!("garenne: タスク {id} が長く待っていることを、窓口に知らせられない: {e:#}"),
         }
     }

@@ -770,7 +770,7 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     let background = asks[0]["background"].as_str().unwrap();
     assert!(asks[0]["stuck"] == true && asks[0]["id"] == two.as_str(), "{asks}");
-    assert!(background.contains("リードの見立て") && background.contains("進めてよいと思う"), "{asks}");
+    assert!(background.contains("リードか窓口の見立て") && background.contains("進めてよいと思う"), "{asks}");
     assert!(err(l.cli_as(Some(&lead), &["answer", &two, "proceed"])).contains("人が決める"));
     ok(&l.cli_as(Some(&lead), &["answer", &two, "proceed", "--human", "確かめなくてよい"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");

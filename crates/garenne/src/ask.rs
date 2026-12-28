@@ -215,6 +215,16 @@ impl TaskRec {
         .then(|| LEAD.into())
     }
 
+    /// 聞いていること `ask` を、人に出さずに待ち始めた時刻。聞いた時刻と、残っている条件を付けた時刻の、遅いほう
+    /// (人に出していたあいだを、待った時間に数えないように)。記録から分かるので、本体を立て直しても続きから数える
+    pub fn quiet_since(&self, ask: &str) -> Option<u64> {
+        let flow = self.flow.as_ref().filter(|f| ask == flow_id(&self.id, f.asked)).and_then(|f| f.asked_ms);
+        let left = self.left.as_ref().filter(|l| ask == left_id(&self.id, l.asked)).map(|l| l.at_ms);
+        let pr = self.prs.iter().find(|p| ask == pr_id(&self.id, p.n)).and_then(|p| p.closed_ms);
+        let asked = flow.or(left).or(pr)?;
+        Some(asked.max(self.open_holds().map(|h| h.at_ms).min().unwrap_or(0)))
+    }
+
     /// 答えを待っていること(まだ人に出していないものも入れる)
     pub fn asks(&self) -> Vec<Ask> {
         if self.closed {
@@ -271,7 +281,7 @@ impl TaskRec {
             }
             if let Some(b) = a.background.as_mut().filter(|_| f.raised.is_some()) {
                 b.push_str(&format!(
-                    "\n\nリードの見立て(人の承認ではない):\n{}",
+                    "\n\nリードか窓口の見立て(人の承認ではない):\n{}",
                     f.raised.as_deref().unwrap_or_default()
                 ));
             }

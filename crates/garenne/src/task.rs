@@ -209,6 +209,9 @@ pub struct PlannedPr {
     /// 最後に見た PR の head の commit
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    /// マージされずに閉じたのを見た時刻
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_ms: Option<u64>,
     /// 置き換えた元の PR の番号
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<u32>,
@@ -1013,6 +1016,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                     state: PrState::NotCreated,
                     url: None,
                     head: None,
+                    closed_ms: None,
                     replaces,
                     ticket,
                 });
@@ -1028,11 +1032,14 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
                 p.url = Some(url);
                 p.state = state;
+                p.closed_ms = (state == PrState::Closed).then_some(at_ms);
                 p.head = head;
             }
         }
         Event::PrSeen { n, state, head } => {
             if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
+                // 閉じたままなら、初めに見た時刻を保つ
+                p.closed_ms = (state == PrState::Closed).then(|| p.closed_ms.unwrap_or(at_ms));
                 p.state = state;
                 if head.is_some() {
                     p.head = head;
@@ -1224,6 +1231,34 @@ mod tests {
         assert!(t.answer_flow(&a, to(1), "stop", FlowEvent::Stopped).is_err());
         let r = t.answer_flow(&a, to(2), "stop", FlowEvent::Stopped).unwrap();
         assert_eq!((r.answers.len(), r.flow.unwrap().status), (2, FlowStatus::Stopped));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 待ち始めは記録から決まる(立て直しても変わらず、人に出していたあいだは数えない)
+    #[test]
+    fn a_wait_is_counted_from_when_the_question_was_hidden() {
+        let d = std::env::temp_dir().join(format!("garenne-tasks-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let a = t.mint_id().unwrap();
+        t.create(&a, created("1")).unwrap();
+        t.plan(&a, "一つ目", None).unwrap();
+        let ask = crate::ask::pr_id(&a, 1);
+        t.link(&a, 1, "https://github.com/o/r/pull/1", PrState::Open, None).unwrap();
+        assert_eq!(t.get(&a).unwrap().quiet_since(&ask), None);
+        let r = t.seen(&a, 1, PrState::Closed, None).unwrap();
+        let closed = r.prs[0].closed_ms;
+        assert!(closed.is_some() && r.quiet_since(&ask) == closed);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        // 閉じたまま head だけが変わっても、聞き直して立て直しても、初めに見た時刻のまま
+        t.seen(&a, 1, PrState::Closed, Some("h".into())).unwrap();
+        let mut t = Tasks::load(&d).unwrap();
+        assert_eq!(t.get(&a).unwrap().quiet_since(&ask), closed);
+        // あとから付けた条件は、付けたときから数える
+        let r = t.hold(&a, "スクショの確認", None).unwrap();
+        assert!(r.quiet_since(&ask) == Some(r.holds[0].at_ms) && r.quiet_since(&ask) > closed);
+        // 開き直されたら、忘れる
+        assert_eq!(t.seen(&a, 1, PrState::Open, None).unwrap().prs[0].closed_ms, None);
         let _ = std::fs::remove_dir_all(&d);
     }
 
