@@ -300,7 +300,18 @@ impl TaskRec {
                     let seen = self.holds.iter().filter_map(|h| Some((h, h.done.as_ref()?)));
                     let list: String = seen
                         .filter(|(_, d)| d.at_ms >= from)
-                        .filter_map(|(h, d)| Some(format!("\n{}:\n{}", h.why, d.note.as_ref()?)))
+                        .filter_map(|(h, d)| {
+                            // 確かめたあとに commit が進んでいれば、前のもののことだと分かるようにする
+                            let now = f.asked_commit();
+                            let old = d.head.as_deref().filter(|h| now.is_some_and(|n| n != *h));
+                            let old = old.map(|h| {
+                                format!(
+                                    "(前の commit {} で確かめた。今の commit では確かめていない)",
+                                    h.get(..7).unwrap_or(h)
+                                )
+                            });
+                            Some(format!("\n{}{}:\n{}", h.why, old.unwrap_or_default(), d.note.as_ref()?))
+                        })
                         .collect();
                     if let Some(b) = a.background.as_mut().filter(|_| !list.is_empty()) {
                         b.push_str(&format!("\n\n確かめたこと{list}"));

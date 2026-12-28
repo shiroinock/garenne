@@ -1374,8 +1374,12 @@ fn a_question_is_shown_only_when_nothing_is_waited_for() {
     // commit が進んだら、前の commit についての質問は引っ込め、段を流し直す
     commit(Path::new(task_json(&l, &id)["worktree"].as_str().unwrap()), "b.txt");
     screen.asks_until("古くなった質問が消える", |a| a.is_empty());
-    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
     assert_eq!(lines(dir.join("merges")), 0);
+    // 新しい commit の質問に、前の commit で確かめた結果が、そのまま付かない
+    ok(&l.cli(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let asks = screen.asks_until("新しい commit の質問", |a| a.len() == 1);
+    assert!(asks[0]["background"].as_str().unwrap().contains("今の commit では確かめていない"), "{asks:?}");
 }
 
 /// 聞かずにマージする設定でも、待つことが残っていれば進めない。人は、待っているものにも自分で答えられる。長く待てば窓口に知らせる

@@ -100,6 +100,9 @@ pub struct HoldDone {
     pub at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// 済ませたときの worktree の commit(どの中身を確かめたのか)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
     /// 確かめた結果(画像の場所も書ける)。このあとのマージの質問に添える
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -344,6 +347,8 @@ enum Event {
     /// 待つことが済んだ
     HoldDone {
         n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -694,7 +699,14 @@ impl Tasks {
     }
 
     /// 待つことが済んだ
-    pub fn hold_done(&mut self, id: &str, n: u32, note: Option<String>, by: Option<String>) -> Result<TaskRec> {
+    pub fn hold_done(
+        &mut self,
+        id: &str,
+        n: u32,
+        note: Option<String>,
+        head: Option<String>,
+        by: Option<String>,
+    ) -> Result<TaskRec> {
         let h = self.open(id)?.holds.iter().find(|h| h.n == n);
         let h = h.with_context(|| format!("タスク {id} に、待つこと {n} は無い"))?;
         if h.done.is_some() {
@@ -704,7 +716,7 @@ impl Tasks {
         if note.as_ref().is_some_and(|t| t.chars().count() > MAX_HOLD_NOTE) {
             bail!("確かめた結果は、{MAX_HOLD_NOTE} 文字までにする(長いものは、ファイルに書いて場所を書く)");
         }
-        self.record(id, Event::HoldDone { n, note, by })
+        self.record(id, Event::HoldDone { n, head, note, by })
     }
 
     /// まだ作っていない PR の予定を取りやめる
@@ -1063,11 +1075,10 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             t.answers.iter_mut().filter(|a| a.ask == ask).for_each(|a| a.told = Some(told.clone()));
         }
         Event::Held { n, why, by } => t.holds.push(Hold { n, why, by, at_ms, done: None }),
-        Event::HoldDone { n, note, by } => {
-            t.holds
-                .iter_mut()
-                .filter(|h| h.n == n)
-                .for_each(|h| h.done = Some(HoldDone { at_ms, by: by.clone(), note: note.clone() }));
+        Event::HoldDone { n, head, note, by } => {
+            t.holds.iter_mut().filter(|h| h.n == n).for_each(|h| {
+                h.done = Some(HoldDone { at_ms, head: head.clone(), by: by.clone(), note: note.clone() })
+            });
         }
         Event::Decided { id, title, body, by, role } => {
             if !t.decisions.iter().any(|d| d.id == id) {

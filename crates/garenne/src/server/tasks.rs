@@ -354,7 +354,12 @@ async fn task_act_as(
             with_tasks(core, move |t| t.link(&id2, n, &g.url, g.state, g.head)).await
         }
         TaskAct::Hold { why } => with_tasks(core, move |t| t.hold(&id2, &why, from)).await,
-        TaskAct::HoldDone { n, note } => with_tasks(core, move |t| t.hold_done(&id2, n, note, from)).await,
+        TaskAct::HoldDone { n, note } => {
+            let dir = PathBuf::from(&t.worktree);
+            let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"]).ok());
+            let head = head.await?;
+            with_tasks(core, move |t| t.hold_done(&id2, n, note, head, from)).await
+        }
         TaskAct::Drop { n } => with_tasks(core, move |t| t.drop_plan(&id2, n)).await,
         TaskAct::Answer { n, replace_with } => {
             let title = replace_with.map(|r| check_title(&r, "置き換え先の PR の題")).transpose()?;

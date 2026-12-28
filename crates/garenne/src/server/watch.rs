@@ -57,10 +57,17 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
         }
         let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
         let id = &key.0;
-        let body = format!(
-            "タスク {id}「{title}」は、「{why}」を {} 分待っている。人には出していない。進んでいるかをリードに確かめ、要らなくなった条件は `garenne task hold done <番号> --task {id}` で外す(`garenne task show {id}` で見る)。",
-            now.saturating_sub(at) / 60_000
-        );
+        let how = if why == crate::ask::LEAD {
+            format!(
+                "段が止まり、リードが直してやり直すのを待っている。リードに様子を聞く(`garenne task show {id}` で見る)。"
+            )
+        } else {
+            format!(
+                "進んでいるかをリードに確かめ、要らなくなった条件は `garenne task hold done <番号> --task {id}` で外す(番号は `garenne task show {id}` で見る)。"
+            )
+        };
+        let min = now.saturating_sub(at) / 60_000;
+        let body = format!("タスク {id}「{title}」は、「{why}」を {min} 分待っている。人には出していない。{how}");
         match core_notify(core, desk, crate::proto::Kind::Info, body).await {
             Ok(_) => _ = waited.insert(key, now),
             Err(e) => eprintln!("garenne: タスク {id} が長く待っていることを、窓口に知らせられない: {e:#}"),
