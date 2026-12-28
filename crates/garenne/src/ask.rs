@@ -139,8 +139,9 @@ impl Answer {
         if let Some(t) = &self.text {
             s.push_str(&format!("({t})"));
         }
-        if let Some(n) = &self.note {
-            s.push_str(&format!("\n人のひとこと:{n}"));
+        // ひとことは、聞いた側に宛てて書いたものなので、あることだけを伝える
+        if self.note.is_some() {
+            s.push_str("\n聞いた側へのひとことも添えてある(中身は聞いた側に届く)。");
         }
         if let Some(n) = &self.said {
             s.push_str(&format!("\n記録された人の言葉:{n}"));

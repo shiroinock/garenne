@@ -231,7 +231,11 @@ fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
     unsafe { libc::kill(f["proc"]["pid"].as_i64().unwrap() as i32, libc::SIGKILL) };
     wait_dead(old);
     wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
+    // `garenne answer` でないコマンドで人が答えても、窓口に知らせる
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     ok(&l.cli(&["task", "flow", "retry", "--task", &id]));
+    let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
+    assert!(got.contains("人がターミナルで答えた") && got.contains(&format!("{id}/flow-")), "{got}");
     wait_flow(&l, &id, running("test", 4));
 
     // やめたら、流しているものを止める

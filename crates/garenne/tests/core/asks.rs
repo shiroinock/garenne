@@ -175,11 +175,12 @@ fn the_desk_hears_a_human_answer_to_someone_else_without_being_woken() {
     assert_eq!((&n["from"], &n["kind"]), (&"garenne:task".into(), &"info".into()));
     assert!(n["answer"].is_null() && n["wake"].is_null(), "{n}");
     let body = n["body"].as_str().unwrap();
-    for want in ["「色決め」", "人が画面で答えた", &id, "色はどちらにするか", "2 番「青」", "濃いめで", "承認ではない"]
+    for want in
+        ["「色決め」", "人が画面で答えた", &id, "色はどちらにするか", "2 番「青」", "ひとことも", "承認ではない"]
     {
         assert!(body.contains(want), "{want}: {body}");
     }
-    assert!(!body.contains(&lead), "{body}");
+    assert!(!body.contains(&lead) && !body.contains("濃いめで") && n["echo"] == true, "{n}");
     ok(&l.cli_as(Some(&desk), &["inbox"]));
 
     // リードが人の言葉を記録したものも届く。文での答えも添える

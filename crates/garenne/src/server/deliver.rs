@@ -32,7 +32,7 @@ pub(super) async fn tell(
 }
 
 /// 窓口でないところが聞いたことに人が答えたのを、窓口にも知らせる。`knows` は、答えがもう届いているセッション。
-/// 窓口を起こさないよう、ふつうの知らせ(info)にし、答えの印も付けない。知らせられなくても、答えは記録にあり、聞いた側には
+/// 窓口を起こさないよう、ふつうの知らせ(info)にし、窓口に中身を渡す印も付けない。知らせられなくても、答えは記録にあり、聞いた側には
 /// 別に届くので、やり直さない
 pub(super) async fn tell_desk(
     core: &Arc<Core>,
@@ -48,8 +48,14 @@ pub(super) async fn tell_desk(
     if knows == Some(desk.as_str()) || a.by.as_ref() == Some(&desk) {
         return;
     }
-    if let Err(e) = core_notify(core, desk, crate::proto::Kind::Info, a.desk_notice(task)).await {
-        eprintln!("garenne: {} に人が答えたことを窓口に知らせられない: {e:#}", a.ask);
+    let (c, body) = (core.clone(), a.desk_notice(task));
+    let put = tokio::task::spawn_blocking(move || c.lock().echo(&desk, crate::TASK_SENDER, body)).await;
+    match put.map_err(Into::into).flatten() {
+        Ok(status) => {
+            let _ = core.changed.send(status);
+            core.touch();
+        }
+        Err(e) => eprintln!("garenne: {} に人が答えたことを窓口に知らせられない: {e:#}", a.ask),
     }
 }
 
