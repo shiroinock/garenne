@@ -455,6 +455,10 @@
         "body": {
           "type": "string"
         },
+        "echo": {
+          "description": "ほかが聞いたことに人が答えたのを、窓口にも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、\n小さく出すことと件数から外す",
+          "type": "boolean"
+        },
         "from": {
           "description": "送り手のセッションの ID。人なら \"human\"",
           "type": "string"
@@ -629,6 +633,10 @@
             "string",
             "null"
           ]
+        },
+        "echo": {
+          "description": "ほかが聞いたことに人が答えたのを、窓口にも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、\n小さく出すことと件数から外す",
+          "type": "boolean"
         },
         "from": {
           "description": "送り手のセッションの ID。人なら \"human\"",

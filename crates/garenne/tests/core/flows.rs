@@ -135,8 +135,12 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
         let r = screen.ask(bad);
         assert!(r["ok"] == false && r["error"].as_str().unwrap().contains(why), "{r}");
     }
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let r = screen.ask(answer("retry", " good.txt を見て "));
     assert_eq!(r["ok"], true, "{r}");
+    // 窓口にも、答えたことだけが届く
+    let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
+    assert!(got.contains(&ask(1)) && got.contains("人が画面で答えた") && got.contains("この段からやり直す"), "{got}");
     // 答えたことが記録に残り、リードにひとことごと届く。同じ質問には、もう答えられない
     let a = task_json(&l, &id)["answers"][0].take();
     assert_eq!(
@@ -156,6 +160,8 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     assert!(err(l.cli_as(Some(&lead), &["answer", &ask(1), "stop"])).contains("聞いていない"));
     ok(&l.cli_as(Some(&lead), &["answer", &ask(2), "retry"]));
     screen.asks_until("質問が消える", |a| a.is_empty());
+    // リードが自分で決めたものは、窓口に知らせない
+    assert!(ok(&l.cli_as(Some(&desk), &["inbox"])).contains("済んでいない知らせは無い"));
     let t = task_json(&l, &id);
     let asked: Vec<_> = t["answers"].as_array().unwrap().iter().map(|a| a["ask"].as_str().unwrap()).collect();
     assert_eq!(asked, [ask(1), ask(2)]);
@@ -225,7 +231,11 @@ fn a_script_step_is_run_again_after_the_core_dies_and_stops_when_told() {
     unsafe { libc::kill(f["proc"]["pid"].as_i64().unwrap() as i32, libc::SIGKILL) };
     wait_dead(old);
     wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
+    // `garenne answer` でないコマンドで人が答えても、窓口に知らせる
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     ok(&l.cli(&["task", "flow", "retry", "--task", &id]));
+    let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
+    assert!(got.contains("人がターミナルで答えた") && got.contains(&format!("{id}/flow-")), "{got}");
     wait_flow(&l, &id, running("test", 4));
 
     // やめたら、流しているものを止める

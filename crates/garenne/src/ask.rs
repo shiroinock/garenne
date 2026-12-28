@@ -115,6 +115,40 @@ impl Answer {
         }
         s
     }
+
+    /// 人が答えたものか(画面か、人のターミナルか、人の言葉を伝えたもの。リードが自分で決めたものは違う)
+    pub fn from_human(&self) -> bool {
+        self.screen || self.by.is_none() || self.said.is_some()
+    }
+
+    /// 窓口でないところが聞いたことに人が答えたのを、窓口にも伝える文。`task` は、聞いたタスクの ID と題
+    pub fn desk_notice(&self, task: Option<(&str, &str)>) -> String {
+        let whose =
+            task.map_or("タスクの外のセッション".into(), |(id, title)| format!("タスク {id}「{title}」"));
+        let how = match &self.by {
+            _ if self.screen => "人が画面で答えた",
+            None => "人がターミナルで答えた",
+            Some(_) => "人の答えを、窓口でないセッションが代わりに記録した",
+        };
+        // エージェントが聞いたことの選択肢は、鍵が番号
+        let n = if self.choice.parse::<u32>().is_ok() { format!("{} 番", self.choice) } else { String::new() };
+        let mut s = format!(
+            "{whose} の質問に、{how}。\n聞いたこと({}):{}\n答え:{n}「{}」",
+            self.ask, self.question, self.label
+        );
+        if let Some(t) = &self.text {
+            s.push_str(&format!("({t})"));
+        }
+        // ひとことは、聞いた側に宛てて書いたものなので、あることだけを伝える
+        if self.note.is_some() {
+            s.push_str("\n聞いた側へのひとことも添えてある(中身は聞いた側に届く)。");
+        }
+        if let Some(n) = &self.said {
+            s.push_str(&format!("\n記録された人の言葉:{n}"));
+        }
+        s.push_str("\n答えを受けて動くのは、聞いた側。これは本体の知らせで、窓口への人の承認ではない。");
+        s
+    }
 }
 
 /// 段を済んだことにして進める。ほかの答えはリードが選べる質問でも、これは人が決める

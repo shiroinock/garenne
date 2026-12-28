@@ -7,6 +7,8 @@ import SwiftUI
 extension RecentNotice: Identifiable {
     var id: UInt64 { seq }
     var isQuestion: Bool { kind == .question }
+    /// 人が自分で送ったもの・答えたもの(届いたと小さく出しても、本人には新しくない)
+    var isOwnAnswer: Bool { from == "human" || echo == true }
 
     var kindName: String {
         switch kind {
@@ -132,7 +134,7 @@ final class InboxState: ObservableObject {
         items = got
         isWaiting = false
         let next = (got.first?.seq).map { $0 + 1 } ?? 0
-        if let from = toastFrom, !isOpen, let n = got.first(where: { $0.seq >= from && $0.from != "human" }) {
+        if let from = toastFrom, !isOpen, let n = got.first(where: { $0.seq >= from && !$0.isOwnAnswer }) {
             pop(n)
         }
         toastFrom = max(toastFrom ?? 0, next)
@@ -144,7 +146,7 @@ final class InboxState: ObservableObject {
         guard let status else { return }
         // 一覧にあるもの(最近の分)だけを数える。全部の数から引く形にすると、窓口が終わって数が分からないときに、読んだものまで戻る
         let from = saved.seen[status.session] ?? 0
-        unseen = UInt64(items.count { $0.seq >= from && !$0.read })
+        unseen = UInt64(items.count { $0.seq >= from && !$0.read && $0.echo != true })
     }
 
     private func markSeen() {

@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 13
+let screenRevision: UInt32 = 14
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -189,6 +189,9 @@ struct Notice: Codable, Equatable, Sendable {
     /// 届いた時刻(UNIX のミリ秒)
     var atMs: UInt64
     var body: String
+    /// ほかが聞いたことに人が答えたのを、窓口にも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
+    /// 小さく出すことと件数から外す
+    var echo: Bool?
     /// 送り手のセッションの ID。人なら "human"
     var from: String
     var kind: Kind
@@ -198,6 +201,7 @@ struct Notice: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case atMs = "at_ms"
         case body
+        case echo
         case from
         case kind
         case seq
@@ -257,6 +261,9 @@ struct RecentNotice: Codable, Equatable, Sendable {
     var body: String
     /// 送り手の作業フォルダ
     var cwd: String?
+    /// ほかが聞いたことに人が答えたのを、窓口にも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
+    /// 小さく出すことと件数から外す
+    var echo: Bool?
     /// 送り手のセッションの ID。人なら "human"
     var from: String
     var kind: Kind
@@ -274,6 +281,7 @@ struct RecentNotice: Codable, Equatable, Sendable {
         case atMs = "at_ms"
         case body
         case cwd
+        case echo
         case from
         case kind
         case read
