@@ -612,7 +612,7 @@ fn a_review_waits_for_judgements_and_a_human_can_go_on_at_the_limit() {
 #[test]
 fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     let mut l = Launcher::new();
-    let (id, _, slot) = task_with(&l, REVIEW);
+    let (id, lead, slot) = task_with(&l, REVIEW);
     let review = |l: &Launcher, sh: &str| std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
     let flow = |l: &Launcher, args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
     let pid = l.core.dir.join("review.pid");
@@ -671,8 +671,10 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     review(&l, "echo himitsu; echo log >&2\n");
     flow(&l, &["retry"]);
     let why = asking(&l, 5);
-    // 同じ段で3回続けて止まったら、リードだけでは片付かないとみて、人にも出す
+    // 同じ段で3回続けて止まったら、リードだけでは片付かないとみて、人にも出す。リードへの知らせも、そう書く
     assert!(shown(&l));
+    let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
+    assert!(got.matches("人には出していない").count() == 2 && got.matches("人にも出している").count() == 1, "{got}");
     assert!(why.contains("形が違う") && !why.contains("himitsu"), "{why}");
     let log = flow(&l, &["log", "5"]);
     assert!(log.contains("himitsu") && log.contains("log"), "{log}");

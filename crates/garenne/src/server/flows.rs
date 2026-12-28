@@ -307,14 +307,17 @@ pub(super) fn flow_notice(
         FlowStatus::Asking { .. } => {
             let ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
             let mut body = ask.as_ref().map(|a| a.notice()).unwrap_or_default();
-            if let Some(why) = ask.filter(|_| !f.lead_can_fix()).and_then(|a| t.quiet(&a.id)) {
+            let quiet = ask.and_then(|a| t.quiet(&a.id));
+            if f.lead_can_fix() {
+                body.push_str(&match quiet {
+                    Some(_) => format!(
+                        "\n人には出していない。直してコミットし、やり直す。人に決めてもらうしかないもの(手元では確かめられない、など)だけ、`garenne task flow raise \"<何が足りないかと、見立て>\" --task {id}` で人に上げる。"
+                    ),
+                    None => "\n人にも出している。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
+                });
+            } else if let Some(why) = quiet {
                 body.push_str(&format!(
                     "\n「{why}」が済むまで、人の画面には出していない。済んだら `garenne task hold done <番号> --note <確かめた結果> --task {id}`(番号は `garenne task show {id}` で見る)。"
-                ));
-            }
-            if f.lead_can_fix() {
-                body.push_str(&format!(
-                    "\n人には出していない。直してコミットし、やり直す。人に決めてもらうしかないもの(手元では確かめられない、など)だけ、`garenne task flow raise \"<何が足りないかと、見立て>\" --task {id}` で人に上げる。"
                 ));
             }
             (Kind::Question, body)
