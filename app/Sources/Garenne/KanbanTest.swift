@@ -3,22 +3,14 @@ import AppKit
 import SwiftUI
 
 extension SelfTest {
-    /// 人の前に出さずに流すか(窓を画面の外に置き、絵は画面収録を使わずに自分で描いて書き出す)
-    static var quiet: Bool { ProcessInfo.processInfo.environment["GARENNE_SELFTEST"] == "kanban" }
-
     /// 看板の試し(GARENNE_SELFTEST=kanban)。中身は、先に `scripts/verify.sh kanban <置き場>` で用意しておく(docs/verify/app.md)
     static func kanban() async {
         guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
         let st = KanbanState.shared, ws = Workspace.shared, model = SessionsModel.shared
         func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
         func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
-        func size(_ w: CGFloat, _ h: CGFloat) { window()?.setFrame(NSRect(x: -9000, y: 0, width: w, height: h), display: true) }
-        /// 窓の中身を、そのまま描いて書き出す(ガラスとターミナルは写らない。看板は、窓の色で塗ってあるので写る)
-        func shot(_ name: String) {
-            guard let v = window()?.contentView, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return log("SELFTEST BAD shot \(name)") }
-            v.cacheDisplay(in: v.bounds, to: r)
-            try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
-        }
+        func size(_ w: CGFloat, _ h: CGFloat) { window()?.setFrame(NSRect(x: 60, y: 60, width: w, height: h), display: true) }
+        func shot(_ name: String) { SelfTest.shoot(window(), "\(shots)/\(name).png") }
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
                                                              context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
@@ -101,7 +93,7 @@ extension SelfTest {
         st.close()
         size(1440, 900)
         await rest(0.8)
-        // 開け閉めで、主スレッドがふさがる長さと、コマの間(窓が画面の外だと、コマは測れない)
+        // 開け閉めで、主スレッドがふさがる長さと、コマの間(窓が隠れていると、コマは測れないことがある)
         let frames = FrameWatch()
         for i in 0..<8 {
             let from = CACurrentMediaTime()

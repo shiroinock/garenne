@@ -620,7 +620,7 @@ extension TerminalNSView {
         // 落とした先のペインを手前にし、キーを受けるようにする(落としたあとの Enter が、このペインに届くように)
         onFocus?()
         // ほかのアプリから落としたときは、garenne を前に出す(落としたあとの Enter が、落とし元のアプリに届かないように)
-        NSApp.activate()
+        AppDelegate.comeForward()
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(self)
         // 順に見る:ファイルの場所、書き出す約束、画像のデータ、文字(Safari の画像のように、画像と一緒に URL の文字が

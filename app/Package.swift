@@ -8,9 +8,12 @@ let package = Package(
     platforms: [.macOS("26.0")],
     targets: [
         .binaryTarget(name: "GhosttyKit", path: "Frameworks/GhosttyKit.xcframework"),
+        // 自分の窓を画像にする部品。garenne のことは知らない。中身はデバッグのビルドにだけ入る
+        .target(name: "WindowShot"),
+        .testTarget(name: "WindowShotTests", dependencies: ["WindowShot"]),
         .executableTarget(
             name: "Garenne",
-            dependencies: ["GhosttyKit"],
+            dependencies: ["GhosttyKit", "WindowShot"],
             // libghostty の C の呼び返しを多く扱うので、試作では Swift 5 の言語モードにする
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [

@@ -550,12 +550,8 @@ extension SelfTest {
                 + "responder=\(window()?.firstResponder.map { "\(type(of: $0))" } ?? "-")")
         }
         func shot(_ name: String) {
-            guard let w = window() else { return }
             note(name)
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
+            SelfTest.shoot(window(), "\(shots)/\(name).png")
         }
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
