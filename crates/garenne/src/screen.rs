@@ -238,6 +238,9 @@ pub struct MoveView {
     pub state: State,
     /// 変えたのは誰か
     pub by: String,
+    /// 渡した先のタスクの題(そのときのもの。あとで渡し直しても変わらない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
     /// 渡す先を選んだ理由など
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,

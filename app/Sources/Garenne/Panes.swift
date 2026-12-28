@@ -982,11 +982,15 @@ enum SelfTest {
         FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
     }
 
+    private static var awake: NSObjectProtocol?
+
     static func run() {
         let mode = ProcessInfo.processInfo.environment["GARENNE_SELFTEST"]
         if mode != nil {
             log("SELFTEST 画面収録の許可=\(CGPreflightScreenCaptureAccess()) 前に出す=\(!isQuiet)")
             shootOnSignal()
+            // 隠れたまま十数秒たつと、macOS がアプリを遅く動かし(App Nap)、測った時間も手順の間合いも狂うので、断る
+            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "selftest")
         }
         // window:立てたままにする(開き直したときの様子などを、合図で撮るため)
         if mode == "window" {

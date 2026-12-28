@@ -514,6 +514,13 @@
         "state": {
           "$ref": "#/$defs/TicketState"
         },
+        "to": {
+          "description": "渡した先のタスクの題(そのときのもの。あとで渡し直しても変わらない)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "why": {
           "description": "渡す先を選んだ理由など",
           "type": [

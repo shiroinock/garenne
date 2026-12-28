@@ -85,6 +85,12 @@ extension SelfTest {
             shot(name)
             st.escape()
         }
+        // 2枚持つ担当がペインで待つと、どちらのチケットも動かさず、1枚の札にする
+        let two = first(.doing) { $0.ticket != nil && $0.ticket?.sole != true }?.task
+        if let t = model.tasks.first(where: { $0.id == two }), let s = t.sessions.first {
+            let mine = KanbanItem.all(BoardState.shared.board, asks: [], blocked: [s], tasks: model.tasks).filter { $0.lane == .mine }
+            check("pane-card", mine.map(\.id) == ["pane-\(s)"] && mine.first?.title == KanbanText.blocked(t.title))
+        } else { check("no-two", false) }
         st.unfolded = true
         await rest(0.4); shot("8-unfolded")
         size(640, 600)
@@ -102,6 +108,17 @@ extension SelfTest {
             await rest(0.5)
             log("SELFTEST frames \(i % 2 == 0 ? "open" : "close") blocked=\(frames.blocked(from, from + 0.5))ms \(frames.stop())")
         }
+        // 何度開け閉めしても(閉じかけで開き直しても)、閉じたらペインがキーを受ける
+        var lost: [String] = []
+        for i in 0..<24 {
+            st.open(i % 3 == 0 ? items().first?.id : nil)
+            await rest(i % 2 == 0 ? 0.05 : 0.25)
+            st.close()
+            if i % 4 == 3 { await rest(0.04); st.open(); await rest(0.04); st.close() }
+            await rest(0.4)
+            if let w = window(), w.firstResponder === w { lost.append("\(i):\(responder())") }
+        }
+        log("SELFTEST \(lost.isEmpty ? "ok" : "BAD") keys-back lost=\(lost)")
         // 詳細への行き来
         st.open()
         await rest(0.5)

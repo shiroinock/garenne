@@ -256,7 +256,7 @@ private struct KanbanEntryView: View {
                 if let b = item.ticket?.body ?? page?.body { NoticeBody(text: b, cwd: item.ticket?.repo ?? page?.repo).id(b) } else { Text(KanbanText.noBody).foregroundStyle(.secondary) }
             case .moved(let m):
                 title(entry.line)
-                if m.state == .assigned, let who = item.ticket?.taskTitle { fact(KanbanText.owner, KanbanText.lead(who)) }
+                if m.state == .assigned, let who = m.to { fact(KanbanText.owner, KanbanText.lead(who)) }
                 if let w = m.why { fact(KanbanText.why, w) }
             case .pr(let p):
                 title(p.title)

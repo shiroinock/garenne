@@ -451,9 +451,13 @@ fn a_card_shows_the_steps_and_prs_of_its_ticket() {
         (vec!["passed", "current"], &true.into(), &"一".into()),
         "{t}"
     );
-    let moves: Vec<_> =
-        t["moves"].as_array().unwrap().iter().map(|m| (m["state"].as_str(), m["why"].as_str())).collect();
-    assert_eq!(moves.last(), Some(&(Some("assigned"), Some("手が空いた"))), "{t}");
+    let moves: Vec<_> = t["moves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["state"].as_str(), m["to"].as_str(), m["why"].as_str()))
+        .collect();
+    assert_eq!(moves.last(), Some(&(Some("assigned"), Some("Alpha"), Some("手が空いた"))), "{t}");
     assert_eq!(
         b["loose"].as_array().unwrap().iter().map(|t| t["id"].as_str()).collect::<Vec<_>>(),
         [Some(bare.as_str())]
@@ -465,6 +469,12 @@ fn a_card_shows_the_steps_and_prs_of_its_ticket() {
     run(&["task", "flow", "start", "mini", "--task", &task]);
     let r = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "task", "task": task}));
     assert!(r["task"]["runs"].as_array().unwrap().iter().any(|r| r["n"] == 1 && r["ticket"] == a.as_str()), "{r}");
+
+    // 担当を外しても、動いているタスクは看板から消えず、自分の札になる
+    ok(&l.cli(&["ticket", "pick", &a]));
+    let b = board();
+    let loose: Vec<_> = b["loose"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
+    assert!(loose.contains(&task.as_str()) && loose.contains(&bare.as_str()), "{b}");
 }
 
 /// 前の版の本体は `--ticket` を読み飛ばして成功を返すので、記録されていないことを CLI が知らせる

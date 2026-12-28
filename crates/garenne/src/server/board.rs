@@ -132,6 +132,7 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
     let moves = t.moves.iter().map(|m| MoveView {
         state: m.to,
         by: names.who(m.by.as_deref()),
+        to: m.assignee.as_ref().and_then(|a| names.tasks.get(&a.task)).map(|t| t.title.clone()),
         why: m.why.clone(),
         at_ms: m.at_ms,
     });
@@ -207,12 +208,18 @@ pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
     past.sort_by_key(|t| std::cmp::Reverse(t.created_ms));
     let past = past.into_iter().take(CLOSED).map(|t| TaskRef { id: t.id.clone(), title: t.title.clone() }).collect();
 
+    // 札に担当として出ているタスク。チケットを TODO に戻したり、ほかに渡したりして外れたものは、動いていれば自分の札で出す
+    let held: BTreeSet<&str> = all
+        .iter()
+        .filter(|(t, _)| !matches!(t.state, State::Candidate | State::Todo))
+        .filter_map(|(t, _)| Some(last_assignee(t)?.task.as_str()))
+        .collect();
     let mut loose: Vec<_> = names
         .tasks
         .values()
         // 立てられなかったものと、何も届けずに終わったものは出さない
         .filter(|t| !t.closed || t.done || t.prs.iter().any(|p| p.state == PrState::Merged))
-        .filter(|t| !names.given.contains_key(&t.id))
+        .filter(|t| if t.closed { !names.given.contains_key(&t.id) } else { !held.contains(t.id.as_str()) })
         .map(|t| LooseTask {
             id: t.id.clone(),
             title: t.title.clone(),

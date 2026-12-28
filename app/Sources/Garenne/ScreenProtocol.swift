@@ -215,6 +215,8 @@ struct MoveView: Codable, Equatable, Sendable {
     /// 変えたのは誰か
     var by: String
     var state: TicketState
+    /// 渡した先のタスクの題(そのときのもの。あとで渡し直しても変わらない)
+    var to: String?
     /// 渡す先を選んだ理由など
     var why: String?
 
@@ -222,6 +224,7 @@ struct MoveView: Codable, Equatable, Sendable {
         case atMs = "at_ms"
         case by
         case state
+        case to
         case why
     }
 }
