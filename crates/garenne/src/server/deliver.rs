@@ -31,6 +31,28 @@ pub(super) async fn tell(
     }
 }
 
+/// 窓口でないところが聞いたことに人が答えたのを、窓口にも知らせる。`knows` は、答えがもう届いているセッション。
+/// 窓口を起こさないよう、ふつうの知らせ(info)にし、答えの印も付けない。知らせられなくても、答えは記録にあり、聞いた側には
+/// 別に届くので、やり直さない
+pub(super) async fn tell_desk(
+    core: &Arc<Core>,
+    a: &crate::ask::Answer,
+    task: Option<(&str, &str)>,
+    knows: Option<&str>,
+) {
+    if !a.from_human() {
+        return;
+    }
+    let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
+    // 窓口が聞いた・窓口が人の言葉を伝えた・リードの代わりに窓口に届いたものは、もう知っている
+    if knows == Some(desk.as_str()) || a.by.as_ref() == Some(&desk) {
+        return;
+    }
+    if let Err(e) = core_notify(core, desk, crate::proto::Kind::Info, a.desk_notice(task)).await {
+        eprintln!("garenne: {} に人が答えたことを窓口に知らせられない: {e:#}", a.ask);
+    }
+}
+
 /// 本体から知らせを置く(送り手は `TASK_SENDER`)
 pub(super) async fn core_notify(core: &Arc<Core>, to: String, kind: crate::proto::Kind, body: String) -> Result<()> {
     core_notify_as(core, crate::TASK_SENDER, to, kind, body, None).await.map(drop)

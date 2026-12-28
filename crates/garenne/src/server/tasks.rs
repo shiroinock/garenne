@@ -301,7 +301,7 @@ async fn task_act_as(
     let slots = core.slots.lock().await;
     // GitHub・git・鍵を待つあいだに、呼び手の役が外されたかもしれないので、変える前に確かめ直す
     recheck_caller(core, &from, id).await?;
-    let screen = who.screen;
+    let (screen, asked) = (who.screen, who.ask.clone());
     let flow = act.is_flow();
     let rec = match act {
         act if flow => flow_act(core, &t, act, &from, who).await,
@@ -351,6 +351,14 @@ async fn task_act_as(
     }
     if flow {
         kick_flow(core, rec.id.clone());
+    }
+    if let Some(ask) = asked {
+        // 答えを誰に知らせたかは、今の記録で見る(リードがいなければ、もう窓口に届いている)
+        let id = id.to_string();
+        let t = with_tasks(core, move |t| Ok(t.get(&id).cloned())).await.ok().flatten();
+        if let Some((t, a)) = t.as_ref().and_then(|t| Some((t, t.answers.iter().rfind(|a| a.ask == ask)?))) {
+            tell_desk(core, a, Some((&t.id, &t.title)), a.told.as_ref().map(|told| told.to.as_str())).await;
+        }
     }
     Ok(rec)
 }

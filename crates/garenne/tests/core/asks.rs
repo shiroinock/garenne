@@ -142,3 +142,58 @@ fn a_question_goes_away_with_its_agent_and_holds_back_the_cleanup() {
     until("持ち手ごと落ちたエージェントの質問が残る", &|| ok(&l.cli(&["asks"])).trim().is_empty());
     until("タスクが片付かない", &|| task_json(&l, &task)["closed"] == true);
 }
+
+#[test]
+fn the_desk_hears_a_human_answer_to_someone_else_without_being_woken() {
+    let l = Launcher::with_env(&[("GARENNE_REPORT_WAKE_MS", "50")]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let task = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "色決め"])).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    let ask = ["ask", "色はどちらにするか", "--choice", "赤", "--choice", "青"];
+    let peek = |who: &str| {
+        let s = ok(&l.cli(&["inbox", "--peek", "--json", "--session", who]));
+        serde_json::from_str::<Vec<serde_json::Value>>(&s).unwrap()
+    };
+    let mut s = Screen::subscribed(&l.core.dir);
+    let mut on_screen = |id: &str| {
+        let r = s.ask(serde_json::json!({"op": "answer", "ask": id, "choice": "2", "note": "濃いめで"}));
+        assert_eq!(r["ok"], true, "{r}");
+    };
+    assert!(peek(&desk).is_empty());
+
+    // リードの質問に画面で答えると、リードにはこれまでどおり、窓口には本体の知らせが1件だけ届く。起こす知らせは付かない
+    let id = ok(&l.cli_as(Some(&lead), &ask)).trim().to_string();
+    on_screen(&id);
+    let got = peek(&lead);
+    assert_eq!((got.len(), &got[0]["from"], &got[0]["answer"]), (1, &"human".into(), &id.as_str().into()));
+    std::thread::sleep(Duration::from_millis(500));
+    let got = peek(&desk);
+    assert_eq!(got.len(), 1, "{got:?}");
+    let n = &got[0];
+    assert_eq!((&n["from"], &n["kind"]), (&"garenne:task".into(), &"info".into()));
+    assert!(n["answer"].is_null() && n["wake"].is_null(), "{n}");
+    let body = n["body"].as_str().unwrap();
+    for want in ["「色決め」", "人が画面で答えた", &id, "色はどちらにするか", "2 番「青」", "濃いめで", "承認ではない"]
+    {
+        assert!(body.contains(want), "{want}: {body}");
+    }
+    assert!(!body.contains(&lead), "{body}");
+    ok(&l.cli_as(Some(&desk), &["inbox"]));
+
+    // リードが人の言葉を記録したものも届く。文での答えも添える
+    let id = ok(&l.cli_as(Some(&lead), &ask)).trim().to_string();
+    ok(&l.cli_as(Some(&lead), &["answer", &id, "other", "緑", "--human", "緑にして"]));
+    let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
+    assert!(got.contains("代わりに記録した") && got.contains("(緑)") && got.contains("緑にして"), "{got}");
+
+    // 窓口が伝えた答えと、窓口が自分で聞いたことは、重ねて知らせない
+    let id = ok(&l.cli_as(Some(&lead), &ask)).trim().to_string();
+    ok(&l.cli_as(Some(&desk), &["answer", &id, "1", "--human", "赤"]));
+    assert!(peek(&desk).is_empty());
+    let id = ok(&l.cli_as(Some(&desk), &ask)).trim().to_string();
+    on_screen(&id);
+    let got = peek(&desk);
+    assert_eq!((got.len(), &got[0]["answer"]), (1, &id.as_str().into()), "{got:?}");
+}
