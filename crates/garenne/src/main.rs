@@ -1660,7 +1660,9 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&t)?);
                 return Ok(());
             }
-            print_task(&t);
+            // 人に出しているかは、本体が決める(知らせる先がいるかも見るので)
+            let (res, _) = client::request(sock, Op::Asks).await?;
+            print_task(&t, &res.quiet.unwrap_or_default());
             Ok(())
         }
         TaskCmd::Pr { cmd } => {
@@ -1870,7 +1872,7 @@ async fn task_act(sock: &std::path::Path, id: String, act: garenne::proto::TaskA
     res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")
 }
 
-fn print_task(t: &garenne::task::TaskRec) {
+fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
     println!("タスク {}{}", t.id, if t.closed { "(終わった)" } else { "" });
     println!("題: {}", visible(&t.title));
     if let Some(b) = &t.body {
@@ -1909,8 +1911,8 @@ fn print_task(t: &garenne::task::TaskRec) {
     if !asks.is_empty() {
         println!("答えを待っていること:");
         for a in &asks {
-            if let Some(why) = t.quiet(&a.id) {
-                println!("(「{}」を待っているので、まだ人に出していない)", visible(&why));
+            if let Some(q) = quiet.iter().find(|q| q.ask.id == a.id) {
+                println!("(「{}」を待っているので、まだ人に出していない)", visible(&q.why));
             }
             print_asks(std::slice::from_ref(a));
         }

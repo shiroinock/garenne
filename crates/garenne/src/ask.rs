@@ -177,7 +177,7 @@ pub fn left_id(task: &str, asked: u32) -> String {
 }
 
 /// 同じ段がこの回数だけ続けて止まったら、リードだけでは片付かないとみて、人にも出す
-const STALLS: usize = 3;
+const STALLS: u32 = 3;
 
 /// リードが片付けるので人に出していないときの、待っているもの
 pub const LEAD: &str = "リードの対応";
@@ -201,7 +201,7 @@ impl TaskRec {
         if let Some(f) = &self.flow
             && ask == flow_id(&self.id, f.asked)
             && f.lead_can_fix()
-            && f.stalls() < STALLS
+            && f.stalls < STALLS
         {
             return Some(LEAD.into());
         }

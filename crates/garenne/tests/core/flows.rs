@@ -1303,6 +1303,28 @@ fn merging_waits_for_the_human() {
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "merged");
 }
 
+/// リードに任せる止まり方でも、知らせる先がいなくなれば人に出す(どこで見ても、同じように見せる)
+#[test]
+fn a_stop_nobody_can_fix_is_shown_to_the_human() {
+    let l = Launcher::new();
+    // 段のコマンドが、コミットしていないファイルを残す
+    let (id, lead, _) = flow_task(&l, "echo x > made.txt");
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    ok(&l.cli(&["task", "flow", "done", "1", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
+    let quiet = "まだ人に出していない";
+    let show = || ok(&l.cli(&["task", "show", &id]));
+    assert!(ok(&l.cli(&["asks", "--json"])).trim() == "[]" && show().contains(quiet), "{}", show());
+    ok(&l.cli(&["stop", &lead]));
+    let until = Instant::now() + Duration::from_secs(30);
+    while !ok(&l.cli(&["asks", "--json"])).contains("/flow-") {
+        assert!(Instant::now() < until, "人に出ない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!show().contains(quiet), "{}", show());
+}
+
 /// 待つことが残っていれば、CI が緑になっても、マージの質問を人に出さない。済んだら出し、また増えたら引っ込める
 #[test]
 fn a_question_is_shown_only_when_nothing_is_waited_for() {
