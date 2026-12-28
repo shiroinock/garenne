@@ -168,6 +168,22 @@ final class BoardState: ObservableObject {
 
     func pick(_ t: TicketView) { send(.ticketPick(ScreenRequestTicketPick(seen: t.state, ticket: t.id)), t.id) }
 
+    /// 候補を選んで、できたら続ける
+    func pick(_ t: TicketView, then: @escaping @MainActor () -> Void) { send(.ticketPick(ScreenRequestTicketPick(seen: t.state, ticket: t.id)), t.id, then: then) }
+
+    /// 並べ替えの断られた理由を出すところ
+    static let ordering = "order"
+
+    /// 未着手を、この順に並べ替える。本体の答えを待たずに、先に並べておく
+    func order(_ ids: [String]) {
+        if var b = board {
+            let todo = ids.compactMap { id in b.tickets.first { $0.id == id && $0.state == .todo } }
+            b.tickets = todo + b.tickets.filter { t in !todo.contains { $0.id == t.id } }
+            board = b
+        }
+        send(.ticketOrder(ScreenRequestTicketOrder(tickets: ids)), Self.ordering)
+    }
+
     func cancel(_ t: TicketView) {
         cancelling = nil
         send(.ticketCancel(ScreenRequestTicketCancel(seen: t.state, ticket: t.id)), t.id)
@@ -321,8 +337,10 @@ struct BoardPanel: View {
 }
 
 /// 題と説明を書いて足す
-private struct TicketForm: View {
+struct TicketForm: View {
     let repos: [String]
+    /// 欄だけの窓で出しているか(⌘⏎ を、いつも受ける)
+    var alone = false
     @ObservedObject private var side = SidebarState.shared
     @ObservedObject private var state = BoardState.shared
 
@@ -357,7 +375,7 @@ private struct TicketForm: View {
                 Button("やめる") { state.adding = false }
                 Button(state.busy.contains("add") ? "書いている…" : "足す") { state.add() }.buttonStyle(.borderedProminent)
                     // 窓のどこで押しても届くので、ペインで打っているときの ⌘⏎ は受けない
-                    .keyboardShortcut(side.typing ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
+                    .keyboardShortcut(side.typing || alone ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
             }
             .disabled(sending)
             FailText(key: "add")

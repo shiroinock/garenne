@@ -82,6 +82,15 @@ pub(super) async fn ticket_op(
     if matches!(act, TicketAct::List | TicketAct::Leads) {
         return change(core, act, from.clone(), caller(core, &from).await?, screen).await;
     }
+    if let TicketAct::Order { ids } = act {
+        // 渡せるものは変わらないので、窓口は起こさない
+        if !caller(core, &from).await?.human() {
+            bail!("未着手の並べ替えは、人が画面でする");
+        }
+        with_tickets(core, move |ts| ts.arrange(ids)).await?;
+        core.touch();
+        return Ok(Response { ok: true, ..Default::default() });
+    }
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
     let _one = core.giving.lock().await;
     // 役は、待ったあとに見る(待つあいだに、窓口から外れたかもしれないので)
@@ -119,6 +128,7 @@ async fn change(
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
             Ok(Response { ok: true, tickets: Some(all), ..Default::default() })
         }
+        TicketAct::Order { .. } => unreachable!(),
         TicketAct::Leads => Ok(Response { ok: true, leads: Some(leads(core).await?), ..Default::default() }),
         TicketAct::Add { title, body, cwd, priority, after } => {
             let title = check_title(&title, "チケットの題")?;

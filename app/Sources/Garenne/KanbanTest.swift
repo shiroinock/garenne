@@ -101,6 +101,38 @@ extension SelfTest {
         st.close()
         size(1440, 900)
         await rest(0.8)
+        // 並べ替え(引く動きそのものは試せないので、置いたことにする)・候補を選ぶ・書き足す
+        func todo() -> [String] { items().filter { $0.lane == .todo }.map(\.id) }
+        st.open()
+        let before = todo()
+        st.drop(before[0], on: before[2])
+        let want = [before[1], before[2], before[0]] + before.dropFirst(3)
+        check("moved-at-once", todo() == want)
+        await rest(1)
+        check("moved", todo() == want && BoardState.shared.errors.isEmpty)
+        st.shift(before[0], -.max / 2)
+        await rest(1)
+        check("back", todo() == before)
+        if let c = first(.candidate) {
+            st.drop(c.id, on: before[1])
+            await rest(1.5)
+            check("picked", todo().prefix(3) == [before[0], c.id, before[1]] && BoardState.shared.errors.isEmpty)
+        }
+        check("not-doing", !st.drop(first(.doing)?.id ?? "", on: before[0]))
+        BoardState.shared.adding = true
+        await rest(0.8)
+        // 書く窓は別の窓なので、それだけを描いて書き出す
+        if let v = NSApp.windows.first(where: { $0.isVisible && !$0.styleMask.contains(.titled) && $0.contentView.map { $0.bounds.height > 100 } ?? false })?.contentView, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            v.cacheDisplay(in: v.bounds, to: r)
+            try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(shots)/11-write.png"))
+        } else { check("no-popover", false) }
+        BoardState.shared.draft.title = "看板から書いたもの"
+        BoardState.shared.add()
+        await rest(1.5)
+        check("added", !BoardState.shared.adding && items().contains { $0.lane == .todo && $0.title == "看板から書いたもの" })
+        shot("12-ordered")
+        st.close()
+        await rest(0.5)
         // 開け閉めで、主スレッドがふさがる長さと、コマの間(窓が画面の外だと、コマは測れない)
         let frames = FrameWatch()
         for i in 0..<8 {
