@@ -170,7 +170,10 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     // Edit メニューの項目からも、Ghostty の束ねの action を呼ぶ(Cmd+C・Cmd+V をメニューが取っても効くように)
     @objc func copy(_ sender: Any?) { bindingAction("copy_to_clipboard") }
     @objc func paste(_ sender: Any?) { bindingAction("paste_from_clipboard") }
-    @objc override func selectAll(_ sender: Any?) { bindingAction("select_all") }
+    @objc override func selectAll(_ sender: Any?) {
+        copied = nil
+        bindingAction("select_all")
+    }
 
     private func bindingAction(_ action: String) {
         guard let surface else { return }
@@ -205,6 +208,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyDown(with event: NSEvent) {
+        copied = nil
         if event.modifierFlags.intersection([.shift, .control, .option, .command]) == .control,
            event.charactersIgnoringModifiers?.lowercased() == "d" || event.keyCode == 2 /* kVK_ANSI_D(ロシア語などの配列でも) */ {
             sentEOF = true
@@ -511,16 +515,46 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         // 開けないリンクのクリックは、ふつうのクリックとして渡す
         pressedLink = wantsLink(event) && isCaptured ? linkUnder(event).flatMap { openLink($0, dry: true) ? $0 : nil } : nil
         if pressedLink != nil { return }
+        (copied, released) = (nil, nil)
         // マウスを置いてから ⌃ を押したときは、Ghostty はまだリンクを探していない
         if wantsLink(event), !isCaptured { enter(event, mouseMods(event)) }
         mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, event)
     }
     override func mouseUp(with event: NSEvent) {
-        guard let link = pressedLink else { return mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event) }
+        guard let link = pressedLink else {
+            mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event)
+            if isCaptured { released = CACurrentMediaTime() }
+            return
+        }
         pressedLink = nil
         // 押したところから離れていたら、やめたとみる
         if linkUnder(event) == link { _ = openLink(link) }
     }
+
+    // MARK: - 選んだ文
+
+    /// マウスを受けているプログラムの中で、ボタンを放した時刻
+    private var released: CFTimeInterval?
+    /// そのプログラムが、放した直後に写した文。中で選ばれた文は外から読めないので(Claude Code など)、これを選んだ文とみなす。
+    /// ほかのアプリが写したものを取り違えないように、この端末から届いたものだけを使う。次に押すか打つと、選び直したとみて忘れる
+    private var copied: String?
+    /// 引用を貼っている途中か。Ghostty が確かめを求めたら、断って false に戻す
+    var quoting = false
+
+    func programCopied(_ text: String) {
+        if let released, CACurrentMediaTime() - released < 1 { copied = text }
+    }
+
+    /// 選んである文(無ければ nil)
+    var selectedText: String? {
+        if let copied, isCaptured { return copied }
+        guard let surface, ghostty_surface_has_selection(surface) else { return nil }
+        var t = ghostty_text_s()
+        guard ghostty_surface_read_selection(surface, &t) else { return nil }
+        defer { ghostty_surface_free_text(surface, &t) }
+        return t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) }
+    }
+
     override func rightMouseDown(with event: NSEvent) { mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT, event) }
     override func rightMouseUp(with event: NSEvent) { mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_RIGHT, event) }
     override func otherMouseDown(with event: NSEvent) {

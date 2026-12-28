@@ -65,6 +65,12 @@ final class GhosttyRuntime {
                     ghostty_surface_deny_clipboard_request(surface, state)
                     return
                 }
+                // 引用は、改行で送信されうるところには入れない(確かめの窓も出さない)
+                if view.quoting {
+                    view.quoting = false
+                    ghostty_surface_deny_clipboard_request(surface, state)
+                    return
+                }
                 // 人の貼り付けで、Ghostty が確かめを求めるもの(複数行など)は、中身を写してすぐ返し、
                 // 確かめの窓はあとで開く(libghostty の呼び返しの中で窓を開いて待つと、待つあいだに
                 // libghostty を呼び直して絡まりうるので。Ghostty の macOS アプリと同じ形)
@@ -80,8 +86,8 @@ final class GhosttyRuntime {
                     }
                 }
             },
-            write_clipboard_cb: { _, location, content, len, confirm in
-                GhosttyRuntime.writeClipboard(location, content, len, confirm)
+            write_clipboard_cb: { userdata, location, content, len, confirm in
+                GhosttyRuntime.writeClipboard(TerminalNSView.from(userdata), location, content, len, confirm)
             },
             close_surface_cb: { userdata, _ in
                 // userdata を物に戻すのは主スレッドで、生きている view の中から探して行う
@@ -280,6 +286,7 @@ final class GhosttyRuntime {
     }
 
     private static func writeClipboard(
+        _ view: TerminalNSView?,
         _ location: ghostty_clipboard_e,
         _ content: UnsafePointer<ghostty_clipboard_content_s>?,
         _ len: Int,
@@ -295,6 +302,7 @@ final class GhosttyRuntime {
                 let pb = NSPasteboard.general
                 pb.declareTypes([.string], owner: nil)
                 pb.setString(text, forType: .string)
+                view?.programCopied(text)
             }
             return
         }
