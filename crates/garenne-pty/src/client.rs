@@ -187,7 +187,7 @@ const REDRAW_HOLD: Duration = Duration::from_millis(250);
 /// セッションが終わっていれば、その終了コードを返す。SIGTERM・SIGHUP で止められたら 128+シグナル(セッションは生きている)
 pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
     let (cols, rows) = terminal_size();
-    let (_, stream) = request(path, Op::Attach { id: id.to_string(), cols, rows }).await?;
+    let (res, stream) = request(path, Op::Attach { id: id.to_string(), cols, rows }).await?;
     // 答えの行のあとを BufReader が読みすぎていることがあるので、BufReader のまま読む
     let (rd, wr) = tokio::io::split(stream);
     let mut stdout = tokio::io::stdout();
@@ -232,10 +232,12 @@ pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
             if send(c, r).await.is_err() {
                 return;
             }
+            // 持ち手が端末の状態を戻したら、描き直させない(そのままで元の画面になっている)。戻せなかったときは、
             // 前と同じ大きさでつなぎ直すと、SIGWINCH だけでは描き直さない TUI がある(Claude Code)。流し直しだけでは画面が
             // 崩れるので、高さを一瞬だけ1行縮めて戻し、全体を描き直させる。立てたばかりの端末は大きさが落ち着いていないので、
             // 少し待ってからにする。あいだに本当に大きさが変わったら、待たずに届ける
-            let steps: &[(Duration, u16)] = if tty { &[(REDRAW_AFTER, 1), (REDRAW_HOLD, 0)] } else { &[] };
+            let steps: &[(Duration, u16)] =
+                if tty && !res.restored { &[(REDRAW_AFTER, 1), (REDRAW_HOLD, 0)] } else { &[] };
             for &(wait, less) in steps {
                 let until = tokio::time::Instant::now() + wait;
                 loop {

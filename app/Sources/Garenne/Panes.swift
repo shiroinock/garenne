@@ -1003,6 +1003,10 @@ enum SelfTest {
             asks()
             return
         }
+        if mode == "pictures" {
+            PicturesTest.run()
+            return
+        }
         if mode == "notify" {
             Notifier.shared.selfTest()
             return

@@ -1,0 +1,18 @@
+[package]
+name = "garenne-vt"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "garenne の持ち手の子:端末の解析器(libghostty-vt)で画面と履歴を覚え、開き直したときに送るものを書き出す"
+
+[dependencies]
+anyhow = "1"
+garenne-pty = { path = "../garenne-pty" }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+libc = "0.2"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread"] }

@@ -36,6 +36,8 @@ fn start() -> Holder {
     let child = Command::new(env!("CARGO_BIN_EXE_garenne-pty"))
         .arg("serve")
         .env("GARENNE_PTY_SOCK", &sock)
+        // ここで見るのは、端末の状態を戻せないときの動き。戻すほうは garenne-vt の試験で見る
+        .env("GARENNE_VT", "off")
         .stderr(std::fs::File::create(dir.join("log")).unwrap())
         .spawn()
         .unwrap();
