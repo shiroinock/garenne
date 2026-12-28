@@ -1,10 +1,8 @@
 import AppKit
-import QuickLook
-import QuickLookUI
 import SwiftUI
 
-// 文に書かれた画像(手元のファイルの場所)を、その場に縮めて並べる。質問の説明・知らせ・報告・看板で使う。押すと Quick Look で大きく見る
-// (前後の画像に移るのも、esc で閉じるのも、Quick Look の出来あいのもの)。URL の画像は取りに行かない。
+// 文に書かれた画像(手元のファイルの場所)を、その場に縮めて並べる。質問の説明・知らせ・報告・看板で使う。押すと、文字の
+// リンクと同じく、横のペインのビューワーで開く。URL の画像は取りに行かない。
 
 /// 読めた画像
 struct Picture: Identifiable {
@@ -13,7 +11,6 @@ struct Picture: Identifiable {
     let name: String
     let thumbnail: CGImage
     var id: String { path }
-    var url: URL { URL(fileURLWithPath: path) }
 
     /// `side` は、長い辺の画素の数。読めなければ nil(主スレッドの外で呼ぶ)
     static func thumbnail(_ path: String, side: Int = 800) -> CGImage? {
@@ -35,8 +32,6 @@ struct PicturedText {
     let pieces: [Piece]
     /// 文の中の場所と、代わりに見せる名前
     let names: [String: String]
-
-    var pictures: [Picture] { pieces.flatMap { p -> [Picture] in if case .pictures(let all) = p { all } else { [] } } }
 
     private static let kinds: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff"]
     /// 1つの文で読む数
@@ -99,14 +94,12 @@ struct PicturedText {
 /// 横に並べた画像。1枚なら大きめに出す
 struct PictureRow: View {
     let pictures: [Picture]
-    /// 大きく見る画像
-    @Binding var shown: URL?
 
     var body: some View {
         LazyVGrid(columns: pictures.count == 1 ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 130), spacing: 8, alignment: .top)],
                   alignment: .leading, spacing: 8) {
             ForEach(pictures) { p in
-                Button { shown = p.url } label: {
+                Button { Self.open(p) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Image(decorative: p.thumbnail, scale: 2).resizable().scaledToFit()
                             .frame(maxWidth: .infinity).frame(height: pictures.count == 1 ? 180 : 110)
@@ -117,17 +110,17 @@ struct PictureRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("\(p.name) を大きく見る")
-                .accessibilityLabel("画像 \(p.name) を大きく見る")
-                .contextMenu {
-                    Button("大きく見る") { shown = p.url }
-                    Button("横のペインで開く") {
-                        SidebarState.shared.yield()
-                        Workspace.shared.openLink(p.path, in: (p.path as NSString).deletingLastPathComponent)
-                    }
-                }
+                .help("\(p.name) をビューワーで開く")
+                .accessibilityLabel("画像 \(p.name) をビューワーで開く")
             }
         }
+    }
+
+    static func open(_ p: Picture) {
+        ViewerLog.write("open", to: "pictures.jsonl", [:])
+        // ビューワーは手前のペインの右に開くので、一覧に隠れないように閉じる
+        SidebarState.shared.yield()
+        Workspace.shared.openLink(p.path, in: (p.path as NSString).deletingLastPathComponent)
     }
 }
 
@@ -135,11 +128,6 @@ struct PictureRow: View {
 struct PicturedBody: View {
     let text: PicturedText
     let cwd: String?
-    @State private var shown: URL?
-    #if DEBUG
-    /// 試しで、n 番目の画像を押す
-    @MainActor static var press: ((Int) -> Void)?
-    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -147,19 +135,11 @@ struct PicturedBody: View {
                 switch p {
                 case .text(let s):
                     Text(NoticeText.make(s, cwd: cwd, names: text.names)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                case .pictures(let p): PictureRow(pictures: p, shown: $shown)
+                case .pictures(let p): PictureRow(pictures: p)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        #if DEBUG
-        .onAppear { Self.press = { shown = text.pictures[$0].url } }
-        #endif
-        .quickLookPreview($shown, in: text.pictures.map(\.url))
-        .onChange(of: shown) { old, now in
-            if old == nil, now != nil { ViewerLog.write("open", to: "pictures.jsonl", ["count": text.pictures.count]) }
-            if old != nil, now == nil { ViewerLog.write("close", to: "pictures.jsonl", [:]) }
-        }
     }
 }
 
@@ -173,28 +153,13 @@ enum PicturesTest {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
         }
         func check(_ name: String, _ ok: Bool) { if !ok { SelfTest.log("SELFTEST BAD \(name)") } }
-        func main() -> NSWindow? { NSApp.windows.first { $0.isVisible && !($0 is QLPreviewPanel) } }
-        func panel() -> QLPreviewPanel? { QLPreviewPanel.sharedPreviewPanelExists() ? QLPreviewPanel.shared().flatMap { $0.isVisible ? $0 : nil } : nil }
+        func main() -> NSWindow? { NSApp.windows.first { $0.isVisible } }
         func shot(_ w: NSWindow?, _ name: String) {
             guard let w else { return check("no-window-\(name)", false) }
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
             try? p.run()
-        }
-        func key(_ chars: String, _ code: UInt16) {
-            guard let w = panel() else { return }
-            for type in [NSEvent.EventType.keyDown, .keyUp] {
-                if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
-                                            context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) { NSApp.postEvent(e, atStart: false) }
-            }
-        }
-        /// 質問の一覧の、送る枠
-        func list() -> NSScrollView? {
-            func find(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(find) }
-            guard let area = SidebarState.shared.area, let root = main()?.contentView else { return nil }
-            let column = area.convert(area.bounds, to: nil)
-            return find(root).first { column.intersects($0.convert($0.bounds, to: nil)) && ($0.documentView?.frame.height ?? 0) > $0.contentSize.height + 1 }
         }
         // 分け方
         let dir = NSTemporaryDirectory() + "garenne-pictures-\(ProcessInfo.processInfo.processIdentifier)"
@@ -215,35 +180,20 @@ enum PicturesTest {
         check("names", String(named.characters) == "前:a/x.png、後:b/x.png。" && named.runs.filter { $0.link != nil }.count == 2)
         try? FileManager.default.removeItem(atPath: dir)
 
-        var at = CGFloat(0)
         step(3) { NSApp.activate(); main()?.setFrame(NSRect(x: 80, y: 60, width: 1100, height: 800), display: true); SidebarState.shared.open(.waiting) }
         step(5) { shot(main(), "1-list") }
         step(6) {
-            guard let l = list(), let d = l.documentView else { return check("no-list", false) }
-            l.contentView.scroll(to: NSPoint(x: 0, y: min(120, d.frame.height - l.contentSize.height)))
-            l.reflectScrolledClipView(l.contentView)
-            at = l.contentView.bounds.minY
+            // 質問に書かれた、はじめの画像を押したのと同じこと
+            let all = SessionsModel.shared.asks.compactMap(\.background).compactMap(PicturedText.make).flatMap(\.pieces)
+            guard let p = all.lazy.compactMap({ p -> Picture? in if case .pictures(let row) = p { row.first } else { nil } }).first else { return check("no-picture", false) }
+            PictureRow.open(p)
+            step(2) {
+                check("viewer", Workspace.shared.panes.contains { if case .viewer(let v) = $0.content { v.file == p.path } else { false } })
+                check("error", SessionsModel.shared.error == nil)
+                shot(main(), "2-viewer")
+            }
         }
-        step(7) { shot(main(), "2-scrolled"); PicturedBody.press?(1) }
-        step(9) {
-            check("no-panel", panel() != nil)
-            check("index", panel()?.currentPreviewItemIndex == 1)
-            // アプリが手前に無いと、どの窓もキーを受けない
-            if NSApp.isActive { check("key", panel()?.isKeyWindow ?? false) } else { SelfTest.log("SELFTEST skip key(アプリが手前に無い)") }
-            shot(panel(), "3-large")
-        }
-        step(10) { key("\u{F703}", 124) }
-        step(11) { check("next", panel()?.currentPreviewItemIndex == 2); shot(panel(), "4-next") }
-        step(12) { key("\u{1B}", 53) }
-        step(13.5) {
-            check("still-open", panel() == nil)
-            check("sidebar", SidebarState.shared.isOpen && SidebarState.shared.tab == .waiting)
-            check("moved \(at) \(list()?.contentView.bounds.minY ?? -1)", at > 0 && list()?.contentView.bounds.minY == at)
-            shot(main(), "5-back")
-        }
-        step(14.5) { PicturedBody.press?(0) }
-        step(16) { check("again", panel()?.currentPreviewItemIndex == 0); key("\u{1B}", 53) }
-        step(17) { SelfTest.log("SELFTEST done") }
+        step(9.5) { SelfTest.log("SELFTEST done") }
     }
 }
 #endif
