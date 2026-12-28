@@ -347,6 +347,8 @@ struct NoticeBody: View {
     /// たたんでいるときの行数
     var lines = 6
     @State private var made: AttributedString?
+    /// 本文の画像(読めたものがあるときだけ)。たたんでいるあいだは出さない
+    @State private var pictured: PicturedText?
 
     var body: some View {
         let shown = Text(made ?? AttributedString(text))
@@ -354,6 +356,8 @@ struct NoticeBody: View {
             // 選べる文字は、押すと行数の限りを無視して全部を描き、下のボタンに重なる。たたんでいるあいだは選べないようにする
             if let expand {
                 shown.lineLimit(lines).contentShape(Rectangle()).onTapGesture(perform: expand).help("押すと全部を出す")
+            } else if let pictured {
+                PicturedBody(text: pictured, cwd: cwd)
             } else {
                 shown.textSelection(.enabled)
             }
@@ -363,6 +367,13 @@ struct NoticeBody: View {
         .onAppear { if made == nil { made = NoticeText.make(text, cwd: cwd) } }
         // サイドバーが滑り込む動きに乗せない(前の文と重なって見えるので)
         .animation(nil, value: made)
+        .task(id: expand == nil) {
+            guard expand == nil, pictured == nil, PicturedText.mayHave(text) else { return }
+            let t = text
+            let got = await Task.detached(priority: .userInitiated) { PicturedText.make(t) }.value
+            await SidebarState.shared.rest()
+            pictured = got
+        }
     }
 }
 
@@ -372,7 +383,8 @@ enum NoticeText {
     /// ファイルのリンクの scheme(この画面の中だけで使う)
     private static let scheme = "garenne-file"
 
-    static func make(_ body: String, cwd: String? = nil, links: Bool = true) -> AttributedString {
+    /// `names` は、場所の代わりに見せる名前(画像を並べて出したもの)
+    static func make(_ body: String, cwd: String? = nil, links: Bool = true, names: [String: String] = [:]) -> AttributedString {
         var out = AttributedString()
         var code = false
         for (i, raw) in body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
@@ -401,7 +413,7 @@ enum NoticeText {
             if heading { a.font = .body.bold() }
             out += a
         }
-        if links { link(&out, cwd: cwd) }
+        if links { link(&out, cwd: cwd, names: names) }
         return out
     }
 
@@ -452,8 +464,9 @@ enum NoticeText {
         }
     }
 
-    private static func link(_ a: inout AttributedString, cwd: String?) {
-        for (r, t) in found(String(a.characters)) {
+    private static func link(_ a: inout AttributedString, cwd: String?, names: [String: String]) {
+        // 名前に替えると後ろがずれるので、後ろから
+        for (r, t) in found(String(a.characters)).reversed() {
             guard let range = Range(r, in: a) else { continue }
             if t.hasPrefix("http") {
                 a[range].link = WebLink.url(t)
@@ -464,6 +477,7 @@ enum NoticeText {
                 c.path = "/"
                 c.queryItems = [URLQueryItem(name: "p", value: t), URLQueryItem(name: "in", value: cwd)]
                 a[range].link = c.url
+                if let name = names[t] { a.characters.replaceSubrange(range, with: name) }
             }
         }
     }
