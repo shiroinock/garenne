@@ -4,6 +4,7 @@ mod asks;
 mod auth;
 mod board;
 mod codex;
+mod doctor;
 mod flows;
 mod harness;
 mod inbox;

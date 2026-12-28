@@ -61,6 +61,11 @@ pub struct Line {
     pub why: Option<String>,
 }
 
+/// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
+pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
+    crate::store::check_line::<Line>(raw, None)
+}
+
 pub fn file(data: &Path) -> PathBuf {
     data.join("usage.jsonl")
 }
