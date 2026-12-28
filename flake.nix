@@ -39,6 +39,8 @@
             strictDeps = true;
             buildInputs = [ (libghostty-vt pkgs) ];
             LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
+            # cc crate がいつも渡す --target への注意を止める
+            NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
           };
         in
         {
@@ -185,6 +187,8 @@
         default = pkgs.mkShell {
           buildInputs = [ (libghostty-vt pkgs) ];
           LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
+          # cc crate がいつも渡す --target への注意を止める
+          NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
           packages = [
             pkgs.cargo
             pkgs.rustc

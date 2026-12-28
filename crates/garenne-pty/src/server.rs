@@ -683,6 +683,8 @@ fn start(
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        // 読み取りが garenne-vt を待っていたら、放して残りの出力を読み切らせる
+        screen::ending(&session);
         // 終わったことと、終わりの状態(done・error)を見張りに知らせる(exit の鍵の外で)
         session.listing.changed();
         // 子が最後に出した出力を読み終えるのを少し待ってから閉じる
@@ -698,6 +700,7 @@ fn start(
         session.changed.send_replace(());
         // 終わったセッションが溜まらないよう、ここでも片付ける
         prune(&state);
+        screen::finish(&session);
     });
     Ok(id)
 }
@@ -885,8 +888,8 @@ async fn pump(
     tokio::pin!(input);
 
     // 端末の状態を書き出したものを送り、その続きの出力から始める。無ければ、最近の出力の頭から(流し直し)
-    let mut off = restored.as_ref().map_or_else(|| s.out.lock().unwrap().start, |r| r.at);
-    for part in restored.iter().flat_map(|r| r.bytes.chunks(CHUNK)) {
+    let mut off = restored.as_ref().map_or_else(|| s.out.lock().unwrap().start, |r| r.dump.at);
+    for part in restored.iter().flat_map(|r| r.dump.bytes.chunks(CHUNK)) {
         let frame = proto::encode_frame(proto::OUT_DATA, part);
         let sent = tokio::select! {
             r = wr.write_all(&frame) => r.is_ok(),
@@ -897,7 +900,12 @@ async fn pump(
             return Ok(());
         }
     }
+    // 続きの出力に追いつくまでは、押し出させない
+    let mut hold = restored.and_then(|r| r.hold);
     loop {
+        if hold.as_ref().is_some_and(|h| h.sent(off)) {
+            hold = None;
+        }
         changed.borrow_and_update();
         let (chunk, gap, closed) = {
             let out = s.out.lock().unwrap();

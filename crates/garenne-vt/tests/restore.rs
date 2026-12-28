@@ -132,7 +132,7 @@ fn long_session_comes_back() {
     // 開き直した端末は、頭から全部を流した端末と同じになる
     let mut opened = Terminal::new(100, 30);
     opened.write(&got);
-    let again = opened.restore();
+    let again = opened.restore().unwrap();
     drop(r);
     let (_, mut r) = h.attach(&id, 100, 30);
     let got = read_until(&mut r, "long-one\x1b\\");
@@ -206,4 +206,56 @@ fn falls_back_when_the_parser_hangs() {
     let (restored, mut r) = h.attach(&id, 80, 24);
     assert!(!restored);
     read_until(&mut r, "all-out");
+}
+
+/// 開き直したものを受け取りきる前に、最近の出力の量を超えて出力が続いても、抜けない
+#[test]
+fn no_gap_while_the_screen_is_being_sent() {
+    let h = start(real());
+    let id = h.spawn(
+        "i=0; while [ $i -lt 20000 ]; do echo old-$i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done; \
+         echo ready; read x; seq -f 'new-%.0f-yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy' 1 60000; echo finished; exec cat",
+    );
+    let (_, mut r) = h.attach(&id, 80, 24);
+    read_until(&mut r, "ready");
+    // もう1つの口で開き直し、読まずにおく。そのあいだに 4 MB ほど出させる
+    let (restored, mut slow) = h.attach(&id, 80, 24);
+    assert!(restored);
+    input(&mut r, "go\n");
+    std::thread::spawn(move || std::io::copy(&mut r, &mut std::io::sink()));
+    std::thread::sleep(Duration::from_secs(1));
+    let got = String::from_utf8(read_until(&mut slow, "finished")).unwrap();
+    let new: Vec<u32> = got.split("new-").skip(1).map(|s| s.split('-').next().unwrap().parse().unwrap()).collect();
+    assert!(new.iter().copied().eq(1..=60000), "抜けか重なりがある({} 行)", new.len());
+}
+
+/// 書き出しを頼まれたところで固まっても、待たせるのは1回だけで、何も残らない
+#[test]
+fn a_hung_restore_is_given_up_once() {
+    let h = start(fake("mute", "cat >/dev/null"));
+    let id = h.spawn("echo hello; exec cat");
+    let (_, mut r) = h.attach(&id, 80, 24);
+    read_until(&mut r, "hello");
+    drop(r);
+    let (restored, r) = h.attach(&id, 80, 24);
+    assert!(!restored);
+    drop(r);
+    wait("止まる", || h.records().iter().any(|r| r["event"] == "vt_end" && r["why"] == "timeout"));
+    let begun = Instant::now();
+    let (restored, mut r) = h.attach(&id, 80, 24);
+    assert!(!restored && begun.elapsed() < Duration::from_secs(2));
+    read_until(&mut r, "hello");
+
+    // 誰も開き直さないまま終わったときも、止まる
+    h.spawn("echo bye");
+    wait("終わったあとに止まる", || h.records().iter().filter(|r| r["event"] == "vt_end").count() == 2);
+}
+
+/// 固まっているあいだに終わっても、最後の出力が残る
+#[test]
+fn last_words_survive_a_hung_parser() {
+    let h = start(fake("hang2", "exec sleep 600"));
+    let id = h.spawn("head -c 700000 /dev/zero | tr '\\0' x; echo last-words");
+    let (_, mut r) = h.attach(&id, 80, 24);
+    read_until(&mut r, "last-words");
 }

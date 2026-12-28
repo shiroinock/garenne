@@ -20,11 +20,15 @@ void *gvt_new(uint16_t cols, uint16_t rows, size_t history_bytes) {
   CK(ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, NULL));
   CK(ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &history_bytes));
   // 文字や制御の列の途中で切れた分を覚える(写しを取るのにも要る)
-  size_t cont = 1 << 20;
+  // 上限を超えると書き出せなくなるので、埋め込みの画像(OSC 1337 など)の途中でも足りる大きさにする
+  size_t cont = 64 << 20;
   CK(ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &cont));
   // 画像は書き出せないので、溜めない
   uint64_t images = 0;
   CK(ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &images));
+  // 絵文字をまとめて1つの幅で数える。ライブラリの既定は切だが、画面(Ghostty)の既定は入なので、そろえる
+  GhosttyTerminalModeConfig cluster = {.mode = ghostty_mode_new(2027, false), .value = true};
+  CK(ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &cluster));
   // 既定のカーソルを、制御の列では選べない形にする。ほかの形になっていれば、プログラムが選んだと分かる
   GhosttyTerminalCursorStyle hollow = GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW;
   CK(ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &hollow));
@@ -34,18 +38,35 @@ void *gvt_new(uint16_t cols, uint16_t rows, size_t history_bytes) {
 
 void gvt_free(void *t) { ghostty_terminal_free(t); }
 void gvt_write(void *t, const uint8_t *p, size_t n) { ghostty_terminal_vt_write(t, p, n); }
+uint16_t gvt_size(void *t, bool rows) {
+  uint16_t n = 0;
+  CK(ghostty_terminal_get(t, rows ? GHOSTTY_TERMINAL_DATA_ROWS : GHOSTTY_TERMINAL_DATA_COLS, &n));
+  return n;
+}
 void gvt_resize(void *t, uint16_t cols, uint16_t rows) { CK(ghostty_terminal_resize(t, cols, rows, 0, 0)); }
 void gvt_bytes_free(uint8_t *p, size_t n) { ghostty_free(NULL, p, n); }
 
-// 今の画面と履歴を、制御の列つきで書き出す
-void gvt_format(void *t, uint8_t **out, size_t *len) {
+// モードの値だけを読む・変える(DEC の番号。変えても、画面の切り替えなどは起きない)
+bool gvt_mode(void *t, uint16_t n) {
+  GhosttyTerminalModeConfig m = {.mode = ghostty_mode_new(n, false)};
+  CK(ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MODE, &m));
+  return m.value;
+}
+void gvt_set_mode(void *t, uint16_t n, bool on) {
+  GhosttyTerminalModeConfig m = {.mode = ghostty_mode_new(n, false), .value = on};
+  CK(ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_MODE, &m));
+}
+
+// 今の画面と履歴を、制御の列つきで書き出す。unwrap なら、折り返した行をつなげる。state なら、端末ぜんたいの状態
+// (モード・スクロールの範囲など)も足す
+void gvt_format(void *t, bool unwrap, bool state, uint8_t **out, size_t *len) {
   GhosttyFormatterTerminalOptions o = GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
   o.emit = GHOSTTY_FORMATTER_FORMAT_VT;
   o.trim = false;
-  o.unwrap = true;
+  o.unwrap = unwrap;
   o.extra.size = sizeof o.extra;
   o.extra.screen.size = sizeof o.extra.screen;
-  o.extra.modes = o.extra.scrolling_region = o.extra.tabstops = o.extra.pwd = o.extra.keyboard = true;
+  o.extra.modes = o.extra.scrolling_region = o.extra.tabstops = o.extra.pwd = o.extra.keyboard = state;
   o.extra.screen.cursor = o.extra.screen.style = o.extra.screen.hyperlink = true;
   o.extra.screen.protection = o.extra.screen.charsets = true;
   // o.extra.screen.kitty_keyboard は使わない(旗を置き換えるだけで、積まない。gvt_kitty_flags を使う)
@@ -138,7 +159,58 @@ void gvt_palette(void *t, uint8_t rgb[256][3], bool changed[256]) {
   }
 }
 
-// 文字や制御の列の途中で切れた分。分からなければ空
-void gvt_pending(void *t, uint8_t **out, size_t *len) {
-  if (ghostty_terminal_continuation_alloc(t, NULL, out, len) != GHOSTTY_SUCCESS) *out = NULL, *len = 0;
+// 文字や制御の列の途中で切れた分。長すぎて覚えていなければ false
+bool gvt_pending(void *t, uint8_t **out, size_t *len) {
+  return ghostty_terminal_continuation_alloc(t, NULL, out, len) == GHOSTTY_SUCCESS;
+}
+
+// いくつかの動きを符号化してみて、つないだもの(どの報告とどの形が効いているかの見分けに使う)
+static size_t mouse_probe(GhosttyMouseEncoder enc, char *buf, size_t cap) {
+  GhosttyMouseEncoderSize size = {.size = sizeof size, .screen_width = 2000, .screen_height = 2000, .cell_width = 10, .cell_height = 10};
+  bool pressed = true, dedup = false;
+  ghostty_mouse_encoder_setopt(enc, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
+  ghostty_mouse_encoder_setopt(enc, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &pressed);
+  ghostty_mouse_encoder_setopt(enc, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &dedup);
+  size_t used = 0;
+  for (int i = 0; i < 4; i++) {
+    GhosttyMouseEvent e;
+    CK(ghostty_mouse_event_new(NULL, &e));
+    ghostty_mouse_event_set_action(e, i == 0   ? GHOSTTY_MOUSE_ACTION_PRESS
+                                      : i == 1 ? GHOSTTY_MOUSE_ACTION_RELEASE
+                                               : GHOSTTY_MOUSE_ACTION_MOTION);
+    if (i < 3) ghostty_mouse_event_set_button(e, GHOSTTY_MOUSE_BUTTON_LEFT);
+    // 95 桁より右(1バイトの形と UTF-8 の形が分かれる)
+    ghostty_mouse_event_set_position(e, (GhosttyMousePosition){.x = 1505, .y = 1205});
+    size_t n = 0;
+    CK(ghostty_mouse_encoder_encode(enc, e, buf + used, cap - used, &n));
+    used += n;
+    if (used < cap) buf[used++] = '|';
+    ghostty_mouse_event_free(e);
+  }
+  return used;
+}
+
+// マウスの報告と形は、モードがいくつ立っていても、最後に選んだものだけが効く。効いているものの番号を返す(無ければ 0)
+void gvt_mouse(void *t, uint16_t *event, uint16_t *format) {
+  static const uint16_t events[] = {0, 9, 1000, 1002, 1003};
+  static const uint16_t formats[] = {0, 1005, 1006, 1015, 1016};
+  char want[256], got[256];
+  GhosttyMouseEncoder enc;
+  CK(ghostty_mouse_encoder_new(NULL, &enc));
+  ghostty_mouse_encoder_setopt_from_terminal(enc, t);
+  size_t n = mouse_probe(enc, want, sizeof want);
+  *event = *format = 0;
+  for (int e = 1; e < 5; e++)
+    for (int f = 0; f < 5; f++) {
+      GhosttyMouseTrackingMode te = (GhosttyMouseTrackingMode)e;
+      GhosttyMouseFormat tf = (GhosttyMouseFormat)f;
+      ghostty_mouse_encoder_setopt(enc, GHOSTTY_MOUSE_ENCODER_OPT_EVENT, &te);
+      ghostty_mouse_encoder_setopt(enc, GHOSTTY_MOUSE_ENCODER_OPT_FORMAT, &tf);
+      if (mouse_probe(enc, got, sizeof got) == n && memcmp(want, got, n) == 0) {
+        *event = events[e], *format = formats[f];
+        ghostty_mouse_encoder_free(enc);
+        return;
+      }
+    }
+  ghostty_mouse_encoder_free(enc);
 }

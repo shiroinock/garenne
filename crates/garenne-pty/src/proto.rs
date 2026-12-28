@@ -36,6 +36,8 @@ pub const VT_RESIZE: u8 = 1;
 /// 持ち手から garenne-vt への枠:今の状態を書き出す(中身は空)。答えは、書き出したものの長さと、履歴を含めた行数
 /// (どちらも u32 のビッグエンディアン)と、書き出したもの
 pub const VT_RESTORE: u8 = 2;
+/// 書き出しの答えの長さがこれなら、いまは書き出せない(長すぎる制御の列の途中など)。中身は続かない
+pub const VT_BUSY: u32 = u32::MAX;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {

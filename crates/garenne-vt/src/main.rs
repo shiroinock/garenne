@@ -32,7 +32,13 @@ fn main() -> Result<()> {
             (VT_DATA, bytes) => t.write(bytes),
             (VT_RESIZE, &[a, b, c, d]) => t.resize(u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])),
             (VT_RESTORE, []) => {
-                let bytes = t.restore();
+                // 書き出せないときは、長さを VT_BUSY にする
+                let Some(bytes) = t.restore() else {
+                    out.write_all(&proto::VT_BUSY.to_be_bytes())?;
+                    out.write_all(&0u32.to_be_bytes())?;
+                    out.flush()?;
+                    continue;
+                };
                 out.write_all(&(bytes.len() as u32).to_be_bytes())?;
                 out.write_all(&(t.rows() as u32).to_be_bytes())?;
                 out.write_all(&bytes)?;
