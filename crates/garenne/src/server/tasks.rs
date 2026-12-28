@@ -193,9 +193,8 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
             match why {
                 Some(why) => quiet.push(crate::ask::Quiet { ask, why }),
                 None => {
-                    // リードだけでは片付かないので、人の番だと見せる(件数と通知にも入る)。リードが直せたら、リードも答えられる
                     let fix = t.flow.as_ref().filter(|f| f.lead_can_fix());
-                    ask.human |= fix.is_some_and(|f| ask.id == crate::ask::flow_id(&t.id, f.asked));
+                    ask.stuck = fix.is_some_and(|f| ask.id == crate::ask::flow_id(&t.id, f.asked));
                     shown.push(ask);
                 }
             }
@@ -361,8 +360,13 @@ async fn task_act_as(
         TaskAct::Hold { why } => with_tasks(core, move |t| t.hold(&id2, &why, from)).await,
         TaskAct::HoldDone { n, note } => {
             let dir = PathBuf::from(&t.worktree);
-            let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"]).ok());
-            let head = head.await?;
+            let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"])).await?;
+            // 結果を残すなら、どの中身を確かめたのかが要る(違う commit の質問に、断り書き無しで付かないように)
+            let head = match head {
+                Ok(h) => Some(h),
+                Err(e) if note.is_some() => return Err(e.context("どの commit で確かめたのかを読めない")),
+                Err(_) => None,
+            };
             with_tasks(core, move |t| t.hold_done(&id2, n, note, head, from)).await
         }
         TaskAct::Drop { n } => with_tasks(core, move |t| t.drop_plan(&id2, n)).await,

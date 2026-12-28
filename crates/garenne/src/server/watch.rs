@@ -42,7 +42,7 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
                     .as_ref()
                     .filter(|f| t.quiet(&crate::ask::flow_id(&t.id, f.asked)).as_deref() == Some(crate::ask::LEAD));
                 let stuck = stuck.and_then(|f| {
-                    Some((crate::ask::flow_id(&t.id, f.asked), crate::ask::LEAD.to_string(), f.runs.last()?.ended_ms?))
+                    Some((crate::ask::flow_id(&t.id, f.asked), crate::ask::LEAD.to_string(), f.asked_ms?))
                 });
                 holds.chain(stuck).map(|(k, why, at)| ((t.id.clone(), k), t.title.clone(), why, at)).collect::<Vec<_>>()
             })

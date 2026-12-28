@@ -39,6 +39,10 @@ pub struct Ask {
     /// 人の言葉を伝えて許せるのは、窓口だけ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub desk: bool,
+    /// リードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら
+    /// リードも答えられる
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stuck: bool,
 }
 
 /// 選べること
@@ -198,15 +202,13 @@ impl TaskRec {
     /// 聞いていること `ask` を、まだ人に出さないなら、待っているもの。人が答えないと進めず、答えるのに要るものが
     /// そろっているときだけ出す(隠しても、ID を指せば答えられる)
     pub fn quiet(&self, ask: &str) -> Option<String> {
-        if let Some(f) = &self.flow
-            && ask == flow_id(&self.id, f.asked)
-            && f.lead_can_fix()
-            && f.stalls < STALLS
-        {
-            return Some(LEAD.into());
-        }
+        // 付けた条件は、リードに任せるかより先に見る(知らせる先がいなくなっても、条件が済むまでは出さない)
         let why: Vec<_> = self.open_holds().map(|h| h.why.as_str()).collect();
-        (!why.is_empty()).then(|| why.join("・"))
+        if !why.is_empty() {
+            return Some(why.join("・"));
+        }
+        let f = self.flow.as_ref().filter(|f| f.lead_can_fix() && f.stalls < STALLS)?;
+        (ask == flow_id(&self.id, f.asked)).then(|| LEAD.into())
     }
 
     /// 答えを待っていること(まだ人に出していないものも入れる)
@@ -226,6 +228,7 @@ impl TaskRec {
             human: false,
             direct: false,
             desk: false,
+            stuck: false,
         };
         let mut out = Vec::new();
         for p in self.prs.iter().filter(|p| p.state == PrState::Closed) {
@@ -294,12 +297,12 @@ impl TaskRec {
                 a.choices.insert(0, choice(ALLOW, label, None));
                 a.direct = *c == Consent::Policy;
                 a.desk = matches!(c, Consent::Merge | Consent::Resend);
-                // 待つあいだに確かめた結果(このワークフローを始めてからのもの)
+                // 待つあいだに確かめた結果(このワークフローを始めてからのものと、始める前でも、聞いている commit で確かめたもの)
                 if matches!(c, Consent::Merge | Consent::Policy) {
                     let from = f.runs.first().map_or(0, |r| r.started_ms);
                     let seen = self.holds.iter().filter_map(|h| Some((h, h.done.as_ref()?)));
                     let list: String = seen
-                        .filter(|(_, d)| d.at_ms >= from)
+                        .filter(|(_, d)| d.at_ms >= from || (d.head.is_some() && d.head.as_deref() == f.asked_commit()))
                         .filter_map(|(h, d)| {
                             // 確かめたあとに commit が進んでいれば、前のもののことだと分かるようにする
                             let now = f.asked_commit();

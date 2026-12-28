@@ -664,7 +664,7 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     let shown = |l: &Launcher| {
         let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
         // 出すときは、人の番だと分かる印を付ける
-        assert!(asks.as_array().unwrap().iter().all(|a| a["human"] == true), "{asks}");
+        assert!(asks.as_array().unwrap().iter().all(|a| a["stuck"] == true && a["human"].is_null()), "{asks}");
         asks[0]["id"].is_string()
     };
     assert!(!shown(&l));
@@ -1047,7 +1047,7 @@ case "$1 $2" in
 'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
 'pr create') [ -p making ] && cat making; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
-'api graphql') echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
+'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
 'api repos/me/proj/issues/2/comments'*) if [ "$5" = -X ]; then f=$(echo "$8" | sed 's/^body=@//'); cat "$f" >> comments; echo posted; elif [ -e comments ]; then echo '{"body":"'"$(head -1 comments)"'","html_url":"there","login":"me"}'; fi;;
@@ -1321,7 +1321,12 @@ fn a_stop_nobody_can_fix_is_shown_to_the_human() {
     let quiet = "まだ人に出していない";
     let show = || ok(&l.cli(&["task", "show", &id]));
     assert!(ok(&l.cli(&["asks", "--json"])).trim() == "[]" && show().contains(quiet), "{}", show());
+    // 付けた条件があれば、知らせる先がいなくなっても、済むまでは出さない
+    ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
     ok(&l.cli(&["stop", &lead]));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]");
+    ok(&l.cli(&["task", "hold", "done", "1", "--task", &id]));
     let until = Instant::now() + Duration::from_secs(30);
     while !ok(&l.cli(&["asks", "--json"])).contains("/flow-") {
         assert!(Instant::now() < until, "人に出ない");
@@ -1393,10 +1398,15 @@ fn a_waited_merge_is_not_automatic_and_the_desk_hears_of_long_waits() {
     let l = Launcher::with_env(&[FAST, &[("GARENNE_HOLD_LONG_MS", "300")]].concat());
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let (id, _, dir) = merge_task_after(&l, AUTO, |id, _| {
+        // 始める前に済ませた結果も、同じ commit なら質問に添える
+        ok(&l.cli(&["task", "hold", "add", "下見", "--task", id]));
+        ok(&l.cli(&["task", "hold", "done", "1", "--note", "先に見た", "--task", id]));
         ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", id]));
     });
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["status"]["told"] == true);
     assert_eq!(lines(dir.join("merges")), 0);
+    let all = ok(&l.cli(&["asks"]));
+    assert!(all.contains("先に見た") && !all.contains("今の commit では確かめていない"), "{all}");
     let until = Instant::now() + Duration::from_secs(30);
     while !ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains("「スクショの確認」を") {
         assert!(Instant::now() < until, "窓口に知らせない");
@@ -1405,6 +1415,35 @@ fn a_waited_merge_is_not_automatic_and_the_desk_hears_of_long_waits() {
     ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(lines(dir.join("merges")), 1);
+}
+
+/// マージしてよいかを確かめている最中に、待つことが付いたら、聞かずにマージする設定でも進めない
+#[test]
+fn a_hold_added_while_checking_stops_an_automatic_merge() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let l = Launcher::with_env(FAST);
+    let look = std::fs::canonicalize(&l.core.dir).unwrap().join("look");
+    assert!(std::process::Command::new("mkfifo").arg(&look).status().unwrap().success());
+    let (id, _, dir) = merge_task(&l, AUTO);
+    // GitHub の答えを1つずつ通し、マージの段が答えを待つところで止める
+    let pass = || std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&look).is_ok();
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let f = task_json(&l, &id)["flow"].take();
+        if f["at"] == "merge" && f["status"]["state"] == "running" {
+            break;
+        }
+        assert!(Instant::now() < until, "マージの段に来ない: {f}");
+        pass();
+    }
+    ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
+    while !pass() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::remove_file(&look).unwrap();
+    wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    assert_eq!(lines(dir.join("merges")), 0);
 }
 
 /// マージを頼んだまま本体が落ちたら、マージされていれば頼み直さずに終わる。小さい指摘は1度だけ書く

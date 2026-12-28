@@ -43,6 +43,9 @@ pub struct Flow {
     /// 今の段が、リードが直してやり直せば済むわけで、続けて止まった回数(次の段に進むか、別のことを聞いたら 0 に戻る)
     #[serde(default)]
     pub stalls: u32,
+    /// いちばん新しく聞いた時刻
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_ms: Option<u64>,
     /// 止まって聞いた回数(聞くことの ID に使う。ワークフローを始め直しても、続きから数える)
     #[serde(default)]
     pub asked: u32,
@@ -506,6 +509,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             proc,
             cut: 0,
             stalls: 0,
+            asked_ms: None,
             asked,
             told_to: None,
             sent: None,
@@ -533,6 +537,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             }
             Next::Ask { reason, limit } => {
                 f.asked += 1;
+                f.asked_ms = Some(at_ms);
                 f.stalls = if limit { 0 } else { f.stalls + 1 };
                 let head = f.runs.last().map(|r| r.head.clone());
                 FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None }
@@ -639,6 +644,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         FlowEvent::Asked { reason, limit, head } => {
             interrupt(f);
             f.asked += 1;
+            f.asked_ms = Some(at_ms);
             f.stalls = if limit { 0 } else { f.stalls + 1 };
             f.status = FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None };
         }
@@ -1188,7 +1194,7 @@ mod tests {
             s.ev(FlowEvent::Retried);
         }
         asked(&mut s, true);
-        assert!(s.f().stalls == 0 && !s.f().lead_can_fix());
+        assert!(s.f().stalls == 0 && !s.f().lead_can_fix() && s.f().asked_ms == Some(1));
     }
 
     #[test]

@@ -1947,6 +1947,9 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
         if a.human {
             println!("  人が決める(画面で答えるか、人に言われたことを --human に添えて答える)");
         }
+        if a.stuck {
+            println!("  リードだけでは片付かないので、人にも出している(直せたら、リードも答えられる)");
+        }
         for c in &a.choices {
             let text = c.text.as_ref().map(|t| format!(" <{}>", visible(t))).unwrap_or_default();
             let human = if a.needs_human(&c.key) && !a.human { "(人が決める。--human が要る)" } else { "" };
