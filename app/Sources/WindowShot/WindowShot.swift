@@ -21,16 +21,19 @@ public struct WindowShot: Sendable {
 
     /// `behind` に、後ろに敷いた自分の窓を渡すと、窓の後ろに透けるものも一緒に写る(渡さなければ、後ろは写らない)
     @MainActor public init(_ window: NSWindow, behind: [NSWindow] = []) {
-        self.window = CGWindowID(window.windowNumber)
-        self.behind = behind.map { CGWindowID($0.windowNumber) }
+        self.window = Self.id(window)
+        self.behind = behind.map(Self.id)
         area = nil
     }
+
+    /// まだ一度も出していない窓は、番号が 0 以下になる。0(撮れない)にそろえる
+    @MainActor private static func id(_ w: NSWindow) -> CGWindowID { CGWindowID(exactly: w.windowNumber) ?? 0 }
 
     /// 窓に出ていない view なら nil
     @MainActor public init?(_ view: NSView) {
         guard let w = view.window else { return nil }
         let r = view.convert(view.bounds, to: nil)
-        window = CGWindowID(w.windowNumber)
+        window = Self.id(w)
         behind = []
         area = CGRect(x: r.minX, y: w.frame.height - r.maxY, width: r.width, height: r.height)
     }
@@ -57,6 +60,7 @@ public struct WindowShot: Sendable {
     }
 
     private func take() async throws -> CGImage {
+        guard window != 0, !behind.contains(0) else { throw Failure.notOnScreen }
         let all = try await SCShareableContent.currentProcess
         func find(_ id: CGWindowID) throws -> SCWindow {
             guard let w = all.windows.first(where: { $0.windowID == id }) else { throw Failure.notOnScreen }

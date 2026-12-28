@@ -10,6 +10,7 @@ let package = Package(
         .binaryTarget(name: "GhosttyKit", path: "Frameworks/GhosttyKit.xcframework"),
         // 自分の窓を画像にする部品。garenne のことは知らない。中身はデバッグのビルドにだけ入る
         .target(name: "WindowShot"),
+        .testTarget(name: "WindowShotTests", dependencies: ["WindowShot"]),
         .executableTarget(
             name: "Garenne",
             dependencies: ["GhosttyKit", "WindowShot"],
