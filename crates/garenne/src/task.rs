@@ -994,20 +994,35 @@ fn apply_join(t: &mut TaskRec, session: &str, lead: bool) {
     }
 }
 
+/// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
+pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
+    crate::store::check_line::<Line<Event>>(raw, Some(LINE_VERSION))
+}
+
+/// 決定の索引の1行を、この版の本体が読めるか
+pub(crate) fn check_decision(raw: &[u8]) -> Result<(), String> {
+    crate::store::check_line::<IndexedDecision>(raw, Some(LINE_VERSION))
+}
+
 fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {
     let Some(buf) = read_repaired(path)? else { return Ok(None) };
+    parse(id, path, &buf, |what| eprintln!("garenne: {what}"))
+}
+
+/// 記録の中身から、タスクを組み立てる。飛ばした行は `skipped` に渡す
+pub(crate) fn parse(id: &str, path: &Path, buf: &[u8], skipped: impl Fn(String)) -> Result<Option<TaskRec>> {
     let mut rec: Option<TaskRec> = None;
     for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
         // 読めない行と版の違う行は飛ばす(セッションの記録と同じ。新しい版の本体が書いた行があっても立ち上がるように)
         let line: Line<Event> = match serde_json::from_slice(raw) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("garenne: {} の {} 行目を飛ばす: {e}", path.display(), i + 1);
+                skipped(format!("{} の {} 行目を飛ばす: {e}", path.display(), i + 1));
                 continue;
             }
         };
         if line.v != LINE_VERSION {
-            eprintln!("garenne: {} の {} 行目は版が違うので飛ばす: {}", path.display(), i + 1, line.v);
+            skipped(format!("{} の {} 行目は版が違うので飛ばす: {}", path.display(), i + 1, line.v));
             continue;
         }
         match (line.ev, rec.as_mut()) {

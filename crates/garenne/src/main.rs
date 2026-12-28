@@ -160,6 +160,12 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// 記録の点検:記録の壊れ・残ったプロセス・使っていない枠を見つけて出す。見るだけで、直しも消しもしない(片付け方の
+    /// コマンドを添えるので、人が選んで流す)
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
     /// 答えを待っていることを一覧する(閉じた PR・片付けると消える変更・止まったワークフロー)
     Asks {
         /// このタスクのものだけ
@@ -999,6 +1005,16 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        // 本体が立たないときに使うものなので、本体を立てない
+        Cmd::Doctor { json } => {
+            let r = garenne::doctor::run(&data).await?;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                garenne::doctor::print(&r);
+            }
+            return Ok(());
+        }
         // 本体を使えなくても流す
         Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, argv }), .. } => {
             let ask = garenne::queue::Ask { argv: argv.clone(), weight: *weight, priority: *priority };
@@ -1155,6 +1171,7 @@ async fn run() -> Result<()> {
         | Cmd::Profile { .. }
         | Cmd::StepRun { .. }
         | Cmd::Stats { .. }
+        | Cmd::Doctor { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
             // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が

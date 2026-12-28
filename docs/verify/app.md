@@ -34,6 +34,7 @@ scripts/verify.sh app <置き場> asks 16
 | `zoom` | ワークスペースの一覧のズーム(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-before` と `0-start` がぴったり重なる。`frames` は、動くあいだの描き直しの間 |
 | `zoomback` | 一覧から戻るときのチラつき(ふつうの速さで閉じて、出たコマを全部録る) | `SELFTEST done`。`SELFTEST BAD` が無い。`dip` は広がり終わりに暗くなった量、`left` は重なったあとに残った差。秒は 120。画面を録るので、ロック中は流せない |
 | `first-board`・`first-inbox` | 立ち上げてから初めてサイドバーを開くとき(タブごとに2回・ほかのタブのあと・閉じてすぐ) | `SELFTEST done`。`first` の行の `sliding` は滑っているあいだの、`after` は着いたあとの、いちばん長いコマの間。`blocked` は主スレッドが続けてふさがった長さ(ロック中でも出る)。先に、`ticket add` と `notify` でチケットと知らせを40件ほど入れておく。終わりに、骨組みが出る開き方の全コマを、タブごとのフォルダに書き出す |
+| `quote` | 選んだ文の引用(ターミナル・ビューワー・知らせ・マウスを受けるプログラムの中)と、断るとき | `SELFTEST done` で、`BAD` が無い。先に、置き場の `bin/claude` を `bin/claude.old` に変え、`scripts/verify-agent.py` を `bin/claude` に置いてから、実装の役のセッションを立て、窓口に知らせを1つ送っておく。入った文は、置き場の `got-*.bin` に残る(`ESC[200~` と `ESC[201~` の間にあり、外に改行が無いこと)。クリップボードは、終わりに元へ戻す |
 | `status` | 下のステータスバー(使用量の色・古い・不明・狭い窓・消したとき・押したとき) | `SELFTEST done`。`SELFTEST BAD` が無い |
 | `slide` | サイドバーの滑り込みとガラス(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`timing` は、押してから動き出すまで(`first`)・着くまで(`arrived`)・ターミナルの大きさが変わった時刻(`resized`。1回だけ)と、描き直しの間。用意は `sidebar` と同じ |
 | `board` | チケットと routine の一覧(⌘⇧T) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、秒は 32 |
