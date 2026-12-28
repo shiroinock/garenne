@@ -1215,6 +1215,7 @@ async fn run() -> Result<()> {
             if body.len() > MAX_BODY {
                 bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
             }
+            let wanted = ticket.clone();
             let op = match (to, to_role) {
                 (Some(to), _) => Op::Notify { to, kind, body, answer: None, ticket },
                 (None, Some(role)) => Op::NotifyRole { role, kind, body, ticket },
@@ -1222,7 +1223,7 @@ async fn run() -> Result<()> {
                 (None, None) => unreachable!(),
             };
             let (res, _) = client::request(&sock, op).await?;
-            print_hint(&res);
+            print_link(&res, wanted.as_deref());
             // 役で宛てたとき・上に送ったときは、どのセッションに置いたかを出す
             if let Some(id) = res.session {
                 println!("{id}");
@@ -1415,9 +1416,10 @@ async fn run() -> Result<()> {
                 }
                 _ => background,
             };
+            let wanted = ticket.clone();
             let op = Op::Ask { question: question.unwrap_or_default(), background, choices, ticket };
             let (res, _) = client::request(&sock, op).await?;
-            print_hint(&res);
+            print_link(&res, wanted.as_deref());
             let a = res.asks.and_then(|mut v| v.pop()).context("本体が聞いたことを返さなかった")?;
             println!("{}", a.id);
             let how = if res.role == Some(garenne::session::Role::Desk) {
@@ -1435,8 +1437,10 @@ async fn run() -> Result<()> {
             // clap が2つずつに決めている
             let pairs = |v: Vec<String>| v.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect();
             let draft = garenne::request::Draft { question, intent, why, instead: pairs(instead), look: pairs(look) };
+            // 形を見るだけのときは、記録しない
+            let wanted = ticket.clone().filter(|_| !print);
             let (res, _) = client::request(&sock, Op::RequestReview { draft, print, ticket }).await?;
-            print_hint(&res);
+            print_link(&res, wanted.as_deref());
             if let Some(t) = res.text {
                 print!("{}", visible(&t));
                 return Ok(());
@@ -1788,16 +1792,27 @@ async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
     }
 }
 
-/// どのチケットのものかを付けられなかったときの、付け方を出す
-fn print_hint(res: &garenne::proto::Response) {
+/// どのチケットのものかを付けられなかったことを出す。`wanted` は、指したチケット(前の版の本体は、読み飛ばして成功を返す)
+fn print_link(res: &garenne::proto::Response, wanted: Option<&str>) {
+    if let Some(id) = wanted.filter(|_| res.ticket.is_none()) {
+        eprintln!(
+            "garenne: 頼んだことは済んだが、チケット {} のものだとは記録されていない(動いている本体が前の版)。本体を新しくしてから頼んだものに付く",
+            visible(id)
+        );
+    }
     if let Some(h) = &res.hint {
         eprintln!("garenne: {}", visible(h));
     }
 }
 
 async fn task_act(sock: &std::path::Path, id: String, act: garenne::proto::TaskAct) -> Result<garenne::task::TaskRec> {
+    use garenne::proto::TaskAct;
+    let wanted = match &act {
+        TaskAct::Plan { ticket, .. } | TaskAct::FlowStart { ticket, .. } => ticket.clone(),
+        _ => None,
+    };
     let (res, _) = client::request(sock, Op::TaskAct { id, act }).await?;
-    print_hint(&res);
+    print_link(&res, wanted.as_deref());
     res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")
 }
 

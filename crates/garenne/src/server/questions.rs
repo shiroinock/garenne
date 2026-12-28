@@ -47,9 +47,10 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             let task =
                 with_tasks(core, move |t| Ok(t.of_session(&me2).map(|t| (t.id.clone(), t.title.clone())))).await?;
             let (ticket, hint) = link_ticket(core, task.as_ref().map(|t| t.0.as_str()), ticket).await?;
-            let q = with_questions(core, move |q| q.add(&me, task, ticket, &question, background, &choices)).await?;
+            let of = ticket.clone();
+            let q = with_questions(core, move |q| q.add(&me, task, of, &question, background, &choices)).await?;
             // 窓口は、画面で答えたときのほかは起こされないので、そう伝えられるよう役も返す
-            Ok(Response { asks: Some(vec![q.ask()]), role: rec.role, hint, ..ok() })
+            Ok(Response { asks: Some(vec![q.ask()]), role: rec.role, ticket, hint, ..ok() })
         }
         Op::RequestReview { draft, print, ticket } => request_review(core, draft, print, ticket, from).await,
         Op::Withdraw { ask } => {

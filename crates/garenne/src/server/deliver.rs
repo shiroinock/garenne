@@ -92,9 +92,9 @@ pub(super) async fn notify_from(
 ) -> Result<Response> {
     let (ticket, hint) = super::tickets::link_notice(core, &from, kind, ticket).await?;
     let c = core.clone();
-    let req = Request { v, from, data: None, op: Op::Notify { to, kind, body, answer: None, ticket } };
+    let req = Request { v, from, data: None, op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone() } };
     let res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
-    Ok(Response { hint, ..res })
+    Ok(Response { ticket, hint, ..res })
 }
 
 /// タスクのリードが、今もリードの役で動いていれば、その ID

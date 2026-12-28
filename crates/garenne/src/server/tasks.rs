@@ -35,9 +35,9 @@ pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> R
             Ok(tasks(vec![t]))
         }
         Op::TaskAct { id, act } => {
-            let (act, hint) = link_act(core, &id, act).await?;
+            let (act, ticket, hint) = link_act(core, &id, act).await?;
             let t = task_act(core, &id, act, from).await?;
-            Ok(Response { hint, ..tasks(vec![t]) })
+            Ok(Response { ticket, hint, ..tasks(vec![t]) })
         }
         Op::Decide { task, title, body } => decide(core, task, title, body, from).await,
         Op::Decisions { project, task, grep } => decisions(core, project, task, grep).await,
@@ -51,13 +51,14 @@ async fn link_act(
     core: &Arc<Core>,
     id: &str,
     mut act: crate::proto::TaskAct,
-) -> Result<(crate::proto::TaskAct, Option<String>)> {
+) -> Result<(crate::proto::TaskAct, Option<String>, Option<String>)> {
     use crate::proto::TaskAct;
-    let mut hint = None;
+    let (mut of, mut hint) = (None, None);
     if let TaskAct::Plan { ticket, .. } | TaskAct::FlowStart { ticket, .. } = &mut act {
-        (*ticket, hint) = super::tickets::link_ticket(core, Some(id), ticket.take()).await?;
+        (of, hint) = super::tickets::link_ticket(core, Some(id), ticket.take()).await?;
+        ticket.clone_from(&of);
     }
-    Ok((act, hint))
+    Ok((act, of, hint))
 }
 
 /// タスクの題・PR の題に使える形か

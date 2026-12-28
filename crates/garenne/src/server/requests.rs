@@ -39,8 +39,9 @@ pub(super) async fn request_review(
         return Ok(Response { ok: true, text: Some(r.text()), ..Default::default() });
     }
     let (ticket, hint) = super::tickets::link_ticket(core, Some(&t.id), ticket).await?;
-    let q = with_questions(core, move |q| q.request(&me, (t.id, t.title), ticket, r)).await?;
-    Ok(Response { ok: true, hint, asks: Some(vec![q.ask()]), ..Default::default() })
+    let of = ticket.clone();
+    let q = with_questions(core, move |q| q.request(&me, (t.id, t.title), of, r)).await?;
+    Ok(Response { ok: true, ticket, hint, asks: Some(vec![q.ask()]), ..Default::default() })
 }
 
 /// 記録と方針を集める。欠けがあれば、その全部を Err に入れて返す

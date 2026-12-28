@@ -389,7 +389,9 @@ fn work_is_linked_to_its_ticket() {
     ask(&["--ticket", &b]);
     assert!(run(&["notify", "--up", "--kind", "report", "どちらか"]).contains("--ticket"));
     assert!(!run(&["notify", "--up", "メモ"]).contains("--ticket"));
-    run(&["notify", "--up", "--kind", "report", "--ticket", &b, "Beta のこと"]);
+    // 付いたものには、記録されていないとは言わない
+    let quiet = run(&["notify", "--up", "--kind", "report", "--ticket", &b, "Beta のこと"]);
+    assert!(quiet.is_empty(), "{quiet}");
     let none = Value::Null;
     assert_eq!(tickets(&task_json(&l, &task)["prs"]), [a.as_str().into(), none.clone(), b.as_str().into()]);
     assert_eq!(asks(), [a.as_str().into(), none.clone(), b.as_str().into()]);
@@ -406,4 +408,30 @@ fn work_is_linked_to_its_ticket() {
     let r = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "task", "task": task}));
     assert_eq!(tickets(&r["task"]["prs"]), [a.as_str().into(), none.clone(), b.as_str().into()]);
     assert_eq!(tickets(&r["task"]["reports"]), [a.as_str().into(), b.as_str().into(), none, a.as_str().into()]);
+}
+
+/// 前の版の本体は `--ticket` を読み飛ばして成功を返すので、記録されていないことを CLI が知らせる
+#[test]
+fn an_older_core_that_drops_the_ticket_is_told() {
+    let mut l = Launcher::new();
+    l.crash();
+    let sock = l.core.sock();
+    let _ = std::fs::remove_file(&sock);
+    let old = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Write};
+        for s in old.incoming() {
+            // 起動を待つ側などが、つないですぐ切ることもある
+            let mut s = s.unwrap();
+            let _ = std::io::BufReader::new(s.try_clone().unwrap()).read_line(&mut String::new());
+            let _ = s.write_all(b"{\"ok\":true}\n");
+        }
+    });
+    let told = |args: &[&str]| {
+        let o = l.cli(&[&["notify", "--up"], args].concat());
+        ok(&o);
+        String::from_utf8_lossy(&o.stderr).contains("記録されていない")
+    };
+    assert!(told(&["--ticket", "tk-abcdef", "x"]));
+    assert!(!told(&["x"]));
 }
