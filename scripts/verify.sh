@@ -74,6 +74,8 @@ app() {
   local mode="${2:-}" wait="${3:-40}" built="$root/app/.build/debug/Garenne" bin pid
   enter "${1:-}"
   [ -n "$mode" ] || die "GARENNE_SELFTEST の値を渡す"
+  # 置き場の中のフォルダとファイルの名前に使う
+  case "$mode" in *[!a-z0-9-]*) die "試しの名前が違う: $mode" ;; esac
   [ -x "$built" ] || die "app/.build/debug/Garenne が無い。先に swift build --package-path app を流す"
   stop_app
   mkdir -p "$G/shots/$mode" "$G/files" "$G/app"

@@ -1341,12 +1341,14 @@ extension SelfTest {
                 let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
                 class_replaceMethod(Swift.type(of: hit), #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(yes), "B@:@")
             }
-            for (type, wait) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseUp, 0.05)] {
-                step(wait) {
-                    if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
-                }
+            func mouse(_ type: NSEvent.EventType) -> NSEvent? {
+                NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
             }
+            // 押すほうは、離すのを中で待つことがあり、そのあいだタイマーは動かない。離すほうを先に列に積む
+            guard let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return }
+            NSApp.postEvent(up, atStart: false)
+            w.sendEvent(down)
         }
         // 2列のタイルの間(余白)と、左のタイル
         step(18.4) { click(230, 200) }
