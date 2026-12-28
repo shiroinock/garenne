@@ -3,8 +3,10 @@
 # (使い方は docs/verify/)。
 #
 #   scripts/verify.sh new               置き場を作り、場所を出す(先に cargo build で target/debug を作っておく)
-#   scripts/verify.sh app <置き場> <GARENNE_SELFTEST の値> [秒]
-#                                       画面を立て、試しの手順が終わるまで(か、秒まで)待つ。画面は動いたまま残す
+#   scripts/verify.sh app <置き場> <GARENNE_SELFTEST の値> [秒] [keep]
+#                                       画面を立て、試しの手順が終わるまで(か、秒まで)待ち、画面を閉じる。keep を付けたときと、
+#                                       立てておくための試し window だけは、動いたまま残す。
+#                                       同時に立つのは2つまでで、空くのを待つ(どの置き場のものも数える)
 #                                       窓は人の前に出さない(GARENNE_SELFTEST_FRONT=1 を付けると、前に出す)
 #   scripts/verify.sh shot <置き場>     app で立てた画面の、いま出ている窓を全部撮り、場所を出す
 #   scripts/verify.sh task <置き場>     チケット・PR の予定・工程の結果・証拠・決めたこと・報告のある仕事を1つ作る(偽物の claude は、
@@ -70,14 +72,42 @@ EOF
   echo "$g"
 }
 
+# 立っている試しの画面の置き場
+running() { ps -axo command= | sed -n 's|^\(/tmp/gv\.[^/]*\)/app/Garenne$|\1|p'; }
+
+# 試しの画面が2つより少なくなるまで待ち、立てるまでの番($turn)を取る(数えてから立てるまでに、ほかが割り込まないように)
+turn=/tmp/gv-app.turn
+have_turn=
+take_turn() {
+  local told=
+  for ((i = 0; i < 900; i++)); do
+    # 番を持ったまま死んだものは、1分で片付ける
+    [ -z "$(find "$turn" -maxdepth 0 -mmin +1 2>/dev/null)" ] || rmdir "$turn" 2>/dev/null || true
+    if mkdir "$turn" 2>/dev/null; then
+      have_turn=1
+      [ "$(running | wc -l)" -ge 2 ] || return 0
+      give_turn
+      [ -n "$told" ] || { echo "試しの画面が2つ立っているので、空くのを待つ: $(running | tr '\n' ' ')" >&2; told=1; }
+    fi
+    sleep 1
+  done
+  die "試しの画面が空かない(使い終わったものは verify.sh stop <置き場> で止める): $(running | tr '\n' ' ')"
+}
+give_turn() { [ -z "$have_turn" ] || rmdir "$turn" 2>/dev/null || true; have_turn=; }
+
 app() {
-  local mode="${2:-}" wait="${3:-40}" built="$root/app/.build/debug/Garenne" bin pid
+  local mode="${2:-}" wait="${3:-40}" keep="${4:-}" built="$root/app/.build/debug/Garenne" bin pid
   enter "${1:-}"
   [ -n "$mode" ] || die "GARENNE_SELFTEST の値を渡す"
   # 置き場の中のフォルダとファイルの名前に使う
   case "$mode" in *[!a-z0-9-]*) die "試しの名前が違う: $mode" ;; esac
   [ -x "$built" ] || die "app/.build/debug/Garenne が無い。先に swift build --package-path app を流す"
+  case "$keep" in '' | keep) ;; *) die "4つ目に渡せるのは keep だけ: $keep" ;; esac
+  [ "$mode" != window ] || keep=keep
   stop_app
+  # 途中で終わっても、番と画面を残さない
+  if [ -n "$keep" ]; then trap give_turn EXIT; else trap 'give_turn; stop_app' EXIT; fi
+  take_turn
   mkdir -p "$G/shots/$mode" "$G/files" "$G/app"
   # 同じ場所の実行ファイルを2つ同時に動かすと、先のほうが窓を撮れなくなる(app/Sources/WindowShot)ので、置き場ごとに写す
   bin="$G/app/Garenne"
@@ -88,6 +118,9 @@ app() {
   pid=$!
   echo "$pid" > "$G/app.pid"
   echo "$mode" > "$G/app.mode"
+  # 立ち上がって数えられるようになってから、番を渡す
+  sleep 1
+  give_turn
   for ((i = 0; i < wait; i++)); do
     sleep 1
     if grep -qE 'SELFTEST (done|BAD 知らない試し)' "$G/$mode.log"; then break; fi
@@ -96,6 +129,7 @@ app() {
   grep SELFTEST "$G/$mode.log" || die "試しの手順が動いていない(記録: $G/$mode.log)"
   if grep -q 'SELFTEST BAD 知らない試し' "$G/$mode.log"; then die "試しの名前が違う: $mode"; fi
   echo "記録: $G/$mode.log  撮ったもの: $G/shots/$mode"
+  if [ "$mode" != window ] && ! grep -q 'SELFTEST done' "$G/$mode.log"; then echo "$wait 秒たっても SELFTEST done は出ていない(出ない試しもある。足りなければ、秒を延ばす)"; fi
 }
 
 shot() {
@@ -213,5 +247,5 @@ case "${1:-}" in
   shot) shift; shot "$@" ;;
   task) shift; task "$@" ;;
   stop) shift; stop "$@" ;;
-  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] | shot <置き場> | task <置き場> | stop <置き場>" ;;
+  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | stop <置き場>" ;;
 esac

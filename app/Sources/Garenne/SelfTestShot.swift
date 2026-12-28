@@ -48,19 +48,26 @@ extension SelfTest {
     /// `wait` を false にする
     static func shoot(_ w: NSWindow?, _ path: String, behind: [NSWindow] = [], wait: Bool = true) {
         guard let w else { return log("SELFTEST BAD shot \(name(path)) 窓が出ていない") }
-        shoot(WindowShot(w, behind: behind), path, wait: wait)
+        shoot(WindowShot(w, behind: behind), path, in: wait ? w : nil)
     }
 
     /// view のところだけを `path` に撮る
     static func shoot(view: NSView?, _ path: String) {
-        guard let shot = view.flatMap(WindowShot.init) else { return log("SELFTEST BAD shot \(name(path)) 窓に出ていない") }
-        shoot(shot, path, wait: true)
+        guard let shot = view.flatMap(WindowShot.init), let w = view?.window else { return log("SELFTEST BAD shot \(name(path)) 窓に出ていない") }
+        shoot(shot, path, in: w)
     }
 
-    private static func shoot(_ shot: WindowShot, _ path: String, wait: Bool) {
-        let done = DispatchSemaphore(value: 0)
+    /// `w` があれば、そこに溜まっている変更を画面に出してから撮り、終わるまで主スレッドを止める
+    private static func shoot(_ shot: WindowShot, _ path: String, in w: NSWindow?) {
+        let done = DispatchSemaphore(value: 0), wait = w != nil
+        // 主スレッドを止めると、このあと描くはずだったものが出なくなるので、先に送り出す
+        w?.contentView?.superview?.layoutSubtreeIfNeeded()
+        w?.displayIfNeeded()
+        CATransaction.flush()
         taking.withLock { $0.count += 1 }
         Task.detached(priority: .userInitiated) {
+            // 送り出したものが画面に出るまで(数コマ)
+            if wait { try? await Task.sleep(for: .milliseconds(50)) }
             await save(shot, path)
             finish()
             done.signal()
