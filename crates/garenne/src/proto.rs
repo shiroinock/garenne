@@ -133,6 +133,8 @@ pub enum TaskAct {
     FlowRetry,
     /// ワークフローをやめる(流しているコマンドは止める)
     FlowStop,
+    /// 止まって聞いていることを、見立て `note` を添えて人に上げる
+    FlowRaise { note: String },
     /// 人に聞く前に待つことを付ける。済むまで、本体がこのタスクについて聞くことを、人に出さない
     Hold { why: String },
     /// 待つこと `n` が済んだ。`note` は確かめた結果(マージの質問に添える)
@@ -149,7 +151,14 @@ impl TaskAct {
         use TaskAct::*;
         matches!(
             self,
-            FlowStart { .. } | FlowDone { .. } | FlowJudge { .. } | FlowProceed | FlowAllow | FlowRetry | FlowStop
+            FlowStart { .. }
+                | FlowDone { .. }
+                | FlowJudge { .. }
+                | FlowProceed
+                | FlowAllow
+                | FlowRetry
+                | FlowStop
+                | FlowRaise { .. }
         )
     }
 }

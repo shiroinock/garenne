@@ -552,8 +552,8 @@ fn prepare_verify(t: &TaskRec, tier: crate::workflow::Tier, head: &str, at: &Pat
     Ok(Ok((Run { argv, env: Some(env), files, queue: Some("(実機チェック)".into()) }, who, m)))
 }
 
-/// 動かして確かめる段:手順のとおりに動かさせ、結果と証拠を受け取る。落ちたら直しに戻り、確かめられなかったら人に聞く。
-/// 流せなかったときと、答えが使えないときは、回数に数えずに聞く
+/// 動かして確かめる段:手順のとおりに動かさせ、結果と証拠を受け取る。落ちたら直しに戻る。
+/// 確かめられなかったとき・流せなかったとき・答えが使えないときは、回数に数えずに聞く(まずリードが直す)
 pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) -> Result<bool> {
     use crate::verify::{SkipReason, Verdict};
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
@@ -648,7 +648,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         let next = match result {
             RunResult::Void => Next::Ask {
                 reason: format!("段 {} で、動かして確かめられなかったものがある", f.at),
-                limit: true,
+                limit: false,
             },
             r => f.after(&wf, r == RunResult::Passed),
         };

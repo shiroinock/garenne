@@ -207,8 +207,12 @@ impl TaskRec {
         if !why.is_empty() {
             return Some(why.join("・"));
         }
-        let f = self.flow.as_ref().filter(|f| f.lead_can_fix() && f.stalls < STALLS)?;
-        (ask == flow_id(&self.id, f.asked)).then(|| LEAD.into())
+        match self.flow.as_ref().filter(|f| ask == flow_id(&self.id, f.asked)) {
+            Some(f) => f.lead_can_fix() && f.raised.is_none() && f.stalls < STALLS,
+            // 閉じた PR と、片付けで消える変更は、リードか窓口が決めてよい
+            None => true,
+        }
+        .then(|| LEAD.into())
     }
 
     /// 答えを待っていること(まだ人に出していないものも入れる)
@@ -264,6 +268,12 @@ impl TaskRec {
                 let what = if verifying { "確かめずに進める" } else { "このまま進める" };
                 let label = format!("{what}(今の commit で、この段を済んだことにする)");
                 a.choices.insert(1, choice(PROCEED, &label, None));
+            }
+            if let Some(b) = a.background.as_mut().filter(|_| f.raised.is_some()) {
+                b.push_str(&format!(
+                    "\n\nリードの見立て(人の承認ではない):\n{}",
+                    f.raised.as_deref().unwrap_or_default()
+                ));
             }
             // 上限まで落ちたものを続けるかは、人が決める(エージェントが自分で上限を延ばさないように)
             a.human = *limit;

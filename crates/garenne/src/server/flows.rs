@@ -156,6 +156,17 @@ pub(super) async fn flow_act(
             })
             .await
         }
+        TaskAct::FlowRaise { note } => {
+            let note =
+                crate::task::check_long_note(Some(note), "見立て")?.context("人が決められるように、見立てを書く")?;
+            with_tasks(core, move |t| {
+                t.flow(&id, |t| match &t.flow {
+                    Some(f) if f.lead_can_fix() => Ok(Some(FlowEvent::Raised { note })),
+                    _ => bail!("人に上げられるのは、リードに任されて止まっているワークフローだけ"),
+                })
+            })
+            .await
+        }
         TaskAct::FlowStop => {
             with_tasks(core, move |t| {
                 // 聞かれたことへの答えなら、もう聞いていなければ断る(先に再開されたものを、止めないように)
@@ -299,6 +310,11 @@ pub(super) fn flow_notice(
             if let Some(why) = ask.filter(|_| !f.lead_can_fix()).and_then(|a| t.quiet(&a.id)) {
                 body.push_str(&format!(
                     "\n「{why}」が済むまで、人の画面には出していない。済んだら `garenne task hold done <番号> --note <確かめた結果> --task {id}`(番号は `garenne task show {id}` で見る)。"
+                ));
+            }
+            if f.lead_can_fix() {
+                body.push_str(&format!(
+                    "\n人には出していない。直してコミットし、やり直す。人に決めてもらうしかないもの(手元では確かめられない、など)だけ、`garenne task flow raise \"<何が足りないかと、見立て>\" --task {id}` で人に上げる。"
                 ));
             }
             (Kind::Question, body)

@@ -755,13 +755,21 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     assert!(got.contains("proceed --human") && !got.contains("retry --human"), "{got}");
     let (one, two) = (format!("{id}/flow-1"), format!("{id}/flow-2"));
     assert!(err(l.cli_as(Some(&lead), &["answer", &one, "proceed"])).contains("人が決める"));
-    // 確かめられなかったものがあれば、人に聞く
+    // 確かめられなかったものがあっても、まずリードに任せる。リードは、見立てを添えて人に上げられる
     answer_verify(&l, "", &[(1, "unverified", &[])]);
     ok(&l.cli_as(Some(&lead), &["answer", &one, "retry"]));
     let f = asked(5);
-    assert_eq!((&f["status"]["limit"], &f["failures"]["ver"]), (&true.into(), &1.into()), "{f}");
-    assert!(inbox().contains("[確かめられなかった] unverified を見た"));
-    assert!(err(l.cli_as(Some(&lead), &["answer", &two, "retry"])).contains("人が決める"));
+    assert_eq!((&f["status"]["limit"], &f["failures"]["ver"]), (&false.into(), &1.into()), "{f}");
+    let got = inbox();
+    assert!(got.contains("[確かめられなかった] unverified を見た") && got.contains("task flow raise"), "{got}");
+    assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]");
+    assert!(!l.cli_as(Some(&lead), &["task", "flow", "raise", " ", "--task", &id]).status.success());
+    flow(&["raise", "手元では動かせない\n進めてよいと思う"]);
+    let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    let background = asks[0]["background"].as_str().unwrap();
+    assert!(asks[0]["stuck"] == true && asks[0]["id"] == two.as_str(), "{asks}");
+    assert!(background.contains("リードの見立て") && background.contains("進めてよいと思う"), "{asks}");
+    assert!(err(l.cli_as(Some(&lead), &["answer", &two, "proceed"])).contains("人が決める"));
     ok(&l.cli_as(Some(&lead), &["answer", &two, "proceed", "--human", "確かめなくてよい"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     let head = git_in(&slot, &["rev-parse", "HEAD"]);
@@ -1114,6 +1122,9 @@ fn a_pr_is_opened_and_waits_at_the_gate_for_its_head() {
     assert!(!git_in(&slot, &["ls-remote", "origin"]).contains("merge") && !calls().contains("pr create"), "{f}");
     let ask = format!("{id}/flow-{}", f["asked"]);
     assert!(!run(&["answer", &ask, "allow"]).status.success());
+    // 許せるのは人だけなので、人の番だと見せる
+    let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    assert!(asks[0]["id"] == ask.as_str() && asks[0]["stuck"] == true, "{asks}");
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
     ok(&run(&["answer", &ask, "allow", "--human", "出して"]));
 
@@ -1402,6 +1413,9 @@ fn a_waited_merge_is_not_automatic_and_the_desk_hears_of_long_waits() {
         ok(&l.cli(&["task", "hold", "add", "下見", "--task", id]));
         ok(&l.cli(&["task", "hold", "done", "1", "--note", "先に見た", "--task", id]));
         ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", id]));
+        // まだ何も聞いていないあいだは、長く待っても知らせない
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains("分待っている"));
     });
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["status"]["told"] == true);
     assert_eq!(lines(dir.join("merges")), 0);

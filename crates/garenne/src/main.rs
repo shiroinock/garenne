@@ -514,6 +514,13 @@ enum FlowCmd {
         #[arg(long)]
         task: Option<String>,
     },
+    /// 止まって聞いていることを、見立てを添えて人に上げる(リードが直しても片付かないものだけ)
+    Raise {
+        /// 何が足りないかと、自分の見立て(画像は、絶対パスを書くとその場に並ぶ)
+        note: String,
+        #[arg(long)]
+        task: Option<String>,
+    },
     /// 動かした段の出力を出す(番号は `garenne task show` で見る)
     Log {
         n: u32,
@@ -1715,6 +1722,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 }
                 FlowCmd::Retry { task } => (task, TaskAct::FlowRetry),
                 FlowCmd::Stop { task } => (task, TaskAct::FlowStop),
+                FlowCmd::Raise { note, task } => (task, TaskAct::FlowRaise { note }),
                 FlowCmd::Log { n, task } => {
                     let (res, _) = client::request(sock, Op::Task { id: task_id(task)? }).await?;
                     let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;

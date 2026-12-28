@@ -193,8 +193,8 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
             match why {
                 Some(why) => quiet.push(crate::ask::Quiet { ask, why }),
                 None => {
-                    let fix = t.flow.as_ref().filter(|f| f.lead_can_fix());
-                    ask.stuck = fix.is_some_and(|f| ask.id == crate::ask::flow_id(&t.id, f.asked));
+                    // 出すものは、どれも人の番だと見せる(件数と通知にも入る)
+                    ask.stuck = !ask.human;
                     shown.push(ask);
                 }
             }

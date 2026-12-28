@@ -356,8 +356,17 @@ enum Event {
     },
 }
 
-/// 待つことが済んだときに書ける、確かめた結果の長さの上限(文字)
-const MAX_HOLD_NOTE: usize = 4000;
+/// 質問に添える文(確かめた結果・見立て)の長さの上限(文字)
+const MAX_LONG_NOTE: usize = 4000;
+
+/// 質問に添える文 `what` を整える(空なら無し)
+pub fn check_long_note(note: Option<String>, what: &str) -> Result<Option<String>> {
+    let note = note.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    if note.as_ref().is_some_and(|t| t.chars().count() > MAX_LONG_NOTE) {
+        bail!("{what}は、{MAX_LONG_NOTE} 文字までにする(長いものは、ファイルに書いて場所を書く)");
+    }
+    Ok(note)
+}
 
 pub struct Tasks {
     dir: PathBuf,
@@ -712,10 +721,7 @@ impl Tasks {
         if h.done.is_some() {
             bail!("待つこと {n}「{}」は、もう済んでいる", h.why);
         }
-        let note = note.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        if note.as_ref().is_some_and(|t| t.chars().count() > MAX_HOLD_NOTE) {
-            bail!("確かめた結果は、{MAX_HOLD_NOTE} 文字までにする(長いものは、ファイルに書いて場所を書く)");
-        }
+        let note = check_long_note(note, "確かめた結果")?;
         self.record(id, Event::HoldDone { n, head, note, by })
     }
 

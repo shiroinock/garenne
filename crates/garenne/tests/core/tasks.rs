@@ -295,8 +295,10 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
 
     // 残すと答えたら、変わるまで聞き直さない
     let left = || -> Option<String> {
-        let v: Vec<serde_json::Value> = serde_json::from_str(&ok(&l.cli(&["asks", "--task", &id, "--json"]))).unwrap();
-        v.first().map(|a| a["id"].as_str().unwrap().to_string())
+        // 窓口が片付けられるので、人には出さない
+        assert_eq!(ok(&l.cli(&["asks", "--task", &id, "--json"])).trim(), "[]");
+        let all = ok(&l.cli(&["asks", "--task", &id]));
+        all.lines().find(|x| x.starts_with(&format!("{id}/left-"))).map(|x| x.split('\t').next().unwrap().to_string())
     };
     let first = left().unwrap();
     ok(&l.cli(&["answer", &first, "keep"]));
