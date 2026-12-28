@@ -73,7 +73,12 @@ pub struct Request {
 #[serde(tag = "act", rename_all = "snake_case")]
 pub enum TaskAct {
     /// 出す予定の PR を足す
-    Plan { title: String },
+    Plan {
+        title: String,
+        /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+    },
     /// 出す予定の PR `n` に、作った GitHub の PR(番号か URL)を結び付ける
     Link { n: u32, pr: String },
     /// まだ作っていない PR の予定 `n` を取りやめる
@@ -108,7 +113,13 @@ pub enum TaskAct {
     Clean,
     /// ワークフロー `name` を始める(進めているものがあれば断る)。`def` は定義の TOML(呼び手が見つけて確かめたものを
     /// そのまま使う。本体と呼び手で設定の置き場が違っても、確かめたのと違うものを動かさないように)
-    FlowStart { name: String, def: String },
+    FlowStart {
+        name: String,
+        def: String,
+        /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+    },
     /// エージェントの段が終わった。`run` は動かした番号(遅れて届いた頼みが、同じ段の次の回を終わらせないように、
     /// 段の名前でなく番号で指す)
     FlowDone { run: u32 },
@@ -146,17 +157,33 @@ pub enum Op {
         /// 人が画面で答えた質問の ID。本体の中だけで付け、呼び手の頼みからは読まない(偽れないように)
         #[serde(skip)]
         answer: Option<String>,
+        /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
     },
     // NotifyRole も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る。Notify に役の項目を
     // 足すと、前の版の本体が項目を読み飛ばして、空の宛て先に置いてしまうので、別の頼みにした)
     /// 役 `role` を持つセッション宛てに知らせを置く。止まっていないセッションで、その役を持つものがちょうど1つのときだけ
     /// 置く(無い・2つ以上なら断る。取り違えて置かないように)。答えの `session` に宛て先の ID を返す
-    NotifyRole { role: crate::session::Role, kind: Kind, body: String },
+    NotifyRole {
+        role: crate::session::Role,
+        kind: Kind,
+        body: String,
+        /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+    },
     // NotifyUp も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)の上に知らせを置く(配達の表):タスクの中のセッションならそのタスクのリード、タスクのリードなら
     /// 親のタスクのリード(親が無ければ窓口)、タスクの外なら窓口。宛て先が動いていなければ窓口。答えの `session` に
     /// 宛て先の ID を返す
-    NotifyUp { kind: Kind, body: String },
+    NotifyUp {
+        kind: Kind,
+        body: String,
+        /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+    },
     /// 呼び手(from)宛ての済んでいない知らせを返し、返した最後までを済んだとする(一度にする)
     Inbox,
     /// `session` の状態を返し、変わるたびに流す。読んだことにはしない
@@ -231,6 +258,9 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         background: Option<String>,
         choices: Vec<String>,
+        /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
     },
     // RequestReview も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 人にレビューを頼む(`crate::request`)。欠けがあれば断る。答えの `asks` に1つ返す。`print` なら、出さずに中身だけを返す
@@ -238,6 +268,9 @@ pub enum Op {
         draft: crate::request::Draft,
         #[serde(default)]
         print: bool,
+        /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
     },
     /// 聞いたことを取り下げる
     Withdraw { ask: String },
@@ -411,6 +444,10 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub answer: Option<String>,
+    /// どのチケットのものか(分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub ticket: Option<String>,
     /// 窓口を起こす知らせ(渡せるチケットがある)。付けるのは本体だけで、文も本体が作る。mod が、窓口に中身を渡す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]
@@ -497,6 +534,12 @@ pub struct Response {
     pub queue: Option<crate::queue::QueueView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<u64>,
+    /// どのチケットのものとして記録したか(前の版の本体は返さないので、指したのに無ければ、記録されていない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    /// どのチケットのものかを付けられなかったときの、付け方
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 impl Response {

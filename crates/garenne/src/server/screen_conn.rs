@@ -206,7 +206,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     Response { ok: true, ..Default::default() }
                 }),
                 Ask::Task(id) => task_page(&core, id).await.map(|p| {
-                    page = Some(p);
+                    page = Some(Box::new(p));
                     Response { ok: true, ..Default::default() }
                 }),
                 Ask::TaskFile { task, blob, name } => task_file(&core, task, blob, name).await.map(|p| {

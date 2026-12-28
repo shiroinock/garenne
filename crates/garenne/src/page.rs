@@ -28,6 +28,9 @@ pub struct TaskPage {
     pub prs: Vec<PrView>,
     /// 動かした工程(動かした順)
     pub runs: Vec<RunView>,
+    /// 工程が、どのチケットのものか(分からなければ無し。版 15 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_ticket: Option<String>,
     /// 決めたこと(決めた順)
     pub decisions: Vec<DecisionView>,
     /// この仕事のセッションが上げた報告(新しいものから)
@@ -43,6 +46,9 @@ pub struct PrView {
     pub state: PrState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// どのチケットのものか(分からなければ無し。版 15 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
 }
 
 /// 工程を1回動かした結果
@@ -111,6 +117,9 @@ pub struct ReportView {
     pub by: String,
     pub body: String,
     pub at_ms: u64,
+    /// どのチケットのことか(分からなければ無し。版 15 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
     /// 送り手の作業フォルダ(本文のリンクを開くときの元)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,

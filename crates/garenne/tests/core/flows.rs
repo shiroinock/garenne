@@ -1035,7 +1035,7 @@ state=$(cat state)
 case "$1 $2" in
 'api user') cat owner;;
 'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
-'pr create') for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
+'pr create') [ -p making ] && cat making; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
 'api graphql') echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
@@ -1367,4 +1367,36 @@ fn consent_to_merge_is_for_one_pr() {
     let f = wait_flow(&l, &id, |f| f["at"] == "merge" && f["status"]["state"] == "asking");
     assert!(f["status"]["reason"].as_str().unwrap().contains("merge queue"), "{f}");
     assert_eq!((lines(dir.join("merges")), &f["consents"]), (0, &serde_json::Value::Null));
+}
+
+/// PR を作っているあいだに、同じチケットの予定が足されても、題と本文を使った予定に結び付ける
+#[test]
+fn a_pr_is_linked_to_the_plan_it_was_made_from() {
+    let l = Launcher::with_env(FAST);
+    let (id, lead, slot) = task_with(&l, PR_STEPS);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
+    commit(&slot, "a.txt");
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    run(&["task", "pr", "plan", "先の題", "--body-file", body.to_str().unwrap(), "--task", &id]);
+    let repo = dir.join("proj");
+    let ticket = ok(&l.cli(&["ticket", "add", "Beta", "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    ok(&l.cli(&["ticket", "give", &ticket, "--to", &id, "--why", "x"]));
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(dir.join("making")).status().unwrap().success());
+    run(&["task", "flow", "start", "mini", "--task", &id]);
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    assert_eq!(f["ticket"], ticket.as_str());
+    run(&["task", "flow", "done", "1", "--task", &id]);
+    let until = Instant::now() + Duration::from_secs(60);
+    while !std::fs::read_to_string(dir.join("gh.calls")).unwrap_or_default().contains("pr create") {
+        assert!(Instant::now() < until, "PR を作り始めない\n{}", l.log());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    run(&["task", "pr", "plan", "あとの題", "--ticket", &ticket, "--task", &id]);
+    std::fs::write(dir.join("making"), "").unwrap();
+    wait_flow(&l, &id, |f| f["at"] == "gate");
+    let prs = task_json(&l, &id)["prs"].take();
+    assert_eq!((&prs[0]["state"], &prs[1]["state"]), (&"open".into(), &"not_created".into()), "{prs}");
 }

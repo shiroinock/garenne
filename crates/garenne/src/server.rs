@@ -479,8 +479,12 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
             };
             return send(&mut wr, &res).await;
         }
+        Op::Notify { to, kind, body, ticket, .. } => {
+            let res = notify_from(&core, req.v, req.from, to, kind, body, ticket).await;
+            return send(&mut wr, &res.unwrap_or_else(|e| Response::err(format!("{e:#}")))).await;
+        }
         // 役から宛て先を決めるのに持ち手に聞くので、ここで待つ
-        Op::NotifyRole { role, kind, body } => {
+        Op::NotifyRole { role, kind, body, ticket } => {
             let from = req.from.clone();
             let res = async {
                 // タスクの中から、リードの役に宛てると、そのタスクのリード(リードが何人いても取り違えないように)
@@ -491,10 +495,7 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
                     },
                     _ => holder_of(&core, role).await?,
                 };
-                let c = core.clone();
-                let req =
-                    Request { v: req.v, from, data: None, op: Op::Notify { to: to.clone(), kind, body, answer: None } };
-                let mut res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
+                let mut res = notify_from(&core, req.v, from, to.clone(), kind, body, ticket).await?;
                 res.session = Some(to);
                 anyhow::Ok(res)
             }
@@ -502,17 +503,14 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
             .unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
-        Op::NotifyUp { kind, body } => {
+        Op::NotifyUp { kind, body, ticket } => {
             let from = req.from.clone();
             let res = async {
                 let me = from
                     .clone()
                     .with_context(|| format!("上に送るのは、セッションからだけ({} が無い)", crate::SESSION_ENV))?;
                 let to = up_of(&core, &me).await?;
-                let c = core.clone();
-                let req =
-                    Request { v: req.v, from, data: None, op: Op::Notify { to: to.clone(), kind, body, answer: None } };
-                let mut res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
+                let mut res = notify_from(&core, req.v, from, to.clone(), kind, body, ticket).await?;
                 res.session = Some(to);
                 anyhow::Ok(res)
             }

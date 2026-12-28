@@ -122,6 +122,13 @@
             "null"
           ]
         },
+        "ticket": {
+          "description": "どのチケットのものか(分からなければ無し)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "title": {
           "type": [
             "string",
@@ -550,6 +557,13 @@
         "state": {
           "$ref": "#/$defs/PrState"
         },
+        "ticket": {
+          "description": "どのチケットのものか(分からなければ無し。版 15 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "title": {
           "type": "string"
         },
@@ -813,6 +827,13 @@
         },
         "cwd": {
           "description": "送り手の作業フォルダ(本文のリンクを開くときの元)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ticket": {
+          "description": "どのチケットのことか(分からなければ無し。版 15 から)",
           "type": [
             "string",
             "null"
@@ -2038,6 +2059,13 @@
             "$ref": "#/$defs/RunView"
           },
           "type": "array"
+        },
+        "runs_ticket": {
+          "description": "工程が、どのチケットのものか(分からなければ無し。版 15 から)",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "tickets": {
           "description": "渡したチケット(渡した順)",

@@ -32,6 +32,9 @@ pub struct Question {
     pub task: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// どのチケットのものか(分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
@@ -59,6 +62,7 @@ impl Question {
             task: self.task.clone(),
             title: self.title.clone(),
             from: Some(self.by.clone()),
+            ticket: self.ticket.clone(),
             question: self.question.clone(),
             background: self.review.as_ref().map(Request::text).or(self.background.clone()),
             choices: self.choices.clone(),
@@ -216,6 +220,7 @@ impl Questions {
         &mut self,
         by: &str,
         task: Option<(String, String)>,
+        ticket: Option<String>,
         question: &str,
         background: Option<String>,
         choices: &[String],
@@ -231,12 +236,18 @@ impl Questions {
         for (i, c) in choices.iter().enumerate() {
             keyed.push(Choice { key: (i + 1).to_string(), label: one_line(c, "選べること")?, text: None });
         }
-        self.push(by, task, one_line(question, "聞くこと")?, background, keyed, None)
+        self.push(by, task, ticket, one_line(question, "聞くこと")?, background, keyed, None)
     }
 
     /// 人にレビューを頼む。同じタスクの同じブランチの、前の commit への依頼が答えを待っていれば、取り下げる(古いものを
     /// 見せないように)
-    pub fn request(&mut self, by: &str, task: (String, String), r: Request) -> Result<Question> {
+    pub fn request(
+        &mut self,
+        by: &str,
+        task: (String, String),
+        ticket: Option<String>,
+        r: Request,
+    ) -> Result<Question> {
         let old = |q: &&Question| {
             q.open()
                 && q.task.as_ref() == Some(&task.0)
@@ -244,7 +255,7 @@ impl Questions {
         };
         let old: Vec<String> = self.list.values().filter(old).map(|q| q.id.clone()).collect();
         let question = one_line(&r.draft.question, "聞くこと")?;
-        let q = self.push(by, Some(task), question, None, crate::request::choices(), Some(r))?;
+        let q = self.push(by, Some(task), ticket, question, None, crate::request::choices(), Some(r))?;
         for id in old {
             self.record(Event::Withdrawn { id })?;
         }
@@ -257,10 +268,12 @@ impl Questions {
         self.record(Event::Refused { by: by.into(), task: task.into(), question, why: why.to_vec() })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         by: &str,
         task: Option<(String, String)>,
+        ticket: Option<String>,
         question: String,
         background: Option<String>,
         mut choices: Vec<Choice>,
@@ -281,6 +294,7 @@ impl Questions {
             by: by.into(),
             task,
             title,
+            ticket,
             question,
             background,
             choices,
@@ -348,7 +362,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let mut q = Questions::load(&d).unwrap();
         let two = ["赤".to_string(), "青".to_string()];
-        let ask = |q: &mut Questions, n: &[String], text: &str| q.add("claude-aaaaaa", None, text, None, n);
+        let ask = |q: &mut Questions, n: &[String], text: &str| q.add("claude-aaaaaa", None, None, text, None, n);
         for (n, text) in [(&two[..1], "色は"), (&two[..], ""), (&two[..], "a\nb")] {
             assert!(ask(&mut q, n, text).is_err(), "{n:?} {text:?}");
         }

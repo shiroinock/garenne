@@ -1,6 +1,7 @@
 //! エージェントが人に聞いたこと(`garenne ask`)への頼み:聞く・取り下げる・答える・一覧する。
 
 use super::requests::request_review;
+use super::tickets::link_ticket;
 use super::*;
 use crate::question::{PREFIX, Questions};
 
@@ -35,7 +36,7 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
     let ok = || Response { ok: true, ..Default::default() };
     match op {
         Op::Asks => Ok(Response { asks: Some(asks(core).await?), ..ok() }),
-        Op::Ask { question, background, choices } => {
+        Op::Ask { question, background, choices, ticket } => {
             let me = need_from(&from, "人に聞くの")?;
             let me2 = me.clone();
             let rec = with_sessions(core, move |s, _| Ok(s.get(&me2).cloned())).await?;
@@ -45,11 +46,13 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             let me2 = me.clone();
             let task =
                 with_tasks(core, move |t| Ok(t.of_session(&me2).map(|t| (t.id.clone(), t.title.clone())))).await?;
-            let q = with_questions(core, move |q| q.add(&me, task, &question, background, &choices)).await?;
+            let (ticket, hint) = link_ticket(core, task.as_ref().map(|t| t.0.as_str()), ticket).await?;
+            let of = ticket.clone();
+            let q = with_questions(core, move |q| q.add(&me, task, of, &question, background, &choices)).await?;
             // 窓口は、画面で答えたときのほかは起こされないので、そう伝えられるよう役も返す
-            Ok(Response { asks: Some(vec![q.ask()]), role: rec.role, ..ok() })
+            Ok(Response { asks: Some(vec![q.ask()]), role: rec.role, ticket, hint, ..ok() })
         }
-        Op::RequestReview { draft, print } => request_review(core, draft, print, from).await,
+        Op::RequestReview { draft, print, ticket } => request_review(core, draft, print, ticket, from).await,
         Op::Withdraw { ask } => {
             let me = need_from(&from, "聞いたことを取り下げるの")?;
             with_questions(core, move |q| q.withdraw(&ask, &me)).await.map(|()| ok())
