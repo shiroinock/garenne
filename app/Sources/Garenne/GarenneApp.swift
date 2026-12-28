@@ -72,10 +72,18 @@ struct GarenneApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// アプリを手前に出す(人の前に出さずに試しを流しているあいだは、出さない)
+    @MainActor static func comeForward() {
+        #if DEBUG
+        if SelfTest.isQuiet { return }
+        #endif
+        NSApp.activate()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // swift run で .app の外から動かしても、前に出る普通のアプリとして振る舞う
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
+        Self.comeForward()
         _ = GhosttyRuntime.shared
         Quote.shared.start()
         Launch.finishClosing()
