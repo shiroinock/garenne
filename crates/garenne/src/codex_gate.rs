@@ -6,35 +6,44 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// 値を1つ取る指定(サブコマンドの前と、`exec` のあと)
+/// 値を1つ取る指定(codex-cli 0.180.0 の `codex`・`codex exec`・`codex review` の `--help` から)
 const WITH_VALUE: &[&str] = &[
-    "-c",
-    "--config",
-    "-m",
-    "--model",
-    "-p",
-    "--profile",
-    "-C",
-    "--cd",
-    "-s",
-    "--sandbox",
-    "-a",
-    "--ask-for-approval",
-    "-i",
-    "--image",
-    "--enable",
-    "--disable",
     "--add-dir",
-    "--effort",
-    "--reasoning-summary",
-    "--verbosity",
-    "--service-tier",
-    "--local-provider",
     "--approvals-reviewer",
-    "--output-schema",
+    "--ask-for-approval",
+    "--base",
+    "--cd",
     "--color",
-    "-o",
+    "--commit",
+    "--config",
+    "--cyber-access-program",
+    "--disable",
+    "--effort",
+    "--enable",
+    "--env",
+    "--image",
+    "--local-provider",
+    "--model",
     "--output-last-message",
+    "--output-schema",
+    "--profile",
+    "--reasoning-summary",
+    "--remote",
+    "--remote-auth-token-env",
+    "--sandbox",
+    "--service-tier",
+    "--thread-source",
+    "--title",
+    "--verbosity",
+    "--web-search",
+    "-C",
+    "-a",
+    "-c",
+    "-i",
+    "-m",
+    "-o",
+    "-p",
+    "-s",
 ];
 
 /// 指定と、その値を飛ばした、最初の語の場所(`--` か終わりまでに無ければ None)
@@ -80,6 +89,10 @@ pub(crate) fn quiet(args: &[OsString]) -> Option<Vec<OsString>> {
 /// `garenne codex-gate <包みのフォルダ> <引数…>`。戻らない
 pub fn run(args: &[OsString], data: &std::path::Path) -> ! {
     use std::os::unix::process::CommandExt;
+    // 包みが、この garenne が codex-gate を知っているかを確かめる(古い版に戻すと、セッションの garenne だけが古い版になる)
+    if args == ["ok"] {
+        std::process::exit(0);
+    }
     let Some((dir, args)) = args.split_first() else {
         eprintln!("garenne: codex の包みは、garenne が書いたものから呼ぶ");
         std::process::exit(2);
@@ -127,6 +140,7 @@ mod tests {
             ("exec -C resume x", "exec --ephemeral -C resume x"),
             ("exec -- resume", "exec --ephemeral -- resume"),
             ("exec - ", "exec --ephemeral -"),
+            ("--remote unix:// exec x", "--remote unix:// exec --ephemeral x"),
         ] {
             assert_eq!(got(from).as_deref(), Some(to), "{from}");
         }

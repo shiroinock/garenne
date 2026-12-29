@@ -50,7 +50,8 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
     let dir = PathBuf::from(git(&["rev-parse", "--show-toplevel"]).context("git のリポジトリの中で流す")?);
     let head = git(&["rev-parse", "HEAD"])?;
     // 見せる相手は、差分のほかに作業フォルダのファイルも読む。コミットしていない変更があると、差分と食い違う
-    if !git(&["status", "--porcelain"])?.is_empty() {
+    let dirty = || git(&["status", "--porcelain", "--untracked-files=all"]).map(|s| !s.is_empty());
+    if dirty()? {
         bail!("コミットしていない変更がある。見せるのはコミットしたものなので、コミットしてから流す");
     }
     let since = ask.base.as_deref().map_or(Since::Main, Since::From);
@@ -93,6 +94,7 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
             // 調べるために流しているコマンドも、まとめて止める
             let root = crate::process::process_start(child.id()).map(|s| (child.id(), s));
             let left = crate::process::Family::new(root, None).stop(Duration::from_secs(10));
+            let _ = child.kill();
             let _ = child.wait();
             if !left.is_empty() {
                 eprintln!(
@@ -118,6 +120,13 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
         Ok(r) => r,
         Err(e) => return Err(e.context(format!("答えを読めない。{}", kept(&mut at)))),
     };
+    // 見せているあいだに変わると、担当は、差分と食い違うファイルを読んだかもしれない
+    if git(&["rev-parse", "HEAD"])? != head || dirty()? {
+        eprintln!(
+            "garenne: 見せているあいだに、作業フォルダが変わった。指摘は {} の差分へのものだが、変わったあとのファイルを読んで書いたかもしれない",
+            &head[..head.len().min(9)]
+        );
+    }
     let mut findings = report.findings;
     findings.sort_by_key(|f| f.severity != review::Severity::Important);
     Ok(Review {

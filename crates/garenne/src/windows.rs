@@ -367,7 +367,10 @@ pub(crate) fn write_gates(dir: &Path, garenne: Option<&Path>) -> Result<()> {
     };
     let codex = format!(
         "#!/bin/sh\n# garenne が書く。エージェントの流す codex exec を、人の Codex の履歴に残さないようにする包み\n\
-         exec {exe} codex-gate \"$(dirname \"$0\")\" \"$@\"\n"
+         d=$(dirname \"$0\")\n\
+         if {exe} codex-gate ok 2> /dev/null; then exec {exe} codex-gate \"$d\" \"$@\"; fi\n\
+         # garenne がこの包みを知らない(古い版に戻した)か、無くなった。自分を外して、本物を流す\n\
+         PATH=$(printf '%s' \"$PATH\" | tr ':' '\\n' | grep -vxF \"$d\" | paste -sd: -)\nexport PATH\nexec codex \"$@\"\n"
     );
     crate::wrap::write_if_changed(&dir.join("codex"), &codex, 0o755)?;
     if !cfg!(target_os = "macos") {

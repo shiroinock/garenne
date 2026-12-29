@@ -153,6 +153,13 @@ fn codex_run_by_agents_leaves_no_history() {
         assert_eq!(run(&dirs, &["review", "--base", "main"]), "exec --ephemeral review --base main");
         assert_eq!(run(&dirs, &["login", "status"]), "login status", "ほかはそのまま");
     }
+    // 包みを知らない古い版に戻しても、本物が流れる
+    let old = dir.join("old");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::copy(gate.join("codex"), old.join("codex")).unwrap();
+    std::fs::write(old.join("garenne"), "#!/bin/sh\nexit 2\n").unwrap();
+    std::fs::set_permissions(old.join("garenne"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(run(&[&old, &real], &["exec", "hi"]), "exec hi");
     // エージェントの外(人のペイン)では、何も足さない
     assert_eq!(run(&[&wrap, &real], &["exec", "hi"]), "exec hi");
     let kept = std::fs::read_to_string(l.core.data().join("codex-gates.jsonl")).unwrap();
