@@ -210,9 +210,9 @@ private struct MonitorGraphs: View {
         .chartOverlay { proxy in
             GeometryReader { g in
                 let plot = proxy.plotFrame.map { g[$0] } ?? .zero
-                ForEach(m.spikes, id: \.startMs) { s in
+                ForEach(m.spikes, id: \.atMs) { s in
                     if let x = proxy.position(forX: MonitorText.date(s.atMs)), let y = proxy.position(forY: min(s.load, top)) {
-                        let on = spike.map { $0.startMs == s.startMs || $0.atMs == s.atMs } ?? false
+                        let on = spike?.atMs == s.atMs
                         Button { spike = on ? nil : s } label: {
                             Circle().fill(.red).frame(width: 9, height: 9)
                                 .overlay { if on { Circle().strokeBorder(.primary, lineWidth: 2).frame(width: 15, height: 15) } }
@@ -376,7 +376,7 @@ extension SelfTest {
                              memory: UInt32(Swift.min(97, 66 + on * 14 + wave * 3 + jump / 18)), swapMb: UInt64(2600 + (60 - m) * 30 + jump * 4))
         }
         let tops = [LoadTop(cpu: 412, kind: .work, memoryMb: 3480, name: "見本の仕事 A:とても長い題が付いていて、1行には収まらないので途中で切れるもの", what: "nix develop --max-jobs 1 -c cargo test"),
-                    LoadTop(cpu: 180, kind: .simulator, memoryMb: 2400, name: "iPhone のシミュレータ", what: "最後に使った仕事「見本の仕事 B」"),
+                    LoadTop(cpu: 180, kind: .simulator, memoryMb: 2400, name: "iPhone のシミュレータ", what: "使っていた仕事「見本の仕事 B」"),
                     LoadTop(cpu: 96, kind: .session, memoryMb: 1130, name: "見本の仕事 C", what: "エージェント"),
                     LoadTop(cpu: 74, kind: .system, memoryMb: 610, name: "macOS", what: "WindowServer・mds"),
                     LoadTop(cpu: 22, kind: .app, memoryMb: 2150, name: "見本のアプリ")]
@@ -384,7 +384,7 @@ extension SelfTest {
         let waiting = [QueueItem(cmd: "scripts/verify.sh app", heavy: true, id: 2, name: "見本の仕事 B", queuedMs: ago(32), startsMs: now + 4 * min),
                        QueueItem(cmd: "swift build", heavy: true, id: 3, name: "窓口", queuedMs: ago(24))]
         let bands = busy.map { LoadBand(endMs: $0.1.map(ago), heavy: $0.2, startMs: ago($0.0)) }
-        let peak = LoadSpike(atMs: points.max { $0.load < $1.load }!.atMs, load: points.map(\.load).max()!, startMs: ago(38), tops: [tops[1], tops[3]])
+        let peak = LoadSpike(atMs: points.max { $0.load < $1.load }!.atMs, load: points.map(\.load).max()!, tops: [tops[1], tops[3]])
         let full = Monitor(bands: bands, cores: 8, nowMs: now, points: points, pressure: 1, running: running, spikes: [peak], tops: tops, topsMs: now, waiting: waiting)
         st.monitor = full
         await rest(1)

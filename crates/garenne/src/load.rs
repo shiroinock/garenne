@@ -50,7 +50,8 @@ pub enum Owner {
     },
     /// どの仕事のものか分からない Nix のビルド
     Nix,
-    /// iPhone のシミュレータ(中で動くもの全部)。`task` は、立ってから最後に使った仕事(分からなければ無し)
+    /// iPhone のシミュレータ(中で動くもの全部)。`task` は、立ってから使っていた仕事のうち、最後に見えたもの(分からなければ無し。
+    /// 見る間より短く使ったものは、見えない)
     Simulator {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<Work>,
@@ -150,7 +151,7 @@ pub struct Known {
 pub struct Meter {
     /// 前に見たときの、プロセスごとの使った CPU
     last: Option<(u64, HashMap<u32, u64>)>,
-    /// シミュレータを最後に使った仕事。使い終わっても立ったままなので、覚えておく
+    /// シミュレータを使っていた仕事。使い終わっても立ったままなので、覚えておく
     simulator: Option<Work>,
 }
 
@@ -451,7 +452,7 @@ pub fn report(all: &[Sample], now_ms: u64) -> String {
                 }
                 Owner::Nix => "Nix のビルド(どの仕事のものか分からない)".into(),
                 Owner::Simulator { task } => {
-                    let by = name(task).map(|n| format!("(最後に使った仕事 {n})"));
+                    let by = name(task).map(|n| format!("(使っていた仕事 {n})"));
                     format!("iPhone のシミュレータ{}", by.unwrap_or_default())
                 }
                 Owner::System { top } => format!("OS({})", top.join("・")),
@@ -466,7 +467,7 @@ pub fn report(all: &[Sample], now_ms: u64) -> String {
         let _ = writeln!(out, "重いもの({}。CPU は1コアで 100%)", at(s.at_ms));
         tops(&mut out, s);
     }
-    for (_, s) in crate::monitor::spikes(all) {
+    for s in crate::monitor::spikes(all) {
         let _ = writeln!(out, "跳ねた:{}\t負荷 {:.1}\tCPU {}", at(s.at_ms), s.load, cpu(s));
         tops(&mut out, s);
     }

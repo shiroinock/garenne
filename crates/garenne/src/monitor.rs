@@ -62,9 +62,6 @@ pub struct LoadBand {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 pub struct LoadSpike {
-    /// 跳ね始めた時刻(見せる長さより前から続いているものは、その中の初めの記録の時刻)
-    pub start_ms: u64,
-    /// いちばん高いときの時刻
     pub at_ms: u64,
     pub load: f64,
     pub tops: Vec<LoadTop>,
@@ -140,7 +137,7 @@ fn top(t: &Top) -> LoadTop {
         },
         Owner::Nix => (LoadKind::Work, "Nix のビルド".into(), Some("どの仕事のものか分からない".into())),
         Owner::Simulator { task } => {
-            let by = title(task).map(|n| format!("最後に使った仕事「{n}」"));
+            let by = title(task).map(|n| format!("使っていた仕事「{n}」"));
             (LoadKind::Simulator, "iPhone のシミュレータ".into(), by)
         }
         Owner::System { top } => {
@@ -152,33 +149,37 @@ fn top(t: &Top) -> LoadTop {
     LoadTop { kind, name, what, cpu: t.cpu, memory_mb: t.memory_mb }
 }
 
-/// 点を間引く。まとめる中でいちばん負荷の高いものを残す(跳ねたところが消えないように)。いまの値として見せるので、最後のものは必ず残す
+/// 点を間引く。山が消えないように、どの数字も、まとめる中でいちばん高い値を残す(時刻は、負荷がいちばん高いとき)。いまの値として
+/// 見せるので、最後のものはそのまま残す
 fn thin(all: &[Sample]) -> Vec<LoadPoint> {
-    let point = |s: &Sample| LoadPoint {
-        at_ms: s.at_ms,
-        load: s.load,
-        cpu: s.cpu,
-        memory: 100u32.saturating_sub(s.free),
-        swap_mb: s.swap_mb,
+    let memory = |s: &Sample| 100u32.saturating_sub(s.free);
+    let point = |c: &[Sample]| {
+        let top = c.iter().max_by(|a, b| a.load.total_cmp(&b.load))?;
+        Some(LoadPoint {
+            at_ms: top.at_ms,
+            load: top.load,
+            cpu: c.iter().filter_map(|s| s.cpu).max(),
+            memory: c.iter().map(memory).max()?,
+            swap_mb: c.iter().map(|s| s.swap_mb).max()?,
+        })
     };
     let Some((last, before)) = all.split_last() else { return Vec::new() };
     let every = before.len().div_ceil(POINTS - 1).max(1);
-    let tops = before.chunks(every).filter_map(|c| c.iter().max_by(|a, b| a.load.total_cmp(&b.load)));
-    tops.chain([last]).map(point).collect()
+    before.chunks(every).chain([std::slice::from_ref(last)]).filter_map(point).collect()
 }
 
-/// 跳ねたところの、始まりの時刻と、いちばん高いところ(続けて跳ねているあいだは1つ)
-pub fn spikes(all: &[Sample]) -> Vec<(u64, &Sample)> {
-    let mut out: Vec<(u64, &Sample)> = Vec::new();
+/// 続けて跳ねているあいだは、いちばん高いところだけ
+pub fn spikes(all: &[Sample]) -> Vec<&Sample> {
+    let mut out: Vec<&Sample> = Vec::new();
     let mut on = false;
     for s in all {
         match out.last_mut() {
-            Some((_, top)) if on && s.spike => {
+            Some(top) if on && s.spike => {
                 if s.load > top.load {
                     *top = s
                 }
             }
-            _ if s.spike => out.push((s.at_ms, s)),
+            _ if s.spike => out.push(s),
             _ => {}
         }
         on = s.spike;
@@ -226,12 +227,7 @@ pub fn make(samples: &[Sample], done: &[Done], queue: &QueueView, now: u64) -> M
         bands,
         spikes: spikes(samples)
             .into_iter()
-            .map(|(start_ms, s)| LoadSpike {
-                start_ms,
-                at_ms: s.at_ms,
-                load: s.load,
-                tops: s.tops.iter().map(top).collect(),
-            })
+            .map(|s| LoadSpike { at_ms: s.at_ms, load: s.load, tops: s.tops.iter().map(top).collect() })
             .collect(),
         tops: latest.map(|s| s.tops.iter().map(top).collect()).unwrap_or_default(),
         tops_ms: latest.map(|s| s.at_ms),
@@ -265,7 +261,12 @@ mod tests {
         assert!(m.points.len() <= POINTS && m.points.iter().any(|p| p.load == 594.0), "{}", m.points.len());
         assert_eq!((m.cores, m.points[0].memory), (8, 70));
         assert_eq!(m.points.last().unwrap().at_ms, 9_990_000);
-        assert_eq!((m.spikes[0].start_ms, m.spikes[0].at_ms), (5_020_000, 5_040_000));
+        assert_eq!(m.spikes[0].at_ms, 5_040_000);
+        // 負荷の低いほうにだけある CPU の山も残る
+        let cpu = |i: u64| if i == 501 { 99 } else { 20 };
+        let all: Vec<Sample> =
+            (0..1000).map(|i| k.line(i * 10_000, 5.0 - (i % 5) as f64, Some(cpu(i)), &mac, Vec::new(), 0)).collect();
+        assert!(thin(&all).iter().any(|p| p.cpu == Some(99)));
         assert_eq!((m.spikes.len(), m.spikes[0].load), (1, 594.0));
         let t = &m.spikes[0].tops[0];
         assert_eq!((t.kind, t.what.as_deref()), (LoadKind::Work, Some("nix build")));

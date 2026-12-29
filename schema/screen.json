@@ -539,7 +539,6 @@
     "LoadSpike": {
       "properties": {
         "at_ms": {
-          "description": "いちばん高いときの時刻",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -547,12 +546,6 @@
         "load": {
           "format": "double",
           "type": "number"
-        },
-        "start_ms": {
-          "description": "跳ね始めた時刻(見せる長さより前から続いているものは、その中の初めの記録の時刻)",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
         },
         "tops": {
           "items": {
@@ -562,7 +555,6 @@
         }
       },
       "required": [
-        "start_ms",
         "at_ms",
         "load",
         "tops"
