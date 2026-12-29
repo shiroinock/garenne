@@ -180,8 +180,14 @@ fn stale_core_is_restarted_with_the_current_garenne() {
     if let Some(p) = pid {
         unsafe { libc::kill(p, libc::SIGTERM) };
     }
+    // 落ちたときに、立て直した本体の側で何があったかも出す
+    let log = std::fs::read_to_string(dir.join("core.sock.log")).unwrap_or_default();
+    let log = log.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("立て直した"), "{o:?}");
+    assert!(
+        o.status.success() && String::from_utf8_lossy(&o.stdout).contains("立て直した"),
+        "{o:?}\n本体の記録の終わり:\n{log}"
+    );
     assert_eq!(stopped, Some(true), "前の本体がふつうに終わっていない");
     assert_eq!(relinked, want, "セッションの garenne が付け替わっていない");
     assert!(pid.is_some(), "今の garenne で本体が立っていない");
