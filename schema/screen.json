@@ -683,6 +683,12 @@
           },
           "type": "array"
         },
+        "pressure": {
+          "description": "メモリの圧力(1 ふつう・2 注意・4 危ない。記録がまだ無ければ 0)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "running": {
           "description": "重い処理の列(動いているもの、流す順の待っているもの)",
           "items": {
@@ -729,6 +735,7 @@
       "required": [
         "now_ms",
         "cores",
+        "pressure",
         "points",
         "bands",
         "spikes",

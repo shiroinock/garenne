@@ -296,6 +296,8 @@ struct Monitor: Codable, Equatable, Sendable {
     var nowMs: UInt64
     /// 重さの移り変わり(古いものから)
     var points: [LoadPoint]
+    /// メモリの圧力(1 ふつう・2 注意・4 危ない。記録がまだ無ければ 0)
+    var pressure: UInt32
     /// 重い処理の列(動いているもの、流す順の待っているもの)
     var running: [QueueItem]
     /// 続けて重かったところの、いちばん高いとき
@@ -312,6 +314,7 @@ struct Monitor: Codable, Equatable, Sendable {
         case cores
         case nowMs = "now_ms"
         case points
+        case pressure
         case running
         case spikes
         case tops

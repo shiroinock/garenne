@@ -17,6 +17,8 @@ pub struct Monitor {
     pub now_ms: u64,
     /// コアの数。負荷がこれを大きく超えると、重く感じる(記録がまだ無ければ 0)
     pub cores: u32,
+    /// メモリの圧力(1 ふつう・2 注意・4 危ない。記録がまだ無ければ 0)
+    pub pressure: u32,
     /// 重さの移り変わり(古いものから)
     pub points: Vec<LoadPoint>,
     /// 列で流していたものが、動いていた時間(古いものから。いま動いているものも)
@@ -214,6 +216,7 @@ pub fn make(samples: &[Sample], done: &[Done], queue: &QueueView, now: u64) -> M
     Monitor {
         now_ms: now,
         cores: samples.last().map_or(0, |s| s.cores),
+        pressure: samples.last().map_or(0, |s| s.pressure),
         points: thin(samples),
         bands,
         spikes: spikes(samples)
