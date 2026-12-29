@@ -257,6 +257,20 @@ extension SelfTest {
             await rest(1.6)
             check("quote error=\(model.error ?? "-")", model.error == nil && st.typing && !ws.openSessions.contains(st.partner?.id ?? "-"))
             shot("4-quote")
+            // このモードだけのターミナルのつなぎが、一覧にいるあいだに終わっても、いる列は変わらず、つなぎ直す
+            st.toList()
+            await rest(0.4)
+            if let was = front()?.terminal, let p = st.partner.flatMap(st.pane(of:)) {
+                let mine = st.ended(p.id)
+                var back = 0.0
+                while back < 6, front()?.terminal == nil || front()?.terminal === was {
+                    await rest(0.1)
+                    back += 0.1
+                }
+                check("reattached \(String(format: "%.1f", back))s", mine && back < 6 && st.column == .list)
+            } else { check("no-own-terminal", false) }
+            // 新しいターミナルに文が入れられるようになるまで
+            await rest(1.5)
         }
         // 並んだ画像を押して選び、⌘⇧C で場所を入れる(1枚ずつの貼り付けになる)。文は、選び直さなければ入れない
         let pick = PicturePick.shared
