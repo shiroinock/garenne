@@ -222,7 +222,9 @@ final class Notifier: NSObject, ObservableObject {
     private func press(_ k: String) {
         ViewerLog.write("opened", to: "notify.jsonl", began: sent[k], ["key": k])
         AppDelegate.comeForward()
-        if let w = NSApp.windows.first(where: { $0.isMiniaturized }) { w.deminiaturize(nil) }
+        if let w = NSApp.windows.first(where: AppDelegate.isMain) {
+            if w.isMiniaturized { w.deminiaturize(nil) } else { w.orderFront(nil) }
+        }
         if ready { show(k) } else { pressed = k }
     }
 

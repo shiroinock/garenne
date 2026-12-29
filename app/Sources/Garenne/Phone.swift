@@ -16,15 +16,19 @@ final class PhoneState: ObservableObject {
     @Published private(set) var view: PhoneView?
     /// 出している登録の番号
     @Published private(set) var pairing: PhonePairing?
+    /// 頼んだことが断られた理由(次に頼むか、窓を閉じるまで残す)
     @Published private(set) var error: String?
+    /// 様子を読めない理由(読めたら消える)
+    @Published private(set) var unread: String?
     @Published private(set) var busy = false
 
     /// 窓を出しているあいだ、様子を読み続ける(登録が済んだことや、待ち受けられないことが分かるように)
     func watch() async {
         while !Task.isCancelled {
-            if !busy { await send(.phone) }
+            if !busy { unread = await send(.phone) }
             try? await Task.sleep(for: .seconds(1))
         }
+        error = nil
         hidePairing()
     }
 
@@ -35,29 +39,30 @@ final class PhoneState: ObservableObject {
     func hidePairing() {
         guard pairing != nil else { return }
         pairing = nil
-        Task { await send(.phoneUnpair) }
+        Task { if let e = await send(.phoneUnpair) { error = e } }
     }
 
     private func act(_ op: ScreenRequestOp) {
         guard !busy else { return }
         busy = true
         Task {
-            await send(op)
+            error = await send(op)
             busy = false
         }
     }
 
-    private func send(_ op: ScreenRequestOp) async {
-        guard let ask else { return error = "本体につながっていない" }
+    /// 頼んで、様子を受け取る。だめなら、そのわけを返す
+    private func send(_ op: ScreenRequestOp) async -> String? {
+        guard let ask else { return "本体につながっていない" }
         do {
-            guard let got = try await ask(op, 10).phone else { return error = "本体が古い。アプリを立ち上げ直す" }
+            guard let got = try await ask(op, 10).phone else { return "本体が古い。アプリを立ち上げ直す" }
             // 登録が済むか、期限が切れるか、切ったら、番号をしまう
             let joined = view.map { old in got.devices.contains { d in !old.devices.contains { $0.id == d.id } } } ?? false
             if let p = got.pairing { pairing = p } else if joined || !got.on || expired { pairing = nil }
             if view != got { view = got }
-            if error != nil { error = nil }
+            return nil
         } catch {
-            self.error = error.localizedDescription
+            return error.localizedDescription
         }
     }
 
@@ -84,7 +89,7 @@ struct PhoneWindow: View {
                 if let url = state.view?.url {
                     LabeledContent("開く場所") { Text(url).textSelection(.enabled) }
                 }
-                if let e = state.error ?? state.view?.error.map({ "まだ開けない:\($0)" }) {
+                if let e = state.error ?? state.unread ?? state.view?.error.map({ "まだ開けない:\($0)" }) {
                     Text(e).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             } footer: {
@@ -206,6 +211,10 @@ extension SelfTest {
         state.turn(false)
         await wait("closed") { state.view.map { !$0.on && $0.url == nil } ?? false }
         await shot("4-closed")
+        // 作業の窓を閉じたら、この窓だけを残さずに終わる
+        guard let main = NSApp.windows.first(where: AppDelegate.isMain), !AppDelegate.isMain(NSApp.windows.first { $0.title == PhoneText.title }) else { return log("SELFTEST BAD main-window \(NSApp.windows.map { $0.identifier?.rawValue ?? "-" })") }
+        main.performClose(nil)
+        await wait("phone-window-closed") { !NSApp.windows.contains { $0.isVisible && $0.title == PhoneText.title } }
         log("SELFTEST done")
     }
 }

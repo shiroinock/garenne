@@ -488,8 +488,11 @@ struct LeadShown {
 }
 
 fn agent(s: Option<&proto::SessionView>) -> AgentShown {
-    let Some(s) = s.filter(|s| s.state == "running") else {
-        return AgentShown { state: "stopped".into(), msg: None };
+    let s = match s {
+        Some(s) if s.state == "running" => s,
+        // 持ち手に聞けないだけなら、止まったとは言わない
+        Some(s) if s.state == "unknown" => return AgentShown { state: "unknown".into(), msg: None },
+        _ => return AgentShown { state: "stopped".into(), msg: None },
     };
     let a = s.activity.as_ref();
     AgentShown { state: a.map_or("unknown".into(), |a| a.state.clone()), msg: a.and_then(|a| a.msg.clone()) }
@@ -538,7 +541,9 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
         asks.into_iter().map(shown).collect()
     })
     .await?;
-    let desk = sessions.iter().find(|s| s.rec.role == Some(crate::session::Role::Desk) && s.state == "running");
+    let desk = sessions
+        .iter()
+        .find(|s| s.rec.role == Some(crate::session::Role::Desk) && matches!(s.state.as_str(), "running" | "unknown"));
     let shown = Shown {
         asks,
         desk: desk.map(|s| agent(Some(s))),

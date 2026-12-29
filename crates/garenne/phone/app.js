@@ -74,7 +74,8 @@ function inline(text, images) {
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const parts = [
     '!?\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)', '`([^`\\n]+)`', '\\*\\*([^*\\n]+)\\*\\*',
-    '(https?://[^\\s<>"「」、。()]+)', ...(names.length ? [`(${names.map(esc).join('|')})`] : []),
+    // 後ろに続く日本語や、文の終わりの点は入れない
+    "(https?://[A-Za-z0-9\\-._~:/?#@!$&'*+,;=%]*[A-Za-z0-9\\-_~/#=&%])", ...(names.length ? [`(${names.map(esc).join('|')})`] : []),
   ]
   const re = new RegExp(parts.join('|'), 'g')
   const nameOf = (p) => images.find((i) => i.text === p)?.name
@@ -356,14 +357,18 @@ async function refresh() {
 }
 
 // QR の番号は `#` の後ろにある。読んだら、履歴に残らないように消す
-const code = /^#pair=([A-Za-z0-9]+)$/.exec(location.hash)?.[1]
-if (location.hash) history.replaceState(null, '', location.pathname)
-if (code) {
-  $('code').value = code
-  showPair()
+function readCode() {
+  const code = /^#pair=([A-Za-z0-9]+)$/.exec(location.hash)?.[1]
+  if (location.hash) history.replaceState(null, '', location.pathname)
+  if (!code) return false
   // ホーム画面に置くなら、そこで登録する。番号は1回きりなので、押してから使う
-} else {
-  refresh()
+  $('code').value = code
+  $('pair-error').hidden = true
+  showPair()
+  return true
 }
+if (!readCode()) refresh()
+// 同じタブで次の QR を開くと、ページは読み直されない
+addEventListener('hashchange', readCode)
 setInterval(() => { if ($('pair').hidden) refresh() }, EVERY_MS)
 document.addEventListener('visibilitychange', () => { if ($('pair').hidden) refresh() })

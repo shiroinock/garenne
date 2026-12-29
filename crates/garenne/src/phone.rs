@@ -106,6 +106,8 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 struct Pairing {
     hash: String,
     until: Instant,
+    /// 壁の時計での期限(Mac が眠っているあいだ、`Instant` は進まないので、両方を見る)
+    until_ms: u64,
     left: u32,
 }
 
@@ -202,8 +204,9 @@ impl Phone {
             bail!("登録できる端末は {MAX_DEVICES} 台まで。使っていないものを取り消す");
         }
         let code = new_code()?;
-        self.pairing = Some(Pairing { hash: hash(&code), until: Instant::now() + PAIR_FOR, left: PAIR_TRIES });
         let expires_ms = now_ms() + PAIR_FOR.as_millis() as u64;
+        let until = Instant::now() + PAIR_FOR;
+        self.pairing = Some(Pairing { hash: hash(&code), until, until_ms: expires_ms, left: PAIR_TRIES });
         Ok(PhonePairing { url: format!("{url}#pair={code}"), code, expires_ms })
     }
 
@@ -216,7 +219,8 @@ impl Phone {
     pub fn pair(&mut self, code: &str, node: &str, name: &str) -> Result<String> {
         const NO: &str = "番号が違うか、期限が切れている。Mac の画面で、番号を出し直す";
         let code: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
-        let Some(p) = self.pairing.as_mut().filter(|p| self.on && Instant::now() < p.until) else {
+        let Some(p) = self.pairing.as_mut().filter(|p| self.on && Instant::now() < p.until && now_ms() < p.until_ms)
+        else {
             self.pairing = None;
             bail!("{NO}");
         };
@@ -323,6 +327,9 @@ mod tests {
         let c = p.new_pairing("u").unwrap();
         p.pairing.as_mut().unwrap().until = Instant::now();
         assert!(p.pair(&c.code, "n", "x").is_err(), "期限切れ");
+        let c = p.new_pairing("u").unwrap();
+        p.pairing.as_mut().unwrap().until_ms = now_ms();
+        assert!(p.pair(&c.code, "n", "x").is_err(), "眠っているあいだに期限切れ");
         let old = p.new_pairing("u").unwrap();
         let new = p.new_pairing("u").unwrap();
         assert!(p.pair(&old.code, "n", "x").is_err(), "出し直す前の番号");

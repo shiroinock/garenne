@@ -89,6 +89,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
+    /// 作業の窓か(スマホの口の窓や、小さい窓でなく)
+    @MainActor static func isMain(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix("main") ?? false }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // swift run で .app の外から動かしても、前に出る普通のアプリとして振る舞う
         NSApp.setActivationPolicy(.regular)
@@ -96,6 +99,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = GhosttyRuntime.shared
         Quote.shared.start()
         Launch.finishClosing()
+        // 作業の窓を閉じたら、スマホの口の窓も閉じて終わる(残すと、通知を押しても、見えない窓の中で開いてしまう)
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { n in
+            MainActor.assumeIsolated {
+                guard Self.isMain(n.object as? NSWindow) else { return }
+                NSApp.windows.filter { $0.title == PhoneText.title }.forEach { $0.close() }
+            }
+        }
         MainActor.assumeIsolated { Notifier.shared.start() }
         #if DEBUG
         SelfTest.run()
