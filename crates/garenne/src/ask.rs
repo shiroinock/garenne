@@ -201,6 +201,9 @@ impl Answer {
     }
 }
 
+/// 止まったときの commit のあとに、だれも見ていない変更が入った質問に書くこと
+pub const UNSEEN: &str = "止まったあとに変更が入っています。その変更は、まだ確かめていません。";
+
 /// 段を済んだことにして進める。ほかの答えはリードが選べる質問でも、これは人が決める
 pub const PROCEED: &str = "proceed";
 
@@ -382,7 +385,7 @@ impl TaskRec {
             // 止まったあとに直してから上げたものは、いまの中身では確かめていない。それと知らずに許さないように、書いておく
             let unseen = *limit && f.raised_head.is_some() && f.raised_head.as_deref() != f.failed_commit();
             if unseen {
-                w.body = format!("止まったあとに変更が入っています。その変更は、まだ確かめていません。\n\n{}", w.body);
+                w.body = format!("{UNSEEN}\n\n{}", w.body);
                 w.proceed.push_str("。止まったあとの変更も、確かめないまま");
             }
             if (*limit || verifying) && !f.gating() {

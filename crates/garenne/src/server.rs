@@ -142,6 +142,8 @@ struct Core {
     /// タスクのセッションが作業しているのを、最後に見た時刻(止まったものが、いつから動いていないかを数えるため)
     /// 立て直しても続きから数えられるように、`acted.json` にも残す
     acted: Mutex<std::collections::HashMap<String, u64>>,
+    /// `acted.json` に書いてあるもの(書くあいだ持ち、古いもので上書きしないようにする)
+    acted_saved: tokio::sync::Mutex<std::collections::HashMap<String, u64>>,
     phone: PhoneDoor,
     /// ワークフローを進める作業が動いているタスク(1つのタスクで2つ動かさないように)
     flows: Mutex<std::collections::BTreeSet<String>>,
@@ -255,7 +257,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
-    let acted = Mutex::new(load_acted(&data_dir));
+    let acted = load_acted(&data_dir);
     let questions = crate::question::Questions::load(&data_dir)?;
     let mut tickets = crate::ticket::Tickets::load(&data_dir)?;
     if let Err(e) = tickets.sweep() {
@@ -306,7 +308,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         room_short: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
-        acted,
+        acted_saved: tokio::sync::Mutex::new(acted.clone()),
+        acted: Mutex::new(acted),
         telling: tokio::sync::Mutex::new(()),
         phone,
         flows: Default::default(),

@@ -230,20 +230,43 @@ pub(super) fn load_acted(data: &Path) -> std::collections::HashMap<String, u64> 
     std::fs::read(acted_file(data)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// 終わったタスクの分は落として書く(書けなくても、立て直したあとの数え始めが早まるだけ)
-async fn save_acted(core: &Arc<Core>, mut acted: std::collections::HashMap<String, u64>) {
+/// 最後に作業していた時刻 `at` を書くか。作業中は1分おきに、止まったら最後の時刻を1度だけ書く
+fn acted_due(saved: Option<u64>, at: u64, acting: bool) -> bool {
+    at > saved.map_or(0, |s| s + if acting { 60_000 } else { 0 })
+}
+
+/// タスク `id` の最後に作業していた時刻が、書いてあるものより進んでいたら書く。終わったタスクの分は落とす(書けなくても、
+/// 立て直したあとの数え始めが早まるだけ)
+async fn save_acted(core: &Arc<Core>, id: &str, acting: bool) {
+    let mut saved = core.acted_saved.lock().await;
+    let mut acted = core.acted.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if !acted.get(id).is_some_and(|at| acted_due(saved.get(id).copied(), *at, acting)) {
+        return;
+    }
     let open = with_tasks(core, |t| Ok(t.all().filter(|t| !t.closed).map(|t| t.id.clone()).collect::<Vec<_>>())).await;
     let Ok(open) = open else { return };
     acted.retain(|id, _| open.contains(id));
-    let file = acted_file(&core.data_dir);
+    let (file, text) = (acted_file(&core.data_dir), serde_json::to_vec(&acted));
     let write = move || {
-        let tmp = file.with_extension(format!("{}.tmp", crate::session::random_base36(6)?));
-        std::fs::write(&tmp, serde_json::to_vec(&acted)?)?;
+        let tmp = file.with_extension("tmp");
+        std::fs::write(&tmp, text?)?;
         Ok::<_, anyhow::Error>(std::fs::rename(&tmp, &file)?)
     };
-    if let Ok(Err(e)) = tokio::task::spawn_blocking(write).await {
-        eprintln!("garenne: タスクが最後に動いた時刻を書けない: {e:#}");
+    match tokio::task::spawn_blocking(write).await {
+        Ok(Ok(())) => *saved = acted,
+        Ok(Err(e)) => eprintln!("garenne: タスクが最後に動いた時刻を書けない: {e:#}"),
+        Err(_) => {}
     }
+}
+
+/// タスクのセッション(リードと、リードが立てたもの)のどれかが作業中か
+pub(super) async fn task_acting(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
+    for id in t.lead.iter().chain(&t.sessions).collect::<std::collections::BTreeSet<_>>() {
+        if session_acting(core, id).await {
+            return true;
+        }
+    }
+    false
 }
 
 /// セッションが、いま作業しているか。読んでいない知らせがあるだけのもの(読まずに止まっている)と、様子の分からないものは違う
@@ -265,25 +288,16 @@ pub(super) async fn left_idle(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &
     // 待つことが済んだのも、動いたうち(済んだとたんに、長く動いていないことにしない)
     let held = t.holds.iter().filter_map(|h| h.done.as_ref()).map(|d| d.at_ms).max().unwrap_or(0);
     let now = crate::store::now_ms();
-    // タスクのセッション(リードと、リードが立てたもの)のどれかが作業中なら、動いている。止まったら、そこから数える
-    let mut acting = false;
-    for id in t.lead.iter().chain(&t.sessions).collect::<std::collections::BTreeSet<_>>() {
-        acting = acting || session_acting(core, id).await;
-    }
+    // タスクのセッションが作業中なら、動いている。止まったら、そこから数える
+    let acting = task_acting(core, t).await;
     let seen = {
         let mut acted = core.acted.lock().unwrap_or_else(|e| e.into_inner());
-        let before = acted.get(&t.id).copied().unwrap_or(0);
         if acting {
             acted.insert(t.id.clone(), now);
         }
-        // 書くのは、1分に1度まで
-        let save = (acting && now >= before + 60_000).then(|| acted.clone());
-        (acted.get(&t.id).copied().unwrap_or(0), save)
+        acted.get(&t.id).copied().unwrap_or(0)
     };
-    let (seen, save) = seen;
-    if let Some(acted) = save {
-        save_acted(core, acted).await;
-    }
+    save_acted(core, &t.id, acting).await;
     let since = since.max(held).max(seen);
     if now < since + idle_ms() {
         return None;
@@ -357,11 +371,12 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
                     if keep && let Some(idle) = left_idle(core, &t, &ask.id).await {
                         keep = idle < 2 * idle_ms();
                     }
-                    // 直したものがコミットされても、やり直しを決める窓口がいなければ、人に聞く
+                    // 直し終えていて、やり直しを決める窓口がいなければ、人に聞く(直している途中のコミットでは聞かない)
                     if keep
-                        && why == crate::ask::LEAD
+                        && t.flow.as_ref().is_some_and(|f| ask.id == crate::ask::flow_id(&t.id, f.asked))
                         && holder_of(core, crate::session::Role::Desk).await.is_err()
-                        && super::flows::new_head(core, &t).await.is_ok_and(|h| h.is_some())
+                        && super::flows::fixed_now(core, &t).await.unwrap_or(false)
+                        && !task_acting(core, &t).await
                     {
                         keep = false;
                     }
@@ -385,6 +400,14 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
                 None => {
                     // 出すものは、どれも人の番だと見せる(件数と通知にも入る)
                     ask.stuck = !ask.human;
+                    // 上げずに出したものは、止まったときの commit のことを聞いている。そのあとの変更があれば、そのまま進めるは選べない
+                    if ask.human && super::flows::new_head(core, &t).await.is_ok_and(|h| h.is_some()) {
+                        ask.choices.retain(|c| c.key != crate::ask::PROCEED);
+                        let b = ask.background.take().unwrap_or_default();
+                        let b =
+                            if b.contains(crate::ask::UNSEEN) { b } else { format!("{}\n\n{b}", crate::ask::UNSEEN) };
+                        ask.background = Some(b);
+                    }
                     if let Some(s) = after_words(&t, &ask.id).await {
                         let b = ask.background.take().unwrap_or_default();
                         ask.background = Some(format!("{s}\n\n{b}"));
@@ -862,4 +885,25 @@ pub(super) async fn decisions(
         })
         .collect();
     Ok(Response { ok: true, decisions: Some(hit), ..Default::default() })
+}
+
+#[cfg(test)]
+mod acted_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_time_a_task_worked_keeps_being_written() {
+        // 作業が続くあいだ、30 秒おきに見ても、書いた時刻は1分より古くならない
+        let mut saved = None;
+        for at in (1_000_000..5_000_000).step_by(30_000) {
+            if acted_due(saved, at, true) {
+                saved = Some(at);
+            }
+            assert!(at - saved.unwrap() <= 60_000, "{at}");
+        }
+        // 止まったら、最後の時刻を1度だけ書く
+        let last = saved.unwrap() + 30_000;
+        assert!(acted_due(saved, last, false));
+        assert!(!acted_due(Some(last), last, false));
+    }
 }

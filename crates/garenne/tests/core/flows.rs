@@ -1684,8 +1684,20 @@ fn a_fix_without_a_desk_is_asked_to_the_human() {
     let (ask, id, _, slot) = stop_at_limit(&l);
     let mut screen = Screen::subscribed(&l.core.dir);
     screen.asks_until("まだ出さない", |a| a.is_empty());
-    commit(&slot, "good.txt");
-    screen.asks_until("人への質問", |a| a.len() == 1);
+    // 人が文で答えたあとの直しでも、同じ
+    ok(&l.cli(&["answer", &ask, "other", "別のやり方で直して", "--human", "別のやり方で直して"]));
+    std::fs::write(slot.join("wip.txt"), "x").unwrap();
+    std::fs::write(slot.join("good.txt"), "x").unwrap();
+    git_in(&slot, &["add", "good.txt"]);
+    git_in(&slot, &["commit", "--quiet", "-m", "good"]);
+    // コミットしていない変更が残っていれば、直している途中とみて、まだ出さない
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(shown(&l).is_empty());
+    std::fs::remove_file(slot.join("wip.txt")).unwrap();
+    let a = screen.asks_until("人への質問", |a| a.len() == 1);
+    assert!(a[0]["background"].as_str().unwrap().contains("その変更は、まだ確かめていません"), "{}", a[0]);
+    // 選んでも断られるものは、並べない
+    assert!(a[0]["choices"].as_array().unwrap().iter().all(|c| c["key"] != "proceed"), "{}", a[0]);
     ok(&l.cli(&["answer", &ask, "retry", "--human", "やり直して"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
@@ -1697,7 +1709,7 @@ fn idle_time_goes_on_after_the_core_restarts() {
         .concat();
     let mut l = Launcher::with_env(env);
     ok(&l.cli(&["start", "claude", "--role", "desk"]));
-    stop_at_limit(&l);
+    let (_, id, ..) = stop_at_limit(&l);
     let until = Instant::now() + Duration::from_secs(60);
     while shown(&l).is_empty() {
         assert!(Instant::now() < until, "人に出ない");
@@ -1706,6 +1718,12 @@ fn idle_time_goes_on_after_the_core_restarts() {
     l.crash();
     l.restart_with(env);
     assert_eq!(shown(&l).len(), 1);
+    // 書いてある、最後に作業していた時刻から数える
+    l.crash();
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 3_600_000;
+    std::fs::write(l.core.data().join("acted.json"), serde_json::json!({ id: at }).to_string()).unwrap();
+    l.restart_with(env);
+    assert!(shown(&l).is_empty());
 }
 
 /// リードに渡したまま、だれも動かなければ、先に窓口を起こし、それでも動かなければ人に出す
