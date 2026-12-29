@@ -4,9 +4,11 @@ garenne で作業するエージェント(Claude Code・Codex など)への決�
 
 ## macOS(aarch64-darwin)の確かめ
 
-CI(`.github/workflows/ci.yml`)は x86_64-linux と aarch64-linux だけを流す。GitHub の macOS の runner は Actions の無料枠の大半を使うので、aarch64-darwin は CI で流さない。代わりに、手元の Mac で確かめる。
+CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwin で `nix flake check` と `nix build` を流す。公開リポジトリでは、GitHub の標準の macOS の runner も無料で使える(2026-12-30 に、手元の Mac だけで確かめる形から変えた)。
 
-- PR のマージできる状態を上げる前に、手元の Mac で、PR の head のコミットを未コミットの変更の無い状態にして、次を流す。
+- aarch64-darwin の CI が緑なら、手元の Mac で同じ検査を流し直さなくてよい。
+- CI の Mac に無いもの(アプリの組み立てと画面の試し、iPhone のアプリ)は、これまでどおり手元の Mac で確かめる。
+- CI の aarch64-darwin が使えないとき(runner が空かない、など)は、PR の head のコミットを未コミットの変更の無い状態にして、手元の Mac で次を流す。
 
   ```sh
   nix flake check --print-build-logs
@@ -14,9 +16,9 @@ CI(`.github/workflows/ci.yml`)は x86_64-linux と aarch64-linux だけを流す
   ```
 
 - マージできる状態の報告(束ね役・窓口への ask など)に、その結果を書く:確かめた head の SHA、それぞれのコマンドが通ったか、落ちたなら落ちた検査とその要旨。
-- head が動いたら(レビューの直しなど)、動いたあとのコミットで流し直す。
-- 落ちたら、Linux の CI が緑でもマージできる状態にしない。
-- Renovate が CI の緑で自動マージする更新(minor・patch など)は、手元の Mac を通らずに main に入る。darwin だけで壊れる更新が入りうることは承知の上とし、手元で main が aarch64-darwin で落ちているのに気付いたら、ほかの作業より先に直す。
+- head が動いたら(レビューの直しなど)、動いたあとのコミットの結果を見る。
+- どの環境で落ちても、マージできる状態にしない。
+- main が aarch64-darwin で落ちているのに気付いたら、ほかの作業より先に直す。
 
 ## 試しの画面を、人の画面に出さない
 

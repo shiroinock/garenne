@@ -16,8 +16,7 @@ permissions:
 jobs:
   # `nix flake check` runs the design models (spec/*.qnt, checks.spec) on the runner's system
   # and evaluates the other systems.
-  # aarch64-darwin is not run here (the macOS runners used up most of the free Actions minutes):
-  # it is checked on the owner's Mac before a PR is merged (AGENTS.md).
+  # aarch64-darwin runs here too: standard macOS runners are free for public repositories.
   nix:
     name: nix(${{ matrix.system }})
     strategy:
@@ -28,6 +27,8 @@ jobs:
             runner: ubuntu-24.04
           - system: aarch64-linux
             runner: ubuntu-24.04-arm
+          - system: aarch64-darwin
+            runner: macos-26
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
