@@ -1,7 +1,7 @@
 import SwiftUI
 
-// 窓のいちばん下の、1行のステータスバー。見ておくだけのもの(Claude と Codex の使用量・重い処理の列)を置く。
-// 押して応えるもの(人を待っている・知らせ・チケット)は、ツールバーに置く。
+// 窓のいちばん下の、1行のステータスバー。見ておくだけのもの(Claude と Codex の使用量・重い処理の列)と、
+// 窓口が知らせを受け取れていないときの印を置く。押して応えるもの(人を待っている・チケット)は、ツールバーに置く。
 
 enum StatusBarState {
     /// 出すか(UserDefaults。メニューの「表示」で切り替える)
@@ -18,6 +18,7 @@ struct StatusBar: View {
             HStack(spacing: 14) {
                 ForEach(model.usage, id: \.agent) { UsageMeter(usage: $0, now: now.date) }
                 Spacer(minLength: 0)
+                DeskBadge(now: now.date)
                 QueueBadge(model: model)
             }
             .font(.subheadline)
