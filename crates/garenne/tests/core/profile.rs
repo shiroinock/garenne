@@ -85,6 +85,18 @@ fn profile_show_prints_what_each_tier_gets() {
     assert!(show(&["--profile", "solo"]).starts_with("プロファイル solo\n"));
     let o = l.cli(&["profile", "check"]);
     assert!(ok(&o).contains("both・solo、既定は both") && o.stderr.is_empty());
+    // 候補が並んでいれば、全部出す。立てるのは先頭で、対話のレビューだけは候補の中の Claude Code
+    let light = "light    = { agent = \"claude\", model = \"haiku\" }";
+    let list = "light = [{ agent = \"codex\", model = \"gpt-y\" }, { agent = \"claude\", model = \"haiku\" }]";
+    write(&l, &PROFILES.replace(light, list));
+    assert!(show(&[]).contains("\nlight\tcodex(モデル gpt-y)、ほかの候補 claude(モデル haiku)\n"));
+    // レビューの役で見たら、立つもの(Claude Code)を頭に出す
+    assert!(show(&["--role", "review"]).contains("\nlight\tclaude(モデル haiku)、ほかの候補 codex(モデル gpt-y)\n"));
+    assert!(l.cli(&["profile", "check"]).stderr.is_empty());
+    let id = ok(&l.cli(&["start", "--tier", "light", "--role", "none"])).trim().to_string();
+    assert!(has(&l.out_of("codex", &id), &["-m", "gpt-y"]));
+    let id = ok(&l.cli(&["start", "--tier", "light", "--role", "review"])).trim().to_string();
+    assert!(has(&l.out_of("claude", &id), &["--model", "haiku"]));
     // レビューの役に Codex が当たるものは、立てられないことを知らせる
     write(&l, &PROFILES.replace("both.implement", "both.review"));
     for args in [["profile", "check"], ["profile", "show"]] {
