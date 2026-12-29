@@ -1,0 +1,127 @@
+//! 週の枠の余り具合で、候補のどれに仕事を渡すかを決める。
+//!
+//! 候補の先頭が、初めの割り当て。ほかのエージェントの枠が、はっきり余っているときだけ替える。数字が1つでも当てにならなければ、
+//! 先頭のままにする。途中の仕事は移さない(選ぶのは、立てるときだけ)。
+
+use crate::pace::Pace;
+use crate::profile::Assignment;
+use crate::session::Agent;
+use serde::{Deserialize, Serialize};
+
+/// 先頭から替える、遅れの差(ポイント)。これより小さい差では替えない
+pub const MARGIN: f64 = 10.0;
+
+/// 選んだときの、1つのエージェントの週の枠
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Room {
+    pub agent: Agent,
+    /// 遅れ(過ぎた割合 − 使った割合。ポイント。使いすぎなら負)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<i32>,
+    /// リセットまで、1日あたりに使ってよい割合(%)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_day: Option<u32>,
+    /// 数字が当てにならないわけ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// 選んだ候補と、見た枠。`moved` は、枠を見て先頭から替えたか
+#[derive(Debug, PartialEq)]
+pub struct Choice<'a> {
+    pub to: &'a Assignment,
+    pub moved: bool,
+    pub rooms: Vec<Room>,
+}
+
+/// `all`(空でない候補の並び)から選ぶ。同じエージェントの候補が2つあれば、前のほうだけを見る。
+/// `pace` は、そのエージェントの週の枠のペース(Err は、当てにならないわけ)
+pub fn choose(all: &[Assignment], pace: impl Fn(Agent) -> Result<Pace, String>) -> Choice<'_> {
+    let first = &all[0];
+    let mut each: Vec<&Assignment> = Vec::new();
+    for a in all {
+        if each.iter().all(|e| e.agent != a.agent) {
+            each.push(a);
+        }
+    }
+    // 比べる相手がいなければ、枠は見ない
+    if each.len() < 2 {
+        return Choice { to: first, moved: false, rooms: Vec::new() };
+    }
+    let seen: Vec<_> = each.into_iter().map(|a| (a, pace(a.agent))).collect();
+    let rooms = seen
+        .iter()
+        .map(|(a, p)| match p {
+            Ok(p) => Room {
+                agent: a.agent,
+                behind: Some(p.behind().round() as i32),
+                per_day: Some(p.per_day().round() as u32),
+                why: None,
+            },
+            Err(why) => Room { agent: a.agent, behind: None, per_day: None, why: Some(why.clone()) },
+        })
+        .collect();
+    let behind: Option<Vec<_>> = seen.iter().map(|(a, p)| Some((*a, p.as_ref().ok()?.behind()))).collect();
+    let mut to = first;
+    if let Some(behind) = behind {
+        // いちばん余っているもの。同じなら前のほう
+        let most = behind.iter().copied().reduce(|x, y| if y.1 > x.1 { y } else { x });
+        if let Some(most) = most.filter(|m| m.1 - behind[0].1 >= MARGIN) {
+            to = most.0;
+        }
+    }
+    Choice { to, moved: to.agent != first.agent, rooms }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pace::{DAY, WEEK, Week};
+
+    fn a(agent: Agent, model: &str) -> Assignment {
+        Assignment { agent, model: model.into(), effort: None }
+    }
+
+    /// 週の半ばで、`used` % を使ったところ
+    fn half(used: u32) -> Result<Pace, String> {
+        let (start_ms, now_ms) = (1_798_000_000_000, 1_798_000_000_000 + WEEK / 2);
+        let week = Week { used, at_ms: now_ms, start_ms, resets_ms: start_ms + WEEK, elapsed: 50.0 };
+        Ok(Pace { week, now_ms, day_ago: None })
+    }
+
+    fn pick(claude: Result<Pace, String>, codex: Result<Pace, String>) -> (String, bool) {
+        let all = [a(Agent::Claude, "c1"), a(Agent::Claude, "c2"), a(Agent::Codex, "x")];
+        let c = choose(&all, |g| if g == Agent::Claude { claude.clone() } else { codex.clone() });
+        assert_eq!(c.rooms.len(), 2);
+        (c.to.model.clone(), c.moved)
+    }
+
+    #[test]
+    fn it_moves_only_when_the_other_is_clearly_behind() {
+        assert_eq!(pick(half(50), half(41)), ("c1".into(), false));
+        assert_eq!(pick(half(50), half(40)), ("x".into(), true));
+        // 先頭のほうが余っていれば、そのまま
+        assert_eq!(pick(half(10), half(60)), ("c1".into(), false));
+        // どちらも使いすぎでも、差で決める
+        assert_eq!(pick(half(90), half(60)), ("x".into(), true));
+    }
+
+    #[test]
+    fn numbers_that_cannot_be_trusted_keep_the_first() {
+        assert_eq!(pick(half(90), Err("古い".into())), ("c1".into(), false));
+        assert_eq!(pick(Err("古い".into()), half(0)), ("c1".into(), false));
+    }
+
+    #[test]
+    fn what_was_seen_is_kept() {
+        let all = [a(Agent::Claude, "c"), a(Agent::Codex, "x")];
+        let c = choose(&all, |g| if g == Agent::Claude { half(80) } else { Err("古い".into()) });
+        let days = (WEEK / 2) as f64 / DAY as f64;
+        let seen =
+            Room { agent: Agent::Claude, behind: Some(-30), per_day: Some((20.0 / days).round() as u32), why: None };
+        assert_eq!(c.rooms[0], seen);
+        assert_eq!(c.rooms[1].why.as_deref(), Some("古い"));
+        // 比べる相手がいなければ、見ない
+        assert!(choose(&all[..1], |_| unreachable!()).rooms.is_empty());
+    }
+}
