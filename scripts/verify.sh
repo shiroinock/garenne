@@ -86,7 +86,7 @@ EOF
       GARENNE_DATA_DIR "$g/data" GARENNE_WORKTREES "$g/wt" GARENNE_CODEX_BIN "$g/bin/codex" \
       GIT_CONFIG_NOSYSTEM 1 GIT_CONFIG_GLOBAL "$g/gitconfig" GIT_ALLOW_PROTOCOL file \
       XDG_CONFIG_HOME "$g/config" XDG_STATE_HOME "$g/state" XDG_CACHE_HOME "$g/cache" \
-      GARENNE_FAKE_TAILSCALED "$g/tailscaled.sock" GARENNE_PHONE_PORT 0 GARENNE_WINDOWS_POLL_MS 0 \
+      GARENNE_FAKE_TAILSCALED "$g/tailscaled.sock" GARENNE_PHONE_PORT 0 GARENNE_WINDOWS_POLL_MS 0 GARENNE_REVERTS_POLL_MS 0 \
       GARENNE_FAKE_MAC "$g/mac.json" \
       GARENNE_BIN "$root/target/debug/garenne" \
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
@@ -125,6 +125,8 @@ app() {
   # 置き場の中のフォルダとファイルの名前に使う
   case "$mode" in *[!a-z0-9-]*) die "試しの名前が違う: $mode" ;; esac
   { [ -x "$built" ] && [ -x "$watcher" ]; } || die "$built か $watcher が無い。先に swift build --package-path app を流す"
+  # 試しの入っていないふつうの版は、窓を人の画面に出してしまう
+  grep -aq GARENNE_SELFTEST_SHOTS "$built" || die "$built には試しが入っていない(-Xswiftc -DDEBUG を付けてビルドする)"
   case "$keep" in '' | keep) ;; *) die "4つ目に渡せるのは keep だけ: $keep" ;; esac
   [ "$mode" != window ] || keep=keep
   stop_app

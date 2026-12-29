@@ -232,6 +232,15 @@ pub fn fate(prs: &[(&crate::task::PlannedPr, bool)], since: u64) -> Fate {
     }
 }
 
+/// マージを待つだけか:チケットの PR `prs`(予定に足した順)を全部出してあり、最後だと言ってあり、まだ開いているものがある
+pub fn only_merges_left(prs: &[&crate::task::PlannedPr]) -> bool {
+    use crate::task::PrState;
+    let live: Vec<_> = prs.iter().filter(|p| !matches!(p.state, PrState::Superseded | PrState::Cancelled)).collect();
+    live.iter().all(|p| matches!(p.state, PrState::Open | PrState::Merged))
+        && live.iter().any(|p| p.state == PrState::Open)
+        && live.last().is_some_and(|p| p.more == Some(false))
+}
+
 /// 窓口を起こしたきっかけ
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]

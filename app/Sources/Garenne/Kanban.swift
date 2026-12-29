@@ -10,6 +10,7 @@ enum KanbanText {
     static let candidate = "候補", todo = "TODO", doing = "作業中", mine = "あなたの番", done = "済み"
     static let empty = "無し", nothingForYou = "待っているものは無い"
     static let running = "動いている"
+    static let mergeWait = "マージ待ち", mergeWaitHelp = "PR は全部出してあり、CI かマージを待っている"
     static let close = "看板を閉じる", back = "看板", backHelp = "看板に戻る(esc)"
     static func more(_ n: Int) -> String { "もっと見る(残り \(n) 件)" }
     static let less = "たたむ"
@@ -591,6 +592,9 @@ private struct KanbanMarks: View {
             .font(.callout)
         } else {
             Label(KanbanText.running, systemImage: "circle.dotted").font(.callout).foregroundStyle(.green).lineLimit(1)
+        }
+        if item.ticket?.mergeWait == true {
+            Label(KanbanText.mergeWait, systemImage: "arrow.triangle.merge").font(.callout).foregroundStyle(.secondary).lineLimit(1).help(KanbanText.mergeWaitHelp)
         }
     }
 }
