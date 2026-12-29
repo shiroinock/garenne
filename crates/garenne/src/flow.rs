@@ -805,6 +805,12 @@ impl Flow {
         matches!(self.status, FlowStatus::Running { run } if self.sent.as_ref().is_some_and(|(n, _)| *n == run))
     }
 
+    /// 今の段が、エージェントの段か
+    pub fn agent_step(&self) -> bool {
+        let wf = crate::workflow::parse(&self.def).ok();
+        wf.is_some_and(|w| w.steps.iter().any(|s| s.id == self.at && matches!(s.kind, StepKind::Agent { .. })))
+    }
+
     /// 今の段が、関門かマージか
     pub fn gating(&self) -> bool {
         let wf = crate::workflow::parse(&self.def).ok();

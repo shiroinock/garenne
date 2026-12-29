@@ -8,7 +8,7 @@ use crate::process::{ExitWatch, proc_gone};
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 
@@ -527,6 +527,14 @@ impl Queue {
 
     pub fn count(&self) -> crate::screen::QueueCount {
         crate::screen::QueueCount { running: self.running.len() as u32, waiting: self.waiting.len() as u32 }
+    }
+
+    /// 待っているものと、動いているものを頼んだタスク
+    pub fn tasks(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+        (
+            self.waiting.iter().filter_map(|(j, _)| j.task.clone()).collect(),
+            self.running.iter().filter_map(|j| j.task.clone()).collect(),
+        )
     }
 
     /// 重いものの、動いている数と待っている数

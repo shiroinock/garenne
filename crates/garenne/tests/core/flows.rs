@@ -17,13 +17,18 @@ fn flow_task(l: &Launcher, script: &str) -> (String, String, PathBuf) {
 
 /// 実装のあとの段を指して、`flow_task` と同じ場を作る
 fn task_with(l: &Launcher, step: &str) -> (String, String, PathBuf) {
+    task_in(l, step, &[])
+}
+
+/// 同じく、環境 `env` を足してリードを立てる
+fn task_in(l: &Launcher, step: &str, env: &[(&str, &str)]) -> (String, String, PathBuf) {
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     std::fs::create_dir_all(dir.join("config/garenne/workflows")).unwrap();
     let head =
         "description = \"試し\"\n[[step]]\nid = \"impl\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n";
     std::fs::write(dir.join("config/garenne/workflows/mini.toml"), format!("{head}[[step]]\n{step}")).unwrap();
     let repo = repo_with_origin(&dir);
-    let id = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "流れ"])).trim().to_string();
+    let id = ok(&l.cli_with(None, &["task", "new", "--cwd", repo.to_str().unwrap(), "流れ"], env)).trim().to_string();
     let t = task_json(l, &id);
     (id, t["lead"].as_str().unwrap().into(), t["worktree"].as_str().unwrap().into())
 }
@@ -1559,6 +1564,57 @@ fn consent_to_merge_is_for_one_pr() {
     let f = wait_flow(&l, &id, |f| f["at"] == "merge" && f["status"]["state"] == "asking");
     assert!(f["status"]["reason"].as_str().unwrap().contains("merge queue"), "{f}");
     assert_eq!((lines(dir.join("merges")), &f["consents"]), (0, &serde_json::Value::Null));
+}
+
+/// 手を止めたリードが、何を待っているかを残す
+#[test]
+fn what_a_lead_waits_for_is_recorded() {
+    let l = Launcher::with_env(&[("GARENNE_WAITS_POLL_MS", "100")]);
+    let (id, lead, slot) = task_in(&l, PR_STEPS, &[("GARENNE_FAKE_IDLE", "1")]);
+    let dir = fake_github(&l, &slot);
+    commit(&slot, "a.txt");
+    git_in(&slot, &["push", "--quiet", "origin", "HEAD"]);
+    git_in(&slot, &["config", "--remove-section", &format!("url.{}", dir.join("origin.git").display())]);
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "plan", "題", "--task", &id]));
+    ok(&l.cli_as(Some(&lead), &["task", "pr", "link", "1", "7", "--task", &id]));
+    let lines = || -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(l.core.data().join("waits.jsonl")).unwrap_or_default();
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|v: &serde_json::Value| v["task"] == id).collect()
+    };
+    let last = |k: &str, want: serde_json::Value| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while lines().iter().rfind(|v| v["t"] == "waiting").map(|v| v[k].clone()) != Some(want.clone()) {
+            assert!(std::time::Instant::now() < deadline, "{k} が {want} にならない: {:?}\n{}", lines(), l.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let waits = |on| last("on", on);
+    waits(serde_json::json!(["ci"]));
+    // CI が通れば、GitHub がマージできるかを調べているあいだも、マージを待っている。まだマージできるとは書かない
+    let gh = std::fs::read_to_string(dir.join("gh")).unwrap();
+    std::fs::write(dir.join("gh"), gh.replace("CLEAN", "UNKNOWN")).unwrap();
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    waits(serde_json::json!(["merge"]));
+    assert!(lines().iter().all(|v| v["t"] != "ready"), "{:?}", lines());
+    std::fs::write(dir.join("gh"), gh).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while lines().iter().all(|v| v["t"] != "ready") {
+        assert!(std::time::Instant::now() < deadline, "マージできると書かない: {:?}", lines());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    waits(serde_json::json!(["merge"]));
+    let ready: Vec<_> = lines().into_iter().filter(|v| v["t"] == "ready").collect();
+    assert_eq!((ready.len(), &ready[0]["n"]), (1, &1.into()));
+    let q = ok(&l.cli_as(Some(&lead), &["ask", "どちら", "--choice", "a", "--choice", "b", "--background", "x"]));
+    waits(serde_json::json!(["merge", "human"]));
+    ok(&l.cli_as(Some(&lead), &["ask", "--withdraw", q.trim()]));
+    waits(serde_json::json!(["merge"]));
+    // 渡せるチケットが、同じリポジトリにあったか
+    let repo = task_json(&l, &id)["repo"].as_str().unwrap().to_string();
+    ok(&l.cli(&["ticket", "add", "次", "--cwd", &repo]));
+    last("next", "here".into());
+    assert!(ok(&l.cli(&["stats"])).contains("待っていたもの:マージ"));
 }
 
 /// PR を作っているあいだに、同じチケットの予定が足されても、題と本文を使った予定に結び付ける
