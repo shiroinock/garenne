@@ -1,0 +1,71 @@
+//! 任せる範囲の表への頼み:見せる・人が決めた表にする・変わったことを、窓口とリードに知らせる。
+
+use super::*;
+use crate::scope::{self, Change, Kind, Level, Scope, ScopeAct, ScopeView};
+
+async fn with_scope<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut Scope) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || f(&mut c.scope.lock().unwrap_or_else(|e| e.into_inner()))).await?
+}
+
+pub(super) async fn scope_op(core: &Arc<Core>, act: ScopeAct, from: Option<String>) -> Result<Response> {
+    let answer = |v: ScopeView| Response { ok: true, scope: Some(v), ..Default::default() };
+    match act {
+        ScopeAct::Show => with_scope(core, |s| Ok(s.view(scope::wanted()))).await.map(answer),
+        ScopeAct::Accept { mark } => {
+            access::scope_by_human(&caller(core, &from).await?)?;
+            let changes = with_scope(core, move |s| s.accept(scope::wanted()?, &mark)).await?;
+            tell_changes(core, &changes).await;
+            with_scope(core, |s| Ok(s.view(scope::wanted()))).await.map(answer)
+        }
+    }
+}
+
+/// 役に渡す文
+pub(super) async fn scope_text(core: &Arc<Core>) -> Result<String> {
+    let text = with_scope(core, |s| Ok(s.table().text())).await?;
+    Ok(format!(
+        "{text}\n「{}」のものは、人に聞くか、窓口に上げてから進める。どれに当たるか迷ったら、慎重なほうに合わせる。\
+         「{}」の範囲で大事なことを決めたら、`garenne decision add <要約> --body <わけ> --scope <表の名前>` で残す。\
+         表はあとで変わることがあり、いまのものは `garenne scope` で見る。",
+        Level::Ask.label(),
+        Level::Go.label()
+    ))
+}
+
+/// チケット `t` のリポジトリで、`kind` をどこまで任せるか
+pub(super) async fn scope_of(core: &Arc<Core>, kind: Kind, repo: &str) -> Result<Level> {
+    let dir = PathBuf::from(repo);
+    with_scope(core, move |s| {
+        let t = s.table();
+        // リポジトリごとの決まりが無ければ、どのリポジトリかを調べない
+        let own = (!t.repo.is_empty()).then(|| crate::github::origin(&dir).ok()).flatten();
+        Ok(t.level(kind, own.map(|o| format!("{}/{}", o.owner, o.repo)).as_deref()))
+    })
+    .await
+}
+
+/// 変わったことを、窓口と、動いているリードに知らせる(立てたときに渡した表は、古くなるので)
+async fn tell_changes(core: &Arc<Core>, changes: &[Change]) {
+    let lines: Vec<String> = changes.iter().map(|c| format!("- {}", c.line())).collect();
+    let body = format!(
+        "人が、任せる範囲の表を変えた。いまの表は `garenne scope` で見る。変わったところ:\n{}",
+        lines.join("\n")
+    );
+    let mut to: Vec<String> = holder_of(core, crate::session::Role::Desk).await.into_iter().collect();
+    for t in open_tasks(core).await.unwrap_or_default() {
+        to.extend(contact_lead(core, &t).await);
+    }
+    to.sort();
+    to.dedup();
+    for id in to {
+        if let Err(e) =
+            core_notify_as(core, crate::TASK_SENDER, id.clone(), crate::proto::Kind::Info, body.clone(), None).await
+        {
+            eprintln!("garenne: 任せる範囲が変わったことを {id} に知らせられない: {e:#}");
+        }
+    }
+}

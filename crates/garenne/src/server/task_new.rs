@@ -150,7 +150,7 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
     let mut env = env;
     env.insert(crate::task::TASK_ENV.into(), id.clone());
     // 頼んだ人のフォルダの PWD を持ち込まない(Start が作業フォルダに合わせる)
-    let prompt = lead_prompt(&rec);
+    let prompt = format!("{}\n{}\n", lead_prompt(&rec), scope_text(core).await?);
     let started = Box::pin(sessions_op(
         core,
         Op::Start {

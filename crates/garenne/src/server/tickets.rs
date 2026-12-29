@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::room::Event;
+use crate::scope::{Kind, Level};
 use crate::ticket::{
     Assignee, ByPr, Cause, ChangedFile, Held, LeadView, Leads, Move, OpenPr, Overlap, State, Ticket, TicketAct, Tickets,
 };
@@ -169,7 +170,12 @@ pub(super) async fn ticket_op(
     let merged = match &act {
         TicketAct::DoneByPr { id, pr } => {
             let (who, t) = (caller(core, &from).await?, get(core, id).await?);
+            let human = who.human();
+            let repo = t.repo.clone();
             with_tasks(core, move |ts| access::finish_by_pr(&who, &t, ts)).await?;
+            if !human && scope_of(core, Kind::DoneByPr, &repo).await? == Level::Ask {
+                bail!("任せる範囲の表で、PR を根拠に済みにするのは、必ず人に聞くことにしてある。人に頼む");
+            }
             Some(merged_pr(core, id, pr.clone()).await?)
         }
         _ => None,
@@ -483,6 +489,9 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
     })
     .await?;
     match t.state {
+        State::Todo if scope_of(core, Kind::StartTodo, &t.repo).await? == Level::Ask => {
+            access::ticket_by_human(who, said, "未着手のものを始める(任せる範囲の表で、必ず人に聞くことにしてある)")?
+        }
         State::Todo => {}
         State::Assigned => access::ticket_by_human(who, said, "担当を変える")?,
         State::Candidate => bail!("チケット {id} は候補。人が選ぶ(`garenne ticket pick`)まで渡せない"),
