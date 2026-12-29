@@ -123,6 +123,8 @@ struct Core {
     /// 表が変わったことを知らせるのを1つずつにする鍵(同じことを2度知らせないように)
     telling_scope: tokio::sync::Mutex<()>,
     usage: Mutex<crate::usage::Usage>,
+    /// 使用量の見込み。使用量を聞くたびに作り直す
+    paces: Mutex<Vec<crate::pace::UsagePace>>,
     subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
     wake: Wake,
@@ -290,6 +292,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         scope: Mutex::new(scope),
         telling_scope: Default::default(),
         usage: Mutex::new(usage),
+        paces: Default::default(),
         subagents: Mutex::new(subagents),
         wake: Default::default(),
         room_short: Default::default(),
