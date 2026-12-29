@@ -74,7 +74,7 @@ struct Board: Codable, Equatable, Sendable {
     /// チケットを書く先に選べるリポジトリ(最近使ったものから)
     var repos: [String]
     var routines: [RoutineCard]
-    /// 済んでいないもの(優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)
+    /// 済んでいないもの(未着手は人が並べた順、ほかは優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)
     var tickets: [TicketView]
 
     enum CodingKeys: String, CodingKey {
@@ -664,6 +664,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case ticketAdd(ScreenRequestTicketAdd)
     /// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
     case ticketPick(ScreenRequestTicketPick)
+    /// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)
+    case ticketOrder(ScreenRequestTicketOrder)
     /// チケットを取りやめる
     case ticketCancel(ScreenRequestTicketCancel)
     /// routine をオンにする。`config` は人が見て確かめた中身で、今の中身と違えば断る
@@ -699,6 +701,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "task_file": self = .taskFile(try ScreenRequestTaskFile(from: decoder))
         case "ticket_add": self = .ticketAdd(try ScreenRequestTicketAdd(from: decoder))
         case "ticket_pick": self = .ticketPick(try ScreenRequestTicketPick(from: decoder))
+        case "ticket_order": self = .ticketOrder(try ScreenRequestTicketOrder(from: decoder))
         case "ticket_cancel": self = .ticketCancel(try ScreenRequestTicketCancel(from: decoder))
         case "routine_on": self = .routineOn(try ScreenRequestRoutineOn(from: decoder))
         case "routine_off": self = .routineOff(try ScreenRequestRoutineOff(from: decoder))
@@ -753,6 +756,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .ticketPick(let v):
             try c.encode("ticket_pick", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .ticketOrder(let v):
+            try c.encode("ticket_order", forKey: TagKey("op"))
             try v.encode(to: encoder)
         case .ticketCancel(let v):
             try c.encode("ticket_cancel", forKey: TagKey("op"))
@@ -872,6 +878,11 @@ struct ScreenRequestTicketAdd: Codable, Equatable, Sendable {
 struct ScreenRequestTicketPick: Codable, Equatable, Sendable {
     var seen: TicketState
     var ticket: String
+}
+
+/// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)
+struct ScreenRequestTicketOrder: Codable, Equatable, Sendable {
+    var tickets: [String]
 }
 
 /// チケットを取りやめる

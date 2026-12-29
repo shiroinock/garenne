@@ -109,6 +109,8 @@ pub enum ScreenOp {
     },
     /// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
     TicketPick { ticket: String, seen: State },
+    /// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)
+    TicketOrder { tickets: Vec<String> },
     /// チケットを取りやめる
     TicketCancel { ticket: String, seen: State },
     /// routine をオンにする。`config` は人が見て確かめた中身で、今の中身と違えば断る
@@ -178,7 +180,7 @@ pub struct Reply {
 /// チケットと routine の一覧
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct Board {
-    /// 済んでいないもの(優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)
+    /// 済んでいないもの(未着手は人が並べた順、ほかは優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)
     pub tickets: Vec<TicketView>,
     pub routines: Vec<RoutineCard>,
     /// 終わったタスク(立てたのが新しいものから)

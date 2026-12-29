@@ -279,6 +279,9 @@ pub enum Op {
         question: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         background: Option<String>,
+        /// 答えが出るまで止まるもの(前の版の本体は、読まずに捨てる)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocks: Option<String>,
         choices: Vec<String>,
         /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
         #[serde(default, skip_serializing_if = "Option::is_none")]
