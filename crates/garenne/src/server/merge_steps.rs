@@ -5,9 +5,10 @@ use crate::flow::{Consent, FlowEvent, RunResult};
 use crate::gate::{Verdict, Waited};
 use crate::github;
 use crate::merge::{self, When};
+use crate::permit::{self, Facts, Judged, Permit};
 use crate::scope::{Kind, Level};
 use crate::task::{PrState, TaskRec};
-use crate::workflow::{Step, StepKind};
+use crate::workflow::StepKind;
 
 /// 頼んだマージが PR に映るのを、これだけ見る
 const LOOKS: u32 = 10;
@@ -26,6 +27,7 @@ enum Ready {
         url: String,
         /// 確かめたときの、PR の向き先
         base: String,
+        permit: Permit,
     },
     No(Looked),
     /// 人に聞く(許しが効くものと、わけ)
@@ -42,6 +44,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
         bail!("マージの段のすぐ前に、関門が無い");
     };
     // 関門と同じ確かめを、もう一度する(聞いて待つあいだに、head も方針も CI も変わりうる)
+    let waited_ci = waited.ci;
     let l = look(t, require, head, waited)?;
     if !matches!(l.verdict, Verdict::Pass | Verdict::Merged) {
         return Ok(Ready::No(l));
@@ -63,7 +66,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
         let why = "マージの順番待ち(merge queue)を使うリポジトリには、まだ対応していない。手でマージする".into();
         return Ok(Ready::No(Looked { verdict: Verdict::Stuck(why), ..l }));
     }
-    let (url, base, open_ci) = (l.url, l.base, l.open_ci);
+    let (url, base) = (l.url, l.base);
     // 前に頼んだものの返事を聞いていなければ、聞かずにマージする設定でも、頼み直す前に聞く
     let unknown = |(n, h): &&(u32, String)| h == head && !f.consented(Consent::Resend, &n.to_string());
     if let Some((sent, _)) = f.sent.as_ref().filter(unknown) {
@@ -73,72 +76,47 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
         return Ok(Ready::Ask(Consent::Resend, sent.to_string(), why));
     }
     let at = github::origin(Path::new(&t.worktree))?;
+    if let Some(permit) = Permit::human(f, head) {
+        return Ok(Ready::Go { at, url, base, permit });
+    }
     let set = merge::setting(&at)?.merge;
-    let level = if set == Some(When::Ask) { Level::Ask } else { level };
-    let held = t.open_holds().next().is_some();
-    if f.consented(Consent::Merge, head) {
-        return Ok(Ready::Go { at, url, base });
-    }
-    let mut passed = format!("関門を通った: {url}");
-    // ふつうのマージの条件から外れるものは、慎重なほうに合わせる
-    let odd = if level == Level::Ask { Vec::new() } else { unusual(t, f, &wf.steps[..i], &open_ci, head)? };
-    let level = if odd.is_empty() { level } else { level.max(other) };
-    if !odd.is_empty() {
-        passed.push_str(&format!("\nふつうのマージと違うところ:\n- {}", odd.join("\n- ")));
-    }
     // 任せてあるのは、ユーザーのリポジトリと、設定で名指ししたものだけ
-    let left = level != Level::Ask
-        && (set == Some(When::Auto) || github::login(Path::new(&t.worktree), &at)?.eq_ignore_ascii_case(&at.owner));
-    match level {
-        // 待つことが残っているあいだは、任せてあっても、窓口が決めていても、進めない
-        Level::Go if left && !held => Ok(Ready::Go { at, url, base }),
-        Level::Tell if left && !held && f.consented(Consent::DeskMerge, head) => Ok(Ready::Go { at, url, base }),
-        Level::Tell if left => {
-            Ok(Ready::Ask(Consent::DeskMerge, head.to_string(), format!("{passed}\n{}", findings(f))))
-        }
-        _ => Ok(Ready::Ask(Consent::Merge, head.to_string(), passed)),
+    let ours = || Ok::<_, anyhow::Error>(github::login(Path::new(&t.worktree), &at)?.eq_ignore_ascii_case(&at.owner));
+    let level = match set {
+        Some(When::Ask) => Level::Ask,
+        Some(When::Auto) => level,
+        None if level == Level::Ask || ours()? => level,
+        None => Level::Ask,
+    };
+    let seen = l.seen.context("PR の様子を読んでいない")?;
+    // 必須でない CI がまだ動いているだけなら、人に聞く前に、終わるのを少し待つ
+    if level != Level::Ask && !waited_ci && (seen.running > 0 || seen.checks.iter().any(|c| c.ok.is_none())) {
+        let verdict = Verdict::Wait("CI が全部終わるの".into());
+        return Ok(Ready::No(Looked { url, base, seen: None, verdict, head: l.head, queue: l.queue }));
     }
-}
-
-/// 任せる範囲の表の `merge`(CI が全部通り、直すと決めた重い指摘が残っていない)から外れるところ。人が段を「このまま進める」と
-/// 答えたのは、その段を済ませることだけへの許しなので、マージするかは別に決める。`steps` は、マージの段より前の段。`open_ci` は、
-/// まだ通っていない CI
-fn unusual(t: &TaskRec, f: &crate::flow::Flow, steps: &[Step], open_ci: &[String], head: &str) -> Result<Vec<String>> {
-    let mut out = Vec::new();
     let user = crate::policy::user_file();
-    let files = crate::review::change(Path::new(&t.worktree), head, crate::review::Since::Main, user.as_deref())?.files;
-    let files = files.iter().map(|f| f.to_string_lossy());
-    let guards = files.filter(|f| f.starts_with(".github/workflows/") || f == "docs/SECURITY.md");
-    out.extend(guards.map(|f| format!("守りに関わるファイルを変えている: {}", github::one_line(&f))));
-    if f.consented(Consent::NoCi, head) {
-        out.push("PR に CI が付いていない".into());
-    }
-    out.extend(open_ci.iter().map(|c| format!("必須でない CI が通っていない: {}", github::one_line(c))));
-    let sees_ci = |s: &Step| matches!(&s.kind, StepKind::Gate { require, .. } if require.iter().any(|r| r == "ci"));
-    if !steps.iter().any(sees_ci) {
-        out.push("関門が、CI を確かめる形になっていない".into());
-    }
-    for s in steps {
-        let mut runs = f.runs.iter().rev().filter(|r| r.step == s.id && r.head == head);
-        if runs.next().is_none_or(|r| r.result != Some(RunResult::Waived)) {
-            continue;
-        }
-        let name = s.label.as_deref().unwrap_or(&s.id);
-        // 進めると決めたときに、残っていたもの
-        let last = runs.find(|r| r.result != Some(RunResult::Waived));
-        match last.and_then(|r| r.review.as_ref()) {
-            Some(v) if v.accepted_important().next().is_some() => {
-                let left = v
-                    .accepted_important()
-                    .map(|(_, i)| format!("直していない重い指摘: {}", github::one_line(&i.summary)));
-                out.extend(left);
+    let change = crate::review::change(Path::new(&t.worktree), head, crate::review::Since::Main, user.as_deref());
+    // 分からなければ、人に聞くほうに倒れる
+    let files: Option<Vec<String>> =
+        change.ok().map(|c| c.files.iter().map(|f| f.to_string_lossy().into_owned()).collect());
+    let facts = Facts { head, pr: &seen, flow: f, steps: &wf.steps[..i], files: files.as_deref() };
+    let passed = format!("関門を通った: {url}");
+    let with = |odd: &[String]| match odd.is_empty() {
+        true => passed.clone(),
+        false => format!("{passed}\nふつうのマージと違うところ:\n- {}", odd.join("\n- ")),
+    };
+    Ok(match permit::judge(&facts, level, other) {
+        Judged::Human(odd) => Ready::Ask(Consent::Merge, head.to_string(), with(&odd)),
+        Judged::Left(l) => {
+            let (desk, why) = (l.asks_desk(), format!("{}\n{}", with(l.odd()), findings(f)));
+            match l.permit(f, t.open_holds().next().is_some()) {
+                Some(permit) => Ready::Go { at, url, base, permit },
+                None if desk => Ready::Ask(Consent::DeskMerge, head.to_string(), why),
+                // 待つことが残っているので、聞かずに進めることにしてあっても、人に聞く
+                None => Ready::Ask(Consent::Merge, head.to_string(), passed.clone()),
             }
-            // 確かめられなかったものを、人が飛ばすと決めた(落ちてはいない)
-            None if last.is_some_and(|r| r.verify.is_some() && r.result == Some(RunResult::Void)) => {}
-            _ => out.push(format!("{name}が通っていない(人が、このまま進めると決めた)")),
         }
-    }
-    Ok(out)
+    })
 }
 
 /// 窓口が決める前に見る、レビューの指摘の片付き方
@@ -156,7 +134,7 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
     let from = tokio::time::Instant::now();
     let mut errors = 0;
-    let (at, url, base) = loop {
+    let (at, url, base, permit) = loop {
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();
         let h = head.clone();
@@ -166,7 +144,7 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         let stack = |t: &TaskRec| t.prs.iter().map(|p| (p.n, p.on)).collect::<Vec<_>>();
         let seen = stack(&t);
         let wait = match blocking(move || ready(&t, &h, level, other, Waited { push: late, ci: late })).await {
-            Ok(Ready::Go { at, url, base }) => {
+            Ok(Ready::Go { at, url, base, permit }) => {
                 // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
                 // 分かる。確かめているあいだに待つことが付いていたら、書かずに確かめ直す(聞く側に回る)
                 let (id, h) = (s.t.id.clone(), head.clone());
@@ -183,7 +161,7 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
                     return Ok(true);
                 }
                 if t.flow.as_ref().is_some_and(|f| f.merging()) {
-                    break (at, url, base);
+                    break (at, url, base, permit);
                 }
                 continue;
             }
@@ -206,8 +184,8 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         waiting(s, n, wait).await?;
         tokio::time::sleep(gate_poll()).await;
     };
-    let (d, a, u, h) = (PathBuf::from(&s.t.worktree), at.clone(), url.clone(), head.clone());
-    let asked = blocking(move || github::merge(&d, &a, &u, &h)).await;
+    let (d, a, u) = (PathBuf::from(&s.t.worktree), at.clone(), url.clone());
+    let asked = blocking(move || github::merge(&d, &a, &u, &permit)).await;
     // 終了コードでなく、PR の様子で決める
     let mut why = asked.as_ref().err().map(|e| crate::visible(&format!("{e:#}"))).unwrap_or_default();
     for i in 0..LOOKS {

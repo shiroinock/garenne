@@ -1518,7 +1518,7 @@ fn a_pr_without_passing_ci_is_not_left_to_the_desk() {
                 ci("COMPLETED", "SUCCESS").replace(r#""isRequired":false"#, r#""isRequired":true"#),
                 ci("COMPLETED", "FAILURE").replace("nix", "lint")
             ),
-            "必須でない CI が通っていない: lint",
+            "CI が通っていない: lint",
         ),
     ] {
         let l = Launcher::with_env(FAST);

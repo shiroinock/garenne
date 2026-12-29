@@ -19,6 +19,7 @@ pub mod github;
 pub mod load;
 pub mod merge;
 pub mod page;
+pub mod permit;
 pub mod phone;
 pub mod policy;
 mod process;

@@ -202,8 +202,8 @@ pub(super) struct Looked {
     pub base: String,
     /// マージの順番待ち(merge queue)を使う
     pub queue: bool,
-    /// まだ通っていない CI(必須でないものも。関門は、必須の検査があれば、それだけを見て通す)
-    pub open_ci: Vec<String>,
+    /// 最後に読んだ PR の様子(PR が無ければ無し)
+    pub seen: Option<Seen>,
     pub verdict: Verdict,
 }
 
@@ -224,7 +224,7 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             Some(p) => (p.url.clone(), github::see(dir, &at, &p.url)?),
             None => {
                 let verdict = Verdict::Stuck(format!("ブランチ {branch} の PR が無い"));
-                return Ok(Looked { url: String::new(), head: None, base, queue: false, open_ci: Vec::new(), verdict });
+                return Ok(Looked { url: String::new(), head: None, base, queue: false, seen: None, verdict });
             }
         },
     };
@@ -246,8 +246,7 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             verdict = Verdict::Stuck(why);
         }
     }
-    let open_ci = last.checks.iter().filter(|c| c.ok != Some(true)).map(|c| c.name.clone()).collect();
-    Ok(Looked { url, head: Some(last.head), base, queue: last.queue, open_ci, verdict })
+    Ok(Looked { url, head: Some(last.head.clone()), base, queue: last.queue, seen: Some(last), verdict })
 }
 
 /// 取り直した既定ブランチの先端の方針で、流したものが足りているかと、人の承認が要るかを見る
