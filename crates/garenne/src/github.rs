@@ -277,15 +277,15 @@ pub enum Update {
     Asked,
     /// 向き先の新しい分は、もう入っている
     Already,
-    /// 向き先が既定ブランチでない(下の PR のブランチが消えると、GitHub が変える)
+    /// 向き先が、まだ行き着く先のブランチでない(下の PR のブランチが消えると、GitHub が変える)
     Base(String),
     /// やり直しても変わらないわけ
     Left(String),
 }
 
 /// PR のブランチを、向き先の新しい分で更新するよう頼む(GitHub がマージコミットを作る。ぶつかれば何も変えない)。自分の
-/// リポジトリのものだけ。あとで頼み直せば済むかもしれない失敗は Err
-pub fn update_branch(dir: &Path, url: &str) -> Result<Update> {
+/// リポジトリのものだけ。`last` は、既定ブランチのほかに行き着く先としてよいブランチ(タスクを分けた元)。あとで頼み直せば済むかもしれない失敗は Err
+pub fn update_branch(dir: &Path, url: &str, last: &str) -> Result<Update> {
     let at = origin(dir)?;
     let n = number(&at, url)?;
     if !login(dir, &at)?.eq_ignore_ascii_case(&at.owner) {
@@ -296,7 +296,7 @@ pub fn update_branch(dir: &Path, url: &str) -> Result<Update> {
     let pr: serde_json::Value = serde_json::from_str(&pr).context("gh の答えが読めない")?;
     let word = |v: &serde_json::Value| v.as_str().map(str::to_string).context("gh の答えに、向き先か head が無い");
     let base = word(&pr["base"]["ref"])?;
-    if Some(base.as_str()) != pr["base"]["repo"]["default_branch"].as_str() {
+    if base != last && Some(base.as_str()) != pr["base"]["repo"]["default_branch"].as_str() {
         return Ok(Update::Base(one_line(&base)));
     }
     // 見た head から動いていたら、GitHub が断る

@@ -990,7 +990,8 @@ impl TaskRec {
             .or_else(|| left().find(|p| of.is_none() || p.ticket.is_none()))
     }
 
-    /// `p` を積んだ、下の PR(すぐ下から順に)。置き換えたものは置き換えた先、取りやめたものはその下を見る
+    /// `p` を積んだ、下の PR(すぐ下から順に)。置き換えたものは置き換えた先を見る。取りやめたものは、
+    /// PR を作っていなければ飛ばす(作ってあれば、その変更が上のブランチに残っているかもしれないので、入れる)
     pub fn lowers(&self, p: &PlannedPr) -> Vec<&PlannedPr> {
         let (mut out, mut at) = (Vec::new(), p.on);
         // 記録がおかしくても回り続けないように、数で切る
@@ -999,7 +1000,7 @@ impl TaskRec {
             let next = self.prs.iter().find(|r| r.replaces == Some(q.n)).map(|r| r.n);
             at = match q.state {
                 PrState::Superseded => next.or(q.on),
-                PrState::Cancelled => q.on,
+                PrState::Cancelled if q.url.is_none() => q.on,
                 _ => {
                     out.push(q);
                     q.on
@@ -1356,6 +1357,10 @@ mod tests {
         ];
         let below = |i: usize| t.lowers(&t.prs[i]).iter().map(|p| p.n).collect::<Vec<_>>();
         assert_eq!((below(3), below(2), below(4)), (vec![3, 5], vec![5], vec![]));
+        // PR を作ってから取りやめたものは残る
+        let mut made = t.clone();
+        made.prs[1].url = Some("u".into());
+        assert_eq!(made.lowers(&made.prs[2]).iter().map(|p| p.n).collect::<Vec<_>>(), [2, 5]);
     }
 
     #[test]

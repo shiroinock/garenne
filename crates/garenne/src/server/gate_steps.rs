@@ -91,12 +91,24 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     }
     // 既定ブランチ向きに出すので、下の PR が残っていると、その変更まで一緒にマージされる
     let mine = match &have {
-        Some(h) => t.prs.iter().find(|p| p.url.as_ref() == Some(&h.url)),
+        // まだ結び付けていないものは、このあと次の予定に結び付く
+        Some(h) => t.prs.iter().find(|p| p.url.as_ref() == Some(&h.url)).or_else(|| t.next_pr()),
         None => t.next_pr(),
     };
     if let Some(p) = mine
         && let Some(q) = t.lowers(p).into_iter().find(|q| q.state != PrState::Merged)
     {
+        if q.state == PrState::Cancelled {
+            bail!(
+                "PR {}「{}」を積んだ PR {}「{}」は、マージせずに取りやめた。その変更がこのブランチに残っていないのを確かめ、予定を `--on` 無しで足し直してから(元の予定は `garenne task pr drop {} --task {}`)やり直す",
+                p.n,
+                p.title,
+                q.n,
+                q.title,
+                p.n,
+                t.id
+            );
+        }
         bail!(
             "PR {}「{}」は PR {}「{}」の上に積んであり、下がまだマージされていない。下がマージされてから(`garenne task refresh {}` で見直せる)やり直す",
             p.n,

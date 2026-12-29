@@ -215,7 +215,8 @@ async fn take_in_lower(
             if was.as_deref() == Some("told") || matches!(ends.get(url), Some(Err(_))) {
                 continue;
             }
-            let lowers = t.lowers(p);
+            let mut lowers = t.lowers(p);
+            lowers.retain(|q| q.state != PrState::Cancelled);
             let merged = |q: &&PlannedPr| {
                 let seen = q.url.as_ref().and_then(|u| ends.get(u));
                 q.state == PrState::Merged || matches!(seen, Some(Err(PrState::Merged)))
@@ -223,16 +224,26 @@ async fn take_in_lower(
             let Some(lower) = lowers.first().filter(|_| lowers.iter().all(merged)) else { continue };
             // 伝える相手がいなければ、いるようになってから頼む
             let Some(lead) = contact_lead(core, &t).await else { continue };
-            // ワークフローが進めているあいだに head が動くと、段がやり直しになるので、終わるのを待つ
-            if t.flow.as_ref().is_some_and(|f| f.active() && f.pr.as_ref().is_none_or(|u| u == url)) {
+            // ワークフローが進めているあいだに head が動くと、段がやり直しになるので、終わるのを待つ。まだ PR の無いワークフローは、
+            // どれを出すか分からないので、動いているあいだだけ待つ(止まって聞いているのは、下のマージを待っているのかも
+            // しれない)。ほかの PR を見ているあいだに始まったかもしれないので、読み直す
+            let Ok(fresh) = open_task(core, &t.id).await else { continue };
+            let held = |f: &crate::flow::Flow| match &f.pr {
+                Some(u) => u == url,
+                None => !matches!(f.status, FlowStatus::Asking { .. }),
+            };
+            if fresh.flow.as_ref().is_some_and(|f| f.active() && held(f)) {
                 continue;
             }
-            let (dir, u) = (PathBuf::from(&t.worktree), url.clone());
+            let (dir, u, last) = (PathBuf::from(&t.worktree), url.clone(), t.base.clone());
             let asked = match was.as_deref() {
                 // 頼んだあと、知らせる前に止まった
                 Some("asked") => Ok(Update::Asked),
-                _ => tokio::task::spawn_blocking(move || crate::github::update_branch(&dir, &u)).await?,
+                _ => tokio::task::spawn_blocking(move || crate::github::update_branch(&dir, &u, &last)).await?,
             };
+            if asked.is_ok() {
+                failed.remove(url);
+            }
             let (mark, end) = match asked {
                 Ok(Update::Asked) => {
                     if was.as_deref() != Some("asked") {
@@ -243,13 +254,14 @@ async fn take_in_lower(
                 }
                 Ok(Update::Already) => ("told", "向き先の新しい分は、もう入っている".into()),
                 Ok(Update::Left(why)) => ("told", format!("本体からは取り込めない:{why}。自分で取り込む")),
-                // 既定ブランチになるまで待つ。そのことは1度だけ知らせる
+                // 行き着く先のブランチになるまで待つ。そのことは1度だけ知らせる
                 Ok(Update::Base(_)) if was.as_deref() == Some("base") => continue,
                 Ok(Update::Base(b)) => (
                     "base",
                     format!(
                         "向き先がまだ {b} なので、取り込みを待っている。下のブランチが消えれば GitHub が変える。消さないなら \
-                         `gh pr edit --base` で既定ブランチにする"
+                         `gh pr edit --base {}` で変える",
+                        t.base
                     ),
                 ),
                 Err(e) => {
