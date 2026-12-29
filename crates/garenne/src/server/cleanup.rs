@@ -193,12 +193,20 @@ pub(super) async fn clean_task(
         let other = move |t: &crate::task::Tasks, s: &String| t.held(s).iter().any(|o| o.id != me);
         with_tasks(core, move |t| Ok(ids.into_iter().filter(|s| other(t, s)).collect())).await?
     };
-    // 止めずに枠を消すので、書いている途中なら片付けない(頼んだ本人は、答えを待っているので書いていない。裏の副エージェントは、
-    // 本人のものでも書きうる)
+    // 止めずに枠を消すので、書いている途中なら片付けない。裏の副エージェントは、答え終わって待っているだけのものは数えない。
+    // 頼んだ本人は、答えを待っていて書いていないし、副エージェントがどちらのタスクのものかも知っているので、任せる
     let writing = async || {
-        for s in &spared {
-            let subs = !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(s).is_empty();
-            if subs || (from.as_ref() != Some(s) && session_busy(core, s).await) {
+        for s in spared.iter().filter(|s| from.as_ref() != Some(*s)) {
+            let s2 = s.clone();
+            let rec = with_sessions(core, move |t, _| Ok(t.get(&s2).cloned())).await;
+            // 止まったセッションの副エージェントは、記録に残っていても動いていない
+            if let Ok(Some(r)) = &rec
+                && (r.stopped || matches!(agent_running(core, r).await, Ok(false)))
+            {
+                continue;
+            }
+            let subs = core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(s).iter().any(|a| !a.waiting);
+            if subs || session_busy(core, s).await {
                 return true;
             }
         }
