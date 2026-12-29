@@ -451,8 +451,7 @@ impl Queue {
                 Weight::Light => light.then_some(false),
                 Weight::Heavy if alone || held => None,
                 Weight::Heavy if j.alone => {
-                    // 並べたものが長引いて重い枠も使っているあいだも、後ろを始めない
-                    held = count(&|r| r.weight == Weight::Heavy && !r.aside) < limits.heavy;
+                    held = self.alone_is_next(limits);
                     (count(&|r| r.weight == Weight::Heavy) == 0).then_some(false)
                 }
                 // 並べた短いものが残っているうちは、次の重いものを始めるのも、並べることになる
@@ -464,6 +463,12 @@ impl Queue {
             }
         }
         None
+    }
+
+    /// 待っている中で先頭の重いものが、ほかと並べないものなら、その番が来ているか(並べたものが長引いて重い枠も使っている
+    /// あいだも、来ているとみなす)
+    fn alone_is_next(&self, limits: Limits) -> bool {
+        self.running.iter().filter(|r| r.weight == Weight::Heavy && !r.aside).count() < limits.heavy
     }
 
     /// ほかの重いものと並べないものが、動いているか
@@ -621,7 +626,7 @@ impl Queue {
                 {
                     let at = v.iter().map(|l| l.unwrap_or(u64::MAX)).max().filter(|ms| *ms < u64::MAX);
                     v.fill(at.zip(self.usual(j)).map(|(a, u)| a + u));
-                    behind_alone = true;
+                    behind_alone |= self.alone_is_next(limits);
                     return show(j, at);
                 }
                 let lane = lanes.get_mut(&(j.weight == Weight::Heavy)).and_then(|v| {
@@ -1126,7 +1131,11 @@ mod tests {
         learn(&mut q, "s2", &[5000; 3], 0);
         assert!(q.start_ready(Limits { short: 2, ..some }, || true).is_empty());
         learn(&mut q, "m", &[90_000; 3], 0);
-        assert!(q.view(some, None).waiting[1].eta_ms.is_some_and(|ms| ms >= 90_000));
+        let eta = |q: &Queue| q.view(some, None).waiting.iter().find(|j| j.job.cmd == "s2").unwrap().eta_ms;
+        assert!(eta(&q).is_some_and(|ms| ms >= 90_000));
+        // 先の重いものが動いているあいだは、並べないものの後ろでも並べられるので、見込みを出さない
+        q.running[0].aside = false;
+        assert_eq!(eta(&q), None);
         let s = q.running[0].id;
         q.finish(s);
         assert_eq!(names(&q.start_ready(some, || true)), ["m"]);
