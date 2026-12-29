@@ -202,7 +202,14 @@ mod tests {
         apply(
             &mut f,
             1,
-            FlowEvent::Started { name: "x".into(), def: "".into(), first: "impl".into(), ticket: None, named: false },
+            FlowEvent::Started {
+                name: "x".into(),
+                def: "".into(),
+                first: "impl".into(),
+                ticket: None,
+                named: false,
+                work: None,
+            },
         );
         for (i, (step, head, result)) in results.iter().enumerate() {
             f.as_mut().unwrap().at = step.to_string();

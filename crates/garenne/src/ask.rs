@@ -4,6 +4,7 @@
 //! 種類が違っても、同じ形(聞くこと・背景・選べること)で見せ、`garenne answer` で同じように答える。答えは、続きの
 //! 出来事と1行で一緒にタスクの記録に残す。
 
+use crate::ask_words as words;
 use crate::flow::FlowStatus;
 use crate::task::{PrState, TaskRec};
 use schemars::JsonSchema;
@@ -43,6 +44,10 @@ pub struct Ask {
     /// リードも答えられる
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stuck: bool,
+    /// リードが文を書いたか(知らせの文を決めるのに使うだけで、外には出さない)
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub worded: bool,
 }
 
 impl Ask {
@@ -101,6 +106,19 @@ pub struct AnswerTold {
 pub fn human_decides(ask: &str, choice: &str) -> String {
     format!(
         "これは人が決める。人に言われたのなら、`garenne answer {ask} {choice} --human \"<人に言われたこと>\"` で答える(人は、garenne の画面の「人を待っている」からも答えられる)"
+    )
+}
+
+/// 人への質問の文の、書き方
+pub fn how_to_word(ask: &str) -> String {
+    format!(
+        "`garenne task word {ask} \"<題>\" \"<短い説明>\"`。相手は、このチケットを覚えていない。\n\
+         - 題:何を決めてほしいか。それだけ読んでも、何のことかが分かるように書く。\n\
+         - 説明:はじめに、この仕事で人にとって何が変わるのかを、人の目に見える言葉で1文。続けて、何が大丈夫で、何がまだかと、そのわけ。\n\
+         - チケットと PR の題・段の名前・ID・ファイル名・内輪の言葉は使わない。確かめていないことを、大丈夫と書かない。\n\
+         - 例:題「看板のカードの並べ替えを、見た目を確かめないまま仕上げてよいですか?」、説明「看板のカードを引っ張って\
+         並べ替えられるようにしました。動きは大丈夫でしたが、見た目だけ確かめられていません(画面の写真を撮れなかったため)。」\n\
+         通ったもの・確かめられなかったものの一覧と、選択肢の意味は、本体がその下に出す(変えられない)。"
     )
 }
 
@@ -200,6 +218,8 @@ const STALLS: u32 = 3;
 
 /// リードが片付けるので人に出していないときの、待っているもの
 pub const LEAD: &str = "リードの対応";
+/// 人に出す前に、リードが文を書くのを待っているときの、待っているもの
+pub const WORDS: &str = "リードが質問の文を書くの";
 
 /// まだ人に出していないことと、待っているもの
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +250,17 @@ impl TaskRec {
         .then(|| LEAD.into())
     }
 
+    /// ワークフロー `f` で進めている作業の題
+    pub fn work_name(&self, f: &crate::flow::Flow) -> String {
+        let plan = self.prs.iter().rev().find(|p| p.ticket.is_some() && p.ticket == f.ticket);
+        f.work.clone().or(plan.map(|p| p.title.clone())).unwrap_or_else(|| self.title.clone())
+    }
+
+    /// 聞いていること `ask` の文を、リードか窓口が書いてあるか
+    pub fn is_worded(&self, ask: &str) -> bool {
+        self.worded.iter().any(|w| w.ask == ask)
+    }
+
     /// 聞いていること `ask` が、片付けで消える変更のことなら、その変更
     fn left_asked(&self, ask: &str) -> Option<&crate::task::Left> {
         self.left.as_ref().filter(|l| ask == left_id(&self.id, l.asked))
@@ -247,6 +278,11 @@ impl TaskRec {
 
     /// 答えを待っていること(まだ人に出していないものも入れる)
     pub fn asks(&self) -> Vec<Ask> {
+        self.asks_with(&|_| None)
+    }
+
+    /// 同じく、証拠の画像を `show` の返す場所で並べる
+    pub fn asks_with(&self, show: words::Show) -> Vec<Ask> {
         if self.closed {
             return Vec::new();
         }
@@ -263,12 +299,13 @@ impl TaskRec {
             direct: false,
             desk: false,
             stuck: false,
+            worded: false,
         };
         let mut out = Vec::new();
         for p in self.prs.iter().filter(|p| p.state == PrState::Closed) {
             let a = ask(
                 pr_id(&self.id, p.n),
-                format!("PR {}「{}」が、マージされずに閉じた。どうするか", p.n, p.title),
+                format!("PR{}が、マージされないまま閉じられました。別の PR を出しますか?", words::work(&p.title)),
                 p.url.clone(),
                 vec![
                     choice("replace", "別の PR で置き換える", Some("置き換え先の PR の題")),
@@ -280,56 +317,39 @@ impl TaskRec {
         if let Some(f) = &self.flow
             && let FlowStatus::Asking { reason, limit, consent, .. } = &f.status
         {
-            let hint = f.log_hint(&self.id);
+            let mut w = words::stopped(self, f, reason, *limit, show);
             let mut a = ask(
                 flow_id(&self.id, f.asked),
-                format!("ワークフロー {} が、段 {} で止まった。どうするか", f.name, f.at),
-                Some(if hint.is_empty() { reason.clone() } else { format!("{reason}\n{hint}") }),
-                vec![
-                    choice("retry", "この段からやり直す(直したものは、先にコミットしておく)", None),
-                    choice("stop", "ワークフローをやめる", None),
-                ],
+                w.question,
+                None,
+                vec![choice("retry", &w.retry, None), choice("stop", "ここでやめる(作ったものは取っておく)", None)],
             );
             a.ticket = f.ticket.clone();
             // 動かして確かめる段は、流せなかっただけのときも、確かめずに進められる
             let verifying = f.verifying();
             // 関門は、済んだことにはできない(まだ見ていない、方針の承認まで飛ばすことになるので)
             if (*limit || verifying) && !f.gating() {
-                let what = if verifying { "確かめずに進める" } else { "このまま進める" };
-                let label = format!("{what}(今の commit で、この段を済んだことにする)");
-                a.choices.insert(1, choice(PROCEED, &label, None));
-            }
-            if let (Some(b), Some(note)) = (a.background.as_mut(), &f.raised) {
-                b.push_str(&opinion(note));
+                a.choices.insert(1, choice(PROCEED, &w.proceed, None));
             }
             // 上限まで落ちたものを続けるかは、人が決める(エージェントが自分で上限を延ばさないように)
             a.human = *limit;
             if let Some(c) = consent {
                 use crate::flow::Consent;
-                let (question, label) = match c {
-                    Consent::Push => (
-                        "自分のものでないリポジトリに push して、PR を出してよいか",
-                        "出してよい(このリポジトリだけ、このワークフローのあいだ)",
-                    ),
-                    Consent::NoCi => ("PR に CI が付いていない。関門を通してよいか", "通してよい(今の commit だけ)"),
-                    Consent::Merge => ("マージしてよいか", "マージする(今の commit だけ)"),
-                    Consent::Resend => (
-                        "マージを、もう一度頼んでよいか",
-                        "もう一度頼む(GitHub で、まだマージされていないのを見てから)",
-                    ),
-                    Consent::Policy if f.before_merge() => (
-                        "この変更を承認して、マージしてよいか(方針が、人の承認を求めている)",
-                        "承認してマージする(今の commit だけ)",
-                    ),
-                    Consent::Policy => {
-                        ("この変更を承認するか(方針が、人の承認を求めている)", "承認する(今の commit だけ)")
+                let (question, label, body) = words::consent(self, f, *c, reason);
+                (a.question, w.body, w.detail) = (question, body, String::new());
+                if let Some(r) = f.runs.last().filter(|_| *c != Consent::Push) {
+                    w.detail = format!("- commit: {}\n", r.head);
+                }
+                for k in &mut a.choices {
+                    k.label = match k.key.as_str() {
+                        "retry" if *c == Consent::Resend => "いまの様子を、もう一度確かめる",
+                        "retry" => "もう一度、確かめる",
+                        "stop" if *c == Consent::Resend => "やめる(頼んだ分は取り消されない)",
+                        "stop" if *c == Consent::Merge => "マージせずに、ここでやめる(作ったものは取っておく)",
+                        _ => continue,
                     }
-                };
-                a.question = question.into();
-                a.background = Some(match f.runs.last().filter(|_| *c != Consent::Push) {
-                    Some(r) => format!("{reason}\ncommit: {}", r.head),
-                    None => reason.clone(),
-                });
+                    .into();
+                }
                 a.choices.retain(|c| c.key != PROCEED);
                 a.choices.insert(0, choice(ALLOW, label, None));
                 a.direct = *c == Consent::Policy;
@@ -353,12 +373,20 @@ impl TaskRec {
                             Some(format!("\n{}{}:\n{}", h.why, old.unwrap_or_default(), d.note.as_ref()?))
                         })
                         .collect();
-                    if let Some(b) = a.background.as_mut().filter(|_| !list.is_empty()) {
-                        b.push_str(&format!("\n\n確かめたこと{list}"));
+                    if !list.is_empty() {
+                        w.body.push_str(&format!("\n\n待つあいだに確かめたこと{list}"));
                     }
                 }
                 a.human = a.direct || a.desk;
             }
+            w.body = crate::flow::cut(w.body);
+            if let Some(note) = &f.raised {
+                w.body.push_str(&opinion(note));
+            }
+            if !w.detail.is_empty() {
+                w.body.push_str(&format!("\n\n詳しく:\n{}", crate::flow::cut(w.detail).trim_end()));
+            }
+            a.background = Some(w.body);
             out.push(a);
         }
         if let Some(l) = &self.left
@@ -368,7 +396,10 @@ impl TaskRec {
         {
             out.push(ask(
                 left_id(&self.id, l.asked),
-                "片付けると、マージされていない変更が消える。捨ててよいか".into(),
+                format!(
+                    "{}を片付けると、まだマージしていない変更が消えます。捨ててよいですか?",
+                    words::work(&self.title)
+                ),
                 Some(format!(
                     "枠 {}\n- {}{}",
                     self.worktree,
@@ -376,10 +407,19 @@ impl TaskRec {
                     l.raised.as_deref().map(opinion).unwrap_or_default()
                 )),
                 vec![
-                    choice(DISCARD, "捨ててよい(片付けは、タスクのセッションの手が空いたときに本体がする)", None),
-                    choice("keep", "残す(変わるまで聞き直さず、片付けもしない)", None),
+                    choice(DISCARD, "捨てて片付ける(消えたものは戻せない)", None),
+                    choice("keep", "残しておく(片付けない)", None),
                 ],
             ));
+        }
+        // リードが書いた文は、題と本文の頭に出す。本体の事実は、いつもそのすぐ下に出す
+        for a in &mut out {
+            if let Some(w) = self.worded.iter().find(|w| w.ask == a.id) {
+                (a.question, a.worded) = (w.question.clone(), true);
+                a.background = Some(
+                    [Some(w.body.clone()), a.background.take()].into_iter().flatten().collect::<Vec<_>>().join("\n\n"),
+                );
+            }
         }
         out
     }
@@ -405,8 +445,8 @@ impl Ask {
         }
     }
 
-    /// リードや窓口に送る知らせの文
-    pub fn notice(&self) -> String {
+    /// リードや窓口に送る知らせの文。`words` なら(人に出すところなら)、質問の文を先に書くよう頼む
+    pub fn notice(&self, words: bool) -> String {
         let mut s = format!(
             "タスク {}「{}」:{}",
             self.task.as_deref().unwrap_or("-"),
@@ -431,6 +471,12 @@ impl Ask {
         }
         if self.desk {
             s.push_str("\n人の言葉を伝えて許せるのは、窓口だけ。リードなら、窓口に知らせて待つ。");
+        }
+        if words && !self.worded {
+            s.push_str(&format!(
+                "\n【先にすること】人に出す前に、2分のうちに、質問の文を書く:{}",
+                how_to_word(&self.id)
+            ));
         }
         s.push_str("\n答え方:");
         for c in &self.choices {

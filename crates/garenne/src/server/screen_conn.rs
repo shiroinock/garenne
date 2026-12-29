@@ -173,9 +173,15 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Monitor => Ask::Monitor,
             ScreenOp::Task { task } => Ask::Task(task),
             ScreenOp::TaskFile { task, blob, name } => Ask::TaskFile { task, blob, name },
-            ScreenOp::TicketAdd { title, body, repo, priority } => {
-                Ask::Ticket(TicketAct::Add { title, body, cwd: repo, priority, after: Vec::new(), said: None })
-            }
+            ScreenOp::TicketAdd { title, body, repo, priority } => Ask::Ticket(TicketAct::Add {
+                title,
+                body,
+                change: None,
+                cwd: repo,
+                priority,
+                after: Vec::new(),
+                said: None,
+            }),
             ScreenOp::TicketPick { ticket, seen } => {
                 Ask::Ticket(TicketAct::Pick { id: ticket, said: None, seen: Some(seen) })
             }

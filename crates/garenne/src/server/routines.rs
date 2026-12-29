@@ -278,6 +278,7 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
         id: String::new(),
         title: c.title.clone(),
         body: Some(body),
+        change: None,
         repo: repo_of(c).await?,
         priority: Default::default(),
         after: Vec::new(),

@@ -80,6 +80,7 @@ impl Question {
             direct: false,
             desk: false,
             stuck: false,
+            worded: false,
         }
     }
 

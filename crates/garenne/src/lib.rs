@@ -7,6 +7,7 @@
 mod access;
 pub mod adapter;
 pub mod ask;
+pub mod ask_words;
 pub mod auth;
 pub mod blob;
 pub mod client;
