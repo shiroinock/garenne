@@ -766,8 +766,10 @@ extension SelfTest {
         }
         /// 1コマの長さ
         private var period = 1.0 / 60
-        /// 落ちたコマの数
-        var late: Int { zip(times.dropFirst(), times).reduce(0) { $0 + max(0, Int((($1.0 - $1.1) / period).rounded()) - 1) } }
+        /// その時刻から後ろで落ちたコマの数
+        func late(_ from: CFTimeInterval) -> Int {
+            zip(times.dropFirst(), times).filter { $0.0 > from }.reduce(0) { $0 + max(0, Int((($1.0 - $1.1) / period).rounded()) - 1) }
+        }
         /// その時刻から後ろで始まり、`to` より前に始まった、いちばん長いコマの間(ミリ秒)
         func longest(_ from: CFTimeInterval, _ to: CFTimeInterval) -> Int {
             Int((zip(times.dropFirst(), times).filter { $0.0 > from && $0.1 < to }.map { $0 - $1 }.max() ?? 0) * 1000)
