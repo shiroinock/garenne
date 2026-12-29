@@ -386,13 +386,14 @@ pub fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], other_t
     Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone() }
 }
 
-/// 実際に実装した側:`since`(ワークフローを始めたとき)より後に立てたか、まだ止まっていない実装の役のうち、いちばん新しい
-/// もの。いなければ、自分で進めたリード。`all` は、タスクの中のセッション
-pub fn implementer(all: &[&SessionRec], lead: Option<&str>, since: u64) -> Option<Agent> {
-    let implements =
-        |s: &&&SessionRec| s.role.or(s.last_role) == Some(Role::Implement) && (s.started_ms >= since || !s.stopped);
-    let made = all.iter().filter(implements).max_by_key(|s| s.started_ms);
-    made.or_else(|| all.iter().find(|s| Some(s.id.as_str()) == lead)).map(|s| s.agent)
+/// 実際に実装した側:`since`(ワークフローを始めたとき)より後に立てたか、仕事を受けたか上げた実装の役のうち、いちばん
+/// あとのもの。前の回から待っているだけのものは数えない。いなければ、自分で進めたリード。`all` は、タスクの中のセッションと、
+/// 最後に仕事を受けたか上げた時刻
+pub fn implementer(all: &[(SessionRec, u64)], lead: Option<&str>, since: u64) -> Option<Agent> {
+    let last = |(s, worked): &(SessionRec, u64)| s.started_ms.max(*worked);
+    let implements = |x: &&(SessionRec, u64)| x.0.role.or(x.0.last_role) == Some(Role::Implement) && last(x) >= since;
+    let made = all.iter().filter(implements).max_by_key(|x| last(x));
+    made.or_else(|| all.iter().find(|x| Some(x.0.id.as_str()) == lead)).map(|x| x.0.agent)
 }
 
 impl Reviewer {
@@ -603,22 +604,26 @@ mod tests {
 
     #[test]
     fn the_implementer_is_the_session_that_did_it() {
-        let rec = |id: &str, agent: &str, role: &str, started_ms: u64, stopped: bool| -> SessionRec {
-            serde_json::from_value(serde_json::json!({
-                "id": id, "agent": agent, "role": role, "pty": "p", "pty_sock": "/s", "cwd": "/",
-                "started_ms": started_ms, "stopped": stopped,
-            }))
-            .unwrap()
+        let rec = |id: &str, agent: &str, role: &str, started_ms: u64, worked: u64| -> (SessionRec, u64) {
+            let s = serde_json::json!({
+                "id": id, "agent": agent, "role": role, "pty": "p", "pty_sock": "/s", "cwd": "/", "started_ms": started_ms,
+            });
+            (serde_json::from_value(s).unwrap(), worked)
         };
-        let lead = rec("l", "claude", "lead", 1, false);
-        let old = rec("o", "codex", "implement", 2, true);
-        let new = rec("n", "codex", "implement", 20, true);
-        let newer = rec("m", "claude", "implement", 30, false);
-        let of = |all: &[&SessionRec]| implementer(all, Some("l"), 10);
-        // 実装の役がいなければ、リードが自分で進めた。前のワークフローで終わったものは数えない
+        let lead = rec("l", "claude", "lead", 1, 0);
+        // 前の回に実装して、待っているだけ
+        let idle = rec("o", "codex", "implement", 2, 5);
+        let reused = rec("o", "codex", "implement", 2, 15);
+        let new = rec("n", "codex", "implement", 20, 0);
+        let newer = rec("m", "claude", "implement", 30, 0);
+        let of = |all: &[&(SessionRec, u64)]| {
+            implementer(&all.iter().map(|x| (*x).clone()).collect::<Vec<_>>(), Some("l"), 10)
+        };
         assert_eq!(of(&[&lead]), Some(Agent::Claude));
-        assert_eq!(of(&[&lead, &old]), Some(Agent::Claude));
-        assert_eq!(of(&[&lead, &old, &new]), Some(Agent::Codex));
+        assert_eq!(of(&[&lead, &idle]), Some(Agent::Claude));
+        // 前からいても、この回に仕事を受ければ、実装した側
+        assert_eq!(of(&[&lead, &reused]), Some(Agent::Codex));
+        assert_eq!(of(&[&lead, &idle, &new]), Some(Agent::Codex));
         assert_eq!(of(&[&newer, &lead, &new]), Some(Agent::Claude));
         assert_eq!(of(&[]), None);
     }

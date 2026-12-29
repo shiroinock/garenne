@@ -373,11 +373,15 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
     let (ids, lead) = (t.sessions.clone(), t.lead.clone());
     let since = f.runs.first().map_or(0, |r| r.started_ms);
-    let made = with_sessions(s.core, move |all, _| {
-        let mine: Vec<_> = ids.iter().filter_map(|id| all.get(id)).collect();
-        Ok(crate::review::implementer(&mine, lead.as_deref(), since))
+    let mine: Vec<_> =
+        with_sessions(s.core, move |all, _| Ok(ids.iter().filter_map(|id| all.get(id).cloned()).collect())).await?;
+    let core = s.core.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        let mut store = core.lock();
+        let worked = mine.into_iter().map(|r| store.worked_ms(&r.id).map(|ms| (r, ms))).collect::<Result<Vec<_>>>()?;
+        Ok::<_, anyhow::Error>(crate::review::implementer(&worked, lead.as_deref(), since))
     })
-    .await?;
+    .await??;
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
         let got = prepare_review(&data, &t, &f, &purpose, step, made, &h, &at);
