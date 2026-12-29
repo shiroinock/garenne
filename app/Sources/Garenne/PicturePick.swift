@@ -28,10 +28,12 @@ final class PicturePick: ObservableObject {
     @Published private(set) var items: [Item] = []
     /// 画像を選んだときに、もう選んであった文(そのあとに選んだ文だけを、画像と一緒に入れる)
     private(set) var before: String?
+    /// 画像を選んだときに、キーを受けていたビューワーが出していた画像
+    private(set) var viewed: String?
 
     /// 押した。⌘ か ⇧ を押していれば、足すか外す
     func press(_ i: Item, adding: Bool = !NSEvent.modifierFlags.isDisjoint(with: [.command, .shift])) {
-        before = Quote.shared.selectedText
+        (before, viewed) = (Quote.shared.selectedText, Quote.shared.viewedImage)
         if !adding { items = [i] } else if let at = items.firstIndex(of: i) { items.remove(at: at) } else { items.append(i) }
     }
 
@@ -52,7 +54,11 @@ struct Pickable: ViewModifier {
         let item = path.map { PicturePick.Item(group: group, path: $0) }, on = item.map(pick.items.contains) ?? false
         // ボタンにする(窓が手前に無くても、1回のクリックで効くように)
         Button {
-            if let item, NSApp.currentEvent.map({ $0.type == .leftMouseUp && $0.clickCount == 2 }) != true { pick.press(item) } else { open() }
+            if let item, NSApp.currentEvent.map({ $0.type == .leftMouseUp && $0.clickCount == 2 }) != true { pick.press(item) } else {
+                // 開くために押した分は、選んだことにしない
+                pick.clear()
+                open()
+            }
         } label: {
             content
                 .contentShape(Rectangle())

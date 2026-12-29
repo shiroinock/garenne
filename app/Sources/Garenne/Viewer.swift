@@ -622,8 +622,11 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         return v as? ViewerView
     }
 
-    /// 出している画像のファイル
-    var shownImage: String? { display is ImageDisplay ? shown : nil }
+    /// 出している画像のファイル(何ページもある TIFF など、Quick Look で出しているものも)
+    var shownImage: String? {
+        guard let shown, !(display is NoteDisplay), UTType(filenameExtension: (shown as NSString).pathExtension)?.conforms(to: .image) == true else { return nil }
+        return shown
+    }
 
     @objc private func putImage() { if let p = shownImage { Quote.shared.run(images: [p]) } }
 

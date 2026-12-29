@@ -31,6 +31,9 @@ final class Quote {
     /// 選んでいる文(どこで選んだかは問わない)
     var selectedText: String? { source()?.text }
 
+    /// キーを受けているビューワーが出している画像
+    var viewedImage: String? { ViewerView.holding(window?.firstResponder)?.shownImage }
+
     /// `images` があれば、選んでいるものの代わりに、その画像を入れる
     func run(images: [String]? = nil) {
         // 答えるモードでは、右のターミナルに入れる
@@ -45,7 +48,8 @@ final class Quote {
                 // 待つあいだに閉じたか、ほかの質問に移った
                 guard state.isOpen, let now = state.partner, now.id == to.id else { return }
                 // 待つあいだに、承認の画面になっていることがあるので、今の様子で見る
-                if await put(m, files, now, v) { state.toTerminal() }
+                // 貼っているあいだに、ほかの質問に移っていれば、キーは動かさない
+                if await put(m, files, now, v), state.isOpen, state.partner?.id == to.id { state.toTerminal() }
             }
             return
         }
@@ -75,7 +79,8 @@ final class Quote {
         var from = source(), images = pick.items.map(\.path)
         // 画像より前に選んであった文は、画像を選んだときに、選び終えたものとみなす
         if !images.isEmpty, from?.text == pick.before { from = nil }
-        if images.isEmpty, from == nil, let p = ViewerView.holding(window?.firstResponder)?.shownImage { images = [p] }
+        // 並んだ画像を選んだあとに、ビューワーで別の画像を出していれば、そちら
+        if from == nil, let p = viewedImage, images.isEmpty || (p != pick.viewed && !SwitcherState.takesKeys) { images = [p] }
         guard let from else {
             if !images.isEmpty { return Material(images: images, count: ["from": "image", "images": images.count]) }
             refuse("選んだ文が無い(ターミナルの中のプログラムがマウスを受けているときは、⇧ を押しながら引くと選べる)", "empty", nil)
@@ -136,7 +141,11 @@ final class Quote {
         }
         // Codex は、1回の貼り付けを1つの場所として読むので、1枚ずつ、間を空けて貼る
         for (i, f) in files.enumerated() {
-            if i > 0 || m.text != nil { try? await Task.sleep(for: .milliseconds(150)) }
+            if i > 0 || m.text != nil {
+                try? await Task.sleep(for: .milliseconds(150))
+                // 待つあいだに、承認の画面になったか、終わった
+                guard let now = model.sessions.first(where: { $0.id == session.id }), accepts(now, m) else { return false }
+            }
             guard paste(TerminalNSView.shellEscape(f)) else {
                 refuse("\(name) のペインにつながっていない", "detached", m.count)
                 return false
