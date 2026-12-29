@@ -99,10 +99,20 @@ extension SelfTest {
         st.close()
         size(1440, 900)
         await rest(0.8)
-        // 並べ替え(引く動きそのものは試せないので、置いたことにする)・候補を選ぶ・書き足す
+        // 並べ替え・候補を選ぶ・書き足す
         func todo() -> [String] { items().filter { $0.lane == .todo }.map(\.id) }
         st.open()
         let before = todo()
+        await rest(0.8)
+        // 札をマウスで引く(幅 1440 の窓での、TODO の1枚目から3枚目へ)
+        if let w = window() {
+            let d = await DragTest.drag(w, CGPoint(x: 430, y: 180), CGPoint(x: 430, y: 360))
+            await rest(1)
+            log("SELFTEST drag \(d) order=\(todo().prefix(4).map { before.firstIndex(of: $0) ?? -1 })")
+            check("dragged", d.began && d.dropped && st.item == nil && todo().prefix(3) == [before[1], before[2], before[0]])
+            st.shift(before[0], -.max / 2)
+            await rest(1)
+        }
         st.drop(before[0], on: before[2])
         let want = [before[1], before[2], before[0]] + before.dropFirst(3)
         check("moved-at-once", todo() == want)
