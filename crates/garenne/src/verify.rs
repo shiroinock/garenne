@@ -213,9 +213,13 @@ impl Material {
 /// 確かめるエージェント。プロファイルの基本の割り当てを使い、無ければ Claude。候補に Claude があれば、先頭でなくても Claude に
 /// する(Codex は sandbox の外で動かさないので、アプリを立てる手順などを確かめられない)
 pub fn runner(profile: Option<&Profile>, tier: Tier) -> Reviewer {
-    match profile.map(|p| p.prefer(None, tier, Agent::Claude)) {
-        Some(a) => Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone() },
-        None => Reviewer { agent: Agent::Claude, model: None, effort: None },
+    let a = profile.map(|p| {
+        let a = p.prefer(None, tier, Agent::Claude);
+        (a, p.why(None, tier, a))
+    });
+    match a {
+        Some((a, why)) => Reviewer::of(a, why),
+        None => Reviewer::plain(Agent::Claude),
     }
 }
 
@@ -617,7 +621,7 @@ mod tests {
     #[test]
     fn claude_is_allowed_tools_and_codex_stays_in_its_sandbox() {
         let of = |agent| {
-            let who = Reviewer { agent, model: Some("m".into()), effort: None };
+            let who = Reviewer { model: Some("m".into()), ..Reviewer::plain(agent) };
             argv(&who, Path::new("/ev"), Path::new("/s.json")).unwrap()
         };
         let has = |v: &[String], want: &[&str]| v.windows(want.len()).any(|w| w == want);

@@ -6,7 +6,8 @@ use super::*;
 pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
     use crate::session::{self, Launch, SessionRec};
     use garenne_pty::proto::Op as PtyOp;
-    let Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task } = op else {
+    let Op::Start { agent, model, effort, tier, why, prompt, cwd, env, cols, rows, role, no_role, for_task } = op
+    else {
         unreachable!()
     };
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
@@ -235,6 +236,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         last_role: None,
         relaunchable: false,
         read_only,
+        pick: Some(crate::pick::Pick { model, effort, tier, why: why.unwrap_or(crate::pick::Why::Named) }),
     };
     // タスクのリードとして立てるものは、記録するのと同じ鍵の中でリードの役を付ける(立ち上がってすぐのリードが
     // 立てたセッションが、役の付く前に頼んで、タスクの外になってしまわないように)

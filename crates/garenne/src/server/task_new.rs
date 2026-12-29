@@ -49,6 +49,8 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
             agent,
             model,
             effort,
+            tier: None,
+            why: None,
             prompt: Some(prompt),
             cwd: rec.worktree.clone(),
             env,

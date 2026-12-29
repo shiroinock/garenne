@@ -371,12 +371,12 @@ struct Prepared {
     aspects: Vec<String>,
 }
 
-/// このワークフローで、実際に実装した側。受け取り箱を読めないセッションは、立てた時刻だけで見る
-async fn made_by(s: &StepCtx<'_>) -> Result<Option<crate::session::Agent>> {
-    let (ids, lead, since) = (s.t.sessions.clone(), s.t.lead.clone(), s.f.started_ms);
+/// `since` のあとに、タスク `t` の仕事を実際に進めたセッション。受け取り箱を読めないセッションは、立てた時刻だけで見る
+pub(super) async fn made_by(core: &Arc<Core>, t: &TaskRec, since: u64) -> Result<Option<crate::session::SessionRec>> {
+    let (ids, lead) = (t.sessions.clone(), t.lead.clone());
     let mine: Vec<_> =
-        with_sessions(s.core, move |all, _| Ok(ids.iter().filter_map(|id| all.get(id).cloned()).collect())).await?;
-    let core = s.core.clone();
+        with_sessions(core, move |all, _| Ok(ids.iter().filter_map(|id| all.get(id).cloned()).collect())).await?;
+    let core = core.clone();
     let made = tokio::task::spawn_blocking(move || {
         let mut store = core.lock();
         let worked = mine.into_iter().map(|r| {
@@ -386,7 +386,7 @@ async fn made_by(s: &StepCtx<'_>) -> Result<Option<crate::session::Agent>> {
             });
             (r, ms)
         });
-        crate::review::implementer(&worked.collect::<Vec<_>>(), lead.as_deref(), since)
+        crate::review::implementer(&worked.collect::<Vec<_>>(), lead.as_deref(), since).cloned()
     });
     Ok(made.await?)
 }
@@ -401,7 +401,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
     // 実装した側を見るのは、別のエージェントに見せる段だけ
     let made = match step.other_than {
-        Some(_) => made_by(s).await?,
+        Some(_) => made_by(s.core, s.t, s.f.started_ms).await?.map(|s| s.agent),
         None => None,
     };
     let prepared = tokio::task::spawn_blocking(move || {
@@ -447,6 +447,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     };
     let review = crate::flow::Review {
         agent: p.reviewer.agent,
+        pick: Some(p.reviewer.pick(p.tier)),
         model: p.reviewer.model,
         tier: p.tier.name().into(),
         aspects: p.aspects,
@@ -670,6 +671,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     let verdict = answer.verdict();
     let mut verified = crate::flow::Verified {
         agent,
+        pick: Some(who.pick(tier)),
         model: who.model,
         tier: tier.name().into(),
         procedures: m.procedures.into_iter().map(|p| p.path).collect(),
@@ -711,8 +713,8 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
 
 /// `garenne task flow log` で見せる、動かして確かめた結果
 fn verified_text(v: &crate::flow::Verified, problems: &[String]) -> String {
-    let model = v.model.as_deref().map(|m| format!("、モデル {m}")).unwrap_or_default();
-    let mut s = format!("動かして確かめた: {}{model}、重さ {}\n{}", v.agent.name(), v.tier, v.list(None));
+    let who = crate::flow::who(v.agent, v.model.as_deref(), &v.tier, v.pick.as_ref());
+    let mut s = format!("動かして確かめた: {who}\n{}", v.list(None));
     if !problems.is_empty() {
         s.push_str(&format!("答えに足りないもの:\n- {}\n", problems.join("\n- ")));
     }

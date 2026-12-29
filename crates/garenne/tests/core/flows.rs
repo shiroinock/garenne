@@ -477,6 +477,16 @@ implement.light = { agent = "codex", model = "gpt-x" }
         .to_string();
     let out = l.out_of("codex", &s);
     assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")) && out.contains(&format!("ENV PWD={cwd}")), "{out:?}");
+    // 段を終えると、だれが進めたかと、選んだわけが残る
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "running");
+    let n = f["runs"].as_array().unwrap().last().unwrap()["n"].to_string();
+    ok(&l.cli_as(Some(&lead), &["notify", "--to", &s, "続きも頼む"]));
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &n, "--task", &id]));
+    let shown = ok(&l.cli(&["task", "show", &id]));
+    assert!(shown.contains("codex、モデル gpt-x、重さ light(プロファイル p の先頭)"), "{shown}");
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
+    let _ = ok(&l.cli_as(Some(&lead), &["inbox"]));
     // 壊れていても、段は進める。中身は出さない
     std::fs::write(&file, text.replace("model = \"haiku\"", "model = \"-sk-secret\"")).unwrap();
     let got = notice();

@@ -21,6 +21,7 @@ pub mod merge;
 pub mod pace;
 pub mod page;
 pub mod phone;
+pub mod pick;
 pub mod policy;
 mod process;
 pub mod profile;

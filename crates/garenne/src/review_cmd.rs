@@ -41,7 +41,7 @@ fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], agent: Agen
     }
     match profile.and_then(|p| review::of_agent(p, tier, allowed, agent)) {
         Some(r) => r,
-        None => Reviewer { agent, model: None, effort: None },
+        None => Reviewer { why: crate::pick::Why::Named, ..Reviewer::plain(agent) },
     }
 }
 
@@ -133,6 +133,7 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
         agent: who.agent,
         model: who.model.clone(),
         tier: m.tier.name().into(),
+        pick: Some(who.pick(m.tier)),
         aspects: m.aspects.into_iter().map(|(a, _)| a).collect(),
         findings,
         judgements: Vec::new(),

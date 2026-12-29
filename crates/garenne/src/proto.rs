@@ -260,6 +260,11 @@ pub enum Op {
         model: Option<String>,
         #[serde(default)]
         effort: Option<String>,
+        /// 重さで選んだなら、その重さと、選んだわけ(無ければ名指し)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tier: Option<crate::workflow::Tier>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<crate::pick::Why>,
         #[serde(default)]
         prompt: Option<String>,
         cwd: String,
