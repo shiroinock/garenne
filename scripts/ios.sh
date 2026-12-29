@@ -94,7 +94,7 @@ sim() {
         SIMCTL_CHILD_GARENNE_TRIAL_QR="$qr" SIMCTL_CHILD_GARENNE_TRIAL_GO="${GARENNE_TRIAL_GO-1}" \
           xc simctl launch "$id" dev.garenne.phone
       else
-        xc simctl launch "$id" dev.garenne.phone
+        SIMCTL_CHILD_GARENNE_TRIAL_SHOW="${GARENNE_TRIAL_SHOW-}" xc simctl launch "$id" dev.garenne.phone
       fi
       ;;
     shot) ours "$id"; xc simctl io "$id" screenshot "${3:?撮る先のファイル}" ;;

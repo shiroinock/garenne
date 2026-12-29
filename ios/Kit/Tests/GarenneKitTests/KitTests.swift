@@ -231,3 +231,126 @@ let listJSON = """
         }
     }
 }
+
+extension MacTests {
+    func asks(_ ids: [String]) -> String {
+        let all = ids.map {
+            #"{"id":"\#($0)","source":"","question":"\#($0)","images":[],"choices":[{"key":"y","label":"はい"},{"key":"o","label":"文","text":"答え"}],"mine":true,"agent":true}"#
+        }
+        return #"{"stamp":"00","state":{"asks":[\#(all.joined(separator: ","))],"leads":[]}}"#
+    }
+
+    /// 残っている質問を覚えて、答えたものを外す口の振り
+    func serve(_ ids: [String], answer: @escaping @Sendable () -> Result<(Int, [String: String], String), URLError>) {
+        let lists = (0...ids.count).map { asks(Array(ids[$0...])) }
+        let done = Mutex(0)
+        FakeDoor.answer { r in
+            guard r.url!.path == "/api/answer" else { return .success((200, [:], lists[done.withLock { $0 }])) }
+            let a = answer()
+            if case .success((200, _, _)) = a { done.withLock { $0 += 1 } }
+            return a
+        }
+    }
+
+    func round(hold: Duration, gap: Duration = .zero) async -> (Mac, Round) {
+        let m = mac(MemoryKeep(Registration(at: at, token: "t0")))
+        await m.refresh()
+        return (m, Round(mac: m, hold: hold, gap: gap))
+    }
+
+    var sent: [AnswerReq] {
+        FakeDoor.seen.filter { $0.request.url!.path == "/api/answer" }.map { try! JSONDecoder().decode(AnswerReq.self, from: $0.body) }
+    }
+
+    @Test func answersWaitAndCanBeUndone() async {
+        serve(["a", "b", "c"]) { .success((200, [:], #"{"ok":true}"#)) }
+        let (_, r) = await round(hold: .seconds(60))
+        r.start()
+        r.answer(r.current!.choices[0])
+        #expect(r.current?.id == "b" && r.todo.map(\.id) == ["b", "c"] && sent.isEmpty)
+        r.undo()
+        #expect(r.current?.id == "a" && r.pending == nil && r.todo.count == 3 && r.count == 0)
+
+        // 次に答えたら、前の答えはその場で送る
+        r.answer(r.current!.choices[1], text: "こうする")
+        r.answer(r.current!.choices[0])
+        await r.settle()
+        #expect(Set(sent.map(\.ask)) == ["a", "b"] && sent.first { $0.ask == "a" }?.text == "こうする")
+        #expect(r.todo.map(\.id) == ["c"] && r.answered.isEmpty && r.count == 2)
+    }
+
+    @Test func answersAreSentAfterTheHold() async {
+        serve(["a"]) { .success((200, [:], #"{"ok":true}"#)) }
+        let (_, r) = await round(hold: .milliseconds(30))
+        r.start()
+        r.answer(r.current!.choices[0])
+        #expect(r.current == nil && r.pending != nil)
+        for _ in 0..<200 where sent.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+        await r.settle()
+        #expect(sent.map(\.choice) == ["y"] && r.pending == nil && r.todo.isEmpty)
+    }
+
+    /// 送れなければ、質問を戻して、わけを出す。もう聞いていないなら、済んだとする
+    @Test func failedAnswersComeBack() async {
+        for (got, back): (Result<(Int, [String: String], String), URLError>, Bool) in [
+            (.failure(URLError(.timedOut)), true),
+            (.success((409, [:], #"{"error":"文が要る"}"#)), true),
+            (.success((410, [:], #"{"error":"聞いていない"}"#)), false),
+        ] {
+            serve(["a"]) { got }
+            let (_, r) = await round(hold: .seconds(60))
+            r.start()
+            r.answer(r.current!.choices[0])
+            await r.settle()
+            #expect((r.failures["a"] != nil) == back && r.answered.isEmpty)
+        }
+    }
+
+    @Test func laterGoesAroundAndDoubleTapsAreIgnored() async {
+        serve(["a", "b"]) { .success((200, [:], #"{"ok":true}"#)) }
+        let (m, r) = await round(hold: .seconds(60), gap: .seconds(60))
+        r.start(m.asks[1])
+        r.postpone()
+        #expect(r.current?.id == "a" && r.postponed.map(\.id) == ["b"])
+        // 替わった直後に続けて押しても、次の質問の答えにならない
+        r.answer(r.current!.choices[0])
+        #expect(r.pending == nil && r.current?.id == "a")
+        r.postpone()
+        #expect(r.current == nil && r.todo.isEmpty)
+        r.again()
+        #expect(r.current?.id == "a" && r.todo.count == 2)
+    }
+
+    /// 見ているあいだに、ほかで答えられたら、押せなくする。待つあいだに登録を外しても、答えた先に送る
+    @Test func goneAndUnregistered() async throws {
+        serve(["a", "b"]) { .success((200, [:], #"{"ok":true}"#)) }
+        let (m, r) = await round(hold: .seconds(60))
+        r.start()
+        let first = r.current!
+        r.answer(first.choices[0])
+        try m.part()
+        r.reset()
+        await r.settle()
+        #expect(sent.map(\.ask) == ["a"] && r.failures.isEmpty)
+
+        let (m2, r2) = await round(hold: .seconds(60))
+        r2.start()
+        FakeDoor.answer { [list = asks([])] _ in .success((200, [:], list)) }
+        await m2.refresh()
+        #expect(r2.isGone && r2.current != nil)
+        r2.answer(r2.current!.choices[0])
+        #expect(r2.pending == nil)
+    }
+}
+
+@Suite struct BlockTests {
+    @Test func splits() {
+        let i = ImageShown(key: "k", name: "1.png", text: "/t/1.png"), j = ImageShown(key: "l", name: "2.png", text: "/t/2.png")
+        let text = "# 題\n本文 **太字**\n\n- 一\n見本:/t/1.png\n![x](/t/2.png)\n|a|b|\n|-|-|\n```\n# 字のまま\n```\n終わり"
+        #expect(Block.split(text, images: [i, j]) == [
+            .heading("題"), .line("本文 **太字**"), .item("•", "一"), .line("見本:/t/1.png"), .image(i), .image(j),
+            .code("|a|b|"), .code("# 字のまま"), .line("終わり"),
+        ])
+        #expect(Block.split("", images: []).isEmpty)
+    }
+}

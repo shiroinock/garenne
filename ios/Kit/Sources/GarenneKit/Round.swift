@@ -1,0 +1,177 @@
+import Foundation
+import Observation
+
+/// 質問に答えていく流れ。どれを見ているか・あとで回したもの・まだ送っていない答えを持つ。
+///
+/// 答えは、取り消せるように少し待ってから送る。待つあいだと送っているあいだは、一覧から外しておく。
+@MainActor @Observable
+final class Round {
+    /// まだ送っていない答え
+    struct Pending: Equatable {
+        let ask: AskShown
+        let choice: Choice
+        let text: String?
+        /// 答えたときの登録先(待つあいだに登録し直しても、別の Mac に送らない)
+        fileprivate let to: Registration
+    }
+
+    private(set) var pending: Pending?
+    /// いま見ている質問。一覧が変わっても、見ている中身は動かさない
+    private(set) var current: AskShown?
+    /// あとで回したもの
+    private(set) var later: Set<String> = []
+    /// 答えて、まだ一覧から消えていないもの
+    private(set) var answered: Set<String> = []
+    /// 送れなかったわけ(質問の ID ごと)
+    private(set) var failures: [String: String] = [:]
+    /// この回に答えた数
+    private(set) var count = 0
+
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var sending: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private var turn = 0
+    @ObservationIgnored private var movedAt: ContinuousClock.Instant?
+    private let mac: Mac
+    private let hold: Duration
+    private let gap: Duration
+
+    /// `hold` は取り消せる長さ、`gap` は次の質問に替わった直後の、続けて押したものを受けない長さ
+    init(mac: Mac, hold: Duration = .seconds(5), gap: Duration = .milliseconds(500)) {
+        self.mac = mac
+        self.hold = hold
+        self.gap = gap
+    }
+
+    private var left: [AskShown] { mac.asks.filter { !answered.contains($0.id) } }
+    /// これから答えるもの
+    var todo: [AskShown] { left.filter { !later.contains($0.id) } }
+    /// あとで回したもの
+    var postponed: [AskShown] { left.filter { later.contains($0.id) } }
+
+    /// 見ている質問が、ほかで答えられたか取り下げられた
+    var isGone: Bool {
+        guard let c = current, mac.state != nil else { return false }
+        return !mac.asks.contains { $0.id == c.id }
+    }
+
+    /// 選んだ質問から始める(無ければ、いちばん上から)
+    func start(_ ask: AskShown? = nil) {
+        count = 0
+        if let ask { later.remove(ask.id) }
+        current = ask ?? todo.first
+    }
+
+    /// 見るのをやめて、一覧に戻る
+    func leave() { current = nil }
+
+    /// あとで回したものを、もう一度見る
+    func again() {
+        later = []
+        start()
+    }
+
+    func postpone() {
+        guard let c = current else { return }
+        later.insert(c.id)
+        next()
+    }
+
+    /// 一覧の並びで、見ているものの次へ。終わりまで行ったら頭に戻る
+    func next() {
+        movedAt = .now
+        let all = mac.asks
+        let at = all.firstIndex { $0.id == current?.id }.map { $0 + 1 } ?? 0
+        let open = Set(todo.map(\.id))
+        let here = current?.id
+        current = (all[at...] + all[..<at]).first { open.contains($0.id) && $0.id != here }
+    }
+
+    func answer(_ choice: Choice, text: String? = nil) {
+        guard let ask = current, !isGone, let to = mac.registration, ask.choices.contains(choice) else { return }
+        // 続けて2回押したものが、次の質問への答えにならないように
+        if let movedAt, movedAt.duration(to: .now) < gap { return }
+        flush()
+        failures[ask.id] = nil
+        answered.insert(ask.id)
+        count += 1
+        pending = Pending(ask: ask, choice: choice, text: text, to: to)
+        timer = Task { [weak self, hold] in
+            guard (try? await Task.sleep(for: hold)) != nil else { return }
+            self?.flush()
+        }
+        next()
+    }
+
+    /// まだ送っていない答えを取り消して、その質問に戻る
+    func undo() {
+        guard let p = pending else { return }
+        timer?.cancel()
+        pending = nil
+        answered.remove(p.ask.id)
+        count -= 1
+        current = p.ask
+    }
+
+    /// 待っている答えを、いま送る
+    func flush() {
+        guard let p = pending else { return }
+        timer?.cancel()
+        pending = nil
+        turn += 1
+        let n = turn
+        sending[n] = Task {
+            await send(p)
+            sending[n] = nil
+        }
+    }
+
+    /// 待っている答えを送り、送り終わるまで待つ(アプリが閉じるとき)
+    func settle() async {
+        flush()
+        for t in sending.values { await t.value }
+    }
+
+    /// 登録が替わった。待っている答えは、答えたときの登録先に送る
+    func reset() {
+        flush()
+        current = nil
+        later = []
+        answered = []
+        failures = [:]
+        count = 0
+    }
+
+    private func send(_ p: Pending) async {
+        let id = p.ask.id
+        do {
+            try await mac.answer(AnswerReq(ask: id, choice: p.choice.key, note: nil, text: p.text), to: p.to)
+        } catch {
+            // 登録が替わっていたら、いまの一覧には関係ない
+            guard mac.registration == p.to else { return }
+            switch error {
+            // もう聞いていない(ほかで答えたか、前に送った答えが届いていた)
+            case .gone: break
+            case .unreachable, .mismatch:
+                failures[id] = "「\(p.choice.label)」が届いたか分からない。つながったあとも残っていれば、もう一度答える。"
+                answered.remove(id)
+                return
+            default:
+                failures[id] = "「\(p.choice.label)」を送れなかった。\(error.hint)"
+                answered.remove(id)
+                return
+            }
+        }
+        await mac.refresh()
+        // 送ったあとに読んだ一覧にまだあれば、同じことをもう一度聞いている
+        if mac.trouble == nil { answered.remove(id) }
+    }
+
+    /// 一覧が替わった。もう無いものの印を片付ける
+    func tidy() {
+        guard mac.state != nil else { return }
+        let ids = Set(mac.asks.map(\.id))
+        later.formIntersection(ids)
+        answered = answered.filter { ids.contains($0) || $0 == pending?.ask.id }
+        failures = failures.filter { ids.contains($0.key) }
+    }
+}
