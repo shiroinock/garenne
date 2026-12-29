@@ -119,36 +119,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    /// 答えが通っていないので、終わるのをやめたことのあるもの
-    private var kept: Set<String> = []
-
     /// 取り消せる間に終わるなら、その答えを送り終えてから終わる
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let model = SessionsModel.shared, last = AnswerState.shared.pending?.ask.id
         AnswerState.shared.flush()
-        // 答え直したものは、もう一度待つ
-        if let last { kept.remove(last) }
-        // もう送り始めているものも待つ
-        let ids = Set(model.drafts.filter { $0.value.sending && !$0.value.sent }.keys).union(last.map { [$0] } ?? [])
-        // 一度やめたのに、また終えようとしたなら、待たずに終わる
-        guard !ids.isSubset(of: kept) else { return .terminateNow }
+        // もう送り始めているものも待つ。一度やめたのに、また終えようとしたなら、待たずに終わる
+        let ids = model.answering.union(last.map { [$0] } ?? []).subtracting(model.quitStopped)
+        guard !ids.isEmpty else { return .terminateNow }
         Task { @MainActor in
-            for _ in 0..<150 {
-                guard ids.contains(where: { id in model.drafts[id].map { $0.sending && !$0.sent } ?? false }) else { break }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            // 通っていなければ、終わるのをやめて、その質問を見せる(もう一度終えれば、終わる)。窓を閉じて終わるところなら、見せる窓が無い
-            let bad = ids.first { id in model.drafts[id].map { !$0.sent } ?? false }
+            for _ in 0..<150 where !model.answering.isDisjoint(with: ids) { try? await Task.sleep(for: .milliseconds(100)) }
+            // 通っていなければ、終わるのをやめて見せる。窓を閉じて終わるところなら、見せる窓が無い
+            let bad = ids.first { model.unanswered[$0] != nil || model.answering.contains($0) }
             let main = NSApp.windows.first { Self.isMain($0) && ($0.isVisible || $0.isMiniaturized || NSApp.isHidden) }
-            let lost = bad != nil && main != nil
-            if lost, let bad, let d = model.drafts[bad] {
-                self.kept.formUnion(ids)
-                NSApp.unhide(nil)
-                if main?.isMiniaturized == true { main?.deminiaturize(nil) }
-                model.error = d.error ?? "答えが届いたか、まだ分からない"
-                AnswerState.shared.open(bad)
-            }
-            sender.reply(toApplicationShouldTerminate: !lost)
+            guard let bad, let main else { return sender.reply(toApplicationShouldTerminate: true) }
+            model.quitStopped.formUnion(ids)
+            NSApp.unhide(nil)
+            if main.isMiniaturized { main.deminiaturize(nil) }
+            AnswerState.shared.open(bad)
+            model.error = model.unanswered[bad] ?? "答えが届いたか、まだ分からない"
+            sender.reply(toApplicationShouldTerminate: false)
         }
         return .terminateLater
     }
