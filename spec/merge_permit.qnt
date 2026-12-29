@@ -39,6 +39,8 @@ module merge_permit {
   // 頼む直前に読み直して、頼むと決めた head(無ければ 0)と、そのとき人の許しだったか
   var sending: int
   var byHuman: bool
+  // そのとき、待つことが残っていたか
+  var sentHeld: bool
   // マージされた head(無ければ 0)と、頼むと決めたときに条件がそろっていたか
   var merged: int
   var shown: bool
@@ -59,7 +61,7 @@ module merge_permit {
   }
   action permits = all { saidYes' = saidYes, gateOk' = gateOk, stepOk' = stepOk, humanOk' = humanOk, deskOk' = deskOk }
   action rest = all { level' = level, merged' = merged, shown' = shown, mergedByHuman' = mergedByHuman }
-  action idle = all { sending' = sending, byHuman' = byHuman }
+  action idle = all { sending' = sending, byHuman' = byHuman, sentHeld' = sentHeld }
 
   action init = {
     nondet l = Set(Go, Tell, Ask).oneOf()
@@ -70,7 +72,7 @@ module merge_permit {
     ci' = Map(1 -> Unknown), reviewed' = Map(1 -> false), checked' = Map(1 -> false),
     openFindings' = Map(1 -> false), guarded' = Map(1 -> false),
     held' = false, gateOk' = Set(), stepOk' = Set(), humanOk' = Set(), deskOk' = Set(), saidYes' = Set(),
-    asking' = Nothing, passedGate' = 0, sending' = 0, byHuman' = false,
+    asking' = Nothing, passedGate' = 0, sending' = 0, byHuman' = false, sentHeld' = false,
     merged' = 0, shown' = false, mergedByHuman' = false,
   }
 
@@ -126,7 +128,9 @@ module merge_permit {
   // マージの段が、いまの事実から、だれに聞くかを決める
   action askMerge = all {
     merged == 0, sending == 0, asking == Nothing, passedGate == tip, not(humanOk.contains(tip)),
-    asking' = if (level != Ask and plain(tip)) AskDesk(tip) else AskHuman(tip),
+    // 聞かずに進めることにしてあるものは、待つことが残っているときだけ、人に聞く
+    not(level == Go and plain(tip) and not(held)),
+    asking' = if (level == Tell and plain(tip)) AskDesk(tip) else AskHuman(tip),
     facts, tip' = tip, held' = held, passedGate' = passedGate, permits, idle, rest,
   }
 
@@ -166,7 +170,7 @@ module merge_permit {
       humanOk.contains(tip),
       and { plain(tip), not(held), level == Go or (level == Tell and deskOk.contains(tip)) },
     },
-    sending' = tip, byHuman' = humanOk.contains(tip),
+    sending' = tip, byHuman' = humanOk.contains(tip), sentHeld' = held,
     shown' = plain(tip),
     level' = level, merged' = merged, mergedByHuman' = mergedByHuman,
     facts, tip' = tip, held' = held, asking' = asking, passedGate' = passedGate, permits,
@@ -176,7 +180,7 @@ module merge_permit {
     sending != 0,
     merged' = if (sending == tip) tip else merged,
     mergedByHuman' = if (sending == tip) byHuman else mergedByHuman,
-    sending' = 0, byHuman' = byHuman, shown' = shown, level' = level,
+    sending' = 0, byHuman' = byHuman, sentHeld' = sentHeld, shown' = shown, level' = level,
     facts, tip' = tip, held' = held, asking' = asking, passedGate' = passedGate, permits,
   }
 
@@ -197,7 +201,12 @@ module merge_permit {
   // 必ず人に聞くことにしてあれば、人の許しがある
   val askMeansAsk = (merged != 0 and level == Ask) implies humanOk.contains(merged)
 
-  val inv = neverWithoutTheHuman and humanMeansHuman and askMeansAsk
+  // 窓口に任せてあれば、人か窓口が、その head をよいと答えている
+  val tellMeansTell = (merged != 0 and level == Tell and not(mergedByHuman)) implies deskOk.contains(merged)
+  // 待つことが残っているあいだは、人の言葉なしでマージしない
+  val heldStops = (merged != 0 and not(mergedByHuman)) implies not(sentHeld)
+
+  val inv = and { neverWithoutTheHuman, humanMeansHuman, askMeansAsk, tellMeansTell, heldStops }
 
   // CI の無い PR を、人が「関門を通してよい」と答えても、窓口はマージを決められず、人に聞く
   run noCiAsksTheHumanTest =
@@ -205,7 +214,7 @@ module merge_permit {
       .then(askMerge)
       .then(all { assert(asking == AskHuman(1) and humanOk == Set()), init })
 
-  // 直すと決めた重い指摘を残したまま、人が段を進めても、人に聞く
+  // 重い指摘を残したまま、人が段を進めても、人に聞く
   run openFindingAsksTheHumanTest =
     initAt(Tell).then(review(true)).then(check(true)).then(ciTurns(Green)).then(askStep).then(humanAnswers).then(gate)
       .then(askMerge)

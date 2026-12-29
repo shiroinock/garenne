@@ -119,7 +119,8 @@ pub fn act_on_task(c: &Caller, t: &TaskRec) -> Result<()> {
 
 /// 段を進めてよいという人の許しを、伝えてよいか。方針の承認は人が自分で答える。マージは、リードが自分の PR を自分で
 /// 通せないように、窓口だけが伝えられる
-pub fn allow(c: &Caller, what: crate::flow::Consent) -> Result<()> {
+/// (`by_desk` なら、窓口が自分で決められる)
+pub fn allow(c: &Caller, what: crate::flow::Consent, by_desk: bool) -> Result<()> {
     use crate::flow::Consent::*;
     let desk = c.role() == Some(Role::Desk);
     match what {
@@ -127,8 +128,8 @@ pub fn allow(c: &Caller, what: crate::flow::Consent) -> Result<()> {
         Policy => bail!(
             "これは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて答えることはできない"
         ),
+        Merge if by_desk && !desk => bail!("マージするかを決められるのは、人と窓口だけ"),
         Merge | Resend if !desk => bail!("マージしてよいという人の言葉を伝えられるのは、窓口だけ"),
-        DeskMerge if !desk => bail!("マージするかを決められるのは、人と窓口だけ"),
         _ => Ok(()),
     }
 }

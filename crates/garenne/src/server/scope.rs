@@ -36,6 +36,11 @@ pub(super) async fn scope_text(core: &Arc<Core>) -> Result<String> {
     ))
 }
 
+/// いまの表
+pub(super) async fn table_of(core: &Arc<Core>) -> Result<scope::Table> {
+    with_scope(core, |s| Ok(s.table().clone())).await
+}
+
 /// チケット `t` のリポジトリで、`kind` をどこまで任せるか
 pub(super) async fn scope_of(core: &Arc<Core>, kind: Kind, repo: &str) -> Result<Level> {
     let dir = PathBuf::from(repo);

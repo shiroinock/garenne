@@ -127,15 +127,16 @@ pub(super) async fn flow_act(
                 let FlowStatus::Asking { consent: Some(consent), on: Some(on), .. } = &f.status else {
                     bail!("人の許しを待っているワークフローが無い")
                 };
-                access::allow(&me, *consent)?;
+                access::allow(&me, *consent, f.desk_decides())?;
                 // 窓口に任せてあるものでも、人が決めたのなら、人の許しとして残す(待つことが残っていても効く)
-                use crate::flow::Consent::{DeskMerge, Merge};
                 let human = who.by.is_none() || who.said.is_some();
-                let consent = if *consent == DeskMerge && human { Merge } else { *consent };
-                let ev = FlowEvent::Consented {
-                    consent,
-                    on: on.clone(),
-                    merge: consent == crate::flow::Consent::Policy && f.before_merge(),
+                let ev = match f.desk_decides() && !human {
+                    true => FlowEvent::DeskConsented { on: on.clone() },
+                    false => FlowEvent::Consented {
+                        consent: *consent,
+                        on: on.clone(),
+                        merge: *consent == crate::flow::Consent::Policy && f.before_merge(),
+                    },
                 };
                 t.answer_flow(&id, who, crate::ask::ALLOW, ev)
             })
@@ -443,8 +444,13 @@ async fn fixed(core: &Arc<Core>, from: &Option<String>, t: &crate::task::TaskRec
         return Ok(false);
     }
     let dir = PathBuf::from(&t.worktree);
-    let head = tokio::task::spawn_blocking(move || clean_head(&dir)).await??;
-    Ok(head.is_ok_and(|h| h != asked))
+    let changed = move || {
+        let Ok(head) = clean_head(&dir)? else { return Ok(false) };
+        // 中身の変わらない commit は、直したことにしない
+        let tree = |c: &str| crate::worktree::git(&dir, &["rev-parse", &format!("{c}^{{tree}}")]);
+        Ok(tree(&head)? != tree(&asked)?)
+    };
+    tokio::task::spawn_blocking(changed).await?
 }
 
 /// 番や質問を知らせた相手がいなくなっていたら、今の宛て先に知らせ直す

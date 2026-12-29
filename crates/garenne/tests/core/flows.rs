@@ -1406,6 +1406,8 @@ fn lines(p: PathBuf) -> usize {
 }
 
 const AUTO: &str = "[repo.\"me/proj\"]\nmerge = \"auto\"\nnits = 2\n";
+/// 条件がそろえば、窓口が決める
+const DESK: &str = "[repo.\"me/proj\"]\nnits = 2\n";
 /// マージの前に、人に聞く
 const HUMAN: &str = "[repo.\"me/proj\"]\nmerge = \"ask\"\n";
 
@@ -1445,8 +1447,8 @@ fn merging_waits_for_the_human() {
 fn the_desk_decides_to_merge_without_asking_the_human() {
     let l = Launcher::with_env(FAST);
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
-    let (id, lead, dir) = merge_task(&l, "");
-    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "desk_merge" && f["status"]["told"] == true);
+    let (id, lead, dir) = merge_task(&l, DESK);
+    let f = wait_flow(&l, &id, |f| f["status"]["desk"] == true && f["status"]["told"] == true);
     let ask = format!("{id}/flow-{}", f["asked"]);
     let shown: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     assert_eq!(shown.as_array().unwrap().len(), 0, "{shown}");
@@ -1460,12 +1462,18 @@ fn the_desk_decides_to_merge_without_asking_the_human() {
     // 窓口が決めても、待つことが残っているあいだは、マージせずに聞き直す
     ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
     ok(&l.cli_as(Some(&desk), &["answer", &ask, "allow"]));
-    let f = wait_flow(&l, &id, |f| f["asked"].as_u64() > Some(1) && f["status"]["consent"] == "desk_merge");
+    let f = wait_flow(&l, &id, |f| f["asked"].as_u64() > Some(1) && f["status"]["desk"] == true);
     assert_eq!(lines(dir.join("merges")), 0);
     ok(&l.cli(&["task", "hold", "done", "1", "--note", "見た", "--task", &id]));
     ok(&l.cli_as(Some(&desk), &["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(lines(dir.join("merges")), 1);
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    let runs = f["runs"].as_array().unwrap();
+    let merged = runs.iter().rev().find(|r| r["step"] == "merge").unwrap()["note"].as_str().unwrap();
+    assert!(merged.contains("窓口が決めた(CI 1 件が全部緑"), "{merged}");
+    // 前の版の CLI が読めない許しを、混ぜない
+    assert!(f["consents"].as_array().is_none_or(|c| c.is_empty()) && !f["desk_ok"][0].is_null(), "{f}");
     // 人が答えたことにはしない
     let a = task_json(&l, &id)["answers"].as_array().unwrap().last().unwrap().clone();
     assert!(a["by"] == desk.as_str() && a["said"].is_null() && a["screen"].is_null(), "{a}");
@@ -1475,8 +1483,8 @@ fn the_desk_decides_to_merge_without_asking_the_human() {
 #[test]
 fn the_human_can_decide_what_is_left_to_the_desk() {
     let l = Launcher::with_env(FAST);
-    let (id, lead, dir) = merge_task(&l, "");
-    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "desk_merge" && f["status"]["told"] == true);
+    let (id, lead, dir) = merge_task(&l, DESK);
+    let f = wait_flow(&l, &id, |f| f["status"]["desk"] == true && f["status"]["told"] == true);
     let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
     assert!(got.contains("窓口がいないので、人にも出している") && !got.contains("決めるのは窓口"), "{got}");
     let shown = ok(&l.cli(&["asks"]));
@@ -1525,7 +1533,7 @@ fn a_pr_without_passing_ci_is_not_left_to_the_desk() {
         ok(&l.cli(&["start", "claude", "--role", "desk"]));
         let c = checks.clone();
         let dir = std::fs::canonicalize(&l.core.dir).unwrap();
-        let (id, _, _) = merge_task_after(&l, "", |_, _| std::fs::write(dir.join("ci"), &c).unwrap());
+        let (id, _, _) = merge_task_after(&l, DESK, |_, _| std::fs::write(dir.join("ci"), &c).unwrap());
         let mut f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
         if checks.is_empty() {
             assert_eq!(f["status"]["consent"], "no_ci", "{f}");
@@ -1543,8 +1551,8 @@ fn a_pr_without_passing_ci_is_not_left_to_the_desk() {
 fn a_waived_finding_or_missing_ci_is_not_left_to_the_desk() {
     let l = Launcher::with_env(FAST);
     ok(&l.cli(&["start", "claude", "--role", "desk"]));
-    let (id, _, dir) = merge_task(&l, "");
-    wait_flow(&l, &id, |f| f["status"]["consent"] == "desk_merge");
+    let (id, _, dir) = merge_task(&l, DESK);
+    wait_flow(&l, &id, |f| f["status"]["desk"] == true);
     // 重い指摘を採用し、直さないまま、上限で人が進めると決める
     ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
     answer_review(&l, &[("important", "空の一覧で落ちる")]);
@@ -1572,6 +1580,31 @@ fn a_waived_finding_or_missing_ci_is_not_left_to_the_desk() {
     assert_eq!(lines(dir.join("merges")), 0);
 }
 
+/// 見送った重い指摘があるか、小さい指摘を書く issue が決まっていなければ、窓口に任せず、わけを添えて人に聞く
+#[test]
+fn a_rejected_finding_or_an_unkept_nit_is_not_left_to_the_desk() {
+    let l = Launcher::with_env(FAST);
+    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let (id, _, dir) = merge_task(&l, "");
+    let asked = |want: &str| {
+        let f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
+        assert!(f["status"]["consent"] == "merge" && f["status"]["desk"].is_null(), "{f}");
+        assert!(f["status"]["reason"].as_str().unwrap().contains(want), "{f}");
+    };
+    asked("小さい指摘 1 件を書く issue が決まっていない");
+    ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
+    std::fs::write(dir.join("config/garenne/merge.toml"), DESK).unwrap();
+    answer_review(&l, &[("important", "空の一覧で落ちる")]);
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&l.cli(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "judging");
+    let run = f["status"]["run"].to_string();
+    ok(&l.cli(&["task", "flow", "judge", &run, "--reject", "1:成り立たない", "--task", &id]));
+    asked("見送った重い指摘: 空の一覧で落ちる(わけ:成り立たない)");
+    assert_eq!(lines(dir.join("merges")), 0);
+}
+
 /// 上限まで落ちた段は、直したものがコミットしてあれば、窓口が人に聞かずにやり直せる。確かめずに進める・やめるは、できない
 #[test]
 fn the_desk_retries_a_fixed_step_without_asking_the_human() {
@@ -1592,6 +1625,9 @@ fn the_desk_retries_a_fixed_step_without_asking_the_human() {
     // まだ直していない
     refused(&desk, "retry");
     refused(&desk, "proceed");
+    // 中身の変わらない commit は、直したことにしない
+    git_in(&slot, &["commit", "--quiet", "--allow-empty", "-m", "空"]);
+    refused(&desk, "retry");
     std::fs::write(slot.join("good.txt"), "x").unwrap();
     refused(&desk, "retry");
     commit(&slot, "good.txt");

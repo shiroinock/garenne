@@ -8,7 +8,7 @@ use crate::merge::{self, When};
 use crate::permit::{self, Facts, Judged, Permit};
 use crate::scope::{Kind, Level};
 use crate::task::{PrState, TaskRec};
-use crate::workflow::StepKind;
+use crate::workflow::{Builtin, Script, StepKind};
 
 /// 頼んだマージが PR に映るのを、これだけ見る
 const LOOKS: u32 = 10;
@@ -32,6 +32,8 @@ enum Ready {
     No(Looked),
     /// 人に聞く(許しが効くものと、わけ)
     Ask(Consent, String, String),
+    /// 窓口に聞く(許しが効く commit と、わけ)
+    Desk(String, String),
 }
 
 /// `level` は、任せる範囲の表で、マージをどこまで任せてあるか。`other` は、ふつうの条件から外れるもの(`merge_other`)
@@ -79,7 +81,10 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
     if let Some(permit) = Permit::human(f, head) {
         return Ok(Ready::Go { at, url, base, permit });
     }
-    let set = merge::setting(&at)?.merge;
+    let merge::Setting { merge: set, nits } = merge::setting(&at)?;
+    let writes =
+        |s: &crate::workflow::Step| matches!(&s.kind, StepKind::Script { script: Script::Builtin(Builtin::Nits), .. });
+    let nits_kept = nits.is_some() && wf.steps[i..].iter().any(writes);
     // 任せてあるのは、ユーザーのリポジトリと、設定で名指ししたものだけ
     let ours = || Ok::<_, anyhow::Error>(github::login(Path::new(&t.worktree), &at)?.eq_ignore_ascii_case(&at.owner));
     let level = match set {
@@ -99,7 +104,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
     // 分からなければ、人に聞くほうに倒れる
     let files: Option<Vec<String>> =
         change.ok().map(|c| c.files.iter().map(|f| f.to_string_lossy().into_owned()).collect());
-    let facts = Facts { head, pr: &seen, flow: f, steps: &wf.steps[..i], files: files.as_deref() };
+    let facts = Facts { head, pr: &seen, flow: f, steps: &wf.steps[..i], files: files.as_deref(), nits_kept };
     let passed = format!("関門を通った: {url}");
     let with = |odd: &[String]| match odd.is_empty() {
         true => passed.clone(),
@@ -111,7 +116,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
             let (desk, why) = (l.asks_desk(), format!("{}\n{}", with(l.odd()), findings(f)));
             match l.permit(f, t.open_holds().next().is_some()) {
                 Some(permit) => Ready::Go { at, url, base, permit },
-                None if desk => Ready::Ask(Consent::DeskMerge, head.to_string(), why),
+                None if desk => Ready::Desk(head.to_string(), why),
                 // 待つことが残っているので、聞かずに進めることにしてあっても、人に聞く
                 None => Ready::Ask(Consent::Merge, head.to_string(), passed.clone()),
             }
@@ -138,6 +143,8 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();
         let h = head.clone();
+        // 確かめているあいだに、人が表を変えたら、確かめ直す
+        let table = table_of(s.core).await?;
         let level = scope_of(s.core, Kind::Merge, &t.repo).await?;
         let other = scope_of(s.core, Kind::MergeOther, &t.repo).await?;
         // 確かめたときの積み順(確かめているあいだに積んだと書かれたら、確かめ直す)
@@ -148,12 +155,14 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
                 // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
                 // 分かる。確かめているあいだに待つことが付いていたら、書かずに確かめ直す(聞く側に回る)
                 let (id, h) = (s.t.id.clone(), head.clone());
+                let (core, why) = (s.core.clone(), Some(permit.why().to_string()));
                 let sent = with_tasks(s.core, move |t| {
+                    let same = core.scope.lock().unwrap_or_else(|e| e.into_inner()).table() == &table;
                     t.flow(&id, |t| {
                         let held = t.open_holds().next().is_some();
                         let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));
-                        let go = running(Some(t), n) && (ok || !held) && stack(t) == seen;
-                        Ok(go.then_some(FlowEvent::MergeSent { n, head: h }))
+                        let go = running(Some(t), n) && (ok || (!held && same)) && stack(t) == seen;
+                        Ok(go.then_some(FlowEvent::MergeSent { n, head: h, why }))
                     })
                 });
                 let t = sent.await?;
@@ -166,6 +175,11 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
                 continue;
             }
             Ok(Ready::Ask(what, on, why)) => return s.need(n, what, on, why).await,
+            Ok(Ready::Desk(on, reason)) => {
+                let ask =
+                    move |_: &crate::flow::Flow| FlowEvent::Need { n, consent: Consent::Merge, on, reason, desk: true };
+                return s.end(n, ask).await;
+            }
             Ok(Ready::No(l)) => match settle(s, n, &head, l).await? {
                 Some(on) => {
                     errors = 0;
@@ -230,7 +244,11 @@ pub(super) async fn merged(s: &StepCtx<'_>, n: u32, url: &str, head: Option<Stri
         t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::Opened { url: url.clone() })))?;
         t.flow(&id, |t| {
             let f = t.flow.as_ref().filter(|_| running(Some(t), n));
-            Ok(f.map(|f| FlowEvent::ended(n, RunResult::Passed, note, f.after(&wf, true))))
+            Ok(f.map(|f| {
+                // 頼んでよいとしたわけは、あとで表が変わっても分かるように残す
+                let why = f.sent_why.as_ref().map(|w| format!("\nマージしてよいとしたわけ: {w}")).unwrap_or_default();
+                FlowEvent::ended(n, RunResult::Passed, format!("{note}{why}"), f.after(&wf, true))
+            }))
         })
     })
     .await?;

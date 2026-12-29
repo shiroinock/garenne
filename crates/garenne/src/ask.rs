@@ -312,14 +312,15 @@ impl TaskRec {
             a.human = *limit;
             if let Some(c) = consent {
                 use crate::flow::Consent;
+                let by_desk = f.desk_decides();
                 let (question, label) = match c {
                     Consent::Push => (
                         "自分のものでないリポジトリに push して、PR を出してよいか",
                         "出してよい(このリポジトリだけ、このワークフローのあいだ)",
                     ),
                     Consent::NoCi => ("PR に CI が付いていない。関門を通してよいか", "通してよい(今の commit だけ)"),
-                    Consent::Merge => ("マージしてよいか", "マージする(今の commit だけ)"),
-                    Consent::DeskMerge => (
+                    Consent::Merge if !by_desk => ("マージしてよいか", "マージする(今の commit だけ)"),
+                    Consent::Merge => (
                         "マージできる状態になった。差分が、頼まれたことに合っているかを見て、マージするか",
                         "マージする(今の commit だけ)",
                     ),
@@ -343,9 +344,9 @@ impl TaskRec {
                 a.choices.retain(|c| c.key != PROCEED);
                 a.choices.insert(0, choice(ALLOW, label, None));
                 a.direct = *c == Consent::Policy;
-                a.desk = matches!(c, Consent::Merge | Consent::DeskMerge | Consent::Resend);
+                a.desk = matches!(c, Consent::Merge | Consent::Resend);
                 // 待つあいだに確かめた結果(このワークフローを始めてからのものと、始める前でも、聞いている commit で確かめたもの)
-                if matches!(c, Consent::Merge | Consent::DeskMerge | Consent::Policy) {
+                if matches!(c, Consent::Merge | Consent::Policy) {
                     let from = f.runs.first().map_or(0, |r| r.started_ms);
                     let seen = self.holds.iter().filter_map(|h| Some((h, h.done.as_ref()?)));
                     let list: String = seen
@@ -367,7 +368,7 @@ impl TaskRec {
                         b.push_str(&format!("\n\n確かめたこと{list}"));
                     }
                 }
-                a.human = a.direct || (a.desk && *c != Consent::DeskMerge);
+                a.human = a.direct || (a.desk && !by_desk);
             }
             out.push(a);
         }

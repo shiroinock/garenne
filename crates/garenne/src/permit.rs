@@ -21,6 +21,8 @@ pub struct Facts<'a> {
     pub steps: &'a [Step],
     /// 変えたファイル(分からなければ無し)
     pub files: Option<&'a [String]>,
+    /// 残した小さい指摘を、マージのあとに issue に書く
+    pub nits_kept: bool,
 }
 
 /// 任せてあると示せたもの
@@ -29,12 +31,15 @@ pub struct Left {
     head: String,
     level: Level,
     odd: Vec<String>,
+    /// 通っている CI の数
+    ci: usize,
 }
 
 /// マージを頼んでよいという許し(その commit だけ)
 #[derive(Debug)]
 pub struct Permit {
     head: String,
+    why: String,
 }
 
 /// 見分けた結果
@@ -48,11 +53,17 @@ pub enum Judged {
 impl Permit {
     /// 人が、`head` のマージをよいと言っている
     pub fn human(f: &Flow, head: &str) -> Option<Permit> {
-        f.consented(Consent::Merge, head).then(|| Permit { head: head.into() })
+        f.consented(Consent::Merge, head)
+            .then(|| Permit { head: head.into(), why: "人が、マージしてよいと答えた".into() })
     }
 
     pub fn head(&self) -> &str {
         &self.head
+    }
+
+    /// 許しになった、わけ(記録に残す)
+    pub fn why(&self) -> &str {
+        &self.why
     }
 }
 
@@ -71,10 +82,18 @@ impl Left {
     pub fn permit(self, f: &Flow, held: bool) -> Option<Permit> {
         let ok = match self.level {
             Level::Go => true,
-            Level::Tell => f.consented(Consent::DeskMerge, &self.head),
+            Level::Tell => f.desk_ok.contains(&self.head),
             Level::Ask => false,
         };
-        (ok && !held).then_some(Permit { head: self.head })
+        let who = match self.level {
+            Level::Go => "任せる範囲の表で、聞かずに進めることにしてある",
+            _ => "任せる範囲の表で窓口に任せてあり、窓口が決めた",
+        };
+        let how = match self.odd.is_empty() {
+            true => format!("CI {} 件が全部緑・最後のレビューの重い指摘 0 件・守りに関わるファイルの変更なし", self.ci),
+            false => format!("ふつうのマージと違うところ: {}", self.odd.join("、")),
+        };
+        (ok && !held).then(|| Permit { head: self.head, why: format!("{who}({how})") })
     }
 }
 
@@ -84,7 +103,7 @@ pub fn judge(facts: &Facts, merge: Level, other: Level) -> Judged {
     let level = if odd.is_empty() { merge } else { merge.max(other) };
     match level {
         Level::Ask => Judged::Human(odd),
-        level => Judged::Left(Left { head: facts.head.into(), level, odd }),
+        level => Judged::Left(Left { head: facts.head.into(), level, odd, ci: facts.pr.checks.len() }),
     }
 }
 
@@ -114,7 +133,7 @@ fn odd(x: &Facts) -> Vec<String> {
         match &s.kind {
             StepKind::Review { .. } => {
                 let seen = last.filter(|r| r.review.is_some()).or(before);
-                out.extend(seen.into_iter().flat_map(unfixed).map(|f| format!("直していない重い指摘: {f}")));
+                out.extend(seen.into_iter().flat_map(important));
                 match result {
                     Some(RunResult::Passed) if last.is_some_and(|r| r.review.is_some()) => reviewed = true,
                     // 決めた回数を流したあとの、別の目のレビュー
@@ -134,6 +153,11 @@ fn odd(x: &Facts) -> Vec<String> {
     if !reviewed {
         out.push("いまの commit を見て通ったレビューが無い".into());
     }
+    // 残した小さい指摘は、忘れないように書き残せる
+    let nits = crate::merge::nits(x.flow).len();
+    if nits > 0 && !x.nits_kept {
+        out.push(format!("小さい指摘 {nits} 件を書く issue が決まっていない(merge.toml の nits)"));
+    }
     // 守り
     match x.files {
         None => out.push("変えたファイルが分からない".into()),
@@ -145,12 +169,18 @@ fn odd(x: &Facts) -> Vec<String> {
     out
 }
 
-/// 直すと決めたか、まだ決めていない重い指摘
-fn unfixed(r: &StepRun) -> Vec<String> {
+/// レビューの重い指摘。見送ったものも、人が見るまでは無かったことにしない
+fn important(r: &StepRun) -> Vec<String> {
     let Some(v) = &r.review else { return Vec::new() };
-    let rejected = |n: u32| v.judgements.iter().any(|j| j.finding == n && !j.accept);
-    let open = v.numbered().filter(|(n, f)| f.severity == Severity::Important && !rejected(*n));
-    open.map(|(_, f)| one_line(&f.summary)).collect()
+    let rejected = |n: u32| v.judgements.iter().find(|j| j.finding == n && !j.accept);
+    let all = v.numbered().filter(|(_, f)| f.severity == Severity::Important);
+    all.map(|(n, f)| match rejected(n) {
+        Some(j) => {
+            format!("見送った重い指摘: {}(わけ:{})", one_line(&f.summary), one_line(j.reason.as_deref().unwrap_or("-")))
+        }
+        None => format!("直していない重い指摘: {}", one_line(&f.summary)),
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -201,7 +231,7 @@ mod tests {
         let reviews: [Case<Vec<serde_json::Value>>; 10] = [
             ("指摘なし", vec![run("review", "h", "passed", none.clone())], true),
             ("小さい指摘だけ", vec![run("review", "h", "passed", review(None, false))], true),
-            ("重い指摘を見送った", vec![run("review", "h", "passed", review(Some(false), true))], true),
+            ("重い指摘を見送った", vec![run("review", "h", "passed", review(Some(false), true))], false),
             ("重い指摘を判定していない", vec![run("review", "h", "passed", review(None, true))], false),
             ("採用したまま通った印", vec![run("review", "h", "passed", review(Some(true), true))], false),
             (
@@ -249,7 +279,7 @@ mod tests {
             ("分からない", None, false),
         ];
         // ほかの問いへの答えと、別の commit への許しは、数えない
-        let consents = [json!([]), json!([["no_ci", "h"], ["policy", "h"], ["merge", "old"], ["desk_merge", "old"]])];
+        let consents = [json!([]), json!([["no_ci", "h"], ["policy", "h"], ["merge", "old"], ["resend", "h"]])];
         let steps = crate::workflow::parse(DEF).unwrap().steps;
         let (mut plain, mut all) = (0, 0);
         for (cn, (list, running), c_ok) in &ci {
@@ -259,7 +289,7 @@ mod tests {
                         let runs: Vec<_> = [&k[..], v, r].concat();
                         for (consent, (fnm, f, f_ok)) in consents.iter().flat_map(|c| files.iter().map(move |f| (c, f)))
                         {
-                            for pr_head in ["h", "new"] {
+                            for (pr_head, kept) in [("h", true), ("new", true), ("h", false), ("new", false)] {
                                 let flow: Flow = serde_json::from_value(json!({"name": "x", "def": DEF, "at": "merge",
                                     "status": {"state": "ready"}, "runs": runs, "consents": consent}))
                                 .unwrap();
@@ -274,8 +304,16 @@ mod tests {
                                     queue: false,
                                     running: *running,
                                 };
-                                let x = Facts { head: "h", pr: &pr, flow: &flow, steps: &steps, files: f.as_deref() };
-                                let want = *c_ok && *r_ok && *v_ok && *k_ok && *f_ok && pr_head == "h";
+                                let x = Facts {
+                                    head: "h",
+                                    pr: &pr,
+                                    flow: &flow,
+                                    steps: &steps,
+                                    files: f.as_deref(),
+                                    nits_kept: kept,
+                                };
+                                let noted = kept || *rn != "小さい指摘だけ";
+                                let want = noted && *c_ok && *r_ok && *v_ok && *k_ok && *f_ok && pr_head == "h";
                                 let what = format!(
                                     "CI {cn}・レビュー {rn}・実機 {vn}・検査 {kn}・ファイル {fnm}・PR {pr_head}"
                                 );
@@ -302,6 +340,6 @@ mod tests {
                 }
             }
         }
-        assert!(all == 8 * 10 * 7 * 4 * 2 * 4 * 2 && plain == 2 * 3 * 2 * 2, "{all} {plain}");
+        assert!(all == 8 * 10 * 7 * 4 * 2 * 4 * 4 && plain == 2 * 3 * 2 * 2, "{all} {plain}");
     }
 }

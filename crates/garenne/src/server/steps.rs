@@ -761,7 +761,7 @@ impl StepCtx<'_> {
 
     /// `n` 番を、人に許してもらうまで止める。許しは `on`(commit か、リポジトリ)に結び付く
     pub(super) async fn need(&self, n: u32, consent: crate::flow::Consent, on: String, reason: String) -> Result<bool> {
-        self.end(n, move |_| FlowEvent::Need { n, consent, on, reason }).await
+        self.end(n, move |_| FlowEvent::Need { n, consent, on, reason, desk: false }).await
     }
 
     pub(super) async fn void(
