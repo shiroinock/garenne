@@ -1,3 +1,6 @@
+#if DEBUG
+import Backstage
+#endif
 import AppKit
 import SwiftUI
 import UserNotifications
@@ -44,7 +47,16 @@ final class Notifier: NSObject, ObservableObject {
     private var rang = Date.distantPast
 
     /// swift build のままの実行ファイルには名前(bundle ID)が無く、通知の仕組みを呼ぶと落ちる
-    private let center = Bundle.main.bundleIdentifier == nil ? nil : UNUserNotificationCenter.current()
+    private let center = Bundle.main.bundleIdentifier == nil || isTrial ? nil : UNUserNotificationCenter.current()
+
+    /// 試しでは、包んだものから立てても、本物の通知を出さない
+    private static var isTrial: Bool {
+        #if DEBUG
+        Backstage.isOn
+        #else
+        false
+        #endif
+    }
 
     #if DEBUG
     /// 試しで、手前にあるか無いかを決める

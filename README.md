@@ -861,7 +861,7 @@ GARENNE_SESSION_ID=lead claude --plugin-dir ~/git/garenne/mods/garenne-claude
 xcodebuild -downloadComponent MetalToolchain   # 初めてのときだけ(libghostty のシェーダーに要る)
 scripts/ghosttykit.sh                          # 固定した版の Ghostty から GhosttyKit を作り、app/Frameworks に置く
 nix build .#garenne                            # 本体と持ち手(result/bin/garenne・garenne-pty)
-cd app && swift run
+cd app && swift run Garenne
 ```
 
 Finder や Dock から立ち上げるときは、`Garenne.app` に包む。
