@@ -13,6 +13,7 @@ pub(super) async fn watch_load(core: Arc<Core>, every: Duration) {
     let (mut meter, mut keeper, mut ticks) = (Meter::default(), Keeper::default(), None);
     let mut day = 0;
     let mut told = false;
+    let since = std::time::Instant::now();
     loop {
         if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return;
@@ -25,7 +26,7 @@ pub(super) async fn watch_load(core: Arc<Core>, every: Duration) {
                 day = now / 86_400_000;
                 crate::load::prune(&c.data_dir, now);
             }
-            let res = look(&c.data_dir, now, &known, &mut meter, &mut keeper, &mut ticks);
+            let res = look(&c.data_dir, now, since, &known, &mut meter, &mut keeper, &mut ticks);
             (res, meter, keeper, ticks, day)
         });
         let Ok((res, m, k, t, d)) = look.await else { return };
@@ -46,6 +47,7 @@ pub(super) async fn watch_load(core: Arc<Core>, every: Duration) {
 fn look(
     data_dir: &Path,
     now: u64,
+    since: std::time::Instant,
     known: &Known,
     meter: &mut Meter,
     keeper: &mut Keeper,
@@ -58,8 +60,8 @@ fn look(
     let cpu = crate::load::cpu_percent(was, *ticks);
     // `ps` を使えないところ(sandbox の中など)でも、全体の数字は残す
     // 重いと `ps` の答えが遅れるので、CPU の差を割る長さは、答えた時刻どうしで取る
-    let (tops, ps_us) = match processes() {
-        Some((p, us)) => (meter.take(crate::store::now_ms(), &p, known), us),
+    let (tops, ps_us) = match processes(data_dir) {
+        Some((p, us)) => (meter.take(since.elapsed().as_millis() as u64, &p, known), us),
         None => Default::default(),
     };
     let cost = thread_us().saturating_sub(before) + ps_us;
@@ -67,25 +69,32 @@ fn look(
 }
 
 /// `ps` の答えと、`ps` が使った CPU(マイクロ秒)
-fn processes() -> Option<(Vec<crate::load::Proc>, u64)> {
-    use std::io::Read;
-    let mut child = std::process::Command::new("ps")
+fn processes(data_dir: &Path) -> Option<(Vec<crate::load::Proc>, u64)> {
+    use std::io::{Read, Seek};
+    // パイプで受けると、同じときに立てたほかの子に書き口が渡ることがあり、その子が終わるまで待ち続ける(`runner.rs`)。
+    // 名前を消したファイルで受ける
+    let path = data_dir.join("load.ps");
+    let _ = std::fs::remove_file(&path);
+    let mut opts = std::fs::OpenOptions::new();
+    let mut file = opts.read(true).write(true).create_new(true).mode(0o600).open(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let child = std::process::Command::new("ps")
         .args(["-axo", "pid=,ppid=,rss=,time=,comm="])
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
+        .stdout(file.try_clone().ok()?)
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
-    let mut out = Vec::new();
-    let read = child.stdout.take()?.read_to_end(&mut out);
     // ほかの子の分が混ざらないように、この子だけの使った分を取る
     let mut status = 0;
     let mut used: libc::rusage = unsafe { std::mem::zeroed() };
     if unsafe { libc::wait4(child.id() as libc::pid_t, &mut status, 0, &mut used) } < 0 || status != 0 {
         return None;
     }
-    read.ok()?;
+    let mut out = Vec::new();
+    file.rewind().ok()?;
+    file.read_to_end(&mut out).ok()?;
     let us = [used.ru_utime, used.ru_stime].iter().map(|t| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64).sum();
     Some((crate::load::parse_ps(&String::from_utf8_lossy(&out)), us))
 }

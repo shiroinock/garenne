@@ -148,11 +148,12 @@ pub struct Meter {
 }
 
 impl Meter {
-    /// CPU の多い順(同じなら、メモリの多い順)。初めの1回は、差が取れないので空
-    pub fn take(&mut self, at_ms: u64, procs: &[Proc], known: &Known) -> Vec<Top> {
+    /// CPU の多い順(同じなら、メモリの多い順)。初めの1回は、差が取れないので空。`up_ms` は、寝ているあいだは進まず、時計を
+    /// 直しても飛ばない時刻(寝ていた長さで割ると、起きてすぐの重さが小さく出る)
+    pub fn take(&mut self, up_ms: u64, procs: &[Proc], known: &Known) -> Vec<Top> {
         let now = procs.iter().map(|p| (p.pid, p.cpu_ms)).collect();
-        let Some((was_ms, was)) = self.last.replace((at_ms, now)) else { return Vec::new() };
-        let span = at_ms.saturating_sub(was_ms).max(1);
+        let Some((was_ms, was)) = self.last.replace((up_ms, now)) else { return Vec::new() };
+        let span = up_ms.saturating_sub(was_ms).max(1);
         let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
         let nix = nix_owner(procs, &by_pid, known);
         #[derive(Default)]
@@ -196,7 +197,10 @@ impl Meter {
 /// Nix のビルドを頼んだ仕事。ビルドは nix-daemon の子になり、親をたどっても頼んだ仕事に着かないので、いま動いている `nix` の
 /// コマンドが、どれも1つの仕事のものなら、それとする。ほか(2つ以上の仕事・人のターミナルなど)は、分からないとする
 fn nix_owner(procs: &[Proc], all: &HashMap<u32, &Proc>, known: &Known) -> Owner {
-    let client = |p: &&Proc| matches!(&*short(&p.path), "nix" | "nix-build" | "nix-store" | "darwin-rebuild");
+    let client = |p: &&Proc| {
+        let name = short(&p.path);
+        name == "nix" || name == "darwin-rebuild" || (name.starts_with("nix-") && name != "nix-daemon")
+    };
     let mut owners = procs.iter().filter(client).map(|p| owner(p, all, known, &Owner::Nix));
     match owners.next() {
         Some(o @ (Owner::Job { .. } | Owner::Step { .. } | Owner::Session { .. })) if owners.all(|x| x == o) => o,
@@ -253,7 +257,8 @@ impl Keeper {
     pub fn line(&mut self, at_ms: u64, load: f64, cpu: Option<u32>, mac: &Mac, tops: Vec<Top>, cost_us: u64) -> Sample {
         self.high = if load > f64::from(mac.cores) * SPIKE_TIMES { self.high + 1 } else { 0 };
         let spike = self.high >= SPIKE_LOOKS;
-        let due = at_ms.saturating_sub(self.tops_ms) >= TOPS_EVERY_MS;
+        // 時計が戻ったときも残す(追いつくまで残らないことが無いように)
+        let due = at_ms < self.tops_ms || at_ms - self.tops_ms >= TOPS_EVERY_MS;
         let tops = if (spike || due) && !tops.is_empty() {
             self.tops_ms = at_ms;
             tops
@@ -519,6 +524,8 @@ mod tests {
         assert_eq!(of(&[(32, 9)]), Owner::Nix);
         assert_eq!(of(&[(30, 20), (32, 9)]), Owner::Nix);
         assert_eq!(of(&[]), Owner::Nix);
+        let shell = [p(20, 1, 0, "/bin/sh"), p(30, 20, 0, "nix"), p(33, 9, 0, "/nix/store/x/bin/nix-shell")];
+        assert_eq!(nix_owner(&shell, &shell.iter().map(|p| (p.pid, p)).collect(), &known), Owner::Nix);
     }
 
     #[test]
@@ -546,6 +553,8 @@ mod tests {
         );
         assert_eq!(at(60, 5.0), (false, false));
         assert_eq!(at(110, 5.0), (false, true));
+        // 時計が戻った
+        assert_eq!([at(20, 5.0), at(30, 5.0)], [(false, true), (false, false)]);
     }
 
     #[test]
