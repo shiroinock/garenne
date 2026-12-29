@@ -178,7 +178,7 @@ enum NoticeText {
         let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard let path = q.first(where: { $0.name == "p" })?.value else { return }
         // ビューワーは手前のペインの右に開くので、一覧に隠れないように閉じる
-        SidebarState.shared.yield()
+        SidebarState.shared.yield(link: true)
         Workspace.shared.openLink(path, in: q.first { $0.name == "in" }?.value ?? NSHomeDirectory())
     }
 }

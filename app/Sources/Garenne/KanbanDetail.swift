@@ -325,6 +325,8 @@ private struct KanbanEntryView: View {
 /// 工程の1回分の中身
 private struct RunDetail: View {
     let run: RunView
+    /// 読めた画像のファイル
+    @State private var files: Set<String> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -348,8 +350,9 @@ private struct RunDetail: View {
             let shots = run.verified.flatMap(\.evidence).filter { Shot.isMedia($0.name) }
             if !shots.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
-                    ForEach(Array(shots.enumerated()), id: \.offset) { _, e in ShotTile(shot: .evidence(e.blob, e.name), name: (e.name as NSString).lastPathComponent) }
+                    ForEach(Array(shots.enumerated()), id: \.offset) { _, e in ShotTile(shot: .evidence(e.blob, e.name), name: (e.name as NSString).lastPathComponent) { files.insert($0) }.id("\(e.blob)/\(e.name)") }
                 }
+                .background(PictureMark(paths: files))
             }
             ForEach(Array(run.verified.enumerated()), id: \.offset) { _, v in
                 VStack(alignment: .leading, spacing: 2) {
@@ -373,35 +376,40 @@ private struct RunDetail: View {
     }
 }
 
-/// 実機チェックの画像か動画。押すと、横のペインのビューワーで開く
+/// 実機チェックの画像か動画。画像は押すと選び、ダブルクリックでビューワーに開く。動画は、押すと開く
 private struct ShotTile: View {
     let shot: Shot
     let name: String
+    /// 画像を読めた
+    let found: (String) -> Void
     @State private var image: CGImage?
     @State private var failed = false
+    /// 読めた画像のファイル(動画には無い)
+    @State private var file: String?
 
     var body: some View {
-        Button { TaskPageState.shared.open(shot, kind: "shot") } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary)
-                    if let image {
-                        Image(decorative: image, scale: 2).resizable().scaledToFit().padding(2)
-                    } else if failed {
-                        Image(systemName: "photo").font(.title2).foregroundStyle(.secondary)
-                    }
+        VStack(alignment: .leading, spacing: 4) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary)
+                if let image {
+                    Image(decorative: image, scale: 2).resizable().scaledToFit().padding(2)
+                } else if failed {
+                    Image(systemName: "photo").font(.title2).foregroundStyle(.secondary)
                 }
-                .frame(height: 150)
-                Text(name).font(.callout).lineLimit(1).truncationMode(.middle)
             }
-            .contentShape(Rectangle())
+            .frame(height: 150)
+            Text(name).font(.callout).lineLimit(1).truncationMode(.middle)
         }
-        .buttonStyle(.plain)
-        .help(name)
+        .modifier(Pickable(path: file) { TaskPageState.shared.open(shot, kind: "shot") })
+        .help(file == nil ? name : "\(name)\n\(PickText.help)")
         .task(id: shot) {
             guard image == nil, let p = try? await TaskPageState.shared.path(shot) else { return failed = image == nil }
             image = await Task.detached(priority: .utility) { Picture.thumbnail(p) }.value
             failed = image == nil
+            if image != nil {
+                file = p
+                found(p)
+            }
         }
     }
 }

@@ -30,6 +30,19 @@ struct AskDraft: Equatable {
 
     /// 選んだものに添える文
     func said(_ c: Choice) -> String { (c.key == Self.other ? note : text).trimmingCharacters(in: .whitespaces) }
+
+    /// ひとことの欄の案内
+    static func hint(_ ask: Ask, _ picked: Choice?) -> String {
+        if picked?.key == other { return picked?.text ?? "答え" }
+        if ask.from == nil { return "リードへのひとこと(任意)" }
+        return picked == nil ? "選ばずに書くと、文だけで答える" : "ひとこと(任意)"
+    }
+
+    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする(あるのは、エージェントが聞いたものだけ)
+    mutating func write(_ s: String, for ask: Ask) {
+        note = s
+        if choice == nil, !s.isEmpty, ask.choices.contains(where: { $0.key == Self.other }) { choice = Self.other }
+    }
 }
 
 /// この画面で答えたもの
@@ -58,24 +71,24 @@ struct QueueBadge: View {
     }
 }
 
-/// ツールバーの、人を待っているものの印。押すと一覧を出す。待っているものが無ければ出さない
+/// ツールバーの、人を待っているものの印。押すと答えるモードを開く。待っているものが無ければ出さない
 struct WaitingBadge: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var ws = Workspace.shared
-    @ObservedObject private var state = SidebarState.shared
+    @ObservedObject private var state = AnswerState.shared
 
     var body: some View {
         let n = WaitingList.count(model)
         let others = model.asks.filter { !$0.onlyHuman }
         // 出しているあいだは、最後の1件に答えても残す(同じところを押して閉じられるように)
-        if n > 0 || !others.isEmpty || (state.isOpen && state.tab == .waiting) {
-            Button { state.toggle(.waiting) } label: {
+        if n > 0 || !others.isEmpty || state.isOpen {
+            Button { AnswerState.shared.toggle() } label: {
                 Label(n > 0 || others.isEmpty ? "\(n) 件が人を待っている" : "リードが対応中 \(others.count) 件",
                       systemImage: n > 0 ? "hand.raised.fill" : "ellipsis.bubble")
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(n > 0 ? .orange : .secondary)
             }
-            .help("待っているものの一覧を、サイドバーに出す")
+            .help("待っているものに、まとめて答える(⌘⇧A)")
         }
     }
 }
@@ -84,7 +97,6 @@ struct WaitingBadge: View {
 struct WaitingList: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var ws = Workspace.shared
-    @ObservedObject private var notifier = Notifier.shared
 
     /// 人を待っている件数
     @MainActor static func count(_ model: SessionsModel) -> Int { model.asks.count(where: \.onlyHuman) + sessions(model).count }
@@ -94,14 +106,7 @@ struct WaitingList: View {
 
     var body: some View {
         let mine = model.asks.filter(\.onlyHuman), others = model.asks.filter { !$0.onlyHuman }, sessions = Self.sessions(model)
-        ScrollViewReader { proxy in
-            list(mine, others, sessions)
-                // 通知を押して開いた質問まで送る(並びが決まってから)
-                .onChange(of: notifier.target, initial: true) { _, id in
-                    guard let id else { return }
-                    DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
-                }
-        }
+        list(mine, others, sessions)
     }
 
     private func list(_ mine: [Ask], _ others: [Ask], _ sessions: [SessionView]) -> some View {
@@ -112,7 +117,7 @@ struct WaitingList: View {
                 }
                 if !mine.isEmpty {
                     header("あなたの答えを待っている")
-                    ForEach(mine) { AskCard(model: model, ask: $0).modifier(TargetMark(on: notifier.target == $0.id)).id($0.id) }
+                    ForEach(mine) { AskCard(model: model, ask: $0) }
                 }
                 if !sessions.isEmpty {
                     header("セッションが待っている(押すとペインを出す)")
@@ -184,7 +189,7 @@ struct AskCard: View {
                 AskField(what, text: draft.text, locked: d.sending)
             }
             HStack(alignment: .bottom) {
-                AskField(hint(picked), text: Binding(get: { d.note }, set: { write($0, to: draft) }), locked: d.sending)
+                AskField(AskDraft.hint(ask, picked), text: Binding(get: { d.note }, set: { draft.wrappedValue.write($0, for: ask) }), locked: d.sending)
                 Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }.buttonStyle(.borderedProminent)
                     .disabled(d.sending || (picked.map { $0.text != nil && d.said($0).isEmpty } ?? true))
             }
@@ -208,19 +213,6 @@ struct AskCard: View {
         }
     }
 
-    private func hint(_ picked: Choice?) -> String {
-        if picked?.key == AskDraft.other { return picked?.text ?? "答え" }
-        if ask.from == nil { return "リードへのひとこと(任意)" }
-        return picked == nil ? "選ばずに書くと、文だけで答える" : "ひとこと(任意)"
-    }
-
-    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする(あるのは、エージェントが聞いたものだけ)
-    private func write(_ s: String, to draft: Binding<AskDraft>) {
-        draft.wrappedValue.note = s
-        if draft.wrappedValue.choice == nil, !s.isEmpty, ask.choices.contains(where: { $0.key == AskDraft.other }) {
-            draft.wrappedValue.choice = AskDraft.other
-        }
-    }
 }
 
 /// 答えに添える文の欄。長ければ折り返して伸びる。

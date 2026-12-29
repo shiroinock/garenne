@@ -207,7 +207,11 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         return true
     }
 
+    /// 打たれたキーの数(引用を貼っている途中で、人が打ち始めたかを見る)
+    private(set) var typed = 0
+
     override func keyDown(with event: NSEvent) {
+        typed += 1
         copied = nil
         if event.modifierFlags.intersection([.shift, .control, .option, .command]) == .control,
            event.charactersIgnoringModifiers?.lowercased() == "d" || event.keyCode == 2 /* kVK_ANSI_D(ロシア語などの配列でも) */ {
@@ -555,6 +559,16 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         return t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) }
     }
 
+    /// 何か描かれているか(つないだばかりのターミナルは、まだ空)
+    var hasOutput: Bool {
+        guard let surface else { return false }
+        func point(_ c: ghostty_point_coord_e) -> ghostty_point_s { ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: c, x: 0, y: 0) }
+        var t = ghostty_text_s()
+        guard ghostty_surface_read_text(surface, ghostty_selection_s(top_left: point(GHOSTTY_POINT_COORD_TOP_LEFT), bottom_right: point(GHOSTTY_POINT_COORD_BOTTOM_RIGHT), rectangle: false), &t) else { return false }
+        defer { ghostty_surface_free_text(surface, &t) }
+        return t.text.map { UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)).contains { $0 > 0x20 } } ?? false
+    }
+
     override func rightMouseDown(with event: NSEvent) { mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT, event) }
     override func rightMouseUp(with event: NSEvent) { mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_RIGHT, event) }
     override func otherMouseDown(with event: NSEvent) {
@@ -610,12 +624,12 @@ extension TerminalNSView {
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         // 窓に重ねた画面(切り替えの画面・ワークスペースの一覧)の後ろに隠れているあいだは、受けない
-        guard !SwitcherState.takesKeys, let types = sender.draggingPasteboard.types, !Set(types).isDisjoint(with: Self.dropTypes) else { return [] }
+        guard !SwitcherState.hides(self), let types = sender.draggingPasteboard.types, !Set(types).isDisjoint(with: Self.dropTypes) else { return [] }
         return .copy
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard !SwitcherState.takesKeys else { return false }
+        guard !SwitcherState.hides(self) else { return false }
         let pb = sender.draggingPasteboard
         // 落とした先のペインを手前にし、キーを受けるようにする(落としたあとの Enter が、このペインに届くように)
         onFocus?()

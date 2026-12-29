@@ -74,6 +74,12 @@ struct ImageFile {
         return ImageFile(size: size, preview: preview, alpha: alpha, data: data, index: index, animated: animated)
     }
 
+    /// 先に出すのと同じ大きさ(長い辺が 4096 まで)の絵(主スレッドの外で呼ぶ)
+    var shrunk: CGImage? {
+        guard let data, let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return Self.decode(src, index, side: min(CGFloat(Self.previewSide), max(size.width, size.height)))
+    }
+
     /// もとの大きさで読む(主スレッドの外で呼ぶ)
     func full() -> CGImage? {
         guard let data, let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }

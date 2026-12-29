@@ -153,6 +153,8 @@ final class SessionsModel: ObservableObject {
     }
 
     private let screen = ScreenClient()
+    /// 本体につながっていて、質問の一覧も届いているか
+    @Published private(set) var linked = false
     /// 本体から最後に届いた一覧(外したものも含む)
     private var all: [SessionView] = []
     /// 知らせを読んだときの、セッションごとの知らせの状態(変わっていなければ読み直さない)
@@ -168,10 +170,15 @@ final class SessionsModel: ObservableObject {
     private func received(_ snap: Snapshot) {
         all = snap.sessions
         asks = snap.asks
+        let back = !linked
+        linked = true
+        // つながらない、という断りを消す(下で、送れなかった答えのわけを出すことがある)
+        if back { error = nil }
         tasks = snap.tasks
         queue = snap.queue
         if let u = snap.usage, u != usage { usage = u }
         settleDrafts()
+        if back, error == nil { remindUnsent() }
         show()
         Notifier.shared.sync(self)
         loadNotices()
@@ -192,6 +199,8 @@ final class SessionsModel: ObservableObject {
     }
 
     private func linkChanged(_ reason: String?) {
+        // つながったとみなすのは、一覧が届いてから(received)
+        if reason != nil { linked = false }
         if let reason {
             error = "本体につなげない(\(reason))。持ち手に直に聞いて、動いているかだけを出す"
             // 古い知らせは見せない(済んだかどうか分からないので)
@@ -210,7 +219,8 @@ final class SessionsModel: ObservableObject {
                 Task { await askHolders() }
             }
         } else {
-            error = nil
+            // 一覧が先に届いていれば、もう消してある
+            if !linked { error = nil }
             fallback?.invalidate()
             fallback = nil
             // 最初の一覧は、つながったと決まる前に届くことがあるので、ここでも読む
@@ -329,6 +339,8 @@ final class SessionsModel: ObservableObject {
     }
 
     func start(_ agent: Agent) {
+        // 立てたものは後ろのペインに出るので、頼んだときに閉じる
+        AnswerState.shared.close()
         Task {
             do {
                 // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
@@ -342,19 +354,40 @@ final class SessionsModel: ObservableObject {
                 guard let id = r.session else { return }
                 // 立てた本人が開くので、一覧に載るのを待たずにつなぐ(すぐ終わっても、そのエラーの出力が見られる)
                 attached.insert(id)
-                Workspace.shared.open(.session(id))
+                Workspace.shared.open(.session(id), later: true)
             } catch {
                 self.error = error.localizedDescription
             }
         }
     }
 
-    /// 聞かれたことに、書きかけのとおり答える。答えたものは、次に届く一覧から消える
-    func answer(_ ask: Ask) {
+    /// 送った答えの結果。書きかけは、質問が無くなると片付くので、終えるときに見るものは別に覚える
+    private(set) var answering: Set<String> = []
+    private(set) var unanswered: [String: String] = [:]
+    /// 答えが通っていないので、終わるのを一度やめたもの
+    var quitStopped: Set<String> = []
+
+    /// つながり直したとき:切れているあいだに送れなかった答えがあれば、そう伝える(つながりの断りは、つながると消えるので)
+    private func remindUnsent() {
+        if let why = asks.lazy.compactMap({ self.unanswered[$0.id] }).first { error = AnswerText.again(why) }
+    }
+
+    /// 送る前に、送れないと分かった
+    func noteUnanswered(_ id: String, _ why: String) {
+        unanswered[id] = why
+        quitStopped.remove(id)
+        Notifier.shared.again(ask: id)
+    }
+
+    /// 聞かれたことに、書きかけのとおり答える。答えたものは、次に届く一覧から消える。`failed` は、通らなかったときに呼ぶ
+    func answer(_ ask: Ask, failed report: ((String) -> Void)? = nil) {
         guard var d = drafts[ask.id], !d.sending, let c = ask.choices.first(where: { $0.key == d.choice }) else { return }
         d.sending = true
         d.error = nil
         drafts[ask.id] = d
+        answering.insert(ask.id)
+        unanswered[ask.id] = nil
+        quitStopped.remove(ask.id)
         let note = d.note.trimmingCharacters(in: .whitespaces)
         let op = ScreenRequestAnswer(ask: ask.id, choice: c.key, note: c.key == AskDraft.other || note.isEmpty ? nil : note,
                                      text: c.text == nil ? nil : d.said(c))
@@ -362,10 +395,14 @@ final class SessionsModel: ObservableObject {
             var failed: String?
             // GitHub や origin に聞き直してから答えるものがあるので、期限は長めにする
             do { try await screen.ask(.answer(op), timeout: 120) } catch { failed = error.localizedDescription }
+            answering.remove(ask.id)
+            unanswered[ask.id] = failed
             // 答えが通ったものは、一覧から消えるまで、もう押せないままにする
             if let failed {
                 drafts[ask.id]?.sending = false
                 drafts[ask.id]?.error = failed
+                report?(failed)
+                Notifier.shared.again(ask: ask.id)
             } else {
                 drafts[ask.id]?.sent = true
                 let said = [op.text, op.note].compactMap { $0 }.joined(separator: " · ")

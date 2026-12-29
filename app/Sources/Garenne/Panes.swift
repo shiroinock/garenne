@@ -174,6 +174,17 @@ final class Workspace: ObservableObject {
         return visibleSessions.contains(s.id)
     }
 
+    /// そのセッションのターミナルが出ているペイン(どのワークスペースのものでも)
+    func pane(showing s: SessionView) -> Pane? {
+        allPanes.first { hit in
+            switch hit.pane.content {
+            case .session(let id): id == s.id && SessionsModel.shared.attached.contains(id)
+            case .shell(let k): s.isPane && Launch.shellPty(k) == s.pty
+            case .viewer: false
+            }
+        }?.pane
+    }
+
     /// どれかのワークスペースのペインに開いているセッション(知らせを読む先)
     var openSessions: Set<String> {
         Set(allPanes.compactMap { if case .session(let id) = $0.pane.content { id } else { nil } })
@@ -224,7 +235,9 @@ final class Workspace: ObservableObject {
     /// 開く。どこかのペインにもう開いていれば、そのワークスペースとペインへ移る(同じセッションを2枚の
     /// ターミナルでつながないように。片方の大きさがもう片方を描き直させるので)。手前がセッションのペインなら
     /// 中身を入れ替え、シェルやビューワーのペインなら、それを残して右に分けて開く(動いているものを止めないように)
-    func open(_ content: PaneContent) {
+    /// `later` は、頼んでからしばらくして開くもの(そのあいだに開いた答えるモードは閉じず、後ろで開く)
+    func open(_ content: PaneContent, later: Bool = false) {
+        if !later { AnswerState.shared.close() }
         if let hit = allPanes.first(where: { $0.pane.content == content }) {
             focus(space: hit.space, pane: hit.pane.id)
             return
@@ -304,7 +317,7 @@ final class Workspace: ObservableObject {
             switch state {
             case .running:
                 SessionsModel.shared.error = nil
-                open(.shell(key))
+                open(.shell(key), later: true)
                 detached.removeAll { $0 == key }
             case .ended:
                 stopDetached(key)
@@ -368,8 +381,10 @@ final class Workspace: ObservableObject {
     /// ターミナルのリンクのファイルを、ビューワーで開く。このワークスペースにビューワーがあればそれを使い(根がそのファイルを含むものを
     /// 先に)、無ければリンクのあったペインの右に開く
     func openLink(_ link: String, from id: UUID) {
-        guard let from = panes.first(where: { $0.id == id }) else { return }
-        Launch.folder(of: [from]) { [self] in openLink(link, in: $0, nextTo: id) }
+        // 答えるモードに出ているものは、ここのペインに無くても、手前のペインの右に出す
+        let here = panes.first { $0.id == id }, state = AnswerState.shared
+        guard let from = here ?? (state.isOpen ? state.ownPane(id) ?? allPanes.first { $0.pane.id == id }?.pane : nil) else { return }
+        Launch.folder(of: [from]) { [self] in openLink(link, in: $0, nextTo: here?.id ?? focused) }
     }
 
     /// 知らせの本文のリンクを、手前のペインの右のビューワーで開く。`folder` は、知らせの送り手の作業フォルダ
@@ -388,6 +403,8 @@ final class Workspace: ObservableObject {
                     return
                 }
                 SessionsModel.shared.error = nil
+                // 重ねたままだと、開いたファイルが隠れる
+                AnswerState.shared.close()
                 let place = isFolder ? ViewerPlace(root: found.path)
                     : ViewerPlace(root: ViewerPlace.contains(folder, found.path) ? folder
                         : (found.path as NSString).deletingLastPathComponent, file: found.path)
@@ -461,7 +478,8 @@ final class Workspace: ObservableObject {
 
     /// ターミナルがキーの受け手になった(クリックされた)。手前のペインを合わせるだけで、受け手は動かさない
     func noteFocus(pane id: UUID) {
-        if focused != id, panes.contains(where: { $0.id == id }) { setFocused(id) }
+        // 答えるモードが借りているあいだは、元のペインを手前のままにする(閉じたら、そこに戻るように)
+        if focused != id, !AnswerState.shared.isOpen, panes.contains(where: { $0.id == id }) { setFocused(id) }
     }
 
     /// 前後のペインへ移る(木の左から右、上から下の順)
@@ -649,7 +667,7 @@ final class TerminalStore {
         }
         let id = pane.id
         // 中のプログラムが終わったあとのキーでは、そのペインを閉じる
-        v.onClose = { Workspace.shared.close(pane: id) }
+        v.onClose = { if !AnswerState.shared.ended(id) { Workspace.shared.close(pane: id) } }
         v.onOpenFile = { Workspace.shared.openLink($0, from: id) }
         v.onFocus = { Workspace.shared.noteFocus(pane: id) }
         return v
@@ -676,13 +694,30 @@ final class TerminalStore {
         containers[pane] = set
     }
 
+    /// 重ねた画面が借りていたターミナルを、すぐに元のペインに戻す(このあとワークスペースの一覧が、ペインの絵を撮ることがある)
+    func giveBack() {
+        for (id, set) in containers {
+            let all = set.allObjects, fronts = all.filter(\.front)
+            guard !fronts.isEmpty else { continue }
+            fronts.forEach { $0.front = false }
+            guard let v = views[id], fronts.contains(where: { $0 === v.superview }),
+                  let home = all.last(where: { c in c.window != nil && !fronts.contains { $0 === c } }) else { continue }
+            home.adopt(v)
+        }
+    }
+
     /// ターミナルを、窓に載っている器に載せる(SwiftUI は古い器を更新してから外すことがあり、そのままだと
     /// ターミナルが古い器ごと窓から外れて、描かれなくなる)
     func place(_ pane: UUID) {
         guard let v = views[pane] else { return }
-        if let sup = v.superview as? TerminalContainer, sup.window != nil { return }
-        guard let c = containers[pane]?.allObjects.last(where: { $0.window != nil }) else { return }
-        c.adopt(v)
+        let all = containers[pane]?.allObjects.filter { $0.window != nil } ?? [], now = v.superview as? TerminalContainer
+        // 重ねた画面が借りているあいだは、そちらに載せる(閉じて器が窓から外れたら、元のペインに戻る)
+        if let front = all.last(where: \.front) {
+            if now !== front { front.adopt(v) }
+            return
+        }
+        if now?.window != nil { return }
+        all.last?.adopt(v)
     }
 }
 
@@ -842,13 +877,23 @@ struct TerminalHost: NSViewRepresentable {
     let pane: Pane
     let wantsFocus: Bool
     let focusMoves: Int
+    /// 重ねた画面(答えるモード)が借りて出しているか
+    var front = false
 
-    func makeNSView(context: Context) -> TerminalContainer { TerminalContainer() }
+    func makeNSView(context: Context) -> TerminalContainer {
+        let c = TerminalContainer()
+        c.front = front
+        return c
+    }
 
     func updateNSView(_ c: TerminalContainer, context: Context) {
         // 載せ替え(show → adopt)の中でも受け手を取るかを確かめるので、手前かどうかを先に入れる
         c.wantsFocus = wantsFocus
         c.focusMoves = focusMoves
+        // 重ねた画面が消えていくあいだの描き直しでは、ターミナルにもキーにも触らない
+        if front, !AnswerState.shared.isOpen { return }
+        // 閉じていく途中で開き直すと、同じ器が使い回されることがある
+        c.front = front
         c.show(TerminalStore.shared.view(for: pane), pane: pane.id)
         c.focusIfAsked()
     }
@@ -888,6 +933,8 @@ final class TerminalContainer: NSView {
 
     var wantsFocus = false
     var focusMoves = 0
+    /// 重ねた画面の器(同じペインの器の中で、先に載せる)
+    var front = false
 
     private var pane: UUID?
 
@@ -920,8 +967,20 @@ final class TerminalContainer: NSView {
         focusIfAsked()
     }
 
+    /// 重ねた画面の中で、人がターミナルに移ったあとなら、キーの受け手を取る
+    private func focusInFront() {
+        let state = AnswerState.shared
+        guard state.isOpen, state.moved != focusMoves, window != nil, terminal?.superview === self else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, state.isOpen, state.moved != state.moves, let window, let terminal, terminal.superview === self else { return }
+            state.moved = state.moves
+            window.makeFirstResponder(terminal)
+        }
+    }
+
     /// 手前のペインで、人の操作で手前が変わったあとなら、キーの受け手を取る
     func focusIfAsked(afterAdopt: Bool = false) {
+        if front { return focusInFront() }
         let store = TerminalStore.shared
         // 切り替えの画面が開いているあいだは取らない(あとからつながったターミナルが、検索欄からキーを奪わないように。
         // 閉じるときに手前のペインへ受け手を戻す)
@@ -1030,6 +1089,10 @@ enum SelfTest {
         }
         if mode == "kanban" {
             Task { await kanban() }
+            return
+        }
+        if mode == "answer" {
+            Task { await answer() }
             return
         }
         if mode == "board" {

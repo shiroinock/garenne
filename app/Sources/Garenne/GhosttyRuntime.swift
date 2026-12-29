@@ -210,7 +210,7 @@ final class GhosttyRuntime {
     private static func action(target: ghostty_target_s, action: ghostty_action_s) -> Bool {
         switch action.tag {
         case GHOSTTY_ACTION_QUIT:
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+            DispatchQueue.main.async { NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0) }
             return true
         case GHOSTTY_ACTION_SET_TITLE:
             guard target.tag == GHOSTTY_TARGET_SURFACE,

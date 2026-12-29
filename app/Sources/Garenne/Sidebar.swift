@@ -153,13 +153,17 @@ final class SidebarState: ObservableObject {
     }
 
     /// そのタブを出す。もう出ていれば閉じる
-    func toggle(_ t: Tab) { isOpen && tab == t ? close() : open(t) }
+    func toggle(_ t: Tab) {
+        // 重ねた画面に隠れているなら、閉じずに見せる
+        isOpen && tab == t && !AnswerState.shared.isOpen && !KanbanState.shared.isOpen ? close() : open(t)
+    }
 
     func open(_ t: Tab) {
         // 切り替えの画面とワークスペースの一覧は、窓を覆うので先に閉じる
         SwitcherState.shared.close()
         OverviewState.shared.close()
         KanbanState.shared.close()
+        AnswerState.shared.close()
         guard !isOpen || tab != t else { return }
         let was = isOpen
         (isOpen, tab) = (true, t)
@@ -177,9 +181,11 @@ final class SidebarState: ObservableObject {
         if had { Workspace.shared.refocus() }
     }
 
-    /// ペインを見せるとき:看板と、重ねて出しているサイドバーは、隠さないように閉じる
-    func yield() {
+    /// ペインを見せるとき:看板・答えるモードと、重ねて出しているサイドバーは、隠さないように閉じる
+    /// `link` は、ファイルを開くとき(答えるモードは、ファイルが見つかってから Workspace.openLink が閉じる)
+    func yield(link: Bool = false) {
         KanbanState.shared.close()
+        if !link { AnswerState.shared.close() }
         if overlaid { close() }
     }
 
