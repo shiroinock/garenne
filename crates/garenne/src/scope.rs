@@ -190,6 +190,12 @@ impl Table {
         *own.or_else(|| self.all.get(&kind)).unwrap_or(&kind.rule().level)
     }
 
+    /// どのリポジトリか分からないときの `kind`:書いてある決まりの中で、いちばん慎重なもの
+    pub fn careful(&self, kind: Kind) -> Level {
+        let own = self.repo.values().filter_map(|l| l.get(&kind)).copied();
+        own.fold(self.level(kind, None), Level::max)
+    }
+
     /// `next` にしたときに変わるところ。効く値が同じでも、リポジトリだけの決まりが増える・減る・残るものは出す(人が、全部が
     /// 変わると思って決めないように)
     pub fn changes(&self, next: &Table) -> Vec<Change> {
@@ -417,6 +423,10 @@ mod tests {
         let level = |k, r| t.level(k, r);
         assert_eq!((level(Kind::Merge, None), level(Kind::Merge, Some("me/proj"))), (Level::Ask, Level::Ask));
         assert_eq!((level(Kind::Post, None), level(Kind::Post, Some("ME/proj"))), (Level::Ask, Level::Tell));
+        // どのリポジトリか分からなければ、いちばん慎重なもの
+        let u = Table::parse("[repo.\"a/b\"]\nstart_todo = \"ask\"\npost = \"go\"\n").unwrap();
+        let k = [Kind::StartTodo, Kind::Post, Kind::Merge].map(|k| u.careful(k));
+        assert_eq!(k, [Level::Ask, Level::Ask, Level::Tell]);
         for (bad, why) in [
             ("[all]\ntickets = \"go\"\n", "変えられない"),
             ("[repo.\"a/b\"]\nhuman_only = \"tell\"\n", "変えられない"),

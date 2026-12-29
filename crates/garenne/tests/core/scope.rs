@@ -47,6 +47,17 @@ fn only_the_human_can_widen_what_is_left_to_agents() {
     refused(l.cli_as(Some(&desk), &["ticket", "start", &b, "--why", "x"]), "任せる範囲");
     ok(&l.cli_as(Some(&desk), &["ticket", "start", &b, "--why", "x", "--human", "始めて"]));
 
+    // どのリポジトリか分からなければ(試験の origin は手元のもの)、リポジトリだけの「必ず聞く」も当てはまるとみなす
+    std::fs::write(&conf, "[repo.\"me/proj\"]\nstart_todo = \"ask\"\n").unwrap();
+    let mark = show(&l)["pending"]["mark"].as_str().unwrap().to_string();
+    ok(&l.cli(&["scope", "accept", &mark]));
+    let c = add(&l, "Gamma");
+    refused(l.cli_as(Some(&desk), &["ticket", "start", &c, "--why", "x"]), "任せる範囲");
+    git_in(std::path::Path::new(repo), &["remote", "set-url", "origin", "https://github.com/me/other.git"]);
+    refused(l.cli_as(Some(&desk), &["ticket", "give", &c, "--to", "t-none", "--why", "x"]), "t-none");
+    git_in(std::path::Path::new(repo), &["remote", "set-url", "origin", "https://github.com/Me/Proj.git"]);
+    refused(l.cli_as(Some(&desk), &["ticket", "give", &c, "--to", "t-none", "--why", "x"]), "任せる範囲");
+
     // 聞かずに決めたことに、表のどれに当たるかを残す
     let args = ["decision", "add", "分け方", "--task", &task, "--body", "わけ", "--scope", "craft"];
     let d = ok(&l.cli_as(Some(&lead), &args)).trim().to_string();

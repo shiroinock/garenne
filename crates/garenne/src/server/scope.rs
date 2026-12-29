@@ -42,8 +42,14 @@ pub(super) async fn scope_of(core: &Arc<Core>, kind: Kind, repo: &str) -> Result
     with_scope(core, move |s| {
         let t = s.table();
         // リポジトリごとの決まりが無ければ、どのリポジトリかを調べない
-        let own = (!t.repo.is_empty()).then(|| crate::github::origin(&dir).ok()).flatten();
-        Ok(t.level(kind, own.map(|o| format!("{}/{}", o.owner, o.repo)).as_deref()))
+        if t.repo.is_empty() {
+            return Ok(t.level(kind, None));
+        }
+        // 決められなければ(origin が無い、push する先が違う、など)、そのリポジトリだけの決まりを見落とさないよう、慎重にする
+        Ok(match crate::github::origin(&dir) {
+            Ok(o) if o.host == "github.com" => t.level(kind, Some(&format!("{}/{}", o.owner, o.repo))),
+            _ => t.careful(kind),
+        })
     })
     .await
 }
