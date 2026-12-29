@@ -302,8 +302,12 @@ pub fn update_branch(dir: &Path, url: &str, flow: bool) -> Result<Update> {
     if Some(base.as_str()) != pr["base"]["repo"]["default_branch"].as_str() {
         return Ok(Update::Base(one_line(&base)));
     }
-    if flow && word(&pr["head"]["ref"])? == git(dir, &["branch", "--show-current"])? {
-        return Ok(Update::Held);
+    if flow {
+        // rebase の途中などでブランチにいなければ、どれを触っているか分からないので、頼まない
+        let here = git(dir, &["branch", "--show-current"])?;
+        if here.is_empty() || here == word(&pr["head"]["ref"])? {
+            return Ok(Update::Held);
+        }
     }
     // 見た head から動いていたら、GitHub が断る
     let head = format!("expected_head_sha={}", word(&pr["head"]["sha"])?);

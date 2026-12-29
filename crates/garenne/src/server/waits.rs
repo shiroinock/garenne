@@ -231,6 +231,7 @@ async fn take_in_lower(
             if flow.is_some_and(|f| f.pr.as_ref() == Some(url)) {
                 continue;
             }
+            let asking = flow.is_some_and(|f| matches!(f.status, FlowStatus::Asking { .. }));
             let flow = flow.is_some_and(|f| f.pr.is_none());
             let (dir, u) = (PathBuf::from(&t.worktree), url.clone());
             let asked = match was.as_deref() {
@@ -247,15 +248,22 @@ async fn take_in_lower(
                         told.insert(key.clone(), "asked".into());
                         save_told(core, told).await?;
                     }
-                    ("told", ASKED.to_string())
+                    ("told".to_string(), ASKED.to_string())
                 }
-                Ok(Update::Already) => ("told", "向き先の新しい分は、もう入っている".into()),
-                Ok(Update::Left(why)) => ("told", format!("本体からは取り込めない:{why}。自分で取り込む")),
-                Ok(Update::Held) => continue,
+                Ok(Update::Already) => ("told".to_string(), "向き先の新しい分は、もう入っている".into()),
+                Ok(Update::Left(why)) => ("told".to_string(), format!("本体からは取り込めない:{why}。自分で取り込む")),
+                // 下のマージを待って止まったのかもしれないので、そのことは1度だけ知らせる
+                Ok(Update::Held) if !asking || was.as_deref() == Some("held") => continue,
+                Ok(Update::Held) => (
+                    "held".to_string(),
+                    "ワークフローがこのブランチで止まって聞いているので、終わるまで本体は取り込みを頼まない。下のマージを待っていたなら、\
+                     向き先の新しい分を自分で取り込んでから、ワークフローをやり直す"
+                        .to_string(),
+                ),
                 // 既定ブランチになるまで待つ。そのことは1度だけ知らせる
-                Ok(Update::Base(_)) if was.as_deref() == Some("base") => continue,
+                Ok(Update::Base(b)) if was == Some(format!("base:{b}")) => continue,
                 Ok(Update::Base(b)) => (
-                    "base",
+                    format!("base:{b}"),
                     format!(
                         "向き先が {b} なので、既定ブランチ向きになるまで待つ。下のブランチが消えれば GitHub が変える。{b} に向けた\
                          ままにするなら、自分で取り込む"
@@ -269,7 +277,7 @@ async fn take_in_lower(
                         continue;
                     }
                     let why = crate::github::one_line(&format!("{e:#}"));
-                    ("told", format!("本体から取り込みを頼めない({MAX_ASKS} 回続けて失敗した:{why})。自分で取り込む"))
+                    ("told".to_string(), format!("本体から取り込みを頼めない({MAX_ASKS} 回続けて失敗した:{why})。自分で取り込む"))
                 }
             };
             failed.remove(url);
@@ -279,7 +287,7 @@ async fn take_in_lower(
             );
             // 届いてから、済んだと覚える
             if super::deliver::tell(core, &t, &lead, crate::proto::Kind::Info, body).await {
-                told.insert(key, mark.into());
+                told.insert(key, mark);
                 save_told(core, told).await?;
             }
         }
