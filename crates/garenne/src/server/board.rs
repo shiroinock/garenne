@@ -148,6 +148,9 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
     // 書いてないものは、ほかのチケットを受けていないタスクのときだけ、このチケットのものとする(推し量らない)
     let mine = |of: &Option<String>| of.as_ref().map_or(sole, |of| *of == t.id);
     let busy = task.filter(|_| t.state == State::Assigned);
+    let mut prs: Vec<_> = busy.iter().flat_map(|k| &k.prs).filter(|p| p.is_for(&t.id) || mine(&p.ticket)).collect();
+    // 置き換えた先は、元の予定のところに入れる
+    prs.sort_by_key(|p| busy.map(|k| (k.place(p), p.n)));
     let moves = t.moves.iter().map(|m| MoveView {
         state: m.to,
         by: names.who(m.by.as_deref()),
@@ -158,7 +161,8 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
     });
     TicketView {
         sole,
-        prs: busy.iter().flat_map(|k| &k.prs).filter(|p| p.is_for(&t.id) || mine(&p.ticket)).map(PrView::of).collect(),
+        merge_wait: crate::ticket::only_merges_left(&prs),
+        prs: prs.into_iter().map(PrView::of).collect(),
         steps: busy.map(|k| steps(k.flows().filter(|f| mine(&f.ticket)))).unwrap_or_default(),
         moves: moves.collect(),
         by: match &t.routine {

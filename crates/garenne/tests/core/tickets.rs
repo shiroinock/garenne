@@ -760,7 +760,8 @@ fn an_older_core_that_drops_the_ticket_is_told() {
 /// チケットの済みは、リードの操作でなく、結び付いた PR の事実から決まる
 #[test]
 fn a_ticket_is_done_when_its_last_pr_is_merged() {
-    let l = Launcher::new();
+    let l = Launcher::with_env(&[("GARENNE_REVERTS_POLL_MS", "200")]);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     let repo = repo_with_origin(&dir);
     let repo = repo.to_str().unwrap();
@@ -808,8 +809,15 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     gh(1, "MERGED");
     see();
     stays(&a, "assigned");
+    let waits = |id: &str| {
+        let r = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "board"}));
+        let t = r["board"]["tickets"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap().clone();
+        t["merge_wait"] == true
+    };
+    assert!(!waits(&a), "まだ出していない PR がある");
     // 閉じて出し直した PR は、出し直した先がマージされるまで待つ
     link(&two, 2);
+    assert!(waits(&a));
     gh(2, "CLOSED");
     see();
     refused(done(&a), &url(2));
@@ -821,6 +829,19 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     until(&l, "済みにならない", || state(&a) == "done");
     let last = ticket(&l, &a)["moves"].as_array().unwrap().last().unwrap().clone();
     assert_eq!((&last["by"], &last["merged"]), (&"garenne:task".into(), &serde_json::json!([url(1), url(3)])));
+
+    // GitHub で取り消されたら、窓口に1回だけ知らせる。状態は変えない
+    let undo = serde_json::json!([{ "url": url(90), "body": "", "headRefName": "revert-3-x" }]);
+    std::fs::write(dir.join("gh-prs/-R"), undo.to_string()).unwrap();
+    // 一覧は、origin から決めた GitHub のリポジトリに聞く
+    let origin = git_in(std::path::Path::new(repo), &["remote", "get-url", "origin"]);
+    let github = format!("https://github.com/{owner}/origin");
+    git_in(std::path::Path::new(repo), &["remote", "set-url", "origin", &github]);
+    let told = || unread(&l, &desk).iter().filter(|n| n["body"].as_str().unwrap().contains(&url(90))).count();
+    until(&l, "知らせない", || told() == 1);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!((told(), state(&a).as_str()), (1, "done"));
+    git_in(std::path::Path::new(repo), &["remote", "set-url", "origin", &origin]);
 
     // 済んだあとに同じチケットの PR を足したら、担当ありに戻り、それがマージされたら、また済む
     let four = plan(&["直し", "--last"]);

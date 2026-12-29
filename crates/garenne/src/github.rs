@@ -117,6 +117,51 @@ pub fn prs_of(dir: &Path, at: &Slug, branch: &str) -> Result<Vec<Listed>> {
     Ok(all.into_iter().filter(|p| !p.is_cross_repository).collect())
 }
 
+/// 前の PR を取り消す、マージ済みの PR
+pub struct Revert {
+    pub url: String,
+    /// 取り消した PR の URL
+    pub undone: Vec<String>,
+}
+
+/// 近ごろマージされた、取り消しの PR。GitHub の「Revert」で作ったもの(ブランチの名前か本文に、元の番号が入る)だけが分かる
+pub fn reverts(dir: &Path) -> Result<Vec<Revert>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Pr {
+        url: String,
+        #[serde(default)]
+        body: String,
+        head_ref_name: String,
+    }
+    let at = origin(dir)?;
+    let repo = at.to_string();
+    let args = ["pr", "list", "-R", &repo, "--state", "merged", "--search", "revert sort:updated-desc"];
+    let args = [&args[..], &["--limit", "30", "--json", "url,body,headRefName"]].concat();
+    let all: Vec<Pr> = serde_json::from_str(&gh(dir, &args)?).context("gh の PR の一覧が読めない")?;
+    let link = |n: u64| format!("https://{}/{}/{}/pull/{n}", at.host, at.owner, at.repo);
+    Ok(all
+        .into_iter()
+        .map(|p| Revert { undone: undone(&at, &p.head_ref_name, &p.body).into_iter().map(link).collect(), url: p.url })
+        .filter(|r| !r.undone.is_empty())
+        .collect())
+}
+
+/// 取り消しの PR のブランチの名前(`revert-<番号>-…`)と、本文(`Reverts owner/repo#<番号>`)から、元の PR の番号を読む
+fn undone(at: &Slug, branch: &str, body: &str) -> Vec<u64> {
+    let digits = |s: &str| s[..s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())].parse().ok();
+    let mut out: Vec<u64> = branch.strip_prefix("revert-").and_then(digits).into_iter().collect();
+    for line in body.lines() {
+        let Some((of, n)) = line.trim().strip_prefix("Reverts ").and_then(|r| r.split_once('#')) else { continue };
+        if of.is_empty() || of.eq_ignore_ascii_case(&format!("{}/{}", at.owner, at.repo)) {
+            out.extend(digits(n));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// `head` を origin の `branch` に push する(force はしない)
 pub fn push(dir: &Path, head: &str, branch: &str) -> Result<()> {
     git_within(dir, &["push", "--quiet", "origin", &format!("{head}:refs/heads/{branch}")], Some(PUSH_TIMEOUT))
@@ -366,6 +411,15 @@ pub fn comment(dir: &Path, at: &Slug, n: u64, body: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_revert_names_what_it_undoes() {
+        let at = slug("https://github.com/o/r").unwrap();
+        assert_eq!(undone(&at, "revert-12-fix", "Reverts o/r#12"), [12]);
+        assert_eq!(undone(&at, "undo", "わけ\nReverts o/r#7\nReverts #8"), [7, 8]);
+        // よそのリポジトリの番号や、ただ番号が出てくるだけのものは、取り違えない
+        assert!(undone(&at, "revert-fix", "Reverts other/r#12\nsee #3").is_empty());
+    }
 
     #[test]
     fn repositories_are_read_from_urls() {

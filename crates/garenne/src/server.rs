@@ -29,6 +29,7 @@ mod pty;
 mod questions;
 mod queue;
 mod requests;
+mod reverts;
 mod roles;
 mod room;
 mod routines;
@@ -348,6 +349,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = waits_poll_interval() {
         tokio::spawn(watch_waits(core.clone(), every));
+    }
+    if let Some(every) = reverts::interval() {
+        tokio::spawn(reverts::watch(core.clone(), every));
     }
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));
