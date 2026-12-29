@@ -4,6 +4,7 @@
 
 const EVERY_MS = 3000
 const OTHER = 'other'
+const UNSURE = 'つながりが切れて、答えが届いたか分からない'
 const TOKEN = 'token'
 const $ = (id) => document.getElementById(id)
 
@@ -291,12 +292,12 @@ function card(a, before) {
       setTimeout(refresh, 300)
     } catch (e) {
       now.sending = false
-      // 前に送ったものの返事が届いていないときの 410(もう聞いていない)は、それが届いて済んでいるからとみる
+      // 前に送ったものの返事が届いていないときの 410(もう聞いていない)は、それが届いたからかもしれない
       const before = again && e.status === 410
       now.lost = !e.status || before
       if (!now.lost) delete d.sent
-      now.error = before ? `前に送った答えが、届いて済んだ見込み(${e.message})`
-        : e.status ? e.message : 'Mac につながらなかった。答えが届いたか分からないので、一覧が新しくなってから、もう一度答える'
+      now.error = before ? `${UNSURE}。もう聞いていないので、前に送った答えが届いたか、ほかで答えたか、取り下げられたかのどれか`
+        : e.status ? e.message : `${UNSURE}。一覧が新しくなってもまだ残っていれば、もう一度答える`
       error.textContent = now.error
       error.hidden = false
       sync()
@@ -337,7 +338,7 @@ function retire({ ask: a, now }, asks) {
   if (next && !now.error) return
   const box = el('article', { className: 'ask' },
     el('p', { className: 'source', textContent: a.source }), el('h3', { textContent: a.question }),
-    el('p', { className: 'error', textContent: now.lost || (d?.sent && !now.error) ? '答えたあとで、つながりが切れた。もう聞いていないので、届いて済んだ見込み'
+    el('p', { className: 'error', textContent: now.lost || (d?.sent && !now.error) ? `${UNSURE}。もう聞いていないので、この答えが届いたか、ほかで答えたか、取り下げられたかのどれか`
       : now.error ? `答えは通らなかった:${now.error}` : 'もう聞いていないので、答えは送っていない' }),
     wrote && !next ? el('p', { textContent: `書いていた文:${wrote}` }) : null)
   const close = el('button', { type: 'button', className: 'send', textContent: '閉じる' })
