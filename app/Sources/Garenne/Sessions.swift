@@ -336,6 +336,8 @@ final class SessionsModel: ObservableObject {
     }
 
     func start(_ agent: Agent) {
+        // 立てたものは後ろのペインに出るので、頼んだときに閉じる
+        AnswerState.shared.close()
         Task {
             do {
                 // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
