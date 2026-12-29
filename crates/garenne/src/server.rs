@@ -21,6 +21,7 @@ mod codex_queue;
 mod deliver;
 mod flows;
 mod gate_steps;
+mod load;
 mod merge_steps;
 mod page;
 mod phone;
@@ -51,6 +52,7 @@ use codex_queue::*;
 use deliver::*;
 use flows::*;
 use gate_steps::*;
+use load::*;
 use merge_steps::*;
 use page::*;
 use phone::*;
@@ -336,6 +338,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(run_phone(core.clone()));
     if let Some(every) = usage_poll_interval() {
         tokio::spawn(watch_usage(core.clone(), every));
+    }
+    if let Some(every) = load_poll_interval() {
+        tokio::spawn(watch_load(core.clone(), every));
     }
     if let Some(every) = room_poll_interval() {
         tokio::spawn(watch_room(core.clone(), every));
