@@ -1,0 +1,119 @@
+import Foundation
+
+/// うまくいかなかったわけ。人が次に何をすればよいかで分ける
+enum Trouble: Error, Equatable, Sendable {
+    /// この iPhone がどこにもつながっていない
+    case offline
+    /// Mac まで届かない(Tailscale が切れている、Mac が眠っている、など)
+    case unreachable
+    /// Mac には届いたが、口が待っていない(切ってあるか、garenne が動いていない)
+    case closed
+    /// 登録が無い(Mac で取り消された)
+    case unregistered
+    /// 口が断った。わけは本体の言葉のまま
+    case refused(String)
+    /// 答えの形が分からない(アプリと本体の版が合わない)
+    case mismatch
+}
+
+/// スマホの口との話し方。画面のことは知らない。
+/// 一覧は取り直しで読む。あとでターミナルを足すときは、流し続けるつなぎを、同じつなぐ先とトークンでここに足す。
+struct Door: Sendable {
+    let at: Address
+    private let session: URLSession
+
+    init(at: Address, session: URLSession = Door.plain) {
+        self.at = at
+        self.session = session
+    }
+
+    static let plain = URLSession(configuration: config(), delegate: NoRedirect(), delegateQueue: nil)
+
+    static func config() -> URLSessionConfiguration {
+        // 答えも Cookie も、端末に残さない
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.urlCache = nil
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.timeoutIntervalForRequest = 10
+        c.waitsForConnectivity = false
+        // Wi-Fi の設定のプロキシに、トークンを渡さない(http なので、中身が見える)
+        c.connectionProxyDictionary = [:]
+        return c
+    }
+
+    /// 番号を渡して、この端末のトークンを受け取る
+    func pair(code: String) async throws(Trouble) -> String {
+        let (_, data) = try await send("/api/pair", token: nil, body: PairReq(code: code))
+        return try decode(Paired.self, data).token
+    }
+
+    /// 一覧。前に受け取った印から変わっていなければ nil
+    func state(token: String, since: String?) async throws(Trouble) -> StateReply? {
+        // 印は本体の作った16進。それ以外なら付けない
+        let q = since.flatMap { $0.utf8.allSatisfy { $0.isHexDigit } ? "?since=\($0)" : nil } ?? ""
+        let (status, data) = try await send("/api/state" + q, token: token, body: Never?.none)
+        return status == 204 ? nil : try decode(StateReply.self, data)
+    }
+
+    private func send(_ path: String, token: String?, body: (some Encodable)?) async throws(Trouble) -> (Int, Data) {
+        guard let url = URL(string: "http://\(at.text)\(path)") else { throw .mismatch }
+        var r = URLRequest(url: url)
+        r.setValue("1", forHTTPHeaderField: "x-garenne")
+        if let token { r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let body {
+            r.httpMethod = "POST"
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            do { r.httpBody = try JSONEncoder().encode(body) } catch { throw .mismatch }
+        }
+        let data: Data
+        let res: URLResponse
+        do { (data, res) = try await session.data(for: r) } catch { throw Self.trouble(error) }
+        guard let status = (res as? HTTPURLResponse)?.statusCode else { throw .mismatch }
+        switch status {
+        case 200, 204: return (status, data)
+        case 401: throw .unregistered
+        default:
+            guard let why = try? JSONDecoder().decode(Refused.self, from: data).error else { throw .mismatch }
+            throw .refused(why)
+        }
+    }
+
+    private func decode<T: Decodable>(_: T.Type, _ data: Data) throws(Trouble) -> T {
+        do { return try JSONDecoder().decode(T.self, from: data) } catch { throw .mismatch }
+    }
+
+    static func trouble(_ e: Error) -> Trouble {
+        guard let e = e as? URLError else { return .unreachable }
+        switch e.code {
+        case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff: return .offline
+        case .cannotConnectToHost:
+            // 断られたなら Mac は起きていて、そこで待つものが無い
+            return posix(e) == ECONNREFUSED ? .closed : .unreachable
+        default: return .unreachable
+        }
+    }
+
+    private static func posix(_ e: URLError) -> Int32? {
+        var next: NSError? = e as NSError
+        while let n = next {
+            if n.domain == NSPOSIXErrorDomain { return Int32(n.code) }
+            if let code = n.userInfo["_kCFStreamErrorCodeKey"] as? Int, n.userInfo["_kCFStreamErrorDomainKey"] as? Int == 1 {
+                return Int32(code)
+            }
+            next = n.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return nil
+    }
+}
+
+extension UInt8 {
+    fileprivate var isHexDigit: Bool { (48...57).contains(self) || (97...102).contains(self) }
+}
+
+/// 口は、よそへ送り直させない。送り直されたら、付いていかない
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse, newRequest _: URLRequest
+    ) async -> URLRequest? { nil }
+}

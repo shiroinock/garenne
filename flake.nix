@@ -106,6 +106,7 @@
                 ./schema
                 # 画面の Swift の型は Schema から書き出したもので、書き出し忘れを試験で見る
                 ./app/Sources/Garenne/ScreenProtocol.swift
+                ./ios/Kit/Sources/GarenneKit/PhoneProtocol.swift
                 # 自分の方針ファイルが読めることを、試験で見る
                 ./.garenne
                 ./mods/garenne-claude/.claude-plugin

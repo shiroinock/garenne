@@ -588,11 +588,24 @@ pub fn schema() -> serde_json::Value {
 }
 
 #[cfg(test)]
-mod swift;
+pub(crate) mod swift;
+
+/// 書き出したものが、リポジトリのファイルと同じか(型を変えて書き出し忘れたら落ちる)。
+/// `GARENNE_WRITE_SCHEMA=1` で流すと書き出す
+#[cfg(test)]
+pub(crate) fn check_file(rel: &str, want: &str) {
+    let path = format!("{}/../../{rel}", env!("CARGO_MANIFEST_DIR"));
+    if std::env::var_os("GARENNE_WRITE_SCHEMA").is_some() {
+        std::fs::write(&path, want).unwrap();
+    }
+    let have = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(have == want, "{rel} が型と合わない。GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema で書き出し直す");
+}
 
 #[cfg(test)]
 mod tests {
     use super::StepState::{self, Current, Later, Passed, Skipped, Waived};
+    use super::check_file;
     use crate::flow::{Flow, FlowEvent, Next, RunResult, apply};
 
     /// 工程の並びの様子と、何回目か。戻ったら、先の段の前の結果は見せない
@@ -633,20 +646,6 @@ mod tests {
         assert_eq!(seen(&flow), (vec![Passed, Waived, Current], 2));
     }
 
-    /// 書き出したものが、リポジトリのファイルと同じか(型を変えて書き出し忘れたら落ちる)。
-    /// `GARENNE_WRITE_SCHEMA=1` で流すと書き出す
-    fn check_file(rel: &str, want: &str) {
-        let path = format!("{}/../../{rel}", env!("CARGO_MANIFEST_DIR"));
-        if std::env::var_os("GARENNE_WRITE_SCHEMA").is_some() {
-            std::fs::write(&path, want).unwrap();
-        }
-        let have = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            have == want,
-            "{rel} が型と合わない。GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema で書き出し直す"
-        );
-    }
-
     /// Schema(`schema/screen.json`)
     #[test]
     fn schema_file_is_up_to_date() {
@@ -658,7 +657,7 @@ mod tests {
     fn schema_swift_types_are_up_to_date() {
         check_file(
             "app/Sources/Garenne/ScreenProtocol.swift",
-            &super::swift::generate(&super::schema(), super::REVISION),
+            &super::swift::generate(&super::schema(), "schema/screen.json", Some(super::REVISION)),
         );
     }
 
