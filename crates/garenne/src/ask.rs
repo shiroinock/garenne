@@ -36,7 +36,8 @@ pub struct Ask {
     /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub direct: bool,
-    /// 許せるのは、人と窓口だけ(`human` なら、窓口は人の言葉を伝える。そうでなければ、窓口が決める)
+    // `human` でなければ、窓口が人の言葉なしで決める(任せる範囲の表で、任せてあるとき)
+    /// 人の言葉を伝えて許せるのは、窓口だけ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub desk: bool,
     /// リードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら
