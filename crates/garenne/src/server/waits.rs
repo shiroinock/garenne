@@ -98,8 +98,10 @@ fn told_file(core: &Core) -> PathBuf {
 }
 
 /// タスクを2つ持つリードに、CI が終わった・PR が閉じた(マージも)と知らせる(もう一方を進めていると、自分では気付きにくいので)。
-/// 1つだけ持つリードは、自分で待っているので知らせない
+/// 1つだけ持つリードは、自分で待っているので、知らせたことにだけする
 async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
+    // タスクより先に見る(見たあとに始め終わっても、終わったものを黙って覚えないように)
+    let taking = core.taking.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let tasks = open_tasks(core).await?;
     let was = told.clone();
     told.retain(|u, _| tasks.iter().any(|t| t.prs.iter().any(|p| p.url.as_ref() == Some(u))));
@@ -130,8 +132,8 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
             let new = told.get(url).map_or(mark != "over", |m| !same_mark(m, &mark));
-            if !two && mark != "over" {
-                // 知らせていないので、覚えない(もう1つを始めている途中に終わったものも、2つになってから知らせる)
+            // もう1つを始めている途中に終わったものは、2つになってから知らせるので、まだ覚えない
+            if !two && t.lead.is_some() && t.lead == taking {
                 continue;
             }
             if new && two {

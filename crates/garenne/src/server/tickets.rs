@@ -223,6 +223,15 @@ pub(super) async fn ticket_op(
     Ok(res)
 }
 
+/// 抜けるとき(断ったときも)に呼ぶ
+struct Defer<F: Fn()>(F);
+
+impl<F: Fn()> Drop for Defer<F> {
+    fn drop(&mut self) {
+        (self.0)()
+    }
+}
+
 async fn change(
     core: &Arc<Core>,
     act: TicketAct,
@@ -419,6 +428,10 @@ async fn change(
             if let Some(a) = old.spare.filter(|a| *a != agent) {
                 bail!("チケット {id} は {} の余った枠で始めるもの", a.name());
             }
+            // 頼みは1つずつ受けるので、途中のリードは1人だけ
+            let set = |v| *core.taking.lock().unwrap_or_else(|e| e.into_inner()) = v;
+            set(Some(me.clone()));
+            let _end = Defer(|| set(None));
             // 新しいリードと同じ見方で、余裕を見る
             let look = check_room(core, agent, Some(&id), said.is_some(), false, Some(&me)).await?;
             let plan = super::task_new::Plan {
