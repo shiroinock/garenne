@@ -361,6 +361,7 @@ final class SessionsModel: ObservableObject {
     func noteUnanswered(_ id: String, _ why: String) {
         unanswered[id] = why
         quitStopped.remove(id)
+        Notifier.shared.again(ask: id)
     }
 
     /// 聞かれたことに、書きかけのとおり答える。答えたものは、次に届く一覧から消える。`failed` は、通らなかったときに呼ぶ
@@ -386,6 +387,7 @@ final class SessionsModel: ObservableObject {
                 drafts[ask.id]?.sending = false
                 drafts[ask.id]?.error = failed
                 report?(failed)
+                Notifier.shared.again(ask: ask.id)
             } else {
                 drafts[ask.id]?.sent = true
             }

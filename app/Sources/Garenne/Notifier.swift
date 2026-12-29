@@ -154,6 +154,12 @@ final class Notifier: NSObject, ObservableObject {
         for k in order where !told.contains(k) { schedule(k) }
     }
 
+    /// 答えたものが通らず、また待っている。前に知らせていても、もう一度知らせる
+    func again(ask id: String) {
+        told.remove("ask:\(id)")
+        schedule("ask:\(id)")
+    }
+
     private func schedule(_ k: String) {
         guard let born = items[k]?.born, !told.contains(k) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.delay) { [weak self] in MainActor.assumeIsolated { self?.consider(k, born) } }

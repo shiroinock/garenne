@@ -44,7 +44,7 @@ final class Quote {
             // 待つあいだに閉じたか、ほかの質問に移った
             guard state.isOpen, let now = state.partner, now.id == to.id else { return }
             // 待つあいだに、承認の画面になっていることがあるので、今の様子で見る
-            if put(text, now, v, count) { state.toTerminal() }
+            if put(text, now, v, count) { state.toTerminal() } else { state.toQuestion(keepTalking: true) }
         }
     }
 
