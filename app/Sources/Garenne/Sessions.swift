@@ -444,8 +444,13 @@ extension SessionsModel {
             if id.hasPrefix("garenne:") { return "garenne" }
             return id.split(separator: "-").first.flatMap { Agent(rawValue: String($0)) }.map(SessionView.label) ?? id
         }
-        let task = openTask(of: id)?.id
-        let same = sessions.filter { $0.id != id && $0.name == s.name && openTask(of: $0.id)?.id == task }
+        // 同じタスクに並ぶもの(どちらもタスクの外にいるものも)と見分ける
+        let mine = Set(openTasks(of: id).map(\.id))
+        let same = sessions.filter { o in
+            guard o.id != id, o.name == s.name else { return false }
+            let theirs = openTasks(of: o.id).map(\.id)
+            return mine.isEmpty ? theirs.isEmpty : !mine.isDisjoint(with: theirs)
+        }
         guard !same.isEmpty else { return s.name }
         let folder = (s.cwd as NSString).lastPathComponent
         let twins = same.contains { ($0.cwd as NSString).lastPathComponent == folder }
