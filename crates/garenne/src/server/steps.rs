@@ -598,6 +598,8 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     };
     let (agent, count, tmp) = (who.agent, m.procedures.len(), at.clone());
     let read = move |data: &Path, log: &Path| {
+        // 証拠を写す時間を、エージェントの時間に入れない
+        let ended = crate::store::now_ms();
         let out = std::fs::read(tmp.join(ANSWER)).unwrap_or_default();
         let used = crate::review::usage(agent, &out, &std::fs::read(log).unwrap_or_default());
         let answer = crate::verify::receive(agent, &out, count, &tmp.join(EVIDENCE), data);
@@ -608,7 +610,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
             crate::blob::put_output(data, log).ok()
         });
         let _ = std::fs::remove_dir_all(&tmp);
-        (answer, kept.flatten(), used, crate::spent::read(&out, crate::store::now_ms()))
+        (answer, kept.flatten(), used, crate::spent::read(&out, ended))
     };
     let (ended, (answer, kept, usage, spent)) = s.command(n, &head, run, read).await?;
     if let Some(spent) = spent {
