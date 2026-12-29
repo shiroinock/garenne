@@ -82,14 +82,21 @@ pub(super) async fn note_left(
     digest: String,
     mut items: Vec<String>,
     again: bool,
-) -> Result<()> {
+) -> Result<crate::task::TaskRec> {
     let more = items.len().saturating_sub(MAX_LEFT_ITEMS);
     items.truncate(MAX_LEFT_ITEMS);
     if more > 0 {
         items.push(format!("ほか {more} 件"));
     }
     let id = id.to_string();
-    with_tasks(core, move |t| t.found_left(&id, &digest, items, again)).await.map(drop)
+    with_tasks(core, move |t| t.found_left(&id, &digest, items, again)).await
+}
+
+/// 残った変更(聞いていること `ask`)をどう決めるか。捨てるのは人だけなので、リードか窓口は、中身を見てから上げる
+pub(super) fn left_how(ask: &str) -> String {
+    format!(
+        "残すもの(PR にするなど)は、決めてよい。捨てるかは人が決める。中身を見て、捨ててよさそうなときだけ、`garenne task raise {ask} \"<何が消えるか(ファイルと変更の要約)と、見立て>\"` で人に上げる。"
+    )
 }
 
 /// マージされていない変更が残っているので、片付けない(聞くこととして記録してある)
@@ -166,16 +173,19 @@ pub(super) async fn clean_task(
     if discard && t.discarded.as_deref() != Some(digest.as_str()) {
         let why = left_items(&t, &left);
         let msg = format!(
-            "タスク {id} の枠({})に、マージされていない変更が残っている:\n- {}\n捨ててよければ `garenne task discard {id}` のあと、もう一度片付けを頼む",
+            "タスク {id} の枠({})に、マージされていない変更が残っている:\n- {}\n",
             t.worktree,
             why.join("\n- ")
         );
         // 答えを待っていることとして記録する。origin に届かないときは、届いている commit まで残ったものに数えて
         // いるので、前に聞いたことや、残すという答えを置き換えない
-        if remotes {
-            note_left(core, id, digest, why, !auto).await?;
-        }
-        return Err(anyhow::Error::new(LeftBehind(msg)));
+        let how = if remotes {
+            let t = note_left(core, id, digest, why, !auto).await?;
+            t.left.as_ref().map(|l| left_how(&crate::ask::left_id(id, l.asked))).unwrap_or_default()
+        } else {
+            "origin から取ってこられないので、捨ててよいかはまだ聞かない。つながってから、もう一度片付けを頼む".into()
+        };
+        return Err(anyhow::Error::new(LeftBehind(msg + &how)));
     }
     // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう
     let recs: Vec<crate::session::SessionRec> = {
