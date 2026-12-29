@@ -2,13 +2,13 @@ import AppKit
 import GhosttyKit
 import SwiftUI
 
-// 右のサイドバー(設計の文書(非公開)の「5. 画面」):人を待っているもの・窓口に届いた知らせ・チケットを、タブで切り替える。ペインの横に並べ、
+// 右のサイドバー(設計の文書(非公開)の「5. 画面」):人を待っているものと、チケットを、タブで切り替える。ペインの横に並べ、
 // 開いたままペインで打てる。キーは、サイドバーを押すまで取らない。
 
 @MainActor
 final class SidebarState: ObservableObject {
     static let shared = SidebarState()
-    enum Tab: String, Codable, CaseIterable { case waiting, inbox, board }
+    enum Tab: String, Codable, CaseIterable { case waiting, board }
 
     @Published private(set) var isOpen: Bool
     /// 右の端から出てきているか(動きを付けて変える)
@@ -19,7 +19,7 @@ final class SidebarState: ObservableObject {
     @Published private(set) var moving = false
     /// 閉じ終わるたびに増える。見えないうちに中身を作り直し、次に開くときは一覧の先頭から見せる
     @Published private(set) var round = 0
-    /// 中身を組み立ててあるタブ。閉じているあいだに、3つとも窓の外で組み立てておく(チケットが何十件もあると、組み立てに数百ミリ秒
+    /// 中身を組み立ててあるタブ。閉じているあいだに、どちらも窓の外で組み立てておく(チケットが何十件もあると、組み立てに数百ミリ秒
     /// かかり、滑り出しに重なると止まって見える)。開いて着いたら、出しているものだけにする
     @Published private(set) var built: Set<Tab> = []
     private var openedAt = 0.0
@@ -265,7 +265,6 @@ final class SidebarState: ObservableObject {
     }
 
     private func tell() {
-        InboxState.shared.setOpen(isOpen && tab == .inbox)
         BoardState.shared.setOpen(isOpen && tab == .board)
     }
 
@@ -366,7 +365,6 @@ struct SidebarPanel: View {
     @ObservedObject var model: SessionsModel
     var bottom = true
     @ObservedObject private var state = SidebarState.shared
-    @ObservedObject private var inbox = InboxState.shared
     @ObservedObject private var board = BoardState.shared
     @ObservedObject private var ws = Workspace.shared
 
@@ -378,7 +376,6 @@ struct SidebarPanel: View {
             HStack(spacing: 8) {
                 Picker("出すもの", selection: Binding(get: { state.tab }, set: { state.open($0) })) {
                     Text(title("待っている", WaitingList.count(model))).tag(SidebarState.Tab.waiting)
-                    Text(title("知らせ", Int(inbox.unseen))).tag(SidebarState.Tab.inbox)
                     Text(title("チケット", Int(board.candidates))).tag(SidebarState.Tab.board)
                 }
                 .pickerStyle(.segmented).labelsHidden()
@@ -418,7 +415,6 @@ struct SidebarPanel: View {
     @ViewBuilder private func content(_ t: SidebarState.Tab) -> some View {
         switch t {
         case .waiting: WaitingList(model: model)
-        case .inbox: InboxPanel(model: model)
         case .board: BoardPanel(model: model)
         }
     }
@@ -480,7 +476,7 @@ struct SidebarArea: NSViewRepresentable {
 
 #if DEBUG
 extension SelfTest {
-    /// サイドバーの試し(GARENNE_SELFTEST=sidebar)。人が決める質問・知らせ・候補は、先に用意しておく(docs/verify/app.md)
+    /// サイドバーの試し(GARENNE_SELFTEST=sidebar)。人が決める質問と候補は、先に用意しておく(docs/verify/app.md)
     static func sidebar() {
         guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
         let st = SidebarState.shared, ws = Workspace.shared
@@ -526,12 +522,12 @@ extension SelfTest {
                     if let now = terminal()?.frame.width, now != last { (resized, last) = (resized + 1, now) }
                 }
             }
-            key("i", 34, [.command, .shift])
+            st.open(.waiting)
         }
         // 開いてもペインがキーを持ったままで、幅は1度だけ変わる
-        step(4) { check("open", st.isOpen && st.tab == .inbox && !st.hasKeys && resized == 1 && window()?.firstResponder is TerminalNSView); shot("1-inbox")
+        step(4) { check("open", st.isOpen && st.tab == .waiting && !st.hasKeys && resized == 1 && window()?.firstResponder is TerminalNSView); shot("1-waiting")
             // サイドバーのところだけ(部品に view を渡すほう)
-            SelfTest.shoot(view: st.area, "\(shots)/1-inbox-area.png")
+            SelfTest.shoot(view: st.area, "\(shots)/1-waiting-area.png")
         }
         step(4.6) { key("t", 17, [.command, .shift]) }
         step(5.2) { check("tab", st.tab == .board && resized == 1); shot("2-board") }
@@ -580,8 +576,8 @@ extension SelfTest {
         step(14.8) { st.close() }
         step(15) { window()?.setFrame(NSRect(x: 60, y: 120, width: 700, height: 600), display: true); st.open(.waiting) }
         step(15.8) { check("narrow", st.overlaid); shot("8-narrow") }
-        step(16.4) { key("i", 34, [.command, .shift]) }
-        step(16.8) { key("i", 34, [.command, .shift]) }
+        step(16.4) { key("t", 17, [.command, .shift]) }
+        step(16.8) { key("t", 17, [.command, .shift]) }
         step(17.2) { check("toggled", !st.isOpen); st.open(.waiting) }
         step(17.8) { st.close(); press() }
         // 閉じているあいだ、窓の外の欄はキーを受けない。窓は小さくでき、広げても見えない
@@ -651,7 +647,7 @@ extension SelfTest {
         // 途中で押し直す
         step(9.8) { st.open(.board) }
         step(13.6) { shot("4-reopened"); if !(st.isOpen && st.shown && st.settled) { log("SELFTEST BAD reopened") } }
-        step(14.2) { SidebarState.duration = normal; st.close(); st.open(.inbox); st.close(); st.open(.waiting) }
+        step(14.2) { SidebarState.duration = normal; st.close(); st.open(.board); st.close(); st.open(.waiting) }
         step(15) { if !(st.isOpen && st.shown && st.settled) { log("SELFTEST BAD quick") }; st.close() }
         // ふつうの速さで、押してから動き出すまで・着くまで・ターミナルの大きさが変わるまでと、コマ落ちを数える
         var t0 = 0.0, moves: [(Double, CGFloat)] = [], sizes: [Double] = []
@@ -686,7 +682,7 @@ extension SelfTest {
         step(23.8) { log("SELFTEST done") }
     }
 
-    /// サイドバーを立ち上げてから初めて開くときの試し(GARENNE_SELFTEST=first-board・first-inbox)。チケットと知らせを、先に数十件用意して
+    /// サイドバーを立ち上げてから初めて開くときの試し(GARENNE_SELFTEST=first-board・first-waiting)。チケットを、先に数十件用意して
     /// おく。タブごとに2回開き、動き出すまで・着くまで・滑っているあいだと着いたあとの、いちばん長いコマの間を測る
     static func firstOpen(_ tabs: [SidebarState.Tab]) async {
         let st = SidebarState.shared, frames = FrameWatch()
@@ -714,7 +710,7 @@ extension SelfTest {
                 let busy = (frames.blocked(t0, end), frames.blocked(end, .infinity))
                 _ = frames.stop()
                 log("SELFTEST first \(tab)\(n < tabs.count ? " \(i)回目" : n == 3 ? " 閉じてすぐ" : " ほかのタブのあと") ready=\(ready) first=\(ms(first))ms arrived=\(ms(end))ms sliding=\(slide)ms after=\(after)ms blocked=\(busy.0)ms/\(busy.1)ms "
-                    + "tickets=\(BoardState.shared.board?.tickets.count ?? -1) notices=\(InboxState.shared.items.count)")
+                    + "tickets=\(BoardState.shared.board?.tickets.count ?? -1) asks=\(SessionsModel.shared.asks.count)")
                 frames.start(main())
                 let shut = CACurrentMediaTime()
                 st.close()
