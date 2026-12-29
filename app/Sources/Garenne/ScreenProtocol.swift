@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 22
+let screenRevision: UInt32 = 23
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -1026,6 +1026,8 @@ struct Snapshot: Codable, Equatable, Sendable {
     var asks: [Ask]
     /// チケットと routine の様子(版 10 から)
     var board: BoardMark?
+    /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(版 23 から)
+    var paces: [UsagePace]?
     /// 重い処理の列の数(版 9 から)
     var queue: QueueCount?
     /// 本体が立てた・届け出られたセッション(`garenne sessions --json` と同じ形。知らせの数は `status` に)
@@ -1228,6 +1230,48 @@ struct TicketView: Codable, Equatable, Sendable {
         case taskTitle = "task_title"
         case title
         case waiting
+    }
+}
+
+/// 画面に見せる、枠ごとのペース。見込みがあるのは週の枠だけで、ほかの枠は期間の始まりだけを入れる
+struct UsagePace: Codable, Equatable, Sendable {
+    var agent: Agent
+    /// 期間の平均の速さで、終わりに使っている見込み(%。100 を越えることもある)
+    var endMean: UInt32?
+    /// 直近24時間の速さで、終わりに使っている見込み(%)
+    var endRecent: UInt32?
+    /// 枠の名前(`usage` の `windows` の `name` と同じ)
+    var name: String
+    /// それぞれの速さで、リセットの前に使い切る時刻(使い切らないなら無し)
+    var outMeanMs: UInt64?
+    var outRecentMs: UInt64?
+    /// この期間の、これまでの数字(古いものから。間を空けて選ぶ)
+    var points: [UsagePoint]?
+    /// 期間の始まり(分からなければ無し)
+    var startMs: UInt64?
+    /// 見込みがまだ分からないわけ(週の枠だけ)
+    var why: String?
+
+    enum CodingKeys: String, CodingKey {
+        case agent
+        case endMean = "end_mean"
+        case endRecent = "end_recent"
+        case name
+        case outMeanMs = "out_mean_ms"
+        case outRecentMs = "out_recent_ms"
+        case points
+        case startMs = "start_ms"
+        case why
+    }
+}
+
+struct UsagePoint: Codable, Equatable, Sendable {
+    var atMs: UInt64
+    var used: UInt32
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case used
     }
 }
 
