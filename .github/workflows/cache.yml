@@ -1,0 +1,76 @@
+name: Cache
+
+# The only workflow that writes the Nix cache that ci.yml reads. It runs on main only, so nothing
+# from a pull request can end up in it. It holds third-party parts only (packages.ci-deps in flake.nix):
+# no garenne code and no test results.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+cache-mode: write
+
+jobs:
+  save:
+    name: save(${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+          - system: aarch64-darwin
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    # Holds the signing key. Only main can use this environment (scripts/ci-cache-key.sh).
+    environment: nix-cache
+    env:
+      DIR: /tmp/garenne-nix-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      # The derivation's hash covers every input (nixpkgs, Cargo.lock, compiler flags, ...).
+      - name: Key
+        id: key
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: scripts/ci-cache.sh key "$SYSTEM" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the same parts
+        id: found
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.DIR }}
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - name: Build the parts
+        if: steps.found.outputs.cache-hit != 'true'
+        run: nix build .#ci-deps --print-build-logs
+
+      # The key is visible to this step only, after everything has been built.
+      - name: Sign
+        if: steps.found.outputs.cache-hit != 'true'
+        env:
+          NIX_CACHE_SECRET_KEY: ${{ secrets.NIX_CACHE_SECRET_KEY }}
+        run: scripts/ci-cache.sh sign "$DIR"
+
+      - name: Save
+        if: steps.found.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.DIR }}
+          key: ${{ steps.key.outputs.key }}
