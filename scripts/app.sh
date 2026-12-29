@@ -40,7 +40,13 @@ done
 (cd "$root/app" && swift build -c release)
 bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
 
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/crates/garenne/Cargo.toml" | head -n 1)"
+# 版は、本体と同じもの(コミットの日とコミット。例:2026.12.29 (f02611e))
+version="$(cat "$store/share/garenne/version")"
+build="$(cat "$store/share/garenne/build")"
+# git に足していないファイルは、Nix からは見えないが、swift build には入る。あれば、未コミットの印を付ける
+if [ -n "$(git -C "$root" status --porcelain)" ]; then
+  case "$version" in *-dirty\)) ;; *) version="${version%)}-dirty)" ;; esac
+fi
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 # 一時の場所に組み立ててから置き換える(途中で止まっても、前のアプリを壊さない)
@@ -70,8 +76,9 @@ cat > "$tmp/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Garenne</string>
   <key>CFBundleDisplayName</key><string>Garenne</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$(xml "${version:-0.0.0}")</string>
-  <key>CFBundleVersion</key><string>$(xml "${version:-0.0.0}")</string>
+  <key>CFBundleShortVersionString</key><string>$(xml "${version%% *}")</string>
+  <key>CFBundleVersion</key><string>$(xml "$build")</string>
+  <key>GarenneVersion</key><string>$(xml "$version")</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>NSHighResolutionCapable</key><true/>

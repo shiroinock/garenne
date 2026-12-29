@@ -60,7 +60,8 @@ pub enum TicketCmd {
         #[arg(long)]
         no_after: bool,
     },
-    /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す。人が決める
+    /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す(`done --by-pr` で済みにしたものは、その前の状態に戻る)。
+    /// 人が決める
     Pick {
         id: String,
         /// 人に言われたこと(窓口が代わりに頼むときに要る)
@@ -89,8 +90,8 @@ pub enum TicketCmd {
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
-    /// 新しいタスクを立てて渡す。タスクの ID を出す。動いているリードが上限(既定は 3 人。設定の tickets.toml の max_leads)に
-    /// 達していれば断る(人の言葉を --human に添えれば通す)
+    /// 新しいタスクを立てて渡す。タスクの ID を出す。この Mac と枠に余裕が無いか、作業中のリードが上限(既定は 8 人)に
+    /// 達していれば断る(人の言葉を --human に添えれば通す)。しきい値は設定の tickets.toml
     Start {
         id: String,
         /// 新しいリードにする理由(1行。チケットに残る)
@@ -112,8 +113,14 @@ pub enum TicketCmd {
         #[arg(long)]
         effort: Option<String>,
     },
-    /// 済ませたと伝える(担当のタスクのリード・窓口・人)。伝えなくても、このチケットのために立てたタスクが片付けば済みになる
-    Done { id: String },
+    /// 済ませたと伝える(担当のタスクのリード・窓口・人)。伝えなくても、このチケットのために立てたタスクが片付けば済みになる。
+    /// まだ渡していないもの(候補・未着手)が、ほかの仕事で片付いていたら、`--by-pr` で根拠の PR を添える(窓口・リード・人)
+    Done {
+        id: String,
+        /// 片付けた PR の URL。チケットのリポジトリの、マージ済みのもの
+        #[arg(long, value_name = "PR の URL")]
+        by_pr: Option<String>,
+    },
     /// 取りやめる。人が決める(自分の書いた候補は、書いたセッションが取りやめられる)
     Cancel {
         id: String,
@@ -184,7 +191,10 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             ask(sock, TicketAct::Edit { id, edit }).await?;
         }
         TicketCmd::Pick { id, human } => {
-            ask(sock, TicketAct::Pick { id, said: human, seen: None }).await?;
+            let t = first(ask(sock, TicketAct::Pick { id, said: human, seen: None }).await?)?;
+            if t.state == State::Candidate {
+                eprintln!("garenne: 候補に戻した(PR を根拠に済みにする前の状態)。渡せるようにするなら、もう一度選ぶ");
+            }
         }
         TicketCmd::Leads { json } => {
             let l = ask(sock, TicketAct::Leads).await?.leads.context("本体が材料を返さなかった")?;
@@ -224,8 +234,12 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             eprintln!("garenne: 「{}」のリードを立てた(ブランチ {})", visible_line(&t.title), visible(&t.branch));
             println!("{}", t.id);
         }
-        TicketCmd::Done { id } => {
-            ask(sock, TicketAct::Done { id }).await?;
+        TicketCmd::Done { id, by_pr } => {
+            let act = match by_pr {
+                Some(pr) => TicketAct::DoneByPr { id, pr },
+                None => TicketAct::Done { id },
+            };
+            ask(sock, act).await?;
         }
         TicketCmd::Cancel { id, human } => {
             ask(sock, TicketAct::Cancel { id, said: human, seen: None }).await?;
@@ -346,7 +360,11 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
 }
 
 fn print_leads(l: &Leads, names: &Names) {
-    println!("動いているリード: {} 人(上限 {} 人)", l.running, l.max);
+    println!("動いているリード: {} 人(作業中のものの上限 {} 人)", l.running, l.max);
+    if let Some(r) = &l.room {
+        let can = if r.open() { "始めてよい".into() } else { format!("始めない:{}", visible_line(&r.why())) };
+        println!("新しいリード: {can}\n  {}", visible_line(&r.text()));
+    }
     for t in &l.tasks {
         let state = match (t.running, t.free) {
             (false, _) => "動いていない",
@@ -376,5 +394,9 @@ fn print_leads(l: &Leads, names: &Names) {
     println!("\nいま渡せるチケット: {} 件", l.ready.len());
     for t in &l.ready {
         print_line(t, &[], names);
+        for o in l.overlaps.iter().filter(|o| o.ticket == t.id) {
+            let files: Vec<_> = o.files.iter().map(|f| visible_line(f)).collect();
+            println!("  重なりそう: {}のリードが {} を変えている", names.task(&o.task), files.join("・"));
+        }
     }
 }

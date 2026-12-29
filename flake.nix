@@ -62,8 +62,38 @@
     {
       # 今は設計のモデルの検査(default)と、PTY の持ち手(garenne-pty)と、本体(garenne)を出す
       packages = forAllSystems (pkgs: {
+        # 本体に、版(コミットの日とコミット)を添えたもの。版だけが変わったときに、本体の組み立てと試験をやり直さないよう、
+        # 版は組み立てに渡さず、できたものの隣のファイル(share/garenne/version)に書く。日は日本の時刻で数える
+        garenne =
+          let
+            built = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne-unversioned;
+            rev = self.shortRev or self.dirtyShortRev or "コミット不明";
+          in
+          pkgs.runCommand "garenne"
+            {
+              nativeBuildInputs = [ pkgs.makeWrapper ];
+              inherit (built) meta;
+            }
+            ''
+              mkdir -p $out/bin
+              cp -r ${built}/share $out/share
+              cp ${built}/bin/* $out/bin/
+              chmod -R u+w $out
+              at() { TZ=JST-9 date -d @${toString (self.lastModified or 0)} "$1"; }
+              echo "$(at +%Y.%m.%d) (${rev})" > $out/share/garenne/version
+              # アプリの CFBundleVersion(数字とピリオドだけ)。同じ日のコミットも、時刻で見分ける
+              at +%Y%m%d.%-H%M%S > $out/share/garenne/build
+              # 人の git と gh(設定や認証の手助けを含む)を先に使い、無ければ Nix のものを使う
+              wrapProgram $out/bin/garenne --suffix PATH : ${
+                pkgs.lib.makeBinPath [
+                  pkgs.git
+                  pkgs.gh
+                ]
+              }
+            '';
+
         # 本体は、セッションを立てるのに持ち手と Claude Code の mod を使うので、どちらも同梱する
-        garenne = (rust pkgs).craneLib.buildPackage (
+        garenne-unversioned = (rust pkgs).craneLib.buildPackage (
           (rust pkgs).common
           // {
             pname = "garenne";
@@ -83,7 +113,6 @@
               ];
             };
             # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
-            nativeBuildInputs = [ pkgs.makeWrapper ];
             nativeCheckInputs = [ pkgs.git ];
             cargoExtraArgs = "--locked -p garenne -p garenne-pty -p garenne-vt";
             # garenne-pty と garenne-vt の試験は、garenne-pty のほうで流す
@@ -92,13 +121,6 @@
               mkdir -p $out/share/garenne/mods
               cp -r mods/garenne-claude $out/share/garenne/mods/
               rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
-              # 人の git と gh(設定や認証の手助けを含む)を先に使い、無ければ Nix のものを使う
-              wrapProgram $out/bin/garenne --suffix PATH : ${
-                pkgs.lib.makeBinPath [
-                  pkgs.git
-                  pkgs.gh
-                ]
-              }
             '';
             meta = {
               description = "garenne の本体と CLI";

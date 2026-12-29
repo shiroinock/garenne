@@ -15,6 +15,7 @@
 //! | チケットを渡す | ○ | ○ | × | × |
 //! | 候補を選ぶ・担当を変える・取りやめる | ○ | 人の言葉を添えて | × | ×(自分の書いた候補の取りやめだけ) |
 //! | チケットを済ませる | ○ | ○ | 自分のタスクのもの | × |
+//! | 渡していないチケットを、マージ済みの PR を根拠に済ませる | ○ | ○ | ○(開いているタスクのリード) | × |
 //! | routine をオンにする・今すぐ流す | ○ | × | × | × |
 //! | routine をオフにする | ○ | ○ | × | × |
 //! | セッションを立てる | ○ | 窓口の役は付けられない | 窓口の役は付けられない。自分のタスクの中に、リードは立てられない | 窓口の役は付けられない |
@@ -163,16 +164,46 @@ pub fn edit_ticket(c: &Caller, t: &Ticket) -> Result<()> {
 
 /// チケットを取りやめてよいか
 pub fn cancel_ticket(c: &Caller, t: &Ticket, said: Option<&str>) -> Result<()> {
-    if own_candidate(c, t) { Ok(()) } else { ticket_by_human(c, said, "チケットを取りやめる") }
+    if own_candidate(c, t) {
+        return Ok(());
+    }
+    ticket_by_human(c, said, "チケットを取りやめる").map_err(|e| with_pr_hint(e, t))
+}
+
+/// 断るときに、もう片付いているなら PR を根拠に済みにできることを添える
+fn with_pr_hint(e: anyhow::Error, t: &Ticket) -> anyhow::Error {
+    if !matches!(t.state, State::Candidate | State::Todo) {
+        return e;
+    }
+    anyhow::anyhow!(
+        "{e:#}。もう片付いているなら、窓口とリードは、マージ済みの PR を根拠に済みにできる(`garenne ticket done {} --by-pr <PR の URL>`)",
+        t.id
+    )
+}
+
+/// マージ済みの PR を根拠に、チケットを済みにしてよいか
+pub fn finish_by_pr(c: &Caller, t: &Ticket, tasks: &Tasks) -> Result<()> {
+    if !(tickets_ready(c) || c.led_task(tasks).is_some()) {
+        bail!("PR を根拠にチケットを済みにできるのは、人・窓口・開いているタスクのリードだけ");
+    }
+    match t.state {
+        State::Candidate | State::Todo => Ok(()),
+        State::Assigned => {
+            bail!("チケット {} は担当がいる。済んだなら、担当のリードか窓口が `garenne ticket done {0}` で伝える", t.id)
+        }
+        State::Done | State::Cancelled => bail!("チケット {} は、もう{}", t.id, t.state.label()),
+    }
 }
 
 /// チケットを済みにしてよいか(`task` は担当のタスク)
 pub fn finish_ticket(c: &Caller, t: &Ticket, task: Option<&TaskRec>) -> Result<()> {
     if t.state == State::Candidate && !c.human() {
-        bail!("チケット {} は候補。人が選ぶまで済みにできない", t.id);
+        let e = anyhow::anyhow!("チケット {} は候補。人が選ぶまで済みにできない", t.id);
+        return Err(with_pr_hint(e, t));
     }
     if !(tickets_ready(c) || task.is_some_and(|t| c.leads(t))) {
-        bail!("チケットを済みにできるのは、人・窓口・担当のタスクのリードだけ");
+        let e = anyhow::anyhow!("チケットを済みにできるのは、人・窓口・担当のタスクのリードだけ");
+        return Err(with_pr_hint(e, t));
     }
     Ok(())
 }

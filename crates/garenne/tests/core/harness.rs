@@ -253,6 +253,8 @@ impl Launcher {
         cmd.env("GARENNE_REPORT_WAKE_MS", "3600000");
         // 使用量を聞くのも、それを確かめる試験だけにする
         cmd.env("GARENNE_USAGE_POLL_MS", "0");
+        cmd.env("GARENNE_ROOM_POLL_MS", "0");
+        calm_mac(&dir);
         cmd.envs(env.iter().copied());
         core.child = Self::serve(cmd, &dir);
         wait_sock(&core.sock());
@@ -269,6 +271,7 @@ impl Launcher {
             .env("GARENNE_WORKTREES", dir.join("wt"))
             .env("GARENNE_GH", dir.join("gh"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("GARENNE_FAKE_MAC", dir.join("mac.json"))
             .env("PATH", format!("{}:{}", dir.join("core-bin").display(), std::env::var("PATH").unwrap_or_default()))
             .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
             .spawn()
@@ -289,7 +292,7 @@ impl Launcher {
     pub fn restart(&mut self) {
         self.core.child = {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
-            cmd.env("GARENNE_USAGE_POLL_MS", "0");
+            cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_ROOM_POLL_MS", "0");
             Self::serve(cmd, &self.core.dir)
         };
         wait_sock(&self.core.sock());
@@ -352,6 +355,20 @@ impl Launcher {
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.core.dir.join("log")).unwrap_or_default()
     }
+}
+
+/// 余裕のある Mac の振りをさせ、続けてリードを立てられるようにする(試験を流す Mac の混み具合で、結果が変わらないように)
+pub fn calm_mac(dir: &Path) {
+    fake_mac(dir, 1.0);
+    std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+    std::fs::write(dir.join("config/garenne/tickets.toml"), "[room]\ngap_minutes = 0\n").unwrap();
+}
+
+pub fn fake_mac(dir: &Path, load: f64) {
+    let mac =
+        serde_json::json!({ "cores": 8, "load": load, "free": 60, "pressure": 1, "memory_mb": 16384, "swap_mb": 0 });
+    std::fs::write(dir.join("mac.tmp"), mac.to_string()).unwrap();
+    std::fs::rename(dir.join("mac.tmp"), dir.join("mac.json")).unwrap();
 }
 
 /// 画面用の口のつなぎ。頼みを書き、答えと一覧を1行ずつ読む

@@ -429,6 +429,12 @@ impl Queue {
         crate::screen::QueueCount { running: self.running.len() as u32, waiting: self.waiting.len() as u32 }
     }
 
+    /// 重いものの、動いている数と待っている数
+    pub fn heavy(&self) -> (usize, usize) {
+        let of = |all: &mut dyn Iterator<Item = &Job>| all.filter(|j| j.weight == Weight::Heavy).count();
+        (of(&mut self.running.iter()), of(&mut self.waiting.iter().map(|(j, _)| j)))
+    }
+
     fn usual(&self, j: &Job) -> Option<u64> {
         let mut past: Vec<u64> = self.past.get(&(j.place.clone(), j.cmd.clone()))?.iter().copied().collect();
         past.sort_unstable();

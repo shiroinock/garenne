@@ -22,6 +22,7 @@ enum KanbanText {
     // 詳細
     static let toPane = "横のペインに出す", toPaneHelp = "選んでいるものを、手前のペインの右に出す"
     static let toLead = "担当のペインに移る"
+    static let undo = "元に戻す", undoHelp = "済みを取り消す。渡す前に PR を根拠に済みにしたものは、その前の候補か TODO に、ほかは TODO に戻る"
     static let unsure = "どのチケットのものか分からない"
     static let unsureHelp = "担当がチケットを2枚以上受けていて、記録に書いてないもの"
     static let choose = "左から選ぶ"
@@ -39,6 +40,7 @@ enum KanbanText {
         case .cancelled: "\(by)が取りやめた"
         }
     }
+    static let finisher = "済みにした人"
     static let owner = "担当", author = "書いた人", priority = "優先度", after = "先に要るもの", repo = "リポジトリ", why = "わけ"
     static func blocked(_ task: String) -> String { "「\(task)」の担当が、ペインで答えを待っている" }
     static func lead(_ task: String) -> String { "「\(task)」のリード" }

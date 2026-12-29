@@ -73,6 +73,8 @@ pub struct Slot {
 
 #[derive(Serialize, Debug, Default)]
 pub struct Report {
+    /// この garenne の版
+    pub version: &'static str,
     pub broken: Vec<Broken>,
     pub left: Vec<Left>,
     pub slots: Vec<Slot>,
@@ -108,11 +110,12 @@ fn check_period(raw: &[u8]) -> Result<(), String> {
 }
 
 /// 置き場の頭にある記録
-const FILES: [(&str, Check); 9] = [
+const FILES: [(&str, Check); 10] = [
     ("sessions.jsonl", crate::session::check_line),
     ("questions.jsonl", crate::question::check_line),
     ("tickets.jsonl", crate::ticket::check_line),
     ("routines.jsonl", crate::routine::check_line),
+    ("starts.jsonl", crate::room::check_line),
     ("queue.jsonl", crate::queue::check_line),
     ("subagents.jsonl", crate::subagents::check_line),
     ("usage.jsonl", crate::usage::check_line),
@@ -122,7 +125,7 @@ const FILES: [(&str, Check); 9] = [
 
 pub async fn run(data: &Path) -> Result<Report> {
     let at_ms = now_ms();
-    let mut r = Report::default();
+    let mut r = Report { version: crate::version(), ..Default::default() };
     let known = records(data, &mut r, true);
     let alive = alive(&known.sessions, &mut r.unknown).await;
     let pty = garenne_pty::socket_path();
@@ -554,6 +557,7 @@ fn quoted(p: &Path) -> String {
 /// 人が読む形で出す
 pub fn print(r: &Report) {
     let line = |s: String| println!("{}", garenne_pty::visible_line(&s));
+    line(format!("版: {}", r.version));
     line(format!("記録の壊れ: {} 件", r.broken.len()));
     for b in &r.broken {
         let at = b.line.map(|n| format!(" の {n} 行目")).unwrap_or_default();

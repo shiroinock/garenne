@@ -87,14 +87,28 @@ impl Names {
         if !matches!(t.state, State::Assigned | State::Done) || last_assignee(t).is_some_and(|a| a.added) {
             return None;
         }
+        if let Some(url) = finished_by(t) {
+            let title = url.trim_start_matches("https://github.com/").replacen("/pull/", "#", 1);
+            return Some(vec![MergedPr { title, url: Some(url.into()) }]);
+        }
         let prs = self.last_task(t).map_or(&[][..], |t| &t.prs);
         let merged = prs.iter().filter(|p| p.state == PrState::Merged);
         Some(merged.map(|p| MergedPr { title: p.title.clone(), url: p.url.clone() }).collect())
     }
 }
 
+/// いちばん後に渡した先。渡さないうちに、ほかの仕事の PR を根拠に済みにしたものは、前に渡したことがあっても無し
 pub(super) fn last_assignee(t: &Ticket) -> Option<&Assignee> {
+    if finished_by(t).is_some() {
+        return None;
+    }
     t.moves.iter().rev().find_map(|m| m.assignee.as_ref())
+}
+
+/// 済みにした根拠の、ほかの仕事の PR
+fn finished_by(t: &Ticket) -> Option<&str> {
+    let last = t.moves.last().filter(|_| t.state == State::Done)?;
+    last.by_pr.as_ref().map(|p| p.url.as_str())
 }
 
 fn moved_ms(t: &Ticket) -> u64 {
