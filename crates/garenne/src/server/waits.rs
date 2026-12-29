@@ -165,7 +165,7 @@ async fn waiting(
         // 段は、順番を待っているあいだも、動いていることになっている
         Some(On::Check) if queue.0 => {}
         // 関門は、CI のほかのもの(承認など)も待つ。PR の様子が分かっていれば、そちらを使う
-        Some(On::Ci) if !seen.is_empty() => {}
+        Some(On::Ci) if seen.iter().any(|p| *p != Pr::Unclear) => {}
         w => on.extend(w),
     }
     let mine =
@@ -225,13 +225,21 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
             (Some(true), "CLEAN" | "HAS_HOOKS" | "UNSTABLE") => Pr::Ready,
             _ => Pr::Unclear,
         };
+        let mut at = tokio::time::Instant::now();
+        if state == Pr::Unclear && seen.state == PrState::Open {
+            // すぐに決まることが多いので、同じ commit なら前の様子のままにし、次の回に聞き直す
+            if lock().get(&url).is_some_and(|(_, head, _)| *head == seen.head) {
+                continue;
+            }
+            at = at.checked_sub(keep).unwrap_or(at);
+        }
         let known = lock().get(&url).is_some_and(|(_, head, was)| (head, *was) == (&seen.head, state));
         let ev = Event::Ready { task, n, head: seen.head.clone() };
         // 書けなければ、次に見たときに書き直す
         if state == Pr::Ready && !known && !save(core, ev).await {
             continue;
         }
-        lock().insert(url, (tokio::time::Instant::now(), seen.head, state));
+        lock().insert(url, (at, seen.head, state));
     }
     Ok(())
 }
