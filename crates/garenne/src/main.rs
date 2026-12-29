@@ -20,7 +20,7 @@ struct Cli {
 enum Cmd {
     /// 本体を動かす(前に出たまま動く)
     Serve,
-    /// セッションに知らせを置く。本文は引数、無ければ標準入力から
+    /// セッションに知らせを置く。本文は引数、無ければ標準入力から(「-」だけの本文は断る)
     Notify {
         /// 宛て先のセッションの ID
         #[arg(long, required_unless_present_any = ["to_role", "up"], conflicts_with_all = ["to_role", "up"])]
@@ -318,6 +318,10 @@ enum Cmd {
         argv: Vec<String>,
     },
 }
+
+/// `notify` の本文が「-」だけのとき。標準入力の印のつもりで書いたものを、そのまま届けない
+const DASH: &str =
+    "「-」だけの本文は送らない(標準入力から読む印にはならない)。本文は引数で渡すか、引数を付けずに標準入力で渡す";
 
 #[derive(Subcommand)]
 enum QueueCmd {
@@ -1210,6 +1214,7 @@ async fn run() -> Result<()> {
         Cmd::Start { words, tier: Some(t), profile, role, .. } => {
             Some(start_by_tier(*t, profile.as_deref(), role.and_then(role_of), words)?)
         }
+        Cmd::Notify { body, .. } if body == &["-"] => bail!(DASH),
         _ => None,
     };
     client::ensure_server(&sock, &data).await?;
@@ -1238,10 +1243,6 @@ async fn run() -> Result<()> {
             if body.is_empty() && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
                 bail!("本文が無い(引数か標準入力で渡す)");
             }
-            // 標準入力の印のつもりで書いた「-」を、そのまま本文として送らない
-            if body == ["-"] {
-                bail!("「-」は、標準入力から読む印にならない。本文は引数で渡すか、引数を付けずに標準入力で渡す");
-            }
             let body = if body.is_empty() {
                 let mut raw = Vec::new();
                 std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("本文を読めない")?;
@@ -1254,6 +1255,9 @@ async fn run() -> Result<()> {
             };
             if body.trim().is_empty() {
                 bail!("本文が空");
+            }
+            if body.trim() == "-" {
+                bail!(DASH);
             }
             if body.len() > MAX_BODY {
                 bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
