@@ -202,6 +202,8 @@ fn span(name: &str) -> Option<u64> {
 
 /// 1つのエージェントの、すべての枠のペース
 pub fn paces(usage: &AgentUsage, lines: &[Line], now: u64) -> Vec<UsagePace> {
+    // 1回聞きそこねただけでは、見せていた見込みを消さない(前に取れた数字が古くなったら、`week` が断る)
+    let usage = &AgentUsage { why: None, ..usage.clone() };
     let one = |w: &UsageWindow| {
         let mut p = UsagePace {
             agent: usage.agent,
@@ -303,6 +305,9 @@ mod tests {
         assert_eq!((got[0].end_mean, got[0].end_recent, &got[0].why), (Some(84), Some(84), &None));
         assert_eq!(got[0].points.len(), 32);
         assert!(got[1..].iter().all(|p| p.why.is_none() && p.end_mean.is_none() && p.points.is_empty()));
+        // 1回聞きそこねただけなら、前に取れた数字の見込みを見せ続ける
+        let missed = AgentUsage { why: Some("時間切れ".into()), ..u.clone() };
+        assert_eq!(paces(&missed, &lines, now), got);
         // 古い数字では、見込みを出さない
         let old = &paces(&u, &lines, now + HOUR)[0];
         assert!(old.why.as_ref().unwrap().contains("古い") && old.end_mean.is_none());

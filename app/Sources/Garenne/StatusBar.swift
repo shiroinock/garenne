@@ -168,7 +168,7 @@ private struct UsageDetail: View {
                     }
                     if let p = usage.pace(w, paces, now), w.name == UsagePace.week {
                         PaceDetail(window: w, pace: p, now: now)
-                    } else if w.name == UsagePace.week, !w.isOver(now), usage.old(now) != nil {
+                    } else if w.name == UsagePace.week, !w.isOver(now), usage.stale(now) {
                         PaceUnknown(why: "使用量の数字が古いため")
                     }
                 }
@@ -213,9 +213,12 @@ extension UsagePace {
 }
 
 extension AgentUsage {
+    /// 見込みに使えないほど、数字が古いか(本体の `pace.rs` の `FRESH` と同じ30分。本体が聞き直す前に見ても出さないように、ここでも見る)
+    func stale(_ now: Date) -> Bool { atMs.map { now.timeIntervalSince1970 - Double($0) / 1000 > 30 * 60 } ?? true }
+
     /// この枠のペース。数字が古いときと、もうリセットされたはずの枠では、見込みも線も出さない
     func pace(_ w: UsageWindow, _ paces: [UsagePace], _ now: Date) -> UsagePace? {
-        w.isOver(now) || old(now) != nil ? nil : paces.first { $0.agent == agent && $0.name == w.name }
+        w.isOver(now) || stale(now) ? nil : paces.first { $0.agent == agent && $0.name == w.name }
     }
 }
 
@@ -446,7 +449,8 @@ extension SelfTest {
             let c = week(.codex, used: 4, past: 0.05, mean: nil, recent: nil, why: "期間が始まったばかりのため")
             for (ok, name) in [(!a.over && a.out == nil, "pace-calm"), (b.over && b.out?.contains("〜") == true, "pace-over"),
                                (abs((a.past(calm.windows[0], Date()) ?? 0) - 0.6) < 0.01, "pace-past"),
-                               (usage(.claude, [("週", 33, 4000)], at: -40).pace(calm.windows[0], [a], Date()) == nil, "pace-old")] {
+                               (usage(.claude, [("週", 33, 4000)], at: -40).pace(calm.windows[0], [a], Date()) == nil, "pace-old"),
+                               (usage(.claude, [("週", 33, 4000)], at: -5, why: "時間切れ").pace(calm.windows[0], [a], Date()) != nil, "pace-missed")] {
                 log("SELFTEST \(ok ? "ok" : "BAD") \(name)")
             }
             let spent = usage(.claude, [("週", 130, 0.95 * 10080)], at: -1)
