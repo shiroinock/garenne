@@ -130,6 +130,18 @@ extension SelfTest {
         st.shift(before[0], -.max / 2)
         await rest(1)
         check("back", todo() == before)
+        // 送っている途中に続けて動かしても、あとの順が残る
+        st.drop(before[0], on: before[1])
+        st.drop(before[2], on: before[1])
+        await rest(1.5)
+        BoardState.shared.wake()
+        await rest(0.5)
+        check("moved-twice", todo() == [before[2], before[1], before[0]] + before.dropFirst(3) && BoardState.shared.errors.isEmpty)
+        st.drop(before[2], on: before[0])
+        await rest(1)
+        st.drop(before[0], on: before[1])
+        await rest(1)
+        check("back-again", todo() == before)
         if let c = first(.candidate) {
             st.drop(c.id, on: before[1])
             await rest(1.5)

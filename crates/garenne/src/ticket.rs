@@ -548,7 +548,7 @@ impl Tickets {
         }
         want.extend(todo.iter().filter(|t| !seen(t)));
         // 終わりのほうで、優先度の順のままのところは決めない(あとから書いた急ぎのものが、そこに入れるように)
-        let plain = |t: &Ticket| (t.priority, t.created_ms);
+        let plain = |t: &Ticket| (t.priority, t.created_ms, t.id.clone());
         let mut n = want.len();
         while n > 0 && want.get(n).is_none_or(|next| plain(want[n - 1]) <= plain(next)) {
             n -= 1;
@@ -700,6 +700,18 @@ mod tests {
         t.shift(&c, to(State::Cancelled, None)).unwrap();
         t.shift(&c, to(State::Todo, None)).unwrap();
         assert_eq!(ready(&t), [low.clone(), b.clone(), high.clone(), c.clone()]);
+
+        // 書いた時刻まで同じものどうしの並べ替えも、残る
+        let other = dir.join("same");
+        std::fs::create_dir_all(&other).unwrap();
+        let mut same = Tickets::load(&other).unwrap();
+        for _ in 0..2 {
+            same.add(ticket("same", Priority::Normal, &[])).unwrap();
+        }
+        same.list.values_mut().for_each(|t| t.created_ms = 1);
+        let turned: Vec<String> = ready(&same).into_iter().rev().collect();
+        same.arrange(turned.clone()).unwrap();
+        assert_eq!(ready(&same), turned);
 
         // 途中で切れた行があっても、読み直して同じ姿に戻る
         use std::io::Write;

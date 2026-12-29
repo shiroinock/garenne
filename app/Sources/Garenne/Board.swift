@@ -142,6 +142,10 @@ final class BoardState: ObservableObject {
             }
             busy.remove(key)
             loaded = nil
+            if key == Self.ordering, let next = nextOrder {
+                nextOrder = nil
+                return order(next)
+            }
             if live { load() } else { loadLater() }
         }
     }
@@ -173,6 +177,8 @@ final class BoardState: ObservableObject {
 
     /// 並べ替えの断られた理由を出すところ
     static let ordering = "order"
+    /// 前の並べ替えを送っているあいだに、さらに動かしたもの(いちばん新しい順だけを、続けて送る)
+    private var nextOrder: [String]?
 
     /// 未着手を、この順に並べ替える。本体の答えを待たずに、先に並べておく
     func order(_ ids: [String]) {
@@ -181,6 +187,7 @@ final class BoardState: ObservableObject {
             b.tickets = todo + b.tickets.filter { t in !todo.contains { $0.id == t.id } }
             board = b
         }
+        if busy.contains(Self.ordering) { return nextOrder = ids }
         send(.ticketOrder(ScreenRequestTicketOrder(tickets: ids)), Self.ordering)
     }
 
