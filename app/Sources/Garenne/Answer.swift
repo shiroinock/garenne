@@ -259,7 +259,8 @@ final class AnswerState: ObservableObject {
 
     /// 選択肢を、前後に移る。はじめの選択肢より前へは、質問の文の頭まで戻す
     func step(_ n: Int) {
-        guard let a = shown, stillAsked, !a.choices.isEmpty else { return }
+        // 選択肢の無いもの(ターミナルで待っているもの、もう答えの要らないもの)を見ているなら、前後のものへ
+        guard let a = shown, stillAsked, !a.choices.isEmpty else { return move(n) }
         guard case .choice(let i) = spot else { return go(.choice(n < 0 ? a.choices.count - 1 : 0)) }
         if n > 0, !sees(a, i) { return reveal(a, i) }
         if i + n < 0 { tops += 1 } else { go(.choice(min(i + n, a.choices.count - 1))) }
