@@ -134,11 +134,12 @@ final class InboxState: ObservableObject {
         items = got
         isWaiting = false
         let next = (got.first?.seq).map { $0 + 1 } ?? 0
-        if let from = toastFrom, !isOpen, let n = got.first(where: { $0.seq >= from && !$0.isOwnAnswer }) {
+        if let from = toastFrom, !isOpen || AnswerState.shared.isOpen, let n = got.first(where: { $0.seq >= from && !$0.isOwnAnswer }) {
             pop(n)
         }
         toastFrom = max(toastFrom ?? 0, next)
-        if isOpen, NSApp.isActive { markSeen() }
+        // 答えるモードの後ろに隠れているあいだは、見たことにしない(閉じたときに look が見る)
+        if isOpen, !AnswerState.shared.isOpen, NSApp.isActive { markSeen() }
         count()
     }
 
@@ -180,7 +181,7 @@ final class InboxState: ObservableObject {
     /// 人が見た:ここまでに届いていたものは見たものとし、「新しい」の印は、前に見たところから後ろに付ける
     func look() {
         // 新しいものが無ければ、印はそのまま(ほかのアプリに移って戻っただけで消さない)
-        guard isOpen, let status, let n = items.first, n.seq >= saved.seen[status.session] ?? 0 else { return }
+        guard isOpen, !AnswerState.shared.isOpen, let status, let n = items.first, n.seq >= saved.seen[status.session] ?? 0 else { return }
         freshFrom = saved.seen[status.session] ?? 0
         markSeen()
     }
@@ -507,7 +508,7 @@ enum NoticeText {
         let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard let path = q.first(where: { $0.name == "p" })?.value else { return }
         // ビューワーは手前のペインの右に開くので、一覧に隠れないように閉じる
-        SidebarState.shared.yield()
+        SidebarState.shared.yield(link: true)
         Workspace.shared.openLink(path, in: q.first { $0.name == "in" }?.value ?? NSHomeDirectory())
     }
 }

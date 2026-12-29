@@ -223,6 +223,7 @@ final class KanbanState: ObservableObject {
         if !isOpen {
             SwitcherState.shared.close()
             OverviewState.shared.close()
+            AnswerState.shared.close()
             (isOpen, self.item, unfolded) = (true, nil, false)
             SwitcherState.releaseKeys()
             BoardState.shared.wake()

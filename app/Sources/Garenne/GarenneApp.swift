@@ -59,6 +59,7 @@ struct GarenneApp: App {
             }
             CommandMenu("セッション") {
                 Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
+                Button(AnswerText.title) { AnswerState.shared.toggle() }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("人を待っているもの") { SidebarState.shared.toggle(.waiting) }
                 Button("窓口に届いた知らせ") { SidebarState.shared.toggle(.inbox) }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("チケットと routine") { SidebarState.shared.toggle(.board) }.keyboardShortcut("t", modifiers: [.command, .shift])
@@ -69,8 +70,9 @@ struct GarenneApp: App {
                 Toggle("答えを待っているときに通知する", isOn: Binding(get: { notify }, set: { notify = $0; Notifier.shared.switched($0) }))
             }
             CommandMenu("ペイン") {
-                Button("次のペイン") { SwitcherState.command { Workspace.shared.moveFocus(1) } }.keyboardShortcut("]")
-                Button("前のペイン") { SwitcherState.command { Workspace.shared.moveFocus(-1) } }.keyboardShortcut("[")
+                // 答えるモードでは、質問とターミナルを行き来する
+                Button("次のペイン") { AnswerState.shared.isOpen ? AnswerState.shared.toTerminal() : SwitcherState.command { Workspace.shared.moveFocus(1) } }.keyboardShortcut("]")
+                Button("前のペイン") { AnswerState.shared.isOpen ? AnswerState.shared.toQuestion() : SwitcherState.command { Workspace.shared.moveFocus(-1) } }.keyboardShortcut("[")
                 Divider()
                 Button("ワークスペースの一覧") { OverviewState.shared.toggle() }.keyboardShortcut("e", modifiers: [.command, .shift])
                 ForEach(1...9, id: \.self) { n in
@@ -118,6 +120,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// 取り消せる間に終わるなら、その答えを送り終えてから終わる
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let model = SessionsModel.shared, last = AnswerState.shared.pending?.ask.id
+        AnswerState.shared.flush()
+        // もう送り始めているものも待つ。一度やめたのに、また終えようとしたなら、待たずに終わる
+        let ids = model.answering.union(last.map { [$0] } ?? []).subtracting(model.quitStopped)
+        guard !ids.isEmpty else { return .terminateNow }
+        Task { @MainActor in
+            for _ in 0..<150 where !model.answering.isDisjoint(with: ids) { try? await Task.sleep(for: .milliseconds(100)) }
+            // 通っていなければ、終わるのをやめて見せる。窓を閉じて終わるところなら、見せる窓が無い
+            let bad = ids.first { model.unanswered[$0] != nil || model.answering.contains($0) }
+            let main = NSApp.windows.first { Self.isMain($0) && ($0.isVisible || $0.isMiniaturized || NSApp.isHidden) }
+            guard let bad, let main else { return sender.reply(toApplicationShouldTerminate: true) }
+            model.quitStopped.formUnion(ids)
+            NSApp.unhide(nil)
+            if main.isMiniaturized { main.deminiaturize(nil) }
+            AnswerState.shared.open(bad)
+            model.error = model.unanswered[bad] ?? "答えが届いたか、まだ分からない"
+            sender.reply(toApplicationShouldTerminate: false)
+        }
+        return .terminateLater
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         // まとめて書き出すのを待たずに、並べ方を保つ
@@ -169,6 +194,7 @@ struct MainView: View {
             .overlay { InboxOverlay(model: model).padding(.trailing, side.isOpen ? side.panel + PaneFrame.gap : 0) }
             .overlay { OverviewOverlay(model: model) }
             .overlay { KanbanOverlay(model: model) }
+            .overlay { AnswerOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay(alignment: .bottom) {
                 if let e = model.error {
