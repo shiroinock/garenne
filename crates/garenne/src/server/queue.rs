@@ -170,7 +170,7 @@ pub(super) async fn queue_run(
     let waited = async {
         send(&mut wr, &first).await?;
         let mut sink = [0u8; 64];
-        let asker = asker_ended(&core, from);
+        let asker = asker_ended(&core, from.clone());
         tokio::pin!(asker);
         let mut look = tokio::time::interval(LOOK_ROOM);
         loop {
@@ -193,7 +193,13 @@ pub(super) async fn queue_run(
                 }
                 // 呼び手は何も送らないので、読めたら切れている
                 n = rd.read(&mut sink) => if n.unwrap_or(0) == 0 { return Ok(()) },
-                _ = &mut asker => return send(&mut wr, &Response::err(ASKER_ENDED)).await,
+                _ = &mut asker => {
+                    // 後ろに並ぶ、同じセッションの待っているものを流し始めないように、一緒に外す
+                    if let Some(by) = from {
+                        with_queue(&core, move |q| q.leave_all(&by)).await?;
+                    }
+                    return send(&mut wr, &Response::err(ASKER_ENDED)).await;
+                }
                 _ = look.tick() => pump(&core).await,
             }
         }

@@ -609,15 +609,19 @@ impl Queue {
             }
             lanes.insert(w == Weight::Heavy, v);
         }
+        // 並べないものの後ろでは、短いものも並べない
+        let mut behind_alone = self.alone_running();
         let waiting = self
             .waiting
             .iter()
             .map(|(j, _)| {
                 if j.alone
+                    && j.weight == Weight::Heavy
                     && let Some(v) = lanes.get_mut(&true)
                 {
                     let at = v.iter().map(|l| l.unwrap_or(u64::MAX)).max().filter(|ms| *ms < u64::MAX);
                     v.fill(at.zip(self.usual(j)).map(|(a, u)| a + u));
+                    behind_alone = true;
                     return show(j, at);
                 }
                 let lane = lanes.get_mut(&(j.weight == Weight::Heavy)).and_then(|v| {
@@ -630,7 +634,7 @@ impl Queue {
                     at
                 });
                 // 並べられるものは、余裕ができしだい流すので、枠の空きでは見込めない(後ろのものの見込みには入れておく)
-                let may_aside = limits.short > 0 && !j.alone && !self.alone_running() && self.is_short(j);
+                let may_aside = limits.short > 0 && !behind_alone && self.is_short(j);
                 show(j, eta.filter(|_| !may_aside))
             })
             .collect();
@@ -1121,6 +1125,8 @@ mod tests {
         keep.push(q.add(job("s2", Weight::Heavy, Normal, 6)));
         learn(&mut q, "s2", &[5000; 3], 0);
         assert!(q.start_ready(Limits { short: 2, ..some }, || true).is_empty());
+        learn(&mut q, "m", &[90_000; 3], 0);
+        assert!(q.view(some, None).waiting[1].eta_ms.is_some_and(|ms| ms >= 90_000));
         let s = q.running[0].id;
         q.finish(s);
         assert_eq!(names(&q.start_ready(some, || true)), ["m"]);
