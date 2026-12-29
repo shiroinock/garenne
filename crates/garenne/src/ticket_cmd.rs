@@ -155,6 +155,12 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 ask(sock, TicketAct::Add { title, body: crate::description(body)?, cwd, priority, after, said: human })
                     .await?,
             )?;
+            if t.state == State::Todo && t.by.is_some() && t.said.is_none() {
+                eprintln!(
+                    "garenne: 本体が前の版なので、着手してよいという人の言葉を記録していない。新しい版の本体に替えると、\
+                     このチケットは候補に移る"
+                );
+            }
             if t.state == State::Candidate {
                 eprintln!(
                     "garenne: 候補として書いた(人が選ぶまで渡せない)。窓口は、人が着手してよいと言ったら、その言葉を写して `garenne ticket pick {} --human \"<人の言葉>\"` を頼む",

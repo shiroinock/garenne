@@ -152,7 +152,7 @@ pub fn written(c: &Caller, said: Option<&str>) -> Result<State> {
     }
     match said {
         None => Ok(State::Candidate),
-        Some(_) => ticket_by_human(c, said, "着手してよいと決める").map(|_| State::Todo),
+        Some(_) => ticket_by_human(c, said, "チケットを未着手にする").map(|_| State::Todo),
     }
 }
 

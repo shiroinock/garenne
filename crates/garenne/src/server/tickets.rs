@@ -663,15 +663,23 @@ pub(super) async fn holds_added_ticket(core: &Arc<Core>, task: &str) -> bool {
 
 /// 前の版の未着手のうち、候補に移したものを、窓口に1回だけ知らせる(窓口がいなければ、できるまで待つ)
 pub(super) async fn tell_swept(core: Arc<Core>) {
+    // 知らせたあとの記録だけに失敗したとき、同じ知らせを繰り返さないように
+    let mut sent = false;
     loop {
         let told = async {
-            let moved =
-                with_tickets(&core, |ts| Ok(ts.to_tell().map(|v| v.into_iter().cloned().collect::<Vec<Ticket>>())))
-                    .await?;
+            let moved = with_tickets(&core, |ts| {
+                // 立ち上がりのときに移しきれなかったものがあれば、先に移す
+                ts.sweep()?;
+                Ok(ts.to_tell().map(|v| v.into_iter().cloned().collect::<Vec<Ticket>>()))
+            })
+            .await?;
             let Some(moved) = moved.filter(|m| !m.is_empty()) else { return Ok(true) };
-            let Ok(desk) = holder_of(&core, crate::session::Role::Desk).await else { return Ok(false) };
-            let from = crate::TASK_SENDER;
-            core_notify_as(&core, from, desk, crate::proto::Kind::Report, swept_text(&moved), None).await?;
+            if !sent {
+                let Ok(desk) = holder_of(&core, crate::session::Role::Desk).await else { return Ok(false) };
+                let from = crate::TASK_SENDER;
+                core_notify_as(&core, from, desk, crate::proto::Kind::Report, swept_text(&moved), None).await?;
+                sent = true;
+            }
             with_tickets(&core, move |ts| ts.told(moved.into_iter().map(|t| t.id).collect())).await?;
             anyhow::Ok(true)
         };
