@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use garenne::proto::{Op, Response};
-use garenne::ticket::{Edit, Leads, Priority, State, Ticket, TicketAct};
+use garenne::ticket::{Edit, Leads, MAX_BODY, Priority, State, Ticket, TicketAct};
 use garenne::{client, visible, visible_line};
 use std::path::{Path, PathBuf};
 
@@ -47,7 +47,7 @@ pub enum TicketCmd {
         id: String,
         #[arg(long)]
         title: Option<String>,
-        /// `-` なら標準入力から読む。空なら消す
+        /// `-` なら標準入力から読む。消すなら `--body ""`
         #[arg(long)]
         body: Option<String>,
         #[arg(long, value_enum)]
@@ -142,7 +142,11 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
             let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
             let t = first(
-                ask(sock, TicketAct::Add { title, body: crate::text_of(body, "説明")?, cwd, priority, after }).await?,
+                ask(
+                    sock,
+                    TicketAct::Add { title, body: crate::text_of(body, "説明", MAX_BODY)?, cwd, priority, after },
+                )
+                .await?,
             )?;
             if t.state == State::Candidate {
                 eprintln!("garenne: 候補として書いた(人が選ぶまで渡せない)");
@@ -172,7 +176,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
         }
         TicketCmd::Edit { id, title, body, priority, after, no_after } => {
             let after = (no_after || !after.is_empty()).then_some(after);
-            let edit = Edit { title, body: crate::text_of(body, "説明")?, priority, after };
+            let edit = Edit { title, body: crate::text_of(body, "説明", MAX_BODY)?, priority, after };
             if edit == Edit::default() {
                 bail!("直すものを指す(--title・--body・--priority・--after・--no-after)");
             }

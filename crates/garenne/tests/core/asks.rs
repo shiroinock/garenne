@@ -9,15 +9,9 @@ fn a_dash_reads_the_text_from_standard_input() {
     let l = Launcher::new();
     let me = ok(&l.cli(&["start", "claude"])).trim().to_string();
     let run_as = |who: Option<&str>, args: &[&str], input: &str| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
-        c.args(args).env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
-        c.env_remove("GARENNE_SESSION_ID").env_remove("GARENNE_TASK_ID").current_dir(&l.core.dir);
-        c.envs(who.map(|w| ("GARENNE_SESSION_ID", w)));
-        c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let mut c = c.spawn().unwrap();
-        // 読まずに断ることもある
-        let _ = std::io::Write::write_all(&mut c.stdin.take().unwrap(), input.as_bytes());
-        c.wait_with_output().unwrap()
+        let file = l.core.dir.join("input");
+        std::fs::write(&file, input).unwrap();
+        l.cli_from(who, args, std::fs::File::open(file).unwrap())
     };
     let run = |args: &[&str], input: &str| run_as(None, args, input);
     let err = |o: std::process::Output| {
@@ -39,6 +33,8 @@ fn a_dash_reads_the_text_from_standard_input() {
     let task = task.trim();
     assert_eq!(task_json(&l, task)["body"], "タスクの説明");
     let lead = task_json(&l, task)["lead"].as_str().unwrap().to_string();
+    let o = run(&["task", "new", "題", "--cwd", repo.to_str().unwrap(), "--body", "-", "--attach"], "x");
+    assert!(err(o).contains("一緒に使えない"));
     ok(&run_as(Some(&lead), &["decision", "add", "決めた", "--task", task, "--body", "-"], "わけの文"));
     ok(&l.cli(&["task", "hold", "add", "確認", "--task", task]));
     ok(&run(&["task", "hold", "done", "1", "--task", task, "--note", "-"], "見た"));
