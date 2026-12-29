@@ -87,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // swift run で .app の外から動かしても、前に出る普通のアプリとして振る舞う
         NSApp.setActivationPolicy(.regular)
         Self.comeForward()
+        RunLog.start()
         _ = GhosttyRuntime.shared
         Quote.shared.start()
         Launch.finishClosing()
@@ -101,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // まとめて書き出すのを待たずに、並べ方を保つ
         MainActor.assumeIsolated { Workspace.shared.flush() }
+        RunLog.end()
     }
 }
 

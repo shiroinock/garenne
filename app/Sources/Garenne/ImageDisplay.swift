@@ -602,20 +602,28 @@ enum ViewerLog {
     static func write(_ t: String, to file: String = "viewer.jsonl", began: Date? = nil, _ fields: [String: Any]) {
         var f = fields
         let now = Date()
-        f["t"] = t
-        f["at_ms"] = Int(now.timeIntervalSince1970 * 1000)
         if let began {
             f["began_ms"] = Int(began.timeIntervalSince1970 * 1000)
             f["ms"] = Int(now.timeIntervalSince(began) * 1000)
         }
-        guard var line = try? JSONSerialization.data(withJSONObject: f, options: .sortedKeys) else { return }
-        line.append(0x0A)
-        queue.async {
-            let path = Launch.stateDir() + "/" + file
-            let fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
-            guard fd >= 0 else { return }
-            line.withUnsafeBytes { _ = Darwin.write(fd, $0.baseAddress, $0.count) }
-            Darwin.close(fd)
-        }
+        guard let line = line(t, now, f) else { return }
+        queue.async { append(line, to: file) }
+    }
+
+    /// 書き終わるまで待つ(アプリが終わるときの記録に使う)
+    static func append(_ t: String, to file: String, _ fields: [String: Any]) {
+        if let line = line(t, Date(), fields) { append(line, to: file) }
+    }
+
+    private static func line(_ t: String, _ at: Date, _ fields: [String: Any]) -> Data? {
+        let f = fields.merging(["t": t, "at_ms": Int(at.timeIntervalSince1970 * 1000)]) { $1 }
+        return (try? JSONSerialization.data(withJSONObject: f, options: .sortedKeys)).map { $0 + [0x0A] }
+    }
+
+    private static func append(_ line: Data, to file: String) {
+        let fd = open(Launch.stateDir() + "/" + file, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return }
+        line.withUnsafeBytes { _ = Darwin.write(fd, $0.baseAddress, $0.count) }
+        Darwin.close(fd)
     }
 }
