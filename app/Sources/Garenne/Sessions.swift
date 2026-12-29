@@ -349,7 +349,7 @@ final class SessionsModel: ObservableObject {
                 guard let id = r.session else { return }
                 // 立てた本人が開くので、一覧に載るのを待たずにつなぐ(すぐ終わっても、そのエラーの出力が見られる)
                 attached.insert(id)
-                Workspace.shared.open(.session(id))
+                Workspace.shared.open(.session(id), later: true)
             } catch {
                 self.error = error.localizedDescription
             }
