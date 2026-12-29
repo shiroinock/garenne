@@ -112,7 +112,7 @@ final class Notifier: NSObject, ObservableObject {
             order.append(i.key)
         }
         for s in model.waiting {
-            let name = model.name(of: s.id), task = model.openTask(of: s.id)?.title
+            let name = model.name(of: s.id), task = model.openTitle(of: s.id)
             // 待っているわけの文(コマンドが入る)は写さない
             let what = switch s.activity?.kind {
             case "permission": "承認を待っている"

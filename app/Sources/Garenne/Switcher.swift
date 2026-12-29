@@ -89,6 +89,8 @@ struct TreeRow: Identifiable {
         case item(SwitchItem)
         /// セッションの中で動いている副エージェント(選べない)
         case sub(Subagent, of: String)
+        /// もう1つのタスクの下に出ているリード(同じ行を2度出すと、選んでいる行が決まらないので、選べない)
+        case shared(task: String, with: String)
     }
 
     let kind: Kind
@@ -101,6 +103,7 @@ struct TreeRow: Identifiable {
         case .task(let t): "#task-\(t.id)"
         case .item(let i): i.id
         case .sub(let a, let session): "#sub-\(session)-\(a.id)"
+        case .shared(let task, _): "#shared-\(task)"
         }
     }
 
@@ -150,11 +153,14 @@ enum SwitchTree {
         var placed = Set(desks.map(\.id))
         func add(_ t: TaskView, _ depth: Int) -> [TreeRow] {
             let mine = sessions.filter { t.sessions.contains($0.id) && !placed.contains($0.id) }
+            // リードが、もう1つのタスクも持っていて、先にそちらの下に出した
+            let other = t.lead.flatMap { l in placed.contains(l) ? open.first { $0.id != t.id && $0.lead == l } : nil }
             placed.formUnion(mine.map(\.id))
             var out = sorted(mine.filter { hits($0, t) }).flatMap { row($0, depth + 1) }
             for c in open where c.parent == t.id { out += add(c, depth + 1) }
             // セッションがいないタスクも、題が合えば出す(リードがいないと気付けるように)
             guard !out.isEmpty || hits("\(t.title) \(t.id)") else { return [] }
+            if let other { out.insert(TreeRow(kind: .shared(task: t.id, with: other.title), depth: depth + 1), at: 0) }
             return [TreeRow(kind: .task(t), depth: depth)] + out
         }
         // 親がもう終わっているタスクは、いちばん上に出す
@@ -289,6 +295,9 @@ struct SwitcherOverlay: View {
                         row(item)
                     case .sub(let a, _):
                         SubagentRow(agent: a).padding(.horizontal, 10).padding(.vertical, 2)
+                    case .shared(_, let title):
+                        Text("リードは「\(title)」と同じ").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .padding(.horizontal, 10).padding(.vertical, 2)
                     }
                 }
                 .padding(.leading, CGFloat(r.depth) * 18)

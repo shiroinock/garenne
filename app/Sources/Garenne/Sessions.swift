@@ -455,7 +455,7 @@ extension SessionsModel {
 
     /// タスクの題も添えた名前(どのタスクのものかが、まわりから分からないところで使う)
     func fullName(of id: String) -> String {
-        name(of: id) + (openTask(of: id).map { "「\($0.title)」" } ?? "")
+        name(of: id) + openTasks(of: id).map { "「\($0.title)」" }.joined()
     }
 
     /// 質問の背景に出る相対パスの基準:聞いたセッションの場所。本体が聞いたものは、そのタスクのセッションの場所(worktree)
@@ -465,9 +465,21 @@ extension SessionsModel {
         return ids.lazy.compactMap { id in self.all.first { $0.id == id }?.cwd }.first
     }
 
-    /// そのセッションの入っている、開いているタスク
+    /// そのセッションの入っている、開いているタスク(リードは、2つ持つことがある)
+    func openTasks(of id: String) -> [TaskView] {
+        tasks.filter { !($0.closed ?? false) && $0.sessions.contains(id) }
+    }
+
+    /// 1つだけ選ぶなら、人の答えを待っているもの、無ければはじめのもの
     func openTask(of id: String) -> TaskView? {
-        tasks.first { !($0.closed ?? false) && $0.sessions.contains(id) }
+        let mine = openTasks(of: id)
+        return mine.first { t in asks.contains { $0.task == t.id && $0.onlyHuman } } ?? mine.first
+    }
+
+    /// 開いているタスクの題(2つ持つなら、並べる)
+    func openTitle(of id: String) -> String? {
+        let mine = openTasks(of: id).map(\.title)
+        return mine.isEmpty ? nil : mine.joined(separator: "・")
     }
 }
 
