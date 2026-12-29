@@ -241,6 +241,12 @@ pub fn usage_into(n: &mut Numbers, agent: Agent, usage: Option<&[AgentUsage]>, n
     if n.week.is_none() { unknown("週の枠が無い") } else { Vec::new() }
 }
 
+/// 待っているリードが、自分のもう1つのタスクとして始めるとき(`ticket take`)に、余裕が無くても構わないものか。リードは増えず、
+/// 書くのは軽く、重い処理は列が守る。列の順番を待つあいだに次を始めるためのものなので、列が混んでいるときほど要る
+pub fn fine_for_second(kind: Kind) -> bool {
+    matches!(kind, Kind::Queue | Kind::Cpu)
+}
+
 /// 余裕の無いものを並べる
 pub fn judge(s: &Settings, n: &Numbers) -> Vec<Lack> {
     let l = &s.room;
@@ -373,6 +379,9 @@ pub enum Event {
         /// 余裕が無くても、人が始めた(人が自分で立てたか、人の言葉を添えた)
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         human: bool,
+        /// 待っているリードが、自分のもう1つのタスクとして始めた(`ticket take`)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        taken: bool,
     },
     /// 見送った
     Passed {
@@ -380,6 +389,9 @@ pub enum Event {
         ticket: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<String>,
+        /// 待っているリードが、自分のもう1つのタスクとして始めようとした
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        taken: bool,
     },
     /// 決まった間ごとか、余裕の無いものの種類が変わったときに見た。`ready` は、渡せるチケットの数
     Looked { ready: usize },

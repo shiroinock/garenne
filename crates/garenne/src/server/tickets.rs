@@ -488,7 +488,8 @@ async fn change(
                 }
             };
             if let Some(look) = look {
-                let ev = Event::Started { task: rec.id.clone(), ticket: Some(id.clone()), human: !look.open() };
+                let ev =
+                    Event::Started { task: rec.id.clone(), ticket: Some(id.clone()), human: !look.open(), taken: true };
                 keep_look(core, ev, look).await;
             }
             let mut m = moved(State::Assigned, &from, Some(why), said);
@@ -540,7 +541,8 @@ async fn change(
             let res = task_new(core, op, from.clone()).await?;
             let task = res.tasks.as_ref().and_then(|v| v.first()).context("タスクが返らなかった")?.id.clone();
             if let Some(look) = look {
-                let ev = Event::Started { task: task.clone(), ticket: Some(id.clone()), human: !look.open() };
+                let ev =
+                    Event::Started { task: task.clone(), ticket: Some(id.clone()), human: !look.open(), taken: false };
                 keep_look(core, ev, look).await;
             }
             let mut m = moved(State::Assigned, &from, Some(why), said);
