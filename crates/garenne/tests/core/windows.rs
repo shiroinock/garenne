@@ -166,3 +166,37 @@ fn codex_run_by_agents_leaves_no_history() {
     assert_eq!(kept.lines().count(), 4, "{kept}");
     assert!(!kept.contains("hi"), "引数は残さない: {kept}");
 }
+
+/// xcrun の包みは、シミュレーターを立てる頼みだけを断り、ほかは PATH の後ろの本物に、そのまま渡す
+#[cfg(target_os = "macos")]
+#[test]
+fn xcrun_run_by_agents_does_not_start_simulators() {
+    let l = Launcher::new();
+    ok(&l.cli(&["start", "claude", "x"]));
+    let garenne = l.out("claude").iter().find_map(|l| l.strip_prefix("ENV GARENNE=").map(String::from)).unwrap();
+    let gate = std::path::Path::new(&garenne).parent().unwrap().to_path_buf();
+    // 包みが重なっていても(セッションと段)、互いに呼び続けない
+    let twice = l.core.dir.join("twice");
+    let real = l.core.dir.join("real");
+    for d in [&twice, &real] {
+        std::fs::create_dir(d).unwrap();
+    }
+    std::fs::copy(gate.join("xcrun"), twice.join("xcrun")).unwrap();
+    std::os::unix::fs::symlink(&garenne, twice.join("garenne")).unwrap();
+    std::fs::write(real.join("xcrun"), "#!/bin/sh\nfor a; do echo \"[$a]\"; done\nexit 3\n").unwrap();
+    std::fs::set_permissions(real.join("xcrun"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| {
+        let path = format!("{}:{}:{}:/usr/bin:/bin", gate.display(), twice.display(), real.display());
+        let mut c = Command::new(gate.join("xcrun"));
+        c.args(args).env("PATH", path).env("GARENNE_DATA_DIR", l.core.data()).env_remove("GARENNE_QUEUE_WEIGHT");
+        c.stdin(Stdio::null()).output().unwrap()
+    };
+    let o = run(&["simctl", "boot", "X"]);
+    assert_eq!((o.status.code(), o.stdout.len()), (Some(1), 0), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("sim with"), "{o:?}");
+    for args in [&["simctl", "io", "X", "screenshot", "a b.png"][..], &["--find", "*"], &["swift", "test"]] {
+        let o = run(args);
+        let want: String = args.iter().map(|a| format!("[{a}]\n")).collect();
+        assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned()), (Some(3), want), "{o:?}");
+    }
+}

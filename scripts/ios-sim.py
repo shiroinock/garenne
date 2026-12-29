@@ -39,7 +39,9 @@ def die(why):
 
 
 def ctl(*args, check=True):
-    r = subprocess.run([xcrun(), "simctl", *args], capture_output=True, text=True)
+    # 本体が、列の外から立てたものと見分ける印(crates/garenne/src/windows.rs)
+    env = {**os.environ, "IOS_SIM_OK": "1"}
+    r = subprocess.run([xcrun(), "simctl", *args], capture_output=True, text=True, env=env)
     if check and r.returncode != 0:
         die(f"simctl {args[0]} が失敗した: {(r.stderr or r.stdout).strip()[:300]}")
     return r

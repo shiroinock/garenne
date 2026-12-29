@@ -174,6 +174,8 @@ pub(crate) trait Look {
     fn argv(&self, pid: u32) -> Option<Vec<String>>;
     /// Firefox を窓なしにする環境変数が付いているか
     fn moz_headless(&self, pid: u32) -> bool;
+    /// 列の中で、使い回す1台に頼んでいる `simctl` か
+    fn sim_ok(&self, pid: u32) -> bool;
 }
 
 pub(crate) struct Real;
@@ -188,10 +190,16 @@ impl Look for Real {
     fn moz_headless(&self, pid: u32) -> bool {
         process::has_env_name(pid, MOZ)
     }
+    fn sim_ok(&self, pid: u32) -> bool {
+        process::has_env_name(pid, SIM_OK)
+    }
 }
 
 /// たどり始めるところ:エージェントの PID と立った時刻と、そのセッション(本体が流した段なら無し)
 pub(crate) type Root = (u32, u64, Option<String>);
+
+/// 見つけた `simctl` を記録するときの名前
+const SIMCTL: &str = "simctl";
 
 /// 見つけたものと、止めるべき相手(PID と立った時刻)
 pub(crate) struct Hit {
@@ -291,6 +299,21 @@ impl Guard {
             {
                 self.opened = Some((p.start.max(latest), who.clone()));
             }
+            // 場所を直に指した `simctl`。頼んだものを止めるだけで、シミュレーターには触らない(人が立てたものかもしれない)
+            if let Some(who) = &kin
+                && named(&Some(path.clone()), &["simctl"])
+            {
+                let key = (p.pid, p.start, path.clone());
+                let boot = || look.argv(p.pid).is_some_and(|a| a.len() > 1 && boots(&a[1..])) && !look.sim_ok(p.pid);
+                if !self.judged.contains(&key) && (who.is_some() || !p.tty) && boot() {
+                    self.judged.insert(key);
+                    let after_ms = process::age_ms(p.start);
+                    let (app, session) = (SIMCTL.to_string(), who.clone());
+                    let found = Found { session, app, pid: p.pid, what: What::Stopped, after_ms };
+                    hits.push(Hit { found, start: p.start, exe: path });
+                }
+                continue;
+            }
             let Some(name) = app(&path).map(String::from) else { continue };
             if self.judged.contains(&(p.pid, p.start, path.clone())) {
                 continue;
@@ -338,6 +361,14 @@ impl Hit {
 
 /// 止めたことを、立てたエージェントに返す文
 pub(crate) fn told(f: &Found) -> String {
+    if f.app == SIMCTL {
+        return format!(
+            "あなたか、あなたのタスクの段が流した simctl を止めた(PID {})。{}\n\
+             もう立ち上がり始めているかもしれない。自分が立てたものなら `xcrun simctl shutdown <ID>` で止める(人のものには触らない)。",
+            f.pid,
+            SIM_REFUSED.trim_start_matches("garenne: ")
+        );
+    }
     format!(
         "あなたか、あなたのタスクの段が立てた {} を、窓が出る前に止めた(PID {})。人が作業している画面に窓を出さないため。\n\
          ふつうは、Node から立てれば窓なしになる。これは場所を直に指して立てたので、窓が出るところだった。\n\
@@ -354,6 +385,12 @@ const MOZ: &str = "MOZ_HEADLESS";
 
 /// 包みを置く道具
 const GATES: &[&str] = &["open", "osascript"];
+
+/// シミュレーターを立てうる道具。立ち上げるときに 100 を超えるプロセスが一度に動き、人の Mac が重くなるので、列の外では断る
+const SIM_GATES: &[&str] = &["xcrun", "xcodebuild"];
+
+/// `scripts/ios.sh sim with`(列の中で、使い回す1台を使う)が、自分の呼ぶ `simctl` に付ける印
+const SIM_OK: &str = "IOS_SIM_OK";
 
 /// Node に読ませるもの
 const SHIM: &str = "garenne-headless.cjs";
@@ -384,8 +421,71 @@ pub(crate) fn write_gates(dir: &Path, garenne: Option<&Path>) -> Result<()> {
         );
         crate::wrap::write_if_changed(&dir.join(name), &body, 0o755)?;
     }
+    for name in SIM_GATES {
+        // 組み立ての中で何度も呼ばれるので、関わりのないものは、garenne を立てずにそのまま流す。本物は、PATH のこのフォルダより
+        // 後ろから探す(包みが重なっていても、戻らないように)
+        let body = format!(
+            "#!/bin/sh\n# garenne が書く。エージェントが、シミュレーターを列の外で立てないようにする包み\n\
+             case \" $* \" in\n\
+             *simctl*|*imulator*) {exe} window-gate {name} \"$@\"; [ $? = 86 ] && exit 1 ;;\n\
+             esac\n\
+             me=$(dirname \"$0\"); past=; IFS=:; set -f\n\
+             for d in $PATH; do\n\
+             if [ \"$d\" = \"$me\" ]; then past=1; elif [ -n \"$past\" ] && [ -x \"$d/{name}\" ]; then unset IFS; exec \"$d/{name}\" \"$@\"; fi\n\
+             done\nunset IFS\nexec /usr/bin/{name} \"$@\"\n"
+        );
+        crate::wrap::write_if_changed(&dir.join(name), &body, 0o755)?;
+    }
     Ok(())
 }
+
+/// `simctl` の引数(`simctl` の後ろ)が、シミュレーターを立てるか作るか
+fn boots(args: &[String]) -> bool {
+    let mut at = 0;
+    while args.get(at).is_some_and(|a| a.starts_with('-')) {
+        at += if args[at] == "--set" { 2 } else { 1 };
+    }
+    match args.get(at).map(String::as_str) {
+        Some("boot" | "create" | "clone") => true,
+        Some("bootstatus") => args[at..].iter().any(|a| a == "-b"),
+        _ => false,
+    }
+}
+
+/// `xcrun`・`xcodebuild` の頼みが、列の外でシミュレーターを立てるか。`heavy` は、「重い」の列の中か
+pub(crate) fn boots_outside(tool: &str, args: &[String], heavy: bool) -> bool {
+    let at = |name: &str| args.iter().position(|a| a.rsplit('/').next() == Some(name));
+    if tool == "xcrun"
+        && let Some(i) = at("simctl")
+    {
+        return boots(&args[i + 1..]);
+    }
+    let rest = match (tool, at("xcodebuild")) {
+        ("xcodebuild", _) => args,
+        (_, Some(i)) => &args[i + 1..],
+        _ => return false,
+    };
+    // 組み立てるだけなら立たない。試験は、列の中なら1つずつになる
+    let tests = rest.iter().any(|a| matches!(a.as_str(), "test" | "test-without-building"));
+    let to = rest.windows(2).any(|w| w[0] == "-destination" && w[1].contains("Simulator"));
+    tests && to && !heavy
+}
+
+fn sim_gate(tool: &str, args: &[std::ffi::OsString], data: &Path) -> ! {
+    let words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let heavy = std::env::var_os(crate::queue::WEIGHT_ENV).is_some_and(|w| w == "heavy");
+    if !boots_outside(tool, &words, heavy) {
+        std::process::exit(0);
+    }
+    eprintln!("{SIM_REFUSED}");
+    note(&data.join("window-gates.jsonl"), GateDid::Refused, tool);
+    // 包みに、流さないことを伝える
+    std::process::exit(86);
+}
+
+const SIM_REFUSED: &str = "garenne: シミュレーターを、ここから立てない(立ち上げるときに 100 を超えるプロセスが一度に動き、人の Mac が重くなる)。\n\
+    `scripts/ios.sh sim with <コマンド>` のあるリポジトリなら、それを使う(列で待ち、1台を使い回す)。`xcodebuild test` は、\
+    `garenne queue run -- xcodebuild …` で流す。どちらもできなければ、先に人に聞く。";
 
 /// `dir`([`write_gates`] で用意したフォルダ)のものを Node に読ませる `NODE_OPTIONS`。`now` は今の値(人が決めたものは残す)。
 /// 用意が無ければ None
@@ -518,6 +618,9 @@ const REFUSED: &str = "garenne: 人が作業している画面に出るので、
 pub fn gate(tool: &str, args: &[std::ffi::OsString], data: &Path) -> ! {
     use std::io::{IsTerminal, Read, Write};
     use std::os::unix::process::CommandExt;
+    if SIM_GATES.contains(&tool) {
+        sim_gate(tool, args, data);
+    }
     let Some(tool) = GATES.iter().find(|g| **g == tool) else {
         eprintln!("garenne: 知らない道具: {tool}");
         std::process::exit(2);
@@ -592,10 +695,15 @@ mod tests {
             // エージェントの環境には、いつも付いている
             self.0.contains_key(&pid)
         }
+        fn sim_ok(&self, pid: u32) -> bool {
+            pid == OK
+        }
     }
 
     const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
     const ME: u32 = 9;
+    /// `scripts/ios.sh sim with` の呼ぶ simctl
+    const OK: u32 = 77;
 
     /// (PID, 親, 立った時刻, 実行ファイル, 引数)を見せて、見つけたものを (PID, どうするか, セッション) で返す
     type Proc = (u32, u32, u64, &'static str, Option<Vec<&'static str>>);
@@ -611,6 +719,52 @@ mod tests {
 
     fn chrome(pid: u32, parent: u32, start: u64, args: &[&'static str]) -> Proc {
         (pid, parent, start, CHROME, Some(args.to_vec()))
+    }
+
+    #[test]
+    fn simulators_are_started_only_in_the_queue() {
+        let said = |tool: &str, line: &str, heavy| {
+            boots_outside(tool, &line.split(' ').map(|w| w.replace('~', " ")).collect::<Vec<_>>(), heavy)
+        };
+        for (tool, line) in [
+            ("xcrun", "simctl boot X"),
+            ("xcrun", "--sdk iphonesimulator simctl --set /p create n t"),
+            ("xcrun", "simctl bootstatus X -b"),
+            ("xcodebuild", "test -scheme A -destination platform=iOS~Simulator,name=x"),
+            ("xcrun", "xcodebuild test -destination platform=iOS-Simulator"),
+        ] {
+            assert!(said(tool, line, false), "{line}");
+        }
+        for (tool, line) in [
+            ("xcrun", "simctl list devices"),
+            ("xcrun", "simctl bootstatus X"),
+            ("xcrun", "simctl io X screenshot boot"),
+            ("xcrun", "swift test"),
+            ("xcodebuild", "build -destination generic/platform=iOS-Simulator"),
+            ("xcodebuild", "test -destination platform=macOS"),
+        ] {
+            assert!(!said(tool, line, false), "{line}");
+        }
+        // 試験は、列の中なら流せる。simctl で立てるのは、列の中でも、使い回す1台のほかは断る
+        assert!(!said("xcodebuild", "test -destination platform=iOS-Simulator", true));
+        assert!(said("xcrun", "simctl boot X", true));
+
+        // 場所を直に指したものは、見つけて止める。人が流したものと、列の中のものには触らない
+        const SIMCTL: &str = "/Applications/Xcode.app/Contents/Developer/usr/bin/simctl";
+        let simctl = |pid, parent, args: &[&'static str]| -> Proc { (pid, parent, 120, SIMCTL, Some(args.to_vec())) };
+        let got = see(
+            &mut Guard::new(100, ME),
+            &[(10, 50, "a")],
+            &[
+                (10, 2, 50, "/bin/claude", None),
+                simctl(12, 10, &["boot", "X"]),
+                simctl(13, 10, &["list"]),
+                simctl(OK, 10, &["bootstatus", "X", "-b"]),
+                (30, 2, 60, "/bin/zsh", None),
+                simctl(31, 30, &["boot", "X"]),
+            ],
+        );
+        assert_eq!(got, [(12, What::Stopped, Some("a".into()))]);
     }
 
     #[test]
