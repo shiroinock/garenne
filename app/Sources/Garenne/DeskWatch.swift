@@ -10,13 +10,23 @@ enum DeskTrouble: Equatable {
     /// `count` 件が、いちばん古いもので `since`(UNIX のミリ秒)から読まれていない
     case unread(count: Int, since: UInt64)
 
+    /// 狭い窓でも切れないように、短くする
     func text(_ now: Date) -> String {
         switch self {
         case .missing: "窓口がいない"
         case .ended: "窓口が終わっている"
-        case .unread(let n, let at): "窓口が \(max(1, Int(now.timeIntervalSince1970 - Double(at) / 1000) / 60)) 分読んでいない知らせ \(n) 件"
+        case .unread(let n, let at): "窓口の未読 \(n) 件(\(Self.minutes(at, now))分)"
         }
     }
+
+    func help(_ now: Date) -> String {
+        switch self {
+        case .missing, .ended: "\(text(now))ので、届いた知らせが読まれない"
+        case .unread(let n, let at): "窓口が読んでいない知らせが \(n) 件ある。いちばん古いものは \(Self.minutes(at, now)) 分前に届いた"
+        }
+    }
+
+    private static func minutes(_ at: UInt64, _ now: Date) -> Int { max(1, Int(now.timeIntervalSince1970 - Double(at) / 1000) / 60) }
 
     /// 記録に書く名前
     var kind: String {
@@ -159,7 +169,7 @@ struct DeskBadge: View {
                     .foregroundStyle(.orange).lineLimit(1).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("\(t.text(now))。押すと、窓口のペインに移る")
+            .help("\(t.help(now))。押すと、窓口のペインに移る")
         }
     }
 }
