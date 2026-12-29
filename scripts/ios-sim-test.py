@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import shlex
 import signal
 import subprocess
 import sys
@@ -107,7 +108,7 @@ class SimTest(unittest.TestCase):
         self.fail(what)
 
     def test_one_simulator_is_reused_and_stops_when_idle(self):
-        self.assertEqual(self.go("with", "sh", "-c", f"{sys.executable} -I {SIM} id; exit 7")[:2], (7, "OURS-1\n"))
+        self.assertEqual(self.go("with", "sh", "-c", f"{shlex.quote(sys.executable)} -I {shlex.quote(str(SIM))} id; exit 7")[:2], (7, "OURS-1\n"))
         self.assertEqual(self.go("with", "true")[0], 0)
         self.assertEqual(len(self.ours()), 1)
         self.assertEqual(self.text("calls").count("bootstatus"), 1)
@@ -128,13 +129,17 @@ class SimTest(unittest.TestCase):
         self.assertEqual(log.read_text().split(), ["in", "out"] * 3)
 
     def test_a_killed_use_does_not_leave_it_running(self):
-        p = self.start("with", "sleep", "3")
+        # 残った子は、鍵が外れたあとは使えない
+        later = f"sleep 1; {shlex.quote(sys.executable)} -I {shlex.quote(str(SIM))} id > {self.dir}/later 2>&1"
+        p = self.start("with", "sh", "-c", later)
         self.until("始まらない", lambda: self.text("state/turn"))
         # 列に並んだ側(鍵の持ち主)を、いきなり止める
         inner = int(self.text("state/turn").split()[1].split("-")[0])
         os.kill(inner, signal.SIGKILL)
         self.assertNotEqual(p.wait(30), 0)
         p.communicate()
+        self.until("残った子が終わらない", lambda: self.text("later"))
+        self.assertIn("もう終わっている", self.text("later"))
         self.until("止まらない", lambda: self.ours()[0]["state"] == "Shutdown")
 
     def test_only_inside_a_live_use(self):
@@ -143,10 +148,12 @@ class SimTest(unittest.TestCase):
         self.assertIn("もうシミュレーターを使っている", self.go("with", "true", IOS_SIM_TURN="x")[2])
 
     def test_always_queues_on_this_mac(self):
-        # 試しの置き場の env.sh を読んでいても、置き場の列には並ばず、中のコマンドには元の環境を渡す
-        trial = {"GARENNE_CORE_SOCK": "/tmp/gv.x/core.sock", "XDG_STATE_HOME": "/tmp/gv.x/state"}
-        code, out, _ = self.go("with", "sh", "-c", "echo $GARENNE_CORE_SOCK $XDG_STATE_HOME", **trial)
-        self.assertEqual((code, out), (0, "/tmp/gv.x/core.sock /tmp/gv.x/state\n"))
+        self.assertEqual(self.go("with", "true")[0], 0)
+        self.assertEqual(self.text("queue"), "queue run -- -\n")
+        # 試しの置き場の列には、並ばせない
+        code, _, err = self.go("with", "true", GARENNE_CORE_SOCK="/tmp/gv.x/core.sock")
+        self.assertNotEqual(code, 0)
+        self.assertIn("env.sh を読む前", err)
         self.assertEqual(self.text("queue"), "queue run -- -\n")
         # 並べなければ、触らない
         calls = self.text("calls")
@@ -154,6 +161,14 @@ class SimTest(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("列に並べなかった", err)
         self.assertEqual(self.text("calls"), calls)
+
+    def test_the_watch_is_not_a_child(self):
+        # 段やセッションの終わりは、頼んだ側の子孫をまとめて止める
+        self.assertEqual(self.go("with", "true", GARENNE_IOS_SIM_IDLE="4")[0], 0)
+        ps = subprocess.run(["ps", "-axo", "ppid=,command="], capture_output=True, text=True).stdout
+        watch = [x.split()[0] for x in ps.splitlines() if x.endswith(f"{SIM} watch 4")]
+        self.assertEqual(watch, ["1"])
+        self.until("止まらない", lambda: self.ours()[0]["state"] == "Shutdown")
 
     def test_does_not_go_on_with_the_old_app(self):
         (self.dir / "stuck").touch()

@@ -16,7 +16,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 
 APP = "dev.garenne.phone"
@@ -26,7 +25,6 @@ IDLE = 600
 
 
 def xcrun():
-    # 列に並び直したあとで、元の環境を戻してから読む
     return os.environ.get("GARENNE_FAKE_XCRUN") or "/usr/bin/xcrun"
 
 
@@ -125,56 +123,53 @@ def watch(idle):
             if time.time() - os.path.getmtime(path("used")) < idle:
                 continue
             udid, state = ours()
-            if state == "Booted":
+            if state not in ("", "Shutdown"):
                 ctl("shutdown", udid, check=False)
+                # 止まらなければ、また見に来る
+                if ours()[1] not in ("", "Shutdown"):
+                    continue
             # 次に使うものが、終わりかけの番を見て、番を立てずに済ませないように、使う鍵を持ったまま番をやめる
             mine.close()
             return
 
 
 def spawn_watch():
-    # 段の印を持つと、段の終わりに一緒に止められ、シミュレーターだけが残る
+    """番を立てる。頼んだ側の子孫のままだと、段やセッションの終わりに一緒に止められ、シミュレーターだけが残るので、間の
+    プロセスをすぐに終わらせて切り離す"""
     keep = ("HOME", "PATH", "TMPDIR", "USER", "GARENNE_FAKE_XCRUN", "GARENNE_FAKE_SIM_STATE", "DEVELOPER_DIR", "FAKE_DIR")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     cmd = [sys.executable, "-I", os.path.abspath(__file__), "watch", os.environ.get("GARENNE_IOS_SIM_IDLE") or str(IDLE)]
-    null = subprocess.DEVNULL
-    subprocess.Popen(cmd, env=env, stdin=null, stdout=null, stderr=null, start_new_session=True)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    middle = os.fork()
+    if middle:
+        os.waitpid(middle, 0)
+        return
+    try:
+        os.setsid()
+        if os.fork() == 0:
+            null = os.open(os.devnull, os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(null, fd)
+            os.execve(cmd[0], cmd, env)
+    finally:
+        os._exit(0)
 
 
 def queued(what, argv):
     """garenne の「重い」の列の中で、自分を流し直す"""
+    # 置き場の本体の列に並んでも、この Mac のほかの重いものを待たない。元の本体の場所は、ここからは分からない
+    if "/gv." in os.environ.get("GARENNE_CORE_SOCK", ""):
+        die("置き場の env.sh を読む前のシェルから流す(env.sh は、流す台本の中で読む)")
     garenne = shutil.which("garenne")
     if not garenne:
         die("garenne が無いので、列に並べない。列の外では、シミュレーターを使わない")
-    env = dict(os.environ)
-    # 置き場の本体の列でなく、この Mac の本体の列に並ぶ。中のコマンドには、元の環境を渡す
-    if "/gv." in env.get("GARENNE_CORE_SOCK", ""):
-        env = {k: v for k, v in env.items() if not k.startswith(("GARENNE_", "XDG_")) or k.startswith(("GARENNE_QUEUE_", "GARENNE_FAKE_"))}
-    fd, saved = tempfile.mkstemp(prefix="ios-sim-env-")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(dict(os.environ), f)
-    cmd = [garenne, "queue", "run", "--", sys.executable, "-I", os.path.abspath(__file__), "inner", saved, what, *argv]
-    # exec すると、列に並べずに終わったときに、控えが残る
-    r = subprocess.Popen(cmd, env=env)
-    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(s, lambda n, _: r.send_signal(n))
-    code = r.wait()
-    if os.path.exists(saved):
-        os.unlink(saved)
-    sys.exit(code if code >= 0 else 128 - code)
+    os.execv(garenne, [garenne, "queue", "run", "--", sys.executable, "-I", os.path.abspath(__file__), "inner", what, *argv])
 
 
-def inner(saved, what, argv):
-    weight = os.environ.get("GARENNE_QUEUE_WEIGHT")
-    with open(saved, encoding="utf-8") as f:
-        env = json.load(f)
-    os.unlink(saved)
-    if weight != "heavy":
+def inner(what, argv):
+    if os.environ.get("GARENNE_QUEUE_WEIGHT") != "heavy":
         die("「重い」の列に並べなかった(garenne が古いか、本体が動いていない)。列の外では、シミュレーターを使わない")
-    for k in ("GARENNE_QUEUE_HELD", "GARENNE_QUEUE_WEIGHT"):
-        env[k] = os.environ[k]
-    os.environ.clear()
-    os.environ.update(env)
     os.makedirs(state_dir(), mode=0o700, exist_ok=True)
     with lock("lock", wait=True):
         if what == "off":
@@ -222,7 +217,9 @@ def mine():
     turn = os.environ.get(TURN, "")
     if not turn:
         die("scripts/ios.sh sim with <コマンド…> の中で使う")
-    if turn != read("turn"):
+    # 印が同じでも、鍵の持ち主が強制終了していれば、もう終わっている
+    held = os.path.isdir(state_dir()) and lock("lock", wait=False) is None
+    if turn != read("turn") or not held:
         die("この試しは、もう終わっている")
     print(turn.split()[0])
 
@@ -232,7 +229,7 @@ def main():
     if what == "watch":
         return watch(float(argv[0]))
     if what == "inner":
-        return inner(argv[0], argv[1], argv[2:])
+        return inner(argv[0], argv[1:])
     if what == "id":
         return mine()
     if (what == "with" and argv) or (what == "off" and not argv):
