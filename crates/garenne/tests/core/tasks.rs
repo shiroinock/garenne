@@ -633,7 +633,7 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
         (id, t["lead"].as_str().unwrap().to_string(), std::path::PathBuf::from(t["worktree"].as_str().unwrap()))
     };
     ok(&l.cli(&["start", "claude", "--role", "desk"]));
-    let ((a, lead, slot_a), (b, other, slot_b)) = (new("Alpha"), new("Beta"));
+    let ((a, lead, slot_a), (b, other, slot_b)) = (new("Alpha"), new("「頼みが読めない」を調べる"));
     let ticket = |title: &str, task: &str| {
         let id = ok(&l.cli(&["ticket", "add", title, "--cwd", repo.to_str().unwrap()])).trim().to_string();
         ok(&l.cli(&["ticket", "give", &id, "--to", task, "--why", "x"]));
@@ -697,6 +697,18 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
     assert_eq!((has(&a), has(&b)), (false, true));
     // ただの知らせは、どちらのことか分からなくても届く
     ok(&at(&dir, &["notify", "--up", "ひとこと"]));
+
+    // もう一方のフォルダからは、ID で指しても断る
+    for args in [
+        &["task", "pr", "plan", "x", "--task", &b][..],
+        &["task", "pr", "plan", "x", "--task", &b, "--ticket", &tb],
+        &["task", "clean", &b],
+        &["decision", "add", "x", "--task", &b],
+        &["ticket", "done", &tb],
+    ] {
+        refused(at(&slot_a, args), "取り違え");
+    }
+    assert_eq!((prs(&a), prs(&b)), (1, 3));
 
     // 質問と報告は、いるフォルダのタスクと、そのチケットに付く
     let choices = ["--choice", "x", "--choice", "y"];

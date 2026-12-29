@@ -158,9 +158,13 @@ pub(super) async fn task_asking(core: &Arc<Core>, t: &crate::task::TaskRec) -> b
             t.prs.iter().any(|p| p.state == crate::task::PrState::Merged && p.head.as_ref() == Some(h))
         })
     };
+    let Ok(others) = open_tasks(core).await else { return true };
+    // ほかの開いているタスクのことを聞いたものは、そちらが待つ。もう終わったタスクのことなら、聞いたセッションを
+    // 止めると質問も消えるので、こちらが待つ
     let mine = |q: &crate::question::Question| match &q.task {
-        Some(id) => *id == t.id,
-        None => t.sessions.contains(&q.by),
+        Some(id) if *id == t.id => true,
+        Some(id) if others.iter().any(|o| o.id == *id) => false,
+        _ => t.sessions.contains(&q.by),
     };
     if open.iter().any(|q| mine(q) && !merged(q)) {
         return true;

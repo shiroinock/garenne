@@ -79,17 +79,36 @@ pub(super) async fn task_for(core: &Arc<Core>, me: &str, ticket: Option<&str>) -
     let named: Vec<_> = held.into_iter().filter(|t| given.contains(&t.id)).collect();
     match (<[_; 1]>::try_from(named), here) {
         // チケットは指したものを信じるが、いるフォルダが、もう一方のタスクのものなら、取り違えとみなす
-        (Ok([t]), Ok(Some(h))) if h.id != t.id => bail!(
-            "取り違えかもしれないので断る。そのチケットはタスク {}「{}」のものだが、いるフォルダはタスク {}「{}」のもの。そのタスクの worktree({})で頼む",
-            t.id,
-            t.title,
-            h.id,
-            h.title,
-            t.worktree
-        ),
+        (Ok([t]), Ok(Some(h))) if h.id != t.id => Err(mixed_up(&t, &h)),
         (Ok([t]), _) => Ok(Some(t)),
         (Err(_), here) => here,
     }
+}
+
+fn mixed_up(meant: &crate::task::TaskRec, here: &crate::task::TaskRec) -> anyhow::Error {
+    anyhow::anyhow!(
+        "取り違えかもしれないので断る。指しているのはタスク {}「{}」だが、いるフォルダはタスク {}「{}」のもの。そのタスクの worktree({})で頼む",
+        meant.id,
+        meant.title,
+        here.id,
+        here.title,
+        meant.worktree
+    )
+}
+
+/// ID で指したタスク `id` が、呼び手の持つもう一方のタスクのフォルダから頼まれていれば断る
+pub(super) async fn check_folder(core: &Arc<Core>, from: &Option<String>, id: &str) -> Result<()> {
+    let (Some(me), Some(dir)) = (from.clone(), caller_dir()) else { return Ok(()) };
+    let id = id.to_string();
+    with_tasks(core, move |t| {
+        let held = t.held(&me);
+        let Some(meant) = held.iter().find(|t| t.id == id).filter(|_| held.len() > 1) else { return Ok(()) };
+        match t.here(&me, Some(&dir)) {
+            Ok(Some(h)) if h.id != meant.id => Err(mixed_up(meant, h)),
+            _ => Ok(()),
+        }
+    })
+    .await
 }
 
 /// 知らせが、どのタスクのことか。ただの知らせは、分からなければ、どのタスクのものともせずに届ける
@@ -130,6 +149,12 @@ pub(super) async fn ticket_op(
 ) -> Result<Response> {
     if matches!(act, TicketAct::List | TicketAct::Leads) {
         return change(core, act, from.clone(), caller(core, &from).await?, screen).await;
+    }
+    // 済みにするチケットは、いま渡されているタスクのもの
+    if let TicketAct::Done { id } | TicketAct::DoneByPr { id, .. } = &act
+        && let Some(a) = get(core, id).await?.assignee()
+    {
+        check_folder(core, &from, &a.task).await?;
     }
     // GitHub に聞くのは、鍵の外で先にする
     let merged = match &act {

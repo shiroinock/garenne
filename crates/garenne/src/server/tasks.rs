@@ -39,6 +39,7 @@ pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> R
             Ok(tasks(super::tickets::task_for(core, &me, ticket.as_deref()).await?.into_iter().collect()))
         }
         Op::TaskAct { id, act } => {
+            super::tickets::check_folder(core, &from, &id).await?;
             let (act, ticket, hint) = link_act(core, &id, act).await?;
             let t = task_act(core, &id, act, from).await?;
             Ok(Response { ticket, hint, ..tasks(vec![t]) })
@@ -551,6 +552,7 @@ pub(super) async fn decide(
     {
         bail!("決定の本文が長すぎる({} バイトまで)", proto::MAX_BODY);
     }
+    super::tickets::check_folder(core, &Some(me.clone()), &task).await?;
     let who = caller(core, &Some(me.clone())).await?;
     access::decide(&who, &open_task(core, &task).await?)?;
     let role_name = who.role().map(|r| r.name().to_string());

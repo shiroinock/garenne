@@ -1011,7 +1011,7 @@ impl TaskRec {
         if self.prs.is_empty() {
             if !self.done {
                 why.push(format!(
-                    "出す予定の PR が無い(PR を出すなら `garenne task pr plan`、出さないタスクなら `garenne task done {id}`)"
+                    "出す予定の PR が無い(PR を出すなら `garenne task pr plan --task {id}`、出さないタスクなら `garenne task done {id}`)"
                 ));
             }
             return why;
@@ -1022,12 +1022,12 @@ impl TaskRec {
                 let n = p.n;
                 match p.state {
                     PrState::NotCreated => Some(format!(
-                        "PR {n}「{}」をまだ作っていない(作ったら `garenne task pr link {n} <PR>`、やめるなら `garenne task pr drop {n}`)",
+                        "PR {n}「{}」をまだ作っていない(作ったら `garenne task pr link {n} <PR> --task {id}`、やめるなら `garenne task pr drop {n} --task {id}`)",
                         p.title
                     )),
                     PrState::Open => Some(format!("PR {n} は開いている({})", p.url.as_deref().unwrap_or("-"))),
                     PrState::Closed => Some(format!(
-                        "PR {n} はマージされずに閉じた。置き換えるなら `garenne task pr answer {n} --replace-with <題>`、取りやめるなら `garenne task pr answer {n} --cancel`"
+                        "PR {n} はマージされずに閉じた。置き換えるなら `garenne task pr answer {n} --replace-with <題> --task {id}`、取りやめるなら `garenne task pr answer {n} --cancel --task {id}`"
                     )),
                     _ => None,
                 }

@@ -706,7 +706,7 @@ async fn task_id_for(sock: &std::path::Path, id: Option<String>, ticket: Option<
                 }
             }
             // 前の版の本体は、この頼みを知らない
-            Err(e) if format!("{e:#}").contains("頼みが読めない") => {}
+            Err(e) if format!("{e:#}").starts_with("頼みが読めない") => {}
             Err(e) => return Err(e),
         }
     }
