@@ -196,6 +196,19 @@ let listJSON = """
     }
 
     /// Tailscale が切れているあいだは、番号もトークンも送らない
+    @Test func whereToNotifyIsToldOnce() async throws {
+        let keep = MemoryKeep()
+        keep.save(Registration(at: try #require(Address("100.100.1.2:1")), token: "t"))
+        let mac = mac(keep)
+        FakeDoor.answer { _ in .failure(URLError(.timedOut)) }
+        await mac.tell(PushReq(token: "ab12", topic: "dev.garenne.phone"))
+        FakeDoor.answer { _ in .success((200, [:], #"{"ok":true}"#)) }
+        // 届かなかったものは、また渡す。届いたものは、くり返さない
+        for t in ["ab12", "ab12", nil] { await mac.tell(PushReq(token: t, topic: "dev.garenne.phone")) }
+        #expect(FakeDoor.seen.map(\.request.url?.path) == ["/api/push", "/api/push"])
+        #expect(try JSONDecoder().decode(PushReq.self, from: try #require(FakeDoor.seen.first).body).token == "ab12")
+    }
+
     @Test func nothingIsSentWithoutTailscale() async {
         FakeDoor.answer { _ in .success((200, [:], listJSON)) }
         let door = Door(at: at, session: FakeDoor.session, tailnet: { false })

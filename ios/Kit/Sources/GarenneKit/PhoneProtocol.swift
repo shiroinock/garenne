@@ -108,6 +108,14 @@ struct PrsView: Codable, Equatable, Sendable {
     var total: UInt32
 }
 
+/// 通知の届け先
+struct PushReq: Codable, Equatable, Sendable {
+    /// Apple が端末に渡した番号(16進)。無ければ、もう送らない
+    var token: String?
+    /// アプリの ID
+    var topic: String
+}
+
 /// 断るときの答え
 struct Refused: Codable, Equatable, Sendable {
     /// 人に見せるわけ

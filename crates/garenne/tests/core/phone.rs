@@ -115,6 +115,10 @@ fn done(r: Value) -> Value {
 }
 
 fn launch() -> (Launcher, Tailnet) {
+    launch_with(|_, _| {})
+}
+
+fn launch_with(more: impl FnOnce(&std::path::Path, &mut std::process::Command)) -> (Launcher, Tailnet) {
     // 振りのソケットの場所は、置き場が決まってから分かるので、本体を立て直して渡す
     let mut l = Launcher::new();
     let t = Tailnet::start(&l);
@@ -125,6 +129,7 @@ fn launch() -> (Launcher, Tailnet) {
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_ROOM_POLL_MS", "0");
+    more(&l.core.dir, &mut cmd);
     l.core.child = Launcher::serve(cmd, &l.core.dir);
     wait_sock(&l.core.sock());
     (l, t)
@@ -362,4 +367,95 @@ fn a_phone_only_picks_candidates() {
         assert_eq!(site.post("/api/pick", &token, json!({"ticket": id})).status, 409, "{id}");
     }
     assert_eq!(site.get("/api/state", &token).json()["state"]["candidates"], 0);
+}
+
+/// 通知には件数だけを載せ、鍵は送る子だけが受け取る。1回だけ鳴らし、取り消した端末には送らない
+#[test]
+fn a_registered_phone_is_told_only_the_count() {
+    use p256::pkcs8::EncodePrivateKey;
+    let pem = p256::SecretKey::from_slice(&[7; 32]).unwrap().to_pkcs8_pem(Default::default()).unwrap().to_string();
+    let secret = pem.lines().nth(1).unwrap().to_string();
+    let (l, _t) = launch_with(|dir, cmd| {
+        std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+        std::fs::write(dir.join("key.p8"), &pem).unwrap();
+        // 1Password の振り:場所を値に替えて、子の環境に入れる
+        let op = format!(
+            "#!/bin/sh\n[ \"$1\" = run ] && [ -f \"${{2#--env-file=}}\" ] && [ \"$3\" = -- ] || exit 9\nshift 3\necho op >> {0}/ops\n\
+             export GARENNE_APNS_KEY=\"$(cat {0}/key.p8)\" GARENNE_APNS_KEY_ID=ABCDE12345 GARENNE_APNS_TEAM_ID=TEAM123456\nexec \"$@\"\n",
+            dir.display()
+        );
+        // curl の振り:受け取ったものと、鍵が渡っていないことを残す
+        let curl = format!(
+            "#!/bin/sh\n{{ echo \"args $*\"; cat; echo \"key ${{GARENNE_APNS_KEY:-none}}\"; }} >> {0}/sent\ncat {0}/apple\n",
+            dir.display()
+        );
+        for (p, text) in [("op", op), ("core-bin/curl", curl)] {
+            std::fs::write(dir.join(p), text).unwrap();
+            let x = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(dir.join(p), x).unwrap();
+        }
+        std::fs::write(dir.join("apple"), "\n200").unwrap();
+        std::fs::write(dir.join("idle"), "0").unwrap();
+        std::fs::write(dir.join("config/garenne/push.toml"), format!("op = \"{}/op\"\n", dir.display())).unwrap();
+        let tpl = "GARENNE_APNS_KEY=op://v/i/key.p8\nGARENNE_APNS_KEY_ID=op://v/i/key_id\nGARENNE_APNS_TEAM_ID=op://v/i/team_id\n";
+        std::fs::write(dir.join("config/garenne/push.env.tpl"), tpl).unwrap();
+        cmd.env("GARENNE_PUSH_POLL_MS", "50").env("GARENNE_FAKE_IDLE", dir.join("idle"));
+    });
+    let dir = &l.core.dir;
+    let sent = || std::fs::read_to_string(dir.join("sent")).unwrap_or_default();
+    let posts = || sent().lines().filter(|l| l.starts_with("data = ")).map(String::from).collect::<Vec<_>>();
+    let until = |n: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while posts().len() < n {
+            assert!(Instant::now() < end, "{n} 回目が送られない: {}", sent());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let ask = |q: &str| ok(&l.cli_as(Some(&me), &["ask", q, "--choice", "赤", "--choice", "青"])).trim().to_string();
+    let first = ask("ひみつの質問");
+    let mut s = Screen::subscribed(dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sent(), "", "届け先を渡すまでは、送らない");
+
+    let to = |t: Value| site.post("/api/push", &token, json!({"token": t, "topic": "dev.garenne.phone"})).status;
+    assert_eq!(to(json!("ab/../cd")), 400);
+    assert_eq!(site.post("/api/push", "x", json!({"token": "abcd", "topic": "x"})).status, 401);
+    assert_eq!(to(json!("abcd1234")), 200);
+    // Mac を触っているあいだは、数字だけ
+    until(1);
+    assert!(posts()[0].contains("badge") && !posts()[0].contains("alert"), "{}", sent());
+    // 離れたら、1回だけ鳴らす。続けて増えたら、数字だけ
+    std::fs::write(dir.join("idle"), "600").unwrap();
+    until(2);
+    assert!(posts()[1].contains("答え待ちが 1 件"), "{}", sent());
+    ask("2つ目");
+    until(3);
+    assert!(posts()[2].contains(":2") && !posts()[2].contains("alert"), "{}", sent());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(posts().len(), 3);
+
+    let all = sent();
+    assert!(
+        all.contains("https://api.sandbox.push.apple.com/3/device/abcd1234")
+            && all.contains("apns-topic: dev.garenne.phone")
+    );
+    // 質問も鍵も渡らず、署名と番号は引数に出ない
+    assert!(!all.contains("ひみつ") && !all.contains(&secret) && all.contains("key none"), "{all}");
+    assert!(all.lines().filter(|l| l.starts_with("args")).all(|l| !l.contains("abcd1234") && !l.contains("bearer")));
+    let log = std::fs::read_to_string(dir.join("log")).unwrap();
+    assert!(!log.contains("abcd1234") && !log.contains(&secret), "{log}");
+    let mode = std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(l.core.data().join("push.json")).unwrap());
+    assert_eq!(mode & 0o777, 0o600);
+
+    // 取り消した端末には、もう送らない
+    let id = done(s.ask(json!({"op": "phone"})))["phone"]["devices"][0]["id"].as_str().unwrap().to_string();
+    done(s.ask(json!({"op": "phone_remove", "device": id})));
+    assert_eq!(site.post("/api/answer", &token, json!({"ask": first, "choice": "赤"})).status, 401);
+    ask("3つ目");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(posts().len(), 3, "{}", sent());
+    assert!(!std::fs::read_to_string(l.core.data().join("push.json")).unwrap().contains("abcd1234"));
 }

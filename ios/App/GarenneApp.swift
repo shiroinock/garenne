@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct GarenneApp: App {
+    @UIApplicationDelegateAdaptor private var bell: Bell
     @State private var mac: Mac
     @State private var round: Round
 
@@ -12,13 +13,14 @@ struct GarenneApp: App {
     }
 
     var body: some Scene {
-        WindowGroup { RootView(mac: mac, round: round) }
+        WindowGroup { RootView(mac: mac, round: round, bell: bell) }
     }
 }
 
 struct RootView: View {
     let mac: Mac
     let round: Round
+    let bell: Bell
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -36,8 +38,14 @@ struct RootView: View {
         } message: { l in
             Text("「\(l.question)」は、送る前に閉じていた(ほかで答えたか、取り下げられた)。\n\n\(l.text)")
         }
-        .onChange(of: mac.registration) { round.reset() }
-        .onChange(of: mac.state) { round.tidy() }
+        .onChange(of: mac.registration) {
+            round.reset()
+            if mac.registration == nil { bell.stop() }
+        }
+        .onChange(of: mac.state) {
+            round.tidy()
+            if mac.state != nil { bell.show(mac.asks.count) }
+        }
         // 閉じたら、取り消しを待っている答えも送る
         .onChange(of: phase) { if phase == .background { sendAndSleep() } }
         // 前に出ているあいだだけ読む。登録し直したら、読み直す
@@ -45,6 +53,15 @@ struct RootView: View {
             guard phase == .active else { return }
             mac.wake()
             await mac.watch()
+        }
+        .task(id: Watching(on: phase == .active, registration: mac.registration)) {
+            guard phase == .active, mac.registration != nil else { return }
+            if mac.state != nil { bell.show(mac.asks.count) }
+            await bell.ask()
+        }
+        .task(id: Telling(watching: Watching(on: phase == .active, registration: mac.registration), token: bell.token, decided: bell.decided)) {
+            guard phase == .active, bell.decided, let topic = Bundle.main.bundleIdentifier else { return }
+            await mac.tell(PushReq(token: bell.token, topic: topic))
         }
     }
 
@@ -61,6 +78,12 @@ struct RootView: View {
             await round.settle()
             end()
         }
+    }
+
+    private struct Telling: Equatable {
+        let watching: Watching
+        let token: String?
+        let decided: Bool
     }
 
     private struct Watching: Equatable {

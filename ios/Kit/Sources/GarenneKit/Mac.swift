@@ -16,6 +16,8 @@ final class Mac {
     /// 登録があるかを、まだ読めていない
     @ObservationIgnored private var unreadable = false
     @ObservationIgnored private var stamp: String?
+    /// 渡し終えた、通知の届け先
+    @ObservationIgnored private var told: (Registration, String?)?
     /// 読みに行った回の番号と、最後に使った答えの番号(引いて更新と取り直しが重なって、古い答えがあとから届いても使わない)
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var used = 0
@@ -99,6 +101,16 @@ final class Mac {
         try await door(to.at).answer(a, token: to.token)
     }
 
+    /// 通知の届け先を Mac に渡す(token が無ければ、もう送らないでもらう)。同じものは、立ち上がってから1度だけ
+    func tell(_ p: PushReq) async {
+        guard let r = registration else { return }
+        let now = (r, p.token)
+        if let told, told == now { return }
+        // 届かなくても(通知を知らない古い Mac も含む)、次に前に出たときに、また渡す
+        guard (try? await door(r.at).push(p, token: r.token)) != nil else { return }
+        if registration == r { told = now }
+    }
+
     /// 背景に書かれた画像
     func image(_ key: String) async throws(Trouble) -> Data {
         guard let r = registration else { throw .unregistered }
@@ -118,6 +130,7 @@ final class Mac {
         readAt = nil
         stamp = nil
         trouble = nil
+        told = nil
     }
 }
 

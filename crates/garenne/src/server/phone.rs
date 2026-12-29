@@ -332,6 +332,7 @@ async fn route(core: &Arc<Core>, node: &Node, host: &str, req: hyper::Request<In
         (true, "/api/board") => board_for_phone(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
         (false, "/api/pick") => pick_from_phone(core, device, &token, node, busy, req).await,
         (true, p) if p.starts_with("/api/image/") => image(core, p["/api/image/".len()..].to_string()).await,
+        (false, "/api/push") => push_to_phone(core, device, &token, node, req).await,
         (false, "/api/answer") => answer_from_phone(core, device, &token, node, busy, req).await,
         _ => refuse(StatusCode::NOT_FOUND, "無い"),
     }
@@ -431,6 +432,117 @@ async fn answer_from_phone(
         Ok(Ok(Some((status, e)))) => refuse(status, &format!("{e:#}")),
         Ok(Err(e)) => failed(&e),
         Err(e) => failed(&e.into()),
+    }
+}
+
+/// 通知の届け先
+#[derive(Deserialize, JsonSchema)]
+struct PushReq {
+    /// Apple が端末に渡した番号(16進)。無ければ、もう送らない
+    #[serde(default)]
+    token: Option<String>,
+    /// アプリの ID
+    topic: String,
+}
+
+async fn push_to_phone(
+    core: &Arc<Core>,
+    device: Device,
+    token: &str,
+    node: &Node,
+    req: hyper::Request<Incoming>,
+) -> Res {
+    let PushReq { token: to, topic } = match read(req).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    // 本文が届くのを待つあいだに、取り消されているかもしれない
+    if let Err(r) = registered(core, token, node).await {
+        return *r;
+    }
+    let to = to.map(|token| crate::push::Address { token, topic });
+    if to.as_ref().is_some_and(|a| a.check().is_err()) {
+        return refuse(StatusCode::BAD_REQUEST, "通知の届け先の形が違う");
+    }
+    match with_push(core, move |p| p.set(&device.id, to)).await {
+        Ok(()) => json(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Err(e) => failed(&e),
+    }
+}
+
+async fn with_push<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut crate::push::Push) -> T + Send + 'static,
+) -> T {
+    let c = core.clone();
+    let r = tokio::task::spawn_blocking(move || f(&mut c.push.lock().unwrap_or_else(|e| e.into_inner()))).await;
+    r.expect("通知の届け先を扱う途中で落ちた")
+}
+
+/// 答え待ちの数を見る間(`GARENNE_PUSH_POLL_MS`。0 なら、通知を送らない)
+fn push_interval() -> Option<Duration> {
+    let ms = std::env::var("GARENNE_PUSH_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(5_000);
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// 答え待ちの数が変わったら、登録した iPhone に知らせる
+pub(super) async fn run_push(core: Arc<Core>) {
+    let Some(every) = push_interval() else { return };
+    // 続けてしくじったら、間を空ける(鍵が無い、つながらない、など)
+    let mut failed = 0u32;
+    let mut said = String::new();
+    loop {
+        tokio::time::sleep(every * [1, 12, 60, 180][failed.min(3) as usize]).await;
+        match push_once(&core).await {
+            Ok(()) => (failed, said) = (0, String::new()),
+            Err(e) => {
+                failed += 1;
+                let why = format!("{e:#}");
+                if why != said {
+                    eprintln!("garenne: iPhone に知らせられない: {why}");
+                    said = why;
+                }
+            }
+        }
+    }
+}
+
+async fn push_once(core: &Arc<Core>) -> Result<()> {
+    // 口を切っているあいだと、取り消した端末には送らない
+    let (on, alive) = with_phone(core, |p| Ok((p.on(), p.ids()))).await?;
+    // 取り消した端末の番号は、口が切れていても、ここで捨てる
+    let (to, told) = with_push(core, move |p| (p.addresses(&alive), p.told)).await;
+    if !on || to.is_empty() {
+        return Ok(());
+    }
+    let count = asks(core).await?.0.iter().filter(|a| a.for_human()).count() as u32;
+    if told.next(count, true).is_none() {
+        return Ok(());
+    }
+    let done = tokio::task::spawn_blocking(move || {
+        let Some(note) = told.next(count, crate::push::away()) else { return Ok(None) };
+        let Some(s) = crate::push::Settings::load()? else { return Ok(None) };
+        let got = s.send(note, to.iter().map(|(_, a)| a.clone()).collect())?;
+        anyhow::Ok(Some((note, to, got)))
+    })
+    .await??;
+    let Some((note, to, got)) = done else { return Ok(()) };
+    let why = got.iter().find(|a| !a.gone).and_then(|a| a.why.clone());
+    // 1台にでも届けば、伝えたとする(届いた端末を、2度鳴らさない)
+    let reached = got.iter().any(|a| a.why.is_none());
+    with_push(core, move |p| {
+        for ((id, a), r) in to.iter().zip(&got) {
+            // 送っているあいだに届け直されたものは、残す
+            if r.gone && p.get(id) == Some(a) {
+                p.set(id, None)?;
+            }
+        }
+        if reached { p.told(told.after(note)) } else { Ok(()) }
+    })
+    .await?;
+    match why {
+        Some(why) => bail!("{why}"),
+        None => Ok(()),
     }
 }
 
@@ -557,6 +669,7 @@ struct PhoneProtocol {
     board: BoardReply,
     answer: AnswerReq,
     pick: PickReq,
+    push: PushReq,
     refused: Refused,
 }
 
