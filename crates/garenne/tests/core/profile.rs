@@ -90,6 +90,8 @@ fn profile_show_prints_what_each_tier_gets() {
     let list = "light = [{ agent = \"codex\", model = \"gpt-y\" }, { agent = \"claude\", model = \"haiku\" }]";
     write(&l, &PROFILES.replace(light, list));
     assert!(show(&[]).contains("\nlight\tcodex(モデル gpt-y)、ほかの候補 claude(モデル haiku)\n"));
+    // レビューの役で見たら、立つもの(Claude Code)を頭に出す
+    assert!(show(&["--role", "review"]).contains("\nlight\tclaude(モデル haiku)、ほかの候補 codex(モデル gpt-y)\n"));
     assert!(l.cli(&["profile", "check"]).stderr.is_empty());
     let id = ok(&l.cli(&["start", "--tier", "light", "--role", "none"])).trim().to_string();
     assert!(has(&l.out_of("codex", &id), &["-m", "gpt-y"]));

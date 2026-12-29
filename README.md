@@ -428,6 +428,7 @@ garenne profile show                                    # 段階ごとに、当�
 garenne start --tier standard --role implement "…"      # 引いて立てる。別のプロファイルは --profile <名前>
 ```
 
+- **候補の並びを書く前に、動いている本体を新しくする。** 並びを読めない前の版の本体が動いていると、`garenne profile check` は通っても、進行中のワークフローが次の実機チェックやレビューで止まる。画面(Garenne.app)を新しくすれば、本体も立て直される。
 - **候補の並び:** 使うのは先頭。ほかの候補は、先頭では役に合わないときに、並びの順に探す。
   - 実装と別のエージェントに見せるレビュー(`other_agent`)は、実装と違うほう。
   - 対話のレビュー(`--role review`)と実機チェック(`verify`)は、候補にあれば Claude Code。

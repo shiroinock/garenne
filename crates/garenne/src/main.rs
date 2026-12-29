@@ -881,13 +881,15 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
             let (name, p) = all.pick(profile.as_deref())?;
             println!("プロファイル {name}{}", if name == all.default { "(既定)" } else { "" });
             let line = |t: Tier, r: Option<Role>| {
-                let others: Vec<_> = p.candidates(r, t)[1..].iter().map(|a| a.to_string()).collect();
+                // 先頭でなく、`start --role` で立つものを頭に出す(レビューの役は、候補の中の Claude Code)
+                let first = p.to_start(r, t);
+                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(|a| a.to_string()).collect();
                 let others = if others.is_empty() {
                     String::new()
                 } else {
                     format!("、ほかの候補 {}", others.join("・"))
                 };
-                println!("{}\t{}{others}", t.name(), p.get(r, t));
+                println!("{}\t{first}{others}", t.name());
             };
             for &t in Tier::value_variants() {
                 line(t, *role);
