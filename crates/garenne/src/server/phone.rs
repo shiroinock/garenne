@@ -518,33 +518,44 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
         return Ok(false);
     }
     let Some(settings) = tokio::task::spawn_blocking(crate::push::Settings::load).await?? else { return Ok(false) };
-    let open = asks(core).await?.0.into_iter().filter(|a| a.for_human()).map(|a| a.id).collect();
-    with_push(core, move |p| p.see(open)).await?;
-    if !send {
+    if !see_asks(core).await? || !send {
+        return Ok(false);
+    }
+    // 鍵を取り出すには数秒かかるので、そのあとの様子で、何を送るかを決め直す
+    let mut sender = tokio::task::spawn_blocking(move || settings.open()).await??;
+    if !see_asks(core).await? {
         return Ok(false);
     }
     let c = core.clone();
     tokio::task::spawn_blocking(move || {
         let push = || c.push.lock().unwrap_or_else(|e| e.into_inner());
-        // Mac の様子を見るあいだ、届け先の鍵を持っていてよい(すぐ終わる)
         let due = push().due(crate::push::away);
-        if due.is_empty() {
-            return Ok(false);
-        }
-        let mut sender = settings.open()?;
         let mut trouble = None;
         for (id, note) in due {
-            // 鍵を取り出すあいだと、前の端末に送るあいだに、取り消したか切ったかもしれない
-            let still = {
-                let p = c.phone.rec.lock().unwrap_or_else(|e| e.into_inner());
-                p.on() && p.ids().contains(&id)
-            };
-            if !still {
-                continue;
+            // 送れたかが分かるまで、本体の入れ替えを待たせる
+            let _busy = Busy::new(&c.busy);
+            if c.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
             }
             let Some((to, old)) = push().begin(&id, note)? else { continue };
-            match sender.send(note, &to) {
-                Ok(a) if a.gone => push().gone(&id, &to)?,
+            let given = {
+                // 記録の鍵を持ったまま頼む。取り消しか切ることが済んだあとに、送り始めることは無い
+                let p = c.phone.rec.lock().unwrap_or_else(|e| e.into_inner());
+                if p.on() && p.ids().contains(&id) { sender.give(note, &to).map(|()| true) } else { Ok(false) }
+            };
+            let got = match given {
+                Ok(true) => sender.answer(),
+                Ok(false) => {
+                    push().undo(&id, old);
+                    continue;
+                }
+                Err(e) => Err(e),
+            };
+            match got {
+                Ok(a) if a.gone => {
+                    eprintln!("garenne: iPhone の通知の届け先を捨てた: {}", a.why.unwrap_or_default());
+                    push().gone(&id, &to)?;
+                }
                 Ok(crate::push::Answer { why: None, .. }) => {}
                 Ok(a) => {
                     push().undo(&id, old);
@@ -563,6 +574,16 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
         }
     })
     .await?
+}
+
+/// いまの答え待ちを見て、知らせるものがあるか
+async fn see_asks(core: &Arc<Core>) -> Result<bool> {
+    let open = asks(core).await?.0.into_iter().filter(|a| a.for_human()).map(|a| a.id).collect();
+    with_push(core, move |p| {
+        p.see(open)?;
+        Ok(!p.due(crate::push::away).is_empty())
+    })
+    .await
 }
 
 #[derive(Deserialize, JsonSchema)]

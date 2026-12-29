@@ -101,14 +101,21 @@ final class Mac {
         try await door(to.at).answer(a, token: to.token)
     }
 
-    /// 通知の届け先を Mac に渡す(token が無ければ、もう送らないでもらう)。同じものは、立ち上がってから1度だけ
-    func tell(_ p: PushReq) async {
-        guard let r = registration else { return }
+    /// 通知の届け先を Mac に渡す(token が無ければ、もう送らないでもらう)。同じものは、立ち上がってから1度だけ。
+    /// 届かなかったので、また渡すべきなら false
+    @discardableResult func tell(_ p: PushReq) async -> Bool {
+        guard let r = registration else { return true }
         let now = (r, p.token)
-        if let told, told == now { return }
-        // 届かなくても(通知を知らない古い Mac も含む)、次に前に出たときに、また渡す
-        guard (try? await door(r.at).push(p, token: r.token)) != nil else { return }
+        if let told, told == now { return true }
+        do {
+            try await door(r.at).push(p, token: r.token)
+        } catch {
+            // 断られたもの(通知を知らない古い Mac も含む)は、くり返しても同じ。次に前に出たときに、また渡す
+            if case .refused = error { return true }
+            return error == .unregistered
+        }
         if registration == r { told = now }
+        return true
     }
 
     /// 背景に書かれた画像

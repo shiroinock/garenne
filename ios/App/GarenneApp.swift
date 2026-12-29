@@ -59,7 +59,10 @@ struct RootView: View {
         }
         .task(id: Telling(watching: Watching(on: phase == .active, registration: mac.registration), token: bell.token, decided: bell.decided)) {
             guard phase == .active, bell.decided, let topic = Bundle.main.bundleIdentifier else { return }
-            await mac.tell(PushReq(token: bell.token, topic: topic))
+            // 許しを取り下げたことも、つながり次第伝える
+            while !Task.isCancelled, await !mac.tell(PushReq(token: bell.token, topic: topic)) {
+                try? await Task.sleep(for: .seconds(10))
+            }
         }
     }
 

@@ -33,7 +33,7 @@ const SAME_SIGN: u64 = 30 * 60;
 /// これより短いあいだに Mac を触っていれば、鳴らさない
 const AWAY: Duration = Duration::from_secs(2 * 60);
 /// 子が、鍵を取り出すか、1台に送り終えるのを待つ長さ
-const WAIT: Duration = Duration::from_secs(60);
+const WAIT: Duration = Duration::from_secs(30);
 
 /// 端末ごとの、通知の届け先
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -179,7 +179,7 @@ impl Push {
     }
 
     /// いま答えを待っている質問を見る。1つも無いか、前に見たものが1つも残っていなければ(そのあいだに 0 件になった)、次は
-    /// 鳴らす。0 件を伝え終えたかとは関係ない
+    /// 鳴らす。0 件を伝え終えたかとは関係ない(途切れずに全部入れ替わったときも鳴るが、鳴らし損ねるよりよい)
     pub fn see(&mut self, open: Vec<String>) -> Result<()> {
         if open == self.open {
             return Ok(());
@@ -238,7 +238,10 @@ impl Settings {
     pub fn load() -> Result<Option<Settings>> {
         let Some(dir) = crate::config_dir() else { return Ok(None) };
         let Some(text) = crate::read_setting(&dir.join("push.toml"))? else { return Ok(None) };
-        let File { op } = toml::from_str(&text).context("push.toml を読めない")?;
+        // 鍵を書き間違えて入れていることもあるので、わけに中身を写さない
+        let Ok(File { op }) = toml::from_str(&text) else {
+            bail!("push.toml の形が違う(`op = \"<op の場所>\"` の1行だけを書く)");
+        };
         let op = match op.strip_prefix("~/") {
             Some(rest) => PathBuf::from(std::env::var_os("HOME").context("HOME が無い")?).join(rest),
             None => PathBuf::from(op),
@@ -291,14 +294,16 @@ pub struct Sender {
 }
 
 impl Sender {
-    fn answer(&mut self) -> Result<Answer> {
+    /// 1台に送り終えた答えを待つ
+    pub fn answer(&mut self) -> Result<Answer> {
         self.answers.recv_timeout(WAIT).context("通知を送る子が答えない")
     }
 
-    pub fn send(&mut self, note: Note, to: &Address) -> Result<Answer> {
+    /// 1台分を頼む(答えは待たない)
+    pub fn give(&mut self, note: Note, to: &Address) -> Result<()> {
         let line = serde_json::to_string(&Job { note, to: to.clone() })? + "\n";
         self.stdin.as_mut().context("子の入力が無い")?.write_all(line.as_bytes())?;
-        self.answer()
+        Ok(())
     }
 }
 

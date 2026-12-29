@@ -451,19 +451,32 @@ fn a_registered_phone_is_told_only_the_count() {
     let mode = std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(l.core.data().join("push.json")).unwrap());
     assert_eq!(mode & 0o777, 0o600);
 
-    // 鍵を取り出しているあいだに取り消した端末にも、もう送らない
+    // 鍵を取り出しているあいだに答えたら、もう鳴らさない
     let ops = || std::fs::read_to_string(dir.join("ops")).unwrap_or_default().lines().count();
+    let wait_op = |before: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while ops() == before {
+            assert!(Instant::now() < end, "鍵を取り出しに行かない");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
     let before = ops();
     std::fs::write(dir.join("slow"), "").unwrap();
-    ask("鍵を待つあいだの質問");
-    let end = Instant::now() + Duration::from_secs(20);
-    while ops() == before {
-        assert!(Instant::now() < end, "鍵を取り出しに行かない");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let short = ask("すぐ答える質問");
+    wait_op(before);
+    assert_eq!(site.post("/api/answer", &token, json!({"ask": short, "choice": "2"})).status, 200);
+    std::fs::remove_file(dir.join("slow")).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(posts().len(), 3, "{}", sent());
+    // 鍵を取り出しているあいだに取り消した端末にも、もう送らない
+    let before = ops();
+    std::fs::write(dir.join("slow"), "").unwrap();
+    let late = ask("鍵を待つあいだの質問");
+    wait_op(before);
     let id = done(s.ask(json!({"op": "phone"})))["phone"]["devices"][0]["id"].as_str().unwrap().to_string();
     done(s.ask(json!({"op": "phone_remove", "device": id})));
     std::fs::remove_file(dir.join("slow")).unwrap();
+    assert_ne!(late, first);
     assert_eq!(site.post("/api/answer", &token, json!({"ask": first, "choice": "赤"})).status, 401);
     ask("3つ目");
     std::thread::sleep(Duration::from_millis(400));
