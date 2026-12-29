@@ -80,8 +80,6 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
     }
 }
 
-const OVER: &str = "がマージされたか、閉じられた";
-
 impl End {
     /// まだ終わっていなければ無し
     fn of(seen: &crate::github::Seen) -> Option<End> {
@@ -108,27 +106,6 @@ impl End {
     }
 }
 
-/// リード `me` が持つ、`but` のほかのタスクの、開いている PR の今の様子(GitHub に聞く。無ければ無し)。タスクが1つと2つの境目では、
-/// `tell_ends` が、知らせるものか自分で待っているものかを取り違えうるので、そのときに渡す
-pub(super) async fn prs_now(core: &Arc<Core>, me: &str, but: &str) -> Option<String> {
-    let mut said = Vec::new();
-    for t in open_tasks(core).await.ok()?.iter().filter(|t| t.id != but && t.lead.as_deref() == Some(me)) {
-        for p in t.prs.iter().filter(|p| p.state == PrState::Open) {
-            let Some(url) = p.url.clone() else { continue };
-            let dir = PathBuf::from(&t.worktree);
-            let seen =
-                tokio::task::spawn_blocking(move || crate::github::see(&dir, &crate::github::origin(&dir)?, &url));
-            let now = match seen.await {
-                Ok(Ok(s)) if s.state != PrState::Open => OVER,
-                Ok(Ok(s)) => End::of(&s).map_or("の CI は、まだ終わっていない", |e| e.text()),
-                _ => "の様子は、GitHub に聞けなかった",
-            };
-            said.push(format!("タスク {}「{}」の PR {}「{}」{now}", t.id, t.title, p.n, p.title));
-        }
-    }
-    (!said.is_empty()).then(|| format!("いまの様子:{}", said.join("。")))
-}
-
 /// 覚え `m` のことを、もう知らせてあるか。落ちた CI は、同じ commit の同じ回なら、検査が足されていても同じ
 fn same_mark(m: &str, now: &str) -> bool {
     let ran = |s: &str| {
@@ -146,14 +123,13 @@ fn told_file(core: &Core) -> PathBuf {
     core.data_dir.join("pr-told.json")
 }
 
-/// タスクを2つ持つリードに、CI が終わった・PR が閉じた(マージも)と知らせる(もう一方を進めていると、自分では気付きにくいので)。
-/// 1つだけ持つリードは、自分で待っているので、知らせたことにだけする
+/// リードに、CI が終わった・PR が閉じた(マージも)と知らせる(もう1つのタスクを進めていると、自分では気付きにくいので)。1つだけ
+/// 持つリードにも同じように知らせる(数で分けると、2つ目を始めた・片付けた境目で終わったものを取りこぼす)
 async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
     let tasks = open_tasks(core).await?;
     let was = told.clone();
     told.retain(|u, _| tasks.iter().any(|t| t.prs.iter().any(|p| p.url.as_ref() == Some(u))));
     for t in &tasks {
-        let two = t.lead.is_some() && tasks.iter().filter(|o| o.lead == t.lead).count() > 1;
         for p in &t.prs {
             let Some(url) = &p.url else { continue };
             // 開いているところを見たことを先に覚える(知らせられないうちにマージされても、マージは知らせる)。開き直されたものは、
@@ -166,7 +142,7 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
             }
             let (mark, end) = match (p.state, ends.get(url)) {
                 (PrState::Merged, _) => ("over".into(), "がマージされた"),
-                (PrState::Open, Some(None)) => ("over".into(), OVER),
+                (PrState::Open, Some(None)) => ("over".into(), "がマージされたか、閉じられた"),
                 (PrState::Open, Some(Some((head, Some(e))))) => {
                     let mark = match e {
                         End::Passed => "ok".into(),
@@ -179,11 +155,12 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
             let new = told.get(url).map_or(mark != "over", |m| !same_mark(m, &mark));
-            if new && two {
+            if new {
                 // 届けられなければ、次の回に知らせ直す
                 let Some(lead) = contact_lead(core, t).await else { continue };
                 let body = format!(
-                    "タスク {}「{}」の PR {}「{}」{end}。先に始めたタスクのほうなら、切りのよいところで戻って進める(worktree は {})。",
+                    "タスク {}「{}」の PR {}「{}」{end}(worktree は {})。ほかのタスクを進めているところなら、\
+                     先に始めたほうを、切りのよいところで先に進める。",
                     t.id, t.title, p.n, p.title, t.worktree
                 );
                 if !super::deliver::tell(core, t, &lead, crate::proto::Kind::Info, body).await {

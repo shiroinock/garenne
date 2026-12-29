@@ -460,13 +460,11 @@ async fn change(
                 keep_look(core, ev, look).await;
             }
             let mut m = moved(State::Assigned, &from, Some(why), said);
-            m.assignee = Some(Assignee { task: rec.id.clone(), lead: Some(me.clone()), added: false });
+            m.assignee = Some(Assignee { task: rec.id.clone(), lead: Some(me), added: false });
             let t = shift(core, &id, m)
                 .await
                 .with_context(|| format!("タスク {} は始めたが、チケット {id} の担当を記録できない", rec.id))?;
-            // 1つだけ持つあいだに終わったものは知らせていないので、元のタスクの PR の今の様子を添える
-            let hint = super::waits::prs_now(core, &me, &rec.id).await;
-            Ok(Response { tasks: Some(vec![rec]), hint, ..one(t) })
+            Ok(Response { tasks: Some(vec![rec]), ..one(t) })
         }
         TicketAct::Start { id, why, said, base, name, agent, model, effort, env, cols, rows } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);

@@ -334,26 +334,15 @@ pub(super) async fn clean_task(
     let rec = with_tasks(core, move |t| t.close(&id2, "片付けた")).await?;
     drop(slots);
     // 止めなかったリードが、空いた枠に書き続けないように
-    for s in &spared {
-        // これから1つだけになり、本体は CI の終わりを知らせなくなるので、残りの PR の今の様子も渡す
-        let now = super::waits::prs_now(core, s, id).await;
-        if from.as_ref() == Some(s) {
-            if let Some(now) = now {
-                tell(core, &t, s, crate::proto::Kind::Info, now).await;
-            }
-            continue;
-        }
+    for s in spared.iter().filter(|s| from.as_ref() != Some(*s)) {
         let me = s.clone();
         let rest =
             with_tasks(core, move |t| Ok(t.held(&me).iter().map(|t| (t.title.clone(), t.worktree.clone())).collect()));
         let rest: Vec<(String, String)> = rest.await.unwrap_or_default();
         let rest = rest.iter().map(|(t, w)| format!("「{t}」({w})")).collect::<Vec<_>>().join("、");
         let body = format!(
-            "タスク {id}「{}」を片付けた。ブランチ {} は消え、枠 {} はもうこのタスクのものではないので、そこには書かない。続きの仕事は {rest}。{}",
-            t.title,
-            t.branch,
-            t.worktree,
-            now.unwrap_or_default()
+            "タスク {id}「{}」を片付けた。ブランチ {} は消え、枠 {} はもうこのタスクのものではないので、そこには書かない。続きの仕事は {rest}。",
+            t.title, t.branch, t.worktree
         );
         tell(core, &t, s, crate::proto::Kind::Info, body).await;
     }

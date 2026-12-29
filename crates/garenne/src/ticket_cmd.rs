@@ -251,9 +251,6 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             if let Some(b) = &t.body {
                 eprintln!("{}\n", visible(b));
             }
-            if let Some(h) = &res.hint {
-                eprintln!("{}", visible(h));
-            }
             println!("{}", t.id);
         }
         TicketCmd::Start { id, why, human, base, name, agent, model, effort } => {
