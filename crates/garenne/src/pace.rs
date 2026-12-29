@@ -74,7 +74,12 @@ pub fn pace(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) 
         .filter(|(_, r)| r.resets_ms.is_some() && !later_round(r.resets_ms, Some(week.resets_ms)))
         .map(|(at, r)| (at, r.used))
         .collect();
-    if round.iter().any(|(_, used)| *used > week.used + WOBBLE) {
+    // それまでのいちばん高い割合から下がったところがあるか(戻されたあとで、また越えていても分かるように、順に見る)
+    let mut high = 0;
+    if round.iter().map(|(_, used)| *used).chain([week.used]).any(|used| {
+        high = high.max(used);
+        high > used + WOBBLE
+    }) {
         return Err("枠が週の途中で戻されたので、見込みが立たない".into());
     }
     let day_ago = round.iter().rfind(|(at, _)| *at + DAY <= now).copied();
@@ -201,6 +206,9 @@ mod tests {
         assert!(at(now, &[line(now, 0, END)]).is_ok());
         let back = at(now, &[line(now - DAY, 60, END), line(now, 2, END)]);
         assert!(back.unwrap_err().contains("途中で戻された"));
+        // 戻されたあとで、前より多く使っていても
+        let again = at(now, &[line(now - 2 * DAY, 20, END), line(now - DAY, 0, END), line(now, 25, END)]);
+        assert!(again.unwrap_err().contains("途中で戻された"));
         assert!(at(now + FRESH + 1, &[line(now, 30, END)]).unwrap_err().contains("古い"));
     }
 }
