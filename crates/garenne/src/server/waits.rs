@@ -193,70 +193,84 @@ async fn save_told(core: &Core, told: &HashMap<String, String>) -> Result<()> {
 /// 積んだ PR の取り込みを知らせたことを、`told` に覚えるときの頭
 const STACK: &str = "stack:";
 
-/// 積んだ PR `p` の下が、いちばん下まで全部マージされていれば、すぐ下の PR。置き換えた PR は、置き換えた先を見る
-fn lower_merged<'a>(t: &'a TaskRec, p: &PlannedPr, ends: &Ends) -> Option<&'a PlannedPr> {
-    let find = |mut n: u32| loop {
-        let q = t.prs.iter().find(|q| q.n == n)?;
-        match t.prs.iter().find(|r| q.state == PrState::Superseded && r.replaces == Some(n)) {
-            Some(r) => n = r.n,
-            None => return Some(q),
-        }
-    };
-    let merged = |q: &PlannedPr| {
-        let seen = q.url.as_ref().and_then(|u| ends.get(u));
-        q.state == PrState::Merged || matches!(seen, Some(Err(PrState::Merged)))
-    };
-    let first = find(p.on?)?;
-    // 予定は番号の小さいほうにしか積めず、置き換えは大きいほうに進むので、回り続けないよう数で切る
-    let mut at = Some(first);
-    for _ in 0..=t.prs.len() {
-        let Some(q) = at else { return Some(first) };
-        if !merged(q) {
-            return None;
-        }
-        at = q.on.and_then(find);
-    }
-    None
-}
+/// 続けてこれだけ頼めなければ、リードに任せる
+const MAX_ASKS: u32 = 10;
 
-/// 下の PR がマージされた、積んだ PR(`task pr plan --on`)を、向き先の新しい分で更新するよう GitHub に頼み、リードに知らせる。
-/// PR ごとに1度だけ。手元のファイルとブランチには触らない
-async fn take_in_lower(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
+/// 下の PR が全部マージされた、積んだ PR(`task pr plan --on`)を、向き先の新しい分で更新するよう GitHub に頼み、リードに知らせる。
+/// PR ごとに1度だけ。手元のファイルとブランチには触らない。`failed` は、続けて頼めなかった数
+async fn take_in_lower(
+    core: &Arc<Core>,
+    ends: &Ends,
+    told: &mut HashMap<String, String>,
+    failed: &mut HashMap<String, u32>,
+) -> Result<()> {
+    use crate::github::Update;
+    const ASKED: &str = "向き先の新しい分の取り込みを GitHub に頼んだ。CI は、取り込んだ commit で始まる。手元のブランチは動かして\
+                         いないので、`git pull --no-rebase` で合わせてから、手元の検査とレビューを流す";
     for t in open_tasks(core).await? {
         for p in t.prs.iter().filter(|p| p.state == PrState::Open) {
             let Some(url) = &p.url else { continue };
             let key = format!("{STACK}{url}");
-            if told.contains_key(&key) || matches!(ends.get(url), Some(Err(_))) {
+            let was = told.get(&key).cloned();
+            if was.as_deref() == Some("told") || matches!(ends.get(url), Some(Err(_))) {
                 continue;
             }
-            let Some(lower) = lower_merged(&t, p, ends) else { continue };
+            let lowers = t.lowers(p);
+            let merged = |q: &&PlannedPr| {
+                let seen = q.url.as_ref().and_then(|u| ends.get(u));
+                q.state == PrState::Merged || matches!(seen, Some(Err(PrState::Merged)))
+            };
+            let Some(lower) = lowers.first().filter(|_| lowers.iter().all(merged)) else { continue };
             // 伝える相手がいなければ、いるようになってから頼む
             let Some(lead) = contact_lead(core, &t).await else { continue };
-            // ワークフローが進めているあいだに head が動くと、段がやり直しになるので、任せる
-            let flowing = t.flow.as_ref().is_some_and(|f| f.active() && f.pr.as_ref().is_none_or(|u| u == url));
-            let end = if flowing {
-                "ワークフローが進めているので、本体は取り込みを頼んでいない。自分で取り込む".to_string()
-            } else {
-                let (dir, u) = (PathBuf::from(&t.worktree), url.clone());
-                match tokio::task::spawn_blocking(move || crate::github::update_branch(&dir, &u)).await? {
-                    Ok(None) => "向き先の新しい分の取り込みを GitHub に頼んだ。CI は、取り込んだ commit で始まる。手元のブランチは動かして\
-                                 いないので、`git pull --no-rebase` で合わせてから、手元の検査とレビューを流す"
-                        .into(),
-                    Ok(Some(why)) => format!("本体からは取り込めなかった:{why}。要るなら、自分で取り込む"),
-                    // GitHub に届かない、など。次の回にやり直す
-                    Err(e) => {
-                        eprintln!("garenne: タスク {} の PR {} の取り込みを頼めない: {e:#}", t.id, p.n);
+            // ワークフローが進めているあいだに head が動くと、段がやり直しになるので、終わるのを待つ
+            if t.flow.as_ref().is_some_and(|f| f.active() && f.pr.as_ref().is_none_or(|u| u == url)) {
+                continue;
+            }
+            let (dir, u) = (PathBuf::from(&t.worktree), url.clone());
+            let asked = match was.as_deref() {
+                // 頼んだあと、知らせる前に止まった
+                Some("asked") => Ok(Update::Asked),
+                _ => tokio::task::spawn_blocking(move || crate::github::update_branch(&dir, &u)).await?,
+            };
+            let (mark, end) = match asked {
+                Ok(Update::Asked) => {
+                    if was.as_deref() != Some("asked") {
+                        told.insert(key.clone(), "asked".into());
+                        save_told(core, told).await?;
+                    }
+                    ("told", ASKED.to_string())
+                }
+                Ok(Update::Already) => ("told", "向き先の新しい分は、もう入っている".into()),
+                Ok(Update::Left(why)) => ("told", format!("本体からは取り込めない:{why}。自分で取り込む")),
+                // 既定ブランチになるまで待つ。そのことは1度だけ知らせる
+                Ok(Update::Base(_)) if was.as_deref() == Some("base") => continue,
+                Ok(Update::Base(b)) => (
+                    "base",
+                    format!(
+                        "向き先がまだ {b} なので、取り込みを待っている。下のブランチが消えれば GitHub が変える。消さないなら \
+                         `gh pr edit --base` で既定ブランチにする"
+                    ),
+                ),
+                Err(e) => {
+                    eprintln!("garenne: タスク {} の PR {} の取り込みを頼めない: {e:#}", t.id, p.n);
+                    let n = failed.entry(url.clone()).or_default();
+                    *n += 1;
+                    if *n < MAX_ASKS {
                         continue;
                     }
+                    let why = crate::github::one_line(&format!("{e:#}"));
+                    ("told", format!("本体から取り込みを頼めない({MAX_ASKS} 回続けて失敗した:{why})。自分で取り込む"))
                 }
             };
+            failed.remove(url);
             let body = format!(
                 "下の PR {}「{}」がマージされたので、積んだ PR {}「{}」({url})を見た。{end}。",
                 lower.n, lower.title, p.n, p.title
             );
-            // 届いてから覚える(届かなければ、次の回に頼み直す。もう入っていれば、GitHub がそう答える)
+            // 届いてから、済んだと覚える
             if super::deliver::tell(core, &t, &lead, crate::proto::Kind::Info, body).await {
-                told.insert(key, "told".into());
+                told.insert(key, mark.into());
                 save_told(core, told).await?;
             }
         }
@@ -265,7 +279,7 @@ async fn take_in_lower(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String,
 }
 
 async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
-    let mut ends = Ends::new();
+    let (mut ends, mut failed) = (Ends::new(), HashMap::new());
     // 読めなければ、知らせていないとみなす(知らせ損ねるより、もう1度知らせるほうがよい)
     let mut told: HashMap<String, String> =
         std::fs::read(told_file(&core)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -276,7 +290,7 @@ async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
         if let Err(e) = tell_ends(&core, &ends, &mut told).await {
             eprintln!("garenne: CI が終わったことを、リードに知らせられない: {e:#}");
         }
-        if let Err(e) = take_in_lower(&core, &ends, &mut told).await {
+        if let Err(e) = take_in_lower(&core, &ends, &mut told, &mut failed).await {
             eprintln!("garenne: 積んだ PR を見られない: {e:#}");
         }
         tokio::time::sleep(every).await;

@@ -89,6 +89,23 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     if let Some(p) = have.as_ref().filter(|p| p.base_ref_name != base) {
         bail!("PR {} の向き先が、既定ブランチ {base} でない", p.url);
     }
+    // 既定ブランチ向きに出すので、下の PR が残っていると、その変更まで一緒にマージされる
+    let mine = match &have {
+        Some(h) => t.prs.iter().find(|p| p.url.as_ref() == Some(&h.url)),
+        None => t.next_pr(),
+    };
+    if let Some(p) = mine
+        && let Some(q) = t.lowers(p).into_iter().find(|q| q.state != PrState::Merged)
+    {
+        bail!(
+            "PR {}「{}」は PR {}「{}」の上に積んであり、下がまだマージされていない。下がマージされてから(`garenne task refresh {}` で見直せる)やり直す",
+            p.n,
+            p.title,
+            q.n,
+            q.title,
+            t.id
+        );
+    }
     // 題と本文は、リードが書いたものだけを使う。push する前に、そろっているかを見る
     let text = match &have {
         Some(_) => None,

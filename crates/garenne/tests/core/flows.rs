@@ -1072,7 +1072,8 @@ case "$1 $2" in
 'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
-'api repos/me/proj/pulls/7/update-branch') echo "$*" >> updates; [ -e clash ] && { echo 'gh: merge conflict between base and head (HTTP 422)' >&2; exit 1; }; echo '{}';;
+'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\"},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\"}}}";;
+'api repos/me/proj/pulls/7/update-branch') echo "$*" >> updates; [ -e clash ] && { echo 'gh: merge conflict between base and head (HTTP 422)' >&2; exit 1; }; [ -e down ] && { rm down; echo 'gh: rate limit (HTTP 403)' >&2; exit 1; }; echo '{}';;
 'api repos/me/proj/issues/2/comments'*) if [ "$5" = -X ]; then f=$(echo "$8" | sed 's/^body=@//'); cat "$f" >> comments; echo posted; elif [ -e comments ]; then echo '{"body":"'"$(head -1 comments)"'","html_url":"there","login":"me"}'; fi;;
 *) echo "知らない頼み: $*" >&2; exit 1;;
 esac
@@ -1660,6 +1661,13 @@ fn a_waiting_lead_takes_one_more_ticket() {
     assert_eq!(k["state"], "assigned", "{k}");
     // 3つ目は持てない。新しいタスクのコマンドは、そのフォルダで決まる
     refused(take(&second), "2 つ持っている");
+    // あとから戻しにくい頼みは、フォルダだけでは決めない。ID を指せば、シェルが元のフォルダに戻っているときに断れる
+    for args in
+        [&["task", "clean"][..], &["task", "done"], &["task", "pr", "link", "1", "7"], &["task", "flow", "stop"]]
+    {
+        refused(l.cli_at(&other, Some(&lead), args, &[]), "タスクの ID を指す");
+    }
+    refused(l.cli_at(&slot, Some(&lead), &["task", "done", &b], &[]), "取り違え");
     let o = l.cli_at(&other, Some(&lead), &["task", "pr", "plan", "B の PR"], &[]);
     ok(&o);
     // どちらとして扱ったかを出す(シェルが元のフォルダに戻っていても、気付けるように)
@@ -1675,7 +1683,7 @@ fn a_waiting_lead_takes_one_more_ticket() {
     git_in(&slot, &["config", "--remove-section", &format!("url.{}", dir.join("origin.git").display())]);
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
     ok(&l.cli_at(&slot, Some(&lead), &["task", "pr", "plan", "題"], &[]));
-    ok(&l.cli_at(&slot, Some(&lead), &["task", "pr", "link", "1", "7"], &[]));
+    ok(&l.cli_at(&slot, Some(&lead), &["task", "pr", "link", "1", "7", "--task", &a], &[]));
     let until = Instant::now() + Duration::from_secs(30);
     let waiting = || std::fs::read_to_string(l.core.data().join("waits.jsonl")).unwrap_or_default().contains("\"ci\"");
     while !waiting() {
@@ -1720,8 +1728,8 @@ fn a_waiting_lead_takes_one_more_ticket() {
     failed(&l, 2);
     // 片方を片付けて1つに戻っても、残りの PR のことは、前と同じに知らせる
     let run = |cwd: &std::path::Path, args: &[&str]| l.cli_at(cwd, Some(&lead), args, &[]);
-    ok(&run(&other, &["task", "pr", "drop", "1"]));
-    ok(&run(&other, &["task", "clean"]));
+    ok(&run(&other, &["task", "pr", "drop", "1", "--task", &b]));
+    ok(&run(&other, &["task", "clean", &b]));
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
     let until = Instant::now() + Duration::from_secs(30);
     while told(&l, "の CI が通った") < 2 {
@@ -1762,6 +1770,9 @@ fn a_stacked_pr_is_updated_when_everything_below_is_merged() {
         // すぐ下がマージされていても、その下が残っているうちは頼まない
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!(updates(), "");
+        // 向き先が下のブランチのうちは、待っていると1度だけ知らせて待つ。混んでいて断られたら、頼み直す
+        std::fs::write(dir.join("base"), "lower").unwrap();
+        std::fs::write(dir.join("down"), "").unwrap();
         link("1", "6", "MERGED");
         std::fs::write(dir.join("no"), "7").unwrap();
         std::fs::write(dir.join("state"), "OPEN").unwrap();
@@ -1777,13 +1788,19 @@ fn a_stacked_pr_is_updated_when_everything_below_is_merged() {
             assert!(Instant::now() < until, "{id}: 知らせが来ない\n{}", l.log());
             std::thread::sleep(Duration::from_millis(50));
         }
-        let want = if clash { "merge conflict" } else { "GitHub に頼んだ" };
-        assert!(told(&l)[0].contains(want), "{:?}", told(&l));
+        assert!(told(&l)[0].contains("向き先がまだ lower"), "{:?}", told(&l));
+        std::fs::remove_file(dir.join("base")).unwrap();
+        while told(&l).len() < 2 {
+            assert!(Instant::now() < until, "{id}: 取り込みの知らせが来ない\n{}", l.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let want = if clash { "向き先とぶつかる" } else { "GitHub に頼んだ" };
+        assert!(told(&l)[1].contains(want), "{:?}", told(&l));
         // 立て直しても、頼み直さない
         l.crash();
         l.restart_with(&[("GARENNE_WAITS_POLL_MS", "100")]);
         std::thread::sleep(Duration::from_secs(1));
-        assert_eq!((told(&l).len(), updates().lines().count()), (1, 1), "{}", updates());
+        assert_eq!((told(&l).len(), updates().lines().count()), (2, if clash { 1 } else { 2 }), "{}", updates());
         assert!(updates().contains(&format!("expected_head_sha={head}")), "{}", updates());
     }
 }

@@ -990,6 +990,25 @@ impl TaskRec {
             .or_else(|| left().find(|p| of.is_none() || p.ticket.is_none()))
     }
 
+    /// `p` を積んだ、下の PR(すぐ下から順に)。置き換えたものは置き換えた先、取りやめたものはその下を見る
+    pub fn lowers(&self, p: &PlannedPr) -> Vec<&PlannedPr> {
+        let (mut out, mut at) = (Vec::new(), p.on);
+        // 記録がおかしくても回り続けないように、数で切る
+        for _ in 0..2 * self.prs.len() {
+            let Some(q) = at.and_then(|n| self.prs.iter().find(|q| q.n == n)) else { break };
+            let next = self.prs.iter().find(|r| r.replaces == Some(q.n)).map(|r| r.n);
+            at = match q.state {
+                PrState::Superseded => next.or(q.on),
+                PrState::Cancelled => q.on,
+                _ => {
+                    out.push(q);
+                    q.on
+                }
+            };
+        }
+        out
+    }
+
     /// まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
     pub fn blockers(&self) -> Vec<String> {
         self.flow_blocker().into_iter().chain(self.pr_blockers()).collect()
@@ -1305,6 +1324,38 @@ mod tests {
             parent: None,
             by: None,
         }
+    }
+
+    #[test]
+    fn a_stack_follows_replaced_and_dropped_prs() {
+        let pr = |n, state, on, replaces| PlannedPr {
+            n,
+            title: n.to_string(),
+            body: None,
+            state,
+            url: None,
+            head: None,
+            replaces,
+            on,
+            ticket: None,
+            opened_ms: None,
+            settled_ms: None,
+        };
+        let mut t: TaskRec = serde_json::from_value(serde_json::json!({
+            "id": "t-1", "title": "x", "repo": "/r", "base": "main", "start": "origin/main", "branch": "b",
+            "worktree": "/w", "sessions": [], "created_ms": 0, "prs": [], "decisions": [], "closed": false
+        }))
+        .unwrap();
+        // 1 は 5 に置き換え、2 は取りやめた
+        t.prs = vec![
+            pr(1, PrState::Superseded, None, None),
+            pr(2, PrState::Cancelled, Some(1), None),
+            pr(3, PrState::Open, Some(2), None),
+            pr(4, PrState::Open, Some(3), None),
+            pr(5, PrState::Merged, None, Some(1)),
+        ];
+        let below = |i: usize| t.lowers(&t.prs[i]).iter().map(|p| p.n).collect::<Vec<_>>();
+        assert_eq!((below(3), below(2), below(4)), (vec![3, 5], vec![5], vec![]));
     }
 
     #[test]

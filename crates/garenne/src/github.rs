@@ -270,23 +270,46 @@ pub fn merge(dir: &Path, at: &Slug, url: &str, head: &str) -> Result<()> {
     gh(dir, &["pr", "merge", &n, "-R", &at.to_string(), "--merge", "--match-head-commit", head]).map(drop)
 }
 
-/// PR のブランチを、向き先の新しい分で更新するよう頼む(GitHub がマージコミットを作る。ぶつかれば何も変えない)。頼めなければ、
-/// そのわけを返す。自分のリポジトリのものだけ
-pub fn update_branch(dir: &Path, url: &str) -> Result<Option<String>> {
+/// PR のブランチの更新を頼んだ結果
+#[derive(Debug, PartialEq)]
+pub enum Update {
+    /// 頼めた
+    Asked,
+    /// 向き先の新しい分は、もう入っている
+    Already,
+    /// 向き先が既定ブランチでない(下の PR のブランチが消えると、GitHub が変える)
+    Base(String),
+    /// やり直しても変わらないわけ
+    Left(String),
+}
+
+/// PR のブランチを、向き先の新しい分で更新するよう頼む(GitHub がマージコミットを作る。ぶつかれば何も変えない)。自分の
+/// リポジトリのものだけ。あとで頼み直せば済むかもしれない失敗は Err
+pub fn update_branch(dir: &Path, url: &str) -> Result<Update> {
     let at = origin(dir)?;
     let n = number(&at, url)?;
     if !login(dir, &at)?.eq_ignore_ascii_case(&at.owner) {
-        return Ok(Some(format!("{at} の持ち主が、gh のログインと違う")));
+        return Ok(Update::Left(format!("{at} の持ち主が、gh のログインと違う")));
+    }
+    let path = format!("repos/{}/{}/pulls/{n}", at.owner, at.repo);
+    let pr = gh(dir, &["api", &path, "--hostname", &at.host])?;
+    let pr: serde_json::Value = serde_json::from_str(&pr).context("gh の答えが読めない")?;
+    let word = |v: &serde_json::Value| v.as_str().map(str::to_string).context("gh の答えに、向き先か head が無い");
+    let base = word(&pr["base"]["ref"])?;
+    if Some(base.as_str()) != pr["base"]["repo"]["default_branch"].as_str() {
+        return Ok(Update::Base(one_line(&base)));
     }
     // 見た head から動いていたら、GitHub が断る
-    let seen = see(dir, &at, url)?;
-    let path = format!("repos/{}/{}/pulls/{n}/update-branch", at.owner, at.repo);
-    let head = format!("expected_head_sha={}", seen.head);
-    match gh(dir, &["api", &path, "--hostname", &at.host, "-X", "PUT", "-f", &head]) {
-        Ok(_) => Ok(None),
-        // ぶつかる・もう入っている・権限が無い、など。やり直しても変わらない
-        Err(e) if format!("{e:#}").contains("HTTP 4") => Ok(Some(one_line(&format!("{e:#}")))),
-        Err(e) => Err(e),
+    let head = format!("expected_head_sha={}", word(&pr["head"]["sha"])?);
+    let path = format!("{path}/update-branch");
+    let Err(e) = gh(dir, &["api", &path, "--hostname", &at.host, "-X", "PUT", "-f", &head]) else {
+        return Ok(Update::Asked);
+    };
+    let said = format!("{e:#}").to_lowercase();
+    match () {
+        _ if said.contains("no new commits") => Ok(Update::Already),
+        _ if said.contains("merge conflict") => Ok(Update::Left("向き先とぶつかる".into())),
+        _ => Err(e),
     }
 }
 

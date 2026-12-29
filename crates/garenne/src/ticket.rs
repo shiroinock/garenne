@@ -772,6 +772,8 @@ mod tests {
         t.arrange(vec![low.clone(), b.clone(), c.clone()]).unwrap();
         assert_eq!(t.order, std::slice::from_ref(&low));
         assert_eq!(ready(&t), [low.clone(), b.clone(), c.clone()]);
+        // 同じミリ秒に作られると、順は書いた順でなく ID で決まる(立て直しても変わらない)ので、b より後の時刻にする
+        std::thread::sleep(std::time::Duration::from_millis(2));
         let high = t.add(ticket("high", Priority::High, &[])).unwrap().id;
         assert_eq!(ready(&t), [low.clone(), b.clone(), high.clone(), c.clone()]);
         // 見ていなかったもの(high)は後ろに付き、もう無いもの・重なりは飛ばす
