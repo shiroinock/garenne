@@ -51,39 +51,55 @@ fn look(
     keeper: &mut Keeper,
     ticks: &mut Option<(u64, u64)>,
 ) -> Result<()> {
-    let before = cost_us();
+    let before = thread_us();
     let mac = crate::room::mac()?;
     let load = crate::load::load_now().context("負荷を取れない")?;
     let was = std::mem::replace(ticks, crate::load::cpu_ticks());
     let cpu = crate::load::cpu_percent(was, *ticks);
     // `ps` を使えないところ(sandbox の中など)でも、全体の数字は残す
     // 重いと `ps` の答えが遅れるので、CPU の差を割る長さは、答えた時刻どうしで取る
-    let tops = processes().map(|p| meter.take(crate::store::now_ms(), &p, known)).unwrap_or_default();
-    let cost = cost_us().saturating_sub(before);
+    let (tops, ps_us) = match processes() {
+        Some((p, us)) => (meter.take(crate::store::now_ms(), &p, known), us),
+        None => Default::default(),
+    };
+    let cost = thread_us().saturating_sub(before) + ps_us;
     crate::load::append(data_dir, &keeper.line(now, load, cpu, &mac, tops, cost))
 }
 
-fn processes() -> Option<Vec<crate::load::Proc>> {
-    let out = std::process::Command::new("ps")
+/// `ps` の答えと、`ps` が使った CPU(マイクロ秒)
+fn processes() -> Option<(Vec<crate::load::Proc>, u64)> {
+    use std::io::Read;
+    let mut child = std::process::Command::new("ps")
         .args(["-axo", "pid=,ppid=,rss=,time=,comm="])
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    out.status.success().then(|| crate::load::parse_ps(&String::from_utf8_lossy(&out.stdout)))
+    let mut out = Vec::new();
+    let read = child.stdout.take()?.read_to_end(&mut out);
+    // ほかの子の分が混ざらないように、この子だけの使った分を取る
+    let mut status = 0;
+    let mut used: libc::rusage = unsafe { std::mem::zeroed() };
+    if unsafe { libc::wait4(child.id() as libc::pid_t, &mut status, 0, &mut used) } < 0 || status != 0 {
+        return None;
+    }
+    read.ok()?;
+    let us = [used.ru_utime, used.ru_stime].iter().map(|t| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64).sum();
+    Some((crate::load::parse_ps(&String::from_utf8_lossy(&out)), us))
 }
 
-/// このスレッドと、終わった子が使った CPU。ほかの子が同じときに終わると、その分も入る
-fn cost_us() -> u64 {
-    let used = |who| {
-        let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-        unsafe { libc::getrusage(who, &mut u) };
-        [u.ru_utime, u.ru_stime].iter().map(|t| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64).sum::<u64>()
-    };
+/// このスレッドが使った CPU(マイクロ秒)
+fn thread_us() -> u64 {
     let mut t: libc::timespec = unsafe { std::mem::zeroed() };
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
-    t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1000 + used(libc::RUSAGE_CHILDREN)
+    t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1000
+}
+
+/// タスクのワークフローが、いちばん新しく流したコマンド(もう終わっていることもある)
+fn step_proc(r: &crate::task::TaskRec) -> Option<(u32, u64)> {
+    r.flow.as_ref()?.proc.as_ref().map(|p| (p.pid, p.start))
 }
 
 /// プロセスを仕事に結び付けるための、今の様子
@@ -97,20 +113,20 @@ async fn known(core: &Arc<Core>) -> Known {
         let mut known = Known::default();
         for j in jobs {
             let rec = j.task.as_deref().and_then(|id| t.get(id));
-            // コマンドを流す段はコマンドで、ほかの段は「(実機チェック)」のような名前で載る
-            let unknown = j.proc.is_none() && j.cmd.starts_with('(');
             // ワークフローの段は、列にはプロセスが載らないので、タスクの記録から引く
-            let proc = j.proc.or_else(|| rec?.flow.as_ref()?.proc.as_ref().map(|p| (p.pid, p.start)));
-            let (nix, owner) = (j.cmd.contains("nix "), Owner::Job { id: j.id, cmd: j.cmd, task: rec.map(work) });
-            if nix {
-                known.nix.push(owner.clone());
-            } else {
-                known.maybe_nix |= unknown;
-            }
+            let proc = j.proc.or_else(|| step_proc(rec?));
             if let Some((pid, start)) = proc
                 && !proc_gone(pid, start)
             {
-                known.jobs.insert(pid, owner);
+                known.jobs.insert(pid, Owner::Job { id: j.id, cmd: j.cmd, task: rec.map(work) });
+            }
+        }
+        // 列に載らない段(レビューなど)
+        for r in t.all().filter(|r| !r.closed) {
+            if let (Some(flow), Some((pid, start))) = (&r.flow, step_proc(r))
+                && !proc_gone(pid, start)
+            {
+                known.jobs.entry(pid).or_insert_with(|| Owner::Step { step: flow.at.clone(), task: work(r) });
             }
         }
         // 2つ持つセッションは、どちらのものか分からないので、題を付けない

@@ -40,6 +40,8 @@ pub enum Owner {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<Work>,
     },
+    /// ワークフローの段(列に載らないもの)
+    Step { step: String, task: Work },
     /// セッション(エージェントと、その子)
     Session {
         id: String,
@@ -132,24 +134,10 @@ fn cpu_time(s: &str) -> Option<u64> {
 /// プロセスを仕事に結び付けるための、今の様子
 #[derive(Default)]
 pub struct Known {
-    /// 列で流しているもののプロセスと、その仕事
+    /// 列で流しているものと、ワークフローの段のプロセスと、その仕事
     pub jobs: HashMap<u32, Owner>,
     /// セッションのプロセスと、その仕事
     pub sessions: HashMap<u32, Owner>,
-    /// 列で流しているもの(プロセスが分からないものも)のうち、Nix を流しているもの
-    pub nix: Vec<Owner>,
-    /// 列で流しているもののうち、Nix を流しているかが分からないもの(実機チェックなどの段は、名前しか分からない)があるか
-    pub maybe_nix: bool,
-}
-
-impl Known {
-    /// いま Nix を流している仕事が1つだけなら、それ(ビルドは nix-daemon の子になり、親をたどっても頼んだ仕事に着かない)
-    fn nix(&self) -> Owner {
-        match &self.nix[..] {
-            [one] if !self.maybe_nix => one.clone(),
-            _ => Owner::Nix,
-        }
-    }
 }
 
 /// 前に見たときからの差で、持ち主ごとの重さを出す
@@ -166,7 +154,7 @@ impl Meter {
         let Some((was_ms, was)) = self.last.replace((at_ms, now)) else { return Vec::new() };
         let span = at_ms.saturating_sub(was_ms).max(1);
         let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
-        let nix = known.nix();
+        let nix = nix_owner(procs, &by_pid, known);
         #[derive(Default)]
         struct Sum {
             cpu_ms: u64,
@@ -202,6 +190,17 @@ impl Meter {
         out.sort_by_key(|t| std::cmp::Reverse((t.cpu, t.memory_mb)));
         out.truncate(TOPS);
         out
+    }
+}
+
+/// Nix のビルドを頼んだ仕事。ビルドは nix-daemon の子になり、親をたどっても頼んだ仕事に着かないので、いま動いている `nix` の
+/// コマンドが、どれも1つの仕事のものなら、それとする。ほか(2つ以上の仕事・人のターミナルなど)は、分からないとする
+fn nix_owner(procs: &[Proc], all: &HashMap<u32, &Proc>, known: &Known) -> Owner {
+    let client = |p: &&Proc| matches!(&*short(&p.path), "nix" | "nix-build" | "nix-store" | "darwin-rebuild");
+    let mut owners = procs.iter().filter(client).map(|p| owner(p, all, known, &Owner::Nix));
+    match owners.next() {
+        Some(o @ (Owner::Job { .. } | Owner::Step { .. } | Owner::Session { .. })) if owners.all(|x| x == o) => o,
+        _ => Owner::Nix,
     }
 }
 
@@ -283,10 +282,16 @@ pub fn append(data_dir: &Path, s: &Sample) -> Result<()> {
     let mut line = serde_json::to_vec(s)?;
     line.push(b'\n');
     let path = file(data_dir, s.at_ms);
-    let mut f = std::os::unix::fs::OpenOptionsExt::mode(std::fs::OpenOptions::new().append(true).create(true), 0o600)
-        .open(&path)
-        .with_context(|| format!("{} を開けない", path.display()))?;
-    Ok(f.write_all(&line)?)
+    let mut f: std::fs::File =
+        std::os::unix::fs::OpenOptionsExt::mode(std::fs::OpenOptions::new().append(true).create(true), 0o600)
+            .open(&path)
+            .with_context(|| format!("{} を開けない", path.display()))?;
+    let len = f.metadata()?.len();
+    // 途中まで書けたものを残すと、次の行とつながって、どちらも読めなくなる
+    f.write_all(&line).inspect_err(|_| {
+        let _ = f.set_len(len);
+    })?;
+    Ok(())
 }
 
 /// 古い日のものを消す
@@ -313,13 +318,18 @@ pub fn read(data_dir: &Path, from_ms: u64, now_ms: u64) -> Vec<Sample> {
     out
 }
 
-/// 残っているうちの、最後の記録
-pub fn last(data_dir: &Path) -> Option<Sample> {
+/// 残っているうちの、最後の記録までの `span_ms`
+pub fn last(data_dir: &Path, span_ms: u64) -> Vec<Sample> {
+    let Some(at) = last_ms(data_dir) else { return Vec::new() };
+    read(data_dir, at.saturating_sub(span_ms), at)
+}
+
+fn last_ms(data_dir: &Path) -> Option<u64> {
     let days = std::fs::read_dir(dir(data_dir)).ok()?.flatten();
     let day = |e: std::fs::DirEntry| e.file_name().to_str()?.strip_suffix(".jsonl")?.parse::<u64>().ok();
     let mut days: Vec<u64> = days.filter_map(day).collect();
     days.sort_unstable();
-    days.into_iter().rev().find_map(|d| read(data_dir, d * DAY_MS, d * DAY_MS).pop())
+    days.into_iter().rev().find_map(|d| Some(read(data_dir, d * DAY_MS, d * DAY_MS).last()?.at_ms))
 }
 
 /// 1分の平均の負荷
@@ -367,7 +377,7 @@ pub fn cpu_percent(was: Option<(u64, u64)>, now: Option<(u64, u64)>) -> Option<u
     Some((b1.saturating_sub(b0) * 100 / total).min(100) as u32)
 }
 
-/// 見返すための文。`all` は見る範囲のもの。範囲に無ければ、呼ぶほうが、残っている最後のもの(`last`)だけを渡す
+/// 見返すための文。`all` は見る範囲のもの。範囲に無ければ、呼ぶほうが、残っている最後のところ(`last`)を渡す
 pub fn report(all: &[Sample], now_ms: u64) -> String {
     use std::fmt::Write;
     let Some(last) = all.last() else { return "記録がまだ無い\n".into() };
@@ -394,6 +404,7 @@ pub fn report(all: &[Sample], now_ms: u64) -> String {
             let name = |task: &Option<Work>| task.as_ref().map(|t| format!("「{}」", t.title));
             let who = match &t.owner {
                 Owner::Job { cmd, task, .. } => format!("{}{cmd}", name(task).unwrap_or_default()),
+                Owner::Step { step, task } => format!("「{}」の段 {step}", task.title),
                 Owner::Session { id, task } => {
                     format!("{}のセッション {id}", name(task).unwrap_or("タスクの外".into()))
                 }
@@ -401,6 +412,8 @@ pub fn report(all: &[Sample], now_ms: u64) -> String {
                 Owner::System { top } => format!("OS({})", top.join("・")),
                 Owner::App { name } => name.clone(),
             };
+            // コマンドや題の中の改行で、別の行に見えないように
+            let who = garenne_pty::visible_line(&who);
             let _ = writeln!(out, "  {:>4}%\t{:.1} GB\t{who}", t.cpu, t.memory_mb as f64 / 1024.0);
         }
     };
@@ -455,13 +468,7 @@ mod tests {
     #[test]
     fn processes_are_grouped_by_work() {
         let session = Owner::Session { id: "claude-a".into(), task: None };
-        let nix = job(1, "nix flake check");
-        let known = Known {
-            jobs: [(20, nix.clone())].into(),
-            sessions: [(10, session.clone())].into(),
-            nix: vec![nix],
-            maybe_nix: false,
-        };
+        let known = Known { jobs: [(20, job(1, "nix flake check"))].into(), sessions: [(10, session.clone())].into() };
         let look = |k: u64| {
             vec![
                 p(1, 0, 0, "/sbin/launchd"),
@@ -493,13 +500,25 @@ mod tests {
     }
 
     #[test]
-    fn nix_builds_of_two_jobs_are_not_guessed() {
-        let known = |n: u64| Known { nix: (0..n).map(|i| job(i, "nix build")).collect(), ..Default::default() };
-        assert_eq!(known(1).nix(), job(0, "nix build"));
-        assert_eq!(known(2).nix(), Owner::Nix);
-        assert_eq!(known(0).nix(), Owner::Nix);
-        // 流しているかもしれない段があれば、1つだけでも決めない
-        assert_eq!(Known { maybe_nix: true, ..known(1) }.nix(), Owner::Nix);
+    fn nix_builds_belong_to_the_only_work_running_nix() {
+        let known =
+            Known { jobs: [(20, job(1, "scripts/check.sh")), (21, job(2, "nix build"))].into(), ..Default::default() };
+        let of = |clients: &[(u32, u32)]| {
+            let mut procs = vec![p(20, 1, 0, "/bin/sh"), p(21, 1, 0, "nix"), p(9, 1, 0, "/bin/zsh")];
+            procs.retain(|p| clients.iter().any(|c| c.1 == p.pid || c.0 == p.pid));
+            procs.extend(
+                clients.iter().filter(|c| c.0 != c.1).map(|(pid, parent)| p(*pid, *parent, 0, "/nix/store/x/bin/nix")),
+            );
+            nix_owner(&procs, &procs.iter().map(|p| (p.pid, p)).collect(), &known)
+        };
+        // スクリプトの中で流していても、分かる
+        assert_eq!(of(&[(30, 20)]), job(1, "scripts/check.sh"));
+        assert_eq!(of(&[(30, 20), (31, 20)]), job(1, "scripts/check.sh"));
+        assert_eq!(of(&[(30, 20), (21, 21)]), Owner::Nix);
+        // 人のターミナルで流したもの
+        assert_eq!(of(&[(32, 9)]), Owner::Nix);
+        assert_eq!(of(&[(30, 20), (32, 9)]), Owner::Nix);
+        assert_eq!(of(&[]), Owner::Nix);
     }
 
     #[test]
@@ -542,8 +561,12 @@ mod tests {
         assert!(got.contains("負荷 200.0") && got.contains("310%\t2.0 GB\t「題」nix build"), "{got}");
         assert!(report(&all, 600_000).contains("1分より前の数字"));
         // 日をまたいだものには、日付を付ける
-        assert!(report(&all, 3 * DAY_MS).contains("跳ねた:1/1("), "{}", report(&all, 3 * DAY_MS));
+        let day = crate::routine::time_label(40_000);
+        assert!(day.contains('/') && report(&all, 3 * DAY_MS).contains(&format!("跳ねた:{day}")), "{day}");
         assert_eq!(report(&[], 0), "記録がまだ無い\n");
+        let odd = vec![Top { owner: job(1, "sh -c 'a\n跳ねた:9:00\tb'"), cpu: 1, memory_mb: 1, procs: 1 }];
+        let one = Keeper::default().line(60_000, 1.0, None, &mac, odd, 0);
+        assert_eq!(report(&[one], 60_000).lines().count(), 3);
     }
 
     #[test]
@@ -558,7 +581,7 @@ mod tests {
         }
         assert_eq!(read(&d, 0, 22 * DAY_MS).len(), 3);
         assert_eq!(read(&d, 20 * DAY_MS + 6, 22 * DAY_MS).len(), 1);
-        assert_eq!(last(&d).unwrap().at_ms, 21 * DAY_MS + 5);
+        assert_eq!(last(&d, 60_000).iter().map(|s| s.at_ms).collect::<Vec<_>>(), [21 * DAY_MS + 5]);
         prune(&d, 21 * DAY_MS);
         assert_eq!(read(&d, 0, 22 * DAY_MS).len(), 2);
         std::fs::remove_dir_all(&d).unwrap();
