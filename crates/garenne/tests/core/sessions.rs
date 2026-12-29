@@ -37,7 +37,7 @@ fn core_starts_lists_and_stops_sessions() {
         std::fs::read_dir(Path::new(g).parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
     placed.sort();
     let want: &[&str] = if cfg!(target_os = "macos") {
-        &["codex", "garenne", "garenne-headless.cjs", "open", "osascript"]
+        &["codex", "garenne", "garenne-headless.cjs", "open", "osascript", "xcodebuild", "xcrun"]
     } else {
         &["codex", "garenne"]
     };

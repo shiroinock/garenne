@@ -181,3 +181,23 @@ fn the_screen_is_told_the_counts() {
     second.wait_with_output().unwrap();
     until(0, 0);
 }
+
+/// 軽い枠の中から重いものを流したら、重い枠を待つ。重い枠の中からなら、自分を待たない
+#[test]
+fn a_heavy_one_inside_a_light_one_waits_for_a_heavy_turn() {
+    let l = Launcher::new();
+    let mut first = queue_run(&l, None, &["--", "sleep", "601"]);
+    wait_queue(&l, &["sleep 601"], &[]);
+    let me = env!("CARGO_BIN_EXE_garenne");
+    let show = "echo $GARENNE_QUEUE_WEIGHT";
+    let inner = [me, "queue", "run", "--", "sh", "-c", show];
+    let light = queue_run(&l, None, &[&["--weight", "light", "--"][..], &inner].concat());
+    let asked = garenne::queue::command_line(&["sh", "-c", show].map(String::from));
+    // 同じプロセスが頼み直すので、軽い枠は返してから待つ
+    wait_queue(&l, &["sleep 601"], &[&asked]);
+    first.kill().unwrap();
+    first.wait().unwrap();
+    assert_eq!(text(&light.wait_with_output().unwrap()).0, "heavy\n");
+    let o = queue_run(&l, None, &[&["--"][..], &inner].concat()).wait_with_output().unwrap();
+    assert_eq!(text(&o).0, "heavy\n");
+}
