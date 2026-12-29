@@ -300,6 +300,10 @@ async fn task_act_as(
             who.said = crate::ask::check_note(said)?;
             act
         }
+        // 枠を見る前に断る(残った変更が無い、などの関係の無いわけを返さないように)
+        TaskAct::LeftRaise { ask, .. } if !ask.contains("/left-") => bail!(
+            "{ask} は、人に上げるものでない。上げられるのは、止まったワークフロー(flow-)と、片付けで消える変更(left-)。ほかは、リードか窓口が決めてよいか、もう人に出ている"
+        ),
         // どの質問への答えかが分からないと、人が見ていない変更まで捨てうる
         TaskAct::Discard => bail!(
             "捨ててよいかは人が決める。聞いていることを `garenne asks` で見て、その ID に `garenne answer <ID> discard --human \"<人に言われたこと>\"` で答える"

@@ -288,6 +288,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     // 選べないもの・要る文が無いもの・よそのセッションからの答えは断る
     let refused = |o: Output, why: &str| assert!(String::from_utf8_lossy(&o.stderr).contains(why), "{o:?}");
     refused(l.cli(&["answer", &pr_ask, "retry"]), "選べるのは replace・cancel");
+    refused(l.cli(&["task", "raise", &pr_ask, "x"]), "人に上げるものでない");
     refused(l.cli(&["answer", &pr_ask, "replace"]), "題を添える");
     refused(l.cli_as(Some(&lead), &["answer", &pr_ask, "cancel"]), "そのタスクのリードだけ");
     ok(&l.cli_as(Some(&desk), &["answer", &pr_ask, "replace", "やり直し"]));
