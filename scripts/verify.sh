@@ -13,7 +13,7 @@
 #                                       確かめる段で「通った」と答えるものに書き換える)
 #   scripts/verify.sh kanban <置き場>   task に加えて、看板の5列に出すもの(候補・TODO・済み・人への質問・2枚持つ担当・
 #                                       チケット無しのタスク)を作る
-#   scripts/verify.sh phone <置き場>    tailscaled の振りを立てる(スマホの口を、この Mac のブラウザと curl から試せるようにする)
+#   scripts/verify.sh phone <置き場>    tailscaled の振りを立てる(スマホの口を、この Mac の curl から試せるようにする)
 #   scripts/verify.sh stop <置き場>     置き場で立てた画面・本体・持ち手を止め、止まったことを確かめる
 set -euo pipefail
 

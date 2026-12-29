@@ -71,9 +71,9 @@ $GARENNE_BIN asks
 
 ### スマホの口
 
-`scripts/verify.sh phone "$G"` で、tailscaled の振りを立てる(置き場の本体は、人の tailscaled には聞かない)。この Mac のブラウザや curl が、`$G/peer` に書いた相手(`phone`・`mac`・`other`。無ければ `phone`)からのつなぎとして扱われる。
+`scripts/verify.sh phone "$G"` で、tailscaled の振りを立てる(置き場の本体は、人の tailscaled には聞かない)。この Mac の curl が、`$G/peer` に書いた相手(`phone`・`mac`・`other`。無ければ `phone`)からのつなぎとして扱われる。
 
-入れるのと番号を出すのは、画面用の口(`$G/screen.sock`)に1行ずつ頼む:`{"id":1,"op":"hello","revision":19}`・`{"id":2,"op":"phone_switch","on":true}`・`{"id":3,"op":"phone_pair"}`。答えの URL を開いて登録する。curl では、`x-garenne: 1` と `origin: <開く場所(最後の / は除く)>` を付けて、`/api/pair` に `{"code":"<番号>"}` を送る。
+入れるのと番号を出すのは、画面用の口(`$G/screen.sock`)に1行ずつ頼む:`{"id":1,"op":"hello","revision":20}`・`{"id":2,"op":"phone_switch","on":true}`・`{"id":3,"op":"phone_pair"}`。どの頼みにも `x-garenne: 1` を付ける(`Origin` は付けない)。`/api/pair` に `{"code":"<番号>"}` を送ると `token` が返るので、`authorization: Bearer <token>` を付けて `/api/state` などを見る。
 
 本物の tailscaled とスマホからのつなぎは、確かめられなかったとする。
 
