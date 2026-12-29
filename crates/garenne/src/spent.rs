@@ -108,7 +108,7 @@ pub fn read(out: &[u8], end: u64) -> Option<Spent> {
     let mut s = Spent::default();
     let (mut first, mut last) = (None, 0);
     let mut open: HashMap<String, (usize, u64, String, bool, bool)> = HashMap::new();
-    // コマンドは1つずつ動くとみなし、同じ番に頼んだものは、前のものが終わってから数える
+    // コマンドは1つずつ動くとみなし、同じ番に頼んだものは(ファイルを読むだけのものも)、前のコマンドが終わってから数える
     let (mut shell, mut order) = (0, 0);
     let mut seen: HashSet<u64> = HashSet::new();
     let mut busy: Vec<(u64, u64)> = Vec::new();
@@ -125,7 +125,7 @@ pub fn read(out: &[u8], end: u64) -> Option<Spent> {
                 order += 1;
                 open.insert(id.into(), (order, at, name.into(), again, i["same"].is_u64()));
             } else if let Some((_, asked, name, again, cmd)) = i["done"].as_str().and_then(|d| open.remove(d)) {
-                let from = if cmd { asked.max(shell) } else { asked };
+                let from = asked.max(shell);
                 shell = if cmd { at } else { shell };
                 let ms = at.saturating_sub(from);
                 *s.tools.entry(name).or_default() += ms;
@@ -139,7 +139,7 @@ pub fn read(out: &[u8], end: u64) -> Option<Spent> {
     let mut open: Vec<_> = open.into_values().collect();
     open.sort_unstable();
     for (_, asked, name, again, cmd) in open {
-        let from = if cmd { asked.max(shell) } else { asked };
+        let from = asked.max(shell);
         // 同じ番に頼んだ後ろのものは、始まっていない
         shell = if cmd { last } else { shell };
         let ms = last.saturating_sub(from);
@@ -201,6 +201,16 @@ mod tests {
         let end = millis(&at(59)).unwrap();
         let s = read(&[kept, hung].join(&b'\n'), end).unwrap();
         assert_eq!((s.tools["swift"], s.tools["cargo"], s.total_ms), (9000, 0, 59_000));
+        // コマンドと同じ番に頼んだものは、コマンドを待った時間を入れない
+        let mut both = using(0, &[("f", "swift build")]);
+        both["message"]["content"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "type": "tool_use", "id": "g", "name": "Read", "input": {} }));
+        let both: Vec<_> =
+            [both, done(30, "f"), done(31, "g")].iter().filter_map(|l| shrink(l.to_string().as_bytes())).collect();
+        let s = read(&both.join(&b'\n'), 0).unwrap();
+        assert_eq!((s.tools["swift"], s.tools["Read"], s.total_ms), (30_000, 1000, 31_000));
         // 途中で切れた行は残さず、時刻の無い行は受け取った時刻にする
         assert_eq!(shrink(br#"{"type":"user","message":"himi"#), None);
         let bare = shrink(br#"{"type":"user","message":{"content":[]}}"#).unwrap();
