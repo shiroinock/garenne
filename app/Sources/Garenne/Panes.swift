@@ -2011,17 +2011,16 @@ extension SelfTest {
             // 欄で Tab を押しても、文字は入らず、次の欄へ移る
             @MainActor func tab() {
                 // アプリが手前に無いことがあるので、keyWindow でなく見えている窓に、入力の列を通して送る
-                func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
-                guard let w = NSApp.windows.first(where: \.isVisible), let f = w.contentView.flatMap(field) else { return log("SELFTEST BAD no-field") }
-                w.makeFirstResponder(f)
+                guard let w = NSApp.windows.first(where: \.isVisible), AnswerState.shared.writing else { return log("SELFTEST BAD no-field") }
                 let before = w.firstResponder
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
                     if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                 context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48) { NSApp.postEvent(e, atStart: false) }
                 }
-                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) inside=\(SidebarState.shared.hasKeys) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
+                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
             }
-            tab()
+            AnswerState.shared.go(.note)
+            step(0.4) { tab() }
         }
         step(6.5) {
             guard let a = model.asks.first(where: \.onlyHuman) else { return log("SELFTEST done") }
