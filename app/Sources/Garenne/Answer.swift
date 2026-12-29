@@ -48,6 +48,8 @@ final class AnswerState: ObservableObject {
     @Published private(set) var isOpen = false
     /// 選んでいるもの(質問の ID か、ターミナルで待っているセッションの ID)
     @Published private(set) var picked: String?
+    /// 選んだときの、並びの中の番目(選んでいるものが一覧から消えても、そこから続けられるように)
+    private var place = 0
     /// 選んでいる質問の、最後に見えた中身(閉じたあとも、次へ進むまでは出しておく)
     @Published private(set) var shown: Ask?
     @Published private(set) var skipped: Set<String> = []
@@ -115,6 +117,7 @@ final class AnswerState: ObservableObject {
         flush()
         (isOpen, talking, typing) = (false, false, false)
         ViewerLog.write("close", to: "answer.jsonl", began: opened, ["left": mine.count])
+        InboxState.shared.look()
         TerminalStore.shared.giveBack()
         // ペインに出ていたターミナルは元のペインに戻り、このモードだけのものは外す(セッションは動き続ける)。消えていく動きの
         // あいだに中身が抜けないよう、終わってから外す
@@ -130,6 +133,7 @@ final class AnswerState: ObservableObject {
     // MARK: 選ぶ
 
     func pick(_ id: String?) {
+        if let at = order.firstIndex(where: { $0 == id }) { place = at }
         picked = id
         shown = model.asks.first { $0.id == id }
         if let id { skipped.remove(id) }
@@ -139,7 +143,10 @@ final class AnswerState: ObservableObject {
     func move(_ step: Int) {
         let all = order
         guard !all.isEmpty else { return }
-        guard let at = all.firstIndex(where: { $0 == picked }) else { return select(all[0]) }
+        guard let at = all.firstIndex(where: { $0 == picked }) else {
+            // 選んでいたものは、もう無い。次のものが、同じ番目に来ている
+            return select(all[min(max(step > 0 ? place : place - 1, 0), all.count - 1)])
+        }
         select(all[min(max(at + step, 0), all.count - 1)])
     }
 
@@ -154,7 +161,8 @@ final class AnswerState: ObservableObject {
     func next() {
         let ids = fresh.map(\.id) + model.waiting.map(\.id)
         let at = ids.firstIndex { $0 == picked }
-        let rest = at.map { Array(ids[($0 + 1)...] + ids[..<$0]) } ?? ids
+        let from = min(place, ids.count)
+        let rest = at.map { Array(ids[($0 + 1)...] + ids[..<$0]) } ?? Array(ids[from...] + ids[..<from])
         pick(rest.first)
     }
 
@@ -698,6 +706,11 @@ private struct AnswerKeys: NSViewRepresentable {
         private func handle(_ event: NSEvent) -> Bool {
             guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
             let state = AnswerState.shared
+            // 狭い窓でターミナルだけが見えているあいだは、見えない質問を動かさない
+            if state.narrow, state.talking {
+                if event.keyCode == 53 { state.toQuestion() }
+                return true
+            }
             switch event.keyCode {
             case 53: state.close()
             case 125: state.move(1)

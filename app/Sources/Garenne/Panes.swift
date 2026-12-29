@@ -317,7 +317,7 @@ final class Workspace: ObservableObject {
             switch state {
             case .running:
                 SessionsModel.shared.error = nil
-                open(.shell(key))
+                open(.shell(key), later: true)
                 detached.removeAll { $0 == key }
             case .ended:
                 stopDetached(key)
@@ -890,8 +890,10 @@ struct TerminalHost: NSViewRepresentable {
         // 載せ替え(show → adopt)の中でも受け手を取るかを確かめるので、手前かどうかを先に入れる
         c.wantsFocus = wantsFocus
         c.focusMoves = focusMoves
+        // 重ねた画面が消えていくあいだの描き直しでは、ターミナルにもキーにも触らない
+        if front, !AnswerState.shared.isOpen { return }
         // 閉じていく途中で開き直すと、同じ器が使い回されることがある
-        c.front = front && AnswerState.shared.isOpen
+        c.front = front
         c.show(TerminalStore.shared.view(for: pane), pane: pane.id)
         c.focusIfAsked()
     }
