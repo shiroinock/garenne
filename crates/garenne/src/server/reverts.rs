@@ -23,11 +23,20 @@ pub(super) async fn watch(core: Arc<Core>, every: Duration) {
     }
 }
 
-/// 済みにした根拠の PR
+/// 済みにした根拠の PR。続きが無くなって済みに戻ったものは、前に済んだときの根拠
 fn grounds(t: &Ticket) -> Vec<&str> {
-    let last = t.moves.last().filter(|_| t.state == State::Done);
+    let of = |m: &'_ crate::ticket::Move| !m.merged.is_empty() || m.by_pr.is_some();
+    let last = t.moves.iter().rfind(|m| of(m)).filter(|_| t.state == State::Done);
     last.map(|m| m.merged.iter().chain(m.by_pr.as_ref().map(|p| &p.url)).map(String::as_str).collect())
         .unwrap_or_default()
+}
+
+/// 取り消し `r` が、済みのチケット `t` の根拠を崩すなら、その PR。取り消したあとに出し直して済ませたものは、崩さない
+fn undoes<'a>(r: &crate::github::Revert, t: &'a Ticket) -> Option<&'a str> {
+    let all = grounds(t);
+    let at = all.iter().position(|u| r.undone.iter().any(|x| x.eq_ignore_ascii_case(u)))?;
+    let done = t.moves.last().map_or(0, |m| m.at_ms);
+    (at + 1 == all.len() || r.at_ms >= done).then_some(all[at])
 }
 
 async fn look(core: &Arc<Core>) -> Result<()> {
@@ -44,9 +53,12 @@ async fn look(core: &Arc<Core>) -> Result<()> {
     // 伝える相手がいなければ、いるようになってから見る
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return Ok(()) };
     let file = core.data_dir.join("reverts-told.json");
-    // 読めなければ、知らせていないとみなす(知らせ損ねるより、もう1度知らせるほうがよい)
-    let mut told: BTreeSet<String> =
-        std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    // 知らせてから書くので、あいだで落ちると、もう1度知らせる(知らせ損ねるより、よい)
+    let mut told: BTreeSet<String> = match std::fs::read(&file) {
+        Ok(b) => serde_json::from_slice(&b).with_context(|| format!("{} が壊れている", file.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+        Err(e) => return Err(e).with_context(|| format!("{} を読めない", file.display())),
+    };
     for repo in repos {
         let dir = PathBuf::from(&repo);
         let reverts = match tokio::task::spawn_blocking(move || crate::github::reverts(&dir)).await? {
@@ -58,14 +70,14 @@ async fn look(core: &Arc<Core>) -> Result<()> {
         };
         for r in reverts {
             for t in done.iter().filter(|t| t.repo == repo) {
-                let Some(pr) = grounds(t).into_iter().find(|u| r.undone.iter().any(|x| x == u)) else { continue };
+                let Some(pr) = undoes(&r, t) else { continue };
                 let key = format!("{} {}", r.url, t.id);
                 if told.contains(&key) {
                     continue;
                 }
                 let body = format!(
                     "済みのチケット {}「{}」の PR {pr} が、{} で取り消された。チケットは済みのまま。やり直すなら、人に聞いてから \
-                     `garenne ticket pick {} --human \"<言われたこと>\"` で未着手に戻す。",
+                     `garenne ticket pick {} --human \"<言われたこと>\"` で、済みにする前に戻す。",
                     t.id, t.title, r.url, t.id
                 );
                 core_notify_as(core, crate::TASK_SENDER, desk.clone(), crate::proto::Kind::Report, body, None).await?;
@@ -80,4 +92,30 @@ async fn look(core: &Arc<Core>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_revert_counts_only_while_nothing_replaced_it() {
+        let ticket = |moves: serde_json::Value| -> Ticket {
+            let v = serde_json::json!({ "id": "tk-1", "title": "x", "repo": "/r", "state": "done", "moves": moves });
+            serde_json::from_value(v).unwrap()
+        };
+        let url = |n: u32| format!("https://github.com/Me/Proj/pull/{n}");
+        let revert = |n: u32, at_ms| crate::github::Revert { url: url(90), undone: vec![url(n).to_lowercase()], at_ms };
+        let t = ticket(serde_json::json!([
+            { "to": "done", "merged": [url(1), url(3)], "at_ms": 100 },
+            { "to": "assigned", "at_ms": 110 },
+            // 足した予定を取りやめて、済みに戻った
+            { "to": "done", "at_ms": 120 }
+        ]));
+        assert_eq!(undoes(&revert(3, 50), &t), Some(url(3).as_str()));
+        // 1 を取り消したあと、3 で出し直して済ませた
+        assert_eq!(undoes(&revert(1, 50), &t), None);
+        assert_eq!(undoes(&revert(1, 200), &t), Some(url(1).as_str()));
+        assert_eq!(undoes(&revert(2, 200), &t), None);
+    }
 }

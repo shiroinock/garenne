@@ -122,6 +122,8 @@ pub struct Revert {
     pub url: String,
     /// 取り消した PR の URL
     pub undone: Vec<String>,
+    /// マージされた時刻(ミリ秒)
+    pub at_ms: u64,
 }
 
 /// 近ごろマージされた、取り消しの PR。GitHub の「Revert」で作ったもの(ブランチの名前か本文に、元の番号が入る)だけが分かる
@@ -133,18 +135,21 @@ pub fn reverts(dir: &Path) -> Result<Vec<Revert>> {
         #[serde(default)]
         body: String,
         head_ref_name: String,
+        at: u64,
     }
     let at = origin(dir)?;
     let repo = at.to_string();
-    let args = ["pr", "list", "-R", &repo, "--state", "merged", "--search", "revert sort:updated-desc"];
-    let args = [&args[..], &["--limit", "30", "--json", "url,body,headRefName"]].concat();
+    let args = ["pr", "list", "-R", &repo, "--state", "merged", "--search", "revert in:title sort:updated-desc"];
+    let args = [&args[..], &["--limit", "100", "--json", "url,body,headRefName,mergedAt"]].concat();
+    let args = [&args[..], &["--jq", "[.[] | {url, body, headRefName, at: (.mergedAt | fromdateiso8601)}]"]].concat();
     let all: Vec<Pr> = serde_json::from_str(&gh(dir, &args)?).context("gh の PR の一覧が読めない")?;
-    let link = |n: u64| format!("https://{}/{}/{}/pull/{n}", at.host, at.owner, at.repo);
-    Ok(all
-        .into_iter()
-        .map(|p| Revert { undone: undone(&at, &p.head_ref_name, &p.body).into_iter().map(link).collect(), url: p.url })
-        .filter(|r| !r.undone.is_empty())
-        .collect())
+    // origin の書き方(大文字と小文字・前の名前)でなく、GitHub の返した URL に合わせる
+    let made = |p: Pr| {
+        let base = p.url.rsplit_once('/')?.0;
+        let undone = undone(&at, &p.head_ref_name, &p.body).into_iter().map(|n| format!("{base}/{n}")).collect();
+        Some(Revert { undone, at_ms: p.at * 1000, url: p.url })
+    };
+    Ok(all.into_iter().filter_map(made).filter(|r| !r.undone.is_empty()).collect())
 }
 
 /// 取り消しの PR のブランチの名前(`revert-<番号>-…`)と、本文(`Reverts owner/repo#<番号>`)から、元の PR の番号を読む

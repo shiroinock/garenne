@@ -831,7 +831,7 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     assert_eq!((&last["by"], &last["merged"]), (&"garenne:task".into(), &serde_json::json!([url(1), url(3)])));
 
     // GitHub で取り消されたら、窓口に1回だけ知らせる。状態は変えない
-    let undo = serde_json::json!([{ "url": url(90), "body": "", "headRefName": "revert-3-x" }]);
+    let undo = serde_json::json!([{ "url": url(90), "body": "", "headRefName": "revert-3-x", "at": 1 }]);
     std::fs::write(dir.join("gh-prs/-R"), undo.to_string()).unwrap();
     // 一覧は、origin から決めた GitHub のリポジトリに聞く
     let origin = git_in(std::path::Path::new(repo), &["remote", "get-url", "origin"]);

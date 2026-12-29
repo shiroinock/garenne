@@ -19,6 +19,8 @@ pub(super) struct Names {
     roles: BTreeMap<String, Role>,
     /// タスクごとの、受けたことのあるチケット
     given: BTreeMap<String, BTreeSet<String>>,
+    /// リードが何かするまで進まない PR
+    stuck: BTreeSet<String>,
 }
 
 impl Names {
@@ -36,7 +38,8 @@ impl Names {
         .await?;
         let sessions = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let roles = sessions.all().filter_map(|r| Some((r.id.clone(), r.role.or(r.last_role)?))).collect();
-        Ok(Names { tasks, roles, given })
+        let stuck = core.stuck_prs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Ok(Names { tasks, roles, given, stuck })
     }
 
     pub(super) fn who(&self, by: Option<&str>) -> String {
@@ -161,7 +164,15 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
     });
     TicketView {
         sole,
-        merge_wait: crate::ticket::only_merges_left(&prs),
+        merge_wait: {
+            // 書いてない PR は、渡したあとに足したものだけを見る(済みの決め方と同じ)
+            let given =
+                t.moves.iter().find(|m| m.assignee.as_ref().is_some_and(|a| busy.is_some_and(|k| k.id == a.task)));
+            let since = given.map_or(0, |m| m.at_ms);
+            let own: Vec<_> = prs.iter().copied().filter(|p| p.ticket.is_some() || p.planned_ms >= since).collect();
+            let stuck = |p: &&crate::task::PlannedPr| p.url.as_ref().is_some_and(|u| names.stuck.contains(u));
+            crate::ticket::only_merges_left(&own) && !own.iter().any(stuck)
+        },
         prs: prs.into_iter().map(PrView::of).collect(),
         steps: busy.map(|k| steps(k.flows().filter(|f| mine(&f.ticket)))).unwrap_or_default(),
         moves: moves.collect(),

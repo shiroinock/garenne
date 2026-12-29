@@ -1185,7 +1185,7 @@ struct TicketView: Codable, Equatable, Sendable {
     var by: String
     var createdMs: UInt64
     var id: String
-    /// あとはマージを待つだけ:このチケットの PR を最後まで出してあり、CI かマージを待っている(版 22 から)
+    /// あとはマージを待つだけ:このチケットの PR を最後まで出してあり、CI かマージを待っている(CI が落ちた・下書き・ぶつかっているものは除く。版 22 から)
     var mergeWait: Bool?
     /// 今の状態になった時刻
     var movedMs: UInt64

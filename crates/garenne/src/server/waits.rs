@@ -312,6 +312,18 @@ async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
         if let Err(e) = look_prs(&core, every * 3, &prs, &mut ends).await {
             eprintln!("garenne: 開いている PR を見られない: {e:#}");
         }
+        let stuck = prs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, p)| matches!(p.2, Pr::Stuck | Pr::Behind))
+            .map(|(u, _)| u.clone())
+            .collect();
+        let was = std::mem::replace(&mut *core.stuck_prs.lock().unwrap_or_else(|e| e.into_inner()), stuck);
+        // 看板の「マージ待ち」が変わる
+        if was != *core.stuck_prs.lock().unwrap_or_else(|e| e.into_inner()) {
+            core.touch();
+        }
         if let Err(e) = tell_ends(&core, &ends, &mut told).await {
             eprintln!("garenne: CI が終わったことを、リードに知らせられない: {e:#}");
         }

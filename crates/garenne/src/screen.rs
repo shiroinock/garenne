@@ -242,7 +242,7 @@ pub struct TicketView {
     /// 書いてないものも、このチケットのものと言える
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sole: bool,
-    /// あとはマージを待つだけ:このチケットの PR を最後まで出してあり、CI かマージを待っている(版 22 から)
+    /// あとはマージを待つだけ:このチケットの PR を最後まで出してあり、CI かマージを待っている(CI が落ちた・下書き・ぶつかっているものは除く。版 22 から)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merge_wait: bool,
     /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
