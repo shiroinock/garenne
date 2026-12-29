@@ -230,9 +230,10 @@ final class Notifier: NSObject, ObservableObject {
         }
     }
 
-    /// もう待っていない。質問の ID は使い回されないので、知らせた印を残す(本体が立て直ったときに、もう一度鳴らさないように)
+    /// もう待っていない。返事が付いて同じ質問がまた出ることがあるので、知らせた印を外す。本体とつながっていないあいだは、読めないだけ
+    /// なので残す(立て直ったときに、もう一度鳴らさないように)
     private func ended(_ k: String, _ i: Item) {
-        if i.session != nil { told.remove(k) }
+        if i.session != nil || SessionsModel.shared.linked { told.remove(k) }
         center?.removeDeliveredNotifications(withIdentifiers: [k])
         guard let at = sent.removeValue(forKey: k) else { return }
         ViewerLog.write("ended", to: "notify.jsonl", began: at, ["key": k])
