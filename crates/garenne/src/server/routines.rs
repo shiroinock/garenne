@@ -166,7 +166,7 @@ async fn pick_spare(core: &Arc<Core>, name: &str, s: &Spare) -> (std::result::Re
         None => looks.iter().map(Look::text).collect::<Vec<_>>().join("。"),
         Some(room) => {
             let why = format!("新しいリードを始める余裕が無い({})", room.why());
-            let ev = crate::room::Event::Passed { ticket: None, routine: Some(name.into()) };
+            let ev = crate::room::Event::Passed { ticket: None, routine: Some(name.into()), taken: false };
             keep_look(core, ev, room).await;
             why
         }

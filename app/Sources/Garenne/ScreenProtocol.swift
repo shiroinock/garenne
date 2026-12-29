@@ -290,7 +290,7 @@ struct PhoneDevice: Codable, Equatable, Sendable {
 struct PhonePairing: Codable, Equatable, Sendable {
     var code: String
     var expiresMs: UInt64
-    /// QR にする URL(番号は `#` の後ろに付けるので、読み込むだけでは送られない)
+    /// QR にする中身。スマホのアプリが読む(`garenne://pair?at=<待ち受けているアドレス:ポート>&code=<番号>`)
     var url: String
 
     enum CodingKeys: String, CodingKey {
