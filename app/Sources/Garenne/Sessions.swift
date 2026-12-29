@@ -168,7 +168,9 @@ final class SessionsModel: ObservableObject {
     private func received(_ snap: Snapshot) {
         all = snap.sessions
         asks = snap.asks
+        let back = !linked
         linked = true
+        if back { remindUnsent() }
         tasks = snap.tasks
         queue = snap.queue
         if let u = snap.usage, u != usage { usage = u }
@@ -213,6 +215,7 @@ final class SessionsModel: ObservableObject {
             }
         } else {
             error = nil
+            if linked { remindUnsent() }
             fallback?.invalidate()
             fallback = nil
             // 最初の一覧は、つながったと決まる前に届くことがあるので、ここでも読む
@@ -356,6 +359,11 @@ final class SessionsModel: ObservableObject {
     private(set) var unanswered: [String: String] = [:]
     /// 答えが通っていないので、終わるのを一度やめたもの
     var quitStopped: Set<String> = []
+
+    /// つながり直したとき:切れているあいだに送れなかった答えがあれば、そう伝える(つながりの断りは、つながると消えるので)
+    private func remindUnsent() {
+        if asks.contains(where: { unanswered[$0.id] == AnswerText.unsent }) { error = AnswerText.unsent }
+    }
 
     /// 送る前に、送れないと分かった
     func noteUnanswered(_ id: String, _ why: String) {
