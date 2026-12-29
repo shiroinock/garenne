@@ -19,12 +19,21 @@ pub enum Why {
     Fit { profile: String },
     /// プロファイルが無いので、決まったものにした
     NoProfile,
-    /// この版の知らないわけ(新しい版が書いた)
+    /// 分からない(前の版の CLI が頼んだか、新しい版が書いた、この版の知らないわけ)
     #[serde(other)]
     Other,
 }
 
 impl Why {
+    /// 頼んだ側が指したか(分からなければ None)から
+    pub fn of(named: Option<bool>) -> Why {
+        match named {
+            Some(true) => Why::Named,
+            Some(false) => Why::Default,
+            None => Why::Other,
+        }
+    }
+
     pub fn text(&self) -> String {
         match self {
             Why::Named => "名指し".into(),
@@ -59,10 +68,12 @@ impl Pick {
     }
 }
 
-/// エージェントの段を、だれが進めたか
+/// 段を、だれが進めたか(レビューと動かして確かめる段は、流したエージェント。答えを読めなくても残るように、始めるときに書く)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Made {
-    pub session: String,
+    /// 一覧に出るセッション(レビューと動かして確かめる段には無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     pub agent: Agent,
     /// 立てたときに選んだもの(記録の無いセッションなら無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +89,11 @@ impl Made {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_older_cli_does_not_say_is_not_guessed() {
+        assert_eq!([Some(true), Some(false), None].map(Why::of), [Why::Named, Why::Default, Why::Other]);
+    }
 
     #[test]
     fn what_a_newer_version_writes_can_still_be_read() {

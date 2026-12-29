@@ -37,7 +37,7 @@ impl Drop for Place {
 
 /// `agent` に見せるときの、モデルと頑張り。プロファイルのレビューの役から、近い重さのものを探す。無ければ CLI の既定
 fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], agent: Option<Agent>) -> Reviewer {
-    let why = if agent.is_some() { Why::Named } else { Why::Default };
+    let why = Why::of(Some(agent.is_some()));
     let agent = agent.unwrap_or(Agent::Codex);
     let first = review::reviewer(profile, tier, allowed, None);
     let found = if first.agent == agent {

@@ -50,7 +50,7 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
             model,
             effort,
             tier: None,
-            why: Some(if named { crate::pick::Why::Named } else { crate::pick::Why::Default }),
+            why: Some(crate::pick::Why::of(named)),
             prompt: Some(prompt),
             cwd: rec.worktree.clone(),
             env,

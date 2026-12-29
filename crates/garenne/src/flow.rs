@@ -357,7 +357,7 @@ pub struct StepRun {
     /// 待ったもの(古い順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits: Vec<Wait>,
-    /// エージェントの段を進めたセッションと、選んだもの
+    /// 段を進めたものと、選んだわけ
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::pick::Made>,
 }
@@ -436,7 +436,7 @@ pub enum FlowEvent {
         skip: Option<SkipReason>,
         next: Next,
     },
-    /// エージェントの段を、だれが進めたか(段を終える前に書く)
+    /// 段を、だれが進めたか(エージェントの段は終える前に、レビューと動かして確かめる段は始めるときに書く)
     Made {
         n: u32,
         made: crate::pick::Made,

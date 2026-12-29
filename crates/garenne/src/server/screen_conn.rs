@@ -166,7 +166,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     model,
                     effort,
                     tier: None,
-                    why: None,
+                    why: Some(crate::pick::Why::Named),
                     prompt,
                     cwd,
                     env,

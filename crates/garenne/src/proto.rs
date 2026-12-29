@@ -260,7 +260,7 @@ pub enum Op {
         model: Option<String>,
         #[serde(default)]
         effort: Option<String>,
-        /// 重さで選んだなら、その重さと、選んだわけ(無ければ名指し)
+        /// 重さで選んだなら、その重さと、選んだわけ(前の版の CLI からの頼みでは、無いので分からない)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tier: Option<crate::workflow::Tier>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,9 +296,9 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         agent: crate::session::Agent,
-        /// エージェントかモデルを、頼んだ側が指したか(記録に残すわけ)
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        named: bool,
+        /// エージェントかモデルを、頼んだ側が指したか(記録に残すわけ)。前の版の CLI からの頼みでは、分からない
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

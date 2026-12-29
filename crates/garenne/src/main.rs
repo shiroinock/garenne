@@ -1051,7 +1051,7 @@ fn start_by_name(words: &[String], model: Option<String>, effort: Option<String>
     let (name, prompt) = words.split_first().context("エージェント(claude・codex)か、--tier を書く")?;
     let agent = garenne::session::Agent::from_str(name, false)
         .map_err(|_| anyhow::anyhow!("知らないエージェント {name:?}(claude・codex。段階で選ぶなら --tier)"))?;
-    Ok(Starting { agent, model, effort, tier: None, why: None, prompt: joined(prompt) })
+    Ok(Starting { agent, model, effort, tier: None, why: Some(garenne::pick::Why::Named), prompt: joined(prompt) })
 }
 
 /// 重さの段階と役から、プロファイルで引いて立てる。引くのは、頼んだ人の設定から
@@ -1876,7 +1876,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             let env =
                 std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
             let (cols, rows) = garenne_pty::client::terminal_size();
-            let named = agent.is_some() || model.is_some();
+            let named = Some(agent.is_some() || model.is_some());
             let agent = agent.unwrap_or(garenne::session::Agent::Claude);
             let op =
                 Op::TaskNew { title, body, cwd, base, name, agent, named, model, effort, env, cols, rows, said: human };
