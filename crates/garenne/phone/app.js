@@ -34,8 +34,8 @@ async function ask(path, body, seconds = 10) {
 
 function showPair() {
   // 登録が済んだら、変わっていなくても一覧を出し直す
-  stamp = ''
-  $('home').hidden = true
+  stamp = boardStamp = ''
+  $('home').hidden = $('board').hidden = $('tabs').hidden = true
   $('pair').hidden = false
   $('pair-hint').hidden = isHome()
 }
@@ -426,8 +426,118 @@ function show(s) {
   const desk = s.desk ? `窓口:${AGENT[s.desk.state] ?? s.desk.state}` : '窓口はいない'
   $('leads').replaceChildren(
     el('h2', { textContent: `リードの様子(${s.leads.length} 人)` }), el('p', { className: 'quiet', textContent: desk }), ...s.leads.map(lead))
-  $('home').hidden = false
+  badge('n-asks', left)
+  badge('n-candidates', s.candidates ?? 0)
+  turn()
 }
+
+// ---- 看板
+
+const LANES = [
+  ['candidate', '候補(選ぶまで始まらない)'], ['todo', '着手してよい'], ['assigned', '作業中'], ['done', '済み'], ['cancelled', '取りやめ'],
+]
+/** 広げている札と列(取り直しても閉じないように) */
+const unfolded = new Set(['lane-candidate', 'lane-todo', 'lane-assigned'])
+/** 着手の印を送っているもの・断られたわけ */
+const picking = new Map()
+/** 選ぼうとしたものの題(看板から消えたあとも言えるように) */
+const titles = new Map()
+
+function fold(key, props, ...kids) {
+  const d = el('details', { ...props, open: unfolded.has(key) }, ...kids)
+  d.addEventListener('toggle', () => (d.open ? unfolded.add(key) : unfolded.delete(key)))
+  return d
+}
+
+function ticket(t) {
+  const meta = [t.priority === 'high' ? el('span', { className: 'high', textContent: '優先度 高' }) : t.priority === 'low' ? '優先度 低' : null, t.repo, t.by && `書いた:${t.by}`]
+    .filter(Boolean).flatMap((x, i) => (i ? [' · ', x] : [x]))
+  const head = el('summary', {}, t.title, meta.length ? el('p', { className: 'meta' }, ...meta) : null,
+    t.step ? el('p', { className: 'meta', textContent: `いま:${t.step}` }) : null,
+    t.waiting.length ? el('p', { className: 'meta', textContent: `先に済ませるもの:${t.waiting.join('、')}` }) : null,
+    t.steps.length ? el('div', { className: 'steps', ariaHidden: 'true' }, ...t.steps.map((s) => el('i', { className: s }))) : null)
+  const kids = [t.body ? background(t.body, []) : el('p', { className: 'quiet', textContent: '説明は無い' })]
+  // 押し間違えないように、広げたところにだけ置く
+  if (t.state === 'candidate') {
+    const p = picking.get(t.id)
+    const button = el('button', { type: 'button', className: 'pickable', disabled: p === true, textContent: p === true ? '送っている…' : '着手してよい' })
+    button.addEventListener('click', () => pick(t.id))
+    if (typeof p === 'string') kids.push(el('p', { className: 'error', role: 'alert', textContent: p }))
+    kids.push(button)
+  }
+  return fold(t.id, { className: 'ticket' }, head, ...kids)
+}
+
+let boardState = null
+
+async function pick(id) {
+  if (picking.get(id) === true) return
+  picking.set(id, true)
+  titles.set(id, boardState.tickets.find((t) => t.id === id)?.title)
+  drawBoard()
+  try {
+    await ask('/api/pick', { ticket: id }, 120)
+    picking.delete(id)
+    // 次に取り直すまで、もう一度押せないように
+    const t = boardState.tickets.find((t) => t.id === id)
+    // 返事を待つあいだに、もう先へ進んで見えていれば、戻さない
+    if (t?.state === 'candidate') t.state = 'todo'
+  } catch (e) {
+    picking.set(id, e.status ? e.message : 'Mac につながらなかった。看板が新しくなってもまだ候補なら、もう一度押す')
+  }
+  boardStamp = ''
+  boardTurn++
+  drawBoard()
+  refresh()
+}
+
+function drawBoard() {
+  if (!boardState) return
+  const all = [...boardState.tickets, ...boardState.loose]
+  const n = all.filter((t) => t.state === 'candidate').length
+  $('board-title').textContent = n ? `選ぶのを待つ候補 ${n} 件` : '選ぶのを待つ候補は無い'
+  // 選べなかったのに候補でなくなったものは、選べたのと見分けが付かないので、人が閉じるまで、わけと今の様子を上に出す
+  const failed = [...picking].filter(([id, p]) => typeof p === 'string' && all.find((t) => t.id === id)?.state !== 'candidate')
+  const notes = failed.map(([id, why]) => {
+    const t = all.find((t) => t.id === id)
+    const now = LANES.find(([state]) => state === t?.state)?.[1]
+    const close = el('button', { type: 'button', className: 'send', textContent: '閉じる' })
+    close.addEventListener('click', () => { picking.delete(id); drawBoard() })
+    return el('article', { className: 'ask' }, el('h3', { textContent: titles.get(id) ?? 'チケット' }), el('p', { className: 'error', textContent: why }),
+      el('p', { textContent: now ? `いまは「${now}」にある` : 'いまは看板に無い' }), close)
+  })
+  $('lanes').replaceChildren(...notes, ...LANES.flatMap(([state, name]) => {
+    const mine = all.filter((t) => t.state === state)
+    return mine.length ? [fold(`lane-${state}`, { className: 'lane' }, el('summary', { textContent: `${name} ${mine.length}` }), ...mine.map(ticket))] : []
+  }))
+}
+
+// ---- 切り替え
+
+let tab = sessionStorage.getItem('tab') === 'board' ? 'board' : 'home'
+
+function badge(id, n) {
+  $(id).textContent = n
+  $(id).hidden = !n
+}
+
+function turn(to = tab) {
+  if (to !== tab) scrollTo(0, 0)
+  tab = to
+  sessionStorage.setItem('tab', tab)
+  for (const t of ['home', 'board']) {
+    $(t).hidden = t !== tab
+    if (t === tab) $(`tab-${t}`).setAttribute('aria-current', 'page')
+    else $(`tab-${t}`).removeAttribute('aria-current')
+  }
+  $('tabs').hidden = false
+}
+
+for (const t of ['home', 'board']) $(`tab-${t}`).addEventListener('click', () => { turn(t); refresh() })
+
+let boardStamp = ''
+/** 看板を変えた回数(変える前に頼んだ古い看板で、変えたあとのものを上書きしないように) */
+let boardTurn = 0
 
 let stamp = ''
 let busy = false
@@ -443,6 +553,18 @@ async function refresh() {
       if ($('pair').hidden) {
         show(got.state)
         stamp = got.stamp
+      }
+    }
+    if (tab === 'board' && $('pair').hidden) {
+      const turned = boardTurn
+      const b = await ask(`/api/board${boardStamp && `?since=${boardStamp}`}`)
+      if (b.status !== 204) {
+        const got = await b.json()
+        if (turned === boardTurn) {
+          boardState = got.state
+          boardStamp = got.stamp
+          drawBoard()
+        }
       }
     }
     $('link').hidden = true

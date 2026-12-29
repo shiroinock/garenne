@@ -358,6 +358,8 @@ async fn route(core: &Arc<Core>, node: &Node, host: &str, req: hyper::Request<In
     };
     match (get, path.as_str()) {
         (true, "/api/state") => state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
+        (true, "/api/board") => board_for_phone(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
+        (false, "/api/pick") => pick_from_phone(core, device, &token, node, busy, req).await,
         (true, p) if p.starts_with("/api/image/") => image(core, p["/api/image/".len()..].to_string()).await,
         (false, "/api/answer") => answer_from_phone(core, device, &token, node, busy, req).await,
         _ => refuse(StatusCode::NOT_FOUND, "無い"),
@@ -371,9 +373,11 @@ fn failed(e: &anyhow::Error) -> Res {
 
 async fn registered(core: &Arc<Core>, token: &str, node: &Node) -> Result<Device, Box<Res>> {
     let (token, id) = (token.to_string(), node.id.clone());
-    match with_phone(core, move |p| Ok(p.device(&token, &id))).await {
-        Ok(Some(d)) => Ok(d),
-        Ok(None) => Err(Box::new(refuse(StatusCode::UNAUTHORIZED, "この端末は、まだ登録していない"))),
+    match with_phone(core, move |p| Ok((p.on(), p.device(&token, &id)))).await {
+        // 登録が無いのとは分ける(401 を受けた画面は、トークンを捨てるので)
+        Ok((false, _)) => Err(Box::new(refuse(StatusCode::SERVICE_UNAVAILABLE, "スマホの口が切れている"))),
+        Ok((true, Some(d))) => Ok(d),
+        Ok((true, None)) => Err(Box::new(refuse(StatusCode::UNAUTHORIZED, "この端末は、まだ登録していない"))),
         Err(e) => Err(Box::new(failed(&e))),
     }
 }
@@ -462,6 +466,126 @@ async fn answer_from_phone(
     }
 }
 
+#[derive(Deserialize)]
+struct PickReq {
+    ticket: String,
+}
+
+/// 候補を「着手してよい」にする。候補のほか(済みを戻す、など)は、スマホからはしない
+async fn pick_from_phone(
+    core: &Arc<Core>,
+    device: Device,
+    token: &str,
+    node: &Node,
+    busy: Busy,
+    req: hyper::Request<Incoming>,
+) -> Res {
+    let PickReq { ticket } = match read(req).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    let (core, token, node) = (core.clone(), token.to_string(), node.clone());
+    let done = tokio::spawn(async move {
+        let _busy = busy;
+        let _one = core.giving.lock().await;
+        // 鍵を待つあいだに、取り消されたか、切られたかもしれない
+        if let Err(r) = registered(&core, &token, &node).await {
+            return Ok(Some(*r));
+        }
+        let seen = Some(crate::ticket::State::Candidate);
+        let act = crate::ticket::TicketAct::Pick { id: ticket.clone(), said: None, seen };
+        let r = ticket_change(&core, act, None, true).await?;
+        if !r.ok {
+            bail!("{}", r.error.unwrap_or_default());
+        }
+        let id = device.id.clone();
+        if let Err(e) = with_phone(&core, move |p| p.picked(&id, &ticket)).await {
+            eprintln!("garenne: {} から着手の印を付けたことを書けない: {e:#}", device.name);
+        }
+        Ok(None)
+    });
+    match done.await {
+        Ok(Ok(Some(refused))) => refused,
+        Ok(Ok(None)) => json(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(Err(e)) => refuse(StatusCode::CONFLICT, &format!("{e:#}")),
+        Err(e) => failed(&e.into()),
+    }
+}
+
+/// スマホに見せる看板。セッションとタスクの ID は出さない
+#[derive(Serialize)]
+struct BoardShown {
+    tickets: Vec<TicketShown>,
+    /// チケット無しで始めた、開いているタスク
+    loose: Vec<TicketShown>,
+}
+
+#[derive(Serialize)]
+struct TicketShown {
+    id: String,
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    /// リポジトリのフォルダの名前
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<crate::ticket::Priority>,
+    state: crate::ticket::State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
+    /// 先に済ませるもの
+    waiting: Vec<String>,
+    steps: Vec<StepState>,
+    /// 今の工程の名前
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<String>,
+    moved_ms: u64,
+}
+
+async fn board_for_phone(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
+    use crate::screen::StepView;
+    let b = board(core).await?;
+    let now = |s: &[StepView]| s.iter().find(|s| s.state == StepState::Current).map(|s| s.name.clone());
+    let states = |s: &[StepView]| s.iter().map(|s| s.state).collect::<Vec<_>>();
+    let tickets = b.tickets.into_iter().map(|t| TicketShown {
+        repo: Path::new(&t.repo).file_name().map(|n| n.to_string_lossy().into_owned()),
+        step: now(&t.steps),
+        steps: states(&t.steps),
+        id: t.id,
+        title: t.title,
+        body: t.body,
+        priority: Some(t.priority),
+        state: t.state,
+        by: Some(t.by),
+        waiting: t.waiting,
+        moved_ms: t.moved_ms,
+    });
+    let loose = b.loose.into_iter().filter(|t| !t.closed).map(|t| TicketShown {
+        step: now(&t.steps),
+        steps: states(&t.steps),
+        id: t.id,
+        title: t.title,
+        body: None,
+        repo: None,
+        priority: None,
+        state: crate::ticket::State::Assigned,
+        by: None,
+        waiting: Vec::new(),
+        moved_ms: t.moved_ms,
+    });
+    stamped(&BoardShown { tickets: tickets.collect(), loose: loose.collect() }, query)
+}
+
+/// 前に渡した印(`since`)と同じなら、中身を返さない
+fn stamped(shown: &impl Serialize, query: Option<&str>) -> Result<Res> {
+    let stamp = format!("{:08x}", crate::screen::stamp(shown));
+    if query == Some(&format!("since={stamp}")) {
+        return Ok(body(StatusCode::NO_CONTENT, "application/json", Bytes::new()));
+    }
+    Ok(json(StatusCode::OK, &serde_json::json!({ "stamp": stamp, "state": shown })))
+}
+
 /// スマホに見せる一覧。セッションの ID は、役と仕事の題に直す
 #[derive(Serialize)]
 struct Shown {
@@ -470,6 +594,9 @@ struct Shown {
     #[serde(skip_serializing_if = "Option::is_none")]
     desk: Option<AgentShown>,
     leads: Vec<LeadShown>,
+    /// 人が選ぶのを待っている候補の数(分からなければ無し)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    candidates: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -585,12 +712,9 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
         asks,
         desk: desk.map(|s| agent(Some(s))),
         leads: tasks.into_iter().filter(|t| !t.closed).map(|t| lead(t, &sessions)).collect(),
+        candidates: board_mark(core).await.ok().map(|m| m.candidates),
     };
-    let stamp = format!("{:08x}", crate::screen::stamp(&shown));
-    if query == Some(&format!("since={stamp}")) {
-        return Ok(body(StatusCode::NO_CONTENT, "application/json", Bytes::new()));
-    }
-    Ok(json(StatusCode::OK, &serde_json::json!({ "stamp": stamp, "state": shown })))
+    stamped(&shown, query)
 }
 
 const IMAGE_ENDS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];

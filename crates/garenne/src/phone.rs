@@ -96,6 +96,11 @@ enum Event {
         device: String,
         ask: String,
     },
+    /// 端末から、候補を着手してよいにした
+    Picked {
+        device: String,
+        ticket: String,
+    },
 }
 
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
@@ -174,7 +179,7 @@ impl Phone {
             Event::Off => self.on = false,
             Event::Paired { device } => self.devices.push((at_ms, device)),
             Event::Removed { id } => self.devices.retain(|(_, d)| d.id != id),
-            Event::Answered { .. } => {}
+            Event::Answered { .. } | Event::Picked { .. } => {}
         }
     }
 
@@ -267,7 +272,7 @@ impl Phone {
         Ok(token)
     }
 
-    /// トークンの端末。登録した端末 `node` からのものでなければ無し
+    /// トークンの端末。登録した端末 `node` からのものでなければ無し(口が入っているかは、別に見る)
     pub fn device(&mut self, token: &str, node: &str) -> Option<Device> {
         let h = hash(token);
         let d = self.devices.iter().map(|(_, d)| d).find(|d| d.hash == h && d.node == node)?.clone();
@@ -284,6 +289,10 @@ impl Phone {
 
     pub fn answered(&mut self, device: &str, ask: &str) -> Result<()> {
         self.record(Event::Answered { device: device.into(), ask: ask.into() })
+    }
+
+    pub fn picked(&mut self, device: &str, ticket: &str) -> Result<()> {
+        self.record(Event::Picked { device: device.into(), ticket: ticket.into() })
     }
 
     pub fn view(&self) -> PhoneView {

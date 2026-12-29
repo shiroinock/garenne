@@ -104,7 +104,7 @@ struct PhoneWindow: View {
                     Text(e).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             } footer: {
-                Text("Tailscale でつながった自分の端末のうち、ここで登録したものだけが開ける。できるのは、質問に答えることと、様子を見ること。")
+                Text("Tailscale でつながった自分の端末のうち、ここで登録したものだけが開ける。できるのは、質問に答えること、候補を着手してよいにすること、様子を見ること。")
             }
             if state.view?.url != nil {
                 Section("端末の登録") {
