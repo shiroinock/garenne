@@ -2,7 +2,7 @@ import AppKit
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-// スマホの口の窓(メニューの「セッション」→「スマホで見る…」):入れる・切る・端末を登録する・取り消す。できるのは画面からだけで、
+// スマホの口の窓(メニューの「セッション」→「スマホにつなぐ…」。アプリができるまで、メニューには出さない):入れる・切る・端末を登録する・取り消す。できるのは画面からだけで、
 // CLI には無い(スマホからの答えは人の答えになるので)。
 
 @MainActor
@@ -82,10 +82,20 @@ final class PhoneState: ObservableObject {
 
 /// メニューの項目
 struct PhoneMenuItem: View {
-    static let title = "スマホで見る…"
+    static let title = "スマホにつなぐ…"
+    /// メニューに出すか。スマホのアプリの最初の版ができたら、true にする
+    private static let ready = false
+    static var shown: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["GARENNE_SELFTEST"] == "phone" { return true }
+        #endif
+        return ready
+    }
     @Environment(\.openWindow) private var openWindow
 
-    var body: some View { Button(Self.title) { openWindow(id: PhoneState.window) } }
+    var body: some View {
+        if Self.shown { Button(Self.title) { openWindow(id: PhoneState.window) } }
+    }
 }
 
 struct PhoneWindow: View {
@@ -95,16 +105,16 @@ struct PhoneWindow: View {
     var body: some View {
         Form {
             Section {
-                Toggle("スマホから開けるようにする", isOn: Binding(get: { state.view?.on ?? false }, set: { state.turn($0) }))
+                Toggle("スマホのアプリからつなげるようにする", isOn: Binding(get: { state.view?.on ?? false }, set: { state.turn($0) }))
                     .disabled(state.view == nil || state.busy)
                 if let url = state.view?.url {
-                    LabeledContent("開く場所") { Text(url).textSelection(.enabled) }
+                    LabeledContent("待っている場所") { Text(url).textSelection(.enabled) }
                 }
-                if let e = state.error ?? state.unread ?? state.view?.error.map({ "まだ開けない:\($0)" }) {
+                if let e = state.error ?? state.unread ?? state.view?.error.map({ "まだつなげない:\($0)" }) {
                     Text(e).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 }
             } footer: {
-                Text("Tailscale でつながった自分の端末のうち、ここで登録したものだけが開ける。できるのは、質問に答えること、候補を着手してよいにすること、様子を見ること。")
+                Text("Tailscale でつながった自分の端末のうち、ここで登録したものだけがつなげる。できるのは、質問に答えること、候補を着手してよいにすること、様子を見ること。")
             }
             if state.view?.url != nil {
                 Section("端末の登録") {
@@ -136,7 +146,7 @@ struct PhoneWindow: View {
         .confirmationDialog("「\(removing?.name ?? "")」の登録を取り消す?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { d in
             Button("取り消す", role: .destructive) { state.remove(d) }
             Button("やめる", role: .cancel) {}
-        } message: { _ in Text("その端末からは、すぐに開けなくなる。使うには、もう一度登録する。") }
+        } message: { _ in Text("その端末からは、すぐにつなげなくなる。使うには、もう一度登録する。") }
     }
 
     private static func used(_ d: PhoneDevice) -> String {
@@ -160,7 +170,7 @@ private struct PairingCode: View {
             Text(pairing.code.prefix(4) + " " + pairing.code.suffix(4)).font(.title.monospaced()).textSelection(.enabled)
             Text("\(Text(Date(timeIntervalSince1970: Double(pairing.expiresMs) / 1000), style: .timer)) のあいだ、1回だけ使える")
                 .foregroundStyle(.secondary).monospacedDigit()
-            Text("スマホのカメラで読む。ホーム画面に置いて使うなら、置いたものを開いて、番号を打つ。")
+            Text("スマホのアプリで読む。")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
