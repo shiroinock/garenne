@@ -82,28 +82,24 @@ fn http(at: &str, method: &str, path: &str, head: &[(&str, &str)], body: &str) -
 
 struct Site {
     at: String,
-    origin: String,
 }
 
 impl Site {
     fn of(view: &Value) -> Self {
         let url = view["phone"]["url"].as_str().unwrap_or_else(|| panic!("待ち受けていない: {view}"));
-        let at = url.trim_start_matches("http://").trim_end_matches('/').to_string();
-        Site { origin: format!("http://{at}"), at }
+        Site { at: url.trim_start_matches("http://").trim_end_matches('/').to_string() }
     }
     fn get(&self, path: &str, token: &str) -> Got {
         http(&self.at, "GET", path, &[("x-garenne", "1"), ("authorization", &format!("Bearer {token}"))], "")
     }
     fn post(&self, path: &str, token: &str, body: Value) -> Got {
-        let head =
-            [("x-garenne", "1"), ("authorization", &format!("Bearer {token}")), ("origin", self.origin.as_str())];
+        let head = [("x-garenne", "1"), ("authorization", &format!("Bearer {token}"))];
         http(&self.at, "POST", path, &head, &body.to_string())
     }
     /// 登録して、トークンを返す
     fn pair(&self, s: &mut Screen) -> String {
         let r = self.post("/api/pair", "", json!({"code": code(s)}));
         assert_eq!(r.status, 200, "{}", r.head);
-        assert!(!r.head.contains("set-cookie"), "Cookie は、ほかのポートのサービスにも送られる");
         r.json()["token"].as_str().unwrap().to_string()
     }
 }
@@ -158,11 +154,10 @@ fn only_the_human_opens_the_door_on_the_mac() {
     assert_eq!(site.post("/api/pair", "", json!({"code": hidden})).status, 403, "しまった番号");
     let c = code(&mut s);
     t.is(node("mac", 7));
-    let head = [("x-garenne", "1"), ("origin", site.origin.as_str()), ("tailscale-user-login", "me@example.com")];
+    let head = [("x-garenne", "1"), ("tailscale-user-login", "me@example.com")];
     let r = http(&site.at, "POST", "/api/pair", &head, &json!({"code": c}).to_string());
     assert!(r.status == 403 && String::from_utf8_lossy(&r.body).contains("この Mac からは"), "{}", r.head);
-    let r = site.get("/", "");
-    assert_eq!(r.status, 403);
+    assert_eq!(site.get("/api/state", "").status, 403);
     // 断った相手には、頼まれなくてもつなぎを閉じる(場所をふさがせない)
     let mut kept = TcpStream::connect(&site.at).unwrap();
     kept.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -172,7 +167,7 @@ fn only_the_human_opens_the_door_on_the_mac() {
     let silent: Vec<_> = (0..40).map(|_| TcpStream::connect(&site.at).unwrap()).collect();
     std::thread::sleep(Duration::from_millis(500));
     t.is(node("iphone", 7));
-    assert_eq!(site.get("/", "").status, 200);
+    assert_eq!(site.get("/api/state", "").status, 401);
     drop(silent);
     std::thread::sleep(Duration::from_millis(500));
     // ほかの人の端末・共有された端末・タグの端末・tailnet の外も
@@ -205,10 +200,13 @@ fn a_registered_phone_answers_as_the_human() {
 
     let mut s = Screen::subscribed(&l.core.dir);
     let site = on(&mut s);
-    let page = site.get("/", "");
-    assert!(page.status == 200 && page.head.contains("content-security-policy: default-src 'none'"), "{}", page.head);
-    assert_eq!(site.get("/api/state", "").status, 401, "登録していない");
+    let r = site.get("/api/state", "");
+    assert!(r.status == 401 && r.head.contains("content-security-policy: default-src 'none'"), "{}", r.head);
     let token = site.pair(&mut s);
+    // ブラウザで開く画面は無い
+    for p in ["/", "/app.js", "/manifest.webmanifest"] {
+        assert_eq!(site.get(p, &token).status, 404, "{p}");
+    }
 
     // 一覧には、セッションの ID を出さない
     let r = site.get("/api/state", &token).json();
@@ -228,24 +226,25 @@ fn a_registered_phone_answers_as_the_human() {
         assert_eq!(site.get(p, &token).status, 404, "{p}");
     }
 
-    // ほかのサイトのページ・別の名前・ほかの端末からは、トークンを持っていても通さない
+    // ブラウザのページ(ほかのサイトも、この口の名前を名乗るものも)・別の名前・ほかの端末からは、トークンを持っていても通さない
     let body = json!({"ask": id, "choice": "2", "note": "濃いめで"});
     let bearer = format!("Bearer {token}");
-    let (o, c) = (("origin", site.origin.as_str()), ("authorization", bearer.as_str()));
+    let (c, m) = (("authorization", bearer.as_str()), ("x-garenne", "1"));
     let port = site.at.rsplit(':').next().unwrap();
-    let (evil, other_port) = (format!("evil.example:{port}"), "http://127.0.0.1:1".to_string());
+    let (evil, own) = (format!("evil.example:{port}"), format!("http://{}", site.at));
     for (head, want) in [
-        (vec![c, o], 403),
-        (vec![c, ("x-garenne", "1")], 403),
-        (vec![c, ("x-garenne", "1"), ("origin", "http://evil.example")], 403),
-        (vec![c, ("x-garenne", "1"), ("origin", &other_port)], 403),
-        (vec![c, ("x-garenne", "1"), ("origin", "null")], 403),
-        (vec![c, ("x-garenne", "1"), o, ("host", &evil)], 421),
+        (vec![c], 403),
+        (vec![c, m, ("origin", own.as_str())], 403),
+        (vec![c, m, ("origin", "http://evil.example")], 403),
+        (vec![c, m, ("origin", "null")], 403),
+        (vec![c, m, ("host", &evil)], 421),
     ] {
-        assert_eq!(http(&site.at, "POST", "/api/answer", &head, &body.to_string()).status, want, "{head:?}");
+        for (method, path) in [("POST", "/api/answer"), ("GET", "/api/state")] {
+            let r = http(&site.at, method, path, &head, &body.to_string());
+            assert!(r.status == want && r.json()["error"].is_string(), "{method} {head:?}: {}", r.head);
+        }
     }
-    assert_eq!(http(&site.at, "GET", "/api/state", &[c], "").status, 403);
-    assert_eq!(http(&site.at, "OPTIONS", "/api/answer", &[o], "").status, 403);
+    assert_eq!(http(&site.at, "OPTIONS", "/api/answer", &[m], "").status, 403);
     t.is(node("ipad", 7));
     assert_eq!(site.post("/api/answer", &token, body.clone()).status, 401, "ほかの端末");
     t.is(node("iphone", 7));
@@ -271,7 +270,7 @@ fn a_registered_phone_answers_as_the_human() {
     // どの端末から答えたかが残り、トークンはどこにも残らない
     let view = done(s.ask(json!({"op": "phone"})))["phone"].clone();
     let device = view["devices"][0]["id"].as_str().unwrap().to_string();
-    assert!(view["devices"][0]["name"] == "iphone(ブラウザ)" && view["devices"][0]["seen_ms"].is_u64(), "{view}");
+    assert!(view["devices"][0]["name"] == "iphone" && view["devices"][0]["seen_ms"].is_u64(), "{view}");
     let kept = std::fs::read_to_string(l.core.data().join("phone.jsonl")).unwrap();
     assert!(kept.contains(&format!(r#""t":"answered","device":"{device}","ask":"{id}""#)), "{kept}");
     assert!(
@@ -283,7 +282,7 @@ fn a_registered_phone_answers_as_the_human() {
     let body = json!({"ask": last, "choice": "1"}).to_string();
     let mut late = TcpStream::connect(&site.at).unwrap();
     late.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    let head = format!("host: {}\r\nx-garenne: 1\r\norigin: {}\r\nauthorization: {bearer}", site.at, site.origin);
+    let head = format!("host: {}\r\nx-garenne: 1\r\nauthorization: {bearer}", site.at);
     write!(late, "POST /api/answer HTTP/1.1\r\n{head}\r\ncontent-length: {}\r\n\r\n{{", body.len()).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     done(s.ask(json!({"op": "phone_remove", "device": device})));
@@ -305,7 +304,7 @@ fn switching_off_cuts_the_connections() {
     // つないだままのもの
     let mut held = TcpStream::connect(&site.at).unwrap();
     held.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    write!(held, "GET /icon-180.png HTTP/1.1\r\nhost: {}\r\n\r\n", site.at).unwrap();
+    write!(held, "GET /api/state HTTP/1.1\r\nhost: {}\r\nx-garenne: 1\r\n\r\n", site.at).unwrap();
     held.read_exact(&mut [0; 15]).unwrap();
     let off = done(s.ask(json!({"op": "phone_switch", "on": false})));
     assert!(off["phone"]["on"] == false && off["phone"]["url"].is_null(), "{off}");

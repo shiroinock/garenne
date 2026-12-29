@@ -18,7 +18,12 @@ pub(super) async fn task_new_asked(core: &Arc<Core>, op: Op, from: Option<String
     };
     let res = task_new(core, op, from).await?;
     if let (Some(look), Some(t)) = (look, res.tasks.as_ref().and_then(|v| v.first())) {
-        let ev = crate::room::Event::Started { task: t.id.clone(), ticket: None, human: human || !look.open() };
+        let ev = crate::room::Event::Started {
+            task: t.id.clone(),
+            ticket: None,
+            human: human || !look.open(),
+            taken: false,
+        };
         keep_look(core, ev, look).await;
     }
     Ok(res)

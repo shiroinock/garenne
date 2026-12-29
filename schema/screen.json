@@ -655,7 +655,7 @@
           "type": "integer"
         },
         "url": {
-          "description": "QR にする URL(番号は `#` の後ろに付けるので、読み込むだけでは送られない)",
+          "description": "QR にする中身。スマホのアプリが読む(`garenne://pair?at=<待ち受けているアドレス:ポート>&code=<番号>`)",
           "type": "string"
         }
       },

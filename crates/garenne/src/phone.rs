@@ -67,7 +67,7 @@ pub struct PhoneDevice {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct PhonePairing {
     pub code: String,
-    /// QR にする URL(番号は `#` の後ろに付けるので、読み込むだけでは送られない)
+    /// QR にする中身。スマホのアプリが読む(`garenne://pair?at=<待ち受けているアドレス:ポート>&code=<番号>`)
     pub url: String,
     pub expires_ms: u64,
 }
@@ -83,9 +83,12 @@ struct Line {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
-    On,
+    /// ブラウザの画面のころの、入れた・登録したという行。アプリの口としては、入れても登録してもいないので、読み飛ばす
+    On {},
+    Paired {},
+    Opened,
     Off,
-    Paired {
+    Joined {
         device: Device,
     },
     Removed {
@@ -175,9 +178,10 @@ impl Phone {
 
     fn apply(&mut self, at_ms: u64, ev: Event) {
         match ev {
-            Event::On => self.on = true,
+            Event::On {} | Event::Paired {} => {}
+            Event::Opened => self.on = true,
             Event::Off => self.on = false,
-            Event::Paired { device } => self.devices.push((at_ms, device)),
+            Event::Joined { device } => self.devices.push((at_ms, device)),
             Event::Removed { id } => self.devices.retain(|(_, d)| d.id != id),
             Event::Answered { .. } | Event::Picked { .. } => {}
         }
@@ -217,12 +221,12 @@ impl Phone {
         self.pairing = None;
         match (self.on, on) {
             (true, false) => self.close(|| Event::Off),
-            (false, true) => self.record(Event::On),
+            (false, true) => self.record(Event::Opened),
             _ => Ok(()),
         }
     }
 
-    /// 登録の番号を出す(前に出したものは使えなくなる)。`url` は待ち受けている場所
+    /// 登録の番号を出す(前に出したものは使えなくなる)。`url` は待ち受けている場所(`http://<アドレス:ポート>/`)
     pub fn new_pairing(&mut self, url: &str) -> Result<PhonePairing> {
         if !self.on {
             bail!("スマホの口が切れている。先に入れる");
@@ -234,7 +238,8 @@ impl Phone {
         let expires_ms = now_ms() + PAIR_FOR.as_millis() as u64;
         let until = Instant::now() + PAIR_FOR;
         self.pairing = Some(Pairing { hash: hash(&code), until, until_ms: expires_ms, left: PAIR_TRIES });
-        Ok(PhonePairing { url: format!("{url}#pair={code}"), code, expires_ms })
+        let at = url.trim_start_matches("http://").trim_end_matches('/');
+        Ok(PhonePairing { url: format!("garenne://pair?at={at}&code={code}"), code, expires_ms })
     }
 
     /// 出した番号を、使えなくする
@@ -268,7 +273,7 @@ impl Phone {
             }
         };
         let name: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
-        self.record(Event::Paired { device: Device { id, name, node: node.into(), hash: hash(&token) } })?;
+        self.record(Event::Joined { device: Device { id, name, node: node.into(), hash: hash(&token) } })?;
         Ok(token)
     }
 
@@ -323,8 +328,8 @@ mod tests {
         let mut p = Phone::load(&d).unwrap();
         assert!(!p.on() && p.new_pairing("http://x/").is_err(), "既定は切");
         p.switch(true).unwrap();
-        let c = p.new_pairing("http://x/").unwrap();
-        assert_eq!(c.url, format!("http://x/#pair={}", c.code));
+        let c = p.new_pairing("http://100.64.0.1:1/").unwrap();
+        assert_eq!(c.url, format!("garenne://pair?at=100.64.0.1:1&code={}", c.code));
         // 小文字でも、区切って打っても通る
         let typed = format!("{}-{}", &c.code[..4], &c.code[4..]).to_lowercase();
         let token = p.pair(&typed, "n1", "iPhone\n").unwrap();
@@ -393,6 +398,28 @@ mod tests {
         p.settle().unwrap();
         let mut p = Phone::load(&d).unwrap();
         assert!(!p.on() && p.device(&token, "n").is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// ブラウザの画面のころに入れて登録したものは、切れて、登録も無い。それからアプリで入れたものは残る
+    #[test]
+    fn what_was_opened_for_the_browser_is_closed() {
+        let d = fresh("browser");
+        let device = format!(r#"{{"id":"ph-old","name":"x","node":"n","hash":"{}"}}"#, hash("old"));
+        let old = [
+            r#"{"v":1,"at_ms":1,"t":"on"}"#.to_string(),
+            format!(r#"{{"v":1,"at_ms":2,"t":"paired","device":{device}}}"#),
+            r#"{"v":1,"at_ms":3,"t":"removed","id":"ph-gone"}"#.into(),
+        ];
+        assert!(old.iter().all(|l| check_line(l.as_bytes()).is_ok()));
+        std::fs::write(d.join("phone.jsonl"), old.join("\n") + "\n").unwrap();
+        let mut p = Phone::load(&d).unwrap();
+        assert!(!p.on() && p.device("old", "n").is_none() && p.view().devices.is_empty());
+        p.switch(true).unwrap();
+        let c = p.new_pairing("u").unwrap();
+        let token = p.pair(&c.code, "n", "x").unwrap();
+        let mut p = Phone::load(&d).unwrap();
+        assert!(p.on() && p.device(&token, "n").is_some() && p.device("old", "n").is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 

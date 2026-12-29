@@ -414,6 +414,10 @@ fn print_leads(l: &Leads, names: &Names) {
     if let Some(r) = &l.room {
         let can = if r.open() { "始めてよい".into() } else { format!("始めない:{}", visible_line(&r.why())) };
         println!("新しいリード: {can}\n  {}", visible_line(&r.text()));
+        let kinds = r.kinds();
+        if !kinds.is_empty() && kinds.into_iter().all(garenne::room::fine_for_second) {
+            println!("  待っているリードが自分で始めるもう1つ(`garenne ticket take`)は、列と負荷では断らない");
+        }
     }
     for t in &l.tasks {
         let state = match (t.running, t.free) {
