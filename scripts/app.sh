@@ -43,6 +43,10 @@ bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
 # 版は、本体と同じもの(コミットの日とコミット。例:2026.12.29 (f02611e))
 version="$(cat "$store/share/garenne/version")"
 build="$(cat "$store/share/garenne/build")"
+# git に足していないファイルは、Nix からは見えないが、swift build には入る。あれば、未コミットの印を付ける
+if [ -n "$(git -C "$root" status --porcelain)" ]; then
+  case "$version" in *-dirty\)) ;; *) version="${version%)}-dirty)" ;; esac
+fi
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 # 一時の場所に組み立ててから置き換える(途中で止まっても、前のアプリを壊さない)
