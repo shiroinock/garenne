@@ -274,6 +274,7 @@ fn spawn_server(exe: &Path, sock: &Path, data: &Path, log: &std::fs::File) -> Re
         .env_remove(crate::session::AGENT_ENV)
         .env_remove("GARENNE_STATUS_TOKEN")
         .env_remove(crate::queue::HELD_ENV)
+        .env_remove(crate::queue::WEIGHT_ENV)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?);

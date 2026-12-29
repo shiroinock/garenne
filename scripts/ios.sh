@@ -3,12 +3,14 @@
 #
 # 使い方:
 #   scripts/ios.sh check               つなぎと登録の試験を流し、シミュレーター向けと端末向けに組み立てる(ios/build に)
-#   scripts/ios.sh sim new             試し用のシミュレーターを作って立ち上げ、その ID を出す(窓は出さない。人のものは使わない)
-#   scripts/ios.sh sim run <ID> <置き場> [pair]
+#   scripts/ios.sh sim with <コマンド…> 試し用のシミュレーターを使って、コマンドを流す(窓は出さない。人のものは使わない)。
+#                                      いつも「重い」の列で待ってから流し、1台を使い回す。中身は試しごとに戻し、10 分使わなければ止める
+#   コマンドの中で:
+#   scripts/ios.sh sim run <置き場> [pair]
 #                                      アプリを入れ直して立ち上げる。pair を付けると、置き場(scripts/verify.sh new が出した
 #                                      もの)の本体の口を入れて番号を出し、QR を読んだことにして登録まで進める
-#   scripts/ios.sh sim shot <ID> <ファイル.png>
-#   scripts/ios.sh sim end <ID>        止めて消す
+#   scripts/ios.sh sim shot <ファイル.png>
+#   scripts/ios.sh sim off             いますぐ止める(コマンドの外で。動いている試しがあれば、終わるのを列で待つ)
 #   scripts/ios.sh device [--to <端末の名前か機種>] [--open]
 #                                      本物の iPhone 向けに署名して組み立て、上書きで入れる(アプリは消さないので、登録は残るはず)。
 #                                      流すのは窓口だけで、毎回、人に声をかけてから。鍵束の許可の窓が出たら、人が押す
@@ -43,13 +45,12 @@ check() {
   echo "通った: $app"
 }
 
-# ID が、sim new で作ったものか(人のシミュレーターに触らないように)
+# 試し用のシミュレーターの ID と様子(無ければ何も出さない)。人のものは、名前が違うので出ない
 ours() {
   xc simctl list devices -j | /usr/bin/python3 -I -c '
 import json, sys
-all = [d for ds in json.load(sys.stdin)["devices"].values() for d in ds]
-sys.exit(0 if any(d["udid"] == sys.argv[1] and d["name"] == sys.argv[2] for d in all) else 1)' "${1:-}" "$name" ||
-    die "sim new で作ったものでない: ${1:-無し}"
+found = [d for ds in json.load(sys.stdin)["devices"].values() for d in ds if d["name"] == sys.argv[1] and d.get("isAvailable", True)]
+print(*(f"{d[\"udid\"]} {d[\"state\"]}" for d in found[:1]))' "$name"
 }
 
 # 本体の口を入れて、登録の番号を出し、QR の中身を出す
@@ -79,20 +80,111 @@ print(p["url"])
 PY
 }
 
+# 使っていないシミュレーターを止める番(1つだけ)と、使った記録
+state="${XDG_STATE_HOME:-$HOME/.local/state}/garenne/ios-sim"
+idle="${GARENNE_IOS_SIM_IDLE:-600}"
+load() { /usr/sbin/sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1}'; }
+
+# 様子の変わり目(止まりかけ・立ち上がりかけ)が済むまで待って、ID と様子を出す
+settled() {
+  local got
+  for _ in $(seq 60); do
+    got="$(ours)"
+    case "${got#* }" in "" | Shutdown | Booted) echo "$got"; return ;; esac
+    sleep 1
+  done
+  die "シミュレーターの様子が変わり続けている: $got"
+}
+
+# 前の試しの中身を残さない。消して作り直すと、立ち上げ直しになって重いので、アプリとキーチェーンだけを戻す
+wipe() {
+  xc simctl terminate "$1" dev.garenne.phone >/dev/null 2>&1 || true
+  xc simctl uninstall "$1" dev.garenne.phone >/dev/null 2>&1 || true
+  xc simctl keychain "$1" reset
+}
+
+# 使い終わったあとの番。待つあいだに次の試しが始まれば、番号が替わるので、何もしない
+rest() {
+  local id="$1" turn="$2"
+  # ワークフローの段の中では、残した子が止められるので、番を置かずにすぐ止める
+  if env | grep -q '^GARENNE_STEP_'; then
+    xc simctl shutdown "$id" || true
+    return
+  fi
+  # shellcheck disable=SC2016
+  nohup /bin/bash -c '
+    sleep "$1"
+    [ "$(cat "$2/turn" 2>/dev/null)" = "$3" ] && exec /usr/bin/xcrun simctl shutdown "$4"' \
+    garenne-ios-sim-idle "$idle" "$state" "$turn" "$id" </dev/null >/dev/null 2>&1 &
+}
+
+# 「重い」の列の中で流し直す。頼み方に関わらず、シミュレーターを使うものは1つずつになる(軽い枠の中からでも、重い枠を待つ)
+queued() {
+  if [ -n "${GARENNE_IOS_SIM_TURN:-}" ]; then
+    [ "${GARENNE_QUEUE_WEIGHT:-}" = heavy ] || die "「重い」の列に並べなかった(garenne が古いか、本体が動いていない)。列の外では、シミュレーターを使わない"
+    return 0
+  fi
+  local g
+  g="$(command -v garenne)" || die "garenne が無いので、列に並べない。列の外では、シミュレーターを使わない"
+  GARENNE_IOS_SIM_TURN=1 exec "$g" queue run --priority trial -- "$root/scripts/ios.sh" "$@"
+}
+
+with() {
+  local got id was=booted from before turn code=0
+  mkdir -p "$state"
+  turn="$$-$(date +%s)"
+  echo "$turn" > "$state/turn"
+  got="$(settled)"
+  id="${got%% *}"
+  from="$(date +%s)"
+  before="$(load)"
+  if [ -z "$id" ]; then
+    was=created
+    id="$(xc simctl create "$name" "iPhone 18 Pro")"
+    got="$id Shutdown"
+  fi
+  # shellcheck disable=SC2064
+  trap "rest $id $turn" EXIT
+  if [ "${got#* }" = Shutdown ]; then
+    [ "$was" = created ] || was=shutdown
+    xc simctl bootstatus "$id" -b >/dev/null 2>&1
+  fi
+  wipe "$id"
+  # 立てるのと使い回すのとで、どれだけ違うかを後で比べられるように残す
+  printf '{"at":%s,"was":"%s","ready_s":%s,"load_before":%s,"load_after":%s}\n' \
+    "$from" "$was" "$(($(date +%s) - from))" "$before" "$(load)" >> "$state/uses.jsonl"
+  GARENNE_IOS_SIM="$id" "$@" || code=$?
+  wipe "$id"
+  return "$code"
+}
+
 sim() {
-  local cmd="${1:-}" id="${2:-}"
+  local cmd="${1:-}" id="${GARENNE_IOS_SIM:-}" got
   case "$cmd" in
-    new)
-      id="$(xc simctl create "$name" "iPhone 18 Pro")"
-      xc simctl bootstatus "$id" -b >/dev/null 2>&1
-      echo "$id"
+    with)
+      [ $# -gt 1 ] || die "使い方: ios.sh sim with <コマンド…>"
+      [ -z "$id" ] || die "もうシミュレーターを使っている"
+      queued sim "$@"
+      shift
+      with "$@"
+      return
       ;;
+    off)
+      [ -z "$id" ] || die "使っているあいだは止めない"
+      queued sim off
+      got="$(settled)"
+      [ "${got#* }" != Booted ] || xc simctl shutdown "${got%% *}"
+      return
+      ;;
+    run | shot) [ -n "$id" ] || die "シミュレーターは、scripts/ios.sh sim with <コマンド…> の中で使う" ;;
+    *) die "使い方: ios.sh sim with <コマンド…> | run <置き場> [pair] | shot <ファイル> | off" ;;
+  esac
+  case "$cmd" in
     run)
-      ours "$id"
-      case "${3:-}" in /tmp/gv.*) ;; *) die "置き場(scripts/verify.sh new が出した /tmp/gv.…)を渡す" ;; esac
+      case "${2:-}" in /tmp/gv.*) ;; *) die "置き場(scripts/verify.sh new が出した /tmp/gv.…)を渡す" ;; esac
       [ -d "$app" ] || die "先に scripts/ios.sh check を流す"
       local qr=""
-      [ "${4:-}" != pair ] || qr="$(link "$3")"
+      [ "${3:-}" != pair ] || qr="$(link "$2")"
       xc simctl terminate "$id" dev.garenne.phone 2>/dev/null || true
       xc simctl install "$id" "$app"
       if [ -n "$qr" ]; then
@@ -102,9 +194,7 @@ sim() {
         SIMCTL_CHILD_GARENNE_TRIAL_SHOW="${GARENNE_TRIAL_SHOW-}" xc simctl launch "$id" dev.garenne.phone
       fi
       ;;
-    shot) ours "$id"; xc simctl io "$id" screenshot "${3:?撮る先のファイル}" ;;
-    end) ours "$id"; xc simctl shutdown "$id" || true; xc simctl delete "$id" ;;
-    *) die "使い方: ios.sh sim new | run <ID> <置き場> [pair] | shot <ID> <ファイル> | end <ID>" ;;
+    shot) xc simctl io "$id" screenshot "${2:?撮る先のファイル}" ;;
   esac
 }
 
