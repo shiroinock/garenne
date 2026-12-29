@@ -658,12 +658,12 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let mut have = revisions(&text).unwrap();
         if std::env::var_os("GARENNE_WRITE_SCHEMA").is_some() && have.last() != Some(&(rev, hash.clone())) {
-            // main と比べられないまま、いまの版の行を書き換えない(main の行かもしれない)
+            // 今ある行は書き換えない(元の枝から積んだ枝が、元の枝の版の形を黙って変えると、git ではぶつからないので)
             assert!(
-                main.is_some() || have.last().is_none_or(|(n, _)| *n < rev),
-                "origin/main の {REVISIONS} が読めない。main にある版なら REVISION を上げ、この枝で足した行なら消してから流す"
+                have.last().is_none_or(|(n, _)| *n < rev),
+                "{REVISIONS} に版 {rev} の行がもうある。REVISION を次の番号に上げてから流す(この枝だけで足した行なら、\
+                 その行を消してから流してもよい)"
             );
-            have.retain(|(n, _)| *n < rev);
             have.push((rev, hash.clone()));
             let head = text.lines().filter(|l| l.starts_with('#')).map(str::to_string);
             let all: Vec<String> = head.chain(have.iter().map(|(n, h)| format!("{n} {h}"))).collect();

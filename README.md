@@ -574,7 +574,7 @@ Claude Code のセッションが中で立てた副エージェント(Agent ツ�
 - 画面用の口で待てなくても(パスが長すぎる、など)、本体は CLI の口だけで動き続ける(理由は本体の記録に出る)。
 - 中身は JSON の1行ずつ。型は `crates/garenne/src/screen.rs` の Rust の型で決め、そこから書き出した JSON Schema を `schema/screen.json` に置く。画面の Swift の型(`app/Sources/Garenne/ScreenProtocol.swift`)は、その Schema から書き出す(外の道具を使わず、この口の Schema に出てくる形だけを扱う小さな書き出し `crates/garenne/src/screen/swift.rs` で)。
   - 型を変えたら `GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema` で書き出し直す。書き出し忘れは試験で落ちる(`nix flake check` でも)。
-  - 口の形(説明を除いた Schema)を変えたら、`REVISION` も上げる。版ごとのハッシュを `schema/revisions.txt` に1行ずつ並べ、形を変えたのに上げていなければ試験で落ちる。2つの枝が同じ番号を使うと、このファイルが git でぶつかる(手元では、取ってきてある `origin/main` とも比べる)。そのときは、先に入った行を残し、自分の版を次の番号に上げて書き出し直す。
+  - 口の形(説明を除いた Schema)を変えたら、`REVISION` も上げる。版ごとのハッシュを `schema/revisions.txt` に1行ずつ並べ、形を変えたのに上げていなければ試験で落ちる。2つの枝が同じ番号を使うと、このファイルが git でぶつかる(手元では、取ってきてある `origin/main` とも比べる)。そのときは、先に入った行を残し、自分の版を次の番号に上げて書き出し直す。書き出しは、もうある版の行を書き換えない(ほかの枝に積んだ枝は、元の枝の版からさらに上げる。この枝だけで足した行なら、消してから書き出し直してもよい)。
 - 1つのつなぎで、頼みを何度でも送れる。頼みには呼び手が番号(`id`)を付け、本体は同じ番号の `{"t":"reply",…}` で答える。答えの順は、頼みの順と限らない(立てるのは時間がかかるので)。
 - 頼みは次のとおり。
   - `describe`:口の版の幅(`revision`・`min_revision`)と Schema を返す。`hello` の前でも答える。
