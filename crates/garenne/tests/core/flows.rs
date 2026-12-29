@@ -1072,7 +1072,7 @@ case "$1 $2" in
 'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
-'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\",\"ref\":\"$branch\"},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\"}}}";;
+'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\",\"ref\":\"$branch\",\"repo\":{\"full_name\":\"me/proj\"}},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\",\"full_name\":\"me/proj\"}}}";;
 'api repos/me/proj/pulls/7/update-branch') echo "$*" >> updates; [ -e clash ] && { echo 'gh: merge conflict between base and head (HTTP 422)' >&2; exit 1; }; [ -e down ] && { rm down; echo 'gh: rate limit (HTTP 403)' >&2; exit 1; }; echo '{}';;
 'api repos/me/proj/issues/2/comments'*) if [ "$5" = -X ]; then f=$(echo "$8" | sed 's/^body=@//'); cat "$f" >> comments; echo posted; elif [ -e comments ]; then echo '{"body":"'"$(head -1 comments)"'","html_url":"there","login":"me"}'; fi;;
 *) echo "知らない頼み: $*" >&2; exit 1;;

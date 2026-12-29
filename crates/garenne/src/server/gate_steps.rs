@@ -75,6 +75,18 @@ enum Opened {
     Stopped,
 }
 
+/// PR `p` を進められないわけ:下の PR が残っている。記録は何分か古いことがあるので、開いているとあるものは GitHub に聞き直す
+fn stacked(t: &TaskRec, p: Option<&crate::task::PlannedPr>) -> Result<Option<String>> {
+    let Some(p) = p.filter(|p| t.stack_blocker(p).is_some()) else { return Ok(None) };
+    let mut now = t.clone();
+    for q in now.prs.iter_mut().filter(|q| q.state == PrState::Open && q.n != p.n) {
+        if let Some(url) = &q.url {
+            q.state = crate::worktree::gh_pr(Path::new(&t.worktree), url)?.state;
+        }
+    }
+    Ok(now.stack_blocker(p))
+}
+
 /// push して、PR が無ければ作る。どこで落ちても、流し直せば続きからになる
 fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> {
     let dir = Path::new(&t.worktree);
@@ -95,7 +107,7 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
         Some(h) => t.prs.iter().find(|p| p.url.as_ref() == Some(&h.url)).or_else(|| t.next_pr()),
         None => t.next_pr(),
     };
-    if let Some(why) = mine.and_then(|p| t.stack_blocker(p)) {
+    if let Some(why) = stacked(t, mine)? {
         bail!("{why}");
     }
     // 題と本文は、リードが書いたものだけを使う。push する前に、そろっているかを見る
@@ -222,7 +234,7 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
     // PR がもうあって `open-pr` を通らないワークフローでも、下の変更まで一緒にマージしない
     if matches!(verdict, Verdict::Pass | Verdict::Ask(..)) {
         let mine = t.prs.iter().find(|p| p.url.as_ref() == Some(&url)).or_else(|| t.next_pr());
-        if let Some(why) = mine.and_then(|p| t.stack_blocker(p)) {
+        if let Some(why) = stacked(t, mine)? {
             verdict = Verdict::Stuck(why);
         }
     }

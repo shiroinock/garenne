@@ -246,9 +246,15 @@ async fn take_in_lower(
                         told.insert(key.clone(), format!("asked:{b}"));
                         save_told(core, told).await?;
                     }
+                    // シェルで意味を持つ文字の入った名前は、コマンドに入れない
+                    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+                    let pull = match b.chars().all(plain) && !b.starts_with('-') {
+                        true => format!("ブランチ {b} で `git pull --no-rebase origin {b}` を流して"),
+                        false => "この PR のブランチを、手元でも origin に".into(),
+                    };
                     let end = format!(
                         "向き先の新しい分の取り込みを GitHub に頼んだ。CI は、取り込んだ commit で始まる。手元のブランチは動かして\
-                         いないので、ブランチ {b} で `git pull --no-rebase origin {b}` を流して合わせてから、手元の検査とレビューを流す"
+                         いないので、{pull}合わせてから、手元の検査とレビューを流す"
                     );
                     ("told".to_string(), end)
                 }

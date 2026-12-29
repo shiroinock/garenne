@@ -302,7 +302,10 @@ pub fn update_branch(dir: &Path, url: &str, flow: bool) -> Result<Update> {
     if Some(base.as_str()) != pr["base"]["repo"]["default_branch"].as_str() {
         return Ok(Update::Base(one_line(&base)));
     }
-    let branch = one_line(&word(&pr["head"]["ref"])?);
+    let branch = word(&pr["head"]["ref"])?;
+    if pr["head"]["repo"]["full_name"] != pr["base"]["repo"]["full_name"] {
+        return Ok(Update::Left("フォークからの PR".into()));
+    }
     if flow {
         // rebase の途中などでブランチにいなければ、どれを触っているか分からないので、頼まない
         let here = git(dir, &["branch", "--show-current"])?;
