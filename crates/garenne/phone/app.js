@@ -273,6 +273,8 @@ function card(a, before) {
     if (!c || now.sending) return
     now.sending = true
     now.error = ''
+    // 返事が来る前にページが読み直されても、送ったことが分かるように(すぐ下の sync で残す)
+    d.sent = true
     error.hidden = true
     sync()
     try {
@@ -289,6 +291,7 @@ function card(a, before) {
     } catch (e) {
       now.sending = false
       now.lost = !e.status
+      if (!now.lost) delete d.sent
       now.error = e.status ? e.message : 'Mac につながらなかった。答えが届いたか分からないので、一覧が新しくなってから、もう一度答える'
       error.textContent = now.error
       error.hidden = false
@@ -330,7 +333,7 @@ function retire({ ask: a, now }, asks) {
   if (next && !now.error) return
   const box = el('article', { className: 'ask' },
     el('p', { className: 'source', textContent: a.source }), el('h3', { textContent: a.question }),
-    el('p', { className: 'error', textContent: now.lost ? '答えたあとで、つながりが切れた。もう聞いていないので、届いて済んだ見込み'
+    el('p', { className: 'error', textContent: now.lost || (d?.sent && !now.error) ? '答えたあとで、つながりが切れた。もう聞いていないので、届いて済んだ見込み'
       : now.error ? `答えは通らなかった:${now.error}` : 'もう聞いていないので、答えは送っていない' }),
     wrote && !next ? el('p', { textContent: `書いていた文:${wrote}` }) : null)
   const close = el('button', { type: 'button', className: 'send', textContent: '閉じる' })

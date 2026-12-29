@@ -22,17 +22,19 @@ final class PhoneState: ObservableObject {
     @Published private(set) var unread: String?
     @Published private(set) var busy = false
 
-    /// 窓を出しているか
-    private var open = false
+    /// 出している窓の番号(閉じていれば nil)。閉じてすぐ開き直したとき、前の窓の片付けが、新しい窓のものを片付けないように
+    private var open: UUID?
 
     /// 窓を出しているあいだ、様子を読み続ける(登録が済んだことや、待ち受けられないことが分かるように)
     func watch() async {
-        open = true
+        let me = UUID()
+        open = me
         while !Task.isCancelled {
             if !busy { unread = await send(.phone) }
             try? await Task.sleep(for: .seconds(1))
         }
-        open = false
+        guard open == me else { return }
+        open = nil
         error = nil
         hidePairing()
     }
@@ -66,7 +68,7 @@ final class PhoneState: ObservableObject {
             if let p = got.pairing {
                 pairing = p
                 // 番号が届く前に窓を閉じていたら、見えないまま残さない
-                if !open { hidePairing() }
+                if open == nil { hidePairing() }
             } else if joined || !got.on || expired { pairing = nil }
             if view != got { view = got }
             return nil
