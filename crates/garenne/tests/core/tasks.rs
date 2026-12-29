@@ -730,6 +730,8 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
         serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--json", "--session", &desk]))).unwrap();
     let last = got.as_array().unwrap().iter().rfind(|n| n["kind"] == "report").unwrap().clone();
     assert_eq!((&last["body"], &last["ticket"]), (&"済んだ".into(), &tb.as_str().into()));
+    // どちらのタスクのことかも残る(ページと最近の知らせは、これで分ける)
+    assert_eq!(last["about"], b.as_str());
     // 列で流したものも、いるフォルダのタスクのもの。どちらでもなければ、どのタスクのものともしない
     let ran = |cwd: &std::path::Path, word: &str| {
         ok(&at(cwd, &["queue", "run", "--", "echo", word]));

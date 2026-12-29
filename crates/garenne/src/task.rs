@@ -1004,6 +1004,12 @@ impl TaskRec {
         self.answers.iter().filter(|a| a.screen && a.told.is_none())
     }
 
+    /// このタスクのことを書いた文の、相対パスの基準。書いたセッションの作業フォルダ `cwd` が worktree の外なら(タスクを
+    /// 2つ持つリードは、もう一方で立っている)、worktree
+    pub fn path_base(&self, cwd: Option<&str>) -> String {
+        cwd.filter(|c| Path::new(c).starts_with(&self.worktree)).unwrap_or(&self.worktree).to_string()
+    }
+
     /// PR の状態からみて、まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
     pub fn pr_blockers(&self) -> Vec<String> {
         let id = &self.id;

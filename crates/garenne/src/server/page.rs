@@ -36,8 +36,12 @@ pub(super) async fn task_page(core: &Arc<Core>, id: String) -> Result<TaskPage> 
     let c = core.clone();
     let from = t.sessions.clone();
     let sent = tokio::task::spawn_blocking(move || c.lock().reports_by(&from)).await??;
-    let sent: Vec<_> =
-        sent.into_iter().filter(|n| names.task_at(&n.from, n.at_ms).is_some_and(|t| t.id == id)).collect();
+    // 前の版の記録は、送った時刻から推し量る
+    let about = |n: &crate::proto::Notice| match &n.about {
+        Some(t) => *t == id,
+        None => names.task_at(&n.from, n.at_ms).is_some_and(|t| t.id == id),
+    };
+    let sent: Vec<_> = sent.into_iter().filter(about).collect();
     let cwds: std::collections::BTreeMap<String, String> = {
         let s = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
         t.sessions.iter().filter_map(|id| Some((id.clone(), s.get(id)?.cwd.clone()))).collect()
@@ -52,7 +56,7 @@ pub(super) async fn task_page(core: &Arc<Core>, id: String) -> Result<TaskPage> 
         left = left.saturating_sub(n.body.len());
         reports.push(ReportView {
             by: names.who_in(t, &n.from),
-            cwd: cwds.get(&n.from).cloned(),
+            cwd: Some(t.path_base(cwds.get(&n.from).map(String::as_str))),
             body: n.body,
             at_ms: n.at_ms,
             ticket: n.ticket,
