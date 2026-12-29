@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 enum PickText {
     static let put = "プロンプトに入れる", open = "ビューワーで開く"
     static let help = "押すと選び、⌘⇧C でプロンプトに入れる。⌘ を押しながら押すと、続けて選べる。ダブルクリックで、ビューワーで開く"
+    static func hidden(_ n: Int) -> String { "画面に出ていない画像 \(n) 枚は、入れていない" }
     static func unreadable(_ name: String) -> String { "画像を読めないか、何ページもある(\(name))" }
 }
 
@@ -20,9 +21,18 @@ final class PicturePick: ObservableObject {
 
     /// 選んだ順の、ファイルの場所
     @Published private(set) var items: [String] = []
-    /// 画像を選んだときに、もう選んであった文と、ビューワーが出していた画像(そのあとに選んだ文だけを、画像と一緒に入れる)
+    /// 画像を選んだときに、もう選んであった文(そのあとに選んだ文だけを、画像と一緒に入れる)
     private(set) var before: Set<String> = []
-    private(set) var viewed: Set<String> = []
+    /// 並べている画像の印(弱く持つ)
+    private let marks = NSHashTable<PictureMark.Mark>.weakObjects()
+
+    func add(_ m: PictureMark.Mark) { marks.add(m) }
+
+    /// 選んだもののうち、いま画面に並んでいるもの。たたんだ・閉じた・別のものに替わったところの画像は、入れない
+    var shown: [String] {
+        let live = Set(marks.allObjects.filter { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor }.compactMap(\.path))
+        return items.filter(live.contains)
+    }
 
     /// 押した。⌘ か ⇧ を押していれば、足すか外す
     func press(_ path: String, adding: Bool = !NSEvent.modifierFlags.isDisjoint(with: [.command, .shift])) {
@@ -31,13 +41,31 @@ final class PicturePick: ObservableObject {
         if !adding { items = [path] } else if let at = items.firstIndex(of: path) { items.remove(at: at) } else { items.append(path) }
     }
 
-    /// いま選んである文と、出している画像は、もう済んだものとみなす
-    func mark() { (before, viewed) = Quote.shared.standing }
+    /// いま選んである文は、もう済んだものとみなす
+    func mark() { before = Quote.shared.standing }
 
     /// 入れ終えたものを外す
     func used(_ path: String) { items.removeAll { $0 == path } }
 
     func clear() { if !items.isEmpty { items = [] } }
+}
+
+/// 画像が画面に並んでいることの印(何も描かない)
+struct PictureMark: NSViewRepresentable {
+    let path: String?
+
+    func makeNSView(context: Context) -> Mark {
+        let m = Mark()
+        PicturePick.shared.add(m)
+        return m
+    }
+
+    func updateNSView(_ m: Mark, context: Context) { m.path = path }
+
+    final class Mark: NSView {
+        var path: String?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
 }
 
 /// 選べる画像。`path` が無ければ(まだ読めていないか、動画)、押すと開く
@@ -58,13 +86,14 @@ struct Pickable: ViewModifier {
         } label: {
             content
                 .contentShape(Rectangle())
+                .background(PictureMark(path: path))
                 .overlay { if on { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(.tint, lineWidth: 3).padding(-3).allowsHitTesting(false) } }
         }
             .buttonStyle(.plain)
             .contextMenu {
                 if let item {
                     // 選んでいるものの上で押したら、選んでいる全部
-                    Button(PickText.put) { Quote.shared.run(images: on ? pick.items : [item]) }
+                    Button(PickText.put) { Quote.shared.run(images: on ? pick.shown : [item]) }
                 }
                 Button(PickText.open, action: open)
             }

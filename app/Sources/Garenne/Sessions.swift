@@ -167,8 +167,6 @@ final class SessionsModel: ObservableObject {
 
     private func received(_ snap: Snapshot) {
         all = snap.sessions
-        // 無くなった質問の画像を、選んだままにしない
-        if !Set(asks.map(\.id)).isSubset(of: snap.asks.map(\.id)) { PicturePick.shared.clear() }
         asks = snap.asks
         linked = true
         tasks = snap.tasks
@@ -360,7 +358,11 @@ final class SessionsModel: ObservableObject {
     var quitStopped: Set<String> = []
 
     /// 送る前に、送れないと分かった
-    func noteUnanswered(_ id: String, _ why: String) { unanswered[id] = why }
+    func noteUnanswered(_ id: String, _ why: String) {
+        unanswered[id] = why
+        quitStopped.remove(id)
+        Notifier.shared.again(ask: id)
+    }
 
     /// 聞かれたことに、書きかけのとおり答える。答えたものは、次に届く一覧から消える。`failed` は、通らなかったときに呼ぶ
     func answer(_ ask: Ask, failed report: ((String) -> Void)? = nil) {
@@ -385,6 +387,7 @@ final class SessionsModel: ObservableObject {
                 drafts[ask.id]?.sending = false
                 drafts[ask.id]?.error = failed
                 report?(failed)
+                Notifier.shared.again(ask: ask.id)
             } else {
                 drafts[ask.id]?.sent = true
             }

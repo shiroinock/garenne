@@ -164,8 +164,6 @@ final class SidebarState: ObservableObject {
         guard !isOpen || tab != t else { return }
         let was = isOpen
         (isOpen, tab) = (true, t)
-        // 見えなくなるところで選んであった画像を、入れないように
-        PicturePick.shared.clear()
         if !was { slide() } else if !moving { built = [t] }
         changed("open")
     }
@@ -174,7 +172,6 @@ final class SidebarState: ObservableObject {
         guard isOpen else { return }
         let had = hasKeys
         (isOpen, hasKeys) = (false, false)
-        PicturePick.shared.clear()
         slide()
         changed("close")
         // ペインで打っている途中なら、受け手はそのまま

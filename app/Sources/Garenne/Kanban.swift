@@ -201,7 +201,7 @@ final class KanbanState: ObservableObject {
     /// 詳細を出している札
     @Published private(set) var item: String?
     /// 詳細の中で選んでいるもの(選んでいなければ、いちばん見せたいもの)
-    @Published var entry: String? { didSet { if entry != oldValue { PicturePick.shared.clear() } } }
+    @Published var entry: String?
     /// 畳んだ列の全部を出しているか
     @Published var unfolded = false
     /// TODO を書き足す窓を出しているか(サイドバーの書く欄とは別。書きかけの中身は同じ)
@@ -247,12 +247,11 @@ final class KanbanState: ObservableObject {
     func select(_ id: String) {
         guard item != id else { return }
         (item, entry) = (id, nil)
-        PicturePick.shared.clear()
         ViewerLog.write("detail", to: "kanban.jsonl", [:])
     }
 
     /// 詳細なら看板に、看板なら閉じる
-    func escape() { if item != nil { (item, entry) = (nil, nil); PicturePick.shared.clear(); TaskPageState.shared.watch(nil) } else { close() } }
+    func escape() { if item != nil { (item, entry) = (nil, nil); TaskPageState.shared.watch(nil) } else { close() } }
 
     /// 窓の上の題から:そのタスクが、いま受けているチケット(無ければ、最後に受けたもの)の詳細。もう出ていれば閉じる
     func toggle(task: String) {

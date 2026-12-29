@@ -53,6 +53,8 @@ final class AnswerState: ObservableObject {
     @Published private(set) var pending: Pending?
     /// 狭い窓で、一覧の代わりにターミナルを出しているか
     @Published private(set) var talking = false
+    /// 1列しか出せない幅か(ターミナルを出すと、質問が見えない)
+    var narrow = false
     /// キーを受けているのがターミナルか
     @Published var typing = false
     /// ターミナルに受け手を移すよう頼んだ回数
@@ -129,7 +131,6 @@ final class AnswerState: ObservableObject {
     // MARK: 選ぶ
 
     func pick(_ id: String?) {
-        if id != picked { PicturePick.shared.clear() }
         picked = id
         shown = model.asks.first { $0.id == id }
         if let id { skipped.remove(id) }
@@ -244,8 +245,8 @@ final class AnswerState: ObservableObject {
         model.drafts[p.ask.id] = p.draft
         // 送っている印が付いてから外す(一覧に、一瞬戻って見えないように)
         model.answer(p.ask) { why in
-            // 閉じたあとだと、質問に出るわけが見えない
-            if !AnswerState.shared.isOpen { SessionsModel.shared.error = AnswerText.refused(p.label, why) }
+            // その質問を見ていなければ、わけが見えない(狭い窓では、一覧も出ていない)
+            if !AnswerState.shared.isOpen || AnswerState.shared.picked != p.ask.id { SessionsModel.shared.error = AnswerText.refused(p.label, why) }
         }
     }
 
@@ -322,7 +323,8 @@ final class AnswerState: ObservableObject {
     /// 質問に戻る。`keepTalking` なら、狭い窓で出しているターミナルは、出したままにする
     func toQuestion(keepTalking: Bool = false) {
         SwitcherState.shared.close()
-        if !keepTalking { talking = false }
+        // 見えない質問を、キーで動かさないように
+        if !keepTalking || narrow { talking = false }
         moved = moves
         typing = false
         returns += 1
@@ -380,6 +382,7 @@ struct AnswerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
         .background(AnswerKeys(returns: state.returns).frame(width: 0, height: 0))
+        .onGeometryChange(for: Bool.self, of: { $0.size.width < Self.two }) { state.narrow = $0 }
         .onChange(of: model.asks) { state.sync() }
         // 質問は、つながったと決まる前に届くことがある
         .onChange(of: model.linked) { state.sync() }
@@ -635,11 +638,14 @@ private struct AnswerKeys: NSViewRepresentable {
         var returns = -1
         private var watch: NSKeyValueObservation?
         private weak var left: NSWindow?
+        private var keys: Any?
         override var acceptsFirstResponder: Bool { true }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             watch = nil
+            keys.map(NSEvent.removeMonitor)
+            keys = nil
             guard let window else {
                 // 消えていく動きの終わりに、受け手のまま外れたら、ペインに受け直させる(ほかが受けていれば、奪わない)
                 DispatchQueue.main.async { [weak left] in
@@ -650,6 +656,10 @@ private struct AnswerKeys: NSViewRepresentable {
             left = window
             guard AnswerState.shared.isOpen else { return }
             window.makeFirstResponder(self)
+            // 質問の文を選んでいるあいだは、その文がキーを受けている。そのときも、選ぶキーは効くようにする
+            keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                MainActor.assumeIsolated { self?.reading(e) ?? false } ? nil : e
+            }
             watch = window.observe(\.firstResponder) { [weak self] _, _ in
                 MainActor.assumeIsolated { DispatchQueue.main.async { self?.look() } }
             }
@@ -675,7 +685,19 @@ private struct AnswerKeys: NSViewRepresentable {
             if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || ViewerView.contains(r) { w.makeFirstResponder(self) }
         }
 
-        override func keyDown(with event: NSEvent) {
+        /// 書き込めない文が受けているキーなら、こちらで扱う
+        private func reading(_ e: NSEvent) -> Bool {
+            guard AnswerState.shared.isOpen, !SwitcherState.shared.isOpen, let w = window, e.window === w, w.attachedSheet == nil,
+                  let r = w.firstResponder as? NSView, r !== self, !(r is TerminalNSView), !(r is NSControl), (r as? NSText)?.isEditable != true,
+                  !(r is NSTextInputClient && !(r is NSText)) else { return false }
+            return handle(e)
+        }
+
+        override func keyDown(with event: NSEvent) { _ = handle(event) }
+
+        /// 扱ったら true
+        private func handle(_ event: NSEvent) -> Bool {
+            guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
             let state = AnswerState.shared
             switch event.keyCode {
             case 53: state.close()
@@ -683,9 +705,10 @@ private struct AnswerKeys: NSViewRepresentable {
             case 126: state.move(-1)
             case 48: state.write()
             default:
-                // 修飾キーの付いたものは、選択肢と取り違えない
-                if event.modifierFlags.isDisjoint(with: [.command, .control, .option]), let n = event.charactersIgnoringModifiers.flatMap({ Int($0) }) { state.choose(n) }
+                guard let n = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return false }
+                state.choose(n)
             }
+            return true
         }
     }
 }

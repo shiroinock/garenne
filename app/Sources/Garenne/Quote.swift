@@ -26,12 +26,14 @@ final class Quote {
         var images: [String] = []
         /// 記録に残す数
         var count: [String: Any]
+        /// 右クリックなどで、画像を名指しした
+        var given = false
     }
 
-    /// いま選んである文と、ビューワーが出している画像。サイドバーを押すとキーの受け手が移るので、手前のペインのものも見る
-    var standing: (Set<String>, Set<String>) {
+    /// いま選んである文。サイドバーを押すとキーの受け手が移るので、手前のペインのものも見る
+    var standing: Set<String> {
         let at = [window?.firstResponder, TerminalStore.shared.existing(Workspace.shared.focused).map { ($0 as? ViewerView)?.focusTarget ?? $0 }]
-        return (Set(at.compactMap { source($0)?.text }), Set(at.compactMap { ViewerView.holding($0)?.shownImage }))
+        return Set(at.compactMap { source($0)?.text })
     }
 
     /// キーを受けているビューワーが出している画像
@@ -59,12 +61,13 @@ final class Quote {
                 // 待つあいだに、承認の画面になっていることがあるので、今の様子で見る
                 // 貼っているあいだに、ほかの質問に移っていれば、キーは動かさない
                 if await put(m, files, now, v), state.isOpen, state.partner?.id == to.id { state.toTerminal() }
+                else if state.isOpen, !state.typing { state.toQuestion(keepTalking: true) }
             }
             return
         }
         // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像だけは、選んだものが見えている)
         let onKanban = KanbanState.shared.isOpen && !SwitcherState.shared.isOpen && !OverviewState.shared.isOpen
-            && !(images ?? PicturePick.shared.items).isEmpty
+            && !(images ?? PicturePick.shared.shown).isEmpty
         guard !SwitcherState.takesKeys || onKanban else { return }
         guard let m = material(images) else { return }
         let ws = Workspace.shared
@@ -90,13 +93,13 @@ final class Quote {
 
     /// 選んだもの。入れられなければ、断って nil
     private func material(_ given: [String]?) -> Material? {
-        if let given { return Material(images: given, count: ["from": "menu", "images": given.count]) }
+        if let given { return Material(images: given, count: ["from": "menu", "images": given.count], given: true) }
         let pick = PicturePick.shared
-        var from = source(), images = pick.items
+        var from = source(), images = pick.shown
+        // キーがビューワーにあれば(並んだ画像を押すと、キーはそちらに移る)、見ている画像のほうを入れる
+        if from == nil, let p = viewedImage, !SwitcherState.takesKeys { images = [p] }
         // 画像より前に選んであった文は、画像を選んだときに、選び終えたものとみなす
         if !images.isEmpty, let t = from?.text, pick.before.contains(t) { from = nil }
-        // 並んだ画像を選んだあとに、ビューワーで別の画像を出していれば、そちら
-        if from == nil, let p = viewedImage, images.isEmpty || (!pick.viewed.contains(p) && !SwitcherState.takesKeys) { images = [p] }
         guard let from else {
             if !images.isEmpty { return Material(images: images, count: ["from": "image", "images": images.count]) }
             refuse("選んだ文が無い(ターミナルの中のプログラムがマウスを受けているときは、⇧ を押しながら引くと選べる)", "empty", nil)
@@ -176,7 +179,10 @@ final class Quote {
             PicturePick.shared.used(m.images[i])
             PicturePick.shared.mark()
         }
-        model.error = nil
+        // 選んだあとで見えなくなった画像は、入れずに、そう伝える
+        let pick = PicturePick.shared, hidden = m.given ? 0 : pick.items.count - pick.shown.count
+        model.error = hidden > 0 ? PickText.hidden(hidden) : nil
+        if hidden > 0 { pick.clear() }
         ViewerLog.write("quoted", to: "quote.jsonl", m.count.merging(["to": session.agent.rawValue]) { a, _ in a })
         return true
     }
