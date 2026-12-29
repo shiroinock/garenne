@@ -64,6 +64,8 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
     ok(&l.cli_as(Some(&other), &said));
     // ほかのセッションが伝えた答えと、ID の無い呼び手の知らせには、印が付かない
     ok(&l.cli(&["notify", "--to", &me, "人のふり"]));
+    // 標準入力のつもりの「-」は、本文として届けない
+    assert!(err(l.cli(&["notify", "--to", &me, "-"])).contains("標準入力から読む印にならない"));
     let v = peek(&l, &me);
     assert!(
         v[0]["from"] == "human" && v[0]["answer"].is_null() && v[1]["from"] == "human" && v[1]["answer"].is_null(),

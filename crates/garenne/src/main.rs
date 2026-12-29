@@ -1238,6 +1238,10 @@ async fn run() -> Result<()> {
             if body.is_empty() && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
                 bail!("本文が無い(引数か標準入力で渡す)");
             }
+            // 標準入力の印のつもりで書いた「-」を、そのまま本文として送らない
+            if body == ["-"] {
+                bail!("「-」は、標準入力から読む印にならない。本文は引数で渡すか、引数を付けずに標準入力で渡す");
+            }
             let body = if body.is_empty() {
                 let mut raw = Vec::new();
                 std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("本文を読めない")?;
