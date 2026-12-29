@@ -228,6 +228,14 @@ pub struct Ran {
     pub ok: bool,
 }
 
+/// 終わったものが動いていた時間
+#[derive(Clone, Debug, PartialEq)]
+pub struct Done {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub heavy: bool,
+}
+
 /// `dir` がリポジトリの根で、コミットしていない変更が無ければ、今の commit
 pub fn commit_at(dir: &Path) -> Option<String> {
     let git = |args: &[&str]| crate::worktree::git(dir, args).ok();
@@ -296,6 +304,8 @@ pub struct Queue {
     /// 流し始めたときの、きれいな checkout の場所と commit(本体を立て直すと忘れる)
     heads: HashMap<u64, (PathBuf, String)>,
     ran: Vec<Ran>,
+    /// 最近終わったものの、動いていた時間(古いものから)
+    done: VecDeque<Done>,
 }
 
 impl Queue {
@@ -311,6 +321,7 @@ impl Queue {
             exits: HashMap::new(),
             heads: HashMap::new(),
             ran: Vec::new(),
+            done: VecDeque::new(),
         };
         let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
         for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
@@ -347,6 +358,11 @@ impl Queue {
                     self.ran.push(Ran { cmd: job.cmd.clone(), head, at_ms, ok: exit == Some(0) });
                 }
                 if let Some(ms) = ran_ms {
+                    let start_ms = job.started_ms.unwrap_or(at_ms.saturating_sub(ms));
+                    self.done.push_back(Done { start_ms, end_ms: start_ms + ms, heavy: job.weight == Weight::Heavy });
+                    while self.done.front().is_some_and(|d| d.end_ms + 2 * crate::monitor::SPAN_MS < at_ms) {
+                        self.done.pop_front();
+                    }
                     let past = self.past.entry((job.place, job.cmd)).or_default();
                     past.push_back((ms, exit.map(|c| c == 0).or(signal.map(|_| false))));
                     if past.len() > SHORT_PAST {
@@ -519,6 +535,11 @@ impl Queue {
             job,
         });
         self.sort();
+    }
+
+    /// `from_ms` より後ろまで動いていて、もう終わったもの
+    pub fn done_since(&self, from_ms: u64) -> Vec<Done> {
+        self.done.iter().filter(|d| d.end_ms > from_ms).cloned().collect()
     }
 
     pub fn running(&self) -> &[Job] {

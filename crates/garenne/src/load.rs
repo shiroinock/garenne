@@ -463,22 +463,7 @@ pub fn report(all: &[Sample], now_ms: u64) -> String {
         let _ = writeln!(out, "重いもの({}。CPU は1コアで 100%)", at(s.at_ms));
         tops(&mut out, s);
     }
-    // 続けて跳ねているあいだは、いちばん高いところだけを出す
-    let mut spikes: Vec<&Sample> = Vec::new();
-    let mut on = false;
-    for s in all {
-        match spikes.last_mut() {
-            Some(top) if on && s.spike => {
-                if s.load > top.load {
-                    *top = s
-                }
-            }
-            _ if s.spike => spikes.push(s),
-            _ => {}
-        }
-        on = s.spike;
-    }
-    for s in spikes {
+    for s in crate::monitor::spikes(all) {
         let _ = writeln!(out, "跳ねた:{}\t負荷 {:.1}\tCPU {}", at(s.at_ms), s.load, cpu(s));
         tops(&mut out, s);
     }

@@ -99,6 +99,17 @@ async fn asker_ended(core: &Arc<Core>, by: Option<String>) {
     }
 }
 
+/// リソースモニターに見せるもの
+pub(super) async fn monitor(core: &Arc<Core>) -> Result<crate::monitor::Monitor> {
+    let queue = queue_view(core).await?;
+    let now = crate::store::now_ms();
+    let from = now.saturating_sub(crate::monitor::SPAN_MS);
+    let done = with_queue(core, move |q| q.done_since(from)).await?;
+    let c = core.clone();
+    let made = move || crate::monitor::make(&crate::load::read(&c.data_dir, from, now), &done, &queue, now);
+    Ok(tokio::task::spawn_blocking(made).await?)
+}
+
 pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
     let mut v = with_queue(core, |q| {
         let (limits, warning) = Limits::load();

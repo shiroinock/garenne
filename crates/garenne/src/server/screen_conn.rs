@@ -69,6 +69,7 @@ enum Ask {
         note: Option<String>,
     },
     Board,
+    Monitor,
     Task(String),
     TaskFile {
         task: String,
@@ -169,6 +170,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Recent { session, limit } => Ask::Recent { session, limit },
             ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
             ScreenOp::Board => Ask::Board,
+            ScreenOp::Monitor => Ask::Monitor,
             ScreenOp::Task { task } => Ask::Task(task),
             ScreenOp::TaskFile { task, blob, name } => Ask::TaskFile { task, blob, name },
             ScreenOp::TicketAdd { title, body, repo, priority } => {
@@ -203,6 +205,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         tokio::spawn(async move {
             let _busy = busy;
             let (mut list, mut shown, mut page, mut path, mut phone) = (None, None, None, None, None);
+            let mut seen = None;
             let res = match ask {
                 Ask::Recent { session, limit } => recent(&core, session, limit).await.map(|r| {
                     list = Some(r);
@@ -213,6 +216,10 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     .map(|()| Response { ok: true, ..Default::default() }),
                 Ask::Board => board(&core).await.map(|b| {
                     shown = Some(Box::new(b));
+                    Response { ok: true, ..Default::default() }
+                }),
+                Ask::Monitor => monitor(&core).await.map(|m| {
+                    seen = Some(Box::new(m));
                     Response { ok: true, ..Default::default() }
                 }),
                 Ask::Task(id) => task_page(&core, id).await.map(|p| {
@@ -249,6 +256,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     notices: r.notices,
                     recent: list,
                     board: shown,
+                    monitor: seen,
                     task: page,
                     path,
                     phone,
