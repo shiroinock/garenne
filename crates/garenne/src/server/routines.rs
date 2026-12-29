@@ -53,8 +53,9 @@ pub(super) async fn watch_routines(core: Arc<Core>) {
 }
 
 /// `at` までに枠を見る時刻が来た routine があり、使用量の数字が古ければ、聞き直す(Mac が起きた直後に、古い数字のせいで見送らない
-/// ように)。聞いたなら true。聞いても取れなかったものは `failed` に足し、もう聞かない
-async fn freshen_usage(core: &Arc<Core>, at: u64, failed: &mut Vec<Agent>) -> Result<bool> {
+/// ように)。聞いたなら true。聞いても取れなかったものは、聞いた時刻と `failed` に足し、
+/// 時刻が大きく進むまで聞かない
+async fn freshen_usage(core: &Arc<Core>, at: u64, failed: &mut Vec<(Agent, u64)>) -> Result<bool> {
     if usage_poll_interval().is_none() {
         return Ok(false);
     }
@@ -69,13 +70,13 @@ async fn freshen_usage(core: &Arc<Core>, at: u64, failed: &mut Vec<Agent>) -> Re
     };
     let mut asked = false;
     for agent in [Agent::Claude, Agent::Codex].into_iter().filter(|a| due.contains(a)) {
-        let read = last(agent).and_then(|u| u.at_ms);
-        let old = read.is_none_or(|read| at.saturating_sub(read) > crate::spare::FRESH);
-        if old && !failed.contains(&agent) {
+        let old = |ms: u64| at.saturating_sub(ms) > crate::spare::FRESH;
+        let just_failed = failed.iter().any(|(a, ms)| *a == agent && !old(*ms));
+        if last(agent).and_then(|u| u.at_ms).is_none_or(old) && !just_failed {
             ask_usage(core, agent).await;
             asked = true;
             if last(agent).is_none_or(|u| u.why.is_some()) {
-                failed.push(agent);
+                failed.push((agent, at));
             }
         }
     }
@@ -84,6 +85,9 @@ async fn freshen_usage(core: &Arc<Core>, at: u64, failed: &mut Vec<Agent>) -> Re
 
 /// 使用量を続けて聞き直す回数の上限
 const ASKS: usize = 3;
+
+/// 使う時刻を決めてから、これより時刻が進んでいたら(鍵を待った、Mac が寝た、など)、決めずに次の見直しに回す
+const SLACK: u64 = 60_000;
 
 /// 古い数字が無くなるまで使用量を聞き直し、routine を見るのに使う時刻を返す。聞くたびに時刻が大きく進むなら、無し
 async fn settled(core: &Arc<Core>) -> Result<Option<u64>> {
@@ -102,6 +106,9 @@ async fn settled(core: &Arc<Core>) -> Result<Option<u64>> {
 async fn tick(core: &Arc<Core>) -> Result<()> {
     let Some(at) = settled(core).await? else { return Ok(()) };
     let _one = core.giving.lock().await;
+    if now().saturating_sub(at) > SLACK {
+        return Ok(());
+    }
     turn_off_changed(core).await?;
     let known = with_routines(core, |r| Ok(r.known().clone())).await?;
     for (name, k) in known {
