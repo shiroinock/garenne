@@ -95,6 +95,8 @@ final class AnswerState: ObservableObject {
             OverviewState.shared.close()
             KanbanState.shared.close()
             (isOpen, talking, typing, opened) = (true, false, false, Date())
+            // 隠れたところで選んであった画像を、入れないように
+            PicturePick.shared.clear()
             SwitcherState.releaseKeys()
             ViewerLog.write("open", to: "answer.jsonl", ["asks": mine.count, "chosen": id != nil])
             pick(id.flatMap { order.contains($0) ? $0 : nil } ?? order.first)
@@ -107,6 +109,7 @@ final class AnswerState: ObservableObject {
         guard isOpen else { return }
         flush()
         (isOpen, talking, typing) = (false, false, false)
+        PicturePick.shared.clear()
         ViewerLog.write("close", to: "answer.jsonl", began: opened, ["left": mine.count])
         // ペインに出ていたターミナルは元のペインに戻り、このモードだけのものは外す(セッションは動き続ける)。消えていく動きの
         // あいだに中身が抜けないよう、終わってから外す

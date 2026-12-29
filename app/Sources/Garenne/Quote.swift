@@ -34,15 +34,21 @@ final class Quote {
     /// キーを受けているビューワーが出している画像
     var viewedImage: String? { ViewerView.holding(window?.firstResponder)?.shownImage }
 
+    /// 入れている途中(もう一度押されても、二重に入れない)
+    private var busy = false
+
     /// `images` があれば、選んでいるものの代わりに、その画像を入れる
     func run(images: [String]? = nil) {
+        guard !busy else { return }
         // 答えるモードでは、右のターミナルに入れる
         let state = AnswerState.shared
         if state.isOpen, !SwitcherState.shared.isOpen {
             guard let m = material(images) else { return }
             guard let to = state.partner else { return refuse(AnswerText.nobody, "no-agent", m.count) }
             guard accepts(to, m) else { return }
+            busy = true
             Task {
+                defer { busy = false }
                 guard let files = await ready(m) else { return }
                 let v = await state.openTerminal()
                 // 待つあいだに閉じたか、ほかの質問に移った
@@ -61,11 +67,16 @@ final class Quote {
         let ws = Workspace.shared
         guard let (pane, session) = target() else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", m.count) }
         guard accepts(session, m) else { return }
+        // 入れているあいだに、人がほかへ移ったかを見る
+        func place() -> [String] { [ws.current.uuidString, ws.focused.uuidString, "\(state.isOpen)", "\(KanbanState.shared.isOpen)", "\(SwitcherState.takesKeys)"] }
+        let was = place()
+        busy = true
         Task {
+            defer { busy = false }
             guard let files = await ready(m) else { return }
             // 待つあいだに、終わったか、承認の画面になっていることがあるので、今の様子で見る
             guard let now = SessionsModel.shared.sessions.first(where: { $0.id == session.id }) else { return }
-            guard await put(m, files, now, TerminalStore.shared.existing(pane) as? TerminalNSView), ws.panes.contains(where: { $0.id == pane }) else { return }
+            guard await put(m, files, now, TerminalStore.shared.existing(pane) as? TerminalNSView), ws.panes.contains(where: { $0.id == pane }), place() == was else { return }
             // 看板と、重ねて出しているサイドバーは、入れた先を隠すので閉じる
             SidebarState.shared.yield()
             ws.focus(space: ws.current, pane: pane)
@@ -144,15 +155,20 @@ final class Quote {
             if i > 0 || m.text != nil {
                 try? await Task.sleep(for: .milliseconds(150))
                 // 待つあいだに、承認の画面になったか、終わった
-                guard let now = model.sessions.first(where: { $0.id == session.id }), accepts(now, m) else { return false }
+                guard let now = model.sessions.first(where: { $0.id == session.id }), !now.isEnded, now.activity?.state != "blocked" else {
+                    refuse("\(name) が答えを待ち始めたか、終わったので、途中で止めた(入れたのは\(m.text == nil ? "" : "文と、")画像 \(i) 枚。残りは選んだまま)", "partway", m.count)
+                    return false
+                }
             }
-            guard paste(TerminalNSView.shellEscape(f)) else {
+            // SVG は文字のまま残るので、前後の文とくっつかないようにする
+            let path = TerminalNSView.shellEscape(f), svg = (f as NSString).pathExtension.lowercased() == "svg"
+            guard paste(svg ? " \(path) " : path) else {
                 refuse("\(name) のペインにつながっていない", "detached", m.count)
                 return false
             }
+            PicturePick.shared.used(m.images[i])
         }
         model.error = nil
-        PicturePick.shared.clear()
         ViewerLog.write("quoted", to: "quote.jsonl", m.count.merging(["to": session.agent.rawValue]) { a, _ in a })
         return true
     }

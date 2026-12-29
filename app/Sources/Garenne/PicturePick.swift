@@ -40,6 +40,12 @@ final class PicturePick: ObservableObject {
     /// 並べていたところが消えた(見えないものを入れないように)
     func forget(_ group: UUID) { if items.contains(where: { $0.group == group }) { items.removeAll { $0.group == group } } }
 
+    /// 入れ終えたものを外す。残りがあれば、一緒に入れた文は、もう一度は入れない
+    func used(_ path: String) {
+        items.removeAll { $0.path == path }
+        before = Quote.shared.selectedText
+    }
+
     func clear() { if !items.isEmpty { items = [] } }
 }
 
