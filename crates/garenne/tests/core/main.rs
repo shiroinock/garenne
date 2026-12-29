@@ -9,6 +9,7 @@ mod flows;
 mod harness;
 mod inbox;
 mod lifecycle;
+mod load;
 mod phone;
 mod policy;
 mod profile;
