@@ -52,7 +52,7 @@ scripts/verify.sh app <置き場> asks 16
 | `status` | 下のステータスバー(使用量の色・古い・不明・狭い窓・消したとき・押したとき) | `SELFTEST done`。`SELFTEST BAD` が無い。メーターの色は、前に出して流さないと灰色になる |
 | `slide` | サイドバーの滑り込みとガラス(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。ガラスの透け方は、前に出して流さないと写らない。`timing` は、押してから動き出すまで(`first`)・着くまで(`arrived`)・ターミナルの大きさが変わった時刻(`resized`。1回だけ)と、描き直しの間。用意は `sidebar` と同じ |
 | `board` | チケットと routine の一覧(⌘⇧T) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、秒は 32 |
-| `answer` | 答えるモード(⌘⇧A)の、選ぶ・答える・取り消す・あとで・ターミナルとの行き来・狭い窓 | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh answer <置き場>` を流す。秒は 55。入った引用と画像の場所は、置き場の `got-*.bin` に残る(画像は1枚ずつ、別の貼り付けになる)。`borrow` と `close` は、ペインに出ているターミナルを借りて、閉じたら返すか |
+| `answer` | 答えるモード(⌘⇧A)の、いる列と場所の枠・キーだけで選ぶ(`k1`〜`k5` と `2-undo` が、その連続の絵)・答える・取り消す・あとで・ターミナルとの行き来・狭い窓 | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh answer <置き場>` を流す。秒は 65。入った引用と画像の場所は、置き場の `got-*.bin` に残る(画像は1枚ずつ、別の貼り付けになる)。`borrow` と `close` は、ペインに出ているターミナルを借りて、閉じたら返すか |
 | `kanban` | 看板(⌘⇧J・窓の上の題)と詳細・その場で答える・開け閉めの速さ | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh kanban <置き場>` を流す。秒は 90。`keys-back` は、何度開け閉めしても、閉じたらペインがキーを受けるか。`click-*` は、窓が手前に無くても、どの列の札も1回のクリックで開くか。`withdrawn` は、TODO の札を候補の列に置くと、候補に戻るか。`withdrawn-menu` は右クリックから、`withdrawn-button` は詳細のボタンを押して戻すもの(サイドバーのボタンは、`board` の `unpick`)。`dragged` は、TODO の札を引いて置くと順が変わるか(引き始めと、置いたあとは本物。macOS がマウスを追うあいだだけを飛ばすので、人のマウスは動かない)。`frames` の行の `blocked` は、開け閉めのたびに主スレッドが続けてふさがった長さ |
 | `image` | ビューワーの画像の拡大・縮小(見本は自分で作る) | `SELFTEST done`。`SELFTEST BAD` が無い。ピンチは合成した出来事で確かめ、窓をマウスの下に動かす。`SELFTEST skip` ならピンチは確かめられていない |
 | `viewer` | ビューワーのツリーと、種類ごとの表示 | `SELFTEST done`。先に、見るファイル(`a.swift` を含む)を `$G/files/` に置く。秒は 70 |

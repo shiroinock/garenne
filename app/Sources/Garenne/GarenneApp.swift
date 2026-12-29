@@ -72,7 +72,7 @@ struct GarenneApp: App {
             CommandMenu("ペイン") {
                 // 答えるモードでは、質問とターミナルを行き来する
                 Button("次のペイン") { AnswerState.shared.isOpen ? AnswerState.shared.toTerminal() : SwitcherState.command { Workspace.shared.moveFocus(1) } }.keyboardShortcut("]")
-                Button("前のペイン") { AnswerState.shared.isOpen ? AnswerState.shared.toQuestion() : SwitcherState.command { Workspace.shared.moveFocus(-1) } }.keyboardShortcut("[")
+                Button("前のペイン") { AnswerState.shared.isOpen ? AnswerState.shared.back() : SwitcherState.command { Workspace.shared.moveFocus(-1) } }.keyboardShortcut("[")
                 Divider()
                 Button("ワークスペースの一覧") { OverviewState.shared.toggle() }.keyboardShortcut("e", modifiers: [.command, .shift])
                 ForEach(1...9, id: \.self) { n in
