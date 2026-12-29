@@ -54,16 +54,17 @@ final class Quote {
             guard let to = state.partner else { return refuse(AnswerText.nobody, "no-agent", m.count) }
             guard accepts(to, m) else { return }
             busy = true
+            let at = state.picked
             Task {
                 defer { busy = false }
-                guard let files = await ready(m), state.isOpen, state.partner?.id == to.id else { return }
+                guard let files = await ready(m), state.isOpen, state.picked == at, state.partner?.id == to.id else { return }
                 let v = await state.openTerminal()
                 // 待つあいだに閉じたか、ほかの質問に移った
-                guard state.isOpen, let now = state.partner, now.id == to.id else { return }
+                guard state.isOpen, let now = state.partner, state.picked == at, now.id == to.id else { return }
                 // 待つあいだに、承認の画面になっていることがあるので、今の様子で見る
                 // 貼っているあいだに、ほかの質問に移っていれば、キーは動かさない
                 let done = await put(m, files, now, v)
-                guard state.isOpen, state.partner?.id == to.id else { return }
+                guard state.isOpen, state.picked == at, state.partner?.id == to.id else { return }
                 if done { state.toTerminal() } else if !state.typing, state.narrow || !state.writing { state.toQuestion(keepTalking: true) }
             }
             return

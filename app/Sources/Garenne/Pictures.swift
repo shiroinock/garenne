@@ -147,7 +147,7 @@ struct PictureRow: View {
     static func open(_ p: Picture) {
         ViewerLog.write("open", to: "pictures.jsonl", [:])
         // ビューワーは手前のペインの右に開くので、一覧に隠れないように閉じる
-        SidebarState.shared.yield()
+        SidebarState.shared.yield(link: true)
         Workspace.shared.openLink(p.path, in: (p.path as NSString).deletingLastPathComponent)
     }
 }
