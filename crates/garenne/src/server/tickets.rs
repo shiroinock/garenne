@@ -83,6 +83,15 @@ pub(super) async fn ticket_op(
     if matches!(act, TicketAct::List | TicketAct::Leads) {
         return change(core, act, from.clone(), caller(core, &from).await?, screen).await;
     }
+    if let TicketAct::Order { ids } = act {
+        // 渡せるものは変わらないので、窓口は起こさない
+        if !caller(core, &from).await?.human() {
+            bail!("未着手の並べ替えは、人が画面でする");
+        }
+        with_tickets(core, move |ts| ts.arrange(ids)).await?;
+        core.touch();
+        return Ok(Response { ok: true, ..Default::default() });
+    }
     // GitHub に聞くのは、鍵の外で先にする
     let merged = match &act {
         TicketAct::DoneByPr { id, pr } => {
@@ -133,6 +142,7 @@ async fn change(
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
             Ok(Response { ok: true, tickets: Some(all), ..Default::default() })
         }
+        TicketAct::Order { .. } => unreachable!(),
         TicketAct::Leads => {
             let l = leads(core).await?;
             // 窓口が、これを見て待つと決めることがある

@@ -99,6 +99,78 @@ extension SelfTest {
         st.close()
         size(1440, 900)
         await rest(0.8)
+        // 並べ替え・候補を選ぶ・書き足す
+        func todo() -> [String] { items().filter { $0.lane == .todo }.map(\.id) }
+        st.open()
+        let before = todo()
+        await rest(0.8)
+        // どの列の札も、窓が手前に無くても、1回のクリックで詳細が開く(幅 1440 の窓での、それぞれの列の1枚目)
+        for (lane, x, y) in [(KanbanColumn.Lane.candidate, 150.0, 180.0), (.todo, 430, 180), (.doing, 720, 180), (.done, 1230, 158)] {
+            guard let w = window(), let want = first(lane) else { check("no-card-\(lane)", false); continue }
+            await DragTest.click(w, CGPoint(x: x, y: y))
+            await rest(0.4)
+            check("click-\(lane)", st.item == want.id)
+            if st.item != nil { st.escape() }
+            await rest(0.3)
+        }
+        // 札をマウスで引く(幅 1440 の窓での、TODO の1枚目から3枚目へ)
+        if let w = window() {
+            let d = await DragTest.drag(w, CGPoint(x: 430, y: 180), CGPoint(x: 430, y: 360))
+            await rest(1)
+            log("SELFTEST drag \(d) order=\(todo().prefix(4).map { before.firstIndex(of: $0) ?? -1 })")
+            check("dragged", d.began && d.dropped && st.item == nil && todo().prefix(3) == [before[1], before[2], before[0]])
+            st.shift(before[0], -.max / 2)
+            await rest(1)
+        }
+        st.drop(before[0], on: before[2])
+        let want = [before[1], before[2], before[0]] + before.dropFirst(3)
+        check("moved-at-once", todo() == want)
+        await rest(1)
+        check("moved", todo() == want && BoardState.shared.errors.isEmpty)
+        st.shift(before[0], -.max / 2)
+        await rest(1)
+        check("back", todo() == before)
+        // 送っている途中に続けて動かしても、あとの順が残る
+        st.drop(before[0], on: before[1])
+        st.drop(before[2], on: before[1])
+        await rest(1.5)
+        BoardState.shared.wake()
+        await rest(0.5)
+        check("moved-twice", todo() == [before[2], before[1], before[0]] + before.dropFirst(3) && BoardState.shared.errors.isEmpty)
+        st.drop(before[2], on: before[0])
+        await rest(1)
+        st.drop(before[0], on: before[1])
+        await rest(1)
+        check("back-again", todo() == before)
+        if let c = first(.candidate) {
+            st.drop(c.id, on: before[1])
+            await rest(1.5)
+            check("picked", todo().prefix(3) == [before[0], c.id, before[1]] && BoardState.shared.errors.isEmpty)
+        }
+        check("not-doing", !st.drop(first(.doing)?.id ?? "", on: before[0]))
+        // 続けて選んでも、置いた順に入る
+        let both = items().filter { $0.lane == .candidate }.prefix(2).map(\.id)
+        for id in both { st.drop(id, on: before[0]) }
+        check("picked-at-once", todo().prefix(3) == both + [before[0]])
+        await rest(2)
+        check("picked-twice", todo().prefix(3) == both + [before[0]] && BoardState.shared.errors.isEmpty)
+        // サイドバーで書きかけていても、頼むまで書く窓は出ない
+        BoardState.shared.adding = true
+        await rest(0.5)
+        check("no-writing", !st.writing)
+        BoardState.shared.adding = false
+        st.writing = true
+        await rest(0.8)
+        BoardState.shared.draft.title = "看板から書いたもの"
+        await rest(0.5)
+        // 書く窓は別の窓なので、それだけを書き出す
+        SelfTest.shoot(NSApp.windows.first { $0.isVisible && !$0.styleMask.contains(.titled) && $0.contentView.map { $0.bounds.height > 100 } ?? false }, "\(shots)/11-write.png")
+        BoardState.shared.add()
+        await rest(1.5)
+        check("added", !st.writing && items().contains { $0.lane == .todo && $0.title == "看板から書いたもの" })
+        shot("12-ordered")
+        st.close()
+        await rest(0.5)
         // 開け閉めで、主スレッドがふさがる長さと、コマの間(窓が隠れていると、コマは測れないことがある)
         let frames = FrameWatch()
         for i in 0..<8 {

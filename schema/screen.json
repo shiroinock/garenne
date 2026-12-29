@@ -180,7 +180,7 @@
           "type": "array"
         },
         "tickets": {
-          "description": "済んでいないもの(優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)",
+          "description": "済んでいないもの(未着手は人が並べた順、ほかは優先度の高いもの、古いものから)と、最近終わったもの(新しいものから)",
           "items": {
             "$ref": "#/$defs/TicketView"
           },
@@ -1777,6 +1777,26 @@
             "op",
             "ticket",
             "seen"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)",
+          "properties": {
+            "op": {
+              "const": "ticket_order",
+              "type": "string"
+            },
+            "tickets": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "tickets"
           ],
           "type": "object"
         },
