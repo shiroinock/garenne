@@ -212,14 +212,22 @@ def session(argv):
         wipe(udid)
 
 
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 def mine():
     """試しの中から:使ってよい端末の番号。試しが終わったあとに残った子は断る"""
     turn = os.environ.get(TURN, "")
     if not turn:
         die("scripts/ios.sh sim with <コマンド…> の中で使う")
     # 印が同じでも、鍵の持ち主が強制終了していれば、もう終わっている
-    held = os.path.isdir(state_dir()) and lock("lock", wait=False) is None
-    if turn != read("turn") or not held:
+    # (番も、止めどきを見るあいだだけ鍵を持つので、持ち主が生きているかも見る)
+    if turn != read("turn") or not alive(int(turn.split()[1].split("-")[0])) or lock("lock", wait=False) is not None:
         die("この試しは、もう終わっている")
     print(turn.split()[0])
 
