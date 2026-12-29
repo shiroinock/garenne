@@ -231,7 +231,7 @@ extension SelfTest {
             check("rule-new", judge([idle], [notice(9)]) == nil)
             check("rule-busy", judge([busy], [old]) == nil)
             check("rule-just-stopped", judge([idle], [old], quiet: 20) == nil)
-            // 人が自分で置いたものと、答えの写しには、本体が印を付けない
+            // 答えの写しには、本体が印を付けない
             check("rule-not-pending", judge([idle], [notice(30, pending: nil)]) == nil)
             check("rule-ended", judge([ended], []) == .ended)
             check("rule-ended-long-ago", DeskWatch.judge([ended], needed: false, [], quiet: 120, now: now) == nil && DeskWatch.judge([ended], needed: false, [old], quiet: 120, now: now) == .ended)
