@@ -272,6 +272,28 @@ $G/window.png" > /dev/null
   echo "看板に出すものを用意した"
 }
 
+answer() {
+  local lead n
+  task "$@"
+  lead="$GARENNE_SESSION_ID"
+  "$GARENNE_BIN" ask 設定の画面の並べ方を、どちらにするか --choice 左に分類 --choice 1列に並べる --background "項目が増えて、1枚に収まらなくなった。左に分類がよい。
+
+$G/window.png" > /dev/null
+  "$GARENNE_BIN" ask 一覧の絞り込みは、いつも出しておくか --choice いつも出す --choice 押したら出す --background "いつも出すと、1行分だけ一覧が短くなる。" > /dev/null
+  unset GARENNE_SESSION_ID
+  # 引用を受け取れるエージェント(受けたものは got-*.bin に残る)
+  mv "$G/bin/claude" "$G/bin/claude.old"
+  cp "$root/scripts/verify-agent.py" "$G/bin/claude"
+  chmod +x "$G/bin/claude"
+  cp "$G/window.png" "$G/絵 の 1.png"
+  n="$("$GARENNE_BIN" start claude --role none --cwd "$G/work" hi)"
+  GARENNE_SESSION_ID="$n" "$GARENNE_BIN" ask 通知の音を、どれにするか --choice 鈴 --choice 木琴 --choice 鳴らさない --background "鈴は、ほかのアプリと似ている。
+
+$G/絵 の 1.png
+$G/window.png" > /dev/null
+  echo "人への質問を用意した(リード $lead)"
+}
+
 phone() {
   enter "${1:-}"
   [ ! -S "$G/tailscaled.sock" ] || die "もう立っている"
@@ -369,7 +391,8 @@ case "${1:-}" in
   shot) shift; shot "$@" ;;
   task) shift; task "$@" ;;
   kanban) shift; kanban "$@" ;;
+  answer) shift; answer "$@" ;;
   phone) shift; phone "$@" ;;
   stop) shift; stop "$@" ;;
-  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | phone <置き場> | stop <置き場>" ;;
+  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | answer <置き場> | phone <置き場> | stop <置き場>" ;;
 esac

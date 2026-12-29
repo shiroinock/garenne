@@ -194,6 +194,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// この Mac の重さ:負荷・CPU・メモリと、「どの仕事の、何が」重いか。本体が10秒ごとに残した記録から出す
+    Load {
+        /// 今までの何分ぶんか(跳ねたところを出す範囲)
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=20160))]
+        minutes: u32,
+        /// 残した行を、そのまま出す
+        #[arg(long)]
+        json: bool,
+    },
     /// 記録の点検:記録の壊れ・残ったプロセス・使っていない枠を見つけて出す。見るだけで、直しも消しもしない(片付け方の
     /// コマンドを添えるので、人が選んで流す)
     Doctor {
@@ -1188,6 +1197,23 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Load { minutes, json } => {
+            let now = garenne::routine::now();
+            let span = u64::from(*minutes) * 60_000;
+            let mut all = garenne::load::read(&data, now.saturating_sub(span), now);
+            // 本体が長く止まっていても、止まる前の様子が分かるように
+            if all.is_empty() && !*json {
+                all = garenne::load::last(&data, span);
+            }
+            if *json {
+                for s in &all {
+                    println!("{}", serde_json::to_string(s)?);
+                }
+            } else {
+                print!("{}", visible(&garenne::load::report(&all, now)));
+            }
+            return Ok(());
+        }
         // 本体が立たないときに使うものなので、本体を立てない
         Cmd::Doctor { json } => {
             let r = garenne::doctor::run(&data).await?;
@@ -1375,6 +1401,7 @@ async fn run() -> Result<()> {
         | Cmd::Profile { .. }
         | Cmd::StepRun { .. }
         | Cmd::Stats { .. }
+        | Cmd::Load { .. }
         | Cmd::Doctor { .. }
         | Cmd::Review { .. }
         | Cmd::Status { .. } => unreachable!(),

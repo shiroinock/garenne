@@ -123,6 +123,7 @@ fn launch() -> (Launcher, Tailnet) {
     cmd.env("GARENNE_FAKE_TAILSCALED", l.core.dir.join("tailscaled.sock"))
         .env("GARENNE_PHONE_PORT", "0")
         .env("GARENNE_USAGE_POLL_MS", "0")
+        .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_ROOM_POLL_MS", "0");
     l.core.child = Launcher::serve(cmd, &l.core.dir);
     wait_sock(&l.core.sock());
