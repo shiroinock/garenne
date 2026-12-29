@@ -1627,11 +1627,15 @@ fn words_without_a_lead_wake_the_desk() {
 fn what_is_raised_after_a_fix_is_shown_to_the_human() {
     let l = Launcher::with_env(&[FAST, &[("GARENNE_FIXED_POLL_MS", "200")]].concat());
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
-    let (ask, _, lead, slot) = stop_at_limit(&l);
+    let (ask, id, lead, slot) = stop_at_limit(&l);
     commit(&slot, "half.txt");
     ok(&l.cli_as(Some(&lead), &["task", "word", &ask, "ここで仕上げてよいですか?", "起動を速くしました。"]));
     ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, "残りは直せない"]));
     assert_eq!(shown(&l).len(), 1);
+    // コミットしていない変更が残っていても、出たまま
+    std::fs::write(slot.join("wip.txt"), "x").unwrap();
+    assert_eq!(shown(&l).len(), 1);
+    std::fs::remove_file(slot.join("wip.txt")).unwrap();
     // 人に聞いているものを、窓口が人の言葉なしで消せない
     let no = l.cli_as(Some(&desk), &["answer", &ask, "retry"]);
     assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("人が決める"), "{no:?}");
@@ -1645,7 +1649,13 @@ fn what_is_raised_after_a_fix_is_shown_to_the_human() {
         assert!(Instant::now() < until, "足した直しを、窓口に聞かない");
         std::thread::sleep(Duration::from_millis(100));
     }
-    ok(&l.cli_as(Some(&desk), &["answer", &ask, "retry"]));
+    std::fs::write(slot.join("wip.txt"), "x").unwrap();
+    assert!(shown(&l).is_empty(), "続きを直しかけただけで、また出た");
+    std::fs::remove_file(slot.join("wip.txt")).unwrap();
+    // 直したあとで上げたものも、そのまま進めると選べる
+    ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, "進めてよいか決めてほしい"]));
+    ok(&l.cli(&["answer", &ask, "proceed", "--human", "進めて"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
 
 /// リードに渡したまま、だれも動かなければ、先に窓口を起こし、それでも動かなければ人に出す

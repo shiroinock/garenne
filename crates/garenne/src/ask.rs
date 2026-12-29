@@ -276,7 +276,7 @@ impl TaskRec {
             return Some(REPLY.into());
         }
         // 返事を添えて出し直したもの
-        if self.heard.iter().any(|h| h.ask == ask && h.reply.is_some()) {
+        if self.heard_of(ask).is_some_and(|h| h.reply.is_some()) {
             return None;
         }
         match self.flow.as_ref().filter(|f| ask == flow_id(&self.id, f.asked)) {
@@ -296,7 +296,13 @@ impl TaskRec {
 
     /// 人が文で答えて、まだだれも返していないなら、それ
     pub fn heard_on(&self, ask: &str) -> Option<&crate::task::Heard> {
-        self.heard.iter().find(|h| h.ask == ask && !h.back)
+        self.heard_of(ask).filter(|h| !h.back)
+    }
+
+    /// 人が `ask` に文で答えたこと。閉じた PR の ID は、開き直してまた閉じても同じなので、前に閉じたときのものは入れない
+    pub fn heard_of(&self, ask: &str) -> Option<&crate::task::Heard> {
+        let pr = self.prs.iter().find(|p| ask == pr_id(&self.id, p.n)).and_then(|p| p.settled_ms).unwrap_or(0);
+        self.heard.iter().find(|h| h.ask == ask && h.at_ms >= pr)
     }
 
     /// 聞いていること `ask` の文を、リードか窓口が書いてあるか
@@ -505,7 +511,6 @@ impl Ask {
             s.push('\n');
             s.push_str(b);
         }
-        let limit = self.human && !self.direct && !self.desk;
         if self.human {
             s.push_str(
                 "\nどうするかは人が決める。原因を調べて人に伝え、直せるものは直してコミットしておく。人が画面で答えれば、知らせで届く。人に言われて代わりに答えるなら、言われたことを `--human` に添える(言われていないのに答えない)。",
@@ -521,13 +526,7 @@ impl Ask {
         if self.desk {
             s.push_str("\n人の言葉を伝えて許せるのは、窓口だけ。リードなら、窓口に知らせて待つ。");
         }
-        if limit {
-            s.push_str(&format!(
-                "\nまだ人には出していない。落ちたわけを直してコミットすれば、やり直すかを窓口が決める。人に決めてほしいこと(直せない・確かめずに進めたい・やめたい、など)があるときだけ、{}、`garenne task raise {} \"<何を決めてほしいかと、見立て>\"` で上げる。だれも動かないまま長くなれば、人にも出る。",
-                how_to_word(&self.id),
-                self.id
-            ));
-        } else if words && !self.worded {
+        if words && !self.worded {
             s.push_str(&format!(
                 "\n【先にすること】人に出す前に、2分のうちに、質問の文を書く:{}",
                 how_to_word(&self.id)

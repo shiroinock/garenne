@@ -538,6 +538,9 @@ enum Event {
     /// 人が画面で答えたことを、リードか窓口に知らせた
     AnswerTold {
         ask: String,
+        /// 答えの何番目か(前の版の記録には無い)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        n: Option<usize>,
         told: crate::ask::AnswerTold,
     },
     /// 人に聞く前に待つことを付けた
@@ -928,8 +931,10 @@ impl Tasks {
     }
 
     /// 人が画面で答えたことを、リードか窓口に知らせた(もう終わったタスクでも書く)
-    pub fn answer_told(&mut self, id: &str, ask: &str, told: crate::ask::AnswerTold) -> Result<TaskRec> {
-        self.record(id, Event::AnswerTold { ask: ask.to_string(), told })
+    /// `n` は、答えの何番目か(0 から。同じ質問に2度答えることがある)
+    pub fn answer_told(&mut self, id: &str, n: usize, told: crate::ask::AnswerTold) -> Result<TaskRec> {
+        let ask = self.get(id).and_then(|t| t.answers.get(n)).map(|a| a.ask.clone()).context("答えが無い")?;
+        self.record(id, Event::AnswerTold { ask, n: Some(n), told })
     }
 
     /// ワークフローが止まって聞いているか
@@ -1388,16 +1393,14 @@ fn came_back(t: &mut TaskRec, ask: &str, reply: Option<String>) {
 /// 上限まで落ちて止まったら書き留め、前に止まった段を通ったら、どうなったかを書く。`was` は、変わる前の聞いた回数
 fn note_stop(t: &mut TaskRec, was: Option<u32>) {
     let Some(f) = &t.flow else { return };
-    if let Some(s) = t.stops.last_mut().filter(|s| s.end.is_none())
-        && let Some(r) = f.runs.last().filter(|r| r.step == s.step)
-    {
-        s.end = match r.result {
-            Some(crate::flow::RunResult::Passed) => Some(StopEnd::Fixed),
-            Some(crate::flow::RunResult::Waived) => Some(StopEnd::Waived),
-            _ if f.status == crate::flow::FlowStatus::Stopped => Some(StopEnd::Quit),
-            _ => None,
-        };
-    }
+    let end = |s: &Stop| match f.runs.last().filter(|r| r.step == s.step).and_then(|r| r.result) {
+        Some(crate::flow::RunResult::Passed) => Some(StopEnd::Fixed),
+        Some(crate::flow::RunResult::Waived) => Some(StopEnd::Waived),
+        _ if f.status == crate::flow::FlowStatus::Stopped => Some(StopEnd::Quit),
+        _ => None,
+    };
+    // 続けて止まったものも、通ったら一緒に閉じる
+    t.stops.iter_mut().filter(|s| s.end.is_none()).for_each(|s| s.end = end(s));
     if f.at_limit() && was != Some(f.asked) {
         let ask = crate::ask::flow_id(&t.id, f.asked);
         let what = crate::ask_words::failed_at(f);
@@ -1560,8 +1563,9 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 }
             }
         }
-        Event::AnswerTold { ask, told } => {
-            t.answers.iter_mut().filter(|a| a.ask == ask).for_each(|a| a.told = Some(told.clone()));
+        Event::AnswerTold { ask, n, told } => {
+            let mine = t.answers.iter_mut().enumerate().filter(|(i, a)| n.map_or(a.ask == ask, |n| n == *i));
+            mine.for_each(|(_, a)| a.told = Some(told.clone()));
         }
         Event::Held { n, why, by } => t.holds.push(Hold { n, why, by, at_ms, done: None }),
         Event::HoldDone { n, head, note, by } => {

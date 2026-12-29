@@ -250,7 +250,8 @@ pub(super) async fn left_idle(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &
         if acting {
             acted.insert(t.id.clone(), now);
         }
-        acted.get(&t.id).copied().unwrap_or(0)
+        // 立ち上がる前のことは覚えていないので、立ち上がったときに動いていたとみなす
+        acted.get(&t.id).copied().unwrap_or(core.up_ms)
     };
     let since = since.max(held).max(seen);
     if now < since + idle_ms() {
@@ -270,9 +271,9 @@ async fn after_words(t: &crate::task::TaskRec, ask: &str) -> Option<String> {
         !ask.contains("/pr-") && n(ask).zip(n(&h.ask)).is_some_and(|((k, now), (was, old))| k == was && now == old + 1)
     };
     // 始め直したワークフローの質問には、前の作業に言ったことを付けない
-    let from = t.flow.as_ref().and_then(|f| f.runs.first()).map_or(0, |r| r.started_ms);
+    let from = t.flow.as_ref().map_or(0, |f| f.started_ms);
     let old = t.heard.iter().find(|h| h.at_ms >= from && next(h));
-    let h = t.heard.iter().find(|h| h.ask == ask).or(old)?;
+    let h = t.heard_of(ask).or(old)?;
     let again = h.ask != ask;
     let (dir, from) = (PathBuf::from(&t.worktree), h.head.clone());
     let count = move || {
@@ -334,7 +335,7 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
                 // 直し終えていて、同じ段をやり直すだけなら、窓口が決める
                 None if ask.human
                     && holder_of(core, crate::session::Role::Desk).await.is_ok()
-                    && super::flows::fixed_now(core, &t).await.unwrap_or(false)
+                    && super::flows::new_head(core, &t).await.is_ok_and(|h| h.is_some())
                     && left_idle(core, &t, &ask.id).await.is_none_or(|w| w < 2 * idle_ms()) =>
                 {
                     quiet.push(crate::ask::Quiet { ask, why: crate::ask::DESK.into() })
@@ -400,7 +401,7 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
     let _one = core.telling.lock().await;
     let i = id.to_string();
     let Ok(Some(t)) = with_tasks(core, move |t| Ok(t.get(&i).cloned())).await else { return false };
-    for a in t.answers.iter().filter(|a| a.to_tell()) {
+    for (n, a) in t.answers.iter().enumerate().filter(|(_, a)| a.to_tell()) {
         if let Some(told) = a.told.clone() {
             let c = core.clone();
             let read = tokio::task::spawn_blocking(move || {
@@ -417,8 +418,8 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
             continue;
         }
         if a.by.as_ref() == Some(&to) {
-            let (i, ask, told) = (id.to_string(), a.ask.clone(), crate::ask::AnswerTold { to, upto: 0 });
-            if with_tasks(core, move |t| t.answer_told(&i, &ask, told)).await.is_err() {
+            let (i, told) = (id.to_string(), crate::ask::AnswerTold { to, upto: 0 });
+            if with_tasks(core, move |t| t.answer_told(&i, n, told)).await.is_err() {
                 return false;
             }
             continue;
@@ -439,9 +440,8 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
                 return false;
             }
         };
-        let (i, ask) = (id.to_string(), a.ask.clone());
-        let told = crate::ask::AnswerTold { to, upto };
-        if let Err(e) = with_tasks(core, move |t| t.answer_told(&i, &ask, told)).await {
+        let (i, told) = (id.to_string(), crate::ask::AnswerTold { to, upto });
+        if let Err(e) = with_tasks(core, move |t| t.answer_told(&i, n, told)).await {
             eprintln!("garenne: タスク {id} の答えを知らせたことを書けない: {e:#}");
             return false;
         }

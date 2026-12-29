@@ -115,8 +115,9 @@ pub(super) async fn flow_act(
                 let FlowStatus::Asking { reason, head: asked, .. } = &f.status else {
                     bail!("止まって聞いているワークフローが無い")
                 };
-                // 決めてよいのは、人が聞かれた commit のことだけ(そのあとに入ったものは、だれも見ていない)
-                if let Some(asked) = asked.as_ref().filter(|a| **a != head) {
+                // 決めてよいのは、人が聞かれた commit のことだけ(そのあとに入ったものは、だれも見ていない)。直してから人に上げたなら、
+                // 聞いているのは、上げたときの commit
+                if let Some(asked) = f.raised_head.as_ref().or(asked.as_ref()).filter(|a| **a != head) {
                     bail!(
                         "聞いたあとに、commit が {asked} から {head} に進んだので、このまま進めるとは決められない。この段からやり直す(retry)"
                     );
@@ -328,14 +329,29 @@ pub(super) fn flow_notice(
             let ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
             let quiet = ask.as_ref().and_then(|a| t.quiet(&a.id));
             // 人に出すものは、どれも、文を書くのを待ってから出す(`left_to_word`)
-            let mut body = ask.map(|a| a.notice(a.human || quiet.is_none())).unwrap_or_default();
+            let words = quiet.is_none() && f.raised.is_none() || !f.at_limit() && ask.as_ref().is_some_and(|a| a.human);
+            let mut body = ask.map(|a| a.notice(words)).unwrap_or_default();
+            let aid = crate::ask::flow_id(id, f.asked);
             let raise = format!(
                 "人に決めてもらうしかないもの(手元では確かめられない、など)だけ、先に `garenne task word` で質問の文を書いてから、`garenne task raise {} \"<何が足りないかと、見立て>\"` で人に上げる。",
                 crate::ask::flow_id(id, f.asked)
             );
             // 直せるのは誰か・人に出しているか・何を待っているかを、組み合わせごとに書く
             body.push_str(&match (quiet, f.lead_can_fix()) {
-                (Some(why), false) if why == crate::ask::LEAD || why == crate::ask::REPLY => String::new(),
+                (Some(why), _) if why == crate::ask::REPLY => {
+                    let said = t.heard_on(&aid).map(|h| h.text.as_str()).unwrap_or_default();
+                    format!(
+                        "\n人は「{said}」と文で答えている(許しではない)。人には、いまは出していない。直すことなら直してコミットする。返事が要るなら、{}、`garenne task raise {aid} \"<返事>\"` で出し直す。",
+                        crate::ask::how_to_word(&aid)
+                    )
+                }
+                (Some(why), false) if why == crate::ask::LEAD => format!(
+                    "\nまだ人には出していない。落ちたわけを直してコミットすれば、やり直すかを窓口が決める。人に決めてほしいこと(直せない・確かめずに進めたい・やめたい、など)があるときだけ、{}、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で上げる。だれも動かないまま長くなれば、人にも出る。",
+                    crate::ask::how_to_word(&aid)
+                ),
+                (None, false) if f.at_limit() => {
+                    "\n人にも出してある。答えを待つあいだに直せたら、コミットする(人の画面から引っ込み、やり直すかを窓口が決める)。".into()
+                }
                 (None, true) => "\n人にも出す。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
                 (None, false) => String::new(),
                 (Some(why), true) if why == crate::ask::LEAD => {
@@ -440,16 +456,24 @@ pub(super) async fn fixed_now(core: &Arc<Core>, t: &crate::task::TaskRec) -> Res
     Ok(fixed_head(core, t).await?.is_some())
 }
 
-/// 同じく、そのときの commit。直したあとで人に上げたものと、人が文で答えてからまだ直していないものは、人の答えや
-/// リードの返事を待つので、入れない
+/// 同じく、そのときの commit(コミットしていない変更が残っていれば無し)
 async fn fixed_head(core: &Arc<Core>, t: &crate::task::TaskRec) -> Result<Option<String>> {
+    let Some(head) = new_head(core, t).await? else { return Ok(None) };
+    let dir = PathBuf::from(&t.worktree);
+    Ok(tokio::task::spawn_blocking(move || clean_head(&dir)).await??.ok().filter(|h| *h == head))
+}
+
+/// 上限まで落ちたあとに、だれも見ていない commit が入ったなら、それ。直したあとで人に上げたものと、人が文で答えてから
+/// まだ直していないものは、人の答えやリードの返事を待つので、入れない。人に出すかはこれで決める(続きを直しかけただけで、
+/// 引っ込めた質問がまた出ないように)
+pub(super) async fn new_head(core: &Arc<Core>, t: &crate::task::TaskRec) -> Result<Option<String>> {
     let Some(f) = t.flow.as_ref() else { return Ok(None) };
     let Some(asked) = f.failed_commit() else { return Ok(None) };
     if scope_of(core, crate::scope::Kind::Redo, &t.repo).await? == crate::scope::Level::Ask {
         return Ok(None);
     }
     let dir = PathBuf::from(&t.worktree);
-    let Ok(head) = tokio::task::spawn_blocking(move || clean_head(&dir)).await?? else { return Ok(None) };
+    let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"])).await??;
     let raised = f.raised.is_some() && f.raised_head.as_ref() == Some(&head);
     let heard = t.heard_on(&crate::ask::flow_id(&t.id, f.asked)).is_some_and(|h| h.head.as_ref() == Some(&head));
     Ok((head != asked && !raised && !heard).then_some(head))
@@ -472,7 +496,6 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
             let desk = holder_of(&core, crate::session::Role::Desk).await.ok();
             let to = desk.filter(|_| t.open_holds().next().is_none());
             let head = fixed_head(&core, &t).await.unwrap_or_default().filter(|_| to.is_some());
-            let ready = head.is_some();
             // 直しが足されたら、また知らせる
             let to = to.zip(head);
             if let Some((to, head)) = to.filter(|to| told.get(&id).cloned().flatten().as_ref() != Some(to)) {
@@ -486,7 +509,7 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
                 }
                 now.insert(id, Some((to, head)));
             } else {
-                let kept = told.get(&id).cloned().flatten().filter(|_| ready);
+                let kept = told.get(&id).cloned().flatten();
                 now.insert(id, kept);
             }
         }

@@ -134,6 +134,8 @@ struct Core {
     refreshing: tokio::sync::Mutex<()>,
     /// 人が画面で答えたことを知らせるのを1つずつにする鍵(同じ答えを2度知らせないように)
     telling: tokio::sync::Mutex<()>,
+    /// 本体が立ち上がった時刻
+    up_ms: u64,
     /// タスクのセッションが作業しているのを、最後に見た時刻(止まったものが、いつから動いていないかを数えるため)
     acted: Mutex<std::collections::HashMap<String, u64>>,
     phone: PhoneDoor,
@@ -297,6 +299,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         room_short: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
+        up_ms: crate::store::now_ms(),
         acted: Default::default(),
         telling: tokio::sync::Mutex::new(()),
         phone,
