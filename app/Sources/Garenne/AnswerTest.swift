@@ -185,6 +185,13 @@ extension SelfTest {
             w.makeFirstResponder(nil)
             await rest(0.4)
             check("field-gone", at(.question, .choice(1)) && responder() == "KeyView")
+            // 知らせの順が逆でも戻る(見張りが先・欄が消えた知らせが後)
+            st.go(.note)
+            await rest(0.4)
+            st.landed()
+            let still = st.spot == .note
+            st.wrote(nil)
+            check("field-gone-late", still && at(.question, .choice(1)))
             st.toQuestion(keepTalking: true)
             await rest(0.3)
         }
@@ -269,6 +276,14 @@ extension SelfTest {
         key("\r", 36, .command)
         await rest(AnswerState.grace + 2)
         check("sent", st.pending == nil && !model.asks.contains { $0.id == asks[0].id })
+        // 一覧の出ない窓でも、答えた跡は質問の下に出る(絵で見る)
+        size(700, 900)
+        await rest(0.8)
+        // 送りの中で、跡は質問の下に続く(重ならない)
+        check("trail", model.answered.first?.question == asks[0].question && !st.listShown)
+        shot("2-trail")
+        size(1440, 900)
+        await rest(0.6)
         // あとで
         let second = st.picked
         st.skip()
@@ -361,6 +376,29 @@ extension SelfTest {
         key("w", 13, .command)
         await rest(0.6)
         check("cmd-w", !st.isOpen && ws.openSessions.contains(lead))
+        // 離したシェルの中で待っているものは、return でシェルをペインに戻して、そこへ移る
+        if st.isOpen { toggle() }
+        size(1440, 900)
+        await rest(0.8)
+        ws.split(.horizontal)
+        await rest(2.5)
+        if case .shell(let key2) = ws.focusedPane?.content, let pty = Launch.shellPty(key2), !pty.isEmpty,
+           let i = model.sessions.firstIndex(where: { !$0.isEnded && $0.role != .desk && !ws.openSessions.contains($0.id) }) {
+            ws.detachFocused()
+            let before = model.sessions[i]
+            (model.sessions[i].pane, model.sessions[i].pty) = (true, pty)
+            model.sessions[i].activity = AgentStatus(state: "blocked")
+            let left = ws.detached.contains(key2)
+            toggle()
+            st.pick(before.id)
+            await rest(0.8)
+            shot("8-away")
+            key("\r", 36)
+            await rest(1)
+            let there = if case .shell(let k) = ws.focusedPane?.content { k == key2 } else { false }
+            check("bring-back left=\(left)", left && !st.isOpen && there && !ws.detached.contains(key2) && model.error == nil)
+            model.sessions[i] = before
+        } else { check("no-shell", false) }
         log("SELFTEST done")
     }
 }

@@ -28,6 +28,8 @@ final class SidebarState: ObservableObject {
     /// 開け閉めのたびに増える(途中で押し直したら、前の動きの終わりを見ない)
     private var turn = 0
     static var duration = 0.16
+    /// 組み立てを遅らせる秒数(間に合わないときの見え方の試し用)
+    static var lag = 0.0
     /// 滑る動き(「視差効果を減らす」がオンなら無し)
     static var motion: Animation? {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .timingCurve(0.2, 0.8, 0.3, 1, duration: duration)
@@ -247,7 +249,7 @@ final class SidebarState: ObservableObject {
 
     /// 閉じているあいだに、タブを1つずつ組み立てる(続けて主スレッドをふさがないように、間を空ける)
     private func prepare(after wait: Double) {
-        let now = turn
+        let now = turn, wait = wait + Self.lag
         for (i, t) in ([tab] + Tab.allCases.filter { $0 != tab }).enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait + Double(i) * 0.15) { [self] in
                 if turn == now, !isOpen { built.insert(t) }
@@ -706,7 +708,7 @@ extension SelfTest {
         main()?.setFrame(NSRect(x: 80, y: 140, width: 1200, height: 800), display: true)
         log("SELFTEST start")
         await rest(4)
-        // 3回目は、2回目を閉じてすぐ(用意が済む前)
+        // 3回目は、用意が済む前に開く
         for i in 1...3 {
             var t0 = 0.0, moves: [Double] = []
             Slide.seen = { _ in moves.append(CACurrentMediaTime()) }
@@ -714,6 +716,7 @@ extension SelfTest {
             await rest(0.1)
             t0 = CACurrentMediaTime()
             let ready = st.built.contains(tab)
+            if ready == (i == 3) { log("SELFTEST BAD ready \(i)") }
             st.open(tab)
             await rest(1)
             let end = moves.last ?? t0, first = moves.first ?? t0
@@ -721,12 +724,13 @@ extension SelfTest {
             let slide = frames.longest(t0, end), after = frames.longest(end, .infinity)
             let busy = (frames.blocked(t0, end), frames.blocked(end, .infinity))
             _ = frames.stop()
-            log("SELFTEST first \(tab) \(i == 3 ? "閉じてすぐ" : "\(i)回目") ready=\(ready) first=\(ms(first))ms arrived=\(ms(end))ms sliding=\(slide)ms after=\(after)ms blocked=\(busy.0)ms/\(busy.1)ms "
+            log("SELFTEST first \(tab) \(i == 3 ? "用意の前" : "\(i)回目") ready=\(ready) first=\(ms(first))ms arrived=\(ms(end))ms sliding=\(slide)ms after=\(after)ms blocked=\(busy.0)ms/\(busy.1)ms "
                 + "tickets=\(BoardState.shared.board?.tickets.count ?? -1) asks=\(SessionsModel.shared.asks.count)")
             frames.start(main())
             let shut = CACurrentMediaTime()
+            SidebarState.lag = i == 1 ? 0 : 3
             st.close()
-            await rest(i == 2 ? 0.22 : 1)
+            await rest(1)
             log("SELFTEST closing blocked=\(frames.blocked(shut, .infinity))ms built=\(st.built.count)")
             _ = frames.stop()
         }
@@ -739,8 +743,9 @@ extension SelfTest {
             do {
                 try await r.start(w)
                 st.close()
-                await rest(0.22)
+                await rest(0.5)
                 let ready = st.built.contains(tab), zero = CACurrentMediaTime()
+                if ready { log("SELFTEST BAD ready-record") }
                 st.open(tab)
                 await rest(0.8)
                 let got = await r.stop(into: "\(shots)/\(tab)", zero: zero, area: CGRect(origin: .zero, size: w.frame.size))
@@ -749,6 +754,7 @@ extension SelfTest {
                 await rest(1)
             } catch { log("SELFTEST BAD record \(tab) \(error)") }
         }
+        SidebarState.lag = 0
         log("SELFTEST done")
     }
 
