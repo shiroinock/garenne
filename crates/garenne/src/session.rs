@@ -537,7 +537,7 @@ pub fn agent_args(
     Ok(v)
 }
 
-/// `garenne` だけを置いたフォルダ(`<データの置き場>/bin/<garenne の場所ごとの印>`)を用意して返す。子の PATH の先頭に
+/// `garenne` と、窓を出させない包み([`crate::windows`])だけを置いたフォルダ(`<データの置き場>/bin/<garenne の場所ごとの印>`)を用意して返す。子の PATH の先頭に
 /// 置く(本体のあるフォルダを置くと、Nix のプロファイルのような共用のフォルダで、ほかのコマンドまで先に来るので)。
 /// 中の `garenne` は `exe`(セッションを立てる本体やラッパーのもの。セッションが打つ garenne を、本体と同じ口の版に
 /// するため)。`exe` ごとに分ける(古い版のラッパーが書き換えて、新しい本体が立てたセッションの garenne を古い版に
@@ -568,6 +568,7 @@ pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
     if !keep(&shared) {
         relink(&shared, &target)?;
     }
+    crate::windows::write_gates(&dir, None)?;
     Ok(dir)
 }
 
@@ -584,6 +585,10 @@ pub fn relink_session_bins(data: &Path, exe: &Path) -> Result<()> {
             && std::fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink())
         {
             relink(&link, &target)?;
+            // 包みの無い版から動いているセッションにも、包みを置く
+            if let Some(dir) = link.parent().filter(|d| *d != bin) {
+                crate::windows::write_gates(dir, None)?;
+            }
         }
     }
     Ok(())
@@ -765,6 +770,8 @@ pub fn env(
     env.insert("GARENNE_CORE_SOCK".into(), sock.to_string_lossy().into_owned());
     env.insert("GARENNE_DATA_DIR".into(), data.to_string_lossy().into_owned());
     env.insert(AGENT_ENV.into(), "1".into());
+    let quiet = crate::windows::quiet_env(bin, env.get("NODE_OPTIONS").map(String::as_str));
+    env.extend(quiet.into_iter().map(|(k, v)| (k.to_string(), v)));
     env
 }
 

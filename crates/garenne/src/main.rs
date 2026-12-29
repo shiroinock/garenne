@@ -806,6 +806,11 @@ fn main() {
         };
         garenne::wrap::run(agent, &argv[3..], &socket_path(), &data_dir());
     }
+    // 窓を出させない包みも、本物への引数をそのまま渡す
+    if argv.get(1).is_some_and(|a| a == "window-gate") {
+        let tool = argv.get(2).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
+        garenne::windows::gate(&tool, argv.get(3..).unwrap_or_default(), &data_dir());
+    }
     // 本体と持ち手は、出力の先が閉じても動き続ける
     if argv.get(1).is_none_or(|a| a != "serve" && a != "pty-serve") {
         garenne_pty::quit_when_stdout_closes();

@@ -122,6 +122,8 @@ const FILES: &[(&str, Check)] = &[
     ("subagents.jsonl", crate::subagents::check_line),
     ("phone.jsonl", crate::phone::check_line),
     ("usage.jsonl", crate::usage::check_line),
+    ("windows.jsonl", crate::windows::check_line),
+    ("window-gates.jsonl", crate::windows::check_gate_line),
     ("stats.jsonl", check_period),
     ("doctor.jsonl", check_line),
 ];

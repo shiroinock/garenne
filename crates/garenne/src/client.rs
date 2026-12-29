@@ -166,7 +166,7 @@ fn core_lock_held(data: &Path) -> bool {
 
 /// プロセスの実行ファイルの場所
 #[cfg(target_os = "macos")]
-fn process_exe(pid: u32) -> Option<PathBuf> {
+pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
@@ -175,7 +175,7 @@ fn process_exe(pid: u32) -> Option<PathBuf> {
 
 /// プロセスの実行ファイルの場所
 #[cfg(not(target_os = "macos"))]
-fn process_exe(pid: u32) -> Option<PathBuf> {
+pub(crate) fn process_exe(pid: u32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
