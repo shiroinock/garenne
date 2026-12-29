@@ -53,7 +53,7 @@ pub(super) async fn watch_routines(core: Arc<Core>) {
 }
 
 /// `at` までに枠を見る時刻が来た routine があり、使用量の数字が古ければ、聞き直す(Mac が起きた直後に、古い数字のせいで見送らない
-/// ように)。聞いたなら true。聞いても取れなかったものは、聞いた時刻と `failed` に足し、
+/// ように)。聞いたなら true。聞いても取れなかったものは、聞いた時刻と一緒に `failed` に入れ、
 /// 時刻が大きく進むまで聞かない
 async fn freshen_usage(core: &Arc<Core>, at: u64, failed: &mut Vec<(Agent, u64)>) -> Result<bool> {
     if usage_poll_interval().is_none() {
