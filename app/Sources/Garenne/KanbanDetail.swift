@@ -89,7 +89,7 @@ struct KanbanEntry: Identifiable {
     /// 横のペインに出すときの文
     @MainActor func markdown(_ page: TaskPage?) -> String {
         var out = ["# \(line)"]
-        if let atMs { out.append(InboxTime.text(atMs)) }
+        if let atMs { out.append(ShortTime.text(atMs)) }
         switch what {
         case .request(let i): out += [i.title, i.ticket?.body ?? page?.body ?? KanbanText.noBody]
         case .moved(let m): out += [m.why.map { "\(KanbanText.why):\($0)" }, m.said.map { "\(KanbanText.said):「\($0)」" }].compactMap { $0 }
@@ -221,7 +221,7 @@ struct KanbanDetail: View {
                 Image(systemName: e.symbol).foregroundStyle(on ? .white : e.color).frame(width: 18)
                 Text(e.line).font(.body).lineLimit(1)
                 Spacer(minLength: 0)
-                if let at = e.atMs { Text(InboxTime.text(at)).font(.callout).monospacedDigit().foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary)).fixedSize() }
+                if let at = e.atMs { Text(ShortTime.text(at)).font(.callout).monospacedDigit().foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary)).fixedSize() }
             }
             .foregroundStyle(on ? .white : .primary)
             .padding(.horizontal, 8).padding(.vertical, 6)

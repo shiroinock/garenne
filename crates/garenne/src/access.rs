@@ -238,7 +238,10 @@ pub fn finish_by_pr(c: &Caller, t: &Ticket, tasks: &Tasks) -> Result<()> {
     match t.state {
         State::Candidate | State::Todo => Ok(()),
         State::Assigned => {
-            bail!("チケット {} は担当がいる。済んだなら、担当のリードか窓口が `garenne ticket done {0}` で伝える", t.id)
+            bail!(
+                "チケット {} は担当がいる。その最後の PR がマージされれば、本体が済みにする。PR の無い仕事なら、担当のリードか窓口が `garenne ticket done {0} --why <根拠>` で伝える",
+                t.id
+            )
         }
         State::Done | State::Cancelled => bail!("チケット {} は、もう{}", t.id, t.state.label()),
     }

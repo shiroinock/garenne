@@ -232,8 +232,8 @@ EOF
   git -C "$slot" add .
   git -C "$slot" -c user.name=t -c user.email=t@example.com commit -q -m a
   "$GARENNE_BIN" task flow done 1 --task "$t"
-  "$GARENNE_BIN" task pr plan 一覧に絞り込みを足す --task "$t"
-  "$GARENNE_BIN" task pr plan 絞り込みの欄を、キーだけで使えるようにする --task "$t"
+  "$GARENNE_BIN" task pr plan 一覧に絞り込みを足す --more --task "$t"
+  "$GARENNE_BIN" task pr plan 絞り込みの欄を、キーだけで使えるようにする --last --task "$t"
   "$GARENNE_BIN" decision add 絞り込みは題と状態だけにする --body '中身まで探すと、一覧が遅れるため。要るようになったら足す。' --task "$t"
   "$GARENNE_BIN" notify --up --kind report "マージできる状態になった。
 

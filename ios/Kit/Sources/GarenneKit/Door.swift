@@ -12,6 +12,8 @@ enum Trouble: Error, Equatable, Sendable {
     case closed
     /// 登録が無い(Mac で取り消された)
     case unregistered
+    /// もう聞いていない(ほかで答えたか、取り下げられた)
+    case gone
     /// 口が断った。わけは本体の言葉のまま
     case refused(String)
     /// 答えの形が分からない(アプリと本体の版が合わない)
@@ -60,6 +62,18 @@ struct Door: Sendable {
         return status == 204 ? nil : try decode(StateReply.self, data)
     }
 
+    /// 質問に答える
+    func answer(_ a: AnswerReq, token: String) async throws(Trouble) {
+        _ = try await send("/api/answer", token: token, body: a)
+    }
+
+    /// 背景に書かれた画像の中身
+    func image(_ key: String, token: String) async throws(Trouble) -> Data {
+        // 名前は本体が付けたもの。道の区切りになる字が混ざっていれば頼まない
+        guard !key.isEmpty, key.utf8.allSatisfy({ $0.isAsciiAlphanumeric }) else { throw .mismatch }
+        return try await send("/api/image/" + key, token: token, body: Never?.none).1
+    }
+
     private func send(_ path: String, token: String?, body: (some Encodable)?) async throws(Trouble) -> (Int, Data) {
         guard let url = URL(string: "http://\(at.text)\(path)") else { throw .mismatch }
         guard at.isLoopback || tailnet() else { throw .noTailnet }
@@ -78,6 +92,7 @@ struct Door: Sendable {
         switch status {
         case 200, 204: return (status, data)
         case 401: throw .unregistered
+        case 410: throw .gone
         default:
             guard let why = try? JSONDecoder().decode(Refused.self, from: data).error else { throw .mismatch }
             throw .refused(why)
@@ -113,6 +128,7 @@ struct Door: Sendable {
 }
 
 extension UInt8 {
+    fileprivate var isAsciiAlphanumeric: Bool { (48...57).contains(self) || (97...122).contains(self) || (65...90).contains(self) }
     fileprivate var isHexDigit: Bool { (48...57).contains(self) || (97...102).contains(self) }
 }
 
