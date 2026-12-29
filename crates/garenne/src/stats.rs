@@ -755,7 +755,7 @@ const NOTES: [&str; 8] = [
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
-    "動かして確かめる段の内訳は、Claude が動かしたものだけ。コマンドは、決まった組(cargo test など)か台本の名前で分け、当たらないものは「ほかのコマンド」に入れる",
+    "動かして確かめる段の内訳は、Claude が動かしたものだけ。コマンドは頭のプログラムの名前で分け、中で何を流したかは見ない(cd app && swift build は cd)",
     "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分と、CI が通ってすぐに本体がマージしたものの、マージまでの長さは入っていない。人が許したコマンドが動いているあいだは、人を待っている分にも入る",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
@@ -867,8 +867,14 @@ pub fn print(r: &Report) {
     let names: std::collections::BTreeSet<_> = v.spent.tools.keys().chain(old.spent.tools.keys()).collect();
     let mut names: Vec<_> = names.into_iter().collect();
     names.sort_by_key(|k| std::cmp::Reverse((of(v, k), of(old, k))));
-    for k in names {
+    // 長いものから並べ、残りはまとめる
+    const SHOWN: usize = 8;
+    for k in names.iter().take(SHOWN) {
         println!("    {}\t{}({})", crate::visible_line(k), length(of(v, k)), length(of(old, k)));
+    }
+    if names.len() > SHOWN {
+        let rest = |v: &Verify| length(names[SHOWN..].iter().map(|k| of(v, k)).sum());
+        println!("    残りの {} 種類\t{}({})", names.len() - SHOWN, rest(v), rest(old));
     }
     println!("    うち、同じコマンドの流し直し\t{}({})", length(v.spent.repeated_ms), length(old.spent.repeated_ms));
     println!("\n流れ(回数\t真ん中)");

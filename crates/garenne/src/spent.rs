@@ -1,7 +1,7 @@
 //! 動かして確かめる段が、何に時間を使ったか。Claude の stream-json の行から読む。
 //!
-//! 行には、エージェントが読んだ画像なども丸ごと入るので、見張り役が受け取ったその場で縮める([`shrink`])。コマンドは種類だけを
-//! 残し、引数は残さない。
+//! 行には、エージェントが読んだ画像なども丸ごと入るので、見張り役が受け取ったその場で縮める([`shrink`])。コマンドは頭の
+//! プログラムの名前だけを残し、引数は残さない。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,62 +17,46 @@ pub struct Spent {
     pub thinking_ms: u64,
     /// 前に流したのと同じコマンドを、もう一度流した時間
     pub repeated_ms: u64,
-    /// 道具(コマンドなら種類)ごとの時間
+    /// 道具(コマンドなら、頭のプログラムの名前)ごとの時間
     pub tools: BTreeMap<String, u64>,
 }
 
-/// 組み立てや試験をする道具と、その仕事
-const TOOLS: [&str; 11] =
-    ["cargo", "swift", "nix", "npm", "pnpm", "yarn", "go", "docker", "make", "just", "xcodebuild"];
-const WORK: [&str; 8] = ["build", "test", "check", "clippy", "fmt", "install", "typecheck", "run"];
+/// 名前に使えない文字の入ったもの
+const OTHER: &str = "(ほか)";
 
-/// 中を見たり、文を書いたり、ファイルを触ったりするだけのもの。これで始まる区切りは、組み立ても台本も流していないとみなす
-const VIEW: [&str; 25] = [
-    "cat", "git", "gh", "grep", "rg", "ls", "head", "tail", "less", "sed", "awk", "wc", "diff", "chmod", "cp", "mv",
-    "rm", "open", "echo", "printf", "test", "[", "command", ".", "source",
-];
-
-/// 頭に付くだけで、コマンドでないもの
-const AROUND: [&str; 9] = ["do", "then", "else", "if", "while", "until", "!", "time", "sudo"];
-
-/// どちらの決まりにも当たらないもの
-const OTHER: &str = "ほかのコマンド";
-
-/// コマンドの種類。`;`・`|`・`&`・括弧・改行で区切り(`#` で始まる行と、[`VIEW`] で始まる区切りは除く)、
-/// 決まりは2つだけ:
-///
-/// 1. 区切りの中に、道具([`TOOLS`])と、その後ろの仕事([`WORK`])があれば、`cargo test` のように並べたもの
-/// 2. どこにも無ければ、場所の付いた台本(`scripts/x.sh`)の名前
-///
-/// どちらでもなければ「ほかのコマンド」。シェルの文としては読まないので、引用符の中も同じように見るし、
-/// オプションの値を仕事と取り違えることもある。何の組み立て・試験に
-/// 時間を使っているかを大まかに見るためのもので、引数のかけらには秘密が入りうるので、当たらなかった語は残さない
-fn kind(cmd: &str) -> String {
-    let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
-    let tool = |w: &&str| TOOLS.contains(&base(w).as_str());
-    let lines = cmd.lines().filter(|l| !l.trim_start().starts_with('#'));
-    let parts: Vec<Vec<&str>> = lines
-        .flat_map(|l| l.split([';', '|', '&', '(', ')', '`']))
-        .map(|p| {
-            let words = p.split_whitespace().map(|w| w.trim_matches(['"', '\'', '{', '}', '$']));
-            words.skip_while(|w| w.is_empty() || w.contains('=') || AROUND.contains(w)).collect()
-        })
-        .filter(|words: &Vec<&str>| words.first().is_some_and(|w| !VIEW.contains(&base(w).as_str())))
-        .collect();
-    let work = parts.iter().find_map(|words| {
-        let (at, work) =
-            words.iter().enumerate().find(|(i, w)| WORK.contains(w) && words[..*i].iter().any(|w| tool(&w)))?;
-        // 包まれていれば(`nix develop -c cargo test`)、仕事のすぐ前の道具
-        let by = words[..at].iter().rposition(|w| tool(&w))?;
-        let flake = if words[by + 1..at].contains(&"flake") { "flake " } else { "" };
-        Some(format!("{} {flake}{work}", base(words[by])))
-    });
-    let script = |words: &Vec<&str>| {
-        let plain = |n: &String| n.len() <= 40 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-        let is = |w: &&&str| w.contains('/') && (w.ends_with(".sh") || w.ends_with(".py"));
-        words.iter().find(is).map(|w| base(w)).filter(plain)
-    };
-    work.or_else(|| parts.iter().find_map(script)).unwrap_or_else(|| OTHER.into())
+/// コマンドの頭のプログラムの名前:コメントの行と変数の代入を除いた、最初の語。中で何を流すかは読み取らない
+/// (`cd app && swift build` は `cd`)。代入の値には秘密が入りうるので、引用符の終わりまで飛ばす
+fn program(cmd: &str) -> String {
+    let mut rest = cmd.trim_start();
+    while rest.starts_with('#') {
+        rest = rest.split_once('\n').map_or("", |(_, r)| r).trim_start();
+    }
+    loop {
+        // 語の終わり(引用符の中と `$(…)` の中の空白では終わらない)
+        let (mut quote, mut depth) = (None, 0);
+        let end = rest.char_indices().find(|&(_, c)| {
+            match (quote, c) {
+                (Some(q), c) if q == c => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'' | '`') => quote = Some(c),
+                (None, '(') => depth += 1,
+                (None, ')') => depth -= 1,
+                _ => return depth <= 0 && (c.is_whitespace() || ";|&".contains(c)),
+            }
+            false
+        });
+        let (word, next) = rest.split_at(end.map_or(rest.len(), |(i, _)| i));
+        let assigns = word
+            .split_once('=')
+            .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+        if !assigns {
+            let name = word.rsplit('/').next().unwrap_or(word);
+            let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.+[".contains(&b);
+            let ok = !name.is_empty() && name.len() <= 40 && name.bytes().all(plain);
+            return if ok { name.into() } else { OTHER.into() };
+        }
+        rest = next.trim_start_matches(|c: char| c.is_whitespace() || ";|&".contains(c));
+    }
 }
 
 /// 1行を縮める。答えの行と、JSON でない行はそのまま、要らない行は None。途中で切れた JSON の行は、読んだものの中身が
@@ -89,7 +73,7 @@ pub fn shrink(line: &[u8]) -> Option<Vec<u8>> {
                 let cmd = t["input"]["command"].as_str();
                 let mut h = DefaultHasher::new();
                 cmd.hash(&mut h);
-                let name = cmd.map(kind).or_else(|| Some(t["name"].as_str()?.to_string())).unwrap_or_default();
+                let name = cmd.map(program).or_else(|| Some(t["name"].as_str()?.to_string())).unwrap_or_default();
                 items.push(json!({ "id": t["id"], "name": name, "same": cmd.map(|_| h.finish()) }));
             }
         }
@@ -215,7 +199,7 @@ mod tests {
         assert!(!String::from_utf8_lossy(&kept).contains("himitsu"));
         assert!(String::from_utf8_lossy(&kept).ends_with(&lines[8].to_string()));
         let s = read(&kept, 0).unwrap();
-        let tools = [("swift build", 15_000), ("verify.sh", 10_000), ("Read", 1000)];
+        let tools = [("cd", 15_000), ("verify.sh", 10_000), ("Read", 1000)];
         assert_eq!(s.tools, tools.map(|(k, v)| (k.to_string(), v)).into());
         assert_eq!((s.total_ms, s.thinking_ms, s.repeated_ms), (41_000, 41_000 - 20_000 - 5000 - 1000, 5000));
         assert_eq!((read(b"{}", 9), shrink(b"warning").unwrap()), (None, b"warning".to_vec()));
@@ -224,7 +208,7 @@ mod tests {
         let hung = shrink(hung.to_string().as_bytes()).unwrap();
         let end = millis(&at(59)).unwrap();
         let s = read(&[kept, hung].join(&b'\n'), end).unwrap();
-        assert_eq!((s.tools["swift test"], s.tools["cargo test"], s.total_ms), (9000, 0, 59_000));
+        assert_eq!((s.tools["swift"], s.tools["cargo"], s.total_ms), (9000, 0, 59_000));
         // 途中で切れた行は残さず、時刻の無い行は受け取った時刻にする
         assert_eq!(shrink(br#"{"type":"user","message":"himi"#), None);
         let bare = shrink(br#"{"type":"user","message":{"content":[]}}"#).unwrap();
@@ -232,34 +216,24 @@ mod tests {
         assert_eq!(millis("1970-01-02T00:00:01Z"), Some(86_401_000));
         assert_eq!(millis("2026-12-29T07:10:02.236Z"), Some(1_798_528_202_236));
         for (cmd, want) in [
-            ("cargo test one", "cargo test"),
-            ("G=/x; export A=1\ncargo test one", "cargo test"),
-            ("# Don't run cargo test here\nswift build --package-path app", "swift build"),
-            (". /tmp/gv.x/env.sh && nix develop -c bash -c 'cd app && cargo build'", "cargo build"),
-            ("garenne queue run --weight light -- nix flake check -L", "nix flake check"),
-            ("out=$(/usr/bin/swift build 2>&1); echo \"$out\"", "swift build"),
-            ("RUSTFLAGS=\"-C x\" timeout 10m cargo +nightly clippy", "cargo clippy"),
-            ("xcodebuild -scheme G -configuration Debug build", "xcodebuild build"),
-            ("while true; do sleep 1; done; make -C app test", "make test"),
-            ("nix develop -c cargo test one", "cargo test"),
-            ("git commit -m 'make the flaky test pass' && cargo build", "cargo build"),
-            // 組が無ければ、台本
-            ("scripts/verify.sh app x", "verify.sh"),
-            ("A=1 bash -x scripts/verify.sh app; cat x", "verify.sh"),
-            ("out=$(scripts/app.sh)", "app.sh"),
-            ("garenne queue run -- timeout 600 scripts/verify.sh app x", "verify.sh"),
-            // 別の区切りの語とは組にせず、見ているだけの台本は数えない
-            ("command -v swift && test -d app", OTHER),
-            ("cat \"scripts/verify.sh\"; git add 'scripts/app.sh'", OTHER),
-            ("grep -E 'error|swift|make' build.log", OTHER),
-            ("cargo-nextest test; swift buildx", OTHER),
-            ("if true; then /bin/cat scripts/a.sh; fi; { cat scripts/b.sh; }; test -f scripts/c.sh", OTHER),
-            ("sleep 5", OTHER),
-            // 引数のかけらを残さない
-            ("printf 'user\nhimitsu x' > f; PASS=\"my himitsu pw\" ./himitsu", OTHER),
+            ("cargo test one", "cargo"),
+            ("cd /x && swift build", "cd"),
+            ("make -C docker build", "make"),
+            ("/usr/bin/swift build", "swift"),
+            (". /tmp/gv.x/env.sh && cargo build", "."),
+            ("# Don't reuse it\n\nscripts/verify.sh app himitsu", "verify.sh"),
+            ("G=/x; export A=1", "export"),
+            ("RUSTFLAGS=\"--cfg test\" cargo build", "cargo"),
+            ("ROOT=$(pwd -P) A='b c' cargo test", "cargo"),
+            ("ls;pwd", "ls"),
+            // 値と引数のかけらを、名前にしない
+            ("PASS=\"my himitsu pw\"", OTHER),
+            ("PASS=\"my himitsu", OTHER),
+            ("'himitsu a' b", OTHER),
+            ("(cd x; ls)", OTHER),
             ("", OTHER),
         ] {
-            assert_eq!(kind(cmd), want, "{cmd}");
+            assert_eq!(program(cmd), want, "{cmd}");
         }
     }
 }
