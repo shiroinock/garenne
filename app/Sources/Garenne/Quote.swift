@@ -163,6 +163,7 @@ final class Quote {
             s.withCString { ghostty_surface_paste_text(surface, $0, UInt(s.utf8.count)) }
             return v.quoting
         }
+        let typed = v.typed
         if let text = m.text, !paste(text) {
             refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", m.count)
             return false
@@ -174,6 +175,11 @@ final class Quote {
             if i > 0 || m.text != nil {
                 try? await Task.sleep(for: .milliseconds(150))
                 // 待つあいだに、承認の画面になったか、終わった
+                // 送ったあとの、次の文に混ざらないように
+                guard v.typed == typed else {
+                    refuse("貼っているあいだにキーが打たれたので、途中で止めた(入れたのは\(m.text == nil ? "" : "文と、")画像 \(i) 枚。残りは選んだまま)", "typed", m.count)
+                    return false
+                }
                 guard let now = model.sessions.first(where: { $0.id == session.id }), !now.isEnded, now.activity?.state != "blocked" else {
                     refuse("\(name) が答えを待ち始めたか、終わったので、途中で止めた(入れたのは\(m.text == nil ? "" : "文と、")画像 \(i) 枚。残りは選んだまま)", "partway", m.count)
                     return false

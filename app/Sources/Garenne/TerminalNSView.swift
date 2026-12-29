@@ -207,7 +207,11 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         return true
     }
 
+    /// 打たれたキーの数(引用を貼っている途中で、人が打ち始めたかを見る)
+    private(set) var typed = 0
+
     override func keyDown(with event: NSEvent) {
+        typed += 1
         copied = nil
         if event.modifierFlags.intersection([.shift, .control, .option, .command]) == .control,
            event.charactersIgnoringModifiers?.lowercased() == "d" || event.keyCode == 2 /* kVK_ANSI_D(ロシア語などの配列でも) */ {

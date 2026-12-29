@@ -11,7 +11,7 @@ enum PickText {
     static let put = "プロンプトに入れる", open = "ビューワーで開く"
     static let help = "押すと選び、⌘⇧C でプロンプトに入れる。⌘ を押しながら押すと、続けて選べる。ダブルクリックで、ビューワーで開く"
     static func hidden(_ n: Int) -> String { "画面に出ていない画像 \(n) 枚は、入れていない" }
-    static let older = "画像より前に選んであった文は、入れていない。文も入れるなら、もう一度 ⌘⇧C"
+    static let older = "画像より前に選んであった文は、入れていない。文も入れるなら、選び直して ⌘⇧C"
     static func unreadable(_ name: String) -> String { "画像を読めないか、何ページもある(\(name))" }
 }
 
