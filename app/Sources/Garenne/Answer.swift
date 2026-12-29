@@ -220,7 +220,8 @@ final class AnswerState: ObservableObject {
         guard model.linked else {
             // つながり直せば、書きかけのまま一覧に戻る
             model.drafts[p.ask.id] = p.draft
-            model.error = AnswerText.unsent
+            // 窓の下に出すわけは、つなぎ直すたびに替わるので、質問のほうに残す
+            model.drafts[p.ask.id]?.error = AnswerText.unsent
             ViewerLog.write("unsent", to: "answer.jsonl", ["why": "offline"])
             return
         }
@@ -246,7 +247,8 @@ final class AnswerState: ObservableObject {
         guard let a = shown else { return nil }
         let lead = model.tasks.first { $0.id == a.task }?.lead
         let desk = model.sessions.first { $0.role == .desk }?.id
-        return [a.from, lead, desk].lazy.compactMap { id in self.model.sessions.first { $0.id == id && $0.state == "running" } }.first
+        // 本体につながらないあいだは、動いているか分からないものがある。話している相手を替えないように、終わったと分かるものだけを除く
+        return [a.from, lead, desk].lazy.compactMap { id in self.model.sessions.first { $0.id == id && !$0.isEnded } }.first
     }
 
     /// 相手のターミナル。もうペインに出ていれば、それを借りる(同じセッションに2つつなぐと、大きさを取り合うので)
@@ -389,7 +391,7 @@ struct AnswerView: View {
         HStack(spacing: 10) {
             Text(AnswerText.rest(state.fresh.count + model.waiting.count)).font(.title3.bold())
             Spacer(minLength: 0)
-            if !wide, state.partner != nil {
+            if !wide, state.talking || state.partner != nil {
                 if state.talking {
                     Button(AnswerText.back) { state.toQuestion() }.help(AnswerText.backHelp)
                 } else {
