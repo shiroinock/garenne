@@ -1,3 +1,6 @@
+#if DEBUG
+import Backstage
+#endif
 import AppKit
 import SwiftUI
 import UserNotifications
@@ -28,8 +31,6 @@ final class Notifier: NSObject, ObservableObject {
         func same(_ o: Item) -> Bool { key == o.key && mark == o.mark }
     }
 
-    /// 通知を押して開いた質問(一覧がそこまで送り、少しのあいだ枠を付ける)
-    @Published private(set) var target: String?
 
     /// 今、人を待っているもの
     private var items: [String: Item] = [:]
@@ -46,7 +47,16 @@ final class Notifier: NSObject, ObservableObject {
     private var rang = Date.distantPast
 
     /// swift build のままの実行ファイルには名前(bundle ID)が無く、通知の仕組みを呼ぶと落ちる
-    private let center = Bundle.main.bundleIdentifier == nil ? nil : UNUserNotificationCenter.current()
+    private let center = Bundle.main.bundleIdentifier == nil || isTrial ? nil : UNUserNotificationCenter.current()
+
+    /// 試しでは、包んだものから立てても、本物の通知を出さない
+    private static var isTrial: Bool {
+        #if DEBUG
+        Backstage.isOn
+        #else
+        false
+        #endif
+    }
 
     #if DEBUG
     /// 試しで、手前にあるか無いかを決める
@@ -69,7 +79,8 @@ final class Notifier: NSObject, ObservableObject {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             MainActor.assumeIsolated {
                 if !e.modifierFlags.contains(.command), e.window?.firstResponder is TerminalNSView,
-                   let s = Workspace.shared.focusedPane.flatMap({ SessionsModel.shared.session(in: $0.content) }) { self?.typed[s.id] = Date() }
+                   let s = AnswerState.shared.isOpen ? AnswerState.shared.typingTo
+                       : Workspace.shared.focusedPane.flatMap({ SessionsModel.shared.session(in: $0.content) }) { self?.typed[s.id] = Date() }
             }
             return e
         }
@@ -155,6 +166,12 @@ final class Notifier: NSObject, ObservableObject {
         for k in order where !told.contains(k) { schedule(k) }
     }
 
+    /// 答えたものが通らず、また待っている。前に知らせていても、もう一度知らせる
+    func again(ask id: String) {
+        told.remove("ask:\(id)")
+        schedule("ask:\(id)")
+    }
+
     private func schedule(_ k: String) {
         guard let born = items[k]?.born, !told.contains(k) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.delay) { [weak self] in MainActor.assumeIsolated { self?.consider(k, born) } }
@@ -169,6 +186,8 @@ final class Notifier: NSObject, ObservableObject {
             items[k] = nil
             return
         }
+        // 答えたばかりで、まだ届いていないもの。届けば消え、断られれば、そのあとで知らせる
+        if let id = i.ask, AnswerState.shared.pending?.ask.id == id || model.answering.contains(id) { return schedule(k) }
         // 手前にあれば、ツールバーの印で分かる(離れたときに見直す)
         guard !inFront, Self.isOn else {
             ViewerLog.write("silent", to: "notify.jsonl", ["key": k, "why": Self.isOn ? "front" : "off"])
@@ -239,11 +258,8 @@ final class Notifier: NSObject, ObservableObject {
             model.show(s)
             return
         }
-        // もう片付いていれば、残っているものの一覧だけを見せる
-        SidebarState.shared.open(.waiting)
-        guard let id = items[k]?.ask else { return }
-        target = id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in MainActor.assumeIsolated { if self?.target == id { self?.target = nil } } }
+        // もう片付いていれば、残っているものだけを見せる
+        AnswerState.shared.open(items[k]?.ask)
     }
 }
 
@@ -256,15 +272,6 @@ extension Notifier: UNUserNotificationCenterDelegate {
 
     /// 出すまでのあいだに garenne が手前に来たら、出さない
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [] }
-}
-
-/// 通知を押して開いた質問に、少しのあいだ付ける枠
-struct TargetMark: ViewModifier {
-    let on: Bool
-    func body(content: Content) -> some View {
-        content.overlay { if on { RoundedRectangle(cornerRadius: 12).strokeBorder(.tint, lineWidth: 2) } }
-            .animation(.easeOut(duration: 0.2), value: on)
-    }
 }
 
 #if DEBUG
@@ -294,12 +301,11 @@ extension Notifier {
             // いちばん下の質問を押したことにする
             guard let last = SessionsModel.shared.asks.last(where: \.onlyHuman) else { return SelfTest.log("SELFTEST BAD no-ask\nSELFTEST done") }
             press("ask:\(last.id)")
-            if target != last.id { SelfTest.log("SELFTEST BAD target") }
+            if AnswerState.shared.picked != last.id { SelfTest.log("SELFTEST BAD target") }
             step(1) {
-                if !(SidebarState.shared.isOpen && SidebarState.shared.tab == .waiting) { SelfTest.log("SELFTEST BAD closed") }
+                if !AnswerState.shared.isOpen { SelfTest.log("SELFTEST BAD closed") }
                 shot("1-pressed")
                 step(2.5) { [self] in
-                    if target != nil { SelfTest.log("SELFTEST BAD mark-stays") }
                     guard let s = items.values.first(where: { $0.session != nil }) else { return SelfTest.log("SELFTEST done") }
                     press(s.key)
                     step(1) {
