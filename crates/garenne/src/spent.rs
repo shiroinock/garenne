@@ -242,7 +242,8 @@ mod tests {
             // 引数のかけらを、名前にしない
             ("printf 'user\nhimitsu x' > f", OTHER),
             ("echo \"a; himitsu b\"", OTHER),
-            ("PASS=\"my himitsu pw\" ./run.sh", "run.sh"),
+            ("PASS=\"my himitsu pw\" ./run.sh", OTHER),
+            ("PASS=x ./run.sh himitsu", "run.sh"),
             ("", OTHER),
         ] {
             assert_eq!(kind(cmd), want, "{cmd}");
