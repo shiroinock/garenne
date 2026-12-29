@@ -135,6 +135,26 @@ extension SelfTest {
         key("[", 33, .command)
         await rest(0.4)
         check("back", at(.question, .choice(1)) && responder() == "KeyView")
+        // 書く欄や一覧から、質問の文を押したら、質問の選択肢にいることになる
+        if let w = window() {
+            func mouse(_ t: NSEvent.EventType) -> NSEvent? {
+                NSEvent.mouseEvent(with: t, location: NSPoint(x: 420, y: w.frame.height - 162), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            }
+            for (name, from) in [("list", { st.toList() }), ("note", { st.go(.note) })] as [(String, () -> Void)] {
+                from()
+                await rest(0.4)
+                // 文は、押すと離すまで中で待つので、離すほうを先に列に入れておく
+                let up = mouse(.leftMouseUp), down = mouse(.leftMouseDown)
+                up.map { NSApp.postEvent($0, atStart: false) }
+                down.map(w.sendEvent)
+                await rest(0.4)
+                let t = w.firstResponder as? NSText
+                check("text-from-\(name) text=\(t != nil) editable=\(t?.isEditable ?? false)", t?.isEditable == false && at(.question, .choice(1)))
+            }
+            st.toQuestion(keepTalking: true)
+            await rest(0.3)
+        }
         // もう一度 cmd+[ で、一覧まで戻る。cmd+return は、一覧からでも効く
         key("[", 33, .command)
         await rest(0.3)

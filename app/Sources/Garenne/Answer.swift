@@ -309,6 +309,12 @@ final class AnswerState: ObservableObject {
         if let s { (spot, column, moved) = (s, .question, moves) }
     }
 
+    /// 質問の文を押すか選んだ:質問にいる。書く欄からは出ているので、枠は選択肢に戻す
+    func reads() {
+        (column, moved) = (.question, moves)
+        if spot == .text || spot == .note { spot = home }
+    }
+
     /// ターミナルがキーを受けたか、受けなくなった
     func terminal(_ on: Bool) { if on != typing { column = on ? .terminal : .question } }
 
@@ -410,7 +416,7 @@ final class AnswerState: ObservableObject {
         guard let at = own.first(where: { $0.value.id == id })?.key else { return false }
         own[at] = nil
         TerminalStore.shared.drop(id)
-        toQuestion(keepTalking: true)
+        if typing || moved != moves { toQuestion(keepTalking: true) }
         return true
     }
 
@@ -884,6 +890,8 @@ struct AnswerKeys: NSViewRepresentable {
                 }
                 return
             }
+            // 質問の文を選んでいる(ここの見張りなので、このモードの文だけが来る)
+            if let t = r as? NSText, !t.isEditable, !ViewerView.contains(t) { return state.reads() }
             if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || ViewerView.contains(r) { w.makeFirstResponder(self) }
         }
 
