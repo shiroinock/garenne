@@ -1,0 +1,350 @@
+// スマホの画面。本体(crates/garenne/src/server/phone.rs)から一覧を取り、質問に答える。
+// 文はどれも textContent で置き、HTML としては読ませない(質問の文には、外から来たものが入りうるので)。
+'use strict'
+
+const EVERY_MS = 3000
+const OTHER = 'other'
+const $ = (id) => document.getElementById(id)
+
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props)
+  e.append(...kids.filter((k) => k != null))
+  return e
+}
+
+/** 本体に頼む。断られたら、本体の理由で失敗する */
+async function ask(path, body) {
+  const headers = { 'x-garenne': '1' }
+  if (body) headers['content-type'] = 'application/json'
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body), cache: 'no-store' })
+  if (r.ok) return r
+  const said = (await r.text()).slice(0, 500)
+  let why = said
+  try { why = JSON.parse(said).error } catch {}
+  throw Object.assign(new Error(why || `本体に断られた(${r.status})`), { status: r.status })
+}
+
+// ---- 登録
+
+function showPair() {
+  $('home').hidden = true
+  $('pair').hidden = false
+  $('pair-hint').hidden = isHome()
+}
+
+const isHome = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches
+
+async function pair(code) {
+  const button = $('pair-form').querySelector('button')
+  button.disabled = true
+  $('pair-error').hidden = true
+  try {
+    await ask('/api/pair', { code, home: isHome() })
+    $('code').value = ''
+    $('pair').hidden = true
+    await refresh()
+  } catch (e) {
+    $('pair-error').textContent = e.status ? e.message : 'Mac につながらない。Tailscale がつながっているかを確かめる'
+    $('pair-error').hidden = false
+  }
+  button.disabled = false
+}
+
+$('pair-form').addEventListener('submit', (e) => {
+  e.preventDefault()
+  pair($('code').value)
+})
+
+// ---- 書きかけ(読み込み直しても残るように、このタブの中に置く)
+
+const drafts = (() => { try { return JSON.parse(sessionStorage.getItem('drafts')) || {} } catch { return {} } })()
+const draft = (id) => (drafts[id] ??= { choice: null, text: '', note: '' })
+const keep = () => { try { sessionStorage.setItem('drafts', JSON.stringify(drafts)) } catch {} }
+
+// ---- 背景の文(見出し・箇条書き・表・コード・リンク・画像だけを読む)
+
+function inline(text, images) {
+  const out = []
+  const names = images.map((i) => i.text).sort((a, b) => b.length - a.length)
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const parts = [
+    '!?\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)', '`([^`\\n]+)`', '\\*\\*([^*\\n]+)\\*\\*',
+    '(https?://[^\\s<>"「」、。()]+)', ...(names.length ? [`(${names.map(esc).join('|')})`] : []),
+  ]
+  const re = new RegExp(parts.join('|'), 'g')
+  const nameOf = (p) => images.find((i) => i.text === p)?.name
+  const link = (href, label) => /^https?:\/\//.test(href)
+    ? el('a', { href, textContent: label, target: '_blank', rel: 'noopener noreferrer' }) : el('span', { textContent: label })
+  let at = 0
+  for (const m of text.matchAll(re)) {
+    out.push(text.slice(at, m.index))
+    at = m.index + m[0].length
+    if (m[2] !== undefined) out.push(link(m[2], m[1] || nameOf(m[2]) || m[2]))
+    else if (m[3] !== undefined) out.push(el('code', { textContent: nameOf(m[3]) ?? m[3] }))
+    else if (m[4] !== undefined) out.push(el('strong', { textContent: m[4] }))
+    else if (m[5] !== undefined) out.push(link(m[5], m[5]))
+    else out.push(nameOf(m[0]) ?? m[0])
+  }
+  out.push(text.slice(at))
+  return out
+}
+
+function background(text, images) {
+  const box = el('div', { className: 'back' })
+  const lines = text.split(/\r?\n/)
+  const seen = new Set()
+  let row = []
+  const shots = () => {
+    if (row.length) box.append(el('div', { className: row.length === 1 ? 'shots one' : 'shots' }, ...row.map(shot)))
+    row = []
+  }
+  // 画像は、書いてある段落のすぐ後ろに並べる
+  const put = (raw, ...els) => {
+    const here = images.filter((i) => raw.includes(i.text) && !seen.has(i.key))
+    if (!here.length) shots()
+    box.append(...els)
+    here.forEach((i) => seen.add(i.key))
+    row.push(...here)
+  }
+  const item = /^\s*(?:[-*・]|(\d+)[.)])\s+(.*)$/
+  const special = (l) => /^\s*```/.test(l) || /^#{1,6}\s/.test(l) || item.test(l) || /^\s*\|/.test(l) || !l.trim()
+  let i = 0
+  while (i < lines.length) {
+    const l = lines[i]
+    if (!l.trim()) { i++; continue }
+    const from = i
+    if (/^\s*```/.test(l)) {
+      i++
+      while (i < lines.length && !/^\s*```/.test(lines[i])) i++
+      put('', el('pre', {}, el('code', { textContent: lines.slice(from + 1, i).join('\n') })))
+      i++
+    } else if (/^#{1,6}\s/.test(l)) {
+      put(l, el('h4', {}, ...inline(l.replace(/^#+\s+/, ''), images)))
+      i++
+    } else if (item.test(l)) {
+      const list = el(item.exec(l)[1] ? 'ol' : 'ul')
+      while (i < lines.length && (item.test(lines[i]) || (/^\s+\S/.test(lines[i]) && !/^\s*```/.test(lines[i])))) {
+        const m = item.exec(lines[i])
+        if (m) list.append(el('li', {}, ...inline(m[2], images)))
+        else list.lastChild.append(el('br'), ...inline(lines[i].trim(), images))
+        i++
+      }
+      put(lines.slice(from, i).join('\n'), list)
+    } else if (/^\s*\|/.test(l)) {
+      while (i < lines.length && /^\s*\|/.test(lines[i])) i++
+      const rows = lines.slice(from, i).filter((r) => !/^[\s|:-]+$/.test(r))
+      const cells = (r) => r.trim().replace(/^\||\|$/g, '').split('|')
+      const table = el('table', {}, ...rows.map((r, n) => el('tr', {}, ...cells(r).map((c) => el(n ? 'td' : 'th', {}, ...inline(c.trim(), images))))))
+      put(lines.slice(from, i).join('\n'), el('div', { className: 'wide', tabIndex: 0 }, table))
+    } else {
+      const p = el('p')
+      do {
+        if (i > from) p.append(el('br'))
+        p.append(...inline(lines[i++], images))
+      } while (i < lines.length && !special(lines[i]))
+      put(lines.slice(from, i).join('\n'), p)
+    }
+  }
+  // コードの中などに書かれていて、まだ出していないもの
+  row.push(...images.filter((i) => !seen.has(i.key)))
+  shots()
+  return box
+}
+
+function shot(image) {
+  const img = el('img', { alt: image.name })
+  const button = el('button', { type: 'button', className: 'shot' }, img, image.name)
+  ask(`/api/image/${image.key}`).then((r) => r.blob()).then((b) => { img.src = URL.createObjectURL(b) })
+    .catch(() => { button.textContent = `${image.name}(開けない)` })
+  button.addEventListener('click', () => {
+    if (!img.src) return
+    $('viewer-image').src = img.src
+    $('viewer-image').alt = image.name
+    $('viewer').className = ''
+    $('viewer').showModal()
+  })
+  return button
+}
+
+/** 使い終わった画像を、メモリから外す */
+const drop = (card) => card.querySelectorAll('img').forEach((i) => i.src && URL.revokeObjectURL(i.src))
+
+$('viewer-close').addEventListener('click', () => $('viewer').close())
+$('viewer-image').addEventListener('click', () => $('viewer').classList.toggle('big'))
+
+// ---- 質問
+
+function card(a) {
+  const d = draft(a.id)
+  const box = el('article', { className: 'ask' })
+  const text = el('textarea', { rows: 1, value: d.text })
+  const textName = el('span')
+  const textField = el('label', { className: 'field' }, textName, text)
+  const note = el('textarea', { rows: 1, value: d.note })
+  const noteName = el('span')
+  const send = el('button', { type: 'button', className: 'send' })
+  const error = el('p', { className: 'error', role: 'alert', hidden: true })
+  const inputs = a.choices.map((c) => el('input', { type: 'radio', name: `c-${a.id}`, checked: c.key === d.choice, value: c.key }))
+  let sending = false
+
+  const picked = () => a.choices.find((c) => c.key === d.choice)
+  const said = (c) => (c.key === OTHER ? d.note : d.text).trim()
+  const sync = () => {
+    const c = picked()
+    textField.hidden = !c?.text || c.key === OTHER
+    textName.textContent = c?.text ?? ''
+    noteName.textContent = c?.key === OTHER ? '答え' : a.agent ? 'ひとこと(任意)' : 'リードへのひとこと(任意)'
+    send.disabled = sending || !c || (!!c.text && !said(c))
+    send.textContent = sending ? '送っている…' : '答える'
+    inputs.forEach((i) => { i.checked = i.value === d.choice; i.disabled = sending })
+    text.readOnly = note.readOnly = sending
+    keep()
+  }
+  // 1行のものなので、改行は空白にする(本体は制御文字を断る)
+  const write = (area, key) => area.addEventListener('input', () => {
+    if (/[\n\r\t]/.test(area.value)) area.value = area.value.replace(/[\n\r\t]+/g, ' ')
+    d[key] = area.value
+    // 何も選ばずに書き始めたら、文だけで答えることにする
+    if (key === 'note' && !d.choice && d.note && a.choices.some((c) => c.key === OTHER)) d.choice = OTHER
+    sync()
+  })
+  write(text, 'text')
+  write(note, 'note')
+  inputs.forEach((i) => i.addEventListener('change', () => { d.choice = i.value; sync() }))
+  send.addEventListener('click', async () => {
+    const c = picked()
+    if (!c || sending) return
+    sending = true
+    error.hidden = true
+    sync()
+    try {
+      const line = d.note.trim()
+      await ask('/api/answer', { ask: a.id, choice: c.key, text: c.text ? said(c) : null, note: c.key === OTHER || !line ? null : line })
+      delete drafts[a.id]
+      keep()
+      box.classList.add('sent')
+      box.replaceChildren(el('p', { className: 'source', textContent: a.source }), el('p', { textContent: `答えた:${c.label}` }))
+      answered.set(a.id, box)
+      setTimeout(refresh, 300)
+    } catch (e) {
+      sending = false
+      error.textContent = e.status ? e.message : 'Mac につながらなかった。答えが届いたか分からないので、一覧が新しくなってから、もう一度答える'
+      error.hidden = false
+      sync()
+    }
+  })
+  box.append(...[
+    a.source && el('p', { className: 'source', textContent: a.source }),
+    el('h3', { textContent: a.question }),
+    a.background && background(a.background, a.images),
+    el('fieldset', {}, ...a.choices.map((c, n) => el('label', { className: 'pick' }, inputs[n], el('span', { textContent: c.label })))),
+    textField, el('label', { className: 'field' }, noteName, note), send, error,
+  ].filter(Boolean))
+  box.querySelector('fieldset').setAttribute('aria-label', '答え')
+  sync()
+  return box
+}
+
+/** 出ている質問(ID ごとの、中身と札)。変わっていない札は作り直さない(書いている途中でキーボードを閉じないように) */
+const cards = new Map()
+/** 答えたばかりの質問(一覧から消えるまで、もう押せないものを出しておく) */
+const answered = new Map()
+
+function place(parent, asks, title) {
+  const want = asks.map((a) => {
+    const json = JSON.stringify(a)
+    const old = cards.get(a.id)
+    if (answered.has(a.id)) return answered.get(a.id)
+    if (old?.json === json) return old.box
+    if (old) drop(old.box)
+    const box = card(a)
+    cards.set(a.id, { json, box })
+    return box
+  })
+  if (title && want.length) want.unshift(parent.querySelector('h2') ?? el('h2', { textContent: title }))
+  for (const c of [...parent.children]) if (!want.includes(c)) c.remove()
+  want.forEach((w, i) => { if (parent.children[i] !== w) parent.insertBefore(w, parent.children[i] ?? null) })
+}
+
+// ---- リードの様子
+
+const AGENT = {
+  working: '動いている', idle: '手が空いている', done: 'ひと区切りついた', blocked: 'Mac での操作を待っている',
+  error: 'エラーで止まった', stopped: 'リードが動いていない', unknown: '様子が分からない',
+}
+const FLOW = {
+  ready: 'これから始める', agent: 'リードが作業している', command: '検査やレビューを流している',
+  judging: 'レビューの指摘を判定している', asking: '答えを待っている',
+}
+
+function lead(l) {
+  const held = ['blocked', 'error', 'stopped'].includes(l.agent.state)
+  const steps = el('div', { className: 'steps', ariaHidden: 'true' }, ...l.steps.map((s) => el('i', { className: s })))
+  const now = l.waiting ? `${l.waiting}を待っている` : FLOW[l.flow]
+  const p = l.prs
+  return el('article', { className: 'lead' },
+    el('h3', { textContent: l.title }),
+    l.steps.length ? steps : null,
+    l.step ? el('p', { textContent: `${l.step}:${now}`, className: l.flow === 'asking' ? 'hold' : '' }) : null,
+    el('p', { textContent: (AGENT[l.agent.state] ?? l.agent.state) + (held && l.agent.msg ? `:${l.agent.msg}` : ''), className: held ? 'hold' : '' }),
+    p ? el('p', { textContent: `PR ${p.merged} / ${p.total} 本マージ済み${p.open.length ? `。開いている:${p.open.join('、')}` : ''}` }) : null)
+}
+
+// ---- 一覧
+
+function show(s) {
+  const mine = s.asks.filter((a) => a.mine)
+  const ids = new Set(s.asks.map((a) => a.id))
+  for (const [id, c] of cards) if (!ids.has(id)) { drop(c.box); cards.delete(id) }
+  for (const id of answered.keys()) if (!ids.has(id)) answered.delete(id)
+  for (const id of Object.keys(drafts)) if (!ids.has(id)) delete drafts[id]
+  const left = mine.filter((a) => !answered.has(a.id)).length
+  $('count').textContent = left ? `${left} 件が答えを待っている` : '答えを待っているものは無い'
+  document.title = left ? `(${left}) garenne` : 'garenne'
+  place($('mine'), mine)
+  place($('others'), s.asks.filter((a) => !a.mine), 'リードが対応中の質問(ここから答えてもよい)')
+  const desk = s.desk ? `窓口:${AGENT[s.desk.state] ?? s.desk.state}` : '窓口はいない'
+  $('leads').replaceChildren(
+    el('h2', { textContent: `リードの様子(${s.leads.length} 人)` }), el('p', { className: 'quiet', textContent: desk }), ...s.leads.map(lead))
+  $('home').hidden = false
+}
+
+let stamp = ''
+let busy = false
+
+async function refresh() {
+  if (busy || document.hidden) return
+  busy = true
+  try {
+    const r = await ask(`/api/state${stamp && `?since=${stamp}`}`)
+    if (r.status !== 204) {
+      const got = await r.json()
+      show(got.state)
+      stamp = got.stamp
+    }
+    $('link').hidden = true
+  } catch (e) {
+    if (e.status === 401) {
+      stamp = ''
+      $('link').hidden = true
+      if ($('pair').hidden) showPair()
+    } else {
+      $('link').textContent = e.status ? e.message : 'Mac につながらない。つなぎ直している'
+      $('link').hidden = false
+    }
+  }
+  busy = false
+}
+
+// QR の番号は `#` の後ろにある。読んだら、履歴に残らないように消す
+const code = /^#pair=([A-Za-z0-9]+)$/.exec(location.hash)?.[1]
+if (location.hash) history.replaceState(null, '', location.pathname)
+if (code) {
+  $('code').value = code
+  showPair()
+  // ホーム画面に置くなら、そこで登録する。番号は1回きりなので、押してから使う
+} else {
+  refresh()
+}
+setInterval(() => { if ($('pair').hidden) refresh() }, EVERY_MS)
+document.addEventListener('visibilitychange', () => { if ($('pair').hidden) refresh() })

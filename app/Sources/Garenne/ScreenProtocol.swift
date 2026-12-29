@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 17
+let screenRevision: UInt32 = 19
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -267,6 +267,50 @@ enum Outcome: String, Codable, Equatable, Sendable, CaseIterable {
     case unverified
 }
 
+struct PhoneDevice: Codable, Equatable, Sendable {
+    var id: String
+    var name: String
+    /// 登録した時刻
+    var pairedMs: UInt64
+    /// 最後に使った時刻(本体が立ち上がってから使っていなければ無し)
+    var seenMs: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case pairedMs = "paired_ms"
+        case seenMs = "seen_ms"
+    }
+}
+
+/// 登録の番号。1回きりで、期限が切れるか、次の番号を出すと使えなくなる
+struct PhonePairing: Codable, Equatable, Sendable {
+    var code: String
+    var expiresMs: UInt64
+    /// QR にする URL(番号は `#` の後ろに付けるので、読み込むだけでは送られない)
+    var url: String
+
+    enum CodingKeys: String, CodingKey {
+        case code
+        case expiresMs = "expires_ms"
+        case url
+    }
+}
+
+/// 画面に見せる、スマホの口の様子
+struct PhoneView: Codable, Equatable, Sendable {
+    /// 登録した端末(登録した順)
+    var devices: [PhoneDevice]
+    /// 入れたのに待ち受けられない理由
+    var error: String?
+    /// 人が入れた
+    var on: Bool
+    /// 出したばかりの登録の番号(`phone_pair` の答えにだけ付く)
+    var pairing: PhonePairing?
+    /// 待ち受けている場所(待ち受けていなければ無し)
+    var url: String?
+}
+
 /// 出す予定の PR の状態(設計の文書の「3.」の「束ね役を本体にした理由」、`spec/task_cleanup.qnt`)
 enum PrState: String, Codable, Equatable, Sendable, CaseIterable {
     case open
@@ -367,6 +411,8 @@ struct Reply: Codable, Equatable, Sendable {
     var ok: Bool
     /// task_file の答え
     var path: String?
+    /// phone と、スマホの口を変える頼みの答え
+    var phone: PhoneView?
     /// recent の答え(新しいものから)
     var recent: [RecentNotice]?
     /// start の答え:付けた役
@@ -624,6 +670,14 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case routineOn(ScreenRequestRoutineOn)
     /// routine をオフにする
     case routineOff(ScreenRequestRoutineOff)
+    /// スマホの口の様子を返す(版 19 から。下の頼みも、変えたあとの様子を返す)
+    case phone
+    /// スマホの口を入れる・切る
+    case phoneSwitch(ScreenRequestPhoneSwitch)
+    /// 端末の登録の番号を出す(1回きりで、短い期限で切れる)
+    case phonePair
+    /// 端末の登録を取り消す
+    case phoneRemove(ScreenRequestPhoneRemove)
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: TagKey.self)
@@ -646,6 +700,10 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "ticket_cancel": self = .ticketCancel(try ScreenRequestTicketCancel(from: decoder))
         case "routine_on": self = .routineOn(try ScreenRequestRoutineOn(from: decoder))
         case "routine_off": self = .routineOff(try ScreenRequestRoutineOff(from: decoder))
+        case "phone": self = .phone
+        case "phone_switch": self = .phoneSwitch(try ScreenRequestPhoneSwitch(from: decoder))
+        case "phone_pair": self = .phonePair
+        case "phone_remove": self = .phoneRemove(try ScreenRequestPhoneRemove(from: decoder))
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("op"), in: c, debugDescription: "知らない op: \(tag)")
         }
@@ -701,6 +759,16 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .routineOff(let v):
             try c.encode("routine_off", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .phone:
+            try c.encode("phone", forKey: TagKey("op"))
+        case .phoneSwitch(let v):
+            try c.encode("phone_switch", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .phonePair:
+            try c.encode("phone_pair", forKey: TagKey("op"))
+        case .phoneRemove(let v):
+            try c.encode("phone_remove", forKey: TagKey("op"))
             try v.encode(to: encoder)
         }
     }
@@ -816,6 +884,16 @@ struct ScreenRequestRoutineOn: Codable, Equatable, Sendable {
 /// routine をオフにする
 struct ScreenRequestRoutineOff: Codable, Equatable, Sendable {
     var name: String
+}
+
+/// スマホの口を入れる・切る
+struct ScreenRequestPhoneSwitch: Codable, Equatable, Sendable {
+    var on: Bool
+}
+
+/// 端末の登録を取り消す
+struct ScreenRequestPhoneRemove: Codable, Equatable, Sendable {
+    var device: String
 }
 
 /// 本体が立てたセッションの一覧の1つ

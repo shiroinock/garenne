@@ -77,6 +77,7 @@ enum Ask {
     },
     Ticket(crate::ticket::TicketAct),
     Routine(crate::routine::RoutineAct),
+    Phone(PhoneAct),
 }
 
 /// 画面用の口の1つのつなぎ。頼みを1行ずつ読み、答えと一覧を1行ずつ書く(書くのは1つの作業にまとめる)
@@ -181,6 +182,10 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             }
             ScreenOp::RoutineOn { name, config } => Ask::Routine(RoutineAct::On { name, seen: Some(config) }),
             ScreenOp::RoutineOff { name } => Ask::Routine(RoutineAct::Off { name }),
+            ScreenOp::Phone => Ask::Phone(PhoneAct::Show),
+            ScreenOp::PhoneSwitch { on } => Ask::Phone(PhoneAct::Switch(on)),
+            ScreenOp::PhonePair => Ask::Phone(PhoneAct::Pair),
+            ScreenOp::PhoneRemove { device } => Ask::Phone(PhoneAct::Remove(device)),
         };
         // 終わろうとしていれば断る。数えてから見る
         let busy = Busy::new(&core.busy);
@@ -192,7 +197,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         let (core, tx) = (core.clone(), tx.clone());
         tokio::spawn(async move {
             let _busy = busy;
-            let (mut list, mut shown, mut page, mut path) = (None, None, None, None);
+            let (mut list, mut shown, mut page, mut path, mut phone) = (None, None, None, None, None);
             let res = match ask {
                 Ask::Recent { session, limit } => recent(&core, session, limit).await.map(|r| {
                     list = Some(r);
@@ -215,6 +220,10 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 }),
                 Ask::Ticket(act) => ticket_op(&core, act, None, true).await,
                 Ask::Routine(act) => routine_op(&core, act, None, true).await,
+                Ask::Phone(act) => phone_op(&core, act).await.map(|v| {
+                    phone = Some(Box::new(v));
+                    Response { ok: true, ..Default::default() }
+                }),
                 Ask::Op(op @ Op::Peek { .. }) => {
                     let c = core.clone();
                     let req = Request { v: proto::VERSION, from: None, data: None, op };
@@ -237,6 +246,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     board: shown,
                     task: page,
                     path,
+                    phone,
                     ..Default::default()
                 },
                 Ok(r) => Reply::err(id, r.error.unwrap_or_default()),

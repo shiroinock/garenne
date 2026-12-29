@@ -23,6 +23,7 @@ mod flows;
 mod gate_steps;
 mod merge_steps;
 mod page;
+mod phone;
 mod pty;
 mod questions;
 mod queue;
@@ -50,6 +51,7 @@ use flows::*;
 use gate_steps::*;
 use merge_steps::*;
 use page::*;
+use phone::*;
 use pty::*;
 use questions::*;
 use queue::*;
@@ -121,6 +123,7 @@ struct Core {
     refreshing: tokio::sync::Mutex<()>,
     /// 人が画面で答えたことを知らせるのを1つずつにする鍵(同じ答えを2度知らせないように)
     telling: tokio::sync::Mutex<()>,
+    phone: PhoneDoor,
     /// ワークフローを進める作業が動いているタスク(1つのタスクで2つ動かさないように)
     flows: Mutex<std::collections::BTreeSet<String>>,
 }
@@ -242,6 +245,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         None => Default::default(),
     };
     let subagents = crate::subagents::Subagents::load(&data_dir)?;
+    let phone = PhoneDoor::new(crate::phone::Phone::load(&data_dir)?);
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
@@ -275,6 +279,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
         telling: tokio::sync::Mutex::new(()),
+        phone,
         flows: Default::default(),
     });
     // 立てる途中で止まったタスクは、持ち手に聞いてから片付ける(待たずに頼みを受け始める)
@@ -311,6 +316,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));
+    tokio::spawn(run_phone(core.clone()));
     if let Some(every) = usage_poll_interval() {
         tokio::spawn(watch_usage(core.clone(), every));
     }

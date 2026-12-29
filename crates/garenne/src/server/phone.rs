@@ -1,0 +1,649 @@
+//! スマホの口:この Mac の tailnet のアドレスだけで待つ、小さな HTTP の口。スマホのブラウザで、人を待っている質問に答え、
+//! リードの様子を見る。守ることは docs/SECURITY.md の「スマホの口」。
+//!
+//! 通すまでに、順に見る:
+//! 1. つないできた相手を tailscaled に聞き、自分の tailnet の自分の端末で、この Mac でないこと(つなぎごと)
+//! 2. `Host` が待ち受けているアドレスそのものであること(別の名前での読み込みを断る)
+//! 3. `/api/` には、ほかのサイトのページからは付けられないヘッダー。書き換える頼みには、`Origin` も
+//! 4. 登録した端末のトークン(Cookie)。登録したときと同じ端末からであること
+
+use super::*;
+use crate::phone::{Device, Phone, PhonePairing, PhoneView};
+use crate::screen::{FlowState, StepState, TaskView};
+use crate::tailscale::{self, Me, Node};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{self, HeaderValue};
+use hyper::{Method, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::net::SocketAddr;
+
+const PORT: u16 = 47826;
+const PORT_ENV: &str = "GARENNE_PHONE_PORT";
+const COOKIE: &str = "garenne_phone";
+/// ほかのサイトのページから送ろうとすると、ブラウザが先に許しを求めてくる(この口は許さない)ヘッダー
+const MARK: &str = "x-garenne";
+
+const MAX_CONNS: usize = 32;
+const MAX_BODY: usize = 16 << 10;
+/// 頼みのヘッダーと本文が届くのを待つ間(次の頼みを待つ間も)
+const READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// アドレスが変わっていないかを見る間
+const RECHECK: Duration = Duration::from_secs(30);
+/// 待ち受けられなかったときに、もう一度試すまでの間
+const RETRY: Duration = Duration::from_secs(5);
+
+const MAX_IMAGE: u64 = 20 << 20;
+/// 1つの質問で見せる画像の数
+const MAX_IMAGES: usize = 40;
+
+/// スマホの口の様子
+pub(super) struct PhoneDoor {
+    rec: Mutex<Phone>,
+    on: tokio::sync::watch::Sender<bool>,
+    /// 待ち受けている場所か、待ち受けられないわけ
+    at: Mutex<Option<Result<String, String>>>,
+}
+
+impl PhoneDoor {
+    pub(super) fn new(rec: Phone) -> Self {
+        let on = tokio::sync::watch::channel(rec.on()).0;
+        PhoneDoor { rec: Mutex::new(rec), on, at: Mutex::new(None) }
+    }
+
+    fn set_at(&self, at: Option<Result<String, String>>) {
+        *self.at.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    }
+
+    fn url(&self) -> Option<Result<String, String>> {
+        self.at.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+async fn with_phone<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut Phone) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || f(&mut c.phone.rec.lock().unwrap_or_else(|e| e.into_inner()))).await?
+}
+
+/// 画面からの頼み(CLI には置かない。入れる・登録するのは人なので)
+pub(super) enum PhoneAct {
+    Show,
+    Switch(bool),
+    Pair,
+    Remove(String),
+}
+
+pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneView> {
+    let mut pairing: Option<PhonePairing> = None;
+    match act {
+        PhoneAct::Show => {}
+        PhoneAct::Switch(on) => {
+            let c = core.clone();
+            // 続けて押されても、記録と口の様子が食い違わないように、記録の鍵を持ったまま伝える
+            with_phone(core, move |p| {
+                p.switch(on)?;
+                c.phone.on.send_replace(on);
+                Ok(())
+            })
+            .await?;
+            // 待ち受けるか、できないと分かるまで少し待ってから、様子を返す
+            for _ in 0..40 {
+                if core.phone.url().is_some() == on {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        PhoneAct::Pair => {
+            let url = match core.phone.url() {
+                Some(Ok(u)) => u,
+                Some(Err(e)) => bail!("スマホから開けるようになっていない:{e}"),
+                None => bail!("スマホの口が開いていない"),
+            };
+            pairing = Some(with_phone(core, move |p| p.new_pairing(&url)).await?);
+        }
+        PhoneAct::Remove(id) => with_phone(core, move |p| p.remove(&id)).await?,
+    }
+    let view = with_phone(core, |p| Ok(p.view())).await?;
+    let (url, error) = match core.phone.url().filter(|_| view.on) {
+        Some(Ok(u)) => (Some(u), None),
+        Some(Err(e)) => (None, Some(e)),
+        None => (None, None),
+    };
+    Ok(PhoneView { url, error, pairing, ..view })
+}
+
+/// 入っているあいだだけ待ち受ける。切ると、つながっているものもその場で切る
+pub(super) async fn run_phone(core: Arc<Core>) {
+    let mut on = core.phone.on.subscribe();
+    loop {
+        if !*on.borrow_and_update() {
+            core.phone.set_at(None);
+            if on.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        tokio::select! {
+            r = on.changed() => if r.is_err() { return; },
+            Err(e) = listen(&core) => {
+                let why = format!("{e:#}");
+                // 同じわけを、試すたびに記録に書かない
+                if core.phone.url() != Some(Err(why.clone())) {
+                    eprintln!("garenne: スマホの口で待てない: {why}");
+                }
+                core.phone.set_at(Some(Err(why)));
+                tokio::select! {
+                    r = on.changed() => if r.is_err() { return; },
+                    _ = tokio::time::sleep(RETRY) => {}
+                }
+            }
+        }
+    }
+}
+
+/// 待ち受ける。アドレスが変わったか、tailscaled に聞けなくなったら終わる(呼び手が、やり直す)
+async fn listen(core: &Arc<Core>) -> Result<std::convert::Infallible> {
+    let me = tailscale::me().await?;
+    let port = std::env::var(PORT_ENV).ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
+    let listener = tokio::net::TcpListener::bind(SocketAddr::new(me.ip, port)).await;
+    let listener = listener.with_context(|| format!("{} のポート {port} で待てない", me.ip))?;
+    let host = listener.local_addr()?.to_string();
+    let url = format!("http://{host}/");
+    if core.phone.url() != Some(Ok(url.clone())) {
+        eprintln!("garenne: スマホの口は {url}");
+    }
+    core.phone.set_at(Some(Ok(url)));
+    // 落とすと、中のつなぎも全部止まる
+    let mut conns = tokio::task::JoinSet::new();
+    let mut check = tokio::time::interval_at(tokio::time::Instant::now() + RECHECK, RECHECK);
+    loop {
+        tokio::select! {
+            got = listener.accept(), if conns.len() < MAX_CONNS => match got {
+                Ok((stream, peer)) => {
+                    conns.spawn(conn(core.clone(), stream, peer, host.clone()));
+                }
+                Err(e) => {
+                    eprintln!("garenne: スマホの口の accept に失敗した: {e}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            },
+            Some(_) = conns.join_next() => {}
+            _ = check.tick() => {
+                if tailscale::me().await? != me {
+                    bail!("この Mac の tailnet での様子が変わった");
+                }
+            }
+        }
+    }
+}
+
+async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, host: String) {
+    let who = admit(peer).await;
+    if let Err(why) = &who {
+        eprintln!("garenne: スマホの口で断った({}): {why}", peer.ip());
+    }
+    let service = hyper::service::service_fn(|req| {
+        let (core, who, host) = (core.clone(), who.clone(), host.clone());
+        async move {
+            let res = match who {
+                Ok(node) => route(&core, &node, &host, req).await,
+                Err(why) => text(StatusCode::FORBIDDEN, &why),
+            };
+            Ok::<_, std::convert::Infallible>(guarded(res))
+        }
+    });
+    let mut http = hyper::server::conn::http1::Builder::new();
+    http.timer(TokioTimer::new()).header_read_timeout(READ_TIMEOUT).max_buf_size(16 << 10);
+    // 相手が切ったなどの失敗は、書かない
+    let _ = http.serve_connection(TokioIo::new(stream), service).await;
+}
+
+/// 通してよい相手か。この Mac のことも、つなぎごとに聞き直す(ログインし直して ID が変わったすぐあとに、この Mac を
+/// ほかの端末と取り違えないように)
+async fn admit(peer: SocketAddr) -> Result<Node, String> {
+    let ask = async {
+        let (me, who): (Me, Node) = tokio::try_join!(tailscale::me(), tailscale::whois(peer))?;
+        anyhow::Ok(me.admits(&who).map(|()| who))
+    };
+    match ask.await {
+        Ok(Ok(n)) => Ok(n),
+        Ok(Err(why)) => Err(why.into()),
+        Err(e) => {
+            eprintln!("garenne: スマホの口で、相手を確かめられない: {e:#}");
+            Err("相手を確かめられない".into())
+        }
+    }
+}
+
+type Res = hyper::Response<Full<Bytes>>;
+
+fn body(status: StatusCode, kind: &'static str, bytes: impl Into<Bytes>) -> Res {
+    let mut r = hyper::Response::new(Full::new(bytes.into()));
+    *r.status_mut() = status;
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    r
+}
+
+fn text(status: StatusCode, s: &str) -> Res {
+    body(status, "text/plain; charset=utf-8", s.to_string())
+}
+
+fn json(status: StatusCode, v: &impl Serialize) -> Res {
+    match serde_json::to_vec(v) {
+        Ok(b) => body(status, "application/json", b),
+        Err(_) => text(StatusCode::INTERNAL_SERVER_ERROR, "答えを作れない"),
+    }
+}
+
+fn refuse(status: StatusCode, why: &str) -> Res {
+    json(status, &serde_json::json!({ "error": why }))
+}
+
+/// どの答えにも付けるヘッダー。中のものしか読ませず、ほかのページに埋め込ませず、残させない
+fn guarded(mut r: Res) -> Res {
+    for (k, v) in [
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; \
+             manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::HeaderName::from_static("cross-origin-resource-policy"), "same-origin"),
+        (header::HeaderName::from_static("cross-origin-opener-policy"), "same-origin"),
+    ] {
+        r.headers_mut().insert(k, HeaderValue::from_static(v));
+    }
+    r
+}
+
+fn asset(path: &str) -> Option<Res> {
+    let (kind, bytes): (_, &'static [u8]) = match path {
+        "/" => ("text/html; charset=utf-8", include_bytes!("../../phone/index.html")),
+        "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("../../phone/app.js")),
+        "/app.css" => ("text/css; charset=utf-8", include_bytes!("../../phone/app.css")),
+        "/manifest.webmanifest" => ("application/manifest+json", include_bytes!("../../phone/manifest.webmanifest")),
+        "/icon-180.png" => ("image/png", include_bytes!("../../phone/icon-180.png")),
+        "/icon-512.png" => ("image/png", include_bytes!("../../phone/icon-512.png")),
+        _ => return None,
+    };
+    Some(body(StatusCode::OK, kind, Bytes::from_static(bytes)))
+}
+
+async fn route(core: &Arc<Core>, node: &Node, host: &str, req: hyper::Request<Incoming>) -> Res {
+    let one = |k: header::HeaderName| {
+        let mut all = req.headers().get_all(k).iter();
+        all.next().filter(|_| all.next().is_none()).and_then(|v| v.to_str().ok())
+    };
+    if one(header::HOST) != Some(host) {
+        return text(StatusCode::MISDIRECTED_REQUEST, "この名前では開けない");
+    }
+    let path = req.uri().path().to_string();
+    let get = req.method() == Method::GET;
+    if get && let Some(r) = asset(&path) {
+        return r;
+    }
+    if !path.starts_with("/api/") {
+        return text(StatusCode::NOT_FOUND, "無い");
+    }
+    if !req.headers().contains_key(MARK) {
+        return refuse(StatusCode::FORBIDDEN, "この画面からの頼みでない");
+    }
+    if !get && (req.method() != Method::POST || one(header::ORIGIN) != Some(&format!("http://{host}"))) {
+        return refuse(StatusCode::FORBIDDEN, "この画面からの頼みでない");
+    }
+    // 終わろうとしていれば断る。数えてから見る
+    let busy = Busy::new(&core.busy);
+    if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, STOPPING);
+    }
+    if !get && path == "/api/pair" {
+        return pair(core, node, req).await;
+    }
+    let token = cookie(req.headers()).unwrap_or_default();
+    let id = node.id.clone();
+    let device = match with_phone(core, move |p| Ok(p.device(&token, &id))).await {
+        Ok(Some(d)) => d,
+        Ok(None) => return refuse(StatusCode::UNAUTHORIZED, "この端末は、まだ登録していない"),
+        Err(e) => return failed(&e),
+    };
+    match (get, path.as_str()) {
+        (true, "/api/state") => state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
+        (true, p) if p.starts_with("/api/image/") => image(core, p["/api/image/".len()..].to_string()).await,
+        (false, "/api/answer") => answer_from_phone(core, device, busy, req).await,
+        _ => refuse(StatusCode::NOT_FOUND, "無い"),
+    }
+}
+
+fn failed(e: &anyhow::Error) -> Res {
+    eprintln!("garenne: スマホの口: {e:#}");
+    refuse(StatusCode::INTERNAL_SERVER_ERROR, "本体の中で失敗した")
+}
+
+fn cookie(h: &hyper::HeaderMap) -> Option<String> {
+    let all = h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
+    all.filter_map(|c| c.trim().split_once('=')).find(|(k, _)| *k == COOKIE).map(|(_, v)| v.to_string())
+}
+
+async fn read<T: serde::de::DeserializeOwned>(req: hyper::Request<Incoming>) -> Result<T, Box<Res>> {
+    let bad = |s, why: &str| Box::new(refuse(s, why));
+    let got = tokio::time::timeout(READ_TIMEOUT, Limited::new(req.into_body(), MAX_BODY).collect()).await;
+    let Ok(Ok(got)) = got else {
+        return Err(bad(StatusCode::BAD_REQUEST, "頼みを読めない(長すぎるか、届かない)"));
+    };
+    // 中身は、エラーに写さない(登録の番号が入りうるので)
+    serde_json::from_slice(&got.to_bytes()).map_err(|_| bad(StatusCode::BAD_REQUEST, "頼みの形が違う"))
+}
+
+#[derive(Deserialize)]
+struct PairReq {
+    code: String,
+    /// ホーム画面に置いたものから
+    #[serde(default)]
+    home: bool,
+}
+
+async fn pair(core: &Arc<Core>, node: &Node, req: hyper::Request<Incoming>) -> Res {
+    let PairReq { code, home } = match read(req).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    let (id, name) = (node.id.clone(), format!("{}({})", node.name, if home { "ホーム画面" } else { "ブラウザ" }));
+    let shown = name.clone();
+    match with_phone(core, move |p| p.pair(&code, &id, &name)).await {
+        Ok(token) => {
+            eprintln!("garenne: スマホの口に端末を登録した: {shown}");
+            let mut r = json(StatusCode::OK, &serde_json::json!({ "ok": true }));
+            // Secure は、http のあいだは付けられない(通信は tailnet の中で暗号になっている)
+            let c = format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000");
+            if let Ok(c) = HeaderValue::from_str(&c) {
+                r.headers_mut().insert(header::SET_COOKIE, c);
+            }
+            r
+        }
+        Err(e) => refuse(StatusCode::FORBIDDEN, &format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct AnswerReq {
+    ask: String,
+    choice: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn answer_from_phone(core: &Arc<Core>, device: Device, busy: Busy, req: hyper::Request<Incoming>) -> Res {
+    let AnswerReq { ask, choice, text, note } = match read(req).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    let core = core.clone();
+    // スマホが途中で切れても、答えを記録してから知らせるまでを終わらせる
+    let done = tokio::spawn(async move {
+        let _busy = busy;
+        answer_on_screen(&core, ask.clone(), choice, text, note).await?;
+        let id = device.id.clone();
+        if let Err(e) = with_phone(&core, move |p| p.answered(&id, &ask)).await {
+            eprintln!("garenne: {} から答えたことを書けない: {e:#}", device.name);
+        }
+        anyhow::Ok(())
+    });
+    match done.await {
+        Ok(Ok(())) => json(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        // わけは人に見せる(もう答えた、文が要る、など)
+        Ok(Err(e)) => refuse(StatusCode::CONFLICT, &format!("{e:#}")),
+        Err(e) => failed(&e.into()),
+    }
+}
+
+/// スマホに見せる一覧。セッションの ID は、役と仕事の題に直す
+#[derive(Serialize)]
+struct Shown {
+    asks: Vec<AskShown>,
+    /// 窓口の様子(いなければ無し)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    desk: Option<AgentShown>,
+    leads: Vec<LeadShown>,
+}
+
+#[derive(Serialize)]
+struct AskShown {
+    id: String,
+    /// 何についての、誰からのものか
+    source: String,
+    question: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    background: Option<String>,
+    images: Vec<ImageShown>,
+    choices: Vec<crate::ask::Choice>,
+    /// 人の番(でなければ、リードが対応中)
+    mine: bool,
+    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)
+    agent: bool,
+}
+
+/// 背景に書かれた画像
+#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+struct ImageShown {
+    /// `/api/image/` に続ける名前
+    key: String,
+    /// 書いてあったとおりの場所
+    text: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct AgentShown {
+    /// working・idle・done・blocked・error か、立っていなければ stopped、分からなければ unknown
+    state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    msg: Option<String>,
+}
+
+#[derive(Serialize)]
+struct LeadShown {
+    title: String,
+    agent: AgentShown,
+    /// 工程の並び(ワークフローを進めていなければ空)
+    steps: Vec<StepState>,
+    /// 今の工程の名前
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flow: Option<FlowState>,
+    /// 待っているもの
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prs: Option<crate::screen::PrsView>,
+}
+
+fn agent(s: Option<&proto::SessionView>) -> AgentShown {
+    let Some(s) = s.filter(|s| s.state == "running") else {
+        return AgentShown { state: "stopped".into(), msg: None };
+    };
+    let a = s.activity.as_ref();
+    AgentShown { state: a.map_or("unknown".into(), |a| a.state.clone()), msg: a.and_then(|a| a.msg.clone()) }
+}
+
+fn lead(t: TaskView, sessions: &[proto::SessionView]) -> LeadShown {
+    let agent = agent(sessions.iter().find(|s| t.lead.as_ref() == Some(&s.rec.id)));
+    let flow = t.flow.as_ref();
+    let step = flow.map(|f| f.steps.iter().find(|s| s.id == f.step).map_or(f.step.clone(), |s| s.name.clone()));
+    LeadShown {
+        title: t.title,
+        agent,
+        step,
+        flow: flow.map(|f| f.state),
+        waiting: flow.and_then(|f| f.waiting.clone()),
+        steps: flow.map(|f| f.steps.iter().map(|s| s.state).collect()).unwrap_or_default(),
+        prs: t.prs,
+    }
+}
+
+/// 一覧。`since` が前に渡した印と同じなら、中身を返さない
+async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
+    let sessions = views(core).await?;
+    let (asks, _) = asks(core).await?;
+    let tasks = task_views(core, Default::default()).await?;
+    let names = super::board::Names::load(core).await?;
+    let asks = tokio::task::spawn_blocking(move || {
+        let shown = |a: crate::ask::Ask| {
+            let from = a.from.as_deref().map(|f| format!("{} から", names.who(Some(f))));
+            // リードが自分の仕事について聞いたものは、題を2度書かない
+            let source = match (&a.title, from) {
+                (Some(t), Some(f)) if f.contains(t.as_str()) => f,
+                (t, f) => t.iter().chain(&f).cloned().collect::<Vec<_>>().join(" · "),
+            };
+            AskShown {
+                source,
+                images: a.background.as_deref().map(images).unwrap_or_default().into_iter().map(|i| i.0).collect(),
+                mine: a.for_human(),
+                agent: a.from.is_some(),
+                id: a.id,
+                question: a.question,
+                background: a.background,
+                choices: a.choices,
+            }
+        };
+        asks.into_iter().map(shown).collect()
+    })
+    .await?;
+    let desk = sessions.iter().find(|s| s.rec.role == Some(crate::session::Role::Desk) && s.state == "running");
+    let shown = Shown {
+        asks,
+        desk: desk.map(|s| agent(Some(s))),
+        leads: tasks.into_iter().filter(|t| !t.closed).map(|t| lead(t, &sessions)).collect(),
+    };
+    let stamp = format!("{:08x}", crate::screen::stamp(&shown));
+    if query == Some(&format!("since={stamp}")) {
+        return Ok(body(StatusCode::NO_CONTENT, "application/json", Bytes::new()));
+    }
+    Ok(json(StatusCode::OK, &serde_json::json!({ "stamp": stamp, "state": shown })))
+}
+
+const IMAGE_ENDS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+
+/// 文に絶対の場所(か `~/`)で書かれた画像と、そのファイル。あるものだけを、書いてある順に
+fn images(text: &str) -> Vec<(ImageShown, PathBuf)> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut out: Vec<(ImageShown, PathBuf)> = Vec::new();
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        let mut at = 0;
+        while let Some(start) = line[at..].find(['/', '~']).map(|i| at + i) {
+            at = start + 1;
+            let before = line[..start].chars().next_back();
+            let path_like = |c: char| c.is_ascii_alphanumeric() || "/._~@-".contains(c);
+            if before.is_some_and(path_like) || (line[start..].starts_with('~') && !line[start..].starts_with("~/")) {
+                continue;
+            }
+            // 空白や日本語の入った名前もあるので、画像の名前の終わりになりうるところを、近いものから試す
+            let mut ends: Vec<usize> = IMAGE_ENDS
+                .iter()
+                .flat_map(|e| lower[start..].match_indices(e).map(|(i, e)| start + i + e.len()))
+                .filter(|&e| !line[e..].starts_with(|c: char| c.is_ascii_alphanumeric()))
+                .collect();
+            ends.sort();
+            let found = ends.into_iter().take(8).find_map(|end| {
+                let text = &line[start..end];
+                let path = match text.strip_prefix("~/") {
+                    Some(rest) => home.as_ref()?.join(rest),
+                    None => PathBuf::from(text),
+                };
+                std::fs::metadata(&path).is_ok_and(|m| m.is_file()).then_some((end, text, path))
+            });
+            let Some((end, text, path)) = found else { continue };
+            at = end;
+            let hex = Sha256::digest(path.as_os_str().as_encoded_bytes());
+            let key: String = hex.iter().take(16).map(|b| format!("{b:02x}")).collect();
+            if out.iter().any(|(i, _)| i.key == key) {
+                continue;
+            }
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            out.push((ImageShown { key, text: text.into(), name }, path));
+            if out.len() == MAX_IMAGES {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// 中身の頭から見た、画像の種類(名前だけが画像のものは渡さない。SVG は中にスクリプトを書けるので扱わない)
+fn image_kind(b: &[u8]) -> Option<&'static str> {
+    match b {
+        [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// 答えを待っている質問の背景に書かれた画像だけを返す(ほかのファイルを、場所を指して読ませない)
+async fn image(core: &Arc<Core>, key: String) -> Res {
+    let asks = match asks(core).await {
+        Ok((a, _)) => a,
+        Err(e) => return failed(&e),
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        let all = asks.iter().filter_map(|a| a.background.as_deref()).flat_map(images);
+        let path = all.into_iter().find(|(i, _)| i.key == key)?.1;
+        // 見たあとで管などに替わっていても、開いて止まらない
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+        let m = file.metadata().ok().filter(|m| m.is_file() && m.len() <= MAX_IMAGE)?;
+        let mut buf = Vec::with_capacity(m.len() as usize);
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_IMAGE), &mut buf).ok()?;
+        Some((image_kind(&buf)?, buf))
+    });
+    match read.await {
+        Ok(Some((kind, buf))) => body(StatusCode::OK, kind, buf),
+        Ok(None) => refuse(StatusCode::NOT_FOUND, "画像が無いか、大きすぎる"),
+        Err(e) => failed(&e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_are_found_in_the_text() {
+        let d = std::env::temp_dir().join(format!("garenne-images-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("a b")).unwrap();
+        let d = d.canonicalize().unwrap();
+        for n in ["1.png", "a b/画面 2.PNG", "x.txt"] {
+            std::fs::write(d.join(n), b"x").unwrap();
+        }
+        let p = d.display();
+        let text = format!(
+            "見て:{p}/1.png と「{p}/a b/画面 2.PNG」。\n![x]({p}/1.png)\nhttps://example.com{p}/1.png {p}/none.png {p}/x.txt"
+        );
+        let got: Vec<_> = images(&text).into_iter().map(|(i, _)| (i.text, i.name)).collect();
+        assert_eq!(
+            got,
+            [(format!("{p}/1.png"), "1.png".to_string()), (format!("{p}/a b/画面 2.PNG"), "画面 2.PNG".into())]
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_real_images_are_served() {
+        assert_eq!(image_kind(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
+        assert_eq!(image_kind(b"RIFF0000WEBPVP8 "), Some("image/webp"));
+        for b in [&b"<svg xmlns="[..], b"-----BEGIN", b"", b"RIFF0000WAVE"] {
+            assert_eq!(image_kind(b), None);
+        }
+    }
+}
