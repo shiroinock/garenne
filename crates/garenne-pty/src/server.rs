@@ -2,6 +2,7 @@
 
 use crate::proto::{self, Op, Request, Response, SessionInfo};
 use crate::screen;
+use crate::viewers::Viewers;
 use anyhow::{Context, Result, bail};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::{BTreeMap, VecDeque};
@@ -70,6 +71,8 @@ pub(crate) struct Session {
     /// まだ回収していないことを確かめてから送る。回収済みの PID は使い回されうるので)
     exit: Mutex<Option<u32>>,
     attached: Mutex<usize>,
+    /// つないでいる画面と、大きさを決める持ち主。大きさを当てるのも、この鍵の中でする(替わる順と、当たる順をそろえるため)
+    viewers: Mutex<Viewers>,
     /// エージェントの状態を送るときの印(hook はこれを添えて Status を頼む)。シェルのペインでは、あとから付け外しする
     token: Mutex<Option<String>>,
     /// 最新の状態。子の終わりの記録と同じく exit の鍵の中で変える(終わったあとに来た状態で変えない)
@@ -611,6 +614,7 @@ fn start(
         changed,
         exit: Mutex::new(None),
         attached: Mutex::new(0),
+        viewers: Mutex::default(),
         token: Mutex::new(status_token),
         status: Mutex::new(None),
         listing: state.lock().unwrap().listing.clone(),
@@ -813,7 +817,9 @@ async fn attach(
     rows: u16,
 ) -> Result<()> {
     // attached は呼ぶ側が数えてある。ここでは、終わるときに減らす
-    let res = attach_counted(&s, rd, &mut wr, cols, rows).await;
+    let me = viewers_change(&s, |v| v.join((cols, rows)));
+    let res = attach_counted(&s, rd, &mut wr, me).await;
+    viewers_change(&s, |v| v.leave(me));
     *s.attached.lock().unwrap() -= 1;
     s.listing.changed();
     res
@@ -823,14 +829,10 @@ async fn attach_counted(
     s: &Arc<Session>,
     rd: BufReader<tokio::net::unix::OwnedReadHalf>,
     wr: &mut tokio::net::unix::OwnedWriteHalf,
-    cols: u16,
-    rows: u16,
+    me: u64,
 ) -> Result<()> {
+    // 大きさは、つなぐ側に合わせてある(viewers_change)。そのあとで、端末の状態を書き出す
     let mut changed = s.changed.subscribe();
-    // つなぐ側の大きさに合わせてから、端末の状態を書き出す
-    if s.alive() {
-        resize(s, cols, rows);
-    }
     let begun = std::time::Instant::now();
     let restored = screen::restore(s).await;
     screen::record_attach(s, &restored, begun.elapsed());
@@ -838,7 +840,7 @@ async fn attach_counted(
     let status = s.status.lock().unwrap().clone();
     let ok = Response { id: Some(s.id.clone()), status, restored: restored.is_ok(), ..Response::ok() };
     reply(wr, ok).await?;
-    pump(s, rd, wr, &mut changed, restored.ok()).await
+    pump(s, rd, wr, &mut changed, restored.ok(), me).await
 }
 
 async fn pump(
@@ -847,6 +849,7 @@ async fn pump(
     wr: &mut tokio::net::unix::OwnedWriteHalf,
     changed: &mut watch::Receiver<()>,
     restored: Option<screen::Restored>,
+    me: u64,
 ) -> Result<()> {
     // 流し直しだけでは画面が崩れうるので、描き直させる(端末の状態を戻せたら要らない)
     if restored.is_none() && s.alive() {
@@ -878,8 +881,13 @@ async fn pump(
                     proto::FRAME_RESIZE if payload.len() == 4 => {
                         let cols = u16::from_be_bytes([payload[0], payload[1]]);
                         let rows = u16::from_be_bytes([payload[2], payload[3]]);
-                        resize(&s, cols, rows);
+                        // 0 は、まだ大きさの決まっていない画面
+                        if cols > 0 && rows > 0 {
+                            viewers_change(&s, |v| v.resize(me, (cols, rows)));
+                        }
                     }
+                    proto::FRAME_OWN => viewers_change(&s, |v| v.own(me)),
+                    proto::FRAME_FOLLOW => viewers_change(&s, |v| v.follow(me)),
                     _ => {}
                 }
             }
@@ -902,11 +910,27 @@ async fn pump(
     }
     // 続きの出力に追いつくまでは、押し出させない
     let mut hold = restored.and_then(|r| r.hold);
+    // 最後に知らせた、大きさと持ち主
+    let mut told = None;
     loop {
         if hold.as_ref().is_some_and(|h| h.sent(off)) {
             hold = None;
         }
         changed.borrow_and_update();
+        // 大きさが替わったら、続きの出力より先に知らせる
+        let now = s.viewers.lock().unwrap().notice(me);
+        if now != told {
+            told = now;
+            if let Some(((cols, rows), mine)) = now {
+                let mut payload = proto::resize_payload(cols, rows).to_vec();
+                payload.push(mine as u8);
+                let frame = proto::encode_frame(proto::OUT_SIZE, &payload);
+                tokio::select! {
+                    r = wr.write_all(&frame) => if r.is_err() { break },
+                    _ = &mut input => break,
+                }
+            }
+        }
         let (chunk, gap, closed) = {
             let out = s.out.lock().unwrap();
             let gap = off < out.start;
@@ -952,6 +976,24 @@ async fn pump(
     }
     input.abort();
     Ok(())
+}
+
+/// つないでいる画面を変え、持ち主の大きさが替わったら端末に当てる
+fn viewers_change<T>(s: &Session, f: impl FnOnce(&mut Viewers) -> T) -> T {
+    let mut v = s.viewers.lock().unwrap();
+    let (was, owner) = (v.size(), v.state().1);
+    let out = f(&mut v);
+    if let Some((cols, rows)) = v.size().filter(|n| was != Some(*n)) {
+        resize(s, cols, rows);
+    }
+    let (now, size) = (v.state(), v.size());
+    drop(v);
+    if now.0 > 1 && now.1 != owner {
+        screen::record_owner(s, now.0, size);
+    }
+    // 知らせを待っている画面を起こす
+    s.changed.send_replace(());
+    out
 }
 
 fn resize(s: &Session, cols: u16, rows: u16) {

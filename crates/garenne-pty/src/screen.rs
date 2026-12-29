@@ -364,6 +364,12 @@ pub(crate) fn record_attach(s: &Session, res: &Result<Restored, &'static str>, t
     record(s, v);
 }
 
+/// 2つ以上の画面がつないでいるあいだに、大きさの持ち主が替わった記録(取り合いがどれくらい起きるかを、あとで数えるため)
+pub(crate) fn record_owner(s: &Session, screens: usize, size: Option<(u16, u16)>) {
+    let (cols, rows) = size.unwrap_or_default();
+    record(s, serde_json::json!({ "event": "owner", "screens": screens, "cols": cols, "rows": rows }));
+}
+
 /// ソケットの隣の記録(1行に1つの JSON)に足す。中身の文字は書かない。書けなくても、セッションは続ける
 fn record(s: &Session, mut v: serde_json::Value) {
     use std::os::unix::fs::OpenOptionsExt;

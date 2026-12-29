@@ -175,6 +175,71 @@ fn resize_reaches_the_child() {
     read_until(&mut r, "40 120");
 }
 
+/// 大きさの知らせを待つ(あいだの出力は読み流す)
+fn wait_size(r: &mut BufReader<UnixStream>, want: (u16, u16, bool)) {
+    loop {
+        match read_frame(r) {
+            None => panic!("{want:?} の知らせの前に切れた"),
+            Some((proto::OUT_SIZE, p)) => {
+                let got = (u16::from_be_bytes([p[0], p[1]]), u16::from_be_bytes([p[2], p[3]]), p[4] == 1);
+                if got == want {
+                    return;
+                }
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+/// 大きさの違う2つの画面からつないだとき、端末は、最後に人が触ったほうの大きさになる
+#[test]
+fn the_last_touched_screen_decides_the_size() {
+    let h = start();
+    let id = spawn(&h.sock, "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done");
+    let join = |cols, rows| {
+        let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols, rows });
+        assert!(res.ok, "{:?}", res.error);
+        r.get_mut().write_all(&proto::encode_frame(proto::FRAME_FOLLOW, &[])).unwrap();
+        r
+    };
+    let mut mac = join(200, 50);
+    wait_size(&mut mac, (200, 50, true));
+    // あとから開いたほうが持ち主になり、前の画面に知らせが届く
+    let mut phone = join(60, 30);
+    wait_size(&mut phone, (60, 30, true));
+    wait_size(&mut mac, (60, 30, false));
+    // 持ち主でない画面の窓を変えても、端末は変わらない。触ると、変えたあとの大きさになる
+    mac.get_mut().write_all(&proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(180, 40))).unwrap();
+    mac.get_mut().write_all(&proto::encode_frame(proto::FRAME_OWN, &[])).unwrap();
+    wait_size(&mut phone, (180, 40, false));
+    wait_size(&mut mac, (180, 40, true));
+    // 入力だけでは替わらない(端末が自分で返す応答も、入力として届くので)
+    phone.get_mut().write_all(&proto::encode_frame(proto::FRAME_INPUT, b"x")).unwrap();
+    // 持ち主が切れたら、残った画面の大きさに戻る。子も、その大きさになっている
+    drop(mac);
+    wait_size(&mut phone, (60, 30, true));
+    let mut seen = String::new();
+    while !seen.contains("30 60") {
+        let Some((k, d)) = read_frame(&mut phone) else { panic!("切れた: {seen}") };
+        if k == proto::OUT_DATA {
+            seen.push_str(&String::from_utf8_lossy(&d));
+        }
+    }
+}
+
+/// 前からある画面(知らせを頼まない)は、今までどおり、大きさを言うと端末がそれに合う
+#[test]
+fn a_screen_without_notices_resizes_as_before() {
+    let h = start();
+    let id = spawn(&h.sock, "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done");
+    let (_, mut old) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24 });
+    let (_, _other) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 70, rows: 20 });
+    read_until(&mut old, "20 70");
+    old.get_mut().write_all(&proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(120, 40))).unwrap();
+    // read_until は、知らせの枠が来たら落ちる
+    read_until(&mut old, "40 120");
+}
+
 /// 前と同じ大きさの端末でつないでも、高さを一瞬変えて描き直させる
 #[test]
 fn attaching_at_the_same_size_redraws() {

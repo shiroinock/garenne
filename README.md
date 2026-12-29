@@ -926,6 +926,10 @@ garenne-pty open --id-file ~/.local/state/my.id -- zsh   # ファイルの ID �
 
 - 持ち手が動いていなければ、`spawn` と `open` が別のセッション(`setsid`)で立てる。呼んだ端末を閉じても、持ち手は残る。
 - ソケットは `$XDG_RUNTIME_DIR/garenne/pty.sock`(無ければ `$XDG_STATE_HOME/garenne/pty.sock`、`~/.local/state/garenne/pty.sock`)。`GARENNE_PTY_SOCK` で変えられる。持ち手の記録はソケットの名前に `.log` を足したもの(`pty.sock.log`)。
+- 同じセッションに2つ以上の画面がつなぐと、端末の大きさは、持ち主の画面1つに合わせる。持ち主は、最後に人が触った(開いた・「持ち主になる」を送った)画面。持ち主が切れたら、残りのうち最後に触った画面に移る。
+  - 画面は、枠の `FRAME_FOLLOW` で大きさの知らせを頼み、人が触ったときに `FRAME_OWN` を送る。知らせ(`OUT_SIZE`)には、今の行と桁と、自分が持ち主かが入る。持ち主でない画面は、その大きさのまま見せる。
+  - 知らせを頼まない画面(`garenne-pty attach` や、いまの Mac の画面)は、これまでどおり、開いたときと窓の大きさが変わったときに持ち主になる。
+  - 2つ以上つないでいるあいだに持ち主が替わると、下の `.restore.jsonl` に、画面の数と大きさを残す(`event` は `owner`)。
 - つなぎ直すと、履歴と端末の状態(貼り付けやマウスなどのモード、別画面の裏の画面、カーソル、題、プログラムが変えた色)を元どおりに戻す。
   - セッションごとに、端末の解析器のプロセス `garenne-vt` を1つ立て、出力を流しておく。解析器は、画面の Ghostty と同じ版の libghostty-vt。履歴の上限も、画面の既定と同じ 50 MB。
   - `garenne-vt` は `garenne-pty` の隣から探す。`GARENNE_VT` で場所を変えられ、`off` で使わない。
