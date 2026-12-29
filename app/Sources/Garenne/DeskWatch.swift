@@ -136,14 +136,12 @@ final class DeskWatch: ObservableObject {
     /// `quiet` は、窓口がいない・動いていない状態が続いている長さ(秒)
     static func judge(_ sessions: [SessionView], _ tasks: [TaskView], _ unread: [Notice], quiet: Double, now: Date) -> DeskTrouble? {
         guard quiet >= grace else { return nil }
-        guard let d = desk(sessions) else {
-            // 窓口を使わずに、セッションだけを立てているあいだは言わない
-            return tasks.contains { $0.closed != true } ? .missing : nil
-        }
-        if d.isEnded { return .ended }
+        // 窓口を使わずに、セッションだけを立てているあいだは言わない
+        let working = tasks.contains { $0.closed != true }, waiting = unread.filter(wakes)
+        guard let d = desk(sessions) else { return working ? .missing : nil }
+        if d.isEnded { return working || !waiting.isEmpty ? .ended : nil }
         // 動いているかが分からないあいだは、何も言わない
         guard d.state == "running", !busy(d) else { return nil }
-        let waiting = unread.filter(wakes)
         guard let since = waiting.map(\.atMs).min(), now.timeIntervalSince1970 - Double(since) / 1000 >= patience else { return nil }
         return .unread(count: waiting.count, since: since)
     }
@@ -213,6 +211,7 @@ extension SelfTest {
             check("rule-info", judge([idle], [notice(.info, 30), notice(.info, 30, from: "human", echo: true)]) == nil)
             check("rule-answer", judge([idle], [notice(.info, 30, from: "human")]) != nil)
             check("rule-ended", judge([ended], []) == .ended)
+            check("rule-ended-long-ago", DeskWatch.judge([ended], [], [], quiet: 120, now: now) == nil && DeskWatch.judge([ended], [], [old], quiet: 120, now: now) == .ended)
             check("rule-missing", judge([], []) == .missing && DeskWatch.judge([], [], [], quiet: 120, now: now) == nil)
         } else { check("no-desk", false) }
         // 本物の窓口が、読んでいない報告を1つ持っている。まだ待つあいだは出ない

@@ -163,7 +163,7 @@ struct MainView: View {
             .ignoresSafeArea(edges: .bottom)
             .frame(minWidth: 420, minHeight: 360)
             // ステータスバーを消していても、窓口が受け取れていないことは出す
-            .overlay(alignment: .bottom) { if !bar { DeskOverlay().padding(.bottom, 16) } }
+            .overlay(alignment: .bottom) { if !bar { DeskOverlay().padding(.bottom, model.error == nil ? 16 : 52) } }
             .overlay { OverviewOverlay(model: model) }
             .overlay { KanbanOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
