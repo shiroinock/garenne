@@ -104,6 +104,9 @@ pub struct Move {
     /// 渡さないうちに、マージ済みの PR を根拠に済みにした
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_pr: Option<ByPr>,
+    /// 済みにした根拠の、このチケットの PR(本体が、マージされたのを見て済みにしたとき)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<String>,
     #[serde(default)]
     pub at_ms: u64,
 }
@@ -183,6 +186,46 @@ impl Ticket {
     pub fn back(&self) -> State {
         let last = self.moves.last().filter(|_| self.state == State::Done);
         last.and_then(|m| m.by_pr.as_ref()).map_or(State::Todo, |p| p.was)
+    }
+}
+
+/// チケットの PR の様子から分かる、チケットの行き先
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// 結び付いた PR が無いか、担当になってからマージされたものが無い
+    Nothing,
+    /// 片付いていない PR がある(題か URL)
+    Open(Vec<String>),
+    /// 全部片付いたが、続きがあると言ってある
+    More,
+    /// 全部片付いたが、最後かどうかを言っていない(前の版で足した予定)
+    Unsaid,
+    /// 最後の PR まで片付いた(マージされた PR。済んだあとに足した予定を取りやめて、済みに戻すときは空)
+    Finished(Vec<String>),
+}
+
+/// `prs` はチケットの PR(予定に足した順。置き換えた先は、元の予定のところ)と、いまの担当のタスクのものか、`since` は担当になった時刻。前に渡したときにマージされたものだけでは、済んだとしない
+pub fn fate(prs: &[(&crate::task::PlannedPr, bool)], since: u64) -> Fate {
+    use crate::task::PrState;
+    let name =
+        |p: &crate::task::PlannedPr| p.url.clone().unwrap_or_else(|| format!("「{}」(まだ出していない)", p.title));
+    let open: Vec<_> = prs.iter().filter(|(p, _)| !p.state.terminal()).map(|(p, _)| name(p)).collect();
+    if !open.is_empty() {
+        return Fate::Open(open);
+    }
+    // 前の担当が言った「最後」「続きがある」は、いまの担当には効かない
+    let merged = || prs.iter().filter(|(p, mine)| *mine && p.state == PrState::Merged).map(|(p, _)| *p);
+    // 置き換えた・取りやめたものは飛ばして、いちばん後の予定で決める
+    let more = merged().next_back().and_then(|p| p.more);
+    if more == Some(true) {
+        return Fate::More;
+    }
+    if !merged().any(|p| p.settled_ms.is_some_and(|at| at >= since)) {
+        return Fate::Nothing;
+    }
+    match more {
+        Some(_) => Fate::Finished(merged().map(|p| name(p)).collect()),
+        None => Fate::Unsaid,
     }
 }
 
@@ -305,8 +348,16 @@ pub enum TicketAct {
         cols: u16,
         rows: u16,
     },
+    /// 済んだと伝える。前の版の本体が、根拠を読み飛ばし、PR を見ずに済みにしないように、口の名前を替えてある
+    #[serde(rename = "finish", alias = "done")]
     Done {
         id: String,
+        /// 何を根拠に済んだとするか(セッションが頼むときは要る)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        /// 片付いていない PR があっても済みにする(人だけ)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        anyway: bool,
     },
     /// まだ渡していないチケットを、マージ済みの PR を根拠に済みにする(人の言葉は要らない)。`Done` に項目を足すと、前の版の
     /// 本体が根拠を読み飛ばして済みにするので、分けてある
@@ -695,6 +746,7 @@ impl Tickets {
                 said: None,
                 assignee: None,
                 by_pr: None,
+                merged: Vec::new(),
                 at_ms: 0,
             };
             self.shift(&id, moved)?;
@@ -737,7 +789,17 @@ mod tests {
     }
 
     fn to(state: State, assignee: Option<Assignee>) -> Move {
-        Move { to: state, by: None, screen: false, why: None, said: None, assignee, by_pr: None, at_ms: 0 }
+        Move {
+            to: state,
+            by: None,
+            screen: false,
+            why: None,
+            said: None,
+            assignee,
+            by_pr: None,
+            merged: Vec::new(),
+            at_ms: 0,
+        }
     }
 
     #[test]

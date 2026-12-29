@@ -75,7 +75,8 @@ pub struct Request {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "act", rename_all = "snake_case")]
 pub enum TaskAct {
-    /// 出す予定の PR を足す
+    /// 出す予定の PR を足す。前の版の本体が、`also` と `more` を読み飛ばして足さないように、口の名前を替えてある
+    #[serde(rename = "plan_for", alias = "plan")]
     Plan {
         title: String,
         /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
@@ -84,9 +85,25 @@ pub enum TaskAct {
         /// 上に積んだ、下の PR の番号
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<u32>,
+        /// 一緒に片付ける、ほかのチケット
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<String>,
+        /// このあとも、チケットの PR が続くか(チケットの付くものには要る)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<bool>,
     },
     /// 出す予定の PR `n` に、作った GitHub の PR(番号か URL)を結び付ける
-    Link { n: u32, pr: String },
+    /// (`more` を読み飛ばされないように、これも口の名前を替えてある)
+    #[serde(rename = "link_for", alias = "link")]
+    Link {
+        n: u32,
+        pr: String,
+        /// このあとも、チケットの PR が続くか(言い直すとき)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<bool>,
+    },
+    /// PR `n` のあとも、チケットの PR が続くかを言い直す
+    Mark { n: u32, more: bool },
     /// PR `n` を積んだ先を、下の PR `on` にする(無ければ、積んだことを外す)
     Stack {
         n: u32,
