@@ -83,18 +83,10 @@ final class PhoneState: ObservableObject {
 /// メニューの項目
 struct PhoneMenuItem: View {
     static let title = "スマホにつなぐ…"
-    /// メニューに出すか。スマホのアプリの最初の版ができたら、true にする
-    private static let ready = false
-    static var shown: Bool {
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["GARENNE_SELFTEST"] == "phone" { return true }
-        #endif
-        return ready
-    }
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        if Self.shown { Button(Self.title) { openWindow(id: PhoneState.window) } }
+        Button(Self.title) { openWindow(id: PhoneState.window) }
     }
 }
 
