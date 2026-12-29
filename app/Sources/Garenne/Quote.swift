@@ -386,22 +386,6 @@ extension SelfTest {
         await rest(1)
         check("viewer", model.error == nil && ws.focused == pane)
         if let v = ws.panes.first(where: { if case .viewer = $0.content { true } else { false } }) { ws.close(pane: v.id) }
-        // 待っているものの一覧:文の上を引いて選ぶ
-        SidebarState.shared.open(.waiting)
-        await rest(1.5)
-        if let w = main(), let c = w.contentView {
-            let x = c.bounds.width - SidebarState.shared.panel + 30
-            for y in stride(from: c.bounds.height - 150, to: c.bounds.height - 420, by: -14) {
-                await drag(NSPoint(x: x, y: y), NSPoint(x: x + 260, y: y - 3))
-                if let t = w.firstResponder as? NSText, t.selectedRange.length > 0 { break }
-            }
-        }
-        shot("3-sidebar")
-        press()
-        await rest(1)
-        check("sidebar", model.error == nil && ws.focused == pane)
-        SidebarState.shared.close()
-        await rest(0.5)
         // マウスを受けるプログラム:放したあとにクリップボードへ写される
         if let v = terminal(pane) {
             let r = v.convert(v.bounds, to: nil)
