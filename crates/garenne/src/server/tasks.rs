@@ -358,8 +358,8 @@ async fn task_act_as(
         TaskAct::LeftRaise { ask, .. } if !ask.contains("/left-") => bail!(
             "{ask} は、人に上げるものでない。上げられるのは、止まったワークフロー(flow-)と、片付けで消える変更(left-)。ほかは、リードか窓口が決めてよいか、もう人に出ている"
         ),
-        // 人に出すものは、先に、読んで分かる文を書いておく
-        TaskAct::LeftRaise { ref ask, .. } | TaskAct::FlowRaise { ref ask, .. }
+        // 人に出すものは、先に、読んで分かる文を書いておく(書く口の無い前の版の CLI からは、本体の文で出す)
+        TaskAct::LeftRaise { ref ask, can_word: true, .. } | TaskAct::FlowRaise { ref ask, can_word: true, .. }
             if from.is_some() && t.asks().iter().any(|a| a.id == *ask) && !t.is_worded(ask) =>
         {
             bail!("人に上げる前に、質問の文を書く。{}", crate::ask::how_to_word(ask))
@@ -468,7 +468,14 @@ async fn task_act_as(
             .await
         }
         TaskAct::Word { ask, question, body } => {
-            with_tasks(core, move |t| t.word(&id2, crate::task::Worded { ask, question, body })).await
+            let of: Vec<String> =
+                t.prs.iter().filter_map(|p| p.ticket.clone()).chain(t.flow.and_then(|f| f.ticket)).collect();
+            let titles = with_tickets(core, move |ts| {
+                Ok(of.iter().filter_map(|k| ts.get(k).ok()).map(|t| t.title.clone()).collect::<Vec<_>>())
+            });
+            // チケットを読めなくても、文を書くのは止めない
+            let titles = titles.await.unwrap_or_default();
+            with_tasks(core, move |t| t.word(&id2, crate::task::Worded { ask, question, body }, &titles)).await
         }
         TaskAct::Hold { why } => with_tasks(core, move |t| t.hold(&id2, &why, from)).await,
         TaskAct::HoldDone { n, note } => {
@@ -507,7 +514,7 @@ async fn task_act_as(
             }
             recheck_caller(core, &from, id).await?;
             with_tasks(core, move |t| match act {
-                TaskAct::LeftRaise { ask, note } => t.raise_left(&id2, &ask, Some(note)),
+                TaskAct::LeftRaise { ask, note, .. } => t.raise_left(&id2, &ask, Some(note)),
                 _ => t.discard(&id2, &digest, who),
             })
             .await

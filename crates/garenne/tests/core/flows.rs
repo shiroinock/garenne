@@ -695,7 +695,7 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     // 同じ段で3回続けて止まったら、リードだけでは片付かないとみて、人にも出す。リードへの知らせも、そう書く
     assert!(shown(&l));
     let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
-    assert!(got.matches("人には出していない").count() == 2 && got.matches("人にも出している").count() == 1, "{got}");
+    assert!(got.matches("人には出していない").count() == 2 && got.matches("人にも出す").count() == 1, "{got}");
     assert!(why.contains("形が違う") && !why.contains("himitsu"), "{why}");
     let log = flow(&l, &["log", "5"]);
     assert!(log.contains("himitsu") && log.contains("log"), "{log}");
@@ -1150,6 +1150,8 @@ fn checks_come_from_the_policy() {
     done("1");
     let f = waiting(3);
     assert_eq!((&f["at"], &f["runs"][1]["result"]), (&"impl".into(), &"failed".into()));
+    // どれが落ちたかを、質問に出せるように残す
+    assert_eq!(f["runs"][1]["note"], "3つの検査のうち、2つ目が落ちた(終了コード 1)");
     let log = ok(&l.cli_as(Some(&lead), &["task", "flow", "log", "2", "--task", &id]));
     assert!(log.contains("$ echo one\none\n$ test ! -e bad") && !log.contains("three"), "{log}");
     git_in(&slot, &["rm", "--quiet", "bad"]);
@@ -1260,6 +1262,8 @@ fn a_pr_is_opened_and_waits_at_the_gate_for_its_head() {
     // 許せるのは人だけなので、人の番だと見せる
     let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     assert!(asks[0]["id"] == ask.as_str() && asks[0]["stuck"] == true, "{asks}");
+    // 許しを待つものも、文を書くのを待ってから出すので、書くよう頼む
+    assert!(ok(&l.cli_as(Some(&lead), &["inbox"])).contains(&format!("garenne task word {ask}")));
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
     ok(&run(&["answer", &ask, "allow", "--human", "出して"]));
 
@@ -1480,9 +1484,13 @@ fn the_lead_words_a_question_before_the_human_sees_it() {
 
     // 内輪の言葉・長すぎる題は断る
     let word = |q: &str, b: &str| l.cli_as(Some(&lead), &["task", "word", &ask, q, b]);
-    for (q, b) in
-        [("ワークフローを進めますか?", "x"), ("よいですか?", id.as_str()), (&"あ".repeat(101), "x"), ("a\nb", "x")]
-    {
+    for (q, b) in [
+        ("ワークフローを進めますか?", "x"),
+        ("よいですか?", id.as_str()),
+        (&"あ".repeat(101), "x"),
+        ("a\nb", "x"),
+        ("impl を飛ばしますか?", "x"),
+    ] {
         assert!(!word(q, b).status.success(), "{q}");
     }
     ok(&word(

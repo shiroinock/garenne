@@ -164,7 +164,7 @@ pub(super) async fn flow_act(
             })
             .await
         }
-        TaskAct::FlowRaise { ask, note } => {
+        TaskAct::FlowRaise { ask, note, .. } => {
             let note =
                 crate::task::check_long_note(Some(note), "見立て")?.context("人が決められるように、見立てを書く")?;
             with_tasks(core, move |t| {
@@ -319,15 +319,16 @@ pub(super) fn flow_notice(
         // 聞くことは、ほかの聞くことと同じ形で送る
         FlowStatus::Asking { .. } => {
             let ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
-            let mut body = ask.as_ref().map(|a| a.notice()).unwrap_or_default();
-            let quiet = ask.and_then(|a| t.quiet(&a.id));
+            let quiet = ask.as_ref().and_then(|a| t.quiet(&a.id));
+            // 人に出すものは、どれも、文を書くのを待ってから出す(`left_to_word`)
+            let mut body = ask.map(|a| a.notice(a.human || quiet.is_none())).unwrap_or_default();
             let raise = format!(
                 "人に決めてもらうしかないもの(手元では確かめられない、など)だけ、先に `garenne task word` で質問の文を書いてから、`garenne task raise {} \"<何が足りないかと、見立て>\"` で人に上げる。",
                 crate::ask::flow_id(id, f.asked)
             );
             // 直せるのは誰か・人に出しているか・何を待っているかを、組み合わせごとに書く
             body.push_str(&match (quiet, f.lead_can_fix()) {
-                (None, true) => "\n人にも出している。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
+                (None, true) => "\n人にも出す。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
                 (None, false) => String::new(),
                 (Some(why), true) if why == crate::ask::LEAD => {
                     format!("\n人には出していない。直してコミットし、やり直す。{raise}")

@@ -2036,7 +2036,11 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
             use garenne::proto::TaskAct;
             let flow = ask.contains("/flow-");
-            let act = if flow { TaskAct::FlowRaise { ask, note } } else { TaskAct::LeftRaise { ask, note } };
+            let can_word = true;
+            let act = match flow {
+                true => TaskAct::FlowRaise { ask, note, can_word },
+                false => TaskAct::LeftRaise { ask, note, can_word },
+            };
             print_raised(&task_act(sock, id, act).await?);
             Ok(())
         }
