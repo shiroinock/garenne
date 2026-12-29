@@ -662,8 +662,8 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
     let prs = |id: &str| task_json(&l, id)["prs"].as_array().map_or(0, Vec::len);
 
     // PR の予定・決定は、いるフォルダのタスクに付く
-    ok(&at(&slot_b, &["task", "pr", "plan", "B の PR"]));
-    ok(&at(&slot_a, &["task", "pr", "plan", "A の PR"]));
+    ok(&at(&slot_b, &["task", "pr", "plan", "--last", "B の PR"]));
+    ok(&at(&slot_a, &["task", "pr", "plan", "--last", "A の PR"]));
     assert_eq!(
         (task_json(&l, &a)["prs"][0]["title"].clone(), task_json(&l, &b)["prs"][0]["title"].clone()),
         ("A の PR".into(), "B の PR".into())
@@ -686,11 +686,11 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
         refused(at(&dir, args), "どれのことか決められない");
     }
     assert_eq!((prs(&a), prs(&b)), (1, 1));
-    ok(&at(&dir, &["task", "pr", "plan", "指した", "--task", &b]));
+    ok(&at(&dir, &["task", "pr", "plan", "--last", "指した", "--task", &b]));
     assert_eq!((prs(&a), prs(&b)), (1, 2));
 
     // チケットを指しても決まる。片方のフォルダを指して立てたセッションは、そのタスクに入る
-    ok(&at(&dir, &["task", "pr", "plan", "チケットで指した", "--ticket", &tb]));
+    ok(&at(&dir, &["task", "pr", "plan", "--last", "チケットで指した", "--ticket", &tb]));
     assert_eq!((prs(&a), prs(&b)), (1, 3));
     let made = ok(&at(&slot_a, &["start", "claude", "--role", "implement", "--cwd", slot_b.to_str().unwrap(), "頼む"]));
     let has = |id: &str| task_json(&l, id)["sessions"].as_array().unwrap().iter().any(|s| s == made.trim());
@@ -701,7 +701,7 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
     // もう一方のフォルダからは、ID で指しても断る
     for args in [
         &["task", "pr", "plan", "x", "--task", &b][..],
-        &["task", "pr", "plan", "x", "--task", &b, "--ticket", &tb],
+        &["task", "pr", "plan", "--last", "x", "--task", &b, "--ticket", &tb],
         &["task", "clean", &b],
         &["decision", "add", "x", "--task", &b],
         &["ticket", "done", &tb],
@@ -755,9 +755,9 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
     let state = l.sessions().into_iter().find(|s| s["id"] == lead.as_str()).unwrap();
     assert!(state["state"] == "running" && state["stopped"] != true, "{state}");
     refused(at(&slot_a, &["task", "pr", "plan", "迷子"]), "もう終わったタスク");
-    ok(&at(&slot_a, &["task", "pr", "plan", "チケットで指した", "--ticket", &tb]));
+    ok(&at(&slot_a, &["task", "pr", "plan", "--last", "チケットで指した", "--ticket", &tb]));
     assert_eq!(prs(&b), 4);
     // 1つに戻れば、どこからでもそのタスクのこと
-    ok(&at(&dir, &["task", "pr", "plan", "1つだけ"]));
+    ok(&at(&dir, &["task", "pr", "plan", "--last", "1つだけ"]));
     assert_eq!(prs(&b), 5);
 }

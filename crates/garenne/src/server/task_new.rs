@@ -313,7 +313,7 @@ pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
          新しいリードに任せる。\n",
     );
     p.push_str(
-        "\n出す PR は、計画を決めたら `garenne task pr plan <題>` で1つずつ予定に足し、作ったら \
+        "\n出す PR は、計画を決めたら `garenne task pr plan <題>` で1つずつ予定に足し(このチケットの最後の PR なら `--last`、続きがあるなら `--more` を付ける。最後の PR がマージされたら、本体がチケットを済みにする)、作ったら \
          `garenne task pr link <予定の番号> <PR の番号か URL>` で結び付ける。PR を出さないタスクなら、終わったら \
          `garenne task done`。前の PR の上に積むなら `--on <下の番号>` を足す。下がマージされたら、本体が取り込みを GitHub に頼み、\
          知らせる。\n",
