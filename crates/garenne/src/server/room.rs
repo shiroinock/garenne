@@ -100,11 +100,8 @@ pub(super) async fn check_room(
 ) -> Result<Option<Look>> {
     let human = human && !assigned;
     let look = match look_to_start(core, agent).await {
-        Ok(l) if l.open() => {
-            told_room(core, agent, true);
-            return Ok(Some(l));
-        }
-        Ok(l) if human => return Ok(Some(l)),
+        // 通しても、窓口に伝えたことの覚えは消さない(リードからの頼みかもしれず、始めた直後はまた余裕が無くなるので)
+        Ok(l) if l.open() || human => return Ok(Some(l)),
         Ok(l) => l,
         Err(e) if human => {
             eprintln!("garenne: 空き具合が分からないまま、人の言葉でリードを始める: {e:#}");

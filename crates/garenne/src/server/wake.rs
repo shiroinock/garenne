@@ -104,35 +104,41 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         let mut causes: Vec<Cause> = pending.iter().map(|(c, _)| *c).collect();
         causes.sort();
         causes.dedup();
-        // 渡せるチケットを始めるエージェントのうち、余裕のあるもの(無ければ、名前の順で先のもの)を伝える。前に断ったエージェントも見る
+        // 渡せるチケットを始めるエージェントと、前に断ったエージェントを見る
         let mut agents = core.room_short.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let only_room = pending.iter().all(|(c, _)| *c == Cause::Room);
+        // 待つあいだに、窓口が自分で余裕があるのを見た
+        if only_room && agents.is_empty() {
+            return Ok(None);
+        }
         agents.extend(ready.iter().map(|t| t.spare.unwrap_or(crate::session::Agent::Claude)));
         agents.sort_by_key(|a| a.name());
         agents.dedup();
-        let (mut look, mut seen) = (None, Vec::new());
+        let (mut can, mut cannot, mut seen) = (Vec::new(), Vec::new(), Vec::new());
         for a in agents {
-            let l = look_room(core, a).await;
-            let ok = l.as_ref().is_ok_and(|l| l.open());
-            seen.push((a, ok));
-            if ok || look.is_none() {
-                look = Some((a, l));
+            let look = look_room(core, a).await;
+            seen.push((a, look.as_ref().is_ok_and(|l| l.open())));
+            match look {
+                Ok(l) if l.open() => can.push((a.name(), l.text())),
+                Ok(l) => {
+                    cannot.push(format!("いまは、新しいリードを始めない:{}。余裕ができたら、また知らせる。", l.why()))
+                }
+                Err(e) => cannot.push(format!("新しいリードを始めてよいかは分からない:{e:#}。")),
             }
         }
-        let open = seen.iter().any(|(_, ok)| *ok);
         // 間を空けるうちに、また余裕が無くなった。次に余裕ができるのを待つ
-        if !open && pending.iter().all(|(c, _)| *c == Cause::Room) {
+        if can.is_empty() && only_room {
             return Ok(None);
         }
-        if !open {
-            causes.retain(|c| *c != Cause::Room);
-        }
-        let (agent, look) = look.context("渡せるチケットが無い")?;
-        let room = match look {
-            Ok(l) if l.open() => {
-                format!("いまは、{} で新しいリードを始める余裕がある({})。", agent.name(), l.text())
+        let room = match can.first() {
+            Some((_, text)) => {
+                let names: Vec<_> = can.iter().map(|(a, _)| *a).collect();
+                format!("いまは、{} で新しいリードを始める余裕がある({text})。", names.join("と "))
             }
-            Ok(l) => format!("いまは、新しいリードを始めない:{}。余裕ができたら、また知らせる。", l.why()),
-            Err(e) => format!("新しいリードを始めてよいかは分からない:{e:#}。"),
+            None => {
+                causes.retain(|c| *c != Cause::Room);
+                cannot.swap_remove(0)
+            }
         };
         let body = text(&ready, &causes, &room);
         let (c, d) = (core.clone(), desk.clone());

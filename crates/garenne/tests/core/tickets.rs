@@ -208,7 +208,9 @@ fn a_new_lead_waits_until_the_mac_has_room() {
     fake_mac(&dir, 30.0);
     let seen = ok(&l.cli_as(desk_, &["ticket", "leads"]));
     assert!(seen.contains("始めない:5分の負荷"), "{seen}");
+    // 知らせが届く前にリードが子を立てても、窓口への知らせは残る
     fake_mac(&dir, 1.0);
+    ok(&l.cli_as(Some(lead), &["task", "new", "--cwd", repo, "Kappa"]));
     until(&l, "起きない", || room() == 1);
     ok(&l.cli_as(desk_, &["inbox"]));
     std::thread::sleep(Duration::from_millis(1000));
@@ -219,11 +221,11 @@ fn a_new_lead_waits_until_the_mac_has_room() {
     let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let of = |t: &str| lines.iter().filter(|l| l["t"] == t).collect::<Vec<_>>();
     let human: Vec<bool> = of("started").iter().map(|l| l["human"] == true).collect();
-    assert_eq!((human, of("passed").len()), (vec![false, true, true, false], 4), "{text}");
+    assert_eq!((human, of("passed").len()), (vec![false, true, true, false, false], 4), "{text}");
     assert!(of("looked").iter().any(|l| l["look"]["numbers"]["mac"]["load"] == 30.0), "{text}");
     let out = ok(&l.cli(&["stats"]));
     assert!(
-        out.contains("始めた 4(0)")
+        out.contains("始めた 5(0)")
             && out.contains("余裕が無かったわけ:CPU")
             && out.contains("見送った:5分の負荷が 30.0"),
         "{out}"
