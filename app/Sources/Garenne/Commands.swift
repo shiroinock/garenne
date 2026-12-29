@@ -131,10 +131,11 @@ enum Commands {
         },
         AppCommand(id: "quote", title: "選んだ文や画像を引用", about: "選んだ文や画像を、エージェントの入力欄に引用として入れる(送らない)", group: .pane, place: .edit, key: CommandKey("c", [.command, .shift]),
                    spots: [.terminal, .viewer, .sidebar, .answer, .kanban], words: "えらんだぶんやがぞうをいんよう quote selection image") { _ in Quote.shared.run() },
-        AppCommand(id: "close-pane", title: "ペインを閉じる", about: "ペインを閉じる。シェルは止まり、本体が立てたセッションは動き続ける", group: .pane, place: .close, key: CommandKey("w"),
-                   words: "ぺいんをとじる close pane") { _ in SwitcherState.closeOr { Workspace.shared.closeFocused() } },
-        AppCommand(id: "detach", title: "デタッチ(動かしたままペインを閉じる)", about: "シェルとエージェントを動かしたまま、ペインだけを閉じる", group: .pane, place: .close, key: CommandKey("w", [.command, .shift]),
-                   words: "でたっち うごかしたままぺいんをとじる detach pane") { _ in SwitcherState.closeOr { Workspace.shared.detachFocused() } },
+        AppCommand(id: "close-pane", title: "ペインを閉じる", about: "ペインだけを閉じる。中のものは裏で動き続け、⌘P から戻せる", group: .pane, place: .close, key: CommandKey("w"),
+                   words: "ぺいんをとじる でたっち close pane detach") { _ in SwitcherState.closeOr { Workspace.shared.closeFocused() } },
+        AppCommand(id: "stop-pane", title: "中のものを止めて、ペインを閉じる", about: "シェルと、その中で動いているものを終わらせて閉じる。何か動いていれば、先に確かめる", group: .pane, place: .close,
+                   key: CommandKey("w", [.command, .shift]),
+                   words: "なかのものをとめてとじる しぇるをとめる stop kill terminate pane") { _ in SwitcherState.closeOr { StopAsk.shared.pane() } },
     ]
 
     private static let workspaces: [AppCommand] = [
@@ -144,9 +145,13 @@ enum Commands {
                    words: "あたらしいわーくすぺーす new workspace") { _ in SwitcherState.command { Workspace.shared.newSpace() } },
         AppCommand(id: "rename-workspace", title: "ワークスペースの名前を変える…", about: "いまのワークスペースの名前を変える", group: .workspace,
                    words: "わーくすぺーすのなまえをかえる rename workspace") { _ in SwitcherState.command { RenameSpace.shared.begin() } },
-        AppCommand(id: "close-workspace", title: "ワークスペースを閉じる(中のシェルは止まる)", about: "いまのワークスペースを閉じる。中のシェルは止まる", group: .workspace,
+        AppCommand(id: "close-workspace", title: "ワークスペースを閉じる", about: "ワークスペースだけを閉じる。中のものは裏で動き続け、⌘P から戻せる", group: .workspace, place: .close,
                    words: "わーくすぺーすをとじる close workspace", isReady: { Workspace.shared.spaces.count > 1 }) { _ in
-            SwitcherState.command { Workspace.shared.closeSpace(Workspace.shared.current) }
+            SwitcherState.command { Workspace.shared.closeSpaceKeeping(Workspace.shared.current) }
+        },
+        AppCommand(id: "stop-workspace", title: "中のものを止めて、ワークスペースを閉じる…", about: "止めるものの一覧を見せてから、全部を終わらせて閉じる", group: .workspace, place: .close,
+                   words: "なかのものをとめてわーくすぺーすをとじる stop kill terminate workspace", isReady: { Workspace.shared.spaces.count > 1 }) { _ in
+            SwitcherState.command { StopAsk.shared.askSpace() }
         },
     ] + (1...9).map { n in
         AppCommand(id: "workspace-\(n)", title: "ワークスペース \(n)", about: "\(n) 番目のワークスペースに移る", group: .workspace, place: .workspaces, key: CommandKey(Character("\(n)")),

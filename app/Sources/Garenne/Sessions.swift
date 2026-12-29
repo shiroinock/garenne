@@ -580,7 +580,13 @@ struct SessionRow: View {
     }
 
     private var subtitle: String {
-        let state = session.state == "exited" ? "exited(\(session.exit.map(String.init) ?? "?"))" : session.state
+        let state = switch session.state {
+        case "running": "動いている"
+        case "exited": session.exit.map { $0 == 0 ? "終わった" : "終わった(終了コード \($0))" } ?? "終わった"
+        case "gone": "もう無い"
+        case "unknown": "様子が分からない"
+        default: session.state
+        }
         return [task, state, session.cwd].compactMap { $0 }.joined(separator: " · ")
     }
 }

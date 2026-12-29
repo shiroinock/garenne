@@ -41,7 +41,7 @@ scripts/verify.sh app <置き場> asks 16
 |---|---|---|
 | `switcher` | 切り替えの画面(⌘P) | `SELFTEST done`。`SELFTEST BAD` が無く、`desk` の行の `focused` が窓口の ID |
 | `palette` | コマンドパレット(⌘⇧P)と、メニューとの揃い | `SELFTEST done`。`SELFTEST BAD` が無い。撮ったもので、キーが右に揃い、使えないものが薄い。`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため) |
-| `views` | 切り替えの画面の2つのビュー(エージェント・ターミナル)の行き来と、大きさ | `SELFTEST done`。`SELFTEST BAD` が無い。`5-narrow` で、箱が窓からはみ出さない。デタッチの無い置き場で流す |
+| `views` | 切り替えの画面の2つのビュー(エージェント・ターミナル)の行き来と大きさ、⌘W・⌘⇧W・ワークスペースを閉じるとき | `SELFTEST done`。`SELFTEST BAD` が無い。秒は 200。`5-narrow` と `5-narrow-palette` で、箱が窓からはみ出さない。デタッチの無い置き場で、実装の役のセッションを1つ立ててから流す。⌘W の動きを変えたら、次の全部で、閉じても止まらず ⌘P に出ることを見る:本体が立てたエージェント(`agent-kept`)、シェルで立てたエージェント(`shell-agent-kept`)、待っているだけのシェルと何かを動かしているシェル(`detached`・`infos`)、ワークスペースの最後のペイン(`last-pane`・`last-alive`)、ワークスペースごと(`space-kept`) |
 | `asks` | 人が決める質問への答え | `SELFTEST answered`。`SELFTEST BAD` が無い(自動入力の候補の窓が出ていない)。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出る |
 | `pictures` | 質問の説明に書かれた画像(その場に並ぶ・横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、窓口から `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
 | `phone` | スマホの口の窓(メニューから開く・入れる・番号と QR・切る) | `SELFTEST done`。`SELFTEST BAD` が無い。先に `scripts/verify.sh phone <置き場>` を流し、口を入れていない置き場で流す。`SELFTEST phone` の行の番号で15秒のうちに登録すると(本体の手順の「スマホの口」)、番号がしまわれて端末が並ぶところ(`3-device`)も撮る |

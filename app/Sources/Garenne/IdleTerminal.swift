@@ -6,6 +6,8 @@ struct IdleTerminal {
     var folder: String?
     /// いま手前で動いているもの(シェルが待っているだけなら nil)
     var running: String?
+    /// 裏で動いているものも無く、シェルが待っているだけ(確かめられたときだけ true)
+    var unused = false
     /// 最後に打ったか、何か出た時刻
     var used: Date?
 
@@ -32,7 +34,11 @@ struct IdleTerminal {
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return }
         let front = Int32(bitPattern: info.e_tpgid)
-        if front > 0, front != Int32(bitPattern: info.pbi_pgid) { running = Self.command(of: front) }
+        let waiting = front > 0 && front == Int32(bitPattern: info.pbi_pgid)
+        if front > 0, !waiting { running = Self.command(of: front) }
+        // 子がいれば(& で裏に回したもの・止めてあるもの)、使っているとみなす
+        var children = [pid_t](repeating: 0, count: 16)
+        unused = waiting && proc_listchildpids(pid, &children, Int32(MemoryLayout<pid_t>.size * children.count)) == 0
         // 端末のファイルは、打つと読んだ時刻が、何か出ると書いた時刻が変わる(`w` の IDLE と同じ見方)
         if let name = devname(dev_t(bitPattern: info.e_tdev), S_IFCHR) {
             var s = stat()

@@ -218,7 +218,8 @@ final class Workspace: ObservableObject {
         spaces[i].name = n
     }
 
-    /// ワークスペースを閉じる。中のシェルは止める(セッションは本体のものなので止めない)。最後の1つは閉じない
+    /// ワークスペースを閉じて、中のものを手放す(デタッチしていないシェルは止まる。人が閉じるのは `closeSpaceKeeping` と `stopSpace`)。
+    /// 最後の1つは閉じない
     func closeSpace(_ id: UUID) {
         guard spaces.count > 1, let i = spaces.firstIndex(where: { $0.id == id }) else { return }
         spaces[i].root.panes.forEach(release)
@@ -289,17 +290,73 @@ final class Workspace: ObservableObject {
 
     // MARK: - デタッチ
 
-    /// 手前のペインを、中のものを動かしたまま閉じる。シェルは持ち手の中で動き続け、切り替えの画面から戻せる
-    /// (セッションのペインは、閉じるだけでもともと動き続ける)
-    func detachFocused() {
+    /// 閉じたものが裏で動いていることの断り(少しのあいだ出して消す)
+    @Published private(set) var notice: String?
+    private var noticed = 0
+
+    /// 手前のペインだけを、中のものを動かしたまま閉じる(⌘W)。シェルは持ち手の中で動き続け、切り替えの画面から戻せる
+    /// (セッションのペインは、閉じるだけでもともと動き続ける)。最後のペインでも同じ
+    func closeFocused() {
         guard let p = focusedPane else { return }
-        // まだ立ち上がっていない・立てられなかったシェル(持ち手の ID が無い)は、残すものが無いので、ふつうに閉じる
-        if case .shell(let key) = p.content, !detached.contains(key), Launch.shellPty(key)?.isEmpty == false {
-            detached.append(key)
-        }
+        keep([p])
         close(pane: p.id)
         // すぐに書き出す(この直後にアプリが落ちても、次に立ち上げたときに片付けて止めてしまわないように)
         flush()
+    }
+
+    /// 閉じるペインの中のものを、裏で動かし続けるように覚え、いくつ残るかを出す
+    private func keep(_ list: [Pane]) {
+        var kept = 0
+        for p in list {
+            switch p.content {
+            // まだ立ち上がっていない・立てられなかったシェル(持ち手の ID が無い)は、残すものが無いので、ふつうに閉じる
+            case .shell(let key) where Launch.shellPty(key)?.isEmpty == false:
+                if !detached.contains(key) { detached.append(key) }
+                kept += 1
+            case .session(let id) where SessionsModel.shared.sessions.contains { $0.id == id && !$0.isEnded }: kept += 1
+            default: break
+            }
+        }
+        if kept > 0 { tell(kept == 1 ? "裏で動いている。⌘P から戻せる" : "\(kept) 個が裏で動いている。⌘P から戻せる") }
+    }
+
+    /// ワークスペースを、中のものを動かしたまま閉じる。最後の1つは閉じない
+    func closeSpaceKeeping(_ id: UUID) {
+        guard spaces.count > 1, let s = spaces.first(where: { $0.id == id }) else { return }
+        keep(s.root.panes)
+        closeSpace(id)
+        flush()
+    }
+
+    /// ワークスペースを、中のものを止めて閉じる
+    func stopSpace(_ id: UUID) {
+        guard spaces.count > 1, let s = spaces.first(where: { $0.id == id }) else { return }
+        for p in s.root.panes { if case .session(let id) = p.content { SessionsModel.shared.stop(id) } }
+        closeSpace(id)
+        flush()
+    }
+
+    /// ペインを、中のものを止めて閉じる(シェルは中で動いているものごと。本体が立てたセッションは、本体に頼んで止める)。
+    /// 確かめるのは `StopAsk`
+    func stopPane(_ id: UUID) {
+        guard let p = allPanes.first(where: { $0.pane.id == id })?.pane else { return }
+        if case .session(let id) = p.content { SessionsModel.shared.stop(id) }
+        close(pane: p.id)
+        flush()
+    }
+
+    /// 持ち手のセッション `pty` のシェルのペイン
+    func pane(ofShell pty: String) -> UUID? {
+        allPanes.first { if case .shell(let key) = $0.pane.content { Launch.shellPty(key) == pty } else { false } }?.pane.id
+    }
+
+    private func tell(_ s: String) {
+        notice = s
+        noticed += 1
+        let n = noticed
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            MainActor.assumeIsolated { if self.noticed == n { self.notice = nil } }
+        }
     }
 
     /// そのエージェントがいる、デタッチしたシェルのキー
@@ -439,9 +496,7 @@ final class Workspace: ObservableObject {
         spaces[i].root = next
     }
 
-    func closeFocused() { if let p = focusedPane { close(pane: p.id) } }
-
-    /// ペインを閉じる。シェルなら持ち手のセッションも止める。ワークスペースの最後のペインなら、ワークスペースごと
+    /// ペインを閉じて、中のものを手放す(人が ⌘W で閉じるのは `closeFocused`)。シェルなら持ち手のセッションも止める。ワークスペースの最後のペインなら、ワークスペースごと
     /// 閉じる(最後のワークスペースなら、新しいシェルを開く)
     func close(pane id: UUID) {
         guard let hit = allPanes.first(where: { $0.pane.id == id }),
@@ -1243,20 +1298,20 @@ extension SelfTest {
             step(6) { report("attached"); type("echo \"mark=$MARK\" > '\(out)'\n") }
             step(8) {
                 log("SELFTEST kept \((try? String(contentsOfFile: out, encoding: .utf8)) ?? "-")")
-                ws.detachFocused()
+                ws.closeFocused()
             }
             step(9) { ws.stopDetached(key); report("stopped") }
             step(14) { log("SELFTEST done") }
         } else {
             step(3) { type("MARK=still-here\n") }
-            step(5) { ws.detachFocused(); report("detached") }
+            step(5) { ws.closeFocused(); report("detached") }
             step(8) { ws.pruneDetached() }
             // 立ち上がる前のシェルは、デタッチしても残らない
-            step(9) { ws.split(.horizontal); ws.detachFocused(); report("too-early") }
+            step(9) { ws.split(.horizontal); ws.closeFocused(); report("too-early") }
             // デタッチしたあとに終わったシェルは、選んでも戻らず、一覧から外れる
             step(9.5) { ws.split(.horizontal) }
             step(12) { type("sleep 3; exit\n") }
-            step(13) { ws.detachFocused(); report("will-end") }
+            step(13) { ws.closeFocused(); report("will-end") }
             step(17) { if let k = ws.detached.last { ws.attach(k) } }
             step(18) { report("ended"); log("SELFTEST done") }
         }

@@ -179,6 +179,14 @@ struct MainView: View {
                         .onTapGesture { model.error = nil }
                 }
             }
+            .overlay(alignment: .bottom) {
+                if model.error == nil, let n = ws.notice {
+                    Text(n).font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
+                        .glassEffect(.regular, in: Capsule())
+                        .padding(.bottom, 16 + (bar ? StatusBarState.height : 0))
+                        .allowsHitTesting(false)
+                }
+            }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { side.windowWidth = $0 }
             // 窓の後ろも少し透かす(サイドバーのガラスに透けるものが、窓の背景の色だけにならないように)
             .containerBackground(.ultraThinMaterial, for: .window)

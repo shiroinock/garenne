@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import GhosttyKit
 
 /// コマンドパレットの試し(GARENNE_SELFTEST=palette)
 @MainActor
@@ -222,9 +223,11 @@ enum PaletteTest {
         for line in ["cd /tmp && sleep 600\n", nil] {
             ws.split(.horizontal)
             await wait(3000)
-            if let line { (window()?.firstResponder as? TerminalNSView)?.insertText(line, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+            if let line, let p = ws.focusedPane, let surface = (TerminalStore.shared.view(for: p) as? TerminalNSView)?.surface {
+                line.withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
+            }
             await wait(1000)
-            ws.detachFocused()
+            ws.closeFocused()
         }
         check("detached", ws.detached.count == 2)
         await open()
@@ -257,6 +260,7 @@ enum PaletteTest {
         field()?.selectAll(nil)
         field()?.setMarkedText("たん", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         await wait(200)
+        SelfTest.log("SELFTEST composing string=\(field()?.string ?? "-") marked=\(field()?.hasMarkedText() == true)")
         check("composing", st.query == "たん" && field()?.hasMarkedText() == true)
         field()?.unmarkText()
         field()?.selectAll(nil)
@@ -268,6 +272,117 @@ enum PaletteTest {
         check("attached", !st.isOpen && ws.panes.count == panes + 1 && ws.detached.count == 1)
         await open()
         check("reopened", st.view == .agents && st.query.isEmpty)
+        // エージェントがいるペイン:本体が立てたものも、シェルで人が立てたものも、⌘W では止まらず、エージェントのビューに出る
+        st.close()
+        await wait(700)
+        let m = SessionsModel.shared
+        func runs(_ id: String) -> Bool { m.sessions.contains { $0.id == id && $0.state == "running" && !$0.isStopped } }
+        func listed(_ id: String) -> Bool { SwitchTree.make(m.sessions, tasks: m.tasks, query: "").contains { $0.id == id } }
+        if let s = m.sessions.first(where: { $0.role == .implement && !$0.isEnded }) {
+            ws.split(.horizontal)
+            await wait(2500)
+            m.show(s)
+            await wait(1500)
+            check("agent-shown", ws.focusedPane?.content == .session(s.id))
+            ws.closeFocused()
+            await wait(2500)
+            check("agent-kept", !ws.panes.contains { $0.content == .session(s.id) } && runs(s.id) && listed(s.id))
+            m.show(s)
+            await wait(1500)
+            check("agent-back", ws.focusedPane?.content == .session(s.id))
+            ws.closeFocused()
+            await wait(1000)
+        } else { check("agent", false) }
+        ws.split(.horizontal)
+        await wait(3000)
+        if let p = ws.focusedPane, let surface = (TerminalStore.shared.view(for: p) as? TerminalNSView)?.surface {
+            // 試しのシェルは PATH を作り直すので、ラッパーを名指しする
+            "\"$GARENNE_WRAP_DIR/claude\" || claude\n".withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
+        }
+        for _ in 0..<40 where !m.sessions.contains(where: { $0.isPane && !$0.isEnded }) { await wait(250) }
+        if let s = m.sessions.first(where: { $0.isPane && !$0.isEnded }) {
+            let had = ws.detached.count
+            ws.closeFocused()
+            await wait(2500)
+            check("shell-agent-kept", ws.detached.count == had + 1 && ws.detachedShell(of: s) != nil && runs(s.id) && listed(s.id))
+            // エージェントがいるものは、ターミナルのビューには出ない
+            check("shell-agent-not-idle", !SwitchTree.terminals(m.sessions, detached: ws.detached, infos: [:], query: "").contains { $0.id == "#detached-\(ws.detachedShell(of: s) ?? "-")" })
+            // 止めて閉じるときは、エージェントの名前を見せて聞く
+            m.show(s)
+            await wait(2000)
+            StopAsk.shared.pane()
+            await wait(1000)
+            check("shell-agent-asks", StopAsk.shared.isOpen && StopAsk.shared.lines == [m.fullName(of: s.id)])
+            StopAsk.shared.run()
+            StopAsk.shared.isOpen = false
+            await wait(2500)
+            check("shell-agent-stopped", !runs(s.id))
+        } else { check("shell-agent", false) }
+        await open()
+        // 残った1つは何も動いていない:一覧を見せてから止める
+        key("\t", 48)
+        await wait(300)
+        st.stopping = ws.detached.filter { st.terminals[$0]?.unused == true }
+        check("unused", st.stopping.count == 1)
+        await wait(800)
+        if let shots { SelfTest.shoot(window()?.attachedSheet ?? window(), "\(shots)/3-stop-unused.png") }
+        st.stopUnused()
+        await wait(1500)
+        check("stopped", ws.detached.isEmpty)
+        // ワークスペースの最後のペインを閉じても、中のものは止まらない
+        ws.newSpace()
+        await wait(3000)
+        let spaces = ws.spaces.count
+        ws.closeFocused()
+        await wait(500)
+        check("last-pane", ws.spaces.count == spaces - 1 && ws.detached.count == 1 && ws.notice != nil)
+        shot("3-notice")
+        if let k = ws.detached.first { Launch.shellState(k) { check("last-alive", $0 == .running) } }
+        await wait(1000)
+        // 止めて閉じると、残らない
+        ws.split(.horizontal)
+        await wait(3000)
+        var had = ws.panes.count
+        StopAsk.shared.pane()
+        await wait(1000)
+        check("stop-idle", !StopAsk.shared.isOpen && ws.panes.count == had - 1 && ws.detached.count == 1)
+        // 何か動いていれば、何が止まるかを見せてから
+        ws.split(.horizontal)
+        await wait(3000)
+        if let p = ws.focusedPane, let surface = (TerminalStore.shared.view(for: p) as? TerminalNSView)?.surface {
+            "sleep 601\n".withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
+        }
+        await wait(1000)
+        had = ws.panes.count
+        StopAsk.shared.pane()
+        await wait(1000)
+        check("stop-asks", StopAsk.shared.isOpen && ws.panes.count == had && StopAsk.shared.lines.first?.contains("sleep 601") == true)
+        if let shots { SelfTest.shoot(window()?.attachedSheet ?? window(), "\(shots)/3-stop-pane.png") }
+        StopAsk.shared.run()
+        StopAsk.shared.isOpen = false
+        await wait(800)
+        check("stop-ran", ws.panes.count == had - 1 && ws.detached.count == 1)
+        // ワークスペースを閉じても止まらず、いくつ残るかを出す
+        ws.newSpace()
+        await wait(3000)
+        ws.split(.horizontal)
+        await wait(3000)
+        let away = ws.detached.count
+        ws.closeSpaceKeeping(ws.current)
+        await wait(500)
+        check("space-kept", ws.detached.count == away + 2 && ws.notice?.hasPrefix("2 個") == true)
+        // 止めて閉じる前に、一覧を見せる
+        ws.newSpace()
+        await wait(3000)
+        StopAsk.shared.askSpace()
+        await wait(1200)
+        check("space-asks", StopAsk.shared.isOpen && StopAsk.shared.lines.count == 1)
+        if let shots { SelfTest.shoot(window()?.attachedSheet ?? window(), "\(shots)/3-stop-space.png") }
+        let all = ws.spaces.count
+        StopAsk.shared.run()
+        StopAsk.shared.isOpen = false
+        await wait(800)
+        check("space-stopped", ws.spaces.count == all - 1 && ws.detached.count == away + 2)
         // 大きさの見本と、いちばん狭い窓
         for (name, size) in [("a-60-70", PickerSize()), ("b-50-60", PickerSize(width: 0.5, height: 0.6))] {
             st.close()
@@ -282,6 +397,11 @@ enum PaletteTest {
             let fit = PickerSize.current.fit(w.contentLayoutRect.size)
             check("narrow", fit.width + PickerSize.margin * 2 <= w.contentLayoutRect.width && fit.height + PickerSize.top <= w.contentLayoutRect.height)
             shot("5-narrow")
+            st.close()
+            PaletteState.shared.open()
+            await wait(900)
+            shot("5-narrow-palette")
+            PaletteState.shared.close()
         }
         SelfTest.log("SELFTEST done")
     }

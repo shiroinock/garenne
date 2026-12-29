@@ -32,7 +32,7 @@ struct PickerSize {
     #endif
 }
 
-struct PickerOverlay<Header: View, Rows: View>: View {
+struct PickerOverlay<Header: View, Footer: View, Rows: View>: View {
     @Binding var query: String
     @Binding var selected: String?
     /// 選べる行(上から)
@@ -50,6 +50,8 @@ struct PickerOverlay<Header: View, Rows: View>: View {
     var onSide: ((Int) -> Void)?
     /// 検索欄の下に置くもの(見出しの切り替えなど)
     @ViewBuilder let header: () -> Header
+    /// 案内の行の右端に置くもの(出し入れしても、一覧の位置は変わらない)
+    @ViewBuilder let footer: () -> Footer
     @ViewBuilder let rows: (PickerPointer) -> Rows
     @State private var pointer = PickerPointer()
 
@@ -107,9 +109,12 @@ struct PickerOverlay<Header: View, Rows: View>: View {
                 }
             }
             Divider()
-            Text(hint)
-                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                .padding(.vertical, 6).padding(.horizontal, 16)
+            HStack(spacing: 12) {
+                Text(hint).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+                footer().fixedSize()
+            }
+            .padding(.horizontal, 16).frame(height: 40)
         }
         .frame(width: size.width, height: size.height)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))

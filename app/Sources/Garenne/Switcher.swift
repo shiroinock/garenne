@@ -16,6 +16,19 @@ final class SwitcherState: ObservableObject {
     @Published var view = SwitchView.agents
     /// 空いているターミナルの様子(開くたびに調べる)
     @Published var terminals: [String: IdleTerminal] = [:]
+    /// まとめて止めるかを聞いているターミナル
+    @Published var stopping: [String] = []
+
+    /// 聞いているあいだに使い始めたものは止めないよう、止める直前にもう一度見る
+    func stopUnused() {
+        let keys = stopping
+        stopping = []
+        IdleTerminal.look(keys) { now in
+            let unused = keys.filter { now[$0]?.unused == true }
+            unused.forEach(Workspace.shared.stopDetached)
+            ViewerLog.write("stop-unused", to: "switcher.jsonl", ["asked": keys.count, "stopped": unused.count])
+        }
+    }
 
     func toggle() { isOpen ? close() : open() }
 
@@ -52,7 +65,7 @@ final class SwitcherState: ObservableObject {
         PaletteState.shared.close()
         OverviewState.shared.close()
         SidebarState.shared.yield()
-        view = .agents
+        (view, stopping) = (.agents, [])
         isOpen = true
         IdleTerminal.look(Workspace.shared.detached) { self.terminals = $0 }
         Self.releaseKeys()
@@ -288,8 +301,32 @@ struct SwitcherOverlay: View {
                                   Text("tab で移る").font(.caption).foregroundStyle(.secondary).fixedSize()
                               }
                               .padding(.horizontal, 16).padding(.bottom, 12)
+                          }, footer: {
+                              if state.view == .terminals {
+                                  // 絞り込みに関わらず、使っていないものの全部
+                                  let unused = SwitchTree.terminals(model.sessions, detached: ws.detached, infos: state.terminals, query: "")
+                                      .compactMap { r in if case .detached(let k) = r.item { k } else { nil } }.filter { state.terminals[$0]?.unused == true }
+                                  Button("使っていないものをまとめて止める…(\(unused.count))") { state.stopping = unused }
+                                      .disabled(unused.isEmpty)
+                                      .help("何も動いていないターミナルの一覧を見せてから止める")
+                              }
                           }) { rows(tree, $0) }
+                .alert("使っていないターミナルを \(state.stopping.count) 個止める", isPresented: Binding(get: { !state.stopping.isEmpty }, set: { if !$0 { state.stopping = [] } })) {
+                    Button("止める", role: .destructive) { state.stopUnused() }
+                    Button("やめる", role: .cancel) {}
+                } message: {
+                    Text(Self.list(state.stopping, state.terminals))
+                }
         }
+    }
+
+    /// 止めるものの一覧(場所と、最後に使った時刻)。多ければ、残りは数だけ
+    private static func list(_ keys: [String], _ infos: [String: IdleTerminal]) -> String {
+        let most = 15
+        let lines = keys.prefix(most).map { k in
+            (infos[k]?.folder ?? "シェル \(k)") + (infos[k]?.used.map { "(\($0.formatted(.relative(presentation: .named))))" } ?? "")
+        }
+        return (lines + (keys.count > most ? ["ほか \(keys.count - most) 個"] : [])).joined(separator: "\n")
     }
 
     private func rows(_ tree: [TreeRow], _ pointer: PickerPointer) -> some View {
@@ -463,7 +500,10 @@ struct SessionMenu: View {
                 }
             }
         }
-        // シェルのペインのエージェントは、本体からは止めない(ペインで止める)
+        // シェルのペインのエージェントは、本体からは止めない(出ているペインを、シェルごと止めて閉じる)
+        if s.isPane, let pane = Workspace.shared.pane(ofShell: s.pty) {
+            Button("シェルごと止めて閉じる") { Workspace.shared.close(pane: pane) }
+        }
         if !s.isPane { Button("止める") { model.stop(s.id) } }
         // デタッチしたものは、止めるペインが無いので、ここからシェルごと止める
         if let key = Workspace.shared.detachedShell(of: s) {
@@ -491,10 +531,83 @@ final class RenameSpace: ObservableObject {
     func begin() { (draft, isOpen) = (Workspace.shared.space.name, true) }
 }
 
+/// 中のものを止めて閉じる前に、止めるものの一覧を見せる札
+@MainActor
+final class StopAsk: ObservableObject {
+    static let shared = StopAsk()
+    @Published var isOpen = false
+    private(set) var title = "", lines: [String] = []
+    /// return で止めてよいか(ペイン1つだけのとき)
+    private(set) var quick = false
+    var message: String {
+        switch lines.count {
+        case 0: "止めるものは無い"
+        case 1: lines[0] + " が止まります"
+        default: "次の \(lines.count) 個が止まります\n" + lines.joined(separator: "\n")
+        }
+    }
+    /// 見せたペインと、ワークスペースごとなら、その ID
+    private var panes: [UUID] = [], space: UUID?
+
+    /// 手前のペイン(⌘⇧W)。シェルが待っているだけと分かったときと、止めるものが無いときは、聞かずに閉じる
+    func pane() {
+        let ws = Workspace.shared
+        guard let p = ws.focusedPane else { return }
+        look([p]) { [self] lines, idle in
+            if lines.isEmpty || idle { return ws.stopPane(p.id) }
+            (title, self.lines, quick, panes, space) = ("中のものを止めて、ペインを閉じる", lines, true, [p.id], nil)
+            isOpen = true
+        }
+    }
+
+    /// いまのワークスペース。いつも聞く
+    func askSpace() {
+        let s = Workspace.shared.space
+        guard Workspace.shared.spaces.count > 1 else { return }
+        look(s.root.panes) { [self] lines, _ in
+            (title, self.lines, quick) = ("「\(s.name)」の中のものを止めて閉じる", lines, false)
+            (panes, space) = (s.root.panes.map(\.id), s.id)
+            isOpen = true
+        }
+    }
+
+    func run() {
+        let ws = Workspace.shared
+        guard let space else { return panes.forEach(ws.stopPane) }
+        guard let s = ws.spaces.first(where: { $0.id == space }) else { return }
+        // 見せたあとにペインが変わっていたら、止めずに、見せ直す
+        guard s.root.panes.map(\.id) == panes else {
+            if ws.current == space { DispatchQueue.main.async { MainActor.assumeIsolated { self.askSpace() } } }
+            return
+        }
+        ws.stopSpace(space)
+    }
+
+    /// 止まるものの行と、シェルが待っているだけか(確かめられなければ false)
+    private func look(_ list: [Pane], _ answer: @escaping @MainActor ([String], Bool) -> Void) {
+        let keys = list.compactMap { p in if case .shell(let k) = p.content { k } else { nil } }
+        IdleTerminal.look(keys) { infos in
+            let m = SessionsModel.shared
+            let lines = list.compactMap { p -> String? in
+                switch p.content {
+                case .session(let id): return m.sessions.contains { $0.id == id && !$0.isEnded } ? m.fullName(of: id) : nil
+                case .shell(let k):
+                    // エージェントがいれば、その名前で示す
+                    if let s = m.sessions.first(where: { $0.isPane && !$0.isEnded && $0.pty == Launch.shellPty(k) }) { return m.fullName(of: s.id) }
+                    return "\(infos[k]?.running.map { String($0.prefix(60)) } ?? "シェル")(\(infos[k]?.folder ?? k))"
+                case .viewer: return nil
+                }
+            }
+            answer(lines, keys.count == lines.count && keys.allSatisfy { infos[$0]?.unused == true })
+        }
+    }
+}
+
 /// ツールバーのワークスペースのメニュー:切り替え・新しく作る・名前を変える・閉じる
 struct WorkspaceMenu: View {
     @ObservedObject private var ws = Workspace.shared
     @ObservedObject private var rename = RenameSpace.shared
+    @ObservedObject private var stop = StopAsk.shared
 
     var body: some View {
         Menu {
@@ -509,7 +622,8 @@ struct WorkspaceMenu: View {
             Button("新しいワークスペース") { SwitcherState.command { ws.newSpace() } }
             Button("名前を変える…") { SwitcherState.command { rename.begin() } }
             if ws.spaces.count > 1 {
-                Button("閉じる(中のシェルは止まる)") { SwitcherState.command { ws.closeSpace(ws.current) } }
+                Button("閉じる") { SwitcherState.command { ws.closeSpaceKeeping(ws.current) } }
+                Button("中のものを止めて閉じる…") { SwitcherState.command { stop.askSpace() } }
             }
         } label: {
             // 長い名前は切る(ツールバーが足りなくなると、macOS がほかのボタンを隠すので)
@@ -521,6 +635,12 @@ struct WorkspaceMenu: View {
             TextField("名前", text: $rename.draft)
             Button("変える") { ws.rename(ws.current, rename.draft) }
             Button("やめる", role: .cancel) {}
+        }
+        .alert(stop.title, isPresented: $stop.isOpen) {
+            Button("止めて閉じる", role: .destructive) { stop.run() }.keyboardShortcut(stop.quick ? .defaultAction : nil)
+            Button("やめる", role: .cancel) {}
+        } message: {
+            Text(stop.message)
         }
     }
 }
@@ -556,7 +676,7 @@ struct SearchField: NSViewRepresentable {
         f.drawsBackground = false
         f.focusRingType = .none
         f.font = .preferredFont(forTextStyle: .title3)
-        f.placeholderString = placeholder
+        f.hint = placeholder
         f.delegate = context.coordinator
         f.stringValue = text
         context.coordinator.seen = text
@@ -565,7 +685,7 @@ struct SearchField: NSViewRepresentable {
 
     func updateNSView(_ f: Field, context: Context) {
         context.coordinator.parent = self
-        if f.placeholderString != placeholder { f.placeholderString = placeholder }
+        if f.hint != placeholder { f.hint = placeholder }
         // 外から変えられたときだけ入れる(欄の字と比べて入れると、変換の途中で遅れて届いた描き直しが、変換を終わらせる)
         if context.coordinator.seen != text {
             context.coordinator.seen = text
@@ -574,6 +694,16 @@ struct SearchField: NSViewRepresentable {
     }
 
     final class Field: NSTextField {
+        /// 欄の案内。狭ければ「…」で切る(欄そのものを切る設定にすると、長く打った字が送られなくなる)
+        var hint = "" {
+            didSet {
+                let style = NSMutableParagraphStyle()
+                style.lineBreakMode = .byTruncatingTail
+                placeholderAttributedString = NSAttributedString(string: hint, attributes: [
+                    .font: font ?? .systemFont(ofSize: NSFont.systemFontSize), .foregroundColor: NSColor.placeholderTextColor, .paragraphStyle: style])
+            }
+        }
+
         /// 打ってある字(変換中のものも)。stringValue を読むと、AppKit が変換を終わらせてしまうので、打っているところから直に読む
         var typed: String { currentEditor()?.string ?? stringValue }
         private var watching: NSObjectProtocol?

@@ -152,7 +152,7 @@ struct PaletteOverlay: View {
                           isEmpty: sections.isEmpty, placeholder: "操作を探す(名前・読み・英語)",
                           hint: "↑↓ で選ぶ · ⏎ で使う · esc で閉じる",
                           onSubmit: { id in Commands.all.first { $0.id == id }.map { state.run($0, openWindow) } },
-                          onCancel: { state.close() }, header: { EmptyView() }) { pointer in
+                          onCancel: { state.close() }, header: { EmptyView() }, footer: { EmptyView() }) { pointer in
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(sections) { s in
                         if !s.title.isEmpty {
