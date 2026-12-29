@@ -91,21 +91,22 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
                 (PrState::Open, Some(None)) => ("over".into(), "がマージされたか、閉じられた"),
                 (PrState::Open, Some(Some((head, Some(true))))) => (format!("{head} ok"), "の CI が通った"),
                 (PrState::Open, Some(Some((head, Some(false))))) => (format!("{head} ng"), "の CI が落ちた"),
-                (PrState::Open, Some(Some((_, None)))) => ("open".into(), ""),
+                // 開いているところを見たことだけを覚える(同じ commit の結果を、調べ直しのたびに知らせ直さない)
+                (PrState::Open, _) => {
+                    told.entry(url.clone()).or_insert_with(|| "open".into());
+                    continue;
+                }
                 _ => continue,
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
             let new = was.get(url) != Some(&mark) && !(mark == "over" && !was.contains_key(url));
-            if new
-                && two
-                && !end.is_empty()
-                && let Some(lead) = contact_lead(core, t).await
-            {
+            if new && two {
+                // 届けられなければ、次の回に知らせ直す
+                let Some(lead) = contact_lead(core, t).await else { continue };
                 let body = format!(
                     "タスク {}「{}」の PR {}「{}」{end}。先に始めたタスクのほうなら、切りのよいところで戻って進める(worktree は {})。",
                     t.id, t.title, p.n, p.title, t.worktree
                 );
-                // 届かなければ、次の回に知らせ直す
                 if !super::deliver::tell(core, t, &lead, crate::proto::Kind::Info, body).await {
                     continue;
                 }
