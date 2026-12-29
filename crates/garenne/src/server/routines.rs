@@ -53,8 +53,8 @@ pub(super) async fn watch_routines(core: Arc<Core>) {
 }
 
 /// `at` までに枠を見る時刻が来た routine があり、使用量の数字が古ければ、聞き直す(Mac が起きた直後に、古い数字のせいで見送らない
-/// ように)。聞いたなら true。`again` なら、いま聞いて取れなかったものは聞かない
-async fn freshen_usage(core: &Arc<Core>, at: u64, again: bool) -> Result<bool> {
+/// ように)。聞いたなら true。聞いても取れなかったものは `failed` に足し、もう聞かない
+async fn freshen_usage(core: &Arc<Core>, at: u64, failed: &mut Vec<Agent>) -> Result<bool> {
     if usage_poll_interval().is_none() {
         return Ok(false);
     }
@@ -63,14 +63,20 @@ async fn freshen_usage(core: &Arc<Core>, at: u64, again: bool) -> Result<bool> {
         Ok(due.filter_map(|k| k.on.as_ref()?.spare.clone()).flat_map(|s| s.agents).collect::<Vec<_>>())
     })
     .await?;
+    let last = |agent| {
+        let all = core.usage.lock().unwrap_or_else(|e| e.into_inner()).all();
+        all.into_iter().find(|u| u.agent == agent)
+    };
     let mut asked = false;
     for agent in [Agent::Claude, Agent::Codex].into_iter().filter(|a| due.contains(a)) {
-        let usage = core.usage.lock().unwrap_or_else(|e| e.into_inner()).all();
-        let last = usage.iter().find(|u| u.agent == agent);
-        let old = last.and_then(|u| u.at_ms).is_none_or(|read| at.saturating_sub(read) > crate::spare::FRESH);
-        if old && !(again && last.is_none_or(|u| u.why.is_some())) {
+        let read = last(agent).and_then(|u| u.at_ms);
+        let old = read.is_none_or(|read| at.saturating_sub(read) > crate::spare::FRESH);
+        if old && !failed.contains(&agent) {
             ask_usage(core, agent).await;
             asked = true;
+            if last(agent).is_none_or(|u| u.why.is_some()) {
+                failed.push(agent);
+            }
         }
     }
     Ok(asked)
@@ -79,16 +85,22 @@ async fn freshen_usage(core: &Arc<Core>, at: u64, again: bool) -> Result<bool> {
 /// 使用量を続けて聞き直す回数の上限
 const ASKS: usize = 3;
 
-/// 時刻の来た routine を見る。1回のあいだは、同じ時刻 `at` だけを使う。使用量を聞くあいだに時刻が進むと(Mac が寝て起きた、
-/// など)、聞き直していない回が来たことになり、古い数字で見送ってその回を逃すので、聞いたら時刻を取り直し、古い数字が無くなってから見る
-async fn tick(core: &Arc<Core>) -> Result<()> {
-    let mut at = now();
-    for n in 0..ASKS {
-        if !freshen_usage(core, at, n > 0).await? {
-            break;
+/// 古い数字が無くなるまで使用量を聞き直し、routine を見るのに使う時刻を返す。聞くたびに時刻が大きく進むなら、無し
+async fn settled(core: &Arc<Core>) -> Result<Option<u64>> {
+    let mut failed = Vec::new();
+    for _ in 0..ASKS {
+        let at = now();
+        if !freshen_usage(core, at, &mut failed).await? {
+            return Ok(Some(at));
         }
-        at = now();
     }
+    Ok(None)
+}
+
+/// 時刻の来た routine を見る。1回のあいだは、同じ時刻 `at` だけを使う。使用量を聞くあいだに時刻が進むと(Mac が寝て起きた、
+/// など)、聞き直していない回が来たことになり、古い数字で見送ってその回を逃すため。落ち着かなければ、見送らずに次の見直しに回す
+async fn tick(core: &Arc<Core>) -> Result<()> {
+    let Some(at) = settled(core).await? else { return Ok(()) };
     let _one = core.giving.lock().await;
     turn_off_changed(core).await?;
     let known = with_routines(core, |r| Ok(r.known().clone())).await?;
