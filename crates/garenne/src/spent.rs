@@ -21,149 +21,68 @@ pub struct Spent {
     pub tools: BTreeMap<String, u64>,
 }
 
-/// 種類の名前にするコマンド。引数のかけら(秘密が入りうる)を名前と取り違えないように、ここにあるものだけを名前にする
-const HEAVY: [&str; 16] = [
+/// 組み立てや試験をするもの。続く語([`WORK`])と組で探す
+const TOOLS: [&str; 9] = ["cargo", "swift", "nix", "npm", "pnpm", "yarn", "go", "docker", "garenne"];
+const WORK: [&str; 8] = ["flake check", "build", "test", "check", "clippy", "fmt", "install", "typecheck"];
+
+/// 組が無いときに、名前にするもの
+const NAMES: [&str; 31] = [
     "cargo",
     "swift",
     "nix",
-    "xcodebuild",
     "npm",
     "pnpm",
     "yarn",
-    "node",
     "go",
-    "make",
-    "just",
-    "python3",
-    "python",
     "docker",
     "garenne",
-    "claude",
+    "xcodebuild",
+    "make",
+    "just",
+    "node",
+    "python3",
+    "git",
+    "gh",
+    "cat",
+    "ls",
+    "grep",
+    "rg",
+    "sed",
+    "awk",
+    "jq",
+    "curl",
+    "find",
+    "open",
+    "head",
+    "tail",
+    "sleep",
+    "bash",
+    "sh",
 ];
-const LIGHT: [&str; 14] =
-    ["git", "gh", "sh", "bash", "cat", "ls", "grep", "rg", "sed", "awk", "jq", "curl", "find", "open"];
-
-/// 種類に入れる、続く語
-const SUB: [&str; 12] =
-    ["build", "test", "run", "check", "flake check", "install", "develop", "clippy", "fmt", "serve", "status", "queue"];
 
 /// どれでもないもの
 const OTHER: &str = "(ほか)";
 
-/// 台本の名前(`scripts/x.sh` なら `x.sh`)。場所の付いたものだけ
-fn script(word: &str) -> Option<&str> {
-    let (_, name) = word.rsplit_once('/')?;
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
-    (name.len() <= 40 && name.bytes().all(plain) && (name.ends_with(".sh") || name.ends_with(".py"))).then_some(name)
-}
-
-/// 前に付くだけで、中身でないもの
-const AROUND: [&str; 14] = [
-    "time",
-    "exec",
-    "env",
-    "command",
-    "nohup",
-    "do",
-    "then",
-    "else",
-    "if",
-    "while",
-    "until",
-    "timeout",
-    "sudo",
-    "caffeinate",
-];
-
-/// 時間のかかりそうな度合い。`sleep` は、ほかに名前の付くものが無いときだけ使う
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Rank {
-    Heavy,
-    Light,
-    Sleep,
-}
-
-/// 引用符の外の区切り(改行・`;`・`|`・`&`)で分ける。ヒアドキュメントの中身は捨てる
-fn parts(cmd: &str) -> Vec<String> {
-    let (mut out, mut now, mut quote, mut skip) = (Vec::new(), String::new(), None, None::<String>);
-    for line in cmd.split('\n') {
-        if let Some(end) = &skip {
-            if line.trim() == end {
-                skip = None;
-            }
-            continue;
-        }
-        let mut chars = line.chars();
-        while let Some(c) = chars.next() {
-            match (quote, c) {
-                (_, '\\') => drop(chars.next()),
-                (Some(q), c) if q == c => quote = None,
-                (None, '\'' | '"') => quote = Some(c),
-                (None, ';' | '|' | '&') => out.push(std::mem::take(&mut now)),
-                _ => now.push(c),
-            }
-        }
-        if quote.is_none() {
-            let word =
-                |l: &str| l.split_once("<<")?.1.trim_start_matches('-').split_whitespace().next().map(String::from);
-            skip = word(line).filter(|w| !w.starts_with('<')).map(|w| w.replace(['\'', '"'], ""));
-            out.push(std::mem::take(&mut now));
-        } else {
-            now.push(' ');
-        }
-    }
-    out.push(now);
-    out
-}
-
-/// 区切りのあいだの1つのコマンドの、種類
-fn part(text: &str) -> Option<(Rank, String)> {
-    // `x=$(cmd …)` は、中の cmd を見る
-    let text = text.split_once("=$(").filter(|(name, _)| !name.trim().contains(' ')).map_or(text, |(_, cmd)| cmd);
-    let mut around = false;
-    let mut words = text
-        .split_whitespace()
-        .map(|w| w.trim_start_matches(['(', '{', '!', '$']).trim_end_matches([')', '}']))
-        .skip_while(|w| {
-            let skip = w.is_empty() || w.contains('=') || AROUND.contains(w);
-            // 前に付くものの指定(`timeout -k 5 600` など)も飛ばす
-            let option = around && (w.starts_with('-') || w.starts_with(|c: char| c.is_ascii_digit()));
-            around |= AROUND.contains(w);
-            skip || option
-        });
-    let first = words.next()?;
-    let rest: Vec<&str> = words.collect();
-    let name = first.rsplit('/').next().unwrap_or(first);
-    let after = |marks: &[&str]| rest.iter().position(|w| marks.contains(w)).map(|i| rest[i + 1..].join(" "));
-    // 包むだけのものは、中身で呼ぶ
-    let inner = match (name, rest.first()) {
-        ("nix", Some(&("develop" | "shell"))) => after(&["-c", "--command"]),
-        ("garenne", Some(&"queue")) => after(&["--"]),
-        ("sh" | "bash" | "zsh", _) => after(&["-c", "-lc"]),
-        _ => None,
-    };
-    if let Some(got) = inner.and_then(|c| part(&c)) {
-        return Some(got);
-    }
-    let by_shell = || script(rest.first()?).filter(|_| matches!(name, "sh" | "bash" | "zsh"));
-    if let Some(name) = script(first).or_else(by_shell) {
-        return Some((Rank::Heavy, name.into()));
-    }
-    let rank = match name {
-        "sleep" => Rank::Sleep,
-        n if HEAVY.contains(&n) => Rank::Heavy,
-        n if LIGHT.contains(&n) => Rank::Light,
-        _ => return None,
-    };
-    let two = rest.iter().take(2).copied().collect::<Vec<_>>().join(" ");
-    let sub = SUB.iter().find(|s| two == **s || rest.first() == Some(*s));
-    Some((rank, sub.map_or(name.to_string(), |s| format!("{name} {s}"))))
-}
-
-/// シェルの1行の種類。いくつも並んでいれば、時間のかかりそうなもののうち、はじめのもの
+/// コマンドの種類。シェルの文としては読まず、決まった名前だけを文の中から探す(引数のかけらには秘密が入りうるので、
+/// 一覧に無い語は名前にしない)。大まかな内訳のためのもので、引用符の中の名前を拾うこともある
 fn kind(cmd: &str) -> String {
-    let all: Vec<_> = parts(cmd).iter().filter_map(|p| part(p)).collect();
-    all.into_iter().min_by_key(|(rank, _)| *rank).map_or(OTHER.into(), |(_, name)| name)
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+    let words: Vec<&str> = cmd.split(|c| !plain(c)).filter(|w| !w.is_empty()).collect();
+    let base = |w: &&str| w.rsplit('/').next().unwrap_or(w).to_string();
+    let work = words.iter().enumerate().find_map(|(i, w)| {
+        // 場所の付いた台本(`scripts/x.sh`)
+        let script = w.contains('/') && (w.ends_with(".sh") || w.ends_with(".py")) && base(w).len() <= 40;
+        if script {
+            return Some(base(w));
+        }
+        let name = TOOLS.iter().find(|t| **t == base(w))?;
+        let next = words[i + 1..].iter().take(2).copied().collect::<Vec<_>>().join(" ");
+        let sub = WORK.iter().find(|s| next == **s || next.split(' ').next() == Some(*s))?;
+        Some(format!("{name} {sub}"))
+    });
+    let named = || words.iter().map(base).find(|w| NAMES.contains(&w.as_str()) && w != "sleep");
+    let slept = || words.contains(&"sleep").then(|| "sleep".to_string());
+    work.or_else(named).or_else(slept).unwrap_or_else(|| OTHER.into())
 }
 
 /// 1行を縮める。答えの行と、JSON でない行はそのまま、要らない行は None。途中で切れた JSON の行は、読んだものの中身が
@@ -222,10 +141,9 @@ fn millis(s: &str) -> Option<u64> {
 pub fn read(out: &[u8], end: u64) -> Option<Spent> {
     let mut s = Spent::default();
     let (mut first, mut last) = (None, 0);
-    let mut open: HashMap<String, (u64, String, bool, bool)> = HashMap::new();
-    // コマンドは1つずつ動くので、同じ番に頼んだものは、前のものが終わってから数える(読むだけのものは、並んで動くことがある)
-    let light = |name: &str| LIGHT.contains(&name.split(' ').next().unwrap_or(name));
-    let mut shell = 0;
+    let mut open: HashMap<String, (usize, u64, String, bool, bool)> = HashMap::new();
+    // コマンドは1つずつ動くとみなし、同じ番に頼んだものは、前のものが終わってから数える
+    let (mut shell, mut order) = (0, 0);
     let mut seen: HashSet<u64> = HashSet::new();
     let mut busy: Vec<(u64, u64)> = Vec::new();
     for v in out.split(|&c| c == b'\n').filter_map(|l| serde_json::from_slice::<Value>(l).ok()) {
@@ -238,8 +156,9 @@ pub fn read(out: &[u8], end: u64) -> Option<Spent> {
         for i in v["items"].as_array().into_iter().flatten() {
             if let (Some(id), Some(name)) = (i["id"].as_str(), i["name"].as_str()) {
                 let again = i["same"].as_u64().is_some_and(|h| !seen.insert(h));
-                open.insert(id.into(), (at, name.into(), again, i["same"].is_u64() && !light(name)));
-            } else if let Some((asked, name, again, cmd)) = i["done"].as_str().and_then(|d| open.remove(d)) {
+                order += 1;
+                open.insert(id.into(), (order, at, name.into(), again, i["same"].is_u64()));
+            } else if let Some((_, asked, name, again, cmd)) = i["done"].as_str().and_then(|d| open.remove(d)) {
                 let from = if cmd { asked.max(shell) } else { asked };
                 shell = if cmd { at } else { shell };
                 let ms = at.saturating_sub(from);
@@ -253,7 +172,7 @@ pub fn read(out: &[u8], end: u64) -> Option<Spent> {
     last = last.max(end);
     let mut open: Vec<_> = open.into_values().collect();
     open.sort_unstable();
-    for (asked, name, again, cmd) in open {
+    for (_, asked, name, again, cmd) in open {
         let from = if cmd { asked.max(shell) } else { asked };
         // 同じ番に頼んだ後ろのものは、始まっていない
         shell = if cmd { last } else { shell };
@@ -311,10 +230,11 @@ mod tests {
         assert_eq!((s.total_ms, s.thinking_ms, s.repeated_ms), (41_000, 41_000 - 20_000 - 5000 - 1000, 5000));
         assert_eq!((read(b"{}", 9), shrink(b"warning").unwrap()), (None, b"warning".to_vec()));
         // 止められたら、動いていたものに、終わりまでの時間を付ける
-        let hung = shrink(using(50, &[("d", "swift test")]).to_string().as_bytes()).unwrap();
+        let hung = using(50, &[("d", "swift test"), ("e", "cargo test")]);
+        let hung = shrink(hung.to_string().as_bytes()).unwrap();
         let end = millis(&at(59)).unwrap();
         let s = read(&[kept, hung].join(&b'\n'), end).unwrap();
-        assert_eq!((s.tools["swift test"], s.total_ms), (9000, 59_000));
+        assert_eq!((s.tools["swift test"], s.tools["cargo test"], s.total_ms), (9000, 0, 59_000));
         // 途中で切れた行は残さず、時刻の無い行は受け取った時刻にする
         assert_eq!(shrink(br#"{"type":"user","message":"himi"#), None);
         let bare = shrink(br#"{"type":"user","message":{"content":[]}}"#).unwrap();
@@ -338,10 +258,14 @@ mod tests {
             ("out=$(swift build --package-path app 2>&1); echo \"$out\"", "swift build"),
             ("grep -E 'error|swift|warning' build.log", "grep"),
             ("cat > note.md <<'EOF'\nmake it\nEOF\nls", "cat"),
+            ("nix develop -c bash -c 'cd app && cargo test'", "cargo test"),
+            ("# Don't reuse it\nswift build --package-path app", "swift build"),
+            ("N=$((1 << 20))\ncargo test", "cargo test"),
+            ("ROOT=$(pwd) cargo test", "cargo test"),
             // 引数のかけらを、名前にしない
             ("printf 'user\nhimitsu x' > f", OTHER),
             ("echo \"a; himitsu b\"", OTHER),
-            ("PASS=\"my himitsu pw\" ./run.sh", OTHER),
+            ("PASS=\"my himitsu pw\" ./run.sh", "run.sh"),
             ("PASS=x ./run.sh himitsu", "run.sh"),
             ("", OTHER),
         ] {
