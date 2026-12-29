@@ -131,10 +131,12 @@ enum PictureFile {
         let from = URL(fileURLWithPath: path).resolvingSymlinksInPath(), kind = from.pathExtension.lowercased()
         guard (try? from.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false,
               FileManager.default.isReadableFile(atPath: from.path) else { return nil }
-        let asIs = known.contains(kind) || kind == "svg"
+        // 名前と中身の種類が違うもの(名前だけ .jpg にした HEIC など)は、変換する
+        let real = CGImageSourceCreateWithURL(from as CFURL, nil).flatMap(CGImageSourceGetType).flatMap { UTType($0 as String) }
+        let asIs = kind == "svg" || (known.contains(kind) && [.png, .jpeg, .gif, .webP].contains(real))
         if asIs, !TerminalNSView.hasControl(from.path) { return from.path }
         // 何ページもあるものは、見ているページが分からないので渡さない
-        if ["tif", "tiff"].contains(kind), let src = CGImageSourceCreateWithURL(from as CFURL, nil), CGImageSourceGetCount(src) > 1 { return nil }
+        if real == .tiff, let src = CGImageSourceCreateWithURL(from as CFURL, nil), CGImageSourceGetCount(src) > 1 { return nil }
         guard let dir = TerminalNSView.dropDir() else { return nil }
         if asIs {
             let to = dir.appendingPathComponent("image.\(kind)")
