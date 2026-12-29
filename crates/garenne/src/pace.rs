@@ -69,18 +69,21 @@ pub fn week(agent: Agent, usage: Option<&AgentUsage>, now: u64) -> Result<Week, 
     Ok(Week { used: w.used, at_ms, start_ms, resets_ms, elapsed: (now - start_ms) as f64 * 100.0 / WEEK as f64 })
 }
 
-/// 前後の数字がそろっているのに、1つだけ外れていて、すぐ元に戻ったものを除く(答えの誤りと見る)
+/// 急に外れて、すぐ元の値に戻ったあいだの数字を除く(答えの誤りと見る)
 fn without_blips(round: Vec<(u64, u32)>) -> Vec<(u64, u32)> {
-    let odd = |i: usize| {
-        let Some([(_, before), (at, used), (next, after)]) = i.checked_sub(1).and_then(|p| round.get(p..i + 2)) else {
-            return false;
-        };
-        before.abs_diff(*after) <= WOBBLE
-            && used.abs_diff(*before) > WOBBLE
-            && used.abs_diff(*after) > WOBBLE
-            && next - at <= BLIP
-    };
-    (0..round.len()).filter(|i| !odd(*i)).map(|i| round[i]).collect()
+    let mut kept: Vec<(u64, u32)> = Vec::new();
+    let mut i = 0;
+    while i < round.len() {
+        let (at, used) = round[i];
+        let near = |u: u32| kept.last().is_none_or(|(_, last)| u.abs_diff(*last) <= WOBBLE);
+        if !near(used) {
+            let back = round[i..].iter().take_while(|(t, _)| t - at <= BLIP).position(|(_, u)| near(*u));
+            i += back.unwrap_or(0);
+        }
+        kept.push(round[i]);
+        i += 1;
+    }
+    kept
 }
 
 /// 枠が週の途中で戻されたか。それまでのいちばん高い割合から下がったところを、古いものから順に探す(戻されたあとで、また
@@ -251,6 +254,11 @@ mod tests {
             assert_eq!((p.day_ago, p.gained()), (Some((t - HOUR, 20)), Some(5)), "{odd}");
         }
         let t = now - DAY;
+        // 何行か続いても
+        let min = |m: u64| t + m * 60_000;
+        let few =
+            [line(t, 20, END), line(min(5), 0, END), line(min(10), 0, END), line(min(15), 20, END), line(now, 25, END)];
+        assert_eq!(at(now, &few).unwrap().gained(), Some(5));
         let slow = [line(t, 20, END), line(t + HOUR, 0, END), line(t + 2 * HOUR, 4, END), line(now, 25, END)];
         assert!(at(now, &slow).is_err());
         assert!(at(now + FRESH + 1, &[line(now, 30, END)]).unwrap_err().contains("古い"));
