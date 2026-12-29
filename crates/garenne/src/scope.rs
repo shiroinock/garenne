@@ -111,7 +111,11 @@ pub const RULES: [Rule; 24] = [
         Tell,
         "ユーザーのリポジトリの PR をマージする(窓口だけ。CI が全部通り、重い指摘が 0 件で、残りの小さい指摘を issue に書いたとき)",
     ),
-    kept(rule(Kind::DoneByPr, Tell, "もう片付いていた仕事を、マージ済みの PR を根拠に済みにする")),
+    kept(rule(
+        Kind::DoneByPr,
+        Tell,
+        "まだ始めていない仕事を、もう片付いていたとして済みにする(窓口のほかは、マージ済みの PR を根拠にするときだけ)",
+    )),
     rule(
         Kind::MergeOther,
         Ask,

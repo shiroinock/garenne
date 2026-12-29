@@ -58,6 +58,15 @@ fn only_the_human_can_widen_what_is_left_to_agents() {
     git_in(std::path::Path::new(repo), &["remote", "set-url", "origin", "https://github.com/Me/Proj.git"]);
     refused(l.cli_as(Some(&desk), &["ticket", "give", &c, "--to", "t-none", "--why", "x"]), "任せる範囲");
 
+    // 始めていないものを済みにするのも、PR を添えても添えなくても、同じ決まり
+    std::fs::write(&conf, "[all]\ndone_by_pr = \"ask\"\n").unwrap();
+    let mark = show(&l)["pending"]["mark"].as_str().unwrap().to_string();
+    ok(&l.cli(&["scope", "accept", &mark]));
+    let url = "https://github.com/me/proj/pull/1";
+    for args in [&["ticket", "done", &c][..], &["ticket", "done", &c, "--by-pr", url]] {
+        refused(l.cli_as(Some(&desk), args), "任せる範囲");
+    }
+
     // 記録に読めない行があれば、緩めずに慎重にし、窓口に知らせる
     std::fs::remove_file(&conf).unwrap();
     let mark = show(&l)["pending"]["mark"].as_str().unwrap().to_string();
