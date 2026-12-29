@@ -142,13 +142,20 @@ pub enum TicketCmd {
         #[arg(long)]
         effort: Option<String>,
     },
-    /// 済ませたと伝える(担当のタスクのリード・窓口・人)。伝えなくても、このチケットのために立てたタスクが片付けば済みになる。
+    /// PR の無い仕事(調べもの・見本など)を、済ませたと伝える(担当のタスクのリード・窓口・人)。PR を出した仕事は、最後の PR が
+    /// マージされたら本体が済みにするので、伝えなくてよい。片付いていない PR があれば断る。
     /// まだ渡していないもの(候補・未着手)が、ほかの仕事で片付いていたら、`--by-pr` で根拠の PR を添える(窓口・リード・人)
     Done {
         id: String,
         /// 片付けた PR の URL。チケットのリポジトリの、マージ済みのもの
         #[arg(long, value_name = "PR の URL")]
         by_pr: Option<String>,
+        /// 何を根拠に済んだとするか(1行。セッションから頼むときは要る)
+        #[arg(long, conflicts_with = "by_pr")]
+        why: Option<String>,
+        /// 片付いていない PR があっても済みにする(人だけ)
+        #[arg(long, conflicts_with = "by_pr")]
+        anyway: bool,
     },
     /// 取りやめる。人が決める(自分の書いた候補は、書いたセッションが取りやめられる)
     Cancel {
@@ -281,10 +288,10 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             eprintln!("garenne: 「{}」のリードを立てた(ブランチ {})", visible_line(&t.title), visible(&t.branch));
             println!("{}", t.id);
         }
-        TicketCmd::Done { id, by_pr } => {
+        TicketCmd::Done { id, by_pr, why, anyway } => {
             let act = match by_pr {
                 Some(pr) => TicketAct::DoneByPr { id, pr },
-                None => TicketAct::Done { id },
+                None => TicketAct::Done { id, why, anyway },
             };
             ask(sock, act).await?;
         }

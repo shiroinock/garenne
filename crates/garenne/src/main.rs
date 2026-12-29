@@ -679,6 +679,23 @@ enum HoldCmd {
     },
 }
 
+/// チケットの PR が、このあとも続くか
+#[derive(clap::Args, Clone, Copy)]
+struct MoreArgs {
+    /// チケットの、最後の PR(マージされたら、本体がチケットを済みにする)
+    #[arg(long)]
+    last: bool,
+    /// このあとも、チケットの PR が続く(マージされても、チケットは担当ありのまま)
+    #[arg(long, conflicts_with = "last")]
+    more: bool,
+}
+
+impl MoreArgs {
+    fn said(self) -> Option<bool> {
+        (self.last || self.more).then_some(self.more)
+    }
+}
+
 #[derive(Subcommand)]
 enum PrCmd {
     /// 出す予定の PR を足す。番号を出す
@@ -691,10 +708,21 @@ enum PrCmd {
         /// 上に積んだ、下の PR の予定の番号。下がマージされたら、本体が、この PR のブランチへの取り込みを GitHub に頼む
         #[arg(long, value_name = "番号")]
         on: Option<u32>,
-        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
+        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)。1本で何枚か片付けるなら、何度か書く
         #[arg(long, value_name = "ID")]
-        ticket: Option<String>,
+        ticket: Vec<String>,
+        #[command(flatten)]
+        more: MoreArgs,
         /// タスクの ID(既定は、いまいるフォルダのタスク)
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// このあともチケットの PR が続くかを、言い直す
+    Mark {
+        /// 出す予定の PR の番号
+        n: u32,
+        #[command(flatten)]
+        more: MoreArgs,
         #[arg(long)]
         task: Option<String>,
     },
@@ -715,6 +743,8 @@ enum PrCmd {
         n: u32,
         /// GitHub の PR の番号か URL
         pr: String,
+        #[command(flatten)]
+        more: MoreArgs,
         #[arg(long)]
         task: Option<String>,
     },
@@ -1860,18 +1890,23 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 |p: &std::path::Path| std::fs::read_to_string(p).with_context(|| format!("{} を読めない", p.display()));
             let mut body = None;
             let (id, act) = match cmd {
-                PrCmd::Plan { title, body_file, on, ticket, task } => {
+                PrCmd::Plan { title, body_file, on, mut ticket, more, task } => {
                     body = body_file.as_deref().map(read).transpose()?;
                     // 本文の無い予定だけが残らないように、足す前に見る
                     if body.as_ref().is_some_and(|b| b.trim().is_empty()) {
                         bail!("PR の本文が空");
                     }
-                    (task, TaskAct::Plan { title, ticket, on })
+                    let also = ticket.split_off(ticket.len().min(1));
+                    (task, TaskAct::Plan { title, ticket: ticket.pop(), on, also, more: more.said() })
                 }
                 PrCmd::Write { n, body_file, title, task } => {
                     (task, TaskAct::WritePr { n, title, body: read(&body_file)? })
                 }
-                PrCmd::Link { n, pr, task } => (task, TaskAct::Link { n, pr }),
+                PrCmd::Link { n, pr, more, task } => (task, TaskAct::Link { n, pr, more: more.said() }),
+                PrCmd::Mark { n, more, task } => {
+                    let more = more.said().context("--last か --more を付ける")?;
+                    (task, TaskAct::Mark { n, more })
+                }
                 PrCmd::Drop { n, task } => (task, TaskAct::Drop { n }),
                 PrCmd::Stack { n, on, none: _, task } => (task, TaskAct::Stack { n, on }),
                 PrCmd::Answer { n, replace_with, cancel: _, task } => (task, TaskAct::Answer { n, replace_with }),
@@ -2251,7 +2286,16 @@ fn print_prs(t: &garenne::task::TaskRec) {
             PrState::Cancelled => "取りやめ",
         };
         let rep = p.replaces.map(|r| format!("(PR {r} の置き換え)")).unwrap_or_default();
-        let of = p.ticket.as_ref().map(|t| format!("(チケット {t})")).unwrap_or_default();
+        let of = p.ticket.as_ref().map(|t| {
+            let all: Vec<_> = std::iter::once(t).chain(&p.also).map(String::as_str).collect();
+            let last = match p.more {
+                Some(true) => "、続きがある",
+                Some(false) => "、最後",
+                None => "",
+            };
+            format!("(チケット {}{last})", all.join("・"))
+        });
+        let of = of.unwrap_or_default();
         println!(
             "  {}\t{state}\t{}\t{}{rep}{of}",
             p.n,
