@@ -645,6 +645,9 @@ enum PrCmd {
         /// PR の本文のファイル(ワークフローの、PR を出す段が使う)
         #[arg(long)]
         body_file: Option<std::path::PathBuf>,
+        /// 上に積んだ、下の PR の予定の番号。下がマージされたら、本体がこの PR のブランチに既定ブランチを取り込んで push する
+        #[arg(long, value_name = "番号")]
+        on: Option<u32>,
         /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
         #[arg(long, value_name = "ID")]
         ticket: Option<String>,
@@ -1739,13 +1742,13 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 |p: &std::path::Path| std::fs::read_to_string(p).with_context(|| format!("{} を読めない", p.display()));
             let mut body = None;
             let (id, act) = match cmd {
-                PrCmd::Plan { title, body_file, ticket, task } => {
+                PrCmd::Plan { title, body_file, on, ticket, task } => {
                     body = body_file.as_deref().map(read).transpose()?;
                     // 本文の無い予定だけが残らないように、足す前に見る
                     if body.as_ref().is_some_and(|b| b.trim().is_empty()) {
                         bail!("PR の本文が空");
                     }
-                    (task, TaskAct::Plan { title, ticket })
+                    (task, TaskAct::Plan { title, ticket, on })
                 }
                 PrCmd::Write { n, body_file, title, task } => {
                     (task, TaskAct::WritePr { n, title, body: read(&body_file)? })

@@ -311,7 +311,7 @@ fn link(
         Some(n) => n,
         None => {
             let (title, ticket) = (rec.title.clone(), rec.flow.as_ref().and_then(|f| f.ticket.clone()));
-            t.plan(id, &title, ticket)?.prs.last().context("足した予定が無い")?.n
+            t.plan(id, &title, ticket, None)?.prs.last().context("足した予定が無い")?.n
         }
     };
     t.link(id, plan, url, state, head).map(drop)

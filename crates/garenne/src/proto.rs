@@ -81,6 +81,9 @@ pub enum TaskAct {
         /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+        /// 上に積んだ、下の PR の番号
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<u32>,
     },
     /// 出す予定の PR `n` に、作った GitHub の PR(番号か URL)を結び付ける
     Link { n: u32, pr: String },

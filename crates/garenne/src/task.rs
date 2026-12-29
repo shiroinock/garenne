@@ -224,6 +224,9 @@ pub struct PlannedPr {
     /// 置き換えた元の PR の番号
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<u32>,
+    /// 上に積んだ、同じタスクの下の PR の番号。下がマージされたら、本体が既定ブランチを取り込む
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<u32>,
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
@@ -295,6 +298,8 @@ enum Event {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replaces: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
     },
@@ -605,13 +610,18 @@ impl Tasks {
     }
 
     /// 出す予定の PR を足す
-    pub fn plan(&mut self, id: &str, title: &str, ticket: Option<String>) -> Result<TaskRec> {
+    pub fn plan(&mut self, id: &str, title: &str, ticket: Option<String>, on: Option<u32>) -> Result<TaskRec> {
         let t = self.open(id)?;
         if t.done {
             bail!("タスク {id} は PR を出さずに完了と決めてある");
         }
+        if let Some(m) = on
+            && !t.prs.iter().any(|p| p.n == m)
+        {
+            bail!("積む先の PR {m} が、このタスクの予定に無い");
+        }
         let n = t.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
-        self.record(id, Event::PrPlanned { n, title: title.to_string(), replaces: None, ticket })
+        self.record(id, Event::PrPlanned { n, title: title.to_string(), replaces: None, on, ticket })
     }
 
     /// まだ作っていない PR の、本文(と題)を書く
@@ -671,9 +681,9 @@ impl Tasks {
             Some(title) => {
                 let next = self.open(id)?.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
                 // 置き換えた先も、同じチケットのもの
-                let ticket = p.ticket.clone();
+                let (ticket, on) = (p.ticket.clone(), p.on);
                 let then = vec![
-                    Event::PrPlanned { n: next, title: title.to_string(), replaces: Some(n), ticket },
+                    Event::PrPlanned { n: next, title: title.to_string(), replaces: Some(n), on, ticket },
                     Event::PrSettled { n, state: PrState::Superseded },
                 ];
                 self.settle(id, who, &ask, "replace", Some(title.into()), then)
@@ -1119,7 +1129,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             t.closed_ms = Some(at_ms);
             t.closed_reason = Some(reason);
         }
-        Event::PrPlanned { n, title, replaces, ticket } => {
+        Event::PrPlanned { n, title, replaces, on, ticket } => {
             // まだ続けるので、片付けるつもりで聞いたことは無かったことにする(次に片付けるときに、聞き直す)
             t.left = None;
             t.clean_agreed = false;
@@ -1132,6 +1142,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                     url: None,
                     head: None,
                     replaces,
+                    on,
                     ticket,
                     opened_ms: None,
                     settled_ms: None,
@@ -1368,7 +1379,7 @@ mod tests {
         let mut t = Tasks::load(&d).unwrap();
         let a = t.mint_id().unwrap();
         t.create(&a, created("1")).unwrap();
-        t.plan(&a, "一つ目", None).unwrap();
+        t.plan(&a, "一つ目", None, None).unwrap();
         let ask = crate::ask::pr_id(&a, 1);
         t.link(&a, 1, "https://github.com/o/r/pull/1", PrState::Open, None).unwrap();
         assert_eq!(t.get(&a).unwrap().quiet_since(&ask), None);
@@ -1397,8 +1408,8 @@ mod tests {
         t.create(&a, created("1")).unwrap();
         // 予定が無ければ片付けない(PR を出さないなら、完了と決める)
         assert_eq!(t.get(&a).unwrap().blockers().len(), 1);
-        t.plan(&a, "一つ目", None).unwrap();
-        t.plan(&a, "二つ目", None).unwrap();
+        t.plan(&a, "一つ目", None, None).unwrap();
+        t.plan(&a, "二つ目", None, None).unwrap();
         assert!(t.done(&a).is_err(), "予定があるのに完了と決めない");
         assert_eq!(t.get(&a).unwrap().blockers().len(), 2);
         let u1 = "https://github.com/o/r/pull/1";
@@ -1523,16 +1534,16 @@ mod tests {
         let b = t.mint_id().unwrap();
         t.create(&b, created("2")).unwrap();
         t.done(&b).unwrap();
-        assert!(t.plan(&b, "やっぱり", None).is_err());
+        assert!(t.plan(&b, "やっぱり", None, None).is_err());
         assert!(t.get(&b).unwrap().blockers().is_empty());
         // まだ作っていない予定は取りやめられる
         let c = t.mint_id().unwrap();
         t.create(&c, created("3")).unwrap();
-        t.plan(&c, "やめる", None).unwrap();
+        t.plan(&c, "やめる", None, None).unwrap();
         t.drop_plan(&c, 1).unwrap();
         assert!(t.get(&c).unwrap().blockers().is_empty());
         t.close(&c, "片付けた").unwrap();
-        assert!(t.plan(&c, "終わったあと", None).is_err());
+        assert!(t.plan(&c, "終わったあと", None, None).is_err());
 
         // 読み直しても同じ姿になる
         let again = Tasks::load(&d).unwrap();

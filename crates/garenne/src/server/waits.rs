@@ -128,7 +128,9 @@ fn told_file(core: &Core) -> PathBuf {
 async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
     let tasks = open_tasks(core).await?;
     let was = told.clone();
-    told.retain(|u, _| tasks.iter().any(|t| t.prs.iter().any(|p| p.url.as_ref() == Some(u))));
+    told.retain(|u, _| {
+        tasks.iter().any(|t| t.prs.iter().any(|p| p.url.as_deref() == Some(u.trim_start_matches(STACK))))
+    });
     for t in &tasks {
         for p in &t.prs {
             let Some(url) = &p.url else { continue };
@@ -173,12 +175,85 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
         }
     }
     if *told != was {
-        let (file, text) = (told_file(core), serde_json::to_vec(told)?);
-        tokio::task::spawn_blocking(move || {
-            let tmp = file.with_extension("tmp");
-            std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &file))
-        })
-        .await??;
+        save_told(core, told).await?;
+    }
+    Ok(())
+}
+
+async fn save_told(core: &Core, told: &HashMap<String, String>) -> Result<()> {
+    let (file, text) = (told_file(core), serde_json::to_vec(told)?);
+    tokio::task::spawn_blocking(move || {
+        let tmp = file.with_extension("tmp");
+        std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &file))
+    })
+    .await??;
+    Ok(())
+}
+
+/// 積んだ PR に既定ブランチを取り込んだことを、`told` に覚えるときの頭
+const STACK: &str = "stack:";
+
+/// 下の PR がマージされた、積んだ PR(`task pr plan --on`)に、既定ブランチを取り込んで push し、リードに知らせる。PR ごとに1度だけ。
+/// ぶつかるときなどは、何も変えずに知らせる
+async fn take_in_lower(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
+    for t in open_tasks(core).await? {
+        for p in t.prs.iter().filter(|p| p.state == PrState::Open) {
+            let lower = p.on.and_then(|m| t.prs.iter().find(|q| q.n == m));
+            let Some(lower) = lower.filter(|q| q.state == PrState::Merged) else { continue };
+            let (Some(url), key) = (&p.url, p.url.as_ref().map(|u| format!("{STACK}{u}")).unwrap_or_default()) else {
+                continue;
+            };
+            let Some(Ok((head, _))) = ends.get(url) else { continue };
+            // 取り込んだことを伝える相手がいなければ、いるようになってから取り込む
+            let Some(lead) = contact_lead(core, &t).await.filter(|_| !told.contains_key(&key)) else { continue };
+            let (dir, h, u) = (PathBuf::from(&t.worktree), head.clone(), url.clone());
+            // ワークフローが見ている PR は、head が動くと段がやり直しになるので、任せる
+            let flowing = t.flow.as_ref().is_some_and(|f| f.active() && f.pr.as_ref() == Some(url));
+            let took = tokio::task::spawn_blocking(move || {
+                use crate::worktree::TookIn;
+                if flowing {
+                    return Ok(TookIn::Left("ワークフローが進めている".into()));
+                }
+                let at = crate::github::origin(&dir)?;
+                crate::github::number(&at, &u)?;
+                // 人に聞かずに push してよいのは、自分のリポジトリだけ
+                if !crate::github::login(&dir, &at)?.eq_ignore_ascii_case(&at.owner) {
+                    return Ok(TookIn::Left(format!("{at} の持ち主が、gh のログインと違う")));
+                }
+                crate::worktree::take_in(&dir, &h)
+            })
+            .await?;
+            let took = match took {
+                Ok(t) => t,
+                // GitHub に届かない、など。次の回にやり直す
+                Err(e) => {
+                    eprintln!("garenne: タスク {} の PR {} に、既定ブランチを取り込めない: {e:#}", t.id, p.n);
+                    continue;
+                }
+            };
+            let (mark, end) = match took {
+                crate::worktree::TookIn::Already => ("already".to_string(), None),
+                crate::worktree::TookIn::Done { commit, branch } => {
+                    let end = format!(
+                        "既定ブランチを取り込んで push した(ブランチ {branch}、新しい head は {commit})。CI は始まっている。手元のブランチは\
+                         動かしていないので、`git pull --ff-only` で合わせてから、手元の検査とレビューを流す"
+                    );
+                    (commit, Some(end))
+                }
+                crate::worktree::TookIn::Left(why) => {
+                    ("left".to_string(), Some(format!("本体は既定ブランチを取り込まなかった:{why}。自分で取り込む")))
+                }
+            };
+            told.insert(key, mark);
+            save_told(core, told).await?;
+            if let Some(end) = end {
+                let body = format!(
+                    "下の PR {}「{}」がマージされたので、積んだ PR {}「{}」({url})を見た。{end}。",
+                    lower.n, lower.title, p.n, p.title
+                );
+                super::deliver::tell(core, &t, &lead, crate::proto::Kind::Info, body).await;
+            }
+        }
     }
     Ok(())
 }
@@ -194,6 +269,9 @@ async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
         }
         if let Err(e) = tell_ends(&core, &ends, &mut told).await {
             eprintln!("garenne: CI が終わったことを、リードに知らせられない: {e:#}");
+        }
+        if let Err(e) = take_in_lower(&core, &ends, &mut told).await {
+            eprintln!("garenne: 積んだ PR を見られない: {e:#}");
         }
         tokio::time::sleep(every).await;
     }

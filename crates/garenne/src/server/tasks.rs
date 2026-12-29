@@ -360,9 +360,9 @@ async fn task_act_as(
     let flow = act.is_flow();
     let rec = match act {
         act if flow => flow_act(core, &t, act, &from, who).await,
-        TaskAct::Plan { title, ticket } => {
+        TaskAct::Plan { title, ticket, on } => {
             let title = check_title(&title, "PR の題")?;
-            with_tasks(core, move |t| t.plan(&id2, &title, ticket)).await
+            with_tasks(core, move |t| t.plan(&id2, &title, ticket, on)).await
         }
         TaskAct::WritePr { n, title, body } => {
             let title = title.map(|t| check_title(&t, "PR の題")).transpose()?;

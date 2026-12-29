@@ -1731,6 +1731,71 @@ fn a_waiting_lead_takes_one_more_ticket() {
     ok(&run(&slot, &["ticket", "take", &second, "--why", "x"]));
 }
 
+/// 積んだ PR には、下の PR がマージされたら、本体が既定ブランチを取り込んで push する。手元には触らず、ぶつかれば何も変えない
+#[test]
+fn a_stacked_pr_takes_in_the_default_branch_when_its_lower_is_merged() {
+    for clash in [false, true] {
+        let l = Launcher::with_env(&[("GARENNE_WAITS_POLL_MS", "100")]);
+        let (id, lead, slot) = task_in(&l, PR_STEPS, &[("GARENNE_FAKE_IDLE", "1")]);
+        let dir = fake_github(&l, &slot);
+        let run = |args: &[&str]| ok(&l.cli_at(&slot, Some(&lead), args, &[]));
+        let branch = git_in(&slot, &["branch", "--show-current"]);
+        // 既定ブランチは、下の PR と、ほかの変更が入って進んでいる
+        commit(&slot, "low.txt");
+        git_in(&slot, &["checkout", "--quiet", "--detach"]);
+        commit(&slot, if clash { "up.txt" } else { "other.txt" });
+        git_in(&slot, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+        let main = git_in(&slot, &["rev-parse", "HEAD"]);
+        git_in(&slot, &["checkout", "--quiet", &branch]);
+        std::fs::write(slot.join("up.txt"), "積んだ").unwrap();
+        git_in(&slot, &["add", "up.txt"]);
+        git_in(&slot, &["commit", "--quiet", "-m", "up"]);
+        git_in(&slot, &["push", "--quiet", "origin", "HEAD"]);
+        let head = git_in(&slot, &["rev-parse", "HEAD"]);
+
+        // 結び付けるあいだだけ、origin が GitHub に見えるようにする
+        let key = format!("url.{}", dir.join("origin.git").display());
+        git_in(&slot, &["config", "--remove-section", &key]);
+        run(&["task", "pr", "plan", "下"]);
+        std::fs::write(dir.join("no"), "6").unwrap();
+        std::fs::write(dir.join("state"), "MERGED").unwrap();
+        run(&["task", "pr", "link", "1", "6"]);
+        let bad = l.cli_at(&slot, Some(&lead), &["task", "pr", "plan", "上", "--on", "9"], &[]);
+        assert!(!bad.status.success(), "{bad:?}");
+        run(&["task", "pr", "plan", "上", "--on", "1"]);
+        std::fs::write(dir.join("no"), "7").unwrap();
+        std::fs::write(dir.join("state"), "OPEN").unwrap();
+        run(&["task", "pr", "link", "2", "7"]);
+        git_in(&slot, &["config", &format!("{key}.insteadOf"), "https://github.com/me/proj"]);
+
+        let told = || {
+            let got = ok(&l.cli(&["inbox", "--peek", "--json", "--session", &lead]));
+            let got: serde_json::Value = serde_json::from_str(&got).unwrap();
+            let all = got.as_array().unwrap().iter().map(|n| n["body"].as_str().unwrap().to_string());
+            all.filter(|b| b.contains("積んだ PR 2")).collect::<Vec<_>>()
+        };
+        let until = Instant::now() + Duration::from_secs(30);
+        while told().is_empty() {
+            assert!(Instant::now() < until, "知らせが来ない\n{}", l.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(told().len(), 1, "{id}: {:?}", told());
+        let tip = git_in(&dir.join("origin.git"), &["rev-parse", &format!("refs/heads/{branch}")]);
+        // 手元のブランチとファイルは、どちらでも動かない
+        assert_eq!(git_in(&slot, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git_in(&slot, &["status", "--porcelain"]), "");
+        if clash {
+            assert!(told()[0].contains("ぶつかる(up.txt)"), "{:?}", told());
+            assert_eq!(tip, head);
+        } else {
+            assert!(told()[0].contains(&tip) && tip != head, "{:?}", told());
+            let parents = git_in(&dir.join("origin.git"), &["log", "-1", "--format=%P", &tip]);
+            assert_eq!(parents, format!("{head} {main}"));
+        }
+    }
+}
+
 /// PR を作っているあいだに、同じチケットの予定が足されても、題と本文を使った予定に結び付ける
 #[test]
 fn a_pr_is_linked_to_the_plan_it_was_made_from() {
