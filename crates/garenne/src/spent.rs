@@ -32,7 +32,8 @@ fn program(cmd: &str) -> String {
     while rest.starts_with('#') {
         rest = rest.split_once('\n').map_or("", |(_, r)| r).trim_start();
     }
-    let ends = |c: char| c.is_whitespace() || ";|&".contains(c);
+    // 全角の空白などは、シェルでは区切りでない
+    let ends = |c: char| " \t\n;|&".contains(c);
     let plain = |w: &str, more: &[u8]| w.bytes().all(|b| b.is_ascii_alphanumeric() || more.contains(&b));
     loop {
         let (word, next) = rest.split_at(rest.find(ends).unwrap_or(rest.len()));
@@ -223,6 +224,7 @@ mod tests {
             ("AUTH=\"$(printf \"Bearer himitsu %s\" x)\" curl x", OTHER),
             ("PASS=\"a\\\" himitsu b\" cmd", OTHER),
             ("PASS=my\\ himitsu cmd", OTHER),
+            ("PASS=abc\u{3000}himitsu cmd", OTHER),
             ("TOKEN+=abc/himitsu cmd", OTHER),
             ("TOKEN[0]=abc/himitsu cmd", OTHER),
             (">/tmp/himitsu cargo build", OTHER),
