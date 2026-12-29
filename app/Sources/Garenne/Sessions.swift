@@ -351,12 +351,24 @@ final class SessionsModel: ObservableObject {
         }
     }
 
+    /// 送った答えの結果。書きかけは、質問が無くなると片付くので、終えるときに見るものは別に覚える
+    private(set) var answering: Set<String> = []
+    private(set) var unanswered: [String: String] = [:]
+    /// 答えが通っていないので、終わるのを一度やめたもの
+    var quitStopped: Set<String> = []
+
+    /// 送る前に、送れないと分かった
+    func noteUnanswered(_ id: String, _ why: String) { unanswered[id] = why }
+
     /// 聞かれたことに、書きかけのとおり答える。答えたものは、次に届く一覧から消える。`failed` は、通らなかったときに呼ぶ
     func answer(_ ask: Ask, failed report: ((String) -> Void)? = nil) {
         guard var d = drafts[ask.id], !d.sending, let c = ask.choices.first(where: { $0.key == d.choice }) else { return }
         d.sending = true
         d.error = nil
         drafts[ask.id] = d
+        answering.insert(ask.id)
+        unanswered[ask.id] = nil
+        quitStopped.remove(ask.id)
         let note = d.note.trimmingCharacters(in: .whitespaces)
         let op = ScreenRequestAnswer(ask: ask.id, choice: c.key, note: c.key == AskDraft.other || note.isEmpty ? nil : note,
                                      text: c.text == nil ? nil : d.said(c))
@@ -364,6 +376,8 @@ final class SessionsModel: ObservableObject {
             var failed: String?
             // GitHub や origin に聞き直してから答えるものがあるので、期限は長めにする
             do { try await screen.ask(.answer(op), timeout: 120) } catch { failed = error.localizedDescription }
+            answering.remove(ask.id)
+            unanswered[ask.id] = failed
             // 答えが通ったものは、一覧から消えるまで、もう押せないままにする
             if let failed {
                 drafts[ask.id]?.sending = false

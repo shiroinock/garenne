@@ -99,7 +99,8 @@ final class AnswerState: ObservableObject {
             ViewerLog.write("open", to: "answer.jsonl", ["asks": mine.count, "chosen": id != nil])
             pick(id.flatMap(has) ?? order.first)
         } else if let id = id.flatMap(has) {
-            pick(id)
+            // 答えたばかりのものを開き直したら、まだ送っていない答えを取り消す(前の答えが先に届かないように)
+            if id == pending?.ask.id { undo() } else { pick(id) }
         }
     }
 
@@ -225,11 +226,13 @@ final class AnswerState: ObservableObject {
             model.drafts[p.ask.id] = p.draft
             // 窓の下に出すわけは、つなぎ直すたびに替わるので、質問のほうに残す
             model.drafts[p.ask.id]?.error = AnswerText.unsent
+            model.noteUnanswered(p.ask.id, AnswerText.unsent)
             ViewerLog.write("unsent", to: "answer.jsonl", ["why": "offline"])
             return
         }
         guard model.asks.contains(where: { $0.id == p.ask.id }) else {
             model.error = AnswerText.late(p.label)
+            model.noteUnanswered(p.ask.id, AnswerText.late(p.label))
             ViewerLog.write("unsent", to: "answer.jsonl", ["why": "gone"])
             return
         }
@@ -483,6 +486,8 @@ private struct AnswerQuestion: View {
                     .scrollBounceBehavior(.basedOnSize)
                     // 別の質問に移ったら、上から見せる
                     .id(a.id)
+                } else if !model.linked {
+                    ContentUnavailableView(AnswerText.offline, systemImage: "bolt.horizontal.circle")
                 } else if let id = state.picked, !model.waiting.contains(where: { $0.id == id }) {
                     // 承認などが済んだ。ターミナルはそのままにして、人が次へ進む
                     ContentUnavailableView {
@@ -492,8 +497,6 @@ private struct AnswerQuestion: View {
                     } actions: {
                         next
                     }
-                } else if !model.linked {
-                    ContentUnavailableView(AnswerText.offline, systemImage: "bolt.horizontal.circle")
                 } else if let s = model.waiting.first(where: { $0.id == state.picked }) {
                     ContentUnavailableView(model.fullName(of: s.id), systemImage: "terminal", description: Text(AnswerText.inPane))
                 } else {

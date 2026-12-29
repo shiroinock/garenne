@@ -168,6 +168,8 @@ final class Notifier: NSObject, ObservableObject {
             items[k] = nil
             return
         }
+        // 答えたばかりで、まだ届いていないもの。届けば消え、断られれば、そのあとで知らせる
+        if let id = i.ask, AnswerState.shared.pending?.ask.id == id || model.answering.contains(id) { return schedule(k) }
         // 手前にあれば、ツールバーの印で分かる(離れたときに見直す)
         guard !inFront, Self.isOn else {
             ViewerLog.write("silent", to: "notify.jsonl", ["key": k, "why": Self.isOn ? "front" : "off"])
