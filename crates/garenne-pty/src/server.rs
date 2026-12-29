@@ -362,7 +362,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
             let res = if res.ok { Response { generation: Some(generation(&state)), ..res } } else { res };
             reply(&mut wr, res).await
         }
-        Op::Attach { id, cols, rows } => {
+        Op::Attach { id, cols, rows, follow } => {
             // 探すのと数えるのを状態の鍵の中でする(kill の確かめと外すのとが、あいだに入らないように)
             let found = {
                 let st = state.lock().unwrap();
@@ -374,7 +374,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
             let Some(s) = found else {
                 return reply(&mut wr, Response::err(format!("セッションが無い: {id}"))).await;
             };
-            let res = attach(s, rd, wr, cols, rows).await;
+            let res = attach(s, rd, wr, (cols, rows), follow).await;
             // 最後のつなぎが切れたら、終わったセッションを片付ける
             prune(&state);
             res
@@ -813,11 +813,11 @@ async fn attach(
     s: Arc<Session>,
     rd: BufReader<tokio::net::unix::OwnedReadHalf>,
     mut wr: tokio::net::unix::OwnedWriteHalf,
-    cols: u16,
-    rows: u16,
+    size: (u16, u16),
+    follow: bool,
 ) -> Result<()> {
     // attached は呼ぶ側が数えてある。ここでは、終わるときに減らす
-    let me = viewers_change(&s, |me, v| v.state().1 == Some(*me), |v| v.join((cols, rows)));
+    let me = viewers_change(&s, |me, v| v.state().1 == Some(*me), |v| v.join(size, follow));
     let res = attach_counted(&s, rd, &mut wr, me).await;
     viewers_change(&s, |_, _| false, |v| v.leave(me));
     *s.attached.lock().unwrap() -= 1;
@@ -839,11 +839,14 @@ async fn attach_counted(
     // 最新の状態も渡す(状態は hook がソケットで送るので、流し直しには出てこない)
     let status = s.status.lock().unwrap().clone();
     // 続けて流すもの(書き出したものか、最近の出力)の大きさ
-    let size = {
-        let v = s.viewers.lock().unwrap();
-        let out = s.out.lock().unwrap();
-        v.size_at(restored.as_ref().map_or(out.start, |r| r.dump.at))
-    };
+    let size = restored.as_ref().map_or_else(
+        |_| {
+            let v = s.viewers.lock().unwrap();
+            let start = s.out.lock().unwrap().start;
+            v.size_at(start)
+        },
+        |r| Some(r.dump.size),
+    );
     let ok = Response { id: Some(s.id.clone()), status, restored: restored.is_ok(), size, ..Response::ok() };
     reply(wr, ok).await?;
     pump(s, rd, wr, &mut changed, restored.ok(), me).await
@@ -862,9 +865,12 @@ async fn pump(
         redraw(s);
     }
     // 呼び手からの枠を読む。read_exact は select の中で取り消すと読みかけを失うので、別のタスクで読む
+    let (left, mut gone) = tokio::sync::oneshot::channel::<()>();
     let input = {
         let s = s.clone();
         tokio::spawn(async move {
+            // 落とすと、呼び手が切れたと伝わる
+            let mut left = Some(left);
             while let Ok(kind) = rd.read_u8().await {
                 let Ok(len) = rd.read_u32().await else { break };
                 if len > MAX_FRAME {
@@ -882,21 +888,16 @@ async fn pump(
                         // ここで抜けると、終了コードの枠を送る前に切れることがある)
                         let Some(tx) = tx else { continue };
                         // 書き込みのスレッドが先に止まっていても(子が終わって書けないなど)、抜けずに読み続ける
-                        // 子が読まずに待ち行列が満ちたまま、呼び手が切れたら、待つのをやめる(切れた画面が、端末の大きさを決め続けない
-                        // ように)。受け取ってあった入力は、空いたときに渡す
-                        let gone = tokio::select! {
-                            r = tx.reserve() => {
-                                if let Ok(p) = r {
-                                    p.send(payload);
-                                    continue;
-                                }
-                                false
+                        // 子が読まずに待ち行列が満ちたまま、呼び手が切れることがある。切れた画面が端末の大きさを決め続けないように
+                        // すぐに伝え、受け取ってある入力は、空くのを待って渡し続ける
+                        let send = tx.send(payload);
+                        tokio::pin!(send);
+                        tokio::select! {
+                            _ = &mut send => {}
+                            _ = hung_up(rd.get_ref()), if left.is_some() => {
+                                left = None;
+                                let _ = send.await;
                             }
-                            _ = hung_up(rd.get_ref()) => true,
-                        };
-                        if gone {
-                            tokio::spawn(async move { tx.send(payload).await });
-                            break;
                         }
                     }
                     proto::FRAME_RESIZE if payload.len() == 4 => {
@@ -905,13 +906,11 @@ async fn pump(
                         viewers_change(&s, |_, v| v.state().1 == Some(me), |v| v.resize(me, (cols, rows)));
                     }
                     proto::FRAME_OWN => viewers_change(&s, |_, v| v.state().1 == Some(me), |v| v.own(me)),
-                    proto::FRAME_FOLLOW => viewers_change(&s, |_, _| false, |v| v.follow(me)),
                     _ => {}
                 }
             }
         })
     };
-    tokio::pin!(input);
 
     // 端末の状態を書き出したものを送り、その続きの出力から始める。無ければ、最近の出力の頭から(流し直し)
     let mut off = restored.as_ref().map_or_else(|| s.out.lock().unwrap().start, |r| r.dump.at);
@@ -919,10 +918,9 @@ async fn pump(
         let frame = proto::encode_frame(proto::OUT_DATA, part);
         let sent = tokio::select! {
             r = wr.write_all(&frame) => r.is_ok(),
-            _ = &mut input => false,
+            _ = &mut gone => false,
         };
         if !sent {
-            input.abort();
             return Ok(());
         }
     }
@@ -965,8 +963,8 @@ async fn pump(
             payload.push(Viewers::mine(&c, me) as u8);
             let frame = proto::encode_frame(proto::OUT_SIZE, &payload);
             tokio::select! {
-                r = wr.write_all(&frame) => if r.is_err() { break },
-                _ = &mut input => break,
+                r = wr.write_all(&frame) => if r.is_err() { return Ok(()) },
+                _ = &mut gone => return Ok(()),
             }
         }
         if !chunk.is_empty() {
@@ -974,8 +972,8 @@ async fn pump(
             // 呼び手が切れたら(入力のタスクが終わったら)、送り途中でも抜ける
             let frame = proto::encode_frame(proto::OUT_DATA, &chunk);
             tokio::select! {
-                r = wr.write_all(&frame) => if r.is_err() { break },
-                _ = &mut input => break,
+                r = wr.write_all(&frame) => if r.is_err() { return Ok(()) },
+                _ = &mut gone => return Ok(()),
             }
             if !closed {
                 continue;
@@ -992,9 +990,10 @@ async fn pump(
         tokio::select! {
             r = changed.changed() => if r.is_err() { break },
             // 呼び手が切った(入力のタスクが終わるのは、ソケットが閉じたときだけ)
-            _ = &mut input => break,
+            _ = &mut gone => return Ok(()),
         }
     }
+    // 終わりまで送った。呼び手がまだ切っていなくても、ソケットを閉じる(切れたときは止めずに、残りの入力を渡させる)
     input.abort();
     Ok(())
 }
@@ -1016,9 +1015,13 @@ fn viewers_change<T>(s: &Session, touched: impl FnOnce(&T, &Viewers) -> bool, f:
     let (was, owner) = (v.size(), v.state().1);
     let out = f(&mut v);
     let (now, size) = (v.state(), v.size());
-    let at = s.out.lock().unwrap().end();
-    v.note(at);
-    if let Some((cols, rows)) = size.filter(|_| was != size || touched(&out, &v)) {
+    // 終わったセッションの大きさは、もう替わらない(残っている画面は、終わったときの大きさのもの)
+    let alive = s.alive();
+    if alive {
+        let at = s.out.lock().unwrap().end();
+        v.note(at);
+    }
+    if let Some((cols, rows)) = size.filter(|_| alive).filter(|_| was != size || touched(&out, &v)) {
         resize(s, cols, rows);
     }
     drop(v);

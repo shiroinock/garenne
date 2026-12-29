@@ -28,6 +28,8 @@ pub(crate) struct Dump {
     pub bytes: Arc<Vec<u8>>,
     pub rows: u32,
     pub at: u64,
+    /// 書き出したときの、端末の大きさ
+    pub size: (u16, u16),
 }
 
 /// つなぐ相手に送るもの
@@ -77,6 +79,8 @@ pub(crate) struct Feed {
     fed: u64,
     /// 今の大きさ
     size: (u16, u16),
+    /// garenne-vt に伝え終えた大きさ
+    drawn: (u16, u16),
     /// まだ流していない、大きさの変化(出力のどの位置で変わったか)
     resizes: VecDeque<(u64, u16, u16)>,
     /// 書き出しの頼み(この位置まで流してから答える)
@@ -98,6 +102,7 @@ impl Feed {
             off: (!on).then_some("off"),
             fed: 0,
             size: (cols, rows),
+            drawn: (cols, rows),
             resizes: VecDeque::from([(0, cols, rows)]),
             asks: VecDeque::new(),
             last: None,
@@ -314,6 +319,7 @@ fn next(s: &Session) -> Step {
         }
         if out.feed.resizes.front().is_some_and(|r| r.0 <= fed) {
             let (_, c, r) = out.feed.resizes.pop_front().unwrap();
+            out.feed.drawn = (c, r);
             return Step::Resize(c, r);
         }
         if out.feed.asks.front().is_some_and(|a| a.0 <= fed) {
@@ -341,8 +347,8 @@ fn dump(s: &Session, to: &mut impl Write, from: &mut impl Read) -> Result<Option
     let mut bytes = vec![0; word(0) as usize];
     from.read_exact(&mut bytes)?;
     // 流すのはこのスレッドだけなので、頼んだときの位置のまま
-    let at = s.out.lock().unwrap().feed.fed;
-    Ok(Some(Dump { bytes: Arc::new(bytes), rows: word(4), at }))
+    let out = s.out.lock().unwrap();
+    Ok(Some(Dump { bytes: Arc::new(bytes), rows: word(4), at: out.feed.fed, size: out.feed.drawn }))
 }
 
 /// つないだときの記録

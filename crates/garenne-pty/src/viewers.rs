@@ -54,10 +54,10 @@ impl Viewers {
     }
 
     /// つないだ。人が開いたので、持ち主になる
-    pub fn join(&mut self, size: Size) -> u64 {
+    pub fn join(&mut self, size: Size, follows: bool) -> u64 {
         self.next += 1;
         let id = self.next;
-        self.all.insert(id, Viewer { size, touched: 0, follows: false, wants: false });
+        self.all.insert(id, Viewer { size, touched: 0, follows, wants: false });
         self.own(id);
         id
     }
@@ -85,19 +85,13 @@ impl Viewers {
         }
     }
 
-    pub fn follow(&mut self, id: u64) {
-        if let Some(v) = self.all.get_mut(&id) {
-            v.follows = true;
-        }
-    }
-
     /// その画面の大きさが変わった
     pub fn resize(&mut self, id: u64, size: Size) {
         let Some(v) = self.all.get_mut(&id).filter(|_| known(size)) else { return };
         // 前からある画面は、つないだ直後に同じ大きさを送り直すので、変わったときだけ、触ったとみなす
         let moved = v.size != size;
         v.size = size;
-        if v.wants || (moved && !v.follows) {
+        if v.wants || (moved && !v.follows) || self.owner.is_none() {
             self.own(id);
         }
     }
@@ -160,10 +154,8 @@ mod tests {
     #[test]
     fn the_last_touched_screen_owns_the_size() {
         let mut v = Viewers::default();
-        let mac = v.join((200, 50));
-        v.follow(mac);
-        let phone = v.join((60, 30));
-        v.follow(phone);
+        let mac = v.join((200, 50), true);
+        let phone = v.join((60, 30), true);
         assert_eq!(v.size(), Some((60, 30)));
         assert_eq!(told(&mut v, mac), Some(((60, 30), false)));
 
@@ -178,7 +170,7 @@ mod tests {
     #[test]
     fn the_owner_leaving_hands_over_to_the_last_touched() {
         let mut v = Viewers::default();
-        let (a, b, c) = (v.join((10, 10)), v.join((20, 20)), v.join((30, 30)));
+        let (a, b, c) = (v.join((10, 10), true), v.join((20, 20), true), v.join((30, 30), true));
         v.own(a);
         v.own(c);
         v.leave(c);
@@ -193,9 +185,8 @@ mod tests {
     #[test]
     fn a_screen_that_cannot_claim_owns_by_resizing() {
         let mut v = Viewers::default();
-        let old = v.join((80, 24));
-        let new = v.join((60, 30));
-        v.follow(new);
+        let old = v.join((80, 24), false);
+        let new = v.join((60, 30), true);
         v.resize(old, (100, 30));
         assert_eq!(v.size(), Some((100, 30)));
         assert_eq!(told(&mut v, old), None);
@@ -205,10 +196,8 @@ mod tests {
     #[test]
     fn a_screen_without_a_size_owns_once_it_has_one() {
         let mut v = Viewers::default();
-        let a = v.join((80, 24));
-        v.follow(a);
-        let b = v.join((0, 0));
-        v.follow(b);
+        let a = v.join((80, 24), true);
+        let b = v.join((0, 0), true);
         assert_eq!(told(&mut v, a), Some(((80, 24), true)));
         assert_eq!(told(&mut v, b), Some(((80, 24), false)));
         v.resize(b, (60, 30));
@@ -218,8 +207,8 @@ mod tests {
     #[test]
     fn sending_the_same_size_again_does_not_take_over() {
         let mut v = Viewers::default();
-        let old = v.join((80, 24));
-        v.join((120, 40));
+        let old = v.join((80, 24), false);
+        v.join((120, 40), true);
         v.resize(old, (80, 24));
         assert_eq!(v.size(), Some((120, 40)));
     }
@@ -228,10 +217,9 @@ mod tests {
     #[test]
     fn a_lagging_screen_hears_every_change_in_place() {
         let mut v = Viewers::default();
-        let phone = v.join((60, 30));
-        v.follow(phone);
+        let phone = v.join((60, 30), true);
         v.note(0);
-        let mac = v.join((200, 50));
+        let mac = v.join((200, 50), true);
         v.note(100);
         v.resize(mac, (180, 40));
         v.note(250);
@@ -253,11 +241,21 @@ mod tests {
     #[test]
     fn a_later_touch_beats_a_screen_still_waiting_for_its_size() {
         let mut v = Viewers::default();
-        let mac = v.join((200, 50));
-        let phone = v.join((0, 0));
-        v.follow(phone);
+        let mac = v.join((200, 50), true);
+        let phone = v.join((0, 0), true);
         v.own(mac);
         v.resize(phone, (60, 30));
         assert_eq!(v.size(), Some((200, 50)));
+    }
+
+    #[test]
+    fn a_screen_left_alone_owns_once_it_has_a_size() {
+        let mut v = Viewers::default();
+        let mac = v.join((200, 50), true);
+        let phone = v.join((0, 0), true);
+        v.own(mac);
+        v.leave(mac);
+        v.resize(phone, (60, 30));
+        assert_eq!(v.size(), Some((60, 30)));
     }
 }
