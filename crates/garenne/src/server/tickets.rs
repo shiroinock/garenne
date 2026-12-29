@@ -98,6 +98,16 @@ pub(super) async fn ticket_op(
     };
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
     let _one = core.giving.lock().await;
+    ticket_change(core, act, from, screen).await
+}
+
+/// チケットを変える(`giving` の鍵を持って呼ぶ)
+pub(super) async fn ticket_change(
+    core: &Arc<Core>,
+    act: TicketAct,
+    from: Option<String>,
+    screen: bool,
+) -> Result<Response> {
     // 役は、待ったあとに見る(待つあいだに、窓口から外れたかもしれないので)
     let who = caller(core, &from).await?;
     let cause = match act {

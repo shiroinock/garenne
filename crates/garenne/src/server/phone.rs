@@ -482,17 +482,17 @@ async fn pick_from_phone(
         Ok(r) => r,
         Err(r) => return *r,
     };
-    // ほかのチケットを渡しているあいだは待つ。待つあいだに取り消されたか、切られたものは通さないよう、待ってから確かめる
-    drop(core.giving.lock().await);
-    if let Err(r) = registered(core, token, node).await {
-        return *r;
-    }
-    let core = core.clone();
+    let (core, token, node) = (core.clone(), token.to_string(), node.clone());
     let done = tokio::spawn(async move {
         let _busy = busy;
+        let _one = core.giving.lock().await;
+        // 鍵を待つあいだに、取り消されたか、切られたかもしれない
+        if let Err(r) = registered(&core, &token, &node).await {
+            return Ok(Some(*r));
+        }
         let seen = Some(crate::ticket::State::Candidate);
         let act = crate::ticket::TicketAct::Pick { id: ticket.clone(), said: None, seen };
-        let r = ticket_op(&core, act, None, true).await?;
+        let r = ticket_change(&core, act, None, true).await?;
         if !r.ok {
             bail!("{}", r.error.unwrap_or_default());
         }
@@ -500,10 +500,11 @@ async fn pick_from_phone(
         if let Err(e) = with_phone(&core, move |p| p.picked(&id, &ticket)).await {
             eprintln!("garenne: {} から着手の印を付けたことを書けない: {e:#}", device.name);
         }
-        Ok(())
+        Ok(None)
     });
     match done.await {
-        Ok(Ok(())) => json(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(Ok(Some(refused))) => refused,
+        Ok(Ok(None)) => json(StatusCode::OK, &serde_json::json!({ "ok": true })),
         Ok(Err(e)) => refuse(StatusCode::CONFLICT, &format!("{e:#}")),
         Err(e) => failed(&e.into()),
     }

@@ -272,8 +272,11 @@ impl Phone {
         Ok(token)
     }
 
-    /// トークンの端末。登録した端末 `node` からのものでなければ無し
+    /// トークンの端末。口が切れているか、登録した端末 `node` からのものでなければ無し
     pub fn device(&mut self, token: &str, node: &str) -> Option<Device> {
+        if !self.on {
+            return None;
+        }
         let h = hash(token);
         let d = self.devices.iter().map(|(_, d)| d).find(|d| d.hash == h && d.node == node)?.clone();
         self.seen.insert(d.id.clone(), now_ms());

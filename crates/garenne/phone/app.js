@@ -476,7 +476,9 @@ async function pick(id) {
     await ask('/api/pick', { ticket: id }, 120)
     picking.delete(id)
     // 次に取り直すまで、もう一度押せないように
-    boardState.tickets.find((t) => t.id === id).state = 'todo'
+    const t = boardState.tickets.find((t) => t.id === id)
+    // 返事を待つあいだに、もう先へ進んで見えていれば、戻さない
+    if (t?.state === 'candidate') t.state = 'todo'
   } catch (e) {
     picking.set(id, e.status ? e.message : 'Mac につながらなかった。看板が新しくなってもまだ候補なら、もう一度押す')
   }
