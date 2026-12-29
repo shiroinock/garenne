@@ -226,7 +226,8 @@ fn with_pr_hint(e: anyhow::Error, t: &Ticket) -> anyhow::Error {
         return e;
     }
     anyhow::anyhow!(
-        "{e:#}。もう片付いているなら、窓口とリードは、マージ済みの PR を根拠に済みにできる(`garenne ticket done {} --by-pr <PR の URL>`)",
+        "{e:#}。もう片付いているなら、窓口とリードは、マージ済みの PR を根拠に済みにできる(`garenne ticket done {} --by-pr <PR の URL>`。\
+         任せる範囲の表で、済みにする前に人に聞くことにしてあれば、人に頼む)",
         t.id
     )
 }
