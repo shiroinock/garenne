@@ -148,7 +148,17 @@ extension SelfTest {
             check("picked", todo().prefix(3) == [before[0], c.id, before[1]] && BoardState.shared.errors.isEmpty)
         }
         check("not-doing", !st.drop(first(.doing)?.id ?? "", on: before[0]))
+        // 続けて選んでも、どちらも置いたところに入る
+        let both = items().filter { $0.lane == .candidate }.prefix(2).map(\.id)
+        for id in both { st.drop(id, on: before[0]) }
+        await rest(2)
+        check("picked-twice", Set(todo().prefix(2)) == Set(both) && BoardState.shared.errors.isEmpty)
+        // サイドバーで書きかけていても、頼むまで書く窓は出ない
         BoardState.shared.adding = true
+        await rest(0.5)
+        check("no-writing", !st.writing)
+        BoardState.shared.adding = false
+        st.writing = true
         await rest(0.8)
         BoardState.shared.draft.title = "看板から書いたもの"
         await rest(0.5)
@@ -156,7 +166,7 @@ extension SelfTest {
         SelfTest.shoot(NSApp.windows.first { $0.isVisible && !$0.styleMask.contains(.titled) && $0.contentView.map { $0.bounds.height > 100 } ?? false }, "\(shots)/11-write.png")
         BoardState.shared.add()
         await rest(1.5)
-        check("added", !BoardState.shared.adding && items().contains { $0.lane == .todo && $0.title == "看板から書いたもの" })
+        check("added", !st.writing && items().contains { $0.lane == .todo && $0.title == "看板から書いたもの" })
         shot("12-ordered")
         st.close()
         await rest(0.5)

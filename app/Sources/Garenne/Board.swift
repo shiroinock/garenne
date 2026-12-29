@@ -77,6 +77,8 @@ final class BoardState: ObservableObject {
     private var loaded: BoardMark?
     private var loading = false
     private var later: Task<Void, Never>?
+    /// 本体の答えを待たずに、手元の一覧を先に変えた回数(そのあいだに読んだ古い一覧で、上書きしないように)
+    private var edits = 0
 
     /// 本体から一覧が届いた。中身が変わっていれば読み直す。閉じているあいだも読んでおく(開いてから読むと、届いたものを組み立てるのが、
     /// 滑っている途中に重なる)。続けて変わるときは、少し待ってまとめる
@@ -103,16 +105,18 @@ final class BoardState: ObservableObject {
     }
 
     private func load() {
-        guard let ask, !loading, board == nil || loaded != mark || loadError != nil else { return }
+        // 並べ替えを送っているあいだは読まない(済んだら読む)
+        guard let ask, !loading, !busy.contains(Self.ordering), board == nil || loaded != mark || loadError != nil else { return }
         loading = true
-        let at = mark
+        let at = mark, was = edits
         Task {
             do {
                 let got = try await ask(.board, 10).board
                 // 滑っている途中に届いたら、着いてから入れ替える
                 await SidebarState.shared.rest()
-                (board, loaded, loadError) = (got, at, nil)
-                if adding { keepRepo() }
+                if edits == was { (board, loaded) = (got, at) } else { loaded = nil }
+                loadError = nil
+                if adding || KanbanState.shared.writing { keepRepo() }
                 if let c = cancelling, !(got?.tickets.contains { asks(c, $0) } ?? false) { cancelling = nil }
             } catch {
                 loadError = error.localizedDescription
@@ -153,7 +157,7 @@ final class BoardState: ObservableObject {
     var repo: String? { draft.repo ?? board?.repos.first }
 
     /// はじめに見せたリポジトリを、書いているあいだに替えない(一覧は最近使った順なので、ほかで使われると先頭が替わる)
-    private func keepRepo() { if draft.repo == nil { draft.repo = board?.repos.first } }
+    func keepRepo() { if draft.repo == nil { draft.repo = board?.repos.first } }
 
     /// `c` の様子で確かめているのが、いまの `t` のことか
     func asks(_ c: TicketView?, _ t: TicketView) -> Bool { c?.id == t.id && c?.state == t.state && c?.movedMs == t.movedMs }
@@ -167,13 +171,22 @@ final class BoardState: ObservableObject {
         send(.ticketAdd(ScreenRequestTicketAdd(body: body.isEmpty ? nil : body, priority: sent.priority, repo: repo, title: sent.title)), "add") { [self] in
             draft = TicketDraft(repo: sent.repo)
             adding = false
+            KanbanState.shared.writing = false
         }
     }
 
     func pick(_ t: TicketView) { send(.ticketPick(ScreenRequestTicketPick(seen: t.state, ticket: t.id)), t.id) }
 
-    /// 候補を選んで、できたら続ける
-    func pick(_ t: TicketView, then: @escaping @MainActor () -> Void) { send(.ticketPick(ScreenRequestTicketPick(seen: t.state, ticket: t.id)), t.id, then: then) }
+    /// 候補を選んで、できたら続ける。手元の一覧でも、先に未着手にしておく
+    func pick(_ t: TicketView, then: @escaping @MainActor () -> Void) {
+        send(.ticketPick(ScreenRequestTicketPick(seen: t.state, ticket: t.id)), t.id) { [self] in
+            if let i = board?.tickets.firstIndex(where: { $0.id == t.id }) {
+                board?.tickets[i].state = .todo
+                edits += 1
+            }
+            then()
+        }
+    }
 
     /// 並べ替えの断られた理由を出すところ
     static let ordering = "order"
@@ -186,6 +199,7 @@ final class BoardState: ObservableObject {
             let todo = ids.compactMap { id in b.tickets.first { $0.id == id && $0.state == .todo } }
             b.tickets = todo + b.tickets.filter { t in !todo.contains { $0.id == t.id } }
             board = b
+            edits += 1
         }
         if busy.contains(Self.ordering) { return nextOrder = ids }
         send(.ticketOrder(ScreenRequestTicketOrder(tickets: ids)), Self.ordering)
@@ -346,8 +360,8 @@ struct BoardPanel: View {
 /// 題と説明を書いて足す
 struct TicketForm: View {
     let repos: [String]
-    /// 欄だけの窓で出しているか(⌘⏎ を、いつも受ける)
-    var alone = false
+    /// 欄だけの窓で出しているときの、閉じ方(⌘⏎ を、いつも受ける)
+    var close: (() -> Void)?
     @ObservedObject private var side = SidebarState.shared
     @ObservedObject private var state = BoardState.shared
 
@@ -379,10 +393,10 @@ struct TicketForm: View {
                 }
                 .fixedSize()
                 Spacer(minLength: 0)
-                Button("やめる") { state.adding = false }
+                Button("やめる") { if let close { close() } else { state.adding = false } }
                 Button(state.busy.contains("add") ? "書いている…" : "足す") { state.add() }.buttonStyle(.borderedProminent)
                     // 窓のどこで押しても届くので、ペインで打っているときの ⌘⏎ は受けない
-                    .keyboardShortcut(side.typing || alone ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
+                    .keyboardShortcut(side.typing || close != nil ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
             }
             .disabled(sending)
             FailText(key: "add")

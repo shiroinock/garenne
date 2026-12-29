@@ -253,7 +253,7 @@ private struct KanbanEntryView: View {
             case .request:
                 title(item.title)
                 if let t = item.ticket {
-                    if t.state == .candidate { Button(KanbanText.pick) { KanbanState.shared.drop(t.id, on: nil) }.buttonStyle(.borderedProminent).help(KanbanText.pickHelp) }
+                    if t.state == .candidate { Button(KanbanText.pick) { BoardState.shared.pick(t) }.buttonStyle(.borderedProminent).help(KanbanText.pickHelp) }
                     FailText(key: t.id)
                     facts(t)
                 }

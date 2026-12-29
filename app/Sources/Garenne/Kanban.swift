@@ -202,6 +202,8 @@ final class KanbanState: ObservableObject {
     @Published var entry: String?
     /// 畳んだ列の全部を出しているか
     @Published var unfolded = false
+    /// TODO を書き足す窓を出しているか(サイドバーの書く欄とは別。書きかけの中身は同じ)
+    @Published var writing = false { didSet { if writing { BoardState.shared.keepRepo() } } }
     /// 詳細の流れの並び(↑↓ で動く先。描くたびに決まる)
     var entries: [String] = []
     /// いま選ばれて見えているもの
@@ -230,7 +232,7 @@ final class KanbanState: ObservableObject {
 
     func close() {
         guard isOpen else { return }
-        isOpen = false
+        (isOpen, writing) = (false, false)
         TaskPageState.shared.watch(nil)
         ViewerLog.write("close", to: "kanban.jsonl", began: opened, [:])
         Workspace.shared.refocus()
@@ -258,15 +260,21 @@ final class KanbanState: ObservableObject {
     @discardableResult func drop(_ id: String, on target: String?) -> Bool {
         let b = BoardState.shared, all = b.board?.tickets ?? []
         guard id != target, let t = all.first(where: { $0.id == id }), t.state == .todo || t.state == .candidate else { return false }
-        var ids = all.filter { $0.state == .todo }.map(\.id)
-        // 下へ動かすときは、置いた先のものが上へずれる
-        let from = ids.firstIndex(of: id), to = target.flatMap { ids.firstIndex(of: $0) }
-        if target != nil, to == nil { return false }
+        if let target, !all.contains(where: { $0.id == target && $0.state == .todo }) { return false }
+        ViewerLog.write(t.state == .candidate ? "pick" : "order", to: "kanban.jsonl", [:])
+        // 選ぶのを待つあいだにも動かせるので、置く先は、選んでから見る
+        if t.state == .candidate { b.pick(t) { self.place(id, on: target, picked: true) } } else { place(id, on: target, picked: false) }
+        return true
+    }
+
+    private func place(_ id: String, on target: String?, picked: Bool) {
+        var ids = (BoardState.shared.board?.tickets ?? []).filter { $0.state == .todo }.map(\.id)
+        // 選んだばかりのものは、まだどこにも無いとみなす(TODO の中で下へ動かすときは、置いた先のものが上へずれる)
+        if picked { ids.removeAll { $0 == id } }
+        let to = target.flatMap { ids.firstIndex(of: $0) }
         ids.removeAll { $0 == id }
         ids.insert(id, at: min(to ?? ids.count, ids.count))
-        ViewerLog.write(from == nil ? "pick" : "order", to: "kanban.jsonl", [:])
-        if from == nil { b.pick(t) { b.order(ids) } } else { b.order(ids) }
-        return true
+        BoardState.shared.order(ids)
     }
 
     /// TODO の中で、`step` だけ動かす
@@ -393,9 +401,9 @@ private struct KanbanColumnView: View {
                 Text("\(items.count)").font(.headline).monospacedDigit().foregroundStyle(.secondary)
                 if column.lane == .todo {
                     Spacer(minLength: 0)
-                    Button(KanbanText.write, systemImage: "plus") { board.adding = true }.labelStyle(.iconOnly).help(KanbanText.write)
-                        .popover(isPresented: Binding(get: { board.adding && state.isOpen }, set: { board.adding = $0 }), arrowEdge: .bottom) {
-                            TicketForm(repos: board.board?.repos ?? [], alone: true).padding(10).frame(width: 460)
+                    Button(KanbanText.write, systemImage: "plus") { state.writing = true }.labelStyle(.iconOnly).help(KanbanText.write)
+                        .popover(isPresented: $state.writing, arrowEdge: .bottom) {
+                            TicketForm(repos: board.board?.repos ?? [], close: { state.writing = false }).padding(10).frame(width: 460)
                         }
                 }
             }
@@ -441,7 +449,7 @@ private struct KanbanColumnView: View {
                 .overlay { if over == t.id { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint, lineWidth: 2) } }
                 .contextMenu {
                     if t.state == .candidate {
-                        Button(KanbanText.pick) { state.drop(t.id, on: nil) }
+                        Button(KanbanText.pick) { board.pick(t) }
                     } else {
                         Button(KanbanText.first) { state.shift(t.id, -.max / 2) }
                         Button(KanbanText.up) { state.shift(t.id, -1) }
