@@ -9,6 +9,7 @@ import json
 import os
 import plistlib
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,8 @@ def mask(text, secrets):
         r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+",
         # Team ID の形
         r"\b(?=[A-Z0-9]*[0-9])(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10}\b",
+        # xcodebuild の、行き先の並び({ platform:…, name:… })
+        r"(?<=name:)[^,}\n]+",
         # 署名の名義
         r"(?<=Apple Development: )[^\"\n]+",
     ]:
@@ -100,14 +103,15 @@ def phones(got):
 
 def pick(found, name):
     """入れる相手。1台なら、それ。2台以上なら、名前か機種で1つに決まるときだけ"""
+    if name is not None:
+        # 見えていないものも含めて、1台に決まるかを見る(同じ機種の、違うほうに入れないように)
+        found = [d for d in found if name in (field(d, "state", "name"), field(d, "hardware", "marketingName"))]
+        if len(found) != 1:
+            die(f"--to に当たる iPhone が {len(found)} 台。端末の名前か機種を、1台に決まるように、そのまま書く")
     # 組にしてあるだけで、いまは見えていないものを外す
     near = [d for d in found if field(d, "connection", "tunnelState", "state") not in ("unavailable", "")]
     if not near:
         die("iPhone が見えない。人が、iPhone をケーブルでつなぎ、ロックを解いて「信頼」を押す")
-    if name is not None:
-        near = [d for d in near if name in (field(d, "state", "name"), field(d, "hardware", "marketingName"))]
-        if len(near) != 1:
-            die(f"--to に当たる iPhone が {len(near)} 台。端末の名前か機種を、そのまま書く")
     if len(near) > 1:
         kinds = "・".join(field(d, "hardware", "marketingName") or "機種が分からない" for d in near)
         die(f"iPhone が {len(near)} 台見える({kinds})。人に聞いて、--to <端末の名前か機種> で選ぶ")
@@ -140,15 +144,20 @@ def main():
     a = a.parse_args()
     secrets = list(settings().values())
     version = git("rev-parse", "--short=9", "HEAD") + ("(未コミットの変更あり)" if git("status", "--porcelain") else "")
+    # 止められても、一時のフォルダ(端末の一覧と、署名したアプリ)を片付けてから終わる
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, lambda *_: die("止められた"))
     with tempfile.TemporaryDirectory(prefix="garenne-ios-") as tmp:
         ctl, udid = Ctl(tmp), ""
+        # 組み立ての出力には、組にしてあるどの端末の名前も出うる。伏せるために、組み立てるだけのときも一覧は読む
+        got, _ = ctl("list", "devices")
+        if got is None:
+            die("端末の一覧を読めない(わけには端末の名前が入りうるので、出さない)。人が Xcode を1度開いて、やり直す")
+        for d in got.get("devices", []):
+            secrets += [field(d, "hardware", "udid"), d.get("identifier"), field(d, "state", "name")]
         if not a.build_only:
-            got, log = ctl("list", "devices")
-            if got is None:
-                die(f"端末の一覧を読めない:\n{why(log, secrets)}")
             phone = pick(phones(got), a.to)
             udid = field(phone, "hardware", "udid")
-            secrets += [udid, phone.get("identifier"), field(phone, "state", "name")]
             if not udid:
                 die("iPhone の番号を読めない。Xcode の版が替わったのかもしれない")
             if field(phone, "state", "developerModeStatus") not in ("", "enabled"):
