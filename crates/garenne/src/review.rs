@@ -126,16 +126,32 @@ pub(crate) struct Change {
     pub effects: Vec<Effect>,
 }
 
-/// worktree `dir` の commit `head` までに変えたファイルと、既定ブランチの先端の方針を引く。`start` は、ブランチを分けた元。
-/// 無ければ、既定ブランチと違うものの全部(PR に入るもの)を見る
-pub(crate) fn change(dir: &Path, head: &str, start: Option<&str>, user_policy: Option<&Path>) -> Result<Change> {
+/// どこからの変更を見るか
+#[derive(Debug, Clone, Copy)]
+pub enum Since<'a> {
+    /// 既定ブランチと違うものの全部(PR に入るもの)
+    Main,
+    /// ブランチを分けた元(既定ブランチに取り込まれていれば、既定ブランチから)
+    Start(&'a str),
+    /// 人かリードが指した、比べる元のブランチ
+    From(&'a str),
+}
+
+/// worktree `dir` の commit `head` までに変えたファイルと、既定ブランチの先端の方針を引く
+pub(crate) fn change(dir: &Path, head: &str, since: Since, user_policy: Option<&Path>) -> Result<Change> {
     let repo = Repo::find(dir)?;
     let (tip, policy) = crate::policy::load(&repo, user_policy, false)?;
-    let base = match start {
-        Some(start) => crate::worktree::fork_point(dir, head, &tip.commit, start),
-        None => crate::worktree::git(dir, &["merge-base", &tip.commit, head]),
+    let base = match since {
+        Since::Start(start) => crate::worktree::fork_point(dir, head, &tip.commit, start),
+        Since::Main => crate::worktree::git(dir, &["merge-base", &tip.commit, head]),
+        // 先頭が `-` のものを、git の指定と取り違えない
+        Since::From(b) => {
+            crate::worktree::git(dir, &["rev-parse", "--verify", "--end-of-options", &format!("{b}^{{commit}}")])
+                .and_then(|b| crate::worktree::git(dir, &["merge-base", &b, head]))
+        }
     };
-    let base = base.with_context(|| format!("{} と分かれたところが分からない", tip.branch))?;
+    let from = if let Since::From(b) = since { b } else { &tip.branch };
+    let base = base.with_context(|| format!("{from} と分かれたところが分からない"))?;
     let files = crate::worktree::changed_files(dir, &base, head)?;
     let effects = effects(&policy, &files)?;
     Ok(Change { repo, tip, base, files, effects })
@@ -144,7 +160,7 @@ pub(crate) fn change(dir: &Path, head: &str, start: Option<&str>, user_policy: O
 /// worktree `dir` の commit `head` までの、PR に入る変更の検査(方針の `checks`)を、重なりを除いて、方針に書いた順に集める
 pub fn checks(dir: &Path, head: &str, user_policy: Option<&Path>) -> Result<Vec<String>> {
     let mut all: Vec<String> = Vec::new();
-    for d in change(dir, head, None, user_policy)?.effects.into_iter().flat_map(|e| e.checks) {
+    for d in change(dir, head, Since::Main, user_policy)?.effects.into_iter().flat_map(|e| e.checks) {
         if !all.contains(&d.value) {
             all.push(d.value);
         }
@@ -153,9 +169,9 @@ pub fn checks(dir: &Path, head: &str, user_policy: Option<&Path>) -> Result<Vec<
 }
 
 /// worktree `dir` の commit `head` をレビューする材料を集める。方針と前提は、既定ブランチの先端から読む(前提をゆるめる
-/// 変更が、ゆるめたあとの前提でレビューされないように)。`start` は、ブランチを分けた元
-pub fn gather(dir: &Path, head: &str, start: &str, step: Tier, user_policy: Option<&Path>) -> Result<Material> {
-    let Change { repo, tip, base, files, effects } = change(dir, head, Some(start), user_policy)?;
+/// 変更が、ゆるめたあとの前提でレビューされないように)
+pub fn gather(dir: &Path, head: &str, since: Since, step: Tier, user_policy: Option<&Path>) -> Result<Material> {
+    let Change { repo, tip, base, files, effects } = change(dir, head, since, user_policy)?;
     if effects.is_empty() {
         bail!("{base} から変えたファイルが無いので、レビューするものが無い");
     }
@@ -374,15 +390,17 @@ pub fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], other_t
     };
     let mut a = p.get(Some(Role::Review), tier);
     if let Some(made) = other_than {
-        // 近い重さから探す。同じ近さなら重い方
-        let mut tiers = vec![Tier::Heavy, Tier::Standard, Tier::Light];
-        tiers.retain(|t| *t == tier || allowed.contains(t));
-        tiers.sort_by_key(|t| (*t as usize).abs_diff(tier as usize));
-        // 同じ重さの中では、レビューの役・基本の割り当て・実装の役の順に探す
-        let roles = [Some(Role::Review), None, Some(Role::Implement)];
-        let mut all = tiers.iter().flat_map(|t| roles.iter().flat_map(|r| p.candidates(*r, *t)));
-        a = all.find(|a| a.agent != made).unwrap_or(a);
+        a = near(p, tier, allowed, |a| a != made).unwrap_or(a);
     }
+    of(a)
+}
+
+/// `agent` の割り当てを、近い重さから探す
+pub(crate) fn of_agent(p: &Profile, tier: Tier, allowed: &[Tier], agent: Agent) -> Option<Reviewer> {
+    near(p, tier, allowed, |a| a == agent).map(of)
+}
+
+fn of(a: &crate::profile::Assignment) -> Reviewer {
     Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone() }
 }
 
@@ -394,6 +412,21 @@ pub fn implementer(all: &[(SessionRec, u64)], lead: Option<&str>, since: u64) ->
     let implements = |x: &&(SessionRec, u64)| x.0.role.or(x.0.last_role) == Some(Role::Implement) && last(x) >= since;
     let made = all.iter().filter(implements).max_by_key(|x| last(x));
     made.or_else(|| all.iter().find(|x| Some(x.0.id.as_str()) == lead)).map(|x| x.0.agent)
+}
+
+fn near<'a>(
+    p: &'a Profile,
+    tier: Tier,
+    allowed: &[Tier],
+    want: impl Fn(Agent) -> bool,
+) -> Option<&'a crate::profile::Assignment> {
+    // 近い重さから探す。同じ近さなら重い方
+    let mut tiers = vec![Tier::Heavy, Tier::Standard, Tier::Light];
+    tiers.retain(|t| *t == tier || allowed.contains(t));
+    tiers.sort_by_key(|t| (*t as usize).abs_diff(tier as usize));
+    // 同じ重さの中では、レビューの役・基本の割り当て・実装の役の順に探す
+    let roles = [Some(Role::Review), None, Some(Role::Implement)];
+    tiers.iter().flat_map(|t| roles.iter().flat_map(|r| p.candidates(*r, *t))).find(|a| want(a.agent))
 }
 
 impl Reviewer {
@@ -722,7 +755,7 @@ mod tests {
         in_w(&["add", "-A"]);
         in_w(&["commit", "-qm", "y"]);
         let head = in_w(&["rev-parse", "HEAD"]);
-        let m = gather(&w, &head, "main", Tier::Standard, None).unwrap();
+        let m = gather(&w, &head, Since::Start("main"), Tier::Standard, None).unwrap();
         assert_eq!(m.context, [("docs/S.md".to_string(), "元の前提\n".as_bytes().to_vec())]);
         assert_eq!(m.aspects, [("互換".to_string(), vec!["**".to_string()])]);
         let file = |p: &str, under: &str, t: &str| crate::worktree::RuleFile {
@@ -758,22 +791,22 @@ mod tests {
         in_w(&["add", "-A"]);
         in_w(&["commit", "-qm", "z"]);
         let top = in_w(&["rev-parse", "HEAD"]);
-        let base = |start| gather(&w, &top, start, Tier::Standard, None).unwrap().base;
+        let base = |start| gather(&w, &top, Since::Start(start), Tier::Standard, None).unwrap().base;
         assert_eq!((base("parent"), base("main"), base("nai")), (head.clone(), m.base.clone(), m.base.clone()));
         // 始めたところから、まだコミットが無い
         in_w(&["branch", "same"]);
-        let none = gather(&w, &top, "same", Tier::Standard, None).unwrap_err();
+        let none = gather(&w, &top, Since::Start("same"), Tier::Standard, None).unwrap_err();
         assert!(format!("{none:#}").contains("レビューするものが無い"));
         // もとのブランチに取り込まれたあとは、既定ブランチから見る
         in_w(&["branch", "ahead", &in_w(&["commit-tree", "-p", &top, "-m", "a", &format!("{top}^{{tree}}")])]);
         assert_eq!(base("ahead"), m.base);
         // 変えたファイルが無い
-        let none = gather(&w, &m.base, "main", Tier::Standard, None).unwrap_err();
+        let none = gather(&w, &m.base, Since::Start("main"), Tier::Standard, None).unwrap_err();
         assert!(format!("{none:#}").contains("レビューするものが無い"));
         // 前提の文書が無い
         std::fs::write(d.join(".garenne/policy.toml"), rule.replace("S.md", "nai.md")).unwrap();
         commit();
-        let e = format!("{:#}", gather(&w, &head, "main", Tier::Standard, None).unwrap_err());
+        let e = format!("{:#}", gather(&w, &head, Since::Start("main"), Tier::Standard, None).unwrap_err());
         assert!(e.contains("docs/nai.md") && e.contains("が無い"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
     }

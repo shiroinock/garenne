@@ -1,0 +1,7 @@
+// 自分の端末に入れるための値は、git に入れない Local.xcconfig に書く(見本は Local.example.xcconfig)。
+// 無くても、シミュレーター向けには組み立てられる。
+GARENNE_BUNDLE_ID = dev.garenne.phone
+#include? "Local.xcconfig"
+
+PRODUCT_BUNDLE_IDENTIFIER = $(GARENNE_BUNDLE_ID)
+DEVELOPMENT_TEAM = $(GARENNE_TEAM_ID)
