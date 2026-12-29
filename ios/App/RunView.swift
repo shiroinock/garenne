@@ -93,10 +93,13 @@ struct RunView: View {
         }
     }
 
+    /// 上のバーと切り欠きの高さより大きい値(その裏まで抜けきるように、足して動かす)
+    private let bars = 200.0
+
     private func away(_ m: Round.Move) -> CGSize {
         switch m {
         case .postponed: CGSize(width: -size.width, height: 0)
-        case .answered: CGSize(width: 0, height: -size.height)
+        case .answered: CGSize(width: 0, height: -size.height - bars)
         case .step, .unpostponed, .undone: CGSize(width: 0, height: 60)
         }
     }
@@ -104,7 +107,7 @@ struct RunView: View {
     private func from(_ m: Round.Move) -> CGSize {
         switch m {
         case .unpostponed: CGSize(width: -size.width, height: 0)
-        case .undone: CGSize(width: 0, height: -size.height)
+        case .undone: CGSize(width: 0, height: -size.height - bars)
         case .step, .postponed, .answered: CGSize(width: 0, height: 60)
         }
     }
@@ -257,15 +260,8 @@ struct Foot: View {
 
     var body: some View {
         ZStack {
-            if let a = round.justPostponed {
-                // 前の答えも、まだ取り消せるなら、取り消しを隠さない
-                band(round.pending == nil ? "「\(a.question)」をあとに回した" : "あとに回した") {
-                    // 答えの取り消しは、いつも右の端。「戻す」が消えたとき、同じ場所が答えの取り消しに替わらないように
-                    Button("戻す") { round.unpostpone() }.bold()
-                    if round.pending != nil { Button("前の答えを取り消す") { round.undo() }.lineLimit(1) }
-                }
-            } else if let p = round.pending {
-                band("「\(p.choice.label)」と答えた") { Button("取り消す") { round.undo() }.bold() }
+            if round.justPostponed != nil || round.pending != nil {
+                band
             } else if let at = mac.readAt {
                 status(at)
             }
@@ -278,16 +274,28 @@ struct Foot: View {
         }
     }
 
-    private func band(_ text: String, @ViewBuilder _ actions: () -> some View) -> some View {
-        HStack(spacing: 16) {
-            Text(text).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 0)
-            actions().fixedSize()
+    /// 「戻す」はいつも左の端、答えの取り消しはいつも右の端。どちらの期限が先に切れても、押そうとした所が別の操作に替わらない
+    private var band: some View {
+        HStack(spacing: 12) {
+            if round.justPostponed != nil { Button("戻す") { round.unpostpone() }.bold() }
+            Text(said).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+            if round.pending != nil {
+                Button(round.justPostponed == nil ? "取り消す" : "答えを取り消す") { round.undo() }.bold()
+            }
         }
+        // 大きな文字でも、両方の操作が帯の中に収まるように
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.horizontal, 18)
         .frame(maxWidth: .infinity, minHeight: 50)
         .glassEffect(in: .capsule)
         .padding(.horizontal, 12)
+    }
+
+    private var said: String {
+        if let a = round.justPostponed { return round.pending == nil ? "「\(a.question)」をあとに回した" : "あとに回した" }
+        return round.pending.map { "「\($0.choice.label)」と答えた" } ?? ""
     }
 
     private func status(_ at: Date) -> some View {
