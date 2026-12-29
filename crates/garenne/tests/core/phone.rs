@@ -483,3 +483,38 @@ fn a_registered_phone_is_told_only_the_count() {
     assert_eq!(posts().len(), 3, "{}", sent());
     assert!(!std::fs::read_to_string(l.core.data().join("push.json")).unwrap().contains("abcd1234"));
 }
+
+/// 設定が無いあいだは、届け先と答え待ちがあっても、鍵を取り出さず、何も送らない
+#[test]
+fn nothing_is_told_without_the_setting() {
+    let (l, _t) = launch_with(|dir, cmd| {
+        for name in ["curl", "op"] {
+            let p = dir.join("core-bin").join(name);
+            std::fs::write(&p, format!("#!/bin/sh\necho {name} >> {}/called\n", dir.display())).unwrap();
+            std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(dir.join("idle"), "600").unwrap();
+        cmd.env("GARENNE_PUSH_POLL_MS", "50").env("GARENNE_FAKE_IDLE", dir.join("idle"));
+    });
+    let dir = &l.core.dir;
+    let mut s = Screen::subscribed(dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+    assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    ok(&l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤", "--choice", "青"]));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!dir.join("config/garenne/push.toml").exists() && !dir.join("called").exists());
+    // 同じ様子で設定を置くと、鍵を取り出しに行く(見ていなかったのではない)
+    std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+    let tpl = "GARENNE_APNS_KEY=op://v/i/k\nGARENNE_APNS_KEY_ID=op://v/i/k\nGARENNE_APNS_TEAM_ID=op://v/i/k\n";
+    std::fs::write(dir.join("config/garenne/push.env.tpl"), tpl).unwrap();
+    let op = format!("op = \"{}/core-bin/op\"\n", dir.display());
+    std::fs::write(dir.join("config/garenne/push.toml"), op).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !dir.join("called").exists() {
+        assert!(Instant::now() < end, "設定を置いても、鍵を取り出しに行かない");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!std::fs::read_to_string(dir.join("called")).unwrap().contains("curl"));
+}
