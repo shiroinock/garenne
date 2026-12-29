@@ -47,8 +47,8 @@ type Ends = HashMap<String, Option<(String, Option<End>)>>;
 /// CI の終わり方
 enum End {
     Passed,
-    /// 落ちた。どの回かの印(`crate::gate::ci_failed`)
-    Failed(String),
+    /// 落ちた。見た検査(流し直すと変わる)
+    Failed(crate::gate::Ran),
 }
 
 pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
@@ -75,6 +75,18 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
         if let Err(e) = look(&core, &prs, &mut kept).await {
             eprintln!("garenne: リードの待ちを見られない: {e:#}");
         }
+    }
+}
+
+/// 覚え `m` のことを、もう知らせてあるか。落ちた CI は、同じ commit の同じ回なら、検査が足されていても同じ
+fn same_mark(m: &str, now: &str) -> bool {
+    let ran = |s: &str| {
+        let (head, ran) = s.split_once(" ng ")?;
+        Some((head.to_string(), serde_json::from_str::<crate::gate::Ran>(ran).ok()?))
+    };
+    match (ran(m), ran(now)) {
+        (Some((a, before)), Some((b, after))) => a == b && crate::gate::same_run(&before, &after),
+        _ => m == now,
     }
 }
 
@@ -105,13 +117,13 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
                 (PrState::Merged, _) => ("over".into(), "がマージされた"),
                 (PrState::Open, Some(None)) => ("over".into(), "がマージされたか、閉じられた"),
                 (PrState::Open, Some(Some((head, Some(End::Passed))))) => (format!("{head} ok"), "の CI が通った"),
-                (PrState::Open, Some(Some((head, Some(End::Failed(at)))))) => {
-                    (format!("{head} ng {at}"), "の CI が落ちた")
+                (PrState::Open, Some(Some((head, Some(End::Failed(ran)))))) => {
+                    (format!("{head} ng {}", serde_json::to_string(ran)?), "の CI が落ちた")
                 }
                 _ => continue,
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
-            let new = told.get(url).map_or(mark != "over", |m| *m != mark);
+            let new = told.get(url).map_or(mark != "over", |m| !same_mark(m, &mark));
             if new && two {
                 // 届けられなければ、次の回に知らせ直す
                 let Some(lead) = contact_lead(core, t).await else { continue };
