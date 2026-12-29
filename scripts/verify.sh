@@ -281,8 +281,12 @@ $G/window.png" > /dev/null
   mv "$G/bin/claude" "$G/bin/claude.old"
   cp "$root/scripts/verify-agent.py" "$G/bin/claude"
   chmod +x "$G/bin/claude"
+  cp "$G/window.png" "$G/絵 の 1.png"
   n="$("$GARENNE_BIN" start claude --role none --cwd "$G/work" hi)"
-  GARENNE_SESSION_ID="$n" "$GARENNE_BIN" ask 通知の音を、どれにするか --choice 鈴 --choice 木琴 --choice 鳴らさない > /dev/null
+  GARENNE_SESSION_ID="$n" "$GARENNE_BIN" ask 通知の音を、どれにするか --choice 鈴 --choice 木琴 --choice 鳴らさない --background "鈴は、ほかのアプリと似ている。
+
+$G/絵 の 1.png
+$G/window.png" > /dev/null
   echo "人への質問を用意した(リード $lead)"
 }
 

@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-// 文に書かれた画像(手元のファイルの場所)を、その場に縮めて並べる。質問の説明・知らせ・報告・看板で使う。押すと、文字の
-// リンクと同じく、横のペインのビューワーで開く。URL の画像は取りに行かない。
+// 文に書かれた画像(手元のファイルの場所)を、その場に縮めて並べる。質問の説明・知らせ・報告・看板で使う。押すと選び、
+// ダブルクリックで、横のペインのビューワーで開く。URL の画像は取りに行かない。
 
 /// 文に書かれた画像
 struct Picture: Identifiable {
@@ -122,26 +122,26 @@ struct PicturedText {
 /// 横に並べた画像。1枚なら大きめに出す
 struct PictureRow: View {
     let pictures: [Picture]
+    @Environment(\.pictured) private var pictured
 
     var body: some View {
         LazyVGrid(columns: pictures.count == 1 ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 120), spacing: 8, alignment: .top)],
                   alignment: .leading, spacing: 8) {
             ForEach(pictures) { p in
-                Button { Self.open(p) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Group { if let t = p.thumbnail { Image(decorative: t, scale: 2).resizable().scaledToFit() } else { Color.clear } }
-                            .frame(maxWidth: .infinity).frame(height: pictures.count == 1 ? 180 : 110)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary))
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        Text(p.name).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    }
-                    .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 4) {
+                    Group { if let t = p.thumbnail { Image(decorative: t, scale: 2).resizable().scaledToFit() } else { Color.clear } }
+                        .frame(maxWidth: .infinity).frame(height: pictures.count == 1 ? 180 : 110)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    Text(p.name).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
-                .buttonStyle(.plain)
-                .help("\(p.path) をビューワーで開く")
-                .accessibilityLabel("画像 \(p.name) をビューワーで開く")
+                .help("\(p.path)\n\(PickText.help)")
+                .accessibilityLabel("画像 \(p.name)")
+                .modifier(Pickable(path: p.path) { Self.open(p) })
             }
         }
+        .background(PictureMark(paths: Set(pictures.map(\.path))))
+        .onChange(of: Set(pictures.map(\.path)), initial: true) { _, p in pictured?(p) }
     }
 
     static func open(_ p: Picture) {
@@ -213,6 +213,25 @@ enum PicturesTest {
         check("draft", PicturedText.draft("前:\(a)\n後:\(b)")?.pieces.count == 2)
         let named = NoticeText.make("前:\(a)、後:\(b)。", names: [a: "a/x.png", b: "b/x.png"])
         check("names", String(named.characters) == "前:a/x.png、後:b/x.png。" && named.runs.filter { $0.link != nil }.count == 2)
+        // エージェントに渡す形
+        func save(_ pages: Int, _ type: String, _ name: String) {
+            guard let image = Picture.thumbnail(a), let out = CGImageDestinationCreateWithURL(URL(fileURLWithPath: "\(dir)/\(name)") as CFURL, type as CFString, pages, nil) else { return check("save-\(name)", false) }
+            for _ in 0..<pages { CGImageDestinationAddImage(out, image, nil) }
+            check("saved-\(name)", CGImageDestinationFinalize(out))
+        }
+        save(1, "public.tiff", "one.tiff")
+        save(1, "public.tiff", "named.png")
+        save(3, "public.tiff", "three.tiff")
+        save(1, "public.heic", "photo.heic")
+        func real(_ n: String) -> String { URL(fileURLWithPath: "\(dir)/\(n)").resolvingSymlinksInPath().path }
+        check("as-is", PictureFile.ready("\(dir)/案 1.png") == real("案 1.png"))
+        check("link", PictureFile.ready("\(dir)/link.png") == real("a/x.png"))
+        for n in ["one.tiff", "named.png", "photo.heic"] {
+            let to = PictureFile.ready("\(dir)/\(n)")
+            check("png-\(n)", to != nil && to != real(n) && to?.hasSuffix(".png") == true && to.flatMap { Picture.thumbnail($0)?.width } == 8)
+        }
+        check("pages", PictureFile.ready("\(dir)/three.tiff") == nil)
+        check("missing", PictureFile.ready("\(dir)/none.png") == nil)
         try? FileManager.default.removeItem(atPath: dir)
 
         step(3) { SelfTest.front(); main()?.setFrame(NSRect(x: 80, y: 60, width: 1100, height: 800), display: true); SidebarState.shared.open(.waiting) }
@@ -225,6 +244,7 @@ enum PicturesTest {
             step(2) {
                 check("viewer", Workspace.shared.panes.contains { if case .viewer(let v) = $0.content { v.file == p.path } else { false } })
                 check("error", SessionsModel.shared.error == nil)
+                check("viewed", Quote.shared.viewedImage == p.path)
                 shot(main(), "2-viewer")
             }
         }

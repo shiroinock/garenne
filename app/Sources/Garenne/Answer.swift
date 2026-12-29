@@ -100,6 +100,8 @@ final class AnswerState: ObservableObject {
             OverviewState.shared.close()
             KanbanState.shared.close()
             (isOpen, talking, typing, opened) = (true, false, false, Date())
+            // 隠れたところで選んであった画像を、入れないように
+            PicturePick.shared.clear()
             SwitcherState.releaseKeys()
             ViewerLog.write("open", to: "answer.jsonl", ["asks": mine.count, "chosen": id != nil])
             pick(id.flatMap(has) ?? order.first)
@@ -116,6 +118,7 @@ final class AnswerState: ObservableObject {
         guard isOpen else { return }
         flush()
         (isOpen, talking, typing) = (false, false, false)
+        PicturePick.shared.clear()
         ViewerLog.write("close", to: "answer.jsonl", began: opened, ["left": mine.count])
         InboxState.shared.look()
         TerminalStore.shared.giveBack()
@@ -345,7 +348,7 @@ struct AnswerOverlay: View {
 
     var body: some View {
         ZStack {
-            if state.isOpen { AnswerView(model: model).transition(.opacity) }
+            if state.isOpen { AnswerView(model: model).environment(\.pictureLayer, .answer).transition(.opacity) }
         }
         .animation(KanbanState.motion, value: state.isOpen)
         .allowsHitTesting(state.isOpen)
