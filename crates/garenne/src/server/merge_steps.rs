@@ -97,17 +97,9 @@ fn ready(t: &TaskRec, head: &str, level: Level, waited: Waited) -> Result<Ready>
 /// 窓口が決める前に見る、レビューの指摘の片付き方
 fn findings(f: &crate::flow::Flow) -> String {
     let nits = merge::nits(f).len();
-    let rejected: Vec<String> = f
-        .runs
+    let rejected: Vec<String> = merge::passed_over(f, crate::review::Severity::Important)
         .iter()
-        .filter_map(|r| r.review.as_ref())
-        .flat_map(|r| {
-            r.numbered().filter_map(|(n, i)| {
-                let j = r.judgements.iter().find(|j| j.finding == n && !j.accept)?;
-                let heavy = i.severity == crate::review::Severity::Important;
-                heavy.then(|| format!("\n- {}(わけ:{})", i.summary, j.reason.as_deref().unwrap_or("-")))
-            })
-        })
+        .map(|i| format!("\n- {}(わけ:{})", i.summary, i.reason.as_deref().unwrap_or("-")))
         .collect();
     let list = if rejected.is_empty() { "無し".into() } else { rejected.concat() };
     format!("見送った重い指摘:{list}\n残っている小さい指摘:{nits} 件")

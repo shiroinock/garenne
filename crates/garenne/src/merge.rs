@@ -75,14 +75,19 @@ pub struct Nit {
 
 /// 採用しなかった小さい指摘(古い順。同じファイルの同じ指摘は、新しい方だけ)
 pub fn nits(f: &Flow) -> Vec<Nit> {
+    passed_over(f, Severity::Nit)
+}
+
+/// 重さ `of` の指摘のうち、採用しなかったもの(古い順。同じファイルの同じ指摘は、いちばん新しい判定だけを見る)
+pub fn passed_over(f: &Flow, of: Severity) -> Vec<Nit> {
     let mut all: Vec<Nit> = Vec::new();
     for r in &f.runs {
         let Some(review) = &r.review else { continue };
         for (n, x) in review.numbered() {
             let judged = review.judgements.iter().find(|j| j.finding == n);
             all.retain(|o| (&o.file, &o.summary) != (&x.file, &x.summary));
-            // あとで重い指摘になったものは、判定が済んでいる
-            if x.severity != Severity::Nit || judged.is_some_and(|j| j.accept) {
+            // あとで違う重さになったもの・採用したものは、数えない
+            if x.severity != of || judged.is_some_and(|j| j.accept) {
                 continue;
             }
             all.push(Nit {
@@ -198,5 +203,30 @@ mod tests {
                 && !s.contains("\n- [x]"),
             "{s}"
         );
+    }
+
+    /// 見送ったあとで採用した指摘は残さず、2回見送ったものは1つにする
+    #[test]
+    fn only_the_latest_judgement_of_a_finding_counts() {
+        let run = |n: u32, found: &[(&str, bool)]| {
+            let findings: Vec<_> = found
+                .iter()
+                .map(|(s, _)| serde_json::json!({"severity": "important", "file": "a.rs", "summary": s, "scenario": "x"}))
+                .collect();
+            let judged: Vec<_> = found
+                .iter()
+                .zip(1..)
+                .map(|((_, ok), i)| serde_json::json!({"finding": i, "accept": ok, "reason": format!("{n}回目")}))
+                .collect();
+            serde_json::json!({"n": n, "step": "review", "head": "h", "started_ms": 0, "result": "passed",
+                "review": {"agent": "claude", "tier": "heavy", "findings": findings, "judgements": judged}})
+        };
+        let f: Flow = serde_json::from_value(serde_json::json!({"name": "x", "def": "", "at": "merge",
+            "status": {"state": "ready"}, "runs": [run(1, &[("直した", false), ("残した", false)]), run(2, &[("直した", true), ("残した", false)])]}))
+        .unwrap();
+        let left = passed_over(&f, Severity::Important);
+        let left: Vec<_> = left.iter().map(|i| (i.summary.as_str(), i.reason.as_deref())).collect();
+        assert_eq!(left, [("残した", Some("2回目"))]);
+        assert!(nits(&f).is_empty());
     }
 }
