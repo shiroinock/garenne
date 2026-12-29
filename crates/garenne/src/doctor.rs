@@ -110,7 +110,7 @@ fn check_period(raw: &[u8]) -> Result<(), String> {
 }
 
 /// 置き場の頭にある記録
-const FILES: [(&str, Check); 12] = [
+const FILES: &[(&str, Check)] = &[
     ("sessions.jsonl", crate::session::check_line),
     ("questions.jsonl", crate::question::check_line),
     ("tickets.jsonl", crate::ticket::check_line),
@@ -120,6 +120,7 @@ const FILES: [(&str, Check); 12] = [
     ("queue.jsonl", crate::queue::check_line),
     ("waits.jsonl", crate::waits::check_line),
     ("subagents.jsonl", crate::subagents::check_line),
+    ("phone.jsonl", crate::phone::check_line),
     ("usage.jsonl", crate::usage::check_line),
     ("stats.jsonl", check_period),
     ("doctor.jsonl", check_line),
@@ -234,7 +235,7 @@ fn records(data: &Path, r: &mut Report, deep: bool) -> Known {
         why: format!("ファイルごと使えない({e:#})"),
         whole: true,
     };
-    for (name, check) in FILES {
+    for &(name, check) in FILES {
         let path = data.join(name);
         let buf = file(&path, Some(check), &mut r.broken);
         if name == "sessions.jsonl" {
