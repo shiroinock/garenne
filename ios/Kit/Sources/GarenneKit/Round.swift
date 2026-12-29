@@ -26,6 +26,12 @@ final class Round {
     private(set) var failures: [String: String] = [:]
     /// 書いている文(質問の ID ごと)。送れなかったか取り消したら、書き直さずに続けられるように、届くまで持っておく
     var drafts: [String: String] = [:]
+    /// 質問が閉じていて届かなかった、文の答え(写し取れるように、人が見るまで持っておく)
+    var lost: Lost?
+    struct Lost: Equatable {
+        let question: String
+        let text: String
+    }
     /// この回に答えたもの
     private var run: Set<String> = []
     /// この回に答えた数
@@ -101,6 +107,9 @@ final class Round {
         text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
+    /// 払っているあいだ、呼び続ける。払った指が選択肢の上で離れても答えにならないように、すぐあとの答えを受けない
+    func swiping() { movedAt = .now }
+
     /// 受け付けたか。見ている質問が `ask` から替わっていたり、もう閉じていたりすれば、受け付けない
     @discardableResult
     func answer(_ choice: Choice, to ask: AskShown, text: String? = nil) -> Bool {
@@ -157,6 +166,7 @@ final class Round {
         answered = []
         failures = [:]
         drafts = [:]
+        lost = nil
         run = []
     }
 
@@ -169,7 +179,9 @@ final class Round {
             guard mac.registration == p.to else { return }
             switch error {
             // もう聞いていない(ほかで答えたか、前に送った答えが届いていた)
-            case .gone: break
+            case .gone:
+                run.remove(id)
+                if let text = p.text { lost = Lost(question: p.ask.question, text: text) }
             case .unreachable, .mismatch:
                 failures[id] = "「\(p.choice.label)」が届いたか分からない。つながったあとも残っていれば、もう一度答える。"
                 giveBack(id)
@@ -198,6 +210,5 @@ final class Round {
         later.formIntersection(ids)
         answered = answered.filter { ids.contains($0) || $0 == pending?.ask.id }
         failures = failures.filter { ids.contains($0.key) }
-        drafts = drafts.filter { ids.contains($0.key) }
     }
 }

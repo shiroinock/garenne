@@ -30,6 +30,12 @@ struct RootView: View {
             }
         }
         .veiled()
+        .alert("届かなかった文がある", isPresented: .init(get: { round.lost != nil }, set: { if !$0 { round.lost = nil } }), presenting: round.lost) { l in
+            Button("文を写す") { UIPasteboard.general.string = l.text }
+            Button("閉じる", role: .cancel) {}
+        } message: { l in
+            Text("「\(l.question)」は、送る前に閉じていた(ほかで答えたか、取り下げられた)。\n\n\(l.text)")
+        }
         .onChange(of: mac.registration) { round.reset() }
         .onChange(of: mac.state) { round.tidy() }
         // 閉じたら、取り消しを待っている答えも送る
