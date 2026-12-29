@@ -51,7 +51,7 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
     };
     // GitHub の答えは遅いことがあるので、分けて聞く(ほかの待ちの記録が欠けないように)
     let prs = Arc::new(Mutex::new(Prs::new()));
-    tokio::spawn(watch_prs(core.clone(), every * 3, prs.clone()));
+    tokio::spawn(watch_prs(core.clone(), every, prs.clone()));
     loop {
         tokio::time::sleep(every).await;
         if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
@@ -66,7 +66,7 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
 
 async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
     while !core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-        if let Err(e) = look_prs(&core, &prs).await {
+        if let Err(e) = look_prs(&core, every * 3, &prs).await {
             eprintln!("garenne: 開いている PR を見られない: {e:#}");
         }
         tokio::time::sleep(every).await;
@@ -85,15 +85,20 @@ enum Hand {
 }
 
 async fn hand(core: &Arc<Core>, id: &str) -> Hand {
-    if !session_busy(core, id).await {
-        // 裏の副エージェントの答えを待っているなら、仕事は進んでいる
-        let busy = !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(id).is_empty();
-        return if busy { Hand::Busy } else { Hand::Idle };
+    let s = id.to_string();
+    let Ok(Some(rec)) = with_sessions(core, move |t, _| Ok(t.get(&s).cloned())).await else { return Hand::Idle };
+    if rec.stopped || matches!(agent_running(core, &rec).await, Ok(false)) {
+        return Hand::Idle;
+    }
+    // 裏の副エージェントが動いているなら、仕事は進んでいる
+    if !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(id).is_empty() {
+        return Hand::Busy;
     }
     // 許しを待っているあいだに届いた知らせは読めないので、読んでいないものがあっても止まっている
-    let s = id.to_string();
-    let Ok(Some(rec)) = with_sessions(core, move |t, _| Ok(t.get(&s).cloned())).await else { return Hand::Busy };
-    if agent_state(&rec).await.as_deref() == Some("blocked") { Hand::Blocked } else { Hand::Busy }
+    if agent_state(&rec).await.as_deref() == Some("blocked") {
+        return Hand::Blocked;
+    }
+    if session_busy(core, id).await { Hand::Busy } else { Hand::Idle }
 }
 
 async fn look(core: &Arc<Core>, prs: &Prs, kept: &mut Kept) -> Result<()> {
@@ -144,9 +149,13 @@ async fn waiting(
     let mut on = BTreeSet::new();
     let open: Vec<_> = t.prs.iter().filter(|p| p.state == PrState::Open).filter_map(|p| p.url.as_ref()).collect();
     // 長く聞けていないものは、分からないとみなす
-    let fresh = |at: &tokio::time::Instant| at.elapsed() < Duration::from_millis(LONGEST_MS);
-    let seen: Vec<Pr> =
-        open.iter().filter_map(|u| prs.get(*u)).filter(|(at, ..)| fresh(at)).map(|(.., p)| *p).collect();
+    let fresh = |at: &tokio::time::Instant| at.elapsed() < Duration::from_millis(2 * LONGEST_MS);
+    let seen: Vec<Pr> = open
+        .iter()
+        .filter_map(|u| prs.get(*u))
+        .filter(|(at, _, p)| fresh(at) && *p != Pr::Over)
+        .map(|(.., p)| *p)
+        .collect();
     let has = |p| seen.contains(&p);
     on.extend(queue.0.then_some(On::Queue));
     on.extend(queue.1.then_some(On::Check));
@@ -161,7 +170,8 @@ async fn waiting(
     }
     let mine =
         |a: &crate::ask::Ask| a.task.as_ref() == Some(&t.id) || a.from.as_ref().is_some_and(|f| t.sessions.contains(f));
-    if blocked || has(Pr::Blocked) || asks.iter().any(|a| mine(a) && a.for_human()) {
+    // 人が許したコマンドが動いているあいだも、様子は許し待ちのまま変わらない
+    if (blocked && !queue.1) || has(Pr::Blocked) || asks.iter().any(|a| mine(a) && a.for_human()) {
         on.insert(On::Human);
     }
     on.extend(waits_for_answer(core, &lead).await.then_some(On::Desk));
@@ -186,8 +196,8 @@ fn flow_wait(t: &TaskRec) -> Option<On> {
     }
 }
 
-/// 開いている PR の様子を聞く。聞けなかったものは、前の様子のままにする
-async fn look_prs(core: &Arc<Core>, prs: &Mutex<Prs>) -> Result<()> {
+/// 開いている PR の様子を聞く。聞いてから `keep` までのものは聞き直さず、聞けなかったものは、前の様子のままにする
+async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<()> {
     let lock = || prs.lock().unwrap_or_else(|e| e.into_inner());
     // タスク・worktree・予定の番号・URL
     let mut open: Vec<(String, PathBuf, u32, String)> = Vec::new();
@@ -198,6 +208,9 @@ async fn look_prs(core: &Arc<Core>, prs: &Mutex<Prs>) -> Result<()> {
     }
     lock().retain(|u, _| open.iter().any(|(.., url)| url == u));
     for (task, dir, n, url) in open {
+        if lock().get(&url).is_some_and(|(at, ..)| at.elapsed() < keep) {
+            continue;
+        }
         let u = url.clone();
         let seen = tokio::task::spawn_blocking(move || crate::github::see(&dir, &crate::github::origin(&dir)?, &u));
         // 聞けないわけは、PR の見張りが残す
@@ -210,7 +223,9 @@ async fn look_prs(core: &Arc<Core>, prs: &Mutex<Prs>) -> Result<()> {
             // まだ付いていない必須の検査があるか、承認が足りない
             (Some(true), "BLOCKED") if seen.running > 0 => Pr::Ci,
             (Some(true), "BLOCKED") => Pr::Blocked,
-            (Some(true), _) => Pr::Ready,
+            (Some(true), "CLEAN" | "HAS_HOOKS" | "UNSTABLE") => Pr::Ready,
+            // GitHub が、マージできるかを調べているところ
+            _ => continue,
         };
         let known = lock().get(&url).is_some_and(|(_, head, was)| (head, *was) == (&seen.head, state));
         let ev = Event::Ready { task, n, head: seen.head.clone() };
@@ -226,17 +241,22 @@ async fn look_prs(core: &Arc<Core>, prs: &Mutex<Prs>) -> Result<()> {
 /// 上(窓口か、親のタスクのリード)に聞いて、まだ何も返ってきていないか。聞いた相手か人から知らせが届いたら、返ってきたと
 /// みなす
 async fn waits_for_answer(core: &Arc<Core>, lead: &str) -> bool {
-    let Ok(up) = up_of(core, lead).await else { return false };
+    let mut asked: BTreeSet<String> = up_of(core, lead).await.into_iter().collect();
+    asked.extend(holder_of(core, crate::session::Role::Desk).await);
     let (c, lead) = (core.clone(), lead.to_string());
     let look = move || -> Result<bool> {
         let mut s = c.lock();
-        let asked = s.recent(&up, 200, usize::MAX)?;
-        let asked = asked.iter().find(|(n, _)| n.from == lead && n.kind == crate::proto::Kind::Question);
-        let Some(at) = asked.map(|(n, _)| n.at_ms).filter(|at| now().saturating_sub(*at) < DESK_MS) else {
-            return Ok(false);
-        };
         let back = s.recent(&lead, 200, usize::MAX)?;
-        Ok(!back.iter().any(|(n, _)| (n.from == up || n.from == "human") && n.at_ms >= at))
+        for to in asked {
+            let all = s.recent(&to, 200, usize::MAX)?;
+            let q = all.iter().find(|(n, _)| n.from == lead && n.kind == crate::proto::Kind::Question);
+            let at = q.map(|(n, _)| n.at_ms).filter(|at| now().saturating_sub(*at) < DESK_MS);
+            let came = |at: u64| back.iter().any(|(n, _)| (n.from == to || n.from == "human") && n.at_ms >= at);
+            if at.is_some_and(|at| !came(at)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     };
     matches!(tokio::task::spawn_blocking(look).await, Ok(Ok(true)))
 }

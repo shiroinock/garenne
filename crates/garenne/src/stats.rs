@@ -138,6 +138,7 @@ pub struct Numbers {
 
 /// リードが手を止めていた時間と、待っていたもの
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
 pub struct Waits {
     /// 期間に書かれた行の数(0 なら、測っていない)
     pub lines: usize,
@@ -534,18 +535,10 @@ impl Records {
         }
         open.into_values().for_each(|was| add(was, u64::MAX));
         for (id, task) in &self.tasks {
-            // 本体が CI の通ったすぐあとにマージしたものは、見る間が無いので、マージの段を始めたときから数える
-            let mut began: BTreeMap<String, u64> = BTreeMap::new();
-            for (at_ms, ev) in flow_events(task) {
-                if let FlowEvent::Run { head, .. } = ev {
-                    began.insert(head, at_ms);
-                }
-            }
             for e in task.iter().filter(|e| e["t"] == "pr_seen" && e["state"] == "merged") {
                 let Some(pr) = e["n"].as_u64().and_then(|n| u32::try_from(n).ok()) else { continue };
                 // マージした commit の CI が通ったのを見ていなければ、数えない
                 let from = ready.remove(&(id.as_str(), pr)).filter(|(head, _)| e["head"] == *head).map(|(_, r)| r);
-                let from = from.or_else(|| began.get(e["head"].as_str()?).copied());
                 merged.extend(from.filter(|_| within(at(e))).map(|r| at(e).saturating_sub(r)));
             }
         }
@@ -712,7 +705,7 @@ const NOTES: [&str; 7] = [
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
-    "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分は入っていない",
+    "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分と、CI が通ってすぐに本体がマージしたものの、マージまでの長さは入っていない",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
 
@@ -1159,11 +1152,6 @@ mod tests {
         let other = seen.to_string().replace("\"h\"", "\"other\"");
         std::fs::write(dir.join("tasks/t-aaaaaa/events.jsonl"), other).unwrap();
         assert_eq!(Records::load(&dir).unwrap().period(T, T + 1000).numbers.waits.merge.count, 0);
-        // 本体がすぐにマージしたものは、マージの段から数える
-        let run = json!({ "t": "flow", "at_ms": T + 290, "flow": { "k": "run", "n": 1, "head": "other" } });
-        let text = format!("{run}\n{}\n", seen.to_string().replace("\"h\"", "\"other\""));
-        std::fs::write(dir.join("tasks/t-aaaaaa/events.jsonl"), text).unwrap();
-        assert_eq!(Records::load(&dir).unwrap().period(T, T + 1000).numbers.waits.merge.total_ms, 10);
         assert_eq!((w.lines, r.period(T - DAY, T - 200).numbers.waits.lines), (6, 0));
         // 本体が止まって書き直しが途切れたら、長く待っていたことにしない
         assert_eq!(r.period(T, T + DAY).numbers.waits.on[&On::Merge], LONGEST_MS);
