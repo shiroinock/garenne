@@ -96,7 +96,12 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
         None => t.next_pr(),
     };
     if let Some(p) = mine
-        && let Some(q) = t.lowers(p).into_iter().find(|q| q.state != PrState::Merged)
+        && let Some(q) = t.lowers(p).into_iter().find(|q| match q.state {
+            PrState::Merged => false,
+            // もう出してある PR なら、下を取りやめたあとの中身は、リードが見て決めたものとみなす
+            PrState::Cancelled => p.state == PrState::NotCreated,
+            _ => true,
+        })
     {
         if q.state == PrState::Cancelled {
             bail!(

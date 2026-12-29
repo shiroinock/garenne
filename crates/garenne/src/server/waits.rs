@@ -224,22 +224,19 @@ async fn take_in_lower(
             let Some(lower) = lowers.first().filter(|_| lowers.iter().all(merged)) else { continue };
             // 伝える相手がいなければ、いるようになってから頼む
             let Some(lead) = contact_lead(core, &t).await else { continue };
-            // ワークフローが進めているあいだに head が動くと、段がやり直しになるので、終わるのを待つ。まだ PR の無いワークフローは、
-            // どれを出すか分からないので、動いているあいだだけ待つ(止まって聞いているのは、下のマージを待っているのかも
-            // しれない)。ほかの PR を見ているあいだに始まったかもしれないので、読み直す
+            // ワークフローが進めている PR は、head が動くと段がやり直しになるので、終わるのを待つ。まだ PR の無いワークフローは、
+            // いまいるブランチのものとみなす。ほかの PR を見ているあいだに始まったかもしれないので、読み直す
             let Ok(fresh) = open_task(core, &t.id).await else { continue };
-            let held = |f: &crate::flow::Flow| match &f.pr {
-                Some(u) => u == url,
-                None => !matches!(f.status, FlowStatus::Asking { .. }),
-            };
-            if fresh.flow.as_ref().is_some_and(|f| f.active() && held(f)) {
+            let flow = fresh.flow.as_ref().filter(|f| f.active());
+            if flow.is_some_and(|f| f.pr.as_ref() == Some(url)) {
                 continue;
             }
-            let (dir, u, last) = (PathBuf::from(&t.worktree), url.clone(), t.base.clone());
+            let flow = flow.is_some_and(|f| f.pr.is_none());
+            let (dir, u) = (PathBuf::from(&t.worktree), url.clone());
             let asked = match was.as_deref() {
                 // 頼んだあと、知らせる前に止まった
                 Some("asked") => Ok(Update::Asked),
-                _ => tokio::task::spawn_blocking(move || crate::github::update_branch(&dir, &u, &last)).await?,
+                _ => tokio::task::spawn_blocking(move || crate::github::update_branch(&dir, &u, flow)).await?,
             };
             if asked.is_ok() {
                 failed.remove(url);
@@ -254,14 +251,14 @@ async fn take_in_lower(
                 }
                 Ok(Update::Already) => ("told", "向き先の新しい分は、もう入っている".into()),
                 Ok(Update::Left(why)) => ("told", format!("本体からは取り込めない:{why}。自分で取り込む")),
-                // 行き着く先のブランチになるまで待つ。そのことは1度だけ知らせる
+                Ok(Update::Held) => continue,
+                // 既定ブランチになるまで待つ。そのことは1度だけ知らせる
                 Ok(Update::Base(_)) if was.as_deref() == Some("base") => continue,
                 Ok(Update::Base(b)) => (
                     "base",
                     format!(
-                        "向き先がまだ {b} なので、取り込みを待っている。下のブランチが消えれば GitHub が変える。消さないなら \
-                         `gh pr edit --base {}` で変える",
-                        t.base
+                        "向き先が {b} なので、既定ブランチ向きになるまで待つ。下のブランチが消えれば GitHub が変える。{b} に向けた\
+                         ままにするなら、自分で取り込む"
                     ),
                 ),
                 Err(e) => {

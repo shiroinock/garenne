@@ -277,15 +277,18 @@ pub enum Update {
     Asked,
     /// 向き先の新しい分は、もう入っている
     Already,
-    /// 向き先が、まだ行き着く先のブランチでない(下の PR のブランチが消えると、GitHub が変える)
+    /// 向き先が、既定ブランチでない(下の PR のブランチが消えると、GitHub が変える)
     Base(String),
+    /// 進めているワークフローのブランチなので、頼まない
+    Held,
     /// やり直しても変わらないわけ
     Left(String),
 }
 
 /// PR のブランチを、向き先の新しい分で更新するよう頼む(GitHub がマージコミットを作る。ぶつかれば何も変えない)。自分の
-/// リポジトリのものだけ。`last` は、既定ブランチのほかに行き着く先としてよいブランチ(タスクを分けた元)。あとで頼み直せば済むかもしれない失敗は Err
-pub fn update_branch(dir: &Path, url: &str, last: &str) -> Result<Update> {
+/// リポジトリのものだけ。`flow` なら、`dir` がいまいるブランチの
+/// PR には頼まない(head が動くと、段がやり直しになる)。あとで頼み直せば済むかもしれない失敗は Err
+pub fn update_branch(dir: &Path, url: &str, flow: bool) -> Result<Update> {
     let at = origin(dir)?;
     let n = number(&at, url)?;
     if !login(dir, &at)?.eq_ignore_ascii_case(&at.owner) {
@@ -296,8 +299,11 @@ pub fn update_branch(dir: &Path, url: &str, last: &str) -> Result<Update> {
     let pr: serde_json::Value = serde_json::from_str(&pr).context("gh の答えが読めない")?;
     let word = |v: &serde_json::Value| v.as_str().map(str::to_string).context("gh の答えに、向き先か head が無い");
     let base = word(&pr["base"]["ref"])?;
-    if base != last && Some(base.as_str()) != pr["base"]["repo"]["default_branch"].as_str() {
+    if Some(base.as_str()) != pr["base"]["repo"]["default_branch"].as_str() {
         return Ok(Update::Base(one_line(&base)));
+    }
+    if flow && word(&pr["head"]["ref"])? == git(dir, &["branch", "--show-current"])? {
+        return Ok(Update::Held);
     }
     // 見た head から動いていたら、GitHub が断る
     let head = format!("expected_head_sha={}", word(&pr["head"]["sha"])?);
