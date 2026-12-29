@@ -105,6 +105,26 @@ pub fn ci_passed(pr: &Seen) -> Option<bool> {
     (!left).then_some(true)
 }
 
+/// 1回の CI で見た検査の、名前と始まった時刻
+pub type Ran = Vec<(String, Option<String>)>;
+
+/// 見る CI が落ちて、いま付いているものが終わっていれば、見た検査。まだ残っていれば None
+pub fn ci_failed(pr: &Seen) -> Option<Ran> {
+    let (required, want) = wanted(pr);
+    let left = want.iter().any(|c| c.ok.is_none()) || (!required && pr.running > 0);
+    if left || want.iter().all(|c| c.ok == Some(true)) {
+        return None;
+    }
+    let mut ran: Ran = want.iter().map(|c| (c.name.clone(), c.started.clone())).collect();
+    ran.sort();
+    Some(ran)
+}
+
+/// 前に見たものと同じ回か:前に見た検査が、どれも始まり直していない(あとから検査が足されただけなら、同じ回)
+pub fn same_run(before: &Ran, now: &Ran) -> bool {
+    before.iter().all(|c| now.contains(c))
+}
+
 /// 見る CI が、全部通っていること
 fn ci(f: &Flow, pr: &Seen, head: &str, waited: Waited) -> Verdict {
     let (required, want) = wanted(pr);
@@ -202,7 +222,10 @@ mod tests {
             draft: false,
             mergeable: "MERGEABLE".into(),
             merge_state: "CLEAN".into(),
-            checks: checks.iter().map(|(n, r, ok)| Check { name: n.to_string(), required: *r, ok: *ok }).collect(),
+            checks: checks
+                .iter()
+                .map(|(n, r, ok)| Check { name: n.to_string(), required: *r, ok: *ok, started: None })
+                .collect(),
             queue: false,
             running: 0,
         }
@@ -233,6 +256,34 @@ mod tests {
         assert!(matches!(of(&f, &Seen { base: "other".into(), ..green.clone() }), Verdict::Stuck(_)));
         assert!(matches!(of(&f, &Seen { state: PrState::Closed, ..green.clone() }), Verdict::Stuck(_)));
         assert_eq!(of(&f, &Seen { state: PrState::Merged, ..moved }), Verdict::Merged);
+    }
+
+    #[test]
+    fn a_failed_ci_is_told_apart_by_its_run() {
+        let (yes, no) = (Some(true), Some(false));
+        // 名前・必須か・結果・始まった時刻
+        let ran = |checks: &[(&str, bool, Option<bool>, &str)], running| {
+            let mut p = pr(&checks.iter().map(|(n, r, ok, _)| (*n, *r, *ok)).collect::<Vec<_>>());
+            p.running = running;
+            for (c, (.., at)) in p.checks.iter_mut().zip(checks) {
+                c.started = Some(at.to_string());
+            }
+            ci_failed(&p)
+        };
+        // 落ちていない・まだ残っているうちは無し。必須のものが無ければ、ワークフローが終わるまで待つ
+        assert_eq!(ran(&[("a", true, yes, "1")], 0), None);
+        assert_eq!(ran(&[("a", true, no, "1"), ("b", true, None, "2")], 0), None);
+        assert_eq!(ran(&[("a", false, no, "1")], 1), None);
+        assert!(ran(&[("a", false, no, "1")], 0).is_some());
+        // 必須があれば、ほかの検査とワークフローは待たない
+        let first = ran(&[("a", true, no, "10:00"), ("b", true, no, "10:05"), ("c", false, None, "11:00")], 1).unwrap();
+        let same = |checks: &[(&str, bool, Option<bool>, &str)]| same_run(&first, &ran(checks, 1).unwrap());
+        // 必須でないものが落ちても、必須のものがあとから足されても、同じ回
+        assert!(same(&[("b", true, no, "10:05"), ("a", true, no, "10:00"), ("c", false, no, "11:00")]));
+        assert!(same(&[("a", true, no, "10:00"), ("b", true, no, "10:05"), ("d", true, yes, "10:30")]));
+        // 一部でも流し直して、まだ落ちていれば、別の回
+        assert!(!same(&[("a", true, yes, "10:20"), ("b", true, no, "10:05")]));
+        assert!(!same(&[("a", true, no, "10:20"), ("b", true, no, "10:05")]));
     }
 
     #[test]

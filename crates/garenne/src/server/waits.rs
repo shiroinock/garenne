@@ -41,8 +41,23 @@ type Prs = HashMap<String, (tokio::time::Instant, String, Pr)>;
 /// タスクごとの、最後に書いた時刻と、そのとき待っていたもの・渡せたチケット
 type Kept = HashMap<String, (u64, BTreeSet<On>, Option<Next>)>;
 
+/// PR の URL ごとの、head と、その CI の終わり方(終わっていなければ無し)。もう開いていなければ、その様子
+type Ends = HashMap<String, Result<(String, Option<End>), PrState>>;
+
+/// CI の終わり方
+enum End {
+    Passed,
+    /// 付いている検査は通ったが、GitHub がマージを止めている(承認か、まだ付いていない検査を待っている)
+    Blocked,
+    /// 落ちた。見た検査(流し直すと変わる)
+    Failed(crate::gate::Ran),
+}
+
 pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
     let every = every.min(Duration::from_millis(MAX_POLL_MS));
+    // GitHub の答えは遅いことがあるので、分けて聞く(ほかの待ちの記録が欠けないように)。記録を読めなくても、リードには知らせる
+    let prs = Arc::new(Mutex::new(Prs::new()));
+    tokio::spawn(watch_prs(core.clone(), every, prs.clone()));
     let dir = core.data_dir.clone();
     // 前の本体が書いた待ちが終わっていれば、終わったと書けるように
     let mut kept = match tokio::task::spawn_blocking(move || crate::waits::last(&dir)).await {
@@ -53,9 +68,6 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
         }
         Err(_) => return,
     };
-    // GitHub の答えは遅いことがあるので、分けて聞く(ほかの待ちの記録が欠けないように)
-    let prs = Arc::new(Mutex::new(Prs::new()));
-    tokio::spawn(watch_prs(core.clone(), every, prs.clone()));
     loop {
         tokio::time::sleep(every).await;
         if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
@@ -68,10 +80,120 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
     }
 }
 
+impl End {
+    /// まだ終わっていなければ無し
+    fn of(seen: &crate::github::Seen) -> Option<End> {
+        // 必須の検査がまだ付いていないうちは、終わったとみなさない
+        let sure = seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE");
+        match crate::gate::ci_passed(seen) {
+            // マージできるかを調べている途中なら、決まってから知らせる
+            Some(true) if seen.merge_state == "UNKNOWN" => None,
+            Some(true) if sure && seen.merge_state == "BLOCKED" => Some(End::Blocked),
+            Some(true) if sure => Some(End::Passed),
+            _ => crate::gate::ci_failed(seen).map(End::Failed),
+        }
+    }
+
+    /// PR の題に続ける文
+    fn text(&self) -> &'static str {
+        match self {
+            End::Passed => "の CI が通った",
+            End::Blocked => {
+                "は、付いている CI が通ったが、GitHub がマージを止めている(承認か、まだ付いていない検査を待っている)"
+            }
+            End::Failed(_) => "の CI が落ちた",
+        }
+    }
+}
+
+/// 覚え `m` のことを、もう知らせてあるか。落ちた CI は、同じ commit の同じ回なら、検査が足されていても同じ
+fn same_mark(m: &str, now: &str) -> bool {
+    let ran = |s: &str| {
+        let (head, ran) = s.split_once(" ng ")?;
+        Some((head.to_string(), serde_json::from_str::<crate::gate::Ran>(ran).ok()?))
+    };
+    match (ran(m), ran(now)) {
+        (Some((a, before)), Some((b, after))) => a == b && crate::gate::same_run(&before, &after),
+        _ => m == now,
+    }
+}
+
+/// どの PR の何を知らせたか(PR の URL ごと)。本体が立て直っても、知らせ損ねも、知らせ直しもしないように、ファイルに残す
+fn told_file(core: &Core) -> PathBuf {
+    core.data_dir.join("pr-told.json")
+}
+
+/// リードに、CI が終わった・PR が閉じた(マージも)と知らせる(もう1つのタスクを進めていると、自分では気付きにくいので)。1つだけ
+/// 持つリードにも同じように知らせる(数で分けると、2つ目を始めた・片付けた境目で終わったものを取りこぼす)
+async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
+    let tasks = open_tasks(core).await?;
+    let was = told.clone();
+    told.retain(|u, _| tasks.iter().any(|t| t.prs.iter().any(|p| p.url.as_ref() == Some(u))));
+    for t in &tasks {
+        for p in &t.prs {
+            let Some(url) = &p.url else { continue };
+            // 開いているところを見たことを先に覚える(知らせられないうちにマージされても、マージは知らせる)。開き直されたものは、
+            // また知らせる
+            if p.state == PrState::Open {
+                let m = told.entry(url.clone()).or_insert_with(|| "open".into());
+                if (*m == "merged" || *m == "closed") && matches!(ends.get(url), Some(Ok(_))) {
+                    *m = "open".into();
+                }
+            }
+            let (mark, end) = match (p.state, ends.get(url)) {
+                (PrState::Merged, _) | (PrState::Open, Some(Err(PrState::Merged))) => {
+                    ("merged".into(), "がマージされた")
+                }
+                (PrState::Open, Some(Err(_))) => ("closed".into(), "が、マージされずに閉じられた"),
+                (PrState::Open, Some(Ok((head, Some(e))))) => {
+                    let mark = match e {
+                        End::Passed => "ok".into(),
+                        End::Blocked => "blocked".into(),
+                        End::Failed(ran) => format!("ng {}", serde_json::to_string(ran)?),
+                    };
+                    (format!("{head} {mark}"), e.text())
+                }
+                _ => continue,
+            };
+            // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
+            let new = told.get(url).map_or(mark != "merged" && mark != "closed", |m| !same_mark(m, &mark));
+            if new {
+                // 届けられなければ、次の回に知らせ直す
+                let Some(lead) = contact_lead(core, t).await else { continue };
+                let body = format!(
+                    "タスク {}「{}」の PR {}「{}」{end}(worktree は {})。ほかのタスクを進めているところなら、\
+                     先に始めたほうを、切りのよいところで先に進める。",
+                    t.id, t.title, p.n, p.title, t.worktree
+                );
+                if !super::deliver::tell(core, t, &lead, crate::proto::Kind::Info, body).await {
+                    continue;
+                }
+            }
+            told.insert(url.clone(), mark);
+        }
+    }
+    if *told != was {
+        let (file, text) = (told_file(core), serde_json::to_vec(told)?);
+        tokio::task::spawn_blocking(move || {
+            let tmp = file.with_extension("tmp");
+            std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &file))
+        })
+        .await??;
+    }
+    Ok(())
+}
+
 async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
+    let mut ends = Ends::new();
+    // 読めなければ、知らせていないとみなす(知らせ損ねるより、もう1度知らせるほうがよい)
+    let mut told: HashMap<String, String> =
+        std::fs::read(told_file(&core)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     while !core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-        if let Err(e) = look_prs(&core, every * 3, &prs).await {
+        if let Err(e) = look_prs(&core, every * 3, &prs, &mut ends).await {
             eprintln!("garenne: 開いている PR を見られない: {e:#}");
+        }
+        if let Err(e) = tell_ends(&core, &ends, &mut told).await {
+            eprintln!("garenne: CI が終わったことを、リードに知らせられない: {e:#}");
         }
         tokio::time::sleep(every).await;
     }
@@ -205,7 +327,7 @@ fn flow_wait(t: &TaskRec) -> Option<On> {
 }
 
 /// 開いている PR の様子を聞く。聞いてから `keep` までのものは聞き直さず、聞けなかったものは、前の様子のままにする
-async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<()> {
+async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut Ends) -> Result<()> {
     let lock = || prs.lock().unwrap_or_else(|e| e.into_inner());
     // タスク・worktree・予定の番号・URL
     let mut open: Vec<(String, PathBuf, u32, String)> = Vec::new();
@@ -215,6 +337,7 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
         }
     }
     lock().retain(|u, _| open.iter().any(|(.., url)| url == u));
+    ends.retain(|u, _| open.iter().any(|(.., url)| url == u));
     for (task, dir, n, url) in open {
         if lock().get(&url).is_some_and(|(at, ..)| at.elapsed() < keep) {
             continue;
@@ -237,6 +360,11 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
             (Some(true), "BLOCKED") => Pr::Blocked,
             _ => Pr::Checking,
         };
+        let end = match seen.state {
+            PrState::Open => Ok((seen.head.clone(), End::of(&seen))),
+            over => Err(over),
+        };
+        ends.insert(url.clone(), end);
         // 調べ直しているだけなら、同じ commit の、GitHub が決めた前の様子がまだ当てはまる
         let before = lock().get(&url).filter(|(_, head, _)| *head == seen.head).map(|(.., was)| *was);
         let checking = matches!(state, Pr::Checking | Pr::Ci) && passed == Some(true) && seen.merge_state == "UNKNOWN";

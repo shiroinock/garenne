@@ -111,6 +111,23 @@ pub(super) async fn check_folder(core: &Arc<Core>, from: &Option<String>, id: &s
     .await
 }
 
+/// タスクを2つ持つセッション `me` に返す、どちらのこととして扱ったか(1つしか持たなければ無し)。シェルが元のフォルダに戻っていて、
+/// つもりと違うほうに付いても、気付けるように
+pub(super) async fn which(core: &Arc<Core>, me: &str, task: Option<&str>) -> Option<String> {
+    let (me, id) = (me.to_string(), task?.to_string());
+    let said = with_tasks(core, move |t| {
+        let two = t.held(&me).len() > 1;
+        Ok(t.get(&id).filter(|_| two).map(|t| format!("タスク {}「{}」のこととして扱った", t.id, t.title)))
+    });
+    said.await.ok().flatten()
+}
+
+/// 2つの一言を並べる
+pub(super) fn both(a: Option<String>, b: Option<String>) -> Option<String> {
+    let all: Vec<String> = a.into_iter().chain(b).collect();
+    (!all.is_empty()).then(|| all.join("。"))
+}
+
 /// 知らせが、どのタスクのことか。ただの知らせは、分からなければ、どのタスクのものともせずに届ける
 pub(super) async fn task_for_notice(
     core: &Arc<Core>,
@@ -136,8 +153,12 @@ pub(super) async fn link_notice(
         None => None,
     };
     let (ticket, hint) = link_ticket(core, task.as_deref(), wanted).await?;
+    let which = match from {
+        Some(me) => which(core, me, task.as_deref()).await,
+        None => None,
+    };
     // ただの知らせには、付け方までは言わない
-    Ok((task, ticket, hint.filter(|_| kind.needs_session())))
+    Ok((task, ticket, both(which, hint.filter(|_| kind.needs_session()))))
 }
 
 /// `screen` は、画面からの頼みか(人の頼みとして記録に印を残す)
@@ -389,10 +410,66 @@ async fn change(
             .await;
             Ok(Response { session: Some(lead), ..one(t) })
         }
+        TicketAct::Take { id, why, said, base, name } => {
+            let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
+            let me = from.clone().context("もう1つのタスクとして始められるのは、タスクのリードだけ")?;
+            let (old, waiting) = {
+                let i = id.clone();
+                with_tickets(core, move |ts| ts.get(&i).map(|t| (t.clone(), ts.waiting(t)))).await?
+            };
+            let (w, k) = (who.clone(), old.clone());
+            with_tasks(core, move |t| access::take_ticket(&w, &k, t)).await?;
+            // 未着手は人が着手してよいと言ったものだけだが、前の版から移し損ねたものを始めないように、記録も見る
+            if old.state != State::Todo || !old.allowed() {
+                bail!(
+                    "自分で始められるのは、人が着手してよいと言った未着手のチケットだけ(チケット {id} は{})",
+                    if old.state == State::Todo { "、人の言葉が記録に無い" } else { old.state.label() }
+                );
+            }
+            if !waiting.is_empty() {
+                bail!("チケット {id} の前に済ませるものが残っている: {}", waiting.join("・"));
+            }
+            let me2 = me.clone();
+            let agent = with_sessions(core, move |s, _| Ok(s.get(&me2).map(|r| r.agent))).await?;
+            let agent = agent.with_context(|| format!("{me} の記録が無い"))?;
+            if let Some(a) = old.spare.filter(|a| *a != agent) {
+                bail!("チケット {id} は {} の余った枠で始めるもの", a.name());
+            }
+            // 新しいリードと同じ見方で、余裕を見る
+            let look = check_room(core, agent, Some(&id), said.is_some(), false, Some(&me)).await?;
+            let plan = super::task_new::Plan {
+                title: old.title.clone(),
+                body: Some(brief(&old, &why)),
+                cwd: old.repo.clone(),
+                base,
+                name,
+                take: Some(old.clone()),
+            };
+            let task = super::task_new::make_task(core, plan, &from).await?.id;
+            let (t2, me2) = (task.clone(), me.clone());
+            let rec = match with_tasks(core, move |t| t.take(&t2, &me2)).await {
+                Ok(r) => r,
+                Err(e) => {
+                    let why = format!("リードに持たせられなかった: {e:#}");
+                    let _ = with_tasks(core, move |t| t.close(&task, &why)).await;
+                    return Err(e);
+                }
+            };
+            if let Some(look) = look {
+                let ev = Event::Started { task: rec.id.clone(), ticket: Some(id.clone()), human: !look.open() };
+                keep_look(core, ev, look).await;
+            }
+            let mut m = moved(State::Assigned, &from, Some(why), said);
+            m.assignee = Some(Assignee { task: rec.id.clone(), lead: Some(me), added: false });
+            let t = shift(core, &id, m)
+                .await
+                .with_context(|| format!("タスク {} は始めたが、チケット {id} の担当を記録できない", rec.id))?;
+            Ok(Response { tasks: Some(vec![rec]), ..one(t) })
+        }
         TicketAct::Start { id, why, said, base, name, agent, model, effort, env, cols, rows } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
             let old = givable(core, &who, &id, said.as_deref()).await?;
-            let look = check_room(core, agent, Some(&id), said.is_some(), old.state == State::Assigned).await?;
+            let look = check_room(core, agent, Some(&id), said.is_some(), old.state == State::Assigned, None).await?;
             let op = Op::TaskNew {
                 title: old.title.clone(),
                 body: Some(brief(&old, &why)),

@@ -140,6 +140,8 @@ pub struct Check {
     pub required: bool,
     /// 通った・落ちた。まだなら None
     pub ok: Option<bool>,
+    /// 始まった時刻(GitHub が返した形のまま。分からなければ無し)
+    pub started: Option<String>,
 }
 
 /// 関門が見る、PR の様子(1回の問い合わせで、head と CI を一緒に読む)
@@ -171,7 +173,7 @@ state headRefOid baseRefName isDraft mergeable mergeStateStatus isMergeQueueEnab
 checkSuites(first:100){pageInfo{hasNextPage} nodes{status workflowRun{id}}} \
 statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename \
 ... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$n) checkSuite{workflowRun{event workflow{name}}}} \
-... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}}}}";
+... on StatusContext{context state createdAt isRequired(pullRequestNumber:$n)}}}}}}}}}}";
 
 /// リポジトリ `at` の PR の番号。ほかのリポジトリの PR なら断る(番号だけで見ると、同じ番号の別の PR と取り違える)
 pub fn number(at: &Slug, url: &str) -> Result<u64> {
@@ -245,7 +247,8 @@ fn read_seen(out: &str) -> Result<Seen> {
             };
             (text(c, "context")?, ok)
         };
-        checks.push(Check { name: one_line(&name), required, ok });
+        let started = c["startedAt"].as_str().or(c["createdAt"].as_str()).map(Into::into);
+        checks.push(Check { name: one_line(&name), required, ok, started });
     }
     let running = list(suites).iter().filter(|s| !s["workflowRun"].is_null() && s["status"] != "COMPLETED").count();
     Ok(Seen {
