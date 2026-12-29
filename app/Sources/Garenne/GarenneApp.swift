@@ -1,4 +1,7 @@
 import AppKit
+#if DEBUG
+import Backstage
+#endif
 import SwiftUI
 
 /// garenne の画面(試作)。窓にはペインだけを出し、ほかのセッションは ⌘P の切り替えの画面から呼び出す。
@@ -11,6 +14,10 @@ struct GarenneApp: App {
     @AppStorage(Notifier.key) private var notify = true
 
     init() {
+        #if DEBUG
+        // 窓を作る前に、環境を変える前に
+        Backstage.enter()
+        #endif
         // 画面は誰のセッションでもない(エージェントのシェルから立てても、その ID で本体に頼まないように。
         // 画面のシェルとつなぐ子にも渡さない)
         unsetenv("GARENNE_SESSION_ID")
@@ -83,13 +90,8 @@ struct GarenneApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// アプリを手前に出す(人の前に出さずに試しを流しているあいだは、出さない)
-    @MainActor static func comeForward() {
-        #if DEBUG
-        if SelfTest.isQuiet { return }
-        #endif
-        NSApp.activate()
-    }
+    /// アプリを手前に出す(試しのあいだは、Backstage が止める)
+    @MainActor static func comeForward() { NSApp.activate() }
 
     /// 作業の窓か(スマホの口の窓や、小さい窓でなく)
     @MainActor static func isMain(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix("main") ?? false }
