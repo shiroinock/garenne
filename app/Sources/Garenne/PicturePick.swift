@@ -61,6 +61,8 @@ enum PictureLayer { case base, kanban, answer }
 
 extension EnvironmentValues {
     @Entry var pictureLayer = PictureLayer.base
+    /// 並べた画像を知らせる先(送ると片付けられる一覧が、並んでいる画像を覚えておくため)
+    @Entry var pictured: ((Set<String>) -> Void)?
 }
 
 /// 画像の並びが画面にあることの印(何も描かない)。並びの全体の後ろに1つ置く(送って見えなくなった1枚ずつの view は、片付けられるので)
@@ -94,7 +96,7 @@ struct Pickable: ViewModifier {
         let item = path, on = path.map(pick.items.contains) ?? false
         // ボタンにする(窓が手前に無くても、1回のクリックで効くように)
         Button {
-            if let item, NSApp.currentEvent.map({ $0.type == .leftMouseUp && $0.clickCount == 2 }) != true { pick.press(item) } else {
+            if let item, NSApp.currentEvent.map({ $0.type == .leftMouseUp && $0.clickCount == 2 && $0.modifierFlags.isDisjoint(with: [.command, .shift]) }) != true { pick.press(item) } else {
                 // 開くために押した分は、選んだことにしない
                 pick.clear()
                 open()

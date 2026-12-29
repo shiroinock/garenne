@@ -248,6 +248,8 @@ private struct InboxToast: View {
 struct InboxPanel: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = InboxState.shared
+    /// 知らせごとの、並んでいる画像(送って見えなくなった札は片付けられるので、ここで覚える)
+    @State private var pictures: [UInt64: Set<String>] = [:]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -268,16 +270,23 @@ struct InboxPanel: View {
                         if state.grouped {
                             ForEach(groups, id: \.key) { g in
                                 Text("\(g.title) · \(g.items.count) 件").font(.headline).padding(.top, 6)
-                                ForEach(g.items) { InboxCard(notice: $0, model: model) }
+                                ForEach(g.items) { card($0) }
                             }
                         } else {
-                            ForEach(state.items) { InboxCard(notice: $0, model: model) }
+                            ForEach(state.items) { card($0) }
                         }
                     }
                     .padding(12)
                 }
+                .background(PictureMark(paths: state.items.reduce(into: []) { $0.formUnion(pictures[$1.seq] ?? []) }))
             }
         }
+    }
+
+    private func card(_ n: RecentNotice) -> some View {
+        InboxCard(notice: n, model: model)
+            .environment(\.pictured) { pictures[n.seq, default: []].formUnion($0) }
+            .onChange(of: state.expanded.contains(n.seq)) { _, open in if !open { pictures[n.seq] = nil } }
     }
 
     /// タスクごと(新しい知らせのあったタスクから)。タスクの外のものは、まとめて1つ

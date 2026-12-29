@@ -122,6 +122,7 @@ struct PicturedText {
 /// 横に並べた画像。1枚なら大きめに出す
 struct PictureRow: View {
     let pictures: [Picture]
+    @Environment(\.pictured) private var pictured
 
     var body: some View {
         LazyVGrid(columns: pictures.count == 1 ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 120), spacing: 8, alignment: .top)],
@@ -140,6 +141,7 @@ struct PictureRow: View {
             }
         }
         .background(PictureMark(paths: Set(pictures.map(\.path))))
+        .onAppear { pictured?(Set(pictures.map(\.path))) }
     }
 
     static func open(_ p: Picture) {
