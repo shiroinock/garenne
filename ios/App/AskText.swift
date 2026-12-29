@@ -1,0 +1,123 @@
+import ImageIO
+import SwiftUI
+
+/// 質問の背景。見出し・箇条書き・コードの囲みだけを見分け、書かれた画像は、その行の下に出す
+struct AskText: View {
+    let ask: AskShown
+    let mac: Mac
+    /// 横に長いコードや表を、横に送っているところか(払う動きと取り違えないように、外へ伝える)
+    @Binding var sideways: Bool
+
+    var body: some View {
+        let blocks = Block.split(ask.background ?? "", images: ask.images)
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(blocks.indices, id: \.self) { i in
+                switch blocks[i] {
+                case .heading(let s): Text(inline(s)).font(.headline).padding(.top, 4)
+                case .line(let s): Text(inline(s))
+                case .item(let mark, let s):
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(mark).foregroundStyle(.secondary)
+                        Text(inline(s))
+                    }
+                case .code(let s):
+                    ScrollView(.horizontal) { Text(s).font(.footnote.monospaced()).padding(10) }
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .onScrollPhaseChange { _, new in sideways = new != .idle }
+                        .background(.quaternary, in: .rect(cornerRadius: 10))
+                case .image(let i): AskImage(image: i, mac: mac)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+        // 開くのは https のページだけ
+        .environment(\.openURL, OpenURLAction { $0.scheme == "https" ? .systemAction : .discarded })
+    }
+
+    private func inline(_ s: String) -> AttributedString {
+        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+    }
+}
+
+/// 画像。読み込む前から同じ高さを取り、下の答えの位置を動かさない
+private struct AskImage: View {
+    let image: ImageShown
+    let mac: Mac
+    @State private var shown: UIImage?
+    @State private var failed: String?
+    @State private var turn = 0
+    @State private var large = false
+
+    var body: some View {
+        Button {
+            if shown != nil { large = true } else if failed != nil { turn += 1 }
+        } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12).fill(.quaternary)
+                if let shown {
+                    Image(uiImage: shown).resizable().scaledToFit().padding(4)
+                } else if let failed {
+                    Label("\(failed)。押すと読み直す", systemImage: "photo.badge.exclamationmark").font(.footnote).padding()
+                } else {
+                    ProgressView()
+                }
+            }
+            .frame(height: 220)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(image.name)
+        .task(id: turn) {
+            guard shown == nil else { return }
+            failed = nil
+            do throws(Trouble) {
+                let data = try await mac.image(image.key)
+                shown = await Self.decode(data)
+                if shown == nil { failed = "画像を読めない" }
+            } catch {
+                if !Task.isCancelled { failed = error.title }
+            }
+        }
+        .fullScreenCover(isPresented: $large) {
+            if let shown { Large(image: shown, name: image.name).veiled() }
+        }
+    }
+
+    /// 大きな画像で、端末のメモリを使い切らないように、縮めて開く
+    @concurrent private static func decode(_ data: Data) async -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 3000,
+        ]
+        guard let s = CGImageSourceCreateWithData(data as CFData, nil),
+            let i = CGImageSourceCreateThumbnailAtIndex(s, 0, options as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: i)
+    }
+}
+
+/// 画像を画面いっぱいに見る。2本の指か、2回押すと大きくなる
+private struct Large: View {
+    let image: UIImage
+    let name: String
+    @State private var scale = 1.0
+    @GestureState private var pinch = 1.0
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { g in
+                let s = min(max(scale * pinch, 1), 6)
+                ScrollView([.horizontal, .vertical]) {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .frame(width: g.size.width * s, height: g.size.height * s)
+                }
+                .gesture(MagnifyGesture().updating($pinch) { v, p, _ in p = v.magnification }.onEnded { scale = min(max(scale * $0.magnification, 1), 6) })
+                .onTapGesture(count: 2) { withAnimation { scale = scale > 1 ? 1 : 3 } }
+            }
+            .navigationTitle(name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("閉じる", systemImage: "xmark") { dismiss() } }
+        }
+    }
+}
