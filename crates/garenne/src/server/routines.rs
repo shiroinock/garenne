@@ -15,8 +15,12 @@ async fn with_routines<T: Send + 'static>(
 }
 
 async fn record(core: &Arc<Core>, name: &str, ev: Event) -> Result<()> {
+    record_at(core, name, now(), ev).await
+}
+
+async fn record_at(core: &Arc<Core>, name: &str, at: u64, ev: Event) -> Result<()> {
     let name = name.to_string();
-    let res = with_routines(core, move |r| r.record(&name, now(), ev)).await;
+    let res = with_routines(core, move |r| r.record(&name, at, ev)).await;
     core.touch();
     res
 }
@@ -48,28 +52,31 @@ pub(super) async fn watch_routines(core: Arc<Core>) {
     }
 }
 
-/// 枠を見る時刻が来た routine があり、使用量の数字が古ければ、聞き直す(Mac が起きた直後に、古い数字のせいで見送らないように)
-async fn freshen_usage(core: &Arc<Core>) -> Result<()> {
+/// `at` までに、枠を見る時刻が来た routine があり、使用量の数字が古ければ、聞き直す(Mac が起きた直後に、古い数字のせいで見送らないように)
+async fn freshen_usage(core: &Arc<Core>, at: u64) -> Result<()> {
     if usage_poll_interval().is_none() {
         return Ok(());
     }
-    let due = with_routines(core, |r| {
-        let due = r.known().values().filter(|k| k.next_ms().is_some_and(|at| at <= now()));
+    let due = with_routines(core, move |r| {
+        let due = r.known().values().filter(|k| k.next_ms().is_some_and(|next| next <= at));
         Ok(due.filter_map(|k| k.on.as_ref()?.spare.clone()).flat_map(|s| s.agents).collect::<Vec<_>>())
     })
     .await?;
     for agent in [Agent::Claude, Agent::Codex].into_iter().filter(|a| due.contains(a)) {
         let usage = core.usage.lock().unwrap_or_else(|e| e.into_inner()).all();
-        let at = usage.iter().find(|u| u.agent == agent).and_then(|u| u.at_ms);
-        if at.is_none_or(|at| now().saturating_sub(at) > crate::spare::FRESH) {
+        let read = usage.iter().find(|u| u.agent == agent).and_then(|u| u.at_ms);
+        if read.is_none_or(|read| at.saturating_sub(read) > crate::spare::FRESH) {
             ask_usage(core, agent).await;
         }
     }
     Ok(())
 }
 
+/// 時刻の来た routine を見る。1回のあいだは、始めに見た時刻だけを使う。使用量を聞くあいだに時刻が進むと(Mac が寝て起きた、
+/// など)、聞き直していない回が来たことになり、古い数字で見送ってしまう。あいだに来た回は、次に見るときに、聞き直してから見る
 async fn tick(core: &Arc<Core>) -> Result<()> {
-    freshen_usage(core).await?;
+    let at = now();
+    freshen_usage(core, at).await?;
     let _one = core.giving.lock().await;
     turn_off_changed(core).await?;
     let known = with_routines(core, |r| Ok(r.known().clone())).await?;
@@ -80,7 +87,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
             eprintln!("garenne: routine {name} をオフに戻したことを窓口に知らせられない: {e:#}");
         }
         let (Some(config), Some(next)) = (&k.on, k.next_ms()) else { continue };
-        if next > now() {
+        if next > at {
             continue;
         }
         // 前の回が残っていれば飛ばす。書いたあと、書いたと記録する前に本体が落ちたときも、ここで飛ばして2枚にしない
@@ -89,14 +96,14 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
                 let why = format!("前の回のチケット {} が{}のまま", t.id, t.state.label());
                 let looks = match &config.spare {
                     None => Vec::new(),
-                    Some(s) => look_at(core, s).await.unwrap_or_default(),
+                    Some(s) => look_at(core, s, at).await.unwrap_or_default(),
                 };
                 Event::Skipped { why, looks }
             }
             None => {
                 let (picked, looks) = match &config.spare {
                     None => (Ok(None), Vec::new()),
-                    Some(s) => pick_spare(core, &name, s).await,
+                    Some(s) => pick_spare(core, &name, s, at).await,
                 };
                 match picked {
                     Err(why) => Event::Skipped { why, looks },
@@ -110,25 +117,30 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         if let Event::Skipped { why, .. } = &ev {
             eprintln!("garenne: routine {name} を飛ばした: {why}");
         }
-        record(core, &name, ev).await?;
+        record_at(core, &name, at, ev).await?;
     }
     Ok(())
 }
 
-async fn look_at(core: &Arc<Core>, s: &Spare) -> Result<Vec<Look>> {
+async fn look_at(core: &Arc<Core>, s: &Spare, at: u64) -> Result<Vec<Look>> {
     let (c, s) = (core.clone(), s.clone());
     tokio::task::spawn_blocking(move || {
         let lines = crate::usage::lines(&c.data_dir)?;
         let usage = c.usage.lock().unwrap_or_else(|e| e.into_inner()).all();
         let of = |a| usage.iter().find(|u| u.agent == a);
-        Ok(s.agents.iter().map(|a| crate::spare::look(*a, s.keep, of(*a), &lines, now())).collect())
+        Ok(s.agents.iter().map(|a| crate::spare::look(*a, s.keep, of(*a), &lines, at)).collect())
     })
     .await?
 }
 
 /// 枠の余りを見て、渡すエージェントを選ぶ(`giving` の鍵を持って呼ぶ)。始めないなら、そのわけ。分からないことがあれば始めない
-async fn pick_spare(core: &Arc<Core>, name: &str, s: &Spare) -> (std::result::Result<Option<Look>, String>, Vec<Look>) {
-    let looks = match look_at(core, s).await {
+async fn pick_spare(
+    core: &Arc<Core>,
+    name: &str,
+    s: &Spare,
+    at: u64,
+) -> (std::result::Result<Option<Look>, String>, Vec<Look>) {
+    let looks = match look_at(core, s, at).await {
         Ok(l) => l,
         Err(e) => return (Err(format!("枠の余りが分からない: {e:#}")), Vec::new()),
     };

@@ -118,6 +118,66 @@ fn a_routine_writes_one_ticket_when_its_time_comes() {
     let _ = std::fs::remove_file(clock);
 }
 
+/// 使用量を聞いているあいだに時刻が進んでも(Mac が寝て起きた、など)、古い数字で見送って、その回を逃さない
+#[test]
+fn a_spare_routine_keeps_to_one_time_while_it_asks_for_usage() {
+    const HOUR: u64 = 3_600_000;
+    let clock = std::env::temp_dir().join(format!("garenne-clock-jump-{}", std::process::id()));
+    let set = |ms: u64| {
+        let new = clock.with_extension("new");
+        std::fs::write(&new, ms.to_string()).unwrap();
+        std::fs::rename(new, &clock).unwrap();
+    };
+    set(T);
+    let l = Launcher::with_env(&[
+        ("GARENNE_ROUTINE_CLOCK", clock.to_str().unwrap()),
+        ("GARENNE_ROUTINE_POLL_MS", "50"),
+        // 使用量を聞くのは、routine の時刻が来たときだけにする
+        ("GARENNE_USAGE_POLL_MS", "999999999999"),
+    ]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let (asked, go) = (dir.join("asked"), dir.join("go"));
+    let resets = (T + 7 * DAY) / 1000;
+    // 聞かれたら印を置き、許しが出るまで答えない
+    let script = format!(
+        "#!/bin/sh\nread a; read b; read c\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho '{{\"id\":2,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":5,\"windowDurationMins\":10080,\"resetsAt\":{resets}}}}}}}}}'\nexec sleep 600\n",
+        asked.display(),
+        go.display()
+    );
+    let codex = dir.join("core-bin/codex");
+    std::fs::write(codex.with_extension("new"), script).unwrap();
+    std::fs::set_permissions(codex.with_extension("new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::rename(codex.with_extension("new"), &codex).unwrap();
+    let conf = dir.join("config/garenne/routines");
+    std::fs::create_dir_all(&conf).unwrap();
+    let text = format!(
+        "title = \"care\"\ngoal = \"直す\"\nwhen = \"FREQ=DAILY;BYHOUR=0,6,12,18\"\nrepo = \"{}\"\n[spare]\nagents = [\"codex\"]\n",
+        repo.display()
+    );
+    std::fs::write(conf.join("care.toml"), text).unwrap();
+    set(T + 2 * DAY);
+    ok(&l.cli(&["routine", "on", "care"]));
+    let looked = || -> Vec<Value> {
+        let text = std::fs::read_to_string(l.core.data().join("routines.jsonl")).unwrap();
+        let all = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+        all.filter(|v| v["t"] != "on").collect()
+    };
+
+    let _ = std::fs::remove_file(&asked);
+    set(T + 2 * DAY + 6 * HOUR);
+    until(&l, "使用量を聞かない", || asked.exists());
+    set(T + 5 * DAY);
+    std::fs::write(&go, "").unwrap();
+    until(&l, "2回見ない", || looked().len() == 2);
+    let all = looked();
+    // 聞いた数字は、時刻が来たと見たときのもので見る(週の前半なので始めない)
+    assert!(all[0]["t"] == "skipped" && all[0]["why"].as_str().unwrap().contains("前半"), "{all:?}");
+    // 進んだ先の回は、聞き直してから見るので、始められる
+    assert!(all[1]["t"] == "wrote" && tickets(&l).len() == 1, "{all:?}");
+    let _ = std::fs::remove_file(clock);
+}
+
 #[test]
 fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
     const HOUR: u64 = 3_600_000;
