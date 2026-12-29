@@ -482,6 +482,8 @@ async fn pick_from_phone(
         Ok(r) => r,
         Err(r) => return *r,
     };
+    // ほかのチケットを渡しているあいだは待つ。待つあいだに取り消されたか、切られたものは通さないよう、待ってから確かめる
+    drop(core.giving.lock().await);
     if let Err(r) = registered(core, token, node).await {
         return *r;
     }

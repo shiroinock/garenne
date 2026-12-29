@@ -481,6 +481,7 @@ async function pick(id) {
     picking.set(id, e.status ? e.message : 'Mac につながらなかった。看板が新しくなってもまだ候補なら、もう一度押す')
   }
   boardStamp = ''
+  boardTurn++
   drawBoard()
   refresh()
 }
@@ -520,6 +521,8 @@ function turn(to = tab) {
 for (const t of ['home', 'board']) $(`tab-${t}`).addEventListener('click', () => { turn(t); refresh() })
 
 let boardStamp = ''
+/** 看板を変えた回数(変える前に頼んだ古い看板で、変えたあとのものを上書きしないように) */
+let boardTurn = 0
 
 let stamp = ''
 let busy = false
@@ -538,13 +541,16 @@ async function refresh() {
       }
     }
     if (tab === 'board' && $('pair').hidden) {
+      const turned = boardTurn
       const b = await ask(`/api/board${boardStamp && `?since=${boardStamp}`}`)
       if (b.status !== 204) {
         const got = await b.json()
-        boardState = got.state
-        boardStamp = got.stamp
-        for (const id of picking.keys()) if (!boardState.tickets.some((t) => t.id === id && t.state === 'candidate')) picking.delete(id)
-        drawBoard()
+        if (turned === boardTurn) {
+          boardState = got.state
+          boardStamp = got.stamp
+          for (const id of picking.keys()) if (!boardState.tickets.some((t) => t.id === id && t.state === 'candidate')) picking.delete(id)
+          drawBoard()
+        }
       }
     }
     $('link').hidden = true
