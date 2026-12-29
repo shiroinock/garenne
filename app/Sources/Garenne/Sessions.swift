@@ -423,10 +423,12 @@ final class SessionsModel: ObservableObject {
     /// 変わったなら、わけとひとことを新しい質問に移す。質問ごと無くなったのに断られていれば、わけを窓の下に出す
     private func settleDrafts() {
         for (id, d) in drafts where !asks.contains(where: { $0.id == id }) && (!d.sending || d.sent) {
+            // 直しがコミットされるなどで引っ込んだ質問は、同じ ID でまた出ることがある。書きかけは残しておく
+            let kind = id.prefix(through: id.lastIndex(of: "-") ?? id.startIndex)
+            if id.contains("/"), !d.sent, d.error == nil, !d.note.isEmpty, !asks.contains(where: { $0.id.hasPrefix(kind) }) { continue }
             drafts[id] = nil
             if d.sent { continue }
             // `<タスク>/<種類>-<回>`。閉じた PR(pr)の番号は PR の番号で、回ではないので移さない
-            let kind = id.prefix(through: id.lastIndex(of: "-") ?? id.startIndex)
             // エージェントが聞いたもの(q-…)は、どれも別の質問なので移さない
             if id.contains("/"), !kind.hasSuffix("/pr-"), let next = asks.first(where: { $0.id.hasPrefix(kind) }) {
                 if d.error == nil && d.note.isEmpty { continue }
