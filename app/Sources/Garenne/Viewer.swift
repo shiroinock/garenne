@@ -613,11 +613,23 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     override var acceptsFirstResponder: Bool { true }
 
     /// その受け手が、どれかのビューワーの中にあるか
-    static func contains(_ r: NSResponder?) -> Bool {
+    static func contains(_ r: NSResponder?) -> Bool { holding(r) != nil }
+
+    /// それを含むビューワー
+    static func holding(_ r: NSResponder?) -> ViewerView? {
         var v = r as? NSView
         while let at = v, !(at is ViewerView) { v = at.superview }
-        return v != nil
+        return v as? ViewerView
     }
+
+    /// 出している画像のファイル(何ページもある TIFF など、Quick Look で出しているものも)
+    var shownImage: String? {
+        // 読んでいる途中は、まだ前のファイルが出ている
+        guard let shown, loading == nil, shown == place.file, !(display is NoteDisplay), UTType(filenameExtension: (shown as NSString).pathExtension)?.conforms(to: .image) == true else { return nil }
+        return shown
+    }
+
+    @objc private func putImage() { if let p = shownImage { Quote.shared.run(images: [p]) } }
 
     private var hasFocus: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) ?? false }
 
@@ -1048,6 +1060,11 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
         display = d
         d.view.frame = content.bounds
         d.view.autoresizingMask = [.width, .height]
+        if d is ImageDisplay {
+            let menu = NSMenu()
+            menu.addItem(withTitle: PickText.put, action: #selector(putImage), keyEquivalent: "").target = self
+            d.view.menu = menu
+        }
         content.addSubview(d.view, positioned: .below, relativeTo: divider)
         (d as? ZoomDisplay)?.onZoom = { [weak self] in self?.updateZoom() }
         if focused { window?.makeFirstResponder(focusTarget) }

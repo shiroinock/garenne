@@ -223,7 +223,10 @@ final class KanbanState: ObservableObject {
         if !isOpen {
             SwitcherState.shared.close()
             OverviewState.shared.close()
+            AnswerState.shared.close()
             (isOpen, self.item, unfolded) = (true, nil, false)
+            // 隠れたところで選んであった画像を、入れないように
+            PicturePick.shared.clear()
             SwitcherState.releaseKeys()
             BoardState.shared.wake()
             opened = Date()
@@ -235,6 +238,7 @@ final class KanbanState: ObservableObject {
     func close() {
         guard isOpen else { return }
         (isOpen, writing) = (false, false)
+        PicturePick.shared.clear()
         TaskPageState.shared.watch(nil)
         ViewerLog.write("close", to: "kanban.jsonl", began: opened, [:])
         Workspace.shared.refocus()
@@ -302,7 +306,7 @@ struct KanbanOverlay: View {
 
     var body: some View {
         ZStack {
-            if state.isOpen { KanbanView(model: model).transition(.opacity) }
+            if state.isOpen { KanbanView(model: model).environment(\.pictureLayer, .kanban).transition(.opacity) }
         }
         .animation(KanbanState.motion, value: state.isOpen)
         // 閉じていくあいだは、下のペインを押せる
