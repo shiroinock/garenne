@@ -1478,7 +1478,9 @@ fn the_human_can_decide_what_is_left_to_the_desk() {
     let (id, lead, dir) = merge_task(&l, "");
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "desk_merge" && f["status"]["told"] == true);
     let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
-    assert!(got.contains("窓口がいないので、人にも出している"), "{got}");
+    assert!(got.contains("窓口がいないので、人にも出している") && !got.contains("決めるのは窓口"), "{got}");
+    let shown = ok(&l.cli(&["asks"]));
+    assert!(shown.contains("人が決める") && !shown.contains("リードも答えられる"), "{shown}");
     let mut screen = Screen::subscribed(&l.core.dir);
     screen.asks_until("人への質問", |a| a.len() == 1);
     let mut screen = Screen::subscribed(&l.core.dir);

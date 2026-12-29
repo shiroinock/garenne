@@ -214,6 +214,8 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
             match why {
                 Some(why) => quiet.push(crate::ask::Quiet { ask, why }),
                 None => {
+                    // 窓口に任せたものでも、窓口がいなくて人に出すなら、人が決める(リードは決められない)
+                    ask.human |= ask.desk;
                     // 出すものは、どれも人の番だと見せる(件数と通知にも入る)
                     ask.stuck = !ask.human;
                     shown.push(ask);

@@ -316,7 +316,12 @@ pub(super) fn flow_notice(
     match &f.status {
         // 聞くことは、ほかの聞くことと同じ形で送る
         FlowStatus::Asking { .. } => {
-            let ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
+            let mut ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
+            // 窓口に任せたものがリードに届くのは、窓口がいなくて、人に出しているとき
+            let no_desk = f.desk_decides() && t.lead.as_deref() == Some(to);
+            if let Some(a) = ask.as_mut().filter(|_| no_desk) {
+                a.human = true;
+            }
             let mut body = ask.as_ref().map(|a| a.notice()).unwrap_or_default();
             let quiet = ask.and_then(|a| t.quiet(&a.id));
             let raise = format!(
@@ -326,7 +331,7 @@ pub(super) fn flow_notice(
             // 直せるのは誰か・人に出しているか・何を待っているかを、組み合わせごとに書く
             body.push_str(&match (quiet, f.lead_can_fix()) {
                 // 窓口がいなくて、リードに知らせている
-                (Some(why), _) if why == crate::ask::DESK && t.lead.as_deref() == Some(to) => {
+                (Some(why), _) if why == crate::ask::DESK && no_desk => {
                     "\n窓口がいないので、人にも出している。決めるのは人(か、戻ってきた窓口)で、リードは決められない。".into()
                 }
                 (Some(why), _) if why == crate::ask::DESK => String::new(),
