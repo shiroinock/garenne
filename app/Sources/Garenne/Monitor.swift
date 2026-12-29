@@ -9,8 +9,9 @@ import SwiftUI
     @Published var isOpen = false
     @Published var monitor: Monitor?
     @Published var error: String?
-    /// 見ている、跳ねたところの始まり(無ければ、いま)
-    @Published var spike: UInt64?
+    /// 見ている、跳ねたところ(無ければ、いま)。押したときの中身を持っておく(聞き直すたびに探すと、窓の外へ流れたり、もっと高くなった
+    /// りしたときに見失う)
+    @Published var spike: LoadSpike?
     var ask: ((ScreenRequestOp) async throws -> Reply)?
     /// 1度だけ聞く(試しが、作りものに差し替えるため)
     var held = false
@@ -136,7 +137,7 @@ enum MonitorText {
 
 private struct MonitorGraphs: View {
     let m: Monitor
-    @Binding var spike: UInt64?
+    @Binding var spike: LoadSpike?
 
     private var from: Date { MonitorText.date(m.nowMs - 3_600_000) }
     private var now: Date { MonitorText.date(m.nowMs) }
@@ -204,9 +205,10 @@ private struct MonitorGraphs: View {
                 let plot = proxy.plotFrame.map { g[$0] } ?? .zero
                 ForEach(m.spikes, id: \.startMs) { s in
                     if let x = proxy.position(forX: MonitorText.date(s.atMs)), let y = proxy.position(forY: min(s.load, top)) {
-                        Button { spike = spike == s.startMs ? nil : s.startMs } label: {
+                        let on = spike.map { $0.startMs == s.startMs || $0.atMs == s.atMs } ?? false
+                        Button { spike = on ? nil : s } label: {
                             Circle().fill(.red).frame(width: 9, height: 9)
-                                .overlay { if spike == s.startMs { Circle().strokeBorder(.primary, lineWidth: 2).frame(width: 15, height: 15) } }
+                                .overlay { if on { Circle().strokeBorder(.primary, lineWidth: 2).frame(width: 15, height: 15) } }
                                 .frame(width: 24, height: 24).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -238,10 +240,10 @@ private struct MonitorGraphs: View {
 
 private struct MonitorTops: View {
     let m: Monitor
-    @Binding var spike: UInt64?
+    @Binding var spike: LoadSpike?
 
     var body: some View {
-        let then = m.spikes.first { $0.startMs == spike }
+        let then = spike
         VStack(alignment: .leading, spacing: 12) {
             if let then {
                 HStack(alignment: .firstTextBaseline) {
@@ -380,7 +382,7 @@ extension SelfTest {
         st.monitor = full
         await rest(1)
         shot("1-busy")
-        st.spike = peak.startMs
+        st.spike = peak
         await rest(0.6)
         shot("2-spike")
         st.spike = nil

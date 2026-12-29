@@ -235,7 +235,7 @@ struct LoadSpike: Codable, Equatable, Sendable {
     /// いちばん高いときの時刻
     var atMs: UInt64
     var load: Double
-    /// 跳ね始めた時刻(続いているあいだも変わらないので、選んだものを覚えるのに使う)
+    /// 跳ね始めた時刻(見せる長さより前から続いているものは、その中の初めの記録の時刻)
     var startMs: UInt64
     var tops: [LoadTop]
 

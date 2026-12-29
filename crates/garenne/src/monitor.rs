@@ -62,7 +62,7 @@ pub struct LoadBand {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 pub struct LoadSpike {
-    /// 跳ね始めた時刻(続いているあいだも変わらないので、選んだものを覚えるのに使う)
+    /// 跳ね始めた時刻(見せる長さより前から続いているものは、その中の初めの記録の時刻)
     pub start_ms: u64,
     /// いちばん高いときの時刻
     pub at_ms: u64,
