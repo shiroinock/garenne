@@ -123,6 +123,20 @@ enum GateDid {
     Headless,
     /// `open`・`osascript` を断った
     Refused,
+    /// `codex` を、履歴に残さない形にした([`crate::codex_gate`])
+    Ephemeral,
+}
+
+/// 入口でしたことを残す(残せなくても、することは変えない)
+fn note(file: &Path, what: GateDid, app: &str) {
+    let session = std::env::var(crate::SESSION_ENV).ok();
+    let line = GateLine { v: LINE_VERSION, at_ms: crate::store::now_ms(), session, what, app: app.into() };
+    let _ = crate::store::append_json(file, &line);
+}
+
+pub(crate) fn note_ephemeral(data: &Path) {
+    // 窓の記録とは分ける(この種類を知らない版の点検が、壊れた行とみなさないように)
+    note(&data.join("codex-gates.jsonl"), GateDid::Ephemeral, "codex");
 }
 
 pub(crate) fn check_gate_line(raw: &[u8]) -> Result<(), String> {
@@ -344,17 +358,25 @@ const GATES: &[&str] = &["open", "osascript"];
 /// Node に読ませるもの
 const SHIM: &str = "garenne-headless.cjs";
 
-/// エージェントの `PATH` の先頭のフォルダに、包みと、Node に読ませるものを置く(macOS だけ)
+/// エージェントの `PATH` の先頭のフォルダに、包みと、Node に読ませるものを置く(`codex` の包みのほかは、macOS だけ)
 /// 包みは `garenne`(シェルの文。無ければ、同じフォルダのもの)を呼ぶ
 pub(crate) fn write_gates(dir: &Path, garenne: Option<&Path>) -> Result<()> {
-    if !cfg!(target_os = "macos") {
-        return Ok(());
-    }
-    crate::wrap::write_if_changed(&dir.join(SHIM), include_str!("windows/garenne-headless.cjs"), 0o644)?;
     let exe = match garenne {
         Some(g) => crate::wrap::sh_quote(g.to_str().context("garenne の場所が UTF-8 でない")?),
         None => "\"$(dirname \"$0\")/garenne\"".into(),
     };
+    let codex = format!(
+        "#!/bin/sh\n# garenne が書く。エージェントの流す codex exec を、人の Codex の履歴に残さないようにする包み\n\
+         d=$(dirname \"$0\")\n\
+         if {exe} codex-gate ok 2> /dev/null; then exec {exe} codex-gate \"$d\" \"$@\"; fi\n\
+         # garenne がこの包みを知らない(古い版に戻した)か、無くなった。自分を外して、本物を流す\n\
+         PATH=$(printf '%s' \"$PATH\" | tr ':' '\\n' | grep -vxF \"$d\" | paste -sd: -)\nexport PATH\nexec codex \"$@\"\n"
+    );
+    crate::wrap::write_if_changed(&dir.join("codex"), &codex, 0o755)?;
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    crate::wrap::write_if_changed(&dir.join(SHIM), include_str!("windows/garenne-headless.cjs"), 0o644)?;
     for name in GATES {
         let body = format!(
             "#!/bin/sh\n# garenne が書く。エージェントが、人の画面に窓を出さないようにする包み\n\
@@ -396,9 +418,7 @@ pub(crate) fn step_env(
     garenne_pty::create_private_dir(&dir)?;
     write_gates(&dir, Some(exe))?;
     let mut env = quiet_env(&dir, node);
-    if !env.is_empty() {
-        env.push(("PATH", format!("{}:{}", dir.display(), path.unwrap_or("/usr/bin:/bin"))));
-    }
+    env.push(("PATH", format!("{}:{}", dir.display(), path.unwrap_or("/usr/bin:/bin"))));
     Ok(env)
 }
 
@@ -545,15 +565,7 @@ pub fn gate(tool: &str, args: &[std::ffi::OsString], data: &Path) -> ! {
             "{REFUSED}({tool})。中身を見るだけなら、ファイルを読むか、窓なしの道具(ブラウザなら `--headless=new`)を使う。"
         ),
     }
-    let line = GateLine {
-        v: LINE_VERSION,
-        at_ms: crate::store::now_ms(),
-        session: std::env::var(crate::SESSION_ENV).ok(),
-        what: GateDid::Refused,
-        app: (*tool).into(),
-    };
-    // 残せなくても、断ることは変わらない
-    let _ = crate::store::append_json(&data.join("window-gates.jsonl"), &line);
+    note(&data.join("window-gates.jsonl"), GateDid::Refused, tool);
     eprintln!("人が自分で開くなら、Claude Code の `!` でなく、シェルのペインで打つ。");
     std::process::exit(1);
 }

@@ -281,6 +281,18 @@ impl Review {
         Ok(())
     }
 
+    /// `garenne task flow log` と `garenne review` で見せる文
+    pub fn text(&self) -> String {
+        let model = self.model.as_deref().map(|m| format!("、モデル {m}")).unwrap_or_default();
+        let mut s = format!("レビュー: {}{model}、重さ {}\n", self.agent.name(), self.tier);
+        if !self.aspects.is_empty() {
+            s.push_str(&format!("見た観点: {}\n", self.aspects.join("、")));
+        }
+        let list = self.list(self.numbered());
+        s.push_str(if list.is_empty() { "指摘は無い。\n" } else { &list });
+        s
+    }
+
     /// 指摘を並べた文
     pub fn list<'a>(&self, findings: impl Iterator<Item = (u32, &'a Finding)>) -> String {
         let mut s = String::new();

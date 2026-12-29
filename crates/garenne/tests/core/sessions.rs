@@ -32,14 +32,14 @@ fn core_starts_lists_and_stops_sessions() {
         "{out:?}"
     );
     assert_eq!(std::fs::canonicalize(g).unwrap(), std::fs::canonicalize(env!("CARGO_BIN_EXE_garenne")).unwrap());
-    // 置くのは garenne と、窓を出させない包み(macOS だけ)だけ
+    // 置くのは garenne と、包み(窓を出させないものは macOS だけ)だけ
     let mut placed: Vec<_> =
         std::fs::read_dir(Path::new(g).parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
     placed.sort();
     let want: &[&str] = if cfg!(target_os = "macos") {
-        &["garenne", "garenne-headless.cjs", "open", "osascript"]
+        &["codex", "garenne", "garenne-headless.cjs", "open", "osascript"]
     } else {
-        &["garenne"]
+        &["codex", "garenne"]
     };
     assert_eq!(placed, want);
     // 作業フォルダは呼んだ人のフォルダ
