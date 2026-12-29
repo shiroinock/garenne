@@ -1072,6 +1072,8 @@ case "$1 $2" in
 'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
+'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\",\"ref\":\"$branch\",\"repo\":{\"full_name\":\"me/proj\"}},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\",\"full_name\":\"me/proj\"}}}";;
+'api repos/me/proj/pulls/7/update-branch') echo "$*" >> updates; [ -e clash ] && { echo 'gh: merge conflict between base and head (HTTP 422)' >&2; exit 1; }; [ -e down ] && { rm down; echo 'gh: rate limit (HTTP 403)' >&2; exit 1; }; echo '{}';;
 'api repos/me/proj/issues/2/comments'*) if [ "$5" = -X ]; then f=$(echo "$8" | sed 's/^body=@//'); cat "$f" >> comments; echo posted; elif [ -e comments ]; then echo '{"body":"'"$(head -1 comments)"'","html_url":"there","login":"me"}'; fi;;
 *) echo "知らない頼み: $*" >&2; exit 1;;
 esac
@@ -1736,6 +1738,100 @@ fn a_waiting_lead_takes_one_more_ticket() {
     }
     // もう1つ、また始められる
     ok(&run(&slot, &["ticket", "take", &second, "--why", "x"]));
+}
+
+/// 積んだ PR には、下の PR が全部マージされたら、本体が取り込みを GitHub に1度だけ頼み、リードに知らせる
+#[test]
+fn a_stacked_pr_is_updated_when_everything_below_is_merged() {
+    for clash in [false, true] {
+        let mut l = Launcher::with_env(&[("GARENNE_WAITS_POLL_MS", "100")]);
+        let (id, lead, slot) = task_in(&l, PR_STEPS, &[("GARENNE_FAKE_IDLE", "1")]);
+        let dir = fake_github(&l, &slot);
+        commit(&slot, "a.txt");
+        git_in(&slot, &["push", "--quiet", "origin", "HEAD"]);
+        let head = git_in(&slot, &["rev-parse", "HEAD"]);
+        git_in(&slot, &["config", "--remove-section", &format!("url.{}", dir.join("origin.git").display())]);
+        if clash {
+            std::fs::write(dir.join("clash"), "").unwrap();
+        }
+        let run = |args: &[&str]| l.cli_at(&slot, Some(&lead), args, &[]);
+        let link = |n: &str, pr: &str, state: &str| {
+            std::fs::write(dir.join("no"), pr).unwrap();
+            std::fs::write(dir.join("state"), state).unwrap();
+            ok(&run(&["task", "pr", "link", n, pr]));
+        };
+        ok(&run(&["task", "pr", "plan", "いちばん下"]));
+        ok(&run(&["task", "pr", "plan", "下", "--on", "1"]));
+        ok(&run(&["task", "pr", "plan", "上"]));
+        // あとから積んだと書いてもよい。輪にはできない
+        ok(&run(&["task", "pr", "stack", "3", "--on", "2"]));
+        assert!(!run(&["task", "pr", "stack", "1", "--on", "3"]).status.success());
+        assert!(!run(&["task", "pr", "plan", "迷子", "--on", "9"]).status.success());
+        link("2", "5", "MERGED");
+        link("3", "7", "OPEN");
+        let updates = || std::fs::read_to_string(dir.join("updates")).unwrap_or_default();
+        // すぐ下がマージされていても、その下が残っているうちは頼まない
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(updates(), "");
+        // 向き先が下のブランチのうちは、待っていると1度だけ知らせて待つ。混んでいて断られたら、頼み直す
+        std::fs::write(dir.join("base"), "lower").unwrap();
+        std::fs::write(dir.join("down"), "").unwrap();
+        link("1", "6", "MERGED");
+        std::fs::write(dir.join("no"), "7").unwrap();
+        std::fs::write(dir.join("state"), "OPEN").unwrap();
+
+        let told = |l: &Launcher| {
+            let got = ok(&l.cli(&["inbox", "--peek", "--json", "--session", &lead]));
+            let got: serde_json::Value = serde_json::from_str(&got).unwrap();
+            let all = got.as_array().unwrap().iter().map(|n| n["body"].as_str().unwrap().to_string());
+            all.filter(|b| b.contains("積んだ PR 3")).collect::<Vec<_>>()
+        };
+        let until = Instant::now() + Duration::from_secs(30);
+        while told(&l).is_empty() {
+            assert!(Instant::now() < until, "{id}: 知らせが来ない\n{}", l.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(told(&l)[0].contains("向き先が lower"), "{:?}", told(&l));
+        std::fs::remove_file(dir.join("base")).unwrap();
+        while told(&l).len() < 2 {
+            assert!(Instant::now() < until, "{id}: 取り込みの知らせが来ない\n{}", l.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let want = if clash { "向き先とぶつかる" } else { "GitHub に頼んだ" };
+        assert!(told(&l)[1].contains(want), "{:?}", told(&l));
+        // 立て直しても、頼み直さない
+        l.crash();
+        l.restart_with(&[("GARENNE_WAITS_POLL_MS", "100")]);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!((told(&l).len(), updates().lines().count()), (2, if clash { 1 } else { 2 }), "{}", updates());
+        assert!(updates().contains(&format!("expected_head_sha={head}")), "{}", updates());
+    }
+}
+
+/// PR を出したあとで積んだと書いても、下が残っているうちは、関門を通さない
+#[test]
+fn the_gate_does_not_pass_a_pr_stacked_on_an_open_one() {
+    let l = Launcher::with_env(FAST);
+    let (id, lead, slot) = task_with(&l, PR_STEPS);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
+    commit(&slot, "a.txt");
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    run(&["task", "pr", "plan", "上", "--body-file", body.to_str().unwrap(), "--task", &id]);
+    run(&["task", "flow", "start", "mini", "--task", &id]);
+    run(&["task", "flow", "done", "1", "--task", &id]);
+    wait_flow(&l, &id, |f| f["at"] == "gate" && f["status"]["state"] == "running" && f["pr"].is_string());
+    run(&["task", "pr", "plan", "下", "--task", &id]);
+    run(&["task", "pr", "stack", "1", "--on", "2", "--task", &id]);
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    let f = wait_flow(&l, &id, |f| f["at"] == "gate" && f["status"]["state"] == "asking");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("下がまだマージされていない"), "{f}");
+    // 積んだことを外せば、通る
+    run(&["task", "pr", "stack", "1", "--none", "--task", &id]);
+    run(&["task", "flow", "retry", "--task", &id]);
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
 
 /// PR を作っているあいだに、同じチケットの予定が足されても、題と本文を使った予定に結び付ける

@@ -360,9 +360,9 @@ async fn task_act_as(
     let flow = act.is_flow();
     let rec = match act {
         act if flow => flow_act(core, &t, act, &from, who).await,
-        TaskAct::Plan { title, ticket } => {
+        TaskAct::Plan { title, ticket, on } => {
             let title = check_title(&title, "PR の題")?;
-            with_tasks(core, move |t| t.plan(&id2, &title, ticket)).await
+            with_tasks(core, move |t| t.plan(&id2, &title, ticket, on)).await
         }
         TaskAct::WritePr { n, title, body } => {
             let title = title.map(|t| check_title(&t, "PR の題")).transpose()?;
@@ -384,6 +384,7 @@ async fn task_act_as(
             };
             with_tasks(core, move |t| t.hold_done(&id2, n, note, head, from)).await
         }
+        TaskAct::Stack { n, on } => with_tasks(core, move |t| t.stack(&id2, n, on)).await,
         TaskAct::Drop { n } => with_tasks(core, move |t| t.drop_plan(&id2, n)).await,
         TaskAct::Answer { n, replace_with } => {
             let title = replace_with.map(|r| check_title(&r, "置き換え先の PR の題")).transpose()?;

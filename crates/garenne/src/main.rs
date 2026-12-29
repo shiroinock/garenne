@@ -645,6 +645,9 @@ enum PrCmd {
         /// PR の本文のファイル(ワークフローの、PR を出す段が使う)
         #[arg(long)]
         body_file: Option<std::path::PathBuf>,
+        /// 上に積んだ、下の PR の予定の番号。下がマージされたら、本体が、この PR のブランチへの取り込みを GitHub に頼む
+        #[arg(long, value_name = "番号")]
+        on: Option<u32>,
         /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
         #[arg(long, value_name = "ID")]
         ticket: Option<String>,
@@ -669,6 +672,20 @@ enum PrCmd {
         n: u32,
         /// GitHub の PR の番号か URL
         pr: String,
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// PR を積んだ先を付け直すか、外す。取りやめた PR の上に積んだものは、その変更が残っていないのを確かめてから外す
+    Stack {
+        /// 予定の番号
+        n: u32,
+        /// 下の PR の予定の番号
+        #[arg(long, value_name = "番号", required_unless_present = "none", conflicts_with = "none")]
+        on: Option<u32>,
+        /// 積んだことを外す
+        #[arg(long)]
+        none: bool,
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
         #[arg(long)]
         task: Option<String>,
     },
@@ -1754,19 +1771,20 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 |p: &std::path::Path| std::fs::read_to_string(p).with_context(|| format!("{} を読めない", p.display()));
             let mut body = None;
             let (id, act) = match cmd {
-                PrCmd::Plan { title, body_file, ticket, task } => {
+                PrCmd::Plan { title, body_file, on, ticket, task } => {
                     body = body_file.as_deref().map(read).transpose()?;
                     // 本文の無い予定だけが残らないように、足す前に見る
                     if body.as_ref().is_some_and(|b| b.trim().is_empty()) {
                         bail!("PR の本文が空");
                     }
-                    (task, TaskAct::Plan { title, ticket })
+                    (task, TaskAct::Plan { title, ticket, on })
                 }
                 PrCmd::Write { n, body_file, title, task } => {
                     (task, TaskAct::WritePr { n, title, body: read(&body_file)? })
                 }
                 PrCmd::Link { n, pr, task } => (task, TaskAct::Link { n, pr }),
                 PrCmd::Drop { n, task } => (task, TaskAct::Drop { n }),
+                PrCmd::Stack { n, on, none: _, task } => (task, TaskAct::Stack { n, on }),
                 PrCmd::Answer { n, replace_with, cancel: _, task } => (task, TaskAct::Answer { n, replace_with }),
             };
             let plan = matches!(act, TaskAct::Plan { .. });
