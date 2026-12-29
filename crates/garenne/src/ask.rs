@@ -275,6 +275,10 @@ impl TaskRec {
         if self.heard_on(ask).is_some() {
             return Some(REPLY.into());
         }
+        // 返事を添えて出し直したもの
+        if self.heard.iter().any(|h| h.ask == ask && h.reply.is_some()) {
+            return None;
+        }
         match self.flow.as_ref().filter(|f| ask == flow_id(&self.id, f.asked)) {
             // 上限まで落ちたものも、はじめはリードに渡す(人に出すのは、上げたときと、長くだれも動かないとき)
             Some(f) => f.raised.is_none() && (f.at_limit() || f.lead_can_fix() && f.stalls < STALLS),

@@ -437,21 +437,22 @@ async fn fixed(core: &Arc<Core>, from: &Option<String>, t: &crate::task::TaskRec
 
 /// 上限まで落ちたあとに直したものがコミットしてあり、任せる範囲の表で、やり直しを任せてあるか
 pub(super) async fn fixed_now(core: &Arc<Core>, t: &crate::task::TaskRec) -> Result<bool> {
-    let Some(asked) = t.flow.as_ref().and_then(|f| f.failed_commit()).map(String::from) else { return Ok(false) };
-    if scope_of(core, crate::scope::Kind::Redo, &t.repo).await? == crate::scope::Level::Ask {
-        return Ok(false);
-    }
-    let dir = PathBuf::from(&t.worktree);
-    let head = tokio::task::spawn_blocking(move || clean_head(&dir)).await??;
-    Ok(head.is_ok_and(|h| h != asked))
+    Ok(fixed_head(core, t).await?.is_some())
 }
 
-/// 今の commit を見たうえで、人に上げてあるか(直してから上げたものは、人に決めてほしいことがある)
-pub(super) async fn raised_now(t: &crate::task::TaskRec) -> bool {
-    let Some(f) = t.flow.as_ref().filter(|f| f.raised.is_some() && f.raised_head.is_some()) else { return false };
+/// 同じく、そのときの commit。直したあとで人に上げたものと、人が文で答えてからまだ直していないものは、人の答えや
+/// リードの返事を待つので、入れない
+async fn fixed_head(core: &Arc<Core>, t: &crate::task::TaskRec) -> Result<Option<String>> {
+    let Some(f) = t.flow.as_ref() else { return Ok(None) };
+    let Some(asked) = f.failed_commit() else { return Ok(None) };
+    if scope_of(core, crate::scope::Kind::Redo, &t.repo).await? == crate::scope::Level::Ask {
+        return Ok(None);
+    }
     let dir = PathBuf::from(&t.worktree);
-    let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"])).await;
-    head.ok().and_then(Result::ok) == f.raised_head
+    let Ok(head) = tokio::task::spawn_blocking(move || clean_head(&dir)).await?? else { return Ok(None) };
+    let raised = f.raised.is_some() && f.raised_head.as_ref() == Some(&head);
+    let heard = t.heard_on(&crate::ask::flow_id(&t.id, f.asked)).is_some_and(|h| h.head.as_ref() == Some(&head));
+    Ok((head != asked && !raised && !heard).then_some(head))
 }
 
 /// 上限まで落ちた段が、直してコミットされたら、やり直すかを窓口に聞く(人の画面からは引っ込める)
@@ -470,8 +471,11 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
             let Some(id) = t.flow.as_ref().map(|f| crate::ask::flow_id(&t.id, f.asked)) else { continue };
             let desk = holder_of(&core, crate::session::Role::Desk).await.ok();
             let to = desk.filter(|_| t.open_holds().next().is_none());
-            let ready = to.is_some() && fixed_now(&core, &t).await.unwrap_or(false);
-            if let Some(to) = to.filter(|to| ready && told.get(&id).cloned().flatten().as_ref() != Some(to)) {
+            let head = fixed_head(&core, &t).await.unwrap_or_default().filter(|_| to.is_some());
+            let ready = head.is_some();
+            // 直しが足されたら、また知らせる
+            let to = to.zip(head);
+            if let Some((to, head)) = to.filter(|to| told.get(&id).cloned().flatten().as_ref() != Some(to)) {
                 let body = format!(
                     "タスク {}「{}」:決めた回数まで落ちて止まっていたが、直したものがコミットされた。人には出していない。差分を見て、やり直してよければ `garenne answer {id} retry`(人の言葉は要らない)。直っていない・頼まれたことが変わる、などがあれば、人に聞く。",
                     t.id, t.title
@@ -480,7 +484,7 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
                 if !tell(&core, &t, &to, crate::proto::Kind::Question, body).await {
                     continue;
                 }
-                now.insert(id, Some(to));
+                now.insert(id, Some((to, head)));
             } else {
                 let kept = told.get(&id).cloned().flatten().filter(|_| ready);
                 now.insert(id, kept);

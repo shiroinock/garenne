@@ -216,8 +216,9 @@ pub(super) fn idle_ms() -> u64 {
 
 /// 長く動かなければ人に出すものか:上限まで落ちて止まったものと、人が文で答えたもの(ほかは、リードに任せたままでよい)
 pub(super) fn handed(t: &crate::task::TaskRec, ask: &str) -> bool {
-    t.heard_on(ask).is_some()
-        || t.flow.as_ref().is_some_and(|f| f.at_limit() && ask == crate::ask::flow_id(&t.id, f.asked))
+    let limit = t.flow.as_ref().is_some_and(|f| f.at_limit() && ask == crate::ask::flow_id(&t.id, f.asked));
+    // 待つことが残っているあいだは、それが済むのを待つ
+    t.open_holds().next().is_none() && (limit || t.heard_on(ask).is_some())
 }
 
 /// セッションが、いま作業しているか。読んでいない知らせがあるだけのもの(読まずに止まっている)と、様子の分からないものは違う
@@ -238,15 +239,21 @@ pub(super) async fn left_idle(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &
     let since = t.quiet_since(ask).filter(|_| handed(t, ask))?;
     // 待つことが済んだのも、動いたうち(済んだとたんに、長く動いていないことにしない)
     let held = t.holds.iter().filter_map(|h| h.done.as_ref()).map(|d| d.at_ms).max().unwrap_or(0);
-    let since = since.max(held);
     let now = crate::store::now_ms();
-    if now < since + idle_ms() {
-        return None;
+    // タスクのセッション(リードと、リードが立てたもの)のどれかが作業中なら、動いている。止まったら、そこから数える
+    let mut acting = false;
+    for id in t.lead.iter().chain(&t.sessions).collect::<std::collections::BTreeSet<_>>() {
+        acting = acting || session_acting(core, id).await;
     }
-    // コミットしたか、リードが作業中なら、動いている
-    if let Some(l) = &t.lead
-        && session_acting(core, l).await
-    {
+    let seen = {
+        let mut acted = core.acted.lock().unwrap_or_else(|e| e.into_inner());
+        if acting {
+            acted.insert(t.id.clone(), now);
+        }
+        acted.get(&t.id).copied().unwrap_or(0)
+    };
+    let since = since.max(held).max(seen);
+    if now < since + idle_ms() {
         return None;
     }
     let dir = PathBuf::from(&t.worktree);
@@ -262,7 +269,10 @@ async fn after_words(t: &crate::task::TaskRec, ask: &str) -> Option<String> {
     let next = |h: &crate::task::Heard| {
         !ask.contains("/pr-") && n(ask).zip(n(&h.ask)).is_some_and(|((k, now), (was, old))| k == was && now == old + 1)
     };
-    let h = t.heard.iter().find(|h| h.ask == ask).or_else(|| t.heard.iter().find(|h| next(h)))?;
+    // 始め直したワークフローの質問には、前の作業に言ったことを付けない
+    let from = t.flow.as_ref().and_then(|f| f.runs.first()).map_or(0, |r| r.started_ms);
+    let old = t.heard.iter().find(|h| h.at_ms >= from && next(h));
+    let h = t.heard.iter().find(|h| h.ask == ask).or(old)?;
     let again = h.ask != ask;
     let (dir, from) = (PathBuf::from(&t.worktree), h.head.clone());
     let count = move || {
@@ -325,7 +335,6 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
                 None if ask.human
                     && holder_of(core, crate::session::Role::Desk).await.is_ok()
                     && super::flows::fixed_now(core, &t).await.unwrap_or(false)
-                    && !super::flows::raised_now(&t).await
                     && left_idle(core, &t, &ask.id).await.is_none_or(|w| w < 2 * idle_ms()) =>
                 {
                     quiet.push(crate::ask::Quiet { ask, why: crate::ask::DESK.into() })
@@ -417,7 +426,13 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
         // ひとことのあるものは、人からの知らせとして置く(読む前に、手が空いているとみて片付けないように)
         let from = if a.note.is_some() || a.choice == crate::ask::OTHER { crate::HUMAN } else { crate::TASK_SENDER };
         let body = a.notice(&t.id, &t.title);
-        let upto = match core_notify_as(core, from, to.clone(), crate::proto::Kind::Info, body, None).await {
+        // 文だけの答えは段が動かないので、窓口に届けるなら、起きる種類で送る
+        let desk = holder_of(core, crate::session::Role::Desk).await.ok();
+        let kind = match a.choice == crate::ask::OTHER && desk.as_ref() == Some(&to) {
+            true => crate::proto::Kind::Question,
+            false => crate::proto::Kind::Info,
+        };
+        let upto = match core_notify_as(core, from, to.clone(), kind, body, None).await {
             Ok(st) => st.map_or(0, |s| s.arrived),
             Err(e) => {
                 eprintln!("garenne: タスク {id} の答えを {to} に知らせられない: {e:#}");

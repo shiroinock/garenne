@@ -1590,19 +1590,62 @@ fn words_from_a_terminal_reach_the_lead() {
     assert!(task_json(&l, &id)["answers"].as_array().unwrap().iter().all(|a| a["told"]["to"] == lead.as_str()));
 }
 
+/// リードがいなければ、文で答えたことは、窓口が起きる種類の知らせで届く。前の作業に言ったことは、次の作業の質問に付かない
+#[test]
+fn words_without_a_lead_wake_the_desk() {
+    let l = Launcher::with_env(FAST);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (ask, id, lead, _) = stop_at_limit(&l);
+    ok(&l.cli(&["stop", &lead]));
+    ok(&l.cli(&["answer", &ask, "other", "別のやり方で直して"]));
+    let all: Vec<serde_json::Value> = {
+        let v: serde_json::Value =
+            serde_json::from_str(&ok(&l.cli_as(Some(&desk), &["inbox", "--peek", "--json"]))).unwrap();
+        v.as_array().cloned().or_else(|| v["notices"].as_array().cloned()).unwrap()
+    };
+    let n = all.iter().find(|n| n["body"].as_str().unwrap().contains("人の言葉:別のやり方で直して")).unwrap();
+    assert_eq!((&n["kind"], &n["from"]), (&"question".into(), &"human".into()));
+
+    ok(&l.cli(&["answer", &ask, "stop", "--human", "やめて"]));
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    let mut last = 0;
+    for _ in 0..2 {
+        let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"].as_u64().is_some_and(|n| n > last));
+        last = f["status"]["run"].as_u64().unwrap();
+        ok(&l.cli(&["task", "flow", "done", &last.to_string(), "--task", &id]));
+    }
+    let f = wait_flow(&l, &id, |f| f["status"]["limit"] == true);
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    ok(&l.cli_as(Some(&desk), &["task", "word", &ask, "続けてよいですか?", "起動を速くしました。"]));
+    ok(&l.cli_as(Some(&desk), &["task", "raise", &ask, "決めてほしい"]));
+    let body = shown(&l)[0]["background"].as_str().unwrap().to_string();
+    assert!(!body.contains("と伝えています") && body.contains("(やめた)"), "{body}");
+}
+
 /// 直したものをコミットしてから上げたものは、直し終えたとみて引っ込めず、人に出す
 #[test]
 fn what_is_raised_after_a_fix_is_shown_to_the_human() {
     let l = Launcher::with_env(&[FAST, &[("GARENNE_FIXED_POLL_MS", "200")]].concat());
-    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let (ask, _, lead, slot) = stop_at_limit(&l);
     commit(&slot, "half.txt");
     ok(&l.cli_as(Some(&lead), &["task", "word", &ask, "ここで仕上げてよいですか?", "起動を速くしました。"]));
     ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, "残りは直せない"]));
     assert_eq!(shown(&l).len(), 1);
-    // そのあとさらに直せば、窓口に聞く
+    // 人に聞いているものを、窓口が人の言葉なしで消せない
+    let no = l.cli_as(Some(&desk), &["answer", &ask, "retry"]);
+    assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("人が決める"), "{no:?}");
+    // そのあとさらに直せば、また窓口に聞く
+    let asked = || ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).matches("直したものがコミットされた").count();
+    let before = asked();
     commit(&slot, "good.txt");
     assert!(shown(&l).is_empty());
+    let until = Instant::now() + Duration::from_secs(30);
+    while asked() == before {
+        assert!(Instant::now() < until, "足した直しを、窓口に聞かない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ok(&l.cli_as(Some(&desk), &["answer", &ask, "retry"]));
 }
 
 /// リードに渡したまま、だれも動かなければ、先に窓口を起こし、それでも動かなければ人に出す

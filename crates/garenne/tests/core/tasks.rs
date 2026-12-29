@@ -296,6 +296,9 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "closed");
     ok(&l.cli_as(Some(&desk), &["task", "word", &pr_ask, "別の PR を出してよいですか?", "起動を速くする直しです。"]));
     ok(&l.cli_as(Some(&desk), &["task", "raise", &pr_ask, "別の直しに入れ替えるため"]));
+    let shown: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    let body = shown[0]["background"].as_str().unwrap_or_default();
+    assert!(body.contains("なぜ閉じたのか教えて") && body.contains("返事:\n別の直しに入れ替えるため"), "{shown}");
     let heard = task_json(&l, &id)["heard"][0].take();
     assert!(heard["back"] == true && heard["reply"] == "別の直しに入れ替えるため", "{heard}");
     // 上げ直せるのは、文で答えて返事を待っているあいだだけ
