@@ -40,9 +40,9 @@ scripts/verify.sh app <置き場> asks 16
 |---|---|---|
 | `switcher` | 切り替えの画面(⌘P) | `SELFTEST done`。`SELFTEST BAD` が無く、`desk` の行の `focused` が窓口の ID |
 | `asks` | 人が決める質問への答え | `SELFTEST answered`。`SELFTEST BAD` が無い(自動入力の候補の窓が出ていない)。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出る |
-| `pictures` | 質問の説明に書かれた画像(その場に並ぶ・押すと横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、窓口から `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
+| `pictures` | 質問の説明に書かれた画像(その場に並ぶ・横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、窓口から `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
 | `phone` | スマホの口の窓(メニューから開く・入れる・番号と QR・切る。スマホのアプリができるまで、メニューの項目はこの試しのときだけ出る) | `SELFTEST done`。`SELFTEST BAD` が無い。先に `scripts/verify.sh phone <置き場>` を流し、口を入れていない置き場で流す。`SELFTEST phone` の行の番号で15秒のうちに登録すると(本体の手順の「スマホの口」)、番号がしまわれて端末が並ぶところ(`3-device`)も撮る |
-| `notify` | 答えを待っているときの通知(本物は出さず、出すはずの文を記録に出す)と、押したときに開くところ | `SELFTEST done`。`SELFTEST BAD` が無い。`SELFTEST notify` の行に、背景・コマンド・ID が入っていない。撮ったもので、いちばん下の質問に枠が付いている |
+| `notify` | 答えを待っているときの通知(本物は出さず、出すはずの文を記録に出す)と、押したときに開くところ | `SELFTEST done`。`SELFTEST BAD` が無い。`SELFTEST notify` の行に、背景・コマンド・ID が入っていない。撮ったもので、答えるモードが開き、いちばん下の質問が選ばれている |
 | `sidebar` | 右のサイドバー(開け閉め・キー・幅・狭い窓・閉じているあいだ) | `SELFTEST done`。`SELFTEST BAD` が無い。`1-inbox-area` は、サイドバーのところだけを view で撮ったもので、`1-inbox` の右側と同じ絵になる。先に、下の「チケットと routine を用意する」を流し、`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため) |
 | `zoom` | ワークスペースの一覧のズーム(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-before` と `0-start` がぴったり重なる。`frames` は、動くあいだの描き直しの間 |
 | `zoomback` | 一覧から戻るときのチラつき(ふつうの速さで閉じて、出たコマを全部録る) | `SELFTEST done`。`SELFTEST BAD` が無い。`dip` は広がり終わりに暗くなった量、`left` は重なったあとに残った差。秒は 180。先に、本体の手順の 3 のように、窓口に知らせを送っておく(読まない)。ロック中は流せない |
@@ -51,6 +51,7 @@ scripts/verify.sh app <置き場> asks 16
 | `status` | 下のステータスバー(使用量の色・古い・不明・狭い窓・消したとき・押したとき) | `SELFTEST done`。`SELFTEST BAD` が無い。メーターの色は、前に出して流さないと灰色になる |
 | `slide` | サイドバーの滑り込みとガラス(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。ガラスの透け方は、前に出して流さないと写らない。`timing` は、押してから動き出すまで(`first`)・着くまで(`arrived`)・ターミナルの大きさが変わった時刻(`resized`。1回だけ)と、描き直しの間。用意は `sidebar` と同じ |
 | `board` | チケットと routine の一覧(⌘⇧T) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、秒は 32 |
+| `answer` | 答えるモード(⌘⇧A)の、選ぶ・答える・取り消す・あとで・ターミナルとの行き来・狭い窓 | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh answer <置き場>` を流す。秒は 55。入った引用と画像の場所は、置き場の `got-*.bin` に残る(画像は1枚ずつ、別の貼り付けになる)。`borrow` と `close` は、ペインに出ているターミナルを借りて、閉じたら返すか |
 | `kanban` | 看板(⌘⇧J・窓の上の題)と詳細・その場で答える・開け閉めの速さ | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh kanban <置き場>` を流す。秒は 90。`keys-back` は、何度開け閉めしても、閉じたらペインがキーを受けるか。`click-*` は、窓が手前に無くても、どの列の札も1回のクリックで開くか。`withdrawn` は、TODO の札を候補の列に置くと、候補に戻るか。`withdrawn-menu` は右クリックから、`withdrawn-button` は詳細のボタンを押して戻すもの(サイドバーのボタンは、`board` の `unpick`)。`dragged` は、TODO の札を引いて置くと順が変わるか(引き始めと、置いたあとは本物。macOS がマウスを追うあいだだけを飛ばすので、人のマウスは動かない)。`frames` の行の `blocked` は、開け閉めのたびに主スレッドが続けてふさがった長さ |
 | `image` | ビューワーの画像の拡大・縮小(見本は自分で作る) | `SELFTEST done`。`SELFTEST BAD` が無い。ピンチは合成した出来事で確かめ、窓をマウスの下に動かす。`SELFTEST skip` ならピンチは確かめられていない |
 | `viewer` | ビューワーのツリーと、種類ごとの表示 | `SELFTEST done`。先に、見るファイル(`a.swift` を含む)を `$G/files/` に置く。秒は 70 |

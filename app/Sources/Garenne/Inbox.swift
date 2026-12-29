@@ -60,7 +60,7 @@ final class InboxState: ObservableObject {
     }
 
     private var saved: Saved
-    private var status: Status?
+    private(set) var status: Status?
     private var retry: Task<Void, Never>?
     private var hide: Task<Void, Never>?
     /// 小さく出すのは、この番号から後ろ(画面を立ち上げる前に届いていたものは出さない)
@@ -134,11 +134,12 @@ final class InboxState: ObservableObject {
         items = got
         isWaiting = false
         let next = (got.first?.seq).map { $0 + 1 } ?? 0
-        if let from = toastFrom, !isOpen, let n = got.first(where: { $0.seq >= from && !$0.isOwnAnswer }) {
+        if let from = toastFrom, !isOpen || AnswerState.shared.isOpen, let n = got.first(where: { $0.seq >= from && !$0.isOwnAnswer }) {
             pop(n)
         }
         toastFrom = max(toastFrom ?? 0, next)
-        if isOpen, NSApp.isActive { markSeen() }
+        // 答えるモードの後ろに隠れているあいだは、見たことにしない(閉じたときに look が見る)
+        if isOpen, !AnswerState.shared.isOpen, NSApp.isActive { markSeen() }
         count()
     }
 
@@ -180,7 +181,7 @@ final class InboxState: ObservableObject {
     /// 人が見た:ここまでに届いていたものは見たものとし、「新しい」の印は、前に見たところから後ろに付ける
     func look() {
         // 新しいものが無ければ、印はそのまま(ほかのアプリに移って戻っただけで消さない)
-        guard isOpen, let status, let n = items.first, n.seq >= saved.seen[status.session] ?? 0 else { return }
+        guard isOpen, !AnswerState.shared.isOpen, let status, let n = items.first, n.seq >= saved.seen[status.session] ?? 0 else { return }
         freshFrom = saved.seen[status.session] ?? 0
         markSeen()
     }
@@ -248,6 +249,8 @@ private struct InboxToast: View {
 struct InboxPanel: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = InboxState.shared
+    /// 知らせごとの、並んでいる画像(送って見えなくなった札は片付けられるので、ここで覚える)
+    @State private var pictures: [UInt64: Set<String>] = [:]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -268,16 +271,25 @@ struct InboxPanel: View {
                         if state.grouped {
                             ForEach(groups, id: \.key) { g in
                                 Text("\(g.title) · \(g.items.count) 件").font(.headline).padding(.top, 6)
-                                ForEach(g.items) { InboxCard(notice: $0, model: model) }
+                                ForEach(g.items) { card($0) }
                             }
                         } else {
-                            ForEach(state.items) { InboxCard(notice: $0, model: model) }
+                            ForEach(state.items) { card($0) }
                         }
                     }
                     .padding(12)
                 }
+                .background(PictureMark(paths: state.items.reduce(into: []) { $0.formUnion(pictures[$1.seq] ?? []) }))
+                // 窓口が替わると、番号が付け直される
+                .onChange(of: state.status?.session) { pictures = [:] }
             }
         }
+    }
+
+    private func card(_ n: RecentNotice) -> some View {
+        InboxCard(notice: n, model: model)
+            .environment(\.pictured) { pictures[n.seq, default: []].formUnion($0) }
+            .onChange(of: state.expanded.contains(n.seq)) { _, open in if !open { pictures[n.seq] = nil } }
     }
 
     /// タスクごと(新しい知らせのあったタスクから)。タスクの外のものは、まとめて1つ
@@ -507,7 +519,7 @@ enum NoticeText {
         let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard let path = q.first(where: { $0.name == "p" })?.value else { return }
         // ビューワーは手前のペインの右に開くので、一覧に隠れないように閉じる
-        SidebarState.shared.yield()
+        SidebarState.shared.yield(link: true)
         Workspace.shared.openLink(path, in: q.first { $0.name == "in" }?.value ?? NSHomeDirectory())
     }
 }
