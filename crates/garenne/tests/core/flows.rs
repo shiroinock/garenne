@@ -1591,7 +1591,18 @@ fn what_a_lead_waits_for_is_recorded() {
     };
     let waits = |on| last("on", on);
     waits(serde_json::json!(["ci"]));
+    // CI が通れば、GitHub がマージできるかを調べているあいだも、マージを待っている。まだマージできるとは書かない
+    let gh = std::fs::read_to_string(dir.join("gh")).unwrap();
+    std::fs::write(dir.join("gh"), gh.replace("CLEAN", "UNKNOWN")).unwrap();
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    waits(serde_json::json!(["merge"]));
+    assert!(lines().iter().all(|v| v["t"] != "ready"), "{:?}", lines());
+    std::fs::write(dir.join("gh"), gh).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while lines().iter().all(|v| v["t"] != "ready") {
+        assert!(std::time::Instant::now() < deadline, "マージできると書かない: {:?}", lines());
+        std::thread::sleep(Duration::from_millis(50));
+    }
     waits(serde_json::json!(["merge"]));
     let ready: Vec<_> = lines().into_iter().filter(|v| v["t"] == "ready").collect();
     assert_eq!((ready.len(), &ready[0]["n"]), (1, &1.into()));
