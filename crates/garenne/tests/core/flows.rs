@@ -1704,10 +1704,9 @@ fn a_waiting_lead_takes_one_more_ticket() {
         }
     };
     failed(&l, 1);
-    // 同じ commit で流し直して、また落ちたら、また知らせる
-    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
-    std::thread::sleep(Duration::from_secs(2));
-    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    // 同じ commit で流し直して、また落ちたら、動いているところを見ていなくても、また知らせる
+    let again = ci("COMPLETED", "FAILURE").replace("\"status\"", "\"startedAt\":\"2026-01-02T00:00:00Z\",\"status\"");
+    std::fs::write(dir.join("ci"), again).unwrap();
     failed(&l, 2);
 }
 

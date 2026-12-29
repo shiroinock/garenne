@@ -41,8 +41,15 @@ type Prs = HashMap<String, (tokio::time::Instant, String, Pr)>;
 /// タスクごとの、最後に書いた時刻と、そのとき待っていたもの・渡せたチケット
 type Kept = HashMap<String, (u64, BTreeSet<On>, Option<Next>)>;
 
-/// PR の URL ごとの、head と、その CI が通ったか(終わっていなければ無し)。もう開いていなければ無し
-type Ends = HashMap<String, Option<(String, Option<bool>)>>;
+/// PR の URL ごとの、head と、その CI の終わり方(終わっていなければ無し)。もう開いていなければ無し
+type Ends = HashMap<String, Option<(String, Option<End>)>>;
+
+/// CI の終わり方
+enum End {
+    Passed,
+    /// 落ちた。落ちた検査のうち、いちばん後に始まったものの時刻(同じ commit で流し直すと変わる)
+    Failed(String),
+}
 
 pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
     let every = every.min(Duration::from_millis(MAX_POLL_MS));
@@ -86,25 +93,21 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
         let two = t.lead.is_some() && tasks.iter().filter(|o| o.lead == t.lead).count() > 1;
         for p in &t.prs {
             let Some(url) = &p.url else { continue };
-            // 開いているところを見たことを先に覚える(知らせられないうちにマージされても、マージは知らせる)。開き直されたものと、
-            // 落ちた CI を同じ commit で流し直しているものは、また知らせる。通ったあとは、GitHub が調べ直すたびに
-            // 終わっていないように見えるので、戻さない
+            // 開いているところを見たことを先に覚える(知らせられないうちにマージされても、マージは知らせる)。開き直されたものは、
+            // また知らせる
             if p.state == PrState::Open {
                 let m = told.entry(url.clone()).or_insert_with(|| "open".into());
-                let again = match ends.get(url) {
-                    Some(Some((head, None))) => *m == "over" || *m == format!("{head} ng"),
-                    Some(Some(_)) => *m == "over",
-                    _ => false,
-                };
-                if again {
+                if *m == "over" && matches!(ends.get(url), Some(Some(_))) {
                     *m = "open".into();
                 }
             }
             let (mark, end) = match (p.state, ends.get(url)) {
                 (PrState::Merged, _) => ("over".into(), "がマージされた"),
                 (PrState::Open, Some(None)) => ("over".into(), "がマージされたか、閉じられた"),
-                (PrState::Open, Some(Some((head, Some(true))))) => (format!("{head} ok"), "の CI が通った"),
-                (PrState::Open, Some(Some((head, Some(false))))) => (format!("{head} ng"), "の CI が落ちた"),
+                (PrState::Open, Some(Some((head, Some(End::Passed))))) => (format!("{head} ok"), "の CI が通った"),
+                (PrState::Open, Some(Some((head, Some(End::Failed(at)))))) => {
+                    (format!("{head} ng {at}"), "の CI が落ちた")
+                }
                 _ => continue,
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
@@ -311,9 +314,17 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
             (Some(true), "BLOCKED") => Pr::Blocked,
             _ => Pr::Checking,
         };
-        // 必須の検査がまだ付いていないうちは、終わったとみなさない
+        // 必須の検査がまだ付いていないうちは、終わったとみなさない。落ちたものは、残りも終わってから1度だけ知らせる
         let sure = seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE");
-        let end = passed.filter(|ok| !ok || sure);
+        let done = seen.running == 0 && seen.checks.iter().all(|c| c.ok.is_some());
+        let end = match passed {
+            Some(true) if sure => Some(End::Passed),
+            Some(false) if done => {
+                let failed = seen.checks.iter().filter(|c| c.ok == Some(false)).filter_map(|c| c.started.clone());
+                Some(End::Failed(failed.max().unwrap_or_default()))
+            }
+            _ => None,
+        };
         ends.insert(url.clone(), (seen.state == PrState::Open).then(|| (seen.head.clone(), end)));
         // 調べ直しているだけなら、同じ commit の、GitHub が決めた前の様子がまだ当てはまる
         let before = lock().get(&url).filter(|(_, head, _)| *head == seen.head).map(|(.., was)| *was);

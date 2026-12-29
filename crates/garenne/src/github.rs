@@ -140,6 +140,8 @@ pub struct Check {
     pub required: bool,
     /// 通った・落ちた。まだなら None
     pub ok: Option<bool>,
+    /// 始まった時刻(GitHub が返した形のまま。分からなければ無し)
+    pub started: Option<String>,
 }
 
 /// 関門が見る、PR の様子(1回の問い合わせで、head と CI を一緒に読む)
@@ -245,7 +247,8 @@ fn read_seen(out: &str) -> Result<Seen> {
             };
             (text(c, "context")?, ok)
         };
-        checks.push(Check { name: one_line(&name), required, ok });
+        let started = c["startedAt"].as_str().map(Into::into);
+        checks.push(Check { name: one_line(&name), required, ok, started });
     }
     let running = list(suites).iter().filter(|s| !s["workflowRun"].is_null() && s["status"] != "COMPLETED").count();
     Ok(Seen {
