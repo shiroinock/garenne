@@ -366,6 +366,10 @@ struct Prepared {
 /// レビューの段:材料を集め、読むだけのエージェントに見せて、答えを受け取る。流せなかったときは、回数に数えずに聞く
 pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    let purpose = match s.purpose().await {
+        Ok(p) => p,
+        Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
+    };
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
     let (ids, lead) = (t.sessions.clone(), t.lead.clone());
     let since = f.runs.first().map_or(0, |r| r.started_ms);
@@ -376,7 +380,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     .await?;
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
-        let got = prepare_review(&data, &t, &f, step, made, &h, &at);
+        let got = prepare_review(&data, &t, &f, &purpose, step, made, &h, &at);
         if got.is_err() {
             let _ = std::fs::remove_dir_all(&at);
         }
@@ -464,6 +468,7 @@ fn prepare_review(
     data: &Path,
     t: &TaskRec,
     f: &Flow,
+    purpose: &crate::review::Purpose,
     step: crate::flow::ReviewStep,
     made: Option<crate::session::Agent>,
     head: &str,
@@ -498,9 +503,8 @@ fn prepare_review(
         std::fs::write(at.join(review::VERIFIED), &text)?;
     }
     let waived: Vec<&str> = verified.iter().filter(|v| v.waived).map(|v| v.step.as_str()).collect();
-    let task = task_text(t);
     std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
-    std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged(), !text.is_empty(), &waived))?;
+    std::fs::write(at.join(PROMPT), m.prompt(at, purpose, &f.judged(), !text.is_empty(), &waived))?;
     let argv = reviewer.argv(at, &at.join(SCHEMA))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))), queue: None, shrink: false };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
@@ -521,9 +525,9 @@ fn agent_env(agent: crate::session::Agent, worktree: &str) -> Result<std::collec
     Ok(env)
 }
 
-/// タスクの題と説明
-fn task_text(t: &TaskRec) -> String {
-    [Some(t.title.as_str()), t.body.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
+/// 題と説明
+fn titled(title: &str, body: Option<&str>) -> String {
+    [Some(title), body].into_iter().flatten().collect::<Vec<_>>().join("\n\n")
 }
 
 /// エージェントが答えを返さずに終わったなら、そのわけ
@@ -546,7 +550,13 @@ type ToVerify = std::result::Result<(Run, crate::review::Reviewer, crate::verify
 /// 材料のフォルダの中の、証拠を置かせるフォルダ
 const EVIDENCE: &str = "evidence";
 
-fn prepare_verify(t: &TaskRec, tier: crate::workflow::Tier, head: &str, at: &Path) -> Result<ToVerify> {
+fn prepare_verify(
+    t: &TaskRec,
+    purpose: &crate::review::Purpose,
+    tier: crate::workflow::Tier,
+    head: &str,
+    at: &Path,
+) -> Result<ToVerify> {
     use crate::verify;
     let dir = PathBuf::from(&t.worktree);
     let m = match verify::plan(&dir, head, &t.start, crate::policy::user_file().as_deref())? {
@@ -561,7 +571,7 @@ fn prepare_verify(t: &TaskRec, tier: crate::workflow::Tier, head: &str, at: &Pat
     let evidence = at.join(EVIDENCE);
     garenne_pty::create_private_dir(&evidence)?;
     std::fs::write(at.join(SCHEMA), verify::schema().to_string())?;
-    std::fs::write(at.join(PROMPT), m.prompt(&evidence, &task_text(t)))?;
+    std::fs::write(at.join(PROMPT), m.prompt(&evidence, purpose))?;
     let argv = verify::argv(&who, &evidence, &at.join(SCHEMA))?;
     let files = Some((at.join(PROMPT), at.join(ANSWER)));
     let shrink = who.agent == crate::session::Agent::Claude;
@@ -573,11 +583,15 @@ fn prepare_verify(t: &TaskRec, tier: crate::workflow::Tier, head: &str, at: &Pat
 pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) -> Result<bool> {
     use crate::verify::{SkipReason, Verdict};
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    let purpose = match s.purpose().await {
+        Ok(p) => p,
+        Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
+    };
     let (data, t, h) = (s.core.data_dir.clone(), s.t.clone(), head.clone());
     let at = data.join(STEP_TMP).join(format!("{}-{n}-verify", t.id));
     let to = at.clone();
     let prepared = tokio::task::spawn_blocking(move || {
-        let got = prepare_verify(&t, tier, &h, &to);
+        let got = prepare_verify(&t, &purpose, tier, &h, &to);
         if !matches!(got, Ok(Ok(_))) {
             let _ = std::fs::remove_dir_all(&to);
         }
@@ -708,6 +722,31 @@ fn review_text(r: &crate::flow::Review) -> String {
 }
 
 impl StepCtx<'_> {
+    /// この変更の目的:ワークフローがどのチケットのものか指されていれば、その題と説明。分からなければ、始めたときと今の担当の
+    /// 全部。タスクの題と説明は、チケットの写しでなければ(始めたときに担当が無かったなら、写しでも)足す
+    async fn purpose(&self) -> Result<crate::review::Purpose> {
+        let (task, f) = (self.t.id.clone(), self.f);
+        let (ticket, named, started) = (f.ticket.clone(), f.named, f.started_ms);
+        let own = titled(&self.t.title, self.t.body.as_deref());
+        with_tickets(self.core, move |ts| {
+            let copied = ts.all().iter().any(|t| t.made(&task));
+            let (of, sure) = match ticket {
+                // 本体が付けただけなら、チケット無しで立てたタスクの、もとの仕事のものかもしれない
+                Some(id) => (vec![ts.get(&id)?], named || copied),
+                None => {
+                    let at_start = |t: &crate::ticket::Ticket| t.held_at(&task, started);
+                    let all = ts.all();
+                    let sure = copied && all.iter().any(|t| at_start(t));
+                    (all.into_iter().filter(|t| at_start(t) || t.held_at(&task, u64::MAX)).collect(), sure)
+                }
+            };
+            let own = (!sure).then_some(own);
+            let of = of.into_iter().map(|t| titled(&t.title, t.body.as_deref()));
+            Ok(crate::review::Purpose(own.into_iter().chain(of).collect()))
+        })
+        .await
+    }
+
     /// `n` 番の終わりを書く(もう動かしていなければ書かない)
     pub(super) async fn end(&self, n: u32, ev: impl FnOnce(&Flow) -> FlowEvent + Send + 'static) -> Result<bool> {
         let id = self.t.id.clone();

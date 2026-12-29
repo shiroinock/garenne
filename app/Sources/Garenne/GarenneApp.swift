@@ -1,4 +1,7 @@
 import AppKit
+#if DEBUG
+import Backstage
+#endif
 import SwiftUI
 
 /// garenne の画面(試作)。窓にはペインだけを出し、ほかのセッションは ⌘P の切り替えの画面から呼び出す。
@@ -11,6 +14,10 @@ struct GarenneApp: App {
     @AppStorage(Notifier.key) private var notify = true
 
     init() {
+        #if DEBUG
+        // 窓を作る前に、環境を変える前に
+        Backstage.enter()
+        #endif
         // 画面は誰のセッションでもない(エージェントのシェルから立てても、その ID で本体に頼まないように。
         // 画面のシェルとつなぐ子にも渡さない)
         unsetenv("GARENNE_SESSION_ID")
@@ -58,6 +65,7 @@ struct GarenneApp: App {
                 Button(KanbanText.title) { KanbanState.shared.toggle() }.keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
                 Divider()
+                PhoneMenuItem()
                 Toggle("答えを待っているときに通知する", isOn: Binding(get: { notify }, set: { notify = $0; Notifier.shared.switched($0) }))
             }
             CommandMenu("ペイン") {
@@ -71,17 +79,22 @@ struct GarenneApp: App {
                 }
             }
         }
+        Window(PhoneText.title, id: PhoneState.window) { PhoneWindow() }
+            .windowResizability(.contentSize)
+            .defaultLaunchBehavior(.suppressed)
+            .restorationBehavior(.disabled)
+            .commandsRemoved()
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// アプリを手前に出す(人の前に出さずに試しを流しているあいだは、出さない)
-    @MainActor static func comeForward() {
-        #if DEBUG
-        if SelfTest.isQuiet { return }
-        #endif
-        NSApp.activate()
-    }
+    /// アプリを手前に出す(試しのあいだは、Backstage が止める)
+    @MainActor static func comeForward() { NSApp.activate() }
+
+    /// 作業の窓か(スマホの口の窓や、小さい窓でなく)
+    @MainActor static func isMain(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix("main") ?? false }
+    /// スマホの口の窓か(題は、ターミナルの中のプログラムが同じものにできるので、題では見分けない)
+    @MainActor static func isPhone(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix(PhoneState.window) ?? false }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // swift run で .app の外から動かしても、前に出る普通のアプリとして振る舞う
@@ -91,6 +104,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = GhosttyRuntime.shared
         Quote.shared.start()
         Launch.finishClosing()
+        // 作業の窓を閉じたら、スマホの口の窓も閉じて終わる(残すと、通知を押しても、見えない窓の中で開いてしまう)
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { n in
+            MainActor.assumeIsolated {
+                guard Self.isMain(n.object as? NSWindow) else { return }
+                NSApp.windows.filter(Self.isPhone).forEach { $0.close() }
+            }
+        }
         MainActor.assumeIsolated { Notifier.shared.start() }
         #if DEBUG
         SelfTest.run()

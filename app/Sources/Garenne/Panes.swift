@@ -1016,6 +1016,10 @@ enum SelfTest {
             PicturesTest.run()
             return
         }
+        if mode == "phone" {
+            Task { await phone() }
+            return
+        }
         if mode == "notify" {
             Notifier.shared.selfTest()
             return

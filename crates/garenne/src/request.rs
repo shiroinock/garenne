@@ -347,7 +347,11 @@ mod tests {
 
         // ワークフローの段の結果も見る。新しい方が勝つ
         let mut f = None;
-        apply(&mut f, 1, FlowEvent::Started { name: "x".into(), def: "".into(), first: "checks".into(), ticket: None });
+        apply(
+            &mut f,
+            1,
+            FlowEvent::Started { name: "x".into(), def: "".into(), first: "checks".into(), ticket: None, named: false },
+        );
         apply(&mut f, 1, FlowEvent::Run { n: 1, head: "h".into(), to: None });
         apply(&mut f, 1, FlowEvent::Checks { n: 1, checks: want.to_vec() });
         apply(&mut f, 5, FlowEvent::ended(1, RunResult::Passed, "".into(), Next::Finish));

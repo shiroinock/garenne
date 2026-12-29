@@ -87,7 +87,8 @@ pub enum TicketCmd {
         #[arg(long)]
         json: bool,
     },
-    /// 開いているタスクのリードに、続けて頼む(知らせで届く)。担当の付け替えにも使う(窓口が付け替えるなら --human が要る)
+    /// 開いているタスクのリードに、続けて頼む(知らせで届く)。担当の付け替えにも使う(窓口が付け替えるとき・始める前に人に聞く
+    /// ことにしてあるときは、--human が要る)
     Give {
         id: String,
         /// 渡す先のタスク
@@ -118,7 +119,8 @@ pub enum TicketCmd {
         name: Option<String>,
     },
     /// 新しいタスクを立てて渡す。タスクの ID を出す。この Mac と枠に余裕が無いか、作業中のリードが上限(既定は 8 人)に
-    /// 達していれば断る(人の言葉を --human に添えれば通す)。しきい値は設定の tickets.toml
+    /// 達していれば断る(人の言葉を --human に添えれば通す。担当を変える・始める前に人に聞くことに
+    /// してあるときは、その許しとしてだけ扱い、余裕が無ければ断る)。しきい値は設定の tickets.toml
     Start {
         id: String,
         /// 新しいリードにする理由(1行。チケットに残る)
@@ -412,6 +414,10 @@ fn print_leads(l: &Leads, names: &Names) {
     if let Some(r) = &l.room {
         let can = if r.open() { "始めてよい".into() } else { format!("始めない:{}", visible_line(&r.why())) };
         println!("新しいリード: {can}\n  {}", visible_line(&r.text()));
+        let kinds = r.kinds();
+        if !kinds.is_empty() && kinds.into_iter().all(garenne::room::fine_for_second) {
+            println!("  待っているリードが自分で始めるもう1つ(`garenne ticket take`)は、列と負荷では断らない");
+        }
     }
     for t in &l.tasks {
         let state = match (t.running, t.free) {

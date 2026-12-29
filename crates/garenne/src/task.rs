@@ -169,6 +169,9 @@ pub struct Decision {
     pub by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// 任せる範囲の表のどれに当たるか(名前のまま。あとの版で増えた種類があっても、決定を読めるように)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     pub at_ms: u64,
 }
 
@@ -362,6 +365,8 @@ enum Event {
         by: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
     },
     /// ワークフローの出来事
     Flow {
@@ -912,11 +917,14 @@ impl Tasks {
         body: Option<String>,
         by: &str,
         role: Option<String>,
+        scope: Option<String>,
     ) -> Result<Decision> {
         self.open(id)?;
         let did = self.mint_decision_id()?;
-        let t = self
-            .record(id, Event::Decided { id: did.clone(), title: title.to_string(), body, by: by.to_string(), role })?;
+        let t = self.record(
+            id,
+            Event::Decided { id: did.clone(), title: title.to_string(), body, by: by.to_string(), role, scope },
+        )?;
         let d = t.decisions.iter().find(|d| d.id == did).cloned().context("記録した決定が無い")?;
         if let Err(e) = self.index_one(&t, &d) {
             eprintln!("garenne: 決定 {did} を、プロジェクトの索引に足せない(本体が立ち上がるときに足し直す): {e:#}");
@@ -1303,9 +1311,9 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 h.done = Some(HoldDone { at_ms, head: head.clone(), by: by.clone(), note: note.clone() })
             });
         }
-        Event::Decided { id, title, body, by, role } => {
+        Event::Decided { id, title, body, by, role, scope } => {
             if !t.decisions.iter().any(|d| d.id == id) {
-                t.decisions.push(Decision { id, title, body, by, role, at_ms });
+                t.decisions.push(Decision { id, title, body, by, role, scope, at_ms });
             }
         }
     }
@@ -1472,7 +1480,8 @@ mod tests {
         let mut t = Tasks::load(&d).unwrap();
         let a = t.mint_id().unwrap();
         t.create(&a, created("1")).unwrap();
-        let start = FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into(), ticket: None };
+        let start =
+            FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into(), ticket: None, named: false };
         t.flow(&a, |_| Ok(Some(start))).unwrap();
         t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false, head: None }))).unwrap();
         let to = |n: u32| Answering { ask: Some(format!("{a}/flow-{n}")), screen: true, ..Default::default() };
@@ -1676,10 +1685,18 @@ mod tests {
         let mut c = created("1");
         c.worktree = "/w/proj/slot-1".into();
         t.create(&a, c).unwrap();
-        let d1 =
-            t.decide(&a, "枠を使い回す", Some("依存を残すため".into()), "claude-aaaaaa", Some("lead".into())).unwrap();
+        let d1 = t
+            .decide(
+                &a,
+                "枠を使い回す",
+                Some("依存を残すため".into()),
+                "claude-aaaaaa",
+                Some("lead".into()),
+                Some("craft".into()),
+            )
+            .unwrap();
         assert!(d1.id.starts_with("d-"), "{d1:?}");
-        let d2 = t.decide(&a, "ブランチの名前", None, "claude-bbbbbb", Some("desk".into())).unwrap();
+        let d2 = t.decide(&a, "ブランチの名前", None, "claude-bbbbbb", Some("desk".into()), None).unwrap();
         let all = t.decisions();
         assert_eq!(all.iter().map(|x| x.decision.id.clone()).collect::<Vec<_>>(), [d1.id.clone(), d2.id.clone()]);
         assert_eq!(all[0].project, "proj");
@@ -1698,7 +1715,7 @@ mod tests {
         assert_eq!(lines[1].task, a);
         // 終わったタスクには記録しない
         t.close(&a, "片付けた").unwrap();
-        assert!(t.decide(&a, "あとから", None, "claude-aaaaaa", None).is_err());
+        assert!(t.decide(&a, "あとから", None, "claude-aaaaaa", None, None).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

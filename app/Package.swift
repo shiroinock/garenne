@@ -10,10 +10,14 @@ let package = Package(
         .binaryTarget(name: "GhosttyKit", path: "Frameworks/GhosttyKit.xcframework"),
         // 自分の窓を画像にする部品。garenne のことは知らない。中身はデバッグのビルドにだけ入る
         .target(name: "WindowShot"),
-        .testTarget(name: "WindowShotTests", dependencies: ["WindowShot"]),
+        // 試しのアプリを、人の画面の裏だけで動かす部品。中身はデバッグのビルドにだけ入る
+        .target(name: "Backstage"),
+        // 裏にいるかを、外から見張る道具(scripts/verify.sh app が使う)
+        .executableTarget(name: "trialwatch"),
+        .testTarget(name: "WindowShotTests", dependencies: ["WindowShot", "Backstage"]),
         .executableTarget(
             name: "Garenne",
-            dependencies: ["GhosttyKit", "WindowShot"],
+            dependencies: ["GhosttyKit", "WindowShot", "Backstage"],
             // libghostty の C の呼び返しを多く扱うので、試作では Swift 5 の言語モードにする
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [

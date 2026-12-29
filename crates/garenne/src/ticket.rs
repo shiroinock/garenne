@@ -157,6 +157,17 @@ impl Ticket {
         self.moves.last().filter(|_| self.state == State::Assigned)?.assignee.as_ref()
     }
 
+    /// 時刻 `at` に、タスク `task` の担当だったか
+    pub fn held_at(&self, task: &str, at: u64) -> bool {
+        let last = self.moves.iter().rfind(|m| m.at_ms <= at);
+        last.and_then(|m| m.assignee.as_ref()).is_some_and(|a| a.task == task)
+    }
+
+    /// タスク `task` は、このチケットのために立てたものか(あとから足したのでなく)
+    pub fn made(&self, task: &str) -> bool {
+        self.moves.iter().filter_map(|m| m.assignee.as_ref()).any(|a| a.task == task && !a.added)
+    }
+
     /// 人が着手してよいと言ったことが、記録にあるか。あとで候補に戻していれば、無いとみなす
     pub fn allowed(&self) -> bool {
         let human = |by: &Option<String>, screen, said: &Option<String>| by.is_none() || screen || said.is_some();

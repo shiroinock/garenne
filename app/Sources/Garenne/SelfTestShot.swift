@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Backstage
 import ImageIO
 import WindowShot
 import os
@@ -9,11 +10,8 @@ extension SelfTest {
     /// 撮っている途中の数と、撮り終わるのを待っている終わりの印
     private nonisolated static let taking = OSAllocatedUnfairLock(initialState: (count: 0, held: [String]()))
 
-    /// 人の前に出さずに試しを流しているか(GARENNE_SELFTEST_FRONT を付けると、前に出す)
-    static let isQuiet: Bool = {
-        let env = ProcessInfo.processInfo.environment
-        return env["GARENNE_SELFTEST"] != nil && env["GARENNE_SELFTEST_FRONT"] == nil
-    }()
+    /// 人の画面の裏で流しているか(前に出すのは、人が目の前でよいと言ったときだけ。GARENNE_SELFTEST_FRONT)
+    static var isQuiet: Bool { Backstage.isOn }
 
     static func front(_ w: NSWindow? = nil) {
         if isQuiet { return }

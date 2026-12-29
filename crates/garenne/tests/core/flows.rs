@@ -971,6 +971,103 @@ fn a_review_sees_what_every_step_verified_at_the_same_commit() {
     assert_eq!(garenne::blob::get(&l.core.data(), one).unwrap(), b"one\n");
 }
 
+/// 目的は、タスクを立てたときの説明でなく、ワークフローのチケットのものを渡す。どれのことか分からなければ、全部を断り付きで渡す
+#[test]
+fn the_purpose_is_the_ticket_of_the_workflow() {
+    let l = Launcher::new();
+    let (id, _, slot) = task_with(&l, &format!("{VERIFY}[[step]]\n{REVIEW}"));
+    verify_policy(&l, "verify.md");
+    answer_review(&l, &[]);
+    let review = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+    answer_verify(&l, "echo x > \"$ev/a.log\"", &[(1, "passed", &["a.log"])]);
+    let verify = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+    let sh = format!(
+        "case \"$*\" in *Bash*) cp \"$cd/review.prompt\" \"$cd/verify.prompt\"\n{verify}\n;; *) {review}\n;; esac\n"
+    );
+    std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
+    commit(&slot, "verify.md");
+    let run = |more: &[&str]| {
+        let flow = |args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
+        flow(&[&["start", "mini"], more].concat());
+        let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+        flow(&["done", &f["status"]["run"].to_string()]);
+        let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done" || f["status"]["state"] == "asking");
+        assert_eq!(f["status"]["state"], "done", "{f}");
+        let read = |f: &str| std::fs::read_to_string(l.core.dir.join(f)).unwrap();
+        [read("verify.prompt"), read("review.prompt")]
+    };
+    let give = |title: &str, body: &str| {
+        let repo = slot.to_str().unwrap();
+        let t = ok(&l.cli(&["ticket", "add", title, "--cwd", repo, "--body", body])).trim().to_string();
+        ok(&l.cli(&["ticket", "give", &t, "--to", &id, "--why", "x"]));
+        t
+    };
+    let check = |prompts: [String; 2], has: &[&str], not: &[&str]| {
+        for p in prompts {
+            assert!(has.iter().all(|w| p.contains(w)) && !not.iter().any(|w| p.contains(w)), "{has:?} {not:?}: {p}");
+        }
+    };
+    const UNSURE: &str = "どれのための変更かは記録に無く";
+    // チケット無しで立てたタスクに足された1枚は、もとの仕事と区別が付かない
+    let a = give("Alpha", "あの説明");
+    check(run(&[]), &[UNSURE, "候補 1:\n> 流れ\n", "候補 2:\n> Alpha\n> \n> あの説明"], &[]);
+    let b = give("Beta", "いの説明");
+    check(run(&["--ticket", &b]), &["> Beta\n> \n> いの説明"], &["> 流れ", "Alpha", UNSURE]);
+    // 済んだチケットでも、指したものはそのまま渡す
+    ok(&l.cli(&["ticket", "done", &a]));
+    check(run(&["--ticket", &a]), &["> あの説明"], &["Beta", UNSURE]);
+    // 始める前に済んだものは、候補にしない
+    check(run(&[]), &[UNSURE, "> 流れ", "> Beta"], &["Alpha"]);
+}
+
+/// チケットから立てたタスク:1枚ならそのもの。途中で担当が変わっても、始めたときのものを候補から落とさない
+#[test]
+fn the_purpose_keeps_the_tickets_held_since_the_start() {
+    let l = Launcher::new();
+    let (_, _, slot) = task_with(&l, REVIEW);
+    let repo = slot.to_str().unwrap();
+    answer_review(&l, &[]);
+    let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
+    let (a, b) = (add("Alpha"), add("Beta"));
+    let id = ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
+    let own = PathBuf::from(task_json(&l, &id)["worktree"].as_str().unwrap());
+    commit(&own, "a.txt");
+    let flow = |args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
+    let start = || {
+        flow(&["start", "mini"]);
+        wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running")
+    };
+    let finish = |f: serde_json::Value| {
+        flow(&["done", &f["status"]["run"].to_string()]);
+        wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+        std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap()
+    };
+    const UNSURE: &str = "どれのための変更かは記録に無く";
+    // 始めたときに1枚なら、あとから足されても変わらない
+    let f = start();
+    ok(&l.cli(&["ticket", "give", &b, "--to", &id, "--why", "x"]));
+    let p = finish(f);
+    assert!(p.contains("> Alpha") && !p.contains("Beta") && !p.contains(UNSURE), "{p}");
+    // 2枚で始めたら、途中で片方を済ませても、両方を渡す(タスクの説明は Alpha の写しなので、足さない)
+    let f = start();
+    ok(&l.cli(&["ticket", "done", &a]));
+    let p = finish(f);
+    assert!(p.contains(UNSURE) && p.contains("候補 1:\n> Alpha") && p.contains("候補 2:\n> Beta"), "{p}");
+    assert!(!p.contains("候補 3"), "{p}");
+    // 済んだ Alpha の写しは、もう候補にしない。始める前に担当が無ければ、足されたものだけを目的と決めつけない
+    let c = add("Gamma");
+    ok(&l.cli(&["ticket", "give", &c, "--to", &id, "--why", "x"]));
+    let p = finish(start());
+    assert!(!p.contains("Alpha") && p.contains("候補 1:\n> Beta") && p.contains("候補 2:\n> Gamma"), "{p}");
+    ok(&l.cli(&["ticket", "done", &b]));
+    ok(&l.cli(&["ticket", "done", &c]));
+    let f = start();
+    let d = add("Delta");
+    ok(&l.cli(&["ticket", "give", &d, "--to", &id, "--why", "x"]));
+    let p = finish(f);
+    assert!(p.contains("候補 1:\n> Alpha") && p.contains("候補 2:\n> Delta") && !p.contains("候補 3"), "{p}");
+}
+
 #[test]
 fn script_steps_wait_in_the_heavy_queue() {
     use crate::queue::{queue_run, wait_queue};
@@ -1639,13 +1736,29 @@ fn a_waiting_lead_takes_one_more_ticket() {
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let from_desk = ok(&l.cli_as(Some(&desk), &["ticket", "add", "窓口の案", "--cwd", &repo])).trim().to_string();
     refused(take(&from_desk), "未着手のチケットだけ");
-    // リードは増えないので、上限には自分を数えない。ほかの余裕が無ければ、新しいリードと同じように断る
+    // リードは増えないので、上限には自分を数えず、列の待ちと負荷も見ない。メモリに余裕が無ければ断る
     std::fs::write(l.core.dir.join("config/garenne/tickets.toml"), "max_leads = 1\n[room]\ngap_minutes = 0\n").unwrap();
     let mac = l.core.dir.join("mac.json");
     let roomy = std::fs::read_to_string(&mac).unwrap();
-    std::fs::write(&mac, roomy.replace("\"load\":", "\"load\":99, \"was\":")).unwrap();
-    refused(take(&first), "始めない");
-    std::fs::write(&mac, roomy).unwrap();
+    let busy = roomy.replace("\"load\":", "\"load\":99, \"was\":");
+    std::fs::write(&mac, busy.replace("\"free\":", "\"free\":3, \"had\":")).unwrap();
+    let o = take(&first);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!said.contains("負荷") && !said.contains("リードを始めない"), "{said}");
+    refused(o, "いまは2つ目を始めない:空きメモリが 3%");
+    std::fs::write(&mac, busy).unwrap();
+    // 重い処理を1つ流し、2つ待たせる
+    let gate = l.core.dir.join("gate");
+    let hold = l.core.dir.join("hold.sh");
+    std::fs::write(&hold, format!("for i in $(seq 1200); do [ -e '{}' ] && exit; sleep 0.05; done\n", gate.display()))
+        .unwrap();
+    let hold = hold.to_str().unwrap();
+    let jobs: Vec<_> = (0..3).map(|_| crate::queue::queue_run(&l, None, &["--", "sh", hold])).collect();
+    let cmd = format!("sh {hold}");
+    crate::queue::wait_queue(&l, &[&cmd], &[&cmd, &cmd]);
+    refused(l.cli_as(Some(&desk), &["ticket", "start", &first, "--why", "x"]), "重い処理が 2 つ待っている");
+    let seen = ok(&l.cli_as(Some(&lead), &["ticket", "leads"]));
+    assert!(seen.contains("始めない:重い処理が 2 つ") && seen.contains("列と負荷では断らない"), "{seen}");
     let branch = git_in(&slot, &["branch", "--show-current"]);
 
     let o = take(&first);
@@ -1653,6 +1766,15 @@ fn a_waiting_lead_takes_one_more_ticket() {
     let t = task_json(&l, &b);
     let other = std::path::PathBuf::from(t["worktree"].as_str().unwrap());
     assert_eq!((t["lead"].as_str(), t["title"].as_str(), t["parent"].is_null()), (Some(&*lead), Some("Beta"), true));
+    std::fs::write(&gate, "").unwrap();
+    jobs.into_iter().for_each(|mut j| assert!(j.wait().unwrap().success()));
+    std::fs::write(&mac, roomy).unwrap();
+    // あとで見直せるように、2つ目として始めたことと、そのときの列の待ちを残す
+    let kept = std::fs::read_to_string(l.core.data().join("starts.jsonl")).unwrap();
+    let of = |t: &str| {
+        kept.lines().filter(|l| l.contains(&format!("\"t\":\"{t}\"")) && l.contains("\"taken\":true")).count()
+    };
+    assert!((of("started"), of("passed")) == (1, 1) && kept.contains("\"heavy_waiting\":2"), "{kept}");
     assert!(other != slot && String::from_utf8_lossy(&o.stderr).contains(other.to_str().unwrap()), "{o:?}");
     // 元のタスクのフォルダとブランチには触らない
     assert_eq!(git_in(&slot, &["branch", "--show-current"]), branch);

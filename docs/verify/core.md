@@ -69,6 +69,14 @@ $GARENNE_BIN task flow start bad --task "$t"; sleep 1
 $GARENNE_BIN asks
 ```
 
+### スマホの口
+
+`scripts/verify.sh phone "$G"` で、tailscaled の振りを立てる(置き場の本体は、人の tailscaled には聞かない)。この Mac の curl が、`$G/peer` に書いた相手(`phone`・`mac`・`other`。無ければ `phone`)からのつなぎとして扱われる。
+
+入れるのと番号を出すのは、画面用の口(`$G/screen.sock`)に1行ずつ頼む:`{"id":1,"op":"hello","revision":20}`・`{"id":2,"op":"phone_switch","on":true}`・`{"id":3,"op":"phone_pair"}`。どの頼みにも `x-garenne: 1` を付ける(`Origin` は付けない)。`/api/pair` に `{"code":"<番号>"}` を送ると `token` が返るので、`authorization: Bearer <token>` を付けて `/api/state` などを見る。
+
+本物の tailscaled とスマホからのつなぎは、確かめられなかったとする。
+
 ## 3. 証拠を残す
 
 流したコマンド・出力・終了コードを、確かめたことごとに1つのファイルに書く。本体の記録(`$G/core.sock.log`)も証拠に入れる。

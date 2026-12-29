@@ -14,11 +14,16 @@ pub(super) async fn task_new_asked(core: &Arc<Core>, op: Op, from: Option<String
     let look = if human {
         look_room(core, agent).await.ok()
     } else {
-        check_room(core, agent, None, said.is_some(), false, None).await?
+        check_room(core, agent, None, said.is_some(), None, None).await?
     };
     let res = task_new(core, op, from).await?;
     if let (Some(look), Some(t)) = (look, res.tasks.as_ref().and_then(|v| v.first())) {
-        let ev = crate::room::Event::Started { task: t.id.clone(), ticket: None, human: human || !look.open() };
+        let ev = crate::room::Event::Started {
+            task: t.id.clone(),
+            ticket: None,
+            human: human || !look.open(),
+            taken: false,
+        };
         keep_look(core, ev, look).await;
     }
     Ok(res)
@@ -37,7 +42,7 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
     let mut env = env;
     env.insert(crate::task::TASK_ENV.into(), id.clone());
     // 頼んだ人のフォルダの PWD を持ち込まない(Start が作業フォルダに合わせる)
-    let prompt = lead_prompt(&rec);
+    let prompt = format!("{}\n{}\n", lead_prompt(&rec), scope_text(core).await?);
     let started = Box::pin(sessions_op(
         core,
         Op::Start {

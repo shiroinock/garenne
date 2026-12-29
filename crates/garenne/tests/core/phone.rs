@@ -1,0 +1,364 @@
+//! スマホの口:人が入れたときだけ開き、自分の登録した端末からだけ、人の答えを受ける
+
+use crate::harness::*;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::os::unix::net::UnixListener;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// tailscaled の振り。試験の相手はどれも 127.0.0.1 なので、つないできたのが誰かは `peer` で決める
+struct Tailnet {
+    peer: Arc<Mutex<Value>>,
+}
+
+fn node(id: &str, user: u64) -> Value {
+    json!({"Node": {"StableID": id, "ComputedName": id, "User": user, "Name": format!("{id}.my.ts.net.")}, "UserProfile": {"ID": user}})
+}
+
+impl Tailnet {
+    fn start(l: &Launcher) -> Self {
+        let peer = Arc::new(Mutex::new(node("iphone", 7)));
+        let sock = UnixListener::bind(l.core.dir.join("tailscaled.sock")).unwrap();
+        let p = peer.clone();
+        std::thread::spawn(move || {
+            for s in sock.incoming() {
+                let mut s = s.unwrap();
+                let mut head = BufReader::new(s.try_clone().unwrap()).lines().map_while(Result::ok);
+                let first = head.next().unwrap_or_default();
+                head.take_while(|l| !l.is_empty()).for_each(drop);
+                let mac = node("mac", 7);
+                let got = if first.contains("/status") {
+                    json!({"BackendState": "Running", "Self": {"ID": "mac", "TailscaleIPs": ["127.0.0.1"]}})
+                } else if first.contains("addr=127.0.0.1:1 ") {
+                    mac
+                } else {
+                    p.lock().unwrap().clone()
+                };
+                // null なら、tailnet に無い相手
+                let (status, body) =
+                    if got.is_null() { ("404 Not Found", "no match".into()) } else { ("200 OK", got.to_string()) };
+                let _ =
+                    write!(s, "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        Tailnet { peer }
+    }
+    fn is(&self, who: Value) {
+        *self.peer.lock().unwrap() = who;
+    }
+}
+
+struct Got {
+    status: u16,
+    head: String,
+    body: Vec<u8>,
+}
+
+impl Got {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&self.body)))
+    }
+}
+
+/// 1つのつなぎで1つ頼む。`head` は足すヘッダー。Host が無ければ、正しいものを付ける
+fn http(at: &str, method: &str, path: &str, head: &[(&str, &str)], body: &str) -> Got {
+    let mut s = TcpStream::connect(at).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nconnection: close\r\ncontent-length: {}\r\n", body.len());
+    if !head.iter().any(|(k, _)| *k == "host") {
+        req += &format!("host: {at}\r\n");
+    }
+    head.iter().for_each(|(k, v)| req += &format!("{k}: {v}\r\n"));
+    write!(s, "{req}\r\n{body}").unwrap();
+    let mut all = Vec::new();
+    s.read_to_end(&mut all).unwrap();
+    let end = all.windows(4).position(|w| w == b"\r\n\r\n").expect("答えの頭が無い");
+    let head = String::from_utf8(all[..end].to_vec()).unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    Got { status, head: head.to_lowercase(), body: all[end + 4..].to_vec() }
+}
+
+struct Site {
+    at: String,
+}
+
+impl Site {
+    fn of(view: &Value) -> Self {
+        let url = view["phone"]["url"].as_str().unwrap_or_else(|| panic!("待ち受けていない: {view}"));
+        Site { at: url.trim_start_matches("http://").trim_end_matches('/').to_string() }
+    }
+    fn get(&self, path: &str, token: &str) -> Got {
+        http(&self.at, "GET", path, &[("x-garenne", "1"), ("authorization", &format!("Bearer {token}"))], "")
+    }
+    fn post(&self, path: &str, token: &str, body: Value) -> Got {
+        let head = [("x-garenne", "1"), ("authorization", &format!("Bearer {token}"))];
+        http(&self.at, "POST", path, &head, &body.to_string())
+    }
+    /// 登録して、トークンを返す
+    fn pair(&self, s: &mut Screen) -> String {
+        let r = self.post("/api/pair", "", json!({"code": code(s)}));
+        assert_eq!(r.status, 200, "{}", r.head);
+        r.json()["token"].as_str().unwrap().to_string()
+    }
+}
+
+fn code(s: &mut Screen) -> String {
+    let r = done(s.ask(json!({"op": "phone_pair"})));
+    r["phone"]["pairing"]["code"].as_str().unwrap().to_string()
+}
+
+fn done(r: Value) -> Value {
+    assert_eq!(r["ok"], true, "{r}");
+    r
+}
+
+fn launch() -> (Launcher, Tailnet) {
+    // 振りのソケットの場所は、置き場が決まってから分かるので、本体を立て直して渡す
+    let mut l = Launcher::new();
+    let t = Tailnet::start(&l);
+    l.crash();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+    cmd.env("GARENNE_FAKE_TAILSCALED", l.core.dir.join("tailscaled.sock"))
+        .env("GARENNE_PHONE_PORT", "0")
+        .env("GARENNE_USAGE_POLL_MS", "0")
+        .env("GARENNE_ROOM_POLL_MS", "0");
+    l.core.child = Launcher::serve(cmd, &l.core.dir);
+    wait_sock(&l.core.sock());
+    (l, t)
+}
+
+fn on(s: &mut Screen) -> Site {
+    Site::of(&done(s.ask(json!({"op": "phone_switch", "on": true}))))
+}
+
+#[test]
+fn only_the_human_opens_the_door_on_the_mac() {
+    let (l, t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let first = done(s.ask(json!({"op": "phone"})));
+    assert_eq!(first["phone"], json!({"on": false, "devices": []}), "既定は切");
+    assert_eq!(s.ask(json!({"op": "phone_pair"}))["ok"], false);
+    // エージェントの使う CLI とその口には、入れる・登録する頼みが無い
+    for op in ["phone", "phone_switch", "phone_pair", "phone_unpair", "phone_remove"] {
+        let r = raw(&l.core.sock(), &json!({"v": garenne::proto::VERSION, "op": op, "on": true, "device": "x"}));
+        assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("読めない"), "{r}");
+    }
+    assert!(!l.cli(&["phone"]).status.success());
+
+    // この Mac からは、正しい番号を持っていても、身元のヘッダーを付けても、開けず、登録もできない
+    let site = on(&mut s);
+    let hidden = code(&mut s);
+    done(s.ask(json!({"op": "phone_unpair"})));
+    assert_eq!(site.post("/api/pair", "", json!({"code": hidden})).status, 403, "しまった番号");
+    let c = code(&mut s);
+    t.is(node("mac", 7));
+    let head = [("x-garenne", "1"), ("tailscale-user-login", "me@example.com")];
+    let r = http(&site.at, "POST", "/api/pair", &head, &json!({"code": c}).to_string());
+    assert!(r.status == 403 && String::from_utf8_lossy(&r.body).contains("この Mac からは"), "{}", r.head);
+    assert_eq!(site.get("/api/state", "").status, 403);
+    // 断った相手には、頼まれなくてもつなぎを閉じる(場所をふさがせない)
+    let mut kept = TcpStream::connect(&site.at).unwrap();
+    kept.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(kept, "GET / HTTP/1.1\r\nhost: {}\r\n\r\n", site.at).unwrap();
+    kept.read_to_end(&mut Vec::new()).unwrap();
+    // 黙ってつなぐだけの相手が並んでも、自分のスマホは開ける
+    let silent: Vec<_> = (0..40).map(|_| TcpStream::connect(&site.at).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(500));
+    t.is(node("iphone", 7));
+    assert_eq!(site.get("/api/state", "").status, 401);
+    drop(silent);
+    std::thread::sleep(Duration::from_millis(500));
+    // ほかの人の端末・共有された端末・タグの端末・tailnet の外も
+    let mut shared = node("iphone", 7);
+    shared["Node"]["Sharer"] = 9.into();
+    let mut tagged = node("server", 7);
+    tagged["Node"]["Tags"] = json!(["tag:x"]);
+    for who in [node("iphone", 8), shared, tagged, Value::Null] {
+        t.is(who.clone());
+        let r = site.post("/api/pair", "", json!({"code": c}));
+        assert_eq!(r.status, 403, "{who}");
+    }
+    // 断られても、番号は減らない(自分のスマホからは、まだ使える)
+    t.is(node("iphone", 7));
+    assert_eq!(site.post("/api/pair", "", json!({"code": c})).status, 200);
+    assert_eq!(site.post("/api/pair", "", json!({"code": c})).status, 403, "1回きり");
+}
+
+#[test]
+fn a_registered_phone_answers_as_the_human() {
+    let (l, t) = launch();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let png = dir.join("画面 1.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nxxxx").unwrap();
+    std::fs::write(dir.join("fake.png"), "秘密").unwrap();
+    let back = format!("見本:{}\n{}", png.display(), dir.join("fake.png").display());
+    let ask = ["ask", "色はどちらにするか", "--choice", "赤", "--choice", "青", "--background", &back];
+    let id = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
+
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let r = site.get("/api/state", "");
+    assert!(r.status == 401 && r.head.contains("content-security-policy: default-src 'none'"), "{}", r.head);
+    let token = site.pair(&mut s);
+    // ブラウザで開く画面は無い
+    for p in ["/", "/app.js", "/manifest.webmanifest"] {
+        assert_eq!(site.get(p, &token).status, 404, "{p}");
+    }
+
+    // 一覧には、セッションの ID を出さない
+    let r = site.get("/api/state", &token).json();
+    let a = &r["state"]["asks"][0];
+    assert_eq!(
+        (&a["id"], &a["mine"], &a["source"]),
+        (&id.as_str().into(), &true.into(), &"ほかのセッション から".into())
+    );
+    assert!(!r.to_string().contains(&me), "{r}");
+    let same = site.get(&format!("/api/state?since={}", r["stamp"].as_str().unwrap()), &token);
+    assert_eq!((same.status, same.body.len()), (204, 0));
+    // 画像は、質問に書かれた、中身も画像のものだけ
+    let image = |n: usize| format!("/api/image/{}", a["images"][n]["key"].as_str().unwrap());
+    let r = site.get(&image(0), &token);
+    assert!(r.status == 200 && r.head.contains("content-type: image/png") && r.body.ends_with(b"xxxx"));
+    for p in [image(1).as_str(), "/api/image/00", "/api/image/../../etc/passwd"] {
+        assert_eq!(site.get(p, &token).status, 404, "{p}");
+    }
+
+    // ブラウザのページ(ほかのサイトも、この口の名前を名乗るものも)・別の名前・ほかの端末からは、トークンを持っていても通さない
+    let body = json!({"ask": id, "choice": "2", "note": "濃いめで"});
+    let bearer = format!("Bearer {token}");
+    let (c, m) = (("authorization", bearer.as_str()), ("x-garenne", "1"));
+    let port = site.at.rsplit(':').next().unwrap();
+    let (evil, own) = (format!("evil.example:{port}"), format!("http://{}", site.at));
+    for (head, want) in [
+        (vec![c], 403),
+        (vec![c, m, ("origin", own.as_str())], 403),
+        (vec![c, m, ("origin", "http://evil.example")], 403),
+        (vec![c, m, ("origin", "null")], 403),
+        (vec![c, m, ("host", &evil)], 421),
+    ] {
+        for (method, path) in [("POST", "/api/answer"), ("GET", "/api/state")] {
+            let r = http(&site.at, method, path, &head, &body.to_string());
+            assert!(r.status == want && r.json()["error"].is_string(), "{method} {head:?}: {}", r.head);
+        }
+    }
+    assert_eq!(http(&site.at, "OPTIONS", "/api/answer", &[m], "").status, 403);
+    t.is(node("ipad", 7));
+    assert_eq!(site.post("/api/answer", &token, body.clone()).status, 401, "ほかの端末");
+    t.is(node("iphone", 7));
+    assert_eq!(site.post("/api/answer", "x", body.clone()).status, 401);
+    // できるのは、答えることと見ることだけ
+    for p in ["/api/stop", "/api/start", "/api/ticket_add", "/api/phone_pair"] {
+        assert_eq!(site.post(p, &token, json!({"session": me})).status, 404, "{p}");
+    }
+    assert!(ok(&l.cli(&["asks"])).contains(&id), "ここまでは、答えていない");
+
+    // まだ聞いているのに断ったものは、もう聞いていないもの(410)と分ける
+    let long = json!({"ask": id, "choice": "2", "note": "あ".repeat(501)});
+    assert_eq!(site.post("/api/answer", &token, long).status, 409);
+
+    // 答えは、人の答えとして、聞いたセッションに届く
+    let r = site.post("/api/answer", &token, body.clone());
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let got = ok(&l.cli_as(Some(&me), &["inbox"]));
+    assert!(got.contains("答え:青") && got.contains("人のひとこと:濃いめで"), "{got}");
+    let r = site.post("/api/answer", &token, body);
+    assert!(r.status == 410 && r.json()["error"].as_str().unwrap().contains("もう答えたか"));
+
+    // どの端末から答えたかが残り、トークンはどこにも残らない
+    let view = done(s.ask(json!({"op": "phone"})))["phone"].clone();
+    let device = view["devices"][0]["id"].as_str().unwrap().to_string();
+    assert!(view["devices"][0]["name"] == "iphone" && view["devices"][0]["seen_ms"].is_u64(), "{view}");
+    let kept = std::fs::read_to_string(l.core.data().join("phone.jsonl")).unwrap();
+    assert!(kept.contains(&format!(r#""t":"answered","device":"{device}","ask":"{id}""#)), "{kept}");
+    assert!(
+        token.len() == 64 && !kept.contains(&token) && !l.log().contains(&token) && !view.to_string().contains(&token)
+    );
+
+    // 取り消すと、その場で使えなくなる。本文を送りかけていた答えも、通さない
+    let last = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
+    let body = json!({"ask": last, "choice": "1"}).to_string();
+    let mut late = TcpStream::connect(&site.at).unwrap();
+    late.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let head = format!("host: {}\r\nx-garenne: 1\r\nauthorization: {bearer}", site.at);
+    write!(late, "POST /api/answer HTTP/1.1\r\n{head}\r\ncontent-length: {}\r\n\r\n{{", body.len()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    done(s.ask(json!({"op": "phone_remove", "device": device})));
+    late.write_all(&body.as_bytes()[1..]).unwrap();
+    let mut first = String::new();
+    BufReader::new(late).read_line(&mut first).unwrap();
+    assert!(first.contains(" 401 "), "{first}");
+    assert!(ok(&l.cli(&["asks"])).contains(&last));
+    assert_eq!(site.get("/api/state", &token).status, 401);
+}
+
+#[test]
+fn switching_off_cuts_the_connections() {
+    let (l, _t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    assert_eq!(on(&mut s).at, site.at, "もう入っていれば、開き直さない");
+    let token = site.pair(&mut s);
+    // つないだままのもの
+    let mut held = TcpStream::connect(&site.at).unwrap();
+    held.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(held, "GET /api/state HTTP/1.1\r\nhost: {}\r\nx-garenne: 1\r\n\r\n", site.at).unwrap();
+    held.read_exact(&mut [0; 15]).unwrap();
+    let off = done(s.ask(json!({"op": "phone_switch", "on": false})));
+    assert!(off["phone"]["on"] == false && off["phone"]["url"].is_null(), "{off}");
+    // 残りを読み終えると、閉じている(時間切れにならない)
+    let _ = held.read_to_end(&mut Vec::new()).map_err(|e| assert_ne!(e.kind(), std::io::ErrorKind::WouldBlock));
+    let until = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(&site.at).is_ok() {
+        assert!(Instant::now() < until, "切ったのに、待ち受けている");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // 入れ直すと、登録は残っている
+    let site = on(&mut s);
+    assert_eq!(site.get("/api/state", &token).status, 200);
+}
+
+#[test]
+fn a_phone_only_picks_candidates() {
+    let (l, _t) = launch();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let add = |title: &str| {
+        ok(&l.cli_as(Some(&me), &["ticket", "add", title, "--cwd", repo, "--body", "目的"])).trim().to_string()
+    };
+    let (a, b) = (add("Alpha"), add("Beta"));
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+
+    assert_eq!(site.get("/api/state", &token).json()["state"]["candidates"], 2);
+    assert_eq!(site.get("/api/board", "").status, 401);
+    let r = site.get("/api/board", &token).json();
+    let t = &r["state"]["tickets"][0];
+    assert_eq!(
+        (&t["title"], &t["state"], &t["body"], &t["repo"]),
+        (&"Alpha".into(), &"candidate".into(), &"目的".into(), &"proj".into())
+    );
+    assert!(!r.to_string().contains(&me) && !r.to_string().contains(repo), "{r}");
+    assert_eq!(site.get(&format!("/api/board?since={}", r["stamp"].as_str().unwrap()), &token).status, 204);
+
+    // 選んだのは人として残り、どの端末からかも残る
+    assert_eq!(site.post("/api/pick", "", json!({"ticket": a})).status, 401);
+    assert_eq!(site.post("/api/pick", &token, json!({"ticket": a})).status, 200);
+    let moved = std::fs::read_to_string(l.core.data().join("tickets.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(moved.lines().last().unwrap()).unwrap();
+    assert!(last["moved"]["screen"] == true && last["moved"]["by"].is_null(), "{last}");
+    let kept = std::fs::read_to_string(l.core.data().join("phone.jsonl")).unwrap();
+    assert!(kept.contains(r#""t":"picked""#) && kept.contains(&a), "{kept}");
+
+    // 候補でないもの(もう選んだ・取りやめた・無い)は動かせない
+    ok(&l.cli(&["ticket", "cancel", &b]));
+    for id in [a.as_str(), b.as_str(), "tk-zzzzzz"] {
+        assert_eq!(site.post("/api/pick", &token, json!({"ticket": id})).status, 409, "{id}");
+    }
+    assert_eq!(site.get("/api/state", &token).json()["state"]["candidates"], 0);
+}

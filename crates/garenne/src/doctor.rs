@@ -110,15 +110,17 @@ fn check_period(raw: &[u8]) -> Result<(), String> {
 }
 
 /// 置き場の頭にある記録
-const FILES: [(&str, Check); 11] = [
+const FILES: &[(&str, Check)] = &[
     ("sessions.jsonl", crate::session::check_line),
     ("questions.jsonl", crate::question::check_line),
     ("tickets.jsonl", crate::ticket::check_line),
     ("routines.jsonl", crate::routine::check_line),
+    ("scope.jsonl", crate::scope::check_line),
     ("starts.jsonl", crate::room::check_line),
     ("queue.jsonl", crate::queue::check_line),
     ("waits.jsonl", crate::waits::check_line),
     ("subagents.jsonl", crate::subagents::check_line),
+    ("phone.jsonl", crate::phone::check_line),
     ("usage.jsonl", crate::usage::check_line),
     ("stats.jsonl", check_period),
     ("doctor.jsonl", check_line),
@@ -233,7 +235,7 @@ fn records(data: &Path, r: &mut Report, deep: bool) -> Known {
         why: format!("ファイルごと使えない({e:#})"),
         whole: true,
     };
-    for (name, check) in FILES {
+    for &(name, check) in FILES {
         let path = data.join(name);
         let buf = file(&path, Some(check), &mut r.broken);
         if name == "sessions.jsonl" {
@@ -564,7 +566,14 @@ pub fn print(r: &Report) {
         let at = b.line.map(|n| format!(" の {n} 行目")).unwrap_or_default();
         line(format!("  {}{at}: {}", b.file.display(), b.why));
     }
-    if r.broken.iter().any(|b| !b.whole) {
+    let scope = |b: &Broken| b.file.file_name().is_some_and(|n| n == "scope.jsonl");
+    if r.broken.iter().any(&scope) {
+        line(
+            "  scope.jsonl は、読めない行のあとに人が決め直していなければ、任せる範囲を慎重にしている。いまの表は `garenne scope` で見る"
+                .into(),
+        );
+    }
+    if r.broken.iter().any(|b| !b.whole && !scope(b)) {
         line(
             "  行の壊れは、その行だけが飛ばされる。「版が違う」「知らない形」は、新しい版の本体が書いた行のこともある"
                 .into(),

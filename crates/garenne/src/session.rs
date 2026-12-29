@@ -463,6 +463,8 @@ pub struct Launch<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub prompt: Option<&'a str>,
+    /// 役の決まり(システムプロンプトの後ろに足す。Claude Code だけ)
+    pub rules: Option<&'a str>,
     /// 本体の実行ファイル(hook や mod が呼ぶ garenne)
     pub exe: &'a Path,
     /// Claude Code の mod のフォルダ
@@ -480,7 +482,7 @@ pub fn argv(l: &Launch) -> Result<Vec<String>> {
     v.extend(agent_args(l.agent, l.id, l.exe, l.claude_mod, l.status)?);
     match l.agent {
         Agent::Claude if l.read_only => v.extend(read_only_args()),
-        Agent::Claude => {}
+        Agent::Claude => v.extend(l.rules.into_iter().flat_map(|r| ["--append-system-prompt".into(), r.into()])),
         Agent::Codex => {
             if l.read_only {
                 bail!("読むだけで立てられるのは Claude Code だけ");
@@ -810,6 +812,7 @@ mod tests {
             model: Some("sonnet"),
             effort: Some("high"),
             prompt: Some("-n で始まる指示"),
+            rules: None,
             exe,
             claude_mod: Some(m),
             status: Some(("/s.sock", "tok")),
@@ -824,6 +827,9 @@ mod tests {
             v,
             ["claude", "--plugin-dir", "/m", "--model", "sonnet", "--effort", "high", "--", "-n で始まる指示"]
         );
+        let v =
+            argv(&Launch { rules: Some("決まり"), ..launch(Agent::Claude, Path::new("/g"), Path::new("/m")) }).unwrap();
+        assert_eq!(v[3..5], ["--append-system-prompt", "決まり"]);
         // 読むだけ(レビュー)は、道具を絞る。最初のプロンプトは、そのあとの `--` のあと
         let v = argv(&Launch { read_only: true, ..launch(Agent::Claude, Path::new("/g"), Path::new("/m")) }).unwrap();
         let i = v.iter().position(|a| a == "--tools").unwrap();

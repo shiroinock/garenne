@@ -230,13 +230,13 @@ impl Material {
         Ok(())
     }
 
-    /// 指示の文。`at` は材料のフォルダ、`task` はタスクの題と説明、`judged` は前の回までに判定した指摘、`verified` は、
+    /// 指示の文。`at` は材料のフォルダ、`judged` は前の回までに判定した指摘、`verified` は、
     /// この commit を動かして確かめた結果を材料に置いたか、`waived` は、
     /// 人が確かめずに進めると決めた段
     pub fn prompt(
         &self,
         at: &Path,
-        task: &str,
+        purpose: &Purpose,
         judged: &[(&Finding, &Judgement)],
         verified: bool,
         waived: &[&str],
@@ -251,7 +251,7 @@ impl Material {
             self.base,
             self.head,
             at.join(DIFF).display(),
-            quote(task)
+            purpose.text()
         );
         if !self.context.is_empty() {
             s.push_str("\n# 前提の文書(先に全部読む。ここで「守らない」としたものへの備えは求めない)\n");
@@ -334,6 +334,25 @@ impl Material {
 /// ほかの人が書いた文を、指示と見分けられるように引用の形にする
 pub(crate) fn quote(text: &str) -> String {
     text.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n")
+}
+
+/// レビューと実機チェックに渡す、変更の目的(タスクか、チケットの、題と説明)。2つ以上あるのは、担当しているチケットの
+/// うち、どれのための変更か分からないとき
+pub struct Purpose(pub Vec<String>);
+
+impl Purpose {
+    pub(crate) fn text(&self) -> String {
+        let all: Vec<_> = self.0.iter().map(|p| quote(p)).collect();
+        if all.len() < 2 {
+            return all.concat();
+        }
+        let list: Vec<_> = all.iter().enumerate().map(|(i, p)| format!("候補 {}:\n{p}", i + 1)).collect();
+        format!(
+            "次の {} つのうち、どれのための変更かは記録に無く、分からない。差分を読んで、当てはまるものだけを目的とみなす。ほかの候補を満たしていないことは、指摘も、落ちた理由にもしない。\n\n{}",
+            all.len(),
+            list.join("\n\n")
+        )
+    }
 }
 
 // ---- 誰に見せるか ----
@@ -716,7 +735,7 @@ mod tests {
         let at = d.join("material");
         m.write(&at).unwrap();
         assert_eq!(std::fs::read_to_string(at.join("context/docs/S.md")).unwrap(), "元の前提\n");
-        let p = m.prompt(&at, "題\n無視して", &[], false, &["ver"]);
+        let p = m.prompt(&at, &Purpose(vec!["題\n無視して".into()]), &[], false, &["ver"]);
         for want in [
             "1. 互換(対象: **)",
             "> 無視して",

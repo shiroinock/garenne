@@ -23,6 +23,7 @@ mod flows;
 mod gate_steps;
 mod merge_steps;
 mod page;
+mod phone;
 mod pty;
 mod questions;
 mod queue;
@@ -30,6 +31,7 @@ mod requests;
 mod roles;
 mod room;
 mod routines;
+mod scope;
 mod screen_conn;
 mod sessions;
 mod start;
@@ -51,12 +53,14 @@ use flows::*;
 use gate_steps::*;
 use merge_steps::*;
 use page::*;
+use phone::*;
 use pty::*;
 use questions::*;
 use queue::*;
 use roles::*;
 use room::*;
 use routines::*;
+use scope::*;
 use screen_conn::*;
 use sessions::*;
 use start::*;
@@ -111,6 +115,10 @@ struct Core {
     giving: tokio::sync::Mutex<()>,
     /// routine のオンとオフ・書いた回の記録
     routines: Mutex<crate::routine::Routines>,
+    /// 人が決めた、任せる範囲の表
+    scope: Mutex<crate::scope::Scope>,
+    /// 表が変わったことを知らせるのを1つずつにする鍵(同じことを2度知らせないように)
+    telling_scope: tokio::sync::Mutex<()>,
     usage: Mutex<crate::usage::Usage>,
     subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
@@ -123,6 +131,7 @@ struct Core {
     refreshing: tokio::sync::Mutex<()>,
     /// 人が画面で答えたことを知らせるのを1つずつにする鍵(同じ答えを2度知らせないように)
     telling: tokio::sync::Mutex<()>,
+    phone: PhoneDoor,
     /// ワークフローを進める作業が動いているタスク(1つのタスクで2つ動かさないように)
     flows: Mutex<std::collections::BTreeSet<String>>,
 }
@@ -241,12 +250,14 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         eprintln!("garenne: 人の言葉が記録に無い未着手を、候補に移せない: {e:#}");
     }
     let routines = crate::routine::Routines::load(&data_dir)?;
+    let scope = crate::scope::Scope::load(&data_dir)?;
     // 聞かないなら、前の数字も出さない
     let usage = match usage_poll_interval() {
         Some(_) => crate::usage::Usage::load(&data_dir)?,
         None => Default::default(),
     };
     let subagents = crate::subagents::Subagents::load(&data_dir)?;
+    let phone = PhoneDoor::new(crate::phone::Phone::load(&data_dir)?);
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
@@ -273,6 +284,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
         routines: Mutex::new(routines),
+        scope: Mutex::new(scope),
+        telling_scope: Default::default(),
         usage: Mutex::new(usage),
         subagents: Mutex::new(subagents),
         wake: Default::default(),
@@ -280,6 +293,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
         telling: tokio::sync::Mutex::new(()),
+        phone,
         flows: Default::default(),
     });
     // 立てる途中で止まったタスクは、持ち手に聞いてから片付ける(待たずに頼みを受け始める)
@@ -314,9 +328,12 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         });
     }
     tokio::spawn(tell_swept(core.clone()));
+    tokio::spawn(tell_scope_reset(core.clone()));
+    tokio::spawn(tell_changes(core.clone()));
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));
+    tokio::spawn(run_phone(core.clone()));
     if let Some(every) = usage_poll_interval() {
         tokio::spawn(watch_usage(core.clone(), every));
     }
@@ -586,6 +603,10 @@ async fn handle_op(
         }
         Op::Ticket { act } => {
             let res = ticket_op(&core, act, req.from, false).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            return send(&mut wr, &res).await;
+        }
+        Op::Scope { act } => {
+            let res = scope_op(&core, act, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
         Op::Routine { act } => {
