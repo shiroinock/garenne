@@ -3,6 +3,53 @@
 use crate::harness::*;
 use std::time::{Duration, Instant};
 
+/// 長い文を受ける引数は、どれも `-` なら標準入力から読む
+#[test]
+fn a_dash_reads_the_text_from_standard_input() {
+    let l = Launcher::new();
+    let me = ok(&l.cli(&["start", "claude"])).trim().to_string();
+    let run_as = |who: Option<&str>, args: &[&str], input: &str| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+        c.args(args).env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
+        c.env_remove("GARENNE_SESSION_ID").env_remove("GARENNE_TASK_ID").current_dir(&l.core.dir);
+        c.envs(who.map(|w| ("GARENNE_SESSION_ID", w)));
+        c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let mut c = c.spawn().unwrap();
+        // 読まずに断ることもある
+        let _ = std::io::Write::write_all(&mut c.stdin.take().unwrap(), input.as_bytes());
+        c.wait_with_output().unwrap()
+    };
+    let run = |args: &[&str], input: &str| run_as(None, args, input);
+    let err = |o: std::process::Output| {
+        assert!(!o.status.success(), "通った: {o:?}");
+        String::from_utf8_lossy(&o.stderr).to_string()
+    };
+    ok(&run(&["notify", "--to", &me, "-"], "報告\n二行目\n"));
+    ok(&run(&["notify", "--to", &me], "引数なし"));
+    let v: serde_json::Value =
+        serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--json", "--session", &me]))).unwrap();
+    assert_eq!((&v[0]["body"], &v[1]["body"]), (&"報告\n二行目\n".into(), &"引数なし".into()));
+    assert!(err(run(&["notify", "--to", &me, "-"], " \n")).contains("本文が空"));
+    let repo = repo_with_origin(&std::fs::canonicalize(&l.core.dir).unwrap());
+    let id = ok(&run(&["ticket", "add", "題", "--cwd", repo.to_str().unwrap(), "--body", "-"], "説明の文"));
+    assert!(ok(&l.cli(&["ticket", "show", id.trim()])).contains("説明の文"));
+    let edit = ["ticket", "edit", id.trim(), "--body", "-"];
+    assert!(err(run(&edit, "")).contains("説明が空"));
+    let task = ok(&run(&["task", "new", "題", "--cwd", repo.to_str().unwrap(), "--body", "-"], "タスクの説明"));
+    let task = task.trim();
+    assert_eq!(task_json(&l, task)["body"], "タスクの説明");
+    let lead = task_json(&l, task)["lead"].as_str().unwrap().to_string();
+    ok(&run_as(Some(&lead), &["decision", "add", "決めた", "--task", task, "--body", "-"], "わけの文"));
+    ok(&l.cli(&["task", "hold", "add", "確認", "--task", task]));
+    ok(&run(&["task", "hold", "done", "1", "--task", task, "--note", "-"], "見た"));
+    let t = task_json(&l, task);
+    assert_eq!(
+        (&t["decisions"][0]["body"], &t["holds"][0]["done"]["note"]),
+        (&"わけの文".into(), &"見た".into()),
+        "{t}"
+    );
+}
+
 #[test]
 fn an_agent_asks_a_human_and_gets_the_answer() {
     let mut l = Launcher::new();
@@ -64,8 +111,6 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
     ok(&l.cli_as(Some(&other), &said));
     // ほかのセッションが伝えた答えと、ID の無い呼び手の知らせには、印が付かない
     ok(&l.cli(&["notify", "--to", &me, "人のふり"]));
-    // 標準入力のつもりの「-」は、本文として届けない
-    assert!(err(l.cli(&["notify", "--to", &me, "-"])).contains("「-」だけの本文は送らない"));
     let v = peek(&l, &me);
     assert!(
         v[0]["from"] == "human" && v[0]["answer"].is_null() && v[1]["from"] == "human" && v[1]["answer"].is_null(),

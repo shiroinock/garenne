@@ -20,7 +20,7 @@ struct Cli {
 enum Cmd {
     /// 本体を動かす(前に出たまま動く)
     Serve,
-    /// セッションに知らせを置く。本文は引数、無ければ標準入力から(「-」だけの本文は断る)
+    /// セッションに知らせを置く。本文は引数、無いか `-` なら標準入力から
     Notify {
         /// 宛て先のセッションの ID
         #[arg(long, required_unless_present_any = ["to_role", "up"], conflicts_with_all = ["to_role", "up"])]
@@ -319,9 +319,25 @@ enum Cmd {
     },
 }
 
-/// `notify` の本文が「-」だけのとき。標準入力の印のつもりで書いたものを、そのまま届けない
-const DASH: &str =
-    "「-」だけの本文は送らない(標準入力から読む印にはならない)。本文は引数で渡すか、引数を付けずに標準入力で渡す";
+/// 長い文を受ける引数。`-` なら標準入力から読む(流し込まれていないか、空なら断る)。`what` は、断るときの呼び名
+pub(crate) fn text_of(given: Option<String>, what: &str) -> Result<Option<String>> {
+    if given.as_deref() != Some("-") {
+        return Ok(given);
+    }
+    if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
+        bail!("{what}が無い(標準入力に流し込むか、引数で渡す)");
+    }
+    let mut raw = Vec::new();
+    std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).with_context(|| format!("{what}を読めない"))?;
+    if raw.len() > MAX_BODY {
+        bail!("{what}が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を書く");
+    }
+    let text = String::from_utf8(raw).with_context(|| format!("{what}が UTF-8 でない"))?;
+    if text.trim().is_empty() {
+        bail!("{what}が空(標準入力から読んだ)");
+    }
+    Ok(Some(text))
+}
 
 #[derive(Subcommand)]
 enum QueueCmd {
@@ -399,7 +415,7 @@ enum TaskCmd {
     New {
         /// 題
         title: String,
-        /// 説明(リードに題と一緒に渡す)
+        /// 説明(リードに題と一緒に渡す)。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
         /// 枝分かれのもとのブランチ(既定は origin の既定のブランチ)
@@ -551,7 +567,7 @@ enum DecisionCmd {
     Add {
         /// 決めたことの要約
         title: String,
-        /// 理由や、比べたほかの案など
+        /// 理由や、比べたほかの案など。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
         /// タスクの ID(既定は GARENNE_TASK_ID)
@@ -596,7 +612,7 @@ enum HoldCmd {
     Done {
         /// 待つことの番号(`garenne task show` で見る)
         n: u32,
-        /// 確かめた結果。マージの質問に添える(画像は、絶対パスを書くとその場に並ぶ)
+        /// 確かめた結果。マージの質問に添える(画像は、絶対パスを書くとその場に並ぶ)。`-` なら標準入力から読む
         #[arg(long)]
         note: Option<String>,
         #[arg(long)]
@@ -1214,7 +1230,6 @@ async fn run() -> Result<()> {
         Cmd::Start { words, tier: Some(t), profile, role, .. } => {
             Some(start_by_tier(*t, profile.as_deref(), role.and_then(role_of), words)?)
         }
-        Cmd::Notify { body, .. } if body == &["-"] => bail!(DASH),
         _ => None,
     };
     client::ensure_server(&sock, &data).await?;
@@ -1240,27 +1255,13 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Notify { to, to_role, up, kind, ticket, body } => {
-            if body.is_empty() && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
-                bail!("本文が無い(引数か標準入力で渡す)");
-            }
-            let body = if body.is_empty() {
-                let mut raw = Vec::new();
-                std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("本文を読めない")?;
-                if raw.len() > MAX_BODY {
-                    bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
-                }
-                String::from_utf8(raw).context("本文が UTF-8 でない")?
-            } else {
-                body.join(" ")
-            };
+            let body = if body.is_empty() { "-".to_string() } else { body.join(" ") };
+            let body = text_of(Some(body), "本文")?.unwrap_or_default();
             if body.trim().is_empty() {
                 bail!("本文が空");
             }
-            if body.trim() == "-" {
-                bail!(DASH);
-            }
             if body.len() > MAX_BODY {
-                bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
+                bail!("本文が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を送る");
             }
             let wanted = ticket.clone();
             let op = match (to, to_role) {
@@ -1461,17 +1462,7 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Ask { question, choices, background, ticket, .. } => {
-            let background = match background.as_deref() {
-                Some("-") => {
-                    let mut raw = Vec::new();
-                    std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("背景を読めない")?;
-                    if raw.len() > MAX_BODY {
-                        bail!("背景が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を書く");
-                    }
-                    Some(String::from_utf8(raw).context("背景が UTF-8 でない")?)
-                }
-                _ => background,
-            };
+            let background = text_of(background, "背景")?;
             let wanted = ticket.clone();
             let op = Op::Ask { question: question.unwrap_or_default(), background, choices, ticket };
             let (res, _) = client::request(&sock, op).await?;
@@ -1646,6 +1637,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             let env =
                 std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
             let (cols, rows) = garenne_pty::client::terminal_size();
+            let body = text_of(body, "説明")?;
             let op = Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows, said: human };
             let (res, _) = client::request(sock, op).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
@@ -1775,7 +1767,9 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             use garenne::proto::TaskAct;
             let (id, act) = match cmd {
                 HoldCmd::Add { why, task } => (task, TaskAct::Hold { why }),
-                HoldCmd::Done { n, note, task } => (task, TaskAct::HoldDone { n, note }),
+                HoldCmd::Done { n, note, task } => {
+                    (task, TaskAct::HoldDone { n, note: text_of(note, "確かめた結果")? })
+                }
             };
             let add = matches!(act, TaskAct::Hold { .. });
             let t = task_act(sock, task_id(id)?, act).await?;
@@ -1824,6 +1818,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
 async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
     match cmd {
         DecisionCmd::Add { title, body, task } => {
+            let body = text_of(body, "理由")?;
             let op = Op::Decide { task: task_id(task)?, title, body };
             let (res, _) = client::request(sock, op).await?;
             let d = res.decisions.and_then(|v| v.into_iter().next()).context("本体が決定を返さなかった")?;
