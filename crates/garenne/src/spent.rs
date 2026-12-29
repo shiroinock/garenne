@@ -21,87 +21,45 @@ pub struct Spent {
     pub tools: BTreeMap<String, u64>,
 }
 
-/// 時間のかかる仕事をするもの。続く語([`WORK`])が付いたときに、ほかより先に名前にする
-const TOOLS: [&str; 12] =
-    ["cargo", "swift", "nix", "npm", "pnpm", "yarn", "go", "docker", "garenne", "make", "just", "xcodebuild"];
+/// 組み立てや試験のコマンドと、続く語
+const TOOLS: [&str; 11] =
+    ["cargo", "swift", "nix", "npm", "pnpm", "yarn", "go", "docker", "make", "just", "xcodebuild"];
 const WORK: [&str; 9] = ["flake check", "build", "test", "check", "clippy", "fmt", "install", "typecheck", "run"];
 
-/// 続く語が無くても、時間のかかる仕事とみなすもの
-const ALONE: [&str; 7] = ["make", "just", "xcodebuild", "node", "python", "python3", "claude"];
+/// どちらの決まりにも当たらないもの
+const OTHER: &str = "ほかのコマンド";
 
-/// ほかに名前が無いときに、名前にするもの
-const LIGHT: [&str; 17] = [
-    "git", "gh", "cat", "ls", "grep", "rg", "sed", "awk", "jq", "curl", "find", "open", "head", "tail", "bash", "sh",
-    "zsh",
-];
-
-/// 頭に付くだけで、コマンドでないもの
-const AROUND: [&str; 13] =
-    ["time", "exec", "env", "command", "nohup", "do", "then", "else", "if", "while", "until", "timeout", "caffeinate"];
-
-/// どれでもないもの
-const OTHER: &str = "(ほか)";
-
-/// 名前にする順
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum Rank {
-    Work,
-    Sleep,
-    Light,
-}
-
-/// 区切りのあいだの1つのコマンドの種類
-fn part(text: &str) -> Option<(Rank, String)> {
-    let words: Vec<&str> =
-        text.split(|c: char| c.is_whitespace() || "(){}\"'`$".contains(c)).filter(|w| !w.is_empty()).collect();
-    // 変数の指定・頭に付くだけのものと、その指定(`timeout -k 5 600` など)を飛ばす
-    let head =
-        |w: &&str| w.contains('=') || AROUND.contains(w) || w.starts_with(['-', '!']) || w.parse::<f64>().is_ok();
-    let at = words.iter().position(|w| !head(w))?;
-    let (first, rest) = (words[at], &words[at + 1..]);
-    let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
-    let name = base(first);
-    let after = |marks: &[&str]| rest.iter().position(|w| marks.contains(w)).map(|i| rest[i + 1..].join(" "));
-    // 包むだけのものは、中身で呼ぶ
-    let inner = match (name.as_str(), rest.first()) {
-        ("nix", Some(&("develop" | "shell"))) => after(&["-c", "--command"]),
-        ("garenne", Some(&"queue")) => after(&["--"]),
-        ("bash" | "sh" | "zsh", _) => after(&["-c", "-lc"]),
-        _ => None,
-    };
-    if let Some(got) = inner.and_then(|c| part(&c)) {
-        return Some(got);
-    }
-    // 場所の付いた台本(`scripts/x.sh`)
-    let script = |w: &str| w.contains('/') && base(w).len() <= 40 && (w.ends_with(".sh") || w.ends_with(".py"));
-    let run = match name.as_str() {
-        "bash" | "sh" | "zsh" | "python" | "python3" => rest.first().copied(),
-        _ => Some(first),
-    };
-    if let Some(s) = run.filter(|w| script(w)) {
-        return Some((Rank::Work, base(s)));
-    }
-    let next = rest.iter().take(2).copied().collect::<Vec<_>>().join(" ");
-    let work = WORK.iter().find(|w| next == **w || rest.first() == Some(*w));
-    if let Some(work) = work.filter(|_| TOOLS.contains(&name.as_str())) {
-        return Some((Rank::Work, format!("{name} {work}")));
-    }
-    let rank = match name.as_str() {
-        n if ALONE.contains(&n) => Rank::Work,
-        "sleep" => Rank::Sleep,
-        n if TOOLS.contains(&n) || LIGHT.contains(&n) => Rank::Light,
-        _ => return None,
-    };
-    Some((rank, name))
-}
-
-/// コマンドの種類。決まった名前だけを使う(引数のかけらには秘密が入りうるので、一覧に無い語は名前にしない)。
+/// コマンドの種類。決まりは2つだけ:
 ///
-/// 大まかな内訳のためのもので、シェルの文としては読まない。引用符の中も区切るので、外れることがある
+/// 1. `cargo test` のような、決まった組([`TOOLS`] と [`WORK`])が文のどこかに並んでいれば、そのはじめのもの
+/// 2. 無ければ、区切りの頭か `bash` などのすぐ後ろにある、場所の付いた台本(`scripts/x.sh`)の名前
+///
+/// どちらでもなければ「ほかのコマンド」。シェルの文としては読まないので、引用符の中の組も数えるし、組でないもの
+/// (`python -m pytest` など)は分けない。何の組み立て・試験に時間を使っているかを大まかに見るためのもので、引数のかけらには
+/// 秘密が入りうるので、当たらなかった語は残さない
 fn kind(cmd: &str) -> String {
-    let lines = cmd.lines().filter(|l| !l.trim_start().starts_with('#'));
-    let all = lines.flat_map(|l| l.split([';', '|', '&'])).filter_map(part);
-    all.min_by(|a, b| a.0.cmp(&b.0)).map_or(OTHER.into(), |(_, name)| name)
+    let ends = |c: char| c.is_whitespace() || ";|&(){}\"'`".contains(c);
+    for (i, _) in cmd.char_indices().filter(|(i, _)| *i == 0 || cmd[..*i].ends_with(ends)) {
+        let Some((tool, rest)) = TOOLS.iter().find_map(|t| Some((t, cmd[i..].strip_prefix(t)?))) else { continue };
+        let next = rest.trim_start_matches([' ', '\t']);
+        let work = WORK.iter().find(|w| next.strip_prefix(**w).is_some_and(|r| r.is_empty() || r.starts_with(ends)));
+        if let Some(work) = work.filter(|_| next.len() < rest.len()) {
+            return format!("{tool} {work}");
+        }
+    }
+    let script = |w: &str| {
+        let name = w.rsplit_once('/')?.1;
+        let plain = name.len() <= 40 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+        (plain && (name.ends_with(".sh") || name.ends_with(".py"))).then(|| name.to_string())
+    };
+    let head = |part: &str| {
+        let mut words = part.split_whitespace().skip_while(|w| w.contains('='));
+        match words.next()? {
+            "bash" | "sh" | "zsh" | "python3" => script(words.find(|w| !w.starts_with('-'))?),
+            w => script(w),
+        }
+    };
+    cmd.split([';', '|', '&', '\n', '(', '"', '\'']).find_map(head).unwrap_or_else(|| OTHER.into())
 }
 
 /// 1行を縮める。答えの行と、JSON でない行はそのまま、要らない行は None。途中で切れた JSON の行は、読んだものの中身が
@@ -261,40 +219,28 @@ mod tests {
         assert_eq!(millis("1970-01-02T00:00:01Z"), Some(86_401_000));
         assert_eq!(millis("2026-12-29T07:10:02.236Z"), Some(1_798_528_202_236));
         for (cmd, want) in [
+            // 組は、文のどこにあってもよい
+            ("cargo test one", "cargo test"),
             ("G=/x; export A=1\ncargo test one", "cargo test"),
-            ("# build the app\nswift build", "swift build"),
-            ("(cd app && cargo test)", "cargo test"),
-            ("source env.sh >/dev/null 2>&1 && git status && nix flake check -L", "nix flake check"),
-            ("nix develop -c cargo build", "cargo build"),
-            ("garenne queue run --weight light -- swift test --filter himitsu", "swift test"),
-            ("bash scripts/verify.sh app x", "verify.sh"),
-            ("git himitsu | cat", "git"),
-            ("until curl -s localhost:3000; do sleep 5; done", "sleep"),
-            ("while true; do sleep 5; done", "sleep"),
-            ("sleep 1; swift build --package-path app", "swift build"),
-            ("timeout -k 5 600 cargo test", "cargo test"),
-            ("nix develop -c bash -c 'cargo test'", "cargo test"),
-            ("out=$(swift build --package-path app 2>&1); echo \"$out\"", "swift build"),
-            ("grep -E 'error|swift|warning' build.log", "grep"),
-            ("nix develop -c bash -c 'cd app && cargo test'", "cargo test"),
             ("# Don't reuse it\nswift build --package-path app", "swift build"),
-            ("N=$((1 << 20))\ncargo test", "cargo test"),
-            (". /tmp/gv.x/env.sh && nix develop -c cargo build", "cargo build"),
-            ("cat scripts/verify.sh", "cat"),
-            ("git diff -- scripts/app.sh && cargo test", "cargo test"),
-            ("cd crates/garenne && git status", "git"),
-            ("cd crates/garenne && test -f Cargo.toml", OTHER),
-            ("command -v swift && test -d app && ls app", "swift"),
-            ("sleep 120; cat /tmp/app.log", "sleep"),
-            ("cd app && swift run", "swift run"),
-            ("python -m pytest", "python"),
-            ("# make sure the session is listed\ngit status", "git"),
-            ("git status && make test", "make test"),
-            // 引数のかけらを、名前にしない
-            ("printf 'user\nhimitsu x' > f", OTHER),
-            ("echo \"a; himitsu b\"", OTHER),
-            ("PASS=\"my himitsu pw\" ./run.sh", OTHER),
-            ("PASS=x ./run.sh himitsu", "run.sh"),
+            (". /tmp/gv.x/env.sh && nix develop -c bash -c 'cd app && cargo build'", "cargo build"),
+            ("garenne queue run --weight light -- nix flake check -L", "nix flake check"),
+            ("out=$(swift build 2>&1); echo \"$out\"", "swift build"),
+            ("RUSTFLAGS=\"-C x\" timeout 10m cargo clippy", "cargo clippy"),
+            ("while true; do sleep 1; done; make test", "make test"),
+            // 組が無ければ、台本
+            ("scripts/verify.sh app x", "verify.sh"),
+            ("A=1 bash -x scripts/verify.sh app; cat x", "verify.sh"),
+            ("d=$(scripts/verify.sh new)", "verify.sh"),
+            // 並んでいないもの・場所だけのもの・見ているだけの台本は、組にも台本にもしない
+            ("command -v swift && test -d app", OTHER),
+            ("cd crates/cargo test", OTHER),
+            ("cat scripts/verify.sh", OTHER),
+            ("grep -E 'error|swift|make' build.log", OTHER),
+            ("cargo-nextest test; swift buildx", OTHER),
+            ("sleep 5", OTHER),
+            // 引数のかけらを残さない
+            ("printf 'user\nhimitsu x' > f; PASS=\"my himitsu pw\" ./himitsu", OTHER),
             ("", OTHER),
         ] {
             assert_eq!(kind(cmd), want, "{cmd}");
