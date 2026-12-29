@@ -48,6 +48,11 @@ impl Names {
         if role == Some(&Role::Desk) {
             return "窓口".into();
         }
+        let led = self.tasks.values().filter(|t| !t.closed && t.lead.as_deref() == Some(id));
+        let led: Vec<_> = led.map(|t| format!("「{}」", t.title)).collect();
+        if led.len() > 1 {
+            return format!("{}のリード", led.concat());
+        }
         let mine = self.tasks.values().filter(|t| t.sessions.iter().any(|s| s == id));
         match (mine.max_by_key(|t| (!t.closed, t.created_ms)), role) {
             (Some(t), _) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", t.title),

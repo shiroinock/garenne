@@ -182,6 +182,9 @@ pub enum Op {
         /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+        /// 送り手の、どのタスクのことか。本体の中だけで付ける
+        #[serde(skip)]
+        about: Option<String>,
     },
     // NotifyRole も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る。Notify に役の項目を
     // 足すと、前の版の本体が項目を読み飛ばして、空の宛て先に置いてしまうので、別の頼みにした)
@@ -486,6 +489,11 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub ticket: Option<String>,
+    /// 送り手の、どのタスクのことか(送り手はタスクを2つ持つことがある)。付けるのは本体だけで、前の版の記録と、タスクの外からの
+    /// ものには無い
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub about: Option<String>,
     /// 窓口を起こす知らせ(渡せるチケットがある)。付けるのは本体だけで、文も本体が作る。mod が、窓口に中身を渡す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]

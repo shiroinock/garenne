@@ -75,7 +75,7 @@ pub(super) async fn core_notify_as(
     answered: Option<String>,
 ) -> Result<Option<proto::Status>> {
     let c = core.clone();
-    let op = Op::Notify { to, kind, body, answer: answered, ticket: None };
+    let op = Op::Notify { to, kind, body, answer: answered, ticket: None, about: None };
     let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, from_dir: None, op };
     Ok(tokio::task::spawn_blocking(move || answer(&c, req)).await??.status)
 }
@@ -90,14 +90,14 @@ pub(super) async fn notify_from(
     body: String,
     ticket: Option<String>,
 ) -> Result<Response> {
-    let (ticket, hint) = super::tickets::link_notice(core, &from, kind, ticket).await?;
+    let (about, ticket, hint) = super::tickets::link_notice(core, &from, kind, ticket).await?;
     let c = core.clone();
     let req = Request {
         v,
         from,
         data: None,
         from_dir: None,
-        op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone() },
+        op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone(), about },
     };
     let res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
     Ok(Response { ticket, hint, ..res })
@@ -167,13 +167,13 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
     let (status, notices) = match req.op {
-        Op::Notify { to, kind, body, answer, ticket } => {
+        Op::Notify { to, kind, body, answer, ticket, about } => {
             if body.len() > proto::MAX_BODY {
                 bail!("本文が長すぎる({} バイトまで)", proto::MAX_BODY);
             }
             access::notify(req.from.as_deref(), kind)?;
             let from = req.from.unwrap_or_else(|| crate::HUMAN.into());
-            let st = store.notify(&to, &from, kind, body, answer, ticket)?;
+            let st = store.notify(&to, &from, kind, body, answer, ticket, about)?;
             // 窓口には、届いたことだけを決まった文で知らせて起こす(中身は窓口が自分で読む)
             if desk && kind.needs_session() && from != to {
                 core.wake.reported.notify_one();

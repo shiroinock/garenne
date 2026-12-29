@@ -276,7 +276,10 @@ async fn recent(core: &Arc<Core>, session: String, limit: u32) -> Result<Vec<cra
         for n in &mut out {
             // 続きのタスクを受けたセッションは、開いているほうのタスクで示す
             let mine =
-                t.all().filter(|t| t.sessions.contains(&n.notice.from)).max_by_key(|t| (!t.closed, t.created_ms));
+                || t.all().filter(|t| t.sessions.contains(&n.notice.from)).max_by_key(|t| (!t.closed, t.created_ms));
+            let about = n.notice.about.as_ref().and_then(|id| t.get(id));
+            n.cwd = about.map(|t| t.path_base(n.cwd.as_deref())).or(n.cwd.take());
+            let mine = about.or_else(mine);
             (n.task, n.title) = mine.map(|t| (t.id.clone(), t.title.clone())).unzip();
         }
         Ok(out)

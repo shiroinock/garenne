@@ -124,20 +124,20 @@ pub(super) async fn task_for_notice(
     }
 }
 
-/// 知らせが、どのチケットのことか(送り手のタスクから)
+/// 知らせが、送り手のどのタスクの、どのチケットのことか
 pub(super) async fn link_notice(
     core: &Arc<Core>,
     from: &Option<String>,
     kind: crate::proto::Kind,
     wanted: Option<String>,
-) -> Result<(Option<String>, Option<String>)> {
+) -> Result<(Option<String>, Option<String>, Option<String>)> {
     let task = match from {
         Some(me) => task_for_notice(core, me, kind, wanted.as_deref()).await?.map(|t| t.id),
         None => None,
     };
     let (ticket, hint) = link_ticket(core, task.as_deref(), wanted).await?;
     // ただの知らせには、付け方までは言わない
-    Ok((ticket, hint.filter(|_| kind.needs_session())))
+    Ok((task, ticket, hint.filter(|_| kind.needs_session())))
 }
 
 /// `screen` は、画面からの頼みか(人の頼みとして記録に印を残す)

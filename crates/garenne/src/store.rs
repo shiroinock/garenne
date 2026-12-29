@@ -121,6 +121,7 @@ impl Store {
 
     /// `answer` は、人が画面で答えた質問の ID(本体が付ける)。同じ質問の答えがもうあれば、足さない(知らせたことを
     /// 書く前に本体が落ちて、知らせ直したもの)
+    #[allow(clippy::too_many_arguments)]
     pub fn notify(
         &mut self,
         to: &str,
@@ -129,11 +130,12 @@ impl Store {
         body: String,
         answer: Option<String>,
         ticket: Option<String>,
+        about: Option<String>,
     ) -> Result<Status> {
         if answer.is_some() && self.inbox(to)?.notices.iter().any(|n| n.answer == answer) {
             return self.status(to);
         }
-        self.put(to, Notice { answer, ticket, ..draft(from, kind, body) })
+        self.put(to, Notice { answer, ticket, about, ..draft(from, kind, body) })
     }
 
     /// 窓口 `to` を起こす知らせを置く
@@ -307,6 +309,7 @@ fn draft(from: &str, kind: Kind, body: String) -> Notice {
         at_ms: now_ms(),
         answer: None,
         ticket: None,
+        about: None,
         wake: false,
         echo: false,
         cut: false,
@@ -472,7 +475,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Store::new(dir.clone()).unwrap();
         for i in 0..4 {
-            s.notify("desk", "lead", Kind::Report, format!("{i}{}", "x".repeat(9)), None, None).unwrap();
+            s.notify("desk", "lead", Kind::Report, format!("{i}{}", "x".repeat(9)), None, None, None).unwrap();
         }
         s.ack("desk", 2).unwrap();
         let got = |s: &mut Store, limit, bytes| -> Vec<(u64, bool)> {
@@ -497,7 +500,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = Store::new(dir.clone()).unwrap();
         let put = |s: &mut Store, answer: Option<&str>| {
-            s.notify("desk", "human", Kind::Info, "x".into(), answer.map(Into::into), None).unwrap().arrived
+            s.notify("desk", "human", Kind::Info, "x".into(), answer.map(Into::into), None, None).unwrap().arrived
         };
         assert_eq!([put(&mut s, Some("q-a")), put(&mut s, None), put(&mut s, Some("q-b"))], [1, 2, 3]);
         // 同じ質問の答えは重ねない
