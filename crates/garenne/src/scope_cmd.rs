@@ -58,7 +58,7 @@ fn print(v: &ScopeView) {
         );
     }
     if let Some(e) = &v.error {
-        println!("\n設定を読めないので、いまの表のまま:{e}");
+        println!("\n設定を読めないので、いまの表のまま:{}", garenne_pty::visible_line(e));
     }
     if let Some(p) = &v.pending {
         println!("\n設定に、まだ決めていない表が書いてある。違うところ:");
