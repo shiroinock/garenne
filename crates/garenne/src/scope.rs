@@ -113,7 +113,7 @@ pub const RULES: [Rule; 24] = [
     kept(rule(
         Kind::Merge,
         Tell,
-        "ユーザーのリポジトリの PR をマージする(窓口だけ。CI が全部通り、重い指摘が 0 件で、残りの小さい指摘を issue に書いたとき)",
+        "ユーザーのリポジトリの PR をマージする(窓口だけ。CI が全部通り、直すと決めた重い指摘が残っておらず、小さい指摘を issue に残すとき)",
     )),
     kept(rule(
         Kind::DoneByPr,

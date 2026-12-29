@@ -442,7 +442,7 @@ impl Ask {
         }
         if self.human && !self.direct && !self.desk {
             s.push_str(
-                "\n直してコミットしてあり、この段をやり直すだけなら、窓口は、人の言葉が無くても `retry` と答えてよい。",
+                "\n直してコミットしてあり、この段をやり直すだけなら、窓口は、人の言葉が無くても `retry` と答えてよい(任せる範囲の表で、やり直しを任せてあるとき)。",
             );
         }
         if self.desk && !self.human {
