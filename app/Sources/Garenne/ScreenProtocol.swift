@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 16
+let screenRevision: UInt32 = 17
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -69,6 +69,8 @@ struct Ask: Codable, Equatable, Sendable {
 struct Board: Codable, Equatable, Sendable {
     /// 終わったタスク(立てたのが新しいものから)
     var closedTasks: [TaskRef]?
+    /// チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 17 から)
+    var loose: [LooseTask]?
     /// チケットを書く先に選べるリポジトリ(最近使ったものから)
     var repos: [String]
     var routines: [RoutineCard]
@@ -77,6 +79,7 @@ struct Board: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case closedTasks = "closed_tasks"
+        case loose
         case repos
         case routines
         case tickets
@@ -184,9 +187,49 @@ enum Kind: String, Codable, Equatable, Sendable, CaseIterable {
     case question
 }
 
+/// チケット無しで始めたタスク
+struct LooseTask: Codable, Equatable, Sendable {
+    var closed: Bool
+    var id: String
+    /// 立てた(終わったものなら、終わった)時刻
+    var movedMs: UInt64
+    var prs: [PrView]
+    var steps: [StepView]
+    var title: String
+
+    enum CodingKeys: String, CodingKey {
+        case closed
+        case id
+        case movedMs = "moved_ms"
+        case prs
+        case steps
+        case title
+    }
+}
+
 struct MergedPr: Codable, Equatable, Sendable {
     var title: String
     var url: String?
+}
+
+/// チケットの状態を変えた記録
+struct MoveView: Codable, Equatable, Sendable {
+    var atMs: UInt64
+    /// 変えたのは誰か
+    var by: String
+    var state: TicketState
+    /// 渡した先のタスクの題(そのときのもの。あとで渡し直しても変わらない)
+    var to: String?
+    /// 渡す先を選んだ理由など
+    var why: String?
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case by
+        case state
+        case to
+        case why
+    }
 }
 
 /// 届いた知らせ
@@ -240,11 +283,24 @@ enum PrState: String, Codable, Equatable, Sendable, CaseIterable {
 
 struct PrView: Codable, Equatable, Sendable {
     var n: UInt32
+    /// 出した時刻と、マージした・閉じた・取りやめた時刻(版 17 から)
+    var openedMs: UInt64?
+    var settledMs: UInt64?
     var state: PrState
     /// どのチケットのものか(分からなければ無し。版 15 から)
     var ticket: String?
     var title: String
     var url: String?
+
+    enum CodingKeys: String, CodingKey {
+        case n
+        case openedMs = "opened_ms"
+        case settledMs = "settled_ms"
+        case state
+        case ticket
+        case title
+        case url
+    }
 }
 
 /// 出す予定の PR の進み具合(取りやめたものと、置き換えたものは数えない)
@@ -456,6 +512,8 @@ struct RunView: Codable, Equatable, Sendable {
     /// まだ終わっていなければ無し
     var result: RunResult?
     var startedMs: UInt64
+    /// どのチケットのものか(分からなければ無し。版 17 から)
+    var ticket: String?
     /// 動かして確かめたこと
     var verified: [VerifiedView]
 
@@ -469,6 +527,7 @@ struct RunView: Codable, Equatable, Sendable {
         case output
         case result
         case startedMs = "started_ms"
+        case ticket
         case verified
     }
 }
@@ -1011,9 +1070,17 @@ struct TicketView: Codable, Equatable, Sendable {
     var id: String
     /// 今の状態になった時刻
     var movedMs: UInt64
+    /// 状態を変えた記録(古いものから。版 17 から)
+    var moves: [MoveView]?
     var priority: TicketPriority
+    /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
+    var prs: [PrView]?
     var repo: String
+    /// 担当のタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
+    /// 書いてないものも、このチケットのものと言える
+    var sole: Bool?
     var state: TicketState
+    var steps: [StepView]?
     /// 担当のタスクと、その題
     var task: String?
     var taskTitle: String?
@@ -1027,9 +1094,13 @@ struct TicketView: Codable, Equatable, Sendable {
         case createdMs = "created_ms"
         case id
         case movedMs = "moved_ms"
+        case moves
         case priority
+        case prs
         case repo
+        case sole
         case state
+        case steps
         case task
         case taskTitle = "task_title"
         case title

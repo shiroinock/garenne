@@ -1,0 +1,535 @@
+import AppKit
+import SwiftUI
+
+// 看板(設計の文書(非公開)の「5. 画面」):チケットを、窓いっぱいに重ねた5列で見る。⌘⇧J で開く。札を押すと、同じ画面の中で
+// 詳細(KanbanDetail.swift)に替わり、esc で戻る。
+
+/// 看板で見せる言葉(ほかのところに直に書かない)
+enum KanbanText {
+    static let title = "看板"
+    static let candidate = "候補", todo = "TODO", doing = "作業中", mine = "あなたの番", done = "済み"
+    static let empty = "無し", nothingForYou = "待っているものは無い"
+    static let running = "動いている"
+    static let close = "看板を閉じる", back = "看板", backHelp = "看板に戻る(esc)"
+    static func more(_ n: Int) -> String { "もっと見る(残り \(n) 件)" }
+    static let less = "たたむ"
+    static func unread(_ e: String) -> String { "読めない(\(e))" }
+    static let reading = "読んでいる"
+    static let openHere = "看板で開く", openHereHelp = "頼んだこと・PR・工程・決めたこと・報告を、時の順に見る"
+
+    // 詳細
+    static let toPane = "横のペインに出す", toPaneHelp = "選んでいるものを、手前のペインの右に出す"
+    static let toLead = "担当のペインに移る"
+    static let unsure = "どのチケットのものか分からない"
+    static let unsureHelp = "担当がチケットを2枚以上受けていて、記録に書いてないもの"
+    static let choose = "左から選ぶ"
+    static let ask = "あなたの番", blocked = "ペインで答えを待っている", toBlocked = "そのペインに移る"
+    static let request = "頼んだこと", noBody = "説明は無い"
+    static let pr = "PR", report = "報告", decision = "決めたこと"
+    static func wrote(_ by: String) -> String { "\(by)が書いた" }
+    static func started(_ by: String) -> String { "\(by)が立てた" }
+    static func moved(_ s: TicketState, _ by: String) -> String {
+        switch s {
+        case .candidate: "\(by)が候補に戻した"
+        case .todo: "\(by)が TODO にした"
+        case .assigned: "\(by)が渡した"
+        case .done: "済んだ"
+        case .cancelled: "\(by)が取りやめた"
+        }
+    }
+    static let owner = "担当", author = "書いた人", priority = "優先度", after = "先に要るもの", repo = "リポジトリ", why = "わけ"
+    static func blocked(_ task: String) -> String { "「\(task)」の担当が、ペインで答えを待っている" }
+    static func lead(_ task: String) -> String { "「\(task)」のリード" }
+    static func opened(_ pr: String) -> String { "\(pr) を出した" }
+    static func settled(_ pr: String, _ s: PrState) -> String {
+        switch s {
+        case .merged: "\(pr) をマージした"
+        case .closed: "\(pr) をマージせずに閉じた"
+        case .superseded: "\(pr) をほかの PR に置き換えた"
+        default: "\(pr) を取りやめた"
+        }
+    }
+    static func planned(_ title: String) -> String { "まだ出していない:\(title)" }
+    static let openPr = "GitHub で開く"
+    static let log = "ログを見る"
+    static let checks = "流した検査:", heavy = "重い指摘", light = "軽い指摘", accepted = "採用", rejected = "却下"
+    static let notEnded = "まだ終わっていない"
+    static let older = "これより古い報告は省いた"
+}
+
+/// 列と、その出し方。見た目を替えるときは、この表だけを変える
+struct KanbanColumn {
+    enum Lane { case candidate, todo, doing, mine, done }
+    enum Look { case card, line }
+    /// 題のほかに載せるもの
+    enum Field { case marks, time }
+
+    let lane: Lane
+    let name: String
+    var look = Look.card
+    var fields: [Field] = [.marks, .time]
+    /// はじめに出す数(無ければ全部)
+    var fold: Int?
+    var empty = KanbanText.empty
+
+    static let all: [KanbanColumn] = [
+        KanbanColumn(lane: .candidate, name: KanbanText.candidate),
+        KanbanColumn(lane: .todo, name: KanbanText.todo),
+        KanbanColumn(lane: .doing, name: KanbanText.doing),
+        KanbanColumn(lane: .mine, name: KanbanText.mine, empty: KanbanText.nothingForYou),
+        KanbanColumn(lane: .done, name: KanbanText.done, look: .line, fields: [.time], fold: 15),
+    ]
+}
+
+/// 札1枚:チケットか、チケット無しで始めたタスクか、どのチケットのものか分からない質問と、ペインでの待ち
+struct KanbanItem: Identifiable, Equatable {
+    enum Source: Equatable { case ticket(TicketView), loose(LooseTask), ask(Ask), pane(String, TaskView) }
+    let source: Source
+    let lane: KanbanColumn.Lane
+    /// 人が決める質問
+    var asks: [Ask] = []
+    /// 承認や答えを、ペインで待っているセッション
+    var blocked: [String] = []
+
+    var id: String {
+        switch source {
+        case .ticket(let t): t.id
+        case .loose(let t): t.id
+        case .ask(let a): a.id
+        case .pane(let s, _): "pane-\(s)"
+        }
+    }
+    var title: String {
+        switch source {
+        case .ticket(let t): t.title
+        case .loose(let t): t.title
+        case .ask(let a): a.question
+        case .pane(_, let t): KanbanText.blocked(t.title)
+        }
+    }
+    /// 担当のタスク
+    var task: String? {
+        switch source {
+        case .ticket(let t): t.task
+        case .loose(let t): t.id
+        case .ask(let a): a.task
+        case .pane(_, let t): t.id
+        }
+    }
+    var ticket: TicketView? { if case .ticket(let t) = source { t } else { nil } }
+    var movedMs: UInt64? {
+        switch source {
+        case .ticket(let t): t.movedMs
+        case .loose(let t): t.movedMs
+        case .ask, .pane: nil
+        }
+    }
+    var steps: [StepView] {
+        switch source {
+        case .ticket(let t): t.steps ?? []
+        case .loose(let t): t.steps
+        case .ask, .pane: []
+        }
+    }
+    /// 取りやめたものと、置き換えたものは数えない
+    var prs: [PrView] {
+        let all = switch source {
+        case .ticket(let t): t.prs ?? []
+        case .loose(let t): t.prs
+        case .ask, .pane: [PrView]()
+        }
+        return all.filter { $0.state != .cancelled && $0.state != .superseded }
+    }
+
+    @MainActor static func all(_ b: Board?, _ model: SessionsModel) -> [KanbanItem] {
+        all(b, asks: model.asks.filter(\.onlyHuman), blocked: model.waiting.map(\.id), tasks: model.tasks)
+    }
+
+    /// 並びは、本体が返した順(済みだけは、新しいものから)
+    static func all(_ b: Board?, asks: [Ask], blocked: [String], tasks: [TaskView]) -> [KanbanItem] {
+        guard let b else { return [] }
+        var left = asks
+        func take(_ mine: (Ask) -> Bool) -> [Ask] {
+            defer { left.removeAll(where: mine) }
+            return left.filter(mine)
+        }
+        func stuck(_ task: String?) -> [String] { tasks.first { $0.id == task }?.sessions.filter(blocked.contains) ?? [] }
+        func turn(_ a: [Ask], _ s: [String], else lane: KanbanColumn.Lane) -> KanbanColumn.Lane { a.isEmpty && s.isEmpty ? lane : .mine }
+
+        var out = b.tickets.compactMap { t -> KanbanItem? in
+            // 書いてない質問は、ほかのチケットを受けていないタスクのときだけ、そのチケットのものとする
+            let asks = take { a in a.ticket.map { $0 == t.id } ?? (t.sole == true && a.task != nil && a.task == t.task) }
+            let lane: KanbanColumn.Lane
+            switch t.state {
+            case .candidate: lane = .candidate
+            case .todo: lane = .todo
+            case .assigned: lane = .doing
+            case .done: lane = .done
+            // 取りやめたものは、質問が残っていなければ出さない
+            case .cancelled: if asks.isEmpty { return nil } else { lane = .mine }
+            }
+            // 同じ担当がいま何枚も持っていれば、どれのための待ちかは分からない(下で、1枚の札にする)
+            let alone = t.state == .assigned && b.tickets.count { $0.state == .assigned && $0.task == t.task } == 1
+            let stuck = alone ? stuck(t.task) : []
+            return KanbanItem(source: .ticket(t), lane: turn(asks, stuck, else: lane), asks: asks, blocked: stuck)
+        }
+        out += (b.loose ?? []).map { t in
+            let asks = take { $0.ticket == nil && $0.task == t.id }, stuck = t.closed ? [] : stuck(t.id)
+            return KanbanItem(source: .loose(t), lane: turn(asks, stuck, else: t.closed ? .done : .doing), asks: asks, blocked: stuck)
+        }
+        out += left.map { KanbanItem(source: .ask($0), lane: .mine, asks: [$0]) }
+        let told = Set(out.flatMap(\.blocked))
+        for t in tasks where t.closed != true {
+            out += t.sessions.filter { blocked.contains($0) && !told.contains($0) }.map { KanbanItem(source: .pane($0, t), lane: .mine, blocked: [$0]) }
+        }
+        let done = out.filter { $0.lane == .done }.sorted { ($0.movedMs ?? 0, $1.id) > ($1.movedMs ?? 0, $0.id) }
+        return out.filter { $0.lane != .done } + done
+    }
+}
+
+/// 看板を出しているか。メニューの命令からも触るので、共有の1つを使う
+@MainActor
+final class KanbanState: ObservableObject {
+    static let shared = KanbanState()
+    @Published private(set) var isOpen = false
+    /// 詳細を出している札
+    @Published private(set) var item: String?
+    /// 詳細の中で選んでいるもの(選んでいなければ、いちばん見せたいもの)
+    @Published var entry: String?
+    /// 畳んだ列の全部を出しているか
+    @Published var unfolded = false
+    /// 詳細の流れの並び(↑↓ で動く先。描くたびに決まる)
+    var entries: [String] = []
+    /// いま選ばれて見えているもの
+    var shown: String?
+    static let duration = 0.12
+    static var motion: Animation? {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: duration)
+    }
+    private var opened = Date()
+
+    func toggle() { isOpen ? close() : open() }
+
+    /// `item` があれば、その詳細から見せる(閉じるまでは、戻ると看板になる)
+    func open(_ item: String? = nil) {
+        if !isOpen {
+            SwitcherState.shared.close()
+            OverviewState.shared.close()
+            (isOpen, self.item, unfolded) = (true, nil, false)
+            SwitcherState.releaseKeys()
+            BoardState.shared.wake()
+            opened = Date()
+            ViewerLog.write("open", to: "kanban.jsonl", ["detail": item != nil])
+        }
+        if let item { select(item) }
+    }
+
+    func close() {
+        guard isOpen else { return }
+        isOpen = false
+        TaskPageState.shared.watch(nil)
+        ViewerLog.write("close", to: "kanban.jsonl", began: opened, [:])
+        Workspace.shared.refocus()
+    }
+
+    func select(_ id: String) {
+        guard item != id else { return }
+        (item, entry) = (id, nil)
+        ViewerLog.write("detail", to: "kanban.jsonl", [:])
+    }
+
+    /// 詳細なら看板に、看板なら閉じる
+    func escape() { if item != nil { (item, entry) = (nil, nil); TaskPageState.shared.watch(nil) } else { close() } }
+
+    /// 窓の上の題から:そのタスクが、いま受けているチケット(無ければ、最後に受けたもの)の詳細。もう出ていれば閉じる
+    func toggle(task: String) {
+        let b = BoardState.shared.board
+        let mine = (b?.tickets ?? []).filter { $0.task == task }.sorted { $0.movedMs > $1.movedMs }
+        let id = (mine.first { $0.state == .assigned } ?? mine.first)?.id ?? b?.loose?.first { $0.id == task }?.id
+        if isOpen, item == id { return close() }
+        open(id)
+    }
+
+    /// 詳細の流れの中で、前後のものに移る
+    func move(_ step: Int) {
+        guard item != nil, let at = entries.firstIndex(where: { $0 == shown }), entries.indices.contains(at + step) else { return }
+        entry = entries[at + step]
+    }
+}
+
+/// 窓に重ねる看板
+struct KanbanOverlay: View {
+    @ObservedObject var model: SessionsModel
+    @ObservedObject private var state = KanbanState.shared
+
+    var body: some View {
+        ZStack {
+            if state.isOpen { KanbanView(model: model).transition(.opacity) }
+        }
+        .animation(KanbanState.motion, value: state.isOpen)
+        // 閉じていくあいだは、下のペインを押せる
+        .allowsHitTesting(state.isOpen)
+    }
+}
+
+struct KanbanView: View {
+    @ObservedObject var model: SessionsModel
+    @ObservedObject private var state = KanbanState.shared
+    @ObservedObject private var board = BoardState.shared
+
+    var body: some View {
+        let items = KanbanItem.all(board.board, model)
+        let item = items.first { $0.id == state.item }
+        VStack(spacing: 0) {
+            if let item {
+                KanbanDetail(model: model, item: item).id(item.id)
+            } else {
+                HStack(spacing: 10) {
+                    Text(KanbanText.title).font(.title3.bold())
+                    if let e = board.loadError { Text(KanbanText.unread(e)).foregroundStyle(.red).lineLimit(1).help(e) }
+                    Spacer(minLength: 0)
+                    KanbanCloseButton()
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                Divider()
+                if board.board == nil, board.loadError == nil {
+                    ProgressView(KanbanText.reading).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    KanbanColumns(items: items)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .background(KanbanKeys().frame(width: 0, height: 0))
+        // 見ていた札が無くなったら(質問だけの札に答えた、など)、看板に戻る
+        .onChange(of: state.item != nil && item == nil && board.board != nil) { _, gone in if gone { state.escape() } }
+        // すき間を押しても、後ろのペインに届かないように
+        .contentShape(Rectangle())
+        .onTapGesture {}
+        // 欄に書いている途中の esc
+        .onExitCommand { state.escape() }
+        .environment(\.openURL, OpenURLAction { url in
+            NoticeText.open(url)
+            return .handled
+        })
+    }
+}
+
+struct KanbanCloseButton: View {
+    var body: some View {
+        Button(KanbanText.close, systemImage: "xmark") { KanbanState.shared.close() }.labelStyle(.iconOnly).help("\(KanbanText.close)(⌘⇧J)")
+    }
+}
+
+/// 5列。狭い窓では、列を細くしすぎずに横に送る
+private struct KanbanColumns: View {
+    let items: [KanbanItem]
+    private static let gap: CGFloat = 14, narrow: CGFloat = 180
+
+    var body: some View {
+        GeometryReader { geo in
+            let n = CGFloat(KanbanColumn.all.count)
+            let width = max(Self.narrow, ((geo.size.width - 2 * 16 - (n - 1) * Self.gap) / n).rounded(.down))
+            // 経った時間は、1分ごとに書き直す
+            TimelineView(.periodic(from: .now, by: 60)) { now in
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: Self.gap) {
+                        ForEach(KanbanColumn.all, id: \.lane) { c in
+                            KanbanColumnView(column: c, items: items.filter { $0.lane == c.lane }, now: now.date).frame(width: width)
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.top, 12)
+                    .frame(height: geo.size.height, alignment: .top)
+                }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            }
+        }
+    }
+}
+
+private struct KanbanColumnView: View {
+    let column: KanbanColumn
+    let items: [KanbanItem]
+    let now: Date
+    @ObservedObject private var state = KanbanState.shared
+
+    var body: some View {
+        let hot = column.lane == .mine && !items.isEmpty
+        let shown = state.unfolded ? items : Array(items.prefix(column.fold ?? items.count)), rest = items.count - shown.count
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(column.name).font(.headline).foregroundStyle(hot ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+                Text("\(items.count)").font(.headline).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 4)
+            .accessibilityElement(children: .combine)
+            if items.isEmpty {
+                Text(column.empty).font(.callout).foregroundStyle(.tertiary).frame(maxWidth: .infinity, minHeight: 60)
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.quaternary, style: StrokeStyle(lineWidth: 1, dash: [4])))
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: column.look == .card ? 8 : 0) {
+                        ForEach(shown) { i in
+                            Button { state.select(i.id) } label: { KanbanCard(item: i, column: column, now: now).contentShape(Rectangle()) }
+                                .buttonStyle(.plain)
+                                .help(i.title)
+                        }
+                        if rest > 0 || (state.unfolded && items.count > column.fold ?? items.count) {
+                            Button(rest > 0 ? KanbanText.more(rest) : KanbanText.less) { state.unfolded.toggle() }.padding(.top, 8)
+                        }
+                    }
+                    .padding(.bottom, 12)
+                }
+                // いつも出るスクロールバーの分だけ、送れる列の札が細くならないように
+                .scrollIndicators(.never)
+                .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// 札(か、1行)。載せるものは、列の表(KanbanColumn.all)で決める
+private struct KanbanCard: View {
+    let item: KanbanItem
+    let column: KanbanColumn
+    let now: Date
+
+    var body: some View {
+        switch column.look {
+        case .card:
+            VStack(alignment: .leading, spacing: 6) {
+                Text(item.title).font(.body.weight(.medium)).multilineTextAlignment(.leading).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                let marks = column.fields.contains(.marks) && KanbanMarks.shows(item)
+                if marks || time != nil {
+                    HStack(spacing: 6) {
+                        if marks { KanbanMarks(item: item) }
+                        Spacer(minLength: 0)
+                        if let time { time }
+                    }
+                }
+            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(nsColor: .quaternarySystemFill)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(item.lane == .mine ? .orange : .clear, lineWidth: 1.5))
+        case .line:
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(item.title).font(.callout).lineLimit(1)
+                Spacer(minLength: 0)
+                if let time { time }
+            }
+            .padding(.horizontal, 4).padding(.vertical, 5)
+        }
+    }
+
+    private var time: Text? {
+        guard column.fields.contains(.time), let ms = item.movedMs else { return nil }
+        return Text(Self.elapsed(ms, now)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+    }
+
+    /// `47分`・`3時間`・`2日`
+    static func elapsed(_ ms: UInt64, _ now: Date) -> String {
+        let m = max(1, Int(now.timeIntervalSince1970 * 1000 - Double(ms)) / 60000)
+        return m < 60 ? "\(m)分" : m < 1440 ? "\(m / 60)時間" : "\(m / 1440)日"
+    }
+}
+
+/// 工程の丸。工程が無ければ PR の印、PR もまだなら「動いている」
+private struct KanbanMarks: View {
+    let item: KanbanItem
+
+    static func shows(_ i: KanbanItem) -> Bool { !i.steps.isEmpty || i.ticket?.state == .assigned || { if case .loose = i.source { true } else { false } }() }
+
+    var body: some View {
+        let prs = item.prs
+        if !item.steps.isEmpty {
+            // 工程が多くて細い札に入らなければ、いまのところと数だけにする
+            ViewThatFits(in: .horizontal) {
+                StepDots(steps: item.steps)
+                HStack(spacing: 4) {
+                    if let at = item.steps.firstIndex(where: { $0.state == .current }) {
+                        StepDots(steps: [item.steps[at]])
+                        Text("\(at + 1)/\(item.steps.count)").font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .help(item.steps.first { $0.state == .current }?.name ?? "")
+        } else if prs.contains(where: { $0.state != .notCreated }) {
+            HStack(spacing: 5) {
+                ForEach(prs, id: \.n) { p in
+                    Image(systemName: p.state.look.symbol).foregroundStyle(p.state.look.color).help("\(p.title)(\(p.state.label))").accessibilityLabel("\(KanbanText.pr) \(p.state.label)")
+                }
+            }
+            .font(.callout)
+        } else {
+            Label(KanbanText.running, systemImage: "circle.dotted").font(.callout).foregroundStyle(.green).lineLimit(1)
+        }
+    }
+}
+
+/// 工程の丸の並び
+struct StepDots: View {
+    let steps: [StepView]
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(steps, id: \.id) { s in
+                let look = TaskProgress.look(s.state)
+                Image(systemName: look.symbol)
+                    .foregroundStyle(s.state == .later ? AnyShapeStyle(.tertiary) : s.state == .current || s.state == .passed ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .fontWeight(s.state == .current ? .bold : .regular)
+            }
+        }
+        .font(.callout).fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(steps.first { $0.state == .current }?.name ?? "")
+    }
+}
+
+/// 看板を開いているあいだの、キーの受け手
+private struct KanbanKeys: NSViewRepresentable {
+    func makeNSView(context: Context) -> KeyView { KeyView() }
+    func updateNSView(_ v: KeyView, context: Context) {}
+
+    final class KeyView: NSView {
+        private var watch: NSKeyValueObservation?
+        /// 載っていた窓
+        private weak var left: NSWindow?
+        override var acceptsFirstResponder: Bool { true }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            watch = nil
+            guard let window else {
+                // 消えていく動きの終わりに、受け手のまま外れたら、ペインに受け直させる(ほかが受けていれば、奪わない)
+                DispatchQueue.main.async { [weak left] in
+                    if let left, left.firstResponder === left, !SwitcherState.takesKeys { Workspace.shared.refocus() }
+                }
+                return
+            }
+            // 閉じていくあいだに載せ直されても、ペインから受け手を取り返さない
+            left = window
+            guard KanbanState.shared.isOpen else { return }
+            window.makeFirstResponder(self)
+            // 書いていた欄が消えたときと、Tab で後ろのペインに移ったときは、受け直す(見えないターミナルに字が入らないように)
+            watch = window.observe(\.firstResponder) { [weak self] _, _ in
+                MainActor.assumeIsolated {
+                    DispatchQueue.main.async {
+                        guard let self, KanbanState.shared.isOpen, let w = self.window else { return }
+                        let r = w.firstResponder
+                        if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || ViewerView.contains(r) { w.makeFirstResponder(self) }
+                    }
+                }
+            }
+        }
+
+        override func keyDown(with event: NSEvent) {
+            switch event.keyCode {
+            case 53: KanbanState.shared.escape()
+            case 125: KanbanState.shared.move(1)
+            case 126: KanbanState.shared.move(-1)
+            default: break
+            }
+        }
+    }
+}

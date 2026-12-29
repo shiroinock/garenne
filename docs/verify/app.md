@@ -23,7 +23,7 @@ GhosttyKit は、元のチェックアウトにあるものを使う(git は無�
 - 画面は自分の窓を自分で撮る(`app/Sources/WindowShot`)ので、画面収録の許可は要らない。許可を求める窓が出たら、許可せずに、何が求めたかを note に書く。
 - 窓は人の前に出さず、ほかの窓に隠れたまま流れて、撮れる。このとき macOS は、手前に無い窓の見た目で描く(窓のボタンや選んだものの色が灰色になり、窓の素材とガラスに後ろが透けない)。ガラスの透け方や、手前にあるときの色を変えたときだけ、`GARENNE_SELFTEST_FRONT=1 scripts/verify.sh app …` で前に出して流す(人の画面に窓が出て、キーの行き先が替わるので、変更がガラスや色の描き方そのものに触れていないなら流さない)。
 - `verify.sh app` は、試しが終わったら画面を閉じる。閉じたあとの様子を見たいときだけ、最後に `keep` を付けて残し、見終わったらすぐ `verify.sh stop` で止める。
-- 置き場を分ければ、2つまで並べて流せる(3つ目は、空くのを待つ)。ただし、`status` はほかの試しと並べない(ステータスバーを出すかの設定は、置き場を分けても同じところに残るため)。コマの間や時間を測るもの(`zoom`・`zoomback`・`slide`・`first-*`・`image`)は、1つずつ流す。
+- 置き場を分ければ、2つまで並べて流せる(3つ目は、空くのを待つ)。ただし、`status` はほかの試しと並べない(ステータスバーを出すかの設定は、置き場を分けても同じところに残るため)。コマの間や時間を測るもの(`kanban`・`zoom`・`zoomback`・`slide`・`first-*`・`image`)は、1つずつ流す。
 - `app/Sources/WindowShot` を変えたら、`swift test --package-path app` も流す。部品を直に呼ぶ小さなプログラムは作らない(撮っている途中で落ちた 55 ミリ秒あとに、人の Garenne.app が終わったことがある。つながりは分かっていない)。
 - 撮れなかった画面は、記録に `SELFTEST BAD shot <名前> <わけ>` と出る。`noAnswer` は、macOS が答えなかったもので、流し直す。
 
@@ -46,7 +46,7 @@ scripts/verify.sh app <置き場> asks 16
 | `status` | 下のステータスバー(使用量の色・古い・不明・狭い窓・消したとき・押したとき) | `SELFTEST done`。`SELFTEST BAD` が無い。メーターの色は、前に出して流さないと灰色になる |
 | `slide` | サイドバーの滑り込みとガラス(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。ガラスの透け方は、前に出して流さないと写らない。`timing` は、押してから動き出すまで(`first`)・着くまで(`arrived`)・ターミナルの大きさが変わった時刻(`resized`。1回だけ)と、描き直しの間。用意は `sidebar` と同じ |
 | `board` | チケットと routine の一覧(⌘⇧T) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、秒は 32 |
-| `task` | 仕事の中身(⌘⇧J か、窓の上の題を押す) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh task <置き場>` を流す(PR の予定・工程の結果・証拠・報告のある仕事ができる) |
+| `kanban` | 看板(⌘⇧J・窓の上の題)と詳細・その場で答える・開け閉めの速さ | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh kanban <置き場>` を流す。秒は 90。`keys-back` は、何度開け閉めしても、閉じたらペインがキーを受けるか。`frames` の行の `blocked` は、開け閉めのたびに主スレッドが続けてふさがった長さ |
 | `image` | ビューワーの画像の拡大・縮小(見本は自分で作る) | `SELFTEST done`。`SELFTEST BAD` が無い。ピンチは合成した出来事で確かめ、窓をマウスの下に動かす。`SELFTEST skip` ならピンチは確かめられていない |
 | `viewer` | ビューワーのツリーと、種類ごとの表示 | `SELFTEST done`。先に、見るファイル(`a.swift` を含む)を `$G/files/` に置く。秒は 70 |
 | `1` | ペインを分けて閉じる・ワークスペース | `SELFTEST space2-gone`(秒は 17) |

@@ -233,7 +233,7 @@ impl TaskRec {
     pub fn quiet_since(&self, ask: &str) -> Option<u64> {
         let flow = self.flow.as_ref().filter(|f| ask == flow_id(&self.id, f.asked)).and_then(|f| f.asked_ms);
         let left = self.left_asked(ask).map(|l| l.at_ms);
-        let pr = self.prs.iter().find(|p| ask == pr_id(&self.id, p.n)).and_then(|p| p.closed_ms);
+        let pr = self.prs.iter().find(|p| ask == pr_id(&self.id, p.n)).and_then(|p| p.settled_ms);
         let asked = flow.or(left).or(pr)?;
         Some(asked.max(self.open_holds().map(|h| h.at_ms).min().unwrap_or(0)))
     }

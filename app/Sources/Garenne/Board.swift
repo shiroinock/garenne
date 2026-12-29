@@ -84,8 +84,14 @@ final class BoardState: ObservableObject {
         self.ask = ask
         self.mark = mark
         if candidates != mark?.candidates ?? 0 { candidates = mark?.candidates ?? 0 }
-        if isOpen { load() } else { loadLater() }
+        if live { load() } else { loadLater() }
     }
+
+    /// 見せているか(サイドバーか、看板で)
+    private var live: Bool { isOpen || KanbanState.shared.isOpen }
+
+    /// 看板を開いた。変わっていれば、すぐ読み直す
+    func wake() { load() }
 
     private func loadLater() {
         guard later == nil, board == nil || loaded != mark || loadError != nil else { return }
@@ -113,10 +119,10 @@ final class BoardState: ObservableObject {
             }
             loading = false
             // 閉じているあいだに読めなかったら、次に届いたときか、開いたときに読み直す
-            if !isOpen { return loadError == nil ? loadLater() : () }
+            if !live { return loadError == nil ? loadLater() : () }
             // 読んでいるあいだに変わっていれば、もう一度読む。読めなければ、間を置いて読み直す
             if loadError != nil { try? await Task.sleep(nanoseconds: 2_000_000_000) }
-            if isOpen, loadError != nil || loaded != mark { load() }
+            if live, loadError != nil || loaded != mark { load() }
         }
     }
 
@@ -136,7 +142,7 @@ final class BoardState: ObservableObject {
             }
             busy.remove(key)
             loaded = nil
-            if isOpen { load() } else { loadLater() }
+            if live { load() } else { loadLater() }
         }
     }
 
@@ -421,7 +427,7 @@ private struct TicketCard: View {
                     Button("残す") { state.cancelling = nil }
                 } else {
                     if t.state == .assigned, let s = model.sessions.first(where: { $0.id == lead }) { Button("ペインに移る") { SidebarState.shared.yield(); model.show(s) } }
-                    if let id = t.task { Button("仕事を見る") { TaskPageState.shared.toggle(id) }.help("頼んだこと・PR・工程・決めたこと・画像をまとめて見る") }
+                    if t.state != .cancelled { Button(KanbanText.openHere) { KanbanState.shared.open(t.id) }.help(KanbanText.openHereHelp) }
                     if t.state == .cancelled { Button("未着手に戻す") { state.pick(t) } }
                     if !closed { Button("取りやめる…") { state.cancelling = t } }
                     if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help("未着手にする。窓口がリードに渡せるようになる") }

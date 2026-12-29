@@ -110,7 +110,7 @@ struct TaskProgress: View {
                 : s.state == .passed ? AnyShapeStyle(tint.opacity(0.8)) : AnyShapeStyle(.secondary))
     }
 
-    private static func look(_ s: StepState) -> (symbol: String, label: String) {
+    static func look(_ s: StepState) -> (symbol: String, label: String) {
         switch s {
         case .passed: ("checkmark.circle.fill", "済んだ")
         case .skipped: ("arrow.right.circle", "飛ばした")
@@ -154,13 +154,13 @@ struct TaskProgress: View {
     }
 }
 
-/// 手前のペインのタスクの進み具合。窓の上に置く。押すと、その仕事の中身をサイドバーに出す
+/// 手前のペインのタスクの進み具合。窓の上に置く。押すと、看板の詳細を出す
 struct FocusedTaskProgress: View {
     @ObservedObject var model: SessionsModel
     let task: TaskView
 
     var body: some View {
-        Button { TaskPageState.shared.toggle(task.id) } label: {
+        Button { KanbanState.shared.toggle(task: task.id) } label: {
             TaskProgress(task: task, asks: model.asks.filter { $0.task == task.id }, leadRuns: model.leadRuns(task), showsTitle: true)
                 .contentShape(Rectangle())
         }

@@ -11,6 +11,8 @@
 #   scripts/verify.sh shot <置き場>     app で立てた画面の、いま出ている窓を全部撮り、場所を出す
 #   scripts/verify.sh task <置き場>     チケット・PR の予定・工程の結果・証拠・決めたこと・報告のある仕事を1つ作る(偽物の claude は、
 #                                       確かめる段で「通った」と答えるものに書き換える)
+#   scripts/verify.sh kanban <置き場>   task に加えて、看板の5列に出すもの(候補・TODO・済み・人への質問・2枚持つ担当・
+#                                       チケット無しのタスク)を作る
 #   scripts/verify.sh stop <置き場>     置き場で立てた画面・本体・持ち手を止め、止まったことを確かめる
 set -euo pipefail
 
@@ -204,6 +206,33 @@ EOF
   die "工程が終わらない: $("$GARENNE_BIN" task show "$t" | tail -5)"
 }
 
+kanban() {
+  local lead t k m n
+  task "$@"
+  lead="$GARENNE_SESSION_ID"
+  # リードが書いたものは候補、人が書いたものは TODO
+  for n in $(seq 1 14); do "$GARENNE_BIN" ticket add "候補 $n:知らせの一覧を、送り手ごとにまとめて既読にできるようにする" --cwd "$G/show" > /dev/null; done
+  "$GARENNE_BIN" ask 絞り込みの欄は、いつも出しておくか --choice いつも出す --choice 押したら出す --background "いつも出すと、1行分だけ一覧が短くなる。
+
+$G/window.png" > /dev/null
+  unset GARENNE_SESSION_ID
+  for n in $(seq 1 9); do "$GARENNE_BIN" ticket add "TODO $n:ペインを分けたときに、題が長いと右の印が隠れるのを直す" --cwd "$G/show" > /dev/null; done
+  # 済みにするものと、2枚持つ担当
+  k="$("$GARENNE_BIN" ticket add 'Docker の試し' --cwd "$G/show")"
+  t="$("$GARENNE_BIN" ticket start "$k" --why 手が空いた)"
+  for n in $(seq 1 18); do
+    m="$("$GARENNE_BIN" ticket add "済んだ $n:立ち上げ直したあとも、並べ方と幅を元どおりに戻す" --cwd "$G/show")"
+    "$GARENNE_BIN" ticket give "$m" --to "$t" --why 続き
+    "$GARENNE_BIN" ticket done "$m"
+  done
+  m="$("$GARENNE_BIN" ticket add 'Docker の試しの続き' --cwd "$G/show")"
+  "$GARENNE_BIN" ticket give "$m" --to "$t" --why 同じところを触る
+  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
+  GARENNE_SESSION_ID="$lead" "$GARENNE_BIN" notify --up --kind report どちらのチケットのことか書いていない報告
+  "$GARENNE_BIN" task new --cwd "$G/show" チケット無しで始めたタスク > /dev/null
+  echo "看板に出すものを用意した"
+}
+
 # PID が $1 のプロセスを止め、いなくなるのを待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)
 end() {
   kill "$1" 2>/dev/null || return 0
@@ -246,6 +275,7 @@ case "${1:-}" in
   app) shift; app "$@" ;;
   shot) shift; shot "$@" ;;
   task) shift; task "$@" ;;
+  kanban) shift; kanban "$@" ;;
   stop) shift; stop "$@" ;;
-  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | stop <置き場>" ;;
+  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | stop <置き場>" ;;
 esac
