@@ -124,6 +124,9 @@ pub struct Ticket {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// 済むと、人にとって何が変わるか(1文。人への質問で、何の作業かを言うのに使う)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
     /// 元のチェックアウトの場所
     pub repo: String,
     #[serde(default)]
@@ -265,6 +268,8 @@ pub struct Edit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Vec<String>>,
@@ -279,6 +284,8 @@ pub enum TicketAct {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<String>,
         cwd: String,
         #[serde(default)]
         priority: Priority,
@@ -571,6 +578,9 @@ impl Tickets {
                 if let Some(v) = edit.body {
                     t.body = Some(v).filter(|b| !b.is_empty());
                 }
+                if let Some(v) = edit.change {
+                    t.change = Some(v).filter(|b| !b.is_empty());
+                }
                 if let Some(v) = edit.priority {
                     t.priority = v;
                 }
@@ -774,6 +784,7 @@ mod tests {
             id: String::new(),
             title: title.into(),
             body: None,
+            change: None,
             repo: "/r".into(),
             priority,
             after: after.iter().map(|s| s.to_string()).collect(),

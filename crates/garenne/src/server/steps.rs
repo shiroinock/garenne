@@ -112,7 +112,7 @@ impl<'a> StepCtx<'a> {
         let head = match tokio::task::spawn_blocking(move || clean_head(&d)).await?? {
             Ok(h) => h,
             Err(why) => {
-                let reason = format!("今の worktree では、段を流せない。{why}");
+                let reason = format!("{}{why}", crate::flow::NOT_CLEAN);
                 self.write(FlowEvent::Asked { reason, limit: false, head: None }).await?;
                 return Ok(None);
             }

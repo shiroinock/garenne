@@ -140,6 +140,8 @@ pub enum TaskAct {
     Discard,
     /// 枠に残った変更を捨ててよいか(聞いていること `ask`)を、見立て `note` を添えて人に上げる
     LeftRaise { ask: String, note: String },
+    /// 人への質問 `ask` の、題と短い説明を書く
+    Word { ask: String, question: String, body: String },
     /// 片付ける:PR の状態と残った変更を確かめ、タスクのセッションを止め、ブランチを消して枠を空ける
     Clean,
     /// ワークフロー `name` を始める(進めているものがあれば断る)。`def` は定義の TOML(呼び手が見つけて確かめたものを

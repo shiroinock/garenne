@@ -23,7 +23,15 @@ pub(super) async fn flow_act(
                     not_yet.join("・")
                 );
             }
-            let ev = FlowEvent::Started { name, def, first: wf.steps[0].id.clone(), ticket, named };
+            // 質問で、何の作業かを言えるように、人にとって何が変わるか(無ければ、チケットの題)を残す(読めなくても、始めるのは止めない)
+            let work = match ticket.clone() {
+                Some(k) => {
+                    let of = |t: &crate::ticket::Ticket| t.change.clone().unwrap_or(t.title.clone());
+                    with_tickets(core, move |ts| ts.get(&k).map(of)).await.ok()
+                }
+                None => None,
+            };
+            let ev = FlowEvent::Started { name, def, first: wf.steps[0].id.clone(), ticket, named, work };
             with_tasks(core, move |t| {
                 t.flow(&id, |t| match &t.flow {
                     Some(f) if f.active() => {
@@ -314,7 +322,7 @@ pub(super) fn flow_notice(
             let mut body = ask.as_ref().map(|a| a.notice()).unwrap_or_default();
             let quiet = ask.and_then(|a| t.quiet(&a.id));
             let raise = format!(
-                "人に決めてもらうしかないもの(手元では確かめられない、など)だけ、`garenne task raise {} \"<何が足りないかと、見立て>\"` で人に上げる。",
+                "人に決めてもらうしかないもの(手元では確かめられない、など)だけ、先に `garenne task word` で質問の文を書いてから、`garenne task raise {} \"<何が足りないかと、見立て>\"` で人に上げる。",
                 crate::ask::flow_id(id, f.asked)
             );
             // 直せるのは誰か・人に出しているか・何を待っているかを、組み合わせごとに書く

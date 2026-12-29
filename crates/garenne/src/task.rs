@@ -71,6 +71,9 @@ pub struct TaskRec {
     /// その前に進めたワークフロー(古いものから。記録の行から分かるので、書かない)
     #[serde(skip)]
     pub past_flows: Vec<std::sync::Arc<crate::flow::Flow>>,
+    /// 人への質問に、リード(いなければ窓口)が書いた文(いちばん新しく書いたもの)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worded: Option<Worded>,
     /// 片付けようとして見つかった、マージされていない変更(いちばん新しく見つけたもの)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<Left>,
@@ -115,6 +118,41 @@ pub struct HoldDone {
     /// 確かめた結果(画像の場所も書ける)。このあとのマージの質問に添える
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// 人への質問の、リードが書いた文。題と本文の頭に出し、事実と選択肢は本体のものを出す
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worded {
+    pub ask: String,
+    /// 題(何を決めてほしいか)
+    pub question: String,
+    /// 短い説明(人にとって何が変わるか・何が大丈夫で何がまだか)
+    pub body: String,
+}
+
+impl Worded {
+    /// そのチケットを覚えていない人が、いきなり読んで分かる形か(長さと、内輪の言葉)
+    fn check(&self, t: &TaskRec) -> Result<()> {
+        for (what, s, max) in [("題", &self.question, 100), ("説明", &self.body, 400)] {
+            let n = s.chars().count();
+            if n == 0 || n > max || s.chars().any(|c| c.is_control() && c != '\n') {
+                bail!("{what}は、制御文字を含まない 1〜{max} 文字にする(今は {n} 文字)");
+            }
+        }
+        if self.question.contains('\n') {
+            bail!("題は1行にする");
+        }
+        let flow = t.flow.as_ref();
+        let titles = t.prs.iter().map(|p| p.title.as_str()).chain([t.title.as_str()]);
+        let ids = [Some(t.id.as_str()), flow.and_then(|f| f.ticket.as_deref())].into_iter().flatten();
+        let inner = ["ワークフロー", "tk-", "commit", "worktree", "garenne task"].into_iter();
+        // 短い題は、ふつうの言葉と重なりうるので見ない
+        let words = titles.filter(|s| s.chars().count() >= 8).chain(ids).chain(inner);
+        if let Some(w) = words.into_iter().find(|w| self.question.contains(w) || self.body.contains(w)) {
+            bail!("「{w}」は、そのチケットを覚えていない人には分からない。人の目に見える言葉で書き直す");
+        }
+        Ok(())
+    }
 }
 
 /// 片付けを止めている、マージされていない変更
@@ -411,6 +449,8 @@ enum Event {
     LeftRaised {
         note: String,
     },
+    /// 人への質問 `ask` の、題と短い説明を書いた(前に書いたものがあれば、置き換える)
+    Worded(Worded),
     /// 残った変更は残すと答えた
     LeftKept {
         digest: String,
@@ -859,6 +899,17 @@ impl Tasks {
         self.record(id, Event::LeftGone)
     }
 
+    /// 人への質問 `w.ask` の文を書く。聞いていないものと、内輪の言葉の入ったものは断る
+    pub fn word(&mut self, id: &str, w: Worded) -> Result<TaskRec> {
+        let t = self.open(id)?;
+        if !t.asks().iter().any(|a| a.id == w.ask) {
+            bail!("{} は、もう聞いていない(`garenne asks` で見る)", w.ask);
+        }
+        let w = Worded { ask: w.ask, question: w.question.trim().into(), body: w.body.trim().into() };
+        w.check(t)?;
+        self.record(id, Event::Worded(w))
+    }
+
     /// 残った変更を捨ててよいか(聞いていること `ask`)を、見立てを添えて人に上げる
     pub fn raise_left(&mut self, id: &str, ask: &str, note: Option<String>) -> Result<TaskRec> {
         let note = check_long_note(note, "見立て")?.context("人が決められるように、何が消えるかと見立てを書く")?;
@@ -1224,6 +1275,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         decisions: Vec::new(),
         flow: None,
         past_flows: Vec::new(),
+        worded: None,
         left: None,
         clean_agreed: false,
         left_asked: 0,
@@ -1334,6 +1386,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             let same = t.left.as_ref().filter(|l| l.items == items).map_or(0, |l| l.same + 1);
             t.left = Some(Left { asked: t.left_asked, digest, items, at_ms, same, keep: false, raised: None });
         }
+        Event::Worded(w) => t.worded = Some(w),
         Event::LeftRaised { note } => {
             if let Some(l) = t.left.as_mut() {
                 l.raised = Some(note);
@@ -1546,8 +1599,14 @@ mod tests {
         let mut t = Tasks::load(&d).unwrap();
         let a = t.mint_id().unwrap();
         t.create(&a, created("1")).unwrap();
-        let start =
-            FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into(), ticket: None, named: false };
+        let start = FlowEvent::Started {
+            name: "x".into(),
+            def: "".into(),
+            first: "s".into(),
+            ticket: None,
+            named: false,
+            work: None,
+        };
         t.flow(&a, |_| Ok(Some(start))).unwrap();
         t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false, head: None }))).unwrap();
         let to = |n: u32| Answering { ask: Some(format!("{a}/flow-{n}")), screen: true, ..Default::default() };

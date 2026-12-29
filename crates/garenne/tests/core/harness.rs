@@ -268,6 +268,10 @@ impl Launcher {
     }
 
     pub fn serve(mut cmd: Command, dir: &Path) -> Child {
+        // 質問の文を書くのは、試すときだけ待つ
+        if !cmd.get_envs().any(|(k, _)| k == "GARENNE_WORDS_MS") {
+            cmd.env("GARENNE_WORDS_MS", "0");
+        }
         cmd.arg("serve")
             .envs(LOCAL_GIT)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))

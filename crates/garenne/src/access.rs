@@ -536,6 +536,7 @@ mod tests {
             id: "tk-aaaaaa".into(),
             title: "x".into(),
             body: None,
+            change: None,
             repo: repo.into(),
             priority: crate::ticket::Priority::Normal,
             after: Vec::new(),
