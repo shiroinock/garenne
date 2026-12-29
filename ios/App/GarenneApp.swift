@@ -42,12 +42,11 @@ struct RootView: View {
             round.reset()
             if mac.registration == nil { bell.stop() }
         }
-        .onChange(of: mac.state) {
-            round.tidy()
-            if mac.state != nil { bell.show(mac.asks.count) }
-        }
+        .onChange(of: mac.state) { round.tidy() }
+        // いま読めた数だけを使う(読めないときに、古い数で通知を片付けない)
+        .onChange(of: mac.readAt) { if mac.readAt != nil, phase == .active { bell.show(mac.asks.count) } }
         // 閉じたら、取り消しを待っている答えも送る
-        .onChange(of: phase) { if phase == .background { sendAndSleep() } }
+        .onChange(of: phase) { if phase == .background { sendAndSleep(); bell.leave() } }
         // 前に出ているあいだだけ読む。登録し直したら、読み直す
         .task(id: Watching(on: phase == .active, registration: mac.registration)) {
             guard phase == .active else { return }
@@ -56,7 +55,6 @@ struct RootView: View {
         }
         .task(id: Watching(on: phase == .active, registration: mac.registration)) {
             guard phase == .active, mac.registration != nil else { return }
-            if mac.state != nil { bell.show(mac.asks.count) }
             await bell.ask()
         }
         .task(id: Telling(watching: Watching(on: phase == .active, registration: mac.registration), token: bell.token, decided: bell.decided)) {

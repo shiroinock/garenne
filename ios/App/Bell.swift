@@ -9,6 +9,12 @@ final class Bell: NSObject, UIApplicationDelegate {
     /// 許すかどうかの答えが出た(出るまでは、Mac に何も言わない)
     private(set) var decided = false
 
+    /// 開いてから、アイコンに出した数字
+    @ObservationIgnored private var shown: Int?
+
+    /// 裏に回ったら、次に開いたときにまた合わせる(そのあいだに通知が数字を替えるので)
+    func leave() { shown = nil }
+
     /// 登録した端末で、前に出るたびに呼ぶ。初めてなら、許すかを iOS が聞く。番号は変わることがあるので、毎回もらい直す
     func ask() async {
         let center = UNUserNotificationCenter.current()
@@ -24,6 +30,8 @@ final class Bell: NSObject, UIApplicationDelegate {
 
     /// 開いているあいだは、画面に出ているので、アイコンの数字を合わせて、出ている通知を片付ける
     func show(_ count: Int) {
+        if shown == count { return }
+        shown = count
         let center = UNUserNotificationCenter.current()
         center.setBadgeCount(count)
         center.removeAllDeliveredNotifications()

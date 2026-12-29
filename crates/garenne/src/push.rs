@@ -5,7 +5,8 @@
 //! - `push.toml`:`op = "<1Password の op の場所>"`
 //! - `push.env.tpl`:鍵の場所(`GARENNE_APNS_KEY=op://…`・`GARENNE_APNS_KEY_ID=op://…`・`GARENNE_APNS_TEAM_ID=op://…`)
 //!
-//! 本体は鍵を受け取らない。送るたびに `op run --env-file=push.env.tpl -- garenne push-send` を立て、その子だけが鍵を読み、署名して送り、終わる。
+//! 本体は鍵を受け取らない。送るたびに `op run --env-file=push.env.tpl -- garenne push-send` を立て、その子だけが鍵を読んで署名する。
+//! 子は署名したら待ち、本体が1台ずつ、登録が残っているのを確かめてから届け先を渡す(鍵を取り出す数秒のあいだに取り消されても、送らない)。
 
 use crate::store::now_ms;
 use anyhow::{Context, Result, bail};
@@ -15,7 +16,7 @@ use p256::ecdsa::{Signature, SigningKey};
 use p256::pkcs8::DecodePrivateKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -25,15 +26,13 @@ const KEY_ID: &str = "GARENNE_APNS_KEY_ID";
 const TEAM_ID: &str = "GARENNE_APNS_TEAM_ID";
 /// 開発用の署名のアプリに送る先(手元で組み立てて入れるアプリは、いつもこちら)
 const HOST: &str = "https://api.sandbox.push.apple.com";
-/// 試験で、送る先の代わりに使う場所
-const FAKE_HOST: &str = "GARENNE_FAKE_APNS";
 /// 試験で、Mac を触っていない長さの代わりに読むファイル(秒)
 const FAKE_IDLE: &str = "GARENNE_FAKE_IDLE";
 /// 署名を同じにしておく長さ。Apple は、20 分に2回以上作り直すことも、1時間より古いものも断る
 const SAME_SIGN: u64 = 30 * 60;
 /// これより短いあいだに Mac を触っていれば、鳴らさない
 const AWAY: Duration = Duration::from_secs(2 * 60);
-/// 子が答えるのを待つ長さ
+/// 子が、鍵を取り出すか、1台に送り終えるのを待つ長さ
 const WAIT: Duration = Duration::from_secs(60);
 
 /// 端末ごとの、通知の届け先
@@ -60,7 +59,7 @@ impl Address {
     }
 }
 
-/// 何を伝え終えたか
+/// 1台に、何を伝え終えたか
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Told {
     /// 端末の数字
@@ -90,6 +89,13 @@ impl Told {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+struct Entry {
+    to: Address,
+    #[serde(default)]
+    told: Told,
+}
+
 /// 届け先と、伝え終えたこと。`<データの置き場>/push.json`(0600)。登録の記録(`phone.jsonl`)に足すと、前の版の本体が
 /// 読めない行とみなして登録をぜんぶ捨てるので、分ける
 #[derive(Serialize, Deserialize, Default)]
@@ -97,9 +103,13 @@ pub struct Push {
     #[serde(skip)]
     path: PathBuf,
     #[serde(default)]
-    devices: BTreeMap<String, Address>,
+    devices: BTreeMap<String, Entry>,
+    /// 最後に見た、答えを待っている質問
     #[serde(default)]
-    pub told: Told,
+    open: Vec<String>,
+    /// 書けていない変更がある
+    #[serde(skip)]
+    unsaved: bool,
 }
 
 impl Push {
@@ -107,33 +117,42 @@ impl Push {
     pub fn load(data_dir: &Path) -> Push {
         let path = data_dir.join("push.json");
         let mut p: Push = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        p.devices.retain(|_, a| a.check().is_ok());
+        p.devices.retain(|_, e| e.to.check().is_ok());
         Push { path, ..p }
     }
 
-    fn save(&self) -> Result<()> {
+    fn save(&mut self) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
+        self.unsaved = true;
         let tmp = self.path.with_extension("json.tmp");
         let _ = std::fs::remove_file(&tmp);
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(&serde_json::to_vec(self)?)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, &self.path).context("通知の届け先を書けない")
+        std::fs::rename(&tmp, &self.path).context("通知の届け先を書けない")?;
+        self.unsaved = false;
+        Ok(())
     }
 
-    /// 端末の届け先を替える(None なら、もう送らない)
+    /// 書けていない変更があれば、書く
+    pub fn settle(&mut self) -> Result<()> {
+        if self.unsaved { self.save() } else { Ok(()) }
+    }
+
+    /// 端末の届け先を替える(None なら、もう送らない)。書けなくても、いまは効く
     pub fn set(&mut self, device: &str, to: Option<Address>) -> Result<()> {
         if let Some(a) = &to {
             a.check()?;
         }
-        if self.devices.get(device) == to.as_ref() {
-            return Ok(());
+        if self.devices.get(device).map(|e| &e.to) == to.as_ref() {
+            return self.settle();
         }
         match to {
-            Some(a) => {
-                // 同じ iPhone を登録し直したら、前の登録のほうへは送らない
-                self.devices.retain(|_, old| old.token != a.token);
-                self.devices.insert(device.into(), a);
+            Some(to) => {
+                // 同じ iPhone を登録し直したら、前の登録のほうへは送らない。番号が変わっただけなら、鳴らし直さない
+                self.devices.retain(|_, old| old.to.token != to.token);
+                let told = self.devices.get(device).map(|e| e.told).unwrap_or_default();
+                self.devices.insert(device.into(), Entry { to, told });
             }
             None => {
                 self.devices.remove(device);
@@ -142,25 +161,62 @@ impl Push {
         self.save()
     }
 
-    pub fn get(&self, device: &str) -> Option<&Address> {
-        self.devices.get(device)
+    /// Apple に、もう使えないと言われた届け先を捨てる(そのあいだに届け直されたものは残す)
+    pub fn gone(&mut self, device: &str, to: &Address) -> Result<()> {
+        if self.devices.get(device).is_some_and(|e| e.to == *to) { self.set(device, None) } else { Ok(()) }
     }
 
-    /// 登録の残っている端末 `alive` の届け先。取り消したものは、ここで捨てる
-    pub fn addresses(&mut self, alive: &[String]) -> Vec<(String, Address)> {
+    /// 登録の残っていない端末の届け先を捨てる。残りがあるか
+    pub fn keep(&mut self, alive: &[String]) -> Result<bool> {
         let before = self.devices.len();
         self.devices.retain(|id, _| alive.contains(id));
-        if self.devices.len() != before
-            && let Err(e) = self.save()
-        {
-            eprintln!("garenne: {e:#}");
+        if self.devices.len() != before {
+            self.save()?
+        } else {
+            self.settle()?
         }
-        self.devices.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        Ok(!self.devices.is_empty())
     }
 
-    pub fn told(&mut self, t: Told) -> Result<()> {
-        self.told = t;
+    /// いま答えを待っている質問を見る。1つも無いか、前に見たものが1つも残っていなければ(そのあいだに 0 件になった)、次は
+    /// 鳴らす。0 件を伝え終えたかとは関係ない
+    pub fn see(&mut self, open: Vec<String>) -> Result<()> {
+        if open == self.open {
+            return Ok(());
+        }
+        if !open.iter().any(|a| self.open.contains(a)) {
+            self.devices.values_mut().for_each(|e| e.told.rang = false);
+        }
+        self.open = open;
         self.save()
+    }
+
+    /// 知らせるものがある端末。`away` は、鳴らすものがあるときだけ聞く
+    pub fn due(&self, away: impl FnOnce() -> bool) -> Vec<(String, Note)> {
+        let count = self.open.len() as u32;
+        let away = self.devices.values().any(|e| e.told.next(count, true).is_some_and(|n| n.ring)) && away();
+        self.devices.iter().filter_map(|(id, e)| Some((id.clone(), e.told.next(count, away)?))).collect()
+    }
+
+    /// 送る前に、伝えたと書く(送っている途中で本体が替わっても、2度鳴らさない)。返すのは、届け先と、前の様子
+    pub fn begin(&mut self, device: &str, n: Note) -> Result<Option<(Address, Told)>> {
+        let Some(e) = self.devices.get_mut(device) else { return Ok(None) };
+        let old = e.told;
+        e.told = old.after(n);
+        let to = e.to.clone();
+        if let Err(e) = self.save() {
+            self.undo(device, old);
+            return Err(e);
+        }
+        Ok(Some((to, old)))
+    }
+
+    /// 送れなかったので、伝えていないことに戻す
+    pub fn undo(&mut self, device: &str, old: Told) {
+        if let Some(e) = self.devices.get_mut(device) {
+            e.told = old;
+            let _ = self.save();
+        }
     }
 }
 
@@ -196,60 +252,68 @@ impl Settings {
         Ok(Some(Settings { op, env }))
     }
 
-    /// 子を立てて、答えを読む。鍵が入りうるので、子のエラーの文は写さない
-    fn child(&self, job: &Job) -> Result<Vec<Answer>> {
+    /// 子を立て、鍵を読んで署名できるまで待つ。鍵が入りうるので、子のエラーの文は写さない
+    pub fn open(&self) -> Result<Sender> {
         let mut c = Command::new(&self.op);
-        c.arg("run").arg(format!("--env-file={}", self.env.display())).arg("--");
+        // 伏せ字にする働きは、出力を溜めることがあるので切る(子は、答えのほかに何も書かない)
+        c.args(["run", "--no-masking"]).arg(format!("--env-file={}", self.env.display())).arg("--");
         c.arg(std::env::current_exe()?).arg("push-send");
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         let mut child = c.spawn().with_context(|| format!("{} を立てられない", self.op.display()))?;
-        let mut stdin = child.stdin.take().context("子の入力が無い")?;
-        let input = serde_json::to_vec(job)?;
-        let mut out = child.stdout.take().context("子の出力が無い")?;
-        let read = std::thread::spawn(move || {
-            let _ = stdin.write_all(&input);
-            drop(stdin);
-            let mut s = String::new();
-            let _ = out.read_to_string(&mut s);
-            s
+        let stdin = child.stdin.take();
+        let out = child.stdout.take().context("子の出力が無い")?;
+        let (tx, answers) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let lines = std::io::BufReader::new(out).lines().map_while(|l| l.ok());
+            for a in lines.filter_map(|l| serde_json::from_str::<Answer>(&l).ok()) {
+                if tx.send(a).is_err() {
+                    break;
+                }
+            }
         });
-        let until = std::time::Instant::now() + WAIT;
-        let status = loop {
-            if let Some(s) = child.try_wait()? {
-                break s;
-            }
-            if std::time::Instant::now() > until {
-                unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
-                let _ = child.wait();
-                bail!("通知を送る子が、{} 秒たっても終わらない", WAIT.as_secs());
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let text = read.join().unwrap_or_default();
-        let last = text.lines().rev().find(|l| l.starts_with('['));
-        match last.and_then(|l| serde_json::from_str(l).ok()) {
-            Some(a) => Ok(a),
-            None => bail!("通知の鍵を取り出せない(op が {status} で終わった)。`garenne push-check` で確かめる"),
-        }
-    }
-
-    /// 送る。端末ごとの結果を、渡した順に返す
-    pub fn send(&self, note: Note, to: Vec<Address>) -> Result<Vec<Answer>> {
-        let n = to.len();
-        let got = self.child(&Job { note: Some(note), to })?;
-        if got.len() != n {
-            bail!("{}", got.first().and_then(|a| a.why.clone()).unwrap_or_else(|| "子の答えの数が合わない".into()));
-        }
-        Ok(got)
-    }
-
-    /// 鍵を読めて、署名できるかだけを確かめる(何も送らない)
-    pub fn check(&self) -> Result<()> {
-        match self.child(&Job { note: None, to: Vec::new() })?.into_iter().next().and_then(|a| a.why) {
-            None => Ok(()),
+        let mut s = Sender { child, stdin, answers };
+        let ready = s.answer().context(
+            "通知の鍵を取り出せない。op がサインインしているか(サービスアカウントが読めるか)と、push.env.tpl の op:// の場所を見直す",
+        )?;
+        match ready.why {
+            None => Ok(s),
             Some(why) => bail!("{why}"),
         }
+    }
+}
+
+/// 鍵を読み終えて、届け先を待っている子
+pub struct Sender {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    answers: std::sync::mpsc::Receiver<Answer>,
+}
+
+impl Sender {
+    fn answer(&mut self) -> Result<Answer> {
+        self.answers.recv_timeout(WAIT).context("通知を送る子が答えない")
+    }
+
+    pub fn send(&mut self, note: Note, to: &Address) -> Result<Answer> {
+        let line = serde_json::to_string(&Job { note, to: to.clone() })? + "\n";
+        self.stdin.as_mut().context("子の入力が無い")?.write_all(line.as_bytes())?;
+        self.answer()
+    }
+}
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        // 入力を閉じると、子は終わる
+        self.stdin = None;
+        for _ in 0..40 {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        unsafe { libc::killpg(self.child.id() as i32, libc::SIGKILL) };
+        let _ = self.child.wait();
     }
 }
 
@@ -267,9 +331,8 @@ fn check_template(text: &str) -> Result<()> {
 
 #[derive(Serialize, Deserialize)]
 struct Job {
-    /// 無ければ、鍵を確かめるだけ
-    note: Option<Note>,
-    to: Vec<Address>,
+    note: Note,
+    to: Address,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -286,20 +349,27 @@ impl Answer {
     }
 }
 
-/// `garenne push-send`:`op run` の中で鍵を読み、署名して送る。答えは標準出力に JSON で1行。鍵・署名・通知の番号は、何にも書かない
+/// `garenne push-send`:`op run` の中で鍵を読んで署名し、標準入力で1行に1台ずつ届け先を受けて送る。答えは標準出力に1行ずつ
+/// (最初の1行は、署名できたか)。鍵・署名・通知の番号は、何にも書かない
 pub fn send_main() {
-    let run = || -> Result<Vec<Answer>> {
-        let mut text = String::new();
-        std::io::stdin().read_to_string(&mut text)?;
-        let job: Job = serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("頼みの形が違う"))?;
+    let say = |a: &Answer| println!("{}", serde_json::to_string(a).unwrap_or_default());
+    let sign = || {
         let secret =
             |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty()).with_context(|| format!("{k} が空"));
-        let sign = bearer(&secret(KEY)?, secret(KEY_ID)?.trim(), secret(TEAM_ID)?.trim(), now_ms() / 1000)?;
-        let Some(note) = job.note else { return Ok(vec![Answer { gone: false, why: None }]) };
-        Ok(job.to.iter().map(|a| post(&sign, note, a).unwrap_or_else(|e| Answer::failed(format!("{e:#}")))).collect())
+        bearer(&secret(KEY)?, secret(KEY_ID)?.trim(), secret(TEAM_ID)?.trim(), now_ms() / 1000)
     };
-    let got = run().unwrap_or_else(|e| vec![Answer::failed(format!("{e:#}"))]);
-    println!("{}", serde_json::to_string(&got).unwrap_or_default());
+    let sign = match sign() {
+        Ok(s) => s,
+        Err(e) => return say(&Answer::failed(format!("{e:#}"))),
+    };
+    say(&Answer { gone: false, why: None });
+    for l in std::io::stdin().lines().map_while(|l| l.ok()) {
+        let sent = match serde_json::from_str::<Job>(&l) {
+            Ok(j) => post(&sign, j.note, &j.to),
+            Err(_) => Err(anyhow::anyhow!("頼みの形が違う")),
+        };
+        say(&sent.unwrap_or_else(|e| Answer::failed(format!("{e:#}"))));
+    }
 }
 
 /// APNs に見せる署名。同じ鍵と時間なら同じ署名になるので、`SAME_SIGN` のあいだは同じもの
@@ -332,10 +402,9 @@ fn payload(n: Note) -> String {
 
 fn post(sign: &str, note: Note, to: &Address) -> Result<Answer> {
     to.check()?;
-    let host = std::env::var(FAKE_HOST).unwrap_or_else(|_| HOST.into());
     let quoted = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let mut conf =
-        format!("url = {}\ndata = {}\n", quoted(&format!("{host}/3/device/{}", to.token)), quoted(&payload(note)));
+        format!("url = {}\ndata = {}\n", quoted(&format!("{HOST}/3/device/{}", to.token)), quoted(&payload(note)));
     let (priority, keep) = if note.ring { (10, 12 * 3600) } else { (5, 3600) };
     for h in [
         format!("authorization: bearer {sign}"),
@@ -432,6 +501,52 @@ mod tests {
         assert_eq!(go(0, false), note(0, false));
         assert_eq!(go(1, false), note(1, false));
         assert_eq!(go(0, true), note(0, false));
+    }
+
+    #[test]
+    fn a_new_question_rings_even_if_zero_was_not_told() {
+        let d = std::env::temp_dir().join(format!("garenne-push-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let to = |t: &str| Some(Address { token: t.into(), topic: "x".into() });
+        let see = |p: &mut Push, ids: &[&str]| p.see(ids.iter().map(|s| s.to_string()).collect()).unwrap();
+        let mut p = Push::load(&d);
+        p.set("a", to("aa")).unwrap();
+        p.set("b", to("bb")).unwrap();
+        see(&mut p, &["1"]);
+        let ring = Note { count: 1, ring: true };
+        assert_eq!(p.due(|| true), [("a".to_string(), ring), ("b".into(), ring)]);
+        p.begin("a", ring).unwrap().unwrap();
+        let (_, old) = p.begin("b", ring).unwrap().unwrap();
+        // 送れなかったほうだけを、また送る。送る途中で本体が替わっても、鳴らしたものは鳴らし直さない
+        p.undo("b", old);
+        let mut p = Push::load(&d);
+        assert_eq!(p.due(|| true), [("b".to_string(), ring)]);
+        p.begin("b", ring).unwrap();
+        // 番号が変わっただけでは鳴らない
+        p.set("a", to("ac")).unwrap();
+        assert!(p.due(|| panic!("鳴らすものが無ければ、Mac の様子を見ない")).is_empty());
+        see(&mut p, &["1", "2"]);
+        assert!(p.due(|| true).iter().all(|(_, n)| !n.ring));
+        see(&mut p, &["2"]);
+        assert!(p.due(|| true).is_empty());
+        // 見るあいだに全部入れ替わったか、0 件を伝え損ねた
+        see(&mut p, &["3"]);
+        assert_eq!(p.due(|| true).len(), 2);
+        assert!(p.due(|| true).iter().all(|(_, n)| n.ring) && p.due(|| false).is_empty());
+        see(&mut p, &[]);
+        assert!(p.keep(&["a".into()]).unwrap() && p.devices.len() == 1);
+        assert!(!p.keep(&[]).unwrap());
+
+        // 書けなくても取り消しは効き、書けるようになったら、同じ頼みで書く
+        p.set("a", to("aa")).unwrap();
+        let file = d.join("push.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        assert!(p.set("a", None).is_err() && p.set("a", None).is_err() && p.devices.is_empty());
+        std::fs::remove_dir_all(&file).unwrap();
+        p.set("a", None).unwrap();
+        assert!(Push::load(&d).devices.is_empty() && file.exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

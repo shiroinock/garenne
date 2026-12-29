@@ -380,7 +380,8 @@ fn a_registered_phone_is_told_only_the_count() {
         std::fs::write(dir.join("key.p8"), &pem).unwrap();
         // 1Password の振り:場所を値に替えて、子の環境に入れる
         let op = format!(
-            "#!/bin/sh\n[ \"$1\" = run ] && [ -f \"${{2#--env-file=}}\" ] && [ \"$3\" = -- ] || exit 9\nshift 3\necho op >> {0}/ops\n\
+            "#!/bin/sh\n[ \"$1 $2\" = \"run --no-masking\" ] && [ -f \"${{3#--env-file=}}\" ] && [ \"$4\" = -- ] || exit 9\nshift 4\n\
+             echo op >> {0}/ops\nwhile [ -f {0}/slow ]; do sleep 0.05; done\n\
              export GARENNE_APNS_KEY=\"$(cat {0}/key.p8)\" GARENNE_APNS_KEY_ID=ABCDE12345 GARENNE_APNS_TEAM_ID=TEAM123456\nexec \"$@\"\n",
             dir.display()
         );
@@ -450,9 +451,19 @@ fn a_registered_phone_is_told_only_the_count() {
     let mode = std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(l.core.data().join("push.json")).unwrap());
     assert_eq!(mode & 0o777, 0o600);
 
-    // 取り消した端末には、もう送らない
+    // 鍵を取り出しているあいだに取り消した端末にも、もう送らない
+    let ops = || std::fs::read_to_string(dir.join("ops")).unwrap_or_default().lines().count();
+    let before = ops();
+    std::fs::write(dir.join("slow"), "").unwrap();
+    ask("鍵を待つあいだの質問");
+    let end = Instant::now() + Duration::from_secs(20);
+    while ops() == before {
+        assert!(Instant::now() < end, "鍵を取り出しに行かない");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let id = done(s.ask(json!({"op": "phone"})))["phone"]["devices"][0]["id"].as_str().unwrap().to_string();
     done(s.ask(json!({"op": "phone_remove", "device": id})));
+    std::fs::remove_file(dir.join("slow")).unwrap();
     assert_eq!(site.post("/api/answer", &token, json!({"ask": first, "choice": "赤"})).status, 401);
     ask("3つ目");
     std::thread::sleep(Duration::from_millis(400));

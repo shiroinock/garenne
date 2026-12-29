@@ -488,15 +488,18 @@ fn push_interval() -> Option<Duration> {
 /// 答え待ちの数が変わったら、登録した iPhone に知らせる
 pub(super) async fn run_push(core: Arc<Core>) {
     let Some(every) = push_interval() else { return };
-    // 続けてしくじったら、間を空ける(鍵が無い、つながらない、など)
-    let mut failed = 0u32;
+    // 続けてしくじったら、送るのは間を空ける(鍵が無い、つながらない、など)。答え待ちは見続ける
+    let (mut failed, mut wait) = (0usize, 0u32);
     let mut said = String::new();
     loop {
-        tokio::time::sleep(every * [1, 12, 60, 180][failed.min(3) as usize]).await;
-        match push_once(&core).await {
-            Ok(()) => (failed, said) = (0, String::new()),
+        tokio::time::sleep(every).await;
+        wait = wait.saturating_sub(1);
+        match push_once(&core, wait == 0).await {
+            Ok(false) => {}
+            Ok(true) => (failed, said) = (0, String::new()),
             Err(e) => {
                 failed += 1;
+                wait = [12, 60, 180][failed.min(3) - 1];
                 let why = format!("{e:#}");
                 if why != said {
                     eprintln!("garenne: iPhone に知らせられない: {why}");
@@ -507,43 +510,59 @@ pub(super) async fn run_push(core: Arc<Core>) {
     }
 }
 
-async fn push_once(core: &Arc<Core>) -> Result<()> {
-    // 口を切っているあいだと、取り消した端末には送らない
+/// 1回見て、要るなら送る。送ったら true
+async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
     let (on, alive) = with_phone(core, |p| Ok((p.on(), p.ids()))).await?;
     // 取り消した端末の番号は、口が切れていても、ここで捨てる
-    let (to, told) = with_push(core, move |p| (p.addresses(&alive), p.told)).await;
-    if !on || to.is_empty() {
-        return Ok(());
+    if !with_push(core, move |p| p.keep(&alive)).await? || !on {
+        return Ok(false);
     }
-    let count = asks(core).await?.0.iter().filter(|a| a.for_human()).count() as u32;
-    if told.next(count, true).is_none() {
-        return Ok(());
+    let Some(settings) = tokio::task::spawn_blocking(crate::push::Settings::load).await?? else { return Ok(false) };
+    let open = asks(core).await?.0.into_iter().filter(|a| a.for_human()).map(|a| a.id).collect();
+    with_push(core, move |p| p.see(open)).await?;
+    if !send {
+        return Ok(false);
     }
-    let done = tokio::task::spawn_blocking(move || {
-        let Some(note) = told.next(count, crate::push::away()) else { return Ok(None) };
-        let Some(s) = crate::push::Settings::load()? else { return Ok(None) };
-        let got = s.send(note, to.iter().map(|(_, a)| a.clone()).collect())?;
-        anyhow::Ok(Some((note, to, got)))
-    })
-    .await??;
-    let Some((note, to, got)) = done else { return Ok(()) };
-    let why = got.iter().find(|a| !a.gone).and_then(|a| a.why.clone());
-    // 1台にでも届けば、伝えたとする(届いた端末を、2度鳴らさない)
-    let reached = got.iter().any(|a| a.why.is_none());
-    with_push(core, move |p| {
-        for ((id, a), r) in to.iter().zip(&got) {
-            // 送っているあいだに届け直されたものは、残す
-            if r.gone && p.get(id) == Some(a) {
-                p.set(id, None)?;
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || {
+        let push = || c.push.lock().unwrap_or_else(|e| e.into_inner());
+        // Mac の様子を見るあいだ、届け先の鍵を持っていてよい(すぐ終わる)
+        let due = push().due(crate::push::away);
+        if due.is_empty() {
+            return Ok(false);
+        }
+        let mut sender = settings.open()?;
+        let mut trouble = None;
+        for (id, note) in due {
+            // 鍵を取り出すあいだと、前の端末に送るあいだに、取り消したか切ったかもしれない
+            let still = {
+                let p = c.phone.rec.lock().unwrap_or_else(|e| e.into_inner());
+                p.on() && p.ids().contains(&id)
+            };
+            if !still {
+                continue;
+            }
+            let Some((to, old)) = push().begin(&id, note)? else { continue };
+            match sender.send(note, &to) {
+                Ok(a) if a.gone => push().gone(&id, &to)?,
+                Ok(crate::push::Answer { why: None, .. }) => {}
+                Ok(a) => {
+                    push().undo(&id, old);
+                    trouble = a.why;
+                }
+                // 子が答えないなら、ほかの端末にも送れない
+                Err(e) => {
+                    push().undo(&id, old);
+                    return Err(e);
+                }
             }
         }
-        if reached { p.told(told.after(note)) } else { Ok(()) }
+        match trouble {
+            Some(why) => bail!("{why}"),
+            None => Ok(true),
+        }
     })
-    .await?;
-    match why {
-        Some(why) => bail!("{why}"),
-        None => Ok(()),
-    }
+    .await?
 }
 
 #[derive(Deserialize, JsonSchema)]

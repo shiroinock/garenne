@@ -195,7 +195,6 @@ let listJSON = """
         #expect(m.registration == keep.held && m.parted == nil)
     }
 
-    /// Tailscale が切れているあいだは、番号もトークンも送らない
     @Test func whereToNotifyIsToldOnce() async throws {
         let keep = MemoryKeep()
         keep.save(Registration(at: try #require(Address("100.100.1.2:1")), token: "t"))
@@ -209,6 +208,7 @@ let listJSON = """
         #expect(try JSONDecoder().decode(PushReq.self, from: try #require(FakeDoor.seen.first).body).token == "ab12")
     }
 
+    /// Tailscale が切れているあいだは、番号もトークンも送らない
     @Test func nothingIsSentWithoutTailscale() async {
         FakeDoor.answer { _ in .success((200, [:], listJSON)) }
         let door = Door(at: at, session: FakeDoor.session, tailnet: { false })
