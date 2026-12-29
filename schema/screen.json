@@ -515,6 +515,13 @@
           "description": "変えたのは誰か",
           "type": "string"
         },
+        "said": {
+          "description": "添えた人の言葉(版 19 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
           "$ref": "#/$defs/TicketState"
         },
@@ -1670,6 +1677,27 @@
           "type": "object"
         },
         {
+          "description": "未着手のチケットを候補に戻す(着手してよいと言ったのを、取り消す。版 19 から)",
+          "properties": {
+            "op": {
+              "const": "ticket_unpick",
+              "type": "string"
+            },
+            "seen": {
+              "$ref": "#/$defs/TicketState"
+            },
+            "ticket": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "ticket",
+            "seen"
+          ],
+          "type": "object"
+        },
+        {
           "description": "未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)",
           "properties": {
             "op": {
@@ -2327,12 +2355,12 @@
       "oneOf": [
         {
           "const": "candidate",
-          "description": "リードなどが書いた。人が選ぶまで渡せない",
+          "description": "人が着手してよいと言っていない。人が選ぶまで渡せない",
           "type": "string"
         },
         {
           "const": "todo",
-          "description": "未着手",
+          "description": "未着手。人が着手してよいと言ったもの(人が書いた・選んだ・窓口が人の言葉を添えた・人がオンにした routine が書いた)",
           "type": "string"
         },
         {
@@ -2398,6 +2426,13 @@
         },
         "repo": {
           "type": "string"
+        },
+        "said": {
+          "description": "書いたときに添えた、着手してよいという人の言葉(版 19 から)",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "sole": {
           "description": "担当のタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか\n書いてないものも、このチケットのものと言える",

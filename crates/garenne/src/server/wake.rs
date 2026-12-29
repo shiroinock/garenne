@@ -205,7 +205,8 @@ fn text(ready: &[Ticket], causes: &[Cause], room: &str) -> String {
     let causes: Vec<&str> = causes.iter().map(|c| c.label()).collect();
     format!(
         "渡せるチケットが {} 件ある({}{more})。きっかけ:{}。\n{room}\n`garenne ticket leads` で材料を見て、続けて頼む(give)か、新しい\
-         リードを立てる(start)か、順番を待つかを決める。どれも未着手のもので、聞かずに渡してよい。",
+         リードを立てる(start)か、順番を待つかを決める。どれも未着手(人が着手してよいと言ったもの)なので、\
+         聞かずに渡してよい。並んでいる順に始める。",
         ready.len(),
         ids.join("・"),
         causes.join("、")

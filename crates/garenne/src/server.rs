@@ -238,7 +238,10 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
     let questions = crate::question::Questions::load(&data_dir)?;
-    let tickets = crate::ticket::Tickets::load(&data_dir)?;
+    let mut tickets = crate::ticket::Tickets::load(&data_dir)?;
+    if let Err(e) = tickets.sweep() {
+        eprintln!("garenne: 人の言葉が記録に無い未着手を、候補に移せない: {e:#}");
+    }
     let routines = crate::routine::Routines::load(&data_dir)?;
     // 聞かないなら、前の数字も出さない
     let usage = match usage_poll_interval() {
@@ -313,6 +316,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
             settle_tickets(&c, false).await;
         });
     }
+    tokio::spawn(tell_swept(core.clone()));
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));
