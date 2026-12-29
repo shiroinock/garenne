@@ -95,28 +95,8 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
         Some(h) => t.prs.iter().find(|p| p.url.as_ref() == Some(&h.url)).or_else(|| t.next_pr()),
         None => t.next_pr(),
     };
-    if let Some(p) = mine
-        && let Some(q) = t.lowers(p).into_iter().find(|q| q.state != PrState::Merged)
-    {
-        if q.state == PrState::Cancelled {
-            bail!(
-                "PR {}「{}」を積んだ PR {}「{}」は、マージせずに取りやめた。その変更がこのブランチに残っていないのを確かめ、`garenne task pr stack {} --none --task {}` で積んだことを外してからやり直す",
-                p.n,
-                p.title,
-                q.n,
-                q.title,
-                p.n,
-                t.id
-            );
-        }
-        bail!(
-            "PR {}「{}」は PR {}「{}」の上に積んであり、下がまだマージされていない。下がマージされてから(`garenne task refresh {}` で見直せる)やり直す",
-            p.n,
-            p.title,
-            q.n,
-            q.title,
-            t.id
-        );
+    if let Some(why) = mine.and_then(|p| t.stack_blocker(p)) {
+        bail!("{why}");
     }
     // 題と本文は、リードが書いたものだけを使う。push する前に、そろっているかを見る
     let text = match &have {
@@ -237,6 +217,13 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             // 方針を読むあいだに、head が進んだかもしれない
             last = github::see(dir, &at, &url)?;
             verdict = judge(&last);
+        }
+    }
+    // PR がもうあって `open-pr` を通らないワークフローでも、下の変更まで一緒にマージしない
+    if matches!(verdict, Verdict::Pass | Verdict::Ask(..)) {
+        let mine = t.prs.iter().find(|p| p.url.as_ref() == Some(&url)).or_else(|| t.next_pr());
+        if let Some(why) = mine.and_then(|p| t.stack_blocker(p)) {
+            verdict = Verdict::Stuck(why);
         }
     }
     Ok(Looked { url, head: Some(last.head), base, queue: last.queue, verdict })

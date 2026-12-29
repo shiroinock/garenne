@@ -1808,6 +1808,32 @@ fn a_stacked_pr_is_updated_when_everything_below_is_merged() {
     }
 }
 
+/// PR を出したあとで積んだと書いても、下が残っているうちは、関門を通さない
+#[test]
+fn the_gate_does_not_pass_a_pr_stacked_on_an_open_one() {
+    let l = Launcher::with_env(FAST);
+    let (id, lead, slot) = task_with(&l, PR_STEPS);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
+    commit(&slot, "a.txt");
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    run(&["task", "pr", "plan", "上", "--body-file", body.to_str().unwrap(), "--task", &id]);
+    run(&["task", "flow", "start", "mini", "--task", &id]);
+    run(&["task", "flow", "done", "1", "--task", &id]);
+    wait_flow(&l, &id, |f| f["at"] == "gate" && f["status"]["state"] == "running" && f["pr"].is_string());
+    run(&["task", "pr", "plan", "下", "--task", &id]);
+    run(&["task", "pr", "stack", "1", "--on", "2", "--task", &id]);
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    let f = wait_flow(&l, &id, |f| f["at"] == "gate" && f["status"]["state"] == "asking");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("下がまだマージされていない"), "{f}");
+    // 積んだことを外せば、通る
+    run(&["task", "pr", "stack", "1", "--none", "--task", &id]);
+    run(&["task", "flow", "retry", "--task", &id]);
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+}
+
 /// PR を作っているあいだに、同じチケットの予定が足されても、題と本文を使った予定に結び付ける
 #[test]
 fn a_pr_is_linked_to_the_plan_it_was_made_from() {

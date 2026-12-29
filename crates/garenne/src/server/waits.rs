@@ -203,8 +203,6 @@ async fn take_in_lower(
     failed: &mut HashMap<String, u32>,
 ) -> Result<()> {
     use crate::github::Update;
-    const ASKED: &str = "向き先の新しい分の取り込みを GitHub に頼んだ。CI は、取り込んだ commit で始まる。手元のブランチは動かして\
-                         いないので、`git pull --no-rebase` で合わせてから、手元の検査とレビューを流す";
     for t in open_tasks(core).await? {
         for p in t.prs.iter().filter(|p| p.state == PrState::Open) {
             let Some(url) = &p.url else { continue };
@@ -228,27 +226,31 @@ async fn take_in_lower(
             // いまいるブランチのものとみなす。ほかの PR を見ているあいだに始まったかもしれないので、読み直す
             let Ok(fresh) = open_task(core, &t.id).await else { continue };
             let flow = fresh.flow.as_ref().filter(|f| f.active());
-            if flow.is_some_and(|f| f.pr.as_ref() == Some(url)) {
-                continue;
-            }
             let asking = flow.is_some_and(|f| matches!(f.status, FlowStatus::Asking { .. }));
+            let own = flow.is_some_and(|f| f.pr.as_ref() == Some(url));
             let flow = flow.is_some_and(|f| f.pr.is_none());
             let (dir, u) = (PathBuf::from(&t.worktree), url.clone());
-            let asked = match was.as_deref() {
+            let before = was.as_deref().and_then(|w| w.strip_prefix("asked:"));
+            let asked = match before {
                 // 頼んだあと、知らせる前に止まった
-                Some("asked") => Ok(Update::Asked),
+                Some(b) => Ok(Update::Asked(b.into())),
+                None if own => Ok(Update::Held),
                 _ => tokio::task::spawn_blocking(move || crate::github::update_branch(&dir, &u, flow)).await?,
             };
             if asked.is_ok() {
                 failed.remove(url);
             }
             let (mark, end) = match asked {
-                Ok(Update::Asked) => {
-                    if was.as_deref() != Some("asked") {
-                        told.insert(key.clone(), "asked".into());
+                Ok(Update::Asked(b)) => {
+                    if before.is_none() {
+                        told.insert(key.clone(), format!("asked:{b}"));
                         save_told(core, told).await?;
                     }
-                    ("told".to_string(), ASKED.to_string())
+                    let end = format!(
+                        "向き先の新しい分の取り込みを GitHub に頼んだ。CI は、取り込んだ commit で始まる。手元のブランチは動かして\
+                         いないので、ブランチ {b} で `git pull --no-rebase origin {b}` を流して合わせてから、手元の検査とレビューを流す"
+                    );
+                    ("told".to_string(), end)
                 }
                 Ok(Update::Already) => ("told".to_string(), "向き先の新しい分は、もう入っている".into()),
                 Ok(Update::Left(why)) => ("told".to_string(), format!("本体からは取り込めない:{why}。自分で取り込む")),

@@ -273,8 +273,8 @@ pub fn merge(dir: &Path, at: &Slug, url: &str, head: &str) -> Result<()> {
 /// PR のブランチの更新を頼んだ結果
 #[derive(Debug, PartialEq)]
 pub enum Update {
-    /// 頼めた
-    Asked,
+    /// 頼めた(PR のブランチ)
+    Asked(String),
     /// 向き先の新しい分は、もう入っている
     Already,
     /// 向き先が、既定ブランチでない(下の PR のブランチが消えると、GitHub が変える)
@@ -302,10 +302,11 @@ pub fn update_branch(dir: &Path, url: &str, flow: bool) -> Result<Update> {
     if Some(base.as_str()) != pr["base"]["repo"]["default_branch"].as_str() {
         return Ok(Update::Base(one_line(&base)));
     }
+    let branch = one_line(&word(&pr["head"]["ref"])?);
     if flow {
         // rebase の途中などでブランチにいなければ、どれを触っているか分からないので、頼まない
         let here = git(dir, &["branch", "--show-current"])?;
-        if here.is_empty() || here == word(&pr["head"]["ref"])? {
+        if here.is_empty() || here == branch {
             return Ok(Update::Held);
         }
     }
@@ -313,7 +314,7 @@ pub fn update_branch(dir: &Path, url: &str, flow: bool) -> Result<Update> {
     let head = format!("expected_head_sha={}", word(&pr["head"]["sha"])?);
     let path = format!("{path}/update-branch");
     let Err(e) = gh(dir, &["api", &path, "--hostname", &at.host, "-X", "PUT", "-f", &head]) else {
-        return Ok(Update::Asked);
+        return Ok(Update::Asked(branch));
     };
     let said = format!("{e:#}").to_lowercase();
     match () {

@@ -1036,6 +1036,27 @@ impl TaskRec {
         out
     }
 
+    /// PR `p` を、まだ既定ブランチに出したりマージしたりできないわけ:積んだ下が、全部はマージされていない(下の変更まで一緒に
+    /// 入ってしまう)
+    pub fn stack_blocker(&self, p: &PlannedPr) -> Option<String> {
+        let lowers = self.lowers(p);
+        let q = lowers.iter().find(|q| q.state != PrState::Merged)?;
+        let (n, title, id) = (p.n, &p.title, &self.id);
+        if q.state != PrState::Cancelled {
+            return Some(format!(
+                "PR {n}「{title}」は PR {}「{}」の上に積んであり、下がまだマージされていない。下がマージされてから(`garenne task refresh {id}` で見直せる)やり直す",
+                q.n, q.title
+            ));
+        }
+        // 取りやめたものの下に、まだ残っているものがあれば、外さずにそちらへ付け直す
+        let rest = lowers.iter().find(|r| !matches!(r.state, PrState::Merged | PrState::Cancelled));
+        let to = rest.map_or("--none".into(), |r| format!("--on {}", r.n));
+        Some(format!(
+            "PR {n}「{title}」を積んだ PR {}「{}」は、マージせずに取りやめた。その変更がこのブランチに残っていないのを確かめ、`garenne task pr stack {n} {to} --task {id}` で積んだ先を直してからやり直す",
+            q.n, q.title
+        ))
+    }
+
     /// まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
     pub fn blockers(&self) -> Vec<String> {
         self.flow_blocker().into_iter().chain(self.pr_blockers()).collect()
@@ -1392,6 +1413,11 @@ mod tests {
         let mut made = t.clone();
         made.prs[1].url = Some("u".into());
         assert_eq!(made.lowers(&made.prs[2]).iter().map(|p| p.n).collect::<Vec<_>>(), [2, 5]);
+        assert!(t.stack_blocker(&t.prs[2]).is_none() && t.stack_blocker(&t.prs[3]).unwrap().contains("PR 3「3」の上"));
+        assert!(made.stack_blocker(&made.prs[2]).unwrap().contains("stack 3 --none"));
+        // 取りやめたものの下がまだ開いていれば、外させずに、付け直させる
+        made.prs[4].state = PrState::Open;
+        assert!(made.stack_blocker(&made.prs[2]).unwrap().contains("stack 3 --on 5"));
     }
 
     #[test]
