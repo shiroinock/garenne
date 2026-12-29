@@ -971,6 +971,53 @@ fn a_review_sees_what_every_step_verified_at_the_same_commit() {
     assert_eq!(garenne::blob::get(&l.core.data(), one).unwrap(), b"one\n");
 }
 
+/// 目的は、タスクを立てたときの説明でなく、ワークフローのチケットのものを渡す。どれのことか分からなければ、全部を断り付きで渡す
+#[test]
+fn the_purpose_is_the_ticket_of_the_workflow() {
+    let l = Launcher::new();
+    let (id, _, slot) = task_with(&l, &format!("{VERIFY}[[step]]\n{REVIEW}"));
+    verify_policy(&l, "verify.md");
+    answer_review(&l, &[]);
+    let review = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+    answer_verify(&l, "echo x > \"$ev/a.log\"", &[(1, "passed", &["a.log"])]);
+    let verify = std::fs::read_to_string(l.core.dir.join("review.sh")).unwrap();
+    let sh = format!(
+        "case \"$*\" in *Bash*) cp \"$cd/review.prompt\" \"$cd/verify.prompt\"\n{verify}\n;; *) {review}\n;; esac\n"
+    );
+    std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
+    commit(&slot, "verify.md");
+    let run = |more: &[&str]| {
+        let flow = |args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
+        flow(&[&["start", "mini"], more].concat());
+        let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+        flow(&["done", &f["status"]["run"].to_string()]);
+        let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done" || f["status"]["state"] == "asking");
+        assert_eq!(f["status"]["state"], "done", "{f}");
+        let read = |f: &str| std::fs::read_to_string(l.core.dir.join(f)).unwrap();
+        [read("verify.prompt"), read("review.prompt")]
+    };
+    let give = |title: &str, body: &str| {
+        let repo = slot.to_str().unwrap();
+        let t = ok(&l.cli(&["ticket", "add", title, "--cwd", repo, "--body", body])).trim().to_string();
+        ok(&l.cli(&["ticket", "give", &t, "--to", &id, "--why", "x"]));
+        t
+    };
+    let check = |prompts: [String; 2], has: &[&str], not: &[&str]| {
+        for p in prompts {
+            assert!(has.iter().all(|w| p.contains(w)) && !not.iter().any(|w| p.contains(w)), "{has:?} {not:?}: {p}");
+        }
+    };
+    const UNSURE: &str = "どれのための変更かは記録に無く";
+    let a = give("Alpha", "あの説明");
+    check(run(&[]), &["> Alpha\n> \n> あの説明"], &["> 流れ", UNSURE]);
+    let b = give("Beta", "いの説明");
+    check(run(&["--ticket", &b]), &["> Beta\n> \n> いの説明"], &["> 流れ", "Alpha", UNSURE]);
+    check(run(&[]), &[UNSURE, "候補 1:\n> Alpha\n", "候補 2:\n> Beta\n"], &["> 流れ"]);
+    // 済んだチケットでも、指したものはそのまま渡す
+    ok(&l.cli(&["ticket", "done", &a]));
+    check(run(&["--ticket", &a]), &["> あの説明"], &["Beta", UNSURE]);
+}
+
 #[test]
 fn script_steps_wait_in_the_heavy_queue() {
     use crate::queue::{queue_run, wait_queue};
