@@ -194,6 +194,13 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// 試しの置き場(`scripts/verify.sh new` が作る `/tmp/gv.…`):残っているものと大きさを出す
+    Trials {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: Option<TrialsCmd>,
+    },
     /// この Mac の重さ:負荷・CPU・メモリと、「どの仕事の、何が」重いか。本体が10秒ごとに残した記録から出す
     Load {
         /// 今までの何分ぶんか(跳ねたところを出す範囲)
@@ -1197,6 +1204,7 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Trials { json, cmd } => return trials_cmd(&data, *json, cmd.as_ref()),
         Cmd::Load { minutes, json } => {
             let now = garenne::routine::now();
             let span = u64::from(*minutes) * 60_000;
@@ -1402,6 +1410,7 @@ async fn run() -> Result<()> {
         | Cmd::StepRun { .. }
         | Cmd::Stats { .. }
         | Cmd::Load { .. }
+        | Cmd::Trials { .. }
         | Cmd::Doctor { .. }
         | Cmd::Review { .. }
         | Cmd::Status { .. } => unreachable!(),
@@ -2149,6 +2158,50 @@ fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
 }
 
 /// 見立てを添えて人に上げたあとの、人に出たかの返事
+#[derive(Subcommand)]
+enum TrialsCmd {
+    /// 止まった置き場の、組み立てたもの(cargo の target など)だけを消す。記録・画面の写し・証拠は残す
+    Trim { place: std::path::PathBuf },
+    /// 古い置き場を、丸ごと消す。動いているもの・印の無いもの・git の作業場所のあるものは消さない
+    Sweep {
+        /// これより前に作ったもの(日)
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
+        days: u32,
+    },
+}
+
+fn trials_cmd(data: &std::path::Path, json: bool, cmd: Option<&TrialsCmd>) -> Result<()> {
+    use garenne::trial;
+    let mb = |b: u64| format!("{} MB", b.div_ceil(1 << 20));
+    match cmd {
+        Some(TrialsCmd::Trim { place }) => {
+            println!("組み立てたものを消した: {}", mb(trial::trim(data, place)?));
+        }
+        Some(TrialsCmd::Sweep { days }) => {
+            let before = garenne::routine::now().saturating_sub(u64::from(*days) * 86_400_000);
+            let (gone, kept) = trial::sweep(data, before)?;
+            println!("消した: {} 個、{}", gone.len(), mb(gone.iter().map(|t| t.bytes).sum()));
+            for (t, why) in kept {
+                println!("残した: {}({})", visible(&t.path.to_string_lossy()), visible(&why));
+            }
+        }
+        None => {
+            let all = trial::list(true)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+                return Ok(());
+            }
+            for t in &all {
+                let state = if t.alive { "動いている" } else { "止まっている" };
+                let (p, r) = (t.path.to_string_lossy(), t.root.to_string_lossy());
+                println!("{}\t{state}\t{}\t{}", visible(&p), mb(t.bytes), visible(&r));
+            }
+            eprintln!("garenne: {} 個、合わせて {}", all.len(), mb(all.iter().map(|t| t.bytes).sum()));
+        }
+    }
+    Ok(())
+}
+
 fn print_raised(t: &garenne::task::TaskRec) {
     let left: Vec<_> = t.open_holds().map(|h| h.why.as_str()).collect();
     match left.is_empty() {

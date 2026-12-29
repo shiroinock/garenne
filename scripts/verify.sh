@@ -88,6 +88,8 @@ EOF
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
       PATH "$g/bin:$path"
   } > "$g/env.sh"
+  # 片付けてよい置き場の印:作ったチェックアウトと、作った段(crates/garenne/src/trial.rs が読む)
+  printf 'garenne trial 1\n%s\n%s\n' "$root" "${GARENNE_STEP_MARK:-}" > "$g/.garenne-trial"
   echo "$g"
 }
 
@@ -381,6 +383,8 @@ stop() {
   for s in core pty tailscaled; do
     [ -z "$(lsof -t "$G/$s.sock" 2>/dev/null || true)" ] || die "$G/$s.sock を持つものが残っている"
   done
+  # 組み立てたもの(比べるための base/target など)は大きいので消す。記録・画面の写し・証拠は残す
+  "$root/target/debug/garenne" trials trim "$G" || echo "組み立てたものを消せなかった: $G" >&2
   echo "止まった。置き場は残してある: $G"
   return "$out"
 }

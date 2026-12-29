@@ -899,7 +899,28 @@ pub fn free_slot(slot: &Path, branch: &str, discard: bool) -> Result<()> {
     if git(slot, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
         git(slot, &["branch", "--quiet", "-D", "--", branch])?;
     }
+    trim_target(&slot.join("target"));
     Ok(())
+}
+
+/// 空けた枠に残す、cargo の組み立てたものの大きさの上限。古い組み合わせのものは溜まり続けるので、超えていたら作り直す
+const MAX_TARGET: u64 = 12 << 30;
+
+/// 空けた枠の、cargo の組み立てたものを減らす。依存は次の仕事が使えるので残し、ブランチごとの途中のもの(incremental)だけを
+/// 消す。それでも大きすぎれば、全部を消す(消せなくても、枠は空けられる)
+fn trim_target(target: &Path) {
+    if !target.join("CACHEDIR.TAG").is_file() || std::fs::symlink_metadata(target).is_ok_and(|m| m.is_symlink()) {
+        return;
+    }
+    let profiles = std::fs::read_dir(target).into_iter().flatten().flatten();
+    let kept = profiles.map(|p| p.path().join("incremental")).filter(|p| p.is_dir());
+    let mut gone: Vec<_> = kept.map(std::fs::remove_dir_all).collect();
+    if crate::trial::bytes(target) > MAX_TARGET {
+        gone.push(std::fs::remove_dir_all(target));
+    }
+    for e in gone.into_iter().filter_map(Result::err) {
+        eprintln!("garenne: {} を減らせない: {e}", target.display());
+    }
 }
 
 /// 枠の置き場所の頭(`GARENNE_WORKTREES`、無ければ `$HOME/garenne`)
