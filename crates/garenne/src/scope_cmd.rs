@@ -52,6 +52,11 @@ fn print(v: &ScopeView) {
         println!();
     }
     println!("どの場合も、しない:{NEVER}");
+    if v.reset {
+        println!(
+            "\n記録(scope.jsonl)に読めない行があるので、人が決めた表を使わず、初めの表に戻している。設定に書いてあれば、下の印でもう一度決める"
+        );
+    }
     if let Some(e) = &v.error {
         println!("\n設定を読めないので、いまの表のまま:{e}");
     }

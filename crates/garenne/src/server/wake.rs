@@ -140,7 +140,13 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
                 cannot.swap_remove(0)
             }
         };
-        let body = text(&ready, &causes, &room);
+        let mut ask = Vec::new();
+        for t in &ready {
+            if scope_of(core, crate::scope::Kind::StartTodo, &t.repo).await? == crate::scope::Level::Ask {
+                ask.push(t.id.clone());
+            }
+        }
+        let body = text(&ready, &ask, &causes, &room);
         let (c, d) = (core.clone(), desk.clone());
         let status = tokio::task::spawn_blocking(move || c.lock().wake(&d, crate::TASK_SENDER, body)).await??;
         seen.into_iter().for_each(|(a, ok)| told_room(core, a, ok));
@@ -199,14 +205,25 @@ async fn tell_reported(core: &Arc<Core>, told: &mut (String, u64)) -> Result<()>
 /// 知らせに並べるチケットの数
 const MAX_IDS: usize = 20;
 
-fn text(ready: &[Ticket], causes: &[Cause], room: &str) -> String {
+/// `ask` は、始める前に人に聞くことにしてあるもの(任せる範囲の表)
+fn text(ready: &[Ticket], ask: &[String], causes: &[Cause], room: &str) -> String {
     let ids: Vec<&str> = ready.iter().take(MAX_IDS).map(|t| t.id.as_str()).collect();
     let more = if ready.len() > MAX_IDS { " ほか" } else { "" };
     let causes: Vec<&str> = causes.iter().map(|c| c.label()).collect();
+    let may = match ask {
+        [] => "どれも未着手(人が着手してよいと言ったもの)なので、聞かずに渡してよい。".into(),
+        _ if ask.len() == ready.len() => {
+            "任せる範囲の表で、始める前に人に聞くことにしてある。人に聞き、言われたことを --human に添えて渡す。".into()
+        }
+        _ => format!(
+            "聞かずに渡してよいが、次のものは、任せる範囲の表で、始める前に人に聞くことにしてある(言われたことを --human に\
+             添える):{}。",
+            ask.iter().take(MAX_IDS).map(String::as_str).collect::<Vec<_>>().join("・")
+        ),
+    };
     format!(
         "渡せるチケットが {} 件ある({}{more})。きっかけ:{}。\n{room}\n`garenne ticket leads` で材料を見て、続けて頼む(give)か、新しい\
-         リードを立てる(start)か、順番を待つかを決める。どれも未着手(人が着手してよいと言ったもの)なので、\
-         聞かずに渡してよい。並んでいる順に始める。\
+         リードを立てる(start)か、順番を待つかを決める。{may}並んでいる順に始める。\
          どこまで聞かずに進めてよいかは `garenne scope` で見る。",
         ready.len(),
         ids.join("・"),

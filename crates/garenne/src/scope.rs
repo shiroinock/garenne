@@ -178,6 +178,7 @@ impl Table {
                 bail!("{} は変えられない(いつも人に聞く):{}", k.name(), k.rule().what);
             }
         }
+        out.repo.retain(|_, l| !l.is_empty());
         // 初めの表と同じものは、書いていないのと同じ
         out.all.retain(|k, l| *l != k.rule().level);
         Ok(out)
@@ -189,19 +190,27 @@ impl Table {
         *own.or_else(|| self.all.get(&kind)).unwrap_or(&kind.rule().level)
     }
 
-    /// `next` にしたときに変わるところ
+    /// `next` にしたときに変わるところ。効く値が同じでも、リポジトリだけの決まりが増える・減る・残るものは出す(人が、全部が
+    /// 変わると思って決めないように)
     pub fn changes(&self, next: &Table) -> Vec<Change> {
         let mut out = Vec::new();
+        for r in &RULES {
+            let (from, to) = (self.level(r.kind, None), next.level(r.kind, None));
+            if from != to {
+                out.push(Change { kind: r.kind, repo: None, from, to, own: false, warn: r.heavy && to != Level::Ask });
+            }
+        }
         let names = self.repo.keys().chain(next.repo.keys()).collect::<std::collections::BTreeSet<_>>();
-        for repo in std::iter::once(None).chain(names.into_iter().map(|r| Some(r.as_str()))) {
+        for name in names {
             for r in &RULES {
-                let (from, to) = (self.level(r.kind, repo), next.level(r.kind, repo));
-                // どのリポジトリでも変わるものは、リポジトリごとには繰り返さない
-                let same = repo.is_some() && (from, to) == (self.level(r.kind, None), next.level(r.kind, None));
-                if from != to && !same {
-                    let warn = r.heavy && from == Level::Ask;
-                    out.push(Change { kind: r.kind, repo: repo.map(Into::into), from, to, warn });
+                let own = |t: &Table| t.repo.get(name).and_then(|l| l.get(&r.kind)).copied();
+                let kept = self.level(r.kind, None) != next.level(r.kind, None) && own(next).is_some();
+                if own(self) == own(next) && !kept {
+                    continue;
                 }
+                let (from, to) = (self.level(r.kind, Some(name)), next.level(r.kind, Some(name)));
+                let warn = r.heavy && to != Level::Ask;
+                out.push(Change { kind: r.kind, repo: Some(name.clone()), from, to, own: own(next).is_some(), warn });
             }
         }
         out
@@ -243,6 +252,9 @@ pub struct Change {
     pub repo: Option<String>,
     pub from: Level,
     pub to: Level,
+    /// リポジトリだけの決まりがある(全体の決まりを変えても、これが効く)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
     /// 断りを出す(取り返しのつかないことを、聞かずに進めるようにする)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub warn: bool,
@@ -253,7 +265,16 @@ impl Change {
         let at = self.repo.as_ref().map(|r| format!("{r}:")).unwrap_or_default();
         let warn =
             if self.warn { "【注意:取り返しのつかないことが、聞かれずに進む】" } else { "" };
-        format!("{at}{}\n    {} → {}{warn}", self.kind.rule().what, self.from.label(), self.to.label())
+        let how = match self.from == self.to {
+            true => format!("{} のまま", self.to.label()),
+            false => format!("{} → {}", self.from.label(), self.to.label()),
+        };
+        let own = match (&self.repo, self.own) {
+            (None, _) => "",
+            (_, true) => "(このリポジトリだけの決まり。全体の決まりを変えても、これが効く)",
+            (_, false) => "(このリポジトリだけの決まりを無くし、全体に合わせる)",
+        };
+        format!("{at}{}\n    {how}{own}{warn}", self.kind.rule().what)
     }
 }
 
@@ -284,6 +305,9 @@ pub struct ScopeView {
     /// 設定が読めないわけ(いまの表のまま動く)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// 記録に読めない行があって、人が決めた表を使えず、初めの表に戻している
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -310,19 +334,20 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 pub struct Scope {
     path: PathBuf,
     table: Table,
+    reset: bool,
 }
 
 impl Scope {
     /// 読めない行があれば、それより前に決めた表に戻さず、初めの表にする(任せる範囲を、分からないまま広げない)
     pub fn load(data_dir: &Path) -> Result<Self> {
-        let mut s = Scope { path: data_dir.join("scope.jsonl"), table: Table::default() };
+        let mut s = Scope { path: data_dir.join("scope.jsonl"), table: Table::default(), reset: false };
         let Some(buf) = read_repaired(&s.path)? else { return Ok(s) };
         for (i, raw) in buf.split(|&c| c == b'\n').enumerate().filter(|(_, l)| !l.is_empty()) {
-            s.table = match serde_json::from_slice::<Line>(raw) {
-                Ok(Line { v: LINE_VERSION, ev: Event::Accepted { table }, .. }) => table,
+            (s.table, s.reset) = match serde_json::from_slice::<Line>(raw) {
+                Ok(Line { v: LINE_VERSION, ev: Event::Accepted { table }, .. }) => (table, false),
                 _ => {
                     eprintln!("garenne: {} の {} 行目が読めないので、初めの表にする", s.path.display(), i + 1);
-                    Table::default()
+                    (Table::default(), true)
                 }
             };
         }
@@ -340,7 +365,7 @@ impl Scope {
             Ok(t) => (Some(Pending { changes: self.table.changes(&t), mark: t.mark() }), None),
             Err(e) => (None, Some(format!("{e:#}"))),
         };
-        ScopeView { table: self.table.clone(), pending, error }
+        ScopeView { table: self.table.clone(), pending, error, reset: self.reset }
     }
 
     /// 人が、`wanted` にすると決めた。変わったところを返す
@@ -355,7 +380,7 @@ impl Scope {
         let line =
             Line { v: LINE_VERSION, at_ms: crate::store::now_ms(), ev: Event::Accepted { table: wanted.clone() } };
         append_json(&self.path, &line)?;
-        self.table = wanted;
+        (self.table, self.reset) = (wanted, false);
         Ok(changes)
     }
 }
@@ -406,6 +431,28 @@ mod tests {
     }
 
     #[test]
+    fn an_exception_for_one_repository_is_always_shown() {
+        let t = |s: &str| Table::parse(s).unwrap();
+        let seen = |a: &str, b: &str| -> Vec<_> {
+            let c = t(a).changes(&t(b));
+            c.into_iter().map(|c| (c.kind, c.repo.is_some(), c.from, c.to, c.own, c.warn)).collect()
+        };
+        let (all, one) = ("[all]\npublish = \"go\"\n", "[repo.\"me/x\"]\npublish = \"go\"\n");
+        let p = Kind::Publish;
+        // 全体は聞くように戻すが、me/x は聞かずに進むまま
+        assert_eq!(seen(all, one), [(p, false, Go, Ask, false, false), (p, true, Go, Go, true, true)]);
+        let both = format!("{all}{one}");
+        assert_eq!(seen(&both, one), [(p, false, Go, Ask, false, false), (p, true, Go, Go, true, true)]);
+        assert_eq!(seen(one, ""), [(p, true, Go, Ask, false, false)]);
+        // いま効いている値と同じでも、決まりが増える・減るのは出す
+        let same = "[repo.\"me/x\"]\nmerge = \"tell\"\n";
+        assert_eq!(seen("", same), [(Kind::Merge, true, Tell, Tell, true, false)]);
+        assert_eq!(seen(same, ""), [(Kind::Merge, true, Tell, Tell, false, false)]);
+        // 決まりの無いリポジトリの節は、書いていないのと同じ
+        assert_eq!(t("[repo.\"me/x\"]\n"), Table::default());
+    }
+
+    #[test]
     fn a_table_works_only_after_the_human_accepts_what_was_shown() {
         let dir = std::env::temp_dir().join(format!("garenne-scope-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -427,7 +474,11 @@ mod tests {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("scope.jsonl")).unwrap();
         f.write_all(b"{\"v\":1,\"at_ms\":1,\"t\":\"later\"}\n").unwrap();
-        assert_eq!(Scope::load(&dir).unwrap().table(), &Table::default());
+        let mut s = Scope::load(&dir).unwrap();
+        let v = s.view(Ok(next.clone()));
+        assert!(s.table() == &Table::default() && v.reset && v.pending.is_some());
+        s.accept(next.clone(), &next.mark()).unwrap();
+        assert!(!Scope::load(&dir).unwrap().view(Ok(next)).reset);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
