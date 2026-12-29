@@ -34,6 +34,11 @@ verify = "docs/verify/app.md"
 review = ["日本語の IME とキーの扱い", "本体の口の型(schema/screen.json)との一致"]
 
 [[rule]]
+paths = ["ios/**", "schema/phone.json"]
+verify = "docs/verify/ios.md"
+review = ["トークンと登録の番号を、記録・画面・Tailscale の外に出さないか", "スマホの口の型(schema/phone.json)との一致", "Team ID・端末の ID・鍵が入っていないか"]
+
+[[rule]]
 paths = ["docs/**", "**/*.md"]
 test = "none"
 verify = "none"
