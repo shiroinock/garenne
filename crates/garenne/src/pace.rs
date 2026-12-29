@@ -71,11 +71,6 @@ pub fn week(agent: Agent, usage: Option<&AgentUsage>, now: u64) -> Result<Week, 
     Ok(Week { used: w.used, at_ms, start_ms, resets_ms, elapsed: (now - start_ms) as f64 * 100.0 / WEEK as f64 })
 }
 
-<<<<<<< HEAD
-/// この週の、これまでの数字(時刻と、使った割合)
-fn round(agent: Agent, week: &Week, lines: &[Line], now: u64) -> Vec<(u64, u32)> {
-    lines
-=======
 /// 前後の数字がそろっているのに、1つだけ外れていて、すぐ元に戻ったものを除く(答えの誤りと見る)
 fn without_blips(round: Vec<(u64, u32)>) -> Vec<(u64, u32)> {
     let odd = |i: usize| {
@@ -100,31 +95,23 @@ fn was_reset(round: &[(u64, u32)], now_used: u32) -> bool {
     })
 }
 
-/// `agent` の週の枠のペース。`usage` はいまの数字、`lines` は使用量の記録(古いものから)。Err は、当てにならないわけ
-pub fn pace(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> Result<Pace, String> {
-    let week = week(agent, usage, now)?;
-    // この週の、これまでの数字
-    let round: Vec<(u64, u32)> = lines
->>>>>>> shiroinock/pace-core-7bwzce
+/// この週の、これまでの数字(時刻と、使った割合)
+fn round(agent: Agent, week: &Week, lines: &[Line], now: u64) -> Vec<(u64, u32)> {
+    let all = lines
         .iter()
         .filter(|r| r.agent == agent && (week.start_ms..=now).contains(&r.at_ms))
         .filter_map(|r| Some((r.at_ms, weekly(&r.windows)?)))
         .filter(|(_, r)| r.resets_ms.is_some() && !later_round(r.resets_ms, Some(week.resets_ms)))
         .map(|(at, r)| (at, r.used))
-<<<<<<< HEAD
-        .collect()
+        .collect();
+    without_blips(all)
 }
 
 /// `agent` の週の枠のペース。`usage` はいまの数字、`lines` は使用量の記録(古いものから)。Err は、当てにならないわけ
 pub fn pace(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> Result<Pace, String> {
     let week = week(agent, usage, now)?;
     let round = round(agent, &week, lines, now);
-    if round.iter().any(|(_, used)| *used > week.used + WOBBLE) {
-=======
-        .collect();
-    let round = without_blips(round);
     if was_reset(&round, week.used) {
->>>>>>> shiroinock/pace-core-7bwzce
         return Err("枠が週の途中で戻されたので、見込みが立たない".into());
     }
     let day_ago = round.iter().rfind(|(at, _)| *at + DAY <= now).copied();
