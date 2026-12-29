@@ -373,9 +373,11 @@ fn failed(e: &anyhow::Error) -> Res {
 
 async fn registered(core: &Arc<Core>, token: &str, node: &Node) -> Result<Device, Box<Res>> {
     let (token, id) = (token.to_string(), node.id.clone());
-    match with_phone(core, move |p| Ok(p.device(&token, &id))).await {
-        Ok(Some(d)) => Ok(d),
-        Ok(None) => Err(Box::new(refuse(StatusCode::UNAUTHORIZED, "この端末は、まだ登録していない"))),
+    match with_phone(core, move |p| Ok((p.on(), p.device(&token, &id)))).await {
+        // 登録が無いのとは分ける(401 を受けた画面は、トークンを捨てるので)
+        Ok((false, _)) => Err(Box::new(refuse(StatusCode::SERVICE_UNAVAILABLE, "スマホの口が切れている"))),
+        Ok((true, Some(d))) => Ok(d),
+        Ok((true, None)) => Err(Box::new(refuse(StatusCode::UNAUTHORIZED, "この端末は、まだ登録していない"))),
         Err(e) => Err(Box::new(failed(&e))),
     }
 }
