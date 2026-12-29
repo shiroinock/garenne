@@ -71,11 +71,11 @@ EOF
   # git は、人の認証もキーチェーンも使わず、手元のリポジトリとだけやり取りする。人の設定(XDG_CONFIG_HOME)を見せないだけだと、
   # git に付いてくる設定の credential.helper=osxkeychain が効き、人の画面にキーチェーンのダイアログが出る
   # 人の garenne を指す変数を引き継がないよう、GARENNE_* は外してから決める。ワークフローの段の印(GARENNE_STEP_*)は、
-  # 段が残した子を本体が見つけて止めるのに要るので、残す
+  # 段が残した子を本体が見つけて止めるのに要るので、残す。列の印(GARENNE_QUEUE_*)も、枠を持ったまま並び直して止まらないように残す
   {
     # 展開は、読む側のシェルでする
     # shellcheck disable=SC2016,SC2028
-    echo 'for v in $(env | sed -n "s/^\(GARENNE_[A-Z_]*\)=.*/\1/p" | grep -v "^GARENNE_STEP_"); do unset "$v"; done'
+    echo 'for v in $(env | sed -n "s/^\(GARENNE_[A-Z_]*\)=.*/\1/p" | grep -v "^GARENNE_STEP_\|^GARENNE_QUEUE_"); do unset "$v"; done'
     printf 'export %s=%q\n' \
       G "$g" \
       GARENNE_CORE_SOCK "$g/core.sock" GARENNE_SCREEN_SOCK "$g/screen.sock" GARENNE_PTY_SOCK "$g/pty.sock" \

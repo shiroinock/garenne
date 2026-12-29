@@ -15,7 +15,7 @@ scripts/ios.sh check              # つなぎと登録の試験と、組み立�
 
 シミュレーターは、`scripts/ios.sh sim with <コマンド…>` の中だけで使える(窓は出ない)。下の手順を1つの台本に書き、`scripts/ios.sh sim with bash <台本>` で流す。`xcrun simctl` でじかに立てない:立ち上げるときに 100 を超えるプロセスが一度に動き、人の Mac が重くなる。
 
-- 列には、頼まなくても「重い」で並ぶ。軽い列に入れて流しても、並び直す。
+- 列には、頼まなくても「重い」で並ぶ。置き場の `env.sh` を読んだあとで流しても、この Mac の列に並ぶ。使うあいだは鍵を持つので、並べて流されても1つずつになる。
 - 1台を使い回し、アプリとキーチェーンだけを試しごとに戻す。10 分使わなければ止まる。すぐ止めるなら `scripts/ios.sh sim off`。
 - 立てたか使い回したか・使えるまでの秒数・前後の負荷が、`~/.local/state/garenne/ios-sim/uses.jsonl` に残る。
 
@@ -31,7 +31,7 @@ scripts/ios.sh check              # つなぎと登録の試験と、組み立�
 
 8. `GARENNE_TRIAL_SHOW` で、立ち上げたあとに開くところを選べる(質問を2つ以上出しておく)。`run` はいちばん上の質問、`write` は文で答える欄、`answer` はいちばん上の質問に最初の選択肢で答えるところまで進む(本当に答える)。
    - `answer` のあと、`$GARENNE_BIN asks` から、5秒は消えず、そのあと消える。取り消しの帯が出ても消えても、上の部品の位置が変わらない。
-   - `answer` のあと、5秒のうちに `xcrun simctl launch "$GARENNE_IOS_SIM" com.apple.Preferences` でほかのアプリに替えると、すぐに消える。
+   - `answer` のあと、5秒のうちに `xcrun simctl launch "${IOS_SIM_TURN% *}" com.apple.Preferences` でほかのアプリに替えると、すぐに消える。
    - 開いて止まったあと、アプリの CPU の時間(`ps -o time=`)が増え続けない(描き直しが止まらない不具合を、撮ったものだけでは見落とす)。
 
 払う動きと、取り消しを押すところは、`simctl` では触れないので、確かめられなかったとする(流れは `scripts/ios.sh check` の試験が見る)。本物の Tailscale と、カメラ、100.64.0.0/10 への http は、シミュレーターでは確かめられなかったとする。
