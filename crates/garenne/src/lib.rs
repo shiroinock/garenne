@@ -46,6 +46,7 @@ pub mod ticket;
 pub mod usage;
 pub mod verify;
 pub mod waits;
+pub mod windows;
 pub mod workflow;
 pub mod worktree;
 pub mod wrap;
