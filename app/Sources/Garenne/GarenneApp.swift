@@ -60,8 +60,6 @@ struct GarenneApp: App {
             CommandMenu("セッション") {
                 Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
                 Button(AnswerText.title) { AnswerState.shared.toggle() }.keyboardShortcut("a", modifiers: [.command, .shift])
-                Button("人を待っているもの") { SidebarState.shared.toggle(.waiting) }
-                Button("窓口に届いた知らせ") { SidebarState.shared.toggle(.inbox) }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("チケットと routine") { SidebarState.shared.toggle(.board) }.keyboardShortcut("t", modifiers: [.command, .shift])
                 Button(KanbanText.title) { KanbanState.shared.toggle() }.keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
@@ -72,7 +70,7 @@ struct GarenneApp: App {
             CommandMenu("ペイン") {
                 // 答えるモードでは、質問とターミナルを行き来する
                 Button("次のペイン") { AnswerState.shared.isOpen ? AnswerState.shared.toTerminal() : SwitcherState.command { Workspace.shared.moveFocus(1) } }.keyboardShortcut("]")
-                Button("前のペイン") { AnswerState.shared.isOpen ? AnswerState.shared.toQuestion() : SwitcherState.command { Workspace.shared.moveFocus(-1) } }.keyboardShortcut("[")
+                Button("前のペイン") { AnswerState.shared.isOpen ? AnswerState.shared.back() : SwitcherState.command { Workspace.shared.moveFocus(-1) } }.keyboardShortcut("[")
                 Divider()
                 Button("ワークスペースの一覧") { OverviewState.shared.toggle() }.keyboardShortcut("e", modifiers: [.command, .shift])
                 ForEach(1...9, id: \.self) { n in
@@ -190,8 +188,8 @@ struct MainView: View {
             // ツールバーの下には描かない(下の縁だけ、ウィンドウの端まで使う)
             .ignoresSafeArea(edges: .bottom)
             .frame(minWidth: 420, minHeight: 360)
-            // サイドバーのタブや閉じるボタンに重ねない
-            .overlay { InboxOverlay(model: model).padding(.trailing, side.isOpen ? side.panel + PaneFrame.gap : 0) }
+            // ステータスバーを消していても、窓口が受け取れていないことは出す
+            .overlay(alignment: .bottom) { if !bar { DeskOverlay().padding(.bottom, model.error == nil ? 16 : 52) } }
             .overlay { OverviewOverlay(model: model) }
             .overlay { KanbanOverlay(model: model) }
             .overlay { AnswerOverlay(model: model) }
@@ -221,7 +219,6 @@ struct MainView: View {
                 }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { BoardBadge() }
-                ToolbarItem(placement: .primaryAction) { InboxBadge() }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {

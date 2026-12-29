@@ -45,6 +45,19 @@ struct AskDraft: Equatable {
     }
 }
 
+/// この画面で答えたもの
+struct AnsweredAsk: Identifiable, Equatable {
+    static let kept = 5
+    /// 質問の ID は、聞き直しで同じものになることがある
+    let id = UUID()
+    let question: String
+    /// 選んだもの(文だけで答えたなら無し)
+    let choice: String?
+    /// 添えた文
+    let said: String?
+    let atMs: UInt64
+}
+
 /// ステータスバーの、重い処理(ビルド・試験・検査)の列の数。何も無ければ出さない
 struct QueueBadge: View {
     @ObservedObject var model: SessionsModel
@@ -67,7 +80,7 @@ struct WaitingBadge: View {
     @ObservedObject private var state = AnswerState.shared
 
     var body: some View {
-        let n = WaitingList.count(model)
+        let n = Waiting.count(model)
         let others = model.asks.filter { !$0.onlyHuman }
         // 出しているあいだは、最後の1件に答えても残す(同じところを押して閉じられるように)
         if n > 0 || !others.isEmpty || state.isOpen {
@@ -82,57 +95,11 @@ struct WaitingBadge: View {
     }
 }
 
-/// 待っているものの一覧
-struct WaitingList: View {
-    @ObservedObject var model: SessionsModel
-    @ObservedObject private var ws = Workspace.shared
-
-    /// 人を待っている件数
-    @MainActor static func count(_ model: SessionsModel) -> Int { model.asks.count(where: \.onlyHuman) + sessions(model).count }
-
-    /// いま窓に出ているもの(見ればわかる)は数えない
-    @MainActor private static func sessions(_ model: SessionsModel) -> [SessionView] { model.waiting.filter { !Workspace.shared.isShown($0) } }
-
-    var body: some View {
-        let mine = model.asks.filter(\.onlyHuman), others = model.asks.filter { !$0.onlyHuman }, sessions = Self.sessions(model)
-        list(mine, others, sessions)
-    }
-
-    private func list(_ mine: [Ask], _ others: [Ask], _ sessions: [SessionView]) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if mine.isEmpty && others.isEmpty && sessions.isEmpty {
-                    ContentUnavailableView("待っているものは無い", systemImage: "hand.raised")
-                }
-                if !mine.isEmpty {
-                    header("あなたの答えを待っている")
-                    ForEach(mine) { AskCard(model: model, ask: $0) }
-                }
-                if !sessions.isEmpty {
-                    header("セッションが待っている(押すとペインを出す)")
-                    ForEach(sessions) { s in
-                        Button {
-                            SidebarState.shared.yield()
-                            model.show(s)
-                        } label: {
-                            SessionRow(session: s, name: model.name(of: s.id), task: model.openTitle(of: s.id)).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).card()
-                    }
-                }
-                if !others.isEmpty {
-                    header("リードが対応中(ここから答えてもよい)")
-                    ForEach(others) { AskCard(model: model, ask: $0) }
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-    }
-
-    private func header(_ s: String) -> some View {
-        Text(s).font(.headline)
+/// 人を待っている件数(質問と、承認などで止まっているセッション)
+enum Waiting {
+    /// いま窓に出ているセッション(見ればわかる)は数えない
+    @MainActor static func count(_ model: SessionsModel) -> Int {
+        model.asks.count(where: \.onlyHuman) + model.waiting.count { !Workspace.shared.isShown($0) }
     }
 }
 

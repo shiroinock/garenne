@@ -2,15 +2,23 @@ import SwiftUI
 
 @main
 struct GarenneApp: App {
-    @State private var mac = Mac(keep: KeychainKeep())
+    @State private var mac: Mac
+    @State private var round: Round
+
+    init() {
+        let mac = Mac(keep: KeychainKeep())
+        _mac = State(initialValue: mac)
+        _round = State(initialValue: Round(mac: mac))
+    }
 
     var body: some Scene {
-        WindowGroup { RootView(mac: mac) }
+        WindowGroup { RootView(mac: mac, round: round) }
     }
 }
 
 struct RootView: View {
     let mac: Mac
+    let round: Round
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -18,15 +26,40 @@ struct RootView: View {
             if mac.registration == nil {
                 PairView(mac: mac)
             } else {
-                AsksView(mac: mac)
+                AsksView(mac: mac, round: round)
             }
         }
         .veiled()
+        .alert("届かなかった文がある", isPresented: .init(get: { round.lost != nil }, set: { if !$0 { round.lost = nil } }), presenting: round.lost) { l in
+            Button("文を写す") { UIPasteboard.general.string = l.text }
+            Button("閉じる", role: .cancel) {}
+        } message: { l in
+            Text("「\(l.question)」は、送る前に閉じていた(ほかで答えたか、取り下げられた)。\n\n\(l.text)")
+        }
+        .onChange(of: mac.registration) { round.reset() }
+        .onChange(of: mac.state) { round.tidy() }
+        // 閉じたら、取り消しを待っている答えも送る
+        .onChange(of: phase) { if phase == .background { sendAndSleep() } }
         // 前に出ているあいだだけ読む。登録し直したら、読み直す
         .task(id: Watching(on: phase == .active, registration: mac.registration)) {
             guard phase == .active else { return }
             mac.wake()
             await mac.watch()
+        }
+    }
+
+    /// 裏に回ってからも、送り終わるまでは止められないようにする
+    private func sendAndSleep() {
+        let app = UIApplication.shared
+        var id = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            app.endBackgroundTask(id)
+            id = .invalid
+        }
+        id = app.beginBackgroundTask { end() }
+        Task {
+            await round.settle()
+            end()
         }
     }
 

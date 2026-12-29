@@ -115,7 +115,7 @@ final class BoardState: ObservableObject {
                 // 滑っている途中に届いたら、着いてから入れ替える
                 await SidebarState.shared.rest()
                 if edits == was { (board, loaded) = (got, at) } else { loaded = nil }
-                loadError = nil
+                if loadError != nil { loadError = nil }
                 if adding || KanbanState.shared.writing { keepRepo() }
                 if let c = cancelling, !(got?.tickets.contains { asks(c, $0) } ?? false) { cancelling = nil }
             } catch {
@@ -332,14 +332,14 @@ struct BoardPanel: View {
             let list = b.tickets.filter { $0.state == s }, before = b.tickets.count { Self.order($0) < Self.order(s) }
             if !list.isEmpty, before < limit {
                 header(s == .candidate ? "候補 · \(list.count) 件(選ぶまで、始まらない)" : s == .todo ? "未着手 · \(list.count) 件(着手してよいもの)" : "\(s.label) · \(list.count) 件")
-                ForEach(list.prefix(limit - before)) { TicketCard(ticket: $0, lead: lead($0), model: model) }
+                ForEach(list.prefix(limit - before)) { TicketCard(ticket: $0, lead: lead($0), model: model).equatable() }
             }
         }
         let closed = b.tickets.filter { $0.state == .done || $0.state == .cancelled }
         if !closed.isEmpty, b.tickets.count - closed.count < limit {
             DisclosureGroup("最近終わったもの · \(closed.count) 件", isExpanded: $state.showsClosed) {
                 VStack(alignment: .leading, spacing: 10) {
-                    ForEach(closed.prefix(limit - b.tickets.count + closed.count)) { TicketCard(ticket: $0, lead: lead($0), model: model) }
+                    ForEach(closed.prefix(limit - b.tickets.count + closed.count)) { TicketCard(ticket: $0, lead: lead($0), model: model).equatable() }
                 }
                 .padding(.top, 6)
             }
@@ -434,13 +434,24 @@ struct FailText: View {
     }
 }
 
-private struct TicketCard: View {
+private struct TicketCard: View, Equatable {
     let ticket: TicketView
     /// 担当しているリードのセッション
     let lead: String?
-    /// 見張らない(セッションの様子が変わるたびに、全部の札を描き直さないように)
+    /// どちらも見張らない(一覧のほうが見張り、下の値が変わった札だけを描き直す)
     let model: SessionsModel
-    @ObservedObject private var state = BoardState.shared
+    private let state = BoardState.shared
+    private let expanded: Bool, busy: Bool, asking: Bool, error: String?, time: String
+
+    @MainActor init(ticket t: TicketView, lead: String?, model: SessionsModel) {
+        (ticket, self.lead, self.model) = (t, lead, model)
+        (expanded, busy, asking) = (state.expanded.contains(t.id), state.busy.contains(t.id), state.asks(state.cancelling, t))
+        (error, time) = (state.errors[t.id], ShortTime.text(t.movedMs))
+    }
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.ticket == b.ticket && a.lead == b.lead && a.expanded == b.expanded && a.busy == b.busy && a.asking == b.asking && a.error == b.error && a.time == b.time
+    }
 
     var body: some View {
         let t = ticket, closed = t.state == .done || t.state == .cancelled
@@ -452,7 +463,7 @@ private struct TicketCard: View {
                 }
                 Text(TicketForm.name(t.repo)).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(t.repo)
                 Spacer(minLength: 0)
-                Text(InboxTime.text(t.movedMs)).font(.caption).foregroundStyle(.secondary).fixedSize().help("今の状態になった時刻")
+                Text(time).font(.caption).foregroundStyle(.secondary).fixedSize().help("今の状態になった時刻")
             }
             Text(t.title).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let who = t.taskTitle {
@@ -463,7 +474,7 @@ private struct TicketCard: View {
             }
             if let b = t.body {
                 let long = b.count > 200 || b.count(where: \.isNewline) > 3
-                let open = state.expanded.contains(t.id)
+                let open = expanded
                 NoticeBody(text: b, cwd: t.repo, expand: long && !open ? { state.expanded.insert(t.id) } : nil, lines: 3).id(b)
                 if long {
                     Button(open ? "たたむ" : "全部を出す") {
@@ -474,14 +485,14 @@ private struct TicketCard: View {
             Text("\(t.by)が書いた").font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(t.by)
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                if state.busy.contains(t.id) {
+                if busy {
                     ProgressView().controlSize(.small)
-                } else if state.asks(state.cancelling, t) {
+                } else if asking {
                     Text(t.state == .assigned ? "リードに伝えて取りやめる?" : "取りやめる?").lineLimit(1)
                     Button("取りやめる", role: .destructive) { state.cancel(t) }.tint(.red)
                     Button("残す") { state.cancelling = nil }
                 } else {
-                    if t.state == .assigned, let s = model.sessions.first(where: { $0.id == lead }) { Button("ペインに移る") { SidebarState.shared.yield(); model.show(s) } }
+                    if t.state == .assigned, let lead { Button("ペインに移る") { if let s = model.sessions.first(where: { $0.id == lead }) { SidebarState.shared.yield(); model.show(s) } } }
                     if t.state != .cancelled { Button(KanbanText.openHere) { KanbanState.shared.open(t.id) }.help(KanbanText.openHereHelp) }
                     if t.state == .cancelled { Button("未着手に戻す") { state.pick(t) } }
                     if t.state == .done { Button(KanbanText.undo) { state.pick(t) }.help(KanbanText.undoHelp) }
@@ -490,7 +501,7 @@ private struct TicketCard: View {
                     if t.state == .todo { Button(KanbanText.unpick) { state.unpick(t) }.help(KanbanText.unpickHelp) }
                 }
             }
-            FailText(key: t.id)
+            if error != nil { FailText(key: t.id) }
         }
         .card()
         .opacity(closed ? 0.75 : 1)
@@ -523,9 +534,9 @@ private struct RoutineRow: View {
             Text(r.config?.title ?? r.name).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let e = r.error { Text("設定を読めない:\(e.trimmingCharacters(in: .whitespacesAndNewlines))").foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if let c = r.condition { row("条件", c) }
-            row("次", r.nextMs.map(InboxTime.text) ?? "オフなので動かない")
+            row("次", r.nextMs.map(ShortTime.text) ?? "オフなので動かない")
             if let l = r.last {
-                row("前の回", "\(InboxTime.text(l.atMs)) · \(l.state.label)" + (l.state == .done && l.merged?.isEmpty ?? false ? "(マージした PR は無い)" : ""))
+                row("前の回", "\(ShortTime.text(l.atMs)) · \(l.state.label)" + (l.state == .done && l.merged?.isEmpty ?? false ? "(マージした PR は無い)" : ""))
                 ForEach(l.merged ?? [], id: \.self.title) { p in
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.triangle.merge")
@@ -536,7 +547,7 @@ private struct RoutineRow: View {
             } else {
                 row("前の回", "まだ無い")
             }
-            if let s = r.skipped { row("飛ばした", "\(InboxTime.text(s.atMs)) · \(s.why)") }
+            if let s = r.skipped { row("飛ばした", "\(ShortTime.text(s.atMs)) · \(s.why)") }
             if let w = r.offWhy, r.error == nil { row("オフの訳", w) }
             if let v = state.reviewing, v.name == r.name { review(v.config, when: v.when) } else {
                 HStack {

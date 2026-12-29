@@ -29,6 +29,7 @@ mod pty;
 mod questions;
 mod queue;
 mod requests;
+mod reverts;
 mod roles;
 mod room;
 mod routines;
@@ -116,6 +117,8 @@ struct Core {
     tickets: Mutex<crate::ticket::Tickets>,
     /// チケットを変える頼みを1つずつにする鍵(同じチケットを2人に渡さず、リードの上限も越えないように)
     giving: tokio::sync::Mutex<()>,
+    /// 開いているが、リードが何かするまで進まない PR の URL(CI が落ちた・下書き・ぶつかっている)
+    stuck_prs: Mutex<std::collections::BTreeSet<String>>,
     /// routine のオンとオフ・書いた回の記録
     routines: Mutex<crate::routine::Routines>,
     /// 人が決めた、任せる範囲の表
@@ -286,6 +289,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         heavy_queue: Mutex::new(heavy_queue),
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
+        stuck_prs: Default::default(),
         routines: Mutex::new(routines),
         scope: Mutex::new(scope),
         telling_scope: Default::default(),
@@ -348,6 +352,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = waits_poll_interval() {
         tokio::spawn(watch_waits(core.clone(), every));
+    }
+    if let Some(every) = reverts::interval() {
+        tokio::spawn(reverts::watch(core.clone(), every));
     }
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));

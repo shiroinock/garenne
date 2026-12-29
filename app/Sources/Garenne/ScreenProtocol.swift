@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 20
+let screenRevision: UInt32 = 22
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -246,6 +246,9 @@ struct Notice: Codable, Equatable, Sendable {
     /// 送り手のセッションの ID。人なら "human"
     var from: String
     var kind: Kind
+    /// 宛て先が読むべきなのに、まだ読んでいないもの(済んでいない知らせを見せるときに、本体が付ける。記録には書かない)。答えの
+    /// 写しには付けない(版 21 から)
+    var pending: Bool?
     /// 宛て先ごとの通し番号(0 から)
     var seq: UInt64
 
@@ -255,6 +258,7 @@ struct Notice: Codable, Equatable, Sendable {
         case echo
         case from
         case kind
+        case pending
         case seq
     }
 }
@@ -377,6 +381,9 @@ struct RecentNotice: Codable, Equatable, Sendable {
     /// 送り手のセッションの ID。人なら "human"
     var from: String
     var kind: Kind
+    /// 宛て先が読むべきなのに、まだ読んでいないもの(済んでいない知らせを見せるときに、本体が付ける。記録には書かない)。答えの
+    /// 写しには付けない(版 21 から)
+    var pending: Bool?
     /// 宛て先が読んだ(中身を渡し終えたものも)
     var read: Bool
     /// 送り手の役(終わって外れたなら、外れた役)
@@ -394,6 +401,7 @@ struct RecentNotice: Codable, Equatable, Sendable {
         case echo
         case from
         case kind
+        case pending
         case read
         case role
         case seq
@@ -1177,6 +1185,8 @@ struct TicketView: Codable, Equatable, Sendable {
     var by: String
     var createdMs: UInt64
     var id: String
+    /// あとはマージを待つだけ:このチケットの PR を最後まで出してあり、CI かマージを待っている(CI が落ちた・下書き・ぶつかっているものは除く。版 22 から)
+    var mergeWait: Bool?
     /// 今の状態になった時刻
     var movedMs: UInt64
     /// 状態を変えた記録(古いものから。版 17 から)
@@ -1204,6 +1214,7 @@ struct TicketView: Codable, Equatable, Sendable {
         case by
         case createdMs = "created_ms"
         case id
+        case mergeWait = "merge_wait"
         case movedMs = "moved_ms"
         case moves
         case priority
