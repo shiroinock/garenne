@@ -27,8 +27,8 @@ enum Pr {
     Blocked,
     /// リードが何かするまで進まない(CI が落ちた・下書き・ぶつかっている・取り込みが要る)
     Stuck,
-    /// もう閉じたかマージされた(記録には、PR の見張りが書く)
-    Over,
+    /// まだ分からない(GitHub が、マージできるかを調べている)か、もう閉じたかマージされた(記録には、PR の見張りが書く)
+    Unclear,
 }
 
 /// PR の URL ごとの、聞けた時刻・head・様子
@@ -86,17 +86,21 @@ enum Hand {
 
 async fn hand(core: &Arc<Core>, id: &str) -> Hand {
     let s = id.to_string();
-    let Ok(Some(rec)) = with_sessions(core, move |t, _| Ok(t.get(&s).cloned())).await else { return Hand::Idle };
+    let rec = match with_sessions(core, move |t, _| Ok(t.get(&s).cloned())).await {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return Hand::Idle,
+        Err(_) => return Hand::Busy,
+    };
     if rec.stopped || matches!(agent_running(core, &rec).await, Ok(false)) {
         return Hand::Idle;
-    }
-    // 裏の副エージェントが動いているなら、仕事は進んでいる
-    if !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(id).is_empty() {
-        return Hand::Busy;
     }
     // 許しを待っているあいだに届いた知らせは読めないので、読んでいないものがあっても止まっている
     if agent_state(&rec).await.as_deref() == Some("blocked") {
         return Hand::Blocked;
+    }
+    // 裏の副エージェントが動いているなら、仕事は進んでいる
+    if !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(id).is_empty() {
+        return Hand::Busy;
     }
     if session_busy(core, id).await { Hand::Busy } else { Hand::Idle }
 }
@@ -150,12 +154,8 @@ async fn waiting(
     let open: Vec<_> = t.prs.iter().filter(|p| p.state == PrState::Open).filter_map(|p| p.url.as_ref()).collect();
     // 長く聞けていないものは、分からないとみなす
     let fresh = |at: &tokio::time::Instant| at.elapsed() < Duration::from_millis(2 * LONGEST_MS);
-    let seen: Vec<Pr> = open
-        .iter()
-        .filter_map(|u| prs.get(*u))
-        .filter(|(at, _, p)| fresh(at) && *p != Pr::Over)
-        .map(|(.., p)| *p)
-        .collect();
+    let seen: Vec<Pr> =
+        open.iter().filter_map(|u| prs.get(*u)).filter(|(at, ..)| fresh(at)).map(|(.., p)| *p).collect();
     let has = |p| seen.contains(&p);
     on.extend(queue.0.then_some(On::Queue));
     on.extend(queue.1.then_some(On::Check));
@@ -170,14 +170,13 @@ async fn waiting(
     }
     let mine =
         |a: &crate::ask::Ask| a.task.as_ref() == Some(&t.id) || a.from.as_ref().is_some_and(|f| t.sessions.contains(f));
-    // 人が許したコマンドが動いているあいだも、様子は許し待ちのまま変わらない
-    if (blocked && !queue.1) || has(Pr::Blocked) || asks.iter().any(|a| mine(a) && a.for_human()) {
+    if blocked || has(Pr::Blocked) || asks.iter().any(|a| mine(a) && a.for_human()) {
         on.insert(On::Human);
     }
     on.extend(waits_for_answer(core, &lead).await.then_some(On::Desk));
     if on.is_empty() {
         // 様子の分からない PR があれば、待つものが無いとは言えない
-        if seen.len() < open.len() {
+        if seen.len() < open.len() || has(Pr::Unclear) {
             return None;
         }
         on.insert(On::Nothing);
@@ -216,7 +215,7 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
         // 聞けないわけは、PR の見張りが残す
         let Ok(Ok(seen)) = seen.await else { continue };
         let state = match (crate::gate::ci_passed(&seen), seen.merge_state.as_str()) {
-            _ if seen.state != PrState::Open => Pr::Over,
+            _ if seen.state != PrState::Open => Pr::Unclear,
             (Some(false), _) | (_, "DIRTY" | "BEHIND") => Pr::Stuck,
             _ if seen.draft || seen.mergeable == "CONFLICTING" => Pr::Stuck,
             (None, _) => Pr::Ci,
@@ -224,8 +223,7 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
             (Some(true), "BLOCKED") if seen.running > 0 => Pr::Ci,
             (Some(true), "BLOCKED") => Pr::Blocked,
             (Some(true), "CLEAN" | "HAS_HOOKS" | "UNSTABLE") => Pr::Ready,
-            // GitHub が、マージできるかを調べているところ
-            _ => continue,
+            _ => Pr::Unclear,
         };
         let known = lock().get(&url).is_some_and(|(_, head, was)| (head, *was) == (&seen.head, state));
         let ev = Event::Ready { task, n, head: seen.head.clone() };
