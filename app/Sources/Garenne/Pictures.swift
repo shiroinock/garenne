@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-// 文に書かれた画像(手元のファイルの場所)を、その場に縮めて並べる。質問の説明・知らせ・報告・看板で使う。押すと、文字の
-// リンクと同じく、横のペインのビューワーで開く。URL の画像は取りに行かない。
+// 文に書かれた画像(手元のファイルの場所)を、その場に縮めて並べる。質問の説明・知らせ・報告・看板で使う。押すと選び、
+// ダブルクリックで、横のペインのビューワーで開く。URL の画像は取りに行かない。
 
 /// 文に書かれた画像
 struct Picture: Identifiable {
@@ -122,26 +122,25 @@ struct PicturedText {
 /// 横に並べた画像。1枚なら大きめに出す
 struct PictureRow: View {
     let pictures: [Picture]
+    @State private var group = UUID()
 
     var body: some View {
         LazyVGrid(columns: pictures.count == 1 ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 120), spacing: 8, alignment: .top)],
                   alignment: .leading, spacing: 8) {
             ForEach(pictures) { p in
-                Button { Self.open(p) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Group { if let t = p.thumbnail { Image(decorative: t, scale: 2).resizable().scaledToFit() } else { Color.clear } }
-                            .frame(maxWidth: .infinity).frame(height: pictures.count == 1 ? 180 : 110)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary))
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        Text(p.name).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    }
-                    .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 4) {
+                    Group { if let t = p.thumbnail { Image(decorative: t, scale: 2).resizable().scaledToFit() } else { Color.clear } }
+                        .frame(maxWidth: .infinity).frame(height: pictures.count == 1 ? 180 : 110)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    Text(p.name).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
-                .buttonStyle(.plain)
-                .help("\(p.path) をビューワーで開く")
-                .accessibilityLabel("画像 \(p.name) をビューワーで開く")
+                .help("\(p.path)\n\(PickText.help)")
+                .accessibilityLabel("画像 \(p.name)")
+                .modifier(Pickable(group: group, path: p.path) { Self.open(p) })
             }
         }
+        .onDisappear { PicturePick.shared.forget(group) }
     }
 
     static func open(_ p: Picture) {

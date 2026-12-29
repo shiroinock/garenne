@@ -45,7 +45,7 @@ struct GarenneApp: App {
                     .keyboardShortcut("w", modifiers: [.command, .shift])
             }
             CommandGroup(after: .pasteboard) {
-                Button("選んだ文を引用") { Quote.shared.run() }.keyboardShortcut("c", modifiers: [.command, .shift])
+                Button("選んだ文や画像を引用") { Quote.shared.run() }.keyboardShortcut("c", modifiers: [.command, .shift])
             }
             CommandGroup(before: .toolbar) {
                 Toggle("ステータスバー", isOn: $bar)

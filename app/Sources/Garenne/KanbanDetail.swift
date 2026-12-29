@@ -373,35 +373,37 @@ private struct RunDetail: View {
     }
 }
 
-/// 実機チェックの画像か動画。押すと、横のペインのビューワーで開く
+/// 実機チェックの画像か動画。画像は押すと選び、ダブルクリックでビューワーに開く。動画は、押すと開く
 private struct ShotTile: View {
     let shot: Shot
     let name: String
     @State private var image: CGImage?
     @State private var failed = false
+    /// 読めた画像のファイル(動画には無い)
+    @State private var file: String?
+    @State private var group = UUID()
 
     var body: some View {
-        Button { TaskPageState.shared.open(shot, kind: "shot") } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary)
-                    if let image {
-                        Image(decorative: image, scale: 2).resizable().scaledToFit().padding(2)
-                    } else if failed {
-                        Image(systemName: "photo").font(.title2).foregroundStyle(.secondary)
-                    }
+        VStack(alignment: .leading, spacing: 4) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary)
+                if let image {
+                    Image(decorative: image, scale: 2).resizable().scaledToFit().padding(2)
+                } else if failed {
+                    Image(systemName: "photo").font(.title2).foregroundStyle(.secondary)
                 }
-                .frame(height: 150)
-                Text(name).font(.callout).lineLimit(1).truncationMode(.middle)
             }
-            .contentShape(Rectangle())
+            .frame(height: 150)
+            Text(name).font(.callout).lineLimit(1).truncationMode(.middle)
         }
-        .buttonStyle(.plain)
-        .help(name)
+        .modifier(Pickable(group: group, path: file) { TaskPageState.shared.open(shot, kind: "shot") })
+        .onDisappear { PicturePick.shared.forget(group) }
+        .help(file == nil ? name : "\(name)\n\(PickText.help)")
         .task(id: shot) {
             guard image == nil, let p = try? await TaskPageState.shared.path(shot) else { return failed = image == nil }
             image = await Task.detached(priority: .utility) { Picture.thumbnail(p) }.value
             failed = image == nil
+            if image != nil { file = p }
         }
     }
 }

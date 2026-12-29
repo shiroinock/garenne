@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import GhosttyKit
 
-/// 選んだ文を、引用の形で、エージェントの入力欄に入れる(⌘⇧C)。送信はしない。書きかけにも触らない
+/// 選んだ文を引用の形で、選んだ画像をファイルの場所で、エージェントの入力欄に入れる(⌘⇧C)。送信はしない。書きかけにも触らない
 @MainActor
 final class Quote {
     static let shared = Quote()
@@ -20,41 +20,68 @@ final class Quote {
             .sink { [weak self] id in self?.recent = [id] + (self?.recent ?? []).filter { $0 != id }.prefix(30) }
     }
 
-    func run() {
-        // 答えるモードでは、右のターミナルに入れる
-        if AnswerState.shared.isOpen { return answer() }
-        // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない
-        guard !SwitcherState.takesKeys else { return }
-        guard let (text, count) = picked() else { return }
-        let model = SessionsModel.shared, ws = Workspace.shared
-        guard let (pane, session) = target() else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", count) }
-        guard put(text, session, TerminalStore.shared.existing(pane) as? TerminalNSView, count) else { return }
-        // 重ねて出しているサイドバーは、入れた先を隠すので閉じる
-        SidebarState.shared.yield()
-        ws.focus(space: ws.current, pane: pane)
+    /// 入れるもの
+    private struct Material {
+        var text: String?
+        var images: [String] = []
+        /// 記録に残す数
+        var count: [String: Any]
     }
 
-    /// 答えるモードの中:質問の文などを、出しているターミナルに入れて、そこに移る
-    private func answer() {
+    /// 選んでいる文(どこで選んだかは問わない)
+    var selectedText: String? { source()?.text }
+
+    /// `images` があれば、選んでいるものの代わりに、その画像を入れる
+    func run(images: [String]? = nil) {
+        // 答えるモードでは、右のターミナルに入れる
         let state = AnswerState.shared
-        guard let (text, count) = picked() else { return }
-        guard let to = state.partner else { return refuse(AnswerText.nobody, "no-agent", count) }
+        if state.isOpen, !SwitcherState.shared.isOpen {
+            guard let m = material(images) else { return }
+            guard let to = state.partner else { return refuse(AnswerText.nobody, "no-agent", m.count) }
+            guard accepts(to, m) else { return }
+            Task {
+                guard let files = await ready(m) else { return }
+                let v = await state.openTerminal()
+                // 待つあいだに閉じたか、ほかの質問に移った
+                guard state.isOpen, let now = state.partner, now.id == to.id else { return }
+                // 待つあいだに、承認の画面になっていることがあるので、今の様子で見る
+                if await put(m, files, now, v) { state.toTerminal() }
+            }
+            return
+        }
+        // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像だけは、選んだものが見えている)
+        let onKanban = KanbanState.shared.isOpen && !SwitcherState.shared.isOpen && !OverviewState.shared.isOpen
+            && !(images ?? PicturePick.shared.items.map(\.path)).isEmpty
+        guard !SwitcherState.takesKeys || onKanban else { return }
+        guard let m = material(images) else { return }
+        let ws = Workspace.shared
+        guard let (pane, session) = target() else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", m.count) }
+        guard accepts(session, m) else { return }
         Task {
-            let v = await state.openTerminal()
-            // 待つあいだに閉じたか、ほかの質問に移った
-            guard state.isOpen, let now = state.partner, now.id == to.id else { return }
-            // 待つあいだに、承認の画面になっていることがあるので、今の様子で見る
-            if put(text, now, v, count) { state.toTerminal() }
+            guard let files = await ready(m) else { return }
+            // 待つあいだに、終わったか、承認の画面になっていることがあるので、今の様子で見る
+            guard let now = SessionsModel.shared.sessions.first(where: { $0.id == session.id }) else { return }
+            guard await put(m, files, now, TerminalStore.shared.existing(pane) as? TerminalNSView), ws.panes.contains(where: { $0.id == pane }) else { return }
+            // 看板と、重ねて出しているサイドバーは、入れた先を隠すので閉じる
+            SidebarState.shared.yield()
+            ws.focus(space: ws.current, pane: pane)
         }
     }
 
-    /// 選んだ文を引用の形にしたものと、記録に残す数。入れられなければ、断って nil
-    private func picked() -> (String, [String: Any])? {
-        guard let from = source() else {
+    /// 選んだもの。入れられなければ、断って nil
+    private func material(_ given: [String]?) -> Material? {
+        if let given { return Material(images: given, count: ["from": "menu", "images": given.count]) }
+        let pick = PicturePick.shared
+        var from = source(), images = pick.items.map(\.path)
+        // 画像より前に選んであった文は、画像を選んだときに、選び終えたものとみなす
+        if !images.isEmpty, from?.text == pick.before { from = nil }
+        if images.isEmpty, from == nil, let p = ViewerView.holding(window?.firstResponder)?.shownImage { images = [p] }
+        guard let from else {
+            if !images.isEmpty { return Material(images: images, count: ["from": "image", "images": images.count]) }
             refuse("選んだ文が無い(ターミナルの中のプログラムがマウスを受けているときは、⇧ を押しながら引くと選べる)", "empty", nil)
             return nil
         }
-        var count = ["from": from.kind, "chars": from.text.count] as [String: Any]
+        var count = ["from": from.kind, "chars": from.text.count, "images": images.count] as [String: Any]
         guard from.text.count <= Self.limit else {
             refuse("選んだ文が長すぎる(\(from.text.count) 文字。\(Self.limit) 文字まで)", "long", count)
             return nil
@@ -65,31 +92,59 @@ final class Quote {
             return nil
         }
         count["lines"] = text.split(separator: "\n").count
-        return (text, count)
+        return Material(text: text, images: images, count: count)
+    }
+
+    /// 画像を、エージェントが読める形にする。1枚でも読めなければ、断って nil
+    private func ready(_ m: Material) async -> [String]? {
+        guard !m.images.isEmpty else { return [] }
+        let images = m.images
+        let files = await Task.detached(priority: .userInitiated) { images.map(PictureFile.ready) }.value
+        if let bad = files.firstIndex(of: nil) {
+            refuse(PickText.unreadable((images[bad] as NSString).lastPathComponent), "unreadable", m.count)
+            return nil
+        }
+        return files.compactMap { $0 }
+    }
+
+    /// 承認などの選択肢の画面を出していれば、断って false(入れると、文が消えるか、答えとして受け取られかねない)
+    private func accepts(_ session: SessionView, _ m: Material) -> Bool {
+        guard session.activity?.state == "blocked" else { return true }
+        refuse("\(SessionsModel.shared.fullName(of: session.id)) は人の答えを待っているので、引用を入れられない", "blocked", m.count)
+        return false
     }
 
     /// そのセッションの入力欄に入れる。入れられなければ、断って false
-    private func put(_ text: String, _ session: SessionView, _ view: TerminalNSView?, _ count: [String: Any]) -> Bool {
+    private func put(_ m: Material, _ files: [String], _ session: SessionView, _ view: TerminalNSView?) async -> Bool {
         let model = SessionsModel.shared, name = model.fullName(of: session.id)
-        // 選択肢の画面に入れると、文が消えるか、答えとして受け取られかねない
-        guard session.activity?.state != "blocked" else {
-            refuse("\(name) は人の答えを待っているので、引用を入れられない", "blocked", count)
+        guard accepts(session, m) else { return false }
+        guard let v = view, v.surface != nil else {
+            refuse("\(name) のペインにつながっていない", "detached", m.count)
             return false
         }
-        guard let v = view, let surface = v.surface else {
-            refuse("\(name) のペインにつながっていない", "detached", count)
+        func paste(_ s: String) -> Bool {
+            guard let surface = v.surface else { return false }
+            // 人の貼り付けと同じ道。プログラムが bracketed paste を使っていなければ(改行で送信されうるので)、Ghostty が確かめを求めるので、断る
+            v.quoting = true
+            defer { v.quoting = false }
+            s.withCString { ghostty_surface_paste_text(surface, $0, UInt(s.utf8.count)) }
+            return v.quoting
+        }
+        if let text = m.text, !paste(text) {
+            refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", m.count)
             return false
         }
-        // 人の貼り付けと同じ道。プログラムが bracketed paste を使っていなければ(改行で送信されうるので)、Ghostty が確かめを求めるので、断る
-        v.quoting = true
-        text.withCString { ghostty_surface_paste_text(surface, $0, UInt(text.utf8.count)) }
-        guard v.quoting else {
-            refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", count)
-            return false
+        // Codex は、1回の貼り付けを1つの場所として読むので、1枚ずつ、間を空けて貼る
+        for (i, f) in files.enumerated() {
+            if i > 0 || m.text != nil { try? await Task.sleep(for: .milliseconds(150)) }
+            guard paste(TerminalNSView.shellEscape(f)) else {
+                refuse("\(name) のペインにつながっていない", "detached", m.count)
+                return false
+            }
         }
-        v.quoting = false
         model.error = nil
-        ViewerLog.write("quoted", to: "quote.jsonl", count.merging(["to": session.agent.rawValue]) { a, _ in a })
+        PicturePick.shared.clear()
+        ViewerLog.write("quoted", to: "quote.jsonl", m.count.merging(["to": session.agent.rawValue]) { a, _ in a })
         return true
     }
 
@@ -99,9 +154,11 @@ final class Quote {
         ViewerLog.write("refused", to: "quote.jsonl", (fields ?? [:]).merging(["why": why]) { a, _ in a })
     }
 
+    private var window: NSWindow? { NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
+
     /// 選んだ文と、どこで選んだか。キーを受けているところのものを読む
     private func source() -> (text: String, kind: String)? {
-        guard let r = (NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) })?.firstResponder else { return nil }
+        guard let r = window?.firstResponder else { return nil }
         if let t = r as? TerminalNSView { return t.selectedText.map { ($0, "terminal") } }
         let kind = AnswerState.shared.isOpen ? "answer" : SidebarState.shared.hasKeys ? "sidebar" : "viewer"
         if let t = r as? NSText {
