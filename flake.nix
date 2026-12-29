@@ -150,6 +150,23 @@
           }
         );
 
+        # CI のキャッシュに入れるもの:自分のコードを含まない、外の部品だけ(.github/workflows/cache.yml)。場所を書いただけのファイルで、
+        # これを組み立てると、下に書いたものが全部そろう
+        ci-deps =
+          let
+            vt = libghostty-vt pkgs;
+            inherit ((rust pkgs).common) cargoArtifacts;
+          in
+          pkgs.writeText "garenne-ci-deps" (
+            pkgs.lib.concatLines (
+              map (o: "${vt.${o}}") vt.outputs
+              ++ [
+                "${cargoArtifacts}"
+                "${cargoArtifacts.cargoVendorDir}"
+              ]
+            )
+          );
+
         default = pkgs.writeShellApplication {
           name = "garenne-spec-check";
           runtimeInputs = [
