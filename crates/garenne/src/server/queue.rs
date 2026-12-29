@@ -201,6 +201,8 @@ pub(super) async fn queue_run(
     .await;
     // もう流し始めていれば、何もしない
     with_queue(&core, move |q| q.leave(id)).await?;
+    // 後ろのものを待たせていたなら、始める
+    pump(&core).await;
     waited
 }
 

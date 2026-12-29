@@ -289,8 +289,8 @@ pub struct Queue {
     /// 待っているものと、順番が来たと伝える口
     waiting: Vec<(Job, oneshot::Sender<()>)>,
     running: Vec<Job>,
-    /// 前に流した長さと、それを短い証しに使えるか(通ったと分かるものだけ。すぐ落ちたものや、終わり方の分からないものは使えない)
-    past: HashMap<(String, String), VecDeque<(u64, bool)>>,
+    /// 前に流した長さと、通ったか(分からなければ None)
+    past: HashMap<(String, String), VecDeque<(u64, Option<bool>)>>,
     /// 終わり方の見張り。流し始めてすぐ終わるものも見られるように、並んだときに付ける
     exits: HashMap<u64, ExitWatch>,
     /// 流し始めたときの、きれいな checkout の場所と commit(本体を立て直すと忘れる)
@@ -348,7 +348,7 @@ impl Queue {
                 }
                 if let Some(ms) = ran_ms {
                     let past = self.past.entry((job.place, job.cmd)).or_default();
-                    past.push_back((ms, exit == Some(0)));
+                    past.push_back((ms, exit.map(|c| c == 0).or(signal.map(|_| false))));
                     if past.len() > SHORT_PAST {
                         past.pop_front();
                     }
@@ -451,7 +451,8 @@ impl Queue {
                 Weight::Light => light.then_some(false),
                 Weight::Heavy if alone || held => None,
                 Weight::Heavy if j.alone => {
-                    held = heavy;
+                    // 並べたものが長引いて重い枠も使っているあいだも、後ろを始めない
+                    held = count(&|r| r.weight == Weight::Heavy && !r.aside) < limits.heavy;
                     (count(&|r| r.weight == Weight::Heavy) == 0).then_some(false)
                 }
                 // 並べた短いものが残っているうちは、次の重いものを始めるのも、並べることになる
@@ -546,7 +547,13 @@ impl Queue {
     /// すぐ落ちた回は、ほかに記録が無いときだけ使う
     fn longest(&self, j: &Job) -> Option<u64> {
         let past = self.past.get(&(j.place.clone(), j.cmd.clone()))?;
-        let told = past.iter().rev().filter(|(ms, ok)| *ok || *ms > SHORT_MS).take(PAST).map(|(ms, _)| *ms).max();
+        let told = past
+            .iter()
+            .rev()
+            .filter(|(ms, ok)| *ok != Some(false) || *ms > SHORT_MS)
+            .take(PAST)
+            .map(|(ms, _)| *ms)
+            .max();
         told.or_else(|| self.recent(j).last().copied())
     }
 
@@ -558,7 +565,8 @@ impl Queue {
         if j.weight != Weight::Heavy || self.running.iter().any(long_now) {
             return false;
         }
-        past.iter().all(|(ms, _)| *ms <= SHORT_MS) && past.iter().filter(|(_, ok)| *ok).count() >= SHORT_RUNS
+        past.iter().all(|(ms, _)| *ms <= SHORT_MS)
+            && past.iter().filter(|(_, ok)| *ok == Some(true)).count() >= SHORT_RUNS
     }
 
     /// 今の様子(題と役は、呼び手が入れる)
@@ -594,12 +602,24 @@ impl Queue {
                 let left = self.usual(a).unwrap_or(0).saturating_sub(now.saturating_sub(a.started_ms.unwrap_or(now)));
                 v.iter_mut().flatten().for_each(|l| *l = (*l).max(left));
             }
+            // ほかと並べないものが終わるまで、どの枠も使えない
+            if w == Weight::Heavy && self.alone_running() {
+                let last = v.iter().map(|l| l.unwrap_or(u64::MAX)).max().filter(|ms| *ms < u64::MAX);
+                v.fill(last);
+            }
             lanes.insert(w == Weight::Heavy, v);
         }
         let waiting = self
             .waiting
             .iter()
             .map(|(j, _)| {
+                if j.alone
+                    && let Some(v) = lanes.get_mut(&true)
+                {
+                    let at = v.iter().map(|l| l.unwrap_or(u64::MAX)).max().filter(|ms| *ms < u64::MAX);
+                    v.fill(at.zip(self.usual(j)).map(|(a, u)| a + u));
+                    return show(j, at);
+                }
                 let lane = lanes.get_mut(&(j.weight == Weight::Heavy)).and_then(|v| {
                     // 見込みの分かる、いちばん早く空く枠
                     v.iter_mut().min_by_key(|l| l.unwrap_or(u64::MAX))
@@ -954,6 +974,12 @@ mod tests {
         learn(&mut q, "varies", &[8 * min, 2000, 2000, 2000], 0);
         // すぐ落ちた回が続いても、短いとみなさない
         learn(&mut q, "varies", &[1000; 9], 1);
+        // 終わり方の分からないものは、近い5回だけで見る
+        for ran in [8 * min, 2000, 2000, 2000, 2000, 2000] {
+            let job = job("steps", Weight::Heavy, Normal, 0);
+            q.apply(0, Event::Ended { job, waited_ms: 0, ran_ms: Some(ran), exit: None, signal: None, head: None });
+        }
+        assert_eq!(q.longest(&job("steps", Weight::Heavy, Normal, 0)), Some(2000));
         let mut keep = Vec::new();
         for (cmd, p, at) in [
             ("hours", Normal, 0),
@@ -1076,6 +1102,8 @@ mod tests {
         keep.push(q.add(job("b", Weight::Heavy, Normal, 5)));
         assert!(q.start_ready(some, || true).is_empty());
         assert!(q.start_ready(Limits { heavy: 2, ..some }, || true).is_empty());
+        let v = q.view(Limits { heavy: 2, ..some }, None);
+        assert!(v.waiting.iter().all(|j| j.eta_ms.is_none_or(|ms| ms > 500_000)), "{v:?}");
         // 並べた短いものが長引いているなら、次の重いものは、遅いほうが終わるまで始まらない
         q.running[0].alone = false;
         assert_eq!(names(&q.start_ready(some, || true)), ["s"]);
@@ -1089,6 +1117,10 @@ mod tests {
         q.finish(a);
         assert!(q.start_ready(some, || true).is_empty());
         assert!(q.view(some, None).waiting[0].eta_ms.is_some_and(|ms| ms > 1000));
+        q.running[0].started_ms = Some(now_ms() - SHORT_MS - 1);
+        keep.push(q.add(job("s2", Weight::Heavy, Normal, 6)));
+        learn(&mut q, "s2", &[5000; 3], 0);
+        assert!(q.start_ready(Limits { short: 2, ..some }, || true).is_empty());
         let s = q.running[0].id;
         q.finish(s);
         assert_eq!(names(&q.start_ready(some, || true)), ["m"]);
