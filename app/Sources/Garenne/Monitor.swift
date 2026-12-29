@@ -18,7 +18,8 @@ import SwiftUI
 
     /// 開いているあいだ、聞き続ける
     func watch() async {
-        spike = nil
+        // 前に開いたときのものを、いまのものとして見せない
+        (spike, monitor, error) = (nil, nil, nil)
         while !Task.isCancelled {
             do {
                 if let ask {
@@ -141,12 +142,18 @@ private struct MonitorGraphs: View {
 
     private var from: Date { MonitorText.date(m.nowMs - 3_600_000) }
     private var now: Date { MonitorText.date(m.nowMs) }
+    /// 記録が1分より前で止まっている
+    private var stale: Bool { (m.points.last?.atMs ?? 0) + 60_000 < m.nowMs }
 
     var body: some View {
         let last = m.points.last, most = m.points.max { $0.load < $1.load }
         VStack(alignment: .leading, spacing: 10) {
-            MonitorTitle(title: "負荷", note: "いま \(Int((last?.load ?? 0).rounded())) · 1時間の最大 \(Int((most?.load ?? 0).rounded()))(\(MonitorText.clock(most?.atMs ?? 0)))")
+            MonitorTitle(title: "負荷", note: "\(stale ? "最後" : "いま") \(Int((last?.load ?? 0).rounded())) · 1時間の最大 \(Int((most?.load ?? 0).rounded()))(\(MonitorText.clock(most?.atMs ?? 0)))")
                 .help("順番待ちも含めて、同時に動こうとしている処理の数。コアの数(\(m.cores))を大きく超えると重く感じる")
+            if stale, let last {
+                Label("重さの記録が \(MonitorText.clock(last.atMs)) で止まっている。下の数字も、そのときのもの", systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+            }
             load(MonitorText.top(max(most?.load ?? 0, Double(m.cores))))
             HStack(spacing: 14) {
                 HStack(spacing: 6) {
@@ -389,6 +396,9 @@ extension SelfTest {
         st.monitor = Monitor(bands: [], cores: 8, nowMs: now, points: points.map { LoadPoint(atMs: $0.atMs, cpu: 9, load: 3, memory: 52, swapMb: 0) }, pressure: 1, running: [], spikes: [], tops: [tops[3]], topsMs: now, waiting: [])
         await rest(1)
         shot("3-idle")
+        st.monitor = Monitor(bands: [], cores: 8, nowMs: now, points: points.filter { $0.atMs < ago(20) }, pressure: 1, running: running, spikes: [], tops: tops, topsMs: ago(20), waiting: [])
+        await rest(1)
+        shot("3b-stopped")
         st.monitor = Monitor(bands: [], cores: 0, nowMs: now, points: [], pressure: 0, running: [], spikes: [], tops: [], waiting: [])
         await rest(1)
         shot("4-empty")

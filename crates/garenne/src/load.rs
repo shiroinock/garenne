@@ -226,7 +226,8 @@ const SIMULATOR_ROOT: &str = "launchd_sim";
 /// いまシミュレータを使っている仕事。使っているものが無ければ外側の None、1つの仕事に決まらなければ(2つ以上・人のターミナルなど)
 /// 内側の None
 fn simulator_user(procs: &[Proc], all: &HashMap<u32, &Proc>, known: &Known) -> Option<Option<Work>> {
-    let client = |p: &&Proc| matches!(&*short(&p.path), "simctl" | "xcodebuild");
+    // `xcodebuild` は、実機や macOS 向けにも使うので、手がかりにしない
+    let client = |p: &&Proc| short(&p.path) == "simctl";
     let mut works = procs.iter().filter(client).map(|p| match owner(p, all, known, &Owner::Nix, &None) {
         Owner::Job { task, .. } | Owner::Session { task, .. } => task,
         Owner::Step { task, .. } => Some(task),
@@ -562,7 +563,7 @@ mod tests {
         let task = Some(Work { id: "t-a".into(), title: "題".into() });
         assert_eq!((got.len(), &got[0].owner, got[0].cpu, got[0].procs), (1, &Owner::Simulator { task }, 60, 4));
         // 仕事に結び付かないものが使ったら、前の仕事のものとは言わない
-        let person = [p(9, 1, 0, "/bin/zsh"), p(22, 9, 0, "/usr/bin/xcodebuild")];
+        let person = [p(9, 1, 0, "/bin/zsh"), p(22, 9, 0, "/x/CoreSimulator.framework/bin/simctl")];
         let got = m.take(15_000, &[&inside(3)[..], &person].concat(), &Known::default());
         assert!(got.iter().any(|t| t.owner == Owner::Simulator { task: None }), "{got:?}");
         m.take(20_000, &[], &Known::default());
