@@ -46,9 +46,7 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             let Some(rec) = rec.filter(|r| !r.stopped) else {
                 bail!("{me} は、本体が知っている動いているセッションでない(答えを知らせる先が分からない)");
             };
-            let me2 = me.clone();
-            let task =
-                with_tasks(core, move |t| Ok(t.of_session(&me2).map(|t| (t.id.clone(), t.title.clone())))).await?;
+            let task = super::tickets::task_for(core, &me, ticket.as_deref()).await?.map(|t| (t.id, t.title));
             let (ticket, hint) = link_ticket(core, task.as_ref().map(|t| t.0.as_str()), ticket).await?;
             let of = ticket.clone();
             let q = with_questions(core, move |q| q.add(&me, task, of, &question, background, &choices)).await?;

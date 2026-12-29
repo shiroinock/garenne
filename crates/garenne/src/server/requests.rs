@@ -13,8 +13,7 @@ pub(super) async fn request_review(
 ) -> Result<Response> {
     let me = need_from(&from, "人にレビューを頼むの")?;
     let who = caller(core, &from).await?;
-    let id = me.clone();
-    let t = with_tasks(core, move |t| Ok(t.of_session(&id).cloned())).await?;
+    let t = super::tickets::task_for(core, &me, ticket.as_deref()).await?;
     let t = t.filter(|t| who.leads(t)).context(
         "人にレビューを頼めるのは、タスクのリードだけ(ほかのセッションは、`garenne notify --up` でリードに頼む)",
     )?;

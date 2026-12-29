@@ -59,6 +59,36 @@ pub(super) async fn link_ticket(
     .await
 }
 
+/// セッション `me` の頼みが、どのタスクのことか:`ticket` を指していれば、それを渡されたタスク。無ければ、呼び手のいる
+/// フォルダから決める。タスクを2つ持っていて決まらなければ断る
+pub(super) async fn task_for(core: &Arc<Core>, me: &str, ticket: Option<&str>) -> Result<Option<crate::task::TaskRec>> {
+    let (me2, dir) = (me.to_string(), caller_dir());
+    let (held, here) = with_tasks(core, move |t| {
+        let held: Vec<_> = t.held(&me2).into_iter().cloned().collect();
+        Ok((held, t.here(&me2, dir.as_deref()).map(|t| t.cloned())))
+    })
+    .await?;
+    let Some(ticket) = ticket.map(str::to_string).filter(|_| held.len() > 1) else { return here };
+    let given: Vec<String> = with_tickets(core, move |ts| {
+        Ok(ts.get(&ticket)?.moves.iter().filter_map(|m| Some(m.assignee.as_ref()?.task.clone())).collect())
+    })
+    .await?;
+    let mut named = held.into_iter().filter(|t| given.contains(&t.id));
+    match (named.next(), named.next(), here) {
+        // チケットは指したものを信じるが、いるフォルダが、もう一方のタスクのものなら、取り違えとみなす
+        (Some(t), None, Ok(Some(h))) if h.id != t.id => bail!(
+            "取り違えかもしれないので断る。そのチケットはタスク {}「{}」のものだが、いるフォルダはタスク {}「{}」のもの。そのタスクの worktree({})で頼む",
+            t.id,
+            t.title,
+            h.id,
+            h.title,
+            t.worktree
+        ),
+        (Some(t), None, _) => Ok(Some(t)),
+        (_, _, here) => here,
+    }
+}
+
 /// 知らせが、どのチケットのことか(送り手のタスクから)
 pub(super) async fn link_notice(
     core: &Arc<Core>,
@@ -66,8 +96,14 @@ pub(super) async fn link_notice(
     kind: crate::proto::Kind,
     wanted: Option<String>,
 ) -> Result<(Option<String>, Option<String>)> {
-    let from = from.clone();
-    let task = with_tasks(core, move |t| Ok(from.and_then(|me| t.of_session(&me)).map(|t| t.id.clone()))).await?;
+    let task = match from {
+        Some(me) => match task_for(core, me, wanted.as_deref()).await {
+            // ただの知らせは、どちらのタスクのことか分からなくても、結び付けずに届ける
+            Err(_) if !kind.needs_session() && wanted.is_none() => None,
+            t => t?.map(|t| t.id),
+        },
+        None => None,
+    };
     let (ticket, hint) = link_ticket(core, task.as_deref(), wanted).await?;
     // ただの知らせには、付け方までは言わない
     Ok((ticket, hint.filter(|_| kind.needs_session())))

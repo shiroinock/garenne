@@ -173,7 +173,7 @@ async fn waiting(
     if blocked || has(Pr::Blocked) || asks.iter().any(|a| mine(a) && a.for_human()) {
         on.insert(On::Human);
     }
-    on.extend(waits_for_answer(core, &lead).await.then_some(On::Desk));
+    on.extend(waits_for_answer(core, t, &lead).await.then_some(On::Desk));
     if on.is_empty() {
         // 様子の分からない PR があれば、待つものが無いとは言えない
         if seen.len() < open.len() || has(Pr::Unclear) {
@@ -246,8 +246,8 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
 
 /// 上(窓口か、親のタスクのリード)に聞いて、まだ何も返ってきていないか。聞いた相手か人から知らせが届いたら、返ってきたと
 /// みなす
-async fn waits_for_answer(core: &Arc<Core>, lead: &str) -> bool {
-    let mut asked: BTreeSet<String> = up_of(core, lead).await.into_iter().collect();
+async fn waits_for_answer(core: &Arc<Core>, t: &TaskRec, lead: &str) -> bool {
+    let mut asked: BTreeSet<String> = up_from(core, lead, Some(t.clone())).await.into_iter().collect();
     asked.extend(holder_of(core, crate::session::Role::Desk).await);
     let (c, lead) = (core.clone(), lead.to_string());
     let look = move || -> Result<bool> {

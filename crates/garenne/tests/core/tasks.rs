@@ -620,3 +620,104 @@ fn the_screen_gets_which_session_works_on_which_task() {
     assert_eq!(got[1]["id"], b.as_str());
     assert_eq!(recent(&mut s), want);
 }
+
+/// タスクを2つ持つリードの頼みは、いるフォルダのタスクに結び付く。決まらなければ断り、環境の ID を当てにしない
+#[test]
+fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
+    let mut l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let new = |title: &str| {
+        let id = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), title])).trim().to_string();
+        let t = task_json(&l, &id);
+        (id, t["lead"].as_str().unwrap().to_string(), std::path::PathBuf::from(t["worktree"].as_str().unwrap()))
+    };
+    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let ((a, lead, slot_a), (b, other, slot_b)) = (new("Alpha"), new("Beta"));
+    let ticket = |title: &str, task: &str| {
+        let id = ok(&l.cli(&["ticket", "add", title, "--cwd", repo.to_str().unwrap()])).trim().to_string();
+        ok(&l.cli(&["ticket", "give", &id, "--to", task, "--why", "x"]));
+        id
+    };
+    let (ta, tb) = (ticket("A の分", &a), ticket("B の分", &b));
+    // Beta のリードを、Alpha のリードに替える(入り口はまだ無いので、記録に直に書く)
+    ok(&l.cli(&["stop", &other]));
+    l.crash();
+    let file = l.core.data().join("tasks").join(&b).join("events.jsonl");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    for ev in [
+        serde_json::json!({ "v": 1, "at_ms": 1, "t": "left", "session": other }),
+        serde_json::json!({ "v": 1, "at_ms": 2, "t": "joined", "session": lead, "lead": true }),
+    ] {
+        text.push_str(&format!("{ev}\n"));
+    }
+    std::fs::write(&file, text).unwrap();
+    l.restart();
+    // 環境の ID は、いつも元のタスクのもの
+    let at = |cwd: &std::path::Path, args: &[&str]| l.cli_at(cwd, Some(&lead), args, &[("GARENNE_TASK_ID", &a)]);
+    let refused = |o: std::process::Output, why: &str| {
+        let e = String::from_utf8_lossy(&o.stderr).to_string();
+        assert!(!o.status.success() && e.contains(why), "{o:?}");
+    };
+    let prs = |id: &str| task_json(&l, id)["prs"].as_array().map_or(0, Vec::len);
+
+    // PR の予定・決定は、いるフォルダのタスクに付く
+    ok(&at(&slot_b, &["task", "pr", "plan", "B の PR"]));
+    ok(&at(&slot_a, &["task", "pr", "plan", "A の PR"]));
+    assert_eq!(
+        (task_json(&l, &a)["prs"][0]["title"].clone(), task_json(&l, &b)["prs"][0]["title"].clone()),
+        ("A の PR".into(), "B の PR".into())
+    );
+    ok(&at(&slot_b, &["decision", "add", "B で決めた"]));
+    assert_eq!(
+        (task_json(&l, &a)["decisions"].is_null(), &task_json(&l, &b)["decisions"][0]["title"]),
+        (true, &"B で決めた".into())
+    );
+    // どちらでもないフォルダでは断る。指せば通る
+    for args in [
+        &["task", "pr", "plan", "迷子"][..],
+        &["task", "clean"],
+        &["decision", "add", "迷子"],
+        &["ask", "どちら", "--choice", "x", "--choice", "y"],
+        &["notify", "--up", "--kind", "report", "迷子"],
+        &["task", "new", "--cwd", repo.to_str().unwrap(), "迷子", "--human", "いいよ"],
+        &["start", "claude", "--role", "implement", "迷子"],
+    ] {
+        refused(at(&dir, args), "どれのことか決められない");
+    }
+    assert_eq!((prs(&a), prs(&b)), (1, 1));
+    ok(&at(&dir, &["task", "pr", "plan", "指した", "--task", &b]));
+    assert_eq!((prs(&a), prs(&b)), (1, 2));
+
+    // 質問と報告は、いるフォルダのタスクと、そのチケットに付く
+    let choices = ["--choice", "x", "--choice", "y"];
+    let asked = |cwd: &std::path::Path, more: &[&str]| {
+        let id = ok(&at(cwd, &[&["ask", "どちら"][..], &choices, more].concat())).trim().to_string();
+        let all: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+        let q = all.as_array().unwrap().iter().find(|q| q["id"] == id.as_str()).unwrap().clone();
+        (q["task"].as_str().unwrap().to_string(), q["ticket"].as_str().unwrap().to_string())
+    };
+    assert_eq!(asked(&slot_a, &[]), (a.clone(), ta.clone()));
+    assert_eq!(asked(&slot_b, &[]), (b.clone(), tb.clone()));
+    // チケットを指せば、どちらでもないフォルダからも決まる。フォルダと食い違えば断る
+    assert_eq!(asked(&dir, &["--ticket", &tb]), (b.clone(), tb.clone()));
+    refused(at(&slot_a, &[&["ask", "どちら"][..], &choices, &["--ticket", &tb]].concat()), "取り違え");
+    refused(at(&slot_a, &["notify", "--up", "--kind", "report", "--ticket", &tb, "済んだ"]), "取り違え");
+    ok(&at(&slot_b, &["notify", "--up", "--kind", "report", "済んだ"]));
+    let desk = l.sessions().into_iter().find(|s| s["role"] == "desk").unwrap()["id"].as_str().unwrap().to_string();
+    let got: serde_json::Value =
+        serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--json", "--session", &desk]))).unwrap();
+    let last = got.as_array().unwrap().iter().rfind(|n| n["kind"] == "report").unwrap().clone();
+    assert_eq!((&last["body"], &last["ticket"]), (&"済んだ".into(), &tb.as_str().into()));
+    // 列で流したものも、いるフォルダのタスクのもの。どちらでもなければ、どのタスクのものともしない
+    let ran = |cwd: &std::path::Path, word: &str| {
+        ok(&at(cwd, &["queue", "run", "--", "echo", word]));
+        let text = std::fs::read_to_string(l.core.data().join("queue.jsonl")).unwrap();
+        let all = text.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        all.filter(|v| v["cmd"] == format!("echo {word}")).next_back().unwrap()["task"].clone()
+    };
+    assert_eq!(
+        (ran(&slot_a, "a"), ran(&slot_b, "b"), ran(&dir, "c")),
+        (a.as_str().into(), b.as_str().into(), serde_json::Value::Null)
+    );
+}

@@ -76,7 +76,7 @@ pub(super) async fn core_notify_as(
 ) -> Result<Option<proto::Status>> {
     let c = core.clone();
     let op = Op::Notify { to, kind, body, answer: answered, ticket: None };
-    let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, op };
+    let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, from_dir: None, op };
     Ok(tokio::task::spawn_blocking(move || answer(&c, req)).await??.status)
 }
 
@@ -92,7 +92,13 @@ pub(super) async fn notify_from(
 ) -> Result<Response> {
     let (ticket, hint) = super::tickets::link_notice(core, &from, kind, ticket).await?;
     let c = core.clone();
-    let req = Request { v, from, data: None, op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone() } };
+    let req = Request {
+        v,
+        from,
+        data: None,
+        from_dir: None,
+        op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone() },
+    };
     let res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
     Ok(Response { ticket, hint, ..res })
 }
@@ -108,15 +114,16 @@ pub(super) async fn contact_lead(core: &Arc<Core>, t: &crate::task::TaskRec) -> 
 
 /// 配達の表:セッション `me` の上(報告・質問の宛て先)。タスクの中のセッションならそのタスクのリード、タスクの
 /// リードなら親のタスクのリード(親が無ければ窓口)、タスクの外なら窓口。宛て先のリードが動いていなければ窓口
-pub(super) async fn up_of(core: &Arc<Core>, me: &str) -> Result<String> {
-    let me2 = me.to_string();
-    let (task, parent) = with_tasks(core, move |t| {
-        let task = t.of_session(&me2).cloned();
-        let parent =
-            task.as_ref().and_then(|x| x.parent.as_ref()).and_then(|p| t.get(p)).filter(|p| !p.closed).cloned();
-        Ok((task, parent))
-    })
-    .await?;
+/// タスクを2つ持つセッションなら、`ticket` か、いるフォルダのタスクで決める
+pub(super) async fn up_of(core: &Arc<Core>, me: &str, ticket: Option<&str>) -> Result<String> {
+    let task = super::tickets::task_for(core, me, ticket).await?;
+    up_from(core, me, task).await
+}
+
+/// 同じく、`task` の中から上
+pub(super) async fn up_from(core: &Arc<Core>, me: &str, task: Option<crate::task::TaskRec>) -> Result<String> {
+    let parent = task.as_ref().and_then(|t| t.parent.clone());
+    let parent = with_tasks(core, move |t| Ok(parent.and_then(|p| t.get(&p).filter(|p| !p.closed).cloned()))).await?;
     let above = match &task {
         Some(t) if t.lead.as_deref() != Some(me) => Some(t.clone()),
         Some(_) => parent,
@@ -238,6 +245,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::TaskNew { .. }
         | Op::Tasks
         | Op::Task { .. }
+        | Op::Here
         | Op::TaskAct { .. }
         | Op::Decide { .. }
         | Op::Ask { .. }

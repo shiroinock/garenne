@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 /// タスクの中のセッションに、タスクの ID を渡す環境変数
 pub const TASK_ENV: &str = "GARENNE_TASK_ID";
 
+/// 1人のリードが持てるタスクの数(元の仕事と、待っているあいだに進める仕事)
+const MAX_HELD: usize = 2;
+
 /// 記録の版。行ごとに入れる
 const LINE_VERSION: u32 = 1;
 
@@ -446,9 +449,45 @@ impl Tasks {
         self.list.get(id)
     }
 
-    /// セッションが入っている(終わっていない)タスク
-    pub fn of_session(&self, session: &str) -> Option<&TaskRec> {
-        self.list.values().find(|t| !t.closed && t.sessions.iter().any(|s| s == session))
+    /// セッションが入っている(終わっていない)タスク。リードは、2つ持つことがある
+    pub fn held(&self, session: &str) -> Vec<&TaskRec> {
+        self.list.values().filter(|t| !t.closed && t.sessions.iter().any(|s| s == session)).collect()
+    }
+
+    /// セッションがフォルダ `dir` でしている仕事のタスク。1つだけ持つなら、フォルダは見ない。2つ持つなら、`dir` を
+    /// worktree に含むほう。どちらでもなければ断る(別のタスクに、報告や答えを結び付けないように)
+    pub fn here(&self, session: &str, dir: Option<&Path>) -> Result<Option<&TaskRec>> {
+        let held = self.held(session);
+        if held.len() < 2 {
+            return Ok(held.first().copied());
+        }
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let dir = dir.map(real);
+        let inside = |t: &&&TaskRec| dir.as_ref().is_some_and(|d| d.starts_with(real(Path::new(&t.worktree))));
+        if let Some(t) = held.iter().find(inside) {
+            return Ok(Some(t));
+        }
+        let all: Vec<_> = held.iter().map(|t| format!("{}「{}」({})", t.id, t.title, t.worktree)).collect();
+        bail!(
+            "タスクを {} つ持っているので、どれのことか決められない。そのタスクの worktree で頼むか、--task(無いコマンドでは --ticket)で指す: {}",
+            held.len(),
+            all.join("、")
+        )
+    }
+
+    /// リードに、もう1つのタスクを持たせる
+    pub fn take(&mut self, id: &str, lead: &str) -> Result<TaskRec> {
+        let held = self.held(lead);
+        if held.len() >= MAX_HELD {
+            bail!("{lead} は、もうタスクを {} つ持っている", held.len());
+        }
+        if let Some(t) = held.iter().find(|t| t.lead.as_deref() != Some(lead)) {
+            bail!("{lead} は、タスク {} のリードでない", t.id);
+        }
+        if self.list.get(id).with_context(|| format!("タスク {id} が無い"))?.closed {
+            bail!("タスク {id} はもう終わっている");
+        }
+        self.record(id, Event::Joined { session: lead.to_string(), lead: true })
     }
 
     /// どれかのタスクに入っている(入っていた)セッションの ID(新しいセッションに、同じ ID を使い回さないように)
@@ -497,7 +536,7 @@ impl Tasks {
         if t.closed {
             bail!("タスク {id} はもう終わっている");
         }
-        if let Some(other) = self.of_session(session).filter(|o| o.id != id) {
+        if let Some(other) = self.held(session).into_iter().find(|o| o.id != id) {
             bail!("{session} はもうタスク {} に入っている", other.id);
         }
         self.record(id, Event::Joined { session: session.to_string(), lead })
@@ -1263,7 +1302,7 @@ mod tests {
         assert_eq!(ra.lead.as_deref(), Some("claude-aaaaaa"));
         assert_eq!(ra.sessions, ["claude-aaaaaa", "claude-bbbbbb"]);
         assert!(!ra.closed);
-        assert_eq!(again.of_session("claude-bbbbbb").map(|t| t.id.as_str()), Some(a.as_str()));
+        assert_eq!(again.here("claude-bbbbbb", None).unwrap().map(|t| t.id.as_str()), Some(a.as_str()));
         let rb = again.get(&b).unwrap();
         assert!(rb.closed);
         assert_eq!(rb.closed_reason.as_deref(), Some("リードを立てられなかった"));

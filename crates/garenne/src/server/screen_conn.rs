@@ -217,7 +217,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 Ask::Routine(act) => routine_op(&core, act, None, true).await,
                 Ask::Op(op @ Op::Peek { .. }) => {
                     let c = core.clone();
-                    let req = Request { v: proto::VERSION, from: None, data: None, op };
+                    let req = Request { v: proto::VERSION, from: None, data: None, from_dir: None, op };
                     match tokio::task::spawn_blocking(move || answer(&c, req)).await {
                         Ok(r) => r,
                         Err(e) => Err(anyhow::anyhow!("本体の中で失敗した: {e}")),

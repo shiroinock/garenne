@@ -687,11 +687,25 @@ enum PrCmd {
 }
 
 /// タスクの ID:指したもの、無ければタスクの中のセッションの GARENNE_TASK_ID
-fn task_id(id: Option<String>) -> Result<String> {
-    match id.or_else(|| std::env::var(garenne::task::TASK_ENV).ok().filter(|s| !s.is_empty())) {
-        Some(i) => Ok(i),
-        None => anyhow::bail!("タスクの ID を指す(タスクの中のセッションなら {} から取る)", garenne::task::TASK_ENV),
+async fn task_id(sock: &std::path::Path, id: Option<String>) -> Result<String> {
+    if let Some(id) = id {
+        return Ok(id);
     }
+    // 環境の ID は、セッションを立てたときのもの。もう1つのタスクも持つことがあるので、本体に、いまいるフォルダで聞く
+    if client::caller_session().is_some() {
+        match client::request(sock, Op::Here).await {
+            Ok((res, _)) => {
+                if let Some(t) = res.tasks.and_then(|v| v.into_iter().next()) {
+                    return Ok(t.id);
+                }
+            }
+            // 前の版の本体は、この頼みを知らない
+            Err(e) if format!("{e:#}").contains("頼みが読めない") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let env = std::env::var(garenne::task::TASK_ENV).ok().filter(|s| !s.is_empty());
+    env.with_context(|| format!("タスクの ID を指す(タスクの中のセッションなら {} から取る)", garenne::task::TASK_ENV))
 }
 
 fn role_of(r: RoleArg) -> Option<garenne::session::Role> {
@@ -1717,7 +1731,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 PrCmd::Answer { n, replace_with, cancel: _, task } => (task, TaskAct::Answer { n, replace_with }),
             };
             let plan = matches!(act, TaskAct::Plan { .. });
-            let id = task_id(id)?;
+            let id = task_id(sock, id).await?;
             let t = task_act(sock, id.clone(), act).await?;
             if plan {
                 // 足した予定の番号を出す
@@ -1746,7 +1760,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 FlowCmd::Retry { task } => (task, TaskAct::FlowRetry),
                 FlowCmd::Stop { task } => (task, TaskAct::FlowStop),
                 FlowCmd::Log { n, task } => {
-                    let (res, _) = client::request(sock, Op::Task { id: task_id(task)? }).await?;
+                    let (res, _) = client::request(sock, Op::Task { id: task_id(sock, task).await? }).await?;
                     let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
                     let run = t.flow.as_ref().and_then(|f| f.runs.iter().find(|r| r.n == n));
                     let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
@@ -1762,7 +1776,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     return Ok(());
                 }
                 FlowCmd::Evidence { n, to, task } => {
-                    let (res, _) = client::request(sock, Op::Task { id: task_id(task)? }).await?;
+                    let (res, _) = client::request(sock, Op::Task { id: task_id(sock, task).await? }).await?;
                     let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
                     let run = t.flow.as_ref().and_then(|f| f.runs.iter().find(|r| r.n == n));
                     let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
@@ -1773,7 +1787,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     return Ok(());
                 }
             };
-            let t = task_act(sock, task_id(id)?, act).await?;
+            let t = task_act(sock, task_id(sock, id).await?, act).await?;
             print_flow(&t);
             Ok(())
         }
@@ -1789,7 +1803,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 ),
             };
             let add = matches!(act, TaskAct::Hold { .. });
-            let t = task_act(sock, task_id(id)?, act).await?;
+            let t = task_act(sock, task_id(sock, id).await?, act).await?;
             if add {
                 println!("{}", t.holds.last().map_or(0, |h| h.n));
             }
@@ -1801,17 +1815,17 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             Ok(())
         }
         TaskCmd::Refresh { id } => {
-            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Refresh).await?;
+            let t = task_act(sock, task_id(sock, id).await?, garenne::proto::TaskAct::Refresh).await?;
             print_prs(&t);
             Ok(())
         }
         TaskCmd::Done { id } => {
-            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Done).await?;
+            let t = task_act(sock, task_id(sock, id).await?, garenne::proto::TaskAct::Done).await?;
             eprintln!("garenne: タスク {} を完了と決めた。片付けは `garenne task clean {}`", t.id, t.id);
             Ok(())
         }
         TaskCmd::Keep { id } => {
-            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Keep).await?;
+            let t = task_act(sock, task_id(sock, id).await?, garenne::proto::TaskAct::Keep).await?;
             eprintln!("garenne: タスク {} の枠に残った変更は、残す(様子が変われば、聞き直す)", t.id);
             Ok(())
         }
@@ -1825,7 +1839,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             Ok(())
         }
         TaskCmd::Clean { id } => {
-            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Clean).await?;
+            let t = task_act(sock, task_id(sock, id).await?, garenne::proto::TaskAct::Clean).await?;
             eprintln!("garenne: タスク {} を片付けた。枠 {} は空いた", t.id, visible(&t.worktree));
             Ok(())
         }
@@ -1836,7 +1850,7 @@ async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
     match cmd {
         DecisionCmd::Add { title, body, task } => {
             let body = text_of(body, "理由", MAX_BODY)?;
-            let op = Op::Decide { task: task_id(task)?, title, body };
+            let op = Op::Decide { task: task_id(sock, task).await?, title, body };
             let (res, _) = client::request(sock, op).await?;
             let d = res.decisions.and_then(|v| v.into_iter().next()).context("本体が決定を返さなかった")?;
             println!("{}", d.decision.id);
