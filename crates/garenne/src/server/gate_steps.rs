@@ -79,9 +79,12 @@ enum Opened {
 fn stacked(t: &TaskRec, p: Option<&crate::task::PlannedPr>) -> Result<Option<String>> {
     let Some(p) = p.filter(|p| t.stack_blocker(p).is_some()) else { return Ok(None) };
     let mut now = t.clone();
-    for q in now.prs.iter_mut().filter(|q| q.state == PrState::Open && q.n != p.n) {
-        if let Some(url) = &q.url {
-            q.state = crate::worktree::gh_pr(Path::new(&t.worktree), url)?.state;
+    for low in t.lowers(p).into_iter().filter(|q| q.state == PrState::Open) {
+        let Some(url) = &low.url else { continue };
+        let state = crate::worktree::gh_pr(Path::new(&t.worktree), url)?.state;
+        now.prs.iter_mut().filter(|q| q.n == low.n).for_each(|q| q.state = state);
+        if state != PrState::Merged {
+            break;
         }
     }
     Ok(now.stack_blocker(p))
