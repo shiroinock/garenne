@@ -320,3 +320,46 @@ fn switching_off_cuts_the_connections() {
     let site = on(&mut s);
     assert_eq!(site.get("/api/state", &token).status, 200);
 }
+
+#[test]
+fn a_phone_only_picks_candidates() {
+    let (l, _t) = launch();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let add = |title: &str| {
+        ok(&l.cli_as(Some(&me), &["ticket", "add", title, "--cwd", repo, "--body", "目的"])).trim().to_string()
+    };
+    let (a, b) = (add("Alpha"), add("Beta"));
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+
+    assert_eq!(site.get("/api/state", &token).json()["state"]["candidates"], 2);
+    assert_eq!(site.get("/api/board", "").status, 401);
+    let r = site.get("/api/board", &token).json();
+    let t = &r["state"]["tickets"][0];
+    assert_eq!(
+        (&t["title"], &t["state"], &t["body"], &t["repo"]),
+        (&"Alpha".into(), &"candidate".into(), &"目的".into(), &"proj".into())
+    );
+    assert!(!r.to_string().contains(&me) && !r.to_string().contains(repo), "{r}");
+    assert_eq!(site.get(&format!("/api/board?since={}", r["stamp"].as_str().unwrap()), &token).status, 204);
+
+    // 選んだのは人として残り、どの端末からかも残る
+    assert_eq!(site.post("/api/pick", "", json!({"ticket": a})).status, 401);
+    assert_eq!(site.post("/api/pick", &token, json!({"ticket": a})).status, 200);
+    let moved = std::fs::read_to_string(l.core.data().join("tickets.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(moved.lines().last().unwrap()).unwrap();
+    assert!(last["moved"]["screen"] == true && last["moved"]["by"].is_null(), "{last}");
+    let kept = std::fs::read_to_string(l.core.data().join("phone.jsonl")).unwrap();
+    assert!(kept.contains(r#""t":"picked""#) && kept.contains(&a), "{kept}");
+
+    // 候補でないもの(もう選んだ・取りやめた・無い)は動かせない
+    ok(&l.cli(&["ticket", "cancel", &b]));
+    for id in [a.as_str(), b.as_str(), "tk-zzzzzz"] {
+        assert_eq!(site.post("/api/pick", &token, json!({"ticket": id})).status, 409, "{id}");
+    }
+    assert_eq!(site.get("/api/state", &token).json()["state"]["candidates"], 0);
+}
