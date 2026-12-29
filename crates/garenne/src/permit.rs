@@ -10,7 +10,6 @@ use crate::flow::{Consent, Flow, RunResult, StepRun};
 use crate::github::{Seen, one_line};
 use crate::review::Severity;
 use crate::scope::Level;
-use crate::verify::Outcome;
 use crate::workflow::{Builtin, Script, Step, StepKind};
 
 /// ふつうのマージかを決める事実。`pr` は、頼む直前に GitHub から読んだもの
@@ -123,13 +122,9 @@ fn odd(x: &Facts) -> Vec<String> {
                     _ => out.push(format!("{name}が、いまの commit で通っていない")),
                 }
             }
-            StepKind::Verify { .. } => match result {
-                Some(RunResult::Passed | RunResult::Skipped) => {}
-                // 落ちたものは無く、確かめられなかったものだけを、人が飛ばすと決めた
-                Some(RunResult::Waived) if before.is_some_and(only_unverified) => {}
-                _ => out.push(format!("{name}が、いまの commit で通っていない")),
-            },
-            StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. } => match result {
+            // 人が飛ばすと決めたもの(確かめ残しだけのときも)は、通ったことにしない
+            StepKind::Verify { .. }
+            | StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. } => match result {
                 Some(RunResult::Passed | RunResult::Skipped) => {}
                 _ => out.push(format!("{name}が、いまの commit で通っていない")),
             },
@@ -156,14 +151,6 @@ fn unfixed(r: &StepRun) -> Vec<String> {
     let rejected = |n: u32| v.judgements.iter().any(|j| j.finding == n && !j.accept);
     let open = v.numbered().filter(|(n, f)| f.severity == Severity::Important && !rejected(*n));
     open.map(|(_, f)| one_line(&f.summary)).collect()
-}
-
-/// 確かめた結果があり、落ちたものが1つも無い
-fn only_unverified(r: &StepRun) -> bool {
-    r.result == Some(RunResult::Void)
-        && r.verify
-            .as_ref()
-            .is_some_and(|v| !v.moved && !v.checks.is_empty() && v.checks.iter().all(|c| c.result != Outcome::Failed))
 }
 
 #[cfg(test)]
@@ -238,7 +225,7 @@ mod tests {
             (
                 "確かめ残しを人が飛ばした",
                 vec![run("verify", "h", "void", seen(&["passed", "unverified"])), waived()],
-                true,
+                false,
             ),
             ("落ちたまま人が進めた", vec![run("verify", "h", "failed", seen(&["failed"])), waived()], false),
             ("結果が無いまま人が進めた", vec![run("verify", "h", "void", json!({})), waived()], false),
@@ -315,6 +302,6 @@ mod tests {
                 }
             }
         }
-        assert!(all == 8 * 10 * 7 * 4 * 2 * 4 * 2 && plain == 2 * 3 * 3 * 2, "{all} {plain}");
+        assert!(all == 8 * 10 * 7 * 4 * 2 * 4 * 2 && plain == 2 * 3 * 2 * 2, "{all} {plain}");
     }
 }
