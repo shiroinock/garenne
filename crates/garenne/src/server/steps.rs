@@ -175,6 +175,7 @@ impl<'a> StepCtx<'a> {
             if run.queue.is_some() {
                 // 中から `queue run` を呼んでも、自分を待って止まらないように
                 cmd.env(crate::queue::HELD_ENV, &c.sock);
+                cmd.env(crate::queue::WEIGHT_ENV, crate::queue::Weight::Heavy.name());
             }
             let mark = crate::process::new_mark()?;
             let lock = || c.tasks.lock().unwrap_or_else(|e| e.into_inner());
