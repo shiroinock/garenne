@@ -181,8 +181,8 @@ function shot(image) {
     unread.delete(load)
     name.textContent = image.name
     try {
-      const b = await (await ask(`/api/image/${image.key}`, null, 60)).blob()
-      if (!dropped.has(img)) img.src = URL.createObjectURL(b)
+      const b = await inTurn(async () => (dropped.has(img) ? null : (await ask(`/api/image/${image.key}`, null, 60)).blob()))
+      if (b && !dropped.has(img)) img.src = URL.createObjectURL(b)
     } catch (e) {
       name.textContent = `${image.name}(開けない。押すと、もう一度読む)`
       // つながらなかっただけなら、つながったときに読み直す
@@ -200,6 +200,19 @@ function shot(image) {
   return button
 }
 
+/** 画像は2枚ずつ読む(ブラウザが同時に開けるつなぎを使い切って、一覧と答えを待たせないように) */
+let reading = 0
+const queue = []
+async function inTurn(f) {
+  if (reading >= 2) await new Promise((go) => queue.push(go))
+  else reading++
+  try { return await f() } finally {
+    // 次に譲る(譲る相手がいれば、数はそのまま)
+    if (queue.length) queue.shift()()
+    else reading--
+  }
+}
+
 /** つながらずに読めなかった画像の、読み直し方 */
 const unread = new Set()
 const dropped = new WeakSet()
@@ -214,7 +227,7 @@ $('viewer-image').addEventListener('click', () => $('viewer').classList.toggle('
 
 // ---- 質問
 
-function card(a) {
+function card(a, before) {
   const d = draft(a.id)
   const box = el('article', { className: 'ask' })
   const text = el('textarea', { rows: 1, value: d.text })
@@ -223,9 +236,10 @@ function card(a) {
   const note = el('textarea', { rows: 1, value: d.note })
   const noteName = el('span')
   const send = el('button', { type: 'button', className: 'send' })
-  const error = el('p', { className: 'error', role: 'alert', hidden: true })
+  const error = el('p', { className: 'error', role: 'alert', hidden: !before?.error, textContent: before?.error ?? '' })
   const inputs = a.choices.map((c) => el('input', { type: 'radio', name: `c-${a.id}`, checked: c.key === d.choice, value: c.key }))
-  const now = { sending: false, error: '' }
+  /** 送っている途中か・通らなかったわけ・届いたか分からないか */
+  const now = { sending: false, error: before?.error ?? '', lost: before?.lost ?? false }
 
   const picked = () => a.choices.find((c) => c.key === d.choice)
   const said = (c) => (c.key === OTHER ? d.note : d.text).trim()
@@ -271,6 +285,7 @@ function card(a) {
       setTimeout(refresh, 300)
     } catch (e) {
       now.sending = false
+      now.lost = !e.status
       now.error = e.status ? e.message : 'Mac につながらなかった。答えが届いたか分からないので、一覧が新しくなってから、もう一度答える'
       error.textContent = now.error
       error.hidden = false
@@ -312,7 +327,8 @@ function retire({ ask: a, now }, asks) {
   if (next && !now.error) return
   const box = el('article', { className: 'ask' },
     el('p', { className: 'source', textContent: a.source }), el('h3', { textContent: a.question }),
-    el('p', { className: 'error', textContent: now.error ? `答えは通らなかった:${now.error}` : 'もう聞いていないので、答えは送っていない' }),
+    el('p', { className: 'error', textContent: now.lost ? '答えたあとで、つながりが切れた。もう聞いていないので、届いて済んだ見込み'
+      : now.error ? `答えは通らなかった:${now.error}` : 'もう聞いていないので、答えは送っていない' }),
     wrote && !next ? el('p', { textContent: `書いていた文:${wrote}` }) : null)
   const close = el('button', { type: 'button', className: 'send', textContent: '閉じる' })
   close.addEventListener('click', () => { leftover.delete(a.id); box.remove() })
@@ -325,9 +341,10 @@ function place(parent, asks, title, first = []) {
     const json = JSON.stringify(a)
     const old = cards.get(a.id)
     if (answered.has(a.id)) return answered.get(a.id)
-    if (old?.json === json) return old.box
+    // 送っている途中のものは、中身が変わっても、答えが返るまで替えない
+    if (old?.json === json || old?.now.sending) return old.box
     if (old) drop(old.box)
-    const made = card(a)
+    const made = card(a, old?.now)
     cards.set(a.id, { json, ...made })
     return made.box
   })]

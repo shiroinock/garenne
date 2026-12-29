@@ -168,6 +168,13 @@ fn only_the_human_opens_the_door_on_the_mac() {
     kept.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write!(kept, "GET / HTTP/1.1\r\nhost: {}\r\n\r\n", site.at).unwrap();
     kept.read_to_end(&mut Vec::new()).unwrap();
+    // 黙ってつなぐだけの相手が並んでも、自分のスマホは開ける
+    let silent: Vec<_> = (0..40).map(|_| TcpStream::connect(&site.at).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(500));
+    t.is(node("iphone", 7));
+    assert_eq!(site.get("/", "").status, 200);
+    drop(silent);
+    std::thread::sleep(Duration::from_millis(500));
     // ほかの人の端末・共有された端末・タグの端末・tailnet の外も
     let mut shared = node("iphone", 7);
     shared["Node"]["Sharer"] = 9.into();

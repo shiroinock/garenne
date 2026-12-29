@@ -22,12 +22,17 @@ final class PhoneState: ObservableObject {
     @Published private(set) var unread: String?
     @Published private(set) var busy = false
 
+    /// 窓を出しているか
+    private var open = false
+
     /// 窓を出しているあいだ、様子を読み続ける(登録が済んだことや、待ち受けられないことが分かるように)
     func watch() async {
+        open = true
         while !Task.isCancelled {
             if !busy { unread = await send(.phone) }
             try? await Task.sleep(for: .seconds(1))
         }
+        open = false
         error = nil
         hidePairing()
     }
@@ -58,7 +63,11 @@ final class PhoneState: ObservableObject {
             guard let got = try await ask(op, 10).phone else { return "本体が古い。アプリを立ち上げ直す" }
             // 登録が済むか、期限が切れるか、切ったら、番号をしまう
             let joined = view.map { old in got.devices.contains { d in !old.devices.contains { $0.id == d.id } } } ?? false
-            if let p = got.pairing { pairing = p } else if joined || !got.on || expired { pairing = nil }
+            if let p = got.pairing {
+                pairing = p
+                // 番号が届く前に窓を閉じていたら、見えないまま残さない
+                if !open { hidePairing() }
+            } else if joined || !got.on || expired { pairing = nil }
             if view != got { view = got }
             return nil
         } catch {

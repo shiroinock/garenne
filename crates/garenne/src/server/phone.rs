@@ -27,6 +27,9 @@ const PORT_ENV: &str = "GARENNE_PHONE_PORT";
 const MARK: &str = "x-garenne";
 
 const MAX_CONNS: usize = 32;
+/// 断った相手とのつなぎの数(超えたら、わけも返さずに切る。登録した端末の場所をふさがせないように)
+static REFUSED: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+const REFUSE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_BODY: usize = 16 << 10;
 /// 頼みのヘッダーと本文が届くのを待つ間(次の頼みを待つ間も)
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
@@ -201,7 +204,10 @@ async fn listen(core: &Arc<Core>) -> Result<std::convert::Infallible> {
 
 async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, host: String) {
     let who = admit(peer).await;
+    let mut _slot = None;
     if let Err(why) = &who {
+        let Ok(slot) = REFUSED.try_acquire() else { return };
+        _slot = Some(slot);
         eprintln!("garenne: スマホの口で断った({}): {why}", peer.ip());
     }
     let admitted = who.clone();
@@ -218,7 +224,9 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
     let mut http = hyper::server::conn::http1::Builder::new();
     // 断った相手とのつなぎは、答えたら閉じる(場所をふさがせない。確かめられなかっただけなら、次のつなぎで確かめ直す)
     http.keep_alive(who.is_ok());
-    http.timer(TokioTimer::new()).header_read_timeout(READ_TIMEOUT).max_buf_size(16 << 10);
+    http.timer(TokioTimer::new())
+        .header_read_timeout(if who.is_ok() { READ_TIMEOUT } else { REFUSE_TIMEOUT })
+        .max_buf_size(16 << 10);
     // 相手が切ったなどの失敗は、書かない
     let _ = http.serve_connection(TokioIo::new(stream), service).await;
 }
