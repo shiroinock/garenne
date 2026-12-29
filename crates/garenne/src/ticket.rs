@@ -18,9 +18,6 @@ const PREFIX: &str = "tk-";
 /// 説明の上限(バイト)。渡すときに、知らせやリードの最初のプロンプトに入れるので、知らせの上限より小さくする
 pub const MAX_BODY: usize = 64 * 1024;
 
-/// 同時に動かすリードの数の、既定の上限
-const MAX_LEADS: u32 = 3;
-
 #[derive(
     Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, JsonSchema,
 )]
@@ -159,6 +156,8 @@ pub enum Cause {
     Unblocked,
     /// リードがチケットを済ませて手が空いたか、タスクが片付いて枠が空いた
     Freed,
+    /// 渡せるチケットがあるのに始める余裕が無かったあと、余裕ができた
+    Room,
 }
 
 impl Cause {
@@ -169,6 +168,7 @@ impl Cause {
             Cause::Edited => "チケットが直された",
             Cause::Unblocked => "先に済ませるものが済んだ",
             Cause::Freed => "リードの手か、枠が空いた",
+            Cause::Room => "新しいリードを始める余裕ができた",
         }
     }
 }
@@ -257,14 +257,44 @@ pub enum TicketAct {
 }
 
 /// 渡す先を決める材料
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Leads {
-    /// 同時に動かすリードの上限と、いま動いている数
+    /// 作業中のリードの上限と、いま動いている数(待っているだけのものも入る)
     pub max: u32,
     pub running: u32,
     pub tasks: Vec<LeadView>,
     /// いま渡せるチケット(優先度の高いもの、古いものから)
     pub ready: Vec<Ticket>,
+    /// 新しいリードを始めてよいか(始めるのが claude のとき)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<crate::room::Look>,
+    /// 渡せるチケットの題か説明に、同じリポジトリのリードが変えているファイルが出てくるもの
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<Overlap>,
+}
+
+/// 渡せるチケットと、開いているタスクの重なり
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Overlap {
+    pub ticket: String,
+    pub task: String,
+    pub files: Vec<String>,
+}
+
+/// `text` に、`path` か、そのファイルの名前が出てくるか。名前だけでは分からないもの(README.md・mod.rs など、よくあるもの)は、
+/// パスの全部で見る
+pub fn mentions(text: &str, path: &str) -> bool {
+    const COMMON: [&str; 6] = ["README.md", "AGENTS.md", "CLAUDE.md", "mod.rs", "lib.rs", "main.rs"];
+    let part = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    // 英数字でない名前は、前後の文と切り分けられないので、そのまま探す
+    if !name.is_ascii() {
+        return text.contains(name);
+    }
+    let by_name = name.contains('.') && !COMMON.contains(&name);
+    text.split(|c: char| !part(c))
+        .map(|w| w.trim_end_matches('.'))
+        .any(|w| w == path || (by_name && (w == name || w.contains('/') && path.ends_with(&format!("/{w}")))))
 }
 
 /// 開いているタスクと、そのリードの様子
@@ -311,19 +341,6 @@ pub struct ChangedFile {
 pub struct OpenPr {
     pub title: String,
     pub url: String,
-}
-
-/// 同時に動かすリードの上限(`$XDG_CONFIG_HOME/garenne/tickets.toml` の `max_leads`)
-pub fn max_leads() -> Result<u32> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Settings {
-        max_leads: Option<u32>,
-    }
-    let Some(p) = crate::config_dir().map(|d| d.join("tickets.toml")) else { return Ok(MAX_LEADS) };
-    let what = || format!("{} が読めない", p.display());
-    let Some(text) = crate::read_setting(&p).with_context(what)? else { return Ok(MAX_LEADS) };
-    Ok(toml::from_str::<Settings>(&text).with_context(what)?.max_leads.unwrap_or(MAX_LEADS))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -566,6 +583,20 @@ mod tests {
 
     fn to(state: State, assignee: Option<Assignee>) -> Move {
         Move { to: state, by: None, screen: false, why: None, said: None, assignee, at_ms: 0 }
+    }
+
+    #[test]
+    fn a_file_is_mentioned_by_its_path_or_name() {
+        let path = "crates/garenne/src/server/room.rs";
+        for text in ["room.rs を直す", "(server/room.rs)を", "crates/garenne/src/server/room.rs.", "見る:room.rs、ほか"]
+        {
+            assert!(mentions(text, path), "{text}");
+        }
+        for text in ["bathroom.rs", "room", "other/room.rs", ""] {
+            assert!(!mentions(text, path), "{text}");
+        }
+        assert!(!mentions("README.md に書く", "docs/README.md") && mentions("README.md に書く", "README.md"));
+        assert!(mentions("docs/設定.md を直す", "docs/設定.md"));
     }
 
     #[test]

@@ -20,6 +20,17 @@ pub(super) struct Wake {
 }
 
 impl Wake {
+    /// 渡せるチケットがあるのに始める余裕が無かったあと、余裕ができた
+    pub(super) fn room(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.iter().any(|(c, _)| *c == Cause::Room) {
+            return;
+        }
+        pending.push((Cause::Room, false));
+        drop(pending);
+        self.bell.notify_one();
+    }
+
     /// 渡せるチケットが、`before` から増えたか、`freed`(チケットを持つリードの手が空いた)なら、起こすきっかけにする
     pub(super) fn note(&self, before: &[String], after: &[String], cause: Cause, now: bool, freed: bool) {
         let mut new = Vec::new();
@@ -67,7 +78,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
     if n == 0 {
         return None;
     }
-    let freed = pending.iter().any(|(c, _)| *c == Cause::Freed);
+    let freed = pending.iter().any(|(c, _)| matches!(c, Cause::Freed | Cause::Room));
     // 渡せるものと、まだ知らせていないものがあるか、前に起こした時刻
     let look = with_tickets(core, |t| {
         let ready: Vec<Ticket> = t.ready().into_iter().cloned().collect();
@@ -83,7 +94,8 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         // 前の知らせをまだ渡せていなければ、足さない(窓口は、読んだときの様子を見て決めるので)
         let (c, d) = (core.clone(), desk.clone());
         if tokio::task::spawn_blocking(move || c.lock().wake_waiting(&d, |body| body != REPORTED)).await?? {
-            return Ok(None);
+            // 余裕ができたことは、前の知らせの「始めない」と食い違うので、渡ってから知らせる
+            return Ok(pending.iter().any(|(c, _)| *c == Cause::Room).then_some(Duration::ZERO));
         }
         let since = crate::store::now_ms().saturating_sub(last);
         if since < gap && !pending.iter().any(|(_, now)| *now) {
@@ -92,9 +104,46 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         let mut causes: Vec<Cause> = pending.iter().map(|(c, _)| *c).collect();
         causes.sort();
         causes.dedup();
-        let body = text(&ready, &causes);
+        // 渡せるチケットを始めるエージェントと、前に断ったエージェントを見る
+        let mut agents = core.room_short.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let only_room = pending.iter().all(|(c, _)| *c == Cause::Room);
+        // 待つあいだに、窓口が自分で余裕があるのを見た
+        if only_room && agents.is_empty() {
+            return Ok(None);
+        }
+        agents.extend(ready.iter().map(|t| t.spare.unwrap_or(crate::session::Agent::Claude)));
+        agents.sort_by_key(|a| a.name());
+        agents.dedup();
+        let (mut can, mut cannot, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+        for a in agents {
+            let look = look_room(core, a).await;
+            seen.push((a, look.as_ref().is_ok_and(|l| l.open())));
+            match look {
+                Ok(l) if l.open() => can.push((a.name(), l.text())),
+                Ok(l) => {
+                    cannot.push(format!("いまは、新しいリードを始めない:{}。余裕ができたら、また知らせる。", l.why()))
+                }
+                Err(e) => cannot.push(format!("新しいリードを始めてよいかは分からない:{e:#}。")),
+            }
+        }
+        // 間を空けるうちに、また余裕が無くなった。次に余裕ができるのを待つ
+        if can.is_empty() && only_room {
+            return Ok(None);
+        }
+        let room = match can.first() {
+            Some((_, text)) => {
+                let names: Vec<_> = can.iter().map(|(a, _)| *a).collect();
+                format!("いまは、{} で新しいリードを始める余裕がある({text})。", names.join("と "))
+            }
+            None => {
+                causes.retain(|c| *c != Cause::Room);
+                cannot.swap_remove(0)
+            }
+        };
+        let body = text(&ready, &causes, &room);
         let (c, d) = (core.clone(), desk.clone());
         let status = tokio::task::spawn_blocking(move || c.lock().wake(&d, crate::TASK_SENDER, body)).await??;
+        seen.into_iter().for_each(|(a, ok)| told_room(core, a, ok));
         let _ = core.changed.send(status);
         core.touch();
         with_tickets(core, move |t| t.woke(&desk, causes, &ready)).await?;
@@ -150,12 +199,12 @@ async fn tell_reported(core: &Arc<Core>, told: &mut (String, u64)) -> Result<()>
 /// 知らせに並べるチケットの数
 const MAX_IDS: usize = 20;
 
-fn text(ready: &[Ticket], causes: &[Cause]) -> String {
+fn text(ready: &[Ticket], causes: &[Cause], room: &str) -> String {
     let ids: Vec<&str> = ready.iter().take(MAX_IDS).map(|t| t.id.as_str()).collect();
     let more = if ready.len() > MAX_IDS { " ほか" } else { "" };
     let causes: Vec<&str> = causes.iter().map(|c| c.label()).collect();
     format!(
-        "渡せるチケットが {} 件ある({}{more})。きっかけ:{}。\n`garenne ticket leads` で材料を見て、続けて頼む(give)か、新しい\
+        "渡せるチケットが {} 件ある({}{more})。きっかけ:{}。\n{room}\n`garenne ticket leads` で材料を見て、続けて頼む(give)か、新しい\
          リードを立てる(start)か、順番を待つかを決める。どれも未着手のもので、聞かずに渡してよい。",
         ready.len(),
         ids.join("・"),

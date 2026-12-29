@@ -28,6 +28,7 @@ mod questions;
 mod queue;
 mod requests;
 mod roles;
+mod room;
 mod routines;
 mod screen_conn;
 mod sessions;
@@ -53,6 +54,7 @@ use pty::*;
 use questions::*;
 use queue::*;
 use roles::*;
+use room::*;
 use routines::*;
 use screen_conn::*;
 use sessions::*;
@@ -111,6 +113,8 @@ struct Core {
     subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
     wake: Wake,
+    /// 始める余裕が無いと、断ったか知らせたエージェント(どれかに余裕ができたら、窓口を起こす)
+    room_short: Mutex<Vec<crate::session::Agent>>,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
     slots: tokio::sync::Mutex<()>,
     /// PR の状態の聞き直しを1つずつにする鍵(先に聞いた古い様子が、あとに聞いた新しい様子を上書きしないように)
@@ -267,6 +271,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         usage: Mutex::new(usage),
         subagents: Mutex::new(subagents),
         wake: Default::default(),
+        room_short: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
         telling: tokio::sync::Mutex::new(()),
@@ -308,6 +313,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(watch_routines(core.clone()));
     if let Some(every) = usage_poll_interval() {
         tokio::spawn(watch_usage(core.clone(), every));
+    }
+    if let Some(every) = room_poll_interval() {
+        tokio::spawn(watch_room(core.clone(), every));
     }
     watch_running(&core);
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける

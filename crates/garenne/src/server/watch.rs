@@ -379,6 +379,21 @@ pub(super) async fn task_busy(core: &Arc<Core>, t: &crate::task::TaskRec) -> boo
 /// 待っていると分からなければ(状態が届いていない、持ち手に聞けない、記録が読めない)も、動いているとみなす(作業中のリードを止めないように)。状態は、本体の写しでなく
 /// 持ち手に直に聞く(写しは、エージェントの状態の変わり目に遅れることがあるので)
 pub(super) async fn session_busy(core: &Arc<Core>, id: &str) -> bool {
+    session_not_in(core, id, &["idle"]).await
+}
+
+/// タスクのセッションのどれかが作業しているか。`task_busy` と違い、人の許しや答えを待って止まっているもの(blocked)も、
+/// 待っているとみなす
+pub(super) async fn task_working(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
+    for id in &t.sessions {
+        if session_not_in(core, id, &["idle", "blocked"]).await {
+            return true;
+        }
+    }
+    false
+}
+
+async fn session_not_in(core: &Arc<Core>, id: &str, waiting: &[&str]) -> bool {
     let l = id.to_string();
     let r = match with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await {
         Ok(Some(r)) => r,
@@ -402,9 +417,11 @@ pub(super) async fn session_busy(core: &Arc<Core>, id: &str) -> bool {
     }
     match ask_pty(&r.pty_sock).await {
         None => true,
-        Some(list) => {
-            list.into_iter().find(|i| i.id == r.pty).and_then(|i| i.status).is_none_or(|st| st.state != "idle")
-        }
+        Some(list) => list
+            .into_iter()
+            .find(|i| i.id == r.pty)
+            .and_then(|i| i.status)
+            .is_none_or(|st| !waiting.contains(&st.state.as_str())),
     }
 }
 

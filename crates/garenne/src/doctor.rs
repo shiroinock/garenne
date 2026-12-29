@@ -110,11 +110,12 @@ fn check_period(raw: &[u8]) -> Result<(), String> {
 }
 
 /// 置き場の頭にある記録
-const FILES: [(&str, Check); 9] = [
+const FILES: [(&str, Check); 10] = [
     ("sessions.jsonl", crate::session::check_line),
     ("questions.jsonl", crate::question::check_line),
     ("tickets.jsonl", crate::ticket::check_line),
     ("routines.jsonl", crate::routine::check_line),
+    ("starts.jsonl", crate::room::check_line),
     ("queue.jsonl", crate::queue::check_line),
     ("subagents.jsonl", crate::subagents::check_line),
     ("usage.jsonl", crate::usage::check_line),

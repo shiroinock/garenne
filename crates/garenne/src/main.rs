@@ -411,6 +411,9 @@ enum TaskCmd {
         /// リポジトリの中のフォルダ(既定は今のフォルダ)
         #[arg(long)]
         cwd: Option<std::path::PathBuf>,
+        /// 人に言われたこと。リードと窓口から頼むとき、この Mac に余裕が無ければ断るので、それでも始めてよいと言われたら添える
+        #[arg(long, value_name = "言われたこと")]
+        human: Option<String>,
         /// 立てたら、リードにそのままつなぐ
         #[arg(long)]
         attach: bool,
@@ -1613,7 +1616,7 @@ fn print_status(st: &Status) -> Result<()> {
 
 async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
     match cmd {
-        TaskCmd::New { title, body, base, name, agent, model, effort, cwd, attach } => {
+        TaskCmd::New { title, body, base, name, agent, model, effort, cwd, human, attach } => {
             let cwd = match cwd {
                 Some(c) => std::path::absolute(c)?,
                 None => std::env::current_dir()?,
@@ -1622,7 +1625,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             let env =
                 std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
             let (cols, rows) = garenne_pty::client::terminal_size();
-            let op = Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows };
+            let op = Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows, said: human };
             let (res, _) = client::request(sock, op).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
             let lead = res.session.context("本体がリードの ID を返さなかった")?;
