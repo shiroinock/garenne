@@ -16,7 +16,7 @@ final class SwitcherState: ObservableObject {
     func toggle() { isOpen ? close() : open() }
 
     /// 窓に重ねた画面(切り替えの画面・ワークスペースの一覧・看板)がキーを受けているか。そのあいだ、ペインは受け手を取らない
-    static var takesKeys: Bool { shared.isOpen || OverviewState.shared.isOpen || KanbanState.shared.isOpen }
+    static var takesKeys: Bool { shared.isOpen || OverviewState.shared.isOpen || KanbanState.shared.isOpen || AnswerState.shared.isOpen }
 
     /// ペインからキーの受け手を外す(重ねた画面を開くとき)
     static func releaseKeys() {
@@ -42,7 +42,7 @@ final class SwitcherState: ObservableObject {
         if let w = NSApp.keyWindow, AppDelegate.isPhone(w.sheetParent ?? w) {
             // 確かめる札が出ているあいだは、何も閉じない(札は Esc で閉じる)
             if w.sheetParent == nil { w.performClose(nil) }
-        } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
+        } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
         else { command(f) }
     }
 
@@ -51,6 +51,7 @@ final class SwitcherState: ObservableObject {
     static func command(_ f: () -> Void) {
         shared.close()
         KanbanState.shared.close()
+        AnswerState.shared.close()
         OverviewState.shared.leave(f)
     }
 

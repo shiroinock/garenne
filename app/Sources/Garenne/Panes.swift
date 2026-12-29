@@ -174,6 +174,17 @@ final class Workspace: ObservableObject {
         return visibleSessions.contains(s.id)
     }
 
+    /// そのセッションのターミナルが出ているペイン(どのワークスペースのものでも)
+    func pane(showing s: SessionView) -> Pane? {
+        allPanes.first { hit in
+            switch hit.pane.content {
+            case .session(let id): id == s.id && SessionsModel.shared.attached.contains(id)
+            case .shell(let k): s.isPane && Launch.shellPty(k) == s.pty
+            case .viewer: false
+            }
+        }?.pane
+    }
+
     /// どれかのワークスペースのペインに開いているセッション(知らせを読む先)
     var openSessions: Set<String> {
         Set(allPanes.compactMap { if case .session(let id) = $0.pane.content { id } else { nil } })
@@ -680,9 +691,14 @@ final class TerminalStore {
     /// ターミナルが古い器ごと窓から外れて、描かれなくなる)
     func place(_ pane: UUID) {
         guard let v = views[pane] else { return }
-        if let sup = v.superview as? TerminalContainer, sup.window != nil { return }
-        guard let c = containers[pane]?.allObjects.last(where: { $0.window != nil }) else { return }
-        c.adopt(v)
+        let all = containers[pane]?.allObjects.filter { $0.window != nil } ?? [], now = v.superview as? TerminalContainer
+        // 重ねた画面が借りているあいだは、そちらに載せる(閉じて器が窓から外れたら、元のペインに戻る)
+        if let front = all.last(where: \.front) {
+            if now !== front { front.adopt(v) }
+            return
+        }
+        if now?.window != nil { return }
+        all.last?.adopt(v)
     }
 }
 
@@ -842,8 +858,14 @@ struct TerminalHost: NSViewRepresentable {
     let pane: Pane
     let wantsFocus: Bool
     let focusMoves: Int
+    /// 重ねた画面(答えるモード)が借りて出しているか
+    var front = false
 
-    func makeNSView(context: Context) -> TerminalContainer { TerminalContainer() }
+    func makeNSView(context: Context) -> TerminalContainer {
+        let c = TerminalContainer()
+        c.front = front
+        return c
+    }
 
     func updateNSView(_ c: TerminalContainer, context: Context) {
         // 載せ替え(show → adopt)の中でも受け手を取るかを確かめるので、手前かどうかを先に入れる
@@ -888,6 +910,8 @@ final class TerminalContainer: NSView {
 
     var wantsFocus = false
     var focusMoves = 0
+    /// 重ねた画面の器(同じペインの器の中で、先に載せる)
+    var front = false
 
     private var pane: UUID?
 
@@ -920,8 +944,20 @@ final class TerminalContainer: NSView {
         focusIfAsked()
     }
 
+    /// 重ねた画面の中で、人がターミナルに移ったあとなら、キーの受け手を取る
+    private func focusInFront() {
+        let state = AnswerState.shared
+        guard state.isOpen, state.moved != focusMoves, window != nil, terminal?.superview === self else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, state.isOpen, state.moved != state.moves, let window, let terminal, terminal.superview === self else { return }
+            state.moved = state.moves
+            window.makeFirstResponder(terminal)
+        }
+    }
+
     /// 手前のペインで、人の操作で手前が変わったあとなら、キーの受け手を取る
     func focusIfAsked(afterAdopt: Bool = false) {
+        if front { return focusInFront() }
         let store = TerminalStore.shared
         // 切り替えの画面が開いているあいだは取らない(あとからつながったターミナルが、検索欄からキーを奪わないように。
         // 閉じるときに手前のペインへ受け手を戻す)
@@ -1030,6 +1066,10 @@ enum SelfTest {
         }
         if mode == "kanban" {
             Task { await kanban() }
+            return
+        }
+        if mode == "answer" {
+            Task { await answer() }
             return
         }
         if mode == "board" {

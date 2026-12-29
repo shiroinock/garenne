@@ -28,8 +28,6 @@ final class Notifier: NSObject, ObservableObject {
         func same(_ o: Item) -> Bool { key == o.key && mark == o.mark }
     }
 
-    /// 通知を押して開いた質問(一覧がそこまで送り、少しのあいだ枠を付ける)
-    @Published private(set) var target: String?
 
     /// 今、人を待っているもの
     private var items: [String: Item] = [:]
@@ -239,11 +237,8 @@ final class Notifier: NSObject, ObservableObject {
             model.show(s)
             return
         }
-        // もう片付いていれば、残っているものの一覧だけを見せる
-        SidebarState.shared.open(.waiting)
-        guard let id = items[k]?.ask else { return }
-        target = id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in MainActor.assumeIsolated { if self?.target == id { self?.target = nil } } }
+        // もう片付いていれば、残っているものだけを見せる
+        AnswerState.shared.open(items[k]?.ask)
     }
 }
 
@@ -256,15 +251,6 @@ extension Notifier: UNUserNotificationCenterDelegate {
 
     /// 出すまでのあいだに garenne が手前に来たら、出さない
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [] }
-}
-
-/// 通知を押して開いた質問に、少しのあいだ付ける枠
-struct TargetMark: ViewModifier {
-    let on: Bool
-    func body(content: Content) -> some View {
-        content.overlay { if on { RoundedRectangle(cornerRadius: 12).strokeBorder(.tint, lineWidth: 2) } }
-            .animation(.easeOut(duration: 0.2), value: on)
-    }
 }
 
 #if DEBUG
@@ -294,12 +280,11 @@ extension Notifier {
             // いちばん下の質問を押したことにする
             guard let last = SessionsModel.shared.asks.last(where: \.onlyHuman) else { return SelfTest.log("SELFTEST BAD no-ask\nSELFTEST done") }
             press("ask:\(last.id)")
-            if target != last.id { SelfTest.log("SELFTEST BAD target") }
+            if AnswerState.shared.picked != last.id { SelfTest.log("SELFTEST BAD target") }
             step(1) {
-                if !(SidebarState.shared.isOpen && SidebarState.shared.tab == .waiting) { SelfTest.log("SELFTEST BAD closed") }
+                if !AnswerState.shared.isOpen { SelfTest.log("SELFTEST BAD closed") }
                 shot("1-pressed")
                 step(2.5) { [self] in
-                    if target != nil { SelfTest.log("SELFTEST BAD mark-stays") }
                     guard let s = items.values.first(where: { $0.session != nil }) else { return SelfTest.log("SELFTEST done") }
                     press(s.key)
                     step(1) {

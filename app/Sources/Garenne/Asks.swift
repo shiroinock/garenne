@@ -58,13 +58,13 @@ struct WaitingBadge: View {
         let others = model.asks.filter { !$0.onlyHuman }
         // 出しているあいだは、最後の1件に答えても残す(同じところを押して閉じられるように)
         if n > 0 || !others.isEmpty || (state.isOpen && state.tab == .waiting) {
-            Button { state.toggle(.waiting) } label: {
+            Button { AnswerState.shared.toggle() } label: {
                 Label(n > 0 || others.isEmpty ? "\(n) 件が人を待っている" : "リードが対応中 \(others.count) 件",
                       systemImage: n > 0 ? "hand.raised.fill" : "ellipsis.bubble")
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(n > 0 ? .orange : .secondary)
             }
-            .help("待っているものの一覧を、サイドバーに出す")
+            .help("待っているものに、まとめて答える(⌘⇧A)")
         }
     }
 }
@@ -73,7 +73,6 @@ struct WaitingBadge: View {
 struct WaitingList: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var ws = Workspace.shared
-    @ObservedObject private var notifier = Notifier.shared
 
     /// 人を待っている件数
     @MainActor static func count(_ model: SessionsModel) -> Int { model.asks.count(where: \.onlyHuman) + sessions(model).count }
@@ -83,14 +82,7 @@ struct WaitingList: View {
 
     var body: some View {
         let mine = model.asks.filter(\.onlyHuman), others = model.asks.filter { !$0.onlyHuman }, sessions = Self.sessions(model)
-        ScrollViewReader { proxy in
-            list(mine, others, sessions)
-                // 通知を押して開いた質問まで送る(並びが決まってから)
-                .onChange(of: notifier.target, initial: true) { _, id in
-                    guard let id else { return }
-                    DispatchQueue.main.async { proxy.scrollTo(id, anchor: .top) }
-                }
-        }
+        list(mine, others, sessions)
     }
 
     private func list(_ mine: [Ask], _ others: [Ask], _ sessions: [SessionView]) -> some View {
@@ -101,7 +93,7 @@ struct WaitingList: View {
                 }
                 if !mine.isEmpty {
                     header("あなたの答えを待っている")
-                    ForEach(mine) { AskCard(model: model, ask: $0).modifier(TargetMark(on: notifier.target == $0.id)).id($0.id) }
+                    ForEach(mine) { AskCard(model: model, ask: $0) }
                 }
                 if !sessions.isEmpty {
                     header("セッションが待っている(押すとペインを出す)")
