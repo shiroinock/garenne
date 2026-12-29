@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import GhosttyKit
 import SwiftUI
 
 extension SelfTest {
@@ -138,13 +139,53 @@ extension SelfTest {
         key("[", 33, .command)
         await rest(0.3)
         check("back-list", st.column == .list)
+        // ターミナルに移ってすぐ戻ったら、あとからターミナルにキーを取られない
+        key("]", 30, .command)
+        key("[", 33, .command)
+        key("[", 33, .command)
+        await rest(0.8)
+        check("no-late-terminal", st.column == .list && responder() == "KeyView")
+        // 承認を待っているものの上で space を押し続けても、ターミナルに移ったあとの続きは、ターミナルに届かない
+        if let i = model.sessions.firstIndex(where: { $0.id == st.partner?.id }), let w = window() {
+            let before = model.sessions[i].activity, id = model.sessions[i].id
+            func find(_ v: NSView) -> AnswerKeys.KeyView? { v as? AnswerKeys.KeyView ?? v.subviews.lazy.compactMap(find).first }
+            let keys = w.contentView.flatMap(find)
+            func post(_ type: NSEvent.EventType, _ c: String, _ code: UInt16, again: Bool = false) {
+                NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                 characters: c, charactersIgnoringModifiers: c, isARepeat: again, keyCode: code)
+                    // 裏の窓には、アプリの列を通したキーが届かない。見張りに聞いてから、窓に直に送る
+                    .map { if keys?.takes($0) != true { w.sendEvent($0) } }
+            }
+            func text() -> String {
+                guard let v = window()?.firstResponder as? TerminalNSView, let s = v.surface else { return "" }
+                _ = ghostty_surface_binding_action(s, "select_all", 10)
+                return v.selectedText ?? ""
+            }
+            model.sessions[i].activity = AgentStatus(state: "blocked")
+            st.pick(id)
+            await rest(0.3)
+            post(.keyDown, " ", 49)
+            for _ in 0..<5 { await rest(0.1); post(.keyDown, "w", 49, again: true) }
+            await rest(0.3)
+            let went = st.typing, held = text()
+            post(.keyUp, " ", 49)
+            post(.keyDown, "v", 9); post(.keyUp, "v", 9)
+            await rest(0.4)
+            let after = text()
+            check("held keys=\(keys != nil) went=\(went) kept=\(!held.contains("w")) typed=\(after.contains("v"))", went && !held.contains("w") && after.contains("v"))
+            model.sessions[i].activity = before
+            st.pick(asks[0].id)
+            await rest(0.4)
+            st.toList()
+            await rest(0.3)
+        } else { check("no-partner", false) }
         // 一覧より左は無い。狭くして一覧が隠れたら、質問に移る
         key("[", 33, .command)
         await rest(0.3)
         check("back-end", st.column == .list)
         size(700, 700)
         await rest(0.6)
-        check("hidden-list", st.column == .question && !st.listShown)
+        check("hidden-list", st.column == .question && !st.listShown && !st.talking)
         // 一覧が無いあいだは、← と → で前後の質問へ
         key("", 124)
         await rest(0.5)
@@ -234,8 +275,13 @@ extension SelfTest {
         shot("6-narrow")
         if st.picked == nil, let id = st.later.first?.id { st.pick(id) }
         key("]", 30, .command)
-        await rest(1)
-        check("narrow-talk", st.talking && st.typing && front() != nil)
+        // このモードだけのターミナルを新しく立てる。混んでいると間があるので、立つまで待ち、かかった時間を書く
+        var stood = 0.0
+        while !st.typing, stood < 6 {
+            await rest(0.1)
+            stood += 0.1
+        }
+        check("narrow-talk \(String(format: "%.1f", stood))s", st.talking && st.typing && front() != nil)
         shot("7-narrow-talk")
         key("w", 13, .command)
         await rest(0.6)
