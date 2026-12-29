@@ -1633,6 +1633,10 @@ fn a_waiting_lead_takes_one_more_ticket() {
     refused(l.cli(&["ticket", "take", &first, "--why", "x"]), "リードだけ");
     let idea = ok(&l.cli_at(&slot, Some(&lead), &["ticket", "add", "候補", "--cwd", &repo], &[])).trim().to_string();
     refused(take(&idea), "未着手のチケットだけ");
+    // 窓口が書いたものも、人の言葉が無ければ候補なので断る
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let from_desk = ok(&l.cli_as(Some(&desk), &["ticket", "add", "窓口の案", "--cwd", &repo])).trim().to_string();
+    refused(take(&from_desk), "未着手のチケットだけ");
     // リードは増えないので、上限には自分を数えない。ほかの余裕が無ければ、新しいリードと同じように断る
     std::fs::write(l.core.dir.join("config/garenne/tickets.toml"), "max_leads = 1\n[room]\ngap_minutes = 0\n").unwrap();
     let mac = l.core.dir.join("mac.json");

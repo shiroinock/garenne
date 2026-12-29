@@ -428,8 +428,12 @@ async fn change(
             };
             let (w, k) = (who.clone(), old.clone());
             with_tasks(core, move |t| access::take_ticket(&w, &k, t)).await?;
-            if old.state != State::Todo {
-                bail!("自分で始められるのは、未着手のチケットだけ(チケット {id} は{})", old.state.label());
+            // 未着手は人が着手してよいと言ったものだけだが、前の版から移し損ねたものを始めないように、記録も見る
+            if old.state != State::Todo || !old.allowed() {
+                bail!(
+                    "自分で始められるのは、人が着手してよいと言った未着手のチケットだけ(チケット {id} は{})",
+                    if old.state == State::Todo { "、人の言葉が記録に無い" } else { old.state.label() }
+                );
             }
             if !waiting.is_empty() {
                 bail!("チケット {id} の前に済ませるものが残っている: {}", waiting.join("・"));

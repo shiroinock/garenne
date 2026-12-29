@@ -529,6 +529,7 @@ mod tests {
             after: Vec::new(),
             by: None,
             screen: false,
+            said: None,
             routine: None,
             spare: None,
             state: State::Todo,
