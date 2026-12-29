@@ -84,9 +84,22 @@ pub enum TaskAct {
         /// 上に積んだ、下の PR の番号
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<u32>,
+        /// 一緒に片付ける、ほかのチケット
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<String>,
+        /// このあとも、チケットの PR が続くか(チケットの付くものには要る)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<bool>,
     },
     /// 出す予定の PR `n` に、作った GitHub の PR(番号か URL)を結び付ける
-    Link { n: u32, pr: String },
+    Link {
+        n: u32,
+        pr: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<bool>,
+    },
+    /// PR `n` のあとも、チケットの PR が続くかを言い直す
+    Mark { n: u32, more: bool },
     /// PR `n` を積んだ先を、下の PR `on` にする(無ければ、積んだことを外す)
     Stack {
         n: u32,

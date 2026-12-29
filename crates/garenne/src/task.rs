@@ -233,11 +233,25 @@ pub struct PlannedPr {
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// 一緒に片付けるチケット(1本の PR が、何枚かを片付けるとき)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
+    /// このあとも、チケットの PR が続くか。続かない(最後)なら、マージされたら本体がチケットを済みにする(前の版の記録には無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<bool>,
     /// PR を出した時刻と、マージした・閉じた・取りやめた時刻(記録の行から分かるので、書かない)
     #[serde(skip)]
     pub opened_ms: Option<u64>,
     #[serde(skip)]
     pub settled_ms: Option<u64>,
+}
+
+/// PR が、どのチケットのもので、最後か
+#[derive(Debug, Clone, Default)]
+pub struct For {
+    pub ticket: Option<String>,
+    pub also: Vec<String>,
+    pub more: Option<bool>,
 }
 
 /// PR を `on` の上に積んでよいか
@@ -316,6 +330,15 @@ enum Event {
         on: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        also: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<bool>,
+    },
+    /// このあともチケットの PR が続くかを、言い直した
+    PrMarked {
+        n: u32,
+        more: bool,
     },
     /// PR を積んだ先を変えた(無ければ外した)
     PrStacked {
@@ -633,13 +656,27 @@ impl Tasks {
 
     /// 出す予定の PR を足す
     pub fn plan(&mut self, id: &str, title: &str, ticket: Option<String>, on: Option<u32>) -> Result<TaskRec> {
+        self.plan_for(id, title, on, For { ticket, ..Default::default() })
+    }
+
+    /// 出す予定の PR を、どのチケットのものかと、最後かを添えて足す
+    pub fn plan_for(&mut self, id: &str, title: &str, on: Option<u32>, of: For) -> Result<TaskRec> {
         let t = self.open(id)?;
         if t.done {
             bail!("タスク {id} は PR を出さずに完了と決めてある");
         }
         check_lower(t, on)?;
         let n = t.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
-        self.record(id, Event::PrPlanned { n, title: title.to_string(), replaces: None, on, ticket })
+        let For { ticket, also, more } = of;
+        self.record(id, Event::PrPlanned { n, title: title.to_string(), replaces: None, on, ticket, also, more })
+    }
+
+    /// PR `n` のあとも、チケットの PR が続くかを言い直す
+    pub fn mark(&mut self, id: &str, n: u32, more: bool) -> Result<TaskRec> {
+        if self.pr(id, n)?.more == Some(more) {
+            return Ok(self.list[id].clone());
+        }
+        self.record(id, Event::PrMarked { n, more })
     }
 
     /// PR `n` を積んだ先を `on` にする(無ければ外す)
@@ -713,9 +750,9 @@ impl Tasks {
             Some(title) => {
                 let next = self.open(id)?.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
                 // 置き換えた先も、同じチケットのもの
-                let (ticket, on) = (p.ticket.clone(), p.on);
+                let (ticket, also, more, on) = (p.ticket.clone(), p.also.clone(), p.more, p.on);
                 let then = vec![
-                    Event::PrPlanned { n: next, title: title.to_string(), replaces: Some(n), on, ticket },
+                    Event::PrPlanned { n: next, title: title.to_string(), replaces: Some(n), on, ticket, also, more },
                     Event::PrSettled { n, state: PrState::Superseded },
                 ];
                 self.settle(id, who, &ask, "replace", Some(title.into()), then)
@@ -1205,7 +1242,12 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             t.closed_ms = Some(at_ms);
             t.closed_reason = Some(reason);
         }
-        Event::PrPlanned { n, title, replaces, on, ticket } => {
+        Event::PrMarked { n, more } => {
+            if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
+                p.more = Some(more);
+            }
+        }
+        Event::PrPlanned { n, title, replaces, on, ticket, also, more } => {
             // まだ続けるので、片付けるつもりで聞いたことは無かったことにする(次に片付けるときに、聞き直す)
             t.left = None;
             t.clean_agreed = false;
@@ -1220,6 +1262,8 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                     replaces,
                     on,
                     ticket,
+                    also,
+                    more,
                     opened_ms: None,
                     settled_ms: None,
                 });
@@ -1399,6 +1443,8 @@ mod tests {
             replaces,
             on,
             ticket: None,
+            also: Vec::new(),
+            more: None,
             opened_ms: None,
             settled_ms: None,
         };

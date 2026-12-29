@@ -342,7 +342,9 @@ fn link(
         Some(n) => n,
         None => {
             let (title, ticket) = (rec.title.clone(), rec.flow.as_ref().and_then(|f| f.ticket.clone()));
-            t.plan(id, &title, ticket, None)?.prs.last().context("足した予定が無い")?.n
+            // ワークフローが出す PR は1本。続きがあれば、リードが予定に足す(足せば、済んだチケットも担当ありに戻る)
+            let of = crate::task::For { more: ticket.is_some().then_some(false), ticket, also: Vec::new() };
+            t.plan_for(id, &title, None, of)?.prs.last().context("足した予定が無い")?.n
         }
     };
     t.link(id, plan, url, state, head).map(drop)
