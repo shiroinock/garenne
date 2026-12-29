@@ -37,9 +37,14 @@ impl Core {
     }
 }
 
+/// 試験の git が、人の認証やキーチェーンを使わず、手元のリポジトリとだけやり取りするようにする環境変数
+/// (外の origin に取りに行くと、人の画面にキーチェーンのダイアログが出る)
+pub const LOCAL_GIT: [(&str, &str); 2] = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ALLOW_PROTOCOL", "file")];
+
 pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
     c.args(args)
+        .envs(LOCAL_GIT)
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
         .env("GARENNE_DATA_DIR", dir.join("data"))
         .env("GARENNE_USAGE_POLL_MS", "0")
@@ -59,6 +64,7 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
 pub fn spawn_core(dir: &Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_garenne"))
         .arg("serve")
+        .envs(LOCAL_GIT)
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
         .env("GARENNE_DATA_DIR", dir.join("data"))
         .env("GARENNE_USAGE_POLL_MS", "0")
@@ -257,6 +263,7 @@ impl Launcher {
 
     pub fn serve(mut cmd: Command, dir: &Path) -> Child {
         cmd.arg("serve")
+            .envs(LOCAL_GIT)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env("GARENNE_PTY_SOCK", dir.join("pty.sock"))
@@ -306,6 +313,7 @@ impl Launcher {
         }
         c.args(args)
             .current_dir(dir)
+            .envs(LOCAL_GIT)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env("XDG_CONFIG_HOME", dir.join("config"))
@@ -472,7 +480,7 @@ pub fn task_json(l: &Launcher, id: &str) -> serde_json::Value {
 }
 
 pub fn git_in(dir: &Path, args: &[&str]) -> String {
-    let o = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    let o = Command::new("git").arg("-C").arg(dir).args(args).envs(LOCAL_GIT).output().unwrap();
     assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
     String::from_utf8(o.stdout).unwrap().trim().to_string()
 }

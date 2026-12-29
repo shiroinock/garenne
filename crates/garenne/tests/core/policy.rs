@@ -29,6 +29,7 @@ impl Place {
             .arg("policy")
             .args(args)
             .current_dir(cwd)
+            .envs(LOCAL_GIT)
             .env("XDG_CONFIG_HOME", self.0.join("config"))
             // 本体を立てないことも確かめる
             .env("GARENNE_CORE_SOCK", self.0.join("core.sock"))

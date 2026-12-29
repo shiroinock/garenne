@@ -54,8 +54,13 @@ exec sleep 86400
 EOF
   chmod +x "$g/bin/claude"
   cp "$g/bin/claude" "$g/bin/codex"
+  printf '#!/bin/sh\necho "試しの偽物なので、GitHub には聞かない" >&2\nexit 1\n' > "$g/bin/gh"
+  chmod +x "$g/bin/gh"
+  printf '[user]\n\tname = t\n\temail = t@example.com\n' > "$g/gitconfig"
   # 人のペインのラッパーを外す
   path="$(printf %s "$PATH" | tr : '\n' | grep -v '/garenne/wrap/' | paste -sd: -)"
+  # git は、人の認証もキーチェーンも使わず、手元のリポジトリとだけやり取りする。人の設定(XDG_CONFIG_HOME)を見せないだけだと、
+  # git に付いてくる設定の credential.helper=osxkeychain が効き、人の画面にキーチェーンのダイアログが出る
   # 人の garenne を指す変数を引き継がないよう、GARENNE_* は外してから決める。ワークフローの段の印(GARENNE_STEP_*)は、
   # 段が残した子を本体が見つけて止めるのに要るので、残す
   {
@@ -66,6 +71,7 @@ EOF
       G "$g" \
       GARENNE_CORE_SOCK "$g/core.sock" GARENNE_SCREEN_SOCK "$g/screen.sock" GARENNE_PTY_SOCK "$g/pty.sock" \
       GARENNE_DATA_DIR "$g/data" GARENNE_WORKTREES "$g/wt" GARENNE_CODEX_BIN "$g/bin/codex" \
+      GIT_CONFIG_NOSYSTEM 1 GIT_CONFIG_GLOBAL "$g/gitconfig" GIT_ALLOW_PROTOCOL file \
       XDG_CONFIG_HOME "$g/config" XDG_STATE_HOME "$g/state" XDG_CACHE_HOME "$g/cache" \
       GARENNE_BIN "$root/target/debug/garenne" \
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
