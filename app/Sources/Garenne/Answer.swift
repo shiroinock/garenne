@@ -21,6 +21,7 @@ enum AnswerText {
     static let offline = "本体につながっていない。つながり直すのを待っている"
     static let unsent = "本体につながっていないので、答えを送れなかった。書いたものは残してある"
     static func late(_ label: String) -> String { "「\(label)」は送らなかった。その質問は、もう答えを待っていない" }
+    static func refused(_ label: String, _ why: String) -> String { "「\(label)」という答えは通らなかった(\(why))" }
     static let through = "もう待っていない"
     static let inPane = "右のターミナルで、承認か答えを待っている"
     static let nobody = "話せる相手がいない。リードも窓口も動いていない"
@@ -231,7 +232,10 @@ final class AnswerState: ObservableObject {
         ViewerLog.write("answer", to: "answer.jsonl", [:])
         model.drafts[p.ask.id] = p.draft
         // 送っている印が付いてから外す(一覧に、一瞬戻って見えないように)
-        model.answer(p.ask)
+        model.answer(p.ask) { why in
+            // 閉じたあとだと、質問に出るわけが見えない
+            if !AnswerState.shared.isOpen { SessionsModel.shared.error = AnswerText.refused(p.label, why) }
+        }
     }
 
     // MARK: ターミナル
@@ -264,15 +268,31 @@ final class AnswerState: ObservableObject {
     /// このモードだけのターミナルのペイン
     func ownPane(_ id: UUID) -> Pane? { own.values.first { $0.id == id } }
 
+    /// このモードだけのターミナルのつなぎが終わった。外して、つなぎ直す(ほかのペインのものなら false)
+    func ended(_ id: UUID) -> Bool {
+        guard let at = own.first(where: { $0.value.id == id })?.key else { return false }
+        own[at] = nil
+        TerminalStore.shared.drop(id)
+        toQuestion(keepTalking: true)
+        return true
+    }
+
     /// いまキーを受けているターミナルのセッション
     var typingTo: SessionView? { isOpen && typing ? partner : nil }
+
+    /// 書く欄が、キーを受けているか
+    var writing = false
 
     /// 出している相手のターミナル(狭い窓で畳んでいれば、出してつながるのを少し待つ)
     func openTerminal() async -> TerminalNSView? {
         if !talking { talking = true }
-        for _ in 0..<30 {
-            if let s = partner, let p = pane(of: s), let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.surface != nil,
-               (v.superview as? TerminalContainer)?.front == true { return v }
+        for i in 0..<30 {
+            if let s = partner, let p = pane(of: s), let v = TerminalStore.shared.existing(p.id) as? TerminalNSView,
+               (v.superview as? TerminalContainer)?.front == true, v.hasOutput {
+                // つないだばかりなら、貼り付けの受け方が伝わるまで
+                if i > 0 { try? await Task.sleep(for: .milliseconds(200)) }
+                return isOpen ? v : nil
+            }
             try? await Task.sleep(for: .milliseconds(100))
             if !isOpen { return nil }
         }
@@ -349,6 +369,8 @@ struct AnswerView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .background(AnswerKeys(returns: state.returns).frame(width: 0, height: 0))
         .onChange(of: model.asks) { state.sync() }
+        // 質問は、つながったと決まる前に届くことがある
+        .onChange(of: model.linked) { state.sync() }
         .onChange(of: model.waiting.map(\.id)) { state.sync() }
         // 答えが断られて、質問が一覧に戻ったとき
         .onChange(of: state.fresh.map(\.id)) { state.sync() }
@@ -480,6 +502,7 @@ private struct AnswerQuestion: View {
             .frame(maxHeight: .infinity)
             undo.frame(height: 56).padding(.horizontal, 16)
         }
+        .onChange(of: field) { _, f in state.writing = f != nil }
         .onChange(of: state.writes) {
             let a = state.shown, c = a?.choices.first { $0.key == a.flatMap { model.drafts[$0.id]?.choice } }
             // 選んだものの欄が出てから移す
@@ -630,6 +653,13 @@ private struct AnswerKeys: NSViewRepresentable {
                 return
             }
             if state.typing { state.typing = false }
+            // 後ろのサイドバーなどの書く欄に移った(ここの欄なら、少しあとに writing が立つ)
+            if let t = r as? NSTextView, t.isFieldEditor, t.isEditable {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    if let self, state.isOpen, !state.writing, !SwitcherState.shared.isOpen, self.window?.firstResponder === t { self.window?.makeFirstResponder(self) }
+                }
+                return
+            }
             if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || ViewerView.contains(r) { w.makeFirstResponder(self) }
         }
 

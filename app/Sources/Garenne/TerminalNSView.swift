@@ -555,6 +555,16 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         return t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) }
     }
 
+    /// 何か描かれているか(つないだばかりのターミナルは、まだ空)
+    var hasOutput: Bool {
+        guard let surface else { return false }
+        func point(_ c: ghostty_point_coord_e) -> ghostty_point_s { ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: c, x: 0, y: 0) }
+        var t = ghostty_text_s()
+        guard ghostty_surface_read_text(surface, ghostty_selection_s(top_left: point(GHOSTTY_POINT_COORD_TOP_LEFT), bottom_right: point(GHOSTTY_POINT_COORD_BOTTOM_RIGHT), rectangle: false), &t) else { return false }
+        defer { ghostty_surface_free_text(surface, &t) }
+        return t.text.map { UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)).contains { $0 > 0x20 } } ?? false
+    }
+
     override func rightMouseDown(with event: NSEvent) { mouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT, event) }
     override func rightMouseUp(with event: NSEvent) { mouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_RIGHT, event) }
     override func otherMouseDown(with event: NSEvent) {

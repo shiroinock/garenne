@@ -42,8 +42,9 @@ final class Quote {
         Task {
             let v = await state.openTerminal()
             // 待つあいだに閉じたか、ほかの質問に移った
-            guard state.isOpen, state.partner?.id == to.id else { return }
-            if put(text, to, v, count) { state.toTerminal() }
+            guard state.isOpen, let now = state.partner, now.id == to.id else { return }
+            // 待つあいだに、承認の画面になっていることがあるので、今の様子で見る
+            if put(text, now, v, count) { state.toTerminal() }
         }
     }
 

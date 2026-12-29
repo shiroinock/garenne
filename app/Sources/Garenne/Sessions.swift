@@ -152,7 +152,7 @@ final class SessionsModel: ObservableObject {
 
     private let screen = ScreenClient()
     /// 本体につながっているか
-    var linked: Bool { screen.linked }
+    @Published private(set) var linked = false
     /// 本体から最後に届いた一覧(外したものも含む)
     private var all: [SessionView] = []
     /// 知らせを読んだときの、セッションごとの知らせの状態(変わっていなければ読み直さない)
@@ -192,6 +192,7 @@ final class SessionsModel: ObservableObject {
     }
 
     private func linkChanged(_ reason: String?) {
+        linked = reason == nil
         if let reason {
             error = "本体につなげない(\(reason))。持ち手に直に聞いて、動いているかだけを出す"
             // 古い知らせは見せない(済んだかどうか分からないので)
@@ -348,8 +349,8 @@ final class SessionsModel: ObservableObject {
         }
     }
 
-    /// 聞かれたことに、書きかけのとおり答える。答えたものは、次に届く一覧から消える
-    func answer(_ ask: Ask) {
+    /// 聞かれたことに、書きかけのとおり答える。答えたものは、次に届く一覧から消える。`failed` は、通らなかったときに呼ぶ
+    func answer(_ ask: Ask, failed report: ((String) -> Void)? = nil) {
         guard var d = drafts[ask.id], !d.sending, let c = ask.choices.first(where: { $0.key == d.choice }) else { return }
         d.sending = true
         d.error = nil
@@ -365,6 +366,7 @@ final class SessionsModel: ObservableObject {
             if let failed {
                 drafts[ask.id]?.sending = false
                 drafts[ask.id]?.error = failed
+                report?(failed)
             } else {
                 drafts[ask.id]?.sent = true
             }

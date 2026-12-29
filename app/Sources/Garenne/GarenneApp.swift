@@ -125,12 +125,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let model = SessionsModel.shared
         AnswerState.shared.flush()
         Task { @MainActor in
-            for _ in 0..<30 {
+            for _ in 0..<150 {
                 guard let d = model.drafts[id], d.sending, !d.sent else { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            // 通っていなければ、終わるのをやめて、その質問を見せる(もう一度終えれば、終わる)
-            let d = model.drafts[id], lost = d.map { !$0.sent } ?? false
+            // 通っていなければ、終わるのをやめて、その質問を見せる(もう一度終えれば、終わる)。窓を閉じて終わるところなら、見せる窓が無い
+            let d = model.drafts[id], lost = d.map { !$0.sent } ?? false && NSApp.windows.contains { Self.isMain($0) && $0.isVisible }
             if lost {
                 model.error = d?.error ?? "答えが届いたか、まだ分からない"
                 AnswerState.shared.open(id)

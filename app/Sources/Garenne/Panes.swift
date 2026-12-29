@@ -666,7 +666,7 @@ final class TerminalStore {
         }
         let id = pane.id
         // 中のプログラムが終わったあとのキーでは、そのペインを閉じる
-        v.onClose = { Workspace.shared.close(pane: id) }
+        v.onClose = { if !AnswerState.shared.ended(id) { Workspace.shared.close(pane: id) } }
         v.onOpenFile = { Workspace.shared.openLink($0, from: id) }
         v.onFocus = { Workspace.shared.noteFocus(pane: id) }
         return v
