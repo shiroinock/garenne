@@ -193,8 +193,9 @@ pub(super) async fn clean_task(
         let other = move |t: &crate::task::Tasks, s: &String| t.held(s).iter().any(|o| o.id != me);
         with_tasks(core, move |t| Ok(ids.into_iter().filter(|s| other(t, s)).collect())).await?
     };
-    // 止めずに枠を消すので、書いている途中なら片付けない。裏の副エージェントは、答え終わって待っているだけのものは数えない。
-    // 頼んだ本人は、答えを待っていて書いていないし、副エージェントがどちらのタスクのものかも知っているので、任せる
+    // 止めずに枠を消すので、書いている途中なら片付けない。裏の副エージェントは、待っているだけのものも、起きて書きうるので
+    // 数える。頼んだのがリード本人なら、副エージェントがどちらのタスクのものかを知っているので、本人の判断に任せる(ここで
+    // 断ると、もう一方のタスクの副エージェントがいるあいだ、だれも片付けられない)
     let writing = async || {
         for s in spared.iter().filter(|s| from.as_ref() != Some(*s)) {
             let s2 = s.clone();
@@ -205,14 +206,14 @@ pub(super) async fn clean_task(
             {
                 continue;
             }
-            let subs = core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(s).iter().any(|a| !a.waiting);
+            let subs = !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(s).is_empty();
             if subs || session_busy(core, s).await {
                 return true;
             }
         }
         false
     };
-    const WRITING: &str = "リードが動いていて、もう1つのタスクも持つので止められない。手が空いてから(裏の副エージェントも終わってから)片付ける";
+    const WRITING: &str = "リードが動いていて、もう1つのタスクも持つので止められない。手が空いてから(裏の副エージェントも終わってから)片付けるか、リード本人が頼む";
     if writing().await {
         if auto {
             return Err(Transient(WRITING, String::new()).into());
