@@ -408,15 +408,14 @@ async fn task_act_as(
             let title = title.map(|t| check_title(&t, "PR の題")).transpose()?;
             with_tasks(core, move |t| t.write_pr(&id2, n, title, body)).await
         }
-        TaskAct::Link { n, more, .. } => {
+        TaskAct::Link { n, .. } => {
             let g = linked.context("PR を聞いていない")?;
             with_tasks(core, move |t| {
                 let p = t.get(&id2).and_then(|t| t.prs.iter().find(|p| p.n == n));
-                if more.is_none() && p.is_some_and(|p| p.ticket.is_some() && p.more.is_none()) {
+                if p.is_some_and(|p| p.ticket.is_some() && p.more.is_none()) {
                     bail!("{SAY_LAST}");
                 }
-                let rec = t.link(&id2, n, &g.url, g.state, g.head)?;
-                more.map_or(Ok(rec), |m| t.mark(&id2, n, m))
+                t.link(&id2, n, &g.url, g.state, g.head)
             })
             .await
         }

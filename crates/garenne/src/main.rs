@@ -1859,7 +1859,14 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 PrCmd::Write { n, body_file, title, task } => {
                     (task, TaskAct::WritePr { n, title, body: read(&body_file)? })
                 }
-                PrCmd::Link { n, pr, more, task } => (task, TaskAct::Link { n, pr, more: more.said() }),
+                PrCmd::Link { n, pr, more, task } => {
+                    // 先に言い直す(結び付けてからだと、マージ済みの PR が、前の言い方のまま済みになりうる)
+                    if let Some(more) = more.said() {
+                        let id = task_id_for(sock, task.clone(), None, true).await?;
+                        task_act(sock, id, TaskAct::Mark { n, more }).await?;
+                    }
+                    (task, TaskAct::Link { n, pr })
+                }
                 PrCmd::Mark { n, more, task } => {
                     let more = more.said().context("--last か --more を付ける")?;
                     (task, TaskAct::Mark { n, more })

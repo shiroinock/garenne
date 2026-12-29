@@ -204,7 +204,7 @@ pub enum Fate {
     Finished(Vec<String>),
 }
 
-/// `prs` はチケットの PR(予定に足した順)、`since` は担当になった時刻。前に渡したときにマージされたものだけでは、済んだとしない
+/// `prs` はチケットの PR(予定に足した順。置き換えた先は、元の予定のところ)、`since` は担当になった時刻。前に渡したときにマージされたものだけでは、済んだとしない
 pub fn fate(prs: &[&crate::task::PlannedPr], since: u64) -> Fate {
     use crate::task::PrState;
     let name =
@@ -214,7 +214,7 @@ pub fn fate(prs: &[&crate::task::PlannedPr], since: u64) -> Fate {
         return Fate::Open(open);
     }
     let merged = || prs.iter().filter(|p| p.state == PrState::Merged);
-    // 置き換えた・取りやめたものは飛ばして、いちばん後に足した予定で決める
+    // 置き換えた・取りやめたものは飛ばして、いちばん後の予定で決める
     let more = merged().next_back().and_then(|p| p.more);
     if more == Some(true) {
         return Fate::More;
@@ -347,6 +347,8 @@ pub enum TicketAct {
         cols: u16,
         rows: u16,
     },
+    /// 済んだと伝える。前の版の本体が、根拠を読み飛ばし、PR を見ずに済みにしないように、口の名前を替えてある
+    #[serde(rename = "finish", alias = "done")]
     Done {
         id: String,
         /// 何を根拠に済んだとするか(セッションが頼むときは要る)

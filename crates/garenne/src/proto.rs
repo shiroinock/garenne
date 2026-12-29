@@ -75,7 +75,8 @@ pub struct Request {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "act", rename_all = "snake_case")]
 pub enum TaskAct {
-    /// 出す予定の PR を足す
+    /// 出す予定の PR を足す。前の版の本体が、`also` と `more` を読み飛ばして足さないように、口の名前を替えてある
+    #[serde(rename = "plan_for", alias = "plan")]
     Plan {
         title: String,
         /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
@@ -92,12 +93,7 @@ pub enum TaskAct {
         more: Option<bool>,
     },
     /// 出す予定の PR `n` に、作った GitHub の PR(番号か URL)を結び付ける
-    Link {
-        n: u32,
-        pr: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        more: Option<bool>,
-    },
+    Link { n: u32, pr: String },
     /// PR `n` のあとも、チケットの PR が続くかを言い直す
     Mark { n: u32, more: bool },
     /// PR `n` を積んだ先を、下の PR `on` にする(無ければ、積んだことを外す)

@@ -352,6 +352,12 @@ async fn change(
             }
             if !anyway {
                 not_open(core, &old).await?;
+                if fate_of(core, &id).await? == Fate::More {
+                    bail!(
+                        "チケット {id} には、PR の続きがあると言ってある。もう無いなら `garenne task pr mark <番号> --last` で言い直す\
+                         (最後の PR がマージ済みなら、それで済みになる)。人は、`--anyway` を付ければ、このまま済みにできる"
+                    );
+                }
             }
             if why.is_none() && !who.human() {
                 bail!(
@@ -828,12 +834,17 @@ pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
 /// する(看板の札と同じ。推し量らない)
 async fn fate_of(core: &Arc<Core>, id: &str) -> Result<Fate> {
     let i = id.to_string();
+    // 書いてない PR は、渡したあとに足したものだけを見る(渡す前の仕事のものと取り違えないように)
     let (since, sole, reopened) = with_tickets(core, move |ts| {
         let t = ts.get(&i)?;
         let last = t.moves.iter().rev().find_map(|m| m.assignee.as_ref()).map(|a| a.task.clone());
         let given =
             |t: &Ticket, task: &str| t.moves.iter().any(|m| m.assignee.as_ref().is_some_and(|a| a.task == task));
         let sole = last.filter(|task| ts.all().iter().filter(|t| given(t, task)).count() == 1);
+        let sole = sole.map(|task| {
+            let first = t.moves.iter().find(|m| m.assignee.as_ref().is_some_and(|a| a.task == task));
+            (task, first.map_or(0, |m| m.at_ms))
+        });
         // 済みからじかに担当ありになるのは、予定が足されて戻したときだけ
         let before = t.moves.iter().rev().nth(1).is_some_and(|m| m.to == State::Done);
         Ok((t.moves.last().map_or(0, |m| m.at_ms), sole, before && t.state == State::Assigned))
@@ -847,13 +858,13 @@ async fn fate_of(core: &Arc<Core>, id: &str) -> Result<Fate> {
             // 終わったタスクで片付いていないものは、もう誰も出さない
             .filter(|(t, p)| !t.closed || p.state.terminal())
             .filter(|(t, p)| match &p.ticket {
-                Some(of) => *of == id || p.also.contains(&id),
-                None => sole.as_ref() == Some(&t.id),
+                Some(_) => p.is_for(&id),
+                None => sole.as_ref().is_some_and(|(task, from)| *task == t.id && p.planned_ms >= *from),
             })
             .collect();
-        prs.sort_by_key(|(t, p)| (t.created_ms, p.n));
+        prs.sort_by_key(|(t, p)| (t.created_ms, t.place(p), p.n));
         let fate = crate::ticket::fate(&prs.into_iter().map(|(_, p)| p).collect::<Vec<_>>(), since);
-        // 足した予定を取りやめたら、済みに戻す
+        // 足した予定を取りやめたら(続きは無いと言い直したら)、済みに戻す
         Ok(if reopened && fate == Fate::Nothing { Fate::Finished(Vec::new()) } else { fate })
     })
     .await
@@ -885,6 +896,7 @@ pub(super) fn finish_merged(core: &Arc<Core>) {
 async fn finish_all(core: &Arc<Core>) -> Result<()> {
     // PR の予定を足すのも、この鍵を持ってする(調べてから済みにするまでに、足されないように)
     let _one = core.giving.lock().await;
+    reopen_missed(core).await?;
     let held = with_tickets(core, |ts| {
         Ok(ts.all().iter().filter(|t| t.state == State::Assigned).map(|t| t.id.clone()).collect::<Vec<_>>())
     })
@@ -894,7 +906,7 @@ async fn finish_all(core: &Arc<Core>) -> Result<()> {
     for id in held {
         let Fate::Finished(merged) = fate_of(core, &id).await? else { continue };
         let why = Some(match merged.is_empty() {
-            true => "済んだあとに足した予定を取りやめた".into(),
+            true => "済んだあとに足した続きが、無くなった".into(),
             false => format!("最後の PR がマージされた:{}", merged.join(" ")),
         });
         any |= with_tickets(core, move |ts| {
@@ -912,6 +924,33 @@ async fn finish_all(core: &Arc<Core>) -> Result<()> {
     }
     if any {
         core.wake.note(&before, &ready_ids(core).await?, Cause::Unblocked, false, true);
+    }
+    Ok(())
+}
+
+/// 済んだあとに足された、片付いていない PR の予定があるのに、済みのままのチケットを、担当ありに戻す(予定を書いてから戻すまでに
+/// 本体が落ちたとき・ワークフローが予定を足したとき)
+async fn reopen_missed(core: &Arc<Core>) -> Result<()> {
+    let left = with_tasks(core, |ts| {
+        let open = ts.all().filter(|t| !t.closed).flat_map(|t| t.prs.iter().map(move |p| (t, p)));
+        let left = open.filter(|(_, p)| !p.state.terminal() && p.ticket.is_some());
+        Ok(left.map(|(t, p)| (t.id.clone(), p.clone())).collect::<Vec<_>>())
+    })
+    .await?;
+    for (task, p) in left {
+        let ids: Vec<String> = p.ticket.iter().chain(&p.also).cloned().collect();
+        let late = with_tickets(core, move |ts| {
+            // 足したあとに済みにしたもの(人が押し切ったもの)は、そのままにする
+            let late = |id: &String| {
+                let last = ts.get(id).ok().and_then(|t| t.moves.last());
+                last.is_some_and(|m| m.to == State::Done && m.at_ms <= p.planned_ms)
+            };
+            Ok(ids.into_iter().filter(late).collect::<Vec<_>>())
+        })
+        .await?;
+        if !late.is_empty() {
+            reopen(core, late, task, Some(crate::TASK_SENDER.into())).await?;
+        }
     }
     Ok(())
 }

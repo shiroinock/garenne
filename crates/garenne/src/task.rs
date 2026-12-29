@@ -239,7 +239,9 @@ pub struct PlannedPr {
     /// このあとも、チケットの PR が続くか。続かない(最後)なら、マージされたら本体がチケットを済みにする(前の版の記録には無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub more: Option<bool>,
-    /// PR を出した時刻と、マージした・閉じた・取りやめた時刻(記録の行から分かるので、書かない)
+    /// 予定に足した時刻・PR を出した時刻と、マージした・閉じた・取りやめた時刻(記録の行から分かるので、書かない)
+    #[serde(skip)]
+    pub planned_ms: u64,
     #[serde(skip)]
     pub opened_ms: Option<u64>,
     #[serde(skip)]
@@ -266,6 +268,11 @@ fn check_lower(t: &TaskRec, on: Option<u32>) -> Result<()> {
 }
 
 impl PlannedPr {
+    /// チケット `id` のものと書いてあるか
+    pub fn is_for(&self, id: &str) -> bool {
+        self.ticket.as_deref() == Some(id) || self.also.iter().any(|a| a == id)
+    }
+
     fn turn(&mut self, state: PrState, at_ms: u64) {
         if state != PrState::NotCreated && self.url.is_some() {
             self.opened_ms.get_or_insert(at_ms);
@@ -1047,6 +1054,17 @@ impl Tasks {
 }
 
 impl TaskRec {
+    /// PR `p` の、予定の中の順。置き換えた先は、元の予定のところに入る
+    pub fn place(&self, p: &PlannedPr) -> u32 {
+        let mut p = p;
+        // 記録がおかしくても回り続けないように、数で切る
+        for _ in 0..self.prs.len() {
+            let Some(q) = p.replaces.and_then(|n| self.prs.iter().find(|q| q.n == n)) else { break };
+            p = q;
+        }
+        p.n
+    }
+
     /// 進めたワークフロー(古いものから)
     pub fn flows(&self) -> impl DoubleEndedIterator<Item = &crate::flow::Flow> {
         self.past_flows.iter().map(|f| &**f).chain(&self.flow)
@@ -1057,7 +1075,7 @@ impl TaskRec {
         let of = self.flow.as_ref().and_then(|f| f.ticket.as_ref());
         let left = || self.prs.iter().filter(|p| p.state == PrState::NotCreated);
         left()
-            .find(|p| of.is_some() && p.ticket.as_ref() == of)
+            .find(|p| of.is_some_and(|of| p.is_for(of)))
             .or_else(|| left().find(|p| of.is_none() || p.ticket.is_none()))
     }
 
@@ -1264,6 +1282,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                     ticket,
                     also,
                     more,
+                    planned_ms: at_ms,
                     opened_ms: None,
                     settled_ms: None,
                 });
@@ -1445,6 +1464,7 @@ mod tests {
             ticket: None,
             also: Vec::new(),
             more: None,
+            planned_ms: 0,
             opened_ms: None,
             settled_ms: None,
         };

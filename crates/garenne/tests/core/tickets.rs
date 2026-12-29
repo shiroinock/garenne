@@ -841,6 +841,7 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     gh(5, "MERGED");
     see();
     stays(&b, "assigned");
+    refused(done(&b), "続きがある");
     ok(&pr(&["mark", &five, "--last"]));
     until(&l, "済みにならない", || state(&b) == "done");
 
@@ -853,8 +854,77 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     see();
     until(&l, "済みにならない", || state(&a) == "done" && state(&b) == "done");
 
+    // 先の予定を出し直しても、最後と言ってある予定で決まる
+    let first = plan(&["先", "--ticket", &b, "--more"]);
+    let end = plan(&["あと", "--ticket", &b, "--last"]);
+    link(&first, 7);
+    link(&end, 8);
+    gh(7, "CLOSED");
+    see();
+    ok(&pr(&["answer", &first, "--replace-with", "先の出し直し"]));
+    let again = task_json(&l, &task)["prs"].as_array().unwrap().len().to_string();
+    link(&again, 9);
+    gh(8, "MERGED");
+    see();
+    stays(&b, "assigned");
+    gh(9, "MERGED");
+    see();
+    until(&l, "済みにならない", || state(&b) == "done");
+
     // 人は、片付いていない PR があっても済みにできる
     plan(&["やめるかも", "--ticket", &b, "--last"]);
     ok(&l.cli(&["ticket", "done", &b, "--anyway"]));
     assert_eq!(state(&b), "done");
+    see();
+    stays(&b, "done");
+}
+
+/// 渡す前からある、チケットを書いてない PR は、あとから渡したチケットのものとしない
+#[test]
+fn earlier_prs_do_not_finish_a_ticket_given_later() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let owner = dir.file_name().unwrap().to_str().unwrap().to_string();
+    let gh = |state: &str| {
+        let url = format!("https://github.com/{owner}/origin/pull/1");
+        let text = serde_json::json!({ "url": url, "state": state, "headRefOid": "" }).to_string();
+        std::fs::write(dir.join("gh-prs/1"), text).unwrap();
+    };
+    let task = ok(&l.cli(&["task", "new", "--cwd", repo, "Zeta"])).trim().to_string();
+    gh("OPEN");
+    ok(&l.cli(&["task", "pr", "plan", "前の仕事", "--last", "--task", &task]));
+    ok(&l.cli(&["task", "pr", "link", "1", "1", "--task", &task]));
+    std::thread::sleep(Duration::from_millis(5));
+    let b = ok(&l.cli(&["ticket", "add", "Beta", "--cwd", repo])).trim().to_string();
+    ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
+    gh("MERGED");
+    ok(&l.cli(&["task", "refresh", &task]));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(ticket(&l, &b)["state"], "assigned");
+    ok(&l.cli(&["ticket", "done", &b]));
+}
+
+/// 予定を足したあと、担当ありに戻す前に本体が落ちても、立て直したら戻る
+#[test]
+fn a_done_ticket_with_a_later_plan_is_reopened_after_a_crash() {
+    let mut l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    let task = ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
+    ok(&l.cli(&["ticket", "done", &a]));
+    ok(&l.cli(&["task", "pr", "plan", "続き", "--last", "--task", &task]));
+    assert_eq!(ticket(&l, &a)["state"], "assigned");
+    // 戻した記録だけを消して、立て直す
+    l.core.child.kill().unwrap();
+    l.core.child.wait().unwrap();
+    let path = dir.join("data/tickets.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    assert!(lines.pop().unwrap().contains("assigned"), "{text}");
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    l.restart_with(&[("GARENNE_TASK_POLL_MS", "200")]);
+    until(&l, "戻らない", || ticket(&l, &a)["state"] == "assigned");
 }

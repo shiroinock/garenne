@@ -11,11 +11,15 @@ module ticket_done {
   var prState: int -> PrState
   // これがチケットの最後の PR だと言ってあるか
   var last: int -> bool
+  // 予定の中の順。置き換えた先は、元の予定のところに入る
+  var place: int -> int
   var nextPr: int
   // チケットが済んでいるか(済んでいなければ、担当あり)
   var done: bool
   // 担当ありになってから、マージされた PR があるか
   var mergedSince: bool
+  // 済んだあとに、続きがあると分かって担当ありに戻した
+  var reopened: bool
   // 本体が鍵を持って PR の様子を読み、済みにしてよいと見た。まだ書いていない
   var looking: bool
   // 人が、片付いていない PR があっても済みにした
@@ -25,15 +29,15 @@ module ticket_done {
 
   val settled = prState.keys().forall(p => isTerminal(prState.get(p)))
   val merged = prState.keys().filter(p => prState.get(p) == Merged)
-  // いちばん後に足した、マージされた PR が、最後だと言ってある
-  val lastMerged = merged.exists(p => and { merged.forall(q => q <= p), last.get(p) })
+  // いちばん後の、マージされた PR に、続きがあると言ってある
+  val moreSaid = merged.exists(p => and { merged.forall(q => place.get(q) <= place.get(p)), not(last.get(p)) })
 
   action init = all {
     prState' = Map(), last' = Map(), nextPr' = 1,
-    done' = false, mergedSince' = false, looking' = false, forced' = false,
+    done' = false, mergedSince' = false, looking' = false, forced' = false, place' = Map(), reopened' = false,
   }
 
-  action keep = all { done' = done, looking' = looking, forced' = forced }
+  action keep = all { done' = done, looking' = looking, forced' = forced, reopened' = reopened }
 
   // 予定を足す。鍵を待つので、本体が読んでから書くまでのあいだには起きない。済んでいれば、担当ありに戻る
   action plan(isLast: bool): bool = all {
@@ -45,6 +49,8 @@ module ticket_done {
     mergedSince' = if (done) false else mergedSince,
     looking' = looking,
     forced' = false,
+    place' = place.put(nextPr, nextPr),
+    reopened' = (reopened or done),
   }
 
   // 最後かどうかを言い直す。続きがあると言えば、担当ありに戻る
@@ -55,13 +61,15 @@ module ticket_done {
     mergedSince' = if (done and not(isLast)) false else mergedSince,
     prState' = prState, nextPr' = nextPr, looking' = looking,
     forced' = if (isLast) forced else false,
+    place' = place,
+    reopened' = (reopened or (done and not(isLast))),
   }
 
   action turn(p: int, before: Set[PrState], after: PrState): bool = all {
     before.contains(prState.get(p)),
     prState' = prState.set(p, after),
     mergedSince' = (mergedSince or after == Merged),
-    last' = last, nextPr' = nextPr, keep,
+    last' = last, nextPr' = nextPr, place' = place, keep,
   }
 
   // 閉じた PR を、置き換える(出し直す)。置き換えた先も、同じチケットのもの。鍵は待たない
@@ -70,14 +78,16 @@ module ticket_done {
     prState' = prState.set(p, Superseded).put(nextPr, NotCreated),
     last' = last.put(nextPr, last.get(p)),
     nextPr' = nextPr + 1,
+    place' = place.put(nextPr, place.get(p)),
     mergedSince' = mergedSince, keep,
   }
 
-  // 本体が PR の様子を読む
+  // 本体が PR の様子を読む。担当になってからマージされたものがあるか、済んだあとに足した続きが無くなったとき
   action look = all {
-    not(done), not(looking), settled, mergedSince, lastMerged,
+    not(done), not(looking), settled, not(moreSaid), mergedSince or reopened,
     looking' = true,
     prState' = prState, last' = last, nextPr' = nextPr, done' = done, mergedSince' = mergedSince, forced' = forced,
+    place' = place, reopened' = if (looking) false else reopened,
   }
 
   // 読んだとおりに、済みにする
@@ -85,12 +95,13 @@ module ticket_done {
     looking,
     looking' = false, done' = true,
     prState' = prState, last' = last, nextPr' = nextPr, mergedSince' = mergedSince, forced' = forced,
+    place' = place, reopened' = if (looking) false else reopened,
   }
 
   // 済ませたと伝える(PR の無い仕事など)。片付いていない PR があれば、人が押し切ったときだけ通る
   action tell(anyway: bool): bool = all {
-    not(done), not(looking), settled or anyway,
-    done' = true, forced' = not(settled),
+    not(done), not(looking), (settled and not(moreSaid)) or anyway,
+    place' = place, reopened' = false, done' = true, forced' = not(settled),
     prState' = prState, last' = last, nextPr' = nextPr, mergedSince' = mergedSince, looking' = looking,
   }
 
@@ -119,7 +130,7 @@ module ticket_done {
   // 片付いていない PR があるのに「済み」にならない(人が押し切ったときだけは別)
   val noOpenPrWhenDone = done and not(forced) implies settled
   // 本体は、片付いていない PR があるものを、済みにしようとしない
-  val looksOnlySettled = looking implies (settled and lastMerged)
+  val looksOnlySettled = looking implies (settled and not(moreSaid))
 
   val inv = noOpenPrWhenDone and looksOnlySettled
 
@@ -129,6 +140,18 @@ module ticket_done {
       .then(turn(1, Set(NotCreated), Open)).then(turn(1, Set(Open), Merged))
       .then(all { assert(not(settled)), turn(2, Set(NotCreated), Open) })
       .then(turn(2, Set(Open), Merged)).then(look).then(write)
+      .then(all { assert(done), init })
+
+  // 済んだあとに足した予定を取りやめたら、済みに戻る
+  run droppedTest =
+    init.then(tell(false)).then(plan(true)).then(turn(1, Set(NotCreated), Cancelled)).then(look).then(write)
+      .then(all { assert(done), init })
+
+  // 先の予定を出し直しても、最後と言ってある予定で決まる
+  run replacedFirstTest =
+    init.then(plan(false)).then(plan(true)).then(turn(1, Set(NotCreated), Open)).then(turn(1, Set(Open), Closed))
+      .then(turn(2, Set(NotCreated), Open)).then(turn(2, Set(Open), Merged)).then(replace(1))
+      .then(turn(3, Set(NotCreated), Open)).then(turn(3, Set(Open), Merged)).then(look).then(write)
       .then(all { assert(done), init })
 
   // 閉じて出し直したら、出し直した先がマージされてから済む
