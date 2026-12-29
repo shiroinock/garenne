@@ -218,22 +218,23 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
         let seen = tokio::task::spawn_blocking(move || crate::github::see(&dir, &crate::github::origin(&dir)?, &u));
         // 聞けないわけは、PR の見張りが残す
         let Ok(Ok(seen)) = seen.await else { continue };
-        let state = match (crate::gate::ci_passed(&seen), seen.merge_state.as_str()) {
+        let passed = crate::gate::ci_passed(&seen);
+        let state = match (passed, seen.merge_state.as_str()) {
             _ if seen.state != PrState::Open => Pr::Over,
             (Some(false), _) => Pr::Stuck,
             (_, "DIRTY" | "BEHIND") => Pr::Behind,
             _ if seen.mergeable == "CONFLICTING" => Pr::Behind,
             _ if seen.draft => Pr::Stuck,
             (None, _) => Pr::Ci,
-            // まだ付いていない必須の検査があるか、承認が足りない
             (Some(true), "CLEAN" | "HAS_HOOKS" | "UNSTABLE") => Pr::Ready,
+            // まだ付いていない必須の検査があるか、承認が足りない
             _ if seen.running > 0 => Pr::Ci,
             (Some(true), "BLOCKED") => Pr::Blocked,
             _ => Pr::Checking,
         };
         // 調べ直しているだけなら、同じ commit の、GitHub が決めた前の様子がまだ当てはまる
         let before = lock().get(&url).filter(|(_, head, _)| *head == seen.head).map(|(.., was)| *was);
-        let checking = state == Pr::Checking;
+        let checking = matches!(state, Pr::Checking | Pr::Ci) && passed == Some(true) && seen.merge_state == "UNKNOWN";
         let state = before.filter(|b| checking && matches!(b, Pr::Ready | Pr::Blocked | Pr::Behind)).unwrap_or(state);
         let known = before == Some(state);
         let ev = Event::Ready { task, n, head: seen.head.clone() };
