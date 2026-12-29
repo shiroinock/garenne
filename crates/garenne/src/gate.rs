@@ -89,10 +89,25 @@ pub fn judge(f: &Flow, require: &[String], pr: &Seen, base: &str, head: &str, wa
     }
 }
 
-/// 必須の検査があれば、それが全部通っていること。1つも無ければ、付いた CI の全部
-fn ci(f: &Flow, pr: &Seen, head: &str, waited: Waited) -> Verdict {
+/// CI のうち、見るもの:必須の検査があれば、その全部。1つも無ければ、付いた CI の全部
+fn wanted(pr: &Seen) -> (bool, Vec<&crate::github::Check>) {
     let required = pr.checks.iter().any(|c| c.required);
-    let want: Vec<_> = pr.checks.iter().filter(|c| c.required || !required).collect();
+    (required, pr.checks.iter().filter(|c| c.required || !required).collect())
+}
+
+/// CI が通ったか、落ちたか。まだなら(1つも付いていないときも)None
+pub fn ci_passed(pr: &Seen) -> Option<bool> {
+    let (required, want) = wanted(pr);
+    if want.iter().any(|c| c.ok == Some(false)) {
+        return Some(false);
+    }
+    let left = want.is_empty() || want.iter().any(|c| c.ok.is_none()) || (!required && pr.running > 0);
+    (!left).then_some(true)
+}
+
+/// 見る CI が、全部通っていること
+fn ci(f: &Flow, pr: &Seen, head: &str, waited: Waited) -> Verdict {
+    let (required, want) = wanted(pr);
     let names =
         |ok: Option<bool>| want.iter().filter(|c| c.ok == ok).map(|c| c.name.as_str()).collect::<Vec<_>>().join("・");
     let failed = names(Some(false));
@@ -227,6 +242,10 @@ mod tests {
         assert!(matches!(of(&f, &pr(&[("a", false, yes), ("b", false, no)])), Verdict::Fail(s) if s.contains('b')));
         assert_eq!(of(&f, &pr(&[("a", true, yes), ("b", false, no)])), Verdict::Pass);
         assert!(matches!(of(&f, &pr(&[("a", true, None), ("b", false, yes)])), Verdict::Wait(s) if s == "CI(a)"));
+        let passed = |checks: &[(&str, bool, Option<bool>)]| ci_passed(&pr(checks));
+        assert_eq!(passed(&[("a", true, yes), ("b", false, no)]), yes);
+        assert_eq!((passed(&[("a", false, yes), ("b", false, no)]), passed(&[("a", true, None)])), (no, None));
+        assert_eq!((passed(&[]), ci_passed(&Seen { running: 1, ..pr(&[("a", false, yes)]) })), (None, None));
         // 1つも無ければ、待ってから聞く。これから付くものがあれば待つ
         assert!(matches!(of(&f, &pr(&[])), Verdict::Ask(Consent::NoCi, _)));
         let early = Waited { push: true, ci: false };

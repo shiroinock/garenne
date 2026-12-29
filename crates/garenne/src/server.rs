@@ -38,6 +38,7 @@ mod task_new;
 mod tasks;
 mod tickets;
 mod usage;
+mod waits;
 mod wake;
 mod watch;
 
@@ -64,6 +65,7 @@ use task_new::*;
 use tasks::*;
 use tickets::*;
 use usage::*;
+use waits::*;
 use wake::*;
 use watch::*;
 
@@ -316,6 +318,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = room_poll_interval() {
         tokio::spawn(watch_room(core.clone(), every));
+    }
+    if let Some(every) = waits_poll_interval() {
+        tokio::spawn(watch_waits(core.clone(), every));
     }
     watch_running(&core);
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける

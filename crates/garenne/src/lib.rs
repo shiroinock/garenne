@@ -40,6 +40,7 @@ pub mod task;
 pub mod ticket;
 pub mod usage;
 pub mod verify;
+pub mod waits;
 pub mod workflow;
 pub mod worktree;
 pub mod wrap;
