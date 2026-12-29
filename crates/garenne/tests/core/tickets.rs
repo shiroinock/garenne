@@ -451,9 +451,13 @@ fn a_card_shows_the_steps_and_prs_of_its_ticket() {
         (vec!["passed", "current"], &true.into(), &"一".into()),
         "{t}"
     );
-    let moves: Vec<_> =
-        t["moves"].as_array().unwrap().iter().map(|m| (m["state"].as_str(), m["why"].as_str())).collect();
-    assert_eq!(moves.last(), Some(&(Some("assigned"), Some("手が空いた"))), "{t}");
+    let moves: Vec<_> = t["moves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["state"].as_str(), m["to"].as_str(), m["why"].as_str()))
+        .collect();
+    assert_eq!(moves.last(), Some(&(Some("assigned"), Some("Alpha"), Some("手が空いた"))), "{t}");
     assert_eq!(
         b["loose"].as_array().unwrap().iter().map(|t| t["id"].as_str()).collect::<Vec<_>>(),
         [Some(bare.as_str())]
@@ -465,6 +469,28 @@ fn a_card_shows_the_steps_and_prs_of_its_ticket() {
     run(&["task", "flow", "start", "mini", "--task", &task]);
     let r = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "task", "task": task}));
     assert!(r["task"]["runs"].as_array().unwrap().iter().any(|r| r["n"] == 1 && r["ticket"] == a.as_str()), "{r}");
+
+    // 担当を外しても、動いているタスクは看板から消えず、自分の札になる
+    let loose = |of: &str| board()["loose"].as_array().unwrap().iter().any(|t| t["id"] == of);
+    ok(&l.cli(&["ticket", "pick", &a]));
+    assert!(loose(&task) && loose(&bare));
+    // 受けたものを全部済ませたら、済みの札だけ。済ませていないものが外れたら、前に済ませたものがあっても、また自分の札になる
+    let give = |name: &str| {
+        let id = ok(&l.cli(&["ticket", "add", name, "--cwd", repo])).trim().to_string();
+        ok(&l.cli(&["ticket", "give", &id, "--to", &task, "--why", "続き"]));
+        id
+    };
+    ok(&l.cli(&["ticket", "give", &a, "--to", &task, "--why", "続き"]));
+    assert!(!loose(&task));
+    ok(&l.cli(&["ticket", "done", &a]));
+    assert!(!loose(&task));
+    let c = give("Beta");
+    assert!(!loose(&task));
+    ok(&l.cli(&["ticket", "pick", &c]));
+    assert!(loose(&task));
+    ok(&l.cli(&["ticket", "give", &c, "--to", &task, "--why", "続き"]));
+    ok(&l.cli(&["ticket", "cancel", &c]));
+    assert!(loose(&task));
 }
 
 /// 前の版の本体は `--ticket` を読み飛ばして成功を返すので、記録されていないことを CLI が知らせる

@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 17
+let screenRevision: UInt32 = 18
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -55,6 +55,9 @@ struct Ask: Codable, Equatable, Sendable {
     /// 閉じた PR は、何度聞いても同じことなので変わらない)
     var id: String
     var question: String
+    /// リードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら
+    /// リードも答えられる
+    var stuck: Bool?
     /// 何についてのものか(タスクの外のエージェントが聞いたものには無い)と、その題
     var task: String?
     /// どのチケットのものか(分からなければ無し)
@@ -66,7 +69,7 @@ struct Ask: Codable, Equatable, Sendable {
 struct Board: Codable, Equatable, Sendable {
     /// 終わったタスク(立てたのが新しいものから)
     var closedTasks: [TaskRef]?
-    /// チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 16 から)
+    /// チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 17 から)
     var loose: [LooseTask]?
     /// チケットを書く先に選べるリポジトリ(最近使ったものから)
     var repos: [String]
@@ -215,6 +218,8 @@ struct MoveView: Codable, Equatable, Sendable {
     /// 変えたのは誰か
     var by: String
     var state: TicketState
+    /// 渡した先のタスクの題(そのときのもの。あとで渡し直しても変わらない)
+    var to: String?
     /// 渡す先を選んだ理由など
     var why: String?
 
@@ -222,6 +227,7 @@ struct MoveView: Codable, Equatable, Sendable {
         case atMs = "at_ms"
         case by
         case state
+        case to
         case why
     }
 }
@@ -277,7 +283,7 @@ enum PrState: String, Codable, Equatable, Sendable, CaseIterable {
 
 struct PrView: Codable, Equatable, Sendable {
     var n: UInt32
-    /// 出した時刻と、マージした・閉じた・取りやめた時刻(版 16 から)
+    /// 出した時刻と、マージした・閉じた・取りやめた時刻(版 17 から)
     var openedMs: UInt64?
     var settledMs: UInt64?
     var state: PrState
@@ -506,7 +512,7 @@ struct RunView: Codable, Equatable, Sendable {
     /// まだ終わっていなければ無し
     var result: RunResult?
     var startedMs: UInt64
-    /// どのチケットのものか(分からなければ無し。版 16 から)
+    /// どのチケットのものか(分からなければ無し。版 17 から)
     var ticket: String?
     /// 動かして確かめたこと
     var verified: [VerifiedView]
@@ -612,7 +618,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case ticketAdd(ScreenRequestTicketAdd)
     /// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
     case ticketPick(ScreenRequestTicketPick)
-    /// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 17 から)
+    /// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)
     case ticketOrder(ScreenRequestTicketOrder)
     /// チケットを取りやめる
     case ticketCancel(ScreenRequestTicketCancel)
@@ -801,7 +807,7 @@ struct ScreenRequestTicketPick: Codable, Equatable, Sendable {
     var ticket: String
 }
 
-/// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 17 から)
+/// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)
 struct ScreenRequestTicketOrder: Codable, Equatable, Sendable {
     var tickets: [String]
 }
@@ -1075,13 +1081,13 @@ struct TicketView: Codable, Equatable, Sendable {
     var id: String
     /// 今の状態になった時刻
     var movedMs: UInt64
-    /// 状態を変えた記録(古いものから。版 16 から)
+    /// 状態を変えた記録(古いものから。版 17 から)
     var moves: [MoveView]?
     var priority: TicketPriority
-    /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 16 から)
+    /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
     var prs: [PrView]?
     var repo: String
-    /// 担当のタスクが受けたチケットは、これだけ(版 16 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
+    /// 担当のタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
     /// 書いてないものも、このチケットのものと言える
     var sole: Bool?
     var state: TicketState

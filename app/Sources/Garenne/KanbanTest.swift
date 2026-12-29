@@ -3,22 +3,14 @@ import AppKit
 import SwiftUI
 
 extension SelfTest {
-    /// 人の前に出さずに流すか(窓を画面の外に置き、絵は画面収録を使わずに自分で描いて書き出す)
-    static var quiet: Bool { ProcessInfo.processInfo.environment["GARENNE_SELFTEST"] == "kanban" }
-
     /// 看板の試し(GARENNE_SELFTEST=kanban)。中身は、先に `scripts/verify.sh kanban <置き場>` で用意しておく(docs/verify/app.md)
     static func kanban() async {
         guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
         let st = KanbanState.shared, ws = Workspace.shared, model = SessionsModel.shared
         func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
         func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
-        func size(_ w: CGFloat, _ h: CGFloat) { window()?.setFrame(NSRect(x: -9000, y: 0, width: w, height: h), display: true) }
-        /// 窓の中身を、そのまま描いて書き出す(ガラスとターミナルは写らない。看板は、窓の色で塗ってあるので写る)
-        func shot(_ name: String) {
-            guard let v = window()?.contentView, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return log("SELFTEST BAD shot \(name)") }
-            v.cacheDisplay(in: v.bounds, to: r)
-            try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
-        }
+        func size(_ w: CGFloat, _ h: CGFloat) { window()?.setFrame(NSRect(x: 60, y: 60, width: w, height: h), display: true) }
+        func shot(_ name: String) { SelfTest.shoot(window(), "\(shots)/\(name).png") }
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
                                                              context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
@@ -93,6 +85,12 @@ extension SelfTest {
             shot(name)
             st.escape()
         }
+        // 2枚持つ担当がペインで待つと、どちらのチケットも動かさず、1枚の札にする
+        let two = first(.doing) { $0.ticket != nil && $0.ticket?.sole != true }?.task
+        if let t = model.tasks.first(where: { $0.id == two }), let s = t.sessions.first {
+            let mine = KanbanItem.all(BoardState.shared.board, asks: [], blocked: [s], tasks: model.tasks).filter { $0.lane == .mine }
+            check("pane-card", mine.map(\.id) == ["pane-\(s)"] && mine.first?.title == KanbanText.blocked(t.title))
+        } else { check("no-two", false) }
         st.unfolded = true
         await rest(0.4); shot("8-unfolded")
         size(640, 600)
@@ -121,19 +119,17 @@ extension SelfTest {
         check("not-doing", !st.drop(first(.doing)?.id ?? "", on: before[0]))
         BoardState.shared.adding = true
         await rest(0.8)
-        // 書く窓は別の窓なので、それだけを描いて書き出す
-        if let v = NSApp.windows.first(where: { $0.isVisible && !$0.styleMask.contains(.titled) && $0.contentView.map { $0.bounds.height > 100 } ?? false })?.contentView, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
-            v.cacheDisplay(in: v.bounds, to: r)
-            try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(shots)/11-write.png"))
-        } else { check("no-popover", false) }
         BoardState.shared.draft.title = "看板から書いたもの"
+        await rest(0.5)
+        // 書く窓は別の窓なので、それだけを書き出す
+        SelfTest.shoot(NSApp.windows.first { $0.isVisible && !$0.styleMask.contains(.titled) && $0.contentView.map { $0.bounds.height > 100 } ?? false }, "\(shots)/11-write.png")
         BoardState.shared.add()
         await rest(1.5)
         check("added", !BoardState.shared.adding && items().contains { $0.lane == .todo && $0.title == "看板から書いたもの" })
         shot("12-ordered")
         st.close()
         await rest(0.5)
-        // 開け閉めで、主スレッドがふさがる長さと、コマの間(窓が画面の外だと、コマは測れない)
+        // 開け閉めで、主スレッドがふさがる長さと、コマの間(窓が隠れていると、コマは測れないことがある)
         let frames = FrameWatch()
         for i in 0..<8 {
             let from = CACurrentMediaTime()
@@ -142,6 +138,17 @@ extension SelfTest {
             await rest(0.5)
             log("SELFTEST frames \(i % 2 == 0 ? "open" : "close") blocked=\(frames.blocked(from, from + 0.5))ms \(frames.stop())")
         }
+        // 何度開け閉めしても(閉じかけで開き直しても)、閉じたらペインがキーを受ける
+        var lost: [String] = []
+        for i in 0..<24 {
+            st.open(i % 3 == 0 ? items().first?.id : nil)
+            await rest(i % 2 == 0 ? 0.05 : 0.25)
+            st.close()
+            if i % 4 == 3 { await rest(0.04); st.open(); await rest(0.04); st.close() }
+            await rest(0.4)
+            if let w = window(), w.firstResponder === w { lost.append("\(i):\(responder())") }
+        }
+        log("SELFTEST \(lost.isEmpty ? "ok" : "BAD") keys-back lost=\(lost)")
         // 詳細への行き来
         st.open()
         await rest(0.5)

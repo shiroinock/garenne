@@ -115,6 +115,10 @@
         "question": {
           "type": "string"
         },
+        "stuck": {
+          "description": "リードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら\nリードも答えられる",
+          "type": "boolean"
+        },
         "task": {
           "description": "何についてのものか(タスクの外のエージェントが聞いたものには無い)と、その題",
           "type": [
@@ -156,7 +160,7 @@
         },
         "loose": {
           "default": [],
-          "description": "チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 16 から)",
+          "description": "チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 17 から)",
           "items": {
             "$ref": "#/$defs/LooseTask"
           },
@@ -514,6 +518,13 @@
         "state": {
           "$ref": "#/$defs/TicketState"
         },
+        "to": {
+          "description": "渡した先のタスクの題(そのときのもの。あとで渡し直しても変わらない)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "why": {
           "description": "渡す先を選んだ理由など",
           "type": [
@@ -634,7 +645,7 @@
           "type": "integer"
         },
         "opened_ms": {
-          "description": "出した時刻と、マージした・閉じた・取りやめた時刻(版 16 から)",
+          "description": "出した時刻と、マージした・閉じた・取りやめた時刻(版 17 から)",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1248,7 +1259,7 @@
           "type": "integer"
         },
         "ticket": {
-          "description": "どのチケットのものか(分からなければ無し。版 16 から)",
+          "description": "どのチケットのものか(分からなければ無し。版 17 から)",
           "type": [
             "string",
             "null"
@@ -1659,7 +1670,7 @@
           "type": "object"
         },
         {
-          "description": "未着手のチケットを、この順に並べ替える(見えている順の全部。版 17 から)",
+          "description": "未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)",
           "properties": {
             "op": {
               "const": "ticket_order",
@@ -2369,7 +2380,7 @@
           "type": "integer"
         },
         "moves": {
-          "description": "状態を変えた記録(古いものから。版 16 から)",
+          "description": "状態を変えた記録(古いものから。版 17 から)",
           "items": {
             "$ref": "#/$defs/MoveView"
           },
@@ -2379,7 +2390,7 @@
           "$ref": "#/$defs/TicketPriority"
         },
         "prs": {
-          "description": "担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 16 から)",
+          "description": "担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)",
           "items": {
             "$ref": "#/$defs/PrView"
           },
@@ -2389,7 +2400,7 @@
           "type": "string"
         },
         "sole": {
-          "description": "担当のタスクが受けたチケットは、これだけ(版 16 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか\n書いてないものも、このチケットのものと言える",
+          "description": "担当のタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか\n書いてないものも、このチケットのものと言える",
           "type": "boolean"
         },
         "state": {

@@ -40,12 +40,14 @@ enum KanbanText {
         }
     }
     static let owner = "担当", author = "書いた人", priority = "優先度", after = "先に要るもの", repo = "リポジトリ", why = "わけ"
+    static func blocked(_ task: String) -> String { "「\(task)」の担当が、ペインで答えを待っている" }
     static func lead(_ task: String) -> String { "「\(task)」のリード" }
     static func opened(_ pr: String) -> String { "\(pr) を出した" }
     static func settled(_ pr: String, _ s: PrState) -> String {
         switch s {
         case .merged: "\(pr) をマージした"
         case .closed: "\(pr) をマージせずに閉じた"
+        case .superseded: "\(pr) をほかの PR に置き換えた"
         default: "\(pr) を取りやめた"
         }
     }
@@ -81,9 +83,9 @@ struct KanbanColumn {
     ]
 }
 
-/// 札1枚:チケットか、チケット無しで始めたタスクか、どのチケットのものか分からない質問
+/// 札1枚:チケットか、チケット無しで始めたタスクか、どのチケットのものか分からない質問と、ペインでの待ち
 struct KanbanItem: Identifiable, Equatable {
-    enum Source: Equatable { case ticket(TicketView), loose(LooseTask), ask(Ask) }
+    enum Source: Equatable { case ticket(TicketView), loose(LooseTask), ask(Ask), pane(String, TaskView) }
     let source: Source
     let lane: KanbanColumn.Lane
     /// 人が決める質問
@@ -96,6 +98,7 @@ struct KanbanItem: Identifiable, Equatable {
         case .ticket(let t): t.id
         case .loose(let t): t.id
         case .ask(let a): a.id
+        case .pane(let s, _): "pane-\(s)"
         }
     }
     var title: String {
@@ -103,6 +106,7 @@ struct KanbanItem: Identifiable, Equatable {
         case .ticket(let t): t.title
         case .loose(let t): t.title
         case .ask(let a): a.question
+        case .pane(_, let t): KanbanText.blocked(t.title)
         }
     }
     /// 担当のタスク
@@ -111,6 +115,7 @@ struct KanbanItem: Identifiable, Equatable {
         case .ticket(let t): t.task
         case .loose(let t): t.id
         case .ask(let a): a.task
+        case .pane(_, let t): t.id
         }
     }
     var ticket: TicketView? { if case .ticket(let t) = source { t } else { nil } }
@@ -118,14 +123,14 @@ struct KanbanItem: Identifiable, Equatable {
         switch source {
         case .ticket(let t): t.movedMs
         case .loose(let t): t.movedMs
-        case .ask: nil
+        case .ask, .pane: nil
         }
     }
     var steps: [StepView] {
         switch source {
         case .ticket(let t): t.steps ?? []
         case .loose(let t): t.steps
-        case .ask: []
+        case .ask, .pane: []
         }
     }
     /// 取りやめたものと、置き換えたものは数えない
@@ -133,7 +138,7 @@ struct KanbanItem: Identifiable, Equatable {
         let all = switch source {
         case .ticket(let t): t.prs ?? []
         case .loose(let t): t.prs
-        case .ask: [PrView]()
+        case .ask, .pane: [PrView]()
         }
         return all.filter { $0.state != .cancelled && $0.state != .superseded }
     }
@@ -165,7 +170,9 @@ struct KanbanItem: Identifiable, Equatable {
             // 取りやめたものは、質問が残っていなければ出さない
             case .cancelled: if asks.isEmpty { return nil } else { lane = .mine }
             }
-            let stuck = t.state == .assigned ? stuck(t.task) : []
+            // 同じ担当がいま何枚も持っていれば、どれのための待ちかは分からない(下で、1枚の札にする)
+            let alone = t.state == .assigned && b.tickets.count { $0.state == .assigned && $0.task == t.task } == 1
+            let stuck = alone ? stuck(t.task) : []
             return KanbanItem(source: .ticket(t), lane: turn(asks, stuck, else: lane), asks: asks, blocked: stuck)
         }
         out += (b.loose ?? []).map { t in
@@ -173,6 +180,10 @@ struct KanbanItem: Identifiable, Equatable {
             return KanbanItem(source: .loose(t), lane: turn(asks, stuck, else: t.closed ? .done : .doing), asks: asks, blocked: stuck)
         }
         out += left.map { KanbanItem(source: .ask($0), lane: .mine, asks: [$0]) }
+        let told = Set(out.flatMap(\.blocked))
+        for t in tasks where t.closed != true {
+            out += t.sessions.filter { blocked.contains($0) && !told.contains($0) }.map { KanbanItem(source: .pane($0, t), lane: .mine, blocked: [$0]) }
+        }
         let done = out.filter { $0.lane == .done }.sorted { ($0.movedMs ?? 0, $1.id) > ($1.movedMs ?? 0, $0.id) }
         return out.filter { $0.lane != .done } + done
     }
@@ -386,6 +397,8 @@ private struct KanbanColumnView: View {
                         }
                 }
             }
+            // 「+」のある列だけ、見出しが下がらないように
+            .frame(minHeight: 24)
             .padding(.horizontal, 4)
             if items.isEmpty {
                 Text(column.empty).font(.callout).foregroundStyle(.tertiary).frame(maxWidth: .infinity, minHeight: 60)
@@ -559,12 +572,23 @@ private struct KanbanKeys: NSViewRepresentable {
 
     final class KeyView: NSView {
         private var watch: NSKeyValueObservation?
+        /// 載っていた窓
+        private weak var left: NSWindow?
         override var acceptsFirstResponder: Bool { true }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             watch = nil
-            guard let window else { return }
+            guard let window else {
+                // 消えていく動きの終わりに、受け手のまま外れたら、ペインに受け直させる(ほかが受けていれば、奪わない)
+                DispatchQueue.main.async { [weak left] in
+                    if let left, left.firstResponder === left, !SwitcherState.takesKeys { Workspace.shared.refocus() }
+                }
+                return
+            }
+            // 閉じていくあいだに載せ直されても、ペインから受け手を取り返さない
+            left = window
+            guard KanbanState.shared.isOpen else { return }
             window.makeFirstResponder(self)
             // 書いていた欄が消えたときと、Tab で後ろのペインに移ったときは、受け直す(見えないターミナルに字が入らないように)
             watch = window.observe(\.firstResponder) { [weak self] _, _ in

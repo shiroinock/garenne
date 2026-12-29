@@ -183,11 +183,7 @@ enum PicturesTest {
         func check(_ name: String, _ ok: Bool) { if !ok { SelfTest.log("SELFTEST BAD \(name)") } }
         func main() -> NSWindow? { NSApp.windows.first { $0.isVisible } }
         func shot(_ w: NSWindow?, _ name: String) {
-            guard let w else { return check("no-window-\(name)", false) }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
+            SelfTest.shoot(w, "\(shots)/\(name).png")
         }
         // 分け方
         let dir = NSTemporaryDirectory() + "garenne-pictures-\(ProcessInfo.processInfo.processIdentifier)"
@@ -219,7 +215,7 @@ enum PicturesTest {
         check("names", String(named.characters) == "前:a/x.png、後:b/x.png。" && named.runs.filter { $0.link != nil }.count == 2)
         try? FileManager.default.removeItem(atPath: dir)
 
-        step(3) { NSApp.activate(); main()?.setFrame(NSRect(x: 80, y: 60, width: 1100, height: 800), display: true); SidebarState.shared.open(.waiting) }
+        step(3) { SelfTest.front(); main()?.setFrame(NSRect(x: 80, y: 60, width: 1100, height: 800), display: true); SidebarState.shared.open(.waiting) }
         step(5) { shot(main(), "1-list") }
         step(6) {
             // 質問に書かれた、はじめの画像を押したのと同じこと

@@ -40,6 +40,12 @@ pub struct Flow {
     /// 今の段が、続けて途中で止まった回数(段のコマンドが本体を落とすとき、流し直し続けないように)
     #[serde(default)]
     pub cut: u32,
+    /// 今の段が、リードが直してやり直せば済むわけで、続けて止まった回数(次の段に進むか、別のことを聞いたら 0 に戻る)
+    #[serde(default)]
+    pub stalls: u32,
+    /// いちばん新しく聞いた時刻
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_ms: Option<u64>,
     /// 止まって聞いた回数(聞くことの ID に使う。ワークフローを始め直しても、続きから数える)
     #[serde(default)]
     pub asked: u32,
@@ -502,6 +508,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             base,
             proc,
             cut: 0,
+            stalls: 0,
+            asked_ms: None,
             asked,
             told_to: None,
             sent: None,
@@ -523,11 +531,14 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
     let go = |f: &mut Flow, next: Next| {
         f.status = match next {
             Next::Step { step } => {
+                f.stalls = 0;
                 f.at = step;
                 FlowStatus::Ready
             }
             Next::Ask { reason, limit } => {
                 f.asked += 1;
+                f.asked_ms = Some(at_ms);
+                f.stalls = if limit { 0 } else { f.stalls + 1 };
                 let head = f.runs.last().map(|r| r.head.clone());
                 FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None }
             }
@@ -633,6 +644,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         FlowEvent::Asked { reason, limit, head } => {
             interrupt(f);
             f.asked += 1;
+            f.asked_ms = Some(at_ms);
+            f.stalls = if limit { 0 } else { f.stalls + 1 };
             f.status = FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None };
         }
         FlowEvent::Checks { n, checks } => {
@@ -653,6 +666,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             }
             f.cut = 0;
             go(f, Next::Ask { reason, limit: false });
+            f.stalls = 0;
             if let FlowStatus::Asking { consent: c, on, .. } = &mut f.status {
                 *c = Some(consent);
                 *on = Some(what);
@@ -784,6 +798,21 @@ impl Flow {
     pub fn gating(&self) -> bool {
         let wf = crate::workflow::parse(&self.def).ok();
         wf.is_some_and(|w| w.steps.iter().any(|s| s.id == self.at && s.guards()))
+    }
+
+    /// リードが直してやり直せば済む止まり方か(上限でも、人の許しを待っているのでもない)
+    pub fn lead_can_fix(&self) -> bool {
+        matches!(self.status, FlowStatus::Asking { limit: false, consent: None, .. })
+    }
+
+    /// 今の commit についてだけ聞いているなら、その commit
+    pub fn asked_commit(&self) -> Option<&str> {
+        match &self.status {
+            FlowStatus::Asking { consent: Some(Consent::Merge | Consent::Policy | Consent::NoCi), on, .. } => {
+                on.as_deref()
+            }
+            _ => None,
+        }
     }
 
     /// 今の段が落ちたときの戻り先
@@ -1147,6 +1176,25 @@ mod tests {
         // 始め直しても、番号は続きから。前のコマンドも忘れない
         s.ev(FlowEvent::Started { name: "x".into(), def: DEF.into(), first: "impl".into(), ticket: None });
         assert_eq!((s.f().runs.len(), s.f().proc.clone(), s.run()), (0, Some(proc), 2));
+    }
+
+    /// リードに任せた止まり方は、どう記録されたものでも、続けて止まった回数を数える
+    #[test]
+    fn stalls_are_counted_until_the_step_goes_on() {
+        let mut s = Sim(None);
+        s.ev(FlowEvent::Started { name: "x".into(), def: DEF.into(), first: "impl".into(), ticket: None });
+        let asked = |s: &mut Sim, limit| s.ev(FlowEvent::Asked { reason: "x".into(), limit, head: None });
+        for n in 1..=3 {
+            // 流している途中でも、流す前でも
+            if n % 2 == 0 {
+                s.run();
+            }
+            asked(&mut s, false);
+            assert!(s.f().stalls == n && s.f().lead_can_fix(), "{:?}", s.f());
+            s.ev(FlowEvent::Retried);
+        }
+        asked(&mut s, true);
+        assert!(s.f().stalls == 0 && !s.f().lead_can_fix() && s.f().asked_ms == Some(1));
     }
 
     #[test]

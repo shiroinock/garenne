@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる
-pub const REVISION: u32 = 17;
+pub const REVISION: u32 = 18;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -109,7 +109,7 @@ pub enum ScreenOp {
     },
     /// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
     TicketPick { ticket: String, seen: State },
-    /// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 17 から)
+    /// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)
     TicketOrder { tickets: Vec<String> },
     /// チケットを取りやめる
     TicketCancel { ticket: String, seen: State },
@@ -175,7 +175,7 @@ pub struct Board {
     pub closed_tasks: Vec<TaskRef>,
     /// チケットを書く先に選べるリポジトリ(最近使ったものから)
     pub repos: Vec<String>,
-    /// チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 16 から)
+    /// チケット無しで始めたタスク。終わっていないものと、最近終わったもの(新しいものから。版 17 から)
     #[serde(default)]
     pub loose: Vec<LooseTask>,
 }
@@ -220,16 +220,16 @@ pub struct TicketView {
     pub created_ms: u64,
     /// 今の状態になった時刻
     pub moved_ms: u64,
-    /// 担当のタスクが受けたチケットは、これだけ(版 16 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
+    /// 担当のタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
     /// 書いてないものも、このチケットのものと言える
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sole: bool,
-    /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 16 から)
+    /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prs: Vec<PrView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<StepView>,
-    /// 状態を変えた記録(古いものから。版 16 から)
+    /// 状態を変えた記録(古いものから。版 17 から)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moves: Vec<MoveView>,
 }
@@ -240,6 +240,9 @@ pub struct MoveView {
     pub state: State,
     /// 変えたのは誰か
     pub by: String,
+    /// 渡した先のタスクの題(そのときのもの。あとで渡し直しても変わらない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
     /// 渡す先を選んだ理由など
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
@@ -520,7 +523,10 @@ impl TaskView {
                 step: f.at.clone(),
                 state,
                 steps: steps(f),
-                waiting: f.waits_on().map(Into::into),
+                waiting: match state {
+                    FlowState::Asking => t.quiet(&crate::ask::flow_id(&t.id, f.asked)),
+                    _ => f.waits_on().map(Into::into),
+                },
                 visit: Some(visit(f)),
             })
         });

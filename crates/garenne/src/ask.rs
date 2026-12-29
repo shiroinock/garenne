@@ -39,6 +39,10 @@ pub struct Ask {
     /// 人の言葉を伝えて許せるのは、窓口だけ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub desk: bool,
+    /// リードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら
+    /// リードも答えられる
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stuck: bool,
 }
 
 /// 選べること
@@ -176,8 +180,38 @@ pub fn left_id(task: &str, asked: u32) -> String {
     format!("{task}/left-{asked}")
 }
 
+/// 同じ段がこの回数だけ続けて止まったら、リードだけでは片付かないとみて、人にも出す
+const STALLS: u32 = 3;
+
+/// リードが片付けるので人に出していないときの、待っているもの
+pub const LEAD: &str = "リードの対応";
+
+/// まだ人に出していないことと、待っているもの
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quiet {
+    pub ask: Ask,
+    pub why: String,
+}
+
 impl TaskRec {
-    /// 答えを待っていること
+    /// まだ済んでいない、人に聞く前に待つこと
+    pub fn open_holds(&self) -> impl Iterator<Item = &crate::task::Hold> {
+        self.holds.iter().filter(|h| h.done.is_none())
+    }
+
+    /// 聞いていること `ask` を、まだ人に出さないなら、待っているもの。人が答えないと進めず、答えるのに要るものが
+    /// そろっているときだけ出す(隠しても、ID を指せば答えられる)
+    pub fn quiet(&self, ask: &str) -> Option<String> {
+        // 付けた条件は、リードに任せるかより先に見る(知らせる先がいなくなっても、条件が済むまでは出さない)
+        let why: Vec<_> = self.open_holds().map(|h| h.why.as_str()).collect();
+        if !why.is_empty() {
+            return Some(why.join("・"));
+        }
+        let f = self.flow.as_ref().filter(|f| f.lead_can_fix() && f.stalls < STALLS)?;
+        (ask == flow_id(&self.id, f.asked)).then(|| LEAD.into())
+    }
+
+    /// 答えを待っていること(まだ人に出していないものも入れる)
     pub fn asks(&self) -> Vec<Ask> {
         if self.closed {
             return Vec::new();
@@ -194,6 +228,7 @@ impl TaskRec {
             human: false,
             direct: false,
             desk: false,
+            stuck: false,
         };
         let mut out = Vec::new();
         for p in self.prs.iter().filter(|p| p.state == PrState::Closed) {
@@ -262,6 +297,29 @@ impl TaskRec {
                 a.choices.insert(0, choice(ALLOW, label, None));
                 a.direct = *c == Consent::Policy;
                 a.desk = matches!(c, Consent::Merge | Consent::Resend);
+                // 待つあいだに確かめた結果(このワークフローを始めてからのものと、始める前でも、聞いている commit で確かめたもの)
+                if matches!(c, Consent::Merge | Consent::Policy) {
+                    let from = f.runs.first().map_or(0, |r| r.started_ms);
+                    let seen = self.holds.iter().filter_map(|h| Some((h, h.done.as_ref()?)));
+                    let list: String = seen
+                        .filter(|(_, d)| d.at_ms >= from || (d.head.is_some() && d.head.as_deref() == f.asked_commit()))
+                        .filter_map(|(h, d)| {
+                            // 確かめたあとに commit が進んでいれば、前のもののことだと分かるようにする
+                            let now = f.asked_commit();
+                            let old = d.head.as_deref().filter(|h| now.is_some_and(|n| n != *h));
+                            let old = old.map(|h| {
+                                format!(
+                                    "(前の commit {} で確かめた。今の commit では確かめていない)",
+                                    h.get(..7).unwrap_or(h)
+                                )
+                            });
+                            Some(format!("\n{}{}:\n{}", h.why, old.unwrap_or_default(), d.note.as_ref()?))
+                        })
+                        .collect();
+                    if let Some(b) = a.background.as_mut().filter(|_| !list.is_empty()) {
+                        b.push_str(&format!("\n\n確かめたこと{list}"));
+                    }
+                }
                 a.human = a.direct || a.desk;
             }
             out.push(a);

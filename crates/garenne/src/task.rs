@@ -81,6 +81,37 @@ pub struct TaskRec {
     /// 聞いたことへの答え(答えた順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<crate::ask::Answer>,
+    /// 人に聞く前に待つこと(付けた順。済んだものも残す)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<Hold>,
+}
+
+/// 人に聞く前に待つこと(「スクショの確認」など)。済むまで、本体がこのタスクについて聞くことを、人に出さない
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hold {
+    /// タスクの中の番号(1 から)
+    pub n: u32,
+    pub why: String,
+    /// 付けたセッション(人なら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<HoldDone>,
+}
+
+/// 待つことが済んだ記録
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HoldDone {
+    pub at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// 済ませたときの worktree の commit(どの中身を確かめたのか)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// 確かめた結果(画像の場所も書ける)。このあとのマージの質問に添える
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// 片付けを止めている、マージされていない変更
@@ -329,7 +360,27 @@ enum Event {
         ask: String,
         told: crate::ask::AnswerTold,
     },
+    /// 人に聞く前に待つことを付けた
+    Held {
+        n: u32,
+        why: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+    /// 待つことが済んだ
+    HoldDone {
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
 }
+
+/// 待つことが済んだときに書ける、確かめた結果の長さの上限(文字)
+const MAX_HOLD_NOTE: usize = 4000;
 
 pub struct Tasks {
     dir: PathBuf,
@@ -663,6 +714,34 @@ impl Tasks {
         }
     }
 
+    /// 人に聞く前に待つことを付ける(まだ聞いていない段のものにも効く)
+    pub fn hold(&mut self, id: &str, why: &str, by: Option<String>) -> Result<TaskRec> {
+        let n = self.open(id)?.holds.len() as u32 + 1;
+        let why = crate::ask::check_note(Some(why.into()))?.context("待つわけを書く")?;
+        self.record(id, Event::Held { n, why, by })
+    }
+
+    /// 待つことが済んだ
+    pub fn hold_done(
+        &mut self,
+        id: &str,
+        n: u32,
+        note: Option<String>,
+        head: Option<String>,
+        by: Option<String>,
+    ) -> Result<TaskRec> {
+        let h = self.open(id)?.holds.iter().find(|h| h.n == n);
+        let h = h.with_context(|| format!("タスク {id} に、待つこと {n} は無い"))?;
+        if h.done.is_some() {
+            bail!("待つこと {n}「{}」は、もう済んでいる", h.why);
+        }
+        let note = note.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        if note.as_ref().is_some_and(|t| t.chars().count() > MAX_HOLD_NOTE) {
+            bail!("確かめた結果は、{MAX_HOLD_NOTE} 文字までにする(長いものは、ファイルに書いて場所を書く)");
+        }
+        self.record(id, Event::HoldDone { n, head, note, by })
+    }
+
     /// まだ作っていない PR の予定を取りやめる
     pub fn drop_plan(&mut self, id: &str, n: u32) -> Result<TaskRec> {
         let p = self.pr(id, n)?;
@@ -915,6 +994,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         clean_agreed: false,
         left_asked: 0,
         answers: Vec::new(),
+        holds: Vec::new(),
     }
 }
 
@@ -1032,6 +1112,12 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         }
         Event::AnswerTold { ask, told } => {
             t.answers.iter_mut().filter(|a| a.ask == ask).for_each(|a| a.told = Some(told.clone()));
+        }
+        Event::Held { n, why, by } => t.holds.push(Hold { n, why, by, at_ms, done: None }),
+        Event::HoldDone { n, head, note, by } => {
+            t.holds.iter_mut().filter(|h| h.n == n).for_each(|h| {
+                h.done = Some(HoldDone { at_ms, head: head.clone(), by: by.clone(), note: note.clone() })
+            });
         }
         Event::Decided { id, title, body, by, role } => {
             if !t.decisions.iter().any(|d| d.id == id) {

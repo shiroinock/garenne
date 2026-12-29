@@ -153,13 +153,14 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     let f = wait_flow(&l, &id, |f| f["status"]["told"] == true);
     assert!(f["status"]["reason"].as_str().unwrap().contains("good.txt"), "{f}");
     commit(&slot, "good.txt");
-    // 直せば進むだけのもの(上限でないもの)は、リードも答えられる。押し出しで届く
-    let asks = screen.asks_until("次の質問", |a| a.len() == 1 && a[0]["id"] == ask(2).as_str());
-    assert!(asks[0].get("human").is_none(), "{asks:?}");
+    // 直せば進むだけのもの(上限でないもの)は、人には出さず、リードが片付ける
+    screen.asks_until("人への質問が消える", |a| a.is_empty());
+    let all = ok(&l.cli(&["asks"]));
+    assert!(all.contains("「リードの対応」を待っている") && all.contains(&ask(2)), "{all}");
     // 前に聞いたことへの遅れた答えは、今聞いていることに当てない
     assert!(err(l.cli_as(Some(&lead), &["answer", &ask(1), "stop"])).contains("聞いていない"));
     ok(&l.cli_as(Some(&lead), &["answer", &ask(2), "retry"]));
-    screen.asks_until("質問が消える", |a| a.is_empty());
+    assert!(!ok(&l.cli(&["asks"])).contains(&ask(2)));
     // リードが自分で決めたものは、窓口に知らせない
     assert!(ok(&l.cli_as(Some(&desk), &["inbox"])).contains("済んでいない知らせは無い"));
     let t = task_json(&l, &id);
@@ -660,9 +661,18 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     std::fs::remove_file(&made).unwrap();
 
     // 答えの形が違う(中身は理由に出さず、出力に残す)・サブスクリプションでない
+    let shown = |l: &Launcher| {
+        let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+        // 出すときは、人の番だと分かる印を付ける
+        assert!(asks.as_array().unwrap().iter().all(|a| a["stuck"] == true && a["human"].is_null()), "{asks}");
+        asks[0]["id"].is_string()
+    };
+    assert!(!shown(&l));
     review(&l, "echo himitsu; echo log >&2\n");
     flow(&l, &["retry"]);
     let why = asking(&l, 5);
+    // 同じ段で3回続けて止まったら、リードだけでは片付かないとみて、人にも出す
+    assert!(shown(&l));
     assert!(why.contains("形が違う") && !why.contains("himitsu"), "{why}");
     let log = flow(&l, &["log", "5"]);
     assert!(log.contains("himitsu") && log.contains("log"), "{log}");
@@ -1037,7 +1047,7 @@ case "$1 $2" in
 'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
 'pr create') [ -p making ] && cat making; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
-'api graphql') echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
+'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
 'api repos/me/proj/issues/2/comments'*) if [ "$5" = -X ]; then f=$(echo "$8" | sed 's/^body=@//'); cat "$f" >> comments; echo posted; elif [ -e comments ]; then echo '{"body":"'"$(head -1 comments)"'","html_url":"there","login":"me"}'; fi;;
@@ -1233,6 +1243,11 @@ fn the_gate_cannot_be_waived_and_sees_all_of_the_pr() {
 
 /// 関門からマージ、小さい指摘までの段。レビューは、いつも小さい指摘を1つ返す
 fn merge_task(l: &Launcher, setting: &str) -> (String, String, PathBuf) {
+    merge_task_after(l, setting, |_, _| {})
+}
+
+/// `before` は、ワークフローを始める前にすること(タスクとリード)
+fn merge_task_after(l: &Launcher, setting: &str, before: impl Fn(&str, &str)) -> (String, String, PathBuf) {
     let steps = format!(
         "id = \"review\"\nkind = \"review\"\ntier = \"light\"\non_fail = \"impl\"\n\
          [[step]]\nid = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
@@ -1249,6 +1264,7 @@ fn merge_task(l: &Launcher, setting: &str) -> (String, String, PathBuf) {
     let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
     run(&["task", "pr", "plan", "題", "--body-file", dir.join("body.md").to_str().unwrap(), "--task", &id]);
     commit(&slot, "a.txt");
+    before(&id, &lead);
     run(&["task", "flow", "start", "mini", "--task", &id]);
     wait_flow(l, &id, |f| f["status"]["run"] == 1);
     run(&["task", "flow", "done", "1", "--task", &id]);
@@ -1290,6 +1306,144 @@ fn merging_waits_for_the_human() {
     assert!(last["result"] == "skipped" && last["note"].as_str().unwrap().contains("1 件"), "{last}");
     assert!(!dir.join("comments").exists());
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "merged");
+}
+
+/// リードに任せる止まり方でも、知らせる先がいなくなれば人に出す(どこで見ても、同じように見せる)
+#[test]
+fn a_stop_nobody_can_fix_is_shown_to_the_human() {
+    let l = Launcher::new();
+    // 段のコマンドが、コミットしていないファイルを残す
+    let (id, lead, _) = flow_task(&l, "echo x > made.txt");
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    ok(&l.cli(&["task", "flow", "done", "1", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["status"]["told"] == true);
+    let quiet = "まだ人に出していない";
+    let show = || ok(&l.cli(&["task", "show", &id]));
+    assert!(ok(&l.cli(&["asks", "--json"])).trim() == "[]" && show().contains(quiet), "{}", show());
+    // 付けた条件があれば、知らせる先がいなくなっても、済むまでは出さない
+    ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
+    ok(&l.cli(&["stop", &lead]));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]");
+    ok(&l.cli(&["task", "hold", "done", "1", "--task", &id]));
+    let until = Instant::now() + Duration::from_secs(30);
+    while !ok(&l.cli(&["asks", "--json"])).contains("/flow-") {
+        assert!(Instant::now() < until, "人に出ない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!show().contains(quiet), "{}", show());
+}
+
+/// 待つことが残っていれば、CI が緑になっても、マージの質問を人に出さない。済んだら出し、また増えたら引っ込める
+#[test]
+fn a_question_is_shown_only_when_nothing_is_waited_for() {
+    let mut l = Launcher::with_env(FAST);
+    let (id, lead, dir) = merge_task_after(&l, "", |id, lead| {
+        assert_eq!(ok(&l.cli_as(Some(lead), &["task", "hold", "add", "スクショの確認", "--task", id])).trim(), "1");
+    });
+    let asking = |f: &serde_json::Value| f["status"]["consent"] == "merge" && f["status"]["told"] == true;
+    let f = wait_flow(&l, &id, asking);
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    let json = |l: &Launcher| serde_json::from_str::<serde_json::Value>(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    let hidden = |l: &Launcher| {
+        assert_eq!(json(l), serde_json::json!([]));
+        let mut screen = Screen::subscribed(&l.core.dir);
+        screen.asks_until("質問の無い一覧", |a| a.is_empty());
+        let mut screen = Screen::subscribed(&l.core.dir);
+        // 止まっているわけは、仕事のほうに見える
+        screen.until("tasks", "待っているもの", |t| t[0]["flow"]["waiting"] == "スクショの確認");
+        let all = ok(&l.cli(&["asks"]));
+        assert!(all.contains("まだ人に出していないこと") && all.contains(&ask), "{all}");
+    };
+    hidden(&l);
+    let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
+    assert!(got.contains("人の画面には出していない") && got.contains("task hold done"), "{got}");
+    // 本体を立て直しても、条件は残る
+    restart_fast(&mut l);
+    hidden(&l);
+    // 付けた側が、代わりに進めることはできない
+    assert!(!l.cli_as(Some(&lead), &["answer", &ask, "allow", "--human", "よい"]).status.success());
+
+    // 済ませると、確かめた結果を添えて、そのとき出る
+    let hold = |args: &[&str]| l.cli_as(Some(&lead), &[&["task", "hold"], args, &["--task", &id]].concat());
+    let mut screen = Screen::subscribed(&l.core.dir);
+    ok(&hold(&["done", "1", "--note", "崩れは無い\n/tmp/shot.png"]));
+    assert!(!hold(&["done", "1"]).status.success() && !hold(&["done", "9"]).status.success());
+    let asks = screen.asks_until("マージの質問", |a| a.len() == 1);
+    let background = asks[0]["background"].as_str().unwrap();
+    assert!(
+        asks[0]["id"] == ask.as_str() && background.contains("スクショの確認:\n崩れは無い\n/tmp/shot.png"),
+        "{asks:?}"
+    );
+    // 出したあとに条件が増えたら、引っ込める
+    ok(&hold(&["add", "別の画面の確認"]));
+    screen.asks_until("引っ込んだ一覧", |a| a.is_empty());
+    ok(&hold(&["done", "2"]));
+    screen.asks_until("また出た質問", |a| a.len() == 1);
+    // commit が進んだら、前の commit についての質問は引っ込め、段を流し直す
+    commit(Path::new(task_json(&l, &id)["worktree"].as_str().unwrap()), "b.txt");
+    screen.asks_until("古くなった質問が消える", |a| a.is_empty());
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    assert_eq!(lines(dir.join("merges")), 0);
+    // 新しい commit の質問に、前の commit で確かめた結果が、そのまま付かない
+    ok(&l.cli(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let asks = screen.asks_until("新しい commit の質問", |a| a.len() == 1);
+    assert!(asks[0]["background"].as_str().unwrap().contains("今の commit では確かめていない"), "{asks:?}");
+}
+
+/// 聞かずにマージする設定でも、待つことが残っていれば進めない。人は、待っているものにも自分で答えられる。長く待てば窓口に知らせる
+#[test]
+fn a_waited_merge_is_not_automatic_and_the_desk_hears_of_long_waits() {
+    let l = Launcher::with_env(&[FAST, &[("GARENNE_HOLD_LONG_MS", "300")]].concat());
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (id, _, dir) = merge_task_after(&l, AUTO, |id, _| {
+        // 始める前に済ませた結果も、同じ commit なら質問に添える
+        ok(&l.cli(&["task", "hold", "add", "下見", "--task", id]));
+        ok(&l.cli(&["task", "hold", "done", "1", "--note", "先に見た", "--task", id]));
+        ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", id]));
+    });
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["status"]["told"] == true);
+    assert_eq!(lines(dir.join("merges")), 0);
+    let all = ok(&l.cli(&["asks"]));
+    assert!(all.contains("先に見た") && !all.contains("今の commit では確かめていない"), "{all}");
+    let until = Instant::now() + Duration::from_secs(30);
+    while !ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains("「スクショの確認」を") {
+        assert!(Instant::now() < until, "窓口に知らせない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
+}
+
+/// マージしてよいかを確かめている最中に、待つことが付いたら、聞かずにマージする設定でも進めない
+#[test]
+fn a_hold_added_while_checking_stops_an_automatic_merge() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let l = Launcher::with_env(FAST);
+    let look = std::fs::canonicalize(&l.core.dir).unwrap().join("look");
+    assert!(std::process::Command::new("mkfifo").arg(&look).status().unwrap().success());
+    let (id, _, dir) = merge_task(&l, AUTO);
+    // GitHub の答えを1つずつ通し、マージの段が答えを待つところで止める
+    let pass = || std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&look).is_ok();
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let f = task_json(&l, &id)["flow"].take();
+        if f["at"] == "merge" && f["status"]["state"] == "running" {
+            break;
+        }
+        assert!(Instant::now() < until, "マージの段に来ない: {f}");
+        pass();
+    }
+    ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
+    while !pass() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::remove_file(&look).unwrap();
+    wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    assert_eq!(lines(dir.join("merges")), 0);
 }
 
 /// マージを頼んだまま本体が落ちたら、マージされていれば頼み直さずに終わる。小さい指摘は1度だけ書く

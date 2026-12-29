@@ -695,11 +695,7 @@ extension SelfTest {
         }
         func main() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
         func shot(_ name: String) {
-            guard let w = main() else { return }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
+            SelfTest.shoot(main(), "\(shots)/\(name).png", wait: false)
         }
         func surface() -> TerminalNSView? { ws.focusedPane.flatMap { TerminalStore.shared.view(for: $0) as? TerminalNSView } }
         func fill(_ color: Int) {

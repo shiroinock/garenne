@@ -49,7 +49,7 @@ pub struct PrView {
     /// どのチケットのものか(分からなければ無し。版 15 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
-    /// 出した時刻と、マージした・閉じた・取りやめた時刻(版 16 から)
+    /// 出した時刻と、マージした・閉じた・取りやめた時刻(版 17 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,7 +93,7 @@ pub struct RunView {
     /// 出力(`task_file` で開く)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
-    /// どのチケットのものか(分からなければ無し。版 16 から)
+    /// どのチケットのものか(分からなければ無し。版 17 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
 }

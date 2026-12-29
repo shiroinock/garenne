@@ -132,6 +132,7 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
     let moves = t.moves.iter().map(|m| MoveView {
         state: m.to,
         by: names.who(m.by.as_deref()),
+        to: m.assignee.as_ref().and_then(|a| names.tasks.get(&a.task)).map(|t| t.title.clone()),
         why: m.why.clone(),
         at_ms: m.at_ms,
     });
@@ -209,12 +210,23 @@ pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
     past.sort_by_key(|t| std::cmp::Reverse(t.created_ms));
     let past = past.into_iter().take(CLOSED).map(|t| TaskRef { id: t.id.clone(), title: t.title.clone() }).collect();
 
+    // 開いているタスクが、チケットの札で見えているか:いま受けているチケットがあるか、受けたものを全部済ませた。
+    // どちらでもなければ(TODO に戻した・ほかに渡した・取りやめた)、自分の札で出す
+    let with = |state: State| -> BTreeSet<(&str, &str)> {
+        let of = all.iter().filter(|(t, _)| t.state == state);
+        of.filter_map(|(t, _)| Some((last_assignee(t)?.task.as_str(), t.id.as_str()))).collect()
+    };
+    let (busy, finished) = (with(State::Assigned), with(State::Done));
+    let held = |task: &str| {
+        busy.iter().any(|(t, _)| *t == task)
+            || names.given.get(task).is_some_and(|g| g.iter().all(|id| finished.contains(&(task, id.as_str()))))
+    };
     let mut loose: Vec<_> = names
         .tasks
         .values()
         // 立てられなかったものと、何も届けずに終わったものは出さない
         .filter(|t| !t.closed || t.done || t.prs.iter().any(|p| p.state == PrState::Merged))
-        .filter(|t| !names.given.contains_key(&t.id))
+        .filter(|t| if t.closed { !names.given.contains_key(&t.id) } else { !held(&t.id) })
         .map(|t| LooseTask {
             id: t.id.clone(),
             title: t.title.clone(),

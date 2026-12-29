@@ -978,12 +978,21 @@ struct FocusSink: NSViewRepresentable {
 @MainActor
 enum SelfTest {
     nonisolated static func log(_ s: String) {
+        if hold(s) { return }
         FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
     }
 
+    private static var awake: NSObjectProtocol?
+
     static func run() {
         let mode = ProcessInfo.processInfo.environment["GARENNE_SELFTEST"]
-        // window:窓の番号だけを出す(開き直したときの様子を撮るため)
+        if mode != nil {
+            log("SELFTEST 画面収録の許可=\(CGPreflightScreenCaptureAccess()) 前に出す=\(!isQuiet)")
+            shootOnSignal()
+            // 隠れたまま十数秒たつと、macOS がアプリを遅く動かし(App Nap)、測った時間も手順の間合いも狂うので、断る
+            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "selftest")
+        }
+        // window:立てたままにする(開き直したときの様子などを、合図で撮るため)
         if mode == "window" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                 MainActor.assumeIsolated {
@@ -1075,7 +1084,10 @@ enum SelfTest {
             keys()
             return
         }
-        guard mode == "1" else { return }
+        guard mode == "1" else {
+            if let mode, mode != "window" { log("SELFTEST BAD 知らない試し: \(mode)") }
+            return
+        }
         let ws = Workspace.shared
         func type(_ s: String) {
             guard let p = ws.focusedPane, let surface = (TerminalStore.shared.view(for: p) as? TerminalNSView)?.surface else { return }
@@ -1189,13 +1201,10 @@ extension SelfTest {
         }
         func window() -> NSWindow? { NSApp.windows.first(where: \.isVisible) }
         func shot(_ name: String) {
-            guard let w = window() else { return }
+            guard let w = window() else { return log("SELFTEST BAD shot \(name) 窓が出ていない") }
             log("SELFTEST \(name) open=\(st.isOpen) unseen=\(st.unseen) items=\(st.items.map { "\($0.seq)\($0.read ? "r" : "")" }) "
                 + "toast=\(st.toast?.sender(model) ?? "-") panes=\(ws.panes.map(\.content.title)) responder=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") error=\(model.error ?? "-")")
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
+            SelfTest.shoot(w, "\(shots)/\(name).png")
         }
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
@@ -1261,13 +1270,10 @@ extension SelfTest {
         }
         func window() -> NSWindow? { NSApp.windows.first(where: \.isVisible) }
         func shot(_ name: String) {
-            guard let w = window() else { return }
+            guard let w = window() else { return log("SELFTEST BAD shot \(name) 窓が出ていない") }
             log("SELFTEST \(name) open=\(st.isOpen) selected=\(ws.spaces.first { $0.id == st.selected }?.name ?? "新") space=\(ws.space.name) spaces=\(ws.spaces.count) "
                 + "responder=\(w.firstResponder.map { "\(Swift.type(of: $0))" } ?? "-")")
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
+            SelfTest.shoot(w, "\(shots)/\(name).png")
         }
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
             guard let w = window() else { return }
@@ -1290,7 +1296,7 @@ extension SelfTest {
             }, visit: 1)
         }
         step(2.5) {
-            NSApp.activate()
+            SelfTest.front()
             window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 720), display: true)
             model.sessions = ["work", "ask"].map {
                 SessionView(activity: $0 == "work" ? AgentStatus(state: "working") : nil, agent: .claude, cwd: "/", id: "claude-\($0)", pty: "-", ptySock: "-",
@@ -1339,12 +1345,14 @@ extension SelfTest {
                 let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
                 class_replaceMethod(Swift.type(of: hit), #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(yes), "B@:@")
             }
-            for (type, wait) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseUp, 0.05)] {
-                step(wait) {
-                    if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { w.sendEvent(e) }
-                }
+            func mouse(_ type: NSEvent.EventType) -> NSEvent? {
+                NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
             }
+            // 押すほうは、離すのを中で待つことがあり、そのあいだタイマーは動かない。離すほうを先に列に積む
+            guard let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return }
+            NSApp.postEvent(up, atStart: false)
+            w.sendEvent(down)
         }
         // 2列のタイルの間(余白)と、左のタイル
         step(18.4) { click(230, 200) }
@@ -1386,13 +1394,8 @@ extension SelfTest {
             Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
         }
         func shot(_ name: String) {
-            guard let w = NSApp.windows.first(where: \.isVisible) else { return }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
-            p.waitUntilExit()
-            log("SELFTEST shot \(name) \(w.frame.size)")
+            SelfTest.shoot(NSApp.windows.first(where: \.isVisible), "\(shots)/\(name).png")
+            log("SELFTEST shot \(name) \(NSApp.windows.first(where: \.isVisible)?.frame.size ?? .zero)")
         }
         func size(_ width: CGFloat) {
             guard let w = NSApp.windows.first(where: \.isVisible) else { return }
@@ -1447,12 +1450,7 @@ extension SelfTest {
         func shot(_ name: String) {
             let r = window()?.firstResponder.map { "\(type(of: $0))" } ?? "-"
             log("SELFTEST \(name) panes=\(ws.panes.map(\.content.title)) focused=\(ws.focusedPane?.content.title ?? "-") responder=\(r)")
-            guard let w = window() else { return }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
-            // 終わりは待たない(待つと主スレッドが止まり、次の手順と詰まって、キーの受け手の様子が実際と変わる)
+            SelfTest.shoot(window(), "\(shots)/\(name).png")
         }
         func current() -> ViewerView? { ws.focusedPane.flatMap { TerminalStore.shared.view(for: $0) as? ViewerView } }
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
@@ -1484,7 +1482,7 @@ extension SelfTest {
             let cd = "cd '\(files)'\n"
             cd.withCString { ghostty_surface_text(s, $0, UInt(strlen($0))) }
         }
-        step(3.5) { NSApp.activate(); key("o", 31, .command) }
+        step(3.5) { SelfTest.front(); key("o", 31, .command) }
         step(4.5) { shot("0-open") }
         for (i, n) in names.enumerated() {
             let t = 5 + Double(i) * 1.5
@@ -1565,16 +1563,9 @@ extension SelfTest {
         func shown() -> ImageDisplay? { viewer()?.display as? ImageDisplay }
         func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 0.01 * max(abs(b), 0.01) }
         func shot(_ name: String) async {
-            guard let w = window() else { return }
             // 描き終わってから撮る
             await pause(0.25)
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            await withCheckedContinuation { c in
-                p.terminationHandler = { _ in c.resume() }
-                if (try? p.run()) == nil { p.terminationHandler = nil; c.resume() }
-            }
+            await SelfTest.shot(window(), "\(shots)/\(name).png")
         }
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
@@ -1886,13 +1877,10 @@ extension SelfTest {
             Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
         }
         func shot(_ name: String) {
-            guard let w = NSApp.windows.first(where: \.isVisible) else { return }
+            guard let w = NSApp.windows.first(where: \.isVisible) else { return log("SELFTEST BAD shot \(name) 窓が出ていない") }
             log("SELFTEST \(name) panes=\(ws.panes.map(\.content.title)) focused=\(ws.focusedPane?.content.title ?? "-") "
                 + "responder=\(w.firstResponder.map { "\(Swift.type(of: $0))" } ?? "-") error=\(SessionsModel.shared.error ?? "-")")
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
+            SelfTest.shoot(w, "\(shots)/\(name).png")
         }
         func terminal() -> TerminalNSView? { ws.panes.first.flatMap { TerminalStore.shared.view(for: $0) as? TerminalNSView } }
         func type(_ s: String) {
@@ -1924,7 +1912,7 @@ extension SelfTest {
                 }
             }
         }
-        step(3) { NSApp.activate(); type("cd '\(deep)'; clear; echo src/main.rs:1500\n") }
+        step(3) { SelfTest.front(); type("cd '\(deep)'; clear; echo src/main.rs:1500\n") }
         step(4) { click() }
         step(6) { shot("1-path"); type("clear; printf '\\033]8;;file://\(files)/out/%%E6%%97%%A5%%E6%%9C%%AC%%E8%%AA%%9E.txt#L2999\\033\\\\LINK-LINK-LINK\\033]8;;\\033\\\\\\n'\n") }
         step(7) { click() }
@@ -2013,11 +2001,7 @@ extension SelfTest {
             guard let shots else { return }
             for (i, w) in NSApp.windows.filter(\.isVisible).enumerated() {
                 log("SELFTEST shot \(name)-\(i) \(type(of: w)) \(w.frame) responder=\(w.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name)-\(i).png"]
-                try? p.run()
-                p.waitUntilExit()
+                SelfTest.shoot(w, "\(shots)/\(name)-\(i).png")
             }
         }
         func report(_ what: String) {
@@ -2025,7 +2009,7 @@ extension SelfTest {
                 + "drafts=\(model.drafts.values.map { "\($0.sending) \($0.error ?? "-")" }) error=\(model.error ?? "-")")
         }
         step(4) {
-            NSApp.activate()
+            SelfTest.front()
             report("listed")
             // レビュー依頼のような長いものも、一度に写るように
             NSApp.windows.first(where: \.isVisible)?.setFrame(NSRect(x: 80, y: 60, width: 900, height: 960), display: true)
@@ -2082,12 +2066,8 @@ extension SelfTest {
         let st = SwitcherState.shared, ws = Workspace.shared
         func window() -> NSWindow? { NSApp.windows.first { $0.isVisible } }
         func shot(_ name: String) {
-            guard let shots, let w = window() else { return }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            p.arguments = ["-x", "-o", "-l", "\(w.windowNumber)", "\(shots)/\(name).png"]
-            try? p.run()
-            p.waitUntilExit()
+            guard let shots else { return }
+            SelfTest.shoot(window(), "\(shots)/\(name).png")
             log("SELFTEST shot \(name)")
         }
         /// キーを1つ、窓のキーの受け手に送る(押して離す)
@@ -2109,8 +2089,7 @@ extension SelfTest {
             DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { f() } }
         }
         step(4) {
-            NSApp.activate()
-            window()?.makeKeyAndOrderFront(nil)
+            SelfTest.front(window())
             shot("0-start")
             key("p", code: 35, flags: .command)
         }
