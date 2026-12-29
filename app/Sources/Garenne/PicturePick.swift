@@ -33,7 +33,7 @@ final class PicturePick: ObservableObject {
         let layer: PictureLayer = AnswerState.shared.isOpen ? .answer : KanbanState.shared.isOpen ? .kanban : .base
         let live = Set(marks.allObjects.filter { m in
             // 閉じたサイドバーは、窓の右の外に置いたままになる。送って見えなくなっただけのものは、並んでいるとみなす
-            guard m.layer == layer, !m.isHiddenOrHasHiddenAncestor, let w = m.window?.contentView else { return false }
+            guard m.face == layer, !m.isHiddenOrHasHiddenAncestor, let w = m.window?.contentView else { return false }
             let r = m.convert(m.bounds, to: nil), all = w.convert(w.bounds, to: nil)
             return r.midX > all.minX && r.midX < all.maxX
         }.compactMap(\.path))
@@ -75,11 +75,11 @@ struct PictureMark: NSViewRepresentable {
         return m
     }
 
-    func updateNSView(_ m: Mark, context: Context) { (m.path, m.layer) = (path, layer) }
+    func updateNSView(_ m: Mark, context: Context) { (m.path, m.face) = (path, layer) }
 
     final class Mark: NSView {
         var path: String?
-        var layer = PictureLayer.base
+        var face = PictureLayer.base
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
