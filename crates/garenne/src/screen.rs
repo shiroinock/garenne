@@ -121,6 +121,8 @@ pub enum ScreenOp {
     PhoneSwitch { on: bool },
     /// 端末の登録の番号を出す(1回きりで、短い期限で切れる)
     PhonePair,
+    /// 出した番号を使えなくする
+    PhoneUnpair,
     /// 端末の登録を取り消す
     PhoneRemove { device: String },
 }

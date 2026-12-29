@@ -15,7 +15,7 @@ place = sys.argv[1]
 
 def node(name, user):
     return {
-        "Node": {"StableID": name, "ComputedName": name, "User": user, "StableTailnetID": "t"},
+        "Node": {"StableID": name, "ComputedName": name, "User": user, "Name": name + ".my.ts.net."},
         "UserProfile": {"ID": user},
     }
 

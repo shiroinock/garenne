@@ -4,6 +4,7 @@
 
 const EVERY_MS = 3000
 const OTHER = 'other'
+const TOKEN = 'token'
 const $ = (id) => document.getElementById(id)
 
 function el(tag, props = {}, ...kids) {
@@ -13,10 +14,13 @@ function el(tag, props = {}, ...kids) {
 }
 
 /** 本体に頼む。断られたら、本体の理由で失敗する */
-async function ask(path, body) {
-  const headers = { 'x-garenne': '1' }
+async function ask(path, body, seconds = 10) {
+  // Cookie にはしない(同じ Mac のほかのポートのサービスにも送られるので)
+  const headers = { 'x-garenne': '1', authorization: `Bearer ${localStorage.getItem(TOKEN) ?? ''}` }
   if (body) headers['content-type'] = 'application/json'
-  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body), cache: 'no-store' })
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body), cache: 'no-store',
+    // Mac が眠ると、答えも断りも来ない。待ち続けて、古い一覧を今のもののように見せない
+    signal: AbortSignal.timeout(seconds * 1000) })
   if (r.ok) return r
   const said = (await r.text()).slice(0, 500)
   let why = said
@@ -39,7 +43,8 @@ async function pair(code) {
   button.disabled = true
   $('pair-error').hidden = true
   try {
-    await ask('/api/pair', { code, home: isHome() })
+    const got = await (await ask('/api/pair', { code, home: isHome() }, 20)).json()
+    localStorage.setItem(TOKEN, got.token)
     $('code').value = ''
     $('pair').hidden = true
     await refresh()
@@ -122,14 +127,27 @@ function background(text, images) {
       put(l, el('h4', {}, ...inline(l.replace(/^#+\s+/, ''), images)))
       i++
     } else if (item.test(l)) {
-      const list = el(item.exec(l)[1] ? 'ol' : 'ul')
+      // 開いている並びを、浅いものから。字下げが深くなれば中に作り、番号と点が替われば別の並びにする
+      const tops = []
+      let open = []
       while (i < lines.length && (item.test(lines[i]) || (/^\s+\S/.test(lines[i]) && !/^\s*```/.test(lines[i])))) {
         const m = item.exec(lines[i])
-        if (m) list.append(el('li', {}, ...inline(m[2], images)))
-        else list.lastChild.append(el('br'), ...inline(lines[i].trim(), images))
+        if (m) {
+          const depth = /^\s*/.exec(lines[i])[0].length
+          const tag = m[1] ? 'OL' : 'UL'
+          open = open.filter((o) => o.depth < depth || (o.depth === depth && o.list.tagName === tag))
+          if (open.at(-1)?.depth !== depth) {
+            const list = el(tag)
+            if (open.length) open.at(-1).list.lastChild.append(list)
+            else tops.push(list)
+            open.push({ depth, list })
+          }
+          // 番号は、書いてあるとおりに出す(番号で答えることがあるので)
+          open.at(-1).list.append(el('li', m[1] ? { value: Number(m[1]) } : {}, ...inline(m[2], images)))
+        } else open.at(-1).list.lastChild.append(el('br'), ...inline(lines[i].trim(), images))
         i++
       }
-      put(lines.slice(from, i).join('\n'), list)
+      put(lines.slice(from, i).join('\n'), ...tops)
     } else if (/^\s*\|/.test(l)) {
       while (i < lines.length && /^\s*\|/.test(lines[i])) i++
       const rows = lines.slice(from, i).filter((r) => !/^[\s|:-]+$/.test(r))
@@ -154,7 +172,7 @@ function background(text, images) {
 function shot(image) {
   const img = el('img', { alt: image.name })
   const button = el('button', { type: 'button', className: 'shot' }, img, image.name)
-  ask(`/api/image/${image.key}`).then((r) => r.blob()).then((b) => { img.src = URL.createObjectURL(b) })
+  ask(`/api/image/${image.key}`, null, 60).then((r) => r.blob()).then((b) => { img.src = URL.createObjectURL(b) })
     .catch(() => { button.textContent = `${image.name}(開けない)` })
   button.addEventListener('click', () => {
     if (!img.src) return
@@ -219,7 +237,7 @@ function card(a) {
     sync()
     try {
       const line = d.note.trim()
-      await ask('/api/answer', { ask: a.id, choice: c.key, text: c.text ? said(c) : null, note: c.key === OTHER || !line ? null : line })
+      await ask('/api/answer', { ask: a.id, choice: c.key, text: c.text ? said(c) : null, note: c.key === OTHER || !line ? null : line }, 120)
       delete drafts[a.id]
       keep()
       box.classList.add('sent')
@@ -325,6 +343,7 @@ async function refresh() {
     $('link').hidden = true
   } catch (e) {
     if (e.status === 401) {
+      localStorage.removeItem(TOKEN)
       stamp = ''
       $('link').hidden = true
       if ($('pair').hidden) showPair()

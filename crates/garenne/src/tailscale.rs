@@ -24,7 +24,8 @@ pub struct Node {
     pub id: String,
     pub name: String,
     user: i64,
-    tailnet: Option<String>,
+    /// tailnet の名前(端末の正式な名前の、最初の区切りの後ろ)
+    tailnet: String,
     /// 人でなくタグのもの、ほかの tailnet から共有されたもの
     foreign: bool,
 }
@@ -45,7 +46,9 @@ async fn get(path: &str) -> Result<Value> {
         let fake = fake();
         let sock = match &fake {
             Some(p) => p.clone(),
-            None => SOCKETS.iter().map(PathBuf::from).find(|p| p.exists()).context("tailscaled が動いていない")?,
+            None => SOCKETS.iter().map(PathBuf::from).find(|p| p.exists()).context(
+                "tailscaled のソケットが無い(動いていないか、アプリ版の Tailscale。使えるのは、コマンドラインで入れる tailscaled だけ)",
+            )?,
         };
         let stream = UnixStream::connect(&sock).await.context("tailscaled につなげない")?;
         // ほかのユーザーが、同じ場所で tailscaled のふりをしていないか
@@ -71,6 +74,10 @@ fn node(who: &Value) -> Result<Node> {
     let n = &who["Node"];
     let user = n["User"].as_i64().context("tailscaled の答えに、端末のユーザーが無い")?;
     let id = n["StableID"].as_str().filter(|s| !s.is_empty()).context("tailscaled の答えに、端末の ID が無い")?;
+    // StableTailnetID は、この Mac 自身にしか付かないので、比べるのには使えない
+    let full = n["Name"].as_str().unwrap_or_default().trim_end_matches('.');
+    let tailnet = full.split_once('.').map(|(_, t)| t).filter(|t| !t.is_empty());
+    let tailnet = tailnet.context("tailscaled の答えに、tailnet の名前が無い")?;
     let some = |k: &str| match &n[k] {
         Value::Null => false,
         Value::Array(a) => !a.is_empty(),
@@ -81,7 +88,7 @@ fn node(who: &Value) -> Result<Node> {
         id: id.into(),
         name: n["ComputedName"].as_str().unwrap_or("名前の分からない端末").into(),
         user,
-        tailnet: n["StableTailnetID"].as_str().map(Into::into),
+        tailnet: tailnet.into(),
         foreign: user == 0 || some("Tags") || some("Sharer") || who["UserProfile"]["ID"].as_i64() != Some(user),
     })
 }
@@ -138,7 +145,7 @@ mod tests {
     use serde_json::json;
 
     fn who(edit: impl Fn(&mut Value)) -> Result<Node> {
-        let mut v = json!({"Node": {"StableID": "phone", "ComputedName": "iphone", "User": 7, "StableTailnetID": "t"},
+        let mut v = json!({"Node": {"StableID": "phone", "ComputedName": "iphone", "User": 7, "Name": "iphone.my.ts.net."},
             "UserProfile": {"ID": 7}});
         edit(&mut v);
         node(&v)
@@ -146,7 +153,15 @@ mod tests {
 
     #[test]
     fn only_my_other_devices_are_admitted() {
-        let me = Me { node: who(|v| v["Node"]["StableID"] = "mac".into()).unwrap(), ip: [100, 64, 0, 1].into() };
+        let me = Me {
+            node: who(|v| {
+                (v["Node"]["StableID"], v["Node"]["Name"]) = ("mac".into(), "mac.my.ts.net.".into());
+                // 本物は、自分自身にだけ付ける
+                v["Node"]["StableTailnetID"] = "t".into();
+            })
+            .unwrap(),
+            ip: [100, 64, 0, 1].into(),
+        };
         assert_eq!(me.admits(&who(|_| ()).unwrap()), Ok(()));
         assert!(me.admits(&me.node).unwrap_err().contains("この Mac"));
         let other: [fn(&mut Value); 5] = [
@@ -154,13 +169,14 @@ mod tests {
             |v| v["UserProfile"]["ID"] = 8.into(),
             |v| v["Node"]["Tags"] = json!(["tag:server"]),
             |v| v["Node"]["Sharer"] = 9.into(),
-            |v| v["Node"]["StableTailnetID"] = "u".into(),
+            |v| v["Node"]["Name"] = "iphone.other.ts.net.".into(),
         ];
         for (i, edit) in other.into_iter().enumerate() {
             assert!(me.admits(&who(edit).unwrap()).is_err(), "{i}");
         }
         assert!(who(|v| v["Node"]["User"] = Value::Null).is_err());
         assert!(who(|v| v["Node"]["StableID"] = "".into()).is_err());
+        assert!(who(|v| v["Node"]["Name"] = "iphone".into()).is_err());
     }
 
     #[test]

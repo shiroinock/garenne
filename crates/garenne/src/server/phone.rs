@@ -5,7 +5,8 @@
 //! 1. つないできた相手を tailscaled に聞き、自分の tailnet の自分の端末で、この Mac でないこと(つなぎごと)
 //! 2. `Host` が待ち受けているアドレスそのものであること(別の名前での読み込みを断る)
 //! 3. `/api/` には、ほかのサイトのページからは付けられないヘッダー。書き換える頼みには、`Origin` も
-//! 4. 登録した端末のトークン(Cookie)。登録したときと同じ端末からであること
+//! 4. 登録した端末のトークン。登録したときと同じ端末からであること。Cookie では受けない(Cookie はポートで分かれず、この Mac の
+//!    ほかのポートのサービスにも送られるので)
 
 use super::*;
 use crate::phone::{Device, Phone, PhonePairing, PhoneView};
@@ -22,7 +23,6 @@ use std::net::SocketAddr;
 
 const PORT: u16 = 47826;
 const PORT_ENV: &str = "GARENNE_PHONE_PORT";
-const COOKIE: &str = "garenne_phone";
 /// ほかのサイトのページから送ろうとすると、ブラウザが先に許しを求めてくる(この口は許さない)ヘッダー
 const MARK: &str = "x-garenne";
 
@@ -75,6 +75,7 @@ pub(super) enum PhoneAct {
     Show,
     Switch(bool),
     Pair,
+    Unpair,
     Remove(String),
 }
 
@@ -107,6 +108,13 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
                 None => bail!("スマホの口が開いていない"),
             };
             pairing = Some(with_phone(core, move |p| p.new_pairing(&url)).await?);
+        }
+        PhoneAct::Unpair => {
+            with_phone(core, |p| {
+                p.cancel_pairing();
+                Ok(())
+            })
+            .await?
         }
         PhoneAct::Remove(id) => with_phone(core, move |p| p.remove(&id)).await?,
     }
@@ -189,8 +197,9 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
     if let Err(why) = &who {
         eprintln!("garenne: スマホの口で断った({}): {why}", peer.ip());
     }
-    let service = hyper::service::service_fn(|req| {
-        let (core, who, host) = (core.clone(), who.clone(), host.clone());
+    let admitted = who.clone();
+    let service = hyper::service::service_fn(move |req| {
+        let (core, who, host) = (core.clone(), admitted.clone(), host.clone());
         async move {
             let res = match who {
                 Ok(node) => route(&core, &node, &host, req).await,
@@ -200,6 +209,8 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
         }
     });
     let mut http = hyper::server::conn::http1::Builder::new();
+    // 断った相手とのつなぎは、答えたら閉じる(場所をふさがせない。確かめられなかっただけなら、次のつなぎで確かめ直す)
+    http.keep_alive(who.is_ok());
     http.timer(TokioTimer::new()).header_read_timeout(READ_TIMEOUT).max_buf_size(16 << 10);
     // 相手が切ったなどの失敗は、書かない
     let _ = http.serve_connection(TokioIo::new(stream), service).await;
@@ -308,17 +319,15 @@ async fn route(core: &Arc<Core>, node: &Node, host: &str, req: hyper::Request<In
     if !get && path == "/api/pair" {
         return pair(core, node, req).await;
     }
-    let token = cookie(req.headers()).unwrap_or_default();
-    let id = node.id.clone();
-    let device = match with_phone(core, move |p| Ok(p.device(&token, &id))).await {
-        Ok(Some(d)) => d,
-        Ok(None) => return refuse(StatusCode::UNAUTHORIZED, "この端末は、まだ登録していない"),
-        Err(e) => return failed(&e),
+    let token = one(header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default().to_string();
+    let device = match registered(core, &token, node).await {
+        Ok(d) => d,
+        Err(r) => return *r,
     };
     match (get, path.as_str()) {
         (true, "/api/state") => state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
         (true, p) if p.starts_with("/api/image/") => image(core, p["/api/image/".len()..].to_string()).await,
-        (false, "/api/answer") => answer_from_phone(core, device, busy, req).await,
+        (false, "/api/answer") => answer_from_phone(core, device, &token, node, busy, req).await,
         _ => refuse(StatusCode::NOT_FOUND, "無い"),
     }
 }
@@ -328,9 +337,13 @@ fn failed(e: &anyhow::Error) -> Res {
     refuse(StatusCode::INTERNAL_SERVER_ERROR, "本体の中で失敗した")
 }
 
-fn cookie(h: &hyper::HeaderMap) -> Option<String> {
-    let all = h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';'));
-    all.filter_map(|c| c.trim().split_once('=')).find(|(k, _)| *k == COOKIE).map(|(_, v)| v.to_string())
+async fn registered(core: &Arc<Core>, token: &str, node: &Node) -> Result<Device, Box<Res>> {
+    let (token, id) = (token.to_string(), node.id.clone());
+    match with_phone(core, move |p| Ok(p.device(&token, &id))).await {
+        Ok(Some(d)) => Ok(d),
+        Ok(None) => Err(Box::new(refuse(StatusCode::UNAUTHORIZED, "この端末は、まだ登録していない"))),
+        Err(e) => Err(Box::new(failed(&e))),
+    }
 }
 
 async fn read<T: serde::de::DeserializeOwned>(req: hyper::Request<Incoming>) -> Result<T, Box<Res>> {
@@ -361,13 +374,7 @@ async fn pair(core: &Arc<Core>, node: &Node, req: hyper::Request<Incoming>) -> R
     match with_phone(core, move |p| p.pair(&code, &id, &name)).await {
         Ok(token) => {
             eprintln!("garenne: スマホの口に端末を登録した: {shown}");
-            let mut r = json(StatusCode::OK, &serde_json::json!({ "ok": true }));
-            // Secure は、http のあいだは付けられない(通信は tailnet の中で暗号になっている)
-            let c = format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000");
-            if let Ok(c) = HeaderValue::from_str(&c) {
-                r.headers_mut().insert(header::SET_COOKIE, c);
-            }
-            r
+            json(StatusCode::OK, &serde_json::json!({ "token": token }))
         }
         Err(e) => refuse(StatusCode::FORBIDDEN, &format!("{e:#}")),
     }
@@ -383,11 +390,22 @@ struct AnswerReq {
     note: Option<String>,
 }
 
-async fn answer_from_phone(core: &Arc<Core>, device: Device, busy: Busy, req: hyper::Request<Incoming>) -> Res {
+async fn answer_from_phone(
+    core: &Arc<Core>,
+    device: Device,
+    token: &str,
+    node: &Node,
+    busy: Busy,
+    req: hyper::Request<Incoming>,
+) -> Res {
     let AnswerReq { ask, choice, text, note } = match read(req).await {
         Ok(r) => r,
         Err(r) => return *r,
     };
+    // 本文が届くのを待つあいだに、取り消されているかもしれない
+    if let Err(r) = registered(core, token, node).await {
+        return *r;
+    }
     let core = core.clone();
     // スマホが途中で切れても、答えを記録してから知らせるまでを終わらせる
     let done = tokio::spawn(async move {
@@ -571,14 +589,28 @@ fn images(text: &str) -> Vec<(ImageShown, PathBuf)> {
             if out.iter().any(|(i, _)| i.key == key) {
                 continue;
             }
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            out.push((ImageShown { key, text: text.into(), name }, path));
+            out.push((ImageShown { key, text: text.into(), name: String::new() }, path));
             if out.len() == MAX_IMAGES {
-                return out;
+                return apart(out);
             }
         }
     }
-    out
+    apart(out)
+}
+
+/// 同じ名前の画像(before/home.png と after/home.png など)には、見分けの付くところまで上のフォルダを付ける
+fn apart(mut all: Vec<(ImageShown, PathBuf)>) -> Vec<(ImageShown, PathBuf)> {
+    let tail = |p: &Path, n: usize| -> PathBuf {
+        let parts: Vec<_> = p.components().collect();
+        parts[parts.len().saturating_sub(n)..].iter().collect()
+    };
+    let paths: Vec<PathBuf> = all.iter().map(|(_, p)| p.clone()).collect();
+    for (i, (shown, p)) in all.iter_mut().enumerate() {
+        let same = |n: usize| paths.iter().enumerate().any(|(j, q)| j != i && tail(q, n) == tail(p, n));
+        let n = (1..p.components().count()).find(|n| !same(*n)).unwrap_or(usize::MAX);
+        shown.name = tail(p, n).to_string_lossy().into_owned();
+    }
+    all
 }
 
 /// 中身の頭から見た、画像の種類(名前だけが画像のものは渡さない。SVG は中にスクリプトを書けるので扱わない)
@@ -635,6 +667,16 @@ mod tests {
         assert_eq!(
             got,
             [(format!("{p}/1.png"), "1.png".to_string()), (format!("{p}/a b/画面 2.PNG"), "画面 2.PNG".into())]
+        );
+        // 同じ名前のものは、フォルダで見分ける
+        for n in ["before", "after"] {
+            std::fs::create_dir_all(d.join(n)).unwrap();
+            std::fs::write(d.join(n).join("home.png"), b"x").unwrap();
+        }
+        let got = images(&format!("{p}/before/home.png {p}/after/home.png {p}/1.png"));
+        assert_eq!(
+            got.iter().map(|(i, _)| i.name.as_str()).collect::<Vec<_>>(),
+            ["before/home.png", "after/home.png", "1.png"]
         );
         let _ = std::fs::remove_dir_all(&d);
     }

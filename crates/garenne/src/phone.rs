@@ -207,6 +207,11 @@ impl Phone {
         Ok(PhonePairing { url: format!("{url}#pair={code}"), code, expires_ms })
     }
 
+    /// 出した番号を、使えなくする
+    pub fn cancel_pairing(&mut self) {
+        self.pairing = None;
+    }
+
     /// 番号を確かめて端末を登録し、トークンを返す
     pub fn pair(&mut self, code: &str, node: &str, name: &str) -> Result<String> {
         const NO: &str = "番号が違うか、期限が切れている。Mac の画面で、番号を出し直す";
@@ -321,6 +326,9 @@ mod tests {
         let old = p.new_pairing("u").unwrap();
         let new = p.new_pairing("u").unwrap();
         assert!(p.pair(&old.code, "n", "x").is_err(), "出し直す前の番号");
+        p.cancel_pairing();
+        assert!(p.pair(&new.code, "n", "x").is_err(), "しまった番号");
+        let new = p.new_pairing("u").unwrap();
         p.switch(false).unwrap();
         p.switch(true).unwrap();
         assert!(p.pair(&new.code, "n", "x").is_err(), "切る前の番号");

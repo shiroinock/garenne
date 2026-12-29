@@ -676,6 +676,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case phoneSwitch(ScreenRequestPhoneSwitch)
     /// 端末の登録の番号を出す(1回きりで、短い期限で切れる)
     case phonePair
+    /// 出した番号を使えなくする
+    case phoneUnpair
     /// 端末の登録を取り消す
     case phoneRemove(ScreenRequestPhoneRemove)
 
@@ -703,6 +705,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "phone": self = .phone
         case "phone_switch": self = .phoneSwitch(try ScreenRequestPhoneSwitch(from: decoder))
         case "phone_pair": self = .phonePair
+        case "phone_unpair": self = .phoneUnpair
         case "phone_remove": self = .phoneRemove(try ScreenRequestPhoneRemove(from: decoder))
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("op"), in: c, debugDescription: "知らない op: \(tag)")
@@ -767,6 +770,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .phonePair:
             try c.encode("phone_pair", forKey: TagKey("op"))
+        case .phoneUnpair:
+            try c.encode("phone_unpair", forKey: TagKey("op"))
         case .phoneRemove(let v):
             try c.encode("phone_remove", forKey: TagKey("op"))
             try v.encode(to: encoder)

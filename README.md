@@ -615,7 +615,7 @@ Claude Code のセッションが中で立てた副エージェント(Agent ツ�
   - `board`:チケット(済んでいないものと、最近終わった 30 件まで)と routine の一覧、チケットを書く先に選べるリポジトリを返す。書いた人と担当は、セッションの ID でなく、役と仕事の題で示す。
   - `ticket_add`・`ticket_pick`・`ticket_cancel`:CLI の `ticket add`・`pick`・`cancel` と同じことを、人としてする。選ぶ・取りやめるには、人が見ていた状態(`seen`)を添え、もう変わっていれば断る。
   - `routine_on`・`routine_off`:オンにするには、人が見て確かめた中身(`config`)を添え、今の中身と違えば断る。
-  - `phone`・`phone_switch`・`phone_pair`・`phone_remove`:スマホの口(下の「スマホで見る」)の様子・入れる切る・登録の番号を出す・取り消す。どれも、済んだあとの様子を返す(版 19 から)。
+  - `phone`・`phone_switch`・`phone_pair`・`phone_unpair`・`phone_remove`:スマホの口(下の「スマホで見る」)の様子・入れる切る・登録の番号を出す・しまう・端末を取り消す。どれも、済んだあとの様子を返す(版 19 から)。
 
 ### スマホで見る
 
@@ -634,7 +634,7 @@ Claude Code のセッションが中で立てた副エージェント(Agent ツ�
 - 入れる・登録する・取り消すのは画面用の口だけにあり、CLI には無い(エージェントが、うっかり人のふりをしないように)。
 - **記録:** 入れた・切った・登録した・取り消した・どの端末から何に答えたかが、時刻つきで `<データの置き場>/phone.jsonl` に残る。トークンはハッシュだけを残す。読めない行があれば、切って、登録も無かったことにする。
 - 画面の中身(`crates/garenne/phone/`)は本体に同梱し、外のものは読み込まない。開いているあいだだけ、3秒ごとに一覧を取り直す。
-- tailscaled の LocalAPI のソケット(`/var/run/tailscaled.socket` など)に聞くので、App Store 版の Tailscale では使えない。
+- tailscaled の LocalAPI のソケット(`/var/run/tailscaled.socket` など)に聞くので、アプリ版の Tailscale(App Store 版と、サイトから入れる版)では使えない。
 
 ### Codex のキュー
 

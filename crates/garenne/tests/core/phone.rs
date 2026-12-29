@@ -14,7 +14,7 @@ struct Tailnet {
 }
 
 fn node(id: &str, user: u64) -> Value {
-    json!({"Node": {"StableID": id, "ComputedName": id, "User": user, "StableTailnetID": "t"}, "UserProfile": {"ID": user}})
+    json!({"Node": {"StableID": id, "ComputedName": id, "User": user, "Name": format!("{id}.my.ts.net.")}, "UserProfile": {"ID": user}})
 }
 
 impl Tailnet {
@@ -91,20 +91,20 @@ impl Site {
         let at = url.trim_start_matches("http://").trim_end_matches('/').to_string();
         Site { origin: format!("http://{at}"), at }
     }
-    fn get(&self, path: &str, cookie: &str) -> Got {
-        http(&self.at, "GET", path, &[("x-garenne", "1"), ("cookie", cookie)], "")
+    fn get(&self, path: &str, token: &str) -> Got {
+        http(&self.at, "GET", path, &[("x-garenne", "1"), ("authorization", &format!("Bearer {token}"))], "")
     }
-    fn post(&self, path: &str, cookie: &str, body: Value) -> Got {
-        let head = [("x-garenne", "1"), ("cookie", cookie), ("origin", self.origin.as_str())];
+    fn post(&self, path: &str, token: &str, body: Value) -> Got {
+        let head =
+            [("x-garenne", "1"), ("authorization", &format!("Bearer {token}")), ("origin", self.origin.as_str())];
         http(&self.at, "POST", path, &head, &body.to_string())
     }
-    /// 登録して、Cookie を返す
+    /// 登録して、トークンを返す
     fn pair(&self, s: &mut Screen) -> String {
         let r = self.post("/api/pair", "", json!({"code": code(s)}));
         assert_eq!(r.status, 200, "{}", r.head);
-        let set = r.head.lines().find_map(|l| l.strip_prefix("set-cookie: ")).unwrap().to_string();
-        assert!(set.contains("httponly") && set.contains("samesite=strict"), "{set}");
-        set.split(';').next().unwrap().to_string()
+        assert!(!r.head.contains("set-cookie"), "Cookie は、ほかのポートのサービスにも送られる");
+        r.json()["token"].as_str().unwrap().to_string()
     }
 }
 
@@ -145,7 +145,7 @@ fn only_the_human_opens_the_door_on_the_mac() {
     assert_eq!(first["phone"], json!({"on": false, "devices": []}), "既定は切");
     assert_eq!(s.ask(json!({"op": "phone_pair"}))["ok"], false);
     // エージェントの使う CLI とその口には、入れる・登録する頼みが無い
-    for op in ["phone", "phone_switch", "phone_pair", "phone_remove"] {
+    for op in ["phone", "phone_switch", "phone_pair", "phone_unpair", "phone_remove"] {
         let r = raw(&l.core.sock(), &json!({"v": garenne::proto::VERSION, "op": op, "on": true, "device": "x"}));
         assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("読めない"), "{r}");
     }
@@ -153,12 +153,21 @@ fn only_the_human_opens_the_door_on_the_mac() {
 
     // この Mac からは、正しい番号を持っていても、身元のヘッダーを付けても、開けず、登録もできない
     let site = on(&mut s);
+    let hidden = code(&mut s);
+    done(s.ask(json!({"op": "phone_unpair"})));
+    assert_eq!(site.post("/api/pair", "", json!({"code": hidden})).status, 403, "しまった番号");
     let c = code(&mut s);
     t.is(node("mac", 7));
     let head = [("x-garenne", "1"), ("origin", site.origin.as_str()), ("tailscale-user-login", "me@example.com")];
     let r = http(&site.at, "POST", "/api/pair", &head, &json!({"code": c}).to_string());
     assert!(r.status == 403 && String::from_utf8_lossy(&r.body).contains("この Mac からは"), "{}", r.head);
-    assert_eq!(site.get("/", "").status, 403);
+    let r = site.get("/", "");
+    assert_eq!(r.status, 403);
+    // 断った相手には、頼まれなくてもつなぎを閉じる(場所をふさがせない)
+    let mut kept = TcpStream::connect(&site.at).unwrap();
+    kept.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(kept, "GET / HTTP/1.1\r\nhost: {}\r\n\r\n", site.at).unwrap();
+    kept.read_to_end(&mut Vec::new()).unwrap();
     // ほかの人の端末・共有された端末・タグの端末・tailnet の外も
     let mut shared = node("iphone", 7);
     shared["Node"]["Sharer"] = 9.into();
@@ -192,29 +201,30 @@ fn a_registered_phone_answers_as_the_human() {
     let page = site.get("/", "");
     assert!(page.status == 200 && page.head.contains("content-security-policy: default-src 'none'"), "{}", page.head);
     assert_eq!(site.get("/api/state", "").status, 401, "登録していない");
-    let cookie = site.pair(&mut s);
+    let token = site.pair(&mut s);
 
     // 一覧には、セッションの ID を出さない
-    let r = site.get("/api/state", &cookie).json();
+    let r = site.get("/api/state", &token).json();
     let a = &r["state"]["asks"][0];
     assert_eq!(
         (&a["id"], &a["mine"], &a["source"]),
         (&id.as_str().into(), &true.into(), &"ほかのセッション から".into())
     );
     assert!(!r.to_string().contains(&me), "{r}");
-    let same = site.get(&format!("/api/state?since={}", r["stamp"].as_str().unwrap()), &cookie);
+    let same = site.get(&format!("/api/state?since={}", r["stamp"].as_str().unwrap()), &token);
     assert_eq!((same.status, same.body.len()), (204, 0));
     // 画像は、質問に書かれた、中身も画像のものだけ
     let image = |n: usize| format!("/api/image/{}", a["images"][n]["key"].as_str().unwrap());
-    let r = site.get(&image(0), &cookie);
+    let r = site.get(&image(0), &token);
     assert!(r.status == 200 && r.head.contains("content-type: image/png") && r.body.ends_with(b"xxxx"));
     for p in [image(1).as_str(), "/api/image/00", "/api/image/../../etc/passwd"] {
-        assert_eq!(site.get(p, &cookie).status, 404, "{p}");
+        assert_eq!(site.get(p, &token).status, 404, "{p}");
     }
 
     // ほかのサイトのページ・別の名前・ほかの端末からは、トークンを持っていても通さない
     let body = json!({"ask": id, "choice": "2", "note": "濃いめで"});
-    let (o, c) = (("origin", site.origin.as_str()), ("cookie", cookie.as_str()));
+    let bearer = format!("Bearer {token}");
+    let (o, c) = (("origin", site.origin.as_str()), ("authorization", bearer.as_str()));
     let port = site.at.rsplit(':').next().unwrap();
     let (evil, other_port) = (format!("evil.example:{port}"), "http://127.0.0.1:1".to_string());
     for (head, want) in [
@@ -230,21 +240,21 @@ fn a_registered_phone_answers_as_the_human() {
     assert_eq!(http(&site.at, "GET", "/api/state", &[c], "").status, 403);
     assert_eq!(http(&site.at, "OPTIONS", "/api/answer", &[o], "").status, 403);
     t.is(node("ipad", 7));
-    assert_eq!(site.post("/api/answer", &cookie, body.clone()).status, 401, "ほかの端末");
+    assert_eq!(site.post("/api/answer", &token, body.clone()).status, 401, "ほかの端末");
     t.is(node("iphone", 7));
-    assert_eq!(site.post("/api/answer", "garenne_phone=x", body.clone()).status, 401);
+    assert_eq!(site.post("/api/answer", "x", body.clone()).status, 401);
     // できるのは、答えることと見ることだけ
     for p in ["/api/stop", "/api/start", "/api/ticket_add", "/api/phone_pair"] {
-        assert_eq!(site.post(p, &cookie, json!({"session": me})).status, 404, "{p}");
+        assert_eq!(site.post(p, &token, json!({"session": me})).status, 404, "{p}");
     }
     assert!(ok(&l.cli(&["asks"])).contains(&id), "ここまでは、答えていない");
 
     // 答えは、人の答えとして、聞いたセッションに届く
-    let r = site.post("/api/answer", &cookie, body.clone());
+    let r = site.post("/api/answer", &token, body.clone());
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let got = ok(&l.cli_as(Some(&me), &["inbox"]));
     assert!(got.contains("答え:青") && got.contains("人のひとこと:濃いめで"), "{got}");
-    let r = site.post("/api/answer", &cookie, body);
+    let r = site.post("/api/answer", &token, body);
     assert!(r.status == 409 && r.json()["error"].as_str().unwrap().contains("もう答えたか"));
 
     // どの端末から答えたかが残り、トークンはどこにも残らない
@@ -253,14 +263,25 @@ fn a_registered_phone_answers_as_the_human() {
     assert!(view["devices"][0]["name"] == "iphone(ブラウザ)" && view["devices"][0]["seen_ms"].is_u64(), "{view}");
     let kept = std::fs::read_to_string(l.core.data().join("phone.jsonl")).unwrap();
     assert!(kept.contains(&format!(r#""t":"answered","device":"{device}","ask":"{id}""#)), "{kept}");
-    let token = cookie.split_once('=').unwrap().1;
     assert!(
-        token.len() == 64 && !kept.contains(token) && !l.log().contains(token) && !view.to_string().contains(token)
+        token.len() == 64 && !kept.contains(&token) && !l.log().contains(&token) && !view.to_string().contains(&token)
     );
 
-    // 取り消すと、その場で使えなくなる
+    // 取り消すと、その場で使えなくなる。本文を送りかけていた答えも、通さない
+    let last = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
+    let body = json!({"ask": last, "choice": "1"}).to_string();
+    let mut late = TcpStream::connect(&site.at).unwrap();
+    late.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let head = format!("host: {}\r\nx-garenne: 1\r\norigin: {}\r\nauthorization: {bearer}", site.at, site.origin);
+    write!(late, "POST /api/answer HTTP/1.1\r\n{head}\r\ncontent-length: {}\r\n\r\n{{", body.len()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
     done(s.ask(json!({"op": "phone_remove", "device": device})));
-    assert_eq!(site.get("/api/state", &cookie).status, 401);
+    late.write_all(&body.as_bytes()[1..]).unwrap();
+    let mut first = String::new();
+    BufReader::new(late).read_line(&mut first).unwrap();
+    assert!(first.contains(" 401 "), "{first}");
+    assert!(ok(&l.cli(&["asks"])).contains(&last));
+    assert_eq!(site.get("/api/state", &token).status, 401);
 }
 
 #[test]
@@ -269,7 +290,7 @@ fn switching_off_cuts_the_connections() {
     let mut s = Screen::subscribed(&l.core.dir);
     let site = on(&mut s);
     assert_eq!(on(&mut s).at, site.at, "もう入っていれば、開き直さない");
-    let cookie = site.pair(&mut s);
+    let token = site.pair(&mut s);
     // つないだままのもの
     let mut held = TcpStream::connect(&site.at).unwrap();
     held.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -286,5 +307,5 @@ fn switching_off_cuts_the_connections() {
     }
     // 入れ直すと、登録は残っている
     let site = on(&mut s);
-    assert_eq!(site.get("/api/state", &cookie).status, 200);
+    assert_eq!(site.get("/api/state", &token).status, 200);
 }

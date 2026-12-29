@@ -25,13 +25,18 @@ final class PhoneState: ObservableObject {
             if !busy { await send(.phone) }
             try? await Task.sleep(for: .seconds(1))
         }
-        pairing = nil
+        hidePairing()
     }
 
     func turn(_ on: Bool) { act(.phoneSwitch(ScreenRequestPhoneSwitch(on: on))) }
     func pair() { act(.phonePair) }
     func remove(_ d: PhoneDevice) { act(.phoneRemove(ScreenRequestPhoneRemove(device: d.id))) }
-    func hidePairing() { pairing = nil }
+    /// 番号をしまう(もう使えないようにする)
+    func hidePairing() {
+        guard pairing != nil else { return }
+        pairing = nil
+        Task { await send(.phoneUnpair) }
+    }
 
     private func act(_ op: ScreenRequestOp) {
         guard !busy else { return }
@@ -189,7 +194,7 @@ extension SelfTest {
         await wait("pairing") { state.pairing != nil }
         await shot("2-pairing")
         // 番号は、試しで登録するために記録に出す(試しの置き場の本体のもの)
-        log("SELFTEST phone \(state.pairing?.url ?? "-")")
+        if ProcessInfo.processInfo.environment["GARENNE_FAKE_TAILSCALED"] != nil { log("SELFTEST phone \(state.pairing?.url ?? "-")") }
         // 外から登録されたら、番号がしまわれて、端末が並ぶ
         for _ in 0..<150 where state.view?.devices.count == before { try? await Task.sleep(for: .milliseconds(100)) }
         if state.view?.devices.count == before {

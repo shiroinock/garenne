@@ -185,6 +185,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Phone => Ask::Phone(PhoneAct::Show),
             ScreenOp::PhoneSwitch { on } => Ask::Phone(PhoneAct::Switch(on)),
             ScreenOp::PhonePair => Ask::Phone(PhoneAct::Pair),
+            ScreenOp::PhoneUnpair => Ask::Phone(PhoneAct::Unpair),
             ScreenOp::PhoneRemove { device } => Ask::Phone(PhoneAct::Remove(device)),
         };
         // 終わろうとしていれば断る。数えてから見る

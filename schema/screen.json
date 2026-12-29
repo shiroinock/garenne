@@ -1883,6 +1883,19 @@
           "type": "object"
         },
         {
+          "description": "出した番号を使えなくする",
+          "properties": {
+            "op": {
+              "const": "phone_unpair",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
           "description": "端末の登録を取り消す",
           "properties": {
             "device": {
