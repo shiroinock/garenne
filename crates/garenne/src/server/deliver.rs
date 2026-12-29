@@ -131,7 +131,8 @@ pub(super) async fn up_from(core: &Arc<Core>, me: &str, task: Option<crate::task
     let parent = with_tasks(core, move |t| Ok(parent.and_then(|p| t.get(&p).filter(|p| !p.closed).cloned()))).await?;
     let above = match &task {
         Some(t) if t.lead.as_deref() != Some(me) => Some(t.clone()),
-        Some(_) => parent,
+        // 親も自分が持っていれば、自分には送らず、窓口に送る
+        Some(_) => parent.filter(|p| p.lead.as_deref() != Some(me)),
         None => None,
     };
     if let Some(t) = above
