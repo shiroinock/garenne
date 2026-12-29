@@ -247,10 +247,11 @@ fn owner(p: &Proc, all: &HashMap<u32, &Proc>, known: &Known, nix: &Owner, simula
         if short(&q.path) == "nix-daemon" {
             return nix.clone();
         }
-        // 中で動くものは、場所も名前もばらばらなので、いちばん上のもので見分ける。外で助けるもの(CoreSimulatorService など)も含める
-        if short(&q.path) == SIMULATOR_ROOT
-            || ["/CoreSimulator.framework/", "/Simulator.app/"].iter().any(|d| q.path.contains(d))
-        {
+        // 中で動くものは、場所も名前もばらばらなので、いちばん上のもので見分ける。外で助けるもの(CoreSimulatorService など)も含める。
+        // `simctl` も同じ所にあるが、頼んだ仕事のものなので、親をたどる
+        let name = short(&q.path);
+        let helper = ["/CoreSimulator.framework/", "/Simulator.app/"].iter().any(|d| q.path.contains(d));
+        if name == SIMULATOR_ROOT || (helper && name != "simctl") {
             return Owner::Simulator { task: simulator.clone() };
         }
         at = all.get(&q.parent).copied();
@@ -542,7 +543,17 @@ mod tests {
                 p(73, 1, 1000 * k, "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/x/Service"),
             ]
         };
-        let user = || vec![p(20, 1, 0, "/bin/sh"), p(21, 20, 0, "/usr/bin/simctl")];
+        let user = || {
+            vec![
+                p(20, 1, 0, "/bin/sh"),
+                p(
+                    21,
+                    20,
+                    0,
+                    "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl",
+                ),
+            ]
+        };
         let mut m = Meter::default();
         m.take(0, &[inside(1), user()].concat(), &known);
         // 使い終わっても、立っているあいだは覚えている
