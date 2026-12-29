@@ -169,8 +169,10 @@ enum SwitchTree {
 
         // 片付いたタスクの、終わったセッションは、探したときだけ出す(済んでいない知らせが残るものは出す)
         let done = Dictionary(tasks.filter { $0.closed ?? false }.flatMap { t in t.sessions.map { ($0, t) } }, uniquingKeysWith: { $1 })
+        // 開いているタスクのものは、絞り込みに当たらなくても、外にいるとは見せない
+        let inside = placed.union(open.flatMap(\.sessions))
         let rest = sessions.filter {
-            !placed.contains($0.id) && hits($0, done[$0.id]) && !(words.isEmpty && done[$0.id] != nil && $0.isEnded && $0.unread == 0)
+            !inside.contains($0.id) && hits($0, done[$0.id]) && !(words.isEmpty && done[$0.id] != nil && $0.isEnded && $0.unread == 0)
         }
         var outside: [SwitchItem] = hits("シェル shell") ? [.shell] : []
         let agents = Set(sessions.filter(\.isPane).map(\.pty))
