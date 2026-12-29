@@ -1,0 +1,77 @@
+name: Cache probe
+
+# Throwaway checks for the Nix cache. This lives in a draft pull request only and is never merged.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+cache-mode: read
+
+jobs:
+  # 1a. With the mode ci.yml uses, saving must not work.
+  save-read:
+    name: save with cache-mode read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: mkdir /tmp/probe && echo probe > /tmp/probe/file
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/probe
+          key: probe-read-${{ github.run_id }}
+
+  # 1b. A pull request can turn the mode back to write. What it saves must stay in its own scope.
+  save-write:
+    name: save with cache-mode write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    cache-mode: write
+    steps:
+      - run: mkdir /tmp/probe && echo probe > /tmp/probe/file
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/probe
+          key: probe-write-${{ github.run_id }}
+
+  # 1c. The signing key must be out of reach. Only whether it is empty is printed.
+  key:
+    name: use the signing environment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: nix-cache
+    steps:
+      - env:
+          HAS: ${{ secrets.NIX_CACHE_SECRET_KEY != '' }}
+        run: echo "signing key visible = $HAS"
+
+  # 2. Parts that are damaged, or signed by another key, must be rebuilt and not used.
+  bad:
+    name: bad parts (${{ matrix.how }})
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [good, damaged, other-key]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - id: key
+        run: scripts/ci-cache.sh key x86_64-linux >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/garenne-nix-cache
+          key: ${{ steps.key.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Change the parts
+        env:
+          HOW: ${{ matrix.how }}
+        run: scripts/cache-probe.sh change "$HOW" /tmp/garenne-nix-cache
+      - name: Build
+        env:
+          HOW: ${{ matrix.how }}
+        run: scripts/cache-probe.sh build "$HOW" /tmp/garenne-nix-cache
