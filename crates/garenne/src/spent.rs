@@ -26,41 +26,51 @@ const TOOLS: [&str; 11] =
     ["cargo", "swift", "nix", "npm", "pnpm", "yarn", "go", "docker", "make", "just", "xcodebuild"];
 const WORK: [&str; 8] = ["build", "test", "check", "clippy", "fmt", "install", "typecheck", "run"];
 
-/// 台本を、流さずに見たり触ったりするもの
-const VIEW: [&str; 18] = [
-    "cat", "git", "grep", "rg", "ls", "head", "tail", "less", "sed", "awk", "wc", "diff", "chmod", "cp", "mv", "open",
-    ".", "source",
+/// 中を見たり、文を書いたり、ファイルを触ったりするだけのもの。これで始まる区切りは、組み立ても台本も流していないとみなす
+const VIEW: [&str; 25] = [
+    "cat", "git", "gh", "grep", "rg", "ls", "head", "tail", "less", "sed", "awk", "wc", "diff", "chmod", "cp", "mv",
+    "rm", "open", "echo", "printf", "test", "[", "command", ".", "source",
 ];
+
+/// 頭に付くだけで、コマンドでないもの
+const AROUND: [&str; 9] = ["do", "then", "else", "if", "while", "until", "!", "time", "sudo"];
 
 /// どちらの決まりにも当たらないもの
 const OTHER: &str = "ほかのコマンド";
 
-/// コマンドの種類。`;`・`|`・`&`・括弧・改行で区切り(`#` で始まる行は除く)、決まりは2つだけ:
+/// コマンドの種類。`;`・`|`・`&`・括弧・改行で区切り(`#` で始まる行と、[`VIEW`] で始まる区切りは除く)、
+/// 決まりは2つだけ:
 ///
 /// 1. 区切りの中に、道具([`TOOLS`])と、その後ろの仕事([`WORK`])があれば、`cargo test` のように並べたもの
-/// 2. どこにも無ければ、場所の付いた台本(`scripts/x.sh`)の名前(見るだけの [`VIEW`] で始まる区切りは除く)
+/// 2. どこにも無ければ、場所の付いた台本(`scripts/x.sh`)の名前
 ///
-/// どちらでもなければ「ほかのコマンド」。シェルの文としては読まないので、引用符の中も同じように見る。何の組み立て・試験に
+/// どちらでもなければ「ほかのコマンド」。シェルの文としては読まないので、引用符の中も同じように見るし、
+/// オプションの値を仕事と取り違えることもある。何の組み立て・試験に
 /// 時間を使っているかを大まかに見るためのもので、引数のかけらには秘密が入りうるので、当たらなかった語は残さない
 fn kind(cmd: &str) -> String {
     let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
+    let tool = |w: &&str| TOOLS.contains(&base(w).as_str());
     let lines = cmd.lines().filter(|l| !l.trim_start().starts_with('#'));
     let parts: Vec<Vec<&str>> = lines
         .flat_map(|l| l.split([';', '|', '&', '(', ')', '`']))
-        .map(|p| p.split_whitespace().map(|w| w.trim_matches(['"', '\'', '{', '}', '$'])).collect())
+        .map(|p| {
+            let words = p.split_whitespace().map(|w| w.trim_matches(['"', '\'', '{', '}', '$']));
+            words.skip_while(|w| w.is_empty() || w.contains('=') || AROUND.contains(w)).collect()
+        })
+        .filter(|words: &Vec<&str>| words.first().is_some_and(|w| !VIEW.contains(&base(w).as_str())))
         .collect();
     let work = parts.iter().find_map(|words| {
-        let at = words.iter().position(|w| TOOLS.contains(&base(w).as_str()))?;
-        let work = words[at + 1..].iter().find_map(|w| WORK.iter().find(|x| *x == w))?;
-        let flake = if words[at + 1..].starts_with(&["flake"]) { "flake " } else { "" };
-        Some(format!("{} {flake}{work}", base(words[at])))
+        let (at, work) =
+            words.iter().enumerate().find(|(i, w)| WORK.contains(w) && words[..*i].iter().any(|w| tool(&w)))?;
+        // 包まれていれば(`nix develop -c cargo test`)、仕事のすぐ前の道具
+        let by = words[..at].iter().rposition(|w| tool(&w))?;
+        let flake = if words[by + 1..at].contains(&"flake") { "flake " } else { "" };
+        Some(format!("{} {flake}{work}", base(words[by])))
     });
     let script = |words: &Vec<&str>| {
-        let words = || words.iter().skip_while(|w| w.contains('='));
-        words().next().filter(|w| !VIEW.contains(w))?;
         let plain = |n: &String| n.len() <= 40 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
         let is = |w: &&&str| w.contains('/') && (w.ends_with(".sh") || w.ends_with(".py"));
-        words().find(is).map(|w| base(w)).filter(plain)
+        words.iter().find(is).map(|w| base(w)).filter(plain)
     };
     work.or_else(|| parts.iter().find_map(script)).unwrap_or_else(|| OTHER.into())
 }
@@ -231,6 +241,8 @@ mod tests {
             ("RUSTFLAGS=\"-C x\" timeout 10m cargo +nightly clippy", "cargo clippy"),
             ("xcodebuild -scheme G -configuration Debug build", "xcodebuild build"),
             ("while true; do sleep 1; done; make -C app test", "make test"),
+            ("nix develop -c cargo test one", "cargo test"),
+            ("git commit -m 'make the flaky test pass' && cargo build", "cargo build"),
             // 組が無ければ、台本
             ("scripts/verify.sh app x", "verify.sh"),
             ("A=1 bash -x scripts/verify.sh app; cat x", "verify.sh"),
@@ -241,6 +253,7 @@ mod tests {
             ("cat \"scripts/verify.sh\"; git add 'scripts/app.sh'", OTHER),
             ("grep -E 'error|swift|make' build.log", OTHER),
             ("cargo-nextest test; swift buildx", OTHER),
+            ("if true; then /bin/cat scripts/a.sh; fi; { cat scripts/b.sh; }; test -f scripts/c.sh", OTHER),
             ("sleep 5", OTHER),
             // 引数のかけらを残さない
             ("printf 'user\nhimitsu x' > f; PASS=\"my himitsu pw\" ./himitsu", OTHER),
