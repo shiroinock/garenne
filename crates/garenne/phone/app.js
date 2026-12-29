@@ -295,12 +295,13 @@ function card(a, before) {
       setTimeout(refresh, 300)
     } catch (e) {
       now.sending = false
-      // 前に送ったものの返事が届いていないときの 410(もう聞いていない)は、それが届いたからかもしれない
-      const before = again && e.status === 410
-      now.lost = !e.status || before
+      // 通らなかったと言い切れるのは、まだ聞いていると本体が確かめたとき(409)か、初めて送って断られたとき。前に送ったものの
+      // 返事が届いていなければ、ほかの断り(410 は、もう聞いていない)では、前のものが届いたのかは分からないまま
+      now.lost = !(e.status === 409 || (!again && e.status && e.status !== 500))
       if (!now.lost) delete d.sent
-      now.error = before ? `${UNSURE}。もう聞いていないので、前に送った答えが届いたか、ほかで答えたか、取り下げられたかのどれか`
-        : e.status ? e.message : `${UNSURE}。一覧が新しくなってもまだ残っていれば、もう一度答える`
+      now.error = !now.lost ? e.message
+        : e.status === 410 ? `${UNSURE}。もう聞いていないので、前に送った答えが届いたか、ほかで答えたか、取り下げられたかのどれか`
+          : `${UNSURE}${e.status ? `(${e.message})` : ''}。一覧が新しくなってもまだ残っていれば、もう一度答える`
       error.textContent = now.error
       error.hidden = false
       sync()
