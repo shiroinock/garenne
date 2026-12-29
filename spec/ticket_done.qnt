@@ -79,7 +79,9 @@ module ticket_done {
     last' = last.put(nextPr, last.get(p)),
     nextPr' = nextPr + 1,
     place' = place.put(nextPr, place.get(p)),
-    mergedSince' = mergedSince, keep,
+    // 人が押し切って済みにしたあとでも、予定が増えたので、担当ありに戻る
+    mergedSince' = if (done) false else mergedSince,
+    done' = false, forced' = false, reopened' = (reopened or done), looking' = looking,
   }
 
   // 本体が PR の様子を読む。担当になってからマージされたものがあるか、済んだあとに足した続きが無くなったとき

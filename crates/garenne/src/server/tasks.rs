@@ -397,12 +397,12 @@ async fn task_act_as(
             Ok(rec)
         }
         TaskAct::Mark { n, more } => {
-            let rec = with_tasks(core, move |t| t.mark(&id2, n, more)).await?;
-            if let Some(p) = rec.prs.iter().find(|p| p.n == n).filter(|_| more) {
+            // 先に担当ありに戻す(あいだで落ちたら、言い直しが無かったことになり、済みに戻る)
+            if let Some(p) = t.prs.iter().find(|p| p.n == n).filter(|_| more) {
                 let all = p.ticket.iter().chain(&p.also).cloned().collect();
                 super::tickets::reopen(core, all, id.to_string(), from.clone()).await?;
             }
-            Ok(rec)
+            with_tasks(core, move |t| t.mark(&id2, n, more)).await
         }
         TaskAct::WritePr { n, title, body } => {
             let title = title.map(|t| check_title(&t, "PR の題")).transpose()?;

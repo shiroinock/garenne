@@ -204,16 +204,17 @@ pub enum Fate {
     Finished(Vec<String>),
 }
 
-/// `prs` はチケットの PR(予定に足した順。置き換えた先は、元の予定のところ)、`since` は担当になった時刻。前に渡したときにマージされたものだけでは、済んだとしない
-pub fn fate(prs: &[&crate::task::PlannedPr], since: u64) -> Fate {
+/// `prs` はチケットの PR(予定に足した順。置き換えた先は、元の予定のところ)と、いまの担当のタスクのものか、`since` は担当になった時刻。前に渡したときにマージされたものだけでは、済んだとしない
+pub fn fate(prs: &[(&crate::task::PlannedPr, bool)], since: u64) -> Fate {
     use crate::task::PrState;
     let name =
         |p: &crate::task::PlannedPr| p.url.clone().unwrap_or_else(|| format!("「{}」(まだ出していない)", p.title));
-    let open: Vec<_> = prs.iter().filter(|p| !p.state.terminal()).map(|p| name(p)).collect();
+    let open: Vec<_> = prs.iter().filter(|(p, _)| !p.state.terminal()).map(|(p, _)| name(p)).collect();
     if !open.is_empty() {
         return Fate::Open(open);
     }
-    let merged = || prs.iter().filter(|p| p.state == PrState::Merged);
+    // 前の担当が言った「最後」「続きがある」は、いまの担当には効かない
+    let merged = || prs.iter().filter(|(p, mine)| *mine && p.state == PrState::Merged).map(|(p, _)| *p);
     // 置き換えた・取りやめたものは飛ばして、いちばん後の予定で決める
     let more = merged().next_back().and_then(|p| p.more);
     if more == Some(true) {

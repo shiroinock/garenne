@@ -1863,7 +1863,12 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     // 先に言い直す(結び付けてからだと、マージ済みの PR が、前の言い方のまま済みになりうる)
                     if let Some(more) = more.said() {
                         let id = task_id_for(sock, task.clone(), None, true).await?;
-                        task_act(sock, id, TaskAct::Mark { n, more }).await?;
+                        let (res, _) = client::request(sock, Op::Task { id: id.clone() }).await?;
+                        // もう結び付いている予定なら、下の頼みが断られるので、言い方も変えない
+                        let t = res.tasks.and_then(|v| v.into_iter().next());
+                        if t.is_some_and(|t| t.prs.iter().any(|p| p.n == n && p.url.is_none())) {
+                            task_act(sock, id, TaskAct::Mark { n, more }).await?;
+                        }
                     }
                     (task, TaskAct::Link { n, pr })
                 }

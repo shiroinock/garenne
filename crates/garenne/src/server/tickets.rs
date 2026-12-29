@@ -835,7 +835,7 @@ pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
 async fn fate_of(core: &Arc<Core>, id: &str) -> Result<Fate> {
     let i = id.to_string();
     // 書いてない PR は、渡したあとに足したものだけを見る(渡す前の仕事のものと取り違えないように)
-    let (since, sole, reopened) = with_tickets(core, move |ts| {
+    let (since, sole, reopened, holder) = with_tickets(core, move |ts| {
         let t = ts.get(&i)?;
         let last = t.moves.iter().rev().find_map(|m| m.assignee.as_ref()).map(|a| a.task.clone());
         let given =
@@ -847,7 +847,8 @@ async fn fate_of(core: &Arc<Core>, id: &str) -> Result<Fate> {
         });
         // 済みからじかに担当ありになるのは、予定が足されて戻したときだけ
         let before = t.moves.iter().rev().nth(1).is_some_and(|m| m.to == State::Done);
-        Ok((t.moves.last().map_or(0, |m| m.at_ms), sole, before && t.state == State::Assigned))
+        let holder = t.assignee().map(|a| a.task.clone());
+        Ok((t.moves.last().map_or(0, |m| m.at_ms), sole, before && t.state == State::Assigned, holder))
     })
     .await?;
     let id = id.to_string();
@@ -863,7 +864,8 @@ async fn fate_of(core: &Arc<Core>, id: &str) -> Result<Fate> {
             })
             .collect();
         prs.sort_by_key(|(t, p)| (t.created_ms, t.place(p), p.n));
-        let fate = crate::ticket::fate(&prs.into_iter().map(|(_, p)| p).collect::<Vec<_>>(), since);
+        let prs: Vec<_> = prs.into_iter().map(|(t, p)| (p, holder.as_ref() == Some(&t.id))).collect();
+        let fate = crate::ticket::fate(&prs, since);
         // 足した予定を取りやめたら(続きは無いと言い直したら)、済みに戻す
         Ok(if reopened && fate == Fate::Nothing { Fate::Finished(Vec::new()) } else { fate })
     })
@@ -975,8 +977,9 @@ pub(super) async fn reopen(core: &Arc<Core>, ids: Vec<String>, task: String, fro
     with_tickets(core, move |ts| {
         for id in ids {
             let t = ts.get(&id)?;
-            let last = t.moves.iter().rev().find_map(|m| m.assignee.clone());
-            let Some(a) = last.filter(|a| t.state == State::Done && a.task == task) else { continue };
+            // 前の担当が足したなら、その担当に戻す
+            let last = t.moves.iter().rev().filter_map(|m| m.assignee.clone()).find(|a| a.task == task);
+            let Some(a) = last.filter(|_| t.state == State::Done) else { continue };
             let why = Some("済んだあとに、PR の続きがあると分かった".into());
             ts.shift(&id, Move { assignee: Some(a), ..moved(State::Assigned, &from, why, None) })?;
         }

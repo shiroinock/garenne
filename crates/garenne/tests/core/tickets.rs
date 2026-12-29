@@ -845,6 +845,10 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     ok(&pr(&["mark", &five, "--last"]));
     until(&l, "済みにならない", || state(&b) == "done");
 
+    // 結び付いている予定の番号を間違えても、言い方は変わらない
+    refused(pr(&["link", &five, "5", "--more"]), "もう PR が結び付いている");
+    stays(&b, "done");
+
     // 1つの PR が2枚を片付ける
     let six = plan(&["両方", "--ticket", &a, "--ticket", &b, "--last"]);
     assert_eq!((state(&a), state(&b)), ("assigned".into(), "assigned".into()));
@@ -877,6 +881,33 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     assert_eq!(state(&b), "done");
     see();
     stays(&b, "done");
+}
+
+/// 前の担当が「続きがある」と言ったまま終わっても、渡し直した先は、PR の無い仕事として済ませられる
+#[test]
+fn what_the_former_holder_said_does_not_bind_the_next() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let url = format!("https://github.com/{}/origin/pull/1", dir.file_name().unwrap().to_str().unwrap());
+    let text = serde_json::json!({ "url": url, "state": "MERGED", "headRefOid": "" }).to_string();
+    std::fs::write(dir.join("gh-prs/1"), text).unwrap();
+    let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo])).trim().to_string();
+    let start = || ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
+    let first = start();
+    ok(&l.cli(&["task", "pr", "plan", "一", "--more", "--task", &first]));
+    ok(&l.cli(&["task", "pr", "link", "1", "1", "--task", &first]));
+    refused(l.cli(&["ticket", "done", &a]), "続きがある");
+    ok(&l.cli(&["ticket", "pick", &a]));
+    let next = start();
+    let lead = task_json(&l, &next)["lead"].as_str().unwrap().to_string();
+    ok(&l.cli_as(Some(&lead), &["ticket", "done", &a, "--why", "調べた"]));
+    // 前の担当が直しを足したら、その担当に戻る
+    ok(&l.cli(&["task", "pr", "plan", "直し", "--ticket", &a, "--last", "--task", &first]));
+    let t = ticket(&l, &a);
+    let to = &t["moves"].as_array().unwrap().last().unwrap()["assignee"]["task"];
+    assert_eq!((&t["state"], to), (&"assigned".into(), &first.as_str().into()));
 }
 
 /// 渡す前からある、チケットを書いてない PR は、あとから渡したチケットのものとしない
