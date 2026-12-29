@@ -1170,7 +1170,11 @@ async fn run() -> Result<()> {
         }
         Cmd::Load { minutes, json } => {
             let now = garenne::routine::now();
-            let all = garenne::load::read(&data, now.saturating_sub(u64::from(*minutes) * 60_000), now);
+            let mut all = garenne::load::read(&data, now.saturating_sub(u64::from(*minutes) * 60_000), now);
+            // 本体が長く止まっていても、止まる前の様子が分かるように
+            if all.is_empty() && !*json {
+                all.extend(garenne::load::last(&data));
+            }
             if *json {
                 for s in &all {
                     println!("{}", serde_json::to_string(s)?);

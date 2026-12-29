@@ -57,7 +57,8 @@ fn look(
     let was = std::mem::replace(ticks, crate::load::cpu_ticks());
     let cpu = crate::load::cpu_percent(was, *ticks);
     // `ps` を使えないところ(sandbox の中など)でも、全体の数字は残す
-    let tops = processes().map(|p| meter.take(now, &p, known)).unwrap_or_default();
+    // 重いと `ps` の答えが遅れるので、CPU の差を割る長さは、答えた時刻どうしで取る
+    let tops = processes().map(|p| meter.take(crate::store::now_ms(), &p, known)).unwrap_or_default();
     let cost = cost_us().saturating_sub(before);
     crate::load::append(data_dir, &keeper.line(now, load, cpu, &mac, tops, cost))
 }
@@ -93,28 +94,47 @@ async fn known(core: &Arc<Core>) -> Known {
     let ids: Vec<String> = recs.iter().map(|r| r.id.clone()).collect();
     let works = with_tasks(core, move |t| {
         let work = |r: &crate::task::TaskRec| Work { id: r.id.clone(), title: r.title.clone() };
-        let job = |j: crate::queue::Job| {
-            let task = j.task.and_then(|id| t.get(&id).map(work));
-            Some((j.proc?.0, Owner::Job { id: j.id, cmd: j.cmd, task }))
-        };
+        let mut known = Known::default();
+        for j in jobs {
+            let rec = j.task.as_deref().and_then(|id| t.get(id));
+            // コマンドを流す段はコマンドで、ほかの段は「(実機チェック)」のような名前で載る
+            let unknown = j.proc.is_none() && j.cmd.starts_with('(');
+            // ワークフローの段は、列にはプロセスが載らないので、タスクの記録から引く
+            let proc = j.proc.or_else(|| rec?.flow.as_ref()?.proc.as_ref().map(|p| (p.pid, p.start)));
+            let (nix, owner) = (j.cmd.contains("nix "), Owner::Job { id: j.id, cmd: j.cmd, task: rec.map(work) });
+            if nix {
+                known.nix.push(owner.clone());
+            } else {
+                known.maybe_nix |= unknown;
+            }
+            if let Some((pid, start)) = proc
+                && !proc_gone(pid, start)
+            {
+                known.jobs.insert(pid, owner);
+            }
+        }
         // 2つ持つセッションは、どちらのものか分からないので、題を付けない
         let one = |id: &String| match &t.held(id)[..] {
             [one] => Some(work(one)),
             _ => None,
         };
-        Ok((jobs.into_iter().filter_map(job).collect(), ids.iter().map(one).collect::<Vec<_>>()))
+        Ok((known, ids.iter().map(one).collect::<Vec<_>>()))
     });
-    let (jobs, tasks) = works.await.unwrap_or_default();
+    let (mut known, tasks) = works.await.unwrap_or_default();
     let mirror = core.mirror();
     let pid = |r: &crate::session::SessionRec| {
         // シェルのペインのエージェントは、シェルでなくラッパーから下を数える
+        // 終わったものの番号は、ほかのプロセスに使い回されうるので使わない
         if r.pane {
-            return r.wrapper_pid;
+            return r.wrapper_pid.filter(|p| r.wrapper_start.is_some_and(|s| !proc_gone(*p, s)));
         }
-        mirror.get(&r.pty_sock)?.list.as_ref()?.iter().find(|i| i.id == r.pty)?.pid
+        mirror.get(&r.pty_sock)?.list.as_ref()?.iter().find(|i| i.id == r.pty && i.exit.is_none())?.pid
     };
     let tasks = tasks.into_iter().chain(std::iter::repeat(None));
-    let sessions =
-        recs.iter().zip(tasks).filter_map(|(r, task)| Some((pid(r)?, Owner::Session { id: r.id.clone(), task })));
-    Known { jobs, sessions: sessions.collect() }
+    known.sessions = recs
+        .iter()
+        .zip(tasks)
+        .filter_map(|(r, task)| Some((pid(r)?, Owner::Session { id: r.id.clone(), task })))
+        .collect();
+    known
 }

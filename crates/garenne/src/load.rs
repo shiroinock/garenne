@@ -136,14 +136,17 @@ pub struct Known {
     pub jobs: HashMap<u32, Owner>,
     /// セッションのプロセスと、その仕事
     pub sessions: HashMap<u32, Owner>,
+    /// 列で流しているもの(プロセスが分からないものも)のうち、Nix を流しているもの
+    pub nix: Vec<Owner>,
+    /// 列で流しているもののうち、Nix を流しているかが分からないもの(実機チェックなどの段は、名前しか分からない)があるか
+    pub maybe_nix: bool,
 }
 
 impl Known {
     /// いま Nix を流している仕事が1つだけなら、それ(ビルドは nix-daemon の子になり、親をたどっても頼んだ仕事に着かない)
     fn nix(&self) -> Owner {
-        let mut all = self.jobs.values().filter(|j| matches!(j, Owner::Job { cmd, .. } if cmd.contains("nix ")));
-        match (all.next(), all.next()) {
-            (Some(one), None) => one.clone(),
+        match &self.nix[..] {
+            [one] if !self.maybe_nix => one.clone(),
             _ => Owner::Nix,
         }
     }
@@ -234,8 +237,10 @@ fn app(path: &str) -> Option<String> {
 
 fn system(p: &Proc) -> bool {
     const DIRS: [&str; 6] = ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/", "/usr/bin/"];
-    // Linux の `ps` は場所を出さないので、根のプロセスの直の子を OS のものとする
-    DIRS.iter().any(|d| p.path.starts_with(d)) || (!p.path.starts_with('/') && p.parent <= 2)
+    // Linux の `ps` は場所を出さないので、根のプロセスの直の子を OS のものとする。macOS でも名前だけのものがあるが、それは
+    // PATH から立てたもの(エージェントが残した開発サーバーなど)で、OS のものではない
+    let bare = cfg!(not(target_os = "macos")) && !p.path.starts_with('/') && p.parent <= 2;
+    bare || DIRS.iter().any(|d| p.path.starts_with(d))
 }
 
 /// 残すときの決まり(上位をいつ残すか・跳ねたか)
@@ -308,6 +313,15 @@ pub fn read(data_dir: &Path, from_ms: u64, now_ms: u64) -> Vec<Sample> {
     out
 }
 
+/// 残っているうちの、最後の記録
+pub fn last(data_dir: &Path) -> Option<Sample> {
+    let days = std::fs::read_dir(dir(data_dir)).ok()?.flatten();
+    let day = |e: std::fs::DirEntry| e.file_name().to_str()?.strip_suffix(".jsonl")?.parse::<u64>().ok();
+    let mut days: Vec<u64> = days.filter_map(day).collect();
+    days.sort_unstable();
+    days.into_iter().rev().find_map(|d| read(data_dir, d * DAY_MS, d * DAY_MS).pop())
+}
+
 /// 1分の平均の負荷
 pub fn load_now() -> Option<f64> {
     let mut l = [0f64; 1];
@@ -353,12 +367,14 @@ pub fn cpu_percent(was: Option<(u64, u64)>, now: Option<(u64, u64)>) -> Option<u
     Some((b1.saturating_sub(b0) * 100 / total).min(100) as u32)
 }
 
-/// 見返すための文
+/// 見返すための文。`all` は見る範囲のもの。範囲に無ければ、呼ぶほうが、残っている最後のもの(`last`)だけを渡す
 pub fn report(all: &[Sample], now_ms: u64) -> String {
     use std::fmt::Write;
     let Some(last) = all.last() else { return "記録がまだ無い\n".into() };
     let mut out = String::new();
-    let at = crate::routine::clock_label;
+    // 今日でないものは、日付も出す
+    let day = |ms| crate::routine::time_label(ms).split(' ').next().map(str::to_string);
+    let at = |ms| if day(ms) == day(now_ms) { crate::routine::clock_label(ms) } else { crate::routine::time_label(ms) };
     let cpu = |s: &Sample| s.cpu.map_or("-".into(), |c| format!("{c}%"));
     let _ = writeln!(
         out,
@@ -439,7 +455,13 @@ mod tests {
     #[test]
     fn processes_are_grouped_by_work() {
         let session = Owner::Session { id: "claude-a".into(), task: None };
-        let known = Known { jobs: [(20, job(1, "nix flake check"))].into(), sessions: [(10, session.clone())].into() };
+        let nix = job(1, "nix flake check");
+        let known = Known {
+            jobs: [(20, nix.clone())].into(),
+            sessions: [(10, session.clone())].into(),
+            nix: vec![nix],
+            maybe_nix: false,
+        };
         let look = |k: u64| {
             vec![
                 p(1, 0, 0, "/sbin/launchd"),
@@ -472,13 +494,12 @@ mod tests {
 
     #[test]
     fn nix_builds_of_two_jobs_are_not_guessed() {
-        let known = |n: u32| Known {
-            jobs: (0..n).map(|i| (20 + i, job(i.into(), "nix build"))).collect(),
-            ..Default::default()
-        };
+        let known = |n: u64| Known { nix: (0..n).map(|i| job(i, "nix build")).collect(), ..Default::default() };
         assert_eq!(known(1).nix(), job(0, "nix build"));
         assert_eq!(known(2).nix(), Owner::Nix);
         assert_eq!(known(0).nix(), Owner::Nix);
+        // 流しているかもしれない段があれば、1つだけでも決めない
+        assert_eq!(Known { maybe_nix: true, ..known(1) }.nix(), Owner::Nix);
     }
 
     #[test]
@@ -520,6 +541,8 @@ mod tests {
         assert_eq!(got.matches("跳ねた:").count(), 1, "{got}");
         assert!(got.contains("負荷 200.0") && got.contains("310%\t2.0 GB\t「題」nix build"), "{got}");
         assert!(report(&all, 600_000).contains("1分より前の数字"));
+        // 日をまたいだものには、日付を付ける
+        assert!(report(&all, 3 * DAY_MS).contains("跳ねた:1/1("), "{}", report(&all, 3 * DAY_MS));
         assert_eq!(report(&[], 0), "記録がまだ無い\n");
     }
 
@@ -535,9 +558,20 @@ mod tests {
         }
         assert_eq!(read(&d, 0, 22 * DAY_MS).len(), 3);
         assert_eq!(read(&d, 20 * DAY_MS + 6, 22 * DAY_MS).len(), 1);
+        assert_eq!(last(&d).unwrap().at_ms, 21 * DAY_MS + 5);
         prune(&d, 21 * DAY_MS);
         assert_eq!(read(&d, 0, 22 * DAY_MS).len(), 2);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_server_left_by_an_agent_is_not_the_os() {
+        let mut m = Meter::default();
+        let look = |k: u64| [p(5, 1, 1000 * k, "node"), p(6, 1, 1000 * k, "/usr/libexec/x")];
+        m.take(0, &look(1), &Known::default());
+        let got = m.take(10_000, &look(2), &Known::default());
+        assert!(got.iter().any(|t| t.owner == Owner::App { name: "node".into() }), "{got:?}");
     }
 
     #[test]
