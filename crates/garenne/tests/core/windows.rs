@@ -117,3 +117,45 @@ fn gates_refuse_to_open_things() {
     assert!(kept.contains("\"refused\"") && !kept.contains("Safari") && !kept.contains("example.com"), "{kept}");
     assert_eq!(gate(&["rm", "x"]).status.code(), Some(2), "知らない道具は流さない");
 }
+
+/// エージェントの呼ぶ codex は、1回で終わる実行なら履歴に残さない形になる。人のペインのラッパーと重なっていても、互いに呼び続けない
+#[test]
+fn codex_run_by_agents_leaves_no_history() {
+    let l = Launcher::new();
+    let dir = &l.core.dir;
+    ok(&l.cli(&["start", "claude", "x"]));
+    let garenne = l.out("claude").iter().find_map(|l| l.strip_prefix("ENV GARENNE=").map(String::from)).unwrap();
+    let gate = std::path::Path::new(&garenne).parent().unwrap().to_path_buf();
+    // 人のペインのラッパーと、引数を書くだけの本物の振り
+    ok(&l.cli(&["shell-setup"]));
+    let wrap = l.core.data().join("wrap/bin");
+    assert!(wrap.join("codex").exists());
+    let real = dir.join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("codex"), "#!/bin/sh\necho \"$*\"\n").unwrap();
+    std::fs::set_permissions(real.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |dirs: &[&std::path::Path], args: &[&str]| {
+        let path: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
+        let o = Command::new("codex")
+            .args(args)
+            .env("PATH", format!("{}:{}", path.join(":"), std::env::var("PATH").unwrap()))
+            .env("GARENNE_WRAP_DIR", &wrap)
+            .env("GARENNE_AGENT", "1")
+            .env("GARENNE_SESSION_ID", "claude-x")
+            .env("GARENNE_DATA_DIR", l.core.data())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        ok(&o).trim().to_string()
+    };
+    for dirs in [[gate.as_path(), &wrap, &real], [&wrap, gate.as_path(), &real]] {
+        assert_eq!(run(&dirs, &["exec", "hi"]), "exec --ephemeral hi", "{dirs:?}");
+        assert_eq!(run(&dirs, &["review", "--base", "main"]), "exec --ephemeral review --base main");
+        assert_eq!(run(&dirs, &["login", "status"]), "login status", "ほかはそのまま");
+    }
+    // エージェントの外(人のペイン)では、何も足さない
+    assert_eq!(run(&[&wrap, &real], &["exec", "hi"]), "exec hi");
+    let kept = std::fs::read_to_string(l.core.data().join("codex-gates.jsonl")).unwrap();
+    assert_eq!(kept.lines().count(), 4, "{kept}");
+    assert!(!kept.contains("hi"), "引数は残さない: {kept}");
+}
