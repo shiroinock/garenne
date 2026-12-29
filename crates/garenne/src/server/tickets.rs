@@ -368,7 +368,7 @@ async fn change(
                 if lead_agent != Some(a) {
                     // 着手の許しとして使った言葉を、もう一度添えても通らないので、案内を分ける
                     let how = match asked {
-                        true => "添えた言葉は、未着手を始めてよいという許しとしてだけ扱う(任せる範囲の表)。それでもこのリードに\
+                        true => "添えた言葉は、着手や担当を変えてよいという許しとしてだけ扱う(任せる範囲の表)。それでもこのリードに\
                                  渡すなら、人がセッションの外のターミナルで、`--human` に一言を添えて流す"
                             .to_string(),
                         false => "人がそれでよいと言ったら、その言葉を --human に添える".to_string(),
@@ -410,17 +410,25 @@ async fn change(
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
             let (old, asked) = givable(core, &who, &id, said.as_deref()).await?;
             // 添えた言葉がほかの許しなら、余裕が無くても始めてよいとはみなさない
-            let spent = match old.state {
-                State::Assigned => Some(format!(
-                    "人がそれでも始めてよいと言ったら、先に `garenne ticket pick {id}` で担当を外し、その言葉を --human に添えて、\
-                     もう一度頼む"
-                )),
-                _ if asked => Some(format!(
-                    "添えた言葉は、未着手を始めてよいという許しとしてだけ扱う(任せる範囲の表)。空くのを待つか、余裕が無いことを\
-                     人に伝え、人がそれでも始めるなら、セッションの外のターミナルで `garenne ticket start {id} --why <理由> --human \
-                     <一言>` を流してもらう"
-                )),
-                _ => None,
+            let assigned = old.state == State::Assigned;
+            let spent = if asked {
+                let pick = if assigned {
+                    format!("`garenne ticket pick {id}` で担当を外してから、")
+                } else {
+                    String::new()
+                };
+                Some(format!(
+                    "添えた言葉は、着手や担当を変えてよいという許しとしてだけ扱う(任せる範囲の表)。空くのを待つか、余裕が無い\
+                     ことを人に伝え、人がそれでも始めるなら、セッションの外のターミナルで、{pick}`garenne ticket start {id} --why \
+                     <理由> --human <一言>` を流してもらう"
+                ))
+            } else {
+                assigned.then(|| {
+                    format!(
+                        "人がそれでも始めてよいと言ったら、先に `garenne ticket pick {id}` で担当を外し、その言葉を --human に\
+                         添えて、もう一度頼む"
+                    )
+                })
             };
             let look = check_room(core, agent, Some(&id), said.is_some(), spent).await?;
             let op = Op::TaskNew {
@@ -511,7 +519,7 @@ async fn merged_pr(core: &Arc<Core>, id: &str, pr: String) -> Result<String> {
     .await?
 }
 
-/// 渡してよいチケットか。添えた言葉を、未着手を始めてよいという許しとして使ったかも返す
+/// 渡してよいチケットか。始める前に人に聞くことにしてある(任せる範囲の表)か、も返す(人からの頼みなら、聞かない)
 async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<&str>) -> Result<(Ticket, bool)> {
     access::give_ticket(who)?;
     let i = id.to_string();
@@ -520,11 +528,10 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
         Ok((t.clone(), ts.waiting(t)))
     })
     .await?;
-    let mut asked = false;
+    let asked = !who.human() && scope_of(core, Kind::StartTodo, &t.repo).await? == Level::Ask;
     match t.state {
-        State::Todo if scope_of(core, Kind::StartTodo, &t.repo).await? == Level::Ask => {
-            access::ticket_by_human(who, said, "未着手のものを始める(任せる範囲の表で、必ず人に聞くことにしてある)")?;
-            asked = !who.human();
+        State::Todo if asked => {
+            access::ticket_by_human(who, said, "未着手のものを始める(任せる範囲の表で、必ず人に聞くことにしてある)")?
         }
         State::Todo => {}
         State::Assigned => access::ticket_by_human(who, said, "担当を変える")?,

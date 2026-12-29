@@ -55,6 +55,11 @@ fn only_the_human_can_widen_what_is_left_to_agents() {
     fake_mac(&dir, 100.0);
     let start = ["ticket", "start", &b, "--why", "x", "--human", "始めて"];
     refused(l.cli_as(Some(&desk), &start), "許しとしてだけ扱う");
+    // 担当のいるものも、窓口には通らない道を案内しない
+    let again = ["ticket", "start", &a, "--why", "x", "--human", "始めて"];
+    let no = l.cli_as(Some(&desk), &again);
+    let why = String::from_utf8_lossy(&no.stderr).to_string();
+    assert!(!no.status.success() && why.contains("担当を外してから") && !why.contains("もう一度頼む"), "{why}");
     fake_mac(&dir, 1.0);
     ok(&l.cli_as(Some(&desk), &start));
 
