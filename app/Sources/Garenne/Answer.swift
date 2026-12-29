@@ -240,8 +240,8 @@ final class AnswerState: ObservableObject {
         model.drafts[p.ask.id] = p.draft
         // 送っている印が付いてから外す(一覧に、一瞬戻って見えないように)
         model.answer(p.ask) { why in
-            // 閉じたあとだと、質問に出るわけが見えない
-            if !AnswerState.shared.isOpen { SessionsModel.shared.error = AnswerText.refused(p.label, why) }
+            // その質問を見ていなければ、わけが見えない(狭い窓では、一覧も出ていない)
+            if !AnswerState.shared.isOpen || AnswerState.shared.picked != p.ask.id { SessionsModel.shared.error = AnswerText.refused(p.label, why) }
         }
     }
 

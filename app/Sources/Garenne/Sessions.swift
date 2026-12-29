@@ -358,7 +358,10 @@ final class SessionsModel: ObservableObject {
     var quitStopped: Set<String> = []
 
     /// 送る前に、送れないと分かった
-    func noteUnanswered(_ id: String, _ why: String) { unanswered[id] = why }
+    func noteUnanswered(_ id: String, _ why: String) {
+        unanswered[id] = why
+        quitStopped.remove(id)
+    }
 
     /// 聞かれたことに、書きかけのとおり答える。答えたものは、次に届く一覧から消える。`failed` は、通らなかったときに呼ぶ
     func answer(_ ask: Ask, failed report: ((String) -> Void)? = nil) {
