@@ -4,3 +4,8 @@
 /app/.build
 /app/.swiftpm
 /app/build
+/ios/Local.xcconfig
+/ios/build
+/ios/Kit/.build
+/ios/Kit/.swiftpm
+xcuserdata
