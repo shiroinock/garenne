@@ -19,9 +19,6 @@ pub const STOPS: &str = "止まるもの:";
 /// 質問の ID の頭
 pub const PREFIX: &str = "q-";
 
-/// どの質問にも足す、選べることの外の答え(用意された中から選ばされないように)
-const OTHER: &str = "other";
-
 const MAX_CHOICES: usize = 8;
 const MAX_LINE: usize = 300;
 
@@ -295,9 +292,7 @@ impl Questions {
         mut choices: Vec<Choice>,
         review: Option<Request>,
     ) -> Result<Question> {
-        choices.push(Choice {
-            key: OTHER.into(), label: "どれでもない(文で答える)".into(), text: Some("答え".into())
-        });
+        choices.push(crate::ask::other());
         let id = loop {
             let id = format!("{PREFIX}{}", crate::session::random_base36(6)?);
             if !self.list.contains_key(&id) {

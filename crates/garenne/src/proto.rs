@@ -128,6 +128,8 @@ pub enum TaskAct {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<String>,
     },
+    /// 聞いたこと `ask` に、選ばずに文で答えた(`Reply` から読み替える。何も許さず、何も進めない)
+    Words { ask: String, text: String },
     /// まだ作っていない PR の、本文(と題)を書く
     WritePr { n: u32, title: Option<String>, body: String },
     /// 枠に残った変更を残すと答える
