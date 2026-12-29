@@ -47,7 +47,7 @@ type Ends = HashMap<String, Option<(String, Option<End>)>>;
 /// CI の終わり方
 enum End {
     Passed,
-    /// 落ちた。落ちた検査のうち、いちばん後に始まったものの時刻(同じ commit で流し直すと変わる)
+    /// 落ちた。どの回かの印(`crate::gate::ci_failed`)
     Failed(String),
 }
 
@@ -314,16 +314,11 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
             (Some(true), "BLOCKED") => Pr::Blocked,
             _ => Pr::Checking,
         };
-        // 必須の検査がまだ付いていないうちは、終わったとみなさない。落ちたものは、残りも終わってから1度だけ知らせる
+        // 必須の検査がまだ付いていないうちは、終わったとみなさない
         let sure = seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE");
-        let done = seen.running == 0 && seen.checks.iter().all(|c| c.ok.is_some());
         let end = match passed {
             Some(true) if sure => Some(End::Passed),
-            Some(false) if done => {
-                let failed = seen.checks.iter().filter(|c| c.ok == Some(false)).filter_map(|c| c.started.clone());
-                Some(End::Failed(failed.max().unwrap_or_default()))
-            }
-            _ => None,
+            _ => crate::gate::ci_failed(&seen).map(End::Failed),
         };
         ends.insert(url.clone(), (seen.state == PrState::Open).then(|| (seen.head.clone(), end)));
         // 調べ直しているだけなら、同じ commit の、GitHub が決めた前の様子がまだ当てはまる

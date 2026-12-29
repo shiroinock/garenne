@@ -105,6 +105,18 @@ pub fn ci_passed(pr: &Seen) -> Option<bool> {
     (!left).then_some(true)
 }
 
+/// 見る CI が落ちて終わったなら、その回の印(見る検査の、始まった時刻と結果。同じ commit で流し直すと変わる)。見る検査がまだ
+/// 残っていれば None
+pub fn ci_failed(pr: &Seen) -> Option<String> {
+    let (_, want) = wanted(pr);
+    if want.iter().any(|c| c.ok.is_none()) || want.iter().all(|c| c.ok == Some(true)) {
+        return None;
+    }
+    let mut runs: Vec<_> = want.iter().map(|c| (&c.name, &c.started, c.ok)).collect();
+    runs.sort();
+    Some(format!("{:x}", crate::screen::stamp(&runs)))
+}
+
 /// 見る CI が、全部通っていること
 fn ci(f: &Flow, pr: &Seen, head: &str, waited: Waited) -> Verdict {
     let (required, want) = wanted(pr);
@@ -236,6 +248,32 @@ mod tests {
         assert!(matches!(of(&f, &Seen { base: "other".into(), ..green.clone() }), Verdict::Stuck(_)));
         assert!(matches!(of(&f, &Seen { state: PrState::Closed, ..green.clone() }), Verdict::Stuck(_)));
         assert_eq!(of(&f, &Seen { state: PrState::Merged, ..moved }), Verdict::Merged);
+    }
+
+    #[test]
+    fn a_failed_ci_is_marked_by_its_run() {
+        let (yes, no) = (Some(true), Some(false));
+        // 名前・必須か・結果・始まった時刻
+        let mark = |checks: &[(&str, bool, Option<bool>, &str)]| {
+            let mut p = pr(&checks.iter().map(|(n, r, ok, _)| (*n, *r, *ok)).collect::<Vec<_>>());
+            p.running = 1;
+            for (c, (.., at)) in p.checks.iter_mut().zip(checks) {
+                c.started = Some(at.to_string());
+            }
+            ci_failed(&p)
+        };
+        let first = mark(&[("a", true, no, "10:00"), ("b", true, no, "10:05")]);
+        // 落ちていない・まだ残っているうちは無し。必須でないものは、終わっていなくても、あとから落ちても関わらない
+        assert_eq!(
+            (mark(&[("a", true, yes, "1")]), mark(&[("a", true, no, "1"), ("b", true, None, "2")])),
+            (None, None)
+        );
+        assert!(first.is_some());
+        assert_eq!(mark(&[("b", true, no, "10:05"), ("a", true, no, "10:00"), ("c", false, None, "11:00")]), first);
+        assert_eq!(mark(&[("a", true, no, "10:00"), ("b", true, no, "10:05"), ("c", false, no, "11:00")]), first);
+        // 一部を流し直して、まだ落ちていれば、別の回
+        assert_ne!(mark(&[("a", true, yes, "10:20"), ("b", true, no, "10:05")]), first);
+        assert_ne!(mark(&[("a", true, no, "10:20"), ("b", true, no, "10:05")]), first);
     }
 
     #[test]
