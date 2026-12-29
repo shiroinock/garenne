@@ -381,7 +381,6 @@ private struct ShotTile: View {
     @State private var failed = false
     /// 読めた画像のファイル(動画には無い)
     @State private var file: String?
-    @State private var group = UUID()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -396,8 +395,7 @@ private struct ShotTile: View {
             .frame(height: 150)
             Text(name).font(.callout).lineLimit(1).truncationMode(.middle)
         }
-        .modifier(Pickable(group: group, path: file) { TaskPageState.shared.open(shot, kind: "shot") })
-        .onDisappear { PicturePick.shared.forget(group) }
+        .modifier(Pickable(path: file) { TaskPageState.shared.open(shot, kind: "shot") })
         .help(file == nil ? name : "\(name)\n\(PickText.help)")
         .task(id: shot) {
             guard image == nil, let p = try? await TaskPageState.shared.path(shot) else { return failed = image == nil }

@@ -28,8 +28,11 @@ final class Quote {
         var count: [String: Any]
     }
 
-    /// 選んでいる文(どこで選んだかは問わない)
-    var selectedText: String? { source()?.text }
+    /// いま選んである文と、ビューワーが出している画像。サイドバーを押すとキーの受け手が移るので、手前のペインのものも見る
+    var standing: (Set<String>, Set<String>) {
+        let at = [window?.firstResponder, TerminalStore.shared.existing(Workspace.shared.focused).map { ($0 as? ViewerView)?.focusTarget ?? $0 }]
+        return (Set(at.compactMap { source($0)?.text }), Set(at.compactMap { ViewerView.holding($0)?.shownImage }))
+    }
 
     /// キーを受けているビューワーが出している画像
     var viewedImage: String? { ViewerView.holding(window?.firstResponder)?.shownImage }
@@ -61,7 +64,7 @@ final class Quote {
         }
         // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像だけは、選んだものが見えている)
         let onKanban = KanbanState.shared.isOpen && !SwitcherState.shared.isOpen && !OverviewState.shared.isOpen
-            && !(images ?? PicturePick.shared.items.map(\.path)).isEmpty
+            && !(images ?? PicturePick.shared.items).isEmpty
         guard !SwitcherState.takesKeys || onKanban else { return }
         guard let m = material(images) else { return }
         let ws = Workspace.shared
@@ -87,11 +90,11 @@ final class Quote {
     private func material(_ given: [String]?) -> Material? {
         if let given { return Material(images: given, count: ["from": "menu", "images": given.count]) }
         let pick = PicturePick.shared
-        var from = source(), images = pick.items.map(\.path)
+        var from = source(), images = pick.items
         // 画像より前に選んであった文は、画像を選んだときに、選び終えたものとみなす
-        if !images.isEmpty, from?.text == pick.before { from = nil }
+        if !images.isEmpty, let t = from?.text, pick.before.contains(t) { from = nil }
         // 並んだ画像を選んだあとに、ビューワーで別の画像を出していれば、そちら
-        if from == nil, let p = viewedImage, images.isEmpty || (p != pick.viewed && !SwitcherState.takesKeys) { images = [p] }
+        if from == nil, let p = viewedImage, images.isEmpty || (!pick.viewed.contains(p) && !SwitcherState.takesKeys) { images = [p] }
         guard let from else {
             if !images.isEmpty { return Material(images: images, count: ["from": "image", "images": images.count]) }
             refuse("選んだ文が無い(ターミナルの中のプログラムがマウスを受けているときは、⇧ を押しながら引くと選べる)", "empty", nil)
@@ -150,6 +153,8 @@ final class Quote {
             refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", m.count)
             return false
         }
+        // 途中で止まっても、入れた文は、もう一度は入れない
+        if m.text != nil { PicturePick.shared.mark() }
         // Codex は、1回の貼り付けを1つの場所として読むので、1枚ずつ、間を空けて貼る
         for (i, f) in files.enumerated() {
             if i > 0 || m.text != nil {
@@ -167,6 +172,7 @@ final class Quote {
                 return false
             }
             PicturePick.shared.used(m.images[i])
+            PicturePick.shared.mark()
         }
         model.error = nil
         ViewerLog.write("quoted", to: "quote.jsonl", m.count.merging(["to": session.agent.rawValue]) { a, _ in a })
@@ -182,8 +188,10 @@ final class Quote {
     private var window: NSWindow? { NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
 
     /// 選んだ文と、どこで選んだか。キーを受けているところのものを読む
-    private func source() -> (text: String, kind: String)? {
-        guard let r = window?.firstResponder else { return nil }
+    private func source() -> (text: String, kind: String)? { source(window?.firstResponder) }
+
+    private func source(_ r: NSResponder?) -> (text: String, kind: String)? {
+        guard let r else { return nil }
         if let t = r as? TerminalNSView { return t.selectedText.map { ($0, "terminal") } }
         let kind = AnswerState.shared.isOpen ? "answer" : SidebarState.shared.hasKeys ? "sidebar" : "viewer"
         if let t = r as? NSText {

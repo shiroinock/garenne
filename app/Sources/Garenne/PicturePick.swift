@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 enum PickText {
     static let put = "プロンプトに入れる", open = "ビューワーで開く"
     static let help = "押すと選び、⌘⇧C でプロンプトに入れる。⌘ を押しながら押すと、続けて選べる。ダブルクリックで、ビューワーで開く"
-    static func unreadable(_ name: String) -> String { "画像を読めない(\(name))" }
+    static func unreadable(_ name: String) -> String { "画像を読めないか、何ページもある(\(name))" }
 }
 
 /// 選んでいる画像
@@ -18,46 +18,35 @@ enum PickText {
 final class PicturePick: ObservableObject {
     static let shared = PicturePick()
 
-    struct Item: Equatable {
-        /// 並べているところ(同じ画像が、ほかのところにもあることがある)
-        let group: UUID
-        let path: String
-    }
-
-    /// 選んだ順
-    @Published private(set) var items: [Item] = []
-    /// 画像を選んだときに、もう選んであった文(そのあとに選んだ文だけを、画像と一緒に入れる)
-    private(set) var before: String?
-    /// 画像を選んだときに、キーを受けていたビューワーが出していた画像
-    private(set) var viewed: String?
+    /// 選んだ順の、ファイルの場所
+    @Published private(set) var items: [String] = []
+    /// 画像を選んだときに、もう選んであった文と、ビューワーが出していた画像(そのあとに選んだ文だけを、画像と一緒に入れる)
+    private(set) var before: Set<String> = []
+    private(set) var viewed: Set<String> = []
 
     /// 押した。⌘ か ⇧ を押していれば、足すか外す
-    func press(_ i: Item, adding: Bool = !NSEvent.modifierFlags.isDisjoint(with: [.command, .shift])) {
-        (before, viewed) = (Quote.shared.selectedText, Quote.shared.viewedImage)
-        if !adding { items = [i] } else if let at = items.firstIndex(of: i) { items.remove(at: at) } else { items.append(i) }
+    func press(_ path: String, adding: Bool = !NSEvent.modifierFlags.isDisjoint(with: [.command, .shift])) {
+        mark()
+        if !adding { items = [path] } else if let at = items.firstIndex(of: path) { items.remove(at: at) } else { items.append(path) }
     }
 
-    /// 並べていたところが消えた(見えないものを入れないように)
-    func forget(_ group: UUID) { if items.contains(where: { $0.group == group }) { items.removeAll { $0.group == group } } }
+    /// いま選んである文と、出している画像は、もう済んだものとみなす
+    func mark() { (before, viewed) = Quote.shared.standing }
 
-    /// 入れ終えたものを外す。残りがあれば、一緒に入れた文は、もう一度は入れない
-    func used(_ path: String) {
-        items.removeAll { $0.path == path }
-        before = Quote.shared.selectedText
-    }
+    /// 入れ終えたものを外す
+    func used(_ path: String) { items.removeAll { $0 == path } }
 
     func clear() { if !items.isEmpty { items = [] } }
 }
 
 /// 選べる画像。`path` が無ければ(まだ読めていないか、動画)、押すと開く
 struct Pickable: ViewModifier {
-    let group: UUID
     let path: String?
     let open: () -> Void
     @ObservedObject private var pick = PicturePick.shared
 
     func body(content: Content) -> some View {
-        let item = path.map { PicturePick.Item(group: group, path: $0) }, on = item.map(pick.items.contains) ?? false
+        let item = path, on = path.map(pick.items.contains) ?? false
         // ボタンにする(窓が手前に無くても、1回のクリックで効くように)
         Button {
             if let item, NSApp.currentEvent.map({ $0.type == .leftMouseUp && $0.clickCount == 2 }) != true { pick.press(item) } else {
@@ -74,7 +63,7 @@ struct Pickable: ViewModifier {
             .contextMenu {
                 if let item {
                     // 選んでいるものの上で押したら、選んでいる全部
-                    Button(PickText.put) { Quote.shared.run(images: on ? pick.items.map(\.path) : [item.path]) }
+                    Button(PickText.put) { Quote.shared.run(images: on ? pick.items : [item]) }
                 }
                 Button(PickText.open, action: open)
             }
@@ -96,6 +85,8 @@ enum PictureFile {
               FileManager.default.isReadableFile(atPath: from.path) else { return nil }
         let asIs = known.contains(kind) || kind == "svg"
         if asIs, !TerminalNSView.hasControl(from.path) { return from.path }
+        // 何ページもあるものは、見ているページが分からないので渡さない
+        if ["tif", "tiff"].contains(kind), let src = CGImageSourceCreateWithURL(from as CFURL, nil), CGImageSourceGetCount(src) > 1 { return nil }
         guard let dir = TerminalNSView.dropDir() else { return nil }
         if asIs {
             let to = dir.appendingPathComponent("image.\(kind)")

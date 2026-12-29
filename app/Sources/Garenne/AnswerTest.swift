@@ -119,15 +119,15 @@ extension SelfTest {
             await rest(0.4)
             await DragTest.click(w, CGPoint(x: 372, y: 314))
             await rest(0.5)
-            check("pick n=\(pick.items.count)", pick.items.map { ($0.path as NSString).lastPathComponent } == ["絵 の 1.png"])
-            if let i = pick.items.first { pick.press(.init(group: i.group, path: (i.path as NSString).deletingLastPathComponent + "/window.png"), adding: true) }
+            check("pick n=\(pick.items.count)", pick.items.map { ($0 as NSString).lastPathComponent } == ["絵 の 1.png"])
+            if let i = pick.items.first { pick.press((i as NSString).deletingLastPathComponent + "/window.png", adding: true) }
             await rest(0.3)
             shot("4-pick")
             // 2枚めも、本物のクリックで選べる(足さなければ、選び直しになる)
             await DragTest.click(w, CGPoint(x: 524, y: 314))
             await rest(0.6)
-            check("pick-other", pick.items.map { ($0.path as NSString).lastPathComponent } == ["window.png"])
-            if let i = pick.items.first { pick.press(.init(group: i.group, path: (i.path as NSString).deletingLastPathComponent + "/絵 の 1.png"), adding: true) }
+            check("pick-other", pick.items.map { ($0 as NSString).lastPathComponent } == ["window.png"])
+            if let i = pick.items.first { pick.press((i as NSString).deletingLastPathComponent + "/絵 の 1.png", adding: true) }
             press(8, [.maskCommand, .maskShift])
             await rest(1.2)
             check("quote-images error=\(model.error ?? "-")", model.error == nil && pick.items.isEmpty && st.typing)

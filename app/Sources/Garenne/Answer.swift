@@ -128,6 +128,7 @@ final class AnswerState: ObservableObject {
     // MARK: 選ぶ
 
     func pick(_ id: String?) {
+        if id != picked { PicturePick.shared.clear() }
         picked = id
         shown = model.asks.first { $0.id == id }
         if let id { skipped.remove(id) }
