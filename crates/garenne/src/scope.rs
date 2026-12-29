@@ -125,7 +125,11 @@ pub const RULES: [Rule; 24] = [
         Ask,
         "上に当てはまらないマージ(CI が通らない・付いていない、指摘が残っている、CI の設定か docs/SECURITY.md を変える、依存の大きい版上げ)",
     ),
-    fixed(rule(Kind::Tickets, Ask, "新しい仕事に着手する・やめる・担当を変える(自分で書いた候補の取りやめを除く)")),
+    fixed(rule(
+        Kind::Tickets,
+        Ask,
+        "新しい仕事に着手する・やめる・担当を変える(自分で書いた候補の取りやめを除く。本体が断るのは、チケットの分だけ)",
+    )),
     rule(Kind::Request, Ask, "頼まれたことを減らす・あとの PR に回す・目的や見た目を変える"),
     fixed(rule(Kind::SkipCheck, Ask, "確かめずに進める、決めた回数まで落ちたものを、直さずに続ける・やめる")),
     heavy(fixed(rule(Kind::Delete, Ask, "まだマージしていない変更や、自分が作っていないファイル・データを消す"))),
