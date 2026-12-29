@@ -152,10 +152,18 @@ impl<'a> StepCtx<'a> {
             if let Some(ended) = skip {
                 return Ok((ended, read(&c.data_dir, &file)));
             }
-            let mut cmd = std::process::Command::new(std::env::current_exe()?);
+            let exe = std::env::current_exe()?;
+            let mut cmd = std::process::Command::new(&exe);
             if let Some(env) = &run.env {
                 cmd.env_clear().envs(env);
             }
+            // 段のコマンドとエージェントにも、人の画面に窓を出させない
+            let now = |k: &str| match &run.env {
+                Some(env) => env.get(k).cloned(),
+                None => std::env::var(k).ok(),
+            };
+            let (path, node) = (now("PATH"), now("NODE_OPTIONS"));
+            cmd.envs(crate::windows::step_env(&c.data_dir, &exe, path.as_deref(), node.as_deref())?);
             cmd.arg("step-run").arg("--output").arg(&file);
             if let Some((input, answer)) = &run.files {
                 cmd.arg("--input").arg(input).arg("--answer").arg(answer);
@@ -421,7 +429,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         judgements: Vec::new(),
         usage,
     };
-    let text = review_text(&review);
+    let text = review.text();
     let (data, t2) = (s.core.data_dir.clone(), text.clone());
     let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, t2.as_bytes())).await??;
     // どの commit への答えかを言えないので使わないが、中身は読めるように残す
@@ -470,9 +478,10 @@ fn prepare_review(
     let dir = PathBuf::from(&t.worktree);
     let profiles = crate::profile::load()?;
     let profile = profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p);
-    let m = review::gather(&dir, head, &t.start, step.tier, crate::policy::user_file().as_deref())?;
+    let m =
+        review::gather(&dir, head, review::Since::Start(&t.start), step.tier, crate::policy::user_file().as_deref())?;
     let reviewer = review::reviewer(profile, m.tier, &m.allowed, step.other_than);
-    let env = agent_env(reviewer.agent, &t.worktree)?;
+    let env = crate::auth::step_env(reviewer.agent, &t.worktree)?;
     m.write(at)?;
     let verified = f.verified_at(head);
     let mut text = String::new();
@@ -497,20 +506,6 @@ fn prepare_review(
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))), queue: None, shrink: false };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
     Ok(Prepared { at: at.into(), run, reviewer, tier: m.tier, aspects })
-}
-
-/// 本体が直に流すエージェントの環境。認証がサブスクリプションでなければ断る
-fn agent_env(agent: crate::session::Agent, worktree: &str) -> Result<std::collections::BTreeMap<String, String>> {
-    let mut env = crate::session::clean_env(
-        &std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect(),
-    );
-    env.insert(crate::session::AGENT_ENV.into(), "1".into());
-    env.insert("PWD".into(), worktree.into());
-    env.remove("OLDPWD");
-    if let Some(why) = crate::auth::check(agent, &env, Path::new(worktree)).refusal(agent) {
-        bail!("{why}");
-    }
-    Ok(env)
 }
 
 /// 題と説明
@@ -553,7 +548,7 @@ fn prepare_verify(
     };
     let profiles = crate::profile::load()?;
     let who = verify::runner(profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p), tier);
-    let mut env = agent_env(who.agent, &t.worktree)?;
+    let mut env = crate::auth::step_env(who.agent, &t.worktree)?;
     env.extend(verify::ENV.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     // 回ごとに新しく作るので、前の回の証拠は混ざらない
     let evidence = at.join(EVIDENCE);
@@ -694,18 +689,6 @@ fn verified_text(v: &crate::flow::Verified, problems: &[String]) -> String {
     if !v.uncovered.is_empty() {
         s.push_str(&format!("方針に手順の無いファイル:\n- {}\n", v.uncovered.join("\n- ")));
     }
-    s
-}
-
-/// `garenne task flow log` で見せる、レビューの答え
-fn review_text(r: &crate::flow::Review) -> String {
-    let model = r.model.as_deref().map(|m| format!("、モデル {m}")).unwrap_or_default();
-    let mut s = format!("レビュー: {}{model}、重さ {}\n", r.agent.name(), r.tier);
-    if !r.aspects.is_empty() {
-        s.push_str(&format!("見た観点: {}\n", r.aspects.join("、")));
-    }
-    let list = r.list(r.numbered());
-    s.push_str(if list.is_empty() { "指摘は無い。\n" } else { &list });
     s
 }
 

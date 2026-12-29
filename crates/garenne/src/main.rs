@@ -173,6 +173,27 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// いまの作業場所の、コミットした変更を、ほかのエージェントに1回だけレビューさせて、指摘を出す。材料と頼み方は
+    /// ワークフローの review の段と同じ。ワークフローは進めない。頼んだ会話は、Codex や Claude Code の履歴に残らない
+    Review {
+        /// 見せるエージェント
+        #[arg(long, value_enum, default_value = "codex")]
+        agent: garenne::session::Agent,
+        /// 重さ(方針がファイルごとに許す重さの中で、近いものになる)
+        #[arg(long, value_enum, default_value = "standard")]
+        tier: garenne::workflow::Tier,
+        /// 比べる元のブランチ(PR を積んだとき、下のブランチを書く。無ければ、既定ブランチと違うものの全部)
+        #[arg(long)]
+        base: Option<String>,
+        /// 変更の目的(チケットの題と説明など。書くと、目的とのずれも見る)。`-` なら標準入力から読む
+        #[arg(long)]
+        purpose: Option<String>,
+        /// 待つ長さ(分)
+        #[arg(long, default_value_t = 20)]
+        timeout: u64,
+        #[arg(long)]
+        json: bool,
+    },
     /// この Mac の重さ:負荷・CPU・メモリと、「どの仕事の、何が」重いか。本体が10秒ごとに残した記録から出す
     Load {
         /// 今までの何分ぶんか(跳ねたところを出す範囲)
@@ -658,6 +679,23 @@ enum HoldCmd {
     },
 }
 
+/// チケットの PR が、このあとも続くか
+#[derive(clap::Args, Clone, Copy)]
+struct MoreArgs {
+    /// チケットの、最後の PR(マージされたら、本体がチケットを済みにする)
+    #[arg(long)]
+    last: bool,
+    /// このあとも、チケットの PR が続く(マージされても、チケットは担当ありのまま)
+    #[arg(long, conflicts_with = "last")]
+    more: bool,
+}
+
+impl MoreArgs {
+    fn said(self) -> Option<bool> {
+        (self.last || self.more).then_some(self.more)
+    }
+}
+
 #[derive(Subcommand)]
 enum PrCmd {
     /// 出す予定の PR を足す。番号を出す
@@ -670,10 +708,21 @@ enum PrCmd {
         /// 上に積んだ、下の PR の予定の番号。下がマージされたら、本体が、この PR のブランチへの取り込みを GitHub に頼む
         #[arg(long, value_name = "番号")]
         on: Option<u32>,
-        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
+        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)。1本で何枚か片付けるなら、何度か書く
         #[arg(long, value_name = "ID")]
-        ticket: Option<String>,
+        ticket: Vec<String>,
+        #[command(flatten)]
+        more: MoreArgs,
         /// タスクの ID(既定は、いまいるフォルダのタスク)
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// このあともチケットの PR が続くかを、言い直す
+    Mark {
+        /// 出す予定の PR の番号
+        n: u32,
+        #[command(flatten)]
+        more: MoreArgs,
         #[arg(long)]
         task: Option<String>,
     },
@@ -694,6 +743,8 @@ enum PrCmd {
         n: u32,
         /// GitHub の PR の番号か URL
         pr: String,
+        #[command(flatten)]
+        more: MoreArgs,
         #[arg(long)]
         task: Option<String>,
     },
@@ -805,6 +856,14 @@ fn main() {
             std::process::exit(2);
         };
         garenne::wrap::run(agent, &argv[3..], &socket_path(), &data_dir());
+    }
+    // 窓を出させない包みも、本物への引数をそのまま渡す
+    if argv.get(1).is_some_and(|a| a == "window-gate") {
+        let tool = argv.get(2).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
+        garenne::windows::gate(&tool, argv.get(3..).unwrap_or_default(), &data_dir());
+    }
+    if argv.get(1).is_some_and(|a| a == "codex-gate") {
+        garenne::codex_gate::run(argv.get(2..).unwrap_or_default(), &data_dir());
     }
     // 本体と持ち手は、出力の先が閉じても動き続ける
     if argv.get(1).is_none_or(|a| a != "serve" && a != "pty-serve") {
@@ -1195,6 +1254,24 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Review { agent, tier, base, purpose, timeout, json } => {
+            let purpose = text_of(purpose.clone(), "目的", MAX_BODY)?;
+            let ask = garenne::review_cmd::Ask {
+                agent: *agent,
+                tier: *tier,
+                base: base.clone(),
+                purpose: purpose.into_iter().filter(|p| !p.trim().is_empty()).collect(),
+                timeout: std::time::Duration::from_secs(timeout.saturating_mul(60)),
+            };
+            let (cwd, data) = (std::env::current_dir()?, data.clone());
+            let r = tokio::task::spawn_blocking(move || garenne::review_cmd::run(&cwd, &data, ask)).await??;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                print!("{}", r.text());
+            }
+            return Ok(());
+        }
         // 本体を使えなくても流す
         Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, argv }), .. } => {
             if *alone && *weight == garenne::queue::Weight::Light {
@@ -1356,6 +1433,7 @@ async fn run() -> Result<()> {
         | Cmd::Stats { .. }
         | Cmd::Load { .. }
         | Cmd::Doctor { .. }
+        | Cmd::Review { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
             // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が
@@ -1812,18 +1890,23 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 |p: &std::path::Path| std::fs::read_to_string(p).with_context(|| format!("{} を読めない", p.display()));
             let mut body = None;
             let (id, act) = match cmd {
-                PrCmd::Plan { title, body_file, on, ticket, task } => {
+                PrCmd::Plan { title, body_file, on, mut ticket, more, task } => {
                     body = body_file.as_deref().map(read).transpose()?;
                     // 本文の無い予定だけが残らないように、足す前に見る
                     if body.as_ref().is_some_and(|b| b.trim().is_empty()) {
                         bail!("PR の本文が空");
                     }
-                    (task, TaskAct::Plan { title, ticket, on })
+                    let also = ticket.split_off(ticket.len().min(1));
+                    (task, TaskAct::Plan { title, ticket: ticket.pop(), on, also, more: more.said() })
                 }
                 PrCmd::Write { n, body_file, title, task } => {
                     (task, TaskAct::WritePr { n, title, body: read(&body_file)? })
                 }
-                PrCmd::Link { n, pr, task } => (task, TaskAct::Link { n, pr }),
+                PrCmd::Link { n, pr, more, task } => (task, TaskAct::Link { n, pr, more: more.said() }),
+                PrCmd::Mark { n, more, task } => {
+                    let more = more.said().context("--last か --more を付ける")?;
+                    (task, TaskAct::Mark { n, more })
+                }
                 PrCmd::Drop { n, task } => (task, TaskAct::Drop { n }),
                 PrCmd::Stack { n, on, none: _, task } => (task, TaskAct::Stack { n, on }),
                 PrCmd::Answer { n, replace_with, cancel: _, task } => (task, TaskAct::Answer { n, replace_with }),
@@ -2203,7 +2286,16 @@ fn print_prs(t: &garenne::task::TaskRec) {
             PrState::Cancelled => "取りやめ",
         };
         let rep = p.replaces.map(|r| format!("(PR {r} の置き換え)")).unwrap_or_default();
-        let of = p.ticket.as_ref().map(|t| format!("(チケット {t})")).unwrap_or_default();
+        let of = p.ticket.as_ref().map(|t| {
+            let all: Vec<_> = std::iter::once(t).chain(&p.also).map(String::as_str).collect();
+            let last = match p.more {
+                Some(true) => "、続きがある",
+                Some(false) => "、最後",
+                None => "",
+            };
+            format!("(チケット {}{last})", all.join("・"))
+        });
+        let of = of.unwrap_or_default();
         println!(
             "  {}\t{state}\t{}\t{}{rep}{of}",
             p.n,

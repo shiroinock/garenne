@@ -21,11 +21,16 @@ pub const MAX_FRAME: u32 = 1 << 20;
 pub const OUT_DATA: u8 = 0;
 /// 持ち手から呼び手への枠:セッションが終わった(中身は終了コードの u32。シグナルで終わったら 128+シグナル)
 pub const OUT_EXIT: u8 = 1;
+/// 持ち手から呼び手への枠:端末の大きさか、持ち主が替わった。つなぐときに `follow` を付けた呼び手にだけ流す(中身は、cols と rows の
+/// u16 をビッグエンディアンで、続けて、その呼び手が持ち主なら 1、違えば 0 の1バイト)。持ち主でない呼び手は、この大きさのまま見せる
+pub const OUT_SIZE: u8 = 2;
 
 /// 呼び手から持ち手への枠:入力(中身は PTY に書くバイト列)
 pub const FRAME_INPUT: u8 = 0;
 /// 呼び手から持ち手への枠:大きさを変える(中身は cols と rows の u16 をビッグエンディアンで)
 pub const FRAME_RESIZE: u8 = 1;
+/// 呼び手から持ち手への枠:人がこの画面を触った(キーを打った・押した)。持ち主になり、端末の大きさをこの画面に合わせる(中身は空)
+pub const FRAME_OWN: u8 = 2;
 
 /// 持ち手と、その子の garenne-vt(端末の解析器)のあいだの口の版。引数で渡し、合わなければ garenne-vt が終わる
 pub const VT_VERSION: u32 = 1;
@@ -88,8 +93,15 @@ pub enum Op {
     Watch,
     /// 止める(子に SIGHUP を送る)。止まったセッションなら一覧から外す
     Kill { id: String },
-    /// つなぐ
-    Attach { id: String, cols: u16, rows: u16 },
+    /// つなぐ。`follow` を付けると、端末の大きさと持ち主が替わるたびに OUT_SIZE で知らせ、FRAME_RESIZE は、持ち主のときだけ端末に
+    /// 当てる(足しただけなので、口の版は上げない。前の版の持ち手は読み飛ばし、答えに `size` が付かない)
+    Attach {
+        id: String,
+        cols: u16,
+        rows: u16,
+        #[serde(default)]
+        follow: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,11 +124,23 @@ pub struct Response {
     /// 描き直させなくてよい(前の版の持ち手は付けないので、false になる)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restored: bool,
+    /// つないだとき:続けて流すものの、端末の大きさ(cols、rows)。替わったら OUT_SIZE で知らせる(前の版の持ち手は付けない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<(u16, u16)>,
 }
 
 impl Response {
     pub fn ok() -> Self {
-        Self { ok: true, error: None, id: None, sessions: None, status: None, generation: None, restored: false }
+        Self {
+            ok: true,
+            error: None,
+            id: None,
+            sessions: None,
+            status: None,
+            generation: None,
+            restored: false,
+            size: None,
+        }
     }
     pub fn err(e: impl ToString) -> Self {
         Self {
@@ -127,6 +151,7 @@ impl Response {
             status: None,
             generation: None,
             restored: false,
+            size: None,
         }
     }
 }

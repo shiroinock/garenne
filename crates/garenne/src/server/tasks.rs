@@ -64,7 +64,13 @@ async fn link_act(
     if let TaskAct::Plan { ticket, .. } | TaskAct::FlowStart { ticket, .. } = &mut act {
         let given = ticket.is_some();
         (of, hint) = super::tickets::link_ticket(core, Some(id), ticket.take()).await?;
-        ticket.clone_from(&of);
+        // 1枚だけ受けたチケットが、もう済んでいるなら、続きの PR
+        if matches!(act, TaskAct::Plan { .. }) && of.is_none() && hint.is_none() {
+            of = super::tickets::sole_done(core, id).await?;
+        }
+        if let TaskAct::Plan { ticket, .. } | TaskAct::FlowStart { ticket, .. } = &mut act {
+            ticket.clone_from(&of);
+        }
         if let TaskAct::FlowStart { named, .. } = &mut act {
             *named = given;
         }
@@ -142,6 +148,7 @@ pub(super) async fn refresh_some(core: &Arc<Core>, id: &str) -> Result<(crate::t
         t.get(&id).cloned().context("タスクが無い")
     })
     .await?;
+    super::tickets::finish_merged(core);
     Ok((rec, errs))
 }
 
@@ -305,6 +312,9 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
     true
 }
 
+const SAY_LAST: &str = "このチケットの PR が、これで最後なら --last、続きがあるなら --more を付ける(最後の PR がマージされたら、本体が\
+    チケットを済みにする。あとで変わったら `garenne task pr mark <番号>` で言い直せる)";
+
 /// `task_act` の中身。`who` は頼んだ人(`by` が無ければ人)と、画面で答えたか
 async fn task_act_as(
     core: &Arc<Core>,
@@ -369,6 +379,11 @@ async fn task_act_as(
         }
         _ => false,
     };
+    // PR の予定を足すのと、マージを見てチケットを済みにするのを、重ねない
+    let giving = match &act {
+        TaskAct::Plan { .. } | TaskAct::Link { .. } | TaskAct::Mark { .. } => Some(core.giving.lock().await),
+        _ => None,
+    };
     // 片付けと重ならないよう、枠の鍵を持って変える(片付けが確かめたあとに、予定を足されないように)
     let slots = core.slots.lock().await;
     // GitHub・git・鍵を待つあいだに、呼び手の役が外されたかもしれないので、変える前に確かめ直す
@@ -377,17 +392,54 @@ async fn task_act_as(
     let flow = act.is_flow();
     let rec = match act {
         act if flow => flow_act(core, &t, act, &from, who).await,
-        TaskAct::Plan { title, ticket, on } => {
+        TaskAct::Plan { title, ticket, on, also, more } => {
             let title = check_title(&title, "PR の題")?;
-            with_tasks(core, move |t| t.plan(&id2, &title, ticket, on)).await
+            if ticket.is_none() && !also.is_empty() {
+                bail!("一緒に片付けるチケットは、--ticket を何度か書いて指す");
+            }
+            for a in &also {
+                super::tickets::link_ticket(core, Some(id), Some(a.clone())).await?;
+            }
+            if ticket.is_some() && more.is_none() {
+                bail!("{SAY_LAST}");
+            }
+            let all: Vec<String> = ticket.iter().chain(&also).cloned().collect();
+            let of = crate::task::For { ticket, also, more };
+            let rec = with_tasks(core, move |t| t.plan_for(&id2, &title, on, of)).await?;
+            super::tickets::reopen(core, all, id.to_string(), from.clone()).await?;
+            Ok(rec)
+        }
+        TaskAct::Mark { n, more } => {
+            // 先に担当ありに戻す(あいだで落ちたら、言い直しが無かったことになり、済みに戻る)
+            if let Some(p) = t.prs.iter().find(|p| p.n == n).filter(|_| more) {
+                let all = p.ticket.iter().chain(&p.also).cloned().collect();
+                super::tickets::reopen(core, all, id.to_string(), from.clone()).await?;
+            }
+            with_tasks(core, move |t| t.mark(&id2, n, more)).await
         }
         TaskAct::WritePr { n, title, body } => {
             let title = title.map(|t| check_title(&t, "PR の題")).transpose()?;
             with_tasks(core, move |t| t.write_pr(&id2, n, title, body)).await
         }
-        TaskAct::Link { n, .. } => {
+        TaskAct::Link { n, more, .. } => {
             let g = linked.context("PR を聞いていない")?;
-            with_tasks(core, move |t| t.link(&id2, n, &g.url, g.state, g.head)).await
+            with_tasks(core, move |t| {
+                let p = t.get(&id2).and_then(|t| t.prs.iter().find(|p| p.n == n));
+                if more.is_none() && p.is_some_and(|p| p.ticket.is_some() && p.more.is_none()) {
+                    bail!("{SAY_LAST}");
+                }
+                let before = p.and_then(|p| p.more);
+                // 先に言い直す(あいだで落ちても、マージ済みの PR が、前の言い方のまま済みにならないように)。結び付けられなければ、戻す
+                if let Some(more) = more.filter(|_| p.is_some_and(|p| p.url.is_none())) {
+                    t.mark(&id2, n, more)?;
+                }
+                let res = t.link(&id2, n, &g.url, g.state, g.head);
+                if let (Err(_), Some(before)) = (&res, before) {
+                    t.mark(&id2, n, before)?;
+                }
+                res
+            })
+            .await
         }
         TaskAct::Hold { why } => with_tasks(core, move |t| t.hold(&id2, &why, from)).await,
         TaskAct::HoldDone { n, note } => {
@@ -435,6 +487,8 @@ async fn task_act_as(
         _ => unreachable!(),
     }?;
     drop(slots);
+    drop(giving);
+    super::tickets::finish_merged(core);
     // 次の段の番より先に、人の答えを知らせる(ひとことを読んでから始められるように)
     if screen {
         tell_answers(core, id).await;

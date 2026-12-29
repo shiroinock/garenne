@@ -16,6 +16,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
@@ -281,7 +282,7 @@ fn json(status: StatusCode, v: &impl Serialize) -> Res {
 }
 
 fn refuse(status: StatusCode, why: &str) -> Res {
-    json(status, &serde_json::json!({ "error": why }))
+    json(status, &Refused { error: why.into() })
 }
 
 /// どの答えにも付けるヘッダー。ブラウザで開かれても、ページとして動かさず、ほかのページに読ませず、残させない
@@ -362,7 +363,7 @@ async fn read<T: serde::de::DeserializeOwned>(req: hyper::Request<Incoming>) -> 
     serde_json::from_slice(&got.to_bytes()).map_err(|_| bad(StatusCode::BAD_REQUEST, "頼みの形が違う"))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct PairReq {
     code: String,
 }
@@ -377,13 +378,13 @@ async fn pair(core: &Arc<Core>, node: &Node, req: hyper::Request<Incoming>) -> R
     match with_phone(core, move |p| p.pair(&code, &id, &name)).await {
         Ok(token) => {
             eprintln!("garenne: スマホの口に端末を登録した: {shown}");
-            json(StatusCode::OK, &serde_json::json!({ "token": token }))
+            json(StatusCode::OK, &Paired { token })
         }
         Err(e) => refuse(StatusCode::FORBIDDEN, &format!("{e:#}")),
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct AnswerReq {
     ask: String,
     choice: String,
@@ -433,7 +434,7 @@ async fn answer_from_phone(
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct PickReq {
     ticket: String,
 }
@@ -480,14 +481,14 @@ async fn pick_from_phone(
 }
 
 /// スマホに見せる看板。セッションとタスクの ID は出さない
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct BoardShown {
     tickets: Vec<TicketShown>,
     /// チケット無しで始めた、開いているタスク
     loose: Vec<TicketShown>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct TicketShown {
     id: String,
     title: String,
@@ -544,6 +545,54 @@ async fn board_for_phone(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
     stamped(&BoardShown { tickets: tickets.collect(), loose: loose.collect() }, query)
 }
 
+/// アプリとのやり取りの形。スマホのアプリの型は、ここから書き出した Schema(`schema/phone.json`)から作る
+#[cfg(test)]
+#[derive(JsonSchema)]
+#[schemars(title = "garenne のスマホの口")]
+#[allow(dead_code)]
+struct PhoneProtocol {
+    pair: PairReq,
+    paired: Paired,
+    state: StateReply,
+    board: BoardReply,
+    answer: AnswerReq,
+    pick: PickReq,
+    refused: Refused,
+}
+
+/// `/api/state` の答え
+#[cfg(test)]
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct StateReply {
+    /// 次に `since` に付けると、変わっていなければ中身の無い 204 を返す
+    stamp: String,
+    state: Shown,
+}
+
+/// `/api/board` の答え
+#[cfg(test)]
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct BoardReply {
+    /// 次に `since` に付けると、変わっていなければ中身の無い 204 を返す
+    stamp: String,
+    state: BoardShown,
+}
+
+/// 登録できた答え
+#[derive(Serialize, JsonSchema)]
+struct Paired {
+    token: String,
+}
+
+/// 断るときの答え
+#[derive(Serialize, JsonSchema)]
+struct Refused {
+    /// 人に見せるわけ
+    error: String,
+}
+
 /// 前に渡した印(`since`)と同じなら、中身を返さない
 fn stamped(shown: &impl Serialize, query: Option<&str>) -> Result<Res> {
     let stamp = format!("{:08x}", crate::screen::stamp(shown));
@@ -554,7 +603,7 @@ fn stamped(shown: &impl Serialize, query: Option<&str>) -> Result<Res> {
 }
 
 /// スマホに見せる一覧。セッションの ID は、役と仕事の題に直す
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct Shown {
     asks: Vec<AskShown>,
     /// 窓口の様子(いなければ無し)
@@ -566,7 +615,7 @@ struct Shown {
     candidates: Option<u32>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct AskShown {
     id: String,
     /// 何についての、誰からのものか
@@ -583,7 +632,7 @@ struct AskShown {
 }
 
 /// 背景に書かれた画像
-#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+#[derive(Serialize, Clone, PartialEq, Eq, Debug, JsonSchema)]
 struct ImageShown {
     /// `/api/image/` に続ける名前
     key: String,
@@ -592,7 +641,7 @@ struct ImageShown {
     name: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct AgentShown {
     /// working・idle・done・blocked・error か、立っていなければ stopped、分からなければ unknown
     state: String,
@@ -600,7 +649,7 @@ struct AgentShown {
     msg: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, JsonSchema)]
 struct LeadShown {
     title: String,
     agent: AgentShown,
@@ -783,6 +832,18 @@ async fn image(core: &Arc<Core>, key: String) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// アプリの型(`schema/phone.json` と、そこから書き出した Swift)が、口の型と同じか
+    #[test]
+    fn phone_schema_files_are_up_to_date() {
+        use crate::screen::{check_file, swift};
+        let schema = serde_json::to_value(schemars::schema_for!(PhoneProtocol)).unwrap();
+        check_file("schema/phone.json", &(serde_json::to_string_pretty(&schema).unwrap() + "\n"));
+        check_file(
+            "ios/Kit/Sources/GarenneKit/PhoneProtocol.swift",
+            &swift::generate(&schema, "schema/phone.json", None),
+        );
+    }
 
     #[test]
     fn images_are_found_in_the_text() {

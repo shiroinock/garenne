@@ -103,7 +103,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
 /// 変えたファイルのうち、守りに関わるもの(CI の設定と、守りの決まりの文書)
 fn guards(t: &TaskRec, head: &str) -> Result<Vec<String>> {
     let user = crate::policy::user_file();
-    let files = crate::review::change(Path::new(&t.worktree), head, None, user.as_deref())?.files;
+    let files = crate::review::change(Path::new(&t.worktree), head, crate::review::Since::Main, user.as_deref())?.files;
     let files = files.iter().map(|f| f.to_string_lossy().into_owned());
     Ok(files
         .filter(|f| f.starts_with(".github/workflows/") || f == "docs/SECURITY.md")
@@ -225,8 +225,9 @@ pub(super) async fn merged(s: &StepCtx<'_>, n: u32, url: &str, head: Option<Stri
             Ok(f.map(|f| FlowEvent::ended(n, RunResult::Passed, note, f.after(&wf, true))))
         })
     })
-    .await
-    .map(|_| true)
+    .await?;
+    super::tickets::finish_merged(s.core);
+    Ok(true)
 }
 
 /// 小さい指摘を残した結果

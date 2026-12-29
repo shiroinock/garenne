@@ -21,6 +21,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # 置き場に入ると GARENNE_* を外すので、先に取っておく
 front="${GARENNE_SELFTEST_FRONT:-}"
+# macOS がクラッシュの報告を書くところ(この確かめ自体を試すときだけ、別のフォルダを指す)
+reports="${GARENNE_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports}"
 die() { echo "verify.sh: $*" >&2; exit 1; }
 [ -z "$front" ] || [ "${#front}" -ge 2 ] || die "GARENNE_SELFTEST_FRONT には、人が「いま前に出してよい」と言った言葉をそのまま入れる(窓が出て、打っているキーを取るので)。言われていないなら、付けない"
 
@@ -80,7 +82,7 @@ EOF
       GARENNE_DATA_DIR "$g/data" GARENNE_WORKTREES "$g/wt" GARENNE_CODEX_BIN "$g/bin/codex" \
       GIT_CONFIG_NOSYSTEM 1 GIT_CONFIG_GLOBAL "$g/gitconfig" GIT_ALLOW_PROTOCOL file \
       XDG_CONFIG_HOME "$g/config" XDG_STATE_HOME "$g/state" XDG_CACHE_HOME "$g/cache" \
-      GARENNE_FAKE_TAILSCALED "$g/tailscaled.sock" GARENNE_PHONE_PORT 0 \
+      GARENNE_FAKE_TAILSCALED "$g/tailscaled.sock" GARENNE_PHONE_PORT 0 GARENNE_WINDOWS_POLL_MS 0 \
       GARENNE_FAKE_MAC "$g/mac.json" \
       GARENNE_BIN "$root/target/debug/garenne" \
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
@@ -144,9 +146,11 @@ app() {
     for ((i = 0; i < 50; i++)); do ! grep -q 'WATCH ready' "$G/watch.log" || break; sleep 0.1; done
     grep -q 'WATCH ready' "$G/watch.log" || die "見張りが立たない(記録: $G/watch.log)"
   fi
+  touch "$G/began"
   env SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" ${front:+GARENNE_SELFTEST_FRONT="$front"} nohup "$bin" > "$G/$mode.log" 2>&1 &
   pid=$!
   echo "$pid" > "$G/app.pid"
+  echo "$pid" > "$G/app.last"
   echo "$mode" > "$G/app.mode"
   # 立ち上がって数えられるようになってから、番を渡す
   sleep 1
@@ -154,7 +158,7 @@ app() {
   for ((i = 0; i < wait; i++)); do
     sleep 1
     if grep -qE 'SELFTEST (done|BAD 知らない試し)' "$G/$mode.log"; then break; fi
-    kill -0 "$pid" 2>/dev/null || { unwatch; die "画面が途中で終わった(記録: $G/$mode.log)"; }
+    kill -0 "$pid" 2>/dev/null || { stop_app; die "画面が途中で終わった(記録: $G/$mode.log)"; }
     [ -n "$front" ] || watching || { stop_app; die "見張りが途中で終わった(記録: $G/watch.log)"; }
   done
   grep SELFTEST "$G/$mode.log" || die "試しの手順が動いていない(記録: $G/$mode.log)"
@@ -226,8 +230,8 @@ EOF
   git -C "$slot" add .
   git -C "$slot" -c user.name=t -c user.email=t@example.com commit -q -m a
   "$GARENNE_BIN" task flow done 1 --task "$t"
-  "$GARENNE_BIN" task pr plan 一覧に絞り込みを足す --task "$t"
-  "$GARENNE_BIN" task pr plan 絞り込みの欄を、キーだけで使えるようにする --task "$t"
+  "$GARENNE_BIN" task pr plan 一覧に絞り込みを足す --more --task "$t"
+  "$GARENNE_BIN" task pr plan 絞り込みの欄を、キーだけで使えるようにする --last --task "$t"
   "$GARENNE_BIN" decision add 絞り込みは題と状態だけにする --body '中身まで探すと、一覧が遅れるため。要るようになったら足す。' --task "$t"
   "$GARENNE_BIN" notify --up --kind report "マージできる状態になった。
 
@@ -315,13 +319,40 @@ end() {
 is_app() { case "$(ps -o command= -p "$1" 2>/dev/null)" in "$G/app/Garenne"*) ;; *) return 1 ;; esac; }
 
 stop_app() {
-  local pid
+  local pid fell
   if [ -f "$G/app.pid" ]; then
     pid="$(cat "$G/app.pid")"
     if is_app "$pid"; then end "$pid"; fi
     rm -f "$G/app.pid"
   fi
+  fell="$(crashed "$(cat "$G/app.last" 2>/dev/null)")"
+  rm -f "$G/began"
+  if [ -n "$fell" ]; then
+    (unwatch) || true
+    die "試しのものが落ちて、人の画面に知らせが出た。流し直さず、窓口に上げる: $fell"
+  fi
   unwatch
+}
+
+# 試しのもの(この置き場・このチェックアウトのものと、試しの画面の子)が落ちた報告が増えていれば、その場所を出す。
+# 落ちると、macOS が人の画面に知らせを出す
+crashed() {
+  [ -f "$G/began" ] || return 0
+  # 報告は、落ちて数秒してから書かれる
+  sleep 3
+  find "$reports" -maxdepth 1 -name '*.ips' -newer "$G/began" -print0 2>/dev/null |
+    python3 -I -c '
+import json, os, sys
+places = [os.path.realpath(p) + "/" for p in sys.argv[2:]]
+for f in filter(None, sys.stdin.buffer.read().split(b"\0")):
+    try:
+        b = json.loads(open(f, errors="replace").read().split("\n", 1)[1])
+    except (OSError, ValueError, IndexError):
+        continue
+    exe = os.path.realpath(b.get("procPath") or "/")
+    if any(exe.startswith(p) for p in places) or str(b.get("parentPid")) == sys.argv[1]:
+        print(os.fsdecode(f))
+' "${1:-0}" "$G" "$root/target" "$root/app/.build"
 }
 
 # 見張りが動いているか

@@ -1892,7 +1892,7 @@ fn a_waiting_lead_takes_one_more_ticket() {
         refused(l.cli_at(&other, Some(&lead), args, &[]), "タスクの ID を指す");
     }
     refused(l.cli_at(&slot, Some(&lead), &["task", "done", &b], &[]), "取り違え");
-    let o = l.cli_at(&other, Some(&lead), &["task", "pr", "plan", "B の PR"], &[]);
+    let o = l.cli_at(&other, Some(&lead), &["task", "pr", "plan", "--last", "B の PR"], &[]);
     ok(&o);
     // どちらとして扱ったかを出す(シェルが元のフォルダに戻っていても、気付けるように)
     assert!(String::from_utf8_lossy(&o.stderr).contains("「Beta」のこととして扱った"), "{o:?}");
@@ -1906,7 +1906,7 @@ fn a_waiting_lead_takes_one_more_ticket() {
     git_in(&slot, &["push", "--quiet", "origin", "HEAD"]);
     git_in(&slot, &["config", "--remove-section", &format!("url.{}", dir.join("origin.git").display())]);
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
-    ok(&l.cli_at(&slot, Some(&lead), &["task", "pr", "plan", "題"], &[]));
+    ok(&l.cli_at(&slot, Some(&lead), &["task", "pr", "plan", "--last", "題"], &[]));
     ok(&l.cli_at(&slot, Some(&lead), &["task", "pr", "link", "1", "7", "--task", &a], &[]));
     let until = Instant::now() + Duration::from_secs(30);
     let waiting = || std::fs::read_to_string(l.core.data().join("waits.jsonl")).unwrap_or_default().contains("\"ci\"");
@@ -2083,7 +2083,7 @@ fn a_pr_is_linked_to_the_plan_it_was_made_from() {
         assert!(Instant::now() < until, "PR を作り始めない\n{}", l.log());
         std::thread::sleep(Duration::from_millis(20));
     }
-    run(&["task", "pr", "plan", "あとの題", "--ticket", &ticket, "--task", &id]);
+    run(&["task", "pr", "plan", "--last", "あとの題", "--ticket", &ticket, "--task", &id]);
     std::fs::write(dir.join("making"), "").unwrap();
     wait_flow(&l, &id, |f| f["at"] == "gate");
     let prs = task_json(&l, &id)["prs"].take();
