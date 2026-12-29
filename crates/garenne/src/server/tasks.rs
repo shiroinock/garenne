@@ -189,6 +189,23 @@ pub(super) async fn task_act(
     task_act_as(core, id, act, crate::task::Answering { by: from, ..Default::default() }).await
 }
 
+/// リードが質問の文を書くのを、まだ待つか。書かないまま時間が過ぎたら、本体の文で出す(そのとき画面に流し直す)
+async fn left_to_word(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &crate::ask::Ask) -> bool {
+    let wait = std::env::var("GARENNE_WORDS_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2 * 60 * 1000);
+    let Some(left) = t.quiet_since(&ask.id).and_then(|at| (at + wait).checked_sub(crate::store::now_ms())) else {
+        return false;
+    };
+    if left == 0 || t.is_worded(&ask.id) || contact_lead(core, t).await.is_none() {
+        return false;
+    }
+    let core = core.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(left + 50)).await;
+        core.touch();
+    });
+    true
+}
+
 /// 人に出す、答えを待っていること(タスクのものを古いタスクから、そのあとにエージェントが聞いたもの)と、まだ人に
 /// 出していないこと。タスクの質問を人に見せるかは、ここだけで決める
 pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<crate::ask::Quiet>)> {
@@ -198,7 +215,20 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
     for t in v {
         // リードに任せるのは、知らせる先(いなければ窓口)がいるときだけ
         let mut handled = None;
-        for mut ask in t.asks() {
+        // 証拠の画像は、名前でなく、そのまま並べて見せる
+        let data = core.data_dir.clone();
+        let asks = tokio::task::spawn_blocking(move || {
+            let show = |e: &crate::verify::Evidence| {
+                let name = Path::new(&e.name);
+                let ext = name.extension()?.to_str()?.to_ascii_lowercase();
+                let image = ["png", "jpg", "jpeg", "gif", "webp", "heic"].contains(&ext.as_str());
+                let path = image.then(|| crate::blob::show(&data, &e.blob, name.file_name()?.to_str()?).ok())??;
+                path.to_str().map(String::from)
+            };
+            (t.asks_with(&show), t)
+        });
+        let (asks, t) = asks.await?;
+        for mut ask in asks {
             let why = match t.quiet(&ask.id) {
                 Some(why) if why == crate::ask::LEAD => {
                     if handled.is_none() {
@@ -210,6 +240,9 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
             };
             match why {
                 Some(why) => quiet.push(crate::ask::Quiet { ask, why }),
+                None if left_to_word(core, &t, &ask).await => {
+                    quiet.push(crate::ask::Quiet { ask, why: crate::ask::WORDS.into() })
+                }
                 None => {
                     // 出すものは、どれも人の番だと見せる(件数と通知にも入る)
                     ask.stuck = !ask.human;
@@ -325,6 +358,12 @@ async fn task_act_as(
         TaskAct::LeftRaise { ask, .. } if !ask.contains("/left-") => bail!(
             "{ask} は、人に上げるものでない。上げられるのは、止まったワークフロー(flow-)と、片付けで消える変更(left-)。ほかは、リードか窓口が決めてよいか、もう人に出ている"
         ),
+        // 人に出すものは、先に、読んで分かる文を書いておく(書く口の無い前の版の CLI からは、本体の文で出す)
+        TaskAct::LeftRaise { ref ask, can_word: true, .. } | TaskAct::FlowRaise { ref ask, can_word: true, .. }
+            if from.is_some() && t.asks().iter().any(|a| a.id == *ask) && !t.is_worded(ask) =>
+        {
+            bail!("人に上げる前に、質問の文を書く。{}", crate::ask::how_to_word(ask))
+        }
         // どの質問への答えかが分からないと、人が見ていない変更まで捨てうる
         TaskAct::Discard => bail!(
             "捨ててよいかは人が決める。聞いていることを `garenne asks` で見て、その ID に `garenne answer <ID> discard --human \"<人に言われたこと>\"` で答える"
@@ -428,6 +467,16 @@ async fn task_act_as(
             })
             .await
         }
+        TaskAct::Word { ask, question, body } => {
+            let of: Vec<String> =
+                t.prs.iter().filter_map(|p| p.ticket.clone()).chain(t.flow.and_then(|f| f.ticket)).collect();
+            let titles = with_tickets(core, move |ts| {
+                Ok(of.iter().filter_map(|k| ts.get(k).ok()).map(|t| t.title.clone()).collect::<Vec<_>>())
+            });
+            // チケットを読めなくても、文を書くのは止めない
+            let titles = titles.await.unwrap_or_default();
+            with_tasks(core, move |t| t.word(&id2, crate::task::Worded { ask, question, body }, &titles)).await
+        }
         TaskAct::Hold { why } => with_tasks(core, move |t| t.hold(&id2, &why, from)).await,
         TaskAct::HoldDone { n, note } => {
             let dir = PathBuf::from(&t.worktree);
@@ -465,7 +514,7 @@ async fn task_act_as(
             }
             recheck_caller(core, &from, id).await?;
             with_tasks(core, move |t| match act {
-                TaskAct::LeftRaise { ask, note } => t.raise_left(&id2, &ask, Some(note)),
+                TaskAct::LeftRaise { ask, note, .. } => t.raise_left(&id2, &ask, Some(note)),
                 _ => t.discard(&id2, &digest, who),
             })
             .await
