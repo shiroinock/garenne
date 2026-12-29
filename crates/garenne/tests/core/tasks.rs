@@ -733,7 +733,7 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
     // 片方を片付けても、もう一方を持つリードは止めない。片付けたフォルダからの頼みは、残ったほうのことにしない
     ok(&at(&slot_a, &["task", "pr", "drop", "1"]));
     // ほかから頼んでも、リードが手を動かしているあいだ(振りは、許しを待っている)は片付けない
-    refused(l.cli(&["task", "clean", &a]), "手が空いてから片付ける");
+    refused(l.cli(&["task", "clean", &a]), "手が空いてから");
     assert!(task_json(&l, &a)["closed"].is_null());
     ok(&at(&slot_a, &["task", "clean"]));
     assert_eq!((task_json(&l, &a)["closed"].clone(), task_json(&l, &b)["closed"].is_null()), (true.into(), true));

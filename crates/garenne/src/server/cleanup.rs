@@ -193,21 +193,23 @@ pub(super) async fn clean_task(
         let other = move |t: &crate::task::Tasks, s: &String| t.held(s).iter().any(|o| o.id != me);
         with_tasks(core, move |t| Ok(ids.into_iter().filter(|s| other(t, s)).collect())).await?
     };
-    // 止めずに枠を消すので、書いている途中なら片付けない(頼んだ本人は、答えを待っているので書いていない)
+    // 止めずに枠を消すので、書いている途中なら片付けない(頼んだ本人は、答えを待っているので書いていない。裏の副エージェントは、
+    // 本人のものでも書きうる)
     let writing = async || {
-        for s in spared.iter().filter(|s| from.as_ref() != Some(*s)) {
-            if session_busy(core, s).await {
+        for s in &spared {
+            let subs = !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(s).is_empty();
+            if subs || (from.as_ref() != Some(s) && session_busy(core, s).await) {
                 return true;
             }
         }
         false
     };
-    const WRITING: &str = "リードが動いていて、もう1つのタスクも持つので止められない。手が空いてから片付ける";
+    const WRITING: &str = "リードが動いていて、もう1つのタスクも持つので止められない。手が空いてから(裏の副エージェントも終わってから)片付ける";
     if writing().await {
         if auto {
             return Err(Transient(WRITING, String::new()).into());
         }
-        bail!("{WRITING}(リード本人からは、いつでも頼める)");
+        bail!("{WRITING}");
     }
     // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう
     let recs: Vec<crate::session::SessionRec> = {
@@ -285,15 +287,30 @@ pub(super) async fn clean_task(
             .with_context(|| after_stop(id))?;
         stopped_any = true;
     }
-    // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない
+    // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない。止めないリードがいれば、手が空いているのを、様子を見る前と
+    // 後に確かめる(見たあとに書いて、すぐ手を止めたものを見落とさないように、終わりにもう一度、様子が同じかを見る)
+    let quiet = async || {
+        if spared.is_empty() {
+            return anyhow::Ok(());
+        }
+        let still = leftovers_of(&t, remotes).await?.digest == left.digest;
+        if writing().await || !still {
+            return Err(match auto && !stopped_any {
+                true => Transient(WRITING, String::new()).into(),
+                false => anyhow::anyhow!(WRITING),
+            });
+        }
+        Ok(())
+    };
+    if let Err(e) = quiet().await {
+        return Err(if stopped_any { e.context(after_stop(id)) } else { e });
+    }
     let freed = async {
         let again = leftovers_of(&t, remotes).await?;
         if again.digest != left.digest {
             bail!("枠が、片付けの途中で変わった(セッションを止めるまでに書かれた)");
         }
-        if writing().await {
-            bail!("{WRITING}");
-        }
+        quiet().await?;
         if slot.is_dir() {
             let branch = t.branch.clone();
             tokio::task::spawn_blocking(move || crate::worktree::free_slot(&slot, &branch, discard)).await??;
