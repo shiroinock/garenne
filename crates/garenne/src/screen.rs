@@ -606,7 +606,7 @@ mod tests {
         apply(
             &mut flow,
             1,
-            FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into(), ticket: None },
+            FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into(), ticket: None, named: false },
         );
         let seen = |f: &Option<Flow>| {
             let f = f.as_ref().unwrap();
