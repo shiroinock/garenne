@@ -648,7 +648,7 @@ fn lead(t: TaskView, sessions: &[proto::SessionView]) -> LeadShown {
 async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
     let sessions = views(core).await?;
     let (asks, _) = asks(core).await?;
-    let tasks = task_views(core, Default::default()).await?;
+    let tasks = task_views(core, Default::default(), &asks).await?;
     let names = super::board::Names::load(core).await?;
     let asks = tokio::task::spawn_blocking(move || {
         let shown = |a: crate::ask::Ask| {

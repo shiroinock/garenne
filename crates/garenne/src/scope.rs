@@ -124,11 +124,11 @@ pub const RULES: [Rule; 24] = [
         Tell,
         "まだ始めていない仕事を、もう片付いていたとして済みにする(窓口のほかは、マージ済みの PR を根拠にするときだけ)",
     )),
-    rule(
+    kept(rule(
         Kind::MergeOther,
         Ask,
-        "上に当てはまらないマージ(CI が通らない・付いていない、指摘が残っている、CI の設定か docs/SECURITY.md を変える、依存の大きい版上げ)",
-    ),
+        "上に当てはまらないマージ(CI が通らない・付いていない、CI の設定か docs/SECURITY.md を変える、依存の大きい版上げ。本体が見分けるのは、版上げのほか)",
+    )),
     fixed(rule(
         Kind::Tickets,
         Ask,

@@ -128,10 +128,14 @@ pub(super) async fn flow_act(
                     bail!("人の許しを待っているワークフローが無い")
                 };
                 access::allow(&me, *consent)?;
+                // 窓口に任せてあるものでも、人が決めたのなら、人の許しとして残す(待つことが残っていても効く)
+                use crate::flow::Consent::{DeskMerge, Merge};
+                let human = who.by.is_none() || who.said.is_some();
+                let consent = if *consent == DeskMerge && human { Merge } else { *consent };
                 let ev = FlowEvent::Consented {
-                    consent: *consent,
+                    consent,
                     on: on.clone(),
-                    merge: *consent == crate::flow::Consent::Policy && f.before_merge(),
+                    merge: consent == crate::flow::Consent::Policy && f.before_merge(),
                 };
                 t.answer_flow(&id, who, crate::ask::ALLOW, ev)
             })
@@ -321,6 +325,10 @@ pub(super) fn flow_notice(
             );
             // 直せるのは誰か・人に出しているか・何を待っているかを、組み合わせごとに書く
             body.push_str(&match (quiet, f.lead_can_fix()) {
+                // 窓口がいなくて、リードに知らせている
+                (Some(why), _) if why == crate::ask::DESK && t.lead.as_deref() == Some(to) => {
+                    "\n窓口がいないので、人にも出している。決めるのは人(か、戻ってきた窓口)で、リードは決められない。".into()
+                }
                 (Some(why), _) if why == crate::ask::DESK => String::new(),
                 (None, true) => "\n人にも出している。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
                 (None, false) => String::new(),

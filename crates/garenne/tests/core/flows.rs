@@ -1471,6 +1471,40 @@ fn the_desk_decides_to_merge_without_asking_the_human() {
     assert!(a["by"] == desk.as_str() && a["said"].is_null() && a["screen"].is_null(), "{a}");
 }
 
+/// 窓口に任せてあっても、人が決めたら、待つことが残っていても進む。窓口がいなければ、人に出していると、リードにも画面にも分かる
+#[test]
+fn the_human_can_decide_what_is_left_to_the_desk() {
+    let l = Launcher::with_env(FAST);
+    let (id, lead, dir) = merge_task(&l, "");
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "desk_merge" && f["status"]["told"] == true);
+    let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
+    assert!(got.contains("窓口がいないので、人にも出している"), "{got}");
+    let mut screen = Screen::subscribed(&l.core.dir);
+    screen.asks_until("人への質問", |a| a.len() == 1);
+    let mut screen = Screen::subscribed(&l.core.dir);
+    screen
+        .until("tasks", "仕事の様子", |t| t[0]["flow"]["state"] == "asking" && t[0]["flow"]["waiting"].is_null());
+    ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
+}
+
+/// 聞かずにマージすることにしてあっても、守りに関わるファイルを変えるものは、人に聞く
+#[test]
+fn a_change_to_the_guards_is_not_merged_without_asking() {
+    let l = Launcher::with_env(FAST);
+    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let (id, _, dir) = merge_task_after(&l, AUTO, |id, _| {
+        let slot = PathBuf::from(task_json(&l, id)["worktree"].as_str().unwrap());
+        std::fs::create_dir_all(slot.join("docs")).unwrap();
+        commit(&slot, "docs/SECURITY.md");
+    });
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["status"]["told"] == true);
+    assert!(f["status"]["reason"].as_str().unwrap().contains("docs/SECURITY.md"), "{f}");
+    assert_eq!(lines(dir.join("merges")), 0);
+}
+
 /// 上限まで落ちた段は、直したものがコミットしてあれば、窓口が人に聞かずにやり直せる。確かめずに進める・やめるは、できない
 #[test]
 fn the_desk_retries_a_fixed_step_without_asking_the_human() {

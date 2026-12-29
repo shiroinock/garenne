@@ -219,15 +219,25 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
     Ok((shown, quiet))
 }
 
-/// 画面に流すタスク:開いているものと、終わったがセッションが一覧(`ids`)に残っているもの(古いものから)
+/// 画面に流すタスク:開いているものと、終わったがセッションが一覧(`ids`)に残っているもの(古いものから)。`shown` は人に出している
+/// 質問(出しているのに、リードや窓口を待っているとは見せない)
 pub(super) async fn task_views(
     core: &Arc<Core>,
     ids: std::collections::BTreeSet<String>,
+    shown: &[crate::ask::Ask],
 ) -> Result<Vec<crate::screen::TaskView>> {
+    let shown: std::collections::BTreeSet<String> = shown.iter().map(|a| a.id.clone()).collect();
     let mut v = with_tasks(core, move |t| {
         Ok(t.all()
             .filter(|t| !t.closed || t.sessions.iter().any(|s| ids.contains(s)))
-            .map(|t| (t.created_ms, crate::screen::TaskView::of(t)))
+            .map(|t| {
+                let mut v = crate::screen::TaskView::of(t);
+                let ask = t.flow.as_ref().map(|f| crate::ask::flow_id(&t.id, f.asked));
+                if let Some(f) = v.flow.as_mut().filter(|_| ask.is_some_and(|a| shown.contains(&a))) {
+                    f.waiting = None;
+                }
+                (t.created_ms, v)
+            })
             .collect::<Vec<_>>())
     })
     .await?;

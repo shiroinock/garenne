@@ -32,8 +32,8 @@ enum Ready {
     Ask(Consent, String, String),
 }
 
-/// `level` は、任せる範囲の表で、マージをどこまで任せてあるか
-fn ready(t: &TaskRec, head: &str, level: Level, waited: Waited) -> Result<Ready> {
+/// `level` は、任せる範囲の表で、マージをどこまで任せてあるか。`other` は、守りに関わるファイルを変えるもの(`merge_other`)
+fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) -> Result<Ready> {
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let wf = crate::workflow::parse(&f.def)?;
     let i = wf.steps.iter().position(|s| s.id == f.at).context("定義に今の段が無い")?;
@@ -79,7 +79,13 @@ fn ready(t: &TaskRec, head: &str, level: Level, waited: Waited) -> Result<Ready>
     if f.consented(Consent::Merge, head) {
         return Ok(Ready::Go { at, url, base });
     }
-    let passed = format!("関門を通った: {url}");
+    let mut passed = format!("関門を通った: {url}");
+    // 守りに関わるファイルを変えるものは、ふつうのマージより慎重にする
+    let guards = if level == Level::Ask { Vec::new() } else { guards(t, head)? };
+    let level = if guards.is_empty() { level } else { level.max(other) };
+    if !guards.is_empty() {
+        passed.push_str(&format!("\n守りに関わるファイルを変えている:\n- {}", guards.join("\n- ")));
+    }
     // 任せてあるのは、ユーザーのリポジトリと、設定で名指ししたものだけ
     let left = level != Level::Ask
         && (set == Some(When::Auto) || github::login(Path::new(&t.worktree), &at)?.eq_ignore_ascii_case(&at.owner));
@@ -92,6 +98,17 @@ fn ready(t: &TaskRec, head: &str, level: Level, waited: Waited) -> Result<Ready>
         }
         _ => Ok(Ready::Ask(Consent::Merge, head.to_string(), passed)),
     }
+}
+
+/// 変えたファイルのうち、守りに関わるもの(CI の設定と、守りの決まりの文書)
+fn guards(t: &TaskRec, head: &str) -> Result<Vec<String>> {
+    let user = crate::policy::user_file();
+    let files = crate::review::change(Path::new(&t.worktree), head, None, user.as_deref())?.files;
+    let files = files.iter().map(|f| f.to_string_lossy().into_owned());
+    Ok(files
+        .filter(|f| f.starts_with(".github/workflows/") || f == "docs/SECURITY.md")
+        .map(|f| github::one_line(&f))
+        .collect())
 }
 
 /// 窓口が決める前に見る、レビューの指摘の片付き方
@@ -114,10 +131,11 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         let late = from.elapsed() >= gate_grace();
         let h = head.clone();
         let level = scope_of(s.core, Kind::Merge, &t.repo).await?;
+        let other = scope_of(s.core, Kind::MergeOther, &t.repo).await?;
         // 確かめたときの積み順(確かめているあいだに積んだと書かれたら、確かめ直す)
         let stack = |t: &TaskRec| t.prs.iter().map(|p| (p.n, p.on)).collect::<Vec<_>>();
         let seen = stack(&t);
-        let wait = match blocking(move || ready(&t, &h, level, Waited { push: late, ci: late })).await {
+        let wait = match blocking(move || ready(&t, &h, level, other, Waited { push: late, ci: late })).await {
             Ok(Ready::Go { at, url, base }) => {
                 // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
                 // 分かる。確かめているあいだに待つことが付いていたら、書かずに確かめ直す(聞く側に回る)
