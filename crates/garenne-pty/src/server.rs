@@ -2,6 +2,7 @@
 
 use crate::proto::{self, Op, Request, Response, SessionInfo};
 use crate::screen;
+use crate::viewers::Viewers;
 use anyhow::{Context, Result, bail};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::{BTreeMap, VecDeque};
@@ -70,6 +71,8 @@ pub(crate) struct Session {
     /// まだ回収していないことを確かめてから送る。回収済みの PID は使い回されうるので)
     exit: Mutex<Option<u32>>,
     attached: Mutex<usize>,
+    /// つないでいる画面と、大きさを決める持ち主。大きさを当てるのも、この鍵の中でする(替わる順と、当たる順をそろえるため)
+    viewers: Mutex<Viewers>,
     /// エージェントの状態を送るときの印(hook はこれを添えて Status を頼む)。シェルのペインでは、あとから付け外しする
     token: Mutex<Option<String>>,
     /// 最新の状態。子の終わりの記録と同じく exit の鍵の中で変える(終わったあとに来た状態で変えない)
@@ -359,7 +362,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
             let res = if res.ok { Response { generation: Some(generation(&state)), ..res } } else { res };
             reply(&mut wr, res).await
         }
-        Op::Attach { id, cols, rows } => {
+        Op::Attach { id, cols, rows, follow } => {
             // 探すのと数えるのを状態の鍵の中でする(kill の確かめと外すのとが、あいだに入らないように)
             let found = {
                 let st = state.lock().unwrap();
@@ -371,7 +374,7 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
             let Some(s) = found else {
                 return reply(&mut wr, Response::err(format!("セッションが無い: {id}"))).await;
             };
-            let res = attach(s, rd, wr, cols, rows).await;
+            let res = attach(s, rd, wr, (cols, rows), follow).await;
             // 最後のつなぎが切れたら、終わったセッションを片付ける
             prune(&state);
             res
@@ -611,6 +614,7 @@ fn start(
         changed,
         exit: Mutex::new(None),
         attached: Mutex::new(0),
+        viewers: Mutex::new(Viewers::new((cols, rows))),
         token: Mutex::new(status_token),
         status: Mutex::new(None),
         listing: state.lock().unwrap().listing.clone(),
@@ -809,11 +813,13 @@ async fn attach(
     s: Arc<Session>,
     rd: BufReader<tokio::net::unix::OwnedReadHalf>,
     mut wr: tokio::net::unix::OwnedWriteHalf,
-    cols: u16,
-    rows: u16,
+    size: (u16, u16),
+    follow: bool,
 ) -> Result<()> {
     // attached は呼ぶ側が数えてある。ここでは、終わるときに減らす
-    let res = attach_counted(&s, rd, &mut wr, cols, rows).await;
+    let me = viewers_change(&s, |me, v| v.state().1 == Some(*me), |v| v.join(size, follow));
+    let res = attach_counted(&s, rd, &mut wr, me).await;
+    viewers_change(&s, |_, _| false, |v| v.leave(me));
     *s.attached.lock().unwrap() -= 1;
     s.listing.changed();
     res
@@ -823,22 +829,27 @@ async fn attach_counted(
     s: &Arc<Session>,
     rd: BufReader<tokio::net::unix::OwnedReadHalf>,
     wr: &mut tokio::net::unix::OwnedWriteHalf,
-    cols: u16,
-    rows: u16,
+    me: u64,
 ) -> Result<()> {
+    // 大きさは、つなぐ側に合わせてある(viewers_change)。そのあとで、端末の状態を書き出す
     let mut changed = s.changed.subscribe();
-    // つなぐ側の大きさに合わせてから、端末の状態を書き出す
-    if s.alive() {
-        resize(s, cols, rows);
-    }
     let begun = std::time::Instant::now();
     let restored = screen::restore(s).await;
     screen::record_attach(s, &restored, begun.elapsed());
     // 最新の状態も渡す(状態は hook がソケットで送るので、流し直しには出てこない)
     let status = s.status.lock().unwrap().clone();
-    let ok = Response { id: Some(s.id.clone()), status, restored: restored.is_ok(), ..Response::ok() };
+    // 続けて流すもの(書き出したものか、最近の出力)の大きさ
+    let size = restored.as_ref().map_or_else(
+        |_| {
+            let v = s.viewers.lock().unwrap();
+            let start = s.out.lock().unwrap().start;
+            v.size_at(start)
+        },
+        |r| Some(r.dump.size),
+    );
+    let ok = Response { id: Some(s.id.clone()), status, restored: restored.is_ok(), size, ..Response::ok() };
     reply(wr, ok).await?;
-    pump(s, rd, wr, &mut changed, restored.ok()).await
+    pump(s, rd, wr, &mut changed, restored.ok(), me).await
 }
 
 async fn pump(
@@ -847,15 +858,19 @@ async fn pump(
     wr: &mut tokio::net::unix::OwnedWriteHalf,
     changed: &mut watch::Receiver<()>,
     restored: Option<screen::Restored>,
+    me: u64,
 ) -> Result<()> {
     // 流し直しだけでは画面が崩れうるので、描き直させる(端末の状態を戻せたら要らない)
     if restored.is_none() && s.alive() {
         redraw(s);
     }
     // 呼び手からの枠を読む。read_exact は select の中で取り消すと読みかけを失うので、別のタスクで読む
+    let (left, mut gone) = tokio::sync::oneshot::channel::<()>();
     let input = {
         let s = s.clone();
         tokio::spawn(async move {
+            // 落とすと、呼び手が切れたと伝わる
+            let mut left = Some(left);
             while let Ok(kind) = rd.read_u8().await {
                 let Ok(len) = rd.read_u32().await else { break };
                 if len > MAX_FRAME {
@@ -873,19 +888,29 @@ async fn pump(
                         // ここで抜けると、終了コードの枠を送る前に切れることがある)
                         let Some(tx) = tx else { continue };
                         // 書き込みのスレッドが先に止まっていても(子が終わって書けないなど)、抜けずに読み続ける
-                        let _ = tx.send(payload).await;
+                        // 子が読まずに待ち行列が満ちたまま、呼び手が切れることがある。切れた画面が端末の大きさを決め続けないように
+                        // すぐに伝え、受け取ってある入力は、空くのを待って渡し続ける
+                        let send = tx.send(payload);
+                        tokio::pin!(send);
+                        tokio::select! {
+                            _ = &mut send => {}
+                            _ = hung_up(rd.get_ref()), if left.is_some() => {
+                                left = None;
+                                let _ = send.await;
+                            }
+                        }
                     }
                     proto::FRAME_RESIZE if payload.len() == 4 => {
                         let cols = u16::from_be_bytes([payload[0], payload[1]]);
                         let rows = u16::from_be_bytes([payload[2], payload[3]]);
-                        resize(&s, cols, rows);
+                        viewers_change(&s, |_, v| v.state().1 == Some(me), |v| v.resize(me, (cols, rows)));
                     }
+                    proto::FRAME_OWN => viewers_change(&s, |_, v| v.state().1 == Some(me), |v| v.own(me)),
                     _ => {}
                 }
             }
         })
     };
-    tokio::pin!(input);
 
     // 端末の状態を書き出したものを送り、その続きの出力から始める。無ければ、最近の出力の頭から(流し直し)
     let mut off = restored.as_ref().map_or_else(|| s.out.lock().unwrap().start, |r| r.dump.at);
@@ -893,44 +918,62 @@ async fn pump(
         let frame = proto::encode_frame(proto::OUT_DATA, part);
         let sent = tokio::select! {
             r = wr.write_all(&frame) => r.is_ok(),
-            _ = &mut input => false,
+            _ = &mut gone => false,
         };
         if !sent {
-            input.abort();
             return Ok(());
         }
     }
     // 続きの出力に追いつくまでは、押し出させない
     let mut hold = restored.and_then(|r| r.hold);
+    // 何番目の変更まで知らせたか
+    let mut seen = 0;
     loop {
         if hold.as_ref().is_some_and(|h| h.sent(off)) {
             hold = None;
         }
         changed.borrow_and_update();
-        let (chunk, gap, closed) = {
+        let (notice, chunk, gap, closed) = {
+            // 大きさと出力を、同じ鍵の中で見る(大きさを当てるのも、この鍵の中。替わったあとの出力を、知らせより先に送らないように)
+            let v = s.viewers.lock().unwrap();
             let out = s.out.lock().unwrap();
             let gap = off < out.start;
             if gap {
                 off = out.start;
             }
             // 閉じていれば、閉じたときの位置までだけ送る
-            let limit = out.closed_at.unwrap_or_else(|| out.end()).max(out.start);
+            let mut limit = out.closed_at.unwrap_or_else(|| out.end()).max(out.start);
+            // 大きさが替わったところで切り、そこで知らせてから続ける
+            let (notice, next) = v.due(me, seen, off);
+            if let Some(at) = next {
+                limit = limit.min(at.max(off));
+            }
             let from = (off - out.start) as usize;
             let to = (from + CHUNK).min((limit - out.start) as usize).max(from);
             let chunk: Vec<u8> = out.recent.range(from..to).copied().collect();
-            (chunk, gap, out.closed_at.is_some_and(|c| off + (to - from) as u64 >= c))
+            (notice, chunk, gap, out.closed_at.is_some_and(|c| off + (to - from) as u64 >= c))
         };
         if gap {
             // 最近の出力より遅れた。抜けた分は戻せないので、描き直させる
             redraw(s);
+        }
+        if let Some(c) = notice {
+            seen = c.seq;
+            let mut payload = proto::resize_payload(c.size.0, c.size.1).to_vec();
+            payload.push(Viewers::mine(&c, me) as u8);
+            let frame = proto::encode_frame(proto::OUT_SIZE, &payload);
+            tokio::select! {
+                r = wr.write_all(&frame) => if r.is_err() { return Ok(()) },
+                _ = &mut gone => return Ok(()),
+            }
         }
         if !chunk.is_empty() {
             off += chunk.len() as u64;
             // 呼び手が切れたら(入力のタスクが終わったら)、送り途中でも抜ける
             let frame = proto::encode_frame(proto::OUT_DATA, &chunk);
             tokio::select! {
-                r = wr.write_all(&frame) => if r.is_err() { break },
-                _ = &mut input => break,
+                r = wr.write_all(&frame) => if r.is_err() { return Ok(()) },
+                _ = &mut gone => return Ok(()),
             }
             if !closed {
                 continue;
@@ -947,11 +990,47 @@ async fn pump(
         tokio::select! {
             r = changed.changed() => if r.is_err() { break },
             // 呼び手が切った(入力のタスクが終わるのは、ソケットが閉じたときだけ)
-            _ = &mut input => break,
+            _ = &mut gone => return Ok(()),
         }
     }
+    // 終わりまで送った。呼び手がまだ切っていなくても、ソケットを閉じる(切れたときは止めずに、残りの入力を渡させる)
     input.abort();
     Ok(())
+}
+
+/// 呼び手が切れるまで待つ(まだ読んでいない枠が残っていても分かるように、読まずに見る)
+async fn hung_up(rd: &tokio::net::unix::OwnedReadHalf) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if rd.ready(tokio::io::Interest::READABLE).await.is_ok_and(|r| r.is_read_closed()) {
+            return;
+        }
+    }
+}
+
+/// つないでいる画面を変え、持ち主の大きさを端末に当てる。`touched` は、変えたのが持ち主のほうの画面か(大きさが同じでも
+/// 当て直す。中のプログラムが、端末の大きさを変えていることがあるので)
+fn viewers_change<T>(s: &Session, touched: impl FnOnce(&T, &Viewers) -> bool, f: impl FnOnce(&mut Viewers) -> T) -> T {
+    let mut v = s.viewers.lock().unwrap();
+    let (was, owner) = (v.size(), v.state().1);
+    let out = f(&mut v);
+    let (now, size) = (v.state(), v.size());
+    // 終わったセッションの大きさは、もう替わらない(残っている画面は、終わったときの大きさのもの)
+    let alive = s.alive();
+    if alive {
+        let at = s.out.lock().unwrap().end();
+        v.note(at);
+    }
+    if let Some((cols, rows)) = size.filter(|_| alive).filter(|_| was != size || touched(&out, &v)) {
+        resize(s, cols, rows);
+    }
+    drop(v);
+    if now.0 > 1 && now.1 != owner {
+        screen::record_owner(s, now.0, size);
+    }
+    // 知らせを待っている画面を起こす
+    s.changed.send_replace(());
+    out
 }
 
 fn resize(s: &Session, cols: u16, rows: u16) {

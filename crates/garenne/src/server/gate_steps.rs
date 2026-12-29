@@ -5,6 +5,7 @@ use crate::flow::{Consent, FlowEvent, Next, RunResult};
 use crate::gate::{Verdict, Waited};
 use crate::github::{self, Listed, Seen, Slug};
 use crate::review::Change;
+use crate::review::Since;
 use crate::task::{PrState, TaskRec};
 use crate::worktree::{Repo, git};
 
@@ -122,9 +123,9 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
                 let left = t.prs.iter().filter(|p| p.state == PrState::NotCreated);
                 let left: Vec<_> = left.map(|p| format!("{}「{}」", p.n, p.title)).collect();
                 match left.is_empty() {
-                    true => format!("出す予定の PR が無い。`garenne task pr plan <題> --body-file <本文> --task {}` で足す", t.id),
+                    true => format!("出す予定の PR が無い。`garenne task pr plan <題> --body-file <本文> --task {} --last`(チケットの PR の続きがあるなら `--more`)で足す", t.id),
                     false => format!(
-                        "このワークフローのチケットの、出す予定の PR が無い(残っているのは、ほかのチケットのもの: {})。チケットを指し間違えていないかを見る。無ければ `garenne task pr plan <題> --body-file <本文> --ticket <ID> --task {}` で足す",
+                        "このワークフローのチケットの、出す予定の PR が無い(残っているのは、ほかのチケットのもの: {})。チケットを指し間違えていないかを見る。無ければ `garenne task pr plan <題> --body-file <本文> --ticket <ID> --task {} --last`(続きがあるなら `--more`)で足す",
                         left.join("・"),
                         t.id
                     ),
@@ -177,6 +178,8 @@ pub(super) async fn open_pr_step(s: &StepCtx<'_>) -> Result<bool> {
     let wf = crate::workflow::parse(&s.f.def)?;
     let id = s.t.id.clone();
     let state = if merged { PrState::Merged } else { PrState::Open };
+    // 予定を足すことがあるので、マージを見てチケットを済みにするのと重ねない
+    let _one = s.core.giving.lock().await;
     with_tasks(s.core, move |t| {
         link(t, &id, &url, state, Some(head), plan)?;
         t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::Opened { url })))?;
@@ -250,8 +253,8 @@ fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<Verdict> {
     let user = crate::policy::user_file();
     let change = |start| crate::review::change(Path::new(&t.worktree), head, start, user.as_deref());
     // 別のブランチから始めたタスクでも、そのブランチの分まで PR に入るので、その全部を見る
-    let Change { effects, .. } = change(None)?;
-    if let Some(why) = crate::gate::lacking(f, require, &effects, &change(Some(&t.start))?.effects) {
+    let Change { effects, .. } = change(Since::Main)?;
+    if let Some(why) = crate::gate::lacking(f, require, &effects, &change(Since::Start(&t.start))?.effects) {
         return Ok(Verdict::Moved(why));
     }
     let asked: Vec<String> = effects
@@ -315,6 +318,7 @@ pub(super) async fn settle(s: &StepCtx<'_>, n: u32, head: &str, l: Looked) -> Re
 async fn found(s: &StepCtx<'_>, n: u32, l: &Looked) -> Result<()> {
     let (id, url, head) = (s.t.id.clone(), l.url.clone(), l.head.clone());
     let state = if l.verdict == Verdict::Merged { PrState::Merged } else { PrState::Open };
+    let _one = s.core.giving.lock().await;
     with_tasks(s.core, move |t| {
         link(t, &id, &url, state, head, None)?;
         t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::Opened { url })))
@@ -342,7 +346,9 @@ fn link(
         Some(n) => n,
         None => {
             let (title, ticket) = (rec.title.clone(), rec.flow.as_ref().and_then(|f| f.ticket.clone()));
-            t.plan(id, &title, ticket, None)?.prs.last().context("足した予定が無い")?.n
+            // ワークフローが出す PR は1本。続きがあれば、リードが予定に足す(足せば、済んだチケットも担当ありに戻る)
+            let of = crate::task::For { more: ticket.is_some().then_some(false), ticket, also: Vec::new() };
+            t.plan_for(id, &title, None, of)?.prs.last().context("足した予定が無い")?.n
         }
     };
     t.link(id, plan, url, state, head).map(drop)

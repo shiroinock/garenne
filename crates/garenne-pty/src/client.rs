@@ -187,7 +187,7 @@ const REDRAW_HOLD: Duration = Duration::from_millis(250);
 /// セッションが終わっていれば、その終了コードを返す。SIGTERM・SIGHUP で止められたら 128+シグナル(セッションは生きている)
 pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
     let (cols, rows) = terminal_size();
-    let (res, stream) = request(path, Op::Attach { id: id.to_string(), cols, rows }).await?;
+    let (res, stream) = request(path, Op::Attach { id: id.to_string(), cols, rows, follow: false }).await?;
     // 答えの行のあとを BufReader が読みすぎていることがあるので、BufReader のまま読む
     let (rd, wr) = tokio::io::split(stream);
     let mut stdout = tokio::io::stdout();
