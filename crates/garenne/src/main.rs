@@ -10,7 +10,7 @@ mod ticket_cmd;
 
 /// garenne の本体と CLI
 #[derive(Parser)]
-#[command(version)]
+#[command(version = garenne::version())]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
