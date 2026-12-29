@@ -151,7 +151,7 @@ final class SessionsModel: ObservableObject {
     }
 
     private let screen = ScreenClient()
-    /// 本体につながっているか
+    /// 本体につながっていて、質問の一覧も届いているか
     @Published private(set) var linked = false
     /// 本体から最後に届いた一覧(外したものも含む)
     private var all: [SessionView] = []
@@ -168,6 +168,7 @@ final class SessionsModel: ObservableObject {
     private func received(_ snap: Snapshot) {
         all = snap.sessions
         asks = snap.asks
+        linked = true
         tasks = snap.tasks
         queue = snap.queue
         if let u = snap.usage, u != usage { usage = u }
@@ -192,7 +193,8 @@ final class SessionsModel: ObservableObject {
     }
 
     private func linkChanged(_ reason: String?) {
-        linked = reason == nil
+        // つながったとみなすのは、一覧が届いてから(received)
+        if reason != nil { linked = false }
         if let reason {
             error = "本体につなげない(\(reason))。持ち手に直に聞いて、動いているかだけを出す"
             // 古い知らせは見せない(済んだかどうか分からないので)
