@@ -19,9 +19,12 @@ pub struct Flow {
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
-    /// 指されたのでなく、担当していたのが1枚だったので付けたか
+    /// `ticket` は、始めるときに指されたものか(担当が1枚だったので本体が付けたのでなく)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub guessed: bool,
+    pub named: bool,
+    /// 始めた時刻(前の版の記録には無い)
+    #[serde(default)]
+    pub started_ms: u64,
     /// 今の段
     pub at: String,
     pub status: FlowStatus,
@@ -376,9 +379,9 @@ pub enum FlowEvent {
         /// どのチケットのものか(分からなければ無し)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
-        /// 指されたのでなく、担当していたのが1枚だったので付けたか
+        /// `ticket` は、始めるときに指されたものか(担当が1枚だったので本体が付けたのでなく)
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        guessed: bool,
+        named: bool,
     },
     /// 今の段を動かし始めた
     Run {
@@ -511,7 +514,7 @@ impl FlowEvent {
 
 /// 出来事を当てる
 pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
-    if let FlowEvent::Started { name, def, first, ticket, guessed } = ev {
+    if let FlowEvent::Started { name, def, first, ticket, named } = ev {
         let base = flow.as_ref().map_or(0, |f| f.next_run() - 1);
         let proc = flow.as_ref().and_then(|f| f.proc.clone());
         let asked = flow.as_ref().map_or(0, |f| f.asked);
@@ -519,7 +522,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             name,
             def,
             ticket,
-            guessed,
+            named,
+            started_ms: at_ms,
             at: first,
             status: FlowStatus::Ready,
             failures: BTreeMap::new(),
@@ -1124,7 +1128,7 @@ mod tests {
             def: DEF.into(),
             first: "impl".into(),
             ticket: None,
-            guessed: false,
+            named: false,
         });
         s
     }
@@ -1222,7 +1226,7 @@ mod tests {
             def: DEF.into(),
             first: "impl".into(),
             ticket: None,
-            guessed: false,
+            named: false,
         });
         assert_eq!((s.f().runs.len(), s.f().proc.clone(), s.run()), (0, Some(proc), 2));
     }
@@ -1236,7 +1240,7 @@ mod tests {
             def: DEF.into(),
             first: "impl".into(),
             ticket: None,
-            guessed: false,
+            named: false,
         });
         let asked = |s: &mut Sim, limit| s.ev(FlowEvent::Asked { reason: "x".into(), limit, head: None });
         for n in 1..=3 {
@@ -1255,13 +1259,7 @@ mod tests {
     #[test]
     fn a_definition_that_no_longer_reads_asks() {
         let mut s = Sim(None);
-        s.ev(FlowEvent::Started {
-            name: "x".into(),
-            def: "nai".into(),
-            first: "a".into(),
-            ticket: None,
-            guessed: false,
-        });
+        s.ev(FlowEvent::Started { name: "x".into(), def: "nai".into(), first: "a".into(), ticket: None, named: false });
         assert!(matches!(s.f().action(), Some(Action::Ask { .. })));
     }
 
@@ -1316,7 +1314,7 @@ mod tests {
             def: REVIEW.into(),
             first: "impl".into(),
             ticket: None,
-            guessed: false,
+            named: false,
         });
         let wf = crate::workflow::parse(REVIEW).unwrap();
         let implement = |s: &mut Sim| {
@@ -1390,7 +1388,7 @@ mod tests {
             def: def.into(),
             first: "impl".into(),
             ticket: None,
-            guessed: false,
+            named: false,
         });
         let end = |s: &mut Sim, result, next: Option<Next>| {
             let n = s.run();
@@ -1406,7 +1404,7 @@ mod tests {
                 def: def.into(),
                 first: "impl".into(),
                 ticket: None,
-                guessed: false,
+                named: false,
             });
             end(&mut s, RunResult::Passed, None);
             assert_eq!(s.f().action(), Some(Action::Verify(Tier::Light)));
@@ -1418,7 +1416,7 @@ mod tests {
             def: def.into(),
             first: "impl".into(),
             ticket: None,
-            guessed: false,
+            named: false,
         });
         end(&mut s, RunResult::Passed, None);
         end(&mut s, RunResult::Failed, None);

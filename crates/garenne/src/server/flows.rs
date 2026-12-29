@@ -14,7 +14,7 @@ pub(super) async fn flow_act(
     use crate::proto::TaskAct;
     let id = t.id.clone();
     match act {
-        TaskAct::FlowStart { name, def, ticket, guessed } => {
+        TaskAct::FlowStart { name, def, ticket, named } => {
             let wf = crate::workflow::parse(&def).with_context(|| format!("ワークフロー {name} が使えない"))?;
             let not_yet = crate::flow::unsupported(&wf);
             if !not_yet.is_empty() {
@@ -23,7 +23,7 @@ pub(super) async fn flow_act(
                     not_yet.join("・")
                 );
             }
-            let ev = FlowEvent::Started { name, def, first: wf.steps[0].id.clone(), ticket, guessed };
+            let ev = FlowEvent::Started { name, def, first: wf.steps[0].id.clone(), ticket, named };
             with_tasks(core, move |t| {
                 t.flow(&id, |t| match &t.flow {
                     Some(f) if f.active() => {

@@ -1054,6 +1054,18 @@ fn the_purpose_keeps_the_tickets_held_since_the_start() {
     let p = finish(f);
     assert!(p.contains(UNSURE) && p.contains("候補 1:\n> Alpha") && p.contains("候補 2:\n> Beta"), "{p}");
     assert!(!p.contains("候補 3"), "{p}");
+    // 済んだ Alpha の写しは、もう候補にしない。始める前に担当が無ければ、足されたものだけを目的と決めつけない
+    let c = add("Gamma");
+    ok(&l.cli(&["ticket", "give", &c, "--to", &id, "--why", "x"]));
+    let p = finish(start());
+    assert!(!p.contains("Alpha") && p.contains("候補 1:\n> Beta") && p.contains("候補 2:\n> Gamma"), "{p}");
+    ok(&l.cli(&["ticket", "done", &b]));
+    ok(&l.cli(&["ticket", "done", &c]));
+    let f = start();
+    let d = add("Delta");
+    ok(&l.cli(&["ticket", "give", &d, "--to", &id, "--why", "x"]));
+    let p = finish(f);
+    assert!(p.contains("候補 1:\n> Alpha") && p.contains("候補 2:\n> Delta") && !p.contains("候補 3"), "{p}");
 }
 
 #[test]

@@ -1811,7 +1811,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 FlowCmd::Start { workflow, ticket, task } => {
                     use garenne::workflow::{load_text, user_dir};
                     let (def, _) = load_text(user_dir().as_deref(), &workflow)?;
-                    (task, TaskAct::FlowStart { name: workflow, def, ticket, guessed: false })
+                    (task, TaskAct::FlowStart { name: workflow, def, ticket, named: false })
                 }
                 FlowCmd::Done { n, task } => (task, TaskAct::FlowDone { run: n }),
                 FlowCmd::Judge { n, accept, reject, task } => {

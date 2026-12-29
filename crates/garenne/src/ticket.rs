@@ -157,12 +157,10 @@ impl Ticket {
         self.moves.last().filter(|_| self.state == State::Assigned)?.assignee.as_ref()
     }
 
-    /// `since` から今までに、タスク `task` の担当だったことがあるか
-    pub fn held_since(&self, task: &str, since: u64) -> bool {
-        let next = self.moves.iter().skip(1).map(Some).chain([None]);
-        self.moves.iter().zip(next).any(|(m, next)| {
-            m.assignee.as_ref().is_some_and(|a| a.task == task) && next.is_none_or(|n| n.at_ms >= since)
-        })
+    /// 時刻 `at` に、タスク `task` の担当だったか
+    pub fn held_at(&self, task: &str, at: u64) -> bool {
+        let last = self.moves.iter().rfind(|m| m.at_ms <= at);
+        last.and_then(|m| m.assignee.as_ref()).is_some_and(|a| a.task == task)
     }
 
     /// タスク `task` は、このチケットのために立てたものか(あとから足したのでなく)

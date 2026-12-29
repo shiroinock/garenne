@@ -710,21 +710,22 @@ fn review_text(r: &crate::flow::Review) -> String {
 }
 
 impl StepCtx<'_> {
-    /// この変更の目的:ワークフローがどのチケットのものか分かっていれば、その題と説明。分からなければ、始めてから今までに
-    /// 担当していたもの全部(途中で済ませたもの・足されたものも)と、そのどれのために立てたのでもないタスクの題と説明
+    /// この変更の目的:ワークフローがどのチケットのものか指されていれば、その題と説明。分からなければ、始めたときと今の担当の
+    /// 全部。タスクの題と説明は、チケットの写しでなければ(始めたときに担当が無かったなら、写しでも)足す
     async fn purpose(&self) -> Result<crate::review::Purpose> {
-        let (task, named, guessed) = (self.t.id.clone(), self.f.ticket.clone(), self.f.guessed);
+        let (task, f) = (self.t.id.clone(), self.f);
+        let (ticket, named, started) = (f.ticket.clone(), f.named, f.started_ms);
         let own = titled(&self.t.title, self.t.body.as_deref());
-        let since = self.f.runs.first().map_or(0, |r| r.started_ms);
         with_tickets(self.core, move |ts| {
-            let made = |of: &[&crate::ticket::Ticket]| of.iter().any(|t| t.made(&task));
-            let (of, sure) = match named {
+            let copied = ts.all().iter().any(|t| t.made(&task));
+            let (of, sure) = match ticket {
                 // 本体が付けただけなら、チケット無しで立てたタスクの、もとの仕事のものかもしれない
-                Some(id) => (vec![ts.get(&id)?], !guessed || made(&ts.all())),
+                Some(id) => (vec![ts.get(&id)?], named || copied),
                 None => {
-                    let of: Vec<_> = ts.all().into_iter().filter(|t| t.held_since(&task, since)).collect();
-                    let copied = made(&of);
-                    (of, copied)
+                    let at_start = |t: &crate::ticket::Ticket| t.held_at(&task, started);
+                    let all = ts.all();
+                    let sure = copied && all.iter().any(|t| at_start(t));
+                    (all.into_iter().filter(|t| at_start(t) || t.held_at(&task, u64::MAX)).collect(), sure)
                 }
             };
             let own = (!sure).then_some(own);
