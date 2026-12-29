@@ -1,0 +1,152 @@
+// 試しのビルドだけに入れる(release では空になる)
+#if DEBUG
+import AppKit
+import ObjectiveC
+
+/// 試しのアプリを、人の画面の裏だけで動かす。
+///
+/// 前に出すところを1つずつ探してふさぐと、足したときに漏れる。そこで、AppKit の入口をまとめて差し替え、どの道を通っても次を守る。
+/// - 窓は、作ったときから、壁紙より後ろの段に置く(段を上げても、前に出しても、そこから動かない)
+/// - アプリは、手前に来られず、Dock にもメニューバーにも出ない種類にする
+/// - キーの受け手・カーソル・音・クリップボードを人から取らず、ほかのアプリを開かない
+///
+/// 窓は自分で撮る(WindowShot)ので、見えないところにあっても写る。ほんとうに裏にいるかは、別のプロセス(trialwatch)が見張る。
+@MainActor
+public enum Backstage {
+    /// 前に出してよいと、人が目の前で言った言葉。`1` のような印だけでは、前に出さない
+    public nonisolated static let said: String? = env["GARENNE_SELFTEST_FRONT"].flatMap { $0.count >= 2 ? $0 : nil }
+
+    /// 裏で動かすか。試しのときと、エージェントが立てたとき(試しの指定を忘れても、人の画面に出ないように)
+    public nonisolated static let isOn = said == nil
+        && ["GARENNE_SELFTEST", "GARENNE_SESSION_ID", "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX"].contains { env[$0] != nil }
+
+    private nonisolated static let env = ProcessInfo.processInfo.environment
+
+    /// 壁紙のすぐ後ろ
+    static let level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+    private static let board = NSPasteboard.withUniqueName()
+    private static var entered = false
+    private static var told: Set<String> = []
+
+    /// 窓を1つも作らないうちに呼ぶ。裏で動かさないときは、何もしない
+    public static func enter() {
+        guard isOn, !entered else { return }
+        entered = true
+        // 環境は、このあとアプリが外すので、先に読んでおく
+        FileHandle.standardError.write(Data("BACKSTAGE 裏で動かす(人の画面には出ない)\n".utf8))
+        app()
+        windows()
+        others()
+    }
+
+    /// 止めたことを、道ごとに1度だけ記録に出す
+    private static func held(_ what: String) {
+        guard told.insert(what).inserted else { return }
+        FileHandle.standardError.write(Data("BACKSTAGE 止めた \(what)\n".utf8))
+    }
+
+    private static func app() {
+        let c: AnyClass = NSApplication.self
+        typealias Policy = @convention(c) (AnyObject, Selector, Int) -> Bool
+        swap(c, "setActivationPolicy:") { (old: Policy, s) in
+            { me, p in
+                if p != NSApplication.ActivationPolicy.prohibited.rawValue { held("setActivationPolicy") }
+                return old(me, s, NSApplication.ActivationPolicy.prohibited.rawValue)
+            } as @convention(block) (AnyObject, Int) -> Bool
+        }
+        drop(c, "activate")
+        drop(c, "activateIgnoringOtherApps:")
+        drop(c, "requestUserAttention:")
+        drop(NSRunningApplication.self, "activateWithOptions:")
+        drop(NSRunningApplication.self, "activateFromApplication:options:")
+    }
+
+    private static func windows() {
+        let c: AnyClass = NSWindow.self
+        typealias Init = @convention(c) (AnyObject, Selector, NSRect, UInt, UInt, Bool) -> Unmanaged<AnyObject>?
+        swap(c, "initWithContentRect:styleMask:backing:defer:") { (old: Init, s) in
+            { me, r, style, backing, wait in
+                let w = old(me, s, r, style, backing, wait)
+                (w?.takeUnretainedValue() as? NSWindow)?.level = level
+                return w
+            } as @convention(block) (AnyObject, NSRect, UInt, UInt, Bool) -> Unmanaged<AnyObject>?
+        }
+        typealias Level = @convention(c) (AnyObject, Selector, Int) -> Void
+        swap(c, "setLevel:") { (old: Level, s) in
+            { me, l in
+                if l > level.rawValue, l != NSWindow.Level.normal.rawValue { held("setLevel \(l)") }
+                old(me, s, level.rawValue)
+            } as @convention(block) (AnyObject, Int) -> Void
+        }
+        // 順を変える前に、段を確かめる(作ったあとに、AppKit の中で段が変わっていても、前に出ないように)
+        func lower(_ me: AnyObject) {
+            guard let w = me as? NSWindow, w.level.rawValue > level.rawValue else { return }
+            held("段が上がっていた \(type(of: w)) \(w.level.rawValue)")
+            w.level = level
+        }
+        typealias One = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+        typealias None = @convention(c) (AnyObject, Selector) -> Void
+        typealias Order = @convention(c) (AnyObject, Selector, Int, Int) -> Void
+        swap(c, "orderFront:") { (old: One, s) in
+            { me, x in lower(me); old(me, s, x) } as @convention(block) (AnyObject, AnyObject?) -> Void
+        }
+        swap(c, "orderFrontRegardless") { (old: None, s) in
+            { me in held("orderFrontRegardless"); lower(me); old(me, s) } as @convention(block) (AnyObject) -> Void
+        }
+        swap(c, "orderWindow:relativeTo:") { (old: Order, s) in
+            { me, place, other in lower(me); old(me, s, place, other) } as @convention(block) (AnyObject, Int, Int) -> Void
+        }
+        // キーを受ける窓にはしない(手前に来なくても、キーだけを取れる窓がある)。出すことだけをする
+        swap(c, "makeKeyAndOrderFront:") { (_: One, _) in
+            { me, x in held("makeKeyAndOrderFront"); (me as? NSWindow)?.orderFront(x) } as @convention(block) (AnyObject, AnyObject?) -> Void
+        }
+        // 壁紙に隠れていても、見えている窓と同じ間合いで描かせる
+        swap(c, "occlusionState") { (_: @convention(c) (AnyObject, Selector) -> UInt, _) in
+            { _ in NSWindow.OcclusionState.visible.rawValue } as @convention(block) (AnyObject) -> UInt
+        }
+        drop(c, "makeKeyWindow")
+        drop(c, "makeMainWindow")
+        drop(c, "toggleFullScreen:")
+    }
+
+    private static func others() {
+        // クリップボードは、このプロセスだけのものにする
+        let mine = board
+        swap(object_getClass(NSPasteboard.self)!, "generalPasteboard") { (_: @convention(c) (AnyObject, Selector) -> AnyObject, _) in
+            { _ in mine } as @convention(block) (AnyObject) -> NSPasteboard
+        }
+        // ほかのアプリを開かない
+        let ws: AnyClass = NSWorkspace.self
+        for s in ["openURL:", "openFile:", "selectFile:inFileViewerRootedAtPath:", "activateFileViewerSelectingURLs:",
+                  "openURL:configuration:completionHandler:", "openURLs:withApplicationAtURL:configuration:completionHandler:",
+                  "openApplicationAtURL:configuration:completionHandler:"] { drop(ws, s) }
+        // メニューは、開いているあいだマウスとキーを全部取る
+        drop(NSMenu.self, "popUpMenuPositioningItem:atLocation:inView:")
+        drop(object_getClass(NSMenu.self)!, "popUpContextMenu:withEvent:forView:")
+        drop(NSCursor.self, "set")
+        drop(NSCursor.self, "push")
+        drop(NSCursor.self, "pop")
+        drop(object_getClass(NSCursor.self)!, "pop")
+        drop(NSSound.self, "play")
+        // 受け手のいないキーで鳴る音
+        drop(NSResponder.self, "noResponderFor:")
+    }
+
+    /// 何もしない(値を返すものは 0・false・nil を返す)
+    private static func drop(_ c: AnyClass, _ name: String) {
+        swap(c, name) { (_: @convention(c) (AnyObject, Selector) -> Int, _) in
+            { _ in held(name); return 0 } as @convention(block) (AnyObject) -> Int
+        }
+    }
+
+    /// `c` の `name` を差し替える。無ければ落とす(macOS が変わって、黙って漏れないように)
+    private static func swap<Old>(_ c: AnyClass, _ name: String, _ new: (Old, Selector) -> Any) {
+        let s = Selector((name))
+        guard let m = class_getInstanceMethod(c, s) else { fatalError("BACKSTAGE \(c) に \(name) が無い") }
+        let old = unsafeBitCast(method_getImplementation(m), to: Old.self)
+        let imp = imp_implementationWithBlock(new(old, s))
+        // 親のクラスのものを差し替えないように、このクラスに足せるなら足す
+        if !class_addMethod(c, s, imp, method_getTypeEncoding(m)) { method_setImplementation(m, imp) }
+    }
+}
+#endif
