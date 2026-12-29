@@ -176,9 +176,9 @@ enum Cmd {
     /// いまの作業場所の、コミットした変更を、ほかのエージェントに1回だけレビューさせて、指摘を出す。材料と頼み方は
     /// ワークフローの review の段と同じ。ワークフローは進めない。頼んだ会話は、Codex や Claude Code の履歴に残らない
     Review {
-        /// 見せるエージェント
-        #[arg(long, value_enum, default_value = "codex")]
-        agent: garenne::session::Agent,
+        /// 見せるエージェント(既定は codex)
+        #[arg(long, value_enum)]
+        agent: Option<garenne::session::Agent>,
         /// 重さ(方針がファイルごとに許す重さの中で、近いものになる)
         #[arg(long, value_enum, default_value = "standard")]
         tier: garenne::workflow::Tier,
@@ -480,9 +480,9 @@ enum TaskCmd {
         /// ブランチの名前に入れる語(既定は題の英数字)
         #[arg(long)]
         name: Option<String>,
-        /// リードのエージェント
-        #[arg(long, value_enum, default_value = "claude")]
-        agent: garenne::session::Agent,
+        /// リードのエージェント(既定は claude)
+        #[arg(long, value_enum)]
+        agent: Option<garenne::session::Agent>,
         #[arg(long)]
         model: Option<String>,
         #[arg(long)]
@@ -1876,7 +1876,10 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             let env =
                 std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
             let (cols, rows) = garenne_pty::client::terminal_size();
-            let op = Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows, said: human };
+            let named = agent.is_some() || model.is_some();
+            let agent = agent.unwrap_or(garenne::session::Agent::Claude);
+            let op =
+                Op::TaskNew { title, body, cwd, base, name, agent, named, model, effort, env, cols, rows, said: human };
             let (res, _) = client::request(sock, op).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
             let lead = res.session.context("本体がリードの ID を返さなかった")?;

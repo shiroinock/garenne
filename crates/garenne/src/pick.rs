@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Why {
-    /// 頼んだ側が、エージェントを名指しした
+    /// 頼んだ側が、エージェントかモデルを名指しした
     Named,
+    /// だれも指していないので、頼みごとに決まっているものにした(リードは Claude Code。余った枠で始める
+    /// チケットなら、余っているほう。`garenne review` は Codex)
+    Default,
     /// プロファイルの候補の先頭
     First { profile: String },
     /// 先頭では役に合わないので、並びの中から合うものにした(実装と違うほうのレビュー、Claude Code でしか流せないもの)
@@ -25,6 +28,7 @@ impl Why {
     pub fn text(&self) -> String {
         match self {
             Why::Named => "名指し".into(),
+            Why::Default => "指していないので、決まったもの".into(),
             Why::First { profile } => format!("プロファイル {profile} の先頭"),
             Why::Fit { profile } => format!("プロファイル {profile} のうち、役に合うもの"),
             Why::NoProfile => "プロファイルが無い".into(),

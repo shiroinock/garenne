@@ -477,6 +477,19 @@ implement.light = { agent = "codex", model = "gpt-x" }
         .to_string();
     let out = l.out_of("codex", &s);
     assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")) && out.contains(&format!("ENV PWD={cwd}")), "{out:?}");
+    // リードは、指したときだけ「名指し」と残る
+    let kept = |id: &str| {
+        let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
+        let line =
+            log.lines().find(|r| r.contains(&format!("\"{id}\"")) && r.contains("\"pick\"")).unwrap().to_string();
+        line.contains(r#""by":"named""#)
+    };
+    assert!(!kept(&lead));
+    let slot = std::path::Path::new(cwd);
+    let named =
+        ok(&l.cli(&["task", "new", "--cwd", slot.to_str().unwrap(), "--agent", "claude", "--name", "named", "x"]));
+    let named = task_json(&l, named.trim())["lead"].as_str().unwrap().to_string();
+    assert!(kept(&named));
     // 段を終えると、だれが進めたかと、選んだわけが残る
     ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "running");

@@ -4,6 +4,7 @@
 //! 記録しない。本体は使わない。頼んだエージェントの会話は、どちらの CLI の履歴にも残さない。
 
 use crate::flow::Review;
+use crate::pick::Why;
 use crate::profile::Profile;
 use crate::review::{self, Purpose, Reviewer, Since};
 use crate::session::Agent;
@@ -14,7 +15,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 pub struct Ask {
-    pub agent: Agent,
+    /// 見せるエージェント(指していなければ Codex)
+    pub agent: Option<Agent>,
     pub tier: Tier,
     /// 比べる元のブランチ(積んだ PR で、下のブランチの変更を含めないとき)
     pub base: Option<String>,
@@ -34,15 +36,16 @@ impl Drop for Place {
 }
 
 /// `agent` に見せるときの、モデルと頑張り。プロファイルのレビューの役から、近い重さのものを探す。無ければ CLI の既定
-fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], agent: Agent) -> Reviewer {
+fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], agent: Option<Agent>) -> Reviewer {
+    let why = if agent.is_some() { Why::Named } else { Why::Default };
+    let agent = agent.unwrap_or(Agent::Codex);
     let first = review::reviewer(profile, tier, allowed, None);
-    if first.agent == agent {
-        return first;
-    }
-    match profile.and_then(|p| review::of_agent(p, tier, allowed, agent)) {
-        Some(r) => r,
-        None => Reviewer { why: crate::pick::Why::Named, ..Reviewer::plain(agent) },
-    }
+    let found = if first.agent == agent {
+        first
+    } else {
+        profile.and_then(|p| review::of_agent(p, tier, allowed, agent)).unwrap_or_else(|| Reviewer::plain(agent))
+    };
+    Reviewer { why, ..found }
 }
 
 pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
@@ -139,4 +142,30 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
         judgements: Vec::new(),
         usage: review::usage(who.agent, &out, &log),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reason_says_whether_the_agent_was_named() {
+        let of = |agent| {
+            let r = reviewer(None, Tier::Standard, &[Tier::Standard], agent);
+            (r.agent, r.why)
+        };
+        assert_eq!(of(Some(Agent::Claude)), (Agent::Claude, Why::Named));
+        assert_eq!(of(Some(Agent::Codex)), (Agent::Codex, Why::Named));
+        assert_eq!(of(None), (Agent::Codex, Why::Default));
+        let text = r#"default = "p"
+[profile.p]
+light = { agent = "claude", model = "c" }
+standard = { agent = "claude", model = "c" }
+heavy = { agent = "claude", model = "c" }
+"#;
+        let all = crate::profile::parse(text).unwrap();
+        let p = all.pick(Some("p")).unwrap().1;
+        let r = reviewer(Some(p), Tier::Standard, &[Tier::Standard], Some(Agent::Claude));
+        assert_eq!((r.model.as_deref(), r.why), (Some("c"), Why::Named));
+    }
 }
