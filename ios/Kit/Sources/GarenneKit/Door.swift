@@ -4,7 +4,9 @@ import Foundation
 enum Trouble: Error, Equatable, Sendable {
     /// この iPhone がどこにもつながっていない
     case offline
-    /// Mac まで届かない(Tailscale が切れている、Mac が眠っている、など)
+    /// この端末の Tailscale がつながっていない
+    case noTailnet
+    /// Mac まで届かない(Mac が眠っている、など)
     case unreachable
     /// Mac には届いたが、口が待っていない(切ってあるか、garenne が動いていない)
     case closed
@@ -21,10 +23,12 @@ enum Trouble: Error, Equatable, Sendable {
 struct Door: Sendable {
     let at: Address
     private let session: URLSession
+    private let tailnet: @Sendable () -> Bool
 
-    init(at: Address, session: URLSession = Door.plain) {
+    init(at: Address, session: URLSession = Door.plain, tailnet: @escaping @Sendable () -> Bool = Tailnet.isUp) {
         self.at = at
         self.session = session
+        self.tailnet = tailnet
     }
 
     static let plain = URLSession(configuration: config(), delegate: NoRedirect(), delegateQueue: nil)
@@ -58,6 +62,7 @@ struct Door: Sendable {
 
     private func send(_ path: String, token: String?, body: (some Encodable)?) async throws(Trouble) -> (Int, Data) {
         guard let url = URL(string: "http://\(at.text)\(path)") else { throw .mismatch }
+        guard at.isLoopback || tailnet() else { throw .noTailnet }
         var r = URLRequest(url: url)
         r.setValue("1", forHTTPHeaderField: "x-garenne")
         if let token { r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }

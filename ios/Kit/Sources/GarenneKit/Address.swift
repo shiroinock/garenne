@@ -40,6 +40,9 @@ struct Address: Equatable, Sendable, Codable {
 
     var text: String { "\(host):\(port)" }
 
+    /// 試しの本体(この Mac の中)か
+    var isLoopback: Bool { host == "127.0.0.1" }
+
     private static func allowed(_ ip: [Int]) -> Bool {
         if ip[0] == 100, (64...127).contains(ip[1]) { return true }
         #if DEBUG && (targetEnvironment(simulator) || os(macOS))

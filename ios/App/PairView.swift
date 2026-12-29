@@ -8,6 +8,8 @@ struct PairView: View {
     @State private var code = ""
     @State private var link: PairLink?
     @State private var scanning = false
+    /// カメラで読んだもの(カメラのシートが閉じてから、確かめる画面を出す)
+    @State private var scanned: PairLink?
     @State private var noCamera = false
 
     var body: some View {
@@ -35,12 +37,16 @@ struct PairView: View {
             .navigationTitle("Mac を登録")
         }
         .sheet(isPresented: $scanning) {
+            link = scanned
+            scanned = nil
+        } content: {
             ScanView { got in
+                scanned = got
                 scanning = false
-                link = got
             }
+            .veiled()
         }
-        .sheet(item: $link) { ConfirmView(mac: mac, link: $0) }
+        .sheet(item: $link) { ConfirmView(mac: mac, link: $0).veiled() }
         .alert("カメラを使えない", isPresented: $noCamera) {
             Button("設定を開く") {
                 if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }

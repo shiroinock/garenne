@@ -69,11 +69,17 @@ final class FakeDoor: URLProtocol {
             s.seen.append(seen)
             return s.answer
         }
-        switch answer(request) {
+        // 先の頼みが待っていても、あとの頼みに答えられるように、別の列で答える
+        nonisolated(unsafe) let me = self
+        DispatchQueue.global().async { me.reply(answer(me.request)) }
+    }
+
+    private func reply(_ r: Result<(Int, [String: String], String), URLError>) {
+        switch r {
         case .failure(let e): client?.urlProtocol(self, didFailWithError: e)
         case .success(let (status, head, body)):
-            let r = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: head)!
-            client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
+            let head = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: head)!
+            client?.urlProtocol(self, didReceive: head, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(body.utf8))
             client?.urlProtocolDidFinishLoading(self)
         }
@@ -99,7 +105,7 @@ let listJSON = """
 
     func mac(_ keep: MemoryKeep) -> Mac {
         let s = FakeDoor.session
-        return Mac(keep: keep) { Door(at: $0, session: s) }
+        return Mac(keep: keep) { Door(at: $0, session: s, tailnet: { true }) }
     }
 
     @Test func pairsAndReads() async throws {
@@ -168,6 +174,54 @@ let listJSON = """
         FakeDoor.answer { _ in .success((204, [:], "")) }
         await m.refresh()
         #expect(m.trouble == nil)
+    }
+
+    /// ロックしているあいだに立ち上がって読めなくても、読めるようになったら登録が戻る
+    @Test func registrationComesBackAfterUnlock() {
+        final class Locked: Keep {
+            let locked = Mutex(true), held: Registration
+            init(_ r: Registration) { held = r }
+            func load() throws -> Registration? {
+                if locked.withLock({ $0 }) { throw KeepError(status: errSecInteractionNotAllowed) }
+                return held
+            }
+            func save(_: Registration) {}
+            func clear() {}
+        }
+        let keep = Locked(Registration(at: at, token: "t0")), m = Mac(keep: keep)
+        #expect(m.registration == nil && m.parted != nil)
+        keep.locked.withLock { $0 = false }
+        m.wake()
+        #expect(m.registration == keep.held && m.parted == nil)
+    }
+
+    /// Tailscale が切れているあいだは、番号もトークンも送らない
+    @Test func nothingIsSentWithoutTailscale() async {
+        FakeDoor.answer { _ in .success((200, [:], listJSON)) }
+        let door = Door(at: at, session: FakeDoor.session, tailnet: { false })
+        await #expect(throws: Trouble.noTailnet) { try await door.pair(code: "ABCD2345") }
+        await #expect(throws: Trouble.noTailnet) { try await door.state(token: "t0", since: nil) }
+        #expect(FakeDoor.seen.isEmpty)
+        #expect(Tailnet.holds(interface: "utun4", ip: 0x6440_0001) && Tailnet.holds(interface: "utun4", ip: 0x647f_ffff))
+        #expect(!Tailnet.holds(interface: "pdp_ip0", ip: 0x6440_0001) && !Tailnet.holds(interface: "utun4", ip: 0x6480_0000))
+    }
+
+    /// 先に頼んだものの答えが遅れて届いても、新しい一覧を戻さない
+    @Test func lateAnswersAreDropped() async {
+        let turn = Mutex(0)
+        FakeDoor.answer { _ in
+            if turn.withLock({ $0 += 1; return $0 }) == 1 {
+                Thread.sleep(forTimeInterval: 0.5)
+                return .failure(URLError(.timedOut))
+            }
+            return .success((200, [:], listJSON))
+        }
+        let m = mac(MemoryKeep(Registration(at: at, token: "t0")))
+        async let old: Void = m.refresh()
+        while FakeDoor.seen.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        await m.refresh()
+        await old
+        #expect(m.asks.count == 1 && m.trouble == nil)
     }
 
     /// 何も待っていないポートは、Mac に届かないのと分ける(本物のつなぎで)

@@ -21,14 +21,35 @@ struct RootView: View {
                 AsksView(mac: mac)
             }
         }
+        .veiled()
         // 前に出ているあいだだけ読む。登録し直したら、読み直す
         .task(id: Watching(on: phase == .active, registration: mac.registration)) {
-            if phase == .active { await mac.watch() }
+            guard phase == .active else { return }
+            mac.wake()
+            await mac.watch()
         }
     }
 
     private struct Watching: Equatable {
         let on: Bool
         let registration: Registration?
+    }
+}
+
+extension View {
+    /// アプリの切り替えの絵に、質問や登録の番号を残さない。シートは別に重なるので、シートの中身にも付ける
+    func veiled() -> some View { modifier(Veil()) }
+}
+
+private struct Veil: ViewModifier {
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if phase != .active {
+                Rectangle().fill(.background).ignoresSafeArea()
+                    .overlay { Image(systemName: "eye.slash").font(.largeTitle).foregroundStyle(.secondary) }
+            }
+        }
     }
 }

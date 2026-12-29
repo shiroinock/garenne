@@ -13,14 +13,32 @@ final class Mac {
     /// 登録を外したわけ(登録の画面に出す)
     private(set) var parted: String?
 
+    /// 登録があるかを、まだ読めていない
+    @ObservationIgnored private var unreadable = false
     @ObservationIgnored private var stamp: String?
+    /// 読みに行った回の番号と、最後に使った答えの番号(引いて更新と取り直しが重なって、古い答えがあとから届いても使わない)
+    @ObservationIgnored private var asked = 0
+    @ObservationIgnored private var used = 0
     private let keep: any Keep
     private let door: @Sendable (Address) -> Door
 
     init(keep: any Keep, door: @escaping @Sendable (Address) -> Door = { Door(at: $0) }) {
         self.keep = keep
         self.door = door
-        do { registration = try keep.load() } catch { parted = error.localizedDescription }
+        wake()
+    }
+
+    /// 登録を読む。ロックしているあいだに立ち上がると、キーチェーンを読めないので、前に出るたびに呼ぶ
+    func wake() {
+        guard registration == nil else { return }
+        do {
+            registration = try keep.load()
+            if unreadable || registration != nil { parted = nil }
+            unreadable = false
+        } catch {
+            unreadable = true
+            parted = error.localizedDescription
+        }
     }
 
     /// 人の番の質問
@@ -45,10 +63,17 @@ final class Mac {
     /// 一覧を読む
     func refresh() async {
         guard let r = registration else { return }
+        asked += 1
+        let n = asked
+        /// 待つあいだに、登録し直したか外したか、もっと新しい答えを使っていたら、使わない
+        func stale() -> Bool {
+            if registration != r || Task.isCancelled || n < used { return true }
+            used = n
+            return false
+        }
         do {
             let got = try await door(r.at).state(token: r.token, since: stamp)
-            // 待つあいだに、登録し直したか外したなら、前のものの答えは使わない
-            guard registration == r, !Task.isCancelled else { return }
+            if stale() { return }
             if let got {
                 stamp = got.stamp
                 if state != got.state { state = got.state }
@@ -56,7 +81,7 @@ final class Mac {
             readAt = .now
             if trouble != nil { trouble = nil }
         } catch {
-            guard registration == r, !Task.isCancelled else { return }
+            if stale() { return }
             if error == .unregistered {
                 // もう使えないトークンは残さない
                 try? keep.clear()
@@ -89,6 +114,7 @@ extension Trouble {
     var title: String {
         switch self {
         case .offline: "ネットにつながっていない"
+        case .noTailnet: "Tailscale がつながっていない"
         case .unreachable: "Mac に届かない"
         case .closed: "Mac の garenne が待っていない"
         case .unregistered: "登録が無い"
@@ -100,7 +126,8 @@ extension Trouble {
     var hint: String {
         switch self {
         case .offline: "Wi-Fi かモバイル通信を確かめる。"
-        case .unreachable: "Tailscale のアプリで、つながっているかを確かめる。つながっていれば、Mac が眠っているか、切れている。"
+        case .noTailnet: "Tailscale のアプリを開いて、つなぐ。つながるまで、Mac には何も送らない。"
+        case .unreachable: "Mac が起きているか、Mac の Tailscale がつながっているかを確かめる。"
         case .closed: "Mac で garenne が動いていて、「スマホのアプリからつなげるようにする」が入っているかを確かめる。"
         case .unregistered: "Mac の画面で番号を出して、登録する。"
         case .refused(let why): why
