@@ -344,7 +344,7 @@ pub(super) fn flow_notice(
                 (Some(why), _) if why == crate::ask::DESK && no_desk => {
                     "\n窓口がいないので、人にも出す。決めるのは人(か、戻ってきた窓口)で、リードは決められない。".into()
                 }
-                (Some(why), _) if why == crate::ask::DESK => "\n差分が、頼まれたことに合っているかを見て決める。".into(),
+                (Some(why), _) if why == crate::ask::DESK => "\n差分が、頼まれたことに合っているかを見て決める。見送った重い指摘のわけに納得できないときと、お金・公開・守り・消すと戻せないものに関わる見送りは、人に聞く。".into(),
                 (None, true) => "\n人にも出す。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
                 (None, false) => String::new(),
                 (Some(why), true) if why == crate::ask::LEAD => {

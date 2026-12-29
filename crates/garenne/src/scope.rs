@@ -117,7 +117,7 @@ pub const RULES: [Rule; 24] = [
     kept(rule(
         Kind::Merge,
         Tell,
-        "ユーザーのリポジトリの PR をマージする(窓口だけ。CI が全部通り、最後のレビューの重い指摘が 0 件で、小さい指摘を issue に残すとき)",
+        "ユーザーのリポジトリの PR をマージする(窓口だけ。CI が全部通り、直していない重い指摘が無く(見送ったものは、わけを読んで決める)、小さい指摘を issue に残すとき)",
     )),
     kept(rule(
         Kind::DoneByPr,
@@ -127,7 +127,7 @@ pub const RULES: [Rule; 24] = [
     kept(rule(
         Kind::MergeOther,
         Ask,
-        "上に当てはまらないマージ(CI が通らない・付いていない、重い指摘(見送ったものも)や落ちた検査が残っている、CI の設定か docs/SECURITY.md を変える、依存の大きい版上げ。本体が見分けるのは、版上げのほか)",
+        "上に当てはまらないマージ(CI が通らない・付いていない、直していない重い指摘や落ちた検査が残っている、CI の設定か docs/SECURITY.md を変える、依存の大きい版上げ。本体が見分けるのは、版上げのほか)",
     )),
     fixed(rule(
         Kind::Tickets,

@@ -90,7 +90,7 @@ impl Left {
             _ => "任せる範囲の表で窓口に任せてあり、窓口が決めた",
         };
         let how = match self.odd.is_empty() {
-            true => format!("CI {} 件が全部緑・最後のレビューの重い指摘 0 件・守りに関わるファイルの変更なし", self.ci),
+            true => format!("CI {} 件が全部緑・直していない重い指摘 0 件・守りに関わるファイルの変更なし", self.ci),
             false => format!("ふつうのマージと違うところ: {}", self.odd.join("、")),
         };
         (ok && !held).then(|| Permit { head: self.head, why: format!("{who}({how})") })
@@ -133,7 +133,7 @@ fn odd(x: &Facts) -> Vec<String> {
         match &s.kind {
             StepKind::Review { .. } => {
                 let seen = last.filter(|r| r.review.is_some()).or(before);
-                out.extend(seen.into_iter().flat_map(important));
+                out.extend(seen.into_iter().flat_map(unfixed));
                 match result {
                     Some(RunResult::Passed) if last.is_some_and(|r| r.review.is_some()) => reviewed = true,
                     // 決めた回数を流したあとの、別の目のレビュー
@@ -169,18 +169,12 @@ fn odd(x: &Facts) -> Vec<String> {
     out
 }
 
-/// レビューの重い指摘。見送ったものも、人が見るまでは無かったことにしない
-fn important(r: &StepRun) -> Vec<String> {
+/// 直すと決めたか、まだ決めていない重い指摘。見送ったものは、わけを添えて窓口に出す(窓口が、わけを読んで決める)
+fn unfixed(r: &StepRun) -> Vec<String> {
     let Some(v) = &r.review else { return Vec::new() };
-    let rejected = |n: u32| v.judgements.iter().find(|j| j.finding == n && !j.accept);
-    let all = v.numbered().filter(|(_, f)| f.severity == Severity::Important);
-    all.map(|(n, f)| match rejected(n) {
-        Some(j) => {
-            format!("見送った重い指摘: {}(わけ:{})", one_line(&f.summary), one_line(j.reason.as_deref().unwrap_or("-")))
-        }
-        None => format!("直していない重い指摘: {}", one_line(&f.summary)),
-    })
-    .collect()
+    let rejected = |n: u32| v.judgements.iter().any(|j| j.finding == n && !j.accept);
+    let open = v.numbered().filter(|(n, f)| f.severity == Severity::Important && !rejected(*n));
+    open.map(|(_, f)| format!("直していない重い指摘: {}", one_line(&f.summary))).collect()
 }
 
 #[cfg(test)]
@@ -231,7 +225,7 @@ mod tests {
         let reviews: [Case<Vec<serde_json::Value>>; 10] = [
             ("指摘なし", vec![run("review", "h", "passed", none.clone())], true),
             ("小さい指摘だけ", vec![run("review", "h", "passed", review(None, false))], true),
-            ("重い指摘を見送った", vec![run("review", "h", "passed", review(Some(false), true))], false),
+            ("重い指摘を見送った", vec![run("review", "h", "passed", review(Some(false), true))], true),
             ("重い指摘を判定していない", vec![run("review", "h", "passed", review(None, true))], false),
             ("採用したまま通った印", vec![run("review", "h", "passed", review(Some(true), true))], false),
             (
@@ -340,6 +334,6 @@ mod tests {
                 }
             }
         }
-        assert!(all == 8 * 10 * 7 * 4 * 2 * 4 * 4 && plain == 2 * 3 * 2 * 2, "{all} {plain}");
+        assert!(all == 8 * 10 * 7 * 4 * 2 * 4 * 4 && plain == 2 * 5 * 2 * 2, "{all} {plain}");
     }
 }

@@ -1610,11 +1610,11 @@ fn a_waived_finding_or_missing_ci_is_not_left_to_the_desk() {
     assert_eq!(lines(dir.join("merges")), 0);
 }
 
-/// 見送った重い指摘があるか、小さい指摘を書く issue が決まっていなければ、窓口に任せず、わけを添えて人に聞く
+/// 小さい指摘を書く issue が決まっていなければ、窓口に任せず、人に聞く。見送った重い指摘は、わけと一緒に窓口に出す
 #[test]
-fn a_rejected_finding_or_an_unkept_nit_is_not_left_to_the_desk() {
+fn an_unkept_nit_is_asked_and_a_rejected_finding_is_shown_to_the_desk() {
     let l = Launcher::with_env(FAST);
-    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let (id, _, dir) = merge_task(&l, "");
     let asked = |want: &str| {
         let f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
@@ -1631,7 +1631,9 @@ fn a_rejected_finding_or_an_unkept_nit_is_not_left_to_the_desk() {
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "judging");
     let run = f["status"]["run"].to_string();
     ok(&l.cli(&["task", "flow", "judge", &run, "--reject", "1:成り立たない", "--task", &id]));
-    asked("見送った重い指摘: 空の一覧で落ちる(わけ:成り立たない)");
+    wait_flow(&l, &id, |f| f["status"]["desk"] == true && f["status"]["told"] == true);
+    let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
+    assert!(got.contains("見送った重い指摘:\n") && got.contains("空の一覧で落ちる(わけ:成り立たない)"), "{got}");
     assert_eq!(lines(dir.join("merges")), 0);
 }
 
