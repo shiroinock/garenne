@@ -139,6 +139,7 @@ struct PictureRow: View {
                 .modifier(Pickable(path: p.path) { Self.open(p) })
             }
         }
+        .background(PictureMark(paths: Set(pictures.map(\.path))))
     }
 
     static func open(_ p: Picture) {

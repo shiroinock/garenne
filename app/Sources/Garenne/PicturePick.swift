@@ -31,12 +31,12 @@ final class PicturePick: ObservableObject {
     /// 選んだもののうち、いま画面に並んでいるもの。たたんだ・閉じた・別のものに替わったところの画像は、入れない
     var shown: [String] {
         let layer: PictureLayer = AnswerState.shared.isOpen ? .answer : KanbanState.shared.isOpen ? .kanban : .base
-        let live = Set(marks.allObjects.filter { m in
+        let live = marks.allObjects.filter { m in
             // 閉じたサイドバーは、窓の右の外に置いたままになる。送って見えなくなっただけのものは、並んでいるとみなす
             guard m.face == layer, !m.isHiddenOrHasHiddenAncestor, let w = m.window?.contentView else { return false }
             let r = m.convert(m.bounds, to: nil), all = w.convert(w.bounds, to: nil)
             return r.midX > all.minX && r.midX < all.maxX
-        }.compactMap(\.path))
+        }.reduce(into: Set<String>()) { $0.formUnion($1.paths) }
         return items.filter(live.contains)
     }
 
@@ -63,9 +63,9 @@ extension EnvironmentValues {
     @Entry var pictureLayer = PictureLayer.base
 }
 
-/// 画像が画面に並んでいることの印(何も描かない)
+/// 画像の並びが画面にあることの印(何も描かない)。並びの全体の後ろに1つ置く(送って見えなくなった1枚ずつの view は、片付けられるので)
 struct PictureMark: NSViewRepresentable {
-    let path: String?
+    let paths: Set<String>
 
     @Environment(\.pictureLayer) private var layer
 
@@ -75,10 +75,10 @@ struct PictureMark: NSViewRepresentable {
         return m
     }
 
-    func updateNSView(_ m: Mark, context: Context) { (m.path, m.face) = (path, layer) }
+    func updateNSView(_ m: Mark, context: Context) { (m.paths, m.face) = (paths, layer) }
 
     final class Mark: NSView {
-        var path: String?
+        var paths: Set<String> = []
         var face = PictureLayer.base
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
@@ -102,7 +102,6 @@ struct Pickable: ViewModifier {
         } label: {
             content
                 .contentShape(Rectangle())
-                .background(PictureMark(path: path))
                 .overlay { if on { RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(.tint, lineWidth: 3).padding(-3).allowsHitTesting(false) } }
         }
             .buttonStyle(.plain)
@@ -139,7 +138,8 @@ enum PictureFile {
             return (try? FileManager.default.copyItem(at: from, to: to)) != nil ? to.path : nil
         }
         let to = dir.appendingPathComponent("image.png")
-        guard let image = Picture.thumbnail(from.path, side: 4096),
+        guard // ビューワーと同じ絵(アイコンなら、いちばん大きいもの)を選ぶ
+              let image = ImageFile.load(from.path, wanted: { true })?.shrunk,
               let out = CGImageDestinationCreateWithURL(to as CFURL, UTType.png.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(out, image, nil)
         return CGImageDestinationFinalize(out) ? to.path : nil

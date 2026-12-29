@@ -68,7 +68,7 @@ final class Quote {
         }
         // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像だけは、選んだものが見えている)
         let onKanban = KanbanState.shared.isOpen && !SwitcherState.shared.isOpen && !OverviewState.shared.isOpen
-            && !(images ?? PicturePick.shared.shown).isEmpty
+            && !(images ?? PicturePick.shared.items).isEmpty
         guard !SwitcherState.takesKeys || onKanban else { return }
         guard let m = material(images) else { return }
         let ws = Workspace.shared
@@ -103,6 +103,10 @@ final class Quote {
         if !images.isEmpty, let t = from?.text, pick.before.contains(t) { from = nil }
         guard let from else {
             if !images.isEmpty { return Material(images: images, count: ["from": "image", "images": images.count]) }
+            guard pick.items.isEmpty else {
+                refuse(PickText.hidden(pick.items.count), "hidden", nil)
+                return nil
+            }
             refuse("選んだ文が無い(ターミナルの中のプログラムがマウスを受けているときは、⇧ を押しながら引くと選べる)", "empty", nil)
             return nil
         }
