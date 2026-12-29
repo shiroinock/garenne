@@ -274,6 +274,7 @@ function card(a, before) {
     now.sending = true
     now.error = ''
     // 返事が来る前にページが読み直されても、送ったことが分かるように(すぐ下の sync で残す)
+    const again = d.sent
     d.sent = true
     error.hidden = true
     sync()
@@ -290,9 +291,12 @@ function card(a, before) {
       setTimeout(refresh, 300)
     } catch (e) {
       now.sending = false
-      now.lost = !e.status
+      // 前に送ったものの返事が届いていないときの 409 は、それが届いて済んでいるからとみる
+      const before = again && e.status === 409
+      now.lost = !e.status || before
       if (!now.lost) delete d.sent
-      now.error = e.status ? e.message : 'Mac につながらなかった。答えが届いたか分からないので、一覧が新しくなってから、もう一度答える'
+      now.error = before ? `前に送った答えが、届いて済んだ見込み(${e.message})`
+        : e.status ? e.message : 'Mac につながらなかった。答えが届いたか分からないので、一覧が新しくなってから、もう一度答える'
       error.textContent = now.error
       error.hidden = false
       sync()

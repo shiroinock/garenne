@@ -29,7 +29,10 @@ const MARK: &str = "x-garenne";
 const MAX_CONNS: usize = 32;
 /// 断った相手とのつなぎの数(超えたら、わけも返さずに切る。登録した端末の場所をふさがせないように)
 static REFUSED: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+/// 断ったことを、最後に記録に書いた時刻
+static REFUSED_LOG: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 const REFUSE_TIMEOUT: Duration = Duration::from_secs(2);
+const UNSURE: &str = "相手を確かめられない";
 const MAX_BODY: usize = 16 << 10;
 /// 頼みのヘッダーと本文が届くのを待つ間(次の頼みを待つ間も)
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
@@ -216,7 +219,12 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
     if let Err(why) = &who {
         let Ok(slot) = REFUSED.try_acquire() else { return };
         _slot = Some(slot);
-        eprintln!("garenne: スマホの口で断った({}): {why}", peer.ip());
+        // 断られ続ける相手に、記録を増やさせない
+        let mut last = REFUSED_LOG.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            *last = Some(std::time::Instant::now());
+            eprintln!("garenne: スマホの口で断った({}): {why}(続くものは、1分に1度だけ書く)", peer.ip());
+        }
     }
     let admitted = who.clone();
     let service = hyper::service::service_fn(move |req| {
@@ -224,6 +232,7 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
         async move {
             let res = match who {
                 Ok(node) => route(&core, &node, &host, req).await,
+                Err(why) if why.starts_with(UNSURE) => text(StatusCode::FORBIDDEN, UNSURE),
                 Err(why) => text(StatusCode::FORBIDDEN, &why),
             };
             Ok::<_, std::convert::Infallible>(guarded(res))
@@ -250,8 +259,8 @@ async fn admit(peer: SocketAddr) -> Result<Node, String> {
         Ok(Ok(n)) => Ok(n),
         Ok(Err(why)) => Err(why.into()),
         Err(e) => {
-            eprintln!("garenne: スマホの口で、相手を確かめられない: {e:#}");
-            Err("相手を確かめられない".into())
+            // わけは、断ったことと一緒に記録に書く(相手には、短い文だけを返す)
+            Err(format!("{UNSURE}: {e:#}"))
         }
     }
 }
