@@ -86,20 +86,29 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
         let two = t.lead.is_some() && tasks.iter().filter(|o| o.lead == t.lead).count() > 1;
         for p in &t.prs {
             let Some(url) = &p.url else { continue };
+            // 開いているところを見たことを先に覚える(知らせられないうちにマージされても、マージは知らせる)。開き直されたものと、
+            // 落ちた CI を同じ commit で流し直しているものは、また知らせる。通ったあとは、GitHub が調べ直すたびに
+            // 終わっていないように見えるので、戻さない
+            if p.state == PrState::Open {
+                let m = told.entry(url.clone()).or_insert_with(|| "open".into());
+                let again = match ends.get(url) {
+                    Some(Some((head, None))) => *m == "over" || *m == format!("{head} ng"),
+                    Some(Some(_)) => *m == "over",
+                    _ => false,
+                };
+                if again {
+                    *m = "open".into();
+                }
+            }
             let (mark, end) = match (p.state, ends.get(url)) {
                 (PrState::Merged, _) => ("over".into(), "がマージされた"),
                 (PrState::Open, Some(None)) => ("over".into(), "がマージされたか、閉じられた"),
                 (PrState::Open, Some(Some((head, Some(true))))) => (format!("{head} ok"), "の CI が通った"),
                 (PrState::Open, Some(Some((head, Some(false))))) => (format!("{head} ng"), "の CI が落ちた"),
-                // 開いているところを見たことだけを覚える(同じ commit の結果を、調べ直しのたびに知らせ直さない)
-                (PrState::Open, _) => {
-                    told.entry(url.clone()).or_insert_with(|| "open".into());
-                    continue;
-                }
                 _ => continue,
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
-            let new = was.get(url) != Some(&mark) && !(mark == "over" && !was.contains_key(url));
+            let new = told.get(url).map_or(mark != "over", |m| *m != mark);
             if new && two {
                 // 届けられなければ、次の回に知らせ直す
                 let Some(lead) = contact_lead(core, t).await else { continue };

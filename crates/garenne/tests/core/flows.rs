@@ -1697,10 +1697,18 @@ fn a_waiting_lead_takes_one_more_ticket() {
     assert_eq!(told(&l, "の CI が通った"), 1);
     std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
     let until = Instant::now() + Duration::from_secs(30);
-    while told(&l, "の CI が落ちた") == 0 {
-        assert!(Instant::now() < until, "CI が落ちたと届かない\n{}", l.log());
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let failed = |l: &Launcher, n: usize| {
+        while told(l, "の CI が落ちた") < n {
+            assert!(Instant::now() < until, "CI が落ちたと届かない\n{}", l.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    failed(&l, 1);
+    // 同じ commit で流し直して、また落ちたら、また知らせる
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    failed(&l, 2);
 }
 
 /// PR を作っているあいだに、同じチケットの予定が足されても、題と本文を使った予定に結び付ける
