@@ -54,7 +54,7 @@ final class Quote {
             busy = true
             Task {
                 defer { busy = false }
-                guard let files = await ready(m) else { return }
+                guard let files = await ready(m), state.isOpen, state.partner?.id == to.id else { return }
                 let v = await state.openTerminal()
                 // 待つあいだに閉じたか、ほかの質問に移った
                 guard state.isOpen, let now = state.partner, now.id == to.id else { return }
@@ -68,7 +68,7 @@ final class Quote {
         }
         // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像だけは、選んだものが見えている)
         let onKanban = KanbanState.shared.isOpen && !SwitcherState.shared.isOpen && !OverviewState.shared.isOpen
-            && !(images ?? PicturePick.shared.items).isEmpty
+            && !(images ?? PicturePick.shared.shown).isEmpty
         guard !SwitcherState.takesKeys || onKanban else { return }
         guard let m = material(images) else { return }
         let ws = Workspace.shared
@@ -177,8 +177,10 @@ final class Quote {
             }
             // SVG は文字のまま残るので、前後の文とくっつかないようにする
             let path = TerminalNSView.shellEscape(f), svg = (f as NSString).pathExtension.lowercased() == "svg"
-            guard paste(svg ? " \(path) " : path) else {
-                refuse("\(name) のペインにつながっていない", "detached", m.count)
+            // 終わりの改行は、bracketed paste を使っていない画面(less など)に打ち込まないように、Ghostty に確かめさせるため(どちらの
+            // エージェントも、改行が付いていても画像として読む)
+            guard paste((svg ? " \(path) " : path) + "\n") else {
+                refuse("\(name) は、貼り付けを受けられる画面になっていない", "unsafe", m.count)
                 return false
             }
             PicturePick.shared.used(m.images[i])

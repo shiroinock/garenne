@@ -141,7 +141,7 @@ struct PictureRow: View {
             }
         }
         .background(PictureMark(paths: Set(pictures.map(\.path))))
-        .onAppear { pictured?(Set(pictures.map(\.path))) }
+        .onChange(of: Set(pictures.map(\.path)), initial: true) { _, p in pictured?(p) }
     }
 
     static func open(_ p: Picture) {
