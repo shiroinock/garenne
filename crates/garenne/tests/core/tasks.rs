@@ -171,19 +171,22 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "merged");
     // 捨てるのは人が決める。リードも、よそのセッションでないターミナルも、人の言葉無しでは選べない
     for from in [Some(lead.as_str()), None] {
-        for cmd in [vec!["task", "discard", id.as_str()], vec!["answer", &format!("{id}/left-1"), "discard"]] {
-            let o = l.cli_as(from, &cmd);
-            assert!(err(&o).contains("人が決める"), "{o:?}");
-        }
+        let o = l.cli_as(from, &["answer", &format!("{id}/left-1"), "discard"]);
+        assert!(err(&o).contains("人が決める"), "{o:?}");
         assert!(!l.cli_as(from, &["task", "clean", &id]).status.success());
     }
     assert!(slot.join("junk.txt").exists());
-    ok(&l.cli(&["task", "discard", &id, "--human", "捨てて"]));
+    let discard = |n: u32| l.cli(&["answer", &format!("{id}/left-{n}"), "discard", "--human", "捨てて"]);
+    // 聞いたあとに増えたものは、同じ答えでは捨てない(今の様子で聞き直し、それに答えてもらう)
+    std::fs::write(slot.join("more.txt"), "m\n").unwrap();
+    assert!(err(&discard(1)).contains("聞いて"), "聞いたときから変わった");
+    assert_eq!(task_json(&l, &id)["discarded"], serde_json::Value::Null);
+    ok(&discard(2));
     // 答えたあとに様子が変われば、答えは効かない
     std::fs::write(slot.join("junk2.txt"), "j\n").unwrap();
     let o = l.cli(&["task", "clean", &id]);
     assert!(err(&o).contains("junk2.txt"), "{o:?}");
-    ok(&l.cli(&["task", "discard", &id, "--human", "これも捨てて"]));
+    ok(&discard(3));
     ok(&l.cli(&["task", "clean", &id]));
 
     // 片付けると、リードは止まり、ブランチは消え、枠は空く(無視しているファイルは残る)
@@ -319,7 +322,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     std::fs::write(slot.join("junk.txt"), "changed\n").unwrap();
     wait_for(&desk, &format!("garenne answer {id}/left-2 discard"));
     let second = left().unwrap();
-    refused(l.cli(&["answer", &first, "discard"]), "聞いていない");
+    refused(l.cli(&["answer", &first, "discard", "--human", "捨てて"]), "聞いていない");
 
     // 窓口は、自分では捨てられない。見立てを添えて人に上げる(前に聞いたものは上げられない)
     refused(l.cli_as(Some(&desk), &["answer", &second, "discard"]), "人が決める");
@@ -505,31 +508,29 @@ fn a_lead_removed_while_github_answers_can_no_longer_change_the_task() {
 
     let wait = dir.join("gh-prs/7.wait");
     let c = std::ffi::CString::new(wait.to_str().unwrap()).unwrap();
-    for act in ["discard", "clean"] {
-        ok(&l.cli(&["role", &lead, "lead"]));
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        let o = std::thread::scope(|s| {
-            let asked = s.spawn(|| l.cli_as(Some(&lead), &["task", act, &id]));
-            // gh が読み始める(本体が答えを待っている)まで待って、役を外す
-            let until = Instant::now() + Duration::from_secs(60);
-            let hold = loop {
-                use std::os::unix::fs::OpenOptionsExt;
-                match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&wait) {
-                    Ok(f) => break f,
-                    Err(e) => assert!(Instant::now() < until, "{act} が gh を呼ばない: {e}"),
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            };
-            std::fs::remove_file(&wait).unwrap();
-            let off = l.cli(&["role", &lead, "none"]);
-            drop(hold);
-            ok(&off);
-            asked.join().unwrap()
-        });
-        assert!(String::from_utf8_lossy(&o.stderr).contains("そのタスクのリードだけ"), "{act}: {o:?}");
-        assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
-        assert!(slot.join("junk.txt").exists());
-    }
+    ok(&l.cli(&["role", &lead, "lead"]));
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let o = std::thread::scope(|s| {
+        let asked = s.spawn(|| l.cli_as(Some(&lead), &["task", "clean", &id]));
+        // gh が読み始める(本体が答えを待っている)まで待って、役を外す
+        let until = Instant::now() + Duration::from_secs(60);
+        let hold = loop {
+            use std::os::unix::fs::OpenOptionsExt;
+            match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&wait) {
+                Ok(f) => break f,
+                Err(e) => assert!(Instant::now() < until, "clean が gh を呼ばない: {e}"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        std::fs::remove_file(&wait).unwrap();
+        let off = l.cli(&["role", &lead, "none"]);
+        drop(hold);
+        ok(&off);
+        asked.join().unwrap()
+    });
+    assert!(String::from_utf8_lossy(&o.stderr).contains("そのタスクのリードだけ"), "{o:?}");
+    assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
+    assert!(slot.join("junk.txt").exists());
 }
 
 #[test]

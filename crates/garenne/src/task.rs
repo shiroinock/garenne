@@ -774,9 +774,6 @@ impl Tasks {
         let left = t.left.as_ref().filter(|l| l.digest == digest).map(|l| crate::ask::left_id(id, l.asked));
         match left.filter(|a| t.asks().iter().any(|x| x.id == *a)) {
             Some(ask) => self.settle(id, who, &ask, crate::ask::DISCARD, None, vec![then]),
-            None if who.ask.is_none() => bail!(
-                "今の様子の残った変更は、捨ててよいかをまだ聞いていない。`garenne task clean {id}` を頼むと、残ったものを確かめて聞く"
-            ),
             None => bail!("残った変更が、聞いたときから変わった。`garenne asks` で見て、答え直す"),
         }
     }

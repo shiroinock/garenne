@@ -135,7 +135,7 @@ garenne task pr answer 1 --cancel                     # マージされずに閉
 garenne task refresh                                  # 結び付いた PR の状態を GitHub に聞き直す
 garenne task done                                     # PR を出さないタスクを、完了と決める
 garenne task raise t-k3x9q2/left-1 "試し書きだけ。…"   # 残った変更を捨ててよいかを、見立てを添えて人に上げる
-garenne task discard --human "捨てて"                 # 残った変更を捨ててよいという、人の答えを記録する
+garenne answer t-k3x9q2/left-1 discard --human "捨てて"  # 残った変更を捨ててよいという、人の答えを記録する
 garenne task keep                                     # 残った変更を残すと答える(変わるまで聞き直さず、片付けもしない)
 garenne asks                                          # 答えを待っていることを、タスクをまたいで一覧する
 garenne task hold add スクショの確認                  # 人に聞く前に待つことを付ける(番号を出す)
@@ -170,7 +170,7 @@ garenne task clean                                    # 片付ける
   - タスクの記録から組み立てるので、PR が開き直されたなどで答えが要らなくなれば、一緒に消える。聞き直すと ID が変わり、前の ID への遅れた答えは断る(閉じた PR だけは、同じ PR なら同じ ID)。
   - 残った変更は、様子(中身も含む)が変わると聞き直す。裏で書かれ続けるログのように、同じファイルの中身だけが変わり続けるときは、見張りからの聞き直しを 1 時間に 1 度までにする。
   - `left` に `discard` と答えると、タスクのセッションの手が空いたときに、見張りが片付ける(見張りを切っていれば `garenne task clean` で頼む)。
-  - 誰が何を選んだかは、続きの出来事と1行で一緒に記録し、`garenne task show` に出す。`task pr answer`・`task discard`・`task flow retry` などから答えても同じ。
+  - 誰が何を選んだかは、続きの出来事と1行で一緒に記録し、`garenne task show` に出す。`task pr answer`・`task keep`・`task flow retry` などから答えても同じ。
 - **人へのレビュー依頼:** タスクのリードは、変更を決まった形で人に見せられる。
 
   ```sh

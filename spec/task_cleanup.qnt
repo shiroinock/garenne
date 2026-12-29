@@ -45,14 +45,18 @@ module task_cleanup {
     prState.keys().exists(p =>
       prWork.get(p) == w and (prState.get(p) == Merged or prState.get(p) == Cancelled))
 
-  // 設計の文書の片付けの条件:出す予定の PR が1つ以上あり、全部が「マージ済み」
-  // 「置き換えた」「取りやめ」のどれかで、残った変更の扱いにも答えが出ている
-  val canClean = and {
+  // 仕事が片付いている:出す予定の PR がどれも終わりの状態か、PR を出さないタスクで完了と決まっている
+  val settled =
     if (worksPlanned.size() == 0) declaredDone
     else and {
       prState.keys().size() >= 1,
       prState.keys().forall(p => isTerminal(prState.get(p))),
-    },
+    }
+
+  // 設計の文書の片付けの条件:出す予定の PR が1つ以上あり、全部が「マージ済み」
+  // 「置き換えた」「取りやめ」のどれかで、残った変更の扱いにも答えが出ている
+  val canClean = and {
+    settled,
     (stranded.size() == 0 and not(unpushed)) or leftoversResolved,
   }
 
@@ -202,9 +206,11 @@ module task_cleanup {
     declaredDone' = declaredDone,
   }
 
-  // 残った変更を捨ててよいと、人が答える(リードか窓口が中身を見て、見立てを添えて上げる)
+  // 残った変更を捨ててよいと、人が答える(リードか窓口が中身を見て、見立てを添えて上げる)。
+  // 本体が聞くのは仕事が片付いてからで、聞く前には決められない
   action resolveLeftovers: bool = all {
     not(cleaned),
+    settled,
     stranded.size() > 0 or unpushed,
     not(leftoversResolved),
     prState' = prState,

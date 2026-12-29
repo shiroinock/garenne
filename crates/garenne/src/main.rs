@@ -453,14 +453,6 @@ enum TaskCmd {
         /// タスクの ID(既定は GARENNE_TASK_ID)
         id: Option<String>,
     },
-    /// 枠に残ったマージされていない変更(聞かれた様子のもの)を、片付けで捨ててよいと答える。捨てるかは人が決める
-    Discard {
-        /// タスクの ID(既定は GARENNE_TASK_ID)
-        id: Option<String>,
-        /// 人に言われたこと(無ければ断る。リードや窓口が、自分で決めない)
-        #[arg(long)]
-        human: Option<String>,
-    },
     /// 枠に残った変更を捨ててよいかを、見立てを添えて人に上げる(中身を見て、捨ててよさそうなときだけ)
     Raise {
         /// 聞いていることの ID(`garenne asks` に出る `<タスクの ID>/left-<回>`)
@@ -1514,6 +1506,10 @@ async fn run() -> Result<()> {
         Cmd::Answer { ask, choice, text, human } => {
             let id = ask.split_once('/').map(|(t, _)| t.to_string());
             let id = id.with_context(|| format!("聞かれたことの ID でない: {ask:?}(garenne asks で見る)"))?;
+            // 本体も断るが、まだ立て直していない前の版の本体は、人の言葉無しでも捨ててしまうので、ここでも断る
+            if choice == garenne::ask::DISCARD && human.as_ref().is_none_or(|h| h.trim().is_empty()) {
+                bail!("{}", garenne::ask::human_decides(&ask, &choice));
+            }
             let act = garenne::proto::TaskAct::Reply { ask: ask.clone(), choice, text, said: human };
             let t = task_act(&sock, id, act).await?;
             if let Some(a) = t.answers.iter().rev().find(|a| a.ask == ask) {
@@ -1807,11 +1803,6 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
             let t = task_act(sock, id, garenne::proto::TaskAct::LeftRaise { ask, note }).await?;
             print_raised(&t);
-            Ok(())
-        }
-        TaskCmd::Discard { id, human } => {
-            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Discard { said: human }).await?;
-            eprintln!("garenne: タスク {} の枠に残った変更は、片付けで捨てる(様子が変われば、答え直す)", t.id);
             Ok(())
         }
         TaskCmd::Clean { id } => {

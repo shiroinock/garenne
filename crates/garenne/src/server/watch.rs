@@ -332,7 +332,17 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
             }
             let body = match ask.filter(|_| left) {
                 Some(a) => match now.left.as_ref().is_some_and(|l| l.raised.is_some()) {
-                    true => format!("{}\n見立ては、もう上げてある。人の答えを待つ。", a.notice()),
+                    true => {
+                        let wait: Vec<_> = now.open_holds().map(|h| h.why.as_str()).collect();
+                        let next = match wait.is_empty() {
+                            true => "人の答えを待つ。".into(),
+                            false => format!(
+                                "「{}」が済むまで、人の画面には出さない。済んだら `garenne task hold done <番号> --task {id}`(番号は `garenne task show {id}` で見る)。",
+                                wait.join("・")
+                            ),
+                        };
+                        format!("{}\n見立ては、もう上げてある。{next}", a.notice())
+                    }
                     false => format!("{}\n{}", a.notice(), left_how(&a.id)),
                 },
                 None => format!(

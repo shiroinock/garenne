@@ -146,7 +146,7 @@ fn reply_act(t: &crate::task::TaskRec, ask: &str, choice: &str, text: Option<Str
     let pr = ask.rsplit_once("/pr-").and_then(|(_, n)| n.parse().ok());
     Ok(match (choice, pr) {
         ("replace" | "cancel", Some(n)) => TaskAct::Answer { n, replace_with: text },
-        (crate::ask::DISCARD, _) => TaskAct::Discard { said: None },
+        (crate::ask::DISCARD, _) => TaskAct::Discard,
         ("keep", _) => TaskAct::Keep,
         ("retry", _) => TaskAct::FlowRetry,
         (crate::ask::ALLOW, _) => TaskAct::FlowAllow,
@@ -300,10 +300,10 @@ async fn task_act_as(
             who.said = crate::ask::check_note(said)?;
             act
         }
-        TaskAct::Discard { said } => {
-            who.said = crate::ask::check_note(said)?;
-            TaskAct::Discard { said: None }
-        }
+        // どの質問への答えかが分からないと、人が見ていない変更まで捨てうる
+        TaskAct::Discard => bail!(
+            "捨ててよいかは人が決める。聞いていることを `garenne asks` で見て、その ID に `garenne answer <ID> discard --human \"<人に言われたこと>\"` で答える"
+        ),
         act => act,
     };
     let id2 = id.to_string();
@@ -335,7 +335,7 @@ async fn task_act_as(
     };
     // 捨ててよいの答えは、片付けと同じ PR の状態と origin の様子で印を作る(聞き直しと取り直しは、鍵の外で)
     let remotes = match &act {
-        TaskAct::Discard { .. } => {
+        TaskAct::Discard => {
             let t = refresh_prs(core, id).await?;
             sync_of(&t).await?.remotes
         }
@@ -379,7 +379,7 @@ async fn task_act_as(
             with_tasks(core, move |t| t.answer(&id2, n, title.as_deref(), who)).await
         }
         TaskAct::Done => with_tasks(core, move |t| t.done(&id2)).await,
-        TaskAct::Discard { .. } => {
+        TaskAct::Discard => {
             let t = open_task(core, id).await?;
             let left = leftovers_of(&t, remotes).await?;
             if left.is_empty() && t.stranded().is_empty() {
