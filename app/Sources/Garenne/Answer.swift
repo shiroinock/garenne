@@ -474,6 +474,8 @@ final class AnswerState: ObservableObject {
     /// 離しておいたシェルを、ペインに戻してそこへ移る(このモードは閉じる)
     func bringBack(_ s: SessionView) {
         close()
+        // 重ねて出しているサイドバーに隠れないように
+        SidebarState.shared.yield()
         model.show(s)
     }
 
@@ -770,10 +772,11 @@ private struct AnswerQuestion: View {
                     } description: {
                         if !state.later.isEmpty { Text(AnswerText.left(state.later.count)) }
                     }
-                    if narrow, !model.answered.isEmpty { ScrollView { trail }.scrollBounceBehavior(.basedOnSize) }
                 }
             }
             .frame(maxHeight: .infinity)
+            // 質問を出していないとき(出しているときは、質問の下に続ける)
+            if narrow, state.shown == nil, !model.answered.isEmpty { ScrollView { trail }.scrollBounceBehavior(.basedOnSize) }
             undo.frame(height: 56).padding(.horizontal, 16)
         }
         .onChange(of: field) { _, f in state.wrote(f.map { $0 == .text ? .text : .note }) }
@@ -907,6 +910,33 @@ private struct AnswerTerminal: View {
 }
 
 /// 質問のほうのキーを受けるところ。何も書いていないあいだは、ここが受ける
+/// 答えるモードで押した return か space の、押したままの続き。離すまで、どこにも渡さない:移った先のターミナルに届くと、承認の画面を、
+/// 読む前に通してしまう。シェルをペインに戻すときは、このモードが閉じたあとも続くので、画面の部品には持たせない
+@MainActor
+enum HeldKey {
+    private static var code: UInt16?
+    private static var watch: Any?
+
+    static func hold(_ c: UInt16) {
+        code = c
+        if watch == nil {
+            watch = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { e in MainActor.assumeIsolated { takes(e) } ? nil : e }
+        }
+    }
+
+    /// 押したままの続きか(離すか、ほかのキーを押したら、終わり)
+    static func takes(_ e: NSEvent) -> Bool {
+        guard code != nil else { return false }
+        if e.type == .keyDown, e.isARepeat { return e.keyCode == code }
+        if e.type == .keyDown || e.keyCode == code {
+            code = nil
+            watch.map(NSEvent.removeMonitor)
+            watch = nil
+        }
+        return false
+    }
+}
+
 struct AnswerKeys: NSViewRepresentable {
     let returns: Int
     func makeNSView(context: Context) -> KeyView { KeyView() }
@@ -939,7 +969,7 @@ struct AnswerKeys: NSViewRepresentable {
             guard AnswerState.shared.isOpen else { return }
             window.makeFirstResponder(self)
             // 質問の文を選んでいるあいだは、その文がキーを受けている。そのときも、選ぶキーは効くようにする
-            keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] e in
+            keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 MainActor.assumeIsolated { self?.takes(e) ?? false } ? nil : e
             }
             watch = window.observe(\.firstResponder) { [weak self] _, _ in
@@ -971,16 +1001,7 @@ struct AnswerKeys: NSViewRepresentable {
         }
 
         /// 窓に届く前に、ここで扱うキーか
-        func takes(_ e: NSEvent) -> Bool { holds(e) || (e.type == .keyDown && reading(e)) }
-
-        /// ここで受けた return か space(離すまで)
-        private var held: UInt16?
-        /// 押したままの return か space の続きか。ターミナルに移ったあとも渡さない(承認の画面を、読む前に通してしまう)
-        private func holds(_ e: NSEvent) -> Bool {
-            if e.type == .keyDown, e.isARepeat { return e.keyCode == held }
-            if e.type == .keyDown || e.keyCode == held { held = nil }
-            return false
-        }
+        func takes(_ e: NSEvent) -> Bool { HeldKey.takes(e) || (e.type == .keyDown && reading(e)) }
 
         /// 書き込めない文が受けているキーなら、こちらで扱う
         private func reading(_ e: NSEvent) -> Bool {
@@ -1001,7 +1022,7 @@ struct AnswerKeys: NSViewRepresentable {
             // 押し続けて、何段も進まないように
             if [36, 76, 49].contains(code) {
                 if event.isARepeat { return true }
-                held = code
+                HeldKey.hold(code)
             }
             // 狭い窓でターミナルだけが見えているあいだは、見えない質問を動かさない
             if state.narrow, state.talking {

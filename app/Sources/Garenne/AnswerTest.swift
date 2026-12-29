@@ -389,12 +389,35 @@ extension SelfTest {
             (model.sessions[i].pane, model.sessions[i].pty) = (true, pty)
             model.sessions[i].activity = AgentStatus(state: "blocked")
             let left = ws.detached.contains(key2)
+            SidebarState.shared.open(.board)
+            await rest(0.5)
             toggle()
             st.pick(before.id)
             await rest(0.8)
             shot("8-away")
-            key("\r", 36)
-            await rest(1)
+            // 一覧の出ない窓でも、答えた跡は見える(絵で見る)
+            size(700, 900)
+            await rest(0.6)
+            shot("8-away-narrow")
+            // サイドバーを重ねて出していても、戻したペインは隠れない。押し続けた return は、閉じたあとも、ペインに届かない
+            let covered = st.isOpen && SidebarState.shared.isOpen && SidebarState.shared.overlaid
+            func post(_ type: NSEvent.EventType, _ c: String, again: Bool = false) -> Bool {
+                guard let w = window(), let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                                characters: c, charactersIgnoringModifiers: c, isARepeat: again, keyCode: 36) else { return false }
+                let taken = HeldKey.takes(e)
+                if !taken { w.sendEvent(e) }
+                return taken
+            }
+            _ = post(.keyDown, "\r")
+            var swallowed = 0
+            for _ in 0..<8 {
+                await rest(0.1)
+                if post(.keyDown, "w", again: true) { swallowed += 1 }
+            }
+            _ = post(.keyUp, "\r")
+            check("bring-back-held \(swallowed) covered=\(covered)", swallowed == 8 && covered && !SidebarState.shared.isOpen && !post(.keyDown, "\r", again: true))
+            await rest(0.5)
+            size(1440, 900)
             let there = if case .shell(let k) = ws.focusedPane?.content { k == key2 } else { false }
             check("bring-back left=\(left)", left && !st.isOpen && there && !ws.detached.contains(key2) && model.error == nil)
             model.sessions[i] = before
