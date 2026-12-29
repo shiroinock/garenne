@@ -81,7 +81,7 @@ fn tickets_are_written_picked_given_and_finished() {
     git_in(&slot, &["commit", "--quiet", "-m", "work"]);
     std::fs::write(slot.join("新しい.txt"), "b\n").unwrap();
     let m = leads(&l);
-    assert_eq!((&m["max"], &m["running"], &m["ready"][0]["id"]), (&3.into(), &1.into(), &c.as_str().into()));
+    assert_eq!((&m["max"], &m["running"], &m["ready"][0]["id"]), (&8.into(), &1.into(), &c.as_str().into()));
     let v = &m["tasks"][0];
     assert_eq!((&v["running"], &v["free"], &v["tickets"][0]["id"]), (&true.into(), &false.into(), &a.as_str().into()));
     assert_eq!(
@@ -118,7 +118,7 @@ fn tickets_are_written_picked_given_and_finished() {
 
     // 上限を超えるなら、人の言葉が要る
     std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
-    std::fs::write(dir.join("config/garenne/tickets.toml"), "max_leads = 1\n").unwrap();
+    std::fs::write(dir.join("config/garenne/tickets.toml"), "max_leads = 1\n[room]\ngap_minutes = 0\n").unwrap();
     refused(l.cli_as(desk_, &["ticket", "start", &b, "--why", "急ぎ"]), "上限(1 人)");
     let task2 = run(&l, desk_, &["start", &b, "--why", "急ぎ", "--human", "増やしてよい"]);
     // 担当を変えてよいという言葉だけでは、上限を超えられない
@@ -142,6 +142,61 @@ fn tickets_are_written_picked_given_and_finished() {
     run(&l, imp_, &["cancel", &d]);
     assert!(!ok(&l.cli(&["ticket", "list"])).contains(&d));
     assert!(ok(&l.cli(&["ticket", "list", "--all"])).contains("Delta 2"));
+}
+
+/// 余裕が無ければ断り、わけと数字を残す。余裕ができたら、窓口を起こす
+#[test]
+fn a_new_lead_waits_until_the_mac_has_room() {
+    let l = Launcher::with_env(&[
+        ("GARENNE_ROOM_POLL_MS", "100"),
+        ("GARENNE_WAKE_GATHER_MS", "50"),
+        ("GARENNE_WAKE_GAP_MS", "0"),
+    ]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let first = ok(&l.cli_as(desk_, &["task", "new", "--cwd", repo, "Zeta"])).trim().to_string();
+    let t = task_json(&l, &first);
+    let slot = std::path::PathBuf::from(t["worktree"].as_str().unwrap());
+    std::fs::write(slot.join("room.rs"), "x\n").unwrap();
+
+    fake_mac(&dir, 30.0);
+    let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo, "--body", "room.rs を直す"])).trim().to_string();
+    until(&l, "起きない", || {
+        unread(&l, &desk).iter().any(|n| n["body"].as_str().unwrap().contains("始めない:5分の負荷"))
+    });
+    refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]), "5分の負荷が 30.0(10.0 までで始める)");
+    let m = leads(&l);
+    assert_eq!(m["room"]["lacks"][0]["kind"], "cpu", "{m}");
+    assert_eq!(m["overlaps"], serde_json::json!([{ "ticket": a, "task": first, "files": ["room.rs"] }]));
+    // リードと窓口が直に立てるときも、同じものを見る。人が言ったか、人が自分で頼んだものは通す
+    let lead = t["lead"].as_str().unwrap();
+    for who in [desk_, Some(lead)] {
+        refused(l.cli_as(who, &["task", "new", "--cwd", repo, "Eta"]), "5分の負荷");
+    }
+    ok(&l.cli_as(Some(lead), &["task", "new", "--cwd", repo, "Eta", "--human", "いいよ"]));
+    ok(&l.cli(&["task", "new", "--cwd", repo, "Theta"]));
+    // Mac の様子が分からなければ、始めない
+    std::fs::write(dir.join("mac.json"), "").unwrap();
+    refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]), "Mac の様子を取れない");
+    ok(&l.cli_as(desk_, &["inbox"]));
+
+    fake_mac(&dir, 1.0);
+    until(&l, "起きない", || {
+        unread(&l, &desk).iter().any(|n| n["body"].as_str().unwrap().contains("余裕ができた"))
+    });
+    ok(&l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]));
+
+    let text = std::fs::read_to_string(dir.join("data/starts.jsonl")).unwrap();
+    let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let of = |t: &str| lines.iter().filter(|l| l["t"] == t).collect::<Vec<_>>();
+    let human: Vec<bool> = of("started").iter().map(|l| l["human"] == true).collect();
+    assert_eq!((human, of("passed").len()), (vec![false, true, true, false], 4), "{text}");
+    assert!(of("looked").iter().any(|l| l["look"]["numbers"]["mac"]["load"] == 30.0), "{text}");
+    let out = ok(&l.cli(&["stats"]));
+    assert!(out.contains("始めた 4(0)") && out.contains("余裕が無かったわけ:CPU"), "{out}");
 }
 
 #[test]

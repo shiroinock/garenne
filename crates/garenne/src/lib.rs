@@ -25,6 +25,7 @@ pub mod question;
 pub mod queue;
 pub mod request;
 pub mod review;
+pub mod room;
 pub mod routine;
 pub mod runner;
 pub mod screen;

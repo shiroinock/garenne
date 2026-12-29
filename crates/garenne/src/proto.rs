@@ -252,6 +252,9 @@ pub enum Op {
         env: std::collections::BTreeMap<String, String>,
         cols: u16,
         rows: u16,
+        /// 余裕が無くても始めてよいと、人に言われたこと(セッションから頼むときに見る)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
     },
     /// タスクの一覧
     Tasks,

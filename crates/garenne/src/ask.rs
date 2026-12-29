@@ -45,6 +45,13 @@ pub struct Ask {
     pub stuck: bool,
 }
 
+impl Ask {
+    /// 人の番か(リードと窓口だけでは済まない)
+    pub fn for_human(&self) -> bool {
+        self.human || self.direct || self.desk || self.stuck
+    }
+}
+
 /// 選べること
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Choice {

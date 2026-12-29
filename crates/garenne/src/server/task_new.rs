@@ -2,11 +2,33 @@
 
 use super::*;
 
+/// 頼まれたタスクを立てる。セッションから頼むなら、始める余裕があるかを先に見る(人が自分で頼んだものは、そのまま立てる)
+pub(super) async fn task_new_asked(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
+    let Op::TaskNew { agent, said, .. } = &op else { unreachable!() };
+    let (agent, said) = (*agent, crate::ask::check_note(said.clone())?);
+    // チケットを渡すのと重なって、上限を越えないように
+    let _one = core.giving.lock().await;
+    let who = caller(core, &from).await?;
+    let human = who.human();
+    with_tasks(core, move |t| access::new_task(&who, t)).await?;
+    let look = if human {
+        look_room(core, agent).await.ok()
+    } else {
+        Some(check_room(core, agent, None, said.is_some(), false).await?)
+    };
+    let res = task_new(core, op, from).await?;
+    if let (Some(look), Some(t)) = (look, res.tasks.as_ref().and_then(|v| v.first())) {
+        let ev = crate::room::Event::Started { task: t.id.clone(), ticket: None, human: human || !look.open() };
+        keep_look(core, ev, look).await;
+    }
+    Ok(res)
+}
+
 /// タスクを立てる:worktree の枠を用意し、その中にリードを立てる
 pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
     use crate::session::Role;
     use crate::worktree::{self, Repo};
-    let Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows } = op else {
+    let Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows, said: _ } = op else {
         unreachable!()
     };
     let title = check_title(&title, "タスクの題")?;

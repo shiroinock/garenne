@@ -96,7 +96,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
             None => {
                 let (picked, looks) = match &config.spare {
                     None => (Ok(None), Vec::new()),
-                    Some(s) => pick_spare(core, s).await,
+                    Some(s) => pick_spare(core, &name, s).await,
                 };
                 match picked {
                     Err(why) => Event::Skipped { why, looks },
@@ -127,7 +127,7 @@ async fn look_at(core: &Arc<Core>, s: &Spare) -> Result<Vec<Look>> {
 }
 
 /// 枠の余りを見て、渡すエージェントを選ぶ(`giving` の鍵を持って呼ぶ)。始めないなら、そのわけ。分からないことがあれば始めない
-async fn pick_spare(core: &Arc<Core>, s: &Spare) -> (std::result::Result<Option<Look>, String>, Vec<Look>) {
+async fn pick_spare(core: &Arc<Core>, name: &str, s: &Spare) -> (std::result::Result<Option<Look>, String>, Vec<Look>) {
     let looks = match look_at(core, s).await {
         Ok(l) => l,
         Err(e) => return (Err(format!("枠の余りが分からない: {e:#}")), Vec::new()),
@@ -146,8 +146,14 @@ async fn pick_spare(core: &Arc<Core>, s: &Spare) -> (std::result::Result<Option<
         if todo > 0 {
             return Ok(Some(format!("未着手のチケットが {todo} 件待っている")));
         }
-        let (max, running) = (crate::ticket::max_leads()?, running_leads(core).await?);
-        anyhow::Ok((running >= max).then(|| format!("動いているリードが {running} 人いて、空きが無い(上限 {max} 人)")))
+        let Some(l) = looks.iter().find(|l| l.why.is_none()) else { return Ok(None) };
+        let room = look_to_start(core, l.agent).await?;
+        let why = (!room.open()).then(|| format!("新しいリードを始める余裕が無い({})", room.why()));
+        if why.is_some() {
+            let ev = crate::room::Event::Passed { ticket: None, routine: Some(name.into()) };
+            keep_look(core, ev, room).await;
+        }
+        anyhow::Ok(why)
     };
     let picked = match (busy.await, looks.iter().find(|l| l.why.is_none())) {
         (Err(e), _) => Err(format!("始めてよいかが分からない: {e:#}")),

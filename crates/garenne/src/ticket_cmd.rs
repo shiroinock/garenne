@@ -89,8 +89,8 @@ pub enum TicketCmd {
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
-    /// 新しいタスクを立てて渡す。タスクの ID を出す。動いているリードが上限(既定は 3 人。設定の tickets.toml の max_leads)に
-    /// 達していれば断る(人の言葉を --human に添えれば通す)
+    /// 新しいタスクを立てて渡す。タスクの ID を出す。この Mac と枠に余裕が無いか、作業中のリードが上限(既定は 8 人)に
+    /// 達していれば断る(人の言葉を --human に添えれば通す)。しきい値は設定の tickets.toml
     Start {
         id: String,
         /// 新しいリードにする理由(1行。チケットに残る)
@@ -346,7 +346,11 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
 }
 
 fn print_leads(l: &Leads, names: &Names) {
-    println!("動いているリード: {} 人(上限 {} 人)", l.running, l.max);
+    println!("動いているリード: {} 人(作業中のものの上限 {} 人)", l.running, l.max);
+    if let Some(r) = &l.room {
+        let can = if r.open() { "始めてよい".into() } else { format!("始めない:{}", visible_line(&r.why())) };
+        println!("新しいリード: {can}\n  {}", visible_line(&r.text()));
+    }
     for t in &l.tasks {
         let state = match (t.running, t.free) {
             (false, _) => "動いていない",
@@ -376,5 +380,9 @@ fn print_leads(l: &Leads, names: &Names) {
     println!("\nいま渡せるチケット: {} 件", l.ready.len());
     for t in &l.ready {
         print_line(t, &[], names);
+        for o in l.overlaps.iter().filter(|o| o.ticket == t.id) {
+            let files: Vec<_> = o.files.iter().map(|f| visible_line(f)).collect();
+            println!("  重なりそう: {}のリードが {} を変えている", names.task(&o.task), files.join("・"));
+        }
     }
 }
