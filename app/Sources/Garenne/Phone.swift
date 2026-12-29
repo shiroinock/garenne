@@ -141,7 +141,7 @@ struct PhoneWindow: View {
         }
         .formStyle(.grouped)
         .frame(width: 460)
-        .frame(minHeight: 640)
+        .frame(minHeight: 680)
         .task { await state.watch() }
         .confirmationDialog("「\(removing?.name ?? "")」の登録を取り消す?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { d in
             Button("取り消す", role: .destructive) { state.remove(d) }
