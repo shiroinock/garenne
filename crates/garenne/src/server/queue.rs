@@ -102,30 +102,41 @@ async fn asker_ended(core: &Arc<Core>, by: Option<String>) {
 
 /// 人が画面からする、列の操作
 pub(super) enum QueueAct {
-    First(u64),
-    Withdraw(u64),
-    Stop(u64),
+    First,
+    Withdraw,
+    Stop,
 }
 
-pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct) -> Result<()> {
+pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::Which) -> Result<()> {
+    let mut left = Vec::new();
     let (job, what) = match act {
-        QueueAct::First(id) => {
-            with_queue(core, move |q| q.first(id)).await??;
+        QueueAct::First => {
+            with_queue(core, move |q| q.first(w)).await??;
             core.touch();
             pump(core).await;
             return Ok(());
         }
-        QueueAct::Withdraw(id) => (with_queue(core, move |q| q.withdraw(id)).await??, "待っているあいだに取り下げた"),
-        QueueAct::Stop(id) => {
-            let job = with_queue(core, move |q| q.stoppable(id)).await??;
+        QueueAct::Withdraw => {
+            let job = with_queue(core, move |q| q.withdraw(w)).await??;
+            // 頼んだ側が受け取って終わるまで待つ。その前に本体が入れ替わると、次の本体に並び直して流れてしまう
+            // (この頼みが終わるまで、本体は入れ替わらない)
+            for _ in 0..30 {
+                if job.proc.is_none_or(|(pid, start)| proc_gone(pid, start)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            (job, "待っているあいだに取り下げた")
+        }
+        QueueAct::Stop => {
+            let job = with_queue(core, move |q| q.stop(w)).await??;
             let proc = job.proc;
             let stop = move || crate::runner::stop_left(proc, &[], None, false);
-            let left = tokio::task::spawn_blocking(stop).await?;
-            anyhow::ensure!(left.is_empty(), "止め切れないものがある(PID {})", left[0].0);
+            left = tokio::task::spawn_blocking(stop).await?;
             (job, "流している途中で止めた")
         }
     };
-    // 黙って消えると、頼んだエージェントが、落ちたと思って流し直す
+    // 黙って消えると、頼んだエージェントが、落ちたと思って流し直す。止め切れないものが残っても、伝える
     if let Some(by) = job.by {
         let cmd: String = crate::visible_line(&job.cmd).chars().take(200).collect();
         let body = format!("人が、重い処理の列の「{cmd}」を{what}。流し直してよいかは、人に確かめる。");
@@ -134,6 +145,9 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct) -> Result<()> {
         }
     }
     pump(core).await;
+    if let Some((pid, _)) = left.first() {
+        anyhow::bail!("止めたが、残っているものがある(PID {pid})");
+    }
     Ok(())
 }
 

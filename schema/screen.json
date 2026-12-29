@@ -2030,7 +2030,7 @@
           "type": "object"
         },
         {
-          "description": "列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` は `monitor` の `running`・`waiting` の `id`",
+          "description": "列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、\n`monitor` の `running`・`waiting` のもの(番号は本体を立て直すと振り直されるので、両方で見分ける)",
           "properties": {
             "job": {
               "format": "uint64",
@@ -2040,11 +2040,17 @@
             "op": {
               "const": "queue_first",
               "type": "string"
+            },
+            "queued_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "op",
-            "job"
+            "job",
+            "queued_ms"
           ],
           "type": "object"
         },
@@ -2059,11 +2065,17 @@
             "op": {
               "const": "queue_withdraw",
               "type": "string"
+            },
+            "queued_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "op",
-            "job"
+            "job",
+            "queued_ms"
           ],
           "type": "object"
         },
@@ -2078,11 +2090,17 @@
             "op": {
               "const": "queue_stop",
               "type": "string"
+            },
+            "queued_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
             }
           },
           "required": [
             "op",
-            "job"
+            "job",
+            "queued_ms"
           ],
           "type": "object"
         },

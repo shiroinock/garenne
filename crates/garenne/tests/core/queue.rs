@@ -215,8 +215,10 @@ fn a_person_can_reorder_take_back_and_stop_from_the_screen() {
     wait_queue(&l, &[cmd], &["echo one"]);
     let two = queue_run(&l, None, &["--", "echo", "two"]);
     let q = wait_queue(&l, &[cmd], &["echo one", "echo two"]);
-    let job = |k: &str, i: usize| q[k][i]["id"].as_u64().unwrap();
-    let mut act = |op: &str, job: u64| screen.ask(serde_json::json!({"op": op, "job": job}));
+    let job = |k: &str, i: usize| q[k][i].clone();
+    let mut act = |op: &str, j: serde_json::Value| {
+        screen.ask(serde_json::json!({"op": op, "job": j["id"], "queued_ms": j["queued_ms"]}))
+    };
     assert_eq!(act("queue_first", job("waiting", 1))["ok"], true);
     wait_queue(&l, &[cmd], &["echo two", "echo one"]);
     // 取り下げたものは、流れずに終わる

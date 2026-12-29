@@ -90,12 +90,13 @@ pub enum ScreenOp {
     Board,
     /// リソースモニターに見せるもの(Mac の重さと、重い処理の列)を返す(版 24 から)
     Monitor,
-    /// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` は `monitor` の `running`・`waiting` の `id`
-    QueueFirst { job: u64 },
+    /// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、
+    /// `monitor` の `running`・`waiting` のもの(番号は本体を立て直すと振り直されるので、両方で見分ける)
+    QueueFirst { job: u64, queued_ms: u64 },
     /// 列で待っているものを取り下げ、頼んだセッションに伝える
-    QueueWithdraw { job: u64 },
+    QueueWithdraw { job: u64, queued_ms: u64 },
     /// 列で動いているものを止め、頼んだセッションに伝える
-    QueueStop { job: u64 },
+    QueueStop { job: u64, queued_ms: u64 },
     /// 1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも
     Task { task: String },
     /// 仕事の記録にある成果物(証拠と出力)を、名前の付いた読むだけのファイルにして、場所を返す

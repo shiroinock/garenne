@@ -364,8 +364,8 @@ private struct MonitorQueue: View {
             }
             ForEach(Array(m.waiting.enumerated()), id: \.element.id) { n, i in
                 row(i) { Text("\(n + 1)").monospacedDigit().foregroundStyle(.secondary) } buttons: {
-                    if n > 0 { Button("先に流す") { state.act(i.id, .queueFirst(.init(job: i.id))) } }
-                    if i.step != true { Button("取り下げる") { state.act(i.id, .queueWithdraw(.init(job: i.id))) } }
+                    if n > 0 { Button("先に流す") { state.act(i.id, .queueFirst(.init(job: i.id, queuedMs: i.queuedMs))) } }
+                    if i.step != true { Button("取り下げる") { state.act(i.id, .queueWithdraw(.init(job: i.id, queuedMs: i.queuedMs))) } }
                 }
             }
             if let w = m.warning { Label(w, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
@@ -391,7 +391,7 @@ private struct MonitorQueue: View {
                 HStack {
                     Spacer()
                     Button("やめておく") { state.asking = nil }
-                    Button("止める", role: .destructive) { state.act(i.id, .queueStop(.init(job: i.id))) }
+                    Button("止める", role: .destructive) { state.act(i.id, .queueStop(.init(job: i.id, queuedMs: i.queuedMs))) }
                 }
             }
             .padding(6)
@@ -468,13 +468,13 @@ extension SelfTest {
         st.asking = 1
         await rest(0.6)
         shot("2b-sure")
-        st.act(3, .queueFirst(.init(job: 3)))
+        st.act(3, .queueFirst(.init(job: 3, queuedMs: 0)))
         await rest(0.3)
         check("sure-closed", st.asking == nil)
-        st.act(1, .queueStop(.init(job: 1)))
+        st.act(1, .queueStop(.init(job: 1, queuedMs: 0)))
         await rest(0.3)
         check("acts", asked == ["first 3", "stop 1"] && st.busy.isEmpty && st.refused == nil)
-        st.act(2, .queueWithdraw(.init(job: 2)))
+        st.act(2, .queueWithdraw(.init(job: 2, queuedMs: 0)))
         await rest(0.6)
         check("refused", st.refused?.contains("もう流し始めている") == true && st.busy.isEmpty)
         shot("2c-refused")

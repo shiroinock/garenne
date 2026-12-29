@@ -814,7 +814,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case board
     /// リソースモニターに見せるもの(Mac の重さと、重い処理の列)を返す(版 24 から)
     case monitor
-    /// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` は `monitor` の `running`・`waiting` の `id`
+    /// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、
+    /// `monitor` の `running`・`waiting` のもの(番号は本体を立て直すと振り直されるので、両方で見分ける)
     case queueFirst(ScreenRequestQueueFirst)
     /// 列で待っているものを取り下げ、頼んだセッションに伝える
     case queueWithdraw(ScreenRequestQueueWithdraw)
@@ -1037,19 +1038,38 @@ struct ScreenRequestAnswer: Codable, Equatable, Sendable {
     var text: String?
 }
 
-/// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` は `monitor` の `running`・`waiting` の `id`
+/// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、
+/// `monitor` の `running`・`waiting` のもの(番号は本体を立て直すと振り直されるので、両方で見分ける)
 struct ScreenRequestQueueFirst: Codable, Equatable, Sendable {
     var job: UInt64
+    var queuedMs: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case job
+        case queuedMs = "queued_ms"
+    }
 }
 
 /// 列で待っているものを取り下げ、頼んだセッションに伝える
 struct ScreenRequestQueueWithdraw: Codable, Equatable, Sendable {
     var job: UInt64
+    var queuedMs: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case job
+        case queuedMs = "queued_ms"
+    }
 }
 
 /// 列で動いているものを止め、頼んだセッションに伝える
 struct ScreenRequestQueueStop: Codable, Equatable, Sendable {
     var job: UInt64
+    var queuedMs: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case job
+        case queuedMs = "queued_ms"
+    }
 }
 
 /// 1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも
