@@ -168,9 +168,13 @@ private struct PairingCode: View {
                     .accessibilityElement().accessibilityLabel("登録のための QR コード")
             }
             Text(pairing.code.prefix(4) + " " + pairing.code.suffix(4)).font(.title.monospaced()).textSelection(.enabled)
+            // QR を読めないときは、アドレスと番号を手で打つ
+            if let at = URLComponents(string: pairing.url)?.queryItems?.first(where: { $0.name == "at" })?.value {
+                Text(at).font(.title3.monospaced()).textSelection(.enabled)
+            }
             Text("\(Text(Date(timeIntervalSince1970: Double(pairing.expiresMs) / 1000), style: .timer)) のあいだ、1回だけ使える")
                 .foregroundStyle(.secondary).monospacedDigit()
-            Text("スマホのアプリで読む。")
+            Text("スマホのアプリで読む。読めなければ、アドレスと番号を打つ。")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
