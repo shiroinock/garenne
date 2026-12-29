@@ -1633,7 +1633,8 @@ fn a_waiting_lead_takes_one_more_ticket() {
     refused(l.cli(&["ticket", "take", &first, "--why", "x"]), "リードだけ");
     let idea = ok(&l.cli_at(&slot, Some(&lead), &["ticket", "add", "候補", "--cwd", &repo], &[])).trim().to_string();
     refused(take(&idea), "未着手のチケットだけ");
-    // 余裕が無ければ、新しいリードと同じように断る
+    // リードは増えないので、上限には自分を数えない。ほかの余裕が無ければ、新しいリードと同じように断る
+    std::fs::write(l.core.dir.join("config/garenne/tickets.toml"), "max_leads = 1\n[room]\ngap_minutes = 0\n").unwrap();
     let mac = l.core.dir.join("mac.json");
     let roomy = std::fs::read_to_string(&mac).unwrap();
     std::fs::write(&mac, roomy.replace("\"load\":", "\"load\":99, \"was\":")).unwrap();
@@ -1683,6 +1684,23 @@ fn a_waiting_lead_takes_one_more_ticket() {
     }
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(told(), 1);
+    // 本体が立て直っても、知らせ直さない。新しい commit の CI は、動いているところを見ていなくても知らせる
+    let mut l = l;
+    l.crash();
+    l.restart_with(&[("GARENNE_WAITS_POLL_MS", "100")]);
+    let told = |l: &Launcher, what: &str| {
+        let got = ok(&l.cli(&["inbox", "--peek", "--json", "--session", &lead]));
+        let got: serde_json::Value = serde_json::from_str(&got).unwrap();
+        got.as_array().unwrap().iter().filter(|n| n["body"].as_str().unwrap().contains(what)).count()
+    };
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(told(&l, "の CI が通った"), 1);
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while told(&l, "の CI が落ちた") == 0 {
+        assert!(Instant::now() < until, "CI が落ちたと届かない\n{}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// PR を作っているあいだに、同じチケットの予定が足されても、題と本文を使った予定に結び付ける

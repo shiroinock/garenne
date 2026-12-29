@@ -399,7 +399,7 @@ async fn change(
                 bail!("チケット {id} は {} の余った枠で始めるもの", a.name());
             }
             // 新しいリードと同じ見方で、余裕を見る
-            let look = check_room(core, agent, Some(&id), said.is_some(), false).await?;
+            let look = check_room(core, agent, Some(&id), said.is_some(), false, Some(&me)).await?;
             let plan = super::task_new::Plan {
                 title: old.title.clone(),
                 body: Some(brief(&old, &why)),
@@ -432,7 +432,7 @@ async fn change(
         TicketAct::Start { id, why, said, base, name, agent, model, effort, env, cols, rows } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
             let old = givable(core, &who, &id, said.as_deref()).await?;
-            let look = check_room(core, agent, Some(&id), said.is_some(), old.state == State::Assigned).await?;
+            let look = check_room(core, agent, Some(&id), said.is_some(), old.state == State::Assigned, None).await?;
             let op = Op::TaskNew {
                 title: old.title.clone(),
                 body: Some(brief(&old, &why)),

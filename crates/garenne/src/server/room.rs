@@ -16,8 +16,13 @@ pub(super) fn room_poll_interval() -> Option<Duration> {
 
 /// いまの空き具合。`agent` は、始めるリードのエージェント
 pub(super) async fn look_room(core: &Arc<Core>, agent: Agent) -> Result<Look> {
+    look_room_for(core, agent, None).await
+}
+
+/// 同じく、リード `me` が自分でもう1つ始めるとき(リードは増えないので、自分は数えない)
+async fn look_room_for(core: &Arc<Core>, agent: Agent, me: Option<&str>) -> Result<Look> {
     let settings = Settings::load()?;
-    let (busy, idle, prs) = lead_counts(core).await?;
+    let (busy, idle, prs) = lead_counts(core, me).await?;
     let asks = asks(core).await?.0.iter().filter(|a| a.for_human()).count();
     // リードを立て損ねたものは数えない
     let last = with_tasks(core, |t| Ok(t.all().filter(|t| t.lead.is_some()).map(|t| t.created_ms).max())).await?;
@@ -46,17 +51,17 @@ pub(super) async fn look_room(core: &Arc<Core>, agent: Agent) -> Result<Look> {
 }
 
 /// 始める直前に見る。枠の数字が古ければ、聞き直す(Mac が起きた直後に、古い数字のせいで見送らないように)
-pub(super) async fn look_to_start(core: &Arc<Core>, agent: Agent) -> Result<Look> {
-    let look = look_room(core, agent).await?;
+pub(super) async fn look_to_start(core: &Arc<Core>, agent: Agent, me: Option<&str>) -> Result<Look> {
+    let look = look_room_for(core, agent, me).await?;
     if look.numbers.week.is_none() && usage_poll_interval().is_some() {
         ask_usage(core, agent).await;
-        return look_room(core, agent).await;
+        return look_room_for(core, agent, me).await;
     }
     Ok(look)
 }
 
-/// 作業中のリードと、待っているだけのリード、待っているだけのリードの開いた PR の数。タスクを2つ持つリードも、1人と数える
-async fn lead_counts(core: &Arc<Core>) -> Result<(u32, u32, usize)> {
+/// `but` を除いた、作業中のリードと、待っているだけのリード、待っているだけのリードの開いた PR の数。タスクを2つ持つリードも、1人と数える
+async fn lead_counts(core: &Arc<Core>, but: Option<&str>) -> Result<(u32, u32, usize)> {
     // リードごとの、作業しているか(リードのいないタスクは、別に PR だけを数える)
     let mut leads: std::collections::BTreeMap<String, (bool, usize)> = Default::default();
     let mut prs = 0;
@@ -66,6 +71,9 @@ async fn lead_counts(core: &Arc<Core>) -> Result<(u32, u32, usize)> {
             prs += open;
             continue;
         };
+        if but == Some(lead.as_str()) {
+            continue;
+        }
         let working = task_working(core, &t).await;
         let l = leads.entry(lead).or_default();
         l.0 |= working;
@@ -96,16 +104,17 @@ pub(super) fn told_room(core: &Core, agent: Agent, open: bool) {
 
 /// 始めてよいか。よくなければ、そのわけと、どうすればよいかを返して断る。`human` は、人が始めてよいと言ったか(空き具合が
 /// 分からなくても通し、そのときは見立てを返さない)。`assigned` は、もう担当がいるか(担当を変えてよいという言葉は、余裕が
-/// 無くても始めてよいという言葉ではない)。
+/// 無くても始めてよいという言葉ではない)。`me` は、自分でもう1つ始めるリード
 pub(super) async fn check_room(
     core: &Arc<Core>,
     agent: Agent,
     ticket: Option<&str>,
     human: bool,
     assigned: bool,
+    me: Option<&str>,
 ) -> Result<Option<Look>> {
     let human = human && !assigned;
-    let look = match look_to_start(core, agent).await {
+    let look = match look_to_start(core, agent, me).await {
         // 通しても、窓口に伝えたことの覚えは消さない(リードからの頼みかもしれず、始めた直後はまた余裕が無くなるので)
         Ok(l) if l.open() || human => return Ok(Some(l)),
         Ok(l) => l,
