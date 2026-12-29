@@ -80,6 +80,55 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
     }
 }
 
+const OVER: &str = "がマージされたか、閉じられた";
+
+impl End {
+    /// まだ終わっていなければ無し
+    fn of(seen: &crate::github::Seen) -> Option<End> {
+        // 必須の検査がまだ付いていないうちは、終わったとみなさない
+        let sure = seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE");
+        match crate::gate::ci_passed(seen) {
+            // マージできるかを調べている途中なら、決まってから知らせる
+            Some(true) if seen.merge_state == "UNKNOWN" => None,
+            Some(true) if sure && seen.merge_state == "BLOCKED" => Some(End::Blocked),
+            Some(true) if sure => Some(End::Passed),
+            _ => crate::gate::ci_failed(seen).map(End::Failed),
+        }
+    }
+
+    /// PR の題に続ける文
+    fn text(&self) -> &'static str {
+        match self {
+            End::Passed => "の CI が通った",
+            End::Blocked => {
+                "は、付いている CI が通ったが、GitHub がマージを止めている(承認か、まだ付いていない検査を待っている)"
+            }
+            End::Failed(_) => "の CI が落ちた",
+        }
+    }
+}
+
+/// リード `me` が持つ、`but` のほかのタスクの、開いている PR の今の様子(GitHub に聞く。無ければ無し)。タスクが1つと2つの境目では、
+/// `tell_ends` が、知らせるものか自分で待っているものかを取り違えうるので、そのときに渡す
+pub(super) async fn prs_now(core: &Arc<Core>, me: &str, but: &str) -> Option<String> {
+    let mut said = Vec::new();
+    for t in open_tasks(core).await.ok()?.iter().filter(|t| t.id != but && t.lead.as_deref() == Some(me)) {
+        for p in t.prs.iter().filter(|p| p.state == PrState::Open) {
+            let Some(url) = p.url.clone() else { continue };
+            let dir = PathBuf::from(&t.worktree);
+            let seen =
+                tokio::task::spawn_blocking(move || crate::github::see(&dir, &crate::github::origin(&dir)?, &url));
+            let now = match seen.await {
+                Ok(Ok(s)) if s.state != PrState::Open => OVER,
+                Ok(Ok(s)) => End::of(&s).map_or("の CI は、まだ終わっていない", |e| e.text()),
+                _ => "の様子は、GitHub に聞けなかった",
+            };
+            said.push(format!("タスク {}「{}」の PR {}「{}」{now}", t.id, t.title, p.n, p.title));
+        }
+    }
+    (!said.is_empty()).then(|| format!("いまの様子:{}", said.join("。")))
+}
+
 /// 覚え `m` のことを、もう知らせてあるか。落ちた CI は、同じ commit の同じ回なら、検査が足されていても同じ
 fn same_mark(m: &str, now: &str) -> bool {
     let ran = |s: &str| {
@@ -100,8 +149,6 @@ fn told_file(core: &Core) -> PathBuf {
 /// タスクを2つ持つリードに、CI が終わった・PR が閉じた(マージも)と知らせる(もう一方を進めていると、自分では気付きにくいので)。
 /// 1つだけ持つリードは、自分で待っているので、知らせたことにだけする
 async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
-    // タスクより先に見る(見たあとに始め終わっても、終わったものを黙って覚えないように)
-    let taking = core.taking.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let tasks = open_tasks(core).await?;
     let was = told.clone();
     told.retain(|u, _| tasks.iter().any(|t| t.prs.iter().any(|p| p.url.as_ref() == Some(u))));
@@ -119,23 +166,19 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
             }
             let (mark, end) = match (p.state, ends.get(url)) {
                 (PrState::Merged, _) => ("over".into(), "がマージされた"),
-                (PrState::Open, Some(None)) => ("over".into(), "がマージされたか、閉じられた"),
-                (PrState::Open, Some(Some((head, Some(End::Passed))))) => (format!("{head} ok"), "の CI が通った"),
-                (PrState::Open, Some(Some((head, Some(End::Blocked))))) => (
-                    format!("{head} blocked"),
-                    "は、付いている CI が通ったが、GitHub がマージを止めている(承認か、まだ付いていない検査を待っている)",
-                ),
-                (PrState::Open, Some(Some((head, Some(End::Failed(ran)))))) => {
-                    (format!("{head} ng {}", serde_json::to_string(ran)?), "の CI が落ちた")
+                (PrState::Open, Some(None)) => ("over".into(), OVER),
+                (PrState::Open, Some(Some((head, Some(e))))) => {
+                    let mark = match e {
+                        End::Passed => "ok".into(),
+                        End::Blocked => "blocked".into(),
+                        End::Failed(ran) => format!("ng {}", serde_json::to_string(ran)?),
+                    };
+                    (format!("{head} {mark}"), e.text())
                 }
                 _ => continue,
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
             let new = told.get(url).map_or(mark != "over", |m| !same_mark(m, &mark));
-            // もう1つを始めている途中に終わったものは、2つになってから知らせるので、まだ覚えない
-            if !two && t.lead.as_ref().is_some_and(|l| taking.contains(l)) {
-                continue;
-            }
             if new && two {
                 // 届けられなければ、次の回に知らせ直す
                 let Some(lead) = contact_lead(core, t).await else { continue };
@@ -338,16 +381,7 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
             (Some(true), "BLOCKED") => Pr::Blocked,
             _ => Pr::Checking,
         };
-        // 必須の検査がまだ付いていないうちは、終わったとみなさない
-        let sure = seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE");
-        let end = match passed {
-            // マージできるかを調べている途中なら、決まってから知らせる
-            Some(true) if seen.merge_state == "UNKNOWN" => None,
-            Some(true) if sure && seen.merge_state == "BLOCKED" => Some(End::Blocked),
-            Some(true) if sure => Some(End::Passed),
-            _ => crate::gate::ci_failed(&seen).map(End::Failed),
-        };
-        ends.insert(url.clone(), (seen.state == PrState::Open).then(|| (seen.head.clone(), end)));
+        ends.insert(url.clone(), (seen.state == PrState::Open).then(|| (seen.head.clone(), End::of(&seen))));
         // 調べ直しているだけなら、同じ commit の、GitHub が決めた前の様子がまだ当てはまる
         let before = lock().get(&url).filter(|(_, head, _)| *head == seen.head).map(|(.., was)| *was);
         let checking = matches!(state, Pr::Checking | Pr::Ci) && passed == Some(true) && seen.merge_state == "UNKNOWN";

@@ -239,7 +239,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
         }
         TicketCmd::Take { id, why, human, base, name } => {
             let res = ask(sock, TicketAct::Take { id, why, said: human, base, name }).await?;
-            let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+            let t = res.tasks.as_ref().and_then(|v| v.first()).context("本体がタスクを返さなかった")?;
             eprintln!(
                 "garenne: 「{}」を、もう1つのタスクとして始めた。worktree は {}(ブランチ {})。どちらのタスクのことかは、\
                  コマンドを打ったフォルダで決まる。シェルは次のコマンドで元のフォルダに戻ることがあるので、このタスクのコマンドには、\
@@ -250,6 +250,9 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             );
             if let Some(b) = &t.body {
                 eprintln!("{}\n", visible(b));
+            }
+            if let Some(h) = &res.hint {
+                eprintln!("{}", visible(h));
             }
             println!("{}", t.id);
         }

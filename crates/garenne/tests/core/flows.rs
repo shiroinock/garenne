@@ -1717,6 +1717,16 @@ fn a_waiting_lead_takes_one_more_ticket() {
     let again = ci("COMPLETED", "FAILURE").replace("\"status\"", "\"startedAt\":\"2026-01-02T00:00:00Z\",\"status\"");
     std::fs::write(dir.join("ci"), again).unwrap();
     failed(&l, 2);
+    // 片方を片付けると、残りの PR の今の様子が届く(これからは1つなので、CI の終わりは知らせない)
+    let run = |cwd: &std::path::Path, args: &[&str]| l.cli_at(cwd, Some(&lead), args, &[]);
+    ok(&run(&other, &["task", "pr", "drop", "1"]));
+    ok(&run(&other, &["task", "clean"]));
+    assert_eq!(told(&l, "いまの様子:"), 1);
+    // もう1度始めると、元のタスクの PR の今の様子が、答えに付く
+    let o = run(&slot, &["ticket", "take", &second, "--why", "x"]);
+    ok(&o);
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("いまの様子:") && e.contains("の CI が落ちた"), "{o:?}");
 }
 
 /// PR を作っているあいだに、同じチケットの予定が足されても、題と本文を使った予定に結び付ける

@@ -199,16 +199,6 @@ pub(super) async fn ticket_op(
         (TicketAct::DoneByPr { id, .. }, Some(pr)) => TicketAct::DoneByPr { id, pr },
         (act, _) => act,
     };
-    let taking = from.clone().filter(|_| matches!(act, TicketAct::Take { .. }));
-    let set = || core.taking.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(me) = &taking {
-        set().insert(me.clone());
-    }
-    let _end = Defer(|| {
-        if let Some(me) = &taking {
-            set().remove(me);
-        }
-    });
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
     let _one = core.giving.lock().await;
     // 役は、待ったあとに見る(待つあいだに、窓口から外れたかもしれないので)
@@ -231,15 +221,6 @@ pub(super) async fn ticket_op(
         core.wake.note(&before, &ready_ids(core).await?, cause, now, done && !who.human());
     }
     Ok(res)
-}
-
-/// 抜けるとき(断ったときも)に呼ぶ
-struct Defer<F: Fn()>(F);
-
-impl<F: Fn()> Drop for Defer<F> {
-    fn drop(&mut self) {
-        (self.0)()
-    }
 }
 
 async fn change(
@@ -479,11 +460,13 @@ async fn change(
                 keep_look(core, ev, look).await;
             }
             let mut m = moved(State::Assigned, &from, Some(why), said);
-            m.assignee = Some(Assignee { task: rec.id.clone(), lead: Some(me), added: false });
+            m.assignee = Some(Assignee { task: rec.id.clone(), lead: Some(me.clone()), added: false });
             let t = shift(core, &id, m)
                 .await
                 .with_context(|| format!("タスク {} は始めたが、チケット {id} の担当を記録できない", rec.id))?;
-            Ok(Response { tasks: Some(vec![rec]), ..one(t) })
+            // 1つだけ持つあいだに終わったものは知らせていないので、元のタスクの PR の今の様子を添える
+            let hint = super::waits::prs_now(core, &me, &rec.id).await;
+            Ok(Response { tasks: Some(vec![rec]), hint, ..one(t) })
         }
         TicketAct::Start { id, why, said, base, name, agent, model, effort, env, cols, rows } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);

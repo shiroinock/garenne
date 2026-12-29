@@ -109,8 +109,6 @@ struct Core {
     tickets: Mutex<crate::ticket::Tickets>,
     /// チケットを変える頼みを1つずつにする鍵(同じチケットを2人に渡さず、リードの上限も越えないように)
     giving: tokio::sync::Mutex<()>,
-    /// もう1つのタスクを始めている途中か、その順番を待っているリード(そのあいだに終わった CI を、始めてから知らせるため)
-    taking: Mutex<std::collections::BTreeSet<String>>,
     /// routine のオンとオフ・書いた回の記録
     routines: Mutex<crate::routine::Routines>,
     usage: Mutex<crate::usage::Usage>,
@@ -274,7 +272,6 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         heavy_queue: Mutex::new(heavy_queue),
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
-        taking: Default::default(),
         routines: Mutex::new(routines),
         usage: Mutex::new(usage),
         subagents: Mutex::new(subagents),
