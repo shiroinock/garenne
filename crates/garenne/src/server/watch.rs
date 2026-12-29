@@ -199,7 +199,7 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
             continue;
         }
         let ask = crate::ask::pr_id(&id, p.n);
-        let Some(body) = t.asks().into_iter().find(|a| a.id == ask).map(|a| a.notice()) else { continue };
+        let Some(body) = t.asks().into_iter().find(|a| a.id == ask).map(|a| a.notice(false)) else { continue };
         if tell(core, &t, to, Kind::Question, body).await {
             told.insert(key, to.clone());
         }
@@ -344,9 +344,9 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
                                 wait.join("・")
                             ),
                         };
-                        format!("{}\n見立ては、もう上げてある。{next}", a.notice())
+                        format!("{}\n見立ては、もう上げてある。{next}", a.notice(true))
                     }
-                    false => format!("{}\n{}", a.notice(), left_how(&a.id)),
+                    false => format!("{}\n{}", a.notice(false), left_how(&a.id)),
                 },
                 None => format!(
                     "タスク {id}「{}」の PR がどれも片付けられる状態になったので、本体が片付けようとしたが、できなかった:\n{msg}",
