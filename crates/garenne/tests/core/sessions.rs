@@ -32,7 +32,12 @@ fn core_starts_lists_and_stops_sessions() {
         "{out:?}"
     );
     assert_eq!(std::fs::canonicalize(g).unwrap(), std::fs::canonicalize(env!("CARGO_BIN_EXE_garenne")).unwrap());
-    assert_eq!(std::fs::read_dir(Path::new(g).parent().unwrap()).unwrap().count(), 1, "garenne のほかに置かない");
+    // 置くのは garenne と、窓を出させない包み(macOS だけ)だけ
+    let mut placed: Vec<_> =
+        std::fs::read_dir(Path::new(g).parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    placed.sort();
+    let want: &[&str] = if cfg!(target_os = "macos") { &["garenne", "open", "osascript"] } else { &["garenne"] };
+    assert_eq!(placed, want);
     // 作業フォルダは呼んだ人のフォルダ
     let here = l.core.dir.canonicalize().unwrap();
     assert!(out.contains(&format!("ENV PWD={}", here.display())), "{out:?}");

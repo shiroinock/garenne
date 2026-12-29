@@ -537,7 +537,7 @@ pub fn agent_args(
     Ok(v)
 }
 
-/// `garenne` だけを置いたフォルダ(`<データの置き場>/bin/<garenne の場所ごとの印>`)を用意して返す。子の PATH の先頭に
+/// `garenne` と、窓を出させない包み([`crate::windows`])だけを置いたフォルダ(`<データの置き場>/bin/<garenne の場所ごとの印>`)を用意して返す。子の PATH の先頭に
 /// 置く(本体のあるフォルダを置くと、Nix のプロファイルのような共用のフォルダで、ほかのコマンドまで先に来るので)。
 /// 中の `garenne` は `exe`(セッションを立てる本体やラッパーのもの。セッションが打つ garenne を、本体と同じ口の版に
 /// するため)。`exe` ごとに分ける(古い版のラッパーが書き換えて、新しい本体が立てたセッションの garenne を古い版に
@@ -568,6 +568,7 @@ pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
     if !keep(&shared) {
         relink(&shared, &target)?;
     }
+    crate::windows::write_gates(&dir)?;
     Ok(dir)
 }
 

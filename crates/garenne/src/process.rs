@@ -102,15 +102,17 @@ pub(crate) fn group_alive(pgid: u32) -> bool {
 
 /// 動いているプロセス(回収を待つだけのものは除く)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Running {
-    pid: u32,
-    parent: u32,
-    start: u64,
+pub(crate) struct Running {
+    pub pid: u32,
+    pub parent: u32,
+    pub start: u64,
+    /// 端末につながっているか(人のシェルのペインの中も、エージェントのセッションの中もそうなる)
+    pub tty: bool,
 }
 
 /// 今動いている、自分のユーザーのプロセス(500 個で 0.4 ミリ秒ほど)
 #[cfg(target_os = "macos")]
-fn running() -> Vec<Running> {
+pub(crate) fn running() -> Vec<Running> {
     const PROC_UID_ONLY: u32 = 4;
     const SZOMB: u32 = 5;
     let uid = unsafe { libc::geteuid() };
@@ -134,13 +136,15 @@ fn running() -> Vec<Running> {
             pid: i.pbi_pid,
             parent: i.pbi_ppid,
             start: i.pbi_start_tvsec * 1_000_000 + i.pbi_start_tvusec,
+            // 無ければ NODEV(-1)
+            tty: i.e_tdev != u32::MAX,
         })
     };
     pids.into_iter().filter(|p| *p > 0).filter_map(info).collect()
 }
 
 #[cfg(not(target_os = "macos"))]
-fn running() -> Vec<Running> {
+pub(crate) fn running() -> Vec<Running> {
     let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
     let info = |e: std::fs::DirEntry| {
         let pid = e.file_name().to_str()?.parse().ok()?;
@@ -148,7 +152,8 @@ fn running() -> Vec<Running> {
         // 名前(括弧の中)のあとは、様子・親の PID …。立った時刻は、そこから数えて 20 番目
         let rest: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
         let dead = matches!(rest.first(), Some(&"Z") | Some(&"X") | None);
-        (!dead).then_some(Running { pid, parent: rest.get(1)?.parse().ok()?, start: rest.get(19)?.parse().ok()? })
+        let tty = rest.get(4).is_some_and(|t| *t != "0");
+        (!dead).then_some(Running { pid, parent: rest.get(1)?.parse().ok()?, start: rest.get(19)?.parse().ok()?, tty })
     };
     dir.filter_map(|e| info(e.ok()?)).collect()
 }
@@ -186,6 +191,11 @@ fn args_env(pid: u32) -> Option<ArgsEnv> {
         Some(all.split(|b| *b == 0).map(<[u8]>::to_vec).collect())
     };
     Some((read("cmdline")?, read("environ")?))
+}
+
+/// プロセスを立てたときの引数(頭のプログラムの名前も含む)。読めなければ None
+pub(crate) fn argv(pid: u32) -> Option<Vec<String>> {
+    Some(args_env(pid)?.0.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect())
 }
 
 /// プロセスを立てたときの環境に `var`(`名前=値`)があるか。引数に同じ文があるだけのものは、数えない
@@ -247,12 +257,12 @@ fn cwd(pid: u32) -> Option<std::path::PathBuf> {
 
 /// 立った時刻のそのままの値から、立ってからの長さを出す
 #[cfg(target_os = "macos")]
-fn age_ms(start: u64) -> u64 {
+pub(crate) fn age_ms(start: u64) -> u64 {
     crate::store::now_ms().saturating_sub(start / 1000)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn age_ms(start: u64) -> u64 {
+pub(crate) fn age_ms(start: u64) -> u64 {
     let up = std::fs::read_to_string("/proc/uptime").unwrap_or_default();
     let up: f64 = up.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let tick = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
@@ -405,7 +415,7 @@ mod tests {
 
     #[test]
     fn only_descendants_seen_with_the_same_start_are_counted() {
-        let p = |pid, parent, start| Running { pid, parent, start };
+        let p = |pid, parent, start| Running { pid, parent, start, tty: false };
         let mut f = Family::new(Some((10, 100)), None);
         f.add(&[p(10, 1, 100), p(12, 11, 102), p(11, 10, 101), p(20, 1, 50)]);
         assert_eq!(f.seen, [(10, 100), (11, 101), (12, 102)].into());

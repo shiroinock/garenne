@@ -327,7 +327,7 @@ pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-fn write_if_changed(p: &Path, body: &str, mode: u32) -> Result<()> {
+pub(crate) fn write_if_changed(p: &Path, body: &str, mode: u32) -> Result<()> {
     if std::fs::read_to_string(p).ok().as_deref() == Some(body)
         && std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o777 == mode)
     {
