@@ -221,6 +221,31 @@ pub(super) fn handed(t: &crate::task::TaskRec, ask: &str) -> bool {
     t.open_holds().next().is_none() && (limit || t.heard_on(ask).is_some())
 }
 
+fn acted_file(data: &Path) -> PathBuf {
+    data.join("acted.json")
+}
+
+/// 前の本体が見た、タスクのセッションが最後に作業していた時刻(読めなければ、見ていないとする)
+pub(super) fn load_acted(data: &Path) -> std::collections::HashMap<String, u64> {
+    std::fs::read(acted_file(data)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// 終わったタスクの分は落として書く(書けなくても、立て直したあとの数え始めが早まるだけ)
+async fn save_acted(core: &Arc<Core>, mut acted: std::collections::HashMap<String, u64>) {
+    let open = with_tasks(core, |t| Ok(t.all().filter(|t| !t.closed).map(|t| t.id.clone()).collect::<Vec<_>>())).await;
+    let Ok(open) = open else { return };
+    acted.retain(|id, _| open.contains(id));
+    let file = acted_file(&core.data_dir);
+    let write = move || {
+        let tmp = file.with_extension(format!("{}.tmp", crate::session::random_base36(6)?));
+        std::fs::write(&tmp, serde_json::to_vec(&acted)?)?;
+        Ok::<_, anyhow::Error>(std::fs::rename(&tmp, &file)?)
+    };
+    if let Ok(Err(e)) = tokio::task::spawn_blocking(write).await {
+        eprintln!("garenne: タスクが最後に動いた時刻を書けない: {e:#}");
+    }
+}
+
 /// セッションが、いま作業しているか。読んでいない知らせがあるだけのもの(読まずに止まっている)と、様子の分からないものは違う
 async fn session_acting(core: &Arc<Core>, id: &str) -> bool {
     if !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(id).is_empty() {
@@ -247,12 +272,18 @@ pub(super) async fn left_idle(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &
     }
     let seen = {
         let mut acted = core.acted.lock().unwrap_or_else(|e| e.into_inner());
+        let before = acted.get(&t.id).copied().unwrap_or(0);
         if acting {
             acted.insert(t.id.clone(), now);
         }
-        // 立ち上がる前のことは覚えていないので、立ち上がったときに動いていたとみなす
-        acted.get(&t.id).copied().unwrap_or(core.up_ms)
+        // 書くのは、1分に1度まで
+        let save = (acting && now >= before + 60_000).then(|| acted.clone());
+        (acted.get(&t.id).copied().unwrap_or(0), save)
     };
+    let (seen, save) = seen;
+    if let Some(acted) = save {
+        save_acted(core, acted).await;
+    }
     let since = since.max(held).max(seen);
     if now < since + idle_ms() {
         return None;
@@ -325,6 +356,14 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
                     let mut keep = handled.unwrap_or_default();
                     if keep && let Some(idle) = left_idle(core, &t, &ask.id).await {
                         keep = idle < 2 * idle_ms();
+                    }
+                    // 直したものがコミットされても、やり直しを決める窓口がいなければ、人に聞く
+                    if keep
+                        && why == crate::ask::LEAD
+                        && holder_of(core, crate::session::Role::Desk).await.is_err()
+                        && super::flows::new_head(core, &t).await.is_ok_and(|h| h.is_some())
+                    {
+                        keep = false;
                     }
                     keep.then_some(why)
                 }

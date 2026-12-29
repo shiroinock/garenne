@@ -505,10 +505,12 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
         for t in tasks.await.unwrap_or_default() {
             let Some(id) = t.flow.as_ref().map(|f| crate::ask::flow_id(&t.id, f.asked)) else { continue };
             let desk = holder_of(&core, crate::session::Role::Desk).await.ok();
+            let no_desk = desk.is_none();
             let to = desk.filter(|_| t.open_holds().next().is_none());
             // コミットしていない変更が残っていても、人からは引っ込むので、窓口には知らせる。片付いたら、やり直せると知らせ直す
             let head = new_head(&core, &t).await.unwrap_or_default();
             let clean = head.is_some() && fixed_head(&core, &t).await.is_ok_and(|h| h.is_some());
+            let seen = head.clone();
             let before: Option<(String, String, bool)> = told.get(&id).cloned().flatten();
             let known = |to: &String, head: &String| {
                 before.as_ref().is_some_and(|(t, h, c)| (t, h) == (to, head) && (*c || !clean))
@@ -528,6 +530,9 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
                     continue;
                 }
                 now.insert(id, Some((to, head, clean)));
+            } else if no_desk && let Some(head) = seen {
+                // 窓口がいなければ人に出すので、画面に流し直す
+                now.insert(id, Some((String::new(), head, clean)));
             } else {
                 now.insert(id, before);
             }

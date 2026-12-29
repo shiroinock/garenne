@@ -1677,6 +1677,37 @@ fn what_is_raised_after_a_fix_is_shown_to_the_human() {
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
 
+/// 直したものをコミットしても、やり直しを決める窓口がいなければ、人に聞く
+#[test]
+fn a_fix_without_a_desk_is_asked_to_the_human() {
+    let l = Launcher::with_env(&[FAST, &[("GARENNE_FIXED_POLL_MS", "200")]].concat());
+    let (ask, id, _, slot) = stop_at_limit(&l);
+    let mut screen = Screen::subscribed(&l.core.dir);
+    screen.asks_until("まだ出さない", |a| a.is_empty());
+    commit(&slot, "good.txt");
+    screen.asks_until("人への質問", |a| a.len() == 1);
+    ok(&l.cli(&["answer", &ask, "retry", "--human", "やり直して"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+}
+
+/// 本体を立て直しても、だれも動いていない時間は続きから数える(人に出ていたものが、引っ込まない)
+#[test]
+fn idle_time_goes_on_after_the_core_restarts() {
+    let env = &[FAST, &[("GARENNE_IDLE_ASK_MS", "1500"), ("GARENNE_TASK_POLL_MS", "300"), ("GARENNE_WORDS_MS", "0")]]
+        .concat();
+    let mut l = Launcher::with_env(env);
+    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    stop_at_limit(&l);
+    let until = Instant::now() + Duration::from_secs(60);
+    while shown(&l).is_empty() {
+        assert!(Instant::now() < until, "人に出ない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    l.crash();
+    l.restart_with(env);
+    assert_eq!(shown(&l).len(), 1);
+}
+
 /// リードに渡したまま、だれも動かなければ、先に窓口を起こし、それでも動かなければ人に出す
 #[test]
 fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
