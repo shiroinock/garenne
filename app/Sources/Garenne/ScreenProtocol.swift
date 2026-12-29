@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 20
+let screenRevision: UInt32 = 21
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -246,6 +246,9 @@ struct Notice: Codable, Equatable, Sendable {
     /// 送り手のセッションの ID。人なら "human"
     var from: String
     var kind: Kind
+    /// 窓口がこれを読むために起きるはずのもの。残っていれば、窓口は受け取れていない(済んでいない知らせを見せるときに、本体が
+    /// 付ける。記録には書かない。版 21 から)
+    var rouses: Bool?
     /// 宛て先ごとの通し番号(0 から)
     var seq: UInt64
 
@@ -255,6 +258,7 @@ struct Notice: Codable, Equatable, Sendable {
         case echo
         case from
         case kind
+        case rouses
         case seq
     }
 }
@@ -381,6 +385,9 @@ struct RecentNotice: Codable, Equatable, Sendable {
     var read: Bool
     /// 送り手の役(終わって外れたなら、外れた役)
     var role: Role?
+    /// 窓口がこれを読むために起きるはずのもの。残っていれば、窓口は受け取れていない(済んでいない知らせを見せるときに、本体が
+    /// 付ける。記録には書かない。版 21 から)
+    var rouses: Bool?
     /// 宛て先ごとの通し番号(0 から)
     var seq: UInt64
     /// 送り手のタスクと、その題(終わったタスクも)
@@ -396,6 +403,7 @@ struct RecentNotice: Codable, Equatable, Sendable {
         case kind
         case read
         case role
+        case rouses
         case seq
         case task
         case title

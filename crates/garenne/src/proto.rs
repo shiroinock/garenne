@@ -520,6 +520,10 @@ pub struct Notice {
     /// 小さく出すことと件数から外す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub echo: bool,
+    /// 窓口がこれを読むために起きるはずのもの。残っていれば、窓口は受け取れていない(済んでいない知らせを見せるときに、本体が
+    /// 付ける。記録には書かない。版 21 から)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rouses: bool,
     /// 本文を途中で切った(`garenne inbox --peek --max-bytes` の出力だけ)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]
