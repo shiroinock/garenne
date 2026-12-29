@@ -115,6 +115,8 @@ struct Core {
     routines: Mutex<crate::routine::Routines>,
     /// 人が決めた、任せる範囲の表
     scope: Mutex<crate::scope::Scope>,
+    /// 表が変わったことを知らせるのを1つずつにする鍵(同じことを2度知らせないように)
+    telling_scope: tokio::sync::Mutex<()>,
     usage: Mutex<crate::usage::Usage>,
     subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
@@ -279,6 +281,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         giving: tokio::sync::Mutex::new(()),
         routines: Mutex::new(routines),
         scope: Mutex::new(scope),
+        telling_scope: Default::default(),
         usage: Mutex::new(usage),
         subagents: Mutex::new(subagents),
         wake: Default::default(),
@@ -321,6 +324,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     tokio::spawn(tell_swept(core.clone()));
     tokio::spawn(tell_scope_reset(core.clone()));
+    tokio::spawn(tell_changes(core.clone()));
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));

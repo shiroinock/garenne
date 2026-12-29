@@ -1,7 +1,7 @@
 //! 任せる範囲の表への頼み:見せる・人が決めた表にする・変わったことを、窓口とリードに知らせる。
 
 use super::*;
-use crate::scope::{self, Change, Kind, Level, Scope, ScopeAct, ScopeView};
+use crate::scope::{self, Kind, Level, Scope, ScopeAct, ScopeView};
 
 async fn with_scope<T: Send + 'static>(
     core: &Arc<Core>,
@@ -17,8 +17,8 @@ pub(super) async fn scope_op(core: &Arc<Core>, act: ScopeAct, from: Option<Strin
         ScopeAct::Show => with_scope(core, |s| Ok(s.view(scope::wanted()))).await.map(answer),
         ScopeAct::Accept { mark } => {
             access::scope_by_human(&caller(core, &from).await?)?;
-            let changes = with_scope(core, move |s| s.accept(scope::wanted()?, &mark)).await?;
-            tell_changes(core, &changes).await;
+            with_scope(core, move |s| s.accept(scope::wanted()?, &mark)).await?;
+            tokio::spawn(tell_changes(core.clone()));
             with_scope(core, |s| Ok(s.view(scope::wanted()))).await.map(answer)
         }
     }
@@ -54,24 +54,53 @@ pub(super) async fn scope_of(core: &Arc<Core>, kind: Kind, repo: &str) -> Result
     .await
 }
 
-/// 変わったことを、窓口と、動いているリードに知らせる(立てたときに渡した表は、古くなるので)
-async fn tell_changes(core: &Arc<Core>, changes: &[Change]) {
-    let lines: Vec<String> = changes.iter().map(|c| format!("- {}", c.line())).collect();
-    let body = format!(
-        "人が、任せる範囲の表を変えた。いまの表は `garenne scope` で見る。変わったところ:\n{}",
-        lines.join("\n")
-    );
-    let mut to: Vec<String> = holder_of(core, crate::session::Role::Desk).await.into_iter().collect();
-    for t in open_tasks(core).await.unwrap_or_default() {
-        to.extend(contact_lead(core, &t).await);
-    }
-    to.sort();
-    to.dedup();
-    for id in to {
-        if let Err(e) =
-            core_notify_as(core, crate::TASK_SENDER, id.clone(), crate::proto::Kind::Info, body.clone(), None).await
-        {
-            eprintln!("garenne: 任せる範囲が変わったことを {id} に知らせられない: {e:#}");
+/// 変わったことを、窓口と、動いているリードに知らせる(立てたときに渡した表は、古くなるので)。届けられなければ、届くまで試す。
+/// 途中で本体が落ちたら、立ち上がったときに知らせ直す
+pub(super) async fn tell_changes(core: Arc<Core>) {
+    let _one = core.telling_scope.lock().await;
+    let mut done = std::collections::BTreeSet::new();
+    let mut last = Vec::new();
+    loop {
+        let Ok(changes) = with_scope(&core, |s| Ok(s.untold().to_vec())).await else { return };
+        if changes.is_empty() {
+            return;
+        }
+        if changes != last {
+            done.clear();
+            last = changes.clone();
+        }
+        let lines: Vec<String> = changes.iter().map(|c| format!("- {}", c.line())).collect();
+        let body = format!(
+            "人が、任せる範囲の表を変えた。いまの表は `garenne scope` で見る。変わったところ:\n{}",
+            lines.join("\n")
+        );
+        let mut to: Vec<String> = holder_of(&core, crate::session::Role::Desk).await.into_iter().collect();
+        let tasks = open_tasks(&core).await;
+        let mut failed = tasks.is_err();
+        for t in tasks.unwrap_or_default() {
+            to.extend(contact_lead(&core, &t).await);
+        }
+        for id in to {
+            if done.contains(&id) {
+                continue;
+            }
+            let kind = crate::proto::Kind::Info;
+            match core_notify_as(&core, crate::TASK_SENDER, id.clone(), kind, body.clone(), None).await {
+                Ok(_) => {
+                    done.insert(id);
+                }
+                Err(e) => {
+                    failed = true;
+                    eprintln!("garenne: 任せる範囲が変わったことを {id} に知らせられない: {e:#}");
+                }
+            }
+        }
+        if !failed && let Err(e) = with_scope(&core, move |s| s.told(&changes)).await {
+            failed = true;
+            eprintln!("garenne: 任せる範囲が変わったことを知らせたのを書けない: {e:#}");
+        }
+        if failed {
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
 }

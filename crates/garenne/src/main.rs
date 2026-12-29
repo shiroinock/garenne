@@ -1892,6 +1892,9 @@ async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
             let op = Op::Decide { task: task_id(sock, task).await?, title, body, scope };
             let (res, _) = client::request(sock, op).await?;
             let d = res.decisions.and_then(|v| v.into_iter().next()).context("本体が決定を返さなかった")?;
+            if scope.is_some() && d.decision.scope.is_none() {
+                eprintln!("garenne: 本体が前の版なので、任せる範囲の表のどれに当たるかは記録していない");
+            }
             println!("{}", d.decision.id);
             Ok(())
         }

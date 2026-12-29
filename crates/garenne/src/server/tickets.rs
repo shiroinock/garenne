@@ -173,9 +173,7 @@ pub(super) async fn ticket_op(
             let human = who.human();
             let repo = t.repo.clone();
             with_tasks(core, move |ts| access::finish_by_pr(&who, &t, ts)).await?;
-            if !human && scope_of(core, Kind::DoneByPr, &repo).await? == Level::Ask {
-                bail!("任せる範囲の表で、PR を根拠に済みにするのは、必ず人に聞くことにしてある。人に頼む");
-            }
+            by_human_if_asked(core, human, &repo).await?;
             Some(merged_pr(core, id, pr.clone()).await?)
         }
         _ => None,
@@ -309,6 +307,10 @@ async fn change(
                 None => None,
             };
             access::finish_ticket(&who, &old, task.as_ref())?;
+            // PR を添えずに頼んでも、同じ決まりにする
+            if old.state == State::Todo {
+                by_human_if_asked(core, who.human(), &old.repo).await?;
+            }
             if old.state.closed() {
                 bail!("チケット {id} は、もう{}", old.state.label());
             }
@@ -316,8 +318,10 @@ async fn change(
         }
         TicketAct::DoneByPr { id, pr } => {
             let old = get(core, &id).await?;
-            let t = old.clone();
+            let (t, human) = (old.clone(), who.human());
             with_tasks(core, move |ts| access::finish_by_pr(&who, &t, ts)).await?;
+            // GitHub に聞いているあいだに、人が表を変えたかもしれない
+            by_human_if_asked(core, human, &old.repo).await?;
             // 窓口が替わると、前の窓口が誰だったかは名簿から分からなくなるので、そのときの呼び名を書いておく
             let by = Names::load(core).await?.who(from.as_deref());
             let why = Some(format!("マージ済みの PR で片付いていたと、{by}が付けた:{pr}"));
@@ -434,6 +438,14 @@ async fn change(
             Ok(Response { tickets: Some(vec![t]), ..res })
         }
     }
+}
+
+/// まだ始めていないものを済みにするのを、任せる範囲の表で、必ず人に聞くことにしてあれば断る
+async fn by_human_if_asked(core: &Arc<Core>, human: bool, repo: &str) -> Result<()> {
+    if !human && scope_of(core, Kind::DoneByPr, repo).await? == Level::Ask {
+        bail!("任せる範囲の表で、まだ始めていないものを済みにするのは、必ず人に聞くことにしてある。人に頼む");
+    }
+    Ok(())
 }
 
 /// 頼んだ人が見ていた様子から変わっていれば断る(候補のつもりで、もう渡したものの担当を外さないように)

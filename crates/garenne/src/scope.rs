@@ -115,13 +115,17 @@ pub const RULES: [Rule; 24] = [
         Tell,
         "ユーザーのリポジトリの PR をマージする(窓口だけ。CI が全部通り、重い指摘が 0 件で、残りの小さい指摘を issue に書いたとき)",
     )),
-    kept(rule(Kind::DoneByPr, Tell, "もう片付いていた仕事を、マージ済みの PR を根拠に済みにする")),
+    kept(rule(
+        Kind::DoneByPr,
+        Tell,
+        "まだ始めていない仕事を、もう片付いていたとして済みにする(窓口のほかは、マージ済みの PR を根拠にするときだけ)",
+    )),
     rule(
         Kind::MergeOther,
         Ask,
         "上に当てはまらないマージ(CI が通らない・付いていない、指摘が残っている、CI の設定か docs/SECURITY.md を変える、依存の大きい版上げ)",
     ),
-    fixed(rule(Kind::Tickets, Ask, "新しい仕事に着手する・やめる・担当を変える")),
+    fixed(rule(Kind::Tickets, Ask, "新しい仕事に着手する・やめる・担当を変える(自分で書いた候補の取りやめを除く)")),
     rule(Kind::Request, Ask, "頼まれたことを減らす・あとの PR に回す・目的や見た目を変える"),
     fixed(rule(Kind::SkipCheck, Ask, "確かめずに進める、決めた回数まで落ちたものを、直さずに続ける・やめる")),
     heavy(fixed(rule(Kind::Delete, Ask, "まだマージしていない変更や、自分が作っていないファイル・データを消す"))),
@@ -170,7 +174,9 @@ impl Table {
         let t: Table = toml::from_str(text)?;
         let mut out = Table { all: t.all, repo: BTreeMap::new() };
         for (name, levels) in t.repo {
-            if name.split('/').count() != 2 || name.split('/').any(str::is_empty) {
+            // 端末にそのまま出すので、GitHub の名前に使える文字だけにする
+            let usable = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+            if name.split('/').count() != 2 || name.split('/').any(str::is_empty) || !name.chars().all(usable) {
                 bail!("リポジトリは owner/repo で書く: {name:?}");
             }
             if out.repo.insert(name.to_lowercase(), levels).is_some() {
@@ -344,6 +350,8 @@ struct Line {
 enum Event {
     /// 人が、この表にすると決めた
     Accepted { table: Table },
+    /// 決めた表で変わったところを、窓口とリードに知らせ終えた
+    Told,
 }
 
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
@@ -356,16 +364,26 @@ pub struct Scope {
     path: PathBuf,
     table: Table,
     reset: bool,
+    /// まだ知らせ終えていない、変わったところ
+    untold: Vec<Change>,
 }
 
 impl Scope {
     /// 読めない行があれば、人が最後に決めた表が分からないので、慎重にする(任せる範囲を、分からないまま広げない)
     pub fn load(data_dir: &Path) -> Result<Self> {
-        let mut s = Scope { path: data_dir.join("scope.jsonl"), table: Table::default(), reset: false };
+        let mut s =
+            Scope { path: data_dir.join("scope.jsonl"), table: Table::default(), reset: false, untold: Vec::new() };
         let Some(buf) = read_repaired(&s.path)? else { return Ok(s) };
         for (i, raw) in buf.split(|&c| c == b'\n').enumerate().filter(|(_, l)| !l.is_empty()) {
             (s.table, s.reset) = match serde_json::from_slice::<Line>(raw) {
-                Ok(Line { v: LINE_VERSION, ev: Event::Accepted { table }, .. }) => (table, false),
+                Ok(Line { v: LINE_VERSION, ev: Event::Accepted { table }, .. }) => {
+                    s.untold.extend(s.table.changes(&table));
+                    (table, false)
+                }
+                Ok(Line { v: LINE_VERSION, ev: Event::Told, .. }) => {
+                    s.untold.clear();
+                    continue;
+                }
                 _ => {
                     eprintln!("garenne: {} の {} 行目が読めないので、任せる範囲を慎重にする", s.path.display(), i + 1);
                     (s.table.guarded(), true)
@@ -394,20 +412,36 @@ impl Scope {
         ScopeView { table: self.table.clone(), pending, error, reset: self.reset }
     }
 
-    /// 人が、`wanted` にすると決めた。変わったところを返す
-    pub fn accept(&mut self, wanted: Table, mark: &str) -> Result<Vec<Change>> {
+    /// 人が、`wanted` にすると決めた
+    pub fn accept(&mut self, wanted: Table, mark: &str) -> Result<()> {
         if wanted == self.table && !self.reset {
             bail!("設定に書いてある表は、いまの表と同じ");
         }
         if wanted.mark() != mark {
             bail!("設定の中身が、見せたものから変わった。`garenne scope` で違いを見直してから決める");
         }
-        let changes = self.table.changes(&wanted);
-        let line =
-            Line { v: LINE_VERSION, at_ms: crate::store::now_ms(), ev: Event::Accepted { table: wanted.clone() } };
-        append_json(&self.path, &line)?;
+        self.write(Event::Accepted { table: wanted.clone() })?;
+        self.untold.extend(self.table.changes(&wanted));
         (self.table, self.reset) = (wanted, false);
-        Ok(changes)
+        Ok(())
+    }
+
+    fn write(&self, ev: Event) -> Result<()> {
+        append_json(&self.path, &Line { v: LINE_VERSION, at_ms: crate::store::now_ms(), ev })
+    }
+
+    /// まだ知らせ終えていない、変わったところ
+    pub fn untold(&self) -> &[Change] {
+        &self.untold
+    }
+
+    /// `told` を知らせ終えた(知らせているあいだに、また変わっていれば、続けて知らせる)
+    pub fn told(&mut self, told: &[Change]) -> Result<()> {
+        if self.untold == told {
+            self.write(Event::Told)?;
+            self.untold.clear();
+        }
+        Ok(())
     }
 }
 
@@ -451,6 +485,7 @@ mod tests {
             ("[all]\ntickets = \"go\"\n", "変えられない"),
             ("[repo.\"a/b\"]\nhuman_only = \"tell\"\n", "変えられない"),
             ("[repo.\"proj\"]\nmerge = \"ask\"\n", "owner/repo"),
+            ("[repo.\"me/x\\u001b[2J\"]\nmerge = \"ask\"\n", "owner/repo"),
             ("[repo.\"a/b\"]\n[repo.\"A/b\"]\n", "2回"),
             ("[all]\nmarge = \"ask\"\n", "marge"),
             ("[al]\nmerge = \"ask\"\n", "al"),
@@ -496,7 +531,13 @@ mod tests {
         assert_eq!(s.table().level(Kind::Publish, None), Level::Ask);
         assert!(s.accept(next.clone(), "00000000").is_err());
         s.accept(next.clone(), &p.mark).unwrap();
-        assert_eq!(Scope::load(&dir).unwrap().table(), &next);
+        // 知らせ終えるまで、読み直しても残る
+        let mut again = Scope::load(&dir).unwrap();
+        assert_eq!((again.table(), again.untold()), (&next, &p.changes[..]));
+        again.told(&p.changes).unwrap();
+        assert!(Scope::load(&dir).unwrap().untold().is_empty());
+        let mut s = Scope::load(&dir).unwrap();
+        assert_eq!(s.table(), &next);
         // 設定が読めなくても、決めた表のまま
         let v = s.view(Table::parse("x"));
         assert!(v.pending.is_none() && v.error.is_some() && v.table == next);
