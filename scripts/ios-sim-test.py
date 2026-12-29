@@ -108,6 +108,8 @@ class SimTest(unittest.TestCase):
         self.fail(what)
 
     def test_one_simulator_is_reused_and_stops_when_idle(self):
+        # 混んだ Mac でも、2回目を頼むまでに止まらない長さにする
+        self.env["GARENNE_IOS_SIM_IDLE"] = "8"
         self.assertEqual(self.go("with", "sh", "-c", f"{shlex.quote(sys.executable)} -I {shlex.quote(str(SIM))} id; exit 7")[:2], (7, "OURS-1\n"))
         self.assertEqual(self.go("with", "true")[0], 0)
         self.assertEqual(len(self.ours()), 1)
