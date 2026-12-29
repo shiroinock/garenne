@@ -15,6 +15,8 @@ enum KanbanText {
     static let less = "たたむ"
     static func unread(_ e: String) -> String { "読めない(\(e))" }
     static let reading = "読んでいる"
+    static let write = "TODO を書き足す", pick = "TODO にする", pickHelp = "窓口がリードに渡せるようになる"
+    static let first = "いちばん上へ", up = "上へ", down = "下へ", last = "いちばん下へ"
     static let openHere = "看板で開く", openHereHelp = "頼んだこと・PR・工程・決めたこと・報告を、時の順に見る"
 
     // 詳細
@@ -200,6 +202,8 @@ final class KanbanState: ObservableObject {
     @Published var entry: String?
     /// 畳んだ列の全部を出しているか
     @Published var unfolded = false
+    /// TODO を書き足す窓を出しているか(サイドバーの書く欄とは別。書きかけの中身は同じ)
+    @Published var writing = false { didSet { if writing { BoardState.shared.keepRepo() } } }
     /// 詳細の流れの並び(↑↓ で動く先。描くたびに決まる)
     var entries: [String] = []
     /// いま選ばれて見えているもの
@@ -228,7 +232,7 @@ final class KanbanState: ObservableObject {
 
     func close() {
         guard isOpen else { return }
-        isOpen = false
+        (isOpen, writing) = (false, false)
         TaskPageState.shared.watch(nil)
         ViewerLog.write("close", to: "kanban.jsonl", began: opened, [:])
         Workspace.shared.refocus()
@@ -250,6 +254,28 @@ final class KanbanState: ObservableObject {
         let id = (mine.first { $0.state == .assigned } ?? mine.first)?.id ?? b?.loose?.first { $0.id == task }?.id
         if isOpen, item == id { return close() }
         open(id)
+    }
+
+    /// `id` の札を、TODO の `target` の場所に置く(無ければ、いちばん下)。候補なら、選んでから置く。ほかの列のものは動かせない
+    @discardableResult func drop(_ id: String, on target: String?) -> Bool {
+        let b = BoardState.shared, all = b.board?.tickets ?? []
+        guard id != target, let t = all.first(where: { $0.id == id }), t.state == .todo || t.state == .candidate else { return false }
+        var ids = all.filter { $0.state == .todo }.map(\.id)
+        // 下へ動かすときは、置いた先のものが上へずれる
+        let to = target.flatMap { ids.firstIndex(of: $0) }
+        if target != nil, to == nil { return false }
+        ids.removeAll { $0 == id }
+        ids.insert(id, at: min(to ?? ids.count, ids.count))
+        ViewerLog.write(t.state == .candidate ? "pick" : "order", to: "kanban.jsonl", [:])
+        if t.state == .candidate { b.pick(t, into: ids) } else { b.order(ids) }
+        return true
+    }
+
+    /// TODO の中で、`step` だけ動かす
+    func shift(_ id: String, _ step: Int) {
+        let ids = (BoardState.shared.board?.tickets ?? []).filter { $0.state == .todo }.map(\.id)
+        guard let at = ids.firstIndex(of: id) else { return }
+        drop(id, on: ids[min(max(at + step, 0), ids.count - 1)])
     }
 
     /// 詳細の流れの中で、前後のものに移る
@@ -288,6 +314,7 @@ struct KanbanView: View {
             } else {
                 HStack(spacing: 10) {
                     Text(KanbanText.title).font(.title3.bold())
+                    if let e = board.errors[BoardState.ordering] ?? items.lazy.compactMap({ board.errors[$0.id] }).first { Text(e).foregroundStyle(.red).lineLimit(1).help(e) }
                     if let e = board.loadError { Text(KanbanText.unread(e)).foregroundStyle(.red).lineLimit(1).help(e) }
                     Spacer(minLength: 0)
                     KanbanCloseButton()
@@ -355,6 +382,9 @@ private struct KanbanColumnView: View {
     let items: [KanbanItem]
     let now: Date
     @ObservedObject private var state = KanbanState.shared
+    @ObservedObject private var board = BoardState.shared
+    /// 引いている札が上に来ている札(列の余白なら空の文字)
+    @State private var over: String?
 
     var body: some View {
         let hot = column.lane == .mine && !items.isEmpty
@@ -363,9 +393,17 @@ private struct KanbanColumnView: View {
             HStack(spacing: 6) {
                 Text(column.name).font(.headline).foregroundStyle(hot ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
                 Text("\(items.count)").font(.headline).monospacedDigit().foregroundStyle(.secondary)
+                if column.lane == .todo {
+                    Spacer(minLength: 0)
+                    Button(KanbanText.write, systemImage: "plus") { state.writing = true }.labelStyle(.iconOnly).help(KanbanText.write)
+                        .popover(isPresented: $state.writing, arrowEdge: .bottom) {
+                            TicketForm(repos: board.board?.repos ?? [], close: { state.writing = false }).padding(10).frame(width: 460)
+                        }
+                }
             }
+            // 「+」のある列だけ、見出しが下がらないように
+            .frame(minHeight: 24)
             .padding(.horizontal, 4)
-            .accessibilityElement(children: .combine)
             if items.isEmpty {
                 Text(column.empty).font(.callout).foregroundStyle(.tertiary).frame(maxWidth: .infinity, minHeight: 60)
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.quaternary, style: StrokeStyle(lineWidth: 1, dash: [4])))
@@ -373,9 +411,7 @@ private struct KanbanColumnView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: column.look == .card ? 8 : 0) {
                         ForEach(shown) { i in
-                            Button { state.select(i.id) } label: { KanbanCard(item: i, column: column, now: now).contentShape(Rectangle()) }
-                                .buttonStyle(.plain)
-                                .help(i.title)
+                            card(i)
                         }
                         if rest > 0 || (state.unfolded && items.count > column.fold ?? items.count) {
                             Button(rest > 0 ? KanbanText.more(rest) : KanbanText.less) { state.unfolded.toggle() }.padding(.top, 8)
@@ -389,6 +425,52 @@ private struct KanbanColumnView: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .contentShape(Rectangle())
+        .modifier(DropPlace(on: column.lane == .todo, target: nil, over: $over))
+        .overlay { if column.lane == .todo, over == "" { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint.opacity(0.5), lineWidth: 1.5).padding(-6).allowsHitTesting(false) } }
+    }
+
+    /// 候補と TODO の札は、引いて動かせる。Button だと、押したところから引けないので、引ける札だけは押すのを自分で受ける
+    /// (引けない札でも自分で受けると、窓が手前に無いときの1回目のクリックが効かない)
+    @ViewBuilder private func card(_ i: KanbanItem) -> some View {
+        let face = KanbanCard(item: i, column: column, now: now).contentShape(Rectangle())
+        if let t = i.ticket, t.state == .todo || t.state == .candidate, i.lane != .mine {
+            face.onTapGesture { state.select(i.id) }
+                .help(i.title)
+                .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction { state.select(i.id) }
+                .draggable(t.id)
+                .modifier(DropPlace(on: t.state == .todo, target: t.id, over: $over))
+                .overlay { if over == t.id { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint, lineWidth: 2) } }
+                .contextMenu {
+                    if t.state == .candidate {
+                        Button(KanbanText.pick) { board.pick(t) }
+                    } else {
+                        Button(KanbanText.first) { state.shift(t.id, -.max / 2) }
+                        Button(KanbanText.up) { state.shift(t.id, -1) }
+                        Button(KanbanText.down) { state.shift(t.id, 1) }
+                        Button(KanbanText.last) { state.shift(t.id, .max / 2) }
+                    }
+                }
+        } else {
+            Button { state.select(i.id) } label: { face }.buttonStyle(.plain).help(i.title)
+        }
+    }
+}
+
+/// 札を置けるところ(`target` が無ければ、列のいちばん下)
+private struct DropPlace: ViewModifier {
+    let on: Bool
+    let target: String?
+    @Binding var over: String?
+
+    func body(content: Content) -> some View {
+        if on {
+            content.dropDestination(for: String.self) { ids, _ in ids.first.map { KanbanState.shared.drop($0, on: target) } ?? false } isTargeted: { inside in
+                if inside { over = target ?? "" } else if over == target ?? "" { over = nil }
+            }
+        } else {
+            content
+        }
     }
 }
 
@@ -446,11 +528,11 @@ private struct KanbanMarks: View {
     var body: some View {
         let prs = item.prs
         if !item.steps.isEmpty {
-            // 工程が多くて細い札に入らなければ、いまのところと数だけにする
+            // 工程が多くて細い札に入らなければ、いまのところ(済んだあとは、終わりのもの)と数だけにする
             ViewThatFits(in: .horizontal) {
                 StepDots(steps: item.steps)
                 HStack(spacing: 4) {
-                    if let at = item.steps.firstIndex(where: { $0.state == .current }) {
+                    if let at = item.steps.firstIndex(where: { $0.state == .current }) ?? item.steps.lastIndex(where: { $0.state != .later }) {
                         StepDots(steps: [item.steps[at]])
                         Text("\(at + 1)/\(item.steps.count)").font(.callout).monospacedDigit().foregroundStyle(.secondary)
                     }

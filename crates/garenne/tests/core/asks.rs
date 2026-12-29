@@ -241,3 +241,25 @@ fn the_desk_hears_a_human_answer_to_someone_else_without_being_woken() {
     let got = peek(&desk);
     assert_eq!((got.len(), &got[0]["answer"]), (1, &id.as_str().into()), "{got:?}");
 }
+
+/// 止まるものを書くと、背景の頭に出る。書かなければ、背景だけ
+#[test]
+fn a_question_says_what_it_holds_up() {
+    let l = Launcher::new();
+    let id = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let ask = |more: &[&str]| {
+        let o =
+            l.cli_as(Some(&id), &[&["ask", "並びは", "--choice", "新しい順", "--choice", "名前順"][..], more].concat());
+        let q = ok(&o).trim().to_string();
+        let all: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+        let q = all.as_array().unwrap().iter().find(|a| a["id"] == q.as_str()).unwrap().clone();
+        (q["background"].clone(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let (background, told) = ask(&["--blocks", "一覧の画面", "--background", "見立て"]);
+    assert_eq!(background, "止まるもの:一覧の画面(ほかは、答えを待たずに進める)\n\n見立て");
+    assert!(told.contains("待たずに進める"), "{told}");
+    assert_eq!(ask(&["--background", "見立て"]).0, "見立て");
+    assert!(ask(&[]).0.is_null());
+    let o = l.cli_as(Some(&id), &["ask", "x", "--choice", "a", "--choice", "b", "--blocks", " "]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("止まるもの"), "{o:?}");
+}

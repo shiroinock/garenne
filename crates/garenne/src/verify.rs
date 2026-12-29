@@ -232,7 +232,8 @@ pub fn argv(who: &Reviewer, evidence: &Path, schema_file: &Path) -> Result<Vec<S
             v.extend(["-p", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"].map(String::from));
             v.extend(["--setting-sources", "user", "--tools", TOOLS, "--allowedTools", TOOLS].map(String::from));
             v.extend(["--add-dir".into(), utf8(evidence)?]);
-            v.extend(["--output-format".into(), "json".into()]);
+            // 途中の行から、何に時間を使ったかを読む(見張り役が、受け取るときに縮める)
+            v.extend(["--output-format".into(), "stream-json".into(), "--verbose".into()]);
             v.extend(["--json-schema".into(), schema().to_string()]);
         }
         Agent::Codex => {

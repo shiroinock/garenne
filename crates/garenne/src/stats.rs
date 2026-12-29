@@ -67,6 +67,19 @@ pub struct Command {
     pub aside_long: usize,
 }
 
+/// 動かして確かめる段の内訳
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Verify {
+    /// 終わり方ごとの段の長さ(列で待った長さも入る)
+    pub passed: Span,
+    pub failed: Span,
+    /// 通ったとも落ちたとも言えずに終わったもの
+    pub void: Span,
+    /// 内訳の分かった回数と、その合計
+    pub runs: usize,
+    pub spent: crate::spent::Spent,
+}
+
 /// ワークフローの段ごとの数字
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Step {
@@ -97,6 +110,8 @@ pub struct Numbers {
     #[serde(default)]
     pub guess_missed: usize,
     pub steps: Vec<Step>,
+    #[serde(default)]
+    pub verify: Verify,
     /// チケットを書いてから、はじめて渡すまで
     pub ticket_given: Span,
     /// 渡してから済むまで
@@ -287,6 +302,7 @@ impl Records {
         let mut n = Numbers { commands: self.commands(&within), steps: self.steps(&within), ..Default::default() };
         (n.short_waited, n.long_waited) = self.heavy_waits(&within);
         self.guesses(&within, &mut n);
+        n.verify = self.verify(&within);
         self.tickets(&within, &mut n);
         self.questions(&within, &mut n);
         n.pr_merged = self.prs(&within);
@@ -400,6 +416,40 @@ impl Records {
             all.into_iter().map(|(name, (ran, s))| Step { name, ran: Span::of(ran), ..s }).collect();
         out.sort_by_key(|s| std::cmp::Reverse(s.ran.total_ms));
         out
+    }
+
+    fn verify(&self, within: &impl Fn(u64) -> bool) -> Verify {
+        let mut n = Verify::default();
+        let (mut passed, mut failed, mut void) = (Vec::new(), Vec::new(), Vec::new());
+        for (_, task) in &self.tasks {
+            let mut flow: Option<Flow> = None;
+            for (at_ms, ev) in flow_events(task) {
+                if let FlowEvent::Spent { spent: s, .. } = &ev
+                    && within(at_ms)
+                {
+                    n.runs += 1;
+                    n.spent.total_ms += s.total_ms;
+                    n.spent.thinking_ms += s.thinking_ms;
+                    n.spent.repeated_ms += s.repeated_ms;
+                    for (k, ms) in &s.tools {
+                        *n.spent.tools.entry(k.clone()).or_default() += ms;
+                    }
+                }
+                let ended = matches!(ev, FlowEvent::Ended { .. });
+                crate::flow::apply(&mut flow, at_ms, ev);
+                let Some(f) = flow.as_ref().filter(|_| ended && within(at_ms)) else { continue };
+                let Some(r) = f.runs.last().filter(|r| r.verify.is_some() || f.verifies(&r.step)) else { continue };
+                let all = match r.result {
+                    Some(RunResult::Passed) => &mut passed,
+                    Some(RunResult::Failed) => &mut failed,
+                    Some(RunResult::Void) => &mut void,
+                    _ => continue,
+                };
+                all.push(at_ms.saturating_sub(r.started_ms));
+            }
+        }
+        (n.passed, n.failed, n.void) = (Span::of(passed), Span::of(failed), Span::of(void));
+        n
     }
 
     fn tickets(&self, within: &impl Fn(u64) -> bool, n: &mut Numbers) {
@@ -699,12 +749,13 @@ pub struct Report {
 }
 
 /// 数字に入っていないもの
-const NOTES: [&str; 7] = [
+const NOTES: [&str; 8] = [
     "列を使えずに並ばずに流したものは、記録が無いので入っていない",
     "本体がいないあいだに終わったものは、待った長さだけ入り、流した長さと終わり方は入っていない",
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
+    "動かして確かめる段の内訳は、Claude が動かしたものだけ。コマンドは頭のプログラムの名前で分け、中で何を流したかは見ない(cd app && swift build は cd)",
     "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分と、CI が通ってすぐに本体がマージしたものの、マージまでの長さは入っていない。人が許したコマンドが動いているあいだは、人を待っている分にも入る",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
@@ -795,6 +846,37 @@ pub fn print(r: &Report) {
             old.tokens
         );
     }
+    let (v, old) = (&n.verify, &b.verify);
+    println!("\n動かして確かめる段の内訳(回数\t合計)");
+    for (what, s, was) in [
+        ("通った", &v.passed, &old.passed),
+        ("落ちた", &v.failed, &old.failed),
+        ("通ったとも落ちたとも言えない", &v.void, &old.void),
+    ] {
+        println!("  {what}\t{}({})\t{}({})", s.count, was.count, sum(s), sum(was));
+    }
+    println!(
+        "  何に使ったかが分かるもの\t{}({})\t{}({})",
+        v.runs,
+        old.runs,
+        length(v.spent.total_ms),
+        length(old.spent.total_ms)
+    );
+    println!("    モデルが考える・書く\t{}({})", length(v.spent.thinking_ms), length(old.spent.thinking_ms));
+    let of = |v: &Verify, k: &str| v.spent.tools.get(k).copied().unwrap_or(0);
+    let names: std::collections::BTreeSet<_> = v.spent.tools.keys().chain(old.spent.tools.keys()).collect();
+    let mut names: Vec<_> = names.into_iter().collect();
+    names.sort_by_key(|k| std::cmp::Reverse((of(v, k), of(old, k))));
+    // 長いものから並べ、残りはまとめる
+    const SHOWN: usize = 8;
+    for k in names.iter().take(SHOWN) {
+        println!("    {}\t{}({})", crate::visible_line(k), length(of(v, k)), length(of(old, k)));
+    }
+    if names.len() > SHOWN {
+        let rest = |v: &Verify| length(names[SHOWN..].iter().map(|k| of(v, k)).sum());
+        println!("    残りの {} 種類\t{}({})", names.len() - SHOWN, rest(v), rest(old));
+    }
+    println!("    うち、同じコマンドの流し直し\t{}({})", length(v.spent.repeated_ms), length(old.spent.repeated_ms));
     println!("\n流れ(回数\t真ん中)");
     for (what, s, old) in [
         ("チケットを書いてから渡すまで", &n.ticket_given, &b.ticket_given),
@@ -1051,6 +1133,23 @@ mod tests {
         // 副エージェント:終わり方の分からないものは、長さに入れない
         let n = r.period(T, T + 100).numbers;
         assert_eq!((n.subagents.count, n.subagents.total_ms, n.subagents_cut), (2, 10, 1));
+    }
+
+    #[test]
+    fn verifying_is_split_even_when_it_gives_no_answer() {
+        let flow = |at: u64, ev: Value| json!({ "t": "flow", "at_ms": at, "flow": ev });
+        let def = "description = \"x\"\n[[step]]\nid = \"impl\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n\
+                   [[step]]\nid = \"verify\"\nkind = \"verify\"\ntier = \"standard\"\non_fail = \"impl\"\n";
+        let spent = json!({ "total_ms": 30, "thinking_ms": 10, "repeated_ms": 5, "tools": { "swift build": 20 } });
+        let events = vec![
+            flow(T, json!({ "k": "started", "name": "w", "def": def, "first": "verify" })),
+            flow(T, json!({ "k": "run", "n": 1, "head": "h" })),
+            flow(T + 40, json!({ "k": "spent", "n": 1, "spent": spent })),
+            flow(T + 40, json!({ "k": "ended", "n": 1, "result": "void", "next": { "to": "ask", "reason": "x" } })),
+        ];
+        let n = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.verify;
+        assert_eq!((n.void.count, n.void.total_ms, n.passed.count, n.runs), (1, 40, 0, 1));
+        assert_eq!((n.spent.thinking_ms, n.spent.tools["swift build"]), (10, 20));
     }
 
     #[test]

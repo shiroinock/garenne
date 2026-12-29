@@ -176,6 +176,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::TicketPick { ticket, seen } => {
                 Ask::Ticket(TicketAct::Pick { id: ticket, said: None, seen: Some(seen) })
             }
+            ScreenOp::TicketOrder { tickets } => Ask::Ticket(TicketAct::Order { ids: tickets }),
             ScreenOp::TicketCancel { ticket, seen } => {
                 Ask::Ticket(TicketAct::Cancel { id: ticket, said: None, seen: Some(seen) })
             }

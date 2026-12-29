@@ -180,9 +180,11 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
 
 pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
     let names = Names::load(core).await?;
-    let all: Vec<(Ticket, Vec<String>)> = with_tickets(core, |ts| {
+    let (all, ranks): (Vec<(Ticket, Vec<String>)>, BTreeMap<String, _>) = with_tickets(core, |ts| {
         let title = |id: String| ts.get(&id).map_or(id, |t| t.title.clone());
-        Ok(ts.all().into_iter().map(|t| (t.clone(), ts.waiting(t).into_iter().map(title).collect())).collect())
+        let ranks = ts.all().into_iter().map(|t| (t.id.clone(), ts.rank(t))).collect();
+        let all = ts.all().into_iter().map(|t| (t.clone(), ts.waiting(t).into_iter().map(title).collect()));
+        Ok((all.collect(), ranks))
     })
     .await?;
 
@@ -257,7 +259,7 @@ pub(super) async fn board(core: &Arc<Core>) -> Result<Board> {
     loose.truncate(loose.iter().filter(|t| !t.closed).count() + CLOSED);
 
     let (mut closed, mut open): (Vec<_>, Vec<_>) = all.into_iter().partition(|(t, _)| t.state.closed());
-    open.sort_by_key(|(t, _)| t.priority);
+    open.sort_by_key(|(t, _)| ranks.get(&t.id).copied());
     closed.sort_by_key(|(t, _)| std::cmp::Reverse(moved_ms(t)));
     closed.truncate(CLOSED);
     let view = |(t, waiting)| ticket_view(&names, t, waiting);
