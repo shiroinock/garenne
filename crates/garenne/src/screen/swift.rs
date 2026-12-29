@@ -11,8 +11,7 @@
 use serde_json::{Map, Value};
 use std::fmt::Write;
 
-const HEADER: &str = "\
-// schema/screen.json から書き出したもの。手で直さない。
+const HOW: &str = "\
 // 書き出し直すには、リポジトリで GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema を流す。
 
 import Foundation
@@ -72,17 +71,23 @@ private struct TagKey: CodingKey {
 }
 "#;
 
-/// `revision` は、画面が hello で伝える版(本体の口の版)
-pub fn generate(schema: &Value, revision: u32) -> String {
+/// `from` は Schema のファイル。`revision` は、画面が hello で伝える版(本体の口の版。版の無い口なら無し)
+pub fn generate(schema: &Value, from: &str, revision: Option<u32>) -> String {
     let defs = schema["$defs"].as_object().expect("$defs が無い");
-    let mut out = String::from(HEADER);
-    writeln!(out, "\n/// 画面用の口の版(画面が hello で伝える)\nlet screenRevision: UInt32 = {revision}").unwrap();
+    let mut out = format!("// {from} から書き出したもの。手で直さない。\n{HOW}");
+    if let Some(revision) = revision {
+        writeln!(out, "\n/// 画面用の口の版(画面が hello で伝える)\nlet screenRevision: UInt32 = {revision}").unwrap();
+    }
     for (name, def) in defs {
         out.push('\n');
         out.push_str(&def_type(name, def));
     }
-    out.push_str(JSON_VALUE);
-    out.push_str(TAG_KEY);
+    // 使わない型は書かない
+    for (used, part) in [("JSONValue", JSON_VALUE), ("TagKey", TAG_KEY)] {
+        if out.contains(used) {
+            out.push_str(part);
+        }
+    }
     out
 }
 

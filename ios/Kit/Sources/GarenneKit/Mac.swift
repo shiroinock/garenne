@@ -1,0 +1,142 @@
+import Foundation
+import Observation
+
+/// つないでいる Mac の様子。登録と、質問の一覧を持つ
+@MainActor @Observable
+final class Mac {
+    private(set) var registration: Registration?
+    /// 最後に読めた一覧(まだなら nil)。つながらなくなっても、読めたところまでは出しておく
+    private(set) var state: Shown?
+    private(set) var readAt: Date?
+    /// いま読めていないわけ
+    private(set) var trouble: Trouble?
+    /// 登録を外したわけ(登録の画面に出す)
+    private(set) var parted: String?
+
+    /// 登録があるかを、まだ読めていない
+    @ObservationIgnored private var unreadable = false
+    @ObservationIgnored private var stamp: String?
+    /// 読みに行った回の番号と、最後に使った答えの番号(引いて更新と取り直しが重なって、古い答えがあとから届いても使わない)
+    @ObservationIgnored private var asked = 0
+    @ObservationIgnored private var used = 0
+    private let keep: any Keep
+    private let door: @Sendable (Address) -> Door
+
+    init(keep: any Keep, door: @escaping @Sendable (Address) -> Door = { Door(at: $0) }) {
+        self.keep = keep
+        self.door = door
+        wake()
+    }
+
+    /// 登録を読む。ロックしているあいだに立ち上がると、キーチェーンを読めないので、前に出るたびに呼ぶ
+    func wake() {
+        guard registration == nil else { return }
+        do {
+            registration = try keep.load()
+            if unreadable || registration != nil { parted = nil }
+            unreadable = false
+        } catch {
+            unreadable = true
+            parted = error.localizedDescription
+        }
+    }
+
+    /// 人の番の質問
+    var asks: [AskShown] { state?.asks.filter(\.mine) ?? [] }
+
+    func pair(_ link: PairLink) async throws {
+        let token = try await door(link.at).pair(code: link.code)
+        let r = Registration(at: link.at, token: token)
+        try keep.save(r)
+        forget()
+        parted = nil
+        registration = r
+    }
+
+    /// この端末から登録を外す(Mac の側の登録は、Mac の画面で取り消す)
+    func part() throws {
+        try keep.clear()
+        forget()
+        registration = nil
+    }
+
+    /// 一覧を読む
+    func refresh() async {
+        guard let r = registration else { return }
+        asked += 1
+        let n = asked
+        /// 待つあいだに、登録し直したか外したか、もっと新しい答えを使っていたら、使わない
+        func stale() -> Bool {
+            if registration != r || Task.isCancelled || n < used { return true }
+            used = n
+            return false
+        }
+        do {
+            let got = try await door(r.at).state(token: r.token, since: stamp)
+            if stale() { return }
+            if let got {
+                stamp = got.stamp
+                if state != got.state { state = got.state }
+            }
+            readAt = .now
+            if trouble != nil { trouble = nil }
+        } catch {
+            if stale() { return }
+            if error == .unregistered {
+                // もう使えないトークンは残さない
+                try? keep.clear()
+                forget()
+                registration = nil
+                parted = "この iPhone の登録は、Mac で取り消されている。もう一度登録する。"
+            } else if trouble != error {
+                trouble = error
+            }
+        }
+    }
+
+    /// 開いているあいだ、読み続ける
+    func watch() async {
+        while !Task.isCancelled, registration != nil {
+            await refresh()
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    private func forget() {
+        state = nil
+        readAt = nil
+        stamp = nil
+        trouble = nil
+    }
+}
+
+extension Trouble {
+    var title: String {
+        switch self {
+        case .offline: "ネットにつながっていない"
+        case .noTailnet: "Tailscale がつながっていない"
+        case .unreachable: "Mac に届かない"
+        case .closed: "Mac の garenne が待っていない"
+        case .unregistered: "登録が無い"
+        case .refused: "Mac に断られた"
+        case .mismatch: "Mac の garenne と版が合わない"
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .offline: "Wi-Fi かモバイル通信を確かめる。"
+        case .noTailnet: "Tailscale のアプリを開いて、つなぐ。つながるまで、Mac には何も送らない。"
+        case .unreachable: "Mac が起きているか、Mac の Tailscale がつながっているかを確かめる。"
+        case .closed: "Mac で garenne が動いていて、「スマホのアプリからつなげるようにする」が入っているかを確かめる。"
+        case .unregistered: "Mac の画面で番号を出して、登録する。"
+        case .refused(let why): why
+        case .mismatch: "Mac とこのアプリの、古いほうを新しくする。"
+        }
+    }
+}
+
+extension Trouble: LocalizedError {
+    var errorDescription: String? { title }
+    var recoverySuggestion: String? { hint }
+}

@@ -1,0 +1,584 @@
+{
+  "$defs": {
+    "AgentShown": {
+      "properties": {
+        "msg": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "working・idle・done・blocked・error か、立っていなければ stopped、分からなければ unknown",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "AnswerReq": {
+      "properties": {
+        "ask": {
+          "type": "string"
+        },
+        "choice": {
+          "type": "string"
+        },
+        "note": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ask",
+        "choice"
+      ],
+      "type": "object"
+    },
+    "AskShown": {
+      "properties": {
+        "agent": {
+          "description": "ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)",
+          "type": "boolean"
+        },
+        "background": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "choices": {
+          "items": {
+            "$ref": "#/$defs/Choice"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "images": {
+          "items": {
+            "$ref": "#/$defs/ImageShown"
+          },
+          "type": "array"
+        },
+        "mine": {
+          "description": "人の番(でなければ、リードが対応中)",
+          "type": "boolean"
+        },
+        "question": {
+          "type": "string"
+        },
+        "source": {
+          "description": "何についての、誰からのものか",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "question",
+        "images",
+        "choices",
+        "mine",
+        "agent"
+      ],
+      "type": "object"
+    },
+    "BoardReply": {
+      "description": "`/api/board` の答え",
+      "properties": {
+        "stamp": {
+          "description": "次に `since` に付けると、変わっていなければ中身の無い 204 を返す",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/BoardShown"
+        }
+      },
+      "required": [
+        "stamp",
+        "state"
+      ],
+      "type": "object"
+    },
+    "BoardShown": {
+      "description": "スマホに見せる看板。セッションとタスクの ID は出さない",
+      "properties": {
+        "loose": {
+          "description": "チケット無しで始めた、開いているタスク",
+          "items": {
+            "$ref": "#/$defs/TicketShown"
+          },
+          "type": "array"
+        },
+        "tickets": {
+          "items": {
+            "$ref": "#/$defs/TicketShown"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tickets",
+        "loose"
+      ],
+      "type": "object"
+    },
+    "Choice": {
+      "description": "選べること",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "text": {
+          "description": "選ぶときに添える文が要るなら、その名前",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ],
+      "type": "object"
+    },
+    "FlowState": {
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "これから始める",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "エージェントが段を終えるのを待っている",
+          "type": "string"
+        },
+        {
+          "const": "command",
+          "description": "本体がコマンドかレビューを流している",
+          "type": "string"
+        },
+        {
+          "const": "judging",
+          "description": "レビューの指摘の、採用か却下を待っている",
+          "type": "string"
+        },
+        {
+          "const": "asking",
+          "description": "止まって、答えを待っている",
+          "type": "string"
+        }
+      ]
+    },
+    "ImageShown": {
+      "description": "背景に書かれた画像",
+      "properties": {
+        "key": {
+          "description": "`/api/image/` に続ける名前",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "text": {
+          "description": "書いてあったとおりの場所",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "text",
+        "name"
+      ],
+      "type": "object"
+    },
+    "LeadShown": {
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentShown"
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrsView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "step": {
+          "description": "今の工程の名前",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "description": "工程の並び(ワークフローを進めていなければ空)",
+          "items": {
+            "$ref": "#/$defs/StepState"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        },
+        "waiting": {
+          "description": "待っているもの",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "title",
+        "agent",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "PairReq": {
+      "properties": {
+        "code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "Paired": {
+      "description": "登録できた答え",
+      "properties": {
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "type": "object"
+    },
+    "PickReq": {
+      "properties": {
+        "ticket": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ticket"
+      ],
+      "type": "object"
+    },
+    "PrsView": {
+      "description": "出す予定の PR の進み具合(取りやめたものと、置き換えたものは数えない)",
+      "properties": {
+        "merged": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "open": {
+          "description": "いま開いている PR の題",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "total": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "merged",
+        "open"
+      ],
+      "type": "object"
+    },
+    "Refused": {
+      "description": "断るときの答え",
+      "properties": {
+        "error": {
+          "description": "人に見せるわけ",
+          "type": "string"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "type": "object"
+    },
+    "Shown": {
+      "description": "スマホに見せる一覧。セッションの ID は、役と仕事の題に直す",
+      "properties": {
+        "asks": {
+          "items": {
+            "$ref": "#/$defs/AskShown"
+          },
+          "type": "array"
+        },
+        "candidates": {
+          "description": "人が選ぶのを待っている候補の数(分からなければ無し)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "desk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentShown"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "窓口の様子(いなければ無し)"
+        },
+        "leads": {
+          "items": {
+            "$ref": "#/$defs/LeadShown"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "asks",
+        "leads"
+      ],
+      "type": "object"
+    },
+    "StateReply": {
+      "description": "`/api/state` の答え",
+      "properties": {
+        "stamp": {
+          "description": "次に `since` に付けると、変わっていなければ中身の無い 204 を返す",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/Shown"
+        }
+      },
+      "required": [
+        "stamp",
+        "state"
+      ],
+      "type": "object"
+    },
+    "StepState": {
+      "oneOf": [
+        {
+          "const": "passed",
+          "description": "通った",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "流さずに通した",
+          "type": "string"
+        },
+        {
+          "const": "waived",
+          "description": "通っていないが、人がこのまま進めると決めた",
+          "type": "string"
+        },
+        {
+          "const": "current",
+          "description": "今の段",
+          "type": "string"
+        },
+        {
+          "const": "later",
+          "description": "これから(前に流したことがあっても、戻ったあとはこれ)",
+          "type": "string"
+        }
+      ]
+    },
+    "TicketPriority": {
+      "enum": [
+        "high",
+        "normal",
+        "low"
+      ],
+      "type": "string"
+    },
+    "TicketShown": {
+      "properties": {
+        "body": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "moved_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TicketPriority"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repo": {
+          "description": "リポジトリのフォルダの名前",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/TicketState"
+        },
+        "step": {
+          "description": "今の工程の名前",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/StepState"
+          },
+          "type": "array"
+        },
+        "title": {
+          "type": "string"
+        },
+        "waiting": {
+          "description": "先に済ませるもの",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "state",
+        "waiting",
+        "steps",
+        "moved_ms"
+      ],
+      "type": "object"
+    },
+    "TicketState": {
+      "oneOf": [
+        {
+          "const": "candidate",
+          "description": "人が着手してよいと言っていない。人が選ぶまで渡せない",
+          "type": "string"
+        },
+        {
+          "const": "todo",
+          "description": "未着手。人が着手してよいと言ったもの(人が書いた・選んだ・窓口が人の言葉を添えた・人がオンにした routine が書いた)",
+          "type": "string"
+        },
+        {
+          "const": "assigned",
+          "description": "渡した",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "済み",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "取りやめた",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "アプリとのやり取りの形。スマホのアプリの型は、ここから書き出した Schema(`schema/phone.json`)から作る",
+  "properties": {
+    "answer": {
+      "$ref": "#/$defs/AnswerReq"
+    },
+    "board": {
+      "$ref": "#/$defs/BoardReply"
+    },
+    "pair": {
+      "$ref": "#/$defs/PairReq"
+    },
+    "paired": {
+      "$ref": "#/$defs/Paired"
+    },
+    "pick": {
+      "$ref": "#/$defs/PickReq"
+    },
+    "refused": {
+      "$ref": "#/$defs/Refused"
+    },
+    "state": {
+      "$ref": "#/$defs/StateReply"
+    }
+  },
+  "required": [
+    "pair",
+    "paired",
+    "state",
+    "board",
+    "answer",
+    "pick",
+    "refused"
+  ],
+  "title": "garenne のスマホの口",
+  "type": "object"
+}
