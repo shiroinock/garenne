@@ -15,6 +15,7 @@ pub mod doctor;
 pub mod flow;
 pub mod gate;
 pub mod github;
+pub mod load;
 pub mod merge;
 pub mod page;
 pub mod phone;
