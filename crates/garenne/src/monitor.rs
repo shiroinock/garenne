@@ -62,6 +62,9 @@ pub struct LoadBand {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 pub struct LoadSpike {
+    /// 跳ね始めた時刻(続いているあいだも変わらないので、選んだものを覚えるのに使う)
+    pub start_ms: u64,
+    /// いちばん高いときの時刻
     pub at_ms: u64,
     pub load: f64,
     pub tops: Vec<LoadTop>,
@@ -149,7 +152,7 @@ fn top(t: &Top) -> LoadTop {
     LoadTop { kind, name, what, cpu: t.cpu, memory_mb: t.memory_mb }
 }
 
-/// 点を間引く。まとめる中でいちばん負荷の高いものを残す(跳ねたところが消えないように)
+/// 点を間引く。まとめる中でいちばん負荷の高いものを残す(跳ねたところが消えないように)。いまの値として見せるので、最後のものは必ず残す
 fn thin(all: &[Sample]) -> Vec<LoadPoint> {
     let point = |s: &Sample| LoadPoint {
         at_ms: s.at_ms,
@@ -158,22 +161,24 @@ fn thin(all: &[Sample]) -> Vec<LoadPoint> {
         memory: 100u32.saturating_sub(s.free),
         swap_mb: s.swap_mb,
     };
-    let every = all.len().div_ceil(POINTS).max(1);
-    all.chunks(every).filter_map(|c| c.iter().max_by(|a, b| a.load.total_cmp(&b.load))).map(point).collect()
+    let Some((last, before)) = all.split_last() else { return Vec::new() };
+    let every = before.len().div_ceil(POINTS - 1).max(1);
+    let tops = before.chunks(every).filter_map(|c| c.iter().max_by(|a, b| a.load.total_cmp(&b.load)));
+    tops.chain([last]).map(point).collect()
 }
 
-/// 続けて跳ねているあいだは、いちばん高いところだけ
-pub fn spikes(all: &[Sample]) -> Vec<&Sample> {
-    let mut out: Vec<&Sample> = Vec::new();
+/// 跳ねたところの、始まりの時刻と、いちばん高いところ(続けて跳ねているあいだは1つ)
+pub fn spikes(all: &[Sample]) -> Vec<(u64, &Sample)> {
+    let mut out: Vec<(u64, &Sample)> = Vec::new();
     let mut on = false;
     for s in all {
         match out.last_mut() {
-            Some(top) if on && s.spike => {
+            Some((_, top)) if on && s.spike => {
                 if s.load > top.load {
                     *top = s
                 }
             }
-            _ if s.spike => out.push(s),
+            _ if s.spike => out.push((s.at_ms, s)),
             _ => {}
         }
         on = s.spike;
@@ -221,7 +226,12 @@ pub fn make(samples: &[Sample], done: &[Done], queue: &QueueView, now: u64) -> M
         bands,
         spikes: spikes(samples)
             .into_iter()
-            .map(|s| LoadSpike { at_ms: s.at_ms, load: s.load, tops: s.tops.iter().map(top).collect() })
+            .map(|(start_ms, s)| LoadSpike {
+                start_ms,
+                at_ms: s.at_ms,
+                load: s.load,
+                tops: s.tops.iter().map(top).collect(),
+            })
             .collect(),
         tops: latest.map(|s| s.tops.iter().map(top).collect()).unwrap_or_default(),
         tops_ms: latest.map(|s| s.at_ms),
@@ -254,6 +264,8 @@ mod tests {
         let m = make(&samples, &done, &QueueView::default(), 10_000_000);
         assert!(m.points.len() <= POINTS && m.points.iter().any(|p| p.load == 594.0), "{}", m.points.len());
         assert_eq!((m.cores, m.points[0].memory), (8, 70));
+        assert_eq!(m.points.last().unwrap().at_ms, 9_990_000);
+        assert_eq!((m.spikes[0].start_ms, m.spikes[0].at_ms), (5_020_000, 5_040_000));
         assert_eq!((m.spikes.len(), m.spikes[0].load), (1, 594.0));
         let t = &m.spikes[0].tops[0];
         assert_eq!((t.kind, t.what.as_deref()), (LoadKind::Work, Some("nix build")));

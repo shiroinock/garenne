@@ -162,7 +162,7 @@ impl Meter {
         if !procs.iter().any(|p| short(&p.path) == SIMULATOR_ROOT) {
             self.simulator = None;
         } else if let Some(w) = simulator_user(procs, &by_pid, known) {
-            self.simulator = Some(w);
+            self.simulator = w;
         }
         let now = procs.iter().map(|p| (p.pid, p.cpu_ms)).collect();
         let Some((was_ms, was)) = self.last.replace((up_ms, now)) else { return Vec::new() };
@@ -223,16 +223,17 @@ fn nix_owner(procs: &[Proc], all: &HashMap<u32, &Proc>, known: &Known) -> Owner 
 /// シミュレータの中の、いちばん上のプロセス
 const SIMULATOR_ROOT: &str = "launchd_sim";
 
-/// いまシミュレータを使っている仕事(2つ以上なら、分からないとする)
-fn simulator_user(procs: &[Proc], all: &HashMap<u32, &Proc>, known: &Known) -> Option<Work> {
+/// いまシミュレータを使っている仕事。使っているものが無ければ外側の None、1つの仕事に決まらなければ(2つ以上・人のターミナルなど)
+/// 内側の None
+fn simulator_user(procs: &[Proc], all: &HashMap<u32, &Proc>, known: &Known) -> Option<Option<Work>> {
     let client = |p: &&Proc| matches!(&*short(&p.path), "simctl" | "xcodebuild");
     let mut works = procs.iter().filter(client).map(|p| match owner(p, all, known, &Owner::Nix, &None) {
         Owner::Job { task, .. } | Owner::Session { task, .. } => task,
         Owner::Step { task, .. } => Some(task),
         _ => None,
     });
-    let first = works.next()??;
-    works.all(|w| w.as_ref() == Some(&first)).then_some(first)
+    let first = works.next()?;
+    Some(first.filter(|f| works.all(|w| w.as_ref() == Some(f))))
 }
 
 fn owner(p: &Proc, all: &HashMap<u32, &Proc>, known: &Known, nix: &Owner, simulator: &Option<Work>) -> Owner {
@@ -464,7 +465,7 @@ pub fn report(all: &[Sample], now_ms: u64) -> String {
         let _ = writeln!(out, "重いもの({}。CPU は1コアで 100%)", at(s.at_ms));
         tops(&mut out, s);
     }
-    for s in crate::monitor::spikes(all) {
+    for (_, s) in crate::monitor::spikes(all) {
         let _ = writeln!(out, "跳ねた:{}\t負荷 {:.1}\tCPU {}", at(s.at_ms), s.load, cpu(s));
         tops(&mut out, s);
     }
@@ -560,6 +561,10 @@ mod tests {
         let got = m.take(10_000, &inside(2), &Known::default());
         let task = Some(Work { id: "t-a".into(), title: "題".into() });
         assert_eq!((got.len(), &got[0].owner, got[0].cpu, got[0].procs), (1, &Owner::Simulator { task }, 60, 4));
+        // 仕事に結び付かないものが使ったら、前の仕事のものとは言わない
+        let person = [p(9, 1, 0, "/bin/zsh"), p(22, 9, 0, "/usr/bin/xcodebuild")];
+        let got = m.take(15_000, &[&inside(3)[..], &person].concat(), &Known::default());
+        assert!(got.iter().any(|t| t.owner == Owner::Simulator { task: None }), "{got:?}");
         m.take(20_000, &[], &Known::default());
         let got = m.take(30_000, &inside(3), &Known::default());
         assert_eq!(got[0].owner, Owner::Simulator { task: None });

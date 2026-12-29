@@ -232,13 +232,17 @@ struct LoadPoint: Codable, Equatable, Sendable {
 }
 
 struct LoadSpike: Codable, Equatable, Sendable {
+    /// いちばん高いときの時刻
     var atMs: UInt64
     var load: Double
+    /// 跳ね始めた時刻(続いているあいだも変わらないので、選んだものを覚えるのに使う)
+    var startMs: UInt64
     var tops: [LoadTop]
 
     enum CodingKeys: String, CodingKey {
         case atMs = "at_ms"
         case load
+        case startMs = "start_ms"
         case tops
     }
 }

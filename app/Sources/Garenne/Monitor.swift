@@ -9,7 +9,7 @@ import SwiftUI
     @Published var isOpen = false
     @Published var monitor: Monitor?
     @Published var error: String?
-    /// 見ている、跳ねたところ(無ければ、いま)
+    /// 見ている、跳ねたところの始まり(無ければ、いま)
     @Published var spike: UInt64?
     var ask: ((ScreenRequestOp) async throws -> Reply)?
     /// 1度だけ聞く(試しが、作りものに差し替えるため)
@@ -58,6 +58,9 @@ struct MonitorPanel: View {
     @ObservedObject private var state = MonitorState.shared
     @State private var below: CGFloat = 0
 
+    /// 下の部分に使える高さ。グラフと、メニューバーなどの分を除いて、画面に入るだけ
+    private var room: CGFloat { max(260, (NSScreen.main?.visibleFrame.height ?? 800) - 460) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let m = state.monitor {
@@ -75,7 +78,7 @@ struct MonitorPanel: View {
                     .padding(18)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { below = $0 }
                 }
-                .frame(height: min(max(below, 120), 340))
+                .frame(height: min(max(below, 120), room))
             } else if state.error == nil {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(40)
             }
@@ -199,11 +202,11 @@ private struct MonitorGraphs: View {
         .chartOverlay { proxy in
             GeometryReader { g in
                 let plot = proxy.plotFrame.map { g[$0] } ?? .zero
-                ForEach(m.spikes, id: \.atMs) { s in
+                ForEach(m.spikes, id: \.startMs) { s in
                     if let x = proxy.position(forX: MonitorText.date(s.atMs)), let y = proxy.position(forY: min(s.load, top)) {
-                        Button { spike = spike == s.atMs ? nil : s.atMs } label: {
+                        Button { spike = spike == s.startMs ? nil : s.startMs } label: {
                             Circle().fill(.red).frame(width: 9, height: 9)
-                                .overlay { if spike == s.atMs { Circle().strokeBorder(.primary, lineWidth: 2).frame(width: 15, height: 15) } }
+                                .overlay { if spike == s.startMs { Circle().strokeBorder(.primary, lineWidth: 2).frame(width: 15, height: 15) } }
                                 .frame(width: 24, height: 24).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -238,7 +241,7 @@ private struct MonitorTops: View {
     @Binding var spike: UInt64?
 
     var body: some View {
-        let then = m.spikes.first { $0.atMs == spike }
+        let then = m.spikes.first { $0.startMs == spike }
         VStack(alignment: .leading, spacing: 12) {
             if let then {
                 HStack(alignment: .firstTextBaseline) {
@@ -343,11 +346,15 @@ extension SelfTest {
         NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) }?.setFrame(NSRect(x: 80, y: 60, width: 1200, height: 900), display: true)
         await rest(2)
         st.held = true
+        let from = Date()
         st.isOpen = true
-        await rest(2)
+        // 混んでいると、答えが遅れる
+        while st.monitor == nil, st.error == nil, Date().timeIntervalSince(from) < 12 { await rest(0.05) }
+        let took = Int(Date().timeIntervalSince(from) * 1000)
+        await rest(1)
         check("open", popover() != nil)
         check("asked", st.monitor != nil && st.error == nil)
-        log("SELFTEST real points=\(st.monitor?.points.count ?? -1) tops=\(st.monitor?.tops.count ?? -1) error=\(st.error ?? "-")")
+        log("SELFTEST real points=\(st.monitor?.points.count ?? -1) tops=\(st.monitor?.tops.count ?? -1) error=\(st.error ?? "-") took=\(took)ms")
         shot("0-real")
 
         let now = UInt64(Date().timeIntervalSince1970 * 1000), min: UInt64 = 60_000
@@ -368,12 +375,12 @@ extension SelfTest {
         let waiting = [QueueItem(cmd: "scripts/verify.sh app", heavy: true, id: 2, name: "見本の仕事 B", queuedMs: ago(32), startsMs: now + 4 * min),
                        QueueItem(cmd: "swift build", heavy: true, id: 3, name: "窓口", queuedMs: ago(24))]
         let bands = busy.map { LoadBand(endMs: $0.1.map(ago), heavy: $0.2, startMs: ago($0.0)) }
-        let peak = LoadSpike(atMs: points.max { $0.load < $1.load }!.atMs, load: points.map(\.load).max()!, tops: [tops[1], tops[3]])
+        let peak = LoadSpike(atMs: points.max { $0.load < $1.load }!.atMs, load: points.map(\.load).max()!, startMs: ago(38), tops: [tops[1], tops[3]])
         let full = Monitor(bands: bands, cores: 8, nowMs: now, points: points, pressure: 1, running: running, spikes: [peak], tops: tops, topsMs: now, waiting: waiting)
         st.monitor = full
         await rest(1)
         shot("1-busy")
-        st.spike = peak.atMs
+        st.spike = peak.startMs
         await rest(0.6)
         shot("2-spike")
         st.spike = nil
