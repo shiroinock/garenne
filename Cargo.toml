@@ -5,3 +5,9 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "MIT"
+
+# macOS の既定(unpacked)は、組み立てるたびに名前の変わる途中のファイル(.o)を target に残し、消さない。1つの枠で 5 万個・
+# 十数 GB になっていた。残さなくても、組み立て直しは増えない。無くなるのは、バックトレースの行番号とデバッガの行の情報だけ
+# (panic した場所は出る)
+[profile.dev]
+split-debuginfo = "off"

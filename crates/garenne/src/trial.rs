@@ -101,7 +101,7 @@ fn alive(p: &Path, running: &str) -> bool {
 }
 
 /// フォルダの中の、ディスクで使っている大きさ(リンクはたどらない)
-pub(crate) fn bytes(p: &Path) -> u64 {
+fn bytes(p: &Path) -> u64 {
     let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
     let inner = m.is_dir().then(|| std::fs::read_dir(p).ok()).flatten();
     m.blocks() * 512 + inner.into_iter().flatten().flatten().map(|e| bytes(&e.path())).sum::<u64>()
@@ -215,7 +215,7 @@ fn remove(p: &Path) -> Result<()> {
 }
 
 /// 消した量を記録する(書けなくても、片付けは済んでいる)
-fn note(data: &Path, path: &Path, built_only: bool, bytes: u64) {
+pub(crate) fn note(data: &Path, path: &Path, built_only: bool, bytes: u64) {
     if bytes == 0 {
         return;
     }

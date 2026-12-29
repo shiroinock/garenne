@@ -209,6 +209,7 @@ impl<'a> StepCtx<'a> {
             let _ = std::fs::remove_file(&file);
             // 終わり方によらず、段が残した試しの置き場から、組み立てたものを消す(まだ動いているものは、触らずに残る)
             crate::trial::trim_step(&c.data_dir, &mark);
+            crate::trial::note(&c.data_dir, &dir.join("target"), true, crate::worktree::trim_target(&dir));
             match ended {
                 // 終わったことにしない。残ったものを記録し、次に流す前に、いなくなったかを確かめる
                 Err(e) if e.is::<crate::runner::Left>() => {
