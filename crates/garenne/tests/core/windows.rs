@@ -186,7 +186,8 @@ fn xcrun_run_by_agents_does_not_start_simulators() {
     std::fs::write(real.join("xcrun"), "#!/bin/sh\nfor a; do echo \"[$a]\"; done\nexit 3\n").unwrap();
     std::fs::set_permissions(real.join("xcrun"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |args: &[&str]| {
-        let path = format!("{}:{}:{}:/usr/bin:/bin", gate.display(), twice.display(), real.display());
+        let (a, b) = (gate.display(), twice.display());
+        let path = format!("{a}:{b}:{a}:{b}:{}:/usr/bin:/bin", real.display());
         let mut c = Command::new(gate.join("xcrun"));
         c.args(args).env("PATH", path).env("GARENNE_DATA_DIR", l.core.data()).env_remove("GARENNE_QUEUE_WEIGHT");
         c.stdin(Stdio::null()).output().unwrap()
@@ -199,4 +200,14 @@ fn xcrun_run_by_agents_does_not_start_simulators() {
         let want: String = args.iter().map(|a| format!("[{a}]\n")).collect();
         assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned()), (Some(3), want), "{o:?}");
     }
+    // 前の版に戻しても、余計な文を出さずに流す
+    let old = l.core.dir.join("old");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::copy(gate.join("xcrun"), old.join("xcrun")).unwrap();
+    std::fs::write(old.join("garenne"), "#!/bin/sh\necho '知らない道具' >&2\nexit 2\n").unwrap();
+    std::fs::set_permissions(old.join("garenne"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut c = Command::new(old.join("xcrun"));
+    c.args(["simctl", "list"]).env("PATH", format!("{}:{}:/usr/bin:/bin", old.display(), real.display()));
+    let o = c.stdin(Stdio::null()).output().unwrap();
+    assert_eq!((String::from_utf8_lossy(&o.stdout).as_ref(), o.stderr.len()), ("[simctl]\n[list]\n", 0), "{o:?}");
 }

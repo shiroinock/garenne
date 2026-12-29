@@ -199,7 +199,7 @@ impl Look for Real {
 pub(crate) type Root = (u32, u64, Option<String>);
 
 /// 見つけた `simctl` を記録するときの名前
-const SIMCTL: &str = "simctl";
+pub(crate) const SIMCTL: &str = "simctl";
 
 /// 見つけたものと、止めるべき相手(PID と立った時刻)
 pub(crate) struct Hit {
@@ -423,16 +423,17 @@ pub(crate) fn write_gates(dir: &Path, garenne: Option<&Path>) -> Result<()> {
     }
     for name in SIM_GATES {
         // 組み立ての中で何度も呼ばれるので、関わりのないものは、garenne を立てずにそのまま流す。本物は、PATH のこのフォルダより
-        // 後ろから探す(包みが重なっていても、戻らないように)
+        // いちばん後ろから探す(包みが重なっていても、互いに呼び続けないように)
         let body = format!(
             "#!/bin/sh\n# garenne が書く。エージェントが、シミュレーターを列の外で立てないようにする包み\n\
+             # 前の版に戻した garenne は、この包みを知らない。そのときは、そのまま流す\n\
              case \" $* \" in\n\
-             *simctl*|*imulator*) {exe} window-gate {name} \"$@\"; [ $? = 86 ] && exit 1 ;;\n\
+             *simctl*|*\" test\"*) if {exe} window-gate sims 2> /dev/null; then {exe} window-gate {name} \"$@\" || exit 1; fi ;;\n\
              esac\n\
-             me=$(dirname \"$0\"); past=; IFS=:; set -f\n\
+             me=$(dirname \"$0\"); past=; real=; IFS=:; set -f\n\
              for d in $PATH; do\n\
-             if [ \"$d\" = \"$me\" ]; then past=1; elif [ -n \"$past\" ] && [ -x \"$d/{name}\" ]; then unset IFS; exec \"$d/{name}\" \"$@\"; fi\n\
-             done\nunset IFS\nexec /usr/bin/{name} \"$@\"\n"
+             if [ \"$d\" = \"$me\" ]; then past=1; real=; elif [ -n \"$past\" ] && [ -z \"$real\" ] && [ -x \"$d/{name}\" ]; then real=$d/{name}; fi\n\
+             done\nunset IFS\nexec \"${{real:-/usr/bin/{name}}}\" \"$@\"\n"
         );
         crate::wrap::write_if_changed(&dir.join(name), &body, 0o755)?;
     }
@@ -465,11 +466,35 @@ pub(crate) fn boots_outside(tool: &str, args: &[String], heavy: bool) -> bool {
         (_, Some(i)) => &args[i + 1..],
         _ => return false,
     };
-    // 組み立てるだけなら立たない。試験は、列の中なら1つずつになる
-    let tests = rest.iter().any(|a| matches!(a.as_str(), "test" | "test-without-building"));
-    let to = rest.windows(2).any(|w| w[0] == "-destination" && w[1].contains("Simulator"));
+    // 組み立てるだけなら立たない。試験は、列の中なら1つずつになる。`-scheme test` のような値は、試験の頼みではない
+    let tests = rest.iter().enumerate().any(|(i, a)| {
+        let value = i > 0 && TAKES_VALUE.contains(&rest[i - 1].as_str());
+        !value && matches!(a.as_str(), "test" | "test-without-building")
+    });
+    // 番号だけで指したものは、本物の端末かシミュレーターかが分からないので、列に並んでもらう
+    let to = rest.windows(2).any(|w| {
+        w[0] == "-destination" && (w[1].contains("Simulator") || (w[1].contains("id=") && !w[1].contains("platform=")))
+    });
     tests && to && !heavy
 }
+
+/// 値を1つ取る `xcodebuild` の指定
+const TAKES_VALUE: &[&str] = &[
+    "-project",
+    "-workspace",
+    "-scheme",
+    "-target",
+    "-configuration",
+    "-xcconfig",
+    "-arch",
+    "-sdk",
+    "-toolchain",
+    "-destination",
+    "-derivedDataPath",
+    "-resultBundlePath",
+    "-testPlan",
+    "-xctestrun",
+];
 
 fn sim_gate(tool: &str, args: &[std::ffi::OsString], data: &Path) -> ! {
     let words: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -479,8 +504,7 @@ fn sim_gate(tool: &str, args: &[std::ffi::OsString], data: &Path) -> ! {
     }
     eprintln!("{SIM_REFUSED}");
     note(&data.join("window-gates.jsonl"), GateDid::Refused, tool);
-    // 包みに、流さないことを伝える
-    std::process::exit(86);
+    std::process::exit(1);
 }
 
 const SIM_REFUSED: &str = "garenne: シミュレーターを、ここから立てない(立ち上げるときに 100 を超えるプロセスが一度に動き、人の Mac が重くなる)。\n\
@@ -618,6 +642,10 @@ const REFUSED: &str = "garenne: 人が作業している画面に出るので、
 pub fn gate(tool: &str, args: &[std::ffi::OsString], data: &Path) -> ! {
     use std::io::{IsTerminal, Read, Write};
     use std::os::unix::process::CommandExt;
+    // 包みが、この garenne が下の道具を知っているかを確かめる
+    if tool == "sims" {
+        std::process::exit(0);
+    }
     if SIM_GATES.contains(&tool) {
         sim_gate(tool, args, data);
     }
@@ -732,6 +760,7 @@ mod tests {
             ("xcrun", "simctl bootstatus X -b"),
             ("xcodebuild", "test -scheme A -destination platform=iOS~Simulator,name=x"),
             ("xcrun", "xcodebuild test -destination platform=iOS-Simulator"),
+            ("xcodebuild", "build test -destination id=ABCD"),
         ] {
             assert!(said(tool, line, false), "{line}");
         }
@@ -742,6 +771,7 @@ mod tests {
             ("xcrun", "swift test"),
             ("xcodebuild", "build -destination generic/platform=iOS-Simulator"),
             ("xcodebuild", "test -destination platform=macOS"),
+            ("xcodebuild", "-scheme test -destination generic/platform=iOS-Simulator build"),
         ] {
             assert!(!said(tool, line, false), "{line}");
         }

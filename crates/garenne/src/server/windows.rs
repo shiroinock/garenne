@@ -134,8 +134,12 @@ async fn tell_stopped(core: &Arc<Core>, f: &Found, often: bool) {
     }
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
     let who = f.session.clone().unwrap_or_else(|| "本体が流した段".into());
+    let what = match f.app.as_str() {
+        crate::windows::SIMCTL => "シミュレーターを、列の外でくり返し立てようとしている",
+        _ => "人の画面に窓を出すブラウザを、くり返し立てている",
+    };
     let body = format!(
-        "{who} の立てた {} を、1時間に {} 回止めた。人の画面に窓を出すブラウザを、くり返し立てている。\n\
+        "{who} の立てた {} を、1時間に {} 回止めた。{what}。\n\
          記録: {}",
         f.app,
         OFTEN.0,
