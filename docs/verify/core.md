@@ -53,6 +53,7 @@ nix develop -c cargo build --manifest-path "$b/Cargo.toml" --target-dir "$b/targ
 - タスクやワークフローに関わるなら、`$G/repo` に小さな git のリポジトリを作って使う(下の「止まったワークフローを作る」)。このリポジトリや、人のリポジトリではタスクを立てない。
 - `review` と `verify` の段は、偽物では失敗する。答えが要るなら、`$G/bin/claude` を、決まった答えを返すものに書き換える(書き方の例は `crates/garenne/tests/core/flows.rs` の `answer_review` と `answer_verify`)。本物の `claude`・`codex` でしか見られないことは、確かめられなかったとする。
 - GitHub に書くもの(PR を作る・マージする)は動かさない。確かめられなかったとする。
+- origin の要るリポジトリを作るときは、手元に `git init --bare` したものを origin にする。置き場の git は、人の認証とキーチェーンを使わず、手元のリポジトリとしかやり取りしない(`https` や `ssh` の origin は断る)。`env.sh` を外したり、この設定を上書きしたりしない(人の画面に、キーチェーンのダイアログが出る)。GitHub の URL が要るときは、`git config url.<手元のリポジトリ>.insteadOf <URL>` で手元に向ける。`gh` も、いつも失敗する偽物になっている。
 
 ### 止まったワークフローを作る
 
