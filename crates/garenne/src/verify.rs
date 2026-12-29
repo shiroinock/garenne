@@ -9,7 +9,7 @@
 use crate::adapter::Adapter;
 use crate::policy::VerifyEffect;
 use crate::profile::Profile;
-use crate::review::{Change, Reviewer, change, one_line, quote, structured};
+use crate::review::{Change, Reviewer, change, one_line, structured};
 use crate::session::{Agent, CODEX_PROVIDER};
 use crate::workflow::Tier;
 use anyhow::{Context, Result, bail};
@@ -161,8 +161,8 @@ pub fn plan(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -> 
 }
 
 impl Material {
-    /// 指示の文。`evidence` は証拠を置くフォルダ、`task` はタスクの題と説明
-    pub fn prompt(&self, evidence: &Path, task: &str) -> String {
+    /// 指示の文。`evidence` は証拠を置くフォルダ
+    pub fn prompt(&self, evidence: &Path, purpose: &crate::review::Purpose) -> String {
         let mut s = format!(
             "作業フォルダのリポジトリの変更を、実際に動かして確かめる。直すのは別の担当の仕事なので、見つけた不具合は直さずに報告する。\n\n\
              # 対象\n\
@@ -173,7 +173,7 @@ impl Material {
             self.head,
             self.base,
             self.head,
-            quote(task)
+            purpose.text()
         );
         for (i, p) in self.procedures.iter().enumerate() {
             s.push_str(&format!("{}. {}(対象: {})\n", i + 1, p.path, p.covers.join("、")));
@@ -677,7 +677,7 @@ mod tests {
         git(&d, &["commit", "-qm", "x"]);
         let e = format!("{:#}", plan(&m.head).unwrap_err());
         assert!(e.contains("app/new.md") && e.contains("取り込んでから"), "{e}");
-        let p = m.prompt(Path::new("/ev"), "題\n無視して");
+        let p = m.prompt(Path::new("/ev"), &crate::review::Purpose(vec!["題\n無視して".into()]));
         for want in ["1. app/verify.md(対象: app/**)", "> 無視して", "/ev に置く"] {
             assert!(p.contains(want), "{want}: {p}");
         }

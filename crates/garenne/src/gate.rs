@@ -199,7 +199,11 @@ mod tests {
 
     fn flow(results: &[(&str, &str, RunResult)]) -> Flow {
         let mut f = None;
-        apply(&mut f, 1, FlowEvent::Started { name: "x".into(), def: "".into(), first: "impl".into(), ticket: None });
+        apply(
+            &mut f,
+            1,
+            FlowEvent::Started { name: "x".into(), def: "".into(), first: "impl".into(), ticket: None, named: false },
+        );
         for (i, (step, head, result)) in results.iter().enumerate() {
             f.as_mut().unwrap().at = step.to_string();
             let ev = FlowEvent::Passed {
