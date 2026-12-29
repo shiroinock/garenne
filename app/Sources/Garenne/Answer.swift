@@ -22,6 +22,7 @@ enum AnswerText {
     static let unsent = "本体につながっていないので、答えを送れなかった。書いたものは残してある"
     static func late(_ label: String) -> String { "「\(label)」は送らなかった。その質問は、もう答えを待っていない" }
     static func refused(_ label: String, _ why: String) -> String { "「\(label)」という答えは通らなかった(\(why))" }
+    static func again(_ why: String) -> String { "通っていない答えがある(\(why))。⌘⇧A で開いて、答え直す" }
     static let through = "もう待っていない"
     static let inPane = "右のターミナルで、承認か答えを待っている"
     static let nobody = "話せる相手がいない。リードも窓口も動いていない"
@@ -117,6 +118,7 @@ final class AnswerState: ObservableObject {
         (isOpen, talking, typing) = (false, false, false)
         PicturePick.shared.clear()
         ViewerLog.write("close", to: "answer.jsonl", began: opened, ["left": mine.count])
+        TerminalStore.shared.giveBack()
         // ペインに出ていたターミナルは元のペインに戻り、このモードだけのものは外す(セッションは動き続ける)。消えていく動きの
         // あいだに中身が抜けないよう、終わってから外す
         DispatchQueue.main.asyncAfter(deadline: .now() + KanbanState.duration + 0.1) { [self] in

@@ -170,11 +170,13 @@ final class SessionsModel: ObservableObject {
         asks = snap.asks
         let back = !linked
         linked = true
-        if back { remindUnsent() }
+        // つながらない、という断りを消す(下で、送れなかった答えのわけを出すことがある)
+        if back { error = nil }
         tasks = snap.tasks
         queue = snap.queue
         if let u = snap.usage, u != usage { usage = u }
         settleDrafts()
+        if back, error == nil { remindUnsent() }
         show()
         Notifier.shared.sync(self)
         loadNotices()
@@ -214,8 +216,8 @@ final class SessionsModel: ObservableObject {
                 Task { await askHolders() }
             }
         } else {
-            error = nil
-            if linked { remindUnsent() }
+            // 一覧が先に届いていれば、もう消してある
+            if !linked { error = nil }
             fallback?.invalidate()
             fallback = nil
             // 最初の一覧は、つながったと決まる前に届くことがあるので、ここでも読む
@@ -362,7 +364,7 @@ final class SessionsModel: ObservableObject {
 
     /// つながり直したとき:切れているあいだに送れなかった答えがあれば、そう伝える(つながりの断りは、つながると消えるので)
     private func remindUnsent() {
-        if asks.contains(where: { unanswered[$0.id] == AnswerText.unsent }) { error = AnswerText.unsent }
+        if let why = asks.lazy.compactMap({ self.unanswered[$0.id] }).first { error = AnswerText.again(why) }
     }
 
     /// 送る前に、送れないと分かった

@@ -693,6 +693,18 @@ final class TerminalStore {
         containers[pane] = set
     }
 
+    /// 重ねた画面が借りていたターミナルを、すぐに元のペインに戻す(このあとワークスペースの一覧が、ペインの絵を撮ることがある)
+    func giveBack() {
+        for (id, set) in containers {
+            let all = set.allObjects, fronts = all.filter(\.front)
+            guard !fronts.isEmpty else { continue }
+            fronts.forEach { $0.front = false }
+            guard let v = views[id], fronts.contains(where: { $0 === v.superview }),
+                  let home = all.last(where: { c in c.window != nil && !fronts.contains { $0 === c } }) else { continue }
+            home.adopt(v)
+        }
+    }
+
     /// ターミナルを、窓に載っている器に載せる(SwiftUI は古い器を更新してから外すことがあり、そのままだと
     /// ターミナルが古い器ごと窓から外れて、描かれなくなる)
     func place(_ pane: UUID) {
