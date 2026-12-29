@@ -215,7 +215,8 @@ fn the_last_touched_screen_decides_the_size() {
     wait_size(&mut mac, (180, 40, true));
     // 入力だけでは替わらない(端末が自分で返す応答も、入力として届くので)
     phone.get_mut().write_all(&proto::encode_frame(proto::FRAME_INPUT, b"x")).unwrap();
-    // 持ち主が切れたら、残った画面の大きさに戻る。子も、その大きさになっている
+    // 持ち主が切れたら、残った画面の大きさに戻る。子が新しい大きさで描いたものは、知らせのあとに届く
+    std::thread::sleep(Duration::from_millis(300));
     drop(mac);
     wait_size(&mut phone, (60, 30, true));
     let mut seen = String::new();
@@ -238,6 +239,18 @@ fn a_screen_without_notices_resizes_as_before() {
     old.get_mut().write_all(&proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(120, 40))).unwrap();
     // read_until は、知らせの枠が来たら落ちる
     read_until(&mut old, "40 120");
+}
+
+/// 中のプログラムが端末の大きさを変えていても、つなぐと、つないだ画面の大きさに戻る
+#[test]
+fn joining_at_the_same_size_undoes_a_change_by_the_child() {
+    let h = start();
+    let id = spawn(&h.sock, "stty rows 40 cols 120; echo ready; trap 'stty size' WINCH; while :; do sleep 0.05; done");
+    let (_, mut a) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24 });
+    read_until(&mut a, "ready");
+    a.get_mut().write_all(&proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(80, 24))).unwrap();
+    let (_, mut b) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24 });
+    read_until(&mut b, "24 80");
 }
 
 /// 前と同じ大きさの端末でつないでも、高さを一瞬変えて描き直させる

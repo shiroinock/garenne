@@ -817,9 +817,9 @@ async fn attach(
     rows: u16,
 ) -> Result<()> {
     // attached は呼ぶ側が数えてある。ここでは、終わるときに減らす
-    let me = viewers_change(&s, |v| v.join((cols, rows)));
+    let me = viewers_change(&s, |me, v| v.state().1 == Some(*me), |v| v.join((cols, rows)));
     let res = attach_counted(&s, rd, &mut wr, me).await;
-    viewers_change(&s, |v| v.leave(me));
+    viewers_change(&s, |_, _| false, |v| v.leave(me));
     *s.attached.lock().unwrap() -= 1;
     s.listing.changed();
     res
@@ -881,13 +881,10 @@ async fn pump(
                     proto::FRAME_RESIZE if payload.len() == 4 => {
                         let cols = u16::from_be_bytes([payload[0], payload[1]]);
                         let rows = u16::from_be_bytes([payload[2], payload[3]]);
-                        // 0 は、まだ大きさの決まっていない画面
-                        if cols > 0 && rows > 0 {
-                            viewers_change(&s, |v| v.resize(me, (cols, rows)));
-                        }
+                        viewers_change(&s, |_, v| v.state().1 == Some(me), |v| v.resize(me, (cols, rows)));
                     }
-                    proto::FRAME_OWN => viewers_change(&s, |v| v.own(me)),
-                    proto::FRAME_FOLLOW => viewers_change(&s, |v| v.follow(me)),
+                    proto::FRAME_OWN => viewers_change(&s, |_, v| v.state().1 == Some(me), |v| v.own(me)),
+                    proto::FRAME_FOLLOW => viewers_change(&s, |_, _| false, |v| v.follow(me)),
                     _ => {}
                 }
             }
@@ -917,9 +914,32 @@ async fn pump(
             hold = None;
         }
         changed.borrow_and_update();
-        // 大きさが替わったら、続きの出力より先に知らせる
-        let now = s.viewers.lock().unwrap().notice(me);
-        if now != told {
+        let (notice, chunk, gap, closed) = {
+            // 大きさと出力を、同じ鍵の中で見る(大きさを当てるのも、この鍵の中。替わったあとの出力を、知らせより先に送らないように)
+            let v = s.viewers.lock().unwrap();
+            let now = v.notice(me);
+            let out = s.out.lock().unwrap();
+            let gap = off < out.start;
+            if gap {
+                off = out.start;
+            }
+            // 閉じていれば、閉じたときの位置までだけ送る
+            let mut limit = out.closed_at.unwrap_or_else(|| out.end()).max(out.start);
+            // 替わる前の出力が残っていれば、先にそこまで送る
+            let notice = (now != told && off >= v.at).then_some(now);
+            if now != told && notice.is_none() {
+                limit = limit.min(v.at);
+            }
+            let from = (off - out.start) as usize;
+            let to = (from + CHUNK).min((limit - out.start) as usize).max(from);
+            let chunk: Vec<u8> = out.recent.range(from..to).copied().collect();
+            (notice, chunk, gap, out.closed_at.is_some_and(|c| off + (to - from) as u64 >= c))
+        };
+        if gap {
+            // 最近の出力より遅れた。抜けた分は戻せないので、描き直させる
+            redraw(s);
+        }
+        if let Some(now) = notice {
             told = now;
             if let Some(((cols, rows), mine)) = now {
                 let mut payload = proto::resize_payload(cols, rows).to_vec();
@@ -930,23 +950,6 @@ async fn pump(
                     _ = &mut input => break,
                 }
             }
-        }
-        let (chunk, gap, closed) = {
-            let out = s.out.lock().unwrap();
-            let gap = off < out.start;
-            if gap {
-                off = out.start;
-            }
-            // 閉じていれば、閉じたときの位置までだけ送る
-            let limit = out.closed_at.unwrap_or_else(|| out.end()).max(out.start);
-            let from = (off - out.start) as usize;
-            let to = (from + CHUNK).min((limit - out.start) as usize).max(from);
-            let chunk: Vec<u8> = out.recent.range(from..to).copied().collect();
-            (chunk, gap, out.closed_at.is_some_and(|c| off + (to - from) as u64 >= c))
-        };
-        if gap {
-            // 最近の出力より遅れた。抜けた分は戻せないので、描き直させる
-            redraw(s);
         }
         if !chunk.is_empty() {
             off += chunk.len() as u64;
@@ -978,15 +981,19 @@ async fn pump(
     Ok(())
 }
 
-/// つないでいる画面を変え、持ち主の大きさが替わったら端末に当てる
-fn viewers_change<T>(s: &Session, f: impl FnOnce(&mut Viewers) -> T) -> T {
+/// つないでいる画面を変え、持ち主の大きさを端末に当てる。`touched` は、変えたのが持ち主のほうの画面か(大きさが同じでも
+/// 当て直す。中のプログラムが、端末の大きさを変えていることがあるので)
+fn viewers_change<T>(s: &Session, touched: impl FnOnce(&T, &Viewers) -> bool, f: impl FnOnce(&mut Viewers) -> T) -> T {
     let mut v = s.viewers.lock().unwrap();
     let (was, owner) = (v.size(), v.state().1);
     let out = f(&mut v);
-    if let Some((cols, rows)) = v.size().filter(|n| was != Some(*n)) {
+    let (now, size) = (v.state(), v.size());
+    if was != size || owner != now.1 {
+        v.at = s.out.lock().unwrap().end();
+    }
+    if let Some((cols, rows)) = size.filter(|_| was != size || touched(&out, &v)) {
         resize(s, cols, rows);
     }
-    let (now, size) = (v.state(), v.size());
     drop(v);
     if now.0 > 1 && now.1 != owner {
         screen::record_owner(s, now.0, size);

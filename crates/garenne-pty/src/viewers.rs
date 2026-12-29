@@ -15,6 +15,12 @@ struct Viewer {
     /// 大きさの知らせを頼んだか。頼んでいない画面(前からあるもの)は「持ち主になる」を言えないので、大きさを
     /// 言ったときに持ち主にする(持ち主を決める前と同じ動き)
     follows: bool,
+    /// 大きさがまだ決まっていないうちに触られた。決まったら持ち主になる
+    wants: bool,
+}
+
+fn known(size: Size) -> bool {
+    size.0 > 0 && size.1 > 0
 }
 
 #[derive(Default)]
@@ -23,6 +29,8 @@ pub struct Viewers {
     clock: u64,
     owner: Option<u64>,
     all: BTreeMap<u64, Viewer>,
+    /// 最後に替わったときの、出力の位置。ここまでの出力は前の大きさのものなので、知らせより先に送る
+    pub at: u64,
 }
 
 impl Viewers {
@@ -30,7 +38,7 @@ impl Viewers {
     pub fn join(&mut self, size: Size) -> u64 {
         self.next += 1;
         let id = self.next;
-        self.all.insert(id, Viewer { size, touched: 0, follows: false });
+        self.all.insert(id, Viewer { size, touched: 0, follows: false, wants: false });
         self.own(id);
         id
     }
@@ -39,7 +47,8 @@ impl Viewers {
     pub fn leave(&mut self, id: u64) {
         self.all.remove(&id);
         if self.owner == Some(id) {
-            self.owner = self.all.iter().max_by_key(|(_, v)| v.touched).map(|(id, _)| *id);
+            self.owner =
+                self.all.iter().filter(|(_, v)| known(v.size)).max_by_key(|(_, v)| v.touched).map(|(id, _)| *id);
         }
     }
 
@@ -47,7 +56,11 @@ impl Viewers {
         self.clock += 1;
         if let Some(v) = self.all.get_mut(&id) {
             v.touched = self.clock;
-            self.owner = Some(id);
+            v.wants = !known(v.size);
+            // 大きさの分からない画面には渡さない(端末に当てるものが無く、前の持ち主にも知らせられないので)
+            if !v.wants {
+                self.owner = Some(id);
+            }
         }
     }
 
@@ -59,16 +72,18 @@ impl Viewers {
 
     /// その画面の大きさが変わった
     pub fn resize(&mut self, id: u64, size: Size) {
-        let Some(v) = self.all.get_mut(&id) else { return };
+        let Some(v) = self.all.get_mut(&id).filter(|_| known(size)) else { return };
+        // 前からある画面は、つないだ直後に同じ大きさを送り直すので、変わったときだけ、触ったとみなす
+        let moved = v.size != size;
         v.size = size;
-        if !v.follows {
+        if v.wants || (moved && !v.follows) {
             self.own(id);
         }
     }
 
-    /// 端末に当てる大きさ。まだ大きさの分からない画面(0)が持ち主なら無し
+    /// 端末に当てる大きさ。大きさの分かる画面が1つも無ければ無し
     pub fn size(&self) -> Option<Size> {
-        self.owner.and_then(|id| self.all.get(&id)).map(|v| v.size).filter(|s| s.0 > 0 && s.1 > 0)
+        self.owner.and_then(|id| self.all.get(&id)).map(|v| v.size)
     }
 
     /// いくつの画面がつないでいて、どれが持ち主か
@@ -133,11 +148,24 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_size_is_not_applied() {
+    fn a_screen_without_a_size_owns_once_it_has_one() {
         let mut v = Viewers::default();
-        let a = v.join((0, 0));
-        assert_eq!(v.size(), None);
-        v.resize(a, (80, 24));
-        assert_eq!(v.size(), Some((80, 24)));
+        let a = v.join((80, 24));
+        v.follow(a);
+        let b = v.join((0, 0));
+        v.follow(b);
+        assert_eq!(v.notice(a), Some(((80, 24), true)));
+        assert_eq!(v.notice(b), Some(((80, 24), false)));
+        v.resize(b, (60, 30));
+        assert_eq!(v.notice(a), Some(((60, 30), false)));
+    }
+
+    #[test]
+    fn sending_the_same_size_again_does_not_take_over() {
+        let mut v = Viewers::default();
+        let old = v.join((80, 24));
+        v.join((120, 40));
+        v.resize(old, (80, 24));
+        assert_eq!(v.size(), Some((120, 40)));
     }
 }
