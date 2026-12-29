@@ -3,6 +3,49 @@
 use crate::harness::*;
 use std::time::{Duration, Instant};
 
+/// 長い文を受ける引数は、どれも `-` なら標準入力から読む
+#[test]
+fn a_dash_reads_the_text_from_standard_input() {
+    let l = Launcher::new();
+    let me = ok(&l.cli(&["start", "claude"])).trim().to_string();
+    let run_as = |who: Option<&str>, args: &[&str], input: &str| {
+        let file = l.core.dir.join("input");
+        std::fs::write(&file, input).unwrap();
+        l.cli_from(who, args, std::fs::File::open(file).unwrap())
+    };
+    let run = |args: &[&str], input: &str| run_as(None, args, input);
+    let err = |o: std::process::Output| {
+        assert!(!o.status.success(), "通った: {o:?}");
+        String::from_utf8_lossy(&o.stderr).to_string()
+    };
+    ok(&run(&["notify", "--to", &me, "-"], "報告\n二行目\n"));
+    ok(&run(&["notify", "--to", &me], "引数なし"));
+    let v: serde_json::Value =
+        serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--json", "--session", &me]))).unwrap();
+    assert_eq!((&v[0]["body"], &v[1]["body"]), (&"報告\n二行目\n".into(), &"引数なし".into()));
+    assert!(err(run(&["notify", "--to", &me, "-"], " \n")).contains("本文が空"));
+    let repo = repo_with_origin(&std::fs::canonicalize(&l.core.dir).unwrap());
+    let id = ok(&run(&["ticket", "add", "題", "--cwd", repo.to_str().unwrap(), "--body", "-"], "説明の文"));
+    assert!(ok(&l.cli(&["ticket", "show", id.trim()])).contains("説明の文"));
+    let edit = ["ticket", "edit", id.trim(), "--body", "-"];
+    assert!(err(run(&edit, "")).contains("説明が空"));
+    let task = ok(&run(&["task", "new", "題", "--cwd", repo.to_str().unwrap(), "--body", "-"], "タスクの説明"));
+    let task = task.trim();
+    assert_eq!(task_json(&l, task)["body"], "タスクの説明");
+    let lead = task_json(&l, task)["lead"].as_str().unwrap().to_string();
+    let o = run(&["task", "new", "題", "--cwd", repo.to_str().unwrap(), "--body", "-", "--attach"], "x");
+    assert!(err(o).contains("一緒に使えない"));
+    ok(&run_as(Some(&lead), &["decision", "add", "決めた", "--task", task, "--body", "-"], "わけの文"));
+    ok(&l.cli(&["task", "hold", "add", "確認", "--task", task]));
+    ok(&run(&["task", "hold", "done", "1", "--task", task, "--note", "-"], "見た"));
+    let t = task_json(&l, task);
+    assert_eq!(
+        (&t["decisions"][0]["body"], &t["holds"][0]["done"]["note"]),
+        (&"わけの文".into(), &"見た".into()),
+        "{t}"
+    );
+}
+
 #[test]
 fn an_agent_asks_a_human_and_gets_the_answer() {
     let mut l = Launcher::new();

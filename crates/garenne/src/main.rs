@@ -20,7 +20,7 @@ struct Cli {
 enum Cmd {
     /// 本体を動かす(前に出たまま動く)
     Serve,
-    /// セッションに知らせを置く。本文は引数、無ければ標準入力から
+    /// セッションに知らせを置く。本文は引数、無いか `-` なら標準入力から
     Notify {
         /// 宛て先のセッションの ID
         #[arg(long, required_unless_present_any = ["to_role", "up"], conflicts_with_all = ["to_role", "up"])]
@@ -319,6 +319,36 @@ enum Cmd {
     },
 }
 
+/// 長い文を受ける引数。`-` なら標準入力から読む(流し込まれていないか、空なら断る)。`what` は、断るときの呼び名、
+/// `max` は受け手の上限(バイト)
+pub(crate) fn text_of(given: Option<String>, what: &str, max: usize) -> Result<Option<String>> {
+    if given.as_deref() != Some("-") {
+        return Ok(given);
+    }
+    if unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
+        bail!("{what}が無い(標準入力に流し込むか、引数で渡す)");
+    }
+    let mut raw = Vec::new();
+    std::io::stdin().take(max as u64 + 1).read_to_end(&mut raw).with_context(|| format!("{what}を読めない"))?;
+    if raw.len() > max {
+        bail!("{what}が長すぎる({max} バイトまで)。長いものはファイルに書き、その場所を書く");
+    }
+    let text = String::from_utf8(raw).with_context(|| format!("{what}が UTF-8 でない"))?;
+    if text.trim().is_empty() {
+        bail!("{what}が空(標準入力から読んだ)");
+    }
+    Ok(Some(text))
+}
+
+/// チケットとタスクの説明。リードを立てるときの引数の1つになるので、NUL も断る
+pub(crate) fn description(given: Option<String>) -> Result<Option<String>> {
+    let text = text_of(given, "説明", garenne::ticket::MAX_BODY)?;
+    if text.as_ref().is_some_and(|t| t.contains('\0')) {
+        bail!("説明に、NUL が入っている");
+    }
+    Ok(text)
+}
+
 #[derive(Subcommand)]
 enum QueueCmd {
     /// 順番を待ってからコマンドを流す。出力・終了コード・Ctrl-C は、そのまま流したときと同じ。待つときだけ、標準エラーに
@@ -330,6 +360,9 @@ enum QueueCmd {
         /// merge(マージ待ちの検査)・normal・trial(試しの確認)の順に流す。長く待ったものは、追い越されなくなる
         #[arg(long, value_enum, default_value = "normal")]
         priority: garenne::queue::Priority,
+        /// ほかの重いものが、いつも短いものも含めて、どれも動いていないときだけ流す(長さを測るときに付ける)
+        #[arg(long)]
+        alone: bool,
         #[arg(last = true, required = true)]
         argv: Vec<std::ffi::OsString>,
     },
@@ -392,7 +425,7 @@ enum TaskCmd {
     New {
         /// 題
         title: String,
-        /// 説明(リードに題と一緒に渡す)
+        /// 説明(リードに題と一緒に渡す)。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
         /// 枝分かれのもとのブランチ(既定は origin の既定のブランチ)
@@ -456,10 +489,13 @@ enum TaskCmd {
         /// タスクの ID(既定は GARENNE_TASK_ID)
         id: Option<String>,
     },
-    /// 枠に残ったマージされていない変更(今の様子のもの)を、片付けで捨ててよいと答える
-    Discard {
-        /// タスクの ID(既定は GARENNE_TASK_ID)
-        id: Option<String>,
+    /// リードに任されて人に出ていない質問を、見立てを添えて人に上げる。止まったワークフロー(直しても片付かないもの
+    /// だけ)と、枠に残った変更を捨ててよいか(中身を見て、捨ててよさそうなときだけ)
+    Raise {
+        /// 聞いていることの ID(`garenne asks` に出る。`<タスクの ID>/flow-<回>` か `<タスクの ID>/left-<回>`)
+        ask: String,
+        /// 何が足りないか・何が消えるかと、自分の見立て(画像は、絶対パスを書くとその場に並ぶ)
+        note: String,
     },
     /// 枠に残ったマージされていない変更を、残すと答える(様子が変わるまで、聞き直さず、片付けもしない)
     Keep {
@@ -468,7 +504,7 @@ enum TaskCmd {
     },
     /// 片付ける:出す予定の PR がどれもマージ済み・置き換えた・取りやめのどれかなら(PR を出さないタスクは完了と
     /// 決めてあれば)、タスクのセッションを止め、ブランチを消して、worktree を枠として空ける(無視しているファイルは
-    /// 残す)。マージされていない変更が残っていれば、`garenne task discard` で答えるまで片付けない
+    /// 残す)。マージされていない変更が残っていれば、捨ててよいと人が答えるまで片付けない
     Clean {
         /// タスクの ID(既定は GARENNE_TASK_ID)
         id: Option<String>,
@@ -541,7 +577,7 @@ enum DecisionCmd {
     Add {
         /// 決めたことの要約
         title: String,
-        /// 理由や、比べたほかの案など
+        /// 理由や、比べたほかの案など。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
         /// タスクの ID(既定は GARENNE_TASK_ID)
@@ -586,7 +622,7 @@ enum HoldCmd {
     Done {
         /// 待つことの番号(`garenne task show` で見る)
         n: u32,
-        /// 確かめた結果。マージの質問に添える(画像は、絶対パスを書くとその場に並ぶ)
+        /// 確かめた結果。マージの質問に添える(画像は、絶対パスを書くとその場に並ぶ)。`-` なら標準入力から読む
         #[arg(long)]
         note: Option<String>,
         #[arg(long)]
@@ -1061,8 +1097,11 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         // 本体を使えなくても流す
-        Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, argv }), .. } => {
-            let ask = garenne::queue::Ask { argv: argv.clone(), weight: *weight, priority: *priority };
+        Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, argv }), .. } => {
+            if *alone && *weight == garenne::queue::Weight::Light {
+                bail!("--alone は、重いもの(--weight heavy)にだけ付けられる");
+            }
+            let ask = garenne::queue::Ask { argv: argv.clone(), weight: *weight, priority: *priority, alone: *alone };
             return garenne::queue::run(&sock, &data, ask).await;
         }
         Cmd::ShellSetup { current } => {
@@ -1226,24 +1265,13 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Notify { to, to_role, up, kind, ticket, body } => {
-            if body.is_empty() && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
-                bail!("本文が無い(引数か標準入力で渡す)");
-            }
-            let body = if body.is_empty() {
-                let mut raw = Vec::new();
-                std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("本文を読めない")?;
-                if raw.len() > MAX_BODY {
-                    bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
-                }
-                String::from_utf8(raw).context("本文が UTF-8 でない")?
-            } else {
-                body.join(" ")
-            };
+            let body = if body.is_empty() { "-".to_string() } else { body.join(" ") };
+            let body = text_of(Some(body), "本文", MAX_BODY)?.unwrap_or_default();
             if body.trim().is_empty() {
                 bail!("本文が空");
             }
             if body.len() > MAX_BODY {
-                bail!("本文が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を送る", MAX_BODY);
+                bail!("本文が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を送る");
             }
             let wanted = ticket.clone();
             let op = match (to, to_role) {
@@ -1444,17 +1472,7 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Ask { question, choices, background, ticket, .. } => {
-            let background = match background.as_deref() {
-                Some("-") => {
-                    let mut raw = Vec::new();
-                    std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("背景を読めない")?;
-                    if raw.len() > MAX_BODY {
-                        bail!("背景が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を書く");
-                    }
-                    Some(String::from_utf8(raw).context("背景が UTF-8 でない")?)
-                }
-                _ => background,
-            };
+            let background = text_of(background, "背景", MAX_BODY)?;
             let wanted = ticket.clone();
             let op = Op::Ask { question: question.unwrap_or_default(), background, choices, ticket };
             let (res, _) = client::request(&sock, op).await?;
@@ -1500,6 +1518,10 @@ async fn run() -> Result<()> {
         Cmd::Answer { ask, choice, text, human } => {
             let id = ask.split_once('/').map(|(t, _)| t.to_string());
             let id = id.with_context(|| format!("聞かれたことの ID でない: {ask:?}(garenne asks で見る)"))?;
+            // 本体も断るが、まだ立て直していない前の版の本体は、人の言葉無しでも捨ててしまうので、ここでも断る
+            if choice == garenne::ask::DISCARD && human.as_ref().is_none_or(|h| h.trim().is_empty()) {
+                bail!("{}", garenne::ask::human_decides(&ask, &choice));
+            }
             let act = garenne::proto::TaskAct::Reply { ask: ask.clone(), choice, text, said: human };
             let t = task_act(&sock, id, act).await?;
             if let Some(a) = t.answers.iter().rev().find(|a| a.ask == ask) {
@@ -1617,6 +1639,11 @@ fn print_status(st: &Status) -> Result<()> {
 async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
     match cmd {
         TaskCmd::New { title, body, base, name, agent, model, effort, cwd, human, attach } => {
+            // 標準入力を読み切ると、つないだあとに人が打てない
+            if attach && body.as_deref() == Some("-") {
+                bail!("--body - と --attach は、一緒に使えない(立ててから `garenne attach` でつなぐ)");
+            }
+            let body = description(body)?;
             let cwd = match cwd {
                 Some(c) => std::path::absolute(c)?,
                 None => std::env::current_dir()?,
@@ -1746,14 +1773,20 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     return Ok(());
                 }
             };
-            print_flow(&task_act(sock, task_id(id)?, act).await?);
+            let t = task_act(sock, task_id(id)?, act).await?;
+            print_flow(&t);
             Ok(())
         }
         TaskCmd::Hold { cmd } => {
             use garenne::proto::TaskAct;
             let (id, act) = match cmd {
                 HoldCmd::Add { why, task } => (task, TaskAct::Hold { why }),
-                HoldCmd::Done { n, note, task } => (task, TaskAct::HoldDone { n, note }),
+                HoldCmd::Done { n, note, task } => (
+                    task,
+                    TaskAct::HoldDone {
+                        n, note: text_of(note, "確かめた結果", garenne::task::MAX_LONG_NOTE * 4)?
+                    },
+                ),
             };
             let add = matches!(act, TaskAct::Hold { .. });
             let t = task_act(sock, task_id(id)?, act).await?;
@@ -1782,9 +1815,13 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             eprintln!("garenne: タスク {} の枠に残った変更は、残す(様子が変われば、聞き直す)", t.id);
             Ok(())
         }
-        TaskCmd::Discard { id } => {
-            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Discard).await?;
-            eprintln!("garenne: タスク {} の枠に残った変更は、片付けで捨てる(様子が変われば、答え直す)", t.id);
+        TaskCmd::Raise { ask, note } => {
+            let id = ask.split_once('/').map(|(t, _)| t.to_string());
+            let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
+            use garenne::proto::TaskAct;
+            let flow = ask.contains("/flow-");
+            let act = if flow { TaskAct::FlowRaise { ask, note } } else { TaskAct::LeftRaise { ask, note } };
+            print_raised(&task_act(sock, id, act).await?);
             Ok(())
         }
         TaskCmd::Clean { id } => {
@@ -1798,6 +1835,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
 async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
     match cmd {
         DecisionCmd::Add { title, body, task } => {
+            let body = text_of(body, "理由", MAX_BODY)?;
             let op = Op::Decide { task: task_id(task)?, title, body };
             let (res, _) = client::request(sock, op).await?;
             let d = res.decisions.and_then(|v| v.into_iter().next()).context("本体が決定を返さなかった")?;
@@ -1936,6 +1974,18 @@ fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
     }
     if let Some(r) = &t.closed_reason {
         println!("終わった理由: {}", visible(r));
+    }
+}
+
+/// 見立てを添えて人に上げたあとの、人に出たかの返事
+fn print_raised(t: &garenne::task::TaskRec) {
+    let left: Vec<_> = t.open_holds().map(|h| h.why.as_str()).collect();
+    match left.is_empty() {
+        true => eprintln!("garenne: 見立てを添えて、人に出した"),
+        false => eprintln!(
+            "garenne: 見立ては残したが、「{}」が済むまで人には出ない(済んだら `garenne task hold done`)",
+            visible(&left.join("・"))
+        ),
     }
 }
 

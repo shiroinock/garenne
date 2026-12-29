@@ -3,9 +3,8 @@
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use garenne::proto::{Op, Response};
-use garenne::ticket::{Edit, Leads, MAX_BODY, Priority, State, Ticket, TicketAct};
+use garenne::ticket::{Edit, Leads, Priority, State, Ticket, TicketAct};
 use garenne::{client, visible, visible_line};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// 人に見せるときに並べる、変えているファイルの数(全部は --json で見る)
@@ -48,7 +47,7 @@ pub enum TicketCmd {
         id: String,
         #[arg(long)]
         title: Option<String>,
-        /// `-` なら標準入力から読む。空なら消す
+        /// `-` なら標準入力から読む。消すなら `--body ""`
         #[arg(long)]
         body: Option<String>,
         #[arg(long, value_enum)]
@@ -129,19 +128,6 @@ pub enum TicketCmd {
     },
 }
 
-/// `-` なら標準入力から読む
-fn body_of(body: Option<String>) -> Result<Option<String>> {
-    if body.as_deref() != Some("-") {
-        return Ok(body);
-    }
-    let mut raw = Vec::new();
-    std::io::stdin().take(MAX_BODY as u64 + 1).read_to_end(&mut raw).context("説明を読めない")?;
-    if raw.len() > MAX_BODY {
-        bail!("説明が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を書く");
-    }
-    Ok(Some(String::from_utf8(raw).context("説明が UTF-8 でない")?))
-}
-
 async fn ask(sock: &Path, act: TicketAct) -> Result<Response> {
     Ok(client::request(sock, Op::Ticket { act }).await?.0)
 }
@@ -155,7 +141,9 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
         TicketCmd::Add { title, body, priority, after, cwd } => {
             let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
             let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
-            let t = first(ask(sock, TicketAct::Add { title, body: body_of(body)?, cwd, priority, after }).await?)?;
+            let t = first(
+                ask(sock, TicketAct::Add { title, body: crate::description(body)?, cwd, priority, after }).await?,
+            )?;
             if t.state == State::Candidate {
                 eprintln!("garenne: 候補として書いた(人が選ぶまで渡せない)");
             }
@@ -184,7 +172,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
         }
         TicketCmd::Edit { id, title, body, priority, after, no_after } => {
             let after = (no_after || !after.is_empty()).then_some(after);
-            let edit = Edit { title, body: body_of(body)?, priority, after };
+            let edit = Edit { title, body: crate::description(body)?, priority, after };
             if edit == Edit::default() {
                 bail!("直すものを指す(--title・--body・--priority・--after・--no-after)");
             }

@@ -169,12 +169,24 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
     let o = l.cli(&["task", "clean", &id]);
     assert!(err(&o).contains("マージされていない変更") && err(&o).contains("junk.txt"), "{o:?}");
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "merged");
-    ok(&l.cli(&["task", "discard", &id]));
+    // 捨てるのは人が決める。リードも、よそのセッションでないターミナルも、人の言葉無しでは選べない
+    for from in [Some(lead.as_str()), None] {
+        let o = l.cli_as(from, &["answer", &format!("{id}/left-1"), "discard"]);
+        assert!(err(&o).contains("人が決める"), "{o:?}");
+        assert!(!l.cli_as(from, &["task", "clean", &id]).status.success());
+    }
+    assert!(slot.join("junk.txt").exists());
+    let discard = |n: u32| l.cli(&["answer", &format!("{id}/left-{n}"), "discard", "--human", "捨てて"]);
+    // 聞いたあとに増えたものは、同じ答えでは捨てない(今の様子で聞き直し、それに答えてもらう)
+    std::fs::write(slot.join("more.txt"), "m\n").unwrap();
+    assert!(err(&discard(1)).contains("聞いて"), "聞いたときから変わった");
+    assert_eq!(task_json(&l, &id)["discarded"], serde_json::Value::Null);
+    ok(&discard(2));
     // 答えたあとに様子が変われば、答えは効かない
     std::fs::write(slot.join("junk2.txt"), "j\n").unwrap();
     let o = l.cli(&["task", "clean", &id]);
     assert!(err(&o).contains("junk2.txt"), "{o:?}");
-    ok(&l.cli(&["task", "discard", &id]));
+    ok(&discard(3));
     ok(&l.cli(&["task", "clean", &id]));
 
     // 片付けると、リードは止まり、ブランチは消え、枠は空く(無視しているファイルは残る)
@@ -276,6 +288,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     // 選べないもの・要る文が無いもの・よそのセッションからの答えは断る
     let refused = |o: Output, why: &str| assert!(String::from_utf8_lossy(&o.stderr).contains(why), "{o:?}");
     refused(l.cli(&["answer", &pr_ask, "retry"]), "選べるのは replace・cancel");
+    refused(l.cli(&["task", "raise", &pr_ask, "x"]), "人に上げるものでない");
     refused(l.cli(&["answer", &pr_ask, "replace"]), "題を添える");
     refused(l.cli_as(Some(&lead), &["answer", &pr_ask, "cancel"]), "そのタスクのリードだけ");
     ok(&l.cli_as(Some(&desk), &["answer", &pr_ask, "replace", "やり直し"]));
@@ -288,15 +301,18 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
     pr(8, "MERGED");
     let q = wait_for(&desk, "junk.txt");
-    assert!(q["body"].as_str().unwrap().contains("捨ててよいか"), "{q}");
+    let body = q["body"].as_str().unwrap();
+    assert!(body.contains("捨ててよいか") && body.contains(&format!("garenne task raise {id}/left-1")), "{q}");
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!(from_core(&desk, "junk.txt").len(), 1);
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
 
     // 残すと答えたら、変わるまで聞き直さない
     let left = || -> Option<String> {
-        let v: Vec<serde_json::Value> = serde_json::from_str(&ok(&l.cli(&["asks", "--task", &id, "--json"]))).unwrap();
-        v.first().map(|a| a["id"].as_str().unwrap().to_string())
+        // 窓口が中身を見て上げるまで、人には出さない
+        assert_eq!(ok(&l.cli(&["asks", "--task", &id, "--json"])).trim(), "[]");
+        let all = ok(&l.cli(&["asks", "--task", &id]));
+        all.lines().find(|x| x.starts_with(&format!("{id}/left-"))).map(|x| x.split('\t').next().unwrap().to_string())
     };
     let first = left().unwrap();
     ok(&l.cli(&["answer", &first, "keep"]));
@@ -307,10 +323,24 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     std::fs::write(slot.join("junk.txt"), "changed\n").unwrap();
     wait_for(&desk, &format!("garenne answer {id}/left-2 discard"));
     let second = left().unwrap();
-    refused(l.cli(&["answer", &first, "discard"]), "聞いていない");
+    refused(l.cli(&["answer", &first, "discard", "--human", "捨てて"]), "聞いていない");
 
-    // 捨ててよいと答えると、本体が片付け、窓口に知らせる
-    ok(&l.cli(&["answer", &second, "discard"]));
+    // 窓口は、自分では捨てられない。見立てを添えて人に上げる(前に聞いたものは上げられない)
+    refused(l.cli_as(Some(&desk), &["answer", &second, "discard"]), "人が決める");
+    refused(l.cli_as(Some(&desk), &["task", "raise", &first, "要らない"]), "聞いていない");
+    ok(&l.cli_as(Some(&desk), &["task", "raise", &second, "junk.txt は試し書き。捨ててよいと思う"]));
+    let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    let background = asks[0]["background"].as_str().unwrap();
+    assert!(asks[0]["id"] == second.as_str() && background.contains("試し書き"), "{asks}");
+    assert!(slot.join("junk.txt").exists());
+    // 上げようとしたときに変わっていれば、古い一覧を人に見せず、聞き直す
+    std::fs::write(slot.join("junk.txt"), "again\n").unwrap();
+    refused(l.cli_as(Some(&desk), &["task", "raise", &second, "要らない"]), "聞いていない");
+    let third = left().unwrap();
+    assert_eq!(third, format!("{id}/left-3"));
+
+    // 人が捨ててよいと答えると、本体が片付け、窓口に知らせる
+    ok(&l.cli_as(Some(&desk), &["answer", &third, "discard", "--human", "いいよ"]));
     wait_for(&desk, "本体が片付けた");
     let t = task_json(&l, &id);
     assert_eq!((t["closed"].as_bool(), t["closed_reason"].as_str()), (Some(true), Some("片付けた")));
@@ -484,31 +514,29 @@ fn a_lead_removed_while_github_answers_can_no_longer_change_the_task() {
 
     let wait = dir.join("gh-prs/7.wait");
     let c = std::ffi::CString::new(wait.to_str().unwrap()).unwrap();
-    for act in ["discard", "clean"] {
-        ok(&l.cli(&["role", &lead, "lead"]));
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        let o = std::thread::scope(|s| {
-            let asked = s.spawn(|| l.cli_as(Some(&lead), &["task", act, &id]));
-            // gh が読み始める(本体が答えを待っている)まで待って、役を外す
-            let until = Instant::now() + Duration::from_secs(60);
-            let hold = loop {
-                use std::os::unix::fs::OpenOptionsExt;
-                match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&wait) {
-                    Ok(f) => break f,
-                    Err(e) => assert!(Instant::now() < until, "{act} が gh を呼ばない: {e}"),
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            };
-            std::fs::remove_file(&wait).unwrap();
-            let off = l.cli(&["role", &lead, "none"]);
-            drop(hold);
-            ok(&off);
-            asked.join().unwrap()
-        });
-        assert!(String::from_utf8_lossy(&o.stderr).contains("そのタスクのリードだけ"), "{act}: {o:?}");
-        assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
-        assert!(slot.join("junk.txt").exists());
-    }
+    ok(&l.cli(&["role", &lead, "lead"]));
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let o = std::thread::scope(|s| {
+        let asked = s.spawn(|| l.cli_as(Some(&lead), &["task", "clean", &id]));
+        // gh が読み始める(本体が答えを待っている)まで待って、役を外す
+        let until = Instant::now() + Duration::from_secs(60);
+        let hold = loop {
+            use std::os::unix::fs::OpenOptionsExt;
+            match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&wait) {
+                Ok(f) => break f,
+                Err(e) => assert!(Instant::now() < until, "clean が gh を呼ばない: {e}"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        std::fs::remove_file(&wait).unwrap();
+        let off = l.cli(&["role", &lead, "none"]);
+        drop(hold);
+        ok(&off);
+        asked.join().unwrap()
+    });
+    assert!(String::from_utf8_lossy(&o.stderr).contains("そのタスクのリードだけ"), "{o:?}");
+    assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
+    assert!(slot.join("junk.txt").exists());
 }
 
 #[test]
