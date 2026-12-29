@@ -23,7 +23,7 @@ GhosttyKit は、元のチェックアウトにあるものを使う(git は無�
 - 画面は自分の窓を自分で撮る(`app/Sources/WindowShot`)ので、画面収録の許可は要らない。許可を求める窓が出たら、許可せずに、何が求めたかを note に書く。
 - 窓は人の前に出さず、ほかの窓に隠れたまま流れて、撮れる。このとき macOS は、手前に無い窓の見た目で描く(窓のボタンや選んだものの色が灰色になり、窓の素材とガラスに後ろが透けない)。ガラスの透け方や、手前にあるときの色を変えたときだけ、`GARENNE_SELFTEST_FRONT=1 scripts/verify.sh app …` で前に出して流す(人の画面に窓が出て、キーの行き先が替わるので、変更がガラスや色の描き方そのものに触れていないなら流さない)。
 - `verify.sh app` は、試しが終わったら画面を閉じる。閉じたあとの様子を見たいときだけ、最後に `keep` を付けて残し、見終わったらすぐ `verify.sh stop` で止める。
-- 置き場を分ければ、2つまで並べて流せる(3つ目は、空くのを待つ)。ただし、`status` はほかの試しと並べない(ステータスバーを出すかの設定は、置き場を分けても同じところに残るため)。コマの間や時間を測るもの(`kanban`・`zoom`・`zoomback`・`slide`・`first-*`・`image`)は、1つずつ流す。
+- 置き場を分ければ、2つまで並べて流せる(3つ目は、空くのを待つ)。ただし、`status` と `desk` はほかの試しと並べない(ステータスバーを出すかの設定は、置き場を分けても同じところに残るため)。コマの間や時間を測るもの(`kanban`・`zoom`・`zoomback`・`slide`・`first-*`・`image`)は、1つずつ流す。
 - `app/Sources/WindowShot` を変えたら、`swift test --package-path app` も流す。部品を直に呼ぶ小さなプログラムは作らない。段のコマンドが落ちると、それを立てた人の Garenne.app まで終わることがあった(直した版より前のものを人が使っているあいだは、まだ起きる。わけは `app/Package.swift`)。
 - `app/Package.swift` のリンクの指定か GhosttyKit を変えたら、`swift build -c release --package-path app` のあと、`nm app/.build/release/Garenne | grep ' T _catch_exception_raise$'` に1行出ることを見る(デバッグのビルドでは、指定が無くても残るので分からない)。
 - 撮れなかった画面は、記録に `SELFTEST BAD shot <名前> <わけ>` と出る。`noAnswer` は、macOS が答えなかったもので、流し直す。
@@ -40,11 +40,12 @@ scripts/verify.sh app <置き場> asks 16
 | `pictures` | 質問の説明に書かれた画像(その場に並ぶ・押すと横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、窓口から `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
 | `phone` | スマホの口の窓(メニューから開く・入れる・番号と QR・切る) | `SELFTEST done`。`SELFTEST BAD` が無い。先に `scripts/verify.sh phone <置き場>` を流し、口を入れていない置き場で流す。`SELFTEST phone` の行の番号で15秒のうちに登録すると(本体の手順の「スマホの口」)、番号がしまわれて端末が並ぶところ(`3-device`)も撮る |
 | `notify` | 答えを待っているときの通知(本物は出さず、出すはずの文を記録に出す)と、押したときに開くところ | `SELFTEST done`。`SELFTEST BAD` が無い。`SELFTEST notify` の行に、背景・コマンド・ID が入っていない。撮ったもので、いちばん下の質問に枠が付いている |
-| `sidebar` | 右のサイドバー(開け閉め・キー・幅・狭い窓・閉じているあいだ) | `SELFTEST done`。`SELFTEST BAD` が無い。`1-inbox-area` は、サイドバーのところだけを view で撮ったもので、`1-inbox` の右側と同じ絵になる。先に、下の「チケットと routine を用意する」を流し、`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため) |
+| `sidebar` | 右のサイドバー(開け閉め・キー・幅・狭い窓・閉じているあいだ) | `SELFTEST done`。`SELFTEST BAD` が無い。`1-waiting-area` は、サイドバーのところだけを view で撮ったもので、`1-waiting` の右側と同じ絵になる。先に、下の「チケットと routine を用意する」を流し、`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため) |
 | `zoom` | ワークスペースの一覧のズーム(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-before` と `0-start` がぴったり重なる。`frames` は、動くあいだの描き直しの間 |
 | `zoomback` | 一覧から戻るときのチラつき(ふつうの速さで閉じて、出たコマを全部録る) | `SELFTEST done`。`SELFTEST BAD` が無い。`dip` は広がり終わりに暗くなった量、`left` は重なったあとに残った差。秒は 180。先に、本体の手順の 3 のように、窓口に知らせを送っておく(読まない)。ロック中は流せない |
-| `first-board`・`first-inbox` | 立ち上げてから初めてサイドバーを開くとき(タブごとに2回・ほかのタブのあと・閉じてすぐ) | `SELFTEST done`。`first` の行の `sliding` は滑っているあいだの、`after` は着いたあとの、いちばん長いコマの間。`blocked` は主スレッドが続けてふさがった長さ(ロック中でも出る)。先に、`ticket add` と `notify` でチケットと知らせを40件ほど入れておく。終わりに、骨組みが出る開き方の全コマを、タブごとのフォルダに書き出す |
-| `quote` | 選んだ文の引用(ターミナル・ビューワー・知らせ・マウスを受けるプログラムの中)と、断るとき | `SELFTEST done` で、`BAD` が無い。先に、置き場の `bin/claude` を `bin/claude.old` に変え、`scripts/verify-agent.py` を `bin/claude` に置いてから、実装の役のセッションを立て、窓口に知らせを1つ送っておく。入った文は、置き場の `got-*.bin` に残る(`ESC[200~` と `ESC[201~` の間にあり、外に改行が無いこと)。クリップボードは、終わりに元へ戻す |
+| `first-board`・`first-waiting` | 立ち上げてから初めてサイドバーを開くとき(タブごとに2回・ほかのタブのあと・閉じてすぐ) | `SELFTEST done`。`first` の行の `sliding` は滑っているあいだの、`after` は着いたあとの、いちばん長いコマの間。`blocked` は主スレッドが続けてふさがった長さ(ロック中でも出る)。先に、`ticket add` でチケットを40件ほど入れておく。終わりに、骨組みが出る開き方の全コマを、タブごとのフォルダに書き出す |
+| `desk` | 窓口が知らせを受け取れていないときの印(読んでいない・終わった・狭い窓・ステータスバーを消したとき)と、「待っている」の下に残る「答えたもの」 | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh kanban <置き場>` を流す(終わりに窓口を止めるので、置き場は使い回さない)。ほかの試しと並べない(ステータスバーの設定を変えるため) |
+| `quote` | 選んだ文の引用(ターミナル・ビューワー・待っている質問・マウスを受けるプログラムの中)と、断るとき | `SELFTEST done` で、`BAD` が無い。先に、置き場の `bin/claude` を `bin/claude.old` に変え、`scripts/verify-agent.py` を `bin/claude` に置いてから、実装の役のセッションを立て、人への質問を1つ送っておく(`$GARENNE_BIN ask`)。入った文は、置き場の `got-*.bin` に残る(`ESC[200~` と `ESC[201~` の間にあり、外に改行が無いこと)。クリップボードは、終わりに元へ戻す |
 | `status` | 下のステータスバー(使用量の色・古い・不明・狭い窓・消したとき・押したとき) | `SELFTEST done`。`SELFTEST BAD` が無い。メーターの色は、前に出して流さないと灰色になる |
 | `slide` | サイドバーの滑り込みとガラス(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。ガラスの透け方は、前に出して流さないと写らない。`timing` は、押してから動き出すまで(`first`)・着くまで(`arrived`)・ターミナルの大きさが変わった時刻(`resized`。1回だけ)と、描き直しの間。用意は `sidebar` と同じ |
 | `board` | チケットと routine の一覧(⌘⇧T) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、秒は 32 |

@@ -32,6 +32,17 @@ struct AskDraft: Equatable {
     func said(_ c: Choice) -> String { (c.key == Self.other ? note : text).trimmingCharacters(in: .whitespaces) }
 }
 
+/// この画面で答えたもの
+struct AnsweredAsk: Identifiable, Equatable {
+    static let kept = 5
+    let id: String, question: String
+    /// 選んだもの(文だけで答えたなら無し)
+    let choice: String?
+    /// 添えた文
+    let said: String?
+    let atMs: UInt64
+}
+
 /// ステータスバーの、重い処理(ビルド・試験・検査)の列の数。何も無ければ出さない
 struct QueueBadge: View {
     @ObservedObject var model: SessionsModel
@@ -118,6 +129,21 @@ struct WaitingList: View {
                 if !others.isEmpty {
                     header("リードが対応中(ここから答えてもよい)")
                     ForEach(others) { AskCard(model: model, ask: $0) }
+                }
+                if !model.answered.isEmpty {
+                    header("答えたもの")
+                    ForEach(model.answered) { a in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Label(a.choice ?? "文で答えた", systemImage: "checkmark.circle").font(.headline).foregroundStyle(.secondary)
+                                Spacer(minLength: 0)
+                                Text(ShortTime.text(a.atMs)).font(.caption).foregroundStyle(.secondary).fixedSize()
+                            }
+                            Text(a.question).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            if let s = a.said { Text(s).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                        }
+                        .card()
+                    }
                 }
             }
             .padding(12)

@@ -232,8 +232,8 @@ extension SelfTest {
         await rest(1)
         check("viewer", model.error == nil && ws.focused == pane)
         if let v = ws.panes.first(where: { if case .viewer = $0.content { true } else { false } }) { ws.close(pane: v.id) }
-        // 知らせの一覧:文の上を引いて選ぶ
-        SidebarState.shared.open(.inbox)
+        // 待っているものの一覧:文の上を引いて選ぶ
+        SidebarState.shared.open(.waiting)
         await rest(1.5)
         if let w = main(), let c = w.contentView {
             let x = c.bounds.width - SidebarState.shared.panel + 30
