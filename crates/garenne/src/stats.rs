@@ -60,6 +60,11 @@ pub struct Command {
     pub failed: usize,
     /// 順番が来る前にやめた回数
     pub left: usize,
+    /// 重いものと並べて流した回数と、そのうち長引いた回数
+    #[serde(default)]
+    pub aside: usize,
+    #[serde(default)]
+    pub aside_long: usize,
 }
 
 /// ワークフローの段ごとの数字
@@ -81,6 +86,11 @@ pub struct Step {
 pub struct Numbers {
     /// 合計の長いものから
     pub commands: Vec<Command>,
+    /// 重いものとして頼まれたもののうち、1分以内に終わったものと、それより長かったものの、待った長さ
+    #[serde(default)]
+    pub short_waited: Span,
+    #[serde(default)]
+    pub long_waited: Span,
     pub steps: Vec<Step>,
     /// チケットを書いてから、はじめて渡すまで
     pub ticket_given: Span,
@@ -249,6 +259,7 @@ impl Records {
     pub fn period(&self, from_ms: u64, to_ms: u64) -> Period {
         let within = |at: u64| (from_ms..to_ms).contains(&at);
         let mut n = Numbers { commands: self.commands(&within), steps: self.steps(&within), ..Default::default() };
+        (n.short_waited, n.long_waited) = self.heavy_waits(&within);
         self.tickets(&within, &mut n);
         self.questions(&within, &mut n);
         n.pr_merged = self.prs(&within);
@@ -257,6 +268,16 @@ impl Records {
         n.spare = self.spare(&within);
         n.starts = self.starts(&within);
         Period { v: VERSION, from_ms, to_ms, numbers: n }
+    }
+
+    /// 重いものとして頼まれたものの、待った長さ。前の記録とも比べられるように、並べて流したかでなく、かかった長さで分ける
+    fn heavy_waits(&self, within: &impl Fn(u64) -> bool) -> (Span, Span) {
+        let (mut short, mut long) = (Vec::new(), Vec::new());
+        for e in self.queue.iter().filter(|e| within(at(e)) && e["t"] == "ended" && e["weight"] == "heavy") {
+            let (Some(waited), Some(ran)) = (e["waited_ms"].as_u64(), e["ran_ms"].as_u64()) else { continue };
+            if ran <= crate::queue::SHORT_MS { short.push(waited) } else { long.push(waited) }
+        }
+        (Span::of(short), Span::of(long))
     }
 
     fn commands(&self, within: &impl Fn(u64) -> bool) -> Vec<Command> {
@@ -280,6 +301,10 @@ impl Records {
                 continue;
             }
             s.ran.extend(e["ran_ms"].as_u64());
+            if e["aside"] == true {
+                s.c.aside += 1;
+                s.c.aside_long += e["ran_ms"].as_u64().is_some_and(|ms| ms > crate::queue::SHORT_MS) as usize;
+            }
             let (exit, signal) = (e["exit"].as_i64(), e["signal"].as_i64());
             s.c.known += (exit.is_some() || signal.is_some()) as usize;
             s.c.failed += (exit.is_some_and(|c| c != 0) || signal.is_some()) as usize;
@@ -640,6 +665,16 @@ pub fn print(r: &Report) {
             old.left
         );
     }
+    println!("\n重いものとして頼まれたものの待ち(かかった長さ\t回数\t待ちの真ん中\t待ちの合計)");
+    for (what, s, old) in [
+        ("1分以内に終わったもの", &n.short_waited, &b.short_waited),
+        ("それより長かったもの", &n.long_waited, &b.long_waited),
+    ] {
+        println!("  {what}\t{}({})\t{}({})\t{}({})", s.count, old.count, len(s), len(old), sum(s), sum(old));
+    }
+    let aside = |n: &Numbers| n.commands.iter().fold((0, 0), |(a, l), c| (a + c.aside, l + c.aside_long));
+    let ((all, long), (old_all, old_long)) = (aside(n), aside(b));
+    println!("  重いものと並べて流した短いもの\t{all}({old_all})\tそのうち1分を超えた {long}({old_long})");
     println!("\nワークフローの段(段\t回数\t真ん中\t合計\t落ちた\t戻った\tこのまま進めた\tトークン)");
     let gone = b.steps.iter().filter(|o| !n.steps.iter().any(|s| s.name == o.name));
     let gone = gone.map(|o| Step { name: o.name.clone(), ..Default::default() });
@@ -843,6 +878,8 @@ mod tests {
         assert_eq!((n.commands.len(), c.name.as_str(), c.light), (1, "nix flake check", false));
         assert_eq!(c.ran, Span { count: 3, median_ms: 200, total_ms: 600 });
         assert_eq!((c.waited.total_ms, c.known, c.failed, c.left), (35, 2, 1, 1));
+        assert_eq!((c.aside, c.aside_long), (0, 0));
+        assert_eq!((n.short_waited.total_ms, n.long_waited.count), (30, 0));
         let step = |name: &str| n.steps.iter().find(|s| s.name == name).unwrap();
         assert_eq!(step("impl").ran, Span { count: 2, median_ms: 2, total_ms: 5 });
         let check = step("check");
@@ -890,6 +927,17 @@ mod tests {
         // 副エージェント:終わり方の分からないものは、長さに入れない
         let n = r.period(T, T + 100).numbers;
         assert_eq!((n.subagents.count, n.subagents.total_ms, n.subagents_cut), (2, 10, 1));
+    }
+
+    #[test]
+    fn what_ran_beside_a_heavy_one_is_counted() {
+        let long = crate::queue::SHORT_MS + 1;
+        let ended = |ran: u64, waited: u64, aside: bool| json!({ "t": "ended", "at_ms": T, "cmd": "swift build", "weight": "heavy", "waited_ms": waited, "ran_ms": ran, "exit": 0, "aside": aside });
+        let queue = vec![ended(5, 1, true), ended(5, 7, false), ended(long, 2, true), ended(long, 9, false)];
+        let n = Records { queue, ..records() }.period(T, T + 1).numbers;
+        let c = &n.commands[0];
+        assert_eq!((c.ran.count, c.aside, c.aside_long), (4, 2, 1));
+        assert_eq!((n.short_waited.total_ms, n.long_waited.total_ms), (8, 11));
     }
 
     #[test]

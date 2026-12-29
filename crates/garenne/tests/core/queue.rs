@@ -98,6 +98,39 @@ fn a_command_runs_as_it_is_after_waiting_for_its_turn() {
 }
 
 #[test]
+fn what_is_always_short_does_not_wait_for_a_heavy_one() {
+    let l = Launcher::new();
+    fake_mac(&l.core.dir, 1.0);
+    let short = ["--", "echo", "short"];
+    for _ in 0..3 {
+        assert!(queue_run(&l, None, &short).wait_with_output().unwrap().status.success());
+    }
+    wait_queue(&l, &[], &[]);
+    let mut heavy = queue_run(&l, None, &["--", "sleep", "606"]);
+    wait_queue(&l, &["sleep 606"], &[]);
+    // 初めてのものは待ち、いつも短いものは、あとから来ても並べて流す
+    let new = queue_run(&l, None, &["--", "echo", "new"]);
+    wait_queue(&l, &["sleep 606"], &["echo new"]);
+    let o = queue_run(&l, None, &short).wait_with_output().unwrap();
+    assert_eq!(text(&o), ("short\n".into(), "".into()));
+    wait_queue(&l, &["sleep 606"], &["echo new"]);
+    // この Mac に余裕が無ければ待ち、余裕ができたら、重いものが終わらなくても流す
+    fake_mac(&l.core.dir, 99.0);
+    let waits = queue_run(&l, None, &short);
+    wait_queue(&l, &["sleep 606"], &["echo short", "echo new"]);
+    fake_mac(&l.core.dir, 1.0);
+    assert_eq!(text(&waits.wait_with_output().unwrap()).0, "short\n");
+    wait_queue(&l, &["sleep 606"], &["echo new"]);
+    heavy.kill().unwrap();
+    heavy.wait().unwrap();
+    assert_eq!(text(&new.wait_with_output().unwrap()).0, "new\n");
+    let log = std::fs::read_to_string(l.core.data().join("queue.jsonl")).unwrap();
+    let ended =
+        log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).filter(|e| e["t"] == "ended");
+    assert_eq!(ended.filter(|e| e["aside"] == true).count(), 2);
+}
+
+#[test]
 fn what_a_session_asked_for_ends_with_it() {
     let l = Launcher::new();
     let id = ok(&l.cli(&["start", "claude", "--role", "desk", "hi"])).trim().to_string();
