@@ -55,6 +55,8 @@ final class DeskWatch: ObservableObject {
     /// 窓口の、まだ読まれていない知らせ(いつの様子のものか)
     private var unread: [Notice] = []
     private var status: Status?
+    /// 読み直しに失敗して、もう一度聞くところか(前に読めた分は、そのあいだも見せ続ける)
+    private var stale = false
     private var retry: Task<Void, Never>?
     /// 窓口が動いていない・いない状態が始まった時刻
     private var quiet: (id: String?, ended: Bool, at: Date)?
@@ -72,10 +74,11 @@ final class DeskWatch: ObservableObject {
         (self.sessions, self.tasks, linked) = (sessions, tasks, true)
         look()
         guard let desk = Self.desk(sessions), let st = desk.status else {
-            (status, unread) = (nil, [])
+            (status, unread, stale) = (nil, [], false)
             return
         }
-        guard st != status else { return }
+        guard st != status || stale else { return }
+        stale = false
         if status?.session != st.session { unread = [] }
         status = st
         retry?.cancel()
@@ -97,7 +100,7 @@ final class DeskWatch: ObservableObject {
             retry = Task {
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled, status == st else { return }
-                status = nil
+                stale = true
                 sync(self.sessions, self.tasks, ask: ask)
             }
         }
@@ -116,8 +119,11 @@ final class DeskWatch: ObservableObject {
         let model = SessionsModel.shared
         // 重ねて出しているサイドバーの後ろで、ペインだけが替わらないように
         SidebarState.shared.yield()
-        // 一覧からも外れたものは、出しても中身が無い
-        if model.desk == nil, let last = Self.desk(model.sessions) { model.show(last) } else { model.showDesk() }
+        guard model.desk == nil, let last = Self.desk(sessions) else { return model.showDesk() }
+        // 画面の一覧からも外れたものは、出しても中身が無い
+        if model.sessions.contains(where: { $0.id == last.id }) { model.show(last) } else {
+            model.error = "窓口は終わっていて、見られるペインはもう無い。新しく立てて、⌘P の切り替えの画面の右クリックで窓口の役を付ける"
+        }
     }
 
     func look() {
@@ -154,7 +160,7 @@ final class DeskWatch: ObservableObject {
     /// `quiet` は、窓口がいない・動いていない状態が続いている長さ(秒)
     static func judge(_ sessions: [SessionView], needed: Bool, _ unread: [Notice], quiet: Double, now: Date) -> DeskTrouble? {
         guard quiet >= grace else { return nil }
-        let waiting = unread.filter { $0.rouses == true }
+        let waiting = unread.filter { $0.pending == true }
         guard let d = desk(sessions) else { return needed ? .missing : nil }
         if d.isEnded { return needed || !waiting.isEmpty ? .ended : nil }
         // 動いているかが分からないあいだは、何も言わない
@@ -215,7 +221,7 @@ extension SelfTest {
         // 決まりごと(時刻と様子は、見本)
         if let real = model.sessions.first(where: { $0.role == .desk }) {
             let now = Date(), ms = { (min: Double) in UInt64((now.timeIntervalSince1970 - min * 60) * 1000) }
-            func notice(_ min: Double, rouses: Bool? = true) -> Notice { Notice(atMs: ms(min), body: "x", from: "claude-x", kind: .report, rouses: rouses, seq: 0) }
+            func notice(_ min: Double, pending: Bool? = true) -> Notice { Notice(atMs: ms(min), body: "x", from: "claude-x", kind: .report, pending: pending, seq: 0) }
             func with(_ f: (inout SessionView) -> Void) -> SessionView { var s = real; f(&s); return s }
             let idle = with { $0.activity = nil }, busy = with { $0.activity = AgentStatus(state: "working") }
             let ended = with { ($0.role, $0.lastRole, $0.stopped, $0.state) = (nil, .desk, true, "gone") }
@@ -225,8 +231,8 @@ extension SelfTest {
             check("rule-new", judge([idle], [notice(9)]) == nil)
             check("rule-busy", judge([busy], [old]) == nil)
             check("rule-just-stopped", judge([idle], [old], quiet: 20) == nil)
-            // 窓口を起こさないもの(人が自分で置いたもの・答えの写しなど)は、本体が印を付けない
-            check("rule-not-rousing", judge([idle], [notice(30, rouses: nil)]) == nil)
+            // 人が自分で置いたものと、答えの写しには、本体が印を付けない
+            check("rule-not-pending", judge([idle], [notice(30, pending: nil)]) == nil)
             check("rule-ended", judge([ended], []) == .ended)
             check("rule-ended-long-ago", DeskWatch.judge([ended], needed: false, [], quiet: 120, now: now) == nil && DeskWatch.judge([ended], needed: false, [old], quiet: 120, now: now) == .ended)
             check("rule-missing", judge([], []) == .missing && DeskWatch.judge([], needed: false, [], quiet: 120, now: now) == nil)

@@ -189,8 +189,10 @@ impl Store {
         let b = self.inbox(session)?;
         let mut out = b.unread();
         for n in &mut out {
-            // 届いたことだけの文は、届いたものそのものがあるので、数えさせない
-            n.rouses = !only_arrived(&n.body) && (n.wake || n.answer.is_some() || wakes(session, &n.from, n.kind));
+            // 届いたことだけの文と、人の答えの写しは、ほかで分かる。人が自分で置いたものは、次に話しかけたときに読めばよい。
+            // 本体からのもの(ログインが切れている、など)は、窓口を起こさないが、読まれないと誰も気付かない
+            let mine = n.from == session || (n.from == crate::HUMAN && n.answer.is_none());
+            n.pending = !only_arrived(&n.body) && !n.echo && !mine;
         }
         for n in out.iter_mut().filter(|n| b.shown.contains(&n.seq)) {
             n.answer = None;
@@ -333,7 +335,7 @@ fn draft(from: &str, kind: Kind, body: String) -> Notice {
         about: None,
         wake: false,
         echo: false,
-        rouses: false,
+        pending: false,
         cut: false,
     }
 }
@@ -492,8 +494,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unread_notices_that_should_have_woken_the_desk_are_marked() {
-        let dir = std::env::temp_dir().join(format!("garenne-rouses-{}-{}", std::process::id(), now_ms()));
+    fn unread_notices_the_desk_should_have_read_are_marked() {
+        let dir = std::env::temp_dir().join(format!("garenne-pending-{}-{}", std::process::id(), now_ms()));
         garenne_pty::create_private_dir(&dir).unwrap();
         let mut s = Store::new(dir.clone()).unwrap();
         s.notify("desk", "claude-a", Kind::Report, "報告".into(), None, None, None).unwrap();
@@ -503,11 +505,12 @@ mod tests {
         s.wake("desk", crate::TASK_SENDER, "渡せるチケットがある".into()).unwrap();
         s.wake("desk", crate::TASK_SENDER, REPORTED.into()).unwrap();
         s.echo("desk", crate::TASK_SENDER, "答えの写し".into()).unwrap();
-        let marks = |s: &mut Store| s.peek_unread("desk").unwrap().0.iter().map(|n| n.rouses).collect::<Vec<_>>();
-        assert_eq!(marks(&mut s), [true, true, false, true, true, false, false]);
+        s.notify("desk", crate::TASK_SENDER, Kind::Info, "gh のログインを確かめる".into(), None, None, None).unwrap();
+        let marks = |s: &mut Store| s.peek_unread("desk").unwrap().0.iter().map(|n| n.pending).collect::<Vec<_>>();
+        assert_eq!(marks(&mut s), [true, true, false, true, true, false, false, true]);
         // mod が渡し始めても、渡し終えるまでは、受け取れていない
         s.shown("desk", &[3, 4]).unwrap();
-        assert_eq!(marks(&mut s), [true, true, false, true, true, false, false]);
+        assert_eq!(marks(&mut s), [true, true, false, true, true, false, false, true]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
