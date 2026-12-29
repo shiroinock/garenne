@@ -89,7 +89,8 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         // 前の知らせをまだ渡せていなければ、足さない(窓口は、読んだときの様子を見て決めるので)
         let (c, d) = (core.clone(), desk.clone());
         if tokio::task::spawn_blocking(move || c.lock().wake_waiting(&d, |body| body != REPORTED)).await?? {
-            return Ok(None);
+            // 余裕ができたことは、前の知らせの「始めない」と食い違うので、渡ってから知らせる
+            return Ok(pending.iter().any(|(c, _)| *c == Cause::Room).then_some(Duration::ZERO));
         }
         let since = crate::store::now_ms().saturating_sub(last);
         if since < gap && !pending.iter().any(|(_, now)| *now) {
@@ -98,12 +99,28 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         let mut causes: Vec<Cause> = pending.iter().map(|(c, _)| *c).collect();
         causes.sort();
         causes.dedup();
-        let agent = ready[0].spare.unwrap_or(crate::session::Agent::Claude);
-        let look = look_room(core, agent).await;
-        if !look.as_ref().is_ok_and(|l| l.open()) {
-            core.room_short.store(true, std::sync::atomic::Ordering::SeqCst);
+        // 渡せるチケットを始めるエージェントのうち、余裕のあるもの(無ければ、先頭のチケットの分)を伝える
+        let mut agents: Vec<_> = ready.iter().map(|t| t.spare.unwrap_or(crate::session::Agent::Claude)).collect();
+        agents.sort_by_key(|a| a.name());
+        agents.dedup();
+        let (mut look, mut shut) = (None, Vec::new());
+        for a in agents {
+            let l = look_room(core, a).await;
+            let ok = l.as_ref().is_ok_and(|l| l.open());
+            if !ok {
+                shut.push(a);
+            }
+            if ok || look.is_none() {
+                look = Some(l);
+            }
         }
-        let room = match look {
+        let open = matches!(&look, Some(Ok(l)) if l.open());
+        shut.into_iter().for_each(|a| short_of_room(core, a));
+        // 間を空けるうちに、また余裕が無くなった。次に余裕ができるのを待つ
+        if !open && pending.iter().all(|(c, _)| *c == Cause::Room) {
+            return Ok(None);
+        }
+        let room = match look.context("渡せるチケットが無い").flatten() {
             Ok(l) if l.open() => format!("いまは、新しいリードを始める余裕がある({})。", l.text()),
             Ok(l) => format!("いまは、新しいリードを始めない:{}。余裕ができたら、また知らせる。", l.why()),
             Err(e) => format!("新しいリードを始めてよいかは分からない:{e:#}。"),

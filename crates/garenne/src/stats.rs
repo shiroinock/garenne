@@ -125,6 +125,8 @@ pub struct Starts {
     /// そのうち、余裕が無くても人が始めたか、人が自分で立てたもの
     pub by_human: usize,
     pub passed: usize,
+    /// 見送ったわけ(1回に2つ以上のこともある)
+    pub passed_for: BTreeMap<crate::room::Kind, usize>,
     /// 見た回数と、そのうち余裕のあった回数、余裕が無かったわけ(1回に2つ以上のこともある)
     pub looked: usize,
     pub open: usize,
@@ -443,7 +445,12 @@ impl Records {
                     n.started += 1;
                     n.by_human += *human as usize;
                 }
-                Event::Passed { .. } => n.passed += 1,
+                Event::Passed { .. } => {
+                    n.passed += 1;
+                    for k in l.look.kinds() {
+                        *n.passed_for.entry(k).or_default() += 1;
+                    }
+                }
                 Event::Looked { .. } => {
                     n.looked += 1;
                     n.open += l.look.open() as usize;
@@ -575,6 +582,8 @@ pub struct Report {
     pub now: Period,
     /// 前の、同じ長さの期間
     pub before: Period,
+    /// 新しいリードを始めた・見送った、最近のもの(時刻・わけ・そのときの数字)
+    pub starts: Vec<String>,
     pub notes: Vec<&'static str>,
 }
 
@@ -591,7 +600,12 @@ const NOTES: [&str; 6] = [
 pub fn report(data: &Path, days: u32, now: u64) -> Result<Report> {
     let (r, len) = (Records::load(data)?, u64::from(days) * DAY);
     let mid = now.saturating_sub(len);
-    Ok(Report { now: r.period(mid, now), before: r.period(mid.saturating_sub(len), mid), notes: NOTES.to_vec() })
+    Ok(Report {
+        now: r.period(mid, now),
+        before: r.period(mid.saturating_sub(len), mid),
+        starts: crate::room::recent(data, 10)?,
+        notes: NOTES.to_vec(),
+    })
 }
 
 /// 人向けの出力。括弧の中は、前の期間の数字
@@ -702,10 +716,16 @@ pub fn print(r: &Report) {
         let of = |m: &BTreeMap<_, usize>| m.get(k).copied().unwrap_or(0);
         println!("  余裕が無かったわけ:{}\t{}({})", k.label(), of(&s.lacks), of(&old.lacks));
     }
+    let kinds: std::collections::BTreeSet<_> = s.passed_for.keys().chain(old.passed_for.keys()).collect();
+    for k in kinds {
+        let of = |m: &BTreeMap<_, usize>| m.get(k).copied().unwrap_or(0);
+        println!("  見送ったわけ:{}\t{}({})", k.label(), of(&s.passed_for), of(&old.passed_for));
+    }
     for (name, (mid, end)) in &s.seen {
         let was = old.seen.get(name).map_or("-".into(), |(m, e)| format!("{m:.1}・{e:.1}"));
         println!("  {}\t真ん中 {mid:.1}・端 {end:.1}({was})", crate::visible_line(name));
     }
+    r.starts.iter().for_each(|l| println!("  {}", crate::visible_line(l)));
     println!();
     r.notes.iter().for_each(|w| println!("注意:{w}"));
 }
@@ -939,6 +959,7 @@ mod tests {
         }
         let n = Records::load(&dir).unwrap().period(T, T + 1).numbers.starts;
         assert_eq!((n.started, n.by_human, n.passed, n.looked, n.open), (2, 1, 1, 3, 1));
+        assert_eq!(n.passed_for, BTreeMap::from([(Kind::Cpu, 1)]));
         assert_eq!(n.lacks, BTreeMap::from([(Kind::Memory, 1), (Kind::Cpu, 2)]));
         assert_eq!((n.seen[LOAD], n.seen[FREE]), ((12.0, 20.0), (12.0, 3.0)));
         std::fs::remove_dir_all(dir).unwrap();

@@ -146,22 +146,32 @@ async fn pick_spare(core: &Arc<Core>, name: &str, s: &Spare) -> (std::result::Re
         if todo > 0 {
             return Ok(Some(format!("未着手のチケットが {todo} 件待っている")));
         }
-        let Some(l) = looks.iter().find(|l| l.why.is_none()) else { return Ok(None) };
-        let room = look_to_start(core, l.agent).await?;
-        let why = (!room.open()).then(|| format!("新しいリードを始める余裕が無い({})", room.why()));
-        if why.is_some() {
+        anyhow::Ok(None)
+    };
+    match busy.await {
+        Err(e) => return (Err(format!("始めてよいかが分からない: {e:#}")), looks),
+        Ok(Some(why)) => return (Err(why), looks),
+        Ok(None) => {}
+    }
+    // 先に書いたものから、枠が余りそうで、始める余裕もあるもの
+    let mut shut = None;
+    for l in looks.iter().filter(|l| l.why.is_none()) {
+        match look_to_start(core, l.agent).await {
+            Ok(room) if room.open() => return (Ok(Some(l.clone())), looks.clone()),
+            Ok(room) => shut = shut.or(Some(room)),
+            Err(e) => return (Err(format!("始めてよいかが分からない: {e:#}")), looks),
+        }
+    }
+    let why = match shut {
+        None => looks.iter().map(Look::text).collect::<Vec<_>>().join("。"),
+        Some(room) => {
+            let why = format!("新しいリードを始める余裕が無い({})", room.why());
             let ev = crate::room::Event::Passed { ticket: None, routine: Some(name.into()) };
             keep_look(core, ev, room).await;
+            why
         }
-        anyhow::Ok(why)
     };
-    let picked = match (busy.await, looks.iter().find(|l| l.why.is_none())) {
-        (Err(e), _) => Err(format!("始めてよいかが分からない: {e:#}")),
-        (Ok(Some(why)), _) => Err(why),
-        (Ok(None), Some(l)) => Ok(Some(l.clone())),
-        (Ok(None), None) => Err(looks.iter().map(Look::text).collect::<Vec<_>>().join("。")),
-    };
-    (picked, looks)
+    (Err(why), looks)
 }
 
 /// オンにしたときと中身が変わったものを、オフに戻す

@@ -200,7 +200,8 @@ impl Look {
         }
         v.push(format!("重い処理 {} つ動作・{} つ待ち", n.heavy_running, n.heavy_waiting));
         if let (Some(a), Some(w)) = (n.agent, n.week) {
-            v.push(format!("{} の週の枠 {w}%", a.name()));
+            let five = n.five_hours.map_or("分からない".into(), |f| format!("{f}%"));
+            v.push(format!("{} の週の枠 {w}%・5時間の枠 {five}", a.name()));
         }
         v.push(format!("人の答え待ち {} 件・手の空いたリードの開いた PR {} 件", n.asks, n.prs));
         v.join("、")
@@ -216,7 +217,8 @@ fn pressure(p: u32) -> &'static str {
     }
 }
 
-/// `agent` の枠の数字を `n` に入れる。`usage` は、使用量を聞かない設定なら無し(枠を見ない)
+/// `agent` の枠の数字を `n` に入れる。5時間の枠は、CLI の答えに出ないことが多いので、無ければ見ない(断るわけにすると、
+/// いつも始められない)。`usage` は、使用量を聞かない設定なら無し(枠を見ない)
 pub fn usage_into(n: &mut Numbers, agent: Agent, usage: Option<&[AgentUsage]>, now: u64) -> Vec<Lack> {
     n.agent = Some(agent);
     let Some(usage) = usage else { return Vec::new() };
@@ -365,6 +367,26 @@ pub enum Event {
     },
     /// 決まった間ごとか、余裕の無いものの種類が変わったときに見た。`ready` は、渡せるチケットの数
     Looked { ready: usize },
+}
+
+/// 記録の行のうち、始めた・見送ったものの、新しいほうから `n` 行(人に見せる文)
+pub fn recent(data: &Path, n: usize) -> Result<Vec<String>> {
+    let text = match std::fs::read(file(data)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let lines = text.split(|&c| c == b'\n').rev().filter_map(|l| serde_json::from_slice::<Line>(l).ok());
+    let said = lines.filter_map(|l| {
+        let what = match &l.ev {
+            Event::Started { human: false, .. } => "始めた".into(),
+            Event::Started { .. } => "人が始めた".into(),
+            Event::Passed { .. } => format!("見送った:{}", l.look.why()),
+            Event::Looked { .. } => return None,
+        };
+        Some(format!("{}\t{what}\t({})", crate::routine::time_label(l.at_ms), l.look.text()))
+    });
+    Ok(said.take(n).collect())
 }
 
 pub fn file(data: &Path) -> std::path::PathBuf {

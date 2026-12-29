@@ -181,12 +181,28 @@ fn a_new_lead_waits_until_the_mac_has_room() {
     // Mac の様子が分からなければ、始めない
     std::fs::write(dir.join("mac.json"), "").unwrap();
     refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]), "Mac の様子を取れない");
-    ok(&l.cli_as(desk_, &["inbox"]));
+    // 設定が読めなければ始めないが、人の言葉があれば通す
+    let settings = dir.join("config/garenne/tickets.toml");
+    let was = std::fs::read(&settings).unwrap();
+    std::fs::write(&settings, "[room]\nlaod = 1\n").unwrap();
+    refused(l.cli_as(desk_, &["task", "new", "--cwd", repo, "Iota"]), "始めない");
+    ok(&l.cli_as(desk_, &["task", "new", "--cwd", repo, "Iota", "--human", "いいよ"]));
+    std::fs::write(&settings, was).unwrap();
 
+    // 前の「始めない」をまだ読んでいなくても、余裕ができた知らせは、読んだあとに届く
+    let room = || unread(&l, &desk).iter().filter(|n| n["body"].as_str().unwrap().contains("余裕ができた。")).count();
     fake_mac(&dir, 1.0);
-    until(&l, "起きない", || {
-        unread(&l, &desk).iter().any(|n| n["body"].as_str().unwrap().contains("余裕ができた"))
-    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(room(), 0, "{}", l.log());
+    ok(&l.cli_as(desk_, &["inbox"]));
+    until(&l, "起きない", || room() == 1);
+    // 断っても知らせてもいなければ、余裕が無くなってまたできても、起こさない
+    ok(&l.cli_as(desk_, &["inbox"]));
+    fake_mac(&dir, 30.0);
+    std::thread::sleep(Duration::from_millis(500));
+    fake_mac(&dir, 1.0);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(room(), 0, "{}", l.log());
     ok(&l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]));
 
     let text = std::fs::read_to_string(dir.join("data/starts.jsonl")).unwrap();
@@ -196,7 +212,12 @@ fn a_new_lead_waits_until_the_mac_has_room() {
     assert_eq!((human, of("passed").len()), (vec![false, true, true, false], 4), "{text}");
     assert!(of("looked").iter().any(|l| l["look"]["numbers"]["mac"]["load"] == 30.0), "{text}");
     let out = ok(&l.cli(&["stats"]));
-    assert!(out.contains("始めた 4(0)") && out.contains("余裕が無かったわけ:CPU"), "{out}");
+    assert!(
+        out.contains("始めた 4(0)")
+            && out.contains("余裕が無かったわけ:CPU")
+            && out.contains("見送った:5分の負荷が 30.0"),
+        "{out}"
+    );
 }
 
 #[test]

@@ -19,7 +19,8 @@ pub(super) async fn look_room(core: &Arc<Core>, agent: Agent) -> Result<Look> {
     let settings = Settings::load()?;
     let (busy, idle, prs) = lead_counts(core).await?;
     let asks = asks(core).await?.0.iter().filter(|a| a.for_human()).count();
-    let last = with_tasks(core, |t| Ok(t.all().map(|t| t.created_ms).max())).await?;
+    // リードを立て損ねたものは数えない
+    let last = with_tasks(core, |t| Ok(t.all().filter(|t| t.lead.is_some()).map(|t| t.created_ms).max())).await?;
     let (heavy_running, heavy_waiting) = with_queue(core, |q| q.heavy()).await?;
     let mut n = Numbers {
         heavy_running,
@@ -59,7 +60,7 @@ async fn lead_counts(core: &Arc<Core>) -> Result<(u32, u32, usize)> {
     let (mut busy, mut idle, mut prs) = (0, 0, 0);
     for t in open_tasks(core).await? {
         let running = contact_lead(core, &t).await.is_some();
-        if running && task_busy(core, &t).await {
+        if running && task_working(core, &t).await {
             busy += 1;
             continue;
         }
@@ -78,22 +79,37 @@ pub(super) async fn keep_look(core: &Arc<Core>, ev: Event, look: Look) {
     }
 }
 
-/// 始めてよいか。よくなければ、そのわけと、どうすればよいかを返して断る。`human` は、人が始めてよいと言ったか。
-/// `assigned` は、もう担当がいるか(担当を変えてよいという言葉は、余裕が無くても始めてよいという言葉ではない)。
+/// 余裕が無いと断ったか知らせたことを覚え、余裕ができたら窓口を起こす
+pub(super) fn short_of_room(core: &Core, agent: Agent) {
+    let mut short = core.room_short.lock().unwrap_or_else(|e| e.into_inner());
+    if !short.contains(&agent) {
+        short.push(agent);
+    }
+}
+
+/// 始めてよいか。よくなければ、そのわけと、どうすればよいかを返して断る。`human` は、人が始めてよいと言ったか(空き具合が
+/// 分からなくても通し、そのときは見立てを返さない)。`assigned` は、もう担当がいるか(担当を変えてよいという言葉は、余裕が
+/// 無くても始めてよいという言葉ではない)。
 pub(super) async fn check_room(
     core: &Arc<Core>,
     agent: Agent,
     ticket: Option<&str>,
     human: bool,
     assigned: bool,
-) -> Result<Look> {
-    let look = look_to_start(core, agent).await?;
-    if look.open() || (human && !assigned) {
-        return Ok(look);
-    }
+) -> Result<Option<Look>> {
+    let human = human && !assigned;
+    let look = match look_to_start(core, agent).await {
+        Ok(l) if l.open() || human => return Ok(Some(l)),
+        Ok(l) => l,
+        Err(e) if human => {
+            eprintln!("garenne: 空き具合が分からないまま、人の言葉でリードを始める: {e:#}");
+            return Ok(None);
+        }
+        Err(e) => return Err(e.context("新しいリードを始めてよいかが分からないので、始めない")),
+    };
     let why = look.why();
     keep_look(core, Event::Passed { ticket: ticket.map(Into::into), routine: None }, look).await;
-    core.room_short.store(true, std::sync::atomic::Ordering::SeqCst);
+    short_of_room(core, agent);
     if let Some(id) = ticket.filter(|_| assigned) {
         bail!(
             "いまは新しいリードを始めない:{why}。人がそれでも始めてよいと言ったら、先に `garenne ticket pick {id}` で担当を外し、\
@@ -110,34 +126,45 @@ pub(super) async fn check_room(
     )
 }
 
-/// 空き具合を見続ける。渡せるチケットがあるのに余裕が無かったあと、続けて2回余裕があれば、窓口を起こす
+/// 空き具合を見続ける。余裕が無いと断ったか知らせたあと、渡せるチケットが残っていて、続けて2回余裕があれば、窓口を起こす
 pub(super) async fn watch_room(core: Arc<Core>, every: Duration) {
-    use std::sync::atomic::Ordering::SeqCst;
-    let (mut kept, mut kinds, mut open) = (0, None, 0);
+    let (mut kept, mut kinds) = (0, None);
+    let mut open: std::collections::HashMap<&str, u32> = Default::default();
+    // 前の本体が「余裕ができたら知らせる」と伝えたまま止まったかもしれないので、1度だけ起こす
+    short_of_room(&core, Agent::Claude);
     loop {
         tokio::time::sleep(every).await;
-        if core.stopping.load(SeqCst) {
+        if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
+        let short = core.room_short.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let seen = async {
-            let ready = with_tickets(&core, |t| Ok(t.ready().into_iter().cloned().collect::<Vec<_>>())).await?;
-            let agent = ready.first().and_then(|t| t.spare).unwrap_or(Agent::Claude);
-            anyhow::Ok((ready.len(), look_room(&core, agent).await?))
+            let ready = ready_ids(&core).await?.len();
+            let first = look_room(&core, Agent::Claude).await?;
+            let mut looks = vec![(Agent::Claude, first.open())];
+            if short.contains(&Agent::Codex) {
+                looks.push((Agent::Codex, look_room(&core, Agent::Codex).await?.open()));
+            }
+            anyhow::Ok((ready, first, looks))
         };
-        let (ready, look) = match seen.await {
+        let (ready, look, looks) = match seen.await {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("garenne: 空き具合を見られない: {e:#}");
-                open = 0;
+                open.clear();
                 continue;
             }
         };
-        open = if look.open() { open + 1 } else { 0 };
-        if ready == 0 {
-            core.room_short.store(false, SeqCst);
-        } else if open == 0 {
-            core.room_short.store(true, SeqCst);
-        } else if open >= 2 && core.room_short.swap(false, SeqCst) {
+        let mut wake = false;
+        for (agent, ok) in looks {
+            let n = open.entry(agent.name()).or_default();
+            *n = if ok { *n + 1 } else { 0 };
+            wake |= *n >= 2 && short.contains(&agent);
+        }
+        if ready == 0 || wake {
+            core.room_short.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        if ready > 0 && wake {
             core.wake.room();
         }
         if now().saturating_sub(kept) >= KEEP || kinds.as_ref() != Some(&look.kinds()) {

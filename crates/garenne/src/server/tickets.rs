@@ -282,8 +282,10 @@ async fn change(
             };
             let res = task_new(core, op, from.clone()).await?;
             let task = res.tasks.as_ref().and_then(|v| v.first()).context("タスクが返らなかった")?.id.clone();
-            let ev = Event::Started { task: task.clone(), ticket: Some(id.clone()), human: !look.open() };
-            keep_look(core, ev, look).await;
+            if let Some(look) = look {
+                let ev = Event::Started { task: task.clone(), ticket: Some(id.clone()), human: !look.open() };
+                keep_look(core, ev, look).await;
+            }
             let mut m = moved(State::Assigned, &from, Some(why), said);
             m.assignee = Some(Assignee { task: task.clone(), lead: res.session.clone(), added: false });
             let t = shift(core, &id, m)

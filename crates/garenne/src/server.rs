@@ -113,8 +113,8 @@ struct Core {
     subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
     wake: Wake,
-    /// 渡せるチケットがあるのに、始める余裕が無かった(余裕ができたら、窓口を起こす)
-    room_short: std::sync::atomic::AtomicBool,
+    /// 始める余裕が無いと、断ったか知らせたエージェント(どれかに余裕ができたら、窓口を起こす)
+    room_short: Mutex<Vec<crate::session::Agent>>,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
     slots: tokio::sync::Mutex<()>,
     /// PR の状態の聞き直しを1つずつにする鍵(先に聞いた古い様子が、あとに聞いた新しい様子を上書きしないように)

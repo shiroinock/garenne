@@ -287,6 +287,10 @@ pub fn mentions(text: &str, path: &str) -> bool {
     const COMMON: [&str; 6] = ["README.md", "AGENTS.md", "CLAUDE.md", "mod.rs", "lib.rs", "main.rs"];
     let part = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
     let name = path.rsplit('/').next().unwrap_or(path);
+    // 英数字でない名前は、前後の文と切り分けられないので、そのまま探す
+    if !name.is_ascii() {
+        return text.contains(name);
+    }
     let by_name = name.contains('.') && !COMMON.contains(&name);
     text.split(|c: char| !part(c))
         .map(|w| w.trim_end_matches('.'))
@@ -592,6 +596,7 @@ mod tests {
             assert!(!mentions(text, path), "{text}");
         }
         assert!(!mentions("README.md に書く", "docs/README.md") && mentions("README.md に書く", "README.md"));
+        assert!(mentions("docs/設定.md を直す", "docs/設定.md"));
     }
 
     #[test]
