@@ -431,7 +431,8 @@ final class AnswerState: ObservableObject {
         guard let at = own.first(where: { $0.value.id == id })?.key else { return false }
         own[at] = nil
         TerminalStore.shared.drop(id)
-        if typing || moved != moves { toQuestion(keepTalking: true) }
+        // いる列は変えない。`own` は見張られていないので、つなぎ直すように描き直しを頼む
+        if typing || moved != moves { toQuestion(keepTalking: true) } else { objectWillChange.send() }
         return true
     }
 
