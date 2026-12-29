@@ -25,37 +25,28 @@ pub struct Spent {
 const OTHER: &str = "(ほか)";
 
 /// コマンドの頭のプログラムの名前:コメントの行と変数の代入を除いた、最初の語。中で何を流すかは読み取らない
-/// (`cd app && swift build` は `cd`)。代入の値には秘密が入りうるので、引用符の終わりまで飛ばす
+/// (`cd app && swift build` は `cd`)。代入の値には秘密が入りうるので、引用符や `$(…)` で値の終わりがすぐに決まらない
+/// ものは、読み解かずに [`OTHER`] にする
 fn program(cmd: &str) -> String {
     let mut rest = cmd.trim_start();
     while rest.starts_with('#') {
         rest = rest.split_once('\n').map_or("", |(_, r)| r).trim_start();
     }
+    let ends = |c: char| c.is_whitespace() || ";|&".contains(c);
+    let plain = |w: &str, more: &[u8]| w.bytes().all(|b| b.is_ascii_alphanumeric() || more.contains(&b));
     loop {
-        // 語の終わり(引用符の中と `$(…)` の中の空白では終わらない)
-        let (mut quote, mut depth) = (None, 0);
-        let end = rest.char_indices().find(|&(_, c)| {
-            match (quote, c) {
-                (Some(q), c) if q == c => quote = None,
-                (Some(_), _) => {}
-                (None, '"' | '\'' | '`') => quote = Some(c),
-                (None, '(') => depth += 1,
-                (None, ')') => depth -= 1,
-                _ => return depth <= 0 && (c.is_whitespace() || ";|&".contains(c)),
+        let (word, next) = rest.split_at(rest.find(ends).unwrap_or(rest.len()));
+        match word.split_once('=') {
+            Some((name, value)) if !name.is_empty() && plain(name, b"_") && plain(value, b"-_./:,@%+=") => {
+                rest = next.trim_start_matches(ends);
             }
-            false
-        });
-        let (word, next) = rest.split_at(end.map_or(rest.len(), |(i, _)| i));
-        let assigns = word
-            .split_once('=')
-            .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-        if !assigns {
-            let name = word.rsplit('/').next().unwrap_or(word);
-            let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.+[".contains(&b);
-            let ok = !name.is_empty() && name.len() <= 40 && name.bytes().all(plain);
-            return if ok { name.into() } else { OTHER.into() };
+            Some(_) => return OTHER.into(),
+            None => {
+                let name = word.rsplit('/').next().unwrap_or(word);
+                let ok = !name.is_empty() && name.len() <= 40 && plain(word, b"-_.+[/~");
+                return if ok { name.into() } else { OTHER.into() };
+            }
         }
-        rest = next.trim_start_matches(|c: char| c.is_whitespace() || ";|&".contains(c));
     }
 }
 
@@ -223,12 +214,19 @@ mod tests {
             (". /tmp/gv.x/env.sh && cargo build", "."),
             ("# Don't reuse it\n\nscripts/verify.sh app himitsu", "verify.sh"),
             ("G=/x; export A=1", "export"),
-            ("RUSTFLAGS=\"--cfg test\" cargo build", "cargo"),
-            ("ROOT=$(pwd -P) A='b c' cargo test", "cargo"),
+            ("A=1 RUST_LOG=a::b=info,c cargo build", "cargo"),
+            ("ROOT=$(pwd -P) cargo test", OTHER),
             ("ls;pwd", "ls"),
             // 値と引数のかけらを、名前にしない
             ("PASS=\"my himitsu pw\"", OTHER),
             ("PASS=\"my himitsu", OTHER),
+            ("AUTH=\"$(printf \"Bearer himitsu %s\" x)\" curl x", OTHER),
+            ("PASS=\"a\\\" himitsu b\" cmd", OTHER),
+            ("PASS=my\\ himitsu cmd", OTHER),
+            ("TOKEN+=abc/himitsu cmd", OTHER),
+            ("TOKEN[0]=abc/himitsu cmd", OTHER),
+            (">/tmp/himitsu cargo build", OTHER),
+            ("cat</tmp/himitsu", OTHER),
             ("'himitsu a' b", OTHER),
             ("(cd x; ls)", OTHER),
             ("", OTHER),
