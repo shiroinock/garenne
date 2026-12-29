@@ -19,7 +19,7 @@ nix flake check                     # 手元で同じ検査(と持ち手の試�
 `garenne` は本体と、その CLI。今はセッションどうしの知らせの配達だけを持つ。知らせは宛て先のセッションごとに記録し、そのセッションが `garenne inbox` で読んだところまでを済んだとする。
 
 ```sh
-GARENNE_SESSION_ID=impl-a garenne notify --to lead --kind report できた   # lead 宛てに置く(本文は引数か標準入力)
+GARENNE_SESSION_ID=impl-a garenne notify --to lead --kind report できた   # lead 宛てに置く(本文は引数。無いか `-` なら標準入力)
 GARENNE_SESSION_ID=impl-a garenne notify --to-role desk --kind report できた   # 窓口の役のセッション宛てに置き、その ID を出す
 GARENNE_SESSION_ID=impl-a garenne notify --up --kind report できた   # 上(タスクのリードか窓口)に置き、その ID を出す
 GARENNE_SESSION_ID=lead garenne inbox            # 自分宛ての済んでいない知らせを読み、そこまでを済んだとする
