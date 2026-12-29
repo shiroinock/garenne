@@ -67,9 +67,13 @@ struct RunView: View {
                 .onChanged { v in
                     if sideways { return }
                     let d = v.translation
-                    if drag < 0 || (d.width < 0 && abs(d.width) > abs(d.height) * 2) { drag = min(0, d.width) }
+                    if drag < 0 || (d.width < 0 && abs(d.width) > abs(d.height) * 2) {
+                        drag = min(0, d.width)
+                        round.swiping()
+                    }
                 }
                 .onEnded { _ in
+                    if drag < 0 { round.swiping() }
                     if drag < -110, !round.isGone { round.postpone() } else { withAnimation(.snappy) { drag = 0 } }
                 })
         .accessibilityAction(named: "あとで") { round.postpone() }
@@ -82,6 +86,8 @@ struct RunView: View {
                 .font(.footnote).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
             ForEach(ask.choices, id: \.key) { c in
                 Button {
+                    // 払っている指が、この上で離れただけのものは、答えにしない
+                    guard drag == 0 else { return }
                     if c.text == nil { round.answer(c, to: ask) } else { writing = Writing(ask: ask, choice: c) }
                 } label: {
                     Text(c.label).multilineTextAlignment(.center).frame(maxWidth: .infinity)

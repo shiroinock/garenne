@@ -315,7 +315,8 @@ extension MacTests {
             await r.settle()
             #expect((r.failures["a"] != nil) == back && r.answered.isEmpty)
             // 書いた文は、届くまで残る。届かなかったものは、答えた数に入れない
-            #expect(r.drafts["a"] == (back ? "長い文" : nil) && r.count == (back ? 0 : 1))
+            #expect(r.drafts["a"] == (back ? "長い文" : nil) && r.count == 0)
+            #expect(r.lost?.text == (back ? nil : "長い文"))
             if back { #expect(r.todo.map(\.id) == ["a"]) }
         }
     }
@@ -331,6 +332,14 @@ extension MacTests {
         #expect(r.pending == nil && r.current?.id == "a")
         r.postpone()
         #expect(r.current == nil && r.todo.isEmpty)
+
+        // 払った指が選択肢の上で離れても、答えにならない
+        let (_, s) = await round(hold: .seconds(60), gap: .milliseconds(50))
+        s.start()
+        s.swiping()
+        #expect(!s.answer(s.current!.choices[0], to: s.current!) && s.pending == nil)
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(s.answer(s.current!.choices[0], to: s.current!))
         #expect(Round.line(" 一\n\n 二 ") == "一 二")
         r.again()
         #expect(r.current?.id == "a" && r.todo.count == 2)
