@@ -369,13 +369,15 @@ struct KanbanCloseButton: View {
 private struct KanbanColumns: View {
     let items: [KanbanItem]
     private static let gap: CGFloat = 14, narrow: CGFloat = 180
+    /// 書き直す時刻の起点。描くたびに `.now` から数え直すと、時刻も毎回変わり、全部の札が描き直される
+    private static let start = Date()
 
     var body: some View {
         GeometryReader { geo in
             let n = CGFloat(KanbanColumn.all.count)
             let width = max(Self.narrow, ((geo.size.width - 2 * 16 - (n - 1) * Self.gap) / n).rounded(.down))
             // 経った時間は、1分ごとに書き直す
-            TimelineView(.periodic(from: .now, by: 60)) { now in
+            TimelineView(.periodic(from: Self.start, by: 60)) { now in
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: Self.gap) {
                         ForEach(KanbanColumn.all, id: \.lane) { c in
@@ -424,9 +426,7 @@ private struct KanbanColumnView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: column.look == .card ? 8 : 0) {
-                        ForEach(shown) { i in
-                            card(i)
-                        }
+                        ForEach(shown) { KanbanRow(item: $0, column: column, now: now, over: $over).equatable() }
                         if rest > 0 || (state.unfolded && items.count > column.fold ?? items.count) {
                             Button(rest > 0 ? KanbanText.more(rest) : KanbanText.less) { state.unfolded.toggle() }.padding(.top, 8)
                         }
@@ -444,17 +444,43 @@ private struct KanbanColumnView: View {
         .overlay { if over == "" { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint.opacity(0.5), lineWidth: 1.5).padding(-6).allowsHitTesting(false) } }
     }
 
+}
+
+/// 札1枚と、押す・引く・右クリックの受け手。見せるものが同じなら描き直さない(看板は、どこかの1件が変わるたびに、全部の列を見直すので)
+private struct KanbanRow: View, Equatable {
+    let item: KanbanItem
+    let column: KanbanColumn
+    /// 今の状態になってからの時間(時刻のまま持つと、毎分ではなく毎回変わる)
+    private let time: String?
+    /// 引いている札が、この札の上に来ているか
+    private let hot: Bool
+    @Binding private var over: String?
+    /// 見張らない(描くのに要る値は、上に写してある)
+    private let state = KanbanState.shared, board = BoardState.shared
+
+    @MainActor init(item: KanbanItem, column: KanbanColumn, now: Date, over: Binding<String?>) {
+        (self.item, self.column, _over) = (item, column, over)
+        time = column.fields.contains(.time) ? item.movedMs.map { KanbanCard.elapsed($0, now) } : nil
+        hot = item.ticket.map { over.wrappedValue == $0.id } ?? false
+    }
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.item == b.item && a.column.lane == b.column.lane && a.time == b.time && a.hot == b.hot
+    }
+
+    var body: some View { card(item) }
+
     /// 候補と TODO の札は、引いて動かせる。Button だと、押したところから引けないので、引ける札だけは押すのを自分で受ける
     /// (引けない札でも自分で受けると、窓が手前に無いときの1回目のクリックが効かない)
     @ViewBuilder private func card(_ i: KanbanItem) -> some View {
-        let face = KanbanCard(item: i, column: column, now: now).contentShape(Rectangle())
+        let face = KanbanCard(item: i, column: column, time: time).contentShape(Rectangle())
         if let t = i.ticket, t.state == .todo || t.state == .candidate, i.lane != .mine {
             face.onTapGesture { state.select(i.id) }
                 .help(i.title)
                 .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction { state.select(i.id) }
                 .draggable(t.id)
                 .modifier(DropPlace(on: t.state == .todo, target: t.id, over: $over) { state.drop($0, on: t.id) })
-                .overlay { if over == t.id { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint, lineWidth: 2) } }
+                .overlay { if hot { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint, lineWidth: 2) } }
                 .contextMenu {
                     if t.state == .candidate {
                         Button(KanbanText.pick) { board.pick(t) }
@@ -495,9 +521,12 @@ private struct DropPlace: ViewModifier {
 private struct KanbanCard: View {
     let item: KanbanItem
     let column: KanbanColumn
-    let now: Date
+    let time: String?
 
     var body: some View {
+        #if DEBUG
+        let _ = SelfTest.kanbanCards += 1
+        #endif
         switch column.look {
         case .card:
             VStack(alignment: .leading, spacing: 6) {
@@ -507,7 +536,7 @@ private struct KanbanCard: View {
                     HStack(spacing: 6) {
                         if marks { KanbanMarks(item: item) }
                         Spacer(minLength: 0)
-                        if let time { time }
+                        if let time { elapsed(time) }
                     }
                 }
             }
@@ -518,16 +547,13 @@ private struct KanbanCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(item.title).font(.callout).lineLimit(1)
                 Spacer(minLength: 0)
-                if let time { time }
+                if let time { elapsed(time) }
             }
             .padding(.horizontal, 4).padding(.vertical, 5)
         }
     }
 
-    private var time: Text? {
-        guard column.fields.contains(.time), let ms = item.movedMs else { return nil }
-        return Text(Self.elapsed(ms, now)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
-    }
+    private func elapsed(_ s: String) -> Text { Text(s).font(.callout).monospacedDigit().foregroundStyle(.secondary) }
 
     /// `47分`・`3時間`・`2日`
     static func elapsed(_ ms: UInt64, _ now: Date) -> String {
