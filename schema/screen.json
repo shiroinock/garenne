@@ -612,106 +612,6 @@
         }
       ]
     },
-    "PhoneDevice": {
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "paired_ms": {
-          "description": "登録した時刻",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "seen_ms": {
-          "description": "最後に使った時刻(本体が立ち上がってから使っていなければ無し)",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "id",
-        "name",
-        "paired_ms"
-      ],
-      "type": "object"
-    },
-    "PhonePairing": {
-      "description": "登録の番号。1回きりで、期限が切れるか、次の番号を出すと使えなくなる",
-      "properties": {
-        "code": {
-          "type": "string"
-        },
-        "expires_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "url": {
-          "description": "QR にする URL(番号は `#` の後ろに付けるので、読み込むだけでは送られない)",
-          "type": "string"
-        }
-      },
-      "required": [
-        "code",
-        "url",
-        "expires_ms"
-      ],
-      "type": "object"
-    },
-    "PhoneView": {
-      "description": "画面に見せる、スマホの口の様子",
-      "properties": {
-        "devices": {
-          "description": "登録した端末(登録した順)",
-          "items": {
-            "$ref": "#/$defs/PhoneDevice"
-          },
-          "type": "array"
-        },
-        "error": {
-          "description": "入れたのに待ち受けられない理由",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "on": {
-          "description": "人が入れた",
-          "type": "boolean"
-        },
-        "pairing": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PhonePairing"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "出したばかりの登録の番号(`phone_pair` の答えにだけ付く)"
-        },
-        "url": {
-          "description": "待ち受けている場所(待ち受けていなければ無し)",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "on",
-        "devices"
-      ],
-      "type": "object"
-    },
     "PrState": {
       "description": "出す予定の PR の状態(設計の文書の「3.」の「束ね役を本体にした理由」、`spec/task_cleanup.qnt`)",
       "oneOf": [
@@ -972,17 +872,6 @@
             "string",
             "null"
           ]
-        },
-        "phone": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PhoneView"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "phone と、スマホの口を変える頼みの答え"
         },
         "recent": {
           "description": "recent の答え(新しいものから)",
@@ -1884,79 +1773,6 @@
           "required": [
             "op",
             "name"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "スマホの口の様子を返す(版 20 から。下の頼みも、変えたあとの様子を返す)",
-          "properties": {
-            "op": {
-              "const": "phone",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "スマホの口を入れる・切る",
-          "properties": {
-            "on": {
-              "type": "boolean"
-            },
-            "op": {
-              "const": "phone_switch",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op",
-            "on"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "端末の登録の番号を出す(1回きりで、短い期限で切れる)",
-          "properties": {
-            "op": {
-              "const": "phone_pair",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "出した番号を使えなくする",
-          "properties": {
-            "op": {
-              "const": "phone_unpair",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "端末の登録を取り消す",
-          "properties": {
-            "device": {
-              "type": "string"
-            },
-            "op": {
-              "const": "phone_remove",
-              "type": "string"
-            }
-          },
-          "required": [
-            "op",
-            "device"
           ],
           "type": "object"
         }
