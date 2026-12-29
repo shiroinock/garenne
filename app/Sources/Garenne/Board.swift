@@ -368,7 +368,7 @@ private struct TicketForm: View {
     static func name(_ path: String) -> String { (path as NSString).lastPathComponent }
 }
 
-private struct FailText: View {
+struct FailText: View {
     let key: String
     @ObservedObject private var state = BoardState.shared
 
@@ -429,6 +429,7 @@ private struct TicketCard: View {
                     if t.state == .assigned, let s = model.sessions.first(where: { $0.id == lead }) { Button("ペインに移る") { SidebarState.shared.yield(); model.show(s) } }
                     if t.state != .cancelled { Button(KanbanText.openHere) { KanbanState.shared.open(t.id) }.help(KanbanText.openHereHelp) }
                     if t.state == .cancelled { Button("未着手に戻す") { state.pick(t) } }
+                    if t.state == .done { Button(KanbanText.undo) { state.pick(t) }.help(KanbanText.undoHelp) }
                     if !closed { Button("取りやめる…") { state.cancelling = t } }
                     if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help("未着手にする。窓口がリードに渡せるようになる") }
                 }

@@ -101,8 +101,18 @@ pub struct Move {
     pub said: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<Assignee>,
+    /// 渡さないうちに、マージ済みの PR を根拠に済みにした
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_pr: Option<ByPr>,
     #[serde(default)]
     pub at_ms: u64,
+}
+
+/// 済みにした根拠の PR と、その前の状態(人が戻すときに使う)
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ByPr {
+    pub url: String,
+    pub was: State,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -142,6 +152,12 @@ impl Ticket {
     /// いま渡してある先
     pub fn assignee(&self) -> Option<&Assignee> {
         self.moves.last().filter(|_| self.state == State::Assigned)?.assignee.as_ref()
+    }
+
+    /// 人が戻したときの状態。PR を根拠に済みにしたものは、その前の状態(候補か未着手)、ほかは未着手
+    pub fn back(&self) -> State {
+        let last = self.moves.last().filter(|_| self.state == State::Done);
+        last.and_then(|m| m.by_pr.as_ref()).map_or(State::Todo, |p| p.was)
     }
 }
 
@@ -206,7 +222,7 @@ pub enum TicketAct {
         id: String,
         edit: Edit,
     },
-    /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す
+    /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す(PR を根拠に済みにしたものは、その前の状態に戻す)
     Pick {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,6 +260,13 @@ pub enum TicketAct {
     },
     Done {
         id: String,
+    },
+    /// まだ渡していないチケットを、マージ済みの PR を根拠に済みにする(人の言葉は要らない)。`Done` に項目を足すと、前の版の
+    /// 本体が根拠を読み飛ばして済みにするので、分けてある
+    DoneByPr {
+        id: String,
+        /// PR の URL
+        pr: String,
     },
     Cancel {
         id: String,
@@ -582,7 +605,7 @@ mod tests {
     }
 
     fn to(state: State, assignee: Option<Assignee>) -> Move {
-        Move { to: state, by: None, screen: false, why: None, said: None, assignee, at_ms: 0 }
+        Move { to: state, by: None, screen: false, why: None, said: None, assignee, by_pr: None, at_ms: 0 }
     }
 
     #[test]

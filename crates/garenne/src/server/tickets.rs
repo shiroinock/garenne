@@ -3,7 +3,7 @@
 use super::*;
 use crate::room::Event;
 use crate::ticket::{
-    Assignee, Cause, ChangedFile, Held, LeadView, Leads, Move, OpenPr, Overlap, State, Ticket, TicketAct, Tickets,
+    Assignee, ByPr, Cause, ChangedFile, Held, LeadView, Leads, Move, OpenPr, Overlap, State, Ticket, TicketAct, Tickets,
 };
 
 pub(super) async fn with_tickets<T: Send + 'static>(
@@ -83,6 +83,19 @@ pub(super) async fn ticket_op(
     if matches!(act, TicketAct::List | TicketAct::Leads) {
         return change(core, act, from.clone(), caller(core, &from).await?, screen).await;
     }
+    // GitHub に聞くのは、鍵の外で先にする
+    let merged = match &act {
+        TicketAct::DoneByPr { id, pr } => {
+            let (who, t) = (caller(core, &from).await?, get(core, id).await?);
+            with_tasks(core, move |ts| access::finish_by_pr(&who, &t, ts)).await?;
+            Some(merged_pr(core, id, pr.clone()).await?)
+        }
+        _ => None,
+    };
+    let act = match (act, merged) {
+        (TicketAct::DoneByPr { id, .. }, Some(pr)) => TicketAct::DoneByPr { id, pr },
+        (act, _) => act,
+    };
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
     let _one = core.giving.lock().await;
     // 役は、待ったあとに見る(待つあいだに、窓口から外れたかもしれないので)
@@ -178,7 +191,7 @@ async fn change(
             if old.state == State::Todo {
                 bail!("チケット {id} は、もう未着手");
             }
-            let t = shift(core, &id, Move { screen, ..moved(State::Todo, &from, None, said) }).await?;
+            let t = shift(core, &id, Move { screen, ..moved(old.back(), &from, None, said) }).await?;
             tell_holder(
                 core,
                 &old,
@@ -199,6 +212,16 @@ async fn change(
                 bail!("チケット {id} は、もう{}", old.state.label());
             }
             shift(core, &id, moved(State::Done, &from, None, None)).await.map(one)
+        }
+        TicketAct::DoneByPr { id, pr } => {
+            let old = get(core, &id).await?;
+            let t = old.clone();
+            with_tasks(core, move |ts| access::finish_by_pr(&who, &t, ts)).await?;
+            // 窓口が替わると、前の窓口が誰だったかは名簿から分からなくなるので、そのときの呼び名を書いておく
+            let by = Names::load(core).await?.who(from.as_deref());
+            let why = Some(format!("マージ済みの PR で片付いていたと、{by}が付けた:{pr}"));
+            let by_pr = Some(ByPr { url: pr, was: old.state });
+            shift(core, &id, Move { by_pr, ..moved(State::Done, &from, why, None) }).await.map(one)
         }
         TicketAct::Cancel { id, said, seen } => {
             let said = crate::ask::check_note(said)?;
@@ -331,11 +354,28 @@ async fn shift(core: &Arc<Core>, id: &str, m: Move) -> Result<Ticket> {
 }
 
 fn moved(to: State, by: &Option<String>, why: Option<String>, said: Option<String>) -> Move {
-    Move { to, by: by.clone(), screen: false, why, said, assignee: None, at_ms: 0 }
+    Move { to, by: by.clone(), screen: false, why, said, assignee: None, by_pr: None, at_ms: 0 }
 }
 
 fn reason(why: String) -> Result<String> {
     crate::ask::check_note(Some(why))?.context("渡す先を選んだ理由を、1行で書く(--why)")
+}
+
+/// チケットのリポジトリの、マージ済みの PR か。`gh` が返した URL を返す
+async fn merged_pr(core: &Arc<Core>, id: &str, pr: String) -> Result<String> {
+    let repo = PathBuf::from(get(core, id).await?.repo);
+    tokio::task::spawn_blocking(move || {
+        if !pr.contains("/pull/") {
+            bail!("PR は URL で指す(https://github.com/<持ち主>/<リポジトリ>/pull/<番号>)");
+        }
+        let got = crate::worktree::gh_pr(&repo, &pr)?;
+        crate::worktree::check_same_repo(&repo, &got.url)?;
+        if got.state != crate::task::PrState::Merged {
+            bail!("{} は、まだマージされていない。マージされてから済みにする", got.url);
+        }
+        Ok(got.url)
+    })
+    .await?
 }
 
 /// 渡してよいチケットか
