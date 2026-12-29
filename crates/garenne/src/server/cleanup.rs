@@ -187,12 +187,31 @@ pub(super) async fn clean_task(
         };
         return Err(anyhow::Error::new(LeftBehind(msg + &how)));
     }
-    // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう。もう1つ開いているタスクを
-    // 持つリードは、そちらの仕事が残っているので止めない
-    let recs: Vec<crate::session::SessionRec> = {
+    // もう1つ開いているタスクを持つリードは、そちらの仕事が残っているので止めない
+    let spared: Vec<String> = {
         let (ids, me) = (t.sessions.clone(), id.to_string());
-        let only = move |t: &crate::task::Tasks, s: &String| !t.held(s).iter().any(|o| o.id != me);
-        let ids: Vec<String> = with_tasks(core, move |t| Ok(ids.into_iter().filter(|s| only(t, s)).collect())).await?;
+        let other = move |t: &crate::task::Tasks, s: &String| t.held(s).iter().any(|o| o.id != me);
+        with_tasks(core, move |t| Ok(ids.into_iter().filter(|s| other(t, s)).collect())).await?
+    };
+    // 止めずに枠を消すので、書いている途中なら片付けない(頼んだ本人は、答えを待っているので書いていない)
+    let writing = async || {
+        for s in spared.iter().filter(|s| from.as_ref() != Some(*s)) {
+            if session_busy(core, s).await {
+                return true;
+            }
+        }
+        false
+    };
+    const WRITING: &str = "リードが動いていて、もう1つのタスクも持つので止められない。手が空いてから片付ける";
+    if writing().await {
+        if auto {
+            return Err(Transient(WRITING, String::new()).into());
+        }
+        bail!("{WRITING}(リード本人からは、いつでも頼める)");
+    }
+    // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう
+    let recs: Vec<crate::session::SessionRec> = {
+        let ids: Vec<String> = t.sessions.iter().filter(|s| !spared.contains(s)).cloned().collect();
         with_sessions(core, move |s, _| Ok(ids.iter().filter_map(|i| s.get(i).cloned()).collect())).await?
     };
     let mut running = Vec::new();
@@ -272,6 +291,9 @@ pub(super) async fn clean_task(
         if again.digest != left.digest {
             bail!("枠が、片付けの途中で変わった(セッションを止めるまでに書かれた)");
         }
+        if writing().await {
+            bail!("{WRITING}");
+        }
         if slot.is_dir() {
             let branch = t.branch.clone();
             tokio::task::spawn_blocking(move || crate::worktree::free_slot(&slot, &branch, discard)).await??;
@@ -285,6 +307,19 @@ pub(super) async fn clean_task(
     let id2 = id.to_string();
     let rec = with_tasks(core, move |t| t.close(&id2, "片付けた")).await?;
     drop(slots);
+    // 止めなかったリードが、空いた枠に書き続けないように
+    for s in spared.iter().filter(|s| from.as_ref() != Some(*s)) {
+        let me = s.clone();
+        let rest =
+            with_tasks(core, move |t| Ok(t.held(&me).iter().map(|t| (t.title.clone(), t.worktree.clone())).collect()));
+        let rest: Vec<(String, String)> = rest.await.unwrap_or_default();
+        let rest = rest.iter().map(|(t, w)| format!("「{t}」({w})")).collect::<Vec<_>>().join("、");
+        let body = format!(
+            "タスク {id}「{}」を片付けた。ブランチ {} は消え、枠 {} はもうこのタスクのものではないので、そこには書かない。続きの仕事は {rest}。",
+            t.title, t.branch, t.worktree
+        );
+        tell(core, &t, s, crate::proto::Kind::Info, body).await;
+    }
     let desk = caller(core, &from).await.is_ok_and(|c| c.role() == Some(crate::session::Role::Desk));
     settle_tickets(core, !desk).await;
     if let Some(me) = later {
