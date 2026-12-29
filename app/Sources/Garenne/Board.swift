@@ -368,7 +368,7 @@ private struct TicketForm: View {
     static func name(_ path: String) -> String { (path as NSString).lastPathComponent }
 }
 
-private struct FailText: View {
+struct FailText: View {
     let key: String
     @ObservedObject private var state = BoardState.shared
 

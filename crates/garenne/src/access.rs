@@ -181,9 +181,9 @@ fn with_pr_hint(e: anyhow::Error, t: &Ticket) -> anyhow::Error {
 }
 
 /// マージ済みの PR を根拠に、チケットを済みにしてよいか
-pub fn finish_by_pr(c: &Caller, t: &Ticket) -> Result<()> {
-    if !(tickets_ready(c) || c.role() == Some(Role::Lead)) {
-        bail!("PR を根拠にチケットを済みにできるのは、人・窓口・リードだけ");
+pub fn finish_by_pr(c: &Caller, t: &Ticket, tasks: &Tasks) -> Result<()> {
+    if !(tickets_ready(c) || c.led_task(tasks).is_some()) {
+        bail!("PR を根拠にチケットを済みにできるのは、人・窓口・開いているタスクのリードだけ");
     }
     match t.state {
         State::Candidate | State::Todo => Ok(()),

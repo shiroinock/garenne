@@ -264,7 +264,11 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
     refused(l.cli_as(Some(&lead), &["ticket", "done", &b]), &format!("ticket done {b} --by-pr"));
     refused(done(&desk, &a, &url(&mine, 2)), "まだマージされていない");
     refused(done(&desk, &a, &url("other/repo", 3)), "リポジトリ");
-    refused(done(&desk, &a, "1"), "URL で指す");
+    let o = done(&desk, &a, "https://me:hunter2@github.com/o/r");
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("hunter2"), "{o:?}");
+    refused(o, "URL で指す");
+    // リードの役だけで、どのタスクのリードでもないセッションは通さない
+    refused(done(&start("lead"), &a, &url(&mine, 1)), "リードだけ");
     refused(done(&imp, &a, &url(&mine, 1)), "リードだけ");
     assert_eq!(ticket(&l, &a)["state"], "candidate");
 
@@ -275,7 +279,7 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
     assert_eq!((&got["state"], &got["moves"][0]["by"]), (&"done".into(), &desk.as_str().into()));
     assert_eq!(got["moves"][0]["by_pr"], serde_json::json!({ "url": url(&mine, 1), "was": "candidate" }));
     let shown = ok(&l.cli(&["ticket", "show", &a]));
-    assert!(shown.contains(&url(&mine, 1)) && shown.contains("窓口"), "{shown}");
+    assert!(shown.contains(&url(&mine, 1)) && shown.contains("窓口が付けた"), "{shown}");
 
     // 戻すのは人だけ。その前の状態に戻る(もう一度選べば、未着手になる)
     refused(l.cli_as(Some(&desk), &["ticket", "pick", &a]), "--human");
@@ -290,6 +294,13 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
     // 担当がいるものは、担当のリードが伝える
     ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
     refused(done(&desk, &b, &url(&mine, 1)), "担当がいる");
+    // 担当を外してから、ほかの PR で済みにしたら、前の担当の仕事とは見ず、その仕事の札も消さない
+    ok(&l.cli(&["ticket", "pick", &b]));
+    ok(&done(&desk, &b, &url(&mine, 1)));
+    let r = s.ask(serde_json::json!({"op": "board"}));
+    let card = r["board"]["tickets"].as_array().unwrap().iter().find(|t| t["id"] == b.as_str()).unwrap();
+    assert!(card["state"] == "done" && card["task"].is_null(), "{card}");
+    assert!(r["board"]["loose"].as_array().unwrap().iter().any(|t| t["id"] == task.as_str()), "{r}");
 }
 
 #[test]

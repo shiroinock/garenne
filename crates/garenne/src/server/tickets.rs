@@ -86,7 +86,8 @@ pub(super) async fn ticket_op(
     // GitHub に聞くのは、鍵の外で先にする
     let merged = match &act {
         TicketAct::DoneByPr { id, pr } => {
-            access::finish_by_pr(&caller(core, &from).await?, &get(core, id).await?)?;
+            let (who, t) = (caller(core, &from).await?, get(core, id).await?);
+            with_tasks(core, move |ts| access::finish_by_pr(&who, &t, ts)).await?;
             Some(merged_pr(core, id, pr.clone()).await?)
         }
         _ => None,
@@ -214,8 +215,11 @@ async fn change(
         }
         TicketAct::DoneByPr { id, pr } => {
             let old = get(core, &id).await?;
-            access::finish_by_pr(&who, &old)?;
-            let why = Some(format!("マージ済みの PR で片付いていた:{pr}"));
+            let t = old.clone();
+            with_tasks(core, move |ts| access::finish_by_pr(&who, &t, ts)).await?;
+            // 窓口が替わると、前の窓口が誰だったかは名簿から分からなくなるので、そのときの呼び名を書いておく
+            let by = Names::load(core).await?.who(from.as_deref());
+            let why = Some(format!("マージ済みの PR で片付いていたと、{by}が付けた:{pr}"));
             let by_pr = Some(ByPr { url: pr, was: old.state });
             shift(core, &id, Move { by_pr, ..moved(State::Done, &from, why, None) }).await.map(one)
         }
@@ -362,7 +366,7 @@ async fn merged_pr(core: &Arc<Core>, id: &str, pr: String) -> Result<String> {
     let repo = PathBuf::from(get(core, id).await?.repo);
     tokio::task::spawn_blocking(move || {
         if !pr.contains("/pull/") {
-            bail!("PR は URL で指す: {}", crate::visible_line(&pr));
+            bail!("PR は URL で指す(https://github.com/<持ち主>/<リポジトリ>/pull/<番号>)");
         }
         let got = crate::worktree::gh_pr(&repo, &pr)?;
         crate::worktree::check_same_repo(&repo, &got.url)?;
