@@ -50,6 +50,10 @@ elif a[0] == "shutdown":
     if os.path.exists(d + "/nostop"):
         sys.exit(1)
     turn(a[1], "Shutdown")
+elif a[0] == "keychain" and os.path.exists(d + "/stall"):
+    import time
+    open(d + "/reports/Early-2026-01-02-000000.ips", "w").write(a[1])
+    time.sleep(40)
 elif a[0] == "get_app_container":
     sys.exit(0 if os.path.exists(d + "/stuck") else 1)
 '''
@@ -188,6 +192,16 @@ class SimTest(unittest.TestCase):
         self.assertEqual(self.text("queue") + self.text("calls"), "")
         self.assertEqual(self.go("with", "true", GARENNE_IOS_SIM_SAID="OK")[0], 0)
 
+    def test_a_crash_while_getting_ready_counts(self):
+        (self.dir / "reports").mkdir()
+        (self.dir / "stall").touch()
+        began = time.time()
+        code, out, err = self.go("with", "echo", "ran")
+        self.assertNotEqual(code, 0)
+        self.assertLess(time.time() - began, 20)
+        self.assertEqual(out, "")
+        self.assertIn("Early", err)
+
     def test_a_crash_at_the_very_end_counts(self):
         (self.dir / "reports").mkdir()
         code, _, err = self.go("with", "sh", "-c", f"echo OURS-1 > {self.dir}/reports/Late-2026-01-02-000000.ips")
@@ -201,6 +215,8 @@ class SimTest(unittest.TestCase):
         os.kill(int(self.text("state/busy")), signal.SIGKILL)
         p.wait(30)
         p.communicate()
+        # 後始末が終わるまでは、次を始めない
+        self.assertIn("後始末", self.go("with", "true")[2])
         # 残った立ち上げが、あとから効く
         self.until("立ち上がらない", lambda: self.text("booted"))
         self.until("止まらない", lambda: self.ours()[0]["state"] == "Shutdown")

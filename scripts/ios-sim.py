@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -46,11 +47,32 @@ def marked():
     return {**os.environ, "IOS_SIM_OK": "1"}
 
 
-def ctl(*args, check=True):
-    r = subprocess.run([xcrun(), "simctl", *args], capture_output=True, text=True, env=marked(), timeout=60)
+# 立ち上げたあとの準備と後始末のあいだ、端末の中で落ちたものを見る相手(端末の番号と、見始めた時刻)
+WATCHING = []
+
+
+def ctl(*args, check=True, alone=False):
+    """simctl を流す。`alone` は、端末を止めるときのように、落ちたものを見ずに流すもの"""
+    with tempfile.TemporaryFile("w+") as out:
+        r = subprocess.Popen([xcrun(), "simctl", *args], stdout=out, stderr=subprocess.STDOUT, env=marked())
+        until = time.time() + 60
+        while r.poll() is None:
+            if time.time() > until:
+                r.kill()
+                r.wait()
+                break
+            if WATCHING and not alone:
+                try:
+                    check_crash(*WATCHING)
+                except SystemExit:
+                    r.kill()
+                    raise
+            time.sleep(0.05)
+        out.seek(0)
+        text = out.read()
     if check and r.returncode != 0:
-        die(f"simctl {args[0]} が失敗した: {(r.stderr or r.stdout).strip()[:300]}")
-    return r
+        die(f"simctl {args[0]} が失敗した: {text.strip()[:300]}")
+    return subprocess.CompletedProcess(args, r.returncode, text)
 
 
 def path(name):
@@ -154,10 +176,9 @@ def crashed(udid, since):
     return names
 
 
-def quiet(udid, since):
+def quiet(udid):
     """要らないものを切る"""
     for name in NEEDLESS:
-        check_crash(udid, since)
         ctl("spawn", udid, "launchctl", "disable", f"system/{name}", check=False)
         ctl("spawn", udid, "launchctl", "bootout", f"system/{name}", check=False)
 
@@ -169,7 +190,10 @@ def guarded(udid, since, run):
     except BaseException:
         # 自分が止められたときも、流しているものを残さない
         if run.poll() is None:
-            os.killpg(run.pid, signal.SIGKILL)
+            try:
+                os.killpg(run.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
         raise
 
 
@@ -178,13 +202,14 @@ def check_crash(udid, since, run=None):
     names = crashed(udid, since)
     if not names:
         return
-    ctl("shutdown", udid, check=False)
+    ctl("shutdown", udid, check=False, alone=True)
     # 試しが立てた子も、まとめて止める
     for sig in (signal.SIGTERM, signal.SIGKILL) if run else ():
         try:
             os.killpg(run.pid, sig)
             run.wait(5)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # もう終わっている(macOS は、終わって回収待ちのものだけの組に EPERM を返す)
             break
         except subprocess.TimeoutExpired:
             pass
@@ -206,6 +231,7 @@ def watch():
     """使っているものがいなくなったら、端末を止める。使い終わったものが自分で止めていれば(busy が空なら)、すぐにやめる。強制終了
     したときは、頼みかけの立ち上げがあとから効くことがあるので、しばらく見続ける"""
     until = None
+    write("watching", read("busy"))
     while True:
         time.sleep(1)
         using = lock("lock", wait=False)
@@ -218,7 +244,7 @@ def watch():
             try:
                 udid, state = ours()
                 if state not in ("", "Shutdown"):
-                    ctl("shutdown", udid, check=False)
+                    ctl("shutdown", udid, check=False, alone=True)
                 elif time.time() > until:
                     write("busy", "")
                     return
@@ -277,6 +303,7 @@ def inner(what, argv):
             udid, state = settled()
             if state == "Booted":
                 ctl("shutdown", udid)
+            write("busy", "")
             return 0
         return session(argv)
 
@@ -290,8 +317,18 @@ def session(argv):
         udid = ctl("create", "garenne-verify", "iPhone 18 Pro").stdout.strip()
         write("udid", udid)
     # 立ち上げる前に番を立てる(立ち上げている途中で強制終了されても、止まるように)
+    if read("busy"):
+        # 前の頼みかけの立ち上げが、あとから効くかもしれない。上書きすると、それを見ている番が、見るのをやめる
+        die("前に強制終了した試しの後始末が、まだ終わっていない。5分待つか、scripts/ios.sh sim off で止める")
     write("busy", str(os.getpid()))
     spawn_watch()
+    for _ in range(100):
+        if read("watching") == read("busy"):
+            break
+        time.sleep(0.1)
+    else:
+        write("busy", "")
+        die("止める番を立てられないので、シミュレーターを立てない")
     if state != "Booted":
         # 立ち上げが長引くだけでも、人の Mac が重い
         cmd, null = [xcrun(), "simctl", "bootstatus", udid, "-b"], subprocess.DEVNULL
@@ -303,19 +340,20 @@ def session(argv):
         finally:
             late.cancel()
         if code != 0:
-            ctl("shutdown", udid, check=False)
+            ctl("shutdown", udid, check=False, alone=True)
             die("シミュレーターが立ち上がらないので、止めた")
+    WATCHING[:] = [udid, began]
     if read("quiet") != udid:
-        quiet(udid, began)
+        quiet(udid)
         write("quiet", udid)
     wipe(udid)
-    check_crash(udid, began)
     turn = f"{udid} {os.getpid()}-{int(began)}"
     write("turn", turn)
     ready = time.time()
     try:
         return guarded(udid, began, subprocess.Popen(argv, env={**os.environ, TURN: turn}, start_new_session=True))
     finally:
+        WATCHING.clear()
         write("turn", "")
         line = {"at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
         line |= {"ready_s": round(ready - began, 1), "used_s": round(time.time() - ready, 1)}
@@ -323,7 +361,7 @@ def session(argv):
         line |= {"load_before": before, "load_after": load()}
         with open(path("uses.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(line, ensure_ascii=False) + "\n")
-        ctl("shutdown", udid, check=False)
+        ctl("shutdown", udid, check=False, alone=True)
         if settled()[1] == "Booted":
             # busy を残すので、番が止め続ける
             die("シミュレーターを止められない。番が止め続けるが、残っていれば scripts/ios.sh sim off で止める")
