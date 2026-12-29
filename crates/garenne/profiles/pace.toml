@@ -1,0 +1,29 @@
+# プロファイルの見本:重さごとに、Claude Code と Codex の候補を並べる。
+# $XDG_CONFIG_HOME/garenne/profiles.toml に写して使い、`garenne profile check` で確かめる。
+# 写す前に、動いている本体を、候補の並びを読める版にする(前の版の本体は読めず、進行中のワークフローが止まる)。
+#
+# いつも使うのは、それぞれの先頭。実装と別のエージェントに見せるレビューは、並びの中の、実装と違うほうを使う。
+# モデルの名前は、新しい版が出たらここで書き直す(コードには書いていない)。
+
+default = "pace"
+
+[profile.pace]
+
+# 軽い:文書・小さい直し
+light = [
+  { agent = "claude", model = "claude-sonnet-5-6" },
+  { agent = "codex", model = "gpt-6-luna" },
+]
+
+# ふつう:実装・直し
+standard = [
+  { agent = "claude", model = "claude-opus-5-6" },
+  { agent = "claude", model = "claude-sonnet-5-6" },
+  { agent = "codex", model = "gpt-6.2-sol", effort = "medium" },
+]
+
+# 重い:設計・守り・最後のレビュー
+heavy = [
+  { agent = "claude", model = "claude-opus-5-6" },
+  { agent = "codex", model = "gpt-6.3-astra", effort = "high" },
+]
