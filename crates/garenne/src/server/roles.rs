@@ -20,7 +20,7 @@ pub(super) async fn set_role(
         let (from, id) = (from.clone(), id.clone());
         with_sessions(core, move |s, _| {
             let now = s.get(&id).and_then(|r| r.role);
-            access::set_role(&access::Caller::of(from.as_deref(), s), &id, now, role, in_task)
+            access::set_role(&access::Caller::of(from.as_deref(), None, s), &id, now, role, in_task)
         })
         .await?;
     }
@@ -50,7 +50,7 @@ pub(super) async fn set_role(
     let (prev, unassigned) = with_sessions(core, move |s, _| {
         let prev = s.get(&id).and_then(|r| r.role);
         // 書き込むのと同じ鍵の中で確かめ直す(上で確かめてから、持ち手に聞くあいだに、人が窓口を移したかもしれないので)
-        access::set_role(&access::Caller::of(from.as_deref(), s), &id, prev, role, in_task)?;
+        access::set_role(&access::Caller::of(from.as_deref(), None, s), &id, prev, role, in_task)?;
         Ok((prev, s.set_role(&id, role)?))
     })
     .await?;

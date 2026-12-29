@@ -110,7 +110,7 @@ struct WaitingList: View {
                             SidebarState.shared.yield()
                             model.show(s)
                         } label: {
-                            SessionRow(session: s, name: model.name(of: s.id), task: model.openTask(of: s.id)?.title).contentShape(Rectangle())
+                            SessionRow(session: s, name: model.name(of: s.id), task: model.openTitle(of: s.id)).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).card()
                     }

@@ -55,19 +55,25 @@ pub(super) async fn look_to_start(core: &Arc<Core>, agent: Agent) -> Result<Look
     Ok(look)
 }
 
-/// 作業中のリードと、待っているだけのリード、待っているだけのタスクの開いた PR の数
+/// 作業中のリードと、待っているだけのリード、待っているだけのリードの開いた PR の数。タスクを2つ持つリードも、1人と数える
 async fn lead_counts(core: &Arc<Core>) -> Result<(u32, u32, usize)> {
-    let (mut busy, mut idle, mut prs) = (0, 0, 0);
+    // リードごとの、作業しているか(リードのいないタスクは、別に PR だけを数える)
+    let mut leads: std::collections::BTreeMap<String, (bool, usize)> = Default::default();
+    let mut prs = 0;
     for t in open_tasks(core).await? {
-        let running = contact_lead(core, &t).await.is_some();
-        if running && task_working(core, &t).await {
-            busy += 1;
+        let open = t.prs.iter().filter(|p| p.state == crate::task::PrState::Open).count();
+        let Some(lead) = contact_lead(core, &t).await else {
+            prs += open;
             continue;
-        }
-        idle += running as u32;
-        prs += t.prs.iter().filter(|p| p.state == crate::task::PrState::Open).count();
+        };
+        let working = task_working(core, &t).await;
+        let l = leads.entry(lead).or_default();
+        l.0 |= working;
+        l.1 += open;
     }
-    Ok((busy, idle, prs))
+    let busy = leads.values().filter(|(working, _)| *working).count() as u32;
+    prs += leads.values().filter(|(working, _)| !working).map(|(_, n)| n).sum::<usize>();
+    Ok((busy, leads.len() as u32 - busy, prs))
 }
 
 /// 記録に残す。残せなくても、頼みは続ける

@@ -42,12 +42,25 @@ fn tickets_are_written_picked_given_and_finished() {
     let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
     let (desk_, imp_) = (Some(desk.as_str()), Some(imp.as_str()));
 
-    // 人と窓口が書いたものは未着手、ほかは候補
+    // 人が書いたものと、窓口が人の言葉を添えたものは未着手、ほかは候補
     let a = run(&l, None, &["add", "Alpha", "--cwd", repo, "--body", "アルファの説明"]);
-    let b = run(&l, desk_, &["add", "Beta", "--cwd", repo, "--priority", "high", "--after", &a]);
+    let b = run(
+        &l,
+        desk_,
+        &["add", "Beta", "--cwd", repo, "--priority", "high", "--after", &a, "--human", "Beta もやって"],
+    );
     let c = run(&l, imp_, &["add", "Gamma", "--cwd", repo]);
     assert_eq!(ticket(&l, &a)["state"], "todo");
-    assert_eq!(ticket(&l, &b)["state"], "todo");
+    assert_eq!((&ticket(&l, &b)["state"], &ticket(&l, &b)["said"]), (&"todo".into(), &"Beta もやって".into()));
+    let e = run(&l, desk_, &["add", "Eps", "--cwd", repo]);
+    assert_eq!(ticket(&l, &e)["state"], "candidate");
+    refused(l.cli_as(imp_, &["ticket", "add", "Zzz", "--cwd", repo, "--human", "よい"]), "人が決める");
+    // 着手してよいと言ったのは、取り消せる
+    run(&l, desk_, &["pick", &e, "--human", "Eps も"]);
+    refused(l.cli_as(desk_, &["ticket", "unpick", &e]), "--human");
+    run(&l, None, &["unpick", &e]);
+    assert_eq!(ticket(&l, &e)["state"], "candidate");
+    refused(l.cli(&["ticket", "unpick", &e]), "未着手のものだけ");
     assert_eq!((&ticket(&l, &c)["state"], &ticket(&l, &c)["by"]), (&"candidate".into(), &imp.as_str().into()));
 
     // 候補は、人が選ぶまで渡せない。窓口は、人の言葉を添えて選ぶ
@@ -142,6 +155,52 @@ fn tickets_are_written_picked_given_and_finished() {
     run(&l, imp_, &["cancel", &d]);
     assert!(!ok(&l.cli(&["ticket", "list"])).contains(&d));
     assert!(ok(&l.cli(&["ticket", "list", "--all"])).contains("Delta 2"));
+}
+
+/// 前の版で、人の言葉が無いまま未着手になっていたものを、1回だけ候補に移して窓口に知らせる
+#[test]
+fn old_tickets_without_the_human_word_become_candidates_once() {
+    let mut l = Launcher::new();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    l.crash();
+    let made = |id: &str, by: Option<&str>, state: &str| serde_json::json!({ "v": 1, "at_ms": 1, "t": "created", "ticket": { "id": id, "title": format!("題 {id}"), "repo": "/r", "by": by, "state": state } });
+    let to =
+        |id: &str, m: serde_json::Value| serde_json::json!({ "v": 1, "at_ms": 2, "t": "moved", "id": id, "moved": m });
+    let lines = [
+        made("tk-human", None, "todo"),
+        made("tk-desk", Some(&desk), "todo"),
+        made("tk-after", Some(&desk), "todo"),
+        made("tk-said", Some(&desk), "candidate"),
+        to("tk-said", serde_json::json!({ "to": "todo", "by": desk, "said": "やって" })),
+        made("tk-held", Some(&desk), "todo"),
+        to("tk-held", serde_json::json!({ "to": "assigned", "by": desk, "assignee": { "task": "t-none" } })),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(l.core.dir.join("data/tickets.jsonl"), text).unwrap();
+    l.restart();
+    let states = |l: &Launcher| {
+        ["tk-human", "tk-desk", "tk-after", "tk-said", "tk-held"]
+            .map(|id| ticket(l, id)["state"].as_str().unwrap().to_string())
+    };
+    assert_eq!(states(&l), ["todo", "candidate", "candidate", "todo", "assigned"]);
+    let told = |l: &Launcher| {
+        let got = unread(l, &desk).into_iter().filter(|n| n["body"].as_str().unwrap().contains("候補に移した"));
+        got.map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while told(&l).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "{}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let body = &told(&l)[0];
+    assert!(body.contains("2 件") && body.contains("題 tk-desk\ttk-desk") && !body.contains("tk-human"), "{body}");
+
+    // 人が選んだものは、立て直しても残り、もう知らせない
+    ok(&l.cli(&["ticket", "pick", "tk-desk"]));
+    std::thread::sleep(Duration::from_millis(300));
+    l.crash_and_restart();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((states(&l)[1].as_str(), told(&l).len()), ("todo", 1));
 }
 
 /// 余裕が無ければ断り、わけと数字を残す。余裕ができたら、窓口を起こす
@@ -257,6 +316,7 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
         |who: &str, title: &str| ok(&l.cli_as(Some(who), &["ticket", "add", title, "--cwd", repo])).trim().to_string();
     let done = |who: &str, id: &str, pr: &str| l.cli_as(Some(who), &["ticket", "done", id, "--by-pr", pr]);
     let (a, b) = (add(&imp, "候補"), add(&desk, "未着手"));
+    ok(&l.cli(&["ticket", "pick", &b]));
 
     // 断るときに、この方法を書く
     refused(l.cli_as(Some(&desk), &["ticket", "done", &a]), &format!("ticket done {a} --by-pr"));
@@ -439,7 +499,7 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     };
 
     // 窓口が自分で書いたものと、候補では起こさない
-    let a = add(Some(&desk), &["Alpha"]);
+    let a = add(Some(&desk), &["Alpha", "--human", "Alpha をやって"]);
     let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
     let c = add(Some(&imp), &["秘密の題"]);
     quiet();

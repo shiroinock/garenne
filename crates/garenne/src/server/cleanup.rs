@@ -187,9 +187,42 @@ pub(super) async fn clean_task(
         };
         return Err(anyhow::Error::new(LeftBehind(msg + &how)));
     }
+    // もう1つ開いているタスクを持つリードは、そちらの仕事が残っているので止めない
+    let spared: Vec<String> = {
+        let (ids, me) = (t.sessions.clone(), id.to_string());
+        let other = move |t: &crate::task::Tasks, s: &String| t.held(s).iter().any(|o| o.id != me);
+        with_tasks(core, move |t| Ok(ids.into_iter().filter(|s| other(t, s)).collect())).await?
+    };
+    // 止めずに枠を消すので、書いている途中なら片付けない。裏の副エージェントは、待っているだけのものも、起きて書きうるので
+    // 数える。頼んだのがリード本人なら、副エージェントがどちらのタスクのものかを知っているので、本人の判断に任せる(ここで
+    // 断ると、もう一方のタスクの副エージェントがいるあいだ、だれも片付けられない)
+    let writing = async || {
+        for s in spared.iter().filter(|s| from.as_ref() != Some(*s)) {
+            let s2 = s.clone();
+            let rec = with_sessions(core, move |t, _| Ok(t.get(&s2).cloned())).await;
+            // 止まったセッションの副エージェントは、記録に残っていても動いていない
+            if let Ok(Some(r)) = &rec
+                && (r.stopped || matches!(agent_running(core, r).await, Ok(false)))
+            {
+                continue;
+            }
+            let subs = !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(s).is_empty();
+            if subs || session_busy(core, s).await {
+                return true;
+            }
+        }
+        false
+    };
+    const WRITING: &str = "リードが動いていて、もう1つのタスクも持つので止められない。手が空いてから(裏の副エージェントも終わってから)片付けるか、リード本人が頼む";
+    if writing().await {
+        if auto {
+            return Err(Transient(WRITING, String::new()).into());
+        }
+        bail!("{WRITING}");
+    }
     // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう
     let recs: Vec<crate::session::SessionRec> = {
-        let ids = t.sessions.clone();
+        let ids: Vec<String> = t.sessions.iter().filter(|s| !spared.contains(s)).cloned().collect();
         with_sessions(core, move |s, _| Ok(ids.iter().filter_map(|i| s.get(i).cloned()).collect())).await?
     };
     let mut running = Vec::new();
@@ -263,12 +296,30 @@ pub(super) async fn clean_task(
             .with_context(|| after_stop(id))?;
         stopped_any = true;
     }
-    // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない
+    // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない。止めないリードがいれば、手が空いているのを、様子を見る前と
+    // 後に確かめる(見たあとに書いて、すぐ手を止めたものを見落とさないように、終わりにもう一度、様子が同じかを見る)
+    let quiet = async || {
+        if spared.is_empty() {
+            return anyhow::Ok(());
+        }
+        let still = leftovers_of(&t, remotes).await?.digest == left.digest;
+        if writing().await || !still {
+            return Err(match auto && !stopped_any {
+                true => Transient(WRITING, String::new()).into(),
+                false => anyhow::anyhow!(WRITING),
+            });
+        }
+        Ok(())
+    };
+    if let Err(e) = quiet().await {
+        return Err(if stopped_any { e.context(after_stop(id)) } else { e });
+    }
     let freed = async {
         let again = leftovers_of(&t, remotes).await?;
         if again.digest != left.digest {
             bail!("枠が、片付けの途中で変わった(セッションを止めるまでに書かれた)");
         }
+        quiet().await?;
         if slot.is_dir() {
             let branch = t.branch.clone();
             tokio::task::spawn_blocking(move || crate::worktree::free_slot(&slot, &branch, discard)).await??;
@@ -282,6 +333,19 @@ pub(super) async fn clean_task(
     let id2 = id.to_string();
     let rec = with_tasks(core, move |t| t.close(&id2, "片付けた")).await?;
     drop(slots);
+    // 止めなかったリードが、空いた枠に書き続けないように
+    for s in spared.iter().filter(|s| from.as_ref() != Some(*s)) {
+        let me = s.clone();
+        let rest =
+            with_tasks(core, move |t| Ok(t.held(&me).iter().map(|t| (t.title.clone(), t.worktree.clone())).collect()));
+        let rest: Vec<(String, String)> = rest.await.unwrap_or_default();
+        let rest = rest.iter().map(|(t, w)| format!("「{t}」({w})")).collect::<Vec<_>>().join("、");
+        let body = format!(
+            "タスク {id}「{}」を片付けた。ブランチ {} は消え、枠 {} はもうこのタスクのものではないので、そこには書かない。続きの仕事は {rest}。",
+            t.title, t.branch, t.worktree
+        );
+        tell(core, &t, s, crate::proto::Kind::Info, body).await;
+    }
     let desk = caller(core, &from).await.is_ok_and(|c| c.role() == Some(crate::session::Role::Desk));
     settle_tickets(core, !desk).await;
     if let Some(me) = later {
