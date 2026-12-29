@@ -440,6 +440,8 @@ const LANES = [
 const unfolded = new Set(['lane-candidate', 'lane-todo', 'lane-assigned'])
 /** 着手の印を送っているもの・断られたわけ */
 const picking = new Map()
+/** 選ぼうとしたものの題(看板から消えたあとも言えるように) */
+const titles = new Map()
 
 function fold(key, props, ...kids) {
   const d = el('details', { ...props, open: unfolded.has(key) }, ...kids)
@@ -471,6 +473,7 @@ let boardState = null
 async function pick(id) {
   if (picking.get(id) === true) return
   picking.set(id, true)
+  titles.set(id, boardState.tickets.find((t) => t.id === id)?.title)
   drawBoard()
   try {
     await ask('/api/pick', { ticket: id }, 120)
@@ -493,7 +496,17 @@ function drawBoard() {
   const all = [...boardState.tickets, ...boardState.loose]
   const n = all.filter((t) => t.state === 'candidate').length
   $('board-title').textContent = n ? `選ぶのを待つ候補 ${n} 件` : '選ぶのを待つ候補は無い'
-  $('lanes').replaceChildren(...LANES.flatMap(([state, name]) => {
+  // 選べなかったのに候補でなくなったものは、選べたのと見分けが付かないので、人が閉じるまで、わけと今の様子を上に出す
+  const failed = [...picking].filter(([id, p]) => typeof p === 'string' && all.find((t) => t.id === id)?.state !== 'candidate')
+  const notes = failed.map(([id, why]) => {
+    const t = all.find((t) => t.id === id)
+    const now = LANES.find(([state]) => state === t?.state)?.[1]
+    const close = el('button', { type: 'button', className: 'send', textContent: '閉じる' })
+    close.addEventListener('click', () => { picking.delete(id); drawBoard() })
+    return el('article', { className: 'ask' }, el('h3', { textContent: titles.get(id) ?? 'チケット' }), el('p', { className: 'error', textContent: why }),
+      el('p', { textContent: now ? `いまは「${now}」にある` : 'いまは看板に無い' }), close)
+  })
+  $('lanes').replaceChildren(...notes, ...LANES.flatMap(([state, name]) => {
     const mine = all.filter((t) => t.state === state)
     return mine.length ? [fold(`lane-${state}`, { className: 'lane' }, el('summary', { textContent: `${name} ${mine.length}` }), ...mine.map(ticket))] : []
   }))
@@ -550,7 +563,6 @@ async function refresh() {
         if (turned === boardTurn) {
           boardState = got.state
           boardStamp = got.stamp
-          for (const id of picking.keys()) if (!boardState.tickets.some((t) => t.id === id && t.state === 'candidate')) picking.delete(id)
           drawBoard()
         }
       }
