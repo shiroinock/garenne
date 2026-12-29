@@ -156,6 +156,29 @@ extension SelfTest {
                 await rest(0.3)
                 check("kept-text", w.firstResponder === t && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
             }
+            // 書く欄にいたあと、上に戻って文を押しても、読んでいるところは動かない
+            size(1440, 440)
+            await rest(0.6)
+            st.go(.note)
+            await rest(0.5)
+            func scroll(_ v: NSView) -> NSScrollView? {
+                if let s = v as? NSScrollView, s.convert(s.bounds, to: nil).contains(NSPoint(x: 420, y: w.frame.height - 162)) { return s }
+                return v.subviews.lazy.compactMap(scroll).first
+            }
+            if let s = w.contentView.flatMap(scroll) {
+                let down = s.contentView.bounds.origin.y
+                s.contentView.scroll(to: .zero)
+                s.reflectScrolledClipView(s.contentView)
+                await rest(0.4)
+                let up = mouse(.leftMouseUp)
+                up.map { NSApp.postEvent($0, atStart: false) }
+                mouse(.leftMouseDown).map(w.sendEvent)
+                await rest(0.6)
+                let now = s.contentView.bounds.origin.y
+                check("kept-place was=\(Int(down)) now=\(Int(now))", down > 20 && abs(now) < 2 && (w.firstResponder as? NSText)?.isEditable == false && at(.question, .choice(1)))
+            } else { check("no-scroll", false) }
+            size(1440, 900)
+            await rest(0.6)
             // 書いている欄が、キーを受けなくなったら(つなぎが切れて欄が消えるなど)、枠は選択肢に戻る
             st.go(.note)
             await rest(0.4)
@@ -238,9 +261,11 @@ extension SelfTest {
         await rest(0.8)
         check("answered", st.pending?.ask.id == asks[0].id && st.picked == asks[1].id && at(.question, .choice(0)) && model.asks.contains { $0.id == asks[0].id } && model.drafts[asks[0].id]?.sending == false)
         shot("2-undo")
+        // 待つあいだに書きかけが片付けられていても、選んだものと枠が戻る
+        model.drafts[asks[0].id] = nil
         key("z", 6, .command)
         await rest(0.4)
-        check("undone", st.pending == nil && st.picked == asks[0].id && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
+        check("undone", at(.question, .choice(1)) && st.pending == nil && st.picked == asks[0].id && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
         key("\r", 36, .command)
         await rest(AnswerState.grace + 2)
         check("sent", st.pending == nil && !model.asks.contains { $0.id == asks[0].id })
