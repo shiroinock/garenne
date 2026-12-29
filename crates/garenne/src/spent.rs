@@ -21,45 +21,48 @@ pub struct Spent {
     pub tools: BTreeMap<String, u64>,
 }
 
-/// 組み立てや試験のコマンドと、続く語
+/// 組み立てや試験をする道具と、その仕事
 const TOOLS: [&str; 11] =
     ["cargo", "swift", "nix", "npm", "pnpm", "yarn", "go", "docker", "make", "just", "xcodebuild"];
-const WORK: [&str; 9] = ["flake check", "build", "test", "check", "clippy", "fmt", "install", "typecheck", "run"];
+const WORK: [&str; 8] = ["build", "test", "check", "clippy", "fmt", "install", "typecheck", "run"];
+
+/// 台本を、流さずに見たり触ったりするもの
+const VIEW: [&str; 18] = [
+    "cat", "git", "grep", "rg", "ls", "head", "tail", "less", "sed", "awk", "wc", "diff", "chmod", "cp", "mv", "open",
+    ".", "source",
+];
 
 /// どちらの決まりにも当たらないもの
 const OTHER: &str = "ほかのコマンド";
 
-/// コマンドの種類。決まりは2つだけ:
+/// コマンドの種類。`;`・`|`・`&`・括弧・改行で区切り(`#` で始まる行は除く)、決まりは2つだけ:
 ///
-/// 1. `cargo test` のような、決まった組([`TOOLS`] と [`WORK`])が文のどこかに並んでいれば、そのはじめのもの
-/// 2. 無ければ、区切りの頭か `bash` などのすぐ後ろにある、場所の付いた台本(`scripts/x.sh`)の名前
+/// 1. 区切りの中に、道具([`TOOLS`])と、その後ろの仕事([`WORK`])があれば、`cargo test` のように並べたもの
+/// 2. どこにも無ければ、場所の付いた台本(`scripts/x.sh`)の名前(見るだけの [`VIEW`] で始まる区切りは除く)
 ///
-/// どちらでもなければ「ほかのコマンド」。シェルの文としては読まないので、引用符の中の組も数えるし、組でないもの
-/// (`python -m pytest` など)は分けない。何の組み立て・試験に時間を使っているかを大まかに見るためのもので、引数のかけらには
-/// 秘密が入りうるので、当たらなかった語は残さない
+/// どちらでもなければ「ほかのコマンド」。シェルの文としては読まないので、引用符の中も同じように見る。何の組み立て・試験に
+/// 時間を使っているかを大まかに見るためのもので、引数のかけらには秘密が入りうるので、当たらなかった語は残さない
 fn kind(cmd: &str) -> String {
-    let ends = |c: char| c.is_whitespace() || ";|&(){}\"'`".contains(c);
-    for (i, _) in cmd.char_indices().filter(|(i, _)| *i == 0 || cmd[..*i].ends_with(ends)) {
-        let Some((tool, rest)) = TOOLS.iter().find_map(|t| Some((t, cmd[i..].strip_prefix(t)?))) else { continue };
-        let next = rest.trim_start_matches([' ', '\t']);
-        let work = WORK.iter().find(|w| next.strip_prefix(**w).is_some_and(|r| r.is_empty() || r.starts_with(ends)));
-        if let Some(work) = work.filter(|_| next.len() < rest.len()) {
-            return format!("{tool} {work}");
-        }
-    }
-    let script = |w: &str| {
-        let name = w.rsplit_once('/')?.1;
-        let plain = name.len() <= 40 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-        (plain && (name.ends_with(".sh") || name.ends_with(".py"))).then(|| name.to_string())
+    let base = |w: &str| w.rsplit('/').next().unwrap_or(w).to_string();
+    let lines = cmd.lines().filter(|l| !l.trim_start().starts_with('#'));
+    let parts: Vec<Vec<&str>> = lines
+        .flat_map(|l| l.split([';', '|', '&', '(', ')', '`']))
+        .map(|p| p.split_whitespace().map(|w| w.trim_matches(['"', '\'', '{', '}', '$'])).collect())
+        .collect();
+    let work = parts.iter().find_map(|words| {
+        let at = words.iter().position(|w| TOOLS.contains(&base(w).as_str()))?;
+        let work = words[at + 1..].iter().find_map(|w| WORK.iter().find(|x| *x == w))?;
+        let flake = if words[at + 1..].starts_with(&["flake"]) { "flake " } else { "" };
+        Some(format!("{} {flake}{work}", base(words[at])))
+    });
+    let script = |words: &Vec<&str>| {
+        let words = || words.iter().skip_while(|w| w.contains('='));
+        words().next().filter(|w| !VIEW.contains(w))?;
+        let plain = |n: &String| n.len() <= 40 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+        let is = |w: &&&str| w.contains('/') && (w.ends_with(".sh") || w.ends_with(".py"));
+        words().find(is).map(|w| base(w)).filter(plain)
     };
-    let head = |part: &str| {
-        let mut words = part.split_whitespace().skip_while(|w| w.contains('='));
-        match words.next()? {
-            "bash" | "sh" | "zsh" | "python3" => script(words.find(|w| !w.starts_with('-'))?),
-            w => script(w),
-        }
-    };
-    cmd.split([';', '|', '&', '\n', '(', '"', '\'']).find_map(head).unwrap_or_else(|| OTHER.into())
+    work.or_else(|| parts.iter().find_map(script)).unwrap_or_else(|| OTHER.into())
 }
 
 /// 1行を縮める。答えの行と、JSON でない行はそのまま、要らない行は None。途中で切れた JSON の行は、読んだものの中身が
@@ -219,23 +222,23 @@ mod tests {
         assert_eq!(millis("1970-01-02T00:00:01Z"), Some(86_401_000));
         assert_eq!(millis("2026-12-29T07:10:02.236Z"), Some(1_798_528_202_236));
         for (cmd, want) in [
-            // 組は、文のどこにあってもよい
             ("cargo test one", "cargo test"),
             ("G=/x; export A=1\ncargo test one", "cargo test"),
-            ("# Don't reuse it\nswift build --package-path app", "swift build"),
+            ("# Don't run cargo test here\nswift build --package-path app", "swift build"),
             (". /tmp/gv.x/env.sh && nix develop -c bash -c 'cd app && cargo build'", "cargo build"),
             ("garenne queue run --weight light -- nix flake check -L", "nix flake check"),
-            ("out=$(swift build 2>&1); echo \"$out\"", "swift build"),
-            ("RUSTFLAGS=\"-C x\" timeout 10m cargo clippy", "cargo clippy"),
-            ("while true; do sleep 1; done; make test", "make test"),
+            ("out=$(/usr/bin/swift build 2>&1); echo \"$out\"", "swift build"),
+            ("RUSTFLAGS=\"-C x\" timeout 10m cargo +nightly clippy", "cargo clippy"),
+            ("xcodebuild -scheme G -configuration Debug build", "xcodebuild build"),
+            ("while true; do sleep 1; done; make -C app test", "make test"),
             // 組が無ければ、台本
             ("scripts/verify.sh app x", "verify.sh"),
             ("A=1 bash -x scripts/verify.sh app; cat x", "verify.sh"),
-            ("d=$(scripts/verify.sh new)", "verify.sh"),
-            // 並んでいないもの・場所だけのもの・見ているだけの台本は、組にも台本にもしない
+            ("out=$(scripts/app.sh)", "app.sh"),
+            ("garenne queue run -- timeout 600 scripts/verify.sh app x", "verify.sh"),
+            // 別の区切りの語とは組にせず、見ているだけの台本は数えない
             ("command -v swift && test -d app", OTHER),
-            ("cd crates/cargo test", OTHER),
-            ("cat scripts/verify.sh", OTHER),
+            ("cat \"scripts/verify.sh\"; git add 'scripts/app.sh'", OTHER),
             ("grep -E 'error|swift|make' build.log", OTHER),
             ("cargo-nextest test; swift buildx", OTHER),
             ("sleep 5", OTHER),
