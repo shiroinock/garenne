@@ -275,6 +275,10 @@ pub enum TicketAct {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen: Option<State>,
     },
+    /// 未着手のものを、人がこの順に並べ替える(いま見えている順の全部を渡す)
+    Order {
+        ids: Vec<String>,
+    },
     /// 渡す先を決める材料
     Leads,
 }
@@ -286,7 +290,7 @@ pub struct Leads {
     pub max: u32,
     pub running: u32,
     pub tasks: Vec<LeadView>,
-    /// いま渡せるチケット(優先度の高いもの、古いものから)
+    /// いま渡せるチケット(人が並べ替えた順。並べていないものは、その後ろに、優先度の高いもの、古いものから)
     pub ready: Vec<Ticket>,
     /// 新しいリードを始めてよいか(始めるのが claude のとき)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,6 +392,10 @@ enum Event {
         id: String,
         moved: Move,
     },
+    /// 人が未着手のものを並べ替えた(手で決めた、頭からの並び)
+    Ordered {
+        ids: Vec<String>,
+    },
     /// 窓口を起こした(`tickets` は、そのとき渡せたものと、状態を変えた回数)。多すぎるかを、あとで数える
     Woke {
         to: String,
@@ -404,6 +412,8 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 pub struct Tickets {
     path: PathBuf,
     list: BTreeMap<String, Ticket>,
+    /// 人が決めた、未着手の頭からの並び
+    order: Vec<String>,
     /// 窓口に知らせたもの(状態を変えた回数と組。同じ様子のものを、何度も知らせないように)と、最後に知らせた時刻
     woken: std::collections::BTreeSet<(String, usize)>,
     last_woke: u64,
@@ -422,6 +432,7 @@ impl Tickets {
         let mut t = Tickets {
             path: data_dir.join("tickets.jsonl"),
             list: BTreeMap::new(),
+            order: Vec::new(),
             woken: Default::default(),
             last_woke: 0,
         };
@@ -462,8 +473,11 @@ impl Tickets {
             Event::Moved { id, moved } => {
                 let Some(t) = self.list.get_mut(&id) else { return };
                 t.state = moved.to;
+                // 未着手から離れたら、並びからも外れる(戻ってきたら、並べ直すまでは優先度の順)
+                self.order.retain(|o| *o != id);
                 t.moves.push(Move { at_ms, ..moved });
             }
+            Event::Ordered { ids } => self.order = ids,
             Event::Woke { tickets, .. } => {
                 self.woken.extend(tickets);
                 self.last_woke = at_ms;
@@ -516,11 +530,38 @@ impl Tickets {
         t.after.iter().filter(left).cloned().collect()
     }
 
-    /// いま渡せるもの(優先度の高いもの、古いものから)
+    /// 並べる順:人が並べたもの、残りは優先度の高いものから(同じなら古いものから。`all` の順のまま、並べ替える)
+    pub fn rank(&self, t: &Ticket) -> (usize, Priority) {
+        (self.order.iter().position(|o| *o == t.id).unwrap_or(usize::MAX), t.priority)
+    }
+
+    /// 未着手のものを、`ids` の順に並べ替える。並べたあとに増えたもの(`ids` に無い)は、後ろに付く
+    pub fn arrange(&mut self, ids: Vec<String>) -> Result<()> {
+        let mut todo = self.all();
+        todo.retain(|t| t.state == State::Todo);
+        todo.sort_by_key(|t| self.rank(t));
+        let seen = |t: &&&Ticket| ids.contains(&t.id);
+        let mut want: Vec<&Ticket> = Vec::new();
+        for id in &ids {
+            // 見ているあいだに未着手でなくなったものは、飛ばす
+            want.extend(todo.iter().find(|t| t.id == *id && !want.iter().any(|w| w.id == *id)));
+        }
+        want.extend(todo.iter().filter(|t| !seen(t)));
+        // 終わりのほうで、優先度の順のままのところは決めない(あとから書いた急ぎのものが、そこに入れるように)
+        let plain = |t: &Ticket| (t.priority, t.created_ms, t.id.clone());
+        let mut n = want.len();
+        while n > 0 && want.get(n).is_none_or(|next| plain(want[n - 1]) <= plain(next)) {
+            n -= 1;
+        }
+        let ids: Vec<String> = want[..n].iter().map(|t| t.id.clone()).collect();
+        if ids == self.order { Ok(()) } else { self.write(Event::Ordered { ids }) }
+    }
+
+    /// いま渡せるもの(人が並べた順。残りは優先度の高いもの、古いものから)
     pub fn ready(&self) -> Vec<&Ticket> {
         let mut v = self.all();
         v.retain(|t| t.state == State::Todo && self.waiting(t).is_empty());
-        v.sort_by_key(|t| t.priority);
+        v.sort_by_key(|t| self.rank(t));
         v
     }
 
@@ -646,12 +687,38 @@ mod tests {
         t.shift(&a, to(State::Done, None)).unwrap();
         assert_eq!((t.held("t-1").len(), ready(&t)), (0, vec![b.clone(), c.clone()]));
 
+        // 人が並べた順は、優先度より勝つ。並べていないところに、急ぎのものが入る
+        let low = t.add(ticket("low", Priority::Low, &[])).unwrap().id;
+        t.arrange(vec![low.clone(), b.clone(), c.clone()]).unwrap();
+        assert_eq!(t.order, std::slice::from_ref(&low));
+        assert_eq!(ready(&t), [low.clone(), b.clone(), c.clone()]);
+        let high = t.add(ticket("high", Priority::High, &[])).unwrap().id;
+        assert_eq!(ready(&t), [low.clone(), b.clone(), high.clone(), c.clone()]);
+        // 見ていなかったもの(high)は後ろに付き、もう無いもの・重なりは飛ばす
+        t.arrange(vec![c.clone(), "tk-none".into(), c.clone(), low.clone(), b.clone()]).unwrap();
+        assert_eq!(ready(&t), [c.clone(), low.clone(), b.clone(), high.clone()]);
+        t.shift(&c, to(State::Cancelled, None)).unwrap();
+        t.shift(&c, to(State::Todo, None)).unwrap();
+        assert_eq!(ready(&t), [low.clone(), b.clone(), high.clone(), c.clone()]);
+
+        // 書いた時刻まで同じものどうしの並べ替えも、残る
+        let other = dir.join("same");
+        std::fs::create_dir_all(&other).unwrap();
+        let mut same = Tickets::load(&other).unwrap();
+        for _ in 0..2 {
+            same.add(ticket("same", Priority::Normal, &[])).unwrap();
+        }
+        same.list.values_mut().for_each(|t| t.created_ms = 1);
+        let turned: Vec<String> = ready(&same).into_iter().rev().collect();
+        same.arrange(turned.clone()).unwrap();
+        assert_eq!(ready(&same), turned);
+
         // 途中で切れた行があっても、読み直して同じ姿に戻る
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("tickets.jsonl")).unwrap();
         f.write_all(b"{\"v\":1,\"at_ms\"").unwrap();
         let again = Tickets::load(&dir).unwrap();
-        assert_eq!(again.list, t.list);
+        assert_eq!((&again.list, ready(&again)), (&t.list, ready(&t)));
         assert_eq!(again.get(&a).unwrap().moves[0].assignee, Some(who));
         std::fs::remove_dir_all(dir).unwrap();
     }

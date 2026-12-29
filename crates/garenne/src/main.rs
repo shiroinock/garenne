@@ -189,11 +189,14 @@ enum Cmd {
         /// 決めるのに要る背景(何が起きたか・それぞれの良し悪し・自分の見立て)。`-` なら標準入力から読む
         #[arg(long)]
         background: Option<String>,
+        /// 答えが出るまで止まるもの(1行。例:「2つめの PR の見た目」)。書いたもののほかは、答えを待たずに進める
+        #[arg(long, value_name = "止まるもの")]
+        blocks: Option<String>,
         /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
         #[arg(long, value_name = "ID")]
         ticket: Option<String>,
         /// 聞いたことを取り下げる(もう要らなくなった)
-        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "choices", "background", "ticket"])]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "choices", "background", "blocks", "ticket"])]
         withdraw: Option<String>,
     },
     /// 変更を人に見てもらう(タスクのリードから)。決まった形にそろえて、人の画面に出す。答えは知らせで届く
@@ -314,6 +317,9 @@ enum Cmd {
         /// 標準出力だけを分けて書くファイル(無ければ、標準エラーと一緒に output に書く)
         #[arg(long)]
         answer: Option<std::path::PathBuf>,
+        /// answer を、1行ごとの JSON として縮めて書く
+        #[arg(long)]
+        shrink: bool,
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
@@ -1092,8 +1098,9 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         Cmd::PtyServe => return garenne_pty::server::serve(&garenne_pty::socket_path()).await,
-        Cmd::StepRun { output, input, answer, argv } => {
-            let files = garenne::runner::Files { output, input: input.as_deref(), answer: answer.as_deref() };
+        Cmd::StepRun { output, input, answer, shrink, argv } => {
+            let files =
+                garenne::runner::Files { output, input: input.as_deref(), answer: answer.as_deref(), shrink: *shrink };
             return garenne::runner::supervisor_main(files, argv);
         }
         // 記録を読むだけなので、本体は要らない
@@ -1491,10 +1498,11 @@ async fn run() -> Result<()> {
             client::request(&sock, Op::Withdraw { ask }).await?;
             Ok(())
         }
-        Cmd::Ask { question, choices, background, ticket, .. } => {
+        Cmd::Ask { question, choices, background, blocks, ticket, .. } => {
             let background = text_of(background, "背景", MAX_BODY)?;
             let wanted = ticket.clone();
-            let op = Op::Ask { question: question.unwrap_or_default(), background, choices, ticket };
+            let stops = blocks.is_some();
+            let op = Op::Ask { question: question.unwrap_or_default(), background, blocks, choices, ticket };
             let (res, _) = client::request(&sock, op).await?;
             print_link(&res, wanted.as_deref());
             let a = res.asks.and_then(|mut v| v.pop()).context("本体が聞いたことを返さなかった")?;
@@ -1508,6 +1516,15 @@ async fn run() -> Result<()> {
                 "garenne: 人に聞いた。{how}。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
                 a.id, a.id
             );
+            if stops {
+                // 前の版の本体は、止まるものを読まずに捨てる
+                match a.background.is_some_and(|b| b.starts_with(garenne::question::STOPS)) {
+                    true => eprintln!("garenne: 止まるもののほかは、答えを待たずに進める"),
+                    false => eprintln!(
+                        "garenne: 本体が前の版なので、止まるものは人に見えない(背景に書いて聞き直すか、本体が新しくなってから聞く)。ほかは、答えを待たずに進める"
+                    ),
+                }
+            }
             Ok(())
         }
         Cmd::RequestReview { question, intent, why, instead, look, print, ticket } => {

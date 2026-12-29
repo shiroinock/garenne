@@ -252,7 +252,11 @@ private struct KanbanEntryView: View {
                 }
             case .request:
                 title(item.title)
-                if let t = item.ticket { facts(t) }
+                if let t = item.ticket {
+                    if t.state == .candidate { Button(KanbanText.pick) { BoardState.shared.pick(t) }.buttonStyle(.borderedProminent).help(KanbanText.pickHelp) }
+                    FailText(key: t.id)
+                    facts(t)
+                }
                 if let b = item.ticket?.body ?? page?.body { NoticeBody(text: b, cwd: item.ticket?.repo ?? page?.repo).id(b) } else { Text(KanbanText.noBody).foregroundStyle(.secondary) }
             case .moved(let m):
                 title(entry.line)

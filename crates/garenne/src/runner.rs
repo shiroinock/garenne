@@ -78,6 +78,38 @@ pub struct Files<'a> {
     pub input: Option<&'a Path>,
     /// 標準出力だけを、`output` でなくここに書く
     pub answer: Option<&'a Path>,
+    /// `answer` は1行ごとの JSON なので、縮めて書く([`crate::spent::shrink`])
+    pub shrink: bool,
+}
+
+/// 縮めるときに、1行として読む長さの上限
+const MAX_LINE: u64 = 64 << 20;
+
+/// 管 `from` を1行ずつ読み、縮めて `file` に書く。`limit` は、縮めたあとの長さで見る
+fn copy_lines(
+    from: std::io::PipeReader,
+    mut file: std::fs::File,
+    limit: u64,
+    over: &AtomicBool,
+) -> std::io::Result<()> {
+    use std::io::BufRead;
+    let mut from = std::io::BufReader::new(from);
+    let mut left = limit;
+    loop {
+        let mut line = Vec::new();
+        if (&mut from).take(MAX_LINE).read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        let end = line.pop_if(|c| *c == b'\n').is_some();
+        let Some(mut small) = crate::spent::shrink(&line) else { continue };
+        small.extend(end.then_some(b'\n'));
+        if small.len() as u64 > left {
+            over.store(true, Ordering::SeqCst);
+            continue;
+        }
+        left -= small.len() as u64;
+        file.write_all(&small)?;
+    }
 }
 
 /// 管 `from` を読み切って `file` に書く。`limit` を超えた分は捨てて、`over` を立てる
@@ -115,11 +147,11 @@ pub fn supervise(
     let create = |p: &Path| std::fs::File::create(p).with_context(|| format!("{} を作れない", p.display()));
     // ファイルを直に渡さず、管で受ける(コマンドが /dev/stderr などを開き直すと、ファイルの中身が消えるので)
     let (from, to) = std::io::pipe()?;
-    let mut pipes = vec![(from, create(files.output)?)];
+    let mut pipes = vec![(from, create(files.output)?, false)];
     let stdout = match files.answer {
         Some(p) => {
             let (from, to) = std::io::pipe()?;
-            pipes.push((from, create(p)?));
+            pipes.push((from, create(p)?, files.shrink));
             to
         }
         None => to.try_clone()?,
@@ -143,10 +175,11 @@ pub fn supervise(
     let over = Arc::new(AtomicBool::new(false));
     let (done, finished) = std::sync::mpsc::channel::<std::io::Result<()>>();
     let copies = pipes.len();
-    for (from, file) in pipes {
+    for (from, file, shrink) in pipes {
         let (done, flag) = (done.clone(), over.clone());
         std::thread::spawn(move || {
-            let _ = done.send(copy(from, file, limit, &flag));
+            let got = if shrink { copy_lines(from, file, limit, &flag) } else { copy(from, file, limit, &flag) };
+            let _ = done.send(got);
         });
     }
     let mut tick = 0u32;
@@ -361,7 +394,7 @@ mod tests {
     use super::*;
 
     fn only(output: &Path) -> Files<'_> {
-        Files { output, input: None, answer: None }
+        Files { output, input: None, answer: None, shrink: false }
     }
 
     #[test]
@@ -371,10 +404,17 @@ mod tests {
         std::fs::write(&input, "hi\n").unwrap();
         let mut c = Command::new("sh");
         c.args(["-c", "echo log >&2; cat"]);
-        let files = Files { output: &output, input: Some(&input), answer: Some(&answer) };
+        let files = Files { output: &output, input: Some(&input), answer: Some(&answer), shrink: false };
         assert_eq!(supervise(c, files, 100, None, |_| {}, || false).unwrap().0, Ended::Exit(0));
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "log\n");
         assert_eq!(std::fs::read_to_string(&answer).unwrap(), "hi\n");
+        // 1行ごとの JSON なら、縮めてから上限を見る(読んだ画像などで、上限に届かないように)
+        let big = r#"printf '{"type":"system","x":"%09000d"}\n{"type":"result"}' 0"#;
+        let files = Files { shrink: true, ..files };
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", big]);
+        let (ended, _) = supervise(cmd, files, 100, None, |_| {}, || false).unwrap();
+        assert_eq!((ended, std::fs::read_to_string(&answer).unwrap()), (Ended::Exit(0), r#"{"type":"result"}"#.into()));
         for f in [&output, &input, &answer] {
             let _ = std::fs::remove_file(f);
         }
