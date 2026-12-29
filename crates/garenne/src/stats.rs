@@ -174,6 +174,14 @@ pub struct Starts {
     /// そのうち、余裕が無くても人が始めたか、人が自分で立てたもの
     pub by_human: usize,
     pub passed: usize,
+    /// `started` と `passed` のうち、待っているリードが自分のもう1つのタスクとして始めたもの(`ticket take`)
+    #[serde(default)]
+    pub taken: usize,
+    #[serde(default)]
+    pub taken_passed: usize,
+    /// そうして始めたタスクが列に入れた重い処理の、待った長さ(期間の前に始めたものも。列を長くしていないかを見る)
+    #[serde(default)]
+    pub taken_heavy: Span,
     /// 見送ったわけ(1回に2つ以上のこともある)
     pub passed_for: BTreeMap<crate::room::Kind, usize>,
     /// 見た回数と、そのうち余裕のあった回数、余裕が無かったわけ(1回に2つ以上のこともある)
@@ -600,14 +608,28 @@ impl Records {
         use crate::room::Event;
         let mut n = Starts::default();
         let mut seen: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+        let second = self.starts.iter().filter_map(|l| match &l.ev {
+            Event::Started { task, taken: true, .. } => Some(task.as_str()),
+            _ => None,
+        });
+        let second: std::collections::BTreeSet<_> = second.collect();
+        let heavy = self.queue.iter().filter(|e| {
+            within(at(e))
+                && (e["t"] == "ended" || e["t"] == "left")
+                && e["weight"] == "heavy"
+                && e["task"].as_str().is_some_and(|t| second.contains(t))
+        });
+        n.taken_heavy = Span::of(heavy.filter_map(|e| e["waited_ms"].as_u64()).collect());
         for l in self.starts.iter().filter(|l| within(l.at_ms)) {
             match &l.ev {
-                Event::Started { human, .. } => {
+                Event::Started { human, taken, .. } => {
                     n.started += 1;
+                    n.taken += *taken as usize;
                     n.by_human += *human as usize;
                 }
-                Event::Passed { .. } => {
+                Event::Passed { taken, .. } => {
                     n.passed += 1;
+                    n.taken_passed += *taken as usize;
                     for k in l.look.kinds() {
                         *n.passed_for.entry(k).or_default() += 1;
                     }
@@ -950,6 +972,17 @@ pub fn print(r: &Report) {
         "\n新しいリード\t始めた {}({})\t(人が始めた {}({}))\t見送った {}({})\t余裕のあった回数 {}/{}({}/{})",
         s.started, old.started, s.by_human, old.by_human, s.passed, old.passed, s.open, s.looked, old.open, old.looked
     );
+    println!(
+        "  待つあいだに始めた2つ目\t始めた {}({})\t見送った {}({})\tその仕事の重い処理 {} 件({})\t待ちの合計 {}({})",
+        s.taken,
+        old.taken,
+        s.taken_passed,
+        old.taken_passed,
+        s.taken_heavy.count,
+        old.taken_heavy.count,
+        sum(&s.taken_heavy),
+        sum(&old.taken_heavy)
+    );
     let kinds: std::collections::BTreeSet<_> = s.lacks.keys().chain(old.lacks.keys()).collect();
     for k in kinds {
         let of = |m: &BTreeMap<_, usize>| m.get(k).copied().unwrap_or(0);
@@ -1267,11 +1300,11 @@ mod tests {
             numbers: Numbers { mac: Some(Mac { load, free: load as u32, ..Default::default() }), ..Default::default() },
             lacks: kinds.iter().map(|k| Lack { kind: *k, text: "x".into() }).collect(),
         };
-        let started = |human| Event::Started { task: "t-a".into(), ticket: None, human };
+        let started = |human| Event::Started { task: "t-a".into(), ticket: None, human, taken: human };
         for (at, ev, l) in [
             (T, started(false), look(1.0, &[])),
             (T, started(true), look(1.0, &[Kind::Cpu])),
-            (T, Event::Passed { ticket: None, routine: None }, look(1.0, &[Kind::Cpu])),
+            (T, Event::Passed { ticket: None, routine: None, taken: true }, look(1.0, &[Kind::Cpu])),
             (T, Event::Looked { ready: 0 }, look(3.0, &[])),
             (T, Event::Looked { ready: 1 }, look(20.0, &[Kind::Memory, Kind::Memory, Kind::Cpu])),
             (T, Event::Looked { ready: 1 }, look(12.0, &[Kind::Cpu])),
@@ -1279,8 +1312,19 @@ mod tests {
         ] {
             crate::room::record(&dir, at, ev, l).unwrap();
         }
-        let n = Records::load(&dir).unwrap().period(T, T + 1).numbers.starts;
+        // 2つ目として始めたタスクの、重い処理だけを数える
+        let job = |t: &str, task: &str, weight: &str| json!({ "at_ms": T, "t": t, "task": task, "weight": weight, "waited_ms": 7 });
+        let mut r = Records::load(&dir).unwrap();
+        r.queue = vec![
+            job("ended", "t-a", "heavy"),
+            job("left", "t-a", "heavy"),
+            job("started", "t-a", "heavy"),
+            job("ended", "t-a", "light"),
+            job("ended", "t-b", "heavy"),
+        ];
+        let n = r.period(T, T + 1).numbers.starts;
         assert_eq!((n.started, n.by_human, n.passed, n.looked, n.open), (2, 1, 1, 3, 1));
+        assert_eq!((n.taken, n.taken_passed, n.taken_heavy.count, n.taken_heavy.total_ms), (1, 1, 2, 14));
         assert_eq!(n.passed_for, BTreeMap::from([(Kind::Cpu, 1)]));
         assert_eq!(n.lacks, BTreeMap::from([(Kind::Memory, 1), (Kind::Cpu, 2)]));
         assert_eq!((n.seen[LOAD], n.seen[FREE]), ((12.0, 20.0), (12.0, 3.0)));

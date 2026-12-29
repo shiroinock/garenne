@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Backstage
 import Testing
 import WindowShot
 
@@ -8,6 +9,7 @@ import WindowShot
 struct WindowShotTests {
     /// まだ一度も出していない窓(番号が 0 以下)
     private func unshown() -> NSWindow {
+        Backstage.enter()
         _ = NSApplication.shared
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
         w.isReleasedWhenClosed = false

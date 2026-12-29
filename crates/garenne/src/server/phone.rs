@@ -1,12 +1,11 @@
-//! スマホの口:この Mac の tailnet のアドレスだけで待つ、小さな HTTP の口。スマホのブラウザで、人を待っている質問に答え、
-//! リードの様子を見る。守ることは docs/SECURITY.md の「スマホの口」。
+//! スマホの口:この Mac の tailnet のアドレスだけで待つ、小さな HTTP の口。スマホのアプリが、人を待っている質問に答え、
+//! リードの様子を見るのに使う。守ることは docs/SECURITY.md の「スマホの口」。
 //!
 //! 通すまでに、順に見る:
 //! 1. つないできた相手を tailscaled に聞き、自分の tailnet の自分の端末で、この Mac でないこと(つなぎごと)
 //! 2. `Host` が待ち受けているアドレスそのものであること(別の名前での読み込みを断る)
-//! 3. `/api/` には、ほかのサイトのページからは付けられないヘッダー。書き換える頼みには、`Origin` も
-//! 4. 登録した端末のトークン。登録したときと同じ端末からであること。Cookie では受けない(Cookie はポートで分かれず、この Mac の
-//!    ほかのポートのサービスにも送られるので)
+//! 3. ブラウザからでないこと:`Origin` が無く、ほかのサイトのページからは付けられないヘッダーが付いていること
+//! 4. 登録した端末のトークン。登録したときと同じ端末からであること
 
 use super::*;
 use crate::phone::{Device, Phone, PhonePairing, PhoneView};
@@ -232,8 +231,8 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
         async move {
             let res = match who {
                 Ok(node) => route(&core, &node, &host, req).await,
-                Err(why) if why.starts_with(UNSURE) => text(StatusCode::FORBIDDEN, UNSURE),
-                Err(why) => text(StatusCode::FORBIDDEN, &why),
+                Err(why) if why.starts_with(UNSURE) => refuse(StatusCode::FORBIDDEN, UNSURE),
+                Err(why) => refuse(StatusCode::FORBIDDEN, &why),
             };
             Ok::<_, std::convert::Infallible>(guarded(res))
         }
@@ -274,14 +273,10 @@ fn body(status: StatusCode, kind: &'static str, bytes: impl Into<Bytes>) -> Res 
     r
 }
 
-fn text(status: StatusCode, s: &str) -> Res {
-    body(status, "text/plain; charset=utf-8", s.to_string())
-}
-
 fn json(status: StatusCode, v: &impl Serialize) -> Res {
     match serde_json::to_vec(v) {
         Ok(b) => body(status, "application/json", b),
-        Err(_) => text(StatusCode::INTERNAL_SERVER_ERROR, "答えを作れない"),
+        Err(_) => body(StatusCode::INTERNAL_SERVER_ERROR, "application/json", r#"{"error":"答えを作れない"}"#),
     }
 }
 
@@ -289,36 +284,17 @@ fn refuse(status: StatusCode, why: &str) -> Res {
     json(status, &serde_json::json!({ "error": why }))
 }
 
-/// どの答えにも付けるヘッダー。中のものしか読ませず、ほかのページに埋め込ませず、残させない
+/// どの答えにも付けるヘッダー。ブラウザで開かれても、ページとして動かさず、ほかのページに読ませず、残させない
 fn guarded(mut r: Res) -> Res {
     for (k, v) in [
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; \
-             manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        ),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; frame-ancestors 'none'"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::REFERRER_POLICY, "no-referrer"),
         (header::CACHE_CONTROL, "no-store"),
         (header::HeaderName::from_static("cross-origin-resource-policy"), "same-origin"),
-        (header::HeaderName::from_static("cross-origin-opener-policy"), "same-origin"),
     ] {
         r.headers_mut().insert(k, HeaderValue::from_static(v));
     }
     r
-}
-
-fn asset(path: &str) -> Option<Res> {
-    let (kind, bytes): (_, &'static [u8]) = match path {
-        "/" => ("text/html; charset=utf-8", include_bytes!("../../phone/index.html")),
-        "/app.js" => ("text/javascript; charset=utf-8", include_bytes!("../../phone/app.js")),
-        "/app.css" => ("text/css; charset=utf-8", include_bytes!("../../phone/app.css")),
-        "/manifest.webmanifest" => ("application/manifest+json", include_bytes!("../../phone/manifest.webmanifest")),
-        "/icon-180.png" => ("image/png", include_bytes!("../../phone/icon-180.png")),
-        "/icon-512.png" => ("image/png", include_bytes!("../../phone/icon-512.png")),
-        _ => return None,
-    };
-    Some(body(StatusCode::OK, kind, Bytes::from_static(bytes)))
 }
 
 async fn route(core: &Arc<Core>, node: &Node, host: &str, req: hyper::Request<Incoming>) -> Res {
@@ -327,21 +303,15 @@ async fn route(core: &Arc<Core>, node: &Node, host: &str, req: hyper::Request<In
         all.next().filter(|_| all.next().is_none()).and_then(|v| v.to_str().ok())
     };
     if one(header::HOST) != Some(host) {
-        return text(StatusCode::MISDIRECTED_REQUEST, "この名前では開けない");
+        return refuse(StatusCode::MISDIRECTED_REQUEST, "この名前では開けない");
     }
     let path = req.uri().path().to_string();
     let get = req.method() == Method::GET;
-    if get && let Some(r) = asset(&path) {
-        return r;
-    }
-    if !path.starts_with("/api/") {
-        return text(StatusCode::NOT_FOUND, "無い");
-    }
-    if !req.headers().contains_key(MARK) {
-        return refuse(StatusCode::FORBIDDEN, "この画面からの頼みでない");
-    }
-    if !get && (req.method() != Method::POST || one(header::ORIGIN) != Some(&format!("http://{host}"))) {
-        return refuse(StatusCode::FORBIDDEN, "この画面からの頼みでない");
+    if req.headers().contains_key(header::ORIGIN)
+        || !req.headers().contains_key(MARK)
+        || !(get || req.method() == Method::POST)
+    {
+        return refuse(StatusCode::FORBIDDEN, "アプリからの頼みでない");
     }
     // 終わろうとしていれば断る。数えてから見る
     let busy = Busy::new(&core.busy);
@@ -374,7 +344,7 @@ fn failed(e: &anyhow::Error) -> Res {
 async fn registered(core: &Arc<Core>, token: &str, node: &Node) -> Result<Device, Box<Res>> {
     let (token, id) = (token.to_string(), node.id.clone());
     match with_phone(core, move |p| Ok((p.on(), p.device(&token, &id)))).await {
-        // 登録が無いのとは分ける(401 を受けた画面は、トークンを捨てるので)
+        // 登録が無いのとは分ける(401 を受けたアプリは、トークンを捨てるので)
         Ok((false, _)) => Err(Box::new(refuse(StatusCode::SERVICE_UNAVAILABLE, "スマホの口が切れている"))),
         Ok((true, Some(d))) => Ok(d),
         Ok((true, None)) => Err(Box::new(refuse(StatusCode::UNAUTHORIZED, "この端末は、まだ登録していない"))),
@@ -395,17 +365,14 @@ async fn read<T: serde::de::DeserializeOwned>(req: hyper::Request<Incoming>) -> 
 #[derive(Deserialize)]
 struct PairReq {
     code: String,
-    /// ホーム画面に置いたものから
-    #[serde(default)]
-    home: bool,
 }
 
 async fn pair(core: &Arc<Core>, node: &Node, req: hyper::Request<Incoming>) -> Res {
-    let PairReq { code, home } = match read(req).await {
+    let PairReq { code } = match read(req).await {
         Ok(r) => r,
         Err(r) => return *r,
     };
-    let (id, name) = (node.id.clone(), format!("{}({})", node.name, if home { "ホーム画面" } else { "ブラウザ" }));
+    let (id, name) = (node.id.clone(), node.name.clone());
     let shown = name.clone();
     match with_phone(core, move |p| p.pair(&code, &id, &name)).await {
         Ok(token) => {
@@ -447,7 +414,7 @@ async fn answer_from_phone(
     let done = tokio::spawn(async move {
         let _busy = busy;
         if let Err(e) = answer_on_screen(&core, ask.clone(), choice, text, note).await {
-            // もう聞いていないなら、分けて返す(前に送った答えが届いていたのかを、画面が見分けられるように)
+            // もう聞いていないなら、分けて返す(前に送った答えが届いていたのかを、アプリが見分けられるように)
             let open = asks(&core).await.map(|(a, q)| a.iter().chain(q.iter().map(|q| &q.ask)).any(|a| a.id == ask));
             return Ok(Some((if matches!(open, Ok(false)) { StatusCode::GONE } else { StatusCode::CONFLICT }, e)));
         }
