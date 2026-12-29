@@ -201,6 +201,7 @@ fn resume_carries_the_id_role_and_unread_notices() {
             v: garenne::proto::VERSION,
             from: None,
             data: None,
+            from_dir: None,
             op: Op::Adopt {
                 agent: garenne::session::Agent::Claude,
                 pty: pty.into(),
@@ -220,7 +221,7 @@ fn resume_carries_the_id_role_and_unread_notices() {
     let release = |id: &str| {
         let v = raw(
             &core_sock,
-            &Request { v: garenne::proto::VERSION, from: Some(id.into()), data: None, op: Op::Release },
+            &Request { v: garenne::proto::VERSION, from: Some(id.into()), data: None, from_dir: None, op: Op::Release },
         );
         assert_eq!(v["ok"], true, "{v}");
     };

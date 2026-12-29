@@ -221,7 +221,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 Ask::Routine(act) => routine_op(&core, act, None, true).await,
                 Ask::Op(op @ Op::Peek { .. }) => {
                     let c = core.clone();
-                    let req = Request { v: proto::VERSION, from: None, data: None, op };
+                    let req = Request { v: proto::VERSION, from: None, data: None, from_dir: None, op };
                     match tokio::task::spawn_blocking(move || answer(&c, req)).await {
                         Ok(r) => r,
                         Err(e) => Err(anyhow::anyhow!("本体の中で失敗した: {e}")),
@@ -279,7 +279,13 @@ async fn recent(core: &Arc<Core>, session: String, limit: u32) -> Result<Vec<cra
         for n in &mut out {
             // 続きのタスクを受けたセッションは、開いているほうのタスクで示す
             let mine =
-                t.all().filter(|t| t.sessions.contains(&n.notice.from)).max_by_key(|t| (!t.closed, t.created_ms));
+                || t.all().filter(|t| t.sessions.contains(&n.notice.from)).max_by_key(|t| (!t.closed, t.created_ms));
+            let about = n.notice.about.as_ref().and_then(|id| t.get(id));
+            n.cwd = match about {
+                Some(a) => Some(a.path_base(t.all(), &n.notice.from, n.cwd.take())),
+                None => n.cwd.take(),
+            };
+            let mine = about.or_else(mine);
             (n.task, n.title) = mine.map(|t| (t.id.clone(), t.title.clone())).unzip();
         }
         Ok(out)

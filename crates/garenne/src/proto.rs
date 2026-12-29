@@ -64,6 +64,9 @@ pub struct Request {
     /// 呼び手が使うつもりのデータの置き場。本体のものと違えば断る(別の置き場の本体に黙って書かないように)
     #[serde(default)]
     pub data: Option<String>,
+    /// 呼び手の作業フォルダ。タスクを2つ持つセッションの頼みが、どちらのタスクのことかを決める(前の版の呼び手には無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_dir: Option<String>,
     #[serde(flatten)]
     pub op: Op,
 }
@@ -179,6 +182,9 @@ pub enum Op {
         /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+        /// 送り手の、どのタスクのことか。本体の中だけで付ける
+        #[serde(skip)]
+        about: Option<String>,
     },
     // NotifyRole も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る。Notify に役の項目を
     // 足すと、前の版の本体が項目を読み飛ばして、空の宛て先に置いてしまうので、別の頼みにした)
@@ -271,6 +277,13 @@ pub enum Op {
     Tasks,
     /// タスク `id` の記録
     Task { id: String },
+    // Here も足しただけなので、口の版は上げない(前の版の本体は断るので、CLI は環境の ID を使う)
+    /// 呼び手のセッションが、いまいるフォルダでしている仕事のタスク(答えの `tasks`。入っていなければ空)。`ticket` は、
+    /// どのチケットのことかを指しているとき
+    Here {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+    },
     // Decide・Decisions も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// タスク `task` で決めたことを記録する。記録できるのは、そのタスクのリードと窓口(呼び手のセッション)だけ。
     /// 人の決定は画面の入り口からだけ記録する(まだ無いので、セッションの外からは断る)。答えの `decisions` に返す
@@ -476,6 +489,11 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub ticket: Option<String>,
+    /// 送り手の、どのタスクのことか(送り手はタスクを2つ持つことがある)。付けるのは本体だけで、前の版の記録と、タスクの外からの
+    /// ものには無い
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub about: Option<String>,
     /// 窓口を起こす知らせ(渡せるチケットがある)。付けるのは本体だけで、文も本体が作る。mod が、窓口に中身を渡す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]

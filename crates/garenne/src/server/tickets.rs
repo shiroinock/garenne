@@ -59,18 +59,85 @@ pub(super) async fn link_ticket(
     .await
 }
 
-/// 知らせが、どのチケットのことか(送り手のタスクから)
+/// セッション `me` の頼みが、どのタスクのことか:`ticket` を指していれば、それを渡されたタスク。無ければ、呼び手のいる
+/// フォルダから決める。タスクを2つ持っていて決まらなければ断る
+pub(super) async fn task_for(core: &Arc<Core>, me: &str, ticket: Option<&str>) -> Result<Option<crate::task::TaskRec>> {
+    let (me2, dir) = (me.to_string(), caller_dir());
+    let (held, here) = with_tasks(core, move |t| {
+        let held: Vec<_> = t.held(&me2).into_iter().cloned().collect();
+        Ok((held, t.here(&me2, dir.as_deref()).map(|t| t.cloned())))
+    })
+    .await?;
+    let Some(ticket) = ticket.map(str::to_string).filter(|_| held.len() > 1 || here.is_err()) else { return here };
+    // 今の担当。もう済んだものなら、渡されたことのあるタスク
+    let given: Vec<String> = with_tickets(core, move |ts| {
+        let t = ts.get(&ticket)?;
+        let ever = || t.moves.iter().filter_map(|m| Some(m.assignee.as_ref()?.task.clone())).collect();
+        Ok(t.assignee().map_or_else(ever, |a| vec![a.task.clone()]))
+    })
+    .await?;
+    let named: Vec<_> = held.into_iter().filter(|t| given.contains(&t.id)).collect();
+    match (<[_; 1]>::try_from(named), here) {
+        // チケットは指したものを信じるが、いるフォルダが、もう一方のタスクのものなら、取り違えとみなす
+        (Ok([t]), Ok(Some(h))) if h.id != t.id => Err(mixed_up(&t, &h)),
+        (Ok([t]), _) => Ok(Some(t)),
+        (Err(_), here) => here,
+    }
+}
+
+fn mixed_up(meant: &crate::task::TaskRec, here: &crate::task::TaskRec) -> anyhow::Error {
+    anyhow::anyhow!(
+        "取り違えかもしれないので断る。指しているのはタスク {}「{}」だが、いるフォルダはタスク {}「{}」のもの。そのタスクの worktree({})で頼む",
+        meant.id,
+        meant.title,
+        here.id,
+        here.title,
+        meant.worktree
+    )
+}
+
+/// ID で指したタスク `id` が、呼び手の持つもう一方のタスクのフォルダから頼まれていれば断る
+pub(super) async fn check_folder(core: &Arc<Core>, from: &Option<String>, id: &str) -> Result<()> {
+    let (Some(me), Some(dir)) = (from.clone(), caller_dir()) else { return Ok(()) };
+    let id = id.to_string();
+    with_tasks(core, move |t| {
+        let held = t.held(&me);
+        let Some(meant) = held.iter().find(|t| t.id == id).filter(|_| held.len() > 1) else { return Ok(()) };
+        match t.here(&me, Some(&dir)) {
+            Ok(Some(h)) if h.id != meant.id => Err(mixed_up(meant, h)),
+            _ => Ok(()),
+        }
+    })
+    .await
+}
+
+/// 知らせが、どのタスクのことか。ただの知らせは、分からなければ、どのタスクのものともせずに届ける
+pub(super) async fn task_for_notice(
+    core: &Arc<Core>,
+    me: &str,
+    kind: crate::proto::Kind,
+    ticket: Option<&str>,
+) -> Result<Option<crate::task::TaskRec>> {
+    match task_for(core, me, ticket).await {
+        Err(_) if !kind.needs_session() && ticket.is_none() => Ok(None),
+        t => t,
+    }
+}
+
+/// 知らせが、送り手のどのタスクの、どのチケットのことか
 pub(super) async fn link_notice(
     core: &Arc<Core>,
     from: &Option<String>,
     kind: crate::proto::Kind,
     wanted: Option<String>,
-) -> Result<(Option<String>, Option<String>)> {
-    let from = from.clone();
-    let task = with_tasks(core, move |t| Ok(from.and_then(|me| t.of_session(&me)).map(|t| t.id.clone()))).await?;
+) -> Result<(Option<String>, Option<String>, Option<String>)> {
+    let task = match from {
+        Some(me) => task_for_notice(core, me, kind, wanted.as_deref()).await?.map(|t| t.id),
+        None => None,
+    };
     let (ticket, hint) = link_ticket(core, task.as_deref(), wanted).await?;
     // ただの知らせには、付け方までは言わない
-    Ok((ticket, hint.filter(|_| kind.needs_session())))
+    Ok((task, ticket, hint.filter(|_| kind.needs_session())))
 }
 
 /// `screen` は、画面からの頼みか(人の頼みとして記録に印を残す)
@@ -82,6 +149,12 @@ pub(super) async fn ticket_op(
 ) -> Result<Response> {
     if matches!(act, TicketAct::List | TicketAct::Leads) {
         return change(core, act, from.clone(), caller(core, &from).await?, screen).await;
+    }
+    // 済みにするチケットは、いま渡されているタスクのもの
+    if let TicketAct::Done { id } | TicketAct::DoneByPr { id, .. } = &act
+        && let Some(a) = get(core, id).await?.assignee()
+    {
+        check_folder(core, &from, &a.task).await?;
     }
     if let TicketAct::Order { ids } = act {
         // 渡せるものは変わらないので、窓口は起こさない
@@ -511,7 +584,9 @@ async fn leads(core: &Arc<Core>) -> Result<Leads> {
         }
     }
     let room = Some(look_room(core, crate::session::Agent::Claude).await?);
-    let running = tasks.iter().filter(|t| t.running).count() as u32;
+    // タスクを2つ持つリードも、1人と数える
+    let running = tasks.iter().filter(|t| t.running).filter_map(|t| t.lead.as_ref());
+    let running = running.collect::<std::collections::BTreeSet<_>>().len() as u32;
     Ok(Leads { max, running, tasks, ready, room, overlaps })
 }
 

@@ -120,7 +120,7 @@ async fn look(core: &Arc<Core>, prs: &Prs, kept: &mut Kept) -> Result<()> {
     let (queued, running) = with_queue(core, |q| q.tasks()).await?;
     for t in &tasks {
         let queue = (queued.contains(&t.id), running.contains(&t.id));
-        let on = waiting(core, t, prs, &asks, queue).await.unwrap_or_default();
+        let on = waiting(core, t, &tasks, prs, &asks, queue).await.unwrap_or_default();
         let next = match ready.contains(&t.repo) {
             _ if on.is_empty() || ready.is_empty() => None,
             true => Some(Next::Here),
@@ -141,6 +141,7 @@ async fn look(core: &Arc<Core>, prs: &Prs, kept: &mut Kept) -> Result<()> {
 async fn waiting(
     core: &Arc<Core>,
     t: &TaskRec,
+    tasks: &[crate::task::TaskRec],
     prs: &Prs,
     asks: &[crate::ask::Ask],
     queue: (bool, bool),
@@ -172,12 +173,16 @@ async fn waiting(
         Some(On::Ci) if seen.iter().any(|p| *p != Pr::Over) => {}
         w => on.extend(w),
     }
-    let mine =
-        |a: &crate::ask::Ask| a.task.as_ref() == Some(&t.id) || a.from.as_ref().is_some_and(|f| t.sessions.contains(f));
+    // タスクを2つ持つリードの質問を、もう一方の開いているタスクの待ちにしない(もう終わったタスクのことなら、こちらの待ち)
+    let mine = |a: &crate::ask::Ask| match &a.task {
+        Some(id) if *id == t.id => true,
+        Some(id) if tasks.iter().any(|o| o.id == *id) => false,
+        _ => a.from.as_ref().is_some_and(|f| t.sessions.contains(f)),
+    };
     if blocked || has(Pr::Blocked) || asks.iter().any(|a| mine(a) && a.for_human()) {
         on.insert(On::Human);
     }
-    on.extend(waits_for_answer(core, &lead).await.then_some(On::Desk));
+    on.extend(waits_for_answer(core, t, &lead).await.then_some(On::Desk));
     if on.is_empty() {
         // 様子の分からない PR があれば、待つものが無いとは言えない
         if seen.len() < open.len() || has(Pr::Over) {
@@ -252,8 +257,8 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
 
 /// 上(窓口か、親のタスクのリード)に聞いて、まだ何も返ってきていないか。聞いた相手か人から知らせが届いたら、返ってきたと
 /// みなす
-async fn waits_for_answer(core: &Arc<Core>, lead: &str) -> bool {
-    let mut asked: BTreeSet<String> = up_of(core, lead).await.into_iter().collect();
+async fn waits_for_answer(core: &Arc<Core>, t: &TaskRec, lead: &str) -> bool {
+    let mut asked: BTreeSet<String> = up_from(core, lead, Some(t.clone())).await.into_iter().collect();
     asked.extend(holder_of(core, crate::session::Role::Desk).await);
     let (c, lead) = (core.clone(), lead.to_string());
     let look = move || -> Result<bool> {

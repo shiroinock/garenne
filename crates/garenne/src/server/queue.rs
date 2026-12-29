@@ -139,7 +139,12 @@ pub(super) async fn queue_run(
     let dir = PathBuf::from(&cwd);
     let by = from.clone();
     let (task, place) = with_tasks(&core, move |t| {
-        let rec = by.as_deref().and_then(|s| t.of_session(s)).or_else(|| t.get(task.as_deref()?));
+        // 2つ持つセッションが、どちらでもないフォルダで流すなら、どのタスクのものともしない(環境の ID は、元のタスクの
+        // ものなので使わない)
+        let rec = match by.as_deref().filter(|s| !t.held(s).is_empty()) {
+            Some(s) => t.here(s, Some(Path::new(&cwd))).unwrap_or(None),
+            None => task.as_deref().and_then(|id| t.get(id)),
+        };
         // タスクの中からほかのリポジトリで流したものを、このタスクのリポジトリの記録と混ぜない
         let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
         let here = |t: &&crate::task::TaskRec| [&t.worktree, &t.repo].iter().any(|d| real(&cwd).starts_with(real(d)));
