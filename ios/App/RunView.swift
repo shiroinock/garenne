@@ -5,7 +5,7 @@ struct RunView: View {
     let mac: Mac
     let round: Round
     /// 文を添えて答える選択肢
-    @State private var writing: Choice?
+    @State private var writing: Writing?
     @State private var drag = 0.0
     @State private var sideways = false
 
@@ -27,7 +27,7 @@ struct RunView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { Foot(mac: mac, round: round) }
         .sheet(item: $writing) { c in
-            WriteView(choice: c, text: round.current.flatMap { round.drafts[$0.id] } ?? "") { round.answer(c, text: $0) }.veiled()
+            WriteView(ask: c.ask, choice: c.choice, round: round).veiled()
         }
         .onChange(of: round.current?.id) {
             drag = 0
@@ -36,7 +36,7 @@ struct RunView: View {
         .onChange(of: sideways) { if sideways { drag = 0 } }
         #if DEBUG
         // 試しの撮影で、文の欄を開く
-        .task { if ProcessInfo.processInfo.environment["GARENNE_TRIAL_SHOW"] == "write" { writing = round.current?.choices.last } }
+        .task { if ProcessInfo.processInfo.environment["GARENNE_TRIAL_SHOW"] == "write" { writing = round.current.flatMap { a in a.choices.last.map { Writing(ask: a, choice: $0) } } } }
         #endif
     }
 
@@ -82,7 +82,7 @@ struct RunView: View {
                 .font(.footnote).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
             ForEach(ask.choices, id: \.key) { c in
                 Button {
-                    if c.text == nil { round.answer(c) } else { writing = c }
+                    if c.text == nil { round.answer(c, to: ask) } else { writing = Writing(ask: ask, choice: c) }
                 } label: {
                     Text(c.label).multilineTextAlignment(.center).frame(maxWidth: .infinity)
                 }
@@ -119,36 +119,43 @@ struct RunView: View {
 
 /// 文を書いて答える
 private struct WriteView: View {
+    let ask: AskShown
     let choice: Choice
-    @State var text: String
-    let send: (String) -> Void
+    @Bindable var round: Round
+    /// 手元の文。質問が閉じて、流れの側から消えても、写し取れるように残す
+    @State private var text = ""
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let said = Round.line(text), over = said.count - Round.maxText
+        let said = Round.line(text), over = Round.length(said) - Round.maxText
         NavigationStack {
             Form {
                 Section {
                     TextField(choice.text ?? "答え", text: $text, axis: .vertical).lineLimit(4...12).focused($focused)
                 } footer: {
-                    Text(over > 0 ? "\(over) 文字多い" : "\(Round.maxText) 文字まで。改行は空白になる").foregroundStyle(over > 0 ? .orange : .secondary)
-                }
-            }
-                .navigationTitle(choice.label)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("やめる", role: .cancel) { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("答える") {
-                            send(said)
-                            dismiss()
-                        }
-                        .disabled(said.isEmpty || over > 0)
+                    if round.isGone {
+                        Text("この質問は、もう閉じている。書いた文が要るなら、写しておく").foregroundStyle(.orange)
+                    } else {
+                        Text(over > 0 ? "\(over) 文字多い" : "\(Round.maxText) 文字まで。改行は空白になる").foregroundStyle(over > 0 ? .orange : .secondary)
                     }
                 }
+            }
+            .navigationTitle(choice.label)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("やめる", role: .cancel) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("答える") { if round.answer(choice, to: ask, text: said) { dismiss() } }
+                        .disabled(said.isEmpty || over > 0 || round.isGone)
+                }
+            }
         }
-        .onAppear { focused = true }
+        .onAppear {
+            text = round.drafts[ask.id] ?? ""
+            focused = true
+        }
+        .onChange(of: text) { round.drafts[ask.id] = text.isEmpty ? nil : text }
         .presentationDetents([.medium, .large])
         .interactiveDismissDisabled(!said.isEmpty)
     }
@@ -206,6 +213,9 @@ struct Foot: View {
     }
 }
 
-extension Choice: Identifiable {
-    var id: String { key }
+/// 文を書いている質問と選択肢
+private struct Writing: Identifiable {
+    let ask: AskShown
+    let choice: Choice
+    var id: String { "\(ask.id) \(choice.key)" }
 }

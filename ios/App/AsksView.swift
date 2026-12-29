@@ -31,9 +31,9 @@ struct AsksView: View {
                     let show = ProcessInfo.processInfo.environment["GARENNE_TRIAL_SHOW"]
                     guard let show, !show.isEmpty, mac.state != nil, path.isEmpty else { return }
                     round.start()
-                    if show == "answer", let c = round.current?.choices.first {
+                    if show == "answer", let ask = round.current, let c = ask.choices.first {
                         try? await Task.sleep(for: .seconds(1))
-                        round.answer(c)
+                        round.answer(c, to: ask)
                     }
                 }
                 #endif

@@ -266,20 +266,24 @@ extension MacTests {
         serve(["a", "b", "c"]) { .success((200, [:], #"{"ok":true}"#)) }
         let (_, r) = await round(hold: .seconds(60))
         r.start()
-        r.answer(r.current!.choices[0])
+        r.answer(r.current!.choices[0], to: r.current!)
         #expect(r.current?.id == "b" && r.todo.map(\.id) == ["b", "c"] && sent.isEmpty)
         r.undo()
         #expect(r.current?.id == "a" && r.pending == nil && r.todo.count == 3 && r.count == 0)
 
         // 前の回の答えを取り消しても、数がおかしくならない
-        r.answer(r.current!.choices[1], text: "書いた")
+        r.drafts["a"] = "書いた"
+        r.answer(r.current!.choices[1], to: r.current!, text: "書いた")
         r.start()
+        r.undo()
+        // 文の要らない答えを押して取り消しても、書いた文は残る
+        r.answer(r.current!.choices[0], to: r.current!)
         r.undo()
         #expect(r.count == 0 && r.drafts["a"] == "書いた")
 
         // 次に答えたら、前の答えはその場で送る
-        r.answer(r.current!.choices[1], text: "こうする")
-        r.answer(r.current!.choices[0])
+        r.answer(r.current!.choices[1], to: r.current!, text: "こうする")
+        r.answer(r.current!.choices[0], to: r.current!)
         await r.settle()
         #expect(Set(sent.map(\.ask)) == ["a", "b"] && sent.first { $0.ask == "a" }?.text == "こうする")
         #expect(r.todo.map(\.id) == ["c"] && r.answered.isEmpty && r.count == 2)
@@ -289,7 +293,7 @@ extension MacTests {
         serve(["a"]) { .success((200, [:], #"{"ok":true}"#)) }
         let (_, r) = await round(hold: .milliseconds(30))
         r.start()
-        r.answer(r.current!.choices[0])
+        r.answer(r.current!.choices[0], to: r.current!)
         #expect(r.current == nil && r.pending != nil)
         for _ in 0..<200 where sent.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         await r.settle()
@@ -306,7 +310,8 @@ extension MacTests {
             serve(["a"]) { got }
             let (_, r) = await round(hold: .seconds(60))
             r.start()
-            r.answer(r.current!.choices[1], text: "長い文")
+            r.drafts["a"] = "長い文"
+            #expect(r.answer(r.current!.choices[1], to: r.current!, text: "長い文"))
             await r.settle()
             #expect((r.failures["a"] != nil) == back && r.answered.isEmpty)
             // 書いた文は、届くまで残る。届かなかったものは、答えた数に入れない
@@ -322,7 +327,7 @@ extension MacTests {
         r.postpone()
         #expect(r.current?.id == "a" && r.postponed.map(\.id) == ["b"])
         // 替わった直後に続けて押しても、次の質問の答えにならない
-        r.answer(r.current!.choices[0])
+        r.answer(r.current!.choices[0], to: r.current!)
         #expect(r.pending == nil && r.current?.id == "a")
         r.postpone()
         #expect(r.current == nil && r.todo.isEmpty)
@@ -337,7 +342,7 @@ extension MacTests {
         let (m, r) = await round(hold: .seconds(60))
         r.start()
         let first = r.current!
-        r.answer(first.choices[0])
+        r.answer(first.choices[0], to: first)
         try m.part()
         r.reset()
         await r.settle()
@@ -348,8 +353,11 @@ extension MacTests {
         FakeDoor.answer { [list = asks([])] _ in .success((200, [:], list)) }
         await m2.refresh()
         #expect(r2.isGone && r2.current != nil)
-        r2.answer(r2.current!.choices[0])
-        #expect(r2.pending == nil)
+        #expect(!r2.answer(r2.current!.choices[0], to: r2.current!) && r2.pending == nil)
+        // 見ているものと違う質問への答えは、受け付けない
+        let (m3, r3) = await round(hold: .seconds(60))
+        #expect(m3.asks.isEmpty && !r3.answer(first.choices[0], to: first))
+        #expect(Round.length("👍🏽") == 2)
     }
 }
 

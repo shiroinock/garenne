@@ -24,8 +24,8 @@ final class Round {
     private(set) var answered: Set<String> = []
     /// 送れなかったわけ(質問の ID ごと)
     private(set) var failures: [String: String] = [:]
-    /// 文で答えたときの文(質問の ID ごと)。送れなかったか取り消したら、書き直さずに続けられるように、届くまで持っておく
-    private(set) var drafts: [String: String] = [:]
+    /// 書いている文(質問の ID ごと)。送れなかったか取り消したら、書き直さずに続けられるように、届くまで持っておく
+    var drafts: [String: String] = [:]
     /// この回に答えたもの
     private var run: Set<String> = []
     /// この回に答えた数
@@ -93,26 +93,31 @@ final class Round {
     /// 文で答えるときの、本体が受け付ける長さ(文字)
     static let maxText = 300
 
+    /// 本体と同じ数え方の長さ(見た目の1字が、いくつかに数えられることがある)
+    static func length(_ text: String) -> Int { text.unicodeScalars.count }
+
     /// 本体は1行の文だけを受け付けるので、改行は空白にする
     static func line(_ text: String) -> String {
         text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    func answer(_ choice: Choice, text: String? = nil) {
-        guard let ask = current, !isGone, let to = mac.registration, ask.choices.contains(choice) else { return }
+    /// 受け付けたか。見ている質問が `ask` から替わっていたり、もう閉じていたりすれば、受け付けない
+    @discardableResult
+    func answer(_ choice: Choice, to ask: AskShown, text: String? = nil) -> Bool {
+        guard ask == current, !isGone, let to = mac.registration, ask.choices.contains(choice) else { return false }
         // 続けて2回押したものが、次の質問への答えにならないように
-        if let movedAt, movedAt.duration(to: .now) < gap { return }
+        if let movedAt, movedAt.duration(to: .now) < gap { return false }
         flush()
         failures[ask.id] = nil
         answered.insert(ask.id)
         run.insert(ask.id)
-        drafts[ask.id] = text
         pending = Pending(ask: ask, choice: choice, text: text, to: to)
         timer = Task { [weak self, hold] in
             guard (try? await Task.sleep(for: hold)) != nil else { return }
             self?.flush()
         }
         next()
+        return true
     }
 
     /// まだ送っていない答えを取り消して、その質問に戻る
