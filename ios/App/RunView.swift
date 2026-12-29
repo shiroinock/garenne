@@ -7,6 +7,7 @@ struct RunView: View {
     /// 文を添えて答える選択肢
     @State private var writing: Choice?
     @State private var drag = 0.0
+    @State private var sideways = false
 
     var body: some View {
         ZStack {
@@ -26,9 +27,13 @@ struct RunView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { Foot(mac: mac, round: round) }
         .sheet(item: $writing) { c in
-            WriteView(choice: c) { round.answer(c, text: $0) }.veiled()
+            WriteView(choice: c, text: round.current.flatMap { round.drafts[$0.id] } ?? "") { round.answer(c, text: $0) }.veiled()
         }
-        .onChange(of: round.current?.id) { drag = 0 }
+        .onChange(of: round.current?.id) {
+            drag = 0
+            sideways = false
+        }
+        .onChange(of: sideways) { if sideways { drag = 0 } }
         #if DEBUG
         // 試しの撮影で、文の欄を開く
         .task { if ProcessInfo.processInfo.environment["GARENNE_TRIAL_SHOW"] == "write" { writing = round.current?.choices.last } }
@@ -41,7 +46,7 @@ struct RunView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if !ask.source.isEmpty { Text(ask.source).font(.subheadline).foregroundStyle(.secondary) }
                     Text(ask.question).font(.title2.bold()).textSelection(.enabled)
-                    AskText(ask: ask, mac: mac)
+                    AskText(ask: ask, mac: mac, sideways: $sideways)
                     Spacer(minLength: 20)
                     choices(ask)
                 }
@@ -60,6 +65,7 @@ struct RunView: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: 24)
                 .onChanged { v in
+                    if sideways { return }
                     let d = v.translation
                     if drag < 0 || (d.width < 0 && abs(d.width) > abs(d.height) * 2) { drag = min(0, d.width) }
                 }
@@ -88,12 +94,21 @@ struct RunView: View {
     }
 
     private var finished: some View {
-        let later = round.postponed.count
+        let later = round.postponed.count, left = round.todo
         return ContentUnavailableView {
-            Label(later > 0 ? "ひととおり見た" : "全部済んだ", systemImage: "checkmark.circle.fill")
+            // 送れずに戻ってきたものや、見ているあいだに増えたものがあれば、済んだとは言わない
+            if let first = left.first {
+                Label(round.failures[first.id] == nil ? "まだ \(left.count)件ある" : "送れなかった答えがある", systemImage: "exclamationmark.circle")
+            } else {
+                Label(later > 0 ? "ひととおり見た" : "全部済んだ", systemImage: "checkmark.circle.fill")
+            }
         } description: {
+            if let why = left.compactMap({ round.failures[$0.id] }).first { Text(why) }
             Text("答えた \(round.count)件" + (later > 0 ? " · あとで \(later)件" : ""))
         } actions: {
+            if !left.isEmpty {
+                Button("\(left.count)件に答える") { round.start() }.buttonStyle(.borderedProminent)
+            }
             if later > 0 {
                 Button("あとに回した\(later)件に答える") { round.again() }.buttonStyle(.borderedProminent)
             }
@@ -105,15 +120,21 @@ struct RunView: View {
 /// 文を書いて答える
 private struct WriteView: View {
     let choice: Choice
+    @State var text: String
     let send: (String) -> Void
-    @State private var text = ""
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let said = Round.line(text), over = said.count - Round.maxText
         NavigationStack {
-            Form { TextField(choice.text ?? "答え", text: $text, axis: .vertical).lineLimit(4...12).focused($focused) }
+            Form {
+                Section {
+                    TextField(choice.text ?? "答え", text: $text, axis: .vertical).lineLimit(4...12).focused($focused)
+                } footer: {
+                    Text(over > 0 ? "\(over) 文字多い" : "\(Round.maxText) 文字まで。改行は空白になる").foregroundStyle(over > 0 ? .orange : .secondary)
+                }
+            }
                 .navigationTitle(choice.label)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -123,7 +144,7 @@ private struct WriteView: View {
                             send(said)
                             dismiss()
                         }
-                        .disabled(said.isEmpty)
+                        .disabled(said.isEmpty || over > 0)
                     }
                 }
         }

@@ -120,6 +120,11 @@ class DeviceTest(unittest.TestCase):
         self.assertIn("install app --device SECOND ", self.run_it("two", "--to", "iPhone 16")[2])
         self.assertIn(f"install app --device {UDID} ", self.run_it("two", "--to", "太郎の iPhone")[2])
         self.assertIn("0 台", self.run_it("two", "--to", "見本")[1])
+        # 空の名前を、指定なしとみなさない。打ち間違えても、名前を写さない
+        for args in (["--to", ""], ["--to", "iPhone", "太郎"]):
+            code, _, calls = self.run_it("", *args)
+            self.assertNotEqual(code, 0)
+            self.assertNotIn("install", calls)
 
     def test_build_only_leaves_the_phone_alone(self):
         code, text, calls = self.run_it("none", "--build-only")

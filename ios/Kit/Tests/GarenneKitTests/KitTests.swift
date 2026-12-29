@@ -271,6 +271,12 @@ extension MacTests {
         r.undo()
         #expect(r.current?.id == "a" && r.pending == nil && r.todo.count == 3 && r.count == 0)
 
+        // 前の回の答えを取り消しても、数がおかしくならない
+        r.answer(r.current!.choices[1], text: "書いた")
+        r.start()
+        r.undo()
+        #expect(r.count == 0 && r.drafts["a"] == "書いた")
+
         // 次に答えたら、前の答えはその場で送る
         r.answer(r.current!.choices[1], text: "こうする")
         r.answer(r.current!.choices[0])
@@ -300,9 +306,12 @@ extension MacTests {
             serve(["a"]) { got }
             let (_, r) = await round(hold: .seconds(60))
             r.start()
-            r.answer(r.current!.choices[0])
+            r.answer(r.current!.choices[1], text: "長い文")
             await r.settle()
             #expect((r.failures["a"] != nil) == back && r.answered.isEmpty)
+            // 書いた文は、届くまで残る。届かなかったものは、答えた数に入れない
+            #expect(r.drafts["a"] == (back ? "長い文" : nil) && r.count == (back ? 0 : 1))
+            if back { #expect(r.todo.map(\.id) == ["a"]) }
         }
     }
 
@@ -317,6 +326,7 @@ extension MacTests {
         #expect(r.pending == nil && r.current?.id == "a")
         r.postpone()
         #expect(r.current == nil && r.todo.isEmpty)
+        #expect(Round.line(" 一\n\n 二 ") == "一 二")
         r.again()
         #expect(r.current?.id == "a" && r.todo.count == 2)
     }

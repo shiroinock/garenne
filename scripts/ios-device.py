@@ -104,7 +104,7 @@ def pick(found, name):
     near = [d for d in found if field(d, "connection", "tunnelState", "state") not in ("unavailable", "")]
     if not near:
         die("iPhone が見えない。人が、iPhone をケーブルでつなぎ、ロックを解いて「信頼」を押す")
-    if name:
+    if name is not None:
         near = [d for d in near if name in (field(d, "state", "name"), field(d, "hardware", "marketingName"))]
         if len(near) != 1:
             die(f"--to に当たる iPhone が {len(near)} 台。端末の名前か機種を、そのまま書く")
@@ -122,12 +122,18 @@ def check_lock(ctl, udid, secrets):
         die("iPhone がロック中。人が、ロックを解く")
 
 
+class Args(argparse.ArgumentParser):
+    def error(self, message):
+        # 打ったものに端末の名前が入りうるので、写さない
+        die("指定が読めない。使い方は --help(空白の入った端末の名前は、引用符で囲む)")
+
+
 def git(*args):
     return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
 def main():
-    a = argparse.ArgumentParser(prog="ios.sh device")
+    a = Args(prog="ios.sh device")
     a.add_argument("--to", help="2台以上見えるときの、端末の名前か機種")
     a.add_argument("--open", action="store_true", help="入れたあとに立ち上げる")
     a.add_argument("--build-only", action="store_true", help="署名して組み立てるところまで(端末には触らない)")

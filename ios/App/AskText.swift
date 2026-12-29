@@ -5,6 +5,8 @@ import SwiftUI
 struct AskText: View {
     let ask: AskShown
     let mac: Mac
+    /// 横に長いコードや表を、横に送っているところか(払う動きと取り違えないように、外へ伝える)
+    @Binding var sideways: Bool
 
     var body: some View {
         let blocks = Block.split(ask.background ?? "", images: ask.images)
@@ -20,6 +22,8 @@ struct AskText: View {
                     }
                 case .code(let s):
                     ScrollView(.horizontal) { Text(s).font(.footnote.monospaced()).padding(10) }
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .onScrollPhaseChange { _, new in sideways = new != .idle }
                         .background(.quaternary, in: .rect(cornerRadius: 10))
                 case .image(let i): AskImage(image: i, mac: mac)
                 }

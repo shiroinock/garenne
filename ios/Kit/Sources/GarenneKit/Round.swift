@@ -24,8 +24,12 @@ final class Round {
     private(set) var answered: Set<String> = []
     /// 送れなかったわけ(質問の ID ごと)
     private(set) var failures: [String: String] = [:]
+    /// 文で答えたときの文(質問の ID ごと)。送れなかったか取り消したら、書き直さずに続けられるように、届くまで持っておく
+    private(set) var drafts: [String: String] = [:]
+    /// この回に答えたもの
+    private var run: Set<String> = []
     /// この回に答えた数
-    private(set) var count = 0
+    var count: Int { run.count }
 
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var sending: [Int: Task<Void, Never>] = [:]
@@ -56,7 +60,7 @@ final class Round {
 
     /// 選んだ質問から始める(無ければ、いちばん上から)
     func start(_ ask: AskShown? = nil) {
-        count = 0
+        run = []
         if let ask { later.remove(ask.id) }
         current = ask ?? todo.first
     }
@@ -86,6 +90,14 @@ final class Round {
         current = (all[at...] + all[..<at]).first { open.contains($0.id) && $0.id != here }
     }
 
+    /// 文で答えるときの、本体が受け付ける長さ(文字)
+    static let maxText = 300
+
+    /// 本体は1行の文だけを受け付けるので、改行は空白にする
+    static func line(_ text: String) -> String {
+        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
     func answer(_ choice: Choice, text: String? = nil) {
         guard let ask = current, !isGone, let to = mac.registration, ask.choices.contains(choice) else { return }
         // 続けて2回押したものが、次の質問への答えにならないように
@@ -93,7 +105,8 @@ final class Round {
         flush()
         failures[ask.id] = nil
         answered.insert(ask.id)
-        count += 1
+        run.insert(ask.id)
+        drafts[ask.id] = text
         pending = Pending(ask: ask, choice: choice, text: text, to: to)
         timer = Task { [weak self, hold] in
             guard (try? await Task.sleep(for: hold)) != nil else { return }
@@ -108,7 +121,7 @@ final class Round {
         timer?.cancel()
         pending = nil
         answered.remove(p.ask.id)
-        count -= 1
+        run.remove(p.ask.id)
         current = p.ask
     }
 
@@ -138,7 +151,8 @@ final class Round {
         later = []
         answered = []
         failures = [:]
-        count = 0
+        drafts = [:]
+        run = []
     }
 
     private func send(_ p: Pending) async {
@@ -153,17 +167,23 @@ final class Round {
             case .gone: break
             case .unreachable, .mismatch:
                 failures[id] = "「\(p.choice.label)」が届いたか分からない。つながったあとも残っていれば、もう一度答える。"
-                answered.remove(id)
+                giveBack(id)
                 return
             default:
                 failures[id] = "「\(p.choice.label)」を送れなかった。\(error.hint)"
-                answered.remove(id)
+                giveBack(id)
                 return
             }
         }
+        drafts[id] = nil
         await mac.refresh()
         // 送ったあとに読んだ一覧にまだあれば、同じことをもう一度聞いている
         if mac.trouble == nil { answered.remove(id) }
+    }
+
+    private func giveBack(_ id: String) {
+        answered.remove(id)
+        run.remove(id)
     }
 
     /// 一覧が替わった。もう無いものの印を片付ける
@@ -173,5 +193,6 @@ final class Round {
         later.formIntersection(ids)
         answered = answered.filter { ids.contains($0) || $0 == pending?.ask.id }
         failures = failures.filter { ids.contains($0.key) }
+        drafts = drafts.filter { ids.contains($0.key) }
     }
 }
