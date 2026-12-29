@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// 口の版。形を変えたら上げる
+/// 口の版。形を変えたら上げる(上げ忘れと、ほかの枝との番号の重なりは、`schema/revisions.txt` と試験で見つける)
 pub const REVISION: u32 = 17;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
@@ -637,5 +637,94 @@ mod tests {
             "app/Sources/Garenne/ScreenProtocol.swift",
             &super::swift::generate(&super::schema(), super::REVISION),
         );
+    }
+
+    /// 説明を除いた Schema のハッシュ(説明を直しただけでは、版を上げなくてよいように)
+    fn shape_hash() -> String {
+        use sha2::{Digest, Sha256};
+        fn strip(v: &mut serde_json::Value) {
+            match v {
+                serde_json::Value::Object(m) => {
+                    // 値が文字列のものだけが説明(`description` という名前の項目なら、値は Schema)
+                    if m.get("description").is_some_and(|d| d.is_string()) {
+                        m.remove("description");
+                    }
+                    m.values_mut().for_each(strip);
+                }
+                serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+                _ => {}
+            }
+        }
+        let mut v = serde_json::to_value(super::schema()).unwrap();
+        strip(&mut v);
+        let digest = Sha256::digest(serde_json::to_vec(&v).unwrap());
+        digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// 版ごとのハッシュ(`#` の行は飛ばす)。同じ版が2つあるか、並びが小さい順でなければ、わけを返す
+    fn revisions(text: &str) -> Result<Vec<(u32, String)>, String> {
+        let mut out: Vec<(u32, String)> = Vec::new();
+        for l in text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let got = l.split_once(' ').and_then(|(n, h)| Some((n.parse().ok()?, h.to_string())));
+            let (n, h) = got.ok_or(format!("読めない行: {l}"))?;
+            if out.last().is_some_and(|(last, _)| *last >= n) {
+                return Err(format!("版 {n} が重なっているか、並びが違う。あとからの枝の版を、次の番号に上げる"));
+            }
+            out.push((n, h));
+        }
+        Ok(out)
+    }
+
+    const REVISIONS: &str = "schema/revisions.txt";
+
+    /// 口の形を変えたのに版を上げていないか、ほかの枝と同じ番号にしたら落ちる。
+    ///
+    /// Nix の組み立ての中からは main を読めないので、版ごとのハッシュを1行ずつ並べたファイルを置く。2つの枝が同じ番号を
+    /// 足すと、このファイルの同じ所がぶつかる。手元のリポジトリの中で流すときは、`origin/main` の行とも比べる
+    #[test]
+    fn schema_revision_is_not_reused() {
+        let root = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+        let path = format!("{root}/{REVISIONS}");
+        let (rev, hash) = (super::REVISION, shape_hash());
+        // git が無い・リポジトリの外(Nix の中)・main にまだ無いときは、比べない
+        let main = std::process::Command::new("git")
+            .args(["-C", &root, "show", &format!("origin/main:{REVISIONS}")])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| revisions(&String::from_utf8_lossy(&o.stdout)).unwrap());
+        for (n, h) in main.iter().flatten() {
+            assert!(
+                *n != rev || *h == hash,
+                "口の形が main と違うのに、版が main と同じ {rev}。REVISION を上げてから、書き出し直す"
+            );
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut have = revisions(&text).unwrap();
+        if std::env::var_os("GARENNE_WRITE_SCHEMA").is_some() && have.last() != Some(&(rev, hash.clone())) {
+            // 今ある行は書き換えない(元の枝から積んだ枝が、元の枝の版の形を黙って変えると、git ではぶつからないので)
+            assert!(
+                have.last().is_none_or(|(n, _)| *n < rev),
+                "{REVISIONS} に版 {rev} の行がもうある。REVISION を次の番号に上げてから流す(この枝だけで足した行なら、\
+                 その行を消してから流してもよい)"
+            );
+            have.push((rev, hash.clone()));
+            let head = text.lines().filter(|l| l.starts_with('#')).map(str::to_string);
+            let all: Vec<String> = head.chain(have.iter().map(|(n, h)| format!("{n} {h}"))).collect();
+            std::fs::write(&path, all.join("\n") + "\n").unwrap();
+        }
+        assert!(
+            have.last() == Some(&(rev, hash.clone())),
+            "{REVISIONS} の最後の行が、いまの口({rev} {hash})と違う。形を変えたなら REVISION を上げ、\
+             GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema で書き出し直す"
+        );
+    }
+
+    #[test]
+    fn schema_revisions_refuse_the_same_number_twice() {
+        assert_eq!(revisions("# 説明\n16 a\n17 b\n").unwrap(), [(16, "a".into()), (17, "b".into())]);
+        assert!(revisions("16 a\n17 b\n17 c\n").unwrap_err().contains("重なって"));
+        assert!(revisions("17 b\n16 a\n").is_err());
+        assert!(revisions("<<<<<<< HEAD\n").is_err());
     }
 }

@@ -96,7 +96,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
             None => {
                 let (picked, looks) = match &config.spare {
                     None => (Ok(None), Vec::new()),
-                    Some(s) => pick_spare(core, s).await,
+                    Some(s) => pick_spare(core, &name, s).await,
                 };
                 match picked {
                     Err(why) => Event::Skipped { why, looks },
@@ -127,7 +127,7 @@ async fn look_at(core: &Arc<Core>, s: &Spare) -> Result<Vec<Look>> {
 }
 
 /// 枠の余りを見て、渡すエージェントを選ぶ(`giving` の鍵を持って呼ぶ)。始めないなら、そのわけ。分からないことがあれば始めない
-async fn pick_spare(core: &Arc<Core>, s: &Spare) -> (std::result::Result<Option<Look>, String>, Vec<Look>) {
+async fn pick_spare(core: &Arc<Core>, name: &str, s: &Spare) -> (std::result::Result<Option<Look>, String>, Vec<Look>) {
     let looks = match look_at(core, s).await {
         Ok(l) => l,
         Err(e) => return (Err(format!("枠の余りが分からない: {e:#}")), Vec::new()),
@@ -146,16 +146,32 @@ async fn pick_spare(core: &Arc<Core>, s: &Spare) -> (std::result::Result<Option<
         if todo > 0 {
             return Ok(Some(format!("未着手のチケットが {todo} 件待っている")));
         }
-        let (max, running) = (crate::ticket::max_leads()?, running_leads(core).await?);
-        anyhow::Ok((running >= max).then(|| format!("動いているリードが {running} 人いて、空きが無い(上限 {max} 人)")))
+        anyhow::Ok(None)
     };
-    let picked = match (busy.await, looks.iter().find(|l| l.why.is_none())) {
-        (Err(e), _) => Err(format!("始めてよいかが分からない: {e:#}")),
-        (Ok(Some(why)), _) => Err(why),
-        (Ok(None), Some(l)) => Ok(Some(l.clone())),
-        (Ok(None), None) => Err(looks.iter().map(Look::text).collect::<Vec<_>>().join("。")),
+    match busy.await {
+        Err(e) => return (Err(format!("始めてよいかが分からない: {e:#}")), looks),
+        Ok(Some(why)) => return (Err(why), looks),
+        Ok(None) => {}
+    }
+    // 先に書いたものから、枠が余りそうで、始める余裕もあるもの
+    let mut shut = None;
+    for l in looks.iter().filter(|l| l.why.is_none()) {
+        match look_to_start(core, l.agent).await {
+            Ok(room) if room.open() => return (Ok(Some(l.clone())), looks.clone()),
+            Ok(room) => shut = shut.or(Some(room)),
+            Err(e) => return (Err(format!("始めてよいかが分からない: {e:#}")), looks),
+        }
+    }
+    let why = match shut {
+        None => looks.iter().map(Look::text).collect::<Vec<_>>().join("。"),
+        Some(room) => {
+            let why = format!("新しいリードを始める余裕が無い({})", room.why());
+            let ev = crate::room::Event::Passed { ticket: None, routine: Some(name.into()) };
+            keep_look(core, ev, room).await;
+            why
+        }
     };
-    (picked, looks)
+    (Err(why), looks)
 }
 
 /// オンにしたときと中身が変わったものを、オフに戻す

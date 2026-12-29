@@ -1,8 +1,9 @@
 //! チケットへの頼み:書く・直す・選ぶ・渡す・済ませる・渡す先を決める材料を集める。
 
 use super::*;
+use crate::room::Event;
 use crate::ticket::{
-    Assignee, Cause, ChangedFile, Held, LeadView, Leads, Move, OpenPr, State, Ticket, TicketAct, Tickets,
+    Assignee, Cause, ChangedFile, Held, LeadView, Leads, Move, OpenPr, Overlap, State, Ticket, TicketAct, Tickets,
 };
 
 pub(super) async fn with_tickets<T: Send + 'static>(
@@ -119,7 +120,16 @@ async fn change(
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
             Ok(Response { ok: true, tickets: Some(all), ..Default::default() })
         }
-        TicketAct::Leads => Ok(Response { ok: true, leads: Some(leads(core).await?), ..Default::default() }),
+        TicketAct::Leads => {
+            let l = leads(core).await?;
+            // 窓口が、これを見て待つと決めることがある
+            if who.role() == Some(crate::session::Role::Desk)
+                && let Some(room) = &l.room
+            {
+                told_room(core, crate::session::Agent::Claude, room.open());
+            }
+            Ok(Response { ok: true, leads: Some(l), ..Default::default() })
+        }
         TicketAct::Add { title, body, cwd, priority, after } => {
             let title = check_title(&title, "チケットの題")?;
             if !Path::new(&cwd).is_absolute() {
@@ -264,20 +274,7 @@ async fn change(
         TicketAct::Start { id, why, said, base, name, agent, model, effort, env, cols, rows } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
             let old = givable(core, &who, &id, said.as_deref()).await?;
-            let (max, running) = (crate::ticket::max_leads()?, running_leads(core).await?);
-            // 担当を変えてよいという言葉は、人数を増やしてよいという言葉ではない
-            if running >= max && old.state == State::Assigned {
-                bail!(
-                    "動いているリードが {running} 人いて、上限({max} 人)に達している。人が増やしてよいと言ったら、先に \
-                     `garenne ticket pick {id}` で担当を外し、その言葉を --human に添えて、もう一度頼む"
-                );
-            }
-            if running >= max && said.is_none() {
-                bail!(
-                    "動いているリードが {running} 人いて、上限({max} 人)に達している。今いるリードに続けて頼む(`garenne ticket give`)か、\
-                     空くのを待つ。人が増やしてよいと言ったら、その言葉を --human に添える"
-                );
-            }
+            let look = check_room(core, agent, Some(&id), said.is_some(), old.state == State::Assigned).await?;
             let op = Op::TaskNew {
                 title: old.title.clone(),
                 body: Some(brief(&old, &why)),
@@ -290,9 +287,14 @@ async fn change(
                 env,
                 cols,
                 rows,
+                said: None,
             };
             let res = task_new(core, op, from.clone()).await?;
             let task = res.tasks.as_ref().and_then(|v| v.first()).context("タスクが返らなかった")?.id.clone();
+            if let Some(look) = look {
+                let ev = Event::Started { task: task.clone(), ticket: Some(id.clone()), human: !look.open() };
+                keep_look(core, ev, look).await;
+            }
             let mut m = moved(State::Assigned, &from, Some(why), said);
             m.assignee = Some(Assignee { task: task.clone(), lead: res.session.clone(), added: false });
             let t = shift(core, &id, m)
@@ -385,23 +387,15 @@ async fn tell_holder(core: &Arc<Core>, t: &Ticket, from: &Option<String>, body: 
     }
 }
 
-async fn open_tasks(core: &Arc<Core>) -> Result<Vec<crate::task::TaskRec>> {
+pub(super) async fn open_tasks(core: &Arc<Core>) -> Result<Vec<crate::task::TaskRec>> {
     let mut v = with_tasks(core, |t| Ok(t.all().filter(|t| !t.closed).cloned().collect::<Vec<_>>())).await?;
     v.sort_by_key(|t| t.created_ms);
     Ok(v)
 }
 
-pub(super) async fn running_leads(core: &Arc<Core>) -> Result<u32> {
-    let mut n = 0;
-    for t in open_tasks(core).await? {
-        n += contact_lead(core, &t).await.is_some() as u32;
-    }
-    Ok(n)
-}
-
 /// 渡す先を決める材料を集める
 async fn leads(core: &Arc<Core>) -> Result<Leads> {
-    let max = crate::ticket::max_leads()?;
+    let max = crate::room::Settings::load()?.max_leads;
     let mut tasks = Vec::new();
     for t in open_tasks(core).await? {
         let running = contact_lead(core, &t).await.is_some();
@@ -442,8 +436,21 @@ async fn leads(core: &Arc<Core>) -> Result<Leads> {
             lead: t.lead,
         });
     }
-    let ready = with_tickets(core, |t| Ok(t.ready().into_iter().cloned().collect())).await?;
-    Ok(Leads { max, running: tasks.iter().filter(|t| t.running).count() as u32, tasks, ready })
+    let ready: Vec<Ticket> = with_tickets(core, |t| Ok(t.ready().into_iter().cloned().collect())).await?;
+    let mut overlaps = Vec::new();
+    for r in &ready {
+        let text = format!("{}\n{}", r.title, r.body.as_deref().unwrap_or(""));
+        for t in tasks.iter().filter(|t| t.repo == r.repo) {
+            let files = t.files.iter().filter(|f| crate::ticket::mentions(&text, &f.path));
+            let files: Vec<_> = files.map(|f| f.path.clone()).collect();
+            if !files.is_empty() {
+                overlaps.push(Overlap { ticket: r.id.clone(), task: t.task.clone(), files });
+            }
+        }
+    }
+    let room = Some(look_room(core, crate::session::Agent::Claude).await?);
+    let running = tasks.iter().filter(|t| t.running).count() as u32;
+    Ok(Leads { max, running, tasks, ready, room, overlaps })
 }
 
 /// 分けた元 `start` から、ブランチで変えているファイル
