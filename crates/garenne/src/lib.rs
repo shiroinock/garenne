@@ -19,6 +19,7 @@ pub mod gate;
 pub mod github;
 pub mod load;
 pub mod merge;
+pub mod monitor;
 pub mod pace;
 pub mod page;
 pub mod phone;
