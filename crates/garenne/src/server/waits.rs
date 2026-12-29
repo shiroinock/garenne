@@ -41,6 +41,9 @@ type Prs = HashMap<String, (tokio::time::Instant, String, Pr)>;
 /// タスクごとの、最後に書いた時刻と、そのとき待っていたもの・渡せたチケット
 type Kept = HashMap<String, (u64, BTreeSet<On>, Option<Next>)>;
 
+/// 開いている PR(タスクと予定の番号)ごとの、CI を待っていたか
+type Going = HashMap<(String, u32), bool>;
+
 pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
     let every = every.min(Duration::from_millis(MAX_POLL_MS));
     let dir = core.data_dir.clone();
@@ -56,16 +59,65 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
     // GitHub の答えは遅いことがあるので、分けて聞く(ほかの待ちの記録が欠けないように)
     let prs = Arc::new(Mutex::new(Prs::new()));
     tokio::spawn(watch_prs(core.clone(), every, prs.clone()));
+    let mut going = Going::new();
     loop {
         tokio::time::sleep(every).await;
         if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         let prs = prs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Err(e) = tell_ends(&core, &prs, &mut going).await {
+            eprintln!("garenne: 待ちが終わったかを見られない: {e:#}");
+        }
         if let Err(e) = look(&core, &prs, &mut kept).await {
             eprintln!("garenne: リードの待ちを見られない: {e:#}");
         }
     }
+}
+
+/// タスクを2つ持つリードに、CI が終わった・マージされたと知らせる(もう一方を進めていると、自分では気付きにくいので)。1つだけ
+/// 持つリードは、自分で待っているので知らせない
+async fn tell_ends(core: &Arc<Core>, prs: &Prs, going: &mut Going) -> Result<()> {
+    let tasks = open_tasks(core).await?;
+    let mut now = Going::new();
+    for t in &tasks {
+        let two = t.lead.is_some() && tasks.iter().filter(|o| o.lead == t.lead).count() > 1;
+        for p in &t.prs {
+            let key = (t.id.clone(), p.n);
+            let was = going.get(&key).copied();
+            let seen = p.url.as_ref().and_then(|u| prs.get(u)).map(|(.., s)| *s);
+            let end = match (p.state, seen) {
+                (PrState::Merged, _) => was.is_some().then_some("がマージされた"),
+                (PrState::Open, Some(Pr::Ci)) => {
+                    now.insert(key.clone(), true);
+                    None
+                }
+                (PrState::Open, Some(Pr::Stuck)) if was == Some(true) => {
+                    Some("は CI が落ちたか、下書きのまま止まっている")
+                }
+                (PrState::Open, Some(Pr::Behind)) if was == Some(true) => Some("は、もとのブランチの取り込みが要る"),
+                (PrState::Open, Some(Pr::Ready | Pr::Blocked)) if was == Some(true) => Some("の CI が通った"),
+                // 調べている途中は、前のまま
+                (PrState::Open, Some(Pr::Checking) | None) => {
+                    now.insert(key.clone(), was.unwrap_or(false));
+                    None
+                }
+                _ => None,
+            };
+            if p.state == PrState::Open {
+                now.entry(key).or_insert(false);
+            }
+            let Some(end) = end.filter(|_| two) else { continue };
+            let Some(lead) = contact_lead(core, t).await else { continue };
+            let body = format!(
+                "タスク {}「{}」の PR {}「{}」{end}。先に始めたタスクのほうなら、切りのよいところで戻って進める(worktree は {})。",
+                t.id, t.title, p.n, p.title, t.worktree
+            );
+            super::deliver::tell(core, t, &lead, crate::proto::Kind::Info, body).await;
+        }
+    }
+    *going = now;
+    Ok(())
 }
 
 async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {

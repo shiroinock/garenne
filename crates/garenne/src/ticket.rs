@@ -239,6 +239,17 @@ pub enum TicketAct {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<String>,
     },
+    /// 待っているリードが、もう1つのタスクとして自分で始める(前の版の本体は、読めずに断る)
+    Take {
+        id: String,
+        why: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// 新しいタスクを立てて渡す
     Start {
         id: String,
