@@ -24,7 +24,8 @@ GhosttyKit は、元のチェックアウトにあるものを使う(git は無�
 - 窓は人の前に出さず、ほかの窓に隠れたまま流れて、撮れる。このとき macOS は、手前に無い窓の見た目で描く(窓のボタンや選んだものの色が灰色になり、窓の素材とガラスに後ろが透けない)。ガラスの透け方や、手前にあるときの色を変えたときだけ、`GARENNE_SELFTEST_FRONT=1 scripts/verify.sh app …` で前に出して流す(人の画面に窓が出て、キーの行き先が替わるので、変更がガラスや色の描き方そのものに触れていないなら流さない)。
 - `verify.sh app` は、試しが終わったら画面を閉じる。閉じたあとの様子を見たいときだけ、最後に `keep` を付けて残し、見終わったらすぐ `verify.sh stop` で止める。
 - 置き場を分ければ、2つまで並べて流せる(3つ目は、空くのを待つ)。ただし、`status` はほかの試しと並べない(ステータスバーを出すかの設定は、置き場を分けても同じところに残るため)。コマの間や時間を測るもの(`kanban`・`zoom`・`zoomback`・`slide`・`first-*`・`image`)は、1つずつ流す。
-- `app/Sources/WindowShot` を変えたら、`swift test --package-path app` も流す。部品を直に呼ぶ小さなプログラムは作らない(撮っている途中で落ちた 55 ミリ秒あとに、人の Garenne.app が終わったことがある。つながりは分かっていない)。
+- `app/Sources/WindowShot` を変えたら、`swift test --package-path app` も流す。部品を直に呼ぶ小さなプログラムは作らない。段のコマンドが落ちると、それを立てた人の Garenne.app まで終わることがあった(直した版より前のものを人が使っているあいだは、まだ起きる。わけは `app/Package.swift`)。
+- `app/Package.swift` のリンクの指定か GhosttyKit を変えたら、`swift build -c release --package-path app` のあと、`nm app/.build/release/Garenne | grep ' T _catch_exception_raise$'` に1行出ることを見る(デバッグのビルドでは、指定が無くても残るので分からない)。
 - 撮れなかった画面は、記録に `SELFTEST BAD shot <名前> <わけ>` と出る。`noAnswer` は、macOS が答えなかったもので、流し直す。
 
 ```sh
