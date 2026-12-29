@@ -371,6 +371,26 @@ struct Prepared {
     aspects: Vec<String>,
 }
 
+/// このワークフローで、実際に実装した側。受け取り箱を読めないセッションは、立てた時刻だけで見る
+async fn made_by(s: &StepCtx<'_>) -> Result<Option<crate::session::Agent>> {
+    let (ids, lead, since) = (s.t.sessions.clone(), s.t.lead.clone(), s.f.started_ms);
+    let mine: Vec<_> =
+        with_sessions(s.core, move |all, _| Ok(ids.iter().filter_map(|id| all.get(id).cloned()).collect())).await?;
+    let core = s.core.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        let mut store = core.lock();
+        let worked = mine.into_iter().map(|r| {
+            let ms = store.worked_ms(&r.id).unwrap_or_else(|e| {
+                eprintln!("garenne: {} が仕事を受けた時刻が分からない: {e:#}", r.id);
+                0
+            });
+            (r, ms)
+        });
+        crate::review::implementer(&worked.collect::<Vec<_>>(), lead.as_deref(), since)
+    });
+    Ok(made.await?)
+}
+
 /// レビューの段:材料を集め、読むだけのエージェントに見せて、答えを受け取る。流せなかったときは、回数に数えずに聞く
 pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
@@ -379,17 +399,11 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
     };
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
-    let (ids, lead) = (t.sessions.clone(), t.lead.clone());
-    let since = f.runs.first().map_or(0, |r| r.started_ms);
-    let mine: Vec<_> =
-        with_sessions(s.core, move |all, _| Ok(ids.iter().filter_map(|id| all.get(id).cloned()).collect())).await?;
-    let core = s.core.clone();
-    let made = tokio::task::spawn_blocking(move || {
-        let mut store = core.lock();
-        let worked = mine.into_iter().map(|r| store.worked_ms(&r.id).map(|ms| (r, ms))).collect::<Result<Vec<_>>>()?;
-        Ok::<_, anyhow::Error>(crate::review::implementer(&worked, lead.as_deref(), since))
-    })
-    .await??;
+    // 実装した側を見るのは、別のエージェントに見せる段だけ
+    let made = match step.other_than {
+        Some(_) => made_by(s).await?,
+        None => None,
+    };
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
         let got = prepare_review(&data, &t, &f, &purpose, step, made, &h, &at);

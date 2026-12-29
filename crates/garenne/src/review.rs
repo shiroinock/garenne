@@ -626,6 +626,17 @@ mod tests {
             let want = p.pick(None).unwrap().1.prefer(None, t, Agent::Codex).model.clone();
             assert_eq!(get(pace, t, made(Tier::Standard)), (Agent::Codex, want));
         }
+        // 名指しで頼むレビュー(`garenne review`)も、並びの途中から選ぶ
+        let p = crate::profile::parse(pace).unwrap();
+        let p = p.pick(None).unwrap().1;
+        for t in ALL {
+            let got = of_agent(p, t, &[t], Agent::Codex).unwrap();
+            let want = p.prefer(None, t, Agent::Codex);
+            assert_eq!(
+                (got.agent, got.model, got.effort),
+                (Agent::Codex, Some(want.model.clone()), want.effort.clone())
+            );
+        }
         let none = |other| reviewer(None, Tier::Heavy, &ALL, other).agent;
         assert_eq!((none(None), none(Some(Agent::Claude))), (Agent::Claude, Agent::Codex));
         assert_eq!(none(Some(Agent::Codex)), Agent::Claude);
