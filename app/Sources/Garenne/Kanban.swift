@@ -523,11 +523,11 @@ private struct KanbanMarks: View {
     var body: some View {
         let prs = item.prs
         if !item.steps.isEmpty {
-            // 工程が多くて細い札に入らなければ、いまのところと数だけにする
+            // 工程が多くて細い札に入らなければ、いまのところ(済んだあとは、終わりのもの)と数だけにする
             ViewThatFits(in: .horizontal) {
                 StepDots(steps: item.steps)
                 HStack(spacing: 4) {
-                    if let at = item.steps.firstIndex(where: { $0.state == .current }) {
+                    if let at = item.steps.firstIndex(where: { $0.state == .current }) ?? item.steps.lastIndex(where: { $0.state != .later }) {
                         StepDots(steps: [item.steps[at]])
                         Text("\(at + 1)/\(item.steps.count)").font(.callout).monospacedDigit().foregroundStyle(.secondary)
                     }
