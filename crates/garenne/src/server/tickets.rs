@@ -366,9 +366,16 @@ async fn change(
                 let of = |r: &crate::session::SessionRec| r.agent;
                 let lead_agent = core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&lead).map(of);
                 if lead_agent != Some(a) {
+                    // 着手の許しとして使った言葉を、もう一度添えても通らないので、案内を分ける
+                    let how = match asked {
+                        true => "添えた言葉は、未着手を始めてよいという許しとしてだけ扱う(任せる範囲の表)。それでもこのリードに\
+                                 渡すなら、人がセッションの外のターミナルで、`--human` に一言を添えて流す"
+                            .to_string(),
+                        false => "人がそれでよいと言ったら、その言葉を --human に添える".to_string(),
+                    };
                     bail!(
                         "チケット {id} は {0} の余った枠で始めるもので、タスク {task} のリードは {0} でない。新しいリードを立てる\
-                         (`garenne ticket start`)。人がそれでよいと言ったら、その言葉を --human に添える",
+                         (`garenne ticket start`)。{how}",
                         a.name()
                     );
                 }
