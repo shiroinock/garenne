@@ -1750,14 +1750,15 @@ fn a_waiting_lead_takes_one_more_ticket() {
     // 重い処理を1つ流し、2つ待たせる
     let gate = l.core.dir.join("gate");
     let hold = l.core.dir.join("hold.sh");
-    std::fs::write(&hold, format!("while [ ! -e '{}' ]; do sleep 0.05; done\n", gate.display())).unwrap();
+    std::fs::write(&hold, format!("for i in $(seq 1200); do [ -e '{}' ] && exit; sleep 0.05; done\n", gate.display()))
+        .unwrap();
     let hold = hold.to_str().unwrap();
     let jobs: Vec<_> = (0..3).map(|_| crate::queue::queue_run(&l, None, &["--", "sh", hold])).collect();
     let cmd = format!("sh {hold}");
     crate::queue::wait_queue(&l, &[&cmd], &[&cmd, &cmd]);
     refused(l.cli_as(Some(&desk), &["ticket", "start", &first, "--why", "x"]), "重い処理が 2 つ待っている");
     let seen = ok(&l.cli_as(Some(&lead), &["ticket", "leads"]));
-    assert!(seen.contains("始めない:重い処理が 2 つ") && seen.contains("混んでいても始めてよい"), "{seen}");
+    assert!(seen.contains("始めない:重い処理が 2 つ") && seen.contains("列と負荷では断らない"), "{seen}");
     let branch = git_in(&slot, &["branch", "--show-current"]);
 
     let o = take(&first);
