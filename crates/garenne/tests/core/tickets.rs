@@ -203,6 +203,16 @@ fn a_new_lead_waits_until_the_mac_has_room() {
     fake_mac(&dir, 1.0);
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(room(), 0, "{}", l.log());
+    // 窓口が材料で「始めない」を見て待ったなら、渡せるチケットができて余裕もできたときに、1度だけ起こす
+    ok(&l.cli_as(desk_, &["inbox"]));
+    fake_mac(&dir, 30.0);
+    let seen = ok(&l.cli_as(desk_, &["ticket", "leads"]));
+    assert!(seen.contains("始めない:5分の負荷"), "{seen}");
+    fake_mac(&dir, 1.0);
+    until(&l, "起きない", || room() == 1);
+    ok(&l.cli_as(desk_, &["inbox"]));
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(room(), 0, "{}", l.log());
     ok(&l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]));
 
     let text = std::fs::read_to_string(dir.join("data/starts.jsonl")).unwrap();

@@ -22,7 +22,12 @@ pub(super) struct Wake {
 impl Wake {
     /// 渡せるチケットがあるのに始める余裕が無かったあと、余裕ができた
     pub(super) fn room(&self) {
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push((Cause::Room, false));
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.iter().any(|(c, _)| *c == Cause::Room) {
+            return;
+        }
+        pending.push((Cause::Room, false));
+        drop(pending);
         self.bell.notify_one();
     }
 
@@ -99,35 +104,40 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         let mut causes: Vec<Cause> = pending.iter().map(|(c, _)| *c).collect();
         causes.sort();
         causes.dedup();
-        // 渡せるチケットを始めるエージェントのうち、余裕のあるもの(無ければ、先頭のチケットの分)を伝える
-        let mut agents: Vec<_> = ready.iter().map(|t| t.spare.unwrap_or(crate::session::Agent::Claude)).collect();
+        // 渡せるチケットを始めるエージェントのうち、余裕のあるもの(無ければ、名前の順で先のもの)を伝える。前に断ったエージェントも見る
+        let mut agents = core.room_short.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        agents.extend(ready.iter().map(|t| t.spare.unwrap_or(crate::session::Agent::Claude)));
         agents.sort_by_key(|a| a.name());
         agents.dedup();
-        let (mut look, mut shut) = (None, Vec::new());
+        let (mut look, mut seen) = (None, Vec::new());
         for a in agents {
             let l = look_room(core, a).await;
             let ok = l.as_ref().is_ok_and(|l| l.open());
-            if !ok {
-                shut.push(a);
-            }
+            seen.push((a, ok));
             if ok || look.is_none() {
-                look = Some(l);
+                look = Some((a, l));
             }
         }
-        let open = matches!(&look, Some(Ok(l)) if l.open());
-        shut.into_iter().for_each(|a| short_of_room(core, a));
+        let open = seen.iter().any(|(_, ok)| *ok);
         // 間を空けるうちに、また余裕が無くなった。次に余裕ができるのを待つ
         if !open && pending.iter().all(|(c, _)| *c == Cause::Room) {
             return Ok(None);
         }
-        let room = match look.context("渡せるチケットが無い").flatten() {
-            Ok(l) if l.open() => format!("いまは、新しいリードを始める余裕がある({})。", l.text()),
+        if !open {
+            causes.retain(|c| *c != Cause::Room);
+        }
+        let (agent, look) = look.context("渡せるチケットが無い")?;
+        let room = match look {
+            Ok(l) if l.open() => {
+                format!("いまは、{} で新しいリードを始める余裕がある({})。", agent.name(), l.text())
+            }
             Ok(l) => format!("いまは、新しいリードを始めない:{}。余裕ができたら、また知らせる。", l.why()),
             Err(e) => format!("新しいリードを始めてよいかは分からない:{e:#}。"),
         };
         let body = text(&ready, &causes, &room);
         let (c, d) = (core.clone(), desk.clone());
         let status = tokio::task::spawn_blocking(move || c.lock().wake(&d, crate::TASK_SENDER, body)).await??;
+        seen.into_iter().for_each(|(a, ok)| told_room(core, a, ok));
         let _ = core.changed.send(status);
         core.touch();
         with_tickets(core, move |t| t.woke(&desk, causes, &ready)).await?;

@@ -120,7 +120,16 @@ async fn change(
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
             Ok(Response { ok: true, tickets: Some(all), ..Default::default() })
         }
-        TicketAct::Leads => Ok(Response { ok: true, leads: Some(leads(core).await?), ..Default::default() }),
+        TicketAct::Leads => {
+            let l = leads(core).await?;
+            // 窓口が、これを見て待つと決めることがある
+            if who.role() == Some(crate::session::Role::Desk)
+                && let Some(room) = &l.room
+            {
+                told_room(core, crate::session::Agent::Claude, room.open());
+            }
+            Ok(Response { ok: true, leads: Some(l), ..Default::default() })
+        }
         TicketAct::Add { title, body, cwd, priority, after } => {
             let title = check_title(&title, "チケットの題")?;
             if !Path::new(&cwd).is_absolute() {

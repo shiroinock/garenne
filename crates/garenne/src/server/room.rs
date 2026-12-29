@@ -79,10 +79,11 @@ pub(super) async fn keep_look(core: &Arc<Core>, ev: Event, look: Look) {
     }
 }
 
-/// 余裕が無いと断ったか知らせたことを覚え、余裕ができたら窓口を起こす
-pub(super) fn short_of_room(core: &Core, agent: Agent) {
+/// `agent` で始める余裕があるか(`open`)を伝えたことを覚える。無いと伝えたあとに余裕ができたら、窓口を起こす
+pub(super) fn told_room(core: &Core, agent: Agent, open: bool) {
     let mut short = core.room_short.lock().unwrap_or_else(|e| e.into_inner());
-    if !short.contains(&agent) {
+    short.retain(|a| *a != agent);
+    if !open {
         short.push(agent);
     }
 }
@@ -99,7 +100,11 @@ pub(super) async fn check_room(
 ) -> Result<Option<Look>> {
     let human = human && !assigned;
     let look = match look_to_start(core, agent).await {
-        Ok(l) if l.open() || human => return Ok(Some(l)),
+        Ok(l) if l.open() => {
+            told_room(core, agent, true);
+            return Ok(Some(l));
+        }
+        Ok(l) if human => return Ok(Some(l)),
         Ok(l) => l,
         Err(e) if human => {
             eprintln!("garenne: 空き具合が分からないまま、人の言葉でリードを始める: {e:#}");
@@ -109,7 +114,7 @@ pub(super) async fn check_room(
     };
     let why = look.why();
     keep_look(core, Event::Passed { ticket: ticket.map(Into::into), routine: None }, look).await;
-    short_of_room(core, agent);
+    told_room(core, agent, false);
     if let Some(id) = ticket.filter(|_| assigned) {
         bail!(
             "いまは新しいリードを始めない:{why}。人がそれでも始めてよいと言ったら、先に `garenne ticket pick {id}` で担当を外し、\
@@ -131,7 +136,7 @@ pub(super) async fn watch_room(core: Arc<Core>, every: Duration) {
     let (mut kept, mut kinds) = (0, None);
     let mut open: std::collections::HashMap<&str, u32> = Default::default();
     // 前の本体が「余裕ができたら知らせる」と伝えたまま止まったかもしれないので、1度だけ起こす
-    short_of_room(&core, Agent::Claude);
+    told_room(&core, Agent::Claude, false);
     loop {
         tokio::time::sleep(every).await;
         if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
@@ -161,9 +166,7 @@ pub(super) async fn watch_room(core: Arc<Core>, every: Duration) {
             *n = if ok { *n + 1 } else { 0 };
             wake |= *n >= 2 && short.contains(&agent);
         }
-        if ready == 0 || wake {
-            core.room_short.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        }
+        // 覚えは、余裕があると伝えたときに消す(伝える前に、また余裕が無くなることがあるので)
         if ready > 0 && wake {
             core.wake.room();
         }
