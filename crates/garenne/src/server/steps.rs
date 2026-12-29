@@ -152,10 +152,18 @@ impl<'a> StepCtx<'a> {
             if let Some(ended) = skip {
                 return Ok((ended, read(&c.data_dir, &file)));
             }
-            let mut cmd = std::process::Command::new(std::env::current_exe()?);
+            let exe = std::env::current_exe()?;
+            let mut cmd = std::process::Command::new(&exe);
             if let Some(env) = &run.env {
                 cmd.env_clear().envs(env);
             }
+            // 段のコマンドとエージェントにも、人の画面に窓を出させない
+            let now = |k: &str| match &run.env {
+                Some(env) => env.get(k).cloned(),
+                None => std::env::var(k).ok(),
+            };
+            let (path, node) = (now("PATH"), now("NODE_OPTIONS"));
+            cmd.envs(crate::windows::step_env(&c.data_dir, &exe, path.as_deref(), node.as_deref())?);
             cmd.arg("step-run").arg("--output").arg(&file);
             if let Some((input, answer)) = &run.files {
                 cmd.arg("--input").arg(input).arg("--answer").arg(answer);
