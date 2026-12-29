@@ -245,6 +245,7 @@ pub fn usage_into(n: &mut Numbers, agent: Agent, usage: Option<&[AgentUsage]>, n
 pub fn judge(s: &Settings, n: &Numbers) -> Vec<Lack> {
     let l = &s.room;
     let mut out = Vec::new();
+    let busy_mac = n.mac.as_ref().map(|m| judge_mac(l, m)).unwrap_or_default();
     let mut lack = |bad: bool, kind, text: String| {
         if bad {
             out.push(Lack { kind, text });
@@ -252,15 +253,6 @@ pub fn judge(s: &Settings, n: &Numbers) -> Vec<Lack> {
     };
     let max = s.max_leads;
     lack(n.busy >= max, Kind::Leads, format!("作業中のリードが {} 人いて、上限({max} 人)に達している", n.busy));
-    if let Some(m) = &n.mac {
-        lack(m.pressure != NORMAL, Kind::Memory, format!("メモリの圧力が{}", pressure(m.pressure)));
-        lack(m.free < l.free, Kind::Memory, format!("空きメモリが {}%({}% 以上で始める)", m.free, l.free));
-        let swap = m.swap_mb * 100 / m.memory_mb.max(1);
-        let text = format!("スワップがメモリの {swap}%({}% までで始める)", l.swap);
-        lack(swap > u64::from(l.swap), Kind::Memory, text);
-        let most = l.load * f64::from(m.cores);
-        lack(m.load > most, Kind::Cpu, format!("5分の負荷が {:.1}({most:.1} までで始める)", m.load));
-    }
     let text = format!("重い処理が {} つ待っている({} つまでで始める)", n.heavy_waiting, l.waiting);
     lack(n.heavy_waiting > l.waiting, Kind::Queue, text);
     for (name, used) in [("週", n.week), (FIVE_HOURS, n.five_hours)] {
@@ -274,7 +266,31 @@ pub fn judge(s: &Settings, n: &Numbers) -> Vec<Lack> {
     let gap = l.gap_minutes * 60_000;
     let text = format!("前に始めてから {} 分たっていない", l.gap_minutes);
     lack(n.since_ms.is_some_and(|s| s < gap), Kind::Gap, text);
+    out.extend(busy_mac);
     out
+}
+
+/// メモリと CPU のうち、余裕の無いものを並べる
+fn judge_mac(l: &Limits, m: &Mac) -> Vec<Lack> {
+    let mut out = Vec::new();
+    let mut lack = |bad: bool, kind, text: String| {
+        if bad {
+            out.push(Lack { kind, text });
+        }
+    };
+    lack(m.pressure != NORMAL, Kind::Memory, format!("メモリの圧力が{}", pressure(m.pressure)));
+    lack(m.free < l.free, Kind::Memory, format!("空きメモリが {}%({}% 以上で始める)", m.free, l.free));
+    let swap = m.swap_mb * 100 / m.memory_mb.max(1);
+    let text = format!("スワップがメモリの {swap}%({}% までで始める)", l.swap);
+    lack(swap > u64::from(l.swap), Kind::Memory, text);
+    let most = l.load * f64::from(m.cores);
+    lack(m.load > most, Kind::Cpu, format!("5分の負荷が {:.1}({most:.1} までで始める)", m.load));
+    out
+}
+
+/// メモリと CPU に余裕があるか(列で、短いものを重いものと並べてよいか)。設定か数字が読めなければ、無いとみなす
+pub fn mac_has_room() -> bool {
+    Settings::load().and_then(|s| Ok(judge_mac(&s.room, &mac()?).is_empty())).unwrap_or(false)
 }
 
 /// 試験で、Mac の様子の代わりに読むファイル(`Mac` の JSON)

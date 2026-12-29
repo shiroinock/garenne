@@ -39,6 +39,11 @@ done
 
 (cd "$root/app" && swift build -c release)
 bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
+# 無いと、アプリが立てた子のどれかが落ちたときに、アプリも終わる(わけは app/Package.swift)
+if ! nm "$bin" | grep ' T _catch_exception_raise$' > /dev/null; then
+  echo "catch_exception_raise が $bin に無い(app/Package.swift の -u を確かめる)" >&2
+  exit 1
+fi
 
 # 版は、本体と同じもの(コミットの日とコミット。例:2026.12.29 (f02611e))
 version="$(cat "$store/share/garenne/version")"

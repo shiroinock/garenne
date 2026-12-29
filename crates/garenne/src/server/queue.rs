@@ -9,6 +9,9 @@ const LOOK: Duration = Duration::from_millis(200);
 /// 頼んだセッションが動いているかを見る間。続けて2回いなければ、終わったとみなす
 const LOOK_ASKER: Duration = Duration::from_secs(3);
 
+/// 短いものを並べる余裕ができていないかを、待っているあいだに見る間
+const LOOK_ROOM: Duration = Duration::from_secs(5);
+
 const ASKER_ENDED: &str = "頼んだセッションが終わったので、列から外した";
 
 pub(super) async fn with_queue<T: Send + 'static>(
@@ -34,7 +37,8 @@ async fn pump(core: &Arc<Core>) {
     if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    let started = with_queue(core, |q| q.start_ready(Limits::load().0)).await.unwrap_or_default();
+    let started =
+        with_queue(core, |q| q.start_ready(Limits::load().0, crate::room::mac_has_room)).await.unwrap_or_default();
     for job in started {
         watch_job(core, job);
     }
@@ -98,7 +102,8 @@ async fn asker_ended(core: &Arc<Core>, by: Option<String>) {
 pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
     let mut v = with_queue(core, |q| {
         let (limits, warning) = Limits::load();
-        q.view(limits, warning)
+        let no_room = || Some(format!("短いものを並べて流せない: {:#}", crate::room::Settings::load().err()?));
+        q.view(limits, warning.or_else(|| no_room().filter(|_| limits.short > 0)))
     })
     .await?;
     let tasks: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.task.clone()).collect();
@@ -126,7 +131,7 @@ pub(super) async fn queue_run(
     pid: Option<i32>,
     op: Op,
 ) -> Result<()> {
-    let Op::QueueRun { cmd, cwd, task, weight, priority, queued_ms } = op else { unreachable!() };
+    let Op::QueueRun { cmd, cwd, task, weight, priority, alone, queued_ms } = op else { unreachable!() };
     let proc = pid.and_then(|p| u32::try_from(p).ok()).and_then(|p| Some((p, process_start(p)?)));
     if proc.is_none() {
         return send(&mut wr, &Response::err("呼び手のプロセスが分からない")).await;
@@ -135,7 +140,11 @@ pub(super) async fn queue_run(
     let by = from.clone();
     let (task, place) = with_tasks(&core, move |t| {
         let rec = by.as_deref().and_then(|s| t.of_session(s)).or_else(|| t.get(task.as_deref()?));
-        Ok((rec.map(|t| t.id.clone()), rec.map_or(cwd, |t| t.repo.clone())))
+        // タスクの中からほかのリポジトリで流したものを、このタスクのリポジトリの記録と混ぜない
+        let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let here = |t: &&crate::task::TaskRec| [&t.worktree, &t.repo].iter().any(|d| real(&cwd).starts_with(real(d)));
+        let repo = rec.filter(here).map(|t| t.repo.clone());
+        Ok((rec.map(|t| t.id.clone()), repo.unwrap_or(cwd)))
     })
     .await?;
     let job = Job {
@@ -150,6 +159,10 @@ pub(super) async fn queue_run(
         queued_ms: queued_ms.min(crate::store::now_ms()),
         started_ms: None,
         proc,
+        short: false,
+        aside: false,
+        guess_ms: None,
+        alone,
     };
     let (id, mut turn) = with_queue(&core, move |q| q.add(job)).await?;
     pump(&core).await;
@@ -157,8 +170,9 @@ pub(super) async fn queue_run(
     let waited = async {
         send(&mut wr, &first).await?;
         let mut sink = [0u8; 64];
-        let asker = asker_ended(&core, from);
+        let asker = asker_ended(&core, from.clone());
         tokio::pin!(asker);
+        let mut look = tokio::time::interval(LOOK_ROOM);
         loop {
             tokio::select! {
                 biased;
@@ -179,13 +193,22 @@ pub(super) async fn queue_run(
                 }
                 // 呼び手は何も送らないので、読めたら切れている
                 n = rd.read(&mut sink) => if n.unwrap_or(0) == 0 { return Ok(()) },
-                _ = &mut asker => return send(&mut wr, &Response::err(ASKER_ENDED)).await,
+                _ = &mut asker => {
+                    // 後ろに並ぶ、同じセッションの待っているものを流し始めないように、一緒に外す
+                    if let Some(by) = from {
+                        with_queue(&core, move |q| q.leave_all(&by)).await?;
+                    }
+                    return send(&mut wr, &Response::err(ASKER_ENDED)).await;
+                }
+                _ = look.tick() => pump(&core).await,
             }
         }
     }
     .await;
     // もう流し始めていれば、何もしない
     with_queue(&core, move |q| q.leave(id)).await?;
+    // 後ろのものを待たせていたなら、始める
+    pump(&core).await;
     waited
 }
 
@@ -229,10 +252,14 @@ pub(super) async fn step_turn(
         started_ms: None,
         // 本体が止まれば段も止まるので、立て直したあとに枠を戻さない
         proc: None,
+        short: false,
+        aside: false,
+        guess_ms: None,
+        alone: false,
     };
     let (id, mut started) = with_queue(core, move |q| q.add(job)).await?;
     let turn = Turn { core: core.clone(), id };
-    pump(core).await;
+    let mut look = tokio::time::interval(LOOK_ROOM);
     loop {
         tokio::select! {
             biased;
@@ -240,6 +267,7 @@ pub(super) async fn step_turn(
                 let go = got.is_ok() && tokio::task::spawn_blocking(keep).await?;
                 return Ok(go.then_some(turn));
             }
+            _ = look.tick() => pump(core).await,
             _ = tokio::time::sleep(Duration::from_millis(500)) => {}
         }
         if !tokio::task::spawn_blocking(keep.clone()).await? {

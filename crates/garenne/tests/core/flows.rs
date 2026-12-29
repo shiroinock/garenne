@@ -612,7 +612,7 @@ fn a_review_waits_for_judgements_and_a_human_can_go_on_at_the_limit() {
 #[test]
 fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     let mut l = Launcher::new();
-    let (id, _, slot) = task_with(&l, REVIEW);
+    let (id, lead, slot) = task_with(&l, REVIEW);
     let review = |l: &Launcher, sh: &str| std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
     let flow = |l: &Launcher, args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
     let pid = l.core.dir.join("review.pid");
@@ -671,8 +671,10 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     review(&l, "echo himitsu; echo log >&2\n");
     flow(&l, &["retry"]);
     let why = asking(&l, 5);
-    // 同じ段で3回続けて止まったら、リードだけでは片付かないとみて、人にも出す
+    // 同じ段で3回続けて止まったら、リードだけでは片付かないとみて、人にも出す。リードへの知らせも、そう書く
     assert!(shown(&l));
+    let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
+    assert!(got.matches("人には出していない").count() == 2 && got.matches("人にも出している").count() == 1, "{got}");
     assert!(why.contains("形が違う") && !why.contains("himitsu"), "{why}");
     let log = flow(&l, &["log", "5"]);
     assert!(log.contains("himitsu") && log.contains("log"), "{log}");
@@ -755,13 +757,28 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     assert!(got.contains("proceed --human") && !got.contains("retry --human"), "{got}");
     let (one, two) = (format!("{id}/flow-1"), format!("{id}/flow-2"));
     assert!(err(l.cli_as(Some(&lead), &["answer", &one, "proceed"])).contains("人が決める"));
-    // 確かめられなかったものがあれば、人に聞く
+    // 確かめられなかったものがあっても、まずリードに任せる。リードは、見立てを添えて人に上げられる
     answer_verify(&l, "", &[(1, "unverified", &[])]);
     ok(&l.cli_as(Some(&lead), &["answer", &one, "retry"]));
     let f = asked(5);
-    assert_eq!((&f["status"]["limit"], &f["failures"]["ver"]), (&true.into(), &1.into()), "{f}");
-    assert!(inbox().contains("[確かめられなかった] unverified を見た"));
-    assert!(err(l.cli_as(Some(&lead), &["answer", &two, "retry"])).contains("人が決める"));
+    assert_eq!((&f["status"]["limit"], &f["failures"]["ver"]), (&false.into(), &1.into()), "{f}");
+    let got = inbox();
+    assert!(
+        got.contains("[確かめられなかった] unverified を見た")
+            && got.contains(&format!("garenne task raise {id}/flow-")),
+        "{got}"
+    );
+    assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]");
+    assert!(!l.cli_as(Some(&lead), &["task", "raise", &two, " "]).status.success());
+    // 前の止まり方への見立ては、今のものに付けない
+    assert!(err(l.cli_as(Some(&lead), &["task", "raise", &one, "前の見立て"])).contains("もう聞いていない"));
+    assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]");
+    ok(&l.cli_as(Some(&lead), &["task", "raise", &two, "手元では動かせない\n進めてよいと思う"]));
+    let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    let background = asks[0]["background"].as_str().unwrap();
+    assert!(asks[0]["stuck"] == true && asks[0]["id"] == two.as_str(), "{asks}");
+    assert!(background.contains("リードか窓口の見立て") && background.contains("進めてよいと思う"), "{asks}");
+    assert!(err(l.cli_as(Some(&lead), &["answer", &two, "proceed"])).contains("人が決める"));
     ok(&l.cli_as(Some(&lead), &["answer", &two, "proceed", "--human", "確かめなくてよい"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     let head = git_in(&slot, &["rev-parse", "HEAD"]);
@@ -1114,6 +1131,9 @@ fn a_pr_is_opened_and_waits_at_the_gate_for_its_head() {
     assert!(!git_in(&slot, &["ls-remote", "origin"]).contains("merge") && !calls().contains("pr create"), "{f}");
     let ask = format!("{id}/flow-{}", f["asked"]);
     assert!(!run(&["answer", &ask, "allow"]).status.success());
+    // 許せるのは人だけなので、人の番だと見せる
+    let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    assert!(asks[0]["id"] == ask.as_str() && asks[0]["stuck"] == true, "{asks}");
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
     ok(&run(&["answer", &ask, "allow", "--human", "出して"]));
 
@@ -1311,7 +1331,7 @@ fn merging_waits_for_the_human() {
 /// リードに任せる止まり方でも、知らせる先がいなくなれば人に出す(どこで見ても、同じように見せる)
 #[test]
 fn a_stop_nobody_can_fix_is_shown_to_the_human() {
-    let l = Launcher::new();
+    let l = Launcher::with_env(FAST);
     // 段のコマンドが、コミットしていないファイルを残す
     let (id, lead, _) = flow_task(&l, "echo x > made.txt");
     ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
@@ -1322,9 +1342,24 @@ fn a_stop_nobody_can_fix_is_shown_to_the_human() {
     let show = || ok(&l.cli(&["task", "show", &id]));
     assert!(ok(&l.cli(&["asks", "--json"])).trim() == "[]" && show().contains(quiet), "{}", show());
     // 付けた条件があれば、知らせる先がいなくなっても、済むまでは出さない
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
+    // 上げても、条件が済むまでは出ない。返事と、あとから受け取った窓口への知らせに、そう書く
+    let o = l.cli_as(Some(&lead), &["task", "raise", &format!("{id}/flow-1"), "見立て"]);
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stderr).contains("済むまで人には出ない"), "{o:?}");
     ok(&l.cli(&["stop", &lead]));
-    std::thread::sleep(Duration::from_millis(500));
+    let until = Instant::now() + Duration::from_secs(30);
+    let told = loop {
+        let got = ok(&l.cli_as(Some(&desk), &["inbox", "--peek"]));
+        if got.contains("/flow-") {
+            break got;
+        }
+        assert!(Instant::now() < until, "窓口に知らせ直さない");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(told.contains("もう上げてある") && told.contains("人の画面には出さない"), "{told}");
+    assert!(!told.contains("task raise"), "{told}");
+    ok(&l.cli(&["stop", &desk]));
     assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]");
     ok(&l.cli(&["task", "hold", "done", "1", "--task", &id]));
     let until = Instant::now() + Duration::from_secs(30);
@@ -1358,7 +1393,7 @@ fn a_question_is_shown_only_when_nothing_is_waited_for() {
     };
     hidden(&l);
     let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
-    assert!(got.contains("人の画面には出していない") && got.contains("task hold done"), "{got}");
+    assert!(got.contains("人の画面には出さない") && got.contains("task hold done"), "{got}");
     // 本体を立て直しても、条件は残る
     restart_fast(&mut l);
     hidden(&l);
@@ -1402,6 +1437,9 @@ fn a_waited_merge_is_not_automatic_and_the_desk_hears_of_long_waits() {
         ok(&l.cli(&["task", "hold", "add", "下見", "--task", id]));
         ok(&l.cli(&["task", "hold", "done", "1", "--note", "先に見た", "--task", id]));
         ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", id]));
+        // まだ何も聞いていないあいだは、長く待っても知らせない
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains("分待っている"));
     });
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["status"]["told"] == true);
     assert_eq!(lines(dir.join("merges")), 0);

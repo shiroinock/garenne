@@ -146,7 +146,7 @@ fn reply_act(t: &crate::task::TaskRec, ask: &str, choice: &str, text: Option<Str
     let pr = ask.rsplit_once("/pr-").and_then(|(_, n)| n.parse().ok());
     Ok(match (choice, pr) {
         ("replace" | "cancel", Some(n)) => TaskAct::Answer { n, replace_with: text },
-        ("discard", _) => TaskAct::Discard,
+        (crate::ask::DISCARD, _) => TaskAct::Discard,
         ("keep", _) => TaskAct::Keep,
         ("retry", _) => TaskAct::FlowRetry,
         (crate::ask::ALLOW, _) => TaskAct::FlowAllow,
@@ -193,8 +193,8 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
             match why {
                 Some(why) => quiet.push(crate::ask::Quiet { ask, why }),
                 None => {
-                    let fix = t.flow.as_ref().filter(|f| f.lead_can_fix());
-                    ask.stuck = fix.is_some_and(|f| ask.id == crate::ask::flow_id(&t.id, f.asked));
+                    // 出すものは、どれも人の番だと見せる(件数と通知にも入る)
+                    ask.stuck = !ask.human;
                     shown.push(ask);
                 }
             }
@@ -300,6 +300,14 @@ async fn task_act_as(
             who.said = crate::ask::check_note(said)?;
             act
         }
+        // 枠を見る前に断る(残った変更が無い、などの関係の無いわけを返さないように)
+        TaskAct::LeftRaise { ask, .. } if !ask.contains("/left-") => bail!(
+            "{ask} は、人に上げるものでない。上げられるのは、止まったワークフロー(flow-)と、片付けで消える変更(left-)。ほかは、リードか窓口が決めてよいか、もう人に出ている"
+        ),
+        // どの質問への答えかが分からないと、人が見ていない変更まで捨てうる
+        TaskAct::Discard => bail!(
+            "捨ててよいかは人が決める。聞いていることを `garenne asks` で見て、その ID に `garenne answer <ID> discard --human \"<人に言われたこと>\"` で答える"
+        ),
         act => act,
     };
     let id2 = id.to_string();
@@ -329,9 +337,9 @@ async fn task_act_as(
         }
         _ => None,
     };
-    // 捨ててよいの答えは、片付けと同じ PR の状態と origin の様子で印を作る(聞き直しと取り直しは、鍵の外で)
+    // 捨ててよいの答えと、それを人に上げるのは、片付けと同じ PR の状態と origin の様子で印を作る(聞き直しと取り直しは、鍵の外で)
     let remotes = match &act {
-        TaskAct::Discard => {
+        TaskAct::Discard | TaskAct::LeftRaise { .. } => {
             let t = refresh_prs(core, id).await?;
             sync_of(&t).await?.remotes
         }
@@ -375,7 +383,7 @@ async fn task_act_as(
             with_tasks(core, move |t| t.answer(&id2, n, title.as_deref(), who)).await
         }
         TaskAct::Done => with_tasks(core, move |t| t.done(&id2)).await,
-        TaskAct::Discard => {
+        act @ (TaskAct::Discard | TaskAct::LeftRaise { .. }) => {
             let t = open_task(core, id).await?;
             let left = leftovers_of(&t, remotes).await?;
             if left.is_empty() && t.stranded().is_empty() {
@@ -383,15 +391,20 @@ async fn task_act_as(
                 bail!("タスク {id} の枠には、捨てる変更が無い");
             }
             let digest = settle_digest(&t, &left);
-            // 聞かれたことへの答えなのに、聞いたときから変わっていれば、今の様子で聞き直す(そのうえで、下で断る)
-            if who.ask.is_some() && t.left.as_ref().is_some_and(|l| l.digest != digest) {
+            // 聞いたときから変わっていれば、今の様子で聞き直す(そのうえで、下で断る。人に古い一覧を見せないように、
+            // 上げるときにも見る)
+            if t.left.as_ref().is_some_and(|l| l.digest != digest) {
                 if !remotes {
                     bail!("origin から取ってこられないので、残った変更が聞いたときのままかを確かめられない");
                 }
                 note_left(core, id, digest.clone(), left_items(&t, &left), true).await?;
             }
             recheck_caller(core, &from, id).await?;
-            with_tasks(core, move |t| t.discard(&id2, &digest, who)).await
+            with_tasks(core, move |t| match act {
+                TaskAct::LeftRaise { ask, note } => t.raise_left(&id2, &ask, Some(note)),
+                _ => t.discard(&id2, &digest, who),
+            })
+            .await
         }
         TaskAct::Keep => with_tasks(core, move |t| t.keep(&id2, who)).await,
         _ => unreachable!(),

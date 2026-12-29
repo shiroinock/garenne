@@ -187,6 +187,7 @@ impl Material {
              - 許可が無くて断られたら、別のやり方で回り込まず、確かめられなかったとする。\n\n\
              # 証拠\n\
              - 確かめたことごとに、見た人が結果を確かめられるファイル(画面の画像・動画、コマンドと出力の記録)を1つ以上、{} に置く。\n\
+             - 受け取れるのは、空でないふつうのファイルだけ(フォルダ・リンク・空のファイルは受け取らない)。フォルダに入れたものは、見たものを数個選び、ファイルごとに書く。\n\
              - 実際に動かして出たものだけを置く。想像や要約で作らない。秘密の値や、関係の無い個人の情報を写さない。\n\n\
              # 答え方\n\
              - checks に、確かめたことを1件ずつ入れる。どの手順にも、noticed のほかに1件以上を入れる。\n\
@@ -365,7 +366,7 @@ pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, dat
         if procedure.is_none() {
             problems.push(format!("{n} 件目の手順の番号 {} は、渡したものに無い", c.procedure));
         }
-        let mut found = Vec::new();
+        let (mut found, mut bad) = (Vec::new(), Vec::new());
         for name in &c.evidence {
             let got = relative(evidence, name).and_then(|rel| {
                 if let Some(e) = kept.get(&rel) {
@@ -382,7 +383,7 @@ pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, dat
             match got {
                 Ok(e) if found.contains(&e) => {}
                 Ok(e) => found.push(e),
-                Err(e) => problems.push(format!("{n} 件目の証拠 {} を受け取れない: {e:#}", one_line(name))),
+                Err(e) => bad.push(format!("{n} 件目の証拠 {} を受け取れない: {e:#}", one_line(name))),
             }
         }
         if c.result == Outcome::Passed && c.evidence.is_empty() {
@@ -395,6 +396,16 @@ pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, dat
             result = Outcome::Unverified;
             let why = "通ったと答えたが、証拠を受け取れなかった";
             note = Some(note.map_or(why.into(), |n| format!("{why}。{n}")));
+        }
+        // 受け取れない証拠が混ざっていても、ほかの証拠と結果は使う(「通った」の証拠が1つも残らないときだけ、足りないとする)
+        if c.result == Outcome::Passed && found.is_empty() {
+            problems.append(&mut bad);
+        } else if !bad.is_empty() {
+            let mut why = bad.iter().take(3).map(String::as_str).collect::<Vec<_>>().join("。");
+            if bad.len() > 3 {
+                why.push_str(&format!("。ほか {} 個", bad.len() - 3));
+            }
+            note = Some(note.map_or(why.clone(), |n| format!("{n}({why})")));
         }
         // 気付いたことは段を止めないので、足りないものは note に残す
         if result == Outcome::Noticed && problems.len() > before {
@@ -552,8 +563,11 @@ mod tests {
             ("sub", "ふつうのファイルでない"),
             ("", "中のファイルでない"),
         ] {
-            // 1つが正しくても、書いたものは全部要る
-            unusable(&[(1, "passed", &["a.png", bad])], 1, want);
+            // 受け取れるものが1つも無ければ、通ったとしない。1つでもあれば、断ったわけを残して使う
+            unusable(&[(1, "passed", &[bad])], 1, want);
+            let some = get(&[(1, "passed", &["a.png", bad]), (1, "passed", &["sub/b.log"])], 1);
+            assert_eq!((some.verdict(), some.checks[0].evidence.len()), (Verdict::Passed, 1), "{some:?}");
+            assert!(some.checks[0].note.as_ref().unwrap().contains(want), "{some:?}");
         }
         unusable(&[(1, "passed", &["a.png"])], 2, "手順 2 を確かめたことが");
         unusable(&[(1, "passed", &["a.png"]), (3, "passed", &["a.png"])], 1, "手順の番号 3");
