@@ -162,11 +162,13 @@ class SimTest(unittest.TestCase):
         self.assertIn("env.sh を読む前", err)
         self.assertEqual(self.text("queue"), "queue run -- -\n")
         # 並べなければ、触らない
-        calls = self.text("calls")
+        # 番は、少しあとまで一覧を見ることがある
+        touched = lambda: [x for x in self.text("calls").splitlines() if not x.startswith("list")]  # noqa: E731
+        calls = touched()
         code, _, err = self.go("with", "true", FAKE_QUEUE="old")
         self.assertNotEqual(code, 0)
         self.assertIn("列に並べなかった", err)
-        self.assertEqual(self.text("calls"), calls)
+        self.assertEqual(touched(), calls)
 
     def test_the_watch_is_not_a_child(self):
         # 段やセッションの終わりは、頼んだ側の子孫をまとめて止める
