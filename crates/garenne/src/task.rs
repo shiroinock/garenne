@@ -387,7 +387,7 @@ enum Event {
 }
 
 /// 質問に添える文(確かめた結果・見立て)の長さの上限(文字)
-const MAX_LONG_NOTE: usize = 4000;
+pub const MAX_LONG_NOTE: usize = 4000;
 
 /// 質問に添える文 `what` を整える(空なら無し)
 pub fn check_long_note(note: Option<String>, what: &str) -> Result<Option<String>> {

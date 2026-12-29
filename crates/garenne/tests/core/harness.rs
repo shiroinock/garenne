@@ -254,6 +254,7 @@ impl Launcher {
         // 使用量を聞くのも、それを確かめる試験だけにする
         cmd.env("GARENNE_USAGE_POLL_MS", "0");
         cmd.env("GARENNE_ROOM_POLL_MS", "0");
+        cmd.env("GARENNE_WAITS_POLL_MS", "0");
         calm_mac(&dir);
         cmd.envs(env.iter().copied());
         core.child = Self::serve(cmd, &dir);
@@ -292,7 +293,7 @@ impl Launcher {
     pub fn restart(&mut self) {
         self.core.child = {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
-            cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_ROOM_POLL_MS", "0");
+            cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_ROOM_POLL_MS", "0").env("GARENNE_WAITS_POLL_MS", "0");
             Self::serve(cmd, &self.core.dir)
         };
         wait_sock(&self.core.sock());
@@ -304,6 +305,20 @@ impl Launcher {
 
     /// `session` があれば、そのセッションの中から呼ぶ
     pub fn cli_as(&self, session: Option<&str>, args: &[&str]) -> Output {
+        self.call(session, args, &[], Stdio::null())
+    }
+
+    /// 同じく、環境 `env` を足して呼ぶ(立てる振りのエージェントにも渡る)
+    pub fn cli_with(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.call(session, args, env, Stdio::null())
+    }
+
+    /// 同じく、標準入力に `input` をつないで呼ぶ
+    pub fn cli_from(&self, session: Option<&str>, args: &[&str], input: impl Into<Stdio>) -> Output {
+        self.call(session, args, &[], input.into())
+    }
+
+    fn call(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)], input: Stdio) -> Output {
         let dir = &self.core.dir;
         let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
         let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
@@ -321,7 +336,8 @@ impl Launcher {
             .env("GARENNE_AUTH_TIMEOUT_MS", "60000")
             .env("GARENNE_REPORT_WAKE_MS", "3600000")
             .env("ANTHROPIC_API_KEY", "sk-should-not-pass")
-            .stdin(Stdio::null())
+            .envs(env.iter().copied())
+            .stdin(input)
             .output()
             .unwrap()
     }
