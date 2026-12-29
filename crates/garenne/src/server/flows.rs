@@ -146,6 +146,8 @@ pub(super) async fn flow_act(
             .await
         }
         TaskAct::FlowRetry => {
+            let mut who = who;
+            who.fixed = fixed(core, from, t).await?;
             let c = core.clone();
             with_tasks(core, move |t| {
                 // 聞かれたことへの答えなら、もう聞いていなければ断る(先に再開されたものを、動かし直さないように)
@@ -170,12 +172,14 @@ pub(super) async fn flow_act(
             with_tasks(core, move |t| {
                 t.flow(&id, |t| match &t.flow {
                     // 上げるつもりのものから、止まり直していたら断る(前の見立てを、別の止まり方に付けないように)
-                    Some(f) if f.lead_can_fix() && ask != crate::ask::flow_id(&t.id, f.asked) => bail!(
+                    Some(f) if raises(t, f) && ask != crate::ask::flow_id(&t.id, f.asked) => bail!(
                         "{ask} は、もう聞いていない(今は {})。様子を見直してから、上げ直す",
                         crate::ask::flow_id(&t.id, f.asked)
                     ),
-                    Some(f) if f.lead_can_fix() => Ok(Some(FlowEvent::Raised { note })),
-                    _ => bail!("人に上げられるのは、リードに任されて止まっているワークフローだけ"),
+                    Some(f) if raises(t, f) => Ok(Some(FlowEvent::Raised { note })),
+                    _ => {
+                        bail!("人に上げられるのは、リードに渡されて止まっているワークフローと、人が文で答えたものだけ")
+                    }
                 })
             })
             .await
@@ -327,6 +331,7 @@ pub(super) fn flow_notice(
             );
             // 直せるのは誰か・人に出しているか・何を待っているかを、組み合わせごとに書く
             body.push_str(&match (quiet, f.lead_can_fix()) {
+                (Some(why), false) if why == crate::ask::LEAD || why == crate::ask::REPLY => String::new(),
                 (None, true) => "\n人にも出している。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
                 (None, false) => String::new(),
                 (Some(why), true) if why == crate::ask::LEAD => {
@@ -414,6 +419,66 @@ fn start_hint(
         None => "立てるのはタスクのリード(ほかのセッションが立てると、タスクに入らない)".into(),
     };
     format!("プロファイル {name} では {a}に当たる。{how}。")
+}
+
+/// 人に上げられるか:リードに渡されて止まっているか、人が文で答えて、返事を待っている
+fn raises(t: &crate::task::TaskRec, f: &crate::flow::Flow) -> bool {
+    f.lead_can_fix() || f.at_limit() || t.heard_on(&crate::ask::flow_id(&t.id, f.asked)).is_some()
+}
+
+/// 上限まで落ちた段を、窓口が人に聞かずにやり直してよいか(窓口からの頼みか)
+async fn fixed(core: &Arc<Core>, from: &Option<String>, t: &crate::task::TaskRec) -> Result<bool> {
+    Ok(caller(core, from).await?.role() == Some(crate::session::Role::Desk) && fixed_now(core, t).await?)
+}
+
+/// 上限まで落ちたあとに直したものがコミットしてあり、任せる範囲の表で、やり直しを任せてあるか
+pub(super) async fn fixed_now(core: &Arc<Core>, t: &crate::task::TaskRec) -> Result<bool> {
+    let Some(asked) = t.flow.as_ref().and_then(|f| f.failed_commit()).map(String::from) else { return Ok(false) };
+    if scope_of(core, crate::scope::Kind::Redo, &t.repo).await? == crate::scope::Level::Ask {
+        return Ok(false);
+    }
+    let dir = PathBuf::from(&t.worktree);
+    let head = tokio::task::spawn_blocking(move || clean_head(&dir)).await??;
+    Ok(head.is_ok_and(|h| h != asked))
+}
+
+/// 上限まで落ちた段が、直してコミットされたら、やり直すかを窓口に聞く(人の画面からは引っ込める)
+pub(super) async fn watch_fixed(core: Arc<Core>) {
+    let every = std::env::var("GARENNE_FIXED_POLL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5000);
+    let mut told = std::collections::BTreeMap::new();
+    loop {
+        tokio::time::sleep(Duration::from_millis(every)).await;
+        let tasks = with_tasks(&core, |t| {
+            let failed =
+                |t: &&crate::task::TaskRec| !t.closed && t.flow.as_ref().is_some_and(|f| f.failed_commit().is_some());
+            Ok(t.all().filter(failed).cloned().collect::<Vec<_>>())
+        });
+        let mut now = std::collections::BTreeMap::new();
+        for t in tasks.await.unwrap_or_default() {
+            let Some(id) = t.flow.as_ref().map(|f| crate::ask::flow_id(&t.id, f.asked)) else { continue };
+            let desk = holder_of(&core, crate::session::Role::Desk).await.ok();
+            let to = desk.filter(|_| t.open_holds().next().is_none());
+            let ready = to.is_some() && fixed_now(&core, &t).await.unwrap_or(false);
+            if let Some(to) = to.filter(|to| ready && told.get(&id).cloned().flatten().as_ref() != Some(to)) {
+                let body = format!(
+                    "タスク {}「{}」:決めた回数まで落ちて止まっていたが、直したものがコミットされた。人には出していない。差分を見て、やり直してよければ `garenne answer {id} retry`(人の言葉は要らない)。直っていない・頼まれたことが変わる、などがあれば、人に聞く。",
+                    t.id, t.title
+                );
+                // 届けられなければ、次の回にもう一度
+                if !tell(&core, &t, &to, crate::proto::Kind::Question, body).await {
+                    continue;
+                }
+                now.insert(id, Some(to));
+            } else {
+                let kept = told.get(&id).cloned().flatten().filter(|_| ready);
+                now.insert(id, kept);
+            }
+        }
+        if now != told {
+            core.touch();
+            told = now;
+        }
+    }
 }
 
 /// 番や質問を知らせた相手がいなくなっていたら、今の宛て先に知らせ直す

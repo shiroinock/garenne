@@ -46,12 +46,39 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
     let Ok(waits) = waits.await else { return };
     waited.retain(|k, _| waits.iter().any(|(_, w, _)| w == k));
     for (since, key, title) in waits {
-        if now < waited.get(&key).map_or(since + long, |t| t + 12 * long) {
+        // 上限まで落ちたものと、人が文で答えたものは、人より先に窓口を起こす(動いていれば、起こさない)
+        let handed = [crate::ask::LEAD, crate::ask::REPLY].contains(&key.2.as_str());
+        let t = with_tasks(core, {
+            let id = key.0.clone();
+            move |t| Ok(t.get(&id).cloned())
+        })
+        .await
+        .ok()
+        .flatten();
+        let idle = match t.as_ref().filter(|_| handed) {
+            Some(t) => super::tasks::left_idle(core, t, &key.1).await,
+            None => None,
+        };
+        // 人に出すところまで来ていれば、画面に流し直す
+        if idle.is_some_and(|w| w >= 2 * super::tasks::idle_ms()) {
+            core.touch();
+        }
+        if waited.get(&key).map_or(idle.is_none() && now < since + long, |t| now < t + 12 * long) {
             continue;
         }
         let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
         let (id, why) = (&key.0, &key.2);
-        let how = if why == crate::ask::LEAD {
+        let how = if let Some(h) = t.as_ref().and_then(|t| t.heard_on(&key.1)) {
+            format!(
+                "人は「{}」と文で答えている(許しではない)。リードがいれば聞き、いなければ代わりに受ける。返事は `garenne task word {}` で文を書き直してから `garenne task raise {} \"<返事>\"`。このまま動かなければ、人にもう一度出る。",
+                h.text, key.1, key.1
+            )
+        } else if idle.is_some() {
+            format!(
+                "決めた回数まで落ちて止まっている。直したものがコミットされれば、やり直せる。人に決めてほしいことがあれば `garenne task raise {} \"<見立て>\"` で上げる(先に `garenne task word`)。このまま動かなければ、人に出る。",
+                key.1
+            )
+        } else if why == crate::ask::LEAD {
             format!(
                 "リード(いなければ窓口)が決めるのを待っている。`garenne task show {id}` で様子を見て、リードがいれば聞き、いなければ代わりに決める。"
             )

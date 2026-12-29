@@ -1458,6 +1458,160 @@ fn merging_waits_for_the_human() {
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "merged");
 }
 
+/// 上限まで落ちた段は、直したものがコミットしてあれば、窓口が人に聞かずにやり直せる。確かめずに進める・やめるは、できない
+#[test]
+fn the_desk_retries_a_fixed_step_without_asking_the_human() {
+    let l = Launcher::with_env(&[FAST, &[("GARENNE_FIXED_POLL_MS", "200")]].concat());
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (id, lead, slot) = flow_task(&l, "test -f good.txt");
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    for n in ["1", "3"] {
+        wait_flow(&l, &id, |f| f["status"]["run"] == n.parse::<u64>().unwrap() && f["at"] == "impl");
+        ok(&l.cli(&["task", "flow", "done", n, "--task", &id]));
+    }
+    let f = wait_flow(&l, &id, |f| f["status"]["limit"] == true);
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    let refused = |who: &str, choice: &str| {
+        let no = l.cli_as(Some(who), &["answer", &ask, choice]);
+        assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("人が決める"), "{no:?}");
+    };
+    // まだ直していない
+    refused(&desk, "retry");
+    refused(&desk, "proceed");
+    std::fs::write(slot.join("good.txt"), "x").unwrap();
+    refused(&desk, "retry");
+    // 上げれば人に出し、直してコミットしたら引っ込めて、窓口に聞く
+    ok(&l.cli_as(Some(&lead), &["task", "word", &ask, "続けてよいですか?", "起動を速くしました。"]));
+    ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, "見立て"]));
+    let mut screen = Screen::subscribed(&l.core.dir);
+    screen.asks_until("人への質問", |a| a.len() == 1);
+    commit(&slot, "good.txt");
+    screen.asks_until("引っ込んだ質問", |a| a.is_empty());
+    let until = Instant::now() + Duration::from_secs(30);
+    while !ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains(&format!("garenne answer {ask} retry`")) {
+        assert!(Instant::now() < until, "窓口に聞かない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    refused(&lead, "retry");
+    refused(&desk, "stop");
+    ok(&l.cli_as(Some(&desk), &["answer", &ask, "retry"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+}
+
+/// 上限まで落ちて止まったところまで進める。質問の ID・タスク・リード・枠
+fn stop_at_limit(l: &Launcher) -> (String, String, String, PathBuf) {
+    let (id, lead, slot) = flow_task(l, "test -f good.txt");
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    for n in ["1", "3"] {
+        wait_flow(l, &id, |f| f["status"]["run"] == n.parse::<u64>().unwrap() && f["at"] == "impl");
+        ok(&l.cli(&["task", "flow", "done", n, "--task", &id]));
+    }
+    let f = wait_flow(l, &id, |f| f["status"]["limit"] == true && f["status"]["told"] == true);
+    (format!("{id}/flow-{}", f["asked"]), id, lead, slot)
+}
+
+fn shown(l: &Launcher) -> Vec<serde_json::Value> {
+    serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap()
+}
+
+/// 人が選ばずに文で答えても、何も許さず、段も進まない。リードと窓口に言葉が届き、質問は返事を待つあいだ引っ込む
+#[test]
+fn words_alone_allow_nothing_and_move_nothing() {
+    let l = Launcher::with_env(FAST);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (ask, id, lead, _) = stop_at_limit(&l);
+    // はじめは、人に出さない
+    assert!(shown(&l).is_empty(), "{:?}", shown(&l));
+    let raise = |note: &str| {
+        ok(&l.cli_as(
+            Some(&lead),
+            &["task", "word", &ask, "起動が速くなる直しを、続けてよいですか?", "起動を速くしました。"],
+        ));
+        ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, note]));
+    };
+    raise("手元では直せない");
+    let a = shown(&l);
+    let keys: Vec<_> = a[0]["choices"].as_array().unwrap().iter().map(|c| c["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, ["retry", "proceed", "stop", "other"]);
+
+    // リードや窓口は、人の言葉として添えなければ送れない。文の無いものも断る
+    for who in [&lead, &desk] {
+        assert!(!l.cli_as(Some(who), &["answer", &ask, "other", "進めてよい"]).status.success());
+    }
+    let mut screen = Screen::subscribed(&l.core.dir);
+    screen.asks_until("上げた質問", |a| a.len() == 1);
+    let before = task_json(&l, &id)["flow"].clone();
+    // 許しに読める文でも、文だけなら許しにしない
+    let words = "はい、そのまま進めてマージしてよいです";
+    let r = screen.ask(serde_json::json!({"op": "answer", "ask": ask, "choice": "other", "text": words}));
+    assert_eq!(r["ok"], true, "{r}");
+    screen.asks_until("引っ込んだ質問", |a| a.is_empty());
+    let t = task_json(&l, &id);
+    for k in ["status", "at", "asked", "runs", "consents", "failures"] {
+        assert_eq!(t["flow"][k], before[k], "{k}");
+    }
+    assert!(t["heard"]["text"] == words && t["answers"].as_array().unwrap().len() == 1, "{t}");
+    for who in [&lead, &desk] {
+        let got = ok(&l.cli_as(Some(who), &["inbox", "--peek"]));
+        assert!(got.contains(words) && got.contains("許しではない"), "{got}");
+    }
+
+    // 出し直すと、伝えた文と、そのあと何があったかが付く。人が選べば、ふつうに進む
+    raise("そこは直せないので、進めるか決めてほしい");
+    let a = shown(&l);
+    let body = a[0]["background"].as_str().unwrap();
+    assert!(a[0]["id"] == ask.as_str() && body.contains(&format!("「{words}」と伝えています")), "{body}");
+    assert!(body.contains("変更は入っていないが、返事がある") && body.contains("進めるか決めてほしい"), "{body}");
+    ok(&l.cli(&["answer", &ask, "proceed", "--human", "進めて"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+}
+
+/// リードに渡したまま、だれも動かなければ、先に窓口を起こし、それでも動かなければ人に出す
+#[test]
+fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
+    let l = Launcher::with_env(&[FAST, &[("GARENNE_IDLE_ASK_MS", "4000"), ("GARENNE_TASK_POLL_MS", "300")]].concat());
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let mut screen = Screen::subscribed(&l.core.dir);
+    let (ask, ..) = stop_at_limit(&l);
+    assert!(shown(&l).is_empty());
+    let want = format!("garenne task raise {ask}");
+    let until = Instant::now() + Duration::from_secs(30);
+    while !ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains(&want) {
+        assert!(Instant::now() < until, "窓口を起こさない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(shown(&l).is_empty(), "窓口より先に人に出した");
+    screen.asks_until("人への質問", |a| a.len() == 1);
+}
+
+/// 同じ仕事でまた止まったら、何回目で、前のものがどうなったかを言う
+#[test]
+fn a_second_stop_says_what_became_of_the_first() {
+    let l = Launcher::with_env(FAST);
+    let (ask, id, lead, slot) = stop_at_limit(&l);
+    let raise = |ask: &str| {
+        ok(&l.cli_as(Some(&lead), &["task", "word", ask, "続けてよいですか?", "起動を速くしました。"]));
+        ok(&l.cli_as(Some(&lead), &["task", "raise", ask, "決めてほしい"]));
+        shown(&l)[0]["background"].as_str().unwrap().to_string()
+    };
+    assert!(!raise(&ask).contains("回目です"));
+    commit(&slot, "good.txt");
+    ok(&l.cli(&["answer", &ask, "retry", "--human", "やり直して"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    std::fs::remove_file(slot.join("good.txt")).unwrap();
+    git_in(&slot, &["commit", "--quiet", "-am", "消した"]);
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    let mut last = 0;
+    for _ in 0..2 {
+        let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"].as_u64().is_some_and(|n| n > last));
+        last = f["status"]["run"].as_u64().unwrap();
+        ok(&l.cli(&["task", "flow", "done", &last.to_string(), "--task", &id]));
+    }
+    let f = wait_flow(&l, &id, |f| f["status"]["limit"] == true && f["status"]["told"] == true);
+    let body = raise(&format!("{id}/flow-{}", f["asked"]));
+    assert!(body.contains("この作業で止まったのは2回目です") && body.contains("直った"), "{body}");
+}
+
 /// 人に出す前に、リードが質問の文を書く。書いた文は題と本文の頭に、本体の事実はその下に出る。書かなければ、本体の文で出す
 #[test]
 fn the_lead_words_a_question_before_the_human_sees_it() {

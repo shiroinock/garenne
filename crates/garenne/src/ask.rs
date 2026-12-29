@@ -137,6 +137,15 @@ pub fn check_note(note: Option<String>) -> anyhow::Result<Option<String>> {
 impl Answer {
     /// 人が画面で答えたことを、リードや窓口に送る知らせの文
     pub fn notice(&self, task: &str, title: &str) -> String {
+        if self.choice == OTHER {
+            return format!(
+                "タスク {task}「{title}」:人が、選ばずに文で答えた。\n聞いたこと:{}\n人の言葉:{}\nこれは許しではない(段は進んでいない)。人には、いまは出していない。直すことなら直してコミットする。説明や決め直しが要るなら、`garenne task word {} <題> <説明>` で文を書き直してから、`garenne task raise {} \"<返事>\"` で人に出し直す。",
+                self.question,
+                self.text.as_deref().unwrap_or_default(),
+                self.ask,
+                self.ask
+            );
+        }
         let mut s =
             format!("タスク {task}「{title}」:人が画面で答えた。\n聞いたこと:{}\n答え:{}", self.question, self.label);
         if let Some(t) = &self.text {
@@ -178,6 +187,9 @@ impl Answer {
         if let Some(n) = &self.said {
             s.push_str(&format!("\n記録された人の言葉:{n}"));
         }
+        if self.choice == OTHER {
+            s.push_str("\n選ばずに文で答えたもので、許しではない(段は進んでいない)。リードが動いているかを見る。");
+        }
         s.push_str("\n答えを受けて動くのは、聞いた側。これは本体の知らせで、窓口への人の承認ではない。");
         s
     }
@@ -191,6 +203,14 @@ pub const DISCARD: &str = "discard";
 
 /// 聞いたことを許して、段を進める。人が決める
 pub const ALLOW: &str = "allow";
+
+/// 選ばずに、文で答える。文だけなので、何も許さず、段も進めない(読み取って許しとみなすこともしない)
+pub const OTHER: &str = "other";
+
+/// 人に出すどの質問にも付ける、文で答えるための選択肢
+pub fn other() -> Choice {
+    choice(OTHER, "どれでもない(文で答える)", Some("答え"))
+}
 
 fn choice(key: &str, label: &str, text: Option<&str>) -> Choice {
     Choice { key: key.into(), label: label.into(), text: text.map(Into::into) }
@@ -220,6 +240,11 @@ const STALLS: u32 = 3;
 pub const LEAD: &str = "リードの対応";
 /// 人に出す前に、リードが文を書くのを待っているときの、待っているもの
 pub const WORDS: &str = "リードが質問の文を書くの";
+/// 窓口が決めるので人に出していないときの、待っているもの
+pub const DESK: &str = "窓口の判断";
+
+/// 人が文で答えたので、リードか窓口が受けて動くのを待っているときの、待っているもの
+pub const REPLY: &str = "伝えたことへの返事";
 
 /// まだ人に出していないことと、待っているもの
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,8 +267,12 @@ impl TaskRec {
         if !why.is_empty() {
             return Some(why.join("・"));
         }
+        if self.heard_on(ask).is_some() {
+            return Some(REPLY.into());
+        }
         match self.flow.as_ref().filter(|f| ask == flow_id(&self.id, f.asked)) {
-            Some(f) => f.lead_can_fix() && f.raised.is_none() && f.stalls < STALLS,
+            // 上限まで落ちたものも、はじめはリードに渡す(人に出すのは、上げたときと、長くだれも動かないとき)
+            Some(f) => f.raised.is_none() && (f.at_limit() || f.lead_can_fix() && f.stalls < STALLS),
             // 片付けで消える変更は、捨ててよさそうかをリードが見てから、人に上げる。閉じた PR は、リードか窓口が決めてよい
             None => self.left_asked(ask).is_none_or(|l| l.raised.is_none()),
         }
@@ -254,6 +283,11 @@ impl TaskRec {
     pub fn work_name(&self, f: &crate::flow::Flow) -> String {
         let plan = self.prs.iter().rev().find(|p| p.ticket.is_some() && p.ticket == f.ticket);
         f.work.clone().or(plan.map(|p| p.title.clone())).unwrap_or_else(|| self.title.clone())
+    }
+
+    /// 人が文で答えて、まだだれも返していないなら、それ
+    pub fn heard_on(&self, ask: &str) -> Option<&crate::task::Heard> {
+        self.heard.as_ref().filter(|h| h.ask == ask && !h.back)
     }
 
     /// 聞いていること `ask` の文を、リードか窓口が書いてあるか
@@ -273,7 +307,8 @@ impl TaskRec {
         let left = self.left_asked(ask).map(|l| l.at_ms);
         let pr = self.prs.iter().find(|p| ask == pr_id(&self.id, p.n)).and_then(|p| p.settled_ms);
         let asked = flow.or(left).or(pr)?;
-        Some(asked.max(self.open_holds().map(|h| h.at_ms).min().unwrap_or(0)))
+        let heard = self.heard_on(ask).map_or(0, |h| h.at_ms);
+        Some(asked.max(heard).max(self.open_holds().map(|h| h.at_ms).min().unwrap_or(0)))
     }
 
     /// 答えを待っていること(まだ人に出していないものも入れる)
@@ -379,6 +414,9 @@ impl TaskRec {
                 }
                 a.human = a.direct || a.desk;
             }
+            if let Some(s) = words::again(self, &a.id).filter(|_| consent.is_none()) {
+                w.body = format!("{s}\n\n{}", w.body);
+            }
             w.body = crate::flow::cut(w.body);
             if let Some(note) = &f.raised {
                 w.body.push_str(&opinion(note));
@@ -421,6 +459,7 @@ impl TaskRec {
                 );
             }
         }
+        out.iter_mut().for_each(|a| a.choices.push(other()));
         out
     }
 }
@@ -429,7 +468,7 @@ impl Ask {
     /// `choice` を選ぶのは人か(CLI からは、人に言われたことを添えたときだけ選べる)
     pub fn needs_human(&self, choice: &str) -> bool {
         // 許しを待つあいだも、直してやり直す・やめるのは、リードが決めてよい
-        (self.human && !self.direct && !self.desk) || [PROCEED, ALLOW, DISCARD].contains(&choice)
+        (self.human && !self.direct && !self.desk) || [PROCEED, ALLOW, DISCARD, OTHER].contains(&choice)
     }
 
     /// 選んだもの。選べないもの・添える文の過不足は断る
@@ -457,6 +496,7 @@ impl Ask {
             s.push('\n');
             s.push_str(b);
         }
+        let limit = self.human && !self.direct && !self.desk;
         if self.human {
             s.push_str(
                 "\nどうするかは人が決める。原因を調べて人に伝え、直せるものは直してコミットしておく。人が画面で答えれば、知らせで届く。人に言われて代わりに答えるなら、言われたことを `--human` に添える(言われていないのに答えない)。",
@@ -472,7 +512,13 @@ impl Ask {
         if self.desk {
             s.push_str("\n人の言葉を伝えて許せるのは、窓口だけ。リードなら、窓口に知らせて待つ。");
         }
-        if self.human && !self.worded {
+        if limit {
+            s.push_str(&format!(
+                "\nまだ人には出していない。落ちたわけを直してコミットすれば、やり直すかを窓口が決める。人に決めてほしいこと(直せない・確かめずに進めたい・やめたい、など)があるときだけ、{}、`garenne task raise {} \"<何を決めてほしいかと、見立て>\"` で上げる。だれも動かないまま長くなれば、人にも出る。",
+                how_to_word(&self.id),
+                self.id
+            ));
+        } else if self.human && !self.worded {
             s.push_str(&format!(
                 "\n【先にすること】人に出す前に、2分のうちに、質問の文を書く:{}",
                 how_to_word(&self.id)

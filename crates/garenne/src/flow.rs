@@ -868,6 +868,19 @@ impl Flow {
         matches!(self.status, FlowStatus::Asking { limit: false, consent: None, .. })
     }
 
+    /// 上限まで落ちて(か、戻り先が無くて)止まっているか。人の許しを待つものは違う
+    pub fn at_limit(&self) -> bool {
+        matches!(self.status, FlowStatus::Asking { limit: true, consent: None, .. })
+    }
+
+    /// 上限まで落ちて聞いているなら、聞いた commit
+    pub fn failed_commit(&self) -> Option<&str> {
+        match &self.status {
+            FlowStatus::Asking { limit: true, consent: None, head, .. } => head.as_deref(),
+            _ => None,
+        }
+    }
+
     /// 今の commit についてだけ聞いているなら、その commit
     pub fn asked_commit(&self) -> Option<&str> {
         match &self.status {
