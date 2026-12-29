@@ -51,7 +51,12 @@ fn only_the_human_can_widen_what_is_left_to_agents() {
     refused(l.cli_as(Some(&desk), &["ticket", "start", &b, "--why", "x"]), "任せる範囲");
     l.crash_and_restart();
     refused(l.cli_as(Some(&desk), &["ticket", "start", &b, "--why", "x"]), "任せる範囲");
-    ok(&l.cli_as(Some(&desk), &["ticket", "start", &b, "--why", "x", "--human", "始めて"]));
+    // 始めてよいという言葉は、余裕が無くても始めてよいという言葉ではない
+    fake_mac(&dir, 100.0);
+    let start = ["ticket", "start", &b, "--why", "x", "--human", "始めて"];
+    refused(l.cli_as(Some(&desk), &start), "許しとしてだけ扱う");
+    fake_mac(&dir, 1.0);
+    ok(&l.cli_as(Some(&desk), &start));
 
     // どのリポジトリか分からなければ(試験の origin は手元のもの)、リポジトリだけの「必ず聞く」も当てはまるとみなす
     std::fs::write(&conf, "[repo.\"me/proj\"]\nstart_todo = \"ask\"\n").unwrap();

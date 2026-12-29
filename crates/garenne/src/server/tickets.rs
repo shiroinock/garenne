@@ -348,7 +348,7 @@ async fn change(
         }
         TicketAct::Give { id, task, why, said } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
-            let old = givable(core, &who, &id, said.as_deref()).await?;
+            let (old, asked) = givable(core, &who, &id, said.as_deref()).await?;
             if old.assignee().is_some_and(|a| a.task == task) {
                 bail!("チケット {id} は、もうタスク {task} が抱えている");
             }
@@ -362,7 +362,7 @@ async fn change(
             let Some(lead) = contact_lead(core, &t).await else {
                 bail!("タスク {task} のリードが動いていないので、続けて頼めない");
             };
-            if let Some(a) = old.spare.filter(|_| said.is_none()) {
+            if let Some(a) = old.spare.filter(|_| said.is_none() || asked) {
                 let of = |r: &crate::session::SessionRec| r.agent;
                 let lead_agent = core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&lead).map(of);
                 if lead_agent != Some(a) {
@@ -401,8 +401,21 @@ async fn change(
         }
         TicketAct::Start { id, why, said, base, name, agent, model, effort, env, cols, rows } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
-            let old = givable(core, &who, &id, said.as_deref()).await?;
-            let look = check_room(core, agent, Some(&id), said.is_some(), old.state == State::Assigned).await?;
+            let (old, asked) = givable(core, &who, &id, said.as_deref()).await?;
+            // 添えた言葉がほかの許しなら、余裕が無くても始めてよいとはみなさない
+            let spent = match old.state {
+                State::Assigned => Some(format!(
+                    "人がそれでも始めてよいと言ったら、先に `garenne ticket pick {id}` で担当を外し、その言葉を --human に添えて、\
+                     もう一度頼む"
+                )),
+                _ if asked => Some(format!(
+                    "添えた言葉は、未着手を始めてよいという許しとしてだけ扱う(任せる範囲の表)。空くのを待つか、余裕が無いことを\
+                     人に伝え、人がそれでも始めるなら、セッションの外のターミナルで `garenne ticket start {id} --why <理由> --human \
+                     <一言>` を流してもらう"
+                )),
+                _ => None,
+            };
+            let look = check_room(core, agent, Some(&id), said.is_some(), spent).await?;
             let op = Op::TaskNew {
                 title: old.title.clone(),
                 body: Some(brief(&old, &why)),
@@ -491,8 +504,8 @@ async fn merged_pr(core: &Arc<Core>, id: &str, pr: String) -> Result<String> {
     .await?
 }
 
-/// 渡してよいチケットか
-async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<&str>) -> Result<Ticket> {
+/// 渡してよいチケットか。添えた言葉を、未着手を始めてよいという許しとして使ったかも返す
+async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<&str>) -> Result<(Ticket, bool)> {
     access::give_ticket(who)?;
     let i = id.to_string();
     let (t, waiting) = with_tickets(core, move |ts| {
@@ -500,9 +513,11 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
         Ok((t.clone(), ts.waiting(t)))
     })
     .await?;
+    let mut asked = false;
     match t.state {
         State::Todo if scope_of(core, Kind::StartTodo, &t.repo).await? == Level::Ask => {
-            access::ticket_by_human(who, said, "未着手のものを始める(任せる範囲の表で、必ず人に聞くことにしてある)")?
+            access::ticket_by_human(who, said, "未着手のものを始める(任せる範囲の表で、必ず人に聞くことにしてある)")?;
+            asked = !who.human();
         }
         State::Todo => {}
         State::Assigned => access::ticket_by_human(who, said, "担当を変える")?,
@@ -512,7 +527,7 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
     if !waiting.is_empty() {
         bail!("チケット {id} の前に済ませるものが残っている: {}", waiting.join("・"));
     }
-    Ok(t)
+    Ok((t, asked))
 }
 
 /// リードに渡す文

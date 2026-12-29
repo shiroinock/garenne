@@ -14,7 +14,7 @@ pub(super) async fn task_new_asked(core: &Arc<Core>, op: Op, from: Option<String
     let look = if human {
         look_room(core, agent).await.ok()
     } else {
-        check_room(core, agent, None, said.is_some(), false).await?
+        check_room(core, agent, None, said.is_some(), None).await?
     };
     let res = task_new(core, op, from).await?;
     if let (Some(look), Some(t)) = (look, res.tasks.as_ref().and_then(|v| v.first())) {
