@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import GhosttyKit
 import SwiftUI
 
 extension SelfTest {
@@ -60,17 +61,70 @@ extension SelfTest {
         toggle()
         await rest(1)
         check("open", st.isOpen && st.picked == asks[0].id && responder() == "KeyView")
-        check("borrow", home != nil && front()?.terminal === home && home?.superview !== box)
+        // Mac が混んでいると載るまで間があるので、載るまで待ち、かかった時間を書く
+        var waited = 1.0
+        while front()?.terminal !== home, waited < 4 {
+            await rest(0.1)
+            waited += 0.1
+        }
+        check("borrow \(String(format: "%.1f", waited))s", home != nil && front()?.terminal === home && home?.superview !== box)
         shot("1-open")
-        // 数字は選ぶだけ。↑↓ で移る
+        // いる列は、いつも1つだけ。開いたときは質問にいて、1つ目の選択肢に枠がある(選んだことにはならない)
+        func at(_ c: AnswerState.Column, _ s: AnswerState.Spot) -> Bool { st.column == c && st.spot == s }
+        check("spot", at(.question, .choice(0)) && model.drafts[asks[0].id]?.choice == nil)
+        // 選択肢が画面の外にあるあいだは、選ばずに、まず見せる
+        size(1440, 440)
+        await rest(0.8)
+        key(" ", 49)
+        await rest(0.5)
+        check("unseen", model.drafts[asks[0].id]?.choice == nil && at(.question, .choice(0)))
+        shot("k0-short")
+        key(" ", 49)
+        await rest(0.4)
+        check("seen", model.drafts[asks[0].id]?.choice == asks[0].choices[0].key)
+        model.drafts[asks[0].id] = nil
+        size(1440, 900)
+        await rest(0.8)
+        key("", 125)
+        await rest(0.3)
+        check("arrow", at(.question, .choice(1)) && model.drafts[asks[0].id]?.choice == nil && st.picked == asks[0].id)
+        shot("k1-arrow")
+        key(" ", 49)
+        await rest(0.3)
+        check("space", model.drafts[asks[0].id]?.choice == asks[0].choices[1].key && at(.question, .choice(1)))
+        shot("k2-space")
+        // tab で、選択肢 → ひとこと → 答える。shift+tab で逆に
+        key("\t", 48)
+        await rest(0.4)
+        check("tab-note", at(.question, .note) && st.writing)
+        shot("k3-note")
+        key("\t", 48)
+        await rest(0.4)
+        check("tab-send", at(.question, .send) && responder() == "KeyView")
+        shot("k4-send")
+        key("\u{19}", 48, .shift)
+        await rest(0.4)
+        check("back-note", at(.question, .note) && st.writing)
+        key("\u{19}", 48, .shift)
+        await rest(0.4)
+        check("back-choice", at(.question, .choice(1)))
+        // ← で一覧へ。一覧では、↑↓ で質問を移る
+        key("", 123)
+        await rest(0.3)
+        check("list", st.column == .list && st.picked == asks[0].id)
+        key("", 125)
+        await rest(0.8)
+        check("down", st.picked == asks[1].id && st.column == .list)
+        shot("k5-list")
+        key("", 126)
+        await rest(0.8)
+        key("", 124)
+        await rest(0.3)
+        check("enter", st.picked == asks[0].id && at(.question, .choice(1)))
+        // 数字は、そのまま選ぶ
         key("2", 19)
         await rest(0.2)
         check("choose", model.drafts[asks[0].id]?.choice == asks[0].choices[1].key && model.asks.count >= 3)
-        key("", 125)
-        await rest(0.8)
-        check("down", st.picked == asks[1].id)
-        key("", 126)
-        await rest(0.8)
         // ターミナルに打つ・戻る。打っているあいだの esc と数字は、ターミナルのもの
         key("]", 30, .command)
         await rest(0.5)
@@ -80,15 +134,138 @@ extension SelfTest {
         check("keys-go-to-terminal", st.isOpen && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
         key("[", 33, .command)
         await rest(0.4)
-        check("back", !st.typing && responder() == "KeyView")
+        check("back", at(.question, .choice(1)) && responder() == "KeyView")
+        // 書く欄や一覧から、質問の文を押したら、質問の選択肢にいることになる
+        if let w = window() {
+            func mouse(_ t: NSEvent.EventType) -> NSEvent? {
+                NSEvent.mouseEvent(with: t, location: NSPoint(x: 420, y: w.frame.height - 162), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            }
+            for (name, from) in [("list", { st.toList() }), ("note", { st.go(.note) })] as [(String, () -> Void)] {
+                from()
+                await rest(0.4)
+                // 文は、押すと離すまで中で待つので、離すほうを先に列に入れておく
+                let up = mouse(.leftMouseUp), down = mouse(.leftMouseDown)
+                up.map { NSApp.postEvent($0, atStart: false) }
+                down.map(w.sendEvent)
+                await rest(0.4)
+                let t = w.firstResponder as? NSText
+                check("text-from-\(name) text=\(t != nil) editable=\(t?.isEditable ?? false)", t?.isEditable == false && at(.question, .choice(1)))
+                // 数字で選んでも、選んでいる文は残る
+                key("2", 19)
+                await rest(0.3)
+                check("kept-text", w.firstResponder === t && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
+            }
+            // 書く欄にいたあと、上に戻って文を押しても、読んでいるところは動かない
+            size(1440, 440)
+            await rest(0.6)
+            st.go(.note)
+            await rest(0.5)
+            func scroll(_ v: NSView) -> NSScrollView? {
+                if let s = v as? NSScrollView, s.convert(s.bounds, to: nil).contains(NSPoint(x: 420, y: w.frame.height - 162)) { return s }
+                return v.subviews.lazy.compactMap(scroll).first
+            }
+            if let s = w.contentView.flatMap(scroll) {
+                let down = s.contentView.bounds.origin.y
+                s.contentView.scroll(to: .zero)
+                s.reflectScrolledClipView(s.contentView)
+                await rest(0.4)
+                let up = mouse(.leftMouseUp)
+                up.map { NSApp.postEvent($0, atStart: false) }
+                mouse(.leftMouseDown).map(w.sendEvent)
+                await rest(0.6)
+                let now = s.contentView.bounds.origin.y
+                check("kept-place was=\(Int(down)) now=\(Int(now))", down > 20 && abs(now) < 2 && (w.firstResponder as? NSText)?.isEditable == false && at(.question, .choice(1)))
+            } else { check("no-scroll", false) }
+            size(1440, 900)
+            await rest(0.6)
+            // 書いている欄が、キーを受けなくなったら(つなぎが切れて欄が消えるなど)、枠は選択肢に戻る
+            st.go(.note)
+            await rest(0.4)
+            w.makeFirstResponder(nil)
+            await rest(0.4)
+            check("field-gone", at(.question, .choice(1)) && responder() == "KeyView")
+            st.toQuestion(keepTalking: true)
+            await rest(0.3)
+        }
+        // もう一度 cmd+[ で、一覧まで戻る。cmd+return は、一覧からでも効く
+        key("[", 33, .command)
+        await rest(0.3)
+        check("back-list", st.column == .list)
+        // ターミナルに移ってすぐ戻ったら、あとからターミナルにキーを取られない
+        key("]", 30, .command)
+        key("[", 33, .command)
+        key("[", 33, .command)
+        await rest(0.8)
+        check("no-late-terminal", st.column == .list && responder() == "KeyView")
+        // 承認を待っているものの上で space を押し続けても、ターミナルに移ったあとの続きは、ターミナルに届かない
+        if let i = model.sessions.firstIndex(where: { $0.id == st.partner?.id }), let w = window() {
+            let before = model.sessions[i].activity, id = model.sessions[i].id
+            func find(_ v: NSView) -> AnswerKeys.KeyView? { v as? AnswerKeys.KeyView ?? v.subviews.lazy.compactMap(find).first }
+            let keys = w.contentView.flatMap(find)
+            func post(_ type: NSEvent.EventType, _ c: String, _ code: UInt16, again: Bool = false) {
+                NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                 characters: c, charactersIgnoringModifiers: c, isARepeat: again, keyCode: code)
+                    // 裏の窓には、アプリの列を通したキーが届かない。見張りに聞いてから、窓に直に送る
+                    .map { if keys?.takes($0) != true { w.sendEvent($0) } }
+            }
+            func text() -> String {
+                guard let v = window()?.firstResponder as? TerminalNSView, let s = v.surface else { return "" }
+                _ = ghostty_surface_binding_action(s, "select_all", 10)
+                return v.selectedText ?? ""
+            }
+            model.sessions[i].activity = AgentStatus(state: "blocked")
+            st.pick(id)
+            await rest(0.3)
+            post(.keyDown, " ", 49)
+            for _ in 0..<5 { await rest(0.1); post(.keyDown, "w", 49, again: true) }
+            await rest(0.3)
+            let went = st.typing, held = text()
+            post(.keyUp, " ", 49)
+            post(.keyDown, "v", 9); post(.keyUp, "v", 9)
+            await rest(0.4)
+            let after = text()
+            check("held keys=\(keys != nil) went=\(went) kept=\(!held.contains("w")) typed=\(after.contains("v"))", went && !held.contains("w") && after.contains("v"))
+            // 選択肢の無いものを見ているときの ↑↓ は、前後のものへ
+            st.pick(id)
+            await rest(0.3)
+            key("", 126)
+            await rest(0.4)
+            check("up-from-waiting", st.picked != id && st.picked != nil)
+            model.sessions[i].activity = before
+            st.pick(asks[0].id)
+            await rest(0.4)
+            st.toList()
+            await rest(0.3)
+        } else { check("no-partner", false) }
+        // 一覧より左は無い。狭くして一覧が隠れたら、質問に移る
+        key("[", 33, .command)
+        await rest(0.3)
+        check("back-end", st.column == .list)
+        size(700, 700)
+        await rest(0.6)
+        check("hidden-list", st.column == .question && !st.listShown && !st.talking)
+        // 一覧が無いあいだは、← と → で前後の質問へ
+        key("", 124)
+        await rest(0.5)
+        check("next-narrow", st.picked == asks[1].id && st.column == .question)
+        key("", 123)
+        await rest(0.5)
+        check("prev-narrow", st.picked == asks[0].id)
+        size(1440, 900)
+        await rest(0.6)
+        key("", 123)
+        await rest(0.3)
         // 答えると次へ進む。取り消せる間は送らない
         key("\r", 36, .command)
         await rest(0.8)
-        check("answered", st.pending?.ask.id == asks[0].id && st.picked == asks[1].id && model.asks.contains { $0.id == asks[0].id } && model.drafts[asks[0].id]?.sending == false)
+        check("answered", st.pending?.ask.id == asks[0].id && st.picked == asks[1].id && at(.question, .choice(0)) && model.asks.contains { $0.id == asks[0].id } && model.drafts[asks[0].id]?.sending == false)
         shot("2-undo")
+        // 待つあいだに書きかけが片付けられていても、選んだものと枠が戻る
+        model.drafts[asks[0].id] = nil
         key("z", 6, .command)
         await rest(0.4)
-        check("undone", st.pending == nil && st.picked == asks[0].id && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
+        check("undone", at(.question, .choice(1)) && st.pending == nil && st.picked == asks[0].id && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
         key("\r", 36, .command)
         await rest(AnswerState.grace + 2)
         check("sent", st.pending == nil && !model.asks.contains { $0.id == asks[0].id })
@@ -108,9 +285,23 @@ extension SelfTest {
             check("write", field != nil && model.drafts[a.id]?.note == "引用する文" && model.drafts[a.id]?.choice == AskDraft.other)
             field?.selectAll(nil)
             press(8, [.maskCommand, .maskShift])
-            await rest(1)
+            await rest(1.6)
             check("quote error=\(model.error ?? "-")", model.error == nil && st.typing && !ws.openSessions.contains(st.partner?.id ?? "-"))
             shot("4-quote")
+            // このモードだけのターミナルのつなぎが、一覧にいるあいだに終わっても、いる列は変わらず、つなぎ直す
+            st.toList()
+            await rest(0.4)
+            if let was = front()?.terminal, let p = st.partner.flatMap(st.pane(of:)) {
+                let mine = st.ended(p.id)
+                var back = 0.0
+                while back < 6, front()?.terminal == nil || front()?.terminal === was {
+                    await rest(0.1)
+                    back += 0.1
+                }
+                check("reattached \(String(format: "%.1f", back))s", mine && back < 6 && st.column == .list)
+            } else { check("no-own-terminal", false) }
+            // 新しいターミナルに文が入れられるようになるまで
+            await rest(1.5)
         }
         // 並んだ画像を押して選び、⌘⇧C で場所を入れる(1枚ずつの貼り付けになる)。文は、選び直さなければ入れない
         let pick = PicturePick.shared
@@ -159,8 +350,13 @@ extension SelfTest {
         shot("6-narrow")
         if st.picked == nil, let id = st.later.first?.id { st.pick(id) }
         key("]", 30, .command)
-        await rest(1)
-        check("narrow-talk", st.talking && st.typing && front() != nil)
+        // このモードだけのターミナルを新しく立てる。混んでいると間があるので、立つまで待ち、かかった時間を書く
+        var stood = 0.0
+        while !st.typing, stood < 6 {
+            await rest(0.1)
+            stood += 0.1
+        }
+        check("narrow-talk \(String(format: "%.1f", stood))s", st.talking && st.typing && front() != nil)
         shot("7-narrow-talk")
         key("w", 13, .command)
         await rest(0.6)

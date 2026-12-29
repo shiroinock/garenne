@@ -94,6 +94,17 @@ final class Mac {
         }
     }
 
+    /// 答えを `to`(答えたときの登録先)に送る
+    func answer(_ a: AnswerReq, to: Registration) async throws(Trouble) {
+        try await door(to.at).answer(a, token: to.token)
+    }
+
+    /// 背景に書かれた画像
+    func image(_ key: String) async throws(Trouble) -> Data {
+        guard let r = registration else { throw .unregistered }
+        return try await door(r.at).image(key, token: r.token)
+    }
+
     /// 開いているあいだ、読み続ける
     func watch() async {
         while !Task.isCancelled, registration != nil {
@@ -118,6 +129,7 @@ extension Trouble {
         case .unreachable: "Mac に届かない"
         case .closed: "Mac の garenne が待っていない"
         case .unregistered: "登録が無い"
+        case .gone: "もう聞いていない"
         case .refused: "Mac に断られた"
         case .mismatch: "Mac の garenne と版が合わない"
         }
@@ -130,6 +142,7 @@ extension Trouble {
         case .unreachable: "Mac が起きているか、Mac の Tailscale がつながっているかを確かめる。"
         case .closed: "Mac で garenne が動いていて、「スマホのアプリからつなげるようにする」が入っているかを確かめる。"
         case .unregistered: "Mac の画面で番号を出して、登録する。"
+        case .gone: "ほかで答えたか、取り下げられた。"
         case .refused(let why): why
         case .mismatch: "Mac とこのアプリの、古いほうを新しくする。"
         }

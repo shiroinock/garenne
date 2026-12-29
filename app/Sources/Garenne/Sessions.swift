@@ -103,6 +103,8 @@ final class SessionsModel: ObservableObject {
     @Published var usage: [AgentUsage] = []
     /// 書きかけの答え(質問の ID ごと)
     @Published var drafts: [String: AskDraft] = [:]
+    /// この画面で答えたもの(新しいものから。答えた所に、跡を残すため)
+    @Published private(set) var answered: [AnsweredAsk] = []
     @Published var error: String?
     /// ペインに開いているセッション
     var watched: Set<String> = [] {
@@ -167,20 +169,21 @@ final class SessionsModel: ObservableObject {
 
     private func received(_ snap: Snapshot) {
         all = snap.sessions
-        asks = snap.asks
+        // 変わったものだけを入れる(入れるたびに、見張っている画面が描き直されるので)
+        if asks != snap.asks { asks = snap.asks }
         let back = !linked
         linked = true
         // つながらない、という断りを消す(下で、送れなかった答えのわけを出すことがある)
         if back { error = nil }
-        tasks = snap.tasks
-        queue = snap.queue
+        if tasks != snap.tasks { tasks = snap.tasks }
+        if queue != snap.queue { queue = snap.queue }
         if let u = snap.usage, u != usage { usage = u }
         settleDrafts()
         if back, error == nil { remindUnsent() }
         show()
         Notifier.shared.sync(self)
         loadNotices()
-        InboxState.shared.sync(all) { [screen] in try await screen.ask($0) }
+        DeskWatch.shared.sync(all, tasks) { [screen] in try await screen.ask($0) }
         BoardState.shared.sync(snap.board) { [screen] in try await screen.ask($0, timeout: $1) }
         PhoneState.shared.ask = { [screen] in try await screen.ask($0, timeout: $1) }
         TaskPageState.shared.sync { [screen] in try await screen.ask($0, timeout: $1) }
@@ -189,10 +192,11 @@ final class SessionsModel: ObservableObject {
     private func show() {
         // 止めて持ち手からも外れたものと、終わったシェルのペインのエージェント(シェルは残るので、持ち手からは
         // 外れない)は出さない(済んでいない知らせが残るものは出す)
-        sessions = all.filter {
+        let shown = all.filter {
             let done = $0.isStopped && ($0.state == "gone" || $0.isPane)
             return (!done || $0.unread > 0) && !hidden.contains($0.id)
         }
+        if sessions != shown { sessions = shown }
         syncAttached()
     }
 
@@ -207,6 +211,7 @@ final class SessionsModel: ObservableObject {
             // 答えようが無いので、聞いていることも出さない(書きかけは、つながり直すまで残す)
             asks = []
             queue = nil
+            DeskWatch.shared.unlink()
             if fallback == nil {
                 let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
                     Task { @MainActor in await self?.askHolders() }
@@ -222,7 +227,7 @@ final class SessionsModel: ObservableObject {
             fallback = nil
             // 最初の一覧は、つながったと決まる前に届くことがあるので、ここでも読む
             loadNotices()
-            if !all.isEmpty { InboxState.shared.sync(all) { [screen] in try await screen.ask($0) } }
+            if !all.isEmpty { DeskWatch.shared.sync(all, tasks) { [screen] in try await screen.ask($0) } }
         }
     }
 
@@ -280,7 +285,7 @@ final class SessionsModel: ObservableObject {
         guard screen.linked else { return }
         for s in all where watched.contains(s.id) {
             guard s.unread > 0, let st = s.status else {
-                notices[s.id] = nil
+                if notices[s.id] != nil { notices[s.id] = nil }
                 peeked[s.id] = nil
                 continue
             }
@@ -303,7 +308,7 @@ final class SessionsModel: ObservableObject {
                 }
             }
         }
-        notices = notices.filter { watched.contains($0.key) }
+        if notices.contains(where: { !watched.contains($0.key) }) { notices = notices.filter { watched.contains($0.key) } }
     }
 
     /// 窓口のセッション
@@ -402,6 +407,10 @@ final class SessionsModel: ObservableObject {
                 Notifier.shared.again(ask: ask.id)
             } else {
                 drafts[ask.id]?.sent = true
+                let said = [op.text, op.note].compactMap { $0 }.joined(separator: " · ")
+                let one = AnsweredAsk(question: ask.question, choice: c.key == AskDraft.other ? nil : c.label, said: said.isEmpty ? nil : said,
+                                      atMs: UInt64(Date().timeIntervalSince1970 * 1000))
+                answered = Array(([one] + answered).prefix(AnsweredAsk.kept))
             }
             if screen.linked { settleDrafts() }
         }

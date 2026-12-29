@@ -3,12 +3,14 @@ import SwiftUI
 /// 人の番の質問の一覧
 struct AsksView: View {
     let mac: Mac
+    let round: Round
+    /// 開いている画面。`navigationDestination(isPresented:)` だと、質問の画面を作り直し続けて CPU を使い切る
+    @State private var path: [Page] = []
     @State private var parting = false
-    @State private var showsTrouble = false
     @State private var failed: String?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             content
                 .navigationTitle("質問")
                 .toolbar {
@@ -18,7 +20,23 @@ struct AsksView: View {
                         }
                     }
                 }
-                .safeAreaBar(edge: .bottom) { status }
+                .safeAreaInset(edge: .bottom, spacing: 0) { Foot(mac: mac, round: round) }
+                .navigationDestination(for: Page.self) { _ in RunView(mac: mac, round: round) }
+                // 取り消すと、答えた質問に戻る
+                .onChange(of: round.current?.id) { if round.current != nil, path.isEmpty { path = [.run] } }
+                .onChange(of: path) { if path.isEmpty { round.leave() } }
+                #if DEBUG
+                // 試しの撮影で、いちばん上の質問を開く
+                .task(id: mac.state != nil) {
+                    let show = ProcessInfo.processInfo.environment["GARENNE_TRIAL_SHOW"]
+                    guard let show, !show.isEmpty, mac.state != nil, path.isEmpty else { return }
+                    round.start()
+                    if show == "answer", let ask = round.current, let c = ask.choices.first {
+                        try? await Task.sleep(for: .seconds(1))
+                        round.answer(c, to: ask)
+                    }
+                }
+                #endif
         }
         .confirmationDialog("この iPhone の登録を外す?", isPresented: $parting, titleVisibility: .visible) {
             Button("登録を外す", role: .destructive) {
@@ -33,19 +51,31 @@ struct AsksView: View {
         }
     }
 
+    private enum Page { case run }
+
     @ViewBuilder private var content: some View {
         if mac.state != nil {
-            List(mac.asks, id: \.id) { ask in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(ask.question).font(.headline)
-                    if !ask.source.isEmpty {
-                        Text(ask.source).font(.subheadline).foregroundStyle(.secondary)
+            List {
+                if !round.todo.isEmpty {
+                    Section {
+                        Button {
+                            round.start()
+                        } label: {
+                            Text(round.todo.count > 1 ? "\(round.todo.count)件をまとめて答える" : "答える").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
                     }
+                    Section { ForEach(round.todo, id: \.id, content: row) }
                 }
-                .accessibilityElement(children: .combine)
+                if !round.postponed.isEmpty {
+                    Section("あとで") { ForEach(round.postponed, id: \.id, content: row) }
+                }
             }
             .overlay {
-                if mac.asks.isEmpty {
+                if round.todo.isEmpty, round.postponed.isEmpty {
                     ContentUnavailableView("答えを待っているものは無い", systemImage: "checkmark.circle")
                 }
             }
@@ -61,30 +91,18 @@ struct AsksView: View {
         }
     }
 
-    /// いつの一覧か。つながらなくなっても一覧の位置が動かないように、いつも同じ高さで出しておく
-    @ViewBuilder private var status: some View {
-        if let at = mac.readAt {
-            Button {
-                showsTrouble = true
-            } label: {
-                Group {
-                    if let t = mac.trouble {
-                        Label("\(t.title)(\(at.formatted(date: .omitted, time: .shortened)) の一覧)", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                    } else {
-                        Label("つながっている", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                    }
-                }
-                .font(.footnote)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 44)
+    private func row(_ ask: AskShown) -> some View {
+        Button {
+            round.start(ask)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(ask.question).font(.headline).foregroundStyle(.primary)
+                if !ask.source.isEmpty { Text(ask.source).font(.subheadline).foregroundStyle(.secondary) }
+                if let why = round.failures[ask.id] { Text(why).font(.footnote).foregroundStyle(.orange) }
             }
-            .buttonStyle(.plain)
-            .allowsHitTesting(mac.trouble != nil)
-            .alert(mac.trouble?.title ?? "つながった", isPresented: $showsTrouble) {
-            } message: {
-                Text(mac.trouble?.hint ?? "")
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
         }
+        .buttonStyle(.plain)
     }
 }

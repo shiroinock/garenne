@@ -5,3 +5,20 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 license = "MIT"
+
+# 手元で組み立てるとき:落ちたところの行番号だけを残し、部品のデバッグ情報は作らない(組み立ての時間と、target の大きさを減らす)
+[profile.dev]
+debug = "line-tables-only"
+# macOS の既定(unpacked)は、組み立てるたびに名前の変わる途中のファイル(deps の .o)を残し、cargo は消さない(1つの枠で 18 GB に
+# なっていた)。panic の場所は、これでも出る。バックトレースの行番号が要るときは、CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked を
+# 付けて組み立てる
+split-debuginfo = "off"
+
+[profile.dev.package."*"]
+debug = false
+
+# Nix の検査で、試験だけに使う(配る物は release)。くり返し組み立てないので、差分の組み立ての用意もしない
+[profile.ci]
+inherits = "dev"
+debug = false
+incremental = false
