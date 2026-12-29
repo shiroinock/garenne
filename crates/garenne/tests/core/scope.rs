@@ -55,6 +55,8 @@ fn only_the_human_can_widen_what_is_left_to_agents() {
     fake_mac(&dir, 100.0);
     let start = ["ticket", "start", &b, "--why", "x", "--human", "始めて"];
     refused(l.cli_as(Some(&desk), &start), "許しとしてだけ扱う");
+    // 待っているリードが、自分で始めることもできない
+    refused(l.cli_as(Some(&lead), &["ticket", "take", &b, "--why", "x"]), "窓口に上げる");
     // 担当のいるものも、窓口には通らない道を案内しない
     let again = ["ticket", "start", &a, "--why", "x", "--human", "始めて"];
     let no = l.cli_as(Some(&desk), &again);

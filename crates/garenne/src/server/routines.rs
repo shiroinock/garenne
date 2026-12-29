@@ -156,7 +156,7 @@ async fn pick_spare(core: &Arc<Core>, name: &str, s: &Spare) -> (std::result::Re
     // 先に書いたものから、枠が余りそうで、始める余裕もあるもの
     let mut shut = None;
     for l in looks.iter().filter(|l| l.why.is_none()) {
-        match look_to_start(core, l.agent).await {
+        match look_to_start(core, l.agent, None).await {
             Ok(room) if room.open() => return (Ok(Some(l.clone())), looks.clone()),
             Ok(room) => shut = shut.or(Some(room)),
             Err(e) => return (Err(format!("始めてよいかが分からない: {e:#}")), looks),

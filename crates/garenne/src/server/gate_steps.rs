@@ -75,6 +75,21 @@ enum Opened {
     Stopped,
 }
 
+/// PR `p` を進められないわけ:下の PR が残っている。記録は何分か古いことがあるので、開いているとあるものは GitHub に聞き直す
+fn stacked(t: &TaskRec, p: Option<&crate::task::PlannedPr>) -> Result<Option<String>> {
+    let Some(p) = p.filter(|p| t.stack_blocker(p).is_some()) else { return Ok(None) };
+    let mut now = t.clone();
+    for low in t.lowers(p).into_iter().filter(|q| q.state == PrState::Open) {
+        let Some(url) = &low.url else { continue };
+        let state = crate::worktree::gh_pr(Path::new(&t.worktree), url)?.state;
+        now.prs.iter_mut().filter(|q| q.n == low.n).for_each(|q| q.state = state);
+        if state != PrState::Merged {
+            break;
+        }
+    }
+    Ok(now.stack_blocker(p))
+}
+
 /// push して、PR が無ければ作る。どこで落ちても、流し直せば続きからになる
 fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> {
     let dir = Path::new(&t.worktree);
@@ -88,6 +103,15 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     }
     if let Some(p) = have.as_ref().filter(|p| p.base_ref_name != base) {
         bail!("PR {} の向き先が、既定ブランチ {base} でない", p.url);
+    }
+    // 既定ブランチ向きに出すので、下の PR が残っていると、その変更まで一緒にマージされる
+    let mine = match &have {
+        // まだ結び付けていないものは、このあと次の予定に結び付く
+        Some(h) => t.prs.iter().find(|p| p.url.as_ref() == Some(&h.url)).or_else(|| t.next_pr()),
+        None => t.next_pr(),
+    };
+    if let Some(why) = stacked(t, mine)? {
+        bail!("{why}");
     }
     // 題と本文は、リードが書いたものだけを使う。push する前に、そろっているかを見る
     let text = match &have {
@@ -210,6 +234,13 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             verdict = judge(&last);
         }
     }
+    // PR がもうあって `open-pr` を通らないワークフローでも、下の変更まで一緒にマージしない
+    if matches!(verdict, Verdict::Pass | Verdict::Ask(..)) {
+        let mine = t.prs.iter().find(|p| p.url.as_ref() == Some(&url)).or_else(|| t.next_pr());
+        if let Some(why) = stacked(t, mine)? {
+            verdict = Verdict::Stuck(why);
+        }
+    }
     Ok(Looked { url, head: Some(last.head), base, queue: last.queue, verdict })
 }
 
@@ -311,7 +342,7 @@ fn link(
         Some(n) => n,
         None => {
             let (title, ticket) = (rec.title.clone(), rec.flow.as_ref().and_then(|f| f.ticket.clone()));
-            t.plan(id, &title, ticket)?.prs.last().context("足した予定が無い")?.n
+            t.plan(id, &title, ticket, None)?.prs.last().context("足した予定が無い")?.n
         }
     };
     t.link(id, plan, url, state, head).map(drop)
