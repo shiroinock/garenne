@@ -419,6 +419,9 @@ pub enum Op {
         task: Option<String>,
         weight: crate::queue::Weight,
         priority: crate::queue::Priority,
+        /// ほかの重いものが、短いものも含めて、どれも動いていないときだけ流す
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alone: bool,
         /// 並び始めた時刻(本体が入れ替わって並び直すとき、元の順番に戻るため)
         queued_ms: u64,
     },

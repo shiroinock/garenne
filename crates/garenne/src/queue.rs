@@ -18,11 +18,32 @@ const LINE_VERSION: u32 = 1;
 /// 待って止まらないように
 pub const HELD_ENV: &str = "GARENNE_QUEUE_HELD";
 
-/// 優先度の1段の差を、これだけ早く来たのと同じに数える(長く待ったものが、いつまでも追い越されないように)
-const STEP_MS: u64 = 20 * 60 * 1000;
+/// 優先度の1段の差を、これだけ早く来たのと同じに数える(長く待ったものが、いつまでも追い越されないように)。見込みの差
+/// (いちばん大きくて 20 分)がどうでも、20 分早く来るまでは、上の段を追い越さない
+const STEP_MS: u64 = 40 * 60 * 1000;
+
+/// 見込みの何倍だけ、遅く来たのと同じに数えるか(短いものを先に流す)。この数と下の2つは、2026-12-29 までの記録を流し直して、
+/// 待ちの合計がいちばん小さくなったもの
+const LENGTH_WEIGHT: u64 = 2;
+
+/// 並びに使う見込みの上限(長いものが、いつまでも後回しにならないように)
+const LONGEST_MS: u64 = 10 * 60 * 1000;
+
+/// 初めてのものの、並びに使う見込み
+const UNKNOWN_MS: u64 = 5 * 60 * 1000;
 
 /// 見込みに使う、前に流した長さの数
 const PAST: usize = 5;
+
+/// これより早く終わるものを短いとみなす。並べて流したものがこれを超えたら、重い枠も使っていると数える
+pub const SHORT_MS: u64 = 60 * 1000;
+
+/// 短いかを見るのに使う、前に流した長さの数。nix の検査はキャッシュが効くと数秒で終わるので、数秒が何回か続いただけで
+/// 短いとみなさないように、長めに見る
+const SHORT_PAST: usize = 20;
+
+/// 短いとみなすのに要る、前に流した回数
+const SHORT_RUNS: usize = 3;
 
 /// 重さ。重さごとに、同時に流す数が決まっている
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
@@ -70,11 +91,13 @@ impl Priority {
 pub struct Limits {
     pub heavy: usize,
     pub light: usize,
+    /// 重い枠が空いていないときに、並べて流す短いものの数(0 なら並べない)
+    pub short: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { heavy: 1, light: 2 }
+        Limits { heavy: 1, light: 2, short: 1 }
     }
 }
 
@@ -128,12 +151,35 @@ pub struct Job {
     /// 流しているプロセスの PID と立った時刻
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proc: Option<(u32, u64)>,
+    /// 流し始めたときに、いつも短いとみなしたか
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short: bool,
+    /// 重い枠の外で、重いものと並べて流したか
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
+    /// 流し始めたときの、流す長さの見込み(近い何回かの真ん中)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guess_ms: Option<u64>,
+    /// ほかの重いものが、短いものも含めて、どれも動いていないときだけ流す(長さを測るときなど)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
 }
 
 impl Job {
-    /// 小さいものから流す
-    fn turn(&self) -> (u64, u64) {
-        (self.queued_ms.saturating_add(self.priority as u64 * STEP_MS), self.id)
+    /// 小さいものから流す。`length` は、流す長さの見込み(初めてなら無い)
+    fn turn(&self, length: Option<u64>) -> (u64, u64) {
+        let length = length.unwrap_or(UNKNOWN_MS).min(LONGEST_MS) * LENGTH_WEIGHT;
+        (self.queued_ms.saturating_add(self.priority as u64 * STEP_MS + length), self.id)
+    }
+
+    /// 流し始めてから、短いとみなす長さを超えたか
+    fn is_long(&self, now: u64) -> bool {
+        now.saturating_sub(self.started_ms.unwrap_or(now)) > SHORT_MS
+    }
+
+    /// 重い枠を使っているか。並べて流したものも、長引いたら数える
+    fn takes_heavy(&self, now: u64) -> bool {
+        self.weight == Weight::Heavy && (!self.aside || self.is_long(now))
     }
 }
 
@@ -203,6 +249,9 @@ pub struct QueueView {
     /// 重いもの・軽いものを、同時に流す数
     pub heavy: usize,
     pub light: usize,
+    /// 重いものと並べて流す、短いものの数
+    #[serde(default)]
+    pub short: usize,
     /// 設定が使えない、など
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
@@ -224,6 +273,9 @@ pub struct JobView {
     /// 流し始めるまでの見込み(待っているものだけ。前にいるものの長さが分からなければ無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eta_ms: Option<u64>,
+    /// 終わる時刻の見込み(流し始めの見込みか、流す長さが分からなければ無い。いつもより長引いているものにも無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_ms: Option<u64>,
 }
 
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
@@ -237,7 +289,8 @@ pub struct Queue {
     /// 待っているものと、順番が来たと伝える口
     waiting: Vec<(Job, oneshot::Sender<()>)>,
     running: Vec<Job>,
-    past: HashMap<(String, String), VecDeque<u64>>,
+    /// 前に流した長さと、通ったか(分からなければ None)
+    past: HashMap<(String, String), VecDeque<(u64, Option<bool>)>>,
     /// 終わり方の見張り。流し始めてすぐ終わるものも見られるように、並んだときに付ける
     exits: HashMap<u64, ExitWatch>,
     /// 流し始めたときの、きれいな checkout の場所と commit(本体を立て直すと忘れる)
@@ -295,8 +348,8 @@ impl Queue {
                 }
                 if let Some(ms) = ran_ms {
                     let past = self.past.entry((job.place, job.cmd)).or_default();
-                    past.push_back(ms);
-                    if past.len() > PAST {
+                    past.push_back((ms, exit.map(|c| c == 0).or(signal.map(|_| false))));
+                    if past.len() > SHORT_PAST {
                         past.pop_front();
                     }
                 }
@@ -328,8 +381,15 @@ impl Queue {
         let id = job.id;
         self.watch_exit(&job);
         self.waiting.push((job, tx));
-        self.waiting.sort_by_key(|(j, _)| j.turn());
+        self.sort();
         (id, rx)
+    }
+
+    /// 待っているものを、流す順に並べる(見込みは、ほかが終わると変わる)
+    fn sort(&mut self) {
+        let mut waiting = std::mem::take(&mut self.waiting);
+        waiting.sort_by_cached_key(|(j, _)| j.turn(self.longest(j)));
+        self.waiting = waiting;
     }
 
     /// 待つのをやめたものを外す
@@ -355,14 +415,11 @@ impl Queue {
         self.record(Event::Left { waited_ms: now_ms().saturating_sub(job.queued_ms), job });
     }
 
-    /// 枠の空いているだけ流し始め、流し始めたものを返す
-    pub fn start_ready(&mut self, limits: Limits) -> Vec<Job> {
+    /// 枠の空いているだけ流し始め、流し始めたものを返す。`room` は、短いものを重いものと並べる余裕があるか(要るときだけ呼ぶ)
+    pub fn start_ready(&mut self, limits: Limits, room: impl FnOnce() -> bool) -> Vec<Job> {
+        let room = std::cell::LazyCell::new(room);
         let mut started = Vec::new();
-        while let Some(i) = self
-            .waiting
-            .iter()
-            .position(|(j, _)| self.running.iter().filter(|r| r.weight == j.weight).count() < limits.of(j.weight))
-        {
+        while let Some((i, aside)) = self.next_ready(limits, || *room) {
             let (mut job, tx) = self.waiting.remove(i);
             // もう待っていない
             if tx.is_closed() {
@@ -370,11 +427,53 @@ impl Queue {
                 continue;
             }
             job.started_ms = Some(now_ms());
+            (job.short, job.aside, job.guess_ms) = (self.is_short(&job), aside, self.usual(&job));
             self.record(Event::Started(job.clone()));
             let _ = tx.send(());
             started.push(job);
         }
         started
+    }
+
+    /// 次に流せるもの(待っている中での位置)と、重いものと並べて流すか
+    fn next_ready(&self, limits: Limits, room: impl Fn() -> bool) -> Option<(usize, bool)> {
+        let now = now_ms();
+        let count = |f: &dyn Fn(&Job) -> bool| self.running.iter().filter(|j| f(j)).count();
+        let heavy = count(&|j| j.takes_heavy(now)) < limits.heavy;
+        let light = count(&|j| j.weight == Weight::Light) < limits.light;
+        let asides = count(&|j| j.aside);
+        let short = asides < limits.short;
+        let alone = self.alone_running();
+        // 並べないものの番が来たら、流れるまで、後ろの重いものを始めない(追い越され続けないように)
+        let mut held = false;
+        for (i, (j, _)) in self.waiting.iter().enumerate() {
+            let go = match j.weight {
+                Weight::Light => light.then_some(false),
+                Weight::Heavy if alone || held => None,
+                Weight::Heavy if j.alone => {
+                    held = self.alone_is_next(limits);
+                    (count(&|r| r.weight == Weight::Heavy) == 0).then_some(false)
+                }
+                // 並べた短いものが残っているうちは、次の重いものを始めるのも、並べることになる
+                Weight::Heavy if heavy => (asides == 0 || room()).then_some(false),
+                Weight::Heavy => (short && self.is_short(j) && room()).then_some(true),
+            };
+            if let Some(aside) = go {
+                return Some((i, aside));
+            }
+        }
+        None
+    }
+
+    /// 待っている中で先頭の重いものが、ほかと並べないものなら、その番が来ているか(並べたものが長引いて重い枠も使っている
+    /// あいだも、来ているとみなす)
+    fn alone_is_next(&self, limits: Limits) -> bool {
+        self.running.iter().filter(|r| r.weight == Weight::Heavy && !r.aside).count() < limits.heavy
+    }
+
+    /// ほかの重いものと並べないものが、動いているか
+    fn alone_running(&self) -> bool {
+        self.running.iter().any(|j| j.alone && j.weight == Weight::Heavy)
     }
 
     /// 流していたものが終わった
@@ -419,6 +518,7 @@ impl Queue {
             head,
             job,
         });
+        self.sort();
     }
 
     pub fn running(&self) -> &[Job] {
@@ -435,21 +535,60 @@ impl Queue {
         (of(&mut self.running.iter()), of(&mut self.waiting.iter().map(|(j, _)| j)))
     }
 
-    fn usual(&self, j: &Job) -> Option<u64> {
-        let mut past: Vec<u64> = self.past.get(&(j.place.clone(), j.cmd.clone()))?.iter().copied().collect();
+    /// 前に流した長さの、近い何回か(短いものから)
+    fn recent(&self, j: &Job) -> Vec<u64> {
+        let past = self.past.get(&(j.place.clone(), j.cmd.clone()));
+        let mut past: Vec<u64> = past.into_iter().flatten().rev().take(PAST).map(|(ms, _)| *ms).collect();
         past.sort_unstable();
+        past
+    }
+
+    fn usual(&self, j: &Job) -> Option<u64> {
+        let past = self.recent(j);
         past.get(past.len() / 2).copied()
+    }
+
+    /// 並びに使う見込み。キャッシュが効くかで長さが大きく変わるものを短いと見誤らないように、近い何回かの最長にする。
+    /// すぐ落ちた回は、ほかに記録が無いときだけ使う
+    fn longest(&self, j: &Job) -> Option<u64> {
+        let past = self.past.get(&(j.place.clone(), j.cmd.clone()))?;
+        let told = past
+            .iter()
+            .rev()
+            .filter(|(ms, ok)| *ok != Some(false) || *ms > SHORT_MS)
+            .take(PAST)
+            .map(|(ms, _)| *ms)
+            .max();
+        told.or_else(|| self.recent(j).last().copied())
+    }
+
+    /// 重いもののうち、いつも短いか。初めてのもの・回数の少ないもの・長いことがあったものは、短いとみなさない
+    fn is_short(&self, j: &Job) -> bool {
+        let Some(past) = self.past.get(&(j.place.clone(), j.cmd.clone())) else { return false };
+        let now = now_ms();
+        let long_now = |r: &Job| (&r.place, &r.cmd) == (&j.place, &j.cmd) && r.is_long(now);
+        if j.weight != Weight::Heavy || self.running.iter().any(long_now) {
+            return false;
+        }
+        past.iter().all(|(ms, _)| *ms <= SHORT_MS)
+            && past.iter().filter(|(_, ok)| *ok == Some(true)).count() >= SHORT_RUNS
     }
 
     /// 今の様子(題と役は、呼び手が入れる)
     pub fn view(&self, limits: Limits, warning: Option<String>) -> QueueView {
         let now = now_ms();
+        let ends = |job: &Job, eta_ms: Option<u64>| {
+            let start = job.started_ms.or(eta_ms.map(|e| now + e))?;
+            Some(start + self.usual(job)?).filter(|at| *at > now)
+        };
         let show = |job: &Job, eta_ms| JobView {
-            job: job.clone(),
+            // 待っているものは、今流すとしたらどうみなすか
+            job: Job { short: if job.started_ms.is_some() { job.short } else { self.is_short(job) }, ..job.clone() },
             title: None,
             role: None,
             usual_ms: self.usual(job),
             eta_ms,
+            ends_ms: ends(job, eta_ms),
         };
         // 枠ごとの、空くまでの見込み(分からなければ None)
         let mut lanes: HashMap<bool, Vec<Option<u64>>> = HashMap::new();
@@ -457,17 +596,39 @@ impl Queue {
             let mut v: Vec<Option<u64>> = self
                 .running
                 .iter()
-                .filter(|j| j.weight == w)
+                .filter(|j| if w == Weight::Heavy { j.takes_heavy(now) } else { j.weight == w })
                 .map(|j| Some(self.usual(j)?.saturating_sub(now.saturating_sub(j.started_ms?))))
                 .collect();
-            // 数を減らしたあとは、流しているものが枠より多いことがある
-            v.resize(v.len().max(limits.of(w)), Some(0));
+            // 流しているものが枠より多ければ(並べたものが長引いた・数を減らした)、先に終わるものの後ろでは始まらない
+            v.sort_by_key(|l| std::cmp::Reverse(l.unwrap_or(u64::MAX)));
+            v.resize(limits.of(w), Some(0));
+            // 並べた短いものが残っているうちは、次の重いものが始まるとは限らない
+            for a in self.running.iter().filter(|a| w == Weight::Heavy && a.aside) {
+                let left = self.usual(a).unwrap_or(0).saturating_sub(now.saturating_sub(a.started_ms.unwrap_or(now)));
+                v.iter_mut().flatten().for_each(|l| *l = (*l).max(left));
+            }
+            // ほかと並べないものが終わるまで、どの枠も使えない
+            if w == Weight::Heavy && self.alone_running() {
+                let last = v.iter().map(|l| l.unwrap_or(u64::MAX)).max().filter(|ms| *ms < u64::MAX);
+                v.fill(last);
+            }
             lanes.insert(w == Weight::Heavy, v);
         }
+        // 並べないものの後ろでは、短いものも並べない
+        let mut behind_alone = self.alone_running();
         let waiting = self
             .waiting
             .iter()
             .map(|(j, _)| {
+                if j.alone
+                    && j.weight == Weight::Heavy
+                    && let Some(v) = lanes.get_mut(&true)
+                {
+                    let at = v.iter().map(|l| l.unwrap_or(u64::MAX)).max().filter(|ms| *ms < u64::MAX);
+                    v.fill(at.zip(self.usual(j)).map(|(a, u)| a + u));
+                    behind_alone |= self.alone_is_next(limits);
+                    return show(j, at);
+                }
                 let lane = lanes.get_mut(&(j.weight == Weight::Heavy)).and_then(|v| {
                     // 見込みの分かる、いちばん早く空く枠
                     v.iter_mut().min_by_key(|l| l.unwrap_or(u64::MAX))
@@ -477,7 +638,9 @@ impl Queue {
                     *l = at.zip(self.usual(j)).map(|(a, u)| a + u);
                     at
                 });
-                show(j, eta)
+                // 並べられるものは、余裕ができしだい流すので、枠の空きでは見込めない(後ろのものの見込みには入れておく)
+                let may_aside = limits.short > 0 && !behind_alone && self.is_short(j);
+                show(j, eta.filter(|_| !may_aside))
             })
             .collect();
         QueueView {
@@ -485,6 +648,7 @@ impl Queue {
             waiting,
             heavy: limits.heavy,
             light: limits.light,
+            short: limits.short,
             warning,
         }
     }
@@ -515,6 +679,7 @@ pub struct Ask {
     pub argv: Vec<std::ffi::OsString>,
     pub weight: Weight,
     pub priority: Priority,
+    pub alone: bool,
 }
 
 /// `garenne queue run`:順番を待ち、自分を `argv` に置き換える。戻るのは、流せなかったときだけ。列を使えなければ、
@@ -550,6 +715,7 @@ async fn wait_turn(sock: &Path, data: &Path, ask: &Ask) -> Result<Option<String>
         task: std::env::var(crate::task::TASK_ENV).ok().filter(|t| !t.is_empty()),
         weight: ask.weight,
         priority: ask.priority,
+        alone: ask.alone,
         queued_ms,
     };
     if let Err(e) = client::ensure_server(sock, data).await {
@@ -640,17 +806,33 @@ pub fn print(q: &QueueView) {
     };
     let now = now_ms();
     let since = |at: u64| length(now.saturating_sub(at));
-    println!("動いているもの({}。重いものは {} つ、軽いものは {} つまで)", q.running.len(), q.heavy, q.light);
+    let ends = |j: &JobView| match j.ends_ms {
+        Some(at) => format!("{}ごろ終わる", crate::routine::clock_label(at)),
+        None if j.usual_ms.is_some() && j.job.started_ms.is_some() => "いつもより長い".into(),
+        None => "終わりは分からない".into(),
+    };
+    println!(
+        "動いているもの({}。重いものは {} つ、軽いものは {} つ、重いものと並べる短いものは {} つまで)",
+        q.running.len(),
+        q.heavy,
+        q.light,
+        q.short
+    );
+    let weight = |j: &Job| match (j.aside, j.short) {
+        (true, _) => "短い(並べて流す)",
+        (false, true) => "短い",
+        _ => j.weight.label(),
+    };
     for j in &q.running {
         let usual = j.usual_ms.map(|ms| format!("(いつもは{})", length(ms))).unwrap_or_default();
         let ran = since(j.job.started_ms.unwrap_or(now));
-        println!("  {}\t{ran}{usual}\t{}\t{}", j.job.weight.label(), who(j), what(j));
+        println!("  {}\t{ran}{usual}\t{}\t{}\t{}", weight(&j.job), ends(j), who(j), what(j));
     }
     println!("待っているもの({}。流す順)", q.waiting.len());
     for j in &q.waiting {
         let eta = j.eta_ms.map(|ms| format!("(あと{}くらい)", length(ms))).unwrap_or_default();
-        let kind = format!("{}・{}", j.job.weight.label(), j.job.priority.label());
-        println!("  {kind}\t{}待った{eta}\t{}\t{}", since(j.job.queued_ms), who(j), what(j));
+        let kind = format!("{}・{}", weight(&j.job), j.job.priority.label());
+        println!("  {kind}\t{}待った{eta}\t{}\t{}\t{}", since(j.job.queued_ms), ends(j), who(j), what(j));
     }
     if let Some(w) = &q.warning {
         eprintln!("garenne: 注意:{}", crate::visible(w));
@@ -680,6 +862,10 @@ mod tests {
             queued_ms,
             started_ms: None,
             proc: None,
+            short: false,
+            aside: false,
+            guess_ms: None,
+            alone: false,
         }
     }
 
@@ -698,19 +884,19 @@ mod tests {
             ("trial", Weight::Heavy, Trial, 0),
             ("normal", Weight::Heavy, Normal, min),
             ("merge", Weight::Heavy, Merge, 2 * min),
-            // 長く待った試しのもの(40 分より前)は、あとから来たマージ待ちに追い越されない
-            ("late-merge", Weight::Heavy, Merge, 41 * min),
+            // 長く待った試しのもの(80 分より前)は、あとから来たマージ待ちに追い越されない
+            ("late-merge", Weight::Heavy, Merge, 81 * min),
             ("light-1", Weight::Light, Trial, 0),
             ("light-2", Weight::Light, Normal, min),
             ("light-3", Weight::Light, Normal, 2 * min),
         ] {
             keep.push(q.add(job(cmd, w, p, at)));
             if cmd == "first" {
-                assert_eq!(names(&q.start_ready(Limits::default())), ["first"]);
+                assert_eq!(names(&q.start_ready(Limits::default(), || true)), ["first"]);
             }
         }
         // 軽いものは、重いものと別に、2つまで並ぶ
-        let light = q.start_ready(Limits::default());
+        let light = q.start_ready(Limits::default(), || true);
         assert_eq!(names(&light), ["light-2", "light-3"]);
         // 待つのをやめたものは飛ばす
         let left = keep.iter().find(|(id, _)| *id == 3).unwrap().0;
@@ -719,7 +905,7 @@ mod tests {
         for _ in 0..3 {
             let id = q.running().iter().find(|j| j.weight == Weight::Heavy).unwrap().id;
             q.finish(id);
-            order.extend(q.start_ready(Limits::default()).into_iter().map(|j| j.cmd));
+            order.extend(q.start_ready(Limits::default(), || true).into_iter().map(|j| j.cmd));
         }
         assert_eq!(order, ["merge", "trial", "late-merge"]);
         let _ = std::fs::remove_dir_all(dir);
@@ -730,12 +916,12 @@ mod tests {
         let (mut q, dir) = queue("restart");
         let me = std::process::id();
         let proc = Some((me, crate::process::process_start(me).unwrap()));
-        let two = Limits { heavy: 3, light: 1 };
+        let two = Limits { heavy: 3, light: 1, short: 1 };
         let mut keep = Vec::new();
         for (cmd, proc) in [("alive", proc), ("dead", Some((me, 1))), ("done", None)] {
             keep.push(q.add(Job { proc, ..job(cmd, Weight::Heavy, Priority::Normal, now_ms()) }));
         }
-        let ids: Vec<u64> = q.start_ready(two).iter().map(|j| j.id).collect();
+        let ids: Vec<u64> = q.start_ready(two, || true).iter().map(|j| j.id).collect();
         q.finish(ids[2]);
         let mut q = Queue::load(&dir).unwrap();
         assert_eq!(names(q.running()), ["alive"]);
@@ -745,7 +931,7 @@ mod tests {
         // 流し始めたと伝わらなかったものが並び直したら、前の枠を戻す
         let (_, _rx) = q.add(Job { proc, ..job("alive", Weight::Heavy, Priority::Normal, 0) });
         assert!(q.running().is_empty());
-        assert_eq!(names(&q.start_ready(Limits::default())), ["alive"]);
+        assert_eq!(names(&q.start_ready(Limits::default(), || true)), ["alive"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -757,10 +943,10 @@ mod tests {
             q.apply(0, Event::Ended { job: j, waited_ms: 0, ran_ms: Some(ms), exit: None, signal: None, head: None });
         }
         let _a = q.add(job("a", Weight::Heavy, Priority::Normal, 0));
-        q.start_ready(Limits::default());
+        q.start_ready(Limits::default(), || true);
         let _b = q.add(job("a", Weight::Heavy, Priority::Normal, 1));
-        let _c = q.add(job("new", Weight::Heavy, Priority::Normal, 2));
-        let _d = q.add(job("a", Weight::Heavy, Priority::Normal, 3));
+        let _c = q.add(job("new", Weight::Heavy, Priority::Normal, 11 * 60_000));
+        let _d = q.add(job("a", Weight::Heavy, Priority::Normal, 2 * 60_000));
         let v = q.view(Limits::default(), None);
         assert_eq!(v.running[0].usual_ms, Some(500_000));
         let eta: Vec<_> = v.waiting.iter().map(|j| j.eta_ms).collect();
@@ -768,12 +954,198 @@ mod tests {
         assert!(eta[1].is_some_and(|ms| (990_000..=1_000_000).contains(&ms)), "{eta:?}");
         // 前に、初めて流すものがいる
         assert_eq!(eta[2], None);
+        let now = now_ms();
+        let ends = |j: &JobView| j.ends_ms.map(|at| (at.saturating_sub(now) + 5000) / 10_000);
+        assert_eq!((ends(&v.running[0]), ends(&v.waiting[0]), ends(&v.waiting[2])), (Some(50), Some(100), None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `cmd` を前に流した長さを覚えさせる
+    fn learn(q: &mut Queue, cmd: &str, ran: &[u64], exit: i32) {
+        for ms in ran {
+            let job = job(cmd, Weight::Heavy, Priority::Normal, 0);
+            q.apply(
+                0,
+                Event::Ended { job, waited_ms: 0, ran_ms: Some(*ms), exit: Some(exit), signal: None, head: None },
+            );
+        }
+    }
+
+    #[test]
+    fn shorter_ones_go_first_within_a_priority_until_the_others_have_waited() {
+        use Priority::*;
+        let (mut q, dir) = queue("length");
+        let min = 60 * 1000;
+        learn(&mut q, "2min", &[2 * min; 2], 0);
+        learn(&mut q, "9min", &[9 * min], 0);
+        learn(&mut q, "hours", &[300 * min], 0);
+        // ほとんどは速くても、長いことがあれば長いとみなす
+        learn(&mut q, "varies", &[8 * min, 2000, 2000, 2000], 0);
+        // すぐ落ちた回が続いても、短いとみなさない
+        learn(&mut q, "varies", &[1000; 9], 1);
+        // 終わり方の分からないものは、近い5回だけで見る
+        for ran in [8 * min, 2000, 2000, 2000, 2000, 2000] {
+            let job = job("steps", Weight::Heavy, Normal, 0);
+            q.apply(0, Event::Ended { job, waited_ms: 0, ran_ms: Some(ran), exit: None, signal: None, head: None });
+        }
+        assert_eq!(q.longest(&job("steps", Weight::Heavy, Normal, 0)), Some(2000));
+        let mut keep = Vec::new();
+        for (cmd, p, at) in [
+            ("hours", Normal, 0),
+            ("9min", Normal, 0),
+            ("varies", Normal, 0),
+            ("new", Normal, 0),
+            ("2min", Normal, min),
+            // マージ待ちは、長くても、先に来た短いものより先
+            ("hours", Merge, 15 * min),
+            // 待った長さが見込みの差の2倍を超えたら、短いものにも追い越されない
+            ("2min", Normal, 18 * min),
+        ] {
+            keep.push(q.add(job(cmd, Weight::Heavy, p, at)));
+        }
+        let order: Vec<_> = q.waiting.iter().map(|(j, _)| (j.cmd.as_str(), j.queued_ms / min)).collect();
+        let want = [("hours", 15), ("2min", 1), ("new", 0), ("varies", 0), ("9min", 0), ("hours", 0), ("2min", 18)];
+        assert_eq!(order, want);
+        let first = q.start_ready(Limits::default(), || false).remove(0);
+        assert_eq!(first.guess_ms, Some(300 * min));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_what_is_always_short_counts_as_short() {
+        let (mut q, dir) = queue("short");
+        let is = |q: &Queue, cmd| q.is_short(&job(cmd, Weight::Heavy, Priority::Normal, 0));
+        learn(&mut q, "twice", &[5000; 2], 0);
+        learn(&mut q, "always", &[5000, 25_000, SHORT_MS], 0);
+        // キャッシュが効いて数秒の回が続いても、前に長かったものは短くない
+        learn(&mut q, "cached", &[200_000], 0);
+        learn(&mut q, "cached", &[2000; SHORT_PAST - 1], 0);
+        learn(&mut q, "broken", &[10; 9], 1);
+        assert_eq!(
+            ["new", "twice", "always", "cached", "broken"].map(|c| is(&q, c)),
+            [false, false, true, false, false]
+        );
+        // 1回長引いたら、次からは重い
+        learn(&mut q, "always", &[SHORT_MS + 1], 1);
+        assert!(!is(&q, "always"));
+        // 終わり方の分からないものは、証しにしない
+        for _ in 0..3 {
+            let job = job("unknown", Weight::Heavy, Priority::Normal, 0);
+            q.apply(0, Event::Ended { job, waited_ms: 0, ran_ms: Some(9), exit: None, signal: None, head: None });
+        }
+        assert!(!is(&q, "unknown"));
+        // 軽いものは、短いものとして扱わない。同じものがいま長引いていれば、短くない
+        learn(&mut q, "now", &[5000; 3], 0);
+        assert!(is(&q, "now") && !q.is_short(&job("now", Weight::Light, Priority::Normal, 0)));
+        q.running
+            .push(Job { started_ms: Some(now_ms() - SHORT_MS - 1), ..job("now", Weight::Heavy, Priority::Normal, 0) });
+        assert!(!is(&q, "now"));
+        q.running.clear();
+        learn(&mut q, "cached", &[2000], 0);
+        assert!(is(&q, "cached"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_short_one_runs_beside_a_heavy_one_when_there_is_room() {
+        use Priority::*;
+        let (mut q, dir) = queue("aside");
+        learn(&mut q, "s", &[5000; 3], 0);
+        let mut keep = Vec::new();
+        let mut add = |q: &mut Queue, cmd: &str, at| keep.push(q.add(job(cmd, Weight::Heavy, Normal, at)));
+        for (cmd, at) in [("a", 0), ("b", 1), ("s", 2), ("s", 3)] {
+            add(&mut q, cmd, at);
+        }
+        let some = Limits::default();
+        // 余裕が無ければ並べない。それでも、重い枠が空けば先に流す
+        let first = q.start_ready(some, || false);
+        assert_eq!((names(&first), first[0].short, first[0].aside), (vec!["s"], true, false));
+        q.finish(first[0].id);
+        let next = q.start_ready(some, || false);
+        assert_eq!(names(&next), ["s"]);
+        q.finish(next[0].id);
+        assert_eq!(names(&q.start_ready(some, || panic!("重い枠が空いていれば、余裕は見ない"))), ["a"]);
+        add(&mut q, "s", 4);
+        add(&mut q, "s", 5);
+        assert!(q.start_ready(some, || false).is_empty());
+        assert!(q.start_ready(Limits { short: 0, ..some }, || true).is_empty());
+        // 並べるのは1つまでで、重いもの(b)は、短いものが動いていても1つずつ
+        let aside = q.start_ready(some, || true);
+        assert_eq!((names(&aside), aside[0].aside), (vec!["s"], true));
+        assert!(q.start_ready(some, || true).is_empty());
+        // 並べたものが長引いたら、先の重いものが終わっても、次の重いものを始めない
+        q.running.iter_mut().find(|j| j.aside).unwrap().started_ms = Some(now_ms() - SHORT_MS - 1);
+        let a = q.running().iter().find(|j| j.cmd == "a").unwrap().id;
+        q.finish(a);
+        assert!(q.start_ready(some, || true).is_empty());
+        q.finish(aside[0].id);
+        // 長引いたので、もう並べない
+        assert_eq!((q.start_ready(some, || true).len(), q.waiting.len()), (1, 1));
+        // 本体を立て直しても、並べて流したことは残る
+        let log = std::fs::read_to_string(dir.join("queue.jsonl")).unwrap();
+        assert!(log.lines().any(|l| l.contains(r#""t":"ended""#) && l.contains(r#""aside":true"#)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_heavy_one_does_not_join_a_short_one_without_room() {
+        use Priority::*;
+        let (mut q, dir) = queue("join");
+        learn(&mut q, "s", &[5000; 3], 0);
+        learn(&mut q, "a", &[600_000; 3], 0);
+        let some = Limits::default();
+        let mut keep = vec![q.add(job("a", Weight::Heavy, Normal, 0))];
+        q.start_ready(some, || true);
+        keep.push(q.add(job("s", Weight::Heavy, Normal, 1)));
+        assert_eq!(names(&q.start_ready(some, || true)), ["s"]);
+        keep.push(q.add(job("b", Weight::Heavy, Normal, 2)));
+        q.finish(keep[0].0);
+        assert!(q.start_ready(some, || false).is_empty());
+        assert_eq!(names(&q.start_ready(some, || true)), ["b"]);
+        q.finish(keep[1].0);
+        q.finish(keep[2].0);
+        // ほかと並べないもの
+        keep.push(q.add(Job { alone: true, ..job("a", Weight::Heavy, Normal, 3) }));
+        assert_eq!(names(&q.start_ready(some, || true)), ["a"]);
+        keep.push(q.add(job("s", Weight::Heavy, Normal, 4)));
+        keep.push(q.add(job("b", Weight::Heavy, Normal, 5)));
+        assert!(q.start_ready(some, || true).is_empty());
+        assert!(q.start_ready(Limits { heavy: 2, ..some }, || true).is_empty());
+        let v = q.view(Limits { heavy: 2, ..some }, None);
+        assert!(v.waiting.iter().all(|j| j.eta_ms.is_none_or(|ms| ms > 500_000)), "{v:?}");
+        // 並べた短いものが長引いているなら、次の重いものは、遅いほうが終わるまで始まらない
+        q.running[0].alone = false;
+        assert_eq!(names(&q.start_ready(some, || true)), ["s"]);
+        q.running[1].started_ms = Some(now_ms() - SHORT_MS - 1);
+        let v = q.view(some, None);
+        assert!(v.waiting[0].eta_ms.is_some_and(|ms| ms > 500_000), "{v:?}");
+        // 並べないものの番が来たら、短いものが終わるのを待つあいだ、後ろのものに追い越されない
+        q.running[1].started_ms = Some(now_ms());
+        keep.push(q.add(Job { alone: true, ..job("m", Weight::Heavy, Merge, 0) }));
+        let a = q.running[0].id;
+        q.finish(a);
+        assert!(q.start_ready(some, || true).is_empty());
+        assert!(q.view(some, None).waiting[0].eta_ms.is_some_and(|ms| ms > 1000));
+        q.running[0].started_ms = Some(now_ms() - SHORT_MS - 1);
+        keep.push(q.add(job("s2", Weight::Heavy, Normal, 6)));
+        learn(&mut q, "s2", &[5000; 3], 0);
+        assert!(q.start_ready(Limits { short: 2, ..some }, || true).is_empty());
+        learn(&mut q, "m", &[90_000; 3], 0);
+        let eta = |q: &Queue| q.view(some, None).waiting.iter().find(|j| j.job.cmd == "s2").unwrap().eta_ms;
+        assert!(eta(&q).is_some_and(|ms| ms >= 90_000));
+        // 先の重いものが動いているあいだは、並べないものの後ろでも並べられるので、見込みを出さない
+        q.running[0].aside = false;
+        assert_eq!(eta(&q), None);
+        let s = q.running[0].id;
+        q.finish(s);
+        assert_eq!(names(&q.start_ready(some, || true)), ["m"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn settings_and_words() {
-        assert_eq!(Limits::parse("light = 4").unwrap(), Limits { heavy: 1, light: 4 });
+        assert_eq!(Limits::parse("light = 4").unwrap(), Limits { heavy: 1, light: 4, short: 1 });
+        assert_eq!(Limits::parse("short = 0").unwrap(), Limits { short: 0, ..Limits::default() });
         for bad in ["heavy = 0", "havy = 2", "heavy = -1"] {
             assert!(Limits::parse(bad).is_err(), "{bad}");
         }
