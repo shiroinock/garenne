@@ -1,0 +1,92 @@
+//! リードが手を止めているあいだ、何を待っているかの記録(`<データの置き場>/waits.jsonl`)。
+//!
+//! 待ちを減らす直しの前と後を、`garenne stats` で比べるためのもの。待っているものは1つとは限らないので、重なりはどれも残す。
+//! 変わったときと、続いているあいだは決まった間ごとに1行書く。
+
+use crate::store::append_json;
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+const LINE_VERSION: u32 = 1;
+
+/// 続いているあいだに、書き直す間
+pub const KEEP_MS: u64 = 10 * 60_000;
+
+/// 1行を、これより長くは延ばさない(書き直しが途切れたら、本体がいなかったとみなす)
+pub const LONGEST_MS: u64 = 15 * 60_000;
+
+/// 待っているもの
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum On {
+    /// 重い処理の列の順番
+    Queue,
+    /// 動いている検査(列で流したものと、ワークフローの段)
+    Check,
+    Ci,
+    /// CI の通った PR のマージ
+    Merge,
+    /// 人の答えか許し
+    Human,
+    /// 窓口の答え
+    Desk,
+    /// 上のどれでもない(手が空いている)
+    Nothing,
+}
+
+impl On {
+    pub fn label(self) -> &'static str {
+        match self {
+            On::Queue => "列の順番",
+            On::Check => "動いている検査",
+            On::Ci => "CI",
+            On::Merge => "マージ",
+            On::Human => "人",
+            On::Desk => "窓口の答え",
+            On::Nothing => "待つものが見当たらない",
+        }
+    }
+}
+
+/// 待っているあいだに渡せたチケット(どのリードにも渡していない、未着手のもの)が、どこにあったか
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum Next {
+    /// 同じリポジトリにある
+    Here,
+    /// ほかのリポジトリにだけある
+    Elsewhere,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Line {
+    v: u32,
+    pub at_ms: u64,
+    #[serde(flatten)]
+    pub ev: Event,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Event {
+    /// タスクのリードが待っているもの。空なら、手を動かしている(か、リードがいない)
+    Waiting {
+        task: String,
+        on: BTreeSet<On>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<Next>,
+    },
+    /// 開いている PR の CI が、commit `head` でどれも通ったのを見た(マージできるようになった)
+    Ready { task: String, n: u32, head: String },
+}
+
+pub fn record(data: &Path, at_ms: u64, ev: Event) -> Result<()> {
+    append_json(&data.join("waits.jsonl"), &Line { v: LINE_VERSION, at_ms, ev })
+}
+
+/// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
+pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
+    crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
