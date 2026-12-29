@@ -237,6 +237,17 @@ pub struct PlannedPr {
     pub settled_ms: Option<u64>,
 }
 
+/// PR を `on` の上に積んでよいか
+fn check_lower(t: &TaskRec, on: Option<u32>) -> Result<()> {
+    let gone = |p: &PlannedPr| matches!(p.state, PrState::Superseded | PrState::Cancelled);
+    if let Some(m) = on
+        && t.prs.iter().find(|p| p.n == m).is_none_or(gone)
+    {
+        bail!("積む先の PR {m} が、このタスクの予定に無いか、置き換えたか取りやめたもの");
+    }
+    Ok(())
+}
+
 impl PlannedPr {
     fn turn(&mut self, state: PrState, at_ms: u64) {
         if state != PrState::NotCreated && self.url.is_some() {
@@ -302,6 +313,12 @@ enum Event {
         on: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+    },
+    /// PR を積んだ先を変えた(無ければ外した)
+    PrStacked {
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<u32>,
     },
     /// まだ作っていない PR の、本文(と題)を書いた
     PrWritten {
@@ -615,14 +632,23 @@ impl Tasks {
         if t.done {
             bail!("タスク {id} は PR を出さずに完了と決めてある");
         }
-        let gone = |p: &PlannedPr| matches!(p.state, PrState::Superseded | PrState::Cancelled);
-        if let Some(m) = on
-            && t.prs.iter().find(|p| p.n == m).is_none_or(gone)
-        {
-            bail!("積む先の PR {m} が、このタスクの予定に無いか、置き換えたか取りやめたもの");
-        }
+        check_lower(t, on)?;
         let n = t.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
         self.record(id, Event::PrPlanned { n, title: title.to_string(), replaces: None, on, ticket })
+    }
+
+    /// PR `n` を積んだ先を `on` にする(無ければ外す)
+    pub fn stack(&mut self, id: &str, n: u32, on: Option<u32>) -> Result<TaskRec> {
+        self.pr(id, n)?;
+        let t = self.open(id)?;
+        check_lower(t, on)?;
+        // 積んだ先をたどって、自分に戻らないように
+        let p = t.prs.iter().find(|p| p.n == n).context("PR が無い")?;
+        let next = PlannedPr { on, ..p.clone() };
+        if on == Some(n) || t.lowers(&next).iter().any(|q| q.n == n) {
+            bail!("PR {n} を、自分の上には積めない");
+        }
+        self.record(id, Event::PrStacked { n, on })
     }
 
     /// まだ作っていない PR の、本文(と題)を書く
@@ -1168,6 +1194,11 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                     opened_ms: None,
                     settled_ms: None,
                 });
+            }
+        }
+        Event::PrStacked { n, on } => {
+            if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
+                p.on = on;
             }
         }
         Event::PrWritten { n, title, body } => {

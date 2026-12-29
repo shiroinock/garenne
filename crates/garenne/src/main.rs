@@ -675,6 +675,20 @@ enum PrCmd {
         #[arg(long)]
         task: Option<String>,
     },
+    /// PR を積んだ先を付け直すか、外す。取りやめた PR の上に積んだものは、その変更が残っていないのを確かめてから外す
+    Stack {
+        /// 予定の番号
+        n: u32,
+        /// 下の PR の予定の番号
+        #[arg(long, value_name = "番号", required_unless_present = "none", conflicts_with = "none")]
+        on: Option<u32>,
+        /// 積んだことを外す
+        #[arg(long)]
+        none: bool,
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
+        #[arg(long)]
+        task: Option<String>,
+    },
     /// まだ作っていない PR の予定を取りやめる
     Drop {
         n: u32,
@@ -1770,6 +1784,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 }
                 PrCmd::Link { n, pr, task } => (task, TaskAct::Link { n, pr }),
                 PrCmd::Drop { n, task } => (task, TaskAct::Drop { n }),
+                PrCmd::Stack { n, on, none: _, task } => (task, TaskAct::Stack { n, on }),
                 PrCmd::Answer { n, replace_with, cancel: _, task } => (task, TaskAct::Answer { n, replace_with }),
             };
             let plan = matches!(act, TaskAct::Plan { .. });

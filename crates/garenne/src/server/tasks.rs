@@ -384,6 +384,7 @@ async fn task_act_as(
             };
             with_tasks(core, move |t| t.hold_done(&id2, n, note, head, from)).await
         }
+        TaskAct::Stack { n, on } => with_tasks(core, move |t| t.stack(&id2, n, on)).await,
         TaskAct::Drop { n } => with_tasks(core, move |t| t.drop_plan(&id2, n)).await,
         TaskAct::Answer { n, replace_with } => {
             let title = replace_with.map(|r| check_title(&r, "置き換え先の PR の題")).transpose()?;

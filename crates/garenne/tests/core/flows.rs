@@ -1762,7 +1762,10 @@ fn a_stacked_pr_is_updated_when_everything_below_is_merged() {
         };
         ok(&run(&["task", "pr", "plan", "いちばん下"]));
         ok(&run(&["task", "pr", "plan", "下", "--on", "1"]));
-        ok(&run(&["task", "pr", "plan", "上", "--on", "2"]));
+        ok(&run(&["task", "pr", "plan", "上"]));
+        // あとから積んだと書いてもよい。輪にはできない
+        ok(&run(&["task", "pr", "stack", "3", "--on", "2"]));
+        assert!(!run(&["task", "pr", "stack", "1", "--on", "3"]).status.success());
         assert!(!run(&["task", "pr", "plan", "迷子", "--on", "9"]).status.success());
         link("2", "5", "MERGED");
         link("3", "7", "OPEN");

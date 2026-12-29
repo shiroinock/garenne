@@ -96,23 +96,17 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
         None => t.next_pr(),
     };
     if let Some(p) = mine
-        && let Some(q) = t.lowers(p).into_iter().find(|q| match q.state {
-            PrState::Merged => false,
-            // 取りやめたものは、その commit がまだ入っているときだけ
-            PrState::Cancelled => q
-                .head
-                .as_ref()
-                .is_some_and(|h| crate::worktree::git(dir, &["merge-base", "--is-ancestor", h, head]).is_ok()),
-            _ => true,
-        })
+        && let Some(q) = t.lowers(p).into_iter().find(|q| q.state != PrState::Merged)
     {
         if q.state == PrState::Cancelled {
             bail!(
-                "PR {}「{}」を積んだ PR {}「{}」は、マージせずに取りやめたが、その commit がこのブランチにまだ入っている。このまま出すと一緒にマージされるので、取り除いてからやり直す",
+                "PR {}「{}」を積んだ PR {}「{}」は、マージせずに取りやめた。その変更がこのブランチに残っていないのを確かめ、`garenne task pr stack {} --none --task {}` で積んだことを外してからやり直す",
                 p.n,
                 p.title,
                 q.n,
-                q.title
+                q.title,
+                p.n,
+                t.id
             );
         }
         bail!(

@@ -128,9 +128,7 @@ fn told_file(core: &Core) -> PathBuf {
 async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
     let tasks = open_tasks(core).await?;
     let was = told.clone();
-    told.retain(|u, _| {
-        tasks.iter().any(|t| t.prs.iter().any(|p| p.url.as_deref() == Some(u.trim_start_matches(STACK))))
-    });
+    told.retain(|u, _| tasks.iter().any(|t| t.prs.iter().any(|p| p.url.as_deref() == u.rsplit(' ').next())));
     for t in &tasks {
         for p in &t.prs {
             let Some(url) = &p.url else { continue };
@@ -210,7 +208,9 @@ async fn take_in_lower(
     for t in open_tasks(core).await? {
         for p in t.prs.iter().filter(|p| p.state == PrState::Open) {
             let Some(url) = &p.url else { continue };
-            let key = format!("{STACK}{url}");
+            let Some(on) = p.on else { continue };
+            // 積んだ先を付け直したら、また頼む
+            let key = format!("{STACK}{on} {url}");
             let was = told.get(&key).cloned();
             if was.as_deref() == Some("told") || matches!(ends.get(url), Some(Err(_))) {
                 continue;

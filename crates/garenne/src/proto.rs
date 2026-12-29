@@ -87,6 +87,12 @@ pub enum TaskAct {
     },
     /// 出す予定の PR `n` に、作った GitHub の PR(番号か URL)を結び付ける
     Link { n: u32, pr: String },
+    /// PR `n` を積んだ先を、下の PR `on` にする(無ければ、積んだことを外す)
+    Stack {
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<u32>,
+    },
     /// まだ作っていない PR の予定 `n` を取りやめる
     Drop { n: u32 },
     /// マージされずに閉じた PR `n` に答える:`replace_with` があれば、その題の PR で置き換える。無ければ取りやめる
