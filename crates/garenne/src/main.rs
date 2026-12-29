@@ -1485,8 +1485,6 @@ async fn run() -> Result<()> {
             println!("{}", a.id);
             let how = if res.role == Some(garenne::session::Role::Desk) {
                 "人が画面で答えれば、Claude Code の窓口には答えが届く(ターンを終えて待ってよい)。Codex の窓口は、人が次に話しかけたときに `garenne inbox` で読む"
-            } else if stops {
-                "答えは知らせで届く。止まるもののほかは、待たずに進める"
             } else {
                 "答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)"
             };
@@ -1494,6 +1492,15 @@ async fn run() -> Result<()> {
                 "garenne: 人に聞いた。{how}。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
                 a.id, a.id
             );
+            if stops {
+                // 前の版の本体は、止まるものを読まずに捨てる
+                match a.background.is_some_and(|b| b.starts_with(garenne::question::STOPS)) {
+                    true => eprintln!("garenne: 止まるもののほかは、答えを待たずに進める"),
+                    false => eprintln!(
+                        "garenne: 本体が前の版なので、止まるものは人に見えない(背景に書いて聞き直すか、本体が新しくなってから聞く)。ほかは、答えを待たずに進める"
+                    ),
+                }
+            }
             Ok(())
         }
         Cmd::RequestReview { question, intent, why, instead, look, print, ticket } => {
