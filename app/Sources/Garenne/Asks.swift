@@ -60,17 +60,17 @@ struct QueueBadge: View {
     }
 }
 
-/// ツールバーの、人を待っているものの印。押すと一覧を出す。待っているものが無ければ出さない
+/// ツールバーの、人を待っているものの印。押すと答えるモードを開く。待っているものが無ければ出さない
 struct WaitingBadge: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var ws = Workspace.shared
-    @ObservedObject private var state = SidebarState.shared
+    @ObservedObject private var state = AnswerState.shared
 
     var body: some View {
         let n = WaitingList.count(model)
         let others = model.asks.filter { !$0.onlyHuman }
         // 出しているあいだは、最後の1件に答えても残す(同じところを押して閉じられるように)
-        if n > 0 || !others.isEmpty || (state.isOpen && state.tab == .waiting) {
+        if n > 0 || !others.isEmpty || state.isOpen {
             Button { AnswerState.shared.toggle() } label: {
                 Label(n > 0 || others.isEmpty ? "\(n) 件が人を待っている" : "リードが対応中 \(others.count) 件",
                       systemImage: n > 0 ? "hand.raised.fill" : "ellipsis.bubble")

@@ -235,8 +235,9 @@ final class Workspace: ObservableObject {
     /// 開く。どこかのペインにもう開いていれば、そのワークスペースとペインへ移る(同じセッションを2枚の
     /// ターミナルでつながないように。片方の大きさがもう片方を描き直させるので)。手前がセッションのペインなら
     /// 中身を入れ替え、シェルやビューワーのペインなら、それを残して右に分けて開く(動いているものを止めないように)
-    func open(_ content: PaneContent) {
-        AnswerState.shared.close()
+    /// `later` は、頼んでからしばらくして開くもの(そのあいだに開いた答えるモードは閉じず、後ろで開く)
+    func open(_ content: PaneContent, later: Bool = false) {
+        if !later { AnswerState.shared.close() }
         if let hit = allPanes.first(where: { $0.pane.content == content }) {
             focus(space: hit.space, pane: hit.pane.id)
             return
@@ -889,6 +890,8 @@ struct TerminalHost: NSViewRepresentable {
         // 載せ替え(show → adopt)の中でも受け手を取るかを確かめるので、手前かどうかを先に入れる
         c.wantsFocus = wantsFocus
         c.focusMoves = focusMoves
+        // 閉じていく途中で開き直すと、同じ器が使い回されることがある
+        c.front = front && AnswerState.shared.isOpen
         c.show(TerminalStore.shared.view(for: pane), pane: pane.id)
         c.focusIfAsked()
     }
