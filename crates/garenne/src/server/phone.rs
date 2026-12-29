@@ -442,17 +442,22 @@ async fn answer_from_phone(
     // スマホが途中で切れても、答えを記録してから知らせるまでを終わらせる
     let done = tokio::spawn(async move {
         let _busy = busy;
-        answer_on_screen(&core, ask.clone(), choice, text, note).await?;
+        if let Err(e) = answer_on_screen(&core, ask.clone(), choice, text, note).await {
+            // もう聞いていないなら、分けて返す(前に送った答えが届いていたのかを、画面が見分けられるように)
+            let open = asks(&core).await.map(|(a, q)| a.iter().chain(q.iter().map(|q| &q.ask)).any(|a| a.id == ask));
+            return Ok(Some((if matches!(open, Ok(false)) { StatusCode::GONE } else { StatusCode::CONFLICT }, e)));
+        }
         let id = device.id.clone();
         if let Err(e) = with_phone(&core, move |p| p.answered(&id, &ask)).await {
             eprintln!("garenne: {} から答えたことを書けない: {e:#}", device.name);
         }
-        anyhow::Ok(())
+        anyhow::Ok(None)
     });
     match done.await {
-        Ok(Ok(())) => json(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(Ok(None)) => json(StatusCode::OK, &serde_json::json!({ "ok": true })),
         // わけは人に見せる(もう答えた、文が要る、など)
-        Ok(Err(e)) => refuse(StatusCode::CONFLICT, &format!("{e:#}")),
+        Ok(Ok(Some((status, e)))) => refuse(status, &format!("{e:#}")),
+        Ok(Err(e)) => failed(&e),
         Err(e) => failed(&e.into()),
     }
 }

@@ -291,8 +291,8 @@ function card(a, before) {
       setTimeout(refresh, 300)
     } catch (e) {
       now.sending = false
-      // 前に送ったものの返事が届いていないときの 409 は、それが届いて済んでいるからとみる
-      const before = again && e.status === 409
+      // 前に送ったものの返事が届いていないときの 410(もう聞いていない)は、それが届いて済んでいるからとみる
+      const before = again && e.status === 410
       now.lost = !e.status || before
       if (!now.lost) delete d.sent
       now.error = before ? `前に送った答えが、届いて済んだ見込み(${e.message})`

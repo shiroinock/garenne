@@ -256,13 +256,17 @@ fn a_registered_phone_answers_as_the_human() {
     }
     assert!(ok(&l.cli(&["asks"])).contains(&id), "ここまでは、答えていない");
 
+    // まだ聞いているのに断ったものは、もう聞いていないもの(410)と分ける
+    let long = json!({"ask": id, "choice": "2", "note": "あ".repeat(501)});
+    assert_eq!(site.post("/api/answer", &token, long).status, 409);
+
     // 答えは、人の答えとして、聞いたセッションに届く
     let r = site.post("/api/answer", &token, body.clone());
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let got = ok(&l.cli_as(Some(&me), &["inbox"]));
     assert!(got.contains("答え:青") && got.contains("人のひとこと:濃いめで"), "{got}");
     let r = site.post("/api/answer", &token, body);
-    assert!(r.status == 409 && r.json()["error"].as_str().unwrap().contains("もう答えたか"));
+    assert!(r.status == 410 && r.json()["error"].as_str().unwrap().contains("もう答えたか"));
 
     // どの端末から答えたかが残り、トークンはどこにも残らない
     let view = done(s.ask(json!({"op": "phone"})))["phone"].clone();
