@@ -169,13 +169,14 @@ final class SessionsModel: ObservableObject {
 
     private func received(_ snap: Snapshot) {
         all = snap.sessions
-        asks = snap.asks
+        // 変わったものだけを入れる(入れるたびに、見張っている画面が描き直されるので)
+        if asks != snap.asks { asks = snap.asks }
         let back = !linked
         linked = true
         // つながらない、という断りを消す(下で、送れなかった答えのわけを出すことがある)
         if back { error = nil }
-        tasks = snap.tasks
-        queue = snap.queue
+        if tasks != snap.tasks { tasks = snap.tasks }
+        if queue != snap.queue { queue = snap.queue }
         if let u = snap.usage, u != usage { usage = u }
         settleDrafts()
         if back, error == nil { remindUnsent() }
@@ -191,10 +192,11 @@ final class SessionsModel: ObservableObject {
     private func show() {
         // 止めて持ち手からも外れたものと、終わったシェルのペインのエージェント(シェルは残るので、持ち手からは
         // 外れない)は出さない(済んでいない知らせが残るものは出す)
-        sessions = all.filter {
+        let shown = all.filter {
             let done = $0.isStopped && ($0.state == "gone" || $0.isPane)
             return (!done || $0.unread > 0) && !hidden.contains($0.id)
         }
+        if sessions != shown { sessions = shown }
         syncAttached()
     }
 
@@ -283,7 +285,7 @@ final class SessionsModel: ObservableObject {
         guard screen.linked else { return }
         for s in all where watched.contains(s.id) {
             guard s.unread > 0, let st = s.status else {
-                notices[s.id] = nil
+                if notices[s.id] != nil { notices[s.id] = nil }
                 peeked[s.id] = nil
                 continue
             }
@@ -306,7 +308,7 @@ final class SessionsModel: ObservableObject {
                 }
             }
         }
-        notices = notices.filter { watched.contains($0.key) }
+        if notices.contains(where: { !watched.contains($0.key) }) { notices = notices.filter { watched.contains($0.key) } }
     }
 
     /// 窓口のセッション

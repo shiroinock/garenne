@@ -1087,6 +1087,10 @@ enum SelfTest {
             Task { await desk() }
             return
         }
+        if mode == "kanban-speed" {
+            Task { await kanbanSpeed() }
+            return
+        }
         if mode == "kanban" {
             Task { await kanban() }
             return
