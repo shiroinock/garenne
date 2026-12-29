@@ -952,6 +952,7 @@ open app/build/Garenne.app
 1. `ios/Local.example.xcconfig` を `ios/Local.xcconfig` に写し、Team ID とアプリの ID を書く(git には入らない)。
 2. iPhone をケーブルでつなぎ、iPhone の「設定」→「プライバシーとセキュリティ」→「デベロッパモード」を入れる。
 3. `ios/Garenne.xcodeproj` を Xcode で開き、上の行き先で自分の iPhone を選んで ▶ を押す。
+   2回目からは、つないでロックを解いた iPhone に `scripts/ios.sh device` で入れられる(上書きで入れる。2台以上見えるときは `--to <端末の名前か機種>`)。エージェントに頼むなら、流すのは窓口だけで、毎回、人に声をかけてからにする。
 4. iPhone の Tailscale がつながっているのを確かめ、Mac の garenne の「スマホにつなぐ…」で「端末を登録する」を押し、出た QR をアプリで読む。
 
 - つなぐ先は、Tailscale が端末に配るアドレス(100.64.0.0/10)だけを受け付ける。登録の前に、つなぐ先を見せて確かめてもらう。iPhone の Tailscale が切れているあいだは、何も送らない(同じ番台を使う携帯の回線があるので)。

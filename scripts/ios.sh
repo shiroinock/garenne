@@ -9,6 +9,10 @@
 #                                      もの)の本体の口を入れて番号を出し、QR を読んだことにして登録まで進める
 #   scripts/ios.sh sim shot <ID> <ファイル.png>
 #   scripts/ios.sh sim end <ID>        止めて消す
+#   scripts/ios.sh device [--to <端末の名前か機種>] [--open]
+#                                      本物の iPhone 向けに署名して組み立て、上書きで入れる(アプリは消さないので、登録は残るはず)。
+#                                      流すのは窓口だけで、毎回、人に声をかけてから。鍵束の許可の窓が出たら、人が押す
+#   scripts/ios.sh device --build-only 署名して組み立てるところまで(端末には触らない)
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,6 +34,7 @@ build() {
 }
 
 check() {
+  /usr/bin/python3 -I "$root/scripts/ios-device-test.py"
   xc swift test --package-path "$root/ios/Kit"
   # 手元の Team ID とアプリの ID は使わない(記録に出さない)。シミュレーターでは、署名はその場限りのものになる
   build Debug 'generic/platform=iOS Simulator'
@@ -106,5 +111,6 @@ sim() {
 case "${1:-}" in
   check) check ;;
   sim) shift; sim "$@" ;;
-  *) die "使い方: ios.sh check | sim …" ;;
+  device) shift; exec /usr/bin/python3 -I "$root/scripts/ios-device.py" "$@" ;;
+  *) die "使い方: ios.sh check | sim … | device …" ;;
 esac
