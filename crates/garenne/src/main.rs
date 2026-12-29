@@ -971,7 +971,17 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
             let all = load()?.with_context(no_profiles)?;
             let (name, p) = all.pick(profile.as_deref())?;
             println!("プロファイル {name}{}", if name == all.default { "(既定)" } else { "" });
-            let line = |t: Tier, r: Option<Role>| println!("{}\t{}", t.name(), p.get(r, t));
+            let line = |t: Tier, r: Option<Role>| {
+                // 先頭でなく、`start --role` で立つものを頭に出す(レビューの役は、候補の中の Claude Code)
+                let first = p.to_start(r, t);
+                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(|a| a.to_string()).collect();
+                let others = if others.is_empty() {
+                    String::new()
+                } else {
+                    format!("、ほかの候補 {}", others.join("・"))
+                };
+                println!("{}\t{first}{others}", t.name());
+            };
             for &t in Tier::value_variants() {
                 line(t, *role);
             }
@@ -1067,7 +1077,7 @@ fn start_by_tier(
     }
     let all = garenne::profile::load()?.with_context(no_profiles)?;
     let (name, p) = all.pick(profile)?;
-    let a = p.get(role, tier).clone();
+    let a = p.to_start(role, tier).clone();
     eprintln!("garenne: プロファイル {name} の {} は {a}", tier.name());
     Ok(Starting { agent: a.agent, model: Some(a.model), effort: a.effort, prompt: joined(words) })
 }

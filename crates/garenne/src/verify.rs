@@ -244,9 +244,10 @@ impl Material {
 
 // ---- 流すコマンド ----
 
-/// 確かめるエージェント。プロファイルの基本の割り当てを使い、無ければ Claude
+/// 確かめるエージェント。プロファイルの基本の割り当てを使い、無ければ Claude。候補に Claude があれば、先頭でなくても Claude に
+/// する(Codex は sandbox の外で動かさないので、アプリを立てる手順などを確かめられない)
 pub fn runner(profile: Option<&Profile>, tier: Tier) -> Reviewer {
-    match profile.map(|p| p.get(None, tier)) {
+    match profile.map(|p| p.prefer(None, tier, Agent::Claude)) {
         Some(a) => Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone() },
         None => Reviewer { agent: Agent::Claude, model: None, effort: None },
     }
@@ -686,6 +687,11 @@ mod tests {
             assert!(!v.iter().any(|a| a.contains("dangerously") || a.contains("danger-full")), "{v:?}");
         }
         assert_eq!(runner(None, Tier::Heavy).agent, Agent::Claude);
+        let text = "default = \"p\"\n[profile.p]\nlight = { agent = \"codex\", model = \"x\" }\nheavy = { agent = \"codex\", model = \"x\" }\n\
+             standard = [{ agent = \"codex\", model = \"x\" }, { agent = \"claude\", model = \"c\" }]\n";
+        let all = crate::profile::parse(text).unwrap();
+        let of = |t| runner(Some(all.pick(None).unwrap().1), t).agent;
+        assert_eq!((of(Tier::Standard), of(Tier::Light)), (Agent::Claude, Agent::Codex));
     }
 
     #[test]
