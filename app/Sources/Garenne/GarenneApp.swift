@@ -30,6 +30,9 @@ struct GarenneApp: App {
             // メニューの鍵は、ターミナルより先に効く(TerminalNSView.performKeyEquivalent)。
             // 手前のペインを動かす命令は、切り替えの画面を閉じてから動く(SwitcherState.command)。
             // ⌘W はウィンドウでなくペインを閉じる
+            CommandGroup(replacing: .appInfo) {
+                Button("Garenne について") { showAbout() }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("新しいワークスペース") { SwitcherState.command { Workspace.shared.newSpace() } }.keyboardShortcut("n")
                 Button("右に分ける") { SwitcherState.command { Workspace.shared.split(.horizontal) } }.keyboardShortcut("d")
@@ -579,4 +582,15 @@ enum Launch {
     static func shellQuote(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
+}
+
+/// 版は `garenne --version` と同じもの(scripts/app.sh が Info.plist に書く)。既定の表示では、日付の後ろに組み立ての番号が
+/// 出るので、代わりに版をそのまま出す
+@MainActor private func showAbout() {
+    let version = Bundle.main.object(forInfoDictionaryKey: "GarenneVersion") as? String
+    NSApp.orderFrontStandardAboutPanel(options: [
+        .applicationVersion: version ?? "版の記録なし(swift で組み立てたもの)",
+        .version: "",
+    ])
+    NSApp.activate()
 }

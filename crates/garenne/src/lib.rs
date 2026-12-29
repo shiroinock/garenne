@@ -180,6 +180,20 @@ pub(crate) fn private_file(text: &str) -> anyhow::Result<PrivateFile> {
     Ok(file)
 }
 
+/// この garenne の版(コミットの日とコミット)。Nix の組み立てが、実行ファイルの隣の `share/garenne/version` に書く。
+/// cargo で組み立てたものには無い
+pub fn version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        let read = || -> Option<String> {
+            let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+            let text = std::fs::read_to_string(exe.parent()?.parent()?.join("share/garenne/version")).ok()?;
+            Some(text.trim().to_string()).filter(|t| !t.is_empty())
+        };
+        read().unwrap_or_else(|| "版の記録なし(cargo で組み立てたもの)".into())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
