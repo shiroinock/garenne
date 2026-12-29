@@ -15,8 +15,8 @@ final class SwitcherState: ObservableObject {
 
     func toggle() { isOpen ? close() : open() }
 
-    /// 窓に重ねた画面(切り替えの画面か、ワークスペースの一覧)がキーを受けているか。そのあいだ、ペインは受け手を取らない
-    static var takesKeys: Bool { shared.isOpen || OverviewState.shared.isOpen }
+    /// 窓に重ねた画面(切り替えの画面・ワークスペースの一覧・看板)がキーを受けているか。そのあいだ、ペインは受け手を取らない
+    static var takesKeys: Bool { shared.isOpen || OverviewState.shared.isOpen || KanbanState.shared.isOpen }
 
     /// ペインからキーの受け手を外す(重ねた画面を開くとき)
     static func releaseKeys() {
@@ -36,10 +36,10 @@ final class SwitcherState: ObservableObject {
         Self.releaseKeys()
     }
 
-    /// ペインを閉じる命令:ワークスペースの一覧が開いているか、サイドバーがキーを持っているあいだは、そちらだけを閉じる(後ろのペインの
+    /// ペインを閉じる命令:ワークスペースの一覧か看板が開いているか、サイドバーがキーを持っているあいだは、そちらだけを閉じる(後ろのペインの
     /// シェルを止めないように)
     static func closeOr(_ f: () -> Void) {
-        if OverviewState.shared.isOpen { OverviewState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
+        if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
         else { command(f) }
     }
 
@@ -47,6 +47,7 @@ final class SwitcherState: ObservableObject {
     /// 下のターミナルに移ったのに画面が残るので)。画面の外で起きたこと(裏のシェルが終わった、など)では閉じない
     static func command(_ f: () -> Void) {
         shared.close()
+        KanbanState.shared.close()
         OverviewState.shared.leave(f)
     }
 
