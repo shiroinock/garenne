@@ -20,6 +20,10 @@ let package = Package(
                 // libghostty の静的ライブラリが使うもの(Ghostty の macOS アプリと同じ)
                 .linkedFramework("Carbon"),
                 .linkedLibrary("c++"),
+                // Ghostty の中のクラッシュ報告の部品(breakpad)は、アプリが立てた子が落ちた知らせも受け取り、libsystem がこの関数を
+                // 名前で探して呼ぶ。コードからは呼ばないので、release のビルドでは使われていないものとして消え、見つからないと
+                // libsystem がアプリごと exit(1) で終わらせる。消さずに残す
+                .unsafeFlags(["-Xlinker", "-u", "-Xlinker", "_catch_exception_raise"]),
             ]
         ),
     ]
