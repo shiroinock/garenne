@@ -167,7 +167,13 @@ pub struct Table {
 
 impl Table {
     pub fn parse(text: &str) -> Result<Table> {
-        let t: Table = toml::from_str(text)?;
+        // 間違いの行は引かない(人が決める画面に、設定に書かれた制御文字などが、そのまま出ないように)
+        let t: Table = toml::from_str(text).map_err(|e| {
+            let line = e
+                .span()
+                .map_or(1, |s| text.as_bytes()[..s.start.min(text.len())].iter().filter(|b| **b == b'\n').count() + 1);
+            anyhow::anyhow!("{line} 行目が読めない: {}", crate::visible(e.message()))
+        })?;
         let mut out = Table { all: t.all, repo: BTreeMap::new() };
         for (name, levels) in t.repo {
             // 端末にそのまま出すので、GitHub の名前に使える文字だけにする
@@ -485,9 +491,10 @@ mod tests {
             ("[repo.\"a/b\"]\n[repo.\"A/b\"]\n", "2回"),
             ("[all]\nmarge = \"ask\"\n", "marge"),
             ("[al]\nmerge = \"ask\"\n", "al"),
+            ("[all]\n[repo.\"me/x\u{1b}[31m\"]\n", "2 行目"),
         ] {
             let e = format!("{:#}", Table::parse(bad).unwrap_err());
-            assert!(e.contains(why), "{bad}: {e}");
+            assert!(e.contains(why) && !e.contains(char::is_control), "{bad}: {e:?}");
         }
     }
 
