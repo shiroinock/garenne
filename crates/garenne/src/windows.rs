@@ -1,9 +1,11 @@
 //! エージェントの立てたアプリが、人の画面に窓を出す・手前を取るのを、仕組みで止める。
 //!
-//! 2つを重ねる。
-//! 1. 入口:エージェントの `PATH` の先頭に、`open` と `osascript` の包みを置き([`write_gates`])、人の画面に出る使い方を断る
-//!    ([`gate`])。
-//! 2. 見張り([`Guard`]):本体が、知っているエージェントの子孫を短い間で見て、窓なしの指定の無いブラウザを、窓が出る前に止める。
+//! 3つを重ねる。
+//! 1. いつも窓なしにする:エージェントの Node が立てるブラウザに、窓なしの指定を必ず足す(`windows/headless.cjs`。環境変数
+//!    `NODE_OPTIONS` で読ませる)。Playwright・Puppeteer・chrome-devtools-mcp は、どう頼んでもここを通るので、断られも止められもせず、
+//!    窓なしで普通に動く。
+//! 2. 入口で断る:エージェントの `PATH` の先頭に、`open` と `osascript` の包みを置き、人の画面に出る使い方を断る([`gate`])。
+//! 3. 最後の網([`Guard`]):Node を通さず、場所を直に指して立てたもののために、本体が、知っているエージェントの子孫を短い間で見て、窓なしの指定の無いブラウザを、窓が出る前に止める。
 //!    ほかのアプリは、止めずに記録だけする(取り違えが無いことを見てから、止めるものを広げる)。
 //!
 //! 止める相手を間違えると、人の作業が消える。だから、名前や実行ファイルでは決めず、親をたどってエージェントに行き着くことを、
@@ -13,7 +15,7 @@
 //! `open` で開いたアプリは launchd が立てるので、親をたどれない。それは入口で断り、すり抜けたものは「分からない」と記録する。
 
 use crate::process::{self, Running};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -37,7 +39,12 @@ const BROWSERS: &[&str] = &[
     "Brave Browser",
     "firefox",
     "Nightly",
+    // Playwright の WebKit
+    "Playwright",
 ];
+
+/// 環境変数 [`MOZ`] で窓なしになるもの(Chrome などには効かない)
+const FIREFOX: &[&str] = &["firefox", "Nightly"];
 
 /// 子孫をたどるのをここで止めるプログラム。中で人のシェルが動くので、エージェントが立てたものでも、その先は人のものとみなす
 const HOSTS: &[&str] = &["garenne-pty", "tmux", "screen", "zellij"];
@@ -109,8 +116,9 @@ fn app(exe: &Path) -> Option<&str> {
 
 /// 窓を出さない使い方か(窓なしの指定か、版を出して終わるだけ)
 fn windowless(argv: &[String]) -> bool {
-    argv.iter().skip(1).any(|a| {
-        let a = a.strip_prefix('-').map_or(a.as_str(), |b| b.strip_prefix('-').unwrap_or(b));
+    // `--` のあとは、指定でなく、開くページ
+    argv.iter().skip(1).take_while(|a| *a != "--").any(|a| {
+        let Some(a) = a.strip_prefix('-').map(|a| a.strip_prefix('-').unwrap_or(a)) else { return false };
         a == "headless" || a == "version" || a.strip_prefix("headless=").is_some_and(|v| v != "false")
     })
 }
@@ -125,6 +133,8 @@ fn name_of(exe: &Path) -> Option<&str> {
 pub(crate) trait Look {
     fn exe(&self, pid: u32) -> Option<PathBuf>;
     fn argv(&self, pid: u32) -> Option<Vec<String>>;
+    /// Firefox を窓なしにする環境変数が付いているか
+    fn moz_headless(&self, pid: u32) -> bool;
 }
 
 pub(crate) struct Real;
@@ -135,6 +145,9 @@ impl Look for Real {
     }
     fn argv(&self, pid: u32) -> Option<Vec<String>> {
         process::argv(pid)
+    }
+    fn moz_headless(&self, pid: u32) -> bool {
+        process::has_env_name(pid, MOZ)
     }
 }
 
@@ -187,7 +200,11 @@ impl Guard {
         let mut hosts: HashMap<u32, bool> = HashMap::new();
         let mut is_host = |pid: u32, e: &Option<PathBuf>| {
             *hosts.entry(pid).or_insert_with(|| {
-                named(e, HOSTS)
+                // 実行ファイルが分からない(動いているあいだに消された、など)ものは、人のシェルを抱えているかもしれない。
+                // ブラウザのほかのアプリも、中で人がターミナルを使っているかもしれない
+                e.is_none()
+                    || e.as_ref().and_then(|e| app(e)).is_some_and(|a| !BROWSERS.contains(&a))
+                    || named(e, HOSTS)
                     || named(e, &["garenne"])
                         && look.argv(pid).is_none_or(|a| a.get(1).is_some_and(|a| a == "pty-serve"))
             })
@@ -228,7 +245,8 @@ impl Guard {
                 Some(who) => {
                     let argv = BROWSERS.contains(&name.as_str()).then(|| look.argv(p.pid)).flatten();
                     // 引数を読めなければ、窓なしかが分からないので、止めない
-                    let shows = argv.is_some_and(|a| !a.is_empty() && !windowless(&a));
+                    let shows = argv.is_some_and(|a| !a.is_empty() && !windowless(&a))
+                        && !(FIREFOX.contains(&name.as_str()) && look.moz_headless(p.pid));
                     // 本体が流す段は、端末につながない。つながっていれば、持ち手の先の人のシェルかもしれないので、止めない
                     let stop = shows && (who.is_some() || !p.tty);
                     (who, if stop { What::Stopped } else { What::Seen })
@@ -267,7 +285,8 @@ impl Hit {
 /// 止めたことを、立てたエージェントに返す文
 pub(crate) fn told(f: &Found) -> String {
     format!(
-        "あなたの立てた {} を、窓が出る前に止めた(PID {})。人が作業している画面に窓を出さないため。\n\
+        "あなたか、あなたのタスクの段が立てた {} を、窓が出る前に止めた(PID {})。人が作業している画面に窓を出さないため。\n\
+         ふつうは、Node から立てれば窓なしになる。これは場所を直に指して立てたので、窓が出るところだった。\n\
          窓なしで立てる:Chrome は `--headless=new`、Playwright は headless(既定)のまま、Puppeteer は `headless: true`、\
          chrome-devtools-mcp は `--headless`。\n\
          人の Chrome を見る・触る頼みなら、新しく立てずに、動いているものにつなぐ。\
@@ -276,22 +295,92 @@ pub(crate) fn told(f: &Found) -> String {
     )
 }
 
+/// Firefox を窓なしにする環境変数
+const MOZ: &str = "MOZ_HEADLESS";
+
 /// 包みを置く道具
 const GATES: &[&str] = &["open", "osascript"];
 
-/// エージェントの `PATH` の先頭のフォルダに、包みを置く(macOS だけ)
-pub(crate) fn write_gates(dir: &Path) -> Result<()> {
+/// Node に読ませるもの
+const SHIM: &str = "headless.cjs";
+
+/// エージェントの `PATH` の先頭のフォルダに、包みと、Node に読ませるものを置く(macOS だけ)
+/// 包みは `garenne`(シェルの文。無ければ、同じフォルダのもの)を呼ぶ
+pub(crate) fn write_gates(dir: &Path, garenne: Option<&Path>) -> Result<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
+    crate::wrap::write_if_changed(&dir.join(SHIM), include_str!("windows/headless.cjs"), 0o644)?;
+    let exe = match garenne {
+        Some(g) => crate::wrap::sh_quote(g.to_str().context("garenne の場所が UTF-8 でない")?),
+        None => "\"$(dirname \"$0\")/garenne\"".into(),
+    };
     for name in GATES {
         let body = format!(
             "#!/bin/sh\n# garenne が書く。エージェントが、人の画面に窓を出さないようにする包み\n\
-             exec \"$(dirname \"$0\")/garenne\" window-gate {name} \"$@\"\n"
+             exec {exe} window-gate {name} \"$@\"\n"
         );
         crate::wrap::write_if_changed(&dir.join(name), &body, 0o755)?;
     }
     Ok(())
+}
+
+/// `dir`([`write_gates`] で用意したフォルダ)のものを Node に読ませる `NODE_OPTIONS`。`now` は今の値(人が決めたものは残す)。
+/// 用意が無ければ None
+pub(crate) fn node_options(dir: &Path, now: Option<&str>) -> Option<String> {
+    let shim = dir.join(SHIM);
+    // 引用符の中では `\` と `"` を逃がす(Node の決まり)
+    let path = shim.to_str().filter(|_| shim.is_file())?.replace('\\', "\\\\").replace('"', "\\\"");
+    let mine = format!("--require \"{path}\"");
+    Some(match now.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) if n.contains(&mine) => n.into(),
+        Some(n) => format!("{mine} {n}"),
+        None => mine,
+    })
+}
+
+/// エージェントと、本体が流す段の環境に入れるもの(`PATH` は、`dir` を先頭に置くこと)。`now` は今の `NODE_OPTIONS`
+pub(crate) fn quiet_env(dir: &Path, now: Option<&str>) -> Vec<(&'static str, String)> {
+    node_options(dir, now).map(|o| vec![("NODE_OPTIONS", o), (MOZ, "1".into())]).unwrap_or_default()
+}
+
+/// 本体が流す段の環境に入れるもの。段の中のコマンドが garenne を見つけるかは変えないので、包みだけの別のフォルダを使う
+pub(crate) fn step_env(
+    data: &Path,
+    exe: &Path,
+    path: Option<&str>,
+    node: Option<&str>,
+) -> Result<Vec<(&'static str, String)>> {
+    let dir = data.join("bin/steps");
+    garenne_pty::create_private_dir(&data.join("bin"))?;
+    garenne_pty::create_private_dir(&dir)?;
+    write_gates(&dir, Some(exe))?;
+    let mut env = quiet_env(&dir, node);
+    if !env.is_empty() {
+        env.push(("PATH", format!("{}:{}", dir.display(), path.unwrap_or("/usr/bin:/bin"))));
+    }
+    Ok(env)
+}
+
+/// 人のシェルのペインに渡す前に、エージェントのためのもの(包みのフォルダと、窓なしの指定)を外す。エージェントが立てた画面の
+/// ペインを人が使っても、`open` を断らないように
+pub(crate) fn for_people(path: &str, node: Option<&str>, moz: bool) -> (String, Vec<(&'static str, String)>) {
+    let ours = |d: &str| Path::new(d).join(SHIM).is_file();
+    let kept: Vec<&str> = path.split(':').filter(|d| d.is_empty() || !ours(d)).collect();
+    let mut env = Vec::new();
+    if let Some(n) = node.filter(|n| n.contains(SHIM)) {
+        // 自分で足した `--require "…/headless.cjs"` だけを外す
+        let mut rest = n.to_string();
+        while let Some(end) = rest.find(&format!("/{SHIM}\"")) {
+            let Some(start) = rest[..end].rfind("--require \"") else { break };
+            rest.replace_range(start..end + SHIM.len() + 2, "");
+        }
+        env.push(("NODE_OPTIONS", rest.trim().to_string()));
+        if moz {
+            env.push((MOZ, String::new()));
+        }
+    }
+    (kept.join(":"), env)
 }
 
 /// 入口での決め方
@@ -344,9 +433,9 @@ fn script_of(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Option<
         match a.as_str() {
             "-e" => said.push(it.next()?.clone()),
             "-l" | "-s" => drop(it.next()),
-            "-i" => return None,
             "-" => return stdin(),
-            f if f.starts_with('-') => {}
+            // くっつけて書いた文(`-e'…'`)や、知らない形は、流すものと見たものが食い違いうるので、読めないとする
+            f if f.starts_with('-') => return None,
             _ if !said.is_empty() => break,
             file => return std::fs::read_to_string(file).ok(),
         }
@@ -418,13 +507,20 @@ mod tests {
     #[derive(Default)]
     struct Fake(HashMap<u32, (&'static str, Option<Vec<&'static str>>)>);
 
+    /// 実行ファイルが分からないもの
+    const LOST: &str = "";
+
     impl Look for Fake {
         fn exe(&self, pid: u32) -> Option<PathBuf> {
-            self.0.get(&pid).map(|p| p.0.into())
+            self.0.get(&pid).filter(|p| p.0 != LOST).map(|p| p.0.into())
         }
         fn argv(&self, pid: u32) -> Option<Vec<String>> {
             let v = self.0.get(&pid)?.1.as_ref()?;
             Some(std::iter::once("x").chain(v.iter().copied()).map(String::from).collect())
+        }
+        fn moz_headless(&self, pid: u32) -> bool {
+            // エージェントの環境には、いつも付いている
+            self.0.contains_key(&pid)
         }
     }
 
@@ -478,6 +574,9 @@ mod tests {
             chrome(13, 10, 110, &["--headless"]),
             chrome(14, 10, 110, &["--version"]),
             chrome(15, 10, 110, &["--headless=false"]),
+            (20, 10, 110, "/A/Firefox.app/Contents/MacOS/firefox", Some(vec!["about:blank"])),
+            chrome(18, 10, 110, &["version"]),
+            chrome(19, 10, 110, &["--", "--headless"]),
             // 引数を読めなければ、止めない
             (16, 10, 110, CHROME, None),
             // 手伝いのアプリは、頭のものと一緒に終わる
@@ -493,7 +592,10 @@ mod tests {
                 (13, What::Seen, a()),
                 (14, What::Seen, a()),
                 (15, What::Stopped, a()),
-                (16, What::Seen, a())
+                (16, What::Seen, a()),
+                (18, What::Stopped, a()),
+                (19, What::Stopped, a()),
+                (20, What::Seen, a())
             ]
         );
         assert!(see(&mut g, &[(10, 50, "a")], &procs).is_empty(), "同じものを2度数えない");
@@ -539,6 +641,13 @@ mod tests {
                 // 引数を読めない garenne も、持ち手かもしれない
                 (26, 10, 105, "/bin/garenne", None),
                 chrome(27, 26, 120, &[]),
+                // 動いているあいだに実行ファイルを消された tmux など
+                (28, 10, 105, LOST, None),
+                chrome(29, 28, 120, &[]),
+                // エージェントが開いたターミナルの中で、人がシェルを使っているかもしれない
+                (30, 10, 90, "/Applications/Term.app/Contents/MacOS/term", None),
+                (31, 30, 105, "/bin/zsh", None),
+                chrome(32, 31, 120, &[]),
                 // 列を通して流したものは、エージェントのもの
                 (18, 10, 105, "/nix/bin/.garenne-wrapped", Some(vec!["queue", "run"])),
                 chrome(19, 18, 120, &[]),
@@ -586,6 +695,26 @@ mod tests {
     }
 
     #[test]
+    fn node_reads_the_shim_and_keeps_what_was_there() {
+        let d = std::env::temp_dir().join(format!("garenne shim {}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(node_options(&d, None), None, "用意が無ければ、Node が立たなくなるので足さない");
+        std::fs::write(d.join(SHIM), "").unwrap();
+        let mine = format!("--require \"{}\"", d.join(SHIM).display());
+        assert_eq!(node_options(&d, Some(" ")), Some(mine.clone()));
+        let both = node_options(&d, Some("--max-old-space-size=99")).unwrap();
+        assert_eq!(both, format!("{mine} --max-old-space-size=99"));
+        assert_eq!(node_options(&d, Some(&both)), Some(both.clone()), "重ねて足さない");
+        // 人のペインでは外す
+        let path = format!("{}:/usr/bin", d.display());
+        let (path, env) = for_people(&path, Some(&both), true);
+        assert_eq!(path, "/usr/bin");
+        assert_eq!(env, [("NODE_OPTIONS", "--max-old-space-size=99".into()), (MOZ, String::new())]);
+        assert_eq!(for_people("/bin", Some("--x"), true), ("/bin".into(), vec![]), "人が決めたものは変えない");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn gates_refuse_what_shows_up() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(judge_open(&v(&["-a", "Safari"])), Gate::Refuse);
@@ -606,5 +735,6 @@ mod tests {
         assert_eq!(script_of(&v(&["-l", "JavaScript", "-e", "a", "-e", "b", "x"]), || None), Some("a\nb".into()));
         assert_eq!(script_of(&v(&["-"]), || Some("s".into())), Some("s".into()));
         assert_eq!(script_of(&v(&["/no/such"]), || Some("s".into())), None);
+        assert_eq!(script_of(&v(&["-eactivate"]), || Some(String::new())), None, "くっつけて書いた文を見落とさない");
     }
 }

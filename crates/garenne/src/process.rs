@@ -203,6 +203,13 @@ fn has_env(pid: u32, var: &str) -> bool {
     args_env(pid).is_some_and(|(_, env)| env.iter().any(|e| e == var.as_bytes()))
 }
 
+/// プロセスを立てたときの環境に、空でない `name` があるか
+pub(crate) fn has_env_name(pid: u32, name: &str) -> bool {
+    let set =
+        |e: &Vec<u8>| e.strip_prefix(name.as_bytes()).and_then(|e| e.strip_prefix(b"=")).is_some_and(|v| !v.is_empty());
+    args_env(pid).is_some_and(|(_, env)| env.iter().any(set))
+}
+
 /// 今動いている、自分のユーザーのプロセスと、立てたときの引数・環境(読めないものは除く)
 pub(crate) struct Seen {
     pub pid: u32,

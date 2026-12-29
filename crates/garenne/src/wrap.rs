@@ -289,7 +289,10 @@ pub fn setup(data: &Path, exe: &Path) -> Result<BTreeMap<String, String>> {
     let bin_s = bin.to_str().context("データの置き場が UTF-8 でない")?.to_string();
     let mut env = BTreeMap::new();
     env.insert(WRAP_DIR_ENV.into(), bin_s.clone());
-    let path = std::env::var("PATH").unwrap_or_default();
+    let node = std::env::var("NODE_OPTIONS").ok();
+    let moz = std::env::var_os("MOZ_HEADLESS").is_some();
+    let (path, cleaned) = crate::windows::for_people(&std::env::var("PATH").unwrap_or_default(), node.as_deref(), moz);
+    env.extend(cleaned.into_iter().map(|(k, v)| (k.to_string(), v)));
     let rest: Vec<&str> = path.split(':').filter(|p| !p.is_empty() && *p != bin_s).collect();
     let cli_s = cli.to_str().context("データの置き場が UTF-8 でない")?.to_string();
     env.insert(CLI_DIR_ENV.into(), cli_s.clone());
@@ -333,7 +336,10 @@ pub(crate) fn write_if_changed(p: &Path, body: &str, mode: u32) -> Result<()> {
     {
         return Ok(());
     }
-    let tmp = p.with_extension(format!("tmp{}", std::process::id()));
+    // 同じプロセスの中で同時に書いても、ぶつからない名前にする
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = p.with_extension(format!("tmp{}-{n}", std::process::id()));
     std::fs::write(&tmp, body)?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
     std::fs::rename(&tmp, p).with_context(|| format!("書けない: {}", p.display()))?;
@@ -592,6 +598,7 @@ fn launch(
     // 声かけのとおり `garenne inbox` と打てば、この garenne が走るよう、PATH の先頭に置く
     let path = std::env::var("PATH").unwrap_or_default();
     cmd.env("PATH", format!("{}:{path}", bin.display()));
+    cmd.envs(crate::windows::quiet_env(bin, std::env::var("NODE_OPTIONS").ok().as_deref()));
     // 端末からのシグナル(Ctrl+C など)は、同じプロセスグループの子が自分で受ける。ラッパーは、子が終わるのを
     // 見届けて本体に知らせるまで残る。ほかのプロセスがラッパーに送ったもの(`kill -HUP <ラッパー>`)は子に回す。
     // シグナルは届け出の前から止めてある(run)。子では元に戻す

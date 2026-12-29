@@ -568,7 +568,7 @@ pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
     if !keep(&shared) {
         relink(&shared, &target)?;
     }
-    crate::windows::write_gates(&dir)?;
+    crate::windows::write_gates(&dir, None)?;
     Ok(dir)
 }
 
@@ -585,6 +585,10 @@ pub fn relink_session_bins(data: &Path, exe: &Path) -> Result<()> {
             && std::fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink())
         {
             relink(&link, &target)?;
+            // 包みの無い版から動いているセッションにも、包みを置く
+            if let Some(dir) = link.parent().filter(|d| *d != bin) {
+                crate::windows::write_gates(dir, None)?;
+            }
         }
     }
     Ok(())
@@ -766,6 +770,8 @@ pub fn env(
     env.insert("GARENNE_CORE_SOCK".into(), sock.to_string_lossy().into_owned());
     env.insert("GARENNE_DATA_DIR".into(), data.to_string_lossy().into_owned());
     env.insert(AGENT_ENV.into(), "1".into());
+    let quiet = crate::windows::quiet_env(bin, env.get("NODE_OPTIONS").map(String::as_str));
+    env.extend(quiet.into_iter().map(|(k, v)| (k.to_string(), v)));
     env
 }
 
