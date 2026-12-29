@@ -48,6 +48,11 @@ impl Names {
         if role == Some(&Role::Desk) {
             return "窓口".into();
         }
+        let led = self.tasks.values().filter(|t| !t.closed && t.lead.as_deref() == Some(id));
+        let led: Vec<_> = led.map(|t| format!("「{}」", t.title)).collect();
+        if led.len() > 1 {
+            return format!("{}のリード", led.concat());
+        }
         let mine = self.tasks.values().filter(|t| t.sessions.iter().any(|s| s == id));
         match (mine.max_by_key(|t| (!t.closed, t.created_ms)), role) {
             (Some(t), _) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", t.title),
@@ -148,6 +153,7 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
         by: names.who(m.by.as_deref()),
         to: m.assignee.as_ref().and_then(|a| names.tasks.get(&a.task)).map(|t| t.title.clone()),
         why: m.why.clone(),
+        said: m.said.clone(),
         at_ms: m.at_ms,
     });
     TicketView {
@@ -159,6 +165,7 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
             Some(r) => format!("routine {r}"),
             None => names.who(t.by.as_deref()),
         },
+        said: t.said.clone(),
         task: task.map(|t| t.id.clone()),
         task_title: task.map(|t| t.title.clone()),
         waiting: if t.state.closed() { Vec::new() } else { waiting },

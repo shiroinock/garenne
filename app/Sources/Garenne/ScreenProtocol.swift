@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 19
+let screenRevision: UInt32 = 20
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -217,6 +217,8 @@ struct MoveView: Codable, Equatable, Sendable {
     var atMs: UInt64
     /// 変えたのは誰か
     var by: String
+    /// 添えた人の言葉(版 19 から)
+    var said: String?
     var state: TicketState
     /// 渡した先のタスクの題(そのときのもの。あとで渡し直しても変わらない)
     var to: String?
@@ -226,6 +228,7 @@ struct MoveView: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case atMs = "at_ms"
         case by
+        case said
         case state
         case to
         case why
@@ -664,6 +667,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case ticketAdd(ScreenRequestTicketAdd)
     /// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
     case ticketPick(ScreenRequestTicketPick)
+    /// 未着手のチケットを候補に戻す(着手してよいと言ったのを、取り消す。版 19 から)
+    case ticketUnpick(ScreenRequestTicketUnpick)
     /// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)
     case ticketOrder(ScreenRequestTicketOrder)
     /// チケットを取りやめる
@@ -672,7 +677,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case routineOn(ScreenRequestRoutineOn)
     /// routine をオフにする
     case routineOff(ScreenRequestRoutineOff)
-    /// スマホの口の様子を返す(版 19 から。下の頼みも、変えたあとの様子を返す)
+    /// スマホの口の様子を返す(版 20 から。下の頼みも、変えたあとの様子を返す)
     case phone
     /// スマホの口を入れる・切る
     case phoneSwitch(ScreenRequestPhoneSwitch)
@@ -701,6 +706,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "task_file": self = .taskFile(try ScreenRequestTaskFile(from: decoder))
         case "ticket_add": self = .ticketAdd(try ScreenRequestTicketAdd(from: decoder))
         case "ticket_pick": self = .ticketPick(try ScreenRequestTicketPick(from: decoder))
+        case "ticket_unpick": self = .ticketUnpick(try ScreenRequestTicketUnpick(from: decoder))
         case "ticket_order": self = .ticketOrder(try ScreenRequestTicketOrder(from: decoder))
         case "ticket_cancel": self = .ticketCancel(try ScreenRequestTicketCancel(from: decoder))
         case "routine_on": self = .routineOn(try ScreenRequestRoutineOn(from: decoder))
@@ -756,6 +762,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .ticketPick(let v):
             try c.encode("ticket_pick", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .ticketUnpick(let v):
+            try c.encode("ticket_unpick", forKey: TagKey("op"))
             try v.encode(to: encoder)
         case .ticketOrder(let v):
             try c.encode("ticket_order", forKey: TagKey("op"))
@@ -876,6 +885,12 @@ struct ScreenRequestTicketAdd: Codable, Equatable, Sendable {
 
 /// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
 struct ScreenRequestTicketPick: Codable, Equatable, Sendable {
+    var seen: TicketState
+    var ticket: String
+}
+
+/// 未着手のチケットを候補に戻す(着手してよいと言ったのを、取り消す。版 19 から)
+struct ScreenRequestTicketUnpick: Codable, Equatable, Sendable {
     var seen: TicketState
     var ticket: String
 }
@@ -1143,9 +1158,9 @@ enum TicketPriority: String, Codable, Equatable, Sendable, CaseIterable {
 }
 
 enum TicketState: String, Codable, Equatable, Sendable, CaseIterable {
-    /// リードなどが書いた。人が選ぶまで渡せない
+    /// 人が着手してよいと言っていない。人が選ぶまで渡せない
     case candidate
-    /// 未着手
+    /// 未着手。人が着手してよいと言ったもの(人が書いた・選んだ・窓口が人の言葉を添えた・人がオンにした routine が書いた)
     case todo
     /// 渡した
     case assigned
@@ -1170,6 +1185,8 @@ struct TicketView: Codable, Equatable, Sendable {
     /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
     var prs: [PrView]?
     var repo: String
+    /// 書いたときに添えた、着手してよいという人の言葉(版 19 から)
+    var said: String?
     /// 担当のタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
     /// 書いてないものも、このチケットのものと言える
     var sole: Bool?
@@ -1192,6 +1209,7 @@ struct TicketView: Codable, Equatable, Sendable {
         case priority
         case prs
         case repo
+        case said
         case sole
         case state
         case steps

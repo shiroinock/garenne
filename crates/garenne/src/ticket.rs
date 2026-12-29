@@ -1,7 +1,7 @@
 //! この Mac の中だけのチケット(これからやる作業の書き置き)。`<データの置き場>/tickets.jsonl` に出来事を追記し、本体が
 //! 立ち上がるときに読み直す。外(GitHub など)には出さない。
 //!
-//! 人か窓口が書いたものは未着手から始まり、ほかのセッションが書いたものは候補で、人が選ぶまで渡せない。
+//! 未着手は、人が着手してよいと言ったものだけ。人が書いたものは未着手から始まり、ほかは候補で、人が選ぶまで渡せない。
 
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
@@ -44,9 +44,9 @@ impl Priority {
 #[serde(rename_all = "snake_case")]
 #[schemars(rename = "TicketState")]
 pub enum State {
-    /// リードなどが書いた。人が選ぶまで渡せない
+    /// 人が着手してよいと言っていない。人が選ぶまで渡せない
     Candidate,
-    /// 未着手
+    /// 未着手。人が着手してよいと言ったもの(人が書いた・選んだ・窓口が人の言葉を添えた・人がオンにした routine が書いた)
     Todo,
     /// 渡した
     Assigned,
@@ -134,6 +134,9 @@ pub struct Ticket {
     /// 人が画面で書いた
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub screen: bool,
+    /// 書いたときに添えた、着手してよいという人の言葉
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
     /// 書いた routine の名前(`by` は本体の印になる)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routine: Option<String>,
@@ -152,6 +155,17 @@ impl Ticket {
     /// いま渡してある先
     pub fn assignee(&self) -> Option<&Assignee> {
         self.moves.last().filter(|_| self.state == State::Assigned)?.assignee.as_ref()
+    }
+
+    /// 人が着手してよいと言ったことが、記録にあるか。あとで候補に戻していれば、無いとみなす
+    pub fn allowed(&self) -> bool {
+        let human = |by: &Option<String>, screen, said: &Option<String>| by.is_none() || screen || said.is_some();
+        let first = human(&self.by, self.screen, &self.said) || self.routine.is_some();
+        self.moves.iter().fold(first, |ok, m| match m.to {
+            State::Candidate => false,
+            State::Todo | State::Assigned => ok || human(&m.by, m.screen, &m.said),
+            State::Done | State::Cancelled => ok,
+        })
     }
 
     /// 人が戻したときの状態。PR を根拠に済みにしたものは、その前の状態(候補か未着手)、ほかは未着手
@@ -216,6 +230,9 @@ pub enum TicketAct {
         priority: Priority,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         after: Vec<String>,
+        /// 着手してよいという人の言葉(窓口が添える。無ければ候補になる)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
     },
     List,
     Edit {
@@ -228,6 +245,14 @@ pub enum TicketAct {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<String>,
         /// 頼んだ人が見ていた状態。もう変わっていれば断る(無ければ見ない)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<State>,
+    },
+    /// 未着手のものを候補に戻す(着手してよいと言ったのを、取り消す)
+    Unpick {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen: Option<State>,
     },
@@ -370,6 +395,9 @@ pub struct OpenPr {
     pub url: String,
 }
 
+/// 前の版の未着手を、候補に移したわけ
+const SWEPT: &str = "未着手を「人が着手してよいと言ったもの」だけにしたので、人の言葉が記録に無いものを候補に移した";
+
 #[derive(Serialize, Deserialize)]
 struct Line {
     v: u32,
@@ -396,6 +424,10 @@ enum Event {
     Ordered {
         ids: Vec<String>,
     },
+    /// 人の言葉が記録に無い未着手を候補に移し、窓口に知らせた(1回だけ)
+    Swept {
+        ids: Vec<String>,
+    },
     /// 窓口を起こした(`tickets` は、そのとき渡せたものと、状態を変えた回数)。多すぎるかを、あとで数える
     Woke {
         to: String,
@@ -414,6 +446,8 @@ pub struct Tickets {
     list: BTreeMap<String, Ticket>,
     /// 人が決めた、未着手の頭からの並び
     order: Vec<String>,
+    /// 人の言葉が記録に無い未着手を、候補に移して知らせ終えたか
+    swept: bool,
     /// 窓口に知らせたもの(状態を変えた回数と組。同じ様子のものを、何度も知らせないように)と、最後に知らせた時刻
     woken: std::collections::BTreeSet<(String, usize)>,
     last_woke: u64,
@@ -433,6 +467,7 @@ impl Tickets {
             path: data_dir.join("tickets.jsonl"),
             list: BTreeMap::new(),
             order: Vec::new(),
+            swept: false,
             woken: Default::default(),
             last_woke: 0,
         };
@@ -478,6 +513,7 @@ impl Tickets {
                 t.moves.push(Move { at_ms, ..moved });
             }
             Event::Ordered { ids } => self.order = ids,
+            Event::Swept { .. } => self.swept = true,
             Event::Woke { tickets, .. } => {
                 self.woken.extend(tickets);
                 self.last_woke = at_ms;
@@ -621,6 +657,38 @@ impl Tickets {
         self.get(id)?;
         self.record(id, Event::Moved { id: id.into(), moved })
     }
+
+    /// 前の版では、窓口が書いたものは人の言葉が無くても未着手だった。まだ知らせ終えていなければ、それを候補に移す
+    pub fn sweep(&mut self) -> Result<()> {
+        if self.swept {
+            return Ok(());
+        }
+        let old = self.all().into_iter().filter(|t| t.state == State::Todo && !t.allowed());
+        for id in old.map(|t| t.id.clone()).collect::<Vec<_>>() {
+            let moved = Move {
+                to: State::Candidate,
+                by: Some(crate::TASK_SENDER.into()),
+                screen: false,
+                why: Some(SWEPT.into()),
+                said: None,
+                assignee: None,
+                by_pr: None,
+                at_ms: 0,
+            };
+            self.shift(&id, moved)?;
+        }
+        Ok(())
+    }
+
+    /// 候補に移して、まだ窓口に知らせていないもの(知らせ終えていれば無し)
+    pub fn to_tell(&self) -> Option<Vec<&Ticket>> {
+        let moved = |t: &&Ticket| t.moves.iter().any(|m| m.why.as_deref() == Some(SWEPT));
+        (!self.swept).then(|| self.all().into_iter().filter(moved).collect())
+    }
+
+    pub fn told(&mut self, ids: Vec<String>) -> Result<()> {
+        self.write(Event::Swept { ids })
+    }
 }
 
 #[cfg(test)]
@@ -637,6 +705,7 @@ mod tests {
             after: after.iter().map(|s| s.to_string()).collect(),
             by: None,
             screen: false,
+            said: None,
             routine: None,
             spare: None,
             state: State::Todo,

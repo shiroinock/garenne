@@ -46,9 +46,7 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             let Some(rec) = rec.filter(|r| !r.stopped) else {
                 bail!("{me} は、本体が知っている動いているセッションでない(答えを知らせる先が分からない)");
             };
-            let me2 = me.clone();
-            let task =
-                with_tasks(core, move |t| Ok(t.of_session(&me2).map(|t| (t.id.clone(), t.title.clone())))).await?;
+            let task = super::tickets::task_for(core, &me, ticket.as_deref()).await?.map(|t| (t.id, t.title));
             let (ticket, hint) = link_ticket(core, task.as_ref().map(|t| t.0.as_str()), ticket).await?;
             let of = ticket.clone();
             let q =
@@ -155,17 +153,26 @@ pub(super) async fn open_questions(core: &Arc<Core>) -> Result<Vec<crate::questi
 pub(super) async fn task_asking(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
     let Ok(open) = open_questions(core).await else { return true };
     // 見せた commit がもうマージされていれば、レビューの答えは待たない
-    let merged = |q: &crate::question::Question| {
-        let head = q.review.as_ref().map(|r| &r.head);
-        head.is_some_and(|h| {
-            t.prs.iter().any(|p| p.state == crate::task::PrState::Merged && p.head.as_ref() == Some(h))
-        })
+    // (もう終わったタスクのものも見る)
+    let heads = with_tasks(core, |t| {
+        let prs = t.all().flat_map(|t| &t.prs).filter(|p| p.state == crate::task::PrState::Merged);
+        Ok(prs.filter_map(|p| p.head.clone()).collect::<std::collections::BTreeSet<_>>())
+    });
+    let Ok(heads) = heads.await else { return true };
+    let merged = |q: &crate::question::Question| q.review.as_ref().is_some_and(|r| heads.contains(&r.head));
+    let Ok(others) = open_tasks(core).await else { return true };
+    // ほかの開いているタスクのことを聞いたものは、そちらが待つ。もう終わったタスクのことなら、聞いたセッションを
+    // 止めると質問も消えるので、こちらが待つ
+    let mine = |q: &crate::question::Question| match &q.task {
+        Some(id) if *id == t.id => true,
+        Some(id) if others.iter().any(|o| o.id == *id) => false,
+        _ => t.sessions.contains(&q.by),
     };
-    if open.iter().any(|q| t.sessions.contains(&q.by) && !merged(q)) {
+    if open.iter().any(|q| mine(q) && !merged(q)) {
         return true;
     }
     let Ok(untold) = with_questions_read(core, |q| q.untold()).await else { return true };
-    for (q, _) in untold.into_iter().filter(|(q, _)| t.sessions.contains(&q.by)) {
+    for (q, _) in untold.into_iter().filter(|(q, _)| mine(q)) {
         let by = q.by.clone();
         match with_sessions(core, move |s, _| Ok(s.get(&by).cloned())).await {
             Ok(Some(r)) if matches!(agent_running(core, &r).await, Ok(false)) => {}

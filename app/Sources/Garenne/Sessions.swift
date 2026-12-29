@@ -445,8 +445,13 @@ extension SessionsModel {
             if id.hasPrefix("garenne:") { return "garenne" }
             return id.split(separator: "-").first.flatMap { Agent(rawValue: String($0)) }.map(SessionView.label) ?? id
         }
-        let task = openTask(of: id)?.id
-        let same = sessions.filter { $0.id != id && $0.name == s.name && openTask(of: $0.id)?.id == task }
+        // 同じタスクに並ぶもの(どちらもタスクの外にいるものも)と見分ける
+        let mine = Set(openTasks(of: id).map(\.id))
+        let same = sessions.filter { o in
+            guard o.id != id, o.name == s.name else { return false }
+            let theirs = openTasks(of: o.id).map(\.id)
+            return mine.isEmpty ? theirs.isEmpty : !mine.isDisjoint(with: theirs)
+        }
         guard !same.isEmpty else { return s.name }
         let folder = (s.cwd as NSString).lastPathComponent
         let twins = same.contains { ($0.cwd as NSString).lastPathComponent == folder }
@@ -456,7 +461,7 @@ extension SessionsModel {
 
     /// タスクの題も添えた名前(どのタスクのものかが、まわりから分からないところで使う)
     func fullName(of id: String) -> String {
-        name(of: id) + (openTask(of: id).map { "「\($0.title)」" } ?? "")
+        name(of: id) + openTasks(of: id).map { "「\($0.title)」" }.joined()
     }
 
     /// 質問の背景に出る相対パスの基準:聞いたセッションの場所。本体が聞いたものは、そのタスクのセッションの場所(worktree)
@@ -466,9 +471,21 @@ extension SessionsModel {
         return ids.lazy.compactMap { id in self.all.first { $0.id == id }?.cwd }.first
     }
 
-    /// そのセッションの入っている、開いているタスク
+    /// そのセッションの入っている、開いているタスク(リードは、2つ持つことがある)
+    func openTasks(of id: String) -> [TaskView] {
+        tasks.filter { !($0.closed ?? false) && $0.sessions.contains(id) }
+    }
+
+    /// 1つだけ選ぶなら、人の答えを待っているもの、無ければはじめのもの
     func openTask(of id: String) -> TaskView? {
-        tasks.first { !($0.closed ?? false) && $0.sessions.contains(id) }
+        let mine = openTasks(of: id)
+        return mine.first { t in asks.contains { $0.task == t.id && $0.onlyHuman } } ?? mine.first
+    }
+
+    /// 開いているタスクの題(2つ持つなら、並べる)
+    func openTitle(of id: String) -> String? {
+        let mine = openTasks(of: id).map(\.title)
+        return mine.isEmpty ? nil : mine.joined(separator: "・")
     }
 }
 

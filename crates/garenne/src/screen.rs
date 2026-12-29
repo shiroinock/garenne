@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる(上げ忘れと、ほかの枝との番号の重なりは、`schema/revisions.txt` と試験で見つける)
-pub const REVISION: u32 = 19;
+pub const REVISION: u32 = 20;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -109,6 +109,8 @@ pub enum ScreenOp {
     },
     /// チケットを未着手にする(候補を選ぶ、取りやめから戻す)。`seen` は人が見ていた状態で、もう変わっていれば断る
     TicketPick { ticket: String, seen: State },
+    /// 未着手のチケットを候補に戻す(着手してよいと言ったのを、取り消す。版 19 から)
+    TicketUnpick { ticket: String, seen: State },
     /// 未着手のチケットを、この順に並べ替える(見えている順の全部。版 18 から)
     TicketOrder { tickets: Vec<String> },
     /// チケットを取りやめる
@@ -117,7 +119,7 @@ pub enum ScreenOp {
     RoutineOn { name: String, config: Config },
     /// routine をオフにする
     RoutineOff { name: String },
-    /// スマホの口の様子を返す(版 19 から。下の頼みも、変えたあとの様子を返す)
+    /// スマホの口の様子を返す(版 20 から。下の頼みも、変えたあとの様子を返す)
     Phone,
     /// スマホの口を入れる・切る
     PhoneSwitch { on: bool },
@@ -223,6 +225,9 @@ pub struct TicketView {
     pub state: State,
     /// 書いたのは誰か
     pub by: String,
+    /// 書いたときに添えた、着手してよいという人の言葉(版 19 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
     /// 担当のタスクと、その題
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
@@ -259,6 +264,9 @@ pub struct MoveView {
     /// 渡す先を選んだ理由など
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// 添えた人の言葉(版 19 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
     pub at_ms: u64,
 }
 

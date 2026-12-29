@@ -15,7 +15,9 @@ enum KanbanText {
     static let less = "たたむ"
     static func unread(_ e: String) -> String { "読めない(\(e))" }
     static let reading = "読んでいる"
-    static let write = "TODO を書き足す", pick = "TODO にする", pickHelp = "窓口がリードに渡せるようになる"
+    static let write = "TODO を書き足す", pick = "TODO にする", pickHelp = "着手してよいことにする。空きができしだい、窓口がリードに渡す"
+    static let unpick = "候補に戻す", unpickHelp = "着手してよいと言ったのを取り消す。もう一度選ぶまで、始まらない"
+    static let said = "人の言葉"
     static let first = "いちばん上へ", up = "上へ", down = "下へ", last = "いちばん下へ"
     static let openHere = "看板で開く", openHereHelp = "頼んだこと・PR・工程・決めたこと・報告を、時の順に見る"
 
@@ -271,6 +273,14 @@ final class KanbanState: ObservableObject {
         return true
     }
 
+    /// TODO の札を、候補に戻す
+    @discardableResult func withdraw(_ id: String) -> Bool {
+        guard let t = BoardState.shared.board?.tickets.first(where: { $0.id == id && $0.state == .todo }) else { return false }
+        ViewerLog.write("unpick", to: "kanban.jsonl", [:])
+        BoardState.shared.unpick(t)
+        return true
+    }
+
     /// TODO の中で、`step` だけ動かす
     func shift(_ id: String, _ step: Int) {
         let ids = (BoardState.shared.board?.tickets ?? []).filter { $0.state == .todo }.map(\.id)
@@ -426,8 +436,8 @@ private struct KanbanColumnView: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .contentShape(Rectangle())
-        .modifier(DropPlace(on: column.lane == .todo, target: nil, over: $over))
-        .overlay { if column.lane == .todo, over == "" { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint.opacity(0.5), lineWidth: 1.5).padding(-6).allowsHitTesting(false) } }
+        .modifier(DropPlace(on: column.lane == .todo || column.lane == .candidate, over: $over) { column.lane == .todo ? state.drop($0, on: nil) : state.withdraw($0) })
+        .overlay { if over == "" { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint.opacity(0.5), lineWidth: 1.5).padding(-6).allowsHitTesting(false) } }
     }
 
     /// 候補と TODO の札は、引いて動かせる。Button だと、押したところから引けないので、引ける札だけは押すのを自分で受ける
@@ -439,7 +449,7 @@ private struct KanbanColumnView: View {
                 .help(i.title)
                 .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction { state.select(i.id) }
                 .draggable(t.id)
-                .modifier(DropPlace(on: t.state == .todo, target: t.id, over: $over))
+                .modifier(DropPlace(on: t.state == .todo, target: t.id, over: $over) { state.drop($0, on: t.id) })
                 .overlay { if over == t.id { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint, lineWidth: 2) } }
                 .contextMenu {
                     if t.state == .candidate {
@@ -449,6 +459,8 @@ private struct KanbanColumnView: View {
                         Button(KanbanText.up) { state.shift(t.id, -1) }
                         Button(KanbanText.down) { state.shift(t.id, 1) }
                         Button(KanbanText.last) { state.shift(t.id, .max / 2) }
+                        Divider()
+                        Button(KanbanText.unpick) { state.withdraw(t.id) }
                     }
                 }
         } else {
@@ -457,15 +469,16 @@ private struct KanbanColumnView: View {
     }
 }
 
-/// 札を置けるところ(`target` が無ければ、列のいちばん下)
+/// 札を置けるところ(`target` は、置く先の札。無ければ、列のすき間)
 private struct DropPlace: ViewModifier {
     let on: Bool
-    let target: String?
+    var target: String?
     @Binding var over: String?
+    let take: (String) -> Bool
 
     func body(content: Content) -> some View {
         if on {
-            content.dropDestination(for: String.self) { ids, _ in ids.first.map { KanbanState.shared.drop($0, on: target) } ?? false } isTargeted: { inside in
+            content.dropDestination(for: String.self) { ids, _ in ids.first.map(take) ?? false } isTargeted: { inside in
                 if inside { over = target ?? "" } else if over == target ?? "" { over = nil }
             }
         } else {

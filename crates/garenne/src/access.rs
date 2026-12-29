@@ -11,9 +11,9 @@
 //! | マージしてよいという人の言葉を伝える | ○ | ○ | × | × |
 //! | 方針の承認に答える | ○ | × | × | × |
 //! | 決定を記録する | 画面から(入り口はまだ無い) | ○ | 自分のタスクだけ | × |
-//! | チケットを書く | 未着手 | 未着手 | 候補 | 候補 |
+//! | チケットを書く | 未着手 | 候補(人の言葉を添えれば未着手) | 候補 | 候補 |
 //! | チケットを渡す | ○ | ○ | × | × |
-//! | 候補を選ぶ・担当を変える・取りやめる | ○ | 人の言葉を添えて | × | ×(自分の書いた候補の取りやめだけ) |
+//! | 候補を選ぶ・候補に戻す・担当を変える・取りやめる | ○ | 人の言葉を添えて | × | ×(自分の書いた候補の取りやめだけ) |
 //! | チケットを済ませる | ○ | ○ | 自分のタスクのもの | × |
 //! | 渡していないチケットを、マージ済みの PR を根拠に済ませる | ○ | ○ | ○(開いているタスクのリード) | × |
 //! | routine をオンにする・今すぐ流す | ○ | × | × | × |
@@ -33,6 +33,7 @@ use crate::session::{Role, Sessions};
 use crate::task::{TaskRec, Tasks};
 use crate::ticket::{State, Ticket};
 use anyhow::{Context, Result, bail};
+use std::path::PathBuf;
 
 /// 頼んだ人
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,14 +41,15 @@ pub enum Caller {
     /// 人(セッションの外の CLI か、画面)
     Human,
     /// セッションの中から。役は今のもの
-    Session { id: String, role: Option<Role> },
+    /// `dir` は、頼んだときの作業フォルダ
+    Session { id: String, role: Option<Role>, dir: Option<PathBuf> },
 }
 
 impl Caller {
-    pub fn of(from: Option<&str>, sessions: &Sessions) -> Caller {
+    pub fn of(from: Option<&str>, dir: Option<PathBuf>, sessions: &Sessions) -> Caller {
         match from {
             None => Caller::Human,
-            Some(id) => Caller::Session { id: id.into(), role: sessions.get(id).and_then(|r| r.role) },
+            Some(id) => Caller::Session { id: id.into(), role: sessions.get(id).and_then(|r| r.role), dir },
         }
     }
 
@@ -64,13 +66,27 @@ impl Caller {
 
     /// タスク `t` のリードで、今もリードの役か
     pub fn leads(&self, t: &TaskRec) -> bool {
-        matches!(self, Caller::Session { id, role: Some(Role::Lead) } if t.lead.as_deref() == Some(id))
+        matches!(self, Caller::Session { id, role: Some(Role::Lead), .. } if t.lead.as_deref() == Some(id))
     }
 
-    /// 今リードをしている、開いているタスク
-    pub fn led_task<'a>(&self, tasks: &'a Tasks) -> Option<&'a TaskRec> {
-        let Caller::Session { id, .. } = self else { return None };
-        tasks.of_session(id).filter(|t| self.leads(t))
+    /// 今リードをしている、開いているタスク(2つあれば、頼んだフォルダのほう。決まらなければ断る)
+    pub fn led_task<'a>(&self, tasks: &'a Tasks) -> Result<Option<&'a TaskRec>> {
+        let Caller::Session { id, dir, .. } = self else { return Ok(None) };
+        let led: Vec<_> = tasks.held(id).into_iter().filter(|t| self.leads(t)).collect();
+        tasks.pick(id, led, dir.as_deref())
+    }
+
+    /// 同じ呼び手が、フォルダ `dir` で頼んだとしたら
+    pub fn at(&self, dir: PathBuf) -> Caller {
+        match self.clone() {
+            Caller::Session { id, role, .. } => Caller::Session { id, role, dir: Some(dir) },
+            Caller::Human => Caller::Human,
+        }
+    }
+
+    /// 開いているタスクの、どれかのリードか
+    fn leads_any(&self, tasks: &Tasks) -> bool {
+        matches!(self, Caller::Session { id, .. } if tasks.held(id).iter().any(|t| self.leads(t)))
     }
 
     /// 人・窓口・`t` のリード
@@ -85,7 +101,7 @@ pub fn new_task(c: &Caller, tasks: &Tasks) -> Result<Option<String>> {
         (Caller::Human, _) | (_, Some(Role::Desk)) => Ok(None),
         // リードの役を持つだけの、タスクの中のセッションは、子を立てない
         (_, Some(Role::Lead)) => c
-            .led_task(tasks)
+            .led_task(tasks)?
             .map(|t| Some(t.id.clone()))
             .context("リードだが、どのタスクのリードでもない。子のタスクは、タスクのリードから頼む"),
         _ => bail!("タスクを頼めるのは、人・窓口・リードだけ"),
@@ -124,9 +140,20 @@ pub fn answer_question(c: &Caller, by: &str, t: Option<&TaskRec>) -> Result<()> 
     Ok(())
 }
 
-/// 書いたチケットを、人が選ばなくても渡せるか(窓口は、人に頼まれたものだけを書く)
-pub fn tickets_ready(c: &Caller) -> bool {
+/// 人と窓口か(チケットを渡す・直す・済ませる)
+fn runs_tickets(c: &Caller) -> bool {
     c.human() || c.role() == Some(Role::Desk)
+}
+
+/// 書いたチケットの、始めの状態。未着手は、人が着手してよいと言ったものだけ。窓口は、人の言葉 `said` を添える
+pub fn written(c: &Caller, said: Option<&str>) -> Result<State> {
+    if c.human() {
+        return Ok(State::Todo);
+    }
+    match said {
+        None => Ok(State::Candidate),
+        Some(_) => ticket_by_human(c, said, "チケットを未着手にする").map(|_| State::Todo),
+    }
 }
 
 /// 人が決めること(候補を選ぶ・担当を変えるなど)を頼んでよいか。窓口は、人に言われたこと `said` を添える
@@ -143,7 +170,7 @@ pub fn ticket_by_human(c: &Caller, said: Option<&str>, what: &str) -> Result<()>
 
 /// チケットを渡してよいか
 pub fn give_ticket(c: &Caller) -> Result<()> {
-    if !tickets_ready(c) {
+    if !runs_tickets(c) {
         bail!("チケットを渡せるのは、人と窓口だけ");
     }
     Ok(())
@@ -156,7 +183,7 @@ fn own_candidate(c: &Caller, t: &Ticket) -> bool {
 
 /// チケットを直してよいか
 pub fn edit_ticket(c: &Caller, t: &Ticket) -> Result<()> {
-    if !(tickets_ready(c) || own_candidate(c, t)) {
+    if !(runs_tickets(c) || own_candidate(c, t)) {
         bail!("チケットを直せるのは、人・窓口と、まだ候補のものを書いたセッションだけ");
     }
     Ok(())
@@ -183,7 +210,7 @@ fn with_pr_hint(e: anyhow::Error, t: &Ticket) -> anyhow::Error {
 
 /// マージ済みの PR を根拠に、チケットを済みにしてよいか
 pub fn finish_by_pr(c: &Caller, t: &Ticket, tasks: &Tasks) -> Result<()> {
-    if !(tickets_ready(c) || c.led_task(tasks).is_some()) {
+    if !(runs_tickets(c) || c.leads_any(tasks)) {
         bail!("PR を根拠にチケットを済みにできるのは、人・窓口・開いているタスクのリードだけ");
     }
     match t.state {
@@ -201,7 +228,7 @@ pub fn finish_ticket(c: &Caller, t: &Ticket, task: Option<&TaskRec>) -> Result<(
         let e = anyhow::anyhow!("チケット {} は候補。人が選ぶまで済みにできない", t.id);
         return Err(with_pr_hint(e, t));
     }
-    if !(tickets_ready(c) || task.is_some_and(|t| c.leads(t))) {
+    if !(runs_tickets(c) || task.is_some_and(|t| c.leads(t))) {
         let e = anyhow::anyhow!("チケットを済みにできるのは、人・窓口・担当のタスクのリードだけ");
         return Err(with_pr_hint(e, t));
     }
@@ -218,7 +245,7 @@ pub fn routine_by_human(c: &Caller, what: &str) -> Result<()> {
 
 /// routine をオフにしてよいか
 pub fn routine_off(c: &Caller) -> Result<()> {
-    if !tickets_ready(c) {
+    if !runs_tickets(c) {
         bail!("routine をオフにできるのは、人と窓口だけ");
     }
     Ok(())
@@ -259,7 +286,7 @@ pub fn start_in_task(role: Option<Role>) -> Result<()> {
 /// セッション `target` の役を、今の `now` から `to` に変えてよいか。`in_task` は、`target` が呼び手のリードするタスクの
 /// 中にいるか(`in_led_task`)
 pub fn set_role(c: &Caller, target: &str, now: Option<Role>, to: Option<Role>, in_task: bool) -> Result<()> {
-    let Caller::Session { id, role } = c else { return Ok(()) };
+    let Caller::Session { id, role, .. } = c else { return Ok(()) };
     // 窓口の役そのものを動かす(付ける・外す・移す)のは人だけ(エージェントが窓口を取り違えて動かさないように)
     if to == Some(Role::Desk) {
         bail!("窓口は人が付ける。セッションの中からは付けられない");
@@ -294,7 +321,7 @@ pub fn set_role(c: &Caller, target: &str, now: Option<Role>, to: Option<Role>, i
 
 /// セッション `target` が、`me` のリードする、開いているタスクの中にいるか(`me` が今もリードの役かは見ない)
 pub fn in_led_task(tasks: &Tasks, me: &str, target: &str) -> bool {
-    tasks.of_session(me).is_some_and(|t| t.lead.as_deref() == Some(me) && t.sessions.iter().any(|s| s == target))
+    tasks.held(me).iter().any(|t| t.lead.as_deref() == Some(me) && t.sessions.iter().any(|s| s == target))
 }
 
 /// レビューの役の付け外し(道具の縛りを変える立て直し)を頼んでよいか
@@ -335,28 +362,31 @@ mod tests {
     use crate::task::Created;
 
     fn who(id: &str, role: Option<Role>) -> Caller {
-        Caller::Session { id: id.into(), role }
+        Caller::Session { id: id.into(), role, dir: None }
     }
 
     /// 2つのタスク:a はリード lead と中のセッション imp、b は別のリード other
+    fn created(n: &str) -> Created {
+        Created {
+            title: n.into(),
+            body: None,
+            repo: "/r".into(),
+            base: "main".into(),
+            start: "origin/main".into(),
+            branch: format!("o/{n}"),
+            worktree: format!("/w/{n}"),
+            parent: None,
+            by: None,
+        }
+    }
+
     fn tasks(name: &str) -> (Tasks, String, String, std::path::PathBuf) {
         let d = std::env::temp_dir().join(format!("garenne-access-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let mut t = Tasks::load(&d).unwrap();
         let mut make = |n: &str, lead: &str| {
             let id = t.mint_id().unwrap();
-            let c = Created {
-                title: n.into(),
-                body: None,
-                repo: "/r".into(),
-                base: "main".into(),
-                start: "origin/main".into(),
-                branch: format!("o/{n}"),
-                worktree: format!("/w/{n}"),
-                parent: None,
-                by: None,
-            };
-            t.create(&id, c).unwrap();
+            t.create(&id, created(n)).unwrap();
             t.join(&id, lead, true).unwrap();
             id
         };
@@ -417,6 +447,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_lead_of_two_tasks_is_told_apart_by_the_folder() {
+        let (mut t, a, b, d) = tasks("two");
+        let one = Caller::Session { id: "claude-llllll".into(), role: Some(Role::Lead), dir: Some("/nai".into()) };
+        // 1つだけなら、フォルダは見ない
+        assert_eq!(one.led_task(&t).unwrap().unwrap().id, a);
+        let c = t.mint_id().unwrap();
+        t.create(&c, created("c")).unwrap();
+        assert!(t.take(&c, "claude-iiiiii").is_err(), "リードでないセッションは、2つ持てない");
+        t.take(&c, "claude-llllll").unwrap();
+        let at =
+            |dir: &str| Caller::Session { id: "claude-llllll".into(), role: Some(Role::Lead), dir: Some(dir.into()) };
+        let led_in =
+            |t: &Tasks, dir: &str| at(dir).led_task(t).map(|t| t.unwrap().id.clone()).map_err(|e| e.to_string());
+        let slot = t.get(&a).unwrap().worktree.clone();
+        assert_eq!((led_in(&t, &slot), led_in(&t, "/w/c/crates")), (Ok(a.clone()), Ok(c.clone())));
+        // 似た名前のフォルダも、外も、どちらとも決めない
+        for dir in ["/w/cc", "/w", "/tmp"] {
+            assert!(led_in(&t, dir).unwrap_err().contains("どれのことか決められない"), "{dir}");
+        }
+        assert!(new_task(&at("/tmp"), &t).is_err());
+        assert_eq!(new_task(&at("/w/c"), &t).unwrap(), Some(c.clone()));
+        // どちらのタスクの記録にも、手を付けられる
+        assert!(at("/tmp").leads(t.get(&a).unwrap()) && at("/tmp").leads(t.get(&c).unwrap()));
+        assert!(in_led_task(&t, "claude-llllll", "claude-iiiiii"));
+        // 書いた文の相対パスは、もう一方のタスクの worktree にいるときだけ、そのタスクの worktree から見る
+        let rec = t.get(&a).unwrap();
+        let base = |cwd: &str| rec.path_base(t.all(), "claude-llllll", Some(cwd.into()));
+        assert_eq!((base("/w/c/sub"), base("/elsewhere")), (rec.worktree.clone(), "/elsewhere".to_string()));
+        assert_eq!(base(&format!("{}/sub", rec.worktree)), format!("{}/sub", rec.worktree));
+        // 役を外されたら、どのタスクのリードでもない(迷わない)
+        let was = Caller::Session { id: "claude-llllll".into(), role: None, dir: Some("/tmp".into()) };
+        assert!(was.led_task(&t).unwrap().is_none());
+        // 3つ目は持てない
+        let e = t.mint_id().unwrap();
+        t.create(&e, created("e")).unwrap();
+        assert!(t.take(&e, "claude-llllll").unwrap_err().to_string().contains("もうタスクを 2 つ"));
+        // 片方が終わったら、そのフォルダからの頼みを、残ったほうのことにしない
+        t.close(&c, "済んだ").unwrap();
+        assert!(led_in(&t, "/w/c").unwrap_err().contains("もう終わったタスク"));
+        assert_eq!((led_in(&t, "/tmp"), led_in(&t, &slot)), (Ok(a.clone()), Ok(a.clone())));
+        // ほかのリードのいるタスクは持てない
+        assert!(t.take(&b, "claude-llllll").unwrap_err().to_string().contains("もうリード"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

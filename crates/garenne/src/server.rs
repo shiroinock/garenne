@@ -239,7 +239,10 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
     let questions = crate::question::Questions::load(&data_dir)?;
-    let tickets = crate::ticket::Tickets::load(&data_dir)?;
+    let mut tickets = crate::ticket::Tickets::load(&data_dir)?;
+    if let Err(e) = tickets.sweep() {
+        eprintln!("garenne: 人の言葉が記録に無い未着手を、候補に移せない: {e:#}");
+    }
     let routines = crate::routine::Routines::load(&data_dir)?;
     // 聞かないなら、前の数字も出さない
     let usage = match usage_poll_interval() {
@@ -315,6 +318,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
             settle_tickets(&c, false).await;
         });
     }
+    tokio::spawn(tell_swept(core.clone()));
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));
@@ -411,6 +415,16 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
 /// 終わろうとしているときの断り
 pub(crate) const STOPPING: &str = "本体を入れ替えている。少し待って呼び直す";
 
+tokio::task_local! {
+    /// いま扱っている頼みの、呼び手の作業フォルダ
+    static CALLER_DIR: Option<PathBuf>;
+}
+
+/// いま扱っている頼みの、呼び手の作業フォルダ(頼みの外か、前の版の呼び手なら無し)
+fn caller_dir() -> Option<PathBuf> {
+    CALLER_DIR.try_with(Clone::clone).ok().flatten()
+}
+
 /// 受けて、まだ答えていない頼みの数を数える印(落とすと減る)
 struct Busy(Arc<std::sync::atomic::AtomicUsize>);
 
@@ -480,6 +494,19 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
         let msg = format!("この本体のデータの置き場は {}、呼び手は {d}。ソケットの場所を分ける", core.data);
         return send(&mut wr, &Response::err(msg)).await;
     }
+    // どのタスクのことかを決めるところ([`task_for`] など)が、呼び手のフォルダを見られるように
+    let dir = req.from_dir.clone().map(PathBuf::from);
+    CALLER_DIR.scope(dir, handle_op(req, rd, wr, core, pid, busy)).await
+}
+
+async fn handle_op(
+    req: Request,
+    rd: BufReader<tokio::net::unix::OwnedReadHalf>,
+    mut wr: tokio::net::unix::OwnedWriteHalf,
+    core: Arc<Core>,
+    pid: Option<i32>,
+    busy: Busy,
+) -> Result<()> {
     let req = match req.op {
         // 流し続けるだけで、読んだことにはしないので、終わるのを待たない
         Op::Follow { session } => {
@@ -508,10 +535,12 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
             let res = async {
                 // タスクの中から、リードの役に宛てると、そのタスクのリード(リードが何人いても取り違えないように)
                 let to = match (role, &from) {
-                    (crate::session::Role::Lead, Some(me)) => match task_lead_of(&core, me).await? {
-                        Some(l) => l,
-                        None => holder_of(&core, role).await?,
-                    },
+                    (crate::session::Role::Lead, Some(me)) => {
+                        match task_lead_of(&core, me, kind, ticket.as_deref()).await? {
+                            Some(l) => l,
+                            None => holder_of(&core, role).await?,
+                        }
+                    }
                     _ => holder_of(&core, role).await?,
                 };
                 let mut res = notify_from(&core, req.v, from, to.clone(), kind, body, ticket).await?;
@@ -528,7 +557,7 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
                 let me = from
                     .clone()
                     .with_context(|| format!("上に送るのは、セッションからだけ({} が無い)", crate::SESSION_ENV))?;
-                let to = up_of(&core, &me).await?;
+                let to = up_of(&core, &me, kind, ticket.as_deref()).await?;
                 let mut res = notify_from(&core, req.v, from, to.clone(), kind, body, ticket).await?;
                 res.session = Some(to);
                 anyhow::Ok(res)
@@ -548,6 +577,7 @@ async fn handle(stream: UnixStream, core: Arc<Core>) -> Result<()> {
         Op::TaskNew { .. }
         | Op::Tasks
         | Op::Task { .. }
+        | Op::Here { .. }
         | Op::TaskAct { .. }
         | Op::Decide { .. }
         | Op::Decisions { .. } => {

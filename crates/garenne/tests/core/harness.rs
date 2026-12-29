@@ -305,20 +305,25 @@ impl Launcher {
 
     /// `session` があれば、そのセッションの中から呼ぶ
     pub fn cli_as(&self, session: Option<&str>, args: &[&str]) -> Output {
-        self.call(session, args, &[], Stdio::null())
+        self.call(session, args, &[], Stdio::null(), &self.core.dir)
     }
 
     /// 同じく、環境 `env` を足して呼ぶ(立てる振りのエージェントにも渡る)
     pub fn cli_with(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)]) -> Output {
-        self.call(session, args, env, Stdio::null())
+        self.call(session, args, env, Stdio::null(), &self.core.dir)
     }
 
     /// 同じく、標準入力に `input` をつないで呼ぶ
     pub fn cli_from(&self, session: Option<&str>, args: &[&str], input: impl Into<Stdio>) -> Output {
-        self.call(session, args, &[], input.into())
+        self.call(session, args, &[], input.into(), &self.core.dir)
     }
 
-    fn call(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)], input: Stdio) -> Output {
+    /// 同じく、フォルダ `cwd` で呼ぶ
+    pub fn cli_at(&self, cwd: &Path, session: Option<&str>, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.call(session, args, env, Stdio::null(), cwd)
+    }
+
+    fn call(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)], input: Stdio, cwd: &Path) -> Output {
         let dir = &self.core.dir;
         let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
         let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
@@ -327,7 +332,7 @@ impl Launcher {
             c.env("GARENNE_SESSION_ID", s);
         }
         c.args(args)
-            .current_dir(dir)
+            .current_dir(cwd)
             .envs(LOCAL_GIT)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
