@@ -226,11 +226,11 @@ private struct PaceDetail: View {
             if let past = pace.past(window, now) {
                 Text("縦の線は、期間がどこまで進んだか(\(Int(past * 100))%)").font(.callout).foregroundStyle(.secondary)
             }
-            if let why = pace.why {
+            if window.used >= 100 {
+                verdict("使い切った", over: true)
+            } else if let why = pace.why {
                 Label { Text("見込みは、まだ分からない") } icon: { Image(systemName: "questionmark.circle").foregroundStyle(.secondary) }
                 Text(why).font(.callout).foregroundStyle(.secondary)
-            } else if window.used >= 100 {
-                verdict("使い切った", over: true)
             } else if let out = pace.out {
                 verdict("このままだと、リセット前に使い切る", over: true)
                 Text("使い切るのは \(out)").font(.callout)
@@ -287,7 +287,11 @@ private struct PaceDetail: View {
         }
     }
 
-    private struct Dot { let at: Date, used: Double }
+    /// グラフの点。追加の枠などで 100% を越えても、グラフの中に収める
+    private struct Dot {
+        let at: Date, used: Double
+        init(at: Date, used: Double) { (self.at, self.used) = (at, min(used, 100)) }
+    }
 
     /// いまから、終わり(使い切るなら、その時刻の 100%)まで
     private func ahead(_ end: Date, _ to: UInt32?, _ out: UInt64?) -> [Dot] {
@@ -311,7 +315,7 @@ private struct PaceDetail: View {
             lines("平均", ahead(end, pace.endMean, pace.outMeanMs), .accentColor, [2, 3])
             lines("直近", ahead(end, pace.endRecent, pace.outRecentMs), .accentColor, [2, 3])
             lines("使った", past, .accentColor, [])
-            PointMark(x: .value("時刻", now), y: .value("割合", Double(window.used))).foregroundStyle(Color.accentColor)
+            PointMark(x: .value("時刻", now), y: .value("割合", min(Double(window.used), 100))).foregroundStyle(Color.accentColor)
         }
         .chartXScale(domain: start...end).chartYScale(domain: 0...100)
         .chartXAxis {
@@ -433,7 +437,10 @@ extension SelfTest {
                                (usage(.claude, [("週", 33, 4000)], at: -40).pace(calm.windows[0], [a], Date()) == nil, "pace-old")] {
                 log("SELFTEST \(ok ? "ok" : "BAD") \(name)")
             }
-            for (name, u, p) in [("8-calm", calm, a), ("9-over", over, b), ("10-young", young, c)] {
+            let spent = usage(.claude, [("週", 130, 0.95 * 10080)], at: -1)
+            let d = week(.claude, used: 130, past: 0.05, mean: nil, recent: nil, out: [0, 0], why: "期間が始まったばかりのため")
+            let more = usage(.claude, [("週", 130, 0.4 * 10080)], at: -1), e = week(.claude, used: 130, past: 0.6, mean: 217, recent: 200, out: [0, 0])
+            for (name, u, p) in [("8-calm", calm, a), ("9-over", over, b), ("10-young", young, c), ("11-spent-young", spent, d), ("12-spent", more, e)] {
                 let png = detail(u, p)
                 if png == nil { log("SELFTEST BAD \(name)") }
                 try? png?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
