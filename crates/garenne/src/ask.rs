@@ -146,7 +146,8 @@ impl Answer {
             return format!(
                 "タスク {task}「{title}」:人が、選ばずに文で答えた。\n聞いたこと:{}\n人の言葉:{}\nこれは許しではない(段は進んでいない)。人には、いまは出していない。直すことなら直してコミットする。説明や決め直しが要るなら、`garenne task word {} <題> <説明>` で文を書き直してから、`garenne task raise {} \"<返事>\"` で人に出し直す。",
                 self.question,
-                self.text.as_deref().unwrap_or_default(),
+                // 伝えた人の言い換えでなく、人の言葉そのものを渡す
+                self.said.as_deref().or(self.text.as_deref()).unwrap_or_default(),
                 self.ask,
                 self.ask
             );
@@ -378,6 +379,12 @@ impl TaskRec {
             // 動かして確かめる段は、流せなかっただけのときも、確かめずに進められる
             let verifying = f.verifying();
             // 関門は、済んだことにはできない(まだ見ていない、方針の承認まで飛ばすことになるので)
+            // 止まったあとに直してから上げたものは、いまの中身では確かめていない。それと知らずに許さないように、書いておく
+            let unseen = *limit && f.raised_head.is_some() && f.raised_head.as_deref() != f.failed_commit();
+            if unseen {
+                w.body = format!("止まったあとに変更が入っています。その変更は、まだ確かめていません。\n\n{}", w.body);
+                w.proceed.push_str("。止まったあとの変更も、確かめないまま");
+            }
             if (*limit || verifying) && !f.gating() {
                 a.choices.insert(1, choice(PROCEED, &w.proceed, None));
             }

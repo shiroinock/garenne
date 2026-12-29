@@ -994,7 +994,8 @@ impl Tasks {
     /// 聞いていること `ask` に、人が選ばずに文で答えた。続きの出来事は「聞いた」だけで、何も許さず、何も進めない
     pub fn words(&mut self, id: &str, ask: &str, text: &str, head: Option<String>, who: Answering) -> Result<TaskRec> {
         let text = crate::question::one_line(text, "答えの文")?;
-        let then = vec![Event::Heard { ask: ask.into(), text: text.clone(), head }];
+        let words = who.said.clone().unwrap_or(text.clone());
+        let then = vec![Event::Heard { ask: ask.into(), text: words, head }];
         self.settle(id, who, ask, crate::ask::OTHER, Some(text), then)
     }
 

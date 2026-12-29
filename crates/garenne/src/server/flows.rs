@@ -149,8 +149,11 @@ pub(super) async fn flow_act(
         TaskAct::FlowRetry => {
             let mut who = who;
             who.fixed = fixed(core, from, t).await?;
+            let (flow, heard) = (t.flow.clone(), t.heard.clone());
             let c = core.clone();
             with_tasks(core, move |t| {
+                // 確かめたあとに、人に上げた・人が答えたなら、窓口だけでは決められない
+                who.fixed &= t.get(&id).is_some_and(|t| t.flow == flow && t.heard == heard);
                 // 聞かれたことへの答えなら、もう聞いていなければ断る(先に再開されたものを、動かし直さないように)
                 if t.asking(&id) || who.ask.is_some() {
                     return t.answer_flow(&id, who, "retry", FlowEvent::Retried);

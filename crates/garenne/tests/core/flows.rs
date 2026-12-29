@@ -1584,7 +1584,8 @@ fn words_from_a_terminal_reach_the_lead() {
     let inbox = |who: &str| ok(&l.cli_as(Some(who), &["inbox", "--peek"]));
     ok(&l.cli(&["answer", &ask, "other", "別のやり方で直して"]));
     assert!(inbox(&lead).contains("人の言葉:別のやり方で直して") && inbox(&desk).contains("別のやり方で直して"));
-    let relay = ["answer", &ask, "other", "急がなくてよい", "--human", "急がなくてよい"];
+    // 言い換えて伝えても、リードに届くのは人の言葉そのもの
+    let relay = ["answer", &ask, "other", "ゆっくりで", "--human", "急がなくてよい"];
     ok(&l.cli_as(Some(&desk), &relay));
     assert!(inbox(&lead).contains("人の言葉:急がなくてよい") && !inbox(&desk).contains("人の言葉:急がなくてよい"));
     assert!(task_json(&l, &id)["answers"].as_array().unwrap().iter().all(|a| a["told"]["to"] == lead.as_str()));
@@ -1669,6 +1670,9 @@ fn what_is_raised_after_a_fix_is_shown_to_the_human() {
     std::fs::remove_file(slot.join("wip.txt")).unwrap();
     // 直したあとで上げたものも、そのまま進めると選べる
     ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, "進めてよいか決めてほしい"]));
+    let a = shown(&l)[0].take();
+    assert!(a["background"].as_str().unwrap().contains("その変更は、まだ確かめていません"), "{a}");
+    assert!(a["choices"][1]["label"].as_str().unwrap().contains("止まったあとの変更も、確かめないまま"), "{a}");
     ok(&l.cli(&["answer", &ask, "proceed", "--human", "進めて"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
