@@ -1472,7 +1472,8 @@ mod tests {
         let mut t = Tasks::load(&d).unwrap();
         let a = t.mint_id().unwrap();
         t.create(&a, created("1")).unwrap();
-        let start = FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into(), ticket: None };
+        let start =
+            FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into(), ticket: None, guessed: false };
         t.flow(&a, |_| Ok(Some(start))).unwrap();
         t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false, head: None }))).unwrap();
         let to = |n: u32| Answering { ask: Some(format!("{a}/flow-{n}")), screen: true, ..Default::default() };

@@ -133,6 +133,9 @@ pub enum TaskAct {
         /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+        /// 本体が付けたか(呼び手の書いたものは見ない)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        guessed: bool,
     },
     /// エージェントの段が終わった。`run` は動かした番号(遅れて届いた頼みが、同じ段の次の回を終わらせないように、
     /// 段の名前でなく番号で指す)

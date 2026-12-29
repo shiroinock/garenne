@@ -1008,14 +1008,52 @@ fn the_purpose_is_the_ticket_of_the_workflow() {
         }
     };
     const UNSURE: &str = "どれのための変更かは記録に無く";
+    // チケット無しで立てたタスクに足された1枚は、もとの仕事と区別が付かない
     let a = give("Alpha", "あの説明");
-    check(run(&[]), &["> Alpha\n> \n> あの説明"], &["> 流れ", UNSURE]);
+    check(run(&[]), &[UNSURE, "候補 1:\n> 流れ\n", "候補 2:\n> Alpha\n> \n> あの説明"], &[]);
     let b = give("Beta", "いの説明");
     check(run(&["--ticket", &b]), &["> Beta\n> \n> いの説明"], &["> 流れ", "Alpha", UNSURE]);
-    check(run(&[]), &[UNSURE, "候補 1:\n> Alpha\n", "候補 2:\n> Beta\n"], &["> 流れ"]);
     // 済んだチケットでも、指したものはそのまま渡す
     ok(&l.cli(&["ticket", "done", &a]));
     check(run(&["--ticket", &a]), &["> あの説明"], &["Beta", UNSURE]);
+    // 始める前に済んだものは、候補にしない
+    check(run(&[]), &[UNSURE, "> 流れ", "> Beta"], &["Alpha"]);
+}
+
+/// チケットから立てたタスク:1枚ならそのもの。途中で担当が変わっても、始めたときのものを候補から落とさない
+#[test]
+fn the_purpose_keeps_the_tickets_held_since_the_start() {
+    let l = Launcher::new();
+    let (_, _, slot) = task_with(&l, REVIEW);
+    let repo = slot.to_str().unwrap();
+    answer_review(&l, &[]);
+    let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
+    let (a, b) = (add("Alpha"), add("Beta"));
+    let id = ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
+    let own = PathBuf::from(task_json(&l, &id)["worktree"].as_str().unwrap());
+    commit(&own, "a.txt");
+    let flow = |args: &[&str]| ok(&l.cli(&[&["task", "flow"], args, &["--task", &id]].concat()));
+    let start = || {
+        flow(&["start", "mini"]);
+        wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running")
+    };
+    let finish = |f: serde_json::Value| {
+        flow(&["done", &f["status"]["run"].to_string()]);
+        wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+        std::fs::read_to_string(l.core.dir.join("review.prompt")).unwrap()
+    };
+    const UNSURE: &str = "どれのための変更かは記録に無く";
+    // 始めたときに1枚なら、あとから足されても変わらない
+    let f = start();
+    ok(&l.cli(&["ticket", "give", &b, "--to", &id, "--why", "x"]));
+    let p = finish(f);
+    assert!(p.contains("> Alpha") && !p.contains("Beta") && !p.contains(UNSURE), "{p}");
+    // 2枚で始めたら、途中で片方を済ませても、両方を渡す(タスクの説明は Alpha の写しなので、足さない)
+    let f = start();
+    ok(&l.cli(&["ticket", "done", &a]));
+    let p = finish(f);
+    assert!(p.contains(UNSURE) && p.contains("候補 1:\n> Alpha") && p.contains("候補 2:\n> Beta"), "{p}");
+    assert!(!p.contains("候補 3"), "{p}");
 }
 
 #[test]

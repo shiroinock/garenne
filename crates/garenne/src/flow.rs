@@ -19,6 +19,9 @@ pub struct Flow {
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// 指されたのでなく、担当していたのが1枚だったので付けたか
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guessed: bool,
     /// 今の段
     pub at: String,
     pub status: FlowStatus,
@@ -373,6 +376,9 @@ pub enum FlowEvent {
         /// どのチケットのものか(分からなければ無し)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+        /// 指されたのでなく、担当していたのが1枚だったので付けたか
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        guessed: bool,
     },
     /// 今の段を動かし始めた
     Run {
@@ -505,7 +511,7 @@ impl FlowEvent {
 
 /// 出来事を当てる
 pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
-    if let FlowEvent::Started { name, def, first, ticket } = ev {
+    if let FlowEvent::Started { name, def, first, ticket, guessed } = ev {
         let base = flow.as_ref().map_or(0, |f| f.next_run() - 1);
         let proc = flow.as_ref().and_then(|f| f.proc.clone());
         let asked = flow.as_ref().map_or(0, |f| f.asked);
@@ -513,6 +519,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             name,
             def,
             ticket,
+            guessed,
             at: first,
             status: FlowStatus::Ready,
             failures: BTreeMap::new(),
@@ -1112,7 +1119,13 @@ mod tests {
 
     fn started() -> Sim {
         let mut s = Sim(None);
-        s.ev(FlowEvent::Started { name: "x".into(), def: DEF.into(), first: "impl".into(), ticket: None });
+        s.ev(FlowEvent::Started {
+            name: "x".into(),
+            def: DEF.into(),
+            first: "impl".into(),
+            ticket: None,
+            guessed: false,
+        });
         s
     }
 
@@ -1204,7 +1217,13 @@ mod tests {
         assert_eq!((s.f().action(), s.f().active()), (None, false));
         assert_eq!(s.f().runs[0].result, Some(RunResult::Interrupted));
         // 始め直しても、番号は続きから。前のコマンドも忘れない
-        s.ev(FlowEvent::Started { name: "x".into(), def: DEF.into(), first: "impl".into(), ticket: None });
+        s.ev(FlowEvent::Started {
+            name: "x".into(),
+            def: DEF.into(),
+            first: "impl".into(),
+            ticket: None,
+            guessed: false,
+        });
         assert_eq!((s.f().runs.len(), s.f().proc.clone(), s.run()), (0, Some(proc), 2));
     }
 
@@ -1212,7 +1231,13 @@ mod tests {
     #[test]
     fn stalls_are_counted_until_the_step_goes_on() {
         let mut s = Sim(None);
-        s.ev(FlowEvent::Started { name: "x".into(), def: DEF.into(), first: "impl".into(), ticket: None });
+        s.ev(FlowEvent::Started {
+            name: "x".into(),
+            def: DEF.into(),
+            first: "impl".into(),
+            ticket: None,
+            guessed: false,
+        });
         let asked = |s: &mut Sim, limit| s.ev(FlowEvent::Asked { reason: "x".into(), limit, head: None });
         for n in 1..=3 {
             // 流している途中でも、流す前でも
@@ -1230,7 +1255,13 @@ mod tests {
     #[test]
     fn a_definition_that_no_longer_reads_asks() {
         let mut s = Sim(None);
-        s.ev(FlowEvent::Started { name: "x".into(), def: "nai".into(), first: "a".into(), ticket: None });
+        s.ev(FlowEvent::Started {
+            name: "x".into(),
+            def: "nai".into(),
+            first: "a".into(),
+            ticket: None,
+            guessed: false,
+        });
         assert!(matches!(s.f().action(), Some(Action::Ask { .. })));
     }
 
@@ -1280,7 +1311,13 @@ mod tests {
     #[test]
     fn reviews_go_back_on_accepted_findings_until_the_limit() {
         let mut s = Sim(None);
-        s.ev(FlowEvent::Started { name: "x".into(), def: REVIEW.into(), first: "impl".into(), ticket: None });
+        s.ev(FlowEvent::Started {
+            name: "x".into(),
+            def: REVIEW.into(),
+            first: "impl".into(),
+            ticket: None,
+            guessed: false,
+        });
         let wf = crate::workflow::parse(REVIEW).unwrap();
         let implement = |s: &mut Sim| {
             assert_eq!(s.f().at, "impl");
@@ -1348,7 +1385,13 @@ mod tests {
             [[step]]\nid = \"ver\"\nkind = \"verify\"\ntier = \"light\"\non_fail = \"impl\"\nmax_failures = 2\n";
         let wf = crate::workflow::parse(def).unwrap();
         let mut s = Sim(None);
-        s.ev(FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into(), ticket: None });
+        s.ev(FlowEvent::Started {
+            name: "x".into(),
+            def: def.into(),
+            first: "impl".into(),
+            ticket: None,
+            guessed: false,
+        });
         let end = |s: &mut Sim, result, next: Option<Next>| {
             let n = s.run();
             let next = next.unwrap_or_else(|| s.f().after(&wf, result == RunResult::Passed));
@@ -1358,13 +1401,25 @@ mod tests {
         // 通った回は、何度流しても上限に数えない
         for _ in 0..3 {
             s.ev(FlowEvent::Stopped);
-            s.ev(FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into(), ticket: None });
+            s.ev(FlowEvent::Started {
+                name: "x".into(),
+                def: def.into(),
+                first: "impl".into(),
+                ticket: None,
+                guessed: false,
+            });
             end(&mut s, RunResult::Passed, None);
             assert_eq!(s.f().action(), Some(Action::Verify(Tier::Light)));
             end(&mut s, RunResult::Passed, None);
             assert_eq!(s.f().status, FlowStatus::Done { told: false });
         }
-        s.ev(FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into(), ticket: None });
+        s.ev(FlowEvent::Started {
+            name: "x".into(),
+            def: def.into(),
+            first: "impl".into(),
+            ticket: None,
+            guessed: false,
+        });
         end(&mut s, RunResult::Passed, None);
         end(&mut s, RunResult::Failed, None);
         assert_eq!(s.f().at, "impl");

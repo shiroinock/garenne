@@ -62,8 +62,12 @@ async fn link_act(
     use crate::proto::TaskAct;
     let (mut of, mut hint) = (None, None);
     if let TaskAct::Plan { ticket, .. } | TaskAct::FlowStart { ticket, .. } = &mut act {
+        let named = ticket.is_some();
         (of, hint) = super::tickets::link_ticket(core, Some(id), ticket.take()).await?;
         ticket.clone_from(&of);
+        if let TaskAct::FlowStart { guessed, .. } = &mut act {
+            *guessed = of.is_some() && !named;
+        }
     }
     Ok((act, of, hint))
 }
