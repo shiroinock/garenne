@@ -244,7 +244,8 @@ final class AnswerState: ObservableObject {
         // つながるのを待っているターミナルに、あとからキーを取らせない
         moved = moves
         (spot, column) = (to, .question)
-        if to == .text || to == .note { writes += 1 } else { returns += 1 }
+        // 質問の文を選んでいるなら、選んだままにする(キーは見張りが受けるので、⌘⇧C で引用もできる)
+        if to == .text || to == .note { writes += 1 } else if !reading { returns += 1 }
     }
 
     func tab(_ step: Int) {
@@ -305,17 +306,31 @@ final class AnswerState: ObservableObject {
     /// 書く欄が、押されるなどしてキーを受けた(無くなったら nil)
     func wrote(_ s: Spot?) {
         writing = s != nil
-        if let s { (spot, column, moved) = (s, .question, moves) }
+        if let s { (reading, spot, column, moved) = (false, s, .question, moves) }
     }
 
     /// 質問の文を押すか選んだ:質問にいる。書く欄からは出ているので、枠は選択肢に戻す
     func reads() {
-        (column, moved) = (.question, moves)
-        if spot == .text || spot == .note { spot = home }
+        (reading, column, moved) = (true, .question, moves)
+        leaveField()
     }
 
+    /// 質問の文を選んでいるか
+    private(set) var reading = false
+
+    /// 見張りがキーを受けた。書いていた欄が消えたなら(本体とのつなぎが切れたときなど)、枠を選択肢に戻す
+    func landed() {
+        reading = false
+        if column == .question, !writing { leaveField() }
+    }
+
+    private func leaveField() { if spot == .text || spot == .note { spot = home } }
+
     /// ターミナルがキーを受けたか、受けなくなった
-    func terminal(_ on: Bool) { if on != typing { column = on ? .terminal : .question } }
+    func terminal(_ on: Bool) {
+        if on { reading = false }
+        if on != typing { column = on ? .terminal : .question }
+    }
 
     // MARK: 答える
 
@@ -912,6 +927,7 @@ struct AnswerKeys: NSViewRepresentable {
             }
             // 質問の文を選んでいる(ここの見張りなので、このモードの文だけが来る)
             if let t = r as? NSText, !t.isEditable, !ViewerView.contains(t) { return state.reads() }
+            if r === self { return state.landed() }
             if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || ViewerView.contains(r) { w.makeFirstResponder(self) }
         }
 

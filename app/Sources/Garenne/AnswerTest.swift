@@ -151,7 +151,17 @@ extension SelfTest {
                 await rest(0.4)
                 let t = w.firstResponder as? NSText
                 check("text-from-\(name) text=\(t != nil) editable=\(t?.isEditable ?? false)", t?.isEditable == false && at(.question, .choice(1)))
+                // 数字で選んでも、選んでいる文は残る
+                key("2", 19)
+                await rest(0.3)
+                check("kept-text", w.firstResponder === t && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
             }
+            // 書いている欄が、キーを受けなくなったら(つなぎが切れて欄が消えるなど)、枠は選択肢に戻る
+            st.go(.note)
+            await rest(0.4)
+            w.makeFirstResponder(nil)
+            await rest(0.4)
+            check("field-gone", at(.question, .choice(1)) && responder() == "KeyView")
             st.toQuestion(keepTalking: true)
             await rest(0.3)
         }

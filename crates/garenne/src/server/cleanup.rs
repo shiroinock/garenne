@@ -265,8 +265,8 @@ pub(super) async fn clean_task(
     if auto && task_asking(core, &t).await {
         return Err(Transient("人の答えを待っている", String::new()).into());
     }
-    if auto && holds_added_ticket(core, id).await {
-        return Err(Transient("あとから渡したチケットが済んでいない", String::new()).into());
+    if auto && holds_ticket(core, id).await {
+        return Err(Transient("済んでいないチケットがある", String::new()).into());
     }
     // ここから先は途中でやめないので、残った変更などを調べているあいだに、呼び手の役が外されていないかも確かめる
     recheck_caller(core, &from, id).await?;

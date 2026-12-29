@@ -180,8 +180,9 @@ pub(super) async fn merged(s: &StepCtx<'_>, n: u32, url: &str, head: Option<Stri
             Ok(f.map(|f| FlowEvent::ended(n, RunResult::Passed, note, f.after(&wf, true))))
         })
     })
-    .await
-    .map(|_| true)
+    .await?;
+    super::tickets::finish_merged(s.core);
+    Ok(true)
 }
 
 /// 小さい指摘を残した結果
