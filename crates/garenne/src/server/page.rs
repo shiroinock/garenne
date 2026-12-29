@@ -56,7 +56,7 @@ pub(super) async fn task_page(core: &Arc<Core>, id: String) -> Result<TaskPage> 
         left = left.saturating_sub(n.body.len());
         reports.push(ReportView {
             by: names.who_in(t, &n.from),
-            cwd: Some(t.path_base(cwds.get(&n.from).map(String::as_str))),
+            cwd: Some(t.path_base(names.tasks.values(), &n.from, cwds.get(&n.from).cloned())),
             body: n.body,
             at_ms: n.at_ms,
             ticket: n.ticket,
