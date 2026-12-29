@@ -41,8 +41,8 @@ type Prs = HashMap<String, (tokio::time::Instant, String, Pr)>;
 /// タスクごとの、最後に書いた時刻と、そのとき待っていたもの・渡せたチケット
 type Kept = HashMap<String, (u64, BTreeSet<On>, Option<Next>)>;
 
-/// PR の URL ごとの、head と、その CI の終わり方(終わっていなければ無し)。もう開いていなければ無し
-type Ends = HashMap<String, Option<(String, Option<End>)>>;
+/// PR の URL ごとの、head と、その CI の終わり方(終わっていなければ無し)。もう開いていなければ、その様子
+type Ends = HashMap<String, Result<(String, Option<End>), PrState>>;
 
 /// CI の終わり方
 enum End {
@@ -136,14 +136,16 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
             // また知らせる
             if p.state == PrState::Open {
                 let m = told.entry(url.clone()).or_insert_with(|| "open".into());
-                if *m == "over" && matches!(ends.get(url), Some(Some(_))) {
+                if (*m == "merged" || *m == "closed") && matches!(ends.get(url), Some(Ok(_))) {
                     *m = "open".into();
                 }
             }
             let (mark, end) = match (p.state, ends.get(url)) {
-                (PrState::Merged, _) => ("over".into(), "がマージされた"),
-                (PrState::Open, Some(None)) => ("over".into(), "がマージされたか、閉じられた"),
-                (PrState::Open, Some(Some((head, Some(e))))) => {
+                (PrState::Merged, _) | (PrState::Open, Some(Err(PrState::Merged))) => {
+                    ("merged".into(), "がマージされた")
+                }
+                (PrState::Open, Some(Err(_))) => ("closed".into(), "が、マージされずに閉じられた"),
+                (PrState::Open, Some(Ok((head, Some(e))))) => {
                     let mark = match e {
                         End::Passed => "ok".into(),
                         End::Blocked => "blocked".into(),
@@ -154,7 +156,7 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
                 _ => continue,
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
-            let new = told.get(url).map_or(mark != "over", |m| !same_mark(m, &mark));
+            let new = told.get(url).map_or(mark != "merged" && mark != "closed", |m| !same_mark(m, &mark));
             if new {
                 // 届けられなければ、次の回に知らせ直す
                 let Some(lead) = contact_lead(core, t).await else { continue };
@@ -358,7 +360,11 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
             (Some(true), "BLOCKED") => Pr::Blocked,
             _ => Pr::Checking,
         };
-        ends.insert(url.clone(), (seen.state == PrState::Open).then(|| (seen.head.clone(), End::of(&seen))));
+        let end = match seen.state {
+            PrState::Open => Ok((seen.head.clone(), End::of(&seen))),
+            over => Err(over),
+        };
+        ends.insert(url.clone(), end);
         // 調べ直しているだけなら、同じ commit の、GitHub が決めた前の様子がまだ当てはまる
         let before = lock().get(&url).filter(|(_, head, _)| *head == seen.head).map(|(.., was)| *was);
         let checking = matches!(state, Pr::Checking | Pr::Ci) && passed == Some(true) && seen.merge_state == "UNKNOWN";
