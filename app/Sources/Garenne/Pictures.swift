@@ -234,7 +234,7 @@ enum PicturesTest {
         check("missing", PictureFile.ready("\(dir)/none.png") == nil)
         try? FileManager.default.removeItem(atPath: dir)
 
-        step(3) { SelfTest.front(); main()?.setFrame(NSRect(x: 80, y: 60, width: 1100, height: 800), display: true); SidebarState.shared.open(.waiting) }
+        step(3) { SelfTest.front(); main()?.setFrame(NSRect(x: 80, y: 60, width: 1100, height: 800), display: true); AnswerState.shared.toggle() }
         step(5) { shot(main(), "1-list") }
         step(6) {
             // 質問に書かれた、はじめの画像を押したのと同じこと
