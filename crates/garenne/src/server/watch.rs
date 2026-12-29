@@ -400,7 +400,7 @@ pub(super) async fn task_working(core: &Arc<Core>, t: &crate::task::TaskRec) -> 
     false
 }
 
-pub(super) async fn session_not_in(core: &Arc<Core>, id: &str, waiting: &[&str]) -> bool {
+async fn session_not_in(core: &Arc<Core>, id: &str, waiting: &[&str]) -> bool {
     let l = id.to_string();
     let r = match with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await {
         Ok(Some(r)) => r,
@@ -422,14 +422,12 @@ pub(super) async fn session_not_in(core: &Arc<Core>, id: &str, waiting: &[&str])
         Ok(Ok((unread, _))) if unread.iter().all(|n| n.from == crate::TASK_SENDER) => {}
         _ => return true,
     }
-    match ask_pty(&r.pty_sock).await {
-        None => true,
-        Some(list) => list
-            .into_iter()
-            .find(|i| i.id == r.pty)
-            .and_then(|i| i.status)
-            .is_none_or(|st| !waiting.contains(&st.state.as_str())),
-    }
+    agent_state(&r).await.is_none_or(|st| !waiting.contains(&st.as_str()))
+}
+
+/// 持ち手に届いている、エージェントの様子(idle・blocked など。分からなければ None)
+pub(super) async fn agent_state(r: &crate::session::SessionRec) -> Option<String> {
+    ask_pty(&r.pty_sock).await?.into_iter().find(|i| i.id == r.pty)?.status.map(|st| st.state)
 }
 
 /// 見張りの見送りの数え(数・知らせた覚え・わけの種類)を捨てる(続けて見送ったときだけ数えるように)

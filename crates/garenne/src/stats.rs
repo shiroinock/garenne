@@ -139,6 +139,8 @@ pub struct Numbers {
 /// リードが手を止めていた時間と、待っていたもの
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Waits {
+    /// 期間に書かれた行の数(0 なら、測っていない)
+    pub lines: usize,
     /// 手を止めていた時間の合計(タスクごとに足す)
     pub total_ms: u64,
     /// 待っていたものごとの時間(同じときに2つ以上を待っていれば、どれにも入る)
@@ -500,7 +502,8 @@ impl Records {
     fn waits(&self, from_ms: u64, to_ms: u64) -> Waits {
         use crate::waits::{Event, LONGEST_MS, Next, On};
         type Set = std::collections::BTreeSet<On>;
-        let mut n = Waits::default();
+        let within = |at: u64| (from_ms..to_ms).contains(&at);
+        let mut n = Waits { lines: self.waits.iter().filter(|l| within(l.at_ms)).count(), ..Default::default() };
         // タスクごとの、続いている待ちの始まりと、待っているもの
         let mut open: BTreeMap<&str, (u64, &Set, Option<Next>)> = BTreeMap::new();
         let mut add = |(start, on, next): (u64, &Set, Option<Next>), end: u64| {
@@ -531,12 +534,19 @@ impl Records {
         }
         open.into_values().for_each(|was| add(was, u64::MAX));
         for (id, task) in &self.tasks {
+            // 本体が CI の通ったすぐあとにマージしたものは、見る間が無いので、マージの段を始めたときから数える
+            let mut began: BTreeMap<String, u64> = BTreeMap::new();
+            for (at_ms, ev) in flow_events(task) {
+                if let FlowEvent::Run { head, .. } = ev {
+                    began.insert(head, at_ms);
+                }
+            }
             for e in task.iter().filter(|e| e["t"] == "pr_seen" && e["state"] == "merged") {
                 let Some(pr) = e["n"].as_u64().and_then(|n| u32::try_from(n).ok()) else { continue };
-                // マージした commit の CI が通ったのを見ていなければ(本体がすぐにマージした、など)、数えない
-                let from = ready.remove(&(id.as_str(), pr)).filter(|(head, _)| e["head"] == *head);
-                let within = (from_ms..to_ms).contains(&at(e));
-                merged.extend(from.filter(|_| within).map(|(_, r)| at(e).saturating_sub(r)));
+                // マージした commit の CI が通ったのを見ていなければ、数えない
+                let from = ready.remove(&(id.as_str(), pr)).filter(|(head, _)| e["head"] == *head).map(|(_, r)| r);
+                let from = from.or_else(|| began.get(e["head"].as_str()?).copied());
+                merged.extend(from.filter(|_| within(at(e))).map(|r| at(e).saturating_sub(r)));
             }
         }
         n.merge = Span::of(merged);
@@ -702,7 +712,7 @@ const NOTES: [&str; 7] = [
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
-    "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。CI が通ってすぐに本体がマージしたものは、マージまでの長さに入らない",
+    "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分は入っていない",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
 
@@ -817,19 +827,21 @@ pub fn print(r: &Report) {
     );
     println!("  窓口を起こした数\t{}({})", n.woke, b.woke);
     let (w, old) = (&n.waits, &b.waits);
+    // 測っていない期間を、待ちが無かったように見せない
+    let time = |w: &Waits, ms: u64| if w.lines == 0 { "-".into() } else { length(ms) };
     println!("\nリードの待ち(タスクごとの合計。重なった待ちは、どれにも入る)");
-    println!("  手を止めていた\t{}({})", length(w.total_ms), length(old.total_ms));
+    println!("  手を止めていた\t{}({})", time(w, w.total_ms), time(old, old.total_ms));
     let on: std::collections::BTreeSet<_> = w.on.keys().chain(old.on.keys()).collect();
     for o in on {
-        let of = |m: &BTreeMap<_, u64>| length(m.get(o).copied().unwrap_or(0));
-        println!("  待っていたもの:{}\t{}({})", o.label(), of(&w.on), of(&old.on));
+        let of = |w: &Waits| time(w, w.on.get(o).copied().unwrap_or(0));
+        println!("  待っていたもの:{}\t{}({})", o.label(), of(w), of(old));
     }
     for (what, x) in [
         ("同じリポジトリにあった", crate::waits::Next::Here),
         ("ほかのリポジトリにだけあった", crate::waits::Next::Elsewhere),
     ] {
-        let of = |m: &BTreeMap<_, u64>| length(m.get(&x).copied().unwrap_or(0));
-        println!("  そのうち、渡せるチケットが{what}\t{}({})", of(&w.next), of(&old.next));
+        let of = |w: &Waits| time(w, w.next.get(&x).copied().unwrap_or(0));
+        println!("  そのうち、渡せるチケットが{what}\t{}({})", of(w), of(old));
     }
     println!(
         "  CI が通ってからマージまで\t{}({})\t真ん中 {}({})\t合計 {}({})",
@@ -1147,6 +1159,12 @@ mod tests {
         let other = seen.to_string().replace("\"h\"", "\"other\"");
         std::fs::write(dir.join("tasks/t-aaaaaa/events.jsonl"), other).unwrap();
         assert_eq!(Records::load(&dir).unwrap().period(T, T + 1000).numbers.waits.merge.count, 0);
+        // 本体がすぐにマージしたものは、マージの段から数える
+        let run = json!({ "t": "flow", "at_ms": T + 290, "flow": { "k": "run", "n": 1, "head": "other" } });
+        let text = format!("{run}\n{}\n", seen.to_string().replace("\"h\"", "\"other\""));
+        std::fs::write(dir.join("tasks/t-aaaaaa/events.jsonl"), text).unwrap();
+        assert_eq!(Records::load(&dir).unwrap().period(T, T + 1000).numbers.waits.merge.total_ms, 10);
+        assert_eq!((w.lines, r.period(T - DAY, T - 200).numbers.waits.lines), (6, 0));
         // 本体が止まって書き直しが途切れたら、長く待っていたことにしない
         assert_eq!(r.period(T, T + DAY).numbers.waits.on[&On::Merge], LONGEST_MS);
         std::fs::remove_dir_all(dir).unwrap();

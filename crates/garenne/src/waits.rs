@@ -33,7 +33,7 @@ pub enum On {
     Merge,
     /// 人の答えか許し
     Human,
-    /// 窓口の答え
+    /// 窓口か、親のタスクのリードの答え
     Desk,
     /// 上のどれでもない(手が空いている)
     Nothing,
@@ -47,7 +47,7 @@ impl On {
             On::Ci => "CI",
             On::Merge => "マージ",
             On::Human => "人",
-            On::Desk => "窓口の答え",
+            On::Desk => "窓口(か親のリード)の答え",
             On::Nothing => "待つものが見当たらない",
         }
     }

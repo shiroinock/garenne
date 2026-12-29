@@ -4,7 +4,7 @@ use super::*;
 use crate::flow::FlowStatus;
 use crate::routine::now;
 use crate::task::{PrState, TaskRec};
-use crate::waits::{Event, KEEP_MS, MAX_POLL_MS, Next, On};
+use crate::waits::{Event, KEEP_MS, LONGEST_MS, MAX_POLL_MS, Next, On};
 use std::collections::{BTreeSet, HashMap};
 
 /// 待ちを見る間(`GARENNE_WAITS_POLL_MS`。0 なら見ない)
@@ -13,7 +13,7 @@ pub(super) fn waits_poll_interval() -> Option<Duration> {
     (ms > 0).then(|| Duration::from_millis(ms))
 }
 
-/// 窓口に聞いてから、これより長くは、答えを待っているとみなさない(人が端末で直に答えると、答えが記録に残らないので)
+/// 上に聞いてから、これより長くは、答えを待っているとみなさない(人が端末で直に答えると、答えが記録に残らないので)
 const DESK_MS: u64 = 2 * 60 * 60_000;
 
 /// 開いている PR の様子
@@ -23,11 +23,15 @@ enum Pr {
     Ci,
     /// マージできる
     Ready,
-    /// リードが何かするまで進まない(CI が落ちた・下書き・ぶつかっている)
+    /// CI は通ったが、GitHub が止めている(承認が足りない、など)
+    Blocked,
+    /// リードが何かするまで進まない(CI が落ちた・下書き・ぶつかっている・取り込みが要る)
     Stuck,
+    /// もう閉じたかマージされた(記録には、PR の見張りが書く)
+    Over,
 }
 
-/// PR の URL ごとの、聞いた時刻・head・様子
+/// PR の URL ごとの、聞けた時刻・head・様子
 type Prs = HashMap<String, (tokio::time::Instant, String, Pr)>;
 
 /// タスクごとの、最後に書いた時刻と、そのとき待っていたもの・渡せたチケット
@@ -45,61 +49,65 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
         }
         Err(_) => return,
     };
-    let mut prs = Prs::new();
+    // GitHub の答えは遅いことがあるので、分けて聞く(ほかの待ちの記録が欠けないように)
+    let prs = Arc::new(Mutex::new(Prs::new()));
+    tokio::spawn(watch_prs(core.clone(), every * 3, prs.clone()));
     loop {
         tokio::time::sleep(every).await;
         if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        if let Err(e) = look(&core, every, &mut prs, &mut kept).await {
+        let prs = prs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Err(e) = look(&core, &prs, &mut kept).await {
             eprintln!("garenne: リードの待ちを見られない: {e:#}");
         }
     }
 }
 
-async fn look(core: &Arc<Core>, every: Duration, prs: &mut Prs, kept: &mut Kept) -> Result<()> {
-    // GitHub の答えは遅いことがあるので、先に全部聞いてから、ほかの様子を見る
-    look_prs(core, every, prs).await?;
+async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
+    while !core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Err(e) = look_prs(&core, &prs).await {
+            eprintln!("garenne: 開いている PR を見られない: {e:#}");
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+/// セッションの手の様子
+#[derive(PartialEq)]
+enum Hand {
+    /// 動かしている(分からないときも)
+    Busy,
+    /// 止めている(終わったものも)
+    Idle,
+    /// 人の許しか答えを待って止まっている
+    Blocked,
+}
+
+async fn hand(core: &Arc<Core>, id: &str) -> Hand {
+    if !session_busy(core, id).await {
+        // 裏の副エージェントの答えを待っているなら、仕事は進んでいる
+        let busy = !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(id).is_empty();
+        return if busy { Hand::Busy } else { Hand::Idle };
+    }
+    // 許しを待っているあいだに届いた知らせは読めないので、読んでいないものがあっても止まっている
+    let s = id.to_string();
+    let Ok(Some(rec)) = with_sessions(core, move |t, _| Ok(t.get(&s).cloned())).await else { return Hand::Busy };
+    if agent_state(&rec).await.as_deref() == Some("blocked") { Hand::Blocked } else { Hand::Busy }
+}
+
+async fn look(core: &Arc<Core>, prs: &Prs, kept: &mut Kept) -> Result<()> {
     let tasks = open_tasks(core).await?;
     let asks = asks(core).await?.0;
-    let ready = with_tickets(core, |t| Ok(t.ready().iter().map(|t| t.repo.clone()).collect::<Vec<_>>())).await?;
+    // 余った枠で始めるものは、渡せる相手が限られるので入れない
+    let ready = with_tickets(core, |t| {
+        Ok(t.ready().iter().filter(|t| t.spare.is_none()).map(|t| t.repo.clone()).collect::<Vec<_>>())
+    })
+    .await?;
     let (queued, running) = with_queue(core, |q| q.tasks()).await?;
     for t in &tasks {
-        let mut on = BTreeSet::new();
-        if let Some(lead) = contact_lead(core, t).await
-            && !task_working(core, t).await
-        {
-            let open: Vec<_> =
-                t.prs.iter().filter(|p| p.state == PrState::Open).filter_map(|p| p.url.as_ref()).collect();
-            let seen: Vec<Pr> = open.iter().filter_map(|u| prs.get(*u)).map(|(.., p)| *p).collect();
-            let has = |p| seen.contains(&p);
-            on.extend(queued.contains(&t.id).then_some(On::Queue));
-            on.extend(running.contains(&t.id).then_some(On::Check));
-            on.extend(has(Pr::Ci).then_some(On::Ci));
-            on.extend(has(Pr::Ready).then_some(On::Merge));
-            match flow_wait(t) {
-                // 段は、順番を待っているあいだも、動いていることになっている
-                Some(On::Check) if queued.contains(&t.id) => {}
-                // 関門は、CI のほかのもの(承認など)も待つ。PR の様子が分かっていれば、そちらを使う
-                Some(On::Ci) if !seen.is_empty() => {}
-                w => on.extend(w),
-            }
-            let mine = |a: &crate::ask::Ask| {
-                a.task.as_ref() == Some(&t.id) || a.from.as_ref().is_some_and(|f| t.sessions.contains(f))
-            };
-            // 許しを待って止まっているものは、質問の一覧に出ない
-            if asks.iter().any(|a| mine(a) && a.for_human()) || !session_not_in(core, &lead, &["blocked"]).await {
-                on.insert(On::Human);
-            }
-            on.extend(waits_for_desk(core, &lead).await.then_some(On::Desk));
-            if on.is_empty() {
-                // まだ1度も GitHub に聞けていない PR があれば、何を待っているか分からないので、書かない
-                if seen.len() < open.len() {
-                    continue;
-                }
-                on.insert(On::Nothing);
-            }
-        }
+        let queue = (queued.contains(&t.id), running.contains(&t.id));
+        let on = waiting(core, t, prs, &asks, queue).await.unwrap_or_default();
         let next = match ready.contains(&t.repo) {
             _ if on.is_empty() || ready.is_empty() => None,
             true => Some(Next::Here),
@@ -115,6 +123,58 @@ async fn look(core: &Arc<Core>, every: Duration, prs: &mut Prs, kept: &mut Kept)
     Ok(())
 }
 
+/// タスク `t` が待っているもの。だれかが手を動かしているか、リードがいないか、何を待っているか分からなければ None。
+/// `queue` は、頼んだ重い処理が、列で待っているか・動いているか
+async fn waiting(
+    core: &Arc<Core>,
+    t: &TaskRec,
+    prs: &Prs,
+    asks: &[crate::ask::Ask],
+    queue: (bool, bool),
+) -> Option<BTreeSet<On>> {
+    let lead = contact_lead(core, t).await?;
+    let mut blocked = false;
+    for s in &t.sessions {
+        match hand(core, s).await {
+            Hand::Busy => return None,
+            Hand::Blocked => blocked = true,
+            Hand::Idle => {}
+        }
+    }
+    let mut on = BTreeSet::new();
+    let open: Vec<_> = t.prs.iter().filter(|p| p.state == PrState::Open).filter_map(|p| p.url.as_ref()).collect();
+    // 長く聞けていないものは、分からないとみなす
+    let fresh = |at: &tokio::time::Instant| at.elapsed() < Duration::from_millis(LONGEST_MS);
+    let seen: Vec<Pr> =
+        open.iter().filter_map(|u| prs.get(*u)).filter(|(at, ..)| fresh(at)).map(|(.., p)| *p).collect();
+    let has = |p| seen.contains(&p);
+    on.extend(queue.0.then_some(On::Queue));
+    on.extend(queue.1.then_some(On::Check));
+    on.extend(has(Pr::Ci).then_some(On::Ci));
+    on.extend(has(Pr::Ready).then_some(On::Merge));
+    match flow_wait(t) {
+        // 段は、順番を待っているあいだも、動いていることになっている
+        Some(On::Check) if queue.0 => {}
+        // 関門は、CI のほかのもの(承認など)も待つ。PR の様子が分かっていれば、そちらを使う
+        Some(On::Ci) if !seen.is_empty() => {}
+        w => on.extend(w),
+    }
+    let mine =
+        |a: &crate::ask::Ask| a.task.as_ref() == Some(&t.id) || a.from.as_ref().is_some_and(|f| t.sessions.contains(f));
+    if blocked || has(Pr::Blocked) || asks.iter().any(|a| mine(a) && a.for_human()) {
+        on.insert(On::Human);
+    }
+    on.extend(waits_for_answer(core, &lead).await.then_some(On::Desk));
+    if on.is_empty() {
+        // 様子の分からない PR があれば、待つものが無いとは言えない
+        if seen.len() < open.len() {
+            return None;
+        }
+        on.insert(On::Nothing);
+    }
+    Some(on)
+}
+
 /// ワークフローの段を待っているか
 fn flow_wait(t: &TaskRec) -> Option<On> {
     let f = t.flow.as_ref().filter(|f| f.active())?;
@@ -126,8 +186,9 @@ fn flow_wait(t: &TaskRec) -> Option<On> {
     }
 }
 
-/// 開いている PR の様子を聞く。聞いたばかりのものは聞き直さず、聞けなかったものは前の様子のままにする
-async fn look_prs(core: &Arc<Core>, every: Duration, prs: &mut Prs) -> Result<()> {
+/// 開いている PR の様子を聞く。聞けなかったものは、前の様子のままにする
+async fn look_prs(core: &Arc<Core>, prs: &Mutex<Prs>) -> Result<()> {
+    let lock = || prs.lock().unwrap_or_else(|e| e.into_inner());
     // タスク・worktree・予定の番号・URL
     let mut open: Vec<(String, PathBuf, u32, String)> = Vec::new();
     for t in open_tasks(core).await? {
@@ -135,49 +196,47 @@ async fn look_prs(core: &Arc<Core>, every: Duration, prs: &mut Prs) -> Result<()
             open.extend(p.url.clone().map(|u| (t.id.clone(), PathBuf::from(&t.worktree), p.n, u)));
         }
     }
-    prs.retain(|u, _| open.iter().any(|(.., url)| url == u));
+    lock().retain(|u, _| open.iter().any(|(.., url)| url == u));
     for (task, dir, n, url) in open {
-        if prs.get(&url).is_some_and(|(at, ..)| at.elapsed() < every * 3) {
-            continue;
-        }
         let u = url.clone();
         let seen = tokio::task::spawn_blocking(move || crate::github::see(&dir, &crate::github::origin(&dir)?, &u));
         // 聞けないわけは、PR の見張りが残す
         let Ok(Ok(seen)) = seen.await else { continue };
-        // もうマージされたか閉じたものは、見張りが次に気付く
-        if seen.state != PrState::Open {
-            continue;
-        }
-        let now = match crate::gate::ci_passed(&seen) {
-            Some(false) => Pr::Stuck,
+        let state = match (crate::gate::ci_passed(&seen), seen.merge_state.as_str()) {
+            _ if seen.state != PrState::Open => Pr::Over,
+            (Some(false), _) | (_, "DIRTY" | "BEHIND") => Pr::Stuck,
             _ if seen.draft || seen.mergeable == "CONFLICTING" => Pr::Stuck,
-            Some(true) => Pr::Ready,
-            None => Pr::Ci,
+            (None, _) => Pr::Ci,
+            // まだ付いていない必須の検査があるか、承認が足りない
+            (Some(true), "BLOCKED") if seen.running > 0 => Pr::Ci,
+            (Some(true), "BLOCKED") => Pr::Blocked,
+            (Some(true), _) => Pr::Ready,
         };
-        let known = prs.get(&url).is_some_and(|(_, head, was)| (head, *was) == (&seen.head, now));
+        let known = lock().get(&url).is_some_and(|(_, head, was)| (head, *was) == (&seen.head, state));
         let ev = Event::Ready { task, n, head: seen.head.clone() };
         // 書けなければ、次に見たときに書き直す
-        if now == Pr::Ready && !known && !save(core, ev).await {
+        if state == Pr::Ready && !known && !save(core, ev).await {
             continue;
         }
-        prs.insert(url, (tokio::time::Instant::now(), seen.head, now));
+        lock().insert(url, (tokio::time::Instant::now(), seen.head, state));
     }
     Ok(())
 }
 
-/// 窓口に聞いて、まだ何も返ってきていないか。窓口か人から知らせが届いたら、返ってきたとみなす
-async fn waits_for_desk(core: &Arc<Core>, lead: &str) -> bool {
-    let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return false };
+/// 上(窓口か、親のタスクのリード)に聞いて、まだ何も返ってきていないか。聞いた相手か人から知らせが届いたら、返ってきたと
+/// みなす
+async fn waits_for_answer(core: &Arc<Core>, lead: &str) -> bool {
+    let Ok(up) = up_of(core, lead).await else { return false };
     let (c, lead) = (core.clone(), lead.to_string());
     let look = move || -> Result<bool> {
         let mut s = c.lock();
-        let asked = s.recent(&desk, 200, usize::MAX)?;
+        let asked = s.recent(&up, 200, usize::MAX)?;
         let asked = asked.iter().find(|(n, _)| n.from == lead && n.kind == crate::proto::Kind::Question);
         let Some(at) = asked.map(|(n, _)| n.at_ms).filter(|at| now().saturating_sub(*at) < DESK_MS) else {
             return Ok(false);
         };
         let back = s.recent(&lead, 200, usize::MAX)?;
-        Ok(!back.iter().any(|(n, _)| (n.from == desk || n.from == "human") && n.at_ms >= at))
+        Ok(!back.iter().any(|(n, _)| (n.from == up || n.from == "human") && n.at_ms >= at))
     };
     matches!(tokio::task::spawn_blocking(look).await, Ok(Ok(true)))
 }
