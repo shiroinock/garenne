@@ -27,8 +27,10 @@ enum Pr {
     Blocked,
     /// リードが何かするまで進まない(CI が落ちた・下書き・ぶつかっている・取り込みが要る)
     Stuck,
-    /// まだ分からない(GitHub が、マージできるかを調べている)か、もう閉じたかマージされた(記録には、PR の見張りが書く)
-    Unclear,
+    /// CI は通り、マージできるかを GitHub が調べている(ふつうは数秒で決まる)。マージを待っているとみなす
+    Checking,
+    /// もう閉じたかマージされた(記録には、PR の見張りが書く)
+    Over,
 }
 
 /// PR の URL ごとの、聞けた時刻・head・様子
@@ -160,12 +162,12 @@ async fn waiting(
     on.extend(queue.0.then_some(On::Queue));
     on.extend(queue.1.then_some(On::Check));
     on.extend(has(Pr::Ci).then_some(On::Ci));
-    on.extend(has(Pr::Ready).then_some(On::Merge));
+    on.extend((has(Pr::Ready) || has(Pr::Checking)).then_some(On::Merge));
     match flow_wait(t) {
         // 段は、順番を待っているあいだも、動いていることになっている
         Some(On::Check) if queue.0 => {}
         // 関門は、CI のほかのもの(承認など)も待つ。PR の様子が分かっていれば、そちらを使う
-        Some(On::Ci) if seen.iter().any(|p| *p != Pr::Unclear) => {}
+        Some(On::Ci) if seen.iter().any(|p| *p != Pr::Over) => {}
         w => on.extend(w),
     }
     let mine =
@@ -176,7 +178,7 @@ async fn waiting(
     on.extend(waits_for_answer(core, &lead).await.then_some(On::Desk));
     if on.is_empty() {
         // 様子の分からない PR があれば、待つものが無いとは言えない
-        if seen.len() < open.len() || has(Pr::Unclear) {
+        if seen.len() < open.len() || has(Pr::Over) {
             return None;
         }
         on.insert(On::Nothing);
@@ -215,7 +217,7 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
         // 聞けないわけは、PR の見張りが残す
         let Ok(Ok(seen)) = seen.await else { continue };
         let state = match (crate::gate::ci_passed(&seen), seen.merge_state.as_str()) {
-            _ if seen.state != PrState::Open => Pr::Unclear,
+            _ if seen.state != PrState::Open => Pr::Over,
             (Some(false), _) | (_, "DIRTY" | "BEHIND") => Pr::Stuck,
             _ if seen.draft || seen.mergeable == "CONFLICTING" => Pr::Stuck,
             (None, _) => Pr::Ci,
@@ -223,22 +225,17 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
             (Some(true), "BLOCKED") if seen.running > 0 => Pr::Ci,
             (Some(true), "BLOCKED") => Pr::Blocked,
             (Some(true), "CLEAN" | "HAS_HOOKS" | "UNSTABLE") => Pr::Ready,
-            _ => Pr::Unclear,
+            _ => Pr::Checking,
         };
-        let mut at = tokio::time::Instant::now();
-        if state == Pr::Unclear && seen.state == PrState::Open {
-            // すぐに決まることが多いので、同じ commit なら前の様子のままにし、次の回に聞き直す
-            if lock().get(&url).is_some_and(|(_, head, _)| *head == seen.head) {
-                continue;
-            }
-            at = at.checked_sub(keep).unwrap_or(at);
-        }
         let known = lock().get(&url).is_some_and(|(_, head, was)| (head, *was) == (&seen.head, state));
         let ev = Event::Ready { task, n, head: seen.head.clone() };
         // 書けなければ、次に見たときに書き直す
         if state == Pr::Ready && !known && !save(core, ev).await {
             continue;
         }
+        // 調べている途中のものは、次の回に聞き直す
+        let now = tokio::time::Instant::now();
+        let at = if state == Pr::Checking { now.checked_sub(keep).unwrap_or(now) } else { now };
         lock().insert(url, (at, seen.head, state));
     }
     Ok(())
