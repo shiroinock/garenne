@@ -921,7 +921,10 @@ pub fn trim_target(slot: &Path) -> u64 {
         let locks: Vec<_> = names.filter(is_lock).collect();
         let held: Vec<_> =
             locks.iter().filter_map(|l| std::fs::File::open(l).ok().filter(|f| f.try_lock().is_ok())).collect();
+        // 閉じるだけだと、ちょうど立てている途中の子が、鍵を持ったままになることがある
+        let unlock = |held: Vec<std::fs::File>| held.iter().for_each(|f| _ = f.unlock());
         if locks.is_empty() || held.len() != locks.len() {
+            unlock(held);
             continue;
         }
         for f in std::fs::read_dir(p.join("deps")).into_iter().flatten().flatten().map(|e| e.path()) {
@@ -934,7 +937,7 @@ pub fn trim_target(slot: &Path) -> u64 {
                 sum += size.unwrap_or(0);
             }
         }
-        drop(held);
+        unlock(held);
     }
     sum
 }
