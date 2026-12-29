@@ -101,6 +101,8 @@ final class SessionsModel: ObservableObject {
     @Published var queue: QueueCount?
     /// Claude と Codex の使用量(本体につなげないあいだは、前のものを残す。いつの数字かは一緒に出す)
     @Published var usage: [AgentUsage] = []
+    /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(計算は本体がする)
+    @Published var paces: [UsagePace] = []
     /// 書きかけの答え(質問の ID ごと)
     @Published var drafts: [String: AskDraft] = [:]
     /// この画面で答えたもの(新しいものから。答えた所に、跡を残すため)
@@ -177,6 +179,7 @@ final class SessionsModel: ObservableObject {
         tasks = snap.tasks
         queue = snap.queue
         if let u = snap.usage, u != usage { usage = u }
+        if let p = snap.paces, p != paces { paces = p }
         settleDrafts()
         if back, error == nil { remindUnsent() }
         show()

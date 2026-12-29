@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 // 窓のいちばん下の、1行のステータスバー。見ておくだけのもの(Claude と Codex の使用量・重い処理の列)と、
@@ -16,7 +17,7 @@ struct StatusBar: View {
         // 時刻のもの(戻るまで・古さ)を、数字が届かなくても直す
         TimelineView(.periodic(from: .now, by: 30)) { now in
             HStack(spacing: 14) {
-                ForEach(model.usage, id: \.agent) { UsageMeter(usage: $0, now: now.date) }
+                ForEach(model.usage, id: \.agent) { UsageMeter(usage: $0, paces: model.paces, now: now.date) }
                 Spacer(minLength: 0)
                 DeskBadge(now: now.date)
                 QueueBadge(model: model)
@@ -68,41 +69,46 @@ extension AgentUsage {
 /// 1つのエージェントの、いちばん詰まっている枠。押すと、全部の枠を出す
 private struct UsageMeter: View {
     let usage: AgentUsage
+    let paces: [UsagePace]
     let now: Date
     @State private var open = false
 
     var body: some View {
-        let w = usage.tightest(now), old = usage.old(now)
+        let w = usage.tightest(now), old = usage.old(now), pace = w.flatMap { usage.pace($0, paces, now) }
         Button { open.toggle() } label: {
             // 狭い窓では、後ろのものから省く
             ViewThatFits(in: .horizontal) {
-                row(w, old, meter: true, resets: true)
-                row(w, old, meter: true, resets: false)
-                row(w, old, meter: false, resets: false)
+                row(w, old, pace, meter: true, resets: true)
+                row(w, old, pace, meter: true, resets: false)
+                row(w, old, nil, meter: true, resets: false)
+                row(w, old, nil, meter: false, resets: false)
                 // それでも入らなければ、名前の途中で切る(窓より広がって、ペインを動かさないように)
-                row(w, nil, meter: false, resets: false, fixed: false)
+                row(w, nil, nil, meter: false, resets: false, fixed: false)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help("押すと、すべての枠と、いつ取った数字かを出す")
         .accessibilityLabel("\(usage.name) の使用量")
-        .accessibilityValue(w.map { "\($0.name) \($0.used)%" } ?? "不明")
-        .popover(isPresented: $open, arrowEdge: .top) { UsageDetail(usage: usage, now: now) }
+        .accessibilityValue(w.map { "\($0.name) \($0.used)%" + (pace?.over(now) == true ? "、使いすぎ気味" : "") } ?? "不明")
+        .popover(isPresented: $open, arrowEdge: .top) { UsageDetail(usage: usage, paces: paces, now: now) }
     }
 
-    @ViewBuilder private func row(_ w: UsageWindow?, _ old: String?, meter: Bool, resets: Bool, fixed: Bool = true) -> some View {
+    @ViewBuilder private func row(_ w: UsageWindow?, _ old: String?, _ pace: UsagePace?, meter: Bool, resets: Bool, fixed: Bool = true) -> some View {
         HStack(spacing: 6) {
             Text(usage.name).fontWeight(.medium)
             if let w {
-                if meter { UsageGauge(window: w).frame(width: 64) }
+                if meter { UsageGauge(window: w, past: usage.pace(w, paces, now)?.past(w, now)).frame(width: 90) }
                 HStack(spacing: 4) {
                     Text(w.name)
                     // 名前を切っても、割合は残す
                     Text("\(w.used)%").monospacedDigit().fixedSize()
                 }
                 .foregroundStyle(w.used >= 75 ? AnyShapeStyle(w.tint) : AnyShapeStyle(.primary))
-                if resets, let at = w.resets(now) { Text("\(at) に戻る").foregroundStyle(.secondary) }
+                if pace?.over(now) == true {
+                    Label("使いすぎ気味", systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon).foregroundStyle(.orange)
+                }
+                if resets, let at = w.resets(now) { Text("\(at) にリセット").foregroundStyle(.secondary) }
                 if let old { Text("(\(old))").foregroundStyle(.secondary) }
             } else {
                 Text("不明").foregroundStyle(.secondary)
@@ -113,17 +119,29 @@ private struct UsageMeter: View {
     }
 }
 
+/// 使った割合の目盛りに、期間がどこまで進んだかの縦の線を重ねる。使った分が線より手前なら余り気味、越えていれば使いすぎ気味
 private struct UsageGauge: View {
     let window: UsageWindow
+    /// 期間の過ぎた割合(0〜1)
+    let past: Double?
 
     var body: some View {
         Gauge(value: Double(min(window.used, 100)), in: 0...100) { EmptyView() }
             .gaugeStyle(.accessoryLinearCapacity).tint(window.tint).labelsHidden()
+            .overlay {
+                if let past {
+                    GeometryReader { g in
+                        Capsule().fill(.primary).frame(width: 2, height: g.size.height + 6)
+                            .position(x: g.size.width * past, y: g.size.height / 2)
+                    }
+                }
+            }
     }
 }
 
 private struct UsageDetail: View {
     let usage: AgentUsage
+    let paces: [UsagePace]
     let now: Date
 
     var body: some View {
@@ -136,11 +154,12 @@ private struct UsageDetail: View {
                         Spacer()
                         Text(w.isOver(now) ? "不明" : "\(w.used)% 使った").monospacedDigit()
                     }
-                    if !w.isOver(now) { UsageGauge(window: w) }
+                    if !w.isOver(now) { UsageGauge(window: w, past: usage.pace(w, paces, now)?.past(w, now)) }
                     if let at = w.resets(now) {
-                        Text(w.isOver(now) ? "\(at) に戻ったはず。次に取れるまで分からない" : "\(at) に 0% に戻る")
+                        Text(w.isOver(now) ? "\(at) にリセットされたはず。次に取れるまで分からない" : "\(at) にリセット")
                             .font(.callout).foregroundStyle(.secondary)
                     }
+                    if let p = usage.pace(w, paces, now), w.name == UsagePace.week { PaceDetail(window: w, pace: p, now: now) }
                 }
             }
             if let why = usage.why {
@@ -150,7 +169,155 @@ private struct UsageDetail: View {
                 Text("\(UsageWindow.label(Date(timeIntervalSince1970: Double(at) / 1000), now)) に取った数字").font(.callout).foregroundStyle(.secondary)
             }
         }
-        .padding(16).frame(width: 300, alignment: .leading)
+        .padding(16).frame(width: 380, alignment: .leading)
+    }
+}
+
+extension UsagePace {
+    /// 見込みを出す枠の名前
+    static let week = "週"
+
+    /// 期間の過ぎた割合(0〜1)。始まりが分からなければ無し
+    func past(_ w: UsageWindow, _ now: Date) -> Double? {
+        guard let startMs, let end = w.resetsMs, end > startMs else { return nil }
+        let at = (now.timeIntervalSince1970 * 1000 - Double(startMs)) / Double(end - startMs)
+        return (0...1).contains(at) ? at : nil
+    }
+
+    /// 2つの速さのどちらかで、リセットの前に使い切りそうか
+    func over(_ now: Date) -> Bool { outMeanMs != nil || outRecentMs != nil }
+
+    /// 使い切りそうな時刻。2つの速さで違えば「2/5(金) 13時ごろ〜2/6(土) 2時ごろ」
+    var out: String? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ja_JP")
+        f.dateFormat = "M/d(E) H時ごろ"
+        let at = [outMeanMs, outRecentMs].compactMap { $0 }.sorted().map { f.string(from: Date(timeIntervalSince1970: Double($0) / 1000)) }
+        guard let first = at.first, let last = at.last else { return nil }
+        return first == last ? first : "\(first)〜\(last)"
+    }
+}
+
+extension AgentUsage {
+    /// この枠のペース。数字が古いときと、もうリセットされたはずの枠では、見込みも線も出さない
+    func pace(_ w: UsageWindow, _ paces: [UsagePace], _ now: Date) -> UsagePace? {
+        w.isOver(now) || old(now) != nil ? nil : paces.first { $0.agent == agent && $0.name == w.name }
+    }
+}
+
+/// 週の枠の、終わりの見込みと、使った割合の移り変わり
+private struct PaceDetail: View {
+    let window: UsageWindow
+    let pace: UsagePace
+    let now: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let past = pace.past(window, now) {
+                Text("縦の線は、期間がどこまで進んだか(\(Int(past * 100))%)").font(.callout).foregroundStyle(.secondary)
+            }
+            if let why = pace.why {
+                Label { Text("見込みは、まだ分からない") } icon: { Image(systemName: "questionmark.circle").foregroundStyle(.secondary) }
+                Text(why).font(.callout).foregroundStyle(.secondary)
+            } else if window.used >= 100 {
+                verdict("使い切った", over: true)
+            } else if let out = pace.out {
+                verdict("このままだと、リセット前に使い切る", over: true)
+                Text("使い切るのは \(out)").font(.callout)
+            } else {
+                verdict("このままだと、余る", over: false)
+            }
+            if let start = pace.startMs, let end = window.resetsMs {
+                if pace.why == nil {
+                    chart(date(start), date(end))
+                    HStack(spacing: 12) {
+                        key("使った割合", .accentColor, [])
+                        key("見込み", .accentColor, [2, 3])
+                        key("まんべんなく使う線", .secondary, [5, 3])
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                    line("終わりの見込み(期間の平均の速さ)", percent(pace.endMean))
+                    line("終わりの見込み(直近24時間の速さ)", percent(pace.endRecent))
+                }
+                line("期間", "\(UsageWindow.label(date(start), .distantPast)) 〜 \(UsageWindow.label(date(end), .distantPast))")
+                line("残り", rest(date(end)))
+            }
+        }
+    }
+
+    private func verdict(_ t: String, over: Bool) -> some View {
+        Label { Text(t).fontWeight(.semibold) } icon: {
+            Image(systemName: over ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").foregroundStyle(over ? .orange : .green)
+        }
+    }
+
+    private func percent(_ v: UInt32?) -> String { v.map { $0 > 100 ? "100% を越える" : "\($0)%" } ?? "まだ分からない" }
+
+    private func rest(_ end: Date) -> String {
+        let h = Int(end.timeIntervalSince(now)) / 3600
+        return h >= 24 ? "\(h / 24)日\(h % 24)時間" : h > 0 ? "\(h)時間" : "1時間より短い"
+    }
+
+    private func date(_ ms: UInt64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
+
+    private func line(_ k: String, _ v: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(k).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Text(v).monospacedDigit()
+        }
+        .font(.callout)
+    }
+
+    private func key(_ name: String, _ color: Color, _ dash: [CGFloat]) -> some View {
+        HStack(spacing: 4) {
+            Path { $0.addLines([CGPoint(x: 0, y: 5), CGPoint(x: 20, y: 5)]) }
+                .stroke(color, style: StrokeStyle(lineWidth: 2, dash: dash)).frame(width: 20, height: 10)
+            Text(name)
+        }
+    }
+
+    private struct Dot { let at: Date, used: Double }
+
+    /// いまから、終わり(使い切るなら、その時刻の 100%)まで
+    private func ahead(_ end: Date, _ to: UInt32?, _ out: UInt64?) -> [Dot] {
+        guard let to else { return [] }
+        return [Dot(at: now, used: Double(window.used)), out.map { Dot(at: date($0), used: 100) } ?? Dot(at: end, used: Double(min(to, 100)))]
+    }
+
+    private func lines(_ name: String, _ dots: [Dot], _ color: Color, _ dash: [CGFloat]) -> some ChartContent {
+        ForEach(dots.indices, id: \.self) { (i: Int) in
+            LineMark(x: .value("時刻", dots[i].at), y: .value("割合", dots[i].used), series: .value("線", name))
+                .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 2, dash: dash))
+        }
+    }
+
+    private func chart(_ start: Date, _ end: Date) -> some View {
+        let past = [Dot(at: start, used: 0)] + (pace.points ?? []).map { Dot(at: date($0.atMs), used: Double($0.used)) }
+            + [Dot(at: now, used: Double(window.used))]
+        let days = stride(from: 0.0, through: 6, by: 2).map { start.addingTimeInterval($0 * 86400) }
+        return Chart {
+            lines("まんべんなく", [Dot(at: start, used: 0), Dot(at: end, used: 100)], .secondary, [5, 3])
+            lines("平均", ahead(end, pace.endMean, pace.outMeanMs), .accentColor, [2, 3])
+            lines("直近", ahead(end, pace.endRecent, pace.outRecentMs), .accentColor, [2, 3])
+            lines("使った", past, .accentColor, [])
+            PointMark(x: .value("時刻", now), y: .value("割合", Double(window.used))).foregroundStyle(Color.accentColor)
+        }
+        .chartXScale(domain: start...end).chartYScale(domain: 0...100)
+        .chartXAxis {
+            AxisMarks(values: days) { (_: AxisValue) in
+                AxisGridLine()
+                AxisValueLabel(format: .dateTime.month(.defaultDigits).day(), anchor: .topLeading)
+            }
+        }
+        .chartYAxis {
+            AxisMarks(values: [0, 50, 100]) { (v: AxisValue) in
+                AxisGridLine()
+                AxisValueLabel { Text("\(v.as(Int.self) ?? 0)%") }
+            }
+        }
+        .frame(height: 130)
+        .accessibilityLabel("使った割合の移り変わりと、終わりの見込み")
     }
 }
 
@@ -175,6 +342,13 @@ extension SelfTest {
         let ms = { (min: Double) in UInt64((Date().timeIntervalSince1970 + min * 60) * 1000) }
         func usage(_ a: Agent, _ used: [(String, UInt32, Double)], at: Double?, why: String? = nil) -> AgentUsage {
             AgentUsage(agent: a, atMs: at.map(ms), why: why, windows: used.map { UsageWindow(name: $0.0, resetsMs: ms($0.2), used: $0.1) })
+        }
+        // 期間の `past`(0〜1)まで進んだ週。作りもの
+        func week(_ a: Agent, used: UInt32, past: Double, mean: UInt32?, recent: UInt32?, out: [Double?] = [nil, nil], why: String? = nil) -> UsagePace {
+            let left = (1 - past) * 10080, start = left - 10080
+            let dots = (1..<8).map { i in UsagePoint(atMs: ms(start * (1 - Double(i) / 8)), used: UInt32(Double(used) * pow(Double(i) / 8, 1.3))) }
+            return UsagePace(agent: a, endMean: mean, endRecent: recent, name: UsagePace.week, outMeanMs: out[0].map(ms), outRecentMs: out[1].map(ms),
+                             points: why == nil ? dots : nil, startMs: ms(start), why: why)
         }
         var heights: [CGFloat] = []
         log("SELFTEST start")
@@ -229,7 +403,31 @@ extension SelfTest {
             }
         }
         step(12) { shot("6-detail", NSApp.windows.first { $0.isVisible && $0.className.contains("Popover") }) }
+        // ペース:余り気味・使いすぎ気味・始まったばかり
+        func detail(_ u: AgentUsage, _ p: UsagePace) -> NSImage? {
+            let r = ImageRenderer(content: UsageDetail(usage: u, paces: [p], now: Date()).background(Color(nsColor: .windowBackgroundColor)))
+            r.scale = 2
+            return r.nsImage
+        }
         step(12.8) {
+            let calm = usage(.claude, [("週", 33, 0.4 * 10080)], at: -1), over = usage(.codex, [("週", 66, 0.56 * 10080)], at: -1)
+            let young = usage(.codex, [("週", 4, 0.95 * 10080)], at: -1)
+            let a = week(.claude, used: 33, past: 0.6, mean: 55, recent: 67), b = week(.codex, used: 66, past: 0.44, mean: 150, recent: 195, out: [2285, 1484])
+            let c = week(.codex, used: 4, past: 0.05, mean: nil, recent: nil, why: "期間が始まったばかりのため")
+            for (ok, name) in [(!a.over(Date()) && a.out == nil, "pace-calm"), (b.over(Date()) && b.out?.contains("〜") == true, "pace-over"),
+                               (abs((a.past(calm.windows[0], Date()) ?? 0) - 0.6) < 0.01, "pace-past"),
+                               (usage(.claude, [("週", 33, 4000)], at: -40).pace(calm.windows[0], [a], Date()) == nil, "pace-old")] {
+                log("SELFTEST \(ok ? "ok" : "BAD") \(name)")
+            }
+            for (name, u, p) in [("8-calm", calm, a), ("9-over", over, b), ("10-young", young, c)] {
+                let png = detail(u, p)?.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:])
+                if png == nil { log("SELFTEST BAD \(name)") }
+                try? png?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
+            }
+            (model.usage, model.paces) = ([calm, over], [a, b])
+        }
+        step(13.4) { shot("7-pace", main()) }
+        step(13.8) {
             bar.set(kept, forKey: StatusBarState.key)
             log("SELFTEST done")
         }
