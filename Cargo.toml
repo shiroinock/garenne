@@ -9,6 +9,10 @@ license = "MIT"
 # 手元で組み立てるとき:落ちたところの行番号だけを残し、部品のデバッグ情報は作らない(組み立ての時間と、target の大きさを減らす)
 [profile.dev]
 debug = "line-tables-only"
+# macOS の既定(unpacked)は、組み立てるたびに名前の変わる途中のファイル(deps の .o)を残し、cargo は消さない(1つの枠で 18 GB に
+# なっていた)。panic の場所は、これでも出る。バックトレースの行番号が要るときは、CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked を
+# 付けて組み立てる
+split-debuginfo = "off"
 
 [profile.dev.package."*"]
 debug = false
