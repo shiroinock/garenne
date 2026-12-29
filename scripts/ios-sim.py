@@ -3,10 +3,12 @@
 - 立ち上げるときに 100 を超えるプロセスが一度に動くので、いつも garenne の「重い」の列で待ってから使う。
 - 使うあいだは、この Mac に1つだけの鍵(flock)を持つ。列が並べて流しても、別の本体の列から来ても、重ならない。
   鍵は、持ち主が強制終了しても外れる。
+- 中のプロセスは、背景の仕事の優先度で動かす(人の作業を遅くしない)。画面を描くものと、試すアプリだけは、ふつうに戻す。
 - 使うのは、自分で作って番号を控えた1台だけ。名前では選ばない(人のものを触らないように)。
 - しばらく使わなければ、番(watch)が止める。番は使い始めに立てるので、試しが強制終了しても止まる。
 """
 
+import ctypes
 import datetime
 import fcntl
 import json
@@ -16,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 APP = "dev.garenne.phone"
@@ -109,6 +112,38 @@ def load():
     return round(os.getloadavg()[0], 1)
 
 
+# macOS の優先度の口(sys/resource.h)。背景の仕事にすると、空いている分だけで動く。子にも受け継がれる
+PRIO_DARWIN_PROCESS, PRIO_DARWIN_BG = 4, 0x1000
+# ふつうの優先度で動かすもの:画面を描くものと、試すアプリ
+FRONT = ("SpringBoard", "backboardd", "Garenne")
+
+
+def inside(udid):
+    """シミュレーター `udid` の中のプロセス(番号と、プログラムの名前)"""
+    out = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+    rows = [r.split(None, 2) for r in out.splitlines()]
+    rows = [(int(r[0]), int(r[1]), r[2]) for r in rows if len(r) == 3]
+    found = {pid: "launchd_sim" for pid, _, cmd in rows if "launchd_sim" in cmd.split()[0] and udid in cmd}
+    while True:
+        new = {pid: cmd.split()[0].rsplit("/", 1)[-1] for pid, up, cmd in rows if up in found and pid not in found}
+        if not new:
+            return found
+        found |= new
+
+
+def calm(udid, stop):
+    """中のプロセスを、背景の仕事にし続ける(あとから立つものも、立て直されるものもある)"""
+    libc = ctypes.CDLL(None, use_errno=True)
+    done = {}
+    while not stop.wait(0.3 if len(done) < 50 else 1):
+        now = inside(udid)
+        done = {pid: name for pid, name in done.items() if now.get(pid) == name}
+        for pid, name in now.items():
+            if pid not in done:
+                libc.setpriority(PRIO_DARWIN_PROCESS, pid, 0 if name in FRONT else PRIO_DARWIN_BG)
+                done[pid] = name
+
+
 def watch(idle):
     """使われなくなって `idle` 秒たったら止める。1つだけ動く"""
     mine = lock("watch.lock", wait=False)
@@ -192,6 +227,8 @@ def session(argv):
     # 立ち上げる前に番を立てる(立ち上げている途中で強制終了されても、止まるように)
     write("used", "")
     spawn_watch()
+    stop = threading.Event()
+    threading.Thread(target=calm, args=(udid, stop), daemon=True).start()
     if state != "Booted":
         ctl("bootstatus", udid, "-b")
     wipe(udid)
@@ -201,6 +238,7 @@ def session(argv):
     try:
         return subprocess.run(argv, env={**os.environ, TURN: turn}).returncode
     finally:
+        stop.set()
         write("turn", "")
         write("used", "")
         # 立てるのと使い回すのとで、どれだけ違うかを、後で比べられるように残す
