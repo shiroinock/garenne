@@ -18,6 +18,7 @@ pub mod gate;
 pub mod github;
 pub mod load;
 pub mod merge;
+pub mod pace;
 pub mod page;
 pub mod phone;
 pub mod policy;
