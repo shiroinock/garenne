@@ -140,6 +140,8 @@ pub struct Check {
     pub required: bool,
     /// 通った・落ちた。まだなら None
     pub ok: Option<bool>,
+    /// 始まった時刻(GitHub が返した形のまま。分からなければ無し)
+    pub started: Option<String>,
 }
 
 /// 関門が見る、PR の様子(1回の問い合わせで、head と CI を一緒に読む)
@@ -171,7 +173,7 @@ state headRefOid baseRefName isDraft mergeable mergeStateStatus isMergeQueueEnab
 checkSuites(first:100){pageInfo{hasNextPage} nodes{status workflowRun{id}}} \
 statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename \
 ... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$n) checkSuite{workflowRun{event workflow{name}}}} \
-... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}}}}";
+... on StatusContext{context state createdAt isRequired(pullRequestNumber:$n)}}}}}}}}}}";
 
 /// リポジトリ `at` の PR の番号。ほかのリポジトリの PR なら断る(番号だけで見ると、同じ番号の別の PR と取り違える)
 pub fn number(at: &Slug, url: &str) -> Result<u64> {
@@ -245,7 +247,8 @@ fn read_seen(out: &str) -> Result<Seen> {
             };
             (text(c, "context")?, ok)
         };
-        checks.push(Check { name: one_line(&name), required, ok });
+        let started = c["startedAt"].as_str().or(c["createdAt"].as_str()).map(Into::into);
+        checks.push(Check { name: one_line(&name), required, ok, started });
     }
     let running = list(suites).iter().filter(|s| !s["workflowRun"].is_null() && s["status"] != "COMPLETED").count();
     Ok(Seen {
@@ -265,6 +268,63 @@ fn read_seen(out: &str) -> Result<Seen> {
 pub fn merge(dir: &Path, at: &Slug, url: &str, head: &str) -> Result<()> {
     let n = number(at, url)?.to_string();
     gh(dir, &["pr", "merge", &n, "-R", &at.to_string(), "--merge", "--match-head-commit", head]).map(drop)
+}
+
+/// PR のブランチの更新を頼んだ結果
+#[derive(Debug, PartialEq)]
+pub enum Update {
+    /// 頼めた(PR のブランチ)
+    Asked(String),
+    /// 向き先の新しい分は、もう入っている
+    Already,
+    /// 向き先が、既定ブランチでない(下の PR のブランチが消えると、GitHub が変える)
+    Base(String),
+    /// 進めているワークフローのブランチなので、頼まない
+    Held,
+    /// やり直しても変わらないわけ
+    Left(String),
+}
+
+/// PR のブランチを、向き先の新しい分で更新するよう頼む(GitHub がマージコミットを作る。ぶつかれば何も変えない)。自分の
+/// リポジトリのものだけ。`flow` なら、`dir` がいまいるブランチの
+/// PR には頼まない(head が動くと、段がやり直しになる)。あとで頼み直せば済むかもしれない失敗は Err
+pub fn update_branch(dir: &Path, url: &str, flow: bool) -> Result<Update> {
+    let at = origin(dir)?;
+    let n = number(&at, url)?;
+    if !login(dir, &at)?.eq_ignore_ascii_case(&at.owner) {
+        return Ok(Update::Left(format!("{at} の持ち主が、gh のログインと違う")));
+    }
+    let path = format!("repos/{}/{}/pulls/{n}", at.owner, at.repo);
+    let pr = gh(dir, &["api", &path, "--hostname", &at.host])?;
+    let pr: serde_json::Value = serde_json::from_str(&pr).context("gh の答えが読めない")?;
+    let word = |v: &serde_json::Value| v.as_str().map(str::to_string).context("gh の答えに、向き先か head が無い");
+    let base = word(&pr["base"]["ref"])?;
+    if Some(base.as_str()) != pr["base"]["repo"]["default_branch"].as_str() {
+        return Ok(Update::Base(one_line(&base)));
+    }
+    let branch = word(&pr["head"]["ref"])?;
+    if pr["head"]["repo"]["full_name"] != pr["base"]["repo"]["full_name"] {
+        return Ok(Update::Left("フォークからの PR".into()));
+    }
+    if flow {
+        // rebase の途中などでブランチにいなければ、どれを触っているか分からないので、頼まない
+        let here = git(dir, &["branch", "--show-current"])?;
+        if here.is_empty() || here == branch {
+            return Ok(Update::Held);
+        }
+    }
+    // 見た head から動いていたら、GitHub が断る
+    let head = format!("expected_head_sha={}", word(&pr["head"]["sha"])?);
+    let path = format!("{path}/update-branch");
+    let Err(e) = gh(dir, &["api", &path, "--hostname", &at.host, "-X", "PUT", "-f", &head]) else {
+        return Ok(Update::Asked(branch));
+    };
+    let said = format!("{e:#}").to_lowercase();
+    match () {
+        _ if said.contains("no new commits") => Ok(Update::Already),
+        _ if said.contains("merge conflict") => Ok(Update::Left("向き先とぶつかる".into())),
+        _ => Err(e),
+    }
 }
 
 /// issue `n` の、`mark` の入った自分のコメントの URL

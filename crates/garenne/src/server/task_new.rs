@@ -14,7 +14,7 @@ pub(super) async fn task_new_asked(core: &Arc<Core>, op: Op, from: Option<String
     let look = if human {
         look_room(core, agent).await.ok()
     } else {
-        check_room(core, agent, None, said.is_some(), false).await?
+        check_room(core, agent, None, said.is_some(), None, None).await?
     };
     let res = task_new(core, op, from).await?;
     if let (Some(look), Some(t)) = (look, res.tasks.as_ref().and_then(|v| v.first())) {
@@ -27,130 +27,17 @@ pub(super) async fn task_new_asked(core: &Arc<Core>, op: Op, from: Option<String
 /// タスクを立てる:worktree の枠を用意し、その中にリードを立てる
 pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
     use crate::session::Role;
-    use crate::worktree::{self, Repo};
     let Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows, said: _ } = op else {
         unreachable!()
     };
-    let title = check_title(&title, "タスクの題")?;
-    if !Path::new(&cwd).is_absolute() {
-        bail!("作業フォルダが絶対パスでない: {cwd}");
-    }
-    let who = caller(core, &from).await?;
-    with_tasks(core, move |t| access::new_task(&who, t)).await?;
-    let id = with_tasks(core, |t| t.mint_id()).await?;
-    // リポジトリと分ける元を先に決める(ネットワークに出る fetch を、枠の鍵の外でする)
-    let (id2, name2) = (id.clone(), name.clone());
-    let title2 = title.clone();
-    let planned = tokio::task::spawn_blocking(move || -> Result<(Repo, String, String, String)> {
-        let repo = Repo::find(Path::new(&cwd))?;
-        let (base, start) = repo.start_point(base.as_deref())?;
-        let owner = repo.branch_owner().unwrap_or_else(|| "garenne".into());
-        let word = match name2 {
-            Some(n) => {
-                let s = worktree::slug(&n);
-                if s.is_empty() {
-                    bail!("ブランチの名前に入れる語には、英数字を入れる: {n:?}");
-                }
-                s
-            }
-            None => Some(worktree::slug(&title2)).filter(|s| !s.is_empty()).unwrap_or_else(|| "task".into()),
-        };
-        let short = id2.trim_start_matches("t-");
-        Ok((repo, base, start, format!("{owner}/{word}-{short}")))
-    })
-    .await?;
-    let (repo, base, start, branch) = match planned {
-        Ok(p) => p,
-        Err(e) => {
-            release_task(core, &id).await?;
-            return Err(e);
-        }
-    };
-    // 枠の置き場の中で、止まっていない記録のセッションのうち、自分で終わったと分かったものは数えない
-    // (終わっても止まった印が付かないので、記録だけで数えると、その枠がずっと使い回されなくなる)
-    let root = worktree::root()?;
-    let root_c = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-    let root2 = root.clone();
-    let near: Vec<crate::session::SessionRec> = with_sessions(core, move |s, _| {
-        Ok(s.all()
-            .filter(|r| !r.stopped && (Path::new(&r.cwd).starts_with(&root2) || Path::new(&r.cwd).starts_with(&root_c)))
-            .cloned()
-            .collect())
-    })
-    .await?;
-    // 動いているかは、鍵の外でまとめて同時に聞く(記録が増えても、ほかの頼みを待たせないように)
-    let mut asks = tokio::task::JoinSet::new();
-    for r in near {
-        let c = core.clone();
-        asks.spawn(async move {
-            // 聞けないものは、動いているとみなす(動いているセッションの枠を使わないように)
-            let live = !matches!(agent_running(&c, &r).await, Ok(false));
-            live.then(|| std::fs::canonicalize(&r.cwd).unwrap_or_else(|_| r.cwd.clone().into()))
-        });
-    }
-    let mut busy: Vec<std::path::PathBuf> = Vec::new();
-    while let Some(got) = asks.join_next().await {
-        busy.extend(got.ok().flatten());
-    }
-    // 枠を選んで記録するまでを1つずつにする(同時に頼まれても、同じ枠を選ばないように)
-    let slots = core.slots.lock().await;
-    // git と持ち手と鍵を待つあいだに、呼び手の役が外されたかもしれないので、枠を選ぶ前に確かめ直す
-    let who = caller(core, &from).await?;
-    let parent = match with_tasks(core, move |t| access::new_task(&who, t)).await {
-        Ok(p) => p,
-        Err(e) => {
-            release_task(core, &id).await?;
-            return Err(e);
-        }
-    };
-    // 開いているタスクの枠は使わない
-    let mut used = with_tasks(core, |t| Ok(t.used_worktrees())).await?;
-    let title3 = title.clone();
-    let prepared = tokio::task::spawn_blocking(move || -> Result<crate::task::Created> {
-        let dir = repo.slots_dir(&root)?;
-        for cwd in busy {
-            // セッションの作業フォルダが枠の中なら、その枠を使っているとみなす
-            if let Ok(rest) = cwd.strip_prefix(&dir)
-                && let Some(first) = rest.components().next()
-            {
-                used.insert(dir.join(first));
-            }
-        }
-        let slot = repo.prepare_slot(&root, &used, &branch, &start)?;
-        Ok(crate::task::Created {
-            title: title3,
-            body: None,
-            repo: repo.top.to_string_lossy().into_owned(),
-            base,
-            start,
-            branch,
-            worktree: slot.to_string_lossy().into_owned(),
-            parent: None,
-            by: None,
-        })
-    })
-    .await?;
-    let created = match prepared {
-        Ok(mut c) => {
-            c.body = body.clone();
-            c.parent = parent;
-            c.by = from.clone();
-            c
-        }
-        Err(e) => {
-            release_task(core, &id).await?;
-            return Err(e);
-        }
-    };
-    let id2 = id.clone();
-    let rec = with_tasks(core, move |t| t.create(&id2, created)).await?;
-    drop(slots);
+    let rec = make_task(core, Plan { title, body, cwd, base, name, take: None }, &from).await?;
+    let id = rec.id.clone();
 
     // リードを、枠の中に立てる
     let mut env = env;
     env.insert(crate::task::TASK_ENV.into(), id.clone());
     // 頼んだ人のフォルダの PWD を持ち込まない(Start が作業フォルダに合わせる)
-    let prompt = lead_prompt(&rec);
+    let prompt = format!("{}\n{}\n", lead_prompt(&rec), scope_text(core).await?);
     let started = Box::pin(sessions_op(
         core,
         Op::Start {
@@ -218,6 +105,149 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
     }
 }
 
+/// 用意するタスク。`take` は、リードがもう1つのタスクとして始めるチケット(無ければ、新しいリードを立てる)
+pub(super) struct Plan {
+    pub title: String,
+    pub body: Option<String>,
+    pub cwd: String,
+    pub base: Option<String>,
+    pub name: Option<String>,
+    pub take: Option<crate::ticket::Ticket>,
+}
+
+/// タスクを用意してよいか。親のタスクを返す(もう1つのタスクは、今のタスクの子ではない)
+async fn may_make(
+    core: &Arc<Core>,
+    take: &Option<crate::ticket::Ticket>,
+    from: &Option<String>,
+) -> Result<Option<String>> {
+    let (who, take) = (caller(core, from).await?, take.clone());
+    with_tasks(core, move |t| match &take {
+        Some(k) => access::take_ticket(&who, k, t).map(|()| None),
+        None => access::new_task(&who, t),
+    })
+    .await
+}
+
+/// worktree の枠を用意し、リードのいないタスクを記録する
+pub(super) async fn make_task(core: &Arc<Core>, plan: Plan, from: &Option<String>) -> Result<crate::task::TaskRec> {
+    use crate::worktree::{self, Repo};
+    let Plan { title, body, cwd, base, name, take } = plan;
+    let title = check_title(&title, "タスクの題")?;
+    if !Path::new(&cwd).is_absolute() {
+        bail!("作業フォルダが絶対パスでない: {cwd}");
+    }
+    may_make(core, &take, from).await?;
+    let id = with_tasks(core, |t| t.mint_id()).await?;
+    // リポジトリと分ける元を先に決める(ネットワークに出る fetch を、枠の鍵の外でする)
+    let (id2, name2) = (id.clone(), name.clone());
+    let title2 = title.clone();
+    let planned = tokio::task::spawn_blocking(move || -> Result<(Repo, String, String, String)> {
+        let repo = Repo::find(Path::new(&cwd))?;
+        let (base, start) = repo.start_point(base.as_deref())?;
+        let owner = repo.branch_owner().unwrap_or_else(|| "garenne".into());
+        let word = match name2 {
+            Some(n) => {
+                let s = worktree::slug(&n);
+                if s.is_empty() {
+                    bail!("ブランチの名前に入れる語には、英数字を入れる: {n:?}");
+                }
+                s
+            }
+            None => Some(worktree::slug(&title2)).filter(|s| !s.is_empty()).unwrap_or_else(|| "task".into()),
+        };
+        let short = id2.trim_start_matches("t-");
+        Ok((repo, base, start, format!("{owner}/{word}-{short}")))
+    })
+    .await?;
+    let (repo, base, start, branch) = match planned {
+        Ok(p) => p,
+        Err(e) => {
+            release_task(core, &id).await?;
+            return Err(e);
+        }
+    };
+    // 枠の置き場の中で、止まっていない記録のセッションのうち、自分で終わったと分かったものは数えない
+    // (終わっても止まった印が付かないので、記録だけで数えると、その枠がずっと使い回されなくなる)
+    let root = worktree::root()?;
+    let root_c = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let root2 = root.clone();
+    let near: Vec<crate::session::SessionRec> = with_sessions(core, move |s, _| {
+        Ok(s.all()
+            .filter(|r| !r.stopped && (Path::new(&r.cwd).starts_with(&root2) || Path::new(&r.cwd).starts_with(&root_c)))
+            .cloned()
+            .collect())
+    })
+    .await?;
+    // 動いているかは、鍵の外でまとめて同時に聞く(記録が増えても、ほかの頼みを待たせないように)
+    let mut asks = tokio::task::JoinSet::new();
+    for r in near {
+        let c = core.clone();
+        asks.spawn(async move {
+            // 聞けないものは、動いているとみなす(動いているセッションの枠を使わないように)
+            let live = !matches!(agent_running(&c, &r).await, Ok(false));
+            live.then(|| std::fs::canonicalize(&r.cwd).unwrap_or_else(|_| r.cwd.clone().into()))
+        });
+    }
+    let mut busy: Vec<std::path::PathBuf> = Vec::new();
+    while let Some(got) = asks.join_next().await {
+        busy.extend(got.ok().flatten());
+    }
+    // 枠を選んで記録するまでを1つずつにする(同時に頼まれても、同じ枠を選ばないように)
+    let slots = core.slots.lock().await;
+    // git と持ち手と鍵を待つあいだに、呼び手の役が外されたかもしれないので、枠を選ぶ前に確かめ直す
+    let parent = match may_make(core, &take, from).await {
+        Ok(p) => p,
+        Err(e) => {
+            release_task(core, &id).await?;
+            return Err(e);
+        }
+    };
+    // 開いているタスクの枠は使わない
+    let mut used = with_tasks(core, |t| Ok(t.used_worktrees())).await?;
+    let title3 = title.clone();
+    let prepared = tokio::task::spawn_blocking(move || -> Result<crate::task::Created> {
+        let dir = repo.slots_dir(&root)?;
+        for cwd in busy {
+            // セッションの作業フォルダが枠の中なら、その枠を使っているとみなす
+            if let Ok(rest) = cwd.strip_prefix(&dir)
+                && let Some(first) = rest.components().next()
+            {
+                used.insert(dir.join(first));
+            }
+        }
+        let slot = repo.prepare_slot(&root, &used, &branch, &start)?;
+        Ok(crate::task::Created {
+            title: title3,
+            body: None,
+            repo: repo.top.to_string_lossy().into_owned(),
+            base,
+            start,
+            branch,
+            worktree: slot.to_string_lossy().into_owned(),
+            parent: None,
+            by: None,
+        })
+    })
+    .await?;
+    let created = match prepared {
+        Ok(mut c) => {
+            c.body = body.clone();
+            c.parent = parent;
+            c.by = from.clone();
+            c
+        }
+        Err(e) => {
+            release_task(core, &id).await?;
+            return Err(e);
+        }
+    };
+    let id2 = id.clone();
+    let rec = with_tasks(core, move |t| t.create(&id2, created)).await?;
+    drop(slots);
+    Ok(rec)
+}
+
 /// リードに渡す最初のプロンプト
 pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
     let mut p = format!("garenne のタスク {} のリードとして動く。\n\n題: {}\n", t.id, t.title);
@@ -266,9 +296,18 @@ pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
          (やるかどうかは人が選ぶ)。\n",
     );
     p.push_str(
+        "\n検査・CI・マージ・答えを待つあいだに、このタスクで進められるところが無ければ、`garenne ticket leads` で渡せるチケットを見て、\
+         同じリポジトリの未着手のもの1つを `garenne ticket take <ID> --why <選んだ理由>` で自分で始めてよい。別の worktree のもう1つの\
+         タスクになる。本体は、コマンドを打ったフォルダで、どちらのタスクのことかを見分ける。シェルは、次のコマンドで元のフォルダに\
+         戻ることがあるので、もう1つのタスクのコマンドには、git も含めて、毎回 `cd <その worktree> && ` を付ける。PR を結び付ける・ワークフローを\
+         進める・終わりにする頼みには、タスクの ID も付ける。元のタスクの待ちが終わったら、元のほうを先に進める。会話が長くなっているなら始めず、\
+         新しいリードに任せる。\n",
+    );
+    p.push_str(
         "\n出す PR は、計画を決めたら `garenne task pr plan <題>` で1つずつ予定に足し、作ったら \
          `garenne task pr link <予定の番号> <PR の番号か URL>` で結び付ける。PR を出さないタスクなら、終わったら \
-         `garenne task done`。\n",
+         `garenne task done`。前の PR の上に積むなら `--on <下の番号>` を足す。下がマージされたら、本体が取り込みを GitHub に頼み、\
+         知らせる。\n",
     );
     // 本体が見張るときだけ、本体が片付けると書く(見張らないなら、自分で片付ける)
     if task_poll_interval().is_some() {

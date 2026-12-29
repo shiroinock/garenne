@@ -87,7 +87,8 @@ pub enum TicketCmd {
         #[arg(long)]
         json: bool,
     },
-    /// 開いているタスクのリードに、続けて頼む(知らせで届く)。担当の付け替えにも使う(窓口が付け替えるなら --human が要る)
+    /// 開いているタスクのリードに、続けて頼む(知らせで届く)。担当の付け替えにも使う(窓口が付け替えるとき・始める前に人に聞く
+    /// ことにしてあるときは、--human が要る)
     Give {
         id: String,
         /// 渡す先のタスク
@@ -99,8 +100,27 @@ pub enum TicketCmd {
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
+    /// 待っているリードが、もう1つのタスクとして自分で始める(リードのセッションから)。タスクの ID を出す
+    ///
+    /// 同じリポジトリの未着手のものを、元のタスクのほかに1つまで。別の worktree を用意するので、元のタスクのフォルダとブランチには
+    /// 触らない。余裕の見方は start と同じ。始めたら、そのタスクのコマンドは、その worktree で打つ
+    Take {
+        id: String,
+        /// 選んだ理由(1行。チケットに残る)
+        #[arg(long)]
+        why: String,
+        #[arg(long, value_name = "言われたこと")]
+        human: Option<String>,
+        /// 枝分かれのもとのブランチ(既定は origin の既定のブランチ)
+        #[arg(long)]
+        base: Option<String>,
+        /// ブランチの名前に入れる語(既定は題の英数字)
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// 新しいタスクを立てて渡す。タスクの ID を出す。この Mac と枠に余裕が無いか、作業中のリードが上限(既定は 8 人)に
-    /// 達していれば断る(人の言葉を --human に添えれば通す)。しきい値は設定の tickets.toml
+    /// 達していれば断る(人の言葉を --human に添えれば通す。担当を変える・始める前に人に聞くことに
+    /// してあるときは、その許しとしてだけ扱い、余裕が無ければ断る)。しきい値は設定の tickets.toml
     Start {
         id: String,
         /// 新しいリードにする理由(1行。チケットに残る)
@@ -218,6 +238,22 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
         TicketCmd::Give { id, to, why, human } => {
             ask(sock, TicketAct::Give { id, task: to.clone(), why, said: human }).await?;
             eprintln!("garenne: {}のリードに頼んだ", Names::load(sock).await?.task(&to));
+        }
+        TicketCmd::Take { id, why, human, base, name } => {
+            let res = ask(sock, TicketAct::Take { id, why, said: human, base, name }).await?;
+            let t = res.tasks.as_ref().and_then(|v| v.first()).context("本体がタスクを返さなかった")?;
+            eprintln!(
+                "garenne: 「{}」を、もう1つのタスクとして始めた。worktree は {}(ブランチ {})。どちらのタスクのことかは、\
+                 コマンドを打ったフォルダで決まる。シェルは次のコマンドで元のフォルダに戻ることがあるので、このタスクのコマンドには、\
+                 git も含めて、毎回 `cd <worktree> && ` を付ける。元のタスクの待ちが終わったら、元のほうを先に進める\n",
+                visible_line(&t.title),
+                visible(&t.worktree),
+                visible(&t.branch)
+            );
+            if let Some(b) = &t.body {
+                eprintln!("{}\n", visible(b));
+            }
+            println!("{}", t.id);
         }
         TicketCmd::Start { id, why, human, base, name, agent, model, effort } => {
             let env =

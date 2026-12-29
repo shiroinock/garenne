@@ -36,7 +36,9 @@ pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> R
         }
         Op::Here { ticket } => {
             let me = need_from(&from, "いまいるフォルダのタスクを聞くの")?;
-            Ok(tasks(super::tickets::task_for(core, &me, ticket.as_deref()).await?.into_iter().collect()))
+            let t = super::tickets::task_for(core, &me, ticket.as_deref()).await?;
+            let hint = super::tickets::which(core, &me, t.as_ref().map(|t| t.id.as_str())).await;
+            Ok(Response { hint, ..tasks(t.into_iter().collect()) })
         }
         Op::TaskAct { id, act } => {
             super::tickets::check_folder(core, &from, &id).await?;
@@ -44,7 +46,7 @@ pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> R
             let t = task_act(core, &id, act, from).await?;
             Ok(Response { ticket, hint, ..tasks(vec![t]) })
         }
-        Op::Decide { task, title, body } => decide(core, task, title, body, from).await,
+        Op::Decide { task, title, body, scope } => decide(core, task, title, body, scope, from).await,
         Op::Decisions { project, task, grep } => decisions(core, project, task, grep).await,
         op @ Op::TaskNew { .. } => task_new_asked(core, op, from).await,
         _ => unreachable!(),
@@ -358,9 +360,9 @@ async fn task_act_as(
     let flow = act.is_flow();
     let rec = match act {
         act if flow => flow_act(core, &t, act, &from, who).await,
-        TaskAct::Plan { title, ticket } => {
+        TaskAct::Plan { title, ticket, on } => {
             let title = check_title(&title, "PR の題")?;
-            with_tasks(core, move |t| t.plan(&id2, &title, ticket)).await
+            with_tasks(core, move |t| t.plan(&id2, &title, ticket, on)).await
         }
         TaskAct::WritePr { n, title, body } => {
             let title = title.map(|t| check_title(&t, "PR の題")).transpose()?;
@@ -382,6 +384,7 @@ async fn task_act_as(
             };
             with_tasks(core, move |t| t.hold_done(&id2, n, note, head, from)).await
         }
+        TaskAct::Stack { n, on } => with_tasks(core, move |t| t.stack(&id2, n, on)).await,
         TaskAct::Drop { n } => with_tasks(core, move |t| t.drop_plan(&id2, n)).await,
         TaskAct::Answer { n, replace_with } => {
             let title = replace_with.map(|r| check_title(&r, "置き換え先の PR の題")).transpose()?;
@@ -543,6 +546,7 @@ pub(super) async fn decide(
     task: String,
     title: String,
     body: Option<String>,
+    scope: Option<crate::scope::Kind>,
     from: Option<String>,
 ) -> Result<Response> {
     let me = access::decider(from)?;
@@ -556,7 +560,7 @@ pub(super) async fn decide(
     let who = caller(core, &Some(me.clone())).await?;
     access::decide(&who, &open_task(core, &task).await?)?;
     let role_name = who.role().map(|r| r.name().to_string());
-    let d = with_tasks(core, move |t| t.decide(&task, &title, body, &me, role_name)).await?;
+    let d = with_tasks(core, move |t| t.decide(&task, &title, body, &me, role_name, scope.map(|k| k.name()))).await?;
     let all = with_tasks(core, |t| Ok(t.decisions())).await?;
     let one = all.into_iter().filter(|x| x.decision.id == d.id).collect();
     Ok(Response { ok: true, decisions: Some(one), ..Default::default() })
