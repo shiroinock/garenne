@@ -338,7 +338,7 @@ struct AnswerOverlay: View {
 
     var body: some View {
         ZStack {
-            if state.isOpen { AnswerView(model: model).transition(.opacity) }
+            if state.isOpen { AnswerView(model: model).environment(\.pictureLayer, .answer).transition(.opacity) }
         }
         .animation(KanbanState.motion, value: state.isOpen)
         .allowsHitTesting(state.isOpen)

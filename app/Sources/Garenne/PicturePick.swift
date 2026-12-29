@@ -30,7 +30,13 @@ final class PicturePick: ObservableObject {
 
     /// 選んだもののうち、いま画面に並んでいるもの。たたんだ・閉じた・別のものに替わったところの画像は、入れない
     var shown: [String] {
-        let live = Set(marks.allObjects.filter { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor }.compactMap(\.path))
+        let layer: PictureLayer = AnswerState.shared.isOpen ? .answer : KanbanState.shared.isOpen ? .kanban : .base
+        let live = Set(marks.allObjects.filter { m in
+            // 閉じたサイドバーは、窓の右の外に置いたままになる。送って見えなくなっただけのものは、並んでいるとみなす
+            guard m.layer == layer, !m.isHiddenOrHasHiddenAncestor, let w = m.window?.contentView else { return false }
+            let r = m.convert(m.bounds, to: nil), all = w.convert(w.bounds, to: nil)
+            return r.midX > all.minX && r.midX < all.maxX
+        }.compactMap(\.path))
         return items.filter(live.contains)
     }
 
@@ -50,9 +56,18 @@ final class PicturePick: ObservableObject {
     func clear() { if !items.isEmpty { items = [] } }
 }
 
+/// 画像が並んでいる面。重ねた画面の後ろに隠れたものを見分ける
+enum PictureLayer { case base, kanban, answer }
+
+extension EnvironmentValues {
+    @Entry var pictureLayer = PictureLayer.base
+}
+
 /// 画像が画面に並んでいることの印(何も描かない)
 struct PictureMark: NSViewRepresentable {
     let path: String?
+
+    @Environment(\.pictureLayer) private var layer
 
     func makeNSView(context: Context) -> Mark {
         let m = Mark()
@@ -60,10 +75,11 @@ struct PictureMark: NSViewRepresentable {
         return m
     }
 
-    func updateNSView(_ m: Mark, context: Context) { m.path = path }
+    func updateNSView(_ m: Mark, context: Context) { (m.path, m.layer) = (path, layer) }
 
     final class Mark: NSView {
         var path: String?
+        var layer = PictureLayer.base
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }

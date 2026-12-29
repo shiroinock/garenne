@@ -60,8 +60,9 @@ final class Quote {
                 guard state.isOpen, let now = state.partner, now.id == to.id else { return }
                 // 待つあいだに、承認の画面になっていることがあるので、今の様子で見る
                 // 貼っているあいだに、ほかの質問に移っていれば、キーは動かさない
-                if await put(m, files, now, v), state.isOpen, state.partner?.id == to.id { state.toTerminal() }
-                else if state.isOpen, !state.typing { state.toQuestion(keepTalking: true) }
+                let done = await put(m, files, now, v)
+                guard state.isOpen, state.partner?.id == to.id else { return }
+                if done { state.toTerminal() } else if !state.typing, !state.writing { state.toQuestion(keepTalking: true) }
             }
             return
         }

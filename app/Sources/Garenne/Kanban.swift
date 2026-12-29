@@ -306,7 +306,7 @@ struct KanbanOverlay: View {
 
     var body: some View {
         ZStack {
-            if state.isOpen { KanbanView(model: model).transition(.opacity) }
+            if state.isOpen { KanbanView(model: model).environment(\.pictureLayer, .kanban).transition(.opacity) }
         }
         .animation(KanbanState.motion, value: state.isOpen)
         // 閉じていくあいだは、下のペインを押せる
