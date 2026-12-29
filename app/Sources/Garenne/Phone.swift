@@ -9,6 +9,7 @@ import SwiftUI
 final class PhoneState: ObservableObject {
     static let shared = PhoneState()
     static let window = "phone"
+    static let menuTitle = "スマホにつなぐ…"
 
     /// 本体に頼む道(つながると、一覧と一緒に渡される)
     var ask: ((ScreenRequestOp, TimeInterval) async throws -> Reply)?
@@ -78,16 +79,6 @@ final class PhoneState: ObservableObject {
     }
 
     private var expired: Bool { pairing.map { Double($0.expiresMs) / 1000 < Date().timeIntervalSince1970 } ?? false }
-}
-
-/// メニューの項目
-struct PhoneMenuItem: View {
-    static let title = "スマホにつなぐ…"
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button(Self.title) { openWindow(id: PhoneState.window) }
-    }
 }
 
 struct PhoneWindow: View {
@@ -198,7 +189,7 @@ extension SelfTest {
         }
         func item(_ m: NSMenu?) -> (NSMenu, Int)? {
             for (i, x) in (m?.items ?? []).enumerated() {
-                if x.title == PhoneMenuItem.title, let m { return (m, i) }
+                if x.title == PhoneState.menuTitle, let m { return (m, i) }
                 if let got = item(x.submenu) { return got }
             }
             return nil

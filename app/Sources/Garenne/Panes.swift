@@ -1063,6 +1063,10 @@ enum SelfTest {
             switcher()
             return
         }
+        if mode == "palette" {
+            PaletteTest.run()
+            return
+        }
         if mode == "detach" {
             detach()
             return

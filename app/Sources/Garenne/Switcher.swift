@@ -15,14 +15,22 @@ final class SwitcherState: ObservableObject {
 
     func toggle() { isOpen ? close() : open() }
 
-    /// 窓に重ねた画面(切り替えの画面・ワークスペースの一覧・看板)がキーを受けているか。そのあいだ、ペインは受け手を取らない
-    static var takesKeys: Bool { shared.isOpen || OverviewState.shared.isOpen || KanbanState.shared.isOpen || AnswerState.shared.isOpen }
+    /// 探して選ぶ画面(切り替えの画面・コマンドパレット)のどちらかが、ほかの画面の手前に出ているか
+    static var searching: Bool { shared.isOpen || PaletteState.shared.isOpen }
+
+    static func closeSearch() {
+        shared.close()
+        PaletteState.shared.close()
+    }
+
+    /// 窓に重ねた画面(切り替えの画面・コマンドパレット・ワークスペースの一覧・看板)がキーを受けているか。そのあいだ、ペインは受け手を取らない
+    static var takesKeys: Bool { searching || OverviewState.shared.isOpen || KanbanState.shared.isOpen || AnswerState.shared.isOpen }
 
     /// そのターミナルが、重ねた画面の後ろに隠れているか
     static func hides(_ v: NSView) -> Bool {
         guard takesKeys else { return false }
         let front = AnswerState.shared.isOpen && (v.superview as? TerminalContainer)?.front == true
-        return !front || shared.isOpen || OverviewState.shared.isOpen || KanbanState.shared.isOpen
+        return !front || searching || OverviewState.shared.isOpen || KanbanState.shared.isOpen
     }
 
     /// ペインからキーの受け手を外す(重ねた画面を開くとき)
@@ -37,26 +45,27 @@ final class SwitcherState: ObservableObject {
 
     func open() {
         guard !isOpen else { return }
+        PaletteState.shared.close()
         OverviewState.shared.close()
         SidebarState.shared.yield()
         isOpen = true
         Self.releaseKeys()
     }
 
-    /// ペインを閉じる命令:スマホの口の窓が手前か、ワークスペースの一覧か看板が開いているか、サイドバーがキーを持っているあいだは、そちらだけを閉じる(後ろのペインの
+    /// ペインを閉じる命令:スマホの口の窓が手前か、コマンドパレットかワークスペースの一覧か看板が開いているか、サイドバーがキーを持っているあいだは、そちらだけを閉じる(後ろのペインの
     /// シェルを止めないように)
     static func closeOr(_ f: () -> Void) {
         if let w = NSApp.keyWindow, AppDelegate.isPhone(w.sheetParent ?? w) {
             // 確かめる札が出ているあいだは、何も閉じない(札は Esc で閉じる)
             if w.sheetParent == nil { w.performClose(nil) }
-        } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
+        } else if PaletteState.shared.isOpen { PaletteState.shared.close() } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
         else { command(f) }
     }
 
     /// 手前のペインを動かす命令(メニュー・ツールバー)。切り替えの画面を閉じてから動く(開いたままだと、キーが
     /// 下のターミナルに移ったのに画面が残るので)。画面の外で起きたこと(裏のシェルが終わった、など)では閉じない
     static func command(_ f: () -> Void) {
-        shared.close()
+        closeSearch()
         KanbanState.shared.close()
         AnswerState.shared.close()
         OverviewState.shared.leave(f)
@@ -220,85 +229,29 @@ struct SwitcherOverlay: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = SwitcherState.shared
     @ObservedObject private var ws = Workspace.shared
-    /// 開いたときと、キーで選んだときのポインタの位置(そこから動いていなければ、ポインタで選び直さない)
-    @State private var pointerAtKey: NSPoint?
 
-    var body: some View { overlay }
-
-    @ViewBuilder private var overlay: some View {
+    @ViewBuilder var body: some View {
         if state.isOpen {
             let tree = SwitchTree.make(model.sessions, tasks: model.tasks, detached: ws.detached, query: state.query)
             let flat = tree.compactMap(\.item)
-            GeometryReader { geo in
-                ZStack(alignment: .top) {
-                    // 外をクリックすると閉じる
-                    Color.black.opacity(0.15)
-                        .contentShape(Rectangle())
-                        .onTapGesture { state.close() }
-                    // 一覧の高さは、低い窓でも末尾が窓の外に切れないよう、窓の高さから検索欄などの分を引いて抑える
-                    panel(tree, flat, listHeight: max(80, min(420, geo.size.height - 48 - 24 - 110)))
-                        .padding(.top, 48)
-                }
-            }
-            .transition(.opacity)
-            .onAppear {
-                // 選びは、絞り込みの無い一覧から決める(この回の描き方は、前の絞り込みのまま作られていることがある)
-                state.query = ""
-                ws.pruneDetached()
-                pointerAtKey = NSEvent.mouseLocation
-                state.selected = initialSelection(SwitchTree.make(model.sessions, tasks: model.tasks, detached: ws.detached, query: "").compactMap(\.item))
-            }
-            // 絞り込みが変わったときと、選んでいた行が一覧から消えたとき(外した、など)は、残りの頭を選ぶ
-            // (行が並び替わって、止まったままのポインタの下に別の行が来ても、選びを奪わないよう、ポインタの位置も覚え直す)
-            .onChange(of: flat.map(\.id)) { _, ids in
-                pointerAtKey = NSEvent.mouseLocation
-                if !ids.contains(where: { $0 == state.selected }) { state.selected = ids.first }
-            }
-            // 副エージェントの行が増えた・減った・高さが変わったときも、下の行が動くので、ポインタの位置を覚え直す
-            .onChange(of: tree.map { r in if case .sub(let a, _) = r.kind { "\(r.id)\(a.doing == nil ? "" : "+")" } else { r.id } }) {
-                pointerAtKey = NSEvent.mouseLocation
-            }
-        }
-    }
-
-    private func panel(_ tree: [TreeRow], _ flat: [SwitchItem], listHeight: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                SearchField(text: $state.query, placeholder: "セッションを探す(タスク・ID・役・エージェント・場所)",
-                            onMove: { move(flat, $0) },
-                            onSubmit: { pick(flat.first { $0.id == state.selected }) },
-                            onCancel: { state.close() })
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            Divider()
             // セッションのいないタスクだけが当たったときも、その行を出す
-            if tree.isEmpty {
-                Text("当てはまるものが無い").foregroundStyle(.secondary).padding(24)
-            } else {
-                // 少ないときは中身の高さだけ、多いときは高さを止めてスクロールする
-                ScrollViewReader { proxy in
-                    ScrollView { rows(tree) }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .frame(maxHeight: listHeight)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .onChange(of: state.selected) { _, id in
-                            if let id { proxy.scrollTo(id) }
-                        }
-                }
-            }
-            Divider()
-            Text("↑↓ で選ぶ · ⏎ で出す · esc で閉じる · 右クリックで役を付ける · ⌘0 で窓口に戻る")
-                .font(.caption2).foregroundStyle(.secondary)
-                .padding(.vertical, 6)
+            PickerOverlay(query: $state.query, selected: $state.selected, ids: flat.map(\.id), isEmpty: tree.isEmpty,
+                          // 副エージェントの行が増えた・減った・高さが変わったときも、下の行が動く
+                          layout: tree.map { r in if case .sub(let a, _) = r.kind { "\(r.id)\(a.doing == nil ? "" : "+")" } else { r.id } },
+                          placeholder: "セッションを探す(タスク・ID・役・エージェント・場所)",
+                          hint: "↑↓ で選ぶ · ⏎ で出す · esc で閉じる · 右クリックで役を付ける · ⌘0 で窓口に戻る",
+                          initial: {
+                              // 選びは、絞り込みの無い一覧から決める(この回の描き方は、前の絞り込みのまま作られていることがある)
+                              state.query = ""
+                              ws.pruneDetached()
+                              return initialSelection(SwitchTree.make(model.sessions, tasks: model.tasks, detached: ws.detached, query: "").compactMap(\.item))
+                          },
+                          onSubmit: { id in pick(flat.first { $0.id == id }) },
+                          onCancel: { state.close() }) { rows(tree, $0) }
         }
-        .frame(width: 560)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
     }
 
-    private func rows(_ tree: [TreeRow]) -> some View {
+    private func rows(_ tree: [TreeRow], _ pointer: PickerPointer) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(tree) { r in
                 Group {
@@ -311,7 +264,7 @@ struct SwitcherOverlay: View {
                                 leadRuns: model.leadRuns(t))
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                     case .item(let item):
-                        row(item)
+                        row(item, pointer)
                     case .sub(let a, _):
                         SubagentRow(agent: a).padding(.horizontal, 10).padding(.vertical, 2)
                     case .shared(_, let title):
@@ -332,9 +285,8 @@ struct SwitcherOverlay: View {
         .padding(8)
     }
 
-    private func row(_ item: SwitchItem) -> some View {
-        let isSelected = item.id == state.selected
-        return Group {
+    private func row(_ item: SwitchItem, _ pointer: PickerPointer) -> some View {
+        Group {
             switch item {
             case .shell:
                 HStack {
@@ -365,17 +317,7 @@ struct SwitcherOverlay: View {
                 .contextMenu { Button("シェルを止める") { ws.stopDetached(key) } }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 2)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(isSelected ? Color.accentColor.opacity(0.25) : .clear))
-        .contentShape(Rectangle())
-        .onTapGesture { pick(item) }
-        // ポインタを動かしたときだけ、ポインタの下の行を選ぶ(キーで選んで一覧がスクロールしたときや、開いたときに
-        // たまたまポインタの下に来た行が、選びを奪わないように)
-        .onHover { inside in
-            if inside, NSEvent.mouseLocation != pointerAtKey { state.selected = item.id }
-        }
+        .pickerRow(id: item.id, selected: $state.selected, pointer: pointer) { pick(item) }
     }
 
     /// 手前のペインに出ているか
@@ -392,13 +334,6 @@ struct SwitcherOverlay: View {
     /// 開いたときに選んでおく行:手前に出ていない、いちばん上のもの(すぐ ⏎ で行き来できるように)
     private func initialSelection(_ flat: [SwitchItem]) -> String? {
         (flat.first { !isCurrent($0) } ?? flat.first)?.id
-    }
-
-    private func move(_ flat: [SwitchItem], _ step: Int) {
-        guard !flat.isEmpty else { return }
-        pointerAtKey = NSEvent.mouseLocation
-        let i = flat.firstIndex { $0.id == state.selected } ?? (step > 0 ? -1 : 0)
-        state.selected = flat[(i + step + flat.count) % flat.count].id
     }
 
     private func pick(_ item: SwitchItem?) {
@@ -507,11 +442,20 @@ struct SessionMenu: View {
     }
 }
 
+/// ワークスペースの名前を変える札(ツールバーのメニューと、コマンドパレットから出す)
+@MainActor
+final class RenameSpace: ObservableObject {
+    static let shared = RenameSpace()
+    @Published var isOpen = false
+    @Published var draft = ""
+
+    func begin() { (draft, isOpen) = (Workspace.shared.space.name, true) }
+}
+
 /// ツールバーのワークスペースのメニュー:切り替え・新しく作る・名前を変える・閉じる
 struct WorkspaceMenu: View {
     @ObservedObject private var ws = Workspace.shared
-    @State private var renaming = false
-    @State private var draft = ""
+    @ObservedObject private var rename = RenameSpace.shared
 
     var body: some View {
         Menu {
@@ -524,11 +468,7 @@ struct WorkspaceMenu: View {
             }
             Divider()
             Button("新しいワークスペース") { SwitcherState.command { ws.newSpace() } }
-            Button("名前を変える…") {
-                SwitcherState.shared.close()
-                draft = ws.space.name
-                renaming = true
-            }
+            Button("名前を変える…") { SwitcherState.command { rename.begin() } }
             if ws.spaces.count > 1 {
                 Button("閉じる(中のシェルは止まる)") { SwitcherState.command { ws.closeSpace(ws.current) } }
             }
@@ -538,9 +478,9 @@ struct WorkspaceMenu: View {
                 .labelStyle(.titleAndIcon)
         }
         .help("ワークスペース")
-        .alert("ワークスペースの名前", isPresented: $renaming) {
-            TextField("名前", text: $draft)
-            Button("変える") { ws.rename(ws.current, draft) }
+        .alert("ワークスペースの名前", isPresented: $rename.isOpen) {
+            TextField("名前", text: $rename.draft)
+            Button("変える") { ws.rename(ws.current, rename.draft) }
             Button("やめる", role: .cancel) {}
         }
     }
@@ -579,18 +519,44 @@ struct SearchField: NSViewRepresentable {
         f.placeholderString = placeholder
         f.delegate = context.coordinator
         f.stringValue = text
+        context.coordinator.seen = text
         return f
     }
 
     func updateNSView(_ f: Field, context: Context) {
         context.coordinator.parent = self
-        if f.stringValue != text { f.stringValue = text }
+        if f.placeholderString != placeholder { f.placeholderString = placeholder }
+        // 外から変えられたときだけ入れる(欄の字と比べて入れると、変換の途中で遅れて届いた描き直しが、変換を終わらせる)
+        if context.coordinator.seen != text {
+            context.coordinator.seen = text
+            f.stringValue = text
+        }
     }
 
     final class Field: NSTextField {
+        /// 打ってある字(変換中のものも)。stringValue を読むと、AppKit が変換を終わらせてしまうので、打っているところから直に読む
+        var typed: String { currentEditor()?.string ?? stringValue }
+        private var watching: NSObjectProtocol?
+
+        func report() { (delegate as? Coordinator)?.typed(self) }
+
+        deinit { watching.map(NotificationCenter.default.removeObserver) }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            watching.map(NotificationCenter.default.removeObserver)
+            watching = nil
             guard window != nil else { return }
+            // 変換中の字は、確定するまで controlTextDidChange に来ないことがあるので、打っているところの中身を直に見る。
+            // 編集は途中でいったん終わって続くことがあるので、窓に載っているあいだ見続ける
+            watching = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: nil, queue: nil) { [weak self] n in
+                let from = (n.object as AnyObject?).map(ObjectIdentifier.init)
+                MainActor.assumeIsolated {
+                    guard let self, let mine = (self.currentEditor() as? NSTextView)?.textStorage, from == ObjectIdentifier(mine) else { return }
+                    // 書き換えの途中なので、済んでから読む
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self.report() } }
+                }
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self, let w = self.window else { return }
                 w.makeFirstResponder(self)
@@ -600,10 +566,19 @@ struct SearchField: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: SearchField
+        /// 欄とこちらで、最後にそろえた字
+        var seen = ""
         init(_ parent: SearchField) { self.parent = parent }
 
+        func typed(_ f: Field) {
+            let now = f.typed
+            guard now != seen else { return }
+            seen = now
+            parent.text = now
+        }
+
         func controlTextDidChange(_ n: Notification) {
-            if let f = n.object as? NSTextField { parent.text = f.stringValue }
+            if let f = n.object as? Field { typed(f) }
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {

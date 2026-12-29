@@ -49,7 +49,7 @@ final class Quote {
         guard !busy else { return }
         // 答えるモードでは、右のターミナルに入れる
         let state = AnswerState.shared
-        if state.isOpen, !SwitcherState.shared.isOpen {
+        if state.isOpen, !SwitcherState.searching {
             guard let m = material(images) else { return }
             guard let to = state.partner else { return refuse(AnswerText.nobody, "no-agent", m.count) }
             guard accepts(to, m) else { return }
@@ -70,7 +70,7 @@ final class Quote {
             return
         }
         // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像だけは、選んだものが見えている)
-        let onKanban = KanbanState.shared.isOpen && !SwitcherState.shared.isOpen && !OverviewState.shared.isOpen
+        let onKanban = KanbanState.shared.isOpen && !SwitcherState.searching && !OverviewState.shared.isOpen
             && !(images ?? PicturePick.shared.shown).isEmpty
         guard !SwitcherState.takesKeys || onKanban else { return }
         guard let m = material(images) else { return }
@@ -213,7 +213,16 @@ final class Quote {
     private var window: NSWindow? { NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
 
     /// 選んだ文と、どこで選んだか。キーを受けているところのものを読む
-    private func source() -> (text: String, kind: String)? { source(window?.firstResponder) }
+    /// コマンドパレットを開いたときに選んであった文。パレットの検索欄にキーが移ると、サイドバーなどの選択は外れるので、先に読んでおく
+    private var held: (text: String, kind: String)?
+    func hold() { held = source(window?.firstResponder) }
+    func release() { held = nil }
+    #if DEBUG
+    /// 試しが見る、いま引用に使う文
+    var picked: String? { source()?.text }
+    #endif
+
+    private func source() -> (text: String, kind: String)? { source(window?.firstResponder) ?? held }
 
     private func source(_ r: NSResponder?) -> (text: String, kind: String)? {
         guard let r else { return nil }
