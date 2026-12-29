@@ -152,11 +152,12 @@ enum SwitchTree {
         let openIDs = Set(open.map(\.id))
         var placed = Set(desks.map(\.id))
         func add(_ t: TaskView, _ depth: Int) -> [TreeRow] {
-            let mine = sessions.filter { t.sessions.contains($0.id) && !placed.contains($0.id) }
+            // 絞り込みに当たらなかったものは出したと数えない(もう1つのタスクの題で当たれば、そちらの下に出す)
+            let mine = sessions.filter { t.sessions.contains($0.id) && !placed.contains($0.id) && hits($0, t) }
             // リードが、もう1つのタスクも持っていて、先にそちらの下に出した
             let other = t.lead.flatMap { l in placed.contains(l) ? open.first { $0.id != t.id && $0.lead == l } : nil }
             placed.formUnion(mine.map(\.id))
-            var out = sorted(mine.filter { hits($0, t) }).flatMap { row($0, depth + 1) }
+            var out = sorted(mine).flatMap { row($0, depth + 1) }
             for c in open where c.parent == t.id { out += add(c, depth + 1) }
             // セッションがいないタスクも、題が合えば出す(リードがいないと気付けるように)
             guard !out.isEmpty || hits("\(t.title) \(t.id)") else { return [] }
