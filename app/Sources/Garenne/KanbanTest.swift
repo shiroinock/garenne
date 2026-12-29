@@ -52,6 +52,15 @@ extension SelfTest {
             await rest(2)
             check("answered", !model.asks.contains { $0.id == a.id } && first(.mine) { $0.id == i.id } == nil && responder() == "KeyView")
             let ran = await pick("run-3"); check("run", ran); shot("3-run")
+            // 実機チェックの画像は、押すと選べて、ほかの項目に移ると、入れるものから外れる
+            if let w = window() {
+                await DragTest.click(w, CGPoint(x: 471, y: 284))
+                await rest(0.5)
+                check("pick-shot", PicturePick.shared.shown.count == 1 && st.isOpen)
+                _ = await pick("request")
+                check("pick-gone", PicturePick.shared.shown.isEmpty)
+                PicturePick.shared.clear()
+            }
             let reported = await pick("report-"); check("report", reported); shot("4-report")
             let requested = await pick("request"); check("request", requested); shot("5-request")
             key("", 125)

@@ -132,6 +132,12 @@ extension SelfTest {
             await rest(1.2)
             check("quote-images error=\(model.error ?? "-")", model.error == nil && pick.items.isEmpty && st.typing)
             shot("4-pasted")
+            // 右クリックの「プロンプトに入れる」
+            key("[", 33, .command)
+            await rest(0.4)
+            let menu = DragTest.choose(w, CGPoint(x: 372, y: 314), PickText.put)
+            await rest(1.2)
+            check("menu error=\(model.error ?? "-")", menu && model.error == nil && st.typing)
         }
         // 見ている質問が、ほかで答えられても、画面とターミナルは残る
         if let a = st.shown, a.id.hasPrefix("q-") {
