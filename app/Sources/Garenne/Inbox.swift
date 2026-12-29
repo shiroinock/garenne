@@ -60,7 +60,7 @@ final class InboxState: ObservableObject {
     }
 
     private var saved: Saved
-    private var status: Status?
+    private(set) var status: Status?
     private var retry: Task<Void, Never>?
     private var hide: Task<Void, Never>?
     /// 小さく出すのは、この番号から後ろ(画面を立ち上げる前に届いていたものは出さない)
@@ -280,6 +280,8 @@ struct InboxPanel: View {
                     .padding(12)
                 }
                 .background(PictureMark(paths: state.items.reduce(into: []) { $0.formUnion(pictures[$1.seq] ?? []) }))
+                // 窓口が替わると、番号が付け直される
+                .onChange(of: state.status?.session) { pictures = [:] }
             }
         }
     }

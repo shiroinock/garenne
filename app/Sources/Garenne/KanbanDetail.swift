@@ -350,7 +350,7 @@ private struct RunDetail: View {
             let shots = run.verified.flatMap(\.evidence).filter { Shot.isMedia($0.name) }
             if !shots.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
-                    ForEach(Array(shots.enumerated()), id: \.offset) { _, e in ShotTile(shot: .evidence(e.blob, e.name), name: (e.name as NSString).lastPathComponent) { files.insert($0) } }
+                    ForEach(Array(shots.enumerated()), id: \.offset) { _, e in ShotTile(shot: .evidence(e.blob, e.name), name: (e.name as NSString).lastPathComponent) { files.insert($0) }.id("\(e.blob)/\(e.name)") }
                 }
                 .background(PictureMark(paths: files))
             }
