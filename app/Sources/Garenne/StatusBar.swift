@@ -74,12 +74,12 @@ private struct UsageMeter: View {
     @State private var open = false
 
     var body: some View {
-        let w = usage.tightest(now), old = usage.old(now), pace = w.flatMap { usage.pace($0, paces, now) }
+        let w = usage.tightest(now), old = usage.old(now), over = overuse(w)
         Button { open.toggle() } label: {
             // 狭い窓では、後ろのものから省く
             ViewThatFits(in: .horizontal) {
-                row(w, old, pace, meter: true, resets: true)
-                row(w, old, pace, meter: true, resets: false)
+                row(w, old, over, meter: true, resets: true)
+                row(w, old, over, meter: true, resets: false)
                 row(w, old, nil, meter: true, resets: false)
                 row(w, old, nil, meter: false, resets: false)
                 // それでも入らなければ、名前の途中で切る(窓より広がって、ペインを動かさないように)
@@ -90,11 +90,18 @@ private struct UsageMeter: View {
         .buttonStyle(.plain)
         .help("押すと、すべての枠と、いつ取った数字かを出す")
         .accessibilityLabel("\(usage.name) の使用量")
-        .accessibilityValue(w.map { "\($0.name) \($0.used)%" + (pace?.over(now) == true ? "、使いすぎ気味" : "") } ?? "不明")
+        .accessibilityValue(w.map { "\($0.name) \($0.used)%" + (over.map { "、\($0)" } ?? "") } ?? "不明")
         .popover(isPresented: $open, arrowEdge: .top) { UsageDetail(usage: usage, paces: paces, now: now) }
     }
 
-    @ViewBuilder private func row(_ w: UsageWindow?, _ old: String?, _ pace: UsagePace?, meter: Bool, resets: Bool, fixed: Bool = true) -> some View {
+    /// 週の枠が、リセットの前に使い切りそうなときの文。見込みがあるのは週の枠だけなので、見せている枠(いちばん詰まっているもの)が
+    /// ほかの枠でも、週の枠から決める
+    private func overuse(_ shown: UsageWindow?) -> String? {
+        guard let week = usage.windows.first(where: { $0.name == UsagePace.week }), usage.pace(week, paces, now)?.over == true else { return nil }
+        return shown?.name == week.name ? "使いすぎ気味" : "週は使いすぎ気味"
+    }
+
+    @ViewBuilder private func row(_ w: UsageWindow?, _ old: String?, _ over: String?, meter: Bool, resets: Bool, fixed: Bool = true) -> some View {
         HStack(spacing: 6) {
             Text(usage.name).fontWeight(.medium)
             if let w {
@@ -105,8 +112,8 @@ private struct UsageMeter: View {
                     Text("\(w.used)%").monospacedDigit().fixedSize()
                 }
                 .foregroundStyle(w.used >= 75 ? AnyShapeStyle(w.tint) : AnyShapeStyle(.primary))
-                if pace?.over(now) == true {
-                    Label("使いすぎ気味", systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon).foregroundStyle(.orange)
+                if let over {
+                    Label(over, systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon).foregroundStyle(.orange)
                 }
                 if resets, let at = w.resets(now) { Text("\(at) にリセット").foregroundStyle(.secondary) }
                 if let old { Text("(\(old))").foregroundStyle(.secondary) }
@@ -185,7 +192,7 @@ extension UsagePace {
     }
 
     /// 2つの速さのどちらかで、リセットの前に使い切りそうか
-    func over(_ now: Date) -> Bool { outMeanMs != nil || outRecentMs != nil }
+    var over: Bool { outMeanMs != nil || outRecentMs != nil }
 
     /// 使い切りそうな時刻。2つの速さで違えば「2/5(金) 13時ごろ〜2/6(土) 2時ごろ」
     var out: String? {
@@ -414,7 +421,7 @@ extension SelfTest {
             let young = usage(.codex, [("週", 4, 0.95 * 10080)], at: -1)
             let a = week(.claude, used: 33, past: 0.6, mean: 55, recent: 67), b = week(.codex, used: 66, past: 0.44, mean: 150, recent: 195, out: [2285, 1484])
             let c = week(.codex, used: 4, past: 0.05, mean: nil, recent: nil, why: "期間が始まったばかりのため")
-            for (ok, name) in [(!a.over(Date()) && a.out == nil, "pace-calm"), (b.over(Date()) && b.out?.contains("〜") == true, "pace-over"),
+            for (ok, name) in [(!a.over && a.out == nil, "pace-calm"), (b.over && b.out?.contains("〜") == true, "pace-over"),
                                (abs((a.past(calm.windows[0], Date()) ?? 0) - 0.6) < 0.01, "pace-past"),
                                (usage(.claude, [("週", 33, 4000)], at: -40).pace(calm.windows[0], [a], Date()) == nil, "pace-old")] {
                 log("SELFTEST \(ok ? "ok" : "BAD") \(name)")
@@ -424,7 +431,8 @@ extension SelfTest {
                 if png == nil { log("SELFTEST BAD \(name)") }
                 try? png?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
             }
-            (model.usage, model.paces) = ([calm, over], [a, b])
+            // Codex は、5時間の枠のほうが詰まっていても、週の枠のことを言う
+            (model.usage, model.paces) = ([calm, usage(.codex, [("5時間", 70, 80), ("週", 66, 0.56 * 10080)], at: -1)], [a, b])
         }
         step(13.4) { shot("7-pace", main()) }
         step(13.8) {
