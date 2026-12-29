@@ -172,7 +172,7 @@ impl Table {
             let line = e
                 .span()
                 .map_or(1, |s| text.as_bytes()[..s.start.min(text.len())].iter().filter(|b| **b == b'\n').count() + 1);
-            anyhow::anyhow!("{line} 行目が読めない: {}", crate::visible(e.message()))
+            anyhow::anyhow!("{line} 行目が読めない: {}", garenne_pty::visible_line(e.message()))
         })?;
         let mut out = Table { all: t.all, repo: BTreeMap::new() };
         for (name, levels) in t.repo {
@@ -492,6 +492,7 @@ mod tests {
             ("[all]\nmarge = \"ask\"\n", "marge"),
             ("[al]\nmerge = \"ask\"\n", "al"),
             ("[all]\n[repo.\"me/x\u{1b}[31m\"]\n", "2 行目"),
+            ("[all]\nmerge = \"go\\nb\"\n", "go\\nb"),
         ] {
             let e = format!("{:#}", Table::parse(bad).unwrap_err());
             assert!(e.contains(why) && !e.contains(char::is_control), "{bad}: {e:?}");
