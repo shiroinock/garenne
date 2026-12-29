@@ -320,6 +320,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         });
     }
     tokio::spawn(tell_swept(core.clone()));
+    tokio::spawn(tell_scope_reset(core.clone()));
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));

@@ -58,6 +58,23 @@ fn only_the_human_can_widen_what_is_left_to_agents() {
     git_in(std::path::Path::new(repo), &["remote", "set-url", "origin", "https://github.com/Me/Proj.git"]);
     refused(l.cli_as(Some(&desk), &["ticket", "give", &c, "--to", "t-none", "--why", "x"]), "任せる範囲");
 
+    // 記録に読めない行があれば、緩めずに慎重にし、窓口に知らせる
+    std::fs::remove_file(&conf).unwrap();
+    let mark = show(&l)["pending"]["mark"].as_str().unwrap().to_string();
+    ok(&l.cli(&["scope", "accept", &mark]));
+    l.crash();
+    let log = dir.join("data/scope.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, text + "{\"v\":2}\n").unwrap();
+    l.restart();
+    refused(l.cli_as(Some(&desk), &["ticket", "give", &c, "--to", "t-none", "--why", "x"]), "任せる範囲");
+    let told = || unread(&l, &desk).iter().any(|n| n["body"].as_str().unwrap().contains("決め直してもらう"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !told() {
+        assert!(std::time::Instant::now() < deadline, "{}", l.log());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
     // 聞かずに決めたことに、表のどれに当たるかを残す
     let args = ["decision", "add", "分け方", "--task", &task, "--body", "わけ", "--scope", "craft"];
     let d = ok(&l.cli_as(Some(&lead), &args)).trim().to_string();

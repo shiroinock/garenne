@@ -196,6 +196,17 @@ impl Table {
         own.fold(self.level(kind, None), Level::max)
     }
 
+    /// 人が最後に決めた表が分からないときの表。読めた中と初めの表の、慎重なほうにする。本体が守るものと、初めから
+    /// 知らせるか聞くかにしてあるものは、読めなかった行で厳しくしていたかもしれないので、聞く
+    pub fn guarded(&self) -> Table {
+        let level = |r: &Rule| match r.kept || r.level != Level::Go {
+            true => Level::Ask,
+            false => self.careful(r.kind).max(r.level),
+        };
+        let all = RULES.iter().map(|r| (r.kind, level(r))).filter(|(k, l)| *l != k.rule().level);
+        Table { all: all.collect(), repo: BTreeMap::new() }
+    }
+
     /// `next` にしたときに変わるところ。効く値が同じでも、リポジトリだけの決まりが増える・減る・残るものは出す(人が、全部が
     /// 変わると思って決めないように)
     pub fn changes(&self, next: &Table) -> Vec<Change> {
@@ -311,7 +322,7 @@ pub struct ScopeView {
     /// 設定が読めないわけ(いまの表のまま動く)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// 記録に読めない行があって、人が決めた表を使えず、初めの表に戻している
+    /// 記録に読めない行があって、人が最後に決めた表が分からず、慎重にしている([`Table::guarded`])
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reset: bool,
 }
@@ -344,7 +355,7 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// 読めない行があれば、それより前に決めた表に戻さず、初めの表にする(任せる範囲を、分からないまま広げない)
+    /// 読めない行があれば、人が最後に決めた表が分からないので、慎重にする(任せる範囲を、分からないまま広げない)
     pub fn load(data_dir: &Path) -> Result<Self> {
         let mut s = Scope { path: data_dir.join("scope.jsonl"), table: Table::default(), reset: false };
         let Some(buf) = read_repaired(&s.path)? else { return Ok(s) };
@@ -352,8 +363,8 @@ impl Scope {
             (s.table, s.reset) = match serde_json::from_slice::<Line>(raw) {
                 Ok(Line { v: LINE_VERSION, ev: Event::Accepted { table }, .. }) => (table, false),
                 _ => {
-                    eprintln!("garenne: {} の {} 行目が読めないので、初めの表にする", s.path.display(), i + 1);
-                    (Table::default(), true)
+                    eprintln!("garenne: {} の {} 行目が読めないので、任せる範囲を慎重にする", s.path.display(), i + 1);
+                    (s.table.guarded(), true)
                 }
             };
         }
@@ -364,10 +375,15 @@ impl Scope {
         &self.table
     }
 
+    /// 人が最後に決めた表が分からず、慎重にしているか
+    pub fn reset(&self) -> bool {
+        self.reset
+    }
+
     /// 設定に書いてある表 `wanted` と比べた様子
     pub fn view(&self, wanted: Result<Table>) -> ScopeView {
         let (pending, error) = match wanted {
-            Ok(t) if t == self.table => (None, None),
+            Ok(t) if t == self.table && !self.reset => (None, None),
             Ok(t) => (Some(Pending { changes: self.table.changes(&t), mark: t.mark() }), None),
             Err(e) => (None, Some(format!("{e:#}"))),
         };
@@ -376,7 +392,7 @@ impl Scope {
 
     /// 人が、`wanted` にすると決めた。変わったところを返す
     pub fn accept(&mut self, wanted: Table, mark: &str) -> Result<Vec<Change>> {
-        if wanted == self.table {
+        if wanted == self.table && !self.reset {
             bail!("設定に書いてある表は、いまの表と同じ");
         }
         if wanted.mark() != mark {
@@ -480,13 +496,22 @@ mod tests {
         // 設定が読めなくても、決めた表のまま
         let v = s.view(Table::parse("x"));
         assert!(v.pending.is_none() && v.error.is_some() && v.table == next);
-        // 記録が読めなければ、初めの表に戻る
+        // 記録が読めなければ、緩めずに、慎重なほうに倒す
+        s.accept(Table::parse("[all]\ncraft = \"tell\"\npublish = \"go\"\n").unwrap(), &{
+            Table::parse("[all]\ncraft = \"tell\"\npublish = \"go\"\n").unwrap().mark()
+        })
+        .unwrap();
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("scope.jsonl")).unwrap();
         f.write_all(b"{\"v\":1,\"at_ms\":1,\"t\":\"later\"}\n").unwrap();
         let mut s = Scope::load(&dir).unwrap();
         let v = s.view(Ok(next.clone()));
-        assert!(s.table() == &Table::default() && v.reset && v.pending.is_some());
+        assert!(v.reset && v.pending.is_some());
+        let k =
+            [Kind::Craft, Kind::Redo, Kind::StartTodo, Kind::Merge, Kind::Publish].map(|k| s.table().level(k, None));
+        assert_eq!(k, [Level::Tell, Level::Go, Level::Ask, Level::Ask, Level::Ask]);
+        // 慎重にした表と同じものでも、決め直せる
+        assert!(s.view(Ok(s.table().clone())).pending.is_some());
         s.accept(next.clone(), &next.mark()).unwrap();
         assert!(!Scope::load(&dir).unwrap().view(Ok(next)).reset);
         std::fs::remove_dir_all(dir).unwrap();

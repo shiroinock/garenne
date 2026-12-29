@@ -75,3 +75,19 @@ async fn tell_changes(core: &Arc<Core>, changes: &[Change]) {
         }
     }
 }
+
+/// 記録が読めず、任せる範囲を慎重にしていることを、窓口に知らせる(窓口がいなければ、できるまで待つ)
+pub(super) async fn tell_scope_reset(core: Arc<Core>) {
+    let body = "任せる範囲の表の記録に読めない行があり、人が最後に決めた表が分からない。人が決め直すまで、慎重にしている\
+                (未着手を始めるときも、人の言葉が要る)。様子は `garenne scope` で見る。人に伝え、決め直してもらう。";
+    while with_scope(&core, |s| Ok(s.reset())).await.unwrap_or(false) {
+        if let Ok(desk) = holder_of(&core, crate::session::Role::Desk).await {
+            let kind = crate::proto::Kind::Report;
+            match core_notify_as(&core, crate::TASK_SENDER, desk, kind, body.into(), None).await {
+                Ok(_) => return,
+                Err(e) => eprintln!("garenne: 任せる範囲を慎重にしていることを、窓口に知らせられない: {e:#}"),
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}

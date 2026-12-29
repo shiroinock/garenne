@@ -568,7 +568,7 @@ pub fn print(r: &Report) {
     let scope = |b: &Broken| b.file.file_name().is_some_and(|n| n == "scope.jsonl");
     if r.broken.iter().any(&scope) {
         line(
-            "  scope.jsonl は、読めない行より前に人が決めた、任せる範囲の表を使わない。いまの表は `garenne scope` で見る"
+            "  scope.jsonl は、読めない行のあとに人が決め直していなければ、任せる範囲を慎重にしている。いまの表は `garenne scope` で見る"
                 .into(),
         );
     }
