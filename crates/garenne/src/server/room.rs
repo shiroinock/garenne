@@ -60,7 +60,7 @@ pub(super) async fn look_to_start(core: &Arc<Core>, agent: Agent, me: Option<&st
     Ok(look)
 }
 
-/// `but` を除いた、作業中のリードと、待っているだけのリード、待っているだけのリードの開いた PR の数。タスクを2つ持つリードも、1人と数える
+/// 作業中のリード(`but` は数えない。開いた PR は、待っているリードのものとして数える)と、待っているだけのリード、待っているだけのリードの開いた PR の数。タスクを2つ持つリードも、1人と数える
 async fn lead_counts(core: &Arc<Core>, but: Option<&str>) -> Result<(u32, u32, usize)> {
     // リードごとの、作業しているか(リードのいないタスクは、別に PR だけを数える)
     let mut leads: std::collections::BTreeMap<String, (bool, usize)> = Default::default();
@@ -72,6 +72,7 @@ async fn lead_counts(core: &Arc<Core>, but: Option<&str>) -> Result<(u32, u32, u
             continue;
         };
         if but == Some(lead.as_str()) {
+            prs += open;
             continue;
         }
         let working = task_working(core, &t).await;

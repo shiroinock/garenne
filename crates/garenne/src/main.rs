@@ -707,6 +707,7 @@ async fn task_id_for(sock: &std::path::Path, id: Option<String>, ticket: Option<
     if client::caller_session().is_some() {
         match client::request(sock, Op::Here { ticket }).await {
             Ok((res, _)) => {
+                print_link(&res, None);
                 if let Some(t) = res.tasks.and_then(|v| v.into_iter().next()) {
                     return Ok(t.id);
                 }

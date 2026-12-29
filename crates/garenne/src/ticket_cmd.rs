@@ -218,8 +218,9 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             let res = ask(sock, TicketAct::Take { id, why, said: human, base, name }).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
             eprintln!(
-                "garenne: 「{}」を、もう1つのタスクとして始めた。worktree は {}(ブランチ {})。そこに移って進める。どちらのタスクの\
-                 ことかは、いるフォルダで決まる。元のタスクの待ちが終わったら、元のほうを先に進める\n",
+                "garenne: 「{}」を、もう1つのタスクとして始めた。worktree は {}(ブランチ {})。どちらのタスクのことかは、\
+                 コマンドを打ったフォルダで決まる。シェルは次のコマンドで元のフォルダに戻ることがあるので、このタスクのコマンドには、\
+                 git も含めて、毎回 `cd <worktree> && ` を付ける。元のタスクの待ちが終わったら、元のほうを先に進める\n",
                 visible_line(&t.title),
                 visible(&t.worktree),
                 visible(&t.branch)

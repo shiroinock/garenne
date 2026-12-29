@@ -38,6 +38,7 @@ pub(super) async fn request_review(
         return Ok(Response { ok: true, text: Some(r.text()), ..Default::default() });
     }
     let (ticket, hint) = super::tickets::link_ticket(core, Some(&t.id), ticket).await?;
+    let hint = super::tickets::both(super::tickets::which(core, &me, Some(&t.id)).await, hint);
     let of = ticket.clone();
     let q = with_questions(core, move |q| q.request(&me, (t.id, t.title), of, r)).await?;
     Ok(Response { ok: true, ticket, hint, asks: Some(vec![q.ask()]), ..Default::default() })

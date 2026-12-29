@@ -47,6 +47,8 @@ type Ends = HashMap<String, Option<(String, Option<End>)>>;
 /// CI の終わり方
 enum End {
     Passed,
+    /// 付いている検査は通ったが、GitHub がマージを止めている(承認か、まだ付いていない検査を待っている)
+    Blocked,
     /// 落ちた。見た検査(流し直すと変わる)
     Failed(crate::gate::Ran),
 }
@@ -96,7 +98,7 @@ fn told_file(core: &Core) -> PathBuf {
 }
 
 /// タスクを2つ持つリードに、CI が終わった・PR が閉じた(マージも)と知らせる(もう一方を進めていると、自分では気付きにくいので)。
-/// 1つだけ持つリードは、自分で待っているので、知らせたことにだけする
+/// 1つだけ持つリードは、自分で待っているので知らせない
 async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
     let tasks = open_tasks(core).await?;
     let was = told.clone();
@@ -117,6 +119,10 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
                 (PrState::Merged, _) => ("over".into(), "がマージされた"),
                 (PrState::Open, Some(None)) => ("over".into(), "がマージされたか、閉じられた"),
                 (PrState::Open, Some(Some((head, Some(End::Passed))))) => (format!("{head} ok"), "の CI が通った"),
+                (PrState::Open, Some(Some((head, Some(End::Blocked))))) => (
+                    format!("{head} blocked"),
+                    "は、付いている CI が通ったが、GitHub がマージを止めている(承認か、まだ付いていない検査を待っている)",
+                ),
                 (PrState::Open, Some(Some((head, Some(End::Failed(ran)))))) => {
                     (format!("{head} ng {}", serde_json::to_string(ran)?), "の CI が落ちた")
                 }
@@ -124,6 +130,10 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
             let new = told.get(url).map_or(mark != "over", |m| !same_mark(m, &mark));
+            if !two && mark != "over" {
+                // 知らせていないので、覚えない(もう1つを始めている途中に終わったものも、2つになってから知らせる)
+                continue;
+            }
             if new && two {
                 // 届けられなければ、次の回に知らせ直す
                 let Some(lead) = contact_lead(core, t).await else { continue };
@@ -329,6 +339,9 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
         // 必須の検査がまだ付いていないうちは、終わったとみなさない
         let sure = seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE");
         let end = match passed {
+            // マージできるかを調べている途中なら、決まってから知らせる
+            Some(true) if seen.merge_state == "UNKNOWN" => None,
+            Some(true) if sure && seen.merge_state == "BLOCKED" => Some(End::Blocked),
             Some(true) if sure => Some(End::Passed),
             _ => crate::gate::ci_failed(&seen).map(End::Failed),
         };

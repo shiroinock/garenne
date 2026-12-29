@@ -1655,7 +1655,12 @@ fn a_waiting_lead_takes_one_more_ticket() {
     assert_eq!(k["state"], "assigned", "{k}");
     // 3つ目は持てない。新しいタスクのコマンドは、そのフォルダで決まる
     refused(take(&second), "2 つ持っている");
-    ok(&l.cli_at(&other, Some(&lead), &["task", "pr", "plan", "B の PR"], &[]));
+    let o = l.cli_at(&other, Some(&lead), &["task", "pr", "plan", "B の PR"], &[]);
+    ok(&o);
+    // どちらとして扱ったかを出す(シェルが元のフォルダに戻っていても、気付けるように)
+    assert!(String::from_utf8_lossy(&o.stderr).contains("「Beta」のこととして扱った"), "{o:?}");
+    let o = l.cli_at(&slot, Some(&lead), &["ask", "x", "--choice", "a", "--choice", "b"], &[]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("タスク {a}「")), "{o:?}");
     assert_eq!(task_json(&l, &b)["prs"][0]["title"], "B の PR");
 
     // 元のタスクの PR の CI が終わると、リードに届く

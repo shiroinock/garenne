@@ -36,7 +36,9 @@ pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> R
         }
         Op::Here { ticket } => {
             let me = need_from(&from, "いまいるフォルダのタスクを聞くの")?;
-            Ok(tasks(super::tickets::task_for(core, &me, ticket.as_deref()).await?.into_iter().collect()))
+            let t = super::tickets::task_for(core, &me, ticket.as_deref()).await?;
+            let hint = super::tickets::which(core, &me, t.as_ref().map(|t| t.id.as_str())).await;
+            Ok(Response { hint, ..tasks(t.into_iter().collect()) })
         }
         Op::TaskAct { id, act } => {
             super::tickets::check_folder(core, &from, &id).await?;

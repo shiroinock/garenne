@@ -111,6 +111,23 @@ pub(super) async fn check_folder(core: &Arc<Core>, from: &Option<String>, id: &s
     .await
 }
 
+/// タスクを2つ持つセッション `me` に返す、どちらのこととして扱ったか(1つしか持たなければ無し)。シェルが元のフォルダに戻っていて、
+/// つもりと違うほうに付いても、気付けるように
+pub(super) async fn which(core: &Arc<Core>, me: &str, task: Option<&str>) -> Option<String> {
+    let (me, id) = (me.to_string(), task?.to_string());
+    let said = with_tasks(core, move |t| {
+        let two = t.held(&me).len() > 1;
+        Ok(t.get(&id).filter(|_| two).map(|t| format!("タスク {}「{}」のこととして扱った", t.id, t.title)))
+    });
+    said.await.ok().flatten()
+}
+
+/// 2つの一言を並べる
+pub(super) fn both(a: Option<String>, b: Option<String>) -> Option<String> {
+    let all: Vec<String> = a.into_iter().chain(b).collect();
+    (!all.is_empty()).then(|| all.join("。"))
+}
+
 /// 知らせが、どのタスクのことか。ただの知らせは、分からなければ、どのタスクのものともせずに届ける
 pub(super) async fn task_for_notice(
     core: &Arc<Core>,
@@ -136,8 +153,12 @@ pub(super) async fn link_notice(
         None => None,
     };
     let (ticket, hint) = link_ticket(core, task.as_deref(), wanted).await?;
+    let which = match from {
+        Some(me) => which(core, me, task.as_deref()).await,
+        None => None,
+    };
     // ただの知らせには、付け方までは言わない
-    Ok((task, ticket, hint.filter(|_| kind.needs_session())))
+    Ok((task, ticket, both(which, hint.filter(|_| kind.needs_session()))))
 }
 
 /// `screen` は、画面からの頼みか(人の頼みとして記録に印を残す)
