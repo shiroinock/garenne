@@ -331,7 +331,10 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
                 return;
             }
             let body = match ask.filter(|_| left) {
-                Some(a) => a.notice(),
+                Some(a) => match now.left.as_ref().is_some_and(|l| l.raised.is_some()) {
+                    true => format!("{}\n見立ては、もう上げてある。人の答えを待つ。", a.notice()),
+                    false => format!("{}\n{}", a.notice(), left_how(&a.id)),
+                },
                 None => format!(
                     "タスク {id}「{}」の PR がどれも片付けられる状態になったので、本体が片付けようとしたが、できなかった:\n{msg}",
                     t.title

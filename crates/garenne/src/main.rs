@@ -453,10 +453,20 @@ enum TaskCmd {
         /// タスクの ID(既定は GARENNE_TASK_ID)
         id: Option<String>,
     },
-    /// 枠に残ったマージされていない変更(今の様子のもの)を、片付けで捨ててよいと答える
+    /// 枠に残ったマージされていない変更(聞かれた様子のもの)を、片付けで捨ててよいと答える。捨てるかは人が決める
     Discard {
         /// タスクの ID(既定は GARENNE_TASK_ID)
         id: Option<String>,
+        /// 人に言われたこと(無ければ断る。リードや窓口が、自分で決めない)
+        #[arg(long)]
+        human: Option<String>,
+    },
+    /// 枠に残った変更を捨ててよいかを、見立てを添えて人に上げる(中身を見て、捨ててよさそうなときだけ)
+    Raise {
+        /// 聞いていることの ID(`garenne asks` に出る `<タスクの ID>/left-<回>`)
+        ask: String,
+        /// 何が消えるか(ファイルと変更の要約)と、自分の見立て
+        note: String,
     },
     /// 枠に残ったマージされていない変更を、残すと答える(様子が変わるまで、聞き直さず、片付けもしない)
     Keep {
@@ -465,7 +475,7 @@ enum TaskCmd {
     },
     /// 片付ける:出す予定の PR がどれもマージ済み・置き換えた・取りやめのどれかなら(PR を出さないタスクは完了と
     /// 決めてあれば)、タスクのセッションを止め、ブランチを消して、worktree を枠として空ける(無視しているファイルは
-    /// 残す)。マージされていない変更が残っていれば、`garenne task discard` で答えるまで片付けない
+    /// 残す)。マージされていない変更が残っていれば、捨ててよいと人が答えるまで片付けない
     Clean {
         /// タスクの ID(既定は GARENNE_TASK_ID)
         id: Option<String>,
@@ -1755,14 +1765,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             let t = task_act(sock, task_id(id)?, act).await?;
             print_flow(&t);
             if raised {
-                let left: Vec<_> = t.open_holds().map(|h| h.why.as_str()).collect();
-                match left.is_empty() {
-                    true => eprintln!("garenne: 見立てを添えて、人に出した"),
-                    false => eprintln!(
-                        "garenne: 見立ては残したが、「{}」が済むまで人には出ない(済んだら `garenne task hold done`)",
-                        visible(&left.join("・"))
-                    ),
-                }
+                print_raised(&t);
             }
             Ok(())
         }
@@ -1799,8 +1802,15 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             eprintln!("garenne: タスク {} の枠に残った変更は、残す(様子が変われば、聞き直す)", t.id);
             Ok(())
         }
-        TaskCmd::Discard { id } => {
-            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Discard).await?;
+        TaskCmd::Raise { ask, note } => {
+            let id = ask.split_once('/').map(|(t, _)| t.to_string());
+            let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
+            let t = task_act(sock, id, garenne::proto::TaskAct::LeftRaise { ask, note }).await?;
+            print_raised(&t);
+            Ok(())
+        }
+        TaskCmd::Discard { id, human } => {
+            let t = task_act(sock, task_id(id)?, garenne::proto::TaskAct::Discard { said: human }).await?;
             eprintln!("garenne: タスク {} の枠に残った変更は、片付けで捨てる(様子が変われば、答え直す)", t.id);
             Ok(())
         }
@@ -1953,6 +1963,18 @@ fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
     }
     if let Some(r) = &t.closed_reason {
         println!("終わった理由: {}", visible(r));
+    }
+}
+
+/// 見立てを添えて人に上げたあとの、人に出たかの返事
+fn print_raised(t: &garenne::task::TaskRec) {
+    let left: Vec<_> = t.open_holds().map(|h| h.why.as_str()).collect();
+    match left.is_empty() {
+        true => eprintln!("garenne: 見立てを添えて、人に出した"),
+        false => eprintln!(
+            "garenne: 見立ては残したが、「{}」が済むまで人には出ない(済んだら `garenne task hold done`)",
+            visible(&left.join("・"))
+        ),
     }
 }
 

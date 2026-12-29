@@ -161,11 +161,19 @@ impl Answer {
 /// 段を済んだことにして進める。ほかの答えはリードが選べる質問でも、これは人が決める
 pub const PROCEED: &str = "proceed";
 
+/// 片付けで消える変更を捨てる。消えたものは戻せないので、人が決める(残すのは、リードか窓口が決めてよい)
+pub const DISCARD: &str = "discard";
+
 /// 聞いたことを許して、段を進める。人が決める
 pub const ALLOW: &str = "allow";
 
 fn choice(key: &str, label: &str, text: Option<&str>) -> Choice {
     Choice { key: key.into(), label: label.into(), text: text.map(Into::into) }
+}
+
+/// 人に上げるときに背景へ添える、リードか窓口の見立て
+fn opinion(note: &str) -> String {
+    format!("\n\nリードか窓口の見立て(人の承認ではない):\n{note}")
 }
 
 pub fn pr_id(task: &str, n: u32) -> String {
@@ -209,17 +217,22 @@ impl TaskRec {
         }
         match self.flow.as_ref().filter(|f| ask == flow_id(&self.id, f.asked)) {
             Some(f) => f.lead_can_fix() && f.raised.is_none() && f.stalls < STALLS,
-            // 閉じた PR と、片付けで消える変更は、リードか窓口が決めてよい
-            None => true,
+            // 片付けで消える変更は、捨ててよさそうかをリードが見てから、人に上げる。閉じた PR は、リードか窓口が決めてよい
+            None => self.left_asked(ask).is_none_or(|l| l.raised.is_none()),
         }
         .then(|| LEAD.into())
+    }
+
+    /// 聞いていること `ask` が、片付けで消える変更のことなら、その変更
+    fn left_asked(&self, ask: &str) -> Option<&crate::task::Left> {
+        self.left.as_ref().filter(|l| ask == left_id(&self.id, l.asked))
     }
 
     /// 聞いていること `ask` を、人に出さずに待ち始めた時刻。聞いた時刻と、残っている条件を付けた時刻の、遅いほう
     /// (人に出していたあいだを、待った時間に数えないように)。記録から分かるので、本体を立て直しても続きから数える
     pub fn quiet_since(&self, ask: &str) -> Option<u64> {
         let flow = self.flow.as_ref().filter(|f| ask == flow_id(&self.id, f.asked)).and_then(|f| f.asked_ms);
-        let left = self.left.as_ref().filter(|l| ask == left_id(&self.id, l.asked)).map(|l| l.at_ms);
+        let left = self.left_asked(ask).map(|l| l.at_ms);
         let pr = self.prs.iter().find(|p| ask == pr_id(&self.id, p.n)).and_then(|p| p.closed_ms);
         let asked = flow.or(left).or(pr)?;
         Some(asked.max(self.open_holds().map(|h| h.at_ms).min().unwrap_or(0)))
@@ -279,11 +292,8 @@ impl TaskRec {
                 let label = format!("{what}(今の commit で、この段を済んだことにする)");
                 a.choices.insert(1, choice(PROCEED, &label, None));
             }
-            if let Some(b) = a.background.as_mut().filter(|_| f.raised.is_some()) {
-                b.push_str(&format!(
-                    "\n\nリードか窓口の見立て(人の承認ではない):\n{}",
-                    f.raised.as_deref().unwrap_or_default()
-                ));
+            if let (Some(b), Some(note)) = (a.background.as_mut(), &f.raised) {
+                b.push_str(&opinion(note));
             }
             // 上限まで落ちたものを続けるかは、人が決める(エージェントが自分で上限を延ばさないように)
             a.human = *limit;
@@ -352,9 +362,14 @@ impl TaskRec {
             out.push(ask(
                 left_id(&self.id, l.asked),
                 "片付けると、マージされていない変更が消える。捨ててよいか".into(),
-                Some(format!("枠 {}\n- {}", self.worktree, l.items.join("\n- "))),
+                Some(format!(
+                    "枠 {}\n- {}{}",
+                    self.worktree,
+                    l.items.join("\n- "),
+                    l.raised.as_deref().map(opinion).unwrap_or_default()
+                )),
                 vec![
-                    choice("discard", "捨ててよい(片付けは、タスクのセッションの手が空いたときに本体がする)", None),
+                    choice(DISCARD, "捨ててよい(片付けは、タスクのセッションの手が空いたときに本体がする)", None),
                     choice("keep", "残す(変わるまで聞き直さず、片付けもしない)", None),
                 ],
             ));
@@ -367,7 +382,7 @@ impl Ask {
     /// `choice` を選ぶのは人か(CLI からは、人に言われたことを添えたときだけ選べる)
     pub fn needs_human(&self, choice: &str) -> bool {
         // 許しを待つあいだも、直してやり直す・やめるのは、リードが決めてよい
-        (self.human && !self.direct && !self.desk) || choice == PROCEED || choice == ALLOW
+        (self.human && !self.direct && !self.desk) || [PROCEED, ALLOW, DISCARD].contains(&choice)
     }
 
     /// 選んだもの。選べないもの・添える文の過不足は断る

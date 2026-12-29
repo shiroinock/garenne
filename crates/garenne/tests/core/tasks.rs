@@ -169,12 +169,21 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
     let o = l.cli(&["task", "clean", &id]);
     assert!(err(&o).contains("マージされていない変更") && err(&o).contains("junk.txt"), "{o:?}");
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "merged");
-    ok(&l.cli(&["task", "discard", &id]));
+    // 捨てるのは人が決める。リードも、よそのセッションでないターミナルも、人の言葉無しでは選べない
+    for from in [Some(lead.as_str()), None] {
+        for cmd in [vec!["task", "discard", id.as_str()], vec!["answer", &format!("{id}/left-1"), "discard"]] {
+            let o = l.cli_as(from, &cmd);
+            assert!(err(&o).contains("人が決める"), "{o:?}");
+        }
+        assert!(!l.cli_as(from, &["task", "clean", &id]).status.success());
+    }
+    assert!(slot.join("junk.txt").exists());
+    ok(&l.cli(&["task", "discard", &id, "--human", "捨てて"]));
     // 答えたあとに様子が変われば、答えは効かない
     std::fs::write(slot.join("junk2.txt"), "j\n").unwrap();
     let o = l.cli(&["task", "clean", &id]);
     assert!(err(&o).contains("junk2.txt"), "{o:?}");
-    ok(&l.cli(&["task", "discard", &id]));
+    ok(&l.cli(&["task", "discard", &id, "--human", "これも捨てて"]));
     ok(&l.cli(&["task", "clean", &id]));
 
     // 片付けると、リードは止まり、ブランチは消え、枠は空く(無視しているファイルは残る)
@@ -288,14 +297,15 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
     pr(8, "MERGED");
     let q = wait_for(&desk, "junk.txt");
-    assert!(q["body"].as_str().unwrap().contains("捨ててよいか"), "{q}");
+    let body = q["body"].as_str().unwrap();
+    assert!(body.contains("捨ててよいか") && body.contains(&format!("garenne task raise {id}/left-1")), "{q}");
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!(from_core(&desk, "junk.txt").len(), 1);
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
 
     // 残すと答えたら、変わるまで聞き直さない
     let left = || -> Option<String> {
-        // 窓口が片付けられるので、人には出さない
+        // 窓口が中身を見て上げるまで、人には出さない
         assert_eq!(ok(&l.cli(&["asks", "--task", &id, "--json"])).trim(), "[]");
         let all = ok(&l.cli(&["asks", "--task", &id]));
         all.lines().find(|x| x.starts_with(&format!("{id}/left-"))).map(|x| x.split('\t').next().unwrap().to_string())
@@ -311,8 +321,17 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     let second = left().unwrap();
     refused(l.cli(&["answer", &first, "discard"]), "聞いていない");
 
-    // 捨ててよいと答えると、本体が片付け、窓口に知らせる
-    ok(&l.cli(&["answer", &second, "discard"]));
+    // 窓口は、自分では捨てられない。見立てを添えて人に上げる(前に聞いたものは上げられない)
+    refused(l.cli_as(Some(&desk), &["answer", &second, "discard"]), "人が決める");
+    refused(l.cli_as(Some(&desk), &["task", "raise", &first, "要らない"]), "聞いていない");
+    ok(&l.cli_as(Some(&desk), &["task", "raise", &second, "junk.txt は試し書き。捨ててよいと思う"]));
+    let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    let background = asks[0]["background"].as_str().unwrap();
+    assert!(asks[0]["id"] == second.as_str() && background.contains("試し書き"), "{asks}");
+    assert!(slot.join("junk.txt").exists());
+
+    // 人が捨ててよいと答えると、本体が片付け、窓口に知らせる
+    ok(&l.cli_as(Some(&desk), &["answer", &second, "discard", "--human", "いいよ"]));
     wait_for(&desk, "本体が片付けた");
     let t = task_json(&l, &id);
     assert_eq!((t["closed"].as_bool(), t["closed_reason"].as_str()), (Some(true), Some("片付けた")));

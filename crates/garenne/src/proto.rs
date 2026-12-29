@@ -107,8 +107,13 @@ pub enum TaskAct {
     Refresh,
     /// PR を出さないタスクを、完了と決める
     Done,
-    /// 枠に残った変更(今の様子のもの)を、片付けで捨ててよいと答える
-    Discard,
+    /// 枠に残った変更(今の様子のもの)を、片付けで捨ててよいと答える。`said` は人に言われたこと(人が決めるので要る)
+    Discard {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+    },
+    /// 枠に残った変更を捨ててよいか(聞いていること `ask`)を、見立て `note` を添えて人に上げる
+    LeftRaise { ask: String, note: String },
     /// 片付ける:PR の状態と残った変更を確かめ、タスクのセッションを止め、ブランチを消して枠を空ける
     Clean,
     /// ワークフロー `name` を始める(進めているものがあれば断る)。`def` は定義の TOML(呼び手が見つけて確かめたものを

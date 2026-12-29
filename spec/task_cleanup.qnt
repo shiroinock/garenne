@@ -27,7 +27,7 @@ module task_cleanup {
   var stranded: Set[int]
   // worktree に、まだ push していない変更がある(開いている PR に push すれば、その PR が運ぶ)
   var unpushed: bool
-  // 残った変更を捨ててよいか、答えが出た
+  // 残った変更を捨ててよいと、人が答えた(聞かれた様子のものだけ。変わったら聞き直す)
   var leftoversResolved: bool
   var cleaned: bool
   // PR を出さないタスク(調べものなど)で、リードか人が完了を決めた
@@ -202,7 +202,7 @@ module task_cleanup {
     declaredDone' = declaredDone,
   }
 
-  // 残った変更を捨ててよいか、リード(いなければ窓口)が答える
+  // 残った変更を捨ててよいと、人が答える(リードか窓口が中身を見て、見立てを添えて上げる)
   action resolveLeftovers: bool = all {
     not(cleaned),
     stranded.size() > 0 or unpushed,

@@ -146,7 +146,7 @@ fn reply_act(t: &crate::task::TaskRec, ask: &str, choice: &str, text: Option<Str
     let pr = ask.rsplit_once("/pr-").and_then(|(_, n)| n.parse().ok());
     Ok(match (choice, pr) {
         ("replace" | "cancel", Some(n)) => TaskAct::Answer { n, replace_with: text },
-        ("discard", _) => TaskAct::Discard,
+        (crate::ask::DISCARD, _) => TaskAct::Discard { said: None },
         ("keep", _) => TaskAct::Keep,
         ("retry", _) => TaskAct::FlowRetry,
         (crate::ask::ALLOW, _) => TaskAct::FlowAllow,
@@ -300,6 +300,10 @@ async fn task_act_as(
             who.said = crate::ask::check_note(said)?;
             act
         }
+        TaskAct::Discard { said } => {
+            who.said = crate::ask::check_note(said)?;
+            TaskAct::Discard { said: None }
+        }
         act => act,
     };
     let id2 = id.to_string();
@@ -331,7 +335,7 @@ async fn task_act_as(
     };
     // 捨ててよいの答えは、片付けと同じ PR の状態と origin の様子で印を作る(聞き直しと取り直しは、鍵の外で)
     let remotes = match &act {
-        TaskAct::Discard => {
+        TaskAct::Discard { .. } => {
             let t = refresh_prs(core, id).await?;
             sync_of(&t).await?.remotes
         }
@@ -375,7 +379,7 @@ async fn task_act_as(
             with_tasks(core, move |t| t.answer(&id2, n, title.as_deref(), who)).await
         }
         TaskAct::Done => with_tasks(core, move |t| t.done(&id2)).await,
-        TaskAct::Discard => {
+        TaskAct::Discard { .. } => {
             let t = open_task(core, id).await?;
             let left = leftovers_of(&t, remotes).await?;
             if left.is_empty() && t.stranded().is_empty() {
@@ -383,8 +387,8 @@ async fn task_act_as(
                 bail!("タスク {id} の枠には、捨てる変更が無い");
             }
             let digest = settle_digest(&t, &left);
-            // 聞かれたことへの答えなのに、聞いたときから変わっていれば、今の様子で聞き直す(そのうえで、下で断る)
-            if who.ask.is_some() && t.left.as_ref().is_some_and(|l| l.digest != digest) {
+            // 聞いたときから変わっていれば、今の様子で聞き直す(そのうえで、下で断る)
+            if t.left.as_ref().is_some_and(|l| l.digest != digest) {
                 if !remotes {
                     bail!("origin から取ってこられないので、残った変更が聞いたときのままかを確かめられない");
                 }
@@ -393,6 +397,7 @@ async fn task_act_as(
             recheck_caller(core, &from, id).await?;
             with_tasks(core, move |t| t.discard(&id2, &digest, who)).await
         }
+        TaskAct::LeftRaise { ask, note } => with_tasks(core, move |t| t.raise_left(&id2, &ask, Some(note))).await,
         TaskAct::Keep => with_tasks(core, move |t| t.keep(&id2, who)).await,
         _ => unreachable!(),
     }?;
