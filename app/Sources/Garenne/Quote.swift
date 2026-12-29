@@ -78,7 +78,9 @@ final class Quote {
             defer { busy = false }
             guard let files = await ready(m) else { return }
             // 待つあいだに、終わったか、承認の画面になっていることがあるので、今の様子で見る
-            guard let now = SessionsModel.shared.sessions.first(where: { $0.id == session.id }) else { return }
+            guard let now = SessionsModel.shared.sessions.first(where: { $0.id == session.id }), !now.isEnded else {
+                return refuse("\(SessionsModel.shared.fullName(of: session.id)) は終わったので、引用を入れられない", "ended", m.count)
+            }
             guard await put(m, files, now, TerminalStore.shared.existing(pane) as? TerminalNSView), ws.panes.contains(where: { $0.id == pane }), place() == was else { return }
             // 看板と、重ねて出しているサイドバーは、入れた先を隠すので閉じる
             SidebarState.shared.yield()

@@ -26,7 +26,8 @@ final class PicturePick: ObservableObject {
 
     /// 押した。⌘ か ⇧ を押していれば、足すか外す
     func press(_ path: String, adding: Bool = !NSEvent.modifierFlags.isDisjoint(with: [.command, .shift])) {
-        mark()
+        // 続けて選ぶあいだに選んだ文は、一緒に入れる
+        if !adding || items.isEmpty { mark() }
         if !adding { items = [path] } else if let at = items.firstIndex(of: path) { items.remove(at: at) } else { items.append(path) }
     }
 

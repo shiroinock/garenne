@@ -49,7 +49,8 @@ final class InboxState: ObservableObject {
     /// タスクごとにまとめるか
     @Published var grouped = false
     /// 全部を出している、長い本文
-    @Published var expanded: Set<UInt64> = []
+    // たたんで見えなくなった画像を、選んだままにしない
+    @Published var expanded: Set<UInt64> = [] { didSet { if !oldValue.isSubset(of: expanded) { PicturePick.shared.clear() } } }
 
     /// 画面の側で覚えること
     private struct Saved: Codable {

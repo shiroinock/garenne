@@ -624,7 +624,8 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
 
     /// 出している画像のファイル(何ページもある TIFF など、Quick Look で出しているものも)
     var shownImage: String? {
-        guard let shown, !(display is NoteDisplay), UTType(filenameExtension: (shown as NSString).pathExtension)?.conforms(to: .image) == true else { return nil }
+        // 読んでいる途中は、まだ前のファイルが出ている
+        guard let shown, loading == nil, shown == place.file, !(display is NoteDisplay), UTType(filenameExtension: (shown as NSString).pathExtension)?.conforms(to: .image) == true else { return nil }
         return shown
     }
 

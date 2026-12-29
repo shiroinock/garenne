@@ -167,6 +167,8 @@ final class SessionsModel: ObservableObject {
 
     private func received(_ snap: Snapshot) {
         all = snap.sessions
+        // 無くなった質問の画像を、選んだままにしない
+        if !Set(asks.map(\.id)).isSubset(of: snap.asks.map(\.id)) { PicturePick.shared.clear() }
         asks = snap.asks
         linked = true
         tasks = snap.tasks
