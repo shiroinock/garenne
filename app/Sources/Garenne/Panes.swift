@@ -1067,6 +1067,10 @@ enum SelfTest {
             PaletteTest.run()
             return
         }
+        if mode == "views" {
+            PaletteTest.views()
+            return
+        }
         if mode == "detach" {
             detach()
             return
@@ -2134,10 +2138,10 @@ extension SelfTest {
             // タスクの題でも探せる(片付いたタスクのセッションと、セッションのいないタスクも)
             let m = SessionsModel.shared
             for t in m.tasks {
-                let rows = SwitchTree.make(m.sessions, tasks: m.tasks, detached: ws.detached, query: t.title)
+                let rows = SwitchTree.make(m.sessions, tasks: m.tasks, query: t.title)
                 log("SELFTEST find \(t.title) closed=\(t.closed ?? false) rows=\(rows.map(\.id))")
             }
-            for s in m.sessions where SwitchTree.make(m.sessions, tasks: m.tasks, detached: [], query: s.id).filter({ $0.id == s.id }).count != 1 {
+            for s in m.sessions where SwitchTree.make(m.sessions, tasks: m.tasks, query: s.id).filter({ $0.id == s.id }).count != 1 {
                 log("SELFTEST BAD \(s.id) は1度だけ出るはず")
             }
             log("SELFTEST done")

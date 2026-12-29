@@ -11,7 +11,28 @@ final class PickerPointer {
     var moved: Bool { NSEvent.mouseLocation != at }
 }
 
-struct PickerOverlay<Rows: View>: View {
+/// 箱の大きさ。窓に合わせて決め、開いているあいだ、件数や絞り込みでは変えない
+struct PickerSize {
+    /// 窓に対する割合
+    var width: CGFloat = 0.6, height: CGFloat = 0.7
+    static let least: CGFloat = 560, most: CGFloat = 860
+    /// 箱の上と、左右・下に空けるすき間
+    static let top: CGFloat = 48, margin: CGFloat = 16
+
+    func fit(_ window: CGSize) -> CGSize {
+        CGSize(width: min(min(max(window.width * width, Self.least), Self.most), window.width - Self.margin * 2),
+               height: max(160, min(window.height * height, window.height - Self.top - Self.margin)))
+    }
+
+    #if DEBUG
+    /// 見本を撮るときに、試しの手順が替える
+    @MainActor static var current = PickerSize()
+    #else
+    static let current = PickerSize()
+    #endif
+}
+
+struct PickerOverlay<Header: View, Rows: View>: View {
     @Binding var query: String
     @Binding var selected: String?
     /// 選べる行(上から)
@@ -25,6 +46,10 @@ struct PickerOverlay<Rows: View>: View {
     var initial: () -> String? = { nil }
     let onSubmit: (String) -> Void
     let onCancel: () -> Void
+    /// tab(⇧tab は逆向き)で見出しを移る。無ければ、tab は検索欄のもの
+    var onSide: ((Int) -> Void)?
+    /// 検索欄の下に置くもの(見出しの切り替えなど)
+    @ViewBuilder let header: () -> Header
     @ViewBuilder let rows: (PickerPointer) -> Rows
     @State private var pointer = PickerPointer()
 
@@ -35,9 +60,7 @@ struct PickerOverlay<Rows: View>: View {
                 Color.black.opacity(0.15)
                     .contentShape(Rectangle())
                     .onTapGesture { onCancel() }
-                // 一覧の高さは、低い窓でも末尾が窓の外に切れないよう、窓の高さから検索欄などの分を引いて抑える
-                panel(listHeight: max(80, min(420, geo.size.height - 48 - 24 - 110)))
-                    .padding(.top, 48)
+                panel(PickerSize.current.fit(geo.size)).padding(.top, PickerSize.top)
             }
         }
         .transition(.opacity)
@@ -59,26 +82,25 @@ struct PickerOverlay<Rows: View>: View {
         .onChange(of: layout) { pointer.hold() }
     }
 
-    private func panel(listHeight: CGFloat) -> some View {
+    private func panel(_ size: CGSize) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 SearchField(text: $query, placeholder: placeholder, onMove: move,
                             onSubmit: { if let id = selected, ids.contains(id) { onSubmit(id) } },
-                            onCancel: onCancel)
+                            onCancel: onCancel, onSide: onSide)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            header()
             Divider()
             if isEmpty {
-                Text("当てはまるものが無い").foregroundStyle(.secondary).padding(24)
+                Text(query.isEmpty ? "無い" : "当てはまるものが無い").foregroundStyle(.secondary).padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
-                // 少ないときは中身の高さだけ、多いときは高さを止めてスクロールする
                 ScrollViewReader { proxy in
                     ScrollView { rows(pointer) }
                         .scrollBounceBehavior(.basedOnSize)
-                        .frame(maxHeight: listHeight)
-                        .fixedSize(horizontal: false, vertical: true)
                         .onChange(of: selected) { _, id in
                             if let id { proxy.scrollTo(id) }
                         }
@@ -86,10 +108,10 @@ struct PickerOverlay<Rows: View>: View {
             }
             Divider()
             Text(hint)
-                .font(.caption2).foregroundStyle(.secondary)
-                .padding(.vertical, 6)
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                .padding(.vertical, 6).padding(.horizontal, 16)
         }
-        .frame(width: 560)
+        .frame(width: size.width, height: size.height)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
     }

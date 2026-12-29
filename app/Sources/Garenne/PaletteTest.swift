@@ -5,6 +5,8 @@ import AppKit
 @MainActor
 enum PaletteTest {
     static func run() { Task { await steps() } }
+    /// 切り替えの画面の2つのビューと大きさ(GARENNE_SELFTEST=views)
+    static func views() { Task { await viewSteps() } }
 
     private static func steps() async {
         let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"]
@@ -190,6 +192,97 @@ enum PaletteTest {
         }
         KanbanState.shared.close()
         await wait(500)
+        SelfTest.log("SELFTEST done")
+    }
+
+    private static func viewSteps() async {
+        let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"]
+        let st = SwitcherState.shared, ws = Workspace.shared
+        func window() -> NSWindow? { NSApp.windows.first { AppDelegate.isMain($0) && $0.isVisible } }
+        func wait(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
+        func check(_ what: String, _ ok: Bool) {
+            SelfTest.log("SELFTEST \(ok ? "ok" : "BAD") \(what)" + (ok ? "" : " open=\(st.isOpen) view=\(st.view) query=\(st.query) selected=\(st.selected ?? "-") infos=\(st.terminals)"))
+        }
+        func shot(_ name: String) { if let shots { SelfTest.shoot(window(), "\(shots)/\(name).png") } }
+        func field() -> NSTextView? { window()?.firstResponder as? NSTextView }
+        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
+                                                            context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
+            w.sendEvent(e)
+        }
+        let left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        func open() async {
+            st.open()
+            for _ in 0..<40 where field() == nil { await wait(50) }
+            await wait(700)
+        }
+
+        await wait(4000)
+        // 何かを動かしているシェルと、待っているシェルを、1つずつデタッチする
+        for line in ["cd /tmp && sleep 600\n", nil] {
+            ws.split(.horizontal)
+            await wait(3000)
+            if let line { (window()?.firstResponder as? TerminalNSView)?.insertText(line, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+            await wait(1000)
+            ws.detachFocused()
+        }
+        check("detached", ws.detached.count == 2)
+        await open()
+        check("agents-first", st.view == .agents && field() != nil)
+        shot("1-agents")
+        // ← → では移らない
+        key(left, 123)
+        await wait(300)
+        check("arrow-stays", st.view == .agents)
+        key("\t", 48)
+        await wait(300)
+        check("tab-terminals", st.view == .terminals && st.selected?.hasPrefix("#detached-") == true)
+        check("infos", ws.detached.allSatisfy { st.terminals[$0]?.folder != nil && st.terminals[$0]?.used != nil }
+            && st.terminals.values.filter { $0.running == "sleep 600" }.count == 1)
+        shot("2-terminals")
+        key("\u{19}", 48, .shift)
+        await wait(300)
+        check("back-tab", st.view == .agents)
+        // ← は、文の中を動く。tab は移り、打った文字は残る
+        field()?.insertText("sleep", replacementRange: NSRange(location: NSNotFound, length: 0))
+        await wait(300)
+        key(left, 123)
+        await wait(200)
+        check("caret", st.view == .agents && field()?.selectedRange().location == 4)
+        shot("3-counts")
+        key("\t", 48)
+        await wait(300)
+        check("tab", st.view == .terminals && st.query == "sleep" && st.selected != nil)
+        // 変換中は奪わない
+        field()?.selectAll(nil)
+        field()?.setMarkedText("たん", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        await wait(200)
+        check("composing", st.query == "たん" && field()?.hasMarkedText() == true)
+        field()?.unmarkText()
+        field()?.selectAll(nil)
+        field()?.insertText("sleep", replacementRange: NSRange(location: NSNotFound, length: 0))
+        await wait(300)
+        let panes = ws.panes.count
+        key("\r", 36)
+        await wait(1500)
+        check("attached", !st.isOpen && ws.panes.count == panes + 1 && ws.detached.count == 1)
+        await open()
+        check("reopened", st.view == .agents && st.query.isEmpty)
+        // 大きさの見本と、いちばん狭い窓
+        for (name, size) in [("a-60-70", PickerSize()), ("b-50-60", PickerSize(width: 0.5, height: 0.6))] {
+            st.close()
+            PickerSize.current = size
+            await open()
+            shot("4-size-\(name)")
+        }
+        PickerSize.current = PickerSize()
+        if let w = window() {
+            w.setContentSize(NSSize(width: 420, height: 360))
+            await wait(800)
+            let fit = PickerSize.current.fit(w.contentLayoutRect.size)
+            check("narrow", fit.width + PickerSize.margin * 2 <= w.contentLayoutRect.width && fit.height + PickerSize.top <= w.contentLayoutRect.height)
+            shot("5-narrow")
+        }
         SelfTest.log("SELFTEST done")
     }
 }

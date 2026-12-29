@@ -12,6 +12,10 @@ final class SwitcherState: ObservableObject {
     /// 絞り込みの言葉と、選んでいる行(試しの手順からも読むので、ここに持つ)
     @Published var query = ""
     @Published var selected: String?
+    /// 見ているほう。⌘P で開くと、いつもエージェント
+    @Published var view = SwitchView.agents
+    /// 空いているターミナルの様子(開くたびに調べる)
+    @Published var terminals: [String: IdleTerminal] = [:]
 
     func toggle() { isOpen ? close() : open() }
 
@@ -48,7 +52,9 @@ final class SwitcherState: ObservableObject {
         PaletteState.shared.close()
         OverviewState.shared.close()
         SidebarState.shared.yield()
+        view = .agents
         isOpen = true
+        IdleTerminal.look(Workspace.shared.detached) { self.terminals = $0 }
         Self.releaseKeys()
     }
 
@@ -81,17 +87,28 @@ final class SwitcherState: ObservableObject {
     }
 }
 
+/// 切り替えの画面の、左右に並ぶ2つ
+enum SwitchView: String, CaseIterable {
+    /// 仕事ごとの木
+    case agents = "エージェント"
+    /// エージェントがいなくて、どのペインにも出ていないターミナル
+    case terminals = "ターミナル"
+
+    /// 左右の隣(端では反対側へ)
+    func next(_ step: Int) -> SwitchView {
+        let all = Self.allCases, i = all.firstIndex(of: self) ?? 0
+        return all[(i + step + all.count) % all.count]
+    }
+}
+
 /// 切り替えの画面の1行
 enum SwitchItem: Identifiable, Equatable {
-    /// このワークスペースのシェル
-    case shell
     case session(SessionView)
     /// デタッチした、エージェントのいないシェル(エージェントがいるものは、その行から戻す)
     case detached(String)
 
     var id: String {
         switch self {
-        case .shell: "#shell"
         case .session(let s): s.id
         case .detached(let key): "#detached-\(key)"
         }
@@ -136,7 +153,7 @@ enum SwitchTree {
 
     /// 絞り込みの言葉(空白で区切った語をすべて含むもの)に合う行だけで作る。タスクの題と ID は、その中のセッションの
     /// 言葉としても数える
-    @MainActor static func make(_ sessions: [SessionView], tasks: [TaskView], detached: [String], query: String) -> [TreeRow] {
+    @MainActor static func make(_ sessions: [SessionView], tasks: [TaskView], query: String) -> [TreeRow] {
         let ws = Workspace.shared
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         func hits(_ text: String) -> Bool { words.allSatisfy { text.lowercased().contains($0) } }
@@ -199,16 +216,24 @@ enum SwitchTree {
         let rest = sessions.filter {
             !inside.contains($0.id) && hits($0, done[$0.id]) && !(words.isEmpty && done[$0.id] != nil && $0.isEnded && $0.unread == 0)
         }
-        var outside: [SwitchItem] = hits("シェル shell") ? [.shell] : []
-        let agents = Set(sessions.filter(\.isPane).map(\.pty))
-        outside += detached.filter { k in !(Launch.shellPty(k).map(agents.contains) ?? false) }
-            .filter { hits("シェル shell デタッチ中 detached \($0)") }.map(SwitchItem.detached)
-        outside += sorted(rest).map(SwitchItem.session)
-        if !outside.isEmpty {
+        if !rest.isEmpty {
             rows.append(TreeRow(kind: .header("タスクの外"), depth: 0))
-            rows += outside.flatMap { i in if case .session(let s) = i { row(s, 0) } else { [TreeRow(kind: .item(i), depth: 0)] } }
+            rows += sorted(rest).flatMap { row($0, 0) }
         }
         return rows
+    }
+
+    /// 空いているターミナル(最後に使ったものから)。エージェントがいるものは、エージェントのほうに出る
+    @MainActor static func terminals(_ sessions: [SessionView], detached: [String], infos: [String: IdleTerminal], query: String) -> [TreeRow] {
+        let agents = Set(sessions.filter(\.isPane).map(\.pty))
+        let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        return detached.filter { k in !(Launch.shellPty(k).map(agents.contains) ?? false) }
+            .filter { k in
+                let text = "シェル shell デタッチ中 detached \(k) \(infos[k]?.folder ?? "") \(infos[k]?.running ?? "")".lowercased()
+                return words.allSatisfy(text.contains)
+            }
+            .sorted { (infos[$0]?.used ?? .distantPast) > (infos[$1]?.used ?? .distantPast) }
+            .map { TreeRow(kind: .item(.detached($0)), depth: 0) }
     }
 
     /// 副エージェントの行。副エージェントが立てたものは、その下に1段下げる(立てたものがもう終わっていれば、いちばん上に出す)
@@ -232,22 +257,38 @@ struct SwitcherOverlay: View {
 
     @ViewBuilder var body: some View {
         if state.isOpen {
-            let tree = SwitchTree.make(model.sessions, tasks: model.tasks, detached: ws.detached, query: state.query)
+            let agents = SwitchTree.make(model.sessions, tasks: model.tasks, query: state.query)
+            let terminals = SwitchTree.terminals(model.sessions, detached: ws.detached, infos: state.terminals, query: state.query)
+            let tree = state.view == .agents ? agents : terminals
             let flat = tree.compactMap(\.item)
             // セッションのいないタスクだけが当たったときも、その行を出す
             PickerOverlay(query: $state.query, selected: $state.selected, ids: flat.map(\.id), isEmpty: tree.isEmpty,
                           // 副エージェントの行が増えた・減った・高さが変わったときも、下の行が動く
                           layout: tree.map { r in if case .sub(let a, _) = r.kind { "\(r.id)\(a.doing == nil ? "" : "+")" } else { r.id } },
-                          placeholder: "セッションを探す(タスク・ID・役・エージェント・場所)",
-                          hint: "↑↓ で選ぶ · ⏎ で出す · esc で閉じる · 右クリックで役を付ける · ⌘0 で窓口に戻る",
+                          placeholder: state.view == .agents ? "セッションを探す(タスク・ID・役・エージェント・場所)" : "ターミナルを探す(場所・動いているもの)",
+                          hint: state.view == .agents ? "↑↓ で選ぶ · ⏎ で出す · esc で閉じる · 右クリックで役を付ける"
+                              : "↑↓ で選ぶ · ⏎ でペインに戻す · esc で閉じる · 右クリックで止める",
                           initial: {
                               // 選びは、絞り込みの無い一覧から決める(この回の描き方は、前の絞り込みのまま作られていることがある)
                               state.query = ""
                               ws.pruneDetached()
-                              return initialSelection(SwitchTree.make(model.sessions, tasks: model.tasks, detached: ws.detached, query: "").compactMap(\.item))
+                              return initialSelection(SwitchTree.make(model.sessions, tasks: model.tasks, query: "").compactMap(\.item))
                           },
                           onSubmit: { id in pick(flat.first { $0.id == id }) },
-                          onCancel: { state.close() }) { rows(tree, $0) }
+                          onCancel: { state.close() },
+                          onSide: { state.view = state.view.next($0) },
+                          header: {
+                              // 件数は、打った文字に当たったもの(もう片方に当たりがあると分かるように)
+                              HStack(spacing: 8) {
+                                  Picker("見るもの", selection: $state.view) {
+                                      Text("\(SwitchView.agents.rawValue) \(agents.compactMap(\.item).count)").tag(SwitchView.agents)
+                                      Text("\(SwitchView.terminals.rawValue) \(terminals.count)").tag(SwitchView.terminals)
+                                  }
+                                  .pickerStyle(.segmented).labelsHidden()
+                                  Text("tab で移る").font(.caption).foregroundStyle(.secondary).fixedSize()
+                              }
+                              .padding(.horizontal, 16).padding(.bottom, 12)
+                          }) { rows(tree, $0) }
         }
     }
 
@@ -288,14 +329,6 @@ struct SwitcherOverlay: View {
     private func row(_ item: SwitchItem, _ pointer: PickerPointer) -> some View {
         Group {
             switch item {
-            case .shell:
-                HStack {
-                    Image(systemName: "terminal").frame(width: 16)
-                    Text("シェル")
-                    Spacer()
-                    if isCurrent(item) { Text("出ている").font(.caption).foregroundStyle(.secondary) }
-                }
-                .padding(.vertical, 4)
             case .session(let s):
                 HStack {
                     SessionRow(session: s, name: model.name(of: s.id)).opacity(s.isEnded ? 0.5 : 1)
@@ -306,12 +339,18 @@ struct SwitcherOverlay: View {
                 }
                 .contextMenu { SessionMenu(model: model, session: s) }
             case .detached(let key):
+                let t = state.terminals[key]
                 HStack {
                     Image(systemName: "terminal").frame(width: 16)
-                    Text("シェル")
-                    Text(key).font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        // 場所が分かるまでと、分からないときは、キーで見分ける
+                        Text(t?.folder ?? "シェル \(key)").lineLimit(1).truncationMode(.middle)
+                        if let r = t?.running { Text(r).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
+                    }
                     Spacer()
-                    Text("デタッチ中").font(.caption).foregroundStyle(.secondary)
+                    if let used = t?.used {
+                        Text(used, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary).fixedSize()
+                    }
                 }
                 .padding(.vertical, 4)
                 .contextMenu { Button("シェルを止める") { ws.stopDetached(key) } }
@@ -323,7 +362,6 @@ struct SwitcherOverlay: View {
     /// 手前のペインに出ているか
     private func isCurrent(_ item: SwitchItem) -> Bool {
         switch (item, ws.focusedPane?.content) {
-        case (.shell, .shell): true
         case (.session(let s), .session(let id)): s.id == id
         // シェルのペインで立てたエージェントは、そのシェルのペインが手前なら出ている
         case (.session(let s), .shell(let key)): s.isPane && Launch.shellPty(key) == s.pty
@@ -338,10 +376,11 @@ struct SwitcherOverlay: View {
 
     private func pick(_ item: SwitchItem?) {
         guard let item else { return }
+        // どちらから開いたか(何を開いたかの中身は残さない)
+        ViewerLog.write("open", to: "switcher.jsonl", ["view": state.view == .agents ? "agents" : "terminals", "filtered": !state.query.isEmpty])
         state.close()
         AnswerState.shared.close()
         switch item {
-        case .shell: ws.showShell()
         case .session(let s): model.show(s)
         case .detached(let key): ws.attach(key)
         }
@@ -507,6 +546,7 @@ struct SearchField: NSViewRepresentable {
     let onMove: (Int) -> Void
     let onSubmit: () -> Void
     let onCancel: () -> Void
+    var onSide: ((Int) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -587,6 +627,9 @@ struct SearchField: NSViewRepresentable {
             case #selector(NSResponder.moveUp(_:)): parent.onMove(-1)
             case #selector(NSResponder.insertNewline(_:)): parent.onSubmit()
             case #selector(NSResponder.cancelOperation(_:)): parent.onCancel()
+            // 変換中の tab は IME が先に受ける(候補の送りに使う)ので、ここには来ない
+            case #selector(NSResponder.insertBacktab(_:)) where parent.onSide != nil: parent.onSide?(-1)
+            case #selector(NSResponder.insertTab(_:)) where parent.onSide != nil: parent.onSide?(1)
             default: return false
             }
             return true

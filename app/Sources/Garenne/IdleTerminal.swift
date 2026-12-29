@@ -1,0 +1,65 @@
+import Foundation
+
+/// どのペインにも出ていないターミナルを見分けるための様子。取れないものは nil
+struct IdleTerminal {
+    /// いまの作業フォルダ(ホームは ~)
+    var folder: String?
+    /// いま手前で動いているもの(シェルが待っているだけなら nil)
+    var running: String?
+    /// 最後に打ったか、何か出た時刻
+    var used: Date?
+
+    /// 持ち手に1度だけ聞き、残りは macOS のプロセスの記録から読む。主スレッドで答える
+    static func look(_ keys: [String], answer: @escaping @MainActor ([String: IdleTerminal]) -> Void) {
+        guard !keys.isEmpty else {
+            MainActor.assumeIsolated { answer([:]) }
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let pids = Launch.shellPids()
+            var got: [String: IdleTerminal] = [:]
+            for k in keys {
+                if let pid = Launch.shellPty(k).flatMap({ pids[$0] }) { got[k] = IdleTerminal(shell: pid) }
+            }
+            let result = got
+            DispatchQueue.main.async { MainActor.assumeIsolated { answer(result) } }
+        }
+    }
+
+    private init(shell pid: Int32) {
+        folder = Launch.workingFolder(of: pid).map { ($0 as NSString).abbreviatingWithTildeInPath }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return }
+        let front = Int32(bitPattern: info.e_tpgid)
+        if front > 0, front != Int32(bitPattern: info.pbi_pgid) { running = Self.command(of: front) }
+        // 端末のファイルは、打つと読んだ時刻が、何か出ると書いた時刻が変わる(`w` の IDLE と同じ見方)
+        if let name = devname(dev_t(bitPattern: info.e_tdev), S_IFCHR) {
+            var s = stat()
+            if stat("/dev/" + String(cString: name), &s) == 0 {
+                used = Date(timeIntervalSince1970: TimeInterval(max(s.st_atimespec.tv_sec, s.st_mtimespec.tv_sec)))
+            }
+        }
+    }
+
+    /// プロセスの引数を並べた1行(プログラムは名前だけ)
+    private static func command(of pid: Int32) -> String? {
+        var mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return nil }
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0, size > 4 else { return nil }
+        let count = Int(buf.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        // 引数の数・プログラムの場所・0 の詰めもの・引数、の順に並ぶ。その後ろの環境変数は読まない
+        var rest = buf[4..<size].drop { $0 != 0 }.drop { $0 == 0 }
+        var args: [String] = []
+        while args.count < count, !rest.isEmpty {
+            let a = rest.prefix { $0 != 0 }
+            args.append(String(decoding: a, as: UTF8.self))
+            rest = rest.dropFirst(a.count + 1)
+        }
+        guard let program = args.first else { return nil }
+        let line = ([(program as NSString).lastPathComponent] + args.dropFirst()).joined(separator: " ")
+        return String(line.map { $0.isNewline ? " " : $0 }.prefix(200))
+    }
+}

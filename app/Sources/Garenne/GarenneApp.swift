@@ -400,8 +400,17 @@ enum Launch {
         }
     }
 
+    /// 持ち手の中で動いているシェルの PID(持ち手のセッションの ID から引く)
+    static func shellPids() -> [String: Int32] {
+        guard let pty = binary("garenne-pty", envKey: "GARENNE_PTY"), let out = run(pty, ["list"]),
+              let list = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [[String: Any]] else { return [:] }
+        return list.reduce(into: [:]) { all, s in
+            if let id = s["id"] as? String, !(s["exit"] is NSNumber), let pid = (s["pid"] as? NSNumber)?.int32Value { all[id] = pid }
+        }
+    }
+
     /// プロセスの今の作業フォルダ
-    private static func workingFolder(of pid: Int32) -> String? {
+    static func workingFolder(of pid: Int32) -> String? {
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
