@@ -99,11 +99,14 @@ final class AnswerState: ObservableObject {
             PicturePick.shared.clear()
             SwitcherState.releaseKeys()
             ViewerLog.write("open", to: "answer.jsonl", ["asks": mine.count, "chosen": id != nil])
-            pick(id.flatMap { order.contains($0) ? $0 : nil } ?? order.first)
-        } else if let id, order.contains(id) {
+            pick(id.flatMap(has) ?? order.first)
+        } else if let id = id.flatMap(has) {
             pick(id)
         }
     }
+
+    /// まだあるもの(答えを送っている途中で、一覧に出していないものも)
+    private func has(_ id: String) -> String? { order.contains(id) || model.asks.contains { $0.id == id } ? id : nil }
 
     func close() {
         guard isOpen else { return }
