@@ -463,6 +463,89 @@ fn work_is_linked_to_its_ticket() {
     let r = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "task", "task": task}));
     assert_eq!(tickets(&r["task"]["prs"]), [a.as_str().into(), none.clone(), b.as_str().into()]);
     assert_eq!(tickets(&r["task"]["reports"]), [a.as_str().into(), b.as_str().into(), none, a.as_str().into()]);
+
+    // 看板の札には、そのチケットのものと言えるものだけが載る
+    let r = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "board"}));
+    let t = r["board"]["tickets"].as_array().unwrap().iter().find(|t| t["id"] == b.as_str()).unwrap();
+    let prs: Vec<_> = t["prs"].as_array().unwrap().iter().map(|p| p["title"].as_str().unwrap()).collect();
+    assert_eq!((prs, t.get("sole")), (vec!["三"], None), "{t}");
+    assert!(r["board"]["loose"].as_array().unwrap().is_empty());
+}
+
+/// 看板の札:受けたチケットが1枚だけのタスクなら、書いてないものもそのチケットのもの。チケット無しのタスクは別に出す
+#[test]
+fn a_card_shows_the_steps_and_prs_of_its_ticket() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    std::fs::create_dir_all(dir.join("config/garenne/workflows")).unwrap();
+    let step =
+        |id: &str| format!("[[step]]\nid = \"{id}\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n");
+    let def = format!("description = \"試し\"\n{}{}", step("one"), step("two"));
+    std::fs::write(dir.join("config/garenne/workflows/mini.toml"), def).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo])).trim().to_string();
+    let board = || Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "board"}))["board"].take();
+    // 頼んだタスクを、あとからチケットにすることはできないので、チケット無しのままになる
+    let bare = ok(&l.cli(&["task", "new", "--cwd", repo, "Loose"])).trim().to_string();
+    let task = ok(&l.cli(&["ticket", "start", &a, "--why", "手が空いた"])).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
+    run(&["task", "pr", "plan", "一", "--task", &task]);
+    run(&["task", "flow", "start", "mini", "--task", &task]);
+    let slot = std::path::PathBuf::from(task_json(&l, &task)["worktree"].as_str().unwrap());
+    std::fs::write(slot.join("a.txt"), "x\n").unwrap();
+    git_in(&slot, &["add", "."]);
+    git_in(&slot, &["commit", "--quiet", "-m", "a"]);
+    run(&["task", "flow", "done", "1", "--task", &task]);
+    let b = board();
+    let t = &b["tickets"][0];
+    let steps: Vec<_> = t["steps"].as_array().unwrap().iter().map(|s| s["state"].as_str().unwrap()).collect();
+    assert_eq!(
+        (steps, &t["sole"], &t["prs"][0]["title"]),
+        (vec!["passed", "current"], &true.into(), &"一".into()),
+        "{t}"
+    );
+    let moves: Vec<_> = t["moves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["state"].as_str(), m["to"].as_str(), m["why"].as_str()))
+        .collect();
+    assert_eq!(moves.last(), Some(&(Some("assigned"), Some("Alpha"), Some("手が空いた"))), "{t}");
+    assert_eq!(
+        b["loose"].as_array().unwrap().iter().map(|t| t["id"].as_str()).collect::<Vec<_>>(),
+        [Some(bare.as_str())]
+    );
+
+    // 始め直しても、前の工程の結果は仕事の中身に残る
+    run(&["task", "flow", "stop", "--task", &task]);
+    assert!(board()["tickets"][0].get("steps").is_none());
+    run(&["task", "flow", "start", "mini", "--task", &task]);
+    let r = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "task", "task": task}));
+    assert!(r["task"]["runs"].as_array().unwrap().iter().any(|r| r["n"] == 1 && r["ticket"] == a.as_str()), "{r}");
+
+    // 担当を外しても、動いているタスクは看板から消えず、自分の札になる
+    let loose = |of: &str| board()["loose"].as_array().unwrap().iter().any(|t| t["id"] == of);
+    ok(&l.cli(&["ticket", "pick", &a]));
+    assert!(loose(&task) && loose(&bare));
+    // 受けたものを全部済ませたら、済みの札だけ。済ませていないものが外れたら、前に済ませたものがあっても、また自分の札になる
+    let give = |name: &str| {
+        let id = ok(&l.cli(&["ticket", "add", name, "--cwd", repo])).trim().to_string();
+        ok(&l.cli(&["ticket", "give", &id, "--to", &task, "--why", "続き"]));
+        id
+    };
+    ok(&l.cli(&["ticket", "give", &a, "--to", &task, "--why", "続き"]));
+    assert!(!loose(&task));
+    ok(&l.cli(&["ticket", "done", &a]));
+    assert!(!loose(&task));
+    let c = give("Beta");
+    assert!(!loose(&task));
+    ok(&l.cli(&["ticket", "pick", &c]));
+    assert!(loose(&task));
+    ok(&l.cli(&["ticket", "give", &c, "--to", &task, "--why", "続き"]));
+    ok(&l.cli(&["ticket", "cancel", &c]));
+    assert!(loose(&task));
 }
 
 /// 前の版の本体は `--ticket` を読み飛ばして成功を返すので、記録されていないことを CLI が知らせる

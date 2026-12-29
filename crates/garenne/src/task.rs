@@ -47,6 +47,9 @@ pub struct TaskRec {
     /// 終わった理由(リードを立てられなかった、など)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_reason: Option<String>,
+    /// 終わった時刻(記録の行から分かるので、書かない)
+    #[serde(skip)]
+    pub closed_ms: Option<u64>,
     /// 出す予定の PR(番号の順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prs: Vec<PlannedPr>,
@@ -62,6 +65,9 @@ pub struct TaskRec {
     /// 進めているワークフロー(いちばん新しく始めたもの)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<crate::flow::Flow>,
+    /// その前に進めたワークフロー(古いものから。記録の行から分かるので、書かない)
+    #[serde(skip)]
+    pub past_flows: Vec<std::sync::Arc<crate::flow::Flow>>,
     /// 片付けようとして見つかった、マージされていない変更(いちばん新しく見つけたもの)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<Left>,
@@ -215,6 +221,23 @@ pub struct PlannedPr {
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// PR を出した時刻と、マージした・閉じた・取りやめた時刻(記録の行から分かるので、書かない)
+    #[serde(skip)]
+    pub opened_ms: Option<u64>,
+    #[serde(skip)]
+    pub settled_ms: Option<u64>,
+}
+
+impl PlannedPr {
+    fn turn(&mut self, state: PrState, at_ms: u64) {
+        if state != PrState::NotCreated && self.url.is_some() {
+            self.opened_ms.get_or_insert(at_ms);
+        }
+        if state != self.state {
+            self.settled_ms = (state.terminal() || state == PrState::Closed).then_some(at_ms);
+        }
+        self.state = state;
+    }
 }
 
 /// タスクを作ったときに残すもの
@@ -862,6 +885,11 @@ impl Tasks {
 }
 
 impl TaskRec {
+    /// 進めたワークフロー(古いものから)
+    pub fn flows(&self) -> impl DoubleEndedIterator<Item = &crate::flow::Flow> {
+        self.past_flows.iter().map(|f| &**f).chain(&self.flow)
+    }
+
     /// ワークフローが次に出す PR の予定。どのチケットのものかが分かっていれば、ほかのチケットの予定は選ばない
     pub fn next_pr(&self) -> Option<&PlannedPr> {
         let of = self.flow.as_ref().and_then(|f| f.ticket.as_ref());
@@ -955,11 +983,13 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         sessions: Vec::new(),
         closed: false,
         closed_reason: None,
+        closed_ms: None,
         prs: Vec::new(),
         done: false,
         discarded: None,
         decisions: Vec::new(),
         flow: None,
+        past_flows: Vec::new(),
         left: None,
         clean_agreed: false,
         left_asked: 0,
@@ -993,6 +1023,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         }
         Event::Closed { reason } => {
             t.closed = true;
+            t.closed_ms = Some(at_ms);
             t.closed_reason = Some(reason);
         }
         Event::PrPlanned { n, title, replaces, ticket } => {
@@ -1009,6 +1040,8 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                     head: None,
                     replaces,
                     ticket,
+                    opened_ms: None,
+                    settled_ms: None,
                 });
             }
         }
@@ -1021,13 +1054,13 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         Event::PrLinked { n, url, state, head } => {
             if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
                 p.url = Some(url);
-                p.state = state;
+                p.turn(state, at_ms);
                 p.head = head;
             }
         }
         Event::PrSeen { n, state, head } => {
             if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
-                p.state = state;
+                p.turn(state, at_ms);
                 if head.is_some() {
                     p.head = head;
                 }
@@ -1035,11 +1068,17 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         }
         Event::PrSettled { n, state } => {
             if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
-                p.state = state;
+                p.turn(state, at_ms);
             }
         }
         Event::Done => t.done = true,
-        Event::Flow { flow } => crate::flow::apply(&mut t.flow, at_ms, flow),
+        Event::Flow { flow } => {
+            // 始め直すと状態から消えるので、前のものを残す(画面で、前のチケットの工程も見せるため)
+            if let (crate::flow::FlowEvent::Started { .. }, Some(f)) = (&flow, &t.flow) {
+                t.past_flows.push(std::sync::Arc::new(f.clone()));
+            }
+            crate::flow::apply(&mut t.flow, at_ms, flow)
+        }
         Event::Discarded { digest } => {
             // 前の様子について聞いていたことは、もう要らない(その様子に戻ったら、聞き直す)
             t.left = t.left.take().filter(|l| l.digest == digest);
