@@ -121,19 +121,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 取り消せる間に終わるなら、その答えを送り終えてから終わる
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let id = AnswerState.shared.pending?.ask.id else { return .terminateNow }
-        let model = SessionsModel.shared
+        let model = SessionsModel.shared, last = AnswerState.shared.pending?.ask.id
         AnswerState.shared.flush()
+        // もう送り始めているものも待つ
+        let ids = Set(model.drafts.filter { $0.value.sending && !$0.value.sent }.keys).union(last.map { [$0] } ?? [])
+        guard !ids.isEmpty else { return .terminateNow }
         Task { @MainActor in
             for _ in 0..<150 {
-                guard let d = model.drafts[id], d.sending, !d.sent else { break }
+                guard ids.contains(where: { id in model.drafts[id].map { $0.sending && !$0.sent } ?? false }) else { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
             // 通っていなければ、終わるのをやめて、その質問を見せる(もう一度終えれば、終わる)。窓を閉じて終わるところなら、見せる窓が無い
-            let d = model.drafts[id], lost = d.map { !$0.sent } ?? false && NSApp.windows.contains { Self.isMain($0) && $0.isVisible }
-            if lost {
-                model.error = d?.error ?? "答えが届いたか、まだ分からない"
-                AnswerState.shared.open(id)
+            let bad = ids.first { id in model.drafts[id].map { !$0.sent } ?? false }
+            let lost = bad != nil && NSApp.windows.contains { Self.isMain($0) && $0.isVisible }
+            if lost, let bad, let d = model.drafts[bad] {
+                model.error = d.error ?? "答えが届いたか、まだ分からない"
+                AnswerState.shared.open(bad)
             }
             sender.reply(toApplicationShouldTerminate: !lost)
         }
