@@ -15,6 +15,7 @@ CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwi
   nix build --print-build-logs
   ```
 
+- `ios/`・`schema/phone.json`・`scripts/ios.sh` を変えた PR では、`scripts/ios.sh check` も流す(iOS の組み立ては Xcode が要り、CI にも `nix flake check` にも入っていない)。結果も報告に書く。
 - マージできる状態の報告(束ね役・窓口への ask など)に、その結果を書く:確かめた head の SHA、それぞれのコマンドが通ったか、落ちたなら落ちた検査とその要旨。
 - head が動いたら(レビューの直しなど)、動いたあとのコミットの結果を見る。
 - どの環境で落ちても、マージできる状態にしない。

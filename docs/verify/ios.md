@@ -1,0 +1,34 @@
+# iPhone のアプリを動かして確かめる
+
+`ios/` を変えたときの手順(Xcode のある Mac だけ)。人の iPhone と、人のシミュレーターには触らない。
+
+## 1. 用意する
+
+[本体の手順](core.md)の「1. 用意する」を流し、置き場(`$G`)を作る。窓口から人への質問を1つ2つ出しておく(`$GARENNE_BIN ask …`)。続けて:
+
+```sh
+scripts/verify.sh phone "$G"      # tailscaled の振り
+scripts/ios.sh check              # つなぎと登録の試験と、組み立て
+S="$(scripts/ios.sh sim new)"     # 試し用のシミュレーター(窓は出ない)
+```
+
+## 2. 確かめる
+
+シミュレーターにはカメラが無いので、QR の中身は環境変数で渡す。シミュレーターからのつなぎは、`$G/peer` に書いた相手(`phone`・`mac`・`other`。無ければ `phone`)からのものとして扱われる。
+
+1. `scripts/ios.sh sim run "$S" "$G"` で立ち上げ、数秒待って `scripts/ios.sh sim shot "$S" <証拠のフォルダ>/1-pair.png` で撮る。登録の画面が出る。
+2. `GARENNE_TRIAL_GO= scripts/ios.sh sim run "$S" "$G" pair`:つなぐ先と番号を見せて、押すまで登録しない(`$G` の `phone.jsonl` に `paired` が増えない)。
+3. `scripts/ios.sh sim run "$S" "$G" pair`:登録まで進み、質問の一覧が出る。人の番の質問だけが並び、リードの番のものは出ない。
+4. `scripts/ios.sh sim run "$S" "$G"`:立ち上げ直しても、登録が残っていて一覧が出る。
+5. 質問を1つ足すか答えると、4秒ほどで一覧が変わる。
+6. 画面用の口(`$G/screen.sock`)から `phone_switch` で切ると、一覧は残ったまま、下に「Mac の garenne が待っていない」と出る(試しの口は、入れ直すとポートが変わるので、同じ登録ではつながり直さない。戻るところは `scripts/ios.sh check` の試験が見る)。
+7. 画面用の口から `phone_remove` で端末を取り消すと、登録の画面に戻り、わけが出る。
+
+本物の Tailscale と、カメラ、100.64.0.0/10 への http は、シミュレーターでは確かめられなかったとする。
+
+## 3. 止める
+
+```sh
+scripts/ios.sh sim end "$S"
+scripts/verify.sh stop "$G"
+```
