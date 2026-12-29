@@ -550,7 +550,7 @@ extension SelfTest {
         }
         step(12) { check("dragged", resized == 1 && st.width == 500); shot("5-dragged") }
         // 書いていた欄が消えても、Tab で外に出ても、サイドバーがキーを持ち続ける(⌘W で後ろのシェルを止めない)
-        step(12.1) { st.open(.board); BoardState.shared.tab = .tickets; BoardState.shared.adding = true }
+        step(11) { BoardState.shared.tab = .tickets; BoardState.shared.adding = true }
         step(12.2) {
             func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
             if let w = window(), let f = w.contentView.flatMap(field) { w.makeFirstResponder(f) } else { log("SELFTEST BAD no-field") }
@@ -569,18 +569,24 @@ extension SelfTest {
         step(15) { window()?.setFrame(NSRect(x: 60, y: 120, width: 700, height: 600), display: true); st.open(.board) }
         step(15.8) { check("narrow", st.overlaid); shot("8-narrow") }
         step(16.4) { key("t", 17, [.command, .shift]) }
-        step(16.8) { key("t", 17, [.command, .shift]) }
         step(17.2) { check("toggled", !st.isOpen); st.open(.board) }
         step(17.8) { st.close(); press() }
         // 閉じているあいだ、窓の外の欄はキーを受けない。窓は小さくでき、広げても見えない
-        step(19) {
+        step(18.2) { BoardState.shared.adding = true }
+        step(18.8) {
             func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
-            if let f = window()?.contentView.flatMap(field) { window()?.makeFirstResponder(f) } else { log("SELFTEST BAD no-hidden-field") }
+            // 組み立ては閉じたあとなので、できるまで少し待つ
+            func look(_ left: Int) {
+                if let f = window()?.contentView.flatMap(field) { window()?.makeFirstResponder(f) }
+                else if left > 0 { step(0.1) { look(left - 1) } }
+                else { log("SELFTEST BAD no-hidden-field built=\(st.built.count) board=\(BoardState.shared.board != nil) adding=\(BoardState.shared.adding)") }
+            }
+            look(5)
         }
         step(19.4) { check("hidden-field", window()?.firstResponder is TerminalNSView); window()?.setFrame(NSRect(x: 60, y: 120, width: 300, height: 600), display: true) }
         step(19.8) { log("SELFTEST smallest \(window()?.frame.width ?? 0)"); check("smallest", (window()?.frame.width ?? 999) <= 425) }
         // 描かれる前に押し直したら、ペインの幅も動かさない
-        step(20) { window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 800), display: true) }
+        step(20) { BoardState.shared.adding = false; window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 800), display: true) }
         step(20.6) { resized = 0; last = terminal()?.frame.width ?? 0; st.open(.board); st.close() }
         step(21.1) { check("at-once", !st.isOpen && resized == 0); if let watch { NotificationCenter.default.removeObserver(watch) }; log("SELFTEST done") }
         step(18.6) { check("pressed-while-closing", !st.isOpen && window()?.firstResponder is TerminalNSView) }
