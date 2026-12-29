@@ -8,7 +8,7 @@ import SwiftUI
 enum AnswerText {
     static let title = "答える"
     static func rest(_ n: Int) -> String { n > 0 ? "答える(残り \(n) 件)" : "答える" }
-    static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで"
+    static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで", answered = "答えたもの"
     static let close = "閉じる(⌘⇧A)", talk = "リードと話す", talkHelp = "質問を書いたリードのターミナルに移る(⌘])"
     static let back = "一覧に戻る", backHelp = "質問に戻る(⌘[)"
     static let skip = "あとで", skipHelp = "飛ばして、次へ進む。一覧の「あとで」に残る"
@@ -26,7 +26,7 @@ enum AnswerText {
     static let through = "もう待っていない"
     static let inPane = "右のターミナルで、承認か答えを待っている"
     static let nobody = "話せる相手がいない。リードも窓口も動いていない"
-    static let away = "このリードは、いま開いていないシェルの中で動いている。「切り替える…」(⌘P)から戻すと、ここにも出る"
+    static let away = "いま開いていないシェルの中で動いている", bringBack = "シェルをペインに戻す"
     /// いまいる列で効くキー
     static func keys(_ c: AnswerState.Column, list: Bool) -> String {
         switch c {
@@ -275,7 +275,9 @@ final class AnswerState: ObservableObject {
         guard model.linked else { return }
         guard shown != nil, stillAsked else {
             // ターミナルで待っているものは、そのターミナルへ。もう答えの要らないものなら、次へ
-            if model.waiting.contains(where: { $0.id == picked }) { toTerminal() } else if picked != nil { next() }
+            if let w = model.waiting.first(where: { $0.id == picked }) {
+                pane(of: w) == nil ? bringBack(w) : toTerminal()
+            } else if picked != nil { next() }
             return
         }
         switch spot {
@@ -310,21 +312,25 @@ final class AnswerState: ObservableObject {
     /// 書く欄が、押されるなどしてキーを受けた(無くなったら nil)
     func wrote(_ s: Spot?) {
         writing = s != nil
-        if let s { (reading, spot, column, moved) = (false, s, .question, moves) }
+        if let s { (reading, watching, spot, column, moved) = (false, false, s, .question, moves) }
+        // 見張りがキーを受けたほうが先なら、ここで枠を戻す
+        else if watching { landed() }
     }
 
     /// 質問の文を押すか選んだ:質問にいる。書く欄からは出ているので、枠は選択肢に戻す
     func reads() {
-        (reading, column, moved) = (true, .question, moves)
+        (reading, watching, column, moved) = (true, false, .question, moves)
         leaveField()
     }
 
     /// 質問の文を選んでいるか
     private(set) var reading = false
+    /// 見張りがキーを受けているか
+    private var watching = false
 
     /// 見張りがキーを受けた。書いていた欄が消えたなら(本体とのつなぎが切れたときなど)、枠を選択肢に戻す
     func landed() {
-        reading = false
+        (reading, watching) = (false, true)
         if column == .question, !writing { leaveField() }
     }
 
@@ -332,7 +338,7 @@ final class AnswerState: ObservableObject {
 
     /// ターミナルがキーを受けたか、受けなくなった
     func terminal(_ on: Bool) {
-        if on { reading = false }
+        if on { (reading, watching) = (false, false) }
         if on != typing { column = on ? .terminal : .question }
     }
 
@@ -465,6 +471,14 @@ final class AnswerState: ObservableObject {
         return nil
     }
 
+    /// 離しておいたシェルを、ペインに戻してそこへ移る(このモードは閉じる)
+    func bringBack(_ s: SessionView) {
+        close()
+        // 重ねて出しているサイドバーに隠れないように
+        SidebarState.shared.yield()
+        model.show(s)
+    }
+
     func toTerminal() {
         guard isOpen, partner != nil else { return }
         SwitcherState.shared.close()
@@ -529,7 +543,7 @@ struct AnswerView: View {
                         Divider()
                     }
                     if w >= Self.two || !state.talking {
-                        AnswerQuestion(model: model)
+                        AnswerQuestion(narrow: w < Self.two, model: model)
                             .modifier(ColumnFrame(on: state.column == .question))
                             .frame(width: wide ? max(400, (w - 280) * 0.42) : state.talking ? w * 0.42 : nil)
                             .frame(maxWidth: wide || state.talking ? nil : .infinity)
@@ -639,6 +653,7 @@ private struct AnswerList: View {
                     if state.mine.isEmpty && model.waiting.isEmpty && state.others.isEmpty {
                         Text(AnswerText.empty).foregroundStyle(.secondary).padding(10)
                     }
+                    AnsweredList(answered: model.answered)
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -681,7 +696,35 @@ private struct AnswerList: View {
 }
 
 /// 質問。選んでから送る。取り消しの帯の場所は、いつも空けておく(出るたびに、上のものが動かないように)
+/// 答えた跡(読むだけ。文を選べると、質問の文を押したのと区別がつかない)
+private struct AnsweredList: View {
+    let answered: [AnsweredAsk]
+
+    var body: some View {
+        if !answered.isEmpty {
+            Text(AnswerText.answered).font(.callout.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
+            ForEach(answered) { a in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label(a.choice ?? "文で答えた", systemImage: "checkmark.circle").fontWeight(.medium)
+                        Spacer(minLength: 0)
+                        Text(ShortTime.text(a.atMs)).font(.callout).fixedSize()
+                    }
+                    Text(a.question).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    if let s = a.said { Text(s).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
 private struct AnswerQuestion: View {
+    /// 一覧が出ない幅か(答えた跡を、質問の下に出す)
+    let narrow: Bool
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = AnswerState.shared
     private enum Field { case text, note }
@@ -693,7 +736,10 @@ private struct AnswerQuestion: View {
                 if let a = state.shown {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            question(a).padding(20).frame(maxWidth: .infinity, alignment: .leading).id("top")
+                            VStack(spacing: 0) {
+                                question(a).padding(20).frame(maxWidth: .infinity, alignment: .leading).id("top")
+                                if narrow { trail }
+                            }
                         }
                         .onChange(of: state.steps) {
                             switch state.spot {
@@ -729,6 +775,8 @@ private struct AnswerQuestion: View {
                 }
             }
             .frame(maxHeight: .infinity)
+            // 質問を出していないとき(出しているときは、質問の下に続ける)
+            if narrow, state.shown == nil, !model.answered.isEmpty { ScrollView { trail }.scrollBounceBehavior(.basedOnSize) }
             undo.frame(height: 56).padding(.horizontal, 16)
         }
         .onChange(of: field) { _, f in state.wrote(f.map { $0 == .text ? .text : .note }) }
@@ -736,6 +784,10 @@ private struct AnswerQuestion: View {
             // 選んだものの欄が出てから移す
             DispatchQueue.main.async { field = state.spot == .text ? .text : .note }
         }
+    }
+
+    private var trail: some View {
+        VStack(alignment: .leading, spacing: 2) { AnsweredList(answered: model.answered) }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var next: some View {
@@ -836,7 +888,11 @@ private struct AnswerTerminal: View {
                             .padding(PaneFrame.inset)
                             .background(Color(nsColor: GhosttyRuntime.shared.background))
                     } else {
-                        ContentUnavailableView(AnswerText.away, systemImage: "terminal")
+                        ContentUnavailableView {
+                            Label(AnswerText.away, systemImage: "terminal")
+                        } actions: {
+                            Button(AnswerText.bringBack) { state.bringBack(s) }.buttonStyle(.borderedProminent)
+                        }
                     }
                 } else if s == nil, state.shown != nil {
                     ContentUnavailableView(AnswerText.nobody, systemImage: "person.slash")
@@ -854,6 +910,33 @@ private struct AnswerTerminal: View {
 }
 
 /// 質問のほうのキーを受けるところ。何も書いていないあいだは、ここが受ける
+/// 答えるモードで押した return か space の、押したままの続き。離すまで、どこにも渡さない:移った先のターミナルに届くと、承認の画面を、
+/// 読む前に通してしまう。シェルをペインに戻すときは、このモードが閉じたあとも続くので、画面の部品には持たせない
+@MainActor
+enum HeldKey {
+    private static var code: UInt16?
+    private static var watch: Any?
+
+    static func hold(_ c: UInt16) {
+        code = c
+        if watch == nil {
+            watch = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { e in MainActor.assumeIsolated { takes(e) } ? nil : e }
+        }
+    }
+
+    /// 押したままの続きか(離すか、ほかのキーを押したら、終わり)
+    static func takes(_ e: NSEvent) -> Bool {
+        guard code != nil else { return false }
+        if e.type == .keyDown, e.isARepeat { return e.keyCode == code }
+        if e.type == .keyDown || e.keyCode == code {
+            code = nil
+            watch.map(NSEvent.removeMonitor)
+            watch = nil
+        }
+        return false
+    }
+}
+
 struct AnswerKeys: NSViewRepresentable {
     let returns: Int
     func makeNSView(context: Context) -> KeyView { KeyView() }
@@ -886,7 +969,7 @@ struct AnswerKeys: NSViewRepresentable {
             guard AnswerState.shared.isOpen else { return }
             window.makeFirstResponder(self)
             // 質問の文を選んでいるあいだは、その文がキーを受けている。そのときも、選ぶキーは効くようにする
-            keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] e in
+            keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
                 MainActor.assumeIsolated { self?.takes(e) ?? false } ? nil : e
             }
             watch = window.observe(\.firstResponder) { [weak self] _, _ in
@@ -918,16 +1001,7 @@ struct AnswerKeys: NSViewRepresentable {
         }
 
         /// 窓に届く前に、ここで扱うキーか
-        func takes(_ e: NSEvent) -> Bool { holds(e) || (e.type == .keyDown && reading(e)) }
-
-        /// ここで受けた return か space(離すまで)
-        private var held: UInt16?
-        /// 押したままの return か space の続きか。ターミナルに移ったあとも渡さない(承認の画面を、読む前に通してしまう)
-        private func holds(_ e: NSEvent) -> Bool {
-            if e.type == .keyDown, e.isARepeat { return e.keyCode == held }
-            if e.type == .keyDown || e.keyCode == held { held = nil }
-            return false
-        }
+        func takes(_ e: NSEvent) -> Bool { HeldKey.takes(e) || (e.type == .keyDown && reading(e)) }
 
         /// 書き込めない文が受けているキーなら、こちらで扱う
         private func reading(_ e: NSEvent) -> Bool {
@@ -948,7 +1022,7 @@ struct AnswerKeys: NSViewRepresentable {
             // 押し続けて、何段も進まないように
             if [36, 76, 49].contains(code) {
                 if event.isARepeat { return true }
-                held = code
+                HeldKey.hold(code)
             }
             // 狭い窓でターミナルだけが見えているあいだは、見えない質問を動かさない
             if state.narrow, state.talking {

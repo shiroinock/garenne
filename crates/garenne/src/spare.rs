@@ -3,27 +3,19 @@
 //! いまの残りの多さでなく、このままいくと週の終わりに何 % 余るかで決める。当てにならないとき(週の前半、数字が取れない・
 //! 古い、この1日で急に増えた、など)は、余っていないと見なす。Claude の5時間の枠は、CLI の答えに出ないことがあるので使わない。
 
+use crate::pace::{DAY, pace, week, weekly};
+pub use crate::pace::{FRESH, WEEKLY};
 use crate::session::Agent;
-use crate::usage::{AgentUsage, Line, UsageWindow, WOBBLE, later_round};
+use crate::usage::{AgentUsage, Line};
 use anyhow::{Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-
-const HOUR: u64 = 3_600_000;
-const DAY: u64 = 24 * HOUR;
-const WEEK: u64 = 7 * DAY;
-
-/// 見込みに使ってよい、数字の古さ(本体は5分ごとに聞く)
-pub const FRESH: u64 = 30 * 60_000;
 
 /// この1日に使った割合(%)が、これより小さければ、急に増えたとは見なさない
 const JUMP: u32 = 10;
 
 /// 始める1枚の仕事が使う分の見積もり(%)。人の分に食い込まないように、残す割合に足す。`garenne stats` の数字を見て直す
 const WORK: u32 = 10;
-
-/// 週の枠の、使用量の記録での名前
-pub const WEEKLY: &str = "週";
 
 /// 枠が余りそうなときだけ始める条件
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
@@ -104,43 +96,21 @@ pub fn look(agent: Agent, keep: u32, now_usage: Option<&AgentUsage>, lines: &[Li
 }
 
 fn judge(l: &mut Look, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> std::result::Result<(), String> {
-    let usage = usage.ok_or("使用量がまだ取れていない")?;
-    if let Some(why) = &usage.why {
-        return Err(format!("使用量を取れない:{why}"));
+    // 週が読めなくても、使った割合は記録に残す
+    let seen = usage.filter(|u| u.why.is_none() && u.at_ms.is_some_and(|at| now.saturating_sub(at) <= FRESH));
+    if let Some((u, w)) = seen.and_then(|u| Some((u, weekly(&u.windows)?))) {
+        (l.used, l.used_ms) = (Some(w.used), u.at_ms);
     }
-    let at = usage.at_ms.filter(|at| now.saturating_sub(*at) <= FRESH).ok_or("使用量の数字が古い")?;
-    let w = weekly(&usage.windows).ok_or("週の枠の数字が無い")?;
-    (l.used, l.used_ms) = (Some(w.used), Some(at));
-    let resets = w.resets_ms.filter(|r| *r > now && *r <= now + WEEK).ok_or("週の枠が戻る時刻が分からない")?;
-    let start = resets - WEEK;
-    let elapsed = now - start;
-    l.elapsed = Some((elapsed * 100 / WEEK) as u32);
-    if elapsed < WEEK / 2 {
+    let w = week(l.agent, usage, now)?;
+    l.elapsed = Some(w.elapsed as u32);
+    if w.elapsed < 50.0 {
         return Err("週の前半は、見込みが当てにならない".into());
     }
-
-    // この週の、これまでの数字
-    let round: Vec<(u64, u32)> = lines
-        .iter()
-        .filter(|r| r.agent == l.agent && (start..=now).contains(&r.at_ms))
-        .filter_map(|r| Some((r.at_ms, weekly(&r.windows)?)))
-        .filter(|(_, r)| r.resets_ms.is_some() && !later_round(r.resets_ms, w.resets_ms))
-        .map(|(at, r)| (at, r.used))
-        .collect();
-    if round.iter().any(|(_, used)| *used > w.used + WOBBLE) {
-        return Err("枠が週の途中で戻されたので、見込みが立たない".into());
-    }
-    let (day_ago, before) = *round.iter().rfind(|(at, _)| *at + DAY <= now).ok_or("1日前の数字が無い")?;
-
-    // 1日前の数字は、記録が空いていればもっと前のもの(増えた分を多めに見ることになる)。
-    // 週の始めからの平均の速さと、この1日の速さの、大きいほうで週の終わりまで伸ばす
-    let recent = w.used.saturating_sub(before);
-    let rest = (resets - now) as f64;
-    let mean = f64::from(w.used) / elapsed as f64;
-    let speed = mean.max(f64::from(recent) / DAY as f64);
-    let left = (100.0 - f64::from(w.used) - speed * rest).floor() as i64;
+    let p = pace(l.agent, usage, lines, now)?;
+    let ((day_ago, before), recent) = p.day_ago.zip(p.gained()).ok_or("1日前の数字が無い")?;
+    let left = p.left().ok_or("見込みが立たない")?;
     l.left = Some(left);
-    let usual = f64::from(before) / (day_ago - start).max(1) as f64 * DAY as f64;
+    let usual = f64::from(before) / (day_ago - w.start_ms).max(1) as f64 * DAY as f64;
     if recent >= JUMP && f64::from(recent) > usual * 2.0 {
         return Err(format!("この1日で急に増えた({before}% から {}%)", w.used));
     }
@@ -150,13 +120,11 @@ fn judge(l: &mut Look, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> 
     Ok(())
 }
 
-fn weekly(windows: &[UsageWindow]) -> Option<&UsageWindow> {
-    windows.iter().find(|w| w.name == WEEKLY)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pace::{HOUR, WEEK};
+    use crate::usage::UsageWindow;
 
     const START: u64 = 1_798_000_000_000;
     const END: u64 = START + WEEK;

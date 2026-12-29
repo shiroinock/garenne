@@ -2,13 +2,13 @@ import AppKit
 import GhosttyKit
 import SwiftUI
 
-// 右のサイドバー(設計の文書(非公開)の「5. 画面」):人を待っているものと、チケットを、タブで切り替える。ペインの横に並べ、
+// 右のサイドバー(設計の文書(非公開)の「5. 画面」):チケットと routine を出す。ペインの横に並べ、
 // 開いたままペインで打てる。キーは、サイドバーを押すまで取らない。
 
 @MainActor
 final class SidebarState: ObservableObject {
     static let shared = SidebarState()
-    enum Tab: String, Codable, CaseIterable { case waiting, board }
+    enum Tab: String, Codable, CaseIterable { case board }
 
     @Published private(set) var isOpen: Bool
     /// 右の端から出てきているか(動きを付けて変える)
@@ -28,6 +28,8 @@ final class SidebarState: ObservableObject {
     /// 開け閉めのたびに増える(途中で押し直したら、前の動きの終わりを見ない)
     private var turn = 0
     static var duration = 0.16
+    /// 組み立てを遅らせる秒数(間に合わないときの見え方の試し用)
+    static var lag = 0.0
     /// 滑る動き(「視差効果を減らす」がオンなら無し)
     static var motion: Animation? {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .timingCurve(0.2, 0.8, 0.3, 1, duration: duration)
@@ -54,7 +56,7 @@ final class SidebarState: ObservableObject {
 
     private struct Saved: Codable {
         var open = false
-        var tab = Tab.waiting
+        var tab = Tab.board
         var width = 420.0
 
         init() {}
@@ -63,7 +65,7 @@ final class SidebarState: ObservableObject {
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
             let known = try? c.decode(Tab.self, forKey: .tab)
-            (open, tab, width) = (try c.decode(Bool.self, forKey: .open) && known != nil, known ?? .waiting, try c.decode(Double.self, forKey: .width))
+            (open, tab, width) = (try c.decode(Bool.self, forKey: .open) && known != nil, known ?? .board, try c.decode(Double.self, forKey: .width))
         }
 
         init(open: Bool, tab: Tab, width: Double) { (self.open, self.tab, self.width) = (open, tab, width) }
@@ -247,7 +249,7 @@ final class SidebarState: ObservableObject {
 
     /// 閉じているあいだに、タブを1つずつ組み立てる(続けて主スレッドをふさがないように、間を空ける)
     private func prepare(after wait: Double) {
-        let now = turn
+        let now = turn, wait = wait + Self.lag
         for (i, t) in ([tab] + Tab.allCases.filter { $0 != tab }).enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait + Double(i) * 0.15) { [self] in
                 if turn == now, !isOpen { built.insert(t) }
@@ -374,11 +376,8 @@ struct SidebarPanel: View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: bottom ? PaneFrame.windowRadius - PaneFrame.gap : r, topTrailingRadius: r, style: .continuous)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Picker("出すもの", selection: Binding(get: { state.tab }, set: { state.open($0) })) {
-                    Text(title("待っている", WaitingList.count(model))).tag(SidebarState.Tab.waiting)
-                    Text(title("チケット", Int(board.candidates))).tag(SidebarState.Tab.board)
-                }
-                .pickerStyle(.segmented).labelsHidden()
+                Text(title("チケットと routine", Int(board.candidates))).font(.headline)
+                Spacer(minLength: 0)
                 Button("サイドバーを閉じる", systemImage: "xmark") { state.close() }.labelStyle(.iconOnly).help("サイドバーを閉じる")
             }
             .padding(10)
@@ -414,7 +413,6 @@ struct SidebarPanel: View {
 
     @ViewBuilder private func content(_ t: SidebarState.Tab) -> some View {
         switch t {
-        case .waiting: WaitingList(model: model)
         case .board: BoardPanel(model: model)
         }
     }
@@ -522,17 +520,13 @@ extension SelfTest {
                     if let now = terminal()?.frame.width, now != last { (resized, last) = (resized + 1, now) }
                 }
             }
-            st.open(.waiting)
+            st.open(.board)
         }
         // 開いてもペインがキーを持ったままで、幅は1度だけ変わる
-        step(4) { check("open", st.isOpen && st.tab == .waiting && !st.hasKeys && resized == 1 && window()?.firstResponder is TerminalNSView); shot("1-waiting")
+        step(4) { check("open", st.isOpen && !st.hasKeys && resized == 1 && window()?.firstResponder is TerminalNSView); shot("1-board")
             // サイドバーのところだけ(部品に view を渡すほう)
-            SelfTest.shoot(view: st.area, "\(shots)/1-waiting-area.png")
+            SelfTest.shoot(view: st.area, "\(shots)/1-board-area.png")
         }
-        step(4.6) { key("t", 17, [.command, .shift]) }
-        step(5.2) { check("tab", st.tab == .board && resized == 1); shot("2-board") }
-        step(5.8) { st.open(.waiting) }
-        step(6.4) { check("waiting", st.tab == .waiting && resized == 1); shot("3-waiting") }
         // ペインがキーを持っているあいだの esc は、ペインに届く
         step(7) { key("\u{1b}", 53) }
         step(7.3) { check("esc-pane", st.isOpen); press() }
@@ -540,7 +534,7 @@ extension SelfTest {
         step(8.2) { check("esc", !st.isOpen && resized == 2 && window()?.firstResponder is TerminalNSView); st.open(.board) }
         step(8.6) { press() }
         step(9) { key("w", 13, .command) }
-        step(9.4) { check("cmd-w", !st.isOpen && ws.panes.count == 1); st.open(.waiting) }
+        step(9.4) { check("cmd-w", !st.isOpen && ws.panes.count == 1); st.open(.board) }
         // 境目を引く:離すまで、ペインの幅は変わらない
         step(10) {
             resized = 0
@@ -557,41 +551,62 @@ extension SelfTest {
             step(0.55) { mouse(.leftMouseUp, x - 80, 400) }
         }
         step(12) { check("dragged", resized == 1 && st.width == 500); shot("5-dragged") }
-        // 書いていた欄が消えても、Tab で外に出ても、サイドバーがキーを持ち続ける(⌘W で後ろのシェルを止めない)
-        step(12.1) { st.open(.board); BoardState.shared.tab = .tickets; BoardState.shared.adding = true }
-        step(12.2) {
-            func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
-            if let w = window(), let f = w.contentView.flatMap(field) { w.makeFirstResponder(f) } else { log("SELFTEST BAD no-field") }
+        step(11) { BoardState.shared.tab = .tickets; BoardState.shared.adding = true }
+        // 書いていた欄が消えても、Tab で外に出ても、サイドバーがキーを持ち続ける(⌘W で後ろのシェルを止めない)。
+        // 混んでいると描き直しに間があるので、なるまで待ち、かかった時間を書く
+        @MainActor func until(_ name: String, _ ok: @MainActor () -> Bool) async {
+            var t = 0.0
+            while !ok(), t < 1.5 {
+                try? await Task.sleep(for: .milliseconds(50))
+                t += 0.05
+            }
+            check("\(name) \(String(format: "%.2f", t))s", ok())
         }
-        step(12.3) { check("field", st.hasKeys); BoardState.shared.adding = false }
-        step(12.45) { check("field-gone", st.hasKeys && window()?.firstResponder === st.area) }
-        step(12.5) { ws.refocus() }
-        // 覆う画面を開いて閉じても、サイドバーは残る
-        step(12.55) { st.resize(690) }
-        step(12.6) { SwitcherState.shared.open() }
-        step(13) { check("switcher", st.isOpen && SwitcherState.shared.isOpen && !st.hasKeys); shot("6-switcher"); SwitcherState.shared.close() }
-        step(13.45) { st.resize(500) }
-        step(13.5) { check("back", st.isOpen && window()?.firstResponder is TerminalNSView); ws.split(.horizontal) }
-        step(14.5) { shot("7-split") }
-        step(14.8) { st.close() }
-        step(15) { window()?.setFrame(NSRect(x: 60, y: 120, width: 700, height: 600), display: true); st.open(.waiting) }
-        step(15.8) { check("narrow", st.overlaid); shot("8-narrow") }
-        step(16.4) { key("t", 17, [.command, .shift]) }
-        step(16.8) { key("t", 17, [.command, .shift]) }
-        step(17.2) { check("toggled", !st.isOpen); st.open(.waiting) }
-        step(17.8) { st.close(); press() }
+        step(12.1) {
+            Task { @MainActor in
+                func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
+                if let w = window(), let f = w.contentView.flatMap(field) { w.makeFirstResponder(f) } else { log("SELFTEST BAD no-field") }
+                await until("field") { st.hasKeys }
+                BoardState.shared.adding = false
+                await until("field-gone") { st.hasKeys && window()?.firstResponder === st.area }
+                ws.refocus()
+                // 覆う画面を開いて閉じても、サイドバーは残る
+                st.resize(690)
+                SwitcherState.shared.open()
+                await until("switcher") { st.isOpen && SwitcherState.shared.isOpen && !st.hasKeys }
+                shot("6-switcher")
+                SwitcherState.shared.close()
+                await until("back") { st.isOpen && window()?.firstResponder is TerminalNSView }
+                st.resize(500)
+                ws.split(.horizontal)
+            }
+        }
+        step(20.5) { shot("7-split") }
+        step(20.8) { st.close() }
+        step(21) { window()?.setFrame(NSRect(x: 60, y: 120, width: 700, height: 600), display: true); st.open(.board) }
+        step(21.8) { check("narrow", st.overlaid); shot("8-narrow") }
+        step(22.4) { key("t", 17, [.command, .shift]) }
+        step(23.2) { check("toggled", !st.isOpen); st.open(.board) }
+        step(23.8) { st.close(); press() }
         // 閉じているあいだ、窓の外の欄はキーを受けない。窓は小さくでき、広げても見えない
-        step(19) {
+        step(24.2) { BoardState.shared.adding = true }
+        step(24.8) {
             func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
-            if let f = window()?.contentView.flatMap(field) { window()?.makeFirstResponder(f) } else { log("SELFTEST BAD no-hidden-field") }
+            // 組み立ては閉じたあとなので、できるまで少し待つ
+            @MainActor func look(_ left: Int) {
+                if let f = window()?.contentView.flatMap(field) { window()?.makeFirstResponder(f) }
+                else if left > 0 { step(0.1) { look(left - 1) } }
+                else { log("SELFTEST BAD no-hidden-field built=\(st.built.count) board=\(BoardState.shared.board != nil) adding=\(BoardState.shared.adding)") }
+            }
+            look(5)
         }
-        step(19.4) { check("hidden-field", window()?.firstResponder is TerminalNSView); window()?.setFrame(NSRect(x: 60, y: 120, width: 300, height: 600), display: true) }
-        step(19.8) { log("SELFTEST smallest \(window()?.frame.width ?? 0)"); check("smallest", (window()?.frame.width ?? 999) <= 425) }
+        step(25.4) { check("hidden-field", window()?.firstResponder is TerminalNSView); window()?.setFrame(NSRect(x: 60, y: 120, width: 300, height: 600), display: true) }
+        step(25.8) { log("SELFTEST smallest \(window()?.frame.width ?? 0)"); check("smallest", (window()?.frame.width ?? 999) <= 425) }
         // 描かれる前に押し直したら、ペインの幅も動かさない
-        step(20) { window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 800), display: true) }
-        step(20.6) { resized = 0; last = terminal()?.frame.width ?? 0; st.open(.waiting); st.close() }
-        step(21.1) { check("at-once", !st.isOpen && resized == 0); if let watch { NotificationCenter.default.removeObserver(watch) }; log("SELFTEST done") }
-        step(18.6) { check("pressed-while-closing", !st.isOpen && window()?.firstResponder is TerminalNSView) }
+        step(26) { BoardState.shared.adding = false; window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 800), display: true) }
+        step(26.6) { resized = 0; last = terminal()?.frame.width ?? 0; st.open(.board); st.close() }
+        step(27.1) { check("at-once", !st.isOpen && resized == 0); if let watch { NotificationCenter.default.removeObserver(watch) }; log("SELFTEST done") }
+        step(24.6) { check("pressed-while-closing", !st.isOpen && window()?.firstResponder is TerminalNSView) }
     }
 }
 #endif
@@ -637,7 +652,7 @@ extension SelfTest {
         }
         step(3.5) { shot("0-closed"); SidebarState.duration = 3 }
         step(3.8) { backdrop(true) }
-        step(4) { st.open(.waiting) }
+        step(4) { st.open(.board) }
         step(4.8) { shot("1-opening") }
         step(8) { shot("2-open") }
         step(8.3) { if back.isVisible { backdrop(false) } }
@@ -647,7 +662,7 @@ extension SelfTest {
         // 途中で押し直す
         step(9.8) { st.open(.board) }
         step(13.6) { shot("4-reopened"); if !(st.isOpen && st.shown && st.settled) { log("SELFTEST BAD reopened") } }
-        step(14.2) { SidebarState.duration = normal; st.close(); st.open(.board); st.close(); st.open(.waiting) }
+        step(14.2) { SidebarState.duration = normal; st.close(); st.open(.board); st.close(); st.open(.board) }
         step(15) { if !(st.isOpen && st.shown && st.settled) { log("SELFTEST BAD quick") }; st.close() }
         // ふつうの速さで、押してから動き出すまで・着くまで・ターミナルの大きさが変わるまでと、コマ落ちを数える
         var t0 = 0.0, moves: [(Double, CGFloat)] = [], sizes: [Double] = []
@@ -664,7 +679,7 @@ extension SelfTest {
             step(15.6 + Double(i) * 0.42) {
                 (t0, moves, sizes) = (CACurrentMediaTime(), [], [])
                 frames.start(main())
-                if i % 2 == 0 { st.open(.waiting) } else { st.close() }
+                if i % 2 == 0 { st.open(.board) } else { st.close() }
             }
             step(15.98 + Double(i) * 0.42) {
                 let start = moves.first?.1 ?? 0, end = moves.last?.1 ?? 0
@@ -675,17 +690,17 @@ extension SelfTest {
         }
         step(19) { back.orderOut(nil); main()?.setFrame(NSRect(x: 80, y: 140, width: 700, height: 640), display: true) }
         step(19.2) { backdrop(true) }
-        step(19.4) { SidebarState.duration = 3; st.open(.waiting) }
+        step(19.4) { SidebarState.duration = 3; st.open(.board) }
         step(20.2) { shot("5-narrow-opening") }
         step(23) { shot("6-narrow") }
         step(23.6) { back.orderOut(nil) }
         step(23.8) { log("SELFTEST done") }
     }
 
-    /// サイドバーを立ち上げてから初めて開くときの試し(GARENNE_SELFTEST=first-board・first-waiting)。チケットを、先に数十件用意して
-    /// おく。タブごとに2回開き、動き出すまで・着くまで・滑っているあいだと着いたあとの、いちばん長いコマの間を測る
-    static func firstOpen(_ tabs: [SidebarState.Tab]) async {
-        let st = SidebarState.shared, frames = FrameWatch()
+    /// サイドバーを立ち上げてから初めて開くときの試し(GARENNE_SELFTEST=first-board)。チケットを、先に数十件用意して
+    /// おく。2回開き、動き出すまで・着くまで・滑っているあいだと着いたあとの、いちばん長いコマの間を測る
+    static func firstOpen() async {
+        let tab = SidebarState.Tab.board, st = SidebarState.shared, frames = FrameWatch()
         func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
         func main() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
         st.close()
@@ -693,51 +708,53 @@ extension SelfTest {
         main()?.setFrame(NSRect(x: 80, y: 140, width: 1200, height: 800), display: true)
         log("SELFTEST start")
         await rest(4)
-        // 最後は、閉じてすぐ(用意が済む前)に、ほかのタブを開く
-        for (n, tab) in (tabs + tabs).enumerated() {
-            for i in 1...(n < tabs.count ? 2 : 1) {
-                var t0 = 0.0, moves: [Double] = []
-                Slide.seen = { _ in moves.append(CACurrentMediaTime()) }
-                frames.start(main())
-                await rest(0.1)
-                t0 = CACurrentMediaTime()
-                let ready = st.built.contains(tab)
-                st.open(tab)
-                await rest(1)
-                let end = moves.last ?? t0, first = moves.first ?? t0
-                func ms(_ t: Double) -> Int { Int((t - t0) * 1000) }
-                let slide = frames.longest(t0, end), after = frames.longest(end, .infinity)
-                let busy = (frames.blocked(t0, end), frames.blocked(end, .infinity))
-                _ = frames.stop()
-                log("SELFTEST first \(tab)\(n < tabs.count ? " \(i)回目" : n == 3 ? " 閉じてすぐ" : " ほかのタブのあと") ready=\(ready) first=\(ms(first))ms arrived=\(ms(end))ms sliding=\(slide)ms after=\(after)ms blocked=\(busy.0)ms/\(busy.1)ms "
-                    + "tickets=\(BoardState.shared.board?.tickets.count ?? -1) asks=\(SessionsModel.shared.asks.count)")
-                frames.start(main())
-                let shut = CACurrentMediaTime()
-                st.close()
-                await rest(n == 2 ? 0.22 : 1)
-                log("SELFTEST closing blocked=\(frames.blocked(shut, .infinity))ms built=\(st.built.count)")
-                _ = frames.stop()
-            }
+        // 3回目は、用意が済む前に開く
+        for i in 1...3 {
+            var t0 = 0.0, moves: [Double] = []
+            Slide.seen = { _ in moves.append(CACurrentMediaTime()) }
+            frames.start(main())
+            await rest(0.1)
+            t0 = CACurrentMediaTime()
+            let ready = st.built.contains(tab)
+            if ready == (i == 3) { log("SELFTEST BAD ready \(i)") }
+            st.open(tab)
+            await rest(1)
+            let end = moves.last ?? t0, first = moves.first ?? t0
+            func ms(_ t: Double) -> Int { Int((t - t0) * 1000) }
+            let slide = frames.longest(t0, end), after = frames.longest(end, .infinity)
+            let busy = (frames.blocked(t0, end), frames.blocked(end, .infinity))
+            _ = frames.stop()
+            log("SELFTEST first \(tab) \(i == 3 ? "用意の前" : "\(i)回目") ready=\(ready) first=\(ms(first))ms arrived=\(ms(end))ms sliding=\(slide)ms after=\(after)ms blocked=\(busy.0)ms/\(busy.1)ms "
+                + "tickets=\(BoardState.shared.board?.tickets.count ?? -1) asks=\(SessionsModel.shared.asks.count)")
+            frames.start(main())
+            let shut = CACurrentMediaTime()
+            SidebarState.lag = i == 1 ? 0 : 3
+            st.close()
+            await rest(1)
+            log("SELFTEST closing blocked=\(frames.blocked(shut, .infinity))ms built=\(st.built.count)")
+            _ = frames.stop()
         }
         Slide.seen = nil
         // 用意が間に合わない開き方(骨組みが出る)を、1コマずつ書き出す。測るのとは別に流す(録ると重くなるので)
         if let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"], let w = main() {
-            for (other, tab) in [(tabs[1], tabs[0]), (tabs[0], tabs[1])] {
-                st.open(other)
-                await rest(1)
-                let r = WindowRecorder()
-                do { try await r.start(w) } catch { log("SELFTEST BAD record \(tab) \(error)"); continue }
+            st.open(tab)
+            await rest(1)
+            let r = WindowRecorder()
+            do {
+                try await r.start(w)
                 st.close()
-                await rest(0.22)
+                await rest(0.5)
                 let ready = st.built.contains(tab), zero = CACurrentMediaTime()
+                if ready { log("SELFTEST BAD ready-record") }
                 st.open(tab)
                 await rest(0.8)
                 let got = await r.stop(into: "\(shots)/\(tab)", zero: zero, area: CGRect(origin: .zero, size: w.frame.size))
                 log("SELFTEST skeleton \(tab) ready=\(ready) frames=\(got.count)")
                 st.close()
                 await rest(1)
-            }
+            } catch { log("SELFTEST BAD record \(tab) \(error)") }
         }
+        SidebarState.lag = 0
         log("SELFTEST done")
     }
 
