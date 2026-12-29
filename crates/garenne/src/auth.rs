@@ -332,6 +332,23 @@ fn project_vars(
     Ok(None)
 }
 
+/// 本体や `garenne review` が直に流す、非対話のエージェントの環境。認証がサブスクリプションでなければ断る
+pub(crate) fn step_env(
+    agent: crate::session::Agent,
+    worktree: &str,
+) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+    let mut env = crate::session::clean_env(
+        &std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect(),
+    );
+    env.insert(crate::session::AGENT_ENV.into(), "1".into());
+    env.insert("PWD".into(), worktree.into());
+    env.remove("OLDPWD");
+    if let Some(why) = check(agent, &env, Path::new(worktree)).refusal(agent) {
+        anyhow::bail!("{why}");
+    }
+    Ok(env)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

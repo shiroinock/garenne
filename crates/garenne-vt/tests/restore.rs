@@ -77,7 +77,7 @@ impl Holder {
         res.id.unwrap_or_else(|| panic!("{:?}", res.error))
     }
     fn attach(&self, id: &str, cols: u16, rows: u16) -> (bool, BufReader<UnixStream>) {
-        let (res, r) = self.send(Op::Attach { id: id.into(), cols, rows });
+        let (res, r) = self.send(Op::Attach { id: id.into(), cols, rows, follow: false });
         assert!(res.ok, "{:?}", res.error);
         (res.restored, r)
     }
@@ -173,6 +173,10 @@ fn ended_session_shows_its_last_screen() {
     let mut rest = Vec::new();
     r.read_to_end(&mut rest).unwrap();
     assert!(rest.ends_with(&proto::encode_frame(proto::OUT_EXIT, &3u32.to_be_bytes())));
+    // 大きさの違う画面からつないでも、描かれたときの大きさを伝える
+    let (res, _) = h.send(Op::Attach { id, cols: 60, rows: 30, follow: true });
+    assert!(res.restored);
+    assert_eq!(res.size, Some((80, 24)));
 }
 
 /// garenne-vt が落ちても、セッションは動き続け、最近の出力の流し直しに戻る
