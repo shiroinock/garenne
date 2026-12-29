@@ -729,4 +729,18 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
         (ran(&slot_a, "a"), ran(&slot_b, "b"), ran(&dir, "c")),
         (a.as_str().into(), b.as_str().into(), serde_json::Value::Null)
     );
+
+    // 片方を片付けても、もう一方を持つリードは止めない。片付けたフォルダからの頼みは、残ったほうのことにしない
+    ok(&at(&slot_a, &["task", "pr", "drop", "1"]));
+    ok(&at(&slot_a, &["task", "clean"]));
+    assert_eq!((task_json(&l, &a)["closed"].clone(), task_json(&l, &b)["closed"].is_null()), (true.into(), true));
+    std::thread::sleep(Duration::from_secs(1));
+    let state = l.sessions().into_iter().find(|s| s["id"] == lead.as_str()).unwrap();
+    assert!(state["state"] == "running" && state["stopped"] != true, "{state}");
+    refused(at(&slot_a, &["task", "pr", "plan", "迷子"]), "もう終わったタスク");
+    ok(&at(&slot_a, &["task", "pr", "plan", "チケットで指した", "--ticket", &tb]));
+    assert_eq!(prs(&b), 4);
+    // 1つに戻れば、どこからでもそのタスクのこと
+    ok(&at(&dir, &["task", "pr", "plan", "1つだけ"]));
+    assert_eq!(prs(&b), 5);
 }

@@ -68,7 +68,7 @@ pub(super) async fn task_for(core: &Arc<Core>, me: &str, ticket: Option<&str>) -
         Ok((held, t.here(&me2, dir.as_deref()).map(|t| t.cloned())))
     })
     .await?;
-    let Some(ticket) = ticket.map(str::to_string).filter(|_| held.len() > 1) else { return here };
+    let Some(ticket) = ticket.map(str::to_string).filter(|_| held.len() > 1 || here.is_err()) else { return here };
     // 今の担当。もう済んだものなら、渡されたことのあるタスク
     let given: Vec<String> = with_tickets(core, move |ts| {
         let t = ts.get(&ticket)?;

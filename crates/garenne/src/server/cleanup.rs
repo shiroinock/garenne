@@ -187,9 +187,12 @@ pub(super) async fn clean_task(
         };
         return Err(anyhow::Error::new(LeftBehind(msg + &how)));
     }
-    // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう
+    // タスクのセッションのうち、動いているもの。ペインのものは本体から止めないので、止めてもらう。もう1つ開いているタスクを
+    // 持つリードは、そちらの仕事が残っているので止めない
     let recs: Vec<crate::session::SessionRec> = {
-        let ids = t.sessions.clone();
+        let (ids, me) = (t.sessions.clone(), id.to_string());
+        let only = move |t: &crate::task::Tasks, s: &String| !t.held(s).iter().any(|o| o.id != me);
+        let ids: Vec<String> = with_tasks(core, move |t| Ok(ids.into_iter().filter(|s| only(t, s)).collect())).await?;
         with_sessions(core, move |s, _| Ok(ids.iter().filter_map(|i| s.get(i).cloned()).collect())).await?
     };
     let mut running = Vec::new();
