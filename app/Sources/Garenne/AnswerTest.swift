@@ -203,6 +203,12 @@ extension SelfTest {
             await rest(0.4)
             let after = text()
             check("held keys=\(keys != nil) went=\(went) kept=\(!held.contains("w")) typed=\(after.contains("v"))", went && !held.contains("w") && after.contains("v"))
+            // 選択肢の無いものを見ているときの ↑↓ は、前後のものへ
+            st.pick(id)
+            await rest(0.3)
+            key("", 126)
+            await rest(0.4)
+            check("up-from-waiting", st.picked != id && st.picked != nil)
             model.sessions[i].activity = before
             st.pick(asks[0].id)
             await rest(0.4)
