@@ -155,7 +155,8 @@ function background(text, images) {
       put(lines.slice(from, i).join('\n'), ...tops)
     } else if (/^\s*\|/.test(l)) {
       while (i < lines.length && /^\s*\|/.test(lines[i])) i++
-      const rows = lines.slice(from, i).filter((r) => !/^[\s|:-]+$/.test(r))
+      // 見出しのすぐ下の区切りだけを除く(中身が「-」だけの行は残す)
+      const rows = lines.slice(from, i).filter((r, n) => n !== 1 || !/^\s*\|?(\s*:?-+:?\s*\|)*\s*(:?-+:?)?\s*$/.test(r))
       const cells = (r) => r.trim().replace(/^\||\|$/g, '').split('|')
       const table = el('table', {}, ...rows.map((r, n) => el('tr', {}, ...cells(r).map((c) => el(n ? 'td' : 'th', {}, ...inline(c.trim(), images))))))
       put(lines.slice(from, i).join('\n'), el('div', { className: 'wide', tabIndex: 0 }, table))
@@ -308,7 +309,7 @@ function card(a, before) {
   })
   box.append(...[
     a.source && el('p', { className: 'source', textContent: a.source }),
-    d.moved && el('p', { className: 'error', textContent: '聞くことが変わった。書いていた文は移したので、選び直す' }),
+    d.moved && el('p', { className: 'error', textContent: `聞くことが変わった。書いていた文は移したので、選び直す${d.moved === 'sent' ? '(前の答えと一緒に、もう届いているかもしれない)' : ''}` }),
     el('h3', { textContent: a.question }),
     a.background && background(a.background, a.images),
     el('fieldset', {}, ...a.choices.map((c, n) => el('label', { className: 'pick' }, inputs[n], el('span', { textContent: c.label })))),
@@ -330,15 +331,17 @@ const leftover = new Map()
 function retire({ ask: a, now }, asks) {
   const d = drafts[a.id]
   const wrote = [d?.text, d?.note].map((s) => s?.trim()).filter(Boolean).join(' / ')
-  if (!wrote && !now.error) return
+  // 送ったあとでページが読み直されていれば、now は空でも d.sent が残っている
+  const unsure = now.lost || (d?.sent && !now.error)
+  if (!wrote && !now.error && !unsure) return
   // `<仕事>/<種類>-<回>` の回だけが変わったなら、聞き直されたもの。閉じた PR(pr)の番号は、回ではない
   const kind = a.id.slice(0, a.id.lastIndexOf('-') + 1)
   const next = a.id.includes('/') && !kind.endsWith('/pr-') && asks.find((n) => n.id.startsWith(kind) && !drafts[n.id])
-  if (next && wrote) drafts[next.id] = { choice: null, text: d.text, note: d.note, moved: true, source: next.source, question: next.question }
-  if (next && !now.error) return
+  if (next && wrote) drafts[next.id] = { choice: null, text: d.text, note: d.note, moved: unsure ? 'sent' : 'draft', source: next.source, question: next.question }
+  if (next && !now.error && !unsure) return
   const box = el('article', { className: 'ask' },
     el('p', { className: 'source', textContent: a.source }), el('h3', { textContent: a.question }),
-    el('p', { className: 'error', textContent: now.lost || (d?.sent && !now.error) ? `${UNSURE}。もう聞いていないので、この答えが届いたか、ほかで答えたか、取り下げられたかのどれか`
+    el('p', { className: 'error', textContent: unsure ? `${UNSURE}。もう聞いていないので、この答えが届いたか、ほかで答えたか、取り下げられたかのどれか`
       : now.error ? `答えは通らなかった:${now.error}` : 'もう聞いていないので、答えは送っていない' }),
     wrote && !next ? el('p', { textContent: `書いていた文:${wrote}` }) : null)
   const close = el('button', { type: 'button', className: 'send', textContent: '閉じる' })
