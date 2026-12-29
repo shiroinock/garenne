@@ -549,47 +549,62 @@ extension SelfTest {
             step(0.55) { mouse(.leftMouseUp, x - 80, 400) }
         }
         step(12) { check("dragged", resized == 1 && st.width == 500); shot("5-dragged") }
-        // 書いていた欄が消えても、Tab で外に出ても、サイドバーがキーを持ち続ける(⌘W で後ろのシェルを止めない)
         step(11) { BoardState.shared.tab = .tickets; BoardState.shared.adding = true }
-        step(12.2) {
-            func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
-            if let w = window(), let f = w.contentView.flatMap(field) { w.makeFirstResponder(f) } else { log("SELFTEST BAD no-field") }
+        // 書いていた欄が消えても、Tab で外に出ても、サイドバーがキーを持ち続ける(⌘W で後ろのシェルを止めない)。
+        // 混んでいると描き直しに間があるので、なるまで待ち、かかった時間を書く
+        @MainActor func until(_ name: String, _ ok: @MainActor () -> Bool) async {
+            var t = 0.0
+            while !ok(), t < 1.5 {
+                try? await Task.sleep(for: .milliseconds(50))
+                t += 0.05
+            }
+            check("\(name) \(String(format: "%.2f", t))s", ok())
         }
-        step(12.3) { check("field", st.hasKeys); BoardState.shared.adding = false }
-        step(12.45) { check("field-gone", st.hasKeys && window()?.firstResponder === st.area) }
-        step(12.5) { ws.refocus() }
-        // 覆う画面を開いて閉じても、サイドバーは残る
-        step(12.55) { st.resize(690) }
-        step(12.6) { SwitcherState.shared.open() }
-        step(13) { check("switcher", st.isOpen && SwitcherState.shared.isOpen && !st.hasKeys); shot("6-switcher"); SwitcherState.shared.close() }
-        step(13.45) { st.resize(500) }
-        step(13.5) { check("back", st.isOpen && window()?.firstResponder is TerminalNSView); ws.split(.horizontal) }
-        step(14.5) { shot("7-split") }
-        step(14.8) { st.close() }
-        step(15) { window()?.setFrame(NSRect(x: 60, y: 120, width: 700, height: 600), display: true); st.open(.board) }
-        step(15.8) { check("narrow", st.overlaid); shot("8-narrow") }
-        step(16.4) { key("t", 17, [.command, .shift]) }
-        step(17.2) { check("toggled", !st.isOpen); st.open(.board) }
-        step(17.8) { st.close(); press() }
+        step(12.1) {
+            Task { @MainActor in
+                func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
+                if let w = window(), let f = w.contentView.flatMap(field) { w.makeFirstResponder(f) } else { log("SELFTEST BAD no-field") }
+                await until("field") { st.hasKeys }
+                BoardState.shared.adding = false
+                await until("field-gone") { st.hasKeys && window()?.firstResponder === st.area }
+                ws.refocus()
+                // 覆う画面を開いて閉じても、サイドバーは残る
+                st.resize(690)
+                SwitcherState.shared.open()
+                await until("switcher") { st.isOpen && SwitcherState.shared.isOpen && !st.hasKeys }
+                shot("6-switcher")
+                SwitcherState.shared.close()
+                await until("back") { st.isOpen && window()?.firstResponder is TerminalNSView }
+                st.resize(500)
+                ws.split(.horizontal)
+            }
+        }
+        step(20.5) { shot("7-split") }
+        step(20.8) { st.close() }
+        step(21) { window()?.setFrame(NSRect(x: 60, y: 120, width: 700, height: 600), display: true); st.open(.board) }
+        step(21.8) { check("narrow", st.overlaid); shot("8-narrow") }
+        step(22.4) { key("t", 17, [.command, .shift]) }
+        step(23.2) { check("toggled", !st.isOpen); st.open(.board) }
+        step(23.8) { st.close(); press() }
         // 閉じているあいだ、窓の外の欄はキーを受けない。窓は小さくでき、広げても見えない
-        step(18.2) { BoardState.shared.adding = true }
-        step(18.8) {
+        step(24.2) { BoardState.shared.adding = true }
+        step(24.8) {
             func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
             // 組み立ては閉じたあとなので、できるまで少し待つ
-            func look(_ left: Int) {
+            @MainActor func look(_ left: Int) {
                 if let f = window()?.contentView.flatMap(field) { window()?.makeFirstResponder(f) }
                 else if left > 0 { step(0.1) { look(left - 1) } }
                 else { log("SELFTEST BAD no-hidden-field built=\(st.built.count) board=\(BoardState.shared.board != nil) adding=\(BoardState.shared.adding)") }
             }
             look(5)
         }
-        step(19.4) { check("hidden-field", window()?.firstResponder is TerminalNSView); window()?.setFrame(NSRect(x: 60, y: 120, width: 300, height: 600), display: true) }
-        step(19.8) { log("SELFTEST smallest \(window()?.frame.width ?? 0)"); check("smallest", (window()?.frame.width ?? 999) <= 425) }
+        step(25.4) { check("hidden-field", window()?.firstResponder is TerminalNSView); window()?.setFrame(NSRect(x: 60, y: 120, width: 300, height: 600), display: true) }
+        step(25.8) { log("SELFTEST smallest \(window()?.frame.width ?? 0)"); check("smallest", (window()?.frame.width ?? 999) <= 425) }
         // 描かれる前に押し直したら、ペインの幅も動かさない
-        step(20) { BoardState.shared.adding = false; window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 800), display: true) }
-        step(20.6) { resized = 0; last = terminal()?.frame.width ?? 0; st.open(.board); st.close() }
-        step(21.1) { check("at-once", !st.isOpen && resized == 0); if let watch { NotificationCenter.default.removeObserver(watch) }; log("SELFTEST done") }
-        step(18.6) { check("pressed-while-closing", !st.isOpen && window()?.firstResponder is TerminalNSView) }
+        step(26) { BoardState.shared.adding = false; window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 800), display: true) }
+        step(26.6) { resized = 0; last = terminal()?.frame.width ?? 0; st.open(.board); st.close() }
+        step(27.1) { check("at-once", !st.isOpen && resized == 0); if let watch { NotificationCenter.default.removeObserver(watch) }; log("SELFTEST done") }
+        step(24.6) { check("pressed-while-closing", !st.isOpen && window()?.firstResponder is TerminalNSView) }
     }
 }
 #endif
