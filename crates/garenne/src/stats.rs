@@ -533,8 +533,10 @@ impl Records {
         for (id, task) in &self.tasks {
             for e in task.iter().filter(|e| e["t"] == "pr_seen" && e["state"] == "merged") {
                 let Some(pr) = e["n"].as_u64().and_then(|n| u32::try_from(n).ok()) else { continue };
-                let from = ready.remove(&(id.as_str(), pr)).filter(|_| (from_ms..to_ms).contains(&at(e)));
-                merged.extend(from.map(|(_, r)| at(e).saturating_sub(r)));
+                // マージした commit の CI が通ったのを見ていなければ(本体がすぐにマージした、など)、数えない
+                let from = ready.remove(&(id.as_str(), pr)).filter(|(head, _)| e["head"] == *head);
+                let within = (from_ms..to_ms).contains(&at(e));
+                merged.extend(from.filter(|_| within).map(|(_, r)| at(e).saturating_sub(r)));
             }
         }
         n.merge = Span::of(merged);
@@ -700,7 +702,7 @@ const NOTES: [&str; 7] = [
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
-    "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる",
+    "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。CI が通ってすぐに本体がマージしたものは、マージまでの長さに入らない",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
 
@@ -1133,7 +1135,7 @@ mod tests {
         ] {
             record(&dir, at, ev).unwrap();
         }
-        let seen = json!({ "t": "pr_seen", "at_ms": T + 300, "n": 1, "state": "merged" });
+        let seen = json!({ "t": "pr_seen", "at_ms": T + 300, "n": 1, "state": "merged", "head": "h" });
         std::fs::write(dir.join("tasks/t-aaaaaa/events.jsonl"), format!("{seen}\n")).unwrap();
         let r = Records::load(&dir).unwrap();
         let w = r.period(T, T + 1000).numbers.waits;
@@ -1141,6 +1143,10 @@ mod tests {
         assert_eq!(w.on, BTreeMap::from([(On::Queue, 50), (On::Ci, 30), (On::Merge, 800), (On::Human, 30)]));
         assert_eq!(w.next, BTreeMap::from([(Next::Here, 50), (Next::Elsewhere, 830)]));
         assert_eq!(w.merge, Span { count: 1, median_ms: 200, total_ms: 200 });
+        // マージしたのが、通ったのを見た commit でなければ、数えない
+        let other = seen.to_string().replace("\"h\"", "\"other\"");
+        std::fs::write(dir.join("tasks/t-aaaaaa/events.jsonl"), other).unwrap();
+        assert_eq!(Records::load(&dir).unwrap().period(T, T + 1000).numbers.waits.merge.count, 0);
         // 本体が止まって書き直しが途切れたら、長く待っていたことにしない
         assert_eq!(r.period(T, T + DAY).numbers.waits.on[&On::Merge], LONGEST_MS);
         std::fs::remove_dir_all(dir).unwrap();

@@ -400,7 +400,7 @@ pub(super) async fn task_working(core: &Arc<Core>, t: &crate::task::TaskRec) -> 
     false
 }
 
-async fn session_not_in(core: &Arc<Core>, id: &str, waiting: &[&str]) -> bool {
+pub(super) async fn session_not_in(core: &Arc<Core>, id: &str, waiting: &[&str]) -> bool {
     let l = id.to_string();
     let r = match with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await {
         Ok(Some(r)) => r,

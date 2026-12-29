@@ -6,13 +6,16 @@
 use crate::store::append_json;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 const LINE_VERSION: u32 = 1;
 
 /// 続いているあいだに、書き直す間
 pub const KEEP_MS: u64 = 10 * 60_000;
+
+/// 見る間の上限(書き直しが、1行の長さの上限に間に合うように)
+pub const MAX_POLL_MS: u64 = 5 * 60_000;
 
 /// 1行を、これより長くは延ばさない(書き直しが途切れたら、本体がいなかったとみなす)
 pub const LONGEST_MS: u64 = 15 * 60_000;
@@ -84,6 +87,18 @@ pub enum Event {
 
 pub fn record(data: &Path, at_ms: u64, ev: Event) -> Result<()> {
     append_json(&data.join("waits.jsonl"), &Line { v: LINE_VERSION, at_ms, ev })
+}
+
+/// タスクごとの、最後に書いた待ち(時刻・待っているもの・渡せたチケット)。途中で切れた行があれば、ここで直す
+pub fn last(data: &Path) -> Result<HashMap<String, (u64, BTreeSet<On>, Option<Next>)>> {
+    let mut out = HashMap::new();
+    let text = crate::store::read_repaired(&data.join("waits.jsonl"))?.unwrap_or_default();
+    for l in text.split(|&c| c == b'\n').filter_map(|l| serde_json::from_slice::<Line>(l).ok()) {
+        if let Event::Waiting { task, on, next } = l.ev {
+            out.insert(task, (l.at_ms, on, next));
+        }
+    }
+    Ok(out)
 }
 
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
