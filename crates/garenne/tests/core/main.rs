@@ -15,6 +15,7 @@ mod queue;
 mod requests;
 mod roles;
 mod routines;
+mod scope;
 mod sessions;
 mod tasks;
 mod tickets;

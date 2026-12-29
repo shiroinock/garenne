@@ -30,6 +30,7 @@ mod requests;
 mod roles;
 mod room;
 mod routines;
+mod scope;
 mod screen_conn;
 mod sessions;
 mod start;
@@ -57,6 +58,7 @@ use queue::*;
 use roles::*;
 use room::*;
 use routines::*;
+use scope::*;
 use screen_conn::*;
 use sessions::*;
 use start::*;
@@ -111,6 +113,10 @@ struct Core {
     giving: tokio::sync::Mutex<()>,
     /// routine のオンとオフ・書いた回の記録
     routines: Mutex<crate::routine::Routines>,
+    /// 人が決めた、任せる範囲の表
+    scope: Mutex<crate::scope::Scope>,
+    /// 表が変わったことを知らせるのを1つずつにする鍵(同じことを2度知らせないように)
+    telling_scope: tokio::sync::Mutex<()>,
     usage: Mutex<crate::usage::Usage>,
     subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
@@ -241,6 +247,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         eprintln!("garenne: 人の言葉が記録に無い未着手を、候補に移せない: {e:#}");
     }
     let routines = crate::routine::Routines::load(&data_dir)?;
+    let scope = crate::scope::Scope::load(&data_dir)?;
     // 聞かないなら、前の数字も出さない
     let usage = match usage_poll_interval() {
         Some(_) => crate::usage::Usage::load(&data_dir)?,
@@ -273,6 +280,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
         routines: Mutex::new(routines),
+        scope: Mutex::new(scope),
+        telling_scope: Default::default(),
         usage: Mutex::new(usage),
         subagents: Mutex::new(subagents),
         wake: Default::default(),
@@ -314,6 +323,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         });
     }
     tokio::spawn(tell_swept(core.clone()));
+    tokio::spawn(tell_scope_reset(core.clone()));
+    tokio::spawn(tell_changes(core.clone()));
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));
@@ -586,6 +597,10 @@ async fn handle_op(
         }
         Op::Ticket { act } => {
             let res = ticket_op(&core, act, req.from, false).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            return send(&mut wr, &res).await;
+        }
+        Op::Scope { act } => {
+            let res = scope_op(&core, act, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
         Op::Routine { act } => {

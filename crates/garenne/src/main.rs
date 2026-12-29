@@ -6,6 +6,7 @@ use std::io::Read;
 use tokio::io::AsyncBufReadExt;
 
 mod routine_cmd;
+mod scope_cmd;
 mod ticket_cmd;
 
 /// garenne の本体と CLI
@@ -136,6 +137,15 @@ enum Cmd {
     Ticket {
         #[command(subcommand)]
         cmd: ticket_cmd::TicketCmd,
+    },
+    /// 任せる範囲:操作の種類ごとに、聞かずに進める・進めて知らせる・必ず人に聞く、のどれにするかの表を出す。違えたいところ
+    /// だけを `$XDG_CONFIG_HOME/garenne/scope.toml` に書き、人が違いを見て決めると効く
+    #[command(args_conflicts_with_subcommands = true)]
+    Scope {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: Option<scope_cmd::ScopeCmd>,
     },
     /// routine:決まった時刻に、本体がチケットを1枚書く。何も付けなければ、名前・オンか・次はいつ・前の回のチケットを出す。
     /// 中身は `$XDG_CONFIG_HOME/garenne/routines/<名前>.toml` に書く。既定はオフ
@@ -589,6 +599,9 @@ enum DecisionCmd {
         /// タスクの ID(既定は、いまいるフォルダのタスク)
         #[arg(long)]
         task: Option<String>,
+        /// 任せる範囲の表のどれに当たるか(聞かずに決めたことに付ける。名前は `garenne scope` で見る)
+        #[arg(long, value_enum, value_name = "表の名前")]
+        scope: Option<garenne::scope::Kind>,
     },
     /// 決定を引く(決めた順)
     List {
@@ -1493,6 +1506,7 @@ async fn run() -> Result<()> {
         }
         Cmd::Task { cmd } => task_cmd(&sock, cmd).await,
         Cmd::Ticket { cmd } => ticket_cmd::run(&sock, cmd).await,
+        Cmd::Scope { json, cmd } => scope_cmd::run(&sock, json, cmd).await,
         Cmd::Routine { json, cmd } => routine_cmd::run(&sock, json, cmd).await,
         Cmd::Queue { json, .. } => {
             let (res, _) = client::request(&sock, Op::Queue).await?;
@@ -1909,11 +1923,14 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
 
 async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
     match cmd {
-        DecisionCmd::Add { title, body, task } => {
+        DecisionCmd::Add { title, body, task, scope } => {
             let body = text_of(body, "理由", MAX_BODY)?;
-            let op = Op::Decide { task: task_id(sock, task).await?, title, body };
+            let op = Op::Decide { task: task_id(sock, task).await?, title, body, scope };
             let (res, _) = client::request(sock, op).await?;
             let d = res.decisions.and_then(|v| v.into_iter().next()).context("本体が決定を返さなかった")?;
+            if scope.is_some() && d.decision.scope.is_none() {
+                eprintln!("garenne: 本体が前の版なので、任せる範囲の表のどれに当たるかは記録していない");
+            }
             println!("{}", d.decision.id);
             Ok(())
         }
@@ -1958,6 +1975,10 @@ async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
             }
             let role = d.decision.role.as_deref().map(|r| format!("({r})")).unwrap_or_default();
             println!("決めた: {}{role}", d.decision.by);
+            if let Some(k) = &d.decision.scope {
+                let rule = garenne::scope::RULES.iter().find(|r| r.kind.name() == *k);
+                println!("任せる範囲: {}({})", rule.map_or("", |r| r.what), visible(k));
+            }
             println!("タスク: {}(プロジェクト {})", d.task, visible(&d.project));
             Ok(())
         }

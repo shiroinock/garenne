@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-fn refused(o: Output, why: &str) {
+pub fn refused(o: Output, why: &str) {
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(why), "{o:?}");
 }
 
@@ -17,7 +17,7 @@ fn leads(l: &Launcher) -> Value {
     serde_json::from_str(&ok(&l.cli(&["ticket", "leads", "--json"]))).unwrap()
 }
 
-fn unread(l: &Launcher, who: &str) -> Vec<Value> {
+pub fn unread(l: &Launcher, who: &str) -> Vec<Value> {
     serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", who, "--json"]))).unwrap()
 }
 

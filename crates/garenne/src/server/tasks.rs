@@ -46,7 +46,7 @@ pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> R
             let t = task_act(core, &id, act, from).await?;
             Ok(Response { ticket, hint, ..tasks(vec![t]) })
         }
-        Op::Decide { task, title, body } => decide(core, task, title, body, from).await,
+        Op::Decide { task, title, body, scope } => decide(core, task, title, body, scope, from).await,
         Op::Decisions { project, task, grep } => decisions(core, project, task, grep).await,
         op @ Op::TaskNew { .. } => task_new_asked(core, op, from).await,
         _ => unreachable!(),
@@ -546,6 +546,7 @@ pub(super) async fn decide(
     task: String,
     title: String,
     body: Option<String>,
+    scope: Option<crate::scope::Kind>,
     from: Option<String>,
 ) -> Result<Response> {
     let me = access::decider(from)?;
@@ -559,7 +560,7 @@ pub(super) async fn decide(
     let who = caller(core, &Some(me.clone())).await?;
     access::decide(&who, &open_task(core, &task).await?)?;
     let role_name = who.role().map(|r| r.name().to_string());
-    let d = with_tasks(core, move |t| t.decide(&task, &title, body, &me, role_name)).await?;
+    let d = with_tasks(core, move |t| t.decide(&task, &title, body, &me, role_name, scope.map(|k| k.name()))).await?;
     let all = with_tasks(core, |t| Ok(t.decisions())).await?;
     let one = all.into_iter().filter(|x| x.decision.id == d.id).collect();
     Ok(Response { ok: true, decisions: Some(one), ..Default::default() })
