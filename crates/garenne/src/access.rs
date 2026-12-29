@@ -72,7 +72,16 @@ impl Caller {
     /// 今リードをしている、開いているタスク(2つあれば、頼んだフォルダのほう。決まらなければ断る)
     pub fn led_task<'a>(&self, tasks: &'a Tasks) -> Result<Option<&'a TaskRec>> {
         let Caller::Session { id, dir, .. } = self else { return Ok(None) };
-        Ok(tasks.here(id, dir.as_deref())?.filter(|t| self.leads(t)))
+        let led: Vec<_> = tasks.held(id).into_iter().filter(|t| self.leads(t)).collect();
+        tasks.pick(id, led, dir.as_deref())
+    }
+
+    /// 同じ呼び手が、フォルダ `dir` で頼んだとしたら
+    pub fn at(&self, dir: PathBuf) -> Caller {
+        match self.clone() {
+            Caller::Session { id, role, .. } => Caller::Session { id, role, dir: Some(dir) },
+            Caller::Human => Caller::Human,
+        }
     }
 
     /// 開いているタスクの、どれかのリードか
@@ -431,7 +440,7 @@ mod tests {
 
     #[test]
     fn a_lead_of_two_tasks_is_told_apart_by_the_folder() {
-        let (mut t, a, _, d) = tasks("two");
+        let (mut t, a, b, d) = tasks("two");
         let one = Caller::Session { id: "claude-llllll".into(), role: Some(Role::Lead), dir: Some("/nai".into()) };
         // 1つだけなら、フォルダは見ない
         assert_eq!(one.led_task(&t).unwrap().unwrap().id, a);
@@ -441,22 +450,32 @@ mod tests {
         t.take(&c, "claude-llllll").unwrap();
         let at =
             |dir: &str| Caller::Session { id: "claude-llllll".into(), role: Some(Role::Lead), dir: Some(dir.into()) };
-        let led = |dir: &str| at(dir).led_task(&t).map(|t| t.unwrap().id.clone()).map_err(|e| e.to_string());
+        let led_in =
+            |t: &Tasks, dir: &str| at(dir).led_task(t).map(|t| t.unwrap().id.clone()).map_err(|e| e.to_string());
         let slot = t.get(&a).unwrap().worktree.clone();
-        assert_eq!((led(&slot), led("/w/c/crates")), (Ok(a.clone()), Ok(c.clone())));
+        assert_eq!((led_in(&t, &slot), led_in(&t, "/w/c/crates")), (Ok(a.clone()), Ok(c.clone())));
         // 似た名前のフォルダも、外も、どちらとも決めない
         for dir in ["/w/cc", "/w", "/tmp"] {
-            assert!(led(dir).unwrap_err().contains("どれのことか決められない"), "{dir}");
+            assert!(led_in(&t, dir).unwrap_err().contains("どれのことか決められない"), "{dir}");
         }
         assert!(new_task(&at("/tmp"), &t).is_err());
         assert_eq!(new_task(&at("/w/c"), &t).unwrap(), Some(c.clone()));
         // どちらのタスクの記録にも、手を付けられる
         assert!(at("/tmp").leads(t.get(&a).unwrap()) && at("/tmp").leads(t.get(&c).unwrap()));
         assert!(in_led_task(&t, "claude-llllll", "claude-iiiiii"));
+        // 役を外されたら、どのタスクのリードでもない(迷わない)
+        let was = Caller::Session { id: "claude-llllll".into(), role: None, dir: Some("/tmp".into()) };
+        assert!(was.led_task(&t).unwrap().is_none());
         // 3つ目は持てない
         let e = t.mint_id().unwrap();
         t.create(&e, created("e")).unwrap();
         assert!(t.take(&e, "claude-llllll").unwrap_err().to_string().contains("もうタスクを 2 つ"));
+        // 片方が終わったら、そのフォルダからの頼みを、残ったほうのことにしない
+        t.close(&c, "済んだ").unwrap();
+        assert!(led_in(&t, "/w/c").unwrap_err().contains("もう終わったタスク"));
+        assert_eq!((led_in(&t, "/tmp"), led_in(&t, &slot)), (Ok(a.clone()), Ok(a.clone())));
+        // ほかのリードのいるタスクは持てない
+        assert!(t.take(&b, "claude-llllll").unwrap_err().to_string().contains("もうリード"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

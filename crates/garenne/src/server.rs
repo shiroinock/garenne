@@ -525,10 +525,12 @@ async fn handle_op(
             let res = async {
                 // タスクの中から、リードの役に宛てると、そのタスクのリード(リードが何人いても取り違えないように)
                 let to = match (role, &from) {
-                    (crate::session::Role::Lead, Some(me)) => match task_lead_of(&core, me, ticket.as_deref()).await? {
-                        Some(l) => l,
-                        None => holder_of(&core, role).await?,
-                    },
+                    (crate::session::Role::Lead, Some(me)) => {
+                        match task_lead_of(&core, me, kind, ticket.as_deref()).await? {
+                            Some(l) => l,
+                            None => holder_of(&core, role).await?,
+                        }
+                    }
                     _ => holder_of(&core, role).await?,
                 };
                 let mut res = notify_from(&core, req.v, from, to.clone(), kind, body, ticket).await?;
@@ -545,7 +547,7 @@ async fn handle_op(
                 let me = from
                     .clone()
                     .with_context(|| format!("上に送るのは、セッションからだけ({} が無い)", crate::SESSION_ENV))?;
-                let to = up_of(&core, &me, ticket.as_deref()).await?;
+                let to = up_of(&core, &me, kind, ticket.as_deref()).await?;
                 let mut res = notify_from(&core, req.v, from, to.clone(), kind, body, ticket).await?;
                 res.session = Some(to);
                 anyhow::Ok(res)
@@ -565,7 +567,7 @@ async fn handle_op(
         Op::TaskNew { .. }
         | Op::Tasks
         | Op::Task { .. }
-        | Op::Here
+        | Op::Here { .. }
         | Op::TaskAct { .. }
         | Op::Decide { .. }
         | Op::Decisions { .. } => {

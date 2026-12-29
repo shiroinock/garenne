@@ -481,12 +481,12 @@ enum TaskCmd {
     },
     /// 結び付いた PR の状態を GitHub に聞き直す
     Refresh {
-        /// タスクの ID(既定は GARENNE_TASK_ID)
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
         id: Option<String>,
     },
     /// PR を出さないタスク(調べものなど)を、完了と決める。片付けは `garenne task clean`
     Done {
-        /// タスクの ID(既定は GARENNE_TASK_ID)
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
         id: Option<String>,
     },
     /// リードに任されて人に出ていない質問を、見立てを添えて人に上げる。止まったワークフロー(直しても片付かないもの
@@ -499,14 +499,14 @@ enum TaskCmd {
     },
     /// 枠に残ったマージされていない変更を、残すと答える(様子が変わるまで、聞き直さず、片付けもしない)
     Keep {
-        /// タスクの ID(既定は GARENNE_TASK_ID)
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
         id: Option<String>,
     },
     /// 片付ける:出す予定の PR がどれもマージ済み・置き換えた・取りやめのどれかなら(PR を出さないタスクは完了と
     /// 決めてあれば)、タスクのセッションを止め、ブランチを消して、worktree を枠として空ける(無視しているファイルは
     /// 残す)。マージされていない変更が残っていれば、捨ててよいと人が答えるまで片付けない
     Clean {
-        /// タスクの ID(既定は GARENNE_TASK_ID)
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
         id: Option<String>,
     },
 }
@@ -519,7 +519,7 @@ enum FlowCmd {
         /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
         #[arg(long, value_name = "ID")]
         ticket: Option<String>,
-        /// タスクの ID(既定は GARENNE_TASK_ID)
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
         #[arg(long)]
         task: Option<String>,
     },
@@ -580,7 +580,7 @@ enum DecisionCmd {
         /// 理由や、比べたほかの案など。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
-        /// タスクの ID(既定は GARENNE_TASK_ID)
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
         #[arg(long)]
         task: Option<String>,
     },
@@ -614,7 +614,7 @@ enum HoldCmd {
     Add {
         /// 何を待つか(「スクショの確認」のように書く。画面に「〜を待っている」と出る)
         why: String,
-        /// タスクの ID(既定は GARENNE_TASK_ID)
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
         #[arg(long)]
         task: Option<String>,
     },
@@ -642,7 +642,7 @@ enum PrCmd {
         /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
         #[arg(long, value_name = "ID")]
         ticket: Option<String>,
-        /// タスクの ID(既定は GARENNE_TASK_ID)
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
         #[arg(long)]
         task: Option<String>,
     },
@@ -686,14 +686,20 @@ enum PrCmd {
     },
 }
 
-/// タスクの ID:指したもの、無ければタスクの中のセッションの GARENNE_TASK_ID
+/// タスクの ID:指したもの、無ければ、このセッションがいまいるフォルダでしている仕事のもの。セッションの外か、前の版の
+/// 本体なら GARENNE_TASK_ID
 async fn task_id(sock: &std::path::Path, id: Option<String>) -> Result<String> {
+    task_id_for(sock, id, None).await
+}
+
+/// 同じく、チケット `ticket` を指しているとき
+async fn task_id_for(sock: &std::path::Path, id: Option<String>, ticket: Option<String>) -> Result<String> {
     if let Some(id) = id {
         return Ok(id);
     }
     // 環境の ID は、セッションを立てたときのもの。もう1つのタスクも持つことがあるので、本体に、いまいるフォルダで聞く
     if client::caller_session().is_some() {
-        match client::request(sock, Op::Here).await {
+        match client::request(sock, Op::Here { ticket }).await {
             Ok((res, _)) => {
                 if let Some(t) = res.tasks.and_then(|v| v.into_iter().next()) {
                     return Ok(t.id);
@@ -1731,7 +1737,8 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 PrCmd::Answer { n, replace_with, cancel: _, task } => (task, TaskAct::Answer { n, replace_with }),
             };
             let plan = matches!(act, TaskAct::Plan { .. });
-            let id = task_id(sock, id).await?;
+            let ticket = if let TaskAct::Plan { ticket, .. } = &act { ticket.clone() } else { None };
+            let id = task_id_for(sock, id, ticket).await?;
             let t = task_act(sock, id.clone(), act).await?;
             if plan {
                 // 足した予定の番号を出す
@@ -1787,7 +1794,8 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     return Ok(());
                 }
             };
-            let t = task_act(sock, task_id(sock, id).await?, act).await?;
+            let ticket = if let TaskAct::FlowStart { ticket, .. } = &act { ticket.clone() } else { None };
+            let t = task_act(sock, task_id_for(sock, id, ticket).await?, act).await?;
             print_flow(&t);
             Ok(())
         }

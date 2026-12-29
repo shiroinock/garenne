@@ -454,23 +454,36 @@ impl Tasks {
         self.list.values().filter(|t| !t.closed && t.sessions.iter().any(|s| s == session)).collect()
     }
 
-    /// セッションがフォルダ `dir` でしている仕事のタスク。1つだけ持つなら、フォルダは見ない。2つ持つなら、`dir` を
-    /// worktree に含むほう。どちらでもなければ断る(別のタスクに、報告や答えを結び付けないように)
+    /// セッションがフォルダ `dir` でしている仕事のタスク([`Tasks::pick`])
     pub fn here(&self, session: &str, dir: Option<&Path>) -> Result<Option<&TaskRec>> {
-        let held = self.held(session);
-        if held.len() < 2 {
-            return Ok(held.first().copied());
-        }
+        self.pick(session, self.held(session), dir)
+    }
+
+    /// `held`(`session` が入っている開いているタスク)のうち、フォルダ `dir` でしている仕事のもの。`dir` を worktree に含む
+    /// ものがあれば、それ。無ければ、1つだけならそれにし、2つ以上なら断る(別のタスクに、報告や答えを結び付けないように)。
+    /// もう片付けた自分のタスクの worktree からも断る(残っているほうのことだとは言えない)
+    pub fn pick<'a>(
+        &'a self,
+        session: &str,
+        held: Vec<&'a TaskRec>,
+        dir: Option<&Path>,
+    ) -> Result<Option<&'a TaskRec>> {
         let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
         let dir = dir.map(real);
-        let inside = |t: &&&TaskRec| dir.as_ref().is_some_and(|d| d.starts_with(real(Path::new(&t.worktree))));
-        if let Some(t) = held.iter().find(inside) {
+        let inside = |t: &TaskRec| dir.as_ref().is_some_and(|d| d.starts_with(real(Path::new(&t.worktree))));
+        if let Some(t) = held.iter().find(|t| inside(t)) {
             return Ok(Some(t));
         }
+        let over = |t: &&TaskRec| t.closed && t.sessions.iter().any(|s| s == session) && inside(t);
+        let why = match (held.as_slice(), self.list.values().find(over)) {
+            ([], _) => return Ok(None),
+            (_, Some(t)) => format!("いるフォルダは、もう終わったタスク {}「{}」のもの", t.id, t.title),
+            ([one], None) => return Ok(Some(one)),
+            _ => format!("タスクを {} つ持っている", held.len()),
+        };
         let all: Vec<_> = held.iter().map(|t| format!("{}「{}」({})", t.id, t.title, t.worktree)).collect();
         bail!(
-            "タスクを {} つ持っているので、どれのことか決められない。そのタスクの worktree で頼むか、--task(無いコマンドでは --ticket)で指す: {}",
-            held.len(),
+            "{why}ので、どれのことか決められない。そのタスクの worktree で頼む(受けるコマンドなら、--task か ID、--ticket で指してもよい): {}",
             all.join("、")
         )
     }
@@ -481,11 +494,15 @@ impl Tasks {
         if held.len() >= MAX_HELD {
             bail!("{lead} は、もうタスクを {} つ持っている", held.len());
         }
-        if let Some(t) = held.iter().find(|t| t.lead.as_deref() != Some(lead)) {
-            bail!("{lead} は、タスク {} のリードでない", t.id);
+        if held.is_empty() || held.iter().any(|t| t.lead.as_deref() != Some(lead)) {
+            bail!("{lead} は、開いているタスクのリードでない");
         }
-        if self.list.get(id).with_context(|| format!("タスク {id} が無い"))?.closed {
+        let t = self.list.get(id).with_context(|| format!("タスク {id} が無い"))?;
+        if t.closed {
             bail!("タスク {id} はもう終わっている");
+        }
+        if let Some(other) = &t.lead {
+            bail!("タスク {id} には、もうリード {other} がいる");
         }
         self.record(id, Event::Joined { session: lead.to_string(), lead: true })
     }

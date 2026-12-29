@@ -172,8 +172,11 @@ async fn waiting(
         Some(On::Ci) if seen.iter().any(|p| *p != Pr::Over) => {}
         w => on.extend(w),
     }
-    let mine =
-        |a: &crate::ask::Ask| a.task.as_ref() == Some(&t.id) || a.from.as_ref().is_some_and(|f| t.sessions.contains(f));
+    // タスクを2つ持つリードの質問を、もう一方のタスクの待ちにしない
+    let mine = |a: &crate::ask::Ask| match &a.task {
+        Some(id) => *id == t.id,
+        None => a.from.as_ref().is_some_and(|f| t.sessions.contains(f)),
+    };
     if blocked || has(Pr::Blocked) || asks.iter().any(|a| mine(a) && a.for_human()) {
         on.insert(On::Human);
     }

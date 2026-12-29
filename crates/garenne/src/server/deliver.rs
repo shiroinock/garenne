@@ -115,8 +115,13 @@ pub(super) async fn contact_lead(core: &Arc<Core>, t: &crate::task::TaskRec) -> 
 /// 配達の表:セッション `me` の上(報告・質問の宛て先)。タスクの中のセッションならそのタスクのリード、タスクの
 /// リードなら親のタスクのリード(親が無ければ窓口)、タスクの外なら窓口。宛て先のリードが動いていなければ窓口
 /// タスクを2つ持つセッションなら、`ticket` か、いるフォルダのタスクで決める
-pub(super) async fn up_of(core: &Arc<Core>, me: &str, ticket: Option<&str>) -> Result<String> {
-    let task = super::tickets::task_for(core, me, ticket).await?;
+pub(super) async fn up_of(
+    core: &Arc<Core>,
+    me: &str,
+    kind: crate::proto::Kind,
+    ticket: Option<&str>,
+) -> Result<String> {
+    let task = super::tickets::task_for_notice(core, me, kind, ticket).await?;
     up_from(core, me, task).await
 }
 
@@ -245,7 +250,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::TaskNew { .. }
         | Op::Tasks
         | Op::Task { .. }
-        | Op::Here
+        | Op::Here { .. }
         | Op::TaskAct { .. }
         | Op::Decide { .. }
         | Op::Ask { .. }

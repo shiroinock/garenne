@@ -689,6 +689,15 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
     ok(&at(&dir, &["task", "pr", "plan", "指した", "--task", &b]));
     assert_eq!((prs(&a), prs(&b)), (1, 2));
 
+    // チケットを指しても決まる。片方のフォルダを指して立てたセッションは、そのタスクに入る
+    ok(&at(&dir, &["task", "pr", "plan", "チケットで指した", "--ticket", &tb]));
+    assert_eq!((prs(&a), prs(&b)), (1, 3));
+    let made = ok(&at(&slot_a, &["start", "claude", "--role", "implement", "--cwd", slot_b.to_str().unwrap(), "頼む"]));
+    let has = |id: &str| task_json(&l, id)["sessions"].as_array().unwrap().iter().any(|s| s == made.trim());
+    assert_eq!((has(&a), has(&b)), (false, true));
+    // ただの知らせは、どちらのことか分からなくても届く
+    ok(&at(&dir, &["notify", "--up", "ひとこと"]));
+
     // 質問と報告は、いるフォルダのタスクと、そのチケットに付く
     let choices = ["--choice", "x", "--choice", "y"];
     let asked = |cwd: &std::path::Path, more: &[&str]| {

@@ -158,11 +158,15 @@ pub(super) async fn task_asking(core: &Arc<Core>, t: &crate::task::TaskRec) -> b
             t.prs.iter().any(|p| p.state == crate::task::PrState::Merged && p.head.as_ref() == Some(h))
         })
     };
-    if open.iter().any(|q| t.sessions.contains(&q.by) && !merged(q)) {
+    let mine = |q: &crate::question::Question| match &q.task {
+        Some(id) => *id == t.id,
+        None => t.sessions.contains(&q.by),
+    };
+    if open.iter().any(|q| mine(q) && !merged(q)) {
         return true;
     }
     let Ok(untold) = with_questions_read(core, |q| q.untold()).await else { return true };
-    for (q, _) in untold.into_iter().filter(|(q, _)| t.sessions.contains(&q.by)) {
+    for (q, _) in untold.into_iter().filter(|(q, _)| mine(q)) {
         let by = q.by.clone();
         match with_sessions(core, move |s, _| Ok(s.get(&by).cloned())).await {
             Ok(Some(r)) if matches!(agent_running(core, &r).await, Ok(false)) => {}

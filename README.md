@@ -126,7 +126,7 @@ garenne task new --base develop --name cleanup 片付け # 分ける元と、ブ
 garenne task list                                     # タスクの一覧(ID・open/closed・リード・ブランチ・題)
 garenne task show t-k3x9q2                            # タスクの記録(--json で JSON)
 
-# 出す予定の PR と片付け(タスクの中のセッションなら、ID は GARENNE_TASK_ID から取る。外からは --task か引数で指す)
+# 出す予定の PR と片付け(タスクの中のセッションなら、ID は、いまいるフォルダのタスク。外からは --task か引数で指す)
 garenne task pr plan "片付けの本体"                    # 出す予定の PR を足し、番号を出す
 garenne task pr link 1 42                             # 予定 1 に、作った PR(番号か URL)を結び付ける
 garenne task pr drop 2                                # まだ作っていない予定を取りやめる
@@ -215,7 +215,7 @@ garenne task clean                                    # 片付ける
 タスクで決めたことを「決定」として記録し、あとからほかのタスクやセッションが引く(設計の文書の「8. タスクと積み上がる場所」の「決定を残す」)。
 
 ```sh
-garenne decision add "worktree は枠を使い回す" --body "依存を残すため"   # 決定を記録し、ID を出す(タスクは --task、無ければ GARENNE_TASK_ID)
+garenne decision add "worktree は枠を使い回す" --body "依存を残すため"   # 決定を記録し、ID を出す(タスクは --task、無ければ、いまいるフォルダのもの)
 garenne decision list --grep worktree                                    # 決定を引く(--project・--task で絞る。--json で JSON)
 garenne decision show d-k3x9q2                                           # 決定を1つ出す
 ```
@@ -448,7 +448,7 @@ garenne workflow check           # 使える定義を全部確かめる。ファ
 `approval` の段は、まだ動かせない。それがある定義は、始める前に断る。
 
 ```sh
-# タスクの中のセッションなら、ID は GARENNE_TASK_ID から取る。外からは --task で指す。頼めるのは、人・窓口・そのタスクのリード
+# タスクの中のセッションなら、ID は、いまいるフォルダのタスク。外からは --task で指す。頼めるのは、人・窓口・そのタスクのリード
 garenne task flow start <名前>   # 始める(定義の今の中身を、タスクの記録に写す)
 garenne task flow done <番号>    # エージェントの段が終わった(変更はコミットしておく。番号は知らせに出る)
 garenne task flow judge <番号> --accept 1,3 --reject "2:理由"   # レビューの指摘を、採用するか却下するか決める

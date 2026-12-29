@@ -34,9 +34,9 @@ pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> R
                 with_tasks(core, move |t| t.get(&id).cloned().with_context(|| format!("タスク {id} が無い"))).await?;
             Ok(tasks(vec![t]))
         }
-        Op::Here => {
+        Op::Here { ticket } => {
             let me = need_from(&from, "いまいるフォルダのタスクを聞くの")?;
-            Ok(tasks(super::tickets::task_for(core, &me, None).await?.into_iter().collect()))
+            Ok(tasks(super::tickets::task_for(core, &me, ticket.as_deref()).await?.into_iter().collect()))
         }
         Op::TaskAct { id, act } => {
             let (act, ticket, hint) = link_act(core, &id, act).await?;
@@ -517,8 +517,13 @@ pub(super) async fn settle_tasks(core: &Arc<Core>, stale: Stale) {
 
 /// タスクの中から、リードの役に宛てた知らせの宛て先:`me` が入っている開いているタスクの、動いているリード。
 /// リードが動いていなければ窓口。タスクに入っていない・`me` がリード自身なら None(役で探す)
-pub(super) async fn task_lead_of(core: &Arc<Core>, me: &str, ticket: Option<&str>) -> Result<Option<String>> {
-    let task = super::tickets::task_for(core, me, ticket).await?;
+pub(super) async fn task_lead_of(
+    core: &Arc<Core>,
+    me: &str,
+    kind: crate::proto::Kind,
+    ticket: Option<&str>,
+) -> Result<Option<String>> {
+    let task = super::tickets::task_for_notice(core, me, kind, ticket).await?;
     // リード自身なら引かない(自分に送らないように。親のタスクのリードへは `--up`)
     let Some(task) = task.filter(|t| t.lead.as_deref() != Some(me)) else { return Ok(None) };
     // リードが動いていなければ窓口に(ほかのタスクのリードに届かないように)
