@@ -610,12 +610,12 @@ extension TerminalNSView {
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         // 窓に重ねた画面(切り替えの画面・ワークスペースの一覧)の後ろに隠れているあいだは、受けない
-        guard !SwitcherState.takesKeys, let types = sender.draggingPasteboard.types, !Set(types).isDisjoint(with: Self.dropTypes) else { return [] }
+        guard !SwitcherState.hides(self), let types = sender.draggingPasteboard.types, !Set(types).isDisjoint(with: Self.dropTypes) else { return [] }
         return .copy
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard !SwitcherState.takesKeys else { return false }
+        guard !SwitcherState.hides(self) else { return false }
         let pb = sender.draggingPasteboard
         // 落とした先のペインを手前にし、キーを受けるようにする(落としたあとの Enter が、このペインに届くように)
         onFocus?()

@@ -255,6 +255,10 @@ answer() {
 $G/window.png" > /dev/null
   "$GARENNE_BIN" ask 一覧の絞り込みは、いつも出しておくか --choice いつも出す --choice 押したら出す --background "いつも出すと、1行分だけ一覧が短くなる。" > /dev/null
   unset GARENNE_SESSION_ID
+  # 引用を受け取れるエージェント(受けたものは got-*.bin に残る)
+  mv "$G/bin/claude" "$G/bin/claude.old"
+  cp "$root/scripts/verify-agent.py" "$G/bin/claude"
+  chmod +x "$G/bin/claude"
   n="$("$GARENNE_BIN" start claude --role none --cwd "$G/work" hi)"
   GARENNE_SESSION_ID="$n" "$GARENNE_BIN" ask 通知の音を、どれにするか --choice 鈴 --choice 木琴 --choice 鳴らさない > /dev/null
   echo "人への質問を用意した(リード $lead)"

@@ -67,7 +67,8 @@ final class Notifier: NSObject, ObservableObject {
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             MainActor.assumeIsolated {
                 if !e.modifierFlags.contains(.command), e.window?.firstResponder is TerminalNSView,
-                   let s = Workspace.shared.focusedPane.flatMap({ SessionsModel.shared.session(in: $0.content) }) { self?.typed[s.id] = Date() }
+                   let s = AnswerState.shared.isOpen ? AnswerState.shared.typingTo
+                       : Workspace.shared.focusedPane.flatMap({ SessionsModel.shared.session(in: $0.content) }) { self?.typed[s.id] = Date() }
             }
             return e
         }

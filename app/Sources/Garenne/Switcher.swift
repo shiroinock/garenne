@@ -18,6 +18,13 @@ final class SwitcherState: ObservableObject {
     /// 窓に重ねた画面(切り替えの画面・ワークスペースの一覧・看板)がキーを受けているか。そのあいだ、ペインは受け手を取らない
     static var takesKeys: Bool { shared.isOpen || OverviewState.shared.isOpen || KanbanState.shared.isOpen || AnswerState.shared.isOpen }
 
+    /// そのターミナルが、重ねた画面の後ろに隠れているか
+    static func hides(_ v: NSView) -> Bool {
+        guard takesKeys else { return false }
+        let front = AnswerState.shared.isOpen && (v.superview as? TerminalContainer)?.front == true
+        return !front || shared.isOpen || OverviewState.shared.isOpen || KanbanState.shared.isOpen
+    }
+
     /// ペインからキーの受け手を外す(重ねた画面を開くとき)
     static func releaseKeys() {
         // 重ねた画面(検索欄など)に受け手が移るまでの合間に打った字が、下のターミナルやビューワーに入らないよう、先に外す
@@ -397,6 +404,7 @@ struct SwitcherOverlay: View {
     private func pick(_ item: SwitchItem?) {
         guard let item else { return }
         state.close()
+        AnswerState.shared.close()
         switch item {
         case .shell: ws.showShell()
         case .session(let s): model.show(s)

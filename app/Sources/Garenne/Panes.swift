@@ -236,6 +236,7 @@ final class Workspace: ObservableObject {
     /// ターミナルでつながないように。片方の大きさがもう片方を描き直させるので)。手前がセッションのペインなら
     /// 中身を入れ替え、シェルやビューワーのペインなら、それを残して右に分けて開く(動いているものを止めないように)
     func open(_ content: PaneContent) {
+        AnswerState.shared.close()
         if let hit = allPanes.first(where: { $0.pane.content == content }) {
             focus(space: hit.space, pane: hit.pane.id)
             return
@@ -379,8 +380,10 @@ final class Workspace: ObservableObject {
     /// ターミナルのリンクのファイルを、ビューワーで開く。このワークスペースにビューワーがあればそれを使い(根がそのファイルを含むものを
     /// 先に)、無ければリンクのあったペインの右に開く
     func openLink(_ link: String, from id: UUID) {
-        guard let from = panes.first(where: { $0.id == id }) else { return }
-        Launch.folder(of: [from]) { [self] in openLink(link, in: $0, nextTo: id) }
+        // 答えるモードに出ているものは、ここのペインに無くても、手前のペインの右に出す
+        let here = panes.first { $0.id == id }, state = AnswerState.shared
+        guard let from = here ?? (state.isOpen ? state.ownPane(id) ?? allPanes.first { $0.pane.id == id }?.pane : nil) else { return }
+        Launch.folder(of: [from]) { [self] in openLink(link, in: $0, nextTo: here?.id ?? focused) }
     }
 
     /// 知らせの本文のリンクを、手前のペインの右のビューワーで開く。`folder` は、知らせの送り手の作業フォルダ
@@ -399,6 +402,8 @@ final class Workspace: ObservableObject {
                     return
                 }
                 SessionsModel.shared.error = nil
+                // 重ねたままだと、開いたファイルが隠れる
+                AnswerState.shared.close()
                 let place = isFolder ? ViewerPlace(root: found.path)
                     : ViewerPlace(root: ViewerPlace.contains(folder, found.path) ? folder
                         : (found.path as NSString).deletingLastPathComponent, file: found.path)
@@ -472,7 +477,8 @@ final class Workspace: ObservableObject {
 
     /// ターミナルがキーの受け手になった(クリックされた)。手前のペインを合わせるだけで、受け手は動かさない
     func noteFocus(pane id: UUID) {
-        if focused != id, panes.contains(where: { $0.id == id }) { setFocused(id) }
+        // 答えるモードが借りているあいだは、元のペインを手前のままにする(閉じたら、そこに戻るように)
+        if focused != id, !AnswerState.shared.isOpen, panes.contains(where: { $0.id == id }) { setFocused(id) }
     }
 
     /// 前後のペインへ移る(木の左から右、上から下の順)

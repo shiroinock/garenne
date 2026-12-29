@@ -30,6 +30,19 @@ struct AskDraft: Equatable {
 
     /// 選んだものに添える文
     func said(_ c: Choice) -> String { (c.key == Self.other ? note : text).trimmingCharacters(in: .whitespaces) }
+
+    /// ひとことの欄の案内
+    static func hint(_ ask: Ask, _ picked: Choice?) -> String {
+        if picked?.key == other { return picked?.text ?? "答え" }
+        if ask.from == nil { return "リードへのひとこと(任意)" }
+        return picked == nil ? "選ばずに書くと、文だけで答える" : "ひとこと(任意)"
+    }
+
+    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする(あるのは、エージェントが聞いたものだけ)
+    mutating func write(_ s: String, for ask: Ask) {
+        note = s
+        if choice == nil, !s.isEmpty, ask.choices.contains(where: { $0.key == Self.other }) { choice = Self.other }
+    }
 }
 
 /// ステータスバーの、重い処理(ビルド・試験・検査)の列の数。何も無ければ出さない
@@ -150,7 +163,7 @@ struct AskCard: View {
                 AskField(what, text: draft.text, locked: d.sending)
             }
             HStack(alignment: .bottom) {
-                AskField(hint(picked), text: Binding(get: { d.note }, set: { write($0, to: draft) }), locked: d.sending)
+                AskField(AskDraft.hint(ask, picked), text: Binding(get: { d.note }, set: { draft.wrappedValue.write($0, for: ask) }), locked: d.sending)
                 Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }.buttonStyle(.borderedProminent)
                     .disabled(d.sending || (picked.map { $0.text != nil && d.said($0).isEmpty } ?? true))
             }
@@ -174,19 +187,6 @@ struct AskCard: View {
         }
     }
 
-    private func hint(_ picked: Choice?) -> String {
-        if picked?.key == AskDraft.other { return picked?.text ?? "答え" }
-        if ask.from == nil { return "リードへのひとこと(任意)" }
-        return picked == nil ? "選ばずに書くと、文だけで答える" : "ひとこと(任意)"
-    }
-
-    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする(あるのは、エージェントが聞いたものだけ)
-    private func write(_ s: String, to draft: Binding<AskDraft>) {
-        draft.wrappedValue.note = s
-        if draft.wrappedValue.choice == nil, !s.isEmpty, ask.choices.contains(where: { $0.key == AskDraft.other }) {
-            draft.wrappedValue.choice = AskDraft.other
-        }
-    }
 }
 
 /// 答えに添える文の欄。長ければ折り返して伸びる。

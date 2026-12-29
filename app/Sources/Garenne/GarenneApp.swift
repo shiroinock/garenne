@@ -122,13 +122,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 取り消せる間に終わるなら、その答えを送り終えてから終わる
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let id = AnswerState.shared.pending?.ask.id else { return .terminateNow }
+        let model = SessionsModel.shared
         AnswerState.shared.flush()
         Task { @MainActor in
             for _ in 0..<30 {
-                guard SessionsModel.shared.drafts[id]?.sending == true else { break }
+                guard let d = model.drafts[id], d.sending, !d.sent else { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            sender.reply(toApplicationShouldTerminate: true)
+            // 通っていなければ、終わるのをやめて、その質問を見せる(もう一度終えれば、終わる)
+            let d = model.drafts[id], lost = d.map { !$0.sent } ?? false
+            if lost {
+                model.error = d?.error ?? "答えが届いたか、まだ分からない"
+                AnswerState.shared.open(id)
+            }
+            sender.reply(toApplicationShouldTerminate: !lost)
         }
         return .terminateLater
     }

@@ -30,13 +30,13 @@ extension SelfTest {
             }
             return window()?.contentView.flatMap(find)
         }
-        /// ⌘⇧A。作った文字のイベントだと「すべてを選択」(⌘A)と取り違えられるので、OS の作るキーのイベントにする
-        func toggle() {
-            guard let c = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) else { return }
-            c.flags = [.maskCommand, .maskShift]
-            let e = NSEvent(cgEvent: c), done = e.map { NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false }
-            log("SELFTEST toggle chars=\(e?.characters ?? "-")/\(e?.charactersIgnoringModifiers ?? "-") menu=\(done ?? false) open=\(st.isOpen)")
+        /// メニューのキー。作った文字のイベントだと「すべてを選択」(⌘A)と取り違えられるので、OS の作るキーのイベントにする
+        func press(_ code: CGKeyCode, _ flags: CGEventFlags) {
+            guard let c = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) else { return }
+            c.flags = flags
+            if NSEvent(cgEvent: c).map({ NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false }) != true { log("SELFTEST BAD menu") }
         }
+        func toggle() { press(0, [.maskCommand, .maskShift]) }
 
         log("SELFTEST start")
         await rest(1.5)
@@ -50,7 +50,11 @@ extension SelfTest {
         let lead = asks[0].from ?? "-"
         ws.open(.session(lead))
         await rest(1.5)
-        let home = ws.focusedPane.flatMap { TerminalStore.shared.existing($0.id) }, box = home?.superview
+        let home = ws.focusedPane.flatMap { TerminalStore.shared.existing($0.id) }
+        // 手前は、ほかのペインにしておく(閉じたら、そこに戻るのを見る)
+        ws.split(.horizontal)
+        await rest(1.5)
+        let box = home?.superview, came = ws.focused
         check("home", home?.superview != nil && responder() == "TerminalNSView")
 
         toggle()
@@ -94,29 +98,43 @@ extension SelfTest {
         await rest(0.5)
         check("later", st.later.map(\.id) == [second] && st.picked != second && st.picked != nil)
         shot("3-later")
+        // tab で書く欄に移り、選んだ文を、右のターミナルに引用する。このセッションはペインに無いので、このモードだけのターミナルに入る
+        if let a = st.shown {
+            key("\t", 48)
+            await rest(0.4)
+            let field = window()?.firstResponder as? NSText
+            field?.insertText("引用する文")
+            await rest(0.3)
+            check("write", field != nil && model.drafts[a.id]?.note == "引用する文" && model.drafts[a.id]?.choice == AskDraft.other)
+            field?.selectAll(nil)
+            press(8, [.maskCommand, .maskShift])
+            await rest(1)
+            check("quote error=\(model.error ?? "-")", model.error == nil && st.typing && !ws.openSessions.contains(st.partner?.id ?? "-"))
+            shot("4-quote")
+        }
         // 見ている質問が、ほかで答えられても、画面とターミナルは残る
         if let a = st.shown, a.id.hasPrefix("q-") {
             _ = try? await GarenneCLI.run(["answer", a.id, a.choices[0].key, "--human", "話で決めた"])
             await rest(1.5)
             check("gone", st.shown?.id == a.id && !st.stillAsked && front() != nil)
-            shot("4-gone")
+            shot("5-gone")
         } else { check("no-gone", false) }
         // 閉じたら、借りたターミナルは元のペインに戻り、キーも戻る
         toggle()
         await rest(0.8)
-        check("close", !st.isOpen && home?.window != nil && (home?.superview as? TerminalContainer)?.front == false && responder() == "TerminalNSView")
+        check("close", !st.isOpen && home?.window != nil && (home?.superview as? TerminalContainer)?.front == false && ws.focused == came && responder() == "TerminalNSView")
         // 狭い窓
         size(900, 640)
         await rest(0.5)
         toggle()
         await rest(0.8)
         check("narrow", st.isOpen && front() == nil)
-        shot("5-narrow")
+        shot("6-narrow")
         if st.picked == nil, let id = st.later.first?.id { st.pick(id) }
         key("]", 30, .command)
         await rest(1)
         check("narrow-talk", st.talking && st.typing && front() != nil)
-        shot("6-narrow-talk")
+        shot("7-narrow-talk")
         key("w", 13, .command)
         await rest(0.6)
         check("cmd-w", !st.isOpen && ws.openSessions.contains(lead))

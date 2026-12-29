@@ -18,10 +18,14 @@ enum AnswerText {
     static let empty = "待っているものは無い", finished = "全部済んだ"
     static func left(_ n: Int) -> String { "あとに回したものが \(n) 件ある" }
     static let gone = "もう答えを待っていない。話の中でリードが受け取ったか、ほかで答えたか、取り下げられた"
+    static let offline = "本体につながっていない。つながり直すのを待っている"
+    static let unsent = "本体につながっていないので、答えを送れなかった。書いたものは残してある"
+    static func late(_ label: String) -> String { "「\(label)」は送らなかった。その質問は、もう答えを待っていない" }
+    static let through = "もう待っていない"
     static let inPane = "右のターミナルで、承認か答えを待っている"
     static let nobody = "話せる相手がいない。リードも窓口も動いていない"
     static let away = "このリードは、いま開いていないシェルの中で動いている。「切り替える…」(⌘P)から戻すと、ここにも出る"
-    static let keys = "↑↓ 選ぶ  1〜9 選択肢  ⌘↩ 答えて次へ  ⌘] ターミナルに打つ  ⌘[ 質問に戻る"
+    static let keys = "↑↓ 選ぶ  1〜9 選択肢  tab 書く  ⌘↩ 答えて次へ  ⌘] ターミナルに打つ  ⌘[ 質問に戻る  ⌘⇧C 選んだ文を引用"
 }
 
 /// 答えるモードの様子。メニューの命令からも触るので、共有の1つを使う
@@ -35,6 +39,8 @@ final class AnswerState: ObservableObject {
     struct Pending: Equatable {
         let ask: Ask
         let label: String
+        /// 答えたときに選んでいたもの(待つあいだに、書きかけが片付けられることがある)
+        let draft: AskDraft
     }
 
     @Published private(set) var isOpen = false
@@ -52,6 +58,8 @@ final class AnswerState: ObservableObject {
     @Published private(set) var moves = 0
     /// 受け手を移し終えた回数
     var moved = 0
+    /// 書く欄に受け手を移すよう頼んだ回数
+    @Published private(set) var writes = 0
     /// 質問のほうに受け手を戻してほしい
     @Published private(set) var returns = 0
     /// ペインに出ていないセッションの、このモードだけのターミナル
@@ -65,7 +73,7 @@ final class AnswerState: ObservableObject {
     var mine: [Ask] { model.asks.filter { $0.onlyHuman && $0.id != pending?.ask.id && !isSent($0) } }
     var fresh: [Ask] { mine.filter { !skipped.contains($0.id) } }
     var later: [Ask] { mine.filter { skipped.contains($0.id) } }
-    var others: [Ask] { model.asks.filter { !$0.onlyHuman } }
+    var others: [Ask] { model.asks.filter { !$0.onlyHuman && $0.id != pending?.ask.id && !isSent($0) } }
     /// ↑↓ で動く順
     private var order: [String] { fresh.map(\.id) + model.waiting.map(\.id) + others.map(\.id) + later.map(\.id) }
 
@@ -101,9 +109,12 @@ final class AnswerState: ObservableObject {
         ViewerLog.write("close", to: "answer.jsonl", began: opened, ["left": mine.count])
         // ペインに出ていたターミナルは元のペインに戻り、このモードだけのものは外す(セッションは動き続ける)。消えていく動きの
         // あいだに中身が抜けないよう、終わってから外す
-        let drop = own
-        own = [:]
-        DispatchQueue.main.asyncAfter(deadline: .now() + KanbanState.duration + 0.1) { drop.values.forEach { TerminalStore.shared.drop($0.id) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + KanbanState.duration + 0.1) { [self] in
+            // すぐに開き直していれば、そのまま使う
+            guard !isOpen else { return }
+            own.values.forEach { TerminalStore.shared.drop($0.id) }
+            own = [:]
+        }
         Workspace.shared.refocus()
     }
 
@@ -148,9 +159,11 @@ final class AnswerState: ObservableObject {
 
     /// 一覧が届いたとき:見ているものの中身を新しくする。何も選んでいなければ、来たものを選ぶ
     func sync() {
+        // つながっていないあいだは、質問が無くなったのではなく、読めないだけ
+        guard model.linked else { return }
         skipped.formIntersection(model.asks.map(\.id))
         if let now = model.asks.first(where: { $0.id == picked }) { if now != shown { shown = now } }
-        else if picked == nil, let first = fresh.first?.id { pick(first) }
+        else if picked == nil, let first = fresh.first?.id ?? model.waiting.first?.id { pick(first) }
     }
 
     /// `n` 番目の選択肢を選ぶ(送るのは ⌘↩)
@@ -159,7 +172,12 @@ final class AnswerState: ObservableObject {
         var d = model.drafts[a.id] ?? AskDraft()
         d.choice = a.choices[n - 1].key
         model.drafts[a.id] = d
+        // 文の要るものは、そのまま書けるように
+        if a.choices[n - 1].text != nil { writes += 1 }
     }
+
+    /// 書く欄に移る
+    func write() { if shown != nil, stillAsked { writes += 1 } }
 
     // MARK: 答える
 
@@ -175,7 +193,7 @@ final class AnswerState: ObservableObject {
         model.drafts[a.id]?.error = nil
         let label = c.key == AskDraft.other ? d.said(c) : c.label
         next()
-        pending = Pending(ask: a, label: label)
+        pending = Pending(ask: a, label: label, draft: d)
         // 次が無ければ、答えたばかりのものを選んだままにしない
         if picked == a.id { pick(nil) }
         let work = DispatchWorkItem { MainActor.assumeIsolated { AnswerState.shared.flush() } }
@@ -189,16 +207,31 @@ final class AnswerState: ObservableObject {
         pending = nil
         ViewerLog.write("undo", to: "answer.jsonl", [:])
         pick(p.ask.id)
+        // もう聞いていなければ、そうと出す
+        if shown == nil { shown = p.ask } else { model.drafts[p.ask.id] = p.draft }
     }
 
     /// 待っている答えを、いま送る
     func flush() {
         guard let p = pending else { return }
         timer?.cancel()
+        defer { pending = nil }
+        guard model.linked else {
+            // つながり直せば、書きかけのまま一覧に戻る
+            model.drafts[p.ask.id] = p.draft
+            model.error = AnswerText.unsent
+            ViewerLog.write("unsent", to: "answer.jsonl", ["why": "offline"])
+            return
+        }
+        guard model.asks.contains(where: { $0.id == p.ask.id }) else {
+            model.error = AnswerText.late(p.label)
+            ViewerLog.write("unsent", to: "answer.jsonl", ["why": "gone"])
+            return
+        }
         ViewerLog.write("answer", to: "answer.jsonl", [:])
+        model.drafts[p.ask.id] = p.draft
         // 送っている印が付いてから外す(一覧に、一瞬戻って見えないように)
         model.answer(p.ask)
-        pending = nil
     }
 
     // MARK: ターミナル
@@ -214,16 +247,41 @@ final class AnswerState: ObservableObject {
 
     /// 相手のターミナル。もうペインに出ていれば、それを借りる(同じセッションに2つつなぐと、大きさを取り合うので)
     func pane(of s: SessionView) -> Pane? {
-        if let p = Workspace.shared.pane(showing: s) { return p }
+        if let p = Workspace.shared.pane(showing: s) {
+            // あとからペインに開かれたら、このモードだけのつなぎは外す(同じセッションに2つつながないように)
+            if let mine = own.removeValue(forKey: s.id) { TerminalStore.shared.drop(mine.id) }
+            return p
+        }
         if s.isPane { return nil }
         if let p = own[s.id] { return p }
+        // 閉じていくあいだに描き直されても、新しくはつながない
+        guard isOpen else { return nil }
         let p = Pane(content: .session(s.id))
         own[s.id] = p
         return p
     }
 
+    /// このモードだけのターミナルのペイン
+    func ownPane(_ id: UUID) -> Pane? { own.values.first { $0.id == id } }
+
+    /// いまキーを受けているターミナルのセッション
+    var typingTo: SessionView? { isOpen && typing ? partner : nil }
+
+    /// 出している相手のターミナル(狭い窓で畳んでいれば、出してつながるのを少し待つ)
+    func openTerminal() async -> TerminalNSView? {
+        if !talking { talking = true }
+        for _ in 0..<30 {
+            if let s = partner, let p = pane(of: s), let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.surface != nil,
+               (v.superview as? TerminalContainer)?.front == true { return v }
+            try? await Task.sleep(for: .milliseconds(100))
+            if !isOpen { return nil }
+        }
+        return nil
+    }
+
     func toTerminal() {
         guard isOpen, partner != nil else { return }
+        SwitcherState.shared.close()
         if !talking { talking = true }
         moves += 1
         ViewerLog.write("talk", to: "answer.jsonl", [:])
@@ -231,6 +289,7 @@ final class AnswerState: ObservableObject {
 
     /// 質問に戻る。`keepTalking` なら、狭い窓で出しているターミナルは、出したままにする
     func toQuestion(keepTalking: Bool = false) {
+        SwitcherState.shared.close()
         if !keepTalking { talking = false }
         moved = moves
         typing = false
@@ -290,6 +349,9 @@ struct AnswerView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .background(AnswerKeys(returns: state.returns).frame(width: 0, height: 0))
         .onChange(of: model.asks) { state.sync() }
+        .onChange(of: model.waiting.map(\.id)) { state.sync() }
+        // 答えが断られて、質問が一覧に戻ったとき
+        .onChange(of: state.fresh.map(\.id)) { state.sync() }
         // すき間を押しても、後ろのペインに届かないように
         .contentShape(Rectangle())
         .onTapGesture {}
@@ -342,6 +404,8 @@ private struct AnswerList: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .onChange(of: state.picked) { _, id in if let id { proxy.scrollTo(id) } }
+            // 通知から開いたときは、下のほうのものが選ばれていることがある
+            .onAppear { DispatchQueue.main.async { if let id = state.picked { proxy.scrollTo(id) } } }
         }
     }
 
@@ -379,6 +443,8 @@ private struct AnswerList: View {
 private struct AnswerQuestion: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = AnswerState.shared
+    private enum Field { case text, note }
+    @FocusState private var field: Field?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -390,6 +456,17 @@ private struct AnswerQuestion: View {
                     .scrollBounceBehavior(.basedOnSize)
                     // 別の質問に移ったら、上から見せる
                     .id(a.id)
+                } else if let id = state.picked, !model.waiting.contains(where: { $0.id == id }) {
+                    // 承認などが済んだ。ターミナルはそのままにして、人が次へ進む
+                    ContentUnavailableView {
+                        Label(AnswerText.through, systemImage: "checkmark.circle")
+                    } description: {
+                        Text(model.fullName(of: id))
+                    } actions: {
+                        next
+                    }
+                } else if !model.linked {
+                    ContentUnavailableView(AnswerText.offline, systemImage: "bolt.horizontal.circle")
                 } else if let s = model.waiting.first(where: { $0.id == state.picked }) {
                     ContentUnavailableView(model.fullName(of: s.id), systemImage: "terminal", description: Text(AnswerText.inPane))
                 } else {
@@ -403,6 +480,16 @@ private struct AnswerQuestion: View {
             .frame(maxHeight: .infinity)
             undo.frame(height: 56).padding(.horizontal, 16)
         }
+        .onChange(of: state.writes) {
+            let a = state.shown, c = a?.choices.first { $0.key == a.flatMap { model.drafts[$0.id]?.choice } }
+            // 選んだものの欄が出てから移す
+            DispatchQueue.main.async { field = c?.text != nil && c?.key != AskDraft.other ? .text : .note }
+        }
+    }
+
+    private var next: some View {
+        Button(AnswerText.next) { state.next() }.buttonStyle(.borderedProminent)
+            .keyboardShortcut(state.typing ? nil : KeyboardShortcut(.return))
     }
 
     @ViewBuilder private var undo: some View {
@@ -410,7 +497,9 @@ private struct AnswerQuestion: View {
             HStack {
                 Text(AnswerText.sent(p.label)).lineLimit(1)
                 Spacer(minLength: 8)
-                Button(AnswerText.undo) { state.undo() }.keyboardShortcut(state.typing ? nil : KeyboardShortcut("z"))
+                Button(AnswerText.undo) { state.undo() }
+                    // 書いている途中の ⌘Z は、書いた文を戻すほうに使う
+                    .keyboardShortcut(state.typing || field != nil ? nil : KeyboardShortcut("z"))
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -435,9 +524,9 @@ private struct AnswerQuestion: View {
                 }
                 .pickerStyle(.radioGroup).labelsHidden().disabled(d.sending)
                 if let picked, let what = picked.text, picked.key != AskDraft.other {
-                    AskField(what, text: draft.text, locked: d.sending)
+                    AskField(what, text: draft.text, locked: d.sending).focused($field, equals: .text)
                 }
-                AskField(picked?.key == AskDraft.other ? picked?.text ?? "答え" : "ひとこと(任意)", text: draft.note, locked: d.sending)
+                AskField(AskDraft.hint(a, picked), text: Binding(get: { d.note }, set: { draft.wrappedValue.write($0, for: a) }), locked: d.sending).focused($field, equals: .note)
                 if let e = d.error { Text(e).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
                 HStack {
                     Button(AnswerText.skip) { state.skip() }.help(AnswerText.skipHelp)
@@ -447,10 +536,11 @@ private struct AnswerQuestion: View {
                         .keyboardShortcut(state.typing ? nil : KeyboardShortcut(.return))
                         .disabled(!AnswerState.ready(a, d))
                 }
+            } else if !model.linked {
+                Label(AnswerText.offline, systemImage: "bolt.horizontal.circle").foregroundStyle(.secondary)
             } else {
                 Label(AnswerText.gone, systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                Button(AnswerText.next) { state.next() }.buttonStyle(.borderedProminent)
-                    .keyboardShortcut(state.typing ? nil : KeyboardShortcut(.return))
+                next
             }
         }
     }
@@ -549,6 +639,7 @@ private struct AnswerKeys: NSViewRepresentable {
             case 53: state.close()
             case 125: state.move(1)
             case 126: state.move(-1)
+            case 48: state.write()
             default:
                 // 修飾キーの付いたものは、選択肢と取り違えない
                 if event.modifierFlags.isDisjoint(with: [.command, .control, .option]), let n = event.charactersIgnoringModifiers.flatMap({ Int($0) }) { state.choose(n) }

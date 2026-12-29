@@ -21,37 +21,75 @@ final class Quote {
     }
 
     func run() {
+        // 答えるモードでは、右のターミナルに入れる
+        if AnswerState.shared.isOpen { return answer() }
         // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない
         guard !SwitcherState.takesKeys else { return }
+        guard let (text, count) = picked() else { return }
         let model = SessionsModel.shared, ws = Workspace.shared
+        guard let (pane, session) = target() else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", count) }
+        guard put(text, session, TerminalStore.shared.existing(pane) as? TerminalNSView, count) else { return }
+        // 重ねて出しているサイドバーは、入れた先を隠すので閉じる
+        SidebarState.shared.yield()
+        ws.focus(space: ws.current, pane: pane)
+    }
+
+    /// 答えるモードの中:質問の文などを、出しているターミナルに入れて、そこに移る
+    private func answer() {
+        let state = AnswerState.shared
+        guard let (text, count) = picked() else { return }
+        guard let to = state.partner else { return refuse(AnswerText.nobody, "no-agent", count) }
+        Task {
+            let v = await state.openTerminal()
+            // 待つあいだに閉じたか、ほかの質問に移った
+            guard state.isOpen, state.partner?.id == to.id else { return }
+            if put(text, to, v, count) { state.toTerminal() }
+        }
+    }
+
+    /// 選んだ文を引用の形にしたものと、記録に残す数。入れられなければ、断って nil
+    private func picked() -> (String, [String: Any])? {
         guard let from = source() else {
-            return refuse("選んだ文が無い(ターミナルの中のプログラムがマウスを受けているときは、⇧ を押しながら引くと選べる)", "empty", nil)
+            refuse("選んだ文が無い(ターミナルの中のプログラムがマウスを受けているときは、⇧ を押しながら引くと選べる)", "empty", nil)
+            return nil
         }
         var count = ["from": from.kind, "chars": from.text.count] as [String: Any]
-        guard from.text.count <= Self.limit else { return refuse("選んだ文が長すぎる(\(from.text.count) 文字。\(Self.limit) 文字まで)", "long", count) }
+        guard from.text.count <= Self.limit else {
+            refuse("選んだ文が長すぎる(\(from.text.count) 文字。\(Self.limit) 文字まで)", "long", count)
+            return nil
+        }
         let text = Self.format(from.text)
-        guard !text.isEmpty else { return refuse("選んだ文が無い", "empty", count) }
+        guard !text.isEmpty else {
+            refuse("選んだ文が無い", "empty", count)
+            return nil
+        }
         count["lines"] = text.split(separator: "\n").count
-        guard let (pane, session) = target() else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", count) }
+        return (text, count)
+    }
+
+    /// そのセッションの入力欄に入れる。入れられなければ、断って false
+    private func put(_ text: String, _ session: SessionView, _ view: TerminalNSView?, _ count: [String: Any]) -> Bool {
+        let model = SessionsModel.shared, name = model.fullName(of: session.id)
         // 選択肢の画面に入れると、文が消えるか、答えとして受け取られかねない
         guard session.activity?.state != "blocked" else {
-            return refuse("\(model.fullName(of: session.id)) は人の答えを待っているので、引用を入れられない", "blocked", count)
+            refuse("\(name) は人の答えを待っているので、引用を入れられない", "blocked", count)
+            return false
         }
-        guard let v = TerminalStore.shared.existing(pane) as? TerminalNSView, let surface = v.surface else {
-            return refuse("\(model.fullName(of: session.id)) のペインにつながっていない", "detached", count)
+        guard let v = view, let surface = v.surface else {
+            refuse("\(name) のペインにつながっていない", "detached", count)
+            return false
         }
         // 人の貼り付けと同じ道。プログラムが bracketed paste を使っていなければ(改行で送信されうるので)、Ghostty が確かめを求めるので、断る
         v.quoting = true
         text.withCString { ghostty_surface_paste_text(surface, $0, UInt(text.utf8.count)) }
         guard v.quoting else {
-            return refuse("\(model.fullName(of: session.id)) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", count)
+            refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", count)
+            return false
         }
         v.quoting = false
         model.error = nil
-        // 重ねて出しているサイドバーは、入れた先を隠すので閉じる
-        SidebarState.shared.yield()
-        ws.focus(space: ws.current, pane: pane)
         ViewerLog.write("quoted", to: "quote.jsonl", count.merging(["to": session.agent.rawValue]) { a, _ in a })
+        return true
     }
 
     /// 断る。わけを画面に出し、記録にも残す(文は書かない)
@@ -64,7 +102,7 @@ final class Quote {
     private func source() -> (text: String, kind: String)? {
         guard let r = (NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) })?.firstResponder else { return nil }
         if let t = r as? TerminalNSView { return t.selectedText.map { ($0, "terminal") } }
-        let kind = SidebarState.shared.hasKeys ? "sidebar" : "viewer"
+        let kind = AnswerState.shared.isOpen ? "answer" : SidebarState.shared.hasKeys ? "sidebar" : "viewer"
         if let t = r as? NSText {
             // ⌘ や ⌥ を押しながら引くと、離れたところも選べる
             let ranges = (t as? NSTextView)?.selectedRanges.map(\.rangeValue) ?? [t.selectedRange]

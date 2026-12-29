@@ -151,6 +151,8 @@ final class SessionsModel: ObservableObject {
     }
 
     private let screen = ScreenClient()
+    /// 本体につながっているか
+    var linked: Bool { screen.linked }
     /// 本体から最後に届いた一覧(外したものも含む)
     private var all: [SessionView] = []
     /// 知らせを読んだときの、セッションごとの知らせの状態(変わっていなければ読み直さない)

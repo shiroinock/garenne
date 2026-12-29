@@ -160,6 +160,7 @@ final class SidebarState: ObservableObject {
         SwitcherState.shared.close()
         OverviewState.shared.close()
         KanbanState.shared.close()
+        AnswerState.shared.close()
         guard !isOpen || tab != t else { return }
         let was = isOpen
         (isOpen, tab) = (true, t)
@@ -177,9 +178,10 @@ final class SidebarState: ObservableObject {
         if had { Workspace.shared.refocus() }
     }
 
-    /// ペインを見せるとき:看板と、重ねて出しているサイドバーは、隠さないように閉じる
+    /// ペインを見せるとき:看板・答えるモードと、重ねて出しているサイドバーは、隠さないように閉じる
     func yield() {
         KanbanState.shared.close()
+        AnswerState.shared.close()
         if overlaid { close() }
     }
 
