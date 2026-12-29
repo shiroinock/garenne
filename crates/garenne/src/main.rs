@@ -337,10 +337,16 @@ pub(crate) fn text_of(given: Option<String>, what: &str, max: usize) -> Result<O
     if text.trim().is_empty() {
         bail!("{what}が空(標準入力から読んだ)");
     }
-    if text.contains('\0') {
-        bail!("{what}に、NUL が入っている");
-    }
     Ok(Some(text))
+}
+
+/// チケットとタスクの説明。リードを立てるときの引数の1つになるので、NUL も断る
+pub(crate) fn description(given: Option<String>) -> Result<Option<String>> {
+    let text = text_of(given, "説明", garenne::ticket::MAX_BODY)?;
+    if text.as_ref().is_some_and(|t| t.contains('\0')) {
+        bail!("説明に、NUL が入っている");
+    }
+    Ok(text)
 }
 
 #[derive(Subcommand)]
@@ -1637,8 +1643,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             if attach && body.as_deref() == Some("-") {
                 bail!("--body - と --attach は、一緒に使えない(立ててから `garenne attach` でつなぐ)");
             }
-            // リードには、引数の1つとして渡る
-            let body = text_of(body, "説明", garenne::ticket::MAX_BODY)?;
+            let body = description(body)?;
             let cwd = match cwd {
                 Some(c) => std::path::absolute(c)?,
                 None => std::env::current_dir()?,
@@ -1776,9 +1781,12 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             use garenne::proto::TaskAct;
             let (id, act) = match cmd {
                 HoldCmd::Add { why, task } => (task, TaskAct::Hold { why }),
-                HoldCmd::Done { n, note, task } => {
-                    (task, TaskAct::HoldDone { n, note: text_of(note, "確かめた結果", MAX_BODY)? })
-                }
+                HoldCmd::Done { n, note, task } => (
+                    task,
+                    TaskAct::HoldDone {
+                        n, note: text_of(note, "確かめた結果", garenne::task::MAX_LONG_NOTE * 4)?
+                    },
+                ),
             };
             let add = matches!(act, TaskAct::Hold { .. });
             let t = task_act(sock, task_id(id)?, act).await?;
