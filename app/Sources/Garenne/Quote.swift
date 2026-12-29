@@ -28,6 +28,8 @@ final class Quote {
         var count: [String: Any]
         /// 右クリックなどで、画像を名指しした
         var given = false
+        /// 画像より前に選んであった文を、外した
+        var older = false
     }
 
     /// いま選んである文。サイドバーを押すとキーの受け手が移るので、手前のペインのものも見る
@@ -62,7 +64,7 @@ final class Quote {
                 // 貼っているあいだに、ほかの質問に移っていれば、キーは動かさない
                 let done = await put(m, files, now, v)
                 guard state.isOpen, state.partner?.id == to.id else { return }
-                if done { state.toTerminal() } else if !state.typing, !state.writing { state.toQuestion(keepTalking: true) }
+                if done { state.toTerminal() } else if !state.typing, state.narrow || !state.writing { state.toQuestion(keepTalking: true) }
             }
             return
         }
@@ -100,9 +102,10 @@ final class Quote {
         // キーがビューワーにあれば(並んだ画像を押すと、キーはそちらに移る)、見ている画像のほうを入れる
         if from == nil, let p = viewedImage, !SwitcherState.takesKeys { images = [p] }
         // 画像より前に選んであった文は、画像を選んだときに、選び終えたものとみなす
-        if !images.isEmpty, let t = from?.text, pick.before.contains(t) { from = nil }
+        var older = false
+        if !images.isEmpty, let t = from?.text, pick.before.contains(t) { (from, older) = (nil, true) }
         guard let from else {
-            if !images.isEmpty { return Material(images: images, count: ["from": "image", "images": images.count]) }
+            if !images.isEmpty { return Material(images: images, count: ["from": "image", "images": images.count], older: older) }
             guard pick.items.isEmpty else {
                 refuse(PickText.hidden(pick.items.count), "hidden", nil)
                 return nil
@@ -188,7 +191,7 @@ final class Quote {
         }
         // 選んだあとで見えなくなった画像は、入れずに、そう伝える
         let pick = PicturePick.shared, hidden = m.given ? 0 : pick.items.count - pick.shown.count
-        model.error = hidden > 0 ? PickText.hidden(hidden) : nil
+        model.error = hidden > 0 ? PickText.hidden(hidden) : m.older ? PickText.older : nil
         if hidden > 0 { pick.clear() }
         ViewerLog.write("quoted", to: "quote.jsonl", m.count.merging(["to": session.agent.rawValue]) { a, _ in a })
         return true
