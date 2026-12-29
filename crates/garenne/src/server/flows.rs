@@ -473,10 +473,18 @@ pub(super) async fn new_head(core: &Arc<Core>, t: &crate::task::TaskRec) -> Resu
         return Ok(None);
     }
     let dir = PathBuf::from(&t.worktree);
-    let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"])).await??;
+    let from = asked.to_string();
+    let look = move || {
+        let head = crate::worktree::git(&dir, &["rev-parse", "HEAD"])?;
+        // 中身の変わらない commit は、直したことにしない
+        let tree = |c: &str| crate::worktree::git(&dir, &["rev-parse", &format!("{c}^{{tree}}")]);
+        let same = head == from || tree(&head)? == tree(&from)?;
+        Ok::<_, anyhow::Error>((head, same))
+    };
+    let (head, same) = tokio::task::spawn_blocking(look).await??;
     let raised = f.raised.is_some() && f.raised_head.as_ref() == Some(&head);
     let heard = t.heard_on(&crate::ask::flow_id(&t.id, f.asked)).is_some_and(|h| h.head.as_ref() == Some(&head));
-    Ok((head != asked && !raised && !heard).then_some(head))
+    Ok((!same && !raised && !heard).then_some(head))
 }
 
 /// 上限まで落ちた段が、直してコミットされたら、やり直すかを窓口に聞く(人の画面からは引っ込める)
@@ -495,22 +503,30 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
             let Some(id) = t.flow.as_ref().map(|f| crate::ask::flow_id(&t.id, f.asked)) else { continue };
             let desk = holder_of(&core, crate::session::Role::Desk).await.ok();
             let to = desk.filter(|_| t.open_holds().next().is_none());
-            let head = fixed_head(&core, &t).await.unwrap_or_default().filter(|_| to.is_some());
-            // 直しが足されたら、また知らせる
-            let to = to.zip(head);
-            if let Some((to, head)) = to.filter(|to| told.get(&id).cloned().flatten().as_ref() != Some(to)) {
+            // コミットしていない変更が残っていても、人からは引っ込むので、窓口には知らせる。片付いたら、やり直せると知らせ直す
+            let head = new_head(&core, &t).await.unwrap_or_default();
+            let clean = head.is_some() && fixed_head(&core, &t).await.is_ok_and(|h| h.is_some());
+            let before: Option<(String, String, bool)> = told.get(&id).cloned().flatten();
+            let known = |to: &String, head: &String| {
+                before.as_ref().is_some_and(|(t, h, c)| (t, h) == (to, head) && (*c || !clean))
+            };
+            if let Some((to, head)) = to.zip(head).filter(|(to, head)| !known(to, head)) {
+                let next = if clean {
+                    format!("差分を見て、やり直してよければ `garenne answer {id} retry`(人の言葉は要らない)。")
+                } else {
+                    "ただ、コミットしていない変更が残っているので、まだやり直せない。リードに片付けてもらう(いなければ、代わりに見る)。".into()
+                };
                 let body = format!(
-                    "タスク {}「{}」:決めた回数まで落ちて止まっていたが、直したものがコミットされた。人には出していない。差分を見て、やり直してよければ `garenne answer {id} retry`(人の言葉は要らない)。直っていない・頼まれたことが変わる、などがあれば、人に聞く。",
+                    "タスク {}「{}」:決めた回数まで落ちて止まっていたが、直したものがコミットされた。人には出していない。{next}直っていない・頼まれたことが変わる、などがあれば、人に聞く。",
                     t.id, t.title
                 );
                 // 届けられなければ、次の回にもう一度
                 if !tell(&core, &t, &to, crate::proto::Kind::Question, body).await {
                     continue;
                 }
-                now.insert(id, Some((to, head)));
+                now.insert(id, Some((to, head, clean)));
             } else {
-                let kept = told.get(&id).cloned().flatten();
-                now.insert(id, kept);
+                now.insert(id, before);
             }
         }
         if now != told {

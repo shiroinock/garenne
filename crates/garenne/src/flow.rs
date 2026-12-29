@@ -578,7 +578,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         }
     };
     let go = |f: &mut Flow, next: Next| {
-        f.raised = None;
+        (f.raised, f.raised_head) = (None, None);
         f.status = match next {
             Next::Step { step } => {
                 f.stalls = 0;
@@ -694,7 +694,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         FlowEvent::Raised { note, head } => (f.raised, f.raised_head) = (Some(note), head),
         FlowEvent::Asked { reason, limit, head } => {
             interrupt(f);
-            f.raised = None;
+            (f.raised, f.raised_head) = (None, None);
             f.asked += 1;
             f.asked_ms = Some(at_ms);
             f.stalls = if limit { 0 } else { f.stalls + 1 };

@@ -1628,7 +1628,22 @@ fn what_is_raised_after_a_fix_is_shown_to_the_human() {
     let l = Launcher::with_env(&[FAST, &[("GARENNE_FIXED_POLL_MS", "200")]].concat());
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let (ask, id, lead, slot) = stop_at_limit(&l);
-    commit(&slot, "half.txt");
+    // 中身の変わらない commit は、直したことにしない
+    git_in(&slot, &["commit", "--quiet", "--allow-empty", "-m", "空"]);
+    assert!(!l.cli_as(Some(&desk), &["answer", &ask, "retry"]).status.success());
+    // コミットしていない変更が残っていても、窓口には知らせる
+    std::fs::write(slot.join("wip.txt"), "x").unwrap();
+    git_in(&slot, &["commit", "--quiet", "--allow-empty", "-m", "まだ空"]);
+    std::fs::write(slot.join("half.txt"), "x").unwrap();
+    git_in(&slot, &["add", "half.txt"]);
+    git_in(&slot, &["commit", "--quiet", "-m", "half"]);
+    let until = Instant::now() + Duration::from_secs(30);
+    while !ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains("コミットしていない変更が残っている")
+    {
+        assert!(Instant::now() < until, "窓口に知らせない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::fs::remove_file(slot.join("wip.txt")).unwrap();
     ok(&l.cli_as(Some(&lead), &["task", "word", &ask, "ここで仕上げてよいですか?", "起動を速くしました。"]));
     ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, "残りは直せない"]));
     assert_eq!(shown(&l).len(), 1);
