@@ -58,6 +58,7 @@ struct GarenneApp: App {
                 Button(KanbanText.title) { KanbanState.shared.toggle() }.keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
                 Divider()
+                PhoneMenuItem()
                 Toggle("答えを待っているときに通知する", isOn: Binding(get: { notify }, set: { notify = $0; Notifier.shared.switched($0) }))
             }
             CommandMenu("ペイン") {
@@ -71,6 +72,11 @@ struct GarenneApp: App {
                 }
             }
         }
+        Window(PhoneText.title, id: PhoneState.window) { PhoneWindow() }
+            .windowResizability(.contentSize)
+            .defaultLaunchBehavior(.suppressed)
+            .restorationBehavior(.disabled)
+            .commandsRemoved()
     }
 }
 

@@ -87,7 +87,8 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
             // 続けて押されても、記録と口の様子が食い違わないように、記録の鍵を持ったまま伝える
             with_phone(core, move |p| {
                 p.switch(on)?;
-                c.phone.on.send_replace(on);
+                // もう同じなら、待ち受けを開き直さない
+                c.phone.on.send_if_modified(|now| std::mem::replace(now, on) != on);
                 Ok(())
             })
             .await?;

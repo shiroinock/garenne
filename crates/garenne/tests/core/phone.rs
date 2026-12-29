@@ -268,6 +268,7 @@ fn switching_off_cuts_the_connections() {
     let (l, _t) = launch();
     let mut s = Screen::subscribed(&l.core.dir);
     let site = on(&mut s);
+    assert_eq!(on(&mut s).at, site.at, "もう入っていれば、開き直さない");
     let cookie = site.pair(&mut s);
     // つないだままのもの
     let mut held = TcpStream::connect(&site.at).unwrap();

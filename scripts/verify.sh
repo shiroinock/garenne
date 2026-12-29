@@ -13,6 +13,7 @@
 #                                       確かめる段で「通った」と答えるものに書き換える)
 #   scripts/verify.sh kanban <置き場>   task に加えて、看板の5列に出すもの(候補・TODO・済み・人への質問・2枚持つ担当・
 #                                       チケット無しのタスク)を作る
+#   scripts/verify.sh phone <置き場>    tailscaled の振りを立てる(スマホの口を、この Mac のブラウザと curl から試せるようにする)
 #   scripts/verify.sh stop <置き場>     置き場で立てた画面・本体・持ち手を止め、止まったことを確かめる
 set -euo pipefail
 
@@ -73,6 +74,7 @@ EOF
       GARENNE_DATA_DIR "$g/data" GARENNE_WORKTREES "$g/wt" GARENNE_CODEX_BIN "$g/bin/codex" \
       GIT_CONFIG_NOSYSTEM 1 GIT_CONFIG_GLOBAL "$g/gitconfig" GIT_ALLOW_PROTOCOL file \
       XDG_CONFIG_HOME "$g/config" XDG_STATE_HOME "$g/state" XDG_CACHE_HOME "$g/cache" \
+      GARENNE_FAKE_TAILSCALED "$g/tailscaled.sock" GARENNE_PHONE_PORT 0 \
       GARENNE_BIN "$root/target/debug/garenne" \
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
       PATH "$g/bin:$path"
@@ -239,6 +241,17 @@ $G/window.png" > /dev/null
   echo "看板に出すものを用意した"
 }
 
+phone() {
+  enter "${1:-}"
+  [ ! -S "$G/tailscaled.sock" ] || die "もう立っている"
+  nohup python3 -I "$root/scripts/verify-tailscaled.py" "$G" > "$G/tailscaled.log" 2>&1 &
+  for ((i = 0; i < 50; i++)); do
+    [ ! -S "$G/tailscaled.sock" ] || { echo "立てた。つないできた相手は $G/peer(phone・mac・other)で変える"; return; }
+    sleep 0.1
+  done
+  die "立たない(記録: $G/tailscaled.log)"
+}
+
 # PID が $1 のプロセスを止め、いなくなるのを待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)
 end() {
   kill "$1" 2>/dev/null || return 0
@@ -266,11 +279,11 @@ stop() {
   command -v lsof > /dev/null || die "lsof が無いので、止める相手を見つけられない"
   # 画面は、本体が止まると立て直すので、先に止める
   stop_app
-  for s in core pty; do
+  for s in core pty tailscaled; do
     [ -S "$G/$s.sock" ] || continue
     for pid in $(lsof -t "$G/$s.sock" 2>/dev/null | sort -u); do end "$pid"; done
   done
-  for s in core pty; do
+  for s in core pty tailscaled; do
     [ -z "$(lsof -t "$G/$s.sock" 2>/dev/null || true)" ] || die "$G/$s.sock を持つものが残っている"
   done
   echo "止まった。置き場は残してある: $G"
@@ -282,6 +295,7 @@ case "${1:-}" in
   shot) shift; shot "$@" ;;
   task) shift; task "$@" ;;
   kanban) shift; kanban "$@" ;;
+  phone) shift; phone "$@" ;;
   stop) shift; stop "$@" ;;
-  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | stop <置き場>" ;;
+  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | phone <置き場> | stop <置き場>" ;;
 esac
