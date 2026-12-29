@@ -2181,6 +2181,16 @@
           ],
           "description": "チケットと routine の様子(版 10 から)"
         },
+        "paces": {
+          "description": "使用量の枠ごとの、期間の進み具合と終わりの見込み(版 23 から)",
+          "items": {
+            "$ref": "#/$defs/UsagePace"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "queue": {
           "anyOf": [
             {
@@ -2677,6 +2687,100 @@
         "waiting",
         "created_ms",
         "moved_ms"
+      ],
+      "type": "object"
+    },
+    "UsagePace": {
+      "description": "画面に見せる、枠ごとのペース。見込みがあるのは週の枠だけで、ほかの枠は期間の始まりだけを入れる",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/Agent"
+        },
+        "end_mean": {
+          "description": "期間の平均の速さで、終わりに使っている見込み(%。100 を越えることもある)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "end_recent": {
+          "description": "直近24時間の速さで、終わりに使っている見込み(%)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "枠の名前(`usage` の `windows` の `name` と同じ)",
+          "type": "string"
+        },
+        "out_mean_ms": {
+          "description": "それぞれの速さで、リセットの前に使い切る時刻(使い切らないなら無し)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "out_recent_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "points": {
+          "description": "この期間の、これまでの数字(古いものから。間を空けて選ぶ)",
+          "items": {
+            "$ref": "#/$defs/UsagePoint"
+          },
+          "type": "array"
+        },
+        "start_ms": {
+          "description": "期間の始まり(分からなければ無し)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "why": {
+          "description": "見込みがまだ分からないわけ(週の枠だけ)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "name"
+      ],
+      "type": "object"
+    },
+    "UsagePoint": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at_ms",
+        "used"
       ],
       "type": "object"
     },
