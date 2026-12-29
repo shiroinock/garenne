@@ -260,21 +260,15 @@ final class KanbanState: ObservableObject {
     @discardableResult func drop(_ id: String, on target: String?) -> Bool {
         let b = BoardState.shared, all = b.board?.tickets ?? []
         guard id != target, let t = all.first(where: { $0.id == id }), t.state == .todo || t.state == .candidate else { return false }
-        if let target, !all.contains(where: { $0.id == target && $0.state == .todo }) { return false }
-        ViewerLog.write(t.state == .candidate ? "pick" : "order", to: "kanban.jsonl", [:])
-        // 選ぶのを待つあいだにも動かせるので、置く先は、選んでから見る
-        if t.state == .candidate { b.pick(t) { self.place(id, on: target, picked: true) } } else { place(id, on: target, picked: false) }
-        return true
-    }
-
-    private func place(_ id: String, on target: String?, picked: Bool) {
-        var ids = (BoardState.shared.board?.tickets ?? []).filter { $0.state == .todo }.map(\.id)
-        // 選んだばかりのものは、まだどこにも無いとみなす(TODO の中で下へ動かすときは、置いた先のものが上へずれる)
-        if picked { ids.removeAll { $0 == id } }
+        var ids = all.filter { $0.state == .todo }.map(\.id)
+        // 下へ動かすときは、置いた先のものが上へずれる
         let to = target.flatMap { ids.firstIndex(of: $0) }
+        if target != nil, to == nil { return false }
         ids.removeAll { $0 == id }
         ids.insert(id, at: min(to ?? ids.count, ids.count))
-        BoardState.shared.order(ids)
+        ViewerLog.write(t.state == .candidate ? "pick" : "order", to: "kanban.jsonl", [:])
+        if t.state == .candidate { b.pick(t, into: ids) } else { b.order(ids) }
+        return true
     }
 
     /// TODO の中で、`step` だけ動かす

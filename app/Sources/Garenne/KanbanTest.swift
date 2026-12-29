@@ -148,11 +148,12 @@ extension SelfTest {
             check("picked", todo().prefix(3) == [before[0], c.id, before[1]] && BoardState.shared.errors.isEmpty)
         }
         check("not-doing", !st.drop(first(.doing)?.id ?? "", on: before[0]))
-        // 続けて選んでも、どちらも置いたところに入る
+        // 続けて選んでも、置いた順に入る
         let both = items().filter { $0.lane == .candidate }.prefix(2).map(\.id)
         for id in both { st.drop(id, on: before[0]) }
+        check("picked-at-once", todo().prefix(3) == both + [before[0]])
         await rest(2)
-        check("picked-twice", Set(todo().prefix(2)) == Set(both) && BoardState.shared.errors.isEmpty)
+        check("picked-twice", todo().prefix(3) == both + [before[0]] && BoardState.shared.errors.isEmpty)
         // サイドバーで書きかけていても、頼むまで書く窓は出ない
         BoardState.shared.adding = true
         await rest(0.5)

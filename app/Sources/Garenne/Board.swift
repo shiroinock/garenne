@@ -105,8 +105,8 @@ final class BoardState: ObservableObject {
     }
 
     private func load() {
-        // 並べ替えを送っているあいだは読まない(済んだら読む)
-        guard let ask, !loading, !busy.contains(Self.ordering), board == nil || loaded != mark || loadError != nil else { return }
+        // 置いたものを送っているあいだは読まない(済んだら読む)
+        guard let ask, !loading, !settling, board == nil || loaded != mark || loadError != nil else { return }
         loading = true
         let at = mark, was = edits
         Task {
@@ -131,9 +131,14 @@ final class BoardState: ObservableObject {
     }
 
     /// 本体に頼む。`key` は、途中の印と断られた理由を出すところ
-    private func send(_ op: ScreenRequestOp, _ key: String, then: @escaping @MainActor () -> Void = {}) {
-        guard !busy.contains(key) else { return }
-        guard let ask else { return errors[key] = "本体につながっていない" }
+    /// 頼めたか(前の頼みの途中と、つながっていないときは、頼まない)
+    @discardableResult
+    private func send(_ op: ScreenRequestOp, _ key: String, then: @escaping @MainActor () -> Void = {}) -> Bool {
+        guard !busy.contains(key) else { return false }
+        guard let ask else {
+            errors[key] = "本体につながっていない"
+            return false
+        }
         busy.insert(key)
         errors[key] = nil
         Task {
@@ -145,13 +150,15 @@ final class BoardState: ObservableObject {
                 errors[key] = error.localizedDescription
             }
             busy.remove(key)
+            picking.remove(key)
             loaded = nil
-            if key == Self.ordering, let next = nextOrder {
+            if !settling, let next = nextOrder {
                 nextOrder = nil
                 return order(next)
             }
             if live { load() } else { loadLater() }
         }
+        return true
     }
 
     var repo: String? { draft.repo ?? board?.repos.first }
@@ -177,21 +184,22 @@ final class BoardState: ObservableObject {
 
     func pick(_ t: TicketView) { send(.ticketPick(ScreenRequestTicketPick(seen: t.state, ticket: t.id)), t.id) }
 
-    /// 候補を選んで、できたら続ける。手元の一覧でも、先に未着手にしておく
-    func pick(_ t: TicketView, then: @escaping @MainActor () -> Void) {
-        send(.ticketPick(ScreenRequestTicketPick(seen: t.state, ticket: t.id)), t.id) { [self] in
-            if let i = board?.tickets.firstIndex(where: { $0.id == t.id }) {
-                board?.tickets[i].state = .todo
-                edits += 1
-            }
-            then()
-        }
-    }
-
     /// 並べ替えの断られた理由を出すところ
     static let ordering = "order"
-    /// 前の並べ替えを送っているあいだに、さらに動かしたもの(いちばん新しい順だけを、続けて送る)
+    /// TODO に置いて、選ぶのを頼んでいる候補
+    private var picking: Set<String> = []
+    /// 頼んだものが済んだら送る並び(待つあいだに動かしても、いちばん新しい順だけを送る)
     private var nextOrder: [String]?
+    /// 置いたものを、まだ送り終えていないか
+    private var settling: Bool { busy.contains(Self.ordering) || !picking.isEmpty }
+
+    /// 候補を選んで、未着手をこの順に並べる。並びは、選ぶのが全部済んでから送る(返事の届く順で、並びが変わらないように)
+    func pick(_ t: TicketView, into ids: [String]) {
+        guard send(.ticketPick(ScreenRequestTicketPick(seen: t.state, ticket: t.id)), t.id) else { return }
+        picking.insert(t.id)
+        if let i = board?.tickets.firstIndex(where: { $0.id == t.id }) { board?.tickets[i].state = .todo }
+        order(ids)
+    }
 
     /// 未着手を、この順に並べ替える。本体の答えを待たずに、先に並べておく
     func order(_ ids: [String]) {
@@ -201,7 +209,7 @@ final class BoardState: ObservableObject {
             board = b
             edits += 1
         }
-        if busy.contains(Self.ordering) { return nextOrder = ids }
+        if settling { return nextOrder = ids }
         send(.ticketOrder(ScreenRequestTicketOrder(tickets: ids)), Self.ordering)
     }
 
