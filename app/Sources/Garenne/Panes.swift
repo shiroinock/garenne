@@ -1115,8 +1115,8 @@ enum SelfTest {
             zoom()
             return
         }
-        if let mode, mode.hasPrefix("first-") {
-            Task { await firstOpen(mode == "first-waiting" ? [.waiting, .board] : [.board, .waiting]) }
+        if let mode, mode == "first-board" {
+            Task { await firstOpen() }
             return
         }
         if mode == "slide" {
@@ -1996,7 +1996,7 @@ extension SelfTest {
             }
         }
         func report(_ what: String) {
-            log("SELFTEST \(what) open=\(SidebarState.shared.isOpen) asks=\(model.asks.map { "\($0.id):\($0.onlyHuman)" }) "
+            log("SELFTEST \(what) open=\(AnswerState.shared.isOpen) asks=\(model.asks.map { "\($0.id):\($0.onlyHuman)" }) "
                 + "drafts=\(model.drafts.values.map { "\($0.sending) \($0.error ?? "-")" }) error=\(model.error ?? "-")")
         }
         step(4) {
@@ -2004,7 +2004,7 @@ extension SelfTest {
             report("listed")
             // レビュー依頼のような長いものも、一度に写るように
             NSApp.windows.first(where: \.isVisible)?.setFrame(NSRect(x: 80, y: 60, width: 900, height: 960), display: true)
-            SidebarState.shared.open(.waiting)
+            AnswerState.shared.toggle()
         }
         step(5.5) {
             shot("1-open")

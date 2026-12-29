@@ -244,7 +244,7 @@ extension SelfTest {
         check("narrow", SidebarState.shared.windowWidth <= 441)
         shot("3-narrow")
         // 重ねて出しているサイドバーは、押すと閉じて、窓口のペインが見える
-        SidebarState.shared.open(.waiting)
+        SidebarState.shared.open(.board)
         await rest(0.5)
         let covered = SidebarState.shared.overlaid && SidebarState.shared.isOpen
         w.press()
@@ -258,8 +258,8 @@ extension SelfTest {
         w.press()
         await rest(1)
         check("pressed", model.desk.map { Workspace.shared.openSessions.contains($0.id) } ?? false)
-        // 答えると、答えた所に跡が残る
-        SidebarState.shared.open(.waiting)
+        // 答えると、答えるモードの一覧の下に跡が残る
+        AnswerState.shared.toggle()
         await rest(0.6)
         if let a = model.asks.first(where: \.onlyHuman), let c = a.choices.first {
             model.drafts[a.id] = AskDraft(choice: c.key, note: "ひとこと")
@@ -267,6 +267,8 @@ extension SelfTest {
             await rest(2)
             check("answered", model.answered.first?.question == a.question && model.answered.first?.choice == c.label && !model.asks.contains { $0.id == a.id })
             shot("5-answered")
+            AnswerState.shared.close()
+            await rest(0.5)
         } else { check("no-ask", false) }
         // 窓口が知らせを読むと、消える
         if let id = model.desk?.id {

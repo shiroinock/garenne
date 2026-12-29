@@ -8,7 +8,7 @@ import SwiftUI
 enum AnswerText {
     static let title = "答える"
     static func rest(_ n: Int) -> String { n > 0 ? "答える(残り \(n) 件)" : "答える" }
-    static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで"
+    static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで", answered = "答えたもの"
     static let close = "閉じる(⌘⇧A)", talk = "リードと話す", talkHelp = "質問を書いたリードのターミナルに移る(⌘])"
     static let back = "一覧に戻る", backHelp = "質問に戻る(⌘[)"
     static let skip = "あとで", skipHelp = "飛ばして、次へ進む。一覧の「あとで」に残る"
@@ -597,6 +597,10 @@ private struct AnswerList: View {
                     if state.mine.isEmpty && model.waiting.isEmpty && state.others.isEmpty {
                         Text(AnswerText.empty).foregroundStyle(.secondary).padding(10)
                     }
+                    if !model.answered.isEmpty {
+                        head(AnswerText.answered)
+                        ForEach(model.answered) { done($0) }
+                    }
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -617,6 +621,23 @@ private struct AnswerList: View {
 
     private func head(_ s: String) -> some View {
         Text(s).font(.callout.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
+    }
+
+    /// 答えた跡(選べない。読むだけ)
+    private func done(_ a: AnsweredAsk) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Label(a.choice ?? "文で答えた", systemImage: "checkmark.circle").fontWeight(.medium)
+                Spacer(minLength: 0)
+                Text(ShortTime.text(a.atMs)).font(.callout).fixedSize()
+            }
+            Text(a.question).font(.callout).lineLimit(2)
+            if let s = a.said { Text(s).font(.callout).lineLimit(3).textSelection(.enabled) }
+        }
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .accessibilityElement(children: .combine)
     }
 
     private func row(_ id: String, _ title: String, _ from: String?, error: Bool = false) -> some View {
