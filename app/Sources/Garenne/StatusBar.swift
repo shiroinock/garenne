@@ -98,7 +98,7 @@ private struct UsageMeter: View {
     /// ほかの枠でも、週の枠から決める
     private func overuse(_ shown: UsageWindow?) -> String? {
         guard let week = usage.windows.first(where: { $0.name == UsagePace.week }), usage.pace(week, paces, now)?.over == true else { return nil }
-        return shown?.name == week.name ? "使いすぎ気味" : "週は使いすぎ気味"
+        return (shown?.name == week.name ? "" : "週は") + (week.used >= 100 ? "使い切った" : "使いすぎ気味")
     }
 
     @ViewBuilder private func row(_ w: UsageWindow?, _ old: String?, _ over: String?, meter: Bool, resets: Bool, fixed: Bool = true) -> some View {
@@ -166,7 +166,11 @@ private struct UsageDetail: View {
                         Text(w.isOver(now) ? "\(at) にリセットされたはず。次に取れるまで分からない" : "\(at) にリセット")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    if let p = usage.pace(w, paces, now), w.name == UsagePace.week { PaceDetail(window: w, pace: p, now: now) }
+                    if let p = usage.pace(w, paces, now), w.name == UsagePace.week {
+                        PaceDetail(window: w, pace: p, now: now)
+                    } else if w.name == UsagePace.week, !w.isOver(now), usage.old(now) != nil {
+                        PaceUnknown(why: "使用量の数字が古いため")
+                    }
                 }
             }
             if let why = usage.why {
@@ -215,6 +219,15 @@ extension AgentUsage {
     }
 }
 
+private struct PaceUnknown: View {
+    let why: String
+
+    var body: some View {
+        Label { Text("見込みは、まだ分からない") } icon: { Image(systemName: "questionmark.circle").foregroundStyle(.secondary) }
+        Text(why).font(.callout).foregroundStyle(.secondary)
+    }
+}
+
 /// 週の枠の、終わりの見込みと、使った割合の移り変わり
 private struct PaceDetail: View {
     let window: UsageWindow
@@ -229,8 +242,7 @@ private struct PaceDetail: View {
             if window.used >= 100 {
                 verdict("使い切った", over: true)
             } else if let why = pace.why {
-                Label { Text("見込みは、まだ分からない") } icon: { Image(systemName: "questionmark.circle").foregroundStyle(.secondary) }
-                Text(why).font(.callout).foregroundStyle(.secondary)
+                PaceUnknown(why: why)
             } else if let out = pace.out {
                 verdict("このままだと、リセット前に使い切る", over: true)
                 Text("使い切るのは \(out)").font(.callout)
@@ -261,7 +273,7 @@ private struct PaceDetail: View {
         }
     }
 
-    private func percent(_ v: UInt32?) -> String { v.map { $0 > 100 ? "100% を越える" : "\($0)%" } ?? "まだ分からない" }
+    private func percent(_ v: UInt32?) -> String { v.map { $0 > 100 ? "100% を越える(\($0)%)" : "\($0)%" } ?? "まだ分からない" }
 
     private func rest(_ end: Date) -> String {
         let h = Int(end.timeIntervalSince(now)) / 3600
@@ -439,8 +451,9 @@ extension SelfTest {
             }
             let spent = usage(.claude, [("週", 130, 0.95 * 10080)], at: -1)
             let d = week(.claude, used: 130, past: 0.05, mean: nil, recent: nil, out: [0, 0], why: "期間が始まったばかりのため")
+            let stale = usage(.claude, [("週", 33, 0.4 * 10080)], at: -40)
             let more = usage(.claude, [("週", 130, 0.4 * 10080)], at: -1), e = week(.claude, used: 130, past: 0.6, mean: 217, recent: 200, out: [0, 0])
-            for (name, u, p) in [("8-calm", calm, a), ("9-over", over, b), ("10-young", young, c), ("11-spent-young", spent, d), ("12-spent", more, e)] {
+            for (name, u, p) in [("8-calm", calm, a), ("9-over", over, b), ("10-young", young, c), ("11-spent-young", spent, d), ("12-spent", more, e), ("13-old", stale, a)] {
                 let png = detail(u, p)
                 if png == nil { log("SELFTEST BAD \(name)") }
                 try? png?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
