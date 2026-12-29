@@ -38,6 +38,9 @@ pub struct Question {
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// 答えが出るまで止まるもの(1行)。書いてあれば、ほかは進めている
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<String>,
     pub choices: Vec<Choice>,
     /// 人へのレビュー依頼なら、その中身
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,6 +60,10 @@ impl Question {
     }
 
     pub fn ask(&self) -> Ask {
+        // 止まるものは、急いで答えるかを決める材料なので、背景の頭に出す
+        let stops = self.blocks.as_ref().map(|b| format!("止まるもの:{b}(ほかは、答えを待たずに進める)"));
+        let background = self.review.as_ref().map(Request::text).or(self.background.clone());
+        let background = [stops, background].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         Ask {
             id: self.id.clone(),
             task: self.task.clone(),
@@ -64,7 +71,7 @@ impl Question {
             from: Some(self.by.clone()),
             ticket: self.ticket.clone(),
             question: self.question.clone(),
-            background: self.review.as_ref().map(Request::text).or(self.background.clone()),
+            background: Some(background).filter(|b| !b.is_empty()),
             choices: self.choices.clone(),
             human: true,
             direct: false,
@@ -216,6 +223,7 @@ impl Questions {
             .with_context(|| format!("{id} は聞いていない(もう答えたか、取り下げた)。`garenne asks` で見る"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// 聞く。選べることには、順に `1`・`2`・… の鍵を付け、選べることの外の答えを足す
     pub fn add(
         &mut self,
@@ -224,6 +232,7 @@ impl Questions {
         ticket: Option<String>,
         question: &str,
         background: Option<String>,
+        blocks: Option<String>,
         choices: &[String],
     ) -> Result<Question> {
         if !(2..=MAX_CHOICES).contains(&choices.len()) {
@@ -233,11 +242,12 @@ impl Questions {
         if background.as_ref().is_some_and(|b| b.len() > crate::proto::MAX_BODY) {
             bail!("背景が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を書く", crate::proto::MAX_BODY);
         }
+        let blocks = blocks.map(|b| one_line(&b, "止まるもの")).transpose()?;
         let mut keyed = Vec::new();
         for (i, c) in choices.iter().enumerate() {
             keyed.push(Choice { key: (i + 1).to_string(), label: one_line(c, "選べること")?, text: None });
         }
-        self.push(by, task, ticket, one_line(question, "聞くこと")?, background, keyed, None)
+        self.push(by, task, ticket, one_line(question, "聞くこと")?, background, blocks, keyed, None)
     }
 
     /// 人にレビューを頼む。同じタスクの同じブランチの、前の commit への依頼が答えを待っていれば、取り下げる(古いものを
@@ -256,7 +266,7 @@ impl Questions {
         };
         let old: Vec<String> = self.list.values().filter(old).map(|q| q.id.clone()).collect();
         let question = one_line(&r.draft.question, "聞くこと")?;
-        let q = self.push(by, Some(task), ticket, question, None, crate::request::choices(), Some(r))?;
+        let q = self.push(by, Some(task), ticket, question, None, None, crate::request::choices(), Some(r))?;
         for id in old {
             self.record(Event::Withdrawn { id })?;
         }
@@ -277,6 +287,7 @@ impl Questions {
         ticket: Option<String>,
         question: String,
         background: Option<String>,
+        blocks: Option<String>,
         mut choices: Vec<Choice>,
         review: Option<Request>,
     ) -> Result<Question> {
@@ -298,6 +309,7 @@ impl Questions {
             ticket,
             question,
             background,
+            blocks,
             choices,
             review,
             at_ms: 0,
@@ -363,7 +375,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let mut q = Questions::load(&d).unwrap();
         let two = ["赤".to_string(), "青".to_string()];
-        let ask = |q: &mut Questions, n: &[String], text: &str| q.add("claude-aaaaaa", None, None, text, None, n);
+        let ask = |q: &mut Questions, n: &[String], text: &str| q.add("claude-aaaaaa", None, None, text, None, None, n);
         for (n, text) in [(&two[..1], "色は"), (&two[..], ""), (&two[..], "a\nb")] {
             assert!(ask(&mut q, n, text).is_err(), "{n:?} {text:?}");
         }

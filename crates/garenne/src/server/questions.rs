@@ -39,7 +39,7 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             let (shown, quiet) = asks(core).await?;
             Ok(Response { asks: Some(shown), quiet: Some(quiet), ..ok() })
         }
-        Op::Ask { question, background, choices, ticket } => {
+        Op::Ask { question, background, blocks, choices, ticket } => {
             let me = need_from(&from, "人に聞くの")?;
             let me2 = me.clone();
             let rec = with_sessions(core, move |s, _| Ok(s.get(&me2).cloned())).await?;
@@ -51,7 +51,8 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
                 with_tasks(core, move |t| Ok(t.of_session(&me2).map(|t| (t.id.clone(), t.title.clone())))).await?;
             let (ticket, hint) = link_ticket(core, task.as_ref().map(|t| t.0.as_str()), ticket).await?;
             let of = ticket.clone();
-            let q = with_questions(core, move |q| q.add(&me, task, of, &question, background, &choices)).await?;
+            let q =
+                with_questions(core, move |q| q.add(&me, task, of, &question, background, blocks, &choices)).await?;
             // 窓口は、画面で答えたときのほかは起こされないので、そう伝えられるよう役も返す
             Ok(Response { asks: Some(vec![q.ask()]), role: rec.role, ticket, hint, ..ok() })
         }

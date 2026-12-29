@@ -189,11 +189,14 @@ enum Cmd {
         /// 決めるのに要る背景(何が起きたか・それぞれの良し悪し・自分の見立て)。`-` なら標準入力から読む
         #[arg(long)]
         background: Option<String>,
+        /// 答えが出るまで止まるもの(1行。例:「2つめの PR の見た目」)。書いたもののほかは、答えを待たずに進める
+        #[arg(long, value_name = "止まるもの")]
+        blocks: Option<String>,
         /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
         #[arg(long, value_name = "ID")]
         ticket: Option<String>,
         /// 聞いたことを取り下げる(もう要らなくなった)
-        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "choices", "background", "ticket"])]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "choices", "background", "blocks", "ticket"])]
         withdraw: Option<String>,
     },
     /// 変更を人に見てもらう(タスクのリードから)。決まった形にそろえて、人の画面に出す。答えは知らせで届く
@@ -1471,16 +1474,19 @@ async fn run() -> Result<()> {
             client::request(&sock, Op::Withdraw { ask }).await?;
             Ok(())
         }
-        Cmd::Ask { question, choices, background, ticket, .. } => {
+        Cmd::Ask { question, choices, background, blocks, ticket, .. } => {
             let background = text_of(background, "背景", MAX_BODY)?;
             let wanted = ticket.clone();
-            let op = Op::Ask { question: question.unwrap_or_default(), background, choices, ticket };
+            let stops = blocks.is_some();
+            let op = Op::Ask { question: question.unwrap_or_default(), background, blocks, choices, ticket };
             let (res, _) = client::request(&sock, op).await?;
             print_link(&res, wanted.as_deref());
             let a = res.asks.and_then(|mut v| v.pop()).context("本体が聞いたことを返さなかった")?;
             println!("{}", a.id);
             let how = if res.role == Some(garenne::session::Role::Desk) {
                 "人が画面で答えれば、Claude Code の窓口には答えが届く(ターンを終えて待ってよい)。Codex の窓口は、人が次に話しかけたときに `garenne inbox` で読む"
+            } else if stops {
+                "答えは知らせで届く。止まるもののほかは、待たずに進める"
             } else {
                 "答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)"
             };
