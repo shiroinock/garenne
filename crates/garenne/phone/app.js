@@ -77,7 +77,7 @@ function inline(text, images) {
   const names = images.map((i) => i.text).sort((a, b) => b.length - a.length)
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const parts = [
-    '!?\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)', '`([^`\\n]+)`', '\\*\\*([^*\\n]+)\\*\\*',
+    '!?\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)', '`+([^`\\n]+)`+', '\\*\\*([^*\\n]+)\\*\\*',
     // 後ろに続く日本語や、文の終わりの点は入れない
     "(https?://[A-Za-z0-9\\-._~:/?#@!$&'*+,;=%]*[A-Za-z0-9\\-_~/#=&%])", ...(names.length ? [`(${names.map(esc).join('|')})`] : []),
   ]
@@ -117,13 +117,15 @@ function background(text, images) {
     row.push(...here)
   }
   const item = /^\s*(?:[-*・]|(\d+)[.)])\s+(.*)$/
-  const special = (l) => /^\s*```/.test(l) || /^#{1,6}\s/.test(l) || item.test(l) || /^\s*\|/.test(l) || !l.trim()
+  // ``` の後ろにまた ` があれば、1行で閉じたコードで、囲みの始まりではない
+  const fence = (l) => /^\s*```[^`]*$/.test(l)
+  const special = (l) => fence(l) || /^#{1,6}\s/.test(l) || item.test(l) || /^\s*\|/.test(l) || !l.trim()
   let i = 0
   while (i < lines.length) {
     const l = lines[i]
     if (!l.trim()) { i++; continue }
     const from = i
-    if (/^\s*```/.test(l)) {
+    if (fence(l)) {
       i++
       while (i < lines.length && !/^\s*```/.test(lines[i])) i++
       put('', el('pre', {}, el('code', { textContent: lines.slice(from + 1, i).join('\n') })))
@@ -135,7 +137,7 @@ function background(text, images) {
       // 開いている並びを、浅いものから。字下げが深くなれば中に作り、番号と点が替われば別の並びにする
       const tops = []
       let open = []
-      while (i < lines.length && (item.test(lines[i]) || (/^\s+\S/.test(lines[i]) && !/^\s*```/.test(lines[i])))) {
+      while (i < lines.length && (item.test(lines[i]) || (/^\s+\S/.test(lines[i]) && !fence(lines[i])))) {
         const m = item.exec(lines[i])
         if (m) {
           const depth = /^\s*/.exec(lines[i])[0].length
