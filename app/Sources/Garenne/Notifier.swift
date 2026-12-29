@@ -223,7 +223,9 @@ final class Notifier: NSObject, ObservableObject {
         ViewerLog.write("opened", to: "notify.jsonl", began: sent[k], ["key": k])
         AppDelegate.comeForward()
         if let w = NSApp.windows.first(where: AppDelegate.isMain) {
-            if w.isMiniaturized { w.deminiaturize(nil) } else { w.orderFront(nil) }
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            // スマホの口の窓がキーを受けていたら、こちらに移す
+            w.makeKeyAndOrderFront(nil)
         }
         if ready { show(k) } else { pressed = k }
     }

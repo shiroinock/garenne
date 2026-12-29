@@ -176,7 +176,7 @@ extension SelfTest {
         }
         func shot(_ name: String) async {
             try? await Task.sleep(for: .milliseconds(600))
-            let w = NSApp.windows.first { $0.isVisible && $0.title == PhoneText.title }
+            let w = NSApp.windows.first { $0.isVisible && AppDelegate.isPhone($0) }
             if let shots { shoot(w, "\(shots)/\(name).png") }
         }
         func item(_ m: NSMenu?) -> (NSMenu, Int)? {
@@ -212,9 +212,9 @@ extension SelfTest {
         await wait("closed") { state.view.map { !$0.on && $0.url == nil } ?? false }
         await shot("4-closed")
         // 作業の窓を閉じたら、この窓だけを残さずに終わる
-        guard let main = NSApp.windows.first(where: AppDelegate.isMain), !AppDelegate.isMain(NSApp.windows.first { $0.title == PhoneText.title }) else { return log("SELFTEST BAD main-window \(NSApp.windows.map { $0.identifier?.rawValue ?? "-" })") }
+        guard let main = NSApp.windows.first(where: AppDelegate.isMain), NSApp.windows.contains(where: AppDelegate.isPhone) else { return log("SELFTEST BAD main-window \(NSApp.windows.map { $0.identifier?.rawValue ?? "-" })") }
         main.performClose(nil)
-        await wait("phone-window-closed") { !NSApp.windows.contains { $0.isVisible && $0.title == PhoneText.title } }
+        await wait("phone-window-closed") { !NSApp.windows.contains { $0.isVisible && AppDelegate.isPhone($0) } }
         log("SELFTEST done")
     }
 }

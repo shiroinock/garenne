@@ -87,10 +87,12 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
             let c = core.clone();
             // 続けて押されても、記録と口の様子が食い違わないように、記録の鍵を持ったまま伝える
             with_phone(core, move |p| {
-                p.switch(on)?;
+                let done = p.switch(on);
+                // 書けなくても、切ることは効いている
+                let on = p.on();
                 // もう同じなら、待ち受けを開き直さない
                 c.phone.on.send_if_modified(|now| std::mem::replace(now, on) != on);
-                Ok(())
+                done
             })
             .await?;
             // 待ち受けるか、できないと分かるまで少し待ってから、様子を返す
@@ -118,7 +120,12 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
         }
         PhoneAct::Remove(id) => with_phone(core, move |p| p.remove(&id)).await?,
     }
-    let view = with_phone(core, |p| Ok(p.view())).await?;
+    let view = with_phone(core, |p| {
+        // 前に書けなかった行は、窓を開いているあいだに書き直す
+        let _ = p.settle();
+        Ok(p.view())
+    })
+    .await?;
     let (url, error) = match core.phone.url().filter(|_| view.on) {
         Some(Ok(u)) => (Some(u), None),
         Some(Err(e)) => (None, Some(e)),

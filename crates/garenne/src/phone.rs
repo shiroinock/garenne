@@ -4,7 +4,7 @@
 //! トークンと登録の番号は、ハッシュだけを持つ(番号のハッシュは、メモリの中だけ)。どちらも、記録とエラーに出さない。
 
 use crate::store::{append_json, now_ms, read_repaired};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -118,6 +118,8 @@ pub struct Phone {
     devices: Vec<(u64, Device)>,
     pairing: Option<Pairing>,
     seen: BTreeMap<String, u64>,
+    /// もう効かせたが、まだ書けていない行(取り消しと、切ること)
+    unsaved: Vec<Line>,
 }
 
 fn hash(s: &str) -> String {
@@ -144,7 +146,8 @@ fn new_code() -> Result<String> {
 impl Phone {
     pub fn load(data_dir: &Path) -> Result<Self> {
         let path = data_dir.join("phone.jsonl");
-        let mut p = Phone { path, on: false, devices: Vec::new(), pairing: None, seen: BTreeMap::new() };
+        let mut p =
+            Phone { path, on: false, devices: Vec::new(), pairing: None, seen: BTreeMap::new(), unsaved: Vec::new() };
         for (i, raw) in
             read_repaired(&p.path)?.unwrap_or_default().split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate()
         {
@@ -175,8 +178,26 @@ impl Phone {
         }
     }
 
+    /// 書けていない行があれば、書く
+    pub fn settle(&mut self) -> Result<()> {
+        while let Some(l) = self.unsaved.first() {
+            append_json(&self.path, l)?;
+            self.unsaved.remove(0);
+        }
+        Ok(())
+    }
+
+    /// 閉じる向きの変更は、先に効かせる(ディスクがいっぱいでも、失くした端末を締め出せるように)
+    fn close(&mut self, ev: impl Fn() -> Event) -> Result<()> {
+        let at_ms = now_ms();
+        self.apply(at_ms, ev());
+        self.unsaved.push(Line { v: LINE_VERSION, at_ms, ev: ev() });
+        self.settle().context("いまは効いているが、記録に書けない。書けないまま本体を立て直すと、元に戻る")
+    }
+
     /// 書いてから、メモリの姿に当てる
     fn record(&mut self, ev: Event) -> Result<()> {
+        self.settle()?;
         let line = Line { v: LINE_VERSION, at_ms: now_ms(), ev };
         append_json(&self.path, &line)?;
         self.apply(line.at_ms, line.ev);
@@ -189,10 +210,11 @@ impl Phone {
 
     pub fn switch(&mut self, on: bool) -> Result<()> {
         self.pairing = None;
-        if self.on != on {
-            self.record(if on { Event::On } else { Event::Off })?;
+        match (self.on, on) {
+            (true, false) => self.close(|| Event::Off),
+            (false, true) => self.record(Event::On),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// 登録の番号を出す(前に出したものは使えなくなる)。`url` は待ち受けている場所
@@ -257,7 +279,7 @@ impl Phone {
         if self.devices.iter().all(|(_, d)| d.id != id) {
             bail!("その端末は登録されていない(もう取り消した)");
         }
-        self.record(Event::Removed { id: id.into() })
+        self.close(|| Event::Removed { id: id.into() })
     }
 
     pub fn answered(&mut self, device: &str, ask: &str) -> Result<()> {
@@ -339,6 +361,29 @@ mod tests {
         p.switch(false).unwrap();
         p.switch(true).unwrap();
         assert!(p.pair(&new.code, "n", "x").is_err(), "切る前の番号");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 記録に書けなくても、取り消しと切ることは効く。書けるようになったら書く
+    #[test]
+    fn closing_works_even_if_the_record_cannot_be_written() {
+        let d = fresh("full");
+        let mut p = Phone::load(&d).unwrap();
+        p.switch(true).unwrap();
+        let c = p.new_pairing("u").unwrap();
+        let token = p.pair(&c.code, "n", "x").unwrap();
+        let id = p.device(&token, "n").unwrap().id;
+        let (file, kept) = (d.join("phone.jsonl"), d.join("kept"));
+        std::fs::rename(&file, &kept).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(p.remove(&id).is_err() && p.device(&token, "n").is_none());
+        assert!(p.switch(false).is_err() && !p.on());
+        assert!(p.switch(true).is_err() && !p.on(), "開く向きは、書けなければ効かない");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&kept, &file).unwrap();
+        p.settle().unwrap();
+        let mut p = Phone::load(&d).unwrap();
+        assert!(!p.on() && p.device(&token, "n").is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 

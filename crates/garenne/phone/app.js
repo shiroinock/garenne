@@ -15,8 +15,9 @@ function el(tag, props = {}, ...kids) {
 
 /** 本体に頼む。断られたら、本体の理由で失敗する */
 async function ask(path, body, seconds = 10) {
+  const token = localStorage.getItem(TOKEN) ?? ''
   // Cookie にはしない(同じ Mac のほかのポートのサービスにも送られるので)
-  const headers = { 'x-garenne': '1', authorization: `Bearer ${localStorage.getItem(TOKEN) ?? ''}` }
+  const headers = { 'x-garenne': '1', authorization: `Bearer ${token}` }
   if (body) headers['content-type'] = 'application/json'
   const r = await fetch(path, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body), cache: 'no-store',
     // Mac が眠ると、答えも断りも来ない。待ち続けて、古い一覧を今のもののように見せない
@@ -25,12 +26,14 @@ async function ask(path, body, seconds = 10) {
   const said = (await r.text()).slice(0, 500)
   let why = said
   try { why = JSON.parse(said).error } catch {}
-  throw Object.assign(new Error(why || `本体に断られた(${r.status})`), { status: r.status })
+  throw Object.assign(new Error(why || `本体に断られた(${r.status})`), { status: r.status, token })
 }
 
 // ---- 登録
 
 function showPair() {
+  // 登録が済んだら、変わっていなくても一覧を出し直す
+  stamp = ''
   $('home').hidden = true
   $('pair').hidden = false
   $('pair-hint').hidden = isHome()
@@ -172,11 +175,23 @@ function background(text, images) {
 
 function shot(image) {
   const img = el('img', { alt: image.name })
-  const button = el('button', { type: 'button', className: 'shot' }, img, image.name)
-  ask(`/api/image/${image.key}`, null, 60).then((r) => r.blob()).then((b) => { img.src = URL.createObjectURL(b) })
-    .catch(() => { button.textContent = `${image.name}(開けない)` })
+  const name = el('span', { textContent: image.name })
+  const button = el('button', { type: 'button', className: 'shot' }, img, name)
+  const load = async () => {
+    unread.delete(load)
+    name.textContent = image.name
+    try {
+      const b = await (await ask(`/api/image/${image.key}`, null, 60)).blob()
+      if (!dropped.has(img)) img.src = URL.createObjectURL(b)
+    } catch (e) {
+      name.textContent = `${image.name}(開けない。押すと、もう一度読む)`
+      // つながらなかっただけなら、つながったときに読み直す
+      if (!e.status && !dropped.has(img)) unread.add(load)
+    }
+  }
+  load()
   button.addEventListener('click', () => {
-    if (!img.src) return
+    if (!img.src) return load()
     $('viewer-image').src = img.src
     $('viewer-image').alt = image.name
     $('viewer').className = ''
@@ -185,8 +200,14 @@ function shot(image) {
   return button
 }
 
-/** 使い終わった画像を、メモリから外す */
-const drop = (card) => card.querySelectorAll('img').forEach((i) => i.src && URL.revokeObjectURL(i.src))
+/** つながらずに読めなかった画像の、読み直し方 */
+const unread = new Set()
+const dropped = new WeakSet()
+/** 使い終わった画像を、メモリから外す(あとから届くものも、置かないようにする) */
+const drop = (card) => card.querySelectorAll('img').forEach((i) => {
+  dropped.add(i)
+  if (i.src) URL.revokeObjectURL(i.src)
+})
 
 $('viewer-close').addEventListener('click', () => $('viewer').close())
 $('viewer-image').addEventListener('click', () => $('viewer').classList.toggle('big'))
@@ -204,7 +225,7 @@ function card(a) {
   const send = el('button', { type: 'button', className: 'send' })
   const error = el('p', { className: 'error', role: 'alert', hidden: true })
   const inputs = a.choices.map((c) => el('input', { type: 'radio', name: `c-${a.id}`, checked: c.key === d.choice, value: c.key }))
-  let sending = false
+  const now = { sending: false, error: '' }
 
   const picked = () => a.choices.find((c) => c.key === d.choice)
   const said = (c) => (c.key === OTHER ? d.note : d.text).trim()
@@ -213,10 +234,10 @@ function card(a) {
     textField.hidden = !c?.text || c.key === OTHER
     textName.textContent = c?.text ?? ''
     noteName.textContent = c?.key === OTHER ? '答え' : a.agent ? 'ひとこと(任意)' : 'リードへのひとこと(任意)'
-    send.disabled = sending || !c || (!!c.text && !said(c))
-    send.textContent = sending ? '送っている…' : '答える'
-    inputs.forEach((i) => { i.checked = i.value === d.choice; i.disabled = sending })
-    text.readOnly = note.readOnly = sending
+    send.disabled = now.sending || !c || (!!c.text && !said(c))
+    send.textContent = now.sending ? '送っている…' : '答える'
+    inputs.forEach((i) => { i.checked = i.value === d.choice; i.disabled = now.sending })
+    text.readOnly = note.readOnly = now.sending
     keep()
   }
   // 1行のものなので、改行は空白にする(本体は制御文字を断る)
@@ -232,8 +253,9 @@ function card(a) {
   inputs.forEach((i) => i.addEventListener('change', () => { d.choice = i.value; sync() }))
   send.addEventListener('click', async () => {
     const c = picked()
-    if (!c || sending) return
-    sending = true
+    if (!c || now.sending) return
+    now.sending = true
+    now.error = ''
     error.hidden = true
     sync()
     try {
@@ -241,19 +263,26 @@ function card(a) {
       await ask('/api/answer', { ask: a.id, choice: c.key, text: c.text ? said(c) : null, note: c.key === OTHER || !line ? null : line }, 120)
       delete drafts[a.id]
       keep()
+      now.sending = false
       box.classList.add('sent')
+      drop(box)
       box.replaceChildren(el('p', { className: 'source', textContent: a.source }), el('p', { textContent: `答えた:${c.label}` }))
       answered.set(a.id, box)
       setTimeout(refresh, 300)
     } catch (e) {
-      sending = false
-      error.textContent = e.status ? e.message : 'Mac につながらなかった。答えが届いたか分からないので、一覧が新しくなってから、もう一度答える'
+      now.sending = false
+      now.error = e.status ? e.message : 'Mac につながらなかった。答えが届いたか分からないので、一覧が新しくなってから、もう一度答える'
+      error.textContent = now.error
       error.hidden = false
       sync()
+      // もう聞いていないものなら、断られたわけを残して片付ける
+      stamp = ''
+      refresh()
     }
   })
   box.append(...[
     a.source && el('p', { className: 'source', textContent: a.source }),
+    d.moved && el('p', { className: 'error', textContent: '聞くことが変わった。書いていた文は移したので、選び直す' }),
     el('h3', { textContent: a.question }),
     a.background && background(a.background, a.images),
     el('fieldset', {}, ...a.choices.map((c, n) => el('label', { className: 'pick' }, inputs[n], el('span', { textContent: c.label })))),
@@ -261,25 +290,47 @@ function card(a) {
   ].filter(Boolean))
   box.querySelector('fieldset').setAttribute('aria-label', '答え')
   sync()
-  return box
+  return { box, now, ask: a }
 }
 
 /** 出ている質問(ID ごとの、中身と札)。変わっていない札は作り直さない(書いている途中でキーボードを閉じないように) */
 const cards = new Map()
 /** 答えたばかりの質問(一覧から消えるまで、もう押せないものを出しておく) */
 const answered = new Map()
+/** もう聞いていないのに、書いた文か、断られたわけが残っているもの(人が閉じるまで出しておく) */
+const leftover = new Map()
 
-function place(parent, asks, title) {
-  const want = asks.map((a) => {
+/** 一覧から消えた質問を片付ける。書いた文と、断られたわけを、黙って捨てない */
+function retire({ ask: a, now }, asks) {
+  const d = drafts[a.id]
+  const wrote = [d?.text, d?.note].map((s) => s?.trim()).filter(Boolean).join(' / ')
+  if (!wrote && !now.error) return
+  // `<仕事>/<種類>-<回>` の回だけが変わったなら、聞き直されたもの。閉じた PR(pr)の番号は、回ではない
+  const kind = a.id.slice(0, a.id.lastIndexOf('-') + 1)
+  const next = a.id.includes('/') && !kind.endsWith('/pr-') && asks.find((n) => n.id.startsWith(kind) && !drafts[n.id])
+  if (next && wrote) drafts[next.id] = { choice: null, text: d.text, note: d.note, moved: true }
+  if (next && !now.error) return
+  const box = el('article', { className: 'ask' },
+    el('p', { className: 'source', textContent: a.source }), el('h3', { textContent: a.question }),
+    el('p', { className: 'error', textContent: now.error ? `答えは通らなかった:${now.error}` : 'もう聞いていないので、答えは送っていない' }),
+    wrote && !next ? el('p', { textContent: `書いていた文:${wrote}` }) : null)
+  const close = el('button', { type: 'button', className: 'send', textContent: '閉じる' })
+  close.addEventListener('click', () => { leftover.delete(a.id); box.remove() })
+  box.append(close)
+  leftover.set(a.id, box)
+}
+
+function place(parent, asks, title, first = []) {
+  const want = [...first, ...asks.map((a) => {
     const json = JSON.stringify(a)
     const old = cards.get(a.id)
     if (answered.has(a.id)) return answered.get(a.id)
     if (old?.json === json) return old.box
     if (old) drop(old.box)
-    const box = card(a)
-    cards.set(a.id, { json, box })
-    return box
-  })
+    const made = card(a)
+    cards.set(a.id, { json, ...made })
+    return made.box
+  })]
   if (title && want.length) want.unshift(parent.querySelector('h2') ?? el('h2', { textContent: title }))
   for (const c of [...parent.children]) if (!want.includes(c)) c.remove()
   want.forEach((w, i) => { if (parent.children[i] !== w) parent.insertBefore(w, parent.children[i] ?? null) })
@@ -314,13 +365,21 @@ function lead(l) {
 function show(s) {
   const mine = s.asks.filter((a) => a.mine)
   const ids = new Set(s.asks.map((a) => a.id))
-  for (const [id, c] of cards) if (!ids.has(id)) { drop(c.box); cards.delete(id) }
+  // 送っている途中のものは、答えが返るまで残す
+  const waiting = []
+  for (const [id, c] of cards) {
+    if (ids.has(id)) continue
+    if (c.now.sending) { waiting.push(c.box); continue }
+    if (!answered.has(id)) retire(c, s.asks)
+    drop(c.box)
+    cards.delete(id)
+  }
   for (const id of answered.keys()) if (!ids.has(id)) answered.delete(id)
-  for (const id of Object.keys(drafts)) if (!ids.has(id)) delete drafts[id]
+  for (const id of Object.keys(drafts)) if (!ids.has(id) && !cards.has(id)) delete drafts[id]
   const left = mine.filter((a) => !answered.has(a.id)).length
   $('count').textContent = left ? `${left} 件が答えを待っている` : '答えを待っているものは無い'
   document.title = left ? `(${left}) garenne` : 'garenne'
-  place($('mine'), mine)
+  place($('mine'), mine, '', [...leftover.values(), ...waiting])
   place($('others'), s.asks.filter((a) => !a.mine), 'リードが対応中の質問(ここから答えてもよい)')
   const desk = s.desk ? `窓口:${AGENT[s.desk.state] ?? s.desk.state}` : '窓口はいない'
   $('leads').replaceChildren(
@@ -338,12 +397,18 @@ async function refresh() {
     const r = await ask(`/api/state${stamp && `?since=${stamp}`}`)
     if (r.status !== 204) {
       const got = await r.json()
-      show(got.state)
-      stamp = got.stamp
+      // 取っているあいだに登録の画面に移っていれば、出さない
+      if ($('pair').hidden) {
+        show(got.state)
+        stamp = got.stamp
+      }
     }
     $('link').hidden = true
+    for (const load of [...unread]) load()
   } catch (e) {
     if (e.status === 401) {
+      // 断られているあいだに登録し直していれば、新しいものは消さない
+      if (localStorage.getItem(TOKEN) !== e.token && localStorage.getItem(TOKEN)) { busy = false; return }
       localStorage.removeItem(TOKEN)
       stamp = ''
       $('link').hidden = true

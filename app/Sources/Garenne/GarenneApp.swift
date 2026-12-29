@@ -91,6 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 作業の窓か(スマホの口の窓や、小さい窓でなく)
     @MainActor static func isMain(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix("main") ?? false }
+    /// スマホの口の窓か(題は、ターミナルの中のプログラムが同じものにできるので、題では見分けない)
+    @MainActor static func isPhone(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix(PhoneState.window) ?? false }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // swift run で .app の外から動かしても、前に出る普通のアプリとして振る舞う
@@ -103,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { n in
             MainActor.assumeIsolated {
                 guard Self.isMain(n.object as? NSWindow) else { return }
-                NSApp.windows.filter { $0.title == PhoneText.title }.forEach { $0.close() }
+                NSApp.windows.filter(Self.isPhone).forEach { $0.close() }
             }
         }
         MainActor.assumeIsolated { Notifier.shared.start() }
