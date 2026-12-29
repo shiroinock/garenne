@@ -363,7 +363,7 @@ pub fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], other_t
         tiers.sort_by_key(|t| (*t as usize).abs_diff(tier as usize));
         // 同じ重さの中では、レビューの役・基本の割り当て・実装の役の順に探す
         let roles = [Some(Role::Review), None, Some(Role::Implement)];
-        let mut all = tiers.iter().flat_map(|t| roles.iter().map(|r| p.get(*r, *t)));
+        let mut all = tiers.iter().flat_map(|t| roles.iter().flat_map(|r| p.candidates(*r, *t)));
         a = all.find(|a| a.agent != made).unwrap_or(a);
     }
     Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone() }
@@ -556,6 +556,14 @@ mod tests {
              standard = { agent = \"codex\", model = \"s\" }\nheavy = { agent = \"codex\", model = \"h\" }\n\
              review.heavy = { agent = \"claude\", model = \"r\" }\nimplement.heavy = { agent = \"claude\", model = \"i\" }\n";
         assert_eq!(get(base, Tier::Heavy, made(Tier::Heavy)), (Agent::Codex, "h".into()));
+        // 候補が並んでいれば、同じ重さの中の別のエージェントにする
+        let pace = include_str!("../profiles/pace.toml");
+        assert_eq!(get(pace, Tier::Heavy, None).0, Agent::Claude);
+        for t in ALL {
+            let p = crate::profile::parse(pace).unwrap();
+            let want = p.pick(None).unwrap().1.prefer(None, t, Agent::Codex).model.clone();
+            assert_eq!(get(pace, t, made(Tier::Standard)), (Agent::Codex, want));
+        }
         let none = |other| reviewer(None, Tier::Heavy, &ALL, other).agent;
         assert_eq!((none(None), none(made(Tier::Light))), (Agent::Claude, Agent::Codex));
     }
