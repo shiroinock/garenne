@@ -700,7 +700,7 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     // 同じ段で3回続けて止まったら、リードだけでは片付かないとみて、人にも出す。リードへの知らせも、そう書く
     assert!(shown(&l));
     let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
-    assert!(got.matches("人には出していない").count() == 2 && got.matches("人にも出している").count() == 1, "{got}");
+    assert!(got.matches("人には出していない").count() == 2 && got.matches("人にも出す").count() == 1, "{got}");
     assert!(why.contains("形が違う") && !why.contains("himitsu"), "{why}");
     let log = flow(&l, &["log", "5"]);
     assert!(log.contains("himitsu") && log.contains("log"), "{log}");
@@ -1155,6 +1155,8 @@ fn checks_come_from_the_policy() {
     done("1");
     let f = waiting(3);
     assert_eq!((&f["at"], &f["runs"][1]["result"]), (&"impl".into(), &"failed".into()));
+    // どれが落ちたかを、質問に出せるように残す
+    assert_eq!(f["runs"][1]["note"], "3つの検査のうち、2つ目が落ちた(終了コード 1)");
     let log = ok(&l.cli_as(Some(&lead), &["task", "flow", "log", "2", "--task", &id]));
     assert!(log.contains("$ echo one\none\n$ test ! -e bad") && !log.contains("three"), "{log}");
     git_in(&slot, &["rm", "--quiet", "bad"]);
@@ -1265,6 +1267,8 @@ fn a_pr_is_opened_and_waits_at_the_gate_for_its_head() {
     // 許せるのは人だけなので、人の番だと見せる
     let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     assert!(asks[0]["id"] == ask.as_str() && asks[0]["stuck"] == true, "{asks}");
+    // 許しを待つものも、文を書くのを待ってから出すので、書くよう頼む
+    assert!(ok(&l.cli_as(Some(&lead), &["inbox"])).contains(&format!("garenne task word {ask}")));
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
     ok(&run(&["answer", &ask, "allow", "--human", "出して"]));
 
@@ -1555,7 +1559,7 @@ fn words_alone_allow_nothing_and_move_nothing() {
     for k in ["status", "at", "asked", "runs", "consents", "failures"] {
         assert_eq!(t["flow"][k], before[k], "{k}");
     }
-    assert!(t["heard"]["text"] == words && t["answers"].as_array().unwrap().len() == 1, "{t}");
+    assert!(t["heard"][0]["text"] == words && t["answers"].as_array().unwrap().len() == 1, "{t}");
     for who in [&lead, &desk] {
         let got = ok(&l.cli_as(Some(who), &["inbox", "--peek"]));
         assert!(got.contains(words) && got.contains("許しではない"), "{got}");
@@ -1571,6 +1575,36 @@ fn words_alone_allow_nothing_and_move_nothing() {
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
 
+/// 画面でないところから文で答えても、リードに届く。伝えた窓口には送り返さない
+#[test]
+fn words_from_a_terminal_reach_the_lead() {
+    let l = Launcher::with_env(FAST);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (ask, id, lead, _) = stop_at_limit(&l);
+    let inbox = |who: &str| ok(&l.cli_as(Some(who), &["inbox", "--peek"]));
+    ok(&l.cli(&["answer", &ask, "other", "別のやり方で直して"]));
+    assert!(inbox(&lead).contains("人の言葉:別のやり方で直して") && inbox(&desk).contains("別のやり方で直して"));
+    let relay = ["answer", &ask, "other", "急がなくてよい", "--human", "急がなくてよい"];
+    ok(&l.cli_as(Some(&desk), &relay));
+    assert!(inbox(&lead).contains("人の言葉:急がなくてよい") && !inbox(&desk).contains("人の言葉:急がなくてよい"));
+    assert!(task_json(&l, &id)["answers"].as_array().unwrap().iter().all(|a| a["told"]["to"] == lead.as_str()));
+}
+
+/// 直したものをコミットしてから上げたものは、直し終えたとみて引っ込めず、人に出す
+#[test]
+fn what_is_raised_after_a_fix_is_shown_to_the_human() {
+    let l = Launcher::with_env(&[FAST, &[("GARENNE_FIXED_POLL_MS", "200")]].concat());
+    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let (ask, _, lead, slot) = stop_at_limit(&l);
+    commit(&slot, "half.txt");
+    ok(&l.cli_as(Some(&lead), &["task", "word", &ask, "ここで仕上げてよいですか?", "起動を速くしました。"]));
+    ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, "残りは直せない"]));
+    assert_eq!(shown(&l).len(), 1);
+    // そのあとさらに直せば、窓口に聞く
+    commit(&slot, "good.txt");
+    assert!(shown(&l).is_empty());
+}
+
 /// リードに渡したまま、だれも動かなければ、先に窓口を起こし、それでも動かなければ人に出す
 #[test]
 fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
@@ -1581,10 +1615,18 @@ fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
     assert!(shown(&l).is_empty());
     let want = format!("garenne task raise {ask}");
     let until = Instant::now() + Duration::from_secs(30);
-    while !ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains(&want) {
+    let nudge = || -> Vec<serde_json::Value> {
+        let all: serde_json::Value =
+            serde_json::from_str(&ok(&l.cli_as(Some(&desk), &["inbox", "--peek", "--json"]))).unwrap();
+        let all = all.as_array().cloned().or_else(|| all["notices"].as_array().cloned()).unwrap_or_default();
+        all.into_iter().filter(|n| n["body"].as_str().is_some_and(|b| b.contains(&want))).collect()
+    };
+    while nudge().is_empty() {
         assert!(Instant::now() < until, "窓口を起こさない");
         std::thread::sleep(Duration::from_millis(100));
     }
+    // ふつうの知らせでは起きない
+    assert_eq!(nudge()[0]["kind"], "question");
     assert!(shown(&l).is_empty(), "窓口より先に人に出した");
     screen.asks_until("人への質問", |a| a.len() == 1);
 }
@@ -1614,7 +1656,8 @@ fn a_second_stop_says_what_became_of_the_first() {
     }
     let f = wait_flow(&l, &id, |f| f["status"]["limit"] == true && f["status"]["told"] == true);
     let body = raise(&format!("{id}/flow-{}", f["asked"]));
-    assert!(body.contains("この作業で止まったのは2回目です") && body.contains("直った"), "{body}");
+    assert!(body.contains("この作業で止まったのは2回目です") && body.contains("(直った)"), "{body}");
+    assert!(body.contains("終了コード 1") && body.contains("今回も、前と同じところです"), "{body}");
 }
 
 /// 人に出す前に、リードが質問の文を書く。書いた文は題と本文の頭に、本体の事実はその下に出る。書かなければ、本体の文で出す
@@ -1642,9 +1685,13 @@ fn the_lead_words_a_question_before_the_human_sees_it() {
 
     // 内輪の言葉・長すぎる題は断る
     let word = |q: &str, b: &str| l.cli_as(Some(&lead), &["task", "word", &ask, q, b]);
-    for (q, b) in
-        [("ワークフローを進めますか?", "x"), ("よいですか?", id.as_str()), (&"あ".repeat(101), "x"), ("a\nb", "x")]
-    {
+    for (q, b) in [
+        ("ワークフローを進めますか?", "x"),
+        ("よいですか?", id.as_str()),
+        (&"あ".repeat(101), "x"),
+        ("a\nb", "x"),
+        ("impl を飛ばしますか?", "x"),
+    ] {
         assert!(!word(q, b).status.success(), "{q}");
     }
     ok(&word(

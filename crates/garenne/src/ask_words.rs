@@ -90,14 +90,21 @@ fn checked(checks: &[Check], show: Show) -> String {
 
 /// 直さずに進めると、使う人に何が起きるか。書いてなければ `or`
 fn effect(checks: &[Check], or: &str) -> String {
-    let all = checks.iter().filter(|c| matches!(c.result, Outcome::Failed | Outcome::Unverified));
-    let all: Vec<&str> =
-        all.filter_map(|c| c.plain.as_ref()).map(|p| p.effect.as_str()).filter(|e| !e.is_empty()).collect();
-    match all.len() {
-        0 => or.into(),
-        1 | 2 => all.join("。"),
-        n => format!("{}。ほか {} 件", all[..2].join("。"), n - 2),
+    let all = || checks.iter().filter(|c| matches!(c.result, Outcome::Failed | Outcome::Unverified));
+    let told = all().filter_map(|c| c.plain.as_ref()).map(|p| p.effect.as_str()).filter(|e| !e.is_empty());
+    let told: Vec<&str> = told.take(2).collect();
+    // 書いていないものも数に入れる(許すものが、実際より少なく見えないように)
+    match all().count() - told.len() {
+        _ if told.is_empty() => or.into(),
+        0 => told.join("。"),
+        n => format!("{}。ほか {n} 件", told.join("。")),
     }
+}
+
+/// 渡したのに、結果が1つも返ってこなかった手順の数
+fn unanswered(r: Option<&StepRun>) -> usize {
+    let Some(v) = r.and_then(|r| r.verify.as_ref()).filter(|v| !v.moved) else { return 0 };
+    (1..=v.procedures.len()).filter(|n| !v.checks.iter().any(|c| c.procedure as usize == *n)).count()
 }
 
 /// 動かした回の、手順と証拠のファイルの名前
@@ -137,7 +144,13 @@ pub fn failed_at(f: &Flow) -> String {
     let check = r.verify.iter().flat_map(|v| &v.checks).find(|c| c.result == Outcome::Failed);
     let check = check.map(|c| c.plain.as_ref().map_or(&c.did, |p| &p.actual).clone());
     let review = r.review.as_ref().and_then(|r| r.accepted_important().next().map(|(_, i)| i.summary.clone()));
-    let what = check.or(review).or(r.note.clone()).unwrap_or_default();
+    let exit = r.exit.filter(|c| *c != 0).map(|c| {
+        let steps = crate::workflow::parse(&f.def).map(|w| w.steps).unwrap_or_default();
+        let step = steps.iter().find(|s| s.id == f.at).map_or("作業".into(), name);
+        format!("{step}が、終了コード {c} で終わった")
+    });
+    let note = r.note.clone().filter(|n| !n.is_empty());
+    let what = check.or(review).or(note).or(exit).unwrap_or_default();
     let what = what.lines().next().unwrap_or_default().trim();
     match what.chars().count() > MAX_WORK {
         true => format!("{}…", what.chars().take(MAX_WORK).collect::<String>()),
@@ -155,9 +168,14 @@ pub fn again(t: &TaskRec, ask: &str) -> Option<String> {
         let end = match s.end {
             Some(StopEnd::Fixed) => "直った",
             Some(StopEnd::Waived) => "そのまま進めた",
+            Some(StopEnd::Quit) => "やめた",
             None => "まだ直っていなかった",
         };
-        if s.what.is_empty() { format!("別の止まり方({end})") } else { format!("「{}」({end})", s.what) }
+        if s.what.is_empty() {
+            format!("わけの記録が無いもの({end})")
+        } else {
+            format!("「{}」({end})", s.what)
+        }
     };
     // 長くならないように、中身を書くのは新しい2つまで
     let seen: Vec<String> = all.iter().rev().take(2).rev().map(one).collect();
@@ -186,10 +204,24 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
     };
     let mut detail = String::new();
     if let Some(r) = run {
-        detail = files(r) + &look(&t.id, r);
+        let ran = r.checks.iter().enumerate().map(|(i, c)| format!("- 検査 {}: `{c}`\n", i + 1));
+        detail = files(r) + &ran.collect::<String>() + &look(&t.id, r);
     }
     let checks = run.and_then(|r| r.verify.as_ref()).filter(|v| !v.moved).map_or(&[][..], |v| &v.checks);
     let mut listed = String::new();
+    let lost = unanswered(run);
+    // 返ってきた分だけを見て、全部を確かめたと読まれないようにする
+    let checked = |checks: &[Check]| {
+        let s = checked(checks, show).trim().to_string();
+        match lost {
+            0 => s,
+            n => format!("結果が返ってこなかった手順が、ほかに {n} つあります(何も分かっていません)。\n\n{s}"),
+        }
+    };
+    let effect = |checks: &[Check], or: &str| match lost {
+        0 => effect(checks, or),
+        n => format!("{}。結果の無い手順 {n} つも省く", effect(checks, or)),
+    };
     let (mut body, mut retry, mut proceed) = (said.clone(), again.clone(), "このまま進める".to_string());
     let went = match step.map(|s| &s.kind) {
         _ if reason.starts_with(NOT_CLEAN) => {
@@ -199,7 +231,7 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
             "作業フォルダが片付いていないため、先へ進めません。片付けて続けますか?".into()
         }
         Some(StepKind::Verify { .. }) if limit => {
-            listed = checked(checks, show).trim().to_string();
+            listed = checked(checks);
             proceed = format!("このまま進める({})", effect(checks, "問題は残したまま"));
             format!("{what}に{failed}回通りませんでした。このまま進めますか?")
         }
@@ -207,7 +239,7 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
             let left = checks.iter().filter(|c| c.result == Outcome::Unverified).count();
             let all = checks.iter().filter(|c| c.result != Outcome::Noticed).count();
             if left > 0 && !checks.iter().any(|c| c.result == Outcome::Failed) {
-                listed = checked(checks, show).trim().to_string();
+                listed = checked(checks);
                 proceed = format!("このまま進める({})", effect(checks, "確かめられなかった分は省く"));
                 match (all, left) {
                     (1, _) => format!("{what}の1件を確かめられませんでした。このまま進めますか?"),
@@ -261,6 +293,12 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
         Some(StepKind::Script { script: Script::Builtin(Builtin::Nits), .. }) if run.is_some() => {
             retry = "もう一度、書く".into();
             "残した小さい指摘を issue に書けませんでした。もう一度書きますか?".into()
+        }
+        Some(StepKind::Script { script: Script::Builtin(Builtin::Merge), .. }) if limit => {
+            body = why(run).unwrap_or(body);
+            retry = "もう一度、確かめる".into();
+            proceed = "このまま進める(マージはしない)".into();
+            format!("マージする直前の確認を{failed}回通りませんでした。もう一度確かめますか?")
         }
         Some(StepKind::Script { script: Script::Builtin(Builtin::Merge), .. }) if run.is_some() => {
             retry = "もう一度、確かめる".into();
@@ -344,11 +382,15 @@ fn waived(f: &Flow, s: &Step, head: &str) -> Vec<String> {
 fn passed(f: &Flow) -> String {
     let steps = crate::workflow::parse(&f.def).map(|w| w.steps).unwrap_or_default();
     let (mut ok, mut not) = (Vec::new(), Vec::new());
+    let now = f.runs.last().map_or("", |r| r.head.as_str());
+    // 方針の承認は、関門がほかの条件(CI も)を全部見たあとに聞く
+    let policy = matches!(&f.status, FlowStatus::Asking { consent: Some(Consent::Policy), .. });
     for s in &steps {
         let Some(r) = f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some()) else { continue };
         let result = r.result.unwrap_or(RunResult::Void);
+        let seen = result == RunResult::Passed || (policy && s.id == f.at);
         match &s.kind {
-            StepKind::Gate { require, .. } if result == RunResult::Passed && require.iter().any(|q| q == "ci") => {
+            StepKind::Gate { require, .. } if seen && r.head == now && require.iter().any(|q| q == "ci") => {
                 match f.consents.iter().any(|(c, on)| *c == Consent::NoCi && *on == r.head) {
                     true => not.push("CI(付いていないまま進めた)".into()),
                     false => ok.push("CI".into()),
@@ -357,6 +399,7 @@ fn passed(f: &Flow) -> String {
             StepKind::Verify { .. }
             | StepKind::Review { .. }
             | StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. } => match result {
+                _ if r.head != now => not.push(format!("{}(そのあとに変えたところは、見ていない)", name(s))),
                 RunResult::Passed => ok.push(name(s)),
                 RunResult::Waived => not.extend(waived(f, s, &r.head)),
                 RunResult::Skipped => {
@@ -481,7 +524,7 @@ mod tests {
                 "テストに上限まで落ちた",
                 "checks",
                 limit.clone(),
-                json!([{"step": "checks", "result": "failed", "exit": 1, "output": "b"}]),
+                json!([{"step": "checks", "result": "failed", "exit": 1, "output": "b", "checks": ["cargo fmt", "cargo build"], "note": "2つの検査のうち、2つ目が落ちた(終了コード 1)"}]),
                 "テストに3回通りませんでした",
             ),
             (
@@ -600,5 +643,48 @@ mod tests {
                 assert!(!seen.contains(word) && !main.contains(word), "{scene}: 「{word}」が出ている\n{seen}\n{main}");
             }
         }
+    }
+
+    /// 結果の返ってこなかった手順・何が起きるか書いていないもの・前の commit の結果を、無かったことにしない
+    #[test]
+    fn what_is_missing_is_told() {
+        use serde_json::json;
+        let check = |p: u32, result: &str, effect: Option<&str>| {
+            let plain = effect.map(|e| json!({"tried": "a", "expected": "b", "actual": "c", "effect": e}));
+            json!({"procedure": p, "did": "d", "result": result, "plain": plain})
+        };
+        let verify = |checks: Vec<serde_json::Value>| {
+            json!([{"step": "verify", "result": "void", "note": "手順 2 が無い", "verify":
+            {"agent": "claude", "tier": "light", "procedures": ["a.md", "b.md"], "checks": checks}}])
+        };
+        let a = asked("verify", json!({}), verify(vec![check(1, "passed", None), check(1, "unverified", None)]));
+        assert!(a.background.unwrap().contains("返ってこなかった手順が、ほかに 1 つ"));
+        assert!(a.choices[1].label.contains("結果の無い手順 1 つも省く"), "{}", a.choices[1].label);
+        let some = vec![check(1, "failed", Some("x が出ない")), check(2, "failed", None), check(2, "unverified", None)];
+        let a = asked("verify", json!({"limit": true}), verify(some));
+        assert_eq!(a.choices[1].label, "このまま進める(x が出ない。ほか 2 件)");
+
+        let limit = json!([{"step": "merge", "result": "failed", "note": "main とぶつかっている"}]);
+        let a = asked("merge", json!({"limit": true}), limit);
+        assert!(a.background.unwrap().contains("main とぶつかっている") && a.question.contains("3回通りませんでした"));
+
+        // 承認がマージの許しを兼ねるときも、CI が無いまま進めたことを出す
+        let mut f = crate::flow::Flow::clone(
+            &serde_json::from_value(json!({"name": "change", "at": "gate", "base": 0,
+            "def": std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/workflows/change.toml")).unwrap(),
+            "status": {"state": "asking", "limit": false, "told": true, "reason": "x", "consent": "policy", "on": "new"},
+            "consents": [["no_ci", "new"]], "asked": 1,
+            "runs": [{"n": 1, "step": "checks", "head": "old", "started_ms": 1, "ended_ms": 1, "result": "passed"},
+                {"n": 2, "step": "gate", "head": "new", "started_ms": 1, "ended_ms": 1, "result": "void"}]}))
+            .unwrap(),
+        );
+        let got = passed(&f);
+        assert!(
+            got.contains("CI(付いていないまま進めた)") && got.contains("そのあとに変えたところは、見ていない"),
+            "{got}"
+        );
+        assert!(!got.contains("通ったもの"), "{got}");
+        f.consents.clear();
+        assert!(passed(&f).starts_with("通ったもの:CI"));
     }
 }

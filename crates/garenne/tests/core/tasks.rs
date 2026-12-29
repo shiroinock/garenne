@@ -291,11 +291,20 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     refused(l.cli(&["task", "raise", &pr_ask, "x"]), "人に上げるものでない");
     refused(l.cli(&["answer", &pr_ask, "replace"]), "題を添える");
     refused(l.cli_as(Some(&lead), &["answer", &pr_ask, "cancel"]), "そのタスクのリードだけ");
+    // 人が文で答えたら、PR はそのまま。窓口が返事を添えて出し直すと、伝えた文と返事が付く
+    ok(&l.cli(&["answer", &pr_ask, "other", "なぜ閉じたのか教えて"]));
+    assert_eq!(task_json(&l, &id)["prs"][0]["state"], "closed");
+    ok(&l.cli_as(Some(&desk), &["task", "word", &pr_ask, "別の PR を出してよいですか?", "起動を速くする直しです。"]));
+    ok(&l.cli_as(Some(&desk), &["task", "raise", &pr_ask, "別の直しに入れ替えるため"]));
+    let heard = task_json(&l, &id)["heard"][0].take();
+    assert!(heard["back"] == true && heard["reply"] == "別の直しに入れ替えるため", "{heard}");
+    // 上げ直せるのは、文で答えて返事を待っているあいだだけ
+    assert!(!l.cli_as(Some(&desk), &["task", "raise", &pr_ask, "もう一度"]).status.success());
     ok(&l.cli_as(Some(&desk), &["answer", &pr_ask, "replace", "やり直し"]));
     refused(l.cli(&["answer", &pr_ask, "cancel"]), "聞いていない");
     let t = task_json(&l, &id);
     assert_eq!((&t["prs"][0]["state"], &t["prs"][1]["title"]), (&"superseded".into(), &"やり直し".into()));
-    assert_eq!((&t["answers"][0]["choice"], &t["answers"][0]["by"]), (&"replace".into(), &desk.as_str().into()));
+    assert_eq!((&t["answers"][1]["choice"], &t["answers"][1]["by"]), (&"replace".into(), &desk.as_str().into()));
     pr(8, "OPEN");
     ok(&l.cli(&["task", "pr", "link", "--task", &id, "2", "8"]));
     std::fs::write(slot.join("junk.txt"), "j\n").unwrap();

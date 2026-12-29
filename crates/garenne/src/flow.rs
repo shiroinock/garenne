@@ -55,6 +55,9 @@ pub struct Flow {
     /// 今聞いていることを、リードが人に上げたときの見立て(ほかのことを聞いたら消える)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raised: Option<String>,
+    /// 上げたときの commit(直してから上げたものを、直し終えたとみて引っ込めないように)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised_head: Option<String>,
     /// いちばん新しく聞いた時刻
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_ms: Option<u64>,
@@ -507,6 +510,8 @@ pub enum FlowEvent {
     /// リードだけでは片付かないので、見立てを添えて人に上げた
     Raised {
         note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
     },
     /// 今の段からやり直す
     Retried,
@@ -552,6 +557,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             cut: 0,
             stalls: 0,
             raised: None,
+            raised_head: None,
             asked_ms: None,
             asked,
             told_to: None,
@@ -685,7 +691,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             f.cut = 0;
             go(f, next);
         }
-        FlowEvent::Raised { note } => f.raised = Some(note),
+        FlowEvent::Raised { note, head } => (f.raised, f.raised_head) = (Some(note), head),
         FlowEvent::Asked { reason, limit, head } => {
             interrupt(f);
             f.raised = None;

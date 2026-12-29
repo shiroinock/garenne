@@ -166,9 +166,12 @@ pub(super) async fn flow_act(
             })
             .await
         }
-        TaskAct::FlowRaise { ask, note } => {
+        TaskAct::FlowRaise { ask, note, .. } => {
             let note =
                 crate::task::check_long_note(Some(note), "見立て")?.context("人が決められるように、見立てを書く")?;
+            let dir = PathBuf::from(&t.worktree);
+            let head =
+                tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"])).await?.ok();
             with_tasks(core, move |t| {
                 t.flow(&id, |t| match &t.flow {
                     // 上げるつもりのものから、止まり直していたら断る(前の見立てを、別の止まり方に付けないように)
@@ -176,7 +179,7 @@ pub(super) async fn flow_act(
                         "{ask} は、もう聞いていない(今は {})。様子を見直してから、上げ直す",
                         crate::ask::flow_id(&t.id, f.asked)
                     ),
-                    Some(f) if raises(t, f) => Ok(Some(FlowEvent::Raised { note })),
+                    Some(f) if raises(t, f) => Ok(Some(FlowEvent::Raised { note, head })),
                     _ => {
                         bail!("人に上げられるのは、リードに渡されて止まっているワークフローと、人が文で答えたものだけ")
                     }
@@ -323,8 +326,9 @@ pub(super) fn flow_notice(
         // 聞くことは、ほかの聞くことと同じ形で送る
         FlowStatus::Asking { .. } => {
             let ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
-            let mut body = ask.as_ref().map(|a| a.notice()).unwrap_or_default();
-            let quiet = ask.and_then(|a| t.quiet(&a.id));
+            let quiet = ask.as_ref().and_then(|a| t.quiet(&a.id));
+            // 人に出すものは、どれも、文を書くのを待ってから出す(`left_to_word`)
+            let mut body = ask.map(|a| a.notice(a.human || quiet.is_none())).unwrap_or_default();
             let raise = format!(
                 "人に決めてもらうしかないもの(手元では確かめられない、など)だけ、先に `garenne task word` で質問の文を書いてから、`garenne task raise {} \"<何が足りないかと、見立て>\"` で人に上げる。",
                 crate::ask::flow_id(id, f.asked)
@@ -332,7 +336,7 @@ pub(super) fn flow_notice(
             // 直せるのは誰か・人に出しているか・何を待っているかを、組み合わせごとに書く
             body.push_str(&match (quiet, f.lead_can_fix()) {
                 (Some(why), false) if why == crate::ask::LEAD || why == crate::ask::REPLY => String::new(),
-                (None, true) => "\n人にも出している。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
+                (None, true) => "\n人にも出す。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
                 (None, false) => String::new(),
                 (Some(why), true) if why == crate::ask::LEAD => {
                     format!("\n人には出していない。直してコミットし、やり直す。{raise}")
@@ -440,6 +444,14 @@ pub(super) async fn fixed_now(core: &Arc<Core>, t: &crate::task::TaskRec) -> Res
     let dir = PathBuf::from(&t.worktree);
     let head = tokio::task::spawn_blocking(move || clean_head(&dir)).await??;
     Ok(head.is_ok_and(|h| h != asked))
+}
+
+/// 今の commit を見たうえで、人に上げてあるか(直してから上げたものは、人に決めてほしいことがある)
+pub(super) async fn raised_now(t: &crate::task::TaskRec) -> bool {
+    let Some(f) = t.flow.as_ref().filter(|f| f.raised.is_some() && f.raised_head.is_some()) else { return false };
+    let dir = PathBuf::from(&t.worktree);
+    let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"])).await;
+    head.ok().and_then(Result::ok) == f.raised_head
 }
 
 /// 上限まで落ちた段が、直してコミットされたら、やり直すかを窓口に聞く(人の画面からは引っ込める)

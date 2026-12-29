@@ -324,7 +324,7 @@ async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
 
 /// セッションの手の様子
 #[derive(PartialEq)]
-pub(super) enum Hand {
+enum Hand {
     /// 動かしている(分からないときも)
     Busy,
     /// 止めている(終わったものも)
@@ -333,7 +333,7 @@ pub(super) enum Hand {
     Blocked,
 }
 
-pub(super) async fn hand(core: &Arc<Core>, id: &str) -> Hand {
+async fn hand(core: &Arc<Core>, id: &str) -> Hand {
     let s = id.to_string();
     let rec = match with_sessions(core, move |t, _| Ok(t.get(&s).cloned())).await {
         Ok(Some(rec)) => rec,

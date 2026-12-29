@@ -71,9 +71,9 @@ pub struct TaskRec {
     /// その前に進めたワークフロー(古いものから。記録の行から分かるので、書かない)
     #[serde(skip)]
     pub past_flows: Vec<std::sync::Arc<crate::flow::Flow>>,
-    /// 人への質問に、リード(いなければ窓口)が書いた文(いちばん新しく書いたもの)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worded: Option<Worded>,
+    /// 人への質問に、リード(いなければ窓口)が書いた文(質問ごとに1つ)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worded: Vec<Worded>,
     /// 片付けようとして見つかった、マージされていない変更(いちばん新しく見つけたもの)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<Left>,
@@ -90,9 +90,9 @@ pub struct TaskRec {
     /// 人に聞く前に待つこと(付けた順。済んだものも残す)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holds: Vec<Hold>,
-    /// 人が、選ばずに文で答えたこと(いちばん新しいもの)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub heard: Option<Heard>,
+    /// 人が、選ばずに文で答えたこと(質問ごとに、いちばん新しいもの)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heard: Vec<Heard>,
     /// ワークフローが、上限まで落ちて止まったこと(古いものから。同じことをまた聞いているのかを、人に見せるため)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Stop>,
@@ -110,6 +110,9 @@ pub struct Heard {
     /// リードか窓口が、人に出し直した
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub back: bool,
+    /// そのとき添えた返事(見立てを持てる質問では、そちらに出す)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
 }
 
 /// 上限まで落ちて止まったこと
@@ -133,6 +136,8 @@ pub enum StopEnd {
     Fixed,
     /// 人が、通っていないまま進めると決めた
     Waived,
+    /// 通らないまま、作業の流れをやめた
+    Quit,
 }
 
 /// 人に聞く前に待つこと(「スクショの確認」など)。済むまで、本体がこのタスクについて聞くことを、人に出さない
@@ -174,8 +179,8 @@ pub struct Worded {
 }
 
 impl Worded {
-    /// そのチケットを覚えていない人が、いきなり読んで分かる形か(長さと、内輪の言葉)
-    fn check(&self, t: &TaskRec) -> Result<()> {
+    /// そのチケットを覚えていない人が、いきなり読んで分かる形か(長さと、内輪の言葉)。`tickets` は、チケットの題
+    fn check(&self, t: &TaskRec, tickets: &[String]) -> Result<()> {
         for (what, s, max) in [("題", &self.question, 100), ("説明", &self.body, 400)] {
             let n = s.chars().count();
             if n == 0 || n > max || s.chars().any(|c| c.is_control() && c != '\n') {
@@ -186,13 +191,24 @@ impl Worded {
             bail!("題は1行にする");
         }
         let flow = t.flow.as_ref();
-        let titles = t.prs.iter().map(|p| p.title.as_str()).chain([t.title.as_str()]);
+        let titles =
+            t.prs.iter().map(|p| p.title.as_str()).chain([t.title.as_str()]).chain(tickets.iter().map(String::as_str));
         let ids = [Some(t.id.as_str()), flow.and_then(|f| f.ticket.as_deref())].into_iter().flatten();
         let inner = ["ワークフロー", "tk-", "commit", "worktree", "garenne task"].into_iter();
         // 短い題は、ふつうの言葉と重なりうるので見ない
         let words = titles.filter(|s| s.chars().count() >= 8).chain(ids).chain(inner);
         if let Some(w) = words.into_iter().find(|w| self.question.contains(w) || self.body.contains(w)) {
             bail!("「{w}」は、そのチケットを覚えていない人には分からない。人の目に見える言葉で書き直す");
+        }
+        // 段の名前(verify など)。英字の言葉の一部なら、別の言葉とみる
+        let steps = flow.and_then(|f| crate::workflow::parse(&f.def).ok()).map(|w| w.steps).unwrap_or_default();
+        let named = |s: &str, id: &str| {
+            let part = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            s.match_indices(id)
+                .any(|(i, _)| !part(s[..i].chars().next_back()) && !part(s[i + id.len()..].chars().next()))
+        };
+        if let Some(s) = steps.iter().find(|s| named(&self.question, &s.id) || named(&self.body, &s.id)) {
+            bail!("「{}」は、中の段の名前で、人には分からない。何をしているところかを書く", s.id);
         }
         Ok(())
     }
@@ -489,6 +505,11 @@ enum Event {
     LeftFound {
         digest: String,
         items: Vec<String>,
+    },
+    /// 人が文で答えたものに、返事を添えて出し直した(見立てを持てない質問)
+    Replied {
+        ask: String,
+        note: String,
     },
     /// 人が、選ばずに文で答えた(`Answered` と一緒に書く)
     Heard {
@@ -955,13 +976,13 @@ impl Tasks {
     }
 
     /// 人への質問 `w.ask` の文を書く。聞いていないものと、内輪の言葉の入ったものは断る
-    pub fn word(&mut self, id: &str, w: Worded) -> Result<TaskRec> {
+    pub fn word(&mut self, id: &str, w: Worded, tickets: &[String]) -> Result<TaskRec> {
         let t = self.open(id)?;
         if !t.asks().iter().any(|a| a.id == w.ask) {
             bail!("{} は、もう聞いていない(`garenne asks` で見る)", w.ask);
         }
         let w = Worded { ask: w.ask, question: w.question.trim().into(), body: w.body.trim().into() };
-        w.check(t)?;
+        w.check(t, tickets)?;
         self.record(id, Event::Worded(w))
     }
 
@@ -970,6 +991,15 @@ impl Tasks {
         let text = crate::question::one_line(text, "答えの文")?;
         let then = vec![Event::Heard { ask: ask.into(), text: text.clone(), head }];
         self.settle(id, who, ask, crate::ask::OTHER, Some(text), then)
+    }
+
+    /// 人が文で答えた `ask` に返事を添えて、人に出し直す
+    pub fn reply(&mut self, id: &str, ask: &str, note: Option<String>) -> Result<TaskRec> {
+        let note = check_long_note(note, "返事")?.context("返事を書く")?;
+        if self.open(id)?.heard_on(ask).is_none() {
+            bail!("{ask} は、人が文で答えて返事を待っているものでない");
+        }
+        self.record(id, Event::Replied { ask: ask.into(), note })
     }
 
     /// 残った変更を捨ててよいか(聞いていること `ask`)を、見立てを添えて人に上げる
@@ -1255,7 +1285,7 @@ impl TaskRec {
 
     /// 人が画面で答えたのに、まだリードにも窓口にも知らせていないもの
     pub fn untold(&self) -> impl Iterator<Item = &crate::ask::Answer> {
-        self.answers.iter().filter(|a| a.screen && a.told.is_none())
+        self.answers.iter().filter(|a| a.to_tell() && a.told.is_none())
     }
 
     /// セッション `from` がこのタスクのことを書いた文の、相対パスの基準。ふつうはその作業フォルダ `cwd`。それが、`from` の
@@ -1337,14 +1367,21 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         decisions: Vec::new(),
         flow: None,
         past_flows: Vec::new(),
-        worded: None,
+        worded: Vec::new(),
         left: None,
         clean_agreed: false,
         left_asked: 0,
         answers: Vec::new(),
         holds: Vec::new(),
-        heard: None,
+        heard: Vec::new(),
         stops: Vec::new(),
+    }
+}
+
+/// 人が文で答えた質問 `ask` を、人に出し直した
+fn came_back(t: &mut TaskRec, ask: &str, reply: Option<String>) {
+    if let Some(h) = t.heard.iter_mut().find(|h| h.ask == ask) {
+        (h.back, h.reply) = (true, reply);
     }
 }
 
@@ -1357,6 +1394,7 @@ fn note_stop(t: &mut TaskRec, was: Option<u32>) {
         s.end = match r.result {
             Some(crate::flow::RunResult::Passed) => Some(StopEnd::Fixed),
             Some(crate::flow::RunResult::Waived) => Some(StopEnd::Waived),
+            _ if f.status == crate::flow::FlowStatus::Stopped => Some(StopEnd::Quit),
             _ => None,
         };
     }
@@ -1458,17 +1496,23 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         Event::Flow { flow } => {
             // 始め直すと状態から消えるので、前のものを残す(画面で、前のチケットの工程も見せるため)
             if let (crate::flow::FlowEvent::Started { .. }, Some(f)) = (&flow, &t.flow) {
+                // 前の流れで止まったままのものは、もう直らない(次の流れの同じ名前の段で、直ったとみなさない)
+                t.stops.iter_mut().filter(|s| s.end.is_none()).for_each(|s| s.end = Some(StopEnd::Quit));
                 t.past_flows.push(std::sync::Arc::new(f.clone()));
             }
             let raised = matches!(flow, crate::flow::FlowEvent::Raised { .. });
             let was = t.flow.as_ref().map(|f| f.asked);
             crate::flow::apply(&mut t.flow, at_ms, flow);
             note_stop(t, was);
-            if let Some(h) = t.heard.as_mut().filter(|_| raised) {
-                h.back = true;
+            if let Some(ask) = t.flow.as_ref().filter(|_| raised).map(|f| crate::ask::flow_id(&t.id, f.asked)) {
+                came_back(t, &ask, None);
             }
         }
-        Event::Heard { ask, text, head } => t.heard = Some(Heard { ask, text, at_ms, head, back: false }),
+        Event::Heard { ask, text, head } => {
+            t.heard.retain(|h| h.ask != ask);
+            t.heard.push(Heard { ask, text, at_ms, head, back: false, reply: None });
+        }
+        Event::Replied { ask, note } => came_back(t, &ask, Some(note)),
         // 効くのは、人の答えと一緒に書いたものだけ(下の Answered)。前の版が答え無しで書いたものは、聞き直す
         Event::Discarded { .. } => {}
         Event::LeftFound { digest, items } => {
@@ -1476,13 +1520,18 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             let same = t.left.as_ref().filter(|l| l.items == items).map_or(0, |l| l.same + 1);
             t.left = Some(Left { asked: t.left_asked, digest, items, at_ms, same, keep: false, raised: None });
         }
-        Event::Worded(w) => t.worded = Some(w),
+        // 別の質問に書いた文は残す(もう聞いていないものは捨てる)
+        Event::Worded(w) => {
+            let open: Vec<String> = t.asks().into_iter().map(|a| a.id).collect();
+            t.worded.retain(|x| x.ask != w.ask && open.contains(&x.ask));
+            t.worded.push(w);
+        }
         Event::LeftRaised { note } => {
             if let Some(l) = t.left.as_mut() {
                 l.raised = Some(note);
             }
-            if let Some(h) = t.heard.as_mut() {
-                h.back = true;
+            if let Some(ask) = t.left.as_ref().map(|l| crate::ask::left_id(&t.id, l.asked)) {
+                came_back(t, &ask, None);
             }
         }
         Event::LeftKept { digest } => {
@@ -1935,5 +1984,31 @@ mod tests {
         t.close(&a, "片付けた").unwrap();
         assert!(t.decide(&a, "あとから", None, "claude-aaaaaa", None, None).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 質問の文は、質問ごとに残る。チケットの題と段の名前は断る
+    #[test]
+    fn words_are_kept_for_each_question() {
+        let def = "description = \"x\"\n[[step]]\nid = \"verify\"\nkind = \"script\"\nrun = [\"true\"]\n";
+        let mut t: TaskRec = serde_json::from_value(serde_json::json!({
+            "id": "t-1", "title": "題", "repo": "/r", "base": "main", "start": "origin/main", "branch": "b",
+            "worktree": "/w", "sessions": [], "created_ms": 0, "decisions": [], "closed": false,
+            "prs": [{"n": 1, "title": "a", "url": "https://github.com/me/p/pull/1", "state": "closed"}],
+            "flow": {"name": "x", "def": def, "at": "verify", "asked": 1, "runs": [],
+                "status": {"state": "asking", "limit": true, "told": true, "reason": "わけ"}}
+        }))
+        .unwrap();
+        let asks: Vec<String> = t.asks().into_iter().map(|a| a.id).collect();
+        assert_eq!(asks.len(), 2, "{asks:?}");
+        let word = |ask: &str, q: &str| Worded { ask: ask.into(), question: q.into(), body: "説明".into() };
+        for ask in asks.iter().chain([&asks[0]]) {
+            apply(&mut t, 1, Event::Worded(word(ask, "よいですか?")));
+        }
+        assert!(t.worded.len() == 2 && asks.iter().all(|a| t.is_worded(a)));
+        let tickets = ["看板のドラッグを修正する".to_string()];
+        let no = |q: &str| word(&asks[0], q).check(&t, &tickets).unwrap_err().to_string();
+        assert!(no("看板のドラッグを修正するのは、よいですか?").contains("覚えていない"));
+        assert!(no("verifyを飛ばしてよいですか?").contains("段の名前"));
+        word(&asks[0], "verify-kit を入れてよいですか?").check(&t, &tickets).unwrap();
     }
 }

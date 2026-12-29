@@ -135,6 +135,11 @@ pub fn check_note(note: Option<String>) -> anyhow::Result<Option<String>> {
 }
 
 impl Answer {
+    /// リード(いなければ窓口)に届けるものか。画面で答えたものと、どこから答えても、文だけのもの(段が動かないので、ほかでは気付けない)
+    pub fn to_tell(&self) -> bool {
+        self.screen || self.choice == OTHER
+    }
+
     /// 人が画面で答えたことを、リードや窓口に送る知らせの文
     pub fn notice(&self, task: &str, title: &str) -> String {
         if self.choice == OTHER {
@@ -287,12 +292,12 @@ impl TaskRec {
 
     /// 人が文で答えて、まだだれも返していないなら、それ
     pub fn heard_on(&self, ask: &str) -> Option<&crate::task::Heard> {
-        self.heard.as_ref().filter(|h| h.ask == ask && !h.back)
+        self.heard.iter().find(|h| h.ask == ask && !h.back)
     }
 
     /// 聞いていること `ask` の文を、リードか窓口が書いてあるか
     pub fn is_worded(&self, ask: &str) -> bool {
-        self.worded.as_ref().is_some_and(|w| w.ask == ask)
+        self.worded.iter().any(|w| w.ask == ask)
     }
 
     /// 聞いていること `ask` が、片付けで消える変更のことなら、その変更
@@ -452,7 +457,7 @@ impl TaskRec {
         }
         // リードが書いた文は、題と本文の頭に出す。本体の事実は、いつもそのすぐ下に出す
         for a in &mut out {
-            if let Some(w) = self.worded.as_ref().filter(|w| w.ask == a.id) {
+            if let Some(w) = self.worded.iter().find(|w| w.ask == a.id) {
                 (a.question, a.worded) = (w.question.clone(), true);
                 a.background = Some(
                     [Some(w.body.clone()), a.background.take()].into_iter().flatten().collect::<Vec<_>>().join("\n\n"),
@@ -484,8 +489,8 @@ impl Ask {
         }
     }
 
-    /// リードや窓口に送る知らせの文
-    pub fn notice(&self) -> String {
+    /// リードや窓口に送る知らせの文。`words` なら(人に出すところなら)、質問の文を先に書くよう頼む
+    pub fn notice(&self, words: bool) -> String {
         let mut s = format!(
             "タスク {}「{}」:{}",
             self.task.as_deref().unwrap_or("-"),
@@ -518,7 +523,7 @@ impl Ask {
                 how_to_word(&self.id),
                 self.id
             ));
-        } else if self.human && !self.worded {
+        } else if words && !self.worded {
             s.push_str(&format!(
                 "\n【先にすること】人に出す前に、2分のうちに、質問の文を書く:{}",
                 how_to_word(&self.id)
