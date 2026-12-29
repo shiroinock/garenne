@@ -171,9 +171,15 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Board => Ask::Board,
             ScreenOp::Task { task } => Ask::Task(task),
             ScreenOp::TaskFile { task, blob, name } => Ask::TaskFile { task, blob, name },
-            ScreenOp::TicketAdd { title, body, repo, priority } => {
-                Ask::Ticket(TicketAct::Add { title, body, cwd: repo, priority, after: Vec::new(), said: None })
-            }
+            ScreenOp::TicketAdd { title, body, repo, priority } => Ask::Ticket(TicketAct::Add {
+                title,
+                body,
+                change: None,
+                cwd: repo,
+                priority,
+                after: Vec::new(),
+                said: None,
+            }),
             ScreenOp::TicketPick { ticket, seen } => {
                 Ask::Ticket(TicketAct::Pick { id: ticket, said: None, seen: Some(seen) })
             }
@@ -328,6 +334,7 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
                     .inspect_err(|e| eprintln!("garenne: チケットと routine の様子が分からない: {e:#}"))
                     .ok(),
                 usage: Some(core.usage.lock().unwrap_or_else(|e| e.into_inner()).all()),
+                paces: Some(core.paces.lock().unwrap_or_else(|e| e.into_inner()).clone()),
             })
         };
         match made.await {

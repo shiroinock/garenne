@@ -117,7 +117,8 @@ final class Notifier: NSObject, ObservableObject {
         var now: [String: Item] = [:]
         order = []
         for a in model.asks where a.onlyHuman {
-            let title = a.title ?? a.from.map { model.name(of: $0) } ?? "garenne"
+            // 本体が聞くものは、質問の題に作業の題が入っている
+            let title = a.from == nil ? "あなたの答えを待っています" : a.title ?? a.from.map { model.name(of: $0) } ?? "garenne"
             let i = Item(key: "ask:\(a.id)", title: title, body: Self.short(a.question), ask: a.id)
             now[i.key] = i
             order.append(i.key)

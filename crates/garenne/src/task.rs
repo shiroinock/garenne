@@ -71,6 +71,9 @@ pub struct TaskRec {
     /// その前に進めたワークフロー(古いものから。記録の行から分かるので、書かない)
     #[serde(skip)]
     pub past_flows: Vec<std::sync::Arc<crate::flow::Flow>>,
+    /// 人への質問に、リード(いなければ窓口)が書いた文(質問ごとに1つ)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worded: Vec<Worded>,
     /// 片付けようとして見つかった、マージされていない変更(いちばん新しく見つけたもの)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<Left>,
@@ -115,6 +118,52 @@ pub struct HoldDone {
     /// 確かめた結果(画像の場所も書ける)。このあとのマージの質問に添える
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// 人への質問の、リードが書いた文。題と本文の頭に出し、事実と選択肢は本体のものを出す
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worded {
+    pub ask: String,
+    /// 題(何を決めてほしいか)
+    pub question: String,
+    /// 短い説明(人にとって何が変わるか・何が大丈夫で何がまだか)
+    pub body: String,
+}
+
+impl Worded {
+    /// そのチケットを覚えていない人が、いきなり読んで分かる形か(長さと、内輪の言葉)。`tickets` は、チケットの題
+    fn check(&self, t: &TaskRec, tickets: &[String]) -> Result<()> {
+        for (what, s, max) in [("題", &self.question, 100), ("説明", &self.body, 400)] {
+            let n = s.chars().count();
+            if n == 0 || n > max || s.chars().any(|c| c.is_control() && c != '\n') {
+                bail!("{what}は、制御文字を含まない 1〜{max} 文字にする(今は {n} 文字)");
+            }
+        }
+        if self.question.contains('\n') {
+            bail!("題は1行にする");
+        }
+        let flow = t.flow.as_ref();
+        let titles =
+            t.prs.iter().map(|p| p.title.as_str()).chain([t.title.as_str()]).chain(tickets.iter().map(String::as_str));
+        let ids = [Some(t.id.as_str()), flow.and_then(|f| f.ticket.as_deref())].into_iter().flatten();
+        let inner = ["ワークフロー", "tk-", "commit", "worktree", "garenne task"].into_iter();
+        // 短い題は、ふつうの言葉と重なりうるので見ない
+        let words = titles.filter(|s| s.chars().count() >= 8).chain(ids).chain(inner);
+        if let Some(w) = words.into_iter().find(|w| self.question.contains(w) || self.body.contains(w)) {
+            bail!("「{w}」は、そのチケットを覚えていない人には分からない。人の目に見える言葉で書き直す");
+        }
+        // 段の名前(verify など)。英字の言葉の一部なら、別の言葉とみる
+        let steps = flow.and_then(|f| crate::workflow::parse(&f.def).ok()).map(|w| w.steps).unwrap_or_default();
+        let named = |s: &str, id: &str| {
+            let part = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            s.match_indices(id)
+                .any(|(i, _)| !part(s[..i].chars().next_back()) && !part(s[i + id.len()..].chars().next()))
+        };
+        if let Some(s) = steps.iter().find(|s| named(&self.question, &s.id) || named(&self.body, &s.id)) {
+            bail!("「{}」は、中の段の名前で、人には分からない。何をしているところかを書く", s.id);
+        }
+        Ok(())
+    }
 }
 
 /// 片付けを止めている、マージされていない変更
@@ -413,6 +462,8 @@ enum Event {
     LeftRaised {
         note: String,
     },
+    /// 人への質問 `ask` の、題と短い説明を書いた(前に書いたものがあれば、置き換える)
+    Worded(Worded),
     /// 残った変更は残すと答えた
     LeftKept {
         digest: String,
@@ -862,6 +913,17 @@ impl Tasks {
         self.record(id, Event::LeftGone)
     }
 
+    /// 人への質問 `w.ask` の文を書く。聞いていないものと、内輪の言葉の入ったものは断る
+    pub fn word(&mut self, id: &str, w: Worded, tickets: &[String]) -> Result<TaskRec> {
+        let t = self.open(id)?;
+        if !t.asks().iter().any(|a| a.id == w.ask) {
+            bail!("{} は、もう聞いていない(`garenne asks` で見る)", w.ask);
+        }
+        let w = Worded { ask: w.ask, question: w.question.trim().into(), body: w.body.trim().into() };
+        w.check(t, tickets)?;
+        self.record(id, Event::Worded(w))
+    }
+
     /// 残った変更を捨ててよいか(聞いていること `ask`)を、見立てを添えて人に上げる
     pub fn raise_left(&mut self, id: &str, ask: &str, note: Option<String>) -> Result<TaskRec> {
         let note = check_long_note(note, "見立て")?.context("人が決められるように、何が消えるかと見立てを書く")?;
@@ -1227,6 +1289,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         decisions: Vec::new(),
         flow: None,
         past_flows: Vec::new(),
+        worded: Vec::new(),
         left: None,
         clean_agreed: false,
         left_asked: 0,
@@ -1336,6 +1399,12 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             t.left_asked += 1;
             let same = t.left.as_ref().filter(|l| l.items == items).map_or(0, |l| l.same + 1);
             t.left = Some(Left { asked: t.left_asked, digest, items, at_ms, same, keep: false, raised: None });
+        }
+        // 別の質問に書いた文は残す(もう聞いていないものは捨てる)
+        Event::Worded(w) => {
+            let open: Vec<String> = t.asks().into_iter().map(|a| a.id).collect();
+            t.worded.retain(|x| x.ask != w.ask && open.contains(&x.ask));
+            t.worded.push(w);
         }
         Event::LeftRaised { note } => {
             if let Some(l) = t.left.as_mut() {
@@ -1549,8 +1618,14 @@ mod tests {
         let mut t = Tasks::load(&d).unwrap();
         let a = t.mint_id().unwrap();
         t.create(&a, created("1")).unwrap();
-        let start =
-            FlowEvent::Started { name: "x".into(), def: "".into(), first: "s".into(), ticket: None, named: false };
+        let start = FlowEvent::Started {
+            name: "x".into(),
+            def: "".into(),
+            first: "s".into(),
+            ticket: None,
+            named: false,
+            work: None,
+        };
         t.flow(&a, |_| Ok(Some(start))).unwrap();
         t.flow(&a, |_| Ok(Some(FlowEvent::Asked { reason: "r".into(), limit: false, head: None }))).unwrap();
         let to = |n: u32| Answering { ask: Some(format!("{a}/flow-{n}")), screen: true, ..Default::default() };
@@ -1786,5 +1861,31 @@ mod tests {
         t.close(&a, "片付けた").unwrap();
         assert!(t.decide(&a, "あとから", None, "claude-aaaaaa", None, None).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 質問の文は、質問ごとに残る。チケットの題と段の名前は断る
+    #[test]
+    fn words_are_kept_for_each_question() {
+        let def = "description = \"x\"\n[[step]]\nid = \"verify\"\nkind = \"script\"\nrun = [\"true\"]\n";
+        let mut t: TaskRec = serde_json::from_value(serde_json::json!({
+            "id": "t-1", "title": "題", "repo": "/r", "base": "main", "start": "origin/main", "branch": "b",
+            "worktree": "/w", "sessions": [], "created_ms": 0, "decisions": [], "closed": false,
+            "prs": [{"n": 1, "title": "a", "url": "https://github.com/me/p/pull/1", "state": "closed"}],
+            "flow": {"name": "x", "def": def, "at": "verify", "asked": 1, "runs": [],
+                "status": {"state": "asking", "limit": true, "told": true, "reason": "わけ"}}
+        }))
+        .unwrap();
+        let asks: Vec<String> = t.asks().into_iter().map(|a| a.id).collect();
+        assert_eq!(asks.len(), 2, "{asks:?}");
+        let word = |ask: &str, q: &str| Worded { ask: ask.into(), question: q.into(), body: "説明".into() };
+        for ask in asks.iter().chain([&asks[0]]) {
+            apply(&mut t, 1, Event::Worded(word(ask, "よいですか?")));
+        }
+        assert!(t.worded.len() == 2 && asks.iter().all(|a| t.is_worded(a)));
+        let tickets = ["看板のドラッグを修正する".to_string()];
+        let no = |q: &str| word(&asks[0], q).check(&t, &tickets).unwrap_err().to_string();
+        assert!(no("看板のドラッグを修正するのは、よいですか?").contains("覚えていない"));
+        assert!(no("verifyを飛ばしてよいですか?").contains("段の名前"));
+        word(&asks[0], "verify-kit を入れてよいですか?").check(&t, &tickets).unwrap();
     }
 }

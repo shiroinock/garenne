@@ -49,6 +49,7 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
         .env("GARENNE_DATA_DIR", dir.join("data"))
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_WINDOWS_POLL_MS", "0")
+        .env("GARENNE_REVERTS_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env_remove("GARENNE_SESSION_ID");
     if let Some(s) = session {
@@ -71,6 +72,7 @@ pub fn spawn_core(dir: &Path) -> Child {
         .env("GARENNE_DATA_DIR", dir.join("data"))
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_WINDOWS_POLL_MS", "0")
+        .env("GARENNE_REVERTS_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
         .spawn()
@@ -240,7 +242,7 @@ impl Launcher {
         exe(
             &dir.join("gh"),
             format!(
-                "#!/bin/sh\nf='{}'/\"$(basename \"$3\")\"\n[ -f \"$f\" ] || {{ echo 'no pull requests found' >&2; exit 1; }}\n[ -p \"$f.wait\" ] && cat \"$f.wait\"\ncat \"$f\"\n",
+                "#!/bin/sh\nf='{}'/\"$(basename -- \"$3\")\"\n[ -f \"$f\" ] || {{ echo 'no pull requests found' >&2; exit 1; }}\n[ -p \"$f.wait\" ] && cat \"$f.wait\"\ncat \"$f\"\n",
                 dir.join("gh-prs").display()
             ),
         );
@@ -256,7 +258,7 @@ impl Launcher {
         // 報告が届いたことを窓口に知らせるのは、それを確かめる試験だけにする(ほかの試験の、知らせの数を変えないように)
         cmd.env("GARENNE_REPORT_WAKE_MS", "3600000");
         // 使用量を聞くのも、それを確かめる試験だけにする
-        cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_WINDOWS_POLL_MS", "0");
+        cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_WINDOWS_POLL_MS", "0").env("GARENNE_REVERTS_POLL_MS", "0");
         cmd.env("GARENNE_ROOM_POLL_MS", "0");
         cmd.env("GARENNE_WAITS_POLL_MS", "0");
         cmd.env("GARENNE_LOAD_POLL_MS", "0");
@@ -268,6 +270,10 @@ impl Launcher {
     }
 
     pub fn serve(mut cmd: Command, dir: &Path) -> Child {
+        // 質問の文を書くのは、試すときだけ待つ
+        if !cmd.get_envs().any(|(k, _)| k == "GARENNE_WORDS_MS") {
+            cmd.env("GARENNE_WORDS_MS", "0");
+        }
         cmd.arg("serve")
             .envs(LOCAL_GIT)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
@@ -304,6 +310,7 @@ impl Launcher {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
             cmd.env("GARENNE_USAGE_POLL_MS", "0")
                 .env("GARENNE_WINDOWS_POLL_MS", "0")
+                .env("GARENNE_REVERTS_POLL_MS", "0")
                 .env("GARENNE_ROOM_POLL_MS", "0")
                 .env("GARENNE_WAITS_POLL_MS", "0");
             cmd.env("GARENNE_LOAD_POLL_MS", "0");

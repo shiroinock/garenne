@@ -1087,8 +1087,8 @@ enum SelfTest {
             Task { await desk() }
             return
         }
-        if mode == "kanban-speed" {
-            Task { await kanbanSpeed() }
+        if mode == "kanban-speed" || mode == "kanban-loop" {
+            Task { await kanbanSpeed(loop: mode == "kanban-loop") }
             return
         }
         if mode == "kanban" {
@@ -1119,8 +1119,8 @@ enum SelfTest {
             zoom()
             return
         }
-        if let mode, mode.hasPrefix("first-") {
-            Task { await firstOpen(mode == "first-waiting" ? [.waiting, .board] : [.board, .waiting]) }
+        if let mode, mode == "first-board" {
+            Task { await firstOpen() }
             return
         }
         if mode == "slide" {
@@ -2000,7 +2000,7 @@ extension SelfTest {
             }
         }
         func report(_ what: String) {
-            log("SELFTEST \(what) open=\(SidebarState.shared.isOpen) asks=\(model.asks.map { "\($0.id):\($0.onlyHuman)" }) "
+            log("SELFTEST \(what) open=\(AnswerState.shared.isOpen) asks=\(model.asks.map { "\($0.id):\($0.onlyHuman)" }) "
                 + "drafts=\(model.drafts.values.map { "\($0.sending) \($0.error ?? "-")" }) error=\(model.error ?? "-")")
         }
         step(4) {
@@ -2008,24 +2008,23 @@ extension SelfTest {
             report("listed")
             // レビュー依頼のような長いものも、一度に写るように
             NSApp.windows.first(where: \.isVisible)?.setFrame(NSRect(x: 80, y: 60, width: 900, height: 960), display: true)
-            SidebarState.shared.open(.waiting)
+            AnswerState.shared.toggle()
         }
         step(5.5) {
             shot("1-open")
             // 欄で Tab を押しても、文字は入らず、次の欄へ移る
             @MainActor func tab() {
                 // アプリが手前に無いことがあるので、keyWindow でなく見えている窓に、入力の列を通して送る
-                func field(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? v.subviews.lazy.compactMap(field).first }
-                guard let w = NSApp.windows.first(where: \.isVisible), let f = w.contentView.flatMap(field) else { return log("SELFTEST BAD no-field") }
-                w.makeFirstResponder(f)
+                guard let w = NSApp.windows.first(where: \.isVisible), AnswerState.shared.writing else { return log("SELFTEST BAD no-field") }
                 let before = w.firstResponder
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
                     if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
                                                 context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48) { NSApp.postEvent(e, atStart: false) }
                 }
-                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) inside=\(SidebarState.shared.hasKeys) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
+                step(0.3) { log("SELFTEST tab window=\(type(of: w)) moved=\(before !== w.firstResponder) notes=\(model.drafts.values.map { $0.note }) to=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") one-line=\(AskField.oneLine("a\tb\r\nc👨‍👩‍👧"))") }
             }
-            tab()
+            AnswerState.shared.go(.note)
+            step(0.4) { tab() }
         }
         step(6.5) {
             guard let a = model.asks.first(where: \.onlyHuman) else { return log("SELFTEST done") }

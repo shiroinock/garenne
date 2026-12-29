@@ -23,7 +23,15 @@ pub(super) async fn flow_act(
                     not_yet.join("・")
                 );
             }
-            let ev = FlowEvent::Started { name, def, first: wf.steps[0].id.clone(), ticket, named };
+            // 質問で、何の作業かを言えるように、人にとって何が変わるか(無ければ、チケットの題)を残す(読めなくても、始めるのは止めない)
+            let work = match ticket.clone() {
+                Some(k) => {
+                    let of = |t: &crate::ticket::Ticket| t.change.clone().unwrap_or(t.title.clone());
+                    with_tickets(core, move |ts| ts.get(&k).map(of)).await.ok()
+                }
+                None => None,
+            };
+            let ev = FlowEvent::Started { name, def, first: wf.steps[0].id.clone(), ticket, named, work };
             with_tasks(core, move |t| {
                 t.flow(&id, |t| match &t.flow {
                     Some(f) if f.active() => {
@@ -163,7 +171,7 @@ pub(super) async fn flow_act(
             })
             .await
         }
-        TaskAct::FlowRaise { ask, note } => {
+        TaskAct::FlowRaise { ask, note, .. } => {
             let note =
                 crate::task::check_long_note(Some(note), "見立て")?.context("人が決められるように、見立てを書く")?;
             with_tasks(core, move |t| {
@@ -323,20 +331,21 @@ pub(super) fn flow_notice(
             if let Some(a) = ask.as_mut().filter(|_| no_desk) {
                 a.human = true;
             }
-            let mut body = ask.as_ref().map(|a| a.notice()).unwrap_or_default();
-            let quiet = ask.and_then(|a| t.quiet(&a.id));
+            let quiet = ask.as_ref().and_then(|a| t.quiet(&a.id));
+            // 人に出すものは、どれも、文を書くのを待ってから出す(`left_to_word`)
+            let mut body = ask.map(|a| a.notice(a.human || quiet.is_none())).unwrap_or_default();
             let raise = format!(
-                "人に決めてもらうしかないもの(手元では確かめられない、など)だけ、`garenne task raise {} \"<何が足りないかと、見立て>\"` で人に上げる。",
+                "人に決めてもらうしかないもの(手元では確かめられない、など)だけ、先に `garenne task word` で質問の文を書いてから、`garenne task raise {} \"<何が足りないかと、見立て>\"` で人に上げる。",
                 crate::ask::flow_id(id, f.asked)
             );
             // 直せるのは誰か・人に出しているか・何を待っているかを、組み合わせごとに書く
             body.push_str(&match (quiet, f.lead_can_fix()) {
                 // 窓口がいなくて、リードに知らせている
                 (Some(why), _) if why == crate::ask::DESK && no_desk => {
-                    "\n窓口がいないので、人にも出している。決めるのは人(か、戻ってきた窓口)で、リードは決められない。".into()
+                    "\n窓口がいないので、人にも出す。決めるのは人(か、戻ってきた窓口)で、リードは決められない。".into()
                 }
-                (Some(why), _) if why == crate::ask::DESK => String::new(),
-                (None, true) => "\n人にも出している。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
+                (Some(why), _) if why == crate::ask::DESK => "\n差分が、頼まれたことに合っているかを見て決める。".into(),
+                (None, true) => "\n人にも出す。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
                 (None, false) => String::new(),
                 (Some(why), true) if why == crate::ask::LEAD => {
                     format!("\n人には出していない。直してコミットし、やり直す。{raise}")

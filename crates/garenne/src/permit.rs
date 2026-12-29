@@ -111,7 +111,7 @@ pub fn judge(facts: &Facts, merge: Level, other: Level) -> Judged {
 fn odd(x: &Facts) -> Vec<String> {
     let mut out = Vec::new();
     if x.pr.head != x.head {
-        out.push("確かめた commit と、PR の中身が違う".into());
+        out.push("確かめた中身と、PR の中身が違う".into());
     }
     // CI:1つ以上付いていて、必須でないものも含めて、全部が通っている
     if x.pr.checks.is_empty() {
@@ -138,20 +138,20 @@ fn odd(x: &Facts) -> Vec<String> {
                     Some(RunResult::Passed) if last.is_some_and(|r| r.review.is_some()) => reviewed = true,
                     // 決めた回数を流したあとの、別の目のレビュー
                     Some(RunResult::Skipped) => {}
-                    _ => out.push(format!("{name}が、いまの commit で通っていない")),
+                    _ => out.push(format!("{name}が、いまの中身で通っていない")),
                 }
             }
             // 人が飛ばすと決めたもの(確かめ残しだけのときも)は、通ったことにしない
             StepKind::Verify { .. }
             | StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. } => match result {
                 Some(RunResult::Passed | RunResult::Skipped) => {}
-                _ => out.push(format!("{name}が、いまの commit で通っていない")),
+                _ => out.push(format!("{name}が、いまの中身で通っていない")),
             },
             _ => {}
         }
     }
     if !reviewed {
-        out.push("いまの commit を見て通ったレビューが無い".into());
+        out.push("いまの中身を見て通ったレビューが無い".into());
     }
     // 残した小さい指摘は、忘れないように書き残せる
     let nits = crate::merge::nits(x.flow).len();

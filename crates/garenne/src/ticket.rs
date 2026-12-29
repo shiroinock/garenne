@@ -124,6 +124,9 @@ pub struct Ticket {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// 済むと、人にとって何が変わるか(1文。人への質問で、何の作業かを言うのに使う)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
     /// 元のチェックアウトの場所
     pub repo: String,
     #[serde(default)]
@@ -229,6 +232,15 @@ pub fn fate(prs: &[(&crate::task::PlannedPr, bool)], since: u64) -> Fate {
     }
 }
 
+/// マージを待つだけか:チケットの PR `prs`(予定に足した順)を全部出してあり、最後だと言ってあり、まだ開いているものがある
+pub fn only_merges_left(prs: &[&crate::task::PlannedPr]) -> bool {
+    use crate::task::PrState;
+    let live: Vec<_> = prs.iter().filter(|p| !matches!(p.state, PrState::Superseded | PrState::Cancelled)).collect();
+    live.iter().all(|p| matches!(p.state, PrState::Open | PrState::Merged))
+        && live.iter().any(|p| p.state == PrState::Open)
+        && live.last().is_some_and(|p| p.more == Some(false))
+}
+
 /// 窓口を起こしたきっかけ
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -265,6 +277,8 @@ pub struct Edit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Vec<String>>,
@@ -279,6 +293,8 @@ pub enum TicketAct {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<String>,
         cwd: String,
         #[serde(default)]
         priority: Priority,
@@ -571,6 +587,9 @@ impl Tickets {
                 if let Some(v) = edit.body {
                     t.body = Some(v).filter(|b| !b.is_empty());
                 }
+                if let Some(v) = edit.change {
+                    t.change = Some(v).filter(|b| !b.is_empty());
+                }
                 if let Some(v) = edit.priority {
                     t.priority = v;
                 }
@@ -774,6 +793,7 @@ mod tests {
             id: String::new(),
             title: title.into(),
             body: None,
+            change: None,
             repo: "/r".into(),
             priority,
             after: after.iter().map(|s| s.to_string()).collect(),
