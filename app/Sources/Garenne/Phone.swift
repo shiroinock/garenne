@@ -174,7 +174,7 @@ private struct PairingCode: View {
             }
             Text("\(Text(Date(timeIntervalSince1970: Double(pairing.expiresMs) / 1000), style: .timer)) のあいだ、1回だけ使える")
                 .foregroundStyle(.secondary).monospacedDigit()
-            Text("スマホのアプリで読む。読めなければ、アドレスと番号を打つ。")
+            Text("スマホの garenne のアプリの中で読む。読めなければ、アドレスと番号を打つ。")
                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
