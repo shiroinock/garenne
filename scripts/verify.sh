@@ -137,7 +137,9 @@ app() {
   if [ -n "$front" ]; then
     echo "人の画面の前に出して流す。言われたこと: $front"
   else
-    nohup "$watcher" "$bin" > "$G/watch.log" 2>&1 &
+    # 前の回の記録を、今回のものと取り違えない
+    : > "$G/watch.log"
+    nohup "$watcher" "$bin" >> "$G/watch.log" 2>&1 &
     echo "$!" > "$G/watch.pid"
     for ((i = 0; i < 50; i++)); do ! grep -q 'WATCH ready' "$G/watch.log" || break; sleep 0.1; done
     grep -q 'WATCH ready' "$G/watch.log" || die "見張りが立たない(記録: $G/watch.log)"
@@ -153,12 +155,17 @@ app() {
     sleep 1
     if grep -qE 'SELFTEST (done|BAD 知らない試し)' "$G/$mode.log"; then break; fi
     kill -0 "$pid" 2>/dev/null || { unwatch; die "画面が途中で終わった(記録: $G/$mode.log)"; }
+    [ -n "$front" ] || watching || { stop_app; die "見張りが途中で終わった(記録: $G/watch.log)"; }
   done
   grep SELFTEST "$G/$mode.log" || die "試しの手順が動いていない(記録: $G/$mode.log)"
   if grep -q 'SELFTEST BAD 知らない試し' "$G/$mode.log"; then die "試しの名前が違う: $mode"; fi
   echo "記録: $G/$mode.log  撮ったもの: $G/shots/$mode"
   # 残すときは、止めるまで見張り続ける
-  if [ -n "$keep" ]; then ! grep 'WATCH BAD' "$G/watch.log" || die "人の画面に出た(記録: $G/watch.log)"; else stop_app; fi
+  if [ -z "$keep" ]; then
+    stop_app
+  elif [ -z "$front" ] && grep 'WATCH BAD' "$G/watch.log"; then
+    die "人の画面に出た(記録: $G/watch.log)"
+  fi
   if [ "$mode" != window ] && ! grep -q 'SELFTEST done' "$G/$mode.log"; then echo "$wait 秒たっても SELFTEST done は出ていない(出ない試しもある。足りなければ、秒を延ばす)"; fi
 }
 
@@ -295,23 +302,25 @@ stop_app() {
   unwatch
 }
 
-# 見張りを終わらせ、人の画面に出ていたら落とす
+# 見張りが動いているか
+watching() { case "$(ps -o command= -p "$(cat "$G/watch.pid")" 2>/dev/null)" in *"trialwatch $G/"*) ;; *) return 1 ;; esac; }
+
+# 見張りを終わらせ、人の画面に出ていたか、終わりまで見張れていなければ落とす
 unwatch() {
-  local pid
   [ -f "$G/watch.pid" ] || return 0
-  pid="$(cat "$G/watch.pid")"
+  if watching; then end "$(cat "$G/watch.pid")"; fi
   rm -f "$G/watch.pid"
-  case "$(ps -o command= -p "$pid" 2>/dev/null)" in *"trialwatch $G/"*) end "$pid" ;; esac
   sed 's/^/見張り: /' "$G/watch.log"
+  grep -q 'WATCH end' "$G/watch.log" || die "見張りが途中で終わったので、出ていなかったとは言えない(記録: $G/watch.log)"
   ! grep -q 'WATCH BAD' "$G/watch.log" || die "見張りが落とした。人の画面に出たのなら、流し直さず、窓口に上げる(記録: $G/watch.log)"
 }
 
 stop() {
-  local pid s
+  local pid s out=0
   enter "${1:-}"
   command -v lsof > /dev/null || die "lsof が無いので、止める相手を見つけられない"
-  # 画面は、本体が止まると立て直すので、先に止める
-  stop_app
+  # 画面は、本体が止まると立て直すので、先に止める。見張りが落としていても、残りは止める
+  (stop_app) || out=1
   for s in core pty tailscaled; do
     [ -S "$G/$s.sock" ] || continue
     for pid in $(lsof -t "$G/$s.sock" 2>/dev/null | sort -u); do end "$pid"; done
@@ -320,6 +329,7 @@ stop() {
     [ -z "$(lsof -t "$G/$s.sock" 2>/dev/null || true)" ] || die "$G/$s.sock を持つものが残っている"
   done
   echo "止まった。置き場は残してある: $G"
+  return "$out"
 }
 
 case "${1:-}" in
