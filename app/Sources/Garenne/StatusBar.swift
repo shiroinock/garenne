@@ -138,7 +138,7 @@ private struct UsageGauge: View {
             .overlay {
                 if let past {
                     GeometryReader { g in
-                        Capsule().fill(.primary).frame(width: 2, height: g.size.height + 6)
+                        Capsule().fill(.primary).frame(width: 2, height: 12)
                             .position(x: g.size.width * past, y: g.size.height / 2)
                     }
                 }
@@ -199,9 +199,12 @@ extension UsagePace {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ja_JP")
         f.dateFormat = "M/d(E) H時ごろ"
-        let at = [outMeanMs, outRecentMs].compactMap { $0 }.sorted().map { f.string(from: Date(timeIntervalSince1970: Double($0) / 1000)) }
+        let at = [outMeanMs, outRecentMs].compactMap { $0 }.sorted().map { Date(timeIntervalSince1970: Double($0) / 1000) }
         guard let first = at.first, let last = at.last else { return nil }
-        return first == last ? first : "\(first)〜\(last)"
+        let from = f.string(from: first)
+        if from == f.string(from: last) { return from }
+        if Calendar.current.isDate(first, inSameDayAs: last) { f.dateFormat = "H時ごろ" }
+        return "\(from)〜\(f.string(from: last))"
     }
 }
 
@@ -411,10 +414,14 @@ extension SelfTest {
         }
         step(12) { shot("6-detail", NSApp.windows.first { $0.isVisible && $0.className.contains("Popover") }) }
         // ペース:余り気味・使いすぎ気味・始まったばかり
-        func detail(_ u: AgentUsage, _ p: UsagePace) -> NSImage? {
-            let r = ImageRenderer(content: UsageDetail(usage: u, paces: [p], now: Date()).background(Color(nsColor: .windowBackgroundColor)))
-            r.scale = 2
-            return r.nsImage
+        func detail(_ u: AgentUsage, _ p: UsagePace) -> Data? {
+            // ImageRenderer は、標準の目盛りを描けない
+            let v = NSHostingView(rootView: UsageDetail(usage: u, paces: [p], now: Date()).background(Color(nsColor: .windowBackgroundColor)))
+            v.frame.size = v.fittingSize
+            v.layoutSubtreeIfNeeded()
+            guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
+            v.cacheDisplay(in: v.bounds, to: r)
+            return r.representation(using: .png, properties: [:])
         }
         step(12.8) {
             let calm = usage(.claude, [("週", 33, 0.4 * 10080)], at: -1), over = usage(.codex, [("週", 66, 0.56 * 10080)], at: -1)
@@ -427,12 +434,13 @@ extension SelfTest {
                 log("SELFTEST \(ok ? "ok" : "BAD") \(name)")
             }
             for (name, u, p) in [("8-calm", calm, a), ("9-over", over, b), ("10-young", young, c)] {
-                let png = detail(u, p)?.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?.representation(using: .png, properties: [:])
+                let png = detail(u, p)
                 if png == nil { log("SELFTEST BAD \(name)") }
                 try? png?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
             }
             // Codex は、5時間の枠のほうが詰まっていても、週の枠のことを言う
-            (model.usage, model.paces) = ([calm, usage(.codex, [("5時間", 70, 80), ("週", 66, 0.56 * 10080)], at: -1)], [a, b])
+            (model.usage, model.paces) = ([calm, usage(.codex, [("5時間", 70, 80), ("週", 66, 0.56 * 10080)], at: -1)],
+                                         [a, b, UsagePace(agent: .codex, name: "5時間", startMs: ms(-220))])
         }
         step(13.4) { shot("7-pace", main()) }
         step(13.8) {
