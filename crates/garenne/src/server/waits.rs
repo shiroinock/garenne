@@ -25,8 +25,10 @@ enum Pr {
     Ready,
     /// CI は通ったが、GitHub が止めている(承認が足りない、など)
     Blocked,
-    /// リードが何かするまで進まない(CI が落ちた・下書き・ぶつかっている・取り込みが要る)
+    /// リードが何かするまで進まない(CI が落ちた・下書き)
     Stuck,
+    /// リードが取り込むまで進まない(ぶつかっている・遅れている)
+    Behind,
     /// CI は通り、マージできるかを GitHub が調べている(ふつうは数秒で決まる)。マージを待っているとみなす
     Checking,
     /// もう閉じたかマージされた(記録には、PR の見張りが書く)
@@ -218,16 +220,22 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
         let Ok(Ok(seen)) = seen.await else { continue };
         let state = match (crate::gate::ci_passed(&seen), seen.merge_state.as_str()) {
             _ if seen.state != PrState::Open => Pr::Over,
-            (Some(false), _) | (_, "DIRTY" | "BEHIND") => Pr::Stuck,
-            _ if seen.draft || seen.mergeable == "CONFLICTING" => Pr::Stuck,
+            (Some(false), _) => Pr::Stuck,
+            (_, "DIRTY" | "BEHIND") => Pr::Behind,
+            _ if seen.mergeable == "CONFLICTING" => Pr::Behind,
+            _ if seen.draft => Pr::Stuck,
             (None, _) => Pr::Ci,
             // まだ付いていない必須の検査があるか、承認が足りない
-            (Some(true), "BLOCKED") if seen.running > 0 => Pr::Ci,
-            (Some(true), "BLOCKED") => Pr::Blocked,
             (Some(true), "CLEAN" | "HAS_HOOKS" | "UNSTABLE") => Pr::Ready,
+            _ if seen.running > 0 => Pr::Ci,
+            (Some(true), "BLOCKED") => Pr::Blocked,
             _ => Pr::Checking,
         };
-        let known = lock().get(&url).is_some_and(|(_, head, was)| (head, *was) == (&seen.head, state));
+        // 調べ直しているだけなら、同じ commit の、GitHub が決めた前の様子がまだ当てはまる
+        let before = lock().get(&url).filter(|(_, head, _)| *head == seen.head).map(|(.., was)| *was);
+        let checking = state == Pr::Checking;
+        let state = before.filter(|b| checking && matches!(b, Pr::Ready | Pr::Blocked | Pr::Behind)).unwrap_or(state);
+        let known = before == Some(state);
         let ev = Event::Ready { task, n, head: seen.head.clone() };
         // 書けなければ、次に見たときに書き直す
         if state == Pr::Ready && !known && !save(core, ev).await {
@@ -235,7 +243,7 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>) -> Result<
         }
         // 調べている途中のものは、次の回に聞き直す
         let now = tokio::time::Instant::now();
-        let at = if state == Pr::Checking { now.checked_sub(keep).unwrap_or(now) } else { now };
+        let at = if checking { now.checked_sub(keep).unwrap_or(now) } else { now };
         lock().insert(url, (at, seen.head, state));
     }
     Ok(())
