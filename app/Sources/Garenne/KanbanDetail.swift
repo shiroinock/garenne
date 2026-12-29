@@ -258,6 +258,11 @@ private struct KanbanEntryView: View {
                 title(entry.line)
                 if m.state == .assigned, let who = m.to { fact(KanbanText.owner, KanbanText.lead(who)) }
                 if let w = m.why { fact(KanbanText.why, w) }
+                if m.state == .done { fact(KanbanText.finisher, m.by) }
+                if let t = item.ticket, t.state == .done, m == t.moves?.last {
+                    Button(KanbanText.undo) { BoardState.shared.pick(t) }.help(KanbanText.undoHelp)
+                    FailText(key: t.id)
+                }
             case .pr(let p):
                 title(p.title)
                 Label([p.url.flatMap(KanbanEntry.number), p.state.label].compactMap { $0 }.joined(separator: " · "), systemImage: p.state.look.symbol).foregroundStyle(p.state.look.color)

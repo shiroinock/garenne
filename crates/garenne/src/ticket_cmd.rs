@@ -60,7 +60,8 @@ pub enum TicketCmd {
         #[arg(long)]
         no_after: bool,
     },
-    /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す。人が決める
+    /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す(`done --by-pr` で済みにしたものは、その前の状態に戻る)。
+    /// 人が決める
     Pick {
         id: String,
         /// 人に言われたこと(窓口が代わりに頼むときに要る)
@@ -112,8 +113,14 @@ pub enum TicketCmd {
         #[arg(long)]
         effort: Option<String>,
     },
-    /// 済ませたと伝える(担当のタスクのリード・窓口・人)。伝えなくても、このチケットのために立てたタスクが片付けば済みになる
-    Done { id: String },
+    /// 済ませたと伝える(担当のタスクのリード・窓口・人)。伝えなくても、このチケットのために立てたタスクが片付けば済みになる。
+    /// まだ渡していないもの(候補・未着手)が、ほかの仕事で片付いていたら、`--by-pr` で根拠の PR を添える(窓口・リード・人)
+    Done {
+        id: String,
+        /// 片付けた PR の URL。チケットのリポジトリの、マージ済みのもの
+        #[arg(long, value_name = "PR の URL")]
+        by_pr: Option<String>,
+    },
     /// 取りやめる。人が決める(自分の書いた候補は、書いたセッションが取りやめられる)
     Cancel {
         id: String,
@@ -184,7 +191,10 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             ask(sock, TicketAct::Edit { id, edit }).await?;
         }
         TicketCmd::Pick { id, human } => {
-            ask(sock, TicketAct::Pick { id, said: human, seen: None }).await?;
+            let t = first(ask(sock, TicketAct::Pick { id, said: human, seen: None }).await?)?;
+            if t.state == State::Candidate {
+                eprintln!("garenne: 候補に戻した(PR を根拠に済みにする前の状態)。渡せるようにするなら、もう一度選ぶ");
+            }
         }
         TicketCmd::Leads { json } => {
             let l = ask(sock, TicketAct::Leads).await?.leads.context("本体が材料を返さなかった")?;
@@ -224,8 +234,12 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             eprintln!("garenne: 「{}」のリードを立てた(ブランチ {})", visible_line(&t.title), visible(&t.branch));
             println!("{}", t.id);
         }
-        TicketCmd::Done { id } => {
-            ask(sock, TicketAct::Done { id }).await?;
+        TicketCmd::Done { id, by_pr } => {
+            let act = match by_pr {
+                Some(pr) => TicketAct::DoneByPr { id, pr },
+                None => TicketAct::Done { id },
+            };
+            ask(sock, act).await?;
         }
         TicketCmd::Cancel { id, human } => {
             ask(sock, TicketAct::Cancel { id, said: human, seen: None }).await?;

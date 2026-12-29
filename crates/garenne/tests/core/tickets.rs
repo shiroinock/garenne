@@ -232,6 +232,66 @@ fn a_new_lead_waits_until_the_mac_has_room() {
     );
 }
 
+/// 渡していないチケットは、マージ済みの PR を根拠に、人の言葉が無くても済みにでき、人は元の状態に戻せる
+#[test]
+fn a_ticket_finished_by_another_pr_is_closed_with_it() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let owner = dir.file_name().unwrap().to_str().unwrap().to_string();
+    let url = |repo: &str, n: u32| format!("https://github.com/{repo}/pull/{n}");
+    let write_pr = |n: u32, repo: &str, state: &str| {
+        let text = serde_json::json!({ "url": url(repo, n), "state": state, "headRefOid": "" }).to_string();
+        std::fs::write(dir.join(format!("gh-prs/{n}")), text).unwrap();
+    };
+    let mine = format!("{owner}/origin");
+    write_pr(1, &mine, "MERGED");
+    write_pr(2, &mine, "OPEN");
+    write_pr(3, "other/repo", "MERGED");
+    let start = |role: &str| ok(&l.cli(&["start", "claude", "--role", role])).trim().to_string();
+    let (desk, imp) = (start("desk"), start("implement"));
+    let task = ok(&l.cli(&["task", "new", "--cwd", repo, "Zeta"])).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    let add =
+        |who: &str, title: &str| ok(&l.cli_as(Some(who), &["ticket", "add", title, "--cwd", repo])).trim().to_string();
+    let done = |who: &str, id: &str, pr: &str| l.cli_as(Some(who), &["ticket", "done", id, "--by-pr", pr]);
+    let (a, b) = (add(&imp, "候補"), add(&desk, "未着手"));
+
+    // 断るときに、この方法を書く
+    refused(l.cli_as(Some(&desk), &["ticket", "done", &a]), &format!("ticket done {a} --by-pr"));
+    refused(l.cli_as(Some(&desk), &["ticket", "cancel", &a]), &format!("ticket done {a} --by-pr"));
+    refused(l.cli_as(Some(&lead), &["ticket", "done", &b]), &format!("ticket done {b} --by-pr"));
+    refused(done(&desk, &a, &url(&mine, 2)), "まだマージされていない");
+    refused(done(&desk, &a, &url("other/repo", 3)), "リポジトリ");
+    refused(done(&desk, &a, "1"), "URL で指す");
+    refused(done(&imp, &a, &url(&mine, 1)), "リードだけ");
+    assert_eq!(ticket(&l, &a)["state"], "candidate");
+
+    ok(&done(&desk, &a, &url(&mine, 1)));
+    ok(&done(&lead, &b, &url(&mine, 1)));
+    refused(done(&desk, &a, &url(&mine, 1)), "もう済み");
+    let got = ticket(&l, &a);
+    assert_eq!((&got["state"], &got["moves"][0]["by"]), (&"done".into(), &desk.as_str().into()));
+    assert_eq!(got["moves"][0]["by_pr"], serde_json::json!({ "url": url(&mine, 1), "was": "candidate" }));
+    let shown = ok(&l.cli(&["ticket", "show", &a]));
+    assert!(shown.contains(&url(&mine, 1)) && shown.contains("窓口"), "{shown}");
+
+    // 戻すのは人だけ。その前の状態に戻る(もう一度選べば、未着手になる)
+    refused(l.cli_as(Some(&desk), &["ticket", "pick", &a]), "--human");
+    let mut s = Screen::subscribed(&l.core.dir);
+    let r = s.ask(serde_json::json!({"op": "ticket_pick", "ticket": a, "seen": "done"}));
+    assert_eq!(r["ok"], true, "{r}");
+    ok(&l.cli(&["ticket", "pick", &b]));
+    assert_eq!((&ticket(&l, &a)["state"], &ticket(&l, &b)["state"]), (&"candidate".into(), &"todo".into()));
+    ok(&l.cli(&["ticket", "pick", &a]));
+    assert_eq!(ticket(&l, &a)["state"], "todo");
+
+    // 担当がいるものは、担当のリードが伝える
+    ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
+    refused(done(&desk, &b, &url(&mine, 1)), "担当がいる");
+}
+
 #[test]
 fn a_cleaned_up_task_settles_its_tickets() {
     let l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
