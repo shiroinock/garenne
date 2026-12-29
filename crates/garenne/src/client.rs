@@ -111,31 +111,20 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
     }
     eprintln!("garenne: 前の版の本体(PID {pid}、{exe})を止めて、{} で立て直す", current.display());
     unsafe { libc::kill(pid, libc::SIGTERM) };
-    // 終わるのを 45 秒まで待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)。データの置き場の鍵が外れて、ソケットにもつながらなくなったら終わったとする(終わった子が親に
-    // 回収されるまで、プロセスは残って見えるので)。終わらなければ諦める(重ねて立てないように)
-    let mut gone = false;
-    for _ in 0..450 {
-        // 前のプロセスが消えたか、鍵が外れて口にもつながらなくなったら終わったとする(消えたのを見る前に、ほかの
-        // 呼び手が新しい本体を立てて、鍵と口を持つことがある。終わった子が親に回収されるまでは、プロセスが残って
-        // 見えるので、鍵と口でも見る)
-        if crate::process::process_start(pid as u32) != Some(started)
-            || (!core_lock_held(data) && UnixStream::connect(sock).await.is_err())
-        {
-            gone = true;
-            break;
+    // 終わるのを 45 秒まで待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)。終わらなければ諦める(重ねて
+    // 立てないように)
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    while !core_ended(sock, data, pid).await {
+        if std::time::Instant::now() >= deadline {
+            bail!("前の版の本体(PID {pid})が 45 秒で終わらない");
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    if !gone {
-        bail!("前の版の本体(PID {pid})が 45 秒で終わらない");
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     ensure_server(sock, data).await?;
     // 立ったのが今の garenne かを確かめる(前の本体が終わった隙に、今の garenne を知らない前の版の CLI が、自分の版で
     // 立てることがある)
-    if !server_runs(sock, &current).await {
-        bail!(
-            "前の版の本体を止めたが、立ったのは今の garenne でない(前の版の garenne が先に立てた)。画面を立ち上げ直す"
-        );
+    if let Err(why) = server_runs(sock, &current).await {
+        bail!("前の版の本体を止めたが、今の garenne で立ったことを確かめられない:{why}。画面を立ち上げ直す");
     }
     // 動いているセッションの PATH の garenne も、今の garenne に付け替える(前の版の garenne のままだと、新しい本体に
     // 口の版が合わないと断られるので)
@@ -143,12 +132,30 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// ソケットの本体が、`current`(今の garenne。Nix の包みにそろえたもの)で動いているか
-async fn server_runs(sock: &Path, current: &Path) -> bool {
-    let Ok(stream) = UnixStream::connect(sock).await else { return false };
-    let Some(pid) = stream.peer_cred().ok().and_then(|c| c.pid()) else { return false };
-    let Some(exe) = process_exe(pid as u32).map(|e| e.canonicalize().unwrap_or(e)) else { return false };
-    crate::wrap::nix_wrapper(&exe).canonicalize().unwrap_or(exe) == current
+/// 止めた本体(`pid`)が終わり、口と鍵を手放したか。
+///
+/// プロセスが一覧から消えたかでは決めない。macOS は、終わるプロセスを先に一覧から消し、開いているファイルをそのあとで閉じるので、
+/// 消えたあとも少しのあいだ(混んでいると長く)、待ち受けの口につながる。そこにつなぐと、終わりかけの本体を動いているとみなし、
+/// 新しい本体を立てないままになる。口につながれば、答える相手が前の本体かどうかで、つながらなければ、データの置き場の鍵で見る
+async fn core_ended(sock: &Path, data: &Path, pid: i32) -> bool {
+    match UnixStream::connect(sock).await {
+        // 前の本体が終わったあとに、ほかの呼び手が新しい本体を立てたなら、相手が違う
+        Ok(s) => s.peer_cred().ok().and_then(|c| c.pid()).is_some_and(|p| p != pid),
+        Err(_) => !core_lock_held(data),
+    }
+}
+
+/// ソケットの本体が、`current`(今の garenne。Nix の包みにそろえたもの)で動いているか。違うか、分からなければ、そのわけ
+async fn server_runs(sock: &Path, current: &Path) -> Result<(), String> {
+    let stream = UnixStream::connect(sock).await.map_err(|e| format!("本体につなげない({e})"))?;
+    let pid = stream.peer_cred().map_err(|e| format!("本体のプロセスが分からない({e})"))?.pid();
+    let pid = pid.ok_or("本体のプロセスが分からない")?;
+    let exe = process_exe(pid as u32).ok_or_else(|| format!("本体(PID {pid})の実行ファイルが分からない"))?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    if crate::wrap::nix_wrapper(&exe).canonicalize().unwrap_or_else(|_| exe.clone()) == current {
+        return Ok(());
+    }
+    Err(format!("別の版の garenne({})が先に立てた", exe.display()))
 }
 
 /// データの置き場の本体の鍵(`<データの置き場>/core.lock`)を、だれかが持っているか(試しに取って、すぐ放す)
