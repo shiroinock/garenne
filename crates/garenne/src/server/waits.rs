@@ -133,7 +133,7 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
             let new = told.get(url).map_or(mark != "over", |m| !same_mark(m, &mark));
             // もう1つを始めている途中に終わったものは、2つになってから知らせるので、まだ覚えない
-            if !two && t.lead.is_some() && t.lead == taking {
+            if !two && t.lead.as_ref().is_some_and(|l| taking.contains(l)) {
                 continue;
             }
             if new && two {
