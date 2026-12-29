@@ -246,9 +246,9 @@ struct Notice: Codable, Equatable, Sendable {
     /// 送り手のセッションの ID。人なら "human"
     var from: String
     var kind: Kind
-    /// 窓口がこれを読むために起きるはずのもの。残っていれば、窓口は受け取れていない(済んでいない知らせを見せるときに、本体が
-    /// 付ける。記録には書かない。版 21 から)
-    var rouses: Bool?
+    /// 宛て先が読むべきなのに、まだ読んでいないもの(済んでいない知らせを見せるときに、本体が付ける。記録には書かない)。答えの
+    /// 写しには付けない(版 21 から)
+    var pending: Bool?
     /// 宛て先ごとの通し番号(0 から)
     var seq: UInt64
 
@@ -258,7 +258,7 @@ struct Notice: Codable, Equatable, Sendable {
         case echo
         case from
         case kind
-        case rouses
+        case pending
         case seq
     }
 }
@@ -381,13 +381,13 @@ struct RecentNotice: Codable, Equatable, Sendable {
     /// 送り手のセッションの ID。人なら "human"
     var from: String
     var kind: Kind
+    /// 宛て先が読むべきなのに、まだ読んでいないもの(済んでいない知らせを見せるときに、本体が付ける。記録には書かない)。答えの
+    /// 写しには付けない(版 21 から)
+    var pending: Bool?
     /// 宛て先が読んだ(中身を渡し終えたものも)
     var read: Bool
     /// 送り手の役(終わって外れたなら、外れた役)
     var role: Role?
-    /// 窓口がこれを読むために起きるはずのもの。残っていれば、窓口は受け取れていない(済んでいない知らせを見せるときに、本体が
-    /// 付ける。記録には書かない。版 21 から)
-    var rouses: Bool?
     /// 宛て先ごとの通し番号(0 から)
     var seq: UInt64
     /// 送り手のタスクと、その題(終わったタスクも)
@@ -401,9 +401,9 @@ struct RecentNotice: Codable, Equatable, Sendable {
         case echo
         case from
         case kind
+        case pending
         case read
         case role
-        case rouses
         case seq
         case task
         case title
