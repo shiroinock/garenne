@@ -1804,13 +1804,29 @@ fn a_waiting_lead_takes_one_more_ticket() {
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let from_desk = ok(&l.cli_as(Some(&desk), &["ticket", "add", "窓口の案", "--cwd", &repo])).trim().to_string();
     refused(take(&from_desk), "未着手のチケットだけ");
-    // リードは増えないので、上限には自分を数えない。ほかの余裕が無ければ、新しいリードと同じように断る
+    // リードは増えないので、上限には自分を数えず、列の待ちと負荷も見ない。メモリに余裕が無ければ断る
     std::fs::write(l.core.dir.join("config/garenne/tickets.toml"), "max_leads = 1\n[room]\ngap_minutes = 0\n").unwrap();
     let mac = l.core.dir.join("mac.json");
     let roomy = std::fs::read_to_string(&mac).unwrap();
-    std::fs::write(&mac, roomy.replace("\"load\":", "\"load\":99, \"was\":")).unwrap();
-    refused(take(&first), "始めない");
-    std::fs::write(&mac, roomy).unwrap();
+    let busy = roomy.replace("\"load\":", "\"load\":99, \"was\":");
+    std::fs::write(&mac, busy.replace("\"free\":", "\"free\":3, \"had\":")).unwrap();
+    let o = take(&first);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!said.contains("負荷") && !said.contains("リードを始めない"), "{said}");
+    refused(o, "いまは2つ目を始めない:空きメモリが 3%");
+    std::fs::write(&mac, busy).unwrap();
+    // 重い処理を1つ流し、2つ待たせる
+    let gate = l.core.dir.join("gate");
+    let hold = l.core.dir.join("hold.sh");
+    std::fs::write(&hold, format!("for i in $(seq 1200); do [ -e '{}' ] && exit; sleep 0.05; done\n", gate.display()))
+        .unwrap();
+    let hold = hold.to_str().unwrap();
+    let jobs: Vec<_> = (0..3).map(|_| crate::queue::queue_run(&l, None, &["--", "sh", hold])).collect();
+    let cmd = format!("sh {hold}");
+    crate::queue::wait_queue(&l, &[&cmd], &[&cmd, &cmd]);
+    refused(l.cli_as(Some(&desk), &["ticket", "start", &first, "--why", "x"]), "重い処理が 2 つ待っている");
+    let seen = ok(&l.cli_as(Some(&lead), &["ticket", "leads"]));
+    assert!(seen.contains("始めない:重い処理が 2 つ") && seen.contains("列と負荷では断らない"), "{seen}");
     let branch = git_in(&slot, &["branch", "--show-current"]);
 
     let o = take(&first);
@@ -1818,6 +1834,15 @@ fn a_waiting_lead_takes_one_more_ticket() {
     let t = task_json(&l, &b);
     let other = std::path::PathBuf::from(t["worktree"].as_str().unwrap());
     assert_eq!((t["lead"].as_str(), t["title"].as_str(), t["parent"].is_null()), (Some(&*lead), Some("Beta"), true));
+    std::fs::write(&gate, "").unwrap();
+    jobs.into_iter().for_each(|mut j| assert!(j.wait().unwrap().success()));
+    std::fs::write(&mac, roomy).unwrap();
+    // あとで見直せるように、2つ目として始めたことと、そのときの列の待ちを残す
+    let kept = std::fs::read_to_string(l.core.data().join("starts.jsonl")).unwrap();
+    let of = |t: &str| {
+        kept.lines().filter(|l| l.contains(&format!("\"t\":\"{t}\"")) && l.contains("\"taken\":true")).count()
+    };
+    assert!((of("started"), of("passed")) == (1, 1) && kept.contains("\"heavy_waiting\":2"), "{kept}");
     assert!(other != slot && String::from_utf8_lossy(&o.stderr).contains(other.to_str().unwrap()), "{o:?}");
     // 元のタスクのフォルダとブランチには触らない
     assert_eq!(git_in(&slot, &["branch", "--show-current"]), branch);

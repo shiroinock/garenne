@@ -7,13 +7,14 @@
 #                                       画面を立て、試しの手順が終わるまで(か、秒まで)待ち、画面を閉じる。keep を付けたときと、
 #                                       立てておくための試し window だけは、動いたまま残す。
 #                                       同時に立つのは2つまでで、空くのを待つ(どの置き場のものも数える)
-#                                       窓は人の前に出さない(GARENNE_SELFTEST_FRONT=1 を付けると、前に出す)
+#                                       窓は人の画面の裏に置き、前に出たら落とす(前に出すのは、人が目の前でよいと
+#                                       言ったときだけ。GARENNE_SELFTEST_FRONT に、その言葉を入れる)
 #   scripts/verify.sh shot <置き場>     app で立てた画面の、いま出ている窓を全部撮り、場所を出す
 #   scripts/verify.sh task <置き場>     チケット・PR の予定・工程の結果・証拠・決めたこと・報告のある仕事を1つ作る(偽物の claude は、
 #                                       確かめる段で「通った」と答えるものに書き換える)
 #   scripts/verify.sh kanban <置き場>   task に加えて、看板の5列に出すもの(候補・TODO・済み・人への質問・2枚持つ担当・
 #                                       チケット無しのタスク)を作る
-#   scripts/verify.sh phone <置き場>    tailscaled の振りを立てる(スマホの口を、この Mac のブラウザと curl から試せるようにする)
+#   scripts/verify.sh phone <置き場>    tailscaled の振りを立てる(スマホの口を、この Mac の curl から試せるようにする)
 #   scripts/verify.sh stop <置き場>     置き場で立てた画面・本体・持ち手を止め、止まったことを確かめる
 set -euo pipefail
 
@@ -21,6 +22,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 # 置き場に入ると GARENNE_* を外すので、先に取っておく
 front="${GARENNE_SELFTEST_FRONT:-}"
 die() { echo "verify.sh: $*" >&2; exit 1; }
+[ -z "$front" ] || [ "${#front}" -ge 2 ] || die "GARENNE_SELFTEST_FRONT には、人が「いま前に出してよい」と言った言葉をそのまま入れる(窓が出て、打っているキーを取るので)。言われていないなら、付けない"
 
 # 引数の置き場が、new で作ったものかを確かめて、環境を読む
 enter() {
@@ -111,12 +113,12 @@ take_turn() {
 give_turn() { [ -z "$have_turn" ] || rmdir "$turn" 2>/dev/null || true; have_turn=; }
 
 app() {
-  local mode="${2:-}" wait="${3:-40}" keep="${4:-}" built="$root/app/.build/debug/Garenne" bin pid
+  local mode="${2:-}" wait="${3:-40}" keep="${4:-}" built="$root/app/.build/debug/Garenne" watcher="$root/app/.build/debug/trialwatch" bin pid
   enter "${1:-}"
   [ -n "$mode" ] || die "GARENNE_SELFTEST の値を渡す"
   # 置き場の中のフォルダとファイルの名前に使う
   case "$mode" in *[!a-z0-9-]*) die "試しの名前が違う: $mode" ;; esac
-  [ -x "$built" ] || die "app/.build/debug/Garenne が無い。先に swift build --package-path app を流す"
+  { [ -x "$built" ] && [ -x "$watcher" ]; } || die "app/.build/debug/Garenne が無い。先に swift build --package-path app を流す"
   case "$keep" in '' | keep) ;; *) die "4つ目に渡せるのは keep だけ: $keep" ;; esac
   [ "$mode" != window ] || keep=keep
   stop_app
@@ -126,9 +128,22 @@ app() {
   mkdir -p "$G/shots/$mode" "$G/files" "$G/app"
   # 同じ場所の実行ファイルを2つ同時に動かすと、先のほうが窓を撮れなくなる(app/Sources/WindowShot)ので、置き場ごとに写す
   bin="$G/app/Garenne"
-  cp -f "$built" "$bin"
+  # 上書きすると、前のものの署名と取り違えて、macOS が立ち上がりで止めることがある
+  rm -f "$bin"
+  cp "$built" "$bin"
   # 合図で撮ったものは、立て直すと番号が初めに戻るので、前の分を残さない
   rm -f "$G/shots/$mode"/now-*.png
+  # 立ち上がるところから見えるように、アプリより先に見張る
+  if [ -n "$front" ]; then
+    echo "人の画面の前に出して流す。言われたこと: $front"
+  else
+    # 前の回の記録を、今回のものと取り違えない
+    : > "$G/watch.log"
+    nohup "$watcher" "$bin" >> "$G/watch.log" 2>&1 &
+    echo "$!" > "$G/watch.pid"
+    for ((i = 0; i < 50; i++)); do ! grep -q 'WATCH ready' "$G/watch.log" || break; sleep 0.1; done
+    grep -q 'WATCH ready' "$G/watch.log" || die "見張りが立たない(記録: $G/watch.log)"
+  fi
   env SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" ${front:+GARENNE_SELFTEST_FRONT="$front"} nohup "$bin" > "$G/$mode.log" 2>&1 &
   pid=$!
   echo "$pid" > "$G/app.pid"
@@ -139,11 +154,18 @@ app() {
   for ((i = 0; i < wait; i++)); do
     sleep 1
     if grep -qE 'SELFTEST (done|BAD 知らない試し)' "$G/$mode.log"; then break; fi
-    kill -0 "$pid" 2>/dev/null || die "画面が途中で終わった(記録: $G/$mode.log)"
+    kill -0 "$pid" 2>/dev/null || { unwatch; die "画面が途中で終わった(記録: $G/$mode.log)"; }
+    [ -n "$front" ] || watching || { stop_app; die "見張りが途中で終わった(記録: $G/watch.log)"; }
   done
   grep SELFTEST "$G/$mode.log" || die "試しの手順が動いていない(記録: $G/$mode.log)"
   if grep -q 'SELFTEST BAD 知らない試し' "$G/$mode.log"; then die "試しの名前が違う: $mode"; fi
   echo "記録: $G/$mode.log  撮ったもの: $G/shots/$mode"
+  # 残すときは、止めるまで見張り続ける
+  if [ -z "$keep" ]; then
+    stop_app
+  elif [ -z "$front" ] && grep 'WATCH BAD' "$G/watch.log"; then
+    die "人の画面に出た(記録: $G/watch.log)"
+  fi
   if [ "$mode" != window ] && ! grep -q 'SELFTEST done' "$G/$mode.log"; then echo "$wait 秒たっても SELFTEST done は出ていない(出ない試しもある。足りなければ、秒を延ばす)"; fi
 }
 
@@ -272,18 +294,33 @@ is_app() { case "$(ps -o command= -p "$1" 2>/dev/null)" in "$G/app/Garenne"*) ;;
 
 stop_app() {
   local pid
-  [ -f "$G/app.pid" ] || return 0
-  pid="$(cat "$G/app.pid")"
-  if is_app "$pid"; then end "$pid"; fi
-  rm -f "$G/app.pid"
+  if [ -f "$G/app.pid" ]; then
+    pid="$(cat "$G/app.pid")"
+    if is_app "$pid"; then end "$pid"; fi
+    rm -f "$G/app.pid"
+  fi
+  unwatch
+}
+
+# 見張りが動いているか
+watching() { case "$(ps -o command= -p "$(cat "$G/watch.pid")" 2>/dev/null)" in *"trialwatch $G/"*) ;; *) return 1 ;; esac; }
+
+# 見張りを終わらせ、人の画面に出ていたか、終わりまで見張れていなければ落とす
+unwatch() {
+  [ -f "$G/watch.pid" ] || return 0
+  if watching; then end "$(cat "$G/watch.pid")"; fi
+  rm -f "$G/watch.pid"
+  sed 's/^/見張り: /' "$G/watch.log"
+  grep -q 'WATCH end' "$G/watch.log" || die "見張りが途中で終わったので、出ていなかったとは言えない(記録: $G/watch.log)"
+  ! grep -q 'WATCH BAD' "$G/watch.log" || die "見張りが落とした。人の画面に出たのなら、流し直さず、窓口に上げる(記録: $G/watch.log)"
 }
 
 stop() {
-  local pid s
+  local pid s out=0
   enter "${1:-}"
   command -v lsof > /dev/null || die "lsof が無いので、止める相手を見つけられない"
-  # 画面は、本体が止まると立て直すので、先に止める
-  stop_app
+  # 画面は、本体が止まると立て直すので、先に止める。見張りが落としていても、残りは止める
+  (stop_app) || out=1
   for s in core pty tailscaled; do
     [ -S "$G/$s.sock" ] || continue
     for pid in $(lsof -t "$G/$s.sock" 2>/dev/null | sort -u); do end "$pid"; done
@@ -292,6 +329,7 @@ stop() {
     [ -z "$(lsof -t "$G/$s.sock" 2>/dev/null || true)" ] || die "$G/$s.sock を持つものが残っている"
   done
   echo "止まった。置き場は残してある: $G"
+  return "$out"
 }
 
 case "${1:-}" in
