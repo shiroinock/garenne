@@ -105,7 +105,11 @@ pub const RULES: [Rule; 24] = [
     rule(Kind::OwnCi, Go, "ユーザーのリポジトリの PR で、CI を流し直す・下書きを外す"),
     rule(Kind::Nits, Go, "見送った小さい指摘を、「あとで直す」の issue に書く"),
     rule(Kind::Candidate, Go, "思いついた仕事を、候補として書く"),
-    kept(rule(Kind::StartTodo, Go, "TODO にあるもの(人が着手してよいと言ったもの)を、Mac に余裕があれば始める(窓口)")),
+    kept(rule(
+        Kind::StartTodo,
+        Go,
+        "TODO にあるもの(人が着手してよいと言ったもの)を、Mac に余裕があれば始める(窓口か、待っているリードが自分で)",
+    )),
     rule(
         Kind::Merge,
         Tell,

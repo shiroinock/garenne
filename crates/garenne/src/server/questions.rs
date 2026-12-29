@@ -48,6 +48,8 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             };
             let task = super::tickets::task_for(core, &me, ticket.as_deref()).await?.map(|t| (t.id, t.title));
             let (ticket, hint) = link_ticket(core, task.as_ref().map(|t| t.0.as_str()), ticket).await?;
+            let which = super::tickets::which(core, &me, task.as_ref().map(|t| t.0.as_str())).await;
+            let hint = super::tickets::both(which, hint);
             let of = ticket.clone();
             let q =
                 with_questions(core, move |q| q.add(&me, task, of, &question, background, blocks, &choices)).await?;

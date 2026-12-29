@@ -227,6 +227,9 @@ pub struct PlannedPr {
     /// 置き換えた元の PR の番号
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<u32>,
+    /// 上に積んだ、同じタスクの下の PR の番号。下がマージされたら、本体が取り込みを GitHub に頼む
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<u32>,
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
@@ -235,6 +238,17 @@ pub struct PlannedPr {
     pub opened_ms: Option<u64>,
     #[serde(skip)]
     pub settled_ms: Option<u64>,
+}
+
+/// PR を `on` の上に積んでよいか
+fn check_lower(t: &TaskRec, on: Option<u32>) -> Result<()> {
+    let gone = |p: &PlannedPr| matches!(p.state, PrState::Superseded | PrState::Cancelled);
+    if let Some(m) = on
+        && t.prs.iter().find(|p| p.n == m).is_none_or(gone)
+    {
+        bail!("積む先の PR {m} が、このタスクの予定に無いか、置き換えたか取りやめたもの");
+    }
+    Ok(())
 }
 
 impl PlannedPr {
@@ -299,7 +313,15 @@ enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replaces: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+    },
+    /// PR を積んだ先を変えた(無ければ外した)
+    PrStacked {
+        n: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<u32>,
     },
     /// まだ作っていない PR の、本文(と題)を書いた
     PrWritten {
@@ -610,13 +632,28 @@ impl Tasks {
     }
 
     /// 出す予定の PR を足す
-    pub fn plan(&mut self, id: &str, title: &str, ticket: Option<String>) -> Result<TaskRec> {
+    pub fn plan(&mut self, id: &str, title: &str, ticket: Option<String>, on: Option<u32>) -> Result<TaskRec> {
         let t = self.open(id)?;
         if t.done {
             bail!("タスク {id} は PR を出さずに完了と決めてある");
         }
+        check_lower(t, on)?;
         let n = t.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
-        self.record(id, Event::PrPlanned { n, title: title.to_string(), replaces: None, ticket })
+        self.record(id, Event::PrPlanned { n, title: title.to_string(), replaces: None, on, ticket })
+    }
+
+    /// PR `n` を積んだ先を `on` にする(無ければ外す)
+    pub fn stack(&mut self, id: &str, n: u32, on: Option<u32>) -> Result<TaskRec> {
+        self.pr(id, n)?;
+        let t = self.open(id)?;
+        check_lower(t, on)?;
+        // 積んだ先をたどって、自分に戻らないように
+        let p = t.prs.iter().find(|p| p.n == n).context("PR が無い")?;
+        let next = PlannedPr { on, ..p.clone() };
+        if on == Some(n) || t.lowers(&next).iter().any(|q| q.n == n) {
+            bail!("PR {n} を、自分の上には積めない");
+        }
+        self.record(id, Event::PrStacked { n, on })
     }
 
     /// まだ作っていない PR の、本文(と題)を書く
@@ -676,9 +713,9 @@ impl Tasks {
             Some(title) => {
                 let next = self.open(id)?.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
                 // 置き換えた先も、同じチケットのもの
-                let ticket = p.ticket.clone();
+                let (ticket, on) = (p.ticket.clone(), p.on);
                 let then = vec![
-                    Event::PrPlanned { n: next, title: title.to_string(), replaces: Some(n), ticket },
+                    Event::PrPlanned { n: next, title: title.to_string(), replaces: Some(n), on, ticket },
                     Event::PrSettled { n, state: PrState::Superseded },
                 ];
                 self.settle(id, who, &ask, "replace", Some(title.into()), then)
@@ -987,6 +1024,47 @@ impl TaskRec {
             .or_else(|| left().find(|p| of.is_none() || p.ticket.is_none()))
     }
 
+    /// `p` を積んだ、下の PR(すぐ下から順に)。置き換えたものは置き換えた先を見る。取りやめたものは、
+    /// PR を作っていなければ飛ばす(作ってあれば、その変更が上のブランチに残っているかもしれないので、入れる)
+    pub fn lowers(&self, p: &PlannedPr) -> Vec<&PlannedPr> {
+        let (mut out, mut at) = (Vec::new(), p.on);
+        // 記録がおかしくても回り続けないように、数で切る
+        for _ in 0..2 * self.prs.len() {
+            let Some(q) = at.and_then(|n| self.prs.iter().find(|q| q.n == n)) else { break };
+            let next = self.prs.iter().find(|r| r.replaces == Some(q.n)).map(|r| r.n);
+            at = match q.state {
+                PrState::Superseded => next.or(q.on),
+                PrState::Cancelled if q.url.is_none() => q.on,
+                _ => {
+                    out.push(q);
+                    q.on
+                }
+            };
+        }
+        out
+    }
+
+    /// PR `p` を、まだ既定ブランチに出したりマージしたりできないわけ:積んだ下が、全部はマージされていない(下の変更まで一緒に
+    /// 入ってしまう)
+    pub fn stack_blocker(&self, p: &PlannedPr) -> Option<String> {
+        let lowers = self.lowers(p);
+        let q = lowers.iter().find(|q| q.state != PrState::Merged)?;
+        let (n, title, id) = (p.n, &p.title, &self.id);
+        if q.state != PrState::Cancelled {
+            return Some(format!(
+                "PR {n}「{title}」は PR {}「{}」の上に積んであり、下がまだマージされていない。下がマージされてから(`garenne task refresh {id}` で見直せる)やり直す",
+                q.n, q.title
+            ));
+        }
+        // 取りやめたものの下に、まだ残っているものがあれば、外さずにそちらへ付け直す
+        let rest = lowers.iter().find(|r| !matches!(r.state, PrState::Merged | PrState::Cancelled));
+        let to = rest.map_or("--none".into(), |r| format!("--on {}", r.n));
+        Some(format!(
+            "PR {n}「{title}」を積んだ PR {}「{}」は、マージせずに取りやめた。その変更がこのブランチに残っていないのを確かめ、`garenne task pr stack {n} {to} --task {id}` で積んだ先を直してからやり直す",
+            q.n, q.title
+        ))
+    }
+
     /// まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
     pub fn blockers(&self) -> Vec<String> {
         self.flow_blocker().into_iter().chain(self.pr_blockers()).collect()
@@ -1127,7 +1205,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             t.closed_ms = Some(at_ms);
             t.closed_reason = Some(reason);
         }
-        Event::PrPlanned { n, title, replaces, ticket } => {
+        Event::PrPlanned { n, title, replaces, on, ticket } => {
             // まだ続けるので、片付けるつもりで聞いたことは無かったことにする(次に片付けるときに、聞き直す)
             t.left = None;
             t.clean_agreed = false;
@@ -1140,10 +1218,16 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                     url: None,
                     head: None,
                     replaces,
+                    on,
                     ticket,
                     opened_ms: None,
                     settled_ms: None,
                 });
+            }
+        }
+        Event::PrStacked { n, on } => {
+            if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
+                p.on = on;
             }
         }
         Event::PrWritten { n, title, body } => {
@@ -1304,6 +1388,47 @@ mod tests {
     }
 
     #[test]
+    fn a_stack_follows_replaced_and_dropped_prs() {
+        let pr = |n, state, on, replaces| PlannedPr {
+            n,
+            title: n.to_string(),
+            body: None,
+            state,
+            url: None,
+            head: None,
+            replaces,
+            on,
+            ticket: None,
+            opened_ms: None,
+            settled_ms: None,
+        };
+        let mut t: TaskRec = serde_json::from_value(serde_json::json!({
+            "id": "t-1", "title": "x", "repo": "/r", "base": "main", "start": "origin/main", "branch": "b",
+            "worktree": "/w", "sessions": [], "created_ms": 0, "prs": [], "decisions": [], "closed": false
+        }))
+        .unwrap();
+        // 1 は 5 に置き換え、2 は取りやめた
+        t.prs = vec![
+            pr(1, PrState::Superseded, None, None),
+            pr(2, PrState::Cancelled, Some(1), None),
+            pr(3, PrState::Open, Some(2), None),
+            pr(4, PrState::Open, Some(3), None),
+            pr(5, PrState::Merged, None, Some(1)),
+        ];
+        let below = |i: usize| t.lowers(&t.prs[i]).iter().map(|p| p.n).collect::<Vec<_>>();
+        assert_eq!((below(3), below(2), below(4)), (vec![3, 5], vec![5], vec![]));
+        // PR を作ってから取りやめたものは残る
+        let mut made = t.clone();
+        made.prs[1].url = Some("u".into());
+        assert_eq!(made.lowers(&made.prs[2]).iter().map(|p| p.n).collect::<Vec<_>>(), [2, 5]);
+        assert!(t.stack_blocker(&t.prs[2]).is_none() && t.stack_blocker(&t.prs[3]).unwrap().contains("PR 3「3」の上"));
+        assert!(made.stack_blocker(&made.prs[2]).unwrap().contains("stack 3 --none"));
+        // 取りやめたものの下がまだ開いていれば、外させずに、付け直させる
+        made.prs[4].state = PrState::Open;
+        assert!(made.stack_blocker(&made.prs[2]).unwrap().contains("stack 3 --on 5"));
+    }
+
+    #[test]
     fn tasks_are_read_back_after_a_restart() {
         let d = std::env::temp_dir().join(format!("garenne-tasks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -1376,7 +1501,7 @@ mod tests {
         let mut t = Tasks::load(&d).unwrap();
         let a = t.mint_id().unwrap();
         t.create(&a, created("1")).unwrap();
-        t.plan(&a, "一つ目", None).unwrap();
+        t.plan(&a, "一つ目", None, None).unwrap();
         let ask = crate::ask::pr_id(&a, 1);
         t.link(&a, 1, "https://github.com/o/r/pull/1", PrState::Open, None).unwrap();
         assert_eq!(t.get(&a).unwrap().quiet_since(&ask), None);
@@ -1405,8 +1530,8 @@ mod tests {
         t.create(&a, created("1")).unwrap();
         // 予定が無ければ片付けない(PR を出さないなら、完了と決める)
         assert_eq!(t.get(&a).unwrap().blockers().len(), 1);
-        t.plan(&a, "一つ目", None).unwrap();
-        t.plan(&a, "二つ目", None).unwrap();
+        t.plan(&a, "一つ目", None, None).unwrap();
+        t.plan(&a, "二つ目", None, None).unwrap();
         assert!(t.done(&a).is_err(), "予定があるのに完了と決めない");
         assert_eq!(t.get(&a).unwrap().blockers().len(), 2);
         let u1 = "https://github.com/o/r/pull/1";
@@ -1531,16 +1656,16 @@ mod tests {
         let b = t.mint_id().unwrap();
         t.create(&b, created("2")).unwrap();
         t.done(&b).unwrap();
-        assert!(t.plan(&b, "やっぱり", None).is_err());
+        assert!(t.plan(&b, "やっぱり", None, None).is_err());
         assert!(t.get(&b).unwrap().blockers().is_empty());
         // まだ作っていない予定は取りやめられる
         let c = t.mint_id().unwrap();
         t.create(&c, created("3")).unwrap();
-        t.plan(&c, "やめる", None).unwrap();
+        t.plan(&c, "やめる", None, None).unwrap();
         t.drop_plan(&c, 1).unwrap();
         assert!(t.get(&c).unwrap().blockers().is_empty());
         t.close(&c, "片付けた").unwrap();
-        assert!(t.plan(&c, "終わったあと", None).is_err());
+        assert!(t.plan(&c, "終わったあと", None, None).is_err());
 
         // 読み直しても同じ姿になる
         let again = Tasks::load(&d).unwrap();
