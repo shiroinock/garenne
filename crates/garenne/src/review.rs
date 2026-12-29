@@ -416,15 +416,23 @@ impl Reviewer {
     }
 }
 
+/// Claude の答えの JSON。設定で verbose を有効にしていると、途中のメッセージも入った並びで返る。1行ごとの JSON
+/// (`stream-json`)なら、終わりの `result` の行
+fn claude_result(out: &[u8]) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    let is = |m: &Value| m["type"] == "result";
+    match serde_json::from_slice(out) {
+        Ok(Value::Array(all)) => all.into_iter().rev().find(is),
+        Ok(v) => Some(v),
+        Err(_) => out.split(|&c| c == b'\n').rev().filter_map(|l| serde_json::from_slice(l).ok()).find(is),
+    }
+}
+
 /// 使ったトークンの数を読む。Claude は標準出力 `out` の JSON に、Codex は標準エラー `log` の終わりに出す
 pub(crate) fn usage(agent: Agent, out: &[u8], log: &[u8]) -> Option<crate::flow::Usage> {
     match agent {
         Agent::Claude => {
-            let v: serde_json::Value = serde_json::from_slice(out).ok()?;
-            let last = match &v {
-                serde_json::Value::Array(all) => all.iter().rev().find(|m| m["type"] == "result")?,
-                v => v,
-            };
+            let last = claude_result(out)?;
             let of = |k: &str| last["usage"][k].as_u64();
             let (input, output) = (of("input_tokens"), of("output_tokens"));
             let (cache_write, cache_read) = (of("cache_creation_input_tokens"), of("cache_read_input_tokens"));
@@ -459,13 +467,8 @@ pub(crate) fn structured<T: serde::de::DeserializeOwned>(agent: Agent, out: &[u8
     let shape = || format!("{} の答えの形が違う", agent.name());
     match agent {
         Agent::Claude => {
-            // 設定で verbose を有効にしていると、途中のメッセージも入った並びで返る
-            let v: serde_json::Value = serde_json::from_slice(out).ok().with_context(shape)?;
-            let last = match v {
-                serde_json::Value::Array(all) => all.into_iter().rev().find(|m| m["type"] == "result"),
-                v => Some(v),
-            };
-            let r: ClaudeResult = last.and_then(|v| serde_json::from_value(v).ok()).with_context(shape)?;
+            let r: ClaudeResult =
+                claude_result(out).and_then(|v| serde_json::from_value(v).ok()).with_context(shape)?;
             if r.is_error {
                 bail!("claude がエラーで終わった({})", crate::visible(&r.subtype));
             }
@@ -572,6 +575,8 @@ mod tests {
         // 途中のメッセージも入った並びで返っても読む
         let list = format!(r#"[{{"type":"system"}},{},{{"type":"rate_limit_event"}}]"#, wrap(false, report));
         assert_eq!(claude.answer(list.as_bytes(), 2).unwrap(), got);
+        let lines = format!("{{\"type\":\"spent\"}}\n{}\n", wrap(false, report));
+        assert_eq!(claude.answer(lines.as_bytes(), 2).unwrap(), got);
         assert!(claude.answer(b"[]", 0).is_err());
         // 使えない番号は無しとし、ほかの指摘まで捨てない
         let odd = report.replace("\"line\":null", "\"line\":-1").replace("\"aspect\":1", "\"aspect\":0");
