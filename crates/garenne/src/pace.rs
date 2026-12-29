@@ -22,9 +22,6 @@ const IDLE: u64 = WEEK - HOUR;
 /// 1日前の数字が、これより余計に前のものなら、直近24時間の速さとしては見せない(Mac を止めていた、など)
 const GAP: u64 = 6 * HOUR;
 
-/// 外れた数字が、この間に元へ戻ったら、答えの誤りと見る
-const BLIP: u64 = 2 * HOUR;
-
 /// 週の枠の、使用量の記録での名前
 pub const WEEKLY: &str = "週";
 
@@ -69,33 +66,6 @@ pub fn week(agent: Agent, usage: Option<&AgentUsage>, now: u64) -> Result<Week, 
     Ok(Week { used: w.used, at_ms, start_ms, resets_ms, elapsed: (now - start_ms) as f64 * 100.0 / WEEK as f64 })
 }
 
-/// 急に外れて、すぐ元の値に戻ったあいだの数字を除く(答えの誤りと見る)
-fn without_blips(round: Vec<(u64, u32)>) -> Vec<(u64, u32)> {
-    let mut kept: Vec<(u64, u32)> = Vec::new();
-    let mut i = 0;
-    while i < round.len() {
-        let (at, used) = round[i];
-        let near = |u: u32| kept.last().is_none_or(|(_, last)| u.abs_diff(*last) <= WOBBLE);
-        if !near(used) {
-            let back = round[i..].iter().take_while(|(t, _)| t - at <= BLIP).position(|(_, u)| near(*u));
-            i += back.unwrap_or(0);
-        }
-        kept.push(round[i]);
-        i += 1;
-    }
-    kept
-}
-
-/// 枠が週の途中で戻されたか。それまでのいちばん高い割合から下がったところを、古いものから順に探す(戻されたあとで、また
-/// 越えていても分かるように)
-fn was_reset(round: &[(u64, u32)], now_used: u32) -> bool {
-    let mut high = 0;
-    round.iter().map(|(_, used)| *used).chain([now_used]).any(|used| {
-        high = high.max(used);
-        high > used + WOBBLE
-    })
-}
-
 /// `agent` の週の枠のペース。`usage` はいまの数字、`lines` は使用量の記録(古いものから)。Err は、当てにならないわけ
 pub fn pace(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> Result<Pace, String> {
     let week = week(agent, usage, now)?;
@@ -107,8 +77,9 @@ pub fn pace(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) 
         .filter(|(_, r)| r.resets_ms.is_some() && !later_round(r.resets_ms, Some(week.resets_ms)))
         .map(|(at, r)| (at, r.used))
         .collect();
-    let round = without_blips(round);
-    if was_reset(&round, week.used) {
+    // いまの数字とだけ比べる(戻されたあとで前の割合を越えると、分からなくなる)。これまでの記録では、枠が戻されるとリセットの
+    // 時刻も変わり、別の週として扱える。途中の下がりを全部見ると、答えの誤りが1つ混ざるだけで、週の終わりまで見込みが止まる
+    if round.iter().any(|(_, used)| *used > week.used + WOBBLE) {
         return Err("枠が週の途中で戻されたので、見込みが立たない".into());
     }
     let day_ago = round.iter().rfind(|(at, _)| *at + DAY <= now).copied();
@@ -243,24 +214,6 @@ mod tests {
         assert!(at(now, &[line(now, 0, END)]).is_ok());
         let back = at(now, &[line(now - DAY, 60, END), line(now, 2, END)]);
         assert!(back.unwrap_err().contains("途中で戻された"));
-        // 戻されたあとで、前より多く使っていても
-        let again = at(now, &[line(now - 2 * DAY, 20, END), line(now - DAY, 0, END), line(now, 25, END)]);
-        assert!(again.unwrap_err().contains("途中で戻された"));
-        // 1つだけ外れて、すぐ元に戻ったものは数えない(低いものも、高いものも。1日前の数字にも使わない)
-        for odd in [0, 60] {
-            let t = now - DAY;
-            let blip = [line(t - HOUR, 20, END), line(t, odd, END), line(t + HOUR, 20, END), line(now, 25, END)];
-            let p = at(now, &blip).unwrap();
-            assert_eq!((p.day_ago, p.gained()), (Some((t - HOUR, 20)), Some(5)), "{odd}");
-        }
-        let t = now - DAY;
-        // 何行か続いても
-        let min = |m: u64| t + m * 60_000;
-        let few =
-            [line(t, 20, END), line(min(5), 0, END), line(min(10), 0, END), line(min(15), 20, END), line(now, 25, END)];
-        assert_eq!(at(now, &few).unwrap().gained(), Some(5));
-        let slow = [line(t, 20, END), line(t + HOUR, 0, END), line(t + 2 * HOUR, 4, END), line(now, 25, END)];
-        assert!(at(now, &slow).is_err());
         assert!(at(now + FRESH + 1, &[line(now, 30, END)]).unwrap_err().contains("古い"));
     }
 }
