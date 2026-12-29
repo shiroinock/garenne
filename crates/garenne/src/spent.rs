@@ -22,7 +22,7 @@ pub struct Spent {
 }
 
 /// 種類の名前にするコマンド。引数のかけら(秘密が入りうる)を名前と取り違えないように、ここにあるものだけを名前にする
-const HEAVY: [&str; 17] = [
+const HEAVY: [&str; 16] = [
     "cargo",
     "swift",
     "nix",
@@ -38,7 +38,6 @@ const HEAVY: [&str; 17] = [
     "python",
     "docker",
     "garenne",
-    "sleep",
     "claude",
 ];
 const LIGHT: [&str; 14] =
@@ -58,41 +57,113 @@ fn script(word: &str) -> Option<&str> {
     (name.len() <= 40 && name.bytes().all(plain) && (name.ends_with(".sh") || name.ends_with(".py"))).then_some(name)
 }
 
-/// 区切りのあいだの1つのコマンドの、種類と、重いものか
-fn part(text: &str) -> Option<(String, bool)> {
+/// 前に付くだけで、中身でないもの
+const AROUND: [&str; 14] = [
+    "time",
+    "exec",
+    "env",
+    "command",
+    "nohup",
+    "do",
+    "then",
+    "else",
+    "if",
+    "while",
+    "until",
+    "timeout",
+    "sudo",
+    "caffeinate",
+];
+
+/// 時間のかかりそうな度合い。`sleep` は、ほかに名前の付くものが無いときだけ使う
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Heavy,
+    Light,
+    Sleep,
+}
+
+/// 引用符の外の区切り(改行・`;`・`|`・`&`)で分ける。ヒアドキュメントの中身は捨てる
+fn parts(cmd: &str) -> Vec<String> {
+    let (mut out, mut now, mut quote, mut skip) = (Vec::new(), String::new(), None, None::<String>);
+    for line in cmd.split('\n') {
+        if let Some(end) = &skip {
+            if line.trim() == end {
+                skip = None;
+            }
+            continue;
+        }
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (_, '\\') => drop(chars.next()),
+                (Some(q), c) if q == c => quote = None,
+                (None, '\'' | '"') => quote = Some(c),
+                (None, ';' | '|' | '&') => out.push(std::mem::take(&mut now)),
+                _ => now.push(c),
+            }
+        }
+        if quote.is_none() {
+            let word =
+                |l: &str| l.split_once("<<")?.1.trim_start_matches('-').split_whitespace().next().map(String::from);
+            skip = word(line).filter(|w| !w.starts_with('<')).map(|w| w.replace(['\'', '"'], ""));
+            out.push(std::mem::take(&mut now));
+        } else {
+            now.push(' ');
+        }
+    }
+    out.push(now);
+    out
+}
+
+/// 区切りのあいだの1つのコマンドの、種類
+fn part(text: &str) -> Option<(Rank, String)> {
+    // `x=$(cmd …)` は、中の cmd を見る
+    let text = text.split_once("=$(").filter(|(name, _)| !name.trim().contains(' ')).map_or(text, |(_, cmd)| cmd);
+    let mut around = false;
     let mut words = text
         .split_whitespace()
         .map(|w| w.trim_start_matches(['(', '{', '!', '$']).trim_end_matches([')', '}']))
-        .skip_while(|w| w.is_empty() || w.contains('=') || matches!(*w, "time" | "exec" | "env" | "command"));
+        .skip_while(|w| {
+            let skip = w.is_empty() || w.contains('=') || AROUND.contains(w);
+            // 前に付くものの指定(`timeout -k 5 600` など)も飛ばす
+            let option = around && (w.starts_with('-') || w.starts_with(|c: char| c.is_ascii_digit()));
+            around |= AROUND.contains(w);
+            skip || option
+        });
     let first = words.next()?;
     let rest: Vec<&str> = words.collect();
+    let name = first.rsplit('/').next().unwrap_or(first);
+    let after = |marks: &[&str]| rest.iter().position(|w| marks.contains(w)).map(|i| rest[i + 1..].join(" "));
     // 包むだけのものは、中身で呼ぶ
-    let inner = match (first, rest.first()) {
-        ("nix", Some(&("develop" | "shell"))) => rest.iter().position(|w| matches!(*w, "-c" | "--command")),
-        ("garenne", Some(&"queue")) => rest.iter().position(|w| *w == "--"),
+    let inner = match (name, rest.first()) {
+        ("nix", Some(&("develop" | "shell"))) => after(&["-c", "--command"]),
+        ("garenne", Some(&"queue")) => after(&["--"]),
+        ("sh" | "bash" | "zsh", _) => after(&["-c", "-lc"]),
         _ => None,
     };
-    if let Some(got) = inner.and_then(|i| part(&rest[i + 1..].join(" "))) {
+    if let Some(got) = inner.and_then(|c| part(&c)) {
         return Some(got);
     }
-    if let Some(name) = script(first).or_else(|| script(rest.first()?).filter(|_| matches!(first, "sh" | "bash"))) {
-        return Some((name.into(), true));
+    let by_shell = || script(rest.first()?).filter(|_| matches!(name, "sh" | "bash" | "zsh"));
+    if let Some(name) = script(first).or_else(by_shell) {
+        return Some((Rank::Heavy, name.into()));
     }
-    let name = first.rsplit('/').next().unwrap_or(first);
-    let heavy = HEAVY.contains(&name);
-    if !heavy && !LIGHT.contains(&name) {
-        return None;
-    }
+    let rank = match name {
+        "sleep" => Rank::Sleep,
+        n if HEAVY.contains(&n) => Rank::Heavy,
+        n if LIGHT.contains(&n) => Rank::Light,
+        _ => return None,
+    };
     let two = rest.iter().take(2).copied().collect::<Vec<_>>().join(" ");
     let sub = SUB.iter().find(|s| two == **s || rest.first() == Some(*s));
-    Some((sub.map_or(name.to_string(), |s| format!("{name} {s}")), heavy))
+    Some((rank, sub.map_or(name.to_string(), |s| format!("{name} {s}"))))
 }
 
-/// シェルの1行の種類。いくつも並んでいれば、時間のかかりそうなもの、無ければはじめのもの
+/// シェルの1行の種類。いくつも並んでいれば、時間のかかりそうなもののうち、はじめのもの
 fn kind(cmd: &str) -> String {
-    let parts: Vec<_> = cmd.split(['\n', ';', '|', '&']).filter_map(part).collect();
-    let pick = parts.iter().find(|(_, heavy)| *heavy).or(parts.first());
-    pick.map_or(OTHER.into(), |(name, _)| name.clone())
+    let all: Vec<_> = parts(cmd).iter().filter_map(|p| part(p)).collect();
+    all.into_iter().min_by_key(|(rank, _)| *rank).map_or(OTHER.into(), |(_, name)| name)
 }
 
 /// 1行を縮める。答えの行と、JSON でない行はそのまま、要らない行は None。途中で切れた JSON の行は、読んだものの中身が
@@ -146,12 +217,14 @@ fn millis(s: &str) -> Option<u64> {
     u64::try_from((days * 86_400 + secs) * 1000 + ms).ok()
 }
 
-/// 縮めた行から、使った時間を読む。行が無ければ(Codex・前の版の CLI)None
-pub fn read(out: &[u8]) -> Option<Spent> {
+/// 縮めた行から、使った時間を読む。`end` は、エージェントが終わった時刻で、止められたときに動いていたものは、そこまで
+/// 使ったとみなす。行が無ければ(Codex・前の版の CLI)None
+pub fn read(out: &[u8], end: u64) -> Option<Spent> {
     let mut s = Spent::default();
     let (mut first, mut last) = (None, 0);
     let mut open: HashMap<String, (u64, String, bool, bool)> = HashMap::new();
-    // コマンドは1つずつ動くので、同じ番に頼んだものは、前のものが終わってから数える
+    // コマンドは1つずつ動くので、同じ番に頼んだものは、前のものが終わってから数える(読むだけのものは、並んで動くことがある)
+    let light = |name: &str| LIGHT.contains(&name.split(' ').next().unwrap_or(name));
     let mut shell = 0;
     let mut seen: HashSet<u64> = HashSet::new();
     let mut busy: Vec<(u64, u64)> = Vec::new();
@@ -165,7 +238,7 @@ pub fn read(out: &[u8]) -> Option<Spent> {
         for i in v["items"].as_array().into_iter().flatten() {
             if let (Some(id), Some(name)) = (i["id"].as_str(), i["name"].as_str()) {
                 let again = i["same"].as_u64().is_some_and(|h| !seen.insert(h));
-                open.insert(id.into(), (at, name.into(), again, i["same"].is_u64()));
+                open.insert(id.into(), (at, name.into(), again, i["same"].is_u64() && !light(name)));
             } else if let Some((asked, name, again, cmd)) = i["done"].as_str().and_then(|d| open.remove(d)) {
                 let from = if cmd { asked.max(shell) } else { asked };
                 shell = if cmd { at } else { shell };
@@ -176,7 +249,20 @@ pub fn read(out: &[u8]) -> Option<Spent> {
             }
         }
     }
-    s.total_ms = last.saturating_sub(first?);
+    let first = first?;
+    last = last.max(end);
+    let mut open: Vec<_> = open.into_values().collect();
+    open.sort_unstable();
+    for (asked, name, again, cmd) in open {
+        let from = if cmd { asked.max(shell) } else { asked };
+        // 同じ番に頼んだ後ろのものは、始まっていない
+        shell = if cmd { last } else { shell };
+        let ms = last.saturating_sub(from);
+        *s.tools.entry(name).or_default() += ms;
+        s.repeated_ms += if again { ms } else { 0 };
+        busy.push((from, last));
+    }
+    s.total_ms = last.saturating_sub(first);
     // 重なりを1つにまとめて引く
     busy.sort_unstable();
     let (mut end, mut used) = (0, 0);
@@ -219,11 +305,16 @@ mod tests {
         let kept = kept.join(&b'\n');
         assert!(!String::from_utf8_lossy(&kept).contains("himitsu"));
         assert!(String::from_utf8_lossy(&kept).ends_with(&lines[8].to_string()));
-        let s = read(&kept).unwrap();
+        let s = read(&kept, 0).unwrap();
         let tools = [("swift build", 15_000), ("verify.sh", 10_000), ("Read", 1000)];
         assert_eq!(s.tools, tools.map(|(k, v)| (k.to_string(), v)).into());
         assert_eq!((s.total_ms, s.thinking_ms, s.repeated_ms), (41_000, 41_000 - 20_000 - 5000 - 1000, 5000));
-        assert_eq!((read(b"{}"), shrink(b"warning").unwrap()), (None, b"warning".to_vec()));
+        assert_eq!((read(b"{}", 9), shrink(b"warning").unwrap()), (None, b"warning".to_vec()));
+        // 止められたら、動いていたものに、終わりまでの時間を付ける
+        let hung = shrink(using(50, &[("d", "swift test")]).to_string().as_bytes()).unwrap();
+        let end = millis(&at(59)).unwrap();
+        let s = read(&[kept, hung].join(&b'\n'), end).unwrap();
+        assert_eq!((s.tools["swift test"], s.total_ms), (9000, 59_000));
         // 途中で切れた行は残さず、時刻の無い行は受け取った時刻にする
         assert_eq!(shrink(br#"{"type":"user","message":"himi"#), None);
         let bare = shrink(br#"{"type":"user","message":{"content":[]}}"#).unwrap();
@@ -239,6 +330,14 @@ mod tests {
             ("garenne queue run --weight light -- swift test --filter himitsu", "swift test"),
             ("bash scripts/verify.sh app x", "verify.sh"),
             ("git himitsu | cat", "git"),
+            ("until curl -s localhost:3000; do sleep 5; done", "curl"),
+            ("while true; do sleep 5; done", "sleep"),
+            ("sleep 1; swift build --package-path app", "swift build"),
+            ("timeout -k 5 600 cargo test", "cargo test"),
+            ("nix develop -c bash -c 'cargo test'", "cargo test"),
+            ("out=$(swift build --package-path app 2>&1); echo \"$out\"", "swift build"),
+            ("grep -E 'error|swift|warning' build.log", "grep"),
+            ("cat > note.md <<'EOF'\nmake it\nEOF\nls", "cat"),
             // 引数のかけらを、名前にしない
             ("printf 'user\nhimitsu x' > f", OTHER),
             ("echo \"a; himitsu b\"", OTHER),

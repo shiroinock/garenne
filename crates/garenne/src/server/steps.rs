@@ -608,11 +608,14 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
             crate::blob::put_output(data, log).ok()
         });
         let _ = std::fs::remove_dir_all(&tmp);
-        (answer, kept.flatten(), used, crate::spent::read(&out))
+        (answer, kept.flatten(), used, crate::spent::read(&out, crate::store::now_ms()))
     };
     let (ended, (answer, kept, usage, spent)) = s.command(n, &head, run, read).await?;
     if let Some(spent) = spent {
-        s.end(n, move |_| FlowEvent::Spent { n, spent }).await?;
+        // 書けなくても、確かめた結果は使う
+        if let Err(e) = s.end(n, move |_| FlowEvent::Spent { n, spent }).await {
+            eprintln!("garenne: タスク {} の段が使った時間を書けない: {e:#}", s.t.id);
+        }
     }
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),

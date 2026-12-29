@@ -416,7 +416,7 @@ impl Records {
                 let ended = matches!(ev, FlowEvent::Ended { .. });
                 crate::flow::apply(&mut flow, at_ms, ev);
                 let Some(f) = flow.as_ref().filter(|_| ended && within(at_ms)) else { continue };
-                let Some(r) = f.runs.last().filter(|r| f.verifies(&r.step)) else { continue };
+                let Some(r) = f.runs.last().filter(|r| r.verify.is_some() || f.verifies(&r.step)) else { continue };
                 let all = match r.result {
                     Some(RunResult::Passed) => &mut passed,
                     Some(RunResult::Failed) => &mut failed,
