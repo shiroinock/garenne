@@ -164,7 +164,13 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             }
         }
     };
+    // 窓口には、任せる範囲の表を渡す(リードには、タスクの頼みに入れてある)
+    let rules = match role {
+        Some(session::Role::Desk) => Some(scope_text(core).await?),
+        _ => None,
+    };
     let l = Launch {
+        rules: rules.as_deref(),
         id: &id,
         agent,
         model: model.as_deref(),

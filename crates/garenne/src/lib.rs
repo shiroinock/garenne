@@ -28,6 +28,7 @@ pub mod review;
 pub mod room;
 pub mod routine;
 pub mod runner;
+pub mod scope;
 pub mod screen;
 pub mod server;
 pub mod session;
