@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 /// タスクの中のセッションに、タスクの ID を渡す環境変数
 pub const TASK_ENV: &str = "GARENNE_TASK_ID";
 
+/// 1人のリードが持てるタスクの数(元の仕事と、待っているあいだに進める仕事)
+const MAX_HELD: usize = 2;
+
 /// 記録の版。行ごとに入れる
 const LINE_VERSION: u32 = 1;
 
@@ -446,9 +449,62 @@ impl Tasks {
         self.list.get(id)
     }
 
-    /// セッションが入っている(終わっていない)タスク
-    pub fn of_session(&self, session: &str) -> Option<&TaskRec> {
-        self.list.values().find(|t| !t.closed && t.sessions.iter().any(|s| s == session))
+    /// セッションが入っている(終わっていない)タスク。リードは、2つ持つことがある
+    pub fn held(&self, session: &str) -> Vec<&TaskRec> {
+        self.list.values().filter(|t| !t.closed && t.sessions.iter().any(|s| s == session)).collect()
+    }
+
+    /// セッションがフォルダ `dir` でしている仕事のタスク([`Tasks::pick`])
+    pub fn here(&self, session: &str, dir: Option<&Path>) -> Result<Option<&TaskRec>> {
+        self.pick(session, self.held(session), dir)
+    }
+
+    /// `held`(`session` が入っている開いているタスク)のうち、フォルダ `dir` でしている仕事のもの。`dir` を worktree に含む
+    /// ものがあれば、それ。無ければ、1つだけならそれにし、2つ以上なら断る(別のタスクに、報告や答えを結び付けないように)。
+    /// もう片付けた自分のタスクの worktree からも断る(残っているほうのことだとは言えない)
+    pub fn pick<'a>(
+        &'a self,
+        session: &str,
+        held: Vec<&'a TaskRec>,
+        dir: Option<&Path>,
+    ) -> Result<Option<&'a TaskRec>> {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let dir = dir.map(real);
+        let inside = |t: &TaskRec| dir.as_ref().is_some_and(|d| d.starts_with(real(Path::new(&t.worktree))));
+        if let Some(t) = held.iter().find(|t| inside(t)) {
+            return Ok(Some(t));
+        }
+        let over = |t: &&TaskRec| t.closed && t.sessions.iter().any(|s| s == session) && inside(t);
+        let why = match (held.as_slice(), self.list.values().find(over)) {
+            ([], _) => return Ok(None),
+            (_, Some(t)) => format!("いるフォルダは、もう終わったタスク {}「{}」のもの", t.id, t.title),
+            ([one], None) => return Ok(Some(one)),
+            _ => format!("タスクを {} つ持っている", held.len()),
+        };
+        let all: Vec<_> = held.iter().map(|t| format!("{}「{}」({})", t.id, t.title, t.worktree)).collect();
+        bail!(
+            "{why}ので、どれのことか決められない。そのタスクの worktree で頼む(受けるコマンドなら、--task か ID、--ticket で指してもよい): {}",
+            all.join("、")
+        )
+    }
+
+    /// リードに、もう1つのタスクを持たせる
+    pub fn take(&mut self, id: &str, lead: &str) -> Result<TaskRec> {
+        let held = self.held(lead);
+        if held.len() >= MAX_HELD {
+            bail!("{lead} は、もうタスクを {} つ持っている", held.len());
+        }
+        if held.is_empty() || held.iter().any(|t| t.lead.as_deref() != Some(lead)) {
+            bail!("{lead} は、開いているタスクのリードでない");
+        }
+        let t = self.list.get(id).with_context(|| format!("タスク {id} が無い"))?;
+        if t.closed {
+            bail!("タスク {id} はもう終わっている");
+        }
+        if let Some(other) = &t.lead {
+            bail!("タスク {id} には、もうリード {other} がいる");
+        }
+        self.record(id, Event::Joined { session: lead.to_string(), lead: true })
     }
 
     /// どれかのタスクに入っている(入っていた)セッションの ID(新しいセッションに、同じ ID を使い回さないように)
@@ -497,7 +553,7 @@ impl Tasks {
         if t.closed {
             bail!("タスク {id} はもう終わっている");
         }
-        if let Some(other) = self.of_session(session).filter(|o| o.id != id) {
+        if let Some(other) = self.held(session).into_iter().find(|o| o.id != id) {
             bail!("{session} はもうタスク {} に入っている", other.id);
         }
         self.record(id, Event::Joined { session: session.to_string(), lead })
@@ -948,6 +1004,19 @@ impl TaskRec {
         self.answers.iter().filter(|a| a.screen && a.told.is_none())
     }
 
+    /// セッション `from` がこのタスクのことを書いた文の、相対パスの基準。ふつうはその作業フォルダ `cwd`。それが、`from` の
+    /// 入っているほかのタスク(`all` から探す)の worktree の中なら、このタスクの worktree
+    pub fn path_base<'a>(&self, all: impl Iterator<Item = &'a TaskRec>, from: &str, cwd: Option<String>) -> String {
+        let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let Some(cwd) = cwd else { return self.worktree.clone() };
+        let (dir, own) = (real(&cwd), real(&self.worktree));
+        let mut others = all.filter(|t| t.id != self.id && t.sessions.iter().any(|s| s == from));
+        if !dir.starts_with(&own) && others.any(|t| dir.starts_with(real(&t.worktree))) {
+            return self.worktree.clone();
+        }
+        cwd
+    }
+
     /// PR の状態からみて、まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい
     pub fn pr_blockers(&self) -> Vec<String> {
         let id = &self.id;
@@ -955,7 +1024,7 @@ impl TaskRec {
         if self.prs.is_empty() {
             if !self.done {
                 why.push(format!(
-                    "出す予定の PR が無い(PR を出すなら `garenne task pr plan`、出さないタスクなら `garenne task done {id}`)"
+                    "出す予定の PR が無い(PR を出すなら `garenne task pr plan --task {id}`、出さないタスクなら `garenne task done {id}`)"
                 ));
             }
             return why;
@@ -966,12 +1035,12 @@ impl TaskRec {
                 let n = p.n;
                 match p.state {
                     PrState::NotCreated => Some(format!(
-                        "PR {n}「{}」をまだ作っていない(作ったら `garenne task pr link {n} <PR>`、やめるなら `garenne task pr drop {n}`)",
+                        "PR {n}「{}」をまだ作っていない(作ったら `garenne task pr link {n} <PR> --task {id}`、やめるなら `garenne task pr drop {n} --task {id}`)",
                         p.title
                     )),
                     PrState::Open => Some(format!("PR {n} は開いている({})", p.url.as_deref().unwrap_or("-"))),
                     PrState::Closed => Some(format!(
-                        "PR {n} はマージされずに閉じた。置き換えるなら `garenne task pr answer {n} --replace-with <題>`、取りやめるなら `garenne task pr answer {n} --cancel`"
+                        "PR {n} はマージされずに閉じた。置き換えるなら `garenne task pr answer {n} --replace-with <題> --task {id}`、取りやめるなら `garenne task pr answer {n} --cancel --task {id}`"
                     )),
                     _ => None,
                 }
@@ -1263,7 +1332,7 @@ mod tests {
         assert_eq!(ra.lead.as_deref(), Some("claude-aaaaaa"));
         assert_eq!(ra.sessions, ["claude-aaaaaa", "claude-bbbbbb"]);
         assert!(!ra.closed);
-        assert_eq!(again.of_session("claude-bbbbbb").map(|t| t.id.as_str()), Some(a.as_str()));
+        assert_eq!(again.here("claude-bbbbbb", None).unwrap().map(|t| t.id.as_str()), Some(a.as_str()));
         let rb = again.get(&b).unwrap();
         assert!(rb.closed);
         assert_eq!(rb.closed_reason.as_deref(), Some("リードを立てられなかった"));

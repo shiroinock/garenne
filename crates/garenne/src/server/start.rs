@@ -78,7 +78,13 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         None => {
             // 今もリードの役のときだけ(役を外された元のリードが、タスクにセッションを足さないように)
             let who = caller(core, &from).await?;
-            let lead_task = with_tasks(core, move |t| Ok(who.led_task(t).map(|t| t.id.clone()))).await?;
+            let at = PathBuf::from(&cwd);
+            let lead_task = with_tasks(core, move |t| {
+                // 作業するフォルダのタスクに入れる。どちらのタスクのフォルダでもなければ、頼んだフォルダで決める
+                let task = who.at(at.clone()).led_task(t).or_else(|_| who.led_task(t))?;
+                Ok(task.map(|t| t.id.clone()))
+            })
+            .await?;
             match &lead_task {
                 Some(t) => env.insert(crate::task::TASK_ENV.into(), t.clone()),
                 None => env.remove(crate::task::TASK_ENV),

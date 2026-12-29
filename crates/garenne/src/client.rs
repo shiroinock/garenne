@@ -33,7 +33,8 @@ pub async fn request_as(sock: &Path, from: Option<String>, op: Op) -> Result<(Re
         .into_os_string()
         .into_string()
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
-    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from, data: Some(data), op })?;
+    let from_dir = std::env::current_dir().ok().and_then(|d| d.into_os_string().into_string().ok());
+    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from, data: Some(data), from_dir, op })?;
     line.push('\n');
     stream.get_mut().write_all(line.as_bytes()).await?;
     let mut answer = String::new();

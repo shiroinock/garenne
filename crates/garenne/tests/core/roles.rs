@@ -208,6 +208,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
             v: garenne::proto::VERSION,
             from: None,
             data: None,
+            from_dir: None,
             op: Op::Adopt {
                 agent: garenne::session::Agent::Claude,
                 pty: pty.into(),
@@ -225,7 +226,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
         v
     };
     let as_session = |id: &str, op: Op| {
-        raw(&core_sock, &Request { v: garenne::proto::VERSION, from: Some(id.into()), data: None, op })
+        raw(&core_sock, &Request { v: garenne::proto::VERSION, from: Some(id.into()), data: None, from_dir: None, op })
     };
     let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();
     let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();

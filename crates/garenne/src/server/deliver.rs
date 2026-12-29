@@ -75,8 +75,8 @@ pub(super) async fn core_notify_as(
     answered: Option<String>,
 ) -> Result<Option<proto::Status>> {
     let c = core.clone();
-    let op = Op::Notify { to, kind, body, answer: answered, ticket: None };
-    let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, op };
+    let op = Op::Notify { to, kind, body, answer: answered, ticket: None, about: None };
+    let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, from_dir: None, op };
     Ok(tokio::task::spawn_blocking(move || answer(&c, req)).await??.status)
 }
 
@@ -90,9 +90,15 @@ pub(super) async fn notify_from(
     body: String,
     ticket: Option<String>,
 ) -> Result<Response> {
-    let (ticket, hint) = super::tickets::link_notice(core, &from, kind, ticket).await?;
+    let (about, ticket, hint) = super::tickets::link_notice(core, &from, kind, ticket).await?;
     let c = core.clone();
-    let req = Request { v, from, data: None, op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone() } };
+    let req = Request {
+        v,
+        from,
+        data: None,
+        from_dir: None,
+        op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone(), about },
+    };
     let res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
     Ok(Response { ticket, hint, ..res })
 }
@@ -108,18 +114,25 @@ pub(super) async fn contact_lead(core: &Arc<Core>, t: &crate::task::TaskRec) -> 
 
 /// 配達の表:セッション `me` の上(報告・質問の宛て先)。タスクの中のセッションならそのタスクのリード、タスクの
 /// リードなら親のタスクのリード(親が無ければ窓口)、タスクの外なら窓口。宛て先のリードが動いていなければ窓口
-pub(super) async fn up_of(core: &Arc<Core>, me: &str) -> Result<String> {
-    let me2 = me.to_string();
-    let (task, parent) = with_tasks(core, move |t| {
-        let task = t.of_session(&me2).cloned();
-        let parent =
-            task.as_ref().and_then(|x| x.parent.as_ref()).and_then(|p| t.get(p)).filter(|p| !p.closed).cloned();
-        Ok((task, parent))
-    })
-    .await?;
+/// タスクを2つ持つセッションなら、`ticket` か、いるフォルダのタスクで決める
+pub(super) async fn up_of(
+    core: &Arc<Core>,
+    me: &str,
+    kind: crate::proto::Kind,
+    ticket: Option<&str>,
+) -> Result<String> {
+    let task = super::tickets::task_for_notice(core, me, kind, ticket).await?;
+    up_from(core, me, task).await
+}
+
+/// 同じく、`task` の中から上
+pub(super) async fn up_from(core: &Arc<Core>, me: &str, task: Option<crate::task::TaskRec>) -> Result<String> {
+    let parent = task.as_ref().and_then(|t| t.parent.clone());
+    let parent = with_tasks(core, move |t| Ok(parent.and_then(|p| t.get(&p).filter(|p| !p.closed).cloned()))).await?;
     let above = match &task {
         Some(t) if t.lead.as_deref() != Some(me) => Some(t.clone()),
-        Some(_) => parent,
+        // 親も自分が持っていれば、自分には送らず、窓口に送る
+        Some(_) => parent.filter(|p| p.lead.as_deref() != Some(me)),
         None => None,
     };
     if let Some(t) = above
@@ -155,13 +168,13 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
     let (status, notices) = match req.op {
-        Op::Notify { to, kind, body, answer, ticket } => {
+        Op::Notify { to, kind, body, answer, ticket, about } => {
             if body.len() > proto::MAX_BODY {
                 bail!("本文が長すぎる({} バイトまで)", proto::MAX_BODY);
             }
             access::notify(req.from.as_deref(), kind)?;
             let from = req.from.unwrap_or_else(|| crate::HUMAN.into());
-            let st = store.notify(&to, &from, kind, body, answer, ticket)?;
+            let st = store.notify(&to, &from, kind, body, answer, ticket, about)?;
             // 窓口には、届いたことだけを決まった文で知らせて起こす(中身は窓口が自分で読む)
             if desk && kind.needs_session() && from != to {
                 core.wake.reported.notify_one();
@@ -238,6 +251,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::TaskNew { .. }
         | Op::Tasks
         | Op::Task { .. }
+        | Op::Here { .. }
         | Op::TaskAct { .. }
         | Op::Decide { .. }
         | Op::Ask { .. }
