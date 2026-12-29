@@ -120,7 +120,6 @@ final class AnswerState: ObservableObject {
         (isOpen, talking, typing) = (false, false, false)
         PicturePick.shared.clear()
         ViewerLog.write("close", to: "answer.jsonl", began: opened, ["left": mine.count])
-        InboxState.shared.look()
         TerminalStore.shared.giveBack()
         // ペインに出ていたターミナルは元のペインに戻り、このモードだけのものは外す(セッションは動き続ける)。消えていく動きの
         // あいだに中身が抜けないよう、終わってから外す

@@ -4,7 +4,8 @@ use super::*;
 use crate::room::Event;
 use crate::scope::{Kind, Level};
 use crate::ticket::{
-    Assignee, ByPr, Cause, ChangedFile, Held, LeadView, Leads, Move, OpenPr, Overlap, State, Ticket, TicketAct, Tickets,
+    Assignee, ByPr, Cause, ChangedFile, Fate, Held, LeadView, Leads, Move, OpenPr, Overlap, State, Ticket, TicketAct,
+    Tickets,
 };
 
 pub(super) async fn with_tickets<T: Send + 'static>(
@@ -173,7 +174,7 @@ pub(super) async fn ticket_op(
         return change(core, act, from.clone(), caller(core, &from).await?, screen).await;
     }
     // 済みにするチケットは、いま渡されているタスクのもの
-    if let TicketAct::Done { id } | TicketAct::DoneByPr { id, .. } = &act
+    if let TicketAct::Done { id, .. } | TicketAct::DoneByPr { id, .. } = &act
         && let Some(a) = get(core, id).await?.assignee()
     {
         check_folder(core, &from, &a.task).await?;
@@ -331,7 +332,8 @@ async fn change(
             }
             shift(core, &id, Move { screen, ..moved(State::Candidate, &from, None, said) }).await.map(one)
         }
-        TicketAct::Done { id } => {
+        TicketAct::Done { id, why, anyway } => {
+            let why = crate::ask::check_note(why)?;
             let old = get(core, &id).await?;
             let task = match old.assignee().map(|a| a.task.clone()) {
                 Some(a) => with_tasks(core, move |t| Ok(t.get(&a).cloned())).await?,
@@ -345,11 +347,30 @@ async fn change(
             if old.state.closed() {
                 bail!("チケット {id} は、もう{}", old.state.label());
             }
-            shift(core, &id, moved(State::Done, &from, None, None)).await.map(one)
+            if anyway && !who.human() {
+                bail!("片付いていない PR があるのに済みにできるのは、人だけ");
+            }
+            if !anyway {
+                not_open(core, &old).await?;
+                if fate_of(core, &id).await? == Fate::More {
+                    bail!(
+                        "チケット {id} には、PR の続きがあると言ってある。もう無いなら `garenne task pr mark <番号> --last` で言い直す\
+                         (最後の PR がマージ済みなら、それで済みになる)。人は、`--anyway` を付ければ、このまま済みにできる"
+                    );
+                }
+            }
+            if why.is_none() && !who.human() {
+                bail!(
+                    "何を根拠に済んだとするかを、1行で添える(--why)。PR を出した仕事なら、最後の PR がマージされたときに本体が済みにするので、\
+                     頼まなくてよい(最後かは `garenne task pr mark <番号> --last` で言う)"
+                );
+            }
+            shift(core, &id, moved(State::Done, &from, why, None)).await.map(one)
         }
         TicketAct::DoneByPr { id, pr } => {
             let old = get(core, &id).await?;
             let (t, human) = (old.clone(), who.human());
+            not_open(core, &old).await?;
             with_tasks(core, move |ts| access::finish_by_pr(&who, &t, ts)).await?;
             // GitHub に聞いているあいだに、人が表を変えたかもしれない
             by_human_if_asked(core, human, &old.repo).await?;
@@ -417,7 +438,7 @@ async fn change(
             m.assignee = Some(to);
             let t = shift(core, &id, m).await?;
             let body = format!(
-                "{}\n今の仕事の切りがよいところで始める。PR を出すなら `garenne task pr plan` で予定に足す。ほかのチケットも担当しているあいだは、\
+                "{}\n今の仕事の切りがよいところで始める。ほかのチケットも担当しているあいだは、\
                  PR の予定・ワークフロー・質問・報告に `--ticket {id}` を付ける。",
                 brief(&t, &why)
             );
@@ -589,7 +610,7 @@ async fn shift(core: &Arc<Core>, id: &str, m: Move) -> Result<Ticket> {
 }
 
 fn moved(to: State, by: &Option<String>, why: Option<String>, said: Option<String>) -> Move {
-    Move { to, by: by.clone(), screen: false, why, said, assignee: None, by_pr: None, at_ms: 0 }
+    Move { to, by: by.clone(), screen: false, why, said, assignee: None, by_pr: None, merged: Vec::new(), at_ms: 0 }
 }
 
 fn reason(why: String) -> Result<String> {
@@ -644,7 +665,12 @@ fn brief(t: &Ticket, why: &str) -> String {
     if let Some(b) = &t.body {
         s.push_str(&format!("\n{b}\n"));
     }
-    s.push_str(&format!("\nこのチケットが済んだら `garenne ticket done {}` で伝える。", t.id));
+    s.push_str(&format!(
+        "\nPR を出すなら `garenne task pr plan` で予定に足し、これで最後なら `--last`、続きがあるなら `--more` を付ける。最後の PR が\
+         マージされたら、本体がこのチケットを済みにする(自分では済みにしない)。PR の無い仕事なら、済んだら \
+         `garenne ticket done {} --why <何を根拠に済んだとするか>` で伝える。",
+        t.id
+    ));
     s
 }
 
@@ -762,12 +788,19 @@ pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
         // 取りやめて戻ったもの。これだけでは起こさない(やめたばかりの作業を、また勧めないように)
         let mut returned = Vec::new();
         for (id, task, added) in held {
+            let fate = fate_of(core, &id).await?;
             let tk = task.clone();
             let Some(t) = with_tasks(core, move |t| Ok(t.get(&tk).filter(|t| t.closed).cloned())).await? else {
                 continue;
             };
             // あとから渡したものは、マージされた PR が渡す前の仕事のものかもしれないので、伝えられていなければ済みにしない
-            let finished = !added && (t.done || t.prs.iter().any(|p| p.state == crate::task::PrState::Merged));
+            // PR の様子から分かるなら、それで決める
+            let finished = match &fate {
+                Fate::Finished(_) => true,
+                Fate::More | Fate::Open(_) => false,
+                _ => !added && (t.done || t.prs.iter().any(|p| p.state == crate::task::PrState::Merged)),
+            };
+            let merged = if let Fate::Finished(urls) = fate { urls } else { Vec::new() };
             if !finished {
                 returned.push(id.clone());
             }
@@ -778,7 +811,7 @@ pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
                 if t.assignee().is_some_and(|a| a.task == task) {
                     let back = if t.allowed() { State::Todo } else { State::Candidate };
                     let to = if finished { State::Done } else { back };
-                    ts.shift(&id, moved(to, &Some(crate::TASK_SENDER.into()), Some(why), None))?;
+                    ts.shift(&id, Move { merged, ..moved(to, &Some(crate::TASK_SENDER.into()), Some(why), None) })?;
                 }
                 Ok(())
             })
@@ -797,12 +830,184 @@ pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
     }
 }
 
-/// タスクに、あとから渡して、まだ済んでいないチケットがあるか(前の PR がどれもマージ済みでも、本体が自分で片付けない)
-pub(super) async fn holds_added_ticket(core: &Arc<Core>, task: &str) -> bool {
+/// チケット `id` の PR の様子。どのチケットのものか書いてない PR は、担当のタスクが受けたチケットが1枚だけなら、そのチケットのものと
+/// する(看板の札と同じ。推し量らない)
+async fn fate_of(core: &Arc<Core>, id: &str) -> Result<Fate> {
+    let i = id.to_string();
+    // 書いてない PR は、渡したあとに足したものだけを見る(渡す前の仕事のものと取り違えないように)
+    let (since, sole, reopened, holder) = with_tickets(core, move |ts| {
+        let t = ts.get(&i)?;
+        let last = t.moves.iter().rev().find_map(|m| m.assignee.as_ref()).map(|a| a.task.clone());
+        let given =
+            |t: &Ticket, task: &str| t.moves.iter().any(|m| m.assignee.as_ref().is_some_and(|a| a.task == task));
+        let sole = last.filter(|task| ts.all().iter().filter(|t| given(t, task)).count() == 1);
+        let sole = sole.map(|task| {
+            let first = t.moves.iter().find(|m| m.assignee.as_ref().is_some_and(|a| a.task == task));
+            (task, first.map_or(0, |m| m.at_ms))
+        });
+        // 済みからじかに担当ありになるのは、予定が足されて戻したときだけ
+        let before = t.moves.iter().rev().nth(1).is_some_and(|m| m.to == State::Done);
+        let holder = t.assignee().map(|a| a.task.clone());
+        Ok((t.moves.last().map_or(0, |m| m.at_ms), sole, before && t.state == State::Assigned, holder))
+    })
+    .await?;
+    let id = id.to_string();
+    with_tasks(core, move |ts| {
+        let mut prs: Vec<_> = ts
+            .all()
+            .flat_map(|t| t.prs.iter().map(move |p| (t, p)))
+            // 終わったタスクで片付いていないものは、もう誰も出さない
+            .filter(|(t, p)| !t.closed || p.state.terminal())
+            .filter(|(t, p)| match &p.ticket {
+                Some(_) => p.is_for(&id),
+                None => sole.as_ref().is_some_and(|(task, from)| {
+                    // 置き換えた先は、元の予定を足したときで見る
+                    let root = t.prs.iter().find(|q| q.n == t.place(p)).unwrap_or(p);
+                    *task == t.id && root.planned_ms >= *from
+                }),
+            })
+            .collect();
+        prs.sort_by_key(|(t, p)| (t.created_ms, t.place(p), p.n));
+        let prs: Vec<_> = prs.into_iter().map(|(t, p)| (p, holder.as_ref() == Some(&t.id))).collect();
+        let fate = crate::ticket::fate(&prs, since);
+        // 足した予定を取りやめたら(続きは無いと言い直したら)、済みに戻す
+        Ok(if reopened && fate == Fate::Nothing { Fate::Finished(Vec::new()) } else { fate })
+    })
+    .await
+}
+
+/// 片付いていない PR があるチケットを、済みにさせない
+async fn not_open(core: &Arc<Core>, t: &Ticket) -> Result<()> {
+    if let Fate::Open(prs) = fate_of(core, &t.id).await? {
+        bail!(
+            "チケット {} には、まだ片付いていない PR がある:\n- {}\nマージされたら、本体が済みにする。出さないことにした予定は `garenne task pr drop <番号>` で\
+             取りやめる(人は、`--anyway` を付ければ、このまま済みにできる)",
+            t.id,
+            prs.join("\n- ")
+        );
+    }
+    Ok(())
+}
+
+/// 最後の PR までマージされたチケットを、済みにする。鍵を待つので、呼び手を待たせずに裏でする
+pub(super) fn finish_merged(core: &Arc<Core>) {
+    let core = core.clone();
+    tokio::spawn(async move {
+        if let Err(e) = finish_all(&core).await {
+            eprintln!("garenne: マージされたチケットを済みにできない: {e:#}");
+        }
+    });
+}
+
+async fn finish_all(core: &Arc<Core>) -> Result<()> {
+    // PR の予定を足すのも、この鍵を持ってする(調べてから済みにするまでに、足されないように)
+    let _one = core.giving.lock().await;
+    reopen_missed(core).await?;
+    let held = with_tickets(core, |ts| {
+        Ok(ts.all().iter().filter(|t| t.state == State::Assigned).map(|t| t.id.clone()).collect::<Vec<_>>())
+    })
+    .await?;
+    let before = ready_ids(core).await?;
+    let mut any = false;
+    for id in held {
+        let Fate::Finished(merged) = fate_of(core, &id).await? else { continue };
+        let why = Some(match merged.is_empty() {
+            true => "済んだあとに足した続きが、無くなった".into(),
+            false => format!("最後の PR がマージされた:{}", merged.join(" ")),
+        });
+        any |= with_tickets(core, move |ts| {
+            // 片付けは、この鍵を持たずに変える
+            if ts.get(&id)?.state != State::Assigned {
+                return Ok(false);
+            }
+            // 済みに戻しただけなら、手が空いたとはみなさない
+            let freed = !merged.is_empty();
+            ts.shift(&id, Move { merged, ..moved(State::Done, &Some(crate::TASK_SENDER.into()), why, None) })?;
+            Ok(freed)
+        })
+        .await?;
+        core.touch();
+    }
+    if any {
+        core.wake.note(&before, &ready_ids(core).await?, Cause::Unblocked, false, true);
+    }
+    Ok(())
+}
+
+/// 済んだあとに足された、片付いていない PR の予定があるのに、済みのままのチケットを、担当ありに戻す(予定を書いてから戻すまでに
+/// 本体が落ちたとき・ワークフローが予定を足したとき)
+async fn reopen_missed(core: &Arc<Core>) -> Result<()> {
+    let left = with_tasks(core, |ts| {
+        let open = ts.all().filter(|t| !t.closed).flat_map(|t| t.prs.iter().map(move |p| (t, p)));
+        let left = open.filter(|(_, p)| !p.state.terminal() && p.ticket.is_some());
+        Ok(left.map(|(t, p)| (t.id.clone(), p.clone())).collect::<Vec<_>>())
+    })
+    .await?;
+    for (task, p) in left {
+        let ids: Vec<String> = p.ticket.iter().chain(&p.also).cloned().collect();
+        let late = with_tickets(core, move |ts| {
+            // 足したあとに済みにしたもの(人が押し切ったもの)は、そのままにする
+            let late = |id: &String| {
+                let last = ts.get(id).ok().and_then(|t| t.moves.last());
+                last.is_some_and(|m| m.to == State::Done && m.at_ms <= p.planned_ms)
+            };
+            Ok(ids.into_iter().filter(late).collect::<Vec<_>>())
+        })
+        .await?;
+        if !late.is_empty() {
+            reopen(core, late, task, Some(crate::TASK_SENDER.into())).await?;
+        }
+    }
+    Ok(())
+}
+
+/// タスク `task` が前に受けて済ませたチケットのうち、PR の予定を足す先と言えるもの(受けたのが1枚だけのとき)
+pub(super) async fn sole_done(core: &Arc<Core>, task: &str) -> Result<Option<String>> {
     let task = task.to_string();
-    with_tickets(core, move |t| Ok(t.held(&task).iter().any(|t| t.assignee().is_some_and(|a| a.added))))
-        .await
-        .unwrap_or(true)
+    with_tickets(core, move |ts| {
+        let all = ts.all();
+        let mut given =
+            all.iter().filter(|t| t.moves.iter().any(|m| m.assignee.as_ref().is_some_and(|a| a.task == task)));
+        Ok(match (given.next(), given.next()) {
+            (Some(t), None) if t.state == State::Done => Some(t.id.clone()),
+            _ => None,
+        })
+    })
+    .await
+}
+
+/// 済んだチケット `ids` に、タスク `task` が PR の予定を足した(続きがあると言った)ので、担当ありに戻す(`giving` の鍵を持って呼ぶ)
+pub(super) async fn reopen(core: &Arc<Core>, ids: Vec<String>, task: String, from: Option<String>) -> Result<()> {
+    with_tickets(core, move |ts| {
+        for id in ids {
+            let t = ts.get(&id)?;
+            // 前の担当が足したなら、その担当に戻す
+            let last = t.moves.iter().rev().filter_map(|m| m.assignee.clone()).find(|a| a.task == task);
+            let Some(a) = last.filter(|_| t.state == State::Done) else { continue };
+            let why = Some("済んだあとに、PR の続きがあると分かった".into());
+            ts.shift(&id, Move { assignee: Some(a), ..moved(State::Assigned, &from, why, None) })?;
+        }
+        Ok(())
+    })
+    .await?;
+    core.touch();
+    Ok(())
+}
+
+/// タスクに、あとから渡したか、PR の続きがあると言ってある、まだ済んでいないチケットがあるか(前の PR がどれもマージ済みでも、
+/// 本体が自分で片付けない)
+pub(super) async fn holds_ticket(core: &Arc<Core>, task: &str) -> bool {
+    let id = task.to_string();
+    let held = with_tickets(core, move |t| {
+        Ok(t.held(&id).iter().map(|t| (t.id.clone(), t.assignee().is_some_and(|a| a.added))).collect::<Vec<_>>())
+    });
+    let Ok(held) = held.await else { return true };
+    for (id, added) in held {
+        if added || !matches!(fate_of(core, &id).await, Ok(f) if !matches!(f, Fate::More | Fate::Open(_))) {
+            return true;
+        }
+    }
+    false
 }
 
 /// 前の版の未着手のうち、候補に移したものを、窓口に1回だけ知らせる(窓口がいなければ、できるまで待つ)

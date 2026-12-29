@@ -1083,8 +1083,8 @@ enum SelfTest {
             Notifier.shared.selfTest()
             return
         }
-        if mode == "inbox" {
-            inbox()
+        if mode == "desk" {
+            Task { await desk() }
             return
         }
         if mode == "kanban" {
@@ -1116,7 +1116,7 @@ enum SelfTest {
             return
         }
         if let mode, mode.hasPrefix("first-") {
-            Task { await firstOpen(mode == "first-inbox" ? [.inbox, .board] : [.board, .inbox]) }
+            Task { await firstOpen(mode == "first-waiting" ? [.waiting, .board] : [.board, .waiting]) }
             return
         }
         if mode == "slide" {
@@ -1248,82 +1248,6 @@ extension SelfTest {
             step(17) { if let k = ws.detached.last { ws.attach(k) } }
             step(18) { report("ended"); log("SELFTEST done") }
         }
-    }
-
-    /// 窓口に届いた知らせの試し(GARENNE_SELFTEST=inbox)。窓口とリードは、偽のエージェントで先に立てておき、知らせは、決まった時刻に
-    /// 外から `garenne notify` で送る(1つ目は 4 秒、2つ目は 9 秒、窓口が読むのは 11 秒)
-    static func inbox() {
-        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
-        let model = SessionsModel.shared, ws = Workspace.shared, st = InboxState.shared
-        log("SELFTEST start")
-        for (text, want) in [("見て https://github.com/a/b/pull/3(#2 の上)。", ["https://github.com/a/b/pull/3"]), ("app/x.swift:12 と /tmp/a.md を", ["app/x.swift:12", "/tmp/a.md"]),
-                             ("a/b/register.test.ts:27 と x/y.tar.gz。schema/screen.json. a/b.c/d", ["a/b/register.test.ts:27", "x/y.tar.gz", "schema/screen.json"]),
-                             ("(https://en.wikipedia.org/wiki/A_(b)) owner/repo#3 /clear 1/2 main...HEAD", ["https://en.wikipedia.org/wiki/A_(b)"]),
-                             ("画像:/private/tmp/s/1-open.png・~/a/b と ../c", ["/private/tmp/s/1-open.png", "~/a/b", "../c"])]
-            where NoticeText.found(text).map(\.1) != want { log("SELFTEST BAD links \(NoticeText.found(text).map(\.1))") }
-        WebLink.open = { log("SELFTEST open \($0.absoluteString)") }
-        func step(_ t: Double, _ f: @escaping @MainActor () -> Void) {
-            // asyncAfter は、長い待ちを1割までずらすことがあり、手順どうしが固まるので使わない
-            Timer.scheduledTimer(withTimeInterval: t, repeats: false) { _ in MainActor.assumeIsolated { f() } }.tolerance = 0
-        }
-        func window() -> NSWindow? { NSApp.windows.first(where: \.isVisible) }
-        func shot(_ name: String) {
-            guard let w = window() else { return log("SELFTEST BAD shot \(name) 窓が出ていない") }
-            log("SELFTEST \(name) open=\(st.isOpen) unseen=\(st.unseen) items=\(st.items.map { "\($0.seq)\($0.read ? "r" : "")" }) "
-                + "toast=\(st.toast?.sender(model) ?? "-") panes=\(ws.panes.map(\.content.title)) responder=\(w.firstResponder.map { "\(type(of: $0))" } ?? "-") error=\(model.error ?? "-")")
-            SelfTest.shoot(w, "\(shots)/\(name).png")
-        }
-        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
-            guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
-                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
-            if flags.contains(.command) { _ = NSApp.mainMenu?.performKeyEquivalent(with: e) } else { w.sendEvent(e) }
-        }
-        step(2) { window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 760), display: true) }
-        step(3.5) { shot("1-before") }
-        step(5.5) { shot("2-toast") }
-        step(6.5) { key("i", 34, [.command, .shift]) }
-        step(7.5) { shot("3-open") }
-        step(10.3) { shot("4-more") }
-        step(12) { shot("5-read") }
-        // 選べる文の中の URL を、実際に押す(文は、離すのを中で待つので、離すほうを先に列に積む)
-        step(12.2) {
-            @MainActor func mouse(_ type: NSEvent.EventType) -> NSEvent? {
-                NSEvent.mouseEvent(with: type, location: NSPoint(x: 870, y: 555), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                   windowNumber: window()?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
-            }
-            guard let w = window(), let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return }
-            // アプリが手前に無くても、最初のクリックを受けさせる
-            if let hit = w.contentView?.superview?.hitTest(down.locationInWindow) {
-                let yes: @convention(block) (AnyObject, NSEvent?) -> Bool = { _, _ in true }
-                class_replaceMethod(Swift.type(of: hit), #selector(NSView.acceptsFirstMouse(for:)), imp_implementationWithBlock(yes), "B@:@")
-            }
-            NSApp.postEvent(up, atStart: false)
-            w.sendEvent(down)
-        }
-        step(12.5) { st.grouped = true }
-        step(13) { shot("6-grouped") }
-        // 撮り終わってから
-        step(13.8) { st.grouped = false; SidebarState.shared.close() }
-        step(14.3) { shot("7-closed"); SidebarState.shared.open(.inbox) }
-        step(15.3) {
-            guard let n = st.items.first(where: { $0.kind == .report }), let a = NoticeText.make(n.body, cwd: n.cwd).runs.compactMap(\.link).first(where: { $0.scheme != "https" }) else { return log("SELFTEST BAD no-link") }
-            NoticeText.open(a)
-        }
-        step(16.3) { shot("8-file") }
-        step(16.9) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 460), display: true); SidebarState.shared.open(.inbox) }
-        step(17.5) { shot("9-narrow") }
-        step(18.1) { SidebarState.shared.close(); if let s = model.sessions.first(where: { $0.role == .lead }) { model.show(s) } }
-        step(19.3) { shot("10-pane") }
-        // 重ねた画面を行き来しても、開いているものがキーを受け、閉じればペインに戻る
-        for (t, f, name) in [(20.0, { SwitcherState.shared.open() }, "switcher"), (20.3, { SidebarState.shared.open(.inbox) }, "from-switcher"), (20.6, { OverviewState.shared.open() }, "overview"),
-                             (20.9, { SidebarState.shared.open(.inbox) }, "from-overview"), (21.2, { SwitcherState.shared.open() }, "switcher-again"), (21.5, { SwitcherState.shared.close() }, "closed")] as [(Double, @MainActor () -> Void, String)] {
-            step(t) { f() }
-            step(t + 0.25) {
-                log("SELFTEST keys \(name) inbox=\(st.isOpen) switcher=\(SwitcherState.shared.isOpen) overview=\(OverviewState.shared.isOpen) "
-                    + "responder=\(window()?.firstResponder.map { String(reflecting: type(of: $0)) } ?? "-")")
-            }
-        }
-        step(22) { log("SELFTEST done") }
     }
 
     /// ワークスペースの一覧の試し(GARENNE_SELFTEST=tiles)。中身の違うワークスペースを作り、一覧を開いてキーで選び、窓を

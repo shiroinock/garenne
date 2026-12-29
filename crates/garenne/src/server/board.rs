@@ -158,7 +158,7 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
     });
     TicketView {
         sole,
-        prs: busy.iter().flat_map(|k| &k.prs).filter(|p| mine(&p.ticket)).map(PrView::of).collect(),
+        prs: busy.iter().flat_map(|k| &k.prs).filter(|p| p.is_for(&t.id) || mine(&p.ticket)).map(PrView::of).collect(),
         steps: busy.map(|k| steps(k.flows().filter(|f| mine(&f.ticket)))).unwrap_or_default(),
         moves: moves.collect(),
         by: match &t.routine {

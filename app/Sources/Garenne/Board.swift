@@ -452,7 +452,7 @@ private struct TicketCard: View {
                 }
                 Text(TicketForm.name(t.repo)).font(.callout).foregroundStyle(.secondary).lineLimit(1).help(t.repo)
                 Spacer(minLength: 0)
-                Text(InboxTime.text(t.movedMs)).font(.caption).foregroundStyle(.secondary).fixedSize().help("今の状態になった時刻")
+                Text(ShortTime.text(t.movedMs)).font(.caption).foregroundStyle(.secondary).fixedSize().help("今の状態になった時刻")
             }
             Text(t.title).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let who = t.taskTitle {
@@ -523,9 +523,9 @@ private struct RoutineRow: View {
             Text(r.config?.title ?? r.name).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let e = r.error { Text("設定を読めない:\(e.trimmingCharacters(in: .whitespacesAndNewlines))").foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if let c = r.condition { row("条件", c) }
-            row("次", r.nextMs.map(InboxTime.text) ?? "オフなので動かない")
+            row("次", r.nextMs.map(ShortTime.text) ?? "オフなので動かない")
             if let l = r.last {
-                row("前の回", "\(InboxTime.text(l.atMs)) · \(l.state.label)" + (l.state == .done && l.merged?.isEmpty ?? false ? "(マージした PR は無い)" : ""))
+                row("前の回", "\(ShortTime.text(l.atMs)) · \(l.state.label)" + (l.state == .done && l.merged?.isEmpty ?? false ? "(マージした PR は無い)" : ""))
                 ForEach(l.merged ?? [], id: \.self.title) { p in
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.triangle.merge")
@@ -536,7 +536,7 @@ private struct RoutineRow: View {
             } else {
                 row("前の回", "まだ無い")
             }
-            if let s = r.skipped { row("飛ばした", "\(InboxTime.text(s.atMs)) · \(s.why)") }
+            if let s = r.skipped { row("飛ばした", "\(ShortTime.text(s.atMs)) · \(s.why)") }
             if let w = r.offWhy, r.error == nil { row("オフの訳", w) }
             if let v = state.reviewing, v.name == r.name { review(v.config, when: v.when) } else {
                 HStack {
