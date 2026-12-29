@@ -77,6 +77,8 @@ final class BoardState: ObservableObject {
     private var loaded: BoardMark?
     private var loading = false
     private var later: Task<Void, Never>?
+    /// 本体の答えを待たずに、手元の一覧を先に変えた回数(そのあいだに読んだ古い一覧で、上書きしないように)
+    private var edits = 0
 
     /// 本体から一覧が届いた。中身が変わっていれば読み直す。閉じているあいだも読んでおく(開いてから読むと、届いたものを組み立てるのが、
     /// 滑っている途中に重なる)。続けて変わるときは、少し待ってまとめる
@@ -103,16 +105,18 @@ final class BoardState: ObservableObject {
     }
 
     private func load() {
-        guard let ask, !loading, board == nil || loaded != mark || loadError != nil else { return }
+        // 置いたものを送っているあいだは読まない(済んだら読む)
+        guard let ask, !loading, !settling, board == nil || loaded != mark || loadError != nil else { return }
         loading = true
-        let at = mark
+        let at = mark, was = edits
         Task {
             do {
                 let got = try await ask(.board, 10).board
                 // 滑っている途中に届いたら、着いてから入れ替える
                 await SidebarState.shared.rest()
-                (board, loaded, loadError) = (got, at, nil)
-                if adding { keepRepo() }
+                if edits == was { (board, loaded) = (got, at) } else { loaded = nil }
+                loadError = nil
+                if adding || KanbanState.shared.writing { keepRepo() }
                 if let c = cancelling, !(got?.tickets.contains { asks(c, $0) } ?? false) { cancelling = nil }
             } catch {
                 loadError = error.localizedDescription
@@ -127,9 +131,14 @@ final class BoardState: ObservableObject {
     }
 
     /// 本体に頼む。`key` は、途中の印と断られた理由を出すところ
-    private func send(_ op: ScreenRequestOp, _ key: String, then: @escaping @MainActor () -> Void = {}) {
-        guard !busy.contains(key) else { return }
-        guard let ask else { return errors[key] = "本体につながっていない" }
+    /// 頼めたか(前の頼みの途中と、つながっていないときは、頼まない)
+    @discardableResult
+    private func send(_ op: ScreenRequestOp, _ key: String, then: @escaping @MainActor () -> Void = {}) -> Bool {
+        guard !busy.contains(key) else { return false }
+        guard let ask else {
+            errors[key] = "本体につながっていない"
+            return false
+        }
         busy.insert(key)
         errors[key] = nil
         Task {
@@ -141,15 +150,21 @@ final class BoardState: ObservableObject {
                 errors[key] = error.localizedDescription
             }
             busy.remove(key)
+            picking.remove(key)
             loaded = nil
+            if !settling, let next = nextOrder {
+                nextOrder = nil
+                return order(next)
+            }
             if live { load() } else { loadLater() }
         }
+        return true
     }
 
     var repo: String? { draft.repo ?? board?.repos.first }
 
     /// はじめに見せたリポジトリを、書いているあいだに替えない(一覧は最近使った順なので、ほかで使われると先頭が替わる)
-    private func keepRepo() { if draft.repo == nil { draft.repo = board?.repos.first } }
+    func keepRepo() { if draft.repo == nil { draft.repo = board?.repos.first } }
 
     /// `c` の様子で確かめているのが、いまの `t` のことか
     func asks(_ c: TicketView?, _ t: TicketView) -> Bool { c?.id == t.id && c?.state == t.state && c?.movedMs == t.movedMs }
@@ -163,10 +178,40 @@ final class BoardState: ObservableObject {
         send(.ticketAdd(ScreenRequestTicketAdd(body: body.isEmpty ? nil : body, priority: sent.priority, repo: repo, title: sent.title)), "add") { [self] in
             draft = TicketDraft(repo: sent.repo)
             adding = false
+            KanbanState.shared.writing = false
         }
     }
 
     func pick(_ t: TicketView) { send(.ticketPick(ScreenRequestTicketPick(seen: t.state, ticket: t.id)), t.id) }
+
+    /// 並べ替えの断られた理由を出すところ
+    static let ordering = "order"
+    /// TODO に置いて、選ぶのを頼んでいる候補
+    private var picking: Set<String> = []
+    /// 頼んだものが済んだら送る並び(待つあいだに動かしても、いちばん新しい順だけを送る)
+    private var nextOrder: [String]?
+    /// 置いたものを、まだ送り終えていないか
+    private var settling: Bool { busy.contains(Self.ordering) || !picking.isEmpty }
+
+    /// 候補を選んで、未着手をこの順に並べる。並びは、選ぶのが全部済んでから送る(返事の届く順で、並びが変わらないように)
+    func pick(_ t: TicketView, into ids: [String]) {
+        guard send(.ticketPick(ScreenRequestTicketPick(seen: t.state, ticket: t.id)), t.id) else { return }
+        picking.insert(t.id)
+        if let i = board?.tickets.firstIndex(where: { $0.id == t.id }) { board?.tickets[i].state = .todo }
+        order(ids)
+    }
+
+    /// 未着手を、この順に並べ替える。本体の答えを待たずに、先に並べておく
+    func order(_ ids: [String]) {
+        if var b = board {
+            let todo = ids.compactMap { id in b.tickets.first { $0.id == id && $0.state == .todo } }
+            b.tickets = todo + b.tickets.filter { t in !todo.contains { $0.id == t.id } }
+            board = b
+            edits += 1
+        }
+        if settling { return nextOrder = ids }
+        send(.ticketOrder(ScreenRequestTicketOrder(tickets: ids)), Self.ordering)
+    }
 
     func cancel(_ t: TicketView) {
         cancelling = nil
@@ -321,8 +366,10 @@ struct BoardPanel: View {
 }
 
 /// 題と説明を書いて足す
-private struct TicketForm: View {
+struct TicketForm: View {
     let repos: [String]
+    /// 欄だけの窓で出しているときの、閉じ方(⌘⏎ を、いつも受ける)
+    var close: (() -> Void)?
     @ObservedObject private var side = SidebarState.shared
     @ObservedObject private var state = BoardState.shared
 
@@ -354,10 +401,10 @@ private struct TicketForm: View {
                 }
                 .fixedSize()
                 Spacer(minLength: 0)
-                Button("やめる") { state.adding = false }
+                Button("やめる") { if let close { close() } else { state.adding = false } }
                 Button(state.busy.contains("add") ? "書いている…" : "足す") { state.add() }.buttonStyle(.borderedProminent)
                     // 窓のどこで押しても届くので、ペインで打っているときの ⌘⏎ は受けない
-                    .keyboardShortcut(side.typing ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
+                    .keyboardShortcut(side.typing || close != nil ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
             }
             .disabled(sending)
             FailText(key: "add")

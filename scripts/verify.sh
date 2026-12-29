@@ -57,6 +57,10 @@ EOF
   printf '#!/bin/sh\necho "試しの偽物なので、GitHub には聞かない" >&2\nexit 1\n' > "$g/bin/gh"
   chmod +x "$g/bin/gh"
   printf '[user]\n\tname = t\n\temail = t@example.com\n' > "$g/gitconfig"
+  # リードを始める前に見る Mac の空き具合は、いつも空いている振りにする(人の作業の混み具合で、用意が止まらないように)
+  mkdir -p "$g/config/garenne"
+  printf '[room]\ngap_minutes = 0\n' > "$g/config/garenne/tickets.toml"
+  echo '{"cores":8,"load":1.0,"free":60,"pressure":1,"memory_mb":16384,"swap_mb":0}' > "$g/mac.json"
   # 人のペインのラッパーを外す
   path="$(printf %s "$PATH" | tr : '\n' | grep -v '/garenne/wrap/' | paste -sd: -)"
   # git は、人の認証もキーチェーンも使わず、手元のリポジトリとだけやり取りする。人の設定(XDG_CONFIG_HOME)を見せないだけだと、
@@ -73,6 +77,7 @@ EOF
       GARENNE_DATA_DIR "$g/data" GARENNE_WORKTREES "$g/wt" GARENNE_CODEX_BIN "$g/bin/codex" \
       GIT_CONFIG_NOSYSTEM 1 GIT_CONFIG_GLOBAL "$g/gitconfig" GIT_ALLOW_PROTOCOL file \
       XDG_CONFIG_HOME "$g/config" XDG_STATE_HOME "$g/state" XDG_CACHE_HOME "$g/cache" \
+      GARENNE_FAKE_MAC "$g/mac.json" \
       GARENNE_BIN "$root/target/debug/garenne" \
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
       PATH "$g/bin:$path"
