@@ -41,6 +41,8 @@
             LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
             # cc crate がいつも渡す --target への注意を止める
             NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
+            # 試験は、最適化しないプロファイルで組み立てる(本体を release でもう一度組み立てると、それだけで2分ほどかかる)
+            cargoTestCommand = "cargo test --profile ci";
           };
         in
         {
@@ -116,7 +118,10 @@
             nativeCheckInputs = [ pkgs.git ];
             cargoExtraArgs = "--locked -p garenne -p garenne-pty -p garenne-vt";
             # garenne-pty と garenne-vt の試験は、garenne-pty のほうで流す
-            checkPhaseCargoCommand = "cargoWithProfile test --locked -p garenne";
+            # 持ち手は、上で組み立てた配る物のほうを使う
+            checkPhaseCargoCommand = ''
+              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne
+            '';
             postInstall = ''
               mkdir -p $out/share/garenne/mods
               cp -r mods/garenne-claude $out/share/garenne/mods/
