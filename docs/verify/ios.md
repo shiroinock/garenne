@@ -9,24 +9,31 @@
 ```sh
 scripts/verify.sh phone "$G"      # tailscaled の振り
 scripts/ios.sh check              # つなぎと登録の試験と、組み立て
-S="$(scripts/ios.sh sim new)"     # 試し用のシミュレーター(窓は出ない)
 ```
 
 ## 2. 確かめる
 
+**シミュレーターは、ふだんの確かめに使わない。** 流れは `scripts/ios.sh check` の試験で、見た目と動きは、人の iPhone に入れて見てもらう。立ち上げのたびに人の Mac の負荷が 100 を超え、中のものが落ちると、人の画面に知らせの窓が出たため。どうしても要るときは、窓口から人に聞き、よいと言われた言葉を `GARENNE_IOS_SIM_SAID` にそのまま入れて流す(入れなければ断る)。下は、そのときの手順。
+
+シミュレーターは、`scripts/ios.sh sim with <コマンド…>` の中だけで使える(窓は出ない)。中で何か落ちたら、端末を止めて試しを落とす。落ちたら、流し直さず窓口に上げる。下の手順を1つの台本に書き、`scripts/ios.sh sim with bash <台本>` で流す。`xcrun simctl` でじかに立てない:立ち上げるときに 100 を超えるプロセスが一度に動き、人の Mac が重くなる。
+
+- 列には、頼まなくても「重い」で並ぶ。置き場の `env.sh` は、流す前でなく、台本の中で読む(読んだあとのシェルから流すと、置き場の列に並んでしまうので断る)。
+- 使うのは、`sim with` が自分で作って番号を控えた1台だけ。使い終わるか、途中で落ちたら、その場で止まる。
+- 言われた言葉・使えるまでの秒数・前後の負荷が、`~/.local/state/garenne/ios-sim/uses.jsonl` に残る。
+
 シミュレーターにはカメラが無いので、QR の中身は環境変数で渡す。シミュレーターからのつなぎは、`$G/peer` に書いた相手(`phone`・`mac`・`other`。無ければ `phone`)からのものとして扱われる。
 
-1. `scripts/ios.sh sim run "$S" "$G"` で立ち上げ、数秒待って `scripts/ios.sh sim shot "$S" <証拠のフォルダ>/1-pair.png` で撮る。登録の画面が出る。
-2. `GARENNE_TRIAL_GO= scripts/ios.sh sim run "$S" "$G" pair`:つなぐ先と番号を見せて、押すまで登録しない(`$G` の `phone.jsonl` に `paired` が増えない)。
-3. `scripts/ios.sh sim run "$S" "$G" pair`:登録まで進み、質問の一覧が出る。人の番の質問だけが並び、リードの番のものは出ない。
-4. `scripts/ios.sh sim run "$S" "$G"`:立ち上げ直しても、登録が残っていて一覧が出る。
+1. `scripts/ios.sh sim run "$G"` で立ち上げ、数秒待って `scripts/ios.sh sim shot <証拠のフォルダ>/1-pair.png` で撮る。登録の画面が出る。
+2. `GARENNE_TRIAL_GO= scripts/ios.sh sim run "$G" pair`:つなぐ先と番号を見せて、押すまで登録しない(`$G` の `phone.jsonl` に `paired` が増えない)。
+3. `scripts/ios.sh sim run "$G" pair`:登録まで進み、質問の一覧が出る。人の番の質問だけが並び、リードの番のものは出ない。
+4. `scripts/ios.sh sim run "$G"`:立ち上げ直しても、登録が残っていて一覧が出る。
 5. 質問を1つ足すか答えると、4秒ほどで一覧が変わる。
 6. 画面用の口(`$G/screen.sock`)から `phone_switch` で切ると、一覧は残ったまま、下に「Mac の garenne が待っていない」と出る(試しの口は、入れ直すとポートが変わるので、同じ登録ではつながり直さない。戻るところは `scripts/ios.sh check` の試験が見る)。
 7. 画面用の口から `phone_remove` で端末を取り消すと、登録の画面に戻り、わけが出る。
 
 8. `GARENNE_TRIAL_SHOW` で、立ち上げたあとに開くところを選べる(質問を2つ以上出しておく)。`run` はいちばん上の質問、`write` は文で答える欄、`later` はいちばん上をあとに回すところ、`both` は答えてから次をあとに回すところ(本当に答える)、`answer` はいちばん上の質問に最初の選択肢で答えるところまで進む(本当に答える)。
    - `answer` のあと、`$GARENNE_BIN asks` から、5秒は消えず、そのあと消える。取り消しの帯が出ても消えても、上の部品の位置が変わらない。
-   - `answer` のあと、5秒のうちに `simctl launch <ID> com.apple.Preferences` でほかのアプリに替えると、すぐに消える。
+   - `answer` のあと、5秒のうちに `xcrun simctl launch "${IOS_SIM_TURN% *}" com.apple.Preferences` でほかのアプリに替えると、すぐに消える。
    - 開いて止まったあと、アプリの CPU の時間(`ps -o time=`)が増え続けない(描き直しが止まらない不具合を、撮ったものだけでは見落とす)。
 
 払う動きと、取り消しを押すところは、`simctl` では触れないので、確かめられなかったとする(流れは `scripts/ios.sh check` の試験が見る)。本物の Tailscale と、カメラ、100.64.0.0/10 への http は、シミュレーターでは確かめられなかったとする。
@@ -34,6 +41,5 @@ S="$(scripts/ios.sh sim new)"     # 試し用のシミュレーター(窓は出�
 ## 3. 止める
 
 ```sh
-scripts/ios.sh sim end "$S"
 scripts/verify.sh stop "$G"
 ```
