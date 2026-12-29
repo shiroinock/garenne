@@ -120,11 +120,23 @@ pub struct Response {
     /// 描き直させなくてよい(前の版の持ち手は付けないので、false になる)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restored: bool,
+    /// つないだとき:続けて流すものの、端末の大きさ(cols、rows)。替わったら OUT_SIZE で知らせる(前の版の持ち手は付けない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<(u16, u16)>,
 }
 
 impl Response {
     pub fn ok() -> Self {
-        Self { ok: true, error: None, id: None, sessions: None, status: None, generation: None, restored: false }
+        Self {
+            ok: true,
+            error: None,
+            id: None,
+            sessions: None,
+            status: None,
+            generation: None,
+            restored: false,
+            size: None,
+        }
     }
     pub fn err(e: impl ToString) -> Self {
         Self {
@@ -135,6 +147,7 @@ impl Response {
             status: None,
             generation: None,
             restored: false,
+            size: None,
         }
     }
 }

@@ -4,7 +4,7 @@
 //! 持ち主を1つに決め、その大きさだけを当てる。持ち主は、最後に人が触ったところ。端末が自分で返す応答(問い合わせへの
 //! 返事など)も入力として届くので、入力では決めず、画面が「持ち主になる」と言ったとき([`crate::proto::FRAME_OWN`])に替える
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 pub type Size = (u16, u16);
 
@@ -19,6 +19,20 @@ struct Viewer {
     wants: bool,
 }
 
+/// 大きさか持ち主が替わったこと
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change {
+    /// 何番目の変更か(1 から)
+    pub seq: u64,
+    /// 出力のどこで替わったか。ここまでの出力は、前の大きさのもの
+    at: u64,
+    pub size: Size,
+    owner: u64,
+}
+
+/// 覚えておく変更の数。遅れている画面が、これより多くの変更をまたいだら、間を飛ばす
+const CHANGES: usize = 256;
+
 fn known(size: Size) -> bool {
     size.0 > 0 && size.1 > 0
 }
@@ -29,11 +43,16 @@ pub struct Viewers {
     clock: u64,
     owner: Option<u64>,
     all: BTreeMap<u64, Viewer>,
-    /// 最後に替わったときの、出力の位置。ここまでの出力は前の大きさのものなので、知らせより先に送る
-    pub at: u64,
+    changes: VecDeque<Change>,
+    seq: u64,
 }
 
 impl Viewers {
+    /// 立てたときの大きさから始める(持ち主はまだいない。0 番の画面は無い)
+    pub fn new(size: Size) -> Self {
+        Self { seq: 1, changes: [Change { seq: 1, at: 0, size, owner: 0 }].into(), ..Self::default() }
+    }
+
     /// つないだ。人が開いたので、持ち主になる
     pub fn join(&mut self, size: Size) -> u64 {
         self.next += 1;
@@ -60,6 +79,8 @@ impl Viewers {
             // 大きさの分からない画面には渡さない(端末に当てるものが無く、前の持ち主にも知らせられないので)
             if !v.wants {
                 self.owner = Some(id);
+                // 前に触られたまま大きさを待っている画面が、あとから取り返さないように
+                self.all.values_mut().for_each(|v| v.wants = false);
             }
         }
     }
@@ -91,16 +112,50 @@ impl Viewers {
         (self.all.len(), self.owner)
     }
 
-    /// 知らせを頼んだ画面に送るもの:今の大きさと、その画面が持ち主か
-    pub fn notice(&self, id: u64) -> Option<(Size, bool)> {
-        self.all.get(&id).filter(|v| v.follows)?;
-        Some((self.size()?, self.owner == Some(id)))
+    /// 替わっていれば、出力の位置 `at` で替わったと覚える
+    pub fn note(&mut self, at: u64) {
+        let (Some(size), Some(owner)) = (self.size(), self.owner) else { return };
+        if self.changes.back().is_some_and(|c| c.size == size && c.owner == owner) {
+            return;
+        }
+        self.seq += 1;
+        self.changes.push_back(Change { seq: self.seq, at, size, owner });
+        if self.changes.len() > CHANGES {
+            self.changes.pop_front();
+        }
+    }
+
+    /// 出力の位置 `off` での大きさ(覚えていなければ無し)
+    pub fn size_at(&self, off: u64) -> Option<Size> {
+        self.changes.iter().rev().find(|c| c.at <= off).map(|c| c.size)
+    }
+
+    /// `off` まで送り、`seen` 番目の変更まで知らせた画面に、いま知らせるものと、次の変更の位置(そこまでの出力を先に送る)。
+    /// 知らせを頼んでいない画面には、どちらも無い
+    pub fn due(&self, id: u64, seen: u64, off: u64) -> (Option<Change>, Option<u64>) {
+        if !self.all.get(&id).is_some_and(|v| v.follows) {
+            return (None, None);
+        }
+        let fresh = || self.changes.iter().filter(|c| c.seq > seen);
+        // 同じ位置までに何度も替わっていれば、最後のものだけでよい(あいだに出力は無い)
+        (fresh().rfind(|c| c.at <= off).copied(), fresh().find(|c| c.at > off).map(|c| c.at))
+    }
+
+    /// その変更で、その画面が持ち主になっているか
+    pub fn mine(c: &Change, id: u64) -> bool {
+        c.owner == id
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// いまつないだばかりの画面に、最初に届く知らせ
+    fn told(v: &mut Viewers, id: u64) -> Option<(Size, bool)> {
+        v.note(0);
+        v.due(id, 0, 0).0.map(|c| (c.size, Viewers::mine(&c, id)))
+    }
 
     #[test]
     fn the_last_touched_screen_owns_the_size() {
@@ -110,14 +165,14 @@ mod tests {
         let phone = v.join((60, 30));
         v.follow(phone);
         assert_eq!(v.size(), Some((60, 30)));
-        assert_eq!(v.notice(mac), Some(((60, 30), false)));
+        assert_eq!(told(&mut v, mac), Some(((60, 30), false)));
 
         // 持ち主でない画面の大きさは、覚えるだけ
         v.resize(mac, (180, 50));
         assert_eq!(v.size(), Some((60, 30)));
         v.own(mac);
         assert_eq!(v.size(), Some((180, 50)));
-        assert_eq!(v.notice(phone), Some(((180, 50), false)));
+        assert_eq!(told(&mut v, phone), Some(((180, 50), false)));
     }
 
     #[test]
@@ -143,8 +198,8 @@ mod tests {
         v.follow(new);
         v.resize(old, (100, 30));
         assert_eq!(v.size(), Some((100, 30)));
-        assert_eq!(v.notice(old), None);
-        assert_eq!(v.notice(new), Some(((100, 30), false)));
+        assert_eq!(told(&mut v, old), None);
+        assert_eq!(told(&mut v, new), Some(((100, 30), false)));
     }
 
     #[test]
@@ -154,10 +209,10 @@ mod tests {
         v.follow(a);
         let b = v.join((0, 0));
         v.follow(b);
-        assert_eq!(v.notice(a), Some(((80, 24), true)));
-        assert_eq!(v.notice(b), Some(((80, 24), false)));
+        assert_eq!(told(&mut v, a), Some(((80, 24), true)));
+        assert_eq!(told(&mut v, b), Some(((80, 24), false)));
         v.resize(b, (60, 30));
-        assert_eq!(v.notice(a), Some(((60, 30), false)));
+        assert_eq!(told(&mut v, a), Some(((60, 30), false)));
     }
 
     #[test]
@@ -167,5 +222,42 @@ mod tests {
         v.join((120, 40));
         v.resize(old, (80, 24));
         assert_eq!(v.size(), Some((120, 40)));
+    }
+
+    /// 遅れている画面にも、替わった順に、替わった位置で知らせる
+    #[test]
+    fn a_lagging_screen_hears_every_change_in_place() {
+        let mut v = Viewers::default();
+        let phone = v.join((60, 30));
+        v.follow(phone);
+        v.note(0);
+        let mac = v.join((200, 50));
+        v.note(100);
+        v.resize(mac, (180, 40));
+        v.note(250);
+        v.own(phone);
+        v.note(400);
+        let (first, next) = v.due(phone, 0, 0);
+        assert_eq!((first.unwrap().size, next), ((60, 30), Some(100)));
+        let (c, next) = v.due(phone, 1, 100);
+        assert_eq!((c.unwrap().size, next), ((200, 50), Some(250)));
+        let (c, next) = v.due(phone, 2, 250);
+        assert_eq!((c.unwrap().size, next), ((180, 40), Some(400)));
+        // もとの大きさに戻ったことも知らせる
+        let (c, next) = v.due(phone, 3, 400);
+        assert_eq!((c.unwrap().size, next), ((60, 30), None));
+        assert_eq!(v.due(phone, 4, 500), (None, None));
+        assert_eq!(v.size_at(260), Some((180, 40)));
+    }
+
+    #[test]
+    fn a_later_touch_beats_a_screen_still_waiting_for_its_size() {
+        let mut v = Viewers::default();
+        let mac = v.join((200, 50));
+        let phone = v.join((0, 0));
+        v.follow(phone);
+        v.own(mac);
+        v.resize(phone, (60, 30));
+        assert_eq!(v.size(), Some((200, 50)));
     }
 }

@@ -241,6 +241,26 @@ fn a_screen_without_notices_resizes_as_before() {
     read_until(&mut old, "40 120");
 }
 
+/// 子が読まず、入力の待ち行列が満ちたまま画面が切れても、残った画面の大きさに戻る
+#[test]
+fn a_gone_screen_does_not_keep_the_size_when_input_is_stuck() {
+    let h = start();
+    let id = spawn(&h.sock, "stty raw -echo; echo ready; exec sleep 1000");
+    let (_, mut mac) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 200, rows: 50 });
+    read_until(&mut mac, "ready");
+    mac.get_mut().write_all(&proto::encode_frame(proto::FRAME_FOLLOW, &[])).unwrap();
+    let (res, phone) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 60, rows: 30 });
+    // 流し直すものの大きさ(立てたときの大きさか、前の画面の大きさ。いま開いた画面のものではない)
+    assert!([Some((80, 24)), Some((200, 50))].contains(&res.size), "{:?}", res.size);
+    wait_size(&mut mac, (60, 30, false));
+    phone.get_ref().set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+    let frame = proto::encode_frame(proto::FRAME_INPUT, &[b'x'; 65536]);
+    while phone.get_ref().write_all(&frame).is_ok() {}
+    drop(phone);
+    wait_size(&mut mac, (200, 50, true));
+    assert_eq!(list(&h.sock).into_iter().find(|s| s.id == id).unwrap().attached, 1);
+}
+
 /// 中のプログラムが端末の大きさを変えていても、つなぐと、つないだ画面の大きさに戻る
 #[test]
 fn joining_at_the_same_size_undoes_a_change_by_the_child() {
