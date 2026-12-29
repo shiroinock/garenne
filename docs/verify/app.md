@@ -23,6 +23,7 @@ GhosttyKit は、元のチェックアウトにあるものを使う(git は無�
 - 画面は自分の窓を自分で撮る(`app/Sources/WindowShot`)ので、画面収録の許可は要らない。許可を求める窓が出たら、許可せずに、何が求めたかを note に書く。
 - **試しは、人の画面に1度も出さない。** 窓は作ったときから壁紙の後ろに置かれ、アプリは手前に来られず、キー・カーソル・音・クリップボードも人から取らない(`app/Sources/Backstage`)。見えないところにあっても、窓は撮れる。`GARENNE_SELFTEST` を付け忘れても、エージェントが立てたデバッグのビルドは、同じように裏で動く。
 - `verify.sh app` は、裏にいるかを外から見張る(`trialwatch`。10ms ごと)。窓が壁紙より前に来るか、手前のアプリになると、その場で試しを止め、`WATCH BAD` を出して落ちる。**落ちたら流し直さず、窓口に上げる。** 前に出るところを足したときは、`Backstage` で止める。`BACKSTAGE 止めた <道>` は、止めたところの記録で、不具合ではない。
+- 試しのものが落ちると、macOS が人の画面にクラッシュの知らせを出す。`verify.sh app` は、終わりに報告(`~/Library/Logs/DiagnosticReports`)を見て、増えていれば落ちる。これも流し直さず、窓口に上げる。
 - 裏の窓は、手前に無い窓の見た目で描かれる(窓のボタンや選んだものの色が灰色になり、窓の素材とガラスに後ろが透けない)。前に出して流すのは、ガラスの透け方や手前にあるときの色を変え、**人が目の前で「いま前に出してよい」と言ったときだけ**。`GARENNE_SELFTEST_FRONT='<言われた言葉>' scripts/verify.sh app …` と、その言葉をそのまま入れる(`1` は断る)。言われていないなら流さず、確かめられなかったとする。
 - 画面を試すのに、`verify.sh app` のほかの道(`swift run`・`open`・`osascript`・`qlmanage`・Simulator.app・自分で書いたプログラム)を使わない。リリースのビルドは裏で動かせないので、立てない。
 - `verify.sh app` は、試しが終わったら画面を閉じる。閉じたあとの様子を見たいときだけ、最後に `keep` を付けて残し、見終わったらすぐ `verify.sh stop` で止める。
@@ -41,7 +42,7 @@ scripts/verify.sh app <置き場> asks 16
 | `switcher` | 切り替えの画面(⌘P) | `SELFTEST done`。`SELFTEST BAD` が無く、`desk` の行の `focused` が窓口の ID |
 | `asks` | 人が決める質問への答え | `SELFTEST answered`。`SELFTEST BAD` が無い(自動入力の候補の窓が出ていない)。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出る |
 | `pictures` | 質問の説明に書かれた画像(その場に並ぶ・横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、窓口から `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
-| `phone` | スマホの口の窓(メニューから開く・入れる・番号と QR・切る。スマホのアプリができるまで、メニューの項目はこの試しのときだけ出る) | `SELFTEST done`。`SELFTEST BAD` が無い。先に `scripts/verify.sh phone <置き場>` を流し、口を入れていない置き場で流す。`SELFTEST phone` の行の番号で15秒のうちに登録すると(本体の手順の「スマホの口」)、番号がしまわれて端末が並ぶところ(`3-device`)も撮る |
+| `phone` | スマホの口の窓(メニューから開く・入れる・番号と QR・切る) | `SELFTEST done`。`SELFTEST BAD` が無い。先に `scripts/verify.sh phone <置き場>` を流し、口を入れていない置き場で流す。`SELFTEST phone` の行の番号で15秒のうちに登録すると(本体の手順の「スマホの口」)、番号がしまわれて端末が並ぶところ(`3-device`)も撮る |
 | `notify` | 答えを待っているときの通知(本物は出さず、出すはずの文を記録に出す)と、押したときに開くところ | `SELFTEST done`。`SELFTEST BAD` が無い。`SELFTEST notify` の行に、背景・コマンド・ID が入っていない。撮ったもので、答えるモードが開き、いちばん下の質問が選ばれている |
 | `sidebar` | 右のサイドバー(開け閉め・キー・幅・狭い窓・閉じているあいだ) | `SELFTEST done`。`SELFTEST BAD` が無い。`1-inbox-area` は、サイドバーのところだけを view で撮ったもので、`1-inbox` の右側と同じ絵になる。先に、下の「チケットと routine を用意する」を流し、`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため) |
 | `zoom` | ワークスペースの一覧のズーム(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-before` と `0-start` がぴったり重なる。`frames` は、動くあいだの描き直しの間 |

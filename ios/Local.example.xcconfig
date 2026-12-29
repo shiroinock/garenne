@@ -1,0 +1,6 @@
+// これを Local.xcconfig に写して、自分の値を書く。Local.xcconfig は git に入らない。
+
+// Apple の開発者サイトの「Membership details」に出る、10字の Team ID
+GARENNE_TEAM_ID =
+// ほかの人と重ならない名前(例:自分のドメインを逆に並べたもの.garenne)
+GARENNE_BUNDLE_ID =
