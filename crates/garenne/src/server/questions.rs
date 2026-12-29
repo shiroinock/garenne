@@ -152,12 +152,13 @@ pub(super) async fn open_questions(core: &Arc<Core>) -> Result<Vec<crate::questi
 pub(super) async fn task_asking(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
     let Ok(open) = open_questions(core).await else { return true };
     // 見せた commit がもうマージされていれば、レビューの答えは待たない
-    let merged = |q: &crate::question::Question| {
-        let head = q.review.as_ref().map(|r| &r.head);
-        head.is_some_and(|h| {
-            t.prs.iter().any(|p| p.state == crate::task::PrState::Merged && p.head.as_ref() == Some(h))
-        })
-    };
+    // (もう終わったタスクのものも見る)
+    let heads = with_tasks(core, |t| {
+        let prs = t.all().flat_map(|t| &t.prs).filter(|p| p.state == crate::task::PrState::Merged);
+        Ok(prs.filter_map(|p| p.head.clone()).collect::<std::collections::BTreeSet<_>>())
+    });
+    let Ok(heads) = heads.await else { return true };
+    let merged = |q: &crate::question::Question| q.review.as_ref().is_some_and(|r| heads.contains(&r.head));
     let Ok(others) = open_tasks(core).await else { return true };
     // ほかの開いているタスクのことを聞いたものは、そちらが待つ。もう終わったタスクのことなら、聞いたセッションを
     // 止めると質問も消えるので、こちらが待つ
