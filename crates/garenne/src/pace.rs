@@ -19,6 +19,9 @@ const EARLY: f64 = 10.0;
 /// Codex は、使い始めるまで 0% のまま、リセットの時刻が動き続ける。それがこれより先なら、まだ始まっていない
 const IDLE: u64 = WEEK - HOUR;
 
+/// 1日前の数字が、これより余計に前のものなら、直近24時間の速さとしては見せない(Mac を止めていた、など)
+const GAP: u64 = 6 * HOUR;
+
 /// 週の枠の、使用量の記録での名前
 pub const WEEKLY: &str = "週";
 
@@ -92,12 +95,13 @@ impl Pace {
         (self.week.elapsed >= EARLY).then(|| f64::from(self.week.used) / (self.now_ms - self.week.start_ms) as f64)
     }
 
-    /// この1日の速さ。1日前の数字が無ければ無し。記録が空いていれば、増えた分を多めに見ることになる
+    /// 直近24時間の速さ。1日前の数字が無いか、記録が大きく空いていれば無し
     fn recent(&self) -> Option<f64> {
-        self.gained().map(|g| f64::from(g) / DAY as f64)
+        let past = self.now_ms - self.day_ago?.0;
+        (past <= DAY + GAP).then_some(f64::from(self.gained()?) / past as f64)
     }
 
-    /// この1日に使った割合(%)
+    /// この1日に使った割合(%)。記録が空いていれば、もっと前から増えた分
     pub fn gained(&self) -> Option<u32> {
         self.day_ago.map(|(_, before)| self.week.used.saturating_sub(before))
     }
@@ -116,9 +120,10 @@ impl Pace {
         self.recent().map(|s| f64::from(self.week.used) + s * self.rest())
     }
 
-    /// 2つの速さの大きいほうで見た、終わりに余る割合(%。使い切る見込みなら負)
+    /// 控えめに見た、終わりに余る割合(%。使い切る見込みなら負)。平均の速さと、増えた分を全部この1日のものと見た速さの、大きいほうで見る
+    /// (余ると言い切ってよいかを決めるためのもの。人に見せる見込みは [`Pace::end_mean`] と [`Pace::end_recent`])
     pub fn left(&self) -> Option<i64> {
-        let speed = self.mean()?.max(self.recent().unwrap_or(0.0));
+        let speed = self.mean()?.max(f64::from(self.gained().unwrap_or(0)) / DAY as f64);
         Some((100.0 - f64::from(self.week.used) - speed * self.rest()).floor() as i64)
     }
 
@@ -201,7 +206,13 @@ mod tests {
         let now = START + 3 * DAY;
         let p = at(now, &[line(now - HOUR, 29, END), line(now, 30, END)]).unwrap();
         assert!(p.end_mean().is_some() && p.end_recent().is_none());
+        // 記録が3日空いたとき:3日分を1日分と見た速さは見せない。余るかは、控えめに見る
+        let now = START + 5 * DAY;
+        let p = at(now, &[line(now - 3 * DAY, 10, END), line(now, 50, END)]).unwrap();
+        near(p.end_mean(), 70.0);
+        assert_eq!((p.end_recent(), p.runs_out(), p.left()), (None, [None; 2], Some(-30)));
         // Codex は、使い始めるまで、リセットの時刻が動く
+        let now = START + 3 * DAY;
         assert!(at(now, &[line(now, 0, now + WEEK)]).unwrap_err().contains("使い始めて"));
         assert!(at(now, &[line(now, 0, END)]).is_ok());
         let back = at(now, &[line(now - DAY, 60, END), line(now, 2, END)]);
