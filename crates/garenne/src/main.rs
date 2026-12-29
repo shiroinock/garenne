@@ -173,6 +173,27 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// いまの作業場所の、コミットした変更を、ほかのエージェントに1回だけレビューさせて、指摘を出す。材料と頼み方は
+    /// ワークフローの review の段と同じ。ワークフローは進めない。頼んだ会話は、Codex や Claude Code の履歴に残らない
+    Review {
+        /// 見せるエージェント
+        #[arg(long, value_enum, default_value = "codex")]
+        agent: garenne::session::Agent,
+        /// 重さ(方針がファイルごとに許す重さの中で、近いものになる)
+        #[arg(long, value_enum, default_value = "standard")]
+        tier: garenne::workflow::Tier,
+        /// 比べる元のブランチ(PR を積んだとき、下のブランチを書く。無ければ、既定ブランチと違うものの全部)
+        #[arg(long)]
+        base: Option<String>,
+        /// 変更の目的(チケットの題と説明など。書くと、目的とのずれも見る)。`-` なら標準入力から読む
+        #[arg(long)]
+        purpose: Option<String>,
+        /// 待つ長さ(分)
+        #[arg(long, default_value_t = 20)]
+        timeout: u64,
+        #[arg(long)]
+        json: bool,
+    },
     /// この Mac の重さ:負荷・CPU・メモリと、「どの仕事の、何が」重いか。本体が10秒ごとに残した記録から出す
     Load {
         /// 今までの何分ぶんか(跳ねたところを出す範囲)
@@ -811,6 +832,9 @@ fn main() {
         let tool = argv.get(2).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
         garenne::windows::gate(&tool, argv.get(3..).unwrap_or_default(), &data_dir());
     }
+    if argv.get(1).is_some_and(|a| a == "codex-gate") {
+        garenne::codex_gate::run(argv.get(2..).unwrap_or_default(), &data_dir());
+    }
     // 本体と持ち手は、出力の先が閉じても動き続ける
     if argv.get(1).is_none_or(|a| a != "serve" && a != "pty-serve") {
         garenne_pty::quit_when_stdout_closes();
@@ -1200,6 +1224,24 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Review { agent, tier, base, purpose, timeout, json } => {
+            let purpose = text_of(purpose.clone(), "目的", MAX_BODY)?;
+            let ask = garenne::review_cmd::Ask {
+                agent: *agent,
+                tier: *tier,
+                base: base.clone(),
+                purpose: purpose.into_iter().filter(|p| !p.trim().is_empty()).collect(),
+                timeout: std::time::Duration::from_secs(timeout.saturating_mul(60)),
+            };
+            let (cwd, data) = (std::env::current_dir()?, data.clone());
+            let r = tokio::task::spawn_blocking(move || garenne::review_cmd::run(&cwd, &data, ask)).await??;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                print!("{}", r.text());
+            }
+            return Ok(());
+        }
         // 本体を使えなくても流す
         Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, argv }), .. } => {
             if *alone && *weight == garenne::queue::Weight::Light {
@@ -1361,6 +1403,7 @@ async fn run() -> Result<()> {
         | Cmd::Stats { .. }
         | Cmd::Load { .. }
         | Cmd::Doctor { .. }
+        | Cmd::Review { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
             // 動いている本体に、実際に待っている場所を聞く(本体を立てたときの環境で決まるので)。頼みにはデータの置き場が

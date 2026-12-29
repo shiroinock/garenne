@@ -283,6 +283,10 @@ pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
          書く。確かめたことは本体が記録から埋めるので、方針の検査を先に `garenne queue run --` で流しておく。書き方は `--help`)。\n",
     );
     p.push_str(
+        "\n自分の変更をほかのエージェントに見せるときは、コミットしてから `garenne review` を流す(既定は Codex。数分かかるので、裏で流す。\
+         `--purpose` に目的を書くと、目的とのずれも見る。積んだ PR なら `--base <下のブランチ>`)。`codex` を直に呼んでレビューを頼まない。\n",
+    );
+    p.push_str(
         "\n実装を任せるなら、`garenne start claude --role implement <頼むこと>` で立てる。立てたセッションは、\
          このタスクに入る。役はあとから `garenne role <ID> implement` \
          で付け外しできる(このタスクの中のセッションだけ)。任せたセッションには、報告と質問を \

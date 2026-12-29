@@ -145,8 +145,8 @@ app() {
     echo "$!" > "$G/watch.pid"
     for ((i = 0; i < 50; i++)); do ! grep -q 'WATCH ready' "$G/watch.log" || break; sleep 0.1; done
     grep -q 'WATCH ready' "$G/watch.log" || die "見張りが立たない(記録: $G/watch.log)"
-    touch "$G/began"
   fi
+  touch "$G/began"
   env SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" ${front:+GARENNE_SELFTEST_FRONT="$front"} nohup "$bin" > "$G/$mode.log" 2>&1 &
   pid=$!
   echo "$pid" > "$G/app.pid"
@@ -158,7 +158,7 @@ app() {
   for ((i = 0; i < wait; i++)); do
     sleep 1
     if grep -qE 'SELFTEST (done|BAD 知らない試し)' "$G/$mode.log"; then break; fi
-    kill -0 "$pid" 2>/dev/null || { unwatch; die "画面が途中で終わった(記録: $G/$mode.log)"; }
+    kill -0 "$pid" 2>/dev/null || { stop_app; die "画面が途中で終わった(記録: $G/$mode.log)"; }
     [ -n "$front" ] || watching || { stop_app; die "見張りが途中で終わった(記録: $G/watch.log)"; }
   done
   grep SELFTEST "$G/$mode.log" || die "試しの手順が動いていない(記録: $G/$mode.log)"
@@ -319,11 +319,17 @@ end() {
 is_app() { case "$(ps -o command= -p "$1" 2>/dev/null)" in "$G/app/Garenne"*) ;; *) return 1 ;; esac; }
 
 stop_app() {
-  local pid
+  local pid fell
   if [ -f "$G/app.pid" ]; then
     pid="$(cat "$G/app.pid")"
     if is_app "$pid"; then end "$pid"; fi
     rm -f "$G/app.pid"
+  fi
+  fell="$(crashed "$(cat "$G/app.last" 2>/dev/null)")"
+  rm -f "$G/began"
+  if [ -n "$fell" ]; then
+    (unwatch) || true
+    die "試しのものが落ちて、人の画面に知らせが出た。流し直さず、窓口に上げる: $fell"
   fi
   unwatch
 }
@@ -354,14 +360,10 @@ watching() { case "$(ps -o command= -p "$(cat "$G/watch.pid")" 2>/dev/null)" in 
 
 # 見張りを終わらせ、人の画面に出ていたか、終わりまで見張れていなければ落とす
 unwatch() {
-  local fell
   [ -f "$G/watch.pid" ] || return 0
   if watching; then end "$(cat "$G/watch.pid")"; fi
   rm -f "$G/watch.pid"
   sed 's/^/見張り: /' "$G/watch.log"
-  fell="$(crashed "$(cat "$G/app.last" 2>/dev/null)")"
-  rm -f "$G/began"
-  [ -z "$fell" ] || die "試しのものが落ちて、人の画面に知らせが出た。流し直さず、窓口に上げる: $fell"
   grep -q 'WATCH end' "$G/watch.log" || die "見張りが途中で終わったので、出ていなかったとは言えない(記録: $G/watch.log)"
   ! grep -q 'WATCH BAD' "$G/watch.log" || die "見張りが落とした。人の画面に出たのなら、流し直さず、窓口に上げる(記録: $G/watch.log)"
 }

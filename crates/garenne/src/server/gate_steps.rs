@@ -5,6 +5,7 @@ use crate::flow::{Consent, FlowEvent, Next, RunResult};
 use crate::gate::{Verdict, Waited};
 use crate::github::{self, Listed, Seen, Slug};
 use crate::review::Change;
+use crate::review::Since;
 use crate::task::{PrState, TaskRec};
 use crate::worktree::{Repo, git};
 
@@ -250,8 +251,8 @@ fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<Verdict> {
     let user = crate::policy::user_file();
     let change = |start| crate::review::change(Path::new(&t.worktree), head, start, user.as_deref());
     // 別のブランチから始めたタスクでも、そのブランチの分まで PR に入るので、その全部を見る
-    let Change { effects, .. } = change(None)?;
-    if let Some(why) = crate::gate::lacking(f, require, &effects, &change(Some(&t.start))?.effects) {
+    let Change { effects, .. } = change(Since::Main)?;
+    if let Some(why) = crate::gate::lacking(f, require, &effects, &change(Since::Start(&t.start))?.effects) {
         return Ok(Verdict::Moved(why));
     }
     let asked: Vec<String> = effects
