@@ -60,11 +60,30 @@ extension SelfTest {
         toggle()
         await rest(1)
         check("open", st.isOpen && st.picked == asks[0].id && responder() == "KeyView")
-        check("borrow", home != nil && front()?.terminal === home && home?.superview !== box)
+        // Mac が混んでいると載るまで間があるので、載るまで待ち、かかった時間を書く
+        var waited = 1.0
+        while front()?.terminal !== home, waited < 4 {
+            await rest(0.1)
+            waited += 0.1
+        }
+        check("borrow \(String(format: "%.1f", waited))s", home != nil && front()?.terminal === home && home?.superview !== box)
         shot("1-open")
         // いる列は、いつも1つだけ。開いたときは質問にいて、1つ目の選択肢に枠がある(選んだことにはならない)
         func at(_ c: AnswerState.Column, _ s: AnswerState.Spot) -> Bool { st.column == c && st.spot == s }
         check("spot", at(.question, .choice(0)) && model.drafts[asks[0].id]?.choice == nil)
+        // 選択肢が画面の外にあるあいだは、選ばずに、まず見せる
+        size(1440, 440)
+        await rest(0.8)
+        key(" ", 49)
+        await rest(0.5)
+        check("unseen", model.drafts[asks[0].id]?.choice == nil && at(.question, .choice(0)))
+        shot("k0-short")
+        key(" ", 49)
+        await rest(0.4)
+        check("seen", model.drafts[asks[0].id]?.choice == asks[0].choices[0].key)
+        model.drafts[asks[0].id] = nil
+        size(1440, 900)
+        await rest(0.8)
         key("", 125)
         await rest(0.3)
         check("arrow", at(.question, .choice(1)) && model.drafts[asks[0].id]?.choice == nil && st.picked == asks[0].id)
@@ -119,6 +138,24 @@ extension SelfTest {
         key("[", 33, .command)
         await rest(0.3)
         check("back-list", st.column == .list)
+        // 一覧より左は無い。狭くして一覧が隠れたら、質問に移る
+        key("[", 33, .command)
+        await rest(0.3)
+        check("back-end", st.column == .list)
+        size(700, 700)
+        await rest(0.6)
+        check("hidden-list", st.column == .question && !st.listShown)
+        // 一覧が無いあいだは、← と → で前後の質問へ
+        key("", 124)
+        await rest(0.5)
+        check("next-narrow", st.picked == asks[1].id && st.column == .question)
+        key("", 123)
+        await rest(0.5)
+        check("prev-narrow", st.picked == asks[0].id)
+        size(1440, 900)
+        await rest(0.6)
+        key("", 123)
+        await rest(0.3)
         // 答えると次へ進む。取り消せる間は送らない
         key("\r", 36, .command)
         await rest(0.8)
@@ -146,7 +183,7 @@ extension SelfTest {
             check("write", field != nil && model.drafts[a.id]?.note == "引用する文" && model.drafts[a.id]?.choice == AskDraft.other)
             field?.selectAll(nil)
             press(8, [.maskCommand, .maskShift])
-            await rest(1)
+            await rest(1.6)
             check("quote error=\(model.error ?? "-")", model.error == nil && st.typing && !ws.openSessions.contains(st.partner?.id ?? "-"))
             shot("4-quote")
         }

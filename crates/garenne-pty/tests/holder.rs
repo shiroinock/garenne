@@ -142,7 +142,7 @@ fn reattach_replays_and_keeps_session() {
     let id = spawn(&h.sock, "echo hello-garenne; exec cat");
 
     // つないで、入力が届き、出力が返ること
-    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 100, rows: 30 });
+    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 100, rows: 30, follow: false });
     assert!(res.ok, "{:?}", res.error);
     assert_eq!(res.id.as_deref(), Some(id.as_str()));
     read_until(&mut r, "hello-garenne");
@@ -155,7 +155,7 @@ fn reattach_replays_and_keeps_session() {
     assert_eq!(s.exit, None);
 
     // つなぎ直すと、前の出力が流し直され、続きが使える
-    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 100, rows: 30 });
+    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 100, rows: 30, follow: false });
     assert!(res.ok);
     let replay = read_until(&mut r, "ping-1");
     assert!(replay.contains("hello-garenne"), "{replay:?}");
@@ -168,11 +168,108 @@ fn resize_reaches_the_child() {
     let h = start();
     // 大きさが変わったら、子が stty で読んだ大きさを出す
     let id = spawn(&h.sock, "trap 'stty size' WINCH; stty size; while :; do sleep 0.1; done");
-    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24 });
+    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24, follow: false });
     assert!(res.ok);
     read_until(&mut r, "24 80");
     r.get_mut().write_all(&proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(120, 40))).unwrap();
     read_until(&mut r, "40 120");
+}
+
+/// 大きさの知らせを待つ(あいだの出力は読み流す)
+fn wait_size(r: &mut BufReader<UnixStream>, want: (u16, u16, bool)) {
+    loop {
+        match read_frame(r) {
+            None => panic!("{want:?} の知らせの前に切れた"),
+            Some((proto::OUT_SIZE, p)) => {
+                let got = (u16::from_be_bytes([p[0], p[1]]), u16::from_be_bytes([p[2], p[3]]), p[4] == 1);
+                if got == want {
+                    return;
+                }
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+/// 大きさの違う2つの画面からつないだとき、端末は、最後に人が触ったほうの大きさになる
+#[test]
+fn the_last_touched_screen_decides_the_size() {
+    let h = start();
+    let id = spawn(&h.sock, "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done");
+    let join = |cols, rows| {
+        let (res, r) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols, rows, follow: true });
+        assert!(res.ok, "{:?}", res.error);
+        r
+    };
+    let mut mac = join(200, 50);
+    wait_size(&mut mac, (200, 50, true));
+    // あとから開いたほうが持ち主になり、前の画面に知らせが届く
+    let mut phone = join(60, 30);
+    wait_size(&mut phone, (60, 30, true));
+    wait_size(&mut mac, (60, 30, false));
+    // 持ち主でない画面の窓を変えても、端末は変わらない。触ると、変えたあとの大きさになる
+    mac.get_mut().write_all(&proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(180, 40))).unwrap();
+    mac.get_mut().write_all(&proto::encode_frame(proto::FRAME_OWN, &[])).unwrap();
+    wait_size(&mut phone, (180, 40, false));
+    wait_size(&mut mac, (180, 40, true));
+    // 入力だけでは替わらない(端末が自分で返す応答も、入力として届くので)
+    phone.get_mut().write_all(&proto::encode_frame(proto::FRAME_INPUT, b"x")).unwrap();
+    // 持ち主が切れたら、残った画面の大きさに戻る。子が新しい大きさで描いたものは、知らせのあとに届く
+    std::thread::sleep(Duration::from_millis(300));
+    drop(mac);
+    wait_size(&mut phone, (60, 30, true));
+    let mut seen = String::new();
+    while !seen.contains("30 60") {
+        let Some((k, d)) = read_frame(&mut phone) else { panic!("切れた: {seen}") };
+        if k == proto::OUT_DATA {
+            seen.push_str(&String::from_utf8_lossy(&d));
+        }
+    }
+}
+
+/// 前からある画面(知らせを頼まない)は、今までどおり、大きさを言うと端末がそれに合う
+#[test]
+fn a_screen_without_notices_resizes_as_before() {
+    let h = start();
+    let id = spawn(&h.sock, "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done");
+    let (_, mut old) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24, follow: false });
+    let (_, _other) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 70, rows: 20, follow: false });
+    read_until(&mut old, "20 70");
+    old.get_mut().write_all(&proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(120, 40))).unwrap();
+    // read_until は、知らせの枠が来たら落ちる
+    read_until(&mut old, "40 120");
+}
+
+/// 子が読まず、入力の待ち行列が満ちたまま画面が切れても、残った画面の大きさに戻る
+#[test]
+fn a_gone_screen_does_not_keep_the_size_when_input_is_stuck() {
+    let h = start();
+    let id = spawn(&h.sock, "stty raw -echo; echo ready; exec sleep 1000");
+    let (_, mut mac) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 200, rows: 50, follow: true });
+    // 子が書いたあとに、もう1つをつなぐ(知らせの枠は読み流す)
+    while !matches!(read_frame(&mut mac), Some((proto::OUT_DATA, d)) if d.ends_with(b"ready\n")) {}
+    let (res, phone) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 60, rows: 30, follow: false });
+    // 流し直すものの大きさ(立てたときの大きさか、前の画面の大きさ。いま開いた画面のものではない)
+    assert!([Some((80, 24)), Some((200, 50))].contains(&res.size), "{:?}", res.size);
+    wait_size(&mut mac, (60, 30, false));
+    phone.get_ref().set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+    let frame = proto::encode_frame(proto::FRAME_INPUT, &[b'x'; 65536]);
+    while phone.get_ref().write_all(&frame).is_ok() {}
+    drop(phone);
+    wait_size(&mut mac, (200, 50, true));
+    assert_eq!(list(&h.sock).into_iter().find(|s| s.id == id).unwrap().attached, 1);
+}
+
+/// 中のプログラムが端末の大きさを変えていても、つなぐと、つないだ画面の大きさに戻る
+#[test]
+fn joining_at_the_same_size_undoes_a_change_by_the_child() {
+    let h = start();
+    let id = spawn(&h.sock, "stty rows 40 cols 120; echo ready; trap 'stty size' WINCH; while :; do sleep 0.05; done");
+    let (_, mut a) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24, follow: false });
+    read_until(&mut a, "ready");
+    a.get_mut().write_all(&proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(80, 24))).unwrap();
+    let (_, mut b) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24, follow: false });
+    read_until(&mut b, "24 80");
 }
 
 /// 前と同じ大きさの端末でつないでも、高さを一瞬変えて描き直させる
@@ -247,7 +344,7 @@ fn exit_is_recorded_even_if_a_grandchild_keeps_the_pty() {
         std::thread::sleep(Duration::from_millis(50));
     }
     // 終わったセッションにつなぐと、最後の出力を受けてから切れる
-    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24 });
+    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24, follow: false });
     assert!(res.ok);
     read_until(&mut r, "bye");
     assert_eq!(read_exit(&mut r), 3);
@@ -257,7 +354,7 @@ fn exit_is_recorded_even_if_a_grandchild_keeps_the_pty() {
 fn signal_exit_is_128_plus_signal() {
     let h = start();
     let id = spawn(&h.sock, "sleep 0.3; kill -TERM $$; sleep 5");
-    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24 });
+    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24, follow: false });
     assert!(res.ok);
     assert_eq!(read_exit(&mut r), 128 + 15);
     assert_eq!(wait_exit(&h.sock, &id), 128 + 15);
@@ -305,7 +402,7 @@ fn slow_reader_catches_up_without_gaps() {
     let h = start();
     // 2000 行を一気に出す。呼び手は少し遅れてから読む
     let id = spawn(&h.sock, "sleep 0.3; i=0; while [ $i -lt 2000 ]; do echo line-$i; i=$((i+1)); done; exec cat");
-    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24 });
+    let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24, follow: false });
     assert!(res.ok);
     std::thread::sleep(Duration::from_millis(800));
     let got = read_until(&mut r, "line-1999");
@@ -358,7 +455,8 @@ fn env_is_the_callers() {
         },
     );
     assert!(res.ok, "{:?}", res.error);
-    let (_, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: res.id.clone().unwrap(), cols: 80, rows: 24 });
+    let (_, mut r) =
+        send(&h.sock, proto::VERSION, Op::Attach { id: res.id.clone().unwrap(), cols: 80, rows: 24, follow: false });
     read_until(&mut r, "probe=from-caller");
 }
 
@@ -403,7 +501,7 @@ fn exit_frame_arrives_even_with_input_racing() {
     let h = start();
     for _ in 0..20 {
         let id = spawn(&h.sock, "sleep 0.2; exit 7");
-        let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24 });
+        let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24, follow: false });
         assert!(res.ok);
         // 子が終わる前後に、入力を送り続ける
         let mut w = r.get_ref().try_clone().unwrap();
@@ -445,7 +543,8 @@ fn relative_command_path_is_resolved_from_cwd() {
         },
     );
     assert!(res.ok, "{:?}", res.error);
-    let (_, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: res.id.clone().unwrap(), cols: 80, rows: 24 });
+    let (_, mut r) =
+        send(&h.sock, proto::VERSION, Op::Attach { id: res.id.clone().unwrap(), cols: 80, rows: 24, follow: false });
     read_until(&mut r, "agent-ran");
 }
 
@@ -491,8 +590,8 @@ fn prune_runs_when_the_last_client_detaches() {
     // つないだまま2つ終わらせる(終わったときの片付けでは外れない)
     let a = spawn(&h.sock, "sleep 0.3; exit 0");
     let b = spawn(&h.sock, "sleep 0.3; exit 0");
-    let (_, mut ra) = send(&h.sock, proto::VERSION, Op::Attach { id: a, cols: 80, rows: 24 });
-    let (_, mut rb) = send(&h.sock, proto::VERSION, Op::Attach { id: b, cols: 80, rows: 24 });
+    let (_, mut ra) = send(&h.sock, proto::VERSION, Op::Attach { id: a, cols: 80, rows: 24, follow: false });
+    let (_, mut rb) = send(&h.sock, proto::VERSION, Op::Attach { id: b, cols: 80, rows: 24, follow: false });
     read_exit(&mut ra);
     read_exit(&mut rb);
     drop(ra);
@@ -620,14 +719,14 @@ fn status_is_sent_by_token() {
     let h = start();
     // 子には、送る先(このソケット)と印が渡る
     let id = spawn_with_token(&h.sock, "echo sock=[$GARENNE_PTY_SOCK] tok=[$GARENNE_STATUS_TOKEN]; exec cat", "tok123");
-    let (_, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24 });
+    let (_, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24, follow: false });
     read_until(&mut r, &format!("sock=[{}] tok=[tok123]", h.sock.display()));
     assert!(send_status(&h.sock, "tok123", st("blocked", Some("permission"))).ok);
     let s = status_of(&h.sock, &id).expect("状態が無い");
     assert_eq!(s.state, "blocked");
     assert_eq!(s.kind.as_deref(), Some("permission"));
     // つなぎ直すと、答えに最新の状態が入る
-    let (res, _) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24 });
+    let (res, _) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24, follow: false });
     assert_eq!(res.status.unwrap().state, "blocked");
     // 違う印、知らない状態、kind の抜けは断り、状態を変えない
     assert!(!send_status(&h.sock, "other", st("idle", None)).ok);
@@ -678,7 +777,8 @@ fn exit_status_and_inheritance() {
             status_token: None,
         },
     );
-    let (_, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id: res.id.unwrap(), cols: 80, rows: 24 });
+    let (_, mut r) =
+        send(&h.sock, proto::VERSION, Op::Attach { id: res.id.unwrap(), cols: 80, rows: 24, follow: false });
     read_until(&mut r, "tok=[]");
 }
 
@@ -742,7 +842,7 @@ fn watch_streams_the_list_on_every_change() {
     let next = next_watch(&mut w);
     assert_eq!(next.generation, ev.generation + 1);
     // 終わると、終了コードと終わりの状態ごと流れる(一覧を引き直さなくてよい)
-    let (_, mut a) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24 });
+    let (_, mut a) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24, follow: false });
     (a.get_mut() as &mut UnixStream).write_all(&proto::encode_frame(proto::FRAME_INPUT, b"\n")).unwrap();
     let ev = watch_until(&mut w, "終わり", |s| {
         s.iter().any(|s| s.id == id && s.exit == Some(3) && s.status.as_ref().is_some_and(|st| st.state == "error"))

@@ -55,7 +55,7 @@ fn gather(core: &Core, t: &TaskRec, draft: Draft) -> Result<std::result::Result<
             return Ok(Err(why));
         }
     };
-    let change = crate::review::change(dir, &head, None, crate::policy::user_file().as_deref())?;
+    let change = crate::review::change(dir, &head, crate::review::Since::Main, crate::policy::user_file().as_deref())?;
     if change.files.is_empty() {
         why.push(format!("{} から変えたファイルが無い", change.tip.branch));
     }
