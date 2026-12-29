@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 24
+let screenRevision: UInt32 = 25
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -494,6 +494,8 @@ struct QueueItem: Codable, Equatable, Sendable {
     var startedMs: UInt64?
     /// 流し始める時刻の見込み(待っているものだけ。分からなければ無し)
     var startsMs: UInt64?
+    /// ワークフローの段(ここからは、取り下げることも止めることもできない)
+    var step: Bool?
 
     enum CodingKeys: String, CodingKey {
         case cmd
@@ -505,6 +507,7 @@ struct QueueItem: Codable, Equatable, Sendable {
         case queuedMs = "queued_ms"
         case startedMs = "started_ms"
         case startsMs = "starts_ms"
+        case step
     }
 }
 
@@ -811,6 +814,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case board
     /// リソースモニターに見せるもの(Mac の重さと、重い処理の列)を返す(版 24 から)
     case monitor
+    /// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` は `monitor` の `running`・`waiting` の `id`
+    case queueFirst(ScreenRequestQueueFirst)
+    /// 列で待っているものを取り下げ、頼んだセッションに伝える
+    case queueWithdraw(ScreenRequestQueueWithdraw)
+    /// 列で動いているものを止め、頼んだセッションに伝える
+    case queueStop(ScreenRequestQueueStop)
     /// 1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも
     case task(ScreenRequestTask)
     /// 仕事の記録にある成果物(証拠と出力)を、名前の付いた読むだけのファイルにして、場所を返す
@@ -855,6 +864,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "answer": self = .answer(try ScreenRequestAnswer(from: decoder))
         case "board": self = .board
         case "monitor": self = .monitor
+        case "queue_first": self = .queueFirst(try ScreenRequestQueueFirst(from: decoder))
+        case "queue_withdraw": self = .queueWithdraw(try ScreenRequestQueueWithdraw(from: decoder))
+        case "queue_stop": self = .queueStop(try ScreenRequestQueueStop(from: decoder))
         case "task": self = .task(try ScreenRequestTask(from: decoder))
         case "task_file": self = .taskFile(try ScreenRequestTaskFile(from: decoder))
         case "ticket_add": self = .ticketAdd(try ScreenRequestTicketAdd(from: decoder))
@@ -906,6 +918,15 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try c.encode("board", forKey: TagKey("op"))
         case .monitor:
             try c.encode("monitor", forKey: TagKey("op"))
+        case .queueFirst(let v):
+            try c.encode("queue_first", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .queueWithdraw(let v):
+            try c.encode("queue_withdraw", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .queueStop(let v):
+            try c.encode("queue_stop", forKey: TagKey("op"))
+            try v.encode(to: encoder)
         case .task(let v):
             try c.encode("task", forKey: TagKey("op"))
             try v.encode(to: encoder)
@@ -1014,6 +1035,21 @@ struct ScreenRequestAnswer: Codable, Equatable, Sendable {
     var note: String?
     /// 選ぶものに `text` があるときに添える文
     var text: String?
+}
+
+/// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` は `monitor` の `running`・`waiting` の `id`
+struct ScreenRequestQueueFirst: Codable, Equatable, Sendable {
+    var job: UInt64
+}
+
+/// 列で待っているものを取り下げ、頼んだセッションに伝える
+struct ScreenRequestQueueWithdraw: Codable, Equatable, Sendable {
+    var job: UInt64
+}
+
+/// 列で動いているものを止め、頼んだセッションに伝える
+struct ScreenRequestQueueStop: Codable, Equatable, Sendable {
+    var job: UInt64
 }
 
 /// 1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも

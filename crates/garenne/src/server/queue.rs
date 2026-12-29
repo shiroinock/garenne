@@ -13,6 +13,7 @@ const LOOK_ASKER: Duration = Duration::from_secs(3);
 const LOOK_ROOM: Duration = Duration::from_secs(5);
 
 const ASKER_ENDED: &str = "頼んだセッションが終わったので、列から外した";
+const WITHDRAWN: &str = "人が画面から取り下げたので、流していない。もう一度流してよいかは、人に確かめる";
 
 pub(super) async fn with_queue<T: Send + 'static>(
     core: &Arc<Core>,
@@ -99,6 +100,43 @@ async fn asker_ended(core: &Arc<Core>, by: Option<String>) {
     }
 }
 
+/// 人が画面からする、列の操作
+pub(super) enum QueueAct {
+    First(u64),
+    Withdraw(u64),
+    Stop(u64),
+}
+
+pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct) -> Result<()> {
+    let (job, what) = match act {
+        QueueAct::First(id) => {
+            with_queue(core, move |q| q.first(id)).await??;
+            core.touch();
+            pump(core).await;
+            return Ok(());
+        }
+        QueueAct::Withdraw(id) => (with_queue(core, move |q| q.withdraw(id)).await??, "待っているあいだに取り下げた"),
+        QueueAct::Stop(id) => {
+            let job = with_queue(core, move |q| q.stoppable(id)).await??;
+            let proc = job.proc;
+            let stop = move || crate::runner::stop_left(proc, &[], None, false);
+            let left = tokio::task::spawn_blocking(stop).await?;
+            anyhow::ensure!(left.is_empty(), "止め切れないものがある(PID {})", left[0].0);
+            (job, "流している途中で止めた")
+        }
+    };
+    // 黙って消えると、頼んだエージェントが、落ちたと思って流し直す
+    if let Some(by) = job.by {
+        let cmd: String = crate::visible_line(&job.cmd).chars().take(200).collect();
+        let body = format!("人が、重い処理の列の「{cmd}」を{what}。流し直してよいかは、人に確かめる。");
+        if let Err(e) = core_notify(core, by, crate::proto::Kind::Info, body).await {
+            eprintln!("garenne: 列から外したことを、頼んだセッションに伝えられない: {e:#}");
+        }
+    }
+    pump(core).await;
+    Ok(())
+}
+
 /// リソースモニターに見せるもの
 pub(super) async fn monitor(core: &Arc<Core>) -> Result<crate::monitor::Monitor> {
     // 終わったものを先に取る(あいだに終わったものが、両方に入らないように)
@@ -180,6 +218,7 @@ pub(super) async fn queue_run(
         aside: false,
         guess_ms: None,
         alone,
+        first_ms: None,
     };
     let (id, mut turn) = with_queue(&core, move |q| q.add(job)).await?;
     pump(&core).await;
@@ -204,6 +243,7 @@ pub(super) async fn queue_run(
                             }
                             Response { ok: true, ..Default::default() }
                         }
+                        Err(_) if with_queue(&core, move |q| q.was_withdrawn(id)).await? => Response::err(WITHDRAWN),
                         Err(_) => Response::err(ASKER_ENDED),
                     };
                     return send(&mut wr, &res).await;
@@ -273,6 +313,7 @@ pub(super) async fn step_turn(
         aside: false,
         guess_ms: None,
         alone: false,
+        first_ms: None,
     };
     let (id, mut started) = with_queue(core, move |q| q.add(job)).await?;
     let turn = Turn { core: core.clone(), id };

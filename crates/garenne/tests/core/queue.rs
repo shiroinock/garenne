@@ -201,3 +201,35 @@ fn a_heavy_one_inside_a_light_one_waits_for_a_heavy_turn() {
     let o = queue_run(&l, None, &[&["--"][..], &inner].concat()).wait_with_output().unwrap();
     assert_eq!(text(&o).0, "heavy\n");
 }
+
+/// 画面から、先に流す・取り下げる・止める
+#[test]
+fn a_person_can_reorder_take_back_and_stop_from_the_screen() {
+    let l = Launcher::new();
+    let id = ok(&l.cli(&["start", "claude", "--role", "desk", "hi"])).trim().to_string();
+    let mut screen = Screen::subscribed(&l.core.dir);
+    let mut running = queue_run(&l, Some(&id), &["--", "sh", "-c", "sleep 605; :"]);
+    let cmd = "sh -c 'sleep 605; :'";
+    wait_queue(&l, &[cmd], &[]);
+    let one = queue_run(&l, Some(&id), &["--", "echo", "one"]);
+    wait_queue(&l, &[cmd], &["echo one"]);
+    let two = queue_run(&l, None, &["--", "echo", "two"]);
+    let q = wait_queue(&l, &[cmd], &["echo one", "echo two"]);
+    let job = |k: &str, i: usize| q[k][i]["id"].as_u64().unwrap();
+    let mut act = |op: &str, job: u64| screen.ask(serde_json::json!({"op": op, "job": job}));
+    assert_eq!(act("queue_first", job("waiting", 1))["ok"], true);
+    wait_queue(&l, &[cmd], &["echo two", "echo one"]);
+    // 取り下げたものは、流れずに終わる
+    assert_eq!(act("queue_withdraw", job("waiting", 0))["ok"], true);
+    let o = one.wait_with_output().unwrap();
+    assert_eq!((o.status.code(), text(&o).0.as_str()), (Some(1), ""), "{o:?}");
+    assert!(text(&o).1.contains("取り下げた"), "{o:?}");
+    assert_eq!(act("queue_withdraw", job("running", 0))["ok"], false);
+    // 止めると、次が流れる
+    assert_eq!(act("queue_stop", job("running", 0))["ok"], true);
+    assert!(!running.wait().unwrap().success());
+    assert_eq!(text(&two.wait_with_output().unwrap()).0, "two\n");
+    assert_eq!(act("queue_stop", job("running", 0))["ok"], false);
+    let told = ok(&l.cli_as(Some(&id), &["inbox", "--peek"]));
+    assert!(told.contains("「echo one」を待っているあいだに取り下げた") && told.contains("途中で止めた"), "{told}");
+}

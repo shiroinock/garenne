@@ -1140,6 +1140,10 @@
             "integer",
             "null"
           ]
+        },
+        "step": {
+          "description": "ワークフローの段(ここからは、取り下げることも止めることもできない)",
+          "type": "boolean"
         }
       },
       "required": [
@@ -2022,6 +2026,63 @@
           },
           "required": [
             "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` は `monitor` の `running`・`waiting` の `id`",
+          "properties": {
+            "job": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue_first",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "列で待っているものを取り下げ、頼んだセッションに伝える",
+          "properties": {
+            "job": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue_withdraw",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "列で動いているものを止め、頼んだセッションに伝える",
+          "properties": {
+            "job": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue_stop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "job"
           ],
           "type": "object"
         },

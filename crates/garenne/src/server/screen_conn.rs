@@ -70,6 +70,7 @@ enum Ask {
     },
     Board,
     Monitor,
+    Queue(QueueAct),
     Task(String),
     TaskFile {
         task: String,
@@ -171,6 +172,9 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
             ScreenOp::Board => Ask::Board,
             ScreenOp::Monitor => Ask::Monitor,
+            ScreenOp::QueueFirst { job } => Ask::Queue(QueueAct::First(job)),
+            ScreenOp::QueueWithdraw { job } => Ask::Queue(QueueAct::Withdraw(job)),
+            ScreenOp::QueueStop { job } => Ask::Queue(QueueAct::Stop(job)),
             ScreenOp::Task { task } => Ask::Task(task),
             ScreenOp::TaskFile { task, blob, name } => Ask::TaskFile { task, blob, name },
             ScreenOp::TicketAdd { title, body, repo, priority } => Ask::Ticket(TicketAct::Add {
@@ -228,6 +232,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     seen = Some(Box::new(m));
                     Response { ok: true, ..Default::default() }
                 }),
+                Ask::Queue(act) => queue_act(&core, act).await.map(|()| Response { ok: true, ..Default::default() }),
                 Ask::Task(id) => task_page(&core, id).await.map(|p| {
                     page = Some(Box::new(p));
                     Response { ok: true, ..Default::default() }

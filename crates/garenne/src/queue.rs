@@ -174,13 +174,17 @@ pub struct Job {
     /// ほかの重いものが、短いものも含めて、どれも動いていないときだけ流す(長さを測るときなど)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alone: bool,
+    /// 人が「先に流す」を押した時刻(待っているあいだだけ。あとで押したものほど先)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_ms: Option<u64>,
 }
 
 impl Job {
     /// 小さいものから流す。`length` は、流す長さの見込み(初めてなら無い)
-    fn turn(&self, length: Option<u64>) -> (u64, u64) {
+    fn turn(&self, length: Option<u64>) -> (u64, u64, u64) {
         let length = length.unwrap_or(UNKNOWN_MS).min(LONGEST_MS) * LENGTH_WEIGHT;
-        (self.queued_ms.saturating_add(self.priority as u64 * STEP_MS + length), self.id)
+        let first = u64::MAX - self.first_ms.unwrap_or(0);
+        (first, self.queued_ms.saturating_add(self.priority as u64 * STEP_MS + length), self.id)
     }
 
     /// 流し始めてから、短いとみなす長さを超えたか
@@ -317,6 +321,8 @@ pub struct Queue {
     ran: Vec<Ran>,
     /// 最近終わったものの、動いていた時間(古いものから)
     done: VecDeque<Done>,
+    /// 人が取り下げて、まだ頼んだ側に伝えていないもの
+    withdrawn: BTreeSet<u64>,
 }
 
 impl Queue {
@@ -333,6 +339,7 @@ impl Queue {
             heads: HashMap::new(),
             ran: Vec::new(),
             done: VecDeque::new(),
+            withdrawn: BTreeSet::new(),
         };
         let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
         for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
@@ -417,6 +424,47 @@ impl Queue {
         let mut waiting = std::mem::take(&mut self.waiting);
         waiting.sort_by_cached_key(|(j, _)| j.turn(self.longest(j)));
         self.waiting = waiting;
+    }
+
+    /// 人が、待っているもの `id` を先頭に出す
+    pub fn first(&mut self, id: u64) -> Result<()> {
+        // 同じミリ秒に2つ押しても、あとのものが先になるように
+        let last = self.waiting.iter().filter_map(|(j, _)| j.first_ms).max().unwrap_or(0);
+        self.waiting_mut(id)?.first_ms = Some(now_ms().max(last + 1));
+        self.sort();
+        Ok(())
+    }
+
+    /// 人が、待っているもの `id` を取り下げる(待っている側には、口が閉じて伝わる)。取り下げたものを返す
+    pub fn withdraw(&mut self, id: u64) -> Result<Job> {
+        let job = self.waiting_mut(id)?.clone();
+        if job.proc.is_none() {
+            bail!("ワークフローの段は、ここからは取り下げられない(タスクのほうで止める)");
+        }
+        self.withdrawn.insert(id);
+        self.leave(id);
+        Ok(job)
+    }
+
+    /// 人が取り下げたものか(1度だけ答える)
+    pub fn was_withdrawn(&mut self, id: u64) -> bool {
+        self.withdrawn.remove(&id)
+    }
+
+    /// 人が止めてよい、動いているもの `id`
+    pub fn stoppable(&self, id: u64) -> Result<Job> {
+        let job = self.running.iter().find(|j| j.id == id).context("もう終わっている")?;
+        if job.proc.is_none() {
+            bail!("ワークフローの段は、ここからは止められない(タスクのほうで止める)");
+        }
+        Ok(job.clone())
+    }
+
+    fn waiting_mut(&mut self, id: u64) -> Result<&mut Job> {
+        if self.running.iter().any(|j| j.id == id) {
+            bail!("もう流し始めている");
+        }
+        self.waiting.iter_mut().find(|(j, _)| j.id == id).map(|(j, _)| j).context("もう列に無い")
     }
 
     /// 待つのをやめたものを外す
@@ -913,11 +961,38 @@ mod tests {
             aside: false,
             guess_ms: None,
             alone: false,
+            first_ms: None,
         }
     }
 
     fn names(jobs: &[Job]) -> Vec<&str> {
         jobs.iter().map(|j| j.cmd.as_str()).collect()
+    }
+
+    #[test]
+    fn a_person_can_move_one_to_the_front_or_take_it_back() {
+        let (mut q, dir) = queue("ops");
+        let add =
+            |q: &mut Queue, cmd: &str, at, proc| q.add(Job { proc, ..job(cmd, Weight::Heavy, Priority::Normal, at) });
+        // 同じプロセスが並び直すと、前の分は終わったことになるので、別々にする
+        let me = |n| Some((std::process::id(), n));
+        let (now, _rx) = add(&mut q, "now", 0, me(1));
+        assert_eq!(names(&q.start_ready(Limits { heavy: 1, light: 1, short: 0 }, || false)), ["now"]);
+        let (a, _a) = add(&mut q, "a", 1, me(2));
+        let (b, mut b_rx) = add(&mut q, "b", 2, me(3));
+        let (step, _s) = add(&mut q, "step", 3, None);
+        let order = |q: &Queue| q.waiting.iter().map(|(j, _)| j.cmd.clone()).collect::<Vec<_>>();
+        q.first(b).unwrap();
+        assert_eq!(order(&q), ["b", "a", "step"]);
+        q.first(step).unwrap();
+        assert_eq!(order(&q), ["step", "b", "a"]);
+        assert_eq!(q.withdraw(b).unwrap().cmd, "b");
+        assert!(b_rx.try_recv().is_err() && order(&q) == ["step", "a"]);
+        assert!(q.was_withdrawn(b) && !q.was_withdrawn(b) && !q.was_withdrawn(a));
+        // 段・動いているもの・もう無いものは、断る
+        assert!(q.withdraw(step).is_err() && q.first(now).is_err() && q.first(b).is_err());
+        assert!(q.stoppable(now).is_ok() && q.stoppable(a).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
