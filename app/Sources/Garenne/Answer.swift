@@ -85,6 +85,8 @@ final class AnswerState: ObservableObject {
     @Published private(set) var writes = 0
     /// いま見えている選択肢(質問の ID と番目)。長い質問では、開いたときに画面の外にある
     var seen: Set<String> = []
+    /// キーで移った先を、見えるところまで送ってほしい(文を押して枠が戻ったときは、読んでいるところを動かさない)
+    @Published private(set) var steps = 0
     /// いる選択肢を、見えるところまで送ってほしい
     @Published private(set) var reveals = 0
     /// 質問の文の頭まで戻してほしい
@@ -244,6 +246,7 @@ final class AnswerState: ObservableObject {
         // つながるのを待っているターミナルに、あとからキーを取らせない
         moved = moves
         (spot, column) = (to, .question)
+        steps += 1
         // 質問の文を選んでいるなら、選んだままにする(キーは見張りが受けるので、⌘⇧C で引用もできる)
         if to == .text || to == .note { writes += 1 } else if !reading { returns += 1 }
     }
@@ -360,9 +363,11 @@ final class AnswerState: ObservableObject {
         timer?.cancel()
         pending = nil
         ViewerLog.write("undo", to: "answer.jsonl", [:])
+        // 枠が選んであったものに付くように、書きかけを先に戻す
+        if model.asks.contains(where: { $0.id == p.ask.id }) { model.drafts[p.ask.id] = p.draft }
         pick(p.ask.id)
         // もう聞いていなければ、そうと出す
-        if shown == nil { shown = p.ask } else { model.drafts[p.ask.id] = p.draft }
+        if shown == nil { shown = p.ask }
     }
 
     /// 待っている答えを、いま送る
@@ -711,8 +716,8 @@ private struct AnswerQuestion: View {
                         ScrollView {
                             question(a).padding(20).frame(maxWidth: .infinity, alignment: .leading).id("top")
                         }
-                        .onChange(of: state.spot) { _, s in
-                            switch s {
+                        .onChange(of: state.steps) {
+                            switch state.spot {
                             case .choice(let i): proxy.scrollTo("choice-\(i)")
                             case .text, .note, .send: proxy.scrollTo("send")
                             }
