@@ -41,7 +41,7 @@ pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> R
         }
         Op::Decide { task, title, body } => decide(core, task, title, body, from).await,
         Op::Decisions { project, task, grep } => decisions(core, project, task, grep).await,
-        op @ Op::TaskNew { .. } => task_new(core, op, from).await,
+        op @ Op::TaskNew { .. } => task_new_asked(core, op, from).await,
         _ => unreachable!(),
     }
 }

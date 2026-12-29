@@ -17,6 +17,13 @@ const VERSION: u32 = 1;
 
 const DAY: u64 = 24 * 3_600_000;
 
+/// 空き具合の数字の名前
+const LOAD: &str = "5分の負荷";
+const FREE: &str = "空きメモリ(%)";
+const SWAP: &str = "スワップ(GB)";
+const LEADS: &str = "作業中のリード";
+const WAITING: &str = "待っている重い処理";
+
 /// かかった長さの並び
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Span {
@@ -70,7 +77,7 @@ pub struct Step {
     pub tokens: u64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Numbers {
     /// 合計の長いものから
     pub commands: Vec<Command>,
@@ -106,6 +113,26 @@ pub struct Numbers {
     /// 週の枠が余りそうなときだけ始める routine
     #[serde(default)]
     pub spare: SpareRuns,
+    /// 新しいリードを始めた・見送ったときと、そのときの空き具合
+    #[serde(default)]
+    pub starts: Starts,
+}
+
+/// 新しいリードを始めた・見送った数と、決まった間ごとに見た空き具合
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Starts {
+    pub started: usize,
+    /// そのうち、余裕が無くても人が始めたか、人が自分で立てたもの
+    pub by_human: usize,
+    pub passed: usize,
+    /// 見送ったわけ(1回に2つ以上のこともある)
+    pub passed_for: BTreeMap<crate::room::Kind, usize>,
+    /// 見た回数と、そのうち余裕のあった回数、余裕が無かったわけ(1回に2つ以上のこともある)
+    pub looked: usize,
+    pub open: usize,
+    pub lacks: BTreeMap<crate::room::Kind, usize>,
+    /// 見た数字の、真ん中と、余裕の無いほうの端(名前ごと)
+    pub seen: BTreeMap<String, (f64, f64)>,
 }
 
 /// 週の枠が余りそうなときだけ始める routine の数字
@@ -124,7 +151,7 @@ pub struct SpareRuns {
 }
 
 /// ある期間(`from_ms` から `to_ms` の手前まで)の数字
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Period {
     pub v: u32,
     pub from_ms: u64,
@@ -181,6 +208,7 @@ pub struct Records {
     subagents: Vec<Value>,
     usage: Vec<crate::usage::Line>,
     routines: Vec<Value>,
+    starts: Vec<crate::room::Line>,
     /// タスクごと(ID と記録)
     tasks: Vec<(String, Vec<Value>)>,
 }
@@ -212,6 +240,7 @@ impl Records {
             subagents: read("subagents.jsonl")?,
             usage: read("usage.jsonl")?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
             routines: read("routines.jsonl")?,
+            starts: read("starts.jsonl")?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
             tasks,
         })
     }
@@ -226,6 +255,7 @@ impl Records {
         self.subagents(&within, &mut n);
         n.usage = crate::usage::spent(&self.usage, within);
         n.spare = self.spare(&within);
+        n.starts = self.starts(&within);
         Period { v: VERSION, from_ms, to_ms, numbers: n }
     }
 
@@ -405,6 +435,48 @@ impl Records {
         Span::of(took)
     }
 
+    fn starts(&self, within: &impl Fn(u64) -> bool) -> Starts {
+        use crate::room::Event;
+        let mut n = Starts::default();
+        let mut seen: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+        for l in self.starts.iter().filter(|l| within(l.at_ms)) {
+            match &l.ev {
+                Event::Started { human, .. } => {
+                    n.started += 1;
+                    n.by_human += *human as usize;
+                }
+                Event::Passed { .. } => {
+                    n.passed += 1;
+                    for k in l.look.kinds() {
+                        *n.passed_for.entry(k).or_default() += 1;
+                    }
+                }
+                Event::Looked { .. } => {
+                    n.looked += 1;
+                    n.open += l.look.open() as usize;
+                    for k in l.look.kinds() {
+                        *n.lacks.entry(k).or_default() += 1;
+                    }
+                    let mut add = |name, v: f64| seen.entry(name).or_default().push(v);
+                    let s = &l.look.numbers;
+                    if let Some(m) = &s.mac {
+                        add(LOAD, m.load);
+                        add(FREE, m.free.into());
+                        add(SWAP, m.swap_mb as f64 / 1024.0);
+                    }
+                    add(LEADS, s.busy.into());
+                    add(WAITING, s.heavy_waiting as f64);
+                }
+            }
+        }
+        for (name, mut all) in seen {
+            all.sort_by(f64::total_cmp);
+            let (mid, end) = (all[all.len() / 2], if name == FREE { all[0] } else { all[all.len() - 1] });
+            n.seen.insert(name.into(), (mid, end));
+        }
+        n
+    }
+
     fn spare(&self, within: &impl Fn(u64) -> bool) -> SpareRuns {
         let mut n = SpareRuns::default();
         for e in &self.routines {
@@ -510,22 +582,30 @@ pub struct Report {
     pub now: Period,
     /// 前の、同じ長さの期間
     pub before: Period,
+    /// 新しいリードを始めた・見送った、最近のもの(時刻・わけ・そのときの数字)
+    pub starts: Vec<String>,
     pub notes: Vec<&'static str>,
 }
 
 /// 数字に入っていないもの
-const NOTES: [&str; 5] = [
+const NOTES: [&str; 6] = [
     "列を使えずに並ばずに流したものは、記録が無いので入っていない",
     "本体がいないあいだに終わったものは、待った長さだけ入り、流した長さと終わり方は入っていない",
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
+    "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
 
 pub fn report(data: &Path, days: u32, now: u64) -> Result<Report> {
     let (r, len) = (Records::load(data)?, u64::from(days) * DAY);
     let mid = now.saturating_sub(len);
-    Ok(Report { now: r.period(mid, now), before: r.period(mid.saturating_sub(len), mid), notes: NOTES.to_vec() })
+    Ok(Report {
+        now: r.period(mid, now),
+        before: r.period(mid.saturating_sub(len), mid),
+        starts: crate::room::recent(data, 10)?,
+        notes: NOTES.to_vec(),
+    })
 }
 
 /// 人向けの出力。括弧の中は、前の期間の数字
@@ -626,6 +706,26 @@ pub fn print(r: &Report) {
         let of = |m: &BTreeMap<String, u32>| m.get(a).copied().unwrap_or(0);
         println!("  {} の週の枠\t{}%({}%)", crate::visible_line(a), of(&s.used), of(&old.used));
     }
+    let (s, old) = (&n.starts, &b.starts);
+    println!(
+        "\n新しいリード\t始めた {}({})\t(人が始めた {}({}))\t見送った {}({})\t余裕のあった回数 {}/{}({}/{})",
+        s.started, old.started, s.by_human, old.by_human, s.passed, old.passed, s.open, s.looked, old.open, old.looked
+    );
+    let kinds: std::collections::BTreeSet<_> = s.lacks.keys().chain(old.lacks.keys()).collect();
+    for k in kinds {
+        let of = |m: &BTreeMap<_, usize>| m.get(k).copied().unwrap_or(0);
+        println!("  余裕が無かったわけ:{}\t{}({})", k.label(), of(&s.lacks), of(&old.lacks));
+    }
+    let kinds: std::collections::BTreeSet<_> = s.passed_for.keys().chain(old.passed_for.keys()).collect();
+    for k in kinds {
+        let of = |m: &BTreeMap<_, usize>| m.get(k).copied().unwrap_or(0);
+        println!("  見送ったわけ:{}\t{}({})", k.label(), of(&s.passed_for), of(&old.passed_for));
+    }
+    for (name, (mid, end)) in &s.seen {
+        let was = old.seen.get(name).map_or("-".into(), |(m, e)| format!("{m:.1}・{e:.1}"));
+        println!("  {}\t真ん中 {mid:.1}・端 {end:.1}({was})", crate::visible_line(name));
+    }
+    r.starts.iter().for_each(|l| println!("  {}", crate::visible_line(l)));
     println!();
     r.notes.iter().for_each(|w| println!("注意:{w}"));
 }
@@ -688,6 +788,7 @@ mod tests {
             ],
             usage: Vec::new(),
             routines: Vec::new(),
+            starts: Vec::new(),
             questions: vec![
                 json!({ "t": "asked", "at_ms": T, "id": "q-a" }),
                 json!({ "t": "answered", "at_ms": T + 9, "id": "q-a" }),
@@ -772,6 +873,7 @@ mod tests {
                 ],
             )],
             routines: Vec::new(),
+            starts: Vec::new(),
             queue: Vec::new(),
             tickets: Vec::new(),
             questions: Vec::new(),
@@ -820,6 +922,7 @@ mod tests {
                     json!({ "t": "pr_seen", "at_ms": T + 90, "n": 3, "state": "merged" }),
                 ],
             )],
+            starts: Vec::new(),
             usage: vec![week(T, 10), week(T + 40, 13), week(T + 70, 14), week(T + 80, 20)],
             queue: Vec::new(),
             questions: Vec::new(),
@@ -830,6 +933,36 @@ mod tests {
         assert_eq!(of(T, T + 100), SpareRuns { started: 1, passed: 1, closed: 1, merged: 1, used });
         // 渡す前から結び付いていた PR と、担当を外れたあとの PR のマージは、数えない
         assert_eq!((of(T, T + 40).merged, of(T + 40, T + 55).merged), (0, 1));
+    }
+
+    #[test]
+    fn starts_are_counted_with_what_was_seen() {
+        use crate::room::{Event, Kind, Lack, Look, Mac, Numbers};
+        let dir = std::env::temp_dir().join(format!("garenne-starts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let look = |load, kinds: &[Kind]| Look {
+            numbers: Numbers { mac: Some(Mac { load, free: load as u32, ..Default::default() }), ..Default::default() },
+            lacks: kinds.iter().map(|k| Lack { kind: *k, text: "x".into() }).collect(),
+        };
+        let started = |human| Event::Started { task: "t-a".into(), ticket: None, human };
+        for (at, ev, l) in [
+            (T, started(false), look(1.0, &[])),
+            (T, started(true), look(1.0, &[Kind::Cpu])),
+            (T, Event::Passed { ticket: None, routine: None }, look(1.0, &[Kind::Cpu])),
+            (T, Event::Looked { ready: 0 }, look(3.0, &[])),
+            (T, Event::Looked { ready: 1 }, look(20.0, &[Kind::Memory, Kind::Memory, Kind::Cpu])),
+            (T, Event::Looked { ready: 1 }, look(12.0, &[Kind::Cpu])),
+            (T - 1, Event::Looked { ready: 1 }, look(90.0, &[])),
+        ] {
+            crate::room::record(&dir, at, ev, l).unwrap();
+        }
+        let n = Records::load(&dir).unwrap().period(T, T + 1).numbers.starts;
+        assert_eq!((n.started, n.by_human, n.passed, n.looked, n.open), (2, 1, 1, 3, 1));
+        assert_eq!(n.passed_for, BTreeMap::from([(Kind::Cpu, 1)]));
+        assert_eq!(n.lacks, BTreeMap::from([(Kind::Memory, 1), (Kind::Cpu, 2)]));
+        assert_eq!((n.seen[LOAD], n.seen[FREE]), ((12.0, 20.0), (12.0, 3.0)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
