@@ -186,7 +186,8 @@ function shot(image) {
     } catch (e) {
       name.textContent = `${image.name}(開けない。押すと、もう一度読む)`
       // つながらなかっただけなら、つながったときに読み直す
-      if (!e.status && !dropped.has(img)) unread.add(load)
+      // (時間切れは、繰り返しても同じことが多いので、押したときだけ)
+      if (!e.status && e.name !== 'TimeoutError' && !dropped.has(img)) unread.add(load)
     }
   }
   load()
@@ -229,6 +230,8 @@ $('viewer-image').addEventListener('click', () => $('viewer').classList.toggle('
 
 function card(a, before) {
   const d = draft(a.id)
+  // 読み直されたあとに質問が消えていても、何についての文かを言えるように
+  Object.assign(d, { source: a.source, question: a.question })
   const box = el('article', { className: 'ask' })
   const text = el('textarea', { rows: 1, value: d.text })
   const textName = el('span')
@@ -323,7 +326,7 @@ function retire({ ask: a, now }, asks) {
   // `<仕事>/<種類>-<回>` の回だけが変わったなら、聞き直されたもの。閉じた PR(pr)の番号は、回ではない
   const kind = a.id.slice(0, a.id.lastIndexOf('-') + 1)
   const next = a.id.includes('/') && !kind.endsWith('/pr-') && asks.find((n) => n.id.startsWith(kind) && !drafts[n.id])
-  if (next && wrote) drafts[next.id] = { choice: null, text: d.text, note: d.note, moved: true }
+  if (next && wrote) drafts[next.id] = { choice: null, text: d.text, note: d.note, moved: true, source: next.source, question: next.question }
   if (next && !now.error) return
   const box = el('article', { className: 'ask' },
     el('p', { className: 'source', textContent: a.source }), el('h3', { textContent: a.question }),
@@ -388,11 +391,19 @@ function show(s) {
     if (ids.has(id)) continue
     if (c.now.sending) { waiting.push(c.box); continue }
     if (!answered.has(id)) retire(c, s.asks)
+    delete drafts[id]
     drop(c.box)
     cards.delete(id)
   }
   for (const id of answered.keys()) if (!ids.has(id)) answered.delete(id)
-  for (const id of Object.keys(drafts)) if (!ids.has(id) && !cards.has(id)) delete drafts[id]
+  for (const id of Object.keys(drafts)) {
+    if (ids.has(id) || cards.has(id)) continue
+    // 札が無いのは、ページが読み直されたあとに消えたもの
+    const { source, question } = drafts[id]
+    if (question && !leftover.has(id) && !answered.has(id)) retire({ ask: { id, source, question }, now: {} }, s.asks)
+    delete drafts[id]
+  }
+  keep()
   const left = mine.filter((a) => !answered.has(a.id)).length
   $('count').textContent = left ? `${left} 件が答えを待っている` : '答えを待っているものは無い'
   document.title = left ? `(${left}) garenne` : 'garenne'

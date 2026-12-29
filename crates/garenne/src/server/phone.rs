@@ -139,6 +139,14 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
 
 /// 入っているあいだだけ待ち受ける。切ると、つながっているものもその場で切る
 pub(super) async fn run_phone(core: Arc<Core>) {
+    // 書けなかった取り消しを、書けるようになったら書く(本体を立て直したときに、取り消した端末が戻らないように)
+    let c = core.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(RECHECK).await;
+            let _ = with_phone(&c, |p| p.settle()).await;
+        }
+    });
     let mut on = core.phone.on.subscribe();
     loop {
         if !*on.borrow_and_update() {
