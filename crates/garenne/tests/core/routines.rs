@@ -120,7 +120,7 @@ fn a_routine_writes_one_ticket_when_its_time_comes() {
 
 /// 使用量を聞いているあいだに時刻が進んでも(Mac が寝て起きた、など)、古い数字で見送って、その回を逃さない
 #[test]
-fn a_spare_routine_keeps_to_one_time_while_it_asks_for_usage() {
+fn a_spare_routine_asks_again_when_time_jumps_while_it_asks_for_usage() {
     const HOUR: u64 = 3_600_000;
     let clock = std::env::temp_dir().join(format!("garenne-clock-jump-{}", std::process::id()));
     let set = |ms: u64| {
@@ -169,12 +169,11 @@ fn a_spare_routine_keeps_to_one_time_while_it_asks_for_usage() {
     until(&l, "使用量を聞かない", || asked.exists());
     set(T + 5 * DAY);
     std::fs::write(&go, "").unwrap();
-    until(&l, "2回見ない", || looked().len() == 2);
+    // 進んだ先の時刻で聞き直してから、溜まった回をまとめて1回だけ見る
+    until(&l, "見ない", || !looked().is_empty());
     let all = looked();
-    // 聞いた数字は、時刻が来たと見たときのもので見る(週の前半なので始めない)
-    assert!(all[0]["t"] == "skipped" && all[0]["why"].as_str().unwrap().contains("前半"), "{all:?}");
-    // 進んだ先の回は、聞き直してから見るので、始められる
-    assert!(all[1]["t"] == "wrote" && tickets(&l).len() == 1, "{all:?}");
+    assert!(all.len() == 1 && all[0]["t"] == "wrote" && tickets(&l).len() == 1, "{all:?}");
+    assert!(all[0]["looks"][0]["used_ms"].as_u64().unwrap() >= T + 5 * DAY, "{all:?}");
     let _ = std::fs::remove_file(clock);
 }
 

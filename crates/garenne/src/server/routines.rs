@@ -52,31 +52,43 @@ pub(super) async fn watch_routines(core: Arc<Core>) {
     }
 }
 
-/// `at` までに、枠を見る時刻が来た routine があり、使用量の数字が古ければ、聞き直す(Mac が起きた直後に、古い数字のせいで見送らないように)
-async fn freshen_usage(core: &Arc<Core>, at: u64) -> Result<()> {
+/// `at` までに枠を見る時刻が来た routine があり、使用量の数字が古ければ、聞き直す(Mac が起きた直後に、古い数字のせいで見送らない
+/// ように)。聞いたなら true。`again` なら、いま聞いて取れなかったものは聞かない
+async fn freshen_usage(core: &Arc<Core>, at: u64, again: bool) -> Result<bool> {
     if usage_poll_interval().is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let due = with_routines(core, move |r| {
         let due = r.known().values().filter(|k| k.next_ms().is_some_and(|next| next <= at));
         Ok(due.filter_map(|k| k.on.as_ref()?.spare.clone()).flat_map(|s| s.agents).collect::<Vec<_>>())
     })
     .await?;
+    let mut asked = false;
     for agent in [Agent::Claude, Agent::Codex].into_iter().filter(|a| due.contains(a)) {
         let usage = core.usage.lock().unwrap_or_else(|e| e.into_inner()).all();
-        let read = usage.iter().find(|u| u.agent == agent).and_then(|u| u.at_ms);
-        if read.is_none_or(|read| at.saturating_sub(read) > crate::spare::FRESH) {
+        let last = usage.iter().find(|u| u.agent == agent);
+        let old = last.and_then(|u| u.at_ms).is_none_or(|read| at.saturating_sub(read) > crate::spare::FRESH);
+        if old && !(again && last.is_none_or(|u| u.why.is_some())) {
             ask_usage(core, agent).await;
+            asked = true;
         }
     }
-    Ok(())
+    Ok(asked)
 }
 
-/// 時刻の来た routine を見る。1回のあいだは、始めに見た時刻だけを使う。使用量を聞くあいだに時刻が進むと(Mac が寝て起きた、
-/// など)、聞き直していない回が来たことになり、古い数字で見送ってしまう。あいだに来た回は、次に見るときに、聞き直してから見る
+/// 使用量を続けて聞き直す回数の上限
+const ASKS: usize = 3;
+
+/// 時刻の来た routine を見る。1回のあいだは、同じ時刻 `at` だけを使う。使用量を聞くあいだに時刻が進むと(Mac が寝て起きた、
+/// など)、聞き直していない回が来たことになり、古い数字で見送ってその回を逃すので、聞いたら時刻を取り直し、古い数字が無くなってから見る
 async fn tick(core: &Arc<Core>) -> Result<()> {
-    let at = now();
-    freshen_usage(core, at).await?;
+    let mut at = now();
+    for n in 0..ASKS {
+        if !freshen_usage(core, at, n > 0).await? {
+            break;
+        }
+        at = now();
+    }
     let _one = core.giving.lock().await;
     turn_off_changed(core).await?;
     let known = with_routines(core, |r| Ok(r.known().clone())).await?;
