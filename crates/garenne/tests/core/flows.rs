@@ -121,7 +121,11 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
 
     // コミットしていない変更があれば、流さずに聞く。コミットしてやり直せば、最後まで進む
     std::fs::write(slot.join("good.txt"), "x").unwrap();
+    // はじめは人に出さず、リードが上げたら出る
     let mut screen = Screen::subscribed(&l.core.dir);
+    screen.asks_until("まだ出さない", |a| a.is_empty());
+    ok(&l.cli_as(Some(&lead), &["task", "word", &ask(1), "このまま進めてよいですか?", "起動を速くしました。"]));
+    ok(&l.cli_as(Some(&lead), &["task", "raise", &ask(1), "手元では直せない"]));
     let asks = screen.asks_until("上限の質問", |a| a.len() == 1);
     assert_eq!((asks[0]["id"].as_str(), asks[0]["human"].as_bool()), (Some(ask(1).as_str()), Some(true)), "{asks:?}");
     // 題と選択肢だけで、何を決めるのかが分かる。ワークフローの名前は出さず、コマンドは「詳しく」にまとめる
@@ -131,7 +135,8 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
         [
             "もう一度、自動の検査をする",
             "このまま進める(自動の検査は通っていないまま)",
-            "ここでやめる(作ったものは取っておく)"
+            "ここでやめる(作ったものは取っておく)",
+            "どれでもない(文で答える)"
         ]
     );
     let (why, detail) = asks[0]["background"].as_str().unwrap().split_once("詳しく:").unwrap();
@@ -1630,7 +1635,10 @@ fn the_lead_words_a_question_before_the_human_sees_it() {
     let (ask, id, lead) = stop(&l);
     assert_eq!(shown(&l).as_array().unwrap().len(), 0);
     let got = ok(&l.cli_as(Some(&lead), &["inbox"]));
-    assert!(got.contains(&format!("garenne task word {ask}")) && got.contains("2分のうちに"), "{got}");
+    assert!(got.contains(&format!("garenne task word {ask}")) && got.contains("まだ人には出していない"), "{got}");
+    // 文を書かずには、人に上げられない
+    let raise = || l.cli_as(Some(&lead), &["task", "raise", &ask, "見立て"]);
+    assert!(!raise().status.success());
 
     // 内輪の言葉・長すぎる題は断る
     let word = |q: &str, b: &str| l.cli_as(Some(&lead), &["task", "word", &ask, q, b]);
@@ -1643,14 +1651,19 @@ fn the_lead_words_a_question_before_the_human_sees_it() {
         "起動が速くなる直しを、このまま仕上げてよいですか?",
         "起動を速くしました。自動の検査がまだ通っていません。",
     ));
+    ok(&raise());
     let a = shown(&l)[0].take();
     assert_eq!(a["question"], "起動が速くなる直しを、このまま仕上げてよいですか?");
     let body = a["background"].as_str().unwrap();
     assert!(body.starts_with("起動を速くしました。") && body.contains("\n\n止まったわけ:"), "{body}");
     assert_eq!(a["choices"][1]["label"], "このまま進める(自動の検査は通っていないまま)");
 
-    // 書かないまま時間が過ぎたら、本体の文で出す。画面にも、そのときに流す
-    let l = Launcher::with_env(&[("GARENNE_WORDS_MS", "3000")]);
+    // だれも書かず、動きもしなければ、本体の文で出す。画面にも、そのときに流す
+    let l = Launcher::with_env(&[
+        ("GARENNE_WORDS_MS", "1000"),
+        ("GARENNE_IDLE_ASK_MS", "1500"),
+        ("GARENNE_TASK_POLL_MS", "300"),
+    ]);
     let mut screen = Screen::subscribed(&l.core.dir);
     stop(&l);
     let asks = screen.asks_until("本体の文", |a| a.len() == 1);
