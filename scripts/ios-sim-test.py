@@ -40,6 +40,9 @@ elif a[0] == "create":
     save(v + [{"udid": udid, "name": a[1], "state": "Shutdown"}])
     print(udid)
 elif a[0] == "bootstatus":
+    if os.path.exists(d + "/slow"):
+        import time
+        time.sleep(60)
     turn(a[1], "Booted")
 elif a[0] == "shutdown":
     turn(a[1], "Shutdown")
@@ -69,6 +72,9 @@ class SimTest(unittest.TestCase):
         for name, text in (("xcrun", XCRUN), ("garenne", GARENNE)):
             (self.dir / "bin" / name).write_text(text.replace("/usr/bin/python3", sys.executable))
             (self.dir / "bin" / name).chmod(0o755)
+        # 要らないものは、もう切ってあることにする(数が多いので、切るところは別に見る)
+        (self.dir / "state").mkdir()
+        (self.dir / "state/quiet").write_text("OURS-1")
         # 人が、同じ名前のものを持っている
         self.people = {"udid": "PEOPLE", "name": "garenne-verify", "state": "Booted"}
         (self.dir / "devices").write_text(json.dumps([self.people]))
@@ -78,7 +84,8 @@ class SimTest(unittest.TestCase):
             "FAKE_DIR": str(self.dir),
             "GARENNE_FAKE_XCRUN": f"{self.dir}/bin/xcrun",
             "GARENNE_FAKE_SIM_STATE": f"{self.dir}/state",
-            "GARENNE_IOS_SIM_IDLE": "1.5",
+            "GARENNE_IOS_SIM_SAID": "流していいよ",
+            "GARENNE_FAKE_REPORTS": f"{self.dir}/reports",
             # 振りの指定を落としても、本物の simctl が動かないように(本物の xcrun は、これが無いフォルダなら失敗する)
             "DEVELOPER_DIR": "/nonexistent",
         }
@@ -107,16 +114,13 @@ class SimTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(what)
 
-    def test_one_simulator_is_reused_and_stops_when_idle(self):
-        # 混んだ Mac でも、2回目を頼むまでに止まらない長さにする
-        self.env["GARENNE_IOS_SIM_IDLE"] = "8"
-        self.assertEqual(self.go("with", "sh", "-c", f"{shlex.quote(sys.executable)} -I {shlex.quote(str(SIM))} id; exit 7")[:2], (7, "OURS-1\n"))
+    def test_one_simulator_is_kept_and_stopped_after_each_use(self):
+        inside = f"{shlex.quote(sys.executable)} -I {shlex.quote(str(SIM))} id; exit 7"
+        self.assertEqual(self.go("with", "sh", "-c", inside)[:2], (7, "OURS-1\n"))
+        self.assertEqual([d["state"] for d in self.ours()], ["Shutdown"])
         self.assertEqual(self.go("with", "true")[0], 0)
-        self.assertEqual(len(self.ours()), 1)
-        self.assertEqual(self.text("calls").count("bootstatus"), 1)
-        uses = [json.loads(x)["was"] for x in self.text("state/uses.jsonl").splitlines()]
-        self.assertEqual(uses, ["created", "booted"])
-        self.until("止まらない", lambda: self.ours()[0]["state"] == "Shutdown")
+        self.assertEqual([d["state"] for d in self.ours()], ["Shutdown"])
+        self.assertEqual([json.loads(x)["said"] for x in self.text("state/uses.jsonl").splitlines()], ["流していいよ"] * 2)
         # 人のものには、名前が同じでも触らない
         self.assertIn(self.people, json.loads(self.text("devices")))
         self.assertNotIn("PEOPLE", self.text("calls"))
@@ -166,11 +170,45 @@ class SimTest(unittest.TestCase):
 
     def test_the_watch_is_not_a_child(self):
         # 段やセッションの終わりは、頼んだ側の子孫をまとめて止める
-        self.assertEqual(self.go("with", "true", GARENNE_IOS_SIM_IDLE="4")[0], 0)
-        ps = subprocess.run(["ps", "-axo", "ppid=,command="], capture_output=True, text=True).stdout
-        watch = [x.split()[0] for x in ps.splitlines() if x.endswith(f"{SIM} watch 4")]
-        self.assertEqual(watch, ["1"])
-        self.until("止まらない", lambda: self.ours()[0]["state"] == "Shutdown")
+        see = f"ps -axo ppid=,command= | grep '{SIM.name} watc[h]' | grep '{SIM.parent}'"
+        out = self.go("with", "sh", "-c", see)[1]
+        self.assertEqual([x.split()[0] for x in out.splitlines()], ["1"])
+
+    def test_needs_the_words_of_a_person(self):
+        for said in ("", "1", " "):
+            code, _, err = self.go("with", "true", GARENNE_IOS_SIM_SAID=said)
+            self.assertNotEqual(code, 0)
+            self.assertIn("人の iPhone で確かめる", err)
+        self.assertEqual(self.text("queue") + self.text("calls"), "")
+
+    def test_a_crash_inside_ends_the_trial(self):
+        reports = self.dir / "reports"
+        reports.mkdir()
+        # 前からあるものと、ほかの端末のもの、人のものは数えない
+        (reports / "Old-2026-01-01-000000.ips").write_text("OURS-1")
+        os.utime(reports / "Old-2026-01-01-000000.ips", (1, 1))
+        late = f"echo PEOPLE > {reports}/Theirs-2026-01-02-000000.ips; sleep 1; echo OURS-1 > {reports}/MobileCal-2026-01-02-000000.ips; sleep 30; echo end"
+        began = time.time()
+        code, out, err = self.go("with", "sh", "-c", late)
+        self.assertNotEqual(code, 0)
+        self.assertLess(time.time() - began, 25)
+        self.assertNotIn("end", out)
+        self.assertIn("MobileCal", err)
+        self.assertNotIn("Theirs", err)
+        self.assertEqual(self.ours()[0]["state"], "Shutdown")
+
+    def test_a_boot_that_never_ends_is_stopped(self):
+        (self.dir / "slow").touch()
+        code, out, err = self.go("with", "echo", "ran", GARENNE_FAKE_BOOT_LIMIT="1")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, "")
+        self.assertIn("立ち上がらない", err)
+
+    def test_needless_services_are_turned_off_once(self):
+        (self.dir / "state/quiet").write_text("")
+        for _ in range(2):
+            self.assertEqual(self.go("with", "true")[0], 0)
+        self.assertEqual(self.text("calls").count("launchctl disable system/com.apple.intelligencetasksd"), 1)
 
     def test_does_not_go_on_with_the_old_app(self):
         (self.dir / "stuck").touch()
