@@ -150,10 +150,12 @@ enum SwitchTree {
 
         let open = tasks.filter { t in !(t.closed ?? false) }
         let openIDs = Set(open.map(\.id))
+        // セッションごとの、終わったタスク(その題でも探せるように)
+        let done = Dictionary(tasks.filter { $0.closed ?? false }.flatMap { t in t.sessions.map { ($0, t) } }, uniquingKeysWith: { $1 })
         var placed = Set(desks.map(\.id))
         func add(_ t: TaskView, _ depth: Int) -> [TreeRow] {
             // 絞り込みに当たらなかったものは出したと数えない(もう1つのタスクの題で当たれば、そちらの下に出す)
-            let mine = sessions.filter { t.sessions.contains($0.id) && !placed.contains($0.id) && hits($0, t) }
+            let mine = sessions.filter { t.sessions.contains($0.id) && !placed.contains($0.id) && (hits($0, t) || hits($0, done[$0.id])) }
             // リードが、もう1つのタスクも持っていて、先にそちらの下に出した
             let other = t.lead.flatMap { l in placed.contains(l) ? open.first { $0.id != t.id && $0.lead == l } : nil }
             placed.formUnion(mine.map(\.id))
@@ -168,7 +170,6 @@ enum SwitchTree {
         for t in open where !(t.parent.map(openIDs.contains) ?? false) { rows += add(t, 0) }
 
         // 片付いたタスクの、終わったセッションは、探したときだけ出す(済んでいない知らせが残るものは出す)
-        let done = Dictionary(tasks.filter { $0.closed ?? false }.flatMap { t in t.sessions.map { ($0, t) } }, uniquingKeysWith: { $1 })
         // 開いているタスクのものは、絞り込みに当たらなくても、外にいるとは見せない
         let inside = placed.union(open.flatMap(\.sessions))
         let rest = sessions.filter {
