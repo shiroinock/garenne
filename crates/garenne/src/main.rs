@@ -695,18 +695,33 @@ enum PrCmd {
 /// タスクの ID:指したもの、無ければ、このセッションがいまいるフォルダでしている仕事のもの。セッションの外か、前の版の
 /// 本体なら GARENNE_TASK_ID
 async fn task_id(sock: &std::path::Path, id: Option<String>) -> Result<String> {
-    task_id_for(sock, id, None).await
+    task_id_for(sock, id, None, false).await
+}
+
+/// 同じく、あとから戻しにくい頼み(PR を結び付ける・ワークフローを進める・終わりにするなど)のとき。タスクを2つ持つあいだは、
+/// フォルダだけでは決めない
+async fn task_id_sure(sock: &std::path::Path, id: Option<String>) -> Result<String> {
+    task_id_for(sock, id, None, true).await
 }
 
 /// 同じく、チケット `ticket` を指しているとき
-async fn task_id_for(sock: &std::path::Path, id: Option<String>, ticket: Option<String>) -> Result<String> {
+async fn task_id_for(sock: &std::path::Path, id: Option<String>, ticket: Option<String>, sure: bool) -> Result<String> {
     if let Some(id) = id {
         return Ok(id);
     }
     // 環境の ID は、セッションを立てたときのもの。もう1つのタスクも持つことがあるので、本体に、いまいるフォルダで聞く
     if client::caller_session().is_some() {
+        let named = ticket.is_some();
         match client::request(sock, Op::Here { ticket }).await {
             Ok((res, _)) => {
+                // 本体は、タスクを2つ持つときだけ一言を返す。シェルが元のフォルダに戻っていることがあるので、ID も求める
+                // (ID を指せば、フォルダと食い違うときに本体が断る)
+                if let (true, false, Some(h)) = (sure, named, &res.hint) {
+                    bail!(
+                        "タスクを2つ持っているあいだは、この頼みはタスクの ID を指す(いまいるフォルダからだと、{}ことになる)",
+                        visible(&h.replace("のこととして扱った", "のこととして扱う"))
+                    );
+                }
                 print_link(&res, None);
                 if let Some(t) = res.tasks.and_then(|v| v.into_iter().next()) {
                     return Ok(t.id);
@@ -1756,7 +1771,9 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             };
             let plan = matches!(act, TaskAct::Plan { .. });
             let ticket = if let TaskAct::Plan { ticket, .. } = &act { ticket.clone() } else { None };
-            let id = task_id_for(sock, id, ticket).await?;
+            // 予定と本文は直せるので、フォルダで決めてよい
+            let sure = !matches!(act, TaskAct::Plan { .. } | TaskAct::WritePr { .. });
+            let id = task_id_for(sock, id, ticket, sure).await?;
             let t = task_act(sock, id.clone(), act).await?;
             if plan {
                 // 足した予定の番号を出す
@@ -1813,7 +1830,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 }
             };
             let ticket = if let TaskAct::FlowStart { ticket, .. } = &act { ticket.clone() } else { None };
-            let t = task_act(sock, task_id_for(sock, id, ticket).await?, act).await?;
+            let t = task_act(sock, task_id_for(sock, id, ticket, true).await?, act).await?;
             print_flow(&t);
             Ok(())
         }
@@ -1846,7 +1863,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             Ok(())
         }
         TaskCmd::Done { id } => {
-            let t = task_act(sock, task_id(sock, id).await?, garenne::proto::TaskAct::Done).await?;
+            let t = task_act(sock, task_id_sure(sock, id).await?, garenne::proto::TaskAct::Done).await?;
             eprintln!("garenne: タスク {} を完了と決めた。片付けは `garenne task clean {}`", t.id, t.id);
             Ok(())
         }
@@ -1865,7 +1882,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             Ok(())
         }
         TaskCmd::Clean { id } => {
-            let t = task_act(sock, task_id(sock, id).await?, garenne::proto::TaskAct::Clean).await?;
+            let t = task_act(sock, task_id_sure(sock, id).await?, garenne::proto::TaskAct::Clean).await?;
             eprintln!("garenne: タスク {} を片付けた。枠 {} は空いた", t.id, visible(&t.worktree));
             Ok(())
         }

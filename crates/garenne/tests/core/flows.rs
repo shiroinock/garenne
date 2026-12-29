@@ -1659,6 +1659,13 @@ fn a_waiting_lead_takes_one_more_ticket() {
     assert_eq!(k["state"], "assigned", "{k}");
     // 3つ目は持てない。新しいタスクのコマンドは、そのフォルダで決まる
     refused(take(&second), "2 つ持っている");
+    // あとから戻しにくい頼みは、フォルダだけでは決めない。ID を指せば、シェルが元のフォルダに戻っているときに断れる
+    for args in
+        [&["task", "clean"][..], &["task", "done"], &["task", "pr", "link", "1", "7"], &["task", "flow", "stop"]]
+    {
+        refused(l.cli_at(&other, Some(&lead), args, &[]), "タスクの ID を指す");
+    }
+    refused(l.cli_at(&slot, Some(&lead), &["task", "done", &b], &[]), "取り違え");
     let o = l.cli_at(&other, Some(&lead), &["task", "pr", "plan", "B の PR"], &[]);
     ok(&o);
     // どちらとして扱ったかを出す(シェルが元のフォルダに戻っていても、気付けるように)
@@ -1674,7 +1681,7 @@ fn a_waiting_lead_takes_one_more_ticket() {
     git_in(&slot, &["config", "--remove-section", &format!("url.{}", dir.join("origin.git").display())]);
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
     ok(&l.cli_at(&slot, Some(&lead), &["task", "pr", "plan", "題"], &[]));
-    ok(&l.cli_at(&slot, Some(&lead), &["task", "pr", "link", "1", "7"], &[]));
+    ok(&l.cli_at(&slot, Some(&lead), &["task", "pr", "link", "1", "7", "--task", &a], &[]));
     let until = Instant::now() + Duration::from_secs(30);
     let waiting = || std::fs::read_to_string(l.core.data().join("waits.jsonl")).unwrap_or_default().contains("\"ci\"");
     while !waiting() {
@@ -1719,8 +1726,8 @@ fn a_waiting_lead_takes_one_more_ticket() {
     failed(&l, 2);
     // 片方を片付けて1つに戻っても、残りの PR のことは、前と同じに知らせる
     let run = |cwd: &std::path::Path, args: &[&str]| l.cli_at(cwd, Some(&lead), args, &[]);
-    ok(&run(&other, &["task", "pr", "drop", "1"]));
-    ok(&run(&other, &["task", "clean"]));
+    ok(&run(&other, &["task", "pr", "drop", "1", "--task", &b]));
+    ok(&run(&other, &["task", "clean", &b]));
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
     let until = Instant::now() + Duration::from_secs(30);
     while told(&l, "の CI が通った") < 2 {
