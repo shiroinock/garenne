@@ -1,12 +1,12 @@
-//! 渡せるチケットがあるとき・ほかのセッションから報告か質問が届いたときに、窓口に知らせて起こす。
+//! 渡せるチケットがあるとき・ほかのセッションから報告・質問・知らせが届いたときに、窓口に知らせて起こす。
 //!
 //! 知らせには本体だけが付けられる印(`wake`)を付け、Claude Code の窓口には mod が中身を渡す。文は本体が作り、チケットの題や
 //! 説明(ほかのセッションが書いた文)は入れない。起こしすぎないよう、きっかけを少しまとめ、前に起こしてから間を空ける(人が自分で
-//! 書いた・選んだものは、待っている場面なので空けない)。報告と質問は、読むべきものが届いたことだけを決まった1文で知らせ、送り手の
+//! 書いた・選んだものは、待っている場面なので空けない)。ほかのセッションからのものは、読むべきものが届いたことだけを決まった1文で知らせ、送り手の
 //! 書いた文は入れない(人の言葉と取り違えないように)。
 
 use super::*;
-use crate::store::REPORTED;
+use crate::store::only_arrived;
 use crate::ticket::{Cause, Ticket};
 
 /// 窓口を起こすきっかけを溜めて、まとめて知らせる
@@ -15,7 +15,7 @@ pub(super) struct Wake {
     /// (きっかけ, 前に起こしてからの間を空けないか)
     pending: Mutex<Vec<(Cause, bool)>>,
     bell: tokio::sync::Notify,
-    /// 窓口に、報告か質問が届いた
+    /// 窓口に、ほかのセッションから報告・質問・知らせが届いた
     pub(super) reported: tokio::sync::Notify,
 }
 
@@ -93,7 +93,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return Ok(Some(Duration::ZERO)) };
         // 前の知らせをまだ渡せていなければ、足さない(窓口は、読んだときの様子を見て決めるので)
         let (c, d) = (core.clone(), desk.clone());
-        if tokio::task::spawn_blocking(move || c.lock().wake_waiting(&d, |body| body != REPORTED)).await?? {
+        if tokio::task::spawn_blocking(move || c.lock().wake_waiting(&d, |body| !only_arrived(body))).await?? {
             // 余裕ができたことは、前の知らせの「始めない」と食い違うので、渡ってから知らせる
             return Ok(pending.iter().any(|(c, _)| *c == Cause::Room).then_some(Duration::ZERO));
         }
@@ -165,16 +165,16 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
     wait
 }
 
-/// 報告か質問が届いたら、少しまとめてから窓口を起こす
+/// ほかのセッションから報告・質問・知らせが届いたら、少しまとめてから窓口を起こす
 pub(super) async fn wake_for_reports(core: Arc<Core>) {
     let gather = Duration::from_millis(ms("GARENNE_REPORT_WAKE_MS", 3_000));
-    // 前に知らせた窓口と、知らせたときに届いていた報告の次の番号(まとめた分の呼び鈴が残っていても、繰り返さない)
+    // 前に知らせた窓口と、知らせたときに届いていたものの次の番号(まとめた分の呼び鈴が残っていても、繰り返さない)
     let mut told = (String::new(), 0);
     loop {
         core.wake.reported.notified().await;
         tokio::time::sleep(gather).await;
         if let Err(e) = tell_reported(&core, &mut told).await {
-            eprintln!("garenne: 報告が届いたことを窓口に知らせられない: {e:#}");
+            eprintln!("garenne: 知らせが届いたことを窓口に知らせられない: {e:#}");
         }
     }
 }
@@ -187,11 +187,11 @@ async fn tell_reported(core: &Arc<Core>, told: &mut (String, u64)) -> Result<()>
     let made = tokio::task::spawn_blocking(move || {
         let mut store = c.lock();
         // もう読んでいるか、前の知らせをまだ渡せていなければ、足さない
-        let Some(upto) = store.reports_since(&d, from)? else { return anyhow::Ok(None) };
-        if store.wake_waiting(&d, |body| body == REPORTED)? {
+        let Some((upto, text)) = store.arrived_since(&d, from)? else { return anyhow::Ok(None) };
+        if store.wake_waiting(&d, only_arrived)? {
             return Ok(None);
         }
-        Ok(Some((upto, store.wake(&d, crate::TASK_SENDER, REPORTED.into())?)))
+        Ok(Some((upto, store.wake(&d, crate::TASK_SENDER, text.into())?)))
     })
     .await??;
     if let Some((upto, status)) = made {
