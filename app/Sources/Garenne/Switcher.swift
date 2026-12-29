@@ -36,10 +36,13 @@ final class SwitcherState: ObservableObject {
         Self.releaseKeys()
     }
 
-    /// ペインを閉じる命令:ワークスペースの一覧か看板が開いているか、サイドバーがキーを持っているあいだは、そちらだけを閉じる(後ろのペインの
+    /// ペインを閉じる命令:スマホの口の窓が手前か、ワークスペースの一覧か看板が開いているか、サイドバーがキーを持っているあいだは、そちらだけを閉じる(後ろのペインの
     /// シェルを止めないように)
     static func closeOr(_ f: () -> Void) {
-        if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
+        if let w = NSApp.keyWindow, AppDelegate.isPhone(w.sheetParent ?? w) {
+            // 確かめる札が出ているあいだは、何も閉じない(札は Esc で閉じる)
+            if w.sheetParent == nil { w.performClose(nil) }
+        } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
         else { command(f) }
     }
 

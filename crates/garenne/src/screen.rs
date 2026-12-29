@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる(上げ忘れと、ほかの枝との番号の重なりは、`schema/revisions.txt` と試験で見つける)
-pub const REVISION: u32 = 19;
+pub const REVISION: u32 = 20;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -119,6 +119,16 @@ pub enum ScreenOp {
     RoutineOn { name: String, config: Config },
     /// routine をオフにする
     RoutineOff { name: String },
+    /// スマホの口の様子を返す(版 20 から。下の頼みも、変えたあとの様子を返す)
+    Phone,
+    /// スマホの口を入れる・切る
+    PhoneSwitch { on: bool },
+    /// 端末の登録の番号を出す(1回きりで、短い期限で切れる)
+    PhonePair,
+    /// 出した番号を使えなくする
+    PhoneUnpair,
+    /// 端末の登録を取り消す
+    PhoneRemove { device: String },
 }
 
 /// 本体から流すもの
@@ -164,6 +174,9 @@ pub struct Reply {
     /// task_file の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// phone と、スマホの口を変える頼みの答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<Box<crate::phone::PhoneView>>,
 }
 
 /// チケットと routine の一覧
@@ -593,7 +606,7 @@ mod tests {
         apply(
             &mut flow,
             1,
-            FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into(), ticket: None },
+            FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into(), ticket: None, named: false },
         );
         let seen = |f: &Option<Flow>| {
             let f = f.as_ref().unwrap();
