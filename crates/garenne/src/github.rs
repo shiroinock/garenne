@@ -270,6 +270,26 @@ pub fn merge(dir: &Path, at: &Slug, url: &str, head: &str) -> Result<()> {
     gh(dir, &["pr", "merge", &n, "-R", &at.to_string(), "--merge", "--match-head-commit", head]).map(drop)
 }
 
+/// PR のブランチを、向き先の新しい分で更新するよう頼む(GitHub がマージコミットを作る。ぶつかれば何も変えない)。頼めなければ、
+/// そのわけを返す。自分のリポジトリのものだけ
+pub fn update_branch(dir: &Path, url: &str) -> Result<Option<String>> {
+    let at = origin(dir)?;
+    let n = number(&at, url)?;
+    if !login(dir, &at)?.eq_ignore_ascii_case(&at.owner) {
+        return Ok(Some(format!("{at} の持ち主が、gh のログインと違う")));
+    }
+    // 見た head から動いていたら、GitHub が断る
+    let seen = see(dir, &at, url)?;
+    let path = format!("repos/{}/{}/pulls/{n}/update-branch", at.owner, at.repo);
+    let head = format!("expected_head_sha={}", seen.head);
+    match gh(dir, &["api", &path, "--hostname", &at.host, "-X", "PUT", "-f", &head]) {
+        Ok(_) => Ok(None),
+        // ぶつかる・もう入っている・権限が無い、など。やり直しても変わらない
+        Err(e) if format!("{e:#}").contains("HTTP 4") => Ok(Some(one_line(&format!("{e:#}")))),
+        Err(e) => Err(e),
+    }
+}
+
 /// issue `n` の、`mark` の入った自分のコメントの URL
 pub fn comment_with(dir: &Path, at: &Slug, n: u64, mark: &str) -> Result<Option<String>> {
     let me = login(dir, at)?;

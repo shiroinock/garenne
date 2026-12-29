@@ -740,68 +740,6 @@ pub fn sync_origin(dir: &Path, merged: &[(u64, String)]) -> Synced {
     Synced { remotes, missing }
 }
 
-/// 既定ブランチを取り込んだ結果
-#[derive(Debug, PartialEq)]
-pub enum TookIn {
-    /// もう入っている
-    Already,
-    /// 取り込んで push した commit と、ブランチ
-    Done { commit: String, branch: String },
-    /// 何も変えずにやめたわけ
-    Left(String),
-}
-
-/// origin のブランチのうち先端が `head` のものに、既定ブランチを取り込んで push する(force はしない)。どの worktree の
-/// ファイルにも、手元のブランチにも触らない
-pub fn take_in(dir: &Path, head: &str) -> Result<TookIn> {
-    let tip = Repo::find(dir)?.default_tip(false)?;
-    let heads = git_within(dir, &["ls-remote", "--heads", "origin"], Some(NETWORK_TIMEOUT))?;
-    let at: Vec<&str> = heads
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .filter(|(c, _)| *c == head)
-        .filter_map(|(_, r)| r.strip_prefix("refs/heads/"))
-        .collect();
-    let [branch] = at[..] else {
-        return Ok(TookIn::Left(format!("origin に、先端が {head} のブランチが {} つある", at.len())));
-    };
-    if branch == tip.branch {
-        return Ok(TookIn::Left(format!("ブランチが既定ブランチ {branch}")));
-    }
-    if !has_commit(dir, head) {
-        let spec = format!("refs/heads/{branch}");
-        git_within(dir, &["fetch", "--quiet", "origin", "--", &spec], Some(NETWORK_TIMEOUT))?;
-    }
-    let within = |a: &str, b: &str| git(dir, &["merge-base", "--is-ancestor", a, b]).is_ok();
-    if within(&tip.commit, head) {
-        return Ok(TookIn::Already);
-    }
-    let local = format!("refs/heads/{branch}");
-    if has_commit(dir, &local) && !within(&local, head) {
-        return Ok(TookIn::Left(format!("手元のブランチ {branch} に、まだ push していない commit がある")));
-    }
-    let bin = std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into());
-    let merged = git_cmd(&bin, dir, &["merge-tree", "--write-tree", "--name-only", "--no-messages", head, &tip.commit])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .context("git merge-tree を動かせない")?;
-    let text = String::from_utf8_lossy(&merged.stdout).into_owned();
-    let mut lines = text.lines();
-    let tree = lines.next().unwrap_or_default().to_string();
-    match merged.status.code() {
-        Some(0) => {}
-        Some(1) => {
-            let files = lines.filter(|l| !l.is_empty()).take(10).collect::<Vec<_>>().join("・");
-            return Ok(TookIn::Left(format!("{} とぶつかる({files})", tip.branch)));
-        }
-        _ => bail!("git merge-tree が失敗した: {}", String::from_utf8_lossy(&merged.stderr).trim()),
-    }
-    let said = format!("{} を取り込む", tip.branch);
-    let commit = git(dir, &["commit-tree", &tree, "-p", head, "-p", &tip.commit, "-m", &said])?;
-    crate::github::push(dir, &commit, branch)?;
-    Ok(TookIn::Done { commit, branch: branch.into() })
-}
-
 fn has_commit(dir: &Path, r: &str) -> bool {
     git(dir, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_ok()
 }

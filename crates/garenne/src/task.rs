@@ -224,7 +224,7 @@ pub struct PlannedPr {
     /// 置き換えた元の PR の番号
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaces: Option<u32>,
-    /// 上に積んだ、同じタスクの下の PR の番号。下がマージされたら、本体が既定ブランチを取り込む
+    /// 上に積んだ、同じタスクの下の PR の番号。下がマージされたら、本体が取り込みを GitHub に頼む
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<u32>,
     /// どのチケットのものか(分からなければ無し)
@@ -615,10 +615,11 @@ impl Tasks {
         if t.done {
             bail!("タスク {id} は PR を出さずに完了と決めてある");
         }
+        let gone = |p: &PlannedPr| matches!(p.state, PrState::Superseded | PrState::Cancelled);
         if let Some(m) = on
-            && !t.prs.iter().any(|p| p.n == m)
+            && t.prs.iter().find(|p| p.n == m).is_none_or(gone)
         {
-            bail!("積む先の PR {m} が、このタスクの予定に無い");
+            bail!("積む先の PR {m} が、このタスクの予定に無いか、置き換えたか取りやめたもの");
         }
         let n = t.prs.iter().map(|p| p.n).max().unwrap_or(0) + 1;
         self.record(id, Event::PrPlanned { n, title: title.to_string(), replaces: None, on, ticket })

@@ -1072,6 +1072,7 @@ case "$1 $2" in
 'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
+'api repos/me/proj/pulls/7/update-branch') echo "$*" >> updates; [ -e clash ] && { echo 'gh: merge conflict between base and head (HTTP 422)' >&2; exit 1; }; echo '{}';;
 'api repos/me/proj/issues/2/comments'*) if [ "$5" = -X ]; then f=$(echo "$8" | sed 's/^body=@//'); cat "$f" >> comments; echo posted; elif [ -e comments ]; then echo '{"body":"'"$(head -1 comments)"'","html_url":"there","login":"me"}'; fi;;
 *) echo "知らない頼み: $*" >&2; exit 1;;
 esac
@@ -1731,68 +1732,59 @@ fn a_waiting_lead_takes_one_more_ticket() {
     ok(&run(&slot, &["ticket", "take", &second, "--why", "x"]));
 }
 
-/// 積んだ PR には、下の PR がマージされたら、本体が既定ブランチを取り込んで push する。手元には触らず、ぶつかれば何も変えない
+/// 積んだ PR には、下の PR が全部マージされたら、本体が取り込みを GitHub に1度だけ頼み、リードに知らせる
 #[test]
-fn a_stacked_pr_takes_in_the_default_branch_when_its_lower_is_merged() {
+fn a_stacked_pr_is_updated_when_everything_below_is_merged() {
     for clash in [false, true] {
-        let l = Launcher::with_env(&[("GARENNE_WAITS_POLL_MS", "100")]);
+        let mut l = Launcher::with_env(&[("GARENNE_WAITS_POLL_MS", "100")]);
         let (id, lead, slot) = task_in(&l, PR_STEPS, &[("GARENNE_FAKE_IDLE", "1")]);
         let dir = fake_github(&l, &slot);
-        let run = |args: &[&str]| ok(&l.cli_at(&slot, Some(&lead), args, &[]));
-        let branch = git_in(&slot, &["branch", "--show-current"]);
-        // 既定ブランチは、下の PR と、ほかの変更が入って進んでいる
-        commit(&slot, "low.txt");
-        git_in(&slot, &["checkout", "--quiet", "--detach"]);
-        commit(&slot, if clash { "up.txt" } else { "other.txt" });
-        git_in(&slot, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
-        let main = git_in(&slot, &["rev-parse", "HEAD"]);
-        git_in(&slot, &["checkout", "--quiet", &branch]);
-        std::fs::write(slot.join("up.txt"), "積んだ").unwrap();
-        git_in(&slot, &["add", "up.txt"]);
-        git_in(&slot, &["commit", "--quiet", "-m", "up"]);
+        commit(&slot, "a.txt");
         git_in(&slot, &["push", "--quiet", "origin", "HEAD"]);
         let head = git_in(&slot, &["rev-parse", "HEAD"]);
-
-        // 結び付けるあいだだけ、origin が GitHub に見えるようにする
-        let key = format!("url.{}", dir.join("origin.git").display());
-        git_in(&slot, &["config", "--remove-section", &key]);
-        run(&["task", "pr", "plan", "下"]);
-        std::fs::write(dir.join("no"), "6").unwrap();
-        std::fs::write(dir.join("state"), "MERGED").unwrap();
-        run(&["task", "pr", "link", "1", "6"]);
-        let bad = l.cli_at(&slot, Some(&lead), &["task", "pr", "plan", "上", "--on", "9"], &[]);
-        assert!(!bad.status.success(), "{bad:?}");
-        run(&["task", "pr", "plan", "上", "--on", "1"]);
+        git_in(&slot, &["config", "--remove-section", &format!("url.{}", dir.join("origin.git").display())]);
+        if clash {
+            std::fs::write(dir.join("clash"), "").unwrap();
+        }
+        let run = |args: &[&str]| l.cli_at(&slot, Some(&lead), args, &[]);
+        let link = |n: &str, pr: &str, state: &str| {
+            std::fs::write(dir.join("no"), pr).unwrap();
+            std::fs::write(dir.join("state"), state).unwrap();
+            ok(&run(&["task", "pr", "link", n, pr]));
+        };
+        ok(&run(&["task", "pr", "plan", "いちばん下"]));
+        ok(&run(&["task", "pr", "plan", "下", "--on", "1"]));
+        ok(&run(&["task", "pr", "plan", "上", "--on", "2"]));
+        assert!(!run(&["task", "pr", "plan", "迷子", "--on", "9"]).status.success());
+        link("2", "5", "MERGED");
+        link("3", "7", "OPEN");
+        let updates = || std::fs::read_to_string(dir.join("updates")).unwrap_or_default();
+        // すぐ下がマージされていても、その下が残っているうちは頼まない
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(updates(), "");
+        link("1", "6", "MERGED");
         std::fs::write(dir.join("no"), "7").unwrap();
         std::fs::write(dir.join("state"), "OPEN").unwrap();
-        run(&["task", "pr", "link", "2", "7"]);
-        git_in(&slot, &["config", &format!("{key}.insteadOf"), "https://github.com/me/proj"]);
 
-        let told = || {
+        let told = |l: &Launcher| {
             let got = ok(&l.cli(&["inbox", "--peek", "--json", "--session", &lead]));
             let got: serde_json::Value = serde_json::from_str(&got).unwrap();
             let all = got.as_array().unwrap().iter().map(|n| n["body"].as_str().unwrap().to_string());
-            all.filter(|b| b.contains("積んだ PR 2")).collect::<Vec<_>>()
+            all.filter(|b| b.contains("積んだ PR 3")).collect::<Vec<_>>()
         };
         let until = Instant::now() + Duration::from_secs(30);
-        while told().is_empty() {
-            assert!(Instant::now() < until, "知らせが来ない\n{}", l.log());
+        while told(&l).is_empty() {
+            assert!(Instant::now() < until, "{id}: 知らせが来ない\n{}", l.log());
             std::thread::sleep(Duration::from_millis(50));
         }
-        std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(told().len(), 1, "{id}: {:?}", told());
-        let tip = git_in(&dir.join("origin.git"), &["rev-parse", &format!("refs/heads/{branch}")]);
-        // 手元のブランチとファイルは、どちらでも動かない
-        assert_eq!(git_in(&slot, &["rev-parse", "HEAD"]), head);
-        assert_eq!(git_in(&slot, &["status", "--porcelain"]), "");
-        if clash {
-            assert!(told()[0].contains("ぶつかる(up.txt)"), "{:?}", told());
-            assert_eq!(tip, head);
-        } else {
-            assert!(told()[0].contains(&tip) && tip != head, "{:?}", told());
-            let parents = git_in(&dir.join("origin.git"), &["log", "-1", "--format=%P", &tip]);
-            assert_eq!(parents, format!("{head} {main}"));
-        }
+        let want = if clash { "merge conflict" } else { "GitHub に頼んだ" };
+        assert!(told(&l)[0].contains(want), "{:?}", told(&l));
+        // 立て直しても、頼み直さない
+        l.crash();
+        l.restart_with(&[("GARENNE_WAITS_POLL_MS", "100")]);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!((told(&l).len(), updates().lines().count()), (1, 1), "{}", updates());
+        assert!(updates().contains(&format!("expected_head_sha={head}")), "{}", updates());
     }
 }
 
