@@ -367,9 +367,16 @@ struct Prepared {
 pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
+    let (ids, lead) = (t.sessions.clone(), t.lead.clone());
+    let since = f.runs.first().map_or(0, |r| r.started_ms);
+    let made = with_sessions(s.core, move |all, _| {
+        let mine: Vec<_> = ids.iter().filter_map(|id| all.get(id)).collect();
+        Ok(crate::review::implementer(&mine, lead.as_deref(), since))
+    })
+    .await?;
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
-        let got = prepare_review(&data, &t, &f, step, &h, &at);
+        let got = prepare_review(&data, &t, &f, step, made, &h, &at);
         if got.is_err() {
             let _ = std::fs::remove_dir_all(&at);
         }
@@ -458,6 +465,7 @@ fn prepare_review(
     t: &TaskRec,
     f: &Flow,
     step: crate::flow::ReviewStep,
+    made: Option<crate::session::Agent>,
     head: &str,
     at: &Path,
 ) -> Result<Prepared> {
@@ -466,7 +474,11 @@ fn prepare_review(
     let profiles = crate::profile::load()?;
     let profile = profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p);
     let m = review::gather(&dir, head, &t.start, step.tier, crate::policy::user_file().as_deref())?;
-    let reviewer = review::reviewer(profile, m.tier, &m.allowed, step.other_than);
+    // 実装したセッションの記録が無ければ、プロファイルで実装の段に当たるもの(プロファイルも無ければ Claude)とみなす
+    let made = step.other_than.map(|(role, tier)| {
+        made.or(profile.map(|p| p.get(Some(role), tier).agent)).unwrap_or(crate::session::Agent::Claude)
+    });
+    let reviewer = review::reviewer(profile, m.tier, &m.allowed, made);
     let env = agent_env(reviewer.agent, &t.worktree)?;
     m.write(at)?;
     let verified = f.verified_at(head);

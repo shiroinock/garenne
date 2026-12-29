@@ -10,7 +10,7 @@ use crate::adapter::Adapter;
 use crate::flow::Judgement;
 use crate::policy::{Effect, Policy};
 use crate::profile::Profile;
-use crate::session::{Agent, CODEX_PROVIDER, Role};
+use crate::session::{Agent, CODEX_PROVIDER, Role, SessionRec};
 use crate::workflow::Tier;
 use crate::worktree::{AgentRules, Repo};
 use anyhow::{Context, Result, bail};
@@ -346,17 +346,15 @@ pub struct Reviewer {
     pub effort: Option<String>,
 }
 
-/// 重さ `tier` のレビューを誰に見せるか。`other_than` は、別のエージェントに見せる段での、実装の役と重さ。プロファイルに
+/// 重さ `tier` のレビューを誰に見せるか。`other_than` は、別のエージェントに見せる段での、実装した側([`implementer`])。プロファイルに
 /// 1つのエージェントしか無ければ、同じエージェントの別のセッションになる。別のエージェントを探すのは、`allowed` の重さの中
-pub fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], other_than: Option<(Role, Tier)>) -> Reviewer {
+pub fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], other_than: Option<Agent>) -> Reviewer {
     let Some(p) = profile else {
-        // プロファイルが無ければ、実装は Claude とみなす
-        let agent = if other_than.is_some() { Agent::Codex } else { Agent::Claude };
+        let agent = if other_than == Some(Agent::Claude) { Agent::Codex } else { Agent::Claude };
         return Reviewer { agent, model: None, effort: None };
     };
     let mut a = p.get(Some(Role::Review), tier);
-    if let Some((role, t)) = other_than {
-        let made = p.get(Some(role), t).agent;
+    if let Some(made) = other_than {
         // 近い重さから探す。同じ近さなら重い方
         let mut tiers = vec![Tier::Heavy, Tier::Standard, Tier::Light];
         tiers.retain(|t| *t == tier || allowed.contains(t));
@@ -367,6 +365,15 @@ pub fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], other_t
         a = all.find(|a| a.agent != made).unwrap_or(a);
     }
     Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone() }
+}
+
+/// 実際に実装した側:`since`(ワークフローを始めたとき)より後に立てたか、まだ止まっていない実装の役のうち、いちばん新しい
+/// もの。いなければ、自分で進めたリード。`all` は、タスクの中のセッション
+pub fn implementer(all: &[&SessionRec], lead: Option<&str>, since: u64) -> Option<Agent> {
+    let implements =
+        |s: &&&SessionRec| s.role.or(s.last_role) == Some(Role::Implement) && (s.started_ms >= since || !s.stopped);
+    let made = all.iter().filter(implements).max_by_key(|s| s.started_ms);
+    made.or_else(|| all.iter().find(|s| Some(s.id.as_str()) == lead)).map(|s| s.agent)
 }
 
 impl Reviewer {
@@ -531,9 +538,11 @@ mod tests {
     #[test]
     fn another_agent_is_found_when_there_is_one() {
         const ALL: [Tier; 3] = [Tier::Light, Tier::Standard, Tier::Heavy];
-        let get = |text: &str, tier, other| {
+        let get = |text: &str, tier, other: Option<(Role, Tier)>| {
             let p = crate::profile::parse(text).unwrap();
-            let r = reviewer(Some(p.pick(None).unwrap().1), tier, &ALL, other);
+            let p = p.pick(None).unwrap().1;
+            let other = other.map(|(r, t)| p.get(Some(r), t).agent);
+            let r = reviewer(Some(p), tier, &ALL, other);
             (r.agent, r.model.unwrap())
         };
         let both = "default = \"a\"\n[profile.a]\nlight = { agent = \"claude\", model = \"l\" }\n\
@@ -549,7 +558,7 @@ mod tests {
         assert_eq!(get(one, Tier::Heavy, made(Tier::Light)), (Agent::Claude, "h".into()));
         // 方針が許さない重さからは選ばない
         let p = crate::profile::parse(both).unwrap();
-        let only = reviewer(Some(p.pick(None).unwrap().1), Tier::Heavy, &[Tier::Heavy], made(Tier::Light));
+        let only = reviewer(Some(p.pick(None).unwrap().1), Tier::Heavy, &[Tier::Heavy], Some(Agent::Claude));
         assert_eq!(only.agent, Agent::Claude);
         // 遠い重さのレビューの役より、同じ重さの基本の割り当てを選ぶ
         let base = "default = \"a\"\n[profile.a]\nlight = { agent = \"codex\", model = \"l\" }\n\
@@ -565,7 +574,34 @@ mod tests {
             assert_eq!(get(pace, t, made(Tier::Standard)), (Agent::Codex, want));
         }
         let none = |other| reviewer(None, Tier::Heavy, &ALL, other).agent;
-        assert_eq!((none(None), none(made(Tier::Light))), (Agent::Claude, Agent::Codex));
+        assert_eq!((none(None), none(Some(Agent::Claude))), (Agent::Claude, Agent::Codex));
+        assert_eq!(none(Some(Agent::Codex)), Agent::Claude);
+        // 名指しで Codex に実装させたら、先頭が Claude の並びでも、Claude に見せる
+        let p = crate::profile::parse(pace).unwrap();
+        let got = reviewer(Some(p.pick(None).unwrap().1), Tier::Standard, &ALL, Some(Agent::Codex));
+        assert_eq!(got.agent, Agent::Claude);
+    }
+
+    #[test]
+    fn the_implementer_is_the_session_that_did_it() {
+        let rec = |id: &str, agent: &str, role: &str, started_ms: u64, stopped: bool| -> SessionRec {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "agent": agent, "role": role, "pty": "p", "pty_sock": "/s", "cwd": "/",
+                "started_ms": started_ms, "stopped": stopped,
+            }))
+            .unwrap()
+        };
+        let lead = rec("l", "claude", "lead", 1, false);
+        let old = rec("o", "codex", "implement", 2, true);
+        let new = rec("n", "codex", "implement", 20, true);
+        let newer = rec("m", "claude", "implement", 30, false);
+        let of = |all: &[&SessionRec]| implementer(all, Some("l"), 10);
+        // 実装の役がいなければ、リードが自分で進めた。前のワークフローで終わったものは数えない
+        assert_eq!(of(&[&lead]), Some(Agent::Claude));
+        assert_eq!(of(&[&lead, &old]), Some(Agent::Claude));
+        assert_eq!(of(&[&lead, &old, &new]), Some(Agent::Codex));
+        assert_eq!(of(&[&newer, &lead, &new]), Some(Agent::Claude));
+        assert_eq!(of(&[]), None);
     }
 
     #[test]
