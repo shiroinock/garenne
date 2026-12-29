@@ -2593,6 +2593,10 @@
         "id": {
           "type": "string"
         },
+        "merge_wait": {
+          "description": "あとはマージを待つだけ:このチケットの PR を最後まで出してあり、CI かマージを待っている(CI が落ちた・下書き・ぶつかっているものは除く。版 22 から)",
+          "type": "boolean"
+        },
         "moved_ms": {
           "description": "今の状態になった時刻",
           "format": "uint64",

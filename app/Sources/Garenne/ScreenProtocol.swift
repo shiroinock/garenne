@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 21
+let screenRevision: UInt32 = 22
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -1185,6 +1185,8 @@ struct TicketView: Codable, Equatable, Sendable {
     var by: String
     var createdMs: UInt64
     var id: String
+    /// あとはマージを待つだけ:このチケットの PR を最後まで出してあり、CI かマージを待っている(CI が落ちた・下書き・ぶつかっているものは除く。版 22 から)
+    var mergeWait: Bool?
     /// 今の状態になった時刻
     var movedMs: UInt64
     /// 状態を変えた記録(古いものから。版 17 から)
@@ -1212,6 +1214,7 @@ struct TicketView: Codable, Equatable, Sendable {
         case by
         case createdMs = "created_ms"
         case id
+        case mergeWait = "merge_wait"
         case movedMs = "moved_ms"
         case moves
         case priority
