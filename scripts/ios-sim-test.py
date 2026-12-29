@@ -42,9 +42,13 @@ elif a[0] == "create":
 elif a[0] == "bootstatus":
     if os.path.exists(d + "/slow"):
         import time
-        time.sleep(60)
+        with open(d + "/slow") as f:
+            time.sleep(float(f.read() or 60))
     turn(a[1], "Booted")
+    open(d + "/booted", "a").write("x")
 elif a[0] == "shutdown":
+    if os.path.exists(d + "/nostop"):
+        sys.exit(1)
     turn(a[1], "Shutdown")
 elif a[0] == "get_app_container":
     sys.exit(0 if os.path.exists(d + "/stuck") else 1)
@@ -177,11 +181,37 @@ class SimTest(unittest.TestCase):
         self.assertEqual([x.split()[0] for x in out.splitlines()], ["1"])
 
     def test_needs_the_words_of_a_person(self):
-        for said in ("", "1", " "):
+        for said in ("", "1", " ", "true"):
             code, _, err = self.go("with", "true", GARENNE_IOS_SIM_SAID=said)
             self.assertNotEqual(code, 0)
             self.assertIn("人の iPhone で確かめる", err)
         self.assertEqual(self.text("queue") + self.text("calls"), "")
+        self.assertEqual(self.go("with", "true", GARENNE_IOS_SIM_SAID="OK")[0], 0)
+
+    def test_a_crash_at_the_very_end_counts(self):
+        (self.dir / "reports").mkdir()
+        code, _, err = self.go("with", "sh", "-c", f"echo OURS-1 > {self.dir}/reports/Late-2026-01-02-000000.ips")
+        self.assertNotEqual(code, 0)
+        self.assertIn("Late", err)
+
+    def test_a_boot_asked_before_the_kill_is_undone(self):
+        (self.dir / "slow").write_text("3")
+        p = self.start("with", "true")
+        self.until("立ち上げを頼まない", lambda: "bootstatus" in self.text("calls"))
+        os.kill(int(self.text("state/busy")), signal.SIGKILL)
+        p.wait(30)
+        p.communicate()
+        # 残った立ち上げが、あとから効く
+        self.until("立ち上がらない", lambda: self.text("booted"))
+        self.until("止まらない", lambda: self.ours()[0]["state"] == "Shutdown")
+
+    def test_a_simulator_that_does_not_stop_is_told(self):
+        (self.dir / "nostop").touch()
+        code, _, err = self.go("with", "true")
+        self.assertNotEqual(code, 0)
+        self.assertIn("止められない", err)
+        (self.dir / "nostop").rename(self.dir / "stopnow")
+        self.until("番が止めない", lambda: self.ours()[0]["state"] == "Shutdown")
 
     def test_a_crash_inside_ends_the_trial(self):
         reports = self.dir / "reports"

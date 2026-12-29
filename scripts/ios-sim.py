@@ -47,7 +47,7 @@ def marked():
 
 
 def ctl(*args, check=True):
-    r = subprocess.run([xcrun(), "simctl", *args], capture_output=True, text=True, env=marked())
+    r = subprocess.run([xcrun(), "simctl", *args], capture_output=True, text=True, env=marked(), timeout=60)
     if check and r.returncode != 0:
         die(f"simctl {args[0]} が失敗した: {(r.stderr or r.stdout).strip()[:300]}")
     return r
@@ -117,6 +117,9 @@ def load():
     return round(os.getloadavg()[0], 1)
 
 
+# 立ち上げを待つ長さ(秒)
+BOOT_LIMIT = float(os.environ.get("GARENNE_FAKE_BOOT_LIMIT") or 180)
+
 # 中の、試しに要らないもの。立ち上げのときに一度に動いて重く、落ちると人の画面に知らせの窓が出る。切ったことは、端末に残る
 NEEDLESS = """
 com.apple.intelligencetasksd com.apple.generativeexperiencesd com.apple.intelligenceplatformd
@@ -151,9 +154,10 @@ def crashed(udid, since):
     return names
 
 
-def quiet(udid):
+def quiet(udid, since):
     """要らないものを切る"""
     for name in NEEDLESS:
+        check_crash(udid, since)
         ctl("spawn", udid, "launchctl", "disable", f"system/{name}", check=False)
         ctl("spawn", udid, "launchctl", "bootout", f"system/{name}", check=False)
 
@@ -169,40 +173,58 @@ def guarded(udid, since, run):
         raise
 
 
+def check_crash(udid, since, run=None):
+    """中で落ちたものがあれば、端末を止めて試しを落とす"""
+    names = crashed(udid, since)
+    if not names:
+        return
+    ctl("shutdown", udid, check=False)
+    # 試しが立てた子も、まとめて止める
+    for sig in (signal.SIGTERM, signal.SIGKILL) if run else ():
+        try:
+            os.killpg(run.pid, sig)
+            run.wait(5)
+        except ProcessLookupError:
+            break
+        except subprocess.TimeoutExpired:
+            pass
+    why = "・".join(names)
+    die(f"端末の中で落ちたものがあり、人の画面に知らせが出たかもしれないので、端末を止めた({why})。流し直さず、窓口に上げる")
+
+
 def watched(udid, since, run):
     while run.poll() is None:
-        names = crashed(udid, since)
-        if names:
-            ctl("shutdown", udid, check=False)
-            # 試しが立てた子も、まとめて止める
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(run.pid, sig)
-                    run.wait(5)
-                except ProcessLookupError:
-                    break
-                except subprocess.TimeoutExpired:
-                    pass
-            die(f"端末の中で落ちたものがあり、人の画面に知らせが出たかもしれないので、端末を止めた({'・'.join(names)})。流し直さず、窓口に上げる")
+        check_crash(udid, since, run)
         time.sleep(0.5)
+    # 終わりぎわに落ちたものの記録は、少し遅れて出る
+    time.sleep(1)
+    check_crash(udid, since)
     return run.returncode
 
 
 def watch():
-    """使っているものがいなくなったら、端末を止める(ふつうは使い終わったものが止めているので、強制終了したときのため)"""
+    """使っているものがいなくなったら、端末を止める。使い終わったものが自分で止めていれば(busy が空なら)、すぐにやめる。強制終了
+    したときは、頼みかけの立ち上げがあとから効くことがあるので、しばらく見続ける"""
+    until = None
     while True:
         time.sleep(1)
         using = lock("lock", wait=False)
         if using is None:
             continue
         with using:
-            udid, state = ours()
-            if state not in ("", "Shutdown"):
-                ctl("shutdown", udid, check=False)
-                # 止まらなければ、また見に来る
-                if ours()[1] not in ("", "Shutdown"):
-                    continue
-            return
+            if not read("busy"):
+                return
+            until = until or time.time() + BOOT_LIMIT + 60
+            try:
+                udid, state = ours()
+                if state not in ("", "Shutdown"):
+                    ctl("shutdown", udid, check=False)
+                elif time.time() > until:
+                    write("busy", "")
+                    return
+            except (SystemExit, OSError, ValueError, subprocess.SubprocessError):
+                # 一覧を読めなければ、また見に来る
+                continue
 
 
 def spawn_watch():
@@ -233,7 +255,9 @@ def queued(what, argv):
     # 置き場の本体の列に並んでも、この Mac のほかの重いものを待たない。元の本体の場所は、ここからは分からない
     if "/gv." in os.environ.get("GARENNE_CORE_SOCK", ""):
         die("置き場の env.sh を読む前のシェルから流す(env.sh は、流す台本の中で読む)")
-    if what == "with" and len((os.environ.get("GARENNE_IOS_SIM_SAID") or "").strip()) < 4:
+    said = (os.environ.get("GARENNE_IOS_SIM_SAID") or "").strip()
+    # 印としての値(1 や true)でなく、人の言葉を入れてもらう。「いいよ」「OK」のように短くてよい
+    if what == "with" and (not said or said.isdigit() or said.lower() in ("true", "yes", "y", "on")):
         die(
             "シミュレーターは、ふだんの確かめに使わない(人の Mac が重くなり、中のものが落ちると窓が出る)。流れは scripts/ios.sh check の試験で、"
             "見た目と動きは人の iPhone で確かめる。どうしても要るなら、窓口から人に聞き、よいと言われた言葉をそのまま GARENNE_IOS_SIM_SAID に入れる"
@@ -266,12 +290,13 @@ def session(argv):
         udid = ctl("create", "garenne-verify", "iPhone 18 Pro").stdout.strip()
         write("udid", udid)
     # 立ち上げる前に番を立てる(立ち上げている途中で強制終了されても、止まるように)
+    write("busy", str(os.getpid()))
     spawn_watch()
     if state != "Booted":
         # 立ち上げが長引くだけでも、人の Mac が重い
         cmd, null = [xcrun(), "simctl", "bootstatus", udid, "-b"], subprocess.DEVNULL
         boot = subprocess.Popen(cmd, env=marked(), stdout=null, stderr=null, start_new_session=True)
-        late = threading.Timer(float(os.environ.get("GARENNE_FAKE_BOOT_LIMIT") or 180), boot.kill)
+        late = threading.Timer(BOOT_LIMIT, boot.kill)
         late.start()
         try:
             code = guarded(udid, began, boot)
@@ -281,9 +306,10 @@ def session(argv):
             ctl("shutdown", udid, check=False)
             die("シミュレーターが立ち上がらないので、止めた")
     if read("quiet") != udid:
-        quiet(udid)
+        quiet(udid, began)
         write("quiet", udid)
     wipe(udid)
+    check_crash(udid, began)
     turn = f"{udid} {os.getpid()}-{int(began)}"
     write("turn", turn)
     ready = time.time()
@@ -298,6 +324,10 @@ def session(argv):
         with open(path("uses.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(line, ensure_ascii=False) + "\n")
         ctl("shutdown", udid, check=False)
+        if settled()[1] == "Booted":
+            # busy を残すので、番が止め続ける
+            die("シミュレーターを止められない。番が止め続けるが、残っていれば scripts/ios.sh sim off で止める")
+        write("busy", "")
 
 
 def alive(pid):

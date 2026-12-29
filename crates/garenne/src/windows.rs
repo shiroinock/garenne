@@ -455,17 +455,24 @@ fn boots(args: &[String]) -> bool {
 
 /// `xcrun`・`xcodebuild` の頼みが、列の外でシミュレーターを立てるか。`heavy` は、「重い」の列の中か
 pub(crate) fn boots_outside(tool: &str, args: &[String], heavy: bool) -> bool {
-    let at = |name: &str| args.iter().position(|a| a.rsplit('/').next() == Some(name));
-    if tool == "xcrun"
-        && let Some(i) = at("simctl")
-    {
-        return boots(&args[i + 1..]);
+    // xcrun の流す道具は、xcrun への指定を飛ばした、最初の語(道具への引数に同じ字があっても、取り違えない)
+    let mut rest = args;
+    let mut tool = tool;
+    if tool == "xcrun" {
+        let mut at = 0;
+        while args.get(at).is_some_and(|a| a.starts_with('-')) {
+            let value = matches!(args[at].trim_start_matches('-'), "sdk" | "toolchain");
+            at += if value { 2 } else { 1 };
+        }
+        let Some(name) = args.get(at) else { return false };
+        tool = name.rsplit('/').next().unwrap_or(name);
+        rest = &args[at + 1..];
     }
-    let rest = match (tool, at("xcodebuild")) {
-        ("xcodebuild", _) => args,
-        (_, Some(i)) => &args[i + 1..],
+    match tool {
+        "simctl" => return boots(rest),
+        "xcodebuild" => {}
         _ => return false,
-    };
+    }
     // 組み立てるだけなら立たない。試験は、列の中なら1つずつになる。`-scheme test` のような値は、試験の頼みではない
     let tests = rest.iter().enumerate().any(|(i, a)| {
         let value = i > 0 && TAKES_VALUE.contains(&rest[i - 1].as_str());
@@ -762,6 +769,7 @@ mod tests {
             ("xcodebuild", "test -scheme A -destination platform=iOS~Simulator,name=x"),
             ("xcrun", "xcodebuild test -destination platform=iOS-Simulator"),
             ("xcodebuild", "build test -destination id=ABCD"),
+            ("xcrun", "xcodebuild -scheme simctl test -destination platform=iOS~Simulator"),
         ] {
             assert!(said(tool, line, false), "{line}");
         }
