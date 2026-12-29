@@ -32,6 +32,7 @@ pub mod screen;
 pub mod server;
 pub mod session;
 pub mod spare;
+pub mod spent;
 pub mod stats;
 pub mod status;
 pub mod store;

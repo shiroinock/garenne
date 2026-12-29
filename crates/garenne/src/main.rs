@@ -314,6 +314,9 @@ enum Cmd {
         /// 標準出力だけを分けて書くファイル(無ければ、標準エラーと一緒に output に書く)
         #[arg(long)]
         answer: Option<std::path::PathBuf>,
+        /// answer を、1行ごとの JSON として縮めて書く
+        #[arg(long)]
+        shrink: bool,
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
@@ -1042,8 +1045,9 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         Cmd::PtyServe => return garenne_pty::server::serve(&garenne_pty::socket_path()).await,
-        Cmd::StepRun { output, input, answer, argv } => {
-            let files = garenne::runner::Files { output, input: input.as_deref(), answer: answer.as_deref() };
+        Cmd::StepRun { output, input, answer, shrink, argv } => {
+            let files =
+                garenne::runner::Files { output, input: input.as_deref(), answer: answer.as_deref(), shrink: *shrink };
             return garenne::runner::supervisor_main(files, argv);
         }
         // 記録を読むだけなので、本体は要らない

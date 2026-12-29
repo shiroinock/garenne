@@ -194,6 +194,9 @@ pub struct Verified {
     pub moved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// 何に時間を使ったか(分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent: Option<crate::spent::Spent>,
 }
 
 impl Verified {
@@ -1377,6 +1380,7 @@ mod tests {
             uncovered: Vec::new(),
             moved,
             usage: None,
+            spent: None,
         };
         let mut f = s.f().clone();
         let last = f.runs.len() - 1;

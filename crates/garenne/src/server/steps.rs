@@ -78,6 +78,8 @@ struct Run {
     env: Option<std::collections::BTreeMap<String, String>>,
     /// 標準入力に渡すファイルと、標準出力だけを書くファイル
     files: Option<(PathBuf, PathBuf)>,
+    /// 標準出力が1行ごとの JSON なので、縮めて書く
+    shrink: bool,
     /// 重い処理の列に入れるなら、そこで見せる名前
     queue: Option<String>,
 }
@@ -157,6 +159,7 @@ impl<'a> StepCtx<'a> {
             cmd.arg("step-run").arg("--output").arg(&file);
             if let Some((input, answer)) = &run.files {
                 cmd.arg("--input").arg(input).arg("--answer").arg(answer);
+                cmd.args(run.shrink.then_some("--shrink"));
             }
             cmd.arg("--").args(&run.argv).current_dir(&dir).env("PWD", &dir).env(crate::task::TASK_ENV, &id);
             // 段の中から、この本体と持ち手を立て直させない(段の終わりに、一緒に止めてしまうので)
@@ -262,7 +265,7 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
             }
         }
     };
-    let run = Run { queue: Some(name), argv, env: None, files: None };
+    let run = Run { queue: Some(name), argv, env: None, files: None, shrink: false };
     let (ended, output) = s.command(n, &head, run, crate::blob::put_output).await?;
     let mut unstarted = false;
     let mut changed = None;
@@ -487,7 +490,7 @@ fn prepare_review(
     std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
     std::fs::write(at.join(PROMPT), m.prompt(at, &task, &f.judged(), !text.is_empty(), &waived))?;
     let argv = reviewer.argv(at, &at.join(SCHEMA))?;
-    let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))), queue: None };
+    let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))), queue: None, shrink: false };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
     Ok(Prepared { at: at.into(), run, reviewer, tier: m.tier, aspects })
 }
@@ -549,7 +552,8 @@ fn prepare_verify(t: &TaskRec, tier: crate::workflow::Tier, head: &str, at: &Pat
     std::fs::write(at.join(PROMPT), m.prompt(&evidence, &task_text(t)))?;
     let argv = verify::argv(&who, &evidence, &at.join(SCHEMA))?;
     let files = Some((at.join(PROMPT), at.join(ANSWER)));
-    Ok(Ok((Run { argv, env: Some(env), files, queue: Some("(実機チェック)".into()) }, who, m)))
+    let shrink = who.agent == crate::session::Agent::Claude;
+    Ok(Ok((Run { argv, env: Some(env), files, queue: Some("(実機チェック)".into()), shrink }, who, m)))
 }
 
 /// 動かして確かめる段:手順のとおりに動かさせ、結果と証拠を受け取る。落ちたら直しに戻る。
@@ -604,9 +608,9 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
             crate::blob::put_output(data, log).ok()
         });
         let _ = std::fs::remove_dir_all(&tmp);
-        (answer, kept.flatten(), used)
+        (answer, kept.flatten(), used, crate::spent::read(&out))
     };
-    let (ended, (answer, kept, usage)) = s.command(n, &head, run, read).await?;
+    let (ended, (answer, kept, usage, spent)) = s.command(n, &head, run, read).await?;
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
         e => bad_end(agent.name(), e),
@@ -626,6 +630,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         uncovered: m.uncovered,
         moved: false,
         usage,
+        spent,
     };
     let text = verified_text(&verified, &answer.problems);
     let data = s.core.data_dir.clone();

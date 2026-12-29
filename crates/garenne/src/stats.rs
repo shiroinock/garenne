@@ -67,6 +67,19 @@ pub struct Command {
     pub aside_long: usize,
 }
 
+/// 動かして確かめる段の内訳
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Verify {
+    /// 終わり方ごとの段の長さ(列で待った長さも入る)
+    pub passed: Span,
+    pub failed: Span,
+    /// 通ったとも落ちたとも言えずに終わったもの
+    pub void: Span,
+    /// 内訳の分かった回数と、その合計
+    pub runs: usize,
+    pub spent: crate::spent::Spent,
+}
+
 /// ワークフローの段ごとの数字
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Step {
@@ -97,6 +110,8 @@ pub struct Numbers {
     #[serde(default)]
     pub guess_missed: usize,
     pub steps: Vec<Step>,
+    #[serde(default)]
+    pub verify: Verify,
     /// チケットを書いてから、はじめて渡すまで
     pub ticket_given: Span,
     /// 渡してから済むまで
@@ -266,6 +281,7 @@ impl Records {
         let mut n = Numbers { commands: self.commands(&within), steps: self.steps(&within), ..Default::default() };
         (n.short_waited, n.long_waited) = self.heavy_waits(&within);
         self.guesses(&within, &mut n);
+        n.verify = self.verify(&within);
         self.tickets(&within, &mut n);
         self.questions(&within, &mut n);
         n.pr_merged = self.prs(&within);
@@ -378,6 +394,41 @@ impl Records {
             all.into_iter().map(|(name, (ran, s))| Step { name, ran: Span::of(ran), ..s }).collect();
         out.sort_by_key(|s| std::cmp::Reverse(s.ran.total_ms));
         out
+    }
+
+    fn verify(&self, within: &impl Fn(u64) -> bool) -> Verify {
+        let mut n = Verify::default();
+        let (mut passed, mut failed, mut void) = (Vec::new(), Vec::new(), Vec::new());
+        for (_, task) in &self.tasks {
+            let mut started: BTreeMap<u32, u64> = BTreeMap::new();
+            for (at_ms, ev) in flow_events(task) {
+                let (n_run, result, v) = match ev {
+                    FlowEvent::Run { n, .. } => {
+                        started.insert(n, at_ms);
+                        continue;
+                    }
+                    FlowEvent::Ended { n, result, verify: Some(v), .. } => (n, result, v),
+                    _ => continue,
+                };
+                let Some(from) = started.remove(&n_run).filter(|_| within(at_ms)) else { continue };
+                match result {
+                    RunResult::Passed => &mut passed,
+                    RunResult::Failed => &mut failed,
+                    _ => &mut void,
+                }
+                .push(at_ms.saturating_sub(from));
+                let Some(s) = v.spent else { continue };
+                n.runs += 1;
+                n.spent.total_ms += s.total_ms;
+                n.spent.thinking_ms += s.thinking_ms;
+                n.spent.repeated_ms += s.repeated_ms;
+                for (k, ms) in s.tools {
+                    *n.spent.tools.entry(k).or_default() += ms;
+                }
+            }
+        }
+        (n.passed, n.failed, n.void) = (Span::of(passed), Span::of(failed), Span::of(void));
+        n
     }
 
     fn tickets(&self, within: &impl Fn(u64) -> bool, n: &mut Numbers) {
@@ -630,12 +681,13 @@ pub struct Report {
 }
 
 /// 数字に入っていないもの
-const NOTES: [&str; 6] = [
+const NOTES: [&str; 7] = [
     "列を使えずに並ばずに流したものは、記録が無いので入っていない",
     "本体がいないあいだに終わったものは、待った長さだけ入り、流した長さと終わり方は入っていない",
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
+    "動かして確かめる段の内訳は、Claude が動かして、答えを返したものだけ。コマンドは、用意(cd など)でないはじめの1つの種類に入れる",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
 
@@ -725,6 +777,34 @@ pub fn print(r: &Report) {
             old.tokens
         );
     }
+    let (v, old) = (&n.verify, &b.verify);
+    println!("\n動かして確かめる段の内訳(回数\t合計)");
+    for (what, s, was) in [
+        ("通った", &v.passed, &old.passed),
+        ("落ちた", &v.failed, &old.failed),
+        ("通ったとも落ちたとも言えない", &v.void, &old.void),
+    ] {
+        println!("  {what}\t{}({})\t{}({})", s.count, was.count, sum(s), sum(was));
+    }
+    println!(
+        "  何に使ったかが分かるもの\t{}({})\t{}({})",
+        v.runs,
+        old.runs,
+        length(v.spent.total_ms),
+        length(old.spent.total_ms)
+    );
+    println!("    モデルが考える・書く\t{}({})", length(v.spent.thinking_ms), length(old.spent.thinking_ms));
+    let mut tools: Vec<_> = v.spent.tools.iter().collect();
+    tools.sort_by_key(|(_, ms)| std::cmp::Reverse(**ms));
+    for (k, ms) in tools.into_iter().take(8) {
+        println!(
+            "    {}\t{}({})",
+            crate::visible_line(k),
+            length(*ms),
+            length(old.spent.tools.get(k).copied().unwrap_or(0))
+        );
+    }
+    println!("    うち、同じコマンドの流し直し\t{}({})", length(v.spent.repeated_ms), length(old.spent.repeated_ms));
     println!("\n流れ(回数\t真ん中)");
     for (what, s, old) in [
         ("チケットを書いてから渡すまで", &n.ticket_given, &b.ticket_given),
