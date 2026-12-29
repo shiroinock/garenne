@@ -119,6 +119,12 @@ enum MonitorText {
 
     static func pressure(_ v: UInt32) -> String { v >= 4 ? "危ない" : v >= 2 ? "注意" : "ふつう" }
 
+    /// 点の間がこれより空いていれば、記録が無かったとみなす(ふつうの間の5倍。短くても 90 秒)
+    static func gap(_ points: [LoadPoint]) -> UInt64 {
+        let spans = zip(points.dropFirst(), points).map { $0.atMs - min($0.atMs, $1.atMs) }.sorted()
+        return max(90_000, 5 * (spans.isEmpty ? 0 : spans[spans.count / 2]))
+    }
+
     /// グラフの上の端。きりのよい数にする
     static func top(_ v: Double) -> Double {
         let steps: [Double] = [4, 8, 16, 24, 40, 60, 100, 200, 300, 400, 600, 1000]
@@ -188,9 +194,15 @@ private struct MonitorGraphs: View {
     }
 
     private func line(_ color: Color, _ value: @escaping (LoadPoint) -> Double?) -> some ChartContent {
-        let dots = m.points.compactMap { p in value(p).map { (at: MonitorText.date(p.atMs), v: $0) } }
+        // 記録の空いたところ(Mac が寝ていた・本体が止まっていた)で、線を切る
+        var part = 0, before: UInt64?
+        let dots = m.points.compactMap { p -> (at: Date, v: Double, part: Int)? in
+            if let b = before, p.atMs > b + MonitorText.gap(m.points) { part += 1 }
+            before = p.atMs
+            return value(p).map { (MonitorText.date(p.atMs), $0, part) }
+        }
         return ForEach(dots.indices, id: \.self) { (i: Int) in
-            LineMark(x: .value("時刻", dots[i].at), y: .value("値", dots[i].v)).foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 2))
+            LineMark(x: .value("時刻", dots[i].at), y: .value("値", dots[i].v), series: .value("続き", dots[i].part)).foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 2))
         }
     }
 
@@ -396,12 +408,13 @@ extension SelfTest {
         st.monitor = Monitor(bands: [], cores: 8, nowMs: now, points: points.map { LoadPoint(atMs: $0.atMs, cpu: 9, load: 3, memory: 52, swapMb: 0) }, pressure: 1, running: [], spikes: [], tops: [tops[3]], topsMs: now, waiting: [])
         await rest(1)
         shot("3-idle")
-        st.monitor = Monitor(bands: [], cores: 8, nowMs: now, points: points.filter { $0.atMs < ago(20) }, pressure: 1, running: running, spikes: [], tops: tops, topsMs: ago(20), waiting: [])
+        st.monitor = Monitor(bands: [], cores: 8, nowMs: now, points: points.filter { $0.atMs < ago(20) && !(ago(50)...ago(38)).contains($0.atMs) }, pressure: 1, running: running, spikes: [], tops: tops, topsMs: ago(20), waiting: [])
         await rest(1)
         shot("3b-stopped")
         st.monitor = Monitor(bands: [], cores: 0, nowMs: now, points: [], pressure: 0, running: [], spikes: [], tops: [], waiting: [])
         await rest(1)
         shot("4-empty")
+        check("gap", MonitorText.gap(points) == 90_000)
         check("times", MonitorText.times(running[0], now) == "9分 · あと3分くらい" && MonitorText.times(waiting[0], now) == "32分待ち · 4分後くらい"
             && MonitorText.times(waiting[1], now) == "24分待ち · 始まりは分からない")
         st.isOpen = false
