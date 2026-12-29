@@ -333,6 +333,19 @@ extension MacTests {
         r.postpone()
         #expect(r.current == nil && r.todo.isEmpty)
 
+        // あとに回したばかりのものは、戻せる。動きの向きが分かるように、替わったわけも持つ
+        let (_, t) = await round(hold: .seconds(60))
+        t.start()
+        t.postpone()
+        #expect(t.move == .postponed && t.justPostponed?.id == "a" && t.current?.id == "b")
+        t.unpostpone()
+        #expect(t.move == .unpostponed && t.current?.id == "a" && t.postponed.isEmpty && t.justPostponed == nil)
+        #expect(t.answer(t.current!.choices[0], to: t.current!) && t.move == .answered)
+        t.postpone()
+        #expect(t.pending?.ask.id == "a" && t.justPostponed?.id == "b")
+        t.undo()
+        #expect(t.move == .undone && t.current?.id == "a" && t.justPostponed == nil && t.postponed.map(\.id) == ["b"])
+
         // 払った指が選択肢の上で離れても、答えにならない
         let (_, s) = await round(hold: .seconds(60), gap: .milliseconds(50))
         s.start()
