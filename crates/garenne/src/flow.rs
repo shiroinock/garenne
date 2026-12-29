@@ -128,6 +128,8 @@ pub enum Consent {
     Policy,
     /// マージする
     Merge,
+    /// マージする(任せる範囲の表で、窓口に任せてあるので、窓口が決める)
+    DeskMerge,
     /// 返事を確かめられなかったマージを、頼み直す(その番号の頼みだけに効く)
     Resend,
 }
@@ -835,12 +837,27 @@ impl Flow {
         matches!(self.status, FlowStatus::Asking { limit: false, consent: None, .. })
     }
 
+    /// マージしてよいかを、窓口に聞いているか
+    pub fn desk_decides(&self) -> bool {
+        matches!(self.status, FlowStatus::Asking { consent: Some(Consent::DeskMerge), .. })
+    }
+
+    /// 上限まで落ちて聞いているなら、聞いた commit
+    pub fn failed_commit(&self) -> Option<&str> {
+        match &self.status {
+            FlowStatus::Asking { limit: true, consent: None, head, .. } => head.as_deref(),
+            _ => None,
+        }
+    }
+
     /// 今の commit についてだけ聞いているなら、その commit
     pub fn asked_commit(&self) -> Option<&str> {
         match &self.status {
-            FlowStatus::Asking { consent: Some(Consent::Merge | Consent::Policy | Consent::NoCi), on, .. } => {
-                on.as_deref()
-            }
+            FlowStatus::Asking {
+                consent: Some(Consent::Merge | Consent::DeskMerge | Consent::Policy | Consent::NoCi),
+                on,
+                ..
+            } => on.as_deref(),
             _ => None,
         }
     }

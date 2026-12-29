@@ -9,12 +9,11 @@ use crate::review::Severity;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-/// マージの前に聞くか
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// マージの前に聞くか(前の版からの設定。任せる範囲の表と違えば、慎重なほうにする)
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum When {
     /// 人に聞いてから
-    #[default]
     Ask,
     /// 関門を通ったら、聞かずに
     Auto,
@@ -23,8 +22,8 @@ pub enum When {
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
-    #[serde(default)]
-    pub merge: When,
+    /// 書いていなければ、任せる範囲の表のとおり
+    pub merge: Option<When>,
     /// 小さい指摘を書く issue の番号(同じリポジトリのもの)
     pub nits: Option<u64>,
 }
@@ -161,11 +160,11 @@ mod tests {
     fn merging_without_asking_is_only_for_named_repositories() {
         let at = crate::github::slug("https://github.com/me/proj").unwrap();
         let of = |t: &str| parse(t, &at);
-        assert_eq!(of("").unwrap(), Setting { merge: When::Ask, nits: None });
-        let auto = Setting { merge: When::Auto, nits: Some(2) };
+        assert_eq!(of("").unwrap(), Setting::default());
+        let auto = Setting { merge: Some(When::Auto), nits: Some(2) };
         assert_eq!(of("[repo.\"Me/proj\"]\nmerge = \"auto\"\nnits = 2\n").unwrap(), auto);
-        assert_eq!(of("[repo.\"me/other\"]\nmerge = \"auto\"\n").unwrap().merge, When::Ask);
-        assert_eq!(of("[repo.\"ghe.example.com/me/proj\"]\nmerge = \"auto\"\n").unwrap().merge, When::Ask);
+        assert_eq!(of("[repo.\"me/other\"]\nmerge = \"auto\"\n").unwrap().merge, None);
+        assert_eq!(of("[repo.\"ghe.example.com/me/proj\"]\nmerge = \"auto\"\n").unwrap().merge, None);
         for bad in [
             "[repo.proj]\n",
             "[repo.\"me/proj\"]\nmerg = \"auto\"\n",

@@ -5,6 +5,7 @@ use crate::flow::{Consent, FlowEvent, RunResult};
 use crate::gate::{Verdict, Waited};
 use crate::github;
 use crate::merge::{self, When};
+use crate::scope::{Kind, Level};
 use crate::task::{PrState, TaskRec};
 use crate::workflow::StepKind;
 
@@ -31,7 +32,8 @@ enum Ready {
     Ask(Consent, String, String),
 }
 
-fn ready(t: &TaskRec, head: &str, waited: Waited) -> Result<Ready> {
+/// `level` は、任せる範囲の表で、マージをどこまで任せてあるか
+fn ready(t: &TaskRec, head: &str, level: Level, waited: Waited) -> Result<Ready> {
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let wf = crate::workflow::parse(&f.def)?;
     let i = wf.steps.iter().position(|s| s.id == f.at).context("定義に今の段が無い")?;
@@ -71,12 +73,44 @@ fn ready(t: &TaskRec, head: &str, waited: Waited) -> Result<Ready> {
         return Ok(Ready::Ask(Consent::Resend, sent.to_string(), why));
     }
     let at = github::origin(Path::new(&t.worktree))?;
-    // 聞かずにマージする設定でも、待つことが残っているあいだは進めない
-    let ask = merge::setting(&at)?.merge == When::Ask || t.open_holds().next().is_some();
-    if ask && !f.consented(Consent::Merge, head) {
-        return Ok(Ready::Ask(Consent::Merge, head.to_string(), format!("関門を通った: {url}")));
+    let set = merge::setting(&at)?.merge;
+    let level = if set == Some(When::Ask) { Level::Ask } else { level };
+    let held = t.open_holds().next().is_some();
+    if f.consented(Consent::Merge, head) {
+        return Ok(Ready::Go { at, url, base });
     }
-    Ok(Ready::Go { at, url, base })
+    let passed = format!("関門を通った: {url}");
+    // 任せてあるのは、ユーザーのリポジトリと、設定で名指ししたものだけ
+    let left = level != Level::Ask
+        && (set == Some(When::Auto) || github::login(Path::new(&t.worktree), &at)?.eq_ignore_ascii_case(&at.owner));
+    match level {
+        // 待つことが残っているあいだは、任せてあっても、窓口が決めていても、進めない
+        Level::Go if left && !held => Ok(Ready::Go { at, url, base }),
+        Level::Tell if left && !held && f.consented(Consent::DeskMerge, head) => Ok(Ready::Go { at, url, base }),
+        Level::Tell if left => {
+            Ok(Ready::Ask(Consent::DeskMerge, head.to_string(), format!("{passed}\n{}", findings(f))))
+        }
+        _ => Ok(Ready::Ask(Consent::Merge, head.to_string(), passed)),
+    }
+}
+
+/// 窓口が決める前に見る、レビューの指摘の片付き方
+fn findings(f: &crate::flow::Flow) -> String {
+    let nits = merge::nits(f).len();
+    let rejected: Vec<String> = f
+        .runs
+        .iter()
+        .filter_map(|r| r.review.as_ref())
+        .flat_map(|r| {
+            r.numbered().filter_map(|(n, i)| {
+                let j = r.judgements.iter().find(|j| j.finding == n && !j.accept)?;
+                let heavy = i.severity == crate::review::Severity::Important;
+                heavy.then(|| format!("\n- {}(わけ:{})", i.summary, j.reason.as_deref().unwrap_or("-")))
+            })
+        })
+        .collect();
+    let list = if rejected.is_empty() { "無し".into() } else { rejected.concat() };
+    format!("見送った重い指摘:{list}\n残っている小さい指摘:{nits} 件")
 }
 
 pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
@@ -87,7 +121,8 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();
         let h = head.clone();
-        let wait = match blocking(move || ready(&t, &h, Waited { push: late, ci: late })).await {
+        let level = scope_of(s.core, Kind::Merge, &t.repo).await?;
+        let wait = match blocking(move || ready(&t, &h, level, Waited { push: late, ci: late })).await {
             Ok(Ready::Go { at, url, base }) => {
                 // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
                 // 分かる。確かめているあいだに待つことが付いていたら、書かずに確かめ直す(聞く側に回る)

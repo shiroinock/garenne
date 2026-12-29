@@ -193,6 +193,9 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
                     }
                     handled.unwrap_or_default().then_some(why)
                 }
+                Some(why) if why == crate::ask::DESK => {
+                    holder_of(core, crate::session::Role::Desk).await.is_ok().then_some(why)
+                }
                 why => why,
             };
             match why {

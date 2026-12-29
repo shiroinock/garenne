@@ -1286,6 +1286,12 @@ fn merge_task_after(l: &Launcher, setting: &str, before: impl Fn(&str, &str)) ->
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
     std::fs::write(dir.join("body.md"), "本文\n").unwrap();
     std::fs::write(dir.join("config/garenne/merge.toml"), setting).unwrap();
+    // 聞かずにマージするのは、任せる範囲の表でも、人がそう決めたときだけ
+    if setting == AUTO {
+        std::fs::write(dir.join("config/garenne/scope.toml"), "[all]\nmerge = \"go\"\n").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["scope", "--json"]))).unwrap();
+        ok(&l.cli(&["scope", "accept", v["pending"]["mark"].as_str().unwrap()]));
+    }
     let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
     run(&["task", "pr", "plan", "題", "--body-file", dir.join("body.md").to_str().unwrap(), "--task", &id]);
     commit(&slot, "a.txt");
@@ -1301,12 +1307,14 @@ fn lines(p: PathBuf) -> usize {
 }
 
 const AUTO: &str = "[repo.\"me/proj\"]\nmerge = \"auto\"\nnits = 2\n";
+/// マージの前に、人に聞く
+const HUMAN: &str = "[repo.\"me/proj\"]\nmerge = \"ask\"\n";
 
-/// 既定では、マージの前に人に聞く。リードは、人の言葉を伝えて許せない。やめたあとの答えでは動き出さない
+/// 人に聞くことにしてあれば、マージの前に人に聞く。リードは、人の言葉を伝えて許せない。やめたあとの答えでは動き出さない
 #[test]
 fn merging_waits_for_the_human() {
     let l = Launcher::with_env(FAST);
-    let (id, lead, dir) = merge_task(&l, "");
+    let (id, lead, dir) = merge_task(&l, HUMAN);
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["status"]["told"] == true);
     let ask = format!("{id}/flow-{}", f["asked"]);
     let no = l.cli_as(Some(&lead), &["answer", &ask, "allow", "--human", "マージして"]);
@@ -1331,6 +1339,66 @@ fn merging_waits_for_the_human() {
     assert!(last["result"] == "skipped" && last["note"].as_str().unwrap().contains("1 件"), "{last}");
     assert!(!dir.join("comments").exists());
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "merged");
+}
+
+/// 初めの表では、マージするかを窓口が決める。人の画面には出さず、リードは決められず、待つことが残っていれば進まない
+#[test]
+fn the_desk_decides_to_merge_without_asking_the_human() {
+    let l = Launcher::with_env(FAST);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (id, lead, dir) = merge_task(&l, "");
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "desk_merge" && f["status"]["told"] == true);
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    let shown: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    assert_eq!(shown.as_array().unwrap().len(), 0, "{shown}");
+    assert!(ok(&l.cli(&["asks"])).contains("窓口の判断"));
+    let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
+    assert!(got.contains(&format!("garenne answer {ask} allow`")) && got.contains("小さい指摘:1 件"), "{got}");
+    for args in [&["answer", &ask, "allow"][..], &["answer", &ask, "allow", "--human", "マージして"]] {
+        let no = l.cli_as(Some(&lead), args);
+        assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("人と窓口だけ"), "{no:?}");
+    }
+    // 窓口が決めても、待つことが残っているあいだは、マージせずに聞き直す
+    ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
+    ok(&l.cli_as(Some(&desk), &["answer", &ask, "allow"]));
+    let f = wait_flow(&l, &id, |f| f["asked"].as_u64() > Some(1) && f["status"]["consent"] == "desk_merge");
+    assert_eq!(lines(dir.join("merges")), 0);
+    ok(&l.cli(&["task", "hold", "done", "1", "--note", "見た", "--task", &id]));
+    ok(&l.cli_as(Some(&desk), &["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
+    // 人が答えたことにはしない
+    let a = task_json(&l, &id)["answers"].as_array().unwrap().last().unwrap().clone();
+    assert!(a["by"] == desk.as_str() && a["said"].is_null() && a["screen"].is_null(), "{a}");
+}
+
+/// 上限まで落ちた段は、直したものがコミットしてあれば、窓口が人に聞かずにやり直せる。確かめずに進める・やめるは、できない
+#[test]
+fn the_desk_retries_a_fixed_step_without_asking_the_human() {
+    let l = Launcher::with_env(FAST);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (id, lead, slot) = flow_task(&l, "test -f good.txt");
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    for n in ["1", "3"] {
+        wait_flow(&l, &id, |f| f["status"]["run"] == n.parse::<u64>().unwrap() && f["at"] == "impl");
+        ok(&l.cli(&["task", "flow", "done", n, "--task", &id]));
+    }
+    let f = wait_flow(&l, &id, |f| f["status"]["limit"] == true);
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    let refused = |who: &str, choice: &str| {
+        let no = l.cli_as(Some(who), &["answer", &ask, choice]);
+        assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("人が決める"), "{no:?}");
+    };
+    // まだ直していない
+    refused(&desk, "retry");
+    refused(&desk, "proceed");
+    std::fs::write(slot.join("good.txt"), "x").unwrap();
+    refused(&desk, "retry");
+    commit(&slot, "good.txt");
+    refused(&lead, "retry");
+    refused(&desk, "stop");
+    ok(&l.cli_as(Some(&desk), &["answer", &ask, "retry"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
 
 /// リードに任せる止まり方でも、知らせる先がいなくなれば人に出す(どこで見ても、同じように見せる)
@@ -1379,7 +1447,7 @@ fn a_stop_nobody_can_fix_is_shown_to_the_human() {
 #[test]
 fn a_question_is_shown_only_when_nothing_is_waited_for() {
     let mut l = Launcher::with_env(FAST);
-    let (id, lead, dir) = merge_task_after(&l, "", |id, lead| {
+    let (id, lead, dir) = merge_task_after(&l, HUMAN, |id, lead| {
         assert_eq!(ok(&l.cli_as(Some(lead), &["task", "hold", "add", "スクショの確認", "--task", id])).trim(), "1");
     });
     let asking = |f: &serde_json::Value| f["status"]["consent"] == "merge" && f["status"]["told"] == true;
@@ -1546,7 +1614,7 @@ fn an_unanswered_merge_is_asked_about_before_it_is_sent_again() {
 #[test]
 fn consent_to_merge_is_for_one_pr() {
     let mut l = Launcher::with_env(FAST);
-    let (id, _, dir) = merge_task(&l, "");
+    let (id, _, dir) = merge_task(&l, HUMAN);
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
     l.crash();
     // 7 番は閉じて、同じ commit の 8 番が開いている

@@ -153,6 +153,8 @@ pub struct Answering {
     pub note: Option<String>,
     /// 人に言われたこと
     pub said: Option<String>,
+    /// 窓口が、直し終えたものをやり直すだけだと、本体が確かめた(人の言葉は要らない)
+    pub fixed: bool,
 }
 
 /// 決定(設計の文書の「8. タスクと積み上がる場所」の「決定を残す」)。決めたのはセッション(リードか窓口)で、
@@ -711,7 +713,8 @@ impl Tasks {
             );
         }
         let by_hand = (now.direct || now.desk) && who.by.is_none();
-        if now.needs_human(choice) && !who.screen && !by_hand && who.said.is_none() {
+        let again = who.fixed && choice == "retry";
+        if now.needs_human(choice) && !again && !who.screen && !by_hand && who.said.is_none() {
             bail!("{}", crate::ask::human_decides(ask, choice));
         }
         let c = now.choices.iter().find(|c| c.key == choice).with_context(|| format!("選べない: {choice}"))?;

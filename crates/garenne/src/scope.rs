@@ -99,18 +99,22 @@ use Level::{Ask, Go, Tell};
 /// 初めの表。いまの決まりを写したもので、広げていない。見せる順
 pub const RULES: [Rule; 24] = [
     rule(Kind::Craft, Go, "頼まれたことの中での、作り方・ファイルの分け方・試し方を決める"),
-    rule(Kind::Redo, Go, "直して、検査や実機チェックをやり直す(決めた回数まで)"),
+    kept(rule(
+        Kind::Redo,
+        Go,
+        "直して、検査や実機チェックをやり直す(決めた回数まで。そのあとは、直し終えていて、同じ段をやり直すだけのものを、窓口が続けてよい)",
+    )),
     rule(Kind::Findings, Go, "レビューの指摘を、直すか見送るか決める(見送ったわけは残す)"),
     rule(Kind::OwnPr, Go, "ユーザーのリポジトリで、作業用のブランチに push し、PR を出し、題と本文を直す"),
     rule(Kind::OwnCi, Go, "ユーザーのリポジトリの PR で、CI を流し直す・下書きを外す"),
     rule(Kind::Nits, Go, "見送った小さい指摘を、「あとで直す」の issue に書く"),
     rule(Kind::Candidate, Go, "思いついた仕事を、候補として書く"),
     kept(rule(Kind::StartTodo, Go, "TODO にあるもの(人が着手してよいと言ったもの)を、Mac に余裕があれば始める(窓口)")),
-    rule(
+    kept(rule(
         Kind::Merge,
         Tell,
         "ユーザーのリポジトリの PR をマージする(窓口だけ。CI が全部通り、重い指摘が 0 件で、残りの小さい指摘を issue に書いたとき)",
-    ),
+    )),
     kept(rule(Kind::DoneByPr, Tell, "もう片付いていた仕事を、マージ済みの PR を根拠に済みにする")),
     rule(
         Kind::MergeOther,
@@ -119,7 +123,7 @@ pub const RULES: [Rule; 24] = [
     ),
     fixed(rule(Kind::Tickets, Ask, "新しい仕事に着手する・やめる・担当を変える")),
     rule(Kind::Request, Ask, "頼まれたことを減らす・あとの PR に回す・目的や見た目を変える"),
-    fixed(rule(Kind::SkipCheck, Ask, "確かめずに進める、決めた回数まで落ちたものを続ける")),
+    fixed(rule(Kind::SkipCheck, Ask, "確かめずに進める、決めた回数まで落ちたものを、直さずに続ける・やめる")),
     heavy(fixed(rule(Kind::Delete, Ask, "まだマージしていない変更や、自分が作っていないファイル・データを消す"))),
     heavy(rule(Kind::Publish, Ask, "公開・デプロイ(非公開のものを公開にするのも)")),
     heavy(rule(Kind::Money, Ask, "お金がかかること")),
@@ -509,7 +513,7 @@ mod tests {
         assert!(v.reset && v.pending.is_some());
         let k =
             [Kind::Craft, Kind::Redo, Kind::StartTodo, Kind::Merge, Kind::Publish].map(|k| s.table().level(k, None));
-        assert_eq!(k, [Level::Tell, Level::Go, Level::Ask, Level::Ask, Level::Ask]);
+        assert_eq!(k, [Level::Tell, Level::Ask, Level::Ask, Level::Ask, Level::Ask]);
         // 慎重にした表と同じものでも、決め直せる
         assert!(s.view(Ok(s.table().clone())).pending.is_some());
         s.accept(next.clone(), &next.mark()).unwrap();

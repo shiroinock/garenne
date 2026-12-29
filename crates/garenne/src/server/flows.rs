@@ -138,6 +138,8 @@ pub(super) async fn flow_act(
             .await
         }
         TaskAct::FlowRetry => {
+            let mut who = who;
+            who.fixed = fixed(core, from, &t).await?;
             let c = core.clone();
             with_tasks(core, move |t| {
                 // 聞かれたことへの答えなら、もう聞いていなければ断る(先に再開されたものを、動かし直さないように)
@@ -319,6 +321,7 @@ pub(super) fn flow_notice(
             );
             // 直せるのは誰か・人に出しているか・何を待っているかを、組み合わせごとに書く
             body.push_str(&match (quiet, f.lead_can_fix()) {
+                (Some(why), _) if why == crate::ask::DESK => String::new(),
                 (None, true) => "\n人にも出している。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
                 (None, false) => String::new(),
                 (Some(why), true) if why == crate::ask::LEAD => {
@@ -408,10 +411,33 @@ fn start_hint(
     format!("プロファイル {name} では {a}に当たる。{how}。")
 }
 
+/// ワークフローのことを知らせる先。マージするかを窓口が決めるなら、窓口(いなければ、ほかと同じ)
+async fn flow_contact(core: &Arc<Core>, t: &crate::task::TaskRec) -> Option<String> {
+    if t.flow.as_ref().is_some_and(|f| f.desk_decides())
+        && let Ok(desk) = holder_of(core, crate::session::Role::Desk).await
+    {
+        return Some(desk);
+    }
+    contact(core, t).await
+}
+
+/// 上限まで落ちた段を、窓口が人に聞かずにやり直してよいか:直したものがコミットしてあり、任せる範囲の表で、やり直しを任せてある
+async fn fixed(core: &Arc<Core>, from: &Option<String>, t: &crate::task::TaskRec) -> Result<bool> {
+    let Some(asked) = t.flow.as_ref().and_then(|f| f.failed_commit()).map(String::from) else { return Ok(false) };
+    if caller(core, from).await?.role() != Some(crate::session::Role::Desk)
+        || scope_of(core, crate::scope::Kind::Redo, &t.repo).await? == crate::scope::Level::Ask
+    {
+        return Ok(false);
+    }
+    let dir = PathBuf::from(&t.worktree);
+    let head = tokio::task::spawn_blocking(move || clean_head(&dir)).await??;
+    Ok(head.is_ok_and(|h| h != asked))
+}
+
 /// 番や質問を知らせた相手がいなくなっていたら、今の宛て先に知らせ直す
 pub(super) async fn retell_flow(core: &Arc<Core>, t: &crate::task::TaskRec) {
     let Some(f) = t.flow.as_ref().filter(|f| f.waiting()) else { return };
-    let Some(to) = contact(core, t).await.filter(|to| f.told_to.as_ref() != Some(to)) else { return };
+    let Some(to) = flow_contact(core, t).await.filter(|to| f.told_to.as_ref() != Some(to)) else { return };
     let (kind, body) = flow_notice(t, f, f.runs.last().map_or(0, |r| r.n), &to);
     if !tell(core, t, &to, kind, body).await {
         return;
@@ -438,7 +464,7 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
         }
         Action::Tell => {
             // 知らせられなければ、知らせたことにしない(見張りの次の回に、もう一度知らせる)
-            let Some(to) = contact(core, t).await else { return Ok(false) };
+            let Some(to) = flow_contact(core, t).await else { return Ok(false) };
             let (kind, body) = flow_notice(t, s.f, 0, &to);
             if !tell(core, t, &to, kind, body).await {
                 return Ok(false);

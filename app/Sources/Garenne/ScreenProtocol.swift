@@ -43,7 +43,7 @@ struct AgentUsage: Codable, Equatable, Sendable {
 struct Ask: Codable, Equatable, Sendable {
     var background: String?
     var choices: [Choice]
-    /// 人の言葉を伝えて許せるのは、窓口だけ
+    /// 許せるのは、人と窓口だけ(`human` なら、窓口は人の言葉を伝える。そうでなければ、窓口が決める)
     var desk: Bool?
     /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
     var direct: Bool?
