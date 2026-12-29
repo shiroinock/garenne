@@ -8,9 +8,14 @@ cd "$(dirname "$0")/.."
 
 case "${1:-}" in
 key)
-  # 部品の drv のハッシュを使う。中身を決めるもの(nixpkgs・Cargo.lock・組み立て方)が1つでも変われば、別の key になる
-  drv="$(basename "$(nix eval --raw .#ci-deps.drvPath)")"
-  echo "key=garenne-nix-v1-$2-${drv%%-*}"
+  # 部品の drv のハッシュ(組み立て方が変われば変わる)と、固定した版(flake.lock・Cargo.lock)と署名の鍵のハッシュ。どれか1つでも
+  # 変われば、別の key になる。鍵も入れるのは、取り替えたあとに、前の鍵で署名したものが残って使われないままにならないように
+  drv="$(nix eval --raw .#ci-deps.drvPath)"
+  drv="${drv##*/}"
+  files=(flake.lock Cargo.lock)
+  [ ! -f .github/nix-cache.pub ] || files+=(.github/nix-cache.pub)
+  pins="$(git hash-object "${files[@]}" | git hash-object --stdin)"
+  echo "key=garenne-nix-v1-$2-${drv%%-*}-${pins:0:16}"
   ;;
 sign)
   dir="$2"
