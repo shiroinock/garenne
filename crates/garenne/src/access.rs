@@ -17,6 +17,7 @@
 //! | チケットを済ませる | ○ | ○ | 自分のタスクのもの | × |
 //! | 渡していないチケットを、マージ済みの PR を根拠に済ませる | ○ | ○ | ○(開いているタスクのリード) | × |
 //! | routine をオンにする・今すぐ流す | ○ | × | × | × |
+//! | 任せる範囲の表を決める | ○ | × | × | × |
 //! | routine をオフにする | ○ | ○ | × | × |
 //! | セッションを立てる | ○ | 窓口の役は付けられない | 窓口の役は付けられない。自分のタスクの中に、リードは立てられない | 窓口の役は付けられない |
 //! | 役を変える | ○ | 窓口の役と、自分の役のほか | 自分のタスクの中の、実装の役だけ | × |
@@ -176,6 +177,27 @@ pub fn give_ticket(c: &Caller) -> Result<()> {
     Ok(())
 }
 
+/// 自分のもう1つのタスクとして、チケット `t` を始めてよいか。元のタスクのほかに1つまでで、同じリポジトリのものだけ
+pub fn take_ticket(c: &Caller, t: &Ticket, tasks: &Tasks) -> Result<()> {
+    let Caller::Session { id, role: Some(Role::Lead), .. } = c else {
+        bail!("もう1つのタスクとして始められるのは、タスクのリードだけ(窓口と人は `garenne ticket start`)");
+    };
+    let held = tasks.held(id);
+    let [own] = held.as_slice() else {
+        match held.len() {
+            0 => bail!("どのタスクのリードでもないので、もう1つは始められない"),
+            _ => bail!("もうタスクを {} つ持っている。どちらかを片付けてから始める", held.len()),
+        }
+    };
+    if !c.leads(own) {
+        bail!("タスク {} のリードでないので、もう1つは始められない", own.id);
+    }
+    if own.repo != t.repo {
+        bail!("チケット {} は、ほかのリポジトリ({})のもの。始められるのは、同じリポジトリのものだけ", t.id, t.repo);
+    }
+    Ok(())
+}
+
 /// 自分の書いた候補か
 fn own_candidate(c: &Caller, t: &Ticket) -> bool {
     matches!(c, Caller::Session { id, .. } if t.by.as_ref() == Some(id)) && t.state == State::Candidate
@@ -239,6 +261,14 @@ pub fn finish_ticket(c: &Caller, t: &Ticket, task: Option<&TaskRec>) -> Result<(
 pub fn routine_by_human(c: &Caller, what: &str) -> Result<()> {
     if !c.human() {
         bail!("{what}のは人だけ。人が、garenne の画面(オン・オフ)か、セッションの外のターミナルでする");
+    }
+    Ok(())
+}
+
+/// 任せる範囲の表を決めてよいか。人の言葉を添えても、代わりには決められない(任せる範囲を、任された側が広げないように)
+pub fn scope_by_human(c: &Caller) -> Result<()> {
+    if !c.human() {
+        bail!("任せる範囲の表を決めるのは人だけ。人が、セッションの外のターミナルで `garenne scope accept` を流す");
     }
     Ok(())
 }
@@ -493,6 +523,41 @@ mod tests {
         // ほかのリードのいるタスクは持てない
         assert!(t.take(&b, "claude-llllll").unwrap_err().to_string().contains("もうリード"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_a_lead_of_one_task_takes_a_ticket_of_its_repo() {
+        let (mut t, _, b, d) = tasks("take");
+        let lead = |id: &str, role| Caller::Session { id: id.into(), role, dir: None };
+        let ticket = |repo: &str| Ticket {
+            id: "tk-aaaaaa".into(),
+            title: "x".into(),
+            body: None,
+            repo: repo.into(),
+            priority: crate::ticket::Priority::Normal,
+            after: Vec::new(),
+            by: None,
+            screen: false,
+            said: None,
+            routine: None,
+            spare: None,
+            state: State::Todo,
+            created_ms: 0,
+            moves: Vec::new(),
+        };
+        let can = |c: &Caller, k: &Ticket, t: &Tasks| take_ticket(c, k, t).map_err(|e| e.to_string());
+        let me = lead("claude-llllll", Some(Role::Lead));
+        assert_eq!(can(&me, &ticket("/r"), &t), Ok(()));
+        assert!(can(&me, &ticket("/other"), &t).unwrap_err().contains("同じリポジトリ"));
+        for c in [Caller::Human, lead("claude-dddddd", Some(Role::Desk)), lead("claude-llllll", None)] {
+            assert!(can(&c, &ticket("/r"), &t).is_err());
+        }
+        assert!(can(&lead("claude-zzzzzz", Some(Role::Lead)), &ticket("/r"), &t).is_err());
+        let c = t.mint_id().unwrap();
+        t.create(&c, created("c")).unwrap();
+        t.take(&c, "claude-llllll").unwrap();
+        assert!(can(&me, &ticket("/r"), &t).unwrap_err().contains("2 つ持っている"));
+        let _ = (b, std::fs::remove_dir_all(&d));
     }
 
     #[test]

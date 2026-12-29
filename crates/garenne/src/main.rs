@@ -6,6 +6,7 @@ use std::io::Read;
 use tokio::io::AsyncBufReadExt;
 
 mod routine_cmd;
+mod scope_cmd;
 mod ticket_cmd;
 
 /// garenne の本体と CLI
@@ -136,6 +137,15 @@ enum Cmd {
     Ticket {
         #[command(subcommand)]
         cmd: ticket_cmd::TicketCmd,
+    },
+    /// 任せる範囲:操作の種類ごとに、聞かずに進める・進めて知らせる・必ず人に聞く、のどれにするかの表を出す。違えたいところ
+    /// だけを `$XDG_CONFIG_HOME/garenne/scope.toml` に書き、人が違いを見て決めると効く
+    #[command(args_conflicts_with_subcommands = true)]
+    Scope {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: Option<scope_cmd::ScopeCmd>,
     },
     /// routine:決まった時刻に、本体がチケットを1枚書く。何も付けなければ、名前・オンか・次はいつ・前の回のチケットを出す。
     /// 中身は `$XDG_CONFIG_HOME/garenne/routines/<名前>.toml` に書く。既定はオフ
@@ -589,6 +599,9 @@ enum DecisionCmd {
         /// タスクの ID(既定は、いまいるフォルダのタスク)
         #[arg(long)]
         task: Option<String>,
+        /// 任せる範囲の表のどれに当たるか(聞かずに決めたことに付ける。名前は `garenne scope` で見る)
+        #[arg(long, value_enum, value_name = "表の名前")]
+        scope: Option<garenne::scope::Kind>,
     },
     /// 決定を引く(決めた順)
     List {
@@ -645,6 +658,9 @@ enum PrCmd {
         /// PR の本文のファイル(ワークフローの、PR を出す段が使う)
         #[arg(long)]
         body_file: Option<std::path::PathBuf>,
+        /// 上に積んだ、下の PR の予定の番号。下がマージされたら、本体が、この PR のブランチへの取り込みを GitHub に頼む
+        #[arg(long, value_name = "番号")]
+        on: Option<u32>,
         /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
         #[arg(long, value_name = "ID")]
         ticket: Option<String>,
@@ -672,6 +688,20 @@ enum PrCmd {
         #[arg(long)]
         task: Option<String>,
     },
+    /// PR を積んだ先を付け直すか、外す。取りやめた PR の上に積んだものは、その変更が残っていないのを確かめてから外す
+    Stack {
+        /// 予定の番号
+        n: u32,
+        /// 下の PR の予定の番号
+        #[arg(long, value_name = "番号", required_unless_present = "none", conflicts_with = "none")]
+        on: Option<u32>,
+        /// 積んだことを外す
+        #[arg(long)]
+        none: bool,
+        /// タスクの ID(既定は、いまいるフォルダのタスク)
+        #[arg(long)]
+        task: Option<String>,
+    },
     /// まだ作っていない PR の予定を取りやめる
     Drop {
         n: u32,
@@ -695,18 +725,34 @@ enum PrCmd {
 /// タスクの ID:指したもの、無ければ、このセッションがいまいるフォルダでしている仕事のもの。セッションの外か、前の版の
 /// 本体なら GARENNE_TASK_ID
 async fn task_id(sock: &std::path::Path, id: Option<String>) -> Result<String> {
-    task_id_for(sock, id, None).await
+    task_id_for(sock, id, None, false).await
+}
+
+/// 同じく、あとから戻しにくい頼み(PR を結び付ける・ワークフローを進める・終わりにするなど)のとき。タスクを2つ持つあいだは、
+/// フォルダだけでは決めない
+async fn task_id_sure(sock: &std::path::Path, id: Option<String>) -> Result<String> {
+    task_id_for(sock, id, None, true).await
 }
 
 /// 同じく、チケット `ticket` を指しているとき
-async fn task_id_for(sock: &std::path::Path, id: Option<String>, ticket: Option<String>) -> Result<String> {
+async fn task_id_for(sock: &std::path::Path, id: Option<String>, ticket: Option<String>, sure: bool) -> Result<String> {
     if let Some(id) = id {
         return Ok(id);
     }
     // 環境の ID は、セッションを立てたときのもの。もう1つのタスクも持つことがあるので、本体に、いまいるフォルダで聞く
     if client::caller_session().is_some() {
+        let named = ticket.is_some();
         match client::request(sock, Op::Here { ticket }).await {
             Ok((res, _)) => {
+                // 本体は、タスクを2つ持つときだけ一言を返す。シェルが元のフォルダに戻っていることがあるので、ID も求める
+                // (ID を指せば、フォルダと食い違うときに本体が断る)
+                if let (true, false, Some(h)) = (sure, named, &res.hint) {
+                    bail!(
+                        "タスクを2つ持っているあいだは、この頼みはタスクの ID を指す(いまいるフォルダからだと、{}ことになる)",
+                        visible(&h.replace("のこととして扱った", "のこととして扱う"))
+                    );
+                }
+                print_link(&res, None);
                 if let Some(t) = res.tasks.and_then(|v| v.into_iter().next()) {
                     return Ok(t.id);
                 }
@@ -1460,6 +1506,7 @@ async fn run() -> Result<()> {
         }
         Cmd::Task { cmd } => task_cmd(&sock, cmd).await,
         Cmd::Ticket { cmd } => ticket_cmd::run(&sock, cmd).await,
+        Cmd::Scope { json, cmd } => scope_cmd::run(&sock, json, cmd).await,
         Cmd::Routine { json, cmd } => routine_cmd::run(&sock, json, cmd).await,
         Cmd::Queue { json, .. } => {
             let (res, _) = client::request(&sock, Op::Queue).await?;
@@ -1738,24 +1785,27 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 |p: &std::path::Path| std::fs::read_to_string(p).with_context(|| format!("{} を読めない", p.display()));
             let mut body = None;
             let (id, act) = match cmd {
-                PrCmd::Plan { title, body_file, ticket, task } => {
+                PrCmd::Plan { title, body_file, on, ticket, task } => {
                     body = body_file.as_deref().map(read).transpose()?;
                     // 本文の無い予定だけが残らないように、足す前に見る
                     if body.as_ref().is_some_and(|b| b.trim().is_empty()) {
                         bail!("PR の本文が空");
                     }
-                    (task, TaskAct::Plan { title, ticket })
+                    (task, TaskAct::Plan { title, ticket, on })
                 }
                 PrCmd::Write { n, body_file, title, task } => {
                     (task, TaskAct::WritePr { n, title, body: read(&body_file)? })
                 }
                 PrCmd::Link { n, pr, task } => (task, TaskAct::Link { n, pr }),
                 PrCmd::Drop { n, task } => (task, TaskAct::Drop { n }),
+                PrCmd::Stack { n, on, none: _, task } => (task, TaskAct::Stack { n, on }),
                 PrCmd::Answer { n, replace_with, cancel: _, task } => (task, TaskAct::Answer { n, replace_with }),
             };
             let plan = matches!(act, TaskAct::Plan { .. });
             let ticket = if let TaskAct::Plan { ticket, .. } = &act { ticket.clone() } else { None };
-            let id = task_id_for(sock, id, ticket).await?;
+            // 予定と本文は直せるので、フォルダで決めてよい
+            let sure = !matches!(act, TaskAct::Plan { .. } | TaskAct::WritePr { .. });
+            let id = task_id_for(sock, id, ticket, sure).await?;
             let t = task_act(sock, id.clone(), act).await?;
             if plan {
                 // 足した予定の番号を出す
@@ -1812,7 +1862,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 }
             };
             let ticket = if let TaskAct::FlowStart { ticket, .. } = &act { ticket.clone() } else { None };
-            let t = task_act(sock, task_id_for(sock, id, ticket).await?, act).await?;
+            let t = task_act(sock, task_id_for(sock, id, ticket, true).await?, act).await?;
             print_flow(&t);
             Ok(())
         }
@@ -1845,7 +1895,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             Ok(())
         }
         TaskCmd::Done { id } => {
-            let t = task_act(sock, task_id(sock, id).await?, garenne::proto::TaskAct::Done).await?;
+            let t = task_act(sock, task_id_sure(sock, id).await?, garenne::proto::TaskAct::Done).await?;
             eprintln!("garenne: タスク {} を完了と決めた。片付けは `garenne task clean {}`", t.id, t.id);
             Ok(())
         }
@@ -1864,7 +1914,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             Ok(())
         }
         TaskCmd::Clean { id } => {
-            let t = task_act(sock, task_id(sock, id).await?, garenne::proto::TaskAct::Clean).await?;
+            let t = task_act(sock, task_id_sure(sock, id).await?, garenne::proto::TaskAct::Clean).await?;
             eprintln!("garenne: タスク {} を片付けた。枠 {} は空いた", t.id, visible(&t.worktree));
             Ok(())
         }
@@ -1873,11 +1923,14 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
 
 async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
     match cmd {
-        DecisionCmd::Add { title, body, task } => {
+        DecisionCmd::Add { title, body, task, scope } => {
             let body = text_of(body, "理由", MAX_BODY)?;
-            let op = Op::Decide { task: task_id(sock, task).await?, title, body };
+            let op = Op::Decide { task: task_id(sock, task).await?, title, body, scope };
             let (res, _) = client::request(sock, op).await?;
             let d = res.decisions.and_then(|v| v.into_iter().next()).context("本体が決定を返さなかった")?;
+            if scope.is_some() && d.decision.scope.is_none() {
+                eprintln!("garenne: 本体が前の版なので、任せる範囲の表のどれに当たるかは記録していない");
+            }
             println!("{}", d.decision.id);
             Ok(())
         }
@@ -1922,6 +1975,10 @@ async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
             }
             let role = d.decision.role.as_deref().map(|r| format!("({r})")).unwrap_or_default();
             println!("決めた: {}{role}", d.decision.by);
+            if let Some(k) = &d.decision.scope {
+                let rule = garenne::scope::RULES.iter().find(|r| r.kind.name() == *k);
+                println!("任せる範囲: {}({})", rule.map_or("", |r| r.what), visible(k));
+            }
             println!("タスク: {}(プロジェクト {})", d.task, visible(&d.project));
             Ok(())
         }

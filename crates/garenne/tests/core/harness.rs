@@ -291,9 +291,14 @@ impl Launcher {
     }
 
     pub fn restart(&mut self) {
+        self.restart_with(&[]);
+    }
+
+    pub fn restart_with(&mut self, env: &[(&str, &str)]) {
         self.core.child = {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
             cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_ROOM_POLL_MS", "0").env("GARENNE_WAITS_POLL_MS", "0");
+            cmd.envs(env.iter().copied());
             Self::serve(cmd, &self.core.dir)
         };
         wait_sock(&self.core.sock());

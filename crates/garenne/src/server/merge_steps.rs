@@ -87,6 +87,9 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();
         let h = head.clone();
+        // 確かめたときの積み順(確かめているあいだに積んだと書かれたら、確かめ直す)
+        let stack = |t: &TaskRec| t.prs.iter().map(|p| (p.n, p.on)).collect::<Vec<_>>();
+        let seen = stack(&t);
         let wait = match blocking(move || ready(&t, &h, Waited { push: late, ci: late })).await {
             Ok(Ready::Go { at, url, base }) => {
                 // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
@@ -96,7 +99,7 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
                     t.flow(&id, |t| {
                         let held = t.open_holds().next().is_some();
                         let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));
-                        let go = running(Some(t), n) && (ok || !held);
+                        let go = running(Some(t), n) && (ok || !held) && stack(t) == seen;
                         Ok(go.then_some(FlowEvent::MergeSent { n, head: h }))
                     })
                 });
