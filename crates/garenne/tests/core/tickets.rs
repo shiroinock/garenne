@@ -794,6 +794,9 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     refused(pr(&["plan", "一"]), "--last");
     let (one, two) = (plan(&["一", "--more"]), plan(&["二", "--last"]));
     link(&one, 1);
+    // 結び付けに失敗したら、言い方も変わらない
+    assert!(!pr(&["link", &two, "999", "--more"]).status.success());
+    assert_eq!(task_json(&l, &task)["prs"][1]["more"], false);
     // 出していないもの・開いているものがあれば、誰が頼んでも断る
     let o = done(&a);
     assert!(String::from_utf8_lossy(&o.stderr).contains(&url(1)), "{o:?}");
@@ -918,11 +921,12 @@ fn earlier_prs_do_not_finish_a_ticket_given_later() {
     let repo = repo_with_origin(&dir);
     let repo = repo.to_str().unwrap();
     let owner = dir.file_name().unwrap().to_str().unwrap().to_string();
-    let gh = |state: &str| {
-        let url = format!("https://github.com/{owner}/origin/pull/1");
+    let write = |n: u32, state: &str| {
+        let url = format!("https://github.com/{owner}/origin/pull/{n}");
         let text = serde_json::json!({ "url": url, "state": state, "headRefOid": "" }).to_string();
-        std::fs::write(dir.join("gh-prs/1"), text).unwrap();
+        std::fs::write(dir.join(format!("gh-prs/{n}")), text).unwrap();
     };
+    let (gh, gh2) = (|state: &str| write(1, state), |state: &str| write(2, state));
     let task = ok(&l.cli(&["task", "new", "--cwd", repo, "Zeta"])).trim().to_string();
     gh("OPEN");
     ok(&l.cli(&["task", "pr", "plan", "前の仕事", "--last", "--task", &task]));
@@ -930,8 +934,12 @@ fn earlier_prs_do_not_finish_a_ticket_given_later() {
     std::thread::sleep(Duration::from_millis(5));
     let b = ok(&l.cli(&["ticket", "add", "Beta", "--cwd", repo])).trim().to_string();
     ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
-    gh("MERGED");
+    // 渡したあとに出し直しても、前の仕事のまま
+    gh("CLOSED");
     ok(&l.cli(&["task", "refresh", &task]));
+    ok(&l.cli(&["task", "pr", "answer", "1", "--replace-with", "前の仕事の出し直し", "--task", &task]));
+    gh2("MERGED");
+    ok(&l.cli(&["task", "pr", "link", "2", "2", "--task", &task]));
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(ticket(&l, &b)["state"], "assigned");
     ok(&l.cli(&["ticket", "done", &b]));

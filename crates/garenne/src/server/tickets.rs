@@ -860,7 +860,11 @@ async fn fate_of(core: &Arc<Core>, id: &str) -> Result<Fate> {
             .filter(|(t, p)| !t.closed || p.state.terminal())
             .filter(|(t, p)| match &p.ticket {
                 Some(_) => p.is_for(&id),
-                None => sole.as_ref().is_some_and(|(task, from)| *task == t.id && p.planned_ms >= *from),
+                None => sole.as_ref().is_some_and(|(task, from)| {
+                    // 置き換えた先は、元の予定を足したときで見る
+                    let root = t.prs.iter().find(|q| q.n == t.place(p)).unwrap_or(p);
+                    *task == t.id && root.planned_ms >= *from
+                }),
             })
             .collect();
         prs.sort_by_key(|(t, p)| (t.created_ms, t.place(p), p.n));
@@ -999,7 +1003,7 @@ pub(super) async fn holds_ticket(core: &Arc<Core>, task: &str) -> bool {
     });
     let Ok(held) = held.await else { return true };
     for (id, added) in held {
-        if added || !matches!(fate_of(core, &id).await, Ok(f) if f != Fate::More) {
+        if added || !matches!(fate_of(core, &id).await, Ok(f) if !matches!(f, Fate::More | Fate::Open(_))) {
             return true;
         }
     }

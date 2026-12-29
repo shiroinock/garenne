@@ -368,7 +368,7 @@ async fn task_act_as(
     };
     // PR の予定を足すのと、マージを見てチケットを済みにするのを、重ねない
     let giving = match &act {
-        TaskAct::Plan { .. } | TaskAct::Mark { .. } => Some(core.giving.lock().await),
+        TaskAct::Plan { .. } | TaskAct::Link { .. } | TaskAct::Mark { .. } => Some(core.giving.lock().await),
         _ => None,
     };
     // 片付けと重ならないよう、枠の鍵を持って変える(片付けが確かめたあとに、予定を足されないように)
@@ -408,14 +408,23 @@ async fn task_act_as(
             let title = title.map(|t| check_title(&t, "PR の題")).transpose()?;
             with_tasks(core, move |t| t.write_pr(&id2, n, title, body)).await
         }
-        TaskAct::Link { n, .. } => {
+        TaskAct::Link { n, more, .. } => {
             let g = linked.context("PR を聞いていない")?;
             with_tasks(core, move |t| {
                 let p = t.get(&id2).and_then(|t| t.prs.iter().find(|p| p.n == n));
-                if p.is_some_and(|p| p.ticket.is_some() && p.more.is_none()) {
+                if more.is_none() && p.is_some_and(|p| p.ticket.is_some() && p.more.is_none()) {
                     bail!("{SAY_LAST}");
                 }
-                t.link(&id2, n, &g.url, g.state, g.head)
+                let before = p.and_then(|p| p.more);
+                // 先に言い直す(あいだで落ちても、マージ済みの PR が、前の言い方のまま済みにならないように)。結び付けられなければ、戻す
+                if let Some(more) = more.filter(|_| p.is_some_and(|p| p.url.is_none())) {
+                    t.mark(&id2, n, more)?;
+                }
+                let res = t.link(&id2, n, &g.url, g.state, g.head);
+                if let (Err(_), Some(before)) = (&res, before) {
+                    t.mark(&id2, n, before)?;
+                }
+                res
             })
             .await
         }

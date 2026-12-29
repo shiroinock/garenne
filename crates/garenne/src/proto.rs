@@ -93,7 +93,15 @@ pub enum TaskAct {
         more: Option<bool>,
     },
     /// 出す予定の PR `n` に、作った GitHub の PR(番号か URL)を結び付ける
-    Link { n: u32, pr: String },
+    /// (`more` を読み飛ばされないように、これも口の名前を替えてある)
+    #[serde(rename = "link_for", alias = "link")]
+    Link {
+        n: u32,
+        pr: String,
+        /// このあとも、チケットの PR が続くか(言い直すとき)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<bool>,
+    },
     /// PR `n` のあとも、チケットの PR が続くかを言い直す
     Mark { n: u32, more: bool },
     /// PR `n` を積んだ先を、下の PR `on` にする(無ければ、積んだことを外す)
