@@ -97,6 +97,8 @@ fn a_command_runs_as_it_is_after_waiting_for_its_turn() {
     assert!(ended("sleep 601")["ran_ms"].as_u64().unwrap() > 0);
 }
 
+/// 終わり方は macOS でだけ分かるので、ほかでは短いとみなさない
+#[cfg(target_os = "macos")]
 #[test]
 fn what_is_always_short_does_not_wait_for_a_heavy_one() {
     let l = Launcher::new();

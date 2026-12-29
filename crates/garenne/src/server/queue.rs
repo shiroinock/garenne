@@ -102,7 +102,8 @@ async fn asker_ended(core: &Arc<Core>, by: Option<String>) {
 pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
     let mut v = with_queue(core, |q| {
         let (limits, warning) = Limits::load();
-        q.view(limits, warning)
+        let no_room = || Some(format!("短いものを並べて流せない: {:#}", crate::room::Settings::load().err()?));
+        q.view(limits, warning.or_else(no_room))
     })
     .await?;
     let tasks: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.task.clone()).collect();
@@ -130,7 +131,7 @@ pub(super) async fn queue_run(
     pid: Option<i32>,
     op: Op,
 ) -> Result<()> {
-    let Op::QueueRun { cmd, cwd, task, weight, priority, queued_ms } = op else { unreachable!() };
+    let Op::QueueRun { cmd, cwd, task, weight, priority, alone, queued_ms } = op else { unreachable!() };
     let proc = pid.and_then(|p| u32::try_from(p).ok()).and_then(|p| Some((p, process_start(p)?)));
     if proc.is_none() {
         return send(&mut wr, &Response::err("呼び手のプロセスが分からない")).await;
@@ -139,7 +140,11 @@ pub(super) async fn queue_run(
     let by = from.clone();
     let (task, place) = with_tasks(&core, move |t| {
         let rec = by.as_deref().and_then(|s| t.of_session(s)).or_else(|| t.get(task.as_deref()?));
-        Ok((rec.map(|t| t.id.clone()), rec.map_or(cwd, |t| t.repo.clone())))
+        // タスクの中からほかのリポジトリで流したものを、このタスクのリポジトリの記録と混ぜない
+        let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let here = |t: &&crate::task::TaskRec| [&t.worktree, &t.repo].iter().any(|d| real(&cwd).starts_with(real(d)));
+        let repo = rec.filter(here).map(|t| t.repo.clone());
+        Ok((rec.map(|t| t.id.clone()), repo.unwrap_or(cwd)))
     })
     .await?;
     let job = Job {
@@ -156,6 +161,8 @@ pub(super) async fn queue_run(
         proc,
         short: false,
         aside: false,
+        guess_ms: None,
+        alone,
     };
     let (id, mut turn) = with_queue(&core, move |q| q.add(job)).await?;
     pump(&core).await;
@@ -239,6 +246,8 @@ pub(super) async fn step_turn(
         proc: None,
         short: false,
         aside: false,
+        guess_ms: None,
+        alone: false,
     };
     let (id, mut started) = with_queue(core, move |q| q.add(job)).await?;
     let turn = Turn { core: core.clone(), id };

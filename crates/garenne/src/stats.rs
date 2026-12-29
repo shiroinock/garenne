@@ -91,6 +91,11 @@ pub struct Numbers {
     pub short_waited: Span,
     #[serde(default)]
     pub long_waited: Span,
+    /// 流す長さの見込みが付いていたものの、実際との差と、そのうち2倍より大きく外れた回数(10秒までの差は数えない)
+    #[serde(default)]
+    pub guess_off: Span,
+    #[serde(default)]
+    pub guess_missed: usize,
     pub steps: Vec<Step>,
     /// チケットを書いてから、はじめて渡すまで
     pub ticket_given: Span,
@@ -260,6 +265,7 @@ impl Records {
         let within = |at: u64| (from_ms..to_ms).contains(&at);
         let mut n = Numbers { commands: self.commands(&within), steps: self.steps(&within), ..Default::default() };
         (n.short_waited, n.long_waited) = self.heavy_waits(&within);
+        self.guesses(&within, &mut n);
         self.tickets(&within, &mut n);
         self.questions(&within, &mut n);
         n.pr_merged = self.prs(&within);
@@ -268,6 +274,17 @@ impl Records {
         n.spare = self.spare(&within);
         n.starts = self.starts(&within);
         Period { v: VERSION, from_ms, to_ms, numbers: n }
+    }
+
+    fn guesses(&self, within: &impl Fn(u64) -> bool, n: &mut Numbers) {
+        let mut off = Vec::new();
+        for e in self.queue.iter().filter(|e| within(at(e)) && e["t"] == "ended") {
+            let (Some(guess), Some(ran)) = (e["guess_ms"].as_u64(), e["ran_ms"].as_u64()) else { continue };
+            let by = guess.abs_diff(ran);
+            n.guess_missed += (by > 10_000 && guess.max(ran) > 2 * guess.min(ran)) as usize;
+            off.push(by);
+        }
+        n.guess_off = Span::of(off);
     }
 
     /// 重いものとして頼まれたものの、待った長さ。前の記録とも比べられるように、並べて流したかでなく、かかった長さで分ける
@@ -675,6 +692,15 @@ pub fn print(r: &Report) {
     let aside = |n: &Numbers| n.commands.iter().fold((0, 0), |(a, l), c| (a + c.aside, l + c.aside_long));
     let ((all, long), (old_all, old_long)) = (aside(n), aside(b));
     println!("  重いものと並べて流した短いもの\t{all}({old_all})\tそのうち1分を超えた {long}({old_long})");
+    println!(
+        "  流す長さの見込みと実際の差\t{}({})\t真ん中 {}({})\t2倍より大きく外れた {}({})",
+        n.guess_off.count,
+        b.guess_off.count,
+        len(&n.guess_off),
+        len(&b.guess_off),
+        n.guess_missed,
+        b.guess_missed
+    );
     println!("\nワークフローの段(段\t回数\t真ん中\t合計\t落ちた\t戻った\tこのまま進めた\tトークン)");
     let gone = b.steps.iter().filter(|o| !n.steps.iter().any(|s| s.name == o.name));
     let gone = gone.map(|o| Step { name: o.name.clone(), ..Default::default() });
@@ -938,6 +964,15 @@ mod tests {
         let c = &n.commands[0];
         assert_eq!((c.ran.count, c.aside, c.aside_long), (4, 2, 1));
         assert_eq!((n.short_waited.total_ms, n.long_waited.total_ms), (8, 11));
+        let guessed = |guess: Option<u64>, ran: u64| json!({ "t": "ended", "at_ms": T, "cmd": "x", "weight": "heavy", "guess_ms": guess, "ran_ms": ran });
+        let queue = vec![
+            guessed(None, 5),
+            guessed(Some(9000), 1000),
+            guessed(Some(9000), 90_000),
+            guessed(Some(90_000), 60_000),
+        ];
+        let n = Records { queue, ..records() }.period(T, T + 1).numbers;
+        assert_eq!((n.guess_off.count, n.guess_off.median_ms, n.guess_missed), (3, 30_000, 1));
     }
 
     #[test]

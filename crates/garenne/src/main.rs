@@ -330,6 +330,9 @@ enum QueueCmd {
         /// merge(マージ待ちの検査)・normal・trial(試しの確認)の順に流す。長く待ったものは、追い越されなくなる
         #[arg(long, value_enum, default_value = "normal")]
         priority: garenne::queue::Priority,
+        /// 重いもののうち、いつも短いものとも並べない(長さを測るときに付ける)
+        #[arg(long)]
+        alone: bool,
         #[arg(last = true, required = true)]
         argv: Vec<std::ffi::OsString>,
     },
@@ -1061,8 +1064,8 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         // 本体を使えなくても流す
-        Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, argv }), .. } => {
-            let ask = garenne::queue::Ask { argv: argv.clone(), weight: *weight, priority: *priority };
+        Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, argv }), .. } => {
+            let ask = garenne::queue::Ask { argv: argv.clone(), weight: *weight, priority: *priority, alone: *alone };
             return garenne::queue::run(&sock, &data, ask).await;
         }
         Cmd::ShellSetup { current } => {
