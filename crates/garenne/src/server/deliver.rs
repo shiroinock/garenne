@@ -176,7 +176,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             let from = req.from.unwrap_or_else(|| crate::HUMAN.into());
             let st = store.notify(&to, &from, kind, body, answer, ticket, about)?;
             // 窓口には、届いたことだけを決まった文で知らせて起こす(中身は窓口が自分で読む)
-            if desk && kind.needs_session() && from != to {
+            if desk && crate::store::wakes(&to, &from, kind) {
                 core.wake.reported.notify_one();
             }
             // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。

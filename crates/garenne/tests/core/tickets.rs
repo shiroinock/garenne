@@ -436,8 +436,29 @@ fn reports_wake_the_desk_without_their_text() {
     let wakes = || unread(&l, &desk).into_iter().filter(|n| n["wake"] == true).collect::<Vec<_>>();
     let quiet = || std::thread::sleep(Duration::from_millis(900));
 
-    // ふつうの知らせでは起こさない
-    send("info", "ひとこと");
+    // 渡したことにする
+    let hand_over = || {
+        let seq = wakes()[0]["seq"].to_string();
+        ok(&l.cli_as(Some(&desk), &["inbox", "--shown", &seq]));
+        ok(&l.cli_as(Some(&desk), &["inbox", "--given", &seq]));
+    };
+
+    // 人が自分で置いたもの・窓口が自分に置いたものでは起こさない
+    ok(&l.cli(&["notify", "--to", &desk, "人のメモ"]));
+    ok(&l.cli_as(Some(&desk), &["notify", "--to", &desk, "自分のメモ"]));
+    quiet();
+    assert!(wakes().is_empty(), "{:?}", wakes());
+    // ほかのセッションからは、ふつうの知らせだけでも起こす。続けて届いたら1度にまとめ、同じもので繰り返さない
+    send("info", "秘密のひとこと");
+    send("info", "もう1つ");
+    until(&l, "起こさない", || !wakes().is_empty());
+    let w = wakes();
+    let body = w[0]["body"].as_str().unwrap();
+    assert!(w.len() == 1 && body.contains("セッションから知らせが届いた") && !body.contains("秘密"), "{w:?}");
+    // 起こすための知らせは、一覧に出さない
+    let seen = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "recent", "session": desk, "limit": 9}));
+    assert!(!seen.to_string().contains("知らせが届いた"), "{seen}");
+    hand_over();
     quiet();
     assert!(wakes().is_empty(), "{:?}", wakes());
     // 続けて届いた報告と質問は、まとめて1度だけ知らせる。送り手の文は入れない
@@ -446,17 +467,13 @@ fn reports_wake_the_desk_without_their_text() {
     until(&l, "起こさない", || !wakes().is_empty());
     let w = wakes();
     assert_eq!((w.len(), &w[0]["from"]), (1, &"garenne:task".into()));
-    assert!(!w[0]["body"].as_str().unwrap().contains("秘密"), "{w:?}");
+    let body = w[0]["body"].as_str().unwrap();
+    assert!(body.contains("報告か質問が届いた") && !body.contains("秘密"), "{w:?}");
     // まだ渡せていなければ、足さない
     send("report", "続き");
     quiet();
     assert_eq!(wakes().len(), 1);
     // 渡し終えて、まだ読んでいないあいだは、同じ報告で繰り返さない。新しく届けば起こす
-    let hand_over = || {
-        let seq = wakes()[0]["seq"].to_string();
-        ok(&l.cli_as(Some(&desk), &["inbox", "--shown", &seq]));
-        ok(&l.cli_as(Some(&desk), &["inbox", "--given", &seq]));
-    };
     hand_over();
     send("report", "1つ目");
     std::thread::sleep(Duration::from_millis(100));
