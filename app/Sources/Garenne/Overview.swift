@@ -839,7 +839,7 @@ extension SelfTest {
         await record("busy") { st.close() }
         ws.switchTo(first)
         await rest(0.5)
-        SidebarState.shared.open(.waiting)
+        SidebarState.shared.open(.board)
         await rest(1)
         await record("sidebar") { st.close() }
         await record("sidebar-other") { st.pick(second) }
