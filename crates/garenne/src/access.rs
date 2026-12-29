@@ -463,6 +463,11 @@ mod tests {
         // どちらのタスクの記録にも、手を付けられる
         assert!(at("/tmp").leads(t.get(&a).unwrap()) && at("/tmp").leads(t.get(&c).unwrap()));
         assert!(in_led_task(&t, "claude-llllll", "claude-iiiiii"));
+        // 書いた文の相対パスは、もう一方のタスクの worktree にいるときだけ、そのタスクの worktree から見る
+        let rec = t.get(&a).unwrap();
+        let base = |cwd: &str| rec.path_base(t.all(), "claude-llllll", Some(cwd.into()));
+        assert_eq!((base("/w/c/sub"), base("/elsewhere")), (rec.worktree.clone(), "/elsewhere".to_string()));
+        assert_eq!(base(&format!("{}/sub", rec.worktree)), format!("{}/sub", rec.worktree));
         // 役を外されたら、どのタスクのリードでもない(迷わない)
         let was = Caller::Session { id: "claude-llllll".into(), role: None, dir: Some("/tmp".into()) };
         assert!(was.led_task(&t).unwrap().is_none());

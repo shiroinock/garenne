@@ -1004,10 +1004,17 @@ impl TaskRec {
         self.answers.iter().filter(|a| a.screen && a.told.is_none())
     }
 
-    /// このタスクのことを書いた文の、相対パスの基準。書いたセッションの作業フォルダ `cwd` が worktree の外なら(タスクを
-    /// 2つ持つリードは、もう一方で立っている)、worktree
-    pub fn path_base(&self, cwd: Option<&str>) -> String {
-        cwd.filter(|c| Path::new(c).starts_with(&self.worktree)).unwrap_or(&self.worktree).to_string()
+    /// セッション `from` がこのタスクのことを書いた文の、相対パスの基準。ふつうはその作業フォルダ `cwd`。それが、`from` の
+    /// 入っているほかのタスク(`all` から探す)の worktree の中なら、このタスクの worktree
+    pub fn path_base<'a>(&self, all: impl Iterator<Item = &'a TaskRec>, from: &str, cwd: Option<String>) -> String {
+        let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let Some(cwd) = cwd else { return self.worktree.clone() };
+        let (dir, own) = (real(&cwd), real(&self.worktree));
+        let mut others = all.filter(|t| t.id != self.id && t.sessions.iter().any(|s| s == from));
+        if !dir.starts_with(&own) && others.any(|t| dir.starts_with(real(&t.worktree))) {
+            return self.worktree.clone();
+        }
+        cwd
     }
 
     /// PR の状態からみて、まだ片付けられない理由(残った変更は別に確かめる)。空なら片付けてよい

@@ -278,7 +278,10 @@ async fn recent(core: &Arc<Core>, session: String, limit: u32) -> Result<Vec<cra
             let mine =
                 || t.all().filter(|t| t.sessions.contains(&n.notice.from)).max_by_key(|t| (!t.closed, t.created_ms));
             let about = n.notice.about.as_ref().and_then(|id| t.get(id));
-            n.cwd = about.map(|t| t.path_base(n.cwd.as_deref())).or(n.cwd.take());
+            n.cwd = match about {
+                Some(a) => Some(a.path_base(t.all(), &n.notice.from, n.cwd.take())),
+                None => n.cwd.take(),
+            };
             let mine = about.or_else(mine);
             (n.task, n.title) = mine.map(|t| (t.id.clone(), t.title.clone())).unzip();
         }
