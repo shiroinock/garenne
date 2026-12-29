@@ -9,10 +9,21 @@ try {
   const browser = file => names.test(file) || firefox.test(file) || webkit.test(file)
   // 窓を出す指定は外す(包みの側が勝つ)
   const shows = /^--?(headless(=.*)?|headed|auto-open-devtools-for-tabs|start-maximized|start-fullscreen|kiosk)$/
+  // 窓ありで頼まれたものを、窓なしにしたことを残す(<データの置き場>/bin/<印>/ から2つ上)。引数は残さない
+  const note = app => {
+    try {
+      const { appendFileSync } = require('node:fs'), { join } = require('node:path')
+      const line = { v: 1, at_ms: Date.now(), session: process.env.GARENNE_SESSION_ID || undefined, what: 'headless', app }
+      appendFileSync(join(__dirname, '../../window-gates.jsonl'), JSON.stringify(line) + '\n', { mode: 0o600 })
+    } catch {
+      // 残せなくても、ブラウザは立てる
+    }
+  }
   const quiet = (file, args) => {
     if (!browser(file) || !Array.isArray(args) || args.some(a => a === '--version')) return args
     // 引数の頭は、プログラムの名前
     const [name, ...rest] = args
+    if (!rest.some(a => /^--?headless(=(?!false$).*)?$/.test(a))) note(require('node:path').basename(file))
     const flag = names.test(file) ? '--headless=new' : firefox.test(file) ? '-headless' : '--headless'
     return [name, flag, ...rest.filter(a => !shows.test(a))]
   }

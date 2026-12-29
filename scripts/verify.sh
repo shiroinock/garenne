@@ -21,6 +21,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # 置き場に入ると GARENNE_* を外すので、先に取っておく
 front="${GARENNE_SELFTEST_FRONT:-}"
+# macOS がクラッシュの報告を書くところ(この確かめ自体を試すときだけ、別のフォルダを指す)
+reports="${GARENNE_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports}"
 die() { echo "verify.sh: $*" >&2; exit 1; }
 [ -z "$front" ] || [ "${#front}" -ge 2 ] || die "GARENNE_SELFTEST_FRONT には、人が「いま前に出してよい」と言った言葉をそのまま入れる(窓が出て、打っているキーを取るので)。言われていないなら、付けない"
 
@@ -143,10 +145,12 @@ app() {
     echo "$!" > "$G/watch.pid"
     for ((i = 0; i < 50; i++)); do ! grep -q 'WATCH ready' "$G/watch.log" || break; sleep 0.1; done
     grep -q 'WATCH ready' "$G/watch.log" || die "見張りが立たない(記録: $G/watch.log)"
+    touch "$G/began"
   fi
   env SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" ${front:+GARENNE_SELFTEST_FRONT="$front"} nohup "$bin" > "$G/$mode.log" 2>&1 &
   pid=$!
   echo "$pid" > "$G/app.pid"
+  echo "$pid" > "$G/app.last"
   echo "$mode" > "$G/app.mode"
   # 立ち上がって数えられるようになってから、番を渡す
   sleep 1
@@ -302,15 +306,40 @@ stop_app() {
   unwatch
 }
 
+# 試しのもの(この置き場・このチェックアウトのものと、試しの画面の子)が落ちた報告が増えていれば、その場所を出す。
+# 落ちると、macOS が人の画面に知らせを出す
+crashed() {
+  [ -f "$G/began" ] || return 0
+  # 報告は、落ちて数秒してから書かれる
+  sleep 3
+  find "$reports" -maxdepth 1 -name '*.ips' -newer "$G/began" -print0 2>/dev/null |
+    python3 -I -c '
+import json, os, sys
+places = [os.path.realpath(p) + "/" for p in sys.argv[2:]]
+for f in filter(None, sys.stdin.buffer.read().split(b"\0")):
+    try:
+        b = json.loads(open(f, errors="replace").read().split("\n", 1)[1])
+    except (OSError, ValueError, IndexError):
+        continue
+    exe = os.path.realpath(b.get("procPath") or "/")
+    if any(exe.startswith(p) for p in places) or str(b.get("parentPid")) == sys.argv[1]:
+        print(os.fsdecode(f))
+' "${1:-0}" "$G" "$root/target" "$root/app/.build"
+}
+
 # 見張りが動いているか
 watching() { case "$(ps -o command= -p "$(cat "$G/watch.pid")" 2>/dev/null)" in *"trialwatch $G/"*) ;; *) return 1 ;; esac; }
 
 # 見張りを終わらせ、人の画面に出ていたか、終わりまで見張れていなければ落とす
 unwatch() {
+  local fell
   [ -f "$G/watch.pid" ] || return 0
   if watching; then end "$(cat "$G/watch.pid")"; fi
   rm -f "$G/watch.pid"
   sed 's/^/見張り: /' "$G/watch.log"
+  fell="$(crashed "$(cat "$G/app.last" 2>/dev/null)")"
+  rm -f "$G/began"
+  [ -z "$fell" ] || die "試しのものが落ちて、人の画面に知らせが出た。流し直さず、窓口に上げる: $fell"
   grep -q 'WATCH end' "$G/watch.log" || die "見張りが途中で終わったので、出ていなかったとは言えない(記録: $G/watch.log)"
   ! grep -q 'WATCH BAD' "$G/watch.log" || die "見張りが落とした。人の画面に出たのなら、流し直さず、窓口に上げる(記録: $G/watch.log)"
 }

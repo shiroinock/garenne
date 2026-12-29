@@ -36,8 +36,11 @@ fn core_starts_lists_and_stops_sessions() {
     let mut placed: Vec<_> =
         std::fs::read_dir(Path::new(g).parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
     placed.sort();
-    let want: &[&str] =
-        if cfg!(target_os = "macos") { &["garenne", "headless.cjs", "open", "osascript"] } else { &["garenne"] };
+    let want: &[&str] = if cfg!(target_os = "macos") {
+        &["garenne", "garenne-headless.cjs", "open", "osascript"]
+    } else {
+        &["garenne"]
+    };
     assert_eq!(placed, want);
     // 作業フォルダは呼んだ人のフォルダ
     let here = l.core.dir.canonicalize().unwrap();

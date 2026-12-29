@@ -111,5 +111,9 @@ fn gates_refuse_to_open_things() {
         assert_eq!(o.status.code(), Some(1), "{args:?}");
         assert!(String::from_utf8_lossy(&o.stderr).contains("人が作業している画面"), "{o:?}");
     }
+    // 断った回数だけ残り、引数は残らない
+    let kept = std::fs::read_to_string(l.core.data().join("window-gates.jsonl")).unwrap();
+    assert_eq!(kept.lines().count(), 3, "{kept}");
+    assert!(kept.contains("\"refused\"") && !kept.contains("Safari") && !kept.contains("example.com"), "{kept}");
     assert_eq!(gate(&["rm", "x"]).status.code(), Some(2), "知らない道具は流さない");
 }

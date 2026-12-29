@@ -1,7 +1,7 @@
 //! エージェントの立てたアプリが、人の画面に窓を出す・手前を取るのを、仕組みで止める。
 //!
 //! 3つを重ねる。
-//! 1. いつも窓なしにする:エージェントの Node が立てるブラウザに、窓なしの指定を必ず足す(`windows/headless.cjs`。環境変数
+//! 1. いつも窓なしにする:エージェントの Node が立てるブラウザに、窓なしの指定を必ず足す(`windows/garenne-headless.cjs`。環境変数
 //!    `NODE_OPTIONS` で読ませる)。Playwright・Puppeteer・chrome-devtools-mcp は、どう頼んでもここを通るので、断られも止められもせず、
 //!    窓なしで普通に動く。
 //! 2. 入口で断る:エージェントの `PATH` の先頭に、`open` と `osascript` の包みを置き、人の画面に出る使い方を断る([`gate`])。
@@ -102,6 +102,31 @@ pub(crate) fn keep(data: &Path, found: &Found) -> Result<()> {
     let path = data.join("windows.jsonl");
     crate::store::read_repaired(&path)?;
     crate::store::append_json(&path, &Line { v: LINE_VERSION, at_ms: crate::store::now_ms(), found: found.clone() })
+}
+
+/// 入口でしたこと。`<データの置き場>/window-gates.jsonl` に、包みと `garenne-headless.cjs` が直に書く
+#[derive(Serialize, Deserialize)]
+struct GateLine {
+    v: u32,
+    at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    what: GateDid,
+    /// ブラウザか、断った道具の名前
+    app: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GateDid {
+    /// 窓ありで頼まれたブラウザを、窓なしにした
+    Headless,
+    /// `open`・`osascript` を断った
+    Refused,
+}
+
+pub(crate) fn check_gate_line(raw: &[u8]) -> Result<(), String> {
+    crate::store::check_line::<GateLine>(raw, Some(LINE_VERSION))
 }
 
 /// アプリの頭のプログラムなら、その名前(アプリの中の、手伝いのアプリは除く)
@@ -224,6 +249,21 @@ impl Guard {
             }
             self.family.extend(new);
         }
+        // 段が、本体の子として先に見つかり、あとからリードのものと分かることがある。先に見つけた子孫にも伝える
+        loop {
+            let known = |pid: &u32| self.family.get(pid).and_then(|(_, who)| who.clone());
+            let late: Vec<_> = all
+                .iter()
+                .filter(|p| !roots.contains_key(&p.pid) && self.family.get(&p.pid).is_some_and(|f| f.1.is_none()))
+                .filter_map(|p| Some((p.pid, known(&p.parent)?)))
+                .collect();
+            if late.is_empty() {
+                break;
+            }
+            for (pid, who) in late {
+                self.family.entry(pid).and_modify(|f| f.1 = Some(who));
+            }
+        }
         let mut hits = Vec::new();
         let latest = all.iter().map(|p| p.start).max().unwrap_or(0);
         for p in all.iter().filter(|p| p.start >= self.since && p.pid != self.me) {
@@ -302,7 +342,7 @@ const MOZ: &str = "MOZ_HEADLESS";
 const GATES: &[&str] = &["open", "osascript"];
 
 /// Node に読ませるもの
-const SHIM: &str = "headless.cjs";
+const SHIM: &str = "garenne-headless.cjs";
 
 /// エージェントの `PATH` の先頭のフォルダに、包みと、Node に読ませるものを置く(macOS だけ)
 /// 包みは `garenne`(シェルの文。無ければ、同じフォルダのもの)を呼ぶ
@@ -310,7 +350,7 @@ pub(crate) fn write_gates(dir: &Path, garenne: Option<&Path>) -> Result<()> {
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
-    crate::wrap::write_if_changed(&dir.join(SHIM), include_str!("windows/headless.cjs"), 0o644)?;
+    crate::wrap::write_if_changed(&dir.join(SHIM), include_str!("windows/garenne-headless.cjs"), 0o644)?;
     let exe = match garenne {
         Some(g) => crate::wrap::sh_quote(g.to_str().context("garenne の場所が UTF-8 でない")?),
         None => "\"$(dirname \"$0\")/garenne\"".into(),
@@ -365,19 +405,27 @@ pub(crate) fn step_env(
 /// 人のシェルのペインに渡す前に、エージェントのためのもの(包みのフォルダと、窓なしの指定)を外す。エージェントが立てた画面の
 /// ペインを人が使っても、`open` を断らないように
 pub(crate) fn for_people(path: &str, node: Option<&str>, moz: bool) -> (String, Vec<(&'static str, String)>) {
-    let ours = |d: &str| Path::new(d).join(SHIM).is_file();
+    // 名前だけでなく、中身も自分が書いたものか
+    let mine = |f: &Path| std::fs::read_to_string(f).is_ok_and(|s| s.starts_with("// garenne が書く。"));
+    let ours = |d: &str| mine(&Path::new(d).join(SHIM));
     let kept: Vec<&str> = path.split(':').filter(|d| d.is_empty() || !ours(d)).collect();
     let mut env = Vec::new();
     if let Some(n) = node.filter(|n| n.contains(SHIM)) {
-        // 自分で足した `--require "…/headless.cjs"` だけを外す
+        // 自分で足した `--require "…/garenne-headless.cjs"` だけを外す
         let mut rest = n.to_string();
         while let Some(end) = rest.find(&format!("/{SHIM}\"")) {
             let Some(start) = rest[..end].rfind("--require \"") else { break };
-            rest.replace_range(start..end + SHIM.len() + 2, "");
+            let file = start + "--require \"".len()..end + 1 + SHIM.len();
+            if !mine(Path::new(&rest[file.clone()].replace("\\\"", "\"").replace("\\\\", "\\"))) {
+                break;
+            }
+            rest.replace_range(start..file.end + 1, "");
         }
-        env.push(("NODE_OPTIONS", rest.trim().to_string()));
-        if moz {
-            env.push((MOZ, String::new()));
+        if rest != n {
+            env.push(("NODE_OPTIONS", rest.trim().to_string()));
+            if moz {
+                env.push((MOZ, String::new()));
+            }
         }
     }
     (kept.join(":"), env)
@@ -433,9 +481,10 @@ fn script_of(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Option<
         match a.as_str() {
             "-e" => said.push(it.next()?.clone()),
             "-l" | "-s" => drop(it.next()),
-            "-" => return stdin(),
+            // 文を渡したあとの `-` は、その文への引数
+            "-" if said.is_empty() => return stdin(),
             // くっつけて書いた文(`-e'…'`)や、知らない形は、流すものと見たものが食い違いうるので、読めないとする
-            f if f.starts_with('-') => return None,
+            f if f.starts_with('-') && f != "-" => return None,
             _ if !said.is_empty() => break,
             file => return std::fs::read_to_string(file).ok(),
         }
@@ -446,7 +495,7 @@ fn script_of(args: &[String], stdin: impl FnOnce() -> Option<String>) -> Option<
 const REFUSED: &str = "garenne: 人が作業している画面に出るので、流さない";
 
 /// `garenne window-gate <道具> <引数…>`。戻らない
-pub fn gate(tool: &str, args: &[std::ffi::OsString]) -> ! {
+pub fn gate(tool: &str, args: &[std::ffi::OsString], data: &Path) -> ! {
     use std::io::{IsTerminal, Read, Write};
     use std::os::unix::process::CommandExt;
     let Some(tool) = GATES.iter().find(|g| **g == tool) else {
@@ -496,6 +545,15 @@ pub fn gate(tool: &str, args: &[std::ffi::OsString]) -> ! {
             "{REFUSED}({tool})。中身を見るだけなら、ファイルを読むか、窓なしの道具(ブラウザなら `--headless=new`)を使う。"
         ),
     }
+    let line = GateLine {
+        v: LINE_VERSION,
+        at_ms: crate::store::now_ms(),
+        session: std::env::var(crate::SESSION_ENV).ok(),
+        what: GateDid::Refused,
+        app: (*tool).into(),
+    };
+    // 残せなくても、断ることは変わらない
+    let _ = crate::store::append_json(&data.join("window-gates.jsonl"), &line);
     eprintln!("人が自分で開くなら、Claude Code の `!` でなく、シェルのペインで打つ。");
     std::process::exit(1);
 }
@@ -682,6 +740,24 @@ mod tests {
         assert_eq!(got, [(15, What::Stopped), (16, What::Seen)]);
     }
 
+    /// 段が、本体の子として先に見つかっても、あとからそのタスクのリードのものと分かる
+    #[test]
+    fn steps_found_early_get_their_lead() {
+        let mut g = Guard::new(100, ME);
+        let (sup, sh) = (run(12, ME, 110), run(13, 12, 111));
+        let look = Fake(HashMap::from([
+            (ME, ("/bin/garenne", None)),
+            (12, ("/bin/garenne", Some(vec!["step-run"]))),
+            (13, ("/bin/sh", None)),
+            (14, (CHROME, Some(vec![]))),
+        ]));
+        let me: Root = (ME, 50, None);
+        assert!(g.step(std::slice::from_ref(&me), &[run(ME, 1, 50), sup, sh], &look).is_empty());
+        let all = [run(ME, 1, 50), sup, sh, run(14, 13, 120)];
+        let got = g.step(&[me, (12, 110, Some("lead".into()))], &all, &look);
+        assert_eq!(got.iter().map(|h| h.found.session.as_deref()).collect::<Vec<_>>(), [Some("lead")]);
+    }
+
     #[test]
     fn apps_opened_through_launchd_are_only_noted() {
         let mut g = Guard::new(100, ME);
@@ -699,7 +775,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("garenne shim {}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(node_options(&d, None), None, "用意が無ければ、Node が立たなくなるので足さない");
-        std::fs::write(d.join(SHIM), "").unwrap();
+        std::fs::write(d.join(SHIM), include_str!("windows/garenne-headless.cjs")).unwrap();
         let mine = format!("--require \"{}\"", d.join(SHIM).display());
         assert_eq!(node_options(&d, Some(" ")), Some(mine.clone()));
         let both = node_options(&d, Some("--max-old-space-size=99")).unwrap();
@@ -711,6 +787,9 @@ mod tests {
         assert_eq!(path, "/usr/bin");
         assert_eq!(env, [("NODE_OPTIONS", "--max-old-space-size=99".into()), (MOZ, String::new())]);
         assert_eq!(for_people("/bin", Some("--x"), true), ("/bin".into(), vec![]), "人が決めたものは変えない");
+        std::fs::write(d.join(SHIM), "人のもの").unwrap();
+        let path = format!("{}:/usr/bin", d.display());
+        assert_eq!(for_people(&path, Some(&both), true), (path.clone(), vec![]), "同じ名前の、人のものは残す");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -734,6 +813,7 @@ mod tests {
         assert_eq!(judge_script(Some("return 1 + 1")), Gate::Pass);
         assert_eq!(script_of(&v(&["-l", "JavaScript", "-e", "a", "-e", "b", "x"]), || None), Some("a\nb".into()));
         assert_eq!(script_of(&v(&["-"]), || Some("s".into())), Some("s".into()));
+        assert_eq!(script_of(&v(&["-e", "activate", "-"]), || Some(String::new())), Some("activate".into()));
         assert_eq!(script_of(&v(&["/no/such"]), || Some("s".into())), None);
         assert_eq!(script_of(&v(&["-eactivate"]), || Some(String::new())), None, "くっつけて書いた文を見落とさない");
     }
