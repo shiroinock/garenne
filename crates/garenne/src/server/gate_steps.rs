@@ -94,7 +94,17 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
         Some(_) => None,
         None => {
             let plan = t.next_pr();
-            let plan = plan.context("出す予定の PR が無い。`garenne task pr plan <題> --body-file <本文>` で足す")?;
+            let plan = plan.with_context(|| {
+                let left = t.prs.iter().filter(|p| p.state == PrState::NotCreated);
+                let left: Vec<_> = left.map(|p| format!("{}「{}」", p.n, p.title)).collect();
+                match left.is_empty() {
+                    true => "出す予定の PR が無い。`garenne task pr plan <題> --body-file <本文>` で足す".to_string(),
+                    false => format!(
+                        "このワークフローのチケットの、出す予定の PR が無い(残っているのは、ほかのチケットのもの: {})。チケットを指し間違えていないかを見る。無ければ `garenne task pr plan <題> --body-file <本文> --ticket <ID>` で足す",
+                        left.join("・")
+                    ),
+                }
+            })?;
             let body = plan.body.clone().with_context(|| {
                 format!("PR {} の本文が無い。`garenne task pr write {} --body-file <本文>` で書く", plan.n, plan.n)
             })?;
