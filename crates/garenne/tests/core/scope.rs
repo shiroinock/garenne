@@ -39,8 +39,14 @@ fn only_the_human_can_widen_what_is_left_to_agents() {
     ok(&l.cli(&["scope", "accept", &mark]));
 
     // 決めた表が効き、窓口とリードに届き、本体を立て直しても残る
-    for who in [&desk, &lead] {
-        assert!(unread(&l, who).iter().any(|n| n["body"].as_str().unwrap().contains("任せる範囲の表を変えた")));
+    let told = |l: &Launcher, who: &str| {
+        let got = unread(l, who).into_iter().filter(|n| n["body"].as_str().unwrap().contains("任せる範囲の表を変えた"));
+        got.count()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while [&desk, &lead].iter().any(|who| told(&l, who) == 0) {
+        assert!(std::time::Instant::now() < deadline, "{}", l.log());
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     refused(l.cli_as(Some(&desk), &["ticket", "start", &b, "--why", "x"]), "任せる範囲");
     l.crash_and_restart();

@@ -318,8 +318,10 @@ async fn change(
         }
         TicketAct::DoneByPr { id, pr } => {
             let old = get(core, &id).await?;
-            let t = old.clone();
+            let (t, human) = (old.clone(), who.human());
             with_tasks(core, move |ts| access::finish_by_pr(&who, &t, ts)).await?;
+            // GitHub に聞いているあいだに、人が表を変えたかもしれない
+            by_human_if_asked(core, human, &old.repo).await?;
             // 窓口が替わると、前の窓口が誰だったかは名簿から分からなくなるので、そのときの呼び名を書いておく
             let by = Names::load(core).await?.who(from.as_deref());
             let why = Some(format!("マージ済みの PR で片付いていたと、{by}が付けた:{pr}"));

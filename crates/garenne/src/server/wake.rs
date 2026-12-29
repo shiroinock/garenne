@@ -217,8 +217,9 @@ fn text(ready: &[Ticket], ask: &[String], causes: &[Cause], room: &str) -> Strin
         }
         _ => format!(
             "聞かずに渡してよいが、次のものは、任せる範囲の表で、始める前に人に聞くことにしてある(言われたことを --human に\
-             添える):{}。",
-            ask.iter().take(MAX_IDS).map(String::as_str).collect::<Vec<_>>().join("・")
+             添える):{}{}。",
+            ask.iter().take(MAX_IDS).map(String::as_str).collect::<Vec<_>>().join("・"),
+            if ask.len() > MAX_IDS { " ほか(`garenne ticket leads` で見る)" } else { "" }
         ),
     };
     format!(

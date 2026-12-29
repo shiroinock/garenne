@@ -29,7 +29,7 @@ pub async fn run(sock: &Path, json: bool, cmd: Option<ScopeCmd>) -> Result<()> {
     }
     print(&v);
     if accepted {
-        eprintln!("garenne: この表にした。窓口と、動いているリードに知らせた");
+        eprintln!("garenne: この表にした。変わったところは、窓口と、動いているリードに知らせる");
     }
     Ok(())
 }
