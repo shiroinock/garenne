@@ -156,11 +156,16 @@ pub(super) async fn flow_act(
             })
             .await
         }
-        TaskAct::FlowRaise { note } => {
+        TaskAct::FlowRaise { ask, note } => {
             let note =
                 crate::task::check_long_note(Some(note), "見立て")?.context("人が決められるように、見立てを書く")?;
             with_tasks(core, move |t| {
                 t.flow(&id, |t| match &t.flow {
+                    // 上げるつもりのものから、止まり直していたら断る(前の見立てを、別の止まり方に付けないように)
+                    Some(f) if f.lead_can_fix() && ask != crate::ask::flow_id(&t.id, f.asked) => bail!(
+                        "{ask} は、もう聞いていない(今は {})。様子を見直してから、上げ直す",
+                        crate::ask::flow_id(&t.id, f.asked)
+                    ),
                     Some(f) if f.lead_can_fix() => Ok(Some(FlowEvent::Raised { note })),
                     _ => bail!("人に上げられるのは、リードに任されて止まっているワークフローだけ"),
                 })
@@ -309,7 +314,8 @@ pub(super) fn flow_notice(
             let mut body = ask.as_ref().map(|a| a.notice()).unwrap_or_default();
             let quiet = ask.and_then(|a| t.quiet(&a.id));
             let raise = format!(
-                "人に決めてもらうしかないもの(手元では確かめられない、など)だけ、`garenne task flow raise \"<何が足りないかと、見立て>\" --task {id}` で人に上げる。"
+                "人に決めてもらうしかないもの(手元では確かめられない、など)だけ、`garenne task raise {} \"<何が足りないかと、見立て>\"` で人に上げる。",
+                crate::ask::flow_id(id, f.asked)
             );
             // 直せるのは誰か・人に出しているか・何を待っているかを、組み合わせごとに書く
             body.push_str(&match (quiet, f.lead_can_fix()) {

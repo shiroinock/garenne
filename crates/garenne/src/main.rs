@@ -453,11 +453,12 @@ enum TaskCmd {
         /// タスクの ID(既定は GARENNE_TASK_ID)
         id: Option<String>,
     },
-    /// 枠に残った変更を捨ててよいかを、見立てを添えて人に上げる(中身を見て、捨ててよさそうなときだけ)
+    /// リードに任されて人に出ていない質問を、見立てを添えて人に上げる。止まったワークフロー(直しても片付かないもの
+    /// だけ)と、枠に残った変更を捨ててよいか(中身を見て、捨ててよさそうなときだけ)
     Raise {
-        /// 聞いていることの ID(`garenne asks` に出る `<タスクの ID>/left-<回>`)
+        /// 聞いていることの ID(`garenne asks` に出る。`<タスクの ID>/flow-<回>` か `<タスクの ID>/left-<回>`)
         ask: String,
-        /// 何が消えるか(ファイルと変更の要約)と、自分の見立て
+        /// 何が足りないか・何が消えるかと、自分の見立て(画像は、絶対パスを書くとその場に並ぶ)
         note: String,
     },
     /// 枠に残ったマージされていない変更を、残すと答える(様子が変わるまで、聞き直さず、片付けもしない)
@@ -513,13 +514,6 @@ enum FlowCmd {
     },
     /// ワークフローをやめる(流しているコマンドは止める)
     Stop {
-        #[arg(long)]
-        task: Option<String>,
-    },
-    /// 止まって聞いていることを、見立てを添えて人に上げる(リードが直しても片付かないものだけ)
-    Raise {
-        /// 何が足りないかと、自分の見立て(画像は、絶対パスを書くとその場に並ぶ)
-        note: String,
         #[arg(long)]
         task: Option<String>,
     },
@@ -1728,7 +1722,6 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 }
                 FlowCmd::Retry { task } => (task, TaskAct::FlowRetry),
                 FlowCmd::Stop { task } => (task, TaskAct::FlowStop),
-                FlowCmd::Raise { note, task } => (task, TaskAct::FlowRaise { note }),
                 FlowCmd::Log { n, task } => {
                     let (res, _) = client::request(sock, Op::Task { id: task_id(task)? }).await?;
                     let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
@@ -1757,12 +1750,8 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     return Ok(());
                 }
             };
-            let raised = matches!(act, TaskAct::FlowRaise { .. });
             let t = task_act(sock, task_id(id)?, act).await?;
             print_flow(&t);
-            if raised {
-                print_raised(&t);
-            }
             Ok(())
         }
         TaskCmd::Hold { cmd } => {
@@ -1801,8 +1790,10 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Raise { ask, note } => {
             let id = ask.split_once('/').map(|(t, _)| t.to_string());
             let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
-            let t = task_act(sock, id, garenne::proto::TaskAct::LeftRaise { ask, note }).await?;
-            print_raised(&t);
+            use garenne::proto::TaskAct;
+            let flow = ask.contains("/flow-");
+            let act = if flow { TaskAct::FlowRaise { ask, note } } else { TaskAct::LeftRaise { ask, note } };
+            print_raised(&task_act(sock, id, act).await?);
             Ok(())
         }
         TaskCmd::Clean { id } => {

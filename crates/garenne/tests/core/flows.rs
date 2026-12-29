@@ -763,10 +763,17 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let f = asked(5);
     assert_eq!((&f["status"]["limit"], &f["failures"]["ver"]), (&false.into(), &1.into()), "{f}");
     let got = inbox();
-    assert!(got.contains("[確かめられなかった] unverified を見た") && got.contains("task flow raise"), "{got}");
+    assert!(
+        got.contains("[確かめられなかった] unverified を見た")
+            && got.contains(&format!("garenne task raise {id}/flow-")),
+        "{got}"
+    );
     assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]");
-    assert!(!l.cli_as(Some(&lead), &["task", "flow", "raise", " ", "--task", &id]).status.success());
-    flow(&["raise", "手元では動かせない\n進めてよいと思う"]);
+    assert!(!l.cli_as(Some(&lead), &["task", "raise", &two, " "]).status.success());
+    // 前の止まり方への見立ては、今のものに付けない
+    assert!(err(l.cli_as(Some(&lead), &["task", "raise", &one, "前の見立て"])).contains("もう聞いていない"));
+    assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]");
+    ok(&l.cli_as(Some(&lead), &["task", "raise", &two, "手元では動かせない\n進めてよいと思う"]));
     let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     let background = asks[0]["background"].as_str().unwrap();
     assert!(asks[0]["stuck"] == true && asks[0]["id"] == two.as_str(), "{asks}");
@@ -1338,7 +1345,7 @@ fn a_stop_nobody_can_fix_is_shown_to_the_human() {
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
     // 上げても、条件が済むまでは出ない。返事と、あとから受け取った窓口への知らせに、そう書く
-    let o = l.cli_as(Some(&lead), &["task", "flow", "raise", "見立て", "--task", &id]);
+    let o = l.cli_as(Some(&lead), &["task", "raise", &format!("{id}/flow-1"), "見立て"]);
     assert!(o.status.success() && String::from_utf8_lossy(&o.stderr).contains("済むまで人には出ない"), "{o:?}");
     ok(&l.cli(&["stop", &lead]));
     let until = Instant::now() + Duration::from_secs(30);
@@ -1351,7 +1358,7 @@ fn a_stop_nobody_can_fix_is_shown_to_the_human() {
         std::thread::sleep(Duration::from_millis(100));
     };
     assert!(told.contains("もう上げてある") && told.contains("人の画面には出さない"), "{told}");
-    assert!(!told.contains("flow raise"), "{told}");
+    assert!(!told.contains("task raise"), "{told}");
     ok(&l.cli(&["stop", &desk]));
     assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]");
     ok(&l.cli(&["task", "hold", "done", "1", "--task", &id]));

@@ -52,7 +52,9 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
         let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
         let (id, why) = (&key.0, &key.2);
         let how = if why == crate::ask::LEAD {
-            format!("リードが片付けるのを待っている。リードに様子を聞く(`garenne task show {id}` で見る)。")
+            format!(
+                "リード(いなければ窓口)が決めるのを待っている。`garenne task show {id}` で様子を見て、リードがいれば聞き、いなければ代わりに決める。"
+            )
         } else {
             format!(
                 "進んでいるかをリードに確かめ、要らなくなった条件は `garenne task hold done <番号> --task {id}` で外す(番号は `garenne task show {id}` で見る)。"

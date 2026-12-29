@@ -727,7 +727,7 @@ impl Tasks {
             Some(now) if now == ask => self.record(id, Event::LeftRaised { note }),
             Some(now) => bail!("{ask} は、もう聞いていない(今は {now})。中身を見直してから、上げ直す"),
             None => bail!(
-                "ここから上げられるのは、片付けで消える変更のことだけで、{ask} は聞いていない(止まったワークフローは `garenne task flow raise`)"
+                "{ask} は聞いていないか、人に上げるものでない(上げられるのは、止まったワークフローと、片付けで消える変更)"
             ),
         }
     }

@@ -332,9 +332,14 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     let background = asks[0]["background"].as_str().unwrap();
     assert!(asks[0]["id"] == second.as_str() && background.contains("試し書き"), "{asks}");
     assert!(slot.join("junk.txt").exists());
+    // 上げようとしたときに変わっていれば、古い一覧を人に見せず、聞き直す
+    std::fs::write(slot.join("junk.txt"), "again\n").unwrap();
+    refused(l.cli_as(Some(&desk), &["task", "raise", &second, "要らない"]), "聞いていない");
+    let third = left().unwrap();
+    assert_eq!(third, format!("{id}/left-3"));
 
     // 人が捨ててよいと答えると、本体が片付け、窓口に知らせる
-    ok(&l.cli_as(Some(&desk), &["answer", &second, "discard", "--human", "いいよ"]));
+    ok(&l.cli_as(Some(&desk), &["answer", &third, "discard", "--human", "いいよ"]));
     wait_for(&desk, "本体が片付けた");
     let t = task_json(&l, &id);
     assert_eq!((t["closed"].as_bool(), t["closed_reason"].as_str()), (Some(true), Some("片付けた")));
