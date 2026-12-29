@@ -3,12 +3,15 @@
 #
 # 使い方:
 #   scripts/ios.sh check               つなぎと登録の試験を流し、シミュレーター向けと端末向けに組み立てる(ios/build に)
-#   scripts/ios.sh sim new             試し用のシミュレーターを作って立ち上げ、その ID を出す(窓は出さない。人のものは使わない)
-#   scripts/ios.sh sim run <ID> <置き場> [pair]
+#   GARENNE_IOS_SIM_SAID=<人の言葉> scripts/ios.sh sim with <コマンド…>
+#                                      試し用のシミュレーターを1台立てて、コマンドを流し、終わったら止める(窓は出さない)。ふだんは
+#                                      使わない。人がよいと言ったときだけ。いつも「重い」の列で待ってから流す
+#   コマンドの中で:
+#   scripts/ios.sh sim run <置き場> [pair]
 #                                      アプリを入れ直して立ち上げる。pair を付けると、置き場(scripts/verify.sh new が出した
 #                                      もの)の本体の口を入れて番号を出し、QR を読んだことにして登録まで進める
-#   scripts/ios.sh sim shot <ID> <ファイル.png>
-#   scripts/ios.sh sim end <ID>        止めて消す
+#   scripts/ios.sh sim shot <ファイル.png>
+#   scripts/ios.sh sim off             残っていれば止める(コマンドの外で。動いている試しがあれば、終わるのを列で待つ)
 #   scripts/ios.sh device [--to <端末の名前か機種>] [--open]
 #                                      本物の iPhone 向けに署名して組み立て、上書きで入れる(アプリは消さないので、登録は残るはず)。
 #                                      流すのは窓口だけで、毎回、人に声をかけてから。鍵束の許可の窓が出たら、人が押す
@@ -24,7 +27,6 @@ export DEVELOPER_DIR="${GARENNE_XCODE:-/Applications/Xcode.app/Contents/Develope
 xc() { /usr/bin/xcrun "$@"; }
 
 app="$root/ios/build/Build/Products/Debug-iphonesimulator/Garenne.app"
-name=garenne-verify
 
 build() {
   local conf="$1" dest="$2"
@@ -35,21 +37,13 @@ build() {
 
 check() {
   /usr/bin/python3 -I "$root/scripts/ios-device-test.py"
+  /usr/bin/python3 -I "$root/scripts/ios-sim-test.py"
   xc swift test --package-path "$root/ios/Kit"
   # 手元の Team ID とアプリの ID は使わない(記録に出さない)。シミュレーターでは、署名はその場限りのものになる
   build Debug 'generic/platform=iOS Simulator'
   # 端末向けは、シミュレーターと違うところ(カメラ、つなぐ先の絞り)があるので、署名せずに組み立てるところまで見る
   build Release 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
   echo "通った: $app"
-}
-
-# ID が、sim new で作ったものか(人のシミュレーターに触らないように)
-ours() {
-  xc simctl list devices -j | /usr/bin/python3 -I -c '
-import json, sys
-all = [d for ds in json.load(sys.stdin)["devices"].values() for d in ds]
-sys.exit(0 if any(d["udid"] == sys.argv[1] and d["name"] == sys.argv[2] for d in all) else 1)' "${1:-}" "$name" ||
-    die "sim new で作ったものでない: ${1:-無し}"
 }
 
 # 本体の口を入れて、登録の番号を出し、QR の中身を出す
@@ -80,19 +74,17 @@ PY
 }
 
 sim() {
-  local cmd="${1:-}" id="${2:-}"
+  local cmd="${1:-}" id
   case "$cmd" in
-    new)
-      id="$(xc simctl create "$name" "iPhone 18 Pro")"
-      xc simctl bootstatus "$id" -b >/dev/null 2>&1
-      echo "$id"
-      ;;
+    run | shot) id="$(/usr/bin/python3 -I "$root/scripts/ios-sim.py" id)" ;;
+    *) exec /usr/bin/python3 -I "$root/scripts/ios-sim.py" "$@" ;;
+  esac
+  case "$cmd" in
     run)
-      ours "$id"
-      case "${3:-}" in /tmp/gv.*) ;; *) die "置き場(scripts/verify.sh new が出した /tmp/gv.…)を渡す" ;; esac
+      case "${2:-}" in /tmp/gv.*) ;; *) die "置き場(scripts/verify.sh new が出した /tmp/gv.…)を渡す" ;; esac
       [ -d "$app" ] || die "先に scripts/ios.sh check を流す"
       local qr=""
-      [ "${4:-}" != pair ] || qr="$(link "$3")"
+      [ "${3:-}" != pair ] || qr="$(link "$2")"
       xc simctl terminate "$id" dev.garenne.phone 2>/dev/null || true
       xc simctl install "$id" "$app"
       if [ -n "$qr" ]; then
@@ -102,9 +94,7 @@ sim() {
         SIMCTL_CHILD_GARENNE_TRIAL_SHOW="${GARENNE_TRIAL_SHOW-}" xc simctl launch "$id" dev.garenne.phone
       fi
       ;;
-    shot) ours "$id"; xc simctl io "$id" screenshot "${3:?撮る先のファイル}" ;;
-    end) ours "$id"; xc simctl shutdown "$id" || true; xc simctl delete "$id" ;;
-    *) die "使い方: ios.sh sim new | run <ID> <置き場> [pair] | shot <ID> <ファイル> | end <ID>" ;;
+    shot) xc simctl io "$id" screenshot "${2:?撮る先のファイル}" ;;
   esac
 }
 

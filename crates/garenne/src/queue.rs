@@ -18,6 +18,9 @@ const LINE_VERSION: u32 = 1;
 /// 待って止まらないように
 pub const HELD_ENV: &str = "GARENNE_QUEUE_HELD";
 
+/// 持っている枠の重さ。軽い枠の中から重いものを頼まれたら、重い枠も待つ(並ばずに流したときは、付けない)
+pub const WEIGHT_ENV: &str = "GARENNE_QUEUE_WEIGHT";
+
 /// 優先度の1段の差を、これだけ早く来たのと同じに数える(長く待ったものが、いつまでも追い越されないように)。見込みの差
 /// (いちばん大きくて 20 分)がどうでも、20 分早く来るまでは、上の段を追い越さない
 const STEP_MS: u64 = 40 * 60 * 1000;
@@ -56,6 +59,14 @@ pub enum Weight {
 }
 
 impl Weight {
+    /// [`WEIGHT_ENV`] に書く名前
+    pub fn name(self) -> &'static str {
+        match self {
+            Weight::Heavy => "heavy",
+            Weight::Light => "light",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Weight::Heavy => "重い",
@@ -718,10 +729,17 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
     let (bin, args) = ask.argv.split_first().context("流すコマンドが無い")?;
     let mut cmd = std::process::Command::new(bin);
     cmd.args(args);
-    // もう枠を持っているものの中なら、並ばない
-    if std::env::var_os(HELD_ENV).is_none_or(|s| s != sock.as_os_str()) {
-        if let Some(why) = wait_turn(sock, data, &ask).await? {
-            eprintln!("garenne: 重い処理の列を使えないので、並ばずに流す({})", crate::visible_line(&why));
+    // もう枠を持っているものの中なら、並ばない。軽い枠しか持っていないのに重いものを流すときは、重い枠を待つ(重いものは軽い枠を
+    // 待たないので、持ったまま待っても止まらない)
+    let held = std::env::var_os(HELD_ENV).is_some_and(|s| s == sock.as_os_str());
+    let light = std::env::var_os(WEIGHT_ENV).is_some_and(|w| w == Weight::Light.name());
+    if !held || (light && ask.weight == Weight::Heavy) {
+        match wait_turn(sock, data, &ask).await? {
+            Some(why) => {
+                eprintln!("garenne: 重い処理の列を使えないので、並ばずに流す({})", crate::visible_line(&why));
+                cmd.env_remove(WEIGHT_ENV);
+            }
+            None => _ = cmd.env(WEIGHT_ENV, ask.weight.name()),
         }
         cmd.env(HELD_ENV, sock);
     }

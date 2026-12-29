@@ -281,6 +281,10 @@ fn spawn_server(exe: &Path, sock: &Path, data: &Path, log: &std::fs::File) -> Re
         .env_remove(crate::session::AGENT_ENV)
         .env_remove("GARENNE_STATUS_TOKEN")
         .env_remove(crate::queue::HELD_ENV)
+        .env_remove(crate::queue::WEIGHT_ENV)
+        // 1回だけの許し(シミュレーターを立ててよいという人の言葉)を、本体の立てるほかのものに渡さない
+        .env_remove("GARENNE_IOS_SIM_SAID")
+        .env_remove("IOS_SIM_TURN")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?);
