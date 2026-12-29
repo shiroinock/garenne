@@ -242,6 +242,8 @@ final class AnswerState: ObservableObject {
     /// 質問の中の、その場所に移る
     func go(_ to: Spot) {
         guard shown != nil, stillAsked else { return }
+        // つながるのを待っているターミナルに、あとからキーを取らせない
+        moved = moves
         (spot, column) = (to, .question)
         if to == .text || to == .note { writes += 1 } else { returns += 1 }
     }
@@ -259,7 +261,7 @@ final class AnswerState: ObservableObject {
     func step(_ n: Int) {
         guard let a = shown, stillAsked, !a.choices.isEmpty else { return }
         guard case .choice(let i) = spot else { return go(.choice(n < 0 ? a.choices.count - 1 : 0)) }
-        if n > 0, !sees(a, i) { return reveals += 1 }
+        if n > 0, !sees(a, i) { return reveal(a, i) }
         if i + n < 0 { tops += 1 } else { go(.choice(min(i + n, a.choices.count - 1))) }
     }
 
@@ -274,7 +276,7 @@ final class AnswerState: ObservableObject {
         }
         switch spot {
         // 見えていないものは、選ばずに、まず見せる
-        case .choice(let i): if let a = shown, sees(a, i) { choose(i + 1) } else { reveals += 1 }
+        case .choice(let i): if let a = shown { sees(a, i) ? choose(i + 1) : reveal(a, i) }
         case .send: answer()
         case .text, .note: break
         }
@@ -282,18 +284,29 @@ final class AnswerState: ObservableObject {
 
     private func sees(_ a: Ask, _ i: Int) -> Bool { seen.contains("\(a.id)/\(i)") }
 
+    /// 見えるところまで送る(送ったら、次は選べる)
+    private func reveal(_ a: Ask, _ i: Int) {
+        reveals += 1
+        seen.insert("\(a.id)/\(i)")
+    }
+
     /// 幅が変わって一覧が隠れたら、質問に移る(見えない一覧を、キーで動かさないように)
     func fit() { if column == .list, !listShown { column = .question } }
 
+    /// 1列しか出せない幅になったら、いた列を見せる(質問にいるのに、ターミナルだけが見えないように)
+    func narrowed() { if narrow, column != .terminal, moved == moves { talking = false } }
+
     func toList() {
         SwitcherState.shared.close()
-        if listShown, !order.isEmpty { (column, returns) = (.list, returns + 1) }
+        guard listShown, !order.isEmpty else { return }
+        moved = moves
+        (column, returns) = (.list, returns + 1)
     }
 
     /// 書く欄が、押されるなどしてキーを受けた(無くなったら nil)
     func wrote(_ s: Spot?) {
         writing = s != nil
-        if let s { (spot, column) = (s, .question) }
+        if let s { (spot, column, moved) = (s, .question, moves) }
     }
 
     /// ターミナルがキーを受けたか、受けなくなった
@@ -436,7 +449,8 @@ final class AnswerState: ObservableObject {
 
     /// 1つ左の列へ:ターミナルから質問へ、質問から一覧へ
     func back() {
-        switch column {
+        // 移る途中(ターミナルがつながるのを待っている)なら、ターミナルにいるのと同じ
+        switch moved == moves ? column : .terminal {
         case .terminal: toQuestion()
         case .question: if listShown { toList() } else { toQuestion() }
         case .list: break
@@ -506,7 +520,7 @@ struct AnswerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
         .background(AnswerKeys(returns: state.returns).frame(width: 0, height: 0))
-        .onGeometryChange(for: Bool.self, of: { $0.size.width < Self.two }) { state.narrow = $0; state.fit() }
+        .onGeometryChange(for: Bool.self, of: { $0.size.width < Self.two }) { state.narrow = $0; state.narrowed(); state.fit() }
         .onGeometryChange(for: Bool.self, of: { $0.size.width >= Self.three }) { state.wide = $0; state.fit() }
         .onChange(of: model.asks) { state.sync() }
         // 質問は、つながったと決まる前に届くことがある
@@ -742,6 +756,8 @@ private struct AnswerQuestion: View {
                         .onScrollVisibilityChange(threshold: 0.5) { on in
                             if on { state.seen.insert("\(a.id)/\(i)") } else { state.seen.remove("\(a.id)/\(i)") }
                         }
+                        // 戻ってきたときは、また頭から見せるので
+                        .onDisappear { state.seen.remove("\(a.id)/\(i)") }
                     }
                 }
                 .padding(.horizontal, -8)
@@ -811,7 +827,7 @@ private struct AnswerTerminal: View {
 }
 
 /// 質問のほうのキーを受けるところ。何も書いていないあいだは、ここが受ける
-private struct AnswerKeys: NSViewRepresentable {
+struct AnswerKeys: NSViewRepresentable {
     let returns: Int
     func makeNSView(context: Context) -> KeyView { KeyView() }
     func updateNSView(_ v: KeyView, context: Context) {
@@ -843,8 +859,8 @@ private struct AnswerKeys: NSViewRepresentable {
             guard AnswerState.shared.isOpen else { return }
             window.makeFirstResponder(self)
             // 質問の文を選んでいるあいだは、その文がキーを受けている。そのときも、選ぶキーは効くようにする
-            keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                MainActor.assumeIsolated { self?.reading(e) ?? false } ? nil : e
+            keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] e in
+                MainActor.assumeIsolated { self?.takes(e) ?? false } ? nil : e
             }
             watch = window.observe(\.firstResponder) { [weak self] _, _ in
                 MainActor.assumeIsolated { DispatchQueue.main.async { self?.look() } }
@@ -871,6 +887,18 @@ private struct AnswerKeys: NSViewRepresentable {
             if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || ViewerView.contains(r) { w.makeFirstResponder(self) }
         }
 
+        /// 窓に届く前に、ここで扱うキーか
+        func takes(_ e: NSEvent) -> Bool { holds(e) || (e.type == .keyDown && reading(e)) }
+
+        /// ここで受けた return か space(離すまで)
+        private var held: UInt16?
+        /// 押したままの return か space の続きか。ターミナルに移ったあとも渡さない(承認の画面を、読む前に通してしまう)
+        private func holds(_ e: NSEvent) -> Bool {
+            if e.type == .keyDown, e.isARepeat { return e.keyCode == held }
+            if e.type == .keyDown || e.keyCode == held { held = nil }
+            return false
+        }
+
         /// 書き込めない文が受けているキーなら、こちらで扱う
         private func reading(_ e: NSEvent) -> Bool {
             guard AnswerState.shared.isOpen, !SwitcherState.shared.isOpen, let w = window, e.window === w, w.attachedSheet == nil,
@@ -887,8 +915,11 @@ private struct AnswerKeys: NSViewRepresentable {
             let state = AnswerState.shared, code = event.keyCode
             // 選んだ文を伸び縮みさせるキーは、奪わない
             if event.modifierFlags.contains(.shift), (123...126).contains(code) { return false }
-            // 押し続けて、何段も進まないように(ターミナルに移ったあとの return が、承認の画面に届くこともある)
-            if event.isARepeat, [36, 76, 49].contains(code) { return true }
+            // 押し続けて、何段も進まないように
+            if [36, 76, 49].contains(code) {
+                if event.isARepeat { return true }
+                held = code
+            }
             // 狭い窓でターミナルだけが見えているあいだは、見えない質問を動かさない
             if state.narrow, state.talking {
                 if event.keyCode == 53 { state.toQuestion() }
