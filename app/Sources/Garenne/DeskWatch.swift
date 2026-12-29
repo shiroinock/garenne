@@ -22,7 +22,7 @@ enum DeskTrouble: Equatable {
     func help(_ now: Date) -> String {
         switch self {
         case .missing, .ended: "\(text(now))ので、届いた知らせが読まれない"
-        case .unread(let n, let at): "窓口が読んでいない知らせが \(n) 件ある。いちばん古いものは \(Self.minutes(at, now)) 分前に届いた"
+        case .unread(let n, let at): "窓口が読んでいない知らせが \(n) 件ある。いちばん古いものは \(Self.minutes(at, now)) 分前に届いた。話しかけると読む"
         }
     }
 
@@ -50,6 +50,8 @@ final class DeskWatch: ObservableObject {
     static var grace = 60.0
 
     private var sessions: [SessionView] = [], tasks: [TaskView] = []
+    /// 本体から一覧が届いているか(セッションが1つも無いことと、つながっていないことを分ける)
+    private var linked = false
     /// 窓口の、まだ読まれていない知らせ(いつの様子のものか)
     private var unread: [Notice] = []
     private var status: Status?
@@ -67,7 +69,7 @@ final class DeskWatch: ObservableObject {
 
     /// 本体から一覧が届いた。窓口の知らせの様子が変わっていれば、読まれていないものを読み直す
     func sync(_ sessions: [SessionView], _ tasks: [TaskView], ask: @escaping (ScreenRequestOp) async throws -> Reply) {
-        (self.sessions, self.tasks) = (sessions, tasks)
+        (self.sessions, self.tasks, linked) = (sessions, tasks, true)
         look()
         guard let desk = Self.desk(sessions), let st = desk.status else {
             (status, unread) = (nil, [])
@@ -103,7 +105,7 @@ final class DeskWatch: ObservableObject {
 
     /// 本体につなげないあいだは、分からないので何も言わない
     func unlink() {
-        (sessions, tasks, unread, status, quiet) = ([], [], [], nil, nil)
+        (sessions, tasks, unread, status, quiet, linked) = ([], [], [], nil, nil, false)
         set(nil)
     }
 
@@ -112,7 +114,10 @@ final class DeskWatch: ObservableObject {
     func press() {
         ViewerLog.write("pressed", to: "desk.jsonl", began: shown, ["why": trouble?.kind ?? "-"])
         let model = SessionsModel.shared
-        if model.desk == nil, let last = Self.desk(sessions) { model.show(last) } else { model.showDesk() }
+        // 重ねて出しているサイドバーの後ろで、ペインだけが替わらないように
+        SidebarState.shared.yield()
+        // 一覧からも外れたものは、出しても中身が無い
+        if model.desk == nil, let last = Self.desk(model.sessions) { model.show(last) } else { model.showDesk() }
     }
 
     func look() {
@@ -120,7 +125,7 @@ final class DeskWatch: ObservableObject {
         // 窓口が替わったか、終わったか、動いているあいだは、数え直す
         let ended = desk?.isEnded ?? false
         if quiet == nil || quiet?.id != desk?.id || quiet?.ended != ended || desk.map(Self.busy) == true { quiet = (desk?.id, ended, now) }
-        set(sessions.isEmpty ? nil : Self.judge(sessions, needed: needed, unread, quiet: now.timeIntervalSince(quiet?.at ?? now), now: now))
+        set(!linked ? nil : Self.judge(sessions, needed: needed, unread, quiet: now.timeIntervalSince(quiet?.at ?? now), now: now))
     }
 
     /// 窓口のすることがあるか:開いているタスクか、渡せるチケットがある(窓口を使わずに、セッションだけを立てているあいだは言わない)
@@ -238,6 +243,13 @@ extension SelfTest {
         await rest(0.6)
         check("narrow", SidebarState.shared.windowWidth <= 441)
         shot("3-narrow")
+        // 重ねて出しているサイドバーは、押すと閉じて、窓口のペインが見える
+        SidebarState.shared.open(.waiting)
+        await rest(0.5)
+        let covered = SidebarState.shared.overlaid && SidebarState.shared.isOpen
+        w.press()
+        await rest(0.5)
+        check("pressed-narrow", covered && !SidebarState.shared.isOpen && model.desk.map { Workspace.shared.focusedPane?.content == .session($0.id) } ?? false)
         window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 760), display: true)
         bar.set(false, forKey: StatusBarState.key)
         await rest(0.6)

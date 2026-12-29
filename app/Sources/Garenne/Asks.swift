@@ -48,7 +48,9 @@ struct AskDraft: Equatable {
 /// この画面で答えたもの
 struct AnsweredAsk: Identifiable, Equatable {
     static let kept = 5
-    let id: String, question: String
+    /// 質問の ID は、聞き直しで同じものになることがある
+    let id = UUID()
+    let question: String
     /// 選んだもの(文だけで答えたなら無し)
     let choice: String?
     /// 添えた文
