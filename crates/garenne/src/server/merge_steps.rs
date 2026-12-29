@@ -7,7 +7,7 @@ use crate::github;
 use crate::merge::{self, When};
 use crate::scope::{Kind, Level};
 use crate::task::{PrState, TaskRec};
-use crate::workflow::StepKind;
+use crate::workflow::{Step, StepKind};
 
 /// 頼んだマージが PR に映るのを、これだけ見る
 const LOOKS: u32 = 10;
@@ -32,7 +32,7 @@ enum Ready {
     Ask(Consent, String, String),
 }
 
-/// `level` は、任せる範囲の表で、マージをどこまで任せてあるか。`other` は、守りに関わるファイルを変えるもの(`merge_other`)
+/// `level` は、任せる範囲の表で、マージをどこまで任せてあるか。`other` は、ふつうの条件から外れるもの(`merge_other`)
 fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) -> Result<Ready> {
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let wf = crate::workflow::parse(&f.def)?;
@@ -63,7 +63,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
         let why = "マージの順番待ち(merge queue)を使うリポジトリには、まだ対応していない。手でマージする".into();
         return Ok(Ready::No(Looked { verdict: Verdict::Stuck(why), ..l }));
     }
-    let (url, base) = (l.url, l.base);
+    let (url, base, open_ci) = (l.url, l.base, l.open_ci);
     // 前に頼んだものの返事を聞いていなければ、聞かずにマージする設定でも、頼み直す前に聞く
     let unknown = |(n, h): &&(u32, String)| h == head && !f.consented(Consent::Resend, &n.to_string());
     if let Some((sent, _)) = f.sent.as_ref().filter(unknown) {
@@ -80,11 +80,11 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
         return Ok(Ready::Go { at, url, base });
     }
     let mut passed = format!("関門を通った: {url}");
-    // 守りに関わるファイルを変えるものは、ふつうのマージより慎重にする
-    let guards = if level == Level::Ask { Vec::new() } else { guards(t, head)? };
-    let level = if guards.is_empty() { level } else { level.max(other) };
-    if !guards.is_empty() {
-        passed.push_str(&format!("\n守りに関わるファイルを変えている:\n- {}", guards.join("\n- ")));
+    // ふつうのマージの条件から外れるものは、慎重なほうに合わせる
+    let odd = if level == Level::Ask { Vec::new() } else { unusual(t, f, &wf.steps[..i], &open_ci, head)? };
+    let level = if odd.is_empty() { level } else { level.max(other) };
+    if !odd.is_empty() {
+        passed.push_str(&format!("\nふつうのマージと違うところ:\n- {}", odd.join("\n- ")));
     }
     // 任せてあるのは、ユーザーのリポジトリと、設定で名指ししたものだけ
     let left = level != Level::Ask
@@ -100,15 +100,45 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
     }
 }
 
-/// 変えたファイルのうち、守りに関わるもの(CI の設定と、守りの決まりの文書)
-fn guards(t: &TaskRec, head: &str) -> Result<Vec<String>> {
+/// 任せる範囲の表の `merge`(CI が全部通り、直すと決めた重い指摘が残っていない)から外れるところ。人が段を「このまま進める」と
+/// 答えたのは、その段を済ませることだけへの許しなので、マージするかは別に決める。`steps` は、マージの段より前の段。`open_ci` は、
+/// まだ通っていない CI
+fn unusual(t: &TaskRec, f: &crate::flow::Flow, steps: &[Step], open_ci: &[String], head: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
     let user = crate::policy::user_file();
     let files = crate::review::change(Path::new(&t.worktree), head, crate::review::Since::Main, user.as_deref())?.files;
-    let files = files.iter().map(|f| f.to_string_lossy().into_owned());
-    Ok(files
-        .filter(|f| f.starts_with(".github/workflows/") || f == "docs/SECURITY.md")
-        .map(|f| github::one_line(&f))
-        .collect())
+    let files = files.iter().map(|f| f.to_string_lossy());
+    let guards = files.filter(|f| f.starts_with(".github/workflows/") || f == "docs/SECURITY.md");
+    out.extend(guards.map(|f| format!("守りに関わるファイルを変えている: {}", github::one_line(&f))));
+    if f.consented(Consent::NoCi, head) {
+        out.push("PR に CI が付いていない".into());
+    }
+    out.extend(open_ci.iter().map(|c| format!("必須でない CI が通っていない: {}", github::one_line(c))));
+    let sees_ci = |s: &Step| matches!(&s.kind, StepKind::Gate { require, .. } if require.iter().any(|r| r == "ci"));
+    if !steps.iter().any(sees_ci) {
+        out.push("関門が、CI を確かめる形になっていない".into());
+    }
+    for s in steps {
+        let mut runs = f.runs.iter().rev().filter(|r| r.step == s.id && r.head == head);
+        if runs.next().is_none_or(|r| r.result != Some(RunResult::Waived)) {
+            continue;
+        }
+        let name = s.label.as_deref().unwrap_or(&s.id);
+        // 進めると決めたときに、残っていたもの
+        let last = runs.find(|r| r.result != Some(RunResult::Waived));
+        match last.and_then(|r| r.review.as_ref()) {
+            Some(v) if v.accepted_important().next().is_some() => {
+                let left = v
+                    .accepted_important()
+                    .map(|(_, i)| format!("直していない重い指摘: {}", github::one_line(&i.summary)));
+                out.extend(left);
+            }
+            // 確かめられなかったものを、人が飛ばすと決めた(落ちてはいない)
+            None if last.is_some_and(|r| r.verify.is_some() && r.result == Some(RunResult::Void)) => {}
+            _ => out.push(format!("{name}が通っていない(人が、このまま進めると決めた)")),
+        }
+    }
+    Ok(out)
 }
 
 /// 窓口が決める前に見る、レビューの指摘の片付き方

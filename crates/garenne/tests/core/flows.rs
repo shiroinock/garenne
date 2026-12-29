@@ -1507,6 +1507,71 @@ fn a_change_to_the_guards_is_not_merged_without_asking() {
     assert_eq!(lines(dir.join("merges")), 0);
 }
 
+/// CI の付いていない PR を通してよいと人が答えても、マージするかは人に聞く。必須でない CI が落ちているときも同じ
+#[test]
+fn a_pr_without_passing_ci_is_not_left_to_the_desk() {
+    for (checks, why) in [
+        (String::new(), "CI が付いていない"),
+        (
+            format!(
+                "{},{}",
+                ci("COMPLETED", "SUCCESS").replace(r#""isRequired":false"#, r#""isRequired":true"#),
+                ci("COMPLETED", "FAILURE").replace("nix", "lint")
+            ),
+            "必須でない CI が通っていない: lint",
+        ),
+    ] {
+        let l = Launcher::with_env(FAST);
+        ok(&l.cli(&["start", "claude", "--role", "desk"]));
+        let c = checks.clone();
+        let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+        let (id, _, _) = merge_task_after(&l, "", |_, _| std::fs::write(dir.join("ci"), &c).unwrap());
+        let mut f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
+        if checks.is_empty() {
+            assert_eq!(f["status"]["consent"], "no_ci", "{f}");
+            ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow", "--human", "関門は通してよい"]));
+            f = wait_flow(&l, &id, |f| f["at"] == "merge" && !f["status"]["consent"].is_null());
+        }
+        assert_eq!(f["status"]["consent"], "merge", "{f}");
+        assert!(f["status"]["reason"].as_str().unwrap().contains(why), "{f}");
+        assert_eq!(lines(dir.join("merges")), 0);
+    }
+}
+
+/// 段を「このまま進める」と人が答えても、マージの許しにはならない。直していない重い指摘が残っていれば、窓口に任せず、人に聞く
+#[test]
+fn a_waived_finding_or_missing_ci_is_not_left_to_the_desk() {
+    let l = Launcher::with_env(FAST);
+    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let (id, _, dir) = merge_task(&l, "");
+    wait_flow(&l, &id, |f| f["status"]["consent"] == "desk_merge");
+    // 重い指摘を採用し、直さないまま、上限で人が進めると決める
+    ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
+    answer_review(&l, &[("important", "空の一覧で落ちる")]);
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    for _ in 0..8 {
+        let f = wait_flow(&l, &id, |f| {
+            f["status"]["limit"] == true
+                || f["status"]["state"] == "judging"
+                || f["status"]["run"].is_u64() && f["at"] == "impl"
+        });
+        if f["status"]["limit"] == true {
+            break;
+        }
+        let run = f["status"]["run"].to_string();
+        match f["status"]["state"] == "judging" {
+            true => ok(&l.cli(&["task", "flow", "judge", &run, "--accept", "1", "--task", &id])),
+            false => ok(&l.cli(&["task", "flow", "done", &run, "--task", &id])),
+        };
+    }
+    let f = wait_flow(&l, &id, |f| f["status"]["limit"] == true);
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "proceed", "--human", "進めて"]));
+    let f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
+    assert_eq!(f["status"]["consent"], "merge", "{f}");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("直していない重い指摘: 空の一覧で落ちる"), "{f}");
+    assert_eq!(lines(dir.join("merges")), 0);
+}
+
 /// 上限まで落ちた段は、直したものがコミットしてあれば、窓口が人に聞かずにやり直せる。確かめずに進める・やめるは、できない
 #[test]
 fn the_desk_retries_a_fixed_step_without_asking_the_human() {
