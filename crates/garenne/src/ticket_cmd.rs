@@ -12,8 +12,8 @@ const SHOW_FILES: usize = 30;
 
 #[derive(Subcommand)]
 pub enum TicketCmd {
-    /// 書いて、ID を出す。人と窓口が書いたものは未着手(すぐ渡せる)、ほかのセッションが書いたものは候補(人が選ぶまで
-    /// 渡せない)から始まる。窓口は、人に頼まれたものだけを書く
+    /// 書いて、ID を出す。人が書いたものは未着手(着手してよいもの。すぐ渡せる)、ほかは候補(人が選ぶまで渡せない)から
+    /// 始まる。窓口は、人が着手してよいと言ったものだけ、その言葉を --human に添えて未着手にする
     Add {
         title: String,
         /// 説明(渡すときにリードへ届く)。`-` なら標準入力から読む
@@ -27,6 +27,9 @@ pub enum TicketCmd {
         /// リポジトリの中のフォルダ(既定は今のフォルダ)
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// 着手してよいと人が言った言葉(窓口が添える)。人が実際に言った言葉を写す。言われていないのに添えない
+        #[arg(long, value_name = "言われたこと")]
+        human: Option<String>,
     },
     /// 一覧(状態・優先度・リポジトリ・題と担当・ID)
     List {
@@ -62,6 +65,13 @@ pub enum TicketCmd {
     /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す(`done --by-pr` で済みにしたものは、その前の状態に戻る)。
     /// 人が決める
     Pick {
+        id: String,
+        /// 人に言われたこと(窓口が代わりに頼むときに要る)。人が実際に言った言葉を写す。言われていないのに添えない
+        #[arg(long, value_name = "言われたこと")]
+        human: Option<String>,
+    },
+    /// 未着手のものを候補に戻す(着手してよいと言ったのを、取り消す)。人が決める
+    Unpick {
         id: String,
         /// 人に言われたこと(窓口が代わりに頼むときに要る)
         #[arg(long, value_name = "言われたこと")]
@@ -138,14 +148,18 @@ fn first(res: Response) -> Result<Ticket> {
 
 pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
     match cmd {
-        TicketCmd::Add { title, body, priority, after, cwd } => {
+        TicketCmd::Add { title, body, priority, after, cwd, human } => {
             let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
             let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
             let t = first(
-                ask(sock, TicketAct::Add { title, body: crate::description(body)?, cwd, priority, after }).await?,
+                ask(sock, TicketAct::Add { title, body: crate::description(body)?, cwd, priority, after, said: human })
+                    .await?,
             )?;
             if t.state == State::Candidate {
-                eprintln!("garenne: 候補として書いた(人が選ぶまで渡せない)");
+                eprintln!(
+                    "garenne: 候補として書いた(人が選ぶまで渡せない)。窓口は、人が着手してよいと言ったら、その言葉を写して `garenne ticket pick {} --human \"<人の言葉>\"` を頼む",
+                    t.id
+                );
             }
             println!("{}", t.id);
         }
@@ -183,6 +197,9 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             if t.state == State::Candidate {
                 eprintln!("garenne: 候補に戻した(PR を根拠に済みにする前の状態)。渡せるようにするなら、もう一度選ぶ");
             }
+        }
+        TicketCmd::Unpick { id, human } => {
+            ask(sock, TicketAct::Unpick { id, said: human, seen: None }).await?;
         }
         TicketCmd::Leads { json } => {
             let l = ask(sock, TicketAct::Leads).await?.leads.context("本体が材料を返さなかった")?;
@@ -316,6 +333,9 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
     match &t.routine {
         Some(r) => println!("書いた: 本体(routine {})", visible_line(r)),
         None => println!("書いた: {}{}", names.who(t.by.as_deref()), on_screen(t.screen)),
+    }
+    if let Some(s) = &t.said {
+        println!("人の言葉: {}", visible_line(s));
     }
     if let Some(a) = t.spare {
         println!("枠: {} の週の枠が余りそうなので書いた(新しいリードは {} で立てる)", a.name(), a.name());

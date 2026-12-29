@@ -186,7 +186,7 @@ final class BoardState: ObservableObject {
 
     /// 並べ替えの断られた理由を出すところ
     static let ordering = "order"
-    /// TODO に置いて、選ぶのを頼んでいる候補
+    /// 選ぶのと、候補に戻すのを頼んでいるもの
     private var picking: Set<String> = []
     /// 頼んだものが済んだら送る並び(待つあいだに動かしても、いちばん新しい順だけを送る)
     private var nextOrder: [String]?
@@ -199,6 +199,14 @@ final class BoardState: ObservableObject {
         picking.insert(t.id)
         if let i = board?.tickets.firstIndex(where: { $0.id == t.id }) { board?.tickets[i].state = .todo }
         order(ids)
+    }
+
+    /// 候補に戻す(着手してよいと言ったのを、取り消す)
+    func unpick(_ t: TicketView) {
+        guard send(.ticketUnpick(ScreenRequestTicketUnpick(seen: t.state, ticket: t.id)), t.id) else { return }
+        picking.insert(t.id)
+        if let i = board?.tickets.firstIndex(where: { $0.id == t.id }) { board?.tickets[i].state = .candidate }
+        edits += 1
     }
 
     /// 未着手を、この順に並べ替える。本体の答えを待たずに、先に並べておく
@@ -323,7 +331,7 @@ struct BoardPanel: View {
         ForEach([TicketState.candidate, .todo, .assigned], id: \.self) { s in
             let list = b.tickets.filter { $0.state == s }, before = b.tickets.count { Self.order($0) < Self.order(s) }
             if !list.isEmpty, before < limit {
-                header(s == .candidate ? "候補 · \(list.count) 件(選ぶまで、始まらない)" : "\(s.label) · \(list.count) 件")
+                header(s == .candidate ? "候補 · \(list.count) 件(選ぶまで、始まらない)" : s == .todo ? "未着手 · \(list.count) 件(着手してよいもの)" : "\(s.label) · \(list.count) 件")
                 ForEach(list.prefix(limit - before)) { TicketCard(ticket: $0, lead: lead($0), model: model) }
             }
         }
@@ -404,7 +412,7 @@ struct TicketForm: View {
                 Button("やめる") { if let close { close() } else { state.adding = false } }
                 Button(state.busy.contains("add") ? "書いている…" : "足す") { state.add() }.buttonStyle(.borderedProminent)
                     // 窓のどこで押しても届くので、ペインで打っているときの ⌘⏎ は受けない
-                    .keyboardShortcut(side.typing || close != nil ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
+                    .keyboardShortcut(side.typing || close != nil ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("着手してよいものとして足す(⌘⏎)")
             }
             .disabled(sending)
             FailText(key: "add")
@@ -478,7 +486,8 @@ private struct TicketCard: View {
                     if t.state == .cancelled { Button("未着手に戻す") { state.pick(t) } }
                     if t.state == .done { Button(KanbanText.undo) { state.pick(t) }.help(KanbanText.undoHelp) }
                     if !closed { Button("取りやめる…") { state.cancelling = t } }
-                    if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help("未着手にする。窓口がリードに渡せるようになる") }
+                    if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help(KanbanText.pickHelp) }
+                    if t.state == .todo { Button(KanbanText.unpick) { state.unpick(t) }.help(KanbanText.unpickHelp) }
                 }
             }
             FailText(key: t.id)

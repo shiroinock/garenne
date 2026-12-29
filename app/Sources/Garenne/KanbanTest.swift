@@ -154,6 +154,12 @@ extension SelfTest {
         check("picked-at-once", todo().prefix(3) == both + [before[0]])
         await rest(2)
         check("picked-twice", todo().prefix(3) == both + [before[0]] && BoardState.shared.errors.isEmpty)
+        // 候補に戻す(TODO の1枚目を引いて、候補の列に置く)
+        if let w = window(), let id = todo().first {
+            let d = await DragTest.drag(w, CGPoint(x: 430, y: 180), CGPoint(x: 150, y: 180))
+            await rest(1.5)
+            check("withdrawn", d.began && d.dropped && !todo().contains(id) && items().contains { $0.id == id && $0.lane == .candidate } && BoardState.shared.errors.isEmpty)
+        }
         // サイドバーで書きかけていても、頼むまで書く窓は出ない
         BoardState.shared.adding = true
         await rest(0.5)

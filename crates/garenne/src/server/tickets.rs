@@ -153,13 +153,14 @@ async fn change(
             }
             Ok(Response { ok: true, leads: Some(l), ..Default::default() })
         }
-        TicketAct::Add { title, body, cwd, priority, after } => {
+        TicketAct::Add { title, body, cwd, priority, after, said } => {
+            let said = crate::ask::check_note(said)?;
+            let state = access::written(&who, said.as_deref())?;
             let title = check_title(&title, "チケットの題")?;
             if !Path::new(&cwd).is_absolute() {
                 bail!("作業フォルダが絶対パスでない: {cwd}");
             }
             let repo = tokio::task::spawn_blocking(move || crate::worktree::Repo::find(Path::new(&cwd))).await??;
-            let state = if access::tickets_ready(&who) { State::Todo } else { State::Candidate };
             let t = Ticket {
                 id: String::new(),
                 title,
@@ -169,6 +170,7 @@ async fn change(
                 after,
                 by: from,
                 screen,
+                said,
                 routine: None,
                 spare: None,
                 state,
@@ -210,6 +212,16 @@ async fn change(
             )
             .await;
             Ok(one(t))
+        }
+        TicketAct::Unpick { id, said, seen } => {
+            let said = crate::ask::check_note(said)?;
+            access::ticket_by_human(&who, said.as_deref(), "チケットを候補に戻す")?;
+            let old = get(core, &id).await?;
+            check_seen(&old, seen)?;
+            if old.state != State::Todo {
+                bail!("候補に戻せるのは未着手のものだけ(チケット {id} は{})", old.state.label());
+            }
+            shift(core, &id, Move { screen, ..moved(State::Candidate, &from, None, said) }).await.map(one)
         }
         TicketAct::Done { id } => {
             let old = get(core, &id).await?;
@@ -518,7 +530,7 @@ fn changed(dir: &Path, start: &str) -> Result<Vec<ChangedFile>> {
 }
 
 /// 終わったタスクの担当のままのチケットを片付ける:そのチケットのために立てて、マージされた PR があるか完了と決めたタスク
-/// なら済み、ほか(取りやめた、あとから渡した、など)なら未着手に戻す
+/// なら済み、ほか(取りやめた、あとから渡した、など)なら未着手(人が着手してよいと言った記録が無ければ候補)に戻す
 /// `closed` は、窓口でない誰かか本体がタスクを片付けたところか(枠が空いたので、渡せるチケットがあれば窓口を起こす)
 pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
     let settle = async {
@@ -537,16 +549,17 @@ pub(super) async fn settle_tickets(core: &Arc<Core>, closed: bool) {
             };
             // あとから渡したものは、マージされた PR が渡す前の仕事のものかもしれないので、伝えられていなければ済みにしない
             let finished = !added && (t.done || t.prs.iter().any(|p| p.state == crate::task::PrState::Merged));
-            let to = if finished { State::Done } else { State::Todo };
             if !finished {
                 returned.push(id.clone());
             }
             let why = format!("タスク {task} が終わった({})", t.closed_reason.as_deref().unwrap_or("-"));
-            let m = moved(to, &Some(crate::TASK_SENDER.into()), Some(why), None);
             with_tickets(core, move |ts| {
                 // 調べるあいだに渡し直されていれば、触らない
-                if ts.get(&id)?.assignee().is_some_and(|a| a.task == task) {
-                    ts.shift(&id, m)?;
+                let t = ts.get(&id)?;
+                if t.assignee().is_some_and(|a| a.task == task) {
+                    let back = if t.allowed() { State::Todo } else { State::Candidate };
+                    let to = if finished { State::Done } else { back };
+                    ts.shift(&id, moved(to, &Some(crate::TASK_SENDER.into()), Some(why), None))?;
                 }
                 Ok(())
             })
@@ -571,4 +584,46 @@ pub(super) async fn holds_added_ticket(core: &Arc<Core>, task: &str) -> bool {
     with_tickets(core, move |t| Ok(t.held(&task).iter().any(|t| t.assignee().is_some_and(|a| a.added))))
         .await
         .unwrap_or(true)
+}
+
+/// 前の版の未着手のうち、候補に移したものを、窓口に1回だけ知らせる(窓口がいなければ、できるまで待つ)
+pub(super) async fn tell_swept(core: Arc<Core>) {
+    loop {
+        let told = async {
+            let moved =
+                with_tickets(&core, |ts| Ok(ts.to_tell().map(|v| v.into_iter().cloned().collect::<Vec<Ticket>>())))
+                    .await?;
+            let Some(moved) = moved.filter(|m| !m.is_empty()) else { return Ok(true) };
+            let Ok(desk) = holder_of(&core, crate::session::Role::Desk).await else { return Ok(false) };
+            let from = crate::TASK_SENDER;
+            core_notify_as(&core, from, desk, crate::proto::Kind::Report, swept_text(&moved), None).await?;
+            with_tickets(&core, move |ts| ts.told(moved.into_iter().map(|t| t.id).collect())).await?;
+            anyhow::Ok(true)
+        };
+        match told.await {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => eprintln!("garenne: 候補に移したチケットを窓口に知らせられない: {e:#}"),
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+fn swept_text(moved: &[Ticket]) -> String {
+    let mut s = format!(
+        "未着手(TODO)を「人が着手してよいと言ったもの」だけにした。人の言葉が記録に無かった {} 件を、候補に移した。\n\
+         人が着手してよいと言ったと分かっているものは、その言葉を写して `garenne ticket pick <ID> --human \"<人の言葉>\"` で戻す\
+         (言われていないのに添えない)。ほかは、人が看板で選ぶ。\n",
+        moved.len()
+    );
+    for (i, t) in moved.iter().enumerate() {
+        let line = format!("\n- {}\t{}", t.title, t.id);
+        // 長すぎると送れないので、入る分だけにする
+        if s.len() + line.len() + 100 > proto::MAX_BODY {
+            s.push_str(&format!("\n- ほか {} 件(`garenne ticket list` で見る)", moved.len() - i));
+            break;
+        }
+        s.push_str(&line);
+    }
+    s
 }

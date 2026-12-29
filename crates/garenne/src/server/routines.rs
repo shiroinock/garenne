@@ -240,8 +240,10 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
         after: Vec::new(),
         by: Some(crate::TASK_SENDER.into()),
         screen: false,
+        said: None,
         routine: Some(name.into()),
         spare: spare.map(|l| l.agent),
+        // 人が中身を見てオンにした(か、今すぐ流すと言った)ものなので、着手してよい
         state: State::Todo,
         created_ms: 0,
         moves: Vec::new(),

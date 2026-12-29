@@ -92,7 +92,7 @@ struct KanbanEntry: Identifiable {
         if let atMs { out.append(InboxTime.text(atMs)) }
         switch what {
         case .request(let i): out += [i.title, i.ticket?.body ?? page?.body ?? KanbanText.noBody]
-        case .moved(let m): out += [m.why.map { "\(KanbanText.why):\($0)" }].compactMap { $0 }
+        case .moved(let m): out += [m.why.map { "\(KanbanText.why):\($0)" }, m.said.map { "\(KanbanText.said):「\($0)」" }].compactMap { $0 }
         case .pr(let p): out += [p.title, p.state.label] + [p.url].compactMap { $0 }
         case .run(let r):
             out.append(r.look.label)
@@ -254,6 +254,7 @@ private struct KanbanEntryView: View {
                 title(item.title)
                 if let t = item.ticket {
                     if t.state == .candidate { Button(KanbanText.pick) { BoardState.shared.pick(t) }.buttonStyle(.borderedProminent).help(KanbanText.pickHelp) }
+                    if t.state == .todo { Button(KanbanText.unpick) { KanbanState.shared.withdraw(t.id) }.help(KanbanText.unpickHelp) }
                     FailText(key: t.id)
                     facts(t)
                 }
@@ -262,6 +263,7 @@ private struct KanbanEntryView: View {
                 title(entry.line)
                 if m.state == .assigned, let who = m.to { fact(KanbanText.owner, KanbanText.lead(who)) }
                 if let w = m.why { fact(KanbanText.why, w) }
+                if let s = m.said { fact(KanbanText.said, "「\(s)」") }
                 if m.state == .done { fact(KanbanText.finisher, m.by) }
                 if let t = item.ticket, t.state == .done, m == t.moves?.last {
                     Button(KanbanText.undo) { BoardState.shared.pick(t) }.help(KanbanText.undoHelp)
@@ -298,6 +300,8 @@ private struct KanbanEntryView: View {
         VStack(alignment: .leading, spacing: 4) {
             if let who = t.taskTitle { fact(KanbanText.owner, KanbanText.lead(who)) }
             fact(KanbanText.author, t.by)
+            // 着手してよいと言った言葉(書いたときか、最後に未着手にしたとき)
+            if let s = t.moves?.last(where: { $0.state == .todo && $0.said != nil })?.said ?? t.said { fact(KanbanText.said, "「\(s)」") }
             fact(KanbanText.priority, t.priority.label)
             fact(KanbanText.repo, (t.repo as NSString).lastPathComponent).help(t.repo)
             if !t.waiting.isEmpty { fact(KanbanText.after, t.waiting.map { "「\($0)」" }.joined(separator: "、")) }
