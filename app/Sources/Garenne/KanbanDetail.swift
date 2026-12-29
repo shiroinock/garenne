@@ -300,12 +300,18 @@ private struct KanbanEntryView: View {
         VStack(alignment: .leading, spacing: 4) {
             if let who = t.taskTitle { fact(KanbanText.owner, KanbanText.lead(who)) }
             fact(KanbanText.author, t.by)
-            // 着手してよいと言った言葉(書いたときか、最後に未着手にしたとき)
-            if let s = t.moves?.last(where: { $0.state == .todo && $0.said != nil })?.said ?? t.said { fact(KanbanText.said, "「\(s)」") }
+            if let s = allowed(t) { fact(KanbanText.said, "「\(s)」") }
             fact(KanbanText.priority, t.priority.label)
             fact(KanbanText.repo, (t.repo as NSString).lastPathComponent).help(t.repo)
             if !t.waiting.isEmpty { fact(KanbanText.after, t.waiting.map { "「\($0)」" }.joined(separator: "、")) }
         }
+    }
+
+    /// 着手してよいと言った言葉(書いたときか、最後に未着手にしたとき)。候補に戻していれば、その前の言葉は出さない
+    private func allowed(_ t: TicketView) -> String? {
+        guard t.state != .candidate else { return nil }
+        let moves = t.moves ?? [], from = moves.lastIndex { $0.state == .candidate }
+        return moves[(from.map { $0 + 1 } ?? 0)...].last { $0.state == .todo && $0.said != nil }?.said ?? (from == nil ? t.said : nil)
     }
 
     private func fact(_ k: String, _ v: String) -> some View {

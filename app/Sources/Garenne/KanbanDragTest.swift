@@ -20,6 +20,27 @@ enum DragTest {
         send(w, .leftMouseUp, p)
     }
 
+    /// 窓の左上から見た `p` を右クリックして出る一覧から、`title` を選ぶ(一覧は画面に出さない)。無ければ false
+    static func choose(_ w: NSWindow, _ p: CGPoint, _ title: String) -> Bool {
+        let at = NSPoint(x: p.x, y: w.frame.height - p.y)
+        guard let e = NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return false }
+        var v = w.contentView?.superview?.hitTest(at)
+        while let x = v {
+            if let m = x.menu(for: e) {
+                m.delegate?.menuNeedsUpdate?(m)
+                m.update()
+                let i = m.indexOfItem(withTitle: title)
+                if i >= 0 {
+                    m.performActionForItem(at: i)
+                    return true
+                }
+            }
+            v = x.superview
+        }
+        return false
+    }
+
     /// 窓の左上から見た `from` を押して引き、`to` に置く。引き始めたか、受け取られたかを返す
     static func drag(_ w: NSWindow, _ from: CGPoint, _ to: CGPoint) async -> (began: Bool, dropped: Bool) {
         guard let begin = class_getInstanceMethod(NSView.self, #selector(NSView.beginDraggingSession(with:event:source:))),

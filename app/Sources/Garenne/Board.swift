@@ -632,30 +632,40 @@ extension SelfTest {
         step(5.9) { st.add() }
         step(6.5) { if let t = st.board?.tickets.first(where: { $0.state == .candidate }) { st.pick(t) } else { log("SELFTEST BAD no-candidate") } }
         step(7.2) { shot("3-picked") }
-        step(7.8) { st.cancelling = st.board?.tickets.first { $0.title == "画面から書いたもの" } }
-        step(8.2) { shot("4-confirm") }
-        step(8.8) { if let t = st.cancelling { st.cancel(t) } else { log("SELFTEST BAD not-cancelling") }; st.showsClosed = true }
-        step(9.5) { shot("5-cancelled") }
-        step(10.1) { st.tab = .routines }
-        step(10.5) { shot("6-routines") }
-        step(11.1) { st.review(st.board?.routines.first { !$0.on && $0.config != nil }) }
-        step(11.5) { shot("7-review") }
-        step(12.1) { st.turnOn() }
-        step(12.8) { shot("8-on") }
-        step(13.4) { if let r = st.board?.routines.first(where: \.on) { st.turnOff(r) } else { log("SELFTEST BAD not-on") } }
+        // いちばん上の未着手の札のボタンで、候補に戻す(説明の長さで位置が変わるので、ボタンの列を上から順に押す。候補が残っていると、
+        // 上に候補の札が並ぶので、試さない)
+        step(7.3) {
+            Task {
+                @MainActor func candidates() -> Int { st.board?.tickets.count { $0.state == .candidate } ?? 0 }
+                guard let w = window(), candidates() == 0 else { return log("SELFTEST skip unpick") }
+                for y in stride(from: 250.0, through: 400, by: 12) where candidates() == 0 { await DragTest.click(w, CGPoint(x: 1128, y: y)) }
+                log("SELFTEST \(candidates() == 1 ? "ok" : "BAD") unpick")
+            }
+        }
+        step(8.4) { st.cancelling = st.board?.tickets.first { $0.title == "画面から書いたもの" } }
+        step(9.2) { shot("4-confirm") }
+        step(9.8) { if let t = st.cancelling { st.cancel(t) } else { log("SELFTEST BAD not-cancelling") }; st.showsClosed = true }
+        step(10.5) { shot("5-cancelled") }
+        step(11.1) { st.tab = .routines }
+        step(11.5) { shot("6-routines") }
+        step(12.1) { st.review(st.board?.routines.first { !$0.on && $0.config != nil }) }
+        step(12.5) { shot("7-review") }
+        step(13.1) { st.turnOn() }
+        step(13.8) { shot("8-on") }
+        step(14.4) { if let r = st.board?.routines.first(where: \.on) { st.turnOff(r) } else { log("SELFTEST BAD not-on") } }
         // 欄に書いている途中でも esc で閉じ、書きかけは残る
-        step(14.2) { note("off"); st.tab = .tickets; st.adding = true; st.draft.title = "書きかけ" }
-        step(14.6) { write() }
-        step(15) { note("writing"); key("\u{1b}", 53) }
-        step(15.4) { note("esc"); if st.isOpen || st.draft.title != "書きかけ" { log("SELFTEST BAD esc") }; SidebarState.shared.open(.board) }
+        step(15.2) { note("off"); st.tab = .tickets; st.adding = true; st.draft.title = "書きかけ" }
+        step(15.6) { write() }
+        step(16) { note("writing"); key("\u{1b}", 53) }
+        step(16.4) { note("esc"); if st.isOpen || st.draft.title != "書きかけ" { log("SELFTEST BAD esc") }; SidebarState.shared.open(.board) }
         // 書いている欄を閉じたあとも、サイドバーがキーを持ち続け、esc が効く
-        step(15.8) { write() }
-        step(16) { st.adding = false }
-        step(16.4) { key("\u{1b}", 53) }
-        step(16.8) { note("esc-again"); if st.isOpen { log("SELFTEST BAD esc-again") }; SidebarState.shared.open(.board) }
-        step(19) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 500), display: true) }
-        step(19.8) { shot("9-narrow") }
-        step(20.5) { log("SELFTEST done") }
+        step(16.8) { write() }
+        step(17) { st.adding = false }
+        step(17.4) { key("\u{1b}", 53) }
+        step(17.8) { note("esc-again"); if st.isOpen { log("SELFTEST BAD esc-again") }; SidebarState.shared.open(.board) }
+        step(20) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 500), display: true) }
+        step(20.8) { shot("9-narrow") }
+        step(21.5) { log("SELFTEST done") }
     }
 }
 #endif
