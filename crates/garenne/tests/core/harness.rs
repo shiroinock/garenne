@@ -305,11 +305,20 @@ impl Launcher {
 
     /// `session` があれば、そのセッションの中から呼ぶ
     pub fn cli_as(&self, session: Option<&str>, args: &[&str]) -> Output {
-        self.cli_with(session, args, &[])
+        self.call(session, args, &[], Stdio::null())
     }
 
     /// 同じく、環境 `env` を足して呼ぶ(立てる振りのエージェントにも渡る)
     pub fn cli_with(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.call(session, args, env, Stdio::null())
+    }
+
+    /// 同じく、標準入力に `input` をつないで呼ぶ
+    pub fn cli_from(&self, session: Option<&str>, args: &[&str], input: impl Into<Stdio>) -> Output {
+        self.call(session, args, &[], input.into())
+    }
+
+    fn call(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)], input: Stdio) -> Output {
         let dir = &self.core.dir;
         let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
         let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
@@ -328,7 +337,7 @@ impl Launcher {
             .env("GARENNE_REPORT_WAKE_MS", "3600000")
             .env("ANTHROPIC_API_KEY", "sk-should-not-pass")
             .envs(env.iter().copied())
-            .stdin(Stdio::null())
+            .stdin(input)
             .output()
             .unwrap()
     }
