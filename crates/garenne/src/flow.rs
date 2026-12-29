@@ -194,9 +194,6 @@ pub struct Verified {
     pub moved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// 何に時間を使ったか(分からなければ無し)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spent: Option<crate::spent::Spent>,
 }
 
 impl Verified {
@@ -446,6 +443,11 @@ pub enum FlowEvent {
         n: u32,
         checks: Vec<String>,
     },
+    /// 動かして確かめる段が、何に時間を使ったか(時間切れなどで、答えが無くても書く)
+    Spent {
+        n: u32,
+        spent: crate::spent::Spent,
+    },
     /// 関門が、`on` を待ち始めた
     Waiting {
         n: u32,
@@ -667,6 +669,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 r.checks = checks;
             }
         }
+        // 進み方には関わらない(`garenne stats` が、記録から読む)
+        FlowEvent::Spent { .. } => {}
         FlowEvent::Waiting { n, on } => {
             if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
                 r.waits.push(Wait { at_ms, on });
@@ -806,6 +810,12 @@ impl Flow {
     /// マージを頼んで、返事を待っている
     pub fn merging(&self) -> bool {
         matches!(self.status, FlowStatus::Running { run } if self.sent.as_ref().is_some_and(|(n, _)| *n == run))
+    }
+
+    /// 段 `step` が、動かして確かめる段か
+    pub fn verifies(&self, step: &str) -> bool {
+        let wf = crate::workflow::parse(&self.def).ok();
+        wf.is_some_and(|w| w.steps.iter().any(|s| s.id == step && matches!(s.kind, StepKind::Verify { .. })))
     }
 
     /// 今の段が、関門かマージか
@@ -1380,7 +1390,6 @@ mod tests {
             uncovered: Vec::new(),
             moved,
             usage: None,
-            spent: None,
         };
         let mut f = s.f().clone();
         let last = f.runs.len() - 1;

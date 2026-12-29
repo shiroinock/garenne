@@ -17,22 +17,90 @@ pub struct Spent {
     pub thinking_ms: u64,
     /// 前に流したのと同じコマンドを、もう一度流した時間
     pub repeated_ms: u64,
-    /// 道具(コマンドなら種類)ごとの時間。並べて動かしたものは、どれにも入る
+    /// 道具(コマンドなら種類)ごとの時間
     pub tools: BTreeMap<String, u64>,
 }
 
-/// 用意だけで、種類の名前にしないもの
-const PLAIN: [&str; 12] = ["cd", "export", "set", "mkdir", "echo", "printf", "true", "source", ".", "-", "unset", "("];
+/// 種類の名前にするコマンド。引数のかけら(秘密が入りうる)を名前と取り違えないように、ここにあるものだけを名前にする
+const HEAVY: [&str; 17] = [
+    "cargo",
+    "swift",
+    "nix",
+    "xcodebuild",
+    "npm",
+    "pnpm",
+    "yarn",
+    "node",
+    "go",
+    "make",
+    "just",
+    "python3",
+    "python",
+    "docker",
+    "garenne",
+    "sleep",
+    "claude",
+];
+const LIGHT: [&str; 14] =
+    ["git", "gh", "sh", "bash", "cat", "ls", "grep", "rg", "sed", "awk", "jq", "curl", "find", "open"];
 
-/// シェルの1行の種類:用意でないはじめのコマンドの種類
-fn kind(cmd: &str) -> String {
-    let parts = || cmd.split(['\n', ';', '|', '&']).map(str::trim).filter(|p| !p.is_empty()).map(crate::stats::kind);
-    parts().find(|k| !PLAIN.contains(&k.as_str())).or_else(|| parts().next()).unwrap_or_else(|| "-".into())
+/// 種類に入れる、続く語
+const SUB: [&str; 12] =
+    ["build", "test", "run", "check", "flake check", "install", "develop", "clippy", "fmt", "serve", "status", "queue"];
+
+/// どれでもないもの
+const OTHER: &str = "(ほか)";
+
+/// 台本の名前(`scripts/x.sh` なら `x.sh`)。場所の付いたものだけ
+fn script(word: &str) -> Option<&str> {
+    let (_, name) = word.rsplit_once('/')?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+    (name.len() <= 40 && name.bytes().all(plain) && (name.ends_with(".sh") || name.ends_with(".py"))).then_some(name)
 }
 
-/// 1行を縮める。答えの行と、読めない行はそのまま、要らない行は None
+/// 区切りのあいだの1つのコマンドの、種類と、重いものか
+fn part(text: &str) -> Option<(String, bool)> {
+    let mut words = text
+        .split_whitespace()
+        .map(|w| w.trim_start_matches(['(', '{', '!', '$']).trim_end_matches([')', '}']))
+        .skip_while(|w| w.is_empty() || w.contains('=') || matches!(*w, "time" | "exec" | "env" | "command"));
+    let first = words.next()?;
+    let rest: Vec<&str> = words.collect();
+    // 包むだけのものは、中身で呼ぶ
+    let inner = match (first, rest.first()) {
+        ("nix", Some(&("develop" | "shell"))) => rest.iter().position(|w| matches!(*w, "-c" | "--command")),
+        ("garenne", Some(&"queue")) => rest.iter().position(|w| *w == "--"),
+        _ => None,
+    };
+    if let Some(got) = inner.and_then(|i| part(&rest[i + 1..].join(" "))) {
+        return Some(got);
+    }
+    if let Some(name) = script(first).or_else(|| script(rest.first()?).filter(|_| matches!(first, "sh" | "bash"))) {
+        return Some((name.into(), true));
+    }
+    let name = first.rsplit('/').next().unwrap_or(first);
+    let heavy = HEAVY.contains(&name);
+    if !heavy && !LIGHT.contains(&name) {
+        return None;
+    }
+    let two = rest.iter().take(2).copied().collect::<Vec<_>>().join(" ");
+    let sub = SUB.iter().find(|s| two == **s || rest.first() == Some(*s));
+    Some((sub.map_or(name.to_string(), |s| format!("{name} {s}")), heavy))
+}
+
+/// シェルの1行の種類。いくつも並んでいれば、時間のかかりそうなもの、無ければはじめのもの
+fn kind(cmd: &str) -> String {
+    let parts: Vec<_> = cmd.split(['\n', ';', '|', '&']).filter_map(part).collect();
+    let pick = parts.iter().find(|(_, heavy)| *heavy).or(parts.first());
+    pick.map_or(OTHER.into(), |(name, _)| name.clone())
+}
+
+/// 1行を縮める。答えの行と、JSON でない行はそのまま、要らない行は None。途中で切れた JSON の行は、読んだものの中身が
+/// 残らないように、捨てる
 pub fn shrink(line: &[u8]) -> Option<Vec<u8>> {
-    let Ok(v) = serde_json::from_slice::<Value>(line) else { return Some(line.to_vec()) };
+    let Ok(v) = serde_json::from_slice::<Value>(line) else {
+        return (!line.starts_with(b"{\"type\"")).then(|| line.to_vec());
+    };
     let list = |v: &Value| v["message"]["content"].as_array().cloned().unwrap_or_default();
     let mut items = Vec::new();
     match v["type"].as_str() {
@@ -48,11 +116,15 @@ pub fn shrink(line: &[u8]) -> Option<Vec<u8>> {
         Some("user") => items.extend(
             list(&v).iter().filter(|c| c["type"] == "tool_result").map(|c| json!({ "done": c["tool_use_id"] })),
         ),
+        // 立ち上がったとき。はじめに考えている時間も入るように、ここから数える
+        Some("system") if v["subtype"] == "init" => {}
         Some("system" | "rate_limit_event" | "stream_event") => return None,
         // 答えの行(`result`)と、知らない形
         _ => return Some(line.to_vec()),
     }
-    serde_json::to_vec(&json!({ "type": "spent", "timestamp": v["timestamp"], "items": items })).ok()
+    // 時刻の無い行は、受け取った時刻にする(CLI の型では、付かないことがある)
+    let at = v["timestamp"].as_str().and_then(millis).unwrap_or_else(crate::store::now_ms);
+    serde_json::to_vec(&json!({ "type": "spent", "at_ms": at, "items": items })).ok()
 }
 
 /// ISO 8601(`2026-12-29T07:10:02.236Z`)の時刻を、UNIX のミリ秒にする
@@ -78,21 +150,25 @@ fn millis(s: &str) -> Option<u64> {
 pub fn read(out: &[u8]) -> Option<Spent> {
     let mut s = Spent::default();
     let (mut first, mut last) = (None, 0);
-    let mut open: HashMap<String, (u64, String, bool)> = HashMap::new();
+    let mut open: HashMap<String, (u64, String, bool, bool)> = HashMap::new();
+    // コマンドは1つずつ動くので、同じ番に頼んだものは、前のものが終わってから数える
+    let mut shell = 0;
     let mut seen: HashSet<u64> = HashSet::new();
     let mut busy: Vec<(u64, u64)> = Vec::new();
     for v in out.split(|&c| c == b'\n').filter_map(|l| serde_json::from_slice::<Value>(l).ok()) {
         if v["type"] != "spent" {
             continue;
         }
-        let Some(at) = v["timestamp"].as_str().and_then(millis) else { continue };
+        let Some(at) = v["at_ms"].as_u64() else { continue };
         first.get_or_insert(at);
         last = at.max(last);
         for i in v["items"].as_array().into_iter().flatten() {
             if let (Some(id), Some(name)) = (i["id"].as_str(), i["name"].as_str()) {
                 let again = i["same"].as_u64().is_some_and(|h| !seen.insert(h));
-                open.insert(id.into(), (at, name.into(), again));
-            } else if let Some((from, name, again)) = i["done"].as_str().and_then(|d| open.remove(d)) {
+                open.insert(id.into(), (at, name.into(), again, i["same"].is_u64()));
+            } else if let Some((asked, name, again, cmd)) = i["done"].as_str().and_then(|d| open.remove(d)) {
+                let from = if cmd { asked.max(shell) } else { asked };
+                shell = if cmd { at } else { shell };
                 let ms = at.saturating_sub(from);
                 *s.tools.entry(name).or_default() += ms;
                 s.repeated_ms += if again { ms } else { 0 };
@@ -129,8 +205,7 @@ mod tests {
         let done = |s: u32, id: &str| json!({ "type": "user", "timestamp": at(s), "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "content": "himitsu".repeat(99) }] } });
         let read_tool = json!({ "type": "assistant", "timestamp": at(40), "message": { "content": [{ "type": "tool_use", "id": "r", "name": "Read", "input": {} }] } });
         let lines = [
-            json!({ "type": "system", "subtype": "init" }),
-            using(0, &[]),
+            json!({ "type": "system", "subtype": "init", "timestamp": at(0) }),
             using(2, &[("a", "cd /x && swift build --package-path himitsu"), ("b", "scripts/verify.sh app himitsu")]),
             done(12, "a"),
             done(22, "b"),
@@ -143,14 +218,34 @@ mod tests {
         let kept: Vec<Vec<u8>> = lines.iter().filter_map(|l| shrink(l.to_string().as_bytes())).collect();
         let kept = kept.join(&b'\n');
         assert!(!String::from_utf8_lossy(&kept).contains("himitsu"));
-        assert!(String::from_utf8_lossy(&kept).ends_with(&lines[9].to_string()));
+        assert!(String::from_utf8_lossy(&kept).ends_with(&lines[8].to_string()));
         let s = read(&kept).unwrap();
-        let tools = [("swift build", 15_000), ("verify.sh", 20_000), ("Read", 1000)];
+        let tools = [("swift build", 15_000), ("verify.sh", 10_000), ("Read", 1000)];
         assert_eq!(s.tools, tools.map(|(k, v)| (k.to_string(), v)).into());
         assert_eq!((s.total_ms, s.thinking_ms, s.repeated_ms), (41_000, 41_000 - 20_000 - 5000 - 1000, 5000));
         assert_eq!((read(b"{}"), shrink(b"warning").unwrap()), (None, b"warning".to_vec()));
+        // 途中で切れた行は残さず、時刻の無い行は受け取った時刻にする
+        assert_eq!(shrink(br#"{"type":"user","message":"himi"#), None);
+        let bare = shrink(br#"{"type":"user","message":{"content":[]}}"#).unwrap();
+        assert!(serde_json::from_slice::<Value>(&bare).unwrap()["at_ms"].as_u64() > Some(0));
         assert_eq!(millis("1970-01-02T00:00:01Z"), Some(86_401_000));
         assert_eq!(millis("2026-12-29T07:10:02.236Z"), Some(1_798_528_202_236));
-        assert_eq!(kind("G=/x; export A=1\ncargo test one"), "cargo test");
+        for (cmd, want) in [
+            ("G=/x; export A=1\ncargo test one", "cargo test"),
+            ("# build the app\nswift build", "swift build"),
+            ("(cd app && cargo test)", "cargo test"),
+            ("source env.sh >/dev/null 2>&1 && git status && nix flake check -L", "nix flake check"),
+            ("nix develop -c cargo build", "cargo build"),
+            ("garenne queue run --weight light -- swift test --filter himitsu", "swift test"),
+            ("bash scripts/verify.sh app x", "verify.sh"),
+            ("git himitsu | cat", "git"),
+            // 引数のかけらを、名前にしない
+            ("printf 'user\nhimitsu x' > f", OTHER),
+            ("echo \"a; himitsu b\"", OTHER),
+            ("PASS=\"my himitsu pw\" ./run.sh", "run.sh"),
+            ("", OTHER),
+        ] {
+            assert_eq!(kind(cmd), want, "{cmd}");
+        }
     }
 }

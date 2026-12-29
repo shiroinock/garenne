@@ -611,6 +611,9 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         (answer, kept.flatten(), used, crate::spent::read(&out))
     };
     let (ended, (answer, kept, usage, spent)) = s.command(n, &head, run, read).await?;
+    if let Some(spent) = spent {
+        s.end(n, move |_| FlowEvent::Spent { n, spent }).await?;
+    }
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
         e => bad_end(agent.name(), e),
@@ -630,7 +633,6 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         uncovered: m.uncovered,
         moved: false,
         usage,
-        spent,
     };
     let text = verified_text(&verified, &answer.problems);
     let data = s.core.data_dir.clone();
