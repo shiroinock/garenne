@@ -60,7 +60,6 @@ struct GarenneApp: App {
             CommandMenu("セッション") {
                 Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
                 Button(AnswerText.title) { AnswerState.shared.toggle() }.keyboardShortcut("a", modifiers: [.command, .shift])
-                Button("人を待っているもの") { SidebarState.shared.toggle(.waiting) }
                 Button("チケットと routine") { SidebarState.shared.toggle(.board) }.keyboardShortcut("t", modifiers: [.command, .shift])
                 Button(KanbanText.title) { KanbanState.shared.toggle() }.keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")

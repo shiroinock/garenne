@@ -45,9 +45,15 @@ pub(super) async fn ask_usage(core: &Arc<Core>, agent: Agent) {
                 Ok(())
             }
         };
+        let all = usage.all();
+        // 記録が読めなければ、見込みを消す(古い見込みを残さない)
+        let paces = crate::usage::lines(&c.data_dir)
+            .map(|lines| all.iter().flat_map(|u| crate::pace::paces(u, &lines, now())).collect());
+        let (paces, read) = paces.map_or_else(|e| (Vec::new(), Err(e)), |p| (p, Ok(())));
+        *c.paces.lock().unwrap_or_else(|e| e.into_inner()) = paces;
         drop(usage);
         c.touch();
-        res
+        res.and(read)
     });
     if let Err(e) = done.await.map_err(Into::into).flatten() {
         eprintln!("garenne: {} の使用量を残せない: {e:#}", agent.name());
