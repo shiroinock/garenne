@@ -5,6 +5,8 @@
 
 use crate::session::Agent;
 use crate::usage::{AgentUsage, Line, UsageWindow, WOBBLE, later_round};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 pub const HOUR: u64 = 3_600_000;
 pub const DAY: u64 = 24 * HOUR;
@@ -66,17 +68,21 @@ pub fn week(agent: Agent, usage: Option<&AgentUsage>, now: u64) -> Result<Week, 
     Ok(Week { used: w.used, at_ms, start_ms, resets_ms, elapsed: (now - start_ms) as f64 * 100.0 / WEEK as f64 })
 }
 
-/// `agent` の週の枠のペース。`usage` はいまの数字、`lines` は使用量の記録(古いものから)。Err は、当てにならないわけ
-pub fn pace(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> Result<Pace, String> {
-    let week = week(agent, usage, now)?;
-    // この週の、これまでの数字
-    let round: Vec<(u64, u32)> = lines
+/// この週の、これまでの数字(時刻と、使った割合)
+fn round(agent: Agent, week: &Week, lines: &[Line], now: u64) -> Vec<(u64, u32)> {
+    lines
         .iter()
         .filter(|r| r.agent == agent && (week.start_ms..=now).contains(&r.at_ms))
         .filter_map(|r| Some((r.at_ms, weekly(&r.windows)?)))
         .filter(|(_, r)| r.resets_ms.is_some() && !later_round(r.resets_ms, Some(week.resets_ms)))
         .map(|(at, r)| (at, r.used))
-        .collect();
+        .collect()
+}
+
+/// `agent` の週の枠のペース。`usage` はいまの数字、`lines` は使用量の記録(古いものから)。Err は、当てにならないわけ
+pub fn pace(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> Result<Pace, String> {
+    let week = week(agent, usage, now)?;
+    let round = round(agent, &week, lines, now);
     // いまの数字とだけ比べる(戻されたあとで前の割合を越えると、分からなくなる)。これまでの記録では、枠が戻されるとリセットの
     // 時刻も変わり、別の週として扱える。途中の下がりを全部見ると、答えの誤りが1つ混ざるだけで、週の終わりまで見込みが止まる
     if round.iter().any(|(_, used)| *used > week.used + WOBBLE) {
@@ -147,6 +153,97 @@ impl Pace {
     }
 }
 
+/// 画面に見せる、枠ごとのペース。見込みがあるのは週の枠だけで、ほかの枠は期間の始まりだけを入れる
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
+pub struct UsagePace {
+    pub agent: Agent,
+    /// 枠の名前(`usage` の `windows` の `name` と同じ)
+    pub name: String,
+    /// 期間の始まり(分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ms: Option<u64>,
+    /// 期間の平均の速さで、終わりに使っている見込み(%。100 を越えることもある)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_mean: Option<u32>,
+    /// 直近24時間の速さで、終わりに使っている見込み(%)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_recent: Option<u32>,
+    /// それぞれの速さで、リセットの前に使い切る時刻(使い切らないなら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_mean_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_recent_ms: Option<u64>,
+    /// 見込みがまだ分からないわけ(週の枠だけ)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// この期間の、これまでの数字(古いものから。間を空けて選ぶ)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<UsagePoint>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
+pub struct UsagePoint {
+    pub at_ms: u64,
+    pub used: u32,
+}
+
+/// 画面に渡す点の間(一覧は変わるたびに丸ごと流すので、小さくしておく)
+const POINTS: u64 = 3 * HOUR;
+
+/// 枠の長さ。名前から分かるものだけ(「週(Fable)」は週と同じ)
+fn span(name: &str) -> Option<u64> {
+    match name.split('(').next()? {
+        "週" => Some(WEEK),
+        "1日" => Some(DAY),
+        "5時間" => Some(5 * HOUR),
+        _ => None,
+    }
+}
+
+/// 1つのエージェントの、すべての枠のペース
+pub fn paces(usage: &AgentUsage, lines: &[Line], now: u64) -> Vec<UsagePace> {
+    // 1回聞きそこねただけでは、見せていた見込みを消さない(前に取れた数字が古くなったら、`week` が断る)
+    let usage = &AgentUsage { why: None, ..usage.clone() };
+    let one = |w: &UsageWindow| {
+        let mut p = UsagePace {
+            agent: usage.agent,
+            name: w.name.clone(),
+            start_ms: None,
+            end_mean: None,
+            end_recent: None,
+            out_mean_ms: None,
+            out_recent_ms: None,
+            why: None,
+            points: Vec::new(),
+        };
+        if w.name != WEEKLY {
+            let resets = w.resets_ms.filter(|r| *r > now);
+            p.start_ms = resets.zip(span(&w.name)).and_then(|(r, s)| r.checked_sub(s)).filter(|s| *s <= now);
+            return p;
+        }
+        let week = match week(usage.agent, Some(usage), now) {
+            Ok(w) => w,
+            Err(why) => return UsagePace { why: Some(why), ..p },
+        };
+        p.start_ms = Some(week.start_ms);
+        let got = match pace(usage.agent, Some(usage), lines, now) {
+            Ok(got) => got,
+            Err(why) => return UsagePace { why: Some(why), ..p },
+        };
+        for (at_ms, used) in round(usage.agent, &week, lines, now) {
+            if p.points.last().is_none_or(|l| at_ms >= l.at_ms + POINTS) {
+                p.points.push(UsagePoint { at_ms, used });
+            }
+        }
+        let round = |v: Option<f64>| v.map(|v| v.round() as u32);
+        (p.end_mean, p.end_recent) = (round(got.end_mean()), round(got.end_recent()));
+        [p.out_mean_ms, p.out_recent_ms] = got.runs_out();
+        p.why = p.end_mean.is_none().then(|| "期間が始まったばかりのため".into());
+        p
+    };
+    usage.windows.iter().map(one).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +285,32 @@ mod tests {
         // 使い切ったあと
         let p = at(day(4), &[line(day(3), 100, END), line(day(4), 100, END)]).unwrap();
         assert_eq!((p.runs_out(), p.per_day()), ([Some(day(4)); 2], 0.0));
+    }
+
+    #[test]
+    fn the_screen_gets_every_window() {
+        let now = START + 4 * DAY;
+        let lines: Vec<Line> = (1..=96).map(|h| line(START + h * HOUR, (h / 2) as u32, END)).collect();
+        let w = |name: &str, used, resets| UsageWindow { name: name.into(), used, resets_ms: resets };
+        let windows = vec![
+            w("週", 48, Some(END)),
+            w("5時間", 9, Some(now + HOUR)),
+            w("週(Fable)", 3, None),
+            w("謎", 1, Some(END)),
+        ];
+        let u = AgentUsage { agent: Agent::Codex, windows, at_ms: Some(now), why: None };
+        let got = paces(&u, &lines, now);
+        let starts: Vec<_> = got.iter().map(|p| p.start_ms).collect();
+        assert_eq!(starts, [Some(START), Some(now - 4 * HOUR), None, None]);
+        assert_eq!((got[0].end_mean, got[0].end_recent, &got[0].why), (Some(84), Some(84), &None));
+        assert_eq!(got[0].points.len(), 32);
+        assert!(got[1..].iter().all(|p| p.why.is_none() && p.end_mean.is_none() && p.points.is_empty()));
+        // 1回聞きそこねただけなら、前に取れた数字の見込みを見せ続ける
+        let missed = AgentUsage { why: Some("時間切れ".into()), ..u.clone() };
+        assert_eq!(paces(&missed, &lines, now), got);
+        // 古い数字では、見込みを出さない
+        let old = &paces(&u, &lines, now + HOUR)[0];
+        assert!(old.why.as_ref().unwrap().contains("古い") && old.end_mean.is_none());
     }
 
     #[test]

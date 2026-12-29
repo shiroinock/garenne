@@ -101,10 +101,12 @@ fn effect(checks: &[Check], or: &str) -> String {
     }
 }
 
-/// 渡したのに、結果が1つも返ってこなかった手順の数
+/// 渡したのに、確かめた結果が1つも返ってこなかった手順の数(「気付いたこと」だけのものも。`verify::receive` と同じ数え方)
 fn unanswered(r: Option<&StepRun>) -> usize {
     let Some(v) = r.and_then(|r| r.verify.as_ref()).filter(|v| !v.moved) else { return 0 };
-    (1..=v.procedures.len()).filter(|n| !v.checks.iter().any(|c| c.procedure as usize == *n)).count()
+    (1..=v.procedures.len())
+        .filter(|n| !v.checks.iter().any(|c| c.procedure as usize == *n && c.result != Outcome::Noticed))
+        .count()
 }
 
 /// 動かした回の、手順と証拠のファイルの名前
@@ -309,7 +311,11 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
             retry = "もう一度、確かめる".into();
             "マージ前の最後の確認を通りませんでした。もう一度確かめますか?".into()
         }
-        _ => {
+        kind => {
+            // まだ動かしていなくても、進めれば済んだことになる
+            if matches!(kind, Some(StepKind::Verify { .. })) {
+                proceed = format!("このまま進める({what}は省く)");
+            }
             retry = "もう一度試す".into();
             "作業が途中で止まり、先へ進めません。もう一度試しますか?".to_string()
         }
@@ -364,8 +370,8 @@ pub fn consent(t: &TaskRec, f: &Flow, c: Consent, reason: &str) -> (String, &'st
 
 /// 人が飛ばすと決めた段で、何を確かめていないか(分からなければ、段の名前)
 fn waived(f: &Flow, s: &Step, head: &str) -> Vec<String> {
-    let seen = f.runs.iter().rev().filter(|r| r.step == s.id && r.head == head).find_map(|r| r.verify.as_ref());
-    let bad = seen.into_iter().flat_map(|v| &v.checks);
+    let run = f.runs.iter().rev().find(|r| r.step == s.id && r.head == head && r.verify.is_some());
+    let bad = run.and_then(|r| r.verify.as_ref()).into_iter().flat_map(|v| &v.checks);
     let bad = bad.filter_map(|c| {
         let what = c.plain.as_ref().map_or(&c.did, |p| &p.tried);
         match c.result {
@@ -374,7 +380,11 @@ fn waived(f: &Flow, s: &Step, head: &str) -> Vec<String> {
             _ => None,
         }
     });
-    let bad: Vec<String> = bad.collect();
+    let mut bad: Vec<String> = bad.collect();
+    let lost = unanswered(run);
+    if lost > 0 {
+        bad.push(format!("{}の手順 {lost} つ:結果が返ってこなかった(人が、このまま進めると決めた)", name(s)));
+    }
     if bad.is_empty() { vec![format!("{}(人が、このまま進めると決めた)", name(s))] } else { bad }
 }
 
@@ -660,6 +670,16 @@ mod tests {
         let a = asked("verify", json!({}), verify(vec![check(1, "passed", None), check(1, "unverified", None)]));
         assert!(a.background.unwrap().contains("返ってこなかった手順が、ほかに 1 つ"));
         assert!(a.choices[1].label.contains("結果の無い手順 1 つも省く"), "{}", a.choices[1].label);
+        let a = asked("verify", json!({}), verify(vec![check(1, "unverified", None), check(2, "noticed", None)]));
+        assert!(a.background.unwrap().contains("返ってこなかった手順が、ほかに 1 つ"));
+        let a = asked("verify", json!({}), json!([]));
+        assert!(a.choices[1].label.ends_with("は省く)"), "{}", a.choices[1].label);
+        // マージの前にも、分からないままの手順を出す
+        let mut runs = verify(vec![check(1, "unverified", None)]).as_array().unwrap().clone();
+        runs.push(json!({"step": "verify", "result": "waived"}));
+        runs.push(json!({"step": "merge", "result": "void"}));
+        let a = asked("merge", json!({"consent": "merge", "on": "c0ffee"}), runs.into());
+        assert!(a.background.unwrap().contains("手順 1 つ:結果が返ってこなかった"));
         let some = vec![check(1, "failed", Some("x が出ない")), check(2, "failed", None), check(2, "unverified", None)];
         let a = asked("verify", json!({"limit": true}), verify(some));
         assert_eq!(a.choices[1].label, "このまま進める(x が出ない。ほか 2 件)");

@@ -7,19 +7,20 @@ extension SelfTest {
 
     /// 看板の速さの試し(GARENNE_SELFTEST=kanban-speed)。中身は、先に `scripts/verify.sh many <置き場>` で用意しておく。
     /// 開く・閉じる・列を送る・詳細への行き来・1件が変わる・ほかのことが変わる、のそれぞれを測る
-    static func kanbanSpeed() async {
+    /// `loop`(GARENNE_SELFTEST=kanban-loop)なら、開け閉めだけを繰り返す(外から `sample` で、どこに時間がかかるかを見るため)
+    static func kanbanSpeed(loop: Bool = false) async {
         let st = KanbanState.shared, board = BoardState.shared, model = SessionsModel.shared
         func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
         func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
         /// `f` を始めてから `s` 秒のあいだの、ふさがり・落ちたコマ・組み立てた札
         func measure(_ name: String, _ s: Double = 0.7, _ f: () async -> Void) async {
-            let frames = FrameWatch(), cards = kanbanCards
+            let frames = FrameWatch()
             frames.start(window())
             await rest(0.1)
-            let from = CACurrentMediaTime()
+            let from = CACurrentMediaTime(), cards = kanbanCards
             await f()
             await rest(s)
-            log("SELFTEST kanban-speed \(name) blocked=\(frames.blocked(from, .infinity)) longest-frame=\(frames.longest(from, .infinity)) late=\(frames.late) cards=\(kanbanCards - cards) \(frames.stop())")
+            log("SELFTEST kanban-speed \(name) blocked=\(frames.blocked(from, .infinity)) longest-frame=\(frames.longest(from, .infinity)) late=\(frames.late(from)) cards=\(kanbanCards - cards) \(frames.stop())")
         }
         /// 縦に送れる列(左から)
         func columns() -> [NSScrollView] {
@@ -41,8 +42,7 @@ extension SelfTest {
         await rest(4)
         let items = KanbanItem.all(board.board, model)
         log("SELFTEST have \(KanbanColumn.all.map { c in "\(c.name)=\(items.count { $0.lane == c.lane })" })")
-        // 開くのを繰り返すだけのもの(外から `sample` で、どこに時間がかかるかを見るため)
-        if ProcessInfo.processInfo.environment["GARENNE_KANBAN_LOOP"] != nil {
+        if loop {
             log("SELFTEST loop pid=\(getpid())")
             for _ in 0..<40 { st.open(); await rest(0.2); st.close(); await rest(0.2) }
             return log("SELFTEST done")
@@ -72,7 +72,10 @@ extension SelfTest {
         for i in 0..<3 {
             let todo = (board.board?.tickets ?? []).filter { $0.state == .todo }
             guard todo.indices.contains(i) else { log("SELFTEST BAD no-ticket"); break }
-            await measure("edit-one", 1) { await cli(["ticket", "edit", todo[i].id, "--priority", todo[i].priority == .high ? "normal" : "high"]) }
+            // 並びの変わらない、見えている札の題を変える
+            let id = todo[i].id, title = "変えた \(todo[i].title)"
+            await measure("edit-one", 1) { await cli(["ticket", "edit", id, "--title", title]) }
+            if board.board?.tickets.first(where: { $0.id == id })?.title != title { log("SELFTEST BAD edit-one") }
         }
         // チケットは変わらない(知らせとセッションの様子だけが変わる)
         let lead = model.sessions.first { $0.role == .lead }?.id
