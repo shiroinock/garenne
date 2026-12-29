@@ -191,7 +191,7 @@ EOF
   chmod +x "$G/bin/claude-verify"
   mv "$G/bin/claude-verify" "$G/bin/claude"
   desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
-  k="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket add 一覧に絞り込みを足す --cwd "$G/show" --body $'目的:多いときに、見たいものだけを出せるようにする。\n- 題で絞る\n- 状態で絞る\n- 閉じたら、絞り込みは外す\n- 速さは変えない')"
+  k="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket add 一覧に絞り込みを足す --human それをやって --cwd "$G/show" --body $'目的:多いときに、見たいものだけを出せるようにする。\n- 題で絞る\n- 状態で絞る\n- 閉じたら、絞り込みは外す\n- 速さは変えない')"
   t="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket start "$k" --why 手が空いた)"
   lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
   slot="$("$GARENNE_BIN" task show "$t" | sed -n 's/^worktree: //p')"

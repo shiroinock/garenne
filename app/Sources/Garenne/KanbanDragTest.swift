@@ -6,7 +6,7 @@ import ObjectiveC
 /// 人のマウスは動かさない
 @MainActor
 enum DragTest {
-    private static var caught: [NSDraggingItem]?
+    private static var caught: (items: [NSDraggingItem], session: NSDraggingSession, source: any NSDraggingSource)?
 
     private static func send(_ w: NSWindow, _ t: NSEvent.EventType, _ p: CGPoint) {
         NSEvent.mouseEvent(with: t, location: NSPoint(x: p.x, y: w.frame.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -18,6 +18,27 @@ enum DragTest {
         send(w, .leftMouseDown, p)
         try? await Task.sleep(for: .milliseconds(60))
         send(w, .leftMouseUp, p)
+    }
+
+    /// 窓の左上から見た `p` を右クリックして出る一覧から、`title` を選ぶ(一覧は画面に出さない)。無ければ false
+    static func choose(_ w: NSWindow, _ p: CGPoint, _ title: String) -> Bool {
+        let at = NSPoint(x: p.x, y: w.frame.height - p.y)
+        guard let e = NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return false }
+        var v = w.contentView?.superview?.hitTest(at)
+        while let x = v {
+            if let m = x.menu(for: e) {
+                m.delegate?.menuNeedsUpdate?(m)
+                m.update()
+                let i = m.indexOfItem(withTitle: title)
+                if i >= 0 {
+                    m.performActionForItem(at: i)
+                    return true
+                }
+            }
+            v = x.superview
+        }
+        return false
     }
 
     /// 窓の左上から見た `from` を押して引き、`to` に置く。引き始めたか、受け取られたかを返す
@@ -35,7 +56,9 @@ enum DragTest {
         try? await Task.sleep(for: .milliseconds(200))
         send(w, .leftMouseUp, CGPoint(x: from.x, y: from.y + 24))
         method_exchangeImplementations(begin, stand)
-        guard let items = caught, !items.isEmpty else { return (false, false) }
+        guard let (items, session, source) = caught, !items.isEmpty else { return (false, false) }
+        // 引き終わったことも伝える(伝えないと、次に引き始められない)
+        defer { source.draggingSession?(session, endedAt: w.convertPoint(toScreen: at(to)), operation: .copy) }
 
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -54,7 +77,11 @@ enum DragTest {
         return (true, false)
     }
 
-    fileprivate static func took(_ items: [NSDraggingItem]) { caught = items }
+    fileprivate static func took(_ items: [NSDraggingItem], _ source: any NSDraggingSource) -> NSDraggingSession {
+        let session = NSDraggingSession()
+        caught = (items, session, source)
+        return session
+    }
 
     @MainActor private final class Info: NSObject, @preconcurrency NSDraggingInfo {
         let draggingDestinationWindow: NSWindow?
@@ -84,8 +111,7 @@ enum DragTest {
 extension NSView {
     /// 引き始めの代わり:引くものを控えるだけで、macOS には渡さない
     @objc fileprivate func selfTestBegin(with items: [NSDraggingItem], event: NSEvent, source: any NSDraggingSource) -> NSDraggingSession {
-        DragTest.took(items)
-        return NSDraggingSession()
+        DragTest.took(items, source)
     }
 }
 #endif

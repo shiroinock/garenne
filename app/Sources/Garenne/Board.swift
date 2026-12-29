@@ -186,7 +186,7 @@ final class BoardState: ObservableObject {
 
     /// 並べ替えの断られた理由を出すところ
     static let ordering = "order"
-    /// TODO に置いて、選ぶのを頼んでいる候補
+    /// 選ぶのと、候補に戻すのを頼んでいるもの
     private var picking: Set<String> = []
     /// 頼んだものが済んだら送る並び(待つあいだに動かしても、いちばん新しい順だけを送る)
     private var nextOrder: [String]?
@@ -199,6 +199,14 @@ final class BoardState: ObservableObject {
         picking.insert(t.id)
         if let i = board?.tickets.firstIndex(where: { $0.id == t.id }) { board?.tickets[i].state = .todo }
         order(ids)
+    }
+
+    /// 候補に戻す(着手してよいと言ったのを、取り消す)
+    func unpick(_ t: TicketView) {
+        guard send(.ticketUnpick(ScreenRequestTicketUnpick(seen: t.state, ticket: t.id)), t.id) else { return }
+        picking.insert(t.id)
+        if let i = board?.tickets.firstIndex(where: { $0.id == t.id }) { board?.tickets[i].state = .candidate }
+        edits += 1
     }
 
     /// 未着手を、この順に並べ替える。本体の答えを待たずに、先に並べておく
@@ -323,7 +331,7 @@ struct BoardPanel: View {
         ForEach([TicketState.candidate, .todo, .assigned], id: \.self) { s in
             let list = b.tickets.filter { $0.state == s }, before = b.tickets.count { Self.order($0) < Self.order(s) }
             if !list.isEmpty, before < limit {
-                header(s == .candidate ? "候補 · \(list.count) 件(選ぶまで、始まらない)" : "\(s.label) · \(list.count) 件")
+                header(s == .candidate ? "候補 · \(list.count) 件(選ぶまで、始まらない)" : s == .todo ? "未着手 · \(list.count) 件(着手してよいもの)" : "\(s.label) · \(list.count) 件")
                 ForEach(list.prefix(limit - before)) { TicketCard(ticket: $0, lead: lead($0), model: model) }
             }
         }
@@ -404,7 +412,7 @@ struct TicketForm: View {
                 Button("やめる") { if let close { close() } else { state.adding = false } }
                 Button(state.busy.contains("add") ? "書いている…" : "足す") { state.add() }.buttonStyle(.borderedProminent)
                     // 窓のどこで押しても届くので、ペインで打っているときの ⌘⏎ は受けない
-                    .keyboardShortcut(side.typing || close != nil ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("未着手で足す(⌘⏎)")
+                    .keyboardShortcut(side.typing || close != nil ? KeyboardShortcut(.return, modifiers: .command) : nil).disabled(!state.canAdd).help("着手してよいものとして足す(⌘⏎)")
             }
             .disabled(sending)
             FailText(key: "add")
@@ -478,7 +486,8 @@ private struct TicketCard: View {
                     if t.state == .cancelled { Button("未着手に戻す") { state.pick(t) } }
                     if t.state == .done { Button(KanbanText.undo) { state.pick(t) }.help(KanbanText.undoHelp) }
                     if !closed { Button("取りやめる…") { state.cancelling = t } }
-                    if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help("未着手にする。窓口がリードに渡せるようになる") }
+                    if t.state == .candidate { Button("選ぶ") { state.pick(t) }.buttonStyle(.borderedProminent).help(KanbanText.pickHelp) }
+                    if t.state == .todo { Button(KanbanText.unpick) { state.unpick(t) }.help(KanbanText.unpickHelp) }
                 }
             }
             FailText(key: t.id)
@@ -623,30 +632,40 @@ extension SelfTest {
         step(5.9) { st.add() }
         step(6.5) { if let t = st.board?.tickets.first(where: { $0.state == .candidate }) { st.pick(t) } else { log("SELFTEST BAD no-candidate") } }
         step(7.2) { shot("3-picked") }
-        step(7.8) { st.cancelling = st.board?.tickets.first { $0.title == "画面から書いたもの" } }
-        step(8.2) { shot("4-confirm") }
-        step(8.8) { if let t = st.cancelling { st.cancel(t) } else { log("SELFTEST BAD not-cancelling") }; st.showsClosed = true }
-        step(9.5) { shot("5-cancelled") }
-        step(10.1) { st.tab = .routines }
-        step(10.5) { shot("6-routines") }
-        step(11.1) { st.review(st.board?.routines.first { !$0.on && $0.config != nil }) }
-        step(11.5) { shot("7-review") }
-        step(12.1) { st.turnOn() }
-        step(12.8) { shot("8-on") }
-        step(13.4) { if let r = st.board?.routines.first(where: \.on) { st.turnOff(r) } else { log("SELFTEST BAD not-on") } }
+        // いちばん上の未着手の札のボタンで、候補に戻す(説明の長さで位置が変わるので、ボタンの列を上から順に押す。候補が残っていると、
+        // 上に候補の札が並ぶので、試さない)
+        step(7.3) {
+            Task {
+                @MainActor func candidates() -> Int { st.board?.tickets.count { $0.state == .candidate } ?? 0 }
+                guard let w = window(), candidates() == 0 else { return log("SELFTEST skip unpick") }
+                for y in stride(from: 250.0, through: 400, by: 12) where candidates() == 0 { await DragTest.click(w, CGPoint(x: 1128, y: y)) }
+                log("SELFTEST \(candidates() == 1 ? "ok" : "BAD") unpick")
+            }
+        }
+        step(8.4) { st.cancelling = st.board?.tickets.first { $0.title == "画面から書いたもの" } }
+        step(9.2) { shot("4-confirm") }
+        step(9.8) { if let t = st.cancelling { st.cancel(t) } else { log("SELFTEST BAD not-cancelling") }; st.showsClosed = true }
+        step(10.5) { shot("5-cancelled") }
+        step(11.1) { st.tab = .routines }
+        step(11.5) { shot("6-routines") }
+        step(12.1) { st.review(st.board?.routines.first { !$0.on && $0.config != nil }) }
+        step(12.5) { shot("7-review") }
+        step(13.1) { st.turnOn() }
+        step(13.8) { shot("8-on") }
+        step(14.4) { if let r = st.board?.routines.first(where: \.on) { st.turnOff(r) } else { log("SELFTEST BAD not-on") } }
         // 欄に書いている途中でも esc で閉じ、書きかけは残る
-        step(14.2) { note("off"); st.tab = .tickets; st.adding = true; st.draft.title = "書きかけ" }
-        step(14.6) { write() }
-        step(15) { note("writing"); key("\u{1b}", 53) }
-        step(15.4) { note("esc"); if st.isOpen || st.draft.title != "書きかけ" { log("SELFTEST BAD esc") }; SidebarState.shared.open(.board) }
+        step(15.2) { note("off"); st.tab = .tickets; st.adding = true; st.draft.title = "書きかけ" }
+        step(15.6) { write() }
+        step(16) { note("writing"); key("\u{1b}", 53) }
+        step(16.4) { note("esc"); if st.isOpen || st.draft.title != "書きかけ" { log("SELFTEST BAD esc") }; SidebarState.shared.open(.board) }
         // 書いている欄を閉じたあとも、サイドバーがキーを持ち続け、esc が効く
-        step(15.8) { write() }
-        step(16) { st.adding = false }
-        step(16.4) { key("\u{1b}", 53) }
-        step(16.8) { note("esc-again"); if st.isOpen { log("SELFTEST BAD esc-again") }; SidebarState.shared.open(.board) }
-        step(19) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 500), display: true) }
-        step(19.8) { shot("9-narrow") }
-        step(20.5) { log("SELFTEST done") }
+        step(16.8) { write() }
+        step(17) { st.adding = false }
+        step(17.4) { key("\u{1b}", 53) }
+        step(17.8) { note("esc-again"); if st.isOpen { log("SELFTEST BAD esc-again") }; SidebarState.shared.open(.board) }
+        step(20) { window()?.setFrame(NSRect(x: 60, y: 120, width: 460, height: 500), display: true) }
+        step(20.8) { shot("9-narrow") }
+        step(21.5) { log("SELFTEST done") }
     }
 }
 #endif

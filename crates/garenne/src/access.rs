@@ -11,9 +11,9 @@
 //! | マージしてよいという人の言葉を伝える | ○ | ○ | × | × |
 //! | 方針の承認に答える | ○ | × | × | × |
 //! | 決定を記録する | 画面から(入り口はまだ無い) | ○ | 自分のタスクだけ | × |
-//! | チケットを書く | 未着手 | 未着手 | 候補 | 候補 |
+//! | チケットを書く | 未着手 | 候補(人の言葉を添えれば未着手) | 候補 | 候補 |
 //! | チケットを渡す | ○ | ○ | × | × |
-//! | 候補を選ぶ・担当を変える・取りやめる | ○ | 人の言葉を添えて | × | ×(自分の書いた候補の取りやめだけ) |
+//! | 候補を選ぶ・候補に戻す・担当を変える・取りやめる | ○ | 人の言葉を添えて | × | ×(自分の書いた候補の取りやめだけ) |
 //! | チケットを済ませる | ○ | ○ | 自分のタスクのもの | × |
 //! | 渡していないチケットを、マージ済みの PR を根拠に済ませる | ○ | ○ | ○(開いているタスクのリード) | × |
 //! | routine をオンにする・今すぐ流す | ○ | × | × | × |
@@ -140,9 +140,20 @@ pub fn answer_question(c: &Caller, by: &str, t: Option<&TaskRec>) -> Result<()> 
     Ok(())
 }
 
-/// 書いたチケットを、人が選ばなくても渡せるか(窓口は、人に頼まれたものだけを書く)
-pub fn tickets_ready(c: &Caller) -> bool {
+/// 人と窓口か(チケットを渡す・直す・済ませる)
+fn runs_tickets(c: &Caller) -> bool {
     c.human() || c.role() == Some(Role::Desk)
+}
+
+/// 書いたチケットの、始めの状態。未着手は、人が着手してよいと言ったものだけ。窓口は、人の言葉 `said` を添える
+pub fn written(c: &Caller, said: Option<&str>) -> Result<State> {
+    if c.human() {
+        return Ok(State::Todo);
+    }
+    match said {
+        None => Ok(State::Candidate),
+        Some(_) => ticket_by_human(c, said, "チケットを未着手にする").map(|_| State::Todo),
+    }
 }
 
 /// 人が決めること(候補を選ぶ・担当を変えるなど)を頼んでよいか。窓口は、人に言われたこと `said` を添える
@@ -159,7 +170,7 @@ pub fn ticket_by_human(c: &Caller, said: Option<&str>, what: &str) -> Result<()>
 
 /// チケットを渡してよいか
 pub fn give_ticket(c: &Caller) -> Result<()> {
-    if !tickets_ready(c) {
+    if !runs_tickets(c) {
         bail!("チケットを渡せるのは、人と窓口だけ");
     }
     Ok(())
@@ -172,7 +183,7 @@ fn own_candidate(c: &Caller, t: &Ticket) -> bool {
 
 /// チケットを直してよいか
 pub fn edit_ticket(c: &Caller, t: &Ticket) -> Result<()> {
-    if !(tickets_ready(c) || own_candidate(c, t)) {
+    if !(runs_tickets(c) || own_candidate(c, t)) {
         bail!("チケットを直せるのは、人・窓口と、まだ候補のものを書いたセッションだけ");
     }
     Ok(())
@@ -199,7 +210,7 @@ fn with_pr_hint(e: anyhow::Error, t: &Ticket) -> anyhow::Error {
 
 /// マージ済みの PR を根拠に、チケットを済みにしてよいか
 pub fn finish_by_pr(c: &Caller, t: &Ticket, tasks: &Tasks) -> Result<()> {
-    if !(tickets_ready(c) || c.leads_any(tasks)) {
+    if !(runs_tickets(c) || c.leads_any(tasks)) {
         bail!("PR を根拠にチケットを済みにできるのは、人・窓口・開いているタスクのリードだけ");
     }
     match t.state {
@@ -217,7 +228,7 @@ pub fn finish_ticket(c: &Caller, t: &Ticket, task: Option<&TaskRec>) -> Result<(
         let e = anyhow::anyhow!("チケット {} は候補。人が選ぶまで済みにできない", t.id);
         return Err(with_pr_hint(e, t));
     }
-    if !(tickets_ready(c) || task.is_some_and(|t| c.leads(t))) {
+    if !(runs_tickets(c) || task.is_some_and(|t| c.leads(t))) {
         let e = anyhow::anyhow!("チケットを済みにできるのは、人・窓口・担当のタスクのリードだけ");
         return Err(with_pr_hint(e, t));
     }
@@ -234,7 +245,7 @@ pub fn routine_by_human(c: &Caller, what: &str) -> Result<()> {
 
 /// routine をオフにしてよいか
 pub fn routine_off(c: &Caller) -> Result<()> {
-    if !tickets_ready(c) {
+    if !runs_tickets(c) {
         bail!("routine をオフにできるのは、人と窓口だけ");
     }
     Ok(())
