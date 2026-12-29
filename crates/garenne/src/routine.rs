@@ -155,12 +155,12 @@ fn local(ms: u64) -> Option<libc::tm> {
     (!unsafe { libc::localtime_r(&secs, &mut t) }.is_null()).then_some(t)
 }
 
-/// 時刻を、人の読む形にする(例:12/27(日) 10:00)
+/// 時と分だけ(例:10:00)
 pub fn clock_label(ms: u64) -> String {
     local(ms).map_or("-".into(), |t| format!("{}:{:02}", t.tm_hour, t.tm_min))
 }
 
-/// 月日と曜日も付けた時刻
+/// 時刻を、人の読む形にする(例:12/27(日) 10:00)
 pub fn time_label(ms: u64) -> String {
     let Some(t) = local(ms) else { return "-".into() };
     let day = DAYS.get(t.tm_wday as usize).map_or("?", |d| d.1);

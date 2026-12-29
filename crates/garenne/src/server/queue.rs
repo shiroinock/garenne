@@ -103,7 +103,7 @@ pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
     let mut v = with_queue(core, |q| {
         let (limits, warning) = Limits::load();
         let no_room = || Some(format!("短いものを並べて流せない: {:#}", crate::room::Settings::load().err()?));
-        q.view(limits, warning.or_else(no_room))
+        q.view(limits, warning.or_else(|| no_room().filter(|_| limits.short > 0)))
     })
     .await?;
     let tasks: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.task.clone()).collect();
