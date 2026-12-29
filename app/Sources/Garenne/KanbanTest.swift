@@ -104,6 +104,15 @@ extension SelfTest {
         st.open()
         let before = todo()
         await rest(0.8)
+        // どの列の札も、窓が手前に無くても、1回のクリックで詳細が開く(幅 1440 の窓での、それぞれの列の1枚目)
+        for (lane, x, y) in [(KanbanColumn.Lane.candidate, 150.0, 180.0), (.todo, 430, 180), (.doing, 720, 180), (.done, 1230, 158)] {
+            guard let w = window(), let want = first(lane) else { check("no-card-\(lane)", false); continue }
+            await DragTest.click(w, CGPoint(x: x, y: y))
+            await rest(0.4)
+            check("click-\(lane)", st.item == want.id)
+            if st.item != nil { st.escape() }
+            await rest(0.3)
+        }
         // 札をマウスで引く(幅 1440 の窓での、TODO の1枚目から3枚目へ)
         if let w = window() {
             let d = await DragTest.drag(w, CGPoint(x: 430, y: 180), CGPoint(x: 430, y: 360))

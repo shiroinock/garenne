@@ -8,6 +8,18 @@ import ObjectiveC
 enum DragTest {
     private static var caught: [NSDraggingItem]?
 
+    private static func send(_ w: NSWindow, _ t: NSEvent.EventType, _ p: CGPoint) {
+        NSEvent.mouseEvent(with: t, location: NSPoint(x: p.x, y: w.frame.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                           windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: t == .leftMouseUp ? 0 : 1).map(w.sendEvent)
+    }
+
+    /// 窓の左上から見た `p` を、1回押して離す
+    static func click(_ w: NSWindow, _ p: CGPoint) async {
+        send(w, .leftMouseDown, p)
+        try? await Task.sleep(for: .milliseconds(60))
+        send(w, .leftMouseUp, p)
+    }
+
     /// 窓の左上から見た `from` を押して引き、`to` に置く。引き始めたか、受け取られたかを返す
     static func drag(_ w: NSWindow, _ from: CGPoint, _ to: CGPoint) async -> (began: Bool, dropped: Bool) {
         guard let begin = class_getInstanceMethod(NSView.self, #selector(NSView.beginDraggingSession(with:event:source:))),
@@ -15,17 +27,13 @@ enum DragTest {
         caught = nil
         method_exchangeImplementations(begin, stand)
         func at(_ p: CGPoint) -> NSPoint { NSPoint(x: p.x, y: w.frame.height - p.y) }
-        func send(_ t: NSEvent.EventType, _ p: CGPoint) {
-            NSEvent.mouseEvent(with: t, location: at(p), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
-                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1).map(w.sendEvent)
-        }
-        send(.leftMouseDown, from)
+        send(w, .leftMouseDown, from)
         for i in 1...6 {
             try? await Task.sleep(for: .milliseconds(30))
-            send(.leftMouseDragged, CGPoint(x: from.x, y: from.y + CGFloat(i) * 4))
+            send(w, .leftMouseDragged, CGPoint(x: from.x, y: from.y + CGFloat(i) * 4))
         }
         try? await Task.sleep(for: .milliseconds(200))
-        send(.leftMouseUp, CGPoint(x: from.x, y: from.y + 24))
+        send(w, .leftMouseUp, CGPoint(x: from.x, y: from.y + 24))
         method_exchangeImplementations(begin, stand)
         guard let items = caught, !items.isEmpty else { return (false, false) }
 

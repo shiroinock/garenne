@@ -428,14 +428,15 @@ private struct KanbanColumnView: View {
         .overlay { if column.lane == .todo, over == "" { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint.opacity(0.5), lineWidth: 1.5).padding(-6).allowsHitTesting(false) } }
     }
 
-    /// 候補と TODO の札は、引いて動かせる(Button だと、押したところから引けないので、押すのは自分で受ける)
+    /// 候補と TODO の札は、引いて動かせる。Button だと、押したところから引けないので、引ける札だけは押すのを自分で受ける
+    /// (引けない札でも自分で受けると、窓が手前に無いときの1回目のクリックが効かない)
     @ViewBuilder private func card(_ i: KanbanItem) -> some View {
-        let base = KanbanCard(item: i, column: column, now: now).contentShape(Rectangle())
-            .onTapGesture { state.select(i.id) }
-            .help(i.title)
-            .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction { state.select(i.id) }
+        let face = KanbanCard(item: i, column: column, now: now).contentShape(Rectangle())
         if let t = i.ticket, t.state == .todo || t.state == .candidate, i.lane != .mine {
-            base.draggable(t.id)
+            face.onTapGesture { state.select(i.id) }
+                .help(i.title)
+                .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction { state.select(i.id) }
+                .draggable(t.id)
                 .modifier(DropPlace(on: t.state == .todo, target: t.id, over: $over))
                 .overlay { if over == t.id { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint, lineWidth: 2) } }
                 .contextMenu {
@@ -449,7 +450,7 @@ private struct KanbanColumnView: View {
                     }
                 }
         } else {
-            base
+            Button { state.select(i.id) } label: { face }.buttonStyle(.plain).help(i.title)
         }
     }
 }
