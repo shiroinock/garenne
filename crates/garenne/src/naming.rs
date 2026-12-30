@@ -29,16 +29,19 @@ const RULES: &str = "あなたは、仕事のチケットに短い呼び名を�
 答えは JSON だけ:{\"names\":[{\"id\":\"…\",\"short\":\"…\"}]}";
 
 /// 名前を付けるもの
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Want {
     pub id: String,
     pub title: String,
     pub body: String,
+    /// 人が、付け直すように頼んだ回数(頼み直しを数え直すため。渡さない)
+    #[serde(skip)]
+    pub again: u32,
 }
 
 impl Want {
     pub fn new(id: &str, title: &str, body: Option<&str>) -> Want {
-        Want { id: id.into(), title: title.into(), body: body.unwrap_or("").chars().take(BODY).collect() }
+        Want { id: id.into(), title: title.into(), body: body.unwrap_or("").chars().take(BODY).collect(), again: 0 }
     }
 }
 

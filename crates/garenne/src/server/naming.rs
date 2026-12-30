@@ -5,7 +5,7 @@
 use super::*;
 use crate::naming::{BATCH, Want};
 use crate::session::Agent;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// 見る間(`GARENNE_NAMES_POLL_MS`。0 なら付けない)。書いてすぐ直すこともあるので、すぐには頼まない
 pub(super) fn names_poll_interval() -> Option<Duration> {
@@ -19,10 +19,11 @@ const TRIES: u32 = 3;
 const REST: [u32; 4] = [4, 40, 240, 1440];
 
 pub(super) async fn watch_names(core: Arc<Core>, every: Duration) {
-    // 題を直したら、また頼めるように、題と組で覚える。使えない名前しか返らなかった回数と、1つだけで頼んでも答えが取れなかった回数
-    let mut tried: HashMap<(String, String), u32> = HashMap::new();
-    let mut broke: HashMap<(String, String), u32> = HashMap::new();
-    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    // 使えない名前しか返らなかった回数と、1つだけで頼んでも答えが取れなかった回数(題や説明を直したら、別のものとして数え直す)
+    let mut tried: HashMap<Want, u32> = HashMap::new();
+    let mut broke: HashMap<Want, u32> = HashMap::new();
+    // 答えが取れなかったときに待っていたもの。間を置いているあいだは頼まない
+    let mut held: HashSet<Want> = HashSet::new();
     let (mut failed, mut rest, mut size) = (0usize, 0u32, BATCH);
     loop {
         tokio::time::sleep(every).await;
@@ -31,38 +32,36 @@ pub(super) async fn watch_names(core: Arc<Core>, every: Duration) {
         }
         rest = rest.saturating_sub(1);
         let Ok((all, taken)) = with_tickets(&core, |ts| Ok(ts.unnamed())).await else { continue };
-        let key = |w: &Want| (w.id.clone(), w.title.clone());
-        let now: BTreeSet<_> = all.iter().map(key).collect();
-        tried.retain(|k, _| now.contains(k));
-        broke.retain(|k, _| now.contains(k));
-        seen.retain(|k| now.contains(k));
-        // 間を置いているあいだは、まだ頼んだことの無いものだけ
-        let ask = |w: &Want| tried.get(&key(w)).is_none_or(|n| *n < TRIES) && (rest == 0 || !seen.contains(&key(w)));
+        let now: HashSet<Want> = all.iter().cloned().collect();
+        tried.retain(|w, _| now.contains(w));
+        broke.retain(|w, _| now.contains(w));
+        let ask = |w: &Want| tried.get(w).is_none_or(|n| *n < TRIES) && (rest == 0 || !held.contains(w));
         let mut want: Vec<Want> = all.into_iter().filter(ask).collect();
         // 取れなかったものは後に回す
-        want.sort_by_key(|w| broke.get(&key(w)).copied());
+        want.sort_by_key(|w| broke.get(w).copied());
         want.truncate(size);
         if want.is_empty() {
             continue;
         }
-        seen.extend(want.iter().map(key));
         let answered = name(&core, &want, taken).await.unwrap_or_else(|e| {
             eprintln!("garenne: チケットの短い名前を付けられない: {e:#}");
             false
         });
         if answered {
             (failed, rest, size) = (0, 0, (size * 2).min(BATCH));
-            want.iter().for_each(|w| *tried.entry(key(w)).or_default() += 1);
-        } else if let [one] = &want[..] {
-            *broke.entry(key(one)).or_default() += 1;
-            // 間を置いているあいだに頼んだものは、間を延ばさない(新しいものの数だけ、延びてしまう)
+            want.into_iter().for_each(|w| *tried.entry(w).or_default() += 1);
+            continue;
+        }
+        held = now;
+        if let [one] = &want[..] {
+            *broke.entry(one.clone()).or_default() += 1;
+            // 間を置いているあいだに書かれたものの失敗では、間を延ばさない(書いた数だけ、延びてしまう)
             if rest == 0 {
                 rest = REST[failed.min(REST.len() - 1)];
                 failed += 1;
             }
         } else {
-            // 中の1つのせいかもしれないので、すぐに分けて頼む(1つのために、ほかのものを止めないように)
-            want.iter().for_each(|w| _ = seen.remove(&key(w)));
+            // 中の1つのせいかもしれないので、分けて頼む(1つのために、ほかのものを止めないように)
             size = want.len() / 2;
         }
     }

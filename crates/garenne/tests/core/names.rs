@@ -111,3 +111,32 @@ fn names_are_asked_only_on_a_subscription_and_one_bad_ticket_does_not_stop_the_r
     wait(&l, "名前", || show(&l, &good)["short"] == "よい名前");
     assert_eq!(show(&l, &bad)["short"], Value::Null);
 }
+
+/// 答えが取れないあいだは、名前の無いものがいくつあっても、間を置く。使えない名前しか返らないものは、人が頼めばまた付ける
+#[test]
+fn a_dead_cli_is_left_alone_and_a_person_can_ask_again() {
+    let l = Launcher::with_env(&[("GARENNE_NAMES_POLL_MS", "100")]);
+    let dir = l.core.dir.clone();
+    repo_with_origin(&dir);
+    fake(&dir);
+    let id = add(&l, &["名前の付かないもの"]);
+    let long = "とても長くて十二字に収まらない名前";
+    answer(&dir, &[(&id, long)]);
+    let tries = || log(&l).matches(long).count();
+    wait(&l, "3回", || tries() == 3);
+    answer(&dir, &[(&id, "よい名前")]);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!((tries(), &show(&l, &id)["short"]), (3, &Value::Null));
+    ok(&l.cli(&["ticket", "edit", &id, "--short", ""]));
+    wait(&l, "頼み直した名前", || show(&l, &id)["short"] == "よい名前");
+    // ここから答えない
+    std::fs::remove_file(dir.join("answer.json")).unwrap();
+    let before = log(&l).lines().count();
+    for n in 0..8 {
+        add(&l, &[&format!("待っているもの {n}")]);
+    }
+    std::thread::sleep(Duration::from_secs(4));
+    let asked = log(&l).lines().count() - before;
+    // 書くごとに1回と、分けて頼む分と、間を置いたあとの分だけ(間を置かなければ、4秒で30回を超える)
+    assert!((1..=14).contains(&asked), "{asked}\n{}", log(&l));
+}

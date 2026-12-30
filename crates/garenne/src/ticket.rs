@@ -613,6 +613,8 @@ pub fn task_names<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> BTreeMap
 pub struct Tickets {
     path: PathBuf,
     list: BTreeMap<String, Ticket>,
+    /// 短い名前を消して、付け直すように頼まれた回数
+    again: BTreeMap<String, u32>,
     /// 人が決めた、未着手の頭からの並び
     order: Vec<String>,
     /// 人の言葉が記録に無い未着手を、候補に移して知らせ終えたか
@@ -635,6 +637,7 @@ impl Tickets {
         let mut t = Tickets {
             path: data_dir.join("tickets.jsonl"),
             list: BTreeMap::new(),
+            again: BTreeMap::new(),
             order: Vec::new(),
             swept: false,
             woken: Default::default(),
@@ -669,6 +672,9 @@ impl Tickets {
                     t.title = v;
                 }
                 if let Some(v) = edit.short {
+                    if v.is_empty() {
+                        *self.again.entry(id).or_default() += 1;
+                    }
                     (t.short, t.short_auto) = (Some(v).filter(|s| !s.is_empty()), false);
                 }
                 if let Some(v) = edit.body {
@@ -837,18 +843,23 @@ impl Tickets {
         self.record(id, Event::Edited { id: id.into(), edit: Edit { body, after, ..edit } })
     }
 
+    fn want(&self, t: &Ticket) -> crate::naming::Want {
+        let again = self.again.get(&t.id).copied().unwrap_or(0);
+        crate::naming::Want { again, ..crate::naming::Want::new(&t.id, &t.title, t.body.as_deref()) }
+    }
+
     /// 短い名前を付けるもの(終わっていないもの)と、もう使われている名前
     pub fn unnamed(&self) -> (Vec<crate::naming::Want>, std::collections::BTreeSet<String>) {
         let open = || self.list.values().filter(|t| !t.state.closed());
         let want = open().filter(|t| t.short.is_none());
-        let want = want.map(|t| crate::naming::Want::new(&t.id, &t.title, t.body.as_deref())).collect();
+        let want = want.map(|t| self.want(t)).collect();
         (want, open().filter_map(|t| t.short.clone()).collect())
     }
 
     /// 本体が付けた短い名前を入れる。頼んでいるあいだに、題か説明が変わった・人が書いた・ほかで使われたなら、入れない
     pub fn name(&mut self, w: &crate::naming::Want, short: &str) -> Result<()> {
         let free = !self.list.values().any(|t| !t.state.closed() && t.short.as_deref() == Some(short));
-        let same = |t: &Ticket| crate::naming::Want::new(&t.id, &t.title, t.body.as_deref()) == *w;
+        let same = |t: &Ticket| self.want(t) == *w;
         if self.list.get(&w.id).is_some_and(|t| same(t) && t.short.is_none()) && free {
             self.write(Event::Named { id: w.id.clone(), short: short.into() })?;
         }
