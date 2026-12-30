@@ -62,6 +62,7 @@ enum DragTest {
         Backstage.holdDrags()
         Backstage.onDrag = took
         caught = nil
+        guard Backstage.dragsHeld else { return SelfTest.log("SELFTEST BAD pull \(name) 引く動きをふさげていないので、引かない") }
         let at = NSPoint(x: from.x, y: w.frame.height - from.y), place = w.convertPoint(toScreen: at)
         let hit = w.contentView?.superview?.hitTest(at)
         var chain: [NSView] = []
@@ -88,7 +89,7 @@ enum DragTest {
         steps.append(states())
         send(w, .leftMouseUp, CGPoint(x: from.x, y: from.y + 24))
         steps.append(states())
-        SelfTest.log("SELFTEST pull \(name) 始まった=\(caught != nil) \(waited)ms 段=\(steps.joined(separator: ">")) 届いた=\(seen.end())")
+        SelfTest.log("SELFTEST pull \(name) 始まった=\(caught != nil) 入り口=\(caught != nil ? Backstage.entry ?? "-" : "-") \(waited)ms 段=\(steps.joined(separator: ">")) 届いた=\(seen.end())")
     }
 
     /// 窓の左上から見た `from` を押して引き、`to` に置く。引き始めたか、受け取られたかを返す
@@ -120,11 +121,12 @@ enum DragTest {
     static func holds(_ w: NSWindow) -> Bool {
         // ふさぐ前に通すと、本物が始まる
         Backstage.holdDrags()
-        guard Backstage.escaped.isEmpty, let e = NSEvent.mouseEvent(with: .leftMouseDragged, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        guard Backstage.dragsHeld, Backstage.escaped.isEmpty, let e = NSEvent.mouseEvent(with: .leftMouseDragged, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                                     windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return false }
         Backstage.probing { w.drag(NSImage(size: NSSize(width: 8, height: 8)), at: .zero, offset: .zero, event: e, pasteboard: .withUniqueName(), source: w, slideBack: false) }
         defer { Backstage.forgetEscaped() }
-        return Backstage.escaped.count == 1
+        SelfTest.log("SELFTEST held 止めた所=\(Backstage.escaped)")
+        return !Backstage.escaped.isEmpty
     }
 
     private static func took(_ items: [NSDraggingItem], _ source: any NSDraggingSource) -> NSDraggingSession {

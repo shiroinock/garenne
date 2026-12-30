@@ -51,38 +51,69 @@ public enum Backstage {
 
     /// 引き始めを受け取る、試しの側の口。無ければ、引き始めは止めるだけにする
     public static var onDrag: (([NSDraggingItem], any NSDraggingSource) -> NSDraggingSession)?
-    /// 入り口を通らずに、macOS の引く動きに入ろうとしたもの。空でなければ、止める道が足りない(窓は出していない)
+    /// 最後に通った、引き始めの入り口の名前
+    public private(set) static var entry: String?
+    /// 入り口を通らずに、macOS の引く動きに入ろうとしたもの。空でなければ、止める入り口が足りない(窓は出していない)
     public private(set) static var escaped: [String] = []
     private static var holding = false
+    /// 差し替えたもの(まだ効いているかを、あとから見る)
+    private static var bolts: [(cls: AnyClass, name: Selector, imp: IMP)] = []
 
     /// 引く動きを、このあとずっと始めさせない(前に出して流すときも、試しで引くなら呼ぶ)。
     /// 引くところだけを差し替えて戻すと、機械が遅いとき、戻したあとに引き始めが届いて、本物が始まる
     public static func holdDrags() {
         guard !holding else { return }
         holding = true
-        typealias Begin = @convention(c) (AnyObject, Selector, NSArray, NSEvent, AnyObject) -> AnyObject
-        swap(NSView.self, "beginDraggingSessionWithItems:event:source:") { (_: Begin, _) in
-            { _, items, _, source in
-                guard let onDrag, let items = items as? [NSDraggingItem], let source = source as? any NSDraggingSource else {
-                    held("beginDraggingSession")
-                    return NSDraggingSession()
-                }
-                return onDrag(items, source)
-            } as @convention(block) (AnyObject, NSArray, NSEvent, AnyObject) -> AnyObject
+        // 公開の入り口。どれも、引くもの・きっかけ(出来事かジェスチャー)・引く元の3つを受け取る
+        typealias Begin = @convention(c) (AnyObject, Selector, NSArray, AnyObject, AnyObject) -> AnyObject
+        for (c, name) in [(NSView.self as AnyClass, "beginDraggingSessionWithItems:event:source:"),
+                          (NSView.self, "beginDraggingSessionWithItems:gesture:source:"), // macOS 27 から
+                          (NSWindow.self, "beginDraggingSessionWithItems:event:source:")]
+        where class_getInstanceMethod(c, Selector((name))) != nil {
+            swap(c, name) { (_: Begin, _) in
+                { _, items, _, source in
+                    entry = "\(c) \(name)"
+                    guard let onDrag, let items = items as? [NSDraggingItem], let source = source as? any NSDraggingSource else {
+                        held("beginDraggingSession")
+                        return NSDraggingSession()
+                    }
+                    return onDrag(items, source)
+                } as @convention(block) (AnyObject, NSArray, AnyObject, AnyObject) -> AnyObject
+            }
+            bolt(c, name)
         }
-        // 上の入り口の先にある、窓を出すところ。macOS が変わって別の道から来ても、窓が出る前に止まる
-        // 引数は読まないので、macOS の版で並びが違っても壊れない
-        for name in ["dragImage:at:offset:event:pasteboard:source:slideBack:", "_asyncDragImage:at:offset:event:pasteboard:source:slideBack:"]
-        where class_getInstanceMethod(NSWindow.self, Selector((name))) != nil {
-            swap(NSWindow.self, name) { (_: @convention(c) (AnyObject, Selector) -> Int, _) in
-                { _ in
-                    escaped.append(name)
-                    if !probed { FileHandle.standardError.write(Data("SELFTEST BAD 本物の引く動きが始まるところだった \(name)\n".utf8)) }
-                    return 0
-                } as @convention(block) (AnyObject) -> Int
+        // どの入り口から来ても集まる、窓を出すところ。macOS が変わって入り口が増えても、窓が出る前に止まるように、
+        // 引き始めるものを、名前の頭で全部ふさぐ。引数は読まないので、並びが違っても壊れない
+        var names: [String] = []
+        if let c = NSClassFromString("NSCoreDragManager") {
+            var n: UInt32 = 0
+            let list = class_copyMethodList(c, &n)
+            names = (0..<Int(n)).compactMap { i in list.map { NSStringFromSelector(method_getName($0[i])) } }
+                .filter { name in ["beginDragg", "_beginDrag", "dragImage:", "_dragUntil", "_tryCatchDrag"].contains { name.hasPrefix($0) } }.sorted()
+            free(list)
+            for name in names {
+                swap(c, name) { (_: @convention(c) (AnyObject, Selector) -> Int, _) in
+                    { _ in
+                        escaped.append(name)
+                        if !probed { FileHandle.standardError.write(Data("SELFTEST BAD 本物の引く動きが始まるところだった \(name)\n".utf8)) }
+                        return 0
+                    } as @convention(block) (AnyObject) -> Int
+                }
+                bolt(c, name)
             }
         }
+        deep = !names.isEmpty
+        FileHandle.standardError.write(Data("BACKSTAGE 引く動きをふさいだ \(bolts.map { "\($0.cls) \(NSStringFromSelector($0.name))" })\n".utf8))
     }
+
+    private static var deep = false
+    private static func bolt(_ c: AnyClass, _ name: String) {
+        let s = Selector((name))
+        if let m = class_getMethodImplementation(c, s) { bolts.append((c, s, m)) }
+    }
+
+    /// 引く動きが、いまもふさがっているか。集まる先が見つからない macOS では false(試しで引いてはいけない)
+    public static var dragsHeld: Bool { holding && deep && bolts.allSatisfy { class_getMethodImplementation($0.cls, $0.name) == $0.imp } }
 
     private static var probed = false
     /// 試しで、わざと奥の道を通す(止まったことを、BAD と書かない)
