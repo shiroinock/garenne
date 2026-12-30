@@ -26,6 +26,11 @@ pub enum OnUnknown {
     Halt,
 }
 
+/// `pr-told.json` の中身(PR の URL ごとの、知らせたところ)
+pub type PrTold = std::collections::HashMap<String, String>;
+/// `reverts-told.json` の中身(知らせた取り消しの PR と、チケット)
+pub type RevertsTold = BTreeSet<String>;
+
 /// 1つの記録
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Shape {
@@ -35,7 +40,7 @@ pub struct Shape {
     pub on_unknown: OnUnknown,
     /// 1行ずつ足すのでなく、丸ごと書き直す(知らない欄は、前の版が書き直したときに消える)
     pub rewritten: bool,
-    /// 読めないまま前の版が書き足すと、番号などが重なって、新しい版に戻っても元どおりにならない種類
+    /// 読めないまま前の版が進めると、番号が重なる・止めたことが動くなど、新しい版に戻っても元どおりにならない種類
     pub grave: Vec<String>,
     /// 行の版。違う版の行は、どの版も読まない
     pub line: u32,
@@ -106,7 +111,6 @@ pub fn shapes() -> Shapes {
         reads: f.reads,
         writes: f.writes,
     };
-    let [pr_told, reverts_told] = crate::server::told_shapes();
     let mut records = vec![
         one("events.jsonl", "タスク", Skip, crate::task::shape()),
         one("events.jsonl の def", "ワークフローの定義", Halt, crate::workflow::shape()),
@@ -124,16 +128,18 @@ pub fn shapes() -> Shapes {
         one("phone.jsonl", "スマホの登録", Reset, crate::phone::shape()),
         one("operate.jsonl", "スマホの操作の許し", Reset, crate::operate::shape()),
         one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
-        one("pr-told.json", "PR のことを知らせた覚え", Reset, pr_told),
-        one("reverts-told.json", "取り消しの PR を知らせた覚え", Reset, reverts_told),
+        one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
+        one("reverts-told.json", "取り消しの PR を知らせた覚え", Reset, of::<RevertsTold>(0)),
     ];
     for r in &mut records {
         r.rewritten = r.name.ends_with(".json");
         // 立てた行(読めなければ、タスクごと見えない)と、読めた行を数えて次の番号を決めるもの
         let grave: &[&str] = match r.name.as_str() {
-            // PR の番号(`answered` の中にも入る)・残した仕事の番号・ワークフローの回と質問の番号
-            "events.jsonl" => &["created", "pr_planned", "answered", "held", "flow", "left_found"],
+            // PR の番号(`answered` の中にも入る)・残した仕事の番号・ワークフローの回と質問の番号・マージの許しの取り消し
+            "events.jsonl" => &["created", "pr_planned", "answered", "held", "flow", "left_found", "spoke"],
             "queue.jsonl" => &["started", "left"],
+            // 切ったことが読めないと、動き続ける
+            "routines.jsonl" => &["off"],
             _ => &[],
         };
         r.grave = grave.iter().map(|s| s.to_string()).collect();
@@ -222,12 +228,15 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
             // 種類の決まった読めない行が、どれも重くない種類なら、重くない
             let other: Vec<String> = shape(&n.writes, &n.writes).kinds.keys().map(|k| kind_name(k).into()).collect();
             let light = |u: &String| {
-                let kind = u.split(" の ").next().unwrap_or(u);
+                // 答えの中に入る出来事は、その種類で見る(`then` は、どの種類も入る形なので、`answered` とすると、
+                // 足した種類がどれも重くなる)
+                let kind = u.strip_prefix("answered の then の ").unwrap_or(u);
+                let kind = kind.split(" の ").next().unwrap_or(kind);
                 other.iter().any(|k| k == kind) && !n.grave.iter().any(|g| g == kind)
             };
             let (v, what) = match o.on_unknown {
                 OnUnknown::Skip if !n.grave.is_empty() && !d.unread.iter().all(light) => {
-                    (Verdict::Loses, "前の版が同じ番号を使って、取り違えることがある")
+                    (Verdict::Loses, "前の版がそのまま進めると、番号が重なったり、止めたことが動いたりする")
                 }
                 OnUnknown::Skip => (Verdict::Hides, "その行は見えなくなる"),
                 OnUnknown::Careful => {
@@ -807,12 +816,24 @@ mod tests {
         assert_eq!(old("phone.jsonl", &|r| r.line = 0).verdict, Verdict::Loses);
         // 番号を振る行が読めないと、取り違える。ほかの行なら、見えないだけ
         let without = |t: &'static str| {
-            move |r: &mut Shape| r.reads["oneOf"].as_array_mut().unwrap().retain(|k| k["properties"]["t"]["const"] != t)
+            move |r: &mut Shape| {
+                let keep = |v: &mut Value| {
+                    if let Some(a) = v["oneOf"].as_array_mut() {
+                        a.retain(|k| k["properties"]["t"]["const"] != t);
+                    }
+                };
+                keep(&mut r.reads);
+                // 答えの中に入るほう
+                if r.reads["$defs"]["Event"].is_object() {
+                    keep(&mut r.reads["$defs"]["Event"]);
+                }
+            }
         };
-        for t in ["pr_planned", "answered", "held", "flow"] {
+        for t in ["pr_planned", "answered", "held", "flow", "spoke"] {
             assert_eq!(old("events.jsonl", &without(t)).verdict, Verdict::Loses, "{t}");
         }
         assert_eq!(old("queue.jsonl", &without("started")).verdict, Verdict::Loses);
+        assert_eq!(old("routines.jsonl", &without("off")).verdict, Verdict::Loses);
         assert_eq!(old("events.jsonl", &without("closed")).verdict, Verdict::Hides);
         // 丸ごと書き直すものは、知らない欄を消す
         let a = old("push.json", &|r| drop(r.reads["properties"].as_object_mut().unwrap().remove("open")));

@@ -9,7 +9,8 @@
         "answered",
         "held",
         "flow",
-        "left_found"
+        "left_found",
+        "spoke"
       ],
       "label": "タスク",
       "line": 1,
@@ -5261,7 +5262,9 @@
       "rewritten": false
     },
     {
-      "grave": [],
+      "grave": [
+        "off"
+      ],
       "label": "定期の作業",
       "line": 1,
       "name": "routines.jsonl",
