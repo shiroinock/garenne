@@ -91,8 +91,12 @@ jobs:
       - name: GhosttyKit headers
         run: scripts/ghosttykit.sh headers
 
+      # Both configurations: some code is only in one of them (trials in debug, the app people use in release).
       - name: Compile the macOS app
-        run: swift build --package-path app -Xlinker -undefined -Xlinker dynamic_lookup
+        run: |
+          for conf in debug release; do
+            swift build -c "$conf" --package-path app -Xlinker -undefined -Xlinker dynamic_lookup
+          done
 
       - name: Check the iPhone app
         if: ${{ !cancelled() }}
