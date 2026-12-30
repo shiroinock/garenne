@@ -175,8 +175,8 @@ pub fn is_path(s: &str) -> bool {
     (s.starts_with('/') || s.starts_with("~/")) && s.len() <= 300 && !s.contains(|c: char| c.is_control())
 }
 
-/// 残っている設定のファイル。`known` は、この機能の設定があったことを、もう知っているか。名前を変えて外したもの(`push.toml.off` など)も数える
-fn files(config: Option<&Path>, f: &Feature, known: bool) -> Result<Vec<PathBuf>> {
+/// 残っている設定のファイル。`on` は、さっきまで使っていたか。名前を変えて外したもの(`push.toml.off` など)も数える
+fn files(config: Option<&Path>, f: &Feature, on: bool) -> Result<Vec<PathBuf>> {
     let Some(dir) = config else { return Ok(Vec::new()) };
     let all = match std::fs::read_dir(dir) {
         Ok(d) => d,
@@ -203,10 +203,12 @@ fn files(config: Option<&Path>, f: &Feature, known: bool) -> Result<Vec<PathBuf>
         if !f.files.iter().any(ours) || e.file_type()?.is_dir() {
             continue;
         }
-        // ほかの機能の設定だけが書いてあるものは、数えない。書き間違えていて分からなければ、前に知っていたときだけ数える
+        // ほかの機能の設定だけが書いてあるものは、数えない。書き間違えていて分からなければ、さっきまでと同じとみなす
         let about = FEATURES.iter().find(|k| (k.feature)().id == f.id).map(|k| k.about);
         let ours = match (about, std::fs::read_to_string(e.path())) {
-            (Some(about), Ok(t)) => about(&t).unwrap_or(known),
+            (Some(about), Ok(t)) => about(&t).unwrap_or(on),
+            // 機能のコードが無くなると、中身を見分けられない。ほかの設定も入っているファイルは、人に任せる
+            (None, _) if f.by_hand.is_some() => false,
             _ => true,
         };
         if ours {
@@ -217,9 +219,10 @@ fn files(config: Option<&Path>, f: &Feature, known: bool) -> Result<Vec<PathBuf>
     Ok(out)
 }
 
-/// 残っている、データの置き場の記録
+/// 残っている、データの置き場の記録(書いている途中で落ちて残った `.tmp` も)
 fn records(data: &Path, f: &Feature) -> Vec<PathBuf> {
-    f.data.iter().filter(|n| !n.contains('/')).map(|n| data.join(n)).filter(|p| p.exists()).collect()
+    let names = f.data.iter().filter(|n| !n.contains('/')).flat_map(|n| [n.clone(), format!("{n}.tmp")]);
+    names.map(|n| data.join(n)).filter(|p| p.exists()).collect()
 }
 
 /// いまの様子に合わせ、使っていないものを返す。片付け終えたものは、記録から消す
@@ -233,7 +236,7 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
         let Some(feature) = k.map(|(_, f)| f.clone()).or_else(|| Some(book.get(&id)?.feature.clone())) else {
             continue;
         };
-        let files = files(config, &feature, book.contains_key(&id))?;
+        let files = files(config, &feature, book.get(&id).is_some_and(|r| !r.off))?;
         if files.is_empty() && !book.contains_key(&id) {
             continue;
         }
@@ -425,8 +428,8 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
     // 消している途中で落ちても、人が片付けるものの一覧を失わないように、先に記録だけを書く
     edit(data, |book| {
         refresh(book, config.as_deref(), data, now_ms())?;
-        // 片付けると決めたので、残す印は外す
-        if let Some(r) = book.get_mut(id) {
+        // 片付けると決めたので、残す印は外す(garenne から消せないものは、このあと断るので、そのまま)
+        if let Some(r) = book.get_mut(id).filter(|r| r.feature.by_hand.is_none()) {
             r.kept = None;
         }
         Ok(())
@@ -463,7 +466,7 @@ pub fn done(data: &Path, id: &str, key: &str) -> Result<String> {
             let keys: Vec<&str> = r.feature.made.iter().map(|m| m.key.as_str()).collect();
             bail!("{key} というものは無い({} のどれか)", keys.join("・"));
         };
-        if !files(config.as_deref(), &r.feature, true)?.is_empty() {
+        if !files(config.as_deref(), &r.feature, !r.off)?.is_empty() {
             let how = r.feature.by_hand.clone().unwrap_or_else(|| format!("`garenne setup remove {id}`"));
             bail!("先に、この Mac の設定を片付ける({how})");
         }
@@ -495,7 +498,7 @@ mod tests {
             out += &format!("{}. {}\n", i + 1, s.how.trim().replace('\n', "\n   ").replace("\n   \n", "\n\n"));
         }
         out += &format!(
-            "\n## 片付け\n\n設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、\
+            "\n## 片付け\n\n設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、3日続いたら、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、\
              `garenne setup keep {0} \"<わけ>\"` で、残すと書いておく。\n\n1. {1}\n",
             f.id,
             f.by_hand.clone().unwrap_or_else(|| format!(
@@ -688,6 +691,10 @@ mod tests {
         write("[place.here]\nconnect = \"local\"\n");
         let u = refresh(&mut book, Some(&c), &d, 3).unwrap().pop().unwrap();
         assert_eq!(u.places, ["ci@studio", "/k/studio"]);
+        // 外したあとに書き間違えても、また使い始めたとはみなさず、人の付けた印を消さない
+        book.get_mut("far").unwrap().kept = Some("のちに使う".into());
+        write("order = [\"nobody\"]\n");
+        assert!(refresh(&mut book, Some(&c), &d, 4).unwrap()[0].kept.is_some());
         assert!(u.files.is_empty() && u.by_hand.is_some() && u.left.len() > 1, "{u:?}");
     }
 

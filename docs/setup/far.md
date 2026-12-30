@@ -12,7 +12,7 @@
    KbdInteractiveAuthentication no
    ```
 3. 向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。
-4. 向こうの Mac を眠らせない。`pmset -g` で**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。
+4. 向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。
 5. この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。
 
    ```text
@@ -30,14 +30,14 @@
 
 ## 片付け
 
-設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、`garenne setup keep far "<わけ>"` で、残すと書いておく。
+設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、3日続いたら、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、`garenne setup keep far "<わけ>"` で、残すと書いておく。
 
 1. `places.toml` から、`connect = "ssh"` の `[place.…]` の節と、`order` の中のその名前を、手で消す(この Mac の設定も入っているので、ファイルは消さない)。
 2. **検査専用の利用者**(向こうの Mac の「システム設定」→「ユーザとグループ」):ログアウトさせてから、ホームフォルダごと消す(受け口の鍵の行と、置き場の `~/garenne-far` も一緒に消える)。 済んだら `garenne setup done far user`。
 3. **この Mac の SSH の鍵**(設定に `key` で書いた場所(無ければ `~/.ssh`)):検査のためだけに作ったものなら、鍵と `.pub`、`~/.ssh/known_hosts` の向こうの Mac の行を消す。ほかでも使っているなら、そのままでよい。 済んだら `garenne setup done far ssh-key`。
 4. **リモートログイン**(向こうの Mac の「システム設定」→「一般」→「共有」):切る。ほかの人が使っているなら、許す相手から検査の利用者を外すだけにする。 済んだら `garenne setup done far login`。
 5. **SSH を鍵だけにする設定**(向こうの Mac の `/etc/ssh/sshd_config.d/000-garenne.conf`):`sudo rm` で消す(パスワードでも入れるように戻る。鍵だけのままがよければ、残してよい)。 済んだら `garenne setup done far sshd`。
-6. **眠らせない設定**(向こうの Mac の `pmset`):`sudo pmset -a sleep <控えた値>` で、前の値に戻す。 済んだら `garenne setup done far sleep`。
+6. **眠らせない設定**(向こうの Mac の `pmset`):`sudo pmset -c sleep <控えた値>` で、前の値に戻す(バッテリーのある Mac なら、`-b` でバッテリーのときの値も)。 済んだら `garenne setup done far sleep`。
 7. **Nix と、`/etc/nix/nix.conf` に足した行**(向こうの Mac):ほかで使わないなら、公式の手順で Nix を消す。使うなら、足した行だけを消す。 済んだら `garenne setup done far nix`。
 8. **Xcode と Metal の部品**(向こうの Mac):ほかで使わないなら、アプリを消す。 済んだら `garenne setup done far xcode`。
 9. **Tailscale の決まりと、向こうの Mac の札**(Tailscale の管理画面の Access controls と Machines):札を外し、控えておいた中身と見比べて、このために変えたところだけを戻す(そのあとに足した決まりは残す)。 済んだら `garenne setup done far tailscale`。

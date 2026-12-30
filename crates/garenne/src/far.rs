@@ -114,7 +114,7 @@ pub fn setup() -> Feature {
                 "sleep",
                 "眠らせない設定",
                 "向こうの Mac の `pmset`",
-                "`sudo pmset -a sleep <控えた値>` で、前の値に戻す。",
+                "`sudo pmset -c sleep <控えた値>` で、前の値に戻す(バッテリーのある Mac なら、`-b` でバッテリーのときの値も)。",
             ),
             made(
                 "nix",
@@ -149,7 +149,7 @@ KbdInteractiveAuthentication no
 ```",
     },
     Step { makes: &["xcode", "nix"], how: "向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。" },
-    Step { makes: &["sleep"], how: "向こうの Mac を眠らせない。`pmset -g` で**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。" },
+    Step { makes: &["sleep"], how: "向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。" },
     Step {
         makes: &["ssh-key"],
         how: "この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。
