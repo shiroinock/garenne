@@ -1471,6 +1471,18 @@ fn checks_left_to_github_are_seen_at_the_gate() {
     test("COMPLETED", "SUCCESS");
     ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    // 手元で流す検査が別にあっても、GitHub で見る分は隠れない。方針から消えたら、同じくやり直す
+    std::fs::write(&conf, "[[rule]]\npaths = [\"**\"]\nchecks = [\"true\"]\nci = [\"test\"]\n").unwrap();
+    test("COMPLETED", "SKIPPED");
+    commit(&slot, "b.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    asking();
+    assert!(ok(&l.cli(&["task", "show", &id])).contains("GitHub でも見る"));
+    std::fs::write(&conf, "[[rule]]\npaths = [\"**\"]\nchecks = [\"true\"]\n").unwrap();
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
 }
 
 /// GitHub の結果を見る段が無いワークフローでは、見ないまま済んだことにしない

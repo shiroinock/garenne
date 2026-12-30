@@ -183,7 +183,7 @@ pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
     }
 }
 
-/// 手元で流さずに GitHub で見るとした検査のうち、今の方針 `on_ci` には無いもの。手元でも GitHub でも見ないまま、見たことに
+/// GitHub で見るとした検査のうち、今の方針 `on_ci` には無いもの。手元でも GitHub でも見ないまま、見たことに
 /// しないように、検査の段からやり直す
 pub fn dropped(f: &Flow, on_ci: &[String]) -> Option<String> {
     use crate::workflow::{Builtin, Script, StepKind};
@@ -191,7 +191,8 @@ pub fn dropped(f: &Flow, on_ci: &[String]) -> Option<String> {
     let checks =
         wf.steps.iter().filter(|s| matches!(s.kind, StepKind::Script { script: Script::Builtin(Builtin::Checks), .. }));
     let last = checks.filter_map(|s| f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some()));
-    let mut left = last.filter(|r| r.result == Some(RunResult::Skipped)).flat_map(|r| &r.on_ci);
+    let done = [Some(RunResult::Skipped), Some(RunResult::Passed)];
+    let mut left = last.filter(|r| done.contains(&r.result)).flat_map(|r| &r.on_ci);
     let gone = left.find(|name| !on_ci.contains(name))?;
     Some(format!("GitHub で見るとした検査「{}」が、今の方針には無い", crate::github::one_line(gone)))
 }
@@ -381,8 +382,10 @@ mod tests {
         assert_eq!(of(skipped, &["test"], &["test", "lint"]), None);
         assert!(of(skipped, &["test"], &[]).unwrap().contains("「test」"));
         assert!(of(skipped, &["test", "lint"], &["test"]).unwrap().contains("「lint」"));
-        // 手元で流したもの・もともと無いものは、変わらない
-        assert_eq!(of(RunResult::Passed, &["test"], &[]), None);
+        // 手元で流す検査が別にあって、そちらが通っていても同じ
+        assert!(of(RunResult::Passed, &["test"], &[]).is_some());
+        // 人がこのまま進めると決めたもの・もともと無いものは、やり直さない
+        assert_eq!(of(RunResult::Waived, &["test"], &[]), None);
         assert_eq!(of(skipped, &[], &[]), None);
     }
 

@@ -2514,6 +2514,7 @@ fn print_flow(t: &garenne::task::TaskRec) {
         let what = match r.result {
             None if f.judging().is_some_and(|(n, _)| n == r.n) => "指摘の判定を待っている",
             None => "動かしている",
+            Some(RunResult::Passed) if !r.on_ci.is_empty() => "手元の分は通った。GitHub でも見る",
             Some(RunResult::Passed) => "通った",
             Some(RunResult::Failed) => "落ちた",
             Some(RunResult::Interrupted) => "途中で止まった",

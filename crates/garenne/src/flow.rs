@@ -383,6 +383,19 @@ pub struct StepRun {
     pub made: Option<crate::pick::Made>,
 }
 
+impl StepRun {
+    /// 検査の段の名前に添える印:手元で流さずに GitHub で見るものと、手元で通って GitHub でも見るもの。飛ばしただけ・手元の分で
+    /// 済んだのと、見分けられるように
+    pub fn on_ci_mark(&self) -> &'static str {
+        match self.result {
+            _ if self.on_ci.is_empty() => "",
+            Some(RunResult::Skipped) => "(GitHub で見る)",
+            Some(RunResult::Passed) => "(GitHub でも見る)",
+            _ => "",
+        }
+    }
+}
+
 /// 流したコマンドのプロセス(PID と、立った時刻)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proc {
