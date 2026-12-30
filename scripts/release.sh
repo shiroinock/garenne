@@ -54,9 +54,9 @@ PY
 own_core() {
   local app="$1/Garenne.app/Contents/MacOS/Garenne" name got
   # この口の無い版を動かすと、ふつうに画面が立つ
-  grep -aqF -- '--print-program' "$app" || die "アプリに --print-program が無い"
+  grep -aqF -- '--print-program-path' "$app" || die "アプリに --print-program-path が無い"
   for name in garenne garenne-pty; do
-    got="$(env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin "$app" --print-program "$name")"
+    got="$(env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin "$app" --print-program-path "$name")"
     [ -n "$got" ] && [ "$got" -ef "$1/core/bin/$name" ] || die "アプリが隣の $name を選ばない: ${got:-見つからない}"
   done
   echo "アプリは、隣の core の本体を選ぶ"
