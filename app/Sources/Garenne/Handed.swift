@@ -85,7 +85,11 @@ enum Handed {
 @MainActor
 final class HandedInbox: NSObject {
     static let shared = HandedInbox()
-    private var waiting: [String] = []
+    /// 打つか貼るかした数(どの画面でも)。リンクを扱うあいだに、人が何かを書き始めたかを見る
+    static var strokes = 0
+    /// 届いたリンクと、そのときまでに打たれた数・手前だったペイン(立ち上げたばかりなら、ペインはまだ決まっていないので nil)
+    struct Link { let url: String, strokes: Int, pane: UUID? }
+    private var waiting: [Link] = []
     private var busy = false
     /// 多すぎて、待たせずに捨てたものがある
     private var dropped = false
@@ -94,13 +98,18 @@ final class HandedInbox: NSObject {
 
     /// リンクを開く頼みは Apple event で届く。SwiftUI に任せると窓を開こうとするので、直に受ける(アプリが立ち上がりきる前に呼ぶ)
     func start() {
+        // 答えるモードなどの書く欄に打ったものも数える
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+            MainActor.assumeIsolated { Self.strokes += 1 }
+            return e
+        }
         NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(got(_:reply:)), forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
     }
 
     @objc private func got(_ e: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let link = e.paramDescriptor(forKeyword: keyDirectObject)?.stringValue else { return }
         guard waiting.count < Self.most else { return dropped = true }
-        waiting.append(link)
+        waiting.append(Link(url: link, strokes: Self.strokes, pane: SessionsModel.shared.linked ? Workspace.shared.focused : nil))
         guard !busy else { return }
         busy = true
         Task {
@@ -111,7 +120,6 @@ final class HandedInbox: NSObject {
 
     private func work() async {
         let model = SessionsModel.shared
-        var strokes = TerminalNSView.strokes
         // 立ち上げたばかりなら、つながるのを待つ(つながったときに、それまでの断りは消えるので、断るのもそのあとにする)
         for _ in 0..<200 where !model.linked { try? await Task.sleep(for: .milliseconds(100)) }
         // しまった窓の中では、入れたところも、断ったわけも見えない
@@ -122,8 +130,7 @@ final class HandedInbox: NSObject {
         }
         var bad: String?
         while !waiting.isEmpty {
-            if await !take(waiting.removeFirst(), strokes) { bad = model.error }
-            strokes = TerminalNSView.strokes
+            if await !take(waiting.removeFirst()) { bad = model.error }
         }
         if dropped {
             dropped = false
@@ -135,12 +142,12 @@ final class HandedInbox: NSObject {
     }
 
     /// 1つを入れる。入れられなければ、断って false
-    private func take(_ link: String, _ strokes: Int) async -> Bool {
-        guard let ids = Handed.ids(link) else { return refuse(HandedText.bad, "bad-link") }
+    private func take(_ link: Link) async -> Bool {
+        guard let ids = Handed.ids(link.url) else { return refuse(HandedText.bad, "bad-link") }
         guard SessionsModel.shared.linked else { return refuse(HandedText.unlinked, "unlinked") }
         guard Launch.binary("terrier", envKey: GarenneCLI.terrierKey) != nil else { return refuse(HandedText.noTerrier, "no-terrier") }
         // 先に窓口を出す(terrier の答えを待ったあとに出すと、ほかのペインで打っている途中に、受け手が替わる)
-        guard let desk = Quote.shared.openDesk(strokes: strokes, count: ["from": "terrier", "items": ids.count]) else { return false }
+        guard let desk = Quote.shared.openDesk(at: link, count: ["from": "terrier", "items": ids.count]) else { return false }
         let data: Data
         do {
             data = try await GarenneCLI.run(["show", "--json"] + ids, timeout: 20, program: "terrier")
@@ -150,7 +157,7 @@ final class HandedInbox: NSObject {
             return refuse(HandedText.refused(Handed.oneLine(why, 200)), "terrier")
         }
         guard let items = Handed.read(data, ids) else { return refuse(HandedText.odd, "odd-answer") }
-        return await Quote.shared.hand(Handed.lines(items), to: desk, strokes: strokes, count: ["from": "terrier", "items": items.count])
+        return await Quote.shared.hand(Handed.lines(items), to: desk, at: link, count: ["from": "terrier", "items": items.count])
     }
 
     private func refuse(_ message: String, _ why: String) -> Bool {

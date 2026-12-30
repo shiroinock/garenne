@@ -74,6 +74,8 @@ extension SelfTest {
         // 待つあいだに人が打つと、入れない(打った字だけが届く)
         model.error = nil
         send("garenne://quote?terrier=\(a)")
+        // 待っていた2つめも、入れない
+        send("garenne://quote?terrier=\(b)")
         try? await Task.sleep(for: .milliseconds(30))
         if let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
                                                       characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40) { w.sendEvent(e) }

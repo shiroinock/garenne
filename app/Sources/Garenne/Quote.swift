@@ -100,8 +100,8 @@ final class Quote {
     }
 
     /// 渡された資料を入れる前に、窓口のペインを手前に出す。入れられない窓口なら、断って nil
-    /// `strokes` は、リンクを受けたときまでに打たれたキーの数。待つあいだに人が打ち始めていたら、受け手を移さない(打った文と Enter が、窓口に入るので)
-    func openDesk(strokes: Int, count: [String: Any]) -> SessionView? {
+    /// `at` は、リンクが届いたときのもの。待つあいだに人が打つか、窓口でないところへ移っていたら、受け手を移さない(打った文と Enter が、窓口に入るので)
+    func openDesk(at: HandedInbox.Link, count: [String: Any]) -> SessionView? {
         let model = SessionsModel.shared
         func no(_ message: String, _ why: String) -> SessionView? {
             refuse(message, why, count)
@@ -110,13 +110,17 @@ final class Quote {
         guard let desk = model.desk, !desk.isEnded else { return no(HandedText.noDesk, "no-desk") }
         guard accepts(desk, Material(count: count)) else { return nil }
         guard !busy else { return no(HandedText.busy, "busy") }
-        guard TerminalNSView.strokes == strokes else { return no(HandedText.moved, "typed") }
+        let there = { Workspace.shared.focusedPane.flatMap(Self.agent(in:))?.id == desk.id }
+        guard HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
+        guard at.pane == nil || at.pane == Workspace.shared.focused || there() else { return no(HandedText.moved, "moved") }
         SwitcherState.command { model.showDesk() }
+        // 開けなければ、わけは showDesk が書いている
+        guard there() else { return no(model.error ?? "\(model.fullName(of: desk.id)) のペインにつながっていない", "detached") }
         return desk
     }
 
     /// 出してある窓口の入力欄に、渡された文を引用として入れる(送らない)。待つあいだに人が打つか、ほかへ移ったら入れない。入れられなければ、断って false
-    func hand(_ lines: [String], to desk: SessionView, strokes: Int, count: [String: Any]) async -> Bool {
+    func hand(_ lines: [String], to desk: SessionView, at: HandedInbox.Link, count: [String: Any]) async -> Bool {
         let model = SessionsModel.shared, ws = Workspace.shared
         func no(_ message: String, _ why: String) -> Bool {
             refuse(message, why, count)
@@ -139,7 +143,7 @@ final class Quote {
         }
         // 待つあいだに変わっていることがあるので、今の様子で見る
         guard let now = model.desk, now.id == desk.id, !now.isEnded else { return no(HandedText.noDesk, "ended") }
-        guard TerminalNSView.strokes == strokes else { return no(HandedText.moved, "typed") }
+        guard HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
         guard let v = ready(), !SwitcherState.takesKeys else {
             let there = ws.focusedPane.flatMap(Self.agent(in:))?.id == desk.id && !SwitcherState.takesKeys
             return there ? no("\(model.fullName(of: desk.id)) のペインにつながっていない", "detached") : no(HandedText.moved, "moved")
@@ -221,7 +225,8 @@ final class Quote {
             return false
         }
         // 途中で止まっても、入れた文は、もう一度は入れない
-        if m.text != nil { PicturePick.shared.mark() }
+        // (渡された文は、選んだものではないので、選んであるものには触らない)
+        if m.text != nil, m.parts == nil { PicturePick.shared.mark() }
         // Codex は、1回の貼り付けを1つの場所として読むので、1枚ずつ、間を空けて貼る
         for (i, f) in files.enumerated() {
             if i > 0 || m.text != nil {
