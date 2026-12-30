@@ -41,8 +41,9 @@ struct GarenneApp: App {
                 Button("Garenne について") { showAbout() }
             }
             CommandGroup(replacing: .newItem) {
-                Button("新しいワークスペース") { SwitcherState.command { Workspace.shared.newSpace() } }.keyboardShortcut("n")
-                Button("右に分ける") { SwitcherState.command { Workspace.shared.split(.horizontal) } }.keyboardShortcut("d")
+                Button("新しいワークスペース") { AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: true) : SwitcherState.command { Workspace.shared.newSpace() } }.keyboardShortcut("n")
+                // 答えるモードでは、見ている質問を出す
+                Button("右に分ける") { AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: false) : SwitcherState.command { Workspace.shared.split(.horizontal) } }.keyboardShortcut("d")
                 Button("下に分ける") { SwitcherState.command { Workspace.shared.split(.vertical) } }.keyboardShortcut("d", modifiers: [.command, .shift])
                 Button("ファイルを見る") { SwitcherState.command { Workspace.shared.openViewer() } }.keyboardShortcut("o")
             }
@@ -247,7 +248,7 @@ enum Launch {
         switch content {
         case .shell(let key): command(shell: key)
         case .session(let id): command(attach: id)
-        case .viewer: message("ビューワーのペインに、ターミナルは無い")
+        case .viewer, .ask: message("このペインに、ターミナルは無い")
         }
     }
 
@@ -396,6 +397,7 @@ enum Launch {
             case .shell(let key): shellPty(key).map { .pty($0) }
             case .session(let id): SessionsModel.shared.sessions.first { $0.id == id }.map { .path($0.cwd) }
             case .viewer(let v): .path(v.root)
+            case .ask: nil
             }
         }
         DispatchQueue.global(qos: .userInitiated).async {
