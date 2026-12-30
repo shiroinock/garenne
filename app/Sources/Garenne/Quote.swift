@@ -69,9 +69,10 @@ final class Quote {
             }
             return
         }
-        // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像だけは、選んだものが見えている)
+        // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像と文だけは、選んだものが見えている)
+        let r = window?.firstResponder
         let onKanban = KanbanState.shared.isOpen && !SwitcherState.searching && !OverviewState.shared.isOpen
-            && !(images ?? PicturePick.shared.shown).isEmpty
+            && (!(images ?? PicturePick.shared.shown).isEmpty || !(r is TerminalNSView) && !PaneContent.holds(r) && source() != nil)
         guard !SwitcherState.takesKeys || onKanban else { return }
         guard let m = material(images) else { return }
         let ws = Workspace.shared
@@ -228,7 +229,7 @@ final class Quote {
     private func source(_ r: NSResponder?) -> (text: String, kind: String)? {
         guard let r else { return nil }
         if let t = r as? TerminalNSView { return t.selectedText.map { ($0, "terminal") } }
-        let kind = AnswerState.shared.isOpen ? "answer" : "viewer"
+        let kind = AnswerState.shared.isOpen ? "answer" : KanbanState.shared.isOpen ? "kanban" : "viewer"
         if let t = r as? NSText {
             // ⌘ や ⌥ を押しながら引くと、離れたところも選べる
             let ranges = (t as? NSTextView)?.selectedRanges.map(\.rangeValue) ?? [t.selectedRange]

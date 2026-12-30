@@ -184,8 +184,8 @@ private struct RoutineDetail: View {
             }
             FailText(key: r.name)
         }
-        // オンのあいだは、いまの中身を見せている。変わったのと一緒に本体がオフに戻したら、前に見せたものと比べる
-        .onChange(of: r) { _, now in if now.on { seen = now } }
+        // ファイルが変わると、本体がオフに戻すより先に、オンのまま新しい中身が届くことがある。変わった中身は、読んだことにしない
+        .onChange(of: r) { _, now in if now.on, now.config == seen.config { seen = now } }
     }
 
     private static let keys: CGFloat = 72

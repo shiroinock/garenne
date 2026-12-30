@@ -60,6 +60,25 @@ extension SelfTest {
             await rest(0.5)
             check("reopened-soon", st.item == i.id && TaskPageState.shared.watching && tucked() == [false, true])
             shot("2-ask")
+            // 質問の説明の文を押して選び、⌘⇧C で引用する(このワークスペースにエージェントのペインが無いので、入れる先が無いと断る)
+            if let w = window() {
+                func mouse(_ t: NSEvent.EventType) -> NSEvent? {
+                    NSEvent.mouseEvent(with: t, location: NSPoint(x: 417, y: w.frame.height - 296), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                }
+                // 文は、押すと離すまで中で待つので、離すほうを先に列に入れておく
+                let up = mouse(.leftMouseUp), down = mouse(.leftMouseDown)
+                up.map { NSApp.postEvent($0, atStart: false) }
+                down.map(w.sendEvent)
+                await rest(0.3)
+                (w.firstResponder as? NSText)?.selectAll(nil)
+                await rest(0.2)
+                let picked = Quote.shared.picked
+                key("c", 8, [.command, .shift])
+                await rest(0.5)
+                check("quote-text picked=\(picked?.count ?? 0) error=\(model.error ?? "-")", picked?.contains("一覧が短くなる") == true && model.error?.contains("引用を入れるエージェント") == true)
+                model.error = nil
+            }
             if let f = field() { window()?.makeFirstResponder(f) } else { check("no-field", false) }
             model.drafts[a.id] = AskDraft(choice: a.choices.first?.key, note: "看板から答えた")
             model.answer(a)
