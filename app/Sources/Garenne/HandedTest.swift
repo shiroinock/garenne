@@ -34,6 +34,10 @@ extension SelfTest {
         check("why-denied", HandedText.refused("terrier: 置き場を読めない: open /x: operation not permitted").contains("macOS"))
         check("why-old", HandedText.refused("terrier: 知らないコマンド: show\n使い方:").contains("古く"))
         check("why-other", HandedText.refused("terrier: 見本のわけ\n使い方:") == "terrier の資料を入れられない:見本のわけ")
+        func line(_ url: String) -> String { Handed.lines([Handed.Shown.Item(id: a, title: "題", url: url)])[1] }
+        check("url-japanese", line("https://example.com/日本語") == "題 https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E (\(a))")
+        check("url-bad", ["javascript:alert(1)", "https://a@example.com/", "https://example.com/ x", "https://example.com/\u{200B}x"].allSatisfy { line($0) == "題 \(HandedText.noUrl) (\(a))" })
+        check("protected", GhosttyRuntime.shared.protectsPaste)
         await rest(3)
         window()?.setFrame(NSRect(x: 60, y: 60, width: 1200, height: 760), display: true)
         guard let desk = model.desk else { return log("SELFTEST BAD no-desk") }

@@ -112,6 +112,8 @@ final class Quote {
         }
         guard let desk = model.desk, !desk.isEnded else { return no(HandedText.noDesk, "no-desk") }
         guard accepts(desk, Material(count: count)) else { return nil }
+        // 切ってあると、受け手が改行を送信とみなすところでも、確かめずに貼ってしまう
+        guard GhosttyRuntime.shared.protectsPaste else { return no(HandedText.unprotected, "unprotected") }
         guard !busy else { return no(HandedText.busy, "busy") }
         let there = { Workspace.shared.focusedPane.flatMap(Self.agent(in:))?.id == desk.id }
         guard !at.typing, !converting, HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
