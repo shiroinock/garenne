@@ -345,8 +345,8 @@ final class SessionsModel: ObservableObject {
     }
 
     func start(_ agent: Agent) {
-        // 立てたものは後ろのペインに出るので、頼んだときに閉じる
-        AnswerState.shared.close()
+        // 立てたものは後ろのペインに出るので、重ねた画面(答えるモード・看板・ワークスペースの一覧)は、頼んだときに閉じる
+        SwitcherState.command {}
         Task {
             do {
                 // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)

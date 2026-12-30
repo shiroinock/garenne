@@ -175,6 +175,41 @@ enum PaletteTest {
             await wait(900)
             check("released", Quote.shared.picked != "選んだ文")
         }
+        // キーの無い操作も、選んだとおりに動く
+        func use(_ query: String) async {
+            await open()
+            await type(query)
+            key("\r", 36)
+            await wait(600)
+        }
+        for (query, id) in [("status bar", "status-bar"), ("notifications", "notify")] {
+            let was = Commands.all.first { $0.id == id }?.isOn?()
+            await use(query)
+            check("toggle-\(id)", was != nil && Commands.all.first { $0.id == id }?.isOn?() == was.map { !$0 })
+            await use(query)
+            check("toggle-back-\(id)", Commands.all.first { $0.id == id }?.isOn?() == was)
+        }
+        await use("rename workspace")
+        await wait(900)
+        let box = window()?.attachedSheet?.firstResponder as? NSTextView
+        check("rename-asks", box != nil)
+        box?.selectAll(nil)
+        box?.insertText("新しい名前", replacementRange: box?.selectedRange() ?? NSRange(location: 0, length: 0))
+        await wait(300)
+        check("rename-press", press("変える"))
+        await wait(900)
+        check("renamed", ws.space.name == "新しい名前")
+        // 重ねた画面の上から立てたエージェントが、後ろに隠れない
+        for (query, agent, over) in [("start claude", Agent.claude, { KanbanState.shared.open() }), ("start codex", .codex, { OverviewState.shared.open() })] as [(String, Agent, @MainActor () -> Void)] {
+            let before = Set(SessionsModel.shared.sessions.map(\.id))
+            over()
+            await wait(1200)
+            await use(query)
+            func made() -> String? { SessionsModel.shared.sessions.first { !before.contains($0.id) && $0.agent == agent }?.id }
+            for _ in 0..<40 where made() == nil { await wait(250) }
+            await wait(1500)
+            check("started-\(agent.rawValue)", made() != nil && ws.panes.contains { $0.content == .session(made() ?? "-") } && !KanbanState.shared.isOpen && !OverviewState.shared.isOpen)
+        }
         // 看板を開いて書き足す欄を出す。すぐに題を打てる(ペインからでも、看板の上からでも)
         let draft = BoardState.shared.draft
         for name in ["pane", "kanban", "detail"] {
