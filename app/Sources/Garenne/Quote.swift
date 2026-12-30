@@ -76,7 +76,7 @@ final class Quote {
         guard let m = material(images) else { return }
         let ws = Workspace.shared
         // 画像は、選んだあとにキーがほかへ移っていることがある
-        guard let (pane, session) = target(pictures: m.text == nil && !onKanban) else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", m.count) }
+        guard let (pane, session) = target(pictures: !m.images.isEmpty && !onKanban) else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", m.count) }
         guard accepts(session, m) else { return }
         // 入れているあいだに、人がほかへ移ったかを見る
         func place() -> [String] { [ws.current.uuidString, ws.focused.uuidString, "\(state.isOpen)", "\(KanbanState.shared.isOpen)", "\(SwitcherState.takesKeys)"] }
@@ -238,7 +238,7 @@ final class Quote {
     }
 
     /// 入れる先:手前がエージェントならそのペイン、そうでなければ、見えているもののうち最後に手前だったエージェント
-    /// `pictures` は、ペインの画像だけを入れるときか
+    /// `pictures` は、ペインの画像を入れるときか(ほかで選んだ文と一緒でも)
     private func target(pictures: Bool) -> (UUID, SessionView)? {
         let ws = Workspace.shared, agents = ws.panes.compactMap { p in Self.agent(in: p).map { (p.id, $0) } }
         // 質問のペインの文と画像なら、答えるモードと同じに、その質問の相手へ(答え終えたあとも、覚えている質問から引く)。相手のターミナルが
