@@ -191,6 +191,20 @@ struct OperatingBadge: View {
     }
 }
 
+/// ツールバーに入りきらない窓で、ペインの上に重ねて出す印
+struct FloatingOperatingBadge: View {
+    @ObservedObject var model: SessionsModel
+    @ObservedObject private var answer = AnswerState.shared
+    @ObservedObject private var kanban = KanbanState.shared
+    @ObservedObject private var overview = OverviewState.shared
+
+    var body: some View {
+        // 窓いっぱいの画面が開いているあいだは、その見出しのボタンに重ならないように下げる
+        let covered = answer.isOpen || kanban.isOpen || overview.isOpen
+        OperatingBadge(model: model).buttonStyle(.glass).fixedSize().padding(.top, covered ? 60 : 8)
+    }
+}
+
 struct OperatingList: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = PhoneState.shared
@@ -206,7 +220,6 @@ struct OperatingList: View {
                     Button(PhoneText.cut, role: .destructive) { state.allow(o.device, false) { model.error = $0 } }
                 }
             }
-            if let e = state.error { Text(e).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         }
         .padding(16)
         .frame(width: 340, alignment: .leading)

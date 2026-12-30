@@ -178,7 +178,7 @@ struct MainView: View {
             // 角には、答える画面や看板やサイドバーの、閉じるボタンがある
             .overlay(alignment: .top) {
                 if !badge {
-                    OperatingBadge(model: model).buttonStyle(.glass).fixedSize().padding(8)
+                    FloatingOperatingBadge(model: model)
                 }
             }
             .background { WorkspaceAlerts() }
