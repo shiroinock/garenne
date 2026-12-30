@@ -133,6 +133,21 @@ pub fn login(dir: &Path, at: &Slug) -> Result<String> {
     Ok(name.trim().into())
 }
 
+/// `dir` の origin が、github.com の公開のリポジトリか。確かめられなければ Err
+pub fn public(dir: &Path) -> Result<bool> {
+    let at = origin(dir)?;
+    // 社内の GitHub の「公開」は、外に公開しているのではない
+    if at.host != "github.com" {
+        bail!("{} のリポジトリ", at.host);
+    }
+    let seen = gh(dir, &["repo", "view", &at.to_string(), "--json", "visibility", "--jq", ".visibility"])?;
+    match seen.trim() {
+        "PUBLIC" => Ok(true),
+        "PRIVATE" | "INTERNAL" => Ok(false),
+        _ => bail!("gh の答えが読めない"),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Listed {

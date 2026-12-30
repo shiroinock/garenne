@@ -26,11 +26,13 @@ pub struct Settings {
     /// 作業中のリードの、念のための上限(待っているだけのリードは数えない)
     pub max_leads: u32,
     pub room: Limits,
+    /// クラウドのセッションに出すチケット
+    pub cloud: crate::cloud::Limits,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { max_leads: 8, room: Limits::default() }
+        Settings { max_leads: 8, room: Limits::default(), cloud: Default::default() }
     }
 }
 

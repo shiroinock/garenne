@@ -65,7 +65,7 @@ pub type Facts = BTreeMap<String, String>;
 #[serde(try_from = "String", into = "String")]
 pub struct Need {
     pub(crate) word: String,
-    value: String,
+    pub(crate) value: String,
 }
 
 impl std::str::FromStr for Need {
@@ -407,7 +407,7 @@ pub struct Hold {
 }
 
 /// どこで動かしたか。列の記録とチケットの記録の両方に、同じ形で入れる(無ければ、この機械)
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Ran {
     /// 実行先の名前(設定から消えたあとも、そのまま残る)
     pub at: String,
