@@ -162,6 +162,77 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     assert_eq!(codex_log(&dir, 2).len(), 2);
 }
 
+fn session(l: &Launcher, id: &str) -> serde_json::Value {
+    l.sessions().into_iter().find(|s| s["id"] == id).unwrap()
+}
+
+/// `garenne sessions` の、`id` の様子の列
+fn shown_state(l: &Launcher, id: &str) -> String {
+    let list = ok(&l.cli(&["sessions"]));
+    let line = list.lines().find(|l| l.starts_with(id)).unwrap().to_string();
+    line.split('\t').nth(3).unwrap().to_string()
+}
+
+#[test]
+fn a_session_is_not_running_before_its_first_prompt() {
+    let mut l = Launcher::with_codex_queue();
+    let id = ok(&l.cli(&["start", "codex", "--role", "implement"])).trim().to_string();
+    let hook = |l: &Launcher, args: &[&str], input: &str| {
+        let f = l.core.dir.join("hook.json");
+        std::fs::write(&f, input).unwrap();
+        ok(&l.cli_from(Some(&id), args, std::fs::File::open(&f).unwrap()));
+    };
+    // プロセスはあるが、エージェントが始まったかは分からない
+    assert_eq!(shown_state(&l, &id), "not-begun");
+    assert_eq!(session(&l, &id)["stage"], "spawned");
+    // エージェントが始まっても、最初の頼みを受け取るまでは、まだ
+    hook(&l, &["codex", "session-start"], r#"{"session_id":"t-b","source":"startup"}"#);
+    assert_eq!(session(&l, &id)["stage"], "ready");
+    assert_eq!(shown_state(&l, &id), "not-begun");
+    // 本体が起動し直しても、同じ
+    l.crash_and_restart();
+    assert_eq!(session(&l, &id)["stage"], "ready");
+    // 最初の頼みの hook が届かなかった(本体が立て直し中だった、など)ときも、次の hook で始まったと分かる
+    hook(&l, &["codex", "hook", "post-tool-use"], "{}");
+    assert_eq!(shown_state(&l, &id), "running");
+    hook(&l, &["codex", "hook", "user-prompt-submit"], r#"{"prompt":"やあ"}"#);
+    assert_eq!(shown_state(&l, &id), "running");
+    // 会話が始まり直しても、本体が起動し直しても、戻らない
+    hook(&l, &["codex", "session-start"], r#"{"session_id":"t-c","source":"clear"}"#);
+    l.crash_and_restart();
+    assert_eq!(shown_state(&l, &id), "running");
+    assert!(session(&l, &id)["stage"].is_null());
+}
+
+#[test]
+fn a_notice_to_a_session_that_has_not_begun_says_so() {
+    let l = Launcher::new();
+    let id = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let send = || {
+        let o = l.cli_as(Some("lead"), &["notify", "--to", &id, "x"]);
+        ok(&o);
+        String::from_utf8(o.stderr).unwrap()
+    };
+    let said = send();
+    assert!(said.contains("まだ始まっていない"), "{said}");
+    // 知らせは置いてある
+    assert_eq!(session(&l, &id)["status"]["arrived"], 1);
+    ok(&l.cli_as(Some(&id), &["turn", "begun"]));
+    let said = send();
+    assert!(!said.contains("まだ始まっていない"), "{said}");
+    // 始まる前に終わったものは、待っても始まらないので、そうは言わない
+    let dead = ok(&l.cli(&["start", "claude", "--role", "implement", "exit-soon"])).trim().to_string();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while session(&l, &dead)["state"] == "running" {
+        assert!(Instant::now() < deadline, "終わらない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(session(&l, &dead)["stage"], "spawned");
+    let o = l.cli_as(Some("lead"), &["notify", "--to", &dead, "x"]);
+    ok(&o);
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("まだ始まっていない"), "{o:?}");
+}
+
 /// 権限の要る操作の hook が、道具 `tools` の順に来たあと、セッションの様子が `want` になるのを待って返す。`reviewer` は、Codex が会話の記録に書く、審査する側
 fn after_requests_reviewed_by(reviewer: &str, tools: &[&str], want: &str) -> serde_json::Value {
     let l = Launcher::new();
