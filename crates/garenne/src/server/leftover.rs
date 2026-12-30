@@ -61,7 +61,7 @@ pub(super) async fn sweep(core: &Arc<Core>) {
                 eprintln!(
                     "garenne: 終わったセッション {} の残した {} を止めた({} 個。落とした {} 個、止まらない {} 個)",
                     l.session,
-                    l.programs.join("・"),
+                    crate::visible_line(&l.programs.join("・")),
                     l.count,
                     l.forced,
                     l.stuck
@@ -98,14 +98,22 @@ async fn holder(sock: &str) -> Option<Holder> {
     Some(Holder { going, place: crate::process::coalition(pid), age_ms })
 }
 
+async fn all_sessions(core: &Arc<Core>) -> BTreeMap<String, SessionRec> {
+    let all = with_sessions(core, |s, _| Ok(s.all().map(|r| (r.id.clone(), r.clone())).collect()));
+    all.await.unwrap_or_default()
+}
+
 /// `all` の印のセッションのうち、終わったと確かめたもの
 async fn ended(core: &Arc<Core>, all: &[Proc]) -> Ended {
     let marks: BTreeSet<&Origin> = all.iter().filter_map(|p| p.origin.as_ref()?.as_ref()).collect();
-    let Ok(recs) = with_sessions(core, |s, _| Ok(s.all().map(|r| (r.id.clone(), r.clone())).collect())).await else {
-        return Ended::new();
-    };
-    let recs: BTreeMap<String, SessionRec> = recs;
     let mut asked: BTreeMap<String, Option<Holder>> = BTreeMap::new();
+    for r in all_sessions(core).await.values().filter(|r| marks.contains(&(r.id.clone(), r.pty.clone()))) {
+        if !asked.contains_key(&r.pty_sock) {
+            asked.insert(r.pty_sock.clone(), holder(&r.pty_sock).await);
+        }
+    }
+    // 持ち手の答えを待つあいだに開かれた会話の続きも見えるように、記録はそのあとのもので決める
+    let recs = all_sessions(core).await;
     let mut out = Ended::new();
     'marks: for mark in marks {
         // 人がシェルのペインで立てたものは、止めない(エージェントだけを終えて、立てさせたものは使い続けることがある)

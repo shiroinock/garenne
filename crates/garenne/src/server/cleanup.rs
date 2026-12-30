@@ -275,7 +275,6 @@ pub(super) async fn clean_task(
     running.sort_by_key(|r| t.lead.as_deref() == Some(r.as_str()));
     let mut later = None;
     let mut stopped_any = false;
-    let mut ended = Vec::new();
     for r in running {
         if from.as_deref() == Some(r.as_str()) {
             later = Some(r);
@@ -296,10 +295,11 @@ pub(super) async fn clean_task(
             .with_context(|| format!("タスクのセッション {r} を止められない"))
             .with_context(|| after_stop(id))?;
         stopped_any = true;
-        ended.push(r);
     }
     // 裏で立てたものが、空けた枠に書き続けないように、先に止める
-    leftover::after_stop(core, ended).await;
+    // 前に止めたと書いてあっても、終わりきっていないことがあるので、まとめて待つ
+    let mine = |s: &&String| !spared.contains(s) && from.as_ref() != Some(*s);
+    leftover::after_stop(core, t.sessions.iter().filter(mine).cloned().collect()).await;
     // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない。止めないリードがいれば、手が空いているのを、様子を見る前と
     // 後に確かめる(見たあとに書いて、すぐ手を止めたものを見落とさないように、終わりにもう一度、様子が同じかを見る)
     let quiet = async || {

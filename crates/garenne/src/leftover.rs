@@ -29,7 +29,7 @@ pub(crate) struct Proc {
     pub start: u64,
     /// 環境が読めなければ None(macOS の標準のもの)。読めたら、立てたセッション(印が無ければ None)
     pub origin: Option<Option<Origin>>,
-    /// 本体・持ち手・画面のアプリと、人がつないで使う端末の入れ物
+    /// 本体・持ち手・画面のアプリと、ほかからもつないで使うもの([`ours`])
     pub ours: bool,
     /// 立てたアプリをまとめる番号([`coalition`])
     pub place: Option<u64>,
@@ -59,19 +59,38 @@ pub(crate) fn look() -> Vec<Proc> {
     crate::process::running().into_iter().map(one).collect()
 }
 
-/// 人が別の端末からつないで使う、端末の入れ物
-const TERMINALS: [&str; 6] = ["tmux", "screen", "SCREEN", "zellij", "dtach", "abduco"];
+/// 立てたセッションのほかからも、つないで使うもの。端末の入れ物(人が別の端末からつなぐ)と、共用の常駐のもの
+const SHARED: [&str; 17] = [
+    "tmux",
+    "screen",
+    "SCREEN",
+    "zellij",
+    "dtach",
+    "abduco",
+    "watchman",
+    "sccache",
+    "adb",
+    "ssh",
+    "ssh-agent",
+    "gpg-agent",
+    "bazel",
+    "buck2",
+    "dockerd",
+    "colima",
+    "limactl",
+];
 
-/// 本体・持ち手・画面のアプリか(エージェントの中から開き直すと、印を受け継ぐ)、エージェントが立てたあとに、人がつないで
-/// 使っていることがある端末の入れ物か
+/// 止めてはいけないものか:本体・持ち手・画面のアプリ(エージェントの中から開き直すと、印を受け継ぐ)と、[`SHARED`]。
+/// Codex の共用の app-server や Gradle の daemon のように、名前だけでは分からないものは、引数の `daemon` などで見る
 fn ours(argv: &[String]) -> bool {
     let sub = argv.get(1).map(String::as_str);
-    match crate::doctor::name(argv) {
+    // 裏のサーバーは、引数を「tmux: server」のように書き換えることがある
+    let name = crate::doctor::name(argv).split(':').next().unwrap_or_default();
+    let word = |a: &String| a == "app-server" || a.to_ascii_lowercase().contains("daemon");
+    match name {
         "Garenne" | "garenne-pty" => true,
-        // 裏のサーバーは、引数を「tmux: server」のように書き換えることがある
-        n if TERMINALS.contains(&n.split(':').next().unwrap_or(n)) => true,
         "garenne" => matches!(sub, Some("serve" | "pty-serve")),
-        _ => false,
+        n => SHARED.contains(&n) || argv.iter().any(word),
     }
 }
 
@@ -207,6 +226,27 @@ mod tests {
 
     fn picked(all: &[Proc]) -> Vec<u32> {
         pick(all, &ended(), ME).iter().map(|p| p.pid).collect()
+    }
+
+    #[test]
+    fn what_others_may_use_is_not_a_leftover() {
+        let of = |line: &str| ours(&line.split(' ').map(String::from).collect::<Vec<_>>());
+        for line in [
+            "/x/garenne serve",
+            "/x/.garenne-wrapped pty-serve",
+            "garenne-pty serve",
+            "/A/Garenne.app/Contents/MacOS/Garenne",
+            "tmux: server",
+            "tmux new -d",
+            "/h/codex app-server --listen unix://",
+            "java -cp x org.gradle.launcher.daemon.bootstrap.GradleDaemon 8",
+            "git fsmonitor--daemon run",
+        ] {
+            assert!(of(line), "{line}");
+        }
+        for line in ["python3 server.py", "node vite", "garenne inbox --follow", "codex exec hi", ""] {
+            assert!(!of(line), "{line}");
+        }
     }
 
     #[test]
