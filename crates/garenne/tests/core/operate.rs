@@ -329,6 +329,14 @@ fn a_terminal_is_seen_and_typed_into() {
     let all = answer(&mut ws, "sessions");
     let one = all["sessions"].as_array().unwrap().iter().find(|s| s["id"] == desk.as_str()).unwrap();
     assert!(one["name"].as_str().unwrap().contains("窓口"), "{all}");
+    // 仕事に属さないものは、場所で見分ける
+    let dir = l.core.dir.join("betsu");
+    std::fs::create_dir(&dir).unwrap();
+    let loose = ok(&l.cli(&["start", "claude", "--role", "none", "--cwd", dir.to_str().unwrap()])).trim().to_string();
+    tell(&mut ws, json!({"t": "list"}));
+    let all = answer(&mut ws, "sessions");
+    let one = all["sessions"].as_array().unwrap().iter().find(|s| s["id"] == loose.as_str()).unwrap();
+    assert_eq!(one["name"], "betsu の claude", "{all}");
     for bad in
         [json!({"session": "claude-none", "cols": 40, "rows": 20}), json!({"session": desk, "cols": 0, "rows": 20})]
     {
@@ -455,12 +463,14 @@ fn only_touching_keeps_it_open() {
         std::thread::sleep(Duration::from_millis(300));
         tell(&mut ws, json!({"t": "touch"}));
     }
-    // 端末が自分で返す応答(バイナリだけ)や、大きさの変更では延びない
+    // 端末が自分で返す応答(バイナリだけ)や、大きさの変更、開き直しでは延びない
     let from = Instant::now();
     ws.get_ref().set_read_timeout(Some(Duration::from_millis(50))).unwrap();
     let why = loop {
         let _ = ws.send(Message::binary(b"\x1b[1;1R".to_vec()));
         let _ = ws.send(Message::text(json!({"t": "resize", "cols": 41, "rows": 20}).to_string()));
+        let _ =
+            ws.send(Message::text(json!({"t": "open", "session": "claude-none", "cols": 40, "rows": 20}).to_string()));
         match ws.read() {
             Ok(Message::Close(f)) => break f.unwrap().reason.to_string(),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}

@@ -473,12 +473,22 @@ async fn frame(t: &mut Option<Terminal>) -> Option<(u8, Vec<u8>)> {
 async fn list(core: &Arc<Core>) -> Result<OperateOut> {
     let names = super::board::Names::load(core).await?;
     let of = |s: proto::SessionView| OperateSession {
-        name: names.who(Some(&s.rec.id)),
+        name: called(&names, &s.rec),
         state: s.activity.map(|a| a.state),
         id: s.rec.id,
     };
     let all = views(core).await?.into_iter().filter(|s| s.state == "running" && !s.rec.pane);
     Ok(OperateOut::Sessions { sessions: all.map(of).collect() })
+}
+
+/// 人に見せる呼び名。仕事にも窓口にも属さないものは、どれも同じ名前になるので、場所で見分ける
+fn called(names: &super::board::Names, rec: &crate::session::SessionRec) -> String {
+    let who = names.who(Some(&rec.id));
+    if who != super::board::OTHER {
+        return who;
+    }
+    let dir = Path::new(&rec.cwd).file_name().map_or(rec.cwd.as_str().into(), |n| n.to_string_lossy());
+    format!("{dir} の {}", rec.agent.name())
 }
 
 /// 大きさとして使えるか(0 や、桁違いのもので、中のプログラムと持ち手を困らせない)
@@ -560,7 +570,7 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
                     }
                     Ok(Ok(OperateIn::List)) => list(core).await.unwrap_or_else(|e| refused(&e)),
                     Ok(Ok(OperateIn::Open { session: id, cols, rows })) => {
-                        session.touched();
+                        // 時間切れは延ばさない(アプリが自分で開き直しても、人が触ったことにならないように)
                         // 開けなくても、前のものは閉じる(新しいほうに打ったつもりの文が、前のほうに届かないように)
                         if let Some(t) = term.take() {
                             leaving.push(t.finish(session));
@@ -665,6 +675,11 @@ pub(super) async fn shown(core: &Arc<Core>) -> Result<Option<Vec<crate::screen::
         return Ok(None);
     }
     let names = super::board::Names::load(core).await?;
-    all.iter_mut().for_each(|o| o.who = o.session.as_deref().map(|id| names.who(Some(id))));
+    all = with_sessions(core, move |s, _| {
+        let name = |id: &str| s.get(id).map_or_else(|| names.who(Some(id)), |rec| called(&names, rec));
+        all.iter_mut().for_each(|o| o.who = o.session.as_deref().map(name));
+        Ok(all)
+    })
+    .await?;
     Ok(Some(all))
 }
