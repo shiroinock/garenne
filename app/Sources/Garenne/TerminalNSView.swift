@@ -577,8 +577,9 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     /// 入力欄が空か。打つか貼るかしたばかりのあいだは、画面に出ているものがまだ追い付いていないかもしれないので、false
     var isEmptyInput: Bool { Date().timeIntervalSince(touched) > 1 && atPrompt }
 
-    /// 空行のあとの行の頭か。打つか貼るかしたばかりのあいだは、画面を読まず、最後にしたのが引用を入れたことかで決める
-    var isAfterGap: Bool { Date().timeIntervalSince(touched) > 1 ? afterGap : leftGap == touched }
+    /// 引用のあとの空行の、次の行の頭か。最後にしたのが引用を入れたことで、画面でもそう見えるとき(入れたばかりのあいだは、画面がまだ
+    /// 追い付いていないかもしれないので、見ない)。画面だけでは決めない(余白が広いと、入力欄の下の空いた行を読んで、書きかけに引用がくっつく)
+    var isAfterGap: Bool { leftGap == touched && (Date().timeIntervalSince(touched) <= 1 || afterGap) }
 
     /// カーソルが、エージェントの空の入力欄の頭(`❯` か `›` のすぐ後ろ)にあるか。書きかけがあっても、カーソルを頭に戻してあれば true
     /// (そこに入れたものは行の頭から始まり、書きかけは次の行に送られる)。分からなければ false
