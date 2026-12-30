@@ -440,11 +440,15 @@ final class AnswerState: ObservableObject {
     /// 話す相手:聞いたセッション。いなければ、そのタスクのリード、それもいなければ窓口
     var partner: SessionView? {
         if let s = model.sessions.first(where: { $0.id == picked }) { return s }
-        guard let a = shown else { return nil }
+        return shown.flatMap(Self.partner(of:))
+    }
+
+    static func partner(of a: Ask) -> SessionView? {
+        let model = SessionsModel.shared
         let lead = model.tasks.first { $0.id == a.task }?.lead
         let desk = model.sessions.first { $0.role == .desk }?.id
         // 本体につながらないあいだは、動いているか分からないものがある。話している相手を替えないように、終わったと分かるものだけを除く
-        return [a.from, lead, desk].lazy.compactMap { id in self.model.sessions.first { $0.id == id && !$0.isEnded } }.first
+        return [a.from, lead, desk].lazy.compactMap { id in model.sessions.first { $0.id == id && !$0.isEnded } }.first
     }
 
     /// 相手のターミナル。もうペインに出ていれば、それを借りる(同じセッションに2つつなぐと、大きさを取り合うので)

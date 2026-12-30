@@ -96,9 +96,10 @@ struct AskCard: View {
     let ask: Ask
     /// 選ぶところを、長い説明より先に出す(看板)
     var answersFirst = false
-    /// 増えたら、選んだものの文の欄に受け手を移す(質問のペイン)
+    /// 質問のペインで、書いている欄を覚えておくところ。`writes` が増えたら、そこに受け手を移す
+    var memory: AskMemory?
     var writes = 0
-    private enum Field { case text, note }
+    enum Field { case text, note }
     @FocusState private var field: Field?
 
     var body: some View {
@@ -134,7 +135,8 @@ struct AskCard: View {
         }
         .card()
         // 選んだばかりの欄が並んでから移る
-        .onChange(of: writes) { DispatchQueue.main.async { field = picked?.key == AskDraft.other ? .note : .text } }
+        .onChange(of: writes) { DispatchQueue.main.async { field = memory?.field } }
+        .onChange(of: field) { if let field { memory?.field = field } }
         .environment(\.openURL, OpenURLAction { url in
             NoticeText.open(url)
             return .handled

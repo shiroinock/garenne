@@ -494,12 +494,20 @@ extension SelfTest {
             click(w, at(120, 163))
             await rest(0.6)
             check("click-note", (w.firstResponder as? NSTextView)?.isEditable == true && ws.focusedPane?.content == .ask(ask.id))
-            w.makeFirstResponder(box)
-            await rest(0.3)
+            click(w, at(4, box.bounds.height - 6))
+            await rest(0.5)
             // 「どれでもない」を数字で選ぶと、そのまま書ける
             key("\(ask.choices.count)", 18)
             await rest(0.6)
             check("write-other", model.drafts[ask.id]?.choice == AskDraft.other && (w.firstResponder as? NSTextView)?.isEditable == true)
+            // 切り替えの画面を開いて戻っても、書いていた欄の終わりから続けられる
+            SwitcherState.shared.toggle()
+            await rest(0.6)
+            SwitcherState.shared.close()
+            ws.refocus()
+            await rest(0.8)
+            let t = w.firstResponder as? NSTextView
+            check("resume at=\(t?.selectedRange() ?? NSRange()) text=\(t?.string ?? "-")", t?.isEditable == true && t?.string == "書きかけ" && t?.selectedRange() == NSRange(location: 4, length: 0))
             // 看板の後ろに隠れているあいだは、受け手にならず、答えもしない
             let before = model.drafts[ask.id]
             KanbanState.shared.toggle()
@@ -511,7 +519,8 @@ extension SelfTest {
             check("hidden", !AskPaneView.contains(w.firstResponder) && model.drafts[ask.id] == before && model.asks.contains { $0.id == ask.id })
             KanbanState.shared.close()
             await rest(0.6)
-            w.makeFirstResponder(box)
+            click(w, at(4, box.bounds.height - 6))
+            await rest(0.5)
             key("1", 18)
             await rest(0.3)
         }

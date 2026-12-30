@@ -12,7 +12,9 @@ final class AskMemory: ObservableObject {
     @Published private(set) var last: Ask?
     /// ここの質問に答えたなら、それ
     @Published private(set) var answered: AnsweredAsk?
-    /// 文の欄に受け手を移すよう頼んだ回数
+    /// 書いていた欄(余白や選択肢を押して離れたら無し)。受け手が戻ったら、そこに戻す
+    var field: AskCard.Field?
+    /// `field` に受け手を移すよう頼んだ回数
     @Published var writes = 0
     private var watch: [AnyCancellable] = []
 
@@ -38,7 +40,7 @@ final class AskPaneView: NSHostingView<AnyView> {
     init(ask: String, pane: UUID) {
         (self.ask, self.pane, memory) = (ask, pane, AskMemory(ask, .shared))
         super.init(rootView: AnyView(EmptyView()))
-        rootView = AnyView(AskPane(id: ask, model: .shared, memory: memory) { [weak self] in self?.take() })
+        rootView = AnyView(AskPane(id: ask, model: .shared, memory: memory, touched: { [weak self] in self?.take() }, back: { [weak self] in self?.resume() }))
         // 中身の大きさで、ペインの大きさを決めさせない
         sizingOptions = []
     }
@@ -49,6 +51,27 @@ final class AskPaneView: NSHostingView<AnyView> {
     // MARK: キーの受け手
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// ほかの画面から戻ったときなど。書いている途中だったなら、その欄に戻す(続けて打った数字で、選択肢が替わらないように)
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { DispatchQueue.main.async { [weak self] in self?.resume() } }
+        return ok
+    }
+
+    private func resume() {
+        guard memory.field != nil, current != nil, window?.firstResponder === self, !SwitcherState.takesKeys else { return }
+        write()
+    }
+
+    /// 文の欄に移り、続きを書けるよう、カーソルを終わりに置く(移っただけだと全部が選ばれ、打つと消える)
+    private func write() {
+        memory.writes += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let t = self?.responder as? NSTextView, t.isEditable, !t.hasMarkedText() else { return }
+            t.setSelectedRange(NSRange(location: (t.string as NSString).length, length: 0))
+        }
+    }
 
     /// その受け手が、どれかの質問のペインの中にあるか
     static func contains(_ r: NSResponder?) -> Bool {
@@ -86,6 +109,7 @@ final class AskPaneView: NSHostingView<AnyView> {
             if let r = responder {
                 guard let t = r as? NSText, !t.isEditable, t.selectedRange.length == 0 else { return }
             }
+            memory.field = nil
             window?.makeFirstResponder(self)
         }
     }
@@ -109,7 +133,8 @@ final class AskPaneView: NSHostingView<AnyView> {
         d.choice = a.choices[n - 1].key
         SessionsModel.shared.drafts[a.id] = d
         // 文の要るものは、そのまま書けるように
-        if a.choices[n - 1].text != nil { memory.writes += 1 }
+        memory.field = a.choices[n - 1].text == nil ? nil : d.choice == AskDraft.other ? .note : .text
+        if memory.field != nil { write() }
     }
 
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
@@ -127,6 +152,8 @@ private struct AskPane: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject var memory: AskMemory
     let touched: () -> Void
+    /// 質問がまた見えた(本体とつながり直したときなど)
+    let back: () -> Void
     /// 背が低いか。長い説明や画像の下に選択肢が隠れて、見えないまま数字で選べてしまうので、選ぶところを先に出す
     @State private var low = false
 
@@ -135,7 +162,8 @@ private struct AskPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let ask {
-                    AskCard(model: model, ask: ask, answersFirst: low, writes: memory.writes)
+                    AskCard(model: model, ask: ask, answersFirst: low, memory: memory, writes: memory.writes)
+                        .onAppear { DispatchQueue.main.async(execute: back) }
                     Text("1〜9 選ぶ   ⌘↩ 答える   ⌘⇧A 答えるモードで開く").font(.callout).foregroundStyle(.secondary)
                 } else {
                     if let last = memory.last { Text(last.question).font(.headline).textSelection(.enabled) }

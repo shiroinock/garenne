@@ -239,6 +239,9 @@ final class Quote {
     /// 入れる先:手前がエージェントならそのペイン、そうでなければ、見えているもののうち最後に手前だったエージェント
     private func target() -> (UUID, SessionView)? {
         let ws = Workspace.shared, agents = ws.panes.compactMap { p in Self.agent(in: p).map { (p.id, $0) } }
+        // 質問のペインからは、答えるモードと同じに、その質問の相手へ
+        if case .ask(let id) = ws.focusedPane?.content, let a = SessionsModel.shared.asks.first(where: { $0.id == id }),
+           let s = AnswerState.partner(of: a), let hit = agents.first(where: { $0.1.id == s.id }) { return hit }
         return ([ws.focused] + recent).lazy.compactMap { id in agents.first { $0.0 == id } }.first ?? agents.first
     }
 
