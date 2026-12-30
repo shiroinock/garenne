@@ -6,6 +6,7 @@ import AppKit
 
 enum HandedText {
     static let tooMany = "続けて渡された資料が多すぎるので、あとのものは入れていない。もう一度渡す"
+    static let moved = "待つあいだに、キーが打たれたか、窓口のペインから移ったので、渡された資料は入れていない。もう一度渡す"
     static let bad = "渡されたリンクを読めない(terrier の資料の番号が 1〜\(Handed.limit) 件、要る)"
     static let busy = "ほかの引用を入れている途中なので、渡された資料は入れていない。もう一度渡す"
     static let noTerrier = "terrier が見つからないので、渡された資料を読めない(ログインシェルの PATH に入れて、garenne を立て直す)"
@@ -110,6 +111,7 @@ final class HandedInbox: NSObject {
 
     private func work() async {
         let model = SessionsModel.shared
+        var strokes = TerminalNSView.strokes
         // 立ち上げたばかりなら、つながるのを待つ(つながったときに、それまでの断りは消えるので、断るのもそのあとにする)
         for _ in 0..<200 where !model.linked { try? await Task.sleep(for: .milliseconds(100)) }
         // しまった窓の中では、入れたところも、断ったわけも見えない
@@ -119,7 +121,10 @@ final class HandedInbox: NSObject {
             w.makeKeyAndOrderFront(nil)
         }
         var bad: String?
-        while !waiting.isEmpty { if await !take(waiting.removeFirst()) { bad = model.error } }
+        while !waiting.isEmpty {
+            if await !take(waiting.removeFirst(), strokes) { bad = model.error }
+            strokes = TerminalNSView.strokes
+        }
         if dropped {
             dropped = false
             _ = refuse(HandedText.tooMany, "too-many")
@@ -130,10 +135,12 @@ final class HandedInbox: NSObject {
     }
 
     /// 1つを入れる。入れられなければ、断って false
-    private func take(_ link: String) async -> Bool {
+    private func take(_ link: String, _ strokes: Int) async -> Bool {
         guard let ids = Handed.ids(link) else { return refuse(HandedText.bad, "bad-link") }
         guard SessionsModel.shared.linked else { return refuse(HandedText.unlinked, "unlinked") }
         guard Launch.binary("terrier", envKey: GarenneCLI.terrierKey) != nil else { return refuse(HandedText.noTerrier, "no-terrier") }
+        // 先に窓口を出す(terrier の答えを待ったあとに出すと、ほかのペインで打っている途中に、受け手が替わる)
+        guard let desk = Quote.shared.openDesk(strokes: strokes, count: ["from": "terrier", "items": ids.count]) else { return false }
         let data: Data
         do {
             data = try await GarenneCLI.run(["show", "--json"] + ids, timeout: 20, program: "terrier")
@@ -143,7 +150,7 @@ final class HandedInbox: NSObject {
             return refuse(HandedText.refused(Handed.oneLine(why, 200)), "terrier")
         }
         guard let items = Handed.read(data, ids) else { return refuse(HandedText.odd, "odd-answer") }
-        return await Quote.shared.hand(Handed.lines(items), count: ["from": "terrier", "items": items.count])
+        return await Quote.shared.hand(Handed.lines(items), to: desk, strokes: strokes, count: ["from": "terrier", "items": items.count])
     }
 
     private func refuse(_ message: String, _ why: String) -> Bool {

@@ -56,10 +56,11 @@ extension SelfTest {
         check("in-turn", second.contains("(\(c))") && second.utf8.count - first.utf8.count < 1000 && model.error?.contains("見つからない") == true)
         // 断るとき:何も入れず、わけを出す
         func refused(_ name: String, _ link: String, _ why: String) async {
+            let before = got()
             model.error = nil
             send(link)
             await rest(2)
-            check(name, model.error?.contains(why) == true && got() == second)
+            check(name, model.error?.contains(why) == true && got() == before)
         }
         await refused("missing", "garenne://quote?terrier=\(none)", "見つからない")
         SelfTest.shoot(window(), "\(shots)/2-missing.png")
@@ -70,10 +71,19 @@ extension SelfTest {
             await refused("blocked", "garenne://quote?terrier=\(a)", "人の答えを待っている")
             model.sessions[i].activity = was
         }
+        // 待つあいだに人が打つと、入れない(打った字だけが届く)
+        model.error = nil
+        send("garenne://quote?terrier=\(a)")
+        try? await Task.sleep(for: .milliseconds(30))
+        if let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                                      characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40) { w.sendEvent(e) }
+        await rest(2)
+        let third = got()
+        check("typed", model.error == HandedText.moved && third.count == second.count + 1)
         // 続けて渡しすぎたら、あとのものは断る
         for _ in 0..<8 { send("garenne://run") }
         await rest(1.5)
-        check("too-many", model.error == HandedText.tooMany && got() == second)
+        check("too-many", model.error == HandedText.tooMany && got() == third)
         let all = model.sessions
         model.sessions.removeAll { $0.id == desk.id }
         await refused("no-desk", "garenne://quote?terrier=\(a)", HandedText.noDesk)

@@ -99,34 +99,52 @@ final class Quote {
         }
     }
 
-    /// 窓口のペインを手前に出し、その入力欄に、渡された文を引用として入れる(送らない)。入れられなければ、断って false
-    func hand(_ lines: [String], count: [String: Any]) async -> Bool {
+    /// 渡された資料を入れる前に、窓口のペインを手前に出す。入れられない窓口なら、断って nil
+    /// `strokes` は、リンクを受けたときまでに打たれたキーの数。待つあいだに人が打ち始めていたら、受け手を移さない(打った文と Enter が、窓口に入るので)
+    func openDesk(strokes: Int, count: [String: Any]) -> SessionView? {
+        let model = SessionsModel.shared
+        func no(_ message: String, _ why: String) -> SessionView? {
+            refuse(message, why, count)
+            return nil
+        }
+        guard let desk = model.desk, !desk.isEnded else { return no(HandedText.noDesk, "no-desk") }
+        guard accepts(desk, Material(count: count)) else { return nil }
+        guard !busy else { return no(HandedText.busy, "busy") }
+        guard TerminalNSView.strokes == strokes else { return no(HandedText.moved, "typed") }
+        SwitcherState.command { model.showDesk() }
+        return desk
+    }
+
+    /// 出してある窓口の入力欄に、渡された文を引用として入れる(送らない)。待つあいだに人が打つか、ほかへ移ったら入れない。入れられなければ、断って false
+    func hand(_ lines: [String], to desk: SessionView, strokes: Int, count: [String: Any]) async -> Bool {
         let model = SessionsModel.shared, ws = Workspace.shared
         func no(_ message: String, _ why: String) -> Bool {
             refuse(message, why, count)
             return false
         }
-        guard let desk = model.desk, !desk.isEnded else { return no(HandedText.noDesk, "no-desk") }
-        // 1行ずつ貼る。はじめの改行は、書きかけと行が混ざらないようにするため
-        let parts = lines.enumerated().map { ($0.offset == 0 ? "\n" : "") + "> \($0.element)\n" }
-        let m = Material(text: parts.joined(), parts: parts, count: count, given: true)
-        guard accepts(desk, m) else { return false }
         guard !busy else { return no(HandedText.busy, "busy") }
         busy = true
         defer { busy = false }
-        SwitcherState.command { model.showDesk() }
-        for _ in 0..<100 {
-            if let p = ws.focusedPane, Self.agent(in: p)?.id == desk.id, let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.hasOutput {
-                // つないだばかりなら、貼り付けの受け方が伝わるまで待つ
-                let young = 1.5 + v.made.timeIntervalSinceNow
-                if young > 0 { try? await Task.sleep(for: .seconds(young)) }
-                // 待つあいだに、終わったか、承認の画面になっていることがあるので、今の様子で見る
-                guard let now = model.desk, now.id == desk.id, !now.isEnded else { return no(HandedText.noDesk, "ended") }
-                return await put(m, [], now, v)
-            }
-            try? await Task.sleep(for: .milliseconds(100))
+        // 1行ずつ貼る。はじめの改行は、書きかけと行が混ざらないようにするため
+        let parts = lines.enumerated().map { ($0.offset == 0 ? "\n" : "") + "> \($0.element)\n" }
+        func ready() -> TerminalNSView? {
+            guard let p = ws.focusedPane, Self.agent(in: p)?.id == desk.id, let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.hasOutput else { return nil }
+            return v
         }
-        return no("\(model.fullName(of: desk.id)) のペインにつながっていない", "detached")
+        for _ in 0..<100 where ready() == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        // つないだばかりなら、貼り付けの受け方が伝わるまで待つ
+        if let v = ready() {
+            let young = 1.5 + v.made.timeIntervalSinceNow
+            if young > 0 { try? await Task.sleep(for: .seconds(young)) }
+        }
+        // 待つあいだに変わっていることがあるので、今の様子で見る
+        guard let now = model.desk, now.id == desk.id, !now.isEnded else { return no(HandedText.noDesk, "ended") }
+        guard TerminalNSView.strokes == strokes else { return no(HandedText.moved, "typed") }
+        guard let v = ready(), !SwitcherState.takesKeys else {
+            let there = ws.focusedPane.flatMap(Self.agent(in:))?.id == desk.id && !SwitcherState.takesKeys
+            return there ? no("\(model.fullName(of: desk.id)) のペインにつながっていない", "detached") : no(HandedText.moved, "moved")
+        }
+        return await put(Material(text: parts.joined(), parts: parts, count: count, given: true), [], now, v)
     }
 
     /// 選んだもの。入れられなければ、断って nil
