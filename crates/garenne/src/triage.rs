@@ -600,6 +600,7 @@ mod tests {
             "crates/garenne/src/triage.rs",
             "crates/garenne/src/permit.rs",
             "crates/garenne/src/merge.rs",
+            "crates/garenne/src/recall.rs",
             "crates/garenne/src/worktree.rs",
             "crates/garenne/src/server/cleanup.rs",
             "crates/garenne/src/server/tickets.rs",

@@ -250,6 +250,15 @@ pub(crate) fn seen() -> Vec<Seen> {
     running().into_iter().filter_map(look).collect()
 }
 
+/// 動いているプロセスの、引数を並べたものと、作業フォルダ(環境を見せないものも含む)
+pub(crate) fn traces() -> Vec<String> {
+    let one = |r: Running| {
+        let args = argv(r.pid).map(|a| a.join(" "));
+        [args, cwd(r.pid).map(|d| format!("{}/", d.display()))]
+    };
+    running().into_iter().flat_map(one).flatten().collect()
+}
+
 /// プロセスの作業フォルダ
 #[cfg(target_os = "macos")]
 fn cwd(pid: u32) -> Option<std::path::PathBuf> {

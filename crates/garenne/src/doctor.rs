@@ -78,6 +78,8 @@ pub struct Report {
     pub broken: Vec<Broken>,
     pub left: Vec<Left>,
     pub slots: Vec<Slot>,
+    /// 残っている試しの置き場
+    pub trials: Vec<crate::trial::Trial>,
     /// 確かめられなかったこと
     pub unknown: Vec<String>,
 }
@@ -93,6 +95,10 @@ struct Line {
     left: usize,
     slots: usize,
     slot_bytes: u64,
+    #[serde(default)]
+    trials: usize,
+    #[serde(default)]
+    trial_bytes: u64,
     unknown: usize,
 }
 
@@ -144,6 +150,10 @@ pub async fn run(data: &Path) -> Result<Report> {
         Ok(root) => slots(&root, data, &seen, &known, &alive, &mut r),
         Err(e) => r.unknown.push(format!("枠の置き場が分からない: {e:#}")),
     }
+    match crate::trial::list(true) {
+        Ok(v) => r.trials = v,
+        Err(e) => r.unknown.push(format!("試しの置き場を調べられない: {e:#}")),
+    }
     if data.is_dir() {
         let line = Line {
             v: LINE_VERSION,
@@ -153,6 +163,8 @@ pub async fn run(data: &Path) -> Result<Report> {
             left: r.left.len(),
             slots: r.slots.len(),
             slot_bytes: r.slots.iter().map(|s| s.bytes).sum(),
+            trials: r.trials.len(),
+            trial_bytes: r.trials.iter().map(|t| t.bytes).sum(),
             unknown: r.unknown.len(),
         };
         let file = data.join("doctor.jsonl");
@@ -625,6 +637,12 @@ pub fn print(r: &Report) {
     }
     if r.slots.iter().any(|s| s.blocked.is_none() && !s.orphan) {
         line("  空いた枠を残しておくと、次の仕事が依存とビルドの結果を使える。消すと、git が無視しているファイル(.env など)も消える".into());
+    }
+
+    let sum = r.trials.iter().map(|t| t.bytes).sum();
+    line(format!("試しの置き場: {} 個(合わせて {})", r.trials.len(), bytes(sum)));
+    if !r.trials.is_empty() {
+        line("  一覧は `garenne trials`。止まっていて2日より古いものを消すなら: garenne trials sweep".into());
     }
 
     if !r.unknown.is_empty() {
