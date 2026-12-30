@@ -2,7 +2,7 @@
 
 use crate::harness::*;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 /// 本体を立てずに使う、試験ごとのフォルダ
 struct Place(PathBuf);

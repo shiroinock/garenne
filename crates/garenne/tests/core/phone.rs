@@ -523,6 +523,25 @@ fn nothing_is_told_without_the_setting() {
     assert!(!std::fs::read_to_string(dir.join("called")).unwrap().contains("curl"));
 }
 
+const OP_VARS: [&str; 16] = [
+    "OP_ACCOUNT",
+    "OP_BIOMETRIC_UNLOCK_ENABLED",
+    "OP_CACHE",
+    "OP_CONFIG_DIR",
+    "OP_CONNECT_HOST",
+    "OP_CONNECT_TOKEN",
+    "OP_DEBUG",
+    "OP_FORMAT",
+    "OP_INCLUDE_ARCHIVE",
+    "OP_INJECT_NO_WARNING",
+    "OP_ISO_TIMESTAMPS",
+    "OP_LOAD_DESKTOP_APP_SETTINGS",
+    "OP_RUN_NO_MASKING",
+    "OP_SERVICE_ACCOUNT_TOKEN",
+    "OP_SESSION",
+    "OP_SESSION_example9",
+];
+
 /// op が返らなければ、1回で止めて窓口に知らせ、`push-check` が通るまで、本体を立て直しても呼ばない
 #[test]
 fn a_stuck_key_reader_is_called_only_once() {
@@ -531,12 +550,12 @@ fn a_stuck_key_reader_is_called_only_once() {
         // 残すのは、OP_ で始まる変数の名前と、引数と決まった値が合っていたかだけ(受け取った中身は、どこにも書かない)
         let op = format!(
             "#!/bin/sh\nn=$(env | sed -n 's/^\\(OP_[^=]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')\n\
-             [ \"$#|$1|$2|$3|$4|$5|$6\" = '6|run|--no-masking|--env-file={d}/config/garenne/push.env.tpl|--|{exe}|push-send' ] \\\n\
+             [ \"$#|$1|$2|$3|$4|$5|$6\" = '6|run|--no-masking|--env-file={d}/config/garenne/push.env.tpl|--|'\"$(cat {d}/exe)|push-send\" ] \\\n\
              && [ \"$OP_BIOMETRIC_UNLOCK_ENABLED\" = false ] && ok=同じ || ok=違う\n\
              echo \"$n$ok\" >> {d}/ops\nexec sleep 60\n",
-            d = dir.display(),
-            exe = env!("CARGO_BIN_EXE_garenne")
+            d = dir.display()
         );
+        std::fs::write(dir.join("exe"), env!("CARGO_BIN_EXE_garenne")).unwrap();
         std::fs::write(dir.join("op"), op).unwrap();
         std::fs::set_permissions(dir.join("op"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
@@ -547,10 +566,8 @@ fn a_stuck_key_reader_is_called_only_once() {
         cmd.env("GARENNE_PUSH_POLL_MS", "50")
             .env("GARENNE_FAKE_IDLE", dir.join("idle"))
             .env("GARENNE_PUSH_WAIT_MS", "8000")
-            // 作り物。決めたもののほかは、環境にあっても op に渡らない
-            .envs(
-                ["OP_SERVICE_ACCOUNT_TOKEN", "OP_LOAD_DESKTOP_APP_SETTINGS", "OP_SESSION_example9"].map(|k| (k, "x")),
-            );
+            // 作り物。説明書の一覧にあるもの全部と、載っていないもの。決めたもののほかは、環境にあっても op に渡らない
+            .envs(OP_VARS.map(|k| (k, "x")));
     };
     let (mut l, _t) = launch_with(more);
     let dir = l.core.dir.clone();

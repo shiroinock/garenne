@@ -2,7 +2,7 @@
 
 use crate::harness::*;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 /// 点検を流す。枠の置き場は、試験のものを指す
 fn doctor(l: &Launcher, args: &[&str]) -> String {

@@ -2,7 +2,7 @@
 
 use crate::harness::*;
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]

@@ -136,7 +136,7 @@ fn codex_run_by_agents_leaves_no_history() {
     std::fs::set_permissions(real.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |dirs: &[&std::path::Path], args: &[&str]| {
         let path: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
-        let o = Command::new("codex")
+        let o = clean("codex")
             .args(args)
             .env("PATH", format!("{}:{}", path.join(":"), std::env::var("PATH").unwrap()))
             .env("GARENNE_WRAP_DIR", &wrap)

@@ -1044,7 +1044,7 @@ GitHub の検査は、外の部品(libghostty-vt と、Rust の外部ライブ�
 
 1. Apple の開発者サイトで、アプリの ID に Push Notifications を足し、APNs の鍵(Sandbox、このアプリだけ)を作る。
 2. 1Password に、鍵のファイル(`.p8`)と、鍵の ID・Team ID を入れる。
-3. `~/.config/garenne/push.toml` に、`op` の場所を書く。garenne から呼んで、確かめを出さずに読めるもの(サービスアカウントなど)にする。
+3. `~/.config/garenne/push.toml` に、`op` の場所を書く。garenne から呼んで、確かめを出さずに、サービスアカウントで読めるものにする(人のサインインは使わない)。
 
    ```toml
    op = "/opt/bin/op"
