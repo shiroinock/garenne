@@ -31,8 +31,9 @@ pub struct Subagent {
     pub waiting: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(extend("x-other" = true))]
 pub enum Outcome {
     /// 答えて終わった
     Done,
@@ -64,14 +65,14 @@ fn one_line(s: &str) -> String {
     t.trim().chars().take(TEXT_MAX).collect()
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Started { session: String, agent: Subagent },
     Ended { session: String, id: String, outcome: Outcome },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     at_ms: u64,
@@ -82,6 +83,11 @@ struct Line {
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(1))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(1)
 }
 
 pub fn file(data: &Path) -> PathBuf {
