@@ -194,7 +194,7 @@ struct OperatingList: View {
             ForEach(Array(model.operating.enumerated()), id: \.offset) { _, o in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(o.name).font(.headline)
-                    Text(o.session.map { model.fullName(of: $0) } ?? PhoneText.nothing).fixedSize(horizontal: false, vertical: true)
+                    Text(o.who.map(PhoneText.terminal) ?? PhoneText.nothing).fixedSize(horizontal: false, vertical: true)
                     Text("\(Date(timeIntervalSince1970: Double(o.sinceMs) / 1000).formatted(date: .omitted, time: .shortened)) から").foregroundStyle(.secondary)
                     Button(PhoneText.cut, role: .destructive) { state.allow(o.device, false) }.disabled(state.busy)
                 }
@@ -274,7 +274,7 @@ extension SelfTest {
         shoot(window(), "\(shots)/2-allowed.png")
         // 確かめの札と、操作中の一覧は、窓に重なって出るので、中身だけを別の窓に描いて撮る
         let desk = model.sessions.first?.id
-        model.operating = [OperatingView(device: "ph-a", name: "iPhone 18 Pro", session: desk, sinceMs: now)]
+        model.operating = [OperatingView(device: "ph-a", name: "iPhone 18 Pro", session: desk, sinceMs: now, who: "「看板の速さ」のリード")]
         await rest(1)
         let main = NSApp.windows.first(where: AppDelegate.isMain)
         shoot(main, "\(shots)/3-toolbar.png")
@@ -367,13 +367,14 @@ enum PhoneText {
     static let old = "答えるだけ。操作も許すには、登録を取り消して、新しいアプリでもう一度登録する"
     static func ask(_ name: String) -> String { "「\(name)」に、操作も許す?" }
     static let meaning = """
-        その端末から、どのセッションのターミナルも見て、打てるようになる。この Mac の前に座っているのと同じことができ、打った文は、あなたの言葉として扱われる。
+        その端末から、窓口やリードなど、garenne が立てたセッションのターミナルを見て、打てるようになる。この Mac の前に座っているのと同じことができ、打った文は、あなたの言葉として扱われる。
 
         始めるたびに、端末で顔か指紋かパスコードを確かめる。15分触らないと終わる。操作しているあいだは、この Mac の窓の上に出て、いつでも切れる。
         """
     static func now(_ all: [OperatingView]) -> String {
         Set(all.map(\.device)).count == 1 ? "\(all[0].name) が操作中" : "\(Set(all.map(\.device)).count) 台が操作中"
     }
+    static func terminal(_ who: String) -> String { "\(who)のターミナル" }
     static let nothing = "ターミナルは、まだ開いていない"
     static let cut = "切って、答えるだけに戻す"
 }
