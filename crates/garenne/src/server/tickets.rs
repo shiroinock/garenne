@@ -236,10 +236,11 @@ pub(super) async fn ticket_change(
     // 人が自分で書いた・選んだものは、待っている場面なので、間を空けずに起こす
     let now = who.human() && matches!(act, TicketAct::Add { .. } | TicketAct::Pick { .. });
     let before = ready_ids(core).await?;
+    let by = taker(&who, &from);
     let res = change(core, act, from, who.clone(), screen).await;
     if res.is_ok() {
         // 当てはまらなくなった未依頼のものを、窓口が出す前に取りやめる。新しく出すかは、裏で決める
-        if let Err(e) = with_tickets(core, |ts| ts.drop_turns(&Default::default(), None)).await {
+        if let Err(e) = with_tickets(core, move |ts| ts.drop_turns(&by, &Default::default(), None)).await {
             eprintln!("garenne: クラウドに未依頼のチケットを見直せない: {e:#}");
         }
     }
@@ -252,6 +253,12 @@ pub(super) async fn ticket_change(
         core.wake.note(&before, &ready_ids(core).await?, cause, now, done && !who.human());
     }
     Ok(res)
+}
+
+/// チケットを変えて、クラウドに頼むのを取りやめることになったときの、取りやめた者。窓口が変えたのでなければ、窓口に知らせる
+fn taker(who: &access::Caller, from: &Option<String>) -> String {
+    let desk = from.clone().filter(|_| who.role() == Some(crate::session::Role::Desk));
+    desk.unwrap_or_else(|| crate::TASK_SENDER.into())
 }
 
 async fn change(
@@ -330,11 +337,12 @@ async fn change(
                 .change
                 .map(|c| if c.trim().is_empty() { Ok(String::new()) } else { check_title(&c, CHANGE) })
                 .transpose()?;
+            let taker = taker(&who, &from);
             edit.github = github_for(edit.place.unwrap_or_default(), &get(core, &id).await?.repo).await?;
             let t = with_tickets(core, move |ts| {
                 access::edit_ticket(&who, ts.get(&id)?)?;
                 edit.place.map(|p| access::place_ticket(&who, p)).transpose()?;
-                ts.edit(&id, edit)
+                ts.edit(&taker, &id, edit)
             })
             .await?;
             tell_holder(

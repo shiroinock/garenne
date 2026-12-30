@@ -351,6 +351,13 @@ impl Lab {
         assert!(!self.desk(&["cloud", id, "--sent", "s9", "--branch", "o/x"]).status.success());
         assert!(self.ticket(id)["cloud"]["ref"].is_null());
     }
+
+    /// 番になったものを、公開でなくして、本体に取りやめさせる
+    fn withdraw(&self, id: &str) {
+        self.seen("pub", "PRIVATE");
+        assert!(!self.desk(&["cloud", id]).status.success());
+        self.until("取りやめない", || self.kind(id).as_deref() == Some("private"));
+    }
 }
 
 /// 2回目の指摘 1:非公開のリポジトリの仕事を、同じ場所に置いた公開のものの仕事として出さない
@@ -428,4 +435,41 @@ fn a_second_session_does_not_replace_the_first() {
     refused(o, "依頼済み(セッション s1");
     ok(&sent("s1", "o/z"));
     assert_eq!(lab.ticket(&a)["cloud"]["branch"], "o/z");
+}
+
+/// 2回目の指摘 5:取りやめてから知らせるまでに、本体が落ちた
+#[test]
+fn a_withdrawal_is_told_after_a_restart() {
+    let mut lab = Lab::new(&[("GARENNE_WAKE_GATHER_MS", "2000")]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    lab.read_wake("ticket cloud");
+    lab.withdraw(&a);
+    lab.l.crash();
+    let told = std::fs::read_to_string(lab.dir.join("data/inbox").join(format!("{}.jsonl", lab.desk))).unwrap();
+    assert!(!told.contains("渡せるチケットが"), "落ちる前に知らせてしまった: {told}");
+    lab.restart();
+    let got = lab.read_wake("渡せるチケットが");
+    assert!(got.contains(&a) && got.contains("取りやめ"), "{got}");
+    // 知らせたことも残る
+    lab.l.crash();
+    lab.restart();
+    std::thread::sleep(Duration::from_millis(3500));
+    assert_eq!(lab.wakes(), Vec::<String>::new());
+}
+
+/// 2回目の指摘 5
+#[test]
+fn a_withdrawal_is_told_when_the_last_notice_is_unread() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    lab.until("知らせない", || !lab.wakes().is_empty());
+    lab.withdraw(&a);
+    std::thread::sleep(Duration::from_millis(1500));
+    // 前の知らせを読むまでは、足さない
+    assert_eq!(lab.wakes().len(), 1);
+    ok(&lab.l.cli_as(Some(&lab.desk), &["inbox"]));
+    let got = lab.read_wake("渡せるチケットが");
+    assert!(got.contains(&a) && got.contains("取りやめ"), "{got}");
 }

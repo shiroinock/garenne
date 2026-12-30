@@ -111,6 +111,10 @@ pub(super) async fn watch_cloud(core: Arc<Core>, every: Duration) {
         if let Err(e) = place(&core).await {
             eprintln!("garenne: チケットをクラウドに出すかを決められない: {e:#}");
         }
+        // 取りやめたことは、知らせたと記録するまで、見るたびに頼み直す
+        if with_tickets(&core, |ts| Ok(ts.withdrawn())).await.unwrap_or(false) {
+            core.wake.cloud();
+        }
         tokio::select! {
             _ = tokio::time::sleep(every) => {}
             _ = core.wake.placing.notified() => {}
@@ -136,7 +140,6 @@ async fn place(core: &Arc<Core>) -> Result<()> {
     }
     // 渡している途中のチケットを、未依頼にしないように
     let one = core.giving.lock().await;
-    let ready = ready_ids(core).await?;
     let (changed, due) = with_tickets(core, move |ts| {
         let before = ts.turns().len();
         ts.place(&public, max)?;
@@ -144,11 +147,6 @@ async fn place(core: &Arc<Core>) -> Result<()> {
         Ok((before != turns.len(), turns.iter().any(|t| !ts.told_turn(t))))
     })
     .await?;
-    let now = ready_ids(core).await?;
-    // 取りやめて手元に渡せるようになったものは、窓口に知らせる
-    if now.iter().any(|id| !ready.contains(id)) {
-        core.wake.note(&ready, &now, crate::ticket::Cause::Withdrawn, false, false);
-    }
     drop(one);
     if changed {
         core.touch();

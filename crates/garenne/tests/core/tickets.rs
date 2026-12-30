@@ -1116,5 +1116,5 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     assert!(of(&a, "turn")[0].0.is_u64() && of(&a, "turn")[0].1["ran"]["why"].is_string());
     assert_eq!((of(&a, "sent").len(), &of(&a, "back")[0].1["why"]), (1, &"手元で見たい".into()));
     assert_eq!((of(&d, "stay").len(), &of(&d, "stay")[0].1["stay"]["kind"]), (1, &"private".into()), "{log}");
-    assert_eq!(of(&b, "back")[0].1["by"], "garenne:task");
+    assert_eq!(of(&b, "back")[0].1["by"], desk.as_str());
 }

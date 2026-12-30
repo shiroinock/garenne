@@ -720,6 +720,8 @@ pub struct Tickets {
     last_once: Option<String>,
     /// 窓口に知らせた、クラウドに未依頼のもの(未依頼になったときと、時間を過ぎたときの、1度ずつ)
     told_turns: std::collections::BTreeSet<Turn>,
+    /// クラウドに頼むのを取りやめたが、まだ窓口に知らせていないもの(窓口が自分で取りやめたものは、入れない)
+    untold: std::collections::BTreeSet<String>,
     /// 試験で、あと何回書いたら、書けなくするか
     #[cfg(test)]
     fail_after: Option<u32>,
@@ -808,8 +810,7 @@ impl Tickets {
                     Some(Did::Turn { ran }) => {
                         t.cloud = Some(Out { ran: crate::places::Ran { at_ms: Some(at_ms), ..ran }, branch: None });
                         t.stay = None;
-                        // 取りやめて手元に渡せるようになったら、前に知らせたものでも、また知らせる
-                        self.woken.retain(|w| w.0 != id);
+                        self.untold.remove(&id);
                     }
                     Some(Did::Stay { stay }) => t.stay = Some(stay),
                     Some(Did::Sent { session, branch, .. }) => {
@@ -817,9 +818,12 @@ impl Tickets {
                             (o.ran.sent, o.branch) = (Some(session), Some(branch));
                         }
                     }
-                    Some(Did::Back { keep, .. }) => {
+                    Some(Did::Back { by, keep, .. }) => {
                         t.cloud = None;
                         t.returned |= keep;
+                        if by.is_none_or(|b| b == crate::TASK_SENDER) {
+                            self.untold.insert(id);
+                        }
                     }
                 }
             }
@@ -839,11 +843,13 @@ impl Tickets {
                 t.state = moved.to;
                 // 未着手から離れたら、並びからも外れる(戻ってきたら、並べ直すまでは優先度の順)
                 self.order.retain(|o| *o != id);
+                self.untold.remove(&id);
                 t.moves.push(Move { at_ms, ..moved });
             }
             Event::Ordered { ids } => self.order = ids,
             Event::Swept { .. } => self.swept = true,
             Event::Woke(w) => {
+                self.untold.retain(|id| !w.tickets.iter().any(|t| t.0 == *id));
                 self.woken.extend(w.tickets);
                 self.told_turns.extend(w.cloud);
                 (self.last_woke, self.last_once) = (at_ms, w.once);
@@ -880,6 +886,11 @@ impl Tickets {
     /// 今の様子のまま、もう窓口に知らせたか
     pub fn woken(&self, t: &Ticket) -> bool {
         self.woken.contains(&(t.id.clone(), t.moves.len()))
+    }
+
+    /// クラウドに頼むのを取りやめて手元に渡せるようになったのに、まだ窓口に知らせていないものがあるか
+    pub fn withdrawn(&self) -> bool {
+        self.ready().iter().any(|t| self.untold.contains(&t.id))
     }
 
     pub fn last_woke(&self) -> u64 {
@@ -1015,8 +1026,8 @@ impl Tickets {
     }
 
     /// 未依頼のもののうち、もう当てはまらなくなったもの(先に済ませるものが増えた・この Mac が要ると付いた・公開と確かめられなくなった・
-    /// 上限を下げた、など)を取りやめる。`public` に無いリポジトリと、無い `max` は、見ない
-    pub fn drop_turns(&mut self, public: &BTreeMap<String, Public>, max: Option<usize>) -> Result<()> {
+    /// 上限を下げた、など)を取りやめる。`public` に無いリポジトリと、無い `max` は、見ない。`by` は、窓口が変えたからなら窓口、ほかは本体の印
+    pub fn drop_turns(&mut self, by: &str, public: &BTreeMap<String, Public>, max: Option<usize>) -> Result<()> {
         let (mut out, mut gone) = (self.sent_out(), Vec::new());
         for t in self.turns() {
             match self.look(t, public.get(&t.repo), out, max.unwrap_or(usize::MAX)) {
@@ -1025,7 +1036,7 @@ impl Tickets {
             }
         }
         for (id, stay) in gone {
-            self.cloud(&id, Did::Back { by: Some(crate::TASK_SENDER.into()), why: stay.why.clone(), keep: false })?;
+            self.cloud(&id, Did::Back { by: Some(by.into()), why: stay.why.clone(), keep: false })?;
             self.cloud(&id, Did::Stay { stay })?;
         }
         Ok(())
@@ -1067,7 +1078,7 @@ impl Tickets {
 
     /// クラウドに出すかを、並んでいる順に決めて残す。`public` は、リポジトリの場所ごとの答え
     pub fn place(&mut self, public: &BTreeMap<String, Public>, max: usize) -> Result<()> {
-        self.drop_turns(public, Some(max))?;
+        self.drop_turns(crate::TASK_SENDER, public, Some(max))?;
         for id in self.placeable().into_iter().map(|t| t.id.clone()).collect::<Vec<_>>() {
             let t = self.get(&id)?;
             let known = public.get(&t.repo);
@@ -1146,7 +1157,8 @@ impl Tickets {
         self.record(&id, Event::Created { ticket: Box::new(Ticket { id: id.clone(), body, after, ..t }) })
     }
 
-    pub fn edit(&mut self, id: &str, edit: Edit) -> Result<Ticket> {
+    /// `by` は [`Tickets::drop_turns`] と同じ
+    pub fn edit(&mut self, by: &str, id: &str, edit: Edit) -> Result<Ticket> {
         let t = self.get(id)?;
         let body = match edit.body {
             Some(b) => Some(check_body(Some(b))?.unwrap_or_default()),
@@ -1158,7 +1170,7 @@ impl Tickets {
         }
         self.write(Event::Edited { id: id.into(), edit: Edit { body, after, ..edit }, cloud: None })?;
         // 直して当てはまらなくなったものを、窓口が頼む前に取りやめる
-        self.drop_turns(&BTreeMap::new(), None)
+        self.drop_turns(by, &BTreeMap::new(), None)
             .context("チケットは直したが、クラウドに頼むのを取りやめたことを記録できない。もう一度直す")?;
         self.get(id).cloned()
     }
@@ -1237,6 +1249,8 @@ impl Tickets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BY: &str = crate::TASK_SENDER;
 
     fn ticket(title: &str, priority: Priority, after: &[&str]) -> Ticket {
         Ticket {
@@ -1362,9 +1376,10 @@ mod tests {
         assert_eq!(t.waiting(t.get(&b).unwrap()), std::slice::from_ref(&a));
         // 輪になるもの・自分自身は断る
         for after in [&a, &b] {
-            assert!(t.edit(&a, Edit { after: Some(vec![after.clone()]), ..Default::default() }).is_err());
+            assert!(t.edit(BY, &a, Edit { after: Some(vec![after.clone()]), ..Default::default() }).is_err());
         }
-        t.edit(&c, Edit { body: Some("説明".into()), priority: Some(Priority::Low), ..Default::default() }).unwrap();
+        t.edit(BY, &c, Edit { body: Some("説明".into()), priority: Some(Priority::Low), ..Default::default() })
+            .unwrap();
         let who = Assignee { task: "t-1".into(), lead: None, added: false };
         t.shift(&a, to(State::Assigned, Some(who.clone()))).unwrap();
         assert_eq!((t.held("t-1").len(), ready(&t)), (1, vec![c.clone()]));
@@ -1444,7 +1459,7 @@ mod tests {
 
         // 公開と確かめられなくなったら、取りやめる
         for (seen, want) in [(Err("x".to_string()), StayKind::Unverified), (Ok(None), StayKind::Private)] {
-            t.drop_turns(&BTreeMap::from([("/r".to_string(), seen)]), None).unwrap();
+            t.drop_turns(BY, &BTreeMap::from([("/r".to_string(), seen)]), None).unwrap();
             assert_eq!(t.get(&a).unwrap().stay.as_ref().unwrap().kind, want);
             t.place(&public, 3).unwrap();
             assert!(t.get(&a).unwrap().cloud_turn());
@@ -1455,10 +1470,10 @@ mod tests {
         assert!(
             t.askable(&late, None, Some(&shown()), 2).is_ok() && t.askable(&late, None, Some(&shown()), 1).is_err()
         );
-        t.drop_turns(&public, Some(1)).unwrap();
+        t.drop_turns(BY, &public, Some(1)).unwrap();
         assert!(t.get(&a).unwrap().cloud_turn() && !t.get(&late).unwrap().cloud_turn());
         t.shift(&late, to(State::Cancelled, None)).unwrap();
-        t.drop_turns(&public, Some(0)).unwrap();
+        t.drop_turns(BY, &public, Some(0)).unwrap();
         assert!(!t.get(&a).unwrap().cloud_turn());
 
         // 出したものは、済むまで場所を取る。取りやめて戻すと、はじめから決め直す
@@ -1482,7 +1497,7 @@ mod tests {
         t.bring_back(&a, None, "x".into()).unwrap();
         t.place(&public, 1).unwrap();
         assert_eq!(t.get(&a).unwrap().stay.as_ref().unwrap().kind, StayKind::Returned);
-        t.edit(&a, anywhere()).unwrap();
+        t.edit(BY, &a, anywhere()).unwrap();
         t.place(&public, 1).unwrap();
         assert!(t.get(&a).unwrap().cloud_turn());
         // 読むだけの読み方でも、同じ姿になる
@@ -1511,7 +1526,7 @@ mod tests {
         let (dir, mut t, a) = with_turn("edit-fails");
         // 直したことは書けて、続く取りやめが書けない
         t.fail_after = Some(1);
-        let got = t.edit(&a, Edit { place: Some(Where::Mac), ..Default::default() });
+        let got = t.edit(BY, &a, Edit { place: Some(Where::Mac), ..Default::default() });
         assert!(got.is_err(), "取りやめを書けないのに、成功を返した");
         t.fail_after = None;
         assert_eq!(t.get(&a).unwrap().place, Where::Mac);
@@ -1559,7 +1574,7 @@ mod tests {
         assert!(!ready_in_the_old_core(&dir).contains(&a), "前の版が、頼んだものを手元に渡す");
         // この版では、先に済ませるものに見えない。直しても、前の版への印は残る
         assert!(t.get(&a).unwrap().after.is_empty() && t.waiting(t.get(&a).unwrap()).is_empty());
-        t.edit(&a, Edit { after: Some(vec![first.clone()]), ..Default::default() }).unwrap();
+        t.edit(BY, &a, Edit { after: Some(vec![first.clone()]), ..Default::default() }).unwrap();
         t.shift(&first, to(State::Done, None)).unwrap();
         assert_eq!(t.get(&a).unwrap().after, [first]);
         assert!(ready_in_the_old_core(&dir).is_empty());
@@ -1568,7 +1583,7 @@ mod tests {
         t.bring_back(&a, None, "x".into()).unwrap();
         assert_eq!(ready_in_the_old_core(&dir), mine);
         // 済んだものを戻したときも、同じ
-        t.edit(&a, anywhere()).unwrap();
+        t.edit(BY, &a, anywhere()).unwrap();
         t.place(&BTreeMap::from([("/r".to_string(), shown())]), 3).unwrap();
         t.sent(&a, None, "s".into(), "b".into(), None).unwrap();
         t.shift(&a, to(State::Done, None)).unwrap();

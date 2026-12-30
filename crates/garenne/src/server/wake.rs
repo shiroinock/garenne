@@ -17,7 +17,7 @@ pub(super) struct Wake {
     bell: tokio::sync::Notify,
     /// 窓口に、ほかのセッションから報告・質問・知らせが届いた
     pub(super) reported: tokio::sync::Notify,
-    /// クラウドに未依頼のもので、まだ知らせていないものがある
+    /// クラウドに未依頼のものか、頼むのを取りやめたもので、まだ知らせていないものがある(どれかは、チケットの記録で決める)
     cloud: std::sync::atomic::AtomicBool,
     /// チケットが変わったので、クラウドに出すかを見直す
     pub(super) placing: tokio::sync::Notify,
@@ -35,7 +35,7 @@ impl Wake {
         self.bell.notify_one();
     }
 
-    /// クラウドに未依頼のものを、知らせる
+    /// クラウドに未依頼のものと、取りやめたものを、知らせる
     pub(super) fn cloud(&self) {
         if !self.cloud.swap(true, std::sync::atomic::Ordering::SeqCst) {
             self.bell.notify_one();
@@ -95,7 +95,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
     // 渡せるものと、まだ知らせていないものがあるか、前に起こした時刻
     let look = with_tickets(core, |t| {
         let ready: Vec<Ticket> = t.ready().into_iter().cloned().collect();
-        Ok((ready.iter().any(|r| !t.woken(r)), ready, t.last_woke()))
+        Ok((ready.iter().any(|r| !t.woken(r)), t.withdrawn(), ready, t.last_woke()))
     });
     let turns = async {
         if !cloud {
@@ -113,14 +113,14 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
     };
     let settled = async {
         finish_telling(core).await?;
-        let (fresh, ready, last) = look.await?;
+        let (fresh, withdrawn, ready, last) = look.await?;
         // 設定などが読めなくても、手元に渡せるもののことは知らせる
         let (turns, told, limit) = turns.await.unwrap_or_else(|e| {
             eprintln!("garenne: クラウドに頼むチケットを、窓口に知らせられない: {e:#}");
             Default::default()
         });
         // 手元のリードに渡せるもののことも知らせるか
-        let mut local = n > 0 && !ready.is_empty() && (fresh || freed);
+        let mut local = withdrawn || n > 0 && !ready.is_empty() && (fresh || freed);
         if !local && turns.is_empty() {
             return Ok(None);
         }
@@ -130,8 +130,8 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         let (c, d) = (core.clone(), desk.clone());
         if tokio::task::spawn_blocking(move || c.lock().wake_waiting(&d, |body| !only_arrived(body))).await?? {
             // 余裕ができたことは、前の知らせの「始めない」と食い違うので、渡ってから知らせる
-            // クラウドに未依頼のことも、残らず伝える
-            let again = !turns.is_empty() || pending.iter().any(|(c, _)| *c == Cause::Room);
+            // クラウドに未依頼のことと、取りやめたことも、残らず伝える
+            let again = !turns.is_empty() || withdrawn || pending.iter().any(|(c, _)| *c == Cause::Room);
             return Ok(again.then_some(Duration::ZERO));
         }
         let since = crate::store::now_ms().saturating_sub(last);
@@ -139,11 +139,12 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
             return Ok(Some(Duration::from_millis(gap - since)));
         }
         let mut causes: Vec<Cause> = pending.iter().map(|(c, _)| *c).collect();
+        causes.extend(withdrawn.then_some(Cause::Withdrawn));
         causes.sort();
         causes.dedup();
         // 渡せるチケットを始めるエージェントと、前に断ったエージェントを見る
         let mut agents = core.room_short.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let only_room = pending.iter().all(|(c, _)| *c == Cause::Room);
+        let only_room = causes == [Cause::Room];
         // 待つあいだに、窓口が自分で余裕があるのを見た
         local &= !(only_room && agents.is_empty());
         if local {
