@@ -494,6 +494,12 @@ impl Records {
         let mut all: BTreeMap<Key, Sum> = BTreeMap::new();
         // 動いていた段(だれが・始まり・終わり)。枠の減りを分けるのに使うので、期間の外のものも入れる
         let mut busy: Vec<(Key, u64, u64)> = Vec::new();
+        // 途中で止まったもの(本体が落ちた・やめた)も、止まるまでは使っている。`open` は、まだ終わっていないものの終わり
+        let mut add = |r: &crate::flow::StepRun, open: u64| {
+            if let Some(k) = key(r).filter(|_| r.result != Some(RunResult::Skipped)) {
+                busy.push((k, r.started_ms, r.ended_ms.unwrap_or(open)));
+            }
+        };
         for (_, task) in &self.tasks {
             let mut flow: Option<Flow> = None;
             for (at_ms, ev) in flow_events(task) {
@@ -503,14 +509,11 @@ impl Records {
                     FlowEvent::Judged { n, next, .. } => (*n, matches!(next, Next::Step { .. }), false, true),
                     _ => (0, false, false, false),
                 };
+                if matches!(ev, FlowEvent::Started { .. }) {
+                    flow.iter().flat_map(|f| &f.runs).for_each(|r| add(r, at_ms));
+                }
                 let open = flow.as_ref().is_some_and(Flow::active);
                 crate::flow::apply(&mut flow, at_ms, ev);
-                if ended
-                    && let Some(r) = flow.as_ref().and_then(|f| f.runs.iter().find(|r| r.n == n))
-                    && r.result != Some(RunResult::Skipped)
-                {
-                    busy.extend(key(r).map(|k| (k, r.started_ms, at_ms)));
-                }
                 let Some(f) = flow.as_ref().filter(|_| within(at_ms)) else { continue };
                 let making = |r: &&crate::flow::StepRun| key(r).is_some_and(|k| !k.3);
                 if open && matches!(f.status, crate::flow::FlowStatus::Done { .. }) {
@@ -550,10 +553,9 @@ impl Records {
                 let used = r.review.as_ref().map(|r| &r.usage).or(r.verify.as_ref().map(|v| &v.usage));
                 sum.m.tokens += used.and_then(Option::as_ref).map_or(0, |u| u.total);
             }
-            // まだ動いている段
-            let last =
-                flow.as_ref().filter(|f| f.active()).and_then(|f| f.runs.last()).filter(|r| r.ended_ms.is_none());
-            busy.extend(last.and_then(|r| Some((key(r)?, r.started_ms, u64::MAX))));
+            for r in flow.iter().flat_map(|f| &f.runs) {
+                add(r, u64::MAX);
+            }
         }
         // 増えた分は、1回ずつ、そのあいだに動いていた段に、動いていた長さで分ける。数字は5分ごとに聞き、変わったときに残すので、
         // 増えたのは、残した時刻までの、聞く間のあいだ
@@ -1508,6 +1510,19 @@ mod tests {
         };
         assert_eq!(one(Vec::new()), 10);
         assert_eq!(one(vec![run(T + 10, 2), made(T + 10, 2, None, "codex", "y")]), 5);
+        // 本体が落ちて流し直したもの・やめたものも、止まるまでの分は残る
+        let cut = vec![
+            run(T + 10, 2),
+            made(T + 10, 2, None, "codex", "y"),
+            run(T + 30, 3),
+            made(T + 30, 3, None, "codex", "z"),
+        ];
+        assert_eq!(one(cut), 5);
+        let stopped =
+            vec![run(T + 10, 2), made(T + 10, 2, None, "codex", "y"), flow(T + 30, json!({ "k": "stopped" }))];
+        assert_eq!(one(stopped.clone()), 5);
+        let again = flow(T + 40, json!({ "k": "started", "name": "w", "def": "", "first": "eye" }));
+        assert_eq!(one(stopped.into_iter().chain([again]).collect()), 5);
 
         // 通っていないのに人が進めたものは、通るまでの長さに入れない。前の版の、見る段の結果だけの記録も数える
         let old = json!({ "agent": "codex", "model": "o", "tier": "heavy", "findings": [], "usage": { "total": 7 } });
