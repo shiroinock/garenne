@@ -23,6 +23,8 @@ final class Quote {
     /// 入れるもの
     private struct Material {
         var text: String?
+        /// `text` を分けて貼るときの、1つずつ(長い貼り付けは、入力欄で「[Pasted text]」に畳まれて読めないので)
+        var parts: [String]?
         var images: [String] = []
         /// 記録に残す数
         var count: [String: Any]
@@ -97,6 +99,35 @@ final class Quote {
         }
     }
 
+    /// 窓口のペインを手前に出し、その入力欄に、渡された文を引用として入れる(送らない)。立ち上げたばかりなら、つながるのを待つ
+    func hand(_ lines: [String], count: [String: Any]) async {
+        let model = SessionsModel.shared, ws = Workspace.shared
+        for _ in 0..<200 where !model.linked { try? await Task.sleep(for: .milliseconds(100)) }
+        guard model.linked else { return refuse(HandedText.unlinked, "unlinked", count) }
+        guard let desk = model.desk, !desk.isEnded else { return refuse(HandedText.noDesk, "no-desk", count) }
+        // 1行ずつ貼る。はじめの改行は、書きかけと行が混ざらないようにするため
+        let quoted = lines.map { "> \($0)\n" }, parts = quoted.enumerated().map { $0.offset == 0 ? "\n" + $0.element : $0.element }
+        let m = Material(text: parts.joined(), parts: parts, count: count, given: true)
+        guard accepts(desk, m) else { return }
+        guard !busy else { return refuse(HandedText.busy, "busy", count) }
+        busy = true
+        defer { busy = false }
+        if let w = NSApp.windows.first(where: { AppDelegate.isMain($0) }), w.isMiniaturized { w.deminiaturize(nil) }
+        SwitcherState.command { model.showDesk() }
+        for i in 0..<100 {
+            if let p = ws.focusedPane, Self.agent(in: p)?.id == desk.id, let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.hasOutput {
+                // つないだばかりなら、貼り付けの受け方が伝わるまで待つ
+                if i > 0 { try? await Task.sleep(for: .seconds(1)) }
+                // 待つあいだに、終わったか、承認の画面になっていることがあるので、今の様子で見る
+                guard let now = model.desk, now.id == desk.id, !now.isEnded else { return refuse(HandedText.noDesk, "ended", count) }
+                _ = await put(m, [], now, v)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        refuse("\(model.fullName(of: desk.id)) のペインにつながっていない", "detached", count)
+    }
+
     /// 選んだもの。入れられなければ、断って nil
     private func material(_ given: [String]?) -> Material? {
         if let given { return Material(images: given, count: ["from": "menu", "images": given.count], given: true) }
@@ -166,7 +197,7 @@ final class Quote {
             return v.quoting
         }
         let typed = v.typed
-        if let text = m.text, !paste(text) {
+        if let text = m.text, !(m.parts ?? [text]).allSatisfy(paste) {
             refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", m.count)
             return false
         }
@@ -207,7 +238,7 @@ final class Quote {
     }
 
     /// 断る。わけを画面に出し、記録にも残す(文は書かない)
-    private func refuse(_ message: String, _ why: String, _ fields: [String: Any]?) {
+    func refuse(_ message: String, _ why: String, _ fields: [String: Any]?) {
         SessionsModel.shared.error = message
         ViewerLog.write("refused", to: "quote.jsonl", (fields ?? [:]).merging(["why": why]) { a, _ in a })
     }

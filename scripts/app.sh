@@ -87,6 +87,10 @@ cat > "$tmp/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>io.github.shiroinock.garenne.quote</string>
+    <key>CFBundleURLSchemes</key><array><string>garenne</string></array>
+  </dict></array>
   <key>GarenneGARENNE_BIN</key><string>$(xml "$store/bin/garenne")</string>
   <key>GarenneGARENNE_PTY</key><string>$(xml "$store/bin/garenne-pty")</string>
 </dict>

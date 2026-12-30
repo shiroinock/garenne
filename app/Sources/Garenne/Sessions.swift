@@ -18,11 +18,16 @@ extension Notice: Identifiable {
 
 /// garenne の CLI を呼ぶ
 enum GarenneCLI {
-    /// 走らせて、標準出力を返す。失敗したら標準エラーを投げる。`program` が garenne-pty なら、そちらを呼ぶ。
+    static let terrierKey = "GARENNE_TERRIER_BIN"
+    /// 走らせて、標準出力を返す。失敗したら標準エラーを投げる。`program` が garenne-pty か terrier なら、そちらを呼ぶ。
     /// `env` は足す環境変数
     static func run(_ args: [String], timeout: TimeInterval = 10, program: String = "garenne",
                     env extra: [String: String] = [:]) async throws -> Data {
-        let key = program == "garenne" ? "GARENNE_BIN" : "GARENNE_PTY"
+        let key = switch program {
+        case "garenne": "GARENNE_BIN"
+        case "terrier": terrierKey
+        default: "GARENNE_PTY"
+        }
         guard let bin = Launch.binary(program, envKey: key) else {
             throw CLIError.message(Launch.notFound(program, envKey: key))
         }

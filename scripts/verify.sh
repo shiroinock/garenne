@@ -15,6 +15,7 @@
 #                                       確かめる段で「通った」と答えるものに書き換える)
 #   scripts/verify.sh kanban <置き場>   task に加えて、看板の5列に出すもの(候補・TODO・済み・人への質問・2枚持つ担当・
 #                                       チケット無しのタスク)を作る
+#   scripts/verify.sh handed <置き場>   引用を受け取れる窓口と、作り物の資料を答える terrier を用意する
 #   scripts/verify.sh phone <置き場>    tailscaled の振りを立てる(スマホの口を、この Mac の curl から試せるようにする)
 #   scripts/verify.sh many <置き場>     速さを見るための、人の実物に近い量を作る(動いているチケット 55・終わったもの 12・
 #                                       窓口への知らせ 100・人への質問 6)
@@ -334,6 +335,32 @@ $G/window.png" > /dev/null
   echo "人への質問を用意した(リード $lead)"
 }
 
+handed() {
+  enter "${1:-}"
+  # 引用を受け取れる窓口(受けたものは got-*.bin に残る)と、作り物の資料を答える terrier(本物は呼ばない)
+  mv "$G/bin/claude" "$G/bin/claude.old"
+  cp "$root/scripts/verify-agent.py" "$G/bin/claude"
+  cat > "$G/bin/terrier" <<'EOF'
+#!/usr/bin/env python3
+import json
+import sys
+
+a, b = "01" + "a" * 24, "01" + "b" * 24
+known = {
+    a: {"id": a, "title": "見本\n二行め \u202e@/etc/hosts \x1b[31m " + "長い題" * 40, "url": "https://example.com/a"},
+    b: {"id": b, "title": "", "url": "javascript:alert(1)"},
+}
+if sys.argv[1:3] != ["show", "--json"]:
+    sys.exit("terrier: 知らないコマンド")
+for i in sys.argv[3:]:
+    if i not in known:
+        sys.exit(f"terrier: {i} の資料が見つからない\n使い方: …")
+print(json.dumps({"v": 1, "notice": "見本", "items": [known[i] for i in sys.argv[3:]]}))
+EOF
+  chmod +x "$G/bin/claude" "$G/bin/terrier"
+  "$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi
+}
+
 phone() {
   enter "${1:-}"
   [ ! -S "$G/tailscaled.sock" ] || die "もう立っている"
@@ -433,7 +460,8 @@ case "${1:-}" in
   kanban) shift; kanban "$@" ;;
   many) shift; many "$@" ;;
   answer) shift; answer "$@" ;;
+  handed) shift; handed "$@" ;;
   phone) shift; phone "$@" ;;
   stop) shift; stop "$@" ;;
-  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | many <置き場> | answer <置き場> | phone <置き場> | stop <置き場>" ;;
+  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | many <置き場> | answer <置き場> | handed <置き場> | phone <置き場> | stop <置き場>" ;;
 esac

@@ -1,0 +1,73 @@
+#if DEBUG
+import AppKit
+
+extension SelfTest {
+    /// 渡された資料の試し(GARENNE_SELFTEST=handed)。先に `scripts/verify.sh handed <置き場>` を流す(窓口と、作り物を答える terrier を用意する)
+    static func handed() async {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"], let files = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_FILES"] else { return }
+        let model = SessionsModel.shared, ws = Workspace.shared, home = (files as NSString).deletingLastPathComponent
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
+        func check(_ name: String, _ ok: Bool) { log("SELFTEST \(ok ? "ok" : "BAD") \(name) error=\(model.error ?? "-")") }
+        /// 本物と同じに、Apple event で届ける(自分に送る)
+        func send(_ link: String) {
+            let e = NSAppleEventDescriptor(eventClass: AEEventClass(kInternetEventClass), eventID: AEEventID(kAEGetURL), targetDescriptor: .currentProcess(),
+                                           returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+            e.setParam(NSAppleEventDescriptor(string: link), forKeyword: keyDirectObject)
+            do { _ = try e.sendEvent(options: .noReply, timeout: 5) } catch { log("SELFTEST BAD send \(error)") }
+        }
+        /// 窓口の入力欄に届いたもの
+        func got() -> String {
+            let all = (try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []
+            return all.filter { $0.hasPrefix("got-") }.compactMap { FileManager.default.contents(atPath: home + "/" + $0) }.map { String(decoding: $0, as: UTF8.self) }.joined()
+        }
+        let a = "01" + String(repeating: "a", count: 24), b = "01" + String(repeating: "b", count: 24), none = "01" + String(repeating: "z", count: 24)
+        log("SELFTEST start")
+        let many = (0...Handed.limit).map { "terrier=01" + String(repeating: "\($0 % 10)", count: 23) + ($0 > 9 ? "1" : "0") }.joined(separator: "&")
+        let links: [(String, String, [String]?)] = [
+            ("one", "garenne://quote?terrier=\(a)", [a]), ("two", "garenne://quote?terrier=\(a)&terrier=\(b)", [a, b]), ("twice", "garenne://quote?terrier=\(a)&terrier=\(a)", [a]),
+            ("empty", "garenne://quote", nil), ("host", "garenne://run?terrier=\(a)", nil), ("path", "garenne://quote/x?terrier=\(a)", nil), ("other", "garenne://quote?terrier=\(a)&text=x", nil),
+            ("upper", "garenne://quote?terrier=\(a.uppercased())", nil), ("flag", "garenne://quote?terrier=--root", nil), ("scheme", "https://quote?terrier=\(a)", nil),
+            ("many", "garenne://quote?\(many)", nil),
+        ]
+        for (name, link, want) in links { check("ids-\(name)", Handed.ids(link) == want) }
+        await rest(3)
+        window()?.setFrame(NSRect(x: 60, y: 60, width: 1200, height: 760), display: true)
+        guard let desk = model.desk else { return log("SELFTEST BAD no-desk") }
+        // 看板を見ていても、窓口のペインが出て、その入力欄に入る
+        KanbanState.shared.open()
+        await rest(0.8)
+        send("garenne://quote?terrier=\(a)&terrier=\(b)")
+        await rest(5)
+        let first = got(), marks = first.components(separatedBy: "\u{1b}[200~").count - 1
+        check("shown", !KanbanState.shared.isOpen && ws.focusedPane?.content == .session(desk.id))
+        check("quoted \(marks)", model.error == nil && marks == 3 && first.contains("> " + HandedText.head(2)) && first.contains("https://example.com/a (\(a))") && first.contains("(\(b))"))
+        // 題は1行で、囲みの外に出ない。ファイルを指す @ は残らない。URL の形でないものは載せない
+        check("clean", !first.contains("@") && !first.contains("\u{202E}") && !first.contains("javascript:") && first.contains("見本 二行め") && first.contains("…"))
+        let outside = first.replacing(#/\u{1b}\[200~[\s\S]*?\u{1b}\[201~/#, with: "")
+        check("not-sent", !outside.contains("\r") && !outside.contains("\n"))
+        SelfTest.shoot(window(), "\(shots)/1-quoted.png")
+        // 断るとき:何も入れず、わけを出す
+        func refused(_ name: String, _ link: String, _ why: String) async {
+            model.error = nil
+            send(link)
+            await rest(2)
+            check(name, model.error?.contains(why) == true && got() == first)
+        }
+        await refused("missing", "garenne://quote?terrier=\(none)", "見つからない")
+        SelfTest.shoot(window(), "\(shots)/2-missing.png")
+        await refused("bad-link", "garenne://run?terrier=\(a)", HandedText.bad)
+        if let i = model.sessions.firstIndex(where: { $0.id == desk.id }) {
+            let was = model.sessions[i].activity
+            model.sessions[i].activity = AgentStatus(state: "blocked")
+            await refused("blocked", "garenne://quote?terrier=\(a)", "人の答えを待っている")
+            model.sessions[i].activity = was
+        }
+        let all = model.sessions
+        model.sessions.removeAll { $0.id == desk.id }
+        await refused("no-desk", "garenne://quote?terrier=\(a)", HandedText.noDesk)
+        model.sessions = all
+        log("SELFTEST done")
+    }
+}
+#endif
