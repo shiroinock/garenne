@@ -112,13 +112,38 @@ pub fn unusual(x: &Facts) -> Vec<String> {
     out
 }
 
-/// 守りに関わるファイルか:GitHub の設定(CI・持ち主・鍵など)・garenne の方針とワークフロー・守りの文書。名前を変えた・消したものは、
-/// 元の名前でも一覧に入る。大文字と小文字は区別しない(macOS では、同じファイルを指しうる)
+/// 必須の検査の中身を決めるものと、CI とリリースが呼ぶもの。検査の設定を変えなくても、ここを変えれば検査を弱められる。足し忘れは
+/// 試験で見る(`a_script_newly_called_by_the_checks_must_be_on_the_list`)
+const CALLED: [&str; 18] = [
+    "flake.nix",
+    "licenses/check.py",
+    "licenses/default.nix",
+    "licenses/ghostty.nix",
+    "spec/check.sh",
+    "scripts/accept-mcp.py",
+    "scripts/app-bundle.sh",
+    "scripts/ci-cache-key.sh",
+    "scripts/ci-cache.sh",
+    "scripts/ghosttykit.sh",
+    "scripts/ios-device-test.py",
+    "scripts/ios-device.py",
+    "scripts/ios-sim-test.py",
+    "scripts/ios-sim.py",
+    "scripts/ios.sh",
+    "scripts/mutants.sh",
+    "scripts/release.sh",
+    "scripts/swiftterm.sh",
+];
+
+/// 守りに関わるファイルか:GitHub の設定(CI・持ち主・鍵など)・garenne の方針とワークフロー・守りの文書・[`CALLED`]。どのリポジトリの
+/// 変更も、同じ名前で見る。名前を変えた・消したものは、元の名前でも一覧に入る。大文字と小文字は区別しない(macOS では、同じファイルを指しうる)
 pub(crate) fn guards(path: &str) -> bool {
     let p = path.to_lowercase();
     // フォルダそのものを、リンクなどに置き換えたときも
     let under = |dir: &str| p == dir || p.strip_prefix(dir).is_some_and(|r| r.starts_with('/'));
-    under(".github") || under(".garenne") || p == "docs/security.md"
+    // `scripts` や `licenses` を、フォルダごとリンクなどに置き換えたときも
+    let called = CALLED.iter().any(|c| p == *c || c.strip_prefix(&p).is_some_and(|r| r.starts_with('/')));
+    under(".github") || under(".garenne") || p == "docs/security.md" || called
 }
 
 /// 直すと決めたか、まだ決めていない重い指摘。見送ったものは、わけを添えて窓口に出す(窓口が、わけを読んで決める)
@@ -183,6 +208,118 @@ mod tests {
         let hit: Vec<_> = files.iter().map(|f| f.to_string_lossy()).filter(|f| guards(f)).collect();
         assert_eq!(hit, [".garenne/policy.toml", ".github/CODEOWNERS"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn changing_the_flake_needs_a_person() {
+        assert!(guards("flake.nix") && guards("Flake.nix") && !guards("app/flake.nix"));
+    }
+
+    #[test]
+    fn changing_a_script_the_checks_call_needs_a_person() {
+        for p in [
+            "scripts/ci-cache.sh",
+            "scripts/release.sh",
+            "scripts/ios.sh",
+            "spec/check.sh",
+            "licenses/default.nix",
+            "scripts",
+        ] {
+            assert!(guards(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn ordinary_files_do_not_need_a_person() {
+        for p in [
+            "README.md",
+            "crates/garenne/src/permit.rs",
+            "scripts/verify.sh",
+            "scripts/app.sh",
+            "scripts/new.sh",
+            "spec/merge_permit.qnt",
+            "app/scripts/ci-cache.sh",
+            "flake.lock",
+        ] {
+            assert!(!guards(p), "{p}");
+        }
+    }
+
+    /// 名前は出るが、一覧に入れないと、わけを付けて決めたもの
+    const NOT_CHECKS: [(&str, &str); 4] = [
+        (
+            "scripts/verify-all.sh",
+            "画面の試し(app-trial.yml)が呼ぶ。人が手で始めるもので、必須の検査でもリリースでもない",
+        ),
+        ("scripts/verify.sh", "使い方の文に名前が出るだけ(ios.sh)。画面の試しからも呼ばれる"),
+        ("nix/libghostty-vt.nix", "Ghostty のソースの中のもの。版は flake.nix で決まる"),
+        ("Resources/ghostty/share/ghostty/shell-integration/bash/bash-preexec.sh", "Ghostty のソースの中のもの"),
+    ];
+
+    /// ワークフロー・flake.nix・一覧のものが呼ぶファイルは、全部一覧にある。一覧のものは、全部ある
+    #[test]
+    fn a_script_newly_called_by_the_checks_must_be_on_the_list() {
+        let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |p: &str| std::fs::read_to_string(top.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+        let flows: Vec<String> = std::fs::read_dir(top.join(".github/workflows"))
+            .unwrap()
+            .map(|e| format!(".github/workflows/{}", e.unwrap().file_name().to_str().unwrap()))
+            .collect();
+        assert!(flows.len() >= 4, "{flows:?}");
+        let mut missing = std::collections::BTreeSet::new();
+        for from in flows.iter().map(String::as_str).chain(CALLED) {
+            for to in called_in(from, &read(from)) {
+                if !guards(&to) && !NOT_CHECKS.iter().any(|(p, _)| *p == to) {
+                    missing.insert(format!("{to}({from} が呼ぶ)"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "検査が呼ぶのに、守りの一覧(CALLED)に無い: {missing:?}");
+    }
+
+    /// `text`(`from` の中身)に出てくる、台本(`.sh`・`.py`)と、`scripts/` の中のもの、読み込む `.nix`。説明の行は見ない
+    fn called_in(from: &str, text: &str) -> Vec<String> {
+        let part = |c: char| c.is_ascii_alphanumeric() || "._-/".contains(c);
+        let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
+        let lines = text.lines().filter(|l| !l.trim_start().starts_with('#'));
+        let words = lines.flat_map(|l| l.split(move |c| !part(c))).map(|w| w.trim_end_matches('.'));
+        let mut out = Vec::new();
+        for w in words {
+            let script = w.ends_with(".sh") || w.ends_with(".py") || w.ends_with(".nix");
+            let bare = w.trim_start_matches("./").trim_start_matches('/');
+            // `$root/scripts/…` のように、頭に変数が付くもの
+            let bare = bare.find("/scripts/").map_or(bare, |i| &bare[i + 1..]);
+            if bare.starts_with("scripts/") && bare.len() > "scripts/".len() {
+                out.push(bare.into());
+            } else if script && bare.contains('/') {
+                out.push(bare.into());
+            } else if script && !w.starts_with('/') && w.starts_with("./") {
+                out.push(if dir.is_empty() || from.starts_with(".github") {
+                    bare.into()
+                } else {
+                    format!("{dir}/{bare}")
+                });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn calls_are_found_however_they_are_written() {
+        let of = |from, text| called_in(from, text);
+        assert_eq!(
+            of(".github/workflows/a.yml", "      - run: scripts/a.sh x\n      # scripts/b.sh\n"),
+            ["scripts/a.sh"]
+        );
+        assert_eq!(
+            of("flake.nix", "x = ${./scripts/a.py}; import ./licenses {}; readFile ./spec/b.sh;"),
+            ["scripts/a.py", "spec/b.sh"]
+        );
+        assert_eq!(of("flake.nix", "import ./tools/a.nix {"), ["tools/a.nix"]);
+        assert_eq!(
+            of("scripts/a.sh", "\"$root/scripts/b.sh\"\n\"${root}/scripts/tool\"\n"),
+            ["scripts/b.sh", "scripts/tool"]
+        );
     }
 
     /// 事実の1つの値と、ふつうのマージの条件を満たすか

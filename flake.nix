@@ -188,6 +188,14 @@
                 ./ios/Kit/Sources/GarenneKit/PhoneProtocol.swift
                 # 自分の方針ファイルが読めることを、試験で見る
                 ./.garenne
+                # 検査とリリースが呼ぶものが、全部、守りのファイルに入っているかを、試験で見る
+                ./.github/workflows
+                ./flake.nix
+                ./licenses/check.py
+                ./licenses/default.nix
+                ./licenses/ghostty.nix
+                ./scripts
+                ./spec/check.sh
                 ./mods/garenne-claude/.claude-plugin
                 ./mods/garenne-claude/.mcp.json
                 ./mods/garenne-claude/hooks
