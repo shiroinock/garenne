@@ -87,6 +87,8 @@ struct KanbanRoutines: View {
                         .id(picked?.name)
                     }
                 }
+                // はじめに見せたものを、選んだことにする(オンにして困りごとが無くなったあとなどに、別のものに替わらないように)
+                .onChange(of: picked?.name, initial: true) { _, name in if state.routine != name { state.routine = name } }
             }
         }
     }

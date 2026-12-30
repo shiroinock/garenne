@@ -310,8 +310,12 @@ final class KanbanState: ObservableObject {
 
     /// 定期の作業を見せる
     func showRoutines() {
+        // 看板の上に、パレットなどが載っていることがある
+        SwitcherState.closeSearch()
         open()
         guard !routines else { return }
+        // 開くたびに、人が見たほうがよいものから見せる
+        routine = nil
         if item != nil { (item, entry) = (nil, nil); TaskPageState.shared.watch(nil) }
         writing = false
         routines = true
@@ -319,7 +323,10 @@ final class KanbanState: ObservableObject {
     }
 
     /// ⌘⇧T:定期の作業を直に開く。もう出ていれば閉じる
-    func toggleRoutines() { isOpen && routines ? close() : showRoutines() }
+    func toggleRoutines() {
+        SwitcherState.closeSearch()
+        if isOpen, routines { close() } else { showRoutines() }
+    }
 
     /// 選んでいるもの。選んでいなければ、人が見たほうがよいもの、無ければいちばん上
     func pickedRoutine(_ all: [RoutineCard]) -> RoutineCard? { all.first { $0.name == routine } ?? all.first { $0.trouble != nil } ?? all.first }

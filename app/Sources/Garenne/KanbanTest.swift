@@ -107,6 +107,8 @@ extension SelfTest {
             check("routines", st.isOpen && st.routines && st.item == nil && tucked() == [false, true] && responder() == "KeyView")
             shot("11-routines")
             let was = st.pickedRoutine(routines())?.name
+            // はじめに見せたものが、選んだものになる(読めないものが先)
+            check("routine-first", was != nil && st.routine == was && routines().first { $0.name == was }?.trouble != nil)
             key("", 125)
             await rest(0.3)
             if was == routines().last?.name { key("", 126); await rest(0.3) }

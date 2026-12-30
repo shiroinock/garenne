@@ -120,7 +120,7 @@ enum PaletteTest {
         await wait(500)
         check("escaped", !st.isOpen && window()?.firstResponder is TerminalNSView)
         // 開いたまま、キーでほかの画面を出したら、パレットは閉じる
-        for (name, c, code, shown) in [("board", "t", UInt16(17), { SidebarState.shared.isOpen }), ("kanban", "j", 38, { KanbanState.shared.isOpen }),
+        for (name, c, code, shown) in [("routines", "t", UInt16(17), { KanbanState.shared.isOpen && KanbanState.shared.routines }), ("kanban", "j", 38, { KanbanState.shared.isOpen }),
                                        ("overview", "e", 14, { OverviewState.shared.isOpen }), ("answer", "a", 0, { AnswerState.shared.isOpen })] as [(String, String, UInt16, () -> Bool)] {
             await open()
             key(c, code, [.command, .shift])
@@ -132,6 +132,15 @@ enum PaletteTest {
             AnswerState.shared.close()
             await wait(900)
         }
+        // 看板の上に載っていても、⌘⇧T でパレットが閉じ、看板が定期の作業に替わる
+        KanbanState.shared.open()
+        await wait(600)
+        await open()
+        key("t", 17, [.command, .shift])
+        await wait(900)
+        check("routines-behind", !st.isOpen && KanbanState.shared.isOpen && KanbanState.shared.routines)
+        KanbanState.shared.close()
+        await wait(900)
         // 後ろの画面は閉じず、パレットだけを閉じると、その画面にキーが戻る
         for (name, show, shown, hide) in [
             ("answer", { AnswerState.shared.open() }, { AnswerState.shared.isOpen }, { AnswerState.shared.close() }),
