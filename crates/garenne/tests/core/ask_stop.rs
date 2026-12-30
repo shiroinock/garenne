@@ -69,16 +69,20 @@ fn only_the_desk_is_made_to_ask_in_the_fixed_form() {
     ok(&l.cli(&["answer", asks[0]["id"].as_str().unwrap(), "no", "--human", "だめ"]));
     assert!(run(&desk, &text, false).contains("block"));
     assert_eq!(run(&desk, "済みました。", false), "");
+    // ほかの Stop の hook が続けさせた返事でも、まだ書き直させていなければ止める
+    assert!(run(&desk, bare, true).contains("block"));
+    assert_eq!(run(&desk, bare, true), "");
 
     // 入力が読めない・本体に聞けないときは、通す
     assert_eq!(stop(&l, Some(&desk), "{", &[]).stdout, b"");
     let nowhere = l.core.dir.join("none.sock");
     let o = stop(&l, Some(&desk), &said(bare, false), &[("GARENNE_CORE_SOCK", nowhere.to_str().unwrap())]);
     assert_eq!(o.stdout, b"");
-    let want = ["stopped", "let_go", "fixed", "fine", "stopped", "stopped", "plain", "unseen", "no_core"];
+    let want =
+        ["stopped", "let_go", "fixed", "fine", "stopped", "stopped", "plain", "stopped", "let_go", "unseen", "no_core"];
     assert_eq!(kept(&l), want);
     let stats = ok(&l.cli(&["stats"]));
-    assert!(stats.contains("止めた 3(0)"), "{stats}");
+    assert!(stats.contains("止めた 4(0)"), "{stats}");
 
     // 前の版の garenne(この頼みを知らない)を指していても、返事を止めない
     let old = l.core.dir.join("old-garenne");

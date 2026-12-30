@@ -107,21 +107,23 @@ fn asks(text: &str) -> usize {
     text.char_indices().filter(|(i, _)| one(&text[*i..]) == Some(true)).count()
 }
 
-/// 止めたときに、書き直してもらう文
+/// 止めたときに、書き足してもらう文。前の返事は人の画面に残るので、全部は書き直させない(ほかの hook が同じ返事に直しを求めて
+/// いても、食い違わないように)
 pub fn lacking(f: Found, waiting: usize) -> String {
     let how = match waiting {
-        0 => "`garenne ask permit` で聞き(項目は `garenne ask permit --help`)、出た文の全部を、変えずに返事に貼る。"
+        0 => "`garenne ask permit` で聞き(項目は `garenne ask permit --help`)、出た文の全部を、変えずに書き足す。"
             .to_string(),
         n => format!(
             "答えを待っている許しの質問が {n} つある。同じことを聞くなら、`garenne ask permit --show` で出し直した文の全部を、変えずに\
-             返事に貼る。別のことなら、`garenne ask permit` で聞いて、出た文を貼る。"
+             書き足す。別のことなら、`garenne ask permit` で聞いて、出た文の全部を書き足す。"
         ),
     };
     format!(
         "人に許しを聞いているところが {} つ、項目の決まった質問を通していない。前に出した説明や表は、もう流れて見えないので、\
          短くした質問だけでは、人は決められない。{how}\n\
-         許しでなく、選んでもらうことなら `garenne ask` で聞く。聞かずに進めてよいものかもしれないので、`garenne scope` も見る。\n\
-         返事の全部を書き直す(前の返事は、人にもう見えているかもしれない。書き直したことの説明は要らない)。",
+         許しでなく、選んでもらうことなら `garenne ask` で聞く。聞かずに進めてよいものかもしれないので、`garenne scope` も見る\
+         (聞くのをやめるなら、答えが要らないことを書き足す)。\n\
+         前の返事は画面に残っているので、繰り返さない。",
         f.loose
     )
 }
@@ -164,6 +166,14 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
 }
 
+/// このセッションの前の返事を、この仕組みが止めたか、止めたうえで通したか。Claude Code の `stop_hook_active` は、ほかの hook が
+/// 続けさせたときにも真になるので、それだけでは決めない
+fn sent_back(data: &Path, session: &str) -> bool {
+    let log = std::fs::read(data.join(FILE)).unwrap_or_default();
+    let mut lines = log.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Line>(l).ok());
+    lines.find(|l| l.session == session).is_some_and(|l| matches!(l.did, Did::Stopped | Did::LetGo))
+}
+
 /// 見つけたものと、もう1度書き直させたあとか(`again`)から、どうするかを決める
 pub fn decide(f: Found, again: bool) -> Did {
     match (f.loose, again) {
@@ -188,8 +198,7 @@ pub async fn hook(sock: &Path, data: &Path, session: &str, raw: Option<String>) 
     let keep = |did, f: Option<Found>| {
         let (formed, loose) = f.map_or((0, 0), |f| (f.formed, f.loose));
         let line = Line { v: LINE_VERSION, at_ms: now_ms(), session: session.into(), did, formed, loose };
-        // 残せなくても、することは変えない
-        let _ = append_json(&data.join(FILE), &line);
+        append_json(&data.join(FILE), &line).is_ok()
     };
     let ask = crate::client::request_as(sock, Some(session.into()), Op::AskRules);
     let Ok(Ok((res, _))) = tokio::time::timeout(WAIT, ask).await else {
@@ -204,9 +213,9 @@ pub async fn hook(sock: &Path, data: &Path, session: &str, raw: Option<String>) 
         return None;
     };
     let found = judge(&input.last_assistant_message, &res.permits);
-    let did = decide(found, input.stop_hook_active);
-    keep(did, Some(found));
-    (did == Did::Stopped)
+    let did = decide(found, input.stop_hook_active && sent_back(data, session));
+    // 止めたことを残せなければ、次も止めてしまうので、止めない
+    (keep(did, Some(found)) && did == Did::Stopped)
         .then(|| serde_json::json!({ "decision": "block", "reason": lacking(found, res.permits.len()) }).to_string())
 }
 

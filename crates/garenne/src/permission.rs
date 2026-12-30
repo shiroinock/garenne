@@ -309,7 +309,8 @@ impl Form {
                 let more = if left > 0 { format!(" ほか {left}") } else { String::new() };
                 out.push(format!("  - 変えたファイル:{} 個({}{more})", p.files, p.some.join("・")));
             }
-            Target::Ticket { id, title } => out.push(format!("対象:チケット「{title}」({id})")),
+            // 人には ID を見せない
+            Target::Ticket { title, .. } => out.push(format!("対象:チケット「{title}」")),
             Target::Text { text } => out.push(format!("対象:{text}")),
         }
         out.push(format!("すること:{}", self.what));
