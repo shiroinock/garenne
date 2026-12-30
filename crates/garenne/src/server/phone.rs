@@ -1306,7 +1306,7 @@ mod tests {
     #[test]
     fn phone_schema_files_are_up_to_date() {
         use crate::screen::{check_file, swift};
-        let schema = serde_json::to_value(schemars::schema_for!(PhoneProtocol)).unwrap();
+        let schema = crate::records::without_record_only(schemars::schema_for!(PhoneProtocol).to_value());
         check_file("schema/phone.json", &(serde_json::to_string_pretty(&schema).unwrap() + "\n"));
         check_file(
             "ios/Kit/Sources/GarenneKit/PhoneProtocol.swift",
