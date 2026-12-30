@@ -220,7 +220,6 @@
           }
         );
 
-        # CI のキャッシュに入れるもの:自分のコードを含まない、外の部品だけ(.github/workflows/cache.yml)。場所を書いただけのファイルで、
         # 配るものに使っている部品の、著作権の表示とライセンスの本文
         garenne-notices = pkgs.runCommand "garenne-notices" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           python3 ${./scripts/notices.py} ${(rust pkgs).common.cargoArtifacts.cargoVendorDir} \
@@ -229,6 +228,7 @@
             } ${ghostty} ${./scripts/notices} > $out
         '';
 
+        # CI のキャッシュに入れるもの:自分のコードを含まない、外の部品だけ(.github/workflows/cache.yml)。場所を書いただけのファイルで、
         # これを組み立てると、下に書いたものが全部そろう
         ci-deps =
           let

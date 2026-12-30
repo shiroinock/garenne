@@ -613,7 +613,7 @@ impl Records {
         for e in &self.questions {
             let (at, Some(id)) = (at(e), e["id"].as_str()) else { continue };
             match e["t"].as_str() {
-                Some("asked") => {
+                Some("asked" | "asked_permit") => {
                     n.asked += within(at) as usize;
                     asked.insert(id, at);
                     if e["review"].is_object() {
@@ -1208,7 +1208,7 @@ mod tests {
             starts: Vec::new(),
             waits: Vec::new(),
             questions: vec![
-                json!({ "t": "asked", "at_ms": T, "id": "q-a" }),
+                json!({ "t": "asked_permit", "at_ms": T, "id": "q-a" }),
                 json!({ "t": "answered", "at_ms": T + 9, "id": "q-a" }),
                 json!({ "t": "asked", "at_ms": T + 1, "id": "q-b", "review": { "head": "h" } }),
                 json!({ "t": "answered", "at_ms": T + 100, "id": "q-b", "answer": { "choice": "fix" } }),
