@@ -7,20 +7,15 @@
 //! 置き場の並びは cargo の約束ではない。知っている並び(1.99 まで)でなければ、何も消さない。
 
 use crate::discard;
+use crate::disk::Keep;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-/// 同じ種類のうち、いつも残す世代の数。`cargo check`・`cargo clippy`・`cargo build`(と `test`)・機能の組み合わせの違いは、同じ種類の
-/// 別の世代になり、並べて使う。cargo は使っただけでは時刻を進めないので、いま使っているかは分からない。だから多めに残す
-const UNITS: usize = 4;
-
-/// 差分の組み立ての控えを、部品ごとに残す数。部品・本体・試験の見分けが付かないので、多めに残す
-const INCREMENTAL: usize = 8;
-
-/// これより新しく組み立てたものは、数によらず残す(ブランチを行き来しているかもしれない)
-const RECENT: Duration = Duration::from_secs(6 * 3600);
+// 残す数と長さは [`Keep`]。`cargo check`・`cargo clippy`・`cargo build`(と `test`)・機能の組み合わせの違いは、同じ種類の別の世代に
+// なり、並べて使う。cargo は使っただけでは時刻を進めないので、いま使っているかは分からない。差分の組み立ての控えは、部品・本体・試験の
+// 見分けが付かない。だから、ふだんは多めに残す。新しく組み立てたものは、数によらず残す(ブランチを行き来しているかもしれない)
 
 /// 1回で消したもの
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +51,7 @@ impl Swept {
 }
 
 /// 本体の枠 `slot` を片付けて、消したものがあれば `<data>/targets.jsonl` に1行残す。枠の置き場所の外(人のフォルダ)には触らない
-pub fn tidy(slot: &Path, data: &Path) {
+pub fn tidy(slot: &Path, data: &Path, keep: Keep) {
     // 途中にリンクがあっても、本当の場所どうしで比べる
     let real = |p: &Path| std::fs::canonicalize(p).ok();
     let root = crate::worktree::root().ok().and_then(|r| real(&r));
@@ -66,7 +61,7 @@ pub fn tidy(slot: &Path, data: &Path) {
     let from = SystemTime::now();
     let file = data.join("targets.jsonl");
     let back = back(slot, &file);
-    let swept = sweep(slot, from);
+    let swept = sweep(slot, from, keep);
     if !swept.any() && back == 0 {
         return;
     }
@@ -90,7 +85,7 @@ fn back(slot: &Path, file: &Path) -> usize {
 }
 
 /// 枠 `slot` の `target` から、`now` に古いとみなすものを消す。組み立てているあいだは、触らない
-pub fn sweep(slot: &Path, now: SystemTime) -> Swept {
+pub fn sweep(slot: &Path, now: SystemTime, keep: Keep) -> Swept {
     let target = slot.join("target");
     let mut got = Swept::default();
     // 枠の外を指すリンクや、cargo のものでない同じ名前のフォルダには、触らない
@@ -103,10 +98,26 @@ pub fn sweep(slot: &Path, now: SystemTime) -> Swept {
     for profile in all {
         let known = ["deps", ".fingerprint"].iter().all(|d| real_dir(&profile.join(d)));
         if known && let Some(_held) = Held::take(&profile) {
-            sweep_profile(slot, &profile, now, &mut got);
+            sweep_profile(slot, &profile, now, keep, &mut got);
         }
     }
     got
+}
+
+/// 使っていない枠 `slot`(置き場所は `root`)の `target` を、丸ごと消し、減った量を返す。中で動いているものか、作業があれば残す
+pub fn empty(root: &Path, slot: &Path) -> anyhow::Result<u64> {
+    let busy = |at: &Path| {
+        let inside = |p: &Path| format!("{}/", p.display());
+        crate::trial::commands().map(|now| now.contains(&inside(slot)) || now.contains(&inside(at)))
+    };
+    // 前に、消している途中で本体が終わったもの
+    discard::resume(root, busy)?;
+    let target = slot.join("target");
+    if !real_dir(&target) {
+        return Ok(0);
+    }
+    let bytes = size(&target);
+    Ok(if discard::built(root, slot, &target, busy)? { bytes } else { 0 })
 }
 
 /// cargo が組み立てるあいだ掛ける鍵。取れたら、放すまで cargo は待つ
@@ -136,8 +147,8 @@ impl Drop for Held {
     }
 }
 
-fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) {
-    let old = |t: SystemTime| now.duration_since(t).is_ok_and(|d| d > RECENT);
+fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, keep: Keep, got: &mut Swept) {
+    let old = |t: SystemTime| now.duration_since(t).is_ok_and(|d| d > keep.built);
     let mut by: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for p in entries(&profile.join("deps")) {
         // macOS の既定で、組み立てるたびに名前を変えて残る。行を引くのに使うだけなので、消しても組み立て直しは起きない。いまの
@@ -164,7 +175,7 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) 
         let at = changed(if stamp.exists() { &stamp } else { &f });
         kinds.entry((name, kind)).or_default().push((at, f, files));
     }
-    for (_, f, files) in kinds.into_values().flat_map(|v| surplus(v, UNITS, old)) {
+    for (_, f, files) in kinds.into_values().flat_map(|v| surplus(v, keep.units, old)) {
         // 記録から先に消す(途中で落ちても、cargo が「できている」と思い違えない)
         let sum: u64 = files.iter().chain([&f]).map(|p| size(p)).sum();
         if discard::unit(&slot.join("target"), &f).is_ok() {
@@ -181,7 +192,7 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) 
         let at = entries(&p).iter().chain([&p]).map(|x| changed(x)).max().unwrap_or(now);
         kept.entry(name).or_default().push((at, p, Vec::new()));
     }
-    for (_, p, _) in kept.into_values().flat_map(|v| surplus(v, INCREMENTAL, old)) {
+    for (_, p, _) in kept.into_values().flat_map(|v| surplus(v, keep.incremental, old)) {
         let size = size(&p);
         if discard::unit(&slot.join("target"), &p).is_ok() {
             got.incremental += 1;
@@ -261,6 +272,7 @@ fn size(p: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     struct Slot(PathBuf);
 
@@ -324,7 +336,11 @@ mod tests {
         }
 
         fn sweep(&self) -> Swept {
-            sweep(&self.0, SystemTime::now())
+            self.sweep_as(crate::disk::Level::Fine)
+        }
+
+        fn sweep_as(&self, level: crate::disk::Level) -> Swept {
+            sweep(&self.0, SystemTime::now(), level.keep())
         }
     }
 
@@ -442,5 +458,29 @@ mod tests {
             assert!(!link.sweep().any(), "{inner}");
         }
         assert_eq!(s.sweep().objects, 1);
+    }
+
+    /// 線を越えたときは、残す世代が減る。使っていない枠は、丸ごと空にする
+    #[test]
+    fn a_tight_disk_keeps_less() {
+        use crate::disk::Level;
+        let s = Slot::new("tight");
+        for n in 1..=5 {
+            s.unit("a", "lib-a", n, "src/lib.rs", 10 * n);
+        }
+        let left = |s: &Slot| std::fs::read_dir(s.at("debug/.fingerprint")).unwrap().count();
+        assert!(s.sweep().any() && left(&s) == 4);
+        s.sweep_as(Level::Over);
+        assert_eq!(left(&s), 2);
+        s.sweep_as(Level::Low);
+        assert_eq!(left(&s), 1);
+        let slot = std::fs::canonicalize(&s.0).unwrap();
+        let root = slot.parent().unwrap().to_path_buf();
+        let mut c = std::process::Command::new("sleep").arg("60").current_dir(&slot).spawn().unwrap();
+        assert_eq!(empty(&root, &slot).unwrap(), 0);
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert!(slot.join("target").exists());
+        assert!(empty(&root, &slot).unwrap() > 0 && !slot.join("target").exists() && slot.exists());
     }
 }

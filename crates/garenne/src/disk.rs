@@ -4,7 +4,7 @@
 //! フォルダ)。予算に数えるのは、始めた仕事の分だけ。全部のファイルを見るので時間がかかる。続けては量らず([`EVERY_MS`])、答えは
 //! `<データの置き場>/disk.jsonl` に時刻つきで残し、ふだんは最後に量ったものを見せる。空きだけは、いつもその場で見る。
 //!
-//! ここは量るだけで、何も消さず、何も止めない。
+//! 線を越えているか([`Level`])と、そのとき何をどれだけ残すか([`Keep`])も、ここで決める。消すのは、それぞれの片付け。
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// 続けて量らない長さ(`GARENNE_DISK_POLL_MS` で変えられる。0 なら、段の終わりには量らない)
+/// 続けて量らない長さ
 const EVERY_MS: u64 = 3 * 3_600_000;
 const GB: u64 = 1_000_000_000;
 
@@ -45,6 +45,89 @@ impl Limits {
         // 0 だと、いつも越えていることになる
         ensure!(l.budget_gb > 0, "budget_gb は 1 以上にする");
         Ok(l)
+    }
+}
+
+/// いまの具合
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Fine,
+    /// garenne の作業が、割り当てを越えている
+    Over,
+    /// この Mac の空きが足りない
+    Low,
+}
+
+/// 片付けで残すもの
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keep {
+    /// 枠の組み立ての、種類ごとの世代と、差分の組み立ての控え
+    pub units: usize,
+    pub incremental: usize,
+    /// 組み立ててから、数によらず残す長さ(枠・試しの置き場・一時フォルダ)
+    pub built: std::time::Duration,
+    /// 試しの置き場の全部で使ってよい量
+    pub trials: u64,
+}
+
+impl Level {
+    /// 数を取れなければ、越えていないとみなす(分からないのに、きつく消さない)
+    fn of(used: Option<u64>, free: Option<u64>, l: &Limits) -> Level {
+        if free.is_some_and(|f| f < l.free_gb * GB) {
+            Level::Low
+        } else if used.is_some_and(|u| u > l.budget_gb * GB) {
+            Level::Over
+        } else {
+            Level::Fine
+        }
+    }
+
+    pub fn keep(self) -> Keep {
+        let hours = |h: u64| std::time::Duration::from_secs(h * 3600);
+        match self {
+            Level::Fine => Keep { units: 4, incremental: 8, built: hours(6), trials: 5 << 30 },
+            Level::Over => Keep { units: 2, incremental: 3, built: hours(3), trials: 2 << 30 },
+            Level::Low => Keep { units: 1, incremental: 1, built: hours(1), trials: 1 << 30 },
+        }
+    }
+}
+
+/// いまの具合。使っている量は、最後に量ったもの(古すぎれば使わない)、空きは、いまのもの
+pub fn level_now(data: &Path) -> Level {
+    if every().is_none() {
+        return Level::Fine;
+    }
+    let limits = Limits::load().unwrap_or_else(|e| {
+        eprintln!("garenne: ディスクの線は、既定のものを使う: {e:#}");
+        Limits::default()
+    });
+    let fresh = |l: &Look| crate::store::now_ms().saturating_sub(l.at_ms) < 2 * EVERY_MS;
+    Level::of(last(data).filter(fresh).map(|l| l.used()), least_free(data), &limits)
+}
+
+/// きつく片付けた記録の1行(`<データの置き場>/tight.jsonl`)
+#[derive(Serialize, Deserialize, Debug)]
+struct Tight {
+    v: u32,
+    at_ms: u64,
+    took_ms: u64,
+    level: Level,
+    free_before: Option<u64>,
+    free_after: Option<u64>,
+    used_before: Option<u64>,
+    used_after: u64,
+}
+
+/// きつく片付けたあとに、量り直して、前後を残す
+pub fn tightened(data: &Path, level: Level, free_before: Option<u64>, took: std::time::Duration) {
+    let used_before = last(data).map(|l| l.used());
+    let look = measure(data);
+    let (at_ms, took_ms) = (crate::store::now_ms(), took.as_millis() as u64);
+    let line =
+        Tight { v: 1, at_ms, took_ms, level, free_before, free_after: look.free, used_before, used_after: look.used() };
+    if let Err(e) = crate::store::append_json(&data.join("tight.jsonl"), &line) {
+        eprintln!("garenne: 片付けた記録を書けない: {e:#}");
     }
 }
 
@@ -216,14 +299,20 @@ pub fn last(data: &Path) -> Option<Look> {
     text.lines().rev().find_map(|l| serde_json::from_str(l).ok())
 }
 
+/// 量る間(`GARENNE_DISK_POLL_MS`。0 なら無し:量らず、片付けもきつくしない。試しの本体が、人の Mac の具合で動きを変えないように)
+pub fn every() -> Option<u64> {
+    let ms = std::env::var("GARENNE_DISK_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(EVERY_MS);
+    (ms > 0).then_some(ms)
+}
+
 /// しばらく量っていなければ、量る。記録を書けないときも、続けては量らない
 pub fn note(data: &Path) {
     static TRIED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-    let every = std::env::var("GARENNE_DISK_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(EVERY_MS);
+    let Some(every) = every() else { return };
     let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
     let just = tried.is_some_and(|t| t.elapsed().as_millis() < u128::from(every));
     let fresh = |l: &Look| crate::store::now_ms().saturating_sub(l.at_ms) < every;
-    if every == 0 || just || last(data).as_ref().is_some_and(fresh) {
+    if just || last(data).as_ref().is_some_and(fresh) {
         return;
     }
     *tried = Some(std::time::Instant::now());
@@ -340,6 +429,25 @@ mod tests {
         // 記録を書けなくても、量ったものは返る
         assert_eq!(measure(&d.join("none")).v, 1);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 線ちょうどは越えていない。空きが足りないほうが先。分からなければ、きつくしない。きついほど、残すものが少ない
+    #[test]
+    fn how_tight_it_is() {
+        let of = |used: Option<u64>, free: Option<u64>| {
+            Level::of(used.map(|g| g * GB), free.map(|g| g * GB), &Limits::default())
+        };
+        assert_eq!(of(Some(100), Some(30)), Level::Fine);
+        assert_eq!(of(Some(101), Some(30)), Level::Over);
+        assert_eq!(of(Some(101), Some(29)), Level::Low);
+        assert_eq!(of(None, Some(29)), Level::Low);
+        assert_eq!((of(None, None), of(Some(101), None)), (Level::Fine, Level::Over));
+        let [a, b, c] = [Level::Fine, Level::Over, Level::Low].map(Level::keep);
+        for (more, less) in [(a, b), (b, c)] {
+            assert!(more.units > less.units && more.incremental > less.incremental);
+            assert!(more.built > less.built && more.trials > less.trials);
+        }
+        assert!(c.units >= 1 && c.incremental >= 1);
     }
 
     #[test]

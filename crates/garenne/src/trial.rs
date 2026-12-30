@@ -14,12 +14,8 @@ use std::path::{Path, PathBuf};
 /// 置き場に入れる、作ったチェックアウトと段の印のファイル。1行目は [`MAGIC`]、2行目はチェックアウト、3行目は段の印(段の外なら空)
 const MADE: &str = ".garenne-trial";
 const MAGIC: &str = "garenne trial 1";
-/// 組み立てたものを残す長さ(比べるのに、続けて使うことがある)
-const BUILT_MS: u64 = 6 * 3_600_000;
 /// 記録と画面の写しを残す長さ
 const KEEP_MS: u64 = 14 * 86_400_000;
-/// 全部で使ってよい量。超えたら、1日より古いものから消す
-const MAX_BYTES: u64 = 5 << 30;
 const DAY_MS: u64 = 86_400_000;
 /// 試しの画面の写し(アプリの実行ファイル)
 const APP: &str = "app/Garenne";
@@ -198,13 +194,14 @@ pub fn trim_step(mark: &str) {
 }
 
 /// 段の外で作った分と、片付けそこねた分を、決まりのとおりに片付ける(人にもエージェントにも頼まない)
-pub fn tidy() {
-    if let Err(e) = tidy_in(&root(), crate::store::now_ms(), MAX_BYTES) {
+pub fn tidy(keep: crate::disk::Keep) {
+    if let Err(e) = tidy_in(&root(), crate::store::now_ms(), keep) {
         eprintln!("garenne: 試しの置き場を片付けられない: {e:#}");
     }
 }
 
-fn tidy_in(root: &Path, now: u64, max: u64) -> Result<()> {
+fn tidy_in(root: &Path, now: u64, keep: crate::disk::Keep) -> Result<()> {
+    let built_ms = keep.built.as_millis() as u64;
     // 前に、消している途中で本体が終わったもの
     if let Ok(real) = std::fs::canonicalize(root) {
         discard::resume(&real, |p| commands().map(|now| now.contains(&format!("{}/", p.display()))))?;
@@ -216,7 +213,7 @@ fn tidy_in(root: &Path, now: u64, max: u64) -> Result<()> {
         built(&t.path, DEPTH, &mut dirs);
         !dirs.is_empty() || t.path.join(APP).exists()
     };
-    for t in list_in(root, false)?.iter().filter(|t| !t.alive && t.made_ms < now.saturating_sub(BUILT_MS)) {
+    for t in list_in(root, false)?.iter().filter(|t| !t.alive && t.made_ms < now.saturating_sub(built_ms)) {
         // 1つ消せなくても、残りは片付ける
         if left(t)
             && let Err(e) = trim_in(root, &t.path)
@@ -228,7 +225,7 @@ fn tidy_in(root: &Path, now: u64, max: u64) -> Result<()> {
     let all = list_in(root, true)?;
     let mut sum = all.iter().map(|t| t.bytes).sum::<u64>();
     for t in all.into_iter().filter(|t| t.made_ms < now.saturating_sub(DAY_MS)) {
-        if sum <= max {
+        if sum <= keep.trials {
             break;
         }
         let bytes = t.bytes;
@@ -300,6 +297,10 @@ fn note(root: &Path, path: &Path, built_only: bool, bytes: u64) {
 mod tests {
     use super::*;
 
+    fn up_to(trials: u64) -> crate::disk::Keep {
+        crate::disk::Keep { trials, ..crate::disk::Level::Fine.keep() }
+    }
+
     /// 置き場 `name` を、`hours` 時間前に作る
     fn place(root: &Path, name: &str, mark: &str, hours: u64) -> PathBuf {
         let p = root.join(name);
@@ -343,7 +344,7 @@ mod tests {
         let other = place(&d, "not-a-place", "", 24 * 15);
         std::os::unix::fs::symlink(&other, d.join("gggggg")).unwrap();
 
-        let (now, much) = (crate::store::now_ms(), u64::MAX);
+        let (now, much) = (crate::store::now_ms(), up_to(u64::MAX));
         tidy_in(&d, now, much).unwrap();
         let built = |p: &Path| p.join("base/target").exists();
         assert!(built(&new) && built(&live) && built(&other));
@@ -354,7 +355,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join("trials.jsonl")).unwrap().lines().count(), 4);
 
         // 量の上限:消せないものを数えに入れても、消せるものが残っていれば消す。新しいものは残す
-        tidy_in(&d, now, 1).unwrap();
+        tidy_in(&d, now, up_to(1)).unwrap();
         assert!(!day.exists() && new.exists() && live.exists() && tree.exists());
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -365,12 +366,12 @@ mod tests {
         let d = dir("cwd");
         let p = place(&d, "aaaaaa", "", 24 * 15);
         let mut c = std::process::Command::new("sleep").arg("60").current_dir(p.join("base")).spawn().unwrap();
-        tidy_in(&d, crate::store::now_ms(), 1).unwrap();
+        tidy_in(&d, crate::store::now_ms(), up_to(1)).unwrap();
         let kept = p.join("base/target").exists();
         c.kill().unwrap();
         c.wait().unwrap();
         assert!(kept);
-        tidy_in(&d, crate::store::now_ms(), 1).unwrap();
+        tidy_in(&d, crate::store::now_ms(), up_to(1)).unwrap();
         assert!(!p.exists());
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -400,7 +401,7 @@ mod tests {
         std::fs::rename(p.join("base/target"), d.join(".held-x")).unwrap();
         std::os::unix::fs::symlink(p.join("base/target"), d.join(".held-x.from")).unwrap();
         std::fs::create_dir_all(d.join(".gone-y/in")).unwrap();
-        tidy_in(&d, crate::store::now_ms(), u64::MAX).unwrap();
+        tidy_in(&d, crate::store::now_ms(), up_to(u64::MAX)).unwrap();
         let names: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
         assert!(!names.iter().any(|n| n.to_str().unwrap().starts_with('.')), "{names:?}");
         assert!(p.join("shots/1.png").exists() && !p.join("base/target").exists());
@@ -408,7 +409,7 @@ mod tests {
         let to = d.parent().unwrap().parent().unwrap().join("elsewhere");
         std::fs::rename(d.parent().unwrap(), &to).unwrap();
         std::os::unix::fs::symlink(&to, d.parent().unwrap()).unwrap();
-        tidy_in(&d, crate::store::now_ms() + KEEP_MS, u64::MAX).unwrap();
+        tidy_in(&d, crate::store::now_ms() + KEEP_MS, up_to(u64::MAX)).unwrap();
         assert!(!to.join("trials/aaaaaa").exists());
         std::fs::remove_dir_all(d.parent().unwrap().parent().unwrap()).unwrap();
     }

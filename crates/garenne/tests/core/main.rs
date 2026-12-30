@@ -4,6 +4,7 @@ mod asks;
 mod auth;
 mod board;
 mod codex;
+mod disk;
 mod doctor;
 mod far;
 mod flows;
