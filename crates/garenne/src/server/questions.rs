@@ -91,9 +91,16 @@ pub(super) async fn answer_question(
     with_questions_read(core, move |q| q.check(&again.0, &again.1, again.2, again.3).map(drop)).await??;
     let (by, of) = (q.by.clone(), q.task.clone());
     with_tasks(core, move |t| {
-        t.take_back("人が、担当のほかの質問に答えた", |t| match &of {
+        // どの仕事のことか分からないもの(窓口が聞いたものなど)は、どの仕事の許しも取り消す
+        let known = of.is_some() || t.all().any(|t| t.sessions.contains(&by));
+        let why = if known {
+            "人が、担当のほかの質問に答えた"
+        } else {
+            "マージしてよいと答えたあとに、窓口などの質問に答えた(どの仕事のことか分からないので、念のため、もう一度聞く)"
+        };
+        t.take_back(why, |t| match &of {
             Some(of) => t.id == *of,
-            None => t.sessions.contains(&by),
+            None => !known || t.sessions.contains(&by),
         })
     })
     .await?;

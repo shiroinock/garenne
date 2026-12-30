@@ -1533,7 +1533,7 @@ fn a_later_word_takes_the_consent_back() {
 /// マージしてよいと答えたあと、CI を待つあいだに人が何かしたら、前の許しではマージせず、もう一度聞く
 #[test]
 fn what_the_human_does_while_waiting_takes_the_consent_back() {
-    for what in ["選んだだけ", "窓口が言葉を伝えた", "チケットを取りやめた", "担当から外した"]
+    for what in ["選んだだけ", "窓口の質問に答えた", "窓口が言葉を伝えた", "チケットを取りやめた", "担当から外した"]
     {
         let l = Launcher::with_env(FAST);
         let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
@@ -1562,6 +1562,8 @@ fn what_the_human_does_while_waiting_takes_the_consent_back() {
         wait_flow(&l, &id, |f| f["at"] == "merge" && f["status"]["state"] == "running");
         match what {
             "選んだだけ" => pick_on_screen(&l, &q, "2"),
+            // どの仕事にも入っていないセッションの質問
+            "窓口の質問に答えた" => pick_on_screen(&l, ok(&l.cli_as(Some(&desk), &ask)).trim(), "2"),
             "窓口が言葉を伝えた" => {
                 ok(&l.cli_as(Some(&desk), &["answer", &q, "2", "--human", "まだマージしないで"]));
             }
