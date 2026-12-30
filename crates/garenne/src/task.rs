@@ -985,7 +985,7 @@ impl Tasks {
         use crate::flow::Consent;
         // もう済んだものに書くと、次の PR の質問に、起きていないことが出る
         let allowed = |t: &TaskRec| {
-            let f = t.flow.as_ref().filter(|f| !t.closed && f.active());
+            let f = t.flow.as_ref().filter(|_| !t.id.is_empty());
             f.is_some_and(|f| f.consents.iter().any(|(c, _)| *c == Consent::Merge))
         };
         let ids: Vec<String> = self.all().filter(|t| allowed(t) && hit(t)).map(|t| t.id.clone()).collect();

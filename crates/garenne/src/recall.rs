@@ -12,7 +12,8 @@ use anyhow::Result;
 pub fn by_answer(tasks: &mut Tasks, asker: &Caller, of: Option<&str>) -> Result<()> {
     // どの仕事のことか言えるのは、いまその仕事のリードが聞いたものだけ。ほか(窓口が聞いたものなど。元はリードで、まだ仕事に
     // 入ったままのこともある)は、どの仕事の許しも取り消す
-    let known = of.and_then(|of| tasks.get(of)).is_some_and(|t| !t.closed && asker.leads(t));
+    let known =
+        of.is_some() || tasks.all().any(|t| matches!(asker, Caller::Session { id, .. } if t.sessions.contains(id)));
     let why = if known {
         "人が、担当のほかの質問に答えた"
     } else {
@@ -20,7 +21,7 @@ pub fn by_answer(tasks: &mut Tasks, asker: &Caller, of: Option<&str>) -> Result<
     };
     // リードが2つ持っていれば、もう一方のことかもしれない
     let inside = |s: &[String]| matches!(asker, Caller::Session { id, .. } if s.contains(id));
-    tasks.take_back(why, |t| !known || of == Some(t.id.as_str()) || inside(&t.sessions))
+    tasks.take_back(why, |t| t.flow.iter().any(|f| !f.active()) || of == Some(t.id.as_str()) || inside(&t.sessions))
 }
 
 /// 許しを取り消す頼みなら、どのチケットを、どうしたか
@@ -38,7 +39,7 @@ pub fn ticket_off(act: &TicketAct) -> Option<(&str, &'static str)> {
 /// チケットを動かす頼みの前(`old`)と後(`now`)。断られたら取り消さない。途中まで進んでから失敗したものもあるので、頼みの返事でなく、
 /// チケットが動いたかで見る
 pub fn by_ticket(tasks: &mut Tasks, old: &Ticket, now: &Ticket, what: &str) -> Result<()> {
-    if now.moves.len() == old.moves.len() {
+    if now.moves.len() < old.moves.len() {
         return Ok(());
     }
     let holder = old.assignee().map(|a| a.task.as_str());
