@@ -215,6 +215,14 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// ディスク:garenne の作業が使っている量(枠・試しの置き場・Claude の一時フォルダ)と、この Mac の空き。最後に量ったものを出す
+    Disk {
+        /// いま量り直す(しばらくかかる)
+        #[arg(long)]
+        now: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// 試しの置き場(`scripts/verify.sh new` が作る):残っているものと大きさを出す
     Trials {
         #[arg(long)]
@@ -1354,6 +1362,22 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         Cmd::Trials { json, cmd } => return trials_cmd(*json, cmd.as_ref()),
+        Cmd::Disk { now, json } => {
+            use garenne::disk;
+            let limits = disk::Limits::load()?;
+            let look = match disk::last(&data).filter(|_| !*now) {
+                Some(l) => l,
+                None => disk::measure(&data),
+            };
+            let free = disk::least_free(&data);
+            if *json {
+                let all = serde_json::json!({"look": look, "used": look.used(), "limits": limits, "free": free});
+                println!("{}", serde_json::to_string_pretty(&all)?);
+            } else {
+                print!("{}", disk::text(&look, &limits, free, garenne::routine::now()));
+            }
+            return Ok(());
+        }
         Cmd::Load { minutes, json } => {
             let now = garenne::routine::now();
             let span = u64::from(*minutes) * 60_000;
@@ -1608,6 +1632,7 @@ async fn run() -> Result<()> {
         | Cmd::Stats { .. }
         | Cmd::Load { .. }
         | Cmd::Trials { .. }
+        | Cmd::Disk { .. }
         | Cmd::Doctor { .. }
         | Cmd::Setup { .. }
         | Cmd::Review { .. }
