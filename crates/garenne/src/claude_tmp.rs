@@ -80,6 +80,10 @@ const KEEP_MS: u64 = 14 * 86_400_000;
 const DEPTH: usize = 10;
 /// git に聞いて待つ上限
 const GIT: Duration = Duration::from_secs(20);
+/// 残したものを、また確かめるまでの長さ
+const AGAIN_MS: u64 = 86_400_000;
+/// 消している途中のもの(名前を変えてから消す)
+const GONE: &str = ".gone-";
 
 /// 片付けてよいかを決めるのに使う、garenne の記録
 #[derive(Default)]
@@ -102,6 +106,9 @@ struct Line {
     /// 前にも消した場所(また組み立てられていた。多ければ、消すのが早すぎる)
     #[serde(default)]
     back: bool,
+    /// 消さずに残したわけ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept: Option<String>,
 }
 
 /// 決まりのとおりに片付ける(人にもエージェントにも頼まない)
@@ -114,77 +121,104 @@ pub fn tidy(known: &Known) {
 }
 
 fn tidy_in(root: &Path, known: &Known, now: u64) -> Result<()> {
-    let old: Vec<(PathBuf, u64)> = std::fs::read_dir(root)?
-        .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| known.ended.contains(n)))
-        .filter_map(|e| Some((e.path(), used_ms(&e.path())?)))
-        .filter(|(_, at)| *at < now.saturating_sub(BUILT_MS))
-        .collect();
-    if old.is_empty() {
-        return Ok(());
+    let names: Vec<PathBuf> = std::fs::read_dir(root)?.flatten().map(|e| e.path()).collect();
+    let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    // 前に、消している途中で終わったもの
+    for p in names.iter().filter(|p| name(p).starts_with(GONE)) {
+        trial::remove(p)?;
     }
-    let running = Running::now()?;
     let log = root.join("cleaned.jsonl");
-    let before: BTreeSet<PathBuf> = std::fs::read_to_string(&log)
+    let lines: Vec<Line> = std::fs::read_to_string(&log)
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| serde_json::from_str::<Line>(l).ok())
-        .map(|l| l.path)
+        .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
-    let note = |path: &Path, built_only: bool, bytes: u64| {
-        let back = before.contains(path);
-        let line = Line { v: 1, at_ms: now, path: path.into(), built_only, bytes, back };
+    let note = |path: &Path, built_only: bool, bytes: u64, kept: Option<String>| {
+        let back = kept.is_none() && lines.iter().any(|l| l.kept.is_none() && l.path == path);
+        let line = Line { v: 1, at_ms: now, path: path.into(), built_only, bytes, back, kept };
         if let Err(e) = crate::store::append_json(&log, &line) {
             eprintln!("garenne: 片付けた記録を書けない: {e:#}");
         }
     };
-    for (dir, at) in old.iter().filter(|(d, _)| !alive(d, &running)) {
+    for dir in names.iter().filter(|p| known.ended.contains(&name(p))) {
+        // 1つ片付けられなくても、残りは片付ける
         let mut all = Vec::new();
         built(dir, DEPTH, &mut all);
         for b in all {
-            let bytes = trial::bytes(&b);
-            // 1つ消せなくても、残りは片付ける
-            match trial::remove(&b) {
-                Ok(()) => note(&b, true, bytes),
-                Err(e) => eprintln!("garenne: {e:#}"),
+            match drop_built(root, dir, &b, now) {
+                Ok(0) => {}
+                Ok(bytes) => note(&b, true, bytes, None),
+                Err(e) => eprintln!("garenne: {} を片付けられない: {e:#}", b.display()),
             }
         }
-        let done = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| known.done.contains(n));
-        if !done || *at >= now.saturating_sub(KEEP_MS) {
+        let just = |l: &&Line| l.kept.is_some() && l.path == *dir && l.at_ms > now.saturating_sub(AGAIN_MS);
+        if !known.done.contains(&name(dir)) || lines.iter().any(|l| just(&l)) {
             continue;
         }
-        // 残すわけは、毎回同じものになるので、記録には出さない
-        if saved(dir).is_err() {
-            continue;
-        }
-        // 確かめているあいだに、続きを開いたかもしれない
-        if used_ms(dir) != Some(*at) || alive(dir, &Running::now()?) {
-            continue;
-        }
-        let bytes = trial::bytes(dir);
-        match trial::remove(dir) {
-            Ok(()) => note(dir, false, bytes),
-            Err(e) => eprintln!("garenne: {e:#}"),
+        match drop_all(root, dir, now) {
+            Ok(None) => {}
+            Ok(Some(bytes)) => note(dir, false, bytes, None),
+            // 毎回確かめ直さないように、残したわけを書いておく
+            Err(e) => note(dir, false, 0, Some(format!("{e:#}"))),
         }
     }
     Ok(())
 }
 
-/// 自分の、リンクでないフォルダなら、最後に使った時刻。Claude Code は、立つときと終わるときにソケットを出し入れし、会話ごとの
-/// フォルダを足すので、その時刻で見る
-fn used_ms(dir: &Path) -> Option<u64> {
+/// 会話のフォルダ `dir` の中の、組み立てたもの `b` を、しばらく使っていなければ消し、減った量を返す(消さなければ 0)
+fn drop_built(root: &Path, dir: &Path, b: &Path, now: u64) -> Result<u64> {
+    let old = now.saturating_sub(BUILT_MS);
+    if used_ms(dir, false).is_none_or(|at| at >= old) || !only_built(dir, b)? {
+        return Ok(0);
+    }
+    let bytes = trial::bytes(b);
+    Ok(if take(root, dir, b)? { bytes } else { 0 })
+}
+
+/// 会話のフォルダを、長く使っておらず、ほかに無い変更も無ければ、丸ごと消す。残すわけがあれば Err
+fn drop_all(root: &Path, dir: &Path, now: u64) -> Result<Option<u64>> {
+    let old = now.saturating_sub(KEEP_MS);
+    // 中のファイルまで見るのは時間がかかるので、上のほうだけで分かるなら、それで済ませる
+    if used_ms(dir, false).is_none_or(|at| at >= old) || used_ms(dir, true).is_none_or(|at| at >= old) {
+        return Ok(None);
+    }
+    saved(dir)?;
+    let bytes = trial::bytes(dir);
+    // 確かめているあいだに、書き足したかもしれない
+    if used_ms(dir, true).is_none_or(|at| at >= old) {
+        return Ok(None);
+    }
+    Ok(take(root, dir, dir)?.then_some(bytes))
+}
+
+/// `p`(会話のフォルダ `dir` か、その中のもの)を消す。動いていれば、消さずに false を返す。消し終わるまでに続きを開かれても、
+/// 使っている最中のものを消さないように、先に名前を変える
+fn take(root: &Path, dir: &Path, p: &Path) -> Result<bool> {
+    if alive(dir, &Running::now()?) {
+        return Ok(false);
+    }
+    let gone = root.join(format!("{GONE}{}", crate::session::random_base36(8)?));
+    std::fs::rename(p, &gone)?;
+    if alive(dir, &Running::now()?) && !p.exists() && std::fs::rename(&gone, p).is_ok() {
+        return Ok(false);
+    }
+    trial::remove(&gone)?;
+    Ok(true)
+}
+
+/// 自分の、リンクでないフォルダなら、最後に使った時刻。`deep` でなければ、上の3段だけを見る(Claude Code が、立つときと終わるときに
+/// 出し入れするソケットと、会話ごとのフォルダ)
+fn used_ms(dir: &Path, deep: bool) -> Option<u64> {
     let m = std::fs::symlink_metadata(dir).ok()?;
     if !m.is_dir() || m.uid() != unsafe { libc::getuid() } {
         return None;
     }
-    let kids = |p: &Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-    let mut all = vec![dir.to_path_buf()];
-    for _ in 0..3 {
-        let next: Vec<_> = all.iter().flat_map(|p| kids(p)).filter(|p| !all.contains(p)).collect();
-        all.extend(next);
+    fn newest(p: &Path, depth: usize) -> i64 {
+        let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
+        let inner = (m.is_dir() && depth > 0).then(|| std::fs::read_dir(p).ok()).flatten();
+        inner.into_iter().flatten().flatten().map(|e| newest(&e.path(), depth - 1)).fold(m.mtime(), i64::max)
     }
-    let at = |p: &PathBuf| std::fs::symlink_metadata(p).ok().map(|m| m.mtime());
-    u64::try_from(all.iter().filter_map(at).max()?).ok()?.checked_mul(1000)
+    u64::try_from(newest(dir, if deep { usize::MAX } else { 3 })).ok()?.checked_mul(1000)
 }
 
 /// いま動いているもの
@@ -211,11 +245,12 @@ fn alive(dir: &Path, running: &Running) -> bool {
     named || socks.map(|e| e.path()).any(|s| std::os::unix::net::UnixStream::connect(s).is_ok())
 }
 
-/// 作り直せるもの:cargo と swift の組み立て([`trial::is_built`])・zig の控え・`package.json` の隣の `node_modules`
+/// 作り直せるもの:cargo の組み立て(cargo が印のファイルを置く)と、元になるファイルの隣にある、swift・zig・npm のもの
 fn rebuildable(p: &Path) -> bool {
     let beside = |f: &str| p.parent().is_some_and(|d| d.join(f).is_file());
-    trial::is_built(p)
+    p.join("CACHEDIR.TAG").is_file()
         || match p.file_name().and_then(|n| n.to_str()) {
+            Some(".build") => beside("Package.swift"),
             Some(".zig-cache") => beside("build.zig"),
             Some("node_modules") => beside("package.json"),
             _ => false,
@@ -235,6 +270,34 @@ fn built(p: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             false => {}
         }
     }
+}
+
+/// 会話のフォルダ `dir` の中の `b` に、人やエージェントが置いたもの(git のリポジトリや作業場所、git で管理しているファイル)が無いか
+fn only_built(dir: &Path, b: &Path) -> Result<bool> {
+    fn has_git(p: &Path) -> Result<bool> {
+        for e in std::fs::read_dir(p)? {
+            let e = e?;
+            let bare = || p.join("HEAD").is_file() && p.join("objects").is_dir();
+            if e.file_name() == ".git" || (e.file_name() == "HEAD" && bare()) {
+                return Ok(true);
+            }
+            if e.file_type()?.is_dir() && has_git(&e.path())? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    if has_git(b)? {
+        return Ok(false);
+    }
+    let up = b.parent().into_iter().flat_map(Path::ancestors).take_while(|a| a.starts_with(dir));
+    if !up.into_iter().any(|a| a.join(".git").exists()) {
+        return Ok(true);
+    }
+    let (at, name) = (b.parent().unwrap_or(dir), b.file_name().and_then(|n| n.to_str()).unwrap_or("."));
+    let name = format!(":(literal){name}");
+    let mine = crate::worktree::git_within(at, &["-c", "core.fsmonitor=false", "ls-files", "--", &name], Some(GIT))?;
+    Ok(mine.trim().is_empty())
 }
 
 /// `p` の中に、ほかに無い git の変更が無いことを確かめる。見分けられないものは、あるとみなす
@@ -268,11 +331,19 @@ fn pushed(p: &Path, bare: bool) -> Result<()> {
         ensure!(ask(args)?.trim().is_empty(), "{what}: {}", p.display());
         Ok(())
     };
+    // 外に作業場所を足してあると、消したときに、そちらが使えなくなる
+    let trees = ask(&["worktree", "list", "--porcelain"])?;
+    let trees = trees.lines().filter(|l| l.starts_with("worktree ")).count();
+    ensure!(trees <= 1, "ほかの作業場所がある: {}", p.display());
+    // 中身を比べるときにコマンドを動かすもの(filter)と、作業フォルダが別の場所のものは、確かめない
+    let set = ask(&["config", "--local", "--includes", "--name-only", "--list"])?;
+    let odd = |k: &str| k.starts_with("filter.") || k == "core.worktree";
+    ensure!(!set.lines().any(odd), "設定のせいで、変更を確かめられない: {}", p.display());
     if !bare {
         none(&["status", "--porcelain", "--untracked-files=all"], "コミットしていない変更がある")?;
         none(&["stash", "list"], "stash がある")?;
     }
-    none(&["log", "--all", "HEAD", "--not", "--remotes", "-1", "--format=%H"], "送っていないコミットがある")?;
+    none(&["log", "--all", "HEAD", "--not", "--remotes=origin", "-1", "--format=%H"], "送っていないコミットがある")?;
     let urls = ask(&["remote", "get-url", "--all", "origin"])?;
     // この Mac の中だけのものは、送ったことにならない(一緒に消えるかもしれない)
     let outside = |u: &str| u.starts_with("https://") || u.starts_with("ssh://") || u.starts_with("git@");
@@ -368,13 +439,29 @@ mod tests {
         assert_eq!(left(&built), names);
         // 6時間で、止まったものの組み立てたものだけ。作り直せると言い切れないものは残す
         tidy_in(&root, &known, now + BUILT_MS + 5000).unwrap();
-        assert_eq!(left(&built), ["run", "live", "given", "other"]);
+        // git に聞けないところ(指す先の無い作業場所)のものも残す
+        assert_eq!(left(&built), ["run", "live", "given", "tree", "other"]);
         assert!(names.iter().all(|n| pad(n).join("memo.md").exists() && pad(n).join("notes/node_modules").exists()));
+        // あとから書き足したメモがあれば、まだ使っているとみなす
+        let memo = std::fs::File::options().write(true).open(pad("done").join("memo.md")).unwrap();
+        let at = |ms: u64| std::time::UNIX_EPOCH + Duration::from_millis(ms);
+        memo.set_modified(at(now + KEEP_MS)).unwrap();
+        tidy_in(&root, &known, now + KEEP_MS + 60_000).unwrap();
+        assert!(all["done"].exists());
+        memo.set_modified(at(now)).unwrap();
         // 14日で、閉じた仕事の、ほかに無い変更の無いものを丸ごと
         tidy_in(&root, &known, now + KEEP_MS + 60_000).unwrap();
         assert_eq!(left(&|n| all[n].exists()), ["run", "open", "live", "given", "tree", "local", "other"]);
         let log = std::fs::read_to_string(root.join("cleaned.jsonl")).unwrap();
-        assert_eq!((log.lines().count(), log.matches("\"built_only\":false").count()), (9, 1), "{log}");
+        let count = |w: &str| log.matches(w).count();
+        assert_eq!((count("\"built_only\":true"), count("\"kept\":")), (7, 2), "{log}");
+        assert_eq!(log.lines().count(), 10, "{log}");
+        // 残したものは、1日のあいだ確かめ直さない
+        tidy_in(&root, &known, now + KEEP_MS + 120_000).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("cleaned.jsonl")).unwrap(), log);
+        assert!(
+            !std::fs::read_dir(&root).unwrap().flatten().any(|e| e.file_name().to_str().unwrap().starts_with(GONE))
+        );
         drop(child.stdin.take());
         child.wait().unwrap();
         std::fs::remove_dir_all(&root).unwrap();
@@ -407,8 +494,50 @@ mod tests {
         commit();
         assert!(saved(&d).is_err(), "あとのコミット");
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        // origin でない送り先は、数えない
+        commit();
+        git(&["update-ref", "refs/remotes/here/main", "HEAD"]);
+        assert!(saved(&d).is_err(), "origin に無い");
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert!(saved(&d).is_ok());
+        git(&["config", "filter.x.clean", "touch /tmp/never"]);
+        assert!(saved(&d).is_err(), "コマンドを動かす設定");
+        git(&["config", "--unset", "filter.x.clean"]);
+        let out = PathBuf::from("/tmp").join(format!("gcw-{}", std::process::id()));
+        git(&["worktree", "add", "-q", "--detach", out.to_str().unwrap()]);
+        assert!(saved(&d).is_err(), "外に作業場所がある");
+        git(&["worktree", "remove", "--force", out.to_str().unwrap()]);
+        assert!(saved(&d).is_ok());
         git(&["remote", "set-url", "origin", "/tmp/r.git"]);
         assert!(saved(&d).is_err(), "この Mac の中だけ");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 組み立てたものの形をしていても、人やエージェントが置いたものが入っていれば、消さない
+    #[test]
+    fn built_folders_with_work_inside_are_kept() {
+        let d = PathBuf::from("/tmp").join(format!("gcb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let r = d.join("repo");
+        let put = |p: &str| {
+            std::fs::create_dir_all(r.join(p).parent().unwrap()).unwrap();
+            std::fs::write(r.join(p), "x").unwrap();
+        };
+        ["target/CACHEDIR.TAG", "target/debug/a", ".build/tool.ts"].iter().for_each(|p| put(p));
+        // Package.swift が隣に無い .build は、組み立てたものと言い切れない
+        let mut all = Vec::new();
+        built(&d, DEPTH, &mut all);
+        assert_eq!(all, [r.join("target")]);
+        let ok = || only_built(&d, &r.join("target")).unwrap();
+        assert!(ok());
+        crate::worktree::git(&r, &["init", "-q"]).unwrap();
+        assert!(ok());
+        crate::worktree::git(&r, &["add", "-f", "target/debug/a"]).unwrap();
+        assert!(!ok(), "git で管理している");
+        crate::worktree::git(&r, &["rm", "-q", "--cached", "target/debug/a"]).unwrap();
+        assert!(ok());
+        put("target/wt/deep/.git");
+        assert!(!ok(), "中に作業場所がある");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -140,7 +140,7 @@ pub(crate) fn bytes(p: &Path) -> u64 {
 }
 
 /// 組み立てたもののフォルダか(cargo は印のファイルを置く。swift build は `.build`)
-pub(crate) fn is_built(p: &Path) -> bool {
+fn is_built(p: &Path) -> bool {
     p.join("CACHEDIR.TAG").is_file() || p.file_name().is_some_and(|n| n == ".build")
 }
 

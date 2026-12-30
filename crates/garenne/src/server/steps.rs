@@ -411,8 +411,13 @@ struct Prepared {
 
 /// 本体が立てた Claude のうち、もう動いていないものの一時フォルダを片付ける。動いているか分からないものには触らない
 async fn tidy_claude(core: Arc<Core>) {
-    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let Ok(_one) = ONE.try_lock() else { return };
+    // 中のファイルまで見るので、続けて何度も流さない
+    static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
+    let Ok(mut last) = LAST.try_lock() else { return };
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1800)) {
+        return;
+    }
+    *last = Some(tokio::time::Instant::now());
     let mine = |r: &&crate::session::SessionRec| crate::claude_tmp::of(&r.id, None).is_some();
     let Ok(all) = with_sessions(&core, move |s, _| Ok(s.all().filter(mine).cloned().collect::<Vec<_>>())).await else {
         return;
