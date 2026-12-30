@@ -375,8 +375,8 @@ pub struct Queue {
     pub full: bool,
     /// ディスクの空きを待っているもの(ID と、待ち始めた時刻)
     pub held: BTreeMap<u64, u64>,
-    /// 枠を持ったものの中から頼まれた、待っているもの
-    pub inside: BTreeSet<u64>,
+    /// 動いている軽いものの中から頼まれた、待っているもの(ID と、外側の ID)
+    pub inside: BTreeMap<u64, u64>,
     path: PathBuf,
     next: u64,
     /// 待っているものと、順番が来たと伝える口
@@ -408,7 +408,7 @@ impl Queue {
         let mut q = Queue {
             full: false,
             held: BTreeMap::new(),
-            inside: BTreeSet::new(),
+            inside: BTreeMap::new(),
             path,
             next: 1,
             waiting: Vec::new(),
@@ -678,6 +678,18 @@ impl Queue {
         j.weight == Weight::Heavy && at.is_ok_and(|s| s.is_none_or(|s| s.at == HERE))
     }
 
+    /// 待っている `id` を頼んだ、動いている軽いものを覚える(外側が枠を返して並び直したものなら、もう動いていない)
+    pub fn note_outer(&mut self, id: u64) {
+        let Some(pid) = self.waiting.iter().find(|(j, _)| j.id == id).and_then(|(j, _)| Some(j.proc?.0)) else {
+            return;
+        };
+        let holds =
+            |j: &&Job| j.weight == Weight::Light && j.proc.is_some_and(|p| crate::process::Family::whole(p).has(pid));
+        if let Some(outer) = self.running.iter().find(holds).map(|j| j.id) {
+            self.inside.insert(id, outer);
+        }
+    }
+
     pub fn is_waiting(&self, id: u64) -> bool {
         self.waiting.iter().any(|(j, _)| j.id == id)
     }
@@ -694,8 +706,9 @@ impl Queue {
         let heavy = count(&|j| j.takes_heavy(now)) < limits.heavy;
         let lights = count(&|j| j.is_here() && j.weight == Weight::Light);
         // 軽いものが、中から頼んだ重いものを待っているだけなら、その軽い枠は空いているとみなす(ディスクの空きは、いつ戻るか分からない)
-        let stuck = self.waiting.iter().filter(|(j, _)| self.inside.contains(&j.id) && j.weight == Weight::Heavy);
-        let stuck = if self.full { stuck.count().min(lights) } else { 0 };
+        let heavy_waits = self.waiting.iter().filter(|(j, _)| self.full && j.weight == Weight::Heavy);
+        let outer: BTreeSet<u64> = heavy_waits.filter_map(|(j, _)| self.inside.get(&j.id).copied()).collect();
+        let stuck = count(&|j| j.is_here() && j.weight == Weight::Light && outer.contains(&j.id));
         let light = lights - stuck < limits.light;
         let asides = count(&|j| j.aside);
         let short = asides < limits.short;
@@ -2205,8 +2218,11 @@ mod tests {
         assert_eq!(names(&q.start_ready(two, &[], || true)), ["outer"]);
         let (_light, _wait) = q.add(job("light", Weight::Light, Priority::Normal, 11));
         assert!(q.start_ready(two, &[], || true).is_empty());
-        q.inside.insert(ids[0]);
+        // 1つの軽いものが、中から2つ頼んでも、空いたとみなす枠は1つ
+        q.inside.extend([(ids[0], outer), (ids[1], outer)]);
         assert_eq!(names(&q.start_ready(two, &[], || true)), ["light"]);
+        let (_more, _wait) = q.add(job("more", Weight::Light, Priority::Normal, 12));
+        assert!(q.start_ready(two, &[], || true).is_empty());
         q.finish(outer);
         std::fs::remove_dir_all(&dir).unwrap();
     }

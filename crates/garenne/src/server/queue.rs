@@ -445,7 +445,7 @@ pub(super) async fn queue_run(
     let add = move |q: &mut Queue| {
         let got = q.add(job);
         if nested {
-            q.inside.insert(got.0);
+            q.note_outer(got.0);
         }
         got
     };

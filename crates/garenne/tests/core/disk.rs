@@ -82,3 +82,26 @@ fn a_low_disk_holds_only_new_heavy_work() {
     assert!(lines[0]["cmd"] == "echo held" && lines[0]["why"].as_str().unwrap().contains("空きが足りない"), "{log}");
     assert!(lines[1]["end"] == "started" && lines[1]["held_ms"].as_u64().unwrap() >= 5_000, "{log}");
 }
+
+/// 軽いものが、中から頼んだ重いものを待っているだけなら、ほかの軽いものは始まる
+#[test]
+fn light_work_goes_on_while_nested_heavy_work_is_held() {
+    let l = Launcher::with_env(&[("GARENNE_DISK_POLL_MS", "200")]);
+    let config = l.core.dir.join("config/garenne");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("queue.toml"), "light = 1\n").unwrap();
+    std::fs::write(config.join("disk.toml"), "free_gb = 1000000\n").unwrap();
+    let inner = format!("{} queue run -- echo inner; echo after", env!("CARGO_BIN_EXE_garenne"));
+    let outer = queue_run(&l, None, &["--weight", "light", "--", "sh", "-c", &inner]);
+    let until = Instant::now() + Duration::from_secs(20);
+    while serde_json::from_str::<serde_json::Value>(&ok(&l.cli(&["queue", "--json"]))).unwrap()["waiting"]
+        == serde_json::json!([])
+    {
+        assert!(Instant::now() < until, "{}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let light = queue_run(&l, None, &["--weight", "light", "--", "echo", "light"]).wait_with_output().unwrap();
+    assert_eq!(light.stdout, b"light\n");
+    std::fs::write(config.join("disk.toml"), "free_gb = 0\n").unwrap();
+    assert_eq!(outer.wait_with_output().unwrap().stdout, b"inner\nafter\n");
+}

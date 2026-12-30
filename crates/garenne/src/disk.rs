@@ -189,24 +189,31 @@ pub fn waits_since(data: &Path, from: u64) -> (usize, u64) {
 }
 
 fn waits_in(text: &str, from: u64) -> (usize, u64) {
+    /// 並び直しても同じもの。本体が流す段には、プロセスが無いので、タスクとコマンドで見分ける
+    #[derive(PartialEq)]
+    enum Who {
+        Proc((u32, u64)),
+        Step(Option<String>, Option<String>),
+    }
     struct Held {
         id: u64,
-        proc: Option<(u32, u64)>,
+        who: Who,
         from: u64,
         to: Option<u64>,
     }
     let mut all: Vec<Held> = Vec::new();
     for w in text.lines().filter_map(|l| serde_json::from_str::<Wait>(l).ok()) {
         let mut open = all.iter_mut().rev().filter(|h| h.to.is_none());
+        let who = w.proc.map_or_else(|| Who::Step(w.task.clone(), w.cmd.clone()), Who::Proc);
         if w.end.is_some() {
             if let Some(h) = open.find(|h| h.id == w.id) {
                 h.to = Some(w.at_ms);
             }
-        } else if let Some(h) = open.find(|h| w.proc.is_some() && h.proc == w.proc) {
+        } else if let Some(h) = open.find(|h| h.who == who) {
             // 待っているあいだに本体が替わり、並び直した
             h.id = w.id;
         } else {
-            all.push(Held { id: w.id, proc: w.proc, from: w.at_ms, to: None });
+            all.push(Held { id: w.id, who, from: w.at_ms, to: None });
         }
     }
     let all: Vec<_> = all.iter().filter(|h| h.to.unwrap_or(h.from) >= from).collect();
@@ -600,6 +607,12 @@ mod tests {
         assert_eq!(waits_in(&text, 0), (2, 150 + 50));
         assert_eq!(waits_in(&text, 240), (2, 10 + 20));
         assert_eq!(waits_in(&text, 255), (1, 5));
+        // 段は、プロセスが無くても、同じタスクの同じコマンドなら続き
+        let step = |at: u64, id: u64, cmd: &str| {
+            format!("{{\"v\":1,\"at_ms\":{at},\"id\":{id},\"task\":\"t\",\"cmd\":\"{cmd}\"}}\n")
+        };
+        let text = [step(100, 1, "a"), step(200, 5, "a"), end(250, 5), step(300, 6, "b"), end(310, 6)].concat();
+        assert_eq!(waits_in(&text, 0), (2, 150 + 10));
         assert_eq!((waits_in(&begin(100, 1, 7), 0), waits_in(&begin(100, 1, 7), 101)), ((1, 0), (0, 0)));
     }
 
