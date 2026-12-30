@@ -23,7 +23,7 @@ final class Quote {
     /// 入れるもの
     private struct Material {
         var text: String?
-        /// `text` を分けて貼るときの、1つずつ(長い貼り付けは、入力欄で「[Pasted text]」に畳まれて読めないので)
+        /// `text` を1行ずつ分けて貼るときの、1つずつ(まとめて貼ると、入力欄で「[Pasted text]」に畳まれて読めないので)
         var parts: [String]?
         var images: [String] = []
         /// 記録に残す数
@@ -112,8 +112,6 @@ final class Quote {
         }
         guard let desk = model.desk, !desk.isEnded else { return no(HandedText.noDesk, "no-desk") }
         guard accepts(desk, Material(count: count)) else { return nil }
-        // 切ってあると、受け手が改行を送信とみなすところでも、確かめずに貼ってしまう
-        guard GhosttyRuntime.shared.protectsPaste else { return no(HandedText.unprotected, "unprotected") }
         guard !busy else { return no(HandedText.busy, "busy") }
         let there = { Workspace.shared.focusedPane.flatMap(Self.agent(in:))?.id == desk.id }
         guard !at.typing, !converting, HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
@@ -140,8 +138,7 @@ final class Quote {
         guard !busy else { return no(HandedText.busy, "busy") }
         busy = true
         defer { busy = false }
-        // 1行ずつ貼る。はじめの改行は、書きかけと行が混ざらないようにするため
-        let parts = lines.enumerated().map { ($0.offset == 0 ? "\n" : "") + "> \($0.element)\n" }
+        let parts = lines.map { "> \($0)" }
         func ready() -> TerminalNSView? {
             guard let p = ws.focusedPane, Self.agent(in: p)?.id == desk.id, let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.hasOutput else { return nil }
             return v
@@ -163,7 +160,7 @@ final class Quote {
             let there = ws.focusedPane.flatMap(Self.agent(in:))?.id == desk.id && !SwitcherState.takesKeys
             return there ? no("\(model.fullName(of: desk.id)) のペインにつながっていない", "detached") : no(HandedText.moved, "moved")
         }
-        return await put(Material(text: parts.joined(), parts: parts, count: count, given: true), [], now, v)
+        return await put(Material(text: parts.joined(separator: "\n"), parts: parts, count: count, given: true), [], now, v)
     }
 
     /// 選んだもの。入れられなければ、断って nil
@@ -213,7 +210,12 @@ final class Quote {
 
     /// 承認などの選択肢の画面を出していれば、断って false(入れると、文が消えるか、答えとして受け取られかねない)
     private func accepts(_ session: SessionView, _ m: Material) -> Bool {
-        guard session.activity?.state == "blocked" else { return true }
+        guard session.activity?.state == "blocked" else {
+            // 切ってあると、改行を送信とみなすところでも、確かめずに貼ってしまう
+            if GhosttyRuntime.shared.protectsPaste { return true }
+            refuse("Ghostty の設定で貼り付けの守り(clipboard-paste-protection)が切ってあり、改行で送られることがあるので、引用を入れない", "unprotected", m.count)
+            return false
+        }
         refuse("\(SessionsModel.shared.fullName(of: session.id)) は人の答えを待っているので、引用を入れられない", "blocked", m.count)
         return false
     }
@@ -235,7 +237,7 @@ final class Quote {
             return v.quoting
         }
         let typed = v.typed
-        if let text = m.text, !(m.parts ?? [text]).allSatisfy(paste) {
+        if let text = m.text, !Self.pieces(m.parts ?? [text], fresh: v.atPrompt).allSatisfy(paste) {
             refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", m.count)
             return false
         }
@@ -267,6 +269,11 @@ final class Quote {
             }
             PicturePick.shared.used(m.images[i])
             PicturePick.shared.mark()
+        }
+        // 文と一緒に入れた画像のあとも、次の行の頭から打てるように(画像だけなら、打っている文の中に置けるように、改行しない)
+        if m.text != nil, !files.isEmpty {
+            try? await Task.sleep(for: .milliseconds(150))
+            if v.typed == typed { _ = paste("\n") }
         }
         // 選んだあとで見えなくなった画像は、入れずに、そう伝える
         let pick = PicturePick.shared, hidden = m.given ? 0 : pick.items.count - pick.shown.count
@@ -343,7 +350,17 @@ final class Quote {
         }
     }
 
-    /// 引用の形。前後の改行は、書きかけや、そのあとに打つ文と、行が混ざらないようにするため
+    /// 貼り付けの並び。頭と終わりの改行は、本文と分けて貼る。一緒に貼ると、長いものが `[Pasted text]` や `[Pasted Content]` に畳まれたとき、
+    /// 改行も中に入り、続けて打つ文が同じ行に続く(Claude Code 2.1.358・Codex 0.180.0 で見た)。改行も貼り付けなので、送信にはならない
+    nonisolated static func pieces(_ blocks: [String], fresh: Bool) -> [String] {
+        // 頭の改行は、書きかけと行が混ざらないようにするため。空の入力欄には要らない
+        (fresh ? [] : ["\n"]) + blocks.flatMap { b in
+            // 短い1行は、畳まれないので一緒に貼る(改行の無いものだけを先に貼ると、貼り付けを受けない画面でも、Ghostty が確かめずに通す)
+            b.contains("\n") || b.unicodeScalars.count > 500 ? [b, "\n"] : [b + "\n"]
+        }
+    }
+
+    /// 引用の形。前後の改行は付けない(貼るときに `pieces` が付ける)
     nonisolated static func format(_ raw: String) -> String {
         // 見た目をごまかせるもの(制御文字、表示の向きを変える字)は取り除く
         let turns: ClosedRange<UInt32> = 0x202A...0x202E, isolates: ClosedRange<UInt32> = 0x2066...0x2069
@@ -364,7 +381,7 @@ final class Quote {
         guard !lines.isEmpty else { return "" }
         // TUI の本文の字下げなど、どの行にもある頭の空白は落とす
         let indent = lines.filter { !$0.isEmpty }.map { $0.prefix { $0 == " " }.count }.min() ?? 0
-        return "\n" + lines.map { $0.isEmpty ? ">" : "> " + $0.dropFirst(indent) }.joined(separator: "\n") + "\n"
+        return lines.map { $0.isEmpty ? ">" : "> " + $0.dropFirst(indent) }.joined(separator: "\n")
     }
 }
 
@@ -424,10 +441,22 @@ extension SelfTest {
         }
         log("SELFTEST start")
         for (name, got, want) in [
-            ("indent", Quote.format("  一\n\n    二  \n\n"), "\n> 一\n>\n>   二\n"),
-            ("control", Quote.format("a\u{1b}[201~b\r\nc\rd\u{202E}e"), "\n> a[201~b\n> c\n> de\n"),
+            ("indent", Quote.format("  一\n\n    二  \n\n"), "> 一\n>\n>   二"),
+            ("control", Quote.format("a\u{1b}[201~b\r\nc\rd\u{202E}e"), "> a[201~b\n> c\n> de"),
             ("blank", Quote.format(" \n\n"), ""),
         ] { log("SELFTEST \(got == want ? "ok" : "BAD") format-\(name)") }
+        let long = String(repeating: "あ", count: 501)
+        for (name, got, want) in [
+            ("one", Quote.pieces(["> 一"], fresh: false), ["\n", "> 一\n"]), ("one-empty", Quote.pieces(["> 一"], fresh: true), ["> 一\n"]),
+            ("two", Quote.pieces(["> 一\n> 二"], fresh: false), ["\n", "> 一\n> 二", "\n"]), ("two-empty", Quote.pieces(["> 一\n> 二"], fresh: true), ["> 一\n> 二", "\n"]),
+            ("long", Quote.pieces([long], fresh: true), [long, "\n"]), ("lines", Quote.pieces(["> 一", "> 二"], fresh: true), ["> 一\n", "> 二\n"]),
+        ] { log("SELFTEST \(got == want ? "ok" : "BAD") pieces-\(name)") }
+        /// 入力欄に届いたもの(ESC を ^ に、改行を / にして見る)
+        func got() -> String {
+            let home = (files as NSString).deletingLastPathComponent, all = (try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []
+            return all.filter { $0.hasPrefix("got-") }.compactMap { FileManager.default.contents(atPath: home + "/" + $0) }.map { String(decoding: $0, as: UTF8.self) }.joined()
+                .replacingOccurrences(of: "\u{1b}[200~", with: "《").replacingOccurrences(of: "\u{1b}[201~", with: "》").replacingOccurrences(of: "\r", with: "\n").replacingOccurrences(of: "\n", with: "/")
+        }
         await rest(3)
         SelfTest.front()
         main()?.setFrame(NSRect(x: 80, y: 100, width: 1400, height: 800), display: true)
@@ -451,12 +480,26 @@ extension SelfTest {
         ws.close(pane: gone)
         await rest(1)
         guard let pane = ws.panes.first(where: { $0.content == .session(agent.id) })?.id else { return log("SELFTEST BAD no-pane\nSELFTEST done") }
-        say("書きかけ", pane)
+        // 空の入力欄:頭に改行を入れない。終わりの改行は、別の貼り付け
         ws.focus(space: ws.current, pane: shell)
         await rest(0.5)
+        check("at-prompt", terminal(pane)?.atPrompt == true && terminal(shell)?.atPrompt == false)
         _ = terminal(shell).flatMap(\.surface).map { ghostty_surface_binding_action($0, "select_all", 10) }
         press()
         await rest(1)
+        let empty = got()
+        check("empty \(empty.prefix(8))…\(empty.suffix(8))", empty.hasPrefix("《> ") && empty.hasSuffix("》《/》") && !empty.hasPrefix("《/》"))
+        shot("0-empty")
+        // 書きかけがある入力欄:先に改行する
+        say("書きかけ", pane)
+        ws.focus(space: ws.current, pane: shell)
+        await rest(0.5)
+        check("not-at-prompt", terminal(pane)?.atPrompt == false)
+        _ = terminal(shell).flatMap(\.surface).map { ghostty_surface_binding_action($0, "select_all", 10) }
+        press()
+        await rest(1)
+        let after = String(got().dropFirst(empty.count))
+        check("draft \(after.prefix(12))…\(after.suffix(8))", after.hasPrefix("書きかけ《/》《> ") && after.hasSuffix("》《/》"))
         check("terminal", model.error == nil && ws.focused == pane && main()?.firstResponder === terminal(pane))
         shot("1-terminal")
         // ビューワー

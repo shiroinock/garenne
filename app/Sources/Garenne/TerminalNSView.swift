@@ -567,6 +567,25 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         return t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) }
     }
 
+    /// カーソルが、エージェントの空の入力欄の頭(`❯` か `›` のすぐ後ろ)にあるか。書きかけがあっても、カーソルを頭に戻してあれば true
+    /// (そこに入れたものは行の頭から始まり、書きかけは次の行に送られる)。分からなければ false
+    var atPrompt: Bool {
+        guard let surface else { return false }
+        let size = ghostty_surface_size(surface), scale = window?.backingScaleFactor ?? 2
+        guard size.cell_width_px > 0, size.cell_height_px > 0 else { return false }
+        var x = 0.0, y = 0.0, w = 0.0, h = 0.0
+        // カーソルのます目の、横は真ん中、縦は下の縁。余白が入るので、ずれて読めば false になる
+        ghostty_surface_ime_point(surface, &x, &y, &w, &h)
+        let column = Int(x * scale / Double(size.cell_width_px)), row = Int((y * scale / Double(size.cell_height_px)).rounded()) - 1
+        guard column > 0, column < Int(size.columns), row >= 0, row < Int(size.rows) else { return false }
+        func point(_ column: Int) -> ghostty_point_s { ghostty_point_s(tag: GHOSTTY_POINT_ACTIVE, coord: GHOSTTY_POINT_COORD_EXACT, x: UInt32(column), y: UInt32(row)) }
+        var t = ghostty_text_s()
+        guard ghostty_surface_read_text(surface, ghostty_selection_s(top_left: point(0), bottom_right: point(column - 1), rectangle: false), &t) else { return false }
+        defer { ghostty_surface_free_text(surface, &t) }
+        let before = t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) } ?? ""
+        return ["❯", "›"].contains(before.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     /// 何か描かれているか(つないだばかりのターミナルは、まだ空)
     var hasOutput: Bool {
         guard let surface else { return false }
