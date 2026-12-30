@@ -11,7 +11,7 @@ const AGAIN: Duration = Duration::from_secs(1800);
 pub(super) async fn after_step(core: Arc<Core>) {
     let c = core.clone();
     let Ok(level) = tokio::task::spawn_blocking(move || disk::level_now(&c.data_dir)).await else { return };
-    steps::tidy_claude(core.clone(), level.keep()).await;
+    steps::tidy_claude(core.clone(), level.keep(), false).await;
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     if let Ok(_one) = ONE.try_lock() {
         let c = core.clone();
@@ -44,28 +44,38 @@ pub(super) async fn tighten(core: Arc<Core>) {
     *last = Some(tokio::time::Instant::now());
     let from = std::time::Instant::now();
     let before = disk::least_free(&core.data_dir);
-    if let Err(e) = run(&core, level).await {
+    let mut emptied = Vec::new();
+    if let Err(e) = run(&core, level, &mut emptied).await {
         eprintln!("garenne: ディスクの片付けをきつくできない: {e:#}");
     }
     let data = core.data_dir.clone();
-    let _ = tokio::task::spawn_blocking(move || disk::tightened(&data, level, before, from.elapsed())).await;
+    let write = move || disk::tightened(&data, level, before, from.elapsed(), emptied);
+    let _ = tokio::task::spawn_blocking(write).await;
 }
 
-async fn run(core: &Arc<Core>, level: Level) -> Result<()> {
+async fn run(core: &Arc<Core>, level: Level, emptied: &mut Vec<PathBuf>) -> Result<()> {
     let keep = level.keep();
     let Some(root) = crate::worktree::root().ok().and_then(|r| std::fs::canonicalize(r).ok()) else { return Ok(()) };
-    // 仕事の記録にある枠だけ(人が置いたものと、ほかの置き場の garenne の枠には触らない)
+    // 仕事の記録にある枠だけ(人が置いたものと、ほかの置き場の garenne の枠には触らない。リンクに替えてあれば、先は別の枠かもしれない)
     let slots = |all: BTreeSet<PathBuf>| -> BTreeSet<PathBuf> {
-        all.iter().filter_map(|p| std::fs::canonicalize(p).ok()).filter(|p| p.starts_with(&root)).collect()
+        let real = |p: &&PathBuf| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        let all = all.iter().filter(real).filter_map(|p| std::fs::canonicalize(p).ok());
+        all.filter(|p| p.starts_with(&root)).collect()
     };
     let known = slots(with_tasks(core, |t| Ok(t.all().map(|t| PathBuf::from(&t.worktree)).collect())).await?);
-    let data = core.data_dir.clone();
-    let all = known.clone();
+    let (data, all, top) = (core.data_dir.clone(), known.clone(), root.clone());
     tokio::task::spawn_blocking(move || {
+        // 前に、消している途中で本体が終わったもの
+        let busy = |p: &Path| crate::trial::commands().map(|now| now.contains(&format!("{}/", p.display())));
+        if let Err(e) = crate::discard::resume(&top, busy) {
+            eprintln!("garenne: 片付けの続きができない: {e:#}");
+        }
         crate::trial::tidy(keep);
-        all.iter().for_each(|s| crate::target::tidy(s, &data, keep));
+        // 組み立てたものを動かしている枠は、これから動かすものを消すかもしれないので、次の回にする
+        all.iter().filter(|s| !crate::target::building(s)).for_each(|s| crate::target::tidy(s, &data, keep));
     })
     .await?;
+    steps::tidy_claude(core.clone(), keep, true).await;
     if level != Level::Low {
         return Ok(());
     }
@@ -74,18 +84,24 @@ async fn run(core: &Arc<Core>, level: Level) -> Result<()> {
         if disk::level_now(&core.data_dir) != Level::Low {
             break;
         }
-        // 見てから消すまでに、仕事が枠を使い始めないように
-        let _slots = core.slots.lock().await;
-        let open = slots(with_tasks(core, |t| Ok(t.used_worktrees())).await?);
-        if open.contains(&slot) {
-            continue;
-        }
-        let root = root.clone();
-        tokio::task::spawn_blocking(move || match crate::target::empty(&root, &slot) {
-            Ok(_) => {}
+        // 見てから脇に置くまでに、仕事が枠を使い始めないように。消すのは、鍵を放してから(ほかの頼みを待たせない)
+        let gone = {
+            let _slots = core.slots.lock().await;
+            let open = slots(with_tasks(core, |t| Ok(t.used_worktrees())).await?);
+            if open.contains(&slot) {
+                continue;
+            }
+            let (root, slot) = (root.clone(), slot.clone());
+            tokio::task::spawn_blocking(move || crate::target::empty(&root, &slot)).await?
+        };
+        match gone {
+            Ok(None) => {}
+            Ok(Some(gone)) => {
+                emptied.push(slot);
+                tokio::task::spawn_blocking(move || gone.remove()).await??;
+            }
             Err(e) => eprintln!("garenne: 使っていない枠を片付けられない: {e:#}"),
-        })
-        .await?;
+        }
     }
     Ok(())
 }

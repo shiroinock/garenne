@@ -67,8 +67,6 @@ pub struct Keep {
     pub incremental: usize,
     /// 組み立ててから、数によらず残す長さ(枠・試しの置き場・一時フォルダ)
     pub built: std::time::Duration,
-    /// 試しの置き場の全部で使ってよい量
-    pub trials: u64,
 }
 
 impl Level {
@@ -86,9 +84,9 @@ impl Level {
     pub fn keep(self) -> Keep {
         let hours = |h: u64| std::time::Duration::from_secs(h * 3600);
         match self {
-            Level::Fine => Keep { units: 4, incremental: 8, built: hours(6), trials: 5 << 30 },
-            Level::Over => Keep { units: 2, incremental: 3, built: hours(3), trials: 2 << 30 },
-            Level::Low => Keep { units: 1, incremental: 1, built: hours(1), trials: 1 << 30 },
+            Level::Fine => Keep { units: 4, incremental: 8, built: hours(6) },
+            Level::Over => Keep { units: 2, incremental: 3, built: hours(3) },
+            Level::Low => Keep { units: 1, incremental: 1, built: hours(1) },
         }
     }
 }
@@ -117,16 +115,44 @@ struct Tight {
     free_after: Option<u64>,
     used_before: Option<u64>,
     used_after: u64,
+    /// `target` を丸ごと消した、使っていない枠
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    emptied: Vec<PathBuf>,
+    /// 前に空にした枠のうち、また組み立てられていた数(多ければ、線が低すぎる)
+    #[serde(default)]
+    back: usize,
 }
 
 /// きつく片付けたあとに、量り直して、前後を残す
-pub fn tightened(data: &Path, level: Level, free_before: Option<u64>, took: std::time::Duration) {
+pub fn tightened(
+    data: &Path,
+    level: Level,
+    free_before: Option<u64>,
+    took: std::time::Duration,
+    emptied: Vec<PathBuf>,
+) {
+    let file = data.join("tight.jsonl");
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let before =
+        text.lines().rev().filter_map(|l| serde_json::from_str::<Tight>(l).ok()).find(|t| !t.emptied.is_empty());
+    let built = |s: &&PathBuf| s.join("target").exists();
+    let back = before.map_or(0, |t| t.emptied.iter().filter(built).count());
     let used_before = last(data).map(|l| l.used());
     let look = measure(data);
     let (at_ms, took_ms) = (crate::store::now_ms(), took.as_millis() as u64);
-    let line =
-        Tight { v: 1, at_ms, took_ms, level, free_before, free_after: look.free, used_before, used_after: look.used() };
-    if let Err(e) = crate::store::append_json(&data.join("tight.jsonl"), &line) {
+    let line = Tight {
+        v: 1,
+        at_ms,
+        took_ms,
+        level,
+        free_before,
+        free_after: look.free,
+        used_before,
+        used_after: look.used(),
+        emptied,
+        back,
+    };
+    if let Err(e) = crate::store::append_json(&file, &line) {
         eprintln!("garenne: 片付けた記録を書けない: {e:#}");
     }
 }
@@ -445,7 +471,7 @@ mod tests {
         let [a, b, c] = [Level::Fine, Level::Over, Level::Low].map(Level::keep);
         for (more, less) in [(a, b), (b, c)] {
             assert!(more.units > less.units && more.incremental > less.incremental);
-            assert!(more.built > less.built && more.trials > less.trials);
+            assert!(more.built > less.built);
         }
         assert!(c.units >= 1 && c.incremental >= 1);
     }

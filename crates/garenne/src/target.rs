@@ -92,10 +92,7 @@ pub fn sweep(slot: &Path, now: SystemTime, keep: Keep) -> Swept {
     if !real_dir(&target) || !target.join("CACHEDIR.TAG").is_file() {
         return got;
     }
-    // `target/debug` と、`--target` を付けたときの `target/<環境>/debug`
-    let top = entries(&target).into_iter().filter(|p| real_dir(p));
-    let all: Vec<_> = top.flat_map(|p| entries(&p).into_iter().chain([p])).filter(|p| real_dir(p)).collect();
-    for profile in all {
+    for profile in profiles(&target) {
         let known = ["deps", ".fingerprint"].iter().all(|d| real_dir(&profile.join(d)));
         if known && let Some(_held) = Held::take(&profile) {
             sweep_profile(slot, &profile, now, keep, &mut got);
@@ -104,20 +101,52 @@ pub fn sweep(slot: &Path, now: SystemTime, keep: Keep) -> Swept {
     got
 }
 
-/// 使っていない枠 `slot`(置き場所は `root`)の `target` を、丸ごと消し、減った量を返す。中で動いているものか、作業があれば残す
-pub fn empty(root: &Path, slot: &Path) -> anyhow::Result<u64> {
+/// 使っていない枠 `slot`(置き場所は `root`)の `target` を、脇に置く。返したものを消せば、丸ごと消える。中で動いているもの・cargo の
+/// 鍵・作業があるか、git が無視していない(手で直した生成物かもしれない)なら、None
+pub fn empty(root: &Path, slot: &Path) -> anyhow::Result<Option<discard::Gone>> {
     let busy = |at: &Path| {
         let inside = |p: &Path| format!("{}/", p.display());
-        crate::trial::commands().map(|now| now.contains(&inside(slot)) || now.contains(&inside(at)))
+        let now = crate::trial::commands()?;
+        Ok(now.contains(&inside(slot)) || now.contains(&inside(at)) || building(slot))
     };
-    // 前に、消している途中で本体が終わったもの
-    discard::resume(root, busy)?;
     let target = slot.join("target");
-    if !real_dir(&target) {
-        return Ok(0);
+    let ignored = || crate::worktree::git(slot, &["check-ignore", "-q", "target"]).is_ok();
+    if !real_dir(&target) || !ignored() {
+        return Ok(None);
     }
-    let bytes = size(&target);
-    Ok(if discard::built(root, slot, &target, busy)? { bytes } else { 0 })
+    // ほかの場所から、ここへ組み立てている cargo も見る
+    let mut held = Vec::new();
+    for p in profiles(&target) {
+        if entries(&p).iter().any(|l| is_lock(l)) {
+            let Some(h) = Held::take(&p) else { return Ok(None) };
+            held.push(h);
+        }
+    }
+    discard::built_aside(root, slot, &target, busy)
+}
+
+/// 枠 `slot` の `target` で、組み立てているか、組み立てたものを動かしているものがあるか(cargo は、試験を流すあいだは鍵を放している)
+pub fn building(slot: &Path) -> bool {
+    let target = slot.join("target");
+    let here = format!("{}/", target.display());
+    crate::process::seen().iter().any(|p| {
+        let tool = p.argv.first().and_then(|a| a.rsplit('/').next()).unwrap_or_default();
+        let tool = ["cargo", "rustc", "rustdoc", "nix", "clippy"].iter().any(|t| tool.starts_with(t));
+        let inside = p.cwd.as_ref().is_some_and(|d| d.starts_with(slot));
+        let to = p.path("CARGO_TARGET_DIR").is_some_and(|d| d.starts_with(&target));
+        to || p.argv.iter().any(|a| a.contains(&here) || (inside && (tool || a.contains("target/"))))
+    })
+}
+
+fn is_lock(p: &Path) -> bool {
+    let name = file_name(p);
+    name.starts_with(".cargo") && name.ends_with("lock")
+}
+
+/// `target/debug` と、`--target` を付けたときの `target/<環境>/debug` など
+fn profiles(target: &Path) -> Vec<PathBuf> {
+    let top = entries(target).into_iter().filter(|p| real_dir(p));
+    top.flat_map(|p| entries(&p).into_iter().chain([p])).filter(|p| real_dir(p)).collect()
 }
 
 /// cargo が組み立てるあいだ掛ける鍵。取れたら、放すまで cargo は待つ
@@ -126,10 +155,7 @@ struct Held(Vec<std::fs::File>);
 impl Held {
     fn take(profile: &Path) -> Option<Held> {
         // `.cargo-lock`(新しい版は `.cargo-build-lock` なども)。1つも無いか、1つでも取れなければ、触らない
-        let is_lock = |p: &PathBuf| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(".cargo") && n.ends_with("lock"))
-        };
-        let locks: Vec<_> = entries(profile).into_iter().filter(is_lock).collect();
+        let locks: Vec<_> = entries(profile).into_iter().filter(|p| is_lock(p)).collect();
         let mut held = Held(Vec::new());
         for l in &locks {
             let f = std::fs::File::open(l).ok()?;
@@ -477,10 +503,35 @@ mod tests {
         let slot = std::fs::canonicalize(&s.0).unwrap();
         let root = slot.parent().unwrap().to_path_buf();
         let mut c = std::process::Command::new("sleep").arg("60").current_dir(&slot).spawn().unwrap();
-        assert_eq!(empty(&root, &slot).unwrap(), 0);
+        let git = |args: &[&str]| crate::worktree::git(&slot, args).unwrap();
+        git(&["init", "-q"]);
+        let kept = |why: &str| assert!(empty(&root, &slot).unwrap().is_none() && slot.join("target").exists(), "{why}");
         c.kill().unwrap();
         c.wait().unwrap();
-        assert!(slot.join("target").exists());
-        assert!(empty(&root, &slot).unwrap() > 0 && !slot.join("target").exists() && slot.exists());
+        kept("git が無視していない");
+        std::fs::write(slot.join(".gitignore"), "target\n").unwrap();
+        let mut c = std::process::Command::new("sleep").arg("60").current_dir(&slot).spawn().unwrap();
+        kept("中で動いている");
+        c.kill().unwrap();
+        c.wait().unwrap();
+        let lock = std::fs::File::options().append(true).create(true).open(s.at("debug/.cargo-lock")).unwrap();
+        lock.lock().unwrap();
+        kept("cargo が鍵を掛けている");
+        lock.unlock().unwrap();
+        // 枠の外から、ここへ組み立てている
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "claude_tmp::tests::waits_for_the_parent", "--ignored"])
+            .env("CARGO_TARGET_DIR", slot.join("target"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(building(&slot));
+        kept("外から組み立てている");
+        drop(c.stdin.take());
+        c.wait().unwrap();
+        let gone = empty(&root, &slot).unwrap().unwrap();
+        assert!(!slot.join("target").exists() && slot.join(".gitignore").exists());
+        gone.remove().unwrap();
     }
 }

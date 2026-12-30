@@ -163,12 +163,30 @@ pub fn unit(target: &Path, p: &Path) -> Result<()> {
 ///
 /// `busy` には、いまの場所を渡す(消す直前には、脇に置いた場所になる)
 pub fn built(root: &Path, top: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<bool> {
+    match built_aside(root, top, p, busy)? {
+        Some(gone) => gone.remove().map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// [`built`] と同じに確かめて、脇に置くところまでをする(消すのは時間がかかるので、鍵を放してからにできるように)
+pub fn built_aside(root: &Path, top: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<Option<Gone>> {
     inside(root, top)?;
     inside(top, p)?;
     if !rebuildable(p) || busy(p)? || !only_built(p)? {
-        return Ok(false);
+        return Ok(None);
     }
-    take(root, p, busy)
+    aside(root, p, busy)
+}
+
+/// 消すと決めて、脇に置いたもの。消さずに手を放しても、次の [`resume`] で消える
+#[must_use]
+pub struct Gone(PathBuf);
+
+impl Gone {
+    pub fn remove(self) -> Result<()> {
+        remove(&self.0)
+    }
 }
 
 /// `root` のすぐ下の `p` を、丸ごと消す。使っていれば(`busy`)、消さずに false。ほかに無い git の変更があるか、見分けられなければ、
@@ -204,8 +222,16 @@ fn inside(root: &Path, p: &Path) -> Result<()> {
 /// 先に脇へ置いて(あとから使おうとしたものから見えなくして)から、もう一度確かめ、消すと決めたものだけを消す。確かめられないものと、
 /// 戻せないものは、脇に残す
 fn take(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<bool> {
+    match aside(root, p, busy)? {
+        Some(gone) => gone.remove().map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// `p` を脇に置き、消すと決める。使っていれば、元に戻して None
+fn aside(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<Option<Gone>> {
     if busy(p)? {
-        return Ok(false);
+        return Ok(None);
     }
     let mark = crate::session::random_base36(8)?;
     let (held, gone) = (root.join(format!("{HELD}{mark}")), root.join(format!("{GONE}{mark}")));
@@ -218,13 +244,12 @@ fn take(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<b
     if matches!(used, Ok(false)) && !p.exists() {
         std::fs::rename(&held, &gone)?;
         let _ = std::fs::remove_file(&from);
-        remove(&gone)?;
-        return Ok(true);
+        return Ok(Some(Gone(gone)));
     }
     ensure!(!p.exists(), "片付けているあいだに作り直されたので、前のものを {} に残した", held.display());
     std::fs::rename(&held, p)?;
     let _ = std::fs::remove_file(&from);
-    used.map(|_| false)
+    used.map(|_| None)
 }
 
 /// 前に、消している途中で本体が終わったものを片付ける:脇に置いただけのものは元の場所に戻し(ふさがっていれば、触らない)、消すと決めた

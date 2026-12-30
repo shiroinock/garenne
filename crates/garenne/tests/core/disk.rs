@@ -22,6 +22,7 @@ fn a_low_disk_empties_only_idle_slots() {
         std::fs::create_dir_all(s.join("target/debug")).unwrap();
         std::fs::write(s.join("target/CACHEDIR.TAG"), "x").unwrap();
         std::fs::write(s.join("memo.txt"), "x").unwrap();
+        std::fs::write(s.join(".gitignore"), "target\n").unwrap();
     };
     [&done_slot, &going_slot, &mine].into_iter().for_each(|s| built(s));
     std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
