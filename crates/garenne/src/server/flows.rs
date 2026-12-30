@@ -532,7 +532,7 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
                 now.insert(id, Some((to, head, clean)));
             } else if no_desk && let Some(head) = seen {
                 // 窓口がいなければ人に出すので、画面に流し直す
-                let ready = clean && !super::tasks::task_acting(&core, &t).await;
+                let ready = clean && super::tasks::task_state(&core, &t).await == super::tasks::Doing::Rested;
                 now.insert(id, Some((String::new(), head, ready)));
             } else {
                 now.insert(id, before);

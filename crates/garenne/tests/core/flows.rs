@@ -1509,7 +1509,13 @@ fn the_desk_retries_a_fixed_step_without_asking_the_human() {
 
 /// 上限まで落ちて止まったところまで進める。質問の ID・タスク・リード・枠
 fn stop_at_limit(l: &Launcher) -> (String, String, String, PathBuf) {
-    let (id, lead, slot) = flow_task(l, "test -f good.txt");
+    stop_at_limit_with(l, &[])
+}
+
+/// 同じく、リードに環境 `env` を渡す
+fn stop_at_limit_with(l: &Launcher, env: &[(&str, &str)]) -> (String, String, String, PathBuf) {
+    let steps = "id = \"test\"\nkind = \"script\"\nrun = [\"sh\", \"-c\", \"test -f good.txt\"]\non_fail = \"impl\"\nmax_failures = 2\n";
+    let (id, lead, slot) = task_in(l, steps, env);
     ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
     for n in ["1", "3"] {
         wait_flow(l, &id, |f| f["status"]["run"] == n.parse::<u64>().unwrap() && f["at"] == "impl");
@@ -1681,7 +1687,7 @@ fn what_is_raised_after_a_fix_is_shown_to_the_human() {
 #[test]
 fn a_fix_without_a_desk_is_asked_to_the_human() {
     let l = Launcher::with_env(&[FAST, &[("GARENNE_FIXED_POLL_MS", "200")]].concat());
-    let (ask, id, _, slot) = stop_at_limit(&l);
+    let (ask, id, _, slot) = stop_at_limit_with(&l, &[("GARENNE_FAKE_IDLE", "1")]);
     let mut screen = Screen::subscribed(&l.core.dir);
     screen.asks_until("まだ出さない", |a| a.is_empty());
     // 人が文で答えたあとの直しでも、同じ
@@ -1705,8 +1711,16 @@ fn a_fix_without_a_desk_is_asked_to_the_human() {
 /// 本体を立て直しても、だれも動いていない時間は続きから数える(人に出ていたものが、引っ込まない)
 #[test]
 fn idle_time_goes_on_after_the_core_restarts() {
-    let env = &[FAST, &[("GARENNE_IDLE_ASK_MS", "1500"), ("GARENNE_TASK_POLL_MS", "300"), ("GARENNE_WORDS_MS", "0")]]
-        .concat();
+    let env = &[
+        FAST,
+        &[
+            ("GARENNE_IDLE_ASK_MS", "1500"),
+            ("GARENNE_TASK_POLL_MS", "300"),
+            ("GARENNE_WORDS_MS", "0"),
+            ("GARENNE_ACTED_POLL_MS", "200"),
+        ],
+    ]
+    .concat();
     let mut l = Launcher::with_env(env);
     ok(&l.cli(&["start", "claude", "--role", "desk"]));
     let (_, id, ..) = stop_at_limit(&l);
@@ -1715,13 +1729,19 @@ fn idle_time_goes_on_after_the_core_restarts() {
         assert!(Instant::now() < until, "人に出ない");
         std::thread::sleep(Duration::from_millis(100));
     }
+    // 続きが書かれるのを待つ
+    std::thread::sleep(Duration::from_millis(1000));
     l.crash();
+    // 止まっていたあいだは数えない(数え直しもしない)
+    std::thread::sleep(Duration::from_millis(500));
     l.restart_with(env);
     assert_eq!(shown(&l).len(), 1);
-    // 書いてある、最後に作業していた時刻から数える
+
+    // 長く止まっていたあとでも、いきなり人に出さない
     l.crash();
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 3_600_000;
-    std::fs::write(l.core.data().join("acted.json"), serde_json::json!({ id: at }).to_string()).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let night = serde_json::json!({ "alive": now - 3_600_000, "tasks": { (id): now - 3_600_000 } });
+    std::fs::write(l.core.data().join("acted.json"), night.to_string()).unwrap();
     l.restart_with(env);
     assert!(shown(&l).is_empty());
 }

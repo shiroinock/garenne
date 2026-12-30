@@ -142,8 +142,6 @@ struct Core {
     /// タスクのセッションが作業しているのを、最後に見た時刻(止まったものが、いつから動いていないかを数えるため)
     /// 立て直しても続きから数えられるように、`acted.json` にも残す
     acted: Mutex<std::collections::HashMap<String, u64>>,
-    /// `acted.json` に書いてあるもの(書くあいだ持ち、古いもので上書きしないようにする)
-    acted_saved: tokio::sync::Mutex<std::collections::HashMap<String, u64>>,
     phone: PhoneDoor,
     /// ワークフローを進める作業が動いているタスク(1つのタスクで2つ動かさないように)
     flows: Mutex<std::collections::BTreeSet<String>>,
@@ -308,7 +306,6 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         room_short: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
-        acted_saved: tokio::sync::Mutex::new(acted.clone()),
         acted: Mutex::new(acted),
         telling: tokio::sync::Mutex::new(()),
         phone,
@@ -349,6 +346,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(tell_scope_reset(core.clone()));
     tokio::spawn(tell_changes(core.clone()));
     tokio::spawn(watch_fixed(core.clone()));
+    tokio::spawn(keep_acted(core.clone()));
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));

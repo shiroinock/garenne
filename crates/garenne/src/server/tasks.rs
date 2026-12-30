@@ -221,64 +221,107 @@ pub(super) fn handed(t: &crate::task::TaskRec, ask: &str) -> bool {
     t.open_holds().next().is_none() && (limit || t.heard_on(ask).is_some())
 }
 
+/// `acted.json` の中身
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Acted {
+    /// 本体が動いていた、最後の時刻
+    alive: u64,
+    /// タスクごとの、動いていない時間を数え始める時刻
+    tasks: std::collections::HashMap<String, u64>,
+}
+
+impl Acted {
+    /// 本体が止まっていたあいだ(Mac を切っていた夜など)は、だれも動けないので、動いていない時間に数えない
+    fn resumed(self, now: u64) -> std::collections::HashMap<String, u64> {
+        let down = now.saturating_sub(self.alive);
+        self.tasks.into_iter().map(|(id, at)| (id, (at + down).min(now))).collect()
+    }
+}
+
 fn acted_file(data: &Path) -> PathBuf {
     data.join("acted.json")
 }
 
-/// 前の本体が見た、タスクのセッションが最後に作業していた時刻(読めなければ、見ていないとする)
+/// 前の本体が見ていた、数え始める時刻(読めなければ、見ていないとする)
 pub(super) fn load_acted(data: &Path) -> std::collections::HashMap<String, u64> {
-    std::fs::read(acted_file(data)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let acted: Option<Acted> = std::fs::read(acted_file(data)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    acted.unwrap_or_default().resumed(crate::store::now_ms())
 }
 
-/// 最後に作業していた時刻 `at` を書くか。作業中は1分おきに、止まったら最後の時刻を1度だけ書く
-fn acted_due(saved: Option<u64>, at: u64, acting: bool) -> bool {
-    at > saved.map_or(0, |s| s + if acting { 60_000 } else { 0 })
-}
-
-/// タスク `id` の最後に作業していた時刻が、書いてあるものより進んでいたら書く。終わったタスクの分は落とす(書けなくても、
-/// 立て直したあとの数え始めが早まるだけ)
-async fn save_acted(core: &Arc<Core>, id: &str, acting: bool) {
-    let mut saved = core.acted_saved.lock().await;
-    let mut acted = core.acted.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if !acted.get(id).is_some_and(|at| acted_due(saved.get(id).copied(), *at, acting)) {
-        return;
+/// 数え始める時刻を、1分おきに書く(終わったタスクの分は落とす。書けなくても、数え始めがずれるだけ)
+pub(super) async fn keep_acted(core: Arc<Core>) {
+    let every = std::env::var("GARENNE_ACTED_POLL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000);
+    let mut failed = false;
+    loop {
+        tokio::time::sleep(Duration::from_millis(every)).await;
+        let open = |t: &mut crate::task::Tasks| {
+            Ok(t.all().filter(|t| !t.closed).map(|t| t.id.clone()).collect::<std::collections::HashSet<_>>())
+        };
+        let Ok(open) = with_tasks(&core, open).await else { continue };
+        let tasks = {
+            let mut acted = core.acted.lock().unwrap_or_else(|e| e.into_inner());
+            acted.retain(|id, _| open.contains(id));
+            acted.clone()
+        };
+        let (file, acted) = (acted_file(&core.data_dir), Acted { alive: crate::store::now_ms(), tasks });
+        let write = move || {
+            let tmp = file.with_extension("tmp");
+            std::fs::write(&tmp, serde_json::to_vec(&acted)?)?;
+            Ok::<_, anyhow::Error>(std::fs::rename(&tmp, &file)?)
+        };
+        let wrote = tokio::task::spawn_blocking(write).await.map_err(anyhow::Error::from).and_then(|r| r);
+        if let Err(e) = &wrote
+            && !failed
+        {
+            eprintln!("garenne: タスクが最後に動いた時刻を書けない: {e:#}");
+        }
+        failed = wrote.is_err();
     }
-    let open = with_tasks(core, |t| Ok(t.all().filter(|t| !t.closed).map(|t| t.id.clone()).collect::<Vec<_>>())).await;
-    let Ok(open) = open else { return };
-    acted.retain(|id, _| open.contains(id));
-    let (file, text) = (acted_file(&core.data_dir), serde_json::to_vec(&acted));
-    let write = move || {
-        let tmp = file.with_extension("tmp");
-        std::fs::write(&tmp, text?)?;
-        Ok::<_, anyhow::Error>(std::fs::rename(&tmp, &file)?)
-    };
-    match tokio::task::spawn_blocking(write).await {
-        Ok(Ok(())) => *saved = acted,
-        Ok(Err(e)) => eprintln!("garenne: タスクが最後に動いた時刻を書けない: {e:#}"),
-        Err(_) => {}
-    }
 }
 
-/// タスクのセッション(リードと、リードが立てたもの)のどれかが作業中か
-pub(super) async fn task_acting(core: &Arc<Core>, t: &crate::task::TaskRec) -> bool {
+/// タスクのセッション(リードと、リードが立てたもの)の様子。どれかが作業中なら `Acting`、全部が手を止めていると
+/// 分かっていれば `Rested`
+pub(super) async fn task_state(core: &Arc<Core>, t: &crate::task::TaskRec) -> Doing {
+    let mut all = Doing::Rested;
     for id in t.lead.iter().chain(&t.sessions).collect::<std::collections::BTreeSet<_>>() {
-        if session_acting(core, id).await {
-            return true;
+        match session_state(core, id).await {
+            Doing::Acting => return Doing::Acting,
+            Doing::Unknown => all = Doing::Unknown,
+            Doing::Rested => {}
         }
     }
-    false
+    all
 }
 
-/// セッションが、いま作業しているか。読んでいない知らせがあるだけのもの(読まずに止まっている)と、様子の分からないものは違う
-async fn session_acting(core: &Arc<Core>, id: &str) -> bool {
+/// セッションが作業しているか
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Doing {
+    Acting,
+    /// 手を止めているか、もういない
+    Rested,
+    /// 状態を知らせないか、許しを待って途中で止まっている
+    Unknown,
+}
+
+/// 読んでいない知らせがあるだけのもの(読まずに止まっている)は、作業中としない
+async fn session_state(core: &Arc<Core>, id: &str) -> Doing {
     if !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(id).is_empty() {
-        return true;
+        return Doing::Acting;
     }
     let l = id.to_string();
-    let Ok(Some(rec)) = with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await else { return false };
-    !rec.stopped
-        && !matches!(agent_running(core, &rec).await, Ok(false))
-        && agent_state(&rec).await.is_some_and(|s| !["idle", "blocked"].contains(&s.as_str()))
+    let rec = match with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await {
+        Ok(Some(rec)) if !rec.stopped => rec,
+        Ok(_) => return Doing::Rested,
+        Err(_) => return Doing::Unknown,
+    };
+    if matches!(agent_running(core, &rec).await, Ok(false)) {
+        return Doing::Rested;
+    }
+    match agent_state(&rec).await.as_deref() {
+        Some("idle") => Doing::Rested,
+        None | Some("blocked") => Doing::Unknown,
+        Some(_) => Doing::Acting,
+    }
 }
 
 /// リードか窓口に渡してある `ask` が、長くだれにも動かされていないなら、最後に動いてからの時間(ミリ秒)。人に出さずに
@@ -289,16 +332,13 @@ pub(super) async fn left_idle(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &
     let held = t.holds.iter().filter_map(|h| h.done.as_ref()).map(|d| d.at_ms).max().unwrap_or(0);
     let now = crate::store::now_ms();
     // タスクのセッションが作業中なら、動いている。止まったら、そこから数える
-    let acting = task_acting(core, t).await;
-    let seen = {
+    let acting = task_state(core, t).await == Doing::Acting;
+    let since = {
         let mut acted = core.acted.lock().unwrap_or_else(|e| e.into_inner());
-        if acting {
-            acted.insert(t.id.clone(), now);
-        }
-        acted.get(&t.id).copied().unwrap_or(0)
+        let at = acted.entry(t.id.clone()).or_default();
+        *at = if acting { now } else { since.max(held).max(*at) };
+        *at
     };
-    save_acted(core, &t.id, acting).await;
-    let since = since.max(held).max(seen);
     if now < since + idle_ms() {
         return None;
     }
@@ -376,7 +416,7 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
                         && t.flow.as_ref().is_some_and(|f| ask.id == crate::ask::flow_id(&t.id, f.asked))
                         && holder_of(core, crate::session::Role::Desk).await.is_err()
                         && super::flows::fixed_now(core, &t).await.unwrap_or(false)
-                        && !task_acting(core, &t).await
+                        && task_state(core, &t).await == Doing::Rested
                     {
                         keep = false;
                     }
@@ -892,18 +932,13 @@ mod acted_tests {
     use super::*;
 
     #[test]
-    fn the_last_time_a_task_worked_keeps_being_written() {
-        // 作業が続くあいだ、30 秒おきに見ても、書いた時刻は1分より古くならない
-        let mut saved = None;
-        for at in (1_000_000..5_000_000).step_by(30_000) {
-            if acted_due(saved, at, true) {
-                saved = Some(at);
-            }
-            assert!(at - saved.unwrap() <= 60_000, "{at}");
-        }
-        // 止まったら、最後の時刻を1度だけ書く
-        let last = saved.unwrap() + 30_000;
-        assert!(acted_due(saved, last, false));
-        assert!(!acted_due(Some(last), last, false));
+    fn time_while_the_core_is_down_is_not_counted() {
+        // 30 分動いていないところで止め、9時間あとに立ち上げても、30 分のまま
+        let (half, night) = (30 * 60_000, 9 * 3_600_000);
+        let acted = Acted { alive: 10 * night, tasks: [("t".to_string(), 10 * night - half)].into() };
+        assert_eq!(acted.resumed(11 * night)["t"], 11 * night - half);
+        // 時計が戻っていても、先の時刻にはしない
+        let acted = Acted { alive: 100, tasks: [("t".to_string(), 90)].into() };
+        assert_eq!(acted.resumed(50)["t"], 50);
     }
 }
