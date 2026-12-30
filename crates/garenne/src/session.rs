@@ -85,8 +85,9 @@ pub struct SessionRec {
     /// garenne の ID を引き直すのに使う
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
-    /// この起動で持ったことのある会話(ほかのセッションに引き継がれたものも)。記録の行から組み立て直すので、書かない
-    #[serde(skip)]
+    /// この起動で持ったことのある会話(ほかのセッションに引き継がれたものも)
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    #[schemars(skip)]
     pub talks: std::collections::BTreeSet<String>,
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1013,11 +1014,13 @@ mod tests {
         for (id, conv) in [("a", "x"), ("a", "y"), ("b", "x"), ("b", "z")] {
             s.set_conversation(id, conv).unwrap();
         }
+        // 届け出たときに分かっている会話(続きを、新しい ID で開いたとき)は、立てた記録に入る
+        s.started(SessionRec { talks: ["t".to_string()].into(), ..rec("c") }).unwrap();
         // 同じ起動の書き直しでは、忘れない
         s.set_read_only("a", true).unwrap();
         let talks = |s: &Sessions, id: &str| s.get(id).unwrap().talks.iter().cloned().collect::<Vec<_>>().concat();
         for s in [&s, &Sessions::load(&dir).unwrap()] {
-            assert_eq!((talks(s, "a"), talks(s, "b")), ("xy".into(), "xz".into()));
+            assert_eq!((talks(s, "a"), talks(s, "b"), talks(s, "c")), ("xy".into(), "xz".into(), "t".into()));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

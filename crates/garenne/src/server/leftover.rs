@@ -5,7 +5,7 @@ use crate::leftover::{Ended, Origin, Proc};
 use crate::session::SessionRec;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// 見る間(`GARENNE_LEFTOVER_POLL_MS`。0 なら、セッションを止めたときにだけ見る)。自分で終わったセッションと、本体が止まっていた
+/// 見る間(`GARENNE_LEFTOVER_POLL_MS`。0 なら、セッションを止めたときと、タスクを片付けるときにだけ見る)。自分で終わったセッションと、本体が止まっていた
 /// あいだに終わったものは、これで見つける
 pub(super) fn interval() -> Option<Duration> {
     let ms = std::env::var("GARENNE_LEFTOVER_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(30_000);
@@ -25,7 +25,9 @@ pub(super) async fn watch(core: Arc<Core>, every: Duration) {
 /// `ids` を止めるよう頼んだあと、終わりきるのを少し待って、残したものを止める(終わりきらなければ、次の見張りに任せる)
 pub(super) async fn after_stop(core: &Arc<Core>, ids: Vec<String>) {
     let recs = with_sessions(core, move |s, _| Ok(ids.iter().filter_map(|i| s.get(i).cloned()).collect())).await;
-    let recs: Vec<SessionRec> = recs.unwrap_or_default();
+    let mut recs: Vec<SessionRec> = recs.unwrap_or_default();
+    // シェルのペインのものは、エージェントが終わってもシェルが残るので、待っても終わらない
+    recs.retain(|r| !r.pane);
     // 持ち手は、頼んで 3 秒で落とす
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
     while tokio::time::Instant::now() < until {
@@ -118,8 +120,12 @@ async fn ended(core: &Arc<Core>, all: &[Proc]) -> Ended {
     'marks: for mark in marks {
         // 人がシェルのペインで立てたものは、止めない(エージェントだけを終えて、立てさせたものは使い続けることがある)
         let Some(rec) = recs.get(&mark.0).filter(|r| !r.pane && r.pty == mark.1) else { continue };
-        // 同じ会話を持ったことのあるセッションが動いていれば、続きから使っているかもしれない
-        let kin = |r: &&SessionRec| r.id == rec.id || !r.talks.is_disjoint(&rec.talks);
+        // 同じ会話を持ったことのあるセッションが動いていれば、続きから使っているかもしれない。人がペインで開いたばかりで、まだ
+        // 会話が届いていないもの(`codex resume --last` など)も、続きかもしれない
+        let kin = |r: &&SessionRec| {
+            let new = r.pane && r.agent == rec.agent && r.talks.is_empty();
+            r.id == rec.id || !r.stopped && (new || !r.talks.is_disjoint(&rec.talks))
+        };
         for r in recs.values().filter(kin) {
             if !over(r, &mut asked).await {
                 continue 'marks;
