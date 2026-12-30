@@ -267,7 +267,8 @@ impl Settings {
         c.args(["run", "--no-masking"]).arg(format!("--env-file={}", self.env.display())).arg("--");
         c.arg(std::env::current_exe()?).arg("push-send");
         // 1Password のアプリとの連携は使わない(サービスアカウントで読む)。付けるのは、公式の説明書に載っている指定だけ
-        // (https://www.1password.dev/cli/environment-variables/)。それでも macOS の許可の窓が出て、op が止まることはある(`Stuck`)
+        // (https://www.1password.dev/cli/environment-variables/)。それでも macOS が「ほかのアプリのデータ」を
+        // 使ってよいかの窓を出し、op が止まることはある。止め方は説明書に無いので、人が「許可」を押す。返らなければ1回で止める(`Stuck`)
         c.env("OP_BIOMETRIC_UNLOCK_ENABLED", "false");
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
