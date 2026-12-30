@@ -70,6 +70,8 @@ pub(crate) struct Session {
     /// 子の終了コード。子の回収と記録は、この鍵の中で一度にする(SIGKILL を送る側も同じ鍵の中で、
     /// まだ回収していないことを確かめてから送る。回収済みの PID は使い回されうるので)
     exit: Mutex<Option<u32>>,
+    /// 終わった順に片付けるための、終わった時刻
+    ended: std::sync::OnceLock<std::time::Instant>,
     attached: Mutex<usize>,
     /// つないでいる画面と、大きさを決める持ち主。大きさを当てるのも、この鍵の中でする(替わる順と、当たる順をそろえるため)
     viewers: Mutex<Viewers>,
@@ -451,14 +453,14 @@ fn exit_code_of(status: portable_pty::ExitStatus) -> u32 {
     128
 }
 
-/// 終わったセッション(つないでいる呼び手がいないもの)を、新しい順にこの数だけ残す
+/// 終わったセッション(つないでいる呼び手がいないもの)を、終わったのが新しい順にこの数だけ残す
 const KEEP_EXITED: usize = 16;
 
 fn prune(state: &Shared) {
     let mut st = state.lock().unwrap();
-    // sessions は数字の順に並んでいるので、頭から古い
-    let dead: Vec<u64> =
-        st.sessions.values().filter(|s| !s.alive() && *s.attached.lock().unwrap() == 0).map(|s| s.num).collect();
+    let mut dead: Vec<_> = st.sessions.values().filter(|s| !s.alive() && *s.attached.lock().unwrap() == 0).collect();
+    dead.sort_by_key(|s| s.ended.get().copied());
+    let dead: Vec<u64> = dead.iter().map(|s| s.num).collect();
     let over = dead.len().saturating_sub(KEEP_EXITED);
     for num in dead.into_iter().take(over) {
         st.sessions.remove(&num);
@@ -613,6 +615,7 @@ fn start(
         records,
         changed,
         exit: Mutex::new(None),
+        ended: Default::default(),
         attached: Mutex::new(0),
         viewers: Mutex::new(Viewers::new((cols, rows))),
         token: Mutex::new(status_token),
@@ -673,12 +676,14 @@ fn start(
                         // exit(129) するエージェントもある)
                         let stopped = session.stopping.load(std::sync::atomic::Ordering::SeqCst);
                         let code = exit_code_of(status);
+                        let _ = session.ended.set(std::time::Instant::now());
                         *exit = Some(code);
                         finish_status(&session, code, stopped);
                         break;
                     }
                     Ok(None) => {}
                     Err(_) => {
+                        let _ = session.ended.set(std::time::Instant::now());
                         *exit = Some(u32::MAX);
                         finish_status(&session, u32::MAX, false);
                         break;
@@ -978,6 +983,9 @@ async fn pump(
             if !closed {
                 continue;
             }
+        } else if notice.is_some() {
+            // 続けて知らせるものがあるかもしれない
+            continue;
         }
         if closed {
             // 最後の出力まで送ったら、終了コードを送って切る(呼び手があとで一覧を引かなくてよいように)

@@ -142,6 +142,11 @@ impl Pace {
         })
     }
 
+    /// 期間が始まったばかりで、割合がまだ大きく揺れるか
+    pub fn early(&self) -> bool {
+        self.week.elapsed < EARLY
+    }
+
     /// まんべんなく使う場合からの遅れ(ポイント。使いすぎなら負)
     pub fn behind(&self) -> f64 {
         self.week.elapsed - f64::from(self.week.used)

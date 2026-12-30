@@ -744,6 +744,58 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
 
+/// 直したあとの中身を、実装と別のエージェントがまだ見ていなければ、最後のレビューは、枠によらず別のほうにする
+#[test]
+fn the_last_review_goes_to_the_other_agent_when_it_has_not_seen_the_fix() {
+    let l = Launcher::new();
+    let step = "id = \"eye\"\nkind = \"review\"\ntier = \"light\"\nother_agent = true\non_fail = \"impl\"\nmax_rounds = 1\n\
+                on_limit = \"pass\"\n[[step]]\nid = \"rev\"\nkind = \"review\"\ntier = \"light\"\non_fail = \"impl\"\nmax_rounds = 3\n";
+    let (id, lead, slot) = task_with(&l, step);
+    let both = r#"[{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]"#;
+    let text = format!("default = \"p\"\n[profile.p]\nlight = {both}\nstandard = {both}\nheavy = {both}\n");
+    std::fs::write(l.core.dir.join("config/garenne/profiles.toml"), text).unwrap();
+    let flow = |args: &[&str]| ok(&l.cli_as(Some(&lead), &[&["task", "flow"], args, &["--task", &id]].concat()));
+    // どちらのエージェントの形でも答える
+    let answer = |findings: serde_json::Value| {
+        let report = serde_json::json!({"findings": findings, "aspects": []});
+        let claude =
+            serde_json::json!({"type": "result", "subtype": "success", "is_error": false, "structured_output": report});
+        let sh = format!(
+            "case \"$*\" in exec*|*\\ exec\\ *) cat <<'END'\n{report}\nEND\n;; *) cat <<'END'\n{claude}\nEND\n;; esac\n"
+        );
+        std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
+    };
+    answer(
+        serde_json::json!([{"severity": "important", "file": "a.txt", "line": 1, "summary": "指摘", "scenario": "場面", "aspect": null}]),
+    );
+    flow(&["start", "mini"]);
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    commit(&slot, "a.txt");
+    flow(&["done", "1"]);
+    // 実装はリード(Claude)なので、別の目は Codex
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "judging");
+    assert_eq!(f["runs"][1]["made"]["agent"], "codex", "{f}");
+    flow(&["judge", "2", "--accept", "1"]);
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == 3);
+    commit(&slot, "b.txt");
+    answer(serde_json::json!([]));
+    flow(&["done", "3"]);
+    // 別の目は上限で飛ばすので、最後のレビューが Codex になる
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    let runs = f["runs"].as_array().unwrap();
+    assert_eq!((&runs[3]["step"], &runs[3]["result"]), (&"eye".into(), &"skipped".into()), "{f}");
+    assert_eq!((&runs[4]["step"], &runs[4]["made"]["agent"]), (&"rev".into(), &"codex".into()), "{f}");
+
+    // 別の目が、同じ中身をもう見ていれば、並びの先頭
+    flow(&["start", "mini"]);
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "running" && f["at"] == "impl");
+    flow(&["done", &f["status"]["run"].to_string()]);
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    let runs = f["runs"].as_array().unwrap();
+    let of = |step: &str| &runs.iter().rfind(|r| r["step"] == step).unwrap()["made"]["agent"];
+    assert_eq!((of("eye"), of("rev")), (&"codex".into(), &"claude".into()), "{f}");
+}
+
 const VERIFY: &str = "id = \"ver\"\nkind = \"verify\"\ntier = \"light\"\non_fail = \"impl\"\nmax_failures = 2\n";
 
 /// 自分の既定の方針で、どのファイルにも `verify` を当てる(空なら、どの規則も書かない)

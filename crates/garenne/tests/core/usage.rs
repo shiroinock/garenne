@@ -76,3 +76,87 @@ fn usage_is_asked_shown_and_recorded() {
     let stats: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["stats", "--json"]))).unwrap();
     assert_eq!(stats["now"]["usage"][0]["peak"], 13, "{stats}");
 }
+
+/// 使用量を聞かれたときだけ `answer` を流し、ほかは元の振りに任せる
+fn answering(l: &Launcher, name: &str, when: &str, answer: &str) {
+    let dir = l.core.dir.join("core-bin");
+    let orig = l.core.dir.join(format!("{name}.orig"));
+    if !orig.exists() {
+        std::fs::copy(dir.join(name), &orig).unwrap();
+    }
+    fake(l, name, &format!("case \"$*\" in {when}) {answer};; esac\nexec '{}' \"$@\"", orig.display()));
+}
+
+#[test]
+fn a_tier_goes_to_the_agent_with_more_room() {
+    let l = Launcher::with_env(&[("GARENNE_USAGE_POLL_MS", "300")]);
+    let text = r#"default = "p"
+[profile.p]
+light = [{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]
+review.light = [{ agent = "claude", model = "r" }, { agent = "codex", model = "x" }]
+standard = { agent = "claude", model = "c" }
+heavy = { agent = "claude", model = "c" }
+"#;
+    std::fs::create_dir_all(l.core.dir.join("config/garenne")).unwrap();
+    std::fs::write(l.core.dir.join("config/garenne/profiles.toml"), text).unwrap();
+    // 立てたセッションの、記録に残ったもの
+    let started = |args: &[&str]| {
+        let id = ok(&l.cli(&[&["start", "--role", "none"], args].concat())).trim().to_string();
+        let log = std::fs::read_to_string(l.core.data().join("sessions.jsonl")).unwrap();
+        let line = log.lines().find(|r| r.contains(&format!("\"{id}\"")) && r.contains("\"pick\"")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let find = |v: &serde_json::Value| v.as_object().unwrap().values().find(|x| x["pick"].is_object()).cloned();
+        if v["pick"].is_object() { v } else { find(&v).unwrap() }
+    };
+    // 数字がまだ無いので、先頭
+    let s = started(&["--tier", "light"]);
+    assert_eq!((&s["agent"], &s["pick"]["why"]["by"]), (&"claude".into(), &"first".into()), "{s}");
+    assert!(s["pick"]["rooms"][0]["why"].is_string(), "{s}");
+
+    // 週の半ばで、Claude は使いすぎ、Codex は余っている
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let resets = (now / 86400 + 3) * 86400 + 14 * 3600;
+    let day = format!(
+        "$(LC_ALL=C date -u -d @{resets} '+%b %-d, %Y' 2>/dev/null || LC_ALL=C date -u -r {resets} '+%b %-d, %Y')"
+    );
+    answering(
+        &l,
+        "claude",
+        "*/usage*",
+        &format!(
+            "echo \"{{\\\"result\\\":\\\"Current week (all models): 90% used · resets {day} at 2pm (UTC)\\\"}}\"; exit 0"
+        ),
+    );
+    answering(
+        &l,
+        "codex",
+        "*app-server*",
+        &format!(
+            "read a; read b; read c; echo '{{\"id\":1,\"result\":{{}}}}'; \
+             echo '{{\"id\":2,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":10,\"windowDurationMins\":10080,\"resetsAt\":{resets}}}}}}}}}'; exec sleep 600"
+        ),
+    );
+    let mut s = Screen::subscribed(&l.core.dir);
+    usage_until(&mut s, "数字", |c, x| c["windows"][0]["used"] == 90 && x["windows"][0]["used"] == 10);
+    let s = started(&["--tier", "light"]);
+    assert_eq!((&s["agent"], &s["pick"]["model"]), (&"codex".into(), &"x".into()), "{s}");
+    assert_eq!(s["pick"]["why"]["by"], "room", "{s}");
+    assert!(s["pick"]["rooms"][0]["behind"].as_i64().unwrap() < 0, "{s}");
+    assert!(s["pick"]["rooms"][1]["per_day"].as_u64().unwrap() > 20, "{s}");
+    // 窓口がいなければ、役を指さずに立てたものが窓口になる。それも枠で替えない
+    let id = ok(&l.cli(&["start", "--tier", "light"])).trim().to_string();
+    let views = l.sessions();
+    let desk = views.iter().find(|s| s["id"] == id.as_str()).unwrap();
+    assert_eq!((&desk["role"], &desk["agent"]), (&"desk".into(), &"claude".into()), "{desk}");
+    // 窓口がいれば、役の無いものとして枠で選ぶ
+    let id = ok(&l.cli(&["start", "--tier", "light"])).trim().to_string();
+    assert!(l.sessions().iter().any(|s| s["id"] == id.as_str() && s["agent"] == "codex" && s["role"].is_null()));
+    // レビューの役(Claude Code でしか立てられない)とリードは、枠で替えない
+    for role in ["review", "lead"] {
+        let id = ok(&l.cli(&["start", "--tier", "light", "--role", role])).trim().to_string();
+        assert!(l.sessions().iter().any(|s| s["id"] == id.as_str() && s["agent"] == "claude"), "{role}");
+    }
+    // 候補が1つの段階と、名指しは替えない
+    assert_eq!(started(&["--tier", "standard"])["agent"], "claude");
+    assert_eq!(started(&["claude"])["pick"]["why"]["by"], "named");
+}

@@ -137,7 +137,7 @@ final class AnswerState: ObservableObject {
         // このモードだけのターミナルは、つなぎ直さずに渡す(閉じても外さないように、先に手放す)
         if let s, let mine = own.removeValue(forKey: s.id) { born[mine.id] = nil }
         ViewerLog.write("out", to: "answer.jsonl", ["to": newSpace ? "space" : "pane"])
-        SwitcherState.shared.close()
+        SwitcherState.closeSearch()
         close()
         // 重ねて出しているサイドバーに隠れないように(見えない質問が、キーを受けてしまう)
         SidebarState.shared.yield()
@@ -161,7 +161,7 @@ final class AnswerState: ObservableObject {
     /// `id` があれば、それを選んで見せる
     func open(_ id: String? = nil) {
         if !isOpen {
-            SwitcherState.shared.close()
+            SwitcherState.closeSearch()
             OverviewState.shared.close()
             KanbanState.shared.close()
             (isOpen, talking, column, opened) = (true, false, .question, Date())
@@ -341,7 +341,7 @@ final class AnswerState: ObservableObject {
     func narrowed() { if narrow, column != .terminal, moved == moves { talking = false } }
 
     func toList() {
-        SwitcherState.shared.close()
+        SwitcherState.closeSearch()
         guard listShown, !order.isEmpty else { return }
         moved = moves
         (column, returns) = (.list, returns + 1)
@@ -523,7 +523,7 @@ final class AnswerState: ObservableObject {
 
     func toTerminal() {
         guard isOpen, partner != nil else { return }
-        SwitcherState.shared.close()
+        SwitcherState.closeSearch()
         if !talking { talking = true }
         fit()
         moves += 1
@@ -542,7 +542,7 @@ final class AnswerState: ObservableObject {
 
     /// 質問に戻る。`keepTalking` なら、狭い窓で出しているターミナルは、出したままにする
     func toQuestion(keepTalking: Bool = false) {
-        SwitcherState.shared.close()
+        SwitcherState.closeSearch()
         // 見えない質問を、キーで動かさないように
         if !keepTalking || narrow { talking = false }
         moved = moves
@@ -1039,13 +1039,14 @@ struct AnswerKeys: NSViewRepresentable {
             // 後ろのサイドバーなどの書く欄に移った(ここの欄なら、少しあとに writing が立つ)
             if let t = r as? NSTextView, t.isFieldEditor, t.isEditable {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                    if let self, state.isOpen, !state.writing, !SwitcherState.shared.isOpen, self.window?.firstResponder === t { self.window?.makeFirstResponder(self) }
+                    if let self, state.isOpen, !state.writing, !SwitcherState.searching, self.window?.firstResponder === t { self.window?.makeFirstResponder(self) }
                 }
                 return
             }
             // 質問の文を選んでいる(ここの見張りなので、このモードの文だけが来る)
             if let t = r as? NSText, !t.isEditable, !PaneContent.holds(t) { return state.reads() }
             if r === self { return state.landed() }
+            if SwitcherState.searching { return }
             if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || PaneContent.holds(r) { w.makeFirstResponder(self) }
         }
 
@@ -1054,7 +1055,7 @@ struct AnswerKeys: NSViewRepresentable {
 
         /// 書き込めない文が受けているキーなら、こちらで扱う
         private func reading(_ e: NSEvent) -> Bool {
-            guard AnswerState.shared.isOpen, !SwitcherState.shared.isOpen, let w = window, e.window === w, w.attachedSheet == nil,
+            guard AnswerState.shared.isOpen, !SwitcherState.searching, let w = window, e.window === w, w.attachedSheet == nil,
                   let r = w.firstResponder as? NSView, r !== self, !(r is TerminalNSView), !(r is NSControl), (r as? NSText)?.isEditable != true,
                   !(r is NSTextInputClient && !(r is NSText)) else { return false }
             return handle(e)

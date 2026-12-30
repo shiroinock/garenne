@@ -966,6 +966,15 @@ impl Flow {
         }
     }
 
+    /// このワークフローで、実装 `made` と別のエージェントが、commit `head` をもう見たか(直す前のものを見た回と、答えを使えなかった
+    /// 回は数えない)
+    pub fn seen_by_other(&self, made: crate::session::Agent, head: &str) -> bool {
+        self.runs
+            .iter()
+            .filter(|r| r.head == head && r.result != Some(RunResult::Void))
+            .any(|r| r.review.as_ref().is_some_and(|v| v.agent != made))
+    }
+
     /// commit `head` を動かして確かめた、段ごとの結果(レビューに渡す。定義の順)
     pub fn verified_at(&self, head: &str) -> Vec<VerifiedAt<'_>> {
         let wf = crate::workflow::parse(&self.def).ok();

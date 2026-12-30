@@ -15,6 +15,8 @@ pub enum Why {
     Default,
     /// プロファイルの候補の先頭
     First { profile: String },
+    /// プロファイルの候補のうち、週の枠がはっきり余っているほう
+    Room { profile: String },
     /// 先頭では役に合わないので、並びの中から合うものにした(実装と違うほうのレビュー、Claude Code でしか流せないもの)
     Fit { profile: String },
     /// プロファイルが無いので、決まったものにした
@@ -39,6 +41,7 @@ impl Why {
             Why::Named => "名指し".into(),
             Why::Default => "指していないので、決まったもの".into(),
             Why::First { profile } => format!("プロファイル {profile} の先頭"),
+            Why::Room { profile } => format!("プロファイル {profile} のうち、枠が余っているほう"),
             Why::Fit { profile } => format!("プロファイル {profile} のうち、役に合うもの"),
             Why::NoProfile => "プロファイルが無い".into(),
             Why::Other => "分からない".into(),
@@ -57,6 +60,9 @@ pub struct Pick {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<Tier>,
     pub why: Why,
+    /// 選ぶときに見た、エージェントごとの週の枠(見ていなければ空)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<crate::split::Room>,
 }
 
 impl Pick {
@@ -64,7 +70,9 @@ impl Pick {
     pub fn text(&self, agent: Agent) -> String {
         let of = |name: &str, v: Option<&str>| v.map(|v| format!("、{name} {v}")).unwrap_or_default();
         let (model, effort) = (of("モデル", self.model.as_deref()), of("effort", self.effort.as_deref()));
-        format!("{}{model}{effort}{}({})", agent.name(), of("重さ", self.tier.map(Tier::name)), self.why.text())
+        let rooms = crate::split::text(&self.rooms);
+        let rooms = if rooms.is_empty() { rooms } else { format!("。{rooms}") };
+        format!("{}{model}{effort}{}({}{rooms})", agent.name(), of("重さ", self.tier.map(Tier::name)), self.why.text())
     }
 }
 
@@ -100,7 +108,13 @@ mod tests {
         let p: Pick = serde_json::from_str(r#"{"model":"m","tier":"heavy","why":{"by":"behind","x":1}}"#).unwrap();
         assert_eq!((p.why.clone(), p.tier), (Why::Other, Some(Tier::Heavy)));
         assert_eq!(p.text(Agent::Codex), "codex、モデル m、重さ heavy(分からない)");
-        let p = Pick { model: None, effort: None, tier: None, why: Why::First { profile: "pace".into() } };
+        let p = Pick {
+            model: None,
+            effort: None,
+            tier: None,
+            why: Why::First { profile: "pace".into() },
+            rooms: Vec::new(),
+        };
         let kept = serde_json::to_string(&p).unwrap();
         assert_eq!(kept, r#"{"why":{"by":"first","profile":"pace"}}"#);
         assert_eq!(serde_json::from_str::<Pick>(&kept).unwrap(), p);
