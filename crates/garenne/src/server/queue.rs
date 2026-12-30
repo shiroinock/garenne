@@ -135,9 +135,8 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
                     .await;
                 return Err(e);
             }
-            let proc = job.proc;
-            let stop = move || crate::runner::stop_left(proc, &[], None, false);
-            let left = tokio::task::spawn_blocking(stop).await?;
+            let Some(proc) = job.proc else { return Ok(()) };
+            let left = tokio::task::spawn_blocking(move || crate::runner::stop_asked(proc)).await?;
             if let Some((pid, _)) = left.first() {
                 anyhow::bail!("止めたが、残っているものがある(PID {pid})");
             }

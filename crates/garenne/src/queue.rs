@@ -186,6 +186,16 @@ pub struct Which {
     pub queued_ms: u64,
 }
 
+/// いま動いているプロセスの、親
+fn parents() -> HashMap<u32, u32> {
+    crate::process::running().iter().map(|p| (p.pid, p.parent)).collect()
+}
+
+/// `at` が、`top` か、その子孫か
+fn is_under(parents: &HashMap<u32, u32>, at: u32, top: u32) -> bool {
+    std::iter::successors(Some(at), |p| parents.get(p).copied()).take(64).any(|p| p == top)
+}
+
 impl Which {
     fn is(&self, j: &Job) -> bool {
         (j.id, j.queued_ms) == (self.id, self.queued_ms)
@@ -346,6 +356,8 @@ pub struct Queue {
     withdrawn: BTreeSet<u64>,
     /// 人が止めているもの
     stopped: BTreeSet<u64>,
+    /// 中から流していたものを、人が止めたか取り下げたもの
+    around: BTreeSet<u64>,
     /// 長引いて、人が止めたコマンド。あとこの回数を流し終えるまで、短いものとは見なさない
     hung: HashMap<(String, String), usize>,
     /// 人が先頭に出した、待っているもののプロセスと、押した時刻
@@ -368,6 +380,7 @@ impl Queue {
             done: VecDeque::new(),
             withdrawn: BTreeSet::new(),
             stopped: BTreeSet::new(),
+            around: BTreeSet::new(),
             hung: HashMap::new(),
             firsts: HashMap::new(),
         };
@@ -500,9 +513,10 @@ impl Queue {
     /// 人が、待っているものを取り下げる(待っている側には、口が閉じて伝わる)。取り下げたものを返す
     pub fn withdraw(&mut self, w: Which) -> Result<Job> {
         let job = self.waiting_mut(w)?.clone();
-        if job.proc.is_none() {
+        let Some((pid, _)) = job.proc else {
             bail!("ワークフローの段は、ここからは取り下げられない(タスクのほうで止める)");
-        }
+        };
+        self.mark_around(w.id, pid);
         self.withdrawn.insert(w.id);
         self.leave(w.id);
         Ok(job)
@@ -529,21 +543,24 @@ impl Queue {
     /// シグナルを送る直前に、止めたと印を付ける(早く付けると、自分で終わったものまで、止めたことになる)
     pub fn stopping(&mut self, w: Which) -> Result<()> {
         let (_, pid) = self.stoppable(w)?;
-        // 中から流しているもの(軽いものの中の重いもの、など)も一緒に止まる
-        let parents: HashMap<u32, u32> = crate::process::running().iter().map(|p| (p.pid, p.parent)).collect();
-        let inside = |mut at: u32| {
-            (0..64).any(|_| {
-                let here = at == pid;
-                at = parents.get(&at).copied().unwrap_or(0);
-                here
-            })
-        };
-        // 止めているあいだに順番が来るかもしれないので、待っているものにも付ける
+        self.mark_around(w.id, pid);
+        // 中から流しているもの(軽いものの中の重いもの、など)も一緒に止まる。止めているあいだに順番が来るかもしれないので、
+        // 待っているものにも付ける
+        let parents = parents();
         let jobs = self.running.iter().chain(self.waiting.iter().map(|(j, _)| j));
-        let all: Vec<u64> = jobs.filter(|j| j.proc.is_some_and(|p| inside(p.0))).map(|j| j.id).collect();
+        let inside = |j: &&Job| j.proc.is_some_and(|p| is_under(&parents, p.0, pid));
+        let all: Vec<u64> = jobs.filter(inside).map(|j| j.id).collect();
         self.stopped.extend(all);
         self.stopped.insert(w.id);
         Ok(())
+    }
+
+    /// 人が動かすもの `id`(プロセスは `pid`)を、中から流している外側のものを覚える
+    fn mark_around(&mut self, id: u64, pid: u32) {
+        let parents = parents();
+        let around = |j: &&Job| j.id != id && j.proc.is_some_and(|p| p.0 != pid && is_under(&parents, pid, p.0));
+        let all: Vec<u64> = self.running.iter().filter(around).map(|j| j.id).collect();
+        self.around.extend(all);
     }
 
     fn waiting_mut(&mut self, w: Which) -> Result<&mut Job> {
@@ -671,7 +688,9 @@ impl Queue {
         let Some(job) = self.running.iter().find(|j| j.id == id).cloned() else { return };
         let started = job.started_ms.unwrap_or(job.queued_ms);
         let status = self.exits.remove(&id).filter(|_| now.is_some()).and_then(|w| w.status());
-        let stopped = self.stopped.remove(&id);
+        // 中のものを人が止めたせいで落ちたのなら、失敗とは言えない。それでも 0 で終わったなら、通っている
+        let around = self.around.remove(&id) && status.is_none_or(|s| s.code() != Some(0));
+        let stopped = self.stopped.remove(&id) || around;
         self.record(Event::Ended {
             waited_ms: started.saturating_sub(job.queued_ms),
             ran_ms: now.map(|n| n.saturating_sub(started)),

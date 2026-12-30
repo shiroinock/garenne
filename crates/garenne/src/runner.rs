@@ -380,6 +380,14 @@ pub(crate) fn stop_left(
     family.stop(STOPPING)
 }
 
+/// 人が止めると決めたコマンドと、その子孫を止め、止め切れなかったものを返す。後始末(一時フォルダやロックを消す、など)をして
+/// 自分で終わるのを、長めの時間の半分まで待つ
+pub(crate) fn stop_asked(command: (u32, u64)) -> Vec<(u32, u64)> {
+    let mut family = Family::new(Some(command), None);
+    family.look_all();
+    family.stop(STOPPING * 5 / 2)
+}
+
 /// プロセスグループごと止める
 pub fn kill_group(pid: u32) {
     if let Ok(p) = i32::try_from(pid)
