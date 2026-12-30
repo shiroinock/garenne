@@ -1454,7 +1454,10 @@ async fn run() -> Result<()> {
                 let all = serde_json::json!({"look": look, "used": look.used(), "limits": limits, "free": free});
                 println!("{}", serde_json::to_string_pretty(&all)?);
             } else {
-                print!("{}", disk::text(&look, &limits, free, garenne::routine::now()));
+                let now = garenne::routine::now();
+                print!("{}", disk::text(&look, &limits, free, now));
+                let (n, ms) = disk::waits_since(&data, now.saturating_sub(14 * 86_400_000));
+                println!("空きが足りずに、重い処理を待たせた(この14日): {n} 回・合わせて {} 分", ms / 60_000);
             }
             return Ok(());
         }
