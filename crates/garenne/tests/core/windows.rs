@@ -161,7 +161,8 @@ fn codex_run_by_agents_leaves_no_history() {
     let path = [&gate, &twice, &wrap, &real].map(|d| d.display().to_string()).join(":");
     let mut other = Command::new(gate.join("codex"))
         .arg("app-server")
-        .env("PATH", format!("{path}:/usr/bin:/bin"))
+        // 包みは `dirname` などを使う(Nix の検査の中では、元の PATH にしか無い)
+        .env("PATH", format!("{path}:{}", std::env::var("PATH").unwrap()))
         .env("GARENNE_DATA_DIR", dir.join("elsewhere"))
         .env("GARENNE_AGENT", "1")
         .env_remove("GARENNE_WRAP_DIR")
