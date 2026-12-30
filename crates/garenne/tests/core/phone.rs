@@ -476,13 +476,16 @@ fn a_registered_phone_is_told_only_the_count() {
     wait_op(before);
     let id = done(s.ask(json!({"op": "phone"})))["phone"]["devices"][0]["id"].as_str().unwrap().to_string();
     done(s.ask(json!({"op": "phone_remove", "device": id})));
+    // 取り消した答えが返ったときには、届け先はもう無い(鍵を待っていて、見回りは止まっている)
+    let kept = || std::fs::read_to_string(l.core.data().join("push.json")).unwrap();
+    assert!(!kept().contains("abcd1234"));
     std::fs::remove_file(dir.join("slow")).unwrap();
     assert_ne!(late, first);
     assert_eq!(site.post("/api/answer", &token, json!({"ask": first, "choice": "赤"})).status, 401);
     ask("3つ目");
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(posts().len(), 3, "{}", sent());
-    assert!(!std::fs::read_to_string(l.core.data().join("push.json")).unwrap().contains("abcd1234"));
+    assert!(!kept().contains("abcd1234"));
 }
 
 /// 設定が無いあいだは、届け先と答え待ちがあっても、鍵を取り出さず、何も送らない
