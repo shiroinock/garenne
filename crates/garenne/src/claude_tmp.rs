@@ -74,8 +74,6 @@ pub fn ours(value: &str) -> bool {
     Path::new(value).parent().is_some_and(|p| p.ends_with("garenne/claude-tmp"))
 }
 
-/// 止まってから、組み立てたものを残す長さ
-const BUILT_MS: u64 = 6 * 3_600_000;
 /// 止まってから、そのほかを残す長さ
 const KEEP_MS: u64 = 14 * 86_400_000;
 /// 組み立てたものを探す深さ(`claude-<uid>/s/<番号>/scratchpad/<写し>/<部品>/target` より深くまで)
@@ -109,15 +107,15 @@ struct Line {
 }
 
 /// 決まりのとおりに片付ける(人にもエージェントにも頼まない)
-pub fn tidy(known: &Known) {
+pub fn tidy(known: &Known, keep: crate::disk::Keep) {
     if let Some(root) = root().filter(|r| r.is_dir())
-        && let Err(e) = tidy_in(&root, known, crate::store::now_ms())
+        && let Err(e) = tidy_in(&root, known, crate::store::now_ms(), keep.built.as_millis() as u64)
     {
         eprintln!("garenne: Claude の一時フォルダを片付けられない: {e:#}");
     }
 }
 
-fn tidy_in(root: &Path, known: &Known, now: u64) -> Result<()> {
+fn tidy_in(root: &Path, known: &Known, now: u64, built_ms: u64) -> Result<()> {
     let names: Vec<PathBuf> = std::fs::read_dir(root)?.flatten().map(|e| e.path()).collect();
     let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
     discard::resume(root, |p| Ok(alive(p, &Running::now()?)))?;
@@ -138,7 +136,7 @@ fn tidy_in(root: &Path, known: &Known, now: u64) -> Result<()> {
         // 1つ片付けられなくても、残りは片付ける
         // 消すたびに上のフォルダの時刻が進むので、新しさを見るのは、消し始める前の1回だけにする
         let mut all = Vec::new();
-        if used_ms(dir, false).is_some_and(|at| at < now.saturating_sub(BUILT_MS)) {
+        if used_ms(dir, false).is_some_and(|at| at < now.saturating_sub(built_ms)) {
             built(dir, DEPTH, &mut all);
         }
         for b in all {
@@ -206,24 +204,23 @@ fn used_ms(dir: &Path, deep: bool) -> Option<u64> {
 
 /// いま動いているもの
 struct Running {
-    /// コマンドの行と、作業フォルダ
-    text: String,
+    now: crate::process::Now,
     /// 渡された一時フォルダ
     given: BTreeSet<PathBuf>,
 }
 
 impl Running {
     fn now() -> Result<Running> {
-        let given = crate::process::seen().iter().filter_map(|p| p.env(ENV)).collect();
-        Ok(Running { text: trial::commands()?, given })
+        let now = crate::process::Now::look()?;
+        let given = now.all.iter().filter_map(|p| p.env(ENV)).collect();
+        Ok(Running { now, given })
     }
 }
 
 /// 渡されたもの(Claude と、その子)・中を指すもの・中で動いているものがあるか、ソケットを待っている Claude がいる
 fn alive(dir: &Path, running: &Running) -> bool {
     let real = std::fs::canonicalize(dir).unwrap_or(dir.into());
-    let named =
-        [dir, &real].iter().any(|p| running.given.contains(*p) || running.text.contains(&format!("{}/", p.display())));
+    let named = [dir, &real].iter().any(|p| running.given.contains(*p)) || running.now.uses(dir);
     let socks = std::fs::read_dir(dir.join("cc-socks")).into_iter().flatten().flatten();
     named || socks.map(|e| e.path()).any(|s| std::os::unix::net::UnixStream::connect(s).is_ok())
 }
@@ -246,6 +243,9 @@ fn built(p: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ふだんの、組み立てたものを残す長さ
+    const BUILT_MS: u64 = 6 * 3_600_000;
     use crate::discard::{FROM, GONE, HELD};
     use std::os::unix::fs::PermissionsExt;
 
@@ -333,10 +333,10 @@ mod tests {
         };
         let left = |f: &dyn Fn(&str) -> bool| names.into_iter().filter(|n| f(n)).collect::<Vec<_>>();
         // 止まってすぐは、何も消さない
-        tidy_in(&root, &known, now).unwrap();
+        tidy_in(&root, &known, now, BUILT_MS).unwrap();
         assert_eq!(left(&built), names);
         // 6時間で、止まったものの組み立てたものだけ。作り直せると言い切れないものは残す
-        tidy_in(&root, &known, now + BUILT_MS + 60_000).unwrap();
+        tidy_in(&root, &known, now + BUILT_MS + 60_000, BUILT_MS).unwrap();
         // git に聞けないところ(指す先の無い作業場所)のものも残す
         assert_eq!(left(&built), ["run", "live", "given", "tree", "other"]);
         assert!(names.iter().all(|n| pad(n).join("memo.md").exists() && pad(n).join("notes/node_modules").exists()));
@@ -344,18 +344,18 @@ mod tests {
         let memo = std::fs::File::options().write(true).open(pad("done").join("memo.md")).unwrap();
         let at = |ms: u64| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
         memo.set_modified(at(now + KEEP_MS)).unwrap();
-        tidy_in(&root, &known, now + KEEP_MS + 60_000).unwrap();
+        tidy_in(&root, &known, now + KEEP_MS + 60_000, BUILT_MS).unwrap();
         assert!(all["done"].exists());
         memo.set_modified(at(now)).unwrap();
         // 14日で、閉じた仕事の、ほかに無い変更の無いものを丸ごと
-        tidy_in(&root, &known, now + KEEP_MS + 60_000).unwrap();
+        tidy_in(&root, &known, now + KEEP_MS + 60_000, BUILT_MS).unwrap();
         assert_eq!(left(&|n| all[n].exists()), ["run", "open", "live", "given", "tree", "local", "other"]);
         let log = std::fs::read_to_string(root.join("cleaned.jsonl")).unwrap();
         let count = |w: &str| log.matches(w).count();
         assert_eq!((count("\"built_only\":true"), count("\"kept\":")), (11, 2), "{log}");
         assert_eq!(log.lines().count(), 14, "{log}");
         // 残したものは、1日のあいだ確かめ直さない
-        tidy_in(&root, &known, now + KEEP_MS + 120_000).unwrap();
+        tidy_in(&root, &known, now + KEEP_MS + 120_000, BUILT_MS).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("cleaned.jsonl")).unwrap(), log);
         assert!(
             !std::fs::read_dir(&root).unwrap().flatten().any(|e| e.file_name().to_str().unwrap().starts_with(GONE))
@@ -435,7 +435,7 @@ mod tests {
                 }
                 all.push((ended, done, live, w, dir, at));
             }
-            tidy_in(&root, &known, crate::store::now_ms() + hours * 3_600_000).unwrap();
+            tidy_in(&root, &known, crate::store::now_ms() + hours * 3_600_000, BUILT_MS).unwrap();
             for (ended, done, live, w, dir, at) in &all {
                 let idle = *ended && !live;
                 let whole = idle && *done && hours >= 14 * 24 && matches!(w, Notes | Sent);
@@ -475,8 +475,9 @@ mod tests {
         assert_eq!(find(&root, "new", Some("31211364-3c64")), None);
         // 消せない、前の残り(ファイルなので、フォルダとして消せない)
         std::fs::write(root.join(format!("{GONE}x")), "").unwrap();
+        std::os::unix::fs::symlink(root.join("c"), root.join(format!("{GONE}x{FROM}"))).unwrap();
         let known = Known { ended: ["a".to_string()].into(), done: ["a".to_string()].into() };
-        tidy_in(&root, &known, crate::store::now_ms() + KEEP_MS + 60_000).unwrap();
+        tidy_in(&root, &known, crate::store::now_ms() + KEEP_MS + 60_000, BUILT_MS).unwrap();
         assert!(!d.exists() && root.join(format!("{HELD}x")).exists());
         assert!(root.join("b/claude-501").exists() && !root.join(format!("{HELD}y{FROM}")).exists());
         assert_eq!(find(&root, "new", Some("31211364-3c64")), Some(root.join("b")));
