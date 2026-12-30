@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::flow::FlowStatus;
+use crate::records::PrTold;
 use crate::routine::now;
 use crate::task::{PlannedPr, PrState, TaskRec};
 use crate::waits::{Event, KEEP_MS, LONGEST_MS, MAX_POLL_MS, Next, On};
@@ -179,7 +180,7 @@ fn reopened(told: &mut HashMap<String, String>, url: &str) {
 
 /// リードに、CI が終わった・PR が閉じた(マージも)と知らせる(もう1つのタスクを進めていると、自分では気付きにくいので)。1つだけ
 /// 持つリードにも同じように知らせる(数で分けると、2つ目を始めた・片付けた境目で終わったものを取りこぼす)
-async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
+async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut PrTold) -> Result<()> {
     let tasks = open_tasks(core).await?;
     let was = told.clone();
     told.retain(|u, _| tasks.iter().any(|t| t.prs.iter().any(|p| p.url.as_deref() == u.rsplit(' ').next())));
@@ -252,7 +253,7 @@ const MAX_ASKS: u32 = 10;
 async fn take_in_lower(
     core: &Arc<Core>,
     ends: &Ends,
-    told: &mut HashMap<String, String>,
+    told: &mut PrTold,
     failed: &mut HashMap<String, u32>,
 ) -> Result<()> {
     use crate::github::Update;

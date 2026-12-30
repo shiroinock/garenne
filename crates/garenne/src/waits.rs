@@ -21,7 +21,7 @@ pub const MAX_POLL_MS: u64 = 5 * 60_000;
 pub const LONGEST_MS: u64 = 15 * 60_000;
 
 /// 待っているもの
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum On {
     /// 重い処理の列の順番
@@ -54,7 +54,7 @@ impl On {
 }
 
 /// 待っているあいだに渡せたチケット(どのリードにも渡していない、未着手のもの)が、どこにあったか
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Next {
     /// 同じリポジトリにある
@@ -63,7 +63,7 @@ pub enum Next {
     Elsewhere,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, schemars::JsonSchema)]
 pub struct Line {
     v: u32,
     pub at_ms: u64,
@@ -71,7 +71,7 @@ pub struct Line {
     pub ev: Event,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Event {
     /// タスクのリードが待っているもの。空なら、手を動かしている(か、リードがいない)
@@ -104,4 +104,9 @@ pub fn last(data: &Path) -> Result<HashMap<String, (u64, BTreeSet<On>, Option<Ne
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
 }
