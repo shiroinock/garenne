@@ -349,8 +349,8 @@ final class SessionsModel: ObservableObject {
     }
 
     func start(_ agent: Agent) {
-        // 立てたものは後ろのペインに出るので、頼んだときに閉じる
-        AnswerState.shared.close()
+        // 立てたものは後ろのペインに出るので、重ねた画面(答えるモード・看板・ワークスペースの一覧)は、頼んだときに閉じる
+        SwitcherState.command {}
         Task {
             do {
                 // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
@@ -587,7 +587,13 @@ struct SessionRow: View {
     }
 
     private var subtitle: String {
-        let state = session.state == "exited" ? "exited(\(session.exit.map(String.init) ?? "?"))" : session.state
+        let state = switch session.state {
+        case "running": "動いている"
+        case "exited": session.exit.map { $0 == 0 ? "終わった" : "終わった(終了コード \($0))" } ?? "終わった"
+        case "gone": "もう無い"
+        case "unknown": "様子が分からない"
+        default: session.state
+        }
         return [task, state, session.cwd].compactMap { $0 }.joined(separator: " · ")
     }
 }

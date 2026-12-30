@@ -162,7 +162,7 @@ final class SidebarState: ObservableObject {
 
     func open(_ t: Tab) {
         // 切り替えの画面とワークスペースの一覧は、窓を覆うので先に閉じる
-        SwitcherState.shared.close()
+        SwitcherState.closeSearch()
         OverviewState.shared.close()
         KanbanState.shared.close()
         AnswerState.shared.close()
