@@ -24,7 +24,7 @@ const CODE_LEN: usize = 8;
 const MAX_DEVICES: usize = 20;
 
 /// 登録した端末
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Device {
     pub id: String,
     pub name: String,
@@ -81,7 +81,7 @@ pub struct PhonePairing {
     pub expires_ms: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     at_ms: u64,
@@ -89,7 +89,7 @@ struct Line {
     ev: Event,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     /// ブラウザの画面のころの、入れた・登録したという行。アプリの口としては、入れても登録してもいないので、読み飛ばす
@@ -118,6 +118,11 @@ enum Event {
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> schemars::Schema {
+    crate::records::of::<Line>()
 }
 
 struct Pairing {

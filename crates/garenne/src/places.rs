@@ -61,7 +61,7 @@ fn version(s: &str) -> Option<Vec<u64>> {
 pub type Facts = BTreeMap<String, String>;
 
 /// 要ること1つ。文字では `display`・`os = macos`・`xcode >= 27` と書く
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
 pub struct Need {
     pub(crate) word: String,
@@ -370,7 +370,7 @@ pub struct Offer {
     pub space: Space,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum By {
     /// おまかせ
@@ -398,7 +398,7 @@ pub struct Hold {
 }
 
 /// どこで動かしたか。列の記録とチケットの記録の両方に、同じ形で入れる(無ければ、この機械)
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, schemars::JsonSchema)]
 pub struct Ran {
     /// 実行先の名前(設定から消えたあとも、そのまま残る)
     pub at: String,

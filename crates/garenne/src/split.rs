@@ -15,7 +15,7 @@ pub const MARGIN: f64 = 10.0;
 pub const FULL: u32 = 95;
 
 /// 選んだときの、1つのエージェントの週の枠
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Room {
     pub agent: Agent,
     /// 使った割合と、期間の過ぎた割合(%)

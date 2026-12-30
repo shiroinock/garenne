@@ -22,7 +22,7 @@ const MAX_TEXT: usize = 2000;
 const MAX_ITEMS: usize = 20;
 
 /// リードの書くところ
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Draft {
     /// 人に決めてほしいこと(1行)
     pub question: String,
@@ -35,7 +35,7 @@ pub struct Draft {
 }
 
 /// 通った検査
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Checked {
     /// 方針に書いてある検査
     pub check: String,
@@ -45,7 +45,7 @@ pub struct Checked {
 }
 
 /// 出した依頼
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Request {
     #[serde(flatten)]
     pub draft: Draft,

@@ -97,7 +97,7 @@ pub struct SessionRec {
     pub read_only: bool,
     /// 立てたときに選んだモデル・重さと、そのわけ(人がシェルで立てたものと、前の版が書いたものには無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub pick: Option<crate::pick::Pick>,
 }
 
@@ -136,7 +136,7 @@ pub fn strip_pane_env(env: &mut BTreeMap<String, String>) {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Started(SessionRec),
@@ -159,7 +159,7 @@ enum Event {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     /// 書いた時刻(前の版の行には無い)
@@ -174,6 +174,11 @@ const LINE_VERSION: u32 = 1;
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> schemars::Schema {
+    crate::records::of::<Line>()
 }
 
 /// 記録の中身から、セッションの一覧を組み立てる。飛ばした行は `skipped` に渡す

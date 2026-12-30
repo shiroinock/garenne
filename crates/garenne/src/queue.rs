@@ -144,7 +144,7 @@ impl Limits {
 }
 
 /// 列に入れたもの
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, schemars::JsonSchema)]
 pub struct Job {
     pub id: u64,
     /// 頼んだセッション(人なら無し)
@@ -241,7 +241,7 @@ impl Job {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     at_ms: u64,
@@ -249,7 +249,7 @@ struct Line {
     ev: Event,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Started(Job),
@@ -365,6 +365,11 @@ pub struct JobView {
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> schemars::Schema {
+    crate::records::of::<Line>()
 }
 
 pub struct Queue {

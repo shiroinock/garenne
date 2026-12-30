@@ -225,7 +225,7 @@ pub struct Skipped {
     pub why: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     at_ms: u64,
@@ -234,7 +234,7 @@ struct Line {
     ev: Event,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Event {
     /// 人がオンにした(そのときの中身)
@@ -297,6 +297,11 @@ impl Known {
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> schemars::Schema {
+    crate::records::of::<Line>()
 }
 
 pub struct Routines {

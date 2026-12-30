@@ -626,7 +626,7 @@ struct ScreenProtocol {
 
 /// この口の JSON Schema
 pub fn schema() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(ScreenProtocol)).expect("Schema を JSON にできない")
+    crate::records::without_record_only(schemars::schema_for!(ScreenProtocol).to_value())
 }
 
 #[cfg(test)]

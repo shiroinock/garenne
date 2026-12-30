@@ -25,7 +25,7 @@ const MAX_STEPS: usize = 64;
 const BUNDLED: &[(&str, &str)] = &[("change", include_str!("../workflows/change.toml"))];
 
 /// 重さの段階。どのエージェントとモデルに当てるかは、プロファイルが決める
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     Light,

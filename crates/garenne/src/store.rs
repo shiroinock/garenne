@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 /// 記録の版。行ごとに入れる
 const LINE_VERSION: u32 = 1;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     #[serde(flatten)]
@@ -24,7 +24,7 @@ struct Line {
 
 /// 前の版の本体は、知らない行を飛ばす([`parse`])。前の版に戻しても困らないように、形を変えるときは、次のとおりにする:
 /// 知らせは、名前(`notice`)と `seq` を変えない。ほかの出来事は、別の名前にして足し、`seq` の数え方に関わらせない
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Notice(Notice),
@@ -464,6 +464,11 @@ pub(crate) fn check_line<T: serde::de::DeserializeOwned>(raw: &[u8], version: Op
         _ => {}
     }
     serde_json::from_slice::<T>(raw).map(drop).map_err(|e| format!("知らない形({e})"))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> schemars::Schema {
+    crate::records::of::<Line>()
 }
 
 /// 受け取り箱の記録が読めるか。飛ばす行を、番号(1 から)とわけで `skipped` に渡す。箱ごと使えなければ Err

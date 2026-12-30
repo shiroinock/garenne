@@ -129,7 +129,7 @@ pub enum RunResult {
 }
 
 /// 段を進める前に、人に許してもらうこと
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Consent {
     /// 自分のものでないリポジトリに push する(聞いたリポジトリだけに、このワークフローのあいだ効く)
@@ -152,7 +152,7 @@ pub struct Wait {
 }
 
 /// エージェントが使ったトークンの数(CLI の出力に出ていた分だけ)
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Usage {
     pub total: u64,
     /// 内訳(Claude だけ)
@@ -167,7 +167,7 @@ pub struct Usage {
 }
 
 /// レビューの答えと、リードの判定
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Review {
     /// 見せたエージェントとモデル(モデルが無ければ、CLI の既定)
     pub agent: crate::session::Agent,
@@ -191,7 +191,7 @@ pub struct Review {
 }
 
 /// 動かして確かめた結果
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Verified {
     /// 動かしたエージェントとモデル(モデルが無ければ、CLI の既定)
     pub agent: crate::session::Agent,
@@ -243,7 +243,7 @@ pub struct VerifiedAt<'a> {
 }
 
 /// 指摘1つへの判定
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Judgement {
     pub finding: u32,
     pub accept: bool,
@@ -369,7 +369,7 @@ pub struct StepRun {
 }
 
 /// 流したコマンドのプロセス(PID と、立った時刻)
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Proc {
     /// 見張り役
     pub pid: u32,
@@ -386,7 +386,7 @@ pub struct Proc {
 }
 
 /// 段が終わったあとの行き先
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "to", rename_all = "snake_case")]
 pub enum Next {
     Step {
@@ -400,7 +400,7 @@ pub enum Next {
     Finish,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "k", rename_all = "snake_case")]
 pub enum FlowEvent {
     Started {
