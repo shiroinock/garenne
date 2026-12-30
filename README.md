@@ -292,6 +292,15 @@ garenne review --base 下のブランチ --purpose "何のための変更か"   
 - **履歴に残さない:** エージェントと、本体が流す段の `PATH` の先頭に、`codex` の包みを置く。`codex exec`(`exec review` も)には必ず `--ephemeral` を足し、`codex review` は同じことをする `codex exec review` に替える。人の Codex のデスクトップの一覧に、エージェントの会話が並ばない。`exec resume`・`exec fork`・対話の画面・ログインなどは、そのまま通す。人のシェルのペインには置かない。
 - 替えた回数を `<データの置き場>/codex-gates.jsonl` に残す(引数は残さない)。
 
+### 共用のリポジトリの設定を守る
+
+worktree はみな、元のチェックアウトの `.git/config` を共用する。試しの台本が `git -C "$slot" remote set-url …` を変数の空のまま流すと、いまいる worktree に効き、人とほかのタスクの送り先まで変わる。これを、エージェントと本体が流す段の `PATH` の先頭の、`git` の包みで断る。
+
+- **断るもの:** garenne が枠を作ったリポジトリの、共用の設定への書き込み。`git remote` の `add`・`remove`・`rename`・`set-url`・`set-branches` と、`git config` で書くもの(送り先・`url.*.insteadOf`・`user.*`・`core.hooksPath` など)。`--file` で直に指したものも見る。
+- **通すもの:** 読むこと、`push`・`fetch`・`git -c`、`branch.*`(追跡の設定)、git-lfs と gh が自分で書く印、`--worktree`・`--global` の設定、枠を持たないリポジトリ(試しのもの)。人のシェルのペインには置かない。
+- **すり抜けるもの:** ファイルを直に書く・`/usr/bin/git` のように場所で呼ぶ・git の別名(alias)で書くもの。
+- 断った回数を `<データの置き場>/window-gates.jsonl` に残す(引数は残さない)。
+
 ### チケット
 
 これからやる作業の書き置き。この Mac の中だけに置き、GitHub などには出さない。

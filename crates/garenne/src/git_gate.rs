@@ -1,0 +1,273 @@
+//! エージェントの呼ぶ `git` の包み。garenne が枠を作ったリポジトリの、共用の設定への書き込みを断る。
+//!
+//! worktree はみな、元のチェックアウトの `.git/config` を共用する。試しの台本が `git -C "$slot" remote set-url …` を、変数が空の
+//! まま流すと、いまいる worktree に効き、人とほかのタスクの送り先まで変わる(2026-12-30 に1度起きた)。頼み方に任せず、`PATH` の
+//! 先頭の包み([`crate::windows::write_gates`])で断る。人のシェルのペインには置かない。
+//!
+//! 断るのは書き込みだけ。読むこと・push・fetch・worktree ごとの設定・人の全体の設定・枠を持たないリポジトリ(試しのもの)は、そのまま
+//! 通す。包みを通らない書き込み(ファイルを直に書く、場所を直に指した git)は、ここでは止まらない。
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// 断るときの終わり方。包みは、これのほかなら本物を流す(包みを知らない前の版の garenne でも、git が止まらないように)
+pub(crate) const REFUSED: i32 = 97;
+
+/// 値を次の語に取る、`git` そのものの指定
+const GIT_WITH_VALUE: &[&str] =
+    &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"];
+
+/// 値を次の語に取る、`git config` の指定
+const CONFIG_WITH_VALUE: &[&str] = &["-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"];
+
+/// `git config` の、書き込む指定(前の書き方)。git は、頭だけでも受ける
+const CONFIG_WRITES: &[&str] =
+    &["--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "--edit"];
+
+/// `git config` の、書き込む語(新しい書き方)
+const CONFIG_WRITE_WORDS: &[&str] = &["set", "unset", "rename-section", "remove-section", "edit"];
+
+/// `git remote` の、設定に書き込む語
+const REMOTE_WRITES: &[&str] = &["add", "remove", "rm", "rename", "set-url", "set-branches"];
+
+/// 設定への書き込み
+#[derive(Debug, PartialEq, Eq)]
+struct Write {
+    /// 何を書こうとしたか(断る文に載せる)
+    what: String,
+    /// 書く先のファイルを指したもの(無ければ、リポジトリの共用の設定)
+    file: Option<OsString>,
+}
+
+/// 共用でも、書いてよいもの:ブランチごとの追跡と、git-lfs・gh が自分で書く印
+fn harmless(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    k.starts_with("branch.")
+        || k == "lfs.repositoryformatversion"
+        || k.starts_with("lfs.") && (k.ends_with(".locksverify") || k.ends_with(".access"))
+        || k.starts_with("remote.") && k.ends_with(".gh-resolved")
+}
+
+/// `git` そのものの指定と、その後ろ(サブコマンドから)に分ける
+fn split(args: &[OsString]) -> (&[OsString], &[OsString]) {
+    let mut at = 0;
+    while let Some(a) = args.get(at).map(|a| a.to_string_lossy()) {
+        if !a.starts_with('-') {
+            break;
+        }
+        at += if GIT_WITH_VALUE.contains(&a.as_ref()) { 2 } else { 1 };
+    }
+    args.split_at(at.min(args.len()))
+}
+
+/// 共用の設定に書き込みうるものなら、その中身
+fn writes(rest: &[OsString]) -> Option<Write> {
+    let words: Vec<String> = rest.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let (cmd, words) = words.split_first()?;
+    match cmd.as_str() {
+        "remote" => {
+            let word = words.iter().find(|w| !w.starts_with('-'))?;
+            let name = words.iter().skip_while(|w| *w != word).skip(1).find(|w| !w.starts_with('-'));
+            let what = format!("remote {word} {}", name.map_or("", |n| n));
+            REMOTE_WRITES.contains(&word.as_str()).then(|| Write { what: what.trim_end().into(), file: None })
+        }
+        "config" => config(words, &rest[1..]),
+        _ => None,
+    }
+}
+
+fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
+    let (mut plain, mut file, mut write) = (Vec::new(), None, false);
+    let mut at = 0;
+    while let Some(w) = words.get(at) {
+        at += 1;
+        if !w.starts_with('-') || w == "-" {
+            plain.push(w.as_str());
+            continue;
+        }
+        if w == "--" {
+            plain.extend(words[at..].iter().map(String::as_str));
+            break;
+        }
+        match w.as_str() {
+            // 人の全体の設定と、worktree ごとの設定は、共用のリポジトリのものでない
+            "--global" | "--system" | "--worktree" => return None,
+            "-e" => write = true,
+            "-f" | "--file" => file = raw.get(at).cloned(),
+            _ => {
+                if let Some(f) = w.strip_prefix("--file=") {
+                    file = Some(f.into());
+                } else if w.len() > 3 && CONFIG_WRITES.iter().any(|o| o.starts_with(w.as_str())) {
+                    write = true;
+                } else if w.starts_with("--get") || w == "--list" || w == "-l" {
+                    return None;
+                }
+            }
+        }
+        if CONFIG_WITH_VALUE.contains(&w.as_str()) {
+            at += 1;
+        }
+    }
+    let key = match plain.as_slice() {
+        ["list" | "get", ..] => return None,
+        [word, rest @ ..] if CONFIG_WRITE_WORDS.contains(word) => rest.first().copied().unwrap_or(""),
+        [key, ..] if write => key,
+        // 名前だけなら読む。値もあれば書く
+        [key, _, ..] => key,
+        [] if write => "",
+        _ => return None,
+    };
+    // 節ごと消す・名前を替えるとき(`branch.x`)も、同じ見方でよい
+    (!harmless(key)).then(|| Write { what: format!("config {key}").trim_end().into(), file })
+}
+
+/// `common`(共用の `.git`)のリポジトリが、枠の置き場 `root` の下に worktree を持つか
+fn shared(common: &Path, root: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let root = real(root);
+    let Ok(list) = std::fs::read_dir(common.join("worktrees")) else { return false };
+    list.flatten().any(|d| {
+        let Ok(at) = std::fs::read_to_string(d.path().join("gitdir")) else { return false };
+        let at = PathBuf::from(at.trim_end());
+        at.starts_with(&root) || at.parent().is_some_and(|p| real(p).starts_with(&root))
+    })
+}
+
+/// `-C` を順にたどった場所(空のものは、git と同じく、動かない)
+fn base(globals: &[OsString]) -> PathBuf {
+    let mut dir = std::env::current_dir().unwrap_or_default();
+    let mut it = globals.iter();
+    while let Some(a) = it.next() {
+        if a == "-C" {
+            dir.push(it.next().map_or(OsStr::new(""), |d| d));
+        } else if GIT_WITH_VALUE.iter().any(|g| a == g) {
+            it.next();
+        }
+    }
+    dir
+}
+
+/// 書く先の、共用の `.git`
+fn target(git: &OsStr, globals: &[OsString], w: &Write) -> Option<PathBuf> {
+    if let Some(f) = w.file.clone().or_else(|| std::env::var_os("GIT_CONFIG")) {
+        let f = base(globals).join(f);
+        return (f.file_name()? == "config").then(|| f.parent().map(Path::to_path_buf))?;
+    }
+    let mut cmd = Command::new(git);
+    cmd.args(globals).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let out = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
+    use std::os::unix::ffi::OsStringExt;
+    let mut path = out.stdout;
+    while path.last() == Some(&b'\n') {
+        path.pop();
+    }
+    Some(OsString::from_vec(path).into())
+}
+
+/// `garenne git-gate <枠の置き場> <本物の git> <引数…>`。断るなら、わけを標準出力に書いて [`REFUSED`] で終わる。戻らない
+pub fn gate(args: &[OsString], data: &Path) -> ! {
+    let [root, git, args @ ..] = args else { std::process::exit(2) };
+    let (globals, rest) = split(args);
+    let Some(w) = writes(rest) else { std::process::exit(0) };
+    let Some(common) = target(git, globals, &w).filter(|c| shared(c, Path::new(root))) else { std::process::exit(0) };
+    crate::windows::note_refused(data, "git");
+    println!(
+        "garenne: 共用のリポジトリの設定を書き換えるので、流さない(git {}。{})。\n\
+         worktree はみな同じ設定を使うので、人とほかのタスクの git にも効く。\n\
+         試し用のリポジトリのつもりなら、いまいるフォルダと `-C` の値を確かめる(変数が空だと、いまいるところに効く)。\n\
+         1回だけ変えるなら `git -c <名前>=<値> …`。どうしても書き換えるなら、人に頼む。",
+        crate::visible_line(&w.what),
+        crate::visible_line(&common.join("config").to_string_lossy()),
+    );
+    std::process::exit(REFUSED);
+}
+
+/// 包みの文。`exe` は garenne を呼ぶシェルの文。何度も呼ばれるので、関わりのないものは、garenne を立てずにそのまま流す
+pub(crate) fn script(exe: &str, root: &Path) -> Option<String> {
+    let root = crate::wrap::sh_quote(root.to_str()?);
+    let mark = crate::windows::GATES_MARK;
+    // 本物は、PATH のこのフォルダより後ろから探す(包みが重なっていれば、順にどれも通る)。後ろに無ければ、包みでないものにする
+    // (包みどうしで呼び続けないように)
+    Some(format!(
+        "#!/bin/sh\n# garenne が書く。エージェントが、共用のリポジトリの設定を書き換えないようにする包み\n\
+         me=${{0%/*}}; past=; real=; any=; old=$IFS; IFS=:; set -f\n\
+         for d in $PATH; do\n\
+         if [ \"$d\" = \"$me\" ]; then past=1; real=\n\
+         elif [ -x \"$d/git\" ]; then\n\
+         [ -e \"$d/{mark}\" ] || any=${{any:-$d/git}}\n\
+         [ -z \"$past\" ] || real=${{real:-$d/git}}\n\
+         fi\n\
+         done\n\
+         IFS=$old; set +f\n\
+         real=${{real:-${{any:-/usr/bin/git}}}}\n\
+         case \" $* \" in\n\
+         *\" config \"*|*\" remote \"*)\n\
+         said=$({exe} git-gate {root} \"$real\" \"$@\" 2> /dev/null < /dev/null)\n\
+         if [ $? = {REFUSED} ]; then printf '%s\\n' \"$said\" >&2; exit 1; fi ;;\n\
+         esac\n\
+         exec \"$real\" \"$@\"\n"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wrote(line: &str) -> Option<String> {
+        let args: Vec<OsString> = line.split(' ').map(|w| if w == "''" { "".into() } else { w.into() }).collect();
+        writes(split(&args).1).map(|w| w.what)
+    }
+
+    #[test]
+    fn only_writes_to_the_shared_settings_are_caught() {
+        for (line, what) in [
+            ("remote set-url origin /tmp/x", "remote set-url origin"),
+            ("-C '' remote set-url origin /tmp/x", "remote set-url origin"),
+            ("-c a.b=c --git-dir /x/.git --no-pager remote -v add up u", "remote add up"),
+            ("remote rm origin", "remote rm origin"),
+            ("config url./tmp/x.insteadOf https://github.com/me/proj", "config url./tmp/x.insteadOf"),
+            ("config --local user.email t@example.com", "config user.email"),
+            ("config core.hooksPath .husky", "config core.hooksPath"),
+            ("config set --type bool core.bare true", "config core.bare"),
+            ("config --add remote.origin.fetch x", "config remote.origin.fetch"),
+            ("config --unset remote.origin.url", "config remote.origin.url"),
+            ("config --unset-a remote.origin.url", "config remote.origin.url"),
+            ("config unset user.name", "config user.name"),
+            ("config --remove-section remote.origin", "config remote.origin"),
+            ("config --type path core.hooksPath x", "config core.hooksPath"),
+            ("config -e", "config"),
+            ("config edit", "config"),
+        ] {
+            assert_eq!(wrote(line).as_deref(), Some(what), "{line}");
+        }
+        for line in [
+            "remote",
+            "remote -v",
+            "remote get-url origin",
+            "remote show origin",
+            "remote update",
+            "remote prune origin",
+            "remote set-head origin -a",
+            "config user.name",
+            "config --get remote.origin.url",
+            "config --get-regexp remote .*",
+            "config get user.name",
+            "config --list --show-origin",
+            "config --type bool core.bare",
+            "config --default x user.name",
+            "config --worktree user.name t",
+            "config --global user.name t",
+            "config branch.a.merge refs/heads/a",
+            "config --remove-section branch.a",
+            "config lfs.https://github.com/o/r.git/info/lfs.locksverify true",
+            "push -u origin config",
+            "fetch origin",
+            "commit -m config remote",
+            "-C",
+            "",
+        ] {
+            assert_eq!(wrote(line), None, "{line}");
+        }
+    }
+}

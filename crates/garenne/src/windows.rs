@@ -121,7 +121,7 @@ struct GateLine {
 enum GateDid {
     /// 窓ありで頼まれたブラウザを、窓なしにした
     Headless,
-    /// `open`・`osascript` を断った
+    /// `open`・`osascript`・`git` などを断った
     Refused,
     /// `codex` を、履歴に残さない形にした([`crate::codex_gate`])
     Ephemeral,
@@ -132,6 +132,11 @@ fn note(file: &Path, what: GateDid, app: &str) {
     let session = std::env::var(crate::SESSION_ENV).ok();
     let line = GateLine { v: LINE_VERSION, at_ms: crate::store::now_ms(), session, what, app: app.into() };
     let _ = crate::store::append_json(file, &line);
+}
+
+/// 窓のほかの包み([`crate::git_gate`])が断ったことを残す
+pub(crate) fn note_refused(data: &Path, tool: &str) {
+    note(&data.join("window-gates.jsonl"), GateDid::Refused, tool);
 }
 
 pub(crate) fn note_ephemeral(data: &Path) {
@@ -392,10 +397,14 @@ const SIM_GATES: &[&str] = &["xcrun", "xcodebuild"];
 /// `scripts/ios.sh sim with`(列の中で、使い回す1台を使う)が、自分の呼ぶ `simctl` に付ける印
 const SIM_OK: &str = "IOS_SIM_OK";
 
+/// 包みのフォルダの印(と、その中身)
+pub(crate) const GATES_MARK: &str = ".garenne-gates";
+const MARKED: &str = "# garenne が書く。エージェントの PATH の先頭に置く、包みのフォルダの印\n";
+
 /// Node に読ませるもの
 const SHIM: &str = "garenne-headless.cjs";
 
-/// エージェントの `PATH` の先頭のフォルダに、包みと、Node に読ませるものを置く(`codex` の包みのほかは、macOS だけ)
+/// エージェントの `PATH` の先頭のフォルダに、包みと、Node に読ませるものを置く(`codex` と `git` の包みのほかは、macOS だけ)
 /// 包みは `garenne`(シェルの文。無ければ、同じフォルダのもの)を呼ぶ
 pub(crate) fn write_gates(dir: &Path, garenne: Option<&Path>) -> Result<()> {
     let exe = match garenne {
@@ -410,6 +419,11 @@ pub(crate) fn write_gates(dir: &Path, garenne: Option<&Path>) -> Result<()> {
          PATH=$(printf '%s' \"$PATH\" | tr ':' '\\n' | grep -vxF \"$d\" | paste -sd: -)\nexport PATH\nexec codex \"$@\"\n"
     );
     crate::wrap::write_if_changed(&dir.join("codex"), &codex, 0o755)?;
+    crate::wrap::write_if_changed(&dir.join(GATES_MARK), MARKED, 0o644)?;
+    // 枠の置き場は、いま書いておく(エージェントが、試しのために環境変数を変えても、守るリポジトリが変わらないように)
+    if let Some(git) = crate::worktree::root().ok().and_then(|r| crate::git_gate::script(&exe, &r)) {
+        crate::wrap::write_if_changed(&dir.join("git"), &git, 0o755)?;
+    }
     if !cfg!(target_os = "macos") {
         return Ok(());
     }
@@ -559,7 +573,8 @@ pub(crate) fn step_env(
 pub(crate) fn for_people(path: &str, node: Option<&str>, moz: bool) -> (String, Vec<(&'static str, String)>) {
     // 名前だけでなく、中身も自分が書いたものか
     let mine = |f: &Path| std::fs::read_to_string(f).is_ok_and(|s| s.starts_with("// garenne が書く。"));
-    let ours = |d: &str| mine(&Path::new(d).join(SHIM));
+    let marked = |d: &Path| std::fs::read_to_string(d.join(GATES_MARK)).is_ok_and(|s| s == MARKED);
+    let ours = |d: &str| marked(Path::new(d)) || mine(&Path::new(d).join(SHIM));
     let kept: Vec<&str> = path.split(':').filter(|d| d.is_empty() || !ours(d)).collect();
     let mut env = Vec::new();
     if let Some(n) = node.filter(|n| n.contains(SHIM)) {
