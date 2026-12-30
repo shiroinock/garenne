@@ -192,6 +192,9 @@ fn a_session_is_not_running_before_its_first_prompt() {
     // 本体が起動し直しても、同じ
     l.crash_and_restart();
     assert_eq!(session(&l, &id)["stage"], "ready");
+    // 最初の頼みの hook が届かなかった(本体が立て直し中だった、など)ときも、次の hook で始まったと分かる
+    hook(&l, &["codex", "hook", "post-tool-use"], "{}");
+    assert_eq!(shown_state(&l, &id), "running");
     hook(&l, &["codex", "hook", "user-prompt-submit"], r#"{"prompt":"やあ"}"#);
     assert_eq!(shown_state(&l, &id), "running");
     // 会話が始まり直しても、本体が起動し直しても、戻らない

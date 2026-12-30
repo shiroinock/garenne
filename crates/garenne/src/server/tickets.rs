@@ -605,22 +605,22 @@ async fn stage_of(core: &Arc<Core>, id: Option<&str>) -> Option<crate::session::
     with_sessions(core, move |s, _| Ok(s.get(&id).and_then(|r| r.stage))).await.ok().flatten()
 }
 
-/// リード `lead` が最初の頼みを受け取ったことを、チケットを渡したセッションに知らせる(人が画面や外のターミナルで始めたものは、
-/// 一覧に出るので知らせない)
+/// リード `lead` が最初の頼みを受け取ったことを、チケットを渡したセッションに、チケットごとに1回だけ知らせる(人が画面や外の
+/// ターミナルで始めたものは、一覧に出るので知らせない)
 pub(super) async fn tell_begun(core: &Arc<Core>, lead: &str) {
     let me = lead.to_string();
     let given = with_tickets(core, move |ts| {
         let mine = |t: &&Ticket| t.assignee().is_some_and(|a| a.lead.as_ref() == Some(&me));
-        let by = |t: &Ticket| Some((t.moves.last()?.by.clone()?, t.title.clone()));
+        let by = |t: &Ticket| Some((t.moves.last()?.by.clone()?, t.id.clone(), t.title.clone()));
         Ok(ts.all().into_iter().filter(mine).filter_map(by).collect::<Vec<_>>())
     })
     .await;
-    for (by, title) in given.unwrap_or_default() {
+    for (by, ticket, title) in given.unwrap_or_default() {
         if by == lead || by == crate::TASK_SENDER {
             continue;
         }
         let body = format!("「{title}」のリードが、最初の頼みを受け取って始まった。");
-        if let Err(e) = super::deliver::core_notify(core, by.clone(), crate::proto::Kind::Info, body).await {
+        if let Err(e) = super::deliver::core_notify_once(core, &by, body, format!("begun:{lead}:{ticket}")).await {
             eprintln!("garenne: リードが始まったことを {by} に知らせられない: {e:#}");
         }
     }

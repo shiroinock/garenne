@@ -229,11 +229,16 @@ test('ほかの hook を待つあいだに最初のターンが始まっても�
   const clock = mock.clock(on)
   const core = fakeCore(on, {
     session: 'lead',
-    onStart: async () => void (await $.turn.start({ text: '最初の頼み', turnId: 't1' })),
+    // 始まるだけでなく、終わっていても
+    onStart: async () => {
+      await $.turn.start({ text: '最初の頼み', turnId: 't1' })
+      await $.turn.complete(done('t1'))
+    },
   })
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
   await clock.settle()
   expect(core.begun).toEqual(['lead'])
+  expect(core.statuses.at(-1)).toEqual(['idle'])
 })
 
 test('立ち上がりの途中で最初のターンが始まっても、始まったと知らせる', async ($, on) => {

@@ -193,7 +193,14 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
         Op::Begun => {
             let id = from.context("始まったことは、セッションからしか届けられない")?;
             let me = id.clone();
+            let waiting = with_sessions(core, move |s, _| Ok(s.get(&me).is_some_and(|r| r.stage.is_some()))).await?;
+            if waiting {
+                // 記録する前に知らせる(あいだに本体が止まっても、次に届いたときに知らせ直せるように。同じ知らせは1つしか置かない)
+                super::tickets::tell_begun(core, &id).await;
+            }
+            let me = id.clone();
             if with_sessions(core, move |s, _| s.reached(&me, None)).await? {
+                // 上で見たあとに担当が記録されたチケットの分
                 super::tickets::tell_begun(core, &id).await;
             }
             Ok(Response { ok: true, ..Default::default() })

@@ -843,9 +843,9 @@ export const register: Register = on => {
     s.session = id
     s.garenne = bin || 'garenne'
     // 立ち上がった直後は、人の入力を待っている(最初のプロンプトがあれば、すぐ turn.start で working になる)
-    // 待つあいだに最初のターンが始まっていれば、そこでは宛て先が無くて送れていないので、ここで送る
+    // 待つあいだに最初のターンが始まっていれば(もう終わっていても)、そこでは宛て先が無くて送れていないので、ここで送る
     sendStatus($, { state: s.busy ? 'working' : 'idle' })
-    if (s.busy) void tellBegun($)
+    if (s.turnSeq > 0) void tellBegun($)
     void follow($, id, gen)
     return started
   })
