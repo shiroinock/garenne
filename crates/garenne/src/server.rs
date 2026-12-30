@@ -33,6 +33,7 @@ mod phone;
 mod pty;
 mod questions;
 mod queue;
+mod remind;
 mod requests;
 mod reverts;
 mod roles;
@@ -688,6 +689,10 @@ async fn handle_op(
         Op::Scope { act } => {
             let res = scope_op(&core, act, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return reply(&mut wr, res).await;
+        }
+        Op::Remind { source } => {
+            let res = remind::remind(&core, source, req.from).await;
+            return send(&mut wr, &res.unwrap_or_else(|e| Response::err(format!("{e:#}")))).await;
         }
         Op::Routine { act } => {
             let res = routine_op(&core, act, req.from, false).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));

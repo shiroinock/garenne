@@ -84,6 +84,8 @@ const COUNTED: &[&str] = &[
     "cleaned.jsonl",
     // 裏に残ったものを止めた数
     "leftovers.jsonl",
+    // 役の決まりを足し直した回数
+    "reminders.jsonl",
     // 量ったディスクの量(最後のものを見せるだけ)
     "disk.jsonl",
     // 読めなければ、手の空いた時間を、立ち上がったところから数える

@@ -102,6 +102,9 @@ enum Cmd {
     /// いまの会話の ID を本体に知らせる(Claude Code の mod が、会話が始まるたびに使う。resume で同じ ID を引き直すため)
     #[command(hide = true)]
     Conversation { id: String },
+    /// 会話が圧縮されたか、続きから始まったら、いまの役・仕事・決まりを出す(Claude Code の SessionStart の hook。標準入力の JSON を読む)
+    #[command(hide = true)]
+    Remind,
     /// 中で動いている副エージェントの全部を、標準入力の JSON で本体に知らせる(Claude Code の mod が、変わるたびに使う)
     #[command(hide = true)]
     Subagents,
@@ -1680,6 +1683,12 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Remind => {
+            let mut raw = String::new();
+            let _ = std::io::stdin().take(1 << 20).read_to_string(&mut raw);
+            remind(&sock, &serde_json::from_str(&raw).unwrap_or_default()).await;
+            return Ok(());
+        }
         Cmd::Codex { cmd: CodexCmd::SessionStart } => {
             // hook の失敗で Codex を止めないよう、いつも 0 で終わる(うまくいかなければ知らせるだけ)
             if let Err(e) = codex_session_start(&sock, &data).await {
@@ -1704,6 +1713,7 @@ async fn run() -> Result<()> {
         Cmd::Serve
         | Cmd::Mcp
         | Cmd::Auth { .. }
+        | Cmd::Remind
         | Cmd::Codex { .. }
         | Cmd::PtyServe
         | Cmd::Far { .. }
@@ -2111,6 +2121,23 @@ fn print_notices(notices: &[garenne::proto::Notice], json: bool, marked: bool) -
     Ok(())
 }
 
+/// SessionStart の hook の入力を見て、会話が圧縮されたか続きから始まったのなら、足し直す文を出す(標準出力が、そのまま文脈に入る)。
+/// 聞けなければ、何も出さない(セッションを止めないように)
+async fn remind(sock: &std::path::Path, input: &serde_json::Value) {
+    let source = input.get("source").and_then(|v| v.as_str()).and_then(garenne::duties::Source::read);
+    let (Some(source), Some(_)) = (source, client::caller_session()) else { return };
+    let ask = client::request(sock, Op::Remind { source });
+    match tokio::time::timeout(std::time::Duration::from_secs(5), ask).await {
+        Ok(Ok((res, _))) => {
+            if let Some(t) = res.text {
+                println!("{}", visible(&t));
+            }
+        }
+        Ok(Err(e)) => eprintln!("garenne: 決まりを足し直せない: {}", visible(&format!("{e:#}"))),
+        Err(_) => eprintln!("garenne: 本体が答えないので、決まりを足し直せない"),
+    }
+}
+
 /// Codex の SessionStart の hook:標準入力の JSON の session_id を、このセッションの Codex のスレッドとして届け出る
 async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> Result<()> {
     // garenne のセッションでなければ何もしない(全体に入ってしまっても動かないように)
@@ -2123,6 +2150,7 @@ async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> 
     let thread = input.get("session_id").and_then(|v| v.as_str()).context("hook の入力に session_id が無い")?;
     client::ensure_server(sock, data).await?;
     client::request(sock, Op::RegisterCodex { thread: thread.to_string() }).await?;
+    remind(sock, &input).await;
     Ok(())
 }
 

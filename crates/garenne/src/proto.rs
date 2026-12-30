@@ -375,6 +375,9 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
     },
+    // Remind も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 会話が圧縮されたか、続きから始まったセッションに足し直す、いまの役・仕事・決まり(`crate::duties`)を `text` に返す
+    Remind { source: crate::duties::Source },
     // AskPermit と ShowPermits も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 人に許しを聞く(`crate::permission`)。欠けがあれば断る。会話に貼る全文を `text` に、質問を `asks` に返す
     AskPermit {

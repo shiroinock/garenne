@@ -17,6 +17,7 @@ pub mod codex_gate;
 mod discard;
 pub mod disk;
 pub mod doctor;
+pub mod duties;
 pub mod far;
 pub mod far_serve;
 pub mod flow;

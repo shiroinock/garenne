@@ -28,11 +28,9 @@ pub(super) async fn scope_op(core: &Arc<Core>, act: ScopeAct, from: Option<Strin
 pub(super) async fn scope_text(core: &Arc<Core>) -> Result<String> {
     let text = with_scope(core, |s| Ok(s.table().text())).await?;
     Ok(format!(
-        "{text}\n人に許しを聞くときは、`garenne ask permit` で聞く(項目が決まっていて、聞く理由は、上の「{}」の「:」の前の名前から選ぶ)。\
-         出た文を、そのまま返事に貼る。\n「{}」のものは、人に聞くか、窓口に上げてから進める。どれに当たるか迷ったら、慎重なほうに合わせる。\
+        "{text}\n「{}」のものは、人に聞くか、窓口に上げてから進める。どれに当たるか迷ったら、慎重なほうに合わせる。\
          「{}」の範囲で大事なことを決めたら、`garenne decision add <要約> --body <わけ> --scope <表の名前>` で残す。\
          表はあとで変わることがあり、いまのものは `garenne scope` で見る。",
-        Level::Ask.label(),
         Level::Ask.label(),
         Level::Go.label()
     ))
