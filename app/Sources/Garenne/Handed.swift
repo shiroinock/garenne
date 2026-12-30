@@ -61,8 +61,11 @@ enum Handed {
     /// 外の人が書いた文を1行にする。制御文字、文字の向きを変える字、見えない字(隠した指示を、人が気付かずに送らないように)は除く。
     /// `@` は、エージェントがファイルの場所として読み込むので、全角にする。長さは、結合文字を連ねても効くように、字の部品の数で見る
     static func oneLine(_ s: String, _ limit: Int) -> String {
-        var out = String.UnicodeScalarView()
+        var out = String.UnicodeScalarView(), marks = 0
         for u in s.unicodeScalars {
+            // 結合文字は、続けて2つまで(いくつも重ねると、上の行の字を隠せるので)
+            marks = [.nonspacingMark, .enclosingMark].contains(u.properties.generalCategory) ? marks + 1 : 0
+            if marks > 2 { continue }
             switch u.properties.generalCategory {
             case .control, .lineSeparator, .paragraphSeparator: out.append(" ")
             case .format, .privateUse, .unassigned, .surrogate: break
@@ -154,7 +157,7 @@ final class HandedInbox: NSObject {
         } catch {
             // わけは1行目だけを出す(古い版は、使い方の全文を付けてくる)
             let why = error.localizedDescription.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-            return refuse(HandedText.refused(Handed.oneLine(why, 200)), "terrier")
+            return refuse(HandedText.refused(Handed.oneLine(why.replacing(#/^terrier: */#, with: ""), 200)), "terrier")
         }
         guard let items = Handed.read(data, ids) else { return refuse(HandedText.odd, "odd-answer") }
         return await Quote.shared.hand(Handed.lines(items), to: desk, at: link, count: ["from": "terrier", "items": items.count])

@@ -53,7 +53,7 @@ extension SelfTest {
         send("garenne://quote?terrier=\(c)")
         await rest(4)
         let second = got()
-        check("in-turn", second.contains("(\(c))") && second.utf8.count - first.utf8.count < 1000 && model.error?.contains("見つからない") == true)
+        check("in-turn", second.contains("> e\u{301}\u{301} (\(c))") && second.utf8.count - first.utf8.count < 1000 && model.error?.contains("見つからない") == true)
         // 断るとき:何も入れず、わけを出す
         func refused(_ name: String, _ link: String, _ why: String) async {
             let before = got()
