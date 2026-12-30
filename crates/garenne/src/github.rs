@@ -87,6 +87,12 @@ pub fn destination(dir: &Path) -> Option<String> {
     resolved(one).map(|s| s.to_string().to_lowercase())
 }
 
+/// タスクを立てるときに覚えておく、push する先。GitHub のリポジトリと書いてあるのに、置き換えで別のところへ行くときは、書いてある
+/// ほうを覚える(もう書き換わっていても、push の前に断れるように)
+pub fn meant(dir: &Path) -> Option<String> {
+    destination(dir).or_else(|| origin(dir).ok().map(|s| s.to_string().to_lowercase()))
+}
+
 /// [`origin`] と同じ。ただし、push する先が、タスクを立てたとき(`was`)と違えば断る(試しの台本などが、worktree で共用している
 /// 設定を書き換えていると、別のところへ push する)
 pub fn origin_as(dir: &Path, was: Option<&str>) -> Result<Slug> {
@@ -95,7 +101,8 @@ pub fn origin_as(dir: &Path, was: Option<&str>) -> Result<Slug> {
         if now.as_deref() != Some(was) {
             bail!(
                 "push する先が、タスクを立てたとき({was})と違う(今は {})。共用の設定(`.git/config` の remote と url)が書き換わっていないかを見る。\
-                 取り違えなら、人か窓口が戻す。人が決めて変えたのなら、このタスクは手で push・マージする",
+                 取り違えなら、人か窓口が戻す。今の送り先のほうが正しい(人が決めて変えた、立てたときに書き換わっていた)なら、\
+                 このタスクは手で push・マージするか、立て直す",
                 now.as_deref().unwrap_or("GitHub のリポジトリでない")
             );
         }
@@ -529,6 +536,8 @@ mod tests {
         // 置き換えで、別のところへ行く(`origin` だけでは分からない)
         run(&["config", "url./tmp/fake.git.insteadOf", "git@github.com:Me/proj.git"]);
         assert!(origin(&d).is_ok() && !ok());
+        // 書き換わっているあいだに立てたタスクでも、断る
+        assert!(meant(&d) == was && origin_as(&d, meant(&d).as_deref()).is_err());
         run(&["config", "--unset", "url./tmp/fake.git.insteadOf"]);
         run(&["remote", "set-url", "origin", "https://github.com/me/other"]);
         assert!(!ok() && origin_as(&d, None).is_ok());

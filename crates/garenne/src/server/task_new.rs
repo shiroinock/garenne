@@ -225,7 +225,7 @@ pub(super) async fn make_task(core: &Arc<Core>, plan: Plan, from: &Option<String
             }
         }
         let slot = repo.prepare_slot(&root, &used, &branch, &start)?;
-        let origin = crate::github::destination(&slot);
+        let origin = crate::github::meant(&slot);
         Ok(crate::task::Created {
             origin,
             title: title3,

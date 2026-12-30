@@ -148,7 +148,7 @@ impl<'a> StepCtx<'a> {
             };
         }
         if let Some(b) = before.filter(|_| skip.is_none()) {
-            *b = self.shared().await;
+            *b = self.shared(None).await.map(|(s, _)| s);
         }
         let (c, id, dir) = (self.core.clone(), self.t.id.clone(), self.dir());
         let got = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -768,11 +768,16 @@ fn verified_text(v: &crate::flow::Verified, problems: &[String]) -> String {
 }
 
 impl StepCtx<'_> {
-    /// worktree で共用しているものの、いまの様子(分からなければ、比べない)
-    async fn shared(&self) -> Option<crate::shared::Shared> {
+    /// worktree で共用しているものの、いまの様子(分からなければ、比べない)。`since` は、比べる前の様子(一緒に返す)
+    async fn shared(
+        &self,
+        since: Option<crate::shared::Shared>,
+    ) -> Option<(crate::shared::Shared, Option<crate::shared::Shared>)> {
         let d = self.dir();
-        let got = tokio::task::spawn_blocking(move || crate::shared::Shared::look(&d)).await;
-        got.map_err(anyhow::Error::from)
+        let look = move || crate::shared::Shared::look(&d, since.as_ref()).map(|now| (now, since));
+        tokio::task::spawn_blocking(look)
+            .await
+            .map_err(anyhow::Error::from)
             .flatten()
             .inspect_err(|e| eprintln!("garenne: タスク {} の、共用の設定を見られない: {e:#}", self.t.id))
             .ok()
@@ -780,8 +785,7 @@ impl StepCtx<'_> {
 
     /// `before` から変わったもの(変わっていなければ None)
     async fn shared_changed(&self, before: Option<crate::shared::Shared>) -> Option<Vec<String>> {
-        let before = before?;
-        let Some(now) = self.shared().await else {
+        let Some((now, Some(before))) = self.shared(Some(before?)).await else {
             return Some(vec!["共用の設定が読めなくなった".into()]);
         };
         let d = self.dir();
@@ -789,20 +793,22 @@ impl StepCtx<'_> {
         (!changed.is_empty()).then_some(changed)
     }
 
-    /// 窓口に伝え、段を止めるわけを返す
+    /// 窓口(いなければリード)に伝え、段を止めるわけを返す
     async fn tell_changed(&self, what: &[String]) -> String {
         let why = format!("流しているあいだに、worktree で共用しているものが変わった:{}", what.join("・"));
+        // だれにも届かなくても、本体の記録には残す
+        eprintln!("garenne: タスク {} の段 {}: {why}", self.t.id, self.f.at);
         let body = crate::shared::told(&self.t.id, &self.f.at, &self.t.repo, what);
-        let Ok(desk) = holder_of(self.core, crate::session::Role::Desk).await else {
-            return format!("{why}(窓口がいないので、伝えていない。人か窓口に伝える)");
-        };
-        match core_notify_as(self.core, crate::TASK_SENDER, desk, crate::proto::Kind::Report, body, None).await {
-            Ok(_) => format!("{why}(窓口に伝えた)"),
-            Err(e) => {
-                eprintln!("garenne: 共用の設定が変わったことを、窓口に伝えられない: {e:#}");
-                format!("{why}(窓口に伝えられなかった。人か窓口に伝える)")
+        let desk = holder_of(self.core, crate::session::Role::Desk).await.ok().map(|d| (d, "窓口に伝えた"));
+        let lead = self.t.lead.clone().map(|l| (l, "窓口に届かないので、リードに伝えた。人か窓口に伝える"));
+        for (to, said) in desk.into_iter().chain(lead) {
+            let kind = crate::proto::Kind::Report;
+            match core_notify_as(self.core, crate::TASK_SENDER, to, kind, body.clone(), None).await {
+                Ok(_) => return format!("{why}({said})"),
+                Err(e) => eprintln!("garenne: 共用の設定が変わったことを、伝えられない: {e:#}"),
             }
         }
+        format!("{why}(だれにも伝えられなかった。人か窓口に伝える)")
     }
 
     /// この変更の目的:ワークフローがどのチケットのものか指されていれば、その題と説明。分からなければ、始めたときと今の担当の
