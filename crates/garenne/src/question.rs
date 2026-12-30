@@ -87,6 +87,7 @@ impl Question {
             ticket: self.ticket.clone(),
             question: self.question.clone(),
             background: Some(background).filter(|b| !b.is_empty()),
+            detail: None,
             choices: self.choices.clone(),
             human: true,
             direct: false,

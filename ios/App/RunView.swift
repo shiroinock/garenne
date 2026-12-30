@@ -137,16 +137,31 @@ struct RunView: View {
             .accessibilityHidden(true)
     }
 
+    /// 「詳しく」だけに書かれた画像か
+    private func inDetail(_ i: ImageShown, _ ask: AskShown) -> Bool {
+        ask.detail?.contains(i.text) == true && ask.background?.contains(i.text) != true
+    }
+
     private func card(_ ask: AskShown) -> some View {
         GeometryReader { g in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if !ask.source.isEmpty { Text(ask.source).font(.subheadline).foregroundStyle(.secondary) }
                     AskText(
-                        title: ask.question, text: ask.background ?? "", images: ask.images, mac: mac, sideways: $sideways,
-                        picking: picking, quote: quoting(ask),
+                        title: ask.question, text: ask.background ?? "", images: ask.images.filter { !inDetail($0, ask) },
+                        mac: mac, sideways: $sideways, picking: picking, quote: quoting(ask),
                         // 書く欄の上には重ねて開けない(閉じたあとで、不意に開いてしまう)
                         opens: writing == nil)
+                    if let d = ask.detail {
+                        DisclosureGroup("詳しく") {
+                            AskText(
+                                text: d, images: ask.images.filter { inDetail($0, ask) }, mac: mac, sideways: $sideways,
+                                picking: picking, quote: quoting(ask), opens: writing == nil)
+                                .padding(.top, 6)
+                        }
+                        // 別の質問に移ると、閉じたところから始める
+                        .id(ask.id)
+                    }
                     Spacer(minLength: 20)
                     choices(ask)
                 }

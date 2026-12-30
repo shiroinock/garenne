@@ -65,6 +65,13 @@
           },
           "type": "array"
         },
+        "detail": {
+          "description": "開いて読むもの(通ったもの・手順とファイルの名前・コマンド)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },

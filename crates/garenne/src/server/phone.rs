@@ -1091,6 +1091,9 @@ struct AskShown {
     question: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     background: Option<String>,
+    /// 開いて読むもの(通ったもの・手順とファイルの名前・コマンド)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
     images: Vec<ImageShown>,
     choices: Vec<crate::ask::Choice>,
     /// 人の番(でなければ、リードが対応中)
@@ -1178,12 +1181,13 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
             };
             AskShown {
                 source,
-                images: a.background.as_deref().map(images).unwrap_or_default().into_iter().map(|i| i.0).collect(),
+                images: a.whole().as_deref().map(images).unwrap_or_default().into_iter().map(|i| i.0).collect(),
                 mine: a.for_human(),
                 agent: a.from.is_some(),
                 id: a.id,
                 question: a.question,
                 background: a.background,
+                detail: a.detail,
                 choices: a.choices,
             }
         };
@@ -1282,7 +1286,7 @@ async fn image(core: &Arc<Core>, key: String) -> Res {
         Err(e) => return failed(&e),
     };
     let read = tokio::task::spawn_blocking(move || {
-        let all = asks.iter().filter_map(|a| a.background.as_deref()).flat_map(images);
+        let all = asks.iter().filter_map(|a| a.whole()).flat_map(|b| images(&b));
         let path = all.into_iter().find(|(i, _)| i.key == key)?.1;
         // 見たあとで管などに替わっていても、開いて止まらない
         let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;

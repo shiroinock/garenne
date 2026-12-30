@@ -21,6 +21,8 @@ struct AskShown: Codable, Equatable, Sendable {
     var agent: Bool
     var background: String?
     var choices: [Choice]
+    /// 開いて読むもの(通ったもの・手順とファイルの名前・コマンド)
+    var detail: String?
     var id: String
     var images: [ImageShown]
     /// 人の番(でなければ、リードが対応中)

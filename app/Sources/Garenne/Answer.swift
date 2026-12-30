@@ -868,6 +868,7 @@ private struct AnswerQuestion: View {
             Text(a.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             Text(a.question).font(.title2.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let b = a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
+            AskDetail(ask: a, cwd: model.cwd(of: a))
             if state.stillAsked {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(a.choices.enumerated()), id: \.element.key) { i, c in

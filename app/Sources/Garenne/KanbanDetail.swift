@@ -105,7 +105,7 @@ struct KanbanEntry: Identifiable {
             out += r.verified.map { v in ["- \(v.result.look.label):\(v.did)", v.note.map { "  \($0)" }].compactMap { $0 }.joined(separator: "\n") }
         case .decision(let d): out += [d.by] + [d.body].compactMap { $0 }
         case .report(let r): out += [r.by, r.body]
-        case .ask(let a): out += [a.background].compactMap { $0 } + [a.choices.map { "- \($0.label)" }.joined(separator: "\n")]
+        case .ask(let a): out += [a.background, a.detail].compactMap { $0 } + [a.choices.map { "- \($0.label)" }.joined(separator: "\n")]
         case .blocked: break
         }
         return out.joined(separator: "\n\n") + "\n"

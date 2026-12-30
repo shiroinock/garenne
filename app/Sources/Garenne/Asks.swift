@@ -150,8 +150,26 @@ struct AskCard: View {
             // 知らせの本文と同じに、URL とファイルを押せるようにする
             NoticeBody(text: b, cwd: model.cwd(of: ask))
         }
+        AskDetail(ask: ask, cwd: model.cwd(of: ask))
     }
 
+}
+
+/// 質問の、開いて読むもの(通ったもの・手順とファイルの名前・コマンド)。別の質問に移ると、閉じたところから始める
+struct AskDetail: View {
+    let ask: Ask
+    let cwd: String?
+    @State private var open = false
+
+    var body: some View {
+        if let d = ask.detail {
+            DisclosureGroup("詳しく", isExpanded: $open) {
+                NoticeBody(text: d, cwd: cwd).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+            }
+            .foregroundStyle(.secondary)
+            .onChange(of: ask.id) { open = false }
+        }
+    }
 }
 
 /// 答えに添える文の欄。長ければ折り返して伸びる。

@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 31
+let screenRevision: UInt32 = 32
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -45,6 +45,8 @@ struct Ask: Codable, Equatable, Sendable {
     var choices: [Choice]
     /// 人の言葉を伝えて許せるのは、窓口だけ
     var desk: Bool?
+    /// 開いて読むもの(通ったもの・手順とファイルの名前・コマンド)。通っていないものは、`background` に出す(版 32 から)
+    var detail: String?
     /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
     var direct: Bool?
     /// 聞いたセッション(本体が聞いたものには無い)

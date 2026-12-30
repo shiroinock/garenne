@@ -93,6 +93,13 @@
           "description": "人の言葉を伝えて許せるのは、窓口だけ",
           "type": "boolean"
         },
+        "detail": {
+          "description": "開いて読むもの(通ったもの・手順とファイルの名前・コマンド)。通っていないものは、`background` に出す(版 32 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "direct": {
           "description": "人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない",
           "type": "boolean"

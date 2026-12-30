@@ -2603,7 +2603,7 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
         let title = a.title.as_ref().map(|t| format!("「{}」", visible(t))).unwrap_or_default();
         let from = a.from.as_ref().map(|f| format!("({f} から)")).unwrap_or_default();
         println!("{}\t{}{title}{from}", a.id, visible(&a.question));
-        for l in a.background.iter().flat_map(|b| b.lines()) {
+        for l in a.whole().iter().flat_map(|b| b.lines()) {
             println!("  {}", visible(l));
         }
         if a.human {
