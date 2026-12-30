@@ -253,7 +253,7 @@ pub fn draft_on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
     match absent {
         _ if !wait.is_empty() => Verdict::Wait(format!("CI({})", wait.join("・"))),
         Some(why) if !ran => Verdict::Stuck(format!(
-            "{why}。下書きの PR で通ったものが、方針の ci に1つも無い。1つは下書きでも流すか、段 draft-ci の無いワークフローを使う"
+            "{why}。下書きの PR で通ったものが、方針の ci に1つも無い。1つは下書きでも流すように CI を変えるか、下書きの CI を待たないワークフローを使う"
         )),
         _ => Verdict::Pass,
     }

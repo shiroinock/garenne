@@ -1302,7 +1302,7 @@ case "$1 $2" in
 'api user') cat owner;;
 'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false,\"isDraft\":$([ -e draft ] && echo true || echo false)}]" || echo '[]';;
 'pr create') while [ -e making ]; do sleep 0.02; done; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; case "$*" in *--draft*) touch draft;; esac; echo https://github.com/me/proj/pull/$(cat no);;
-'pr ready') case "$*" in *--undo*) [ -e nodraft ] && { echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; }; touch draft;; *) rm -f draft; echo "$*" >> readied;; esac;;
+'pr ready') case "$*" in *--undo*) touch undo-asked; while [ -e undoing ]; do sleep 0.02; done; [ -e nodraft ] && { echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; }; touch draft;; *) rm -f draft; echo "$*" >> readied;; esac;;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
 'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":$([ -e draft ] && echo true || echo false),\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo CLEAN)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; while [ -e hold ]; do sleep 0.02; done; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
@@ -1479,6 +1479,47 @@ fn a_draft_is_lifted_only_after_its_ci() {
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert!(!draft());
+}
+
+/// 下書きに戻しているあいだにやめたら、直したものを push しない
+#[test]
+fn stopping_while_going_back_to_a_draft_does_not_push() {
+    let l = Launcher::with_env(FAST);
+    let steps = "id = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+        [[step]]\nid = \"ready\"\nkind = \"script\"\nbuiltin = \"ready\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\"]\non_fail = \"impl\"\n";
+    let (id, lead, slot) = task_with(&l, steps);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    commit(&slot, "a.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    wait_flow(&l, &id, |f| f["at"] == "gate");
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    let pushed = || {
+        let out = git_in(&slot, &["ls-remote", "origin"]);
+        out.lines().filter(|l| !l.ends_with("HEAD")).map(String::from).collect::<Vec<_>>()
+    };
+    let before = pushed();
+    assert!(!before.is_empty());
+    std::fs::write(dir.join("undoing"), "").unwrap();
+    commit(&slot, "b.txt");
+    ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !dir.join("undo-asked").exists() {
+        assert!(std::time::Instant::now() < until, "下書きに戻そうとしない");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    ok(&run(&["task", "flow", "stop", "--task", &id]));
+    std::fs::remove_file(dir.join("undoing")).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(pushed(), before);
 }
 
 /// 方針が GitHub で見るとした検査は、必須でなくても、下書きで通るまで先に進まない

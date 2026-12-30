@@ -162,6 +162,10 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
         github::origin_as(dir, t.origin.as_deref())?;
         // 下書きを使えないリポジトリでは、ふつうの PR のまま出し直す
         github::set_draft(dir, &at, &p.url, true).or_else(|e| if github::no_drafts(&e) { Ok(()) } else { Err(e) })?;
+        // 戻しているあいだに、やめられたかもしれない
+        if !going() {
+            return Ok(Opened::Stopped);
+        }
     }
     // GitHub に聞いているあいだに、変わったかもしれない
     github::origin_as(dir, t.origin.as_deref())?;
@@ -437,6 +441,7 @@ pub(super) async fn ready_step(s: &StepCtx<'_>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
     let (core, t, h) = (s.core.clone(), s.t.clone(), head.clone());
     let got = blocking(move || {
+        let mut lifted = false;
         let mut l = look_at(&t, None, &h, Waited { push: true, ci: true })?;
         // 外したことを書く前に本体が落ちた、など。もう外れていれば、流れている CI は関門が待つ
         if matches!(l.verdict, Verdict::Wait(_)) && l.seen.as_ref().is_some_and(|x| x.head == h && !x.draft) {
@@ -453,18 +458,19 @@ pub(super) async fn ready_step(s: &StepCtx<'_>) -> Result<bool> {
             let going = running(core.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&t.id), n);
             if now.draft && going {
                 github::set_draft(dir, &at, &l.url, false)?;
+                lifted = true;
             }
         }
-        Ok(l)
+        Ok((l, lifted))
     });
-    let l = match got.await {
-        Ok(l) => l,
+    let (l, lifted) = match got.await {
+        Ok(got) => got,
         Err(e) => return s.void(n, "で、PR の下書きを外せなかった", format!("{e:#}"), None, None).await,
     };
     match l.verdict {
         Verdict::Pass => {
             let wf = crate::workflow::parse(&s.f.def)?;
-            let note = "PR の下書きを外した".to_string();
+            let note = if lifted { "PR の下書きを外した" } else { "PR は、もう下書きでなかった" }.to_string();
             s.end(n, move |f| FlowEvent::ended(n, RunResult::Passed, note, f.after(&wf, true))).await
         }
         // 実機チェックのあいだに、CI を流し直した、など
