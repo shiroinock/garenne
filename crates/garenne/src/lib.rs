@@ -16,6 +16,7 @@ pub mod codex_gate;
 pub mod doctor;
 pub mod flow;
 pub mod gate;
+pub mod git_gate;
 pub mod github;
 pub mod load;
 pub mod merge;

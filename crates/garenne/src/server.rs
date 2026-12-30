@@ -262,6 +262,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
+    if let Err(e) = crate::git_gate::keep_root(&data_dir) {
+        eprintln!("garenne: 守る枠の置き場を書いておけない: {e:#}");
+    }
     let (acted, downs) = load_acted(&data_dir);
     let questions = crate::question::Questions::load(&data_dir)?;
     let mut tickets = crate::ticket::Tickets::load(&data_dir)?;

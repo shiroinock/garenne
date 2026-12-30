@@ -37,9 +37,19 @@ fn core_starts_lists_and_stops_sessions() {
         std::fs::read_dir(Path::new(g).parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
     placed.sort();
     let want: &[&str] = if cfg!(target_os = "macos") {
-        &["codex", "garenne", "garenne-headless.cjs", "open", "osascript", "xcodebuild", "xcrun"]
+        &[
+            ".garenne-gates",
+            "codex",
+            "garenne",
+            "garenne-headless.cjs",
+            "git",
+            "open",
+            "osascript",
+            "xcodebuild",
+            "xcrun",
+        ]
     } else {
-        &["codex", "garenne"]
+        &[".garenne-gates", "codex", "garenne", "git"]
     };
     assert_eq!(placed, want);
     // 作業フォルダは呼んだ人のフォルダ
