@@ -2791,7 +2791,7 @@
     },
     {
       "grave": [],
-      "label": "ワークフローの段",
+      "label": "ワークフローの定義",
       "line": 0,
       "name": "events.jsonl の def",
       "on_unknown": "halt",
@@ -2840,6 +2840,114 @@
             ],
             "type": "string"
           },
+          "RawStep": {
+            "additionalProperties": false,
+            "properties": {
+              "builtin": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Builtin"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/RawKind"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max_failures": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_rounds": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "on_fail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "on_limit": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OnLimit"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "other_agent": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "require": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Role"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "run": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "tier": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Tier"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
           "Role": {
             "oneOf": [
               {
@@ -2871,108 +2979,19 @@
         },
         "additionalProperties": false,
         "properties": {
-          "builtin": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/Builtin"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "id": {
+          "description": {
+            "default": "",
             "type": "string"
           },
-          "kind": {
-            "$ref": "#/$defs/RawKind"
-          },
-          "label": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "max_failures": {
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "max_rounds": {
-            "format": "uint32",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "on_fail": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "on_limit": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/OnLimit"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "other_agent": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "require": {
+          "step": {
             "items": {
-              "type": "string"
+              "$ref": "#/$defs/RawStep"
             },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "role": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/Role"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "run": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "tier": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/Tier"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "array"
           }
         },
         "required": [
-          "id",
-          "kind"
+          "step"
         ],
         "type": "object"
       },
@@ -4461,6 +4480,13 @@
               },
               "kind": {
                 "$ref": "#/$defs/Kind"
+              },
+              "once": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-record-only": true
               },
               "pending": {
                 "type": "boolean"

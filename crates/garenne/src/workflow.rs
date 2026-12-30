@@ -131,9 +131,18 @@ enum RawKind {
     Approval,
 }
 
-/// 段の形([`crate::records`])。定義は、始めたときのものがタスクの記録に入る
+/// 定義の形([`crate::records`])。定義は、始めたときのものがタスクの記録に入る
 pub(crate) fn shape() -> crate::records::Form {
-    crate::records::of::<RawStep>(0)
+    crate::records::read_as_written::<RawDef>()
+}
+
+/// 定義の全体の形([`parse`] が確かめるものと同じ)
+#[derive(schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct RawDef {
+    description: String,
+    step: Vec<RawStep>,
 }
 
 /// 段の TOML のままの形。種類ごとに使える項目が違うのは `step` で確かめる(どの段の何が違うのかを、段の名前で言うため)

@@ -88,6 +88,12 @@ pub(crate) fn of<T: JsonSchema>(line: u32) -> Form {
     Form { line, reads: form(reads), writes: form(writes) }
 }
 
+/// 人が書いたものを、そのまま記録に入れるもの(書く形も、読める形と同じ)
+pub(crate) fn read_as_written<T: JsonSchema>() -> Form {
+    let f = of::<T>(0);
+    Form { writes: f.reads.clone(), ..f }
+}
+
 pub fn shapes() -> Shapes {
     use OnUnknown::*;
     let one = |name: &str, label: &str, on_unknown, f: Form| Shape {
@@ -103,7 +109,7 @@ pub fn shapes() -> Shapes {
     let [pr_told, reverts_told] = crate::server::told_shapes();
     let mut records = vec![
         one("events.jsonl", "タスク", Skip, crate::task::shape()),
-        one("events.jsonl の def", "ワークフローの段", Halt, crate::workflow::shape()),
+        one("events.jsonl の def", "ワークフローの定義", Halt, crate::workflow::shape()),
         one("decisions.jsonl", "決めたこと", Skip, crate::task::decision_shape()),
         one("tickets.jsonl", "チケット", Skip, crate::ticket::shape()),
         one("questions.jsonl", "質問", Skip, crate::question::shape()),
@@ -230,14 +236,14 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
                 OnUnknown::Halt => (Verdict::Loses, "使っていれば、そこで止まって、人の答えを待つ"),
                 OnUnknown::Reset => (Verdict::Loses, "あれば、覚えていたことを全部捨てる(やり直しになる)"),
             };
-            add(v, format!("{}:前の版が読めない行がある({})。{what}", n.label, d.unread.join("、")));
+            add(v, format!("{}:前の版が読めない行がある({})。{what}", n.label, few(&d.unread)));
         }
         if !d.lost.is_empty() {
             let (v, what) = match n.rewritten {
                 true => (Verdict::Loses, "。前の版が書き直すと、消える"),
                 false => (Verdict::Hides, ""),
             };
-            add(v, format!("{}:前の版が使わない欄がある({}){what}", n.label, d.lost.join("、")));
+            add(v, format!("{}:前の版が使わない欄がある({}){what}", n.label, few(&d.lost)));
         }
     }
     Answer { verdict, notes }
@@ -273,10 +279,18 @@ pub fn print(a: &Answer) {
     a.notes.iter().for_each(|n| println!("- {n}"));
 }
 
+/// 多ければ、はじめのいくつかと、残りの数
+fn few(all: &[String]) -> String {
+    const SHOWN: usize = 6;
+    let rest = all.len().saturating_sub(SHOWN);
+    let shown = all[..all.len() - rest].join("、");
+    if rest > 0 { format!("{shown}、ほか {rest} か所") } else { shown }
+}
+
 struct Diff<'a> {
     old: &'a Value,
     new: &'a Value,
-    /// もう比べた組(自分を含む型で、回り続けないように)
+    /// いま比べている途中の組(自分を含む型で、回り続けないように)
     seen: BTreeSet<(String, String)>,
     /// あると、行ごと読めないもの
     unread: Vec<String>,
@@ -406,12 +420,15 @@ fn key(f: &Flat) -> String {
 
 impl Diff<'_> {
     fn walk(&mut self, old: &Value, new: &Value, at: &str) {
-        if let (Some(o), Some(n)) = (old["$ref"].as_str(), new["$ref"].as_str())
-            && !self.seen.insert((o.into(), n.into()))
-        {
+        let pair = old["$ref"].as_str().zip(new["$ref"].as_str()).map(|(o, n)| (o.to_string(), n.to_string()));
+        if pair.clone().is_some_and(|p| !self.seen.insert(p)) {
             return;
         }
         self.compare(&shape(self.old, old), &shape(self.new, new), at);
+        // ほかの種類からも使われていれば、そちらでも言う(どの種類が読めないかで、重さが変わる)
+        if let Some(p) = pair {
+            self.seen.remove(&p);
+        }
     }
 
     fn compare(&mut self, o: &Flat, n: &Flat, at: &str) {
@@ -579,6 +596,8 @@ mod tests {
         assert!(files.len() > 40);
         for f in files {
             let text = std::fs::read_to_string(&f).unwrap();
+            let skip = concat!("#[schemars(", "skip)]");
+            assert!(!text.contains(skip), "{}: 記録にある欄を、形から落とさない(x-record-only にする)", f.display());
             let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
             for word in text.split('"').filter(|w| w.ends_with(".json") || w.ends_with(".jsonl")) {
                 let name = word.len() > 6 && word.bytes().all(|b| b.is_ascii_lowercase() || b"-.".contains(&b));
@@ -800,7 +819,8 @@ mod tests {
         assert_eq!(a.verdict, Verdict::Loses, "{a:?}");
         // 文字の中の言葉
         let a = old("queue.jsonl", &|r| drop(r.reads["$defs"]["Need"]["x-words"].as_array_mut().unwrap().pop()));
-        assert_ne!(a.verdict, Verdict::Clean, "{a:?}");
+        // 使う種類が複数でも、番号を振る種類(started・left)で読めないことを見落とさない
+        assert_eq!(a.verdict, Verdict::Loses, "{a:?}");
         let a = old("routines.jsonl", &|r| {
             let when = &mut r.reads["$defs"]["RoutineConfig"]["properties"]["when"];
             when["x-words"].as_array_mut().unwrap().pop();
