@@ -149,7 +149,7 @@ final class Remote {
         mail = to
         Task { [weak self] in
             for await f in all {
-                do { try await line.send(f) } catch {
+                do throws(Trouble) { try await line.send(f) } catch {
                     // 切れたわけは、受けるほうにも届く。先に届いたほうを使う
                     self?.end(n, error)
                     return
