@@ -1,8 +1,8 @@
 name: Cache
 
-# The only workflow that writes the Nix cache that ci.yml reads. It runs on main only, so nothing
-# from a pull request can end up in it. It holds third-party parts only (packages.ci-deps in flake.nix):
-# no garenne code and no test results.
+# The only workflow that writes the caches that ci.yml and app-trial.yml read. It runs on main only, so nothing
+# from a pull request can end up in them. They hold third-party parts only: the Nix cache (packages.ci-deps in
+# flake.nix) and GhosttyKit (scripts/ghosttykit.sh). No garenne code and no test results.
 on:
   push:
     branches: [main]
@@ -14,11 +14,13 @@ concurrency:
 permissions:
   contents: read
 
-cache-mode: write
+# Only the jobs that save may write. The token that a job gets for the cache is limited to this.
+cache-mode: read
 
 jobs:
   save:
     name: save(${{ matrix.system }})
+    cache-mode: write
     strategy:
       fail-fast: false
       matrix:
@@ -74,3 +76,105 @@ jobs:
         with:
           path: ${{ env.DIR }}
           key: ${{ steps.key.outputs.key }}
+
+  # GhosttyKit for the app trials (app-trial.yml). Releases never use it: they build their own.
+  # Looked up on Linux, so that a push to main does not take a Mac when nothing has changed.
+  ghostty-look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      hit: ${{ steps.found.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Key
+        id: key
+        run: |
+          set -o pipefail
+          key="$(scripts/ghosttykit.sh key)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the same build
+        id: found
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/garenne-ghostty
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+  # Runs the build scripts of Ghostty and its parts, so it can write nothing, not even the cache, and holds no key.
+  ghostty-build:
+    needs: ghostty-look
+    cache-mode: none
+    if: ${{ needs.ghostty-look.outputs.hit != 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      - name: Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: GhosttyKit
+        run: scripts/ghosttykit.sh
+
+      - name: Pack
+        id: pack
+        run: |
+          scripts/ghosttykit.sh pack "$RUNNER_TEMP/ghostty.tar.gz"
+          sha256="$(shasum -a 256 "$RUNNER_TEMP/ghostty.tar.gz" | cut -d' ' -f1)"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Sent as it is, under its own name, so that the job that signs has nothing to unpack.
+          archive: false
+          path: ${{ runner.temp }}/ghostty.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  # The only job here that can sign. It builds nothing, checks out nothing, and never unpacks the file.
+  ghostty-save:
+    needs: [ghostty-look, ghostty-build]
+    cache-mode: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    env:
+      SHA256: ${{ needs.ghostty-build.outputs.sha256 }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ghostty.tar.gz
+          path: /tmp/garenne-ghostty
+          skip-decompress: true
+
+      - name: The file is the one that was built
+        run: |
+          [ "$(find /tmp/garenne-ghostty -mindepth 1)" = /tmp/garenne-ghostty/ghostty.tar.gz ]
+          echo "$SHA256  /tmp/garenne-ghostty/ghostty.tar.gz" | sha256sum --check --strict
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: /tmp/garenne-ghostty/ghostty.tar.gz
+
+      - name: Save
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/garenne-ghostty
+          key: ${{ needs.ghostty-look.outputs.key }}
