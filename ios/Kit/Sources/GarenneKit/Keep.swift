@@ -5,6 +5,10 @@ import Security
 struct Registration: Codable, Equatable, Sendable {
     let at: Address
     let token: String
+    /// Mac の付けた、この端末の ID(前の版の Mac は付けない)
+    var id: String? = nil
+    /// 操作の鍵の包み(`Seal.blob`)。登録と一緒に置き、一緒に消える。無ければ、答えるだけ
+    var seal: Data? = nil
 }
 
 /// 登録の置き場

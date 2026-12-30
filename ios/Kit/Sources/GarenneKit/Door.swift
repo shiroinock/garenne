@@ -48,10 +48,10 @@ struct Door: Sendable {
         return c
     }
 
-    /// 番号を渡して、この端末のトークンを受け取る
-    func pair(code: String) async throws(Trouble) -> String {
-        let (_, data) = try await send("/api/pair", token: nil, body: PairReq(code: code))
-        return try decode(Paired.self, data).token
+    /// 番号と操作の公開鍵を渡して、この端末のトークンを受け取る。鍵を渡せるのは、このときだけ
+    func pair(code: String, key: Data?) async throws(Trouble) -> Paired {
+        let (_, data) = try await send("/api/pair", token: nil, body: PairReq(code: code, key: key?.base64EncodedString()))
+        return try decode(Paired.self, data)
     }
 
     /// 一覧。前に受け取った印から変わっていなければ nil
