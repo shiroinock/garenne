@@ -241,6 +241,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         wrapper_start: None,
         role: None,
         conversation: None,
+        moved_to: None,
         last_role: None,
         relaunchable: false,
         read_only,

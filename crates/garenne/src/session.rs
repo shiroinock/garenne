@@ -85,6 +85,10 @@ pub struct SessionRec {
     /// garenne の ID を引き直すのに使う
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// この会話を引き継いだセッション(会話の続きを、別の ID で開いたとき)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub moved_to: Option<String>,
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_role: Option<Role>,
@@ -371,8 +375,10 @@ fn assign_conversation(list: &mut BTreeMap<String, SessionRec>, id: &str, conver
     for r in list.values_mut() {
         if r.id == id {
             r.conversation = Some(conversation.to_string());
+            r.moved_to = None;
         } else if r.agent == agent && r.conversation.as_deref() == Some(conversation) {
             r.conversation = None;
+            r.moved_to = Some(id.to_string());
         }
     }
 }
@@ -899,6 +905,7 @@ mod tests {
             wrapper_start: None,
             role: None,
             conversation: None,
+            moved_to: None,
             last_role: None,
             relaunchable: false,
             read_only: false,
