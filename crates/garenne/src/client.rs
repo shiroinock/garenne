@@ -163,15 +163,15 @@ pub async fn restart_stale_server(sock: &Path, data: &Path, newer_too: bool) -> 
         true => tokio::time::timeout(Duration::from_secs(5), asked).await.ok(),
         false => Some(asked.await),
     };
-    let hung = answer.is_none();
-    match answer.unwrap_or_else(|| Err(anyhow::anyhow!("本体が答えない"))) {
-        Ok(_) => {}
-        Err(_) if hung => {
+    match answer {
+        Some(Ok(_)) => {}
+        None => {
             if !core_lock_held(data) {
                 return Ok(false);
             }
+            eprintln!("garenne: 本体が答えない。終わるのを 45 秒まで待ち、終わらなければ落とす");
         }
-        Err(e) => {
+        Some(Err(e)) => {
             let msg = format!("{e:#}");
             let theirs = msg
                 .split_once("口の版が合わない(本体 ")
@@ -199,7 +199,7 @@ pub async fn restart_stale_server(sock: &Path, data: &Path, newer_too: bool) -> 
     unsafe { libc::kill(pid, libc::SIGTERM) };
     // 終わるのを 45 秒まで待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)。終わらなければ諦める(重ねて
     // 立てないように)
-    let mut deadline = std::time::Instant::now() + Duration::from_secs(if hung { 5 } else { 45 });
+    let mut deadline = std::time::Instant::now() + Duration::from_secs(45);
     let mut killed = false;
     while !core_ended(sock, data, pid).await {
         if std::time::Instant::now() >= deadline {

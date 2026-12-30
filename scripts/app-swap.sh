@@ -99,6 +99,11 @@ compare() {
   fi
   # shellcheck disable=SC2086
   "$1" records --compare "$2" ${3:-} 2>/dev/null || code=$?
+  # --ahead を知らない版(終了コード 2)は、向きを言わずに比べる
+  if [ "$code" = 2 ] && [ -n "${3:-}" ]; then
+    code=0
+    "$1" records --compare "$2" 2>/dev/null || code=$?
+  fi
   case $code in 0 | 3 | 4) return $code ;; esac
   echo "前の版に戻せるか、分からない"
   echo "- いまの版の garenne が、比べられなかった(コード $code)"
@@ -117,10 +122,43 @@ nix_store() {
   return 1
 }
 
+# 画面の並びを、GarenneKeepsShells の無い版が読めるか。1か所でも読めないと、その版は全体を読まない(app/Sources/Garenne/Panes.swift の
+# Saved と、同じ形を見る)
+layout_reads() {
+  # shellcheck disable=SC2016
+  /usr/bin/perl -MJSON::PP -e '
+    local $/;
+    open my $f, "<", $ARGV[0] or exit 1;
+    my $d = eval { decode_json(<$f>) };
+    sub hash { ref $_[0] eq "HASH" }
+    sub text { defined $_[0] && !ref $_[0] }
+    sub uuid { text($_[0]) && $_[0] =~ /^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/ }
+    sub node {
+      my $n = shift;
+      return 0 unless hash($n) && keys %$n == 1;
+      if (hash($n->{leaf})) {
+        my $p = $n->{leaf}{_0};
+        return 0 unless hash($p) && uuid($p->{id}) && hash($p->{content}) && keys %{$p->{content}} == 1;
+        my ($kind) = keys %{$p->{content}};
+        return $kind =~ /^(shell|session)$/ && hash($p->{content}{$kind}) && text($p->{content}{$kind}{_0});
+      }
+      my $s = $n->{split};
+      return hash($s) && uuid($s->{id}) && text($s->{axis}) && $s->{axis} =~ /^(horizontal|vertical)$/
+        && text($s->{ratio}) && $s->{ratio} =~ /^[-+0-9.eE]+$/ && node($s->{first}) && node($s->{second});
+    }
+    exit 1 unless hash($d) && uuid($d->{current}) && ref $d->{spaces} eq "ARRAY";
+    for (@{$d->{spaces}}) { exit 1 unless hash($_) && uuid($_->{id}) && text($_->{name}) && uuid($_->{focused}) && node($_->{root}) }
+    if (defined $d->{detached}) {
+      exit 1 unless ref $d->{detached} eq "ARRAY";
+      text($_) or exit 1 for @{$d->{detached}};
+    }' "$1" 2>/dev/null
+}
+
 # アプリ $1(印は $2)を残す。もうあれば、使った順だけを新しくする。残せなければ 1
 save() {
   local app="$1" dir="$apps/$2" tmp="$apps/.new.$$" core new=""
-  if [ ! -d "$dir/Garenne.app" ]; then
+  # 残してある写しが壊れていて、いまのものが正しければ、写し直す
+  if [ ! -d "$dir/Garenne.app" ] || { ! codesign --verify "$dir/Garenne.app" 2>/dev/null && codesign --verify "$app" 2>/dev/null; }; then
     rm -rf "$tmp"
     mkdir -p "$tmp" "$dir" || return 1
     # APFS なら、中身を写さずに済む(-c)。使えなければ、ふつうに写す
@@ -129,9 +167,9 @@ save() {
       cp -R "$app" "$tmp/Garenne.app" || return 1
     fi
     # 本体(core)が先にあることがあるので、フォルダごとは替えない
+    if [ -d "$dir/Garenne.app" ]; then rm -rf "$dir/Garenne.app"; else new=1; fi
     mv "$tmp/Garenne.app" "$dir/Garenne.app" || return 1
     rm -rf "$tmp"
-    new=1
   fi
   { wc -l < "$apps/log.jsonl" 2>/dev/null || echo 0; } | tr -d ' ' > "$dir/used"
   # 本体も、store の掃除で消えないように根を残す(前に作り損ねていれば、作り直す)
@@ -166,7 +204,8 @@ keep_layout() { [ ! -d "$apps/$1" ] || cp "$layout" "$apps/$1/layout.json" 2>/de
 prune() {
   local n=0 k running
   # 見られなければ、消さない
-  running="$(ps -axww -o comm= -o command=)" && [ -n "$running" ] || return 0
+  # (2つを一緒に頼むと、実行ファイルの場所が 16 文字で切られるので、別に頼む)
+  running="$(ps -axww -o comm= && ps -axww -o command=)" && [ -n "$running" ] || return 0
   for k in $(kept); do
     [ "$k" != "$1" ] || continue
     # 本体が無くなった版には戻せないので、数えずに片付ける
@@ -417,7 +456,7 @@ back() {
       ;;
   esac
   # 並びが読めないとシェルを全部片付ける版(GarenneKeepsShells の印の無いもの)に、読めない並びを渡さない
-  if [ -e "$layout" ] && ! plist "$old" GarenneKeepsShells > /dev/null && ! plutil -extract spaces raw -expect array -o /dev/null "$layout" > /dev/null 2>&1; then
+  if [ -e "$layout" ] && ! plist "$old" GarenneKeepsShells > /dev/null && ! layout_reads "$layout"; then
     echo "画面の並び($layout)が壊れていて、その版で開くと、ターミナルのシェルが、中で動いているエージェントごと止まる"
     code=4
   fi

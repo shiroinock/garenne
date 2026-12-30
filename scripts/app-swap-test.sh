@@ -16,7 +16,9 @@ export SHELL=/bin/zsh
 mkdir -p "$g/home" "$g/data" "$g/state/garenne/screen" "$g/config"
 chmod 700 "$g/data"
 printf 'echo うるさい設定\nsetopt noclobber\nexport FROM_ZSHRC=1\n' > "$g/home/.zshrc"
-echo '{"spaces":[]}' > "$XDG_STATE_HOME/garenne/screen/layout.json"
+# 前の版も読める、画面の並びの見本
+layout_ok='{"current":"00000000-0000-0000-0000-000000000001","spaces":[{"id":"00000000-0000-0000-0000-000000000001","name":"見本","focused":"00000000-0000-0000-0000-000000000002","root":{"split":{"id":"00000000-0000-0000-0000-000000000003","axis":"horizontal","ratio":0.5,"first":{"leaf":{"_0":{"id":"00000000-0000-0000-0000-000000000002","content":{"shell":{"_0":"terminal-1"}}}}},"second":{"leaf":{"_0":{"id":"00000000-0000-0000-0000-000000000004","content":{"session":{"_0":"claude-x"}}}}}}}}]}'
+echo "$layout_ok" > "$XDG_STATE_HOME/garenne/screen/layout.json"
 
 core_pid() { lsof -t "$g/core.sock" 2>/dev/null | head -1; }
 finish() {
@@ -85,7 +87,7 @@ is second "$(now)" "見本 b"
 "$g/b/bin/garenne" shell-setup --current > /dev/null
 "$g/b/bin/garenne" restart-stale-core > /dev/null
 is core-b "$(runs)" "$g/b/bin/garenne"
-is layout "$(cat "$g"/data/apps/20260101.90000-*/layout.json)" '{"spaces":[]}'
+is layout "$(cat "$g"/data/apps/20260101.90000-*/layout.json)" "$layout_ok"
 
 # 戻す:アプリも本体も替わる。もう一度で、元の版に戻る(同じ日の 9 時と 10 時を、数として比べる)
 out="$("$back" --no-open < /dev/null)" || bad back "$out"
@@ -293,10 +295,12 @@ core_was="$(core_pid)"
 make old 20260101.110000
 "$swap" install "$g/old/Garenne.app" "$app"
 "$swap" install "$g/b/Garenne.app" "$app"
-echo '{"spaces":"読めない"}' > "$XDG_STATE_HOME/garenne/screen/layout.json"
-if "$back" 20260101.110000 --no-open < /dev/null > "$g/out" 2>&1; then bad layout-asks; fi
-has layout-asks "$(cat "$g/out")" "ごと止まる"
-echo '{"spaces":[]}' > "$XDG_STATE_HOME/garenne/screen/layout.json"
+for broken in '{"spaces":"読めない"}' '{"spaces":[{"id":1,"root":null}]}' "${layout_ok/shell/unknown}"; do
+  echo "$broken" > "$XDG_STATE_HOME/garenne/screen/layout.json"
+  if "$back" 20260101.110000 --no-open < /dev/null > "$g/out" 2>&1; then bad layout-asks; fi
+  has layout-asks "$(cat "$g/out")" "ごと止まる"
+done
+echo "$layout_ok" > "$XDG_STATE_HOME/garenne/screen/layout.json"
 "$back" 20260101.110000 --no-open < /dev/null > /dev/null 2>&1
 is layout-ok "$(now)" "見本 old"
 "$back" --no-open < /dev/null > /dev/null 2>&1
@@ -304,7 +308,16 @@ is layout-back "$(now)" "見本 b"
 if GARENNE_STEP_SOCKS=x "$back" --yes --no-open < /dev/null > "$g/out" 2>&1; then bad in-step; fi
 has in-step "$(cat "$g/out")" "段の中では戻せない"
 
-# 固まって答えない本体も、戻すときは替える
+# 残してある写しが壊れていても、置いてある正しいものから写し直す
+kept_b="$(ls -d "$g"/data/apps/20260101.100000-*/Garenne.app | while read -r k; do [ "$(/usr/libexec/PlistBuddy -c 'Print :GarenneVersion' "$k/Contents/Info.plist")" != "見本 b" ] || echo "$k"; done)"
+echo x > "$kept_b/Contents/余分"
+codesign --verify "$kept_b" 2>/dev/null && bad recopy-broken || ok recopy-broken
+"$back" 20260101.110000 --yes --no-open < /dev/null > /dev/null 2>&1
+codesign --verify "$kept_b" && ok recopy || bad recopy
+"$back" --yes --no-open < /dev/null > /dev/null 2>&1
+is recopy-back "$(now)" "見本 b"
+
+# 固まって答えない本体も、戻すときは替える(終わるのを 45 秒待ってから落とす)
 kill -STOP "$(core_pid)"
 hung="$(core_pid)"
 "$back" 20260101.110000 --yes --no-open < /dev/null > "$g/out" 2>&1 || bad hung "$(cat "$g/out")"
