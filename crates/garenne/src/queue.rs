@@ -184,6 +184,9 @@ pub struct Job {
     /// 頼んだ側が指した実行先(無ければ、おまかせ)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wish: Option<String>,
+    /// 送ろうとして、中身を渡せなかった実行先
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoid: Vec<String>,
     /// どこで流すか。実行先を分けていなければ無し(この機械)
     #[serde(default, rename = "at", skip_serializing_if = "Option::is_none")]
     pub sent: Option<crate::places::Ran>,
@@ -203,6 +206,15 @@ impl Which {
 }
 
 impl Job {
+    /// 前に流した長さを引くためのキー。ほかの実行先での長さを、この機械のものと混ぜない
+    fn key(&self) -> (String, String) {
+        let cmd = match &self.sent {
+            Some(s) if s.at != HERE => format!("{}\0{}", s.at, self.cmd),
+            _ => self.cmd.clone(),
+        };
+        (self.place.clone(), cmd)
+    }
+
     /// この機械で流しているか(ほかで流しているものは、この機械の枠を使わない)
     pub fn is_here(&self) -> bool {
         self.sent.as_ref().is_none_or(|s| s.at == HERE)
@@ -437,7 +449,7 @@ impl Queue {
                     while self.done.front().is_some_and(|d| d.end_ms + 2 * crate::monitor::SPAN_MS < at_ms) {
                         self.done.pop_front();
                     }
-                    let key = (job.place.clone(), job.cmd.clone());
+                    let key = job.key();
                     if stopped {
                         if ms > SHORT_MS {
                             self.hung.insert(key, SHORT_PAST);
@@ -450,7 +462,7 @@ impl Queue {
                             self.hung.remove(&key);
                         }
                     }
-                    let past = self.past.entry((job.place, job.cmd)).or_default();
+                    let past = self.past.entry(job.key()).or_default();
                     past.push_back((ms, exit.map(|c| c == 0).or(signal.map(|_| false))));
                     if past.len() > SHORT_PAST {
                         past.pop_front();
@@ -669,14 +681,32 @@ impl Queue {
     /// `j` をどこで流すか。`free` は、この機械の枠が空いているとみなすか。実行先を分けていなければ `Ok(None)`、決まらなければ、
     /// 人に見せるわけ
     fn pick(&self, j: &Job, sites: &[Site], free: bool) -> std::result::Result<Option<places::Ran>, String> {
+        let wish = j.wish.as_deref();
         if sites.is_empty() {
-            return Ok(None);
+            return match wish {
+                Some(w) if w != HERE => Err(format!("{w}:places.toml に無い")),
+                _ => Ok(None),
+            };
+        }
+        // ワークフローの段。要ることを言わず、いつもこの機械で流す(設定が読めなくても、止めない)
+        if j.needs.is_empty() && wish == Some(HERE) {
+            let why = "まだ、この機械だけで流す".to_string();
+            return Ok(Some(places::Ran {
+                at: HERE.into(),
+                by: places::By::Auto,
+                why,
+                at_ms: None,
+                sent: None,
+                tree: None,
+            }));
         }
         let offers: Vec<Offer> = sites
             .iter()
             .map(|s| {
                 let mut o = s.offer.clone();
-                let busy = self.running.iter().filter(|r| r.sent.as_ref().is_some_and(|r| r.at == o.name)).count();
+                let there: Vec<_> =
+                    self.running.iter().filter(|r| r.sent.as_ref().is_some_and(|r| r.at == o.name)).collect();
+                let busy = there.len();
                 if o.name == HERE {
                     if !free {
                         o.space = Space::Busy("枠が空くのを待っている".into());
@@ -685,6 +715,10 @@ impl Queue {
                     if j.wish.as_deref() == Some(HERE) {
                         o.facts.extend(s.lifted.clone());
                     }
+                } else if j.avoid.contains(&o.name) {
+                    o.space = Space::Down("この中身は送れなかった".into());
+                } else if o.space == Space::Free && busy > 0 && (j.alone || there.iter().any(|r| r.alone)) {
+                    o.space = Space::Busy("ほかと並べないので、空くのを待っている".into());
                 } else if o.space == Space::Free && busy >= s.slots {
                     o.space = Space::Busy(format!("{busy} つ流していて、枠が空くのを待っている"));
                 }
@@ -692,7 +726,6 @@ impl Queue {
             })
             .collect();
         // 指した先が混んでいれば、空くのを待つ(人の指した仕事と違い、処理は枠の数を守る)
-        let wish = j.wish.as_deref();
         if let Some(Space::Busy(why)) = offers.iter().find(|o| Some(o.name.as_str()) == wish).map(|o| &o.space) {
             return Err(format!("{}:{why}", wish.unwrap_or_default()));
         }
@@ -796,7 +829,7 @@ impl Queue {
 
     /// 前に流した長さの、近い何回か(短いものから)
     fn recent(&self, j: &Job) -> Vec<u64> {
-        let past = self.past.get(&(j.place.clone(), j.cmd.clone()));
+        let past = self.past.get(&j.key());
         let mut past: Vec<u64> = past.into_iter().flatten().rev().take(PAST).map(|(ms, _)| *ms).collect();
         past.sort_unstable();
         past
@@ -810,7 +843,7 @@ impl Queue {
     /// 並びに使う見込み。キャッシュが効くかで長さが大きく変わるものを短いと見誤らないように、近い何回かの最長にする。
     /// すぐ落ちた回は、ほかに記録が無いときだけ使う
     fn longest(&self, j: &Job) -> Option<u64> {
-        let past = self.past.get(&(j.place.clone(), j.cmd.clone()))?;
+        let past = self.past.get(&j.key())?;
         let told = past
             .iter()
             .rev()
@@ -823,12 +856,12 @@ impl Queue {
 
     /// 重いもののうち、いつも短いか。初めてのもの・回数の少ないもの・長いことがあったものは、短いとみなさない
     fn is_short(&self, j: &Job) -> bool {
-        if self.hung.contains_key(&(j.place.clone(), j.cmd.clone())) {
+        if self.hung.contains_key(&j.key()) {
             return false;
         }
-        let Some(past) = self.past.get(&(j.place.clone(), j.cmd.clone())) else { return false };
+        let Some(past) = self.past.get(&j.key()) else { return false };
         let now = now_ms();
-        let long_now = |r: &Job| (&r.place, &r.cmd) == (&j.place, &j.cmd) && r.is_long(now);
+        let long_now = |r: &Job| r.key() == j.key() && r.is_long(now);
         if j.weight != Weight::Heavy || self.running.iter().any(long_now) {
             return false;
         }
@@ -923,35 +956,64 @@ impl Queue {
     }
 }
 
-/// コマンドの文から、動かす先に要ることを決める。いまと同じ種類の機械で流すのは、いつも要る。中に組み立てが見えれば `build`、
-/// この機械にしか無いもの(絶対パス・画面の試し)に触れるなら `human-files` か `display`。何をするか分からないものは、この機械で
-/// 流すものとみなす。渡すものは、いつも非公開とみなす(リポジトリが公開かは見ない)
+/// コマンドの文から、動かす先に要ることを決める。いまと同じ種類の機械で流すのは、いつも要る。渡すものは、いつも非公開とみなす
+/// (リポジトリが公開かは見ない)。
+///
+/// ほかへ送ってよいのは、良し悪しだけを見る検査と組み立てと分かるもの(できたものは、こちらには戻らない)。書き換えるもの・この
+/// 機械のファイルに触れるもの・何をするか分からないものには `human-files` を付け、この機械で流す
 pub fn needs_of(cmd: &str) -> Vec<Need> {
-    let has = |words: &[&str]| words.iter().any(|w| cmd.contains(w));
-    let cargo = cmd.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).any(|w| w == "cargo");
-    let apple = has(&["swift build", "swift test", "xcodebuild", "ios.sh check"]);
-    let build = cargo || apple || has(&["nix build", "nix flake check", "nix develop"]);
+    let words: Vec<&str> =
+        cmd.split(|c: char| c.is_whitespace() || "'\"\\;()<>|&`".contains(c)).filter(|w| !w.is_empty()).collect();
+    let (mut build, mut own, mut xcode, mut cargo, mut nix, mut shell) = (false, false, false, false, false, false);
+    for (i, w) in words.iter().enumerate() {
+        // 指定(`+nightly`・`-q`)を飛ばした、次の言葉
+        let mut rest = words[i + 1..].iter().copied().skip_while(|n| n.starts_with(['-', '+']));
+        let next = rest.next().unwrap_or_default();
+        match w.rsplit('/').next().unwrap_or(w) {
+            "cargo" => match next {
+                "test" | "check" | "clippy" | "nextest" => (build, cargo) = (true, true),
+                "fmt" if words[i + 1..].iter().take_while(|n| **n != "cargo").any(|n| *n == "--check") => cargo = true,
+                "build" | "run" | "bench" | "install" | "doc" | "rustc" => (build, own) = (true, true),
+                // 検索の言葉などのこともある
+                "" => {}
+                _ => own = true,
+            },
+            "nix" => match (next, rest.next()) {
+                ("flake", Some("check")) | ("build", _) => (build, nix) = (true, true),
+                ("develop", _) => (nix, shell) = (true, true),
+                ("run" | "profile" | "flake", _) => own = true,
+                _ => {}
+            },
+            "swift" if ["build", "test"].contains(&next) => build = true,
+            "ios.sh" if next == "check" => (build, xcode) = (true, true),
+            "xcodebuild" => (build, own, xcode) = (true, true, true),
+            "make" | "cmake" | "ninja" => (build, own) = (true, true),
+            "verify.sh" => own = true,
+            _ => {}
+        }
+    }
+    // `/dev/null` は、どこにでもある
+    let outside = |w: &&str| {
+        (w.starts_with('/') && !w.starts_with("/dev/"))
+            || w.starts_with('~')
+            || w.split(['/', '=']).any(|p| p == "..")
+            || w.contains("=/")
+            || w.contains("$HOME")
+            || w.contains("${HOME")
+            || (w.contains('$') && w.contains('/'))
+    };
+    own |= words.iter().any(|w| outside(&w)) || !(build || cargo);
     let mut needs = vec![
         "data = private".to_string(),
         format!("os = {}", std::env::consts::OS),
         format!("arch = {}", std::env::consts::ARCH),
     ];
-    if build {
-        needs.push("build".into());
-    }
-    if apple {
-        needs.push("xcode >= 26".into());
-    }
-    if has(&["verify.sh app", "verify.sh shot"]) {
-        needs.push("display".into());
-    }
-    // `/dev/null` は、どこにでもある
-    let path =
-        |w: &str| (w.starts_with('/') && !w.starts_with("/dev/")) || w.starts_with("~/") || w.starts_with("$HOME");
-    let own = cmd.split(|c: char| c.is_whitespace() || "'\"=;()<>|&".contains(c)).any(path);
-    if own || !build {
-        needs.push("human-files".into());
-    }
+    needs.extend(build.then(|| "build".into()));
+    needs.extend(xcode.then(|| "xcode >= 26".into()));
+    needs.extend(nix.then(|| "tool.nix >= 2".into()));
+    // 開発環境の中のものは、Nix が用意する
+    needs.extend((cargo && !shell).then(|| "tool.cargo >= 1".into()));
+    needs.extend(own.then(|| "human-files".into()));
     needs.iter().map(|n| n.parse().expect("決まった言葉")).collect()
 }
 
@@ -985,6 +1047,45 @@ pub struct Ask {
     pub at: Option<String>,
 }
 
+impl Ask {
+    fn cmd(&self) -> String {
+        command_line(&self.argv.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>())
+    }
+
+    fn needs(&self) -> Vec<Need> {
+        let mut needs = needs_of(&self.cmd());
+        // 標準入力は、ほかの先へは渡らない
+        if stdin_has_data() {
+            let own: Need = "human-files".parse().expect("決まった言葉");
+            if !needs.contains(&own) {
+                needs.push(own);
+            }
+        }
+        needs
+    }
+}
+
+/// 標準入力が、ファイルか、もう中身の届いているパイプか
+fn stdin_has_data() -> bool {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(libc::STDIN_FILENO, &mut st) } != 0 {
+        return false;
+    }
+    let mut n: libc::c_int = 0;
+    match st.st_mode & libc::S_IFMT {
+        libc::S_IFREG => true,
+        libc::S_IFIFO => unsafe { libc::ioctl(libc::STDIN_FILENO, libc::FIONREAD, &raw mut n) == 0 && n > 0 },
+        _ => false,
+    }
+}
+
+/// 並び直すときに、前にだめだったことを伝える
+#[derive(Default)]
+struct Tried {
+    avoid: Vec<String>,
+    down: Option<(String, String)>,
+}
+
 /// 実行先の様子と、流せる数
 #[derive(Clone, Debug)]
 pub struct Site {
@@ -1005,13 +1106,17 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
     // 待たないので、持ったまま待っても止まらない)
     let held = std::env::var_os(HELD_ENV).is_some_and(|s| s == sock.as_os_str());
     let light = std::env::var_os(WEIGHT_ENV).is_some_and(|w| w == Weight::Light.name());
-    if !held || (light && ask.weight == Weight::Heavy) {
+    // 中から呼んだものも、ここではさせないことや、指した先があれば、決め直す(ほかの先の枠を待っても、互いに待ち合わない)
+    let elsewhere =
+        held && ask.at.as_deref() != Some(HERE) && (ask.at.is_some() || places::kept_from_here(&ask.needs()));
+    if !held || (light && ask.weight == Weight::Heavy) || elsewhere {
         let queued_ms = now_ms();
+        let mut tried = Tried::default();
         loop {
-            match wait_turn(sock, data, &ask, queued_ms).await? {
+            match wait_turn(sock, data, &ask, queued_ms, &tried).await? {
                 Turn::Alone(why) => {
                     // 実行先を分けているのに黙ってここで流すと、ここではさせないと決めたことを始めてしまう
-                    if ask.at.as_deref() != Some(HERE) && !places::only_here() {
+                    if ask.at.as_deref() != Some(HERE) && (ask.at.is_some() || !places::only_here()) {
                         bail!(
                             "列を使えないので、どこで流すかを決められない({})。この機械で流してよければ --at {HERE} を付ける",
                             crate::visible_line(&why)
@@ -1022,11 +1127,24 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
                 }
                 Turn::Here => _ = cmd.env(WEIGHT_ENV, ask.weight.name()),
                 Turn::At(at) => {
-                    if let Some(why) = run_at(sock, &at, &ask).await? {
-                        eprintln!("garenne: {} につながらない({why})。列に戻って待つ", crate::visible_line(&at));
-                        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                        continue;
+                    let name = at.name.clone();
+                    let shown = crate::visible_line(&name);
+                    // すぐ並び直して、使っていた枠を空ける
+                    tried.down = None;
+                    match run_at(sock, at, &ask).await? {
+                        Missed::Down(why) => {
+                            eprintln!("garenne: {shown} につながらない({why})。列に戻って待つ");
+                            tried.down = Some((name, why));
+                        }
+                        Missed::Refused(why) if ask.at.is_some() => {
+                            crate::far::finish(crate::far::Outcome::NotStarted(why))
+                        }
+                        Missed::Refused(why) => {
+                            eprintln!("garenne: {shown} には送れない({why})。ほかで流せるのを待つ");
+                            tried.avoid.push(name);
+                        }
                     }
+                    continue;
                 }
             }
             break;
@@ -1039,16 +1157,26 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
     std::process::exit(if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 });
 }
 
-/// 実行先 `at` に送って流し、同じ終わり方で終わる(戻らない)。つながらなくて始められなかったときだけ、わけを返す
-async fn run_at(sock: &Path, at: &str, ask: &Ask) -> Result<Option<String>> {
+/// 送って流せなかったわけ(コマンドは動いていない)
+enum Missed {
+    /// つながらない
+    Down(String),
+    /// この中身は送れない
+    Refused(String),
+}
+
+/// 本体の決めた実行先 `to` に送って流し、同じ終わり方で終わる(戻らない)。始められなかったときだけ、わけを返す。相手は、本体が選んだ
+/// ときのものを使う(設定を読み直すと、選んだあとに書き換わった別の相手へ送りうる)
+async fn run_at(sock: &Path, to: crate::proto::At, ask: &Ask) -> Result<Missed> {
     use crate::far;
     let argv = ask.argv.iter().map(|a| a.to_str().map(String::from).context("コマンドが UTF-8 でない"));
     let argv: Vec<String> = argv.collect::<Result<_>>()?;
-    let host = places::ssh(at)?;
+    let host = to.host.context("本体が、送る相手を返さなかった")?;
+    let cwd_text = std::env::current_dir()?.to_string_lossy().into_owned();
     let cwd = std::env::current_dir()?;
     let (sock, rt) = (sock.to_path_buf(), tokio::runtime::Handle::current());
     let sent = move |s: &far::Start| {
-        let op = crate::proto::Op::QueueSent { number: s.job.clone(), tree: s.tree.clone() };
+        let op = crate::proto::Op::QueueSent { number: s.job.clone(), tree: s.tree.clone(), cwd: cwd_text };
         // 伝わらなくても流す(関門で数えられないだけ)
         let told = rt.block_on(crate::client::request(&sock, op));
         if let Err(e) = told {
@@ -1056,7 +1184,8 @@ async fn run_at(sock: &Path, at: &str, ask: &Ask) -> Result<Option<String>> {
         }
     };
     match tokio::task::spawn_blocking(move || far::run(&host, &cwd, &argv, sent)).await? {
-        far::Outcome::Offline(why) => Ok(Some(why)),
+        far::Outcome::Offline(why) => Ok(Missed::Down(why)),
+        far::Outcome::NotStarted(why) => Ok(Missed::Refused(why)),
         o => far::finish(o),
     }
 }
@@ -1066,18 +1195,18 @@ enum Turn {
     /// この機械で流す
     Here,
     /// ほかの実行先で流す
-    At(String),
+    At(crate::proto::At),
     /// 列を使えない(わけ)
     Alone(String),
 }
 
 /// 順番を待つ
-async fn wait_turn(sock: &Path, data: &Path, ask: &Ask, queued_ms: u64) -> Result<Turn> {
+async fn wait_turn(sock: &Path, data: &Path, ask: &Ask, queued_ms: u64, tried: &Tried) -> Result<Turn> {
     use crate::client;
     use std::time::Duration;
     use tokio::io::AsyncBufReadExt;
     use tokio::time::{Instant, sleep, timeout};
-    let cmd = command_line(&ask.argv.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>());
+    let (cmd, needs) = (ask.cmd(), ask.needs());
     let op = || crate::proto::Op::QueueRun {
         cmd: cmd.clone(),
         cwd: std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -1086,8 +1215,10 @@ async fn wait_turn(sock: &Path, data: &Path, ask: &Ask, queued_ms: u64) -> Resul
         priority: ask.priority,
         alone: ask.alone,
         queued_ms,
-        needs: needs_of(&cmd),
+        needs: needs.clone(),
         at: ask.at.clone(),
+        avoid: tried.avoid.clone(),
+        down: tried.down.clone(),
     };
     if let Err(e) = client::ensure_server(sock, data).await {
         return Ok(Turn::Alone(format!("{e:#}")));
@@ -1145,13 +1276,18 @@ async fn wait_turn(sock: &Path, data: &Path, ask: &Ask, queued_ms: u64) -> Resul
         if told {
             eprintln!("garenne: 順番が来たので流す({}待った)", length(now_ms().saturating_sub(queued_ms)));
         }
-        return Ok(match go.at.filter(|at| at != HERE) {
-            Some(at) => {
-                eprintln!("garenne: {} で流す", crate::visible_line(&at));
-                Turn::At(at)
+        let asked_here = ask.at.as_deref() == Some(HERE);
+        return match go.at {
+            Some(at) if at.name != HERE => {
+                eprintln!("garenne: {} で流す(できたファイルは、こちらには戻らない)", crate::visible_line(&at.name));
+                Ok(Turn::At(at))
             }
-            None => Turn::Here,
-        });
+            // 前の版の本体は、要ることも指した先も読まずに、ここで流させようとする
+            None if !asked_here && (ask.at.is_some() || !places::only_here()) => {
+                bail!("動いている本体が、実行先の設定を見ていない(版が古いか、設定の置き場が違う)。本体を立て直す")
+            }
+            _ => Ok(Turn::Here),
+        };
     }
 }
 
@@ -1250,12 +1386,50 @@ mod tests {
             first_ms: None,
             needs: vec![],
             wish: None,
+            avoid: vec![],
             sent: None,
         }
     }
 
     fn names(jobs: &[Job]) -> Vec<&str> {
         jobs.iter().map(|j| j.cmd.as_str()).collect()
+    }
+
+    #[test]
+    fn only_what_is_known_to_be_a_check_can_be_sent() {
+        let has = |cmd: &str, w: &str| needs_of(cmd).iter().any(|n| n.to_string().split(' ').next() == Some(w));
+        for cmd in [
+            "cargo test -q -p garenne --lib",
+            "cargo +nightly clippy",
+            "nix flake check --print-build-logs",
+            "nix build --no-link",
+            "nix develop --max-jobs 1 -c bash -c 'cargo fmt --check && cargo test 2>/dev/null'",
+            "swift build --package-path app",
+            "scripts/ios.sh check",
+            "timeout 90 cargo test -- --skip stale_core",
+        ] {
+            assert!(has(cmd, "build") && !has(cmd, "human-files"), "{cmd}: {:?}", needs_of(cmd));
+        }
+        // 書き換えるもの・この機械のものに触れるもの・分からないもの
+        for cmd in [
+            "cargo build --release",
+            "nix develop -c bash -c 'cargo fmt; cargo test'",
+            "cargo test --manifest-path ../other/Cargo.toml",
+            "cargo run -- ${HOME}/data.json",
+            "cargo test > /tmp/log",
+            "cargo test --target-dir=$TMPDIR/t",
+            "cargo update",
+            "nix run .#tool",
+            "make test",
+            "scripts/verify.sh app x",
+            "./check.sh",
+            "rg cargo",
+        ] {
+            assert!(has(cmd, "human-files"), "{cmd}: {:?}", needs_of(cmd));
+        }
+        assert!(has("make test", "build") && has("cargo build", "build") && !has("rg cargo", "build"));
+        assert!(has("cargo test", "tool.cargo") && !has("nix develop -c cargo test", "tool.cargo"));
+        assert!(has("scripts/ios.sh check", "xcode") && !has("swift test", "xcode"));
     }
 
     #[test]

@@ -1377,11 +1377,11 @@ async fn run() -> Result<()> {
                 }
                 FarCmd::Work { root, job } => far_serve::work(root, job)?,
                 FarCmd::Check { at } => {
-                    let facts = far::hello(&garenne::places::ssh(at)?)?;
+                    let facts = far::hello(&garenne::places::ssh(at, false)?)?;
                     println!("使える: {}", visible(at));
                     facts.iter().for_each(|(k, v)| println!("  {} = {}", visible(k), visible(v)));
                 }
-                FarCmd::Run { at, argv } => far::finish(match garenne::places::ssh(at) {
+                FarCmd::Run { at, argv } => far::finish(match garenne::places::ssh(at, true) {
                     Ok(h) => far::run(&h, &std::env::current_dir()?, argv, |_| {}),
                     Err(e) => far::Outcome::NotStarted(format!("{e:#}")),
                 }),
@@ -1393,10 +1393,15 @@ async fn run() -> Result<()> {
             if *alone && *weight == garenne::queue::Weight::Light {
                 bail!("--alone は、重いもの(--weight heavy)にだけ付けられる");
             }
-            if let Some(at) = at
-                && !garenne::places::load()?.iter().any(|p| p.name == *at)
-            {
-                bail!("{} という実行先は、places.toml に無い", visible(at));
+            // 読めない設定のわけは、列に並んでから `garenne queue` に出す
+            if let (Some(at), Ok(all)) = (at, garenne::places::load()) {
+                match all.iter().find(|p| p.name == *at).map(|p| &p.connect) {
+                    None => bail!("{} という実行先は、places.toml に無い", visible(at)),
+                    Some(garenne::places::Connect::Handoff) => {
+                        bail!("{} では、コマンドを流せない(仕事だけを任せる先)", visible(at))
+                    }
+                    _ => {}
+                }
             }
             let ask = garenne::queue::Ask {
                 argv: argv.clone(),

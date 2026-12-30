@@ -41,11 +41,12 @@ pub const FAILED: i32 = 125;
 pub const KEEP: &[&str] = &["/target", "/app/.build", "/app/Frameworks"];
 
 /// SSH の相手([`crate::places`] の、つなぎ方 `ssh`)
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Host {
     /// SSH の相手(`ci@studio` など)
     pub host: String,
     /// SSH の鍵のファイル。無ければ SSH の設定にまかせる
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
 

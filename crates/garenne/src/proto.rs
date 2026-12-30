@@ -508,9 +508,16 @@ pub enum Op {
         /// 指した実行先(無ければ、おまかせ)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<String>,
+        /// 前に送ろうとして、中身を渡せなかった実行先
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        avoid: Vec<String>,
+        /// いま送ろうとして、つながらなかった実行先と、わけ
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        down: Option<(String, String)>,
     },
-    /// QueueRun で順番の来たものを、ほかの実行先へ送り出した(向こうでの番号と、流す中身の tree)。頼んだプロセスで見分ける
-    QueueSent { number: String, tree: String },
+    /// QueueRun で順番の来たものを、ほかの実行先へ送り出した(向こうでの番号と、流す中身の tree と、流した場所)。頼んだプロセスで
+    /// 見分ける
+    QueueSent { number: String, tree: String, cwd: String },
     /// 重い処理の列の様子(答えの `queue`)
     Queue,
     // ScreenSocket も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
@@ -661,13 +668,22 @@ pub struct Response {
     pub queued: Option<u64>,
     /// QueueRun の2行目:流す実行先(分けていなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<String>,
+    pub at: Option<At>,
     /// どのチケットのものとして記録したか(前の版の本体は返さないので、指したのに無ければ、記録されていない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
     /// 頼んだ人に見せる一言(タスクを2つ持つときの、どちらのこととして扱ったか・どのチケットのものかの付け方)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+}
+
+/// 本体の決めた実行先
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct At {
+    pub name: String,
+    /// SSH の相手(この機械なら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::far::Host>,
 }
 
 impl Response {

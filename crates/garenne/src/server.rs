@@ -577,8 +577,8 @@ async fn handle_op(
             drop(busy);
             return queue_run(rd, wr, core, req.from, pid, op).await;
         }
-        Op::QueueSent { number, tree } => {
-            let res = match queue::queue_sent(&core, pid, number, tree).await {
+        Op::QueueSent { number, tree, cwd } => {
+            let res = match queue::queue_sent(&core, pid, number, tree, cwd).await {
                 Ok(()) => Response { ok: true, ..Default::default() },
                 Err(e) => Response::err(format!("{e:#}")),
             };

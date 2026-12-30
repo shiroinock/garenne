@@ -173,11 +173,8 @@ struct File {
 /// 設定を読む。ファイルが無ければ、この機械だけ
 pub fn load() -> Result<Vec<Place>> {
     let Some(path) = crate::config_dir().map(|d| d.join("places.toml")) else { return parse("") };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e).with_context(|| format!("{} が読めない", path.display())),
-    };
+    // リンクの先が無いときは、設定が無いのと取り違えない
+    let text = crate::read_setting(&path).with_context(|| path.display().to_string())?.unwrap_or_default();
     parse(&text).with_context(|| format!("{} の書き方が違う", path.display()))
 }
 
@@ -293,9 +290,22 @@ pub fn plain(all: &[Place]) -> bool {
     all.iter().all(|p| p.name == HERE && p.except.is_empty())
 }
 
-/// SSH でつなぐ実行先 `name` の相手
-pub fn ssh(name: &str) -> Result<crate::far::Host> {
+/// この機械ではさせないことが、`needs` に入っているか(設定が読めないときも、そうとみなす)
+pub fn kept_from_here(needs: &[Need]) -> bool {
+    let Ok(all) = load() else { return true };
+    let except = all.iter().filter(|p| p.name == HERE).flat_map(|p| &p.except);
+    except.into_iter().any(|w| needs.iter().any(|n| n.word == *w))
+}
+
+/// SSH でつなぐ実行先 `name` の相手。`private` なら、非公開のものを渡してよいと書いてある先だけ
+pub fn ssh(name: &str, private: bool) -> Result<crate::far::Host> {
     let p = load()?.into_iter().find(|p| p.name == name);
+    if private && p.as_ref().is_some_and(|p| p.facts(&Facts::new()).get("data").is_none_or(|d| d != "private")) {
+        bail!(
+            "{} には、公開のものしか渡さないことになっている(渡してよければ、places.toml に data = \"private\" と書く)",
+            crate::visible_line(name)
+        );
+    }
     match p.map(|p| p.connect) {
         Some(Connect::Ssh { host, key }) => Ok(crate::far::Host { host, key }),
         _ => bail!("SSH でつなぐ実行先 {} が、設定に無い", crate::visible_line(name)),
@@ -326,7 +336,20 @@ pub fn facts_here() -> Facts {
     if let Some(v) = xcode().filter(|v| version(v).is_some()) {
         f.insert("xcode".into(), v);
     }
+    for tool in ["nix", "cargo"] {
+        if let Some(v) = tool_version(tool) {
+            f.insert(format!("tool.{tool}"), v);
+        }
+    }
     f
+}
+
+/// `<道具> --version` の、はじめに出てくる版
+fn tool_version(tool: &str) -> Option<String> {
+    let o = std::process::Command::new(tool).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
+    let text = String::from_utf8(o.stdout).ok().filter(|_| o.status.success())?;
+    let words = text.split_whitespace().map(|w| w.split(['-', '+']).next().unwrap_or(w));
+    words.into_iter().find(|w| w.contains('.') && version(w).is_some()).map(String::from)
 }
 
 /// いま空いているか。文は、人に見せるわけ
@@ -405,8 +428,9 @@ pub fn choose(needs: &[Need], offers: &[Offer], human: Option<&str>) -> std::res
         }
         let lacks: Vec<_> = needs.iter().filter_map(|n| n.met(&o.facts).err()).collect();
         let why = match &o.space {
-            _ if !lacks.is_empty() => lacks.join("・"),
+            // 使えない先のことは聞けていないので、足りないものより先に、使えないわけを出す
             Space::Down(why) => why.clone(),
+            _ if !lacks.is_empty() => lacks.join("・"),
             Space::Busy(why) if human.is_none() => {
                 passing = true;
                 why.clone()
