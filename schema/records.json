@@ -4559,9 +4559,7 @@
     },
     {
       "label": "知らせ",
-      "light": [
-        "notice"
-      ],
+      "light": [],
       "line": 1,
       "name": "inbox.jsonl",
       "on_unknown": "skip",

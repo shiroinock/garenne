@@ -110,8 +110,6 @@ const LIGHT: &[(&str, &[&str])] = &[
     ("decisions.jsonl", &["*"]),
     // 短い呼び名
     ("tickets.jsonl", &["named"]),
-    // 読める欄だけを拾って残す
-    ("inbox.jsonl", &["notice"]),
     // 表示と集計だけに使う(待ちは、リードへの声かけが増えるだけ)
     ("waits.jsonl", &["*"]),
     ("starts.jsonl", &["*"]),
@@ -956,6 +954,7 @@ mod tests {
             ("questions.jsonl", "told"),
             ("routines.jsonl", "told"),
             ("tickets.jsonl", "woke"),
+            ("inbox.jsonl", "notice"),
         ] {
             assert_eq!(old(name, &without(t)).verdict, Verdict::Loses, "{name} {t}");
         }
