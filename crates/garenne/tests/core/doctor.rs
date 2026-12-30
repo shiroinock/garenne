@@ -67,6 +67,8 @@ fn the_doctor_finds_broken_records_leftover_processes_and_idle_slots() {
     let mut l = Launcher::new();
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     let repo = repo_with_origin(&dir);
+    // commit のあとに git が裏で立てる手入れ(git maintenance)が枠の中に残ると、点検は、それを中で動いているものとして出す
+    git_in(&repo, &["config", "maintenance.auto", "false"]);
     let new = |title: &str| ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), title])).trim().to_string();
     let (done, going) = (new("終わる仕事"), new("続く仕事"));
     let lead = task_json(&l, &done)["lead"].as_str().unwrap().to_string();
