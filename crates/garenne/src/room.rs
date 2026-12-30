@@ -87,7 +87,7 @@ impl Settings {
 const NORMAL: u32 = 1;
 
 /// この Mac の様子
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, schemars::JsonSchema)]
 pub struct Mac {
     pub cores: u32,
     /// 5分の平均の負荷
@@ -101,7 +101,7 @@ pub struct Mac {
 }
 
 /// 見た数字。取れなかったものは無し
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, schemars::JsonSchema)]
 pub struct Numbers {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<Mac>,
@@ -126,7 +126,7 @@ pub struct Numbers {
 }
 
 /// 余裕の無いもの
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Leads,
@@ -155,14 +155,14 @@ impl Kind {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Lack {
     pub kind: Kind,
     pub text: String,
 }
 
 /// 見立て。`lacks` が空なら、始めてよい
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, schemars::JsonSchema)]
 pub struct Look {
     pub numbers: Numbers,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -359,7 +359,7 @@ fn memory(m: Mac) -> Result<Mac> {
 }
 
 /// 記録の1行
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, schemars::JsonSchema)]
 pub struct Line {
     v: u32,
     pub at_ms: u64,
@@ -368,7 +368,7 @@ pub struct Line {
     pub look: Look,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Event {
     /// リードを立てた
@@ -428,6 +428,11 @@ pub fn record(data: &Path, at_ms: u64, ev: Event, look: Look) -> Result<()> {
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
 }
 
 #[cfg(test)]

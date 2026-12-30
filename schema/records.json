@@ -1,0 +1,7439 @@
+{
+  "core": 5,
+  "holder": 4,
+  "records": [
+    {
+      "label": "タスク",
+      "light": [],
+      "line": 1,
+      "name": "events.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Agent": {
+            "enum": [
+              "claude",
+              "codex"
+            ],
+            "type": "string"
+          },
+          "Answer": {
+            "properties": {
+              "ask": {
+                "type": "string"
+              },
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "choice": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "question": {
+                "type": "string"
+              },
+              "said": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "screen": {
+                "type": "boolean"
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "told": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AnswerTold"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "ask",
+              "question",
+              "choice",
+              "label"
+            ],
+            "type": "object"
+          },
+          "AnswerTold": {
+            "properties": {
+              "to": {
+                "type": "string"
+              },
+              "upto": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "to",
+              "upto"
+            ],
+            "type": "object"
+          },
+          "Check": {
+            "properties": {
+              "did": {
+                "type": "string"
+              },
+              "evidence": {
+                "items": {
+                  "$ref": "#/$defs/Evidence"
+                },
+                "type": "array"
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "plain": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Plain"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "procedure": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "result": {
+                "$ref": "#/$defs/Outcome"
+              }
+            },
+            "required": [
+              "procedure",
+              "did",
+              "result"
+            ],
+            "type": "object"
+          },
+          "Consent": {
+            "oneOf": [
+              {
+                "const": "push",
+                "type": "string"
+              },
+              {
+                "const": "no_ci",
+                "type": "string"
+              },
+              {
+                "const": "policy",
+                "type": "string"
+              },
+              {
+                "const": "merge",
+                "type": "string"
+              },
+              {
+                "const": "resend",
+                "type": "string"
+              }
+            ]
+          },
+          "Created": {
+            "properties": {
+              "base": {
+                "type": "string"
+              },
+              "body": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "branch": {
+                "type": "string"
+              },
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "origin": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "repo": {
+                "type": "string"
+              },
+              "start": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "worktree": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "repo",
+              "base",
+              "start",
+              "branch",
+              "worktree"
+            ],
+            "type": "object"
+          },
+          "Event": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Created",
+                "properties": {
+                  "t": {
+                    "const": "created",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "lead": {
+                    "type": "boolean"
+                  },
+                  "session": {
+                    "type": "string"
+                  },
+                  "t": {
+                    "const": "joined",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "session"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "session": {
+                    "type": "string"
+                  },
+                  "t": {
+                    "const": "left",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "session"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  },
+                  "t": {
+                    "const": "closed",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "also": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "more": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "on": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "replaces": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "pr_planned",
+                    "type": "string"
+                  },
+                  "ticket": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "n",
+                  "title"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "more": {
+                    "type": "boolean"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "t": {
+                    "const": "pr_marked",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "n",
+                  "more"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "on": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "pr_stacked",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "n"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "t": {
+                    "const": "pr_written",
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "t",
+                  "n",
+                  "body"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "head": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "state": {
+                    "$ref": "#/$defs/PrState"
+                  },
+                  "t": {
+                    "const": "pr_linked",
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "n",
+                  "url",
+                  "state"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "head": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "state": {
+                    "$ref": "#/$defs/PrState"
+                  },
+                  "t": {
+                    "const": "pr_seen",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "n",
+                  "state"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "state": {
+                    "$ref": "#/$defs/PrState"
+                  },
+                  "t": {
+                    "const": "pr_settled",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "n",
+                  "state"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "t": {
+                    "const": "done",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "digest": {
+                    "type": "string"
+                  },
+                  "t": {
+                    "const": "discarded",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "digest"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "body": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "by": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scope": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "decided",
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "id",
+                  "title",
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "flow": {
+                    "$ref": "#/$defs/FlowEvent"
+                  },
+                  "t": {
+                    "const": "flow",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "flow"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "digest": {
+                    "type": "string"
+                  },
+                  "items": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "t": {
+                    "const": "left_found",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "digest",
+                  "items"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "ask": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "t": {
+                    "const": "replied",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "ask",
+                  "note"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "ask": {
+                    "type": "string"
+                  },
+                  "head": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "heard",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "ask",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "note": {
+                    "type": "string"
+                  },
+                  "t": {
+                    "const": "left_raised",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "note"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "$ref": "#/$defs/SpokeBy",
+                    "default": "human"
+                  },
+                  "t": {
+                    "const": "spoke",
+                    "type": "string"
+                  },
+                  "words": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "words"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "branch": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "raised_by_review",
+                    "type": "string"
+                  },
+                  "why": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "t",
+                  "why"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "branch": {
+                    "type": "string"
+                  },
+                  "t": {
+                    "const": "raised_on",
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "branch",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/$defs/Worded",
+                "properties": {
+                  "t": {
+                    "const": "worded",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "digest": {
+                    "type": "string"
+                  },
+                  "t": {
+                    "const": "left_kept",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "digest"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "t": {
+                    "const": "left_gone",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "answer": {
+                    "$ref": "#/$defs/Answer"
+                  },
+                  "t": {
+                    "const": "answered",
+                    "type": "string"
+                  },
+                  "then": {
+                    "items": {
+                      "$ref": "#/$defs/Event"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "t",
+                  "answer",
+                  "then"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "ask": {
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "answer_told",
+                    "type": "string"
+                  },
+                  "told": {
+                    "$ref": "#/$defs/AnswerTold"
+                  }
+                },
+                "required": [
+                  "t",
+                  "ask",
+                  "told"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "t": {
+                    "const": "held",
+                    "type": "string"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "n",
+                  "why"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "head": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "hold_done",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "n"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Evidence": {
+            "properties": {
+              "blob": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "size": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "blob",
+              "size"
+            ],
+            "type": "object"
+          },
+          "Finding": {
+            "properties": {
+              "aspect": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "file": {
+                "type": "string"
+              },
+              "line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "scenario": {
+                "type": "string"
+              },
+              "severity": {
+                "$ref": "#/$defs/Severity"
+              },
+              "summary": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "severity",
+              "file",
+              "summary",
+              "scenario"
+            ],
+            "type": "object"
+          },
+          "FlowEvent": {
+            "oneOf": [
+              {
+                "properties": {
+                  "def": {
+                    "type": "string"
+                  },
+                  "first": {
+                    "type": "string"
+                  },
+                  "k": {
+                    "const": "started",
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "named": {
+                    "type": "boolean"
+                  },
+                  "ticket": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "work": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "k",
+                  "name",
+                  "def",
+                  "first"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "head": {
+                    "type": "string"
+                  },
+                  "k": {
+                    "const": "run",
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "to": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "head"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "k": {
+                    "const": "proc",
+                    "type": "string"
+                  },
+                  "proc": {
+                    "$ref": "#/$defs/Proc"
+                  }
+                },
+                "required": [
+                  "k",
+                  "proc"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "head": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "k": {
+                    "const": "ended",
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "next": {
+                    "$ref": "#/$defs/Next"
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "output": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "result": {
+                    "$ref": "#/$defs/RunResult"
+                  },
+                  "skip": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/SkipReason"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "verify": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Verified"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "result",
+                  "next"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "k": {
+                    "const": "made",
+                    "type": "string"
+                  },
+                  "made": {
+                    "$ref": "#/$defs/Made"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "made"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "k": {
+                    "const": "reviewed",
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "next": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/Next"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "output": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "review": {
+                    "$ref": "#/$defs/Review"
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "review"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "judgements": {
+                    "items": {
+                      "$ref": "#/$defs/Judgement"
+                    },
+                    "type": "array"
+                  },
+                  "k": {
+                    "const": "judged",
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "next": {
+                    "$ref": "#/$defs/Next"
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "judgements",
+                  "next"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "head": {
+                    "type": "string"
+                  },
+                  "k": {
+                    "const": "passed",
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "next": {
+                    "$ref": "#/$defs/Next"
+                  },
+                  "note": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "result": {
+                    "$ref": "#/$defs/RunResult"
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "result",
+                  "head",
+                  "next"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "head": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "k": {
+                    "const": "asked",
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "k",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "k": {
+                    "const": "told",
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "k",
+                  "to"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "checks": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "k": {
+                    "const": "checks",
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "on_ci": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "checks"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "k": {
+                    "const": "spent",
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "spent": {
+                    "$ref": "#/$defs/Spent"
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "spent"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "k": {
+                    "const": "waiting",
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "on": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "on"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "consent": {
+                    "$ref": "#/$defs/Consent"
+                  },
+                  "k": {
+                    "const": "need",
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "on": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "consent",
+                  "on",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "consent": {
+                    "$ref": "#/$defs/Consent"
+                  },
+                  "k": {
+                    "const": "consented",
+                    "type": "string"
+                  },
+                  "merge": {
+                    "type": "boolean"
+                  },
+                  "on": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "k",
+                  "consent",
+                  "on"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "head": {
+                    "type": "string"
+                  },
+                  "k": {
+                    "const": "merge_sent",
+                    "type": "string"
+                  },
+                  "n": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "k",
+                  "n",
+                  "head"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "k": {
+                    "const": "opened",
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "k",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "head": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "k": {
+                    "const": "raised",
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "k",
+                  "note"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "k": {
+                    "const": "retried",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "k"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "k": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "k"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Judgement": {
+            "properties": {
+              "accept": {
+                "type": "boolean"
+              },
+              "finding": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "finding",
+              "accept"
+            ],
+            "type": "object"
+          },
+          "Made": {
+            "properties": {
+              "agent": {
+                "$ref": "#/$defs/Agent"
+              },
+              "pick": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Pick"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "agent"
+            ],
+            "type": "object"
+          },
+          "Next": {
+            "oneOf": [
+              {
+                "properties": {
+                  "step": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "const": "step",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "to",
+                  "step"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "limit": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "const": "ask",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "to",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "to": {
+                    "const": "finish",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "to"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Outcome": {
+            "oneOf": [
+              {
+                "enum": [
+                  "passed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "type": "string"
+              },
+              {
+                "const": "noticed",
+                "type": "string"
+              },
+              {
+                "const": "unverified",
+                "type": "string"
+              }
+            ]
+          },
+          "Pick": {
+            "properties": {
+              "effort": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rooms": {
+                "items": {
+                  "$ref": "#/$defs/Room"
+                },
+                "type": "array"
+              },
+              "tier": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Tier"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "why": {
+                "$ref": "#/$defs/Why"
+              }
+            },
+            "required": [
+              "why"
+            ],
+            "type": "object"
+          },
+          "Plain": {
+            "properties": {
+              "actual": {
+                "type": "string"
+              },
+              "effect": {
+                "type": "string"
+              },
+              "expected": {
+                "type": "string"
+              },
+              "tried": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tried",
+              "expected",
+              "actual",
+              "effect"
+            ],
+            "type": "object"
+          },
+          "PrState": {
+            "oneOf": [
+              {
+                "enum": [
+                  "open",
+                  "merged"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "not_created",
+                "type": "string"
+              },
+              {
+                "const": "closed",
+                "type": "string"
+              },
+              {
+                "const": "superseded",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "type": "string"
+              }
+            ]
+          },
+          "Proc": {
+            "properties": {
+              "cmd": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "left": {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "mark": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "pid",
+              "start"
+            ],
+            "type": "object"
+          },
+          "Review": {
+            "properties": {
+              "agent": {
+                "$ref": "#/$defs/Agent"
+              },
+              "ask_human": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "aspects": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "findings": {
+                "items": {
+                  "$ref": "#/$defs/Finding"
+                },
+                "type": "array"
+              },
+              "judgements": {
+                "items": {
+                  "$ref": "#/$defs/Judgement"
+                },
+                "type": "array"
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pick": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Pick"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tier": {
+                "type": "string"
+              },
+              "usage": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Usage"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "agent",
+              "tier"
+            ],
+            "type": "object"
+          },
+          "Room": {
+            "properties": {
+              "agent": {
+                "$ref": "#/$defs/Agent"
+              },
+              "behind": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "elapsed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "fresh": {
+                "type": "boolean"
+              },
+              "per_day": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "used": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "why": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "agent"
+            ],
+            "type": "object"
+          },
+          "RunResult": {
+            "oneOf": [
+              {
+                "enum": [
+                  "passed",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "interrupted",
+                "type": "string"
+              },
+              {
+                "const": "void",
+                "type": "string"
+              },
+              {
+                "const": "skipped",
+                "type": "string"
+              },
+              {
+                "const": "waived",
+                "type": "string"
+              }
+            ]
+          },
+          "Severity": {
+            "oneOf": [
+              {
+                "const": "important",
+                "type": "string"
+              },
+              {
+                "const": "nit",
+                "type": "string"
+              }
+            ]
+          },
+          "SkipReason": {
+            "oneOf": [
+              {
+                "const": "unset",
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "type": "string"
+              }
+            ]
+          },
+          "Spent": {
+            "properties": {
+              "repeated_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "thinking_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tools": {
+                "additionalProperties": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              "total_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total_ms",
+              "thinking_ms",
+              "repeated_ms",
+              "tools"
+            ],
+            "type": "object"
+          },
+          "SpokeBy": {
+            "oneOf": [
+              {
+                "const": "human",
+                "type": "string"
+              },
+              {
+                "const": "recall",
+                "type": "string"
+              },
+              {
+                "const": "tickets",
+                "type": "string"
+              }
+            ]
+          },
+          "Tier": {
+            "enum": [
+              "light",
+              "standard",
+              "heavy"
+            ],
+            "type": "string"
+          },
+          "Usage": {
+            "properties": {
+              "cache_read": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "cache_write": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "input": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "output": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total"
+            ],
+            "type": "object"
+          },
+          "Verified": {
+            "properties": {
+              "agent": {
+                "$ref": "#/$defs/Agent"
+              },
+              "checks": {
+                "items": {
+                  "$ref": "#/$defs/Check"
+                },
+                "type": "array"
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "moved": {
+                "type": "boolean"
+              },
+              "pick": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Pick"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "procedures": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tier": {
+                "type": "string"
+              },
+              "uncovered": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "usage": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Usage"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "agent",
+              "tier",
+              "procedures",
+              "checks"
+            ],
+            "type": "object"
+          },
+          "Why": {
+            "oneOf": [
+              {
+                "properties": {
+                  "by": {
+                    "const": "named",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "default",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "first",
+                    "type": "string"
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "profile"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "room",
+                    "type": "string"
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "profile"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "fit",
+                    "type": "string"
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "profile"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "no_profile",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "other",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by"
+                ],
+                "type": "object"
+              }
+            ],
+            "x-other": true
+          },
+          "Worded": {
+            "properties": {
+              "ask": {
+                "type": "string"
+              },
+              "body": {
+                "type": "string"
+              },
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ask",
+              "question",
+              "body"
+            ],
+            "type": "object"
+          }
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Created",
+            "properties": {
+              "t": {
+                "const": "created",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "lead": {
+                "type": "boolean"
+              },
+              "session": {
+                "type": "string"
+              },
+              "t": {
+                "const": "joined",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "session": {
+                "type": "string"
+              },
+              "t": {
+                "const": "left",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "t": {
+                "const": "closed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "also": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "more": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "n": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "on": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "replaces": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "pr_planned",
+                "type": "string"
+              },
+              "ticket": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "n",
+              "title"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "more": {
+                "type": "boolean"
+              },
+              "n": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "t": {
+                "const": "pr_marked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "n",
+              "more"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "n": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "on": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "pr_stacked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "n"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "body": {
+                "type": "string"
+              },
+              "n": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "t": {
+                "const": "pr_written",
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "t",
+              "n",
+              "body"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "head": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "n": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "$ref": "#/$defs/PrState"
+              },
+              "t": {
+                "const": "pr_linked",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "n",
+              "url",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "head": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "n": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "$ref": "#/$defs/PrState"
+              },
+              "t": {
+                "const": "pr_seen",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "n",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "n": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "$ref": "#/$defs/PrState"
+              },
+              "t": {
+                "const": "pr_settled",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "n",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "t": {
+                "const": "done",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "digest": {
+                "type": "string"
+              },
+              "t": {
+                "const": "discarded",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "digest"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "body": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "by": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "role": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "scope": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "decided",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "title",
+              "by"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "flow": {
+                "$ref": "#/$defs/FlowEvent"
+              },
+              "t": {
+                "const": "flow",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "flow"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "digest": {
+                "type": "string"
+              },
+              "items": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "t": {
+                "const": "left_found",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "digest",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "ask": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              },
+              "t": {
+                "const": "replied",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "ask",
+              "note"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "ask": {
+                "type": "string"
+              },
+              "head": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "heard",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "ask",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "note": {
+                "type": "string"
+              },
+              "t": {
+                "const": "left_raised",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "note"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "by": {
+                "$ref": "#/$defs/SpokeBy",
+                "default": "human"
+              },
+              "t": {
+                "const": "spoke",
+                "type": "string"
+              },
+              "words": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "words"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "raised_by_review",
+                "type": "string"
+              },
+              "why": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "t",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "t": {
+                "const": "raised_on",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "branch",
+              "url"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/$defs/Worded",
+            "properties": {
+              "t": {
+                "const": "worded",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "digest": {
+                "type": "string"
+              },
+              "t": {
+                "const": "left_kept",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "digest"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "t": {
+                "const": "left_gone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "answer": {
+                "$ref": "#/$defs/Answer"
+              },
+              "t": {
+                "const": "answered",
+                "type": "string"
+              },
+              "then": {
+                "items": {
+                  "$ref": "#/$defs/Event"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "t",
+              "answer",
+              "then"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "ask": {
+                "type": "string"
+              },
+              "n": {
+                "format": "uint",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "answer_told",
+                "type": "string"
+              },
+              "told": {
+                "$ref": "#/$defs/AnswerTold"
+              }
+            },
+            "required": [
+              "t",
+              "ask",
+              "told"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "n": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "t": {
+                "const": "held",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "n",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "head": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "n": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "hold_done",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "n"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "ワークフローの定義",
+      "light": [],
+      "line": 0,
+      "name": "events.jsonl の def",
+      "on_unknown": "halt",
+      "reads": {
+        "$defs": {
+          "Builtin": {
+            "oneOf": [
+              {
+                "const": "checks",
+                "type": "string"
+              },
+              {
+                "const": "open-pr",
+                "type": "string"
+              },
+              {
+                "const": "merge",
+                "type": "string"
+              },
+              {
+                "const": "nits",
+                "type": "string"
+              }
+            ]
+          },
+          "OnLimit": {
+            "oneOf": [
+              {
+                "const": "ask",
+                "type": "string"
+              },
+              {
+                "const": "pass",
+                "type": "string"
+              }
+            ]
+          },
+          "RawKind": {
+            "enum": [
+              "agent",
+              "script",
+              "review",
+              "verify",
+              "gate",
+              "approval"
+            ],
+            "type": "string"
+          },
+          "RawStep": {
+            "additionalProperties": false,
+            "properties": {
+              "builtin": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Builtin"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/RawKind"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max_failures": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_rounds": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "on_fail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "on_limit": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OnLimit"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "other_agent": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "require": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Role"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "run": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "tier": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Tier"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "oneOf": [
+              {
+                "const": "desk",
+                "type": "string"
+              },
+              {
+                "const": "lead",
+                "type": "string"
+              },
+              {
+                "const": "implement",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "type": "string"
+              }
+            ]
+          },
+          "Tier": {
+            "enum": [
+              "light",
+              "standard",
+              "heavy"
+            ],
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "step": {
+            "items": {
+              "$ref": "#/$defs/RawStep"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "description",
+          "step"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "決めたこと",
+      "light": [
+        "*"
+      ],
+      "line": 1,
+      "name": "decisions.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "task",
+          "project",
+          "id",
+          "title",
+          "by",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "チケット",
+      "light": [
+        "named"
+      ],
+      "line": 1,
+      "name": "tickets.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Agent": {
+            "enum": [
+              "claude",
+              "codex"
+            ],
+            "type": "string"
+          },
+          "Assignee": {
+            "properties": {
+              "added": {
+                "type": "boolean"
+              },
+              "lead": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "task": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "task"
+            ],
+            "type": "object"
+          },
+          "ByPr": {
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "was": {
+                "$ref": "#/$defs/TicketState"
+              }
+            },
+            "required": [
+              "url",
+              "was"
+            ],
+            "type": "object"
+          },
+          "Cause": {
+            "oneOf": [
+              {
+                "enum": [
+                  "written",
+                  "picked",
+                  "edited"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "unblocked",
+                "type": "string"
+              },
+              {
+                "const": "freed",
+                "type": "string"
+              },
+              {
+                "const": "room",
+                "type": "string"
+              }
+            ]
+          },
+          "Edit": {
+            "properties": {
+              "after": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "body": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "change": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "priority": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TicketPriority"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "short": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Move": {
+            "properties": {
+              "assignee": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Assignee"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "at_ms": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "by_pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ByPr"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "merged": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "said": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "screen": {
+                "type": "boolean"
+              },
+              "to": {
+                "$ref": "#/$defs/TicketState"
+              },
+              "why": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "to"
+            ],
+            "type": "object"
+          },
+          "Ticket": {
+            "properties": {
+              "after": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "body": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "change": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_ms": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "moves": {
+                "items": {
+                  "$ref": "#/$defs/Move"
+                },
+                "type": "array"
+              },
+              "priority": {
+                "$ref": "#/$defs/TicketPriority",
+                "default": "normal"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "routine": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "said": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "screen": {
+                "type": "boolean"
+              },
+              "short": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "short_auto": {
+                "type": "boolean"
+              },
+              "spare": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Agent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/TicketState"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "repo",
+              "state"
+            ],
+            "type": "object"
+          },
+          "TicketPriority": {
+            "enum": [
+              "high",
+              "normal",
+              "low"
+            ],
+            "type": "string"
+          },
+          "TicketState": {
+            "oneOf": [
+              {
+                "const": "candidate",
+                "type": "string"
+              },
+              {
+                "const": "todo",
+                "type": "string"
+              },
+              {
+                "const": "assigned",
+                "type": "string"
+              },
+              {
+                "const": "done",
+                "type": "string"
+              },
+              {
+                "const": "cancelled",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "t": {
+                "const": "created",
+                "type": "string"
+              },
+              "ticket": {
+                "$ref": "#/$defs/Ticket"
+              }
+            },
+            "required": [
+              "t",
+              "ticket"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "edit": {
+                "$ref": "#/$defs/Edit"
+              },
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "edited",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "edit"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "short": {
+                "type": "string"
+              },
+              "t": {
+                "const": "named",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "short"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "moved": {
+                "$ref": "#/$defs/Move"
+              },
+              "t": {
+                "const": "moved",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "moved"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "t": {
+                "const": "ordered",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "ids"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "t": {
+                "const": "swept",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "ids"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "causes": {
+                "items": {
+                  "$ref": "#/$defs/Cause"
+                },
+                "type": "array"
+              },
+              "t": {
+                "const": "woke",
+                "type": "string"
+              },
+              "tickets": {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "format": "uint",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "to",
+              "causes",
+              "tickets"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "質問",
+      "light": [
+        "asked_permit",
+        "lapsed",
+        "lapse_told",
+        "refreshed",
+        "asked の permit"
+      ],
+      "line": 1,
+      "name": "questions.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Answer": {
+            "properties": {
+              "ask": {
+                "type": "string"
+              },
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "choice": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "question": {
+                "type": "string"
+              },
+              "said": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "screen": {
+                "type": "boolean"
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "told": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AnswerTold"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "ask",
+              "question",
+              "choice",
+              "label"
+            ],
+            "type": "object"
+          },
+          "AnswerTold": {
+            "properties": {
+              "to": {
+                "type": "string"
+              },
+              "upto": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "to",
+              "upto"
+            ],
+            "type": "object"
+          },
+          "Checked": {
+            "properties": {
+              "at_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "check": {
+                "type": "string"
+              },
+              "from": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "check",
+              "at_ms",
+              "from"
+            ],
+            "type": "object"
+          },
+          "Choice": {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "label"
+            ],
+            "type": "object"
+          },
+          "Form": {
+            "properties": {
+              "change": {
+                "type": "string"
+              },
+              "harm": {
+                "type": "string"
+              },
+              "no": {
+                "type": "string"
+              },
+              "reasons": {
+                "items": {
+                  "$ref": "#/$defs/Kind"
+                },
+                "type": "array"
+              },
+              "target": {
+                "$ref": "#/$defs/Target"
+              },
+              "until_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "what": {
+                "type": "string"
+              },
+              "yes": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "target",
+              "what",
+              "reasons",
+              "yes",
+              "no",
+              "change",
+              "harm"
+            ],
+            "type": "object"
+          },
+          "Kind": {
+            "enum": [
+              "craft",
+              "redo",
+              "findings",
+              "own_pr",
+              "own_ci",
+              "nits",
+              "candidate",
+              "start_todo",
+              "merge",
+              "done_by_pr",
+              "merge_other",
+              "tickets",
+              "request",
+              "skip_check",
+              "delete",
+              "publish",
+              "money",
+              "weaken",
+              "post",
+              "pr_meta",
+              "stop_others",
+              "machine",
+              "swap",
+              "human_only"
+            ],
+            "type": "string"
+          },
+          "Pr": {
+            "properties": {
+              "draft": {
+                "type": "boolean"
+              },
+              "failed": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "files": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "guards": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "head": {
+                "type": "string"
+              },
+              "passed": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skipped": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "some": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "waiting": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "url",
+              "title",
+              "head",
+              "draft",
+              "passed",
+              "failed",
+              "waiting",
+              "skipped",
+              "files",
+              "some",
+              "guards"
+            ],
+            "type": "object"
+          },
+          "Question": {
+            "properties": {
+              "background": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "blocks": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "by": {
+                "type": "string"
+              },
+              "choices": {
+                "items": {
+                  "$ref": "#/$defs/Choice"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "permit": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Form"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "question": {
+                "type": "string"
+              },
+              "review": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Request"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ticket": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "by",
+              "question",
+              "choices"
+            ],
+            "type": "object"
+          },
+          "Request": {
+            "properties": {
+              "approvals": {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "checks": {
+                "items": {
+                  "$ref": "#/$defs/Checked"
+                },
+                "type": "array"
+              },
+              "files": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "head": {
+                "type": "string"
+              },
+              "instead": {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "look": {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "on_ci": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "prs": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "question": {
+                "type": "string"
+              },
+              "verified": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "question",
+              "intent",
+              "why",
+              "instead",
+              "look",
+              "head",
+              "branch",
+              "files",
+              "checks",
+              "verified"
+            ],
+            "type": "object"
+          },
+          "Target": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Pr",
+                "properties": {
+                  "is": {
+                    "const": "pr",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "is"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "is": {
+                    "const": "ticket",
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "is",
+                  "id",
+                  "title"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "is": {
+                    "const": "text",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "is",
+                  "text"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Question",
+            "properties": {
+              "t": {
+                "const": "asked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/$defs/Question",
+            "properties": {
+              "t": {
+                "const": "asked_permit",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "answer": {
+                "$ref": "#/$defs/Answer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "answered",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "answer"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "withdrawn",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "lapsed",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "lapse_told",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "permit": {
+                "$ref": "#/$defs/Form"
+              },
+              "t": {
+                "const": "refreshed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "permit"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "told",
+                "type": "string"
+              },
+              "told": {
+                "$ref": "#/$defs/AnswerTold"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "told"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "by": {
+                "type": "string"
+              },
+              "question": {
+                "type": "string"
+              },
+              "t": {
+                "const": "refused",
+                "type": "string"
+              },
+              "task": {
+                "type": "string"
+              },
+              "why": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "t",
+              "by",
+              "task",
+              "question",
+              "why"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "セッション",
+      "light": [],
+      "line": 1,
+      "name": "sessions.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Agent": {
+            "enum": [
+              "claude",
+              "codex"
+            ],
+            "type": "string"
+          },
+          "Pick": {
+            "properties": {
+              "effort": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rooms": {
+                "items": {
+                  "$ref": "#/$defs/Room"
+                },
+                "type": "array"
+              },
+              "tier": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Tier"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "why": {
+                "$ref": "#/$defs/Why"
+              }
+            },
+            "required": [
+              "why"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "oneOf": [
+              {
+                "const": "desk",
+                "type": "string"
+              },
+              {
+                "const": "lead",
+                "type": "string"
+              },
+              {
+                "const": "implement",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "type": "string"
+              }
+            ]
+          },
+          "Room": {
+            "properties": {
+              "agent": {
+                "$ref": "#/$defs/Agent"
+              },
+              "behind": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "elapsed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "fresh": {
+                "type": "boolean"
+              },
+              "per_day": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "used": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "why": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "agent"
+            ],
+            "type": "object"
+          },
+          "SessionRec": {
+            "properties": {
+              "agent": {
+                "$ref": "#/$defs/Agent"
+              },
+              "conversation": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "last_role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Role"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pane": {
+                "type": "boolean"
+              },
+              "pick": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Pick"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "x-record-only": true
+              },
+              "pty": {
+                "type": "string"
+              },
+              "pty_sock": {
+                "type": "string"
+              },
+              "read_only": {
+                "type": "boolean"
+              },
+              "relaunchable": {
+                "type": "boolean"
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Role"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "started_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status_token": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "stopped": {
+                "default": false,
+                "type": "boolean"
+              },
+              "talks": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true,
+                "x-record-only": true
+              },
+              "wrapper_pid": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "wrapper_start": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "agent",
+              "pty",
+              "pty_sock",
+              "cwd",
+              "started_ms"
+            ],
+            "type": "object"
+          },
+          "Tier": {
+            "enum": [
+              "light",
+              "standard",
+              "heavy"
+            ],
+            "type": "string"
+          },
+          "Why": {
+            "oneOf": [
+              {
+                "properties": {
+                  "by": {
+                    "const": "named",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "default",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "first",
+                    "type": "string"
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "profile"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "room",
+                    "type": "string"
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "profile"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "fit",
+                    "type": "string"
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "profile"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "no_profile",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "other",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by"
+                ],
+                "type": "object"
+              }
+            ],
+            "x-other": true
+          }
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/SessionRec",
+            "properties": {
+              "t": {
+                "const": "started",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "stopped",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Role"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "t": {
+                "const": "role",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "lapsed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "conversation": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "conversation",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "conversation"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "知らせ",
+      "light": [],
+      "line": 1,
+      "name": "inbox.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Kind": {
+            "enum": [
+              "info",
+              "report",
+              "question"
+            ],
+            "type": "string"
+          },
+          "Notice": {
+            "properties": {
+              "about": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-record-only": true
+              },
+              "answer": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-record-only": true
+              },
+              "at_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "body": {
+                "type": "string"
+              },
+              "cut": {
+                "type": "boolean",
+                "x-record-only": true
+              },
+              "echo": {
+                "type": "boolean"
+              },
+              "from": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/Kind"
+              },
+              "once": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-record-only": true
+              },
+              "pending": {
+                "type": "boolean"
+              },
+              "seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ticket": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-record-only": true
+              },
+              "wake": {
+                "type": "boolean",
+                "x-record-only": true
+              }
+            },
+            "required": [
+              "seq",
+              "from",
+              "kind",
+              "body",
+              "at_ms"
+            ],
+            "type": "object"
+          }
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Notice",
+            "properties": {
+              "t": {
+                "const": "notice",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "given": {
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "shown": {
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "t": {
+                "const": "read",
+                "type": "string"
+              },
+              "upto": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "t",
+              "upto"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "held": {
+                "type": "boolean"
+              },
+              "t": {
+                "const": "held",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "held"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "t": {
+                "const": "codex",
+                "type": "string"
+              },
+              "thread": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "thread"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "重い処理の列",
+      "light": [],
+      "line": 1,
+      "name": "queue.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "By": {
+            "oneOf": [
+              {
+                "enum": [
+                  "human"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ]
+          },
+          "Job": {
+            "properties": {
+              "alone": {
+                "type": "boolean"
+              },
+              "aside": {
+                "type": "boolean"
+              },
+              "at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Ran"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "avoid": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cmd": {
+                "type": "string"
+              },
+              "first_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "guess_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "needs": {
+                "items": {
+                  "$ref": "#/$defs/Need"
+                },
+                "type": "array"
+              },
+              "place": {
+                "type": "string"
+              },
+              "priority": {
+                "$ref": "#/$defs/Priority"
+              },
+              "proc": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "queued_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "short": {
+                "type": "boolean"
+              },
+              "started_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "weight": {
+                "$ref": "#/$defs/Weight"
+              },
+              "wish": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "place",
+              "cmd",
+              "weight",
+              "priority",
+              "queued_ms"
+            ],
+            "type": "object"
+          },
+          "Need": {
+            "type": "string",
+            "x-words": [
+              "os = 値",
+              "arch = 値",
+              "xcode >= 版",
+              "display",
+              "build",
+              "human-files",
+              "data = public・private",
+              "tool.<名前> >= 版"
+            ]
+          },
+          "Priority": {
+            "oneOf": [
+              {
+                "enum": [
+                  "normal"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "merge",
+                "type": "string"
+              },
+              {
+                "const": "trial",
+                "type": "string"
+              }
+            ]
+          },
+          "Ran": {
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "at_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "by": {
+                "$ref": "#/$defs/By"
+              },
+              "ref": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tree": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "by",
+              "why"
+            ],
+            "type": "object"
+          },
+          "Weight": {
+            "oneOf": [
+              {
+                "const": "heavy",
+                "type": "string"
+              },
+              {
+                "const": "light",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Job",
+            "properties": {
+              "t": {
+                "const": "started",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alone": {
+                "type": "boolean"
+              },
+              "aside": {
+                "type": "boolean"
+              },
+              "at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Ran"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "avoid": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cmd": {
+                "type": "string"
+              },
+              "exit": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "first_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "guess_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "head": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "needs": {
+                "items": {
+                  "$ref": "#/$defs/Need"
+                },
+                "type": "array"
+              },
+              "place": {
+                "type": "string"
+              },
+              "priority": {
+                "$ref": "#/$defs/Priority"
+              },
+              "proc": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "queued_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ran_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "short": {
+                "type": "boolean"
+              },
+              "signal": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "started_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "stopped": {
+                "type": "boolean"
+              },
+              "t": {
+                "const": "ended",
+                "type": "string"
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "waited_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "weight": {
+                "$ref": "#/$defs/Weight"
+              },
+              "wish": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "place",
+              "cmd",
+              "weight",
+              "priority",
+              "queued_ms",
+              "waited_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "first_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "proc": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "t": {
+                "const": "first",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "proc",
+              "first_ms"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "t": {
+                "const": "sent",
+                "type": "string"
+              },
+              "tree": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "ref",
+              "tree"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alone": {
+                "type": "boolean"
+              },
+              "aside": {
+                "type": "boolean"
+              },
+              "at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Ran"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "avoid": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cmd": {
+                "type": "string"
+              },
+              "first_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "guess_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "needs": {
+                "items": {
+                  "$ref": "#/$defs/Need"
+                },
+                "type": "array"
+              },
+              "place": {
+                "type": "string"
+              },
+              "priority": {
+                "$ref": "#/$defs/Priority"
+              },
+              "proc": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "queued_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "short": {
+                "type": "boolean"
+              },
+              "started_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "left",
+                "type": "string"
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "waited_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "weight": {
+                "$ref": "#/$defs/Weight"
+              },
+              "wish": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "place",
+              "cmd",
+              "weight",
+              "priority",
+              "queued_ms",
+              "waited_ms"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "定期の作業",
+      "light": [],
+      "line": 1,
+      "name": "routines.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Agent": {
+            "enum": [
+              "claude",
+              "codex"
+            ],
+            "type": "string"
+          },
+          "Look": {
+            "properties": {
+              "agent": {
+                "$ref": "#/$defs/Agent"
+              },
+              "elapsed": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "keep": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "left": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "used": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "used_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "why": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "agent",
+              "keep"
+            ],
+            "type": "object"
+          },
+          "RoutineConfig": {
+            "additionalProperties": false,
+            "properties": {
+              "goal": {
+                "type": "string"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "spare": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/RoutineSpare"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "when": {
+                "type": "string",
+                "x-words": [
+                  "FREQ=DAILY",
+                  "FREQ=WEEKLY",
+                  "BYDAY=SU,MO,TU,WE,TH,FR,SA",
+                  "BYHOUR=0〜23(, で並べる)",
+                  "BYMINUTE=0〜59(1つ)"
+                ]
+              }
+            },
+            "required": [
+              "title",
+              "goal",
+              "when",
+              "repo"
+            ],
+            "type": "object"
+          },
+          "RoutineSpare": {
+            "additionalProperties": false,
+            "properties": {
+              "agents": {
+                "items": {
+                  "$ref": "#/$defs/Agent"
+                },
+                "type": "array"
+              },
+              "keep": {
+                "default": 40,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "agents"
+            ],
+            "type": "object"
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "config": {
+                "$ref": "#/$defs/RoutineConfig"
+              },
+              "screen": {
+                "type": "boolean"
+              },
+              "t": {
+                "const": "on",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "config"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "screen": {
+                "type": "boolean"
+              },
+              "t": {
+                "const": "off",
+                "type": "string"
+              },
+              "why": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "t": {
+                "const": "told",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "by_hand": {
+                "type": "boolean"
+              },
+              "looks": {
+                "items": {
+                  "$ref": "#/$defs/Look"
+                },
+                "type": "array"
+              },
+              "spare": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Agent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "t": {
+                "const": "wrote",
+                "type": "string"
+              },
+              "ticket": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "ticket"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "looks": {
+                "items": {
+                  "$ref": "#/$defs/Look"
+                },
+                "type": "array"
+              },
+              "t": {
+                "const": "skipped",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "why"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms",
+          "name"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "リードの待ち",
+      "light": [
+        "*"
+      ],
+      "line": 1,
+      "name": "waits.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Next": {
+            "oneOf": [
+              {
+                "const": "here",
+                "type": "string"
+              },
+              {
+                "const": "elsewhere",
+                "type": "string"
+              }
+            ]
+          },
+          "On": {
+            "oneOf": [
+              {
+                "enum": [
+                  "ci"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "queue",
+                "type": "string"
+              },
+              {
+                "const": "check",
+                "type": "string"
+              },
+              {
+                "const": "merge",
+                "type": "string"
+              },
+              {
+                "const": "human",
+                "type": "string"
+              },
+              {
+                "const": "desk",
+                "type": "string"
+              },
+              {
+                "const": "nothing",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Next"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "on": {
+                "items": {
+                  "$ref": "#/$defs/On"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "t": {
+                "const": "waiting",
+                "type": "string"
+              },
+              "task": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "task",
+              "on"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "head": {
+                "type": "string"
+              },
+              "n": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "t": {
+                "const": "ready",
+                "type": "string"
+              },
+              "task": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "task",
+              "n",
+              "head"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "リードを始めた記録",
+      "light": [
+        "*"
+      ],
+      "line": 1,
+      "name": "starts.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Agent": {
+            "enum": [
+              "claude",
+              "codex"
+            ],
+            "type": "string"
+          },
+          "Kind": {
+            "oneOf": [
+              {
+                "enum": [
+                  "leads",
+                  "memory",
+                  "cpu",
+                  "queue",
+                  "usage",
+                  "people",
+                  "gap"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "type": "string"
+              }
+            ]
+          },
+          "Lack": {
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/Kind"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "type": "object"
+          },
+          "Look": {
+            "properties": {
+              "lacks": {
+                "items": {
+                  "$ref": "#/$defs/Lack"
+                },
+                "type": "array"
+              },
+              "numbers": {
+                "$ref": "#/$defs/Numbers"
+              }
+            },
+            "required": [
+              "numbers"
+            ],
+            "type": "object"
+          },
+          "Mac": {
+            "properties": {
+              "cores": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "free": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "load": {
+                "format": "double",
+                "type": "number"
+              },
+              "memory_mb": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pressure": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "swap_mb": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cores",
+              "load",
+              "free",
+              "pressure",
+              "memory_mb",
+              "swap_mb"
+            ],
+            "type": "object"
+          },
+          "Numbers": {
+            "properties": {
+              "agent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Agent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "asks": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "busy": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "five_hours": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "heavy_running": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "heavy_waiting": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "idle": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "mac": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Mac"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "prs": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "since_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "week": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "heavy_running",
+              "heavy_waiting",
+              "busy",
+              "idle",
+              "asks",
+              "prs"
+            ],
+            "type": "object"
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "human": {
+                "type": "boolean"
+              },
+              "t": {
+                "const": "started",
+                "type": "string"
+              },
+              "taken": {
+                "type": "boolean"
+              },
+              "task": {
+                "type": "string"
+              },
+              "ticket": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "t",
+              "task"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "routine": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "passed",
+                "type": "string"
+              },
+              "taken": {
+                "type": "boolean"
+              },
+              "ticket": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "ready": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "t": {
+                "const": "looked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "ready"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "look": {
+            "$ref": "#/$defs/Look"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms",
+          "look"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "副エージェント",
+      "light": [],
+      "line": 1,
+      "name": "subagents.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Outcome": {
+            "oneOf": [
+              {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "done",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "type": "string"
+              }
+            ],
+            "x-other": true
+          },
+          "Subagent": {
+            "properties": {
+              "doing": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "parent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "started_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              },
+              "waiting": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "kind",
+              "started_ms"
+            ],
+            "type": "object"
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "agent": {
+                "$ref": "#/$defs/Subagent"
+              },
+              "session": {
+                "type": "string"
+              },
+              "t": {
+                "const": "started",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "session",
+              "agent"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "outcome": {
+                "$ref": "#/$defs/Outcome"
+              },
+              "session": {
+                "type": "string"
+              },
+              "t": {
+                "const": "ended",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "session",
+              "id",
+              "outcome"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "使用量",
+      "light": [],
+      "line": 0,
+      "name": "usage.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Agent": {
+            "enum": [
+              "claude",
+              "codex"
+            ],
+            "type": "string"
+          },
+          "UsageWindow": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "resets_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "used": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "used"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "agent": {
+            "$ref": "#/$defs/Agent"
+          },
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/$defs/UsageWindow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "at_ms",
+          "agent"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "任せる範囲の表",
+      "light": [],
+      "line": 1,
+      "name": "scope.jsonl",
+      "on_unknown": "careful",
+      "reads": {
+        "$defs": {
+          "Level": {
+            "oneOf": [
+              {
+                "const": "go",
+                "type": "string"
+              },
+              {
+                "const": "tell",
+                "type": "string"
+              },
+              {
+                "const": "ask",
+                "type": "string"
+              }
+            ]
+          },
+          "Table": {
+            "additionalProperties": false,
+            "properties": {
+              "all": {
+                "additionalProperties": false,
+                "properties": {
+                  "candidate": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "craft": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "delete": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "done_by_pr": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "findings": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "human_only": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "machine": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "merge": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "merge_other": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "money": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "nits": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "own_ci": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "own_pr": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "post": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "pr_meta": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "publish": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "redo": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "request": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "skip_check": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "start_todo": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "stop_others": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "swap": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "tickets": {
+                    "$ref": "#/$defs/Level"
+                  },
+                  "weaken": {
+                    "$ref": "#/$defs/Level"
+                  }
+                },
+                "type": "object"
+              },
+              "repo": {
+                "additionalProperties": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "candidate": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "craft": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "delete": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "done_by_pr": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "findings": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "human_only": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "machine": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "merge": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "merge_other": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "money": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "nits": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "own_ci": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "own_pr": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "post": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "pr_meta": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "publish": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "redo": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "request": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "skip_check": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "start_todo": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "stop_others": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "swap": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "tickets": {
+                      "$ref": "#/$defs/Level"
+                    },
+                    "weaken": {
+                      "$ref": "#/$defs/Level"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "t": {
+                "const": "accepted",
+                "type": "string"
+              },
+              "table": {
+                "$ref": "#/$defs/Table"
+              }
+            },
+            "required": [
+              "t",
+              "table"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "t": {
+                "const": "told",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "スマホの登録",
+      "light": [],
+      "line": 1,
+      "name": "phone.jsonl",
+      "on_unknown": "reset",
+      "reads": {
+        "$defs": {
+          "Device": {
+            "properties": {
+              "hash": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "key": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "node": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "node",
+              "hash"
+            ],
+            "type": "object"
+          }
+        },
+        "oneOf": [
+          {
+            "properties": {
+              "t": {
+                "const": "on",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "t": {
+                "const": "paired",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "t": {
+                "const": "opened",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "t": {
+                "const": "off",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "device": {
+                "$ref": "#/$defs/Device"
+              },
+              "t": {
+                "const": "joined",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "device"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "removed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "ask": {
+                "type": "string"
+              },
+              "device": {
+                "type": "string"
+              },
+              "t": {
+                "const": "answered",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "device",
+              "ask"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "device": {
+                "type": "string"
+              },
+              "t": {
+                "const": "picked",
+                "type": "string"
+              },
+              "ticket": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "device",
+              "ticket"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "スマホの操作の許し",
+      "light": [],
+      "line": 1,
+      "name": "operate.jsonl",
+      "on_unknown": "reset",
+      "reads": {
+        "oneOf": [
+          {
+            "properties": {
+              "device": {
+                "type": "string"
+              },
+              "t": {
+                "const": "raised",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "device"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "device": {
+                "type": "string"
+              },
+              "t": {
+                "const": "lowered",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "device"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "device": {
+                "type": "string"
+              },
+              "t": {
+                "const": "began",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "device"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "device": {
+                "type": "string"
+              },
+              "t": {
+                "const": "ended",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "device",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "device": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "t": {
+                "const": "opened",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "device",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "device": {
+                "type": "string"
+              },
+              "t": {
+                "const": "refused",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "device",
+              "why"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "手で作った設定の台帳",
+      "light": [],
+      "line": 0,
+      "name": "setup.json",
+      "on_unknown": "halt",
+      "reads": {
+        "$defs": {
+          "Feature": {
+            "properties": {
+              "by_hand": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "data": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "files": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "made": {
+                "items": {
+                  "$ref": "#/$defs/Made"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "files",
+              "data",
+              "made"
+            ],
+            "type": "object"
+          },
+          "Made": {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "place": {
+                "type": "string"
+              },
+              "undo": {
+                "type": "string"
+              },
+              "what": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "what",
+              "place",
+              "undo"
+            ],
+            "type": "object"
+          },
+          "Rec": {
+            "properties": {
+              "bad_ms": {
+                "default": null,
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "done": {
+                "additionalProperties": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "type": "object"
+              },
+              "feature": {
+                "$ref": "#/$defs/Feature"
+              },
+              "first_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kept": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "off": {
+                "default": false,
+                "type": "boolean"
+              },
+              "places": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "told": {
+                "default": false,
+                "type": "boolean"
+              },
+              "unused_ms": {
+                "default": null,
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "used_ms": {
+                "default": null,
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "feature",
+              "first_ms"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/Rec"
+        },
+        "type": "object"
+      },
+      "rewritten": true
+    },
+    {
+      "label": "スマホの通知の届け先",
+      "light": [],
+      "line": 0,
+      "name": "push.json",
+      "on_unknown": "reset",
+      "reads": {
+        "$defs": {
+          "Address": {
+            "properties": {
+              "token": {
+                "type": "string"
+              },
+              "topic": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "token",
+              "topic"
+            ],
+            "type": "object"
+          },
+          "Entry": {
+            "properties": {
+              "to": {
+                "$ref": "#/$defs/Address"
+              },
+              "told": {
+                "$ref": "#/$defs/Told",
+                "default": {
+                  "count": 0,
+                  "rang": false,
+                  "shown": 0
+                }
+              }
+            },
+            "required": [
+              "to"
+            ],
+            "type": "object"
+          },
+          "Told": {
+            "properties": {
+              "count": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rang": {
+                "type": "boolean"
+              },
+              "shown": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "count",
+              "rang"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "devices": {
+            "additionalProperties": {
+              "$ref": "#/$defs/Entry"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "open": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "rewritten": true
+    },
+    {
+      "label": "PR のことを知らせた覚え",
+      "light": [],
+      "line": 0,
+      "name": "pr-told.json",
+      "on_unknown": "reset",
+      "reads": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "rewritten": true
+    },
+    {
+      "label": "取り消しの PR を知らせた覚え",
+      "light": [],
+      "line": 0,
+      "name": "reverts-told.json",
+      "on_unknown": "halt",
+      "reads": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
+      "rewritten": true
+    }
+  ]
+}
