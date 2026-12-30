@@ -172,6 +172,13 @@ module merge_permit {
     gateOk' = gateOk, stepOk' = stepOk, saidYes' = saidYes,
     facts, tip' = tip, held' = held, asking' = asking, passedGate' = passedGate, idle, rest,
   }
+  // 人がやめる(聞いているときも、動いているときも)。そのあと、エージェントが始め直せる
+  action humanStops = all {
+    merged == 0, sending == 0,
+    spoken' = true, humanOk' = Set(), deskOk' = Set(), asking' = Nothing,
+    gateOk' = gateOk, stepOk' = stepOk, saidYes' = saidYes,
+    facts, tip' = tip, held' = held, passedGate' = 0, idle, rest,
+  }
   // 聞いたことを取り下げる(やり直す・やめる)
   action withdraw = all {
     asking != Nothing, asking' = Nothing,
@@ -206,7 +213,7 @@ module merge_permit {
     ciTurns(c),
     nondet o = Set(true, false).oneOf()
     any { review(o), check(o), hold(o) },
-    askGate, askStep, gate, askMerge, humanAnswers, deskAnswers, humanSpeaks, withdraw, decide, send,
+    askGate, askStep, gate, askMerge, humanAnswers, deskAnswers, humanSpeaks, humanStops, withdraw, decide, send,
   }
 
   // 条件がそろったと示せないまま、人の言葉なしでマージされることは無い
@@ -243,6 +250,12 @@ module merge_permit {
     initAt(Tell).then(review(false)).then(check(true)).then(ciTurns(Green)).then(gate).then(askMerge).then(humanSpeaks)
       .then(withdraw).then(gate).then(askMerge)
       .then(all { assert(asking == AskHuman(1) and deskOk == Set()), init })
+
+  // 人がやめたものは、始め直しても、窓口には任せない
+  run stoppedByTheHumanTest =
+    initAt(Tell).then(review(false)).then(check(true)).then(ciTurns(Green)).then(gate).then(askMerge).then(humanStops)
+      .then(gate).then(askMerge)
+      .then(all { assert(asking == AskHuman(1)), init })
 
   // 条件がそろえば、窓口が決めてマージできる
   run deskMergesTest =

@@ -207,14 +207,16 @@ pub(super) async fn flow_act(
                 if t.asking(&id) || who.ask.is_some() {
                     return t.answer_flow(&id, who, "stop", FlowEvent::Stopped);
                 }
-                t.flow(&id, |t| match &t.flow {
+                let human = who.by.is_none() || who.screen || who.said.is_some();
+                let rec = t.flow(&id, |t| match &t.flow {
                     // 送ったものは取り消せないので、結果を記録してからにする
                     Some(f) if f.merging() => {
                         bail!("いま GitHub にマージを頼んでいる。結果が出てから(ふつうは数秒)、もう一度頼む")
                     }
                     Some(f) if f.active() => Ok(Some(FlowEvent::Stopped)),
                     _ => bail!("進めているワークフローが無い"),
-                })
+                })?;
+                if human { t.stop_by_human(&id) } else { Ok(rec) }
             })
             .await
         }

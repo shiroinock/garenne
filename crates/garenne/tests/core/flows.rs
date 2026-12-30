@@ -1594,6 +1594,44 @@ fn the_words_of_the_human_outlive_the_question() {
     assert!(task_json(&l, &id)["merge_words"].is_null());
 }
 
+/// 人がやめたものは、エージェントが始め直しても、人の言葉なしではマージしない(聞いているときにやめても、動いているときにやめても)
+#[test]
+fn what_the_human_stopped_is_not_merged_without_the_human() {
+    for (setting, running) in [(DESK, false), (AUTO, false), (DESK, true)] {
+        let l = Launcher::with_env(FAST);
+        let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+        let (id, lead, dir) = merge_task_after(&l, setting, |id, _| {
+            // 聞かずに進めることにしてあっても、待つことが残っていれば人に聞く
+            if setting == AUTO {
+                ok(&l.cli(&["task", "hold", "add", "画面の確認", "--task", id]));
+            }
+        });
+        let restart = || {
+            ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+            wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running")
+        };
+        let f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
+        if running {
+            ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
+            restart();
+            ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
+        } else {
+            ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "stop"]));
+        }
+        if setting == AUTO {
+            ok(&l.cli(&["task", "hold", "done", "1", "--note", "見た", "--task", &id]));
+        }
+        let f = restart();
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+        let f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
+        assert!(f["status"]["consent"] == "merge" && f["status"]["desk"].is_null(), "{f}");
+        assert!(f["status"]["reason"].as_str().unwrap().contains("やめる"), "{f}");
+        let ask = format!("{id}/flow-{}", f["asked"]);
+        assert!(!l.cli_as(Some(&desk), &["answer", &ask, "allow"]).status.success());
+        assert_eq!(lines(dir.join("merges")), 0);
+    }
+}
+
 /// 窓口がいなければ、画面にも、窓口を待っているとは見せない
 #[test]
 fn a_missing_desk_is_not_waited_for_on_the_screen() {
@@ -1692,14 +1730,14 @@ fn a_waived_finding_or_missing_ci_is_not_left_to_the_desk() {
 fn an_unkept_nit_is_asked_and_a_rejected_finding_is_shown_to_the_desk() {
     let l = Launcher::with_env(FAST);
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
-    let (id, _, dir) = merge_task(&l, "");
+    let (id, lead, dir) = merge_task(&l, "");
     let asked = |want: &str| {
         let f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
         assert!(f["status"]["consent"] == "merge" && f["status"]["desk"].is_null(), "{f}");
         assert!(f["status"]["reason"].as_str().unwrap().contains(want), "{f}");
     };
     asked("小さい指摘 1 件を書く issue が決まっていない");
-    ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
     std::fs::write(dir.join("config/garenne/merge.toml"), DESK).unwrap();
     answer_review(&l, &[("important", "空の一覧で落ちる")]);
     ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));

@@ -93,7 +93,7 @@ pub struct TaskRec {
     /// 人が、選ばずに文で答えたこと(質問ごとに、いちばん新しいもの)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heard: Vec<Heard>,
-    /// 許しを待つ質問(マージしてよいか、など)に、人が文で答えたこと。人がマージしてよいと言うまでは、やり直しても・commit が
+    /// 許しを待つ質問(マージしてよいか、など)に、人が許す以外の答えをしたか、人がワークフローをやめたときの言葉。人がマージしてよいと言うまでは、やり直しても・commit が
     /// 進んでも・ワークフローを始め直しても残し、人の言葉なしではマージしない
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_words: Option<String>,
@@ -526,6 +526,10 @@ enum Event {
     LeftRaised {
         note: String,
     },
+    /// 人が、質問への答えでなく、マージに口を出した(動いているワークフローをやめた)
+    Spoke {
+        words: String,
+    },
     /// 人への質問 `ask` の、題と短い説明を書いた(前に書いたものがあれば、置き換える)
     Worded(Worded),
     /// 残った変更は残すと答えた
@@ -945,6 +949,11 @@ impl Tasks {
     pub fn asking(&self, id: &str) -> bool {
         let status = self.get(id).and_then(|t| t.flow.as_ref()).map(|f| &f.status);
         matches!(status, Some(crate::flow::FlowStatus::Asking { .. }))
+    }
+
+    /// 人が、動いているワークフローをやめた
+    pub fn stop_by_human(&mut self, id: &str) -> Result<TaskRec> {
+        self.record(id, Event::Spoke { words: "ワークフローをやめる".into() })
     }
 
     /// 止まって聞いているワークフローに答える
@@ -1427,6 +1436,15 @@ pub fn project_of(t: &TaskRec) -> String {
 }
 
 /// 作ったあとの出来事を、メモリの姿に当てる(書くときと読み直すときで同じものを使う)
+/// 人が、マージに口を出した。前にもらったマージの許しは、取り消されたとみる
+fn speak(t: &mut TaskRec, words: String) {
+    t.merge_words = Some(words);
+    if let Some(f) = t.flow.as_mut() {
+        f.consents.retain(|(c, _)| *c != crate::flow::Consent::Merge);
+        f.desk_ok.clear();
+    }
+}
+
 fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
     match ev {
         Event::Created(_) => {}
@@ -1529,13 +1547,6 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             }
         }
         Event::Heard { ask, text, head } => {
-            if let Some(f) = t.flow.as_mut().filter(|f| f.wants_consent() && ask == crate::ask::flow_id(&t.id, f.asked))
-            {
-                t.merge_words = Some(text.clone());
-                // 前にもらったマージの許しは、取り消されたとみる
-                f.consents.retain(|(c, _)| *c != crate::flow::Consent::Merge);
-                f.desk_ok.clear();
-            }
             t.heard.retain(|h| h.ask != ask);
             t.heard.push(Heard { ask, text, at_ms, head, back: false, reply: None });
         }
@@ -1579,6 +1590,16 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             // 捨てるのは、人の答えだけ(前の版でリードや窓口が自分で決めたものは、読み直しても効かせず、聞き直す)
             let agreed = answer.choice == crate::ask::DISCARD && (answer.screen || answer.said.is_some());
             t.clean_agreed |= agreed;
+            // 許しを待つ質問に、人が許す以外の答えをしたか、人がやめたなら、あとで人がよいと言うまで、マージを任せない
+            let human = answer.by.is_none() || answer.screen || answer.said.is_some();
+            let flow = t.flow.as_ref().filter(|f| answer.ask == crate::ask::flow_id(&t.id, f.asked));
+            let holds = |f: &crate::flow::Flow| {
+                answer.choice == "stop" || (f.wants_consent() && answer.choice != crate::ask::ALLOW)
+            };
+            if human && flow.is_some_and(holds) {
+                let words = answer.said.as_ref().or(answer.text.as_ref()).unwrap_or(&answer.label).clone();
+                speak(t, words);
+            }
             t.answers.push(answer);
             for ev in then {
                 match ev {
@@ -1587,6 +1608,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 }
             }
         }
+        Event::Spoke { words } => speak(t, words),
         Event::AnswerTold { ask, n, told } => {
             let mine = t.answers.iter_mut().enumerate().filter(|(i, a)| n.map_or(a.ask == ask, |n| n == *i));
             mine.for_each(|(_, a)| a.told = Some(told.clone()));

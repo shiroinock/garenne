@@ -24,7 +24,7 @@ pub struct Facts<'a> {
     pub files: Option<&'a [String]>,
     /// 残した小さい指摘を、マージのあとに issue に書く
     pub nits_kept: bool,
-    /// 許しを待つ質問に、人が文で答えたこと(そのあと、人がマージしてよいと言っていない)
+    /// 許しを待つ質問に、人が許す以外の答えをしたか、やめたときの言葉(そのあと、人がマージしてよいと言っていない)
     pub words: Option<&'a str>,
 }
 
