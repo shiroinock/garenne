@@ -51,7 +51,12 @@ impl Room {
             Ok(Look::Fresh { used, elapsed }) => {
                 Room { used: Some(*used), elapsed: Some(elapsed.round() as u32), fresh: true, ..none }
             }
-            Ok(Look::Early) => Room { why: Some("期間が始まったばかりのため".into()), ..none },
+            Ok(Look::Early { used, elapsed }) => Room {
+                used: Some(*used),
+                elapsed: Some(elapsed.round() as u32),
+                why: Some(format!("期間が始まったばかりなのに、もう {used}% を使ったので比べられない")),
+                ..none
+            },
             Err(why) => Room { why: Some(why.clone()), ..none },
         }
     }
@@ -175,7 +180,7 @@ mod tests {
         // 相手が戻ったばかりなら、先頭が余っていても渡す
         assert_eq!(pick(half(42), fresh(2)), ("x".into(), true));
         assert_eq!(pick(half(10), fresh(0)), ("x".into(), true));
-        assert_eq!(pick(Ok(Look::Early), fresh(2)), ("x".into(), true));
+        assert_eq!(pick(Ok(Look::Early { used: 15, elapsed: 5.0 }), fresh(2)), ("x".into(), true));
         // 先頭もそうなら、先頭のまま
         assert_eq!(pick(fresh(9), fresh(0)), ("c1".into(), false));
         assert_eq!(pick(fresh(9), half(0)), ("c1".into(), false));

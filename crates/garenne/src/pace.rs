@@ -84,15 +84,15 @@ pub enum Look {
     /// 枠が戻ったばかりで、ほとんど使っていない(使った割合と、期間の過ぎた割合)。割合はまだ大きく揺れるので見込みは立てないが、
     /// 余っているのは確か
     Fresh { used: u32, elapsed: f64 },
-    /// 始まったばかりなのに、もう使っている(割合が揺れるので、比べられない)
-    Early,
+    /// 始まったばかりなのに、もう使っている(割合が揺れるので、比べられない。使った割合と、期間の過ぎた割合)
+    Early { used: u32, elapsed: f64 },
 }
 
 impl From<Pace> for Look {
     fn from(p: Pace) -> Look {
         match (p.early(), p.week.used) {
             (true, used) if used < LITTLE => Look::Fresh { used, elapsed: p.week.elapsed },
-            (true, _) => Look::Early,
+            (true, used) => Look::Early { used, elapsed: p.week.elapsed },
             _ => Look::Going(p),
         }
     }
@@ -270,9 +270,10 @@ fn before(agent: Agent, lines: &[Line], start: u64, now: u64) -> Vec<PastRound> 
     let mut resets = None;
     for l in lines.iter().filter(|l| l.agent == agent && (from..=now).contains(&l.at_ms)) {
         let Some(w) = weekly(&l.windows) else { continue };
-        // 使い始めるまでは戻る時刻が動き続けるので、割合も下がったときだけ、戻ったと見る
-        let fell = round.last().is_some_and(|(_, used)| w.used < *used);
-        if fell && later_round(resets, w.resets_ms) {
+        // 使い始めるまでは戻る時刻が動き続けるので、使っていた期間だけを、戻ったと見る(聞けないうちに戻って、前より使って
+        // いることもあるので、割合が下がったかは見ない)
+        let began = round.last().is_some_and(|(_, used)| *used > 0);
+        if began && later_round(resets, w.resets_ms) {
             out.push(PastRound { points: thin(&round), ended_ms: l.at_ms });
             round.clear();
         }
@@ -416,8 +417,8 @@ mod tests {
         assert_eq!(fresh(add(2, 1)), Some(1));
         assert_eq!(fresh(add(8, 9)), Some(9));
         // 目安を越えたら、10% が過ぎるまでは比べられない
-        assert_eq!(add(10, 10), Ok(Look::Early));
-        assert_eq!(add(16, 14), Ok(Look::Early));
+        assert!(matches!(add(10, 10), Ok(Look::Early { used: 10, .. })));
+        assert!(matches!(add(16, 14), Ok(Look::Early { used: 14, .. })));
         assert!(matches!(add(17, 15), Ok(Look::Going(p)) if p.week.used == 15));
     }
 
@@ -476,6 +477,10 @@ mod tests {
         let again = began + 11 * HOUR;
         lines.push(line(again, 0, again + WEEK));
         assert_eq!(ends(&one(&lines)), [(6, back), (10, again)]);
+        // 聞けないうちに戻って、前の期間より使っていた
+        let mut over = lines[..lines.len() - 1].to_vec();
+        over.push(line(again, 12, again - HOUR + WEEK));
+        assert_eq!(ends(&one(&over)), [(6, back), (10, again)]);
         // 期間が3日進めば、前の期間は出さない
         let later = began + 3 * DAY;
         lines.truncate(lines.len() - 1);
