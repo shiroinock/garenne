@@ -9,6 +9,9 @@ pub const VERSION: u32 = 5;
 /// 知らせの本文の上限(バイト)。CLI と本体の両方で見る
 pub const MAX_BODY: usize = 256 * 1024;
 
+/// 本体が終わろうとしているときの断り。頼む側は、これを見て、少し待って呼び直す
+pub(crate) const STOPPING: &str = "本体を入れ替えている。少し待って呼び直す";
+
 /// 知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
