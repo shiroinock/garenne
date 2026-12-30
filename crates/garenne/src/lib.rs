@@ -27,6 +27,7 @@ pub mod git_gate;
 pub mod github;
 mod leftover;
 pub mod load;
+pub mod mcp;
 pub mod merge;
 pub mod monitor;
 pub mod naming;

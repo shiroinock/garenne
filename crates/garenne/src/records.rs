@@ -75,6 +75,8 @@ const COUNTED: &[&str] = &[
     "window-gates.jsonl",
     "codex-gates.jsonl",
     "stats.jsonl",
+    // CLI と MCP からの呼び出し回数。権限や進め方の判定には使わない
+    "calls.jsonl",
     "doctor.jsonl",
     "targets.jsonl",
     "trials.jsonl",

@@ -875,6 +875,26 @@ Claude Code のセッションが中で立てた副エージェント(Agent ツ�
   - 許した・戻した・始めた・終わった・確かめを通らなかった端末と、開いたセッションと、その時刻は、`<データの置き場>/operate.jsonl` に残る。打ったものと、画面に出たものは残さない。読めない行があれば、そこまでに許したものを無かったことにする。
 - tailscaled の LocalAPI のソケット(`/var/run/tailscaled.socket` など)に聞くので、アプリ版の Tailscale(App Store 版と、サイトから入れる版)では使えない。
 
+### エージェントが使う MCP の道具
+
+`garenne mcp` は標準入出力で JSON-RPC を1行ずつ読み書きする。Claude Code には同梱の plugin の `.mcp.json` から、Codex には起動時の `-c mcp_servers.garenne=…` で渡す。`~/.codex/config.toml` は変えない。セッションの印(`GARENNE_SESSION_ID`)が無ければ一覧は空で、名前を指定しても呼べない。読むだけの Claude Code は起動時に MCP の道具も外す。
+
+| 道具 | 頼むこと |
+|---|---|
+| `ask_human` | 人に選んでもらう。答えは後から受信箱に届く |
+| `notify_desk` | `notify --up` と同じく、上のリードか窓口に知らせる・報告する・聞く |
+| `read_inbox` | 自分宛ての知らせを見る。返答末尾の `next` で長い本文の続きを読み、`ack` を次の呼び出しで渡して読めた分だけ済みにする |
+| `show_task`・`plan_pr`・`finish_step` | タスクを見る・PR の予定を足すか取りやめる・段の結果を出す |
+| `show_ticket`・`list_tickets`・`add_ticket`・`finish_ticket` | チケットを見る・並べる・候補を書く・PR の無い仕事の完了を伝える |
+| `show_scope` | 任せる範囲を見る |
+
+Claude Code には先頭の2つを初めから読み込むように指定する。ほかは必要になったときに探せる。重い処理は引き続き CLI の `garenne queue run --` で流す。人の言葉を添えて答える操作や、routine をオンにする操作、任せる範囲の変更はツールに出さない。
+
+- 道具は CLI と同じ頼みを、同じセッションから本体に送る。作業フォルダは MCP サーバーを立てた場所。別の worktree の仕事は、そのフォルダから CLI で頼む。
+- 本体は対応する頼みを `<データの置き場>/calls.jsonl` に1行ずつ残す。`via` が `mcp` か `cli` で、時刻・セッション・操作・本体が受け付けたか・質問の ID が分かる。本文は写さない。チケットの表示と一覧はどちらも本体には `ticket_list` として届く。本体に送る前に断った入力は数えない。呼び名を補う問い合わせは数えない。
+- 古い本体が止まる作業や指定したチケットを読み捨てたら、道具は伝わらなかった欄を挙げてエラーを返す。質問や知らせ自体は届いているので、重ねて送らない。経路の記録だけを確認できないときは、成功した返答にその旨を添える。
+- 道具の一覧と入力の形は Rust の型から [schema/mcp.json](schema/mcp.json) に書き出す(`GARENNE_WRITE_SCHEMA=1 cargo test -p garenne --lib mcp::schema_matches_tools`)。CI の `accept-mcp` が必須の欄・人だけの操作が無いこと・初めから読み込む分の上限(4,000字)などを確かめる。
+
 ### Codex のキュー
 
 Codex のセッションに知らせが届くと、本体が `codex queue` で決まった文面の声かけを Codex 自身のキューに積む。Codex は空いてから取り出し、割り込みで終わったターンのあとは、人の次の1行まで取り出さない。積む先(Codex のスレッドの ID)は、Codex の SessionStart の hook が本体に届け出る。
@@ -1202,3 +1222,7 @@ garenne-pty open --id-file ~/.local/state/my.id -- zsh   # ファイルの ID �
 - 口には版がある。持ち手と呼び手の版が合わなければ、持ち手が断る。
 - `attach`・`open` は、セッションの終了コードで終わる(シグナルで終わったら 128+シグナル)。持ち手を失ったときなど、garenne-pty 自身が失敗したら 125(`env`・`timeout` と同じ。セッションの終了コードと見分けられるように)、自分が SIGTERM・SIGHUP で止められたら 128+シグナルで終わる(セッションは生きている)。
 - 試作の限界:子が終わったあとも PTY を開いたままの孫がいると、その孫が閉じるまで、持ち手の読み取りのスレッドが残る。`kill` は子と子の組に SIGHUP を送り、3 秒たっても子が回収されていなければ SIGKILL を送るが、子が終わったあとに残った SIGHUP を無視する孫までは止めない(回収済みの番号は使い回されうるので、送らない)。終わったセッションは、新しい 16 個だけ残す。
+
+## ライセンス
+
+[MIT](LICENSE)。同梱する部品は、それぞれのライセンスに従う(端末の描画に使う Ghostty は [MIT](app/ThirdParty/ghostty/LICENSE))。
