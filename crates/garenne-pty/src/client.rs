@@ -193,38 +193,66 @@ pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
     let mut term = signal(SignalKind::terminate())?;
     let mut hup = signal(SignalKind::hangup())?;
     let mut winch = signal(SignalKind::window_change())?;
-    let tty = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
-    // つなげると分かってから raw にする(断られたわけが、崩れて出ないように)
-    let mut link = connect(path, id, tty).await?;
-    let _raw = RawMode::enable();
-    // 入力は、つなぎ直しをまたいで読む
-    let (tx, mut typed) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
-    tokio::spawn(async move {
-        let mut stdin = tokio::io::stdin();
-        let mut buf = [0u8; 4096];
-        while let Ok(n) = stdin.read(&mut buf).await {
-            if n == 0 || tx.send(buf[..n].to_vec()).await.is_err() {
-                break;
+    let work = async {
+        // つなげると分かってから raw にする(断られたわけが、崩れて出ないように)
+        let mut link = connect(path, id).await?;
+        let _raw = RawMode::enable();
+        // 入力は、つなぎ直しをまたいで読む
+        let (tx, mut typed) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+        tokio::spawn(async move {
+            let mut stdin = tokio::io::stdin();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stdin.read(&mut buf).await {
+                if n == 0 || tx.send(buf[..n].to_vec()).await.is_err() {
+                    break;
+                }
             }
+        });
+        loop {
+            let ended = match carry(&mut link, &mut typed, &mut winch).await? {
+                End::Exit(code) => return Ok(Some(code)),
+                End::Back => None,
+                End::Unseen(code) => Some(code),
+            };
+            // 戻るまでに打ったもの(長い貼り付けの続きなど)は、見えていないところへのものなので、捨てる
+            quiet(&mut typed).await;
+            // 前のつなぎは、つなぎ直してから切る(先に切ると、大きさを決める番が、待っている別の画面に移る)
+            let next = tokio::select! {
+                r = connect(path, id) => r,
+                never = discard(&mut typed) => match never {},
+            };
+            link = match (next, ended) {
+                (Ok(l), _) => l,
+                (Err(_), Some(code)) => return Ok(Some(code)),
+                (Err(e), None) => return Err(e),
+            };
+            // 断りの文を消し、まっさらなところに、戻した画面を出す
+            show(RESET).await?;
+            while typed.try_recv().is_ok() {}
         }
-    });
-    loop {
-        let end = tokio::select! {
-            r = carry(link, tty, &mut typed, &mut winch) => r?,
-            _ = term.recv() => return Ok(Some(128 + 15)),
-            _ = hup.recv() => return Ok(Some(128 + 1)),
-        };
-        match end {
-            End::Exit(code) => return Ok(Some(code)),
-            End::Back => link = connect(path, id, tty).await?,
-        }
-        // 断りの文を消し、まっさらなところに、戻した画面を出す
-        show(RESET).await?;
+    };
+    // つなぐのを待っているあいだも、止められるように
+    tokio::select! {
+        r = work => r,
+        _ = term.recv() => Ok(Some(128 + 15)),
+        _ = hup.recv() => Ok(Some(128 + 1)),
     }
 }
 
-/// つないでから、はじめの大きさの知らせが出そろうまで
-const SETTLE: Duration = Duration::from_secs(1);
+/// 続けて届く入力が途切れるまで、捨てる(押し続けているキーで、いつまでも待たないように、2 秒まで)
+async fn quiet(typed: &mut tokio::sync::mpsc::Receiver<Vec<u8>>) {
+    let gap = Duration::from_millis(100);
+    let all = async { while let Ok(Some(_)) = tokio::time::timeout(gap, typed.recv()).await {} };
+    let _ = tokio::time::timeout(Duration::from_secs(2), all).await;
+}
+
+async fn discard(typed: &mut tokio::sync::mpsc::Receiver<Vec<u8>>) -> std::convert::Infallible {
+    while typed.recv().await.is_some() {}
+    std::future::pending().await
+}
+
+/// 流し直しが途切れてから、これだけ待っても持ち主になった知らせが来なければ、もう来ない
+const SETTLE: Duration = Duration::from_secs(3);
 
 /// 端末を、立てたばかりの様子に戻す
 const RESET: &[u8] = b"\x1bc";
@@ -233,20 +261,24 @@ enum End {
     Exit(u32),
     /// 手元の大きさで、つなぎ直す
     Back,
+    /// 断りを出しているあいだに終わった。最後の出力を見せるために、もう一度つなぐ
+    Unseen(u32),
 }
 
 struct Link {
     res: Response,
     size: (u16, u16),
+    /// 大きさの知らせを頼んだか
+    follow: bool,
     stream: BufReader<UnixStream>,
 }
 
-async fn connect(path: &Path, id: &str, tty: bool) -> Result<Link> {
+async fn connect(path: &Path, id: &str) -> Result<Link> {
     let (cols, rows) = terminal_size();
-    // 端末でなければ、大きさの知らせを受けても出し方を変えられないので、頼まない
-    let op = Op::Attach { id: id.to_string(), cols, rows, follow: tty };
-    let (res, stream) = request(path, op).await?;
-    Ok(Link { res, size: (cols, rows), stream })
+    // 出力を端末でないところ(ファイルなど)へ流すときは、断りに替えずに全部出すので、頼まない
+    let follow = [libc::STDIN_FILENO, libc::STDOUT_FILENO].iter().all(|fd| unsafe { libc::isatty(*fd) } == 1);
+    let (res, stream) = request(path, Op::Attach { id: id.to_string(), cols, rows, follow }).await?;
+    Ok(Link { res, size: (cols, rows), follow, stream })
 }
 
 async fn show(b: &[u8]) -> Result<()> {
@@ -257,12 +289,12 @@ async fn show(b: &[u8]) -> Result<()> {
 
 /// 1回つないだあいだの、入力・大きさ・出力を運ぶ
 async fn carry(
-    link: Link,
-    tty: bool,
+    link: &mut Link,
     typed: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
     winch: &mut tokio::signal::unix::Signal,
 ) -> Result<End> {
-    let Link { res, size, stream } = link;
+    let Link { res, size, follow, stream } = link;
+    let tty = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
     // 答えの行のあとを BufReader が読みすぎていることがあるので、BufReader のまま読む
     let (mut rd, wr) = tokio::io::split(stream);
     let wr = Mutex::new(wr);
@@ -281,11 +313,15 @@ async fn carry(
     };
 
     let input = async {
+        // 分かれて届いた応答の、前半
+        let mut half = Vec::new();
         while let Some(b) = typed.recv().await {
             if away.get() {
                 // 見えていないところに打たせない。打ったこと自体は、戻る合図にする(端末が自分で返す応答では戻らない)
-                if !reply_only(&b) {
-                    return End::Back;
+                half.extend(b);
+                match replies(&half) {
+                    Some(n) => drop(half.drain(..n)),
+                    None => return End::Back,
                 }
             } else if write(proto::FRAME_INPUT, b).await.is_err() {
                 break;
@@ -296,9 +332,9 @@ async fn carry(
     };
     // 大きさ:SIGWINCH で送り直す
     let sizes = async {
-        let mut last = size;
+        let mut last = *size;
         // 持ち主を言える持ち手では、大きさを変えても持ち主にならないので、手元の窓を人が変えたら、そう言う
-        let follows = tty && res.size.is_some();
+        let follows = *follow && res.size.is_some();
         let mut send = async |less: u16| {
             let (c, r) = terminal_size();
             write(proto::FRAME_RESIZE, proto::resize_payload(c, r.saturating_sub(less).max(1)).to_vec()).await?;
@@ -333,12 +369,18 @@ async fn carry(
         std::future::pending().await
     };
     // 出力:持ち手から来た出力の枠を stdout へ。終了コードの枠が来たら、それを返す
+    let heard = std::cell::Cell::new(tokio::time::Instant::now());
+    // 出している途中か(遅い端末に出しているあいだは、届いているものを読めていない)
+    let showing = std::cell::Cell::new(false);
     let output = async {
         loop {
+            showing.set(false);
+            heard.set(tokio::time::Instant::now());
             // 終了コードの枠の前に切れたら、持ち手を失った(正常の終わりと見分けられるように、失敗にする)
             let Some((kind, b)) = read_frame(&mut rd).await? else {
                 bail!("持ち手が切った(セッションの終わりは届いていない)")
             };
+            showing.set(true);
             match kind {
                 proto::OUT_DATA if !away.get() => show(&b).await?,
                 proto::OUT_SIZE if b.len() == 5 => {
@@ -353,15 +395,19 @@ async fn carry(
                     }
                 }
                 proto::OUT_EXIT if b.len() == 4 => {
-                    return Ok(End::Exit(u32::from_be_bytes([b[0], b[1], b[2], b[3]])));
+                    let code = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                    return Ok(if away.get() { End::Unseen(code) } else { End::Exit(code) });
                 }
                 _ => {}
             }
         }
     };
-    // つないだすぐあとにほかの画面が触ると、持ち主になった知らせは飛ばされる。流し直しが済むころになっても来なければ、譲る
+    // 前の版の持ち手では、つないだすぐあとにほかの画面が触ると、持ち主になった知らせが飛ばされる。流し直しが途切れても
+    // 来なければ、譲る
     let settle = async {
-        tokio::time::sleep(SETTLE).await;
+        while showing.get() || heard.get().elapsed() < SETTLE {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         if let (false, Some((false, at))) = (owned.replace(true), last.get()) {
             step_aside(at).await?;
         }
@@ -379,28 +425,31 @@ fn elsewhere(cols: u16, rows: u16) -> String {
     format!("ほかの画面({cols}×{rows})で使っている。\r\nキーを打つと、ここに戻る(そのキーは、中には届かない)。\r\n")
 }
 
-/// 端末が自分で返す応答(カーソルの位置・端末の種類・色の問い合わせへの返事と、フォーカスの知らせ)だけか
-fn reply_only(b: &[u8]) -> bool {
-    let mut left = b;
-    while !left.is_empty() {
-        let n = match left {
+/// 端末が自分で返す応答(問い合わせへの返事と、フォーカスの知らせ)だけなら、その長さ(終わりがまだ届いていない応答は、数えずに
+/// 残す)。人が打ったものがあれば無し
+fn replies(b: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    while at < b.len() {
+        at += match &b[at..] {
             [0x1b, b'[', b'I' | b'O', ..] => 3,
-            // CSI … R(カーソルの位置)・c(端末の種類)・n(様子)・y(モード)
+            // CSI … R(カーソルの位置)・c(端末の種類)・n(様子)・y(モード)・t(窓の大きさ)・? … u(キーの送り方)
             [0x1b, b'[', rest @ ..] => match rest.iter().position(|c| (0x40..=0x7e).contains(c)) {
-                Some(i) if matches!(rest[i], b'R' | b'c' | b'n' | b'y') => i + 3,
-                _ => return false,
+                Some(i) if matches!(rest[i], b'R' | b'c' | b'n' | b'y' | b't') => i + 3,
+                Some(i) if rest[i] == b'u' && rest[0] == b'?' => i + 3,
+                Some(_) => return None,
+                None => break,
             },
             // OSC・DCS・APC は、ST か BEL まで
             [0x1b, b']' | b'P' | b'_', rest @ ..] => match rest.iter().position(|c| matches!(c, 0x07 | 0x1b)) {
                 Some(i) if rest[i] == 0x07 => i + 3,
                 Some(i) if rest.get(i + 1) == Some(&b'\\') => i + 4,
-                _ => return false,
+                Some(i) if i + 1 < rest.len() => return None,
+                _ => break,
             },
-            _ => return false,
+            _ => return None,
         };
-        left = &left[n..];
     }
-    true
+    Some(at)
 }
 
 /// 枠を1つ読む。持ち手が切っていれば None
@@ -425,13 +474,23 @@ mod tests {
 
     #[test]
     fn what_a_terminal_answers_is_not_a_touch() {
-        for b in
-            ["\x1b[12;40R", "\x1b[?62;22c", "\x1b]11;rgb:1/2/3\x07", "\x1bP>|ghostty\x1b\\\x1b[I", "\x1b[?2026;2$y"]
-        {
-            assert!(reply_only(b.as_bytes()), "{b:?}");
+        let all = [
+            "\x1b[12;40R",
+            "\x1b[?62;22c",
+            "\x1b]11;rgb:1/2/3\x07",
+            "\x1bP>|ghostty\x1b\\\x1b[I",
+            "\x1b[?2026;2$y",
+            "\x1b[?0u",
+        ];
+        for b in all {
+            assert_eq!(replies(b.as_bytes()), Some(b.len()), "{b:?}");
         }
-        for b in ["a", "\r", "\x1b", "\x1b[A", "\x1bOP", "\x1b[97;5u", "\x1b[12;40Ra", "あ"] {
-            assert!(!reply_only(b.as_bytes()), "{b:?}");
+        // 途中までのものは、続きを待つ
+        for (b, n) in [("\x1b[1;", 0), ("\x1b[1;1R\x1b]11;r", 6), ("\x1bPx\x1b", 0)] {
+            assert_eq!(replies(b.as_bytes()), Some(n), "{b:?}");
+        }
+        for b in ["a", "\r", "\x1b", "\x1b[A", "\x1bOP", "\x1b[97;5u", "\x1b[12;40Ra", "あ", "\x1b[1;a"] {
+            assert_eq!(replies(b.as_bytes()), None, "{b:?}");
         }
     }
 }

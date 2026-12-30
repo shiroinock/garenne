@@ -364,18 +364,39 @@ fn a_terminal_steps_aside_and_comes_back() {
     assert!(!before.contains("got:\r"), "戻るためのキーが届いた: {before:?}");
     shown("30 100");
 
+    // 断りのあいだに貼り付けた長いものは、続きも届かない。分かれて届いた応答では戻らない
+    phone.get_mut().write_all(&proto::encode_frame(proto::FRAME_OWN, b"")).unwrap();
+    shown("ほかの画面(40×20)で使っている");
+    keys.write_all(b"\x1b[?0u\x1b[1;").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    keys.write_all(b"1R").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    phone.get_mut().write_all(&proto::encode_frame(proto::FRAME_INPUT, b"mada\r")).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    keys.write_all("nagai\r".repeat(2000).as_bytes()).unwrap();
+    let before = shown("got:mada");
+    assert!(before.contains("\x1bc"), "応答で戻った: {before:?}");
+    keys.write_all(b"ato\r").unwrap();
+    let before = shown("got:ato");
+    assert!(!before.contains("nagai"), "貼り付けの続きが届いた");
+
     // もう一度スマホで触ると替わり、スマホが離れると、打たなくても戻る
     phone.get_mut().write_all(&proto::encode_frame(proto::FRAME_OWN, b"")).unwrap();
     shown("ほかの画面(40×20)で使っている");
     drop(phone);
-    shown("got:three");
+    shown("got:ato");
     // 窓の大きさを変えたら、その大きさになる
     pty.master.resize(PtySize { rows: 33, cols: 111, pixel_width: 0, pixel_height: 0 }).unwrap();
     // (状態を戻せない持ち手では、つないだすぐあとに、描き直させるために一瞬だけ1行縮む。それが済むまで待つ)
     std::thread::sleep(Duration::from_millis(1500));
     keys.write_all(b"four\r").unwrap();
     shown("33 111");
-    let _ = child.kill();
+    // 断りのあいだに終わっても、最後の出力を見せてから終わる
+    let (_, mut phone) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 40, rows: 20, follow: true });
+    shown("ほかの画面(40×20)で使っている");
+    phone.get_mut().write_all(&proto::encode_frame(proto::FRAME_INPUT, b"owari\r\x04")).unwrap();
+    shown("got:owari");
+    assert_eq!(child.wait().unwrap().exit_code(), 0);
 }
 
 #[test]

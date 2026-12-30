@@ -131,8 +131,9 @@ impl Viewers {
             return (None, None);
         }
         let fresh = || self.changes.iter().filter(|c| c.seq > seen);
-        // 同じ位置までに何度も替わっていれば、最後のものだけでよい(あいだに出力は無い)
-        (fresh().rfind(|c| c.at <= off).copied(), fresh().find(|c| c.at > off).map(|c| c.at))
+        // 同じ位置で何度も替わっていても、1つずつ知らせる(つないで持ち主になったことを飛ばすと、そのあとほかの画面に
+        // 替わったのか、つなぐ前の頃の知らせなのかを、画面の側で見分けられない)
+        (fresh().find(|c| c.at <= off).copied(), fresh().find(|c| c.at > off).map(|c| c.at))
     }
 
     /// その変更で、その画面が持ち主になっているか
@@ -145,10 +146,14 @@ impl Viewers {
 mod tests {
     use super::*;
 
-    /// いまつないだばかりの画面に、最初に届く知らせ
+    /// いまつないだばかりの画面に届く知らせの、最後のもの
     fn told(v: &mut Viewers, id: u64) -> Option<(Size, bool)> {
         v.note(0);
-        v.due(id, 0, 0).0.map(|c| (c.size, Viewers::mine(&c, id)))
+        let mut last: Option<Change> = None;
+        while let Some(c) = v.due(id, last.map_or(0, |c| c.seq), 0).0 {
+            last = Some(c);
+        }
+        last.map(|c| (c.size, Viewers::mine(&c, id)))
     }
 
     #[test]
