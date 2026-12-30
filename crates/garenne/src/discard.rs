@@ -9,7 +9,7 @@
 //! - [`built`]:作り直せるもの。中に git の作業も、git で管理しているファイルも無い
 //! - [`work`]:作業の入りうるもの。ほかに無い git の変更が無い
 //!
-//! ファイル1つは、[`file`](自分が書いた控え)・[`socket`]・[`swap`](書き終えた控えを、本番に差し替える)だけで扱う。どれもフォルダには効かない。
+//! ファイル1つは、[`file`](自分が書いた控えと、人が名指しで消すと言ったもの)・[`socket`]・[`swap`](書き終えた控えを、本番に差し替える)だけで扱う。どれもフォルダには効かない。
 //!
 //! ほかのファイルで直接に消したり名前を変えたりすると、`tests/deletes.rs` が落ちる。
 //!
@@ -31,7 +31,7 @@ pub(crate) const GONE: &str = ".gone-";
 /// git に聞くときに付けるもの:リポジトリの設定に書いてあるコマンドを動かさず、中のファイルも書き換えない
 const SAFE: [&str; 5] = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
-/// 自分が書いた控えのファイル `p` を消す(リンクなら、リンクだけを外す)
+/// 自分が書いた控えか、人が名指しで消すと言ったファイル `p` を消す(リンクなら、リンクだけを外す)
 pub fn file(p: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(p)?.is_dir() {
         return Err(std::io::Error::other(format!("ファイルでない: {}", p.display())));
