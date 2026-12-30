@@ -11,15 +11,15 @@ const API_KEY: &str = r#"echo '{"loggedIn":true,"authMethod":"api_key","apiProvi
 
 #[test]
 fn refuses_other_credentials_and_tells_the_desk() {
-    let l = Launcher::with_env(&[("GARENNE_AUTH_TIMEOUT_MS", "10000")]);
+    let l = Launcher::new();
     let desk = ok(&l.cli(&["start", "claude"])).trim().to_string();
     let before = l.sessions().len();
+    // 時間切れの断り方は、auth.rs の単体テストが見る
     for (agent, sh, want) in [
         ("claude", API_KEY, "API キー"),
         ("codex", API_KEY, "API キー"),
         ("claude", "echo sk-secret; echo sk-secret >&2; exit 0", "確かめられない"),
         ("codex", "echo sk-secret; echo sk-secret >&2; exit 0", "確かめられない"),
-        ("claude", "sleep 60", "時間内(10 秒)に答えない"),
         ("codex", "echo 'Not logged in' >&2; exit 1", "`codex login`"),
     ] {
         answer(&l, sh);
