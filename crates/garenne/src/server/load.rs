@@ -74,10 +74,10 @@ fn processes(data_dir: &Path) -> Option<(Vec<crate::load::Proc>, u64)> {
     // パイプで受けると、同じときに立てたほかの子に書き口が渡ることがあり、その子が終わるまで待ち続ける(`runner.rs`)。
     // 名前を消したファイルで受ける
     let path = data_dir.join("load.ps");
-    let _ = std::fs::remove_file(&path);
+    let _ = crate::discard::file(&path);
     let mut opts = std::fs::OpenOptions::new();
     let mut file = opts.read(true).write(true).create_new(true).mode(0o600).open(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
+    let _ = crate::discard::file(&path);
     let child = std::process::Command::new("ps")
         .args(["-axo", "pid=,ppid=,rss=,time=,comm="])
         .env("LC_ALL", "C")

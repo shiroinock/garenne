@@ -209,7 +209,7 @@ fn bind_private(sock: &Path) -> Result<(UnixListener, std::fs::File)> {
         // 誰も待っていないと分かったときだけ、古いソケットとして消す(別のデータの置き場で動く本体の
         // ソケットを奪わないように)。ソケットでないものは消さない
         Ok(m) if m.file_type().is_socket() => match std::os::unix::net::UnixStream::connect(sock) {
-            Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => std::fs::remove_file(sock)?,
+            Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => crate::discard::socket(sock)?,
             Ok(_) => bail!("ソケットの場所で、ほかの本体が待っている: {}", sock.display()),
             Err(e) => bail!("ソケットの場所にあるものが古いか分からない({e}): {}", sock.display()),
         },

@@ -144,7 +144,7 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) 
         // 実行ファイルが指すものは、差分の組み立ての控えと同じ実体(リンクが2つ以上)なので残す
         if p.extension().is_some_and(|e| e == "o") {
             let size = size(&p);
-            if size > 0 && old(changed(&p)) && std::fs::remove_file(&p).is_ok() {
+            if size > 0 && old(changed(&p)) && discard::file(&p).is_ok() {
                 got.objects += 1;
                 got.bytes += size;
             }
@@ -168,7 +168,7 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) 
         // 記録から先に消す(途中で落ちても、cargo が「できている」と思い違えない)
         let sum: u64 = files.iter().chain([&f]).map(|p| size(p)).sum();
         if discard::unit(&slot.join("target"), &f).is_ok() {
-            files.iter().for_each(|p| _ = std::fs::remove_file(p));
+            files.iter().for_each(|p| _ = discard::file(p));
             got.units += 1;
             got.bytes += sum;
             got.gone.extend(under(slot, &f));

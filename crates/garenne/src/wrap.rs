@@ -342,7 +342,7 @@ pub(crate) fn write_if_changed(p: &Path, body: &str, mode: u32) -> Result<()> {
     let tmp = p.with_extension(format!("tmp{}-{n}", std::process::id()));
     std::fs::write(&tmp, body)?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))?;
-    std::fs::rename(&tmp, p).with_context(|| format!("書けない: {}", p.display()))?;
+    crate::discard::swap(&tmp, p).with_context(|| format!("書けない: {}", p.display()))?;
     Ok(())
 }
 
