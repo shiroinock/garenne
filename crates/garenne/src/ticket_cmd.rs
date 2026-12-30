@@ -342,6 +342,8 @@ fn repo_name(repo: &str) -> String {
 /// セッションとタスクを、仕事と役で呼ぶための名簿(ID は、人が見ても区別がつかないので)
 struct Names {
     tasks: Vec<garenne::task::TaskRec>,
+    /// タスクの短い呼び名
+    shorts: std::collections::BTreeMap<String, String>,
     desk: Option<String>,
 }
 
@@ -350,12 +352,18 @@ impl Names {
         let tasks = client::request(sock, Op::Tasks).await?.0.tasks.unwrap_or_default();
         let sessions = client::request(sock, Op::Sessions).await?.0.sessions.unwrap_or_default();
         let desk = |s: &garenne::proto::SessionView| s.rec.role == Some(garenne::session::Role::Desk);
-        Ok(Names { tasks, desk: sessions.into_iter().find(desk).map(|s| s.rec.id) })
+        let tickets = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
+        let shorts = garenne::ticket::task_names(&tickets);
+        Ok(Names { tasks, shorts, desk: sessions.into_iter().find(desk).map(|s| s.rec.id) })
+    }
+
+    fn name(&self, t: &garenne::task::TaskRec) -> String {
+        visible_line(self.shorts.get(&t.id).unwrap_or(&t.title))
     }
 
     fn task(&self, id: &str) -> String {
         let t = self.tasks.iter().find(|t| t.id == id);
-        t.map_or_else(|| "記録の無いタスク".into(), |t| format!("「{}」", visible_line(&t.title)))
+        t.map_or_else(|| "記録の無いタスク".into(), |t| format!("「{}」", self.name(t)))
     }
 
     /// 書いた・渡したセッション(無ければ人)
@@ -368,8 +376,8 @@ impl Names {
             return "窓口".into();
         }
         match self.tasks.iter().rev().find(|t| t.sessions.iter().any(|s| s == id)) {
-            Some(t) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", visible_line(&t.title)),
-            Some(t) => format!("「{}」の中のセッション", visible_line(&t.title)),
+            Some(t) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", self.name(t)),
+            Some(t) => format!("「{}」の中のセッション", self.name(t)),
             None => "ほかのセッション".into(),
         }
     }
@@ -403,6 +411,9 @@ fn print_line(t: &Ticket, waiting: &[String], names: &Names) {
 
 fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
     println!("{}({})", visible_line(&t.title), t.state.label());
+    if let Some(s) = &t.short {
+        println!("短い名前: {}{}", visible_line(s), if t.short_auto { "(本体が付けた)" } else { "" });
+    }
     println!("ID: {}", t.id);
     println!("優先度: {}", t.priority.label());
     println!("リポジトリ: {}", visible_line(&t.repo));

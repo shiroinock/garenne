@@ -181,8 +181,10 @@ pub fn check_short(s: &str) -> Result<()> {
 pub fn cut_title(title: &str) -> String {
     let head = title.split([':', '：', '(', '（']).next().unwrap_or("").trim();
     let head = if head.is_empty() { title.trim() } else { head };
-    let cut: String = head.chars().take(CUT_TITLE).collect();
-    if cut.len() < head.len() { format!("{cut}…") } else { cut }
+    if head.chars().count() <= CUT_TITLE {
+        return head.into();
+    }
+    format!("{}…", head.chars().take(CUT_TITLE - 1).collect::<String>())
 }
 
 impl Ticket {
@@ -576,6 +578,17 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
 }
 
+/// タスクの、短い呼び名(そのために立てたチケットの呼び名。チケットの無いタスクは入れない)
+pub fn task_names<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for t in tickets {
+        // 担当を外して、また別のタスクで始めることもある
+        let made = t.moves.iter().filter_map(|m| m.assignee.as_ref()).filter(|a| !a.added);
+        out.extend(made.map(|a| (a.task.clone(), t.label())));
+    }
+    out
+}
+
 pub struct Tickets {
     path: PathBuf,
     list: BTreeMap<String, Ticket>,
@@ -811,24 +824,18 @@ impl Tickets {
         (want, open().filter_map(|t| t.short.clone()).collect())
     }
 
-    /// 本体が付けた短い名前を入れる。頼んでいるあいだに、題が変わった・人が書いた・ほかで使われたなら、入れない
-    pub fn name(&mut self, id: &str, title: &str, short: &str) -> Result<()> {
+    /// 本体が付けた短い名前を入れる。頼んでいるあいだに、題か説明が変わった・人が書いた・ほかで使われたなら、入れない
+    pub fn name(&mut self, w: &crate::naming::Want, short: &str) -> Result<()> {
         let free = !self.list.values().any(|t| !t.state.closed() && t.short.as_deref() == Some(short));
-        if self.list.get(id).is_some_and(|t| t.title == title && t.short.is_none()) && free {
-            self.write(Event::Named { id: id.into(), short: short.into() })?;
+        let same = |t: &Ticket| crate::naming::Want::new(&t.id, &t.title, t.body.as_deref()) == *w;
+        if self.list.get(&w.id).is_some_and(|t| same(t) && t.short.is_none()) && free {
+            self.write(Event::Named { id: w.id.clone(), short: short.into() })?;
         }
         Ok(())
     }
 
-    /// タスクの、短い呼び名(そのために立てたチケットの呼び名。チケットの無いタスクは入れない)
     pub fn task_names(&self) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
-        for t in self.all() {
-            // 担当を外して、また別のタスクで始めることもある
-            let made = t.moves.iter().filter_map(|m| m.assignee.as_ref()).filter(|a| !a.added);
-            out.extend(made.map(|a| (a.task.clone(), t.label())));
-        }
-        out
+        task_names(self.all())
     }
 
     pub fn shift(&mut self, id: &str, moved: Move) -> Result<Ticket> {
@@ -914,7 +921,7 @@ mod tests {
     fn a_long_title_is_cut_at_its_head_until_it_has_a_short_name() {
         assert_eq!(cut_title("看板を軽くする:変わった札だけを描き直す"), "看板を軽くする");
         assert_eq!(cut_title("⌘⇧P のコマンドパレット(ショートカットも)"), "⌘⇧P のコマンドパレット");
-        assert_eq!(cut_title("サイドバーの知らせを無くして印だけにする"), "サイドバーの知らせを無くして…");
+        assert_eq!(cut_title("サイドバーの知らせを無くして印だけにする"), "サイドバーの知らせを無くし…");
         assert_eq!(cut_title("(仮)"), "(仮)");
         assert!(
             check_short("十二文字までは使える名前").is_ok() && check_short("").is_err() && check_short(" 前").is_err()

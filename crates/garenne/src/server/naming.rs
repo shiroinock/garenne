@@ -53,14 +53,17 @@ pub(super) async fn watch_names(core: Arc<Core>, every: Duration) {
         if answered {
             (failed, rest, size) = (0, 0, (size * 2).min(BATCH));
             want.iter().for_each(|w| *tried.entry(key(w)).or_default() += 1);
-        } else {
-            // 中の1つのせいかもしれないので、分けて頼む(1つのために、ほかのものを止めないように)
-            if let [one] = &want[..] {
-                *broke.entry(key(one)).or_default() += 1;
+        } else if let [one] = &want[..] {
+            *broke.entry(key(one)).or_default() += 1;
+            // 間を置いているあいだに頼んだものは、間を延ばさない(新しいものの数だけ、延びてしまう)
+            if rest == 0 {
+                rest = REST[failed.min(REST.len() - 1)];
+                failed += 1;
             }
-            rest = REST[failed.min(REST.len() - 1)];
-            failed += 1;
-            size = (want.len() / 2).max(1);
+        } else {
+            // 中の1つのせいかもしれないので、すぐに分けて頼む(1つのために、ほかのものを止めないように)
+            want.iter().for_each(|w| _ = seen.remove(&key(w)));
+            size = want.len() / 2;
         }
     }
 }
@@ -80,7 +83,7 @@ async fn name(core: &Arc<Core>, want: &[Want], taken: BTreeSet<String>) -> Resul
         with_tickets(core, move |ts| {
             for w in &want {
                 if let Some(short) = names.get(&w.id) {
-                    ts.name(&w.id, &w.title, short)?;
+                    ts.name(w, short)?;
                 }
             }
             Ok(())

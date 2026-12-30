@@ -82,8 +82,8 @@ pub fn ask(
     let mut log = Asked { at_ms: now, asked: want.len(), ..Default::default() };
     let got = env.and_then(|env| run(&env, data, want, taken, &mut log));
     log.ran_ms = begin.elapsed().as_millis() as u64;
-    let names = match got {
-        Ok(text) => pick(&text, want, taken, &mut log.refused),
+    let names = match got.and_then(|text| pick(&text, want, taken, &mut log.refused)) {
+        Ok(names) => names,
         Err(why) => {
             log.why = Some(why);
             BTreeMap::new()
@@ -127,38 +127,39 @@ fn pick(
     want: &[Want],
     taken: &BTreeSet<String>,
     refused: &mut Vec<(String, String)>,
-) -> BTreeMap<String, String> {
-    #[derive(Deserialize)]
-    struct Names {
-        names: Vec<Name>,
-    }
-    #[derive(Deserialize)]
-    struct Name {
-        id: String,
-        short: String,
-    }
-    // 前後に文やコードの囲みが付いていても読む
+) -> Result<BTreeMap<String, String>, String> {
+    // 前後に文やコードの囲みが付いていても読む。1つの形が違っても、ほかは使う
     let json = text.find('{').zip(text.rfind('}')).and_then(|(a, b)| text.get(a..=b)).unwrap_or("");
-    let names = serde_json::from_str::<Names>(json).map(|n| n.names).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let Some(names) = v["names"].as_array() else {
+        return Err(format!(
+            "claude の答えの形が違う:{}",
+            crate::visible_line(text).chars().take(100).collect::<String>()
+        ));
+    };
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for n in names {
-        if !want.iter().any(|w| w.id == n.id) || out.contains_key(&n.id) {
+        let id = n["id"].as_str().unwrap_or("").to_string();
+        if !want.iter().any(|w| w.id == id) || out.contains_key(&id) {
             continue;
         }
-        let short = n.short.trim();
+        let short = n["short"].as_str().unwrap_or("").trim();
         if fits(short) && !taken.contains(short) && !out.values().any(|s| s == short) {
-            out.insert(n.id, short.into());
+            out.insert(id, short.into());
         } else {
-            refused.push((n.id, crate::visible_line(short).chars().take(40).collect()));
+            refused.push((id, crate::visible_line(short).chars().take(40).collect()));
         }
     }
-    out
+    Ok(out)
 }
 
 /// 自動で付ける名前の決まり。長さのほかに、日本語の字を含むこと・記号や ID が無いことを見る
 fn fits(s: &str) -> bool {
     let japanese = |c: char| matches!(c, 'ぁ'..='ん' | 'ァ'..='ヶ' | '一'..='鿿' | '々');
-    let ok = |c: char| c.is_alphanumeric() || matches!(c, 'ー' | '々' | ' ');
+    // `is_alphanumeric` は、絵文字として使われる字(ℹ など)も通すので、使ってよいものを並べる
+    let ok = |c: char| {
+        japanese(c) || c.is_ascii_alphanumeric() || matches!(c, 'ー' | ' ' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' | '０'..='９')
+    };
     crate::ticket::check_short(s).is_ok() && s.chars().all(ok) && s.chars().any(japanese)
 }
 
@@ -177,10 +178,12 @@ mod tests {
 {"id":"g","short":"とても長くて十二字に収まらない名前"}]}
 ```"#;
         let mut refused = Vec::new();
-        let got = pick(text, &want, &taken, &mut refused);
+        let got = pick(text, &want, &taken, &mut refused).unwrap();
         assert_eq!(got, BTreeMap::from([("a".into(), "使用量のペース".into()), ("f".into(), "iPhone アプリ".into())]));
         assert_eq!(refused.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["b", "c", "d", "e", "g"]);
-        assert!(pick("今日はいい天気", &want, &taken, &mut refused).is_empty());
+        assert!(pick("今日はいい天気", &want, &taken, &mut refused).is_err());
+        let odd = r#"{"names":[{"id":"a","short":null},{"id":"b","short":"設定ℹ"},{"id":"c","short":"列の操作"}]}"#;
+        assert_eq!(pick(odd, &want, &taken, &mut refused).unwrap(), BTreeMap::from([("c".into(), "列の操作".into())]));
         assert_eq!(Want::new("a", "題", Some(&"あ".repeat(900))).body.chars().count(), BODY);
     }
 }
