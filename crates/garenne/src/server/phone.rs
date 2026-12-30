@@ -130,7 +130,7 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
             // 取り消したら、通知の届け先もその場で捨てる(取り消しは書けなくても効くので、届け先も待たずに。捨てたことを
             // 書けなければ、次に見回ったときに書き直す)
             if let Err(e) = with_push(core, move |p| p.set(&gone, None)).await {
-                eprintln!("garenne: {e:#}");
+                eprintln!("garenne: 取り消した端末の、通知の届け先を捨てたことを書けない: {e:#}");
             }
             removed?
         }
@@ -465,16 +465,23 @@ async fn push_to_phone(
         Ok(r) => r,
         Err(r) => return *r,
     };
-    // 本文が届くのを待つあいだに、取り消されているかもしれない
-    if let Err(r) = registered(core, token, node).await {
-        return *r;
-    }
     let to = to.map(|token| crate::push::Address { token, topic });
     if to.as_ref().is_some_and(|a| a.check().is_err()) {
         return refuse(StatusCode::BAD_REQUEST, "通知の届け先の形が違う");
     }
-    match with_push(core, move |p| p.set(&device.id, to)).await {
-        Ok(()) => json(StatusCode::OK, &serde_json::json!({ "ok": true })),
+    let (c, token, node) = (core.clone(), token.to_string(), node.id.clone());
+    let put = with_phone(core, move |p| {
+        // 本文が届くのを待つあいだに、取り消されているかもしれない。登録の鍵を持ったまま書くので、取り消しが届け先を
+        // 捨てたあとに、書き戻すことは無い
+        if !p.on() || p.device(&token, &node).is_none_or(|d| d.id != device.id) {
+            return Ok(false);
+        }
+        c.push.lock().unwrap_or_else(|e| e.into_inner()).set(&device.id, to).map(|()| true)
+    });
+    match put.await {
+        // 口が切れているのか、登録が無いのかは、アプリが次に読むときに分かる
+        Ok(false) => refuse(StatusCode::CONFLICT, "登録が取り消されたか、スマホの口が切れた"),
+        Ok(true) => json(StatusCode::OK, &serde_json::json!({ "ok": true })),
         Err(e) => failed(&e),
     }
 }
