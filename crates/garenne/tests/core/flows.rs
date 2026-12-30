@@ -1540,7 +1540,11 @@ fn checks_left_to_github_are_seen_at_the_gate() {
 #[test]
 fn checks_left_to_github_need_someone_to_see_them() {
     let l = Launcher::with_env(FAST);
-    let steps = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\n";
+    // 下書きの CI を待つ段は、方針に書いた名前を見ない
+    let steps = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\n\
+        [[step]]\nid = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+        [[step]]\nid = \"draft-ci\"\nkind = \"script\"\nbuiltin = \"draft-ci\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"ready\"\nkind = \"script\"\nbuiltin = \"ready\"\non_fail = \"impl\"\n";
     let (id, lead, slot) = task_with(&l, steps);
     let conf = fake_github(&l, &slot).join("config/garenne/policy.toml");
     // 手元で流す検査が別にあっても同じ

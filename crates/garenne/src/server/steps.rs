@@ -281,10 +281,10 @@ fn failed_check(file: &Path) -> Option<usize> {
     text.trim_end().lines().last()?.strip_prefix("garenne: 検査 ")?.strip_suffix(" が落ちた")?.parse().ok()
 }
 
-/// 今の段よりあとに、PR の検査を見る段(関門かマージ)があるか
+/// 今の段よりあとに、方針が GitHub で見るとした検査を確かめる段(関門かマージ)があるか
 fn guarded(f: &Flow) -> Result<bool> {
     let wf = crate::workflow::parse(&f.def)?;
-    Ok(wf.steps.iter().skip_while(|x| x.id != f.at).any(crate::workflow::Step::guards))
+    Ok(wf.steps.iter().skip_while(|x| x.id != f.at).any(crate::workflow::Step::sees_policy_ci))
 }
 
 /// スクリプトの段:コマンドを流し、終了コードで次を決める。`argv` が無ければ、方針の `checks` を集めて流す

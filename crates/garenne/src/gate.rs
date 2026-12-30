@@ -101,11 +101,15 @@ pub fn judge(f: &Flow, require: &[String], pr: &Seen, base: &str, head: &str, wa
         // 下書きを外すと、残りの検査が流れる。外した直後は、下書きのときの緑だけが見える
         if let Some(at) = f.readied(head).and_then(crate::github::stamp) {
             let (_, want) = wanted(pr);
+            let after = |c: &crate::github::Check| c.started.as_ref().is_some_and(|s| *s >= at);
             if let Some(c) = want.iter().find(|c| c.required && c.skipped) {
+                // 下書きのあいだだけ飛ばす検査なら、外したあとの回が、これから付く
+                if !after(c) && (!waited.ci || pr.running > 0) {
+                    return Verdict::Wait("下書きを外したあとの CI が付くの".into());
+                }
                 return Verdict::Stuck(format!("必須の検査「{}」を、GitHub が流さずに飛ばした", c.name));
             }
-            let new = want.iter().any(|c| c.started.as_ref().is_some_and(|s| *s >= at));
-            if !new && !waited.ci {
+            if !want.iter().any(|c| after(c)) && !waited.ci {
                 return Verdict::Wait("下書きを外したあとの CI が付くの".into());
             }
         }
@@ -215,6 +219,9 @@ pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
             return Verdict::Fail(format!("GitHub で見るとした検査「{shown}」が落ちた"));
         }
         if same.iter().any(|c| c.ok.is_none()) {
+            wait.push(shown);
+        } else if same.iter().any(|c| c.skipped) && (!waited.ci || pr.running > 0) {
+            // 下書きを外した・流し直したあとの回が、これから付くかもしれない
             wait.push(shown);
         } else if same.iter().any(|c| c.skipped) {
             return Verdict::Stuck(format!("方針が GitHub で見るとした検査「{shown}」を、GitHub が流さずに飛ばした"));
@@ -433,6 +440,9 @@ mod tests {
         // 下書きを外しても流れ直さないリポジトリでは、待ってから GitHub の判断に任せる
         assert_eq!(of(&ran("2027-01-15T07:59:59Z", false), true), Verdict::Pass);
         assert!(matches!(of(&ran("2027-01-15T08:00:05Z", true), true), Verdict::Stuck(_)));
+        // 下書きのあいだだけ飛ばす検査は、外したあとの回が付くまで待つ。付かなければ、飛ばされたまま通さない
+        assert!(matches!(of(&ran("2027-01-15T07:59:59Z", true), false), Verdict::Wait(_)));
+        assert!(matches!(of(&ran("2027-01-15T07:59:59Z", true), true), Verdict::Stuck(_)));
     }
 
     #[test]
@@ -454,6 +464,9 @@ mod tests {
         assert!(matches!(of(vec![check("test", None, false), lint()], 0, DONE), Verdict::Wait(_)));
         // 飛ばしたものは、GitHub では通ったものとして返る
         assert!(matches!(of(vec![check("test", Some(true), true), lint()], 0, DONE), Verdict::Stuck(_)));
+        let early = Waited { push: true, ci: false };
+        assert!(matches!(of(vec![check("test", Some(true), true), lint()], 0, early), Verdict::Wait(_)));
+        assert!(matches!(of(vec![check("test", Some(true), true), lint()], 1, DONE), Verdict::Wait(_)));
         // 名前の違うものは、待ってから止める。まだ付くかもしれないうちは待つ
         let typo = || vec![check("tset", Some(true), false), lint()];
         assert!(matches!(of(typo(), 0, DONE), Verdict::Stuck(w) if w.contains("「test」")));

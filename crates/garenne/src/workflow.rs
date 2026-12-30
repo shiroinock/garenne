@@ -113,7 +113,12 @@ impl Step {
     /// GitHub の様子を見て進む段か(下書きの CI・下書きを外す・関門・マージ。人が、済んだことにはできない)
     pub fn guards(&self) -> bool {
         let of = |b: Builtin| matches!(&self.kind, StepKind::Script { script: Script::Builtin(x), .. } if *x == b);
-        matches!(self.kind, StepKind::Gate { .. }) || of(Builtin::Merge) || of(Builtin::DraftCi) || of(Builtin::Ready)
+        self.sees_policy_ci() || of(Builtin::DraftCi) || of(Builtin::Ready)
+    }
+
+    /// 方針が GitHub で見るとした検査(`ci`)を、名前で確かめる段か(関門・マージ。下書きの CI を待つ段は、名前を見ない)
+    pub fn sees_policy_ci(&self) -> bool {
+        matches!(self.kind, StepKind::Gate { .. } | StepKind::Script { script: Script::Builtin(Builtin::Merge), .. })
     }
 }
 
