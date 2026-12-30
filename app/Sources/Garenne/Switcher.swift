@@ -55,7 +55,7 @@ final class SwitcherState: ObservableObject {
         // 重ねた画面(検索欄など)に受け手が移るまでの合間に打った字が、下のターミナルやビューワーに入らないよう、先に外す
         // (アプリが手前に無いあいだは keyWindow が空なので、ターミナルが受け手の窓を探す)
         for w in NSApp.windows where w.firstResponder is TerminalNSView || w.firstResponder is FocusSink.SinkView
-            || ViewerView.contains(w.firstResponder) {
+            || PaneContent.holds(w.firstResponder) {
             w.makeFirstResponder(nil)
         }
     }
@@ -605,7 +605,7 @@ final class StopAsk: ObservableObject {
                     // エージェントがいれば、その名前で示す
                     if let s = m.sessions.first(where: { $0.isPane && !$0.isEnded && $0.pty == Launch.shellPty(k) }) { return m.fullName(of: s.id) }
                     return "\(infos[k]?.running.map { String($0.prefix(60)) } ?? "シェル")(\(infos[k]?.folder ?? k))"
-                case .viewer: return nil
+                case .viewer, .ask: return nil
                 }
             }
             answer(lines, keys.count == lines.count && keys.allSatisfy { infos[$0]?.unused == true })

@@ -16,12 +16,15 @@ enum PaneContent: Codable, Hashable {
     case session(String)
     /// ファイルのビューワー
     case viewer(ViewerPlace)
+    /// 人への質問(質問の ID)
+    case ask(String)
 
     @MainActor var title: String {
         switch self {
         case .shell: "シェル"
         case .session(let id): SessionsModel.shared.name(of: id)
         case .viewer(let p): ((p.file ?? p.root) as NSString).lastPathComponent
+        case .ask(let id): SessionsModel.shared.asks.first { $0.id == id }?.question ?? "質問"
         }
     }
 
@@ -30,10 +33,19 @@ enum PaneContent: Codable, Hashable {
         case .shell: "terminal"
         case .session(let id): id.hasPrefix("codex-") ? "chevron.left.forwardslash.chevron.right" : "sparkle"
         case .viewer: "doc.text"
+        case .ask: "questionmark.bubble"
         }
     }
 
-    var isTerminal: Bool { if case .viewer = self { false } else { true } }
+    /// その受け手が、ターミナルでない中身(ビューワーか質問)のペインの中にあるか
+    @MainActor static func holds(_ r: NSResponder?) -> Bool { ViewerView.contains(r) || AskPaneView.contains(r) }
+
+    var isTerminal: Bool {
+        switch self {
+        case .shell, .session: true
+        case .viewer, .ask: false
+        }
+    }
 }
 
 struct Pane: Codable, Identifiable, Hashable {
@@ -180,7 +192,7 @@ final class Workspace: ObservableObject {
             switch hit.pane.content {
             case .session(let id): id == s.id && SessionsModel.shared.attached.contains(id)
             case .shell(let k): s.isPane && Launch.shellPty(k) == s.pty
-            case .viewer: false
+            case .viewer, .ask: false
             }
         }?.pane
     }
@@ -260,7 +272,7 @@ final class Workspace: ObservableObject {
         if case .shell = focusedPane?.content { return }
         if let p = panes.first(where: { if case .shell = $0.content { true } else { false } }) {
             focus(space: current, pane: p.id)
-        } else if case .viewer = focusedPane?.content {
+        } else if focusedPane?.content.isTerminal == false {
             split(.horizontal)
         } else if let old = focusedPane {
             // 手前のセッションのペインを、シェルに入れ替える
@@ -366,23 +378,28 @@ final class Workspace: ObservableObject {
 
     /// デタッチしたシェルを、ペインに戻す。もう終わっていれば、戻さずに一覧から外す(そのままつなぐと、
     /// `garenne-pty open` が別の新しいシェルを立てるので)
-    func attach(_ key: String) {
-        guard detached.contains(key) else { return }
+    /// `place` があれば、開く代わりに、戻したペインを渡す(戻せなければ nil)。置かなければ false を返す(離したままにする)
+    func attach(_ key: String, place: ((Pane?) -> Bool)? = nil) {
+        guard detached.contains(key) else { _ = place?(nil); return }
         Launch.shellState(key) { [self] state in
             // 確かめているあいだに、もう戻した・止めた
-            guard detached.contains(key) else { return }
+            guard detached.contains(key) else { _ = place?(nil); return }
             switch state {
             case .running:
                 SessionsModel.shared.error = nil
-                open(.shell(key), later: true)
+                if let place {
+                    guard place(Pane(content: .shell(key))) else { return }
+                } else { open(.shell(key), later: true) }
                 detached.removeAll { $0 == key }
             case .ended:
                 stopDetached(key)
                 SessionsModel.shared.error = "デタッチしたシェルは、もう終わっていた"
+                _ = place?(nil)
             case .unknown:
                 // 動いているかもしれないので、覚えたままにする(つなぐと新しいシェルが立つか、案内だけのペインになり、
                 // それを閉じたときに、残したはずのシェルを止めてしまう)
                 SessionsModel.shared.error = "シェルの持ち手(garenne-pty)に確かめられないので、デタッチしたシェルを戻せない"
+                _ = place?(nil)
             }
         }
     }
@@ -487,6 +504,53 @@ final class Workspace: ObservableObject {
         replace(pane) { p in .split(id: UUID(), axis: .horizontal, ratio: 0.5, first: .leaf(p), second: .leaf(fresh)) }
         setFocused(fresh.id)
         focusMoves += 1
+    }
+
+    /// 質問 `ask` のペインと、それを書いたリードのターミナル `talk` を並べる。`wide` なら左右に、そうでなければ上下に。
+    /// `newSpace` なら新しいワークスペースに、そうでなければ手前のペインの右に出す。もう出ているターミナルは、2つ目を作らずに使う
+    /// (新しいワークスペースへは、つないだまま移す)
+    func openAsk(_ ask: String, name: String, talk: Pane?, newSpace: Bool, wide: Bool) {
+        // まだ開いていないワークスペースに、同じターミナルのペインが残っていれば(アプリを立ち上げ直したあとなど)、つないだほうに
+        // 替える(同じセッションに2つつながないように)
+        if let talk, let was = allPanes.first(where: { $0.pane.content == talk.content && $0.pane.id != talk.id }),
+           let i = spaces.firstIndex(where: { $0.id == was.space }), let next = spaces[i].root.mapLeaf(was.pane.id, { _ in .leaf(talk) }) {
+            spaces[i].root = next
+            if spaces[i].focused == was.pane.id { spaces[i].focused = talk.id }
+            TerminalStore.shared.drop(was.pane.id)
+        }
+        let fresh = Pane(content: .ask(ask))
+        // もう出ているこの質問は、新しいほうに移す(同じ質問のペインを2つにしない)
+        let old = allPanes.filter { $0.pane.content == .ask(ask) }.map(\.pane.id)
+        let home = talk.flatMap { t in spaces.first { $0.root.panes.contains { $0.id == t.id } } }
+        /// そのワークスペースに、質問とこのターミナルしか無いか
+        let alone = home.map { h in h.root.panes.allSatisfy { $0.id == talk?.id || old.contains($0.id) } } ?? false
+        func pair(_ p: Pane, _ axis: SplitAxis) -> PaneNode { .split(id: UUID(), axis: axis, ratio: 0.45, first: .leaf(fresh), second: .leaf(p)) }
+        if let talk, let home, !newSpace || alone {
+            current = home.id
+            replace(talk.id) { pair($0, newSpace && wide ? .horizontal : .vertical) }
+        } else if newSpace {
+            if let talk, let home, let i = spaces.firstIndex(where: { $0.id == home.id }), let rest = spaces[i].root.mapLeaf(talk.id, { _ in nil }) {
+                let next = spaces[i].root.sibling(of: talk.id)
+                spaces[i].root = rest
+                if spaces[i].focused == talk.id { spaces[i].focused = next ?? rest.panes[0].id }
+            }
+            let root = talk.map { pair($0, wide ? .horizontal : .vertical) } ?? .leaf(fresh)
+            let s = WorkspaceLayout(name: name, root: root, focused: fresh.id)
+            spaces.append(s)
+            current = s.id
+        } else {
+            replace(focused) { p in
+                .split(id: UUID(), axis: .horizontal, ratio: 0.5, first: .leaf(p), second: talk.map { pair($0, .vertical) } ?? .leaf(fresh))
+            }
+        }
+        setFocused(fresh.id)
+        focusMoves += 1
+        old.forEach { close(pane: $0) }
+    }
+
+    /// 質問のペインを閉じる(ターミナルは残す)
+    func closeAsk(_ ask: String) {
+        while let hit = allPanes.first(where: { $0.pane.content == .ask(ask) }) { close(pane: hit.pane.id) }
     }
 
     /// ビューワーが見ているところを、並べ方に写す
@@ -610,7 +674,7 @@ final class Workspace: ObservableObject {
         spaces.compactMap { s in
             var s = s
             for p in s.root.panes {
-                guard case .viewer = p.content else { continue }
+                guard !p.content.isTerminal else { continue }
                 guard let next = s.root.mapLeaf(p.id, { _ in nil }) else { return nil }
                 s.root = next
             }
@@ -654,9 +718,9 @@ final class Workspace: ObservableObject {
 
     private func write() {
         pendingSave = nil
-        let hasViewer = allPanes.contains { if case .viewer = $0.pane.content { true } else { false } }
+        let others = allPanes.contains { !$0.pane.content.isTerminal }
         let saved = Saved(spaces: Self.terminalsOnly(spaces), current: current, detached: detached,
-                          all: hasViewer ? Lenient(spaces) : nil)
+                          all: others ? Lenient(spaces) : nil)
         guard let data = try? JSONEncoder().encode(saved) else { return }
         try? Launch.privateDir(Self.file.deletingLastPathComponent().path)
         try? data.write(to: Self.file, options: .atomic)
@@ -675,7 +739,12 @@ final class TerminalStore {
 
     func view(for pane: Pane) -> NSView {
         if let v = views[pane.id] { return v }
-        let v: NSView = if case .viewer(let place) = pane.content { viewer(pane.id, place) } else { terminal(for: pane) }
+        let id = pane.id
+        let v: NSView = switch pane.content {
+        case .viewer(let place): viewer(id, place)
+        case .ask(let ask): AskPaneView(ask: ask, pane: id)
+        case .shell, .session: terminal(for: pane)
+        }
         views[pane.id] = v
         return v
     }
@@ -887,7 +956,7 @@ struct PaneView: View {
                 TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
                     .padding(PaneFrame.inset)
                     .background(Color(nsColor: GhosttyRuntime.shared.background))
-            case .viewer:
+            case .viewer, .ask:
                 TerminalHost(pane: pane, wantsFocus: isFocused, focusMoves: ws.focusMoves)
             case .session(let id):
                 NoticeBanner(session: id, model: model).id(id)
@@ -1164,6 +1233,10 @@ enum SelfTest {
         }
         if mode == "answer" {
             Task { await answer() }
+            return
+        }
+        if mode == "answer-out" {
+            Task { await answerOut() }
             return
         }
         if mode == "board" {

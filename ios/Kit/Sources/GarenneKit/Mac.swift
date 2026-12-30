@@ -118,6 +118,16 @@ final class Mac {
         return true
     }
 
+    /// 看板を `from` から読む
+    func board(since: String?, from: Registration) async throws(Trouble) -> BoardReply? {
+        try await door(from.at).board(token: from.token, since: since)
+    }
+
+    /// 候補を、着手してよいにする
+    func pick(_ ticket: String, to: Registration) async throws(Trouble) {
+        try await door(to.at).pick(ticket, token: to.token)
+    }
+
     /// 背景に書かれた画像
     func image(_ key: String) async throws(Trouble) -> Data {
         guard let r = registration else { throw .unregistered }

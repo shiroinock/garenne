@@ -187,7 +187,8 @@ final class SessionsModel: ObservableObject {
         Notifier.shared.sync(self)
         loadNotices()
         DeskWatch.shared.sync(all, tasks) { [screen] in try await screen.ask($0) }
-        MonitorState.shared.ask = { [screen] in try await screen.ask($0) }
+        // 止めるのは、後始末を待つので長くかかる
+        MonitorState.shared.ask = { [screen] in try await screen.ask($0, timeout: 20) }
         BoardState.shared.sync(snap.board) { [screen] in try await screen.ask($0, timeout: $1) }
         PhoneState.shared.ask = { [screen] in try await screen.ask($0, timeout: $1) }
         TaskPageState.shared.sync { [screen] in try await screen.ask($0, timeout: $1) }
@@ -412,7 +413,7 @@ final class SessionsModel: ObservableObject {
             } else {
                 drafts[ask.id]?.sent = true
                 let said = [op.text, op.note].compactMap { $0 }.joined(separator: " · ")
-                let one = AnsweredAsk(question: ask.question, choice: c.key == AskDraft.other ? nil : c.label, said: said.isEmpty ? nil : said,
+                let one = AnsweredAsk(ask: ask.id, question: ask.question, choice: c.key == AskDraft.other ? nil : c.label, said: said.isEmpty ? nil : said,
                                       atMs: UInt64(Date().timeIntervalSince1970 * 1000))
                 answered = Array(([one] + answered).prefix(AnsweredAsk.kept))
             }

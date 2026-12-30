@@ -171,6 +171,29 @@ enum PaletteTest {
         }
         AnswerState.shared.close()
         await wait(900)
+        // 答えるモードの上から「右に分ける」を使うと、メニューと同じく、見ている質問をペインに出す。⌘D を押しても、パレットは残らない
+        for by in ["palette", "key"] {
+            AnswerState.shared.open()
+            await wait(1200)
+            check("ask-ready-\(by)", AnswerState.shared.canMove)
+            await open()
+            if by == "palette" {
+                await type("split right")
+                key("\r", 36)
+            } else { key("d", 2, .command) }
+            await wait(2500)
+            func asks() -> [Pane] { ws.panes.filter { if case .ask = $0.content { true } else { false } } }
+            check("ask-out-\(by)", !st.isOpen && !AnswerState.shared.isOpen && asks().count == 1)
+            // 質問のペインには止めるものが無いので、⌘W でも ⌘⇧W でも聞かずに閉じ、質問は残る
+            if let p = asks().first {
+                let away = ws.detached.count, left = SessionsModel.shared.asks.count
+                ws.focus(space: ws.current, pane: p.id)
+                await wait(300)
+                by == "palette" ? ws.closeFocused() : StopAsk.shared.pane()
+                await wait(900)
+                check("ask-closed-\(by)", asks().isEmpty && !StopAsk.shared.isOpen && ws.detached.count == away && SessionsModel.shared.asks.count == left && left > 0)
+            }
+        }
         // 答えるモードの上から「ペインを閉じる」を使うと、メニューと同じく、答えるモードだけが閉じる
         AnswerState.shared.open()
         await wait(1200)

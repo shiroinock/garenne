@@ -10,6 +10,8 @@ enum AnswerText {
     static func rest(_ n: Int) -> String { n > 0 ? "答える(残り \(n) 件)" : "答える" }
     static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで", answered = "答えたもの"
     static let close = "閉じる(⌘⇧A)", talk = "リードと話す", talkHelp = "質問を書いたリードのターミナルに移る(⌘])"
+    static let notMoved = "ほかへ移ったか、質問が無くなったので、質問をペインに出さなかった"
+    static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
     static let back = "一覧に戻る", backHelp = "質問に戻る(⌘[)"
     static let skip = "あとで", skipHelp = "飛ばして、次へ進む。一覧の「あとで」に残る"
     static let send = "答える", sending = "送っている…", next = "次へ"
@@ -118,7 +120,43 @@ final class AnswerState: ObservableObject {
 
     // MARK: 開け閉め
 
-    func toggle() { isOpen ? close() : open() }
+    func toggle() {
+        guard !isOpen else { return close() }
+        // 質問のペインからは、その質問を選んで開く
+        if case .ask(let id) = Workspace.shared.focusedPane?.content { open(id) } else { open() }
+    }
+
+    /// 見ている質問を、ペインやワークスペースに移せるか
+    var canMove: Bool { isOpen && shown != nil && stillAsked }
+
+    /// 見ている質問と、それを書いたリードのターミナルを、ペインか新しいワークスペースに移して、このモードを閉じる。
+    /// 書きかけはモデルが持っているので、そのまま続きを書ける
+    func moveOut(newSpace: Bool) {
+        guard canMove, let a = shown else { return }
+        let s = partner, talk = s.flatMap(pane(of:)), wide = wide, ws = Workspace.shared
+        // このモードだけのターミナルは、つなぎ直さずに渡す(閉じても外さないように、先に手放す)
+        if let s, let mine = own.removeValue(forKey: s.id) { born[mine.id] = nil }
+        ViewerLog.write("out", to: "answer.jsonl", ["to": newSpace ? "space" : "pane"])
+        SwitcherState.closeSearch()
+        close()
+        // 重ねて出しているサイドバーに隠れないように(見えない質問が、キーを受けてしまう)
+        SidebarState.shared.yield()
+        let (space, front) = (ws.current, ws.focused)
+        func place(_ talk: Pane?) -> Bool {
+            // シェルを確かめているあいだに、人がほかへ移ったか、質問が無くなった。いま打っているところに割り込まない
+            guard ws.current == space, ws.focused == front, !SwitcherState.takesKeys, SessionsModel.shared.asks.contains(where: { $0.id == a.id }) else {
+                SessionsModel.shared.error = AnswerText.notMoved
+                return false
+            }
+            // シェルを確かめているあいだに、ほかで戻されていれば、それを使う
+            ws.openAsk(a.id, name: String(a.question.prefix(20)), talk: talk ?? s.flatMap(ws.pane(showing:)), newSpace: newSpace, wide: wide)
+            return true
+        }
+        // 離しておいたシェルの中で動いているなら、シェルを戻して一緒に出す
+        if talk == nil, let s, s.isPane, let key = ws.detached.first(where: { Launch.shellPty($0) == s.pty }) {
+            ws.attach(key, place: place)
+        } else { _ = place(talk) }
+    }
 
     /// `id` があれば、それを選んで見せる
     func open(_ id: String? = nil) {
@@ -410,11 +448,15 @@ final class AnswerState: ObservableObject {
     /// 話す相手:聞いたセッション。いなければ、そのタスクのリード、それもいなければ窓口
     var partner: SessionView? {
         if let s = model.sessions.first(where: { $0.id == picked }) { return s }
-        guard let a = shown else { return nil }
+        return shown.flatMap(Self.partner(of:))
+    }
+
+    static func partner(of a: Ask) -> SessionView? {
+        let model = SessionsModel.shared
         let lead = model.tasks.first { $0.id == a.task }?.lead
         let desk = model.sessions.first { $0.role == .desk }?.id
         // 本体につながらないあいだは、動いているか分からないものがある。話している相手を替えないように、終わったと分かるものだけを除く
-        return [a.from, lead, desk].lazy.compactMap { id in self.model.sessions.first { $0.id == id && !$0.isEnded } }.first
+        return [a.from, lead, desk].lazy.compactMap { id in model.sessions.first { $0.id == id && !$0.isEnded } }.first
     }
 
     /// 相手のターミナル。もうペインに出ていれば、それを借りる(同じセッションに2つつなぐと、大きさを取り合うので)
@@ -590,6 +632,13 @@ struct AnswerView: View {
                 } else {
                     Button(AnswerText.talk) { state.toTerminal() }.help(AnswerText.talkHelp)
                 }
+            }
+            if state.canMove {
+                Menu(AnswerText.out) {
+                    Button(AnswerText.toPane) { state.moveOut(newSpace: false) }
+                    Button(AnswerText.toSpace) { state.moveOut(newSpace: true) }
+                }
+                .fixedSize()
             }
             Button(AnswerText.close, systemImage: "xmark") { state.close() }.labelStyle(.iconOnly).help(AnswerText.close)
         }
@@ -995,10 +1044,10 @@ struct AnswerKeys: NSViewRepresentable {
                 return
             }
             // 質問の文を選んでいる(ここの見張りなので、このモードの文だけが来る)
-            if let t = r as? NSText, !t.isEditable, !ViewerView.contains(t) { return state.reads() }
+            if let t = r as? NSText, !t.isEditable, !PaneContent.holds(t) { return state.reads() }
             if r === self { return state.landed() }
             if SwitcherState.searching { return }
-            if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || ViewerView.contains(r) { w.makeFirstResponder(self) }
+            if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || PaneContent.holds(r) { w.makeFirstResponder(self) }
         }
 
         /// 窓に届く前に、ここで扱うキーか

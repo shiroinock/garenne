@@ -233,7 +233,7 @@ enum Launch {
         switch content {
         case .shell(let key): command(shell: key)
         case .session(let id): command(attach: id)
-        case .viewer: message("ビューワーのペインに、ターミナルは無い")
+        case .viewer, .ask: message("このペインに、ターミナルは無い")
         }
     }
 
@@ -382,6 +382,7 @@ enum Launch {
             case .shell(let key): shellPty(key).map { .pty($0) }
             case .session(let id): SessionsModel.shared.sessions.first { $0.id == id }.map { .path($0.cwd) }
             case .viewer(let v): .path(v.root)
+            case .ask: nil
             }
         }
         DispatchQueue.global(qos: .userInitiated).async {

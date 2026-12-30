@@ -1,15 +1,16 @@
 import ImageIO
 import SwiftUI
 
-/// 質問の背景。見出し・箇条書き・コードの囲みだけを見分け、書かれた画像は、その行の下に出す
+/// 質問の背景と、チケットの説明。見出し・箇条書き・コードの囲みだけを見分け、書かれた画像は、その行の下に出す
 struct AskText: View {
-    let ask: AskShown
+    let text: String
+    let images: [ImageShown]
     let mac: Mac
     /// 横に長いコードや表を、横に送っているところか(払う動きと取り違えないように、外へ伝える)
     @Binding var sideways: Bool
 
     var body: some View {
-        let blocks = Block.split(ask.background ?? "", images: ask.images)
+        let blocks = Block.split(text, images: images)
         VStack(alignment: .leading, spacing: 10) {
             ForEach(blocks.indices, id: \.self) { i in
                 switch blocks[i] {

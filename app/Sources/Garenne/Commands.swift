@@ -115,7 +115,10 @@ enum Commands {
 
     private static let panes: [AppCommand] = [
         AppCommand(id: "split-right", title: "右に分ける", about: "手前のペインを左右に分け、右にシェルを開く", group: .pane, place: .new, key: CommandKey("d"),
-                   words: "みぎにわける ぶんかつ split right vertical pane") { _ in SwitcherState.command { Workspace.shared.split(.horizontal) } },
+                   words: "みぎにわける ぶんかつ split right vertical pane") { _ in
+            // 答えるモードでは、見ている質問を出す
+            AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: false) : SwitcherState.command { Workspace.shared.split(.horizontal) }
+        },
         AppCommand(id: "split-down", title: "下に分ける", about: "手前のペインを上下に分け、下にシェルを開く", group: .pane, place: .new, key: CommandKey("d", [.command, .shift]),
                    words: "したにわける ぶんかつ split down horizontal pane") { _ in SwitcherState.command { Workspace.shared.split(.vertical) } },
         AppCommand(id: "viewer", title: "ファイルを見る", about: "手前のペインのフォルダを、右のビューワーで開く", group: .pane, place: .new, key: CommandKey("o"),
@@ -143,7 +146,9 @@ enum Commands {
         AppCommand(id: "overview", title: "ワークスペースの一覧", about: "開いているワークスペースを、縮小した絵で並べる", group: .workspace, place: .workspaces, key: CommandKey("e", [.command, .shift]),
                    words: "わーくすぺーすのいちらん overview expose workspaces") { _ in OverviewState.shared.toggle() },
         AppCommand(id: "new-workspace", title: "新しいワークスペース", about: "シェルが1枚のワークスペースを足す", group: .workspace, place: .newSpace, key: CommandKey("n"),
-                   words: "あたらしいわーくすぺーす new workspace") { _ in SwitcherState.command { Workspace.shared.newSpace() } },
+                   words: "あたらしいわーくすぺーす new workspace") { _ in
+            AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: true) : SwitcherState.command { Workspace.shared.newSpace() }
+        },
         AppCommand(id: "rename-workspace", title: "ワークスペースの名前を変える…", about: "いまのワークスペースの名前を変える", group: .workspace,
                    words: "わーくすぺーすのなまえをかえる rename workspace") { _ in SwitcherState.command { RenameSpace.shared.begin() } },
         AppCommand(id: "close-workspace", title: "ワークスペースを閉じる", about: "ワークスペースだけを閉じる。中のものは裏で動き続け、⌘P から戻せる", group: .workspace, place: .close,
