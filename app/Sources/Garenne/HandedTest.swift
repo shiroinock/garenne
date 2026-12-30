@@ -70,6 +70,10 @@ extension SelfTest {
             await refused("blocked", "garenne://quote?terrier=\(a)", "人の答えを待っている")
             model.sessions[i].activity = was
         }
+        // 続けて渡しすぎたら、あとのものは断る
+        for _ in 0..<8 { send("garenne://run") }
+        await rest(1.5)
+        check("too-many", model.error == HandedText.tooMany && got() == second)
         let all = model.sessions
         model.sessions.removeAll { $0.id == desk.id }
         await refused("no-desk", "garenne://quote?terrier=\(a)", HandedText.noDesk)

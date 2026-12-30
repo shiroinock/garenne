@@ -5,9 +5,10 @@ import AppKit
 // リンクからは受け取らず、ID で terrier に聞く。
 
 enum HandedText {
+    static let tooMany = "続けて渡された資料が多すぎるので、あとのものは入れていない。もう一度渡す"
     static let bad = "渡されたリンクを読めない(terrier の資料の番号が 1〜\(Handed.limit) 件、要る)"
     static let busy = "ほかの引用を入れている途中なので、渡された資料は入れていない。もう一度渡す"
-    static let noTerrier = "terrier が見つからないので、渡された資料を読めない(PATH に入れるか、GARENNE_TERRIER_BIN に場所を書く)"
+    static let noTerrier = "terrier が見つからないので、渡された資料を読めない(ログインシェルの PATH に入れて、garenne を立て直す)"
     static let odd = "terrier の答えを読めない(garenne か terrier が古いかもしれない)"
     static func refused(_ why: String) -> String { "terrier の資料を入れられない:\(why)" }
     static let noDesk = "窓口のセッションがまだ無いので、渡された資料を入れられない。⌘P の切り替えの画面で、セッションを右クリックして役を付けてから、もう一度渡す"
@@ -85,6 +86,8 @@ final class HandedInbox: NSObject {
     static let shared = HandedInbox()
     private var waiting: [String] = []
     private var busy = false
+    /// 多すぎて、待たせずに捨てたものがある
+    private var dropped = false
     /// 待たせておく数。これより多く続けて届いたら(ページが開き続けている、など)、入れずに断る
     private static let most = 5
 
@@ -95,7 +98,7 @@ final class HandedInbox: NSObject {
 
     @objc private func got(_ e: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let link = e.paramDescriptor(forKeyword: keyDirectObject)?.stringValue else { return }
-        guard waiting.count < Self.most else { return }
+        guard waiting.count < Self.most else { return dropped = true }
         waiting.append(link)
         guard !busy else { return }
         busy = true
@@ -110,9 +113,18 @@ final class HandedInbox: NSObject {
         // 立ち上げたばかりなら、つながるのを待つ(つながったときに、それまでの断りは消えるので、断るのもそのあとにする)
         for _ in 0..<200 where !model.linked { try? await Task.sleep(for: .milliseconds(100)) }
         // しまった窓の中では、入れたところも、断ったわけも見えない
-        if let w = NSApp.windows.first(where: { AppDelegate.isMain($0) }), w.isMiniaturized { w.deminiaturize(nil) }
+        if let w = NSApp.windows.first(where: { AppDelegate.isMain($0) }) {
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            // スマホの口の窓がキーを受けていることがある
+            w.makeKeyAndOrderFront(nil)
+        }
         var bad: String?
         while !waiting.isEmpty { if await !take(waiting.removeFirst()) { bad = model.error } }
+        if dropped {
+            dropped = false
+            _ = refuse(HandedText.tooMany, "too-many")
+            bad = HandedText.tooMany
+        }
         // あとのものが入ると、前のものを断ったわけが消えるので、出し直す
         if let bad, model.error == nil { model.error = bad }
     }
