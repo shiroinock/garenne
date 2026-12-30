@@ -95,6 +95,10 @@ pub struct SessionRec {
     /// 読むだけの道具(READ_ONLY_TOOLS)で立っている。役を外しても縛りは残るので、役とは別に持つ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// 立てたときに選んだモデル・重さと、そのわけ(人がシェルで立てたものと、前の版が書いたものには無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub pick: Option<crate::pick::Pick>,
 }
 
 /// 読むだけの役(レビュー)の Claude Code に渡す道具(設計の文書の「6.」の「役ごとの起動の設定」)。`--allowedTools` は
@@ -898,6 +902,7 @@ mod tests {
             last_role: None,
             relaunchable: false,
             read_only: false,
+            pick: None,
         }
     }
 

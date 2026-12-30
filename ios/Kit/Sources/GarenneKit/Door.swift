@@ -67,6 +67,11 @@ struct Door: Sendable {
         _ = try await send("/api/answer", token: token, body: a)
     }
 
+    /// 通知の届け先を渡す
+    func push(_ p: PushReq, token: String) async throws(Trouble) {
+        _ = try await send("/api/push", token: token, body: p)
+    }
+
     /// 背景に書かれた画像の中身
     func image(_ key: String, token: String) async throws(Trouble) -> Data {
         // 名前は本体が付けたもの。道の区切りになる字が混ざっていれば頼まない

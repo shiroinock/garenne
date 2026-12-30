@@ -139,11 +139,14 @@ struct Core {
     refreshing: tokio::sync::Mutex<()>,
     /// 人が画面で答えたことを知らせるのを1つずつにする鍵(同じ答えを2度知らせないように)
     telling: tokio::sync::Mutex<()>,
-    /// 本体が立ち上がった時刻
-    up_ms: u64,
     /// タスクのセッションが作業しているのを、最後に見た時刻(止まったものが、いつから動いていないかを数えるため)
+    /// 立て直しても続きから数えられるように、`acted.json` にも残す
     acted: Mutex<std::collections::HashMap<String, u64>>,
+    /// 本体が止まっていた期間(動いていない時間に数えない)
+    downs: Vec<(u64, u64)>,
     phone: PhoneDoor,
+    /// 通知の届け先
+    push: Mutex<crate::push::Push>,
     /// ワークフローを進める作業が動いているタスク(1つのタスクで2つ動かさないように)
     flows: Mutex<std::collections::BTreeSet<String>>,
 }
@@ -256,6 +259,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
+    let (acted, downs) = load_acted(&data_dir);
     let questions = crate::question::Questions::load(&data_dir)?;
     let mut tickets = crate::ticket::Tickets::load(&data_dir)?;
     if let Err(e) = tickets.sweep() {
@@ -269,6 +273,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         None => Default::default(),
     };
     let subagents = crate::subagents::Subagents::load(&data_dir)?;
+    let push = Mutex::new(crate::push::Push::load(&data_dir));
     let phone = PhoneDoor::new(crate::phone::Phone::load(&data_dir)?);
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
@@ -306,10 +311,11 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         room_short: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
-        up_ms: crate::store::now_ms(),
-        acted: Default::default(),
+        acted: Mutex::new(acted),
+        downs,
         telling: tokio::sync::Mutex::new(()),
         phone,
+        push,
         flows: Default::default(),
     });
     // 立てる途中で止まったタスクは、持ち手に聞いてから片付ける(待たずに頼みを受け始める)
@@ -347,10 +353,12 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(tell_scope_reset(core.clone()));
     tokio::spawn(tell_changes(core.clone()));
     tokio::spawn(watch_fixed(core.clone()));
+    tokio::spawn(keep_acted(core.clone()));
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));
     tokio::spawn(run_phone(core.clone()));
+    tokio::spawn(run_push(core.clone()));
     if let Some(every) = usage_poll_interval() {
         tokio::spawn(watch_usage(core.clone(), every));
     }

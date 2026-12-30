@@ -300,6 +300,11 @@ impl Phone {
         self.record(Event::Picked { device: device.into(), ticket: ticket.into() })
     }
 
+    /// 登録した端末の ID
+    pub fn ids(&self) -> Vec<String> {
+        self.devices.iter().map(|(_, d)| d.id.clone()).collect()
+    }
+
     pub fn view(&self) -> PhoneView {
         let device = |(at, d): &(u64, Device)| PhoneDevice {
             id: d.id.clone(),

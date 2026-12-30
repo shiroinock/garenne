@@ -497,6 +497,29 @@ implement.light = { agent = "codex", model = "gpt-x" }
         .to_string();
     let out = l.out_of("codex", &s);
     assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")) && out.contains(&format!("ENV PWD={cwd}")), "{out:?}");
+    // リードは、指したときだけ「名指し」と残る
+    let kept = |id: &str| {
+        let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
+        let line =
+            log.lines().find(|r| r.contains(&format!("\"{id}\"")) && r.contains("\"pick\"")).unwrap().to_string();
+        line.contains(r#""by":"named""#)
+    };
+    assert!(!kept(&lead));
+    let slot = std::path::Path::new(cwd);
+    let named =
+        ok(&l.cli(&["task", "new", "--cwd", slot.to_str().unwrap(), "--agent", "claude", "--name", "named", "x"]));
+    let named = task_json(&l, named.trim())["lead"].as_str().unwrap().to_string();
+    assert!(kept(&named));
+    // 段を終えると、だれが進めたかと、選んだわけが残る
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "running");
+    let n = f["runs"].as_array().unwrap().last().unwrap()["n"].to_string();
+    ok(&l.cli_as(Some(&lead), &["notify", "--to", &s, "続きも頼む"]));
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &n, "--task", &id]));
+    let shown = ok(&l.cli(&["task", "show", &id]));
+    assert!(shown.contains("codex、モデル gpt-x、重さ light(プロファイル p の先頭)"), "{shown}");
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
+    let _ = ok(&l.cli_as(Some(&lead), &["inbox"]));
     // 壊れていても、段は進める。中身は出さない
     std::fs::write(&file, text.replace("model = \"haiku\"", "model = \"-sk-secret\"")).unwrap();
     let got = notice();
@@ -658,6 +681,11 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
         // どれも回数に数えず、リードがやり直せる
         assert_eq!((&f["status"]["limit"], &f["runs"][runs - 1]["result"]), (&false.into(), &"void".into()), "{f}");
         assert!(f["rounds"].is_null() && f["failures"].is_null(), "{f}");
+        // 答えを使えなくても、どのエージェントに見せたかと、わけは残る(流す前に止めた回には無い)
+        let made = &f["runs"][runs - 1]["made"];
+        if runs < 6 {
+            assert!(made["agent"].is_string() && made["pick"]["why"]["by"] == "no_profile", "{f}");
+        }
         f["status"]["reason"].as_str().unwrap().to_string()
     };
     review(&l, "echo $$ > \"$cd/review.pid\"; sleep 600\n");
@@ -778,6 +806,7 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     flow(&["done", "3"]);
     let f = asked(4);
     assert_eq!((&f["status"]["limit"], &f["runs"][3]["result"]), (&false.into(), &"void".into()), "{f}");
+    assert_eq!(f["runs"][3]["made"]["pick"]["tier"], "light", "{f}");
     assert!(f["status"]["reason"].as_str().unwrap().contains("a.log を受け取れない: ファイルが無い"), "{f}");
     let got = inbox();
     assert!(got.contains("proceed --human") && !got.contains("retry --human"), "{got}");
@@ -1797,7 +1826,13 @@ fn the_desk_retries_a_fixed_step_without_asking_the_human() {
 
 /// 上限まで落ちて止まったところまで進める。質問の ID・タスク・リード・枠
 fn stop_at_limit(l: &Launcher) -> (String, String, String, PathBuf) {
-    let (id, lead, slot) = flow_task(l, "test -f good.txt");
+    stop_at_limit_with(l, &[])
+}
+
+/// 同じく、リードに環境 `env` を渡す
+fn stop_at_limit_with(l: &Launcher, env: &[(&str, &str)]) -> (String, String, String, PathBuf) {
+    let steps = "id = \"test\"\nkind = \"script\"\nrun = [\"sh\", \"-c\", \"test -f good.txt\"]\non_fail = \"impl\"\nmax_failures = 2\n";
+    let (id, lead, slot) = task_in(l, steps, env);
     ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
     for n in ["1", "3"] {
         wait_flow(l, &id, |f| f["status"]["run"] == n.parse::<u64>().unwrap() && f["at"] == "impl");
@@ -1963,6 +1998,74 @@ fn what_is_raised_after_a_fix_is_shown_to_the_human() {
     assert!(a["choices"][1]["label"].as_str().unwrap().contains("止まったあとの変更も、確かめないまま"), "{a}");
     ok(&l.cli(&["answer", &ask, "proceed", "--human", "進めて"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+}
+
+/// 直したものをコミットしても、やり直しを決める窓口がいなければ、人に聞く
+#[test]
+fn a_fix_without_a_desk_is_asked_to_the_human() {
+    let l = Launcher::with_env(&[FAST, &[("GARENNE_FIXED_POLL_MS", "200")]].concat());
+    let (ask, id, _, slot) = stop_at_limit_with(&l, &[("GARENNE_FAKE_IDLE", "1")]);
+    let mut screen = Screen::subscribed(&l.core.dir);
+    screen.asks_until("まだ出さない", |a| a.is_empty());
+    // 人が文で答えたあとの直しでも、同じ
+    ok(&l.cli(&["answer", &ask, "other", "別のやり方で直して", "--human", "別のやり方で直して"]));
+    std::fs::write(slot.join("wip.txt"), "x").unwrap();
+    std::fs::write(slot.join("good.txt"), "x").unwrap();
+    git_in(&slot, &["add", "good.txt"]);
+    git_in(&slot, &["commit", "--quiet", "-m", "good"]);
+    // コミットしていない変更が残っていれば、直している途中とみて、まだ出さない
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(shown(&l).is_empty());
+    std::fs::remove_file(slot.join("wip.txt")).unwrap();
+    let a = screen.asks_until("人への質問", |a| a.len() == 1);
+    assert!(a[0]["background"].as_str().unwrap().contains("その変更は、まだ確かめていません"), "{}", a[0]);
+    // 選んでも断られるものは、並べない
+    assert!(a[0]["choices"].as_array().unwrap().iter().all(|c| c["key"] != "proceed"), "{}", a[0]);
+    ok(&l.cli(&["answer", &ask, "retry", "--human", "やり直して"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+}
+
+/// 本体を立て直しても、だれも動いていない時間は続きから数える(人に出ていたものが、引っ込まない)
+#[test]
+fn idle_time_goes_on_after_the_core_restarts() {
+    let env = &[
+        FAST,
+        &[
+            ("GARENNE_IDLE_ASK_MS", "1500"),
+            ("GARENNE_TASK_POLL_MS", "300"),
+            ("GARENNE_WORDS_MS", "0"),
+            ("GARENNE_ACTED_POLL_MS", "200"),
+        ],
+    ]
+    .concat();
+    let mut l = Launcher::with_env(env);
+    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let (_, id, ..) = stop_at_limit(&l);
+    let until = Instant::now() + Duration::from_secs(60);
+    while shown(&l).is_empty() {
+        assert!(Instant::now() < until, "人に出ない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // 続きが書かれるのを待つ
+    std::thread::sleep(Duration::from_millis(1000));
+    l.crash();
+    // 止まっていたあいだは数えない(数え直しもしない)
+    std::thread::sleep(Duration::from_millis(500));
+    l.restart_with(env);
+    assert_eq!(shown(&l).len(), 1);
+
+    // 長く止まっていたあとでも、いきなり人に出さない
+    l.crash();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let night = serde_json::json!({ "alive": now - 3_600_000, "downs": [], "tasks": { (id): now - 3_600_000 } });
+    std::fs::write(l.core.data().join("acted.json"), night.to_string()).unwrap();
+    l.restart_with(env);
+    assert!(shown(&l).is_empty());
+    // 記録が読めなければ、立ち上がったところから数える
+    l.crash();
+    std::fs::write(l.core.data().join("acted.json"), "x").unwrap();
+    l.restart_with(env);
+    assert!(shown(&l).is_empty());
 }
 
 /// リードに渡したまま、だれも動かなければ、先に窓口を起こし、それでも動かなければ人に出す
