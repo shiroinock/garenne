@@ -153,6 +153,32 @@ fn codex_run_by_agents_leaves_no_history() {
         assert_eq!(run(&dirs, &["review", "--base", "main"]), "exec --ephemeral review --base main");
         assert_eq!(run(&dirs, &["login", "status"]), "login status", "ほかはそのまま");
     }
+    // データの置き場が違っても(試験など)、ほかの包みやラッパーを本物とみなして、呼び続けない
+    let twice = dir.join("twice");
+    std::fs::create_dir(&twice).unwrap();
+    std::fs::copy(gate.join("codex"), twice.join("codex")).unwrap();
+    std::os::unix::fs::symlink(&garenne, twice.join("garenne")).unwrap();
+    let path = [&gate, &twice, &wrap, &real].map(|d| d.display().to_string()).join(":");
+    let mut other = Command::new(gate.join("codex"))
+        .arg("app-server")
+        // 包みは `dirname` などを使う(Nix の検査の中では、元の PATH にしか無い)
+        .env("PATH", format!("{path}:{}", std::env::var("PATH").unwrap()))
+        .env("GARENNE_DATA_DIR", dir.join("elsewhere"))
+        .env("GARENNE_AGENT", "1")
+        .env_remove("GARENNE_WRAP_DIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while other.try_wait().unwrap().is_none() {
+        if Instant::now() > until {
+            let _ = other.kill();
+            panic!("包みどうしが呼び続けている");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(String::from_utf8_lossy(&other.wait_with_output().unwrap().stdout), "app-server\n");
     // 包みを知らない古い版に戻しても、本物が流れる
     let old = dir.join("old");
     std::fs::create_dir(&old).unwrap();
