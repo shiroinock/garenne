@@ -6,6 +6,7 @@ use crate::gate::{Verdict, Waited};
 use crate::github;
 use crate::merge::{self, When};
 use crate::permit::{self, Facts, Judged, Permit};
+use crate::question::Said;
 use crate::scope::{Kind, Level};
 use crate::task::{PrState, TaskRec};
 use crate::workflow::{Builtin, Script, StepKind};
@@ -44,6 +45,7 @@ fn ready(
     other: Level,
     write: Level,
     waited: Waited,
+    said: &Said,
     words: impl Fn(&str) -> Option<String>,
 ) -> Result<Ready> {
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
@@ -112,7 +114,7 @@ fn ready(
     // 分からなければ、人に聞くほうに倒れる
     let files: Option<Vec<String>> =
         change.ok().map(|c| c.files.iter().map(|f| f.to_string_lossy().into_owned()).collect());
-    let words = words(&url);
+    let words = words(&url).or(said.hold.clone());
     let facts = Facts {
         head,
         pr: &seen,
@@ -121,6 +123,7 @@ fn ready(
         files: files.as_deref(),
         nits_kept,
         words: words.as_deref(),
+        said: !said.told.is_empty(),
     };
     let passed = format!("関門を通った: {url}");
     let with = |odd: &[String]| match odd.is_empty() {
@@ -130,7 +133,7 @@ fn ready(
     Ok(match permit::judge(&facts, level, other) {
         Judged::Human(odd) => Ready::Ask(Consent::Merge, head.to_string(), with(&odd)),
         Judged::Left(l) => {
-            let (desk, why) = (l.asks_desk(), format!("{}\n{}", with(l.odd()), findings(f)));
+            let (desk, why) = (l.asks_desk(), format!("{}\n{}", with(l.odd()), findings(f, said)));
             match l.permit(f, t.open_holds().next().is_some(), &why) {
                 Some(permit) => Ready::Go { at, url, base, permit },
                 None if desk => Ready::Desk(head.to_string(), why),
@@ -141,15 +144,22 @@ fn ready(
     })
 }
 
-/// 窓口が決める前に見る、レビューの指摘の片付き方
-fn findings(f: &crate::flow::Flow) -> String {
+/// 窓口が決める前に見る、レビューの指摘の片付き方と、人の言葉
+fn findings(f: &crate::flow::Flow, said: &Said) -> String {
     let nits = merge::nits(f).len();
     let rejected: Vec<String> = merge::passed_over(f, crate::review::Severity::Important)
         .iter()
         .map(|i| format!("\n- {}(わけ:{})", i.summary, i.reason.as_deref().unwrap_or("-")))
         .collect();
     let list = if rejected.is_empty() { "無し".into() } else { rejected.concat() };
-    format!("見送った重い指摘:{list}\n残っている小さい指摘:{nits} 件")
+    let told = match said.told.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n人が、この仕事の質問に答えた言葉(マージを待つように書いてあれば、人に上げる):\n- {}",
+            said.told.join("\n- ")
+        ),
+    };
+    format!("見送った重い指摘:{list}\n残っている小さい指摘:{nits} 件{told}")
 }
 
 pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
@@ -174,8 +184,12 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
             let t = core.tasks.lock().unwrap_or_else(|e| e.into_inner());
             t.human_merges(&id, url).map(String::from)
         };
+        // エージェントの質問とレビュー依頼への答え。前の PR のことは入れない
+        let since = t.prs.iter().filter(|p| p.state == PrState::Merged).filter_map(|p| p.settled_ms).max().unwrap_or(0);
+        let said = s.core.questions.lock().unwrap_or_else(|e| e.into_inner()).said(&t, since);
+        let shown = said.clone();
         let waited = Waited { push: late, ci: late };
-        let wait = match blocking(move || ready(&t, &h, level, other, write, waited, words)).await {
+        let wait = match blocking(move || ready(&t, &h, level, other, write, waited, &shown, words)).await {
             Ok(Ready::Go { at, url, base, permit }) => {
                 // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
                 // 分かる。確かめているあいだに待つことが付いていたら、書かずに確かめ直す(聞く側に回る)
@@ -185,6 +199,9 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
                 let sent = with_tasks(s.core, move |t| {
                     let words = t.human_merges(&id, &pr).is_some();
                     let same = core.scope.lock().unwrap_or_else(|e| e.into_inner()).table() == &table;
+                    let now =
+                        t.get(&id).map(|t| core.questions.lock().unwrap_or_else(|e| e.into_inner()).said(t, since));
+                    let same = same && now.as_ref() == Some(&said);
                     t.flow(&id, |t| {
                         let held = t.open_holds().next().is_some();
                         let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));

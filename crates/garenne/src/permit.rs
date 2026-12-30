@@ -26,6 +26,8 @@ pub struct Facts<'a> {
     pub nits_kept: bool,
     /// マージは人が決める、となったわけ(`TaskRec::human_merges`)
     pub words: Option<&'a str>,
+    /// 人が、エージェントの質問に添えた言葉があるか、まだ答えていない質問がある(だれも読まずには進めない)
+    pub said: bool,
 }
 
 /// 任せてあると示せたもの
@@ -110,6 +112,8 @@ pub fn judge(facts: &Facts, merge: Level, other: Level) -> Judged {
         return Judged::Human(odd);
     }
     let level = if odd.is_empty() { merge } else { merge.max(other) };
+    // 言葉にマージのことが書いてあるかは、本体には分からない。聞かずに進めることにしてあっても、窓口が読む
+    let level = if facts.said { level.max(Level::Tell) } else { level };
     match level {
         Level::Ask => Judged::Human(odd),
         level => Judged::Left(Left { head: facts.head.into(), level, odd, ci: facts.pr.checks.len() }),
@@ -317,6 +321,7 @@ mod tests {
                                     files: f.as_deref(),
                                     nits_kept: kept,
                                     words: None,
+                                    said: false,
                                 };
                                 let noted = kept || *rn != "小さい指摘だけ";
                                 let want = noted && *c_ok && *r_ok && *v_ok && *k_ok && *f_ok && pr_head == "h";
@@ -327,6 +332,10 @@ mod tests {
                                 plain += usize::from(want);
                                 // 人が文で口を出していれば、ほかが全部そろっていて、表でどう決めてあっても、人が決める
                                 for (merge, other) in Level::ALL.into_iter().flat_map(|m| Level::ALL.map(|o| (m, o))) {
+                                    let read = Facts { said: true, ..x };
+                                    if let Judged::Left(l) = judge(&read, merge, other) {
+                                        assert!(l.asks_desk(), "{what}: だれも読まずに進む");
+                                    }
                                     let said = Facts { words: Some("まだ"), ..x };
                                     assert!(
                                         matches!(judge(&said, merge, other), Judged::Human(o) if o[0].contains("まだ")),

@@ -54,6 +54,15 @@ pub struct Question {
     pub withdrawn: bool,
 }
 
+/// 人が、エージェントの質問とレビュー依頼に答えたこと(マージを任せてよいかを見るため)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    /// マージは人が決める、となるわけ(レビュー依頼に、まだよいと言っていない)
+    pub hold: Option<String>,
+    /// 質問への言葉。マージのことが書いてあるかは本体には分からないので、だれも読まずにはマージしない
+    pub told: Vec<String>,
+}
+
 impl Question {
     pub fn open(&self) -> bool {
         self.answer.is_none() && !self.withdrawn
@@ -208,6 +217,45 @@ impl Questions {
         let mut v: Vec<_> = self.list.values().filter(|q| q.open()).collect();
         v.sort_by_key(|q| q.at_ms);
         v
+    }
+
+    /// タスク `t` のいまの仕事について、`since` のあとに、エージェントの質問とレビュー依頼に人が答えたこと
+    pub fn said(&self, t: &crate::task::TaskRec, since: u64) -> Said {
+        let ticket = t.flow.as_ref().and_then(|f| f.ticket.as_ref());
+        let of = |q: &&Question| {
+            let same = ticket.is_none() || q.ticket.is_none() || q.ticket.as_ref() == ticket;
+            q.task.as_deref() == Some(&t.id) && same && !q.withdrawn && q.at_ms >= since
+        };
+        let mut all: Vec<_> = self.list.values().filter(of).collect();
+        all.sort_by_key(|q| q.at_ms);
+        let cut = |s: &str| {
+            crate::visible(&s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>())
+        };
+        // いちばん新しいレビュー依頼に、まだよいと言っていなければ、マージは人が決める
+        let review = all.iter().rev().find(|q| q.review.is_some());
+        let hold = review.and_then(|q| match &q.answer {
+            None => Some("人にレビューを頼んでいて、まだ答えが無い".to_string()),
+            Some(a) if a.choice == crate::request::OK => None,
+            Some(a) => {
+                let words = a.said.as_ref().or(a.text.as_ref()).unwrap_or(&a.label);
+                Some(format!("人がレビュー依頼に「{}」と答えた", cut(words)))
+            }
+        });
+        let mut told = Vec::new();
+        for q in all {
+            match &q.answer {
+                None if q.review.is_none() => told.push(format!("「{}」→ まだ答えていない", cut(&q.question))),
+                None => {}
+                Some(a) => {
+                    let words: Vec<String> =
+                        [&a.text, &a.note, &a.said].into_iter().flatten().map(|w| cut(w)).collect();
+                    if !words.is_empty() {
+                        told.push(format!("「{}」→「{}」", cut(&q.question), words.join("。")));
+                    }
+                }
+            }
+        }
+        Said { hold, told }
     }
 
     /// 答えたのに、まだ聞いたセッションに知らせていないもの

@@ -1789,6 +1789,54 @@ fn words_on_another_question_also_leave_the_merge_to_the_human() {
     }
 }
 
+/// エージェントの質問に人が添えた言葉は、聞かずに進めることにしてあっても、窓口が読むまで進まない。レビュー依頼に「よい」と
+/// 答えていなければ、人が決める
+#[test]
+fn what_the_human_told_the_agent_is_read_before_the_merge() {
+    for review in [false, true] {
+        let l = Launcher::with_env(FAST);
+        let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+        let (id, _, dir) = merge_task_after(&l, AUTO, |id, lead| {
+            let slot = PathBuf::from(task_json(&l, id)["worktree"].as_str().unwrap());
+            let run = |args: &[&str]| l.cli_at(&slot, Some(lead), args, &[]);
+            let q = match review {
+                true => run(&[
+                    "request-review",
+                    "出してよいか",
+                    "--intent",
+                    "説明を足す",
+                    "--why",
+                    "短い",
+                    "--instead",
+                    "書かない",
+                    "困る",
+                    "--look",
+                    "a.txt:1",
+                    "ここ",
+                ]),
+                false => run(&["ask", "色はどうしますか?", "--choice", "青", "--choice", "赤"]),
+            };
+            let q = ok(&q);
+            let q = q.split_whitespace().find(|w| w.starts_with("q-")).unwrap().to_string();
+            ok(&l.cli(&["answer", &q, "other", "マージの前に私に見せて", "--human", "マージの前に私に見せて"]));
+        });
+        let f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null() && f["status"]["told"] == true);
+        assert_eq!(f["status"]["desk"] == true, !review, "{f}");
+        assert!(f["status"]["reason"].as_str().unwrap().contains("マージの前に私に見せて"), "{f}");
+        let allowed =
+            l.cli_as(Some(&desk), &["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]).status.success();
+        assert_eq!(allowed, !review);
+        if review {
+            assert_eq!(lines(dir.join("merges")), 0);
+        } else {
+            let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+            // 窓口に、何への答えまで見せたかが、許しの記録に残る
+            let seen = f["desk_ok"][0]["seen"].as_str().unwrap();
+            assert!(seen.contains("「色はどうしますか?」→「マージの前に私に見せて"), "{seen}");
+        }
+    }
+}
+
 /// 窓口がいなければ、画面にも、窓口を待っているとは見せない
 #[test]
 fn a_missing_desk_is_not_waited_for_on_the_screen() {

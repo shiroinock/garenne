@@ -29,6 +29,8 @@ module merge_permit {
   var held: bool
   // マージは人が決める、となった:人が口を出した・やめた・窓口に任せてあったものを人に上げた(マージされるまで続く)
   var humanDecides: bool
+  // エージェントの質問に、人が言葉を添えた(マージのことが書いてあるかは、本体には分からない)
+  var words: bool
   // 人の答え:関門を通してよい・段を進めてよい(head ごと)
   var gateOk: Set[int]
   var stepOk: Set[int]
@@ -57,11 +59,14 @@ module merge_permit {
   // ふつうのマージの条件から、外れているところ
   def odd(h: int): Set[str] = Set(
     ("ci", ci.get(h) != Green), ("review", not(reviewed.get(h))), ("check", not(checked.get(h))),
-    ("finding", openFindings.get(h)), ("guard", guarded.get(h)),
+    ("finding", openFindings.get(h)), ("guard", guarded.get(h)), ("words", words),
   ).filter(x => x._2).map(x => x._1)
   pure def rank(l: Level): int = match l { | Go => 0 | Tell => 1 | Ask => 2 }
-  // 効く決まり。1つでも外れていれば、慎重なほうに合わせる
-  def ruleAt(o: Set[str]): Level = if (o == Set() or rank(level) >= rank(other)) level else other
+  // 効く決まり。1つでも外れていれば、慎重なほうに合わせる。人の言葉だけなら、聞かずに進めるものも、窓口が読む
+  def ruleAt(o: Set[str]): Level = {
+    val base = if (o.exclude(Set("words")) == Set() or rank(level) >= rank(other)) level else other
+    if (o.contains("words") and base == Go) Tell else base
+  }
   // 関門が通す条件(人の答えで、欠けたものを通すことがある)
   def gatePasses(h: int): bool = and {
     ci.get(h) == Green or gateOk.contains(h),
@@ -71,7 +76,7 @@ module merge_permit {
   action facts = all {
     ci' = ci, reviewed' = reviewed, checked' = checked, openFindings' = openFindings, guarded' = guarded,
   }
-  action permits = all { humanDecides' = humanDecides, saidYes' = saidYes, gateOk' = gateOk, stepOk' = stepOk, humanOk' = humanOk, deskOk' = deskOk }
+  action permits = all { words' = words, humanDecides' = humanDecides, saidYes' = saidYes, gateOk' = gateOk, stepOk' = stepOk, humanOk' = humanOk, deskOk' = deskOk }
   action rest = all { level' = level, other' = other, merged' = merged, sentOdd' = sentOdd, mergedByHuman' = mergedByHuman }
   action idle = all { sending' = sending, byHuman' = byHuman, sentHeld' = sentHeld, sentHumanDecides' = sentHumanDecides }
 
@@ -86,7 +91,7 @@ module merge_permit {
     level' = l, other' = o, tip' = 1,
     ci' = Map(1 -> Unknown), reviewed' = Map(1 -> false), checked' = Map(1 -> false),
     openFindings' = Map(1 -> false), guarded' = Map(1 -> false),
-    held' = false, gateOk' = Set(), stepOk' = Set(), humanOk' = Set(), deskOk' = Set(), saidYes' = Set(),
+    held' = false, words' = false, gateOk' = Set(), stepOk' = Set(), humanOk' = Set(), deskOk' = Set(), saidYes' = Set(),
     asking' = Nothing, passedGate' = 0, sending' = 0, byHuman' = false, sentHeld' = false, sentHumanDecides' = false, humanDecides' = false,
     merged' = 0, sentOdd' = Set(), mergedByHuman' = false,
   }
@@ -152,7 +157,7 @@ module merge_permit {
   // 答え。効くのは、聞いた head だけ。関門と段への答えは、マージの許しにならない
   action humanAnswers = all {
     asking != Nothing,
-    asking' = Nothing,
+    asking' = Nothing, words' = words,
     gateOk' = match asking { | AskGate(h) => gateOk.union(Set(h)) | _ => gateOk },
     stepOk' = match asking { | AskStep(h) => stepOk.union(Set(h)) | _ => stepOk },
     // 窓口に任せたものでも、人が決めたら、人の許し
@@ -172,7 +177,7 @@ module merge_permit {
     not(humanDecides),
     asking' = Nothing, humanDecides' = humanDecides,
     deskOk' = match asking { | AskDesk(d) => deskOk.union(Set(d)) | _ => deskOk },
-    gateOk' = gateOk, stepOk' = stepOk, humanOk' = humanOk, saidYes' = saidYes,
+    words' = words, gateOk' = gateOk, stepOk' = stepOk, humanOk' = humanOk, saidYes' = saidYes,
     facts, tip' = tip, held' = held, passedGate' = passedGate, idle, rest,
   }
   // 人が、選ばずに文で答える。許しではない。前にもらったマージの許しは、取り消されたとみる
@@ -181,14 +186,14 @@ module merge_permit {
     merged == 0, sending == 0,
     match asking { | AskHuman(_) => true | AskDesk(_) => true | AskGate(_) => true | AskStep(_) => true | _ => false },
     humanDecides' = true, humanOk' = Set(), deskOk' = Set(),
-    gateOk' = gateOk, stepOk' = stepOk, saidYes' = saidYes,
+    words' = words, gateOk' = gateOk, stepOk' = stepOk, saidYes' = saidYes,
     facts, tip' = tip, held' = held, asking' = asking, passedGate' = passedGate, idle, rest,
   }
   // 人がやめる(聞いているときも、動いているときも)。そのあと、エージェントが始め直せる
   action humanStops = all {
     merged == 0, sending == 0,
     humanDecides' = true, humanOk' = Set(), deskOk' = Set(), asking' = Nothing,
-    gateOk' = gateOk, stepOk' = stepOk, saidYes' = saidYes,
+    words' = words, gateOk' = gateOk, stepOk' = stepOk, saidYes' = saidYes,
     facts, tip' = tip, held' = held, passedGate' = 0, idle, rest,
   }
   // 窓口に任せてあったものを、窓口かリードが人に上げる
@@ -197,8 +202,14 @@ module merge_permit {
     match asking { | AskDesk(_) => true | _ => false },
     asking' = match asking { | AskDesk(d) => AskHuman(d._1) | _ => asking },
     humanDecides' = true, humanOk' = Set(), deskOk' = Set(),
-    gateOk' = gateOk, stepOk' = stepOk, saidYes' = saidYes,
+    words' = words, gateOk' = gateOk, stepOk' = stepOk, saidYes' = saidYes,
     facts, tip' = tip, held' = held, passedGate' = passedGate, idle, rest,
+  }
+  // 人が、エージェントの質問に言葉を添えて答える
+  action humanTellsAgent = all {
+    merged == 0, sending == 0, not(words), words' = true,
+    humanDecides' = humanDecides, saidYes' = saidYes, gateOk' = gateOk, stepOk' = stepOk, humanOk' = humanOk, deskOk' = deskOk,
+    facts, tip' = tip, held' = held, asking' = asking, passedGate' = passedGate, idle, rest,
   }
   // 聞いたことを取り下げる(やり直す・やめる)
   action withdraw = all {
@@ -237,11 +248,11 @@ module merge_permit {
     ciTurns(c),
     nondet o = Set(true, false).oneOf()
     any { review(o), check(o), hold(o) },
-    askGate, askStep, gate, askMerge, humanAnswers, deskAnswers, humanSpeaks, humanStops, raise, withdraw, decide, send,
+    askGate, askStep, gate, askMerge, humanAnswers, deskAnswers, humanSpeaks, humanStops, humanTellsAgent, raise, withdraw, decide, send,
   }
 
   // 条件から外れたまま、人の言葉なしでマージされるのは、人が表でそう任せたときだけ
-  val neverWithoutTheHuman = (merged != 0 and not(mergedByHuman) and sentOdd != Set()) implies other != Ask
+  val neverWithoutTheHuman = (merged != 0 and not(mergedByHuman) and sentOdd.exclude(Set("words")) != Set()) implies other != Ask
   // 人の許しは、その head を「マージしてよいか」と聞かれて、人がよいと答えたときだけ(関門と段への答えは数えない)
   val humanMeansHuman = humanOk.subseteq(saidYes) and ((merged != 0 and mergedByHuman) implies saidYes.contains(merged))
   // 必ず人に聞くことにしてあれば、人の許しがある
@@ -293,6 +304,12 @@ module merge_permit {
       .then(humanAnswers).then(push(false)).then(review(false)).then(check(true)).then(ciTurns(Green)).then(gate)
       .then(askMerge)
       .then(all { assert(asking == AskHuman(2)), init })
+
+  // 聞かずに進めることにしてあっても、人の言葉があれば、窓口が読んでから
+  run wordsAreReadBeforeTheMergeTest =
+    initAt(Go).then(review(false)).then(check(true)).then(ciTurns(Green)).then(humanTellsAgent).then(gate).then(askMerge)
+      .then(all { assert(asking == AskDesk((1, Set("words")))), deskAnswers }).then(decide).then(send)
+      .then(all { assert(merged == 1), init })
 
   // 条件がそろえば、窓口が決めてマージできる
   run deskMergesTest =
