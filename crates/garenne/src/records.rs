@@ -86,6 +86,8 @@ const COUNTED: &[&str] = &[
     "disk.jsonl",
     // きつく片付けた前後の量
     "tight.jsonl",
+    // 重い処理を待たせた回数と長さ
+    "disk-wait.jsonl",
     // 読めなければ、手の空いた時間を、立ち上がったところから数える
     "acted.json",
 ];
