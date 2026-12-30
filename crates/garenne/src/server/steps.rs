@@ -606,7 +606,7 @@ fn prepare_verify(
     let evidence = at.join(EVIDENCE);
     garenne_pty::create_private_dir(&evidence)?;
     std::fs::write(at.join(SCHEMA), verify::schema().to_string())?;
-    std::fs::write(at.join(PROMPT), m.prompt(&evidence, purpose))?;
+    std::fs::write(at.join(PROMPT), m.prompt(&evidence, purpose, &t.later_prs()))?;
     let argv = verify::argv(&who, &evidence, &at.join(SCHEMA))?;
     let files = Some((at.join(PROMPT), at.join(ANSWER)));
     let shrink = who.agent == crate::session::Agent::Claude;
@@ -659,12 +659,13 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     };
     s.keep_picked(n, &who, tier).await;
     let (agent, count, tmp) = (who.agent, m.procedures.len(), at.clone());
+    let after: Vec<u32> = s.t.later_prs().iter().map(|l| l.n).collect();
     let read = move |data: &Path, log: &Path| {
         // 証拠を写す時間を、エージェントの時間に入れない
         let ended = crate::store::now_ms();
         let out = std::fs::read(tmp.join(ANSWER)).unwrap_or_default();
         let used = crate::review::usage(agent, &out, &std::fs::read(log).unwrap_or_default());
-        let answer = crate::verify::receive(agent, &out, count, &tmp.join(EVIDENCE), data);
+        let answer = crate::verify::receive(agent, &out, count, &after, &tmp.join(EVIDENCE), data);
         // 読めなければ、答えのままを記録に足して残す
         let kept = answer.is_err().then(|| {
             let add = std::fs::OpenOptions::new().append(true).open(log);

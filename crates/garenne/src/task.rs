@@ -1219,6 +1219,22 @@ impl TaskRec {
         self.past_flows.iter().map(|f| &**f).chain(&self.flow)
     }
 
+    /// いまのワークフローで進めている PR の予定(出したものは、その URL で見る)
+    pub fn this_pr(&self) -> Option<&PlannedPr> {
+        let url = self.flow.as_ref().and_then(|f| f.pr.as_ref());
+        url.and_then(|u| self.prs.iter().find(|p| p.url.as_ref() == Some(u))).or_else(|| self.next_pr())
+    }
+
+    /// 同じ仕事のうち、後の PR に分けた予定(まだ出していないもの)
+    pub fn later_prs(&self) -> Vec<crate::verify::Later> {
+        let of = self.flow.as_ref().and_then(|f| f.ticket.as_ref());
+        let this = self.this_pr().map(|p| p.n);
+        let left = self.prs.iter().filter(|p| p.state == PrState::NotCreated && Some(p.n) != this);
+        left.filter(|p| of.is_none_or(|of| p.is_for(of)))
+            .map(|p| crate::verify::Later { n: p.n, title: p.title.clone(), body: p.body.clone() })
+            .collect()
+    }
+
     /// ワークフローが次に出す PR の予定。どのチケットのものかが分かっていれば、ほかのチケットの予定は選ばない
     pub fn next_pr(&self) -> Option<&PlannedPr> {
         let of = self.flow.as_ref().and_then(|f| f.ticket.as_ref());
@@ -2015,5 +2031,30 @@ mod tests {
         assert!(no("看板のドラッグを修正するのは、よいですか?").contains("覚えていない"));
         assert!(no("verifyを飛ばしてよいですか?").contains("段の名前"));
         word(&asks[0], "verify-kit を入れてよいですか?").check(&t, &tickets).unwrap();
+    }
+
+    /// 分けた仕事では、いま進めている PR の題で呼び、ほかの出していない予定を「後で入れるもの」にする
+    #[test]
+    fn a_split_work_is_called_by_the_pr_in_progress() {
+        let pr = |n: u32, state: &str, ticket: &str, url: Option<&str>| serde_json::json!({"n": n, "title": format!("題{n}"), "state": state, "ticket": ticket, "url": url});
+        let mut t = from_created("t-1", 0, created("1"));
+        t.prs = serde_json::from_value(serde_json::json!([
+            pr(1, "merged", "tk-a", Some("u1")),
+            pr(2, "open", "tk-a", Some("u2")),
+            pr(3, "not_created", "tk-a", None),
+            pr(4, "not_created", "tk-b", None),
+            pr(5, "not_created", "tk-a", None)
+        ]))
+        .unwrap();
+        t.flow =
+            serde_json::from_value(serde_json::json!({"name": "x", "def": "", "ticket": "tk-a", "at": "a", "asked": 1,
+            "work": "チケットの言葉", "status": {"state": "ready"}, "runs": [], "pr": "u2"}))
+            .unwrap();
+        let later = |t: &TaskRec| t.later_prs().iter().map(|l| l.n).collect::<Vec<_>>();
+        assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("題2", vec![3, 5]));
+        t.flow.as_mut().unwrap().pr = None;
+        assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("題3", vec![5]));
+        t.prs.retain(|p| p.n == 3);
+        assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("チケットの言葉", vec![]));
     }
 }

@@ -294,8 +294,12 @@ impl TaskRec {
 
     /// ワークフロー `f` で進めている作業の題
     pub fn work_name(&self, f: &crate::flow::Flow) -> String {
-        let plan = self.prs.iter().rev().find(|p| p.ticket.is_some() && p.ticket == f.ticket);
-        f.work.clone().or(plan.map(|p| p.title.clone())).unwrap_or_else(|| self.title.clone())
+        // いくつかの PR に分けた仕事なら、いま進めている PR の題(チケットの言葉では、どの分のことか分からない)
+        let of = |p: &&crate::task::PlannedPr| f.ticket.as_ref().is_none_or(|t| p.is_for(t));
+        let split = self.prs.iter().filter(|p| p.state != crate::task::PrState::Cancelled).filter(of).count() > 1;
+        let this = self.this_pr().filter(of).filter(|_| split || f.ticket.is_some()).map(|p| p.title.clone());
+        let (first, then) = if split { (this, f.work.clone()) } else { (f.work.clone(), this) };
+        first.or(then).unwrap_or_else(|| self.title.clone())
     }
 
     /// 人が文で答えて、まだだれも返していないなら、それ
