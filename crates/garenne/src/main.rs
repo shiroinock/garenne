@@ -176,9 +176,9 @@ enum Cmd {
     /// いまの作業場所の、コミットした変更を、ほかのエージェントに1回だけレビューさせて、指摘を出す。材料と頼み方は
     /// ワークフローの review の段と同じ。ワークフローは進めない。頼んだ会話は、Codex や Claude Code の履歴に残らない
     Review {
-        /// 見せるエージェント
-        #[arg(long, value_enum, default_value = "codex")]
-        agent: garenne::session::Agent,
+        /// 見せるエージェント(既定は codex)
+        #[arg(long, value_enum)]
+        agent: Option<garenne::session::Agent>,
         /// 重さ(方針がファイルごとに許す重さの中で、近いものになる)
         #[arg(long, value_enum, default_value = "standard")]
         tier: garenne::workflow::Tier,
@@ -480,9 +480,9 @@ enum TaskCmd {
         /// ブランチの名前に入れる語(既定は題の英数字)
         #[arg(long)]
         name: Option<String>,
-        /// リードのエージェント
-        #[arg(long, value_enum, default_value = "claude")]
-        agent: garenne::session::Agent,
+        /// リードのエージェント(既定は claude)
+        #[arg(long, value_enum)]
+        agent: Option<garenne::session::Agent>,
         #[arg(long)]
         model: Option<String>,
         #[arg(long)]
@@ -1061,6 +1061,9 @@ struct Starting {
     agent: garenne::session::Agent,
     model: Option<String>,
     effort: Option<String>,
+    /// 重さで選んだなら、その重さと、選んだわけ
+    tier: Option<garenne::workflow::Tier>,
+    why: Option<garenne::pick::Why>,
     prompt: Option<String>,
 }
 
@@ -1074,7 +1077,7 @@ fn start_by_name(words: &[String], model: Option<String>, effort: Option<String>
     let (name, prompt) = words.split_first().context("エージェント(claude・codex)か、--tier を書く")?;
     let agent = garenne::session::Agent::from_str(name, false)
         .map_err(|_| anyhow::anyhow!("知らないエージェント {name:?}(claude・codex。段階で選ぶなら --tier)"))?;
-    Ok(Starting { agent, model, effort, prompt: joined(prompt) })
+    Ok(Starting { agent, model, effort, tier: None, why: Some(garenne::pick::Why::Named), prompt: joined(prompt) })
 }
 
 /// 重さの段階と役から、プロファイルで引いて立てる。引くのは、頼んだ人の設定から
@@ -1095,7 +1098,15 @@ fn start_by_tier(
     let (name, p) = all.pick(profile)?;
     let a = p.to_start(role, tier).clone();
     eprintln!("garenne: プロファイル {name} の {} は {a}", tier.name());
-    Ok(Starting { agent: a.agent, model: Some(a.model), effort: a.effort, prompt: joined(words) })
+    let why = Some(p.why(role, tier, &a));
+    Ok(Starting {
+        agent: a.agent,
+        model: Some(a.model),
+        effort: a.effort,
+        tier: Some(tier),
+        why,
+        prompt: joined(words),
+    })
 }
 
 #[derive(Subcommand)]
@@ -1608,7 +1619,7 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Start { cwd, attach, role, .. } => {
-            let Starting { agent, model, effort, prompt } = starting.context("立てるものを読んでいない")?;
+            let Starting { agent, model, effort, tier, why, prompt } = starting.context("立てるものを読んでいない")?;
             let cwd = match cwd {
                 Some(c) => std::path::absolute(c)?,
                 None => std::env::current_dir()?,
@@ -1620,7 +1631,21 @@ async fn run() -> Result<()> {
             let (cols, rows) = garenne_pty::client::terminal_size();
             let no_role = matches!(role, Some(RoleArg::None));
             let role = role.and_then(role_of);
-            let op = Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task: None };
+            let op = Op::Start {
+                agent,
+                model,
+                effort,
+                tier,
+                why,
+                prompt,
+                cwd,
+                env,
+                cols,
+                rows,
+                role,
+                no_role,
+                for_task: None,
+            };
             let (res, _) = client::request(&sock, op).await?;
             let id = res.session.context("本体が ID を返さなかった")?;
             // 指した役が付かなかったら知らせる(前の版の本体は、役を読み飛ばして立てる)
@@ -1877,7 +1902,10 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             let env =
                 std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
             let (cols, rows) = garenne_pty::client::terminal_size();
-            let op = Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows, said: human };
+            let named = Some(agent.is_some() || model.is_some());
+            let agent = agent.unwrap_or(garenne::session::Agent::Claude);
+            let op =
+                Op::TaskNew { title, body, cwd, base, name, agent, named, model, effort, env, cols, rows, said: human };
             let (res, _) = client::request(sock, op).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
             let lead = res.session.context("本体がリードの ID を返さなかった")?;
@@ -2317,7 +2345,8 @@ fn print_flow(t: &garenne::task::TaskRec) {
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();
         let head = r.head.get(..7).unwrap_or(&r.head);
-        println!("  {}\t{}\t{what}{why}\t{head}{note}", r.n, visible(&r.step));
+        let made = r.made.as_ref().map(|m| format!("\t{}", visible(&m.text()))).unwrap_or_default();
+        println!("  {}\t{}\t{what}{why}\t{head}{made}{note}", r.n, visible(&r.step));
     }
 }
 

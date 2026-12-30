@@ -164,7 +164,21 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 continue;
             }
             ScreenOp::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role } => {
-                Ask::Op(Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task: None })
+                Ask::Op(Op::Start {
+                    agent,
+                    model,
+                    effort,
+                    tier: None,
+                    why: Some(crate::pick::Why::Named),
+                    prompt,
+                    cwd,
+                    env,
+                    cols,
+                    rows,
+                    role,
+                    no_role,
+                    for_task: None,
+                })
             }
             ScreenOp::Stop { session } => Ask::Op(Op::Stop { id: session }),
             ScreenOp::SetRole { session, role } => Ask::Op(Op::SetRole { id: session, role, relaunch: false }),

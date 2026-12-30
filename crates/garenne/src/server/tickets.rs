@@ -527,7 +527,7 @@ async fn change(
                 .with_context(|| format!("タスク {} は始めたが、チケット {id} の担当を記録できない", rec.id))?;
             Ok(Response { tasks: Some(vec![rec]), ..one(t) })
         }
-        TicketAct::Start { id, why, said, base, name, agent, model, effort, env, cols, rows } => {
+        TicketAct::Start { id, why, said, base, name, agent, named, model, effort, env, cols, rows } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
             let (old, asked) = givable(core, &who, &id, said.as_deref()).await?;
             // 添えた言葉がほかの許しなら、余裕が無くても始めてよいとはみなさない
@@ -559,6 +559,7 @@ async fn change(
                 base,
                 name,
                 agent,
+                named,
                 model,
                 effort,
                 env,
