@@ -46,7 +46,7 @@ pub struct Ask {
     pub stuck: bool,
     /// リードが文を書いたか(知らせの文を決めるのに使うだけで、外には出さない)
     #[serde(skip)]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub worded: bool,
 }
 
@@ -68,7 +68,7 @@ pub struct Choice {
 }
 
 /// 答えた記録
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Answer {
     pub ask: String,
     pub question: String,
@@ -95,7 +95,7 @@ pub struct Answer {
 }
 
 /// 画面で答えたことを、誰に知らせたか
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AnswerTold {
     pub to: String,
     /// `to` に届いた知らせの、ここまでに入っている(ここまで済ませていれば、読んだと分かる)

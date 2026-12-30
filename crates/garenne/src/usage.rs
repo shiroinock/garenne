@@ -51,7 +51,7 @@ pub struct AgentUsage {
 }
 
 /// 記録の1行
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Line {
     pub at_ms: u64,
     pub agent: Agent,
@@ -64,6 +64,11 @@ pub struct Line {
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, None)
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(0)
 }
 
 pub fn file(data: &Path) -> PathBuf {

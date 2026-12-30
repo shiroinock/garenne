@@ -25,7 +25,7 @@ const MAX_STEPS: usize = 64;
 const BUNDLED: &[(&str, &str)] = &[("change", include_str!("../workflows/change.toml"))];
 
 /// 重さの段階。どのエージェントとモデルに当てるかは、プロファイルが決める
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     Light,
@@ -34,7 +34,7 @@ pub enum Tier {
 }
 
 /// 本体が持つスクリプト
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Builtin {
     /// 方針から集めた検査を流す
@@ -48,7 +48,7 @@ pub enum Builtin {
 }
 
 /// レビューの上限に達したときの扱い
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OnLimit {
     /// 止めて人に聞く
@@ -120,7 +120,7 @@ pub struct Workflow {
 
 // ---- 読み込み ----
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum RawKind {
     Agent,
@@ -131,8 +131,22 @@ enum RawKind {
     Approval,
 }
 
+/// 定義の形([`crate::records`])。定義は、始めたときのものがタスクの記録に入る
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::read_as_written::<RawDef>()
+}
+
+/// 定義の全体の形([`parse`] が確かめるものと同じ)
+#[derive(schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct RawDef {
+    description: String,
+    step: Vec<RawStep>,
+}
+
 /// 段の TOML のままの形。種類ごとに使える項目が違うのは `step` で確かめる(どの段の何が違うのかを、段の名前で言うため)
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawStep {
     id: String,
