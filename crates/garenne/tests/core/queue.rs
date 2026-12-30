@@ -238,3 +238,34 @@ fn a_person_can_reorder_take_back_and_stop_from_the_screen() {
     let told = ok(&l.cli_as(Some(&id), &["inbox", "--peek"]));
     assert!(told.contains("「echo one」を待っているあいだに取り下げた") && told.contains("途中で止めた"), "{told}");
 }
+
+/// 外側の軽いものを止めたら、その中から流していた重いものも、落ちたのでなく止めたことにする
+#[test]
+fn what_runs_inside_a_stopped_one_is_not_a_failure() {
+    let l = Launcher::new();
+    let mut screen = Screen::subscribed(&l.core.dir);
+    let me = env!("CARGO_BIN_EXE_garenne");
+    let script = format!("{me} queue run -- sleep 606; :");
+    let mut outer = queue_run(&l, None, &["--weight", "light", "--", "sh", "-c", &script]);
+    let until = Instant::now() + Duration::from_secs(20);
+    let q: serde_json::Value = loop {
+        let q: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();
+        if q["running"].as_array().unwrap().len() == 2 {
+            break q;
+        }
+        assert!(Instant::now() < until, "{q}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let j = q["running"].as_array().unwrap().iter().find(|j| j["weight"] == "light").unwrap();
+    let got = screen.ask(serde_json::json!({"op": "queue_stop", "job": j["id"], "queued_ms": j["queued_ms"]}));
+    assert_eq!(got["ok"], true, "{got}");
+    outer.wait().unwrap();
+    wait_queue(&l, &[], &[]);
+    let log = std::fs::read_to_string(l.core.data().join("queue.jsonl")).unwrap();
+    let ended: Vec<serde_json::Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|e: &serde_json::Value| e["t"] == "ended")
+        .collect();
+    assert!(ended.len() == 2 && ended.iter().all(|e| e["stopped"] == true), "{log}");
+}

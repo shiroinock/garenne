@@ -394,11 +394,11 @@ impl Queue {
         match ev {
             Event::Started(job) => {
                 self.next = self.next.max(job.id + 1);
-                self.firsts.retain(|p, _| Some(*p) != job.proc);
                 self.running.push(job);
             }
             Event::Ended { job, ran_ms, exit, signal, head, stopped, .. } => {
                 self.running.retain(|j| j.id != job.id);
+                self.firsts.retain(|p, _| Some(*p) != job.proc);
                 // 終わり方の分からないものは、通ったとも落ちたとも言えない
                 if let Some(head) = head.filter(|_| !stopped && (exit.is_some() || signal.is_some())) {
                     self.ran.push(Ran { cmd: job.cmd.clone(), head, at_ms, ok: exit == Some(0) });
@@ -438,13 +438,20 @@ impl Queue {
 
     /// 列に入れる。`job` の `id` はここで決める。返す口に、順番が来たら届く
     pub fn add(&mut self, mut job: Job) -> (u64, oneshot::Receiver<()>) {
+        let first = job.proc.and_then(|p| Some((p, *self.firsts.get(&p)?)));
         // 順番が来たと伝える前に本体が入れ替わったものは、同じプロセスが並び直す。流し始めたことにした枠を戻す
         for id in
             self.running.iter().filter(|j| j.proc.is_some() && j.proc == job.proc).map(|j| j.id).collect::<Vec<_>>()
         {
             self.end(id, None, None);
         }
-        job.first_ms = job.proc.and_then(|p| self.firsts.get(&p).copied());
+        if let Some((proc, first_ms)) = first {
+            job.first_ms = Some(first_ms);
+            // 枠を戻したときに消えていれば、もう一度書く
+            if !self.firsts.contains_key(&proc) {
+                self.record(Event::First { proc, first_ms });
+            }
+        }
         job.id = self.next;
         self.next += 1;
         let (tx, rx) = oneshot::channel();
@@ -502,6 +509,17 @@ impl Queue {
         if proc_gone(pid, start) {
             bail!("もう終わっている");
         }
+        // 中から流しているもの(軽いものの中の重いもの、など)も一緒に止まる
+        let parents: HashMap<u32, u32> = crate::process::running().iter().map(|p| (p.pid, p.parent)).collect();
+        let inside = |mut at: u32| {
+            (0..64).any(|_| {
+                let here = at == pid;
+                at = parents.get(&at).copied().unwrap_or(0);
+                here
+            })
+        };
+        let all: Vec<u64> = self.running.iter().filter(|j| j.proc.is_some_and(|p| inside(p.0))).map(|j| j.id).collect();
+        self.stopped.extend(all);
         self.stopped.insert(w.id);
         Ok(job)
     }
@@ -1026,11 +1044,13 @@ mod tests {
         };
         // 同じプロセスが並び直すと、前の分は終わったことになるので、別々にする
         let me = |n| Some((std::process::id(), n));
-        let alive = Some((std::process::id(), crate::process::process_start(std::process::id()).unwrap()));
-        let (now, _rx) = add(&mut q, "now", 0, alive);
+        let alive = |pid| Some((pid, crate::process::process_start(pid).unwrap()));
+        // 読み直したときに、終わったものとされないように、生きているプロセスを使う
+        let (mine, parent) = (alive(std::process::id()), alive(std::os::unix::process::parent_id()));
+        let (now, _rx) = add(&mut q, "now", 0, mine);
         assert_eq!(names(&q.start_ready(Limits { heavy: 1, light: 1, short: 0 }, || false)), ["now"]);
         let (a, _a) = add(&mut q, "a", 1, me(2));
-        let (b, mut b_rx) = add(&mut q, "b", 2, me(3));
+        let (b, mut b_rx) = add(&mut q, "b", 2, parent);
         let (step, _s) = add(&mut q, "step", 3, None);
         let order = |q: &Queue| q.waiting.iter().map(|(j, _)| j.cmd.clone()).collect::<Vec<_>>();
         q.first(b).unwrap();
@@ -1040,8 +1060,16 @@ mod tests {
         // 本体が入れ替わって並び直しても、先頭のまま
         let mut next = Queue::load(&dir).unwrap();
         let (_, _a2) = add(&mut next, "a", 1, me(2));
-        let (_, _b2) = add(&mut next, "b", 2, me(3));
+        let (_, _b2) = add(&mut next, "b", 2, parent);
         assert_eq!(order(&next), ["b", "a"]);
+        // 流し始めたと書いたあと、伝える前に入れ替わっても
+        assert_eq!(names(&next.start_ready(Limits { heavy: 2, light: 1, short: 0 }, || false)), ["b"]);
+        for _ in 0..2 {
+            let mut next = Queue::load(&dir).unwrap();
+            let (_, _a3) = add(&mut next, "a", 1, me(2));
+            let (_, _b3) = add(&mut next, "b", 2, parent);
+            assert_eq!(order(&next), ["b", "a"]);
+        }
         drop(next);
         // 番号だけ同じ、別のもの
         assert!(q.withdraw(Which { queued_ms: 9, ..b }).is_err());
