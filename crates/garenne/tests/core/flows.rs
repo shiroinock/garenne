@@ -804,6 +804,11 @@ fn verify_policy(l: &Launcher, verify: &str) {
     std::fs::write(l.core.dir.join("config/garenne/policy.toml"), rule).unwrap();
 }
 
+/// worktree で共用している設定のファイル
+fn repo_config(slot: &Path) -> PathBuf {
+    PathBuf::from(git_in(slot, &["rev-parse", "--path-format=absolute", "--git-common-dir"])).join("config")
+}
+
 /// 動かして確かめる claude の振り:証拠のフォルダを `$ev` にして `before` を流してから、`checks`(手順・結果・証拠)を答える
 fn answer_verify(l: &Launcher, before: &str, checks: &[(u32, &str, &[&str])]) {
     let checks: Vec<_> = checks
@@ -911,6 +916,25 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     std::fs::remove_file(&made).unwrap();
     flow(&["stop"]);
 
+    // 確かめているあいだに、worktree で共用している設定が変わったら、通ったとは言わず、窓口に伝える(本体は戻さない)
+    let shared = repo_config(&slot);
+    let kept = std::fs::read_to_string(&shared).unwrap();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let write = format!("printf '[remote \"other\"]\\n\\turl = /tmp/x\\n' >> '{}'", shared.display());
+    answer_verify(&l, &format!("echo x > \"$ev/a.log\"; {write}"), &[(1, "passed", &["a.log"])]);
+    flow(&["start", "mini"]);
+    turn(9);
+    flow(&["done", "9"]);
+    let f = asked(2);
+    let reason = f["status"]["reason"].as_str().unwrap();
+    assert!(f["runs"][1]["result"] == "void" && reason.contains("設定 remote.other.url"), "{f}");
+    assert!(reason.contains("窓口に伝えた") && flow(&["log", "10"]).contains("[通った]"), "{f}");
+    let told = inbox_json(&l.core, &desk).iter().map(|n| n["body"].to_string()).collect::<String>();
+    assert!(told.contains("remote.other.url") && !told.contains("/tmp/x"), "{told}");
+    assert!(std::fs::read_to_string(&shared).unwrap().contains("/tmp/x"), "本体が戻した");
+    std::fs::write(&shared, kept).unwrap();
+    flow(&["stop"]);
+
     // 証拠は成果物の置き場に写し、書き出せる。材料と、残した子は残さない
     let left = slot.join("deps/left");
     let before = format!(
@@ -920,15 +944,15 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     );
     answer_verify(&l, &before, &[(1, "passed", &["shot/a.png"])]);
     flow(&["start", "mini"]);
-    turn(9);
-    flow(&["done", "9"]);
+    turn(11);
+    flow(&["done", "11"]);
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(f["runs"][1]["result"], "passed", "{f}");
     wait_dead(std::fs::read_to_string(&left).unwrap().trim().parse().unwrap());
     assert!(std::fs::read_dir(l.core.data().join("blobs/tmp")).unwrap().next().is_none());
-    assert!(flow(&["log", "10"]).contains("証拠: shot/a.png(8 バイト)"));
+    assert!(flow(&["log", "12"]).contains("証拠: shot/a.png(8 バイト)"));
     let to = l.core.dir.join("out");
-    flow(&["evidence", "10", "--to", to.to_str().unwrap()]);
+    flow(&["evidence", "12", "--to", to.to_str().unwrap()]);
     assert_eq!(std::fs::read_to_string(to.join("1/shot/a.png")).unwrap(), "picture\n");
 }
 

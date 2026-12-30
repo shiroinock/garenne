@@ -48,7 +48,7 @@ struct Write {
 }
 
 /// 共用でも、書いてよいもの:ブランチごとの追跡と、git-lfs・gh が自分で書く印
-fn harmless(key: &str) -> bool {
+pub(crate) fn harmless(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     // `branch.autoSetupMerge` などは、リポジトリの全部のブランチに効く
     k.strip_prefix("branch.").is_some_and(|b| b.contains('.'))
