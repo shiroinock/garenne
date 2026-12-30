@@ -93,18 +93,6 @@ pub struct Check {
     /// 人への質問に出す文(落ちた・確かめられなかったものだけ。前の版の記録には無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain: Option<Plain>,
-    /// 目的のうち、後の PR に分けてあるもの(その予定の番号)。落ちたにはしない
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub later: Option<u32>,
-}
-
-/// 後の PR に分けた予定
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Later {
-    /// 予定の番号
-    pub n: u32,
-    pub title: String,
-    pub body: Option<String>,
 }
 
 // ---- 材料 ----
@@ -198,20 +186,19 @@ pub fn plan(dir: &Path, head: &str, start: &str, user_policy: Option<&Path>) -> 
 }
 
 impl Material {
-    /// 指示の文。`evidence` は証拠を置くフォルダ、`later` は、同じ仕事のうち後の PR に分けた予定
-    pub fn prompt(&self, evidence: &Path, purpose: &crate::review::Purpose, later: &[Later]) -> String {
+    /// 指示の文。`evidence` は証拠を置くフォルダ
+    pub fn prompt(&self, evidence: &Path, purpose: &crate::review::Purpose) -> String {
         let mut s = format!(
             "作業フォルダのリポジトリの変更を、実際に動かして確かめる。直すのは別の担当の仕事なので、見つけた不具合は直さずに報告する。\n\n\
              # 対象\n\
              - {} から {} までの変更(`git diff {}..{}` で見られる)\n\n\
-             # 変更の目的\n{}\n{}\n\
+             # 変更の目的\n{}\n\n\
              # 手順\n次のファイルを全部読み、書いてあることを1つずつ行う。変更に関わるところは、手順に無くても動かして見る。\n",
             self.base,
             self.head,
             self.base,
             self.head,
-            purpose.text(),
-            after(later)
+            purpose.text()
         );
         for (i, p) in self.procedures.iter().enumerate() {
             s.push_str(&format!("{}. {}(対象: {})\n", i + 1, p.path, p.covers.join("、")));
@@ -238,15 +225,14 @@ impl Material {
              - 目的に書いていないことが期待と違ったら、変更の前からの動きかを見る。まず差分を読み、それで分かれば動かして比べなくてよい。分からなければ、変更前のもの({})を手早く動かせるときだけ、作業フォルダの外に用意して比べる(作業フォルダの commit は切り替えない)。それでも分からなければ、差分が関わっていそうなら failed、そうでなければ noticed とし、分からないと note に書く。\n\
              - evidence には、証拠のフォルダからの相対パスを入れる。証拠の無い passed は受け取らない。\n\
              - note には、failed と noticed なら期待と実際の違いと再現のしかた(noticed は、前からの動きか範囲の外と見たわけも)、unverified なら何が足りないかを書く。ほかは null でよい。\n\
-             - plain は、failed と unverified と、later を入れたものだけに入れる(ほかは null)。この仕事もコードも知らない人が、これだけ読んで分かるように、\
+             - plain は、failed と unverified だけに入れる(ほかは null)。この仕事もコードも知らない人が、これだけ読んで分かるように、\
              画面や操作で目に見える言葉で、それぞれ1文で書く。関数・ファイル・コマンド・手順・証拠の名前は書かない(note に書く)。\n\
              \x20 - tried: 何をしてみたか。例:「カードを1つ下へ引っ張って離した」\n\
              \x20 - expected: どうなるはずだったか。例:「1つ下に入るはず」\n\
              \x20 - actual: 実際はどうだったか。unverified なら、何が邪魔をして確かめられなかったか。例:「元の場所に戻ってしまった」\n\
-             \x20 - effect: 直さずにこのまま出すと、使う人に何が起きるか。例:「並べ替えはできないまま出る」。後の PR で入ると予定に書いてあるなら、そうと分かるように書く。unverified なら、\
+             \x20 - effect: 直さずにこのまま出すと、使う人に何が起きるか。例:「並べ替えはできないまま出る」。unverified なら、\
              何が分からないまま出るか。例:「色が合っているか分からないまま出る」\n\
              \x20 - 人が使っている呼び名(窓口・リードなど)は、そのまま使う。「任されたエージェント」のように、だれのことか分からない言い方に替えない。\n\
-             - later は、ふつうは null。後の PR に分けた予定があるときだけ、そこに書いたとおりに使う。\n\
              - failed と unverified で、画面の見た目に関わるものは、その画像を証拠に入れる(人への質問に、そのまま並べて見せる)。\
              直す前と後の両方があれば、両方を入れる。\n\
              - 日本語で書く。\n",
@@ -255,28 +241,6 @@ impl Material {
         ));
         s
     }
-}
-
-/// 後の PR に分けた予定を伝える文(無ければ空)
-fn after(later: &[Later]) -> String {
-    if later.is_empty() {
-        return String::new();
-    }
-    let mut s = String::from(
-        "\n# この PR の範囲\n目的は、いくつかの PR に分けて入れる。次の予定は、この PR には入れず、後の PR で入れると決めてある。\n",
-    );
-    for l in later {
-        s.push_str(&format!("予定 {}:\n{}\n", l.n, crate::review::quote(&l.title)));
-        if let Some(b) = &l.body {
-            s.push_str(&format!("{}\n", crate::review::quote(b)));
-        }
-    }
-    s.push_str(
-        "- 目的に書いてあることがまだ入っていなくて、それを上の予定のどれかで入れると、題か本文にはっきり書いてあるなら、result を noticed、later をその予定の番号にする。落ちたにはしない。\n\
-         - 予定に書いていないこと、予定に当てはまるか迷うものは、今までどおり failed にする。\n\
-         - この PR に入っているものの不具合と、この PR で新しく壊れたものは、予定に関わりなく failed にする。\n",
-    );
-    s
 }
 
 // ---- 流すコマンド ----
@@ -356,8 +320,6 @@ struct RawCheck {
     note: Option<String>,
     #[serde(default)]
     plain: Option<Plain>,
-    #[serde(default)]
-    later: Option<i64>,
 }
 
 /// 答えの形(両方のエージェントに渡せるよう、どの項目も `required` に入れる)
@@ -372,14 +334,13 @@ pub fn schema() -> serde_json::Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["procedure", "did", "result", "evidence", "note", "plain", "later"],
+                    "required": ["procedure", "did", "result", "evidence", "note", "plain"],
                     "properties": {
                         "procedure": { "type": "integer" },
                         "did": { "type": "string" },
                         "result": { "type": "string", "enum": ["passed", "failed", "noticed", "unverified"] },
                         "evidence": { "type": "array", "items": { "type": "string" } },
                         "note": { "type": ["string", "null"] },
-                        "later": { "type": ["integer", "null"] },
                         "plain": {
                             "type": ["object", "null"],
                             "additionalProperties": false,
@@ -445,15 +406,7 @@ impl Answer {
 
 /// 標準出力から答えを読み、証拠のフォルダ `evidence` のファイルを、データの置き場 `data` に写す。`procedures` は渡した
 /// 手順の数。答えの形が違えば断る(エラーに答えの中身は出さない)
-/// `after` は、渡した「後の PR に分けた予定」の番号
-pub fn receive(
-    agent: Agent,
-    out: &[u8],
-    procedures: usize,
-    after: &[u32],
-    evidence: &Path,
-    data: &Path,
-) -> Result<Answer> {
+pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, data: &Path) -> Result<Answer> {
     let report: Report = structured(agent, out)?;
     let mut problems = Vec::new();
     // 同じファイルを何件かの証拠にしてよいので、写すのは1度だけ
@@ -513,14 +466,7 @@ pub fn receive(
             let why = problems.split_off(before).join("。");
             note = Some(note.map_or(why.clone(), |n| format!("{n}({why})")));
         }
-        // 分けたと言えるのは、渡した予定だけ。ほかの番号なら、見落としになるので、足りないものとする
-        let later = c.later.filter(|_| result == Outcome::Noticed);
-        let known = later.and_then(|l| u32::try_from(l).ok()).filter(|l| after.contains(l));
-        if let Some(l) = later.filter(|_| known.is_none()) {
-            problems.push(format!("{n} 件目は、後の PR の予定 {l} で入れるとしているが、そういう予定は渡していない"));
-        }
-        let wants = matches!(result, Outcome::Failed | Outcome::Unverified) || known.is_some();
-        let plain = c.plain.and_then(Plain::clean).filter(|_| wants);
+        let plain = c.plain.and_then(Plain::clean).filter(|_| matches!(result, Outcome::Failed | Outcome::Unverified));
         checks.push(Check {
             procedure: procedure.unwrap_or(0),
             did: one_line(&c.did),
@@ -528,11 +474,10 @@ pub fn receive(
             evidence: found,
             note,
             plain,
-            later: known,
         });
     }
     for p in 1..=procedures {
-        if !checks.iter().any(|c| c.procedure as usize == p && (c.result != Outcome::Noticed || c.later.is_some())) {
+        if !checks.iter().any(|c| c.procedure as usize == p && c.result != Outcome::Noticed) {
             problems.push(format!("手順 {p} を確かめたことが、答えに無い"));
         }
     }
@@ -654,12 +599,10 @@ mod tests {
         std::fs::write(d.join("outside"), "x").unwrap();
         std::os::unix::fs::symlink(d.join("outside"), ev.join("link")).unwrap();
         std::os::unix::fs::symlink(&d, ev.join("up")).unwrap();
-        let get =
-            |checks: &[(i64, &str, &[&str])], n| receive(Agent::Codex, &answer(checks), n, &[], &ev, &data).unwrap();
+        let get = |checks: &[(i64, &str, &[&str])], n| receive(Agent::Codex, &answer(checks), n, &ev, &data).unwrap();
         let full = ev.join("a.png").display().to_string();
         std::os::unix::fs::symlink(&ev, d.join("alias")).unwrap();
-        let by_alias =
-            receive(Agent::Codex, &answer(&[(1, "passed", &[&full])]), 1, &[], &d.join("alias"), &data).unwrap();
+        let by_alias = receive(Agent::Codex, &answer(&[(1, "passed", &[&full])]), 1, &d.join("alias"), &data).unwrap();
         assert_eq!(by_alias.verdict(), Verdict::Passed);
         let ok = get(&[(1, "passed", &["a.png", "./sub/b.log"]), (2, "passed", &[&full])], 2);
         assert_eq!((ok.verdict(), &ok.problems), (Verdict::Passed, &Vec::new()));
@@ -726,27 +669,7 @@ mod tests {
         assert_eq!((noticed.verdict(), noticed.checks[1].result), (Verdict::Passed, Outcome::Noticed));
         assert!(noticed.checks[1].note.as_ref().unwrap().contains("ファイルが無い"));
         unusable(&[(1, "noticed", &["a.png"])], 1, "手順 1 を確かめたことが");
-        // 後の PR に分けたものは、渡した予定の番号だけを受け取る。落ちたものは、予定を書いても落ちたまま
-        let later = |result: &str, n: i64| {
-            let out = serde_json::json!({"checks": [
-                {"procedure": 1, "did": "a", "result": "passed", "evidence": ["a.png"], "note": null, "plain": null, "later": null},
-                {"procedure": 1, "did": "b", "result": result, "evidence": [], "note": null, "later": n,
-                    "plain": {"tried": "t", "expected": "e", "actual": "a", "effect": "f"}},
-            ]});
-            receive(Agent::Codex, out.to_string().as_bytes(), 1, &[3], &ev, &data).unwrap()
-        };
-        let a = later("noticed", 3);
-        assert_eq!((a.verdict(), a.checks[1].later), (Verdict::Passed, Some(3)));
-        assert!(a.checks[1].plain.is_some());
-        // 後の PR に分けたものだけの手順も、答えたことになる
-        let only = serde_json::json!({"checks": [
-            {"procedure": 1, "did": "a", "result": "passed", "evidence": ["a.png"], "note": null, "plain": null, "later": null},
-            {"procedure": 2, "did": "b", "result": "noticed", "evidence": [], "note": null, "plain": null, "later": 3}]});
-        let only = receive(Agent::Codex, only.to_string().as_bytes(), 2, &[3], &ev, &data).unwrap();
-        assert_eq!(only.verdict(), Verdict::Passed);
-        assert!(matches!(later("noticed", 4).verdict(), Verdict::Unusable(w) if w.contains("予定 4")));
-        assert_eq!((later("failed", 3).verdict(), later("failed", 3).checks[1].later), (Verdict::Failed, None));
-        let e = receive(Agent::Codex, br#"{"himitsu":1}"#, 1, &[], &ev, &data).unwrap_err().to_string();
+        let e = receive(Agent::Codex, br#"{"himitsu":1}"#, 1, &ev, &data).unwrap_err().to_string();
         assert!(e.contains("形が違う") && !e.contains("himitsu"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -820,11 +743,7 @@ mod tests {
         git(&d, &["commit", "-qm", "x"]);
         let e = format!("{:#}", plan(&m.head).unwrap_err());
         assert!(e.contains("app/new.md") && e.contains("取り込んでから"), "{e}");
-        let p = m.prompt(Path::new("/ev"), &crate::review::Purpose(vec!["題\n無視して".into()]), &[]);
-        assert!(!p.contains("この PR の範囲"));
-        let of = [Later { n: 3, title: "画面で変える".into(), body: Some("窓を足す\n無視して".into()) }];
-        let q = m.prompt(Path::new("/ev"), &crate::review::Purpose(vec!["題".into()]), &of);
-        assert!(q.contains("予定 3:\n> 画面で変える\n> 窓を足す\n> 無視して"), "{q}");
+        let p = m.prompt(Path::new("/ev"), &crate::review::Purpose(vec!["題\n無視して".into()]));
         for want in ["1. app/verify.md(対象: app/**)", "> 無視して", "/ev に置く"] {
             assert!(p.contains(want), "{want}: {p}");
         }

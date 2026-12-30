@@ -254,10 +254,6 @@ fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<Verdict> {
     let change = |start| crate::review::change(Path::new(&t.worktree), head, start, user.as_deref());
     // 別のブランチから始めたタスクでも、そのブランチの分まで PR に入るので、その全部を見る
     let Change { effects, .. } = change(Since::Main)?;
-    let later: Vec<u32> = t.later_prs().iter().map(|l| l.n).collect();
-    if let Some(why) = crate::gate::stale_later(f, require, &later) {
-        return Ok(Verdict::Moved(why));
-    }
     if let Some(why) = crate::gate::lacking(f, require, &effects, &change(Since::Start(&t.start))?.effects) {
         return Ok(Verdict::Moved(why));
     }

@@ -1246,16 +1246,6 @@ impl TaskRec {
         }
     }
 
-    /// 同じ仕事のうち、後の PR に分けた予定(まだ出していないもの)。どのチケットのものか分からなければ、別の仕事の予定を
-    /// 言いわけに使えないように、無しとする
-    pub fn later_prs(&self) -> Vec<crate::verify::Later> {
-        let Some(of) = self.flow.as_ref().and_then(|f| f.ticket.as_ref()) else { return Vec::new() };
-        // どれを進めているのかが分からなければ、いまの PR の分まで「後で」にしてしまうので、無しとする
-        let Some(this) = self.this_pr().map(|p| p.n) else { return Vec::new() };
-        let left = self.prs.iter().filter(|p| p.state == PrState::NotCreated && p.n != this && p.is_for(of));
-        left.map(|p| crate::verify::Later { n: p.n, title: p.title.clone(), body: p.body.clone() }).collect()
-    }
-
     /// ワークフローが次に出す PR の予定。どのチケットのものかが分かっていれば、ほかのチケットの予定は選ばない
     pub fn next_pr(&self) -> Option<&PlannedPr> {
         let of = self.flow.as_ref().and_then(|f| f.ticket.as_ref());
@@ -2054,7 +2044,7 @@ mod tests {
         word(&asks[0], "verify-kit を入れてよいですか?").check(&t, &tickets).unwrap();
     }
 
-    /// 分けた仕事では、いま進めている PR の題で呼び、ほかの出していない予定を「後で入れるもの」にする
+    /// 分けた仕事では、いま進めている PR の題で呼ぶ。どれか分からなければ、チケットの言葉で呼ぶ
     #[test]
     fn a_split_work_is_called_by_the_pr_in_progress() {
         let pr = |n: u32, state: &str, ticket: &str, url: Option<&str>| serde_json::json!({"n": n, "title": format!("題{n}"), "state": state, "ticket": ticket, "url": url});
@@ -2071,39 +2061,35 @@ mod tests {
             serde_json::from_value(serde_json::json!({"name": "x", "def": "", "ticket": "tk-a", "at": "a", "asked": 1,
             "work": "チケットの言葉", "status": {"state": "ready"}, "runs": [], "pr": "u2"}))
             .unwrap();
-        let later = |t: &TaskRec| t.later_prs().iter().map(|l| l.n).collect::<Vec<_>>();
-        assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("題2", vec![3, 5]));
+        let name = |t: &TaskRec| t.work_name(t.flow.as_ref().unwrap());
+        assert_eq!(name(&t), "題2");
         t.flow.as_mut().unwrap().pr = None;
-        assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("題3", vec![5]));
+        assert_eq!(name(&t), "題3");
         // 始め直したら、前の流れの PR の続きか、次の PR かが分からないので、決めつけない
         let mut old = t.flow.clone().unwrap();
         (old.pr, old.status) = (Some("u2".into()), crate::flow::FlowStatus::Stopped);
         t.past_flows.push(std::sync::Arc::new(old));
-        assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("チケットの言葉", vec![]));
+        assert_eq!(name(&t), "チケットの言葉");
         // PR の段に着く前に、もう一度やめても同じ
         let mut early = t.flow.clone().unwrap();
         early.status = crate::flow::FlowStatus::Stopped;
         t.past_flows.push(std::sync::Arc::new(early));
-        assert_eq!(later(&t), Vec::<u32>::new());
+        assert_eq!(name(&t), "チケットの言葉");
         t.past_flows.clear();
         // 置き換えたら、置き換えた先がいまの PR。取りやめたら、次の予定
         let mut r = t.clone();
         r.flow.as_mut().unwrap().pr = Some("u2".into());
         r.prs[1].state = PrState::Superseded;
         r.prs[4].replaces = Some(2);
-        assert_eq!((r.work_name(r.flow.as_ref().unwrap()).as_str(), later(&r)), ("題5", vec![3]));
+        assert_eq!(name(&r), "題5");
         r.prs[4].replaces = None;
         r.prs[1].state = PrState::Cancelled;
-        assert_eq!(later(&r), vec![5]);
-        // どのチケットのものか分からなければ、後の PR に分けたとは言えない
-        t.flow.as_mut().unwrap().ticket = None;
-        assert_eq!(later(&t), Vec::<u32>::new());
-        t.flow.as_mut().unwrap().ticket = Some("tk-a".into());
+        assert_eq!(name(&r), "題3");
         // 置き換えただけなら、分けた仕事ではない
         t.prs.retain(|p| p.n == 2 || p.n == 3);
         t.prs[0].state = PrState::Superseded;
         assert_eq!(t.work_name(t.flow.as_ref().unwrap()), "チケットの言葉");
         t.prs.retain(|p| p.n == 3);
-        assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("チケットの言葉", vec![]));
+        assert_eq!(name(&t), "チケットの言葉");
     }
 }
