@@ -88,6 +88,8 @@ impl Operating {
     pub(super) fn set(&self, n: u64, session: Option<&str>) {
         if let Some(v) = self.lock().1.get_mut(&n) {
             v.session = session.map(String::from);
+            // 開いているものの隣に出すので、いま開いているものを開いた時刻にする
+            v.since_ms = crate::store::now_ms();
         }
     }
 
@@ -494,7 +496,17 @@ async fn route(
             }
             Err(why) => refuse(StatusCode::BAD_REQUEST, why),
         },
-        (true, "/api/state") => state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
+        (true, "/api/state") => {
+            let r = state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e));
+            // いまの一覧をもう持っているなら、開いて通知を片付けたあと。頼まれただけでは、届いたか分からない
+            if r.status() == StatusCode::NO_CONTENT {
+                let id = device.id.clone();
+                if let Err(e) = with_push(core, move |p| p.opened(&id)).await {
+                    eprintln!("garenne: {e:#}");
+                }
+            }
+            r
+        }
         (true, "/api/board") => board_for_phone(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
         (false, "/api/pick") => pick_from_phone(core, device, &token, node, busy, req).await,
         (true, p) if p.starts_with("/api/image/") => image(core, p["/api/image/".len()..].to_string()).await,
@@ -709,7 +721,7 @@ async fn tell_stop(core: &Arc<Core>) -> bool {
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return false };
     let body = "iPhone への通知を止めた。1Password の op を呼んだが、返らないか、返る前に本体が落ちた。人の画面に、許可を求める macOS の\
                 窓が出ているかもしれない。くり返し窓を出さないように、もう op を呼ばない。\n\
-                人に、窓が出ていないかを聞く。出ていれば、答えてもらう。そのあと `garenne push-check` を流す(何も送らない)。\
+                人に、窓が出ていないかを聞く。出ていれば、「許可」を押してもらう。そのあと `garenne push-check` を流す(何も送らない)。\
                 通れば、通知は自分で始め直す。";
     // 窓口に動いてほしいので、起きる種類で送る
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body.into()).await {
@@ -779,7 +791,7 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
             let got = match given {
                 Ok(true) => sender.answer(),
                 Ok(false) => {
-                    push().undo(&id, old);
+                    push().undo(&id, old, note);
                     continue;
                 }
                 Err(e) => Err(e),
@@ -789,14 +801,14 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
                     eprintln!("garenne: iPhone の通知の届け先を捨てた: {}", a.why.unwrap_or_default());
                     push().gone(&id, &to)?;
                 }
-                Ok(crate::push::Answer { why: None, .. }) => {}
+                Ok(crate::push::Answer { why: None, .. }) => push().done(&id, note)?,
                 Ok(a) => {
-                    push().undo(&id, old);
+                    push().undo(&id, old, note);
                     trouble = a.why;
                 }
                 // 子が答えないなら、ほかの端末にも送れない
                 Err(e) => {
-                    push().undo(&id, old);
+                    push().undo(&id, old, note);
                     return Err(e);
                 }
             }

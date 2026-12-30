@@ -79,6 +79,41 @@ pub fn origin(dir: &Path) -> Result<Slug> {
         .with_context(|| format!("origin({})が、GitHub のリポジトリでない", without_login(&fetch)))
 }
 
+/// `dir` から push すると行く先の、GitHub のリポジトリ(`url.<base>.insteadOf` などの置き換えのあと)。GitHub でなければ None
+pub fn destination(dir: &Path) -> Option<String> {
+    let push = git(dir, &["remote", "get-url", "--push", "--all", "origin"]).ok()?;
+    let mut all = push.lines();
+    let one = all.next().filter(|_| all.next().is_none())?;
+    resolved(one).map(|s| s.to_string().to_lowercase())
+}
+
+/// タスクを立てるときに覚えておく、push する先。GitHub のリポジトリと書いてあるのに、置き換えで別のところ(手元のフォルダなど)へ行く
+/// ときは、その行き先も書いておく(試しのために、わざとそうしたリポジトリでも、変わっていないかを比べられるように)
+pub fn meant(dir: &Path) -> Option<String> {
+    destination(dir).or_else(|| {
+        let written = origin(dir).ok()?.to_string().to_lowercase();
+        let push = git(dir, &["remote", "get-url", "--push", "--all", "origin"]).ok()?;
+        Some(format!("{written}(行き先は {})", without_login(&push)))
+    })
+}
+
+/// [`origin`] と同じ。ただし、push する先が、タスクを立てたとき(`was`)と違えば断る(試しの台本などが、worktree で共用している
+/// 設定を書き換えていると、別のところへ push する)
+pub fn origin_as(dir: &Path, was: Option<&str>) -> Result<Slug> {
+    if let Some(was) = was {
+        let now = meant(dir);
+        if now.as_deref() != Some(was) {
+            bail!(
+                "push する先が、タスクを立てたとき({was})と違う(今は {})。共用の設定(`.git/config` の remote と url)が書き換わっていないかを見る。\
+                 取り違えなら、人か窓口が戻す。今の送り先のほうが正しい(人が決めて変えた、立てたときに書き換わっていた)なら、\
+                 このタスクは手で push・マージするか、立て直す",
+                now.as_deref().unwrap_or("GitHub のリポジトリでない")
+            );
+        }
+    }
+    origin(dir)
+}
+
 fn gh(dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new(std::env::var_os("GARENNE_GH").unwrap_or_else(|| "gh".into()));
     cmd.current_dir(dir).args(args).env("GH_PROMPT_DISABLED", "1").env("GIT_TERMINAL_PROMPT", "0");
@@ -484,5 +519,33 @@ mod tests {
         assert_eq!(read_seen(&pr("h", false, &two)).unwrap().checks.len(), 2);
         assert!(read_seen(&pr("h", true, run)).is_err());
         assert!(read_seen(r#"{"data":{"repository":{"pullRequest":null}}}"#).is_err());
+    }
+
+    #[test]
+    fn a_push_goes_only_where_the_task_was_made_for() {
+        let d = std::env::temp_dir().join(format!("garenne-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let run = |args: &[&str]| git(&d, args).unwrap();
+        run(&["init", "-q"]);
+        assert_eq!(destination(&d), None);
+        run(&["remote", "add", "origin", "https://github.com/me/proj"]);
+        let was = destination(&d);
+        assert!(was.as_deref().is_some_and(|w| w.ends_with("me/proj")), "{was:?}");
+        let ok = || origin_as(&d, was.as_deref()).is_ok();
+        assert!(ok());
+        // 書き方だけが違うものは、同じ
+        run(&["remote", "set-url", "origin", "git@github.com:Me/proj.git"]);
+        assert!(ok());
+        // 置き換えで、別のところへ行く(`origin` だけでは分からない)
+        run(&["config", "url./tmp/fake.git.insteadOf", "git@github.com:Me/proj.git"]);
+        assert!(origin(&d).is_ok() && !ok());
+        // 試しのために、わざと置き換えてから立てたタスクは、変わらなければ通す
+        let toy = meant(&d);
+        assert!(toy.as_deref().is_some_and(|t| t.contains("/tmp/fake.git")) && origin_as(&d, toy.as_deref()).is_ok());
+        run(&["config", "--unset", "url./tmp/fake.git.insteadOf"]);
+        run(&["remote", "set-url", "origin", "https://github.com/me/other"]);
+        assert!(!ok() && origin_as(&d, None).is_ok() && origin_as(&d, toy.as_deref()).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
