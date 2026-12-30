@@ -488,7 +488,7 @@ fn a_registered_phone_is_told_only_the_count() {
     assert!(!kept().contains("abcd1234"));
 }
 
-/// 出ている通知は、Mac で全部答えたら消す。アプリを開いて片付いていれば、数字だけを替える
+/// 出ている通知は、どこかで全部答えたら消す。アプリを開いて片付いていれば、数字だけを替える
 #[test]
 fn the_notice_goes_away_when_everything_is_answered() {
     let (l, _t) = launch_with(|dir, cmd| {
@@ -545,7 +545,8 @@ fn the_notice_goes_away_when_everything_is_answered() {
     // 次の質問で、また鳴る。開いて片付いたあとは、出し直さない
     let c = ask("3つ目");
     until(&["ring 1", "replace 2", "replace 1", "clear 0", "ring 1"]);
-    assert_eq!(site.get("/api/state", &token).status, 200);
+    let r = site.get("/api/state", &token).json();
+    assert_eq!(site.get(&format!("/api/state?since={}", r["stamp"].as_str().unwrap()), &token).status, 204);
     let e = ask("4つ目");
     let so_far = ["ring 1", "replace 2", "replace 1", "clear 0", "ring 1", "badge 2"];
     until(&so_far);

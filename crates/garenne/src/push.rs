@@ -82,7 +82,7 @@ pub struct Told {
     pub shown: u32,
 }
 
-/// 前の版の本体が書いた行には無い(読んだあとで、鳴らしたかから決める)
+/// 前の版の本体が書いた行には無い。出ている通知の件数が分からないので、どの件数とも違う値にして、1度書き替える
 fn unknown() -> u32 {
     u32::MAX
 }
@@ -166,8 +166,9 @@ impl Push {
         let path = data_dir.join("push.json");
         let mut p: Push = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         p.devices.retain(|_, e| e.to.check().is_ok());
-        for e in p.devices.values_mut().filter(|e| e.told.shown == unknown()) {
-            e.told.shown = if e.told.rang { e.told.count } else { 0 };
+        // 鳴らしていなければ、出ていない
+        for e in p.devices.values_mut().filter(|e| e.told.shown == unknown() && !e.told.rang) {
+            e.told.shown = 0;
         }
         Push { path, ..p }
     }
@@ -270,15 +271,15 @@ impl Push {
         if n.act == Act::Ring
             && let Err(e) = self.save()
         {
-            self.undo(device, old);
+            self.undo(device, old, n);
             return Err(e);
         }
         Ok(Some((to, old)))
     }
 
-    /// 送れなかったので、伝えていないことに戻す
-    pub fn undo(&mut self, device: &str, old: Told) {
-        if let Some(e) = self.devices.get_mut(device) {
+    /// 送れなかったので、伝えていないことに戻す(送るあいだに、アプリが開かれるなどして変わっていれば、そのまま)
+    pub fn undo(&mut self, device: &str, old: Told, n: Note) {
+        if let Some(e) = self.devices.get_mut(device).filter(|e| e.told == old.after(n)) {
             e.told = old;
             let _ = self.save();
         }
@@ -702,7 +703,7 @@ mod tests {
         p.begin("a", ring).unwrap().unwrap();
         let (_, old) = p.begin("b", ring).unwrap().unwrap();
         // 送れなかったほうだけを、また送る。送る途中で本体が替わっても、鳴らしたものは鳴らし直さない
-        p.undo("b", old);
+        p.undo("b", old, ring);
         let mut p = Push::load(&d);
         assert_eq!(p.due(|| true), [("b".to_string(), ring)]);
         p.begin("b", ring).unwrap();
@@ -728,7 +729,12 @@ mod tests {
         p.save().unwrap();
         p.begin("b", two(Act::Replace)).unwrap();
         assert_eq!(Push::load(&d).due(|| true).len(), 2);
-        // 前の版が鳴らしたものも、出ているとみなす
+        // 書き替えに失敗しても、そのあいだに開いて片付けたことは消さない
+        let (_, old) = p.begin("b", two(Act::Replace)).unwrap().unwrap();
+        p.opened("b").unwrap();
+        p.undo("b", old, two(Act::Replace));
+        assert!(p.due(|| true).iter().all(|(_, n)| n.act != Act::Replace));
+        // 前の版が鳴らしたものは、何件と出ているか分からないので、1度書き替える
         let old = std::fs::read_to_string(d.join("push.json"))
             .unwrap()
             .replace(r#","shown":1"#, "")
