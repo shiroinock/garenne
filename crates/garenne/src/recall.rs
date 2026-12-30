@@ -20,9 +20,15 @@ pub fn by_answer(tasks: &mut Tasks) -> Result<()> {
 /// 全部取り消す(1本の PR で何枚か片付けるときなど、関わる仕事を絞ると漏れる)。ほか(担当を替える・だれも持っていないものを選ぶか
 /// 取りやめる)は、関わる仕事だけ
 pub fn by_ticket(tasks: &mut Tasks, old: &Ticket, now: State) -> Result<()> {
-    let Some(what) = off(now) else { return Ok(()) };
+    if off(now).is_none() {
+        return Ok(());
+    }
     let all = old.assignee().is_some() && now != State::Assigned;
-    let why = format!("チケット「{}」を{what}(関わりがあるかもしれないので、念のため、もう一度聞く)", old.title);
+    // いまの様子は書かない(あとで戻しても残るので、食い違う。離れたままなら、[`note_tickets`] が出す)
+    let why = format!(
+        "マージしてよいと答えたあとに、チケット「{}」の担当か様子が変わった(関わりがあるかもしれないので、念のため、もう一度聞く)",
+        old.title
+    );
     tasks.take_back(&why, |t| all || of(t, old))
 }
 
