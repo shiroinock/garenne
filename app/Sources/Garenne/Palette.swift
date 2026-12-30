@@ -121,7 +121,7 @@ struct PaletteOverlay: View {
     @ObservedObject private var model = SessionsModel.shared
     @Environment(\.openWindow) private var openWindow
 
-    private struct Section: Identifiable {
+    struct Section: Identifiable {
         let title: String
         let commands: [AppCommand]
         /// いろいろな分け方のものが並ぶので、行に分け方の名前を添える
@@ -129,38 +129,44 @@ struct PaletteOverlay: View {
         var id: String { title }
     }
 
-    /// 開いたときは、最近使ったものが上。絞り込んだら、題の頭に当たるものを上にして、分けずに並べる
-    private var sections: [Section] {
+    /// 最近使ったものが上で、残りは分け方ごと。絞り込んでも、並びと見出しは変えずに、合わない行と、空になった見出しだけを消す
+    static func sections(_ query: String, recent: [String]) -> [Section] {
         let all = Commands.now.filter { $0.id != "palette" && !$0.isMissing() }
-        if !state.query.allSatisfy(\.isWhitespace) {
-            let hits = all.filter { PaletteSearch.hits([$0.title, $0.words, $0.detail() ?? "", $0.group.rawValue].joined(separator: " "), state.query) }
-            let q = PaletteSearch.fold(state.query).trimmingCharacters(in: .whitespaces)
-            let top = hits.filter { PaletteSearch.fold($0.title).hasPrefix(q) }
-            let rest = hits.filter { c in !top.contains { $0.id == c.id } }
-            return top.isEmpty && rest.isEmpty ? [] : [Section(title: "", commands: top + rest, mixed: true)]
-        }
-        let recent = state.recent.compactMap { id in all.first { $0.id == id } }.prefix(PaletteState.recentCount)
-        let used = Set(recent.map(\.id))
-        return [Section(title: "最近使ったもの", commands: Array(recent), mixed: true)].filter { !$0.commands.isEmpty }
-            + AppCommand.Group.allCases.map { g in Section(title: g.rawValue, commands: all.filter { $0.group == g && !used.contains($0.id) }) }
+        let used = recent.compactMap { id in all.first { $0.id == id } }.prefix(PaletteState.recentCount)
+        let ids = Set(used.map(\.id))
+        let every = [Section(title: "最近使ったもの", commands: Array(used), mixed: true)]
+            + AppCommand.Group.allCases.map { g in Section(title: g.rawValue, commands: all.filter { $0.group == g && !ids.contains($0.id) }) }
+        return every.map { s in Section(title: s.title, commands: s.commands.filter { hits($0, query) }, mixed: s.mixed) }
             .filter { !$0.commands.isEmpty }
+    }
+
+    private static func hits(_ c: AppCommand, _ query: String) -> Bool {
+        PaletteSearch.hits([c.title, c.words, c.detail() ?? "", c.group.rawValue].joined(separator: " "), query)
+    }
+
+    /// 絞り込んだときに選んでおく行:使えるもののうち、題の頭に当たるもの。無ければ、メニューの順で初めに当たるもの
+    /// (並べ替えないので、上にあるとは限らない)
+    static func best(_ query: String) -> String? {
+        let q = PaletteSearch.fold(query).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return nil }
+        let ready = Commands.now.filter { $0.id != "palette" && !$0.isMissing() && $0.isReady() && hits($0, query) }
+        return (ready.first { PaletteSearch.fold($0.title).hasPrefix(q) } ?? ready.first)?.id
     }
 
     var body: some View {
         if state.isOpen {
-            let sections = sections
+            let sections = Self.sections(state.query, recent: state.recent)
             PickerOverlay(query: $state.query, selected: $state.selected,
                           ids: sections.flatMap(\.commands).filter { $0.isReady() }.map(\.id),
                           isEmpty: sections.isEmpty, placeholder: "操作を探す(名前・読み・英語)",
                           hint: "↑↓ で選ぶ · ⏎ で使う · esc で閉じる",
+                          best: { Self.best(state.query) },
                           onSubmit: { id in Commands.now.first { $0.id == id }.map { state.run($0, openWindow) } },
                           onCancel: { state.close() }, header: { EmptyView() }, footer: { EmptyView() }) { pointer in
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(sections) { s in
-                        if !s.title.isEmpty {
-                            Text(s.title).font(.caption.bold()).foregroundStyle(.secondary)
-                                .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
-                        }
+                        Text(s.title).font(.caption.bold()).foregroundStyle(.secondary)
+                            .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                         ForEach(s.commands) { row($0, pointer, group: s.mixed ? $0.group.rawValue : nil) }
                     }
                 }
