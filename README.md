@@ -875,6 +875,22 @@ Claude Code のセッションが中で立てた副エージェント(Agent ツ�
   - 許した・戻した・始めた・終わった・確かめを通らなかった端末と、開いたセッションと、その時刻は、`<データの置き場>/operate.jsonl` に残る。打ったものと、画面に出たものは残さない。読めない行があれば、そこまでに許したものを無かったことにする。
 - tailscaled の LocalAPI のソケット(`/var/run/tailscaled.socket` など)に聞くので、アプリ版の Tailscale(App Store 版と、サイトから入れる版)では使えない。
 
+### 役ごとの、場面ごとの手順(skill)
+
+本体が立てるセッションに、その役が出会う場面の手順だけを読み込ませる。本文は `mods/garenne-<組>/skills/<名前>/SKILL.md`。
+
+| 役 | 読み込むもの |
+|---|---|
+| 窓口 | `ask-permission`(許しを聞く)・`hand-out-work`(仕事を選んで渡す) |
+| リード | `ask-human-to-choose`(人に選んでもらう)・`fix-review-findings`(レビューの指摘をテストにして直す) |
+| どの役も | `queue-heavy-work`(重い処理を順番待ちに入れる) |
+
+- Claude Code には、組ごとの plugin として、立てるときに役のものだけを渡す(`--plugin-dir`)。人がシェルで立てたものと、役を付けずに立てたものには渡さない。立てたあとに `garenne role` で役を替えても、読み込んだものは変わらない。
+- Codex には、起動のときに skill のフォルダを足す口が無い(0.180.0)。SessionStart の hook で、名前・使う場面・ファイルの場所を文脈に渡す。`~/.codex` には書かない。Codex の skill の一覧には出ない。
+- レビューの役の Claude Code は、読むだけの道具で立てるので、読み込んでも skill を開けない。
+- 本文に書くのは、場面・使う道具・順・終わりの形。守らせたいことは、ツールの必須の欄・本体の断り・テストで守る。
+- `crates/garenne/tests/core/skills.rs` が、役ごとの一覧・本文に出てくるコマンドとツールが実在すること・長さ・役の説明と同じ文が無いことを見る。足すときは、そこの表にも足す。
+
 ### エージェントが使う MCP の道具
 
 `garenne mcp` は標準入出力で JSON-RPC を1行ずつ読み書きする。Claude Code には同梱の plugin の `.mcp.json` から、Codex には起動時の `-c mcp_servers.garenne=…` で渡す。`~/.codex/config.toml` は変えない。セッションの印(`GARENNE_SESSION_ID`)が無ければ一覧は空で、名前を指定しても呼べない。読むだけの Claude Code は起動時に MCP の道具も外す。
