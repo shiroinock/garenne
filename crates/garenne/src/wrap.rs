@@ -595,7 +595,9 @@ fn launch(
         .env(AGENT_ENV, "1")
         .env("GARENNE_BIN", exe)
         .env("GARENNE_CORE_SOCK", sock)
-        .env("GARENNE_DATA_DIR", data);
+        .env("GARENNE_DATA_DIR", data)
+        // ほかのセッションの役を受け継がない(続きから始めたものの役は、本体に聞く)
+        .env_remove(crate::skills::ROLE_ENV);
     // garenne が立てた会話の続きなら、同じ一時フォルダを使う。そうでなければ、ほかの会話のものを受け継いでいても渡さない
     // (エージェントが立てた画面のペインなど)
     match crate::claude_tmp::of(id, resume) {

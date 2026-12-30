@@ -52,12 +52,14 @@ fn each_role_loads_exactly_its_own_skills() {
     for (role, want) in TABLE.iter().filter(|(r, _)| *r != "review") {
         let (id, argv) = start(&l, "codex", role);
         assert!(argv.contains(&format!("ENV GARENNE_SKILL_ROLE={role}")), "{argv:?}");
+        // 立てたときの印が無くても(続きから始めたときなど)、本体の知っている役で渡す
+        let mark = if *role == "lead" { "" } else { *role };
         let mut c = garenne();
         c.args(["codex", "session-start"])
             .env("GARENNE_CORE_SOCK", l.core.sock())
             .env("GARENNE_DATA_DIR", l.core.data())
             .env("GARENNE_SESSION_ID", &id)
-            .env("GARENNE_SKILL_ROLE", role)
+            .env("GARENNE_SKILL_ROLE", mark)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
         let mut c = c.spawn().unwrap();
@@ -103,12 +105,29 @@ fn below(help: &str) -> BTreeSet<&str> {
 /// 本文の `garenne …` とツールの名前のうち、実在しないもの
 fn missing(text: &str) -> Vec<String> {
     let tools: serde_json::Value = serde_json::from_str(include_str!("../../../../schema/mcp.json")).unwrap();
+    let tools_all = tools.as_array().unwrap().clone();
     let tools = tools.as_array().unwrap();
     // ツールの名前と、渡す欄の名前
     let fields = tools.iter().filter_map(|t| t["inputSchema"]["properties"].as_object()).flat_map(|p| p.keys());
     let tools: BTreeSet<&str> =
         tools.iter().filter_map(|t| t["name"].as_str()).chain(fields.map(|k| k.as_str())).collect();
     let mut bad = Vec::new();
+    // 「- `欄`:」の形で並べたものは、入れ子も含めて、ツールに渡す欄の名前か
+    fn names(v: &serde_json::Value, out: &mut BTreeSet<String>) {
+        if let Some(p) = v["properties"].as_object() {
+            out.extend(p.keys().cloned());
+        }
+        match v {
+            serde_json::Value::Object(m) => m.values().for_each(|v| names(v, out)),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| names(v, out)),
+            _ => {}
+        }
+    }
+    let mut known = BTreeSet::new();
+    tools_all.iter().for_each(|t| names(&t["inputSchema"], &mut known));
+    let listed = text.lines().filter_map(|l| l.trim_start().strip_prefix("- `")?.split_once("`:")).map(|(n, _)| n);
+    let word = |n: &&str| n.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    bad.extend(listed.filter(word).filter(|n| !known.contains(*n)).map(str::to_string));
     // 単独で書いた `--…` は、同じ本文に出てくるコマンドのどれかにあるか
     let (mut alone, mut usages) = (Vec::new(), Vec::new());
     let mut fenced = false;
@@ -180,10 +199,12 @@ fn a_skill_naming_a_missing_command_fails_the_check() {
         ("```sh\ngarenne queue run --no-such -- x\n```", "garenne queue run --no-such"),
         ("`ask_nobody` を呼ぶ", "ask_nobody"),
         ("`if_maybe` に書く", "if_maybe"),
+        ("   - `effects`:選ぶと起きること", "effects"),
         ("`garenne queue run -- x` に `--priorty trial` を付ける", "--priorty"),
     ] {
         assert_eq!(missing(text), [want], "{text}");
     }
+    assert!(missing("- `effect`:選ぶと起きること").is_empty());
     for text in [
         "`garenne queue run -- cargo --no-such`",
         "`ask_human` を呼ぶ",
