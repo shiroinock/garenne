@@ -15,6 +15,7 @@ struct GarenneApp: App {
         #if DEBUG
         // 窓を作る前に、環境を変える前に
         Backstage.enter()
+        Backstage.needHush()
         #endif
         // 画面は誰のセッションでもない(エージェントのシェルから立てても、その ID で本体に頼まないように。
         // 画面のシェルとつなぐ子にも渡さない)
