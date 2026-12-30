@@ -1371,7 +1371,10 @@ async fn run() -> Result<()> {
                     far::hello(&h)?;
                     println!("使える: {}", visible(&h.host));
                 }
-                FarCmd::Run { argv } => far::finish(far::run(&host()?, &std::env::current_dir()?, argv)),
+                FarCmd::Run { argv } => far::finish(match host() {
+                    Ok(h) => far::run(&h, &std::env::current_dir()?, argv),
+                    Err(e) => far::Outcome::NotStarted(format!("{e:#}")),
+                }),
             }
             return Ok(());
         }

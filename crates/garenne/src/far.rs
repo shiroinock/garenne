@@ -33,9 +33,6 @@ const GIVE_UP: Duration = Duration::from_secs(300);
 /// 送るファイル1つの大きさの上限
 const MAX_FILE: u64 = 50 << 20;
 
-/// 中身を読んで、鍵が無いかを見る大きさの上限(鍵のファイルは小さい)
-const MAX_LOOK: u64 = 4 << 20;
-
 /// 流せなかった・流れたか分からないときの終了コード(`env`・`timeout` と同じ)
 pub const FAILED: i32 = 125;
 
@@ -79,6 +76,9 @@ impl Host {
             "ServerAliveCountMax=3",
             "ClearAllForwardings=yes",
             "ForwardAgent=no",
+            // 人の設定で、前からあるつなぎ(別の鍵のもの)に相乗りしないように
+            "ControlMaster=no",
+            "ControlPath=none",
         ];
         v.extend(opts.iter().flat_map(|o| ["-o".to_string(), o.to_string()]));
         if let Some(k) = &self.key {
@@ -97,8 +97,8 @@ pub enum Op {
     Start(Start),
     /// `from` 番目の行から、終わりまで読む
     Read { job: String, from: u64 },
-    /// 止める(Ctrl-C と同じ知らせを送り、止まらなければ落とす)
-    Stop { job: String },
+    /// 止める(手元で受けたのと同じシグナル `sig` を送り、止まらなければ落とす)。頼みより先に届いたら、あとから届いても流さない
+    Stop { job: String, sig: i32 },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -168,6 +168,14 @@ pub fn snapshot(cwd: &Path) -> Result<Snapshot> {
             let mut c = git_command(top, args);
             text(c.env("GIT_INDEX_FILE", &mine), args[0])
         };
+        // 「変わっていないとみなす」印の付いたファイルは、変えていても git が気付かず、古い中身を送ってしまう
+        let marks = with(&["ls-files", "-v", "-z"])?;
+        if let Some(f) = marks.split('\0').find(|l| l.starts_with(|c: char| c.is_ascii_lowercase() || c == 'S')) {
+            bail!(
+                "assume-unchanged か skip-worktree の印が付いたファイルがあるので送らない: {}",
+                crate::visible_line(&f[2..])
+            );
+        }
         with(&["add", "-A"])?;
         let tree = with(&["write-tree"])?.trim().to_string();
         look(top, &tree)?;
@@ -194,6 +202,11 @@ fn text(c: &mut Command, what: &str) -> Result<String> {
 
 /// HEAD から変わったファイルに、送ってはいけないものが無いかを見る
 fn look(top: &Path, tree: &str) -> Result<()> {
+    // サブモジュールは、番号しか送れず、向こうで中身が抜ける
+    let all = text(&mut git_command(top, &["ls-tree", "-r", "-z", tree]), "ls-tree")?;
+    if all.split('\0').any(|l| l.starts_with("160000 ")) {
+        bail!("サブモジュールのあるリポジトリは、まだ送れない");
+    }
     let base = git(top, &["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]).map(|t| t.trim().to_string());
     // 最初の commit の前なら、全部を見る
     let raw = match &base {
@@ -222,17 +235,17 @@ fn look(top: &Path, tree: &str) -> Result<()> {
         if secret_name(name) {
             bail!("鍵やシークレットのファイルに見えるので送らない: {shown}");
         }
-        // サブモジュールは、ファイルではない
-        let Ok(size) = git(top, &["cat-file", "-s", id]) else { continue };
+        let size = git(top, &["cat-file", "-s", id])?;
         let size: u64 = size.trim().parse().context("git cat-file の出力が読めない")?;
         if size > MAX_FILE {
             bail!("大きすぎるので送らない({} MB): {shown}", size >> 20);
         }
-        if size <= MAX_LOOK {
-            let o = git_command(top, &["cat-file", "blob", id]).stdin(Stdio::null()).output()?;
-            if o.status.success() && has_secret(&o.stdout) {
-                bail!("中に、鍵やトークンに見えるものがあるので送らない: {shown}");
-            }
+        let o = git_command(top, &["cat-file", "blob", id]).stdin(Stdio::null()).output()?;
+        if !o.status.success() {
+            bail!("中身が読めないので送らない: {shown}");
+        }
+        if has_secret(&o.stdout) {
+            bail!("中に、鍵やトークンに見えるものがあるので送らない: {shown}");
         }
     }
     Ok(())
@@ -241,7 +254,7 @@ fn look(top: &Path, tree: &str) -> Result<()> {
 fn secret_name(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     let sample = [".tpl", ".example", ".sample", ".template"].iter().any(|e| name.ends_with(e));
-    let env = name == ".env" || name.starts_with(".env.");
+    let env = name.ends_with(".env") || name.starts_with(".env.");
     let key = [".p8", ".p12", ".pfx", ".pem", ".key", ".keychain", ".keychain-db", ".mobileprovision"];
     let known = ["id_rsa", "id_ed25519", "id_ecdsa", ".netrc", ".npmrc", "credentials.json"];
     (env && !sample) || key.iter().any(|e| name.ends_with(e)) || known.contains(&name.as_str())
@@ -369,9 +382,12 @@ fn push(h: &Host, cwd: &Path, commit: &str, job: &str) -> Result<()> {
 
 /// 手元で受けたシグナル(向こうに伝えるため)
 static CAUGHT: AtomicI32 = AtomicI32::new(0);
+/// 受けた回数
+static TIMES: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn catch(sig: libc::c_int) {
     CAUGHT.store(sig, Ordering::SeqCst);
+    TIMES.fetch_add(1, Ordering::SeqCst);
 }
 
 /// 新しい頼みの番号
@@ -461,6 +477,11 @@ fn follow(h: &Host, start: Start) -> Outcome {
                 break Outcome::Unknown(format!("{e:#}"));
             }
         }
+        // つながらないまま止められたら、長くは待たない(2度押されたら、すぐ)
+        let times = TIMES.load(Ordering::SeqCst);
+        if times > 1 || (times == 1 && heard.elapsed() > Duration::from_secs(10).min(give_up)) {
+            break Outcome::Unknown("止めたが、つながらないので、向こうで止まったかは分からない".into());
+        }
         if heard.elapsed() > give_up {
             break Outcome::Unknown("つなぎ直せないので、どう終わったか分からない".into());
         }
@@ -479,7 +500,8 @@ fn follow(h: &Host, start: Start) -> Outcome {
 fn stop_when_caught(h: Host, job: String, over: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         while !over.load(Ordering::SeqCst) {
-            if CAUGHT.load(Ordering::SeqCst) != 0 && matches!(ask(&h, Op::Stop { job: job.clone() }), Ok(Some(_))) {
+            let sig = CAUGHT.load(Ordering::SeqCst);
+            if sig != 0 && matches!(ask(&h, Op::Stop { job: job.clone(), sig }), Ok(Some(Line::Ok))) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -526,7 +548,7 @@ mod tests {
 
     #[test]
     fn secrets_are_told_by_name_and_by_what_is_inside() {
-        for n in [".env", "a/.env.local", "AuthKey_X.p8", "x/id_ed25519", "k.PEM"] {
+        for n in [".env", "prod.env", "a/.env.local", "AuthKey_X.p8", "x/id_ed25519", "k.PEM"] {
             assert!(secret_name(n), "{n}");
         }
         for n in ["app.env.tpl", ".env.example", "src/keys.rs", "environment"] {

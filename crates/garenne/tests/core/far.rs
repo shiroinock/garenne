@@ -120,6 +120,10 @@ fn what_is_here_now_runs_there_and_looks_the_same() {
     f.write("repo/sub/c.txt", "c\n");
     let o = f.command(&["run", "--", "ls"]).current_dir(f.repo().join("sub")).output().unwrap();
     assert_eq!(text(&o), ("c.txt\n".into(), String::new()));
+    // 前に残したものを、いまの .gitignore が無視しなければ、残さない。壊れた作業場所は、作り直す
+    f.write("repo/.gitignore", "/junk\n");
+    f.write("home/garenne-far/garenne.git/worktrees/0/index.lock", "");
+    assert_eq!(text(&f.run("ls target; cat a.txt")).0, "two\n");
     // シグナルで落ちたことも、無いコマンドも、手元と同じに見える
     assert_eq!(f.run("kill -TERM $$").status.signal(), Some(libc::SIGTERM));
     let o = f.command(&["run", "--", "/nai/command"]).output().unwrap();
@@ -140,6 +144,9 @@ fn a_cut_link_is_read_on_from_where_it_was() {
     assert_eq!((o.status.code(), out.as_str()), (Some(3), "1\n2\n3\n4\n5\n6\n7\n8\n9\n"), "{err}");
     assert_eq!(std::fs::read_to_string(count).unwrap(), "x\n");
     assert!(err.contains("つなぎが切れた"), "{err}");
+    // 終わったあとに読み直しても、長い出力が最後まで届く
+    let o = f.run("head -c 9000000 /dev/zero | tr '\\0' x; exit 4");
+    assert_eq!((o.status.code(), o.stdout.len()), (Some(4), 9_000_000));
 }
 
 #[test]
@@ -166,13 +173,21 @@ fn what_is_not_known_is_never_taken_as_passed() {
 
     // 向こうで、流す側が落ちた
     std::fs::remove_file(&up).unwrap();
-    let c = f.spawn(&format!("touch '{}'; exec sleep 5", up.display()));
+    let late = f.dir.join("late");
+    let c = f.spawn(&format!("touch '{}'; sleep 4; touch '{}'", up.display(), late.display()));
     f.wait("up");
     let job = f.jobs().into_iter().find(|j| j.extension().is_none()).unwrap();
     let pid: i32 = std::fs::read_to_string(job.join("pid")).unwrap().parse().unwrap();
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
     let o = c.wait_with_output().unwrap();
     assert!(o.status.code() == Some(125) && text(&o).1.contains("居なくなった"), "{o:?}");
+    // 残っていたものは、次に同じ場所で流す前に落とす
+    ok(&f.run("sleep 5"));
+    assert!(!late.exists());
+
+    // 相手が決まっていなくても、流していないと分かる
+    std::fs::remove_file(f.dir.join("config/garenne/far.toml")).unwrap();
+    assert_eq!(f.run("exit 0").status.code(), Some(125));
 }
 
 #[test]
@@ -189,6 +204,16 @@ fn keys_and_huge_files_are_not_sent() {
     f.write("repo/a.txt", &format!("one\nt = ops{}{}\n", "_", "e".repeat(60)));
     refused("a.txt");
     f.write("repo/a.txt", "one\n");
+    git_in(&f.repo(), &["update-index", "--assume-unchanged", "a.txt"]);
+    refused("assume-unchanged");
+    git_in(&f.repo(), &["update-index", "--no-assume-unchanged", "a.txt"]);
+    git_in(&f.repo(), &["init", "-q", "inner"]);
+    git_in(
+        &f.repo().join("inner"),
+        &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "1", "--allow-empty"],
+    );
+    refused("サブモジュール");
+    std::fs::remove_dir_all(f.repo().join("inner")).unwrap();
     std::fs::File::create(f.repo().join("big.bin")).unwrap().set_len(51 << 20).unwrap();
     refused("big.bin");
 }
@@ -204,6 +229,15 @@ fn stopping_here_stops_it_there() {
     unsafe { libc::kill(c.id() as i32, libc::SIGINT) };
     let o = c.wait_with_output().unwrap();
     assert_eq!((o.status.code(), text(&o).0.as_str()), (Some(9), "bye\n"), "{o:?}");
+    // 受けたのと同じシグナルが届く
+    let up = f.dir.join("up2");
+    let c = f.spawn(&format!(
+        "trap 'echo int; exit 1' INT; trap 'echo term; exit 2' TERM; touch '{}'; while :; do sleep 0.1; done",
+        up.display()
+    ));
+    f.wait("up2");
+    unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
+    assert_eq!(text(&c.wait_with_output().unwrap()).0, "term\n");
 }
 
 #[test]
@@ -233,6 +267,12 @@ fn the_door_takes_only_what_it_should() {
     // 同じ番号は1度だけ。中身が違えば断る
     assert!(start("bbbbbbbbbb", "").contains(r#""t":"ok""#) && start("bbbbbbbbbb", "").contains(r#""t":"ok""#));
     assert!(start("bbbbbbbbbb", "sub").contains("違う頼み"));
+    // 止める知らせが先に届いたら、あとから頼みが届いても流さない
+    let ask = serde_json::json!({"v": 1, "op": "stop", "job": "cccccccccc", "sig": libc::SIGTERM});
+    assert!(text(&serve("garenne-far", &format!("{ask}\n"))).0.contains(r#""t":"ok""#));
+    assert!(start("cccccccccc", "").contains(r#""t":"ok""#));
+    let ask = serde_json::json!({"v": 1, "op": "read", "job": "cccccccccc", "from": 0});
+    assert!(text(&serve("garenne-far", &format!("{ask}\n"))).0.contains(r#""signal":15"#));
     // 届いていない中身では、流さない
     let ask = serde_json::json!({"v": 1, "op": "read", "job": "bbbbbbbbbb", "from": 0});
     assert!(text(&serve("garenne-far", &format!("{ask}\n"))).0.contains(r#""t":"failed""#));

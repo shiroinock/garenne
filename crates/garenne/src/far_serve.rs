@@ -50,7 +50,7 @@ pub fn serve(root: &Path) -> Result<()> {
         Ok(r) => match r.op {
             Op::Hello => repo(root).map(drop),
             Op::Start(s) => start(root, &s),
-            Op::Stop { job } => job_dir(root, &job).and_then(|d| Ok(std::fs::write(d.join("stop"), "")?)),
+            Op::Stop { job, sig } => stop(root, &job, sig),
             Op::Read { job, from } => return job_dir(root, &job).and_then(|d| read(&d, from)).or_else(refuse),
         },
         Err(e) => Err(e).context("頼みが読めない"),
@@ -97,6 +97,22 @@ fn job_dir(root: &Path, job: &str) -> Result<PathBuf> {
         bail!("その番号の頼みは無い");
     }
     Ok(d)
+}
+
+/// 止める印を置く(読みかけを見られないように、置き換えで書く)
+fn stop(root: &Path, job: &str, sig: i32) -> Result<()> {
+    if !valid(job) || ![libc::SIGINT, libc::SIGTERM, libc::SIGHUP].contains(&sig) {
+        bail!("頼みの形が違う");
+    }
+    let dir = root.join("jobs").join(job);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("stop.new"), sig.to_string())?;
+    Ok(std::fs::rename(dir.join("stop.new"), dir.join("stop"))?)
+}
+
+/// 止めるよう頼まれていれば、そのシグナル
+fn stopped(dir: &Path) -> Option<i32> {
+    std::fs::read_to_string(dir.join("stop")).ok()?.parse().ok()
 }
 
 /// ファイルに鍵をかける。`wait` でなければ、取れないときは無し
@@ -185,6 +201,7 @@ fn read(dir: &Path, from: u64) -> Result<()> {
         // 居なくなったかは、読む前に見る(読んだあとに書かれた終わりを、見落とさないように)
         let gone = lock(&dir.join("alive"), false)?.is_some();
         let (lines, next) = lines_from(&dir.join("log"), at)?;
+        let more = next > at;
         at = next;
         for l in lines {
             if n >= from {
@@ -195,6 +212,10 @@ fn read(dir: &Path, from: u64) -> Result<()> {
             if matches!(l, Line::End { .. } | Line::Failed { .. }) {
                 return Ok(());
             }
+        }
+        // 長い記録は、分けて読む
+        if more {
+            continue;
         }
         if gone {
             return say(&Line::Lost);
@@ -250,6 +271,7 @@ pub fn work(root: &Path, job: &str) -> Result<()> {
     let log = Arc::new(Mutex::new(Log(log, 0)));
     let done = slot(root, &dir).and_then(|slot| match slot {
         Some((_held, at)) => {
+            clear_left(&at.with_extension("group"));
             place(root, &at, &s)?;
             launch(&at, &dir, &s, &log).map(Some)
         }
@@ -259,7 +281,7 @@ pub fn work(root: &Path, job: &str) -> Result<()> {
     let mut log = log.lock().unwrap();
     match done {
         Ok(Some(st)) => log.add(|n| Line::End { n, code: st.code(), signal: st.signal() }),
-        Ok(None) => log.add(|n| Line::End { n, code: None, signal: Some(libc::SIGINT) }),
+        Ok(None) => log.add(|n| Line::End { n, code: None, signal: Some(stopped(&dir).unwrap_or(libc::SIGINT)) }),
         Err(e) => log.add(|n| Line::Failed { n, why: format!("{e:#}") }),
     }
 }
@@ -267,14 +289,14 @@ pub fn work(root: &Path, job: &str) -> Result<()> {
 /// 空いている作業場所を待つ
 fn slot(root: &Path, dir: &Path) -> Result<Option<(File, PathBuf)>> {
     loop {
+        if stopped(dir).is_some() {
+            return Ok(None);
+        }
         for i in 0..SLOTS {
             let at = root.join("slots").join(i.to_string());
             if let Some(f) = lock(&at.with_extension("lock"), false)? {
                 return Ok(Some((f, at)));
             }
-        }
-        if dir.join("stop").exists() {
-            return Ok(None);
         }
         std::thread::sleep(LOOK * 4);
     }
@@ -286,22 +308,50 @@ fn place(root: &Path, at: &Path, s: &Start) -> Result<()> {
     if git(&repo, &["rev-parse", "--verify", &format!("{}^{{tree}}", s.commit)])?.trim() != s.tree {
         bail!("届いた中身の番号が、頼みと違う");
     }
+    // 途中で止まった git の鍵などが残っていると、直らない。そのときは、作業場所ごと作り直す
+    fill(root, &repo, at, s).or_else(|_| {
+        std::fs::remove_dir_all(at)?;
+        fill(root, &repo, at, s)
+    })
+}
+
+fn fill(root: &Path, repo: &Path, at: &Path, s: &Start) -> Result<()> {
     if !at.join(".git").exists() {
         let _one = lock(&root.join("repo.lock"), true)?;
         let _ = std::fs::remove_dir_all(at);
-        git(&repo, &["worktree", "prune"])?;
+        git(repo, &["worktree", "prune"])?;
         let to = at.to_str().context("置き場の名前が読めない")?;
-        git(&repo, &["worktree", "add", "--quiet", "--detach", "--no-checkout", to, &s.commit])?;
+        git(repo, &["worktree", "add", "--quiet", "--detach", "--no-checkout", to, &s.commit])?;
     }
     git(at, &["reset", "--quiet", "--hard", &s.commit])?;
     let mut clean = vec!["clean", "-ffdxq"];
     clean.extend(s.keep.iter().flat_map(|k| ["-e", k.as_str()]));
     git(at, &clean)?;
-    let left = git(at, &["status", "--porcelain", "--untracked-files=all"])?;
+    let status = || git(at, &["status", "--porcelain", "--untracked-files=all"]);
+    let mut left = status()?;
+    // 残したものを、送られてきた .gitignore がもう無視していない。残さずに、まっさらにする
+    if !left.is_empty() {
+        git(at, &["clean", "-ffdxq"])?;
+        left = status()?;
+    }
     if git(at, &["rev-parse", "HEAD"])?.trim() != s.commit || !left.is_empty() {
         bail!("作業場所を、届いた中身と同じにできない: {}", left.lines().next().unwrap_or_default());
     }
     Ok(())
+}
+
+/// 流す側だけが落ちて、前に流したものが残っていれば、落とす(同じ場所に、あとから書かれないように)
+fn clear_left(mark: &Path) {
+    let Ok(text) = std::fs::read_to_string(mark) else { return };
+    let mut n = text.split(' ').filter_map(|v| v.parse::<u64>().ok());
+    if let (Some(group), Some(start)) = (n.next(), n.next()) {
+        // その番号のプロセスが別のものに替わっていれば、前の組はもう無い(組が残っているあいだ、番号は使い回されない)
+        let other = crate::process::process_start(group as u32).is_some_and(|s| s != start);
+        if group > 1 && !other {
+            unsafe { libc::killpg(group as i32, libc::SIGKILL) };
+        }
+    }
+    let _ = std::fs::remove_file(mark);
 }
 
 fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std::process::ExitStatus> {
@@ -323,6 +373,8 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
         }
     };
     let group = child.id() as i32;
+    let mark = at.with_extension("group");
+    let _ = std::fs::write(&mark, format!("{group} {}", crate::process::process_start(child.id()).unwrap_or(0)));
     let pump = |fd: u8, mut from: Box<dyn Read + Send>| {
         let log = log.clone();
         std::thread::spawn(move || {
@@ -341,9 +393,11 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
             break st;
         }
         match asked {
-            None if dir.join("stop").exists() => {
-                asked = Some(Instant::now());
-                unsafe { libc::killpg(group, libc::SIGINT) };
+            None => {
+                if let Some(sig) = stopped(dir) {
+                    asked = Some(Instant::now());
+                    unsafe { libc::killpg(group, sig) };
+                }
             }
             Some(t) if t.elapsed() > STOP_WAIT => _ = unsafe { libc::killpg(group, libc::SIGKILL) },
             _ => {}
