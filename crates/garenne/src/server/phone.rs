@@ -692,6 +692,11 @@ pub(super) async fn run_push(core: Arc<Core>) {
         let data = core.data_dir.clone();
         let stop = tokio::task::spawn_blocking(move || crate::push::stopped(&data)).await;
         let stop = stop.unwrap_or(Some(crate::push::Stop::Told));
+        if stop.is_some() {
+            // op を呼んでいるあいだに本体が落ちると、読めなかったことを書けていない
+            let data = core.data_dir.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::push::note_key(&data, false)).await;
+        }
         // 窓口がいないか、知らせる前に本体が落ちたら、届くまで知らせ直す
         if stop == Some(crate::push::Stop::Untold) && tell == 0 && !tell_stop(&core).await {
             tell = 12;

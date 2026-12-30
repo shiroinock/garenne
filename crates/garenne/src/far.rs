@@ -4,6 +4,7 @@
 //! SSH の上の git で渡すので、向こうは「どの中身を流したか」を番号で確かめられる。頼みには番号を付け、同じ番号は何度届いても
 //! 1度だけ流す。出力は向こうに番号つきで残り、切れたら続きの番号から読む。流れたか分からないものを、通ったことにしない。
 
+use crate::setup::{Feature, Made, Step};
 use crate::worktree::{git, git_command};
 use anyhow::{Context, Result, bail};
 use base64ct::{Base64, Encoding};
@@ -87,6 +88,63 @@ impl Host {
         }
         v
     }
+}
+
+/// 人が作るものと、片付ける順(`setup.rs`)
+pub fn setup() -> Feature {
+    let made = |key: &str, what: &str, place: &str, undo: &str| Made {
+        key: key.into(),
+        what: what.into(),
+        place: place.into(),
+        undo: undo.into(),
+    };
+    Feature {
+        id: "far".into(),
+        name: "別の Mac での検査".into(),
+        files: vec!["far.toml".into()],
+        data: vec![],
+        made: vec![
+            made(
+                "user",
+                "検査専用の利用者",
+                "向こうの Mac の「システム設定」→「ユーザとグループ」",
+                "ホームフォルダごと消す(受け口の鍵の行と、置き場の `~/garenne-far` も一緒に消える)。",
+            ),
+            made(
+                "ssh-key",
+                "この Mac の SSH の鍵",
+                "設定に `key` で書いた場所(無ければ `~/.ssh`)",
+                "この検査のためだけに作ったものなら、鍵と `.pub` を消す。ほかでも使っているなら、そのままでよい。",
+            ),
+        ],
+    }
+}
+
+/// 用意の手順(`docs/setup/far.md` に書き出す)
+pub const STEPS: &[Step] = &[
+    Step { makes: &["ssh-key"], how: "この Mac で、検査のためだけの SSH の鍵を作る。" },
+    Step {
+        makes: &["user"],
+        how: "向こうの Mac に、検査専用の、管理者でない利用者を作る。`~/.ssh/authorized_keys` に、この口だけを許す形で鍵を書く。シェルは開けず、転送もできない。シークレットもログインも置かない(送ったコードが、その利用者としてそのまま動くため)。
+
+```text
+restrict,from=\"100.64.0.0/10\",command=\"<garenne の場所> far serve\" ssh-ed25519 …
+```",
+    },
+    Step {
+        makes: &["far.toml"],
+        how: "この Mac の `~/.config/garenne/far.toml` に、相手と、要れば鍵の場所を書く。
+
+```toml
+host = \"garenne-ci@mini\"
+key = \"<SSH の鍵のファイル>\"
+```",
+    },
+];
+
+/// 設定に書いてある、相手と鍵のファイルの場所
+pub fn places(text: &str) -> Vec<String> {
+    toml::from_str::<Host>(text).into_iter().flat_map(|h| std::iter::once(h.host).chain(h.key)).collect()
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -40,7 +40,7 @@ pub struct Step {
 pub struct Feature {
     pub id: String,
     pub name: String,
-    /// `$XDG_CONFIG_HOME/garenne/` に置くファイル。始めの1つがあるあいだ、機能は動く
+    /// `$XDG_CONFIG_HOME/garenne/` に置くファイル。どれか1つでも無ければ、機能は動かない
     pub files: Vec<String>,
     /// 一緒に消す、データの置き場の記録
     pub data: Vec<String>,
@@ -55,11 +55,26 @@ struct Known {
     steps: &'static [Step],
     /// 設定はあるのに、使っていないわけ
     unused: fn(&Path, &Rec, u64) -> Option<String>,
+    /// 設定のファイル1つに書いてある、ほかに作ったものの場所(鍵や番号の値は返さない)
+    places: fn(&str) -> Vec<String>,
 }
 
 /// 機能のコードを消すときは、先に `garenne setup` で残りを片付けてもらい、`docs/setup/` の手順と一緒に消す
-const FEATURES: &[Known] =
-    &[Known { feature: crate::push::setup, steps: crate::push::STEPS, unused: crate::push::unused }];
+const FEATURES: &[Known] = &[
+    Known {
+        feature: crate::push::setup,
+        steps: crate::push::STEPS,
+        unused: crate::push::unused,
+        places: crate::push::places,
+    },
+    Known {
+        feature: crate::far::setup,
+        steps: crate::far::STEPS,
+        // 使ったかは残していないので、設定を外したときだけ出す
+        unused: |_, _, _| None,
+        places: crate::far::places,
+    },
+];
 
 /// 1つの機能の、使っている様子と、片付けたところ
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -76,6 +91,9 @@ pub struct Rec {
     /// 設定を外してある
     #[serde(default)]
     off: bool,
+    /// 設定のファイルに書いてあった場所
+    #[serde(default)]
+    places: Vec<String>,
     /// 使わなくなったと分かった時刻
     #[serde(default)]
     unused_ms: Option<u64>,
@@ -102,6 +120,8 @@ pub struct Unused {
     pub files: Vec<PathBuf>,
     /// 人が片付けるもの(順番どおり。済んだものは入れない)
     pub left: Vec<Made>,
+    /// 設定のファイルに書いてあった、ほかに作ったものの場所(ファイルを消したあとも、片付ける相手が分かるように)
+    pub places: Vec<String>,
     /// 残すと人が決めたわけ(片付けるものとしては数えず、窓口にも知らせない)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
@@ -188,14 +208,16 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
             used_ms: None,
             bad_ms: None,
             off: false,
+            places: Vec::new(),
             unused_ms: None,
             told: false,
             done: BTreeMap::new(),
             kept: None,
         });
         rec.feature = feature;
-        let main = rec.feature.files.first().cloned().unwrap_or_default();
-        let on = files.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(&main)));
+        let there = |f: &&String| files.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(f)));
+        let missing = rec.feature.files.iter().find(|f| !there(f)).cloned();
+        let on = missing.is_none();
         if on && rec.off {
             // また使い始めた。前に使っていたころの時刻と、片付けた印・残す印は、当てにならない
             (rec.first_ms, rec.used_ms, rec.bad_ms, rec.unused_ms) = (now, None, None, None);
@@ -203,9 +225,17 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
             rec.done.clear();
         }
         rec.off = !on;
+        // 替えた場所も足していく。前の場所に作ったものも、片付けるまでは残っている
+        for p in files.iter().filter_map(|p| std::fs::read_to_string(p).ok()) {
+            for place in k.map(|(k, _)| (k.places)(&p)).unwrap_or_default() {
+                if !rec.places.contains(&place) {
+                    rec.places.push(place);
+                }
+            }
+        }
         let why = match k {
             None => Some("この版の garenne には、もう無い機能".into()),
-            Some(_) if !on => Some(format!("設定({main})を外してある")),
+            Some(_) if !on => Some(format!("設定({})を外してある", missing.unwrap_or_default())),
             Some((k, _)) => (k.unused)(data, rec, now),
         };
         let Some(why) = why else {
@@ -214,12 +244,20 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
         };
         rec.unused_ms.get_or_insert(now);
         let left: Vec<Made> = rec.feature.made.iter().filter(|m| !rec.done.contains_key(&m.key)).cloned().collect();
+        let files: Vec<PathBuf> = files.into_iter().chain(records(data, &rec.feature)).collect();
         if files.is_empty() && left.is_empty() {
             book.remove(&id);
             continue;
         }
-        let files = files.into_iter().chain(records(data, &rec.feature)).collect();
-        out.push(Unused { id, name: rec.feature.name.clone(), why, files, left, kept: rec.kept.clone() });
+        out.push(Unused {
+            id,
+            name: rec.feature.name.clone(),
+            why,
+            files,
+            left,
+            places: rec.places.clone(),
+            kept: rec.kept.clone(),
+        });
     }
     Ok(out)
 }
@@ -297,6 +335,10 @@ pub fn lines(u: &Unused) -> Vec<String> {
         out.push("  この Mac のファイル:".into());
         out.extend(u.files.iter().map(|p| format!("    {}", p.display())));
         out.push(format!("    片付けるなら: garenne setup remove {}(消すものを見せるだけ。--yes で消す)", u.id));
+    }
+    if !u.left.is_empty() && !u.places.is_empty() {
+        out.push("  設定に書いてあった場所(片付ける相手は、ここから分かる):".into());
+        out.extend(u.places.iter().map(|p| format!("    {p}")));
     }
     if !u.left.is_empty() {
         out.push("  人が片付けるもの(この順に):".into());
@@ -559,6 +601,9 @@ mod tests {
         // 登録の記録が読めなければ、登録が無いとは言わない
         std::fs::write(d.join("phone.jsonl"), "{\"v\":9}\n").unwrap();
         assert_eq!(why(33 * day, &|_| {}), None);
+        std::fs::rename(c.join("push.env.tpl"), c.join("push.env.tpl.off")).unwrap();
+        assert!(why(33 * day, &|_| {}).unwrap().contains("push.env.tpl"), "どれか1つでも無ければ動かない");
+        std::fs::rename(c.join("push.env.tpl.off"), c.join("push.env.tpl")).unwrap();
         std::fs::rename(c.join("push.toml"), c.join("push.toml.off")).unwrap();
         assert!(why(33 * day, &|_| {}).unwrap().contains("外して"));
         let u = refresh(&mut book, Some(&c), &d, 33 * day).unwrap().pop().unwrap();
@@ -590,6 +635,7 @@ mod tests {
             used_ms: Some(1),
             bad_ms: None,
             off: false,
+            places: Vec::new(),
             unused_ms: None,
             told: false,
             done: BTreeMap::new(),

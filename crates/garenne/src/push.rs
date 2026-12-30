@@ -74,7 +74,7 @@ pub fn setup() -> Feature {
             made(
                 "op",
                 "`op` を呼ぶスクリプトと、サービスアカウントのトークン",
-                "push.toml に書いた場所と、トークンの置き場(キーチェーンなど)",
+                "設定に書いた場所と、トークンの置き場(キーチェーンなど)",
                 "通知のためだけに作ったものなら、1Password のサイトでサービスアカウントを消し、トークンとスクリプトも消す。ほかでも使っているなら、そのままでよい。",
             ),
             made(
@@ -97,6 +97,21 @@ pub fn setup() -> Feature {
             ),
         ],
     }
+}
+
+/// 設定に書いてある、`op` のスクリプトと、1Password のアイテムの場所。値を書き間違えて入れていることもあるので、`op://` で始まる
+/// ものだけを、アイテムの名前まで返す
+pub fn places(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = toml::from_str::<File>(text).into_iter().map(|f| f.op).collect();
+    for l in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        let v = l.split_once('=').map(|(_, v)| v.trim().trim_matches('"')).unwrap_or_default();
+        let item: Vec<&str> = v.strip_prefix("op://").unwrap_or_default().split('/').take(2).collect();
+        if let [vault, item] = item[..] {
+            out.push(format!("op://{vault}/{item}"));
+        }
+    }
+    out.dedup();
+    out
 }
 
 /// 用意の手順(`docs/setup/push.md` に書き出す)
@@ -927,6 +942,14 @@ mod tests {
         let a = judge("403", r#"{"reason":"InvalidProviderToken"}"#);
         assert!(!a.gone && a.why.unwrap().contains("InvalidProviderToken"));
         assert!(!judge("000", "").gone);
+    }
+
+    #[test]
+    fn only_places_are_remembered() {
+        let t = "# op://x/y/z\nGARENNE_APNS_KEY=op://v/i/key.p8\nGARENNE_APNS_KEY_ID=\"op://v/i/key_id\"\nGARENNE_APNS_TEAM_ID=TEAM123456\n-----BEGIN PRIVATE KEY-----\n";
+        assert_eq!(places(t), ["op://v/i"]);
+        assert_eq!(places("op = \"~/bin/op\"\n"), ["~/bin/op"]);
+        assert!(places("op = \"~/bin/op\"\nkey = \"himitsu\"\n").is_empty() && places("himitsu").is_empty());
     }
 
     #[test]

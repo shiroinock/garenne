@@ -26,8 +26,9 @@ fn a_removed_setting_is_shown_until_everything_is_cleaned_up() {
     // 登録した端末があり、設定もそろっている
     let joined = r#"{"v":1,"at_ms":1,"t":"joined","device":{"id":"d1","name":"n","node":"x","hash":"hidden-hash"}}"#;
     std::fs::write(data.join("phone.jsonl"), format!("{joined}\n")).unwrap();
-    std::fs::write(config.join("push.env.tpl"), "GARENNE_APNS_KEY=op://hidden-vault/i/k\n").unwrap();
-    std::fs::write(config.join("push.toml.tmp"), "op = \"/hidden-op\"\n").unwrap();
+    std::fs::write(config.join("push.env.tpl"), "GARENNE_APNS_KEY=op://v/i/k\nGARENNE_APNS_KEY_ID=hidden-id\n")
+        .unwrap();
+    std::fs::write(config.join("push.toml.tmp"), "op = \"/opt/op-for-notice\"\n").unwrap();
     std::fs::rename(config.join("push.toml.tmp"), config.join("push.toml")).unwrap();
     let kept = || std::fs::read_to_string(data.join("setup.json")).unwrap_or_default();
     wait("設定を覚えない", &|| kept().contains("push.toml") && kept().contains("\"unused_ms\": null"));
@@ -72,7 +73,12 @@ fn a_removed_setting_is_shown_until_everything_is_cleaned_up() {
     assert!(!l.cli(&["setup", "done", "push", &keys[1]]).status.success(), "順番を飛ばせない");
     for (i, k) in keys.iter().enumerate() {
         assert_eq!(left()[0]["left"].as_array().unwrap().len(), keys.len() - i);
-        assert!(!kept().contains("hidden"), "{}", kept());
+        // 設定を消したあとも、どこを片付けるかは分かる。値は残さない
+        assert!(
+            kept().contains("op://v/i") && kept().contains("/opt/op-for-notice") && !kept().contains("hidden"),
+            "{}",
+            kept()
+        );
         ok(&l.cli(&["setup", "done", "push", k]));
     }
     assert!(left().is_empty() && ok(&l.cli(&["setup"])).contains("無い"));
