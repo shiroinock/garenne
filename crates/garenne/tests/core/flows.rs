@@ -1751,6 +1751,44 @@ fn nits_are_not_written_when_the_table_says_to_ask() {
     assert!(!std::fs::read_to_string(dir.join("gh.calls")).unwrap().contains("comments -f"), "issue に書いた");
 }
 
+/// 検査で止まったときの質問に、人が言葉を添えたら、そのあとのマージも人が決める
+#[test]
+fn words_on_another_question_also_leave_the_merge_to_the_human() {
+    for by_words in [true, false] {
+        let l = Launcher::with_env(FAST);
+        let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+        let (id, lead, slot) = task_with(
+            &l,
+            "id = \"test\"\nkind = \"script\"\nrun = [\"sh\", \"-c\", \"test -f good.txt\"]\non_fail = \"impl\"\nmax_failures = 1\n\
+             [[step]]\nid = \"review\"\nkind = \"review\"\ntier = \"light\"\non_fail = \"impl\"\n\
+             [[step]]\nid = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+             [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\", \"review\"]\non_fail = \"impl\"\n\
+             [[step]]\nid = \"merge\"\nkind = \"script\"\nbuiltin = \"merge\"\non_fail = \"impl\"\n",
+        );
+        let dir = fake_github(&l, &slot);
+        answer_review(&l, &[]);
+        std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+        std::fs::write(dir.join("body.md"), "本文\n").unwrap();
+        let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
+        run(&["task", "pr", "plan", "題", "--body-file", dir.join("body.md").to_str().unwrap(), "--task", &id]);
+        commit(&slot, "a.txt");
+        run(&["task", "flow", "start", "mini", "--task", &id]);
+        let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+        run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]);
+        let f = wait_flow(&l, &id, |f| f["status"]["limit"] == true);
+        let ask = format!("{id}/flow-{}", f["asked"]);
+        if by_words {
+            ok(&l.cli(&["answer", &ask, "other", "直したら、マージの前に私に見せて"]));
+        }
+        commit(&slot, "good.txt");
+        ok(&l.cli_as(Some(&desk), &["answer", &ask, "retry"]));
+        let f = wait_flow(&l, &id, |f| f["at"] == "merge" && !f["status"]["consent"].is_null());
+        assert_eq!(f["status"]["desk"].is_null(), by_words, "{f}");
+        assert_eq!(f["status"]["reason"].as_str().unwrap().contains("私に見せて"), by_words, "{f}");
+        assert_eq!(lines(dir.join("merges")), 0);
+    }
+}
+
 /// 窓口がいなければ、画面にも、窓口を待っているとは見せない
 #[test]
 fn a_missing_desk_is_not_waited_for_on_the_screen() {

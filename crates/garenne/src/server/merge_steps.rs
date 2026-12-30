@@ -37,7 +37,15 @@ enum Ready {
 }
 
 /// `level` は、任せる範囲の表で、マージをどこまで任せてあるか。`write` は、小さい指摘を issue に書くのを。`other` は、ふつうの条件から外れるもの(`merge_other`)
-fn ready(t: &TaskRec, head: &str, level: Level, other: Level, write: Level, waited: Waited) -> Result<Ready> {
+fn ready(
+    t: &TaskRec,
+    head: &str,
+    level: Level,
+    other: Level,
+    write: Level,
+    waited: Waited,
+    words: impl Fn(&str) -> Option<String>,
+) -> Result<Ready> {
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let wf = crate::workflow::parse(&f.def)?;
     let i = wf.steps.iter().position(|s| s.id == f.at).context("定義に今の段が無い")?;
@@ -104,6 +112,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, write: Level, wait
     // 分からなければ、人に聞くほうに倒れる
     let files: Option<Vec<String>> =
         change.ok().map(|c| c.files.iter().map(|f| f.to_string_lossy().into_owned()).collect());
+    let words = words(&url);
     let facts = Facts {
         head,
         pr: &seen,
@@ -111,7 +120,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, write: Level, wait
         steps: &wf.steps[..i],
         files: files.as_deref(),
         nits_kept,
-        words: t.human_merges.as_deref(),
+        words: words.as_deref(),
     };
     let passed = format!("関門を通った: {url}");
     let with = |odd: &[String]| match odd.is_empty() {
@@ -159,20 +168,27 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         // 確かめたときの積み順(確かめているあいだに積んだと書かれたら、確かめ直す)
         let stack = |t: &TaskRec| t.prs.iter().map(|p| (p.n, p.on)).collect::<Vec<_>>();
         let seen = stack(&t);
-        let wait = match blocking(move || ready(&t, &h, level, other, write, Waited { push: late, ci: late })).await {
+        // 「マージは人が決める」は、PR が分かってから、頼む直前の様子で見る
+        let (core, id) = (s.core.clone(), s.t.id.clone());
+        let words = move |url: &str| {
+            let t = core.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            t.human_merges(&id, url).map(String::from)
+        };
+        let waited = Waited { push: late, ci: late };
+        let wait = match blocking(move || ready(&t, &h, level, other, write, waited, words)).await {
             Ok(Ready::Go { at, url, base, permit }) => {
                 // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
                 // 分かる。確かめているあいだに待つことが付いていたら、書かずに確かめ直す(聞く側に回る)
                 let (id, h) = (s.t.id.clone(), head.clone());
                 let (core, why) = (s.core.clone(), Some(permit.why().to_string()));
+                let pr = url.clone();
                 let sent = with_tasks(s.core, move |t| {
+                    let words = t.human_merges(&id, &pr).is_some();
                     let same = core.scope.lock().unwrap_or_else(|e| e.into_inner()).table() == &table;
                     t.flow(&id, |t| {
                         let held = t.open_holds().next().is_some();
                         let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));
-                        let go = running(Some(t), n)
-                            && (ok || (!held && same && t.human_merges.is_none()))
-                            && stack(t) == seen;
+                        let go = running(Some(t), n) && (ok || (!held && same && !words)) && stack(t) == seen;
                         Ok(go.then_some(FlowEvent::MergeSent { n, head: h, why }))
                     })
                 });
@@ -248,11 +264,11 @@ pub(super) async fn merged(s: &StepCtx<'_>, n: u32, url: &str, head: Option<Stri
     let wf = crate::workflow::parse(&s.f.def)?;
     let (id, note, url) = (s.t.id.clone(), format!("{what}: {url}"), url.to_string());
     with_tasks(s.core, move |t| {
+        t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::Opened { url: url.clone() })))?;
         let plan = t.get(&id).and_then(|r| r.prs.iter().find(|p| p.url.as_deref() == Some(&url))).map(|p| p.n);
         if let Some(p) = plan {
             t.seen(&id, p, PrState::Merged, head)?;
         }
-        t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::Opened { url: url.clone() })))?;
         t.flow(&id, |t| {
             let f = t.flow.as_ref().filter(|_| running(Some(t), n));
             Ok(f.map(|f| {

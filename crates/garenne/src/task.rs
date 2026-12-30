@@ -93,9 +93,9 @@ pub struct TaskRec {
     /// 人が、選ばずに文で答えたこと(質問ごとに、いちばん新しいもの)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heard: Vec<Heard>,
-    /// マージは人が決める、となったわけ:許しを待つ質問に人が許す以外の答えをした・人がワークフローをやめた・窓口に任せてあった
-    /// ものを人に上げた。人がマージしてよいと言うまでは、やり直しても・commit が進んでも・ワークフローを始め直しても残し、人の
-    /// 言葉なしではマージしない
+    /// マージは人が決める、となったわけ:許しを待つ質問に人が許す以外の答えをした・どの質問にでも人が言葉を添えた・人がワークフローをやめた・窓口に任せてあった
+    /// ものを人に上げた。消すのは、その PR がマージされたときだけ(`PrSeen`)。人がよいと言ったのは、その commit だけへの
+    /// 許しなので、消さない(直したものは、もう一度人に聞く)。記録に読めない行があるときも、失ったかもしれないので立てる
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub human_merges: Option<String>,
     /// ワークフローが、上限まで落ちて止まったこと(古いものから。同じことをまた聞いているのかを、人に見せるため)
@@ -629,6 +629,16 @@ impl Tasks {
 
     pub fn get(&self, id: &str) -> Option<&TaskRec> {
         self.list.get(id)
+    }
+
+    /// PR `url` のマージは人が決める、となっていれば、そのわけ。同じ PR を前に受け持ったタスク(終わったものも)の分も見る
+    pub fn human_merges(&self, id: &str, url: &str) -> Option<&str> {
+        let has = |t: &&TaskRec| {
+            t.prs.iter().any(|p| p.url.as_deref() == Some(url))
+                || t.flow.as_ref().is_some_and(|f| f.pr.as_deref() == Some(url))
+        };
+        let own = self.get(id).and_then(|t| t.human_merges.as_deref());
+        own.or_else(|| self.all().filter(has).find_map(|t| t.human_merges.as_deref()))
     }
 
     /// セッションが入っている(終わっていない)タスク。リードは、2つ持つことがある
@@ -1515,7 +1525,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         Event::PrSeen { n, state, head } => {
             if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
                 p.turn(state, at_ms);
-                // 手でマージされたなら、その PR への言葉は済んだ(次の PR に持ち越さない)
+                // マージされたら、その PR への言葉は済んだ(次の PR に持ち越さない)。消すのは、ここだけ
                 if state == PrState::Merged && p.url.is_some() && p.url == t.flow.as_ref().and_then(|f| f.pr.clone()) {
                     t.human_merges = None;
                 }
@@ -1536,13 +1546,6 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 // 前の流れで止まったままのものは、もう直らない(次の流れの同じ名前の段で、直ったとみなさない)
                 t.stops.iter_mut().filter(|s| s.end.is_none()).for_each(|s| s.end = Some(StopEnd::Quit));
                 t.past_flows.push(std::sync::Arc::new(f.clone()));
-            }
-            use crate::flow::{Consent, FlowEvent};
-            if matches!(
-                flow,
-                FlowEvent::Consented { consent: Consent::Merge, .. } | FlowEvent::Consented { merge: true, .. }
-            ) {
-                t.human_merges = None;
             }
             let raised = matches!(flow, crate::flow::FlowEvent::Raised { .. });
             if raised && t.flow.as_ref().is_some_and(|f| f.left_to_desk()) {
@@ -1599,14 +1602,16 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             // 捨てるのは、人の答えだけ(前の版でリードや窓口が自分で決めたものは、読み直しても効かせず、聞き直す)
             let agreed = answer.choice == crate::ask::DISCARD && (answer.screen || answer.said.is_some());
             t.clean_agreed |= agreed;
-            // 許しを待つ質問に、人が許す以外の答えをしたか、人がやめたなら、あとで人がよいと言うまで、マージを任せない
+            // 人がやめたか、許しを待つ質問に許す以外の答えをしたか、どの質問にでも言葉を添えたなら、マージは人が決める(言葉に
+            // マージのことが書いてあるかは、本体には分からない)
             let human = answer.by.is_none() || answer.screen || answer.said.is_some();
             let flow = t.flow.as_ref().filter(|f| answer.ask == crate::ask::flow_id(&t.id, f.asked));
+            let words = answer.said.as_ref().or(answer.text.as_ref()).or(answer.note.as_ref());
             let holds = |f: &crate::flow::Flow| {
-                answer.choice == "stop" || (f.wants_consent() && answer.choice != crate::ask::ALLOW)
+                answer.choice != crate::ask::ALLOW && (answer.choice == "stop" || words.is_some() || f.wants_consent())
             };
             if human && flow.is_some_and(holds) {
-                let words = answer.said.as_ref().or(answer.text.as_ref()).unwrap_or(&answer.label).clone();
+                let words = words.unwrap_or(&answer.label).clone();
                 speak(t, words);
             }
             t.answers.push(answer);
@@ -1663,17 +1668,25 @@ fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {
 /// 記録の中身から、タスクを組み立てる。飛ばした行は `skipped` に渡す
 pub(crate) fn parse(id: &str, path: &Path, buf: &[u8], skipped: impl Fn(String)) -> Result<Option<TaskRec>> {
     let mut rec: Option<TaskRec> = None;
+    // 人が口を出した行だったかもしれないので、マージは人に聞く
+    let lost = |t: Option<&mut TaskRec>| {
+        if let Some(t) = t {
+            leave_to_human(t, "仕事の記録に、読めないところがある".into());
+        }
+    };
     for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
         // 読めない行と版の違う行は飛ばす(セッションの記録と同じ。新しい版の本体が書いた行があっても立ち上がるように)
         let line: Line<Event> = match serde_json::from_slice(raw) {
             Ok(l) => l,
             Err(e) => {
                 skipped(format!("{} の {} 行目を飛ばす: {e}", path.display(), i + 1));
+                lost(rec.as_mut());
                 continue;
             }
         };
         if line.v != LINE_VERSION {
             skipped(format!("{} の {} 行目は版が違うので飛ばす: {}", path.display(), i + 1, line.v));
+            lost(rec.as_mut());
             continue;
         }
         match (line.ev, rec.as_mut()) {
@@ -2069,5 +2082,62 @@ mod tests {
         assert!(no("看板のドラッグを修正するのは、よいですか?").contains("覚えていない"));
         assert!(no("verifyを飛ばしてよいですか?").contains("段の名前"));
         word(&asks[0], "verify-kit を入れてよいですか?").check(&t, &tickets).unwrap();
+    }
+
+    /// 「マージは人が決める」は、人がよいと言っても・やり直しても・始め直しても残り、その PR がマージされたら消える
+    #[test]
+    fn only_the_merge_ends_what_was_left_to_the_human() {
+        use crate::flow::{Consent, FlowEvent};
+        let dir = std::env::temp_dir().join(format!("garenne-human-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut ts = Tasks::load(&dir).unwrap();
+        let url = "https://github.com/me/p/pull/7";
+        let mut add = |n: &str| {
+            let mut t = from_created(n, 0, created(n));
+            t.prs = serde_json::from_value(serde_json::json!([{"n": 1, "title": "a", "url": url, "state": "open"}]))
+                .unwrap();
+            ts.list.insert(n.into(), t);
+        };
+        add("t-1");
+        add("t-2");
+        let flow = |t: &mut TaskRec, flow| apply(t, 1, Event::Flow { flow });
+        let start = || FlowEvent::Started {
+            name: "x".into(),
+            def: "description = \"x\"\n[[step]]\nid = \"a\"\nkind = \"script\"\nrun = [\"true\"]\n".into(),
+            first: "a".into(),
+            ticket: None,
+            named: false,
+            work: None,
+        };
+        let t = ts.list.get_mut("t-1").unwrap();
+        flow(t, start());
+        flow(t, FlowEvent::Opened { url: url.into() });
+        apply(t, 1, Event::Spoke { words: "まだ".into() });
+        flow(t, FlowEvent::Consented { consent: Consent::Merge, on: "h1".into(), merge: false });
+        assert!(t.flow.as_ref().unwrap().consented(Consent::Merge, "h1"));
+        flow(t, FlowEvent::Retried);
+        flow(t, FlowEvent::Stopped);
+        flow(t, start());
+        t.closed = true;
+        // 同じ PR を受け持った別のタスクからも見える
+        assert!(ts.human_merges("t-2", url).is_some_and(|w| w.contains("まだ")));
+        assert_eq!(ts.human_merges("t-2", "https://github.com/me/p/pull/8"), None);
+        let t = ts.list.get_mut("t-1").unwrap();
+        flow(t, FlowEvent::Opened { url: url.into() });
+        apply(t, 1, Event::PrSeen { n: 1, state: PrState::Merged, head: None });
+        assert_eq!(ts.human_merges("t-2", url), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 読めない行があれば、人が口を出した行だったかもしれないので、マージは人に聞く
+    #[test]
+    fn an_unreadable_line_leaves_the_merge_to_the_human() {
+        let line = |ev| serde_json::to_string(&Line { v: LINE_VERSION, at_ms: 1, ev }).unwrap();
+        let first = line(Event::Created(created("1")));
+        let read = |more: &str| {
+            parse("t-1", Path::new("x"), format!("{first}\n{more}\n").as_bytes(), |_| {}).unwrap().unwrap().human_merges
+        };
+        assert_eq!(read(""), None);
+        assert!(read("{\"v\":1,\"t\":\"later\"}").is_some() && read("{こわれた").is_some());
     }
 }

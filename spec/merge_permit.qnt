@@ -27,7 +27,7 @@ module merge_permit {
   var guarded: int -> bool
   // 待つこと(task hold)が残っているか
   var held: bool
-  // マージは人が決める、となった:人が口を出した・やめた・窓口に任せてあったものを人に上げた(人がよいと言うまで続く)
+  // マージは人が決める、となった:人が口を出した・やめた・窓口に任せてあったものを人に上げた(マージされるまで続く)
   var humanDecides: bool
   // 人の答え:関門を通してよい・段を進めてよい(head ごと)
   var gateOk: Set[int]
@@ -162,7 +162,8 @@ module merge_permit {
       | _ => humanOk
     },
     saidYes' = match asking { | AskHuman(h) => saidYes.union(Set(h)) | AskDesk(d) => saidYes.union(Set(d._1)) | _ => saidYes },
-    humanDecides' = match asking { | AskHuman(_) => false | AskDesk(_) => false | _ => humanDecides },
+    // 人がよいと言ったのは、その head だけ。直したものは、もう一度人に聞く
+    humanDecides' = humanDecides,
     deskOk' = deskOk,
     facts, tip' = tip, held' = held, passedGate' = passedGate, idle, rest,
   }
@@ -178,7 +179,7 @@ module merge_permit {
   action humanSpeaks = all {
     // 頼むと決めるのと、口を出すのは、同じ鍵で1つずつにする(頼んだあとの言葉は、間に合わない)
     merged == 0, sending == 0,
-    match asking { | AskHuman(_) => true | AskDesk(_) => true | AskGate(_) => true | _ => false },
+    match asking { | AskHuman(_) => true | AskDesk(_) => true | AskGate(_) => true | AskStep(_) => true | _ => false },
     humanDecides' = true, humanOk' = Set(), deskOk' = Set(),
     gateOk' = gateOk, stepOk' = stepOk, saidYes' = saidYes,
     facts, tip' = tip, held' = held, asking' = asking, passedGate' = passedGate, idle, rest,
@@ -251,7 +252,7 @@ module merge_permit {
   // 待つことが残っているあいだは、人の言葉なしでマージしない
   val heldStops = (merged != 0 and not(mergedByHuman)) implies not(sentHeld)
 
-  // 人が決める、となったあとは、人がよいと言うまで、マージしない
+  // 人が決める、となったあとは、人がよいと言った head のほかは、マージしない
   val wordsStop = (merged != 0 and not(mergedByHuman)) implies not(sentHumanDecides)
 
   val inv = and { neverWithoutTheHuman, humanMeansHuman, askMeansAsk, tellMeansTell, heldStops, wordsStop }
@@ -285,6 +286,13 @@ module merge_permit {
     initAt(Tell).then(review(false)).then(check(true)).then(ciTurns(Green)).then(gate).then(askMerge).then(raise)
       .then(withdraw).then(gate).then(askMerge)
       .then(all { assert(asking == AskHuman(1)), init })
+
+  // 人がよいと言ったあとに head が動いたら、窓口に任せたものに戻さず、もう一度人に聞く
+  run newHeadGoesBackToTheHumanTest =
+    initAt(Tell).then(review(false)).then(check(true)).then(ciTurns(Green)).then(gate).then(askMerge).then(raise)
+      .then(humanAnswers).then(push(false)).then(review(false)).then(check(true)).then(ciTurns(Green)).then(gate)
+      .then(askMerge)
+      .then(all { assert(asking == AskHuman(2)), init })
 
   // 条件がそろえば、窓口が決めてマージできる
   run deskMergesTest =
