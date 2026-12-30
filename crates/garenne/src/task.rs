@@ -1877,7 +1877,10 @@ pub(crate) fn facts(id: &str, raw: &[u8], copies: &mut crate::since::Copies) -> 
             bail!("{line} 行目で、作り直している");
         }
         let prs: BTreeMap<u32, PrState> = t.prs.iter().map(|p| (p.n, p.state)).collect();
-        let (asks, answered) = (t.asks(), t.answers.len());
+        // 人の番か(リードに任せているあいだと、返事を待つあいだは違う)。だれも動かないので時間がたって人に出したことは、記録に
+        // 無いので分からない
+        let turns = |t: &TaskRec| -> Vec<_> { t.asks().into_iter().map(|a| (t.quiet(&a.id).is_none(), a)).collect() };
+        let (asks, answered) = (turns(t), t.answers.len());
         apply(t, at_ms, l.ev);
         let mut add = |thing, did, title: &str, note| {
             out.push(Fact { line, at_ms, thing, did, title: title.to_string(), note });
@@ -1900,18 +1903,24 @@ pub(crate) fn facts(id: &str, raw: &[u8], copies: &mut crate::since::Copies) -> 
             let said = a.text.as_ref().unwrap_or(&a.label);
             add(Thing::Ask(a.ask.clone()), Did::Answered, &a.question, Some(said.clone()));
         }
-        let now = t.asks();
-        let same = |list: &[crate::ask::Ask], a: &crate::ask::Ask| list.iter().any(|b| b.id == a.id);
+        let now = turns(t);
         let done = &t.answers[answered.min(t.answers.len())..];
-        for a in asks.iter().filter(|a| !same(&now, a) && !done.iter().any(|d| d.ask == a.id)) {
-            add(Thing::Ask(a.id.clone()), Did::AskGone, &a.question, None);
+        for (_, a) in asks.iter().filter(|(_, a)| !now.iter().any(|(_, b)| b.id == a.id)) {
+            if !done.iter().any(|d| d.ask == a.id) {
+                add(Thing::Ask(a.id.clone()), Did::AskGone, &a.question, None);
+            }
         }
-        for a in now.iter().filter(|a| !same(&asks, a)) {
-            let did = if a.for_human() { Did::Asked } else { Did::AskedAgent };
+        for (human, a) in &now {
+            // 同じ ID のまま、返事を添えて出し直したものと、リードが人に上げたものも、聞いたとする
+            let did = match (asks.iter().find(|(_, b)| b.id == a.id), human) {
+                (None | Some((false, _)), true) => Did::Asked,
+                (None, false) => Did::AskedAgent,
+                (Some(_), _) => continue,
+            };
             add(Thing::Ask(a.id.clone()), did, &a.question, None);
         }
     }
-    copies.extend(rec.iter().flat_map(|t| &t.answers).filter_map(|a| a.told.as_ref()?.notice()));
+    copies.extend(rec.iter().flat_map(|t| t.answers.iter().map(|a| a.notice(&t.id, &t.title))));
     Ok(out)
 }
 

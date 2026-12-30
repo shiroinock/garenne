@@ -102,13 +102,6 @@ pub struct AnswerTold {
     pub upto: u64,
 }
 
-impl AnswerTold {
-    /// 伝えた知らせ(宛て先と通し番号)
-    pub(crate) fn notice(&self) -> Option<(String, u64)> {
-        Some((self.to.clone(), self.upto.checked_sub(1)?))
-    }
-}
-
 /// 人が決めることに、人に言われたことを添えずに CLI から答えようとしたときに断る文
 pub fn human_decides(ask: &str, choice: &str) -> String {
     format!(

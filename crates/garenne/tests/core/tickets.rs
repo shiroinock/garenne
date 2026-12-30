@@ -1081,6 +1081,11 @@ fn answering_a_question_marks_that_question_as_read() {
         let say = |e: &Value| (e["did"].as_str().unwrap().to_string(), e["title"].as_str().unwrap().to_string());
         v["unread"].as_array().unwrap().iter().map(say).collect()
     };
+    let key = |title: &str, n: usize| -> String {
+        let v: Value = serde_json::from_str(&ok(&l.cli(&["since", "--json"]))).unwrap();
+        let mine = v["unread"].as_array().unwrap().iter().filter(|e| e["title"] == title).nth(n);
+        mine.unwrap()["key"].as_str().unwrap().to_string()
+    };
     assert_eq!(left(), []);
     let ask = |q: &str| ok(&l.cli_as(desk_, &["ask", q, "--choice", "あ", "--choice", "い"])).trim().to_string();
     let (first, _second) = (ask("どちら"), ask("いつ"));
@@ -1091,6 +1096,13 @@ fn answering_a_question_marks_that_question_as_read() {
     ok(&l.cli(&["answer", &first, "1", "--human", "あで"]));
     ok(&l.cli(&["ticket", "pick", &a]));
     let two = [("asked".into(), "いつ".into()), ("ticket_written".into(), "Beta".into())];
+    assert_eq!(left(), two);
+    // エージェントが人の言葉を伝えて答えたものは、人が見たとは限らないので残る
+    let third = ask("だれ");
+    ok(&l.cli_as(desk_, &["answer", &third, "1", "--human", "いいよ"]));
+    let relayed = [("asked".into(), "だれ".into()), ("answered".into(), "だれ".into())];
+    assert_eq!(left()[2..], relayed);
+    ok(&l.cli(&["since", "--read", &key("だれ", 0), &key("だれ", 1)]));
     assert_eq!(left(), two);
     // エージェントが変えたことは、また読んでいないものになる
     ok(&l.cli_as(desk_, &["ticket", "edit", &a, "--title", "Alpha 2"]));

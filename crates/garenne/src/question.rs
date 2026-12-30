@@ -98,7 +98,7 @@ impl Question {
 
     /// 答えを、聞いたセッションに送る知らせの文
     pub fn notice(&self, a: &Answer) -> String {
-        let mut s = format!("{NOTICE}{}{ANSWERED}\n聞いたこと:{}\n答え:{}", self.id, self.question, a.label);
+        let mut s = format!("聞いたこと({})に、人が答えた。\n聞いたこと:{}\n答え:{}", self.id, self.question, a.label);
         if let Some(t) = &a.text {
             s.push_str(&format!(":{t}"));
         }
@@ -182,15 +182,6 @@ pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
 }
 
-/// 答えを知らせる文の頭([`Question::notice`])
-const NOTICE: &str = "聞いたこと(";
-const ANSWERED: &str = ")に、人が答えた。";
-
-/// 知らせの文が、質問への答えの写しなら、その質問の ID
-pub(crate) fn answered_in(body: &str) -> Option<&str> {
-    body.lines().next()?.strip_prefix(NOTICE)?.strip_suffix(ANSWERED)
-}
-
 /// 記録から、質問の出来事を読み出す([`crate::since`])。1行ずつ当てて、前と後の様子を比べる(聞き直しで取り下げたものは、行に
 /// 書かれないので)
 pub(crate) fn facts(raw: &[u8], copies: &mut crate::since::Copies) -> Vec<crate::since::Fact> {
@@ -215,7 +206,7 @@ pub(crate) fn facts(raw: &[u8], copies: &mut crate::since::Copies) -> Vec<crate:
             out.push(Fact { line, at_ms: l.at_ms, thing, did, title, note });
         }
     }
-    copies.extend(q.list.values().filter_map(|q| q.answer.as_ref()?.told.as_ref()?.notice()));
+    copies.extend(q.list.values().filter_map(|q| Some(q.notice(q.answer.as_ref()?))));
     out
 }
 
