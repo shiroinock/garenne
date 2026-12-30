@@ -268,61 +268,7 @@ pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
         "\n作業場所はこの worktree({})で、ブランチは {}({} から切った)。タスクの記録は `garenne task show {}` で読める。\n",
         t.worktree, t.branch, t.start, t.id
     ));
-    p.push_str(
-        "\n設計や進め方で決めたこと(人に確かめて決まったことも)は、`garenne decision add <要約> --body <理由>` で記録する。\
-         迷ったら、前に決まったことを `garenne decision list --grep <語>` で引く(ほかのタスクの決定も引ける)。\n",
-    );
-    p.push_str(
-        "\n人に決めてもらうことがあれば、`garenne ask <聞くこと> --choice <選べること> --choice <…> --background <背景と自分の見立て>` で\
-         聞く。人の画面に出て、答えは知らせで届く。人が口で答えたら、その言葉を `--human` に添えて `garenne answer` で記録する。\
-         答えなくても進めることや、答えるのに要るもの(確かめの結果・画像・見立て)がそろっていないことは、まだ聞かない。\
-         答えで変わるところが一部だけなら、`--blocks <止まるもの>` を足して、ほかは答えを待たずに進める。\n",
-    );
-    p.push_str(
-        "\nマージの前などに確かめることがあれば(人が「スクショを見てから」と言ったときも)、先に `garenne task hold add <何を待つか>` で\
-         付けておく。済むまで、本体はこのタスクについて人に聞かない。済んだら `garenne task hold done <番号> --note <確かめた結果>` で、\
-         結果を添えて聞く。\n",
-    );
-    p.push_str(
-        "\n変更を人に見てほしいときは、`garenne request-review <聞くこと>` で頼む(意図・妥当だと考える理由・ほかの案・見てほしいところを\
-         書く。確かめたことは本体が記録から埋めるので、方針の検査を先に `garenne queue run --` で流しておく。書き方は `--help`)。\n",
-    );
-    p.push_str(
-        "\n自分の変更をほかのエージェントに見せるときは、コミットしてから `garenne review` を流す(既定は Codex。数分かかるので、裏で流す。\
-         `--purpose` に目的を書くと、目的とのずれも見る。積んだ PR なら `--base <下のブランチ>`)。`codex` を直に呼んでレビューを頼まない。\n",
-    );
-    p.push_str(
-        "\n実装を任せるなら、`garenne start claude --role implement <頼むこと>` で立てる。立てたセッションは、\
-         このタスクに入る。役はあとから `garenne role <ID> implement` \
-         で付け外しできる(このタスクの中のセッションだけ)。任せたセッションには、報告と質問を \
-         `garenne notify --up --kind report` で送るよう頼む(このセッションに届く)。このセッションの報告と質問も、\
-         `garenne notify --up` で上(親のタスクのリードか窓口)に送る。\n",
-    );
-    p.push_str(
-        "\n重い処理(ビルド・試験や検査の全部)は、頭に `garenne queue run --` を付けて流す(例:\
-         `garenne queue run -- nix flake check`、`garenne queue run -- nix develop -c cargo test`。ほかのタスクと重ならないよう、\
-         順番を待つ。待つことがあるので、裏で流すか、時間切れを長くする)。マージ待ちの検査なら `--priority merge`、試しの\
-         確認なら `--priority trial`、試験を1つ2つだけなら `--weight light` を足す。実装を任せたセッションにも、そう頼む。\
-         様子は `garenne queue` で見る。\n",
-    );
-    p.push_str(
-        "\nこのタスクに入れない別の仕事に気付いたら、`garenne ticket add <題> --body <説明>` で候補として書き残す\
-         (やるかどうかは人が選ぶ)。\n",
-    );
-    p.push_str(
-        "\n検査・CI・マージ・答えを待つあいだに、このタスクで進められるところが無ければ、`garenne ticket leads` で渡せるチケットを見て、\
-         同じリポジトリの未着手のもの1つを `garenne ticket take <ID> --why <選んだ理由>` で自分で始めてよい。別の worktree のもう1つの\
-         タスクになる。本体は、コマンドを打ったフォルダで、どちらのタスクのことかを見分ける。シェルは、次のコマンドで元のフォルダに\
-         戻ることがあるので、もう1つのタスクのコマンドには、git も含めて、毎回 `cd <その worktree> && ` を付ける。PR を結び付ける・ワークフローを\
-         進める・終わりにする頼みには、タスクの ID も付ける。元のタスクの待ちが終わったら、元のほうを先に進める。会話が長くなっているなら始めず、\
-         新しいリードに任せる。\n",
-    );
-    p.push_str(
-        "\n出す PR は、計画を決めたら `garenne task pr plan <題>` で1つずつ予定に足し(このチケットの最後の PR なら `--last`、続きがあるなら `--more` を付ける。最後の PR がマージされたら、本体がチケットを済みにする)、作ったら \
-         `garenne task pr link <予定の番号> <PR の番号か URL>` で結び付ける。PR を出さないタスクなら、終わったら \
-         `garenne task done`。前の PR の上に積むなら `--on <下の番号>` を足す。下がマージされたら、本体が取り込みを GitHub に頼み、\
-         知らせる。\n",
-    );
+    p.push_str(&crate::duties::long(&crate::duties::LEAD));
     // 本体が見張るときだけ、本体が片付けると書く(見張らないなら、自分で片付ける)
     if task_poll_interval().is_some() {
         p.push_str(

@@ -706,6 +706,17 @@ extension SelfTest {
             log("SELFTEST \(ok ? "ok" : "BAD") \(name) open=\(st.isOpen) mounted=\(st.mounted) scale=\(st.camera.scale) reveal=\(st.reveal) space=\(ws.space.name) "
                 + "responder=\(main()?.firstResponder.map { "\(Swift.type(of: $0))" } ?? "-")")
         }
+        /// `t` 秒から、`ok` になるのを `limit` 秒まで待って確かめる(遅い Mac では、決まった時刻にはまだ届いていないことがある)
+        func soon(_ t: Double, _ limit: Double, _ name: String, _ ok: @escaping @MainActor () -> Bool) {
+            step(t) {
+                let end = Date().addingTimeInterval(limit)
+                @MainActor func look() {
+                    if ok() || Date() > end { return check(name, ok()) }
+                    RunLoop.main.add(Timer(timeInterval: 0.02, repeats: false) { _ in MainActor.assumeIsolated { look() } }, forMode: .common)
+                }
+                look()
+            }
+        }
         let normal = OverviewState.duration, frames = FrameWatch()
         var ids: [UUID] = [], sizes: [NSSize] = []
         log("SELFTEST start")
@@ -726,7 +737,8 @@ extension SelfTest {
         for (i, t) in [7.75, 8.0, 8.3, 8.7].enumerated() { step(t) { shot("1-opening-\(i)") } }
         step(10.2) { shot("2-open"); check("open", st.isOpen && st.camera == .init()) }
         step(10.6) { st.pick(ids[1]) }
-        step(10.7) { check("picked", st.mounted && ws.current == ids[1] && surface() === main()?.firstResponder) }
+        // キーは、絵が広がり終わる(2秒)のを待たずに渡る
+        soon(10.7, 1.2, "picked") { st.mounted && ws.current == ids[1] && surface() === main()?.firstResponder }
         for (i, t) in [10.9, 11.2, 11.6, 12.2].enumerated() { step(t) { shot("3-picking-\(i)") } }
         step(13.35) { shot("4-after"); check("settled", !st.mounted) }
         step(13.6) { OverviewState.duration = normal; ws.switchTo(ids[0]) }
@@ -765,7 +777,7 @@ extension SelfTest {
         step(26.7) { st.selected = nil }
         step(27) { shot("6-scrolled") }
         step(27.4) { OverviewState.duration = 2; st.close() }
-        step(27.5) { check("far-back", st.camera.offset.height > 0 && st.camera.scale > 1) }
+        soon(27.5, 1.2, "far-back") { st.camera.offset.height > 0 && st.camera.scale > 1 }
         step(27.6) { shot("7-far-back") }
         step(30) { check("far-settled", !st.mounted && ws.current == ids[0]); OverviewState.duration = normal; log("SELFTEST done") }
     }

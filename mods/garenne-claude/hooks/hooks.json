@@ -1,1 +1,19 @@
-{ "modules": ["./register.ts"] }
+{
+  "modules": [
+    "./register.ts"
+  ],
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "compact|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${GARENNE_BIN:-garenne}\" remind || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

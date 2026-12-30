@@ -266,7 +266,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&shown)?);
                 return Ok(());
             }
-            let names = Names::load(sock).await?;
+            let names = Names::load(sock, Some(&list)).await?;
             for t in shown {
                 print_line(t, &waiting(t, &list), &names);
             }
@@ -277,7 +277,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(t)?);
             } else {
-                print_ticket(t, &waiting(t, &list), &Names::load(sock).await?);
+                print_ticket(t, &waiting(t, &list), &Names::load(sock, Some(&list)).await?);
             }
         }
         TicketCmd::Edit { id, title, short, body, change, priority, after, no_after, place } => {
@@ -331,12 +331,12 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&l)?);
             } else {
-                print_leads(&l, &Names::load(sock).await?);
+                print_leads(&l, &Names::load(sock, None).await?);
             }
         }
         TicketCmd::Give { id, to, why, human } => {
             ask(sock, TicketAct::Give { id, task: to.clone(), why, said: human }).await?;
-            eprintln!("garenne: {}のリードに頼んだ", Names::load(sock).await?.task(&to));
+            eprintln!("garenne: {}のリードに頼んだ", Names::load(sock, None).await?.task(&to));
         }
         TicketCmd::Take { id, why, human, base, name } => {
             let res = ask(sock, TicketAct::Take { id, why, said: human, base, name }).await?;
@@ -362,7 +362,8 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             let agent = match agent {
                 Some(a) => a,
                 None => {
-                    let all = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
+                    let all =
+                        client::lookup(sock, Op::Ticket { act: TicketAct::List }).await?.tickets.unwrap_or_default();
                     let spare = all.into_iter().find(|t| t.id == id).and_then(|t| t.spare);
                     let agent = spare.unwrap_or(garenne::session::Agent::Claude);
                     // 窓口がいつも指す Claude のモデルの名前を、Codex に渡さないように
@@ -451,12 +452,19 @@ struct Names {
 }
 
 impl Names {
-    async fn load(sock: &Path) -> Result<Names> {
+    async fn load(sock: &Path, list: Option<&[Ticket]>) -> Result<Names> {
         let tasks = client::request(sock, Op::Tasks).await?.0.tasks.unwrap_or_default();
         let sessions = client::request(sock, Op::Sessions).await?.0.sessions.unwrap_or_default();
         let desk = |s: &garenne::proto::SessionView| s.rec.role == Some(garenne::session::Role::Desk);
-        let tickets = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
-        let shorts = garenne::ticket::task_names(&tickets);
+        let fetched;
+        let tickets = match list {
+            Some(tickets) => tickets,
+            None => {
+                fetched = client::lookup(sock, Op::Ticket { act: TicketAct::List }).await?.tickets.unwrap_or_default();
+                &fetched
+            }
+        };
+        let shorts = garenne::ticket::task_names(tickets);
         Ok(Names { tasks, shorts, desk: sessions.into_iter().find(desk).map(|s| s.rec.id) })
     }
 

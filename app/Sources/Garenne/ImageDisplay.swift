@@ -47,6 +47,8 @@ struct ImageFile {
     #if DEBUG
     /// 読んだ回数(試しで数える)
     nonisolated(unsafe) static var readsForTest = 0
+    /// 読み始めたものを、読み終わらせない(試しで、読み終わる前に続けて選んだことにする。10 秒まで)
+    nonisolated(unsafe) static var heldForTest = false
     #endif
 
     /// 読めないか、もう要らなければ nil(主スレッドの外で呼ぶ)
@@ -54,6 +56,7 @@ struct ImageFile {
         guard wanted() else { return nil }
         #if DEBUG
         readsForTest += 1
+        for _ in 0..<2000 where heldForTest { usleep(5000) }
         #endif
         // 読んでいる途中に書き換えられても落ちないように、割り付け(mmap)でなく読み込む
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),

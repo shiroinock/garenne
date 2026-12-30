@@ -750,6 +750,14 @@ pub fn not_out(t: &Ticket) -> String {
     }
 }
 
+/// 説明は、のちにリードの起動引数になる。CLI の標準入力も JSON の文字列も NUL を含みうる
+pub fn check_description(text: Option<&str>) -> Result<()> {
+    if text.is_some_and(|t| t.contains('\0')) {
+        bail!("説明に、NUL が入っている");
+    }
+    Ok(())
+}
+
 fn check_body(body: Option<String>) -> Result<Option<String>> {
     let body = body.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
     if body.as_ref().is_some_and(|b| b.len() > MAX_BODY) {
