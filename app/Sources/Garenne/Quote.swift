@@ -271,7 +271,8 @@ final class Quote {
             PicturePick.shared.used(m.images[i])
             PicturePick.shared.mark()
         }
-        // 文と一緒に入れた画像のあとも、次の行の頭から打てるように(画像だけなら、打っている文の中に置けるように、改行しない)
+        // 文と一緒に入れた画像のあとも、次の行の頭から打てるように(画像だけなら、打っている文の中に置けるように、改行しない)。
+        // どちらのエージェントも、20MB の画像でも、届いた順に入れる(Claude Code 2.1.358・Codex 0.180.0 で見た)
         if m.text != nil, !files.isEmpty {
             try? await Task.sleep(for: .milliseconds(150))
             // 待つあいだに承認の画面になっていたら、貼らない(答えとして受け取られかねない)
