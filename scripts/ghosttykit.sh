@@ -11,6 +11,11 @@
 # scripts/ghosttykit.sh headers は、組み立てずに、ヘッダーと空のライブラリだけを置く。型を見るのに使う
 # (swift build --package-path app -Xlinker -undefined -Xlinker dynamic_lookup)。中身が無いので、できたアプリは動かない。
 #
+# GitHub の画面のテストで、ビルドしたものを使い回すための口(.github/workflows/cache.yml と app-trial.yml だけが使う。配るものには使わない):
+#   ghosttykit.sh key            いまの作り方を表す名前。1つでも変われば別の名前になる
+#   ghosttykit.sh pack <ファイル>  置いてあるものを、名前と一緒に1つのファイルにまとめる
+#   ghosttykit.sh take <ファイル>  main の cache.yml が GitHub の Mac で作ったものかと、名前が同じかを確かめてから、置く
+#
 # 要るもの: Xcode(macOS 26 の SDK)と Metal Toolchain(xcodebuild -downloadComponent MetalToolchain)
 set -euo pipefail
 
@@ -90,10 +95,49 @@ PLIST
   echo "ヘッダーだけを置いた(できたアプリは動かない): $dest"
 }
 
+# 版・パッチ・zig と外のソース(flake.lock が決める)・Xcode。Xcode は、使う場所の名前(…/Xcode_27.3.app/…)で見る
+key() {
+  case "${DEVELOPER_DIR:-}" in */Xcode_*.app/*) ;; *) echo "DEVELOPER_DIR に、版の付いた Xcode の場所が要る" >&2; exit 1 ;; esac
+  (
+    cd "$root"
+    { cat scripts/ghosttykit.sh flake.lock; echo "$DEVELOPER_DIR"; } | shasum -a 256 | cut -c1-40
+  ) | sed 's/^/garenne-ghostty-v1-/'
+}
+
+pack() {
+  local tmp
+  [ -d "$dest" ] && [ -d "$share/ghostty/themes" ] || { echo "まとめるものが無い。先にビルドする" >&2; exit 1; }
+  tmp="$(mktemp -d)"
+  mkdir -p "$tmp/kit" "$(dirname "$1")"
+  key > "$tmp/kit/key"
+  cp -R "$dest" "$tmp/kit/GhosttyKit.xcframework"
+  cp -R "$share" "$tmp/kit/share"
+  COPYFILE_DISABLE=1 tar -C "$tmp" --no-xattrs -czf "$1" kit
+  rm -rf "$tmp"
+}
+
+take() {
+  local tmp
+  [ ! -e "$dest" ] || { echo "もうある: $dest" >&2; exit 1; }
+  # 広げる前に確かめる。合わなければ、使わずに落とす
+  gh attestation verify "$1" --repo shiroinock/garenne --signer-workflow shiroinock/garenne/.github/workflows/cache.yml \
+    --source-ref refs/heads/main --deny-self-hosted-runners || { echo "main で作ったものと確かめられない: $1" >&2; exit 1; }
+  tmp="$(mktemp -d)"
+  tar -C "$tmp" -xzf "$1"
+  [ "$(cat "$tmp/kit/key")" = "$(key)" ] || { echo "作り方の違うもの: $(cat "$tmp/kit/key")" >&2; exit 1; }
+  mkdir -p "$(dirname "$dest")" "$(dirname "$share")"
+  rm -rf "$share"
+  mv "$tmp/kit/GhosttyKit.xcframework" "$dest"
+  mv "$tmp/kit/share" "$share"
+  rm -rf "$tmp"
+  echo "置いた(main でビルドしたもの): $dest"
+}
+
 case "${1:-}" in
   "") ;;
-  headers) headers; exit ;;
-  *) echo "使い方: ghosttykit.sh [headers]" >&2; exit 1 ;;
+  headers | key) [ $# = 1 ] || { echo "$1 には、何も渡さない" >&2; exit 1; }; "$1"; exit ;;
+  pack | take) [ $# = 2 ] || { echo "$1 には、ファイルを1つ渡す" >&2; exit 1; }; "$@"; exit ;;
+  *) echo "使い方: ghosttykit.sh [headers | key | pack <ファイル> | take <ファイル>]" >&2; exit 1 ;;
 esac
 
 if [ ! -d "$src/.git" ]; then

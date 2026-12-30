@@ -1156,6 +1156,7 @@ GitHub の検査は、外の部品(libghostty-vt と、Rust の外部ライブ�
 - 入れるものには、main だけが使える environment `nix-cache` の鍵で署名する。読む側は `.github/nix-cache.pub` の公開鍵で確かめ、合わないものは使わずに組み立てる。
 - key は、部品の組み立て方・`flake.lock`・`Cargo.lock`・署名の公開鍵のハッシュ。1つでも変われば、古いものは使わない。
 - 週に1度、キャッシュを使わずに全部流す。手元で組み立てるアプリには使わない。
+- **GhosttyKit**(ターミナルの部品)は、画面のテスト(`app-trial.yml`)だけが使い回す。配るリリースには使わず、毎回ビルドする。作るのは同じ `cache.yml` で、ビルドする仕事(読む権限だけ)と、GitHub の証明(artifact attestation)を付けて保存する仕事(ビルドをしない)を分けてある。使う側は、広げる前に、main の `cache.yml` が GitHub の Mac で作ったことを証明で確かめ、合わなければ落ちる(`scripts/ghosttykit.sh take`)。
 - 守れる範囲:署名が確かめるのは、Nix に取り込むところから。GitHub の道具は、その前にキャッシュを展開し、そのときは中身を確かめない。だから、main に書けるワークフローを増やさないことが、守りの中心になる。
 - 鍵の登録と取り替えは、リポジトリの持ち主が `scripts/ci-cache-key.sh` を流し(ふだんの gh の権限を絞っているなら、`GH=<別の gh> scripts/ci-cache-key.sh`)、できた `.github/nix-cache.pub` をコミットする。秘密鍵は、画面にもファイルにも残らない。
 
