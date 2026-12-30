@@ -96,6 +96,10 @@
               }
             '';
 
+        # GhosttyKit(scripts/ghosttykit.sh)の組み立てに要る、外のソース。zig に取らせると、置いてあるサイトの不調で止まるので、
+        # Ghostty が Nix のために用意している一覧(中身のハッシュ付き)から取る
+        ghostty-deps = pkgs.callPackage "${ghostty}/build.zig.zon.nix" { };
+
         # 本体は、セッションを立てるのに持ち手と Claude Code の mod を使うので、どちらも同梱する
         garenne-unversioned = (rust pkgs).craneLib.buildPackage (
           (rust pkgs).common
@@ -232,23 +236,38 @@
             '';
       });
 
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          buildInputs = [ (libghostty-vt pkgs) ];
-          LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
-          # cc crate がいつも渡す --target への注意を止める
-          NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
-          packages = [
-            pkgs.cargo
-            pkgs.rustc
+      devShells = forAllSystems (
+        pkgs:
+        let
+          shell =
+            packages:
+            pkgs.mkShell {
+              buildInputs = [ (libghostty-vt pkgs) ];
+              LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
+              # cc crate がいつも渡す --target への注意を止める
+              NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
+              packages = [
+                pkgs.cargo
+                pkgs.rustc
+              ]
+              ++ packages;
+            };
+        in
+        {
+          default = shell [
             pkgs.clippy
             pkgs.rustfmt
             pkgs.quint
             pkgs.tlaplus
             pkgs.alloy6
           ];
-        };
-      });
+          # 守りの試験が間違いに気付くかを測る(scripts/mutants.sh)
+          mutants = shell [
+            pkgs.cargo-mutants
+            pkgs.git
+          ];
+        }
+      );
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };
