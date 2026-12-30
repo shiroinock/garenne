@@ -56,6 +56,7 @@ mod tailscale;
 pub mod task;
 pub mod ticket;
 pub mod usage;
+pub mod venue;
 pub mod verify;
 pub mod waits;
 pub mod windows;
