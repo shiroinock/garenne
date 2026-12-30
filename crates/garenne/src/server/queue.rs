@@ -133,6 +133,13 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
             let proc = job.proc;
             let stop = move || crate::runner::stop_left(proc, &[], None, false);
             left = tokio::task::spawn_blocking(stop).await?;
+            // 終わったと気付いて枠を空けるまで待つ(すぐ聞き直した画面に、まだ動いているように出ないように)
+            for _ in 0..30 {
+                if !left.is_empty() || with_queue(core, move |q| !q.running().iter().any(|j| j.id == w.id)).await? {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             (job, "流している途中で止めた")
         }
     };

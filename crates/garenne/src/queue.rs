@@ -242,6 +242,11 @@ enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
     },
+    /// 人が、待っているものを先頭に出した(本体が入れ替わって並び直しても、同じところに戻す)
+    First {
+        proc: (u32, u64),
+        first_ms: u64,
+    },
     /// 順番が来る前に、待つのをやめた
     Left {
         #[serde(flatten)]
@@ -341,6 +346,8 @@ pub struct Queue {
     withdrawn: BTreeSet<u64>,
     /// 人が止めているもの
     stopped: BTreeSet<u64>,
+    /// 人が先頭に出した、待っているもののプロセスと、押した時刻
+    firsts: HashMap<(u32, u64), u64>,
 }
 
 impl Queue {
@@ -359,6 +366,7 @@ impl Queue {
             done: VecDeque::new(),
             withdrawn: BTreeSet::new(),
             stopped: BTreeSet::new(),
+            firsts: HashMap::new(),
         };
         let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
         for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
@@ -386,6 +394,7 @@ impl Queue {
         match ev {
             Event::Started(job) => {
                 self.next = self.next.max(job.id + 1);
+                self.firsts.retain(|p, _| Some(*p) != job.proc);
                 self.running.push(job);
             }
             Event::Ended { job, ran_ms, exit, signal, head, stopped, .. } => {
@@ -410,7 +419,11 @@ impl Queue {
                     }
                 }
             }
-            Event::Left { job, .. } => self.next = self.next.max(job.id + 1),
+            Event::First { proc, first_ms } => _ = self.firsts.insert(proc, first_ms),
+            Event::Left { job, .. } => {
+                self.next = self.next.max(job.id + 1);
+                self.firsts.retain(|p, _| Some(*p) != job.proc);
+            }
         }
     }
 
@@ -431,6 +444,7 @@ impl Queue {
         {
             self.end(id, None, None);
         }
+        job.first_ms = job.proc.and_then(|p| self.firsts.get(&p).copied());
         job.id = self.next;
         self.next += 1;
         let (tx, rx) = oneshot::channel();
@@ -452,7 +466,12 @@ impl Queue {
     pub fn first(&mut self, w: Which) -> Result<()> {
         // 同じミリ秒に2つ押しても、あとのものが先になるように
         let last = self.waiting.iter().filter_map(|(j, _)| j.first_ms).max().unwrap_or(0);
-        self.waiting_mut(w)?.first_ms = Some(now_ms().max(last + 1));
+        let at = now_ms().max(last + 1);
+        let job = self.waiting_mut(w)?;
+        job.first_ms = Some(at);
+        if let Some(proc) = job.proc {
+            self.record(Event::First { proc, first_ms: at });
+        }
         self.sort();
         Ok(())
     }
@@ -1018,6 +1037,12 @@ mod tests {
         assert_eq!(order(&q), ["b", "a", "step"]);
         q.first(step).unwrap();
         assert_eq!(order(&q), ["step", "b", "a"]);
+        // 本体が入れ替わって並び直しても、先頭のまま
+        let mut next = Queue::load(&dir).unwrap();
+        let (_, _a2) = add(&mut next, "a", 1, me(2));
+        let (_, _b2) = add(&mut next, "b", 2, me(3));
+        assert_eq!(order(&next), ["b", "a"]);
+        drop(next);
         // 番号だけ同じ、別のもの
         assert!(q.withdraw(Which { queued_ms: 9, ..b }).is_err());
         assert_eq!(q.withdraw(b).unwrap().cmd, "b");

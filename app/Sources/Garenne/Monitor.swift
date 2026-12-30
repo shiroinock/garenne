@@ -27,10 +27,9 @@ import SwiftUI
         guard let ask, busy.insert(job).inserted else { return }
         (refused, asking) = (nil, nil)
         Task {
-            do {
-                _ = try await ask(op)
-                monitor = try await ask(.monitor).monitor
-            } catch { refused = error.localizedDescription }
+            do { _ = try await ask(op) } catch { refused = error.localizedDescription }
+            // 読み直せなくても、操作はできている(次に聞くときに直る)
+            if let m = try? await ask(.monitor).monitor { monitor = m }
             busy.remove(job)
         }
     }

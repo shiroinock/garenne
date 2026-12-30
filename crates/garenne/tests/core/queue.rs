@@ -229,6 +229,9 @@ fn a_person_can_reorder_take_back_and_stop_from_the_screen() {
     assert_eq!(act("queue_withdraw", job("running", 0))["ok"], false);
     // 止めると、次が流れる
     assert_eq!(act("queue_stop", job("running", 0))["ok"], true);
+    // 答えたときには、もう動いているものに無い
+    let now: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();
+    assert!(!now["running"].to_string().contains("sleep 605"), "{now}");
     assert!(!running.wait().unwrap().success());
     assert_eq!(text(&two.wait_with_output().unwrap()).0, "two\n");
     assert_eq!(act("queue_stop", job("running", 0))["ok"], false);
