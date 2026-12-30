@@ -6,7 +6,7 @@ import AppKit
 
 enum HandedText {
     static let bad = "渡されたリンクを読めない(terrier の資料の番号が 1〜\(Handed.limit) 件、要る)"
-    static let busy = "前に渡されたものを入れている途中なので、いまのものは入れていない"
+    static let busy = "ほかの引用を入れている途中なので、渡された資料は入れていない。もう一度渡す"
     static let noTerrier = "terrier が見つからないので、渡された資料を読めない(PATH に入れるか、GARENNE_TERRIER_BIN に場所を書く)"
     static let odd = "terrier の答えを読めない(garenne か terrier が古いかもしれない)"
     static func refused(_ why: String) -> String { "terrier の資料を入れられない:\(why)" }
@@ -23,7 +23,7 @@ enum Handed {
 
     /// `terrier show --json` の答え(使うものだけ)
     struct Shown: Decodable {
-        struct Item: Decodable { let id: String, title: String, url: String }
+        struct Item: Decodable { let id: String, title: String?, url: String? }
         let v: Int, items: [Item]
     }
 
@@ -51,22 +51,24 @@ enum Handed {
     /// 入力欄に入れる文。1件1行
     static func lines(_ items: [Shown.Item]) -> [String] {
         [HandedText.head(items.count)] + items.map { i in
-            let t = oneLine(i.title, titleLimit)
-            return [t.isEmpty ? HandedText.noTitle : t, web(i.url), "(\(i.id))"].compactMap(\.self).joined(separator: " ")
+            let t = oneLine(i.title ?? "", titleLimit)
+            return [t.isEmpty ? HandedText.noTitle : t, i.url.flatMap(web), "(\(i.id))"].compactMap(\.self).joined(separator: " ")
         }
     }
 
-    /// 外の人が書いた文を1行にする。制御文字と、文字の向きを変える字は除く。`@` は、エージェントがファイルの場所として読み込むので、全角にする
+    /// 外の人が書いた文を1行にする。制御文字、文字の向きを変える字、見えない字(隠した指示を、人が気付かずに送らないように)は除く。
+    /// `@` は、エージェントがファイルの場所として読み込むので、全角にする。長さは、結合文字を連ねても効くように、字の部品の数で見る
     static func oneLine(_ s: String, _ limit: Int) -> String {
         var out = String.UnicodeScalarView()
         for u in s.unicodeScalars {
             switch u.properties.generalCategory {
             case .control, .lineSeparator, .paragraphSeparator: out.append(" ")
-            default: if !u.properties.isBidiControl { out.append(u == "@" ? "\u{FF20}" : u) }
+            case .format, .privateUse, .unassigned, .surrogate: break
+            default: if !u.properties.isBidiControl, !u.properties.isDefaultIgnorableCodePoint { out.append(u == "@" ? "\u{FF20}" : u) }
             }
         }
-        let t = String(out).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return t.count > limit ? t.prefix(limit) + "…" : t
+        let t = String(out).split(whereSeparator: \.isWhitespace).joined(separator: " ").unicodeScalars
+        return t.count > limit ? String(String.UnicodeScalarView(t.prefix(limit))) + "…" : String(t)
     }
 
     /// 載せてよい URL(ふつうのウェブの場所だけ)
@@ -77,11 +79,14 @@ enum Handed {
     }
 }
 
-/// リンクの受け口。1度に1つだけ扱う
+/// リンクの受け口。続けて届いたら、順に扱う
 @MainActor
 final class HandedInbox: NSObject {
     static let shared = HandedInbox()
+    private var waiting: [String] = []
     private var busy = false
+    /// 待たせておく数。これより多く続けて届いたら(ページが開き続けている、など)、入れずに断る
+    private static let most = 5
 
     /// リンクを開く頼みは Apple event で届く。SwiftUI に任せると窓を開こうとするので、直に受ける(アプリが立ち上がりきる前に呼ぶ)
     func start() {
@@ -90,14 +95,32 @@ final class HandedInbox: NSObject {
 
     @objc private func got(_ e: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let link = e.paramDescriptor(forKeyword: keyDirectObject)?.stringValue else { return }
-        Task { await receive(link) }
+        guard waiting.count < Self.most else { return }
+        waiting.append(link)
+        guard !busy else { return }
+        busy = true
+        Task {
+            await work()
+            busy = false
+        }
     }
 
-    private func receive(_ link: String) async {
+    private func work() async {
+        let model = SessionsModel.shared
+        // 立ち上げたばかりなら、つながるのを待つ(つながったときに、それまでの断りは消えるので、断るのもそのあとにする)
+        for _ in 0..<200 where !model.linked { try? await Task.sleep(for: .milliseconds(100)) }
+        // しまった窓の中では、入れたところも、断ったわけも見えない
+        if let w = NSApp.windows.first(where: { AppDelegate.isMain($0) }), w.isMiniaturized { w.deminiaturize(nil) }
+        var bad: String?
+        while !waiting.isEmpty { if await !take(waiting.removeFirst()) { bad = model.error } }
+        // あとのものが入ると、前のものを断ったわけが消えるので、出し直す
+        if let bad, model.error == nil { model.error = bad }
+    }
+
+    /// 1つを入れる。入れられなければ、断って false
+    private func take(_ link: String) async -> Bool {
         guard let ids = Handed.ids(link) else { return refuse(HandedText.bad, "bad-link") }
-        guard !busy else { return refuse(HandedText.busy, "busy") }
-        busy = true
-        defer { busy = false }
+        guard SessionsModel.shared.linked else { return refuse(HandedText.unlinked, "unlinked") }
         guard Launch.binary("terrier", envKey: GarenneCLI.terrierKey) != nil else { return refuse(HandedText.noTerrier, "no-terrier") }
         let data: Data
         do {
@@ -108,8 +131,11 @@ final class HandedInbox: NSObject {
             return refuse(HandedText.refused(Handed.oneLine(why, 200)), "terrier")
         }
         guard let items = Handed.read(data, ids) else { return refuse(HandedText.odd, "odd-answer") }
-        await Quote.shared.hand(Handed.lines(items), count: ["from": "terrier", "items": items.count])
+        return await Quote.shared.hand(Handed.lines(items), count: ["from": "terrier", "items": items.count])
     }
 
-    private func refuse(_ message: String, _ why: String) { Quote.shared.refuse(message, why, ["from": "terrier"]) }
+    private func refuse(_ message: String, _ why: String) -> Bool {
+        Quote.shared.refuse(message, why, ["from": "terrier"])
+        return false
+    }
 }

@@ -21,7 +21,7 @@ extension SelfTest {
             let all = (try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []
             return all.filter { $0.hasPrefix("got-") }.compactMap { FileManager.default.contents(atPath: home + "/" + $0) }.map { String(decoding: $0, as: UTF8.self) }.joined()
         }
-        let a = "01" + String(repeating: "a", count: 24), b = "01" + String(repeating: "b", count: 24), none = "01" + String(repeating: "z", count: 24)
+        let a = "01" + String(repeating: "a", count: 24), b = "01" + String(repeating: "b", count: 24), c = "01" + String(repeating: "c", count: 24), none = "01" + String(repeating: "z", count: 24)
         log("SELFTEST start")
         let many = (0...Handed.limit).map { "terrier=01" + String(repeating: "\($0 % 10)", count: 23) + ($0 > 9 ? "1" : "0") }.joined(separator: "&")
         let links: [(String, String, [String]?)] = [
@@ -43,16 +43,23 @@ extension SelfTest {
         check("shown", !KanbanState.shared.isOpen && ws.focusedPane?.content == .session(desk.id))
         check("quoted \(marks)", model.error == nil && marks == 3 && first.contains("> " + HandedText.head(2)) && first.contains("https://example.com/a (\(a))") && first.contains("(\(b))"))
         // 題は1行で、囲みの外に出ない。ファイルを指す @ は残らない。URL の形でないものは載せない
-        check("clean", !first.contains("@") && !first.contains("\u{202E}") && !first.contains("javascript:") && first.contains("見本 二行め") && first.contains("…"))
+        check("clean", !first.contains("@") && !first.contains("\u{202E}") && !first.contains("javascript:") && first.contains("見本 二行め") && first.contains("…")
+            && !first.unicodeScalars.contains { $0 == "\u{200B}" || (0xE0000...0xE007F).contains($0.value) })
         let outside = first.replacing(#/\u{1b}\[200~[\s\S]*?\u{1b}\[201~/#, with: "")
         check("not-sent", !outside.contains("\r") && !outside.contains("\n"))
         SelfTest.shoot(window(), "\(shots)/1-quoted.png")
+        // 続けて渡すと、両方を順に扱う:URL の無いものは入り、無いものを断ったわけは、最後まで残る。結合文字を連ねた題も切る
+        send("garenne://quote?terrier=\(none)")
+        send("garenne://quote?terrier=\(c)")
+        await rest(4)
+        let second = got()
+        check("in-turn", second.contains("(\(c))") && second.utf8.count - first.utf8.count < 1000 && model.error?.contains("見つからない") == true)
         // 断るとき:何も入れず、わけを出す
         func refused(_ name: String, _ link: String, _ why: String) async {
             model.error = nil
             send(link)
             await rest(2)
-            check(name, model.error?.contains(why) == true && got() == first)
+            check(name, model.error?.contains(why) == true && got() == second)
         }
         await refused("missing", "garenne://quote?terrier=\(none)", "見つからない")
         SelfTest.shoot(window(), "\(shots)/2-missing.png")

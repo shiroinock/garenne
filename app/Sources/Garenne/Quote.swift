@@ -99,33 +99,34 @@ final class Quote {
         }
     }
 
-    /// 窓口のペインを手前に出し、その入力欄に、渡された文を引用として入れる(送らない)。立ち上げたばかりなら、つながるのを待つ
-    func hand(_ lines: [String], count: [String: Any]) async {
+    /// 窓口のペインを手前に出し、その入力欄に、渡された文を引用として入れる(送らない)。入れられなければ、断って false
+    func hand(_ lines: [String], count: [String: Any]) async -> Bool {
         let model = SessionsModel.shared, ws = Workspace.shared
-        for _ in 0..<200 where !model.linked { try? await Task.sleep(for: .milliseconds(100)) }
-        guard model.linked else { return refuse(HandedText.unlinked, "unlinked", count) }
-        guard let desk = model.desk, !desk.isEnded else { return refuse(HandedText.noDesk, "no-desk", count) }
+        func no(_ message: String, _ why: String) -> Bool {
+            refuse(message, why, count)
+            return false
+        }
+        guard let desk = model.desk, !desk.isEnded else { return no(HandedText.noDesk, "no-desk") }
         // 1行ずつ貼る。はじめの改行は、書きかけと行が混ざらないようにするため
-        let quoted = lines.map { "> \($0)\n" }, parts = quoted.enumerated().map { $0.offset == 0 ? "\n" + $0.element : $0.element }
+        let parts = lines.enumerated().map { ($0.offset == 0 ? "\n" : "") + "> \($0.element)\n" }
         let m = Material(text: parts.joined(), parts: parts, count: count, given: true)
-        guard accepts(desk, m) else { return }
-        guard !busy else { return refuse(HandedText.busy, "busy", count) }
+        guard accepts(desk, m) else { return false }
+        guard !busy else { return no(HandedText.busy, "busy") }
         busy = true
         defer { busy = false }
-        if let w = NSApp.windows.first(where: { AppDelegate.isMain($0) }), w.isMiniaturized { w.deminiaturize(nil) }
         SwitcherState.command { model.showDesk() }
-        for i in 0..<100 {
+        for _ in 0..<100 {
             if let p = ws.focusedPane, Self.agent(in: p)?.id == desk.id, let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.hasOutput {
                 // つないだばかりなら、貼り付けの受け方が伝わるまで待つ
-                if i > 0 { try? await Task.sleep(for: .seconds(1)) }
+                let young = 1.5 + v.made.timeIntervalSinceNow
+                if young > 0 { try? await Task.sleep(for: .seconds(young)) }
                 // 待つあいだに、終わったか、承認の画面になっていることがあるので、今の様子で見る
-                guard let now = model.desk, now.id == desk.id, !now.isEnded else { return refuse(HandedText.noDesk, "ended", count) }
-                _ = await put(m, [], now, v)
-                return
+                guard let now = model.desk, now.id == desk.id, !now.isEnded else { return no(HandedText.noDesk, "ended") }
+                return await put(m, [], now, v)
             }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        refuse("\(model.fullName(of: desk.id)) のペインにつながっていない", "detached", count)
+        return no("\(model.fullName(of: desk.id)) のペインにつながっていない", "detached")
     }
 
     /// 選んだもの。入れられなければ、断って nil

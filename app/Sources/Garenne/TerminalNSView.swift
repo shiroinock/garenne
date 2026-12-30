@@ -207,6 +207,9 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         return true
     }
 
+    /// 作った時刻(つないだばかりかを見る)
+    let made = Date()
+
     /// 打たれたキーの数(引用を貼っている途中で、人が打ち始めたかを見る)
     private(set) var typed = 0
 
