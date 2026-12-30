@@ -474,6 +474,30 @@ extension SelfTest {
         await rest(0.3)
         check("choose", model.drafts[ask.id]?.choice == ask.choices[0].key)
 
+        // ターミナルにいるときに質問のペインを押すと、キーもそこへ移る(枠だけが移って、打ったものがターミナルに届かないように)
+        if let w = window(), let box = ws.focusedPane.flatMap({ TerminalStore.shared.existing($0.id) }) {
+            func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { let p = box.convert(NSPoint(x: x, y: box.isFlipped ? y : box.bounds.height - y), to: nil); return CGPoint(x: p.x, y: w.frame.height - p.y) }
+            // 本物の押下と同じに、イベントの列に入れる(文の欄は、離すまでの続きを自分で列から取る)
+            func click(_ w: NSWindow, _ p: CGPoint) {
+                for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    NSEvent.mouseEvent(with: t, location: NSPoint(x: p.x, y: w.frame.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: t == .leftMouseUp ? 0 : 1).map { NSApp.postEvent($0, atStart: false) }
+                }
+            }
+            func toTerminal() async { w.makeFirstResponder(mine); await rest(0.4) }
+            await toTerminal()
+            let away = ws.focusedPane?.content == .session(lead)
+            click(w, at(4, box.bounds.height - 6))
+            await rest(0.5)
+            check("click-margin", away && responder() == "AskPaneView" && ws.focusedPane?.content == .ask(ask.id))
+            await toTerminal()
+            click(w, at(120, 163))
+            await rest(0.6)
+            check("click-note", (w.firstResponder as? NSTextView)?.isEditable == true && ws.focusedPane?.content == .ask(ask.id))
+            w.makeFirstResponder(box)
+            await rest(0.3)
+        }
+
         // 質問のペインから答えるモードに戻ると、同じ質問が選ばれている。もう一度、新しいワークスペースへ
         menu(0, [.maskCommand, .maskShift])
         await rest(1)
@@ -491,9 +515,31 @@ extension SelfTest {
         await rest(0.5)
         check("answered error=\(model.drafts[ask.id]?.error ?? "-")", !model.asks.contains { $0.id == ask.id } && asked(ask.id).count == 1 && model.answered.first?.question == ask.question)
         shoot(window(), "\(shots)/3-answered.png")
+        // ほかのワークスペースを見て戻っても、答えた跡は残る
+        let here = ws.current
+        ws.switchTo(ws.spaces[0].id)
+        await rest(0.6)
+        ws.switchTo(here)
+        await rest(0.8)
+        let kept = asked(ask.id).first.flatMap { TerminalStore.shared.existing($0.id) as? AskPaneView }?.memory
+        check("answered-again", kept?.last?.id == ask.id && kept?.answered?.choice == ask.choices[0].label)
+        shoot(window(), "\(shots)/4-answered-again.png")
         ws.closeAsk(ask.id)
         await rest(0.8)
         check("closed", asked(ask.id).isEmpty && ws.focusedPane?.content == .session(lead) && responder() == "TerminalNSView")
+        // 別につないだターミナルを渡しても、同じセッションのペインは1つのまま。移せる質問が無ければ、⌘N はふだんの動き
+        if let other = model.asks.first(where: { $0.onlyHuman }) {
+            ws.openAsk(other.id, name: "試し", talk: Pane(content: .session(lead)), newSpace: false, wide: true)
+            await rest(1)
+            check("one-terminal", ws.spaces.flatMap(\.root.panes).filter { $0.content == .session(lead) }.count == 1 && asked(other.id).count == 1)
+        }
+        let n = ws.spaces.count
+        st.open()
+        st.pick(nil)
+        await rest(0.5)
+        menu(45, .maskCommand)
+        await rest(0.8)
+        check("plain-new-space", !st.isOpen && ws.spaces.count == n + 1)
         log("SELFTEST done")
     }
 }

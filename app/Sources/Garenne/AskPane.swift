@@ -1,18 +1,42 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // 質問のペイン:答えるモードから、質問をペインやワークスペースに移したもの。書きかけは質問の ID ごとにモデルが持つので、そのまま続きを
 // 書ける。書いたリードのターミナルは、ふつうのセッションのペインとして隣に並ぶ(`Workspace.openAsk`)。
 
+/// 質問のペインで覚えておくこと。view の @State は、ワークスペースを替えて窓から外れると消えるので、NSView のほうで持つ
+@MainActor
+final class AskMemory: ObservableObject {
+    /// 最後に見えた中身(答えたあとも、閉じるまでは何の質問だったかを出しておく)
+    @Published private(set) var last: Ask?
+    /// ここの質問に答えたなら、それ
+    @Published private(set) var answered: AnsweredAsk?
+    private var watch: [AnyCancellable] = []
+
+    init(_ id: String, _ model: SessionsModel) {
+        watch = [
+            // 同じ質問が、返事が付いてまた出ることがある
+            model.$asks.map { $0.first { $0.id == id } }.removeDuplicates().sink { [weak self] a in
+                if let self, let a { (last, answered) = (a, nil) }
+            },
+            model.$answered.dropFirst().sink { [weak self] all in if let a = all.first, a.ask == id { self?.answered = a } },
+        ]
+    }
+}
+
 /// ペインの中身の NSView。文の欄にいないあいだは、数字で選び、⌘↩ で答える
 final class AskPaneView: NSHostingView<AnyView> {
     private let ask: String
-    private let onFocus: () -> Void
+    private let pane: UUID
+    let memory: AskMemory
+    private var watch: NSKeyValueObservation?
+    private var hadFocus = false
 
-    init(ask: String, onFocus: @escaping () -> Void) {
-        self.ask = ask
-        self.onFocus = onFocus
-        super.init(rootView: AnyView(AskPane(id: ask, model: .shared, touched: onFocus)))
+    init(ask: String, pane: UUID) {
+        (self.ask, self.pane, memory) = (ask, pane, AskMemory(ask, .shared))
+        super.init(rootView: AnyView(EmptyView()))
+        rootView = AnyView(AskPane(id: ask, model: .shared, memory: memory) { [weak self] in self?.take() })
         // 中身の大きさで、ペインの大きさを決めさせない
         sizingOptions = []
     }
@@ -20,14 +44,50 @@ final class AskPaneView: NSHostingView<AnyView> {
     required init(rootView: AnyView) { fatalError("ask が要る") }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("使わない") }
 
+    // MARK: キーの受け手
+
     override var acceptsFirstResponder: Bool { true }
 
-    override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        // 受け手が移っている途中で描き直しを起こさないよう、あとで伝える
-        if ok { DispatchQueue.main.async { [weak self] in self?.onFocus() } }
-        return ok
+    private var responder: NSView? { (window?.firstResponder as? NSView).flatMap { $0.isDescendant(of: self) ? $0 : nil } }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        (watch, hadFocus) = (nil, false)
+        watch = window?.observe(\.firstResponder) { [weak self] _, _ in MainActor.assumeIsolated { self?.moved() } }
     }
+
+    /// 中のどれか(文の欄も)が受け手になったら、このペインを手前にする。書いていた欄が消えて(本体とのつなぎが切れたときなど)
+    /// 受け手がいなくなったら、受け直す
+    private func moved() {
+        let has = responder != nil, had = hadFocus
+        hadFocus = has
+        if has, !had { DispatchQueue.main.async { [pane] in Workspace.shared.noteFocus(pane: pane) } }
+        guard had, !has else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let w = window, w.firstResponder === w, Workspace.shared.focused == pane, !SwitcherState.takesKeys else { return }
+            w.makeFirstResponder(self)
+        }
+    }
+
+    /// 押したところが受け手にならないもの(余白・選択肢など)でも、キーを受ける。枠だけがここに付いて、打ったキーが隣のターミナルに
+    /// 届かないように。文を選んでいるときは、選んだままにする
+    private func take() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let r = responder {
+                guard let t = r as? NSText, !t.isEditable, t.selectedRange.length == 0 else { return }
+            }
+            window?.makeFirstResponder(self)
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if hit != nil, let e = NSApp.currentEvent, e.type == .leftMouseDown, e.window === window, responder == nil { take() }
+        return hit
+    }
+
+    // MARK: キー
 
     private var current: Ask? { SessionsModel.shared.asks.first { $0.id == ask } }
 
@@ -41,21 +101,20 @@ final class AskPaneView: NSHostingView<AnyView> {
     }
 
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        if e.modifierFlags.intersection([.command, .control, .option, .shift]) == .command, e.charactersIgnoringModifiers == "\r",
-           let r = window?.firstResponder as? NSView, r.isDescendant(of: self) {
-            if let a = current, AnswerState.ready(a, SessionsModel.shared.drafts[a.id]) { SessionsModel.shared.answer(a) }
-            return true
-        }
-        return super.performKeyEquivalent(with: e)
+        guard e.modifierFlags.intersection([.command, .control, .option, .shift]) == .command, e.charactersIgnoringModifiers == "\r",
+              let r = responder else { return super.performKeyEquivalent(with: e) }
+        // 変換の途中の文は、まだ書きかけに入っていない。すぐ送るので、欠けたまま送らないように、変換を終えるのを待つ
+        if (r as? NSTextView)?.hasMarkedText() == true { return false }
+        if let a = current, AnswerState.ready(a, SessionsModel.shared.drafts[a.id]) { SessionsModel.shared.answer(a) }
+        return true
     }
 }
 
 private struct AskPane: View {
     let id: String
     @ObservedObject var model: SessionsModel
+    @ObservedObject var memory: AskMemory
     let touched: () -> Void
-    /// 最後に見えた中身(答えたあとも、閉じるまでは何の質問だったかを出しておく)
-    @State private var last: Ask?
     /// 背が低いか。長い説明や画像の下に選択肢が隠れて、見えないまま数字で選べてしまうので、選ぶところを先に出す
     @State private var low = false
 
@@ -67,7 +126,7 @@ private struct AskPane: View {
                     AskCard(model: model, ask: ask, answersFirst: low)
                     Text("1〜9 選ぶ   ⌘↩ 答える   ⌘⇧A 答えるモードで開く").font(.callout).foregroundStyle(.secondary)
                 } else {
-                    if let last { Text(last.question).font(.headline).textSelection(.enabled) }
+                    if let last = memory.last { Text(last.question).font(.headline).textSelection(.enabled) }
                     // つながっていないあいだは、質問が無くなったのではなく、読めないだけ
                     Text(model.linked ? closed : AnswerText.offline).foregroundStyle(.secondary)
                     if model.linked { Button("ペインを閉じる") { Workspace.shared.closeAsk(id) } }
@@ -79,12 +138,9 @@ private struct AskPane: View {
         .onGeometryChange(for: Bool.self, of: { $0.size.height < 640 }) { low = $0 }
         .background(Color(nsColor: .windowBackgroundColor))
         .simultaneousGesture(TapGesture().onEnded(touched))
-        .onAppear { last = ask }
-        .onChange(of: ask) { if let ask { last = ask } }
     }
 
     private var closed: String {
-        guard let last, let a = model.answered.first(where: { $0.question == last.question }) else { return AnswerText.gone }
-        return AnswerText.sent(a.choice ?? a.said ?? "")
+        memory.answered.map { AnswerText.sent($0.choice ?? $0.said ?? "") } ?? AnswerText.gone
     }
 }

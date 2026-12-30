@@ -125,21 +125,24 @@ final class AnswerState: ObservableObject {
         if case .ask(let id) = Workspace.shared.focusedPane?.content { open(id) } else { open() }
     }
 
+    /// 見ている質問を、ペインやワークスペースに移せるか
+    var canMove: Bool { isOpen && shown != nil && stillAsked }
+
     /// 見ている質問と、それを書いたリードのターミナルを、ペインか新しいワークスペースに移して、このモードを閉じる。
     /// 書きかけはモデルが持っているので、そのまま続きを書ける
     func moveOut(newSpace: Bool) {
-        guard isOpen, let a = shown, stillAsked else { return }
-        let talk = partner.flatMap { s in
-            // このモードだけのターミナルは、つなぎ直さずに渡す(閉じても外さないように、先に手放す)
-            pane(of: s).map { p in
-                if let mine = own.removeValue(forKey: s.id) { born[mine.id] = nil }
-                return p
-            }
-        }
-        let wide = wide
+        guard canMove, let a = shown else { return }
+        let s = partner, talk = s.flatMap(pane(of:)), wide = wide, ws = Workspace.shared
+        // このモードだけのターミナルは、つなぎ直さずに渡す(閉じても外さないように、先に手放す)
+        if let s, let mine = own.removeValue(forKey: s.id) { born[mine.id] = nil }
         ViewerLog.write("out", to: "answer.jsonl", ["to": newSpace ? "space" : "pane"])
+        SwitcherState.shared.close()
         close()
-        Workspace.shared.openAsk(a.id, name: String(a.question.prefix(20)), talk: talk, newSpace: newSpace, wide: wide)
+        func place(_ talk: Pane?) { ws.openAsk(a.id, name: String(a.question.prefix(20)), talk: talk, newSpace: newSpace, wide: wide) }
+        // 離しておいたシェルの中で動いているなら、シェルを戻して一緒に出す
+        if talk == nil, let s, s.isPane, let key = ws.detached.first(where: { Launch.shellPty($0) == s.pty }) {
+            ws.attach(key, place: place)
+        } else { place(talk) }
     }
 
     /// `id` があれば、それを選んで見せる
@@ -613,7 +616,7 @@ struct AnswerView: View {
                     Button(AnswerText.talk) { state.toTerminal() }.help(AnswerText.talkHelp)
                 }
             }
-            if state.shown != nil, state.stillAsked {
+            if state.canMove {
                 Menu(AnswerText.out) {
                     Button(AnswerText.toPane) { state.moveOut(newSpace: false) }
                     Button(AnswerText.toSpace) { state.moveOut(newSpace: true) }

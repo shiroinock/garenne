@@ -41,9 +41,9 @@ struct GarenneApp: App {
                 Button("Garenne について") { showAbout() }
             }
             CommandGroup(replacing: .newItem) {
-                Button("新しいワークスペース") { AnswerState.shared.isOpen ? AnswerState.shared.moveOut(newSpace: true) : SwitcherState.command { Workspace.shared.newSpace() } }.keyboardShortcut("n")
+                Button("新しいワークスペース") { AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: true) : SwitcherState.command { Workspace.shared.newSpace() } }.keyboardShortcut("n")
                 // 答えるモードでは、見ている質問を出す
-                Button("右に分ける") { AnswerState.shared.isOpen ? AnswerState.shared.moveOut(newSpace: false) : SwitcherState.command { Workspace.shared.split(.horizontal) } }.keyboardShortcut("d")
+                Button("右に分ける") { AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: false) : SwitcherState.command { Workspace.shared.split(.horizontal) } }.keyboardShortcut("d")
                 Button("下に分ける") { SwitcherState.command { Workspace.shared.split(.vertical) } }.keyboardShortcut("d", modifiers: [.command, .shift])
                 Button("ファイルを見る") { SwitcherState.command { Workspace.shared.openViewer() } }.keyboardShortcut("o")
             }

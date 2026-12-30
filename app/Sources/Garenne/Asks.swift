@@ -51,6 +51,7 @@ struct AnsweredAsk: Identifiable, Equatable {
     static let kept = 5
     /// 質問の ID は、聞き直しで同じものになることがある
     let id = UUID()
+    let ask: String
     let question: String
     /// 選んだもの(文だけで答えたなら無し)
     let choice: String?

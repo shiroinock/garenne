@@ -318,7 +318,8 @@ final class Workspace: ObservableObject {
 
     /// デタッチしたシェルを、ペインに戻す。もう終わっていれば、戻さずに一覧から外す(そのままつなぐと、
     /// `garenne-pty open` が別の新しいシェルを立てるので)
-    func attach(_ key: String) {
+    /// `place` があれば、開く代わりに、戻したペインを渡す(戻せなければ nil)
+    func attach(_ key: String, place: ((Pane?) -> Void)? = nil) {
         guard detached.contains(key) else { return }
         Launch.shellState(key) { [self] state in
             // 確かめているあいだに、もう戻した・止めた
@@ -326,15 +327,17 @@ final class Workspace: ObservableObject {
             switch state {
             case .running:
                 SessionsModel.shared.error = nil
-                open(.shell(key), later: true)
+                if let place { place(Pane(content: .shell(key))) } else { open(.shell(key), later: true) }
                 detached.removeAll { $0 == key }
             case .ended:
                 stopDetached(key)
                 SessionsModel.shared.error = "デタッチしたシェルは、もう終わっていた"
+                place?(nil)
             case .unknown:
                 // 動いているかもしれないので、覚えたままにする(つなぐと新しいシェルが立つか、案内だけのペインになり、
                 // それを閉じたときに、残したはずのシェルを止めてしまう)
                 SessionsModel.shared.error = "シェルの持ち手(garenne-pty)に確かめられないので、デタッチしたシェルを戻せない"
+                place?(nil)
             }
         }
     }
@@ -445,6 +448,14 @@ final class Workspace: ObservableObject {
     /// `newSpace` なら新しいワークスペースに、そうでなければ手前のペインの右に出す。もう出ているターミナルは、2つ目を作らずに使う
     /// (新しいワークスペースへは、つないだまま移す)
     func openAsk(_ ask: String, name: String, talk: Pane?, newSpace: Bool, wide: Bool) {
+        // まだ開いていないワークスペースに、同じターミナルのペインが残っていれば(アプリを立ち上げ直したあとなど)、つないだほうに
+        // 替える(同じセッションに2つつながないように)
+        if let talk, let was = allPanes.first(where: { $0.pane.content == talk.content && $0.pane.id != talk.id }),
+           let i = spaces.firstIndex(where: { $0.id == was.space }), let next = spaces[i].root.mapLeaf(was.pane.id, { _ in .leaf(talk) }) {
+            spaces[i].root = next
+            if spaces[i].focused == was.pane.id { spaces[i].focused = talk.id }
+            TerminalStore.shared.drop(was.pane.id)
+        }
         let fresh = Pane(content: .ask(ask))
         // もう出ているこの質問は、新しいほうに移す(同じ質問のペインを2つにしない)
         let old = allPanes.filter { $0.pane.content == .ask(ask) }.map(\.pane.id)
@@ -671,7 +682,7 @@ final class TerminalStore {
         let id = pane.id
         let v: NSView = switch pane.content {
         case .viewer(let place): viewer(id, place)
-        case .ask(let ask): AskPaneView(ask: ask) { Workspace.shared.noteFocus(pane: id) }
+        case .ask(let ask): AskPaneView(ask: ask, pane: id)
         case .shell, .session: terminal(for: pane)
         }
         views[pane.id] = v
