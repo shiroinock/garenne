@@ -255,11 +255,58 @@ fn a_question_says_what_it_holds_up() {
         let q = all.as_array().unwrap().iter().find(|a| a["id"] == q.as_str()).unwrap().clone();
         (q["background"].clone(), String::from_utf8_lossy(&o.stderr).to_string())
     };
-    let (background, told) = ask(&["--blocks", "一覧の画面", "--background", "見立て"]);
-    assert_eq!(background, "止まるもの:一覧の画面(ほかは、答えを待たずに進める)\n\n見立て");
+    let (background, told) = ask(&["--blocks", "一覧の画面", "--background", "新しい順がよい"]);
+    assert_eq!(background, "止まるもの:一覧の画面(ほかは、答えを待たずに進める)\n\n新しい順がよい");
     assert!(told.contains("待たずに進める"), "{told}");
-    assert_eq!(ask(&["--background", "見立て"]).0, "見立て");
+    assert_eq!(ask(&["--background", "新しい順がよい"]).0, "新しい順がよい");
     assert!(ask(&[]).0.is_null());
     let o = l.cli_as(Some(&id), &["ask", "x", "--choice", "a", "--choice", "b", "--blocks", " "]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("止まるもの"), "{o:?}");
+}
+
+/// 使わないと決めた言葉(docs/terms.toml)。このファイルも用語の検査を通るよう、文字の番号で書く
+const COINED: &str = "\u{679d}";
+
+#[test]
+fn a_question_with_a_coined_term_is_not_sent() {
+    let l = Launcher::new();
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let bad = format!("新しい{COINED}を切る");
+    let refused = |args: &[&str], at: &str| {
+        let o = l.cli_as(Some(&me), args);
+        let e = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(!o.status.success() && o.stdout.is_empty(), "{o:?}");
+        assert!(e.contains("質問を出していない") && e.contains(&format!("{at}の「{COINED}」→ ブランチ")), "{e}");
+    };
+    let ask = |q, c, b, s| ["ask", q, "--choice", "赤", "--choice", c, "--background", b, "--blocks", s];
+    refused(&ask(&bad, "青", "x", "x"), "質問");
+    refused(&ask("色は", &bad, "x", "x"), "選択肢");
+    refused(&ask("色は", "青", &bad, "x"), "背景");
+    refused(&ask("色は", "青", "x", &bad), "止まるもの");
+    // 許しを聞く質問の、どの項目でも
+    let names =
+        ["対象", "すること", "「いいよ」なら起きること", "「だめ」なら起きること", "変わること", "悪くなること"];
+    for (n, name) in names.iter().enumerate() {
+        let of = |i| if i == n { bad.as_str() } else { "x" };
+        let head = ["ask", "permit", "--target", of(0), "--do", of(1), "--reason", "外への投稿", "--silence", "wait"];
+        let tail = ["--if-yes", of(2), "--if-no", of(3), "--change", of(4), "--harm", of(5)];
+        refused(&[&head[..], &tail].concat(), name);
+    }
+    assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]", "出ていないこと");
+    // 直せば出る
+    ok(&l.cli_as(Some(&me), &ask("新しいブランチを切るか", "青", "x", "x")));
+}
+
+#[test]
+fn a_quoted_term_in_a_question_is_allowed() {
+    let l = Launcher::new();
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let ask = |q: &str| l.cli_as(Some(&me), &["ask", q, "--choice", "直す", "--choice", "残す"]);
+    ok(&ask(&format!("画面の「{COINED}」を直すか")));
+    ok(&ask(&format!("`{COINED}.md` の名前を替えるか")));
+    // ふつうの言葉の中の、同じ文字も
+    ok(&ask(&format!("{COINED}分かれを減らすか")));
+    // 長い文は、「」で囲んでも引用とみなさない
+    let long = ask(&format!("「新しい{COINED}を切ってから、古いほうを片付けて、それから次に進む」でよいか"));
+    assert!(!long.status.success(), "{long:?}");
 }

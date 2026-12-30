@@ -173,6 +173,13 @@ const NOT_MERGE: [Kind; 5] = [Kind::PrMeta, Kind::Post, Kind::Request, Kind::Tic
 const ONLY_PR: [Kind; 3] = [Kind::Merge, Kind::MergeOther, Kind::PrMeta];
 
 impl Draft {
+    /// 人が読む文と、その項目の名前(決まりの名前と、答えが無いときの決め方は、選ぶものなので入れない)
+    pub fn texts(&self) -> [(&'static str, &str); 6] {
+        let all = [&self.target, &self.what, &self.yes, &self.no, &self.change, &self.harm];
+        let names = [0, 1, 3, 4, 6, 7].map(|i: usize| ITEMS[i].0);
+        std::array::from_fn(|i| (names[i], all[i].as_str()))
+    }
+
     /// PR の URL か
     pub fn pr(&self) -> Option<&str> {
         Some(self.target.trim()).filter(|t| t.starts_with("https://") && t.contains("/pull/") && !t.contains(' '))

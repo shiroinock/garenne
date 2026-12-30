@@ -9,7 +9,7 @@
       "additionalProperties": false,
       "properties": {
         "background": {
-          "description": "対象、聞く理由、答えごとの結果と不利益、自分の見立て",
+          "description": "対象、聞く理由、答えごとの結果と不利益、自分の意見",
           "type": "string"
         },
         "blocks": {

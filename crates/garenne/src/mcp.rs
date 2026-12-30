@@ -18,7 +18,7 @@ struct Ask {
     /// 答えごとに1行
     #[schemars(length(min = 2, max = 8))]
     choices: Vec<String>,
-    /// 対象、聞く理由、答えごとの結果と不利益、自分の見立て
+    /// 対象、聞く理由、答えごとの結果と不利益、自分の意見
     background: String,
     /// 答えが届くまで止める作業だけを1行で
     blocks: String,

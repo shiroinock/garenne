@@ -1,0 +1,92 @@
+# 使わない言葉と、代わりの言葉。scripts/terms.py(差分で足した行)と、garenne ask・garenne ask permit(人への質問)が見る。
+# garenne には、ビルドのときに入る。
+#
+#   avoid    使わない言葉。カタカナだけの言葉は、ほかのカタカナ語の中では数えない
+#   instead  代わりの言葉
+#   ok       当たっても直さない場合。この言葉の中に出てくる avoid は数えない(例:「口」を足すなら、入口・人口)
+#
+# 言葉を足すときは、ふつうの言葉に当たらないかを `git grep` で見て、当たるものを ok に書く。
+
+# 役の名前
+
+[[term]]
+avoid = "窓口"
+instead = "メインエージェント"
+ok = []
+
+[[term]]
+avoid = "リード"
+instead = "タスクリード"
+ok = []
+
+[[term]]
+avoid = "担当"
+instead = "タスクリード"
+ok = ["担当する", "担当し", "担当さ", "担当せ", "担当者"]
+
+[[term]]
+avoid = "タスクエージェント"
+instead = "タスクリード"
+ok = []
+
+# ほかの言葉
+
+[[term]]
+avoid = "正本"
+instead = "元データ"
+ok = ["修正本", "改正本", "校正本", "訂正本", "補正本"]
+
+[[term]]
+avoid = "関門"
+instead = "マージ前の検査"
+ok = ["関門海峡", "関門トンネル"]
+
+[[term]]
+avoid = "持ち手"
+instead = "PTY を持つプロセス"
+ok = ["気持ち手"]
+
+[[term]]
+avoid = "声かけ"
+instead = "通知"
+ok = []
+
+[[term]]
+avoid = "台本"
+instead = "スクリプト"
+ok = ["台本体", "台本来", "台本当"]
+
+[[term]]
+avoid = "実機チェック"
+instead = "動作確認"
+ok = []
+
+[[term]]
+avoid = "合格の線"
+instead = "完了条件"
+ok = []
+
+[[term]]
+avoid = "作り物"
+instead = "ダミー"
+ok = ["手作り物"]
+
+[[term]]
+avoid = "見立て"
+instead = "予想・意見"
+ok = ["見立てる", "見立てた"]
+
+[[term]]
+avoid = "抜け道"
+instead = "回避策"
+ok = []
+
+[[term]]
+avoid = "守りのファイル"
+instead = "ファイルの名前"
+ok = []
+
+[[term]]
+avoid = "枝"
+instead = "ブランチ"
+ok = ["枝分かれ", "枝番", "枝刈り", "枝葉", "枝豆", "小枝", "木の枝", "楊枝"]

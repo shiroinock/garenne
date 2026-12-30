@@ -70,6 +70,7 @@ pub mod subagents;
 mod tailscale;
 pub mod target;
 pub mod task;
+mod terms;
 pub mod ticket;
 pub mod trial;
 pub mod usage;
