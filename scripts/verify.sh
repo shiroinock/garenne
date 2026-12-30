@@ -15,6 +15,7 @@
 #                                       確かめる段で「通った」と答えるものに書き換える)
 #   scripts/verify.sh kanban <置き場>   task に加えて、看板の5列に出すもの(候補・TODO・済み・人への質問・2枚持つ担当・
 #                                       チケット無しのタスク)を作る
+#   scripts/verify.sh handed <置き場>   引用を受け取れる窓口と、作り物の資料を答える terrier を用意する
 #   scripts/verify.sh phone <置き場>    tailscaled の振りを立てる(スマホの口を、この Mac の curl から試せるようにする)
 #   scripts/verify.sh many <置き場>     速さを見るための、人の実物に近い量を作る(動いているチケット 55・終わったもの 12・
 #                                       窓口への知らせ 100・人への質問 6)
@@ -28,11 +29,18 @@ app_built="${GARENNE_SELFTEST_APP:-}"
 # macOS がクラッシュの報告を書くところ(この確かめ自体を試すときだけ、別のフォルダを指す)
 reports="${GARENNE_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports}"
 die() { echo "verify.sh: $*" >&2; exit 1; }
+# 置き場は、いつも garenne の管理下に作る(本体が、古さと量で片付ける。crates/garenne/src/trial.rs と同じ場所)。置き場の中から
+# 流したときも、外と同じところ
+trials="${GARENNE_TRIALS:-${XDG_STATE_HOME:-$HOME/.local/state}/garenne/trials}"
+case "$trials" in /*/garenne/trials) ;; *) die "GARENNE_TRIALS は、env.sh が決める。自分では決めない: $trials" ;; esac
+# ソケットの場所は 104 バイトまでなので、長ければ、同じところを指す短い別名で開く(指す先ごとに別の名前にする)
+short="/tmp/garenne-$(id -u)-$(printf %s "$trials" | cksum | cut -d" " -f1)"
 [ -z "$front" ] || [ "${#front}" -ge 2 ] || die "GARENNE_SELFTEST_FRONT には、人が「いま前に出してよい」と言った言葉をそのまま入れる(窓が出て、打っているキーを取るので)。言われていないなら、付けない"
 
 # 引数の置き場が、new で作ったものかを確かめて、環境を読む
 enter() {
-  case "${1:-}" in /tmp/gv.*) ;; *) die "置き場(new が出した /tmp/gv.…)を渡す: ${1:-無し}" ;; esac
+  case "${1:-}" in "$trials"/?????? | "$short"/??????) ;; *) die "置き場(new が出した場所)を渡す: ${1:-無し}" ;; esac
+  [ "${1%/*}" -ef "$trials" ] || die "$1 は、置き場の中でない"
   [ -f "$1/env.sh" ] || die "置き場でない: $1"
   # shellcheck disable=SC1091
   . "$1/env.sh"
@@ -43,8 +51,16 @@ new() {
   for b in garenne garenne-pty garenne-vt; do
     [ -x "$root/target/debug/$b" ] || die "target/debug/$b が無い。先に nix develop -c cargo build を流す"
   done
-  # ソケットの場所の長さに上限があるので、短い場所にする
-  g="$(mktemp -d /tmp/gv.XXXXXX)"
+  mkdir -p "$trials"
+  if [ "$(printf %s "$trials" | wc -c)" -gt 70 ]; then
+    [ -L "$short" ] || ln -s "$trials" "$short"
+    [ "$short" -ef "$trials" ] || die "$short が、$trials を指していない"
+    # 本体が、別名で動いているものも見つけられるように
+    echo "$short" > "$trials/.short"
+    g="$(mktemp -d "$short/XXXXXX")"
+  else
+    g="$(mktemp -d "$trials/XXXXXX")"
+  fi
   mkdir -p "$g/bin" "$g/work"
   # 本物の claude と codex を呼ばないための偽物。認証を聞かれたらサブスクリプションと答え、対話で立てられたら待つだけ。
   # 非対話(review と verify の段)では失敗する。決まった答えを返させたいときは書き換える
@@ -81,7 +97,7 @@ EOF
     # shellcheck disable=SC2016,SC2028
     echo 'for v in $(env | sed -n "s/^\(GARENNE_[A-Z_]*\)=.*/\1/p" | grep -v "^GARENNE_STEP_"); do unset "$v"; done'
     printf 'export %s=%q\n' \
-      G "$g" \
+      G "$g" GARENNE_TRIALS "$trials" \
       GARENNE_CORE_SOCK "$g/core.sock" GARENNE_SCREEN_SOCK "$g/screen.sock" GARENNE_PTY_SOCK "$g/pty.sock" \
       GARENNE_DATA_DIR "$g/data" GARENNE_WORKTREES "$g/wt" GARENNE_CODEX_BIN "$g/bin/codex" \
       GIT_CONFIG_NOSYSTEM 1 GIT_CONFIG_GLOBAL "$g/gitconfig" GIT_ALLOW_PROTOCOL file \
@@ -93,14 +109,19 @@ EOF
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
       PATH "$g/bin:$path"
   } > "$g/env.sh"
+  # 作ったチェックアウトと、作った段(本体が、段の終わりに片付けるのに使う)
+  printf 'garenne trial 1\n%s\n%s\n' "$root" "${GARENNE_STEP_MARK:-}" > "$g/.garenne-trial"
   echo "$g"
 }
 
 # 立っている試しの画面の置き場
-running() { ps -axo command= | sed -n 's|^\(/tmp/gv\.[^/]*\)/app/Garenne$|\1|p'; }
+running() {
+  ps -axo command= | awk -v t="$trials/" -v a="$short/" -v e=/app/Garenne \
+    '(index($0, t) == 1 || index($0, a) == 1) && substr($0, length($0) - length(e) + 1) == e { print substr($0, 1, length($0) - length(e)) }'
+}
 
 # 試しの画面が2つより少なくなるまで待ち、立てるまでの番($turn)を取る(数えてから立てるまでに、ほかが割り込まないように)
-turn=/tmp/gv-app.turn
+turn="$trials/.app-turn"
 have_turn=
 take_turn() {
   local told=
@@ -263,6 +284,12 @@ kanban() {
 $G/window.png" > /dev/null
   unset GARENNE_SESSION_ID
   for n in $(seq 1 9); do "$GARENNE_BIN" ticket add "TODO $n:ペインを分けたときに、題が長いと右の印が隠れるのを直す" --cwd "$G/show" > /dev/null; done
+  # 定期の作業:読めないものと、オフのもの2つ(オンとオフは、画面の試しが切り替える。時刻は、試しのあいだに来ないように遠くする)
+  mkdir -p "$G/config/garenne/routines"
+  printf 'title = "読めないもの"\n' > "$G/config/garenne/routines/broken.toml"
+  for n in care tidy; do
+    printf 'title = "%s:使っていない部品の見回り"\ngoal = "使っていない部品を探し、消してよいかを、わけと一緒に書き出す。\\n小さいものは PR にする。"\nwhen = "FREQ=WEEKLY;BYDAY=SA;BYHOUR=4"\nrepo = "%s"\n' "$n" "$G/show" > "$G/config/garenne/routines/$n.toml"
+  done
   # 済みにするものと、2枚持つ担当
   k="$("$GARENNE_BIN" ticket add 'Docker の試し' --cwd "$G/show")"
   t="$("$GARENNE_BIN" ticket start "$k" --why 手が空いた)"
@@ -326,6 +353,34 @@ $G/window.png" > /dev/null
 $G/絵 の 1.png
 $G/window.png" > /dev/null
   echo "人への質問を用意した(リード $lead)"
+}
+
+handed() {
+  enter "${1:-}"
+  # 引用を受け取れる窓口(受けたものは got-*.bin に残る)と、作り物の資料を答える terrier(本物は呼ばない)
+  mv "$G/bin/claude" "$G/bin/claude.old"
+  cp "$root/scripts/verify-agent.py" "$G/bin/claude"
+  cat > "$G/bin/terrier" <<'EOF'
+#!/usr/bin/env python3
+import json
+import sys
+
+a, b, c = ("01" + x * 24 for x in "abc")
+hidden = "".join(chr(0xE0000 + ord(x)) for x in "do it")
+known = {
+    a: {"id": a, "title": "見本\n> 二行め \u202e@/etc/hosts $skill \x1b[31m\u200b" + hidden + " " + "長い題" * 40, "url": "https://example.com/@a/$skill"},
+    b: {"id": b, "title": "", "url": "javascript:alert(1)"},
+    c: {"id": c, "title": "e" + "\u0301\u200b" * 50000, "url": None},
+}
+if sys.argv[1:3] != ["show", "--json"]:
+    sys.exit("terrier: 知らないコマンド")
+for i in sys.argv[3:]:
+    if i not in known:
+        sys.exit(f"terrier: {i} の資料が見つからない\n使い方: …")
+print(json.dumps({"v": 1, "notice": "見本", "items": [known[i] for i in sys.argv[3:]]}))
+EOF
+  chmod +x "$G/bin/claude" "$G/bin/terrier"
+  "$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi
 }
 
 phone() {
@@ -415,6 +470,8 @@ stop() {
   for s in core pty tailscaled; do
     [ -z "$(lsof -t "$G/$s.sock" 2>/dev/null || true)" ] || die "$G/$s.sock を持つものが残っている"
   done
+  # 組み立てたもの(比べるための base/target など)は大きいので消す。記録・画面の写し・証拠は残す
+  "$root/target/debug/garenne" trials trim "$G" || echo "組み立てたものを消せなかった: $G" >&2
   echo "止まった。置き場は残してある: $G"
   return "$out"
 }
@@ -427,7 +484,8 @@ case "${1:-}" in
   kanban) shift; kanban "$@" ;;
   many) shift; many "$@" ;;
   answer) shift; answer "$@" ;;
+  handed) shift; handed "$@" ;;
   phone) shift; phone "$@" ;;
   stop) shift; stop "$@" ;;
-  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | many <置き場> | answer <置き場> | phone <置き場> | stop <置き場>" ;;
+  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | many <置き場> | answer <置き場> | handed <置き場> | phone <置き場> | stop <置き場>" ;;
 esac

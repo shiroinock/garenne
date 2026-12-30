@@ -201,6 +201,12 @@ pub(super) async fn flow_act(
                 if t.asking(&id) || who.ask.is_some() {
                     return t.answer_flow(&id, who, "stop", FlowEvent::Stopped);
                 }
+                let human = who.by.is_none() || who.screen || who.said.is_some();
+                // 先に書く(あいだで本体が落ちても、人がやめたことを失わない)
+                let stops = t.get(&id).and_then(|t| t.flow.as_ref()).is_some_and(|f| f.active() && !f.merging());
+                if human && stops {
+                    t.stop_by_human(&id)?;
+                }
                 t.flow(&id, |t| match &t.flow {
                     // 送ったものは取り消せないので、結果を記録してからにする
                     Some(f) if f.merging() => {
@@ -379,7 +385,7 @@ pub(super) fn flow_notice(
         }
         FlowStatus::Judging { run, .. } => {
             let review = f.judging().map(|(_, r)| r);
-            let list = review.map(|r| crate::flow::cut(r.list(r.numbered()))).unwrap_or_default();
+            let list = review.map(|r| crate::flow::cut(r.asks_human() + &r.list(r.numbered()))).unwrap_or_default();
             (
                 Kind::Info,
                 format!(
@@ -446,9 +452,13 @@ fn start_hint(
         return String::new();
     }
     let picked = profiles.and_then(|p| {
-        p.map(|p| p.pick(None).map(|(n, p)| (n.to_string(), p.get(Some(role), tier).clone()))).transpose()
+        let of = |(n, p): (&str, &crate::profile::Profile)| {
+            let all = p.candidates(Some(role), tier);
+            (n.to_string(), all[0].clone(), all.iter().any(|a| a.agent != all[0].agent))
+        };
+        p.map(|p| p.pick(None).map(of)).transpose()
     });
-    let (name, a) = match picked {
+    let (name, a, other) = match picked {
         Ok(None) => return String::new(),
         Ok(Some(x)) => x,
         // 間違いの中身は、設定の文を含みうるので出さない
@@ -463,7 +473,10 @@ fn start_hint(
         ),
         None => "立てるのはタスクのリード(ほかのセッションが立てると、タスクに入らない)".into(),
     };
-    format!("プロファイル {name} では {a}に当たる。{how}。")
+    // 週の枠の余り方で選び直すのは、立てるとき
+    let room =
+        if other { "(枠の余り方によっては、立てるときに、ほかの候補になる)" } else { "" };
+    format!("プロファイル {name} では {a}に当たる{room}。{how}。")
 }
 
 /// 人に上げられるか:リードに渡されて止まっているか、人が文で答えて、返事を待っている

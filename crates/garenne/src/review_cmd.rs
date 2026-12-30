@@ -24,17 +24,6 @@ pub struct Ask {
     pub timeout: Duration,
 }
 
-/// 終わったら消す、材料のフォルダ。答えを読めなかったときだけ、わけを見られるように残す
-struct Place(PathBuf, bool);
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        if !self.1 {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-}
-
 /// `agent` に見せるときの、モデルと頑張り。プロファイルのレビューの役から、近い重さのものを探す。無ければ CLI の既定
 fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], agent: Option<Agent>) -> Reviewer {
     let why = Why::of(Some(agent.is_some()));
@@ -68,13 +57,14 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
     let now = |k: &str| env.get(k).map(String::as_str);
     let more = crate::windows::step_env(data, &std::env::current_exe()?, now("PATH"), now("NODE_OPTIONS"))?;
     env.extend(more.into_iter().map(|(k, v)| (k.to_string(), v)));
-    let mut at = Place(data.join(format!("review-{}", crate::session::random_base36(8)?)), false);
-    m.write(&at.0)?;
-    let place = at.0.clone();
+    // 終わったら消す。答えを読めなかったときだけ、わけを見られるように残す
+    let at = crate::discard::Made::new(data, "review")?;
+    m.write(at.path())?;
+    let place = at.path().to_path_buf();
     let file = |name: &str| place.join(name);
     std::fs::write(file("schema.json"), review::schema().to_string())?;
-    std::fs::write(file("prompt.txt"), m.prompt(&at.0, &Purpose(ask.purpose), &[], false, &[]))?;
-    let argv = who.argv(&at.0, &file("schema.json"))?;
+    std::fs::write(file("prompt.txt"), m.prompt(&place, &Purpose(ask.purpose), &[], false, &[]))?;
+    let argv = who.argv(&place, &file("schema.json"))?;
     let (program, args) = argv.split_first().context("流すコマンドが無い")?;
     let model = who.model.as_deref().map(|m| format!("、モデル {m}")).unwrap_or_default();
     eprintln!("garenne: {}{model}、重さ {} に見せる(数分かかる)", who.agent.name(), m.tier.name());
@@ -112,16 +102,15 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
     let out = std::fs::read(file("answer")).unwrap_or_default();
     let log = std::fs::read(file("log")).unwrap_or_default();
     // 出力には、読んだファイルの中身が入りうるので、エラーには写さず、場所だけを出す
-    let kept = |at: &mut Place| {
-        at.1 = true;
-        format!("出力は {} に残した(見終わったら、フォルダごと消してよい)", at.0.display())
+    let kept = |at: crate::discard::Made| {
+        format!("出力は {} に残した(見終わったら、フォルダごと消してよい)", at.keep().display())
     };
     if !status.success() {
-        bail!("{} が失敗した({status})。{}", who.agent.name(), kept(&mut at));
+        bail!("{} が失敗した({status})。{}", who.agent.name(), kept(at));
     }
     let report = match who.answer(&out, m.aspects.len()) {
         Ok(r) => r,
-        Err(e) => return Err(e.context(format!("答えを読めない。{}", kept(&mut at)))),
+        Err(e) => return Err(e.context(format!("答えを読めない。{}", kept(at)))),
     };
     // 見せているあいだに変わると、担当は、差分と食い違うファイルを読んだかもしれない
     if git(&["rev-parse", "HEAD"])? != head || dirty()? {
@@ -140,6 +129,7 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
         aspects: m.aspects.into_iter().map(|(a, _)| a).collect(),
         findings,
         judgements: Vec::new(),
+        ask_human: report.ask_human.clone(),
         usage: review::usage(who.agent, &out, &log),
     })
 }

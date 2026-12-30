@@ -1,4 +1,4 @@
-//! `garenne doctor`:記録の点検。記録の壊れ・残ったプロセス・使っていない枠を見つけて出す。
+//! `garenne doctor`:記録の点検。記録の壊れ・残ったプロセス・使っていない枠・使っていないのに残っている設定を見つけて出す。
 //!
 //! 見るだけで、直しも消しもしない(片付け方のコマンドを添えるので、人が選んで流す)。本体が立たないときにも使えるよう、
 //! 本体を通さず、記録を直に読む。題・本文・コマンドの引数は出さない。流した時刻と見つけた数は
@@ -77,7 +77,13 @@ pub struct Report {
     pub version: &'static str,
     pub broken: Vec<Broken>,
     pub left: Vec<Left>,
+    /// この7日に、本体が止めた、終わったセッションの残りもの
+    pub swept: usize,
     pub slots: Vec<Slot>,
+    /// 使っていないのに残っている、手で作った設定
+    pub setups: Vec<crate::setup::Unused>,
+    /// 残っている試しの置き場
+    pub trials: Vec<crate::trial::Trial>,
     /// 確かめられなかったこと
     pub unknown: Vec<String>,
 }
@@ -91,8 +97,17 @@ struct Line {
     ran_ms: u64,
     broken: usize,
     left: usize,
+    /// 残ったプロセスのうち、終わったセッションが残したもの(本体が止めるので、増えないはず)
+    #[serde(default)]
+    ended: usize,
     slots: usize,
     slot_bytes: u64,
+    #[serde(default)]
+    setups: usize,
+    #[serde(default)]
+    trials: usize,
+    #[serde(default)]
+    trial_bytes: u64,
     unknown: usize,
 }
 
@@ -125,6 +140,7 @@ const FILES: &[(&str, Check)] = &[
     ("usage.jsonl", crate::usage::check_line),
     ("names.jsonl", crate::naming::check_line),
     ("windows.jsonl", crate::windows::check_line),
+    (crate::leftover::FILE, crate::leftover::check_line),
     ("window-gates.jsonl", crate::windows::check_gate_line),
     ("codex-gates.jsonl", crate::windows::check_gate_line),
     ("stats.jsonl", check_period),
@@ -140,9 +156,20 @@ pub async fn run(data: &Path) -> Result<Report> {
     let ptys: BTreeSet<PathBuf> = known.sessions.values().map(|s| PathBuf::from(&s.pty_sock)).chain([pty]).collect();
     let seen = crate::process::seen();
     r.left = left(&seen, data, &ptys, &known, &alive);
+    if let Ok(Some(raw)) = crate::store::read_only(&data.join(crate::leftover::FILE)) {
+        r.swept = crate::leftover::count_since(&raw, at_ms.saturating_sub(7 * 86_400_000));
+    }
     match crate::worktree::root() {
         Ok(root) => slots(&root, data, &seen, &known, &alive, &mut r),
         Err(e) => r.unknown.push(format!("枠の置き場が分からない: {e:#}")),
+    }
+    match crate::setup::look(data) {
+        Ok(u) => r.setups = u,
+        Err(e) => r.unknown.push(format!("手で作った設定の残りを見られない: {e:#}")),
+    }
+    match crate::trial::list(true) {
+        Ok(v) => r.trials = v,
+        Err(e) => r.unknown.push(format!("試しの置き場を調べられない: {e:#}")),
     }
     if data.is_dir() {
         let line = Line {
@@ -151,8 +178,12 @@ pub async fn run(data: &Path) -> Result<Report> {
             ran_ms: now_ms().saturating_sub(at_ms),
             broken: r.broken.len(),
             left: r.left.len(),
+            ended: r.left.iter().filter(|l| l.kind == LeftKind::Ended).map(|l| l.pids.len()).sum(),
             slots: r.slots.len(),
             slot_bytes: r.slots.iter().map(|s| s.bytes).sum(),
+            setups: r.setups.iter().filter(|u| u.kept.is_none()).count(),
+            trials: r.trials.len(),
+            trial_bytes: r.trials.iter().map(|t| t.bytes).sum(),
             unknown: r.unknown.len(),
         };
         let file = data.join("doctor.jsonl");
@@ -250,9 +281,11 @@ fn records(data: &Path, r: &mut Report, deep: bool) -> Known {
     for path in entries(&data.join("inbox"), &mut r.unknown) {
         if path.extension().is_some_and(|e| e == "jsonl")
             && let Some(buf) = file(&path, None, &mut r.broken)
-            && let Err(e) = crate::store::check_inbox(&path, &buf)
         {
-            r.broken.push(whole(&path, e));
+            let skipped = |n, why| r.broken.push(Broken { file: path.clone(), line: Some(n), why, whole: false });
+            if let Err(e) = crate::store::check_inbox(&path, &buf, skipped) {
+                r.broken.push(whole(&path, e));
+            }
         }
     }
     let mut blobs: BTreeSet<String> = BTreeSet::new();
@@ -432,13 +465,13 @@ fn left(
 }
 
 /// プログラムの名前(Nix で包んだものは `.garenne-wrapped`)
-fn name(argv: &[String]) -> &str {
+pub(crate) fn name(argv: &[String]) -> &str {
     let name = argv.first().and_then(|s| s.rsplit('/').next()).unwrap_or("");
     name.strip_prefix('.').and_then(|n| n.strip_suffix("-wrapped")).unwrap_or(name)
 }
 
 /// 出してよいプログラムの名前(引数は、秘密が入りうるので写さない。garenne だけは、続く語まで)
-fn program(argv: &[String]) -> String {
+pub(crate) fn program(argv: &[String]) -> String {
     match (name(argv), argv.get(1)) {
         ("garenne", Some(_)) => crate::stats::kind(&format!("garenne {}", argv[1])),
         (n, _) => n.to_string(),
@@ -585,7 +618,12 @@ pub fn print(r: &Report) {
         );
     }
 
-    line(format!("残ったプロセス: {} 組", r.left.len()));
+    let swept = if r.swept > 0 {
+        format!("(ほかに、本体がこの7日に {} 個止めた)", r.swept)
+    } else {
+        String::new()
+    };
+    line(format!("残ったプロセス: {} 組{swept}", r.left.len()));
     for l in &r.left {
         let what = match l.kind {
             LeftKind::Finished => "終わった仕事の試しが残したもの",
@@ -625,6 +663,19 @@ pub fn print(r: &Report) {
     }
     if r.slots.iter().any(|s| s.blocked.is_none() && !s.orphan) {
         line("  空いた枠を残しておくと、次の仕事が依存とビルドの結果を使える。消すと、git が無視しているファイル(.env など)も消える".into());
+    }
+
+    let kept = r.setups.iter().filter(|u| u.kept.is_some()).count();
+    let more = if kept > 0 { format!("(ほかに、残すと決めたものが {kept} 件)") } else { String::new() };
+    line(format!("使っていないのに残っている設定: {} 件{more}", r.setups.len() - kept));
+    for l in r.setups.iter().flat_map(crate::setup::lines) {
+        line(format!("  {l}"));
+    }
+
+    let sum = r.trials.iter().map(|t| t.bytes).sum();
+    line(format!("試しの置き場: {} 個(合わせて {})", r.trials.len(), bytes(sum)));
+    if !r.trials.is_empty() {
+        line("  一覧は `garenne trials`。止まっていて2日より古いものを消すなら: garenne trials sweep".into());
     }
 
     if !r.unknown.is_empty() {

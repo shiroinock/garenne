@@ -25,7 +25,7 @@ def write(s):
 def draw():
     text = re.sub(rb"\x1b\[<[\d;]*[Mm]|\x1b\[20[01]~", b"", got).decode("utf8", "replace").replace("\r", "\n")
     line = "─" * 16
-    write(f"\x1b[2J\x1b[H試しのエージェント\r\n{line}\r\n❯ " + text.replace("\n", "\r\n  ") + f"\r\n{line}")
+    write(f"\x1b[2J\x1b[H試しのエージェント\r\n{line}\r\n❯ " + text.replace("\n", "\r\n  ") + f"\x1b7\r\n{line}\x1b8")
 
 
 write("\x1b[?2004h\x1b[?1002h\x1b[?1006h")

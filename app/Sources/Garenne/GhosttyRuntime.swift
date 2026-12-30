@@ -19,6 +19,14 @@ final class GhosttyRuntime {
         return NSColor(srgbRed: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: 1)
     }()
 
+    /// 送信されうる貼り付けを、Ghostty が確かめるか(人の設定で切れる)
+    var protectsPaste: Bool {
+        guard let config else { return false }
+        var on = false
+        let key = "clipboard-paste-protection"
+        return key.withCString { ghostty_config_get(config, &on, $0, UInt(key.utf8.count)) } && on
+    }
+
     private init() {
         // テーマ・シェルの統合・terminfo は、libghostty と同じ固定した版のビルドのリソースを使う
         // (scripts/ghosttykit.sh が $XDG_DATA_HOME/garenne/ghostty/<版>/share に置く)。指定があればそちら

@@ -120,18 +120,26 @@ enum PaletteTest {
         await wait(500)
         check("escaped", !st.isOpen && window()?.firstResponder is TerminalNSView)
         // 開いたまま、キーでほかの画面を出したら、パレットは閉じる
-        for (name, c, code, shown) in [("board", "t", UInt16(17), { SidebarState.shared.isOpen }), ("kanban", "j", 38, { KanbanState.shared.isOpen }),
+        for (name, c, code, shown) in [("routines", "t", UInt16(17), { KanbanState.shared.isOpen && KanbanState.shared.routines }), ("kanban", "j", 38, { KanbanState.shared.isOpen }),
                                        ("overview", "e", 14, { OverviewState.shared.isOpen }), ("answer", "a", 0, { AnswerState.shared.isOpen })] as [(String, String, UInt16, () -> Bool)] {
             await open()
             key(c, code, [.command, .shift])
             await wait(900)
             check("over-\(name)", !st.isOpen && shown())
-            SidebarState.shared.close()
             KanbanState.shared.close()
             OverviewState.shared.close()
             AnswerState.shared.close()
             await wait(900)
         }
+        // 看板の上に載っていても、⌘⇧T でパレットが閉じ、看板が定期の作業に替わる
+        KanbanState.shared.open()
+        await wait(600)
+        await open()
+        key("t", 17, [.command, .shift])
+        await wait(900)
+        check("routines-behind", !st.isOpen && KanbanState.shared.isOpen && KanbanState.shared.routines)
+        KanbanState.shared.close()
+        await wait(900)
         // 後ろの画面は閉じず、パレットだけを閉じると、その画面にキーが戻る
         for (name, show, shown, hide) in [
             ("answer", { AnswerState.shared.open() }, { AnswerState.shared.isOpen }, { AnswerState.shared.close() }),
@@ -342,6 +350,11 @@ enum PaletteTest {
         check("detached", ws.detached.count == 2)
         await open()
         check("agents-first", st.view == .agents && field() != nil)
+        // 行にポインタを置いたときの説明(窓は裏では出せないので、文で見る)
+        let hints = SessionsModel.shared.sessions.filter { $0.picked != nil }.map { ($0.picked ?? "-", SessionRow(session: $0, name: $0.name).hint) }
+        let launched = SessionsModel.shared.sessions.filter { !$0.isPane }
+        check("picked", !hints.isEmpty && hints.count == launched.count && hints.allSatisfy { $1.contains($0) })
+        for h in hints { SelfTest.log("SELFTEST picked-text \(h.1.replacingOccurrences(of: "\n", with: " / "))") }
         shot("1-agents")
         // ← → では移らない
         key(left, 123)

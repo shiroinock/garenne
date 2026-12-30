@@ -2,7 +2,7 @@
 
 use crate::access;
 use crate::process::{group_alive, proc_gone, process_start};
-use crate::proto::{self, Op, Request, Response, Status};
+use crate::proto::{self, Op, Request, Response, STOPPING, Status};
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use std::os::fd::AsRawFd;
@@ -21,6 +21,7 @@ mod codex_queue;
 mod deliver;
 mod flows;
 mod gate_steps;
+mod leftover;
 mod load;
 mod merge_steps;
 mod naming;
@@ -116,6 +117,8 @@ struct Core {
     questions: Mutex<crate::question::Questions>,
     /// 重い処理の列
     heavy_queue: Mutex<crate::queue::Queue>,
+    /// 実行先に聞いたこと
+    sites: Mutex<queue::Sites>,
     /// チケットの記録
     tickets: Mutex<crate::ticket::Tickets>,
     /// チケットを変える頼みを1つずつにする鍵(同じチケットを2人に渡さず、リードの上限も越えないように)
@@ -304,6 +307,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         tasks: Mutex::new(tasks),
         questions: Mutex::new(questions),
         heavy_queue: Mutex::new(heavy_queue),
+        sites: Default::default(),
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
         stuck_prs: Default::default(),
@@ -330,10 +334,10 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         tokio::spawn(async move { settle_tasks(&c, stale_tasks).await });
     }
     // 前の本体が流しかけた段の出力を消す(流し直すので使わない。残すと、立て直すたびに溜まる)
-    if let Err(e) = std::fs::remove_dir_all(core.data_dir.join(STEP_TMP))
-        && e.kind() != std::io::ErrorKind::NotFound
+    if let Err(e) = crate::discard::own(&core.data_dir, &core.data_dir.join(STEP_TMP), crate::discard::Own::StepTmp)
+        && core.data_dir.join(STEP_TMP).exists()
     {
-        eprintln!("garenne: 流しかけた段の出力を消せない: {e}");
+        eprintln!("garenne: 流しかけた段の出力を消せない: {e:#}");
     }
     // 進めている途中のワークフローを、続きから進める
     let going: Vec<String> = core
@@ -365,6 +369,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(watch_routines(core.clone()));
     tokio::spawn(run_phone(core.clone()));
     tokio::spawn(run_push(core.clone()));
+    tokio::spawn(watch_setup(core.clone()));
     if let Some(every) = usage_poll_interval() {
         tokio::spawn(watch_usage(core.clone(), every));
     }
@@ -385,6 +390,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));
+    }
+    if let Some(every) = leftover::interval() {
+        tokio::spawn(leftover::watch(core.clone(), every));
     }
     watch_running(&core);
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける
@@ -467,9 +475,6 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         });
     }
 }
-
-/// 終わろうとしているときの断り
-pub(crate) const STOPPING: &str = "本体を入れ替えている。少し待って呼び直す";
 
 tokio::task_local! {
     /// いま扱っている頼みの、呼び手の作業フォルダ
@@ -573,6 +578,13 @@ async fn handle_op(
         op @ Op::QueueRun { .. } => {
             drop(busy);
             return queue_run(rd, wr, core, req.from, pid, op).await;
+        }
+        Op::QueueSent { number, tree, cwd } => {
+            let res = match queue::queue_sent(&core, pid, number, tree, cwd).await {
+                Ok(()) => Response { ok: true, ..Default::default() },
+                Err(e) => Response::err(format!("{e:#}")),
+            };
+            return send(&mut wr, &res).await;
         }
         Op::Queue => {
             let res = match queue_view(&core).await {

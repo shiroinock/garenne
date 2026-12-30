@@ -71,6 +71,13 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$tmp/Contents/Resources/AppIcon.icns"
 rm -rf "$(dirname "$iconset")"
+# garenne:// のリンクは、アプリの置き場に包んだものだけが受ける(作業場所で包んだものにも付けると、macOS がそちらを開きうる)
+urls=
+case "$dest" in
+  "$HOME/Applications/"* | /Applications/*)
+    urls='<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>io.github.shiroinock.garenne.quote</string><key>CFBundleURLSchemes</key><array><string>garenne</string></array></dict></array>'
+    ;;
+esac
 cat > "$tmp/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -87,6 +94,7 @@ cat > "$tmp/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  $urls
   <key>GarenneGARENNE_BIN</key><string>$(xml "$store/bin/garenne")</string>
   <key>GarenneGARENNE_PTY</key><string>$(xml "$store/bin/garenne-pty")</string>
 </dict>

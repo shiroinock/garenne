@@ -1,7 +1,8 @@
 //! 重い処理の列(`garenne queue`)への頼み:並ぶ・流し始める・終わりを見る・一覧する。
 
 use super::*;
-use crate::queue::{Job, Limits, Queue, QueueView};
+use crate::places::{Facts, Offer, Space};
+use crate::queue::{Job, Limits, Queue, QueueView, Site};
 
 /// 流しているものが終わったかを見る間
 const LOOK: Duration = Duration::from_millis(200);
@@ -32,14 +33,142 @@ pub(super) async fn with_queue<T: Send + 'static>(
     Ok(tokio::task::spawn_blocking(work).await?)
 }
 
+/// 実行先の様子を聞き直すまで。使えないものは、早めに聞き直す
+const ASK_AGAIN: Duration = Duration::from_secs(300);
+const ASK_DOWN_AGAIN: Duration = Duration::from_secs(15);
+/// 列で流しているものの中から頼んだものと、中身を送れなかったものが、流せる先の無いまま待つ長さ
+const NESTED_WAIT: Duration = Duration::from_secs(60);
+
+/// 実行先ごとの、前に聞いた事実(だめだったなら、わけ)と、聞いた時刻
+#[derive(Default)]
+pub(super) struct Sites {
+    known: std::collections::HashMap<crate::places::Connect, (Option<std::time::Instant>, Result<Facts, String>)>,
+    /// 前に設定を読んだときの、名前とつなぎ先
+    at: std::collections::HashMap<String, crate::places::Connect>,
+}
+
+/// 実行先の、いまの様子(選びたい順)。分けていなければ空。設定が読めなければ、どこでも流せないものとする(ここではさせないと
+/// 決めたことを、読めないあいだに始めないように)。聞きに行くのは裏でして、待たせない
+async fn sites(core: &Arc<Core>) -> Vec<Site> {
+    use crate::places::{self, Connect, HERE};
+    let down = |name: &str, why: String| Site {
+        offer: Offer { name: name.into(), facts: Facts::new(), space: Space::Down(why) },
+        slots: 1,
+        host: None,
+        lifted: Facts::new(),
+    };
+    let all = match tokio::task::spawn_blocking(places::load).await {
+        Ok(Ok(all)) => all,
+        Ok(Err(e)) => return vec![down("places.toml", crate::visible_line(&format!("{e:#}")))],
+        Err(_) => return vec![down("places.toml", "読めない".into())],
+    };
+    if places::plain(&all) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for p in all {
+        // 仕事だけを任せる先
+        if p.connect == Connect::Handoff {
+            continue;
+        }
+        let known = {
+            let mut s = core.sites.lock().unwrap_or_else(|e| e.into_inner());
+            s.at.insert(p.name.clone(), p.connect.clone());
+            let new = || (None, Err("まだ聞いていない".to_string()));
+            let (at, got) = s.known.entry(p.connect.clone()).or_insert_with(new);
+            let stale = at.is_none_or(|t| t.elapsed() > if got.is_ok() { ASK_AGAIN } else { ASK_DOWN_AGAIN });
+            let got = got.clone();
+            if stale {
+                // 答えを待つあいだに、重ねて聞かない
+                *at = Some(std::time::Instant::now());
+                ask_site(core, p.connect.clone());
+            }
+            got
+        };
+        out.push(match known {
+            Ok(mut found) => {
+                if p.name == HERE {
+                    found.extend(["display", "human-files"].map(|w| (w.to_string(), "true".to_string())));
+                }
+                let lifted = p.except.iter().filter_map(|w| Some((w.clone(), found.get(w)?.clone()))).collect();
+                Site {
+                    offer: Offer { name: p.name.clone(), facts: p.facts(&found), space: Space::Free },
+                    slots: p.slots,
+                    host: match &p.connect {
+                        Connect::Ssh { host, key } => Some(crate::far::Host { host: host.clone(), key: key.clone() }),
+                        _ => None,
+                    },
+                    lifted,
+                }
+            }
+            Err(why) => down(&p.name, why),
+        });
+    }
+    out
+}
+
+/// `top` を落とす前に、その中(自分も含めて)の、ほかの実行先で流しているものの呼び手に、止めるよう頼み、向こうに伝えて終わるのを待つ
+/// (すぐ落とすと、向こうで流れ続ける)
+async fn let_far_stop(core: &Arc<Core>, top: (u32, u64)) {
+    let far = with_queue(core, move |q| {
+        let far: Vec<_> = q.running().iter().filter(|j| !j.is_here()).filter_map(|j| j.proc).collect();
+        if far.is_empty() {
+            return far;
+        }
+        let family = crate::process::Family::whole(top);
+        far.into_iter().filter(|p| *p == top || family.has(p.0)).collect()
+    });
+    let far = far.await.unwrap_or_default();
+    for (pid, start) in &far {
+        if !proc_gone(*pid, *start) {
+            unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
+        }
+    }
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < Duration::from_secs(20) && !far.iter().all(|(pid, start)| proc_gone(*pid, *start)) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// 送ろうとしたら、つながらなかった。次に聞き直すまで、使わない
+async fn site_is_down(core: &Arc<Core>, name: &str, why: String) {
+    let mut s = core.sites.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(at) = s.at.get(name).cloned() {
+        s.known.insert(at, (Some(std::time::Instant::now()), Err(crate::visible_line(&why))));
+    }
+}
+
+fn ask_site(core: &Arc<Core>, at: crate::places::Connect) {
+    use crate::places::Connect;
+    let core = core.clone();
+    tokio::spawn(async move {
+        let to = at.clone();
+        let ask = move || match to {
+            Connect::Ssh { host, key } => crate::far::hello(&crate::far::Host { host, key }),
+            _ => Ok(crate::places::facts_here()),
+        };
+        let got = match tokio::task::spawn_blocking(ask).await {
+            Ok(r) => r.map_err(|e| crate::visible_line(&format!("{e:#}"))),
+            Err(_) => Err("聞けない".into()),
+        };
+        {
+            let mut s = core.sites.lock().unwrap_or_else(|e| e.into_inner());
+            s.known.insert(at, (Some(std::time::Instant::now()), got));
+        }
+        // 使えるようになっていれば、待っていたものを始める
+        Box::pin(pump(&core)).await;
+    });
+}
+
 /// 枠の空いているだけ流し始める
 async fn pump(core: &Arc<Core>) {
     // 終わろうとしているなら始めない(待っているものは、次の本体に並び直す)
     if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    let started =
-        with_queue(core, |q| q.start_ready(Limits::load().0, crate::room::mac_has_room)).await.unwrap_or_default();
+    let sites = sites(core).await;
+    let start = move |q: &mut Queue| q.start_ready(Limits::load().0, &sites, crate::room::mac_has_room);
+    let started = with_queue(core, start).await.unwrap_or_default();
     for job in started {
         watch_job(core, job);
     }
@@ -71,13 +200,16 @@ fn watch_job(core: &Arc<Core>, job: Job) {
                     if let Some(by) = job.by.clone() {
                         let _ = with_queue(&core, move |q| q.leave_all(&by)).await;
                     }
+                    let_far_stop(&core, (pid, start)).await;
                     let stop = move || crate::runner::stop_left(Some((pid, start)), &[], None, false);
                     let _ = tokio::task::spawn_blocking(stop).await;
                 }
             }
         }
         let started = with_queue(&core, move |q| q.started_at(job.id)).await.ok().flatten();
-        let look = move || started.filter(|(dir, head)| crate::queue::commit_at(dir).as_ref() == Some(head));
+        // ほかで流したものは、送った中身で確かめてある([`queue_sent`])。そのあとで手元が変わっていてもよい
+        let far = !job.is_here();
+        let look = move || started.filter(|(dir, head)| far || crate::queue::commit_at(dir).as_ref() == Some(head));
         let head = tokio::task::spawn_blocking(look).await.ok().flatten().map(|(_, head)| head);
         let _ = with_queue(&core, move |q| q.finish_at(job.id, head)).await;
         pump(&core).await;
@@ -139,6 +271,7 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
                 .await;
                 return Err(e);
             }
+            let_far_stop(core, proc).await;
             let left = tokio::task::spawn_blocking(move || crate::runner::stop_asked(proc)).await?;
             if let Some((pid, _)) = left.first() {
                 anyhow::bail!("止めたが、残っているものがある(PID {pid})");
@@ -180,10 +313,11 @@ pub(super) async fn monitor(core: &Arc<Core>) -> Result<crate::monitor::Monitor>
 }
 
 pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
-    let mut v = with_queue(core, |q| {
+    let sites = sites(core).await;
+    let mut v = with_queue(core, move |q| {
         let (limits, warning) = Limits::load();
         let no_room = || Some(format!("短いものを並べて流せない: {:#}", crate::room::Settings::load().err()?));
-        q.view(limits, warning.or_else(|| no_room().filter(|_| limits.short > 0)))
+        q.view(limits, &sites, warning.or_else(|| no_room().filter(|_| limits.short > 0)))
     })
     .await?;
     let tasks: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.task.clone()).collect();
@@ -213,7 +347,12 @@ pub(super) async fn queue_run(
     pid: Option<i32>,
     op: Op,
 ) -> Result<()> {
-    let Op::QueueRun { cmd, cwd, task, weight, priority, alone, queued_ms } = op else { unreachable!() };
+    let Op::QueueRun { cmd, cwd, task, weight, priority, alone, queued_ms, needs, at, avoid, down, nested } = op else {
+        unreachable!()
+    };
+    if let Some((name, why)) = down {
+        site_is_down(&core, &name, why).await;
+    }
     let proc = pid.and_then(|p| u32::try_from(p).ok()).and_then(|p| Some((p, process_start(p)?)));
     if proc.is_none() {
         return send(&mut wr, &Response::err("呼び手のプロセスが分からない")).await;
@@ -251,10 +390,17 @@ pub(super) async fn queue_run(
         guess_ms: None,
         alone,
         first_ms: None,
+        needs,
+        wish: at,
+        avoid: avoid.clone(),
+        sent: None,
+        host: None,
     };
     let (id, mut turn) = with_queue(&core, move |q| q.add(job)).await?;
     pump(&core).await;
     let first = Response { ok: true, queue: Some(queue_view(&core).await?), queued: Some(id), ..Default::default() };
+    let begun = std::time::Instant::now();
+    let cannot_send = !avoid.is_empty();
     let waited = async {
         send(&mut wr, &first).await?;
         let mut sink = [0u8; 64];
@@ -267,13 +413,21 @@ pub(super) async fn queue_run(
                 got = &mut turn => {
                     let res = match got {
                         Ok(()) => {
-                            // コマンドが何かを変える前に、どの commit で流すのかを見ておく
-                            let d = dir.clone();
-                            let head = tokio::task::spawn_blocking(move || crate::queue::commit_at(&d)).await?;
-                            if let Some(head) = head {
-                                with_queue(&core, move |q| q.starts_at(id, dir, head)).await?;
+                            let at = with_queue(&core, move |q| {
+                                let j = q.running().iter().find(|j| j.id == id)?;
+                                Some(crate::proto::At { name: j.sent.as_ref()?.at.clone(), host: j.host.clone() })
+                            });
+                            let at = at.await?;
+                            // コマンドが何かを変える前に、どの commit で流すのかを見ておく。ほかへ送るものは、送った中身が
+                            // 分かってから決める([`queue_sent`])
+                            if at.as_ref().is_none_or(|a| a.name == crate::places::HERE) {
+                                let d = dir.clone();
+                                let head = tokio::task::spawn_blocking(move || crate::queue::commit_at(&d)).await?;
+                                if let Some(head) = head {
+                                    with_queue(&core, move |q| q.starts_at(id, dir, head)).await?;
+                                }
                             }
-                            Response { ok: true, ..Default::default() }
+                            Response { ok: true, at, ..Default::default() }
                         }
                         Err(_) if with_queue(&core, move |q| q.was_withdrawn(id)).await? => Response::err(WITHDRAWN),
                         Err(_) => Response::err(ASKER_ENDED),
@@ -289,7 +443,17 @@ pub(super) async fn queue_run(
                     }
                     return send(&mut wr, &Response::err(ASKER_ENDED)).await;
                 }
-                _ = look.tick() => pump(&core).await,
+                _ = look.tick() => {
+                    pump(&core).await;
+                    // 外側の枠を持ったまま待つものと、中身を送れなかったものは、しばらく待っても流せる先が無ければ、断る
+                    if (nested || cannot_send) && begun.elapsed() > NESTED_WAIT {
+                        let sites = sites(&core).await;
+                        if let Some(why) = with_queue(&core, move |q| q.stuck(id, &sites)).await? {
+                            let why = format!("流せる先が無い({why})");
+                            return send(&mut wr, &Response::err(why)).await;
+                        }
+                    }
+                }
             }
         }
     }
@@ -299,6 +463,34 @@ pub(super) async fn queue_run(
     // 後ろのものを待たせていたなら、始める
     pump(&core).await;
     waited
+}
+
+/// 順番の来たものを、ほかの実行先へ送り出した。流す中身 `tree` が、流した場所 `cwd`(checkout の根)の commit のものと同じとき
+/// だけ、その commit で流したと数える
+pub(super) async fn queue_sent(
+    core: &Arc<Core>,
+    pid: Option<i32>,
+    number: String,
+    tree: String,
+    cwd: String,
+) -> Result<()> {
+    let proc = pid.and_then(|p| u32::try_from(p).ok()).and_then(|p| Some((p, process_start(p)?)));
+    let proc = proc.context("呼び手のプロセスが分からない")?;
+    let t = tree.clone();
+    let id = with_queue(core, move |q| q.sent(proc, number, t)).await?.context("ほかの実行先で流しているものが無い")?;
+    let dir = PathBuf::from(cwd);
+    let d = dir.clone();
+    let of = move || {
+        let git = |args: &[&str]| crate::worktree::git(&d, args).ok().map(|t| t.trim().to_string());
+        let root = git(&["rev-parse", "--show-prefix"])?.is_empty();
+        let head = git(&["rev-parse", "HEAD"])?;
+        let same = git(&["rev-parse", "--verify", &format!("{head}^{{tree}}")])? == tree;
+        (root && same).then_some(head)
+    };
+    if let Some(head) = tokio::task::spawn_blocking(of).await? {
+        with_queue(core, move |q| q.starts_at(id, dir, head)).await?;
+    }
+    Ok(())
 }
 
 /// 本体が流す段の順番。落とすと、列か枠から外れる
@@ -346,6 +538,12 @@ pub(super) async fn step_turn(
         guess_ms: None,
         alone: false,
         first_ms: None,
+        // 段は、まだこの機械だけで流す
+        needs: vec![],
+        wish: Some(crate::places::HERE.into()),
+        avoid: vec![],
+        sent: None,
+        host: None,
     };
     let (id, mut started) = with_queue(core, move |q| q.add(job)).await?;
     let turn = Turn { core: core.clone(), id };

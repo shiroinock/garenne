@@ -382,6 +382,8 @@ pub fn consent(t: &TaskRec, f: &Flow, c: Consent, reason: &str) -> (String, &'st
 /// 人が飛ばすと決めた段で、何を確かめていないか(分からなければ、段の名前)
 fn waived(f: &Flow, s: &Step, head: &str) -> Vec<String> {
     let run = f.runs.iter().rev().find(|r| r.step == s.id && r.head == head && r.verify.is_some());
+    // 確かめているあいだに中身が変わった回の結果は、使わない(段を丸ごと省いたことになる)
+    let run = run.filter(|r| r.verify.as_ref().is_some_and(|v| !v.moved));
     let bad = run.and_then(|r| r.verify.as_ref()).into_iter().flat_map(|v| &v.checks);
     let bad = bad.filter_map(|c| {
         let what = c.plain.as_ref().map_or(&c.did, |p| &p.tried);
@@ -439,6 +441,11 @@ fn passed(f: &Flow) -> String {
     let now = f.runs.last().map_or("", |r| r.head.as_str());
     // 方針の承認は、関門がほかの条件(CI も)を全部見たあとに聞く
     let policy = matches!(&f.status, FlowStatus::Asking { consent: Some(Consent::Policy), .. });
+    let on_ci = steps.iter().any(|s| {
+        let last = f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some());
+        matches!(s.kind, StepKind::Gate { .. })
+            && (last.is_some_and(|r| r.head == now && r.result == Some(RunResult::Passed)) || (policy && s.id == f.at))
+    });
     for s in &steps {
         let Some(r) = f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some()) else { continue };
         let result = r.result.unwrap_or(RunResult::Void);
@@ -462,7 +469,20 @@ fn passed(f: &Flow) -> String {
                 RunResult::Skipped if matches!(s.kind, StepKind::Review { .. }) && seen_before(f, s).is_some() => {
                     before.extend(seen_before(f, s));
                 }
+                // 関門まで通っていれば、GitHub で通ったのを見ている
+                RunResult::Skipped if r.head == now && !r.on_ci.is_empty() => match on_ci {
+                    true => ok.push(format!("{}(GitHub で見た)", name(s))),
+                    false => not.push(format!("{}(GitHub で見る。まだ結果を見ていない)", name(s))),
+                },
                 _ if r.head != now => not.push(format!("{}(そのあとに変えたところは、見ていない)", name(s))),
+                // 手元の分だけが通っている
+                RunResult::Passed if !r.on_ci.is_empty() => match on_ci {
+                    true => ok.push(format!("{}(GitHub でも見た)", name(s))),
+                    false => {
+                        ok.push(format!("{}(手元の分)", name(s)));
+                        not.push(format!("{}(GitHub で見る分。まだ結果を見ていない)", name(s)));
+                    }
+                },
                 RunResult::Passed => ok.push(name(s)),
                 RunResult::Waived => not.extend(waived(f, s, &r.head)),
                 RunResult::Skipped => {
@@ -487,6 +507,30 @@ mod tests {
     fn a_long_title_is_cut() {
         assert_eq!(work("短い"), "「短い」");
         assert_eq!(work(&"あ".repeat(41)), format!("「{}…」", "あ".repeat(40)));
+    }
+
+    /// GitHub で見る検査は、手元の分が通っていても、関門を通るまで「見た」と言わない
+    #[test]
+    fn what_github_checks_is_told_apart() {
+        let def = "description = \"x\"\n\
+            [[step]]\nid = \"checks\"\nlabel = \"テスト\"\nkind = \"script\"\nbuiltin = \"checks\"\n\
+            [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"checks\"]\n";
+        let words = |checks: &str, gate: &str| {
+            let run = |n: u32, step: &str, result: &str| {
+                let on_ci: &[&str] = if step == "checks" { &["test"] } else { &[] };
+                serde_json::json!({"n": n, "step": step, "head": "h", "started_ms": 0, "ended_ms": 1,
+                    "result": result, "on_ci": on_ci})
+            };
+            let f = serde_json::json!({"name": "x", "def": def, "at": "gate", "status": {"state": "ready"},
+                "runs": [run(1, "checks", checks), run(2, "gate", gate)]});
+            passed(&serde_json::from_value(f).unwrap())
+        };
+        assert!(words("skipped", "passed").contains("(GitHub で見た)"));
+        assert!(words("passed", "passed").contains("(GitHub でも見た)"));
+        for checks in ["skipped", "passed"] {
+            let w = words(checks, "void");
+            assert!(w.contains("まだ結果を見ていない") && !w.contains("見た)"), "{w}");
+        }
     }
 
     #[test]
@@ -734,6 +778,12 @@ mod tests {
         runs.push(json!({"step": "merge", "result": "void"}));
         let a = asked("merge", json!({"consent": "merge", "on": "c0ffee"}), runs.into());
         assert!(a.background.unwrap().contains("手順 1 つ:結果が返ってこなかった"));
+        let mut runs = verify(vec![check(1, "passed", None), check(2, "unverified", None)]).as_array().unwrap().clone();
+        runs[0]["verify"]["moved"] = true.into();
+        runs.push(json!({"step": "verify", "result": "waived"}));
+        runs.push(json!({"step": "merge", "result": "void"}));
+        let a = asked("merge", json!({"consent": "merge", "on": "c0ffee"}), runs.into());
+        assert!(a.background.unwrap().contains("実機チェック(人が、このまま進めると決めた)"));
         let some = vec![check(1, "failed", Some("x が出ない")), check(2, "failed", None), check(2, "unverified", None)];
         let a = asked("verify", json!({"limit": true}), verify(some));
         assert_eq!(a.choices[1].label, "このまま進める(x が出ない。ほか 2 件)");

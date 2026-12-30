@@ -138,11 +138,11 @@ heavy = { agent = "claude", model = "c" }
     );
     let mut s = Screen::subscribed(&l.core.dir);
     usage_until(&mut s, "数字", |c, x| c["windows"][0]["used"] == 90 && x["windows"][0]["used"] == 10);
-    let s = started(&["--tier", "light"]);
-    assert_eq!((&s["agent"], &s["pick"]["model"]), (&"codex".into(), &"x".into()), "{s}");
-    assert_eq!(s["pick"]["why"]["by"], "room", "{s}");
-    assert!(s["pick"]["rooms"][0]["behind"].as_i64().unwrap() < 0, "{s}");
-    assert!(s["pick"]["rooms"][1]["per_day"].as_u64().unwrap() > 20, "{s}");
+    let got = started(&["--tier", "light"]);
+    assert_eq!((&got["agent"], &got["pick"]["model"]), (&"codex".into(), &"x".into()), "{got}");
+    assert_eq!(got["pick"]["why"]["by"], "room", "{got}");
+    assert!(got["pick"]["rooms"][0]["behind"].as_i64().unwrap() < 0, "{got}");
+    assert!(got["pick"]["rooms"][1]["per_day"].as_u64().unwrap() > 20, "{got}");
     // 窓口がいなければ、役を指さずに立てたものが窓口になる。それも枠で替えない
     let id = ok(&l.cli(&["start", "--tier", "light"])).trim().to_string();
     let views = l.sessions();
@@ -156,6 +156,20 @@ heavy = { agent = "claude", model = "c" }
         let id = ok(&l.cli(&["start", "--tier", "light", "--role", role])).trim().to_string();
         assert!(l.sessions().iter().any(|s| s["id"] == id.as_str() && s["agent"] == "claude"), "{role}");
     }
+    // 枠が途中で戻されて、ほとんど使っていない
+    let later = now + 7 * 86400 - 5 * 3600;
+    answering(
+        &l,
+        "codex",
+        "*app-server*",
+        &format!(
+            "read a; read b; read c; echo '{{\"id\":1,\"result\":{{}}}}'; \
+             echo '{{\"id\":2,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":1,\"windowDurationMins\":10080,\"resetsAt\":{later}}}}}}}}}'; exec sleep 600"
+        ),
+    );
+    usage_until(&mut s, "戻った枠", |_, x| x["windows"][0]["used"] == 1);
+    let got = started(&["--tier", "light"]);
+    assert_eq!((&got["agent"], &got["pick"]["rooms"][1]["fresh"]), (&"codex".into(), &true.into()), "{got}");
     // 候補が1つの段階と、名指しは替えない
     assert_eq!(started(&["--tier", "standard"])["agent"], "claude");
     assert_eq!(started(&["claude"])["pick"]["why"]["by"], "named");

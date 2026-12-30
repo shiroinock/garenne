@@ -96,9 +96,62 @@ pub struct TaskRec {
     /// 人が、選ばずに文で答えたこと(質問ごとに、いちばん新しいもの)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heard: Vec<Heard>,
+    /// 人が、マージに許す以外の答えをしたこと:許しを待つ質問に許す以外を答えた・どの質問にでも言葉を添えた・人がワークフローを
+    /// やめた。前にもらったマージの許しは、そのとき取り消す。マージの質問に出し、その PR がマージされたら消す
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_merge: Option<Refused>,
+    /// レビューが、マージの前に人に聞いたほうがよいとしたわけ。AI は足せるだけで、消せない:ワークフローを始め直しても残し、使わなかった
+    /// 答えのものも積み、この PR のものと言い切れなくても見せる。その PR がマージされたら消す
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raised: Vec<Concern>,
     /// ワークフローが、上限まで落ちて止まったこと(古いものから。同じことをまた聞いているのかを、人に見せるため)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Stop>,
+}
+
+/// 人が、マージに口を出したこと
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Refused {
+    /// 人がしたこと・言ったこと(古いものから。消さずに全部)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub said: Vec<String>,
+    /// そのあとで、念のため許しを取り消したわけ(最新のものだけ)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// 最後に見せた、離れたチケットの様子
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tickets: Option<String>,
+    /// そのあとで、マージしてよいと言った commit
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed: Option<String>,
+}
+
+/// マージに口を出したものが、何か
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpokeBy {
+    /// 人がしたこと・言ったこと
+    #[default]
+    Human,
+    /// 念のため許しを取り消したわけ
+    Recall,
+    /// 離れたチケットの、いまの様子(離れたものが無くなれば、空)
+    Tickets,
+}
+
+impl Refused {
+    /// `head` のマージを聞くときに見せる文
+    pub fn shown(&self, head: &str) -> String {
+        let then = match &self.allowed {
+            None => "まだマージしてよいとは言っていない".to_string(),
+            Some(h) if h == head => "この中身を、マージしてよいと言った".into(),
+            Some(h) => {
+                format!("前の中身({})は、マージしてよいと言った。それから中身が変わった", h.get(..7).unwrap_or(h))
+            }
+        };
+        let all: Vec<&str> = self.said.iter().chain(&self.why).chain(&self.tickets).map(String::as_str).collect();
+        format!("{}。そのあと、{then}", all.join("・"))
+    }
 }
 
 /// 人が、選ばずに文で答えたこと
@@ -528,6 +581,24 @@ enum Event {
     LeftRaised {
         note: String,
     },
+    /// 人が、ワークフローの質問への答えのほかで、マージに口を出した(やめた・ほかの質問に答えた・チケットを取りやめた、など)
+    /// 前の版も許しを取り消せるように、どれも同じ出来事にする
+    Spoke {
+        words: String,
+        #[serde(default)]
+        by: SpokeBy,
+    },
+    /// レビューが、マージの前に人に聞いたほうがよいとした(使わなかった答えのものも)
+    RaisedByReview {
+        why: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    /// ブランチ `branch` を見たときに上がったわけは、PR `url` のもの
+    RaisedOn {
+        branch: String,
+        url: String,
+    },
     /// 人への質問 `ask` の、題と短い説明を書いた(前に書いたものがあれば、置き換える)
     Worded(Worded),
     /// 残った変更は残すと答えた
@@ -684,6 +755,14 @@ impl Tasks {
             bail!("タスク {id} には、もうリード {other} がいる");
         }
         self.record(id, Event::Joined { session: lead.to_string(), lead: true })
+    }
+
+    /// `groups`(同じ会話を続けたセッションの組)のうち、入っている仕事が全部閉じているもの(どの仕事にも入っていないものは含まない)
+    pub fn finished(&self, groups: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
+        let of = |ids: &BTreeSet<String>, closed: bool| {
+            self.all().any(|t| t.closed == closed && t.sessions.iter().any(|s| ids.contains(s)))
+        };
+        groups.iter().filter(|(_, ids)| of(ids, true) && !of(ids, false)).map(|(id, _)| id.clone()).collect()
     }
 
     /// どれかのタスクに入っている(入っていた)セッションの ID(新しいセッションに、同じ ID を使い回さないように)
@@ -949,6 +1028,53 @@ impl Tasks {
         matches!(status, Some(crate::flow::FlowStatus::Asking { .. }))
     }
 
+    /// 人が、動いているワークフローをやめた
+    pub fn stop_by_human(&mut self, id: &str) -> Result<TaskRec> {
+        self.record(id, Event::Spoke { words: "人が「ワークフローをやめる」と答えた".into(), by: SpokeBy::Human })
+    }
+
+    #[cfg(test)]
+    pub fn record_words(&mut self, id: &str, words: &str) {
+        self.record(id, Event::Spoke { words: words.into(), by: SpokeBy::Human }).unwrap();
+    }
+
+    /// 仕事 `id` を離れたチケットの、いまの様子を、マージの質問に出す(前にもらった許しは、取り消す)
+    pub fn show_tickets(&mut self, id: &str, now: &str) -> Result<()> {
+        self.record(id, Event::Spoke { words: now.into(), by: SpokeBy::Tickets }).map(drop)
+    }
+
+    /// レビューが、人に聞いたほうがよいとしたわけを積む
+    pub fn raise_from_review(&mut self, id: &str, why: Vec<String>, branch: Option<String>) -> Result<()> {
+        if why.is_empty() {
+            return Ok(());
+        }
+        self.record(id, Event::RaisedByReview { why, branch }).map(drop)
+    }
+
+    /// ブランチ `branch` で上がったわけを、その PR に結び付ける(その PR がマージされたら消せるように)
+    pub fn raised_on(&mut self, id: &str, branch: &str, url: &str) -> Result<()> {
+        let new = |c: &Concern| c.branch.as_deref() == Some(branch) && c.pr.as_deref() != Some(url);
+        if !self.get(id).is_some_and(|t| t.raised.iter().any(new)) {
+            return Ok(());
+        }
+        self.record(id, Event::RaisedOn { branch: branch.into(), url: url.into() }).map(drop)
+    }
+
+    /// 前にもらったマージの許しを、取り消す(`why` は、取り消したわけ)。`hit` のタスクのうち、進めていて、許しが残っているものだけ
+    pub fn take_back(&mut self, why: &str, hit: impl Fn(&TaskRec) -> bool) -> Result<()> {
+        use crate::flow::Consent;
+        // もう済んだものに書くと、次の PR の質問に、起きていないことが出る
+        let allowed = |t: &TaskRec| {
+            let f = t.flow.as_ref().filter(|f| !t.closed && f.active());
+            f.is_some_and(|f| f.consents.iter().any(|(c, _)| *c == Consent::Merge))
+        };
+        let ids: Vec<String> = self.all().filter(|t| allowed(t) && hit(t)).map(|t| t.id.clone()).collect();
+        for id in ids {
+            self.record(&id, Event::Spoke { words: why.into(), by: SpokeBy::Recall })?;
+        }
+        Ok(())
+    }
+
     /// 止まって聞いているワークフローに答える
     pub fn answer_flow(
         &mut self,
@@ -1208,7 +1334,32 @@ impl Tasks {
     }
 }
 
+/// レビューが、マージの前に人に聞いたほうがよいとしたこと
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Concern {
+    pub why: String,
+    /// 見たブランチ(分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// そのブランチの PR(関門で分かる)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
+}
+
 impl TaskRec {
+    /// マージの前に、人に聞いたほうがよいとされたわけ。いまの PR のものと言い切れないものも、見たブランチを添えて出す(絞ると、隠れる道が
+    /// できる)
+    pub fn raised_now(&self) -> Vec<String> {
+        let pr = self.flow.as_ref().and_then(|f| f.pr.as_ref());
+        let show = |c: &Concern| match &c.branch {
+            Some(b) if c.pr.is_none() || c.pr.as_ref() != pr => {
+                format!("{}(ブランチ {} を見たとき)", c.why, crate::visible_line(b))
+            }
+            _ => c.why.clone(),
+        };
+        self.raised.iter().map(show).collect()
+    }
+
     /// PR `p` の、予定の中の順。置き換えた先は、元の予定のところに入る
     pub fn place(&self, p: &PlannedPr) -> u32 {
         let mut p = p;
@@ -1414,6 +1565,8 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         answers: Vec::new(),
         holds: Vec::new(),
         heard: Vec::new(),
+        refused_merge: None,
+        raised: Vec::new(),
         stops: Vec::new(),
     }
 }
@@ -1453,6 +1606,28 @@ pub fn project_of(t: &TaskRec) -> String {
         .filter(|n| !n.is_empty() && *n != "." && *n != "..")
         .unwrap_or("unknown")
         .to_string()
+}
+
+/// 前にもらったマージの許しは、取り消されたとみる。人が言ったことは、残して足す
+fn speak(t: &mut TaskRec, words: String, by: SpokeBy) {
+    let r = t.refused_merge.get_or_insert_default();
+    r.allowed = None;
+    match by {
+        SpokeBy::Human => {
+            r.why = None;
+            // 言い直したものは、後ろに置く
+            r.said.retain(|w| *w != words);
+            r.said.push(words);
+        }
+        SpokeBy::Recall => r.why = Some(words),
+        SpokeBy::Tickets => r.tickets = Some(words).filter(|w| !w.is_empty()),
+    }
+    if r.said.is_empty() && r.why.is_none() && r.tickets.is_none() {
+        t.refused_merge = None;
+    }
+    if let Some(f) = t.flow.as_mut() {
+        f.consents.retain(|(c, _)| *c != crate::flow::Consent::Merge);
+    }
 }
 
 /// 作ったあとの出来事を、メモリの姿に当てる(書くときと読み直すときで同じものを使う)
@@ -1520,6 +1695,14 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         Event::PrSeen { n, state, head } => {
             if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
                 p.turn(state, at_ms);
+                // その PR への言葉は済んだ(次の PR に持ち越さない)
+                if state == PrState::Merged && p.url.is_some() && p.url == t.flow.as_ref().and_then(|f| f.pr.clone()) {
+                    t.refused_merge = None;
+                }
+                if state == PrState::Merged && p.url.is_some() {
+                    let url = p.url.clone();
+                    t.raised.retain(|c| c.pr != url);
+                }
                 if head.is_some() {
                     p.head = head;
                 }
@@ -1590,6 +1773,26 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             // 捨てるのは、人の答えだけ(前の版でリードや窓口が自分で決めたものは、読み直しても効かせず、聞き直す)
             let agreed = answer.choice == crate::ask::DISCARD && (answer.screen || answer.said.is_some());
             t.clean_agreed |= agreed;
+            // 次のどれかなら、前にもらったマージの許しは取り消されたとみる:人がやめた・許しを待つ質問に許す以外の答えをした・どの質問にでも言葉を添えた
+            // (言葉にマージのことが書いてあるかは、本体には分からない)
+            let human = answer.by.is_none() || answer.screen || answer.said.is_some();
+            let flow = t.flow.as_ref().filter(|f| answer.ask == crate::ask::flow_id(&t.id, f.asked));
+            // 選んだものに要る文(置き換えた PR の題など)は、人の言葉ではない
+            let text = answer.text.as_ref().filter(|_| answer.choice == crate::ask::OTHER);
+            let words = answer.said.as_ref().or(text).or(answer.note.as_ref());
+            // マージそのものを許した答えは、その commit への人の決めたこと
+            let merges = answer.choice == crate::ask::ALLOW && flow.is_some_and(|f| f.allows_merge());
+            let head =
+                flow.and_then(|f| f.asked_commit().or(f.sent.as_ref().map(|(_, h)| h.as_str()))).map(String::from);
+            let refused = flow.is_some_and(|f| f.wants_consent()) && answer.choice != crate::ask::ALLOW;
+            if human && !merges && (answer.choice == "stop" || words.is_some() || refused) {
+                let words = words.unwrap_or(&answer.label).clone();
+                speak(t, format!("人が「{words}」と答えた"), SpokeBy::Human);
+            }
+            // 前に口を出していたことは残し、そのあとでマージしてよいと言った commit を添える
+            if let Some(r) = t.refused_merge.as_mut().filter(|_| human && merges) {
+                r.allowed = head;
+            }
             t.answers.push(answer);
             for ev in then {
                 match ev {
@@ -1597,6 +1800,17 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                     ev => apply(t, at_ms, ev),
                 }
             }
+        }
+        Event::Spoke { words, by } => speak(t, words, by),
+        Event::RaisedByReview { why, branch } => {
+            for why in why {
+                if !t.raised.iter().any(|c| c.why == why && c.branch == branch) {
+                    t.raised.push(Concern { why, branch: branch.clone(), pr: None });
+                }
+            }
+        }
+        Event::RaisedOn { branch, url } => {
+            t.raised.iter_mut().filter(|c| c.branch.as_ref() == Some(&branch)).for_each(|c| c.pr = Some(url.clone()));
         }
         Event::AnswerTold { ask, n, told } => {
             let mine = t.answers.iter_mut().enumerate().filter(|(i, a)| n.map_or(a.ask == ask, |n| n == *i));
@@ -2099,5 +2313,119 @@ mod tests {
         assert_eq!(t.work_name(t.flow.as_ref().unwrap()), "チケットの言葉");
         t.prs.retain(|p| p.n == 3);
         assert_eq!(name(&t), "チケットの言葉");
+    }
+
+    /// 人が言葉を添えた答えは、どの質問へのものでも、前にもらったマージの許しを取り消す。取り消さないのは、マージそのものを許した答えと、言葉の無い
+    /// ふつうの答えだけ
+    #[test]
+    fn words_on_any_answer_take_the_consent_back() {
+        let flow = |consent: Option<&str>| {
+            serde_json::json!({"name": "x", "def": "", "at": "a", "asked": 1, "runs": [],
+            "consents": [["merge", "h"]], "sent": [1, "h"], "status": {"state": "asking", "limit": consent.is_none(), "told": true, "reason": "わけ", "consent": consent, "on": "h"}})
+        };
+        let left = |consent: Option<&str>, ask: &str, more: serde_json::Value| {
+            let mut t = from_created("t-1", 0, created("1"));
+            t.flow = Some(serde_json::from_value(flow(consent)).unwrap());
+            let before = t.clone();
+            let mut a =
+                serde_json::json!({"ask": format!("t-1/{ask}"), "question": "q", "choice": "allow", "label": "よい"});
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            apply(&mut t, 1, Event::Answered { answer: serde_json::from_value(a).unwrap(), then: vec![] });
+            // 許しを取り消したかと、質問に出すかは、いつも同じ
+            let kept = t.flow.as_ref().unwrap().consented(crate::flow::Consent::Merge, "h");
+            assert_eq!(kept, t.refused_merge.is_none());
+            // 前に口を出していたことは、マージを許しても残し、許した commit を添える
+            let old = Refused { said: vec!["前の「まだ」".into()], ..Default::default() };
+            let mut t2 = TaskRec { refused_merge: Some(old), ..before };
+            apply(&mut t2, 1, Event::Answered { answer: t.answers[0].clone(), then: vec![] });
+            let merges = matches!(consent, Some("merge" | "resend")) && t.answers[0].choice == "allow";
+            let old = t2.refused_merge.unwrap();
+            assert_eq!(old.allowed.as_deref() == Some("h"), merges);
+            assert_eq!(old.shown("h").contains("まだマージしてよいとは言っていない"), !merges);
+            assert_eq!(old.shown("h2").contains("それから中身が変わった"), merges);
+            assert!(old.shown("h").starts_with("前の「まだ」"), "言ったことは、ほかの答えで消えない");
+            t.refused_merge.is_some()
+        };
+        use serde_json::json;
+        for (what, consent, ask, more, want) in [
+            ("マージを許した", Some("merge"), "flow-1", json!({"said": "入れて"}), false),
+            ("頼み直しを許した", Some("resend"), "flow-1", json!({"said": "もう一度"}), false),
+            ("CI 無しを許した", Some("no_ci"), "flow-1", json!({"screen": true}), false),
+            (
+                "CI 無しを許し、言葉を添えた",
+                Some("no_ci"),
+                "flow-1",
+                json!({"screen": true, "note": "マージは待って"}),
+                true,
+            ),
+            ("マージを許さなかった", Some("merge"), "flow-1", json!({"choice": "stop"}), true),
+            (
+                "窓口が、人の言葉なしでやり直した",
+                Some("merge"),
+                "flow-1",
+                json!({"choice": "retry", "by": "s-1"}),
+                false,
+            ),
+            ("やり直すとだけ答えた", None, "flow-1", json!({"choice": "retry"}), false),
+            ("やり直すに言葉を添えた", None, "flow-1", json!({"choice": "retry", "said": "直したら見せて"}), true),
+            ("閉じた PR を置き換えた", None, "pr-1", json!({"choice": "replace", "text": "新しい題"}), false),
+            ("閉じた PR に文で答えた", None, "pr-1", json!({"choice": "other", "text": "もう入れないで"}), true),
+            (
+                "閉じた PR に、ひとことを添えた",
+                None,
+                "pr-1",
+                json!({"choice": "cancel", "screen": true, "note": "見せて"}),
+                true,
+            ),
+        ] {
+            assert_eq!(left(consent, ask, more), want, "{what}");
+        }
+    }
+
+    /// レビューが上げたわけは、始め直しても・別のチケットで始めても見え、その PR がマージされたときだけ消える
+    #[test]
+    fn what_a_review_raises_stays_until_its_pr_is_merged() {
+        use crate::flow::FlowEvent;
+        let d = std::env::temp_dir().join(format!("garenne-raised-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let a = t.mint_id().unwrap();
+        t.create(&a, created("1")).unwrap();
+        let start = |ticket: &str| FlowEvent::Started {
+            name: "x".into(),
+            def: String::new(),
+            first: "s".into(),
+            ticket: Some(ticket.into()),
+            named: true,
+            work: None,
+        };
+        let now = |t: &Tasks| t.get(&a).unwrap().raised_now();
+        let raise = |t: &mut Tasks, why: &[&str], b: &str| {
+            t.raise_from_review(&a, why.iter().map(|w| w.to_string()).collect(), Some(b.into())).unwrap()
+        };
+        let url = |n: u32| format!("https://github.com/me/r/pull/{n}");
+        t.flow(&a, |_| Ok(Some(start("tk-1")))).unwrap();
+        raise(&mut t, &["お金"], "one");
+        raise(&mut t, &[], "one");
+        raise(&mut t, &["お金", "消す"], "one");
+        for n in [1, 2] {
+            t.plan(&a, "題", Some("tk-1".into()), None).unwrap();
+            t.link(&a, n, &url(n), PrState::Open, None).unwrap();
+        }
+        // 上に積んだ、同じチケットの別の PR
+        raise(&mut t, &["権限"], "two");
+        for ev in [FlowEvent::Stopped, start("tk-2"), FlowEvent::Opened { url: url(1) }] {
+            t.flow(&a, |_| Ok(Some(ev))).unwrap();
+        }
+        t.raised_on(&a, "one", &url(1)).unwrap();
+        assert_eq!(now(&t), ["お金", "消す", "権限(ブランチ two を見たとき)"]);
+        // 読み直しても同じ。1本目がマージされても、2本目のものは残る
+        let mut t = Tasks::load(&d).unwrap();
+        t.seen(&a, 1, PrState::Merged, None).unwrap();
+        assert_eq!(now(&t), ["権限(ブランチ two を見たとき)"]);
+        t.raised_on(&a, "two", &url(2)).unwrap();
+        t.seen(&a, 2, PrState::Merged, None).unwrap();
+        assert!(now(&t).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

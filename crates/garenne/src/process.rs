@@ -234,6 +234,11 @@ impl Seen {
         (!v.is_empty()).then(|| std::ffi::OsStr::from_bytes(v).into())
     }
 
+    /// 環境が読めたか(macOS の標準のものは、引数だけが読める)
+    pub fn has_env(&self) -> bool {
+        self.env.iter().any(|e| e.contains(&b'='))
+    }
+
     /// 場所を書いた変数。相対なら、そのプロセスの作業フォルダから引く(分からなければ None)
     pub fn path(&self, name: &str) -> Option<std::path::PathBuf> {
         let p = self.env(name)?;
@@ -242,12 +247,23 @@ impl Seen {
 }
 
 pub(crate) fn seen() -> Vec<Seen> {
-    let look = |r: Running| {
-        let (argv, env) = args_env(r.pid)?;
-        let argv = argv.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-        Some(Seen { pid: r.pid, age_ms: age_ms(r.start), argv, cwd: cwd(r.pid), env })
+    running().into_iter().filter_map(see).collect()
+}
+
+/// 1つを見る。読めなければ None
+pub(crate) fn see(r: Running) -> Option<Seen> {
+    let (argv, env) = args_env(r.pid)?;
+    let argv = argv.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    Some(Seen { pid: r.pid, age_ms: age_ms(r.start), argv, cwd: cwd(r.pid), env })
+}
+
+/// 動いているプロセスの、引数を並べたものと、作業フォルダ(環境を見せないものも含む)
+pub(crate) fn traces() -> Vec<String> {
+    let one = |r: Running| {
+        let args = argv(r.pid).map(|a| a.join(" "));
+        [args, cwd(r.pid).map(|d| format!("{}/", d.display()))]
     };
-    running().into_iter().filter_map(look).collect()
+    running().into_iter().flat_map(one).flatten().collect()
 }
 
 /// プロセスの作業フォルダ
@@ -285,7 +301,7 @@ pub(crate) fn age_ms(start: u64) -> u64 {
 /// macOS が、アプリとその子孫をまとめる番号(coalition)。子は親のものを継ぎ、親がいなくなっても変わらない。`open` で
 /// 立てたアプリは launchd が立てるので、別の番号になる。分からなければ None
 #[cfg(target_os = "macos")]
-fn coalition(pid: u32) -> Option<u64> {
+pub(crate) fn coalition(pid: u32) -> Option<u64> {
     // libc に無い。XNU の bsd/sys/proc_info.h の PROC_PIDCOALITIONINFO と struct proc_pidcoalitioninfo
     const PROC_PIDCOALITIONINFO: libc::c_int = 20;
     let mut info = [0u64; 5];
@@ -295,7 +311,7 @@ fn coalition(pid: u32) -> Option<u64> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn coalition(_: u32) -> Option<u64> {
+pub(crate) fn coalition(_: u32) -> Option<u64> {
     Some(0)
 }
 

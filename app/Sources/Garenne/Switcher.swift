@@ -64,20 +64,20 @@ final class SwitcherState: ObservableObject {
         guard !isOpen else { return }
         PaletteState.shared.close()
         OverviewState.shared.close()
-        SidebarState.shared.yield()
+        Overlays.yield()
         view = .agents
         isOpen = true
         IdleTerminal.look(Workspace.shared.detached) { self.terminals = $0 }
         Self.releaseKeys()
     }
 
-    /// ペインを閉じる命令:スマホの口の窓が手前か、コマンドパレットかワークスペースの一覧か看板が開いているか、サイドバーがキーを持っているあいだは、そちらだけを閉じる(後ろのペインの
+    /// ペインを閉じる命令:スマホの口の窓が手前か、コマンドパレットかワークスペースの一覧か看板が開いているあいだは、そちらだけを閉じる(後ろのペインの
     /// シェルを止めないように)
     static func closeOr(_ f: () -> Void) {
         if let w = NSApp.keyWindow, AppDelegate.isPhone(w.sheetParent ?? w) {
             // 確かめる札が出ているあいだは、何も閉じない(札は Esc で閉じる)
             if w.sheetParent == nil { w.performClose(nil) }
-        } else if PaletteState.shared.isOpen { PaletteState.shared.close() } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() } else if SidebarState.shared.hasKeys { SidebarState.shared.close() }
+        } else if PaletteState.shared.isOpen { PaletteState.shared.close() } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() }
         else { command(f) }
     }
 

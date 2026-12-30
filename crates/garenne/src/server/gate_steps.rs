@@ -70,6 +70,8 @@ enum Opened {
         note: String,
         /// PR を作るのに、題と本文を使った予定
         plan: Option<u32>,
+        /// 出したブランチ
+        branch: String,
     },
     /// リポジトリに push してよいかを聞く(リポジトリと、わけ)
     Ask(String, String),
@@ -100,7 +102,11 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     let have = current(github::prs_of(dir, &at, &branch)?, head)?;
     if let Some(p) = have.as_ref().filter(|p| p.state == "MERGED") {
         return Ok(Opened::Done {
-            url: p.url.clone(), merged: true, note: "もうマージされていた".into(), plan: None
+            url: p.url.clone(),
+            merged: true,
+            note: "もうマージされていた".into(),
+            plan: None,
+            branch,
         });
     }
     if let Some(p) = have.as_ref().filter(|p| p.base_ref_name != base) {
@@ -156,7 +162,11 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     let Some((n, title, body)) = text else {
         let url = have.map(|p| p.url).unwrap_or_default();
         return Ok(Opened::Done {
-            note: format!("もうある PR に push した: {url}"), url, merged: false, plan: None
+            note: format!("もうある PR に push した: {url}"),
+            url,
+            merged: false,
+            plan: None,
+            branch,
         });
     };
     if !going() {
@@ -164,7 +174,7 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     }
     let made = github::create(dir, &at, &branch, &base, &title, crate::private_file(&body)?.path());
     let url = made?;
-    Ok(Opened::Done { note: format!("PR を作った: {url}"), url, merged: false, plan: Some(n) })
+    Ok(Opened::Done { note: format!("PR を作った: {url}"), url, merged: false, plan: Some(n), branch })
 }
 
 pub(super) async fn open_pr_step(s: &StepCtx<'_>) -> Result<bool> {
@@ -172,8 +182,8 @@ pub(super) async fn open_pr_step(s: &StepCtx<'_>) -> Result<bool> {
     let (core, t, h) = (s.core.clone(), s.t.clone(), head.clone());
     let going = move |c: &Arc<Core>, id: &str| running(c.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(id), n);
     let got = blocking(move || open_pr(&t, &h, &|| going(&core, &t.id))).await;
-    let (url, merged, note, plan) = match got {
-        Ok(Opened::Done { url, merged, note, plan }) => (url, merged, note, plan),
+    let (url, branch, merged, note, plan) = match got {
+        Ok(Opened::Done { url, branch, merged, note, plan }) => (url, branch, merged, note, plan),
         Ok(Opened::Ask(at, why)) => return s.need(n, Consent::Push, at, why).await,
         Ok(Opened::Stopped) => return Ok(true),
         Err(e) => return s.void(n, "で、PR を出せなかった", format!("{e:#}"), None, None).await,
@@ -184,6 +194,7 @@ pub(super) async fn open_pr_step(s: &StepCtx<'_>) -> Result<bool> {
     // 予定を足すことがあるので、マージを見てチケットを済みにするのと重ねない
     let _one = s.core.giving.lock().await;
     with_tasks(s.core, move |t| {
+        t.raised_on(&id, &branch, &url)?;
         link(t, &id, &url, state, Some(head), plan)?;
         t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::Opened { url })))?;
         t.flow(&id, |t| {
@@ -203,8 +214,12 @@ pub(super) struct Looked {
     /// 見た PR の head と、向き先
     pub head: Option<String>,
     pub base: String,
+    /// 作業フォルダのブランチ
+    pub branch: String,
     /// マージの順番待ち(merge queue)を使う
     pub queue: bool,
+    /// 最後に読んだ PR の様子(PR が無ければ無し)
+    pub seen: Option<Seen>,
     pub verdict: Verdict,
 }
 
@@ -225,19 +240,37 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             Some(p) => (p.url.clone(), github::see(dir, &at, &p.url)?),
             None => {
                 let verdict = Verdict::Stuck(format!("ブランチ {branch} の PR が無い"));
-                return Ok(Looked { url: String::new(), head: None, base, queue: false, verdict });
+                return Ok(Looked { url: String::new(), head: None, base, branch, queue: false, seen: None, verdict });
             }
         },
     };
     let judge = |seen: &Seen| crate::gate::judge(f, require, seen, &base, head, waited);
     let mut last = seen;
     let mut verdict = judge(&last);
-    if verdict == Verdict::Pass {
-        verdict = policy(t, require, head)?;
+    if matches!(verdict, Verdict::Pass | Verdict::Ask(Consent::NoCi, _)) {
+        let (got, on_ci) = policy(t, require, head)?;
+        // 人に聞く前に、GitHub で見るとした検査も通っていること。CI が1つも無くても、進めてよいかを聞く前に見る(よいと
+        // 答えても、進めないので)
+        verdict = match (crate::gate::on_ci(&on_ci, &last, waited), verdict) {
+            (Verdict::Pass, Verdict::Pass) => got,
+            (Verdict::Pass, _) if matches!(got, Verdict::Moved(_)) => got,
+            (Verdict::Pass, ask) => ask,
+            (v, _) => v,
+        };
         if verdict == Verdict::Pass {
             // 方針を読むあいだに、head が進んだかもしれない
             last = github::see(dir, &at, &url)?;
             verdict = judge(&last);
+            if verdict == Verdict::Pass {
+                verdict = crate::gate::on_ci(&on_ci, &last, waited);
+            }
+        }
+    }
+    // GitHub がマージを止めているわけが、方針の検査が付かない・落ちたことなら、待ち続けずにそう言う
+    if matches!(verdict, Verdict::Wait(_)) && last.merge_state == "BLOCKED" && waited.ci && last.running == 0 {
+        let (_, on_ci) = policy(t, require, head)?;
+        if let v @ (Verdict::Stuck(_) | Verdict::Fail(_)) = crate::gate::on_ci(&on_ci, &last, waited) {
+            verdict = v;
         }
     }
     // PR がもうあって `open-pr` を通らないワークフローでも、下の変更まで一緒にマージしない
@@ -247,18 +280,22 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             verdict = Verdict::Stuck(why);
         }
     }
-    Ok(Looked { url, head: Some(last.head), base, queue: last.queue, verdict })
+    Ok(Looked { url, head: Some(last.head.clone()), base, branch, queue: last.queue, seen: Some(last), verdict })
 }
 
-/// 取り直した既定ブランチの先端の方針で、流したものが足りているかと、人の承認が要るかを見る
-fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<Verdict> {
+/// 取り直した既定ブランチの先端の方針で、流したものが足りているかと、人の承認が要るかを見る。GitHub で見る検査の名前も返す
+fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<(Verdict, Vec<String>)> {
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let user = crate::policy::user_file();
     let change = |start| crate::review::change(Path::new(&t.worktree), head, start, user.as_deref());
     // 別のブランチから始めたタスクでも、そのブランチの分まで PR に入るので、その全部を見る
     let Change { effects, .. } = change(Since::Main)?;
+    let on_ci = crate::review::each(&effects, |e| &e.ci);
+    if let Some(why) = crate::gate::dropped(f, &on_ci, head) {
+        return Ok((Verdict::Moved(why), Vec::new()));
+    }
     if let Some(why) = crate::gate::lacking(f, require, &effects, &change(Since::Start(&t.start))?.effects) {
-        return Ok(Verdict::Moved(why));
+        return Ok((Verdict::Moved(why), on_ci));
     }
     let asked: Vec<String> = effects
         .iter()
@@ -267,9 +304,10 @@ fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<Verdict> {
         })
         .collect();
     if !asked.is_empty() && !f.consented(Consent::Policy, head) {
-        return Ok(Verdict::Ask(Consent::Policy, format!("方針が人の承認を求めるファイル:\n- {}", asked.join("\n- "))));
+        let why = format!("方針が人の承認を求めるファイル:\n- {}", asked.join("\n- "));
+        return Ok((Verdict::Ask(Consent::Policy, why), on_ci));
     }
-    Ok(Verdict::Pass)
+    Ok((Verdict::Pass, on_ci))
 }
 
 /// GitHub に聞けなかったときの、待っているもの
@@ -319,10 +357,12 @@ pub(super) async fn settle(s: &StepCtx<'_>, n: u32, head: &str, l: Looked) -> Re
 
 /// 見つけた PR を、タスクに結び付けて記録する
 async fn found(s: &StepCtx<'_>, n: u32, l: &Looked) -> Result<()> {
-    let (id, url, head) = (s.t.id.clone(), l.url.clone(), l.head.clone());
+    // 知らない PR は、ブランチから引いたもの(`look`)なので、そのブランチで上がったわけは、この PR のもの
+    let (id, url, head, branch) = (s.t.id.clone(), l.url.clone(), l.head.clone(), l.branch.clone());
     let state = if l.verdict == Verdict::Merged { PrState::Merged } else { PrState::Open };
     let _one = s.core.giving.lock().await;
     with_tasks(s.core, move |t| {
+        t.raised_on(&id, &branch, &url)?;
         link(t, &id, &url, state, head, None)?;
         t.flow(&id, |t| Ok(running(Some(t), n).then_some(FlowEvent::Opened { url })))
     })
@@ -362,11 +402,30 @@ pub(super) async fn gate_step(s: &StepCtx<'_>, require: Vec<String>) -> Result<b
     let from = tokio::time::Instant::now();
     let (mut errors, mut green) = (0, false);
     loop {
+        // 承認と一緒にマージも聞くなら、答えたあとでもう一度聞かなくて済むように、チケットのことも先に見る
+        if s.f.before_merge() {
+            see_tickets(s, &head).await?;
+        }
         // 様子は、毎回読み直す(待つあいだに、やめられることがある)
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();
         let (r, h, known) = (require.clone(), head.clone(), t.flow.as_ref().and_then(|f| f.pr.clone()));
-        let got = blocking(move || look(&t, &r, &h, Waited { push: late, ci: late })).await;
+        let told = s.core.questions.lock().unwrap_or_else(|e| e.into_inner()).said(&t.id);
+        let write = scope_of(s.core, crate::scope::Kind::Nits, &t.repo).await?;
+        let got = blocking(move || {
+            let mut l = look(&t, &r, &h, Waited { push: late, ci: late })?;
+            // 承認と一緒にマージも聞くなら、マージの質問と同じものを並べる(答えれば、マージの段ではもう聞かない)
+            let both = t.flow.as_ref().is_some_and(|f| f.before_merge());
+            if let (Verdict::Ask(Consent::Policy, why), Some(seen), true) = (&mut l.verdict, &l.seen, both) {
+                if !late && unsettled(seen) {
+                    l.verdict = Verdict::Wait("CI が全部終わるの".into());
+                } else {
+                    why.push_str(&notes(&t, &h, seen, &told, write)?);
+                }
+            }
+            Ok(l)
+        })
+        .await;
         let wait = match got {
             Err(e) => {
                 errors += 1;

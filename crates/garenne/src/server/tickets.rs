@@ -619,8 +619,16 @@ async fn get(core: &Arc<Core>, id: &str) -> Result<Ticket> {
 }
 
 async fn shift(core: &Arc<Core>, id: &str, m: Move) -> Result<Ticket> {
-    let id = id.to_string();
-    with_tickets(core, move |t| t.shift(&id, m)).await
+    let key = id.to_string();
+    let (old, now) = with_tickets(core, move |t| {
+        let old = t.get(&key)?.clone();
+        Ok((old, t.shift(&key, m)?))
+    })
+    .await?;
+    // 動いたすぐあとに書く(担当に知らせるのを待つあいだに、マージされないように)
+    let state = now.state;
+    with_tasks(core, move |t| crate::recall::by_ticket(t, &old, state)).await?;
+    Ok(now)
 }
 
 fn moved(to: State, by: &Option<String>, why: Option<String>, said: Option<String>) -> Move {

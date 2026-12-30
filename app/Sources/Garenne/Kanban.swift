@@ -20,6 +20,9 @@ enum KanbanText {
     static let write = "TODO を書き足す", pick = "TODO にする", pickHelp = "着手してよいことにする。空きができしだい、窓口がリードに渡す"
     static let unpick = "候補に戻す", unpickHelp = "着手してよいと言ったのを取り消す。もう一度選ぶまで、始まらない"
     static let said = "人の言葉"
+    static let cancel = "取りやめる…", cancelNow = "取りやめる", keep = "残す", copyId = "ID をコピー"
+    static let cancelHelp = "このチケットをやめる。戻すときは、窓口に頼む"
+    static func askCancel(_ s: TicketState) -> String { s == .assigned ? "リードに伝えて取りやめる?" : "取りやめる?" }
     static let first = "いちばん上へ", up = "上へ", down = "下へ", last = "いちばん下へ"
     static let openHere = "看板で開く", openHereHelp = "頼んだこと・PR・工程・決めたこと・報告を、時の順に見る"
 
@@ -60,6 +63,7 @@ enum KanbanText {
     static func planned(_ title: String) -> String { "まだ出していない:\(title)" }
     static let openPr = "GitHub で開く"
     static let log = "ログを見る"
+    static let picked = "進めたもの:"
     static let checks = "流した検査:", heavy = "重い指摘", light = "軽い指摘", accepted = "採用", rejected = "却下"
     static let notEnded = "まだ終わっていない"
     static let older = "これより古い報告は省いた"
@@ -201,12 +205,18 @@ final class KanbanState: ObservableObject {
     static let shared = KanbanState()
     @Published private(set) var isOpen = false
     /// 詳細を出している札
-    @Published private(set) var item: String?
+    @Published private(set) var item: String? {
+        // 別のものを見たら、取りやめてよいかの確かめは引っ込める(あとで開いたときに、いきなり出ないように)
+        didSet { if item != oldValue, BoardState.shared.cancelling != nil { BoardState.shared.cancelling = nil } }
+    }
     /// 詳細の中で選んでいるもの(選んでいなければ、いちばん見せたいもの)
     @Published var entry: String?
+    /// 定期の作業を出しているか(札の詳細とは、どちらか1つ)と、その中で選んでいるもの
+    @Published private(set) var routines = false
+    @Published var routine: String?
     /// 畳んだ列の全部を出しているか
     @Published var unfolded = false
-    /// TODO を書き足す窓を出しているか(サイドバーの書く欄とは別。書きかけの中身は同じ)
+    /// TODO を書き足す窓を出しているか
     @Published var writing = false { didSet { if writing { BoardState.shared.keepRepo() } } }
     /// 閉じたあと、列を頭まで送り直す
     let rewind = PassthroughSubject<Void, Never>()
@@ -253,9 +263,9 @@ final class KanbanState: ObservableObject {
             return open()
         }
         // 欄は列の上のボタンから出るので、詳細を見ていれば、先に列へ戻す
-        guard item != nil else { return writing = true }
+        guard item != nil || routines else { return writing = true }
         escape()
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration + 0.1) { [self] in if isOpen, item == nil { writing = true } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration + 0.1) { [self] in if isOpen, item == nil, !routines { writing = true } }
     }
 
     /// 看板が載って、キーを受けた
@@ -270,6 +280,7 @@ final class KanbanState: ObservableObject {
         (isOpen, writing, writes) = (false, false, false)
         PicturePick.shared.clear()
         TaskPageState.shared.watch(nil)
+        BoardState.shared.closed()
         ViewerLog.write("close", to: "kanban.jsonl", began: opened, [:])
         Workspace.shared.refocus()
         // 消えきってから、次に開くときの姿(看板の頭)に戻しておく
@@ -287,18 +298,55 @@ final class KanbanState: ObservableObject {
         // 同じ値を入れても描き直しになるので、変わったものだけ
         if item != nil { item = nil }
         if entry != nil { entry = nil }
+        if routines { routines = false }
+        if routine != nil { routine = nil }
         if unfolded { unfolded = false }
         rewind.send()
     }
 
     func select(_ id: String) {
+        if routines { routines = false }
         guard item != id else { return }
         (item, entry) = (id, nil)
         ViewerLog.write("detail", to: "kanban.jsonl", [:])
     }
 
     /// 詳細なら看板に、看板なら閉じる
-    func escape() { if item != nil { (item, entry) = (nil, nil); TaskPageState.shared.watch(nil) } else { close() } }
+    func escape() {
+        if routines {
+            routines = false
+            // チケットの操作が断られた理由は、看板の見出しに出すので残す
+            for r in BoardState.shared.board?.routines ?? [] { BoardState.shared.forget(r.name) }
+        } else if item != nil {
+            (item, entry) = (nil, nil)
+            TaskPageState.shared.watch(nil)
+        } else {
+            close()
+        }
+    }
+
+    /// 定期の作業を見せる
+    func showRoutines() {
+        // 看板の上に、パレットなどが載っていることがある
+        SwitcherState.closeSearch()
+        open()
+        guard !routines else { return }
+        // 開くたびに、人が見たほうがよいものから見せる
+        routine = nil
+        if item != nil { (item, entry) = (nil, nil); TaskPageState.shared.watch(nil) }
+        writing = false
+        routines = true
+        ViewerLog.write("routines", to: "kanban.jsonl", [:])
+    }
+
+    /// ⌘⇧T:定期の作業を直に開く。もう出ていれば閉じる
+    func toggleRoutines() {
+        SwitcherState.closeSearch()
+        if isOpen, routines { close() } else { showRoutines() }
+    }
+
+    /// 選んでいるもの。選んでいなければ、人が見たほうがよいもの、無ければいちばん上
+    func pickedRoutine(_ all: [RoutineCard]) -> RoutineCard? { all.first { $0.name == routine } ?? all.first { $0.trouble != nil } ?? all.first }
 
     /// 窓の上の題から:そのタスクが、いま受けているチケット(無ければ、最後に受けたもの)の詳細。もう出ていれば閉じる
     func toggle(task: String) {
@@ -341,6 +389,12 @@ final class KanbanState: ObservableObject {
 
     /// 詳細の流れの中で、前後のものに移る
     func move(_ step: Int) {
+        if routines {
+            let all = BoardState.shared.board?.routines ?? []
+            guard let now = pickedRoutine(all), let at = all.firstIndex(where: { $0.name == now.name }), all.indices.contains(at + step) else { return }
+            routine = all[at + step].name
+            return
+        }
         guard item != nil, let at = entries.firstIndex(where: { $0 == shown }), entries.indices.contains(at + step) else { return }
         entry = entries[at + step]
     }
@@ -388,13 +442,14 @@ struct KanbanView: View {
         let item = items.first { $0.id == state.item }
         ZStack {
             // 詳細を見ているあいだも、捨てずに隠しておく(戻るときに、組み立て直さない)
-            Tucked(shown: item == nil, frozen: frozen) {
+            Tucked(shown: item == nil && !state.routines, frozen: frozen) {
                 VStack(spacing: 0) {
                     HStack(spacing: 10) {
                         Text(KanbanText.title).font(.title3.bold())
                         if let e = board.errors[BoardState.ordering] ?? items.lazy.compactMap({ board.errors[$0.id] }).first { Text(e).foregroundStyle(.red).lineLimit(1).help(e) }
                         if let e = board.loadError { Text(KanbanText.unread(e)).foregroundStyle(.red).lineLimit(1).help(e) }
                         Spacer(minLength: 0)
+                        KanbanRoutineButton()
                         KanbanCloseButton()
                     }
                     .padding(.horizontal, 16).padding(.vertical, 12)
@@ -407,7 +462,7 @@ struct KanbanView: View {
                 }
                 .environment(\.pictureLayer, .kanban)
             }
-            if let item { KanbanDetail(model: model, item: item).id(item.id) }
+            if state.routines { KanbanRoutines() } else if let item { KanbanDetail(model: model, item: item).id(item.id) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -577,9 +632,19 @@ private struct KanbanRow: View, Equatable {
                         Divider()
                         Button(KanbanText.unpick) { state.withdraw(t.id) }
                     }
+                    Divider()
+                    copy(t)
                 }
         } else {
             Button { state.select(i.id) } label: { face }.buttonStyle(.plain).help(i.title)
+                .contextMenu { if let t = i.ticket { copy(t) } }
+        }
+    }
+
+    private func copy(_ t: TicketView) -> some View {
+        Button(KanbanText.copyId) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(t.id, forType: .string)
         }
     }
 }
@@ -733,7 +798,7 @@ private struct KanbanKeys: NSViewRepresentable {
                     DispatchQueue.main.async {
                         guard let self, KanbanState.shared.isOpen, !SwitcherState.searching, let w = self.window else { return }
                         let r = w.firstResponder
-                        if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || PaneContent.holds(r) { w.makeFirstResponder(self) }
+                        if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || PaneContent.holds(r) { w.makeFirstResponder(self) }
                     }
                 }
             }

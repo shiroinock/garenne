@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる(上げ忘れと、ほかの枝との番号の重なりは、`schema/revisions.txt` と試験で見つける)
-pub const REVISION: u32 = 28;
+pub const REVISION: u32 = 30;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -526,7 +526,11 @@ pub fn steps(f: &crate::flow::Flow) -> Vec<StepView> {
     };
     let view = |(i, s): (usize, crate::workflow::Step)| StepView {
         state: state(i, &s.id),
-        name: s.label.unwrap_or_else(|| s.id.clone()),
+        name: {
+            let last = f.runs.iter().rev().find(|r| r.step == s.id);
+            // 飛ばしたのでなく、あとで GitHub の結果を見る(前の版の画面でも分かるように、名前に添える)
+            s.label.unwrap_or_else(|| s.id.clone()) + last.map_or("", |r| r.on_ci_mark())
+        },
         id: s.id,
     };
     wf.steps.into_iter().enumerate().map(view).collect()

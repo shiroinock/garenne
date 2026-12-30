@@ -4,6 +4,7 @@
 //! いなくなったら枠を空ける。流し始めと終わりを `<データの置き場>/queue.jsonl` に追記し、本体が立ち上がるときに読み直す
 //! (流しているものの枠を戻すため。待っているものは、呼び手が元の順番でつなぎ直す)。
 
+use crate::places::{self, HERE, Hold, Need, Offer, Space};
 use crate::process::{ExitWatch, proc_gone};
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
@@ -177,6 +178,21 @@ pub struct Job {
     /// 人が「先に流す」を押した時刻(待っているあいだだけ。あとで押したものほど先)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_ms: Option<u64>,
+    /// 動かす先に要ること([`crate::places`])
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<Need>,
+    /// 頼んだ側が指した実行先(無ければ、おまかせ)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wish: Option<String>,
+    /// 送ろうとして、中身を渡せなかった実行先
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avoid: Vec<String>,
+    /// どこで流すか。実行先を分けていなければ無し(この機械)
+    #[serde(default, rename = "at", skip_serializing_if = "Option::is_none")]
+    pub sent: Option<crate::places::Ran>,
+    /// 選んだときの、送る相手(SSH のとき)。あとで設定が変わっても、選んだ相手に送る
+    #[serde(skip)]
+    pub host: Option<crate::far::Host>,
 }
 
 /// 人が画面で指したもの。本体を立て直すと、待っているものの番号は振り直されるので、並んだ時刻も合わせて見る
@@ -193,6 +209,20 @@ impl Which {
 }
 
 impl Job {
+    /// 前に流した長さを引くためのキー。ほかの実行先での長さを、この機械のものと混ぜない
+    fn key(&self) -> (String, String) {
+        let cmd = match &self.sent {
+            Some(s) if s.at != HERE => format!("{}\0{}", s.at, self.cmd),
+            _ => self.cmd.clone(),
+        };
+        (self.place.clone(), cmd)
+    }
+
+    /// この機械で流しているか(ほかで流しているものは、この機械の枠を使わない)
+    pub fn is_here(&self) -> bool {
+        self.sent.as_ref().is_none_or(|s| s.at == HERE)
+    }
+
     /// 小さいものから流す。`length` は、流す長さの見込み(初めてなら無い)
     fn turn(&self, length: Option<u64>) -> (u64, u64, u64) {
         let length = length.unwrap_or(UNKNOWN_MS).min(LONGEST_MS) * LENGTH_WEIGHT;
@@ -207,7 +237,7 @@ impl Job {
 
     /// 重い枠を使っているか。並べて流したものも、長引いたら数える
     fn takes_heavy(&self, now: u64) -> bool {
-        self.weight == Weight::Heavy && (!self.aside || self.is_long(now))
+        self.is_here() && self.weight == Weight::Heavy && (!self.aside || self.is_long(now))
     }
 }
 
@@ -246,6 +276,13 @@ enum Event {
     First {
         proc: (u32, u64),
         first_ms: u64,
+    },
+    /// ほかの実行先へ送り出した(向こうでの番号と、流す中身の番号)
+    Sent {
+        id: u64,
+        #[serde(rename = "ref")]
+        number: String,
+        tree: String,
     },
     /// 順番が来る前に、待つのをやめた
     Left {
@@ -320,6 +357,9 @@ pub struct JobView {
     /// 終わる時刻の見込み(流し始めの見込みか、流す長さが分からなければ無い。いつもより長引いているものにも無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_ms: Option<u64>,
+    /// 流せる先が決まらないわけ(待っているものだけ)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
 }
 
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
@@ -408,11 +448,15 @@ impl Queue {
                 }
                 if let Some(ms) = ran_ms {
                     let start_ms = job.started_ms.unwrap_or(at_ms.saturating_sub(ms));
-                    self.done.push_back(Done { start_ms, end_ms: start_ms + ms, heavy: job.weight == Weight::Heavy });
+                    // この機械の重さと並べて見せるものなので、ほかで流したものは入れない
+                    if job.is_here() {
+                        let heavy = job.weight == Weight::Heavy;
+                        self.done.push_back(Done { start_ms, end_ms: start_ms + ms, heavy });
+                    }
                     while self.done.front().is_some_and(|d| d.end_ms + 2 * crate::monitor::SPAN_MS < at_ms) {
                         self.done.pop_front();
                     }
-                    let key = (job.place.clone(), job.cmd.clone());
+                    let key = job.key();
                     if stopped {
                         if ms > SHORT_MS {
                             self.hung.insert(key, SHORT_PAST);
@@ -425,7 +469,7 @@ impl Queue {
                             self.hung.remove(&key);
                         }
                     }
-                    let past = self.past.entry((job.place, job.cmd)).or_default();
+                    let past = self.past.entry(job.key()).or_default();
                     past.push_back((ms, exit.map(|c| c == 0).or(signal.map(|_| false))));
                     if past.len() > SHORT_PAST {
                         past.pop_front();
@@ -433,6 +477,11 @@ impl Queue {
                 }
             }
             Event::First { proc, first_ms } => _ = self.firsts.insert(proc, first_ms),
+            Event::Sent { id, number, tree } => {
+                if let Some(s) = self.running.iter_mut().find(|j| j.id == id).and_then(|j| j.sent.as_mut()) {
+                    (s.sent, s.tree) = (Some(number), Some(tree));
+                }
+            }
             Event::Left { job, .. } => {
                 self.stopped.remove(&job.id);
                 self.next = self.next.max(job.id + 1);
@@ -569,10 +618,10 @@ impl Queue {
     }
 
     /// 枠の空いているだけ流し始め、流し始めたものを返す。`room` は、短いものを重いものと並べる余裕があるか(要るときだけ呼ぶ)
-    pub fn start_ready(&mut self, limits: Limits, room: impl FnOnce() -> bool) -> Vec<Job> {
+    pub fn start_ready(&mut self, limits: Limits, sites: &[Site], room: impl FnOnce() -> bool) -> Vec<Job> {
         let room = std::cell::LazyCell::new(room);
         let mut started = Vec::new();
-        while let Some((i, aside)) = self.next_ready(limits, || *room) {
+        while let Some((i, aside, sent)) = self.next_ready(limits, sites, || *room) {
             let (mut job, tx) = self.waiting.remove(i);
             // もう待っていない
             if tx.is_closed() {
@@ -581,6 +630,8 @@ impl Queue {
             }
             job.started_ms = Some(now_ms());
             (job.short, job.aside, job.guess_ms) = (self.is_short(&job), aside, self.usual(&job));
+            job.host = sent.as_ref().and_then(|s| sites.iter().find(|x| x.offer.name == s.at)?.host.clone());
+            job.sent = sent;
             self.record(Event::Started(job.clone()));
             let _ = tx.send(());
             started.push(job);
@@ -588,45 +639,160 @@ impl Queue {
         started
     }
 
-    /// 次に流せるもの(待っている中での位置)と、重いものと並べて流すか
-    fn next_ready(&self, limits: Limits, room: impl Fn() -> bool) -> Option<(usize, bool)> {
+    /// 次に流せるもの(待っている中での位置)と、重いものと並べて流すか、どこで流すか(実行先を分けていなければ無し)
+    fn next_ready(
+        &self,
+        limits: Limits,
+        sites: &[Site],
+        room: impl Fn() -> bool,
+    ) -> Option<(usize, bool, Option<places::Ran>)> {
         let now = now_ms();
         let count = |f: &dyn Fn(&Job) -> bool| self.running.iter().filter(|j| f(j)).count();
         let heavy = count(&|j| j.takes_heavy(now)) < limits.heavy;
-        let light = count(&|j| j.weight == Weight::Light) < limits.light;
+        let light = count(&|j| j.is_here() && j.weight == Weight::Light) < limits.light;
         let asides = count(&|j| j.aside);
         let short = asides < limits.short;
         let alone = self.alone_running();
         // 並べないものの番が来たら、流れるまで、後ろの重いものを始めない(追い越され続けないように)
         let mut held = false;
+        // 同じく、ほかの実行先で
+        let mut closed: BTreeSet<&str> = BTreeSet::new();
         for (i, (j, _)) in self.waiting.iter().enumerate() {
+            // この機械で流せなければ、この機械の枠の順番には入れない
+            let here = self.pick(j, sites, true, &closed);
+            if !here.as_ref().is_ok_and(|s| s.as_ref().is_none_or(|s| s.at == HERE)) {
+                if let Ok(sent) = here {
+                    return Some((i, false, sent));
+                }
+                if j.alone && j.weight == Weight::Heavy {
+                    let fits = |s: &&Site| s.offer.space == Space::Free && self.may_run(j, s);
+                    closed.extend(sites.iter().filter(fits).map(|s| s.offer.name.as_str()));
+                }
+                continue;
+            }
             let go = match j.weight {
                 Weight::Light => light.then_some(false),
                 Weight::Heavy if alone || held => None,
                 Weight::Heavy if j.alone => {
                     held = self.alone_is_next(limits);
-                    (count(&|r| r.weight == Weight::Heavy) == 0).then_some(false)
+                    (count(&|r| r.is_here() && r.weight == Weight::Heavy) == 0).then_some(false)
                 }
                 // 並べた短いものが残っているうちは、次の重いものを始めるのも、並べることになる
                 Weight::Heavy if heavy => (asides == 0 || room()).then_some(false),
                 Weight::Heavy => (short && self.is_short(j) && room()).then_some(true),
             };
             if let Some(aside) = go {
-                return Some((i, aside));
+                return Some((i, aside, here.ok().flatten()));
+            }
+            // この機械は混んでいる。ほかに満たす先が空いていれば、そちらで流す
+            if let Ok(Some(sent)) = self.pick(j, sites, false, &closed) {
+                return Some((i, false, Some(sent)));
             }
         }
         None
     }
 
+    /// `j` を、いずれ `s` で流せるか(枠の空きは見ない)
+    fn may_run(&self, j: &Job, s: &Site) -> bool {
+        j.wish.as_ref().is_none_or(|w| *w == s.offer.name)
+            && !j.avoid.contains(&s.offer.name)
+            && places::choose(&j.needs, std::slice::from_ref(&s.offer), None).is_ok()
+    }
+
+    /// 待っているもの `id` を、いまは流せる先が無いわけ(空くのを待っているだけなら None)
+    pub fn stuck(&self, id: u64, sites: &[Site]) -> Option<String> {
+        let (j, _) = self.waiting.iter().find(|(j, _)| j.id == id)?;
+        self.pick(j, sites, true, &BTreeSet::new()).err().filter(|h| !h.passing).map(|h| h.why)
+    }
+
+    /// `j` をどこで流すか。`free` は、この機械の枠が空いているとみなすか。`closed` は、先に待っているもののために空けておく先。
+    /// 実行先を分けていなければ `Ok(None)`
+    fn pick(
+        &self,
+        j: &Job,
+        sites: &[Site],
+        free: bool,
+        closed: &BTreeSet<&str>,
+    ) -> std::result::Result<Option<places::Ran>, Hold> {
+        let wish = j.wish.as_deref();
+        if sites.is_empty() {
+            return match wish {
+                Some(w) if w != HERE => {
+                    Err(Hold { passing: false, why: format!("{w}:places.toml に無い"), not: vec![] })
+                }
+                _ => Ok(None),
+            };
+        }
+        // ワークフローの段と、前の版の呼び手。要ることを言わず、いつもこの機械で流す(設定が読めなくても、止めない)
+        if j.needs.is_empty() {
+            if !free {
+                return Err(Hold { passing: true, why: "枠が空くのを待っている".into(), not: vec![] });
+            }
+            let why = "まだ、この機械だけで流す".to_string();
+            return Ok(Some(places::Ran {
+                at: HERE.into(),
+                by: places::By::Auto,
+                why,
+                at_ms: None,
+                sent: None,
+                tree: None,
+            }));
+        }
+        let offers: Vec<Offer> = sites
+            .iter()
+            .map(|s| {
+                let mut o = s.offer.clone();
+                let there: Vec<_> =
+                    self.running.iter().filter(|r| r.sent.as_ref().is_some_and(|r| r.at == o.name)).collect();
+                let busy = there.len();
+                if o.name == HERE {
+                    if !free {
+                        o.space = Space::Busy("枠が空くのを待っている".into());
+                    }
+                    // はっきり指されたときだけ、させないことにしたものも流す
+                    if j.wish.as_deref() == Some(HERE) {
+                        o.facts.extend(s.lifted.clone());
+                    }
+                    // 道具は、呼び手の環境にあるものを使う。本体からは見えないので、あるとみなす(無ければ、流して落ちる)
+                    let tools = j.needs.iter().filter(|n| n.word.starts_with("tool."));
+                    o.facts.extend(tools.map(|n| (n.word.clone(), "9999".to_string())));
+                } else if j.avoid.contains(&o.name) {
+                    o.space = Space::Down("この中身は送れなかった".into());
+                } else if o.space == Space::Free && closed.contains(o.name.as_str()) {
+                    o.space = Space::Busy("ほかと並べないものが先に待っている".into());
+                } else if o.space == Space::Free && busy > 0 && (j.alone || there.iter().any(|r| r.alone)) {
+                    o.space = Space::Busy("ほかと並べないので、空くのを待っている".into());
+                } else if o.space == Space::Free && busy >= s.slots {
+                    o.space = Space::Busy(format!("{busy} つ流していて、枠が空くのを待っている"));
+                }
+                o
+            })
+            .collect();
+        // 指した先が混んでいれば、空くのを待つ(人の指した仕事と違い、処理は枠の数を守る)
+        if let Some(Space::Busy(why)) = offers.iter().find(|o| Some(o.name.as_str()) == wish).map(|o| &o.space) {
+            let why = format!("{}:{why}", wish.unwrap_or_default());
+            return Err(Hold { passing: true, why, not: vec![] });
+        }
+        let c = places::choose(&j.needs, &offers, wish)?;
+        Ok(Some(places::Ran { at: c.at, by: c.by, why: c.why, at_ms: None, sent: None, tree: None }))
+    }
+
+    /// 送り出したものの、向こうでの番号と中身を残す。呼び手のプロセスで見分ける
+    pub fn sent(&mut self, proc: (u32, u64), number: String, tree: String) -> Option<u64> {
+        let id = self.running.iter().find(|j| j.proc == Some(proc) && !j.is_here())?.id;
+        self.record(Event::Sent { id, number, tree });
+        Some(id)
+    }
+
     /// 待っている中で先頭の重いものが、ほかと並べないものなら、その番が来ているか(並べたものが長引いて重い枠も使っている
     /// あいだも、来ているとみなす)
     fn alone_is_next(&self, limits: Limits) -> bool {
-        self.running.iter().filter(|r| r.weight == Weight::Heavy && !r.aside).count() < limits.heavy
+        self.running.iter().filter(|r| r.is_here() && r.weight == Weight::Heavy && !r.aside).count() < limits.heavy
     }
 
     /// ほかの重いものと並べないものが、動いているか
     fn alone_running(&self) -> bool {
-        self.running.iter().any(|j| j.alone && j.weight == Weight::Heavy)
+        self.running.iter().any(|j| j.is_here() && j.alone && j.weight == Weight::Heavy)
     }
 
     /// 流していたものが終わった
@@ -699,15 +865,15 @@ impl Queue {
         )
     }
 
-    /// 重いものの、動いている数と待っている数
+    /// 重いものの、この機械で動いている数と、待っている数
     pub fn heavy(&self) -> (usize, usize) {
-        let of = |all: &mut dyn Iterator<Item = &Job>| all.filter(|j| j.weight == Weight::Heavy).count();
+        let of = |all: &mut dyn Iterator<Item = &Job>| all.filter(|j| j.is_here() && j.weight == Weight::Heavy).count();
         (of(&mut self.running.iter()), of(&mut self.waiting.iter().map(|(j, _)| j)))
     }
 
     /// 前に流した長さの、近い何回か(短いものから)
     fn recent(&self, j: &Job) -> Vec<u64> {
-        let past = self.past.get(&(j.place.clone(), j.cmd.clone()));
+        let past = self.past.get(&j.key());
         let mut past: Vec<u64> = past.into_iter().flatten().rev().take(PAST).map(|(ms, _)| *ms).collect();
         past.sort_unstable();
         past
@@ -721,7 +887,7 @@ impl Queue {
     /// 並びに使う見込み。キャッシュが効くかで長さが大きく変わるものを短いと見誤らないように、近い何回かの最長にする。
     /// すぐ落ちた回は、ほかに記録が無いときだけ使う
     fn longest(&self, j: &Job) -> Option<u64> {
-        let past = self.past.get(&(j.place.clone(), j.cmd.clone()))?;
+        let past = self.past.get(&j.key())?;
         let told = past
             .iter()
             .rev()
@@ -734,12 +900,12 @@ impl Queue {
 
     /// 重いもののうち、いつも短いか。初めてのもの・回数の少ないもの・長いことがあったものは、短いとみなさない
     fn is_short(&self, j: &Job) -> bool {
-        if self.hung.contains_key(&(j.place.clone(), j.cmd.clone())) {
+        if self.hung.contains_key(&j.key()) {
             return false;
         }
-        let Some(past) = self.past.get(&(j.place.clone(), j.cmd.clone())) else { return false };
+        let Some(past) = self.past.get(&j.key()) else { return false };
         let now = now_ms();
-        let long_now = |r: &Job| (&r.place, &r.cmd) == (&j.place, &j.cmd) && r.is_long(now);
+        let long_now = |r: &Job| r.key() == j.key() && r.is_long(now);
         if j.weight != Weight::Heavy || self.running.iter().any(long_now) {
             return false;
         }
@@ -748,7 +914,7 @@ impl Queue {
     }
 
     /// 今の様子(題と役は、呼び手が入れる)
-    pub fn view(&self, limits: Limits, warning: Option<String>) -> QueueView {
+    pub fn view(&self, limits: Limits, sites: &[Site], warning: Option<String>) -> QueueView {
         let now = now_ms();
         let ends = |job: &Job, eta_ms: Option<u64>| {
             let start = job.started_ms.or(eta_ms.map(|e| now + e))?;
@@ -762,6 +928,7 @@ impl Queue {
             usual_ms: self.usual(job),
             eta_ms,
             ends_ms: ends(job, eta_ms),
+            hold: None,
         };
         // 枠ごとの、空くまでの見込み(分からなければ None)
         let mut lanes: HashMap<bool, Vec<Option<u64>>> = HashMap::new();
@@ -769,7 +936,7 @@ impl Queue {
             let mut v: Vec<Option<u64>> = self
                 .running
                 .iter()
-                .filter(|j| if w == Weight::Heavy { j.takes_heavy(now) } else { j.weight == w })
+                .filter(|j| if w == Weight::Heavy { j.takes_heavy(now) } else { j.is_here() && j.weight == w })
                 .map(|j| Some(self.usual(j)?.saturating_sub(now.saturating_sub(j.started_ms?))))
                 .collect();
             // 流しているものが枠より多ければ(並べたものが長引いた・数を減らした)、先に終わるものの後ろでは始まらない
@@ -793,6 +960,12 @@ impl Queue {
             .waiting
             .iter()
             .map(|(j, _)| {
+                // この機械では流せないものの始まる時刻は、見込めない
+                match self.pick(j, sites, true, &BTreeSet::new()) {
+                    Err(h) => return JobView { hold: Some(h.why), ..show(j, None) },
+                    Ok(Some(s)) if s.at != HERE => return show(j, None),
+                    _ => {}
+                }
                 if j.alone
                     && j.weight == Weight::Heavy
                     && let Some(v) = lanes.get_mut(&true)
@@ -827,6 +1000,228 @@ impl Queue {
     }
 }
 
+/// コマンドの文から、動かす先に要ることを決める。いまと同じ種類の機械で流すのは、いつも要る。渡すものは、いつも非公開とみなす
+/// (リポジトリが公開かは見ない)。
+///
+/// ほかへ送ってよいのは、文の全部が、良し悪しだけを見る検査と組み立てと分かるときだけ(できたものは、こちらには戻らない)。1つでも
+/// 分からないものがあれば `human-files` を付け、この機械で流す
+pub fn needs_of(cmd: &str) -> Vec<Need> {
+    let known = Known::of_line(cmd).filter(|k| k.build || k.cargo);
+    let k = known.unwrap_or_default();
+    let mut needs = vec![
+        "data = private".to_string(),
+        format!("os = {}", std::env::consts::OS),
+        format!("arch = {}", std::env::consts::ARCH),
+    ];
+    needs.extend((k.build || seems_to_build(cmd)).then(|| "build".into()));
+    needs.extend(k.xcode.then(|| "xcode >= 26".into()));
+    needs.extend(k.nix.then(|| "tool.nix >= 2".into()));
+    needs.extend(k.cargo.then(|| "tool.cargo >= 1".into()));
+    needs.extend(known.is_none().then(|| "human-files".into()));
+    needs.iter().map(|n| n.parse().expect("決まった言葉")).collect()
+}
+
+/// 中に、組み立てらしいものが見えるか。何をするか分からない文でも、ここではさせないと決めたことを見落とさないように、緩く見る
+fn seems_to_build(cmd: &str) -> bool {
+    const CARGO: [&str; 21] = [
+        "test",
+        "t",
+        "check",
+        "c",
+        "clippy",
+        "nextest",
+        "build",
+        "b",
+        "run",
+        "r",
+        "bench",
+        "install",
+        "doc",
+        "rustc",
+        "fix",
+        "llvm-cov",
+        "miri",
+        "watch",
+        "hack",
+        "expand",
+        "tarpaulin",
+    ];
+    let words: Vec<&str> =
+        cmd.split(|c: char| c.is_whitespace() || "'\"\\;()<>|&`".contains(c)).filter(|w| !w.is_empty()).collect();
+    words.iter().enumerate().any(|(i, w)| {
+        // 指定(`+nightly`・`-q`)を飛ばした、次の言葉
+        let next = words[i + 1..].iter().copied().find(|n| !n.starts_with(['-', '+'])).unwrap_or_default();
+        match w.rsplit('/').next().unwrap_or(w) {
+            "cargo" => CARGO.contains(&next),
+            "nix" => ["build", "run", "develop", "shell", "flake"].contains(&next),
+            "swift" => ["build", "test", "run"].contains(&next),
+            "ios.sh" => next == "check",
+            "xcodebuild" | "make" | "cmake" | "ninja" => true,
+            _ => false,
+        }
+    })
+}
+
+/// 検査と組み立てだけと分かった文が、使うもの
+#[derive(Clone, Copy, Default)]
+struct Known {
+    build: bool,
+    cargo: bool,
+    nix: bool,
+    xcode: bool,
+}
+
+impl Known {
+    /// シェルの文。1つでも分からないものがあれば None
+    fn of_line(line: &str) -> Option<Known> {
+        let mut all = Known::default();
+        for c in simple_commands(line)? {
+            let k = Known::of(&c.iter().map(String::as_str).collect::<Vec<_>>())?;
+            all.build |= k.build;
+            all.cargo |= k.cargo;
+            all.nix |= k.nix;
+            all.xcode |= k.xcode;
+        }
+        Some(all)
+    }
+
+    /// 1つのコマンド
+    fn of(words: &[&str]) -> Option<Known> {
+        let none = Known::default();
+        let assigns = |w: &&&str| {
+            w.split_once('=')
+                .is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        };
+        let (sets, words) = words.split_at(words.iter().take_while(assigns).count());
+        // リポジトリの外を指すもの
+        let outside = |w: &&str| {
+            (w.starts_with('/') && *w != "/dev/null")
+                || w.starts_with('~')
+                || w.split(['=', ':']).skip(1).any(|p| p.starts_with(['/', '~']))
+                || w.split(['/', '=', ':']).any(|p| p == "..")
+        };
+        let Some((name, args)) = words.split_first() else { return Some(none) };
+        // シェルに渡す文は、中で見る
+        if let ("sh" | "bash" | "zsh", ["-c" | "-ec" | "-euc", line]) = (*name, args) {
+            return if sets.iter().any(outside) { None } else { Known::of_line(line) };
+        }
+        if ["nix", "timeout"].contains(name) {
+            let at = match *name {
+                "timeout" => args.first().is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())).then_some(1),
+                _ if args.first() == Some(&"develop") => {
+                    args.iter().position(|a| ["-c", "--command"].contains(a)).map(|i| i + 1)
+                }
+                _ => None,
+            };
+            if let Some(at) = at {
+                let (own, rest) = args.split_at(at);
+                if own.iter().chain(sets).any(outside) || rest.is_empty() {
+                    return None;
+                }
+                let k = Known::of(rest)?;
+                // 開発環境の中のものは、Nix が用意する
+                return Some(if *name == "nix" { Known { nix: true, cargo: false, build: true, ..k } } else { k });
+            }
+        }
+        if words.iter().chain(sets).any(outside) {
+            return None;
+        }
+        let has = |w: &[&str]| args.iter().any(|a| w.contains(&a.split('=').next().unwrap_or(a)));
+        let build = Known { build: true, ..none };
+        match *name {
+            "cargo" => {
+                let args = if args.first().is_some_and(|a| a.starts_with('+')) { &args[1..] } else { args };
+                match *args.first()? {
+                    "test" | "check" | "clippy" | "nextest" if !has(&["--fix"]) => Some(Known { cargo: true, ..build }),
+                    "fmt" if has(&["--check"]) => Some(Known { cargo: true, ..none }),
+                    _ => None,
+                }
+            }
+            "nix" if !has(&["-o", "--out-link", "--profile"]) => match args {
+                ["flake", "check", ..] | ["build", ..] => Some(Known { nix: true, ..build }),
+                _ => None,
+            },
+            "swift" if matches!(args, ["build" | "test", ..]) => Some(build),
+            "scripts/ios.sh" | "./scripts/ios.sh" if args == ["check"] => Some(Known { xcode: true, ..build }),
+            // 読むだけのもの
+            "echo" | "printf" | "pwd" | "true" | "false" | "cat" | "ls" | "exit" | "cd" | "set" | "test" | "head"
+            | "tail" | "grep" | "wc" => Some(none),
+            _ => None,
+        }
+    }
+}
+
+/// シェルの文を、1つずつのコマンドの言葉に分ける。変数・置き換え・ファイルへの出力・括弧など、読み切れないものがあれば None
+fn simple_commands(line: &str) -> Option<Vec<Vec<String>>> {
+    let mut all = vec![vec![]];
+    let mut word: Option<String> = None;
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\'' => {
+                let w = word.get_or_insert_default();
+                loop {
+                    match it.next()? {
+                        '\'' => break,
+                        c => w.push(c),
+                    }
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_default();
+                loop {
+                    match it.next()? {
+                        '"' => break,
+                        '$' | '`' => return None,
+                        '\\' => match it.next()? {
+                            c @ ('"' | '\\' | '$' | '`') => w.push(c),
+                            '\n' => {}
+                            c => w.extend(['\\', c]),
+                        },
+                        c => w.push(c),
+                    }
+                }
+            }
+            '\\' => match it.next()? {
+                '\n' => {}
+                c => word.get_or_insert_default().push(c),
+            },
+            ' ' | '\t' => all.last_mut()?.extend(word.take()),
+            '\n' | ';' | '|' | '&' => {
+                // 裏で流すものは、読み切れない
+                if c == '&' && it.next_if_eq(&'&').is_none() {
+                    return None;
+                }
+                if c == '|' {
+                    it.next_if_eq(&'|');
+                }
+                all.last_mut()?.extend(word.take());
+                all.push(vec![]);
+            }
+            '>' => {
+                // 捨てるか、もう一方に混ぜるだけのもの
+                if word.take_if(|w| ["1", "2"].contains(&w.as_str())).is_none() {
+                    all.last_mut()?.extend(word.take());
+                }
+                while it.next_if_eq(&' ').is_some() {}
+                let mut to = String::new();
+                while let Some(c) = it.next_if(|c| !c.is_whitespace() && !";|)".contains(*c)) {
+                    to.push(c);
+                }
+                if !["/dev/null", "&1", "&2"].contains(&to.as_str()) {
+                    return None;
+                }
+            }
+            '#' if word.is_none() => return None,
+            '$' | '`' | '(' | ')' | '{' | '}' | '<' | '*' | '?' | '[' | ']' | '!' => return None,
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    all.last_mut()?.extend(word.take());
+    all.retain(|c| !c.is_empty());
+    Some(all)
+}
+
 /// 引数の並びを、シェルに貼れる1行にする
 pub fn command_line(argv: &[String]) -> String {
     let safe = |a: &str| {
@@ -853,6 +1248,89 @@ pub struct Ask {
     pub weight: Weight,
     pub priority: Priority,
     pub alone: bool,
+    /// 指した実行先
+    pub at: Option<String>,
+}
+
+impl Ask {
+    fn cmd(&self) -> String {
+        command_line(&self.argv.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>())
+    }
+
+    fn needs(&self) -> Vec<Need> {
+        let mut needs = needs_of(&self.cmd());
+        // 標準入力と環境変数は、ほかの先へは渡らない
+        // 向こうで効かないと、違うものを確かめることになるもの(`_` で終わるものは、その先が何でも)
+        const ENVS: [&str; 14] = [
+            "RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "RUSTC",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTC_BOOTSTRAP",
+            "RUSTUP_TOOLCHAIN",
+            "RUST_TEST_",
+            "CARGO_ENCODED_",
+            "CARGO_BUILD_",
+            "CARGO_PROFILE_",
+            "CARGO_UNSTABLE_",
+            "CARGO_INCREMENTAL",
+            "NIX_CONFIG",
+        ];
+        let matters = |name: &str| {
+            // できたファイルの置き場は、送れば関係ない
+            (name.starts_with("CARGO_TARGET_") && name != "CARGO_TARGET_DIR")
+                || ENVS.iter().any(|e| name == *e || (e.ends_with('_') && name.starts_with(e)))
+        };
+        if stdin_may_have_data() || std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(matters)) {
+            let own: Need = "human-files".parse().expect("決まった言葉");
+            if !needs.contains(&own) {
+                needs.push(own);
+            }
+        }
+        needs
+    }
+}
+
+/// 標準入力に、読めるものがありうるか(ファイルか、書く側の開いているパイプ)
+fn stdin_may_have_data() -> bool {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(libc::STDIN_FILENO, &mut st) } != 0 {
+        return false;
+    }
+    let mut n: libc::c_int = 0;
+    match st.st_mode & libc::S_IFMT {
+        libc::S_IFREG => true,
+        libc::S_IFIFO | libc::S_IFSOCK => {
+            let mut p = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+            let ended = unsafe { libc::poll(&raw mut p, 1, 0) } > 0 && p.revents & libc::POLLHUP != 0;
+            // 中身を残したまま、書く側が閉じていることもある
+            !ended || unsafe { libc::ioctl(libc::STDIN_FILENO, libc::FIONREAD, &raw mut n) != 0 || n > 0 }
+        }
+        _ => false,
+    }
+}
+
+/// 並び直すときに、前にだめだったことを伝える
+#[derive(Default)]
+struct Tried {
+    avoid: Vec<String>,
+    down: Option<(String, String)>,
+    /// 始められなかった回数。つながるのに何度も始められないものを、いつまでも繰り返さない
+    fails: u32,
+    /// 枠を持ったものの中から頼んでいる
+    nested: bool,
+}
+
+/// 実行先の様子と、流せる数
+#[derive(Clone, Debug)]
+pub struct Site {
+    pub offer: Offer,
+    pub slots: usize,
+    /// 送る相手(SSH のとき)
+    pub host: Option<crate::far::Host>,
+    /// はっきり指されたときに、元へ戻すもの(設定の `except` で外した事実)
+    pub lifted: places::Facts,
 }
 
 /// `garenne queue run`:順番を待ち、自分を `argv` に置き換える。戻るのは、流せなかったときだけ。列を使えなければ、
@@ -866,13 +1344,53 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
     // 待たないので、持ったまま待っても止まらない)
     let held = std::env::var_os(HELD_ENV).is_some_and(|s| s == sock.as_os_str());
     let light = std::env::var_os(WEIGHT_ENV).is_some_and(|w| w == Weight::Light.name());
-    if !held || (light && ask.weight == Weight::Heavy) {
-        match wait_turn(sock, data, &ask).await? {
-            Some(why) => {
-                eprintln!("garenne: 重い処理の列を使えないので、並ばずに流す({})", crate::visible_line(&why));
-                cmd.env_remove(WEIGHT_ENV);
+    // 中から呼んだものも、ここではさせないことや、指した先があれば、決め直す(ほかの先の枠を待っても、互いに待ち合わない)
+    let elsewhere =
+        held && ask.at.as_deref() != Some(HERE) && (ask.at.is_some() || places::kept_from_here(&ask.needs()));
+    if !held || (light && ask.weight == Weight::Heavy) || elsewhere {
+        let queued_ms = now_ms();
+        let mut tried = Tried { nested: held, ..Default::default() };
+        loop {
+            match wait_turn(sock, data, &ask, queued_ms, &tried).await? {
+                Turn::Alone(why) => {
+                    // 実行先を分けているのに黙ってここで流すと、ここではさせないと決めたことを始めてしまう
+                    if ask.at.as_deref() != Some(HERE) && (ask.at.is_some() || !places::only_here()) {
+                        bail!(
+                            "列を使えないので、どこで流すかを決められない({})。この機械で流してよければ --at {HERE} を付ける",
+                            crate::visible_line(&why)
+                        );
+                    }
+                    eprintln!("garenne: 重い処理の列を使えないので、並ばずに流す({})", crate::visible_line(&why));
+                    cmd.env_remove(WEIGHT_ENV);
+                }
+                Turn::Here => _ = cmd.env(WEIGHT_ENV, ask.weight.name()),
+                Turn::At(at) => {
+                    let name = at.name.clone();
+                    let shown = crate::visible_line(&name);
+                    // すぐ並び直して、使っていた枠を空ける
+                    tried.down = None;
+                    match run_at(sock, at, &ask).await? {
+                        Missed::Down(why) => {
+                            tried.fails += 1;
+                            if tried.fails >= 5 {
+                                let why = format!("{shown} で、{} 回続けて始められない: {why}", tried.fails);
+                                crate::far::finish(crate::far::Outcome::NotStarted(why))
+                            }
+                            eprintln!("garenne: {shown} につながらない({why})。列に戻って待つ");
+                            tried.down = Some((name, why));
+                        }
+                        Missed::Refused(why) if ask.at.is_some() => {
+                            crate::far::finish(crate::far::Outcome::Refused(why))
+                        }
+                        Missed::Refused(why) => {
+                            eprintln!("garenne: {shown} には送れない({why})。ほかで流せるのを待つ");
+                            tried.avoid.push(name);
+                        }
+                    }
+                    continue;
+                }
             }
-            None => _ = cmd.env(WEIGHT_ENV, ask.weight.name()),
+            break;
         }
         cmd.env(HELD_ENV, sock);
     }
@@ -882,24 +1400,75 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
     std::process::exit(if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 });
 }
 
-/// 順番を待つ。列を使えなければ、そのわけを返す
-async fn wait_turn(sock: &Path, data: &Path, ask: &Ask) -> Result<Option<String>> {
+/// 送って流せなかったわけ(コマンドは動いていない)
+enum Missed {
+    /// つながらないか、向こうで始められない
+    Down(String),
+    /// この中身は送れない
+    Refused(String),
+}
+
+/// 本体の決めた実行先 `to` に送って流し、同じ終わり方で終わる(戻らない)。始められなかったときだけ、わけを返す。相手は、本体が選んだ
+/// ときのものを使う(設定を読み直すと、選んだあとに書き換わった別の相手へ送りうる)
+async fn run_at(sock: &Path, to: crate::proto::At, ask: &Ask) -> Result<Missed> {
+    use crate::far;
+    let argv = ask.argv.iter().map(|a| a.to_str().map(String::from).context("コマンドが UTF-8 でない"));
+    let argv: Vec<String> = argv.collect::<Result<_>>()?;
+    let host = to.host.context("本体が、送る相手を返さなかった")?;
+    let cwd_text = std::env::current_dir()?.to_string_lossy().into_owned();
+    let cwd = std::env::current_dir()?;
+    let (sock, rt) = (sock.to_path_buf(), tokio::runtime::Handle::current());
+    let sent = move |s: &far::Start| {
+        let op = crate::proto::Op::QueueSent { number: s.job.clone(), tree: s.tree.clone(), cwd: cwd_text };
+        // 伝わらなくても流す(関門で数えられないだけ)
+        let told = rt.block_on(async {
+            let ask = crate::client::request(&sock, op);
+            tokio::time::timeout(std::time::Duration::from_secs(10), ask).await.context("本体が答えない")?
+        });
+        if let Err(e) = told {
+            eprintln!("garenne: 流す中身の番号を、本体に残せない: {}", crate::visible_line(&format!("{e:#}")));
+        }
+    };
+    match tokio::task::spawn_blocking(move || far::run(&host, &cwd, &argv, sent)).await? {
+        far::Outcome::Offline(why) | far::Outcome::NotStarted(why) => Ok(Missed::Down(why)),
+        far::Outcome::Refused(why) => Ok(Missed::Refused(why)),
+        o => far::finish(o),
+    }
+}
+
+/// 順番が来たあと、どう流すか
+enum Turn {
+    /// この機械で流す
+    Here,
+    /// ほかの実行先で流す
+    At(crate::proto::At),
+    /// 列を使えない(わけ)
+    Alone(String),
+}
+
+/// 順番を待つ
+async fn wait_turn(sock: &Path, data: &Path, ask: &Ask, queued_ms: u64, tried: &Tried) -> Result<Turn> {
     use crate::client;
     use std::time::Duration;
     use tokio::io::AsyncBufReadExt;
     use tokio::time::{Instant, sleep, timeout};
-    let queued_ms = now_ms();
+    let (cmd, needs) = (ask.cmd(), ask.needs());
     let op = || crate::proto::Op::QueueRun {
-        cmd: command_line(&ask.argv.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()),
+        cmd: cmd.clone(),
         cwd: std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(),
         task: std::env::var(crate::task::TASK_ENV).ok().filter(|t| !t.is_empty()),
         weight: ask.weight,
         priority: ask.priority,
         alone: ask.alone,
         queued_ms,
+        needs: needs.clone(),
+        at: ask.at.clone(),
+        avoid: tried.avoid.clone(),
+        down: tried.down.clone(),
+        nested: tried.nested,
     };
     if let Err(e) = client::ensure_server(sock, data).await {
-        return Ok(Some(format!("{e:#}")));
+        return Ok(Turn::Alone(format!("{e:#}")));
     }
     // 本体が入れ替わっているあいだは、つながらなくても待つ
     let mut swapping: Option<Instant> = None;
@@ -913,7 +1482,7 @@ async fn wait_turn(sock: &Path, data: &Path, ask: &Ask) -> Result<Option<String>
             Ok(x) => x,
             Err(e) => {
                 let why = format!("{e:#}");
-                if why.contains(crate::server::STOPPING) {
+                if why.contains(crate::proto::STOPPING) {
                     swapping.get_or_insert_with(Instant::now);
                 }
                 match swapping {
@@ -925,7 +1494,7 @@ async fn wait_turn(sock: &Path, data: &Path, ask: &Ask) -> Result<Option<String>
                         sleep(Duration::from_millis(500)).await;
                         continue;
                     }
-                    _ => return Ok(Some(why)),
+                    _ => return Ok(Turn::Alone(why)),
                 }
             }
         };
@@ -954,7 +1523,18 @@ async fn wait_turn(sock: &Path, data: &Path, ask: &Ask) -> Result<Option<String>
         if told {
             eprintln!("garenne: 順番が来たので流す({}待った)", length(now_ms().saturating_sub(queued_ms)));
         }
-        return Ok(None);
+        let asked_here = ask.at.as_deref() == Some(HERE);
+        return match go.at {
+            Some(at) if at.name != HERE => {
+                eprintln!("garenne: {} で流す(できたファイルは、こちらには戻らない)", crate::visible_line(&at.name));
+                Ok(Turn::At(at))
+            }
+            // 前の版の本体は、要ることも指した先も読まずに、ここで流させようとする
+            None if !asked_here && (ask.at.is_some() || !places::only_here()) => {
+                bail!("動いている本体が、実行先の設定を見ていない(版が古いか、設定の置き場が違う)。本体を立て直す")
+            }
+            _ => Ok(Turn::Here),
+        };
     }
 }
 
@@ -1006,13 +1586,17 @@ pub fn print(q: &QueueView) {
     for j in &q.running {
         let usual = j.usual_ms.map(|ms| format!("(いつもは{})", length(ms))).unwrap_or_default();
         let ran = since(j.job.started_ms.unwrap_or(now));
-        println!("  {}\t{ran}{usual}\t{}\t{}\t{}", weight(&j.job), ends(j), who(j), what(j));
+        let at = j.job.sent.as_ref().map(|s| format!("@{}", crate::visible_line(&s.at))).unwrap_or_default();
+        println!("  {}{at}\t{ran}{usual}\t{}\t{}\t{}", weight(&j.job), ends(j), who(j), what(j));
     }
     println!("待っているもの({}。流す順)", q.waiting.len());
     for j in &q.waiting {
         let eta = j.eta_ms.map(|ms| format!("(あと{}くらい)", length(ms))).unwrap_or_default();
         let kind = format!("{}・{}", weight(&j.job), j.job.priority.label());
         println!("  {kind}\t{}待った{eta}\t{}\t{}\t{}", since(j.job.queued_ms), ends(j), who(j), what(j));
+        if let Some(why) = &j.hold {
+            println!("    流せる先が無い:{}", crate::visible_line(why));
+        }
     }
     if let Some(w) = &q.warning {
         eprintln!("garenne: 注意:{}", crate::visible(w));
@@ -1047,11 +1631,113 @@ mod tests {
             guess_ms: None,
             alone: false,
             first_ms: None,
+            needs: vec![],
+            wish: None,
+            avoid: vec![],
+            sent: None,
+            host: None,
         }
     }
 
     fn names(jobs: &[Job]) -> Vec<&str> {
         jobs.iter().map(|j| j.cmd.as_str()).collect()
+    }
+
+    #[test]
+    fn a_place_elsewhere_keeps_its_own_turns() {
+        let (mut q, dir) = queue("elsewhere");
+        let site = |name: &str, slots, facts: &[(&str, &str)]| Site {
+            offer: Offer {
+                name: name.into(),
+                facts: facts.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                space: Space::Free,
+            },
+            slots,
+            host: None,
+            lifted: Default::default(),
+        };
+        let sites = [site(HERE, 1, &[]), site("studio", 2, &[("build", "true")])];
+        let build = |cmd: &str, at| {
+            let needs = vec!["build".parse().unwrap()];
+            Job { needs, ..job(cmd, Weight::Heavy, Priority::Normal, at) }
+        };
+        let one = Limits { heavy: 1, light: 1, short: 0 };
+        let start = |q: &mut Queue| -> Vec<String> {
+            q.start_ready(one, &sites, || false).into_iter().map(|j| j.cmd).collect()
+        };
+        // 要ることを言わないものは、いつもこの機械で、枠の数を守る
+        let a = q.add(job("step", Weight::Heavy, Priority::Normal, 1));
+        let b = q.add(job("step2", Weight::Heavy, Priority::Normal, 2));
+        assert_eq!(start(&mut q), ["step"]);
+        assert!(q.running()[0].is_here());
+        // ここの枠が埋まっていても、向こうで流せるものは始まる
+        let c = q.add(build("far1", 3));
+        assert_eq!(start(&mut q), ["far1"]);
+        assert!(!q.running()[1].is_here());
+        // 並べないものが待っていれば、あとから来たものに追い越されない
+        let d = q.add(Job { alone: true, ..build("alone", 4) });
+        let e = q.add(build("far2", 5));
+        assert_eq!(start(&mut q), Vec::<String>::new());
+        assert!(q.stuck(d.0, &sites).is_none());
+        q.finish(c.0);
+        assert_eq!(start(&mut q), ["alone"]);
+        // どこも満たさないものは、わけが分かる
+        let f = q.add(Job { needs: vec!["display".parse().unwrap()], ..build("no", 6) });
+        assert!(q.stuck(f.0, &sites).is_some());
+        drop((a, b, e));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_what_is_known_to_be_a_check_can_be_sent() {
+        let has = |cmd: &str, w: &str| needs_of(cmd).iter().any(|n| n.to_string().split(' ').next() == Some(w));
+        for cmd in [
+            "cargo test -q -p garenne --lib",
+            "cargo +nightly clippy",
+            "nix flake check --print-build-logs",
+            "nix build --no-link",
+            "nix develop --max-jobs 1 -c bash -c 'cargo fmt --check && cargo test 2>/dev/null'",
+            "swift build --package-path app",
+            "scripts/ios.sh check",
+            "timeout 90 cargo test -- --skip stale_core",
+            "sh -c 'cd app && RUST_LOG=info cargo test 2>&1 | tail -5'",
+        ] {
+            assert!(has(cmd, "build") && !has(cmd, "human-files"), "{cmd}: {:?}", needs_of(cmd));
+        }
+        // 書き換えるもの・この機械のものに触れるもの・分からないもの
+        for cmd in [
+            "cargo build --release",
+            "nix develop -c bash -c 'cargo fmt; cargo test'",
+            "cargo test --manifest-path ../other/Cargo.toml",
+            "cargo run -- ${HOME}/data.json",
+            "cargo test > /tmp/log",
+            "cargo test --target-dir=$TMPDIR/t",
+            "cargo update",
+            "nix run .#tool",
+            "make test",
+            "scripts/verify.sh app x",
+            "./check.sh",
+            "rg cargo",
+            "cargo clippy --fix --allow-dirty",
+            "sh -c 'python3 gen.py && cargo test'",
+            "sh -c 'cargo test > result.txt'",
+            "sh -c 'cargo test && git push'",
+            "sh -c 'cargo test --features \"$FEATURES\"'",
+            "sh -c 'cargo test $(cat list)'",
+            "sh -c 'cargo test &'",
+            "nix build -o out",
+            "nix flake check --override-input lib path:../lib",
+            "nix build git+file:///abs",
+            "nix develop",
+        ] {
+            assert!(has(cmd, "human-files"), "{cmd}: {:?}", needs_of(cmd));
+        }
+        for cmd in ["nix run .#tool", "swift run Foo", "cargo llvm-cov", "sh -c 'x; cargo +nightly -q test'"] {
+            assert!(has(cmd, "build"), "{cmd}");
+        }
+        assert!(has("make test", "build") && has("cargo build", "build") && !has("rg cargo", "build"));
+        assert!(has("cargo test", "tool.cargo") && !has("nix develop -c cargo test", "tool.cargo"));
+        assert!(has("scripts/ios.sh check", "xcode") && !has("swift test", "xcode"));
     }
 
     #[test]
@@ -1067,7 +1753,7 @@ mod tests {
         // 読み直したときに、終わったものとされないように、生きているプロセスを使う
         let (mine, parent) = (alive(std::process::id()), alive(std::os::unix::process::parent_id()));
         let (now, _rx) = add(&mut q, "now", 0, mine);
-        assert_eq!(names(&q.start_ready(Limits { heavy: 1, light: 1, short: 0 }, || false)), ["now"]);
+        assert_eq!(names(&q.start_ready(Limits { heavy: 1, light: 1, short: 0 }, &[], || false)), ["now"]);
         let (a, _a) = add(&mut q, "a", 1, me(2));
         let (b, mut b_rx) = add(&mut q, "b", 2, parent);
         let (step, _s) = add(&mut q, "step", 3, None);
@@ -1082,7 +1768,7 @@ mod tests {
         let (_, _b2) = add(&mut next, "b", 2, parent);
         assert_eq!(order(&next), ["b", "a"]);
         // 流し始めたと書いたあと、伝える前に入れ替わっても
-        assert_eq!(names(&next.start_ready(Limits { heavy: 2, light: 1, short: 0 }, || false)), ["b"]);
+        assert_eq!(names(&next.start_ready(Limits { heavy: 2, light: 1, short: 0 }, &[], || false)), ["b"]);
         for _ in 0..2 {
             let mut next = Queue::load(&dir).unwrap();
             let (_, _a3) = add(&mut next, "a", 1, me(2));
@@ -1148,11 +1834,11 @@ mod tests {
         ] {
             keep.push(q.add(job(cmd, w, p, at)));
             if cmd == "first" {
-                assert_eq!(names(&q.start_ready(Limits::default(), || true)), ["first"]);
+                assert_eq!(names(&q.start_ready(Limits::default(), &[], || true)), ["first"]);
             }
         }
         // 軽いものは、重いものと別に、2つまで並ぶ
-        let light = q.start_ready(Limits::default(), || true);
+        let light = q.start_ready(Limits::default(), &[], || true);
         assert_eq!(names(&light), ["light-2", "light-3"]);
         // 待つのをやめたものは飛ばす
         let left = keep.iter().find(|(id, _)| *id == 3).unwrap().0;
@@ -1161,7 +1847,7 @@ mod tests {
         for _ in 0..3 {
             let id = q.running().iter().find(|j| j.weight == Weight::Heavy).unwrap().id;
             q.finish(id);
-            order.extend(q.start_ready(Limits::default(), || true).into_iter().map(|j| j.cmd));
+            order.extend(q.start_ready(Limits::default(), &[], || true).into_iter().map(|j| j.cmd));
         }
         assert_eq!(order, ["merge", "trial", "late-merge"]);
         let _ = std::fs::remove_dir_all(dir);
@@ -1177,7 +1863,7 @@ mod tests {
         for (cmd, proc) in [("alive", proc), ("dead", Some((me, 1))), ("done", None)] {
             keep.push(q.add(Job { proc, ..job(cmd, Weight::Heavy, Priority::Normal, now_ms()) }));
         }
-        let ids: Vec<u64> = q.start_ready(two, || true).iter().map(|j| j.id).collect();
+        let ids: Vec<u64> = q.start_ready(two, &[], || true).iter().map(|j| j.id).collect();
         q.finish(ids[2]);
         let mut q = Queue::load(&dir).unwrap();
         assert_eq!(names(q.running()), ["alive"]);
@@ -1187,7 +1873,7 @@ mod tests {
         // 流し始めたと伝わらなかったものが並び直したら、前の枠を戻す
         let (_, _rx) = q.add(Job { proc, ..job("alive", Weight::Heavy, Priority::Normal, 0) });
         assert!(q.running().is_empty());
-        assert_eq!(names(&q.start_ready(Limits::default(), || true)), ["alive"]);
+        assert_eq!(names(&q.start_ready(Limits::default(), &[], || true)), ["alive"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1210,11 +1896,11 @@ mod tests {
             );
         }
         let _a = q.add(job("a", Weight::Heavy, Priority::Normal, 0));
-        q.start_ready(Limits::default(), || true);
+        q.start_ready(Limits::default(), &[], || true);
         let _b = q.add(job("a", Weight::Heavy, Priority::Normal, 1));
         let _c = q.add(job("new", Weight::Heavy, Priority::Normal, 11 * 60_000));
         let _d = q.add(job("a", Weight::Heavy, Priority::Normal, 2 * 60_000));
-        let v = q.view(Limits::default(), None);
+        let v = q.view(Limits::default(), &[], None);
         assert_eq!(v.running[0].usual_ms, Some(500_000));
         let eta: Vec<_> = v.waiting.iter().map(|j| j.eta_ms).collect();
         assert!(eta[0].is_some_and(|ms| (490_000..=500_000).contains(&ms)), "{eta:?}");
@@ -1292,7 +1978,7 @@ mod tests {
         let order: Vec<_> = q.waiting.iter().map(|(j, _)| (j.cmd.as_str(), j.queued_ms / min)).collect();
         let want = [("hours", 15), ("2min", 1), ("new", 0), ("varies", 0), ("9min", 0), ("hours", 0), ("2min", 18)];
         assert_eq!(order, want);
-        let first = q.start_ready(Limits::default(), || false).remove(0);
+        let first = q.start_ready(Limits::default(), &[], || false).remove(0);
         assert_eq!(first.guess_ms, Some(300 * min));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1355,29 +2041,29 @@ mod tests {
         }
         let some = Limits::default();
         // 余裕が無ければ並べない。それでも、重い枠が空けば先に流す
-        let first = q.start_ready(some, || false);
+        let first = q.start_ready(some, &[], || false);
         assert_eq!((names(&first), first[0].short, first[0].aside), (vec!["s"], true, false));
         q.finish(first[0].id);
-        let next = q.start_ready(some, || false);
+        let next = q.start_ready(some, &[], || false);
         assert_eq!(names(&next), ["s"]);
         q.finish(next[0].id);
-        assert_eq!(names(&q.start_ready(some, || panic!("重い枠が空いていれば、余裕は見ない"))), ["a"]);
+        assert_eq!(names(&q.start_ready(some, &[], || panic!("重い枠が空いていれば、余裕は見ない"))), ["a"]);
         add(&mut q, "s", 4);
         add(&mut q, "s", 5);
-        assert!(q.start_ready(some, || false).is_empty());
-        assert!(q.start_ready(Limits { short: 0, ..some }, || true).is_empty());
+        assert!(q.start_ready(some, &[], || false).is_empty());
+        assert!(q.start_ready(Limits { short: 0, ..some }, &[], || true).is_empty());
         // 並べるのは1つまでで、重いもの(b)は、短いものが動いていても1つずつ
-        let aside = q.start_ready(some, || true);
+        let aside = q.start_ready(some, &[], || true);
         assert_eq!((names(&aside), aside[0].aside), (vec!["s"], true));
-        assert!(q.start_ready(some, || true).is_empty());
+        assert!(q.start_ready(some, &[], || true).is_empty());
         // 並べたものが長引いたら、先の重いものが終わっても、次の重いものを始めない
         q.running.iter_mut().find(|j| j.aside).unwrap().started_ms = Some(now_ms() - SHORT_MS - 1);
         let a = q.running().iter().find(|j| j.cmd == "a").unwrap().id;
         q.finish(a);
-        assert!(q.start_ready(some, || true).is_empty());
+        assert!(q.start_ready(some, &[], || true).is_empty());
         q.finish(aside[0].id);
         // 長引いたので、もう並べない
-        assert_eq!((q.start_ready(some, || true).len(), q.waiting.len()), (1, 1));
+        assert_eq!((q.start_ready(some, &[], || true).len(), q.waiting.len()), (1, 1));
         // 本体を立て直しても、並べて流したことは残る
         let log = std::fs::read_to_string(dir.join("queue.jsonl")).unwrap();
         assert!(log.lines().any(|l| l.contains(r#""t":"ended""#) && l.contains(r#""aside":true"#)));
@@ -1392,50 +2078,50 @@ mod tests {
         learn(&mut q, "a", &[600_000; 3], 0);
         let some = Limits::default();
         let mut keep = vec![q.add(job("a", Weight::Heavy, Normal, 0))];
-        q.start_ready(some, || true);
+        q.start_ready(some, &[], || true);
         keep.push(q.add(job("s", Weight::Heavy, Normal, 1)));
-        assert_eq!(names(&q.start_ready(some, || true)), ["s"]);
+        assert_eq!(names(&q.start_ready(some, &[], || true)), ["s"]);
         keep.push(q.add(job("b", Weight::Heavy, Normal, 2)));
         q.finish(keep[0].0);
-        assert!(q.start_ready(some, || false).is_empty());
-        assert_eq!(names(&q.start_ready(some, || true)), ["b"]);
+        assert!(q.start_ready(some, &[], || false).is_empty());
+        assert_eq!(names(&q.start_ready(some, &[], || true)), ["b"]);
         q.finish(keep[1].0);
         q.finish(keep[2].0);
         // ほかと並べないもの
         keep.push(q.add(Job { alone: true, ..job("a", Weight::Heavy, Normal, 3) }));
-        assert_eq!(names(&q.start_ready(some, || true)), ["a"]);
+        assert_eq!(names(&q.start_ready(some, &[], || true)), ["a"]);
         keep.push(q.add(job("s", Weight::Heavy, Normal, 4)));
         keep.push(q.add(job("b", Weight::Heavy, Normal, 5)));
-        assert!(q.start_ready(some, || true).is_empty());
-        assert!(q.start_ready(Limits { heavy: 2, ..some }, || true).is_empty());
-        let v = q.view(Limits { heavy: 2, ..some }, None);
+        assert!(q.start_ready(some, &[], || true).is_empty());
+        assert!(q.start_ready(Limits { heavy: 2, ..some }, &[], || true).is_empty());
+        let v = q.view(Limits { heavy: 2, ..some }, &[], None);
         assert!(v.waiting.iter().all(|j| j.eta_ms.is_none_or(|ms| ms > 500_000)), "{v:?}");
         // 並べた短いものが長引いているなら、次の重いものは、遅いほうが終わるまで始まらない
         q.running[0].alone = false;
-        assert_eq!(names(&q.start_ready(some, || true)), ["s"]);
+        assert_eq!(names(&q.start_ready(some, &[], || true)), ["s"]);
         q.running[1].started_ms = Some(now_ms() - SHORT_MS - 1);
-        let v = q.view(some, None);
+        let v = q.view(some, &[], None);
         assert!(v.waiting[0].eta_ms.is_some_and(|ms| ms > 500_000), "{v:?}");
         // 並べないものの番が来たら、短いものが終わるのを待つあいだ、後ろのものに追い越されない
         q.running[1].started_ms = Some(now_ms());
         keep.push(q.add(Job { alone: true, ..job("m", Weight::Heavy, Merge, 0) }));
         let a = q.running[0].id;
         q.finish(a);
-        assert!(q.start_ready(some, || true).is_empty());
-        assert!(q.view(some, None).waiting[0].eta_ms.is_some_and(|ms| ms > 1000));
+        assert!(q.start_ready(some, &[], || true).is_empty());
+        assert!(q.view(some, &[], None).waiting[0].eta_ms.is_some_and(|ms| ms > 1000));
         q.running[0].started_ms = Some(now_ms() - SHORT_MS - 1);
         keep.push(q.add(job("s2", Weight::Heavy, Normal, 6)));
         learn(&mut q, "s2", &[5000; 3], 0);
-        assert!(q.start_ready(Limits { short: 2, ..some }, || true).is_empty());
+        assert!(q.start_ready(Limits { short: 2, ..some }, &[], || true).is_empty());
         learn(&mut q, "m", &[90_000; 3], 0);
-        let eta = |q: &Queue| q.view(some, None).waiting.iter().find(|j| j.job.cmd == "s2").unwrap().eta_ms;
+        let eta = |q: &Queue| q.view(some, &[], None).waiting.iter().find(|j| j.job.cmd == "s2").unwrap().eta_ms;
         assert!(eta(&q).is_some_and(|ms| ms >= 90_000));
         // 先の重いものが動いているあいだは、並べないものの後ろでも並べられるので、見込みを出さない
         q.running[0].aside = false;
         assert_eq!(eta(&q), None);
         let s = q.running[0].id;
         q.finish(s);
-        assert_eq!(names(&q.start_ready(some, || true)), ["m"]);
+        assert_eq!(names(&q.start_ready(some, &[], || true)), ["m"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

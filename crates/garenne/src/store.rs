@@ -22,13 +22,15 @@ struct Line {
     ev: Event,
 }
 
+/// 前の版の本体は、知らない行を飛ばす([`parse`])。前の版に戻しても困らないように、形を変えるときは、次のとおりにする:
+/// 知らせは、名前(`notice`)と `seq` を変えない。ほかの出来事は、別の名前にして足し、`seq` の数え方に関わらせない
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Notice(Notice),
     /// ここより前を済んだとした
     /// (`shown` は、mod が窓口に中身を渡し始めた知らせの、`given` は、渡し終えた知らせの通し番号。別の出来事にすると、
-    /// 前の版の本体が記録ごと読めなくなる)
+    /// 知らない行を飛ばさない 2026-12-30 までの版の本体が、記録ごと読めなくなる)
     Read {
         upto: u64,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -61,6 +63,14 @@ struct Inbox {
 }
 
 impl Inbox {
+    /// 済んだところを進める。まだ届いていない番号は入れない(入れると、済んでいない数が合わなくなり、あとで届くものが隠れる)
+    fn done(&mut self, upto: u64, shown: Vec<u64>, given: Vec<u64>) {
+        let arrived = self.notices.len() as u64;
+        self.read = self.read.max(upto.min(arrived));
+        self.shown.extend(shown.into_iter().filter(|n| *n < arrived));
+        self.given.extend(given.into_iter().filter(|n| *n < arrived));
+    }
+
     /// 済んでいない知らせ
     fn unread(&self) -> Vec<Notice> {
         self.notices[self.read as usize..].iter().filter(|n| !self.given.contains(&n.seq)).cloned().collect()
@@ -150,6 +160,15 @@ impl Store {
             return self.status(to);
         }
         self.put(to, Notice { answer, ticket, about, ..draft(from, kind, body) })
+    }
+
+    /// 印 `once` を付けて知らせを置く。同じ印のものがもうあれば、足さない([`Notice::once`])
+    pub fn notify_once(&mut self, to: &str, from: &str, kind: Kind, body: String, once: String) -> Result<Status> {
+        let once = Some(once);
+        if self.inbox(to)?.notices.iter().any(|n| n.once == once) {
+            return self.status(to);
+        }
+        self.put(to, Notice { once, ..draft(from, kind, body) })
     }
 
     /// 窓口 `to` を起こす知らせを置く
@@ -339,6 +358,7 @@ fn draft(from: &str, kind: Kind, body: String) -> Notice {
         answer: None,
         ticket: None,
         about: None,
+        once: None,
         wake: false,
         echo: false,
         pending: false,
@@ -441,7 +461,8 @@ pub(crate) fn append_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 fn load(path: PathBuf) -> Result<Inbox> {
     // 無ければ空(状態を見るだけで、ファイルを作らない)
     let buf = read_repaired(&path)?.unwrap_or_default();
-    parse(path, &buf)
+    let shown = path.display().to_string();
+    parse(path, &buf, |line, why| eprintln!("garenne: {shown} の {line} 行目を飛ばす: {why}"))
 }
 
 /// 1行が `T` として読め、版が `version` か(版の無い記録なら None)。読めなければ、そのわけ
@@ -455,12 +476,38 @@ pub(crate) fn check_line<T: serde::de::DeserializeOwned>(raw: &[u8], version: Op
     serde_json::from_slice::<T>(raw).map(drop).map_err(|e| format!("知らない形({e})"))
 }
 
-/// 受け取り箱の記録が読めるか(1行でも読めなければ、箱ごと使えない)
-pub(crate) fn check_inbox(path: &Path, buf: &[u8]) -> Result<()> {
-    parse(path.to_path_buf(), buf).map(drop)
+/// 受け取り箱の記録が読めるか。飛ばす行を、番号(1 から)とわけで `skipped` に渡す。箱ごと使えなければ Err
+pub(crate) fn check_inbox(path: &Path, buf: &[u8], skipped: impl FnMut(usize, String)) -> Result<()> {
+    parse(path.to_path_buf(), buf, skipped).map(drop)
 }
 
-fn parse(path: PathBuf, buf: &[u8]) -> Result<Inbox> {
+/// 形の分からない知らせの代わり(`seq` 番目)。飛ばすと、届いたことに誰も気付かず、後ろの通し番号もずれるので、読める欄だけを拾って残す
+fn stand_in(v: &serde_json::Value, seq: u64, at_ms: u64) -> Result<Notice> {
+    let base = Notice { seq, at_ms, ..draft("unknown", Kind::Info, String::new()) };
+    let mut out = serde_json::to_value(base)?;
+    for (k, x) in v.as_object().into_iter().flatten().filter(|(k, _)| *k != "seq") {
+        let mut with = out.clone();
+        with[k] = x.clone();
+        // その欄だけが読めない形なら、入れない
+        if serde_json::from_value::<Notice>(with.clone()).is_ok() {
+            out = with;
+        }
+    }
+    let mut n: Notice = serde_json::from_value(out)?;
+    // 本文が読めなければ、行をそのまま見せる(渡して済んだことになっても、中身が失われないように)
+    if !v["body"].is_string() {
+        n.body = v.to_string();
+    }
+    // 届いたことだけを知らせる文は、文そのもので見分けるので、変えない
+    if only_arrived(&n.body) {
+        return Ok(n);
+    }
+    let body = format!("(新しい版の garenne が書いた知らせで、この版には読めない所がある)\n{}", n.body);
+    Ok(Notice { body, ..n })
+}
+
+/// 知らない行(新しい版の本体が書いた出来事など)は飛ばす。前の版に戻したときに、箱ごと読めなくならないように
+fn parse(path: PathBuf, buf: &[u8], mut skipped: impl FnMut(usize, String)) -> Result<Inbox> {
     let mut b = Inbox {
         path: path.clone(),
         notices: Vec::new(),
@@ -471,12 +518,38 @@ fn parse(path: PathBuf, buf: &[u8]) -> Result<Inbox> {
         given: BTreeSet::new(),
     };
     for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
-        let line: Line =
+        // JSON でもない行は、新しい版のものでなく、壊れたもの。何が抜けたか分からないので、箱ごと使わない
+        let v: serde_json::Value =
             serde_json::from_slice(raw).with_context(|| format!("{} の {} 行目が読めない", path.display(), i + 1))?;
-        if line.v != LINE_VERSION {
-            bail!("{} の {} 行目の版が違う: {}", path.display(), i + 1, line.v);
+        if let Err(why) = check_line::<Line>(raw, Some(LINE_VERSION)) {
+            // 版と種類の無い行も、壊れたもの
+            if !v["v"].is_u64() || !v["t"].is_string() {
+                bail!("{} の {} 行目が読めない: {why}", path.display(), i + 1);
+            }
+            let seq = b.notices.len() as u64;
+            if v["t"] == "notice" && v["seq"].is_u64() && v["seq"] != seq {
+                bail!("{} の {} 行目の通し番号が飛んでいる", path.display(), i + 1);
+            }
+            skipped(i + 1, why);
+            match v["t"].as_str().unwrap_or_default() {
+                "notice" => {
+                    // 時刻が読めなければ、前の知らせと同じとする(0 にすると、ずっと待たせているように見える)
+                    let at_ms = b.notices.last().map_or_else(now_ms, |n| n.at_ms);
+                    b.notices.push(stand_in(&v, seq, at_ms)?);
+                }
+                // 済んだものが、また届いたことにならないように
+                "read" => {
+                    let list =
+                        |k: &str| v[k].as_array().into_iter().flatten().filter_map(|n| n.as_u64()).collect::<Vec<_>>();
+                    b.done(v["upto"].as_u64().unwrap_or(0), list("shown"), list("given"));
+                }
+                "held" => b.held = v["held"].as_bool().unwrap_or(b.held),
+                "codex" => b.codex = v["thread"].as_str().map(str::to_string).or(b.codex.take()),
+                _ => {}
+            }
+            continue;
         }
-        match line.ev {
+        match serde_json::from_slice::<Line>(raw)?.ev {
             Event::Notice(n) => {
                 if n.seq != b.notices.len() as u64 {
                     bail!("{} の {} 行目の通し番号が飛んでいる", path.display(), i + 1);
@@ -484,9 +557,7 @@ fn parse(path: PathBuf, buf: &[u8]) -> Result<Inbox> {
                 b.notices.push(n);
             }
             Event::Read { upto, shown, given } => {
-                b.read = b.read.max(upto.min(b.notices.len() as u64));
-                b.shown.extend(shown);
-                b.given.extend(given);
+                b.done(upto, shown, given);
             }
             Event::Held { held } => b.held = held,
             Event::Codex { thread } => b.codex = Some(thread),
@@ -498,6 +569,54 @@ fn parse(path: PathBuf, buf: &[u8]) -> Result<Inbox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_of_a_newer_version_are_skipped() {
+        let lines = [
+            r#"{"v":1,"t":"notice","seq":0,"from":"claude-a","kind":"info","body":"一","at_ms":1}"#,
+            // 知らない出来事
+            r#"{"v":1,"t":"starred","seq":1}"#,
+            // 版の違う行でも、済んだところは拾う
+            r#"{"v":2,"t":"read","upto":1,"shown":[0],"given":[7]}"#,
+            // 知らない種類の知らせと、送り手などの読めない知らせ
+            r#"{"v":1,"t":"notice","seq":1,"from":"human","kind":"alarm","body":"二","at_ms":2,"answer":"q-1"}"#,
+            r#"{"v":1,"t":"notice","seq":2,"from":{"id":"b"},"kind":"report","body":"三","at_ms":3,"ticket":{"id":"x"}}"#,
+            r#"{"v":1,"t":"notice","seq":3,"from":"claude-a","kind":"report","body":"四","at_ms":4,"new":1}"#,
+            // 番号の欄の読めない知らせも、次のものとして数える
+            r#"{"v":2,"t":"notice","id":4,"from":"claude-a","kind":"info","body":"五","at_ms":5}"#,
+            r#"{"v":1,"t":"held","held":true}"#,
+            r#"{"v":2,"t":"held","held":false}"#,
+        ];
+        let text = lines.map(|l| format!("{l}\n")).concat();
+        let mut skipped = Vec::new();
+        let b = parse("x.jsonl".into(), text.as_bytes(), |n, _| skipped.push(n)).unwrap();
+        assert_eq!(skipped, [2, 3, 4, 5, 7, 9]);
+        assert!(!b.held);
+        assert_eq!((b.read, b.shown.iter().copied().collect::<Vec<_>>()), (1, vec![0]));
+        assert!(b.given.is_empty());
+        let got: Vec<_> = b.unread().iter().map(|n| (n.seq, n.from.clone(), n.kind, n.at_ms)).collect();
+        let want = [
+            (1, "human", Kind::Info, 2),
+            (2, "unknown", Kind::Report, 3),
+            (3, "claude-a", Kind::Report, 4),
+            (4, "claude-a", Kind::Info, 5),
+        ];
+        assert_eq!(got, want.map(|(s, f, k, t)| (s, f.to_string(), k, t)));
+        assert_eq!((b.notices[1].answer.as_deref(), b.notices[2].ticket.as_deref()), (Some("q-1"), None));
+        assert!(b.notices[1].body.ends_with("\n二") && b.notices[3].body == "四");
+        // 本文が読めなければ、行をそのまま見せる。時刻が読めなければ、前の知らせと同じとする
+        let odd = r#"{"v":1,"t":"notice","seq":5,"from":"human","kind":"answer","body":{"md":"中身"},"at":"x","answer":"q-1"}"#;
+        let b = parse("x.jsonl".into(), format!("{text}{odd}\n").as_bytes(), |_, _| {}).unwrap();
+        let n = &b.notices[5];
+        assert_eq!((n.from.as_str(), n.answer.as_deref(), n.at_ms), ("human", Some("q-1"), 5));
+        assert!(n.body.contains("中身"), "{}", n.body);
+        // 壊れたもの(JSON でない・版と種類が無い・通し番号が飛んでいる)は、箱ごと使わない
+        let far = r#"{"v":1,"t":"notice","seq":9,"from":"a","kind":"info","body":"","at_ms":1}"#;
+        let far2 = r#"{"v":1,"t":"notice","seq":9,"from":"a","kind":"alarm","body":"","at_ms":1}"#;
+        for bad in ["{\"v\":1,", "{}", "null", "0", far, far2] {
+            assert!(parse("x.jsonl".into(), format!("{text}{bad}\n").as_bytes(), |_, _| {}).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn unread_notices_the_desk_should_have_read_are_marked() {
@@ -559,6 +678,24 @@ mod tests {
         assert_eq!(put("impl", "lead", Kind::Info), [true, false]);
         assert_eq!(put("lead", "other", Kind::Report), [true, true]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_notice_with_the_same_mark_is_put_once() {
+        let dir = std::env::temp_dir().join(format!("garenne-once-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |s: &mut Store, once: &str| {
+            s.notify_once("lead", crate::TASK_SENDER, Kind::Info, "x".into(), once.into()).unwrap().arrived
+        };
+        let mut s = Store::new(dir.clone()).unwrap();
+        s.notify("lead", crate::TASK_SENDER, Kind::Info, "x".into(), None, None, None).unwrap();
+        // 同じ文でも、印が違えば別の知らせ
+        assert_eq!([put(&mut s, "1 a"), put(&mut s, "1 a"), put(&mut s, "2 a")], [2, 2, 3]);
+        // 読み終えて、本体が立て直っても、重ねない
+        s.take_unread("lead").unwrap();
+        let mut s = Store::new(dir.clone()).unwrap();
+        assert_eq!([put(&mut s, "1 a"), put(&mut s, "2 a"), put(&mut s, "3 a")], [3, 3, 4]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

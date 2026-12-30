@@ -57,6 +57,9 @@ pub struct Request {
     /// 変えたファイルの数
     pub files: usize,
     pub checks: Vec<Checked>,
+    /// 手元で流さずに、GitHub で見る検査(方針の `ci`)。この時点では、結果を見ていない
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_ci: Vec<String>,
     /// 動かして確かめた結果
     pub verified: Vec<String>,
     /// 人の承認を求めた規則と、当たったファイル
@@ -64,13 +67,16 @@ pub struct Request {
     pub approvals: Vec<(String, Vec<String>)>,
 }
 
+/// 「よい(このまま進める)」の鍵
+pub const OK: &str = "ok";
+
 pub fn choices() -> Vec<Choice> {
     let c = |key: &str, label: &str, text: Option<&str>| Choice {
         key: key.into(),
         label: label.into(),
         text: text.map(Into::into),
     };
-    vec![c("ok", "よい(このまま進める)", None), c(FIX, "直してほしい", Some("直してほしいこと"))]
+    vec![c(OK, "よい(このまま進める)", None), c(FIX, "直してほしい", Some("直してほしいこと"))]
 }
 
 impl Draft {
@@ -274,7 +280,8 @@ impl Request {
         let look: Vec<_> = d.look.iter().map(|(at, what)| (place(at.trim()), what.clone())).collect();
         part("とくに見てほしいところ", pairs(&look));
         let checks = self.checks.iter().map(|c| format!("通った:`{}`({}、{})", c.check, time_label(c.at_ms), c.from));
-        let mut done: Vec<String> = checks.collect();
+        let on_ci = self.on_ci.iter().map(|c| format!("GitHub で見る(ここでは、まだ結果を見ていない):`{c}`"));
+        let mut done: Vec<String> = checks.chain(on_ci).collect();
         if done.is_empty() {
             done.push("方針に、変えたファイルの検査が書いていない".into());
         }
@@ -360,7 +367,7 @@ mod tests {
             },
         );
         apply(&mut f, 1, FlowEvent::Run { n: 1, head: "h".into(), to: None });
-        apply(&mut f, 1, FlowEvent::Checks { n: 1, checks: want.to_vec() });
+        apply(&mut f, 1, FlowEvent::Checks { n: 1, checks: want.to_vec(), on_ci: Vec::new() });
         apply(&mut f, 5, FlowEvent::ended(1, RunResult::Passed, "".into(), Next::Finish));
         let of = |ran: &[Ran]| checked(&want, "h", f.as_ref(), ran);
         assert!(of(&[]).0[0].from.contains("段 checks"));
@@ -377,6 +384,7 @@ mod tests {
             prs: vec!["https://github.com/o/r/pull/1".into()],
             files: 2,
             checks: Vec::new(),
+            on_ci: Vec::new(),
             verified: vec!["記録は無い".into()],
             approvals: vec![("リポジトリの 3 行目(docs/**)".into(), vec!["docs/a.md".into()])],
         };
@@ -386,5 +394,10 @@ mod tests {
             assert!(s.contains(want), "{want}: {s}");
         }
         assert!(s.contains("- 記録は無い") && s.contains("- リポジトリの 3 行目(docs/**):docs/a.md"), "{s}");
+        // GitHub で見る検査は、無いことにも、通ったことにもしない
+        let none = "検査が書いていない";
+        assert!(s.contains(none), "{s}");
+        let s = Request { on_ci: vec!["test".into()], ..r }.text();
+        assert!(s.contains("GitHub で見る") && s.contains("`test`") && !s.contains(none), "{s}");
     }
 }

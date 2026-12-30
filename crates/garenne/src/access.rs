@@ -429,6 +429,23 @@ mod tests {
         (t, a, b, d)
     }
 
+    /// 許しを伝えられるのは、方針の承認は人だけ、マージは人と窓口だけ(人の言葉が要るかは、別に確かめる)
+    #[test]
+    fn who_can_pass_on_a_consent() {
+        use crate::flow::Consent::*;
+        for (c, policy, merge, rest) in [
+            (Caller::Human, true, true, true),
+            (who("d", Some(Role::Desk)), false, true, true),
+            (who("l", Some(Role::Lead)), false, false, true),
+            (who("i", Some(Role::Implement)), false, false, true),
+            (who("n", None), false, false, true),
+        ] {
+            for (what, want) in [(Policy, policy), (Merge, merge), (Resend, merge), (Push, rest), (NoCi, rest)] {
+                assert_eq!(allow(&c, what).is_ok(), want, "{c:?} {what:?}");
+            }
+        }
+    }
+
     #[test]
     fn only_the_human_the_desk_and_its_lead_run_a_task() {
         use Role::*;
@@ -588,5 +605,138 @@ mod tests {
         assert!(peek(me, "claude-xxxxxx").is_err());
         assert!(notify(None, Kind::Info).is_ok() && notify(None, Kind::Report).is_err());
         assert!(notify(None, Kind::Question).is_err() && notify(me, Kind::Question).is_ok());
+    }
+
+    /// `state` のチケット。書いたのは `by`(人なら無し)
+    fn ticket(by: Option<&str>, state: State) -> Ticket {
+        serde_json::from_value(
+            serde_json::json!({"id": "tk-aaaaaa", "title": "題", "repo": "/r", "by": by, "state": state}),
+        )
+        .unwrap()
+    }
+
+    const STATES: [State; 5] = [State::Candidate, State::Todo, State::Assigned, State::Done, State::Cancelled];
+
+    /// 人の言葉を質問の答えとして伝えられるのは、人・窓口・そのタスクのリード・聞いた本人だけ
+    #[test]
+    fn only_those_the_question_belongs_to_pass_on_its_answer() {
+        use Role::*;
+        let (t, a, _, d) = tasks("answer");
+        let ta = t.get(&a).unwrap();
+        // (呼び手, タスク a の質問に答える, タスクの外で聞いた質問に答える)。どちらも、聞いたのは claude-iiiiii
+        for (c, in_task, outside) in [
+            (Caller::Human, true, true),
+            (who("claude-dddddd", Some(Desk)), true, true),
+            (who("claude-iiiiii", Some(Implement)), true, true),
+            (who("claude-iiiiii", None), true, true),
+            (who("claude-llllll", Some(Lead)), true, false),
+            // 役を外された元のリード・ほかのタスクのリード・ほかのセッション
+            (who("claude-llllll", None), false, false),
+            (who("claude-oooooo", Some(Lead)), false, false),
+            (who("claude-rrrrrr", Some(Review)), false, false),
+            (who("claude-xxxxxx", None), false, false),
+        ] {
+            assert_eq!(answer_question(&c, "claude-iiiiii", Some(ta)).is_ok(), in_task, "{c:?}");
+            assert_eq!(answer_question(&c, "claude-iiiiii", None).is_ok(), outside, "{c:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 着手してよいと決めるのは人だけ。窓口は人の言葉を添えたときだけ伝えられ、ほかは、言葉を添えても候補しか書けない
+    #[test]
+    fn work_is_chosen_only_by_the_word_of_the_human() {
+        use Role::*;
+        use State::*;
+        // (呼び手, 言葉なしで書いたときの状態, 言葉を添えて書いたときの状態, 言葉なしで選ぶ, 言葉を添えて選ぶ, 渡す)
+        for (c, plain, said, pick, pick_said, give) in [
+            (Caller::Human, Todo, Some(Todo), true, true, true),
+            (who("d", Some(Desk)), Candidate, Some(Todo), false, true, true),
+            (who("l", Some(Lead)), Candidate, None, false, false, false),
+            (who("i", Some(Implement)), Candidate, None, false, false, false),
+            (who("r", Some(Review)), Candidate, None, false, false, false),
+            (who("n", None), Candidate, None, false, false, false),
+        ] {
+            assert_eq!(written(&c, None).unwrap(), plain, "{c:?}");
+            assert_eq!(written(&c, Some("よい")).ok(), said, "{c:?}");
+            assert_eq!(ticket_by_human(&c, None, "選ぶ").is_ok(), pick, "{c:?}");
+            assert_eq!(ticket_by_human(&c, Some("よい"), "選ぶ").is_ok(), pick_said, "{c:?}");
+            assert_eq!(give_ticket(&c).is_ok(), give, "{c:?}");
+        }
+    }
+
+    /// 人と窓口のほかがチケットを直せる・取りやめられるのは、自分が書いて、まだ候補のものだけ
+    #[test]
+    fn others_touch_only_their_own_candidates() {
+        use Role::*;
+        for state in STATES {
+            for by in [Some("claude-mmmmmm"), Some("claude-xxxxxx"), None] {
+                let t = ticket(by, state);
+                for (role, desk) in [
+                    (Some(Desk), true),
+                    (Some(Lead), false),
+                    (Some(Implement), false),
+                    (Some(Review), false),
+                    (None, false),
+                ] {
+                    let me = who("claude-mmmmmm", role);
+                    let own = by == Some("claude-mmmmmm") && state == State::Candidate;
+                    let what = format!("{role:?} が、{by:?} の書いた {state:?} を");
+                    assert_eq!(edit_ticket(&me, &t).is_ok(), desk || own, "{what}");
+                    assert_eq!(cancel_ticket(&me, &t, None).is_ok(), own, "{what}");
+                    assert_eq!(cancel_ticket(&me, &t, Some("よい")).is_ok(), desk || own, "{what}");
+                }
+                assert!(edit_ticket(&Caller::Human, &t).is_ok() && cancel_ticket(&Caller::Human, &t, None).is_ok());
+            }
+        }
+    }
+
+    /// 済みにできるのは、人・窓口・担当のタスクのリードだけで、候補は人だけ。PR を根拠にするなら、開いているタスクの
+    /// リードもできるが、担当のいるもの・もう終わったものは、誰にもできない
+    #[test]
+    fn a_ticket_is_finished_by_its_lead_or_by_a_merged_pr() {
+        use Role::*;
+        let (mut t, a, b, d) = tasks("finish");
+        t.close(&b, "済んだ").unwrap();
+        let ta = t.get(&a).unwrap();
+        // (呼び手, a が担当のものを済みにする, 担当の無いものを済みにする, PR を根拠に済みにする)
+        for (c, held, free, by_pr) in [
+            (Caller::Human, true, true, true),
+            (who("claude-dddddd", Some(Desk)), true, true, true),
+            (who("claude-llllll", Some(Lead)), true, false, true),
+            // 終わったタスクのリード・役を外された元のリード・リードの役を持つだけのもの・実装・役の無いもの
+            (who("claude-oooooo", Some(Lead)), false, false, false),
+            (who("claude-llllll", None), false, false, false),
+            (who("claude-iiiiii", Some(Lead)), false, false, false),
+            (who("claude-iiiiii", Some(Implement)), false, false, false),
+            (who("claude-xxxxxx", None), false, false, false),
+        ] {
+            for state in STATES {
+                let k = ticket(None, state);
+                let picked = state != State::Candidate || c.human();
+                let open = matches!(state, State::Candidate | State::Todo);
+                assert_eq!(finish_ticket(&c, &k, Some(ta)).is_ok(), held && picked, "{c:?} {state:?}");
+                assert_eq!(finish_ticket(&c, &k, None).is_ok(), free && picked, "{c:?} {state:?}");
+                assert_eq!(finish_by_pr(&c, &k, &t).is_ok(), by_pr && open, "{c:?} {state:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 任せる範囲を広げること(表を決める・routine をオンにする・今すぐ流す)は人だけ。止めることは、窓口もできる
+    #[test]
+    fn only_the_human_widens_what_is_left_to_agents() {
+        use Role::*;
+        for (c, widen, off) in [
+            (Caller::Human, true, true),
+            (who("d", Some(Desk)), false, true),
+            (who("l", Some(Lead)), false, false),
+            (who("i", Some(Implement)), false, false),
+            (who("r", Some(Review)), false, false),
+            (who("n", None), false, false),
+        ] {
+            assert_eq!(scope_by_human(&c).is_ok(), widen, "{c:?}");
+            assert_eq!(routine_by_human(&c, "x").is_ok(), widen, "{c:?}");
+            assert_eq!(routine_off(&c).is_ok(), off, "{c:?}");
+        }
     }
 }
