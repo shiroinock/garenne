@@ -2937,6 +2937,14 @@
                 "type": "string"
               },
               {
+                "const": "draft-ci",
+                "type": "string"
+              },
+              {
+                "const": "ready",
+                "type": "string"
+              },
+              {
                 "const": "nits",
                 "type": "string"
               }
