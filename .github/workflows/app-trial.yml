@@ -1,0 +1,71 @@
+name: App trial
+
+# Runs one screen trial of the macOS app on a GitHub-hosted Mac, to see whether trials can run there at all.
+# Started by hand only (needs write access to this repository), never by a pull request.
+# All data in the trial is made up. The pictures are public while they last, so they expire after a day.
+on:
+  workflow_dispatch:
+    inputs:
+      trial:
+        description: Which trial to run
+        type: choice
+        options: [phone-operate]
+        default: phone-operate
+
+permissions:
+  contents: read
+
+cache-mode: read
+
+jobs:
+  trial:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      - name: Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: GhosttyKit
+        run: scripts/ghosttykit.sh
+
+      - name: Build
+        run: |
+          nix develop -c cargo build
+          swift build --package-path app
+
+      - name: Trial
+        env:
+          TRIAL: ${{ inputs.trial }}
+        run: |
+          git config --global user.name trial
+          git config --global user.email trial@example.invalid
+          G="$(scripts/verify.sh new)"
+          echo "G=$G" >> "$GITHUB_ENV"
+          scripts/verify.sh answer "$G"
+          scripts/verify.sh app "$G" "$TRIAL" 60
+
+      - name: Logs
+        if: ${{ !cancelled() }}
+        run: |
+          tail -n 60 "$G"/*.log || true
+          ls -l "$G"/shots/* || true
+          grep -q 'SELFTEST done' "$G/$TRIAL.log"
+          ! grep 'SELFTEST BAD' "$G/$TRIAL.log"
+        env:
+          TRIAL: ${{ inputs.trial }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: shots
+          path: /tmp/gv.*/shots/
+          retention-days: 1
+          if-no-files-found: ignore
