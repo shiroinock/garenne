@@ -928,6 +928,7 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let f = asked(2);
     let reason = f["status"]["reason"].as_str().unwrap();
     assert!(f["runs"][1]["result"] == "void" && reason.contains("設定 remote.other.url"), "{f}");
+    assert!(reason.contains("窓口に伝えた") && flow(&["log", "10"]).contains("[通った]"), "{f}");
     let told = inbox_json(&l.core, &desk).iter().map(|n| n["body"].to_string()).collect::<String>();
     assert!(told.contains("remote.other.url") && !told.contains("/tmp/x"), "{told}");
     assert!(std::fs::read_to_string(&shared).unwrap().contains("/tmp/x"), "本体が戻した");

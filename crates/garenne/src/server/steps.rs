@@ -124,11 +124,14 @@ impl<'a> StepCtx<'a> {
 
     /// `n` 番のコマンドを見張り役で流し、終わり方と、出力を読んだ `read` の結果を返す。やめられたら止める。
     /// 止め切れないものが残ったら、そのわけを Err で返す
+    ///
+    /// `before` があれば、流し始める直前の、worktree で共用しているものの様子を入れる(流さなければ、入れない)
     async fn command<T: Send + 'static>(
         &self,
         n: u32,
         head: &str,
         run: Run,
+        before: Option<&mut Option<crate::shared::Shared>>,
         read: impl FnOnce(&Path, &Path) -> T + Send + 'static,
     ) -> Result<(Result<Ended>, T)> {
         // 順番を待つ長さは、時間切れに数えない。待つあいだにやめられたか、worktree が
@@ -143,6 +146,9 @@ impl<'a> StepCtx<'a> {
                 None => Some(Ok(Ended::Cancelled)),
                 Some(_) => self.moved(head, "順番を待つあいだに").await?.map(|why| Err(Changed(why).into())),
             };
+        }
+        if let Some(b) = before.filter(|_| skip.is_none()) {
+            *b = self.shared().await;
         }
         let (c, id, dir) = (self.core.clone(), self.t.id.clone(), self.dir());
         let got = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -290,7 +296,7 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
     };
     let run = Run { queue: Some(name), argv, env: None, files: None, shrink: false };
     let read = |data: &Path, file: &Path| (crate::blob::put_output(data, file), failed_check(file));
-    let (ended, (output, which)) = s.command(n, &head, run, read).await?;
+    let (ended, (output, which)) = s.command(n, &head, run, None, read).await?;
     let mut unstarted = false;
     let mut changed = None;
     let (passed, exit, note) = match ended {
@@ -452,7 +458,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         let _ = std::fs::remove_dir_all(&at);
         (report, kept, used)
     };
-    let (ended, (report, kept, usage)) = s.command(n, &head, p.run, read).await?;
+    let (ended, (report, kept, usage)) = s.command(n, &head, p.run, None, read).await?;
     let name = p.reviewer.agent.name();
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
@@ -677,29 +683,28 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         let _ = std::fs::remove_dir_all(&tmp);
         (answer, kept.flatten(), used, crate::spent::read(&out, ended))
     };
-    let before = s.shared().await;
-    let (ended, (answer, kept, usage, spent)) = s.command(n, &head, run, read).await?;
-    let changed = s.shared_changed(before).await;
+    let mut before = None;
+    let got = s.command(n, &head, run, Some(&mut before), read).await;
+    // どう終わったときも(止め切れないものが残っても、やめても)、変わっていれば伝える
+    let changed = match s.shared_changed(before).await {
+        Some(what) => Some(s.tell_changed(&what).await),
+        None => None,
+    };
+    let (ended, (answer, kept, usage, spent)) = got?;
     if let Some(spent) = spent {
         // 書けなくても、確かめた結果は使う
         if let Err(e) = s.end(n, move |_| FlowEvent::Spent { n, spent }).await {
             eprintln!("garenne: タスク {} の段が使った時間を書けない: {e:#}", s.t.id);
         }
     }
-    // やめたときも、どう終わったときも、変わっていれば伝える
-    if let Some(what) = &changed {
-        s.tell_changed(what).await;
-    }
-    let why = match (ended, changed) {
-        (Ok(Ended::Cancelled), _) => return Ok(true),
-        (_, Some(what)) => {
-            Some(format!("流しているあいだに、worktree で共用しているものが変わった:{}。窓口に伝えた", what.join("・")))
-        }
-        (e, None) => bad_end(agent.name(), e),
+    let why = match ended {
+        Ok(Ended::Cancelled) => return Ok(true),
+        e => bad_end(agent.name(), e),
     };
+    let with = |why: String| [Some(why), changed.clone()].into_iter().flatten().collect::<Vec<_>>().join("。");
     let answer = match (why, answer) {
-        (Some(why), _) => return s.unverified(n, why, kept, None).await,
-        (None, Err(e)) => return s.unverified(n, format!("{e:#}"), kept, None).await,
+        (Some(why), _) => return s.unverified(n, with(why), kept, None).await,
+        (None, Err(e)) => return s.unverified(n, with(format!("{e:#}")), kept, None).await,
         (None, Ok(a)) => a,
     };
     let verdict = answer.verdict();
@@ -720,7 +725,11 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     // 確かめているあいだに中身が変わったなら、どの commit の結果とも言えない
     if let Some(moved) = s.moved(&head, "流しているあいだに").await? {
         verified.moved = true;
-        return s.unverified(n, moved, Some(output), Some(verified)).await;
+        return s.unverified(n, with(moved), Some(output), Some(verified)).await;
+    }
+    // 答えと証拠は残す(落ちたものがあれば、流し直さずに見られるように)
+    if let Some(why) = changed {
+        return s.unverified(n, why, Some(output), Some(verified)).await;
     }
     let (result, note) = match verdict {
         Verdict::Unusable(why) => return s.unverified(n, why, Some(output), Some(verified)).await,
@@ -761,8 +770,8 @@ fn verified_text(v: &crate::flow::Verified, problems: &[String]) -> String {
 impl StepCtx<'_> {
     /// worktree で共用しているものの、いまの様子(分からなければ、比べない)
     async fn shared(&self) -> Option<crate::shared::Shared> {
-        let (d, base) = (self.dir(), self.t.base.clone());
-        let got = tokio::task::spawn_blocking(move || crate::shared::Shared::look(&d, &base)).await;
+        let d = self.dir();
+        let got = tokio::task::spawn_blocking(move || crate::shared::Shared::look(&d)).await;
         got.map_err(anyhow::Error::from)
             .flatten()
             .inspect_err(|e| eprintln!("garenne: タスク {} の、共用の設定を見られない: {e:#}", self.t.id))
@@ -780,12 +789,19 @@ impl StepCtx<'_> {
         (!changed.is_empty()).then_some(changed)
     }
 
-    async fn tell_changed(&self, what: &[String]) {
+    /// 窓口に伝え、段を止めるわけを返す
+    async fn tell_changed(&self, what: &[String]) -> String {
+        let why = format!("流しているあいだに、worktree で共用しているものが変わった:{}", what.join("・"));
         let body = crate::shared::told(&self.t.id, &self.f.at, &self.t.repo, what);
-        let Ok(desk) = holder_of(self.core, crate::session::Role::Desk).await else { return };
-        let sent = core_notify_as(self.core, crate::TASK_SENDER, desk, crate::proto::Kind::Report, body, None).await;
-        if let Err(e) = sent {
-            eprintln!("garenne: 共用の設定が変わったことを、窓口に伝えられない: {e:#}");
+        let Ok(desk) = holder_of(self.core, crate::session::Role::Desk).await else {
+            return format!("{why}(窓口がいないので、伝えていない。人か窓口に伝える)");
+        };
+        match core_notify_as(self.core, crate::TASK_SENDER, desk, crate::proto::Kind::Report, body, None).await {
+            Ok(_) => format!("{why}(窓口に伝えた)"),
+            Err(e) => {
+                eprintln!("garenne: 共用の設定が変わったことを、窓口に伝えられない: {e:#}");
+                format!("{why}(窓口に伝えられなかった。人か窓口に伝える)")
+            }
         }
     }
 

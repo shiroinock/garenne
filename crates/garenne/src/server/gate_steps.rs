@@ -150,6 +150,8 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     if !going() {
         return Ok(Opened::Stopped);
     }
+    // GitHub に聞いているあいだに、変わったかもしれない
+    github::origin_as(dir, t.origin.as_deref())?;
     github::push(dir, head, &branch)?;
     let Some((n, title, body)) = text else {
         let url = have.map(|p| p.url).unwrap_or_default();

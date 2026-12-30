@@ -12,14 +12,17 @@ use std::path::Path;
 pub(crate) struct Shared {
     /// 共用の設定(名前ごとの値)。ふだんの仕事で変わるもの([`crate::git_gate::harmless`])は除く
     config: BTreeMap<String, Vec<String>>,
-    /// 既定ブランチと、手元のものと origin のものの位置
-    base: String,
+    /// 既定ブランチ(手元の `origin/HEAD` から。無ければ、位置は比べない)と、手元のものと origin のものの位置
+    base: Option<String>,
     local: Option<String>,
     remote: Option<String>,
 }
 
 impl Shared {
-    pub(crate) fn look(dir: &Path, base: &str) -> Result<Shared> {
+    pub(crate) fn look(dir: &Path) -> Result<Shared> {
+        // origin には聞かない(聞くと、取ってきて、見ているものが動く)。タスクの分けた元は、ほかのタスクの作業のブランチの
+        // こともあるので使わない
+        let base = crate::worktree::Repo::find(dir)?.default_tip(true).ok().map(|t| t.branch);
         let common = git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
         let file = format!("{common}/config");
         let mut config: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -29,21 +32,25 @@ impl Shared {
                 config.entry(key.into()).or_default().push(value.into());
             }
         }
-        let at = |name: String| git(dir, &["rev-parse", "--verify", "--quiet", &name]).ok();
-        Ok(Shared {
-            config,
-            base: base.into(),
-            local: at(format!("refs/heads/{base}")),
-            remote: at(format!("refs/remotes/origin/{base}")),
-        })
+        let at = |under: &str| {
+            let name = format!("{under}/{}", base.as_ref()?);
+            git(dir, &["rev-parse", "--verify", "--quiet", &name]).ok()
+        };
+        let (local, remote) = (at("refs/heads"), at("refs/remotes/origin"));
+        Ok(Shared { config, base, local, remote })
     }
 
     /// 前の様子 `self` から変わったもの。値は、ログインの情報が入りうるので載せない。既定ブランチが先へ進んだだけ
     /// (ほかの PR のマージを取り込んだ)なら、変わったとはみなさない
     pub(crate) fn changed(&self, dir: &Path, now: &Shared) -> Vec<String> {
         let keys: std::collections::BTreeSet<&String> = self.config.keys().chain(now.config.keys()).collect();
-        let differs = keys.into_iter().filter(|k| self.config.get(*k) != now.config.get(*k));
-        let mut out: Vec<String> = differs.map(|k| format!("設定 {}", crate::visible_line(k))).collect();
+        // `git submodule update --init` は、初めてのときに `submodule.<名前>.url` などを写す
+        let first = |k: &str| k.starts_with("submodule.") && !self.config.contains_key(k);
+        let differs = keys.into_iter().filter(|k| self.config.get(*k) != now.config.get(*k) && !first(k));
+        // 名前にも、URL が入ることがある(`url.<base>.insteadOf`)
+        let shown = |k: &String| format!("設定 {}", crate::visible_line(&crate::worktree::without_login(k)));
+        let mut out: Vec<String> = differs.map(shown).collect();
+        let Some(base) = self.base.as_ref().filter(|_| self.base == now.base) else { return out };
         let follows = |old: &str, new: &str| git(dir, &["merge-base", "--is-ancestor", old, new]).is_ok();
         let ahead = |old: &Option<String>, new: &Option<String>| match (old, new) {
             (Some(o), Some(n)) => o == n || follows(o, n),
@@ -52,13 +59,13 @@ impl Shared {
             (Some(_), None) => false,
         };
         if !ahead(&self.remote, &now.remote) {
-            out.push(format!("origin/{} の位置", self.base));
+            out.push(format!("origin/{base} の位置"));
         }
         // 手元のものは、origin にあるところまでしか進まない
         let known = |l: &str| now.remote.as_ref().is_none_or(|r| l == r || follows(l, r));
         let moved = self.local != now.local && now.local.as_deref().is_some_and(|l| !known(l));
         if !ahead(&self.local, &now.local) || moved {
-            out.push(format!("手元の {} の位置", self.base));
+            out.push(format!("手元の {base} の位置"));
         }
         out
     }
@@ -97,20 +104,25 @@ mod tests {
         run(&r, &["push", "-q", "origin", "main"]);
         run(&r, &["worktree", "add", "-q", "-b", "work", "../w"]);
         let w = d.join("w");
-        let look = || Shared::look(&w, "main").unwrap();
+        run(&r, &["remote", "set-head", "origin", "main"]);
+        let look = || Shared::look(&w).unwrap();
         let since = |old: &Shared| old.changed(&w, &look());
         let old = look();
         // ふだんの仕事:commit・追跡の設定・push と、ほかの PR のマージの取り込み
         run(&w, &["commit", "-q", "--allow-empty", "-m", "2"]);
         run(&w, &["push", "-q", "-u", "origin", "work"]);
+        run(&w, &["config", "submodule.lib.url", "https://example.com/lib"]);
         run(&w, &["push", "-q", "origin", "work:main"]);
         run(&r, &["merge", "-q", "--ff-only", "work"]);
         assert_eq!(since(&old), Vec::<String>::new());
         // 送り先と、設定
         let old = look();
         run(&w, &["remote", "set-url", "origin", "/tmp/x"]);
-        run(&w, &["config", "url./tmp/x.insteadOf", "https://token@example.com/"]);
-        assert_eq!(since(&old), ["設定 remote.origin.url", "設定 url./tmp/x.insteadof"]);
+        run(&w, &["config", "url.https://me:token@example.com/.insteadOf", "https://token@example.com/"]);
+        run(&w, &["config", "submodule.lib.url", "/tmp/x"]);
+        let what = since(&old);
+        assert_eq!(what[..2], ["設定 remote.origin.url", "設定 submodule.lib.url"]);
+        assert!(what.len() == 3 && what[2].contains("example.com") && !what[2].contains("token"), "{what:?}");
         // push していない commit が載る・巻き戻る
         let old = look();
         run(&r, &["commit", "-q", "--allow-empty", "-m", "3"]);
