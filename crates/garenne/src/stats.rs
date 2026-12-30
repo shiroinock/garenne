@@ -156,6 +156,9 @@ pub struct Numbers {
     pub reviews_refused: usize,
     /// 窓口を起こした回数
     pub woke: usize,
+    /// 窓口の返事が、決まった形を通さずに許しを聞いていないかを見た結果ごとの数
+    #[serde(default)]
+    pub ask_stops: BTreeMap<String, usize>,
     /// 副エージェントが立ってから終わるまで(終わり方の分かったものだけ)と、そのうち止められた・失敗した数
     #[serde(default)]
     pub subagents: Span,
@@ -291,6 +294,7 @@ pub struct Records {
     routines: Vec<Value>,
     starts: Vec<crate::room::Line>,
     waits: Vec<crate::waits::Line>,
+    ask_stops: Vec<Value>,
     /// タスクごと(ID と記録)
     tasks: Vec<(String, Vec<Value>)>,
 }
@@ -328,6 +332,7 @@ impl Records {
         Ok(Records {
             queue: read("queue.jsonl")?.into_iter().map(without_stopped).collect(),
             tickets: read("tickets.jsonl")?,
+            ask_stops: read(crate::ask_stop::FILE)?,
             questions: read("questions.jsonl")?,
             subagents: read("subagents.jsonl")?,
             usage: read("usage.jsonl")?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
@@ -354,6 +359,9 @@ impl Records {
         n.spare = self.spare(&within);
         n.starts = self.starts(&within);
         n.waits = self.waits(from_ms, to_ms);
+        for e in self.ask_stops.iter().filter(|e| within(at(e))) {
+            *n.ask_stops.entry(e["did"].as_str().unwrap_or("?").into()).or_default() += 1;
+        }
         Period { v: VERSION, from_ms, to_ms, numbers: n }
     }
 
@@ -1068,6 +1076,17 @@ pub fn print(r: &Report) {
         b.reviews_refused
     );
     println!("  窓口を起こした数\t{}({})", n.woke, b.woke);
+    let did = |n: &Numbers, k: &[&str]| k.iter().filter_map(|k| n.ask_stops.get(*k)).sum::<usize>();
+    let both = |k: &[&str]| format!("{}({})", did(n, k), did(b, k));
+    println!(
+        "  窓口の返事を見た数\t{}\t決まった形で許しを聞いた {}\t形を通さずに聞いて\t止めた {}\t直って通った {}\t直らずに通した {}\t見られずに通した {}",
+        both(&["plain", "fine", "stopped", "fixed", "let_go"]),
+        both(&["fine"]),
+        both(&["stopped"]),
+        both(&["fixed"]),
+        both(&["let_go"]),
+        both(&["unseen"])
+    );
     let (w, old) = (&n.waits, &b.waits);
     // 測っていない期間を、待ちが無かったように見せない
     let time = |w: &Waits, ms: u64| if w.lines == 0 { "-".into() } else { length(ms) };
@@ -1195,6 +1214,7 @@ mod tests {
                 json!({ "t": "moved", "at_ms": T + 31, "id": "tk-a", "moved": { "to": "done" } }),
                 json!({ "t": "woke", "at_ms": T }),
             ],
+            ask_stops: vec![json!({ "did": "stopped", "at_ms": T }), json!({ "did": "stopped", "at_ms": 1 })],
             subagents: vec![
                 json!({ "t": "started", "at_ms": T - 1, "session": "s", "agent": { "id": "a" } }),
                 json!({ "t": "started", "at_ms": T, "session": "s", "agent": { "id": "b" } }),
@@ -1271,6 +1291,7 @@ mod tests {
         let one = |ms| Span { count: 1, median_ms: ms, total_ms: ms };
         assert_eq!((&n.ticket_given, &n.ticket_done, &n.pr_merged), (&one(50), &one(30), &one(10)));
         assert_eq!((n.asked, &n.answered, n.woke), (2, &one(9), 1));
+        assert_eq!(n.ask_stops, BTreeMap::from([("stopped".into(), 1)]));
         assert_eq!((n.reviews, n.reviews_fix, n.reviews_refused), (1, 0, 1));
         let next = r.period(T + 100, T + 200).numbers;
         assert_eq!((next.reviews_answered, next.reviews_fix), (1, 1));
@@ -1299,6 +1320,7 @@ mod tests {
             tickets: Vec::new(),
             questions: Vec::new(),
             subagents: Vec::new(),
+            ask_stops: Vec::new(),
             usage: Vec::new(),
         };
         let eye = |from, to| late.period(from, to).numbers.steps.remove(0);
@@ -1554,6 +1576,7 @@ mod tests {
             queue: Vec::new(),
             questions: Vec::new(),
             subagents: Vec::new(),
+            ask_stops: Vec::new(),
         };
         let of = |from, to| r.period(from, to).numbers.spare;
         let used = BTreeMap::from([("codex".to_string(), 4)]);
