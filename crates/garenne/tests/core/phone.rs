@@ -518,3 +518,74 @@ fn nothing_is_told_without_the_setting() {
     }
     assert!(!std::fs::read_to_string(dir.join("called")).unwrap().contains("curl"));
 }
+
+/// op が返らなければ、1回で止めて窓口に知らせ、`push-check` が通るまで、本体を立て直しても呼ばない
+#[test]
+fn a_stuck_key_reader_is_called_only_once() {
+    let more = |dir: &std::path::Path, cmd: &mut std::process::Command| {
+        let op = format!(
+            "#!/bin/sh\necho \"$OP_LOAD_DESKTOP_APP_SETTINGS $OP_BIOMETRIC_UNLOCK_ENABLED\" >> {}/ops\nexec sleep 60\n",
+            dir.display()
+        );
+        std::fs::write(dir.join("op"), op).unwrap();
+        std::fs::set_permissions(dir.join("op"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+        std::fs::write(dir.join("config/garenne/push.toml"), format!("op = \"{}/op\"\n", dir.display())).unwrap();
+        let tpl = "GARENNE_APNS_KEY=op://v/i/k\nGARENNE_APNS_KEY_ID=op://v/i/k\nGARENNE_APNS_TEAM_ID=op://v/i/k\n";
+        std::fs::write(dir.join("config/garenne/push.env.tpl"), tpl).unwrap();
+        std::fs::write(dir.join("idle"), "600").unwrap();
+        cmd.env("GARENNE_PUSH_POLL_MS", "50")
+            .env("GARENNE_FAKE_IDLE", dir.join("idle"))
+            .env("GARENNE_PUSH_WAIT_MS", "300");
+    };
+    let (mut l, _t) = launch_with(more);
+    let dir = l.core.dir.clone();
+    let mut s = Screen::subscribed(&dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+    assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    ok(&l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤", "--choice", "青"]));
+    let marker = l.core.data().join("push.stopped");
+    let wait = |what: &str, ok: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !ok() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait("止めない", &|| marker.exists());
+    let ops = || std::fs::read_to_string(dir.join("ops")).unwrap_or_default();
+    // 窓口があとから来ても、届くまで知らせる
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let inbox = || ok(&l.cli_as(Some(&desk), &["inbox", "--peek"]));
+    wait("窓口に知らせない", &|| inbox().contains("通知を止めた"));
+    wait("知らせ終えたと書かない", &|| std::fs::read_to_string(&marker).is_ok_and(|t| t == "told\n"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(ops(), "false false\n");
+
+    // 立て直しても、呼ばない
+    l.crash();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+    cmd.env("GARENNE_FAKE_TAILSCALED", dir.join("tailscaled.sock")).env("GARENNE_PHONE_PORT", "0");
+    cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_ROOM_POLL_MS", "0");
+    more(&dir, &mut cmd);
+    l.core.child = Launcher::serve(cmd, &dir);
+    wait_sock(&l.core.sock());
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(ops().lines().count(), 1);
+    let desk_inbox = ok(&l.cli_as(Some(&desk), &["inbox", "--peek"]));
+    assert_eq!(desk_inbox.matches("通知を止めた").count(), 1, "{desk_inbox}");
+
+    // 確かめが通らなければ、止めたまま。通れば、始め直す
+    let check = || {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+        c.arg("push-check").env("GARENNE_DATA_DIR", l.core.data()).env("XDG_CONFIG_HOME", dir.join("config"));
+        c.env("GARENNE_PUSH_WAIT_MS", "300").output().unwrap().status.success()
+    };
+    assert!(!check() && marker.exists());
+    let op = format!("#!/bin/sh\necho again >> {}/ops\necho '{{\"gone\":false,\"why\":null}}'\n", dir.display());
+    std::fs::write(dir.join("op"), op).unwrap();
+    assert!(check());
+    wait("始め直さない", &|| ops().lines().filter(|l| *l == "again").count() > 1);
+}

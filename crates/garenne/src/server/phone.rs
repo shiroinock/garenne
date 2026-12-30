@@ -490,13 +490,27 @@ pub(super) async fn run_push(core: Arc<Core>) {
     let Some(every) = push_interval() else { return };
     // 続けてしくじったら、送るのは間を空ける(鍵が無い、つながらない、など)。答え待ちは見続ける
     let (mut failed, mut wait) = (0usize, 0u32);
+    // 窓口に知らせ直すまで(送るほうの失敗とは、別に数える)
+    let mut tell = 0u32;
     let mut said = String::new();
     loop {
         tokio::time::sleep(every).await;
         wait = wait.saturating_sub(1);
-        match push_once(&core, wait == 0).await {
+        tell = tell.saturating_sub(1);
+        let data = core.data_dir.clone();
+        let stop = tokio::task::spawn_blocking(move || crate::push::stopped(&data)).await;
+        let stop = stop.unwrap_or(Some(crate::push::Stop::Told));
+        // 窓口がいないか、知らせる前に本体が落ちたら、届くまで知らせ直す
+        if stop == Some(crate::push::Stop::Untold) && tell == 0 && !tell_stop(&core).await {
+            tell = 12;
+        }
+        match push_once(&core, wait == 0 && stop.is_none()).await {
             Ok(false) => {}
             Ok(true) => (failed, said) = (0, String::new()),
+            // 印が残っているので、次に回ったときに知らせる
+            Err(e) if e.is::<crate::push::Stuck>() => {
+                eprintln!("garenne: iPhone への通知を止めた: {e:#}");
+            }
             Err(e) => {
                 failed += 1;
                 wait = [12, 60, 180][failed.min(3) - 1];
@@ -508,6 +522,42 @@ pub(super) async fn run_push(core: Arc<Core>) {
             }
         }
     }
+}
+
+/// op を呼ぶのをやめたことを、窓口に知らせる。知らせ終えたか
+async fn tell_stop(core: &Arc<Core>) -> bool {
+    let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return false };
+    let body = "iPhone への通知を止めた。1Password の op を呼んだが、返らないか、返る前に本体が落ちた。人の画面に、許可を求める macOS の\
+                窓が出ているかもしれない。くり返し窓を出さないように、もう op を呼ばない。\n\
+                人に、窓が出ていないかを聞く。出ていれば、答えてもらう。そのあと `garenne push-check` を流す(何も送らない)。\
+                通れば、通知は自分で始め直す。";
+    // 窓口に動いてほしいので、起きる種類で送る
+    if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body.into()).await {
+        eprintln!("garenne: 通知を止めたことを窓口に知らせられない: {e:#}");
+        return false;
+    }
+    let data = core.data_dir.clone();
+    let told = move || match crate::push::stopped(&data) {
+        // 知らせるあいだに push-check が通っていたら、止めた印を書き戻さない
+        None => Ok(()),
+        Some(_) => crate::push::mark(&data, Some(crate::push::Stop::Told)),
+    };
+    matches!(tokio::task::spawn_blocking(told).await, Ok(Ok(())))
+}
+
+/// 鍵を取り出す。呼ぶ前に印を書き、返ったら消す
+fn open_key(core: &Core, s: &crate::push::Settings) -> Result<Option<crate::push::Sender>> {
+    // 呼んでいるあいだに本体を入れ替えると、返らなかったのと見分けられないので、待たせる
+    let _busy = Busy::new(&core.busy);
+    if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        return Ok(None);
+    }
+    crate::push::mark(&core.data_dir, Some(crate::push::Stop::Untold))?;
+    let got = s.open();
+    // 返らなかったら、書き直す(待つあいだに push-check が通って、印が消えていることがある)
+    let stuck = matches!(&got, Err(e) if e.is::<crate::push::Stuck>());
+    crate::push::mark(&core.data_dir, stuck.then_some(crate::push::Stop::Untold))?;
+    got.map(Some)
 }
 
 /// 1回見て、要るなら送る。送ったら true
@@ -522,7 +572,10 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
         return Ok(false);
     }
     // 鍵を取り出すには数秒かかるので、そのあとの様子で、何を送るかを決め直す
-    let mut sender = tokio::task::spawn_blocking(move || settings.open()).await??;
+    let c = core.clone();
+    let Some(mut sender) = tokio::task::spawn_blocking(move || open_key(&c, &settings)).await?? else {
+        return Ok(false);
+    };
     if !see_asks(core).await? {
         return Ok(false);
     }

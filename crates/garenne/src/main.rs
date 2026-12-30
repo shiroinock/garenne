@@ -878,9 +878,8 @@ fn main() {
     }
     // 人が、通知の鍵の置き方を確かめる(何も送らない)
     if argv.get(1).is_some_and(|a| a == "push-check") {
-        match garenne::push::Settings::load().and_then(|s| s.map(|s| s.open().map(drop)).transpose()) {
-            Ok(Some(())) => println!("通知の鍵を読めて、署名もできる(何も送っていない)"),
-            Ok(None) => println!("通知は使わない(設定の push.toml が無い)"),
+        match garenne::push::check(&data_dir()) {
+            Ok(said) => println!("{said}"),
             Err(e) => {
                 eprintln!("garenne: {}", visible(&format!("{e:#}")));
                 std::process::exit(1);
