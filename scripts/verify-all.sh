@@ -16,7 +16,7 @@ verify="$root/scripts/verify.sh"
 die() { echo "verify-all.sh: $*" >&2; exit 2; }
 
 # 試し・用意(下の prepare)・待つ上限の秒。用意と秒は、docs/verify/app.md の表に合わせる。
-# 入れていないもの:kanban-speed(速さは、ほかと比べられる Mac でしか測れない)
+# 入れていないもの:kanban-speed(速さは、ほかと比べられる Mac でしか測れない)・prompt(本物の Claude Code と Codex のログインが要る)
 trials='
 switcher flow 60
 palette kanban 110

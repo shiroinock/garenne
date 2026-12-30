@@ -65,7 +65,7 @@ scripts/verify.sh app <置き場> asks 16
 | `detach` | デタッチして戻す | コードの `detach()` を見る |
 | `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |
 
-上の試しは、GitHub の Mac でもまとめて流せる(`kanban-speed` のほか。GitHub の画面の Actions から「App trial」を手で始め、1つか `all` を選ぶ。`scripts/verify-all.sh`)。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。
+上の試しは、GitHub の Mac でもまとめて流せる(`kanban-speed` と `prompt` のほか。GitHub の画面の Actions から「App trial」を手で始め、1つか `all` を選ぶ。`scripts/verify-all.sh`)。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。
 
 `keys` は届いた文字を、`detach` は切り替えの試し(`switcher`)のあとに流したときの結果を、当てにしない(届いた文字は残らず、画面の並びは前の試しから残る)。
 
