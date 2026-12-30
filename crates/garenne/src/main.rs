@@ -361,7 +361,11 @@ enum Cmd {
     /// 動いている本体が、画面が決めた今の garenne と違う garenne で動いていれば、止めて今の garenne で立て直す
     /// (包んだ画面が、立ち上げたときに呼ぶ)
     #[command(hide = true)]
-    RestartStaleCore,
+    RestartStaleCore {
+        /// 口の版が、この garenne より新しい本体も止める(アプリを前の版に戻すとき)
+        #[arg(long)]
+        newer_too: bool,
+    },
     /// PTY の持ち手として動く(試験で、garenne-pty の代わりに使う)
     #[command(hide = true)]
     PtyServe,
@@ -1455,9 +1459,9 @@ async fn run() -> Result<()> {
         Cmd::Workflow { cmd } => return workflow(cmd),
         Cmd::Policy { cmd } => return policy(cmd),
         Cmd::Profile { cmd } => return profile(cmd),
-        Cmd::RestartStaleCore => {
+        Cmd::RestartStaleCore { newer_too } => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
-            return match client::restart_stale_server(&sock, &data).await {
+            return match client::restart_stale_server(&sock, &data, *newer_too).await {
                 Ok(true) => {
                     println!("立て直した");
                     Ok(())
@@ -1587,7 +1591,7 @@ async fn run() -> Result<()> {
         | Cmd::PtyServe
         | Cmd::Far { .. }
         | Cmd::ShellSetup { .. }
-        | Cmd::RestartStaleCore
+        | Cmd::RestartStaleCore { .. }
         | Cmd::Workflow { .. }
         | Cmd::Policy { .. }
         | Cmd::Profile { .. }

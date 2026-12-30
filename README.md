@@ -1058,6 +1058,11 @@ open app/build/Garenne.app
 - 署名はアドホック(この Mac で動かすだけ)。
 - アイコンは `app/Icon/AppIcon.png`(角を丸めて影を付けた 1024px)から、macOS の `sips`・`iconutil` で `.icns` を作って入れる。元の絵は `app/Icon/artwork.png`(Codex の画像生成で作った。うさぎの巣穴が集まった丘)。
 
+- **前の版に戻す:** `~/.local/share/garenne/apps/back` を流すと、1つ前の版に戻る(もう一度流すと、元の版に戻る)。アプリが壊れて開かなくても、ターミナルから流せる。
+  - `~/Applications` か `/Applications` に置くと、それまでのアプリが `<データの置き場>/apps/<版>/` に3つまで残る(本体も、Nix の GC root で一緒に残る。そのときの画面の並びの写しも)。`back --list` で一覧、`back <版>` でその版に。
+  - 戻すと、画面を閉じて開き直し、本体をその版で立て直す。動いているエージェントは、持ち手の中で動き続ける(持ち手は替えない)。
+  - 置く前と戻す前に、下の「前の版に戻せるか」を出す。失うものがあるか、分からなければ、置くほうは `GARENNE_NO_WAY_BACK=1`、戻すほうは答えるか `--yes` を付けるまで、替えない。
+  - 試しは `scripts/app-swap-test.sh`(偽のアプリと、一時の置き場で流す。画面は出ない)。
 - **前の版に戻せるか:** `garenne records --compare <前の版の garenne>` が、いまの版の書く記録を前の版が読めるかを言う(戻せる・見えなくなるものがある・失うものがある・分からない)。比べるのは記録の形だけで、記録そのものは読まない。形が同じで意味だけが変わったものは、分からない。形はコードから作り、`schema/records.json` にも書き出す(形を変えたら `GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema` で書き出し直す。PR の差分に出る)。
 - 持ち手は、`GARENNE_PTY` で指した場所、無ければ `PATH`、無ければこのリポジトリの `result/bin/garenne-pty` から探す。見つからなければ、ターミナルに案内を出す。
 - テーマ・シェルの統合・terminfo は、libghostty と同じ固定した版のビルドのリソースを使う(`scripts/ghosttykit.sh` が `$XDG_DATA_HOME/garenne/ghostty/v1.4.0/share` に置く。`GHOSTTY_RESOURCES_DIR` で変えられる)。Ghostty の設定の `initial-command` は効かない(いつも持ち手につなぐ)。

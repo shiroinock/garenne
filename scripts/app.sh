@@ -7,6 +7,10 @@
 # ように)。新しい本体を使うには、包み直す。そこに無ければ、画面は PATH から探す。
 # 署名はアドホック(この Mac で動かすだけのため)。
 #
+# 置き場が ~/Applications か /Applications の下なら、使うアプリとみなす:替える前に、前の版に戻せるかを出し、前のアプリを
+# 残してから置く(scripts/app-swap.sh)。失うものがあるか、分からなければ、GARENNE_NO_WAY_BACK=1 を付けない限り、置かずに終わる
+# (終了コード 4 か 3)。戻すのは `<データの置き場>/apps/back`。
+#
 # 使い方: scripts/app.sh [置き場](既定は app/build/Garenne.app)
 # 要るもの: scripts/ghosttykit.sh で作った app/Frameworks/GhosttyKit.xcframework
 set -euo pipefail
@@ -36,6 +40,19 @@ for p in garenne garenne-pty garenne-vt; do
     exit 1
   fi
 done
+
+used=
+case "$dest" in "$HOME/Applications/"* | /Applications/*) used=1 ;; esac
+# 組み立てる前に言う(アプリの組み立ては長いので)
+if [ -n "$used" ]; then
+  code=0
+  "$root/scripts/app-swap.sh" check "$store/bin/garenne" "$dest" >&2 || code=$?
+  if [ "$code" != 0 ] && [ -z "${GARENNE_NO_WAY_BACK:-}" ]; then
+    echo "置かずに終わる。分かったうえで替えるなら、GARENNE_NO_WAY_BACK=1 を付けて流し直す" >&2
+    rm -f "$gcroot.new"
+    exit "$code"
+  fi
+fi
 
 (cd "$root/app" && swift build -c release)
 bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
@@ -73,8 +90,8 @@ iconutil -c icns "$iconset" -o "$tmp/Contents/Resources/AppIcon.icns"
 rm -rf "$(dirname "$iconset")"
 # garenne:// のリンクは、アプリの置き場に包んだものだけが受ける(作業場所で包んだものにも付けると、macOS がそちらを開きうる)
 urls=
-case "$dest" in
-  "$HOME/Applications/"* | /Applications/*)
+case "$used" in
+  1)
     urls='<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>io.github.shiroinock.garenne.quote</string><key>CFBundleURLSchemes</key><array><string>garenne</string></array></dict></array>'
     ;;
 esac
@@ -101,8 +118,13 @@ cat > "$tmp/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 codesign --force --sign - --timestamp=none "$tmp"
-rm -rf "$dest"
-mv "$tmp" "$dest"
+if [ -n "$used" ]; then
+  "$root/scripts/app-swap.sh" install "$tmp" "$dest"
+  rm -rf "$tmp"
+else
+  rm -rf "$dest"
+  mv "$tmp" "$dest"
+fi
 # このアプリが使う本体を、store から消されないようにする(置き場ごとの GC root)
 (cd "$root" && nix build "$store" -o "$gcroot")
 rm -f "$gcroot.new"

@@ -53,8 +53,9 @@ pub async fn request_as(sock: &Path, from: Option<String>, op: Op) -> Result<(Re
 /// 本体は、ソケットの相手の PID から見つけ、その実行ファイルで比べる(口の版に寄らない。前の版の本体は、新しい頼みを
 /// 読めないので)。止めないのは、ほかのデータの置き場の本体と、口の版が今の garenne より新しい本体(それを止めると、
 /// その版で動いているセッションの頼みが通らなくなるので)。本体を止めても、セッションは持ち手の中で動き続ける
-/// (mod と画面はつなぎ直す)
-pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
+/// (mod と画面はつなぎ直す)。`newer_too` は、人がアプリを前の版に戻すとき(`scripts/app-swap.sh`)だけ:口の版が新しい本体も
+/// 止める(その版で動いているセッションは、立て直すまで本体を呼べない)
+pub async fn restart_stale_server(sock: &Path, data: &Path, newer_too: bool) -> Result<bool> {
     let Some(current) = crate::session::garenne_for_core(data) else { return Ok(false) };
     // 印が自分を指しているときだけ(画面が今のものにできなかったまま、前の印で入れ替えないように)
     let me = std::env::current_exe()?.canonicalize()?;
@@ -91,8 +92,8 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
                 .split_once("口の版が合わない(本体 ")
                 .and_then(|(_, r)| r.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok());
             match theirs {
-                // 古い版の本体:置き場は鍵で見る
-                Some(v) if v < proto::VERSION => {
+                // 古い版の本体と、止めてよいと言われた新しい版の本体:置き場は鍵で見る
+                Some(v) if v < proto::VERSION || newer_too => {
                     if !core_lock_held(data) {
                         return Ok(false);
                     }

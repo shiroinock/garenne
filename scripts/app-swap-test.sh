@@ -1,0 +1,163 @@
+#!/bin/bash
+# scripts/app-swap.sh の試し。偽のアプリ(中身は Info.plist と印だけ)と、target/debug の garenne の写しで、置く・戻す・進むを通しで見る。
+# 画面は出さない。使っているアプリと、人のデータには触らない(全部、一時のフォルダの中)。macOS だけ。
+#
+# 使い方: scripts/app-swap-test.sh(先に cargo build)
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+swap="$root/scripts/app-swap.sh"
+g="$(cd "$(mktemp -d /tmp/gswap.XXXXXX)" && pwd -P)"
+chmod 700 "$g"
+for v in $(env | sed -n 's/^\(GARENNE_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
+export HOME="$g/home" XDG_DATA_HOME="$g/xdg" XDG_STATE_HOME="$g/state" XDG_CONFIG_HOME="$g/config" GARENNE_DATA_DIR="$g/data" \
+  GARENNE_CORE_SOCK="$g/core.sock" GARENNE_SCREEN_SOCK="$g/screen.sock" GARENNE_PTY_SOCK="$g/pty.sock" GARENNE_SWAP_TEST=1 \
+  GARENNE_USAGE_POLL_MS=0 GARENNE_NAMES_POLL_MS=0 GARENNE_WINDOWS_POLL_MS=0 GARENNE_REVERTS_POLL_MS=0 GARENNE_PHONE_PORT=0
+mkdir -p "$g/home" "$g/data" "$g/state/garenne/screen" "$g/config"
+chmod 700 "$g/data"
+echo '{"spaces":1}' > "$XDG_STATE_HOME/garenne/screen/layout.json"
+
+core_pid() { lsof -t "$g/core.sock" 2>/dev/null | head -1; }
+finish() {
+  local code=$? p
+  for p in $(lsof -t "$g/core.sock" "$g/pty.sock" 2>/dev/null | sort -u) $(cat "$g"/*.pid 2>/dev/null); do kill -TERM "$p" 2>/dev/null || true; done
+  sleep 1
+  [ "$code" = 0 ] && rm -rf "$g" || echo "落ちた。置き場は残してある: $g" >&2
+}
+trap finish EXIT
+
+n=0
+ok() { n=$((n + 1)); echo "ok $1"; }
+bad() { echo "BAD $1${2:+: $2}" >&2; exit 1; }
+is() { [ "$2" = "$3" ] && ok "$1" || bad "$1" "$2 でなく $3 のはず"; }
+has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "「$3」が無い: $2" ;; esac; }
+
+# 版ごとの garenne(中身は同じ。場所で見分ける)と、偽のアプリ
+make() { # <名前> <版>
+  mkdir -p "$g/$1/bin" "$g/$1/Garenne.app/Contents/MacOS"
+  cp "$root/target/debug/garenne" "$root/target/debug/garenne-pty" "$g/$1/bin/"
+  cat > "$g/$1/Garenne.app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>Garenne</string>
+  <key>CFBundleIdentifier</key><string>io.github.shiroinock.garenne.swap-test</string>
+  <key>CFBundleVersion</key><string>$2</string>
+  <key>GarenneVersion</key><string>見本 $1</string>
+  <key>GarenneGARENNE_BIN</key><string>$g/$1/bin/garenne</string>
+</dict></plist>
+PLIST
+  cp /usr/bin/true "$g/$1/Garenne.app/Contents/MacOS/Garenne"
+  codesign --force --sign - --timestamp=none "$g/$1/Garenne.app" 2>/dev/null
+}
+app="$g/home/Applications/Garenne.app"
+mkdir -p "$g/home/Applications"
+back="$g/data/apps/back"
+now() { /usr/libexec/PlistBuddy -c 'Print :GarenneVersion' "$app/Contents/Info.plist"; }
+runs() { ps -o comm= -p "$(core_pid)"; }
+
+make a 20260101.90000
+make b 20260101.100000
+make c 20260102.80000
+make d 20260103.80000
+make e 20260104.80000
+
+# はじめて置く:残すものは無い
+"$swap" check "$g/a/bin/garenne" "$app" > "$g/out" || bad first-check
+has first-check "$(cat "$g/out")" "前のアプリは無い"
+"$swap" install "$g/a/Garenne.app" "$app"
+is first "$(now)" "見本 a"
+"$g/a/bin/garenne" shell-setup --current > /dev/null
+"$g/a/bin/garenne" ticket list > /dev/null
+is core-a "$(runs)" "$g/a/bin/garenne"
+
+# 持ち手と、その中で動いているもの(エージェントの代わり)は、このあとずっと動き続けるか
+"$g/a/bin/garenne-pty" spawn -- /bin/sh -c "echo \$\$ > '$g/agent.pid'; exec sleep 600" > /dev/null
+for _ in $(seq 50); do [ -s "$g/agent.pid" ] && break; sleep 0.1; done
+agent="$(cat "$g/agent.pid")"
+holder="$(lsof -t "$g/pty.sock" | head -1)"
+
+# 替える:前の版が残り、戻せると言う
+has check "$("$swap" check "$g/b/bin/garenne" "$app")" "前の版に戻せる"
+"$swap" install "$g/b/Garenne.app" "$app"
+is second "$(now)" "見本 b"
+"$g/b/bin/garenne" shell-setup --current > /dev/null
+"$g/b/bin/garenne" restart-stale-core > /dev/null
+is core-b "$(runs)" "$g/b/bin/garenne"
+[ -f "$g/data/apps/20260101.90000/layout.json" ] && ok layout || bad layout
+
+# 戻す:アプリも本体も替わる。もう一度で、元の版に戻る(同じ日の 9 時と 10 時を、数として比べる)
+out="$("$back" --no-open < /dev/null)" || bad back "$out"
+is back "$(now)" "見本 a"
+is core-back "$(runs)" "$g/a/bin/garenne"
+is mark "$(sed -n 2p "$g/data/current-garenne")" "$g/a/bin/garenne"
+"$back" --no-open < /dev/null > /dev/null
+is forward "$(now)" "見本 b"
+is core-forward "$(runs)" "$g/b/bin/garenne"
+
+# 残すのは3つ。いま置いてあるものは数えない
+for v in c d e; do "$swap" install "$g/$v/Garenne.app" "$app"; done
+is newest "$(now)" "見本 e"
+is kept "$(cd "$g/data/apps" && echo */)" "20260101.100000/ 20260102.80000/ 20260103.80000/"
+has list "$("$back" --list)" "20260104.80000  見本 e  ← いま"
+"$back" 20260102.80000 --no-open < /dev/null > /dev/null
+is named "$(now)" "見本 c"
+if "$back" 20250101.1 --no-open < /dev/null > "$g/out" 2>&1; then bad gone; fi
+has gone "$(cat "$g/out")" "その版は残っていない"
+
+# 分からないときは、--yes が無ければ替えない
+mv "$g/d/bin/garenne" "$g/d/bin/garenne.real"
+printf '#!/bin/sh\n[ "$1" = records ] && exit 2\nexec "%s" "$@"\n' "$g/d/bin/garenne.real" > "$g/d/bin/garenne"
+chmod 755 "$g/d/bin/garenne"
+if "$back" 20260103.80000 --no-open < /dev/null > "$g/out" 2>&1; then bad unsure; fi
+has unsure "$(cat "$g/out")" "--yes"
+is unsure-stays "$(now)" "見本 c"
+"$back" 20260103.80000 --yes --no-open < /dev/null > /dev/null
+is unsure-yes "$(now)" "見本 d"
+
+# いまの garenne が壊れていても戻せる
+"$back" 20260102.80000 --yes --no-open < /dev/null > /dev/null
+rm "$g/c/bin/garenne"
+if "$back" --no-open < /dev/null > "$g/out" 2>&1; then bad broken; fi
+has broken "$(cat "$g/out")" "いまの版の garenne が無い"
+"$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null
+is broken-yes "$(now)" "見本 b"
+is core-broken "$(runs)" "$g/b/bin/garenne"
+
+# 口の版が新しい本体は、ふつうは止めず、戻すときだけ止める
+kill -TERM "$(core_pid)"
+for _ in $(seq 100); do [ -n "$(core_pid)" ] || break; sleep 0.1; done
+python3 -I - "$g" <<'PY' &
+import fcntl, json, os, socket, sys
+g = sys.argv[1]
+lock = open(g + "/data/core.lock", "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+if os.path.exists(g + "/core.sock"): os.unlink(g + "/core.sock")
+s = socket.socket(socket.AF_UNIX); s.bind(g + "/core.sock"); os.chmod(g + "/core.sock", 0o600); s.listen(8)
+open(g + "/newer.pid", "w").write(str(os.getpid()))
+while True:
+    c, _ = s.accept()
+    try:
+        if c.makefile().readline(): c.sendall((json.dumps({"ok": False, "error": "口の版が合わない(本体 99、呼び手 5)"}) + "\n").encode())
+    except OSError: pass
+    c.close()
+PY
+for _ in $(seq 50); do [ -f "$g/newer.pid" ] && break; sleep 0.1; done
+"$g/b/bin/garenne" restart-stale-core > /dev/null
+kill -0 "$(cat "$g/newer.pid")" 2>/dev/null && ok newer-stays || bad newer-stays
+"$g/b/bin/garenne" restart-stale-core --newer-too > /dev/null
+is newer-replaced "$(runs)" "$g/b/bin/garenne"
+
+is agent-alive "$(ps -o ppid= -p "$agent" | tr -d ' ')" "$holder"
+has agent-listed "$("$g/a/bin/garenne-pty" list)" '"id"'
+
+# 本体が Nix の store にあれば、残した版と一緒に根を残し、古い版を消すと根も消える
+if core="$(command -v nix-store > /dev/null && printf 'garenne' > "$g/garenne" && nix-store --add "$g/garenne")"; then
+  make f 20260105.80000
+  /usr/libexec/PlistBuddy -c "Set :GarenneGARENNE_BIN $core/bin/garenne" "$g/f/Garenne.app/Contents/Info.plist"
+  "$swap" install "$g/f/Garenne.app" "$app"
+  "$swap" install "$g/e/Garenne.app" "$app"
+  is root "$(readlink "$g/data/apps/20260105.80000/core")" "$core"
+  has root-known "$(nix-store --query --roots "$core")" "/20260105.80000/core"
+fi
+
+echo "done $n"
