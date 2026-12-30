@@ -58,9 +58,15 @@ note() {
 }
 
 # 終わるとき:作りかけを片付け、アプリを閉じたまま途中で止まったなら、開き直す
-closed=""
+closed="" env_file=""
 finish() {
-  [ -z "$app" ] || rm -rf "$app.tmp.$$"
+  # 環境には鍵が入っていることがあるので、残さない
+  [ -z "$env_file" ] || rm -f "$env_file"
+  if [ -n "$app" ]; then
+    # 名前を替える合間に止まったなら、元のものを戻す
+    if [ ! -e "$app" ] && [ -e "$app.old.$$" ]; then mv "$app.old.$$" "$app"; fi
+    rm -rf "$app.tmp.$$"
+  fi
   rm -rf "$apps/.lock"
   if [ -n "$closed" ] && [ -z "$no_open" ] && [ -e "$app" ]; then
     echo "途中で止まったので、アプリを開き直す" >&2
@@ -70,18 +76,20 @@ finish() {
 
 # 入れ替えが2つ重ならないようにする
 lock() {
-  local pid
+  local pid held
   mkdir -p "$apps"
   chmod 700 "$apps"
   if [ -d "$apps/.lock" ]; then
     # 落ちて残ったものは片付ける(番号が無いのは、作った直後か、書く前に落ちたもの)
     [ -s "$apps/.lock/pid" ] || sleep 1
-    pid="$(cat "$apps/.lock/pid" 2>/dev/null || true)"
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then rm -rf "$apps/.lock"; fi
+    # 番号は使い回されるので、立った時刻も比べる
+    held="$(cat "$apps/.lock/pid" 2>/dev/null || true)"
+    pid="${held%% *}"
+    if [ -z "$pid" ] || [ "$held" != "$pid $(ps -o lstart= -p "$pid" 2>/dev/null || true)" ]; then rm -rf "$apps/.lock"; fi
   fi
   mkdir "$apps/.lock" 2>/dev/null || die "ほかの入れ替えが動いている(PID $(cat "$apps/.lock/pid" 2>/dev/null))"
   trap finish EXIT
-  echo $$ > "$apps/.lock/pid"
+  echo "$$ $(ps -o lstart= -p $$)" > "$apps/.lock/pid"
 }
 
 # いまの版の garenne $1 が書いた記録を、これから使う版の garenne $2 が読めるか。わけを出し、終了コードで返す。$3 が --ahead なら、
@@ -245,18 +253,20 @@ quit() {
 login=()
 login_env() {
   local sh="${SHELL:-/bin/zsh}" out base=() v how
-  out="$(mktemp "${TMPDIR:-/tmp}/garenne-env.XXXXXX")"
+  env_file="$(mktemp "${TMPDIR:-/tmp}/garenne-env.XXXXXX")"
+  out="$env_file"
   for v in HOME USER LOGNAME TMPDIR LANG SSH_AUTH_SOCK; do [ -z "${!v:-}" ] || base+=("$v=${!v}"); done
   base+=("SHELL=$sh" PATH=/usr/bin:/bin:/usr/sbin:/sbin)
   for how in "5 -l -i" "2 -l"; do
     : > "$out"
-    # シェルの設定が止まったら、立てた子ごと止める(対話シェルは SIGTERM を無視する)
+    # 端末から切り離して立てる(つながったままだと、対話シェルが端末を取ろうとして止まる)。シェルの設定が止まったら、立てた子ごと
+    # 止める(対話シェルは SIGTERM を無視する)
     # shellcheck disable=SC2016,SC2086
-    if env -i "${base[@]}" GARENNE_ENV_OUT="$out" /usr/bin/perl -e '
+    if env -i "${base[@]}" GARENNE_ENV_OUT="$out" /usr/bin/perl -MPOSIX=setsid -e '
       my ($wait, @run) = @ARGV;
       my $pid = fork() // exit 1;
-      if (!$pid) { setpgrp(0, 0); open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null"; exec @run; exit 127 }
-      $SIG{ALRM} = sub { kill "KILL", -$pid; exit 1 };
+      if (!$pid) { setsid(); open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null"; exec @run; exit 127 }
+      $SIG{$_} = sub { kill "KILL", -$pid; exit 1 } for qw(ALRM INT TERM HUP);
       alarm $wait;
       waitpid $pid, 0;
       exit($? == 0 ? 0 : 1)' ${how%% *} "$sh" ${how#* } -c '/usr/bin/env -0 > "$GARENNE_ENV_OUT"' && [ -s "$out" ]; then

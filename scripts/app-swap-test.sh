@@ -226,6 +226,25 @@ kill -0 "$stuck" 2>/dev/null && bad stuck-killed || ok stuck-killed
 mkdir "$g/data/apps/.lock"
 "$swap" install "$g/b/Garenne.app" "$app"
 [ -d "$g/data/apps/.lock" ] && bad stale-lock || ok stale-lock
+# 番号だけ同じ、別のプロセスのものも
+mkdir "$g/data/apps/.lock"
+echo "$$ Mon Jan  1 00:00:00 2001" > "$g/data/apps/.lock/pid"
+"$swap" install "$g/b/Garenne.app" "$app"
+ok reused-lock
+# 動いているものの鍵は、取らない
+mkdir "$g/data/apps/.lock"
+echo "$$ $(ps -o lstart= -p $$)" > "$g/data/apps/.lock/pid"
+if "$swap" install "$g/b/Garenne.app" "$app" > "$g/out" 2>&1; then bad live-lock; fi
+has live-lock "$(cat "$g/out")" "ほかの入れ替えが動いている"
+rm -rf "$g/data/apps/.lock"
+
+# 名前を替える合間に止まっても、アプリが無くならない
+mkdir -p "$g/shim"
+printf '#!/bin/sh\ncase "$1" in *.tmp.*) kill -TERM $PPID; sleep 1 ;; esac\nexec /bin/mv "$@"\n' > "$g/shim/mv"
+chmod 755 "$g/shim/mv"
+sed "s|^PATH=.*|PATH=$g/shim:/usr/bin:/bin:/usr/sbin:/sbin:\$PATH|" "$back" > "$g/back-cut"
+if bash "$g/back-cut" --yes --no-open --app "$app" < /dev/null > /dev/null 2>&1; then bad cut; fi
+is cut "$(now)" "見本 b"
 
 # 立て直した本体に、流したシェルの環境を渡さない
 CLAUDECODE=1 SECRET_FOR_TEST=1 "$back" --yes --no-open < /dev/null > /dev/null 2>&1
@@ -233,6 +252,12 @@ CLAUDECODE=1 SECRET_FOR_TEST=1 "$back" --yes --no-open < /dev/null > /dev/null 2
 CLAUDECODE=1 SECRET_FOR_TEST=1 "$back" 20260104 --yes --no-open < /dev/null > /dev/null 2>&1
 case "$(ps -E -o command= -p "$(core_pid)")" in *SECRET_FOR_TEST* | *CLAUDECODE*) bad clean-env ;; *) ok clean-env ;; esac
 has zshrc "$(ps -E -o command= -p "$(core_pid)")" "FROM_ZSHRC=1"
+# 端末から流しても同じ(対話シェルが、端末を取ろうとして止まらない)
+"$swap" install "$g/b/Garenne.app" "$app"
+script -q /dev/null "$back" 20260104 --yes --no-open > /dev/null 2>&1 < /dev/null
+is terminal "$(now)" "見本 e"
+has terminal-zshrc "$(ps -E -o command= -p "$(core_pid)")" "FROM_ZSHRC=1"
+[ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'garenne-env.*' -newer "$g/home/.zshrc" 2>/dev/null)" ] && ok env-gone || bad env-gone
 "$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null 2>&1
 
 # 本体を版のフォルダに持つアプリ(リリースで配る形。Info.plist に本体の場所が無い)を、広げた所から置く・戻す
