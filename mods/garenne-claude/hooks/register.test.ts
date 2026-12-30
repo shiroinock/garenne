@@ -41,12 +41,15 @@ function fakeCore(
     // 動いている副エージェントと、garenne subagents の終了コード
     agents?: () => AgentInfo[]
     subagentsExit?: () => number
+    // garenne turn begun の終了コード
+    begunExit?: () => number
   } = {},
 ) {
   const shown: string[] = []
   const given: string[] = []
   const acks: { upto: string; session: string | undefined; afterSubmits: number }[] = []
   const turns: string[] = []
+  const begun: (string | undefined)[] = []
   const contexts: (readonly string[] | undefined)[] = []
   const conversations: { id: string; session: string | undefined }[] = []
   let summaryCalls = 0
@@ -61,6 +64,11 @@ function fakeCore(
     if (e.argv[1] === 'subagents') {
       const exitCode = opts.subagentsExit?.() ?? 0
       if (exitCode === 0) subagents.push(JSON.parse(String(e.init?.stdin)))
+      return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (e.argv[1] === 'turn' && e.argv[2] === 'begun') {
+      begun.push(e.init?.env?.GARENNE_SESSION_ID)
+      const exitCode = opts.begunExit?.() ?? 0
       return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     if (e.argv[1] === 'turn') turns.push(e.argv[2] ?? '')
@@ -127,6 +135,7 @@ function fakeCore(
     shown,
     given,
     turns,
+    begun,
     statuses,
     subagents,
     submitted,
@@ -181,6 +190,24 @@ test('ターンが動いているあいだは渡さず、終わってから渡�
   await $.turn.complete(done('t1'))
   await clock.settle()
   expect(core.submitted).toEqual([NUDGE])
+})
+
+test('最初の頼みを受け取ったら、届くまで本体に知らせ、届いたあとは知らせない', async ($, on) => {
+  const clock = mock.clock(on)
+  let exit = 1
+  const core = fakeCore(on, { session: 'lead', begunExit: () => exit })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  // サブエージェントのターンは数えない
+  await $.turn.start({ text: 'x', turnId: 't0', agentId: 'a1' })
+  await clock.settle()
+  expect(core.begun).toEqual([])
+  for (const turnId of ['t1', 't2', 't3']) {
+    await $.turn.start({ text: 'x', turnId })
+    await $.turn.complete(done(turnId))
+    await clock.settle()
+    exit = 0
+  }
+  expect(core.begun).toEqual(['lead', 'lead'])
 })
 
 test('人の割り込みのあとは、人の次の1行まで待ち、そのあと声をかけ直す', async ($, on) => {

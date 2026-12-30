@@ -592,7 +592,36 @@ async fn change(
                 &format!("チケット {id} は、タスク {task} に移った。手を付けていれば、止めて様子を伝える。"),
             )
             .await;
-            Ok(Response { tickets: Some(vec![t]), ..res })
+            // 担当を記録したあとで見る(記録する前に始まったものは、tell_begun が頼んだ人を見つけられないので、ここで伝える)
+            let stage = stage_of(core, res.session.as_deref()).await;
+            Ok(Response { tickets: Some(vec![t]), stage, ..res })
+        }
+    }
+}
+
+/// セッション `id` が、まだ最初の頼みを受け取っていないなら、その段
+async fn stage_of(core: &Arc<Core>, id: Option<&str>) -> Option<crate::session::Stage> {
+    let id = id?.to_string();
+    with_sessions(core, move |s, _| Ok(s.get(&id).and_then(|r| r.stage))).await.ok().flatten()
+}
+
+/// リード `lead` が最初の頼みを受け取ったことを、チケットを渡したセッションに知らせる(人が画面や外のターミナルで始めたものは、
+/// 一覧に出るので知らせない)
+pub(super) async fn tell_begun(core: &Arc<Core>, lead: &str) {
+    let me = lead.to_string();
+    let given = with_tickets(core, move |ts| {
+        let mine = |t: &&Ticket| t.assignee().is_some_and(|a| a.lead.as_ref() == Some(&me));
+        let by = |t: &Ticket| Some((t.moves.last()?.by.clone()?, t.title.clone()));
+        Ok(ts.all().into_iter().filter(mine).filter_map(by).collect::<Vec<_>>())
+    })
+    .await;
+    for (by, title) in given.unwrap_or_default() {
+        if by == lead || by == crate::TASK_SENDER {
+            continue;
+        }
+        let body = format!("「{title}」のリードが、最初の頼みを受け取って始まった。");
+        if let Err(e) = super::deliver::core_notify(core, by.clone(), crate::proto::Kind::Info, body).await {
+            eprintln!("garenne: リードが始まったことを {by} に知らせられない: {e:#}");
         }
     }
 }
@@ -729,6 +758,7 @@ async fn leads(core: &Arc<Core>) -> Result<Leads> {
     let mut tasks = Vec::new();
     for t in open_tasks(core).await? {
         let running = contact_lead(core, &t).await.is_some();
+        let stage = if running { stage_of(core, t.lead.as_deref()).await } else { None };
         let (c, lead) = (core.clone(), t.lead.clone());
         let (dir, start) = (t.worktree.clone(), t.start.clone());
         let (unread, files) = tokio::task::spawn_blocking(move || {
@@ -747,8 +777,9 @@ async fn leads(core: &Arc<Core>) -> Result<Leads> {
         })
         .await?;
         tasks.push(LeadView {
-            free: running && !task_busy(core, &t).await,
+            free: running && stage.is_none() && !task_busy(core, &t).await,
             running,
+            stage,
             unread,
             tickets,
             files,

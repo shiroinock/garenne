@@ -190,6 +190,14 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             with_sessions(core, move |s, _| s.set_conversation(&id, &conversation)).await?;
             Ok(Response { ok: true, ..Default::default() })
         }
+        Op::Begun => {
+            let id = from.context("始まったことは、セッションからしか届けられない")?;
+            let me = id.clone();
+            if with_sessions(core, move |s, _| s.reached(&me, None)).await? {
+                super::tickets::tell_begun(core, &id).await;
+            }
+            Ok(Response { ok: true, ..Default::default() })
+        }
         Op::Subagents { report } => {
             let id = from.context("副エージェントは、セッションからしか届けられない")?;
             with_sessions(core, move |s, c| {

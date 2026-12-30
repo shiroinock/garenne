@@ -191,6 +191,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         (Op::RegisterCodex { .. } | Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
         _ => false,
     };
+    let to = if let Op::Notify { to, .. } = &req.op { Some(to.clone()) } else { None };
     let mut summary = None;
     // Codex のスレッドを、いまの会話として記録する(resume で同じ ID を引き直すため)
     let mut conversation: Option<(String, String)> = None;
@@ -279,6 +280,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::NotifyRole { .. }
         | Op::NotifyUp { .. }
         | Op::Conversation { .. }
+        | Op::Begun
         | Op::Subagents { .. }
         | Op::ScreenSocket
         | Op::TaskNew { .. }
@@ -332,5 +334,9 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             None => eprintln!("garenne: 本体の PATH に codex が無いので、声かけを積めない({session})"),
         }
     }
-    Ok(Response { ok: true, status: Some(status), notices, role: peek_role, summary, ..Default::default() })
+    let stage = to.and_then(|to| {
+        let sessions = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.get(&to).filter(|r| !r.stopped)?.stage
+    });
+    Ok(Response { ok: true, status: Some(status), notices, role: peek_role, summary, stage, ..Default::default() })
 }

@@ -220,6 +220,8 @@ const s = {
   session: undefined as string | undefined,
   garenne: 'garenne',
   busy: false,
+  // 最初の頼みを受け取ったと、本体に届いた
+  begun: false,
   held: false,
   arrived: 0,
   read: 0,
@@ -285,6 +287,7 @@ function reset(): void {
   Object.assign(s, {
     session: undefined,
     busy: false,
+    begun: false,
     held: false,
     arrived: 0,
     read: 0,
@@ -756,6 +759,19 @@ async function sendTurn($: Ctx, event: 'interrupted' | 'human-line', session: st
   }
 }
 
+/** 最初の頼みを受け取ったと、本体に知らせる。届かなければ、次のターンでもう一度知らせる(本体は、2回めからは何もしない) */
+async function tellBegun($: Ctx): Promise<void> {
+  if (!s.session) return
+  const gen = s.generation
+  try {
+    const r = await $.process.run([s.garenne, 'turn', 'begun'], {
+      env: { GARENNE_SESSION_ID: s.session },
+      timeoutMs: TURN_TIMEOUT_MS,
+    })
+    if (r.exitCode === 0 && gen === s.generation) s.begun = true
+  } catch {}
+}
+
 async function follow($: Ctx, id: string, gen: number): Promise<void> {
   while (gen === s.generation) {
     let rest = ''
@@ -854,6 +870,7 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       s.busy = true
       sendStatus($, { state: 'working' })
+      if (!s.begun) void tellBegun($)
       s.turnSeq++
       // 中身を渡した文のターンが始まった:渡した分までを済ませる
       const i = s.pendingAcks.findIndex(p => e.text.includes(p.tag))

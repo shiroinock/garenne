@@ -132,6 +132,8 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         wrapper_pid,
         wrapper_start: wrapper_pid.and_then(process_start),
         role: carried_role,
+        // 続きから立てたものは、もう始まっている
+        stage: resume.is_none().then_some(crate::session::Stage::Spawned),
         // 新しい ID を付けたときも、どの会話の続きかは覚えておく(会話の ID が届くのは、あとになることがある)
         talks: resume.iter().cloned().collect(),
         conversation: resume.filter(|_| resumed),

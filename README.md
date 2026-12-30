@@ -46,7 +46,7 @@ garenne inbox --peek --session lead              # 済ませずに、済んで�
 garenne start claude --model sonnet -- "最初のプロンプト"   # ID を出す。--attach で、そのままつなぐ
 garenne start codex --model gpt-6.2-sol --effort high --cwd ~/git/foo
 garenne start --tier standard --role implement -- "最初のプロンプト"   # エージェントとモデルを、プロファイル(下の「プロファイル」)から引く
-garenne sessions                                          # ID・エージェント・役・様子(running・exited・gone)・作業フォルダ
+garenne sessions                                          # ID・エージェント・役・様子(not-begun・running・exited・gone)・作業フォルダ
 garenne attach claude-k3x9q2
 garenne stop claude-k3x9q2                                # 止める。止まったものをもう一度止めると、持ち手の一覧から外れる
 ```
@@ -797,6 +797,7 @@ garenne status idle | done | error | clear
 ```
 
 - 状態の形は、ターミナルの Program Status(OSC 7501)にそろえる。`msg`・`title` は1行に詰め、200 文字で切る。
+- 立てたセッションは、最初の頼みを受け取るまで「まだ始まっていない」と出す(`sessions` では `not-begun`、`task show`・`ticket leads`・`ticket start` の答え・`notify` の答えにも)。ログインやフォルダを信用するかの確かめで止まっているものが、動いているように見えないように。時間では決めず、エージェントの hook が届いたことで進める:プロセスを立てた(`stage` が `spawned`)→ エージェントが始まった(`ready`)→ 最初の頼みを受け取った(`stage` が無くなる)。始まったら、チケットを渡したセッションに知らせる。記録に残すので、本体が起動し直しても戻らない。段の無い、前の版が書いた記録は、始まっているとみなす。
 - 本体がセッションを立てるとき、`garenne-pty` が子に `GARENNE_PTY_SOCK`(`garenne-pty` のソケット)と `GARENNE_STATUS_TOKEN`(セッションごとの印)を渡す。`garenne status` は印を添えてソケットに送り、`garenne-pty` は印からセッションを引く。PTY には書かない(エージェントの TUI の出力と入り混じらないように)。
 - garenne のセッションの外や、送れないときは、何もせずに 0 で終わる。引数が違っても 0 で終わる(hook の失敗でエージェントを止めないように)。
 - 子が終わったら、終了コードで `done` か `error` にする(`garenne stop` で止めたものは `done`)。

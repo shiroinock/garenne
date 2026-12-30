@@ -597,6 +597,8 @@ fn work_is_linked_to_its_ticket() {
     let repo = repo_with_origin(&dir);
     let repo = repo.to_str().unwrap();
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    // まだ始まっていない相手だと、その一言が付くので、始まったことにしておく
+    ok(&l.cli_as(Some(&desk), &["turn", "begun"]));
     let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
     let (a, b, c) = (add("Alpha"), add("Beta"), add("Gamma"));
     let task = ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
@@ -989,4 +991,37 @@ fn a_done_ticket_with_a_later_plan_is_reopened_after_a_crash() {
     std::fs::write(&path, lines.join("\n") + "\n").unwrap();
     l.restart_with(&[("GARENNE_TASK_POLL_MS", "200")]);
     until(&l, "戻らない", || ticket(&l, &a)["state"] == "assigned");
+}
+
+#[test]
+fn starting_a_ticket_says_it_has_not_begun_yet() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    let o = l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]);
+    let task = ok(&o).trim().to_string();
+    let said = String::from_utf8(o.stderr).unwrap();
+    assert!(said.contains("まだ始まっていない") && said.contains("始まったら知らせる"), "{said}");
+    // どの一覧でも、始まったとは言わない
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    let v = &leads(&l)["tasks"][0];
+    assert_eq!((&v["stage"], &v["free"]), (&"spawned".into(), &false.into()), "{v}");
+    assert!(ok(&l.cli(&["ticket", "leads"])).contains("まだ始まっていない"));
+    assert!(ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
+    assert!(unread(&l, &desk).is_empty());
+    // 始まったら、頼んだ窓口に1回だけ知らせる
+    for _ in 0..2 {
+        ok(&l.cli_as(Some(&lead), &["turn", "begun"]));
+    }
+    let got = unread(&l, &desk);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0]["body"].as_str().unwrap().contains("「Alpha」のリードが、最初の頼みを受け取って始まった"),
+        "{got:?}"
+    );
+    assert!(!ok(&l.cli(&["ticket", "leads"])).contains("まだ始まっていない"));
+    assert!(!ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
 }

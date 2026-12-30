@@ -313,7 +313,11 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 TicketAct::Start { id, why, said: human, base, name, agent, named, model, effort, env, cols, rows };
             let res = ask(sock, act).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
-            eprintln!("garenne: 「{}」のリードを立てた(ブランチ {})", visible_line(&t.title), visible(&t.branch));
+            let at = match res.stage {
+                Some(s) => format!("。{}。始まったら知らせる", s.text()),
+                None => String::new(),
+            };
+            eprintln!("garenne: 「{}」のリードを立てた(ブランチ {}){at}", visible_line(&t.title), visible(&t.branch));
             println!("{}", t.id);
         }
         TicketCmd::Done { id, by_pr, why, anyway } => {
@@ -476,9 +480,10 @@ fn print_leads(l: &Leads, names: &Names) {
         }
     }
     for t in &l.tasks {
-        let state = match (t.running, t.free) {
-            (false, _) => "動いていない",
-            (_, true) => "手が空いている",
+        let state = match (t.running, t.stage, t.free) {
+            (false, _, _) => "動いていない",
+            (_, Some(s), _) => s.text(),
+            (_, _, true) => "手が空いている",
             _ => "作業中",
         };
         // 下の「重なりそう」と同じ呼び名にする(どのリードのことか、突き合わせられるように)
