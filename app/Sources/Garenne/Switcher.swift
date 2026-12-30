@@ -30,7 +30,7 @@ final class SwitcherState: ObservableObject {
         // 重ねた画面(検索欄など)に受け手が移るまでの合間に打った字が、下のターミナルやビューワーに入らないよう、先に外す
         // (アプリが手前に無いあいだは keyWindow が空なので、ターミナルが受け手の窓を探す)
         for w in NSApp.windows where w.firstResponder is TerminalNSView || w.firstResponder is FocusSink.SinkView
-            || ViewerView.contains(w.firstResponder) {
+            || PaneContent.holds(w.firstResponder) {
             w.makeFirstResponder(nil)
         }
     }
