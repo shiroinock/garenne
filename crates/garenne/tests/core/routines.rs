@@ -203,12 +203,14 @@ fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
         std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         std::fs::rename(tmp, p).unwrap();
     };
-    let used = |codex: u32| {
+    // 時計が `at` に来るまでは `old`、来たら `new` を答える(先に数字だけ替えると、混んでいるときに、前の時刻のものとして残る)
+    let used = |old: u32, new: u32, at: u64| {
         fake("claude", "exit 1".into());
         fake(
             "codex",
             format!(
-                "read a; read b; read c\necho '{{\"id\":2,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":{codex},\"windowDurationMins\":10080,\"resetsAt\":{resets}}}}}}}}}'\nexec sleep 600"
+                "read a; read b; read c\nused={old}; [ \"$(cat '{}')\" -ge {at} ] && used={new}\necho '{{\"id\":2,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":'$used',\"windowDurationMins\":10080,\"resetsAt\":{resets}}}}}}}}}'\nexec sleep 600",
+                clock.display()
             ),
         );
     };
@@ -235,7 +237,7 @@ fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
         let all = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
         all.filter(|v| v["name"] == name && v["t"] != "on").collect()
     };
-    used(5);
+    used(5, 5, 0);
     set(T + 2 * DAY);
     codex_seen(5, T + 2 * DAY);
     assert!(
@@ -252,7 +254,7 @@ fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
 
     // 後半で余りそうなら、余っているほうに渡すチケットを1枚書く。長く空いたあとでも、数字を聞き直す
     ok(&l.cli(&["routine", "on", "more"]));
-    used(10);
+    used(5, 10, T + 5 * DAY);
     set(T + 5 * DAY);
     until(&l, "書かない", || !tickets(&l).is_empty() && looked("more").len() == 1);
     let t = tickets(&l).remove(0);
@@ -284,7 +286,7 @@ fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
     ok(&l.cli(&["ticket", "done", &mine]));
 
     // この1日で急に増えたら始めない
-    used(60);
+    used(10, 60, T + 5 * DAY + 12 * HOUR);
     set(T + 5 * DAY + 12 * HOUR);
     until(&l, "見送らない", || looked("more").len() == 3);
     assert!(looked("more")[2]["why"].as_str().unwrap().contains("急に増えた"), "{:?}", looked("more"));

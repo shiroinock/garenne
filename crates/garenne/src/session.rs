@@ -572,7 +572,7 @@ pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
     if !keep(&shared) {
         relink(&shared, &target)?;
     }
-    crate::windows::write_gates(&dir, None)?;
+    crate::windows::write_gates(data, &dir, None)?;
     Ok(dir)
 }
 
@@ -591,7 +591,7 @@ pub fn relink_session_bins(data: &Path, exe: &Path) -> Result<()> {
             relink(&link, &target)?;
             // 包みの無い版から動いているセッションにも、包みを置く
             if let Some(dir) = link.parent().filter(|d| *d != bin) {
-                crate::windows::write_gates(dir, None)?;
+                crate::windows::write_gates(data, dir, None)?;
             }
         }
     }

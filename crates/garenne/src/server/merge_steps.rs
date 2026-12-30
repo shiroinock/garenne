@@ -70,7 +70,7 @@ fn ready(t: &TaskRec, head: &str, waited: Waited) -> Result<Ready> {
         );
         return Ok(Ready::Ask(Consent::Resend, sent.to_string(), why));
     }
-    let at = github::origin(Path::new(&t.worktree))?;
+    let at = github::origin_as(Path::new(&t.worktree), t.origin.as_deref())?;
     // 聞かずにマージする設定でも、待つことが残っているあいだは進めない
     let ask = merge::setting(&at)?.merge == When::Ask || t.open_holds().next().is_some();
     if ask && !f.consented(Consent::Merge, head) {
@@ -199,7 +199,7 @@ fn leave(t: &TaskRec, going: &dyn Fn() -> bool) -> Result<Left> {
         return Ok(Left::Skipped("見送った小さい指摘は無い".into()));
     }
     let dir = Path::new(&t.worktree);
-    let at = github::origin(dir)?;
+    let at = github::origin_as(dir, t.origin.as_deref())?;
     let Some(issue) = merge::setting(&at)?.nits else {
         return Ok(Left::Skipped(format!(
             "小さい指摘が {} 件ある。書く issue の設定が無いので、記録に残すだけにした",
