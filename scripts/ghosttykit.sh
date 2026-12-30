@@ -14,7 +14,7 @@
 # GitHub の画面のテストで、ビルドしたものを使い回すための口(.github/workflows/cache.yml と app-trial.yml だけが使う。配るものには使わない):
 #   ghosttykit.sh key            いまの作り方を表す名前。1つでも変われば別の名前になる
 #   ghosttykit.sh pack <ファイル>  置いてあるものを、名前と一緒に1つのファイルにまとめる
-#   ghosttykit.sh take <ファイル>  main の cache.yml が GitHub の Mac で作ったものかと、名前が同じかを確かめてから、置く
+#   ghosttykit.sh take <ファイル>  main の cache.yml が署名したものかと、名前が同じかを確かめてから、置く
 #
 # 要るもの: Xcode(macOS 26 の SDK)と Metal Toolchain(xcodebuild -downloadComponent MetalToolchain)
 set -euo pipefail
@@ -95,12 +95,12 @@ PLIST
   echo "ヘッダーだけを置いた(できたアプリは動かない): $dest"
 }
 
-# 版・パッチ・zig と外のソース(flake.lock が決める)・Xcode。Xcode は、使う場所の名前(…/Xcode_27.3.app/…)で見る
+# 版・ビルドの仕方・zig と外のソース(flake.lock と、flake.nix の ghostty-deps の行)・Xcode。Xcode は、使う場所の名前(…/Xcode_27.3.app/…)で見る
 key() {
   case "${DEVELOPER_DIR:-}" in */Xcode_*.app/*) ;; *) echo "DEVELOPER_DIR に、版の付いた Xcode の場所が要る" >&2; exit 1 ;; esac
   (
     cd "$root"
-    { cat scripts/ghosttykit.sh flake.lock; echo "$DEVELOPER_DIR"; } | shasum -a 256 | cut -c1-40
+    { cat scripts/ghosttykit.sh flake.lock; grep -F "ghostty-deps = " flake.nix; echo "$DEVELOPER_DIR"; } | shasum -a 256 | cut -c1-40
   ) | sed 's/^/garenne-ghostty-v1-/'
 }
 

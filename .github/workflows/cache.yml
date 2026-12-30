@@ -14,11 +14,13 @@ concurrency:
 permissions:
   contents: read
 
-cache-mode: write
+# Only the jobs that save may write. The token that a job gets for the cache is limited to this.
+cache-mode: read
 
 jobs:
   save:
     name: save(${{ matrix.system }})
+    cache-mode: write
     strategy:
       fail-fast: false
       matrix:
@@ -105,9 +107,10 @@ jobs:
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
 
-  # Runs the build scripts of Ghostty and its parts, so it can only read, and holds no key.
+  # Runs the build scripts of Ghostty and its parts, so it can write nothing, not even the cache, and holds no key.
   ghostty-build:
     needs: ghostty-look
+    cache-mode: none
     if: ${{ needs.ghostty-look.outputs.hit != 'true' }}
     runs-on: xcode-27
     timeout-minutes: 60
@@ -137,7 +140,8 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ghostty
+          # Sent as it is, under its own name, so that the job that signs has nothing to unpack.
+          archive: false
           path: ${{ runner.temp }}/ghostty.tar.gz
           retention-days: 1
           if-no-files-found: error
@@ -145,6 +149,7 @@ jobs:
   # The only job here that can sign. It builds nothing, checks out nothing, and never unpacks the file.
   ghostty-save:
     needs: [ghostty-look, ghostty-build]
+    cache-mode: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -155,8 +160,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ghostty
+          name: ghostty.tar.gz
           path: /tmp/garenne-ghostty
+          skip-decompress: true
 
       - name: The file is the one that was built
         run: |
