@@ -107,7 +107,6 @@ pub(super) async fn answer_question(
     with_questions_read(core, move |q| q.check(&again.0, &again.1, again.2, again.3).map(drop)).await??;
     with_tasks(core, crate::recall::by_answer).await?;
     let q = with_questions(core, move |q| q.answer(&ask, &choice, text, who)).await?;
-    super::would_say::note(core, &q).await;
     tell_askers(core).await;
     if let Some(a) = &q.answer {
         tell_desk(core, a, q.task.as_deref().zip(q.title.as_deref()), Some(&q.by)).await;
