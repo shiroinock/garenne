@@ -1095,6 +1095,17 @@ fn answering_a_question_marks_that_question_as_read() {
     // エージェントが変えたことは、また読んでいないものになる
     ok(&l.cli_as(desk_, &["ticket", "edit", &a, "--title", "Alpha 2"]));
     assert_eq!(left().last().unwrap(), &("ticket_edited".into(), "Alpha 2".into()));
+    // 人には、同じものを1行にまとめて出す。行の名前で、その行の全部を読んだとできる
+    ok(&l.cli_as(desk_, &["ticket", "edit", &a, "--title", "Alpha 3"]));
+    let shown = ok(&l.cli(&["since"]));
+    assert!(shown.contains("4 件(3 行にまとめた)") && shown.contains("書き直した → 書き直した"), "{shown}");
+    let place = |what: &str| shown.find(what).unwrap_or_else(|| panic!("{what} が無い: {shown}"));
+    assert!(
+        place("あなたの答えを待っている") < place("「いつ」") && place("「いつ」") < place("「Alpha 3」"),
+        "{shown}"
+    );
+    ok(&l.cli(&["since", "--read", &format!("ticket:{a}")]));
+    assert_eq!(left(), two);
     // 1回で、いまの所まで読んだことにできる
     ok(&l.cli(&["since", "--read"]));
     assert_eq!(left(), []);

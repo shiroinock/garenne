@@ -1907,7 +1907,8 @@ pub(crate) fn facts(id: &str, raw: &[u8], copies: &mut crate::since::Copies) -> 
             add(Thing::Ask(a.id.clone()), Did::AskGone, &a.question, None);
         }
         for a in now.iter().filter(|a| !same(&asks, a)) {
-            add(Thing::Ask(a.id.clone()), Did::Asked, &a.question, None);
+            let did = if a.for_human() { Did::Asked } else { Did::AskedAgent };
+            add(Thing::Ask(a.id.clone()), did, &a.question, None);
         }
     }
     copies.extend(rec.iter().flat_map(|t| &t.answers).filter_map(|a| a.told.as_ref()?.notice()));

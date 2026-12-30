@@ -613,8 +613,15 @@ pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
                 (id, Did::TicketEdited, None)
             }
             Event::Moved { id, moved } => {
-                let why = moved.said.or(moved.why).map(|w| format!("({w})")).unwrap_or_default();
-                (id, Did::TicketMoved, Some(format!("{}{why}", moved.to.label())))
+                let why = moved.said.or(moved.why);
+                let did = match moved.to {
+                    State::Candidate => Did::TicketBack,
+                    State::Todo => Did::TicketPicked,
+                    State::Assigned => Did::TicketGiven,
+                    State::Done => Did::TicketDone,
+                    State::Cancelled => Did::TicketCancelled,
+                };
+                (id, did, why)
             }
             // 並べ替え・短い名前・起こした数は、仕事の様子を変えない。候補への1回だけの移し替えは、そのときに知らせてある
             Event::Named { .. } | Event::Ordered { .. } | Event::Swept { .. } | Event::Woke { .. } => continue,

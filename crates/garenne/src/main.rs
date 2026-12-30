@@ -194,17 +194,20 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<QueueCmd>,
     },
-    /// 人がまだ読んでいない出来事を、起きた順に出す(PR・CI・チケット・質問・メインエージェントへの知らせ)。出しただけでは、
-    /// 読んだことにならない。印を動かせるのは人だけ
+    /// 人がまだ読んでいない出来事を、同じ PR・チケット・質問ごとに1行にまとめて出す。出しただけでは、読んだことにならない。
+    /// 印を動かせるのは人だけ
     Since {
-        /// この出来事を読んだとする(行の終わりの名前。いくつでも)。名前を書かなければ、いま出ているものの全部
+        /// 行ごとに、もとの出来事の全部を出す
+        #[arg(long)]
+        open: bool,
+        /// この行を読んだとする(行の終わりの名前か、出来事の名前。いくつでも)。名前を書かなければ、いま出ているものの全部
         #[arg(long, value_name = "名前", num_args = 0.., conflicts_with_all = ["read_to", "unread_from"])]
         read: Option<Vec<String>>,
-        /// この出来事までを、全部読んだとする
+        /// この行までを、出ている順に、全部読んだとする
         #[arg(long, value_name = "名前", conflicts_with = "unread_from")]
         read_to: Option<String>,
-        /// この出来事から後を、読んでいないことにする
-        #[arg(long, value_name = "名前")]
+        /// この出来事から後(起きた順)を、読んでいないことにする。出来事の名前は、--json に出る
+        #[arg(long, value_name = "出来事の名前")]
         unread_from: Option<String>,
         /// 数だけを出す
         #[arg(long)]
@@ -2113,29 +2116,33 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Decision { cmd } => decision_cmd(&sock, cmd).await,
-        Cmd::Since { read, read_to, unread_from, count, json } => {
-            use garenne::since::{self, MarkAct};
-            let act = match (read_to, unread_from) {
-                (Some(key), _) => Some(MarkAct::ReadTo { key }),
-                (_, Some(key)) => Some(MarkAct::UnreadFrom { key }),
-                _ => match read {
-                    // いま出ているものだけ(頼むあいだに起きたものは、残る)
-                    Some(keys) if keys.is_empty() => {
-                        let (res, _) = client::request(&sock, Op::Since { act: None }).await?;
-                        let all = res.since.context("本体が、読んでいない出来事を返さなかった")?;
-                        Some(MarkAct::Read { keys: all.unread.into_iter().map(|e| e.key).collect() })
-                    }
-                    keys => keys.map(|keys| MarkAct::Read { keys }),
-                },
+        Cmd::Since { open, read, read_to, unread_from, count, json } => {
+            use garenne::since::{self, MarkAct, Since};
+            let ask = async |act| -> Result<Since> {
+                let (res, _) = client::request(&sock, Op::Since { act }).await?;
+                res.since.context("本体が、読んでいない出来事を返さなかった")
             };
-            let (res, _) = client::request(&sock, Op::Since { act }).await?;
-            let s = res.since.context("本体が、読んでいない出来事を返さなかった")?;
+            let mut s = ask(None).await?;
+            // いま出ているものから、指したものを選ぶ(頼むあいだに起きたものは、残る)
+            let rows = since::fold(&s.unread);
+            let act = match (read_to, unread_from, read) {
+                (_, Some(key), _) => Some(MarkAct::UnreadFrom { key }),
+                (Some(to), ..) => Some(since::read_to(&rows, to)),
+                (.., Some(names)) if names.is_empty() => {
+                    Some(MarkAct::Read { keys: s.unread.iter().map(|e| e.key.clone()).collect() })
+                }
+                (.., Some(names)) => Some(since::read(&rows, &names)),
+                _ => None,
+            };
+            if act.is_some() {
+                s = ask(act).await?;
+            }
             if count {
                 println!("{}", s.unread.len());
             } else if json {
                 println!("{}", serde_json::to_string_pretty(&s)?);
             } else {
-                since::print(&s);
+                since::print(&s, open);
             }
             Ok(())
         }
