@@ -237,7 +237,11 @@ pub(super) async fn stop(core: &Arc<Core>, id: String) -> Result<Response> {
         Err(e) => return Err(e.context("持ち手が止められなかった")),
     }
     if !rec.stopped {
+        let id = id.clone();
         with_sessions(core, move |s, _| s.stopped(&id)).await?;
     }
+    // 裏で立てて残したものは、答えを返したあとに止める(枠を空ける片付けは、別に待つ)
+    let c = core.clone();
+    tokio::spawn(async move { leftover::after_stop(&c, vec![id]).await });
     Ok(Response { ok: true, ..Default::default() })
 }

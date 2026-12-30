@@ -21,6 +21,7 @@ mod codex_queue;
 mod deliver;
 mod flows;
 mod gate_steps;
+mod leftover;
 mod load;
 mod merge_steps;
 mod naming;
@@ -389,6 +390,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));
+    }
+    if let Some(every) = leftover::interval() {
+        tokio::spawn(leftover::watch(core.clone(), every));
     }
     watch_running(&core);
     // タスクの PR を見張り、閉じた PR を聞き、片付けられるものを片付ける
