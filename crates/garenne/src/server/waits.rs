@@ -138,14 +138,15 @@ async fn tell_and_keep(
     body: String,
 ) -> Result<()> {
     let telling = format!("{TELLING}{key}");
-    let what = format!("{mark}\n{body}");
-    let begun = told.get(&telling).and_then(|v| v.split_once(' ')).filter(|(_, was)| *was == what);
-    let at = match begun {
-        Some((at, _)) => at.to_string(),
+    let at = match begun(told, key, &mark, &body) {
+        Some(at) => at.to_string(),
         None => {
             let at = now().to_string();
-            told.insert(telling.clone(), format!("{at} {what}"));
-            save_told(core, told).await?;
+            let mut next = told.clone();
+            next.insert(telling.clone(), format!("{at} {mark}\n{body}"));
+            // 残せなかった印は、使わない
+            save_told(core, &next).await?;
+            *told = next;
             at
         }
     };
@@ -155,6 +156,25 @@ async fn tell_and_keep(
     told.remove(&telling);
     told.insert(key.into(), mark);
     save_told(core, told).await
+}
+
+/// 同じことを知らせかけていれば、その回の時刻。落ちた CI は、検査が足されていても同じ回とみなす
+fn begun<'a>(told: &'a HashMap<String, String>, key: &str, mark: &str, body: &str) -> Option<&'a str> {
+    let (at, what) = told.get(&format!("{TELLING}{key}"))?.split_once(' ')?;
+    let (was, text) = what.split_once('\n')?;
+    (same_mark(was, mark) && text == body).then_some(at)
+}
+
+/// PR `url` が開いているのを見た。閉じたと知らせたことも、知らせかけたことも忘れる(また閉じたら、新しい知らせにする)
+fn reopened(told: &mut HashMap<String, String>, url: &str) {
+    if told.get(url).is_some_and(|m| m == "merged" || m == "closed") {
+        told.insert(url.into(), "open".into());
+    }
+    let telling = format!("{TELLING}{url}");
+    let what = told.get(&telling).and_then(|v| v.split_once(' ')).map(|(_, what)| what);
+    if what.is_some_and(|w| w.starts_with("merged\n") || w.starts_with("closed\n")) {
+        told.remove(&telling);
+    }
 }
 
 /// リードに、CI が終わった・PR が閉じた(マージも)と知らせる(もう1つのタスクを進めていると、自分では気付きにくいので)。1つだけ
@@ -169,9 +189,9 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
             // 開いているところを見たことを先に覚える(知らせられないうちにマージされても、マージは知らせる)。開き直されたものは、
             // また知らせる
             if p.state == PrState::Open {
-                let m = told.entry(url.clone()).or_insert_with(|| "open".into());
-                if (*m == "merged" || *m == "closed") && matches!(ends.get(url), Some(Ok(_))) {
-                    *m = "open".into();
+                told.entry(url.clone()).or_insert_with(|| "open".into());
+                if matches!(ends.get(url), Some(Ok(_))) {
+                    reopened(told, url);
                 }
             }
             let (mark, end) = match (p.state, ends.get(url)) {
@@ -587,4 +607,31 @@ async fn save(core: &Arc<Core>, ev: Event) -> bool {
     let dir = core.data_dir.clone();
     let done = tokio::task::spawn_blocking(move || crate::waits::record(&dir, now(), ev)).await;
     done.map_err(Into::into).flatten().inspect_err(|e| eprintln!("garenne: リードの待ちを記録できない: {e:#}")).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 知らせかけて落ちたあと、同じことなら同じ回の印を使い、開き直されていれば使わない
+    #[test]
+    fn a_begun_notice_is_taken_up_only_for_the_same_thing() {
+        let ng = |names: &[&str]| {
+            let ran: crate::gate::Ran = names.iter().map(|n| (n.to_string(), Some("1".into()))).collect();
+            format!("h ng {}", serde_json::to_string(&ran).unwrap())
+        };
+        let mut told = HashMap::from([(format!("{TELLING}u"), format!("7 {}\n文", ng(&["a"])))]);
+        // 検査が足されていても、同じ回
+        assert_eq!(begun(&told, "u", &ng(&["a", "b"]), "文"), Some("7"));
+        assert_eq!(begun(&told, "u", &ng(&["b"]), "文"), None);
+        assert_eq!(begun(&told, "u", "h ok", "文"), None);
+        // 開いているのを見ても、CI の知らせかけは残す
+        reopened(&mut told, "u");
+        assert!(begun(&told, "u", &ng(&["a"]), "文").is_some());
+
+        told.insert(format!("{TELLING}u"), "8 closed\n文".into());
+        assert_eq!(begun(&told, "u", "closed", "文"), Some("8"));
+        reopened(&mut told, "u");
+        assert_eq!(begun(&told, "u", "closed", "文"), None);
+    }
 }
