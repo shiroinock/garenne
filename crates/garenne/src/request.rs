@@ -64,13 +64,16 @@ pub struct Request {
     pub approvals: Vec<(String, Vec<String>)>,
 }
 
+/// 「よい(このまま進める)」の鍵
+pub const OK: &str = "ok";
+
 pub fn choices() -> Vec<Choice> {
     let c = |key: &str, label: &str, text: Option<&str>| Choice {
         key: key.into(),
         label: label.into(),
         text: text.map(Into::into),
     };
-    vec![c("ok", "よい(このまま進める)", None), c(FIX, "直してほしい", Some("直してほしいこと"))]
+    vec![c(OK, "よい(このまま進める)", None), c(FIX, "直してほしい", Some("直してほしいこと"))]
 }
 
 impl Draft {
