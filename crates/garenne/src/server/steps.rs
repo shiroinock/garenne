@@ -234,6 +234,8 @@ impl<'a> StepCtx<'a> {
         })
         .await?;
         drop(turn);
+        // 終わった Claude の一時フォルダも片付ける(段は待たせない)
+        tokio::spawn(tidy_claude(self.core.clone()));
         got
     }
 
@@ -405,6 +407,46 @@ struct Prepared {
     reviewer: crate::review::Reviewer,
     tier: crate::workflow::Tier,
     aspects: Vec<String>,
+}
+
+/// 本体が立てた Claude のうち、もう動いていないものの一時フォルダを片付ける。動いているか分からないものには触らない
+async fn tidy_claude(core: Arc<Core>) {
+    // 中のファイルまで見るので、続けて何度も流さない
+    static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
+    let Ok(mut last) = LAST.try_lock() else { return };
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1800)) {
+        return;
+    }
+    *last = Some(tokio::time::Instant::now());
+    // フォルダのあるセッションごとに、その会話の続きを開いて別の ID になったものも合わせて見る
+    let got = with_sessions(&core, move |s, _| {
+        let mine = s.all().filter(|r| crate::claude_tmp::of(&r.id, None).is_some());
+        let group = |r: &crate::session::SessionRec| {
+            let talks = crate::claude_tmp::talks(&r.id);
+            let same = |o: &&crate::session::SessionRec| {
+                o.id == r.id || o.conversation.as_ref().is_some_and(|c| talks.contains(c))
+            };
+            (r.id.clone(), s.all().filter(same).cloned().collect::<Vec<_>>())
+        };
+        Ok(mine.map(group).collect::<Vec<_>>())
+    });
+    let Ok(all) = got.await else { return };
+    let mut groups = std::collections::BTreeMap::new();
+    'next: for (id, recs) in all {
+        for r in &recs {
+            if !matches!(agent_running(&core, r).await, Ok(false)) {
+                continue 'next;
+            }
+        }
+        groups.insert(id, recs.into_iter().map(|r| r.id).collect::<std::collections::BTreeSet<_>>());
+    }
+    let got = with_tasks(&core, move |t| Ok((t.finished(&groups), groups.into_keys().collect()))).await;
+    if let Ok((done, ended)) = got {
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::claude_tmp::tidy(&crate::claude_tmp::Known { ended, done });
+        })
+        .await;
+    }
 }
 
 /// `since` のあとに、タスク `t` の仕事を実際に進めたセッション。受け取り箱を読めないセッションは、立てた時刻だけで見る
