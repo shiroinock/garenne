@@ -423,12 +423,18 @@ mod tests {
                 serde_json::from_value(v).unwrap()
             });
             let require: Vec<String> = require.iter().map(|r| r.to_string()).collect();
-            // 当たるファイルが2つあるときも、両方を見る
-            let all = [effect(&[], None), effect(checks, Some(all_steps))];
-            let own = [effect(&[], None), effect(&[], Some(own_steps))];
-            let got = lacking(&f, &require, &all, &own);
-            assert_eq!(got.is_some(), want.is_some(), "{i}: {got:?}");
-            assert!(want.is_none_or(|w| got.as_ref().unwrap().contains(w)), "{i}: {got:?}");
+            // 当たるファイルが2つあるときも、両方を見る(どちらが先でも)
+            for last in [true, false] {
+                let mut all = [effect(&[], None), effect(checks, Some(all_steps))];
+                let mut own = [effect(&[], None), effect(&[], Some(own_steps))];
+                if !last {
+                    all.reverse();
+                    own.reverse();
+                }
+                let got = lacking(&f, &require, &all, &own);
+                assert_eq!(got.is_some(), want.is_some(), "{i} {last}: {got:?}");
+                assert!(want.is_none_or(|w| got.as_ref().unwrap().contains(w)), "{i} {last}: {got:?}");
+            }
         }
     }
 }
