@@ -242,6 +242,7 @@ final class Quote {
             refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", m.count)
             return false
         }
+        if m.text != nil, files.isEmpty { v.leftGap = v.touched }
         // 途中で止まっても、入れた文は、もう一度は入れない
         // (渡された文は、選んだものではないので、選んであるものには触らない)
         if m.text != nil, m.parts == nil { PicturePick.shared.mark() }
@@ -276,7 +277,11 @@ final class Quote {
         if m.text != nil, !files.isEmpty {
             try? await Task.sleep(for: .milliseconds(150))
             // 待つあいだに承認の画面になっていたら、貼らない(答えとして受け取られかねない)
-            if v.typed == typed, let now = model.sessions.first(where: { $0.id == session.id }), !now.isEnded, now.activity?.state != "blocked" { _ = paste("\n") && paste("\n") }
+            if v.typed == typed, let now = model.sessions.first(where: { $0.id == session.id }), !now.isEnded, now.activity?.state != "blocked" {
+                // SVG の場所は文字のまま残り、付けた改行も残る(ほかの画像は、改行ごと1つの印になる)
+                let svg = files.last.map { ($0 as NSString).pathExtension.lowercased() == "svg" } ?? false
+                if paste("\n"), svg || paste("\n") { v.leftGap = v.touched }
+            }
         }
         // 選んだあとで見えなくなった画像は、入れずに、そう伝える
         let pick = PicturePick.shared, hidden = m.given ? 0 : pick.items.count - pick.shown.count
@@ -363,8 +368,7 @@ final class Quote {
         func long(_ b: String) -> Bool { !b.contains("\n") && !short(b) }
         // 頭の改行は、書きかけと行が混ざらないようにするため。空の入力欄と、空行のあとの行の頭には要らない
         let head = switch place {
-        case .empty: blocks.first.map(long) ?? false
-        case .gap: false
+        case .empty, .gap: blocks.first.map(long) ?? false
         case .draft: true
         }
         return (head ? ["\n"] : []) + blocks.flatMap { short($0) ? [$0 + "\n"] : [$0, "\n"] } + (gap ? ["\n"] : [])
@@ -513,7 +517,7 @@ extension SelfTest {
             ("one", Quote.pieces(["> 一"], at: .draft), ["\n", "> 一\n", "\n"]), ("one-empty", Quote.pieces(["> 一"], at: .empty), ["> 一\n", "\n"]),
             ("two", Quote.pieces(["> 一\n> 二"], at: .draft), ["\n", "> 一\n> 二", "\n", "\n"]), ("two-empty", Quote.pieces(["> 一\n> 二"], at: .empty), ["> 一\n> 二", "\n", "\n"]),
             ("two-gap", Quote.pieces(["> 一\n> 二"], at: .gap), ["> 一\n> 二", "\n", "\n"]), ("pictures", Quote.pieces(["> 一"], at: .empty, gap: false), ["> 一\n"]),
-            ("long", Quote.pieces([long], at: .empty), ["\n", long, "\n", "\n"]), ("long-gap", Quote.pieces([long], at: .gap), [long, "\n", "\n"]),
+            ("long", Quote.pieces([long], at: .empty), ["\n", long, "\n", "\n"]), ("long-gap", Quote.pieces([long], at: .gap), ["\n", long, "\n", "\n"]),
             ("lines", Quote.pieces(["> 一", "> 二"], at: .empty), ["> 一\n", "> 二\n", "\n"]),
         ] { log("SELFTEST \(got == want ? "ok" : "BAD") pieces-\(name)") }
         /// 入力欄に届いたもの(ESC を ^ に、改行を / にして見る)
@@ -566,6 +570,17 @@ extension SelfTest {
         press()
         await rest(1)
         let twice = String(got().dropFirst(empty.count))
+        // 間を空けずに引用しても、同じ
+        ws.focus(space: ws.current, pane: shell)
+        _ = terminal(shell).flatMap(\.surface).map { ghostty_surface_binding_action($0, "select_all", 10) }
+        press()
+        await rest(0.1)
+        ws.focus(space: ws.current, pane: shell)
+        _ = terminal(shell).flatMap(\.surface).map { ghostty_surface_binding_action($0, "select_all", 10) }
+        press()
+        await rest(1)
+        let quick = String(got().dropFirst(empty.count + twice.count))
+        check("quick", quick.hasPrefix("《> ") && quick.components(separatedBy: "《/》《/》《> ").count == 2 && !quick.contains("《/》《/》《/》"))
         check("twice \(twice.prefix(8))…\(twice.suffix(8))", twice.hasPrefix("《> ") && twice.hasSuffix("》《/》《/》"))
         shot("0-twice")
         // 書きかけがある入力欄:先に改行する
@@ -576,7 +591,7 @@ extension SelfTest {
         _ = terminal(shell).flatMap(\.surface).map { ghostty_surface_binding_action($0, "select_all", 10) }
         press()
         await rest(1)
-        let after = String(got().dropFirst(empty.count + twice.count))
+        let after = String(got().dropFirst(empty.count + twice.count + quick.count))
         check("draft \(after.prefix(12))…\(after.suffix(8))", after.hasPrefix("《書きかけ》《/》《> ") && after.hasSuffix("》《/》《/》"))
         check("terminal", model.error == nil && ws.focused == pane && main()?.firstResponder === terminal(pane))
         shot("1-terminal")
