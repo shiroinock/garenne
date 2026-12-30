@@ -1781,6 +1781,30 @@ fn a_refused_act_keeps_the_consent() {
     assert_eq!(lines(dir.join("merges")), 1);
 }
 
+/// レビューが「人に聞いたほうがよい」としたわけは、マージの質問に出て、始め直して別の答えが返っても消えない
+#[test]
+fn what_a_review_raises_reaches_the_human_even_after_a_restart() {
+    let l = Launcher::with_env(FAST);
+    let answer = |raised: &[&str]| {
+        let out = serde_json::json!({"type": "result", "subtype": "success", "is_error": false,
+            "structured_output": {"findings": [], "aspects": [], "ask_human": raised}});
+        std::fs::write(l.core.dir.join("review.sh"), format!("cat <<'END'\n{out}\nEND\n")).unwrap();
+    };
+    let (id, lead, _) = merge_task_after(&l, "", |_, _| answer(&["消すと戻せない"]));
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    // この PR のものと分かっているので、ブランチの名前は添えない
+    let why = f["status"]["reason"].as_str().unwrap();
+    assert!(why.contains("- 消すと戻せない") && !why.contains("を見たとき"), "{why}");
+    answer(&[]);
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    let why = f["status"]["reason"].as_str().unwrap();
+    assert!(why.contains("- 消すと戻せない") && !why.contains("まだ答えていない"), "{why}");
+}
+
 /// 承認と一緒にマージも聞く質問にも、マージの質問と同じものを並べる
 #[test]
 fn approving_and_merging_at_once_shows_the_same_list() {
