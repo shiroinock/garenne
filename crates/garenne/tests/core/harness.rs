@@ -51,6 +51,7 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
         .env("GARENNE_WINDOWS_POLL_MS", "0")
         .env("GARENNE_REVERTS_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
+        .env("GARENNE_NAMES_POLL_MS", "0")
         .env_remove("GARENNE_SESSION_ID");
     if let Some(s) = session {
         c.env("GARENNE_SESSION_ID", s);
@@ -74,6 +75,7 @@ pub fn spawn_core(dir: &Path) -> Child {
         .env("GARENNE_WINDOWS_POLL_MS", "0")
         .env("GARENNE_REVERTS_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
+        .env("GARENNE_NAMES_POLL_MS", "0")
         .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
         .spawn()
         .unwrap()
@@ -261,7 +263,7 @@ impl Launcher {
         cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_WINDOWS_POLL_MS", "0").env("GARENNE_REVERTS_POLL_MS", "0");
         cmd.env("GARENNE_ROOM_POLL_MS", "0");
         cmd.env("GARENNE_WAITS_POLL_MS", "0");
-        cmd.env("GARENNE_LOAD_POLL_MS", "0");
+        cmd.env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_NAMES_POLL_MS", "0");
         calm_mac(&dir);
         cmd.envs(env.iter().copied());
         core.child = Self::serve(cmd, &dir);
@@ -313,7 +315,7 @@ impl Launcher {
                 .env("GARENNE_REVERTS_POLL_MS", "0")
                 .env("GARENNE_ROOM_POLL_MS", "0")
                 .env("GARENNE_WAITS_POLL_MS", "0");
-            cmd.env("GARENNE_LOAD_POLL_MS", "0");
+            cmd.env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_NAMES_POLL_MS", "0");
             cmd.envs(env.iter().copied());
             Self::serve(cmd, &self.core.dir)
         };
