@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Backstage
 import SwiftUI
 
 extension SelfTest {
@@ -246,6 +247,9 @@ extension SelfTest {
         }
         // 札をマウスで引く(幅 1440 の窓での、TODO の1枚目から3枚目へ)
         if let w = window() {
+            DragTest.onScreen(w)
+            await rest(0.3)
+            check("drag-held", DragTest.holds(w))
             let d = await DragTest.drag(w, CGPoint(x: 430, y: 180), CGPoint(x: 430, y: 360))
             await rest(1)
             log("SELFTEST drag \(d) order=\(todo().prefix(4).map { before.firstIndex(of: $0) ?? -1 })")
@@ -393,6 +397,7 @@ extension SelfTest {
         check("overview", !st.isOpen)
         OverviewState.shared.close()
         await rest(0.5)
+        check("no-real-drag", Backstage.escaped.isEmpty)
         log("SELFTEST done")
     }
 
