@@ -2,7 +2,7 @@
 
 use crate::access;
 use crate::process::{group_alive, proc_gone, process_start};
-use crate::proto::{self, Op, Request, Response, Status};
+use crate::proto::{self, Op, Request, Response, STOPPING, Status};
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use std::os::fd::AsRawFd;
@@ -116,6 +116,8 @@ struct Core {
     questions: Mutex<crate::question::Questions>,
     /// 重い処理の列
     heavy_queue: Mutex<crate::queue::Queue>,
+    /// 実行先に聞いたこと
+    sites: Mutex<queue::Sites>,
     /// チケットの記録
     tickets: Mutex<crate::ticket::Tickets>,
     /// チケットを変える頼みを1つずつにする鍵(同じチケットを2人に渡さず、リードの上限も越えないように)
@@ -304,6 +306,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         tasks: Mutex::new(tasks),
         questions: Mutex::new(questions),
         heavy_queue: Mutex::new(heavy_queue),
+        sites: Default::default(),
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
         stuck_prs: Default::default(),
@@ -468,9 +471,6 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
 }
 
-/// 終わろうとしているときの断り
-pub(crate) const STOPPING: &str = "本体を入れ替えている。少し待って呼び直す";
-
 tokio::task_local! {
     /// いま扱っている頼みの、呼び手の作業フォルダ
     static CALLER_DIR: Option<PathBuf>;
@@ -573,6 +573,13 @@ async fn handle_op(
         op @ Op::QueueRun { .. } => {
             drop(busy);
             return queue_run(rd, wr, core, req.from, pid, op).await;
+        }
+        Op::QueueSent { number, tree, cwd } => {
+            let res = match queue::queue_sent(&core, pid, number, tree, cwd).await {
+                Ok(()) => Response { ok: true, ..Default::default() },
+                Err(e) => Response::err(format!("{e:#}")),
+            };
+            return send(&mut wr, &res).await;
         }
         Op::Queue => {
             let res = match queue_view(&core).await {

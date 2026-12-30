@@ -9,6 +9,9 @@ pub const VERSION: u32 = 5;
 /// 知らせの本文の上限(バイト)。CLI と本体の両方で見る
 pub const MAX_BODY: usize = 256 * 1024;
 
+/// 本体が終わろうとしているときの断り。頼む側は、これを見て、少し待って呼び直す
+pub(crate) const STOPPING: &str = "本体を入れ替えている。少し待って呼び直す";
+
 /// 知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -230,6 +233,9 @@ pub enum Op {
         /// 送り手の、どのタスクのことか。本体の中だけで付ける
         #[serde(skip)]
         about: Option<String>,
+        /// 同じ知らせを2度置かないための印([`Notice::once`])。本体の中だけで付ける
+        #[serde(skip)]
+        once: Option<String>,
     },
     // NotifyRole も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る。Notify に役の項目を
     // 足すと、前の版の本体が項目を読み飛ばして、空の宛て先に置いてしまうので、別の頼みにした)
@@ -502,7 +508,25 @@ pub enum Op {
         alone: bool,
         /// 並び始めた時刻(本体が入れ替わって並び直すとき、元の順番に戻るため)
         queued_ms: u64,
+        /// 動かす先に要ること
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        needs: Vec<crate::places::Need>,
+        /// 指した実行先(無ければ、おまかせ)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+        /// 前に送ろうとして、中身を渡せなかった実行先
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        avoid: Vec<String>,
+        /// いま送ろうとして、つながらなかった実行先と、わけ
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        down: Option<(String, String)>,
+        /// 枠を持ったものの中から頼んでいる(流せる先が無いまま待つと、外側の枠も空かない)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        nested: bool,
     },
+    /// QueueRun で順番の来たものを、ほかの実行先へ送り出した(向こうでの番号と、流す中身の tree と、流した場所)。頼んだプロセスで
+    /// 見分ける
+    QueueSent { number: String, tree: String, cwd: String },
     /// 重い処理の列の様子(答えの `queue`)
     Queue,
     // ScreenSocket も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
@@ -529,6 +553,9 @@ pub struct SessionView {
     /// 中で動いている副エージェント(立った順。終わったものは入らない)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<crate::subagents::Subagent>,
+    /// 立てたときに選んだモデル・重さと、そのわけ。人に見せる文(記録が無ければ無し。画面の口の版 29 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<String>,
 }
 
 /// 届いた知らせ
@@ -556,6 +583,11 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub about: Option<String>,
+    /// 1回の知らせごとの印。付けるのは本体だけ。置いたあと、知らせたと覚える前に本体が落ちても、立て直した本体が同じものを重ねない
+    /// ように、置く前に決めてファイルに残す(`server/waits.rs`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub once: Option<String>,
     /// 窓口を起こす知らせ(渡せるチケットがある)。付けるのは本体だけで、文も本体が作る。mod が、窓口に中身を渡す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]
@@ -651,12 +683,24 @@ pub struct Response {
     pub queue: Option<crate::queue::QueueView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<u64>,
+    /// QueueRun の2行目:流す実行先(分けていなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<At>,
     /// どのチケットのものとして記録したか(前の版の本体は返さないので、指したのに無ければ、記録されていない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
     /// 頼んだ人に見せる一言(タスクを2つ持つときの、どちらのこととして扱ったか・どのチケットのものかの付け方)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+}
+
+/// 本体の決めた実行先
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct At {
+    pub name: String,
+    /// SSH の相手(この機械なら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<crate::far::Host>,
 }
 
 impl Response {

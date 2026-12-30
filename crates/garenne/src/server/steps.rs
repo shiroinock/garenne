@@ -108,6 +108,10 @@ impl<'a> StepCtx<'a> {
         {
             bail!("前に流したコマンドが残っている({left})");
         }
+        // 前の本体が落ちて、片付けられなかった試しの置き場
+        if let Some(mark) = self.f.proc.as_ref().and_then(|p| p.mark.clone()) {
+            tokio::task::spawn_blocking(move || crate::trial::trim_step(&mark)).await?;
+        }
         let d = self.dir();
         let head = match tokio::task::spawn_blocking(move || clean_head(&d)).await?? {
             Ok(h) => h,
@@ -210,7 +214,10 @@ impl<'a> StepCtx<'a> {
             );
             let got = read(&c.data_dir, &file);
             let _ = std::fs::remove_file(&file);
-            // 使わなくなった古い組み立ての残りを消す(終わり方によらない)
+            // 終わり方によらず、段が残した試しの置き場から、組み立てたものを消す(まだ動いているものは、触らずに残る)
+            crate::trial::trim_step(&mark);
+            crate::trial::tidy();
+            // 使わなくなった古い組み立ての残りを消す
             crate::target::tidy(&dir, &c.data_dir);
             match ended {
                 // 終わったことにしない。残ったものを記録し、次に流す前に、いなくなったかを確かめる
@@ -428,11 +435,16 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
     };
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
-    let made = made_by(s.core, s.t, s.f.started_ms).await?.map(|s| s.agent);
-    let paces = paces(s.core).await;
+    // はじめに作ったものと、直したものが違うことがあるので、最後に作った段の記録を先に見る。段の外で直していれば、その段の
+    // あとに仕事をしたものを見る
+    let made = match s.f.maker(&head) {
+        Some(a) => Some(a),
+        None => made_by(s.core, s.t, s.f.made_since(&head)).await?.map(|s| s.agent),
+    };
+    let looks = looks(s.core).await;
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
-        let got = prepare_review(&data, &t, &f, &purpose, step, made, &paces, &h, &at);
+        let got = prepare_review(&data, &t, &f, &purpose, step, made, &looks, &h, &at);
         if got.is_err() {
             let _ = std::fs::remove_dir_all(&at);
         }
@@ -525,7 +537,7 @@ fn prepare_review(
     purpose: &crate::review::Purpose,
     step: crate::flow::ReviewStep,
     made: Option<crate::session::Agent>,
-    paces: &impl Fn(crate::session::Agent) -> Result<crate::pace::Pace, String>,
+    looks: &impl Fn(crate::session::Agent) -> Result<crate::pace::Look, String>,
     head: &str,
     at: &Path,
 ) -> Result<Prepared> {
@@ -542,7 +554,7 @@ fn prepare_review(
         Some((role, tier)) => review::reviewer(profile, m.tier, &m.allowed, Some(known(role, tier))),
         None => {
             let made = known(crate::session::Role::Implement, crate::workflow::Tier::Standard);
-            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made, head), paces)
+            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made, head), looks)
         }
     };
     let env = crate::auth::step_env(reviewer.agent, &t.worktree)?;
@@ -619,6 +631,8 @@ fn prepare_verify(
     garenne_pty::create_private_dir(&evidence)?;
     std::fs::write(at.join(SCHEMA), verify::schema().to_string())?;
     std::fs::write(at.join(PROMPT), m.prompt(&evidence, purpose))?;
+    // sandbox の書ける場所に足すので、先に作っておく
+    let _ = std::fs::create_dir_all(crate::trial::root());
     let argv = verify::argv(&who, &evidence, &at.join(SCHEMA))?;
     let files = Some((at.join(PROMPT), at.join(ANSWER)));
     let shrink = who.agent == crate::session::Agent::Claude;

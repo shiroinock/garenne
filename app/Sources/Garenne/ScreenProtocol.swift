@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 28
+let screenRevision: UInt32 = 30
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -407,6 +407,18 @@ enum Outcome: String, Codable, Equatable, Sendable, CaseIterable {
     case unverified
 }
 
+/// 枠が戻って終わった、前の期間
+struct PastRound: Codable, Equatable, Sendable {
+    /// 枠が戻ったのを見た時刻
+    var endedMs: UInt64
+    var points: [UsagePoint]
+
+    enum CodingKeys: String, CodingKey {
+        case endedMs = "ended_ms"
+        case points
+    }
+}
+
 struct PhoneDevice: Codable, Equatable, Sendable {
     /// 操作もできるようにできる(端末の鍵がある)
     var canOperate: Bool?
@@ -738,6 +750,8 @@ struct RunView: Codable, Equatable, Sendable {
     var note: String?
     /// 出力(`task_file` で開く)
     var output: String?
+    /// だれが(エージェント・モデル・重さ)、どうして選ばれて進めたか。人に見せる文(記録が無ければ無し。版 29 から)
+    var picked: String?
     /// まだ終わっていなければ無し
     var result: RunResult?
     var startedMs: UInt64
@@ -754,6 +768,7 @@ struct RunView: Codable, Equatable, Sendable {
         case name
         case note
         case output
+        case picked
         case result
         case startedMs = "started_ms"
         case ticket
@@ -1194,6 +1209,8 @@ struct SessionView: Codable, Equatable, Sendable {
     /// 人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、
     /// エージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)
     var pane: Bool?
+    /// 立てたときに選んだモデル・重さと、そのわけ。人に見せる文(記録が無ければ無し。画面の口の版 29 から)
+    var picked: String?
     /// 持ち手のセッションの ID と、持ち手のソケット
     var pty: String
     var ptySock: String
@@ -1229,6 +1246,7 @@ struct SessionView: Codable, Equatable, Sendable {
         case id
         case lastRole = "last_role"
         case pane
+        case picked
         case pty
         case ptySock = "pty_sock"
         case readOnly = "read_only"
@@ -1483,6 +1501,8 @@ struct TicketView: Codable, Equatable, Sendable {
 /// 画面に見せる、枠ごとのペース。見込みがあるのは週の枠だけで、ほかの枠は期間の始まりだけを入れる
 struct UsagePace: Codable, Equatable, Sendable {
     var agent: Agent
+    /// 前の期間の、これまでの数字(古いものから。枠が戻るたびに1つに分ける)。いまの期間が始まって間もないときだけ(版 30 から)
+    var before: [PastRound]?
     /// 期間の平均の速さで、終わりに使っている見込み(%。100 を越えることもある)
     var endMean: UInt32?
     /// 直近24時間の速さで、終わりに使っている見込み(%)
@@ -1501,6 +1521,7 @@ struct UsagePace: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case agent
+        case before
         case endMean = "end_mean"
         case endRecent = "end_recent"
         case name

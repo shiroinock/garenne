@@ -374,6 +374,10 @@ pub(super) async fn gate_step(s: &StepCtx<'_>, require: Vec<String>) -> Result<b
     let from = tokio::time::Instant::now();
     let (mut errors, mut green) = (0, false);
     loop {
+        // 承認と一緒にマージも聞くなら、答えたあとでもう一度聞かなくて済むように、チケットのことも先に見る
+        if s.f.before_merge() {
+            see_tickets(s, &head).await?;
+        }
         // 様子は、毎回読み直す(待つあいだに、やめられることがある)
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();

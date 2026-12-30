@@ -6,7 +6,7 @@
 
 ```sh
 nix develop -c cargo build
-scripts/verify.sh new        # 置き場を作り、場所(/tmp/gv.…)を出す
+scripts/verify.sh new        # 置き場を作り、場所を出す(garenne の管理下。/tmp には作らない)
 ```
 
 置き場の `env.sh` を読むと、garenne の CLI・本体・持ち手が、どれもこのチェックアウトの `target/debug` のものになり、データもソケットも置き場の中に入る。`claude` と `codex` は、待つだけの偽物になる。
@@ -61,9 +61,9 @@ nix develop -c cargo build --manifest-path "$b/Cargo.toml" --target-dir "$b/targ
 
 ### 仕事の振り分け(プロファイル・枠)
 
-エージェントの選び方を変えたときは、`crates/garenne/profiles/pace.toml` を置き場の `profiles.toml` に写し、次を見る。どれに渡したかと、わけは `garenne task show` に出る。
+エージェントの選び方を変えたときは、`crates/garenne/profiles/pace.toml` を置き場の `profiles.toml` に写し、次を見る。どれに渡したかと、わけは `garenne task show` に出る。枠の数字は記録(`usage.jsonl`)からも読むので、場面ごとに新しい置き場を作る(前の場面の数字が残ると、週の途中で枠が戻されたと見て、替わらない)。
 
-- 枠の差で替わるとき・替わらないとき(差が小さい・数字が古い・週が始まったばかり・95% 以上使った)。
+- 枠の差で替わるとき・替わらないとき(差が小さい・数字が古い・選ぶ先が、週が始まったばかりなのにもう 10% 以上使った・95% 以上使った)。週が戻ったばかりで 10% も使っていなければ、替わる。
 - レビューの指摘を受けて直し、別の commit になったあとの最後のレビューが、実装と別のほうになる。
 - レビューの途中で本体を落として立て直すと、最初から流し直し、選び直したものが記録に残る。
 - 役を指したとき(`review`・`lead`・`desk`)と、窓口がいなくて自動で窓口になるときは、替わらない。

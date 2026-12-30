@@ -974,6 +974,26 @@ impl Flow {
         }
     }
 
+    /// 終わりまで進んだエージェントの段(始めから)
+    fn made(&self) -> impl DoubleEndedIterator<Item = &StepRun> {
+        let steps = crate::workflow::parse(&self.def).map(|w| w.steps).unwrap_or_default();
+        let agents: Vec<String> =
+            steps.into_iter().filter(|s| matches!(s.kind, StepKind::Agent { .. })).map(|s| s.id).collect();
+        self.runs.iter().filter(move |r| r.result == Some(RunResult::Passed) && agents.contains(&r.step))
+    }
+
+    /// commit `head` を作ったエージェント。段の外で直した(上限で止まったあとに直した、など)か、記録が無ければ、無し
+    pub fn maker(&self, head: &str) -> Option<crate::session::Agent> {
+        // 中身を変えずに終えた段は、作ったのではない
+        self.made().find(|r| r.head == head)?.made.as_ref().map(|m| m.agent)
+    }
+
+    /// commit `head` を作ったものを、どの時刻より後の仕事から探すか。段の外で直していれば、最後の段のあと
+    pub fn made_since(&self, head: &str) -> u64 {
+        let outside = !self.made().any(|r| r.head == head);
+        self.made().next_back().filter(|_| outside).and_then(|r| r.ended_ms).unwrap_or(self.started_ms)
+    }
+
     /// このワークフローで、実装 `made` と別のエージェントが、commit `head` をもう見たか(直す前のものを見た回と、答えを使えなかった
     /// 回は数えない)
     pub fn seen_by_other(&self, made: crate::session::Agent, head: &str) -> bool {
@@ -1412,6 +1432,69 @@ mod tests {
         let next = if accept { s.f().after_accepting(&wf) } else { s.f().after(&wf, true) };
         let judgements = vec![Judgement { finding: 1, accept, reason: Some("r".into()) }];
         s.ev(FlowEvent::Judged { n, judgements, next });
+    }
+
+    /// はじめに作ったものと直したものが違えば、直したほうを、作ったものとみなす
+    #[test]
+    fn the_last_one_who_worked_is_the_maker() {
+        use crate::session::Agent;
+        let started = || {
+            let mut s = Sim(None);
+            s.ev(FlowEvent::Started {
+                name: "x".into(),
+                def: REVIEW.into(),
+                first: "impl".into(),
+                ticket: None,
+                work: None,
+                named: false,
+            });
+            s
+        };
+        let mut s = started();
+        let wf = crate::workflow::parse(REVIEW).unwrap();
+        let implement = |s: &mut Sim, agent: Option<Agent>, head: &str| {
+            let n = s.run();
+            if let Some(agent) = agent {
+                s.ev(FlowEvent::Made { n, made: crate::pick::Made { session: Some("x".into()), agent, pick: None } });
+            }
+            let next = s.f().after(&wf, true);
+            let (result, head) = (RunResult::Passed, Some(head.to_string()));
+            s.ev(FlowEvent::Ended {
+                n,
+                result,
+                head,
+                exit: None,
+                output: None,
+                note: None,
+                verify: None,
+                skip: None,
+                next,
+            });
+        };
+        assert_eq!(s.f().maker("a"), None);
+        implement(&mut s, Some(Agent::Codex), "a");
+        assert_eq!(s.f().maker("a"), Some(Agent::Codex));
+        round(&mut s, true);
+        assert_eq!(s.f().maker("a"), Some(Agent::Codex));
+        implement(&mut s, Some(Agent::Claude), "b");
+        assert_eq!(s.f().maker("b"), Some(Agent::Claude));
+        // 段の外で直したものは、段の担当が作ったとは言えない
+        assert_eq!(s.f().maker("c"), None);
+        assert!(s.f().made_since("c") >= s.f().runs.last().unwrap().ended_ms.unwrap());
+        // 前の版の記録は、だれが直したか分からない
+        // 別の目のレビューは1回だけなので、流さずに次へ
+        let (n, head) = (s.f().next_run(), "h".to_string());
+        let next = s.f().after(&wf, true);
+        s.ev(FlowEvent::Passed { n, result: RunResult::Skipped, head, note: None, next });
+        round(&mut s, true);
+        implement(&mut s, None, "d");
+        assert_eq!((s.f().maker("d"), s.f().made_since("d")), (None, s.f().started_ms));
+        // 中身を変えずに終えたものは、作ったのではない
+        let mut s = started();
+        implement(&mut s, Some(Agent::Codex), "a");
+        round(&mut s, true);
+        implement(&mut s, Some(Agent::Claude), "a");
+        assert_eq!(s.f().maker("a"), Some(Agent::Codex));
     }
 
     #[test]

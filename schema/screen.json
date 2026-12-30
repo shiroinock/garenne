@@ -896,6 +896,28 @@
         }
       ]
     },
+    "PastRound": {
+      "description": "枠が戻って終わった、前の期間",
+      "properties": {
+        "ended_ms": {
+          "description": "枠が戻ったのを見た時刻",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/UsagePoint"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "points",
+        "ended_ms"
+      ],
+      "type": "object"
+    },
     "PhoneDevice": {
       "properties": {
         "can_operate": {
@@ -1735,6 +1757,13 @@
             "null"
           ]
         },
+        "picked": {
+          "description": "だれが(エージェント・モデル・重さ)、どうして選ばれて進めたか。人に見せる文(記録が無ければ無し。版 29 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "result": {
           "anyOf": [
             {
@@ -2511,6 +2540,13 @@
           "description": "人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、\nエージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)",
           "type": "boolean"
         },
+        "picked": {
+          "description": "立てたときに選んだモデル・重さと、そのわけ。人に見せる文(記録が無ければ無し。画面の口の版 29 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "pty": {
           "description": "持ち手のセッションの ID と、持ち手のソケット",
           "type": "string"
@@ -3188,6 +3224,13 @@
       "properties": {
         "agent": {
           "$ref": "#/$defs/Agent"
+        },
+        "before": {
+          "description": "前の期間の、これまでの数字(古いものから。枠が戻るたびに1つに分ける)。いまの期間が始まって間もないときだけ(版 30 から)",
+          "items": {
+            "$ref": "#/$defs/PastRound"
+          },
+          "type": "array"
         },
         "end_mean": {
           "description": "期間の平均の速さで、終わりに使っている見込み(%。100 を越えることもある)",

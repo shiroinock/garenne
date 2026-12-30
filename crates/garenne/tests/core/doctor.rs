@@ -3,6 +3,7 @@
 use crate::harness::*;
 use std::path::Path;
 use std::process::{Child, Stdio};
+use std::time::{Duration, Instant};
 
 /// 点検を流す。枠の置き場は、試験のものを指す
 fn doctor(l: &Launcher, args: &[&str]) -> String {
@@ -67,6 +68,8 @@ fn the_doctor_finds_broken_records_leftover_processes_and_idle_slots() {
     let mut l = Launcher::new();
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     let repo = repo_with_origin(&dir);
+    // commit のあとに git が裏で立てる手入れ(git maintenance)が枠の中に残ると、点検は、それを中で動いているものとして出す
+    git_in(&repo, &["config", "maintenance.auto", "false"]);
     let new = |title: &str| ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), title])).trim().to_string();
     let (done, going) = (new("終わる仕事"), new("続く仕事"));
     let lead = task_json(&l, &done)["lead"].as_str().unwrap().to_string();
@@ -92,7 +95,16 @@ fn the_doctor_finds_broken_records_leftover_processes_and_idle_slots() {
     // 仕事が終わると、そのセッションが残した子と、試しに立てた本体を、残りものとして出す
     ok(&l.cli(&["task", "done", &done]));
     ok(&l.cli(&["task", "clean", &done]));
-    let r = look(&l);
+    // clean は、リードに終わりの合図を送ったら返る。終わりきるまでは枠の中で動いているので、いなくなるまで待つ
+    let until = Instant::now() + Duration::from_secs(60);
+    let r = loop {
+        let r = look(&l);
+        if r["slots"][0]["blocked"] != "中で動いているものがある" {
+            break r;
+        }
+        assert!(Instant::now() < until, "枠の中のものが終わらない: {r}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
     let g = group(&r, other.0.id()).unwrap();
     assert_eq!((g["kind"].as_str(), g["task"].as_str()), (Some("finished"), Some("終わる仕事")), "{r}");
     let g = group(&r, child.0.id()).unwrap();
