@@ -264,7 +264,7 @@ fn a_gone_screen_does_not_keep_the_size_when_input_is_stuck() {
 #[test]
 fn joining_at_the_same_size_undoes_a_change_by_the_child() {
     let h = start();
-    let id = spawn(&h.sock, "stty rows 40 cols 120; echo ready; trap 'stty size' WINCH; while :; do sleep 0.05; done");
+    let id = spawn(&h.sock, "stty rows 40 cols 120; trap 'stty size' WINCH; echo ready; while :; do sleep 0.05; done");
     let (_, mut a) = send(&h.sock, proto::VERSION, Op::Attach { id: id.clone(), cols: 80, rows: 24, follow: false });
     read_until(&mut a, "ready");
     a.get_mut().write_all(&proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(80, 24))).unwrap();

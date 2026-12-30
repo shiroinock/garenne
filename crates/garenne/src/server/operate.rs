@@ -500,8 +500,7 @@ fn fits(cols: u16, rows: u16) -> bool {
 const LOST: Duration = Duration::from_secs(30);
 
 /// 送ったが、まだ相手に届いていないバイト数。分からなければ 0(返事だけで決める)
-fn undelivered(link: &std::os::fd::OwnedFd) -> usize {
-    use std::os::fd::AsRawFd;
+fn undelivered(link: &impl std::os::fd::AsRawFd) -> usize {
     let mut n: libc::c_int = 0;
     #[cfg(target_os = "macos")]
     let r = unsafe {
@@ -511,6 +510,13 @@ fn undelivered(link: &std::os::fd::OwnedFd) -> usize {
     #[cfg(not(target_os = "macos"))]
     let r = unsafe { libc::ioctl(link.as_raw_fd(), libc::TIOCOUTQ, &raw mut n) };
     if r == 0 { n.max(0) as usize } else { 0 }
+}
+
+/// 遅い回線に溜まっているものが減っているか(前に `queued` 溜まっていて、そのあと `sent` 送り、いま `now` 溜まっている)。減っていれば、
+/// 生きている(返事は、その後ろに並ぶので、流し終えるまで来ない)。少ししか溜まっていなければ、返事だけで決める(止められた
+/// アプリでも、少しなら OS が受け取るので)
+fn draining(queued: usize, sent: usize, now: usize) -> bool {
+    queued >= 4096 && now < queued + sent
 }
 
 /// つなぎで起きたこと
@@ -550,10 +556,8 @@ async fn serve(ws: &mut Ws, session: &Session, link: &std::os::fd::OwnedFd) -> &
         }
         let out = match got {
             Got::Look => {
-                // 遅い回線に溜まっているものが減っていれば、生きている(返事は、その後ろに並ぶので、流し終えるまで来ない)。
-                // 少ししか溜まっていなければ、返事だけで決める(止められたアプリでも、少しなら OS が受け取るので)
                 let now = undelivered(link);
-                if queued >= 4096 && now < queued + sent {
+                if draining(queued, sent, now) {
                     heard = tokio::time::Instant::now();
                 }
                 (queued, sent) = (now, 0);
@@ -705,4 +709,40 @@ pub(super) async fn shown(core: &Arc<Core>) -> Result<Option<Vec<crate::screen::
     })
     .await?;
     Ok(Some(all))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_phone_is_told_from_a_gone_one() {
+        // 溜まったものが減っている・送った分より溜まり方が少ない
+        assert!(draining(100_000, 0, 60_000) && draining(100_000, 50_000, 120_000));
+        // 圏外:少しも減らない(確かめの分だけ増える)。止められたアプリ:少しのものは OS が受け取る
+        assert!(!draining(100_000, 0, 100_006) && !draining(100_000, 50_000, 150_020) && !draining(40, 40, 0));
+    }
+
+    #[test]
+    fn what_has_not_reached_the_phone_is_counted() {
+        use std::io::{Read, Write};
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut mac = std::net::TcpStream::connect(door.local_addr().unwrap()).unwrap();
+        let mut phone = door.accept().unwrap().0;
+        assert_eq!(undelivered(&mac), 0);
+        // 相手が読まないまま、溢れるまで送る
+        mac.set_nonblocking(true).unwrap();
+        let mut all = 0;
+        while let Ok(n) = mac.write(&[0; 16 << 10]) {
+            all += n;
+        }
+        let stuck = undelivered(&mac);
+        assert!(stuck >= 4096 && stuck <= all, "{stuck} / {all}");
+        phone.read_exact(&mut vec![0; all]).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while undelivered(&mac) > 0 {
+            assert!(std::time::Instant::now() < end, "減らない");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
