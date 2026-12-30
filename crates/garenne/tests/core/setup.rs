@@ -47,9 +47,16 @@ fn a_removed_setting_is_shown_until_everything_is_cleaned_up() {
     let shown = ok(&l.cli(&["setup", "remove", "push"]));
     assert!(shown.contains("push.toml.off") && config.join("push.toml.off").exists(), "{shown}");
     std::fs::write(data.join("push.json"), "{}").unwrap();
+    for e in std::fs::read_dir(&config).unwrap().map(|e| e.unwrap()) {
+        if !e.file_name().to_string_lossy().starts_with("push.") {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+    }
+    std::fs::write(config.join("other.toml"), "").unwrap();
     ok(&l.cli(&["setup", "remove", "push", "--yes"]));
+    // 通知のものだけを消し、ほかの設定には触らない
     let rest: Vec<_> = std::fs::read_dir(&config).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert!(rest.is_empty(), "{rest:?}");
+    assert_eq!(rest, ["other.toml"]);
     assert!(!data.join("push.json").exists(), "{:?}", std::fs::read_to_string(data.join("push.json")));
 
     let keys: Vec<String> =
