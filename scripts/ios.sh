@@ -84,7 +84,7 @@ sim() {
   esac
   case "$cmd" in
     run)
-      case "${2:-}" in /tmp/gv.*) ;; *) die "置き場(scripts/verify.sh new が出した /tmp/gv.…)を渡す" ;; esac
+      [ -f "${2:-}/.garenne-trial" ] || die "置き場(scripts/verify.sh new が出した場所)を渡す"
       [ -d "$app" ] || die "先に scripts/ios.sh check を流す"
       local qr=""
       [ "${3:-}" != pair ] || qr="$(link "$2")"

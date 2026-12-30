@@ -23,6 +23,8 @@ final class Quote {
     /// 入れるもの
     private struct Material {
         var text: String?
+        /// `text` を分けて貼るときの、1つずつ(長い貼り付けは、入力欄で「[Pasted text]」に畳まれて読めないので)
+        var parts: [String]?
         var images: [String] = []
         /// 記録に残す数
         var count: [String: Any]
@@ -32,7 +34,7 @@ final class Quote {
         var older = false
     }
 
-    /// いま選んである文。サイドバーを押すとキーの受け手が移るので、手前のペインのものも見る
+    /// いま選んである文。重ねた画面を開くとキーの受け手が移るので、手前のペインのものも見る
     var standing: Set<String> {
         let at = [window?.firstResponder, TerminalStore.shared.existing(Workspace.shared.focused).map { ($0 as? ViewerView)?.focusTarget ?? $0 }]
         return Set(at.compactMap { source($0)?.text })
@@ -69,9 +71,10 @@ final class Quote {
             }
             return
         }
-        // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像だけは、選んだものが見えている)
+        // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像と文だけは、選んだものが見えている)
+        let r = window?.firstResponder
         let onKanban = KanbanState.shared.isOpen && !SwitcherState.searching && !OverviewState.shared.isOpen
-            && !(images ?? PicturePick.shared.shown).isEmpty
+            && (!(images ?? PicturePick.shared.shown).isEmpty || !(r is TerminalNSView) && !PaneContent.holds(r) && (source(r) != nil || held?.kind == "kanban"))
         guard !SwitcherState.takesKeys || onKanban else { return }
         guard let m = material(images) else { return }
         let ws = Workspace.shared
@@ -90,10 +93,77 @@ final class Quote {
                 return refuse("\(SessionsModel.shared.fullName(of: session.id)) は終わったので、引用を入れられない", "ended", m.count)
             }
             guard await put(m, files, now, TerminalStore.shared.existing(pane) as? TerminalNSView), ws.panes.contains(where: { $0.id == pane }), place() == was else { return }
-            // 看板と、重ねて出しているサイドバーは、入れた先を隠すので閉じる
-            SidebarState.shared.yield()
+            // 看板は、入れた先を隠すので閉じる
+            Overlays.yield()
             ws.focus(space: ws.current, pane: pane)
         }
+    }
+
+    /// かな漢字の変換の途中か(手を止めていても、受け手を移すと、書きかけの字がどうなるか分からない)
+    private var converting: Bool { (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false }
+
+    /// 渡された資料を入れる前に、窓口のペインを手前に出す。入れられない窓口なら、断って nil
+    /// `at` は、リンクが届いたときのもの。待つあいだに人が打つか、窓口でないところへ移っていたら、受け手を移さない(打った文と Enter が、窓口に入るので)
+    func openDesk(at: HandedInbox.Link, count: [String: Any]) -> SessionView? {
+        let model = SessionsModel.shared
+        func no(_ message: String, _ why: String) -> SessionView? {
+            refuse(message, why, count)
+            return nil
+        }
+        guard let desk = model.desk, !desk.isEnded else { return no(HandedText.noDesk, "no-desk") }
+        guard accepts(desk, Material(count: count)) else { return nil }
+        // 切ってあると、受け手が改行を送信とみなすところでも、確かめずに貼ってしまう
+        guard GhosttyRuntime.shared.protectsPaste else { return no(HandedText.unprotected, "unprotected") }
+        guard !busy else { return no(HandedText.busy, "busy") }
+        let there = { Workspace.shared.focusedPane.flatMap(Self.agent(in:))?.id == desk.id }
+        guard !at.typing, !converting, HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
+        // 答えるモードを閉じると、まだ取り消せる答えが送られる。リンクに、ものを送らせない
+        guard AnswerState.shared.pending == nil else { return no(HandedText.answering, "answering") }
+        // 名前を変える窓などは、押したときに手前のワークスペースに効くので、後ろで替えない
+        guard !NSApp.windows.contains(where: { AppDelegate.isMain($0) && $0.attachedSheet != nil }) else { return no(HandedText.asking, "asking") }
+        guard at.pane == nil || at.pane == Workspace.shared.focused || there() else { return no(HandedText.moved, "moved") }
+        // 離しておいたシェルのペインは、持ち手に確かめてから戻り、そのときに受け手が替わる。そのあいだに打たれた文が窓口に入らないように、先に出してもらう
+        guard !desk.isPane || Workspace.shared.spaces.flatMap(\.root.panes).contains(where: { Self.agent(in: $0)?.id == desk.id }) else { return no(HandedText.away, "away") }
+        SwitcherState.command { model.showDesk() }
+        // 開けなければ、わけは showDesk が書いている
+        guard there() else { return no(model.error ?? "\(model.fullName(of: desk.id)) のペインにつながっていない", "detached") }
+        return desk
+    }
+
+    /// 出してある窓口の入力欄に、渡された文を引用として入れる(送らない)。待つあいだに人が打つか、ほかへ移ったら入れない。入れられなければ、断って false
+    func hand(_ lines: [String], to desk: SessionView, at: HandedInbox.Link, count: [String: Any]) async -> Bool {
+        let model = SessionsModel.shared, ws = Workspace.shared
+        func no(_ message: String, _ why: String) -> Bool {
+            refuse(message, why, count)
+            return false
+        }
+        guard !busy else { return no(HandedText.busy, "busy") }
+        busy = true
+        defer { busy = false }
+        // 1行ずつ貼る。はじめの改行は、書きかけと行が混ざらないようにするため
+        let parts = lines.enumerated().map { ($0.offset == 0 ? "\n" : "") + "> \($0.element)\n" }
+        func ready() -> TerminalNSView? {
+            guard let p = ws.focusedPane, Self.agent(in: p)?.id == desk.id, let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.hasOutput else { return nil }
+            return v
+        }
+        // つないだばかりで、まだ何も出ていないあいだだけ待つ(人が打つか移ったら、すぐ断る)
+        for _ in 0..<100 where ready() == nil {
+            guard HandedInbox.strokes == at.strokes, ws.focusedPane.flatMap(Self.agent(in:))?.id == desk.id else { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        // つないだばかりなら、貼り付けの受け方が伝わるまで待つ
+        if let v = ready() {
+            let young = 1.5 + v.made.timeIntervalSinceNow
+            if young > 0 { try? await Task.sleep(for: .seconds(young)) }
+        }
+        // 待つあいだに変わっていることがあるので、今の様子で見る
+        guard let now = model.desk, now.id == desk.id, !now.isEnded else { return no(HandedText.noDesk, "ended") }
+        guard !converting, HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
+        guard let v = ready(), !SwitcherState.takesKeys else {
+            let there = ws.focusedPane.flatMap(Self.agent(in:))?.id == desk.id && !SwitcherState.takesKeys
+            return there ? no("\(model.fullName(of: desk.id)) のペインにつながっていない", "detached") : no(HandedText.moved, "moved")
+        }
+        return await put(Material(text: parts.joined(), parts: parts, count: count, given: true), [], now, v)
     }
 
     /// 選んだもの。入れられなければ、断って nil
@@ -165,12 +235,13 @@ final class Quote {
             return v.quoting
         }
         let typed = v.typed
-        if let text = m.text, !paste(text) {
+        if let text = m.text, !(m.parts ?? [text]).allSatisfy(paste) {
             refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", m.count)
             return false
         }
         // 途中で止まっても、入れた文は、もう一度は入れない
-        if m.text != nil { PicturePick.shared.mark() }
+        // (渡された文は、選んだものではないので、選んであるものには触らない)
+        if m.text != nil, m.parts == nil { PicturePick.shared.mark() }
         // Codex は、1回の貼り付けを1つの場所として読むので、1枚ずつ、間を空けて貼る
         for (i, f) in files.enumerated() {
             if i > 0 || m.text != nil {
@@ -206,7 +277,7 @@ final class Quote {
     }
 
     /// 断る。わけを画面に出し、記録にも残す(文は書かない)
-    private func refuse(_ message: String, _ why: String, _ fields: [String: Any]?) {
+    func refuse(_ message: String, _ why: String, _ fields: [String: Any]?) {
         SessionsModel.shared.error = message
         ViewerLog.write("refused", to: "quote.jsonl", (fields ?? [:]).merging(["why": why]) { a, _ in a })
     }
@@ -214,7 +285,7 @@ final class Quote {
     private var window: NSWindow? { NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
 
     /// 選んだ文と、どこで選んだか。キーを受けているところのものを読む
-    /// コマンドパレットを開いたときに選んであった文。パレットの検索欄にキーが移ると、サイドバーなどの選択は外れるので、先に読んでおく
+    /// コマンドパレットを開いたときに選んであった文。パレットの検索欄にキーが移ると、ほかの画面の選択は外れるので、先に読んでおく
     private var held: (text: String, kind: String)?
     func hold() { held = source(window?.firstResponder) }
     func release() { held = nil }
@@ -228,7 +299,7 @@ final class Quote {
     private func source(_ r: NSResponder?) -> (text: String, kind: String)? {
         guard let r else { return nil }
         if let t = r as? TerminalNSView { return t.selectedText.map { ($0, "terminal") } }
-        let kind = AnswerState.shared.isOpen ? "answer" : SidebarState.shared.hasKeys ? "sidebar" : "viewer"
+        let kind = AnswerState.shared.isOpen ? "answer" : KanbanState.shared.isOpen ? "kanban" : "viewer"
         if let t = r as? NSText {
             // ⌘ や ⌥ を押しながら引くと、離れたところも選べる
             let ranges = (t as? NSTextView)?.selectedRanges.map(\.rangeValue) ?? [t.selectedRange]
@@ -299,7 +370,7 @@ final class Quote {
 
 #if DEBUG
 extension SelfTest {
-    /// 引用の試し(GARENNE_SELFTEST=quote)。ターミナル・ビューワー・サイドバー・マウスを受けるプログラムの中で選んで ⌘⇧C を押し、入れた
+    /// 引用の試し(GARENNE_SELFTEST=quote)。ターミナル・ビューワー・マウスを受けるプログラムの中で選んで ⌘⇧C を押し、入れた
     /// 先のペインと、断るときを見る。入った文そのものは、偽のエージェントが書き残したもので確かめる(docs/verify/app.md)
     static func quote() async {
         let ws = Workspace.shared, model = SessionsModel.shared
@@ -359,7 +430,6 @@ extension SelfTest {
         ] { log("SELFTEST \(got == want ? "ok" : "BAD") format-\(name)") }
         await rest(3)
         SelfTest.front()
-        SidebarState.shared.close()
         main()?.setFrame(NSRect(x: 80, y: 100, width: 1400, height: 800), display: true)
         await rest(1)
         press()

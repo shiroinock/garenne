@@ -143,7 +143,7 @@ final class TaskPageState: ObservableObject {
             do {
                 guard let p = try await path(s) else { return }
                 ViewerLog.write("file", to: "task.jsonl", ["task": id ?? "", "kind": kind])
-                SidebarState.shared.yield()
+                Overlays.yield()
                 Workspace.shared.openLink(p, in: (p as NSString).deletingLastPathComponent)
             } catch {
                 SessionsModel.shared.error = "ファイルを開けない: \(error.localizedDescription)"

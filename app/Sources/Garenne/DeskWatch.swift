@@ -117,8 +117,8 @@ final class DeskWatch: ObservableObject {
     func press() {
         ViewerLog.write("pressed", to: "desk.jsonl", began: shown, ["why": trouble?.kind ?? "-"])
         let model = SessionsModel.shared
-        // 重ねて出しているサイドバーの後ろで、ペインだけが替わらないように
-        SidebarState.shared.yield()
+        // 重ねて出している看板の後ろで、ペインだけが替わらないように
+        Overlays.yield()
         guard model.desk == nil, let last = Self.desk(sessions) else { return model.showDesk() }
         // 画面の一覧からも外れたものは、出しても中身が無い
         if model.sessions.contains(where: { $0.id == last.id }) { model.show(last) } else {
@@ -247,15 +247,15 @@ extension SelfTest {
         shot("2-unread")
         window()?.setFrame(NSRect(x: 60, y: 120, width: 440, height: 600), display: true)
         await rest(0.6)
-        check("narrow", SidebarState.shared.windowWidth <= 441)
+        check("narrow", WindowWidth.shared.value <= 441)
         shot("3-narrow")
-        // 重ねて出しているサイドバーは、押すと閉じて、窓口のペインが見える
-        SidebarState.shared.open(.board)
+        // 重ねて出している看板は、押すと閉じて、窓口のペインが見える
+        KanbanState.shared.open()
         await rest(0.5)
-        let covered = SidebarState.shared.overlaid && SidebarState.shared.isOpen
+        let covered = KanbanState.shared.isOpen
         w.press()
         await rest(0.5)
-        check("pressed-narrow", covered && !SidebarState.shared.isOpen && model.desk.map { Workspace.shared.focusedPane?.content == .session($0.id) } ?? false)
+        check("pressed-narrow", covered && !KanbanState.shared.isOpen && model.desk.map { Workspace.shared.focusedPane?.content == .session($0.id) } ?? false)
         window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 760), display: true)
         bar.set(false, forKey: StatusBarState.key)
         await rest(0.6)

@@ -254,14 +254,15 @@ private struct PaceDetail: View {
                 verdict("このままだと、余る", over: false)
             }
             if let start = pace.startMs, let end = window.resetsMs {
+                chart(date(start), date(end))
+                HStack(spacing: 12) {
+                    key("使った割合", .accentColor, [])
+                    if pace.why == nil { key("見込み", .accentColor, [2, 3]) }
+                    key("まんべんなく使う線", .secondary, [5, 3])
+                    if !rounds.isEmpty { Label("枠が戻った", systemImage: "arrow.counterclockwise").labelStyle(.titleAndIcon) }
+                }
+                .font(.caption).foregroundStyle(.secondary)
                 if pace.why == nil {
-                    chart(date(start), date(end))
-                    HStack(spacing: 12) {
-                        key("使った割合", .accentColor, [])
-                        key("見込み", .accentColor, [2, 3])
-                        key("まんべんなく使う線", .secondary, [5, 3])
-                    }
-                    .font(.caption).foregroundStyle(.secondary)
                     line("終わりの見込み(期間の平均の速さ)", percent(pace.endMean))
                     line("終わりの見込み(直近24時間の速さ)", percent(pace.endRecent))
                 }
@@ -322,18 +323,33 @@ private struct PaceDetail: View {
         }
     }
 
+    /// 枠が戻って終わった、前の期間
+    private var rounds: [PastRound] { pace.before ?? [] }
+
     private func chart(_ start: Date, _ end: Date) -> some View {
+        // 前の期間があれば、そこから見せる
+        let from = rounds.first?.points.first.map { min(date($0.atMs), start) } ?? start
         let past = [Dot(at: start, used: 0)] + (pace.points ?? []).map { Dot(at: date($0.atMs), used: Double($0.used)) }
             + [Dot(at: now, used: Double(window.used))]
-        let days = stride(from: 0.0, through: 6, by: 2).map { start.addingTimeInterval($0 * 86400) }
+        let days = stride(from: 0.0, to: end.timeIntervalSince(from) / 86400, by: 2).map { from.addingTimeInterval($0 * 86400) }
         return Chart {
             lines("まんべんなく", [Dot(at: start, used: 0), Dot(at: end, used: 100)], .secondary, [5, 3])
             lines("平均", ahead(end, pace.endMean, pace.outMeanMs), .accentColor, [2, 3])
             lines("直近", ahead(end, pace.endRecent, pace.outRecentMs), .accentColor, [2, 3])
+            ForEach(rounds.indices, id: \.self) { (i: Int) in
+                let r = rounds[i], at = date(r.endedMs), dots = r.points.map { Dot(at: date($0.atMs), used: Double($0.used)) }
+                // 戻るまでは、最後の割合のまま
+                lines("前\(i)", dots + [Dot(at: at, used: dots.last?.used ?? 0)], Color.accentColor.opacity(0.45), [])
+                // 使った割合の線と見間違えないように、灰色の点線にする
+                RuleMark(x: .value("時刻", at)).foregroundStyle(Color.gray).lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                    .annotation(position: .top, spacing: 1, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
+                        Image(systemName: "arrow.counterclockwise").font(.caption2).foregroundStyle(.secondary)
+                    }
+            }
             lines("使った", past, .accentColor, [])
             PointMark(x: .value("時刻", now), y: .value("割合", min(Double(window.used), 100))).foregroundStyle(Color.accentColor)
         }
-        .chartXScale(domain: start...end).chartYScale(domain: 0...100)
+        .chartXScale(domain: from...end).chartYScale(domain: 0...100)
         .chartXAxis {
             AxisMarks(values: days) { (_: AxisValue) in
                 AxisGridLine()
@@ -347,7 +363,9 @@ private struct PaceDetail: View {
             }
         }
         .frame(height: 130)
-        .accessibilityLabel("使った割合の移り変わりと、終わりの見込み")
+        // 戻った印が、上の文に重ならないように
+        .padding(.top, rounds.isEmpty ? 0 : 16)
+        .accessibilityLabel("使った割合の移り変わり" + (pace.why == nil ? "と、終わりの見込み" : "") + (rounds.isEmpty ? "" : "。枠が\(rounds.count)回戻った"))
     }
 }
 
@@ -378,7 +396,16 @@ extension SelfTest {
             let left = (1 - past) * 10080, start = left - 10080
             let dots = (1..<8).map { i in UsagePoint(atMs: ms(start * (1 - Double(i) / 8)), used: UInt32(Double(used) * pow(Double(i) / 8, 1.3))) }
             return UsagePace(agent: a, endMean: mean, endRecent: recent, name: UsagePace.week, outMeanMs: out[0].map(ms), outRecentMs: out[1].map(ms),
-                             points: why == nil ? dots : nil, startMs: ms(start), why: why)
+                             points: dots, startMs: ms(start), why: why)
+        }
+        // 3日のあいだに3回戻された枠。作りもの
+        func putBack(used: UInt32, start: Double, why: String) -> (AgentUsage, UsagePace) {
+            func round(_ from: Double, _ to: Double, _ used: UInt32) -> PastRound {
+                PastRound(endedMs: ms(to), points: (0..<8).map { i in UsagePoint(atMs: ms(from + (to - from) * Double(i) / 8), used: used * UInt32(i) / 7) })
+            }
+            let before = [round(-4300, -3300, 3), round(-3300, -1900, 6), round(-1900, -380, 22)]
+            return (usage(.codex, [("週", used, start + 10080)], at: -1),
+                    UsagePace(agent: .codex, before: before, name: UsagePace.week, points: used == 0 ? nil : [UsagePoint(atMs: ms(start / 2), used: used / 2)], startMs: ms(start), why: why))
         }
         var heights: [CGFloat] = []
         log("SELFTEST start")
@@ -404,7 +431,7 @@ extension SelfTest {
         }
         step(8.1) {
             shot("3b-long", main())
-            let w = SidebarState.shared.windowWidth
+            let w = WindowWidth.shared.value
             log("SELFTEST width \(w)")
             if w > 441 { log("SELFTEST BAD width") }
         }
@@ -457,8 +484,10 @@ extension SelfTest {
             let spent = usage(.claude, [("週", 130, 0.95 * 10080)], at: -1)
             let d = week(.claude, used: 130, past: 0.05, mean: nil, recent: nil, out: [0, 0], why: "期間が始まったばかりのため")
             let stale = usage(.claude, [("週", 33, 0.4 * 10080)], at: -40)
+            let back = putBack(used: 2, start: -360, why: "期間が始まったばかりのため"), idle = putBack(used: 0, start: 0, why: "この週は、まだ使い始めていない")
             let more = usage(.claude, [("週", 130, 0.4 * 10080)], at: -1), e = week(.claude, used: 130, past: 0.6, mean: 217, recent: 200, out: [0, 0])
-            for (name, u, p) in [("8-calm", calm, a), ("9-over", over, b), ("10-young", young, c), ("11-spent-young", spent, d), ("12-spent", more, e), ("13-old", stale, a)] {
+            for (name, u, p) in [("8-calm", calm, a), ("9-over", over, b), ("10-young", young, c), ("11-spent-young", spent, d), ("12-spent", more, e), ("13-old", stale, a),
+                                 ("14-put-back", back.0, back.1), ("15-put-back-idle", idle.0, idle.1)] {
                 let png = detail(u, p)
                 if png == nil { log("SELFTEST BAD \(name)") }
                 try? png?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))

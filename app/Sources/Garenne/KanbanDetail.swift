@@ -120,7 +120,7 @@ struct KanbanEntry: Identifiable {
             try markdown(page).write(toFile: path, atomically: true, encoding: .utf8)
         } catch { return SessionsModel.shared.error = KanbanText.unread(error.localizedDescription) }
         ViewerLog.write("pane", to: "kanban.jsonl", [:])
-        SidebarState.shared.yield()
+        Overlays.yield()
         Workspace.shared.openLink(path, in: dir)
     }
 }
@@ -193,7 +193,7 @@ struct KanbanDetail: View {
     }
 
     private func go(_ s: SessionView) {
-        SidebarState.shared.yield()
+        Overlays.yield()
         model.show(s)
     }
 
@@ -235,6 +235,29 @@ struct KanbanDetail: View {
     }
 }
 
+/// チケットを、選ぶ・候補に戻す・取りやめる(取りやめるのは、もう一度確かめてから)
+private struct TicketActions: View {
+    let ticket: TicketView
+    @ObservedObject private var board = BoardState.shared
+
+    var body: some View {
+        let t = ticket
+        HStack(spacing: 8) {
+            if board.busy.contains(t.id) {
+                ProgressView().controlSize(.small)
+            } else if board.asks(board.cancelling, t) {
+                Text(KanbanText.askCancel(t.state))
+                Button(KanbanText.cancelNow, role: .destructive) { board.cancel(t) }.tint(.red)
+                Button(KanbanText.keep) { board.cancelling = nil }
+            } else {
+                if t.state == .candidate { Button(KanbanText.pick) { board.pick(t) }.buttonStyle(.borderedProminent).help(KanbanText.pickHelp) }
+                if t.state == .todo { Button(KanbanText.unpick) { KanbanState.shared.withdraw(t.id) }.help(KanbanText.unpickHelp) }
+                if t.state != .done, t.state != .cancelled { Button(KanbanText.cancel) { board.cancelling = t }.help(KanbanText.cancelHelp) }
+            }
+        }
+    }
+}
+
 /// 選んだもの1つの中身
 private struct KanbanEntryView: View {
     @ObservedObject var model: SessionsModel
@@ -250,13 +273,12 @@ private struct KanbanEntryView: View {
                 title(KanbanText.blocked)
                 if let s = model.sessions.first(where: { $0.id == id }) {
                     SessionRow(session: s, name: model.name(of: s.id))
-                    Button(KanbanText.toBlocked) { SidebarState.shared.yield(); model.show(s) }.buttonStyle(.borderedProminent)
+                    Button(KanbanText.toBlocked) { Overlays.yield(); model.show(s) }.buttonStyle(.borderedProminent)
                 }
             case .request:
                 title(item.title)
                 if let t = item.ticket {
-                    if t.state == .candidate { Button(KanbanText.pick) { BoardState.shared.pick(t) }.buttonStyle(.borderedProminent).help(KanbanText.pickHelp) }
-                    if t.state == .todo { Button(KanbanText.unpick) { KanbanState.shared.withdraw(t.id) }.help(KanbanText.unpickHelp) }
+                    TicketActions(ticket: t)
                     FailText(key: t.id)
                     facts(t)
                 }
@@ -332,6 +354,7 @@ private struct RunDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let p = run.picked { Text(KanbanText.picked + p).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if let n = run.note { Text(n).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if !run.checks.isEmpty { Text(KanbanText.checks + run.checks.joined(separator: "、")).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             ForEach(Array(run.findings.enumerated()), id: \.offset) { _, f in

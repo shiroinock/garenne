@@ -31,6 +31,27 @@ pub(super) async fn tell(
     }
 }
 
+/// 同じく、印 `once` を付けて知らせる(同じ印のものがもう届いていれば、重ねない)
+pub(super) async fn tell_once(
+    core: &Arc<Core>,
+    t: &crate::task::TaskRec,
+    to: &str,
+    body: String,
+    once: String,
+) -> bool {
+    let kind = crate::proto::Kind::Info;
+    let op = Op::Notify { to: to.into(), kind, body, answer: None, ticket: None, about: None, once: Some(once) };
+    let req = Request { v: proto::VERSION, from: Some(crate::TASK_SENDER.into()), data: None, from_dir: None, op };
+    let c = core.clone();
+    match tokio::task::spawn_blocking(move || answer(&c, req)).await.map_err(Into::into).flatten() {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("garenne: タスク {} のことを {to} に知らせられない: {e:#}", t.id);
+            false
+        }
+    }
+}
+
 /// 窓口でないところが聞いたことに人が答えたのを、窓口にも知らせる。`knows` は、答えがもう届いているセッション。
 /// 窓口を起こさないよう、ふつうの知らせ(info)にし、窓口に中身を渡す印も付けない。知らせられなくても、答えは記録にあり、聞いた側には
 /// 別に届くので、やり直さない
@@ -75,7 +96,7 @@ pub(super) async fn core_notify_as(
     answered: Option<String>,
 ) -> Result<Option<proto::Status>> {
     let c = core.clone();
-    let op = Op::Notify { to, kind, body, answer: answered, ticket: None, about: None };
+    let op = Op::Notify { to, kind, body, answer: answered, ticket: None, about: None, once: None };
     let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, from_dir: None, op };
     Ok(tokio::task::spawn_blocking(move || answer(&c, req)).await??.status)
 }
@@ -97,7 +118,7 @@ pub(super) async fn notify_from(
         from,
         data: None,
         from_dir: None,
-        op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone(), about },
+        op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone(), about, once: None },
     };
     let res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
     Ok(Response { ticket, hint, ..res })
@@ -168,13 +189,16 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
     let (status, notices) = match req.op {
-        Op::Notify { to, kind, body, answer, ticket, about } => {
+        Op::Notify { to, kind, body, answer, ticket, about, once } => {
             if body.len() > proto::MAX_BODY {
                 bail!("本文が長すぎる({} バイトまで)", proto::MAX_BODY);
             }
             access::notify(req.from.as_deref(), kind)?;
             let from = req.from.unwrap_or_else(|| crate::HUMAN.into());
-            let st = store.notify(&to, &from, kind, body, answer, ticket, about)?;
+            let st = match once {
+                Some(once) => store.notify_once(&to, &from, kind, body, once)?,
+                None => store.notify(&to, &from, kind, body, answer, ticket, about)?,
+            };
             // 窓口には、届いたことだけを決まった文で知らせて起こす(中身は窓口が自分で読む)
             if desk && crate::store::wakes(&to, &from, kind) {
                 core.wake.reported.notify_one();
@@ -261,6 +285,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Asks
         | Op::Queue
         | Op::QueueRun { .. }
+        | Op::QueueSent { .. }
         | Op::Decisions { .. }
         | Op::Ticket { .. }
         | Op::Scope { .. }
