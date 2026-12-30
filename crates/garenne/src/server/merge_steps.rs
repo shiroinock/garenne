@@ -143,9 +143,9 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
     let mut errors = 0;
     let (at, url, base, permit) = loop {
         // チケットの様子を先に見る(取りやめの取り消しを書く前に、本体が落ちていることがある)。鍵は、いつもタスク → チケットの順
-        let (c, id) = (s.core.clone(), s.t.id.clone());
+        let (c, id, h) = (s.core.clone(), s.t.id.clone(), head.clone());
         with_tasks(s.core, move |t| {
-            crate::recall::note_tickets(t, &c.tickets.lock().unwrap_or_else(|e| e.into_inner()), &id)
+            crate::recall::note_tickets(t, &c.tickets.lock().unwrap_or_else(|e| e.into_inner()), &id, &h)
         })
         .await?;
         let Some(t) = now(s, n).await? else { return Ok(true) };
@@ -163,9 +163,10 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
                 // 分かる。確かめているあいだに人が許しを取り消していたら、書かずに確かめ直す(聞く側に回る)
                 let (id, h, c) = (s.t.id.clone(), head.clone(), s.core.clone());
                 let sent = with_tasks(s.core, move |t| {
+                    // 「頼む」と書き終わるまで持つ(あいだに取りやめられないように)
+                    let tickets = c.tickets.lock().unwrap_or_else(|e| e.into_inner());
                     t.flow(&id, |t| {
                         let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));
-                        let tickets = c.tickets.lock().unwrap_or_else(|e| e.into_inner());
                         let ok = ok && crate::recall::settled(t, &tickets, &h);
                         let go = running(Some(t), n) && ok && stack(t) == seen;
                         Ok(go.then_some(FlowEvent::MergeSent { n, head: h }))

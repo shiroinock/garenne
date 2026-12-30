@@ -1266,11 +1266,6 @@ impl Tasks {
 }
 
 impl TaskRec {
-    /// マージに口を出したわけが、いま `why` か
-    pub fn objected(&self, why: &str) -> bool {
-        self.refused_merge.as_ref().is_some_and(|r| r.why == why)
-    }
-
     /// PR `p` の、予定の中の順。置き換えた先は、元の予定のところに入る
     pub fn place(&self, p: &PlannedPr) -> u32 {
         let mut p = p;

@@ -3,6 +3,7 @@
 //! 何のためにしたことかは、本体には分からない。だから、その仕事に関わりうるものなら取り消して、もう一度聞く。ここは記録だけを
 //! 見て決める(本体を立てずに試せる)。
 
+use crate::flow::Consent;
 use crate::task::{TaskRec, Tasks};
 use crate::ticket::{State, Ticket, Tickets};
 use anyhow::Result;
@@ -16,54 +17,62 @@ pub fn by_answer(tasks: &mut Tasks) -> Result<()> {
     tasks.take_back(why, |_| true)
 }
 
-/// チケット(動く前が `old`)が、`now` に動いた。取りやめる・担当から外すのは人なので、質問への答えと同じく、残っている許しを全部
-/// 取り消す(1本の PR で何枚か片付けるときなど、関わる仕事を絞ると漏れる)。担当を替えるのはエージェントもするので、関わる仕事だけ
+/// チケット(動く前が `old`)が、`now` に動いた。担当のあったものを取りやめる・担当から外すなら、質問への答えと同じく、残っている許しを
+/// 全部取り消す(1本の PR で何枚か片付けるときなど、関わる仕事を絞ると漏れる)。ほか(担当を替える・だれも持っていないものを選ぶか
+/// 取りやめる)は、関わる仕事だけ
 pub fn by_ticket(tasks: &mut Tasks, old: &Ticket, now: State) -> Result<()> {
     let Some(what) = off(now) else { return Ok(()) };
     let holder = old.assignee().map(|a| a.task.as_str());
-    tasks.take_back(&what, |t| {
-        now != State::Assigned || holder == Some(t.id.as_str()) || tickets_of(t).contains(&*old.id)
-    })
+    let all = holder.is_some() && now != State::Assigned;
+    let why = format!("チケット「{}」を{what}(関わりがあるかもしれないので、念のため、もう一度聞く)", old.title);
+    tasks.take_back(&why, |t| all || holder == Some(t.id.as_str()) || named(t).contains(&*old.id))
 }
 
-/// チケットが `now` に動いたことが、マージの許しを取り消すわけになるなら、その文
-fn off(now: State) -> Option<String> {
-    let what = match now {
-        State::Cancelled => "取りやめた",
-        State::Assigned => "ほかの担当に渡した",
-        State::Todo | State::Candidate => "担当から外した",
-        State::Done => return None,
-    };
-    Some(format!("この仕事のチケットを、{what}"))
+/// チケットが `now` に動いたことが、マージの許しを取り消すわけになるなら、その言い方
+fn off(now: State) -> Option<&'static str> {
+    match now {
+        State::Cancelled => Some("取りやめた"),
+        State::Assigned => Some("ほかの担当に渡した"),
+        State::Todo | State::Candidate => Some("担当から外した"),
+        State::Done => None,
+    }
 }
 
-/// 仕事 `t` がいま進めている PR で片付けるチケット
-fn tickets_of(t: &TaskRec) -> BTreeSet<&str> {
+/// 仕事 `t` がいま進めている PR で片付けると、書いてあるチケット
+fn named(t: &TaskRec) -> BTreeSet<&str> {
     let Some(f) = &t.flow else { return BTreeSet::new() };
     let plan = t.prs.iter().filter(|p| f.pr.is_some() && p.url == f.pr);
     let of = plan.flat_map(|p| p.ticket.iter().chain(&p.also));
     f.ticket.iter().chain(of).map(String::as_str).collect()
 }
 
-/// マージを頼む前に、チケットの様子そのものを見る。取り消しを書く前に本体が落ちていても、取りやめたもの・この仕事の担当でないものが
-/// あれば分かる
+/// 仕事 `t` のチケットのうち、取りやめたものと、もうこの仕事の担当でないものを、全部並べた文。どのチケットのものか書いていない仕事
+/// では、渡したことのあるものを見る。取り消しを書く前に本体が落ちていても、これで分かる
 fn left_behind(t: &TaskRec, tickets: &Tickets) -> Option<String> {
-    let moved = |id: &str| {
-        let k = tickets.get(id).ok()?;
-        let mine = k.assignee().is_some_and(|a| a.task == t.id);
-        off(k.state).filter(|_| !mine)
-    };
-    tickets_of(t).into_iter().find_map(moved)
+    let named = named(t);
+    let held = |k: &Ticket| k.moves.iter().any(|m| m.assignee.as_ref().is_some_and(|a| a.task == t.id));
+    let of = |k: &&Ticket| if named.is_empty() { held(k) } else { named.contains(&*k.id) };
+    let mut all: Vec<&Ticket> = tickets.all().into_iter().filter(of).collect();
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    let left = all.into_iter().filter(|k| k.assignee().is_none_or(|a| a.task != t.id));
+    let left: Vec<String> = left.filter_map(|k| Some(format!("チケット「{}」を{}", k.title, off(k.state)?))).collect();
+    (!left.is_empty()).then(|| left.join("・"))
 }
 
-/// マージの段の頭で:チケットがこの仕事のものでなくなっていれば、許しを取り消したことにして、質問に出す
-pub fn note_tickets(tasks: &mut Tasks, tickets: &Tickets, id: &str) -> Result<()> {
-    let why = tasks.get(id).and_then(|t| left_behind(t, tickets).filter(|w| !t.objected(w)));
+/// マージの段の頭で:チケットがこの仕事のものでなくなっていて、いまの様子の全部と `head` を見せたあとの許しでなければ、許しを
+/// 取り消して、質問に出す
+pub fn note_tickets(tasks: &mut Tasks, tickets: &Tickets, id: &str, head: &str) -> Result<()> {
+    let why = tasks.get(id).and_then(|t| {
+        let why = left_behind(t, tickets)?;
+        let allowed = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, head));
+        let shown = t.refused_merge.as_ref().is_some_and(|r| r.why == why);
+        (!shown || allowed && !settled(t, tickets, head)).then_some(why)
+    });
     why.map_or(Ok(()), |w| tasks.object(id, &w))
 }
 
-/// `head` のマージを頼む直前に:チケットのことで聞くことが残っていないか(それを見せたあとで、人が `head` をよいと言ったなら、残って
-/// いない)
+/// `head` のマージを頼む直前に:チケットのことで聞くことが残っていないか(いまの様子の全部を見せたあとで、人が `head` をよいと言った
+/// なら、残っていない)
 pub fn settled(t: &TaskRec, tickets: &Tickets, head: &str) -> bool {
     let known = |w: &str| t.refused_merge.as_ref().is_some_and(|r| r.why == w && r.allowed.as_deref() == Some(head));
     left_behind(t, tickets).is_none_or(|w| known(&w))
@@ -72,7 +81,7 @@ pub fn settled(t: &TaskRec, tickets: &Tickets, head: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flow::{Consent, FlowEvent};
+    use crate::flow::FlowEvent;
     use crate::task::{Created, PrState};
     use serde_json::json;
 
@@ -167,12 +176,14 @@ mod tests {
         use State::*;
         // (チケット, 担当の仕事, どう動いたか, 残る許し)
         for (id, holder, now, want) in [
-            ("tk-9", None, Cancelled, [false, false]),
+            ("tk-9", Some(0), Cancelled, [false, false]),
             ("tk-9", Some(0), Todo, [false, false]),
-            ("tk-2", None, Candidate, [false, false]),
             ("tk-9", Some(0), Assigned, [false, true]),
             ("tk-2", None, Assigned, [true, false]),
-            ("tk-9", None, Assigned, [true, true]),
+            ("tk-2", None, Cancelled, [true, false]),
+            // だれも持っていない、よそのチケットを選ぶ・取りやめる
+            ("tk-9", None, Todo, [true, true]),
+            ("tk-9", None, Cancelled, [true, true]),
             ("tk-1", Some(0), Done, [true, true]),
         ] {
             let mut two = Two::new("ticket");
@@ -186,61 +197,116 @@ mod tests {
         }
     }
 
-    /// 1本の PR で2枚を片付ける仕事で、もう1枚が別の担当に移り、取りやめになった。取り消しを書く前に本体が落ちていても、頼む直前に
-    /// 分かる。見せたあとで人がよいと言えば、もう聞かない
-    #[test]
-    fn a_ticket_that_left_the_work_is_seen_before_the_merge() {
-        let mut two = Two::new("left");
-        let id = two.ids[0].clone();
-        let mut ks = Tickets::load(&two.dir).unwrap();
-        let mut add = |title: &str| {
-            let t = json!({"id": "", "title": title, "repo": "/r", "state": "todo"});
-            ks.add(serde_json::from_value(t).unwrap()).unwrap().id
-        };
-        let (x, y) = (add("X"), add("Y"));
-        let to = |state: State, task: Option<&str>| {
-            let who = task.map(|t| json!({"task": t}));
-            serde_json::from_value(json!({"to": state, "assignee": who})).unwrap()
-        };
-        ks.shift(&x, to(State::Assigned, Some(&id))).unwrap();
-        ks.shift(&y, to(State::Assigned, Some(&id))).unwrap();
-        // X のワークフローで、X と Y を片付ける PR を出した
-        let of = crate::task::For { ticket: Some(x.clone()), also: vec![y.clone()], more: None };
-        two.t.plan_for(&id, "題", None, of).unwrap();
-        two.t.link(&id, 1, "https://github.com/me/r/pull/1", PrState::Open, None).unwrap();
-        for ev in [
-            FlowEvent::Started {
+    /// チケットを2枚持つ仕事。`named` なら、X のワークフローで、X と Y を片付ける PR を出してある
+    struct Pair {
+        two: Two,
+        ks: Tickets,
+        x: String,
+        y: String,
+    }
+
+    impl Pair {
+        fn new(name: &str, named: bool) -> Pair {
+            let mut two = Two::new(name);
+            let id = two.ids[0].clone();
+            let mut ks = Tickets::load(&two.dir).unwrap();
+            let mut add = |title: &str| {
+                let t = json!({"id": "", "title": title, "repo": "/r", "state": "todo"});
+                ks.add(serde_json::from_value(t).unwrap()).unwrap().id
+            };
+            let (x, y) = (add("X"), add("Y"));
+            let url = "https://github.com/me/r/pull/1";
+            let ticket = named.then(|| x.clone());
+            let also = if named { vec![y.clone()] } else { vec![] };
+            two.t.plan_for(&id, "題", None, crate::task::For { ticket: ticket.clone(), also, more: None }).unwrap();
+            two.t.link(&id, 1, url, PrState::Open, None).unwrap();
+            let start = FlowEvent::Started {
                 name: "x".into(),
                 def: String::new(),
                 first: "s".into(),
-                ticket: Some(x),
+                ticket,
                 named: false,
                 work: None,
-            },
-            FlowEvent::Opened { url: "https://github.com/me/r/pull/1".into() },
-            FlowEvent::Consented { consent: Consent::Merge, on: "h".into(), merge: false },
-        ] {
-            two.t.flow(&id, |_| Ok(Some(ev))).unwrap();
+            };
+            for ev in [start, FlowEvent::Opened { url: url.into() }] {
+                two.t.flow(&id, |_| Ok(Some(ev))).unwrap();
+            }
+            let mut p = Pair { two, ks, x, y };
+            for k in [p.x.clone(), p.y.clone()] {
+                p.to(&k, State::Assigned, Some(&id));
+            }
+            p
         }
-        assert!(settled(two.t.get(&id).unwrap(), &ks, "h"));
 
-        for (state, task) in [(State::Assigned, Some("t-other")), (State::Cancelled, None)] {
-            ks.shift(&y, to(state, task)).unwrap();
-            assert!(!settled(two.t.get(&id).unwrap(), &ks, "h"), "{state:?}");
+        fn to(&mut self, ticket: &str, state: State, task: Option<&str>) {
+            let who = task.map(|t| json!({"task": t}));
+            self.ks.shift(ticket, serde_json::from_value(json!({"to": state, "assignee": who})).unwrap()).unwrap();
         }
-        note_tickets(&mut two.t, &ks, &id).unwrap();
-        let t = two.t.get(&id).unwrap().clone();
-        assert!(!t.flow.as_ref().unwrap().consented(Consent::Merge, "h"));
-        assert!(t.refused_merge.as_ref().unwrap().why.contains("取りやめた"));
-        // 見せたあとの許し
-        let known = |head: &str| {
-            let mut t = t.clone();
-            t.refused_merge.as_mut().unwrap().allowed = Some(head.into());
-            settled(&t, &ks, "h")
-        };
-        assert!(known("h") && !known("h0"));
-        // 同じことを、何度も書かない
-        note_tickets(&mut two.t, &ks, &id).unwrap();
-        assert_eq!(two.t.get(&id).unwrap().refused_merge, t.refused_merge);
+
+        /// マージの段の頭と同じことをして、`head` の許しがあれば頼めるか
+        fn go(&mut self, head: &str) -> bool {
+            let id = self.two.ids[0].clone();
+            note_tickets(&mut self.two.t, &self.ks, &id, head).unwrap();
+            let t = self.two.t.get(&id).unwrap();
+            let ok = t.flow.as_ref().unwrap().consented(Consent::Merge, head);
+            // 許しがあるのに頼めない、にはならない(聞きも頼みもせずに、回り続ける)
+            assert_eq!(ok, ok && settled(t, &self.ks, head));
+            ok
+        }
+
+        /// 人が、いま見えていることを見て、`head` をよいと言う
+        fn allow(&mut self, head: &str) {
+            use crate::task::Answering;
+            let id = self.two.ids[0].clone();
+            let head = head.to_string();
+            let ask = FlowEvent::Need { n: 0, consent: Consent::Merge, on: head.clone(), reason: "r".into() };
+            self.two.t.flow(&id, |_| Ok(Some(ask))).unwrap();
+            let yes = FlowEvent::Consented { consent: Consent::Merge, on: head, merge: false };
+            self.two.t.answer_flow(&id, Answering::default(), crate::ask::ALLOW, yes).unwrap();
+        }
+    }
+
+    /// もう1枚が別の担当に移ったあとで取りやめになった・1枚ずつ離れた、を、取り消しを書く前に落ちていても見分け、そのたびに聞き直す
+    #[test]
+    fn every_ticket_that_left_is_shown_before_the_merge() {
+        let mut p = Pair::new("left", true);
+        let (x, y) = (p.x.clone(), p.y.clone());
+        p.allow("h");
+        assert!(p.go("h"));
+        for (ticket, state, task) in
+            [(&y, State::Assigned, Some("t-other")), (&y, State::Cancelled, None), (&x, State::Cancelled, None)]
+        {
+            p.to(ticket, state, task);
+            assert!(!p.go("h"), "{ticket} {state:?}");
+            p.allow("h");
+            assert!(p.go("h"), "見せたあとの許し");
+        }
+        let why = p.two.t.get(&p.two.ids[0]).unwrap().refused_merge.clone().unwrap().why;
+        assert!(["「X」を取りやめた", "「Y」を取りやめた"].iter().all(|w| why.contains(w)), "{why}");
+    }
+
+    /// 前に許した commit に戻しても、聞き直す
+    #[test]
+    fn going_back_to_an_older_head_asks_again() {
+        let mut p = Pair::new("back", true);
+        let y = p.y.clone();
+        p.to(&y, State::Cancelled, None);
+        for head in ["h1", "h2", "h1"] {
+            assert!(!p.go(head), "{head}");
+            p.allow(head);
+            assert!(p.go(head), "{head}");
+        }
+    }
+
+    /// どのチケットのものか書いていない仕事では、渡したことのあるものを見る
+    #[test]
+    fn work_without_a_named_ticket_looks_at_what_it_held() {
+        let mut p = Pair::new("unnamed", false);
+        let (x, y) = (p.x.clone(), p.y.clone());
+        p.allow("h");
+        p.to(&x, State::Done, None);
+        assert!(p.go("h"));
+        p.to(&y, State::Cancelled, None);
+        assert!(!p.go("h"));
     }
 }
