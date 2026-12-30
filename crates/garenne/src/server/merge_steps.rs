@@ -159,7 +159,8 @@ fn hold(
     commits: &BTreeSet<String>,
 ) -> (Option<String>, Said) {
     let Some(t) = tasks.get(id) else { return (Some("仕事の記録が無い".into()), Said::default()) };
-    let merged = tasks.all().flat_map(|t| &t.prs).filter(|p| p.state == PrState::Merged).filter_map(|p| p.head.clone());
+    let done = tasks.all().flat_map(|t| &t.prs).filter(|p| p.state == PrState::Merged);
+    let merged = done.flat_map(|p| [p.head.clone(), p.url.clone()]).flatten();
     let said = core.questions.lock().unwrap_or_else(|e| e.into_inner()).said(t, &merged.collect(), commits);
     let why = t.human_merges.clone().or(said.hold.clone()).or_else(|| tasks.shared(id, url, branch, commits));
     (why, said)

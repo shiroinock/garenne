@@ -127,7 +127,7 @@ pub const RULES: [Rule; 24] = [
     kept(rule(
         Kind::MergeOther,
         Ask,
-        "上に当てはまらないマージ(CI が通らない・付いていない、直していない重い指摘や落ちた検査が残っている、CI の設定か docs/SECURITY.md を変える、依存の大きい版上げ。本体が見分けるのは、版上げのほか)",
+        "上に当てはまらないマージ(CI が通らない・付いていない、直していない重い指摘や落ちた検査が残っている、守りに関わるファイル(.github/・.garenne/ の下と docs/SECURITY.md)を変える、依存の大きい版上げ。本体が見分けるのは、版上げのほか)",
     )),
     fixed(rule(
         Kind::Tickets,

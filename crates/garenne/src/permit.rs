@@ -163,11 +163,20 @@ fn odd(x: &Facts) -> Vec<String> {
     match x.files {
         None => out.push("変えたファイルが分からない".into()),
         Some(files) => {
-            let guards = files.iter().filter(|f| f.starts_with(".github/workflows/") || *f == "docs/SECURITY.md");
-            out.extend(guards.map(|f| format!("守りに関わるファイルを変えている: {}", one_line(f))));
+            let touched = files.iter().filter(|f| guards(f));
+            out.extend(touched.map(|f| format!("守りに関わるファイルを変えている: {}", one_line(f))));
         }
     }
     out
+}
+
+/// 守りに関わるファイルか:GitHub の設定(CI・持ち主・鍵など)・garenne の方針とワークフロー・守りの文書。名前を変えた・消したものは、
+/// 元の名前でも一覧に入る。大文字と小文字は区別しない(macOS では、同じファイルを指しうる)
+fn guards(path: &str) -> bool {
+    let p = path.to_lowercase();
+    // フォルダそのものを、リンクなどに置き換えたときも
+    let under = |dir: &str| p == dir || p.strip_prefix(dir).is_some_and(|r| r.starts_with('/'));
+    under(".github") || under(".garenne") || p == "docs/security.md"
 }
 
 /// 直すと決めたか、まだ決めていない重い指摘。見送ったものは、わけを添えて窓口に出す(窓口が、わけを読んで決める)
@@ -191,6 +200,48 @@ mod tests {
         [[step]]\nid = \"review\"\nkind = \"review\"\ntier = \"heavy\"\non_fail = \"impl\"\n\
         [[step]]\nid = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
         [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\", \"checks\", \"verify\", \"review\"]\non_fail = \"impl\"\n";
+
+    /// 守りのファイルは、変えても・名前を変えても・消しても・フォルダごと置き換えても当たる
+    #[test]
+    fn guards_are_seen_however_they_change() {
+        for (path, want) in [
+            (".github/workflows/ci.yml", true),
+            (".github/actions/a/action.yml", true),
+            (".github/CODEOWNERS", true),
+            (".github/nix-cache.pub", true),
+            (".github", true),
+            (".garenne/policy.toml", true),
+            (".Garenne/workflows/change.toml", true),
+            ("docs/SECURITY.md", true),
+            (".github-notes/a.md", false),
+            ("app/.github/a", false),
+            ("docs/x.md", false),
+        ] {
+            assert_eq!(guards(path), want, "{path}");
+        }
+        let d = std::env::temp_dir().join(format!("garenne-guards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(".github")).unwrap();
+        std::fs::create_dir_all(d.join(".garenne")).unwrap();
+        let git = |args: &[&str]| crate::worktree::git(&d, args).unwrap();
+        git(&["init", "-q"]);
+        for f in [".github/CODEOWNERS", ".garenne/policy.toml", "a.txt"] {
+            std::fs::write(d.join(f), "同じ中身のまま名前を変える\n").unwrap();
+        }
+        let commit = |m: &str| {
+            git(&["add", "-A"]);
+            git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--no-verify", "-m", m]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let base = commit("a");
+        std::fs::rename(d.join(".github/CODEOWNERS"), d.join("owners.txt")).unwrap();
+        std::fs::remove_file(d.join(".garenne/policy.toml")).unwrap();
+        let head = commit("b");
+        let files = crate::worktree::changed_files(&d, &base, &head).unwrap();
+        let hit: Vec<_> = files.iter().map(|f| f.to_string_lossy()).filter(|f| guards(f)).collect();
+        assert_eq!(hit, [".garenne/policy.toml", ".github/CODEOWNERS"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// 事実の1つの値と、ふつうのマージの条件を満たすか
     type Case<T> = (&'static str, T, bool);
@@ -267,9 +318,10 @@ mod tests {
             ("前の commit だけ", vec![run("checks", "old", "passed", json!({}))], false),
             ("無し", vec![], false),
         ];
-        let files: [Case<Option<Vec<String>>>; 4] = [
+        let files: [Case<Option<Vec<String>>>; 5] = [
             ("ふつう", Some(vec!["src/a.rs".into(), "docs/x.md".into()]), true),
             ("CI の設定", Some(vec![".github/workflows/ci.yml".into()]), false),
+            ("garenne の方針", Some(vec![".garenne/policy.toml".into()]), false),
             ("守りの文書", Some(vec!["a".into(), "docs/SECURITY.md".into()]), false),
             ("分からない", None, false),
         ];
@@ -344,6 +396,6 @@ mod tests {
                 }
             }
         }
-        assert!(all == 8 * 10 * 7 * 4 * 2 * 4 * 4 && plain == 2 * 5 * 2 * 2, "{all} {plain}");
+        assert!(all == 8 * 10 * 7 * 4 * 2 * 5 * 4 && plain == 2 * 5 * 2 * 2, "{all} {plain}");
     }
 }

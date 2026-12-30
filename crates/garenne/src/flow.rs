@@ -939,6 +939,15 @@ impl Flow {
         matches!(self.status, FlowStatus::Asking { limit: false, consent: None, .. })
     }
 
+    /// いま待っている許しが、マージそのものか(頼み直しと、承認と一緒に聞くものも)
+    pub fn allows_merge(&self) -> bool {
+        match &self.status {
+            FlowStatus::Asking { consent: Some(Consent::Merge | Consent::Resend), .. } => true,
+            FlowStatus::Asking { consent: Some(Consent::Policy), .. } => self.before_merge(),
+            _ => false,
+        }
+    }
+
     /// 進めるのに要る許しを、待っているか
     pub fn wants_consent(&self) -> bool {
         matches!(self.status, FlowStatus::Asking { consent: Some(_), .. })

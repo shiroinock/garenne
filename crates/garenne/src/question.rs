@@ -22,6 +22,9 @@ pub const PREFIX: &str = "q-";
 const MAX_CHOICES: usize = 8;
 const MAX_LINE: usize = 300;
 
+/// 窓口に見せる答えの長さの上限(文字)。書ける長さ(ひとことの 500)より長くし、終わりを切らない
+const MAX_SHOWN: usize = 600;
+
 /// 窓口に、マージの前に並べて見せる、人の言葉の数の上限
 const MAX_TOLD: usize = 20;
 
@@ -238,20 +241,37 @@ impl Questions {
     }
 
     /// タスク `t` のことで、エージェントの質問とレビュー依頼に人が答えたこと。どの PR のことかは言葉からは分からないので、
-    /// チケットでも時期でも絞らない。`merged` は、マージ済みの PR の commit(そこへのレビュー依頼は、済んだこと)、`commits` は、
-    /// マージしようとしている PR の commit(別のタスクのレビュー依頼が見せていれば、そこに答えがあるかもしれない)
+    /// チケットでも時期でも絞らない。`merged` は、マージ済みの PR の commit と URL、`commits` は、マージしようとしている PR の
+    /// commit(別のタスクのレビュー依頼が見せていれば、そこに答えがあるかもしれない)
     pub fn said(&self, t: &crate::task::TaskRec, merged: &BTreeSet<String>, commits: &BTreeSet<String>) -> Said {
-        let mine = |q: &Question| q.task.as_deref() == Some(&t.id) || (q.task.is_none() && t.sessions.contains(&q.by));
-        let past = |q: &Question| q.review.as_ref().is_some_and(|r| merged.contains(&r.head));
-        let mut all: Vec<_> = self.list.values().filter(|q| mine(q) && !q.withdrawn && !past(q)).collect();
+        let ticket = t.flow.as_ref().and_then(|f| f.ticket.as_ref());
+        let mine = |q: &Question| {
+            q.task.as_deref() == Some(&t.id)
+                || (q.ticket.is_some() && q.ticket.as_ref() == ticket)
+                // タスクに入っていないセッションが聞いたもの。何のことか分からないので、答えがあれば見せる
+                || (q.task.is_none() && (t.sessions.contains(&q.by) || (q.answer.is_some() && q.at_ms >= t.created_ms)))
+        };
+        // 取り下げられるのは、まだ答えていないものだけ(人は何も言っていない)
+        let mut all: Vec<_> = self.list.values().filter(|q| mine(q) && !q.withdrawn).collect();
         all.sort_by_key(|q| q.at_ms);
         let other = |q: &Question| !mine(q) && q.review.as_ref().is_some_and(|r| commits.contains(&r.head));
         let cut = |s: &str| {
-            crate::visible(&s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>())
+            crate::visible(
+                &s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_SHOWN).collect::<String>(),
+            )
         };
-        // いちばん新しいレビュー依頼に、まだよいと言っていなければ、マージは人が決める
-        let review = all.iter().rev().find(|q| q.review.is_some());
-        let mut hold = review.and_then(|q| match &q.answer {
+        // ブランチごとに、いちばん新しいレビュー依頼を見て、1つでも「よい」と言っていなければ、マージは人が決める(もうマージした
+        // ものへの依頼は除く)
+        let mut latest: BTreeMap<&str, &&Question> = BTreeMap::new();
+        for q in &all {
+            if let Some(r) = &q.review {
+                latest.insert(&r.branch, q);
+            }
+        }
+        let over = |q: &Question| {
+            q.review.as_ref().is_some_and(|r| merged.contains(&r.head) || r.prs.iter().any(|p| merged.contains(p)))
+        };
+        let mut hold = latest.values().filter(|q| !over(q)).find_map(|q| match &q.answer {
             None => Some("人にレビューを頼んでいて、まだ答えが無い".to_string()),
             Some(a) if a.choice == crate::request::OK => None,
             Some(a) => {
@@ -540,6 +560,17 @@ mod tests {
             }
             want.extend(line.map(String::from));
         }
+        // 長い答えの終わりを切らない
+        let id = q.add("s-1", of("t-1"), None, "長い", None, None, &two).unwrap().id;
+        let long = format!("{}マージは待って", "あ".repeat(490));
+        q.answer(&id, "1", None, on(Some(&long))).unwrap();
+        want.push(format!("【言葉つき】「長い」→「よい。{long}」"));
+        // タスクの外で聞いたもの(答えがあるもの)
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let id = q.add("s-8", None, None, "外", None, None, &two).unwrap().id;
+        q.answer(&id, "2", None, on(None)).unwrap();
+        want.push("「外」→「まだマージしない」".into());
+        q.add("s-8", None, None, "外の未回答", None, None, &two).unwrap();
         want.reverse();
         q.add("s-2", of("t-2"), None, "よその話", None, None, &two).unwrap();
         let t: crate::task::TaskRec =
@@ -557,6 +588,47 @@ mod tests {
         std::fs::write(dir.join("questions.jsonl"), "{broken}\n").unwrap();
         let q = Questions::load(&dir).unwrap();
         assert!(q.said(&t, &none, &none).hold.is_some_and(|h| h.contains("読めない")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// レビュー依頼は、ブランチごとに、いちばん新しい答えで見る。1つでも「よい」でなければ、人が決める
+    #[test]
+    fn every_branch_shown_to_the_human_needs_a_yes() {
+        let dir = std::env::temp_dir().join(format!("garenne-reviews-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let t: crate::task::TaskRec =
+            serde_json::from_value(serde_json::json!({"id": "t-1", "title": "題", "repo": "/r",
+            "base": "main", "start": "origin/main", "branch": "b", "worktree": "/w", "sessions": [], "created_ms": 0,
+            "prs": [], "decisions": [], "closed": false}))
+            .unwrap();
+        let r = |branch: &str, head: &str| -> Request {
+            serde_json::from_value(
+                serde_json::json!({"question": "q", "intent": "i", "why": "w", "instead": [], "look": [],
+                "head": head, "branch": branch, "files": 1, "checks": [], "verified": []}),
+            )
+            .unwrap()
+        };
+        let hold = |asked: &[(&str, &str, Option<&str>)], merged: &[&str]| {
+            let _ = std::fs::remove_file(dir.join("questions.jsonl"));
+            let mut q = Questions::load(&dir).unwrap();
+            for (branch, head, answer) in asked {
+                let who = crate::task::Answering { screen: true, ..Default::default() };
+                let id = q.request("s-1", ("t-1".into(), "題".into()), None, r(branch, head)).unwrap().id;
+                std::thread::sleep(std::time::Duration::from_millis(3));
+                if let Some(a) = answer {
+                    let text = (*a != crate::request::OK).then(|| "まだ".to_string());
+                    q.answer(&id, a, text, who).unwrap();
+                }
+            }
+            q.said(&t, &merged.iter().map(|m| m.to_string()).collect(), &BTreeSet::new()).hold
+        };
+        let (ok, fix) = (Some("ok"), Some(crate::request::FIX));
+        assert_eq!(hold(&[("a", "h1", ok)], &[]), None);
+        assert!(hold(&[("a", "h1", None)], &[]).is_some());
+        assert_eq!(hold(&[("a", "h1", fix), ("a", "h2", ok)], &[]), None);
+        assert!(hold(&[("a", "h1", fix), ("b", "h2", ok)], &[]).is_some_and(|h| h.contains("まだ")));
+        assert_eq!(hold(&[("a", "h1", fix), ("b", "h2", ok)], &["h1"]), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

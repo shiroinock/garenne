@@ -642,16 +642,23 @@ impl Tasks {
         if !self.unread.is_empty() {
             return Some(format!("読めない仕事の記録がある({})", self.unread.join("・")));
         }
-        let me = self.get(id)?;
-        for t in self.all().filter(|t| t.id != me.id && t.repo == me.repo) {
+        let Some(me) = self.get(id) else { return Some("仕事の記録が無い".into()) };
+        // 手元のフォルダでは絞らない(同じリポジトリの clone が2つあると、別のものに見える)
+        for t in self.all().filter(|t| t.id != me.id) {
             let pr =
                 t.prs.iter().any(|p| p.url.as_deref() == Some(url)) || t.flows().any(|f| f.pr.as_deref() == Some(url));
-            let ran = || t.flows().flat_map(|f| &f.runs).any(|r| commits.contains(&r.head));
+            // ワークフローを通さず、手で出した PR もある
+            let ran = || {
+                t.flows().flat_map(|f| &f.runs).any(|r| commits.contains(&r.head))
+                    || t.prs.iter().filter_map(|p| p.head.as_ref()).any(|h| commits.contains(h))
+            };
             if pr || t.branch == branch || ran() {
                 return Some("別の仕事も、この PR に関わっている".into());
             }
         }
-        let f = me.flow.as_ref()?;
+        let Some(f) = me.flow.as_ref() else {
+            return Some("この仕事の、ワークフローの記録が無い".into());
+        };
         // PR が全部片付いたチケットは、済んだこと
         let over = |k: &str| {
             let mut of = me.prs.iter().filter(|p| p.is_for(k)).peekable();
@@ -1661,15 +1668,17 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             // 捨てるのは、人の答えだけ(前の版でリードや窓口が自分で決めたものは、読み直しても効かせず、聞き直す)
             let agreed = answer.choice == crate::ask::DISCARD && (answer.screen || answer.said.is_some());
             t.clean_agreed |= agreed;
-            // 人がやめたか、許しを待つ質問に許す以外の答えをしたか、どの質問にでも言葉を添えたなら、マージは人が決める(言葉に
-            // マージのことが書いてあるかは、本体には分からない)
+            // 次のどれかなら、マージは人が決める:人がやめた・許しを待つ質問に許す以外の答えをした・どの質問にでも言葉を添えた
+            // (言葉にマージのことが書いてあるかは、本体には分からない)
             let human = answer.by.is_none() || answer.screen || answer.said.is_some();
             let flow = t.flow.as_ref().filter(|f| answer.ask == crate::ask::flow_id(&t.id, f.asked));
-            let words = answer.said.as_ref().or(answer.text.as_ref()).or(answer.note.as_ref());
-            let holds = |f: &crate::flow::Flow| {
-                answer.choice != crate::ask::ALLOW && (answer.choice == "stop" || words.is_some() || f.wants_consent())
-            };
-            if human && flow.is_some_and(holds) {
+            // 選んだものに要る文(置き換えた PR の題など)は、人の言葉ではない
+            let text = answer.text.as_ref().filter(|_| answer.choice == crate::ask::OTHER);
+            let words = answer.said.as_ref().or(text).or(answer.note.as_ref());
+            // マージそのものを許した答えは、その commit への人の決めたこと
+            let merges = answer.choice == crate::ask::ALLOW && flow.is_some_and(|f| f.allows_merge());
+            let refused = flow.is_some_and(|f| f.wants_consent()) && answer.choice != crate::ask::ALLOW;
+            if human && !merges && (answer.choice == "stop" || words.is_some() || refused) {
                 let words = words.unwrap_or(&answer.label).clone();
                 speak(t, words);
             }
@@ -2226,17 +2235,26 @@ mod tests {
             ts.shared("t-1", "u1", "o/1", &commits)
         };
         assert_eq!(why(&me, &other), None);
-        // 別のタスク:同じ PR・同じブランチ・同じ commit(別のリポジトリのものは、関わらない)
+        // 別のタスク:同じ PR・同じブランチ・同じ commit
         for change in [
             (|t: &mut TaskRec| t.flow.as_mut().unwrap().pr = Some("u1".into())) as fn(&mut TaskRec),
             |t| t.branch = "o/1".into(),
             |t| t.flow.as_mut().unwrap().runs[0].head = "h0".into(),
+            |t| {
+                // 手で出した PR
+                t.flow = None;
+                t.prs = serde_json::from_value(
+                    serde_json::json!([{"n": 1, "title": "手", "state": "open", "url": "u5", "head": "h0"}]),
+                )
+                .unwrap();
+            },
         ] {
             let mut o = other.clone();
             change(&mut o);
             assert!(why(&me, &o).is_some_and(|w| w.contains("別の仕事")));
+            // 同じリポジトリの、別の clone で進めたもの
             o.repo = "/elsewhere".into();
-            assert_eq!(why(&me, &o), None);
+            assert!(why(&me, &o).is_some_and(|w| w.contains("別の仕事")));
         }
         // 1つのタスクの、別のチケット:済んだものは関わらない
         let mut two = me.clone();
@@ -2299,5 +2317,58 @@ mod tests {
         assert_eq!(t.work_name(t.flow.as_ref().unwrap()), "チケットの言葉");
         t.prs.retain(|p| p.n == 3);
         assert_eq!(name(&t), "チケットの言葉");
+    }
+
+    /// 人が言葉を添えた答えは、どの質問へのものでも、マージを人に残す。残さないのは、マージそのものを許した答えと、言葉の無い
+    /// ふつうの答えだけ
+    #[test]
+    fn words_on_any_answer_leave_the_merge_to_the_human() {
+        let flow = |consent: Option<&str>| {
+            serde_json::json!({"name": "x", "def": "", "at": "a", "asked": 1, "runs": [],
+            "status": {"state": "asking", "limit": consent.is_none(), "told": true, "reason": "わけ", "consent": consent, "on": "h"}})
+        };
+        let left = |consent: Option<&str>, ask: &str, more: serde_json::Value| {
+            let mut t = from_created("t-1", 0, created("1"));
+            t.flow = Some(serde_json::from_value(flow(consent)).unwrap());
+            let mut a =
+                serde_json::json!({"ask": format!("t-1/{ask}"), "question": "q", "choice": "allow", "label": "よい"});
+            a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            apply(&mut t, 1, Event::Answered { answer: serde_json::from_value(a).unwrap(), then: vec![] });
+            t.human_merges.is_some()
+        };
+        use serde_json::json;
+        for (what, consent, ask, more, want) in [
+            ("マージを許した", Some("merge"), "flow-1", json!({"said": "入れて"}), false),
+            ("頼み直しを許した", Some("resend"), "flow-1", json!({"said": "もう一度"}), false),
+            ("CI 無しを許した", Some("no_ci"), "flow-1", json!({"screen": true}), false),
+            (
+                "CI 無しを許し、言葉を添えた",
+                Some("no_ci"),
+                "flow-1",
+                json!({"screen": true, "note": "マージは待って"}),
+                true,
+            ),
+            ("マージを許さなかった", Some("merge"), "flow-1", json!({"choice": "stop"}), true),
+            (
+                "窓口が、人の言葉なしでやり直した",
+                Some("merge"),
+                "flow-1",
+                json!({"choice": "retry", "by": "s-1"}),
+                false,
+            ),
+            ("やり直すとだけ答えた", None, "flow-1", json!({"choice": "retry"}), false),
+            ("やり直すに言葉を添えた", None, "flow-1", json!({"choice": "retry", "said": "直したら見せて"}), true),
+            ("閉じた PR を置き換えた", None, "pr-1", json!({"choice": "replace", "text": "新しい題"}), false),
+            ("閉じた PR に文で答えた", None, "pr-1", json!({"choice": "other", "text": "もう入れないで"}), true),
+            (
+                "閉じた PR に、ひとことを添えた",
+                None,
+                "pr-1",
+                json!({"choice": "cancel", "screen": true, "note": "見せて"}),
+                true,
+            ),
+        ] {
+            assert_eq!(left(consent, ask, more), want, "{what}");
+        }
     }
 }
