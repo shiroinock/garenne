@@ -301,6 +301,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Decisions { .. }
         | Op::Ticket { .. }
         | Op::Scope { .. }
+        | Op::AskRules
         | Op::Routine { .. }
         | Op::Start { .. }
         | Op::Sessions

@@ -4,7 +4,7 @@
 //! フォルダ)。予算に数えるのは、始めた仕事の分だけ。全部のファイルを見るので時間がかかる。続けては量らず([`EVERY_MS`])、答えは
 //! `<データの置き場>/disk.jsonl` に時刻つきで残し、ふだんは最後に量ったものを見せる。空きだけは、いつもその場で見る。
 //!
-//! ここは量るだけで、何も消さず、何も止めない。
+//! 線を越えているか([`Level`])と、そのとき何をどれだけ残すか([`Keep`])も、ここで決める。消すのは、それぞれの片付け。
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// 続けて量らない長さ(`GARENNE_DISK_POLL_MS` で変えられる。0 なら、段の終わりには量らない)
+/// 続けて量らない長さ
 const EVERY_MS: u64 = 3 * 3_600_000;
 const GB: u64 = 1_000_000_000;
 
@@ -45,6 +45,130 @@ impl Limits {
         // 0 だと、いつも越えていることになる
         ensure!(l.budget_gb > 0, "budget_gb は 1 以上にする");
         Ok(l)
+    }
+}
+
+/// いまの具合
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Fine,
+    /// garenne の作業が、割り当てを越えている
+    Over,
+    /// この Mac の空きが足りない
+    Low,
+}
+
+/// 片付けで残すもの
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Keep {
+    /// 枠の組み立ての、種類ごとの世代と、差分の組み立ての控え
+    pub units: usize,
+    pub incremental: usize,
+    /// 組み立ててから、数によらず残す長さ(枠・試しの置き場・一時フォルダ)
+    pub built: std::time::Duration,
+}
+
+impl Level {
+    /// 数を取れなければ、越えていないとみなす(分からないのに、きつく消さない)。空きが分からなければ、量だけでは決めない
+    fn of(used: Option<u64>, free: Option<u64>, l: &Limits) -> Level {
+        let Some(free) = free else { return Level::Fine };
+        if free < l.free_gb * GB {
+            Level::Low
+        } else if used.is_some_and(|u| u > l.budget_gb * GB) {
+            Level::Over
+        } else {
+            Level::Fine
+        }
+    }
+
+    pub fn keep(self) -> Keep {
+        let hours = |h: u64| std::time::Duration::from_secs(h * 3600);
+        match self {
+            Level::Fine => Keep { units: 4, incremental: 8, built: hours(6) },
+            Level::Over => Keep { units: 2, incremental: 3, built: hours(3) },
+            Level::Low => Keep { units: 1, incremental: 1, built: hours(1) },
+        }
+    }
+}
+
+/// いまの具合。使っている量は、最後に量ったもの(古すぎれば使わない)、空きは、いまのもの
+pub fn level_now(data: &Path) -> Level {
+    if every().is_none() {
+        return Level::Fine;
+    }
+    let fresh = |l: &Look| crate::store::now_ms().saturating_sub(l.at_ms) < 2 * EVERY_MS;
+    judge(Limits::load(), last(data).filter(fresh).map(|l| l.used()), least_free(data))
+}
+
+/// 設定が読めなければ、越えていないとみなす(人の決めた線が分からないのに、きつく消さない。設定が無いのは、既定の線)
+fn judge(limits: Result<Limits>, used: Option<u64>, free: Option<u64>) -> Level {
+    match limits {
+        Ok(l) => Level::of(used, free, &l),
+        Err(e) => {
+            eprintln!("garenne: ディスクの線が分からないので、片付けをきつくしない: {e:#}");
+            Level::Fine
+        }
+    }
+}
+
+/// きつく片付けた記録の1行(`<データの置き場>/tight.jsonl`)
+#[derive(Serialize, Deserialize, Debug)]
+struct Tight {
+    v: u32,
+    at_ms: u64,
+    took_ms: u64,
+    level: Level,
+    free_before: Option<u64>,
+    free_after: Option<u64>,
+    used_before: Option<u64>,
+    used_after: u64,
+    /// 片付けても空きが足りないことを、窓口に知らせた
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    told: bool,
+}
+
+/// 空きが足りないことを、続けて知らせない長さ
+const TELL_AGAIN_MS: u64 = 7 * 86_400_000;
+
+/// 空きが足りないことを、このあいだ知らせたか
+pub fn told_lately(data: &Path) -> bool {
+    let text = std::fs::read_to_string(data.join("tight.jsonl")).unwrap_or_default();
+    let from = crate::store::now_ms().saturating_sub(TELL_AGAIN_MS);
+    text.lines().filter_map(|l| serde_json::from_str::<Tight>(l).ok()).any(|t| t.told && t.at_ms >= from)
+}
+
+/// 片付けても空きが足りないときの、知らせの文。`idle` は、使っていない枠の `target` と量(分からなければ None)
+pub fn low_text(idle: Option<Vec<(PathBuf, u64)>>, free: u64, limits: &Limits) -> String {
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / GB as f64);
+    let mut out = format!(
+        "ディスクの空きが足りない(空き {}。残しておく {} GB)。作り直せる古い組み立ては片付けたが、足りないまま。",
+        gb(free),
+        limits.free_gb
+    );
+    let Some(mut idle) = idle else {
+        return out + "使っていない枠は、確かめられなかった(`garenne doctor` で見る)。";
+    };
+    idle.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
+    if idle.is_empty() {
+        return out + "使っていない枠の target は無い。";
+    }
+    out.push_str("使っていない枠の target は、次のとおり(大きい順)。丸ごと消すかは、中を見て、人に聞いてから決める。自動では消さない。");
+    for (p, b) in idle {
+        out.push_str(&format!("\n- {}\t{}", gb(b), crate::visible_line(&p.to_string_lossy())));
+    }
+    out
+}
+
+/// きつく片付けたあとに、量り直して、前後を残す
+pub fn tightened(data: &Path, level: Level, free_before: Option<u64>, took: std::time::Duration, told: bool) {
+    let used_before = last(data).map(|l| l.used());
+    let look = measure(data);
+    let (at_ms, took_ms) = (crate::store::now_ms(), took.as_millis() as u64);
+    let (free_after, used_after) = (look.free, look.used());
+    let line = Tight { v: 1, at_ms, took_ms, level, free_before, free_after, used_before, used_after, told };
+    if let Err(e) = crate::store::append_json(&data.join("tight.jsonl"), &line) {
+        eprintln!("garenne: 片付けた記録を書けない: {e:#}");
     }
 }
 
@@ -124,10 +248,16 @@ pub fn free(p: &Path) -> Option<u64> {
     (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
 }
 
-/// garenne の作業が書くところのうち、いちばん少ない空き(枠だけ別のディスクに置いてあることがある)
+/// garenne の作業が書くところのうち、いちばん少ない空き(枠だけ別のディスクに置いてあることがある)。1つでも分からなければ、None
 pub fn least_free(data: &Path) -> Option<u64> {
     let own = [crate::worktree::root().ok(), Some(crate::trial::root()), crate::claude_tmp::root()];
-    own.iter().flatten().map(PathBuf::as_path).chain([data]).filter_map(free).min()
+    least_of(own.iter().flatten().map(PathBuf::as_path).chain([data]))
+}
+
+fn least_of<'a>(all: impl Iterator<Item = &'a Path>) -> Option<u64> {
+    // まだ無いフォルダは、できるところのディスクで見る
+    let there = |p: &'a Path| p.ancestors().find(|p| !matches!(p.try_exists(), Ok(false)));
+    all.map(|p| free(there(p)?)).collect::<Option<Vec<_>>>()?.into_iter().min()
 }
 
 /// 量るところ(あるものだけ)。リンクなら、本当の場所
@@ -216,14 +346,20 @@ pub fn last(data: &Path) -> Option<Look> {
     text.lines().rev().find_map(|l| serde_json::from_str(l).ok())
 }
 
+/// 量る間(`GARENNE_DISK_POLL_MS`。0 なら無し:量らず、片付けもきつくしない。試しの本体が、人の Mac の具合で動きを変えないように)
+pub fn every() -> Option<u64> {
+    let ms = std::env::var("GARENNE_DISK_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(EVERY_MS);
+    (ms > 0).then_some(ms)
+}
+
 /// しばらく量っていなければ、量る。記録を書けないときも、続けては量らない
 pub fn note(data: &Path) {
     static TRIED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-    let every = std::env::var("GARENNE_DISK_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(EVERY_MS);
+    let Some(every) = every() else { return };
     let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
     let just = tried.is_some_and(|t| t.elapsed().as_millis() < u128::from(every));
     let fresh = |l: &Look| crate::store::now_ms().saturating_sub(l.at_ms) < every;
-    if every == 0 || just || last(data).as_ref().is_some_and(fresh) {
+    if just || last(data).as_ref().is_some_and(fresh) {
         return;
     }
     *tried = Some(std::time::Instant::now());
@@ -340,6 +476,47 @@ mod tests {
         // 記録を書けなくても、量ったものは返る
         assert_eq!(measure(&d.join("none")).v, 1);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 空きを1つでも取れなければ、分からないとする。まだ無いフォルダは、できるところのディスクで見る
+    #[test]
+    fn free_space_is_unknown_unless_every_place_answers() {
+        let d = dir("least");
+        let (new, bad) = (d.join("not/yet"), PathBuf::from("a\0b"));
+        assert!(least_of([d.as_path(), &new].into_iter()).is_some());
+        assert_eq!(least_of([d.as_path(), &bad].into_iter()), None, "分からない場所があるのに、空きを答えた");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 設定があるのに読めなければ、きつくしない
+    #[test]
+    fn an_unreadable_config_does_not_tighten() {
+        let low = |l| judge(l, Some(500 * GB), Some(GB));
+        assert_eq!(low(Limits::parse("")), Level::Low);
+        assert_eq!(low(Limits::parse("free_gb = \"10\"")), Level::Fine, "読めない設定で、きつくした");
+    }
+
+    /// 線ちょうどは越えていない。空きが足りないほうが先。分からなければ、きつくしない。きついほど、残すものが少ない
+    #[test]
+    fn how_tight_it_is() {
+        let of = |used: Option<u64>, free: Option<u64>| {
+            Level::of(used.map(|g| g * GB), free.map(|g| g * GB), &Limits::default())
+        };
+        assert_eq!(of(Some(100), Some(30)), Level::Fine);
+        assert_eq!(of(Some(101), Some(30)), Level::Over);
+        assert_eq!(of(Some(101), Some(29)), Level::Low);
+        assert_eq!(of(None, Some(29)), Level::Low);
+        assert_eq!(
+            (of(None, None), of(Some(101), None)),
+            (Level::Fine, Level::Fine),
+            "空きが分からないのに、きつくした"
+        );
+        let [a, b, c] = [Level::Fine, Level::Over, Level::Low].map(Level::keep);
+        for (more, less) in [(a, b), (b, c)] {
+            assert!(more.units > less.units && more.incremental > less.incremental);
+            assert!(more.built > less.built);
+        }
+        assert!(c.units >= 1 && c.incremental >= 1);
     }
 
     #[test]

@@ -222,9 +222,10 @@ impl<'a> StepCtx<'a> {
             let _ = crate::discard::file(&file);
             // 終わり方によらず、段が残した試しの置き場から、組み立てたものを消す(まだ動いているものは、触らずに残る)
             crate::trial::trim_step(&mark);
-            crate::trial::tidy();
+            let keep = super::disk::keep_now(&c.data_dir);
+            crate::trial::tidy(keep);
             // 使わなくなった古い組み立ての残りを消す
-            crate::target::tidy(&dir, &c.data_dir);
+            crate::target::tidy(&dir, &c.data_dir, keep);
             match ended {
                 // 終わったことにしない。残ったものを記録し、次に流す前に、いなくなったかを確かめる
                 Err(e) if e.is::<crate::runner::Left>() => {
@@ -240,16 +241,8 @@ impl<'a> StepCtx<'a> {
         })
         .await?;
         drop(turn);
-        // 終わった Claude の一時フォルダも片付ける(段は待たせない)
-        let c = self.core.clone();
-        tokio::spawn(async move {
-            tidy_claude(c.clone()).await;
-            // 片付けたあとの量を残す
-            static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-            if let Ok(_one) = ONE.try_lock() {
-                let _ = tokio::task::spawn_blocking(move || crate::disk::note(&c.data_dir)).await;
-            }
-        });
+        // 終わった Claude の一時フォルダも片付け、量を残し、線を越えていればきつくする(段は待たせない)
+        tokio::spawn(super::disk::after_step(self.core.clone()));
         got
     }
 
@@ -443,11 +436,11 @@ struct Prepared {
 }
 
 /// 本体が立てた Claude のうち、もう動いていないものの一時フォルダを片付ける。動いているか分からないものには触らない
-async fn tidy_claude(core: Arc<Core>) {
+pub(super) async fn tidy_claude(core: Arc<Core>, keep: crate::disk::Keep, now: bool) {
     // 中のファイルまで見るので、続けて何度も流さない
     static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
     let Ok(mut last) = LAST.try_lock() else { return };
-    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1800)) {
+    if !now && last.is_some_and(|t| t.elapsed() < Duration::from_secs(1800)) {
         return;
     }
     *last = Some(tokio::time::Instant::now());
@@ -476,7 +469,7 @@ async fn tidy_claude(core: Arc<Core>) {
     let got = with_tasks(&core, move |t| Ok((t.finished(&groups), groups.into_keys().collect()))).await;
     if let Ok((done, ended)) = got {
         let _ = tokio::task::spawn_blocking(move || {
-            crate::claude_tmp::tidy(&crate::claude_tmp::Known { ended, done });
+            crate::claude_tmp::tidy(&crate::claude_tmp::Known { ended, done }, keep);
         })
         .await;
     }
