@@ -21,6 +21,7 @@ mod roles;
 mod routines;
 mod scope;
 mod sessions;
+mod setup;
 mod tasks;
 mod tickets;
 mod usage;

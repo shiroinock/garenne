@@ -1,0 +1,479 @@
+//! 人が手で作る設定(Apple の鍵・1Password のアイテム・設定のファイルなど)の一覧と、使わなくなったときの片付け方。
+//!
+//! 一覧は、それを使う機能のコードの隣に書き(`push::setup` など)、`FEATURES` に並べる。用意の手順(`docs/setup/<機能>.md`)・
+//! `garenne doctor`・`garenne setup` は、どれもここから出す。使っているかと、どこまで片付けたかは `<データの置き場>/setup.json` に
+//! 残す。一覧も写しておくので、機能のコードが先に消えても、残った設定は出続ける。鍵や番号の値は、一覧にも記録にも入れない。
+
+use crate::store::now_ms;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+pub const DAY: u64 = 24 * 3600 * 1000;
+/// 使わなくなってから、窓口に知らせるまで(用意の途中や、しばらく止めているだけのときに知らせない)
+const GRACE: u64 = 3 * DAY;
+/// 試験で、知らせるまでを替える(ミリ秒)
+const GRACE_ENV: &str = "GARENNE_SETUP_GRACE_MS";
+
+/// 人にしか片付けられないもの
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    /// 済んだ印を付けるときの名前
+    pub key: String,
+    pub what: String,
+    pub place: String,
+    /// 片付け方
+    pub undo: String,
+}
+
+/// 用意の手順の1つ
+pub struct Step {
+    /// ここで作るもの(`Made` の名前か、設定のファイルの名前)
+    pub makes: &'static [&'static str],
+    /// Markdown
+    pub how: &'static str,
+}
+
+/// 1つの機能のために、人が作るもの
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Feature {
+    pub id: String,
+    pub name: String,
+    /// `$XDG_CONFIG_HOME/garenne/` に置くファイル。始めの1つがあるあいだ、機能は動く
+    pub files: Vec<String>,
+    /// 一緒に消す、データの置き場の記録
+    pub data: Vec<String>,
+    /// 片付ける順
+    pub made: Vec<Made>,
+}
+
+struct Known {
+    feature: fn() -> Feature,
+    /// `docs/setup/` に書き出す(試験がする)
+    #[cfg_attr(not(test), expect(dead_code))]
+    steps: &'static [Step],
+    /// 設定はあるのに、使っていないわけ
+    unused: fn(&Path, &Rec, u64) -> Option<String>,
+}
+
+/// 機能のコードを消すときは、先に `garenne setup` で残りを片付けてもらい、`docs/setup/` の手順と一緒に消す
+const FEATURES: &[Known] =
+    &[Known { feature: crate::push::setup, steps: crate::push::STEPS, unused: crate::push::unused }];
+
+/// 1つの機能の、使っている様子と、片付けたところ
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Rec {
+    feature: Feature,
+    /// 初めて見た時刻
+    pub first_ms: u64,
+    /// 最後に働いた時刻
+    #[serde(default)]
+    pub used_ms: Option<u64>,
+    /// 鍵を読めなくなった時刻(読めたら消す)
+    #[serde(default)]
+    pub bad_ms: Option<u64>,
+    /// 使わなくなったと分かった時刻
+    #[serde(default)]
+    unused_ms: Option<u64>,
+    /// 窓口に知らせた
+    #[serde(default)]
+    told: bool,
+    /// 片付けた時刻
+    #[serde(default)]
+    done: BTreeMap<String, u64>,
+}
+
+type Book = BTreeMap<String, Rec>;
+
+/// 使っていないのに残っている設定
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Unused {
+    pub id: String,
+    pub name: String,
+    pub why: String,
+    /// 残っている設定のファイル
+    pub files: Vec<PathBuf>,
+    /// 人が片付けるもの(順番どおり。済んだものは入れない)
+    pub left: Vec<Made>,
+}
+
+fn path(data: &Path) -> PathBuf {
+    data.join("setup.json")
+}
+
+fn read(data: &Path) -> Result<Book> {
+    let Some(b) = crate::store::read_only(&path(data))? else { return Ok(Book::new()) };
+    serde_json::from_slice(&b).context("手で作った設定の記録(setup.json)を読めない")
+}
+
+/// 記録を書き換える。本体と CLI の両方が書くので、1つずつにする
+fn edit<T>(data: &Path, f: impl FnOnce(&mut Book) -> Result<T>) -> Result<T> {
+    use std::os::fd::AsRawFd;
+    let lock = std::fs::File::create(data.join("setup.lock")).context("手で作った設定の記録を書けない")?;
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("手で作った設定の記録を書けない");
+    }
+    let before = read(data)?;
+    let mut book = before.clone();
+    let got = f(&mut book)?;
+    if book != before {
+        let tmp = data.join("setup.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&book)?)?;
+        std::fs::File::open(&tmp)?.sync_all()?;
+        std::fs::rename(&tmp, path(data)).context("手で作った設定の記録を書けない")?;
+    }
+    Ok(got)
+}
+
+/// 残っている設定のファイル。名前を変えて外したもの(`push.toml.off` など)も数える
+fn files(config: Option<&Path>, f: &Feature) -> Result<Vec<PathBuf>> {
+    let Some(dir) = config else { return Ok(Vec::new()) };
+    let all = match std::fs::read_dir(dir) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("{} を読めない", dir.display())),
+    };
+    let mut out = Vec::new();
+    for e in all {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        // `push.toml` は `push.toml.off` に当たり、`push.tomlx` には当たらない
+        let ours = |f: &String| {
+            name.strip_prefix(f.as_str())
+                .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        };
+        if f.files.iter().any(ours) && !e.file_type()?.is_dir() {
+            out.push(e.path());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// いまの様子に合わせ、使っていないものを返す。片付け終えたものは、記録から消す
+fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Result<Vec<Unused>> {
+    let known: BTreeMap<String, (&Known, Feature)> =
+        FEATURES.iter().map(|k| (k, (k.feature)())).map(|(k, f)| (f.id.clone(), (k, f))).collect();
+    let mut out = Vec::new();
+    let ids: BTreeSet<String> = known.keys().chain(book.keys()).cloned().collect();
+    for id in ids {
+        let k = known.get(&id);
+        let Some(feature) = k.map(|(_, f)| f.clone()).or_else(|| Some(book.get(&id)?.feature.clone())) else {
+            continue;
+        };
+        let files = files(config, &feature)?;
+        if files.is_empty() && !book.contains_key(&id) {
+            continue;
+        }
+        let rec = book.entry(id.clone()).or_insert_with(|| Rec {
+            feature: feature.clone(),
+            first_ms: now,
+            used_ms: None,
+            bad_ms: None,
+            unused_ms: None,
+            told: false,
+            done: BTreeMap::new(),
+        });
+        rec.feature = feature;
+        let main = rec.feature.files.first().cloned().unwrap_or_default();
+        let on = files.iter().any(|p| p.file_name().is_some_and(|n| n == main.as_str()));
+        let why = match k {
+            None => Some("この版の garenne には、もう無い機能".into()),
+            Some(_) if !on => Some(format!("設定({main})を外してある")),
+            Some((k, _)) => {
+                // また使い始めたなら、作り直しているので、前に片付けた印は当てにならない
+                rec.done.clear();
+                (k.unused)(data, rec, now)
+            }
+        };
+        let Some(why) = why else {
+            (rec.unused_ms, rec.told) = (None, false);
+            continue;
+        };
+        rec.unused_ms.get_or_insert(now);
+        let left: Vec<Made> = rec.feature.made.iter().filter(|m| !rec.done.contains_key(&m.key)).cloned().collect();
+        if files.is_empty() && left.is_empty() {
+            book.remove(&id);
+            continue;
+        }
+        out.push(Unused { id, name: rec.feature.name.clone(), why, files, left });
+    }
+    Ok(out)
+}
+
+/// 使っていないのに残っている設定(見るだけで、何も書かない)
+pub fn look(data: &Path) -> Result<Vec<Unused>> {
+    refresh(&mut read(data)?, crate::config_dir().as_deref(), data, now_ms())
+}
+
+/// 本体が、ときどき見て記録する。返すのは、窓口にまだ知らせていないもの
+pub fn watch(data: &Path) -> Result<Vec<Unused>> {
+    let grace = std::env::var(GRACE_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(GRACE);
+    let now = now_ms();
+    edit(data, |book| {
+        let mut all = refresh(book, crate::config_dir().as_deref(), data, now)?;
+        all.retain(|u| {
+            book.get(&u.id).is_some_and(|r| !r.told && r.unused_ms.is_some_and(|t| now.saturating_sub(t) >= grace))
+        });
+        Ok(all)
+    })
+}
+
+/// 窓口に知らせ終えた
+pub fn told(data: &Path, id: &str) -> Result<()> {
+    edit(data, |book| {
+        // 知らせるあいだに、また使い始めたか、片付け終えたなら、書かない
+        if let Some(r) = book.get_mut(id).filter(|r| r.unused_ms.is_some()) {
+            r.told = true;
+        }
+        Ok(())
+    })
+}
+
+/// 機能が働いたか、鍵を読めたかを残す(まだ見ていない設定なら、何もしない)。書けなくても、機能は止めない
+pub fn note(data: &Path, id: &str, f: impl FnOnce(&mut Rec)) {
+    let r = edit(data, |book| {
+        if let Some(r) = book.get_mut(id) {
+            f(r);
+        }
+        Ok(())
+    });
+    if let Err(e) = r {
+        eprintln!("garenne: {e:#}");
+    }
+}
+
+/// `garenne setup`:手で作った設定と、その様子
+pub fn list(data: &Path) -> Result<String> {
+    let mut book = read(data)?;
+    let unused = refresh(&mut book, crate::config_dir().as_deref(), data, now_ms())?;
+    let mut out = String::new();
+    for r in book.values().filter(|r| !unused.iter().any(|u| u.id == r.feature.id)) {
+        out += &format!("{}({}): 使っている\n", r.feature.name, r.feature.id);
+    }
+    for u in &unused {
+        out += &(lines(u).join("\n") + "\n");
+    }
+    Ok(if out.is_empty() { "手で作った設定は無い\n".into() } else { out })
+}
+
+/// 使っていない設定1つの、残りと片付け方
+pub fn lines(u: &Unused) -> Vec<String> {
+    let mut out = vec![format!("{}({}): {}", u.name, u.id, u.why)];
+    if !u.files.is_empty() {
+        out.push("  この Mac のファイル:".into());
+        out.extend(u.files.iter().map(|p| format!("    {}", p.display())));
+        out.push(format!("    片付けるなら: garenne setup remove {}(消すものを見せるだけ。--yes で消す)", u.id));
+    }
+    if !u.left.is_empty() {
+        out.push("  人が片付けるもの(この順に):".into());
+        for m in &u.left {
+            out.push(format!("    {}(場所: {})", m.what, m.place));
+            out.push(format!("      {}", m.undo));
+            out.push(format!("      済んだら: garenne setup done {} {}", u.id, m.key));
+        }
+    }
+    out
+}
+
+/// `garenne setup remove`:この Mac の設定のファイルと記録を消す。`yes` でなければ、消すものを見せるだけ
+pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
+    let config = crate::config_dir();
+    let run = |book: &mut Book| {
+        refresh(book, config.as_deref(), data, now_ms())?;
+        let f = book.get(id).with_context(|| format!("{id} という設定は無い(`garenne setup` で見る)"))?.feature.clone();
+        // 使っているかを決める始めの1つから消す(途中でしくじっても、機能は止まっている)
+        let mut all = files(config.as_deref(), &f)?;
+        let main = f.files.first().cloned().unwrap_or_default();
+        all.sort_by_key(|p| p.file_name().is_none_or(|n| n != main.as_str()));
+        all.extend(f.data.iter().filter(|n| !n.contains('/')).map(|n| data.join(n)).filter(|p| p.exists()));
+        let names: String = all.iter().map(|p| format!("  {}\n", p.display())).collect();
+        if !yes {
+            return Ok(if all.is_empty() {
+                "この Mac には、消すものが無い\n".into()
+            } else {
+                format!("消すもの(まだ消していない):\n{names}消すなら: garenne setup remove {id} --yes\n")
+            });
+        }
+        for p in &all {
+            std::fs::remove_file(p).with_context(|| format!("{} を消せない", p.display()))?;
+        }
+        let rest = refresh(book, config.as_deref(), data, now_ms())?;
+        let rest: Vec<String> = rest.iter().filter(|u| u.id == id).flat_map(lines).map(|l| l + "\n").collect();
+        Ok(format!("消した:\n{names}{}", rest.concat()))
+    };
+    if yes { edit(data, run) } else { run(&mut read(data)?) }
+}
+
+/// `garenne setup done`:人が片付けたものに、済んだ印を付ける
+pub fn done(data: &Path, id: &str, key: &str) -> Result<String> {
+    let config = crate::config_dir();
+    edit(data, |book| {
+        let now = now_ms();
+        refresh(book, config.as_deref(), data, now)?;
+        let r = book.get_mut(id).with_context(|| format!("{id} という設定は無い(`garenne setup` で見る)"))?;
+        let Some(m) = r.feature.made.iter().find(|m| m.key == key) else {
+            let keys: Vec<&str> = r.feature.made.iter().map(|m| m.key.as_str()).collect();
+            bail!("{key} というものは無い({} のどれか)", keys.join("・"));
+        };
+        if !files(config.as_deref(), &r.feature)?.is_empty() {
+            bail!("先に、この Mac の設定のファイルを片付ける(`garenne setup remove {id}`)");
+        }
+        let said = format!("片付けた: {}\n", m.what);
+        r.done.insert(key.into(), now);
+        let rest = refresh(book, config.as_deref(), data, now)?;
+        Ok(match rest.iter().find(|u| u.id == id) {
+            Some(u) => format!("{said}残り:\n{}\n", lines(u).join("\n")),
+            None => format!("{said}全部片付いた\n"),
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(k: &Known) -> String {
+        let f = (k.feature)();
+        let mut out = format!(
+            "<!-- crates/garenne/src/ の一覧から書き出したもの。直に書き換えない(GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema) -->\n\n# {}の用意と片付け\n\n## 用意\n\n",
+            f.name
+        );
+        for (i, s) in k.steps.iter().enumerate() {
+            out += &format!("{}. {}\n", i + 1, s.how.trim().replace('\n', "\n   ").replace("\n   \n", "\n\n"));
+        }
+        out += &format!(
+            "\n## 片付け\n\n使わなくなったら、`garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。\n\n\
+             1. `garenne setup remove {0}` で、この Mac から消すもの({1})を見て、`--yes` を付けて消す。\n",
+            f.id,
+            f.files.iter().chain(&f.data).map(|n| format!("`{n}`")).collect::<Vec<_>>().join("・")
+        );
+        for (i, m) in f.made.iter().enumerate() {
+            out += &format!(
+                "{}. **{}**({}):{} 済んだら `garenne setup done {} {}`。\n",
+                i + 2,
+                m.what,
+                m.place,
+                m.undo,
+                f.id,
+                m.key
+            );
+        }
+        out
+    }
+
+    /// 用意の手順は、片付け方の一覧と同じ所から書き出す
+    #[test]
+    fn setup_docs_follow_the_schema() {
+        let mut names = BTreeSet::new();
+        for k in FEATURES {
+            let f = (k.feature)();
+            let made: BTreeSet<&str> = k.steps.iter().flat_map(|s| s.makes).copied().collect();
+            let listed: BTreeSet<&str> = f.made.iter().map(|m| &m.key).chain(&f.files).map(String::as_str).collect();
+            assert_eq!(made, listed, "用意の手順で作るものと、片付け方の一覧が合わない");
+            crate::screen::check_file(&format!("docs/setup/{}.md", f.id), &doc(k));
+            names.insert(format!("{}.md", f.id));
+        }
+        let dir = format!("{}/../../docs/setup", env!("CARGO_MANIFEST_DIR"));
+        for e in std::fs::read_dir(dir).unwrap() {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(
+                names.contains(&name),
+                "docs/setup/{name} の機能が、コードに無い。機能を消すなら、先に、使っている Mac で `garenne setup` を流し、\
+                 手で作った設定が残っていれば片付けてもらう。そのあと、このファイルも消す"
+            );
+        }
+    }
+
+    fn dirs() -> (tempdir::Dir, PathBuf, PathBuf) {
+        let t = tempdir::Dir::new();
+        let (c, d) = (t.0.join("config"), t.0.join("data"));
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        (t, c, d)
+    }
+
+    mod tempdir {
+        pub struct Dir(pub std::path::PathBuf);
+        impl Dir {
+            pub fn new() -> Dir {
+                let n: String = crate::phone::random::<8>().unwrap().iter().map(|b| format!("{b:02x}")).collect();
+                let p = std::env::temp_dir().join(format!("garenne-setup-{n}"));
+                std::fs::create_dir_all(&p).unwrap();
+                Dir(p)
+            }
+        }
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    fn pair(data: &Path) {
+        let line = r#"{"v":1,"at_ms":1,"t":"joined","device":{"id":"d1","name":"n","node":"x","hash":"h"}}"#;
+        std::fs::write(data.join("phone.jsonl"), format!("{line}\n")).unwrap();
+    }
+
+    /// 使っているあいだは出ず、使わなくなったわけのどれかで出る
+    #[test]
+    fn a_setup_is_unused_only_for_a_reason() {
+        let (_t, c, d) = dirs();
+        let mut book = Book::new();
+        let mut why = |now: u64, f: &dyn Fn(&mut Rec)| {
+            book.values_mut().for_each(f);
+            refresh(&mut book, Some(&c), &d, now).unwrap().pop().map(|u| u.why)
+        };
+        let day = DAY;
+        assert_eq!(why(day, &|_| {}), None, "何も作っていない");
+        std::fs::write(c.join("push.toml"), "").unwrap();
+        std::fs::write(c.join("push.env.tpl"), "").unwrap();
+        std::fs::write(c.join("push.tomlx"), "").unwrap();
+        assert!(why(day, &|_| {}).unwrap().contains("登録"));
+        pair(&d);
+        assert_eq!(why(day, &|_| {}), None);
+        assert!(why(32 * day, &|_| {}).unwrap().contains("30 日"));
+        assert_eq!(why(32 * day, &|r| r.used_ms = Some(31 * day)), None);
+        assert_eq!(why(32 * day, &|r| r.bad_ms = Some(32 * day - 1)), None, "つながらないだけかもしれない");
+        assert!(why(33 * day, &|_| {}).unwrap().contains("鍵"));
+        assert_eq!(why(33 * day, &|r| r.bad_ms = None), None);
+        // 登録の記録が読めなければ、登録が無いとは言わない
+        std::fs::write(d.join("phone.jsonl"), "{\"v\":9}\n").unwrap();
+        assert_eq!(why(33 * day, &|_| {}), None);
+        std::fs::rename(c.join("push.toml"), c.join("push.toml.off")).unwrap();
+        assert!(why(33 * day, &|_| {}).unwrap().contains("外して"));
+        let u = refresh(&mut book, Some(&c), &d, 33 * day).unwrap().pop().unwrap();
+        assert_eq!(u.files, [c.join("push.env.tpl"), c.join("push.toml.off")]);
+    }
+
+    /// 機能のコードが先に消えても、写しておいた一覧から出し続け、片付けられる
+    #[test]
+    fn a_setup_outlives_its_code() {
+        let (_t, c, d) = dirs();
+        let made = Made { key: "k".into(), what: "鍵".into(), place: "外".into(), undo: "消す".into() };
+        let feature = Feature {
+            id: "old".into(),
+            name: "前の機能".into(),
+            files: vec!["old.toml".into()],
+            data: vec![],
+            made: vec![made],
+        };
+        let rec = Rec {
+            feature,
+            first_ms: 1,
+            used_ms: Some(1),
+            bad_ms: None,
+            unused_ms: None,
+            told: false,
+            done: BTreeMap::new(),
+        };
+        std::fs::write(c.join("old.toml"), "").unwrap();
+        let mut book = Book::from([("old".to_string(), rec)]);
+        let u = refresh(&mut book, Some(&c), &d, 2).unwrap().pop().unwrap();
+        assert!(u.why.contains("もう無い") && u.files.len() == 1 && u.left.len() == 1, "{u:?}");
+        std::fs::remove_file(c.join("old.toml")).unwrap();
+        book.get_mut("old").unwrap().done.insert("k".into(), 3);
+        assert!(refresh(&mut book, Some(&c), &d, 3).unwrap().is_empty() && book.is_empty());
+    }
+}

@@ -1,4 +1,4 @@
-//! `garenne doctor`:記録の点検。記録の壊れ・残ったプロセス・使っていない枠を見つけて出す。
+//! `garenne doctor`:記録の点検。記録の壊れ・残ったプロセス・使っていない枠・使っていないのに残っている設定を見つけて出す。
 //!
 //! 見るだけで、直しも消しもしない(片付け方のコマンドを添えるので、人が選んで流す)。本体が立たないときにも使えるよう、
 //! 本体を通さず、記録を直に読む。題・本文・コマンドの引数は出さない。流した時刻と見つけた数は
@@ -78,6 +78,8 @@ pub struct Report {
     pub broken: Vec<Broken>,
     pub left: Vec<Left>,
     pub slots: Vec<Slot>,
+    /// 使っていないのに残っている、手で作った設定
+    pub setups: Vec<crate::setup::Unused>,
     /// 確かめられなかったこと
     pub unknown: Vec<String>,
 }
@@ -93,6 +95,8 @@ struct Line {
     left: usize,
     slots: usize,
     slot_bytes: u64,
+    #[serde(default)]
+    setups: usize,
     unknown: usize,
 }
 
@@ -144,6 +148,10 @@ pub async fn run(data: &Path) -> Result<Report> {
         Ok(root) => slots(&root, data, &seen, &known, &alive, &mut r),
         Err(e) => r.unknown.push(format!("枠の置き場が分からない: {e:#}")),
     }
+    match crate::setup::look(data) {
+        Ok(u) => r.setups = u,
+        Err(e) => r.unknown.push(format!("手で作った設定の残りを見られない: {e:#}")),
+    }
     if data.is_dir() {
         let line = Line {
             v: LINE_VERSION,
@@ -153,6 +161,7 @@ pub async fn run(data: &Path) -> Result<Report> {
             left: r.left.len(),
             slots: r.slots.len(),
             slot_bytes: r.slots.iter().map(|s| s.bytes).sum(),
+            setups: r.setups.len(),
             unknown: r.unknown.len(),
         };
         let file = data.join("doctor.jsonl");
@@ -625,6 +634,11 @@ pub fn print(r: &Report) {
     }
     if r.slots.iter().any(|s| s.blocked.is_none() && !s.orphan) {
         line("  空いた枠を残しておくと、次の仕事が依存とビルドの結果を使える。消すと、git が無視しているファイル(.env など)も消える".into());
+    }
+
+    line(format!("使っていないのに残っている設定: {} 件", r.setups.len()));
+    for l in r.setups.iter().flat_map(crate::setup::lines) {
+        line(format!("  {l}"));
     }
 
     if !r.unknown.is_empty() {

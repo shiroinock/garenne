@@ -653,6 +653,58 @@ pub(super) async fn run_push(core: Arc<Core>) {
     }
 }
 
+/// 手で作った設定を見る間(`GARENNE_SETUP_POLL_MS`。0 なら、見ない)
+fn setup_interval() -> Option<Duration> {
+    let ms = std::env::var("GARENNE_SETUP_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(60_000);
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// 手で作った設定が、使わないまま残っていたら、窓口に1回だけ知らせる
+pub(super) async fn watch_setup(core: Arc<Core>) {
+    let Some(every) = setup_interval() else { return };
+    let mut said = String::new();
+    loop {
+        let data = core.data_dir.clone();
+        let got = tokio::task::spawn_blocking(move || crate::setup::watch(&data)).await;
+        match got.map_err(Into::into).flatten() {
+            Ok(all) => {
+                said.clear();
+                for u in all {
+                    tell_unused(&core, u).await;
+                }
+            }
+            Err(e) => {
+                let why = format!("{e:#}");
+                if why != said {
+                    eprintln!("garenne: 手で作った設定を見られない: {why}");
+                    said = why;
+                }
+            }
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+async fn tell_unused(core: &Arc<Core>, u: crate::setup::Unused) {
+    let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
+    let (id, name, why) = (&u.id, &u.name, &u.why);
+    let body = format!(
+        "「{name}」のために手で作った設定が、使っていないまま残っている({why})。\n\
+         人に、片付けるかを1つだけ聞く。答えが出るまで、何も消さない。\n\
+         片付けるなら、`garenne setup remove {id}` で消すものを見せ、`--yes` で消す。人にしかできないものは、`garenne setup` に\
+         順番つきで出るので、人が済ませるたびに `garenne setup done {id} <名前>` で印を付ける。\n\
+         片付けないなら、何もしなくてよい(また使い始めるまで、もう知らせない。`garenne doctor` には出続ける)。"
+    );
+    if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body).await {
+        eprintln!("garenne: 使っていない設定を窓口に知らせられない: {e:#}");
+        return;
+    }
+    let data = core.data_dir.clone();
+    if let Ok(Err(e)) = tokio::task::spawn_blocking(move || crate::setup::told(&data, &u.id)).await {
+        eprintln!("garenne: {e:#}");
+    }
+}
+
 /// op を呼ぶのをやめたことを、窓口に知らせる。知らせ終えたか
 async fn tell_stop(core: &Arc<Core>) -> bool {
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return false };
@@ -683,6 +735,7 @@ fn open_key(core: &Core, s: &crate::push::Settings) -> Result<Option<crate::push
     }
     crate::push::mark(&core.data_dir, Some(crate::push::Stop::Untold))?;
     let got = s.open();
+    crate::push::note_key(&core.data_dir, got.is_ok());
     // 返らなかったら、書き直す(待つあいだに push-check が通って、印が消えていることがある)
     let stuck = matches!(&got, Err(e) if e.is::<crate::push::Stuck>());
     crate::push::mark(&core.data_dir, stuck.then_some(crate::push::Stop::Untold))?;
@@ -738,7 +791,9 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
                     eprintln!("garenne: iPhone の通知の届け先を捨てた: {}", a.why.unwrap_or_default());
                     push().gone(&id, &to)?;
                 }
-                Ok(crate::push::Answer { why: None, .. }) => {}
+                Ok(crate::push::Answer { why: None, .. }) => {
+                    crate::setup::note(&c.data_dir, crate::push::SETUP, |r| r.used_ms = Some(crate::store::now_ms()));
+                }
                 Ok(a) => {
                     push().undo(&id, old);
                     trouble = a.why;

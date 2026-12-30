@@ -8,6 +8,7 @@
 //! 本体は鍵を受け取らない。送るたびに `op run --env-file=push.env.tpl -- garenne push-send` を立て、その子だけが鍵を読んで署名する。
 //! 子は署名したら待ち、本体が1台ずつ、登録が残っているのを確かめてから届け先を渡す(鍵を取り出す数秒のあいだに取り消されても、送らない)。
 
+use crate::setup::{DAY, Feature, Made, Rec, Step};
 use crate::store::now_ms;
 use anyhow::{Context, Result, bail};
 use base64ct::{Base64UrlUnpadded, Encoding};
@@ -39,6 +40,109 @@ const WAIT: Duration = Duration::from_secs(30);
 const WAIT_ENV: &str = "GARENNE_PUSH_WAIT_MS";
 /// op が返らなかったので、もう呼ばないという印のファイル(`<データの置き場>/`)
 const STOPPED: &str = "push.stopped";
+
+/// 手で作る設定の一覧(`setup.rs`)での名前
+pub const SETUP: &str = "push";
+
+/// 人が作るものと、片付ける順。送るのを止めてから、鍵を無効にし、写しを消す
+pub fn setup() -> Feature {
+    let made = |key: &str, what: &str, place: &str, undo: &str| Made {
+        key: key.into(),
+        what: what.into(),
+        place: place.into(),
+        undo: undo.into(),
+    };
+    Feature {
+        id: SETUP.into(),
+        name: "iPhone の通知".into(),
+        files: vec!["push.toml".into(), "push.env.tpl".into()],
+        data: vec!["push.json".into(), STOPPED.into()],
+        made: vec![
+            made(
+                "apple-key",
+                "APNs の鍵",
+                "Apple の開発者サイトの Keys",
+                "鍵を開いて Revoke を押す(戻せない。ほかで使っていないかを、先に確かめる)。",
+            ),
+            made("1password", "鍵を入れたアイテム", "1Password", "鍵を無効にしたあとで、アイテムを消す。"),
+            made(
+                "p8",
+                "落とした鍵のファイル(.p8)",
+                "落とした Mac の「ダウンロード」など",
+                "残っていれば、ゴミ箱に入れて空にする。",
+            ),
+            made(
+                "iphone",
+                "通知の許し",
+                "iPhone の「設定」→「通知」",
+                "このアプリの通知を切る(アプリを消したなら、要らない)。",
+            ),
+            made(
+                "app-id",
+                "アプリの ID の Push Notifications",
+                "Apple の開発者サイトの Identifiers",
+                "アプリも使わなくなるなら、外すか、アプリの ID ごと消す。アプリを使い続けるなら、そのままでよい(外しても、Xcode が足し直す)。",
+            ),
+        ],
+    }
+}
+
+/// 用意の手順(`docs/setup/push.md` に書き出す)
+pub const STEPS: &[Step] = &[
+    Step {
+        makes: &["app-id"],
+        how: "iPhone をつなぎ、Xcode の ▶ で、アプリを入れる。アプリの ID と、その Push Notifications は、Xcode が自動で作る(先に Apple のサイトを開いても、まだ無い)。",
+    },
+    Step { makes: &["iphone"], how: "アプリを開いて Mac に登録し、通知を許す。" },
+    Step {
+        makes: &["apple-key", "p8"],
+        how: "Apple の開発者サイトの Keys で、APNs の鍵(Sandbox、このアプリだけ)を作り、鍵のファイル(`.p8`)を落とす。落とせるのは1回だけ。",
+    },
+    Step {
+        makes: &["1password"],
+        how: "1Password に、鍵のファイルと、鍵の ID・Team ID を入れる。",
+    },
+    Step {
+        makes: &["push.env.tpl"],
+        how: "`~/.config/garenne/push.env.tpl` に、鍵の場所を書く。値そのものを書くと断る。
+
+```sh
+GARENNE_APNS_KEY=op://<ボルト>/<アイテム>/key.p8
+GARENNE_APNS_KEY_ID=op://<ボルト>/<アイテム>/key_id
+GARENNE_APNS_TEAM_ID=op://<ボルト>/<アイテム>/team_id
+```",
+    },
+    Step {
+        makes: &["push.toml"],
+        how: "`~/.config/garenne/push.toml` に、`op` の場所を書く。garenne から呼んで、確かめを出さずに読めるもの(サービスアカウントなど)にする。
+
+```toml
+op = \"/opt/bin/op\"
+```",
+    },
+    Step {
+        makes: &[],
+        how: "`garenne push-check` で、鍵を読めて署名できるかを確かめる(何も送らない)。通ったら、落とした `.p8` は、ゴミ箱に入れて空にしてよい。",
+    },
+];
+
+/// 設定はあるのに、通知を使っていないわけ
+pub fn unused(data_dir: &Path, r: &Rec, now: u64) -> Option<String> {
+    let old = |t: u64, days: u64| now.saturating_sub(t) >= days * DAY;
+    if crate::phone::devices(data_dir) == Some(0) {
+        return Some("登録したスマホが1台も無い".into());
+    }
+    // すぐには言わない(つながらないだけのことがある)
+    if r.bad_ms.is_some_and(|t| old(t, 1)) {
+        return Some("鍵を読めないまま、1日たった".into());
+    }
+    old(r.used_ms.unwrap_or(r.first_ms), 30).then(|| "30 日のあいだ、1通も送っていない".into())
+}
+
+/// 鍵を読めたかを、使っているかの記録に残す
+pub fn note_key(data_dir: &Path, ok: bool) {
+    crate::setup::note(data_dir, SETUP, |r| r.bad_ms = if ok { None } else { r.bad_ms.or(Some(now_ms())) });
+}
 
 /// 端末ごとの、通知の届け先
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -354,6 +458,7 @@ pub fn mark(data_dir: &Path, to: Option<Stop>) -> Result<()> {
 pub fn check(data_dir: &Path) -> Result<&'static str> {
     let Some(s) = Settings::load()? else { return Ok("通知は使わない(設定の push.toml が無い)") };
     drop(s.open()?);
+    note_key(data_dir, true);
     let was = stopped(data_dir).is_some();
     mark(data_dir, None)?;
     Ok(if was {
