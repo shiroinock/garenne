@@ -403,7 +403,7 @@ pub(super) async fn look_trust(env: &std::collections::BTreeMap<String, String>,
     let home = crate::session::codex_home(env.get("CODEX_HOME").cloned(), env.get("HOME").cloned());
     let dir = PathBuf::from(cwd);
     let codex = match env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
-        Some(h) => format!("CODEX_HOME='{h}' codex"),
+        Some(h) => format!("CODEX_HOME={} codex", crate::wrap::sh_quote(h)),
         None => "codex".to_string(),
     };
     let none = Trust { dirs: Vec::new(), asks: None, codex: codex.clone() };
@@ -423,6 +423,9 @@ pub(super) async fn look_trust(env: &std::collections::BTreeMap<String, String>,
     };
     Ok(tokio::task::spawn_blocking(look).await?.unwrap_or(none))
 }
+
+/// 信用の質問で選べること(これと同じものを選べる質問だけを、信用の質問とみなす)
+const TRUST_CHOICES: [&str; 2] = ["信用した。始めてよい", "Codex では始めない"];
 
 fn trust_question(folder: &str) -> String {
     format!("Codex に、{folder} の中で作業させてよいですか?")
@@ -458,10 +461,11 @@ pub(super) async fn check_trust(
         Some(id) => with_tasks(core, move |t| Ok(t.get(&id).map(|r| (r.id.clone(), r.title.clone())))).await?,
         None => None,
     };
-    let (question, command) = (trust_question(&folder), format!("{} -C '{folder}'", t.codex));
+    let (question, command) = (trust_question(&folder), format!("{} -C {}", t.codex, crate::wrap::sh_quote(&folder)));
     let q = with_questions(core, move |q| {
         // 答えをもらったものと、答えを待っているものは、聞き直さない(人やほかのものが取り下げたものは、聞き直す)
-        if let Some(old) = q.last_asked(&me, &question).filter(|q| q.answer.is_some() || q.open()) {
+        let mine = |q: &&crate::question::Question| q.choices.iter().map(|c| c.label.as_str()).take(2).eq(TRUST_CHOICES);
+        if let Some(old) = q.last_asked(&me, &question).filter(mine).filter(|q| q.answer.is_some() || q.open()) {
             return Ok(old.clone());
         }
         let background = format!(
@@ -473,7 +477,7 @@ pub(super) async fn check_trust(
              「信用した」を選んでください。garenne が代わりに信用することはありません。\n\n\
              答えるまで、この仕事は始まりません。ほかの仕事は進みます。"
         );
-        let choices = ["信用した。始めてよい".to_string(), "Codex では始めない".to_string()];
+        let choices = TRUST_CHOICES.map(String::from);
         q.add(&me, task, None, &question, Some(background), Some("Codex に頼もうとした仕事".into()), &choices)
     })
     .await?;
@@ -492,5 +496,18 @@ pub(super) async fn check_trust(
             q.id,
             a.text.as_deref().unwrap_or(&a.label)
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::wrap::sh_quote;
+
+    #[test]
+    fn a_folder_name_stays_one_shell_word() {
+        for name in ["/a/b", "/team's repo", "/x'; touch y; '", "/$(id) `id`"] {
+            let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {}", sh_quote(name))).output();
+            assert_eq!(String::from_utf8(out.unwrap().stdout).unwrap(), name);
+        }
     }
 }
