@@ -473,7 +473,8 @@ fn print_leads(l: &Leads, names: &Names) {
             (_, true) => "手が空いている",
             _ => "作業中",
         };
-        println!("\n「{}」のリード: {state}(済んでいない知らせ {} 件)", visible_line(&t.title), t.unread);
+        // 下の「重なりそう」と同じ呼び名にする(どのリードのことか、突き合わせられるように)
+        println!("\n{}のリード: {state}(済んでいない知らせ {} 件)", names.task(&t.task), t.unread);
         println!("  タスク: {}(リポジトリ {}、ブランチ {})", t.task, repo_name(&t.repo), visible_line(&t.branch));
         for h in &t.tickets {
             println!("  チケット: {}(優先度 {})\t{}", visible_line(&h.title), h.priority.label(), h.id);
