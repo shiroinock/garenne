@@ -5,7 +5,7 @@
 //! 先頭の包み([`crate::windows::write_gates`])で断る。人のシェルのペインには置かない。
 //!
 //! 断るのは書き込みだけ。読むこと・push・fetch・worktree ごとの設定・人の全体の設定・枠を持たないリポジトリ(試しのもの)は、そのまま
-//! 通す。包みを通らない書き込み(ファイルを直に書く、場所を直に指した git)は、ここでは止まらない。
+//! 通す。取り違えを防ぐもので、わざとの抜け道は塞がない(指定を略した `--fil` などは読まない)。包みを通らない書き込み(ファイルを直に書く、場所を直に指した git)は、ここでは止まらない。
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -50,7 +50,8 @@ struct Write {
 /// 共用でも、書いてよいもの:ブランチごとの追跡と、git-lfs・gh が自分で書く印
 fn harmless(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
-    k.starts_with("branch.")
+    // `branch.autoSetupMerge` などは、リポジトリの全部のブランチに効く
+    k.strip_prefix("branch.").is_some_and(|b| b.contains('.'))
         || k == "lfs.repositoryformatversion"
         || k.starts_with("lfs.") && (k.ends_with(".locksverify") || k.ends_with(".access"))
         || k.starts_with("remote.") && k.ends_with(".gh-resolved")
@@ -117,7 +118,9 @@ fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
             plain.extend(words[at..].iter().map(String::as_str));
             break;
         }
-        bare &= matches!(w.as_str(), "--local" | "--type" | "-t") || w.starts_with("--type=");
+        const PLAIN: &[&str] =
+            &["--local", "--type", "-t", "--bool", "--int", "--bool-or-int", "--path", "--replace-all", "--file", "-f"];
+        bare &= PLAIN.contains(&w.as_str()) || w.starts_with("--type=") || w.starts_with("--file=");
         // 短い指定は、まとめて書ける(`-zf x`・`-fx`)
         if !w.starts_with("--") {
             let mut rest = &w[1..];
@@ -164,14 +167,14 @@ fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
         [] if write => "",
         _ => return None,
     };
-    // 節ごと消す・名前を替えるとき(`branch.x`)も、同じ見方でよい
+    // 節ごと消すとき(`branch.x`)。名前を替えるほうは、ほかの節(`remote.x`)にも替えられるので、通さない
+    let gone = words.iter().any(|w| w == "--remove-section" || w == "remove-section");
+    let ours = gone && key.starts_with("branch.") || harmless(key);
     let same = match plain.as_slice() {
-        ["set", k, v] | [k, v] if bare && !write && !CONFIG_WRITE_WORDS.contains(k) => {
-            Some((k.to_string(), v.to_string()))
-        }
+        ["set", k, v] | [k, v] if bare && !CONFIG_WRITE_WORDS.contains(k) => Some((k.to_string(), v.to_string())),
         _ => None,
     };
-    (!harmless(key)).then(|| Write { what: format!("config {key}").trim_end().into(), file, config: true, same })
+    (!ours).then(|| Write { what: format!("config {key}").trim_end().into(), file, config: true, same })
 }
 
 /// `common`(共用の `.git`)のリポジトリが、枠の置き場 `root` に枠(`<リポジトリ>/slot-<N>`)を持つか。枠の中で作った試しの
@@ -329,6 +332,8 @@ mod tests {
             ("config remote.origin.tagOpt --no-tags", "config remote.origin.tagOpt"),
             ("config set user.name --worktree", "config user.name"),
             ("config -zf /r/.git/config user.name t", "config user.name"),
+            ("config branch.autoSetupMerge false", "config branch.autoSetupMerge"),
+            ("config --rename-section branch.a remote.b", "config branch.a"),
             ("config -e", "config"),
             ("config edit", "config"),
         ] {

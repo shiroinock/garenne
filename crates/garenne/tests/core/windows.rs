@@ -268,7 +268,7 @@ fn git_run_by_agents_keeps_the_shared_settings() {
         "git config -f\"$TOY/x.cfg\" user.name t && test \"$(git config -t bool core.bare)\" = false",
         "GIT_CONFIG=\"$TOY/y.cfg\" git config user.name t",
         "git config -zf \"$TOY/z.cfg\" user.name t",
-        "git remote set-url origin \"$(git config remote.origin.url)\" && git config core.bare false",
+        "git remote set-url origin \"$(git config remote.origin.url)\" && git config core.bare false && git config --bool core.bare false && git config --replace-all core.bare false",
         // 呼んだ人の環境変数を変えない
         "export old=a me=b d=c real=e; test \"$(git -c alias.x='!echo $old$me$d$real' x)\" = abce",
         "printf 'a b\\n' | git hash-object --stdin | grep -q .",

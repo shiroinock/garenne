@@ -298,7 +298,7 @@ worktree はみな、元のチェックアウトの `.git/config` を共用す�
 
 - **断るもの:** garenne が枠を作ったリポジトリの、共用の設定への書き込み。`git remote` の `add`・`remove`・`rename`・`set-url`・`set-branches` と、`git config` で書くもの(送り先・`url.*.insteadOf`・`user.*`・`core.hooksPath` など)。`--file` で直に指したものも見る。
 - **通すもの:** 読むこと、もう入っている値の入れ直し、`push`・`fetch`・`git -c`、`branch.*`(追跡の設定)、git-lfs と gh が自分で書く印、`--worktree`・`--global` の設定、枠を持たないリポジトリ(試しのもの)。人のシェルのペインには置かない。
-- **すり抜けるもの:** ファイルを直に書く・`/usr/bin/git` のように場所で呼ぶ・git の別名(alias)で書く・`git submodule sync`(そのリポジトリの `.gitmodules` にある送り先を写す)・git が自分で立てたものの中(hook・`rebase --exec`・`bisect run`・`submodule foreach`。git が自分のフォルダを `PATH` の先頭に足すため)。
+- **すり抜けるもの:** ファイルを直に書く・ログインシェルが `PATH` を並べ直す環境(nix-darwin の Codex では、並べ直されず効いた)・`/usr/bin/git` のように場所で呼ぶ・git の別名(alias)で書く・`git submodule sync`(そのリポジトリの `.gitmodules` にある送り先を写す)・git が自分で立てたものの中(hook・`rebase --exec`・`bisect run`・`submodule foreach`。git が自分のフォルダを `PATH` の先頭に足すため)。
 - 守るのは、本体が立ったときの枠の置き場(`<データの置き場>/slots-root`)のリポジトリ。エージェントが、試しのために `GARENNE_WORKTREES` を変えても変わらない。
 - 断った回数を `<データの置き場>/window-gates.jsonl` に残す(引数は残さない)。
 
