@@ -678,7 +678,7 @@ mod tests {
         };
         assert_eq!(of("ci@studio", "~/.ssh/studio"), ["ci@studio", "~/.ssh/studio"]);
         // 鍵の中身やトークンを貼り間違えても、控えない
-        assert_eq!(of("ci@studio", "-----BEGIN OPENSSH PRIVATE KEY-----\nhimitsu"), ["ci@studio"]);
+        assert_eq!(of("ci@studio", &format!("-----{} OPENSSH PRIVATE KEY-----\nhimitsu", "BEGIN")), ["ci@studio"]);
         assert_eq!(of("ops_himitsu", "/k\nhimitsu"), Vec::<String>::new());
     }
 

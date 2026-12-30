@@ -30,7 +30,7 @@
 
 ## 片付け
 
-使わなくなったら、`garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、`garenne setup keep far "<わけ>"` で、残すと書いておく。
+設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、`garenne setup keep far "<わけ>"` で、残すと書いておく。
 
 1. `places.toml` から、`connect = "ssh"` の `[place.…]` の節と、`order` の中のその名前を、手で消す(この Mac の設定も入っているので、ファイルは消さない)。
 2. **検査専用の利用者**(向こうの Mac の「システム設定」→「ユーザとグループ」):ログアウトさせてから、ホームフォルダごと消す(受け口の鍵の行と、置き場の `~/garenne-far` も一緒に消える)。 済んだら `garenne setup done far user`。
@@ -40,4 +40,4 @@
 6. **眠らせない設定**(向こうの Mac の `pmset`):`sudo pmset -a sleep <控えた値>` で、前の値に戻す。 済んだら `garenne setup done far sleep`。
 7. **Nix と、`/etc/nix/nix.conf` に足した行**(向こうの Mac):ほかで使わないなら、公式の手順で Nix を消す。使うなら、足した行だけを消す。 済んだら `garenne setup done far nix`。
 8. **Xcode と Metal の部品**(向こうの Mac):ほかで使わないなら、アプリを消す。 済んだら `garenne setup done far xcode`。
-9. **Tailscale の決まりと、向こうの Mac の札**(Tailscale の管理画面の Access controls と Machines):札を外し、控えておいた、変える前の決まりに戻す。 済んだら `garenne setup done far tailscale`。
+9. **Tailscale の決まりと、向こうの Mac の札**(Tailscale の管理画面の Access controls と Machines):札を外し、控えておいた中身と見比べて、このために変えたところだけを戻す(そのあとに足した決まりは残す)。 済んだら `garenne setup done far tailscale`。
