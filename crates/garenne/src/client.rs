@@ -145,17 +145,30 @@ async fn core_ended(sock: &Path, data: &Path, pid: i32) -> bool {
     }
 }
 
-/// ソケットの本体が、`current`(今の garenne。Nix の包みにそろえたもの)で動いているか。違うか、分からなければ、そのわけ
+/// ソケットの本体が、`current`(今の garenne。Nix の包みにそろえたもの)で動いているか。違うか、分からなければ、そのわけ。
+/// 分からないのは、立ったばかりで混んでいるだけのことがあるので、5 秒まで確かめ直す。違うと分かったら、すぐ返す
 async fn server_runs(sock: &Path, current: &Path) -> Result<(), String> {
-    let stream = UnixStream::connect(sock).await.map_err(|e| format!("本体につなげない({e})"))?;
-    let pid = stream.peer_cred().map_err(|e| format!("本体のプロセスが分からない({e})"))?.pid();
-    let pid = pid.ok_or("本体のプロセスが分からない")?;
-    let exe = process_exe(pid as u32).ok_or_else(|| format!("本体(PID {pid})の実行ファイルが分からない"))?;
-    let exe = exe.canonicalize().unwrap_or(exe);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let exe = loop {
+        match server_exe(sock).await {
+            Ok(exe) => break exe,
+            Err(why) if std::time::Instant::now() >= deadline => return Err(why),
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    };
     if crate::wrap::nix_wrapper(&exe).canonicalize().unwrap_or_else(|_| exe.clone()) == current {
         return Ok(());
     }
     Err(format!("別の版の garenne({})が先に立てた", exe.display()))
+}
+
+/// ソケットの本体の実行ファイル。分からなければ、そのわけ
+async fn server_exe(sock: &Path) -> Result<PathBuf, String> {
+    let stream = UnixStream::connect(sock).await.map_err(|e| format!("本体につなげない({e})"))?;
+    let pid = stream.peer_cred().map_err(|e| format!("本体のプロセスが分からない({e})"))?.pid();
+    let pid = pid.ok_or("本体のプロセスが分からない")?;
+    let exe = process_exe(pid as u32).ok_or_else(|| format!("本体(PID {pid})の実行ファイルが分からない"))?;
+    Ok(exe.canonicalize().unwrap_or(exe))
 }
 
 /// データの置き場の本体の鍵(`<データの置き場>/core.lock`)を、だれかが持っているか(試しに取って、すぐ放す)
@@ -300,6 +313,10 @@ fn spawn_server(exe: &Path, sock: &Path, data: &Path, log: &std::fs::File) -> Re
     }
     if let Some(p) = pane.get("PATH") {
         cmd.env("PATH", p);
+    }
+    // エージェントの中から立てても、その会話の一時フォルダを、本体の立てるほかのものに渡さない
+    if std::env::var(crate::claude_tmp::ENV).is_ok_and(|v| crate::claude_tmp::ours(&v)) {
+        cmd.env_remove(crate::claude_tmp::ENV);
     }
     unsafe {
         cmd.pre_exec(|| {

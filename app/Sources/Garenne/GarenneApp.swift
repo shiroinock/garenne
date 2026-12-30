@@ -19,6 +19,10 @@ struct GarenneApp: App {
         // 画面は誰のセッションでもない(エージェントのシェルから立てても、その ID で本体に頼まないように。
         // 画面のシェルとつなぐ子にも渡さない)
         unsetenv("GARENNE_SESSION_ID")
+        // エージェントの会話の一時フォルダも、画面のシェルに渡さない(人が自分で決めた場所は残す)
+        if ProcessInfo.processInfo.environment["CLAUDE_CODE_TMPDIR"]?.contains("/garenne/claude-tmp/") == true {
+            unsetenv("CLAUDE_CODE_TMPDIR")
+        }
         // Finder や Dock から立ち上げたときは、ログインシェルの PATH にそろえる
         LoginEnvironment.adopt()
         // 本体に頼む前に、自分の garenne を今のものにする(シェルのペインが無くても、古い版の本体を立てないように)
@@ -71,6 +75,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static func isMain(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix("main") ?? false }
     /// スマホの口の窓か(題は、ターミナルの中のプログラムが同じものにできるので、題では見分けない)
     @MainActor static func isPhone(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix(PhoneState.window) ?? false }
+
+    func applicationWillFinishLaunching(_ notification: Notification) { MainActor.assumeIsolated { HandedInbox.shared.start() } }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // swift run で .app の外から動かしても、前に出る普通のアプリとして振る舞う

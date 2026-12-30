@@ -368,6 +368,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(watch_routines(core.clone()));
     tokio::spawn(run_phone(core.clone()));
     tokio::spawn(run_push(core.clone()));
+    tokio::spawn(watch_setup(core.clone()));
     if let Some(every) = usage_poll_interval() {
         tokio::spawn(watch_usage(core.clone(), every));
     }

@@ -365,6 +365,9 @@ pub(crate) fn step_env(
     if let Some(why) = check(agent, &env, Path::new(worktree)).refusal(agent) {
         anyhow::bail!("{why}");
     }
+    if agent == crate::session::Agent::Claude {
+        crate::claude_tmp::give(&mut env, crate::claude_tmp::ONCE);
+    }
     Ok(env)
 }
 

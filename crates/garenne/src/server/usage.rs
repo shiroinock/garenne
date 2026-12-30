@@ -25,10 +25,10 @@ pub(super) async fn watch_usage(core: Arc<Core>, every: Duration) {
     }
 }
 
-/// エージェントごとの、週の枠のペース(仕事の振り分けに使う)。読めなければ、どれも当てにならないとする(先頭のままになる)
-pub(super) async fn paces(
+/// エージェントごとの、週の枠の様子(仕事の振り分けに使う)。読めなければ、どれも当てにならないとする(先頭のままになる)
+pub(super) async fn looks(
     core: &Arc<Core>,
-) -> impl Fn(Agent) -> Result<crate::pace::Pace, String> + Send + Sync + use<> {
+) -> impl Fn(Agent) -> Result<crate::pace::Look, String> + Send + Sync + use<> {
     let c = core.clone();
     let got = tokio::task::spawn_blocking(move || {
         // 聞いていなければ、前の本体が残した数字で決めない
@@ -46,7 +46,7 @@ pub(super) async fn paces(
         (c.usage.lock().unwrap_or_else(|e| e.into_inner()).all(), lines)
     });
     let (usage, lines) = got.await.unwrap_or_default();
-    move |a| crate::pace::pace(a, usage.iter().find(|u| u.agent == a), &lines, now())
+    move |a| crate::pace::look(a, usage.iter().find(|u| u.agent == a), &lines, now())
 }
 
 pub(super) async fn ask_usage(core: &Arc<Core>, agent: Agent) {
@@ -56,9 +56,15 @@ pub(super) async fn ask_usage(core: &Arc<Core>, agent: Agent) {
         let mut env = crate::session::clean_env(&env.collect());
         env.insert("PWD".into(), c.data_dir.to_string_lossy().into_owned());
         env.remove("OLDPWD");
-        let line = crate::usage::read(agent, &env, &c.data_dir, now());
+        let at = now();
+        let line = crate::usage::read(agent, &env, &c.data_dir, at);
         // 書き終えるまで持つ(2つが同時に書いて、片方の失敗がもう片方の行を消さないように)
         let mut usage = c.usage.lock().unwrap_or_else(|e| e.into_inner());
+        // 聞いているあいだに時計が大きく進んだら(Mac が寝て起きた、など)、いつの数字か分からないので捨てる。聞き始めた時刻のものとして
+        // 入れると、進んだあとに聞いた新しい数字を古いものに戻し、記録にも、前の時刻に先の数字を残してしまう
+        if now().saturating_sub(at) > crate::spare::FRESH {
+            return Ok(());
+        }
         let res = match line {
             Some(line) if usage.take(line.clone()) => {
                 crate::store::append_json(&crate::usage::file(&c.data_dir), &line)

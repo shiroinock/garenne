@@ -143,6 +143,7 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
             let rec = SessionRec { status_token: None, ..rec };
             proto::SessionView {
+                picked: rec.pick.as_ref().map(|p| p.text(rec.agent)),
                 rec,
                 state: state.into(),
                 exit,
