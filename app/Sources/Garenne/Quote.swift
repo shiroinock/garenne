@@ -119,6 +119,8 @@ final class Quote {
         guard !at.typing, !converting, HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
         // 答えるモードを閉じると、まだ取り消せる答えが送られる。リンクに、ものを送らせない
         guard AnswerState.shared.pending == nil else { return no(HandedText.answering, "answering") }
+        // 名前を変える窓などは、押したときに手前のワークスペースに効くので、後ろで替えない
+        guard !NSApp.windows.contains(where: { AppDelegate.isMain($0) && $0.attachedSheet != nil }) else { return no(HandedText.asking, "asking") }
         guard at.pane == nil || at.pane == Workspace.shared.focused || there() else { return no(HandedText.moved, "moved") }
         // 離しておいたシェルのペインは、持ち手に確かめてから戻り、そのときに受け手が替わる。そのあいだに打たれた文が窓口に入らないように、先に出してもらう
         guard !desk.isPane || Workspace.shared.spaces.flatMap(\.root.panes).contains(where: { Self.agent(in: $0)?.id == desk.id }) else { return no(HandedText.away, "away") }

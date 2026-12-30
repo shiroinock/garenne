@@ -8,6 +8,7 @@ enum HandedText {
     static let away = "窓口のペインが閉じてあるので、渡された資料を入れられない。⌘0 で窓口を出してから、もう一度渡す"
     static let tooMany = "続けて渡された資料が多すぎるので、あとのものは入れていない。もう一度渡す"
     static let answering = "答えを取り消せるあいだなので、渡された資料は入れていない。答えが送られてから、もう一度渡す"
+    static let asking = "確かめの窓が開いているので、渡された資料は入れていない。閉じてから、もう一度渡す"
     static let moved = "キーを打っている途中か、待つあいだにほかのペインへ移ったので、渡された資料は入れていない。もう一度渡す"
     static let bad = "渡されたリンクを読めない(terrier の資料の番号が 1〜\(Handed.limit) 件、要る)"
     static let busy = "ほかの引用を入れている途中なので、渡された資料は入れていない。もう一度渡す"
@@ -96,9 +97,17 @@ enum Handed {
     private static func web(_ s: String) -> String? {
         guard !s.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.properties.generalCategory == .control || $0.properties.isDefaultIgnorableCodePoint }) else { return nil }
         // そのままでは URL に書けない字(日本語など)だけを替える。もう替えてある `%20` などは、二重に替えると別の場所になるので触らない
-        let a = s.unicodeScalars.map { u in
-            u.isASCII && !"@$\"<>\\^`{|}".unicodeScalars.contains(u) ? String(u) : String(u).utf8.map { String(format: "%%%02X", $0) }.joined()
-        }.joined()
+        let all = Array(s.unicodeScalars), host = s.range(of: "://").flatMap { r in s[r.upperBound...].firstIndex { "/?#".contains($0) } }
+        let path = host.map { s[..<$0].unicodeScalars.count } ?? all.count
+        func stays(_ i: Int) -> Bool {
+            switch all[i] {
+            case "%": i + 2 < all.count && all[i + 1].properties.isASCIIHexDigit && all[i + 2].properties.isASCIIHexDigit
+            // `[` と `]` は、場所の名前(IPv6)の中だけで使える
+            case "[", "]": i < path
+            case let u: u.isASCII && !"@$\"<>\\^`{|}".unicodeScalars.contains(u)
+            }
+        }
+        let a = all.indices.map { i in stays(i) ? String(all[i]) : String(all[i]).utf8.map { String(format: "%%%02X", $0) }.joined() }.joined()
         guard a.count <= urlLimit, let given = URL(string: s), given.user == nil, given.password == nil,
               let u = URL(string: a, encodingInvalidCharacters: false), ["http", "https"].contains(u.scheme?.lowercased()), u.host != nil else { return nil }
         return a

@@ -37,6 +37,7 @@ extension SelfTest {
         func line(_ url: String) -> String { Handed.lines([Handed.Shown.Item(id: a, title: "題", url: url)])[1] }
         check("url-japanese", line("https://example.com/日本語") == "題 https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E (\(a))")
         check("url-mixed", line("https://example.com/%20a/日本?q=%26x&r=@$") == "題 https://example.com/%20a/%E6%97%A5%E6%9C%AC?q=%26x&r=%40%24 (\(a))")
+        check("url-loose", line("https://example.com/list?ids[]=1&q=100%") == "題 https://example.com/list?ids%5B%5D=1&q=100%25 (\(a))")
         check("url-bad", ["javascript:alert(1)", "https://a@example.com/", "https://example.com/ x", "https://example.com/\u{200B}x"].allSatisfy { line($0) == "題 \(HandedText.noUrl) (\(a))" })
         check("protected", GhosttyRuntime.shared.protectsPaste)
         await rest(3)
@@ -99,6 +100,17 @@ extension SelfTest {
             send("garenne://quote?terrier=\(a)")
             await rest(1.5)
             check("typing", model.error == HandedText.moved && ws.focused == other.id && got() == third)
+            // 名前を変える窓が開いているとき
+            RenameSpace.shared.begin()
+            await rest(1.2)
+            model.error = nil
+            send("garenne://quote?terrier=\(a)")
+            await rest(1.5)
+            check("asking", model.error == HandedText.asking && ws.focused == other.id && got() == third)
+            RenameSpace.shared.isOpen = false
+            await rest(0.8)
+            window()?.makeFirstResponder(TerminalStore.shared.existing(other.id))
+            await rest(0.3)
             // かな漢字の変換の途中で、手を止めているとき
             if let v = window()?.firstResponder as? TerminalNSView {
                 v.setMarkedText("しりょう", selectedRange: NSRange(location: 4, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
