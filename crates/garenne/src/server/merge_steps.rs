@@ -10,6 +10,7 @@ use crate::question::Said;
 use crate::scope::{Kind, Level};
 use crate::task::{PrState, TaskRec};
 use crate::workflow::{Builtin, Script, StepKind};
+use std::collections::BTreeSet;
 
 /// 頼んだマージが PR に映るのを、これだけ見る
 const LOOKS: u32 = 10;
@@ -29,6 +30,8 @@ enum Ready {
         /// 確かめたときの、PR の向き先
         base: String,
         permit: Permit,
+        /// 見た PR のブランチと commit と、人の言葉(頼む直前に、変わっていないかを見る)
+        saw: Box<(String, BTreeSet<String>, Said)>,
     },
     No(Looked),
     /// 人に聞く(許しが効くものと、わけ)
@@ -45,8 +48,7 @@ fn ready(
     other: Level,
     write: Level,
     waited: Waited,
-    said: &Said,
-    words: impl Fn(&str) -> Option<String>,
+    hold: impl Fn(&str, &str, &BTreeSet<String>) -> (Option<String>, Said),
 ) -> Result<Ready> {
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let wf = crate::workflow::parse(&f.def)?;
@@ -88,8 +90,15 @@ fn ready(
         return Ok(Ready::Ask(Consent::Resend, sent.to_string(), why));
     }
     let at = github::origin(Path::new(&t.worktree))?;
+    // この PR に入る commit。別の仕事が扱っていれば、そこで人が何か言っているかもしれない
+    let git = |args: &[&str]| crate::worktree::git(Path::new(&t.worktree), args);
+    let branch = git(&["branch", "--show-current"])?;
+    let commits: BTreeSet<String> =
+        git(&["rev-list", &format!("origin/{base}..{head}")])?.lines().map(String::from).collect();
+    let (words, said) = hold(&url, &branch, &commits);
+    let saw = Box::new((branch, commits, said.clone()));
     if let Some(permit) = Permit::human(f, head) {
-        return Ok(Ready::Go { at, url, base, permit });
+        return Ok(Ready::Go { at, url, base, permit, saw });
     }
     let merge::Setting { merge: set, nits } = merge::setting(&at)?;
     let writes =
@@ -114,7 +123,6 @@ fn ready(
     // 分からなければ、人に聞くほうに倒れる
     let files: Option<Vec<String>> =
         change.ok().map(|c| c.files.iter().map(|f| f.to_string_lossy().into_owned()).collect());
-    let words = words(&url).or(said.hold.clone());
     let facts = Facts {
         head,
         pr: &seen,
@@ -123,7 +131,6 @@ fn ready(
         files: files.as_deref(),
         nits_kept,
         words: words.as_deref(),
-        said: !said.told.is_empty(),
     };
     let passed = format!("関門を通った: {url}");
     let with = |odd: &[String]| match odd.is_empty() {
@@ -133,15 +140,29 @@ fn ready(
     Ok(match permit::judge(&facts, level, other) {
         Judged::Human(odd) => Ready::Ask(Consent::Merge, head.to_string(), with(&odd)),
         Judged::Left(l) => {
-            let (desk, why) = (l.asks_desk(), format!("{}\n{}", with(l.odd()), findings(f, said)));
+            let why = format!("{}\n{}", with(l.odd()), findings(f, &said));
             match l.permit(f, t.open_holds().next().is_some(), &why) {
-                Some(permit) => Ready::Go { at, url, base, permit },
-                None if desk => Ready::Desk(head.to_string(), why),
-                // 待つことが残っているので、聞かずに進めることにしてあっても、人に聞く
-                None => Ready::Ask(Consent::Merge, head.to_string(), passed.clone()),
+                Some(permit) => Ready::Go { at, url, base, permit, saw },
+                None => Ready::Desk(head.to_string(), why),
             }
         }
     })
+}
+
+/// PR `url` のマージは人が決める、となるわけ(無ければ、窓口に任せてよい)と、窓口に見せる人の言葉
+fn hold(
+    core: &Core,
+    tasks: &crate::task::Tasks,
+    id: &str,
+    url: &str,
+    branch: &str,
+    commits: &BTreeSet<String>,
+) -> (Option<String>, Said) {
+    let Some(t) = tasks.get(id) else { return (Some("仕事の記録が無い".into()), Said::default()) };
+    let merged = tasks.all().flat_map(|t| &t.prs).filter(|p| p.state == PrState::Merged).filter_map(|p| p.head.clone());
+    let said = core.questions.lock().unwrap_or_else(|e| e.into_inner()).said(t, &merged.collect(), commits);
+    let why = t.human_merges.clone().or(said.hold.clone()).or_else(|| tasks.shared(id, url, branch, commits));
+    (why, said)
 }
 
 /// 窓口が決める前に見る、レビューの指摘の片付き方と、人の言葉
@@ -178,34 +199,28 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         // 確かめたときの積み順(確かめているあいだに積んだと書かれたら、確かめ直す)
         let stack = |t: &TaskRec| t.prs.iter().map(|p| (p.n, p.on)).collect::<Vec<_>>();
         let seen = stack(&t);
-        // 「マージは人が決める」は、PR が分かってから、頼む直前の様子で見る
+        // マージは人が決める、となるわけと、窓口に見せる人の言葉。PR が分かってから、頼む直前の様子で見る
         let (core, id) = (s.core.clone(), s.t.id.clone());
-        let words = move |url: &str| {
-            let t = core.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            t.human_merges(&id, url).map(String::from)
+        let look = move |url: &str, branch: &str, commits: &BTreeSet<String>| {
+            hold(&core, &core.tasks.lock().unwrap_or_else(|e| e.into_inner()), &id, url, branch, commits)
         };
-        // エージェントの質問とレビュー依頼への答え。前の PR のことは入れない
-        let since = t.prs.iter().filter(|p| p.state == PrState::Merged).filter_map(|p| p.settled_ms).max().unwrap_or(0);
-        let said = s.core.questions.lock().unwrap_or_else(|e| e.into_inner()).said(&t, since);
-        let shown = said.clone();
         let waited = Waited { push: late, ci: late };
-        let wait = match blocking(move || ready(&t, &h, level, other, write, waited, &shown, words)).await {
-            Ok(Ready::Go { at, url, base, permit }) => {
+        let wait = match blocking(move || ready(&t, &h, level, other, write, waited, look)).await {
+            Ok(Ready::Go { at, url, base, permit, saw }) => {
                 // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
                 // 分かる。確かめているあいだに待つことが付いていたら、書かずに確かめ直す(聞く側に回る)
                 let (id, h) = (s.t.id.clone(), head.clone());
                 let (core, why) = (s.core.clone(), Some(permit.why().to_string()));
                 let pr = url.clone();
                 let sent = with_tasks(s.core, move |t| {
-                    let words = t.human_merges(&id, &pr).is_some();
                     let same = core.scope.lock().unwrap_or_else(|e| e.into_inner()).table() == &table;
-                    let now =
-                        t.get(&id).map(|t| core.questions.lock().unwrap_or_else(|e| e.into_inner()).said(t, since));
-                    let same = same && now.as_ref() == Some(&said);
+                    let (branch, commits, said) = &*saw;
+                    let (words, now) = hold(&core, t, &id, &pr, branch, commits);
+                    let same = same && words.is_none() && now == *said;
                     t.flow(&id, |t| {
                         let held = t.open_holds().next().is_some();
                         let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));
-                        let go = running(Some(t), n) && (ok || (!held && same && !words)) && stack(t) == seen;
+                        let go = running(Some(t), n) && (ok || (!held && same)) && stack(t) == seen;
                         Ok(go.then_some(FlowEvent::MergeSent { n, head: h, why }))
                     })
                 });

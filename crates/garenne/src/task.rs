@@ -590,6 +590,8 @@ pub struct Tasks {
     writes: u64,
     /// ID を決めて、記録するまで押さえているもの
     reserved: BTreeSet<String>,
+    /// 記録を読めなかったタスク(何に関わっていたかが分からない)
+    unread: Vec<String>,
 }
 
 /// タスクの ID に使える形(`t-` に英小文字と数字)
@@ -604,7 +606,7 @@ impl Tasks {
     pub fn load(data_dir: &Path) -> Result<Self> {
         let dir = data_dir.join("tasks");
         garenne_pty::create_private_dir(&dir)?;
-        let mut list = BTreeMap::new();
+        let (mut list, mut unread) = (BTreeMap::new(), Vec::new());
         for entry in std::fs::read_dir(&dir).with_context(|| format!("{} を読めない", dir.display()))? {
             let entry = entry?;
             let Some(id) = entry.file_name().to_str().map(str::to_string) else { continue };
@@ -617,10 +619,13 @@ impl Tasks {
                     list.insert(id, rec);
                 }
                 Ok(None) => {}
-                Err(e) => eprintln!("garenne: タスク {id} の記録を読めないので飛ばす: {e:#}"),
+                Err(e) => {
+                    eprintln!("garenne: タスク {id} の記録を読めないので飛ばす: {e:#}");
+                    unread.push(id);
+                }
             }
         }
-        Ok(Tasks { dir, list, writes: 0, reserved: BTreeSet::new() })
+        Ok(Tasks { dir, list, unread, writes: 0, reserved: BTreeSet::new() })
     }
 
     pub fn all(&self) -> impl Iterator<Item = &TaskRec> {
@@ -631,14 +636,41 @@ impl Tasks {
         self.list.get(id)
     }
 
-    /// PR `url` のマージは人が決める、となっていれば、そのわけ。同じ PR を前に受け持ったタスク(終わったものも)の分も見る
-    pub fn human_merges(&self, id: &str, url: &str) -> Option<&str> {
-        let has = |t: &&TaskRec| {
-            t.prs.iter().any(|p| p.url.as_deref() == Some(url))
-                || t.flow.as_ref().is_some_and(|f| f.pr.as_deref() == Some(url))
+    /// PR `url`(ブランチ `branch`、commit `commits`)に関わる仕事が、タスク `id` の1つのチケットだけだと示せなければ、そのわけ。
+    /// 2つ以上関わると、人がどこで何と言ったかをたどり切れないので、マージは人が決める
+    pub fn shared(&self, id: &str, url: &str, branch: &str, commits: &BTreeSet<String>) -> Option<String> {
+        if !self.unread.is_empty() {
+            return Some(format!("読めない仕事の記録がある({})", self.unread.join("・")));
+        }
+        let me = self.get(id)?;
+        for t in self.all().filter(|t| t.id != me.id && t.repo == me.repo) {
+            let pr =
+                t.prs.iter().any(|p| p.url.as_deref() == Some(url)) || t.flows().any(|f| f.pr.as_deref() == Some(url));
+            let ran = || t.flows().flat_map(|f| &f.runs).any(|r| commits.contains(&r.head));
+            if pr || t.branch == branch || ran() {
+                return Some("別の仕事も、この PR に関わっている".into());
+            }
+        }
+        let f = me.flow.as_ref()?;
+        // PR が全部片付いたチケットは、済んだこと
+        let over = |k: &str| {
+            let mut of = me.prs.iter().filter(|p| p.is_for(k)).peekable();
+            of.peek().is_some() && of.all(|p| p.state.terminal())
         };
-        let own = self.get(id).and_then(|t| t.human_merges.as_deref());
-        own.or_else(|| self.all().filter(has).find_map(|t| t.human_merges.as_deref()))
+        let merged = |f: &crate::flow::Flow| {
+            me.prs.iter().any(|p| p.state == PrState::Merged && p.url.is_some() && p.url == f.pr)
+        };
+        let live = |o: &&crate::flow::Flow| !merged(o) && !o.ticket.as_deref().is_some_and(over);
+        if me.flows().filter(live).any(|o| o.ticket != f.ticket) {
+            return Some("この仕事の担当は、ほかのチケットも並べて進めている".into());
+        }
+        let plan = me.prs.iter().find(|p| p.url.as_deref() == Some(url));
+        if plan
+            .is_some_and(|p| !p.also.is_empty() || (p.ticket.is_some() && f.ticket.is_some() && p.ticket != f.ticket))
+        {
+            return Some("この PR は、いくつかのチケットを兼ねている".into());
+        }
+        None
     }
 
     /// セッションが入っている(終わっていない)タスク。リードは、2つ持つことがある
@@ -2119,13 +2151,10 @@ mod tests {
         flow(t, FlowEvent::Stopped);
         flow(t, start());
         t.closed = true;
-        // 同じ PR を受け持った別のタスクからも見える
-        assert!(ts.human_merges("t-2", url).is_some_and(|w| w.contains("まだ")));
-        assert_eq!(ts.human_merges("t-2", "https://github.com/me/p/pull/8"), None);
-        let t = ts.list.get_mut("t-1").unwrap();
+        assert!(t.human_merges.as_ref().is_some_and(|w| w.contains("まだ")));
         flow(t, FlowEvent::Opened { url: url.into() });
         apply(t, 1, Event::PrSeen { n: 1, state: PrState::Merged, head: None });
-        assert_eq!(ts.human_merges("t-2", url), None);
+        assert_eq!(t.human_merges, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2139,5 +2168,60 @@ mod tests {
         };
         assert_eq!(read(""), None);
         assert!(read("{\"v\":1,\"t\":\"later\"}").is_some() && read("{こわれた").is_some());
+    }
+
+    /// 窓口に任せられるのは、PR に関わる仕事が、1つのタスクの1つのチケットだけだと示せるときだけ
+    #[test]
+    fn a_pr_shared_by_two_works_is_left_to_the_human() {
+        let dir = std::env::temp_dir().join(format!("garenne-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut ts = Tasks::load(&dir).unwrap();
+        let flow = |ticket: Option<&str>, pr: Option<&str>, head: &str| -> crate::flow::Flow {
+            serde_json::from_value(
+                serde_json::json!({"name": "x", "def": "", "ticket": ticket, "at": "a", "asked": 0, "pr": pr,
+                "status": {"state": "ready"}, "runs": [{"n": 1, "step": "a", "head": head, "started_ms": 1}]}),
+            )
+            .unwrap()
+        };
+        let pr = |n: u32, state: &str, ticket: &str, url: Option<&str>, also: &[&str]| {
+            serde_json::json!({
+            "n": n, "title": "題", "state": state, "ticket": ticket, "url": url, "also": also})
+        };
+        let mut me = from_created("t-1", 0, created("1"));
+        me.prs = serde_json::from_value(serde_json::json!([pr(1, "open", "tk-a", Some("u1"), &[])])).unwrap();
+        me.flow = Some(flow(Some("tk-a"), Some("u1"), "h1"));
+        let mut other = from_created("t-2", 0, created("2"));
+        other.closed = true;
+        (other.flow, other.branch) = (Some(flow(Some("tk-b"), Some("u2"), "x1")), "o/2".into());
+        let commits = BTreeSet::from(["h1".to_string(), "h0".into()]);
+        let mut why = |me: &TaskRec, other: &TaskRec| {
+            ts.list = BTreeMap::from([("t-1".into(), me.clone()), ("t-2".into(), other.clone())]);
+            ts.shared("t-1", "u1", "o/1", &commits)
+        };
+        assert_eq!(why(&me, &other), None);
+        // 別のタスク:同じ PR・同じブランチ・同じ commit(別のリポジトリのものは、関わらない)
+        for change in [
+            (|t: &mut TaskRec| t.flow.as_mut().unwrap().pr = Some("u1".into())) as fn(&mut TaskRec),
+            |t| t.branch = "o/1".into(),
+            |t| t.flow.as_mut().unwrap().runs[0].head = "h0".into(),
+        ] {
+            let mut o = other.clone();
+            change(&mut o);
+            assert!(why(&me, &o).is_some_and(|w| w.contains("別の仕事")));
+            o.repo = "/elsewhere".into();
+            assert_eq!(why(&me, &o), None);
+        }
+        // 1つのタスクの、別のチケット:済んだものは関わらない
+        let mut two = me.clone();
+        two.past_flows.push(std::sync::Arc::new(flow(Some("tk-b"), None, "h9")));
+        assert!(why(&two, &other).is_some_and(|w| w.contains("並べて")));
+        two.prs.push(serde_json::from_value(pr(2, "merged", "tk-b", Some("u9"), &[])).unwrap());
+        assert_eq!(why(&two, &other), None);
+        let mut both = me.clone();
+        both.prs[0].also = vec!["tk-c".into()];
+        assert!(why(&both, &other).is_some_and(|w| w.contains("兼ねて")));
+        ts.unread.push("t-9".into());
+        assert!(ts.shared("t-1", "u1", "o/1", &commits).is_some_and(|w| w.contains("t-9")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -8,7 +8,7 @@ use crate::request::Request;
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 const LINE_VERSION: u32 = 1;
@@ -21,6 +21,9 @@ pub const PREFIX: &str = "q-";
 
 const MAX_CHOICES: usize = 8;
 const MAX_LINE: usize = 300;
+
+/// 窓口に、マージの前に並べて見せる、人の言葉の数の上限
+const MAX_TOLD: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Question {
@@ -152,6 +155,8 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 pub struct Questions {
     path: PathBuf,
     list: BTreeMap<String, Question>,
+    /// 読めない行があれば、その次に読めた行の時刻(人の答えを失ったかもしれない)
+    gap: Option<u64>,
 }
 
 pub(crate) fn one_line(s: &str, what: &str) -> Result<String> {
@@ -165,17 +170,30 @@ pub(crate) fn one_line(s: &str, what: &str) -> Result<String> {
 impl Questions {
     pub fn load(data_dir: &Path) -> Result<Self> {
         let path = data_dir.join("questions.jsonl");
-        let mut q = Questions { path, list: BTreeMap::new() };
+        let mut q = Questions { path, list: BTreeMap::new(), gap: None };
+        let mut lost = false;
         let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
         for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
             // 読めない行と版の違う行は飛ばす(タスクの記録と同じ)
             match serde_json::from_slice::<Line>(raw) {
-                Ok(l) if l.v == LINE_VERSION => q.apply(l.at_ms, l.ev),
+                Ok(l) if l.v == LINE_VERSION => {
+                    if std::mem::take(&mut lost) {
+                        q.gap = Some(l.at_ms);
+                    }
+                    q.apply(l.at_ms, l.ev)
+                }
                 Ok(l) => {
+                    lost = true;
                     eprintln!("garenne: {} の {} 行目は版が違うので飛ばす: {}", q.path.display(), i + 1, l.v)
                 }
-                Err(e) => eprintln!("garenne: {} の {} 行目を飛ばす: {e}", q.path.display(), i + 1),
+                Err(e) => {
+                    lost = true;
+                    eprintln!("garenne: {} の {} 行目を飛ばす: {e}", q.path.display(), i + 1)
+                }
             }
+        }
+        if lost {
+            q.gap = Some(u64::MAX);
         }
         Ok(q)
     }
@@ -219,21 +237,21 @@ impl Questions {
         v
     }
 
-    /// タスク `t` のいまの仕事について、`since` のあとに、エージェントの質問とレビュー依頼に人が答えたこと
-    pub fn said(&self, t: &crate::task::TaskRec, since: u64) -> Said {
-        let ticket = t.flow.as_ref().and_then(|f| f.ticket.as_ref());
-        let of = |q: &&Question| {
-            let same = ticket.is_none() || q.ticket.is_none() || q.ticket.as_ref() == ticket;
-            q.task.as_deref() == Some(&t.id) && same && !q.withdrawn && q.at_ms >= since
-        };
-        let mut all: Vec<_> = self.list.values().filter(of).collect();
+    /// タスク `t` のことで、エージェントの質問とレビュー依頼に人が答えたこと。どの PR のことかは言葉からは分からないので、
+    /// チケットでも時期でも絞らない。`merged` は、マージ済みの PR の commit(そこへのレビュー依頼は、済んだこと)、`commits` は、
+    /// マージしようとしている PR の commit(別のタスクのレビュー依頼が見せていれば、そこに答えがあるかもしれない)
+    pub fn said(&self, t: &crate::task::TaskRec, merged: &BTreeSet<String>, commits: &BTreeSet<String>) -> Said {
+        let mine = |q: &Question| q.task.as_deref() == Some(&t.id) || (q.task.is_none() && t.sessions.contains(&q.by));
+        let past = |q: &Question| q.review.as_ref().is_some_and(|r| merged.contains(&r.head));
+        let mut all: Vec<_> = self.list.values().filter(|q| mine(q) && !q.withdrawn && !past(q)).collect();
         all.sort_by_key(|q| q.at_ms);
+        let other = |q: &Question| !mine(q) && q.review.as_ref().is_some_and(|r| commits.contains(&r.head));
         let cut = |s: &str| {
             crate::visible(&s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect::<String>())
         };
         // いちばん新しいレビュー依頼に、まだよいと言っていなければ、マージは人が決める
         let review = all.iter().rev().find(|q| q.review.is_some());
-        let hold = review.and_then(|q| match &q.answer {
+        let mut hold = review.and_then(|q| match &q.answer {
             None => Some("人にレビューを頼んでいて、まだ答えが無い".to_string()),
             Some(a) if a.choice == crate::request::OK => None,
             Some(a) => {
@@ -254,6 +272,15 @@ impl Questions {
                     }
                 }
             }
+        }
+        if self.list.values().any(other) {
+            hold.get_or_insert("別の仕事が、この PR の commit を人のレビューに出している".into());
+        }
+        if self.gap.is_some_and(|at| at >= t.created_ms) {
+            hold.get_or_insert("人の答えの記録に、読めないところがある".into());
+        }
+        if told.len() > MAX_TOLD {
+            hold.get_or_insert(format!("人の言葉が {} 件あって、窓口に全部は見せられない", told.len()));
         }
         Said { hold, told }
     }
@@ -450,5 +477,36 @@ mod tests {
         let q = Questions::load(&d).unwrap();
         assert!(q.open().is_empty() && q.untold().is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// マージの前に見る人の言葉:聞いたことと組にし、まだ答えていないものも出す。読めない行があれば、人が決める
+    #[test]
+    fn what_the_human_said_is_gathered_for_the_merge() {
+        let dir = std::env::temp_dir().join(format!("garenne-said-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut q = Questions::load(&dir).unwrap();
+        let of = |t: &str| Some((t.to_string(), "題".to_string()));
+        let two = ["青".to_string(), "赤".into()];
+        let a = q.add("s-1", of("t-1"), None, "色は?", None, None, &two).unwrap();
+        q.add("s-1", of("t-1"), None, "大きさは?", None, None, &two).unwrap();
+        q.add("s-2", of("t-2"), None, "よその話", None, None, &two).unwrap();
+        let who = crate::task::Answering { screen: true, ..Default::default() };
+        q.answer(&a.id, "other", Some("マージの前に見せて".into()), who).unwrap();
+        let t: crate::task::TaskRec =
+            serde_json::from_value(serde_json::json!({"id": "t-1", "title": "題", "repo": "/r",
+            "base": "main", "start": "origin/main", "branch": "b", "worktree": "/w", "sessions": [], "created_ms": 0,
+            "prs": [], "decisions": [], "closed": false}))
+            .unwrap();
+        let none = BTreeSet::new();
+        let said = q.said(&t, &none, &none);
+        assert_eq!(said.told, ["「色は?」→「マージの前に見せて」", "「大きさは?」→ まだ答えていない"]);
+        assert_eq!(said.hold, None);
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("questions.jsonl")).unwrap();
+        f.write_all(b"{broken}\n").unwrap();
+        let q = Questions::load(&dir).unwrap();
+        assert!(q.said(&t, &none, &none).hold.is_some_and(|h| h.contains("読めない")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

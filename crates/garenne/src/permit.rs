@@ -24,17 +24,14 @@ pub struct Facts<'a> {
     pub files: Option<&'a [String]>,
     /// 残した小さい指摘を、マージのあとに issue に書く
     pub nits_kept: bool,
-    /// マージは人が決める、となったわけ(`TaskRec::human_merges`)
+    /// マージは人が決める、となったわけ(人が口を出した・人に上げた・この PR に関わる仕事が1つだけと示せない)
     pub words: Option<&'a str>,
-    /// 人が、エージェントの質問に添えた言葉があるか、まだ答えていない質問がある(だれも読まずには進めない)
-    pub said: bool,
 }
 
 /// 任せてあると示せたもの
 #[derive(Debug)]
 pub struct Left {
     head: String,
-    level: Level,
     odd: Vec<String>,
     /// 通っている CI の数
     ci: usize,
@@ -73,11 +70,6 @@ impl Permit {
 }
 
 impl Left {
-    /// 窓口が決めるのを待つか(偽なら、聞かずに進めてよい)
-    pub fn asks_desk(&self) -> bool {
-        self.level == Level::Tell
-    }
-
     /// ふつうのマージの条件から外れるところ(人が、それでも任せると表で決めてあるもの)
     pub fn odd(&self) -> &[String] {
         &self.odd
@@ -86,20 +78,15 @@ impl Left {
     /// 頼んでよいか。待つこと(`held`)が残っているあいだは、任せてあっても進めない。`why` は、いま窓口に見せるわけ(窓口が
     /// 決めたときに見せたものと違えば、その許しは使わない)
     pub fn permit(self, f: &Flow, held: bool, why: &str) -> Option<Permit> {
-        let ok = match self.level {
-            Level::Go => true,
-            Level::Tell => f.desk_ok.iter().any(|d| d.on == self.head && d.seen == why),
-            Level::Ask => false,
-        };
-        let who = match self.level {
-            Level::Go => "任せる範囲の表で、聞かずに進めることにしてある",
-            _ => "任せる範囲の表で窓口に任せてあり、窓口が決めた",
-        };
+        let ok = f.desk_ok.iter().any(|d| d.on == self.head && d.seen == why);
         let how = match self.odd.is_empty() {
             true => format!("CI {} 件が全部緑・直していない重い指摘 0 件・守りに関わるファイルの変更なし", self.ci),
             false => format!("ふつうのマージと違うところ: {}", self.odd.join("、")),
         };
-        (ok && !held).then(|| Permit { head: self.head, why: format!("{who}({how})") })
+        (ok && !held)
+            .then(|| Permit {
+                head: self.head, why: format!("任せる範囲の表で窓口に任せてあり、窓口が決めた({how})")
+            })
     }
 }
 
@@ -112,11 +99,10 @@ pub fn judge(facts: &Facts, merge: Level, other: Level) -> Judged {
         return Judged::Human(odd);
     }
     let level = if odd.is_empty() { merge } else { merge.max(other) };
-    // 言葉にマージのことが書いてあるかは、本体には分からない。聞かずに進めることにしてあっても、窓口が読む
-    let level = if facts.said { level.max(Level::Tell) } else { level };
     match level {
         Level::Ask => Judged::Human(odd),
-        level => Judged::Left(Left { head: facts.head.into(), level, odd, ci: facts.pr.checks.len() }),
+        // 「聞かずに進める」にしてあっても、窓口が決める(人か窓口の、どちらかの目が必ず入る)
+        Level::Go | Level::Tell => Judged::Left(Left { head: facts.head.into(), odd, ci: facts.pr.checks.len() }),
     }
 }
 
@@ -321,7 +307,6 @@ mod tests {
                                     files: f.as_deref(),
                                     nits_kept: kept,
                                     words: None,
-                                    said: false,
                                 };
                                 let noted = kept || *rn != "小さい指摘だけ";
                                 let want = noted && *c_ok && *r_ok && *v_ok && *k_ok && *f_ok && pr_head == "h";
@@ -332,10 +317,6 @@ mod tests {
                                 plain += usize::from(want);
                                 // 人が文で口を出していれば、ほかが全部そろっていて、表でどう決めてあっても、人が決める
                                 for (merge, other) in Level::ALL.into_iter().flat_map(|m| Level::ALL.map(|o| (m, o))) {
-                                    let read = Facts { said: true, ..x };
-                                    if let Judged::Left(l) = judge(&read, merge, other) {
-                                        assert!(l.asks_desk(), "{what}: だれも読まずに進む");
-                                    }
                                     let said = Facts { words: Some("まだ"), ..x };
                                     assert!(
                                         matches!(judge(&said, merge, other), Judged::Human(o) if o[0].contains("まだ")),
@@ -352,7 +333,7 @@ mod tests {
                                             assert!(want && merge != Level::Ask, "{what}: 任せてしまう");
                                             // 窓口が決めるまでは、許しにならない
                                             let got = l.permit(&flow, false, "").is_some();
-                                            assert_eq!(got, merge == Level::Go, "{what}");
+                                            assert!(!got, "{what}: 窓口が決めるまえに進む");
                                         }
                                     }
                                 }

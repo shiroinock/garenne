@@ -1850,6 +1850,12 @@ fn a_missing_desk_is_not_waited_for_on_the_screen() {
     });
 }
 
+/// マージしてよいかを聞いたら、人がよいと答える
+fn allow_merge(l: &Launcher, id: &str) {
+    let f = wait_flow(l, id, |f| f["status"]["consent"] == "merge");
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+}
+
 /// 聞かずにマージすることにしてあっても、守りに関わるファイルを変えるものは、人に聞く
 #[test]
 fn a_change_to_the_guards_is_not_merged_without_asking() {
@@ -2486,19 +2492,27 @@ fn a_waited_merge_is_not_automatic_and_the_desk_hears_of_long_waits() {
 
 /// マージしてよいかを確かめている最中に、待つことが付いたら、聞かずにマージする設定でも進めない
 #[test]
-fn a_hold_added_while_checking_stops_an_automatic_merge() {
+fn a_hold_added_while_checking_stops_the_merge() {
     use std::os::unix::fs::OpenOptionsExt;
     let l = Launcher::with_env(FAST);
     let look = std::fs::canonicalize(&l.core.dir).unwrap().join("look");
     assert!(std::process::Command::new("mkfifo").arg(&look).status().unwrap().success());
-    let (id, _, dir) = merge_task(&l, AUTO);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (id, _, dir) = merge_task(&l, DESK);
     // GitHub の答えを1つずつ通し、マージの段が答えを待つところで止める
     let pass = || std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&look).is_ok();
     let until = Instant::now() + Duration::from_secs(60);
+    let mut allowed = false;
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let f = task_json(&l, &id)["flow"].take();
-        if f["at"] == "merge" && f["status"]["state"] == "running" {
+        // 窓口がよいと言ったあとの、頼む直前の確かめで止める
+        if f["status"]["desk"] == true {
+            ok(&l.cli_as(Some(&desk), &["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+            allowed = true;
+            continue;
+        }
+        if allowed && f["at"] == "merge" && f["status"]["state"] == "running" {
             break;
         }
         assert!(Instant::now() < until, "マージの段に来ない: {f}");
@@ -2509,7 +2523,7 @@ fn a_hold_added_while_checking_stops_an_automatic_merge() {
         std::thread::sleep(Duration::from_millis(20));
     }
     std::fs::remove_file(&look).unwrap();
-    wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    wait_flow(&l, &id, |f| f["status"]["desk"] == true && f["asked"].as_u64() > Some(1));
     assert_eq!(lines(dir.join("merges")), 0);
 }
 
@@ -2519,7 +2533,8 @@ fn a_merge_is_not_asked_twice_after_the_core_dies() {
     let mut l = Launcher::with_env(FAST);
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     assert!(std::process::Command::new("mkfifo").arg(dir.join("hold")).status().unwrap().success());
-    let (id, lead, _) = merge_task(&l, AUTO);
+    let (id, lead, _) = merge_task(&l, DESK);
+    allow_merge(&l, &id);
     let sent = |l: &Launcher| wait_flow(l, &id, |f| f["sent"].is_array() && lines(dir.join("merges")) == 1);
     sent(&l);
     // 頼んでいるあいだは、やめられない
@@ -2536,14 +2551,15 @@ fn a_merge_is_not_asked_twice_after_the_core_dies() {
     assert!(c.matches("- [ ] ").count() == 1 && !c.contains("@me") && c.contains("/a.txt#L1"), "{c}");
 }
 
-/// 返事を聞けず、マージもされていなければ、聞かずにマージする設定でも、頼み直す前に人に聞く
+/// 返事を聞けず、マージもされていなければ、前によいと言っていても、頼み直す前に人に聞く
 #[test]
 fn an_unanswered_merge_is_asked_about_before_it_is_sent_again() {
     let mut l = Launcher::with_env(FAST);
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     assert!(std::process::Command::new("mkfifo").arg(dir.join("hold")).status().unwrap().success());
     std::fs::write(dir.join("refuse"), "").unwrap();
-    let (id, _, _) = merge_task(&l, AUTO);
+    let (id, _, _) = merge_task(&l, DESK);
+    allow_merge(&l, &id);
     wait_flow(&l, &id, |f| f["sent"].is_array() && lines(dir.join("merges")) == 1);
     l.crash();
     // 残った gh を終わらせる
@@ -2558,7 +2574,7 @@ fn an_unanswered_merge_is_asked_about_before_it_is_sent_again() {
     let ask = resend(1);
     // 許しは、その1回だけ。断られたら、また聞く
     ok(&l.cli(&["answer", &ask, "allow", "--human", "もう一度"]));
-    wait_flow(&l, &id, |f| f["status"]["consent"] == "resend" && f["asked"].as_u64() > Some(1));
+    wait_flow(&l, &id, |f| f["status"]["consent"] == "resend" && f["asked"].as_u64() > Some(2));
     let ask = resend(2);
     std::fs::remove_file(dir.join("refuse")).unwrap();
     ok(&l.cli(&["answer", &ask, "allow", "--human", "もう一度"]));
