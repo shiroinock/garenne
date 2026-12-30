@@ -19,6 +19,8 @@ cache-mode: read
 
 jobs:
   trial:
+    # Not in forks, even when their owner starts it there.
+    if: ${{ github.repository == 'shiroinock/garenne' }}
     runs-on: xcode-27
     timeout-minutes: 60
     env:
