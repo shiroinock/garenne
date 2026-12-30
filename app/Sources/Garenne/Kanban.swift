@@ -315,7 +315,7 @@ final class KanbanState: ObservableObject {
 
 /// 窓に重ねる看板。開くたびに組み立てると、札の多い Mac で 0.1 秒を超えるので、捨てずに隠しておく
 struct KanbanOverlay: View {
-    @ObservedObject var model: SessionsModel
+    let model: SessionsModel
     @ObservedObject private var state = KanbanState.shared
 
     var body: some View {
@@ -333,6 +333,11 @@ struct KanbanView: View {
     @ObservedObject private var state = KanbanState.shared
     @ObservedObject private var board = BoardState.shared
     @State private var last = Last()
+    /// 描くたびに作ると、中身が同じでも変わったと見なされ、下の部品が全部見直される
+    private static let links = OpenURLAction { url in
+        NoticeText.open(url)
+        return .handled
+    }
 
     /// 隠れているあいだは、最後に見せたもののままにする(見えない札を、変わるたびに描き直さないように)。開いたときに、変わった札だけを描き直す
     @MainActor private final class Last {
@@ -381,10 +386,7 @@ struct KanbanView: View {
         .onTapGesture {}
         // 欄に書いている途中の esc
         .onExitCommand { state.escape() }
-        .environment(\.openURL, OpenURLAction { url in
-            NoticeText.open(url)
-            return .handled
-        })
+        .environment(\.openURL, Self.links)
     }
 }
 
