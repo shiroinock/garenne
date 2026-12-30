@@ -1,0 +1,35 @@
+# 段4 の中で、人に聞かなくてよいと言えそうなまとまり(決めていない。候補)。history.md に、認めたら何本が段4 でなくなるかを出す。
+#
+# paths  ファイル
+# only   変わり方の条件。無ければ、そのファイルのどんな変更でも
+#          mods      `mod 名前;` の行と、説明の行だけ
+#          added     行を足しただけ(消した行・書き換えた行が無い)
+#          headings  README の、mixed.toml に書いた見出しの中だけ
+
+[generated]
+title = "型から書き出したファイル"
+paths = ["schema/phone.json", "schema/screen.json", "schema/revisions.txt", "app/Sources/Garenne/ScreenProtocol.swift", "ios/Kit/Sources/GarenneKit/PhoneProtocol.swift"]
+why = "Rust の型と1字でも違えば、screen.rs と server/phone.rs の試験が落ちる。見るべきなのは元の型のほうで、そちらは段4 のまま残る"
+
+[modules]
+title = "lib.rs の、部品を並べる行"
+paths = ["crates/garenne/src/lib.rs"]
+only = "mods"
+why = "`pub mod 名前;` を足すだけでは、何も動かない。足した部品そのものは、表に無いので段4 になる"
+
+[manual]
+title = "README の、画面と iPhone の見え方の説明"
+paths = ["README.md"]
+only = "headings"
+why = "人が読む使い方で、エージェントの決まりとコマンドは別の節にある。節で見分けるより、別の文書に分けるほうが確か"
+
+[procedures]
+title = "実機チェックの手順を足すだけの変更"
+paths = ["docs/verify/app.md", "docs/verify/core.md", "docs/verify/ios.md"]
+only = "added"
+why = "確かめることが増えるだけで、前からの確かめは減らない。ただし、足した手順をエージェントが確認なしに流すので、認めるなら、流すコマンドを scripts/verify.sh の口だけに絞ってから"
+
+[trials]
+title = "試しのビルドだけに入る画面の手順"
+paths = ["app/Sources/Garenne/AnswerTest.swift", "app/Sources/Garenne/KanbanTest.swift", "app/Sources/Garenne/KanbanDragTest.swift", "app/Sources/Garenne/WindowRecorder.swift"]
+why = "配るアプリ(release)には入らない。ただし、置き場の外で流すと本物の本体に答えや着手を送れるので、認めるなら、手順のほうに「置き場の中か」の確かめを足してから"

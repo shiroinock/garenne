@@ -1,0 +1,1310 @@
+# ファイルごとの「最悪の段」の表。キーはリポジトリの頭からの道。読み方と決め方は README.md。
+#
+# 段:
+#   1 何も起きない
+#   2 動かない・見た目が崩れる(戻せば直る)
+#   3 記録や仕事が消える・止まる
+#   4 外に出る・許しを越える・組み立てが変わる
+#
+# tier  段。この表に無いファイルは 4 とみなす
+# why   間違っていたときの最悪の場面
+# doubt 迷ったもの。何と何で迷ったか
+# / で終わるキーは、フォルダの下の全部(段3・4だけ。軽い段は1つずつ書く)。ファイルのキーがあれば、そちらが勝つ
+
+["sketch/risk/"]
+tier = 4
+why = "だれかが表の段を軽く書き換えるか、道具の見張りを緩めると、重い変更が軽い段として、人に聞かずに通る。"
+
+[".garenne/policy.toml"]
+tier = 4
+why = "だれかが approval や review の行を落とすと、守りの文書や CI を変える PR が人の承認を求めずに進み、checks のコマンドは確認なしで手元で流れる。"
+
+[".github/nix-cache.pub"]
+tier = 4
+why = "だれかが公開鍵を別のものに替えると、CI が、その鍵で署名された中身を信じて組み立てに使う。"
+
+[".github/workflows/cache.yml"]
+tier = 4
+why = "だれかが流す条件か権限を緩めると、署名の秘密鍵が main 以外から使え、偽の部品が CI のキャッシュに入る。"
+
+[".github/workflows/ci.yml"]
+tier = 4
+why = "だれかが試験を流す行や条件を落とすと、必須の検査が何も見ずに緑になり、壊れた変更がマージできる。"
+
+[".github/workflows/pinact.yml"]
+tier = 4
+why = "だれかが権限を広げると、外の共用ワークフローに書き込みの力が渡る。落とすと、固定していないアクションが見逃される。"
+
+[".gitignore"]
+tier = 4
+why = "だれかが ios/Local.xcconfig の行を消すと、エージェントが git add でまとめて足し、開発者の Team ID が公開リポジトリに出る。"
+
+["AGENTS.md"]
+tier = 4
+why = "だれかが決まりを書き間違えると、従ったエージェントが、人の画面に窓を出す・下書きを外す順を誤る・検査を飛ばしてマージできると報告する。"
+
+["CLAUDE.md"]
+tier = 4
+why = "だれかが @AGENTS.md の1行を消すと、Claude Code が開発の決まりを1つも読まずに作業し、画面や検査の守りが効かなくなる。"
+
+["Cargo.lock"]
+tier = 4
+why = "だれかが版を替えると、本体に入る外の部品が替わり、その部品が人の権限で動く。"
+
+["Cargo.toml"]
+tier = 4
+why = "だれかがプロファイルやメンバーを書き間違えると、配る本体の組み立て方が変わる。"
+
+["README.md"]
+tier = 4
+why = "だれかが使い方や決まりを書き間違えると、読んだ人やエージェントが、違うコマンドでタスクを捨てる・端末に操作を許す・鍵の置き方を誤る。"
+doubt = "画面や iPhone の説明だけなら段1。エージェントが従う開発の決まり・片付け・通知の鍵の置き方が同居しているので段4にした"
+
+["app/Icon/AppIcon.png"]
+tier = 2
+why = "だれかが壊れた絵に替えると、アイコンの崩れたアプリができるか、scripts/app.sh の組み立てが止まる。戻して組み立て直せば直る。"
+
+["app/Icon/artwork.png"]
+tier = 1
+why = "だれかが替えても、何も起きない。アイコンの元の絵で、組み立てにも画面にも使われない。"
+
+["app/Package.swift"]
+tier = 4
+why = "だれかが依存やリンクの指定を間違えると、外の部品がアプリに入るか、配るアプリが子の落ちた知らせで丸ごと終わる。"
+
+["app/Sources/Backstage/Backstage.swift"]
+tier = 4
+why = "エージェントが画面の試しを流したとき、差し替え(app・windows・others)や isOn を間違えると、試しの窓が人の画面の前に出て、打っているキーが試しのシェルに入り、クリップボードも消える。isOn は Notifier.isTrial で本物の通知を止める判断にも使う"
+doubt = "段3とも言えるが、段4の道(人の言葉・許し・証拠・通知のどれか)もありうるので、重いほうにした。元のわけ:release では空になる試しの足場だが、人のキー・クリップボードを取り、本物の通知も出しうるので、段3か段4かで迷った"
+
+["app/Sources/Garenne/Answer.swift"]
+tier = 4
+why = "人が答えるモードで選んで ⌘↩ を押したとき、choose・answer・flush が別の選択肢や別の質問を送ると、人が許していないことが、人の答えとして本体に残る(flush→SessionsModel.answer)。HeldKey が漏れると、押し続けたキーがターミナルの承認を通す"
+
+["app/Sources/Garenne/AnswerTest.swift"]
+tier = 4
+why = "エージェントがこの試しを、分けた置き場の外で動く本体につないで流すと、⌘↩ と `garenne answer … --human` で、人が待っていた本物の質問に、人の答えとして勝手に答え、ターミナルにもキーを打つ"
+doubt = "本物に触る試験の足場なので段1にしなかった。verify.sh が置き場とソケットを分けていて、このファイルだけの間違いで本物に届くかは迷った"
+
+["app/Sources/Garenne/AskPane.swift"]
+tier = 4
+why = "人が質問のペインで数字と ⌘↩ を押したとき、keyDown の番号や、隠れているときに受けない確かめ(takesKeys)を間違えると、見ていない質問や別の選択肢が、人の答えとして送られる(AskPaneView.send→SessionsModel.answer)"
+
+["app/Sources/Garenne/Asks.swift"]
+tier = 4
+why = "人が質問の札で1つ選んで「答える」を押したとき、AskCard の選択の結び付けや AskDraft の文の扱いを間違えると、別の選択肢や書いていない文が Sessions.swift の answer から人の答えとして本体に送られ、マージなどの許しになる。"
+
+["app/Sources/Garenne/Board.swift"]
+tier = 4
+why = "人が看板で候補を選ぶ・並べる・取りやめる・routine をオンにするとき、pick・order・cancel・turnOn が別のチケットや見せたのと違う中身を送ると、人が許していない仕事にエージェントが着手する。add が送る題と本文は、そのまま頼みの文になる"
+
+["app/Sources/Garenne/Commands.swift"]
+tier = 4
+why = "人が ⌘W でペインだけを閉じたつもりのとき、操作とキーと run の組み合わせを取り違えると、「中のものを止めて閉じる」(StopAsk→Workspace.stopPane)が動き、シェルの中で走っていたエージェントと仕事が止まる。start で別のエージェントも立つ"
+doubt = "段3とも言えるが、段4の道(人の言葉・許し・証拠・通知のどれか)もありうるので、重いほうにした。元のわけ:質問をペインに移す・画像の引用・通知の入り切りも呼ぶが、答えや許しを直に送る操作は無いので迷った"
+
+["app/Sources/Garenne/DeskWatch.swift"]
+tier = 3
+why = "judge や sync が窓口の終わり・未読を見落とすと、印(DeskBadge)が出ないまま、リードから届いた報告を誰も読まず、人が気付くまで仕事が止まる。知らせの記録そのものは本体に残る"
+doubt = "印が出ないだけの見た目の不具合(段2)とみるか、仕事が止まったことに気付けない(段3)とみるかで迷った"
+
+["app/Sources/Garenne/FileLink.swift"]
+tier = 4
+why = "WebLink.url の scheme や隠し文字の確かめを間違えると、人がターミナルや質問の中のリンクを押したとき、外から来た文が別のアプリを立ち上げたり、見た目と違う先を開いたりする(NoticeText・TerminalNSView・GhosttyRuntime が WebLink.open に渡す)"
+
+["app/Sources/Garenne/FlowStrip.swift"]
+tier = 4
+why = "look や note が「飛ばした」「人がこのまま進めると決めた」工程を「済んだ」と見せると、人がレビュー済みと思い込んで、マージなどを許す。look は Kanban.swift の StepDots でも使う。session(in:) は Notifier の、打っていれば通知を出さない判断に使う"
+doubt = "見せるだけで力は持たないので、段2か、誤った許しにつながる段4かで迷った"
+
+["app/Sources/Garenne/FrameWatch.swift"]
+tier = 1
+why = "エージェントが看板や一覧の速さの試しを流したとき、落ちたコマの数を数え間違え、遅くなったのを見逃すだけ。デバッグのビルドだけに入り、自分の窓の描き直しの時刻を読むだけで、ファイルにもプロセスにも本体にも触らない(使うのは KanbanTest・KanbanSpeedTest・Overview の試しだけ)"
+
+["app/Sources/Garenne/Front.swift"]
+tier = 4
+why = "Overlays.yield の link の見分けを逆にすると、人が質問の中のファイルを開いただけで答えるモードが閉じ、AnswerState.close→flush で、まだ取り消せるはずの答えがその場で本体に送られる"
+doubt = "送られるのは人が一度は押した答えなので、画面の開け閉めの崩れ(段2)とみるか、取り消しの間を奪う(段4)とみるかで迷った"
+
+["app/Sources/Garenne/GarenneApp.swift"]
+tier = 4
+why = "起動のとき GARENNE_SESSION_ID を外し損ねると、人の頼みがエージェントのものとして本体に届く。Launch の引用や場所探しを誤ると、違う garenne やコマンドが動き、finishClosing の見分けを誤ると、使っているシェルまで止まる"
+
+["app/Sources/Garenne/GhosttyRuntime.swift"]
+tier = 4
+why = "ターミナルの中のプログラムがクリップボードを読みに来たとき、断る判定(確かめの呼び返し・clipboard-read の上書き)を間違えると、人が写した秘密がプログラムに渡る。貼り付けの確かめを飛ばすと、改行入りの文がそのまま実行や送信になる。"
+
+["app/Sources/Garenne/IdleTerminal.swift"]
+tier = 3
+why = "unused を誤って true にすると、人がまとめて止めるか⌘⇧Wを押したとき、動いているビルドや裏の仕事ごとシェルが止まる(look→Switcher.swift の stopUnused と StopAsk.look→stopDetached・stopPane。後者は聞かずに止める)"
+
+["app/Sources/Garenne/ImageDisplay.swift"]
+tier = 4
+why = "人がリポジトリの SVG を開いたとき、SVGSource・SVGRaster が `img` でなく中身を直に読ませる形になると、中のスクリプトや外への読み込みが動いて通信が出る。ViewerLog は通知や答えの記録も書き、開き方を間違えると前の記録が消える。ImageFile.shrunk は、PicturePick.ready でエージェントに渡す画像になる"
+doubt = "通信が出るのは SVG を描く所だけで、読むリポジトリは信頼したものなので、記録を書く段3か段4かで迷った"
+
+["app/Sources/Garenne/Kanban.swift"]
+tier = 4
+why = "人が候補の札を引くか右クリックしたとき、KanbanState.drop や KanbanItem.all が別の札を指すと、Board.swift の pick から人の着手の許しとして本体に届き、頼んでいないチケットをリードが始める。質問を別のチケットの札に付けると、取り違えて答える。"
+
+["app/Sources/Garenne/KanbanDetail.swift"]
+tier = 4
+why = "人が詳細でチケットを選ぶ・戻す・取りやめるとき、TicketActions が別の頼みを送るか、RunDetail が落ちた確かめや重い指摘を通ったように見せると、人が誤って着手やマージを許す。質問にもここで答える。PR のリンクを取り違えると別のものを開く"
+
+["app/Sources/Garenne/KanbanDragTest.swift"]
+tier = 4
+why = "エージェントが看板の試しを流したとき、drag・click・choose の場所や差し替えを間違え、つないだ本体が本物だと、別のチケットに着手の許しを出したり取りやめたりする。差し替えが効かないと、人のマウスを本当に引く動きも始まる"
+doubt = "本物に触る試験の足場なので段1にしなかった。verify.sh が置き場を分けていて、このファイルだけの間違いで本物に届くかは迷った"
+
+["app/Sources/Garenne/KanbanRoutines.swift"]
+tier = 4
+why = "人が定期の作業の中身を読んで「この中身でオンにする」を押すとき、RoutineDetail の seen と変わったかの判定を間違えると、読んでいない頼みの文が Board.swift の turnOn から許しとして渡り、時刻が来るたびに確かめずにチケットが書かれる。"
+
+["app/Sources/Garenne/KanbanSpeedTest.swift"]
+tier = 3
+why = "デバッグの版を verify.sh を通さず、ふだんの環境で GARENNE_SELFTEST=kanban-speed を付けて立てると、本物の未着手のチケットの題を書き換え、本物のリードの名前で報告を何件も送る"
+doubt = "verify.sh の置き場の中だけなら本物に触らず段1だが、このファイル自身には置き場かどうかの確かめが無いので、重いほうにした"
+
+["app/Sources/Garenne/KanbanTest.swift"]
+tier = 4
+why = "エージェントが看板の試しを流すとき、つなぐ先が置き場でなく人の本体だと、人の質問に勝手に答え、候補を着手にし、チケットを取りやめ、定期の作業をオンにし、XDG_CONFIG_HOME の下の routines の設定も書き換える。"
+doubt = "デバッグのビルドだけに入り、つなぐ先は scripts/verify.sh の置き場が分けるので、この手順だけの間違いで人の本体に届くとまで言えるか(段3か段4か)に迷った。"
+
+["app/Sources/Garenne/LoginEnvironment.swift"]
+tier = 4
+why = "人が Finder からアプリを開いたとき、adopt が取り込む変数や除くものを間違えると、違う PATH の garenne・claude や、前のセッションの印・秘密の変数が、画面の立てる本体とエージェントに渡る。期限切れで止める kill(-pid) を間違えると、関係の無いプロセスも止まる"
+
+["app/Sources/Garenne/Monitor.swift"]
+tier = 3
+why = "人がリソースモニターで1つの処理を「止める」とき、MonitorQueue が別の行の番号を渡すか確かめを飛ばすと、別のエージェントの長い検査やビルドが止まってやり直しになる(MonitorState.act→本体の QueueStop・QueueWithdraw)"
+
+["app/Sources/Garenne/NoticeText.swift"]
+tier = 4
+why = "make や found が質問の説明の文を落としたり、違う先のリンクを付けたりすると、人が中身を取り違えたまま許しの答えを送る(NoticeBody→Asks.swift・Answer.swift の質問の説明、KanbanDetail.swift の報告と決定)"
+
+["app/Sources/Garenne/Notifier.swift"]
+tier = 4
+why = "エージェントが承認を待ち始めたとき、sync が作る通知の文に、写さないと決めた待ちのわけ(mark に入れるコマンドの文)を混ぜると、鍵のかかった画面や人前の通知に、コマンドの中の秘密が出る。"
+
+["app/Sources/Garenne/Overview.swift"]
+tier = 3
+why = "OverviewState.pick・leave が違うワークスペースに移したり、渡された命令を二度動かしたりすると、人が別のシェルに打ち込むか、別のペインを止める(Switcher.swift の command が、ペインを止める命令も含めて leave に通す)"
+doubt = "移り先は目で見え、動いているものは止める前に聞くので、段2で済むのか、命令の通り道として段3なのかで迷った"
+
+["app/Sources/Garenne/Palette.swift"]
+tier = 3
+why = "人がパレットで「ペインを閉じる」を選んだとき、sections や run の ID の対応か、元のペインにキーを戻す所を間違えると、Commands.swift の「中のものを止めて閉じる」が別のペインに効き、シェルが止まる(動いているものがあれば、先に確かめが出る)。"
+
+["app/Sources/Garenne/PaletteTest.swift"]
+tier = 3
+why = "デバッグの版を verify.sh を通さず、ふだんの環境で GARENNE_SELFTEST=views を付けて立てると、確かめに落ちても先へ進み、本物のデタッチしたシェルやエージェントのいるペインを「止める」ボタンまで押して止める"
+doubt = "verify.sh の置き場の中だけなら本物に触らず段1だが、このファイル自身には置き場かどうかの確かめが無いので、重いほうにした"
+
+["app/Sources/Garenne/Panes.swift"]
+tier = 4
+why = "人が答えを打つとき、focusIfAsked や openAsk が別のセッションのターミナルにキーを渡すと、別のエージェントの承認を通してしまう。並べ方の保存と読み込み(Saved)を間違えると、GarenneApp.swift の finishClosing が、載っていないシェルを全部止める。"
+doubt = "シェルが止まる段3は確かで、キーの受け手の取り違えを、人の答えを別の相手に送る段4とまで見るかに迷った。"
+
+["app/Sources/Garenne/Phone.swift"]
+tier = 4
+why = "allow に渡す端末や operate を取り違えると、人が「答えるだけ」に戻したつもりの端末が、ターミナルに打てるまま残る。OperatingBadge が出なければ、スマホから操作されていることに気付けず、その場で切れない"
+
+["app/Sources/Garenne/Picker.swift"]
+tier = 4
+why = "選んだ行と違う id を onSubmit に渡すと、人がパレットで return を押したとき、頼んでいない操作(ペインの中のものを止める、など)が動く。⌘P では別のエージェントのペインが開き、続けて打った指示が違う相手に届く(Palette.swift の run、Switcher.swift の pick)"
+doubt = "段3とも言えるが、段4の道(人の言葉・許し・証拠・通知のどれか)もありうるので、重いほうにした。元のわけ:別のことが動いて仕事が止まる段3とみたが、違うエージェントに人の言葉が届くことを重くみれば段4になる"
+
+["app/Sources/Garenne/PicturePick.swift"]
+tier = 4
+why = "人が画像を選んで ⌘⇧C を押したとき、shown や press が画面に無い画像を返すか、PictureFile.ready が改行などの入った名前を通すと、Quote.swift が、選んでいない画像の場所や送信になりうる文をエージェントの入力欄に貼る。"
+doubt = "貼るだけで人が送る前に見えるうえ、Quote.swift と Ghostty にも守りがあるので、秘密の画像が外に出る段4とまで見るかに迷った。"
+
+["app/Sources/Garenne/Pictures.swift"]
+tier = 4
+why = "PicturedText が画像と名前の組を取り違えると、人が案Aの絵を案Bと思って質問に答え、違う案を許してしまう(NoticeBody→Answer.swift・Asks.swift)。画像の場所を誤れば、⌘⇧Cで違うファイルがエージェントに渡る(Pickable→Quote.swift)"
+
+["app/Sources/Garenne/Quote.swift"]
+tier = 4
+why = "人が ⌘⇧C で文を引用したとき、accepts の「答えを待っている」の判定や target の選び方、put の貼り付けの確かめを間違えると、承認の画面に文が入って人の答えとして受け取られるか、別のエージェントに送信される。"
+
+["app/Sources/Garenne/RunLog.swift"]
+tier = 3
+why = "人がアプリを立ち上げたとき、keepStderr の rename や open を間違えると、落ちたわけを調べる stderr.log と始まり・終わりの記録が消える。vanished が kill(pid, 0) に渡す番号や信号を間違えると、同じ番号を使う関係の無いプロセスが止まる"
+
+["app/Sources/Garenne/ScreenClient.swift"]
+tier = 4
+why = "人の答え・着手・停止・スマホの許しの頼みが全部ここを通る。答えと頼みの番号を取り違えると、断られた答えが通ったように見え、getpeereid の確かめを誤ると、環境変数の入った頼みを別のユーザーのソケットに送る"
+
+["app/Sources/Garenne/ScreenProtocol.swift"]
+tier = 4
+why = "ScreenRequestOp の名前や項目がずれると、人が押した答え・取りやめ・スマホの段が、違う頼みとして本体に届くか断られる。Ask や Snapshot の読み取りがずれると、質問を違う中身で見せるか、一覧が全部読めなくなる"
+
+["app/Sources/Garenne/SelfTestShot.swift"]
+tier = 3
+why = "エージェントが試しを流したとき、isQuiet か front の判定を間違えると、試しの窓が人の画面の前に出てキーを取り、人が打っていた文が試しのシェルに入る。撮る先の場所を間違えると、別のファイルを画像で上書きする。"
+doubt = "デバッグのビルドだけに入り、前に出ることは Backstage と trialwatch も止めるので、段2で済むか段3かに迷った。"
+
+["app/Sources/Garenne/Sessions.swift"]
+tier = 4
+why = "人が質問に答えたとき、answer や settleDrafts が別の質問の ID や選択を送ると、そのまま人の許しとして本体に残り、マージなどが進む。start や GarenneCLI がセッションの印を外し損ねると、だれの頼みかも変わる。"
+
+["app/Sources/Garenne/StatusBar.swift"]
+tier = 3
+why = "エージェントがステータスバーの試し(SelfTest.statusBar)を流すとき、書き先を間違えると、人のファイルを絵で上書きし、途中で終わると人の表示の設定(UserDefaults)が替わったまま残る。バーの見た目だけなら段2。"
+
+["app/Sources/Garenne/Switcher.swift"]
+tier = 4
+why = "人が右クリックで役を付けるとき、SessionMenu が別の役やセッションを渡すと、エージェントが許されていないことを頼めるようになる(setRole→本体の access)。StopAsk・stopUnused は使っているシェルを止めうる。takesKeys は、隠れた質問に答えない判断に使う(AskPane)"
+
+["app/Sources/Garenne/TaskPage.swift"]
+tier = 4
+why = "人が看板の詳細でレビューや実機チェックの結果を見てマージの許しを決めるとき、RunResult.look・Outcome.look が落ちたものを「通った」と出すか、load が別のタスクの中身を入れると、KanbanDetail.swift にそのまま出て、誤って許す。"
+doubt = "見せるだけで答えは送らず、質問の文は別に出るので、誤った許しに直につながる段4か、見た目の段2かに迷った。"
+
+["app/Sources/Garenne/TerminalNSView.swift"]
+tier = 4
+why = "キーや貼り付けの渡し方を誤ると、人が打っていない改行や文がエージェントに人の言葉として届き、承認の画面では許したことになる。hasControl・shellEscape を誤ると、落としたファイルの名前がシェルの命令として動く"
+
+["app/Sources/Garenne/Tucked.swift"]
+tier = 4
+why = "人が看板で候補を選ぶとき、updateNSView が中身を入れ替え損ねると、Kanban.swift の札が古い題のまま残り、いまの中身を知らずに着手を許す(Board.swift の pick が送るのはチケットの ID と段だけで、題の違いは見つからない)。"
+doubt = "隠す・見せるだけの部品で、古い札から許しを間違えるのは間接なので、見た目の段2か段4かに迷った。"
+
+["app/Sources/Garenne/Viewer.swift"]
+tier = 4
+why = "人が看板から出したレビューの結果や証拠を読むとき、load・show が前のファイルの中身を新しい名前で見せると、それを信じて誤って許す。shownImage を間違えると、別の画像がエージェントに渡る(Quote.viewedImage)。ViewerPlace の形を変えると、保った並べ方(Panes の Saved)が読めなくなる"
+doubt = "ファイルは読むだけなので、並べ方の記録の形で決まる段3か、読み違えが許しや引用につながる段4かで迷った"
+
+["app/Sources/Garenne/WindowRecorder.swift"]
+tier = 4
+why = "エージェントがチラつきの試し(zoomback)を流したとき、stop が書く場所や名前を間違えると、前に撮った証拠や別のフォルダの画像を上書きする。録る窓の選び方を間違えると、別の窓が写った絵が証拠に残る"
+doubt = "段3とも言えるが、段4の道(人の言葉・許し・証拠・通知のどれか)もありうるので、重いほうにした。元のわけ:デバッグだけの足場で、録るのは自分のプロセスの窓に限っているので段2相当かとも、写った絵を証拠として外に渡しうるので段4かとも迷った"
+
+["app/Sources/WindowShot/WindowShot.swift"]
+tier = 2
+why = "デバッグの版だけに入る撮影の部品。切り出しや窓の選び方を誤ると、試しの絵が撮れないか、違うところが写り、画面の試しが当てにならなくなる。扱うのは自分のプロセスの窓だけで、release では中身が空になる"
+doubt = "試しにしか使わないので段1とも言えるが、撮った絵を人やレビューが見た目の証拠に使うことがあるので、段2にした"
+
+["app/Sources/trialwatch/main.swift"]
+tier = 3
+why = "エージェントが試しを流しているあいだ、ours の実行ファイルの場所の比べ方か、living の立った時刻の確かめを間違えると、fail が試しと関係の無い、人が使っているアプリに SIGKILL を送り、書きかけの仕事が消える。"
+
+["app/Tests/WindowShotTests/WindowShotTests.swift"]
+tier = 3
+why = "だれかが Backstage.enter() を抜いて流すと、人が作業している画面に試しの窓が出て、手前のアプリからキーを奪い、人の仕事を止める。"
+doubt = "撮れない窓を断るかを見る試験だけなら段1。人の Mac で NSApplication を立てるので段3にした"
+
+["app/ThirdParty/ghostty/LICENSE"]
+tier = 1
+why = "だれかが書き換えても、動きは何も変わらない。写したコードの許諾の文で、どこからも読まれない。"
+
+["crates/garenne-pty/Cargo.toml"]
+tier = 4
+why = "だれかが依存を足すか機能を替えると、外の部品のコードが本体と同じ権限で組み立て・実行される。"
+
+["crates/garenne-pty/src/client.rs"]
+tier = 3
+why = "画面が開くとき、ensure_server が二重に持ち手を立てるか、attach が打った文字を取りこぼすと、エージェントへの頼みが途中で切れて届く。持ち手の立て方を誤ると、端末を閉じたときに全部のセッションが終わる。"
+
+["crates/garenne-pty/src/lib.rs"]
+tier = 4
+why = "端末に外から来た文を出すとき、visible が制御文字を通すと、人の画面の文が書き換えられ、見えているものと違う中身を許す。create_private_dir を誤ると、ほかのユーザーが作った場所にソケットを置く。"
+
+["crates/garenne-pty/src/main.rs"]
+tier = 3
+why = "画面のシェルを開くとき、open_session が生きている ID を無いと読み違えると、ID のファイルを上書きし、動いていたシェルに戻れなくなる。"
+
+["crates/garenne-pty/src/proto.rs"]
+tier = 3
+why = "持ち手と本体の版がずれたとき、形や版の数字を誤ると、動いている持ち手と話せず、中のセッションごと止めて立て直すしかなくなる。"
+
+["crates/garenne-pty/src/screen.rs"]
+tier = 3
+why = "出力が多いとき、wait_for_room が読み取りを待たせたままになると、エージェントの出力が詰まって仕事が止まる。give_up が止める子を誤ると、別のものを止める。"
+
+["crates/garenne-pty/src/server.rs"]
+tier = 4
+why = "持ち手が待ち始めるとき、ソケットの権限か相手のユーザーの確かめを誤ると、同じ Mac のほかのユーザーがシェルを打てる。kill が番号を取り違えると、関係の無いプロセスのグループを止める。"
+
+["crates/garenne-pty/src/viewers.rs"]
+tier = 3
+why = "2つの画面で同じセッションを見ているとき、due が同じ変更を返し続けると、持ち手(server.rs の pump)が出力を送れない。持ち手の中で落ちて鍵が壊れれば、そのセッションは使えなくなり、前の版に戻すにも全部のセッションが終わる。"
+
+["crates/garenne-pty/tests/holder.rs"]
+tier = 3
+why = "だれかが後片付けの TempDir の場所を書き間違えて流すと、人の Mac の /tmp の下の別のフォルダが消える。持ち手を、流した人の環境のまま立てる足場も持つ。"
+
+["crates/garenne-vt/Cargo.toml"]
+tier = 4
+why = "だれかが依存を足すか機能を替えると、外の部品のコードが本体と同じ権限で組み立て・実行される。"
+
+["crates/garenne-vt/build.rs"]
+tier = 4
+why = "組み立てるとき、つなぐ部品の場所を間違えると、違う版の解析器が本体と一緒に入る。組み立ての中で動くコードでもある。"
+
+["crates/garenne-vt/src/lib.rs"]
+tier = 2
+why = "人がセッションを開き直すとき、restore がモードや履歴を書き間違えると、画面が崩れるか、キーが化ける。別のプロセスなので、落ちても持ち手は最近の出力の流し直しに戻り、開き直せば直る。"
+
+["crates/garenne-vt/src/main.rs"]
+tier = 2
+why = "持ち手が出力を流すとき、枠の読み方を間違えると、この子だけが落ちて、開き直しの履歴が短くなる。セッションは止まらず、前の版に戻せば直る(garenne-pty の screen.rs の feed が落ちたときを扱う)。"
+
+["crates/garenne-vt/src/shim.c"]
+tier = 2
+why = "持ち手が書き出しを頼むとき、解析器の呼び方を間違えると、この子だけが落ちるか、戻した画面の色やカーソルが違う。ファイルにも通信にも触らず、別のプロセスなので、セッションは残る。"
+
+["crates/garenne-vt/tests/restore.rs"]
+tier = 3
+why = "だれかが後片付けの場所を書き間違えて流すと、/tmp の下の別のフォルダやファイルが消える。持ち手を試験の中で立てる足場も持つ。"
+
+["crates/garenne-vt/tests/widths.txt"]
+tier = 1
+why = "だれかが数字を書き間違えると、幅を比べる試験が落ちるだけ。Rust と iPhone の試験だけが読む表で、アプリには入らない。"
+
+["crates/garenne/Cargo.toml"]
+tier = 4
+why = "だれかが依存を足すか機能を替えると、外の部品のコードが本体と同じ権限で組み立て・実行される。"
+
+["crates/garenne/agents/claude.toml"]
+tier = 4
+why = "本体がセッションを立てるとき、コマンドかモデルの渡し方を書き間違えると、別のコマンドが動くか、人が選んだものと違うモデルが仕事を進める(adapter.rs が組み込んで読む)。"
+
+["crates/garenne/agents/codex.toml"]
+tier = 4
+why = "本体がセッションを立てるとき、コマンドかモデルの渡し方を書き間違えると、別のコマンドが動くか、人が選んだものと違うモデルが仕事を進める(adapter.rs が組み込んで読む)。"
+
+["crates/garenne/profiles/pace.toml"]
+tier = 1
+why = "だれかが書き間違えても、いま動いているものは変わらない。人が自分の設定に写して使う見本で、本体は試験でだけ読む。写すと、割り当てが変わる。"
+
+["crates/garenne/routines/deps-update.toml"]
+tier = 4
+why = "人が写してオンにすると、goal の文がそのままエージェントへの頼みになる。守ることの行を落とすと、無人の仕事が依存を確かめずに上げる PR を出す。"
+doubt = "本体は試験でだけ読む見本(段1)とも言えるが、中身はエージェントが従う決まりなので段4にした"
+
+["crates/garenne/routines/fast-checks.toml"]
+tier = 4
+why = "人が写してオンにすると、goal の文がそのままエージェントへの頼みになる。守ることの行を落とすと、無人の仕事が試験を減らして速くする PR を出す。"
+doubt = "本体は試験でだけ読む見本(段1)とも言えるが、中身はエージェントが従う決まりなので段4にした"
+
+["crates/garenne/routines/speed-up.toml"]
+tier = 4
+why = "人が写してオンにすると、goal の文がそのままエージェントへの頼みになる。守ることの行を落とすと、無人の仕事が記録や確かめを減らして速くする PR を出す。"
+doubt = "本体は試験でだけ読む見本(段1)とも言えるが、中身はエージェントが従う決まりなので段4にした"
+
+["crates/garenne/src/access.rs"]
+tier = 4
+why = "実装の役やリードが頼んだとき、呼び手の見分けか役ごとの判定を取り違えると、人だけの頼み(方針の承認・routine のオン・任せる範囲の決定・マージの許し)が、人の答え無しで通る。"
+
+["crates/garenne/src/adapter.rs"]
+tier = 4
+why = "usable_value がオプションに見える値を通すと、server/start.rs と profile.rs を抜けて、モデル名の欄から道具や権限を変える引数がエージェントに渡る。Adapter の command は、review.rs・verify.rs・auth.rs・session.rs が立てるコマンドの頭にもなる。"
+
+["crates/garenne/src/ask.rs"]
+tier = 4
+why = "needs_human・direct・desk の決め方を間違えると、リードが人に言われないまま「進める」「マージを許す」「変更を捨てる」を選べ、人の許しなしに段が進む(asks_with・needs_human → 答えを受ける本体と、画面・スマホの質問)。質問の文や選択肢を取り違えても、人が誤って許す。"
+
+["crates/garenne/src/ask_words.rs"]
+tier = 4
+why = "人がマージを決めるとき、通っていない検査や残った指摘を「通った」と書いてしまい、人が誤って許す。stopped・consent・passed の文が ask.rs の asks_with を通り、Mac とスマホの質問になる"
+
+["crates/garenne/src/auth.rs"]
+tier = 4
+why = "API キーの設定をサブスクリプションと読み違えると、人がリードを立てただけで、知らないうちに API の料金が出続ける(check・step_env→server/start.rs・server/steps.rs の起動)。答えの文をそのままエラーに出せば、メールや鍵の一部も漏れる"
+
+["crates/garenne/src/blob.rs"]
+tier = 4
+why = "人が質問の画像を開くとき、show が別の証拠の写しを返し、違う画面を見て「このまま進める」と許す(server/tasks.rs が質問に付ける)。put・put_file を誤れば、段の出力と証拠の記録も壊れて読めなくなる"
+doubt = "記録が壊れるだけの段3と、証拠の取り違えで人が誤って許す段4の間で迷った(中身のハッシュで引くので、取り違えは起きにくい)"
+
+["crates/garenne/src/client.rs"]
+tier = 4
+why = "エージェントが頼みを送るとき、caller_session が呼び手の ID を落とすと、本体が人の頼みとして扱い、人だけの許しが通る。restart_stale_server を誤れば、関係の無いプロセスや新しい本体に SIGTERM を送って止める"
+
+["crates/garenne/src/codex.rs"]
+tier = 4
+why = "本体が Codex を立てるとき、信頼の印や hook の引数(args→session.rs)を間違えると、信頼していない hook まで動きうる。声かけの引用(nudge→server/codex_queue.rs)を崩すと、場所の名前がシェルの命令として流れる"
+
+["crates/garenne/src/codex_gate.rs"]
+tier = 4
+why = "エージェントが codex exec や review を流すと、引数を組み直す quiet が sandbox などの指定を落とし、読むだけのはずの Codex が書ける状態で動く。run が本物を見誤ると、包みどうしが呼び合い続けて止まる"
+doubt = "主な仕事は履歴に残さない印を足すことで、段3(止まる)とも言えるが、道具の制限の引数もここを通るので段4にした"
+
+["crates/garenne/src/doctor.rs"]
+tier = 3
+why = "人が garenne doctor の出した kill や git worktree remove をそのまま流すと、left・blocked・alive が使用中のものを残りものと間違えていた場合、動いている仕事が止まり、どこにも無い commit が枠ごと消える"
+
+["crates/garenne/src/far.rs"]
+tier = 4
+why = "人かエージェントが検査を別の Mac に送るとき、look・secret_name・has_secret が鍵の入ったファイルを見落とすと、秘密が SSH で外へ出る。follow が終わり方を取り違えると、落ちた検査が通ったことになる(run・finish → queue.rs の、列で流したものの終了コード)。"
+
+["crates/garenne/src/far_serve.rs"]
+tier = 4
+why = "別の Mac から SSH で頼みが届くと、受け口の確かめ(serve・start・valid)が緩んで許していない命令や置き場の外での実行を通す。作業場所の片付け(fill・clear_left)を誤れば、関係の無いフォルダやプロセスも消える"
+
+["crates/garenne/src/flow.rs"]
+tier = 4
+why = "本体が段を進めるとき、consented・after・action・gating を間違えると、人が許していない commit や、レビューで落ちた変更がマージまで進む(→ server/flows.rs・merge_steps.rs)。FlowEvent の形を壊すと、前のタスクの記録も読めなくなる。"
+
+["crates/garenne/src/gate.rs"]
+tier = 4
+why = "リードの仕事がマージの前まで進むと、judge・passed が落ちた CI や古い commit の結果を通ったと数え、人には関門を通ったと伝わり、確かめていない中身を人が許してマージする(server/gate_steps.rs・merge_steps.rs・waits.rs で使う)"
+
+["crates/garenne/src/git_gate.rs"]
+tier = 4
+why = "エージェントの試しの台本が共用の .git/config を書き換えるのを writes・shared が見落とすと、人とほかのタスクの push の行き先まで変わり、別のリポジトリへ送られる。包みの文(script)を間違えると、エージェントの git が全部止まる。"
+
+["crates/garenne/src/github.rs"]
+tier = 4
+why = "本体が PR を出してマージするとき、origin・number・read_seen・merge を間違えると、別のリポジトリに push したり、CI が落ちた PR を通ったと読んでマージしたりする(→ server/gate_steps.rs・merge_steps.rs)。GitHub に出たものは、前の版に戻しても取り消せない。"
+
+["crates/garenne/src/lib.rs"]
+tier = 4
+why = "エージェントが頼みを送ると、valid_session_id が人の印 human をセッションの ID として通し、人の頼みとして扱われうる(server.rs・server/deliver.rs)。config_dir を誤れば、ほかの人が書ける場所の設定を読み、そこのコマンドを流す"
+
+["crates/garenne/src/load.rs"]
+tier = 3
+why = "日が変わって本体が古い記録を片付けるとき、prune が残す日の数え方を間違えると、Mac の重さの記録が14日分とも消え、なぜ重かったかを見返せなくなる(server/load.rs から呼ぶ)。行の形を変えても、前の記録が読めない"
+
+["crates/garenne/src/main.rs"]
+tier = 4
+why = "エージェントが garenne answer や ticket を流したとき、--human の言葉・答え・タスクの ID の詰め方を誤ると、別の質問やタスクに人の答えとして届く。push-send や git-gate への振り分けと、人が見て決める質問の表示(print_asks)も、ここにある。"
+
+["crates/garenne/src/merge.rs"]
+tier = 4
+why = "本体が小さい指摘を GitHub に書くとき、setting が別の issue を返すか comment の無害化が漏れ、違う所に書いたり他人に通知が飛んだりする。passed_over が見送った重い指摘を落とすと、merge_steps.rs の質問に出ず、人が誤って許す"
+
+["crates/garenne/src/monitor.rs"]
+tier = 3
+why = "人がリソースモニターで「止める」「取り下げる」を押すとき、item が仕事の名前と番号を取り違えていると、残したかった別の重い処理が止まる(item の id → app の Monitor.swift → queue_stop・queue_withdraw → server/queue.rs の queue_act)。"
+
+["crates/garenne/src/naming.rs"]
+tier = 4
+why = "本体が名前付けを頼むとき、run の引数(道具なし・設定を読まない)を誤ると、チケットの題と説明の中の文に従って、Haiku が人の権限で道具を使う。認証を確かめた環境を使い損ねれば、知らないうちに API の料金もかかる。"
+
+["crates/garenne/src/operate.rs"]
+tier = 4
+why = "Challenge::prove や Stages の読み直しを間違えると、「答えるだけ」のはずの端末や、段を下げた端末、署名の合わない端末が、スマホの口から Mac のターミナルに打てて、何でも動かせてしまう。"
+
+["crates/garenne/src/pace.rs"]
+tier = 4
+why = "left の見込みを多く出すと、spare.rs の look → server/routines.rs の pick_spare が「余りそう」とみなし、人が許した条件に合わないのに、チケットを未着手で書いて仕事が始まり、人の分の枠を使う。pace は split.rs と review.rs で、渡す相手を選ぶのにも使う。"
+doubt = "人が routine に付けた条件を越えて仕事が始まるのを、許しを越える段4とみるか、枠が減って仕事が止まるだけの段3とみるかで迷った。"
+
+["crates/garenne/src/page.rs"]
+tier = 4
+why = "人が看板で仕事の中身を開くと、run が採らなかった指摘や落ちた確かめを取り違えて良い結果に見せ、人がそれを信じてマージを許す(runs→server/page.rs→アプリの KanbanDetail.swift)。file_name を誤れば、別の証拠が開く"
+doubt = "見るだけの画面の中身で、マージの質問の文は別に作られるので段2とも言えるが、人がレビューの結果をここで見て許しを決めうるので段4にした"
+
+["crates/garenne/src/permit.rs"]
+tier = 4
+why = "人が段を進めてよいとだけ答えたのに、Permit::human がそれをマージの許しと読み違えると、本体が GitHub でマージしてしまう。unusual が違いを落とせば、人は危ない変更と知らずに許す(server/merge_steps.rs・github.rs)"
+
+["crates/garenne/src/phone.rs"]
+tier = 4
+why = "pair・device・load を間違えると、取り消した端末や、番号の違う端末がスマホの口に入れて、人の答えとして許しを送れる。切ったはずの口が、本体を立て直したあとに開くこともある。トークンを、ハッシュでなくそのまま記録に残すおそれもある。"
+
+["crates/garenne/src/pick.rs"]
+tier = 3
+why = "Pick・Why・Made は、session.rs の sessions.jsonl と flow.rs の段の記録に入る。serde の形を誤って変えると、本体を入れ替えたとき、前に書いたセッションや段の行が読めずに飛ばされ、動いている仕事の記録が消えて見える。"
+
+["crates/garenne/src/places.rs"]
+tier = 4
+why = "エージェントが検査を列に入れると、facts・met・ssh が公開のものしか渡せない先を非公開もよいと取り違え、非公開のリポジトリの中身を別の機械へ送る(choose→queue.rs→far.rs)。させないと決めた処理が手元で動くこともある"
+
+["crates/garenne/src/policy.rs"]
+tier = 4
+why = "リードが .github/ や .garenne/ を変える PR を進めたとき、effect が外せない規則の当たりを落とすと、server/gate_steps.rs と request.rs が人の承認を求めず、CI や方針を変える PR が、人の承認無しで先に進む。"
+
+["crates/garenne/src/process.rs"]
+tier = 3
+why = "段が時間切れになったり人が列のコマンドを止めたりしたとき、Family が子孫を取り違えるか、立った時刻の確かめを誤ると、関係の無い人のプログラムに SIGKILL を送り、保存していない作業が消える。traces は trial.rs が消してよいかの判断にも使う。"
+
+["crates/garenne/src/profile.rs"]
+tier = 4
+why = "人が設定に API キーを書き間違えたとき、parse がその行や値をエラーに出し、秘密が画面と記録に残る。候補の選びを誤ると、review.rs と verify::runner を通り、マージ前のレビューや実機チェックが違うエージェントで流れる"
+doubt = "候補を選ぶ仕事だけなら違うモデルで動く段2寄りだが、キーを隠す仕事とレビュー役の選びがあるので段4にした"
+
+["crates/garenne/src/proto.rs"]
+tier = 4
+why = "エージェントが頼みを送ると、本体だけが付けるはずの印(Notify の answer など)を口から読む形になっていれば、人の答えと偽った知らせが窓口に届く。summarize に本文が混ざると、ほかのセッションの文が人の送信に添えられる"
+
+["crates/garenne/src/push.rs"]
+tier = 4
+why = "本体が iPhone に通知を送るとき、payload・post・open を間違えると、件数のほかの中身や、署名の鍵・通知の番号が、Apple やエラーの文、ほかのプログラムに漏れる。keep・set を間違えると、登録を取り消した端末にも送り続ける。"
+
+["crates/garenne/src/question.rs"]
+tier = 4
+why = "エージェントが自分の質問に答えようとしたとき、check の人かどうかの確かめを誤ると、人の答えとして記録され、notice で「人が答えた」と届く。said が「まだマージしない」を落とすと、マージの質問に出ず、人が誤って許す"
+
+["crates/garenne/src/queue.rs"]
+tier = 4
+why = "エージェントが検査を頼むと、needs_of・pick が人のファイルや非公開の中身を使う処理を送ってよいと誤り、別の機械へ渡す(run_at→far.rs)。stoppable を誤れば、人が止めたとき別の処理が止まり、queue.jsonl の結果も狂う"
+
+["crates/garenne/src/recall.rs"]
+tier = 4
+why = "人がマージを許したあとで質問に「待って」と答えたり、チケットを取りやめたりしたとき、by_answer・by_ticket が許しを取り消し損ね、server/merge_steps.rs がそのまま GitHub にマージを頼む"
+
+["crates/garenne/src/request.rs"]
+tier = 4
+why = "リードが人にレビューを頼むとき、checked・verified・approvals を間違えると、落ちた検査や前の commit の結果が「通った」と本体の記録として出て、人がそれを信じて「このまま進める」を選ぶ(→ server/requests.rs → 人への質問)。"
+
+["crates/garenne/src/review.rs"]
+tier = 4
+why = "本体がレビューを流すとき、argv の道具の制限を間違えると、読むだけのはずのエージェントがファイルを書き換える。change・checks が変えたファイルを落とすと、要る検査や人の承認を飛ばしてマージに進む(→ server/steps.rs・gate_steps.rs・merge_steps.rs)。"
+
+["crates/garenne/src/review_cmd.rs"]
+tier = 4
+why = "リードが garenne review を流したとき、run が確かめた環境や読むだけの引数を渡し損ねると、API の料金がかかるか、見せた相手が作業フォルダを書き換える。比べる元や作業フォルダを誤れば、見せるつもりの無い変更が外のモデルに送られる。"
+
+["crates/garenne/src/room.rs"]
+tier = 4
+why = "窓口や routine が新しいリードを始めるとき、judge・usage_into が余裕なしを余裕ありと誤ると、人に聞かずにリードが次々に立ち、メモリも週の枠も尽きて、動いている仕事が全部止まる(server/room.rs の check_room で使う)"
+doubt = "段3とも言えるが、段4の道(人の言葉・許し・証拠・通知のどれか)もありうるので、重いほうにした。元のわけ:余裕が無いときは人の言葉が無いと始められないので、許しの判断(段4)とも言えるが、守っているのは Mac と枠の余裕ので迷った"
+
+["crates/garenne/src/routine.rs"]
+tier = 4
+why = "人がオンにしたあとで設定が書き換わったとき、Config の比べ方や Known の読み直しを誤ると、server/routines.rs の turn_off_changed がオフに戻さず、人が見ていない中身のチケットが未着手で書かれ、エージェントが始める。"
+
+["crates/garenne/src/routine_cmd.rs"]
+tier = 4
+why = "人が routine をオフにしようとしたとき、run が頼みを取り違えてオンや今すぐ流すを送ると、許していない仕事がチケットになって動き出す。print が中身を違えて見せれば、人は違う頼みを許す(server/routines.rs が受ける)"
+
+["crates/garenne/src/runner.rs"]
+tier = 4
+why = "検査が落ちたのに supervise・run が終了コード 0 を返すと、server/steps.rs の script_step が通ったと記録し、人が「通ったもの」を見てマージを許す。止める相手を誤れば、関係の無いプロセスのグループごと強制終了する"
+doubt = "主な仕事はプロセスを立てる・止める段3だが、終わり方が検査の合否になり、マージの許しの材料になるので段4と迷った"
+
+["crates/garenne/src/scope.rs"]
+tier = 4
+why = "本体が Table::level や Scope::load で慎重さを取り違えると、server/wake.rs・merge_steps.rs・tickets.rs などが「必ず人に聞く」を「聞かずに進める」と読み、人が任せていないことをエージェントが進める。text は、役に渡す決まりの文にもなる。"
+
+["crates/garenne/src/scope_cmd.rs"]
+tier = 4
+why = "人が任せる範囲を決めるとき、print が違うところや段階を取り違えて見せると、外に出す仕事を聞かずに任せる表を、慎重な表だと思って accept してしまう。run が印だけを見る頼みを決める頼みにしても、同じことになる"
+
+["crates/garenne/src/screen.rs"]
+tier = 4
+why = "人が画面で答える・着手させる・スマホの操作を許すときの頼みの形(ScreenOp)で、項目の読み方や既定を誤ると、違う意味の頼みが人の頼みとして本体に通る。stamp を誤ると、スマホに古い質問の一覧が残る"
+
+["crates/garenne/src/screen/swift.rs"]
+tier = 4
+why = "型を書き出すとき、write_coding_keys や field_type が名前の対応や省ける印を誤ると、Mac と iPhone のアプリが質問の一部を黙って落として見せ、人が足りない中身で許す(ScreenProtocol.swift とスマホの型になる)"
+doubt = "多くは組み立てか読み取りの失敗で気付く段2だが、省ける項目は黙って抜けるので段4と迷った。試験からだけ呼ぶが、出力はアプリに入る"
+
+["crates/garenne/src/server.rs"]
+tier = 4
+why = "本体の口を開く bind_private・handle で、ソケットの権限か、つないだ相手のユーザーの確かめを間違えると、同じ Mac のほかのユーザーが本体につなぎ、人のふりで答えやセッションの立ち上げを頼める。take_lock を間違えると、本体が2つ動いて記録も壊れる。"
+
+["crates/garenne/src/server/adopt.rs"]
+tier = 4
+why = "レビューの役のエージェントを立て直すとき、relaunch が読むだけの引数を付け忘れるか、adopt が前のレビューの役を戻してしまうと、書ける道具を持ったままレビューの役が動く。reclaim・wrapper_alive を間違えると、動いているセッションも止まった記録になる。"
+
+["crates/garenne/src/server/board.rs"]
+tier = 4
+why = "人が看板を見て着手を選ぶとき、ticket_view が別のチケットの本文や状態を見せると、中身を取り違えたまま着手を許す。Names::who は operate.rs の called でスマホの一覧の名前になり、違うターミナルを開いて打つ道もある。"
+
+["crates/garenne/src/server/cleanup.rs"]
+tier = 4
+why = "タスクの片付けで、settle_digest か leftovers_of の比べ方を間違えると、人が捨ててよいと答えていない変更まで clean_task がブランチごと消す。呼び手の確かめ直しを落とすと、役を外されたセッションの頼みでも片付く。"
+doubt = "主な害は仕事が消えること(段3)だが、人の「捨ててよい」の答えと呼び手の許しを確かめる所でもあり、段3 と段4 の間で迷った"
+
+["crates/garenne/src/server/codex_queue.rs"]
+tier = 4
+why = "本体が声かけを積むとき、セッションとスレッドの組を取り違えると、別の Codex が他人の ID で inbox を読むよう頼まれ、知らせが本来の相手に届かないまま済みになる。期限切れで止める組の番号を誤れば、関係の無いプロセスも落ちる"
+doubt = "知らせが消える・止める相手を誤る(段3)と、エージェントに渡す頼みを別の相手に送る(段4)の間で迷った。文面そのものは crate::codex::nudge が作る"
+
+["crates/garenne/src/server/deliver.rs"]
+tier = 4
+why = "answer が送り手の判定を誤ると、エージェントの知らせが人の言葉として届き、受け手が許されたと思って進む。contact・up_from が宛て先を誤ると質問や答えが別のセッションに渡り、take_unread・ack を誤ると読まれない知らせが済みになって消える"
+
+["crates/garenne/src/server/flows.rs"]
+tier = 4
+why = "flow_act の FlowAllow・FlowProceed が、許しを結び付ける commit や答えた人の確かめを誤ると、人が見ていない変更が許されたことになり、関門とマージの段(gate_steps.rs・merge_steps.rs)がそれを信じて GitHub でマージする"
+
+["crates/garenne/src/server/gate_steps.rs"]
+tier = 4
+why = "open_pr が持ち主や origin の確かめを誤ると、許していないリポジトリに push して PR を出す。look・policy が判定を誤ると、CI が落ちた変更や人の承認が要る変更が関門を通り、merge_steps.rs の ready も同じ look を信じてマージに進む"
+
+["crates/garenne/src/server/load.rs"]
+tier = 3
+why = "watch_load が日付の計算を誤って crate::load::prune に渡すと、残すはずの14日分の重さの記録が全部消える。processes が ps の子や一時ファイルの扱いを誤ると、10秒ごとに子プロセスが溜まるか、データの置き場の別のファイルを消す"
+doubt = "ファイルを消しプロセスを立てるので段3にしたが、失うのは重さの記録だけで、仕事の判断には使われないので、段2との間で迷った"
+
+["crates/garenne/src/server/merge_steps.rs"]
+tier = 4
+why = "ready が人の許し(Permit)や、確かめた commit・PR の照らし合わせを誤ると、人が許していない変更を merge_step が GitHub で既定ブランチにマージし、取り消せない。nits_step が任せる範囲を読み違えると、聞かずに issue に書き込む"
+
+["crates/garenne/src/server/naming.rs"]
+tier = 4
+why = "本体が裏で名前を頼むとき、name が auth::step_env の確かめを通さない環境を crate::naming::ask に渡すと、チケットの題と説明が人の知らない API の課金で送られる。watch_names の間の空け方を間違えると、頼み続けて使用量の枠も使い切る。"
+doubt = "名前を付けるだけで、壊れても戻せば直る(段2)か、外に送る環境と料金を扱うので段4 か。環境を確かめる本体は auth.rs にある"
+
+["crates/garenne/src/server/operate.rs"]
+tier = 4
+why = "スマホからつなぐとき、prove・cut_off・Session の時間切れのどれかを間違えると、鍵を確かめていない端末や取り消した端末が、Mac のターミナルを見て打ち続けられる。打った文は人の言葉として扱われ、シェルなら何でも動く。"
+
+["crates/garenne/src/server/page.rs"]
+tier = 4
+why = "人が仕事のページを開いて答えを決めるとき、task_page が別のタスクのレビューの結果・報告・決定を混ぜるか、task_file が別の証拠のファイルを開くと、人が違うものを見て、このまま進めてよいと許してしまう。"
+doubt = "見せるだけのファイルで、答えのボタンに添える質問の文は tasks.rs の asks が作る。段2 か、判断の材料を見せるので段4 か"
+
+["crates/garenne/src/server/phone.rs"]
+tier = 4
+why = "admit・registered・needs のどれかが確かめを誤ると、登録していない端末や「答えるだけ」の端末が、人としてマージの質問に答えたり端末を操作したりできる。images・image を誤ると、質問に無い手元のファイルが口の外に出る"
+
+["crates/garenne/src/server/pty.rs"]
+tier = 3
+why = "pty_state・settle_ended が動いているセッションを終わったと取り違えると、窓口やリードの役が記録から外れて仕事が止まる。questions.rs の task_asking も質問が無いとみなし、cleanup.rs が人の答えを待つセッションを止めて片付ける"
+
+["crates/garenne/src/server/questions.rs"]
+tier = 4
+why = "エージェントの質問に答えるとき、answer_question が access::answer_question の確かめを落とすか、違う質問に答えを付けると、別のセッションが人の答えとして受け取って進む。task_asking を間違えると、cleanup.rs が答え待ちのセッションを止める。"
+
+["crates/garenne/src/server/queue.rs"]
+tier = 4
+why = "queue_sent・watch_job が流した commit を取り違えると、流していない検査が通ったことになり、requests.rs の gather(ran_at)を通って人に見せるレビュー依頼に載り、誤った許しにつながる。queue_act が相手を誤れば、別の仕事のプロセスも止まる"
+
+["crates/garenne/src/server/requests.rs"]
+tier = 4
+why = "gather が、別の commit で通った検査や足りない確かめを「済み」と集めると、人が、確かめ済みと書かれたレビュー依頼を見て、検査していない変更を許す。リードかの確かめを誤れば、頼めないはずのセッションが人に依頼を出せる"
+
+["crates/garenne/src/server/reverts.rs"]
+tier = 4
+why = "済んだ PR が取り消されたとき、look が窓口に送る文を間違えると、窓口のエージェントが、人に聞かずに --human を添えてチケットを未着手に戻し、やり直しを始める。undoes を間違えると、取り消しに気付けないか、関係の無いチケットをやり直させる。"
+doubt = "状態は変えず知らせるだけなので段2 に近いが、許しの添え方をエージェントに教える文を送るので段4 とした"
+
+["crates/garenne/src/server/roles.rs"]
+tier = 4
+why = "リードのエージェントが役の付け替えを頼んだとき、set_role の確かめに渡す in_task や今の役を間違えると、自分のタスクの外のセッションの役を変えられ、窓口まで移せる。review_switch では、道具の縛りが違うまま役が付くか、別のプロセスに合図を送って終わらせる。"
+
+["crates/garenne/src/server/room.rs"]
+tier = 4
+why = "check_room が、別の許しに使われた人の言葉(spent)を「余裕が無くても始めてよい」と読み違えると、エージェントの頼みだけで、人が許していないリードが上限を越えて次々に立ち、使用量の枠を使い切る(task_new.rs・tickets.rs が、この答えで始める)"
+doubt = "人の言葉で上限を越えてよいかの判断(段4)とみたが、中身の多くは空き具合の見立てで、立ちすぎて仕事が詰まるだけなら段3なので迷った"
+
+["crates/garenne/src/server/routines.rs"]
+tier = 4
+why = "routine の設定が書き換わったとき、turn_off_changed か routine_op の seen の比べ方を間違えると、人が見ていない中身が、着手してよいチケットとして write_ticket で書かれ、窓口が聞かずにエージェントを始める。セッションからオンにされる道にもなる。"
+
+["crates/garenne/src/server/scope.rs"]
+tier = 4
+why = "scope_of がリポジトリを取り違えたり、分からないときに緩いほうを返したりすると、「人に聞く」と決めた仕事をエージェントが聞かずに進める。flows.rs のやり直し、merge_steps.rs の issue への書き込みなどが、この答えで人に聞くかを決める"
+
+["crates/garenne/src/server/screen_conn.rs"]
+tier = 4
+why = "人が Mac の画面で押したとき、screen_conn が頼みを違う操作や相手に読み替えると、答え・着手・スマホの段の変更が、人の頼みとして違うものに通る。つないだ相手のユーザーの確かめを間違えると、ほかのユーザーが人として頼める。"
+
+["crates/garenne/src/server/sessions.rs"]
+tier = 4
+why = "caller が呼び手の役を誤ると、access の判断がそれを信じ、ただのセッションが窓口やリード、人としてチケットの着手や許しを通せる。agent_running が動いているものを「いない」と答えると、task_new.rs や片付けが使用中の枠を使い回す"
+
+["crates/garenne/src/server/start.rs"]
+tier = 4
+why = "start が役や読むだけの指定(read_only)を誤ると、レビューの役が書ける道具で立ち、権限の無い頼みで窓口やリードが増える。check_auth が認証の種類の確かめを誤ると、本体が立てたエージェントが、人の知らないうちに API の料金を使い続ける"
+
+["crates/garenne/src/server/steps.rs"]
+tier = 4
+why = "review_step・verify_step・script_step が、落ちた検査や重い指摘のある結果を「通った」と記録すると、関門(gate_steps.rs)と人が、確かめ済みと信じて悪い変更をマージする。prepare_review・prepare_verify が env や道具を誤れば、エージェントに余計な力も渡る"
+
+["crates/garenne/src/server/task_new.rs"]
+tier = 4
+why = "may_make・task_new_asked が頼んだ人の確かめを誤ると、許していないセッションがリードを増やせる。lead_prompt を誤ると、リードが人に聞かずに進めるよう頼まれる。make_task が使用中の枠を空きと見ると、動いているほかの仕事の worktree を別のブランチに切り替えてしまう"
+
+["crates/garenne/src/server/tasks.rs"]
+tier = 4
+why = "人が質問に答えたとき、reply_act が答えを違う頼みに読み替えるか、task_act_as が確かめ直しを落とすと、許していないワークフローが進み、残っていた変更も捨てられる。asks が違う背景や選択肢を見せると、人が誤って許す。"
+
+["crates/garenne/src/server/tickets.rs"]
+tier = 4
+why = "窓口のエージェントがチケットを渡すとき、givable か change の人の許しの確かめを間違えると、人が選んでいない候補や、必ず人に聞くと決めたものの作業が始まる。fate_of・settle_tickets を間違えると、終わっていないチケットが済みになって仕事が抜ける。"
+
+["crates/garenne/src/server/usage.rs"]
+tier = 4
+why = "ask_usage・paces が別のエージェントの数字や古い数字を渡すと、routines.rs が枠の余りがあると見て、人に聞かずに仕事を始め、room.rs も上限を越えて新しいリードを通す。clean_env の扱いを誤れば、CLI に認証の変数が渡り、API の料金も使いうる"
+doubt = "使用量を聞いて記録するだけ(段3)と、人に聞かずに始めてよいかの判断に使われる値(段4)の間で迷った"
+
+["crates/garenne/src/server/waits.rs"]
+tier = 4
+why = "下の PR がマージされたとき、take_in_lower が相手の PR や、ワークフローが進めているかの見分けを間違えると、github::update_branch で、まだ取り込んではいけない PR のブランチを GitHub 上で更新し、リードにも違う git の操作を頼む。"
+
+["crates/garenne/src/server/wake.rs"]
+tier = 4
+why = "渡せるチケットができて窓口を起こすとき、try_wake が集める「人に聞くもの」か text の文を間違えると、任せる範囲の表で必ず人に聞くと決めたものまで「聞かずに渡してよい」と窓口のエージェントに伝え、人の許しの無い作業を始めさせる。"
+doubt = "最後は tickets.rs の givable が表を見て断るので、文の間違いだけで許しを越えるかに迷った。起こし損ねて仕事が止まる段3 は確か"
+
+["crates/garenne/src/server/watch.rs"]
+tier = 4
+why = "tell_long_waits・watch_task が送る文を誤ると、窓口が、人が決めるはずの質問を代わりに決めて進める。session_busy・watch_task が動いているタスクを「待っている」と見れば、cleanup.rs がセッションを止めて枠を片付け、途中の仕事が止まる"
+doubt = "主な仕事は見張りと片付け(段3)だが、だれが決めるかをエージェントに伝える文も作るので、段4との間で迷った"
+
+["crates/garenne/src/server/windows.rs"]
+tier = 3
+why = "エージェントの立てたブラウザを見張るとき、roots が人のシェルや使い回された PID をエージェントのものとして返すと、crate::windows の Guard がその子孫をたどり、人が自分で立てたブラウザを止めて、書きかけの作業が消える。"
+
+["crates/garenne/src/session.rs"]
+tier = 4
+why = "本体がエージェントを立てるとき、clean_env が認証の変数を外し損ねると、知らないうちに API の料金が出る。argv が読むだけの制限を落とすと、レビュー役が書き換えられる。役の記録を誤ると、別のセッションが窓口として扱われる"
+
+["crates/garenne/src/shared.rs"]
+tier = 4
+why = "試しの段が共用の git の設定や既定ブランチを書き換えたのに、look・changed が見落とすと、段が止まらずに push・マージへ進み、別のところへ送りうる(→ server/steps.rs の shared_changed)。知らせの文に、URL のログインの情報が載るおそれもある。"
+
+["crates/garenne/src/spare.rs"]
+tier = 4
+why = "人が離れているあいだに look・judge が枠の余りを読み違えると、定期の作業が、人の分として残すはずの枠を使って無人で仕事を始め、枠が尽きて、進めていた仕事まで止まる(look → server/routines.rs の pick_spare → write_ticket)。"
+doubt = "段3とも言えるが、段4の道(人の言葉・許し・証拠・通知のどれか)もありうるので、重いほうにした。元のわけ:枠が尽きて仕事が止まる段3か、人が決めた「余るときだけ始める」という条件を越えて無人で始まる段4かで迷った。"
+
+["crates/garenne/src/spent.rs"]
+tier = 4
+why = "エージェントが秘密の入ったコマンドを流したとき、program・shrink が引数や読んだ中身を落とし損ねると、秘密が記録や段の出力に残る(shrink → runner.rs の copy_lines、read → 記録の Spent)。答えの行を捨てると、確かめた結果も失われる。"
+doubt = "秘密が残る先は手元の記録と成果物で、すぐ外に出るわけではないので、記録が壊れる段3か、秘密の段4かで迷った。"
+
+["crates/garenne/src/split.rs"]
+tier = 3
+why = "本体が実装やレビューの役を立てるとき、choose が枠の余りを逆に読むと、ほとんど残っていないほうに仕事を渡し、途中で止まる(→ server/start.rs の by_room、review.rs の last)。Room の形を壊すと、これを含むセッションとタスクの記録が読めなくなる。"
+
+["crates/garenne/src/stats.rs"]
+tier = 4
+why = "kind が引数を落とし損ねると、コマンドに書いた秘密が stats.jsonl と、人やエージェントが流す garenne stats・doctor の出力に出る(kind → doctor.rs の program)。keep_weekly や Period の形を間違えると、週の記録が壊れるか、重なって残る。"
+doubt = "もとのコマンドは手元の列の記録にも残っているので、週の記録が壊れる段3か、秘密が出力に出る段4かで迷った。"
+
+["crates/garenne/src/status.rs"]
+tier = 3
+why = "作業中のエージェントの状態を status・send が idle と送ると、watch.rs の session_busy が待っていると見て片付けに進み、roles.rs が立て直しの SIGUSR1 を送って、作業を途中で切る"
+
+["crates/garenne/src/store.rs"]
+tier = 4
+why = "知らせを置くとき、notify・peek_unread が人の答えの印(answer)や送り手を誤ると、Claude の mod がほかのセッションの文を人の答えとして窓口に渡す。追記と切り詰め(append_json・read_repaired)を誤れば、全部の記録が消える"
+
+["crates/garenne/src/subagents.rs"]
+tier = 3
+why = "リードの副エージェントがまだ書いているとき、report や of がそれを落とすと、server/cleanup.rs の片付けが「だれも書いていない」とみなして枠を空け、書きかけの変更が消える。subagents.jsonl の記録の形も、ここで決まる。"
+
+["crates/garenne/src/tailscale.rs"]
+tier = 4
+why = "他人の端末や共有された端末がスマホの口につないだとき、node・admits が自分の端末と判定して通す。me がアドレスを誤ると、tailnet の外の網で待ち受ける(server/phone.rs が待ち受けと接続の許しに使う)"
+
+["crates/garenne/src/target.rs"]
+tier = 3
+why = "段が終わるかタスクを片付けたとき、tidy と sweep が枠の置き場の確かめやリンクの見分けを誤ると、remove_dir_all が人のフォルダや、組み立てたものでないファイルを消す。"
+
+["crates/garenne/src/task.rs"]
+tier = 4
+why = "人が「待って」と答えたあとも apply・take_back がマージの許しを残すと、本体がそのままマージする。settle がエージェントの答えを人のものと受けたり、blockers・discard を誤ったりすると、残った変更ごと片付けて仕事が消える"
+
+["crates/garenne/src/ticket.rs"]
+tier = 4
+why = "リードが次の仕事を自分で始めようとしたとき、allowed が人の言葉の無い候補まで許し済みと数え、人が選んでいない作業が始まる(server/tickets.rs の Take)。記録の形を崩せば、チケットの行が読めずに一覧から消える"
+
+["crates/garenne/src/ticket_cmd.rs"]
+tier = 4
+why = "窓口が人の言葉なしでチケットを頼んだとき、run が別の文を said に入れると、人が着手や取りやめを許したものとして本体に通る。一覧が書いた人や状態を取り違えると、窓口や人が違う仕事を渡す"
+
+["crates/garenne/src/trial.rs"]
+tier = 4
+why = "本体が片付けるとき、root・alive・linked を誤ると、動いている試しや外のリポジトリの未コミットの変更を丸ごと消す。root は verify.rs の argv で --add-dir にもなり、広い場所を返すと、確かめる段の Codex が書ける範囲が広がる。"
+doubt = "主な仕事は置き場を消すこと(段3)だが、root の値が verify.rs でエージェントの書ける範囲も決めるので、段4 とするかで迷った。"
+
+["crates/garenne/src/usage.rs"]
+tier = 4
+why = "本体が使用量を聞いたとき、枠を少なく読み違えると、room.rs の usage_into と pace.rs → spare.rs が余裕ありとみなし、人の条件に合わない仕事が始まる。残高の入る CLI の答えをわけの文に写せば記録に残り、kill_group の相手を誤れば別のものが止まる。"
+doubt = "値の使い道(人の条件を越えて仕事が始まる)と、答えの中身が漏れることを段4とみるか、記録とプロセスだけの段3とみるかで迷った。"
+
+["crates/garenne/src/verify.rs"]
+tier = 4
+why = "実機チェックで落ちたのに receive・verdict が通ったとすると、server/steps.rs が先へ進め、人がマージを許す。argv や prompt を誤ると、確かめるエージェントが許す道具の範囲を越え、人のアプリやデータに触る"
+
+["crates/garenne/src/waits.rs"]
+tier = 3
+why = "本体が立ち上がって last で waits.jsonl を読むとき、行の形や直し方を誤ると、前の待ちの記録が読めなくなるか切り詰められる。エラーを返せば、server/waits.rs の watch_waits が、その本体のあいだ待ちの記録をやめる。"
+
+["crates/garenne/src/windows.rs"]
+tier = 4
+why = "エージェントが osascript や open を流したとき、judge_script や judge_open が通してしまうと、人の開いているアプリを人の権限で動かせる。Guard が親のたどり方を誤れば、人の Chrome に SIGKILL を送り、作業が消える。"
+
+["crates/garenne/src/windows/garenne-headless.cjs"]
+tier = 3
+why = "エージェントが Node の道具を動かすとき、差し替えた spawn・spawnSync が例外を出すか引数を取り違えると、ブラウザに限らず子のプロセスが立たないか、違う引数で動き、仕事が止まる(windows.rs が NODE_OPTIONS で全部の Node に読ませる)。"
+
+["crates/garenne/src/workflow.rs"]
+tier = 4
+why = "人が書いた定義を読むとき、parse・check_links・check_flow が、関門の無いマージや、流さずに通るレビューを関門に使う定義を見落とすと、確かめていない変更がマージされる。guards を間違えると、関門を済んだことにして飛ばせる(→ flow.rs の gating)。"
+
+["crates/garenne/src/worktree.rs"]
+tier = 4
+why = "リードがタスクを片付けるとき、leftovers・untouched が残った変更を見落とすと、free_slot がどこにも無い仕事を消す。diff・agent_rules が欠けるとレビューが変更を見逃し、without_login を誤ればトークンがエラーに出る"
+
+["crates/garenne/src/wrap.rs"]
+tier = 4
+why = "人がペインで claude を打ったとき、run が外のセッションの印を外し損ねると、入れ子のエージェントが窓口やリードとして頼める。立て直しで本体の引数を渡し損ねると、レビューの役の、読むだけの縛りが外れる。人のシェルの PATH と台本も書き換える。"
+
+["crates/garenne/tests/core/asks.rs"]
+tier = 3
+why = "だれかが答え待ちの試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/auth.rs"]
+tier = 3
+why = "だれかが認証の確かめの試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/board.rs"]
+tier = 3
+why = "だれかが看板の試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/codex.rs"]
+tier = 3
+why = "だれかがCodex のつなぎの試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/doctor.rs"]
+tier = 3
+why = "だれかが点検の試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/far.rs"]
+tier = 3
+why = "別の Mac に送る試験を流すとき、消す場所か kill の番号を間違えると、人のファイルが消えるか、関係の無いプロセスが止まる。"
+
+["crates/garenne/tests/core/flows.rs"]
+tier = 3
+why = "ワークフローの試験を流すとき、git や kill、remove_file の相手を間違えると、人の作業フォルダが書き換わるか、関係の無いプロセスが止まる。"
+
+["crates/garenne/tests/core/harness.rs"]
+tier = 4
+why = "だれかが clean か serve の環境の空け方を緩めると、試験の本体が本物の gh と人の鍵を拾い、試験を流すたびに、本物の GitHub に書くか、人の本体とデータに触る。"
+
+["crates/garenne/tests/core/inbox.rs"]
+tier = 3
+why = "知らせの試験を流すとき、書き足すファイルの場所を間違えると、試験の置き場の外の記録に壊れた行が入る。本体を立てて、直に OpenOptions で書き、プロセスも立てる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みを直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/lifecycle.rs"]
+tier = 3
+why = "本体の立て直しの試験を流すとき、kill の番号か消すフォルダを間違えると、人が使っている本体が止まるか、データが消える。"
+
+["crates/garenne/tests/core/load.rs"]
+tier = 1
+why = "だれかが比べる値を間違えると、この試験が落ちるか、見逃すだけ。足場(harness.rs)の中の本体に聞いて、答えを比べるだけ。"
+
+["crates/garenne/tests/core/main.rs"]
+tier = 1
+why = "だれかが1行消すと、その試験が流れなくなるだけ。試験のファイルを並べただけで、何も動かさない。"
+
+["crates/garenne/tests/core/names.rs"]
+tier = 3
+why = "だれかが短い名前の試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/operate.rs"]
+tier = 3
+why = "操作の試験を流すとき、kill に渡す番号を間違えると、人が使っている本体や別のプロセスが止まる。"
+
+["crates/garenne/tests/core/phone.rs"]
+tier = 3
+why = "スマホの口の試験を流すとき、通知の代わりのスクリプトや消す場所を間違えると、人のファイルが上書きされるか、つなぐ先を誤る。"
+
+["crates/garenne/tests/core/policy.rs"]
+tier = 3
+why = "だれかが方針の試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/profile.rs"]
+tier = 3
+why = "だれかがプロファイルの試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/queue.rs"]
+tier = 3
+why = "列の試験を流すとき、kill に渡す番号を間違えると、人が流している検査や別のプロセスが止まる。"
+
+["crates/garenne/tests/core/requests.rs"]
+tier = 3
+why = "だれかがレビュー依頼の試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/roles.rs"]
+tier = 3
+why = "役の試験を流すとき、sh に渡す文を間違えると、試験の置き場の外で、流した人の環境のままコマンドが動く。"
+
+["crates/garenne/tests/core/routines.rs"]
+tier = 3
+why = "だれかが定期の作業の試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/scope.rs"]
+tier = 3
+why = "だれかが任せる範囲の試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/sessions.rs"]
+tier = 3
+why = "だれかがセッションの試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/tasks.rs"]
+tier = 3
+why = "タスクの試験を流すとき、git を流すフォルダか消す場所を間違えると、人のリポジトリの枝や変更が消える。"
+
+["crates/garenne/tests/core/tickets.rs"]
+tier = 3
+why = "だれかがチケットの試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/usage.rs"]
+tier = 3
+why = "だれかが使用量の試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/tests/core/windows.rs"]
+tier = 3
+why = "だれかがブラウザを止める試験を流すとき、remove_file や write の場所を書き間違えていると、試験の置き場の外にある、その人のファイルが消えるか上書きされる。"
+doubt = "試験なので段1とも言えるが、一時の置き場に向けた書き込みや削除を直に呼び、向け先を機械では確かめられないので段3にした"
+
+["crates/garenne/workflows/change.toml"]
+tier = 4
+why = "本体が PR を進めるとき、関門の require や段の並びを間違えると、レビューや CI を見ないまま、人にマージの許しを聞くところまで進む(workflow.rs が組み込んで使う)。"
+
+["docs/SECURITY.md"]
+tier = 4
+why = "だれかが「守るもの」を削ると、この前提を渡されたレビューのエージェントが、そこを破る変更を不具合とみなさず、通してしまう。"
+
+["docs/swiftui.md"]
+tier = 1
+why = "だれかが書き間違えると、読んだ人が画面の直し方で遠回りするだけ。覚え書きで、手順でも決まりでもなく、どこからも読み込まれない。"
+
+["docs/verify/app.md"]
+tier = 4
+why = "だれかが手順を書き間違えると、確かめる段のエージェントが、確認なしに人の画面へ窓を出すか、見るべきものを見ずに合格とし、マージの関門を通す。"
+
+["docs/verify/core.md"]
+tier = 4
+why = "だれかが置き場を作る行を落とすと、確かめる段のエージェントが、確認なしに、人が使っている本体とデータに向けてコマンドを流す。"
+
+["docs/verify/ios.md"]
+tier = 4
+why = "だれかが手順を書き間違えると、エージェントが人の iPhone に断りなく入れるか、登録や操作の守りを見ずに合格とする。"
+
+["flake.lock"]
+tier = 4
+why = "だれかが固定を替えると、組み立ての道具と端末の解析器が、確かめていない版に入れ替わる。"
+
+["flake.nix"]
+tier = 4
+why = "だれかが入れるものや検査の行を間違えると、試験を流さないまま緑になるか、違う中身の garenne が人の Mac に入る。"
+
+["ios/App/AskText.swift"]
+tier = 4
+why = "質問の背景の一部や画像を出し落とすか取り違えると、人が違う中身を見たまま RunView で答えを押し、誤った許しが本体に届く。openURL の絞りを誤れば、https 以外のリンクも開く。"
+
+["ios/App/AsksView.swift"]
+tier = 4
+why = "一覧の行が押したものと別の質問を round.start に渡すか、画面を離れても remote.close・stop を呼ばないと、人が違う質問に答えるか、Mac のターミナルの操作のつなぎが開いたまま残る。"
+
+["ios/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png"]
+tier = 2
+why = "だれかが壊れた絵に替えると、iPhone のアイコンが崩れるか、組み立てが止まる。戻して組み立て直せば直る。"
+
+["ios/App/Assets.xcassets/AppIcon.appiconset/Contents.json"]
+tier = 2
+why = "絵のファイル名や大きさを書き違えると、アプリの組み立てが止まるかアイコンが出ない。絵を指すだけで、通信や登録に渡る値は無く、戻せば直る。"
+
+["ios/App/Assets.xcassets/Contents.json"]
+tier = 2
+why = "形を壊すと、絵の束を読めずにアプリの組み立てが止まる。書いた道具の名前と版だけで、動くときに使う値は無く、戻せば直る。"
+
+["ios/App/Bell.swift"]
+tier = 4
+why = "通知の番号の作り方や、許しを断ったときの token の消し方を誤ると、GarenneApp の tell で違う届け先が Mac に渡り、人が断ったあとも通知が送られるか、答え待ちの通知が届かなくなる。"
+
+["ios/App/BoardView.swift"]
+tier = 4
+why = "候補の画面が、見せているチケットと違う ID を board.pick に渡すと、人が選んでいない仕事が「着手してよい」になり、エージェントが動き出す。"
+
+["ios/App/Garenne.entitlements"]
+tier = 4
+why = "通知の環境(aps-environment)や権限を書き違えると、署名したアプリの持つ力が変わり、通知が届かないか、本番と開発の届け先がずれる。"
+
+["ios/App/GarenneApp.swift"]
+tier = 4
+why = "裏に回ったときの remote.stop や、切り替えの絵を隠す Veil を誤ると、アプリを閉じてもターミナルの操作が続くか、質問や登録の番号が切り替えの絵に残る。待っている答えの送りと通知の番号の渡しもここ。"
+
+["ios/App/Info.plist"]
+tier = 4
+why = "平文の http を許す範囲(NSExceptionDomains)を広く書き違えると、Tailscale の外の相手にも http で話せるようになり、登録のトークンが暗号化されずに網に出うる。"
+
+["ios/App/LicensesView.swift"]
+tier = 2
+why = "部品の許諾の文を写し違えると、「使っているソフトウェア」の画面に誤った文が出る。文を見せて閉じるだけで、送るものも、ほかで使う値も無い。"
+
+["ios/App/PairView.swift"]
+tier = 4
+why = "人が確かめる画面に出すつなぐ先と、mac.pair に渡す先がずれるか、確かめを挟まずに進むと、登録の番号と操作の公開鍵が、人の思っていない相手に送られる。"
+
+["ios/App/Passage.swift"]
+tier = 4
+why = "質問の本文の組み立てを誤って文を落とすと、人が違う中身を見て許しを出す。引用で違う範囲を取れば、RunView の quoting から Round.quote を通り、選んでいない文が人の答えに入る。"
+
+["ios/App/RemoteView.swift"]
+tier = 4
+why = "顔・指紋で確かめる FaceHand を誤ると、持ち主を確かめずに操作の署名ができるか、確かめた鍵を何度も使える。一覧の ID と名前がずれれば、人が別のターミナルに打つ。"
+
+["ios/App/RunView.swift"]
+tier = 4
+why = "見せている質問と、押したボタンの渡す質問がずれるか、払っただけの指を答えと数えると、人が選んでいない答えが round.answer から人の答えとして本体に送られ、エージェントが進む。"
+
+["ios/App/ScanView.swift"]
+tier = 4
+why = "読んだ QR を PairLink で確かめずに渡すか、前に読んだものを渡すと、PairView の確かめの画面に違うつなぐ先が出て、人がそのまま押せば、番号と公開鍵が別の相手に渡る。"
+
+["ios/App/TerminalScreen.swift"]
+tier = 4
+why = "部品が自分で返すものを人の打ったものとして送るか、届いた中身の指示でクリップボードやリンクを通すと、Mac のシェルに人の打っていない文字が入るか、端末の中身が外に漏れる。"
+
+["ios/Config.xcconfig"]
+tier = 4
+why = "アプリの ID や Local.xcconfig の読み込みを誤ると、別の名義や別のアプリとして署名して入り、前の登録を読めず、通知の宛て先(topic)も変わる。Team ID をここに書けば、公開のリポジトリに出る。"
+
+["ios/Garenne.xcodeproj/project.pbxproj"]
+tier = 4
+why = "組み立てに入れるもの・署名・Release の設定を書き違えると、端末に入れるアプリに DEBUG の試しの口(環境変数での登録など)や、意図しない部品と権限が入る。"
+
+["ios/Kit/Package.swift"]
+tier = 4
+why = "試験の対象の書き方を誤ると、scripts/ios.sh check から流れるつなぐ先・トークン・答えの送り方の試験が抜け、間違いに気付かないままアプリが入る。アプリ自体はソースをじかに組み立てる。"
+doubt = "試験のための定義だけなので段2と、CI の守りが抜けるので段4の間で迷った"
+
+["ios/Kit/Sources/GarenneKit/Address.swift"]
+tier = 4
+why = "つないでよいアドレスの範囲の判定を誤ると、Door がその先に http で話し、登録の番号とトークンが Tailscale の外の相手に平文で送られる。QR の中身を読むのもここ。"
+
+["ios/Kit/Sources/GarenneKit/Block.swift"]
+tier = 4
+why = "背景の文を分けるときに行を落とすと、AskText に質問の大事な条件が出ず、人がそれを知らないまま許しを出す。画像を違う場所に付けても、証拠を取り違える。"
+
+["ios/Kit/Sources/GarenneKit/Board.swift"]
+tier = 4
+why = "候補の絞り込みや、送る ID・登録先を誤ると、人の押した着手の印が別のチケットか別の Mac に送られ、頼んでいない仕事が始まる。"
+
+["ios/Kit/Sources/GarenneKit/Door.swift"]
+tier = 4
+why = "口へのつなぎで、プロキシ・送り直し・Tailscale の確かめのどれかを誤ると、登録のトークンや番号、人の答えが、Mac でない相手に平文で渡る。"
+
+["ios/Kit/Sources/GarenneKit/Keep.swift"]
+tier = 4
+why = "キーチェーンに置く条件を誤ると、登録のトークンがロック中にも読めるかバックアップに写る。Registration の形を変え間違えれば、前の登録を読めなくなり、人が登録し直すことになる。"
+
+["ios/Kit/Sources/GarenneKit/Line.swift"]
+tier = 4
+why = "ターミナルの操作のつなぎで、送る順や種類を誤るか close が効かないと、打った文字が崩れて Mac のシェルに入るか、切ったはずの操作のつなぎが残る。"
+
+["ios/Kit/Sources/GarenneKit/Mac.swift"]
+tier = 4
+why = "登録と答えの送り先を取り違えると、人の答え・着手の印・通知の番号が、登録し直す前の別の Mac に送られるか、取り消されたトークンが端末に残る。質問を人の番だけに絞る asks もここ。"
+
+["ios/Kit/Sources/GarenneKit/Notice.swift"]
+tier = 4
+why = "clears の見分けを誤ると、Bell が、まだ答え待ちがあるのに出ている通知を裏で全部消す。人が質問に気付かず、答えを待つエージェントの仕事が、アプリを開くまで止まる。"
+doubt = "段3とも言えるが、段4の道(人の言葉・許し・証拠・通知のどれか)もありうるので、重いほうにした。元のわけ:消えるのは端末の通知だけで質問は Mac に残るので段2と、人が気付かず仕事が止まる段3、通知そのものとして段4の間で迷った"
+
+["ios/Kit/Sources/GarenneKit/PhoneProtocol.swift"]
+tier = 4
+why = "本体とやり取りする型の項目を取り違えると、選んだ答えの key・着手するチケット・操作の署名が違う意味で本体に届く。Schema から書き出したものなので、手で直すと本体とずれる。"
+
+["ios/Kit/Sources/GarenneKit/Remote.swift"]
+tier = 4
+why = "切る・開き直すの順番の扱いを誤ると、人が選び直す前のターミナルに打った文字が入るか、裏に回っても操作が切れずに残る。触ったと伝える touched を誤れば、15分で切れる守りも効かない。"
+
+["ios/Kit/Sources/GarenneKit/Round.swift"]
+tier = 4
+why = "答えを送るまでの流れで、質問・選択肢・登録先のどれかを取り違えるか、取り消した答えを送ると、人の選んでいない答えが本体に届き、エージェントが許されたとみなして進む。"
+
+["ios/Kit/Sources/GarenneKit/Seal.swift"]
+tier = 4
+why = "鍵の使い方の決まり(userPresence)を落とすと、顔・指紋なしで操作の署名ができ、鍵を持つだけで Mac のシェルに打てる。署名する文を変え間違えれば、Mac に断られて操作できない。"
+
+["ios/Kit/Sources/GarenneKit/Swipe.swift"]
+tier = 4
+why = "払っているかの判定を誤ると、RunView の「払った指では答えない」(pull == 0 の見張り)と round.swiping() が効かず、払った指が選択肢の上で離れただけで、その答えが送られる。"
+doubt = "ボタンの側にも動きの見張りがあり、誤答まで行くかがはっきりしないので、見た目だけの段2と段4の間で迷った"
+
+["ios/Kit/Sources/GarenneKit/Tailnet.swift"]
+tier = 4
+why = "Tailscale がつながっているかの判定が、いつも「はい」になると、切れているときも Door が送り、携帯の回線の中の同じアドレスの別の相手に、トークンや登録の番号が届きうる。"
+
+["ios/Kit/Tests/GarenneKitTests/KitTests.swift"]
+tier = 1
+why = "試験だけで、アプリには入らない。通信は URLProtocol の振り、登録の置き場も手元の振りで受けるので、間違えても試験が落ちるか見落とすだけで、本物の Mac やキーチェーンには触らない。"
+
+["ios/Kit/Tests/GarenneKitTests/RemoteTests.swift"]
+tier = 1
+why = "試験だけで、アプリには入らない。つなぎも署名の手も試験の中の振りなので、間違えても試験が落ちるか見落とすだけで、本物のターミナルには打たない。"
+
+["ios/Local.example.xcconfig"]
+tier = 1
+why = "人が写して自分の値を書くための見本で、組み立ては読まない。変数の名前を違えても、scripts/ios-device.py の settings が「値が無い」と断るだけ。"
+
+["ios/Terminal/Generated/Quiet.swift"]
+tier = 4
+why = "silentLog の値を逆にすると、開発用に組み立てたアプリが、知らない制御の列を届いた中身ごと記録に書き、残さない約束のターミナルの中身が端末の記録に漏れる。"
+
+["ios/Terminal/Generated/SwiftTermBuildInfo.swift"]
+tier = 4
+why = "版の名前の文字列に余計な字が入ると、SwiftTerm が版の問い合わせ(XTVERSION)への返事に使い、Glass.send から Remote.reply を通って、人の打っていない字として Mac のターミナルに入る。"
+doubt = "決まった版の文字列で、ふつうの書き違いなら表示や見分けが狂うだけなので、段2と段4の間で迷った"
+
+["ios/Terminal/Generated/SwiftTermTerminfo.swift"]
+tier = 4
+why = "表に誤った返事を書くと、中のプログラムの問い合わせ(XTGETTCAP)に SwiftTerm がそのまま返し、Glass.send から Remote.reply を通って、人の打っていない字として Mac のターミナルに入る。"
+doubt = "いまは空の表で、誤っても機能の見分けが狂うだけのことが多いので、段2と段4の間で迷った"
+
+["ios/Terminal/Package.swift"]
+tier = 4
+why = "取り込む部品の場所や、外すもの・入れるものを書き違えると、アプリの組み立てが止まるか、避けている組み立ての道具や別のソースが、Mac のシェルに打てるアプリに入る。"
+
+["ios/Terminal/Tests/WidthTests.swift"]
+tier = 1
+why = "文字の幅の表を読んで、手元のターミナルの部品と比べるだけの試験。返事の送り先は何もしない振りなので、間違えても、幅のずれを見落とすか試験が落ちるだけ。"
+
+["mods/garenne-claude/.claude-plugin/plugin.json"]
+tier = 3
+why = "形を壊すと Claude Code が mod を読めず、立てたセッションに知らせも人の答えも届かなくなり、待っているエージェントの仕事が止まる。本体の find_claude_mod は、このファイルの有無で mod を探す。"
+doubt = "知らせは記録に残り、前の版に戻して立て直せば直るので、段2と段3の間で迷った"
+
+["mods/garenne-claude/hooks/hooks.json"]
+tier = 3
+why = "読み込む先の名前を違えると register.ts が動かず、知らせ・人の答え・手が空いたかの状態がどれも本体とやり取りされなくなり、答えを待つエージェントの仕事が止まる。"
+doubt = "知らせは記録に残り、戻して立て直せば直るので、段2と段3の間で迷った"
+
+["mods/garenne-claude/hooks/register.test.ts"]
+tier = 1
+why = "試験だけで、配る物からは除かれる(flake.nix)。garenne の呼び出し・環境変数・人の入力欄は、fakeCore の振りが全部受けるので、間違えても本物の本体には届かない。"
+
+["mods/garenne-claude/hooks/register.ts"]
+tier = 4
+why = "ほかのセッションの報告を、人の答えの見出し(FROM_ASK)で窓口に渡すと、エージェントが人の許しと取り違えて進む。送る状態と副エージェントの一覧は、cleanup.rs・roles.rs で止めてよいか・片付けてよいかにも使う。"
+
+["mods/garenne-claude/tsconfig.json"]
+tier = 1
+why = "手元で型を見るときの設定だけで、動く mod にも、flake.nix が配る物にも入らない。間違えても、編集の道具の型の検査が効かなくなるだけ。"
+
+["renovate.json"]
+tier = 4
+why = "だれかが設定を替えると、依存の更新が、人の見ないまま自動でマージされる範囲が広がる。"
+
+["rustfmt.toml"]
+tier = 2
+why = "だれかが幅の数字を替えると、書式の検査が落ち、直すまで PR が進まない。戻せば直る。"
+
+["schema/phone.json"]
+tier = 4
+why = "だれかが書き出し直して形を誤ると、iPhone のアプリの型(PhoneProtocol.swift)が変わり、質問の一部を落として見せ、人が足りない中身で許す。"
+doubt = "本体の Rust の型から書き出し、試験がずれを見つけるので段2とも言えるが、答えの形を決めるので段4にした"
+
+["schema/revisions.txt"]
+tier = 4
+why = "だれかが同じ版の番号に違う形を書くと、口の形が違う本体とアプリが同じ版としてつながり、質問の項目が黙って抜けて、人が足りない中身で許す(screen.rs の試験がこの表で番号の重なりを見る)。"
+doubt = "試験と組み立ての確かめが止まるだけなら段2。番号の重なりの見張りが抜ける道があるので段4にした"
+
+["schema/screen.json"]
+tier = 4
+why = "だれかが書き出し直して形を誤ると、Mac のアプリの型(ScreenProtocol.swift)が変わり、質問や答えの項目を落とし、人が足りない中身で許す。"
+doubt = "本体の Rust の型から書き出し、試験がずれを見つけるので段2とも言えるが、答えの形を決めるので段4にした"
+
+["scripts/app.sh"]
+tier = 4
+why = "本体と持ち手の場所や、組み立てるものを取り違えると、人が使う Garenne.app が違う版の本体を立てる。置き場の扱いを誤れば、rm -rf が今のアプリや別のフォルダを消す。"
+
+["scripts/ci-cache-key.sh"]
+tier = 4
+why = "人が流したとき、environment を main だけに絞る確かめを誤ると、ほかのブランチからも署名の鍵を使える。秘密鍵を公開鍵のファイルに書けば、公開のリポジトリに出る。"
+
+["scripts/ci-cache.sh"]
+tier = 4
+why = "CI の cache.yml が sign を流すとき、鍵の一時ファイルを配るフォルダに置くか、args で署名の確かめを緩めると、鍵が漏れるか、すり替わった部品で CI が組み立てる。"
+
+["scripts/ghosttykit.sh"]
+tier = 4
+why = "固定したコミットの確かめが効かなくなると、動いたタグの別のソースが、人の打つキーを全部受ける画面の部品として入る。置き場を誤れば、rm -rf がデータのフォルダの別のものを消す。"
+
+["scripts/ios-device-test.py"]
+tier = 3
+why = "xcrun の振りの渡し方(GARENNE_FAKE_XCRUN)を誤ると、scripts/ios.sh check を流しただけで本物の devicectl と xcodebuild が動き、つないである人の iPhone に触る。"
+doubt = "写した空のリポジトリでは本物の組み立てが通らず、入れるところまでは行かないはずなので、段1と段3の間で迷った"
+
+["scripts/ios-device.py"]
+tier = 4
+why = "入れる相手の選び方を誤ると、人のつないだ別の iPhone にアプリを入れる。mask を誤れば、Team ID・端末の名前や番号が、失敗の出力からエージェントの記録や公開の PR に出る。"
+
+["scripts/ios-sim-test.py"]
+tier = 3
+why = "xcrun の振りや DEVELOPER_DIR の囲いを外してしまうと、scripts/ios.sh check が本物のシミュレーターを立てる・止める。控えの PID を読み違えれば、os.kill が関係の無いプロセスを止める。"
+
+["scripts/ios-sim.py"]
+tier = 4
+why = "queued が人の言葉(GARENNE_IOS_SIM_SAID)の確かめを誤って通すと、人がよいと言っていないのにシミュレーターが立ち、Mac が重くなる。控えの番号を誤れば、人のシミュレーターを止めて中身を消す。"
+doubt = "人の許しの確かめを含むので段4にしたが、壊れるのは手元のシミュレーターとプロセスなので、段3との間で迷った"
+
+["scripts/ios.sh"]
+tier = 4
+why = "CI の apple と人の iPhone への組み立ての入り口。check から試験や端末向けの組み立てが抜けると、壊れたアプリが緑で通る。link が本物の本体の口につなげば、人の Mac のスマホの口が開き、登録の番号が出る。"
+
+["scripts/swiftterm.sh"]
+tier = 4
+why = "固定したコミットとハッシュの確かめを誤ると、別物のソースが、Mac のシェルに打てる iPhone のアプリに入る。置き場を誤れば、rm -rf が関係の無いフォルダを消す。"
+
+["scripts/verify-agent.py"]
+tier = 3
+why = "試しの画面で動く偽のエージェントで、受けたバイトをファイルに書き、OSC 52 で写させる。書き先を誤れば置き場の外のファイルを上書きし、写す合図を誤れば、人のクリップボードの中身が消える。"
+doubt = "動くのは試しの置き場の中だけなので段2と、人のファイルとクリップボードに届きうる段3の間で迷った"
+
+["scripts/verify-tailscaled.py"]
+tier = 4
+why = "この Mac のアドレスに 127.0.0.1 でなく tailnet のものを答えると、本体の tailscale.rs の me が信じて試しの口をそこで開き、だれが来ても「自分のスマホ」と答えるので、ほかの端末を通しうる。"
+doubt = "試しの本体だけの話で、登録の番号も別に要るので、段2と段4の間で迷った"
+
+["scripts/verify.sh"]
+tier = 4
+why = "置き場の env.sh や偽の gh・claude の置き方を誤ると、試しのチケットや質問が人の本物の garenne に入り、本物の GitHub や有料のエージェントに触る。止める相手を誤れば、人の本体やアプリを止める。"
+
+["spec/README.md"]
+tier = 4
+why = "だれかがモデルの直し方や流し方を書き間違えると、エージェントが、許しや片付けの不変条件を弱めたモデルを正しいとして通す。"
+doubt = "説明だけなら段1。モデルを直すときの決まりが入っているので段4にした"
+
+["spec/check.sh"]
+tier = 4
+why = "だれかが失敗の拾い方を間違えると、反例が出ても CI が緑になり、許しと片付けの決まりの守りが無くなる(flake.nix の checks が流す)。"
+
+["spec/delivery.qnt"]
+tier = 3
+why = "だれかが不変条件を弱めると、モデルの検査は緑のまま、これに合わせる決まりのコードが崩れて、知らせが読まれないまま済みになるのを止められない(server/deliver.rs の受け渡し)。"
+doubt = "動くコードではなく段1とも言えるが、コードの決まりをこのモデルに合わせると決めてあるので、使う側の段にした"
+
+["spec/merge_permit.qnt"]
+tier = 4
+why = "だれかが不変条件を弱めると、モデルの検査は緑のまま、これに合わせる決まりのコードが崩れて、人がよいと言っていないマージを止められない(permit.rs・recall.rs)。"
+doubt = "動くコードではなく段1とも言えるが、コードの決まりをこのモデルに合わせると決めてあるので、使う側の段にした"
+
+["spec/policy.als"]
+tier = 4
+why = "だれかが不変条件を弱めると、モデルの検査は緑のまま、これに合わせる決まりのコードが崩れて、方針が求める人の承認が外れる(policy.rs の重ね方)。"
+doubt = "動くコードではなく段1とも言えるが、コードの決まりをこのモデルに合わせると決めてあるので、使う側の段にした"
+
+["spec/task_cleanup.qnt"]
+tier = 3
+why = "だれかが不変条件を弱めると、モデルの検査は緑のまま、これに合わせる決まりのコードが崩れて、ほかに残っていない変更を片付けが消すのを止められない(server/cleanup.rs)。"
+doubt = "動くコードではなく段1とも言えるが、コードの決まりをこのモデルに合わせると決めてあるので、使う側の段にした"
+
+["spec/ticket_done.qnt"]
+tier = 3
+why = "だれかが不変条件を弱めると、モデルの検査は緑のまま、これに合わせる決まりのコードが崩れて、マージされていない PR があるのにチケットが済みになり、仕事が忘れられる(ticket.rs)。"
+doubt = "動くコードではなく段1とも言えるが、コードの決まりをこのモデルに合わせると決めてあるので、使う側の段にした"
+
+["spec/workflow_restart.qnt"]
+tier = 4
+why = "だれかが不変条件を弱めると、モデルの検査は緑のまま、これに合わせる決まりのコードが崩れて、いまの head で通っていない変更が関門とマージに進む(gate.rs・server/merge_steps.rs)。"
+doubt = "動くコードではなく段1とも言えるが、コードの決まりをこのモデルに合わせると決めてあるので、使う側の段にした"

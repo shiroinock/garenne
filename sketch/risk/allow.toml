@@ -1,0 +1,39 @@
+# 軽い段のファイルに書いてあってよい力。1つずつ、読んで確かめたものだけを足す。
+#
+# any    何か所あってもよいもの(段3・4 の部品を、振りをつないで試すところなど)
+# count  いまの数だけよいもの。1か所でも増えたら(減っても)、check が落ちる
+
+["app/Sources/WindowShot/WindowShot.swift"]
+why = "自分のプロセスの窓だけを、画像にして返す(SCShareableContent.currentProcess)。ファイルには書かず、外にも送らない。release では中身が空"
+any = ["import ScreenCaptureKit"]
+
+["crates/garenne-vt/src/lib.rs"]
+why = "unsafe と extern は、端末の解析器を包んだ shim.c の gvt_* を呼ぶところだけ。std::fs::write は試験の中の1か所で、人が GARENNE_WRITE_SCHEMA を付けたときだけ、このリポジトリの幅の表を書き直す"
+["crates/garenne-vt/src/lib.rs".count]
+unsafe = 25
+extern = 1
+"std::fs::write" = 1
+
+["crates/garenne-vt/src/shim.c"]
+why = "この道具は C を読めない。AI が読んで確かめた:libghostty-vt の口を呼ぶだけで、ファイル・通信・プロセスの口は無い"
+any = ["読めない言葉"]
+
+["crates/garenne/tests/core/load.rs"]
+why = "足場(harness.rs)が、環境を空にし、一時の置き場に本体を立てる。その中の本体に聞くだけ"
+any = ["crates/garenne/tests/core/harness.rs::Launcher::with_env", "crates/garenne/tests/core/harness.rs::ok"]
+
+["ios/Kit/Tests/GarenneKitTests/KitTests.swift"]
+why = "URLSession は、振り(FakeDoor の URLProtocol)だけを通す設定で作り、本物の通信はしない。登録の置き場も手元の振り(MemoryKeep)。ほかは、試す相手の部品"
+any = ["URLSession", "Notice.clears", "Door.config", "Trouble.refused", "Tailnet.holds", "Round.line", "Round.length", "Seal.text", "Block.split", "Block.parts", "Address", "PairLink", "Mac", "Door", "Registration", "AnswerReq", "PushReq", "Board", "Seal", "PairReq", "KeepError", "Round", "Swipe", "ImageShown", ".load", ".save"]
+
+["ios/Kit/Tests/GarenneKitTests/RemoteTests.swift"]
+why = "つなぎ(FakeLine)も署名の手(FakeHand)も試験の中の振りで、本物のターミナルには届かない。ほかは、試す相手の部品"
+any = ["Remote.can", "Remote", "Registration", "Address"]
+
+["mods/garenne-claude/hooks/register.test.ts"]
+why = "この道具は TypeScript を読めない。AI が読んで確かめた:garenne の呼び出し・環境変数・入力欄は、fakeCore の振りが全部受ける"
+any = ["読めない言葉"]
+
+["crates/garenne-vt/src/main.rs"]
+why = "garenne_vt の Terminal::write で、手元の解析器にバイトを渡すだけ。ファイルに書く同じ名前のメソッドではない"
+count = { ".write" = 1 }

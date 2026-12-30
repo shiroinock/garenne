@@ -1,0 +1,194 @@
+# 混ざっている建物:1つのファイルに、軽い段(1・2)の仕事と重い段の仕事が同居しているもの。分ける作業はまだしていない。
+# light の名前は、risk.py mixed が「この PR は、軽い側だけを触ったか」を数えるのに使う。
+
+["README.md"]
+names = ["## 画面(試作)", "## iPhone のアプリ(試作)"]
+light = "画面と iPhone のアプリの、見え方と使い方の説明"
+heavy = "開発の決まり・片付け・許し・CI の鍵・エージェントが従うタスクの進め方"
+cut = "見え方の説明を docs/ の別の文書に移し、決まりとコマンドは README に残す"
+
+["app/Sources/Garenne/Board.swift"]
+names = ["TicketState.label", "TicketState.color", "TicketPriority.label", "BoardBadge", "View.card"]
+light = "状態と優先度の名前と色、ツールバーの印、一覧の枠。押しても看板を開くだけ"
+heavy = "BoardState(sync・load・send・add・pick・unpick・order・cancel・turnOn・turnOff)と、頼みを書いて足す TicketForm、断られたわけを出す FailText"
+cut = "BoardState・TicketForm・FailText を残し、名前と色の extension・BoardBadge・card を見た目のファイルに移す"
+
+["app/Sources/Garenne/Commands.swift"]
+names = ["CommandKey", "AppSpot", "AppTip", "Commands.tips"]
+light = "キーの文を作るところと、まだどこにも出していない技の一覧"
+heavy = "AppCommand と、Commands の sessions・panes・workspaces・app(何を動かすか)、CommandItems"
+cut = "操作と run の表を残し、キーの型・技の型・技の一覧を別のファイルに移す"
+
+["app/Sources/Garenne/FlowStrip.swift"]
+names = ["TaskProgress.body", "TaskProgress.line", "TaskProgress.title", "TaskProgress.track", "TaskProgress.count", "TaskProgress.trailing", "FocusedTaskProgress"]
+light = "工程の並びを幅に合わせて並べる見た目と、押すと看板を開くだけのボタン"
+heavy = "工程の意味を決める look・note・plain・help と、SessionsModel の leadRuns・task(of:)・session(in:)"
+cut = "状態を言葉と印に直す計算と、セッションを探す extension を分け、並べる view だけを残す"
+
+["app/Sources/Garenne/ImageDisplay.swift"]
+names = ["ZoomCommand", "ZoomDisplay", "ImageCanvas", "CenteringClipView", "ZoomScrollView", "ImageDisplay"]
+light = "絵を貼る・真ん中に置く・拡大と縮小・動く絵を回す"
+heavy = "SVG を描く SVGSource・SVGRaster、エージェントに渡す画像も読む ImageFile、記録を書く ViewerLog"
+cut = "SVG・ImageFile・ViewerLog をそれぞれ別のファイルに移し、表示の部品だけを残す"
+
+["app/Sources/Garenne/Kanban.swift"]
+names = ["KanbanMarks", "StepDots"]
+light = "札に載せる工程の丸・PR の印・マージ待ちの印を描くだけ(KanbanMarks・StepDots。使うのはこのファイルの KanbanCard だけ)"
+heavy = "札の列分けと質問の割り当て(KanbanItem)、着手・候補に戻す・並べ替え(KanbanState、KanbanRow、DropPlace)、キーを後ろのターミナルに渡さない守り(KanbanKeys)、許しのボタンの言葉(KanbanText)"
+cut = "KanbanMarks と StepDots(終わりのほうの、続いた2つの型)を別のファイルに出し、KanbanCard から呼ぶ"
+
+["app/Sources/Garenne/Monitor.swift"]
+names = ["MonitorGraphs", "MonitorTops", "MonitorTopRow", "MonitorTitle", "MonitorText"]
+light = "重さのグラフ・重いものの一覧・時刻と大きさの文。見せるだけで、頼みは送らない"
+heavy = "列の操作を送る MonitorState と、止める・取り下げる・先に流すを押す MonitorQueue、止める相手の名前を見せる MonitorName"
+cut = "MonitorState・MonitorQueue・MonitorName を残し、グラフと重いものの一覧と文を別のファイルに移す"
+
+["app/Sources/Garenne/Overview.swift"]
+names = ["PaneSnapshots", "TileGrid", "WorkspaceTile", "MiniPanes", "TerminalMirror", "Arrival", "TilePlace", "TileMark"]
+light = "タイルと縮小した絵を描くだけの部品(PaneSnapshots・TileGrid・WorkspaceTile・MiniPanes・TerminalMirror・Arrival・TilePlace・TileMark)"
+heavy = "開け閉めと移り先・命令の通り道・キーの受け手(OverviewState の open・leave・pick・move、OverviewOverlay のタップ、OverviewKeys)"
+cut = "描くだけの部品を別のファイルに移し、OverviewState・OverviewOverlay・OverviewKeys を残す"
+
+["app/Sources/Garenne/Palette.swift"]
+names = ["PaletteSearch", "PaletteLog"]
+light = "打った字での絞り込みと、最近使った操作の記録の読み書き(PaletteSearch・PaletteLog。使うのは、このファイルの PaletteOverlay と PaletteState と試しだけ)"
+heavy = "選んだ操作を、キーを元のペインに戻してから動かす(PaletteState.run・close・whenFocused)、行と操作の対応(PaletteOverlay)"
+cut = "続いて並ぶ PaletteLog と PaletteSearch を別のファイルに出し、状態と一覧の画面を残す"
+
+["app/Sources/Garenne/Panes.swift"]
+names = ["PaneEdges", "SplitView", "PaneFrame"]
+light = "分割の線と枠の形・色・余白(SplitView・PaneEdges・PaneFrame)。比率は Workspace.setRatio に渡すだけで、そちらで範囲に収める。ほかの使う側(Overview・Answer・GarenneApp)も、枠の見た目にだけ使う"
+heavy = "ペインの開け閉め・止める・並べ方の保存(Workspace)、ターミナルの載せ替えとキーの受け手(TerminalStore・TerminalContainer・TerminalHost・FocusSink)、つなぐかの分け方(PaneView)"
+cut = "PaneEdges・SplitView・PaneFrame を、枠と分割の見た目のファイルに出す"
+
+["app/Sources/Garenne/Sessions.swift"]
+names = ["ActivityBadge"]
+light = "セッションの行に出す、エージェントの状態の印と説明(ActivityBadge。使うのはこのファイルの SessionRow だけ)"
+heavy = "答え・役・立てる・止める・一覧の受け取り(SessionsModel)、CLI の呼び出し(GarenneCLI)、相手を見分ける名前と終わったかの判定(name・fullName・isEnded)、付けられる役(RoleName)、知らせの送り手の表示(NoticeBanner)"
+cut = "ActivityBadge だけを別のファイルに出す"
+
+["app/Sources/Garenne/StatusBar.swift"]
+names = ["StatusBar", "extension UsageWindow", "extension AgentUsage", "UsageMeter", "UsageGauge", "UsageDetail", "extension UsagePace", "PaceUnknown", "PaceDetail"]
+light = "使用量のメーター・見込みのグラフ・時刻の文(見せるだけ)"
+heavy = "試しの手順(SelfTest.statusBar)。設定を書き、絵をファイルに書き出す"
+cut = "試しの手順を別のファイルに移す"
+
+["app/Sources/Garenne/Switcher.swift"]
+names = ["SubagentRow", "TaskRow", "SwitcherButton"]
+light = "副エージェントの行・タスクの行・切り替えの画面を開くボタン。見せるか、画面を開くだけ"
+heavy = "SwitcherState・SwitchTree・SwitcherOverlay・SessionMenu・StopAsk・WorkspaceMenu・WorkspaceAlerts(出す・止める・役を付ける)と、選んだものを動かすキーを受ける SearchField"
+cut = "選べない行の見た目とボタンを別のファイルに移し、選ぶ・止める・役を付けるものを残す"
+
+["app/Sources/Garenne/Viewer.swift"]
+names = ["LineNumberRuler", "NoteDisplay", "ClearSplitView"]
+light = "行番号・案内だけの表示・境目の線"
+heavy = "保つ形の ViewerPlace、中身を読む FileContent・TextFile、どのファイルを見せるかを決める ViewerView"
+cut = "行番号と案内の部品を別のファイルに移し、読む・選ぶ・保つものを残す"
+
+["crates/garenne/src/load.rs"]
+names = ["parse_ps", "cpu_time", "Proc", "Known", "Meter", "nix_owner", "simulator_user", "owner", "short", "app", "system", "Keeper", "cpu_percent", "report"]
+light = "ps の答えを読み、重さを持ち主ごとにまとめ、文にして見せる計算。使うのは記録と monitor.rs の表示だけ(parse_ps・cpu_time・Meter・nix_owner・simulator_user・owner・short・app・system・Keeper・cpu_percent・report)"
+heavy = "記録の形と、書く・消す・読む(Work・Owner・Top・Sample・append・prune・read・last・file・dir)と、OS に直に聞く unsafe の部分(load_now・cpu_ticks)"
+cut = "記録の形とファイルの読み書き、OS への問い合わせを残し、まとめる計算と見せる文を別のファイルに出す"
+
+["crates/garenne/src/main.rs"]
+names = ["WorkflowCmd", "workflow", "ProfileCmd", "profile", "warn_reviews", "no_profiles"]
+light = "定義とプロファイルのファイルを読んで、一覧・中身・間違いを端末に出すだけの仕事。workflow と profile(呼ぶのは run だけで、答えを本体は使わない)"
+heavy = "コマンドの振り分けと本体への頼み。main、run、task_cmd、decision_cmd、task_id_for、role_of、start_by_tier、judgements、print_asks、print_task、trials_cmd など"
+cut = "workflow と profile の表示を、routine_cmd.rs と同じように別のファイルに出す。no_profiles は start_by_tier も使うので、公開して呼ぶ"
+
+["crates/garenne/src/monitor.rs"]
+names = ["thin", "spikes", "top", "LoadPoint", "LoadBand", "LoadSpike", "LoadKind", "LoadTop"]
+light = "負荷のグラフと、重いものの一覧を作るところ(thin・spikes・top と、LoadPoint などの型)。使う先は、画面と load.rs の表示だけ"
+heavy = "止める・取り下げる相手を人に見せる、列の一覧(QueueItem・item と、make の running・waiting)"
+cut = "負荷のグラフ用の型と関数を別のファイルに出し、列の一覧と、全部をまとめる make を残す"
+
+["crates/garenne/src/pace.rs"]
+names = ["UsagePace", "UsagePoint", "POINTS", "span", "paces"]
+light = "画面に見せる枠ごとのペースを作る仕事。paces → server/usage.rs の ask_usage → server/screen_conn.rs で画面に流すだけで、始める判断や記録には使わない"
+heavy = "週の枠の読み取りと見込み。Week、Pace、weekly、week、round、pace、Pace の left・behind・early など"
+cut = "UsagePace から paces までを画面用のファイルに出し、week・pace・round は重い側から呼ぶ"
+
+["crates/garenne/src/queue.rs"]
+names = ["print", "tell_waiting", "length"]
+light = "garenne queue の表示と、待つときの一言と、長さを読む形にすること(print・tell_waiting・length)。length を使う stats.rs・doctor.rs も、見せるだけ"
+heavy = "列の記録と順番(Queue・Job・Event)、送ってよいかの見立て(needs_of・Known・simple_commands)、流すこと(run・run_at・wait_turn)"
+cut = "端末に出す文を作る3つの関数だけを別のファイルに出す(画面の一覧の view は、人が止める相手の番号を渡すので重い側に残す)"
+
+["crates/garenne/src/screen.rs"]
+names = ["steps", "visit", "StepView", "StepState", "FlowView", "FlowState", "PrsView"]
+light = "工程の並びと何回目かを組み立てて見せるだけの仕事と、その表示の型(FlowStrip・看板の札・スマホの工程の印に使う。マージの質問の「通ったもの」は ask_words.rs が別に作る)"
+heavy = "人の頼みと答えの形(ScreenRequest・ScreenOp・Reply・Snapshot)、版の幅(REVISION・MIN_REVISION)、変わったかの印(stamp)、リードの宛て先も持つ TaskView::of"
+cut = "工程と PR の進み具合の型と steps・visit を別のファイルに出し、頼みの形・版・stamp・TaskView を残す"
+
+["crates/garenne/src/server/board.rs"]
+names = ["CLOSED", "let with", "let held", "let mut loose", "let past"]
+light = "看板の、チケットの無い仕事・終わった仕事の並べ方(board の中の with・held・loose・past と、LooseTask・TaskRef を作るところ)。見せるだけで、使う側は Mac の看板とスマホの表示"
+heavy = "チケットの中身と呼び名(ticket_view・Names・last_assignee)、オンにする前に人が見る routine の設定(RoutineCard を作るところ)"
+cut = "board から、チケットの無い仕事と終わった仕事を集める部分だけを関数にして、別のファイルに出す"
+
+["crates/garenne/src/server/load.rs"]
+names = ["known", "step_proc"]
+light = "重さのグラフで、プロセスをどの仕事のものと見せるかを引く仕事。known・step_proc(値は crate::load の Meter を通って記録と画面の表示にだけ使われ、止める相手は決めない)"
+heavy = "古い記録を消す・ps を立てる・記録に書く watch_load・look・processes"
+cut = "known と step_proc を、持ち主を引くだけの別のファイルに移し、watch_load から呼ぶ"
+
+["crates/garenne/src/server/phone.rs"]
+names = ["agent", "lead", "AgentShown", "LeadShown"]
+light = "スマホに、窓口とリードの様子(状態・工程・待ち・PR)を見せる形に直す仕事。agent・lead・AgentShown・LeadShown(state からだけ使われ、答えや着手の判断には使わない)"
+heavy = "相手と端末の確かめ・登録・答えと着手の受け付け・通知の送り・画像を渡す(admit・route・registered・pair・answer_from_phone・pick_from_phone・push_once・image)と、質問と候補を見せる state・board_for_phone"
+cut = "リードと窓口の見せ方だけを別のファイルに移し、質問(AskShown)と看板(TicketShown)は重い側に残す"
+
+["crates/garenne/src/server/tickets.rs"]
+names = ["leads", "changed"]
+light = "渡す先を決める材料を集めて見せる仕事(leads・changed)。使う側は garenne ticket leads の表示だけで、渡してよいかは givable と Give・Start の確かめが別に決める"
+heavy = "許しを確かめてチケットを動かす仕事(ticket_op・ticket_change・change・givable・shift)と、済みにする判断(fate_of・finish_all・settle_tickets・holds_ticket)"
+cut = "leads と changed を、材料を集めるだけのファイルに出す。told_room を呼ぶところは change に残す"
+
+["crates/garenne/src/server/waits.rs"]
+names = ["watch_waits", "Hand", "hand", "look", "waiting", "flow_wait", "waits_for_answer", "keep", "save", "Kept"]
+light = "リードが何を待っていたかを見て、統計のために残す仕事(watch_waits・look・waiting ほか)。書いた waits.jsonl を使うのは、garenne stats の集計と doctor の形の検査と、立ち上がりの読み直しだけ"
+heavy = "PR の様子を GitHub に聞き、リードに知らせ、積んだ PR の更新を頼む仕事(watch_prs・look_prs・tell_ends・take_in_lower・save_told・End)"
+cut = "待ちの記録と、PR の見張りとで2つのファイルに分ける。共に使う Prs・Pr と、look_prs が呼ぶ save の置き場だけ決める"
+
+["crates/garenne/src/spent.rs"]
+names = ["read"]
+light = "縮めた行から、道具ごとの使った時間を数えるところ(read)。結果は記録に残るが、使うのは garenne stats の数字だけ"
+heavy = "出力の行を縮めて秘密を落とすところ(shrink・program・millis)と、記録に残る形(Spent)"
+cut = "数えるだけの read を別のファイルに出し、縮めるところと Spent を残す"
+
+["crates/garenne/src/stats.rs"]
+names = ["report", "print", "Report", "NOTES"]
+light = "前の期間と並べて、数字を人に見せるところ(report・print・Report・NOTES)。使うのは garenne stats の出力だけ"
+heavy = "引数を落とす kind、週の記録を書く keep_weekly、残る形(Period・Numbers など)、その中身を数える Records"
+cut = "表示だけを別のファイルに出す。数える Records は、間違えた数字が週の記録に残るので、重い側に置く"
+
+["crates/garenne/src/workflow.rs"]
+names = ["impl std::fmt::Display for StepKind"]
+light = "段の中身を1行の文で見せるところ(StepKind の Display)。使うのは、定義を見せる CLI の出力(main.rs)だけ"
+heavy = "定義の読み込みと確かめ(parse・step・check_links・check_flow・load_text)と、関門の見分け(Step::guards)"
+cut = "「見せる」の節の StepKind の Display を、別のファイルに出す(Tier::name は、ほかでも使うので残す)"
+
+["ios/App/BoardView.swift"]
+names = ["CandidatesView", "Kind"]
+light = "候補の一覧と、優先度・リポジトリの印を並べるだけ(CandidatesView・Kind)。選ぶのは、中身を ID から引き直して見せる次の画面"
+heavy = "中身を見せて、着手してよいにする(CandidateView の body・foot)"
+cut = "一覧の2つの型を別のファイルに移し、CandidateView だけを残す"
+
+["ios/App/RunView.swift"]
+names = ["away", "from", "bars", "mark", "Foot.status"]
+light = "カードの抜ける向きと「あとで」の印の絵、つながり具合の表示(away・from・mark・Foot.status)。答えも許しも決めない"
+heavy = "質問を見せて答えを決める・動いているあいだ押させない・取り消す(card・choices・quoting・follow・armed・WriteView・Foot.band)"
+cut = "位置と絵を返すだけの計算と部品を別のファイルに移し、moving と armed の判断は残す"
+
+["ios/App/TerminalScreen.swift"]
+names = ["Stage.show", "Stage.changed", "Stage.layoutSubviews", "Stage.measure"]
+light = "1字の大きさを測り、行と桁を決めてターミナルを置く(Stage の大きさの計算)。決めた大きさは Remote.resize に行くだけで、打つ中身は変えない"
+heavy = "打ったものを送る・届いた指示を聞かない・触ったことを伝える・開くよう頼む(Mouth・Glass・Touch・TerminalScreen)"
+cut = "Stage を別のファイルに移し、Touch を付けるところ(15分で切れる判断に使う)は重い側に残す"
+
+["ios/Kit/Sources/GarenneKit/Mac.swift"]
+names = ["Trouble.title", "Trouble.hint", "Trouble.errorDescription", "Trouble.recoverySuggestion"]
+light = "つながらないわけを人の言葉にする(Trouble の title・hint・errorDescription・recoverySuggestion)。画面に出すだけで、分かれ道の判断には使わない"
+heavy = "登録・一覧・答え・着手・通知の届け先のやり取り(Mac)"
+cut = "末尾の Trouble の拡張2つを別のファイルに移す"
