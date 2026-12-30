@@ -565,6 +565,7 @@ garenne doctor --json
 - **ディスクの量:** `garenne disk` で、garenne の作業が使っている量(枠・試しの置き場・Claude の一時フォルダ)と、この Mac の空きを出す。Claude と Codex の設定と会話の記録も量るが、予算には数えない。
   - 全部のファイルを見るので時間がかかる。段が終わったときに、前から3時間経っていれば量り、`<データの置き場>/disk.jsonl` に時刻つきで残す。ふだんは最後に量ったものを出し、`--now` で量り直す。空きは、いつもその場で見る。
   - 線は `$XDG_CONFIG_HOME/garenne/disk.toml` で変える(書かなければ `budget_gb = 100`・`free_gb = 30`)。いまは見せるだけで、越えても何もしない。
+  - 枠などが別のディスクにあれば、いちばん少ない空きを出す。読めないフォルダがあれば、その数を添える(その分は、量に入っていない)。
   - 写しと実体を分け合っているもの(APFS の clone)は、消して空く量より多く出ることがある。
 - **Claude の一時フォルダ:** Claude Code は、メモ・画面の写し・背景の作業の出力などを `/tmp/claude-<uid>` に書き、片付けない。garenne が立てる Claude(`garenne start` と、ワークフローの段)の分は、`CLAUDE_CODE_TMPDIR` で `$XDG_STATE_HOME/garenne/claude-tmp`(無ければ `~/.local/state/garenne/claude-tmp`)の、立てた Claude ごとのフォルダに移す(その Claude が Bash から呼ぶ `claude -p` なども、同じフォルダに入る)。
   - 人が直接開いた Claude と、移す前から続いている会話は、前からの場所のまま。garenne が立てた会話の続きを、人がペインで `claude --resume <会話の ID>` と開いたときは、同じフォルダを使い続ける(ID を書かずに開くと、どの会話か立てる前に分からないので、`/tmp` のほうになる)。

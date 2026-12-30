@@ -1366,9 +1366,9 @@ async fn run() -> Result<()> {
             let limits = disk::Limits::load()?;
             let look = match disk::last(&data).filter(|_| !*now) {
                 Some(l) => l,
-                None => disk::measure(&data)?,
+                None => disk::measure(&data),
             };
-            let free = disk::free(&data);
+            let free = disk::least_free(&data);
             if *json {
                 let all = serde_json::json!({"look": look, "used": look.used(), "limits": limits, "free": free});
                 println!("{}", serde_json::to_string_pretty(&all)?);
