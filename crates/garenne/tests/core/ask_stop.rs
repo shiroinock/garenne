@@ -64,6 +64,7 @@ fn only_the_desk_is_made_to_ask_in_the_fixed_form() {
     assert_eq!(run(&desk, &text, false), "");
     let out = run(&desk, text.lines().last().unwrap(), false);
     assert!(out.contains("block") && out.contains("--show"), "{out}");
+    assert_eq!(run(&desk, &text, true), "");
     // 答えたあとは、もう開いていない
     let asks: Vec<serde_json::Value> = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     ok(&l.cli(&["answer", asks[0]["id"].as_str().unwrap(), "no", "--human", "だめ"]));
@@ -78,8 +79,10 @@ fn only_the_desk_is_made_to_ask_in_the_fixed_form() {
     let nowhere = l.core.dir.join("none.sock");
     let o = stop(&l, Some(&desk), &said(bare, false), &[("GARENNE_CORE_SOCK", nowhere.to_str().unwrap())]);
     assert_eq!(o.stdout, b"");
-    let want =
-        ["stopped", "let_go", "fixed", "fine", "stopped", "stopped", "plain", "stopped", "let_go", "unseen", "no_core"];
+    let want = [
+        "stopped", "let_go", "fine", "fine", "stopped", "fixed", "stopped", "plain", "stopped", "let_go", "unseen",
+        "no_core",
+    ];
     assert_eq!(kept(&l), want);
     let stats = ok(&l.cli(&["stats"]));
     assert!(stats.contains("止めた 4(0)"), "{stats}");

@@ -176,28 +176,30 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 
 /// いまのやりとり(人の頼みから、返事が終わるまで)で、この仕組みがもう止めたか。Claude Code の `stop_hook_active` は、ほかの hook が
 /// 続けさせたときにも真になるので、それだけでは決めない
-fn sent_back(log: &[u8], session: &str) -> bool {
+/// 返すのは、すぐ前の返事を止めたのなら `Some(true)`、もっと前なら `Some(false)`、止めていなければ `None`
+fn sent_back(log: &[u8], session: &str) -> Option<bool> {
     let lines = log.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Line>(l).ok());
-    for l in lines.filter(|l| l.session == session && l.did != Did::Unseen) {
+    for (i, l) in lines.filter(|l| l.session == session && l.did != Did::Unseen).enumerate() {
         if l.did == Did::Stopped {
-            return true;
+            return Some(i == 0);
         }
         // やりとりの、はじめの返事まで戻った
         if !l.more {
             break;
         }
     }
-    false
+    None
 }
 
-/// 見つけたものと、もう1度書き直させたあとか(`again`)から、どうするかを決める
-pub fn decide(f: Found, again: bool) -> Did {
-    match (f.loose, again) {
-        (1.., false) => Did::Stopped,
-        (1.., true) => Did::LetGo,
-        (0, true) => Did::Fixed,
-        (0, false) if f.formed == 0 => Did::Plain,
-        (0, false) => Did::Fine,
+/// 見つけたものと、もう止めたか([`sent_back`])から、どうするかを決める
+pub fn decide(f: Found, sent: Option<bool>) -> Did {
+    match (f.loose, sent) {
+        (1.., None) => Did::Stopped,
+        (1.., Some(_)) => Did::LetGo,
+        // 直ったと数えるのは、止めたすぐあとの返事だけ
+        (0, Some(true)) => Did::Fixed,
+        (0, _) if f.formed == 0 => Did::Plain,
+        (0, _) => Did::Fine,
     }
 }
 
@@ -214,6 +216,8 @@ pub async fn hook(sock: &Path, data: &Path, session: &str, raw: Option<String>) 
     let input = raw.and_then(|r| serde_json::from_str::<Input>(&r).ok());
     let more = input.as_ref().is_some_and(|i| i.stop_hook_active);
     let path = data.join(FILE);
+    // 途中で切れた行が残っていれば直す(続けて書くと、どちらも読めなくなる)
+    let log = crate::store::read_repaired(&path);
     let keep = |did, f: Option<Found>| {
         let (formed, loose) = f.map_or((0, 0), |f| (f.formed, f.loose));
         let line = Line { v: LINE_VERSION, at_ms: now_ms(), session: session.into(), did, more, formed, loose };
@@ -227,15 +231,18 @@ pub async fn hook(sock: &Path, data: &Path, session: &str, raw: Option<String>) 
     if res.role != Some(crate::session::Role::Desk) {
         return None;
     }
-    // 途中で切れた行が残っていれば直す(続けて書くと、どちらも読めなくなる)
-    let log = crate::store::read_repaired(&path);
     let Some(input) = input else {
         keep(Did::Unseen, None);
         return None;
     };
     let found = judge(&input.last_assistant_message, &res.permits);
     // 記録を読めなければ、もう止めたかが分からないので、止めたことにする
-    let did = decide(found, more && log.map_or(true, |l| sent_back(&l.unwrap_or_default(), session)));
+    let sent = match log {
+        _ if !more => None,
+        Ok(l) => sent_back(&l.unwrap_or_default(), session),
+        Err(_) => Some(true),
+    };
+    let did = decide(found, sent);
     // 止めたことを残せなければ、次も止めてしまうので、止めない
     (keep(did, Some(found)) && did == Did::Stopped)
         .then(|| serde_json::json!({ "decision": "block", "reason": lacking(found, res.permits.len()) }).to_string())
@@ -327,22 +334,25 @@ mod tests {
                     log.push(b'\n');
                 }
             }
-            assert_eq!(sent_back(&log, "me"), *want, "{before:?}");
+            assert_eq!(sent_back(&log, "me").is_some(), *want, "{before:?}");
         }
     }
 
     #[test]
     fn a_reply_is_sent_back_only_once() {
         let f = |formed, loose| Found { formed, loose };
-        for (f, again, did) in [
-            (f(0, 0), false, Did::Plain),
-            (f(1, 0), false, Did::Fine),
-            (f(1, 1), false, Did::Stopped),
-            (f(0, 1), true, Did::LetGo),
-            (f(1, 0), true, Did::Fixed),
-            (f(0, 0), true, Did::Fixed),
+        for (f, sent, did) in [
+            (f(0, 0), None, Did::Plain),
+            (f(1, 0), None, Did::Fine),
+            (f(1, 1), None, Did::Stopped),
+            (f(0, 1), Some(true), Did::LetGo),
+            (f(0, 1), Some(false), Did::LetGo),
+            (f(1, 0), Some(true), Did::Fixed),
+            (f(0, 0), Some(true), Did::Fixed),
+            (f(1, 0), Some(false), Did::Fine),
+            (f(0, 0), Some(false), Did::Plain),
         ] {
-            assert_eq!(decide(f, again), did, "{f:?} {again}");
+            assert_eq!(decide(f, sent), did, "{f:?} {sent:?}");
         }
     }
 }
