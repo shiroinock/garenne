@@ -161,6 +161,8 @@ extension SelfTest {
             st.go(.note)
             await rest(0.5)
             func scroll(_ v: NSView) -> NSScrollView? {
+                // 後ろに隠してある看板の列は、見ない
+                if v.isHidden { return nil }
                 if let s = v as? NSScrollView, s.convert(s.bounds, to: nil).contains(NSPoint(x: 420, y: w.frame.height - 162)) { return s }
                 return v.subviews.lazy.compactMap(scroll).first
             }
