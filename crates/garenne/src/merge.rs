@@ -1,6 +1,6 @@
 //! マージの設定と、小さい指摘を issue に残す文(外には触らない)。
 //!
-//! 設定は `$XDG_CONFIG_HOME/garenne/merge.toml`。聞かずにマージしてよいかは人が決めることなので、リポジトリの中の方針には
+//! 設定は `$XDG_CONFIG_HOME/garenne/merge.toml`。外に書いてよい先は人が決めることなので、リポジトリの中の方針には
 //! 書けない(PR で変えられないように)。
 
 use crate::flow::Flow;
@@ -9,20 +9,20 @@ use crate::review::Severity;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-/// マージの前に聞くか(前の版からの設定。任せる範囲の表と違えば、慎重なほうにする)
+/// マージの前に聞くか(前の版からの設定。いまは読むだけで、どちらでも人に聞く)
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum When {
     /// 人に聞いてから
     Ask,
-    /// 関門を通ったら、聞かずに
+    /// 関門を通ったら、聞かずに(いまは効かない)
     Auto,
 }
 
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
-    /// 書いていなければ、任せる範囲の表のとおり
+    /// いまは効かない(いつも人に聞く)。前の設定のファイルを、読めないとしないために残す
     pub merge: Option<When>,
     /// 小さい指摘を書く issue の番号(同じリポジトリのもの)
     pub nits: Option<u64>,

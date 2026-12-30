@@ -47,7 +47,7 @@ impl Permit {
 
 /// ふつうのマージの条件のうち、そろったと示せないもの(人に聞くときに並べる)。どの条件も、そろったと言えるときだけ外す
 pub fn unusual(x: &Facts) -> Vec<String> {
-    let mut out: Vec<String> = x.words.iter().map(|w| one_line(w)).collect();
+    let mut out: Vec<String> = x.words.iter().map(|w| crate::visible_line(w)).collect();
     if x.pr.head != x.head {
         out.push("確かめた中身と、PR の中身が違う".into());
     }

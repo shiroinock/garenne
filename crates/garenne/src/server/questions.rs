@@ -88,20 +88,20 @@ pub(super) async fn answer_question(
     // マージしてよいと言ったあとの答えは、マージを待てという意味かもしれない(本体には分からない)ので、選んだだけのものでも、
     // 前の許しを取り消して聞き直す。断られる答えでは取り消さず、受けるものは、答えより先に取り消しを書く
     let again = (ask.clone(), choice.clone(), text.clone(), who.clone());
+    let asker = caller(core, &Some(q.by.clone())).await?;
     with_questions_read(core, move |q| q.check(&again.0, &again.1, again.2, again.3).map(drop)).await??;
     let (by, of) = (q.by.clone(), q.task.clone());
     with_tasks(core, move |t| {
-        // どの仕事のことか分からないもの(窓口が聞いたものなど)は、どの仕事の許しも取り消す
-        let known = of.is_some() || t.all().any(|t| t.sessions.contains(&by));
+        // どの仕事のことか言えるのは、いまその仕事のリードが聞いたものだけ。ほか(窓口が聞いたものなど。元はリードで、まだ仕事に
+        // 入ったままのこともある)は、どの仕事の許しも取り消す
+        let known = of.as_ref().and_then(|of| t.get(of)).is_some_and(|t| !t.closed && asker.leads(t));
         let why = if known {
             "人が、担当のほかの質問に答えた"
         } else {
             "マージしてよいと答えたあとに、窓口などの質問に答えた(どの仕事のことか分からないので、念のため、もう一度聞く)"
         };
-        t.take_back(why, |t| match &of {
-            Some(of) => t.id == *of,
-            None => !known || t.sessions.contains(&by),
-        })
+        // リードが2つ持っていれば、もう一方のことかもしれない
+        t.take_back(why, |t| !known || of.as_ref() == Some(&t.id) || t.sessions.contains(&by))
     })
     .await?;
     let q = with_questions(core, move |q| q.answer(&ask, &choice, text, who)).await?;

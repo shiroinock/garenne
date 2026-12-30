@@ -980,10 +980,14 @@ impl Tasks {
         self.record(id, Event::Spoke { words: "人が「ワークフローをやめる」と答えた".into() })
     }
 
-    /// 前にもらったマージの許しを、取り消す(`why` は、取り消したわけ)。`hit` のタスクのうち、許しが残っているものだけ
+    /// 前にもらったマージの許しを、取り消す(`why` は、取り消したわけ)。`hit` のタスクのうち、進めていて、許しが残っているものだけ
     pub fn take_back(&mut self, why: &str, hit: impl Fn(&TaskRec) -> bool) -> Result<()> {
         use crate::flow::Consent;
-        let allowed = |t: &TaskRec| t.flow.iter().any(|f| f.consents.iter().any(|(c, _)| *c == Consent::Merge));
+        // もう済んだものに書くと、次の PR の質問に、起きていないことが出る
+        let allowed = |t: &TaskRec| {
+            let f = t.flow.as_ref().filter(|f| !t.closed && f.active());
+            f.is_some_and(|f| f.consents.iter().any(|(c, _)| *c == Consent::Merge))
+        };
         let ids: Vec<String> = self.all().filter(|t| allowed(t) && hit(t)).map(|t| t.id.clone()).collect();
         for id in ids {
             self.record(&id, Event::Spoke { words: why.into() })?;

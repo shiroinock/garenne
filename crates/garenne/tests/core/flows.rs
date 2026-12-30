@@ -1585,8 +1585,14 @@ fn a_later_word_takes_the_consent_back() {
 /// マージしてよいと答えたあと、CI を待つあいだに人が何かしたら、前の許しではマージせず、もう一度聞く
 #[test]
 fn what_the_human_does_while_waiting_takes_the_consent_back() {
-    for what in ["選んだだけ", "窓口の質問に答えた", "窓口が言葉を伝えた", "チケットを取りやめた", "担当から外した"]
-    {
+    for what in [
+        "選んだだけ",
+        "窓口の質問に答えた",
+        "ほかの仕事の担当だった窓口の質問に答えた",
+        "窓口が言葉を伝えた",
+        "チケットを取りやめた",
+        "担当から外した",
+    ] {
         let l = Launcher::with_env(FAST);
         let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
         let ticket = std::cell::RefCell::new(String::new());
@@ -1614,6 +1620,14 @@ fn what_the_human_does_while_waiting_takes_the_consent_back() {
         wait_flow(&l, &id, |f| f["at"] == "merge" && f["status"]["state"] == "running");
         match what {
             "選んだだけ" => pick_on_screen(&l, &q, "2"),
+            // 前の仕事に入ったままの窓口
+            "ほかの仕事の担当だった窓口の質問に答えた" => {
+                let repo = task_json(&l, &id)["repo"].as_str().unwrap().to_string();
+                let other = ok(&l.cli(&["task", "new", "--cwd", &repo, "別の仕事"])).trim().to_string();
+                let was = task_json(&l, &other)["lead"].as_str().unwrap().to_string();
+                ok(&l.cli(&["role", &was, "desk"]));
+                pick_on_screen(&l, ok(&l.cli_as(Some(&was), &ask)).trim(), "2");
+            }
             // どの仕事にも入っていないセッションの質問
             "窓口の質問に答えた" => pick_on_screen(&l, ok(&l.cli_as(Some(&desk), &ask)).trim(), "2"),
             "窓口が言葉を伝えた" => {
@@ -1659,6 +1673,10 @@ fn a_refused_act_keeps_the_consent() {
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(lines(dir.join("merges")), 1);
+    // もう済んだ仕事には、取り消しを書かない
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    pick_on_screen(&l, ok(&l.cli_as(Some(&desk), &ask)).trim(), "2");
+    assert!(task_json(&l, &id)["refused_merge"].is_null());
 }
 
 /// 承認と一緒にマージも聞く質問にも、マージの質問と同じものを並べる
