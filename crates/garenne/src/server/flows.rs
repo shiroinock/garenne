@@ -490,6 +490,21 @@ pub(super) async fn new_head(core: &Arc<Core>, t: &crate::task::TaskRec) -> Resu
     Ok((!same && !raised && !heard).then_some(head))
 }
 
+/// 止まって聞いた commit(直してから上げたなら、上げたときのもの)のあとに進んでいるなら、中身も変わったか。進んでいなければ無し
+/// (`FlowProceed` が断る形と合わせる)
+pub(super) async fn moved(t: &crate::task::TaskRec) -> Option<bool> {
+    let f = t.flow.as_ref()?;
+    let crate::flow::FlowStatus::Asking { head: asked, .. } = &f.status else { return None };
+    let asked = f.raised_head.as_ref().or(asked.as_ref())?.clone();
+    let dir = PathBuf::from(&t.worktree);
+    let look = move || {
+        let git = |a: &str| crate::worktree::git(&dir, &["rev-parse", a]).ok();
+        let head = git("HEAD")?;
+        (head != asked).then(|| git("HEAD^{tree}") != git(&format!("{asked}^{{tree}}")))
+    };
+    tokio::task::spawn_blocking(look).await.ok().flatten()
+}
+
 /// 上限まで落ちた段が、直してコミットされたら、やり直すかを窓口に聞く(人の画面からは引っ込める)
 pub(super) async fn watch_fixed(core: Arc<Core>) {
     let every = std::env::var("GARENNE_FIXED_POLL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5000);
@@ -505,10 +520,12 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
         for t in tasks.await.unwrap_or_default() {
             let Some(id) = t.flow.as_ref().map(|f| crate::ask::flow_id(&t.id, f.asked)) else { continue };
             let desk = holder_of(&core, crate::session::Role::Desk).await.ok();
+            let no_desk = desk.is_none();
             let to = desk.filter(|_| t.open_holds().next().is_none());
             // コミットしていない変更が残っていても、人からは引っ込むので、窓口には知らせる。片付いたら、やり直せると知らせ直す
             let head = new_head(&core, &t).await.unwrap_or_default();
             let clean = head.is_some() && fixed_head(&core, &t).await.is_ok_and(|h| h.is_some());
+            let seen = head.clone();
             let before: Option<(String, String, bool)> = told.get(&id).cloned().flatten();
             let known = |to: &String, head: &String| {
                 before.as_ref().is_some_and(|(t, h, c)| (t, h) == (to, head) && (*c || !clean))
@@ -528,6 +545,10 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
                     continue;
                 }
                 now.insert(id, Some((to, head, clean)));
+            } else if no_desk && let Some(head) = seen {
+                // 窓口がいなければ人に出すので、画面に流し直す
+                let ready = clean && super::tasks::task_state(&core, &t).await == super::tasks::Doing::Rested;
+                now.insert(id, Some((String::new(), head, ready)));
             } else {
                 now.insert(id, before);
             }
