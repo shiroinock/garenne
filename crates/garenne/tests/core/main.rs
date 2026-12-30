@@ -11,6 +11,7 @@ mod inbox;
 mod lifecycle;
 mod load;
 mod names;
+mod operate;
 mod phone;
 mod policy;
 mod profile;

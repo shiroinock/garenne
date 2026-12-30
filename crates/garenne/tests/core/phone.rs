@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// tailscaled の振り。試験の相手はどれも 127.0.0.1 なので、つないできたのが誰かは `peer` で決める
-struct Tailnet {
+pub struct Tailnet {
     peer: Arc<Mutex<Value>>,
 }
 
@@ -50,20 +50,20 @@ impl Tailnet {
     }
 }
 
-struct Got {
-    status: u16,
-    head: String,
+pub struct Got {
+    pub status: u16,
+    pub head: String,
     body: Vec<u8>,
 }
 
 impl Got {
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&self.body)))
     }
 }
 
 /// 1つのつなぎで1つ頼む。`head` は足すヘッダー。Host が無ければ、正しいものを付ける
-fn http(at: &str, method: &str, path: &str, head: &[(&str, &str)], body: &str) -> Got {
+pub fn http(at: &str, method: &str, path: &str, head: &[(&str, &str)], body: &str) -> Got {
     let mut s = TcpStream::connect(at).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let mut req = format!("{method} {path} HTTP/1.1\r\nconnection: close\r\ncontent-length: {}\r\n", body.len());
@@ -80,8 +80,8 @@ fn http(at: &str, method: &str, path: &str, head: &[(&str, &str)], body: &str) -
     Got { status, head: head.to_lowercase(), body: all[end + 4..].to_vec() }
 }
 
-struct Site {
-    at: String,
+pub struct Site {
+    pub at: String,
 }
 
 impl Site {
@@ -89,10 +89,10 @@ impl Site {
         let url = view["phone"]["url"].as_str().unwrap_or_else(|| panic!("待ち受けていない: {view}"));
         Site { at: url.trim_start_matches("http://").trim_end_matches('/').to_string() }
     }
-    fn get(&self, path: &str, token: &str) -> Got {
+    pub fn get(&self, path: &str, token: &str) -> Got {
         http(&self.at, "GET", path, &[("x-garenne", "1"), ("authorization", &format!("Bearer {token}"))], "")
     }
-    fn post(&self, path: &str, token: &str, body: Value) -> Got {
+    pub fn post(&self, path: &str, token: &str, body: Value) -> Got {
         let head = [("x-garenne", "1"), ("authorization", &format!("Bearer {token}"))];
         http(&self.at, "POST", path, &head, &body.to_string())
     }
@@ -104,21 +104,21 @@ impl Site {
     }
 }
 
-fn code(s: &mut Screen) -> String {
+pub fn code(s: &mut Screen) -> String {
     let r = done(s.ask(json!({"op": "phone_pair"})));
     r["phone"]["pairing"]["code"].as_str().unwrap().to_string()
 }
 
-fn done(r: Value) -> Value {
+pub fn done(r: Value) -> Value {
     assert_eq!(r["ok"], true, "{r}");
     r
 }
 
-fn launch() -> (Launcher, Tailnet) {
+pub fn launch() -> (Launcher, Tailnet) {
     launch_with(|_, _| {})
 }
 
-fn launch_with(more: impl FnOnce(&std::path::Path, &mut std::process::Command)) -> (Launcher, Tailnet) {
+pub fn launch_with(more: impl FnOnce(&std::path::Path, &mut std::process::Command)) -> (Launcher, Tailnet) {
     // 振りのソケットの場所は、置き場が決まってから分かるので、本体を立て直して渡す
     let mut l = Launcher::new();
     let t = Tailnet::start(&l);
@@ -136,7 +136,7 @@ fn launch_with(more: impl FnOnce(&std::path::Path, &mut std::process::Command)) 
     (l, t)
 }
 
-fn on(s: &mut Screen) -> Site {
+pub fn on(s: &mut Screen) -> Site {
     Site::of(&done(s.ask(json!({"op": "phone_switch", "on": true}))))
 }
 

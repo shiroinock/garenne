@@ -268,10 +268,75 @@
       ],
       "type": "object"
     },
+    "OperateIn": {
+      "description": "端末から本体へ",
+      "oneOf": [
+        {
+          "description": "`garenne-operate-v1`・つなぐ先(`アドレス:ポート`)・端末の ID・乱数を、改行でつないだ文への署名(ECDSA P-256、SHA-256。\nr と s を並べた 64 バイトを base64 に)",
+          "properties": {
+            "signature": {
+              "type": "string"
+            },
+            "t": {
+              "const": "proof",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "signature"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "OperateOut": {
+      "description": "本体から端末へ",
+      "oneOf": [
+        {
+          "description": "つないだらすぐ送る。乱数(32 バイトの16進)を入れた文に、端末の鍵で署名して返す",
+          "properties": {
+            "nonce": {
+              "type": "string"
+            },
+            "t": {
+              "const": "prove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "nonce"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "確かめが通った",
+          "properties": {
+            "t": {
+              "const": "ready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PairReq": {
       "properties": {
         "code": {
           "type": "string"
+        },
+        "key": {
+          "default": null,
+          "description": "端末の中の鍵の、公開鍵(P-256。X9.63 の圧縮しない形を base64 に)。付けると、Mac の画面で「操作もできる」に上げられる。あとからは\n足せない",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -282,6 +347,13 @@
     "Paired": {
       "description": "登録できた答え",
       "properties": {
+        "id": {
+          "description": "端末の ID(操作の確かめで署名する文に入れる。前の版の本体は付けない)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "token": {
           "type": "string"
         }
@@ -575,6 +647,12 @@
     "board": {
       "$ref": "#/$defs/BoardReply"
     },
+    "operate_in": {
+      "$ref": "#/$defs/OperateIn"
+    },
+    "operate_out": {
+      "$ref": "#/$defs/OperateOut"
+    },
     "pair": {
       "$ref": "#/$defs/PairReq"
     },
@@ -602,7 +680,9 @@
     "answer",
     "pick",
     "push",
-    "refused"
+    "refused",
+    "operate_out",
+    "operate_in"
   ],
   "title": "garenne のスマホの口",
   "type": "object"

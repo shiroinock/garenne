@@ -8,6 +8,7 @@
 //! 4. 登録した端末のトークン。登録したときと同じ端末からであること
 
 use super::*;
+use crate::operate::{Stage, Stages};
 use crate::phone::{Device, Phone, PhonePairing, PhoneView};
 use crate::screen::{FlowState, StepState, TaskView};
 use crate::tailscale::{self, Me, Node};
@@ -51,12 +52,42 @@ pub(super) struct PhoneDoor {
     on: tokio::sync::watch::Sender<bool>,
     /// 待ち受けている場所か、待ち受けられないわけ
     at: Mutex<Option<Result<String, String>>>,
+    /// 端末ごとの段(`rec` の鍵を持ったまま取ってよい。逆はしない)
+    stages: Mutex<Stages>,
+    /// 操作のつなぎを切る端末
+    pub(super) cut: tokio::sync::broadcast::Sender<Cut>,
+}
+
+/// 操作のつなぎを切る相手
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Cut {
+    Device(String),
+    All(&'static str),
 }
 
 impl PhoneDoor {
-    pub(super) fn new(rec: Phone) -> Self {
+    pub(super) fn new(rec: Phone, stages: Stages) -> Self {
         let on = tokio::sync::watch::channel(rec.on()).0;
-        PhoneDoor { rec: Mutex::new(rec), on, at: Mutex::new(None) }
+        let cut = tokio::sync::broadcast::channel(16).0;
+        PhoneDoor { rec: Mutex::new(rec), on, at: Mutex::new(None), stages: Mutex::new(stages), cut }
+    }
+
+    pub(super) fn stages(&self) -> std::sync::MutexGuard<'_, Stages> {
+        self.stages.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 端末を「答えるだけ」に戻し、操作しているつなぎを切る。書くのを待たずに切る(ディスクが遅くても、書けなくても効くように)
+    fn lower(&self, id: &str) -> Result<()> {
+        // 段の鍵は、ほかの記録を書いているあいだ待たされる。先に切り、下げてから、そのすき間に始めたものをもう一度切る
+        let _ = self.cut.send(Cut::Device(id.into()));
+        self.stages().forget(id);
+        let _ = self.cut.send(Cut::Device(id.into()));
+        self.stages().settle()
+    }
+
+    /// 操作しているつなぎを、全部切る
+    pub(super) fn cut_all(&self, why: &'static str) {
+        let _ = self.cut.send(Cut::All(why));
     }
 
     fn set_at(&self, at: Option<Result<String, String>>) {
@@ -68,7 +99,7 @@ impl PhoneDoor {
     }
 }
 
-async fn with_phone<T: Send + 'static>(
+pub(super) async fn with_phone<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Phone) -> Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -83,6 +114,8 @@ pub(super) enum PhoneAct {
     Pair,
     Unpair,
     Remove(String),
+    /// 操作もできるようにする(しないなら、答えるだけに戻す)
+    Stage(String, bool),
 }
 
 pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneView> {
@@ -90,9 +123,17 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
     match act {
         PhoneAct::Show => {}
         PhoneAct::Switch(on) => {
+            // 登録の記録の鍵は、ほかの行を書いているあいだ待たされるので、先にも切る(下の2つも同じ)
+            if !on {
+                core.phone.cut_all("口が切れた");
+            }
             let c = core.clone();
             // 続けて押されても、記録と口の様子が食い違わないように、記録の鍵を持ったまま伝える
             with_phone(core, move |p| {
+                // 操作しているつなぎは、切ったことを書くのを待たずに切る(始めかけのものは、この鍵を待ってから、切れているのを見る)
+                if !on {
+                    c.phone.cut_all("口が切れた");
+                }
                 let done = p.switch(on);
                 // 書けなくても、切ることは効いている
                 let on = p.on();
@@ -125,8 +166,17 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
             .await?
         }
         PhoneAct::Remove(id) => {
+            let _ = core.phone.cut.send(Cut::Device(id.clone()));
             let gone = id.clone();
-            let removed = with_phone(core, move |p| p.remove(&id)).await;
+            let c = core.clone();
+            let removed = with_phone(core, move |p| {
+                // 操作しているつなぎは、取り消したことを書くのを待たずに切る
+                if let Err(e) = c.phone.lower(&id) {
+                    eprintln!("garenne: 取り消した端末の、操作の許しを消したことを書けない: {e:#}");
+                }
+                p.remove(&id)
+            })
+            .await;
             // 取り消したら、通知の届け先もその場で捨てる(取り消しは書けなくても効くので、届け先も待たずに。捨てたことを
             // 書けなければ、次に見回ったときに書き直す)
             if let Err(e) = with_push(core, move |p| p.set(&gone, None)).await {
@@ -134,11 +184,31 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
             }
             removed?
         }
+        PhoneAct::Stage(id, operate) => {
+            if !operate {
+                let _ = core.phone.cut.send(Cut::Device(id.clone()));
+            }
+            let c = core.clone();
+            // 登録の記録の鍵を持ったまま変える(取り消しと重なって、無い端末の段が残らないように)
+            with_phone(core, move |p| match (operate, p.has_key(&id)) {
+                (_, None) => bail!("その端末は登録されていない(もう取り消した)"),
+                (true, Some(false)) => {
+                    bail!("この端末の鍵を受け取っていない。端末の登録を取り消して、もう一度登録する")
+                }
+                (true, Some(true)) => c.phone.stages().raise(&id),
+                (false, Some(_)) => c.phone.lower(&id),
+            })
+            .await?
+        }
     }
-    let view = with_phone(core, |p| {
+    let c = core.clone();
+    let view = with_phone(core, move |p| {
         // 前に書けなかった行は、窓を開いているあいだに書き直す
         let _ = p.settle();
-        Ok(p.view())
+        let (mut view, mut stages) = (p.view(), c.phone.stages());
+        let _ = stages.settle();
+        view.devices.iter_mut().for_each(|d| d.operate = stages.of(&d.id) == Stage::Operate);
+        Ok(view)
     })
     .await?;
     let (url, error) = match core.phone.url().filter(|_| view.on) {
@@ -157,6 +227,8 @@ pub(super) async fn run_phone(core: Arc<Core>) {
         loop {
             tokio::time::sleep(RECHECK).await;
             let _ = with_phone(&c, |p| p.settle()).await;
+            let c = c.clone();
+            let _ = tokio::task::spawn_blocking(move || c.phone.stages().settle()).await;
         }
     });
     let mut on = core.phone.on.subscribe();
@@ -236,11 +308,14 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
         }
     }
     let admitted = who.clone();
+    // 操作のつなぎに切り替わったら、このつなぎの作業の中で続ける(口を切ると、一緒に止まるように)
+    let operate = Arc::new(Mutex::new(None));
+    let (slot, inner) = (operate.clone(), core.clone());
     let service = hyper::service::service_fn(move |req| {
-        let (core, who, host) = (core.clone(), admitted.clone(), host.clone());
+        let (core, who, host, slot) = (inner.clone(), admitted.clone(), host.clone(), slot.clone());
         async move {
             let res = match who {
-                Ok(node) => route(&core, &node, &host, req).await,
+                Ok(node) => route(&core, &node, &host, &slot, req).await,
                 Err(why) if why.starts_with(UNSURE) => refuse(StatusCode::FORBIDDEN, UNSURE),
                 Err(why) => refuse(StatusCode::FORBIDDEN, &why),
             };
@@ -254,7 +329,11 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
         .header_read_timeout(if who.is_ok() { READ_TIMEOUT } else { REFUSE_TIMEOUT })
         .max_buf_size(16 << 10);
     // 相手が切ったなどの失敗は、書かない
-    let _ = http.serve_connection(TokioIo::new(stream), service).await;
+    let _ = http.serve_connection(TokioIo::new(stream), service).with_upgrades().await;
+    let start = operate.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(s) = start {
+        super::operate::run(core, s).await;
+    }
 }
 
 /// 通してよい相手か。この Mac のことも、つなぎごとに聞き直す(ログインし直して ID が変わったすぐあとに、この Mac を
@@ -274,7 +353,7 @@ async fn admit(peer: SocketAddr) -> Result<Node, String> {
     }
 }
 
-type Res = hyper::Response<Full<Bytes>>;
+pub(super) type Res = hyper::Response<Full<Bytes>>;
 
 fn body(status: StatusCode, kind: &'static str, bytes: impl Into<Bytes>) -> Res {
     let mut r = hyper::Response::new(Full::new(bytes.into()));
@@ -307,7 +386,23 @@ fn guarded(mut r: Res) -> Res {
     r
 }
 
-async fn route(core: &Arc<Core>, node: &Node, host: &str, req: hyper::Request<Incoming>) -> Res {
+/// 頼みごとに要る段。ここに無い頼みは断る(足すときは、docs/SECURITY.md の「操作もできる」と見比べる)
+fn needs(get: bool, path: &str) -> Option<Stage> {
+    match (get, path) {
+        (true, "/api/state" | "/api/board") | (false, "/api/answer" | "/api/pick" | "/api/push") => Some(Stage::Answer),
+        (true, p) if p.starts_with("/api/image/") => Some(Stage::Answer),
+        (true, "/api/operate") => Some(Stage::Operate),
+        _ => None,
+    }
+}
+
+async fn route(
+    core: &Arc<Core>,
+    node: &Node,
+    host: &str,
+    operate: &Mutex<Option<super::operate::Start>>,
+    req: hyper::Request<Incoming>,
+) -> Res {
     let one = |k: header::HeaderName| {
         let mut all = req.headers().get_all(k).iter();
         all.next().filter(|_| all.next().is_none()).and_then(|v| v.to_str().ok())
@@ -336,7 +431,18 @@ async fn route(core: &Arc<Core>, node: &Node, host: &str, req: hyper::Request<In
         Ok(d) => d,
         Err(r) => return *r,
     };
+    let Some(need) = needs(get, &path) else { return refuse(StatusCode::NOT_FOUND, "無い") };
+    if core.phone.stages().of(&device.id) < need {
+        return refuse(StatusCode::FORBIDDEN, "この端末は「答えるだけ」。操作するには、Mac の画面で許す");
+    }
     match (get, path.as_str()) {
+        (true, "/api/operate") => match super::operate::accept(req, device, host) {
+            Ok((res, start)) => {
+                *operate.lock().unwrap_or_else(|e| e.into_inner()) = Some(start);
+                res
+            }
+            Err(why) => refuse(StatusCode::BAD_REQUEST, why),
+        },
         (true, "/api/state") => state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
         (true, "/api/board") => board_for_phone(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
         (false, "/api/pick") => pick_from_phone(core, device, &token, node, busy, req).await,
@@ -376,19 +482,26 @@ async fn read<T: serde::de::DeserializeOwned>(req: hyper::Request<Incoming>) -> 
 #[derive(Deserialize, JsonSchema)]
 struct PairReq {
     code: String,
+    /// 端末の中の鍵の、公開鍵(P-256。X9.63 の圧縮しない形を base64 に)。付けると、Mac の画面で「操作もできる」に上げられる。あとからは
+    /// 足せない
+    #[serde(default)]
+    key: Option<String>,
 }
 
 async fn pair(core: &Arc<Core>, node: &Node, req: hyper::Request<Incoming>) -> Res {
-    let PairReq { code } = match read(req).await {
+    let PairReq { code, key } = match read(req).await {
         Ok(r) => r,
         Err(r) => return *r,
     };
+    if key.as_deref().is_some_and(|k| crate::operate::read_key(k).is_err()) {
+        return refuse(StatusCode::BAD_REQUEST, "端末の鍵の形が違う");
+    }
     let (id, name) = (node.id.clone(), node.name.clone());
     let shown = name.clone();
-    match with_phone(core, move |p| p.pair(&code, &id, &name)).await {
-        Ok(token) => {
+    match with_phone(core, move |p| p.pair(&code, &id, &name, key)).await {
+        Ok((token, id)) => {
             eprintln!("garenne: スマホの口に端末を登録した: {shown}");
-            json(StatusCode::OK, &Paired { token })
+            json(StatusCode::OK, &Paired { token, id: Some(id) })
         }
         Err(e) => refuse(StatusCode::FORBIDDEN, &format!("{e:#}")),
     }
@@ -780,6 +893,8 @@ struct PhoneProtocol {
     pick: PickReq,
     push: PushReq,
     refused: Refused,
+    operate_out: super::operate::OperateOut,
+    operate_in: super::operate::OperateIn,
 }
 
 /// `/api/state` の答え
@@ -806,6 +921,9 @@ struct BoardReply {
 #[derive(Serialize, JsonSchema)]
 struct Paired {
     token: String,
+    /// 端末の ID(操作の確かめで署名する文に入れる。前の版の本体は付けない)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
 }
 
 /// 断るときの答え
