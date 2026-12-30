@@ -7629,6 +7629,13 @@
               "$ref": "#/$defs/File"
             },
             "type": "object"
+          },
+          "late": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
           }
         },
         "required": [

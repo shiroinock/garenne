@@ -43,7 +43,10 @@ pub enum Did {
     TicketWritten,
     TicketEdited,
     TicketMoved,
+    /// 人に聞いた
     Asked,
+    /// 人でなく、エージェントが答えるものを聞いた
+    AskedAgent,
     Answered,
     /// 答えが要らなくなった(取り下げた・古くなった)
     AskGone,
@@ -78,7 +81,8 @@ impl Did {
             Did::TicketWritten => "書いた",
             Did::TicketEdited => "書き直した",
             Did::TicketMoved => "状態が変わった",
-            Did::Asked => "聞いた",
+            Did::Asked => "人に聞いた",
+            Did::AskedAgent => "エージェントに聞いた",
             Did::Answered => "答えた",
             Did::AskGone => "答えが要らなくなった",
             Did::Noticed => "知らせが届いた",
@@ -178,6 +182,9 @@ struct File {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Marks {
     files: BTreeMap<String, File>,
+    /// 使い始めたときに読めなかった記録。読めるようになったら、そこまでを読んだとする(古いものが、一度に出ないように)
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    late: BTreeSet<String>,
 }
 
 pub(crate) fn shape() -> crate::records::Form {
@@ -206,6 +213,15 @@ impl Marks {
         crate::discard::swap(&tmp, &path).with_context(|| format!("{FILE} を書けない"))
     }
 
+    /// `old` にだけある記録(いまは読めないもの)の印を、前のまま残す
+    fn with(mut self, old: Marks) -> Marks {
+        for (file, f) in old.files {
+            self.files.entry(file).or_insert(f);
+        }
+        self.late.extend(old.late);
+        self
+    }
+
     fn has(&self, k: &Key) -> bool {
         self.files.get(&k.file).is_some_and(|f| k.line < f.upto || f.more.contains(&(k.line, k.nth)))
     }
@@ -224,7 +240,7 @@ impl Marks {
             let more = keys.iter().filter(|k| k.line >= upto && read(k)).map(|k| (k.line, k.nth)).collect();
             files.insert(file.to_string(), File { upto, more });
         }
-        Marks { files }
+        Marks { files, late: BTreeSet::new() }
     }
 
     /// 頼まれたとおりに動かす。`all` は、いまある出来事の全部を、起きた順に
@@ -257,7 +273,8 @@ impl Marks {
 /// 記録から読み出した出来事の全部(起きた順)と、読めなかった記録
 pub struct All {
     list: Vec<(Key, Fact)>,
-    unknown: Vec<String>,
+    /// 記録の名前と、読めないわけ
+    unknown: Vec<(String, String)>,
 }
 
 impl All {
@@ -271,7 +288,7 @@ impl All {
                     list.push((Key { file: file.clone(), line: f.line, nth: before.1 }, f));
                 }
             }
-            Err(e) => unknown.push(format!("{file}: {e:#}")),
+            Err(e) => unknown.push((file, format!("{e:#}"))),
         };
         let read = |p: &str| -> Result<Vec<u8>> {
             let mut raw = read_only(&data.join(p))?.unwrap_or_default();
@@ -280,7 +297,6 @@ impl All {
             Ok(raw)
         };
         let mut titles = Titles::default();
-        // 人の答えの写しとして、答えたことを伝えた知らせ(宛て先と通し番号)
         let mut copies = Copies::new();
         match names(&data.join("tasks"), "") {
             Ok(ids) => {
@@ -298,9 +314,6 @@ impl All {
         titles.learn(tickets.as_deref().unwrap_or_default());
         add("tickets".into(), tickets);
         let questions = read("questions.jsonl").map(|raw| crate::question::facts(&raw, &mut copies));
-        let answered = questions.iter().flatten().filter(|f| f.did == Did::Answered);
-        let answered = answered.filter_map(|f| if let Thing::Ask(q) = &f.thing { Some(q.clone()) } else { None });
-        let answered: BTreeSet<String> = answered.collect();
         add("questions".into(), questions);
         add("waits".into(), read("waits.jsonl").map(|raw| crate::waits::facts(&raw)));
         // 知らせは、メインエージェントに、その役のあいだに届いたものだけ(ほかは、人に向けたものでない)
@@ -309,7 +322,7 @@ impl All {
         add("sessions".into(), desks.as_ref().map(|_| lost).map_err(|e| anyhow::anyhow!("{e:#}")));
         for (id, times) in desks.unwrap_or_default() {
             let raw = read(&format!("inbox/{id}.jsonl"));
-            let got = raw.map(|raw| crate::store::facts(&id, &raw, &answered, &copies));
+            let got = raw.map(|raw| crate::store::facts(&id, &raw, &copies));
             let mine = |f: &Fact| times.iter().any(|(from, to)| (*from..*to).contains(&f.at_ms));
             add(format!("inbox/{id}"), got.map(|v| v.into_iter().filter(mine).collect()));
         }
@@ -335,7 +348,7 @@ impl All {
             title: f.title.clone(),
             note: f.note.clone(),
         });
-        Since { unread: unread.collect(), unknown: self.unknown.clone() }
+        Since { unread: unread.collect(), unknown: self.unknown.iter().map(|(f, e)| format!("{f}: {e}")).collect() }
     }
 }
 
@@ -349,8 +362,8 @@ impl Titles {
     }
 }
 
-/// 知らせのうち、ほかの出来事の写しだと分かっているもの(宛て先と通し番号)
-pub(crate) type Copies = BTreeSet<(String, u64)>;
+/// 人の答えを知らせる文(答えた出来事と同じことなので、知らせとしては数えない)
+pub(crate) type Copies = BTreeSet<String>;
 
 /// フォルダの中のものの名前(`end` で終わるものから、`end` を取る)
 fn names(dir: &Path, end: &str) -> Result<BTreeSet<String>> {
@@ -397,14 +410,25 @@ pub fn look(data: &Path) -> Result<Since> {
 }
 
 fn marks(data: &Path, all: &All) -> Result<Marks> {
-    if let Some(m) = Marks::load(data)? {
-        return Ok(m);
-    }
-    // 読めない記録があるまま始めると、読めるようになったときに、古いものが全部出る
-    if !all.unknown.is_empty() {
-        anyhow::bail!("読めない記録があるので、読んだ所を決められない: {}", all.unknown.join("、"));
-    }
-    let m = Marks::of(&all.keys(), |_| true);
+    let bad = |name: &str| all.unknown.iter().any(|(f, _)| f == name);
+    let m = match Marks::load(data)? {
+        Some(m) if m.late.iter().all(|f| bad(f)) => return Ok(m),
+        Some(mut m) => {
+            // 使い始めたときに読めなかったものが、読めるようになった。フォルダごと読めなかったなら、その中の全部
+            let (late, ready) = std::mem::take(&mut m.late).into_iter().partition(|f| bad(f));
+            let ready: BTreeSet<String> = ready;
+            let in_ready = |f: &str| {
+                let dir = if f.starts_with("inbox/") { "sessions" } else { f.split('/').next().unwrap_or(f) };
+                ready.contains(f) || ready.contains(dir)
+            };
+            let new = Marks::of(&all.keys(), |k| m.has(k) || in_ready(&k.file));
+            Marks { late, ..new.with(m) }
+        }
+        None => {
+            let late = all.unknown.iter().map(|(f, _)| f.clone()).collect();
+            Marks { late, ..Marks::of(&all.keys(), |_| true) }
+        }
+    };
     m.save(data)?;
     Ok(m)
 }
@@ -417,20 +441,23 @@ pub fn mark(data: &Path, act: &MarkAct) -> Result<Since> {
     keep(data, &all, old, now)
 }
 
-/// 人が `thing` に直に手を付けた(答えた・選んだ・取りやめた)。そこまでの、そのものの出来事を読んだとする
+/// 人が `thing` に直に手を付けた(答えた・選んだ・取りやめた)。そこまでの、そのものの出来事を読んだとする。質問は、答えたところまで
+/// (そのあとに聞き直したものは残す)。同じチケットのことで届いた知らせは、見たとは限らないので残す
 pub fn touched(data: &Path, thing: &Thing) -> Result<Since> {
     let all = All::load(data);
     let old = marks(data, &all)?;
-    let mine: BTreeSet<&Key> = all.list.iter().filter(|(_, f)| f.thing == *thing).map(|(k, _)| k).collect();
+    let mut mine: Vec<&(Key, Fact)> =
+        all.list.iter().filter(|(_, f)| f.thing == *thing && f.did != Did::Noticed).collect();
+    if let Thing::Ask(_) = thing {
+        mine.truncate(mine.iter().rposition(|(_, f)| f.did == Did::Answered).map_or(0, |i| i + 1));
+    }
+    let mine: BTreeSet<&Key> = mine.into_iter().map(|(k, _)| k).collect();
     let now = Marks::of(&all.keys(), |k| old.has(k) || mine.contains(k));
     keep(data, &all, old, now)
 }
 
-fn keep(data: &Path, all: &All, old: Marks, mut now: Marks) -> Result<Since> {
-    // 読めなかった記録の印は、前のまま残す
-    for (file, f) in old.files {
-        now.files.entry(file).or_insert(f);
-    }
+fn keep(data: &Path, all: &All, old: Marks, now: Marks) -> Result<Since> {
+    let now = now.with(old);
     now.save(data)?;
     Ok(all.since(&now))
 }
@@ -638,20 +665,83 @@ mod tests {
             json!({"v": 1, "at_ms": 3, "t": "answered", "id": id,
                 "answer": {"ask": id, "question": "どちら", "choice": "1", "label": "あ", "screen": true}})
         };
-        let told = json!({"v": 1, "at_ms": 4, "t": "told", "id": "q-1", "told": {"to": "a", "upto": 1}});
+        let told = json!({"v": 1, "at_ms": 4, "t": "told", "id": "q-1", "told": {"to": "a", "upto": 4}});
         add(&d, "questions.jsonl", &[ask("q-1"), ask("q-2"), answer("q-1"), answer("q-2"), told]);
-        // 0 は、伝えたと記録にある写し。1 は、文で分かる写し。2 は、答えていない質問の名前を書いただけの、別の知らせ
-        let body = |id: &str| format!("聞いたこと({id})に、人が答えた。\n…");
+        // 0 と 1 は、答えから作った文と同じ写し。2 は、答えていない質問のもの。3 は、伝えた番号(`upto`)がずれて指した、別の報告
+        let body = |id: &str| format!("聞いたこと({id})に、人が答えた。\n聞いたこと:どちら\n答え:あ");
         let rows = [
-            notice(0, 4, "garenne:task", "人が画面で答えた"),
+            notice(0, 4, "human", &body("q-1")),
             notice(1, 5, "human", &body("q-2")),
             notice(2, 6, "human", &body("q-3")),
+            notice(3, 7, "claude-b", "報告"),
         ];
         add(&d, "inbox/a.jsonl", &rows);
         let got = All::load(&d).since(&Marks::default());
         let kinds: Vec<Did> = got.unread.iter().map(|e| e.did).collect();
-        assert_eq!(kinds, [Did::Asked, Did::Asked, Did::Answered, Did::Answered, Did::Noticed]);
-        assert_eq!(got.unread[4].key, "inbox/a:2.0");
+        assert_eq!(kinds, [Did::Asked, Did::Asked, Did::Answered, Did::Answered, Did::Noticed, Did::Noticed]);
+        assert_eq!([&got.unread[4].key, &got.unread[5].key], ["inbox/a:2.0", "inbox/a:3.0"]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_question_put_back_to_the_human_is_a_new_event() {
+        let d = tmp("again");
+        sample(&d);
+        look(&d).unwrap();
+        // マージされずに閉じた PR のことは、はじめはタスクリードが決める
+        let ask = "t-1/pr-2";
+        let rows = [
+            json!({"v": 1, "at_ms": 20, "t": "pr_planned", "n": 2, "title": "次"}),
+            json!({"v": 1, "at_ms": 21, "t": "pr_linked", "n": 2, "url": "u", "state": "closed"}),
+            json!({"v": 1, "at_ms": 22, "t": "answered",
+                "answer": {"ask": ask, "question": "どうする", "choice": "other", "label": "文", "text": "何のため?", "screen": true},
+                "then": [{"t": "heard", "ask": ask, "text": "何のため?"}]}),
+        ];
+        add(&d, "tasks/t-1/events.jsonl", &rows);
+        use Did::*;
+        assert_eq!(seen(&look(&d).unwrap()), [(21, PrClosed), (21, AskedAgent), (22, Answered)]);
+        // 返事を添えて出し直したら、同じ ID でも、また聞いたことになる。前の答えに付ける印では、読んだことにならない
+        add(
+            &d,
+            "tasks/t-1/events.jsonl",
+            &[json!({"v": 1, "at_ms": 23, "t": "replied", "ask": ask, "note": "こうです"})],
+        );
+        let left = touched(&d, &Thing::Ask(ask.into())).unwrap();
+        assert_eq!(seen(&left), [(21, PrClosed), (23, Asked)]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn touching_a_ticket_leaves_the_reports_about_it_unread() {
+        let d = tmp("reports");
+        std::fs::create_dir_all(d.join("inbox")).unwrap();
+        add(&d, "sessions.jsonl", &[role(1, "a", json!("desk"))]);
+        look(&d).unwrap();
+        let mut report = notice(0, 5, "claude-b", "データが消えるおそれがある");
+        report["ticket"] = json!("tk-1");
+        add(&d, "inbox/a.jsonl", &[report]);
+        assert_eq!(seen(&touched(&d, &Thing::Ticket("tk-1".into())).unwrap()), [(5, Did::Noticed)]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_record_unreadable_at_the_start_does_not_block_the_rest() {
+        let d = tmp("late");
+        sample(&d);
+        let path = d.join("tasks/t-1/events.jsonl");
+        let good = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, "{\"v\": 1, \"at_ms\": 1, \"t\": \"done\"}\n").unwrap();
+        // 読めないものがあっても始められ、ほかの出来事は出る
+        let s = look(&d).unwrap();
+        assert_eq!((s.unread.len(), s.unknown.len()), (0, 1));
+        let end = json!({"v": 1, "at_ms": 20, "t": "ci_ended", "url": PR, "end": "failed", "mark": "z"});
+        add(&d, "waits.jsonl", &[end]);
+        assert_eq!(seen(&look(&d).unwrap()), [(20, Did::CiFailed)]);
+        // 読めるようになっても、使い始める前のものは出さない。そのあとのものは出る
+        std::fs::write(&path, good).unwrap();
+        assert_eq!(seen(&look(&d).unwrap()), [(20, Did::CiFailed)]);
+        add(&d, "tasks/t-1/events.jsonl", &[json!({"v": 1, "at_ms": 21, "t": "pr_seen", "n": 1, "state": "closed"})]);
+        assert!(look(&d).unwrap().unread.iter().any(|e| e.did == Did::PrClosed));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
