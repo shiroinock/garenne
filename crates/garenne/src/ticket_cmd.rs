@@ -314,6 +314,10 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             let res = ask(sock, act).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
             let at = match res.stage {
+                // 人には、知らせを置く先が無い
+                Some(s) if client::caller_session().is_none() => {
+                    format!("。{}。始まったかは `garenne ticket leads` で見る", s.text())
+                }
                 Some(s) => format!("。{}。始まったら知らせる", s.text()),
                 None => String::new(),
             };

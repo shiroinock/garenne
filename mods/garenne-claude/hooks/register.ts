@@ -829,10 +829,11 @@ async function follow($: Ctx, id: string, gen: number): Promise<void> {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    const started = await next(e)
-    // 前の session.start の follow と状態は捨てる(/clear や resume のあとも、1つだけ動くように)
+    // 前の session.start の follow と状態は捨てる(/clear や resume のあとも、1つだけ動くように)。ほかの hook を待つあいだに
+    // 最初のターンが始まることがあるので、待つ前に捨てる
     reset()
     const gen = s.generation
+    const started = await next(e)
     const id = await $.env.get('GARENNE_SESSION_ID')
     const bin = await $.env.get('GARENNE_BIN')
     // 待つあいだに、ほかの session.start や session.end が作り直していたら、触らない

@@ -1012,6 +1012,12 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     assert!(ok(&l.cli(&["ticket", "leads"])).contains("まだ始まっていない"));
     assert!(ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
     assert!(unread(&l, &desk).is_empty());
+    // 人が始めたものは、知らせる先が無いので、見かたを言う
+    let b = ok(&l.cli(&["ticket", "add", "Beta", "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    let o = l.cli(&["ticket", "start", &b, "--why", "x"]);
+    ok(&o);
+    let said = String::from_utf8(o.stderr).unwrap();
+    assert!(said.contains("garenne ticket leads") && !said.contains("始まったら知らせる"), "{said}");
     // 始まったら、頼んだ窓口に1回だけ知らせる
     for _ in 0..2 {
         ok(&l.cli_as(Some(&lead), &["turn", "begun"]));
@@ -1022,6 +1028,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
         got[0]["body"].as_str().unwrap().contains("「Alpha」のリードが、最初の頼みを受け取って始まった"),
         "{got:?}"
     );
-    assert!(!ok(&l.cli(&["ticket", "leads"])).contains("まだ始まっていない"));
+    let lead_of = |t: &str| leads(&l)["tasks"].as_array().unwrap().iter().find(|v| v["task"] == t).unwrap().clone();
+    assert!(lead_of(&task)["stage"].is_null());
     assert!(!ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
 }

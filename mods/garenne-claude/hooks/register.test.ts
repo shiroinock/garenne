@@ -44,6 +44,8 @@ function fakeCore(
     subagentsExit?: () => number
     // garenne turn begun の終了コード
     begunExit?: () => number
+    // session.start の、下の hook がすること
+    onStart?: () => Promise<void>
     // 環境を読むあいだにすること
     onEnv?: () => Promise<void>
   } = {},
@@ -120,7 +122,10 @@ function fakeCore(
   on('agent.spawn', () => ({ model: 'm', agentId: 'a' }))
   on('prompt.read', async () => ({ value: { text: draft, cursor: draft.length } }))
   // エンジンの代わりに、テストが起こす出来事に答える
-  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.start', async (_$, e) => {
+    await opts.onStart?.()
+    return { cwd: e.cwd }
+  })
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
@@ -218,6 +223,17 @@ test('最初の頼みを受け取ったら、届くまで本体に知らせ、�
   await $.turn.start({ text: 'x', turnId: 't2' })
   await clock.settle()
   expect(core.begun).toEqual(['lead', 'lead'])
+})
+
+test('ほかの hook を待つあいだに最初のターンが始まっても、始まったと知らせる', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, {
+    session: 'lead',
+    onStart: async () => void (await $.turn.start({ text: '最初の頼み', turnId: 't1' })),
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead'])
 })
 
 test('立ち上がりの途中で最初のターンが始まっても、始まったと知らせる', async ($, on) => {
