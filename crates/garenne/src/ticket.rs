@@ -232,12 +232,12 @@ impl Ticket {
         self.moves.last().filter(|_| self.state == State::Assigned)?.assignee.as_ref()
     }
 
-    /// クラウドに未依頼で、まだ出していないか
+    /// クラウドに未依頼で、まだ頼む文も渡していないか
     pub fn cloud_turn(&self) -> bool {
         self.cloud.as_ref().is_some_and(Out::turn)
     }
 
-    /// クラウドに依頼済みか
+    /// クラウドに依頼済みか、頼む文を渡したか
     pub fn asked(&self) -> bool {
         self.cloud.as_ref().is_some_and(|o| !o.turn())
     }
@@ -494,6 +494,9 @@ pub enum TicketAct {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<String>,
+        /// 前に渡していても、もう一度出す
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
     },
     /// 未依頼のチケットで、クラウドのセッションを立てた
     CloudSent {
@@ -814,11 +817,20 @@ impl Tickets {
                 match cloud {
                     None => {}
                     Some(Did::Turn { ran }) => {
-                        t.cloud = Some(Out { ran: crate::places::Ran { at_ms: Some(at_ms), ..ran }, branch: None });
+                        t.cloud = Some(Out {
+                            ran: crate::places::Ran { at_ms: Some(at_ms), ..ran },
+                            branch: None,
+                            handed_ms: None,
+                        });
                         t.stay = None;
                         self.untold.remove(&id);
                     }
                     Some(Did::Stay { stay }) => t.stay = Some(stay),
+                    Some(Did::Handed { .. }) => {
+                        if let Some(o) = &mut t.cloud {
+                            o.handed_ms = Some(at_ms);
+                        }
+                    }
                     Some(Did::Sent { session, branch, .. }) => {
                         if let Some(o) = &mut t.cloud {
                             (o.ran.sent, o.branch) = (Some(session), Some(branch));
@@ -959,7 +971,7 @@ impl Tickets {
     fn cloud(&mut self, id: &str, did: Did) -> Result<Ticket> {
         let after = self.get(id)?.after.clone();
         let after = match did {
-            Did::Sent { .. } => Some([after, vec![ASKED.into()]].concat()),
+            Did::Handed { .. } | Did::Sent { .. } => Some([after, vec![ASKED.into()]].concat()),
             Did::Back { .. } => Some(after),
             Did::Turn { .. } | Did::Stay { .. } => None,
         };
@@ -967,7 +979,15 @@ impl Tickets {
         self.record(id, Event::Edited { id: id.into(), edit, cloud: Some(did) })
     }
 
-    /// クラウドに未依頼のもの(並んでいる順)
+    /// クラウドに未依頼のもの(頼む文を渡しただけのものも。並んでいる順)
+    pub fn unsent(&self) -> Vec<&Ticket> {
+        let mut v = self.all();
+        v.retain(|t| !t.state.closed() && t.cloud.as_ref().is_some_and(|o| o.ran.sent.is_none()));
+        v.sort_by_key(|t| self.rank(t));
+        v
+    }
+
+    /// クラウドに未依頼で、頼む文も渡していないもの(並んでいる順)
     pub fn turns(&self) -> Vec<&Ticket> {
         let mut v = self.all();
         v.retain(|t| t.cloud_turn());
@@ -978,7 +998,7 @@ impl Tickets {
     /// 未依頼のまま `limit` を過ぎたか、を添えた、未依頼のもの
     pub fn late(&self, now: u64, limit: u64) -> Vec<Turn> {
         let since = |t: &&Ticket| t.cloud.as_ref().map_or(0, Out::since);
-        self.turns().iter().map(|t| (t.id.clone(), since(t), now.saturating_sub(since(t)) >= limit)).collect()
+        self.unsent().iter().map(|t| (t.id.clone(), since(t), now.saturating_sub(since(t)) >= limit)).collect()
     }
 
     /// 今の様子を、もう窓口に知らせたか。時間を過ぎたと知らせてあれば、決めた時間を延ばしても、また知らせない
@@ -1010,7 +1030,7 @@ impl Tickets {
         self.list.values().filter(|t| t.cloud.is_some() && !t.state.closed()).count()
     }
 
-    /// 頼んであって、まだ終わっていない数
+    /// 頼んであるか、頼む文を渡してあって、まだ終わっていない数
     fn sent_out(&self) -> usize {
         self.out() - self.turns().len()
     }
@@ -1064,7 +1084,8 @@ impl Tickets {
     }
 
     /// いまクラウドに頼んでよいか。未依頼になったときの答えは使わず、いまの様子と、呼び手がいま確かめた `public`・`max` で決め直す。
-    /// `session` は、もう立てたセッション(依頼済みのものは、同じ番号でだけ書き直せる)
+    /// `session` は、もう立てたセッション(依頼済みのものは、同じ番号でだけ書き直せる。頼む文を渡したあとなら、もう立っている事実を
+    /// 書くだけなので、決め直さない)
     pub fn askable(&self, id: &str, session: Option<&str>, public: Option<&Public>, max: usize) -> Result<&Ticket> {
         let t = self.in_cloud(id)?;
         if let Some(was) = t.cloud.as_ref().and_then(|o| o.ran.sent.as_deref()).filter(|was| session != Some(was)) {
@@ -1072,6 +1093,9 @@ impl Tickets {
                 "チケット {id} は、もうクラウドに依頼済み(セッション {was})。やり直すなら、そのセッションを止め、\
                  `garenne ticket cloud {id} --back --why <わけ>` で手元に戻してから、`--place anywhere` を付け直す"
             );
+        }
+        if session.is_some() && t.asked() {
+            return Ok(t);
         }
         // 頼んであるものは、もう上限に入っている
         let (out, max) = match self.turns().iter().position(|x| x.id == id) {
@@ -1101,6 +1125,24 @@ impl Tickets {
             }
         }
         Ok(())
+    }
+
+    /// 頼む文を、これから渡すと残す。前に渡していれば、`again` のときだけ(前の文で、もうセッションが立っているかもしれない)
+    pub fn hand(&mut self, id: &str, by: Option<String>, said: Option<String>, again: bool) -> Result<Ticket> {
+        self.not_handed(id, again)?;
+        self.cloud(id, Did::Handed { by, said })
+    }
+
+    /// 頼む文を、前に渡していれば断る(`again` なら断らない)
+    pub fn not_handed(&self, id: &str, again: bool) -> Result<()> {
+        let out = self.in_cloud(id)?.cloud.as_ref().filter(|o| !again && o.ran.sent.is_none());
+        let Some(at) = out.and_then(|o| o.handed_ms) else { return Ok(()) };
+        bail!(
+            "チケット {id} の頼む文は、前に渡した({}。{}前)。もうセッションを立てていれば、`garenne ticket cloud {id} --sent <番号> \
+             --branch <ブランチ>` で書く。立てていないと分かっていれば、`--again` を付けると、もう一度出す",
+            crate::routine::time_label(at),
+            crate::queue::length(now_ms().saturating_sub(at))
+        );
     }
 
     /// 窓口か人が、クラウドのセッションを立てた(ブランチの書き間違いは、書き直せる)
@@ -1603,6 +1645,13 @@ mod tests {
         t.sent(&a, None, "s".into(), "b".into(), None).unwrap();
         t.shift(&a, to(State::Done, None)).unwrap();
         t.shift(&a, to(State::Todo, None)).unwrap();
+        assert_eq!(ready_in_the_old_core(&dir), mine);
+        // 頼む文を渡しただけのものも、同じ
+        t.edit(BY, &a, anywhere()).unwrap();
+        t.place(&BTreeMap::from([("/r".to_string(), shown())]), 3).unwrap();
+        t.hand(&a, None, None, false).unwrap();
+        assert!(ready_in_the_old_core(&dir).is_empty());
+        t.bring_back(&a, None, "x".into()).unwrap();
         assert_eq!(ready_in_the_old_core(&dir), mine);
         std::fs::remove_dir_all(dir).unwrap();
     }

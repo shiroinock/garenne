@@ -3319,6 +3319,30 @@
               },
               {
                 "properties": {
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "did": {
+                    "const": "handed",
+                    "type": "string"
+                  },
+                  "said": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "did"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
                   "branch": {
                     "type": "string"
                   },
@@ -3533,6 +3557,14 @@
               },
               "by": {
                 "$ref": "#/$defs/By"
+              },
+              "handed_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "ref": {
                 "type": [

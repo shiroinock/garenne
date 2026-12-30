@@ -102,19 +102,23 @@ pub struct Stay {
     pub why: String,
 }
 
-/// クラウドに出すと決めたこと。セッションの番号(`ran.sent`)が無いあいだは「クラウドに未依頼」
+/// クラウドに出すと決めたこと。セッションの番号(`ran.sent`)が無いあいだは「クラウドに未依頼」。頼む文を渡したあとは、セッションが
+/// もう立っているかもしれないので、番号が無くても、書くか戻すまで取りやめない
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Out {
     #[serde(flatten)]
     pub ran: Ran,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// 頼む文を、最後に渡した時刻
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_ms: Option<u64>,
 }
 
 impl Out {
-    /// まだ出していない(未依頼)か
+    /// まだ何も出していない(頼む文も渡していない)か
     pub fn turn(&self) -> bool {
-        self.ran.sent.is_none()
+        self.ran.sent.is_none() && self.handed_ms.is_none()
     }
 
     /// 未依頼になった時刻
@@ -131,6 +135,14 @@ pub enum Did {
     Turn { ran: Ran },
     /// 出さないと決めた
     Stay { stay: Stay },
+    /// 窓口か人に、頼む文を渡した
+    Handed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        /// 始めてよいという人の言葉
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+    },
     /// 窓口か人が、セッションを立てて書いた
     Sent {
         #[serde(default, skip_serializing_if = "Option::is_none")]

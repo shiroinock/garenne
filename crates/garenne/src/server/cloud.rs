@@ -44,17 +44,28 @@ async fn may_ask(
     Ok(t)
 }
 
-/// 頼む文を返す(`sent` が無いとき)か、頼んだと書く(`sent` は、セッションの番号とブランチ)。どちらも、頼んでよいかを、その場で
-/// 決め直す
+/// 頼む文を返す(`sent` が無いとき。前に渡していれば、`again` のときだけ)か、頼んだと書く(`sent` は、セッションの番号とブランチ)。
+/// どちらも、頼んでよいかを、その場で決め直す。ただし、頼む文を渡したあとの `sent` は、もう立っている事実を書くだけなので、
+/// 確かめられなくても書く
 pub(super) async fn ask_cloud(
     core: &Arc<Core>,
     id: String,
     said: Option<String>,
+    again: bool,
     sent: Option<(String, String)>,
     from: Option<String>,
 ) -> Result<Response> {
     let said = crate::ask::check_note(said)?;
-    let repo = may_ask(core, &from, &id, said.as_deref()).await?.repo;
+    let t = may_ask(core, &from, &id, said.as_deref()).await?;
+    if let Some((session, branch)) = sent.clone().filter(|_| t.asked()) {
+        let _one = core.giving.lock().await;
+        // 待つあいだに手元に戻っていれば、下の決まりで決め直すように、頼み直してもらう
+        if !may_ask(core, &from, &id, said.as_deref()).await?.asked() {
+            bail!("待つあいだに、チケット {id} が変わった。もう一度頼む");
+        }
+        return record_sent(core, id, from, session, branch, said).await;
+    }
+    let repo = t.repo;
     // GitHub に聞くのは、鍵の外で先にする
     let public = look_public(core, &repo).await?;
     let seen = std::time::Instant::now();
@@ -73,7 +84,13 @@ pub(super) async fn ask_cloud(
     let max = crate::cloud::Limits::load().context("クラウドに頼む数の上限が分からないので、頼めない")?.max;
     let (i, session) = (id.clone(), sent.as_ref().map(|s| s.0.clone()));
     let standing = session.is_some();
-    let ok = with_tickets(core, move |ts| ts.askable(&i, session.as_deref(), Some(&public), max).cloned()).await;
+    let ok = with_tickets(core, move |ts| {
+        if !standing {
+            ts.not_handed(&i, again)?;
+        }
+        ts.askable(&i, session.as_deref(), Some(&public), max).cloned()
+    });
+    let ok = ok.await;
     let t = match ok {
         Ok(t) => t,
         Err(e) => {
@@ -92,8 +109,23 @@ pub(super) async fn ask_cloud(
         let repo = name.as_deref().context("GitHub のリポジトリが分からない")?;
         let branch = format!("{}/cloud-{}", repo.split('/').next().unwrap_or(repo).to_lowercase(), t.id);
         let text = crate::cloud::prompt(&t, repo, &branch);
+        // 残せなければ、渡さない
+        with_tickets(core, move |ts| ts.hand(&id, from, said, again)).await?;
+        core.touch();
         return Ok(Response { ok: true, text: Some(text), ..Default::default() });
     };
+    record_sent(core, id, from, session, branch, said).await
+}
+
+/// 頼んだと書く(`giving` の鍵を持って呼ぶ)
+async fn record_sent(
+    core: &Arc<Core>,
+    id: String,
+    from: Option<String>,
+    session: String,
+    branch: String,
+    said: Option<String>,
+) -> Result<Response> {
     let t = with_tickets(core, move |ts| ts.sent(&id, from, session, branch, said)).await?;
     core.wake.placing.notify_one();
     core.touch();
@@ -144,7 +176,7 @@ async fn place(core: &Arc<Core>) -> Result<()> {
     // 渡している途中のチケットを、未依頼にしないように
     let one = core.giving.lock().await;
     let (changed, due) = with_tickets(core, move |ts| {
-        let before = ts.turns().len();
+        let before = ts.unsent().len();
         ts.place(&public, max)?;
         let turns = ts.late(crate::store::now_ms(), limits.remind_ms());
         Ok((before != turns.len(), turns.iter().any(|t| !ts.told_turn(t))))

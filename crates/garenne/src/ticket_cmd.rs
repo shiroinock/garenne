@@ -87,7 +87,7 @@ pub enum TicketCmd {
     ///
     /// 頼むかどうかは本体が決め、「クラウドに未依頼」にして窓口に知らせる。窓口は、この文でセッションを立て、--sent で番号と
     /// ブランチを書く(「クラウドに依頼済み」になる)。どちらのときも、公開のリポジトリか・上限・任せる範囲の表を、その場で
-    /// 確かめ直す。頼まないなら --back で手元に戻す(どこでできるかを付け直すまで、また未依頼にはならない)。使えるのは人と窓口
+    /// 確かめ直す(文を渡したあとの --sent は、確かめられなくても書く)。頼まないなら --back で手元に戻す(どこでできるかを付け直すまで、また未依頼にはならない)。使えるのは人と窓口
     #[command(verbatim_doc_comment)]
     Cloud {
         id: String,
@@ -101,6 +101,9 @@ pub enum TicketCmd {
         /// 要る)
         #[arg(long, value_name = "言われたこと", conflicts_with = "back")]
         human: Option<String>,
+        /// 前に渡した頼む文を、もう一度出す(前の文でセッションを立てていないと分かっているときだけ)
+        #[arg(long, conflicts_with_all = ["sent", "back"])]
+        again: bool,
         /// 取りやめて、手元に戻す(もう立てたセッションは止まらないので、別に止める)
         #[arg(long, conflicts_with = "sent", requires = "why")]
         back: bool,
@@ -294,23 +297,25 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             }
             check_place(&ask(sock, TicketAct::Edit { id, edit }).await?, place);
         }
-        TicketCmd::Cloud { id, sent, branch, human, back, why } => match (sent.zip(branch), why.filter(|_| back)) {
-            (Some((session, branch)), _) => {
-                ask(sock, TicketAct::CloudSent { id, session, branch, said: human }).await?;
+        TicketCmd::Cloud { id, sent, branch, human, again, back, why } => {
+            match (sent.zip(branch), why.filter(|_| back)) {
+                (Some((session, branch)), _) => {
+                    ask(sock, TicketAct::CloudSent { id, session, branch, said: human }).await?;
+                }
+                (None, Some(why)) => {
+                    let list = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
+                    let was = list.into_iter().find(|t| t.id == id).and_then(|t| t.cloud?.ran.sent);
+                    ask(sock, TicketAct::CloudBack { id, why }).await?;
+                    tell_running(was);
+                }
+                (None, None) => {
+                    let text = ask(sock, TicketAct::CloudPrompt { id, said: human, again }).await?.text;
+                    let text = text.context("本体が、頼む文を返さなかった")?;
+                    warn_local_paths(&text);
+                    print!("{}", visible(&text));
+                }
             }
-            (None, Some(why)) => {
-                let list = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
-                let was = list.into_iter().find(|t| t.id == id).and_then(|t| t.cloud?.ran.sent);
-                ask(sock, TicketAct::CloudBack { id, why }).await?;
-                tell_running(was);
-            }
-            (None, None) => {
-                let text = ask(sock, TicketAct::CloudPrompt { id, said: human }).await?.text;
-                let text = text.context("本体が、頼む文を返さなかった")?;
-                warn_local_paths(&text);
-                print!("{}", visible(&text));
-            }
-        },
+        }
         TicketCmd::Pick { id, human } => {
             let t = first(ask(sock, TicketAct::Pick { id, said: human, seen: None }).await?)?;
             if t.state == State::Candidate {
@@ -420,6 +425,7 @@ fn warn_local_paths(text: &str) {
 fn cloud_note(t: &Ticket) -> Option<String> {
     let o = t.cloud.as_ref()?;
     Some(match &o.ran.sent {
+        None if o.handed_ms.is_some() => "クラウドに未依頼(頼む文は渡した)".into(),
         None => "クラウドに未依頼".into(),
         Some(s) => format!("クラウドに依頼済み:{}", visible_line(s)),
     })

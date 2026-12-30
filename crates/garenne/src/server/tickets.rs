@@ -174,10 +174,10 @@ pub(super) async fn ticket_op(
         return change(core, act, from.clone(), caller(core, &from).await?, screen, Origin::default()).await;
     }
     let act = match act {
-        TicketAct::CloudPrompt { id, said } => return ask_cloud(core, id, said, None, from).await,
+        TicketAct::CloudPrompt { id, said, again } => return ask_cloud(core, id, said, again, None, from).await,
         TicketAct::CloudSent { id, session, branch, said } => {
             let sent = (check_name(session, "セッションの番号")?, check_name(branch, "ブランチの名前")?);
-            return ask_cloud(core, id, said, Some(sent), from).await;
+            return ask_cloud(core, id, said, false, Some(sent), from).await;
         }
         act => act,
     };
@@ -759,8 +759,11 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
 /// クラウドに未依頼か、出してあるものを、手元のリードに渡さない
 fn not_in_cloud(t: &Ticket) -> Result<()> {
     let Some(o) = &t.cloud else { return Ok(()) };
-    let now =
-        if o.turn() { "クラウドに未依頼(これから頼む)な" } else { "クラウドに依頼済みな" };
+    let now = match &o.ran.sent {
+        _ if o.turn() => "クラウドに未依頼(これから頼む)な",
+        Some(_) => "クラウドに依頼済みな",
+        None => "クラウドに頼む文を渡した(セッションの番号は、まだ書かれていない)",
+    };
     bail!(
         "チケット {0} は、{now}ので、手元のリードには渡せない。手元でするなら、先に `garenne ticket cloud {0} --back --why <わけ>` で戻す",
         t.id
@@ -859,7 +862,7 @@ async fn leads(core: &Arc<Core>) -> Result<Leads> {
         });
     }
     let list = |v: Vec<&Ticket>| v.into_iter().cloned().collect::<Vec<_>>();
-    let (ready, cloud) = with_tickets(core, move |t| Ok((list(t.ready()), list(t.turns())))).await?;
+    let (ready, cloud) = with_tickets(core, move |t| Ok((list(t.ready()), list(t.unsent())))).await?;
     let mut overlaps = Vec::new();
     for r in &ready {
         let text = format!("{}\n{}", r.title, r.body.as_deref().unwrap_or(""));

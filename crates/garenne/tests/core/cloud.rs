@@ -140,7 +140,9 @@ fn the_prompt_is_refused_when_the_origin_is_no_longer_public() {
     let closed = lab.repo("closed", "PUBLIC");
     let moved = lab.repo("moved", "PUBLIC");
     let (a, b) = (lab.add_turn(&closed, "Alpha"), lab.add_turn(&moved, "Beta"));
-    let text = ok(&lab.desk(&["cloud", &a]));
+    // 文を渡したものは取りやめないので、出るところは、別のもので見る
+    let c = lab.add_turn(&closed, "Gamma");
+    let text = ok(&lab.desk(&["cloud", &c]));
     assert!(text.contains("秘密の本文") && text.contains("o/closed"), "{text}");
     // 番になったあとで、非公開に変わった・origin を非公開のものに変えた
     lab.seen("closed", "PRIVATE");
@@ -201,7 +203,7 @@ fn the_prompt_needs_the_human_word_when_the_table_says_ask() {
     refused(lab.desk(&sent), "任せる範囲");
     // 人の言葉を添えれば取れる。人は、添えなくてよい
     assert!(ok(&lab.desk(&["cloud", &a, "--human", "クラウドでやって"])).contains("秘密の本文"));
-    assert!(ok(&lab.l.cli(&["ticket", "cloud", &a])).contains("秘密の本文"));
+    assert!(ok(&lab.l.cli(&["ticket", "cloud", &a, "--again"])).contains("秘密の本文"));
     ok(&lab.desk(&[&sent[..], &["--human", "クラウドでやって"]].concat()));
 }
 
@@ -212,10 +214,6 @@ fn a_lowered_limit_stops_what_is_already_waiting_to_go() {
     let repo = lab.repo("pub", "PUBLIC");
     let (a, b) = (lab.add_turn(&repo, "Alpha"), lab.add_turn(&repo, "Beta"));
     let sent = |id: &str| lab.desk(&["cloud", id, "--sent", "s1", "--branch", "o/x"]);
-    // 1つにしたら、並びの頭のものだけ
-    lab.setting("cloud.toml", "max = 1\n");
-    ok(&lab.desk(&["cloud", &a]));
-    refused(lab.desk(&["cloud", &b]), "上限(1 件)");
     lab.setting("cloud.toml", "max = 0\n");
     refused(lab.desk(&["cloud", &a]), "上限(0 件)");
     lab.setting("cloud.toml", "max = 0\n# また読む\n");
@@ -223,6 +221,13 @@ fn a_lowered_limit_stops_what_is_already_waiting_to_go() {
     assert!(lab.ticket(&a)["cloud"]["ref"].is_null());
     // 頼めないものを、待たせたままにしない
     lab.until("取りやめない", || [&a, &b].iter().all(|t| lab.kind(t).as_deref() == Some("full")));
+    // 1つにしたら、並びの頭のものだけ
+    lab.setting("cloud.toml", "max = 2\n");
+    ok(&lab.desk(&["edit", &a, "--priority", "high"]));
+    lab.until("番に戻らない", || lab.turn(&a) && lab.turn(&b));
+    lab.setting("cloud.toml", "max = 1\n");
+    ok(&lab.desk(&["cloud", &a]));
+    refused(lab.desk(&["cloud", &b]), "上限(1 件)");
 }
 
 /// 指摘 5
@@ -508,4 +513,64 @@ fn an_inherited_git_dir_does_not_change_the_repository() {
     lab.until("決めない", || lab.turn(&a) || lab.kind(&a).is_some());
     let t = lab.ticket(&a);
     assert_eq!((t["repo"].as_str(), t["stay"]["kind"].as_str()), (Some(secret.as_str()), Some("private")), "{t}");
+}
+
+/// 3回目の指摘 2:文を渡したあとは、当てはまらなくなっても、本体が落ちても、書くか戻すまで、手元に渡せるものにしない
+#[test]
+fn a_ticket_whose_request_was_handed_out_is_not_given_locally() {
+    let mut lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    ok(&lab.desk(&["cloud", &a]));
+    lab.setting("cloud.toml", "max = 0\n");
+    lab.seen("pub", "PRIVATE");
+    ok(&lab.desk(&["edit", &a, "--place", "mac"]));
+    let ready = |lab: &Lab| {
+        let v: Value = serde_json::from_str(&ok(&lab.l.cli(&["ticket", "leads", "--json"]))).unwrap();
+        v["ready"].as_array().unwrap().iter().any(|t| t["id"] == a.as_str())
+    };
+    assert!(!ready(&lab), "文を渡したものを、手元に渡せるものにした");
+    // 立て直すと、覚えている答えが無くなり、公開かを聞き直す
+    lab.l.crash();
+    lab.restart();
+    let b = lab.add(&repo, &["Beta", "--place", "anywhere"]);
+    lab.until("決めない", || lab.kind(&b).is_some());
+    assert!(!ready(&lab), "見直しのあとで、手元に渡せるものにした");
+    refused(lab.desk(&["start", &a, "--why", "x"]), "頼む文を渡した");
+    // 候補に戻して選び直しても、同じ
+    ok(&lab.l.cli(&["ticket", "unpick", &a]));
+    ok(&lab.l.cli(&["ticket", "pick", &a]));
+    assert!(!ready(&lab), "選び直したら、手元に渡せるものになった");
+    ok(&lab.desk(&["cloud", &a, "--back", "--why", "立てなかった"]));
+    assert!(ready(&lab));
+}
+
+/// 3回目の指摘 2:もう立っているセッションの番号は、公開かを確かめられなくても残す
+#[test]
+fn a_failed_check_does_not_lose_the_session() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    ok(&lab.desk(&["cloud", &a]));
+    std::fs::remove_file(lab.dir.join("gh-prs/pub")).unwrap();
+    let o = lab.desk(&["cloud", &a, "--sent", "s1", "--branch", "o/x"]);
+    let c = lab.ticket(&a)["cloud"].clone();
+    assert_eq!((c["ref"].as_str(), c["branch"].as_str()), (Some("s1"), Some("o/x")), "番号を失った: {o:?}");
+    ok(&o);
+}
+
+/// 3回目の指摘 2:文を渡してから書くまでに本体が落ちても、黙って2つ目の文を出さない
+#[test]
+fn a_second_request_needs_again() {
+    let mut lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    ok(&lab.desk(&["cloud", &a]));
+    lab.l.crash();
+    lab.restart();
+    let o = lab.desk(&["cloud", &a]);
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("秘密の本文"), "2つ目の文が出た: {o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("前に渡した"), "{o:?}");
+    refused(o, "--again");
+    assert!(ok(&lab.desk(&["cloud", &a, "--again"])).contains("秘密の本文"));
 }
