@@ -19,8 +19,7 @@ const GIT_WITH_VALUE: &[&str] =
     &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"];
 
 /// 値を次の語に取る、`git config` の指定
-const CONFIG_WITH_VALUE: &[&str] =
-    &["-f", "--file", "--blob", "-t", "--type", "--default", "--comment", "--value", "--url"];
+const CONFIG_WITH_VALUE: &[&str] = &["--file", "--blob", "--type", "--default", "--comment", "--value", "--url"];
 
 /// `git config` の、書き込む指定(前の書き方)。git は、頭だけでも受ける
 const CONFIG_WRITES: &[&str] =
@@ -44,6 +43,8 @@ struct Write {
     file: Option<OsString>,
     /// `git config` か(環境変数 `GIT_CONFIG` で書く先が変わるのは、これだけ)
     config: bool,
+    /// 1つの名前に1つの値を入れるだけなら、その名前と値
+    same: Option<(String, String)>,
 }
 
 /// 共用でも、書いてよいもの:ブランチごとの追跡と、git-lfs・gh が自分で書く印
@@ -76,10 +77,17 @@ fn writes(rest: &[OsString]) -> Option<Write> {
             let word = words.iter().find(|w| !w.starts_with('-'))?;
             let name = words.iter().skip_while(|w| *w != word).skip(1).find(|w| !w.starts_with('-'));
             let what = format!("remote {word} {}", name.map_or("", |n| n));
+            let same = match words {
+                [w, name, url] if w == "set-url" && !name.starts_with('-') => {
+                    Some((format!("remote.{name}.url"), url.clone()))
+                }
+                _ => None,
+            };
             REMOTE_WRITES.contains(&word.as_str()).then(|| Write {
                 what: what.trim_end().into(),
                 file: None,
                 config: false,
+                same,
             })
         }
         "config" => config(words, &rest[1..]),
@@ -89,6 +97,8 @@ fn writes(rest: &[OsString]) -> Option<Write> {
 
 fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
     let (mut plain, mut file, mut write) = (Vec::new(), None, false);
+    // 足す・全部替えるなどの指定が無いか
+    let mut bare = true;
     let mut at = 0;
     while let Some(w) = words.get(at) {
         at += 1;
@@ -107,18 +117,36 @@ fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
             plain.extend(words[at..].iter().map(String::as_str));
             break;
         }
+        bare &= matches!(w.as_str(), "--local" | "--type" | "-t") || w.starts_with("--type=");
+        // 短い指定は、まとめて書ける(`-zf x`・`-fx`)
+        if !w.starts_with("--") {
+            let mut rest = &w[1..];
+            while let Some(c) = rest.chars().next() {
+                rest = &rest[c.len_utf8()..];
+                match c {
+                    'l' => return None,
+                    'e' => write = true,
+                    'f' | 't' => {
+                        let value = if rest.is_empty() { raw.get(at).cloned() } else { Some(rest.into()) };
+                        at += usize::from(rest.is_empty());
+                        file = if c == 'f' { value } else { file };
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
         match w.as_str() {
             // 人の全体の設定と、worktree ごとの設定は、共用のリポジトリのものでない
             "--global" | "--system" | "--worktree" => return None,
-            "-e" => write = true,
-            "-f" | "--file" => file = raw.get(at).cloned(),
+            "--file" => file = raw.get(at).cloned(),
             _ => {
-                // 値をくっつけた形(`--file=x`・`-fx`)
-                if let Some(f) = w.strip_prefix("--file=").or_else(|| w.strip_prefix("-f")) {
+                if let Some(f) = w.strip_prefix("--file=") {
                     file = Some(f.into());
                 } else if w.len() > 3 && CONFIG_WRITES.iter().any(|o| o.starts_with(w.as_str())) {
                     write = true;
-                } else if w.starts_with("--get") || w == "--list" || w == "-l" {
+                } else if w.starts_with("--get") || w == "--list" {
                     return None;
                 }
             }
@@ -137,7 +165,13 @@ fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
         _ => return None,
     };
     // 節ごと消す・名前を替えるとき(`branch.x`)も、同じ見方でよい
-    (!harmless(key)).then(|| Write { what: format!("config {key}").trim_end().into(), file, config: true })
+    let same = match plain.as_slice() {
+        ["set", k, v] | [k, v] if bare && !write && !CONFIG_WRITE_WORDS.contains(k) => {
+            Some((k.to_string(), v.to_string()))
+        }
+        _ => None,
+    };
+    (!harmless(key)).then(|| Write { what: format!("config {key}").trim_end().into(), file, config: true, same })
 }
 
 /// `common`(共用の `.git`)のリポジトリが、枠の置き場 `root` に枠(`<リポジトリ>/slot-<N>`)を持つか。枠の中で作った試しの
@@ -187,12 +221,24 @@ fn target(git: &OsStr, globals: &[OsString], w: &Write) -> Option<PathBuf> {
     Some(OsString::from_vec(path).into())
 }
 
+/// もう入っている値を、そのまま入れ直すだけか(husky などは、入れるたびに同じ `core.hooksPath` を書く。断ると、途中で止まる)
+fn unchanged(git: &OsStr, common: &Path, w: &Write) -> bool {
+    let Some((key, value)) = &w.same else { return false };
+    let mut cmd = Command::new(git);
+    cmd.args(["config", "--file"]).arg(common.join("config")).args(["--null", "--get-all", key]);
+    let out = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output();
+    out.is_ok_and(|o| o.status.success() && o.stdout == [value.as_bytes(), b"\0"].concat())
+}
+
 /// `garenne git-gate <枠の置き場> <本物の git> <引数…>`。断るなら、わけを標準出力に書いて [`REFUSED`] で終わる。戻らない
 pub fn gate(args: &[OsString], data: &Path) -> ! {
     let [root, git, args @ ..] = args else { std::process::exit(2) };
     let (globals, rest) = split(args);
     let Some(w) = writes(rest) else { std::process::exit(0) };
     let Some(common) = target(git, globals, &w).filter(|c| shared(c, Path::new(root))) else { std::process::exit(0) };
+    if unchanged(git, &common, &w) {
+        std::process::exit(0);
+    }
     crate::windows::note_refused(data, "git");
     println!(
         "garenne: 共用のリポジトリの設定を書き換えるので、流さない(git {}。{})。\n\
@@ -228,24 +274,25 @@ pub(crate) fn script(exe: &str, root: &Path) -> Option<String> {
     let mark = crate::windows::GATES_MARK;
     // 本物は、PATH のこのフォルダより後ろから探す(包みが重なっていれば、順にどれも通る)。後ろに無ければ、包みでないものにする
     // (包みどうしで呼び続けないように)
+    // 呼んだ人の環境変数と同じ名前を使うと、本物の git とその子に渡る値が変わるので、名前に印を付ける
     Some(format!(
         "#!/bin/sh\n# garenne が書く。エージェントが、共用のリポジトリの設定を書き換えないようにする包み\n\
-         me=${{0%/*}}; past=; real=; any=; old=$IFS; IFS=:; set -f\n\
-         for d in $PATH; do\n\
-         if [ \"$d\" = \"$me\" ]; then past=1; real=\n\
-         elif [ -f \"$d/git\" ] && [ -x \"$d/git\" ]; then\n\
-         [ -e \"$d/{mark}\" ] || any=${{any:-$d/git}}\n\
-         [ -z \"$past\" ] || real=${{real:-$d/git}}\n\
+         _ggate_me=${{0%/*}}; _ggate_past=; _ggate_real=; _ggate_any=; _ggate_ifs=$IFS; IFS=:; set -f\n\
+         for _ggate_d in $PATH; do\n\
+         if [ \"$_ggate_d\" = \"$_ggate_me\" ]; then _ggate_past=1; _ggate_real=\n\
+         elif [ -f \"$_ggate_d/git\" ] && [ -x \"$_ggate_d/git\" ]; then\n\
+         [ -e \"$_ggate_d/{mark}\" ] || _ggate_any=${{_ggate_any:-$_ggate_d/git}}\n\
+         [ -z \"$_ggate_past\" ] || _ggate_real=${{_ggate_real:-$_ggate_d/git}}\n\
          fi\n\
          done\n\
-         IFS=$old; set +f\n\
-         real=${{real:-${{any:-/usr/bin/git}}}}\n\
+         IFS=$_ggate_ifs; set +f\n\
+         _ggate_real=${{_ggate_real:-${{_ggate_any:-/usr/bin/git}}}}\n\
          case \" $* \" in\n\
          *\" config \"*|*\" remote \"*)\n\
-         said=$({exe} git-gate {root} \"$real\" \"$@\" 2> /dev/null < /dev/null)\n\
-         if [ $? = {REFUSED} ]; then printf '%s\\n' \"$said\" >&2; exit 1; fi ;;\n\
+         _ggate_said=$({exe} git-gate {root} \"$_ggate_real\" \"$@\" 2> /dev/null < /dev/null)\n\
+         if [ $? = {REFUSED} ]; then printf '%s\\n' \"$_ggate_said\" >&2; exit 1; fi ;;\n\
          esac\n\
-         exec \"$real\" \"$@\"\n"
+         exec \"$_ggate_real\" \"$@\"\n"
     ))
 }
 
@@ -281,6 +328,7 @@ mod tests {
             ("config user.name t -f /tmp/x", "config user.name"),
             ("config remote.origin.tagOpt --no-tags", "config remote.origin.tagOpt"),
             ("config set user.name --worktree", "config user.name"),
+            ("config -zf /r/.git/config user.name t", "config user.name"),
             ("config -e", "config"),
             ("config edit", "config"),
         ] {
@@ -299,6 +347,7 @@ mod tests {
             "config --get-regexp remote .*",
             "config get user.name",
             "config --list --show-origin",
+            "config -zl",
             "config --type bool core.bare",
             "config -t bool core.bare",
             "config --default x user.name",

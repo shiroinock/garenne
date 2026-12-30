@@ -235,6 +235,7 @@ fn git_run_by_agents_keeps_the_shared_settings() {
         c.args(["-c", script]).current_dir(dir).stdin(Stdio::null());
         // `git` という名前のフォルダがあっても、本物と間違えない
         c.env("PATH", format!("{}:{}:{}", gate.display(), odd.display(), std::env::var("PATH").unwrap()));
+        c.envs(LOCAL_GIT);
         // 試しのために置き場を変えても、守るリポジトリは変わらない
         c.env("GARENNE_WORKTREES", "/nowhere").env("GARENNE_DATA_DIR", l.core.data());
         c.env("REPO", &repo).env("TOY", &toy).output().unwrap()
@@ -242,10 +243,12 @@ fn git_run_by_agents_keeps_the_shared_settings() {
     for bad in [
         "slot=; git -C \"$slot\" remote set-url origin /tmp/x",
         "slot=; git -C \"$slot\" config url./tmp/x.insteadOf https://github.com/me/proj",
-        "git config user.email t@example.com",
+        "git config user.email other@example.com",
         "git config core.hooksPath hooks",
         "git remote add other /tmp/x",
         "git config user.name t --global",
+        "cd / && git config -zf \"$REPO/.git/config\" user.name t",
+        "git config --add remote.origin.url \"$(git config remote.origin.url)\"",
         "GIT_CONFIG=/dev/null git remote set-url origin /tmp/x",
         "cd / && git config -f\"$REPO/.git/config\" user.name t",
         "git config --file \"$REPO/.git/config\" user.name t",
@@ -264,6 +267,10 @@ fn git_run_by_agents_keeps_the_shared_settings() {
         "cd \"$TOY\" && git -C '' remote set-url origin /tmp/y",
         "git config -f\"$TOY/x.cfg\" user.name t && test \"$(git config -t bool core.bare)\" = false",
         "GIT_CONFIG=\"$TOY/y.cfg\" git config user.name t",
+        "git config -zf \"$TOY/z.cfg\" user.name t",
+        "git remote set-url origin \"$(git config remote.origin.url)\" && git config core.bare false",
+        // 呼んだ人の環境変数を変えない
+        "export old=a me=b d=c real=e; test \"$(git -c alias.x='!echo $old$me$d$real' x)\" = abce",
         "printf 'a b\\n' | git hash-object --stdin | grep -q .",
     ] {
         ok(&run(&slot, good));
@@ -271,7 +278,7 @@ fn git_run_by_agents_keeps_the_shared_settings() {
     assert!(config().contains("[branch \"work\"]"), "{}", config());
     assert_eq!(git_in(&toy, &["remote", "get-url", "origin"]), "/tmp/y");
     let kept = std::fs::read_to_string(l.core.data().join("window-gates.jsonl")).unwrap();
-    assert!(kept.lines().count() == 10 && !kept.contains("/tmp/x"), "{kept}");
+    assert!(kept.lines().count() == 12 && !kept.contains("/tmp/x"), "{kept}");
     // 本物の終わり方を、そのまま返す
     assert_eq!(run(&slot, "git rev-parse --verify -q nothing").status.code(), Some(1));
     // 包みを知らない前の版に戻しても、止まらない
