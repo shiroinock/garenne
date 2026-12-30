@@ -665,14 +665,17 @@ fn a_stuck_key_reader_is_called_only_once() {
         wait("知らせ終えたと書かない", &|| std::fs::read_to_string(&marker).is_ok_and(|t| t == "told\n"));
         (l, t, desk, marker)
     };
+    let right = "OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 同じ\n";
+    let read = |dir: &std::path::Path| std::fs::read_to_string(dir.join("ops")).unwrap_or_default();
     let (mut l, mut _t, mut desk, mut marker) = stuck(SHORT);
-    if !l.core.dir.join("ops").exists() {
+    // やり直すのは、跡が1行の終わりまで書けていないとき(ファイルを開いただけで止めたときも)だけ。中身が違えば、下で落とす
+    let got = read(&l.core.dir);
+    if got != right && right.starts_with(&got) {
         (l, _t, desk, marker) = stuck(LONG);
     }
     let dir = l.core.dir.clone();
-    let ops = || std::fs::read_to_string(dir.join("ops")).unwrap_or_default();
+    let ops = || read(&dir);
     std::thread::sleep(Duration::from_millis(500));
-    let right = "OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 同じ\n";
     assert_eq!(ops(), right, "op に渡すものは、push.rs の OP_SETS と OP_KEEPS だけ");
 
     // 立て直しても、呼ばない
