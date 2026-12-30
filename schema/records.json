@@ -11,7 +11,6 @@
         "worded",
         "answer_told",
         "replied",
-        "heard",
         "left_raised"
       ],
       "line": 1,
@@ -4094,7 +4093,6 @@
     {
       "label": "セッション",
       "light": [
-        "started",
         "stopped",
         "conversation"
       ],

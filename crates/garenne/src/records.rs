@@ -102,13 +102,14 @@ pub(crate) fn read_as_written<T: JsonSchema>() -> Form {
 
 /// 記録ごとの、飛ばして進めても困らない種類(`*` は全部)。**ここに無い種類は、失うものがあるとみなす**:前の版が知らずに進めると、
 /// 番号が重なる・済んだことをもう一度する・止めたことや取り消したことが動く、など、新しい版に戻っても元どおりにならないので。
-/// 種類を足したときは、見えないだけで済むとわかっているものだけを、ここにも足す
+/// 種類を足したときは、見えないだけで済むとわかっているものだけを、ここにも足す。答え(`answered` の `then`)の中に入る種類は、
+/// 読めないと答えごと消えるので、軽くない。軽くない種類に、使われなくても困らない欄を足したときは、`種類 の 欄` と書く
 const LIGHT: &[(&str, &[&str])] = &[
-    ("events.jsonl", &["pr_written", "pr_seen", "decided", "worded", "answer_told", "replied", "heard", "left_raised"]),
+    ("events.jsonl", &["pr_written", "pr_seen", "decided", "worded", "answer_told", "replied", "left_raised"]),
     ("decisions.jsonl", &["*"]),
     ("tickets.jsonl", &["named", "ordered", "woke"]),
     ("questions.jsonl", &["asked", "told"]),
-    ("sessions.jsonl", &["started", "stopped", "conversation"]),
+    ("sessions.jsonl", &["stopped", "conversation"]),
     ("inbox.jsonl", &["notice", "held", "codex"]),
     ("queue.jsonl", &["ended", "first"]),
     ("routines.jsonl", &["on", "told"]),
@@ -230,7 +231,8 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
     }
     for n in &new.records {
         let Some(o) = old.records.iter().find(|o| o.name == n.name) else {
-            add(Verdict::Hides, format!("{}:前の版には無い記録なので、使われない", n.label));
+            let v = if n.light == ["*"] { Verdict::Hides } else { Verdict::Loses };
+            add(v, format!("{}:前の版には無い記録なので、使われない", n.label));
             continue;
         };
         let mut d = Diff { old: &o.reads, new: &n.writes, seen: BTreeSet::new(), unread: vec![], lost: vec![] };
@@ -239,14 +241,8 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
             d.unread = vec![format!("行の版が {} の、全部", n.line)];
         }
         if !d.unread.is_empty() {
-            let light = |u: &String| {
-                // 答えの中に入る出来事は、その種類で見る
-                let kind = u.strip_prefix("answered の then の ").unwrap_or(u);
-                let kind = kind.split(" の ").next().unwrap_or(kind);
-                n.light.iter().any(|l| l == "*" || l == kind)
-            };
             let (v, what) = match o.on_unknown {
-                OnUnknown::Skip if !d.unread.iter().all(light) => (
+                OnUnknown::Skip if !d.unread.iter().all(|u| is_light(n, u)) => (
                     Verdict::Loses,
                     "前の版がそのまま進めると、番号が重なる・済んだことをもう一度する・止めたことが動く、などがありうる",
                 ),
@@ -260,9 +256,12 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
             add(v, format!("{}:前の版が読めない行がある({})。{what}", n.label, few(&d.unread)));
         }
         if !d.lost.is_empty() {
-            let (v, what) = match n.rewritten {
-                true => (Verdict::Loses, "。前の版が書き直すと、消える"),
-                false => (Verdict::Hides, ""),
+            let (v, what) = if n.rewritten {
+                (Verdict::Loses, "。前の版が書き直すと、消える")
+            } else if o.on_unknown == OnUnknown::Skip && d.lost.iter().all(|l| is_light(n, l)) {
+                (Verdict::Hides, "")
+            } else {
+                (Verdict::Loses, "。前の版は、それを知らないまま進める")
             };
             add(v, format!("{}:前の版が使わない欄や値がある({}){what}", n.label, few(&d.lost)));
         }
@@ -302,6 +301,15 @@ pub fn print(a: &Answer) {
         }
     );
     a.notes.iter().for_each(|n| println!("- {n}"));
+}
+
+/// 比べて出た所 `at`(`種類 の 欄 の …`)が、知らないまま進めても困らないものか([`LIGHT`])
+fn is_light(r: &Shape, at: &str) -> bool {
+    // 答えの中の形には、どの種類も出てくる(実際に中に入る種類は、軽いものに書いていない)
+    let at = at.strip_prefix("answered の then の ").unwrap_or(at);
+    r.light.iter().any(|l| {
+        l == "*" || at.strip_prefix(l.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(" の "))
+    })
 }
 
 /// 多ければ、はじめのいくつかと、残りの数
@@ -849,13 +857,39 @@ mod tests {
                 }
             }
         };
-        for t in ["pr_planned", "answered", "held", "flow", "spoke", "left_kept", "pr_stacked", "closed"] {
+        for t in ["pr_planned", "answered", "held", "flow", "spoke", "left_kept", "pr_stacked", "closed", "heard"] {
             assert_eq!(old("events.jsonl", &without(t)).verdict, Verdict::Loses, "{t}");
         }
         assert_eq!(old("queue.jsonl", &without("started")).verdict, Verdict::Loses);
         assert_eq!(old("routines.jsonl", &without("off")).verdict, Verdict::Loses);
         assert_eq!(old("routines.jsonl", &without("wrote")).verdict, Verdict::Loses);
         assert_eq!(old("tickets.jsonl", &without("moved")).verdict, Verdict::Loses);
+        assert_eq!(old("sessions.jsonl", &without("started")).verdict, Verdict::Loses);
+        // 欄が使われないときも、種類で見る。困らない欄は、欄ごとに書ける
+        let field = |t: &'static str, f: &'static str| {
+            move |r: &mut Shape| {
+                for root in ["", "/$defs/Event"] {
+                    let kinds = r.reads.pointer_mut(&format!("{root}/oneOf")).and_then(Value::as_array_mut);
+                    for k in kinds.into_iter().flatten().filter(|k| k["properties"]["t"]["const"] == t) {
+                        k["properties"].as_object_mut().unwrap().remove(f).unwrap();
+                    }
+                }
+            }
+        };
+        assert_eq!(old("events.jsonl", &field("pr_planned", "on")).verdict, Verdict::Loses);
+        assert_eq!(old("tickets.jsonl", &field("named", "short")).verdict, Verdict::Hides);
+        let mut noted = new.clone();
+        noted.records.iter_mut().find(|r| r.name == "events.jsonl").unwrap().light.push("pr_planned の on".into());
+        let mut before = new.clone();
+        field("pr_planned", "on")(before.records.iter_mut().find(|r| r.name == "events.jsonl").unwrap());
+        assert_eq!(compare(&before, &noted).verdict, Verdict::Hides);
+        // 前の版に無い記録は、数えるだけのものでなければ、失うものがある
+        let lacking = |name: &str| {
+            let mut old = new.clone();
+            old.records.retain(|r| r.name != name);
+            compare(&old, &new).verdict
+        };
+        assert_eq!((lacking("scope.jsonl"), lacking("waits.jsonl")), (Verdict::Loses, Verdict::Hides));
         // もう書かなくなった記録があれば、前の版は古い中身から続ける
         let mut more = new.clone();
         more.records.push(Shape { name: "gone.jsonl".into(), ..new.records[0].clone() });
@@ -864,7 +898,8 @@ mod tests {
         for r in new.records.iter().filter(|r| r.light != ["*"]) {
             for l in &r.light {
                 let kinds = r.reads["oneOf"].as_array().into_iter().flatten();
-                assert!(kinds.into_iter().any(|k| k["properties"]["t"]["const"] == l.as_str()), "{} の {l}", r.name);
+                let kind = l.split(" の ").next().unwrap();
+                assert!(kinds.into_iter().any(|k| k["properties"]["t"]["const"] == kind), "{} の {l}", r.name);
             }
         }
         assert_eq!(old("events.jsonl", &without("worded")).verdict, Verdict::Hides);
