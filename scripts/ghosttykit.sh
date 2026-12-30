@@ -38,7 +38,8 @@ headers() {
   for f in ghostty.h module.modulemap; do
     curl -sfL --retry 3 "https://raw.githubusercontent.com/ghostty-org/ghostty/$GHOSTTY_COMMIT/include/$f" -o "$lib/Headers/$f"
   done
-  : > "$tmp/empty.c"
+  # Package.swift が、いつもリンクに要ると指定しているもの。これだけは、無いままにできない
+  echo 'int catch_exception_raise(void) { return 0; }' > "$tmp/empty.c"
   xcrun clang -target arm64-apple-macos26.0 -c "$tmp/empty.c" -o "$tmp/empty.o"
   xcrun ar rcs "$lib/libghostty-internal.a" "$tmp/empty.o"
   cat > "$tmp/kit/Info.plist" <<'PLIST'
