@@ -1552,6 +1552,61 @@ fn the_desk_does_not_merge_over_the_words_of_the_human() {
     assert_eq!(lines(dir.join("merges")), 1);
 }
 
+/// 人が文で答えたあとは、やり直しても・始め直しても・前に窓口が許していても、人の言葉なしではマージしない
+#[test]
+fn the_words_of_the_human_outlive_the_question() {
+    let l = Launcher::with_env(FAST);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (id, lead, dir) = merge_task(&l, DESK);
+    let asked = |n: u64| {
+        let f = wait_flow(&l, &id, |f| f["asked"].as_u64() >= Some(n) && !f["status"]["consent"].is_null());
+        (format!("{id}/flow-{}", f["asked"]), f)
+    };
+    // 窓口が許したが、待つことが残っていて聞き直しになった。そこに人が文で答える
+    let (ask, _) = asked(1);
+    ok(&l.cli(&["task", "hold", "add", "画面の確認", "--task", &id]));
+    ok(&l.cli_as(Some(&desk), &["answer", &ask, "allow"]));
+    let (ask, f) = asked(2);
+    assert_eq!(f["status"]["desk"], true);
+    ok(&l.cli(&["answer", &ask, "other", "まだマージしないで"]));
+    ok(&l.cli(&["task", "hold", "done", "1", "--note", "見た", "--task", &id]));
+    // リードのやり直しでも、窓口のやり直しでも、人に聞く
+    for (n, who) in [(3, &lead), (4, &desk)] {
+        ok(&l.cli_as(Some(who), &["answer", &format!("{id}/flow-{}", n - 1), "retry"]));
+        let (ask, f) = asked(n);
+        assert!(f["status"]["consent"] == "merge" && f["status"]["desk"].is_null(), "{f}");
+        assert!(f["status"]["reason"].as_str().unwrap().contains("まだマージしないで"), "{f}");
+        assert!(!l.cli_as(Some(&desk), &["answer", &ask, "allow"]).status.success());
+    }
+    // 始め直しても残る
+    ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
+    ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&l.cli(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
+    assert!(f["status"]["desk"].is_null(), "{f}");
+    assert_eq!(lines(dir.join("merges")), 0);
+    // 人がよいと言えば進む
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    ok(&l.cli_as(Some(&desk), &["answer", &ask, "allow", "--human", "もうよい。マージして"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
+    assert!(task_json(&l, &id)["merge_words"].is_null());
+}
+
+/// 窓口がいなければ、画面にも、窓口を待っているとは見せない
+#[test]
+fn a_missing_desk_is_not_waited_for_on_the_screen() {
+    let l = Launcher::with_env(&[FAST, &[("GARENNE_WORDS_MS", "60000")]].concat());
+    let (id, _, _) = merge_task(&l, DESK);
+    wait_flow(&l, &id, |f| f["status"]["desk"] == true && f["status"]["told"] == true);
+    let mut screen = Screen::subscribed(&l.core.dir);
+    screen.until("tasks", "待っているもの", |t| {
+        assert_ne!(t[0]["flow"]["waiting"], "窓口の判断");
+        t[0]["flow"]["waiting"] == "リードが質問の文を書くの"
+    });
+}
+
 /// 聞かずにマージすることにしてあっても、守りに関わるファイルを変えるものは、人に聞く
 #[test]
 fn a_change_to_the_guards_is_not_merged_without_asking() {

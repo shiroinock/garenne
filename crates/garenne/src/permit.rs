@@ -13,6 +13,7 @@ use crate::scope::Level;
 use crate::workflow::{Builtin, Script, Step, StepKind};
 
 /// ふつうのマージかを決める事実。`pr` は、頼む直前に GitHub から読んだもの
+#[derive(Clone, Copy)]
 pub struct Facts<'a> {
     pub head: &'a str,
     pub pr: &'a Seen,
@@ -23,6 +24,8 @@ pub struct Facts<'a> {
     pub files: Option<&'a [String]>,
     /// 残した小さい指摘を、マージのあとに issue に書く
     pub nits_kept: bool,
+    /// 許しを待つ質問に、人が文で答えたこと(そのあと、人がマージしてよいと言っていない)
+    pub words: Option<&'a str>,
 }
 
 /// 任せてあると示せたもの
@@ -99,7 +102,12 @@ impl Left {
 
 /// 表の `merge` と `merge_other` から、だれが決めるかを見分ける
 pub fn judge(facts: &Facts, merge: Level, other: Level) -> Judged {
-    let odd = odd(facts);
+    let mut odd = odd(facts);
+    // 表をどう決めてあっても、人が口を出したものは、人が決める
+    if let Some(w) = facts.words {
+        odd.insert(0, format!("人が「{}」と答えたあと、まだマージしてよいとは言っていない", one_line(w)));
+        return Judged::Human(odd);
+    }
     let level = if odd.is_empty() { merge } else { merge.max(other) };
     match level {
         Level::Ask => Judged::Human(odd),
@@ -305,6 +313,7 @@ mod tests {
                                     steps: &steps,
                                     files: f.as_deref(),
                                     nits_kept: kept,
+                                    words: None,
                                 };
                                 let noted = kept || *rn != "小さい指摘だけ";
                                 let want = noted && *c_ok && *r_ok && *v_ok && *k_ok && *f_ok && pr_head == "h";
@@ -313,6 +322,14 @@ mod tests {
                                 );
                                 all += 1;
                                 plain += usize::from(want);
+                                // 人が文で口を出していれば、ほかが全部そろっていて、表でどう決めてあっても、人が決める
+                                for (merge, other) in Level::ALL.into_iter().flat_map(|m| Level::ALL.map(|o| (m, o))) {
+                                    let said = Facts { words: Some("まだ"), ..x };
+                                    assert!(
+                                        matches!(judge(&said, merge, other), Judged::Human(o) if o[0].contains("まだ")),
+                                        "{what}"
+                                    );
+                                }
                                 for merge in Level::ALL {
                                     match judge(&x, merge, Level::Ask) {
                                         Judged::Human(odd) => {

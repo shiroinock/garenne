@@ -140,9 +140,9 @@ pub(super) async fn flow_act(
                 // 窓口に任せてあるものでも、人が決めたのなら、人の許しとして残す(待つことが残っていても効く)
                 let human = who.by.is_none() || who.said.is_some();
                 // 人が文で口を出したものは、許しではないので、窓口だけでは決めない
-                let heard = t.get(&id).and_then(|t| t.heard_of(&crate::ask::flow_id(&id, f.asked)));
-                if let Some(h) = heard.filter(|_| f.desk_decides() && !human) {
-                    bail!("人が「{}」と答えているので、窓口だけではマージを決められない。人が決めたら、その言葉を `--human` に添える", h.text);
+                let words = t.get(&id).and_then(|t| t.merge_words.as_ref());
+                if let Some(w) = words.filter(|_| f.desk_decides() && !human) {
+                    bail!("人が「{w}」と答えているので、窓口だけではマージを決められない。人が決めたら、その言葉を `--human` に添える");
                 }
                 let ev = match f.desk_decides() && !human {
                     true => FlowEvent::DeskConsented { on: on.clone() },

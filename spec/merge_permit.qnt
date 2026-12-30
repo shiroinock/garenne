@@ -25,6 +25,8 @@ module merge_permit {
   var guarded: int -> bool
   // 待つこと(task hold)が残っているか
   var held: bool
+  // 許しを待つ質問に、人が文で口を出した(そのあと、マージしてよいとは言っていない)
+  var spoken: bool
   // 人の答え:関門を通してよい・段を進めてよい(head ごと)
   var gateOk: Set[int]
   var stepOk: Set[int]
@@ -41,6 +43,8 @@ module merge_permit {
   var byHuman: bool
   // そのとき、待つことが残っていたか
   var sentHeld: bool
+  // そのとき、人が口を出したままだったか
+  var sentSpoken: bool
   // マージされた head(無ければ 0)と、頼むと決めたときに条件がそろっていたか
   var merged: int
   var shown: bool
@@ -59,9 +63,9 @@ module merge_permit {
   action facts = all {
     ci' = ci, reviewed' = reviewed, checked' = checked, openFindings' = openFindings, guarded' = guarded,
   }
-  action permits = all { saidYes' = saidYes, gateOk' = gateOk, stepOk' = stepOk, humanOk' = humanOk, deskOk' = deskOk }
+  action permits = all { spoken' = spoken, saidYes' = saidYes, gateOk' = gateOk, stepOk' = stepOk, humanOk' = humanOk, deskOk' = deskOk }
   action rest = all { level' = level, merged' = merged, shown' = shown, mergedByHuman' = mergedByHuman }
-  action idle = all { sending' = sending, byHuman' = byHuman, sentHeld' = sentHeld }
+  action idle = all { sending' = sending, byHuman' = byHuman, sentHeld' = sentHeld, sentSpoken' = sentSpoken }
 
   action init = {
     nondet l = Set(Go, Tell, Ask).oneOf()
@@ -72,7 +76,7 @@ module merge_permit {
     ci' = Map(1 -> Unknown), reviewed' = Map(1 -> false), checked' = Map(1 -> false),
     openFindings' = Map(1 -> false), guarded' = Map(1 -> false),
     held' = false, gateOk' = Set(), stepOk' = Set(), humanOk' = Set(), deskOk' = Set(), saidYes' = Set(),
-    asking' = Nothing, passedGate' = 0, sending' = 0, byHuman' = false, sentHeld' = false,
+    asking' = Nothing, passedGate' = 0, sending' = 0, byHuman' = false, sentHeld' = false, sentSpoken' = false, spoken' = false,
     merged' = 0, shown' = false, mergedByHuman' = false,
   }
 
@@ -129,8 +133,8 @@ module merge_permit {
   action askMerge = all {
     merged == 0, sending == 0, asking == Nothing, passedGate == tip, not(humanOk.contains(tip)),
     // 聞かずに進めることにしてあるものは、待つことが残っているときだけ、人に聞く
-    not(level == Go and plain(tip) and not(held)),
-    asking' = if (level == Tell and plain(tip)) AskDesk(tip) else AskHuman(tip),
+    not(level == Go and plain(tip) and not(held) and not(spoken)),
+    asking' = if (level == Tell and plain(tip) and not(spoken)) AskDesk(tip) else AskHuman(tip),
     facts, tip' = tip, held' = held, passedGate' = passedGate, permits, idle, rest,
   }
 
@@ -147,15 +151,26 @@ module merge_permit {
       | _ => humanOk
     },
     saidYes' = match asking { | AskHuman(h) => saidYes.union(Set(h)) | AskDesk(h) => saidYes.union(Set(h)) | _ => saidYes },
+    spoken' = match asking { | AskHuman(_) => false | AskDesk(_) => false | _ => spoken },
     deskOk' = deskOk,
     facts, tip' = tip, held' = held, passedGate' = passedGate, idle, rest,
   }
   action deskAnswers = all {
     match asking { | AskDesk(_) => true | _ => false },
-    asking' = Nothing,
+    not(spoken),
+    asking' = Nothing, spoken' = spoken,
     deskOk' = match asking { | AskDesk(h) => deskOk.union(Set(h)) | _ => deskOk },
     gateOk' = gateOk, stepOk' = stepOk, humanOk' = humanOk, saidYes' = saidYes,
     facts, tip' = tip, held' = held, passedGate' = passedGate, idle, rest,
+  }
+  // 人が、選ばずに文で答える。許しではない。前にもらったマージの許しは、取り消されたとみる
+  action humanSpeaks = all {
+    // 頼むと決めるのと、口を出すのは、同じ鍵で1つずつにする(頼んだあとの言葉は、間に合わない)
+    merged == 0, sending == 0,
+    match asking { | AskHuman(_) => true | AskDesk(_) => true | AskGate(_) => true | _ => false },
+    spoken' = true, humanOk' = Set(), deskOk' = Set(),
+    gateOk' = gateOk, stepOk' = stepOk, saidYes' = saidYes,
+    facts, tip' = tip, held' = held, asking' = asking, passedGate' = passedGate, idle, rest,
   }
   // 聞いたことを取り下げる(やり直す・やめる)
   action withdraw = all {
@@ -168,9 +183,9 @@ module merge_permit {
     merged == 0, sending == 0, passedGate == tip,
     or {
       humanOk.contains(tip),
-      and { plain(tip), not(held), level == Go or (level == Tell and deskOk.contains(tip)) },
+      and { plain(tip), not(held), not(spoken), level == Go or (level == Tell and deskOk.contains(tip)) },
     },
-    sending' = tip, byHuman' = humanOk.contains(tip), sentHeld' = held,
+    sending' = tip, byHuman' = humanOk.contains(tip), sentHeld' = held, sentSpoken' = spoken,
     shown' = plain(tip),
     level' = level, merged' = merged, mergedByHuman' = mergedByHuman,
     facts, tip' = tip, held' = held, asking' = asking, passedGate' = passedGate, permits,
@@ -180,7 +195,7 @@ module merge_permit {
     sending != 0,
     merged' = if (sending == tip) tip else merged,
     mergedByHuman' = if (sending == tip) byHuman else mergedByHuman,
-    sending' = 0, byHuman' = byHuman, sentHeld' = sentHeld, shown' = shown, level' = level,
+    sending' = 0, byHuman' = byHuman, sentHeld' = sentHeld, sentSpoken' = sentSpoken, shown' = shown, level' = level,
     facts, tip' = tip, held' = held, asking' = asking, passedGate' = passedGate, permits,
   }
 
@@ -191,7 +206,7 @@ module merge_permit {
     ciTurns(c),
     nondet o = Set(true, false).oneOf()
     any { review(o), check(o), hold(o) },
-    askGate, askStep, gate, askMerge, humanAnswers, deskAnswers, withdraw, decide, send,
+    askGate, askStep, gate, askMerge, humanAnswers, deskAnswers, humanSpeaks, withdraw, decide, send,
   }
 
   // 条件がそろったと示せないまま、人の言葉なしでマージされることは無い
@@ -206,7 +221,10 @@ module merge_permit {
   // 待つことが残っているあいだは、人の言葉なしでマージしない
   val heldStops = (merged != 0 and not(mergedByHuman)) implies not(sentHeld)
 
-  val inv = and { neverWithoutTheHuman, humanMeansHuman, askMeansAsk, tellMeansTell, heldStops }
+  // 人が口を出したあとは、人がよいと言うまで、マージしない
+  val wordsStop = (merged != 0 and not(mergedByHuman)) implies not(sentSpoken)
+
+  val inv = and { neverWithoutTheHuman, humanMeansHuman, askMeansAsk, tellMeansTell, heldStops, wordsStop }
 
   // CI の無い PR を、人が「関門を通してよい」と答えても、窓口はマージを決められず、人に聞く
   run noCiAsksTheHumanTest =
@@ -219,6 +237,12 @@ module merge_permit {
     initAt(Tell).then(review(true)).then(check(true)).then(ciTurns(Green)).then(askStep).then(humanAnswers).then(gate)
       .then(askMerge)
       .then(all { assert(asking == AskHuman(1) and humanOk == Set()), init })
+
+  // 人が「まだ」と言ったあとは、やり直しても、窓口には任せない
+  run wordsOutliveTheQuestionTest =
+    initAt(Tell).then(review(false)).then(check(true)).then(ciTurns(Green)).then(gate).then(askMerge).then(humanSpeaks)
+      .then(withdraw).then(gate).then(askMerge)
+      .then(all { assert(asking == AskHuman(1) and deskOk == Set()), init })
 
   // 条件がそろえば、窓口が決めてマージできる
   run deskMergesTest =

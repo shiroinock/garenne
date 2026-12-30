@@ -93,6 +93,10 @@ pub struct TaskRec {
     /// 人が、選ばずに文で答えたこと(質問ごとに、いちばん新しいもの)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heard: Vec<Heard>,
+    /// 許しを待つ質問(マージしてよいか、など)に、人が文で答えたこと。人がマージしてよいと言うまでは、やり直しても・commit が
+    /// 進んでも・ワークフローを始め直しても残し、人の言葉なしではマージしない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_words: Option<String>,
     /// ワークフローが、上限まで落ちて止まったこと(古いものから。同じことをまた聞いているのかを、人に見せるため)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Stop>,
@@ -1380,6 +1384,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         answers: Vec::new(),
         holds: Vec::new(),
         heard: Vec::new(),
+        merge_words: None,
         stops: Vec::new(),
     }
 }
@@ -1486,6 +1491,10 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
         Event::PrSeen { n, state, head } => {
             if let Some(p) = t.prs.iter_mut().find(|p| p.n == n) {
                 p.turn(state, at_ms);
+                // 手でマージされたなら、その PR への言葉は済んだ(次の PR に持ち越さない)
+                if state == PrState::Merged && p.url.is_some() && p.url == t.flow.as_ref().and_then(|f| f.pr.clone()) {
+                    t.merge_words = None;
+                }
                 if head.is_some() {
                     p.head = head;
                 }
@@ -1504,6 +1513,13 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 t.stops.iter_mut().filter(|s| s.end.is_none()).for_each(|s| s.end = Some(StopEnd::Quit));
                 t.past_flows.push(std::sync::Arc::new(f.clone()));
             }
+            use crate::flow::{Consent, FlowEvent};
+            if matches!(
+                flow,
+                FlowEvent::Consented { consent: Consent::Merge, .. } | FlowEvent::Consented { merge: true, .. }
+            ) {
+                t.merge_words = None;
+            }
             let raised = matches!(flow, crate::flow::FlowEvent::Raised { .. });
             let was = t.flow.as_ref().map(|f| f.asked);
             crate::flow::apply(&mut t.flow, at_ms, flow);
@@ -1513,6 +1529,13 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             }
         }
         Event::Heard { ask, text, head } => {
+            if let Some(f) = t.flow.as_mut().filter(|f| f.wants_consent() && ask == crate::ask::flow_id(&t.id, f.asked))
+            {
+                t.merge_words = Some(text.clone());
+                // 前にもらったマージの許しは、取り消されたとみる
+                f.consents.retain(|(c, _)| *c != crate::flow::Consent::Merge);
+                f.desk_ok.clear();
+            }
             t.heard.retain(|h| h.ask != ask);
             t.heard.push(Heard { ask, text, at_ms, head, back: false, reply: None });
         }

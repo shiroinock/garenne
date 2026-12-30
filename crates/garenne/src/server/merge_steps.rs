@@ -104,7 +104,15 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
     // 分からなければ、人に聞くほうに倒れる
     let files: Option<Vec<String>> =
         change.ok().map(|c| c.files.iter().map(|f| f.to_string_lossy().into_owned()).collect());
-    let facts = Facts { head, pr: &seen, flow: f, steps: &wf.steps[..i], files: files.as_deref(), nits_kept };
+    let facts = Facts {
+        head,
+        pr: &seen,
+        flow: f,
+        steps: &wf.steps[..i],
+        files: files.as_deref(),
+        nits_kept,
+        words: t.merge_words.as_deref(),
+    };
     let passed = format!("関門を通った: {url}");
     let with = |odd: &[String]| match odd.is_empty() {
         true => passed.clone(),
@@ -161,7 +169,9 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
                     t.flow(&id, |t| {
                         let held = t.open_holds().next().is_some();
                         let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));
-                        let go = running(Some(t), n) && (ok || (!held && same)) && stack(t) == seen;
+                        let go = running(Some(t), n)
+                            && (ok || (!held && same && t.merge_words.is_none()))
+                            && stack(t) == seen;
                         Ok(go.then_some(FlowEvent::MergeSent { n, head: h, why }))
                     })
                 });

@@ -903,6 +903,11 @@ impl Flow {
         matches!(self.status, FlowStatus::Asking { limit: false, consent: None, .. })
     }
 
+    /// 進めるのに要る許しを、待っているか
+    pub fn wants_consent(&self) -> bool {
+        matches!(self.status, FlowStatus::Asking { consent: Some(_), .. })
+    }
+
     /// マージしてよいかを、窓口に聞いているか
     pub fn desk_decides(&self) -> bool {
         matches!(self.status, FlowStatus::Asking { consent: Some(Consent::Merge), desk: true, .. })
