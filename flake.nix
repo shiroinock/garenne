@@ -261,7 +261,6 @@
           mutants = shell [
             pkgs.cargo-mutants
             pkgs.git
-            pkgs.jq
           ];
         }
       );

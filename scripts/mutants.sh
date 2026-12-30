@@ -53,7 +53,8 @@ run)
   ;;
 summary)
   dir="$2" out="$2/mutants.out"
-  code="$(cat "$dir/code" 2> /dev/null || echo なし)"
+  # 無ければ、測る前にしくじったか、時間が切れた
+  code="$(cat "$dir/code" 2> /dev/null || echo 無し)"
   all=0
   [ ! -s "$out/mutants.json" ] || all="$(jq length "$out/mutants.json")"
   caught="$(lines "$out/caught.txt")" missed="$(lines "$out/missed.txt")"
@@ -65,6 +66,7 @@ summary)
   0 | 2 | 3 | 124 | 137) ;;
   *)
     why="終わり方 $code"
+    [ "$code" != 無し ] || why="道具の用意が終わらなかった"
     [ "$code" != 4 ] || why="間違いを入れる前から、試験が落ちるか、組み立たない"
     echo "**測れなかった**($why)。くわしくは、この実行の記録を見る。"
     note warning "測れなかった($why)"

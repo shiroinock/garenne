@@ -24,7 +24,7 @@ cache-mode: read
 jobs:
   mutants:
     runs-on: ubuntu-24.04
-    # The script stops by itself 15 minutes after the job starts and shows what it has. This is only a backstop.
+    # The measuring stops 15 minutes after the job starts and what it has is shown. This is only a backstop.
     timeout-minutes: 20
     steps:
       - name: Start the clock
@@ -50,7 +50,11 @@ jobs:
           path: /tmp/garenne-nix-cache
           key: ${{ steps.key.outputs.key }}
 
+      # The script stops in time by itself. The limit here is for what comes before it (getting the tools). If this step
+      # fails, the next one says that nothing could be measured.
       - name: Put in mistakes and run the tests
+        timeout-minutes: 15
+        continue-on-error: true
         env:
           HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
@@ -61,6 +65,7 @@ jobs:
           nix develop .#mutants ${args[@]+"${args[@]}"} -c \
             scripts/mutants.sh run HEAD^1 "$RUNNER_TEMP/mutants" "$((STARTED + 15 * 60 - 20))"
 
+      # Uses the runner's jq, so it works even when Nix does not.
       - name: Show the result
         if: ${{ !cancelled() }}
-        run: nix develop .#mutants -c scripts/mutants.sh summary "$RUNNER_TEMP/mutants" >> "$GITHUB_STEP_SUMMARY"
+        run: scripts/mutants.sh summary "$RUNNER_TEMP/mutants" >> "$GITHUB_STEP_SUMMARY"
