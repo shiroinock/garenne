@@ -83,7 +83,7 @@ is second "$(now)" "見本 b"
 "$g/b/bin/garenne" shell-setup --current > /dev/null
 "$g/b/bin/garenne" restart-stale-core > /dev/null
 is core-b "$(runs)" "$g/b/bin/garenne"
-[ -f "$g/data/apps/20260101.90000/layout.json" ] && ok layout || bad layout
+is layout "$(cat "$g"/data/apps/20260101.90000-*/layout.json)" '{"spaces":1}'
 
 # 戻す:アプリも本体も替わる。もう一度で、元の版に戻る(同じ日の 9 時と 10 時を、数として比べる)
 out="$("$back" --no-open < /dev/null)" || bad back "$out"
@@ -97,8 +97,9 @@ is core-forward "$(runs)" "$g/b/bin/garenne"
 # 残すのは3つ。いま置いてあるものは数えない
 for v in c d e; do "$swap" install "$g/$v/Garenne.app" "$app"; done
 is newest "$(now)" "見本 e"
-is kept "$(cd "$g/data/apps" && echo */)" "20260101.100000/ 20260102.80000/ 20260103.80000/"
-has list "$("$back" --list)" "20260104.80000  見本 e  ← いま"
+names() { "$back" --list | sed 's/.*見本 //; s/ .*//' | tr '\n' ' '; }
+is kept "$(names)" "e d c b "
+has list "$("$back" --list)" "  見本 e  ← いま"
 "$back" 20260102.80000 --no-open < /dev/null > /dev/null
 is named "$(now)" "見本 c"
 if "$back" 20250101.1 --no-open < /dev/null > "$g/out" 2>&1; then bad gone; fi
@@ -122,6 +123,60 @@ has broken "$(cat "$g/out")" "いまの版の garenne が無い"
 "$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null
 is broken-yes "$(now)" "見本 b"
 is core-broken "$(runs)" "$g/b/bin/garenne"
+
+# 置いてあるアプリが壊れていても(Info.plist が無くても)戻せて、壊れたものはよけてある
+rm "$app/Contents/Info.plist"
+"$back" --yes --no-open < /dev/null > /dev/null 2>&1
+[ "$(now)" != "見本 b" ] && [ -d "$g/data/apps/unsaved.app" ] && ok damaged || bad damaged "$(now)"
+
+# いちばん古い版に戻してから新しいものを置いても、直前まで使っていた版は残り、`back` で戻る
+"$swap" install "$g/b/Garenne.app" "$app"
+"$swap" install "$g/e/Garenne.app" "$app"
+is used-kept "$(names | cut -c1-4)" "e b "
+"$back" --yes --no-open < /dev/null > /dev/null
+is used-back "$(now)" "見本 b"
+
+# 版が同じでも、中身の違うものは別に残る(未コミットのまま、2度組み立てたとき)
+make b2 20260101.100000
+"$swap" install "$g/b2/Garenne.app" "$app"
+"$back" --yes --no-open < /dev/null > /dev/null
+is same-build "$(now)" "見本 b"
+
+# 本体を残せなくても、戻すのは止めない(store から消えている)
+make lost 20260106.80000
+/usr/libexec/PlistBuddy -c "Set :GarenneGARENNE_BIN /nix/store/00000000000000000000000000000000-garenne/bin/garenne" "$g/lost/Garenne.app/Contents/Info.plist"
+"$swap" install "$g/lost/Garenne.app" "$app"
+"$back" --yes --no-open < /dev/null > /dev/null 2>&1
+is lost-core "$(now)" "見本 b"
+
+# 閉じないアプリは、--kill が無ければ止めず、何も替えない。場所の終わりに / があってもよい
+/bin/bash -c 'trap "" HUP; exec -a "$0" /bin/sleep 300' "$app/Contents/MacOS/Garenne" &
+stuck=$!
+cat > "$g/ps" <<PS
+#!/bin/sh
+if [ "\$1" = -axo ] && kill -0 $stuck 2>/dev/null; then echo "$stuck $app/Contents/MacOS/Garenne"; else exec /bin/ps "\$@"; fi
+PS
+chmod 755 "$g/ps"
+sed "s|^PATH=.*|PATH=$g:/usr/bin:/bin:/usr/sbin:/sbin:\$PATH|" "$back" > "$g/back-ps"
+if GARENNE_SWAP_WAIT=5 bash "$g/back-ps" --yes --no-open --app "$app/" < /dev/null > "$g/out" 2>&1; then bad stuck; fi
+has stuck "$(cat "$g/out")" "--kill"
+kill -0 "$stuck" 2>/dev/null && ok stuck-alive || bad stuck-alive
+is stuck-stays "$(now)" "見本 b"
+GARENNE_SWAP_WAIT=5 bash "$g/back-ps" --yes --kill --no-open --app "$app/" < /dev/null > /dev/null 2>&1
+kill -0 "$stuck" 2>/dev/null && bad stuck-killed || ok stuck-killed
+"$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null 2>&1 || true
+
+# 書く前に落ちて残った鍵は、片付ける
+mkdir "$g/data/apps/.lock"
+"$swap" install "$g/b/Garenne.app" "$app"
+[ -d "$g/data/apps/.lock" ] && bad stale-lock || ok stale-lock
+
+# 立て直した本体に、流したシェルの環境を渡さない
+CLAUDECODE=1 SECRET_FOR_TEST=1 "$back" --yes --no-open < /dev/null > /dev/null 2>&1
+"$swap" install "$g/b/Garenne.app" "$app"
+CLAUDECODE=1 SECRET_FOR_TEST=1 "$back" 20260104 --yes --no-open < /dev/null > /dev/null 2>&1
+case "$(ps -E -o command= -p "$(core_pid)")" in *SECRET_FOR_TEST* | *CLAUDECODE*) bad clean-env ;; *) ok clean-env ;; esac
+"$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null 2>&1
 
 # 口の版が新しい本体は、ふつうは止めず、戻すときだけ止める
 kill -TERM "$(core_pid)"
@@ -156,8 +211,8 @@ if core="$(command -v nix-store > /dev/null && printf 'garenne' > "$g/garenne" &
   /usr/libexec/PlistBuddy -c "Set :GarenneGARENNE_BIN $core/bin/garenne" "$g/f/Garenne.app/Contents/Info.plist"
   "$swap" install "$g/f/Garenne.app" "$app"
   "$swap" install "$g/e/Garenne.app" "$app"
-  is root "$(readlink "$g/data/apps/20260105.80000/core")" "$core"
-  has root-known "$(nix-store --query --roots "$core")" "/20260105.80000/core"
+  is root "$(readlink "$g"/data/apps/20260105.80000-*/core)" "$core"
+  has root-known "$(nix-store --query --roots "$core")" "/20260105.80000-"
 fi
 
 echo "done $n"
