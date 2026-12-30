@@ -429,13 +429,13 @@ fn a_registered_phone_is_told_only_the_count() {
     // Mac を触っているあいだは、数字だけ
     until(1);
     assert!(posts()[0].contains("badge") && !posts()[0].contains("alert"), "{}", sent());
-    // 離れたら、1回だけ鳴らす。続けて増えたら、数字だけ
+    // 離れたら、1回だけ鳴らす。続けて増えたら、鳴らさずに件数を書き替える
     std::fs::write(dir.join("idle"), "600").unwrap();
     until(2);
     assert!(posts()[1].contains("答え待ちが 1 件"), "{}", sent());
     ask("2つ目");
     until(3);
-    assert!(posts()[2].contains(":2") && !posts()[2].contains("alert"), "{}", sent());
+    assert!(posts()[2].contains("答え待ちが 2 件") && !posts()[2].contains("sound"), "{}", sent());
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(posts().len(), 3);
 
@@ -486,6 +486,68 @@ fn a_registered_phone_is_told_only_the_count() {
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(posts().len(), 3, "{}", sent());
     assert!(!kept().contains("abcd1234"));
+}
+
+/// 出ている通知は、Mac で全部答えたら消す。アプリを開いて片付いていれば、数字だけを替える
+#[test]
+fn the_notice_goes_away_when_everything_is_answered() {
+    let (l, _t) = launch_with(|dir, cmd| {
+        let x = |p: &str, text: String| {
+            std::fs::write(dir.join(p), text).unwrap();
+            std::fs::set_permissions(dir.join(p), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        // 鍵を読まず、頼まれたものだけを書き残す子の振り
+        x(
+            "op",
+            format!(
+                "#!/bin/sh\necho '{{\"gone\":false,\"why\":null}}'\nwhile read -r l; do echo \"$l\" >> {}/jobs; echo '{{\"gone\":false,\"why\":null}}'; done\n",
+                dir.display()
+            ),
+        );
+        std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+        std::fs::write(dir.join("config/garenne/push.toml"), format!("op = \"{}/op\"\n", dir.display())).unwrap();
+        let tpl = "GARENNE_APNS_KEY=op://v/i/k\nGARENNE_APNS_KEY_ID=op://v/i/k\nGARENNE_APNS_TEAM_ID=op://v/i/k\n";
+        std::fs::write(dir.join("config/garenne/push.env.tpl"), tpl).unwrap();
+        std::fs::write(dir.join("idle"), "600").unwrap();
+        cmd.env("GARENNE_PUSH_POLL_MS", "50").env("GARENNE_FAKE_IDLE", dir.join("idle"));
+    });
+    let dir = &l.core.dir;
+    let acts = || -> Vec<String> {
+        let all = std::fs::read_to_string(dir.join("jobs")).unwrap_or_default();
+        let of = |l: &str| serde_json::from_str::<Value>(l).unwrap()["note"].clone();
+        all.lines().map(|l| format!("{} {}", of(l)["act"].as_str().unwrap(), of(l)["count"])).collect()
+    };
+    let until = |want: &[&str]| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while acts() != want {
+            assert!(Instant::now() < end, "{:?}", acts());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let ask = |q: &str| ok(&l.cli_as(Some(&me), &["ask", q, "--choice", "赤", "--choice", "青"])).trim().to_string();
+    let mut s = Screen::subscribed(dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+    assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
+    let answer = |id: &str| {
+        assert_eq!(site.post("/api/answer", &token, json!({"ask": id, "choice": "1"})).status, 200);
+    };
+    let (a, b) = (ask("1つ目"), {
+        until(&["ring 1"]);
+        ask("2つ目")
+    });
+    until(&["ring 1", "replace 2"]);
+    answer(&a);
+    until(&["ring 1", "replace 2", "replace 1"]);
+    answer(&b);
+    until(&["ring 1", "replace 2", "replace 1", "clear 0"]);
+    // 次の質問で、また鳴る。開いて片付いたあとは、出し直さない
+    let c = ask("3つ目");
+    until(&["ring 1", "replace 2", "replace 1", "clear 0", "ring 1"]);
+    assert_eq!(site.get("/api/state", &token).status, 200);
+    answer(&c);
+    until(&["ring 1", "replace 2", "replace 1", "clear 0", "ring 1", "badge 0"]);
 }
 
 /// 設定が無いあいだは、届け先と答え待ちがあっても、鍵を取り出さず、何も送らない

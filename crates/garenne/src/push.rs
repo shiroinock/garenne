@@ -73,30 +73,62 @@ impl Address {
 /// 1台に、何を伝え終えたか
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Told {
-    /// 端末の数字
+    /// アイコンの数字
     pub count: u32,
     /// いまの答え待ちについて、もう鳴らした
     pub rang: bool,
+    /// 出したままの通知に書いてある件数(0 なら、出ていない)
+    #[serde(default)]
+    pub shown: u32,
 }
 
 /// 1回の知らせ
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Note {
     pub count: u32,
-    /// 音と文を出す(でなければ、アイコンの数字だけを替える)
-    pub ring: bool,
+    pub act: Act,
+}
+
+/// 通知をどうするか。どれも、アイコンの数字は `Note::count` に替える
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Act {
+    /// 音と一緒に出す(前のものがあれば、置き換える)
+    Ring,
+    /// 出ている通知の件数を、鳴らさずに書き替える
+    Replace,
+    /// 出ている通知を消す
+    Clear,
+    /// 通知は出ていないので、数字だけ
+    Badge,
 }
 
 impl Told {
-    /// 答え待ちが `count` 件のいま、知らせるもの。0 件から増えたら1回だけ鳴らし、続けて増えたら数字だけ。Mac を触っているあいだは
-    /// 鳴らさず、離れたときにまだ残っていれば鳴らす
+    /// 答え待ちが `count` 件のいま、知らせるもの。決めるのは、件数・人が Mac から離れているか・この端末に伝え終えたことだけ。
+    /// 0 件から増えたら1回だけ鳴らす。Mac を触っているあいだは鳴らさず、離れたときにまだ残っていれば鳴らす
     pub fn next(self, count: u32, away: bool) -> Option<Note> {
-        let ring = count > 0 && !self.rang && away;
-        (ring || count != self.count).then_some(Note { count, ring })
+        let act = match count {
+            0 if self.shown > 0 => Act::Clear,
+            0 if self.count == 0 => return None,
+            0 => Act::Badge,
+            _ if !self.rang && away => Act::Ring,
+            _ if self.shown > 0 && self.shown != count => Act::Replace,
+            _ if self.count != count => Act::Badge,
+            _ => return None,
+        };
+        Some(Note { count, act })
     }
 
     pub fn after(self, n: Note) -> Told {
-        Told { count: n.count, rang: n.count > 0 && (self.rang || n.ring) }
+        Told {
+            count: n.count,
+            rang: n.count > 0 && (self.rang || n.act == Act::Ring),
+            shown: match n.act {
+                Act::Ring | Act::Replace => n.count,
+                Act::Clear => 0,
+                Act::Badge => self.shown,
+            },
+        }
     }
 }
 
@@ -202,10 +234,20 @@ impl Push {
         self.save()
     }
 
+    /// アプリが一覧を読んだ。開くと通知は片付くので、出ていないことにする(片付けたものを、件数を書き替えるときに出し直さない)
+    pub fn opened(&mut self, device: &str) -> Result<()> {
+        match self.devices.get_mut(device) {
+            Some(e) if e.told.shown > 0 => e.told.shown = 0,
+            _ => return Ok(()),
+        }
+        self.save()
+    }
+
     /// 知らせるものがある端末。`away` は、鳴らすものがあるときだけ聞く
     pub fn due(&self, away: impl FnOnce() -> bool) -> Vec<(String, Note)> {
         let count = self.open.len() as u32;
-        let away = self.devices.values().any(|e| e.told.next(count, true).is_some_and(|n| n.ring)) && away();
+        let away =
+            self.devices.values().any(|e| e.told.next(count, true).is_some_and(|n| n.act == Act::Ring)) && away();
         self.devices.iter().filter_map(|(id, e)| Some((id.clone(), e.told.next(count, away)?))).collect()
     }
 
@@ -482,13 +524,31 @@ fn bearer(pem: &str, key: &str, team: &str, now: u64) -> Result<String> {
     Ok(format!("{text}.{}", Base64UrlUnpadded::encode_string(&sig.to_bytes())))
 }
 
+/// Apple に渡す中身。件数のほかは、いつも同じ文と印(docs/SECURITY.md)
 fn payload(n: Note) -> String {
     let mut aps = serde_json::json!({ "badge": n.count });
-    if n.ring {
+    if matches!(n.act, Act::Ring | Act::Replace) {
         aps["alert"] = serde_json::json!({ "title": "garenne", "body": format!("答え待ちが {} 件", n.count) });
-        aps["sound"] = "default".into();
+    }
+    match n.act {
+        Act::Ring => aps["sound"] = "default".into(),
+        Act::Replace => aps["interruption-level"] = "passive".into(),
+        // アプリを裏で起こす。出ている通知は、アプリにしか消せない
+        Act::Clear => aps["content-available"] = 1.into(),
+        Act::Badge => {}
     }
     serde_json::json!({ "aps": aps }).to_string()
+}
+
+/// 通知の出し方のヘッダー。出すものはどれも同じ名前にして、前のものを置き換える
+fn headers(n: Note) -> Vec<String> {
+    let (priority, hours) = if n.act == Act::Badge { (5, 1) } else { (10, 12) };
+    let mut h =
+        vec![format!("apns-priority: {priority}"), format!("apns-expiration: {}", now_ms() / 1000 + hours * 3600)];
+    if matches!(n.act, Act::Ring | Act::Replace) {
+        h.push("apns-collapse-id: waiting".into());
+    }
+    h
 }
 
 fn post(sign: &str, note: Note, to: &Address) -> Result<Answer> {
@@ -496,14 +556,9 @@ fn post(sign: &str, note: Note, to: &Address) -> Result<Answer> {
     let quoted = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let mut conf =
         format!("url = {}\ndata = {}\n", quoted(&format!("{HOST}/3/device/{}", to.token)), quoted(&payload(note)));
-    let (priority, keep) = if note.ring { (10, 12 * 3600) } else { (5, 3600) };
-    for h in [
-        format!("authorization: bearer {sign}"),
-        "apns-push-type: alert".into(),
-        format!("apns-topic: {}", to.topic),
-        format!("apns-priority: {priority}"),
-        format!("apns-expiration: {}", now_ms() / 1000 + keep),
-    ] {
+    let fixed =
+        [format!("authorization: bearer {sign}"), "apns-push-type: alert".into(), format!("apns-topic: {}", to.topic)];
+    for h in fixed.into_iter().chain(headers(note)) {
         conf += &format!("header = {}\n", quoted(&h));
     }
     // 署名と番号がほかから見えないように、引数でなく標準入力で渡す。`-q` は、人の ~/.curlrc を読まない
@@ -565,12 +620,13 @@ mod tests {
     use p256::ecdsa::signature::Verifier;
     use p256::pkcs8::EncodePrivateKey;
 
-    fn note(count: u32, ring: bool) -> Option<Note> {
-        Some(Note { count, ring })
+    fn note(count: u32, act: Act) -> Option<Note> {
+        Some(Note { count, act })
     }
 
     #[test]
     fn it_rings_once_until_everything_is_answered() {
+        use Act::*;
         let mut t = Told::default();
         let mut go = |count, away| {
             let n = t.next(count, away);
@@ -578,20 +634,46 @@ mod tests {
             n
         };
         assert_eq!(go(0, true), None);
-        assert_eq!(go(1, true), note(1, true));
+        assert_eq!(go(1, true), note(1, Ring));
         assert_eq!(go(1, true), None);
-        assert_eq!(go(3, true), note(3, false), "続けて増えたら、数字だけ");
-        assert_eq!(go(1, true), note(1, false));
-        assert_eq!(go(0, true), note(0, false), "全部済んだら、数字を消す");
+        assert_eq!(go(3, true), note(3, Replace), "続けて増えたら、鳴らさずに書き替える");
+        assert_eq!(go(1, true), note(1, Replace), "減っても、古い件数を残さない");
+        assert_eq!(go(0, true), note(0, Clear), "全部済んだら、通知を消す");
+        assert_eq!(go(0, true), None);
         // Mac を触っているあいだは鳴らさず、離れたときに残っていれば鳴らす
-        assert_eq!(go(2, false), note(2, false));
+        assert_eq!(go(2, false), note(2, Badge));
         assert_eq!(go(2, false), None);
-        assert_eq!(go(2, true), note(2, true));
+        assert_eq!(go(2, true), note(2, Ring));
         assert_eq!(go(2, true), None);
-        // 触っているあいだに答え終われば、鳴らない
-        assert_eq!(go(0, false), note(0, false));
-        assert_eq!(go(1, false), note(1, false));
-        assert_eq!(go(0, true), note(0, false));
+        assert_eq!(go(3, false), note(3, Replace), "Mac を触っていても、出ている件数は合わせる");
+        assert_eq!(go(0, false), note(0, Clear));
+        // 触っているあいだに答え終われば、通知は1度も出ない
+        assert_eq!(go(1, false), note(1, Badge));
+        assert_eq!(go(0, true), note(0, Badge));
+    }
+
+    /// 決まりの表と、全部の場合を突き合わせる
+    #[test]
+    fn every_case_is_decided_by_the_state() {
+        use Act::*;
+        for bits in 0..(3 * 3 * 3 * 4) {
+            let (count, was, shown) = (bits % 3, bits / 3 % 3, bits / 9 % 3);
+            let (rang, away) = (bits / 27 % 2 == 1, bits / 54 == 1);
+            let got = Told { count: was, rang, shown }.next(count, away).map(|n| n.act);
+            let want = match (count > 0, shown > 0) {
+                (false, true) => Some(Clear),
+                (false, false) => (was > 0).then_some(Badge),
+                (true, _) if away && !rang => Some(Ring),
+                (true, true) if shown != count => Some(Replace),
+                (true, _) => (was != count).then_some(Badge),
+            };
+            assert_eq!(got, want, "件数 {count}・前の数字 {was}・出ている {shown}・鳴らした {rang}・離れている {away}");
+            // 伝えたあとは、もう伝えることが無く、出ている通知の件数は、いまの件数と同じ
+            let told = Told { count: was, rang, shown };
+            let after = told.next(count, away).map_or(told, |n| told.after(n));
+            assert_eq!(after.next(count, away), None);
+            assert!(after.count == count && (after.shown == 0 || after.shown == count));
+        }
     }
 
     #[test]
@@ -604,7 +686,7 @@ mod tests {
         p.set("a", to("aa")).unwrap();
         p.set("b", to("bb")).unwrap();
         see(&mut p, &["1"]);
-        let ring = Note { count: 1, ring: true };
+        let ring = Note { count: 1, act: Act::Ring };
         assert_eq!(p.due(|| true), [("a".to_string(), ring), ("b".into(), ring)]);
         p.begin("a", ring).unwrap().unwrap();
         let (_, old) = p.begin("b", ring).unwrap().unwrap();
@@ -617,13 +699,20 @@ mod tests {
         p.set("a", to("ac")).unwrap();
         assert!(p.due(|| panic!("鳴らすものが無ければ、Mac の様子を見ない")).is_empty());
         see(&mut p, &["1", "2"]);
-        assert!(p.due(|| true).iter().all(|(_, n)| !n.ring));
+        assert!(p.due(|| true).iter().all(|(_, n)| n.act == Act::Replace));
         see(&mut p, &["2"]);
         assert!(p.due(|| true).is_empty());
         // 見るあいだに全部入れ替わったか、0 件を伝え損ねた
         see(&mut p, &["3"]);
         assert_eq!(p.due(|| true).len(), 2);
-        assert!(p.due(|| true).iter().all(|(_, n)| n.ring) && p.due(|| false).is_empty());
+        assert!(p.due(|| true).iter().all(|(_, n)| n.act == Act::Ring) && p.due(|| false).is_empty());
+        // アプリを開いて通知が片付いた端末には、件数を書き替えるために出し直さない
+        p.begin("a", ring).unwrap();
+        p.begin("b", ring).unwrap();
+        p.opened("a").unwrap();
+        see(&mut p, &["3", "4"]);
+        let two = |act| Note { count: 2, act };
+        assert_eq!(p.due(|| true), [("a".to_string(), two(Act::Badge)), ("b".into(), two(Act::Replace))]);
         see(&mut p, &[]);
         assert!(p.keep(&["a".into()]).unwrap() && p.devices.len() == 1);
         assert!(!p.keep(&[]).unwrap());
@@ -661,10 +750,19 @@ mod tests {
 
     #[test]
     fn only_the_count_is_told() {
-        let v = |ring| serde_json::from_str::<serde_json::Value>(&payload(Note { count: 3, ring })).unwrap();
-        assert_eq!(v(false), serde_json::json!({ "aps": { "badge": 3 } }));
+        let v = |count, act| serde_json::from_str::<serde_json::Value>(&payload(Note { count, act })).unwrap();
         let alert = serde_json::json!({ "title": "garenne", "body": "答え待ちが 3 件" });
-        assert_eq!(v(true), serde_json::json!({ "aps": { "badge": 3, "alert": alert, "sound": "default" } }));
+        // Apple に渡すものは、これで全部
+        for (n, aps) in [
+            ((3, Act::Badge), serde_json::json!({ "badge": 3 })),
+            ((3, Act::Ring), serde_json::json!({ "badge": 3, "alert": alert, "sound": "default" })),
+            ((3, Act::Replace), serde_json::json!({ "badge": 3, "alert": alert, "interruption-level": "passive" })),
+            ((0, Act::Clear), serde_json::json!({ "badge": 0, "content-available": 1 })),
+        ] {
+            assert_eq!(v(n.0, n.1), serde_json::json!({ "aps": aps }));
+        }
+        let same = |act| headers(Note { count: 3, act }).iter().any(|h| h == "apns-collapse-id: waiting");
+        assert!(same(Act::Ring) && same(Act::Replace) && !same(Act::Clear) && !same(Act::Badge));
     }
 
     #[test]

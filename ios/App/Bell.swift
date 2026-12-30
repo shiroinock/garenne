@@ -50,6 +50,20 @@ final class Bell: NSObject, UIApplicationDelegate {
         decided = true
     }
 
+    /// 裏で起こされた。答え待ちが無くなっていれば、出ている通知を消す
+    func application(
+        _: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any],
+        fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        let clears = Notice.clears(info)
+        if clears {
+            let center = UNUserNotificationCenter.current()
+            center.setBadgeCount(0)
+            center.removeAllDeliveredNotifications()
+        }
+        done(clears ? .newData : .noData)
+    }
+
     // 番号をもらえなければ(ネットにつながっていない、など)、前に渡したものを、そのままにする
     func application(_: UIApplication, didFailToRegisterForRemoteNotificationsWithError _: Error) {}
 }

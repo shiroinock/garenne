@@ -494,7 +494,13 @@ async fn route(
             }
             Err(why) => refuse(StatusCode::BAD_REQUEST, why),
         },
-        (true, "/api/state") => state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
+        (true, "/api/state") => {
+            let id = device.id.clone();
+            if let Err(e) = with_push(core, move |p| p.opened(&id)).await {
+                eprintln!("garenne: {e:#}");
+            }
+            state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e))
+        }
         (true, "/api/board") => board_for_phone(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
         (false, "/api/pick") => pick_from_phone(core, device, &token, node, busy, req).await,
         (true, p) if p.starts_with("/api/image/") => image(core, p["/api/image/".len()..].to_string()).await,
