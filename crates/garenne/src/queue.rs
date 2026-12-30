@@ -186,18 +186,6 @@ pub struct Which {
     pub queued_ms: u64,
 }
 
-/// いま動いているプロセスの、親
-fn parents() -> HashMap<u32, u32> {
-    crate::process::running().iter().map(|p| (p.pid, p.parent)).collect()
-}
-
-/// `at` が、`top` か、その子孫か。本体の子は、本体を立てたものの子孫とは見ない(`queue run` が本体を立てることがある)
-fn is_under(parents: &HashMap<u32, u32>, at: u32, top: u32) -> bool {
-    let core = std::process::id();
-    let up = std::iter::successors(Some(at), |p| parents.get(p).copied().filter(|p| *p != core));
-    up.take(64).any(|p| p == top)
-}
-
 impl Which {
     fn is(&self, j: &Job) -> bool {
         (j.id, j.queued_ms) == (self.id, self.queued_ms)
@@ -526,7 +514,7 @@ impl Queue {
     }
 
     /// 人が止めてよい、動いているもの
-    pub fn stoppable(&self, w: Which) -> Result<(Job, u32)> {
+    pub fn stoppable(&self, w: Which) -> Result<(Job, (u32, u64))> {
         let job = self.running.iter().find(|j| w.is(j)).context("もう終わっている")?.clone();
         let Some((pid, start)) = job.proc else {
             bail!("ワークフローの段は、ここからは止められない(タスクのほうで止める)");
@@ -535,18 +523,16 @@ impl Queue {
         if proc_gone(pid, start) {
             bail!("もう終わっている");
         }
-        Ok((job, pid))
+        Ok((job, (pid, start)))
     }
 
     /// シグナルを送る直前に、止めたと印を付ける(早く付けると、自分で終わったものまで、止めたことになる)
     pub fn stopping(&mut self, w: Which) -> Result<()> {
-        let (_, pid) = self.stoppable(w)?;
-        // 中から流しているもの(軽いものの中の重いもの、など)も一緒に止まる。止めているあいだに順番が来るかもしれないので、
-        // 待っているものにも付ける
-        let parents = parents();
+        let (_, proc) = self.stoppable(w)?;
+        // 一緒に止まるもの(軽いものの中の重いもの、など)にも付ける。止めているあいだに順番が来るかもしれないので、待っているものにも
+        let family = crate::process::Family::whole(proc);
         let jobs = self.running.iter().chain(self.waiting.iter().map(|(j, _)| j));
-        let inside = |j: &&Job| j.proc.is_some_and(|p| is_under(&parents, p.0, pid));
-        let all: Vec<u64> = jobs.filter(inside).map(|j| j.id).collect();
+        let all: Vec<u64> = jobs.filter(|j| j.proc.is_some_and(|p| family.has(p.0))).map(|j| j.id).collect();
         self.stopped.extend(all);
         self.stopped.insert(w.id);
         Ok(())
@@ -1070,10 +1056,6 @@ mod tests {
 
     #[test]
     fn a_person_can_move_one_to_the_front_or_take_it_back() {
-        // 7 が本体を立て、本体が 8 を立てた
-        let parents = HashMap::from([(9, 8), (8, std::process::id()), (std::process::id(), 7), (6, 7)]);
-        let under = |at, top| is_under(&parents, at, top);
-        assert!(under(9, 8) && under(6, 7) && under(7, 7) && !under(9, 7) && !under(7, 6));
         let (mut q, dir) = queue("ops");
         let add = |q: &mut Queue, cmd: &str, at, proc| {
             let (id, rx) = q.add(Job { proc, ..job(cmd, Weight::Heavy, Priority::Normal, at) });

@@ -248,13 +248,17 @@ fn stopping_reaches_everything_inside_and_lets_it_clean_up() {
     let at = |n: &str| l.core.dir.join(n).display().to_string();
     // 後始末は、少しかかる外のコマンド。シグナルを受けて 0 で終わっても、通ったことにしない
     let script = format!(
-        "trap 'sleep 0.5; touch {}; exit 0' TERM; (sleep 607 & echo $! > {}); {me} queue run -- sleep 606 & wait",
+        "trap 'sleep 0.5; touch {}; exit 0' TERM; (sleep 607 & echo $! > {}); ({me} queue run -- sleep 606 &); sleep 608 & wait",
         at("cleaned"),
         at("orphan"),
     );
     let mut outer = queue_command(&l, None, &["--weight", "light", "--", "sh", "-c", &script]);
     // 対話シェルのジョブのように、グループの頭にする
     let mut outer = std::os::unix::process::CommandExt::process_group(&mut outer, 0).spawn().unwrap();
+    // パイプでつないだ隣のコマンドのように、同じグループの、別の親の子
+    let mut beside = Command::new("sleep");
+    let mut beside =
+        std::os::unix::process::CommandExt::process_group(beside.arg("609"), outer.id() as i32).spawn().unwrap();
     let until = Instant::now() + Duration::from_secs(20);
     let q: serde_json::Value = loop {
         let q: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();
@@ -278,4 +282,7 @@ fn stopping_reaches_everything_inside_and_lets_it_clean_up() {
     assert!(l.core.dir.join("cleaned").exists());
     let orphan: i32 = std::fs::read_to_string(at("orphan")).unwrap().trim().parse().unwrap();
     assert_eq!(unsafe { libc::kill(orphan, 0) }, -1);
+    assert!(beside.try_wait().unwrap().is_none());
+    beside.kill().unwrap();
+    beside.wait().unwrap();
 }

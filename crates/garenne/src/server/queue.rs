@@ -127,7 +127,7 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
             }
         }
         QueueAct::Stop => {
-            let (job, _) = with_queue(core, move |q| q.stoppable(w)).await??;
+            let (job, proc) = with_queue(core, move |q| q.stoppable(w)).await??;
             // 止める前に伝える(あとだと、シグナルで落ちたのを先に見て、流し直してしまう)
             tell_asker(core, &job, "を、流している途中で止める。流し直してよいかは、人に確かめる").await;
             if let Err(e) = with_queue(core, move |q| q.stopping(w)).await? {
@@ -139,7 +139,6 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
                 .await;
                 return Err(e);
             }
-            let Some(proc) = job.proc else { return Ok(()) };
             let left = tokio::task::spawn_blocking(move || crate::runner::stop_asked(proc)).await?;
             if let Some((pid, _)) = left.first() {
                 anyhow::bail!("止めたが、残っているものがある(PID {pid})");

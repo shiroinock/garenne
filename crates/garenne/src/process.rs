@@ -327,6 +327,26 @@ impl Family {
         Family { seen: root.into_iter().collect(), asked: Default::default(), mark: mark.map(Into::into) }
     }
 
+    /// 人が止めるコマンド `root` と、一緒に止めるもの。子孫と、コマンドがグループの頭なら、同じグループで親と離れて残ったもの。
+    /// グループのほかのもの(シェルのパイプでつないだ `tee` など)は、`root` のものではないので含めない
+    pub fn whole(root: (u32, u64)) -> Family {
+        let mut f = Family::new(Some(root), None);
+        f.look_whole(root.0);
+        f
+    }
+
+    /// 同じく、いまの分を覚え直す
+    pub fn look_whole(&mut self, root: u32) {
+        let all = running();
+        let left = |p: &&Running| p.parent == 1 && p.pid != root && group_of(p.pid) == Some(root);
+        self.seen.extend(all.iter().filter(left).map(|p| (p.pid, p.start)));
+        self.add(&all);
+    }
+
+    pub fn has(&self, pid: u32) -> bool {
+        self.seen.contains_key(&pid)
+    }
+
     /// 前に止め切れなかったものを足す(もういなければ、次に見たときに忘れる)
     pub fn also(&mut self, left: &[(u32, u64)]) {
         self.seen.extend(left.iter().copied());
@@ -465,6 +485,16 @@ mod tests {
             assert!(f.stop(Duration::from_secs(5)).is_empty());
             assert!(!wait.join().unwrap().success());
         }
+    }
+
+    /// 本体を立てたものを止めても、本体が立てたほかのものは含めない
+    #[test]
+    fn what_the_core_started_is_not_under_who_started_the_core() {
+        let me = std::process::id();
+        let p = |pid, parent| Running { pid, parent, start: 1, tty: false };
+        let mut f = Family::new(Some((7, 1)), None);
+        f.add(&[p(7, 1), p(6, 7), p(me, 7), p(8, me), p(9, 8)]);
+        assert!(f.has(7) && f.has(6) && !f.has(me) && !f.has(8) && !f.has(9));
     }
 
     /// 5 秒のうちに終わるか
