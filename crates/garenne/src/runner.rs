@@ -6,7 +6,7 @@
 //! 子は別のプロセスグループに移ることがある(Claude Code は、コマンドを1つずつ別のグループで立てる)ので、グループの
 //! ほかに、子孫をたどって止める([`Family`])。
 
-use crate::process::{Family, MARK_ENV, group_alive, process_start};
+use crate::process::{Family, MARK_ENV, group_of, process_start, running};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -388,18 +388,18 @@ pub(crate) fn stop_left(
 pub(crate) fn stop_asked(command: (u32, u64)) -> Vec<(u32, u64)> {
     let mut family = Family::new(Some(command), None);
     family.look_all();
-    let head = i32::try_from(command.0).ok().filter(|p| *p > 1 && unsafe { libc::getpgid(*p) } == *p);
+    let head = group_of(command.0) == Some(command.0);
+    let group = || {
+        let same = running().into_iter().filter(|p| head && group_of(p.pid) == Some(command.0));
+        same.map(|p| (p.pid, p.start)).collect::<Vec<_>>()
+    };
+    family.also(&group());
     family.ask();
-    if let Some(p) = head {
-        unsafe { libc::kill(-p, libc::SIGTERM) };
-    }
     let begin = Instant::now();
-    while begin.elapsed() < CLEANING && (family.left() || head.is_some_and(|_| group_alive(command.0))) {
+    while begin.elapsed() < CLEANING && family.left() {
         std::thread::sleep(Duration::from_millis(20));
     }
-    if head.is_some() && group_alive(command.0) {
-        kill_group(command.0);
-    }
+    family.also(&group());
     family.stop(STOPPING)
 }
 

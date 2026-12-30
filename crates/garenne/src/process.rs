@@ -100,6 +100,12 @@ pub(crate) fn group_alive(pgid: u32) -> bool {
     })
 }
 
+/// プロセスの入っているグループ
+pub(crate) fn group_of(pid: u32) -> Option<u32> {
+    let p = i32::try_from(pid).ok().filter(|p| *p > 0)?;
+    u32::try_from(unsafe { libc::getpgid(p) }).ok()
+}
+
 /// 動いているプロセス(回収を待つだけのものは除く)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Running {

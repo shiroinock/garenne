@@ -191,9 +191,11 @@ fn parents() -> HashMap<u32, u32> {
     crate::process::running().iter().map(|p| (p.pid, p.parent)).collect()
 }
 
-/// `at` が、`top` か、その子孫か
+/// `at` が、`top` か、その子孫か。本体の子は、本体を立てたものの子孫とは見ない(`queue run` が本体を立てることがある)
 fn is_under(parents: &HashMap<u32, u32>, at: u32, top: u32) -> bool {
-    std::iter::successors(Some(at), |p| parents.get(p).copied()).take(64).any(|p| p == top)
+    let core = std::process::id();
+    let up = std::iter::successors(Some(at), |p| parents.get(p).copied().filter(|p| *p != core));
+    up.take(64).any(|p| p == top)
 }
 
 impl Which {
@@ -1068,6 +1070,10 @@ mod tests {
 
     #[test]
     fn a_person_can_move_one_to_the_front_or_take_it_back() {
+        // 7 が本体を立て、本体が 8 を立てた
+        let parents = HashMap::from([(9, 8), (8, std::process::id()), (std::process::id(), 7), (6, 7)]);
+        let under = |at, top| is_under(&parents, at, top);
+        assert!(under(9, 8) && under(6, 7) && under(7, 7) && !under(9, 7) && !under(7, 6));
         let (mut q, dir) = queue("ops");
         let add = |q: &mut Queue, cmd: &str, at, proc| {
             let (id, rx) = q.add(Job { proc, ..job(cmd, Weight::Heavy, Priority::Normal, at) });
