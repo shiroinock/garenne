@@ -235,7 +235,15 @@ impl<'a> StepCtx<'a> {
         .await?;
         drop(turn);
         // 終わった Claude の一時フォルダも片付ける(段は待たせない)
-        tokio::spawn(tidy_claude(self.core.clone()));
+        let c = self.core.clone();
+        tokio::spawn(async move {
+            tidy_claude(c.clone()).await;
+            // 片付けたあとの量を残す
+            static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+            if let Ok(_one) = ONE.try_lock() {
+                let _ = tokio::task::spawn_blocking(move || crate::disk::note(&c.data_dir)).await;
+            }
+        });
         got
     }
 
