@@ -432,7 +432,7 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
     install_relaunch();
     // 本体が答えなくても待ち続けない(本体を立てるところから始まることがあるので、長めにする)
     let resume = resume_target(agent, &lossy);
-    let adopted = rt.block_on(within(ADOPT_WAIT, adopt(agent, &pty, &token, sock, data, resume)));
+    let adopted = rt.block_on(within(ADOPT_WAIT, adopt(agent, &pty, &token, sock, data, resume.clone())));
     let (id, extra) = match adopted {
         Ok(v) => v,
         Err(e) => {
@@ -450,7 +450,7 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
         // 届け出のあいだに人が Ctrl+C などを押していたら、本物を立てずに終わる(取り消したエージェントを立てないように)
         let code = match pending_signal() {
             Some(sig) => break 128 + sig,
-            None => match launch(&real, &extra, &args, &id, &token, sock, data, &exe, &bin, old) {
+            None => match launch(&real, &extra, &args, &id, &token, sock, data, &exe, &bin, resume.as_deref(), old) {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("garenne: {}", shown(&e));
@@ -585,6 +585,7 @@ fn launch(
     data: &Path,
     exe: &Path,
     bin: &Path,
+    resume: Option<&str>,
     old: libc::sigset_t,
 ) -> Result<i32> {
     let mut cmd = std::process::Command::new(real);
@@ -595,9 +596,14 @@ fn launch(
         .env("GARENNE_BIN", exe)
         .env("GARENNE_CORE_SOCK", sock)
         .env("GARENNE_DATA_DIR", data);
-    // garenne が立てた会話の続きなら、同じ一時フォルダを使う
-    if let Some(dir) = crate::claude_tmp::of(id) {
-        cmd.env(crate::claude_tmp::ENV, dir);
+    // garenne が立てた会話の続きなら、同じ一時フォルダを使う。そうでなければ、ほかの会話のものを受け継いでいても渡さない
+    // (エージェントが立てた画面のペインなど)
+    match crate::claude_tmp::of(id, resume) {
+        Some(dir) => _ = cmd.env(crate::claude_tmp::ENV, dir),
+        None if std::env::var(crate::claude_tmp::ENV).is_ok_and(|v| crate::claude_tmp::ours(&v)) => {
+            cmd.env_remove(crate::claude_tmp::ENV);
+        }
+        None => {}
     }
     // 声かけのとおり `garenne inbox` と打てば、この garenne が走るよう、PATH の先頭に置く
     let path = std::env::var("PATH").unwrap_or_default();

@@ -560,8 +560,8 @@ garenne doctor --json
   - 片付けるのは本体で、段が終わるたびに流す。人にもエージェントにも頼まない。組み立てたもの(cargo の target など)は、止めたとき・段の終わり・6時間後に消す。記録と画面の写しは14日残し、全部で 5 GB を超えたら、1日より古いものから消す。
   - 動いているものと、外のリポジトリの git の作業場所があるものは残す。
   - `garenne trials` で、残っているものと大きさを出す。消した量は、そのフォルダの `trials.jsonl` に時刻つきで残す。
-- **Claude の一時フォルダ:** Claude Code は、メモ・画面の写し・背景の作業の出力などを `/tmp/claude-<uid>` に書き、片付けない。garenne が立てる Claude(`garenne start` と、ワークフローの段)の分は、`CLAUDE_CODE_TMPDIR` で `$XDG_STATE_HOME/garenne/claude-tmp`(無ければ `~/.local/state/garenne/claude-tmp`)の、会話ごとのフォルダに移す。
-  - 人が直接開いた Claude と、移す前から続いている会話は、前からの場所のまま。garenne が立てた会話の続きを、人がペインで開いたときは、同じフォルダを使い続ける。
+- **Claude の一時フォルダ:** Claude Code は、メモ・画面の写し・背景の作業の出力などを `/tmp/claude-<uid>` に書き、片付けない。garenne が立てる Claude(`garenne start` と、ワークフローの段)の分は、`CLAUDE_CODE_TMPDIR` で `$XDG_STATE_HOME/garenne/claude-tmp`(無ければ `~/.local/state/garenne/claude-tmp`)の、立てた Claude ごとのフォルダに移す(その Claude が Bash から呼ぶ `claude -p` なども、同じフォルダに入る)。
+  - 人が直接開いた Claude と、移す前から続いている会話は、前からの場所のまま。garenne が立てた会話の続きを、人がペインで `claude --resume <会話の ID>` と開いたときは、同じフォルダを使い続ける(ID を書かずに開くと、どの会話か立てる前に分からないので、`/tmp` のほうになる)。
   - 場所が長すぎて、macOS のソケットの上限に掛かるときは、移さない。
 - **記録:** 流した時刻・かかった長さ・見つけた数を、`<データの置き場>/doctor.jsonl` に1行ずつ残す。
 

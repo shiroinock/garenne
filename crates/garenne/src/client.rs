@@ -301,6 +301,10 @@ fn spawn_server(exe: &Path, sock: &Path, data: &Path, log: &std::fs::File) -> Re
     if let Some(p) = pane.get("PATH") {
         cmd.env("PATH", p);
     }
+    // エージェントの中から立てても、その会話の一時フォルダを、本体の立てるほかのものに渡さない
+    if std::env::var(crate::claude_tmp::ENV).is_ok_and(|v| crate::claude_tmp::ours(&v)) {
+        cmd.env_remove(crate::claude_tmp::ENV);
+    }
     unsafe {
         cmd.pre_exec(|| {
             if libc::setsid() == -1 {
