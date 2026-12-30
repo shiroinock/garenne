@@ -49,10 +49,6 @@ run)
   elif [ "$code" != 124 ] && [ "$code" != 137 ]; then
     code=4
   fi
-  # かかった長さ(秒)を、記録に出す
-  [ ! -s "$dir/mutants.out/outcomes.json" ] || jq --raw-output '
-    .outcomes[] | "\(.summary)\t\([.phase_results[] | "\(.phase) \(.duration | round)"] | join(" "))\t\(.scenario | if type == "string" then . else .Mutant.name end)"
-  ' "$dir/mutants.out/outcomes.json" || true
   echo "$code" > "$dir/code"
   ;;
 summary)
