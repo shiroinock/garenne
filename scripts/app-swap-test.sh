@@ -12,8 +12,10 @@ for v in $(env | sed -n 's/^\(GARENNE_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
 export HOME="$g/home" XDG_DATA_HOME="$g/xdg" XDG_STATE_HOME="$g/state" XDG_CONFIG_HOME="$g/config" GARENNE_DATA_DIR="$g/data" \
   GARENNE_CORE_SOCK="$g/core.sock" GARENNE_SCREEN_SOCK="$g/screen.sock" GARENNE_PTY_SOCK="$g/pty.sock" GARENNE_SWAP_TEST=1 \
   GARENNE_USAGE_POLL_MS=0 GARENNE_NAMES_POLL_MS=0 GARENNE_WINDOWS_POLL_MS=0 GARENNE_REVERTS_POLL_MS=0 GARENNE_PHONE_PORT=0
+export SHELL=/bin/zsh
 mkdir -p "$g/home" "$g/data" "$g/state/garenne/screen" "$g/config"
 chmod 700 "$g/data"
+echo 'export FROM_ZSHRC=1' > "$g/home/.zshrc"
 echo '{"spaces":1}' > "$XDG_STATE_HOME/garenne/screen/layout.json"
 
 core_pid() { lsof -t "$g/core.sock" 2>/dev/null | head -1; }
@@ -106,17 +108,21 @@ if "$back" 20250101.1 --no-open < /dev/null > "$g/out" 2>&1; then bad gone; fi
 has gone "$(cat "$g/out")" "その版は残っていない"
 
 # 分からないときは、--yes が無ければ替えない
-mv "$g/d/bin/garenne" "$g/d/bin/garenne.real"
-printf '#!/bin/sh\n[ "$1" = records ] && exit 2\nexec "%s" "$@"\n' "$g/d/bin/garenne.real" > "$g/d/bin/garenne"
-chmod 755 "$g/d/bin/garenne"
-if "$back" 20260103.80000 --no-open < /dev/null > "$g/out" 2>&1; then bad unsure; fi
+mv "$g/b/bin/garenne" "$g/b/bin/garenne.real"
+printf '#!/bin/sh\n[ "$1" = records ] && exit 2\nexec "%s" "$@"\n' "$g/b/bin/garenne.real" > "$g/b/bin/garenne"
+chmod 755 "$g/b/bin/garenne"
+if "$back" 20260101.100000 --no-open < /dev/null > "$g/out" 2>&1; then bad unsure; fi
 has unsure "$(cat "$g/out")" "--yes"
 is unsure-stays "$(now)" "見本 c"
-"$back" 20260103.80000 --yes --no-open < /dev/null > /dev/null
-is unsure-yes "$(now)" "見本 d"
+"$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null
+is unsure-yes "$(now)" "見本 b"
+# 新しい版に進むだけなら、比べず、聞かない(いまの版が、比べられないものでも)
+out="$("$back" 20260102.80000 --no-open < /dev/null 2>&1)" || bad ahead "$out"
+has ahead "$out" "新しい版に進む"
+is ahead-now "$(now)" "見本 c"
+mv "$g/b/bin/garenne.real" "$g/b/bin/garenne"
 
 # いまの garenne が壊れていても戻せる
-"$back" 20260102.80000 --yes --no-open < /dev/null > /dev/null
 rm "$g/c/bin/garenne"
 if "$back" --no-open < /dev/null > "$g/out" 2>&1; then bad broken; fi
 has broken "$(cat "$g/out")" "いまの版の garenne が無い"
@@ -124,10 +130,12 @@ has broken "$(cat "$g/out")" "いまの版の garenne が無い"
 is broken-yes "$(now)" "見本 b"
 is core-broken "$(runs)" "$g/b/bin/garenne"
 
-# 置いてあるアプリが壊れていても(Info.plist が無くても)戻せて、壊れたものはよけてある
+# 置いてあるアプリが壊れていても(Info.plist が無くても)動くものに替わり、壊れたものはよけてある。直前の版の本体が無ければ、
+# 使ったのがいちばん新しいもの(ここでは、同じ版の、残してあった写し)になる
 rm "$app/Contents/Info.plist"
 "$back" --yes --no-open < /dev/null > /dev/null 2>&1
-[ "$(now)" != "見本 b" ] && [ -d "$g/data/apps/unsaved.app" ] && ok damaged || bad damaged "$(now)"
+is damaged "$(now)" "見本 b"
+[ -d "$g/data/apps/unsaved.app" ] && ok damaged-aside || bad damaged-aside
 
 # いちばん古い版に戻してから新しいものを置いても、直前まで使っていた版は残り、`back` で戻る
 "$swap" install "$g/b/Garenne.app" "$app"
@@ -148,6 +156,20 @@ make lost 20260106.80000
 "$swap" install "$g/lost/Garenne.app" "$app"
 "$back" --yes --no-open < /dev/null > /dev/null 2>&1
 is lost-core "$(now)" "見本 b"
+
+# 本体が store から消えたアプリの上にも、分かったうえでなら置ける
+"$swap" install "$g/lost/Garenne.app" "$app"
+if "$swap" install "$g/b/Garenne.app" "$app" > "$g/out" 2>&1; then bad lost-install; fi
+has lost-install "$(cat "$g/out")" "GARENNE_NO_WAY_BACK=1"
+GARENNE_NO_WAY_BACK=1 "$swap" install "$g/b/Garenne.app" "$app" 2> /dev/null
+is lost-install-yes "$(now)" "見本 b"
+
+# 写せないときは、アプリを閉じる前に終わり、何も替えない
+chmod 555 "$g/home/Applications"
+if "$back" --yes --no-open < /dev/null > "$g/out" 2>&1; then bad unwritable; fi
+chmod 755 "$g/home/Applications"
+has unwritable "$(cat "$g/out")" "写せない"
+is unwritable-stays "$(now)" "見本 b"
 
 # 閉じないアプリは、--kill が無ければ止めず、何も替えない。場所の終わりに / があってもよい
 /bin/bash -c 'trap "" HUP; exec -a "$0" /bin/sleep 300' "$app/Contents/MacOS/Garenne" &
@@ -176,6 +198,7 @@ CLAUDECODE=1 SECRET_FOR_TEST=1 "$back" --yes --no-open < /dev/null > /dev/null 2
 "$swap" install "$g/b/Garenne.app" "$app"
 CLAUDECODE=1 SECRET_FOR_TEST=1 "$back" 20260104 --yes --no-open < /dev/null > /dev/null 2>&1
 case "$(ps -E -o command= -p "$(core_pid)")" in *SECRET_FOR_TEST* | *CLAUDECODE*) bad clean-env ;; *) ok clean-env ;; esac
+has zshrc "$(ps -E -o command= -p "$(core_pid)")" "FROM_ZSHRC=1"
 "$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null 2>&1
 
 # 本体を版のフォルダに持つアプリ(リリースで配る形。Info.plist に本体の場所が無い)を、広げた所から置く・戻す

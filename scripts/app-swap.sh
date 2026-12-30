@@ -21,6 +21,7 @@ apps="$data/apps"
 layout="${XDG_STATE_HOME:-$HOME/.local/state}/garenne/screen/layout.json"
 # 残す数(いま置いてあるものは数えない)
 keep=3
+app="" yes="" no_open="" want="" kill_it="" do_list=""
 
 die() { echo "$*" >&2; exit 1; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null; }
@@ -55,6 +56,17 @@ note() {
   printf '{"v":1,"at":"%s","did":"%s","from":"%s","to":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2" "$3" >> "$apps/log.jsonl"
 }
 
+# 終わるとき:作りかけを片付け、アプリを閉じたまま途中で止まったなら、開き直す
+closed=""
+finish() {
+  [ -z "$app" ] || rm -rf "$app.tmp.$$"
+  rm -rf "$apps/.lock"
+  if [ -n "$closed" ] && [ -z "$no_open" ] && [ -e "$app" ]; then
+    echo "途中で止まったので、アプリを開き直す" >&2
+    clean /usr/bin/open "$app" || true
+  fi
+}
+
 # 入れ替えが2つ重ならないようにする
 lock() {
   local pid
@@ -67,7 +79,7 @@ lock() {
     if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then rm -rf "$apps/.lock"; fi
   fi
   mkdir "$apps/.lock" 2>/dev/null || die "ほかの入れ替えが動いている(PID $(cat "$apps/.lock/pid" 2>/dev/null))"
-  trap 'rm -rf "$apps/.lock"' EXIT
+  trap finish EXIT
   echo $$ > "$apps/.lock/pid"
 }
 
@@ -150,21 +162,27 @@ prune() {
   done
 }
 
-# アプリ $1 を $2 に置く。途中で止まっても、前のアプリを壊さない。$3 があれば、置いてあったものは残せていないので、よけておく
+# アプリ $1 の写しを、$2 の隣に作っておく(置くときは名前を替えるだけで済み、途中で止まっても、前のアプリを壊さない)
+stage() {
+  rm -rf "$2.tmp.$$" "$2.old.$$"
+  cp -Rc "$1" "$2.tmp.$$" 2>/dev/null && return
+  rm -rf "$2.tmp.$$"
+  cp -R "$1" "$2.tmp.$$" || { rm -rf "$2.tmp.$$"; die "写せない(空きか、書ける場所かを見る): $2"; }
+}
+
+# 作っておいた写しを $1 に置く。$2 があれば、置いてあったものは残せていないので、よけておく
 place() {
-  local tmp="$2.tmp.$$" old="$2.old.$$"
-  rm -rf "$tmp" "$old"
-  cp -Rc "$1" "$tmp" 2>/dev/null || { rm -rf "$tmp"; cp -R "$1" "$tmp"; }
-  [ ! -e "$2" ] || mv "$2" "$old"
-  mv "$tmp" "$2" || { [ ! -e "$old" ] || mv "$old" "$2"; die "置けない: $2"; }
-  if [ -n "${3:-}" ] && [ -e "$old" ]; then
+  local tmp="$1.tmp.$$" old="$1.old.$$"
+  if [ -e "$1" ]; then mv "$1" "$old" || { rm -rf "$tmp"; die "置いてあるアプリを動かせない: $1"; }; fi
+  mv "$tmp" "$1" || { [ ! -e "$old" ] || mv "$old" "$1"; die "置けない: $1"; }
+  if [ -n "${2:-}" ] && [ -e "$old" ]; then
     rm -rf "$apps/unsaved.app"
     mv "$old" "$apps/unsaved.app" && echo "残せなかったアプリは、$apps/unsaved.app によけた" >&2
   fi
   rm -rf "$old"
   # LaunchServices に、書き換えた Info.plist を読み直させる。lsregister は PATH に無く、macOS のこの場所にしか無い
   if [ -z "${GARENNE_SWAP_TEST:-}" ]; then
-    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$2" || true
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$1" || true
   fi
 }
 
@@ -196,17 +214,46 @@ quit() {
   done
 }
 
-# このシェルの環境(エージェントの印や鍵、この台本の PATH)を渡さずに流す。Finder から開いたときと同じに、ログインシェルの環境で
-clean() {
-  local keep_env=() v
-  for v in HOME USER LOGNAME TMPDIR LANG XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME GARENNE_DATA_DIR GARENNE_CORE_SOCK \
-    GARENNE_SCREEN_SOCK GARENNE_PTY_SOCK GARENNE_USAGE_POLL_MS GARENNE_NAMES_POLL_MS GARENNE_WINDOWS_POLL_MS \
-    GARENNE_REVERTS_POLL_MS GARENNE_PHONE_PORT; do
-    [ -z "${!v:-}" ] || keep_env+=("$v=${!v}")
+# ログインシェルの環境を login に読む。Finder から開いたアプリが、本体を立てるときと同じ(app/Sources/Garenne/LoginEnvironment.swift):
+# `.zshrc` なども読む対話のシェルで5秒、だめなら対話でないもので2秒まで。ターミナルとシェルの名残は引かない。このシェルの環境
+# (エージェントの印や鍵、この台本の PATH)は渡さない
+login=()
+login_env() {
+  local sh="${SHELL:-/bin/zsh}" out base=() v how
+  out="$(mktemp "${TMPDIR:-/tmp}/garenne-env.XXXXXX")"
+  for v in HOME USER LOGNAME TMPDIR LANG SSH_AUTH_SOCK; do [ -z "${!v:-}" ] || base+=("$v=${!v}"); done
+  base+=("SHELL=$sh" PATH=/usr/bin:/bin:/usr/sbin:/sbin)
+  for how in "5 -l -i" "2 -l"; do
+    : > "$out"
+    # シェルの設定が止まったら、立てた子ごと止める(対話シェルは SIGTERM を無視する)
+    # shellcheck disable=SC2016,SC2086
+    if env -i "${base[@]}" GARENNE_ENV_OUT="$out" /usr/bin/perl -e '
+      my ($wait, @run) = @ARGV;
+      my $pid = fork() // exit 1;
+      if (!$pid) { setpgrp(0, 0); open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null"; exec @run; exit 127 }
+      $SIG{ALRM} = sub { kill "KILL", -$pid; exit 1 };
+      alarm $wait;
+      waitpid $pid, 0;
+      exit($? == 0 ? 0 : 1)' ${how%% *} "$sh" ${how#* } -c '/usr/bin/env -0 > "$GARENNE_ENV_OUT"' && [ -s "$out" ]; then
+      break
+    fi
   done
-  # shellcheck disable=SC2016
-  env -i "${keep_env[@]}" SHELL="${SHELL:-/bin/zsh}" PATH=/usr/bin:/bin:/usr/sbin:/sbin "${SHELL:-/bin/zsh}" -l -c 'exec "$0" "$@"' "$@"
+  login=("${base[@]}")
+  while IFS= read -r -d '' v; do
+    case "$v" in
+      TERM=* | TERM_PROGRAM=* | TERM_PROGRAM_VERSION=* | TERM_SESSION_ID=* | COLORTERM=* | SHLVL=* | PWD=* | OLDPWD=* | GPG_TTY=* | TTY=* | SSH_TTY=*) ;;
+      _* | GARENNE_* | STARSHIP_* | P9K_*) ;;
+      *) login+=("$v") ;;
+    esac
+  done < "$out"
+  rm -f "$out"
+  # 置き場とソケットは、この台本が見ているものにそろえる(ふつうは、どれも無い)
+  for v in XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR GARENNE_DATA_DIR GARENNE_CORE_SOCK GARENNE_SCREEN_SOCK \
+    GARENNE_PTY_SOCK GARENNE_USAGE_POLL_MS GARENNE_NAMES_POLL_MS GARENNE_WINDOWS_POLL_MS GARENNE_REVERTS_POLL_MS GARENNE_PHONE_PORT; do
+    [ -z "${!v:-}" ] || login+=("$v=${!v}")
+  done
 }
+clean() { env -i "${login[@]}" "$@"; }
 
 check() {
   if [ ! -e "$2" ]; then
@@ -227,13 +274,18 @@ install_app() {
   lock
   if [ -e "$2" ]; then
     if from="$(key_of "$2")"; then
-      save "$2" "$from" || die "いまのアプリを残せないので、置かない"
+      # 本体がもう store に無いアプリは、残しようがない。分かったうえで替えるなら、よけて進む
+      if ! save "$2" "$from"; then
+        [ -n "${GARENNE_NO_WAY_BACK:-}" ] || die "いまのアプリを残せないので、置かない(残せないまま替えるなら GARENNE_NO_WAY_BACK=1)"
+        unsaved=1
+      fi
     else
       from=""
       unsaved=1
     fi
   fi
-  place "$1" "$2" "$unsaved"
+  stage "$1" "$2"
+  place "$2" "$unsaved"
   prune "$(key_of "$2")"
   cp "${BASH_SOURCE[0]}" "$apps/back.new"
   chmod 700 "$apps/back.new"
@@ -247,6 +299,12 @@ list() {
   now="$(key_of "$app" || true)"
   [ -z "$now" ] || echo "$now  $(name_of "$app")  ← いま"
   for k in $(kept); do [ "$k" = "$now" ] || echo "$k  $(name_of "$apps/$k/Garenne.app")"; done
+}
+
+# 版 $1 が $2 より新しいか(日と時刻を、数として比べる。同じ版の、中身だけ違うものは、どちらとも言えないので、新しいとしない)
+newer() {
+  local a="${1%-*}" b="${2%-*}"
+  [ "$a" != "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort -t. -k1,1n -k2,2n | tail -1)" = "$a" ]
 }
 
 # 戻す先:指された版か、直前まで使っていた版(最後の入れ替えの前のもの。無くなっていれば、使ったのがいちばん新しいもの)
@@ -267,7 +325,7 @@ target() { # <指された版> <いまの版>
 }
 
 back() {
-  local want now old core code=0 answer unsaved="" failed=""
+  local want now old core cur code=0 answer unsaved="" failed="" more=() ports
   lock
   now="$(key_of "$app" || true)"
   case "${1:+$now}" in "" ) ;; "$1"*) die "もうその版になっている: $now" ;; esac
@@ -282,7 +340,21 @@ back() {
   codesign --verify "$old" 2>/dev/null || die "残してあるアプリが壊れている: $old"
   if [ -e "$app" ]; then echo "いま: $(name_of "$app")"; fi
   echo "戻す先: $(name_of "$old")"
-  compare "$(core_of "$app" || true)" "$core" || code=$?
+  cur="$(core_of "$app" || true)"
+  # 新しい版は、前の版が書いたものを読めるように作ってある。比べるのは、古いほうへ戻るときだけ
+  if [ -n "$now" ] && newer "$want" "$now"; then
+    echo "新しい版に進む(記録は、そのまま読める)"
+  else
+    compare "$cur" "$core" || code=$?
+  fi
+  # 口の版が下がるときも、本体を替える。--newer-too を知らない版(口の版 5 まで)は、自分より新しい本体を止められない
+  case "$("$core" restart-stale-core --help 2>/dev/null)" in
+    *--newer-too*) more=(--newer-too) ;;
+    *)
+      ports="$("$cur" records 2>/dev/null | sed -n 's/^{"core":\([0-9]*\),.*/\1/p')" || ports=""
+      [ "${ports:-5}" -le 5 ] || die "この版には戻せない:いまの本体を止める口を、まだ持っていない(口の版 $ports)。まだ何も替えていない"
+      ;;
+  esac
   if [ "$code" != 0 ] && [ -z "$yes" ]; then
     [ -t 0 ] || die "このまま戻すなら --yes を付ける"
     printf 'このまま戻すか [y/N] '
@@ -293,20 +365,22 @@ back() {
   if [ -e "$app" ]; then
     if [ -z "$now" ] || ! save "$app" "$now"; then unsaved=1; fi
   fi
+  login_env
+  stage "$old" "$app"
   quit "$app"
-  place "$old" "$app" "$unsaved"
+  closed=1
+  place "$app" "$unsaved"
   note back "$now" "$want"
   prune "$want"
-  # 本体を、その版で立て直す。口の版が下がるときも替える(--newer-too を知らない版には、付けずに頼む)
-  local more=()
-  case "$("$core" restart-stale-core --help 2>/dev/null)" in *--newer-too*) more=(--newer-too) ;; esac
+  # 本体を、その版で立て直す
   clean "$core" shell-setup --current > /dev/null || failed=1
   clean "$core" restart-stale-core ${more[@]+"${more[@]}"} || failed=1
   # その版の garenne が、いま動いている本体と話せるか
   clean "$core" sessions > /dev/null || failed=1
   if [ -n "$failed" ]; then
-    echo "アプリは $(name_of "$app") に替えたが、本体を立て直せなかった(わけは上)。アプリを開くと、もう一度試す" >&2
+echo "アプリは $(name_of "$app") に替えたが、本体を立て直せなかった(わけは上)。もう一度試すなら: $core restart-stale-core ${more[*]-}" >&2
   fi
+  closed=""
   [ -n "$no_open" ] || clean /usr/bin/open "$app"
   [ -z "$failed" ] || exit 1
   echo "$(name_of "$app") にした。元に戻すなら、もう一度流す"
@@ -319,7 +393,6 @@ absolute() {
   case "$p" in /*) echo "$p" ;; *) echo "$PWD/$p" ;; esac
 }
 
-app="" yes="" no_open="" want="" kill_it="" do_list=""
 case "${1:-}" in
   check)
     [ $# = 3 ] || die "使い方: check <新しい版の garenne> <アプリ>"
@@ -328,7 +401,9 @@ case "${1:-}" in
     ;;
   install)
     [ $# = 3 ] || die "使い方: install <新しいアプリ> <置く場所>"
-    install_app "$(absolute "$2")" "$(absolute "$3")"
+    no_open=1
+    app="$(absolute "$3")"
+    install_app "$(absolute "$2")" "$app"
     exit
     ;;
 esac
