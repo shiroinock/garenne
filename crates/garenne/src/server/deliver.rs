@@ -288,6 +288,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::TaskAct { .. }
         | Op::Decide { .. }
         | Op::Ask { .. }
+        | Op::Remind { .. }
         | Op::AskPermit { .. }
         | Op::ShowPermits { .. }
         | Op::RequestReview { .. }
