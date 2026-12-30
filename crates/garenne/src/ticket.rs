@@ -580,11 +580,16 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 
 /// タスクの、短い呼び名(そのために立てたチケットの呼び名。チケットの無いタスクは入れない)
 pub fn task_names<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> BTreeMap<String, String> {
+    let tickets: Vec<&Ticket> = tickets.into_iter().collect();
+    let mut used: BTreeMap<String, usize> = BTreeMap::new();
+    tickets.iter().for_each(|t| *used.entry(t.label()).or_default() += 1);
     let mut out = BTreeMap::new();
     for t in tickets {
+        // 題を切っただけの名前がほかと重なるなら(「garenne: …」など)、見分けられるように題をそのまま使う
+        let name = if t.short.is_none() && used[&t.label()] > 1 { t.title.clone() } else { t.label() };
         // 担当を外して、また別のタスクで始めることもある
         let made = t.moves.iter().filter_map(|m| m.assignee.as_ref()).filter(|a| !a.added);
-        out.extend(made.map(|a| (a.task.clone(), t.label())));
+        out.extend(made.map(|a| (a.task.clone(), name.clone())));
     }
     out
 }
@@ -915,6 +920,36 @@ mod tests {
             merged: Vec::new(),
             at_ms: 0,
         }
+    }
+
+    #[test]
+    fn a_task_is_called_by_a_name_that_tells_it_from_the_others() {
+        let given = |title: &str, tasks: &[(&str, bool)]| {
+            let who = |(t, added): &(&str, bool)| Assignee { task: (*t).into(), lead: None, added: *added };
+            let moves = tasks.iter().map(|t| to(State::Assigned, Some(who(t)))).collect();
+            Ticket { moves, ..ticket(title, Priority::Normal, &[]) }
+        };
+        let named =
+            Ticket { short: Some("列の操作".into()), ..given("garenne: 列を動かす", &[("t-d", false)]) };
+        let all = [
+            given("garenne: 一覧を速くする", &[("t-a", false)]),
+            given("garenne: 通知を直す", &[("t-b", false), ("t-c", false), ("t-a", true)]),
+            given("看板を軽くする:描き直しを減らす", &[("t-e", false)]),
+            named,
+        ];
+        let names = task_names(&all);
+        let names: Vec<_> = names.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let b = "garenne: 通知を直す";
+        assert_eq!(
+            names,
+            [
+                ("t-a", "garenne: 一覧を速くする"),
+                ("t-b", b),
+                ("t-c", b),
+                ("t-d", "列の操作"),
+                ("t-e", "看板を軽くする")
+            ]
+        );
     }
 
     #[test]
