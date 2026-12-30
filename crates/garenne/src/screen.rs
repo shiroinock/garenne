@@ -526,7 +526,11 @@ pub fn steps(f: &crate::flow::Flow) -> Vec<StepView> {
     };
     let view = |(i, s): (usize, crate::workflow::Step)| StepView {
         state: state(i, &s.id),
-        name: s.label.unwrap_or_else(|| s.id.clone()),
+        name: {
+            let last = f.runs.iter().rev().find(|r| r.step == s.id);
+            // 飛ばしたのでなく、あとで GitHub の結果を見る(前の版の画面でも分かるように、名前に添える)
+            s.label.unwrap_or_else(|| s.id.clone()) + last.map_or("", |r| r.on_ci_mark())
+        },
         id: s.id,
     };
     wf.steps.into_iter().enumerate().map(view).collect()

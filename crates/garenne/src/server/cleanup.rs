@@ -296,6 +296,10 @@ pub(super) async fn clean_task(
             .with_context(|| after_stop(id))?;
         stopped_any = true;
     }
+    // 裏で立てたものが、空けた枠に書き続けないように、先に止める
+    // 前に止めたと書いてあっても、終わりきっていないことがあるので、まとめて待つ
+    let mine = |s: &&String| !spared.contains(s) && from.as_ref() != Some(*s);
+    leftover::after_stop(core, t.sessions.iter().filter(mine).cloned().collect()).await;
     // 止めるまでのあいだに増えた変更を、答えの無いまま捨てない。止めないリードがいれば、手が空いているのを、様子を見る前と
     // 後に確かめる(見たあとに書いて、すぐ手を止めたものを見落とさないように、終わりにもう一度、様子が同じかを見る)
     let quiet = async || {

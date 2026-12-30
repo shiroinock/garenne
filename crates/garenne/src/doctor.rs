@@ -77,6 +77,8 @@ pub struct Report {
     pub version: &'static str,
     pub broken: Vec<Broken>,
     pub left: Vec<Left>,
+    /// この7日に、本体が止めた、終わったセッションの残りもの
+    pub swept: usize,
     pub slots: Vec<Slot>,
     /// 使っていないのに残っている、手で作った設定
     pub setups: Vec<crate::setup::Unused>,
@@ -95,6 +97,9 @@ struct Line {
     ran_ms: u64,
     broken: usize,
     left: usize,
+    /// 残ったプロセスのうち、終わったセッションが残したもの(本体が止めるので、増えないはず)
+    #[serde(default)]
+    ended: usize,
     slots: usize,
     slot_bytes: u64,
     #[serde(default)]
@@ -135,6 +140,7 @@ const FILES: &[(&str, Check)] = &[
     ("usage.jsonl", crate::usage::check_line),
     ("names.jsonl", crate::naming::check_line),
     ("windows.jsonl", crate::windows::check_line),
+    (crate::leftover::FILE, crate::leftover::check_line),
     ("window-gates.jsonl", crate::windows::check_gate_line),
     ("codex-gates.jsonl", crate::windows::check_gate_line),
     ("stats.jsonl", check_period),
@@ -150,6 +156,9 @@ pub async fn run(data: &Path) -> Result<Report> {
     let ptys: BTreeSet<PathBuf> = known.sessions.values().map(|s| PathBuf::from(&s.pty_sock)).chain([pty]).collect();
     let seen = crate::process::seen();
     r.left = left(&seen, data, &ptys, &known, &alive);
+    if let Ok(Some(raw)) = crate::store::read_only(&data.join(crate::leftover::FILE)) {
+        r.swept = crate::leftover::count_since(&raw, at_ms.saturating_sub(7 * 86_400_000));
+    }
     match crate::worktree::root() {
         Ok(root) => slots(&root, data, &seen, &known, &alive, &mut r),
         Err(e) => r.unknown.push(format!("枠の置き場が分からない: {e:#}")),
@@ -169,6 +178,7 @@ pub async fn run(data: &Path) -> Result<Report> {
             ran_ms: now_ms().saturating_sub(at_ms),
             broken: r.broken.len(),
             left: r.left.len(),
+            ended: r.left.iter().filter(|l| l.kind == LeftKind::Ended).map(|l| l.pids.len()).sum(),
             slots: r.slots.len(),
             slot_bytes: r.slots.iter().map(|s| s.bytes).sum(),
             setups: r.setups.iter().filter(|u| u.kept.is_none()).count(),
@@ -271,9 +281,11 @@ fn records(data: &Path, r: &mut Report, deep: bool) -> Known {
     for path in entries(&data.join("inbox"), &mut r.unknown) {
         if path.extension().is_some_and(|e| e == "jsonl")
             && let Some(buf) = file(&path, None, &mut r.broken)
-            && let Err(e) = crate::store::check_inbox(&path, &buf)
         {
-            r.broken.push(whole(&path, e));
+            let skipped = |n, why| r.broken.push(Broken { file: path.clone(), line: Some(n), why, whole: false });
+            if let Err(e) = crate::store::check_inbox(&path, &buf, skipped) {
+                r.broken.push(whole(&path, e));
+            }
         }
     }
     let mut blobs: BTreeSet<String> = BTreeSet::new();
@@ -453,13 +465,13 @@ fn left(
 }
 
 /// プログラムの名前(Nix で包んだものは `.garenne-wrapped`)
-fn name(argv: &[String]) -> &str {
+pub(crate) fn name(argv: &[String]) -> &str {
     let name = argv.first().and_then(|s| s.rsplit('/').next()).unwrap_or("");
     name.strip_prefix('.').and_then(|n| n.strip_suffix("-wrapped")).unwrap_or(name)
 }
 
 /// 出してよいプログラムの名前(引数は、秘密が入りうるので写さない。garenne だけは、続く語まで)
-fn program(argv: &[String]) -> String {
+pub(crate) fn program(argv: &[String]) -> String {
     match (name(argv), argv.get(1)) {
         ("garenne", Some(_)) => crate::stats::kind(&format!("garenne {}", argv[1])),
         (n, _) => n.to_string(),
@@ -606,7 +618,12 @@ pub fn print(r: &Report) {
         );
     }
 
-    line(format!("残ったプロセス: {} 組", r.left.len()));
+    let swept = if r.swept > 0 {
+        format!("(ほかに、本体がこの7日に {} 個止めた)", r.swept)
+    } else {
+        String::new()
+    };
+    line(format!("残ったプロセス: {} 組{swept}", r.left.len()));
     for l in &r.left {
         let what = match l.kind {
             LeftKind::Finished => "終わった仕事の試しが残したもの",

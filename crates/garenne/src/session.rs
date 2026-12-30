@@ -85,6 +85,10 @@ pub struct SessionRec {
     /// garenne の ID を引き直すのに使う
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// この起動で持ったことのある会話(ほかのセッションに引き継がれたものも)
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    #[schemars(skip)]
+    pub talks: std::collections::BTreeSet<String>,
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_role: Option<Role>,
@@ -193,9 +197,7 @@ pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeM
             continue;
         }
         match line.ev {
-            Event::Started(r) => {
-                list.insert(r.id.clone(), r);
-            }
+            Event::Started(r) => put(&mut list, r),
             Event::Stopped { id } => {
                 if let Some(r) = list.get_mut(&id) {
                     stop(r);
@@ -273,7 +275,7 @@ impl Sessions {
         self.reserved.remove(&rec.id);
         let id = rec.id.clone();
         append_json(&self.path, &Line { v: LINE_VERSION, at_ms: now_ms(), ev: Event::Started(rec.clone()) })?;
-        self.list.insert(rec.id.clone(), rec);
+        put(&mut self.list, rec);
         self.revision += 1;
         if let Some(conv) = self.pending_conversation.remove(&id) {
             self.set_conversation(&id, &conv)?;
@@ -364,6 +366,15 @@ impl Sessions {
     }
 }
 
+/// 立てた記録を入れる。同じ起動の書き直し(読むだけの道具にした、など)なら、持ったことのある会話を引き継ぐ
+fn put(list: &mut BTreeMap<String, SessionRec>, mut r: SessionRec) {
+    if let Some(old) = list.get(&r.id).filter(|o| o.pty == r.pty && o.pty_sock == r.pty_sock) {
+        r.talks.extend(old.talks.iter().cloned());
+    }
+    r.talks.extend(r.conversation.clone());
+    list.insert(r.id.clone(), r);
+}
+
 /// 会話を `id` に結び付ける。同じエージェントのほかのセッションからは外す(会話を最後に持っていたものだけを、resume で
 /// 引き継ぐように)
 fn assign_conversation(list: &mut BTreeMap<String, SessionRec>, id: &str, conversation: &str) {
@@ -371,6 +382,7 @@ fn assign_conversation(list: &mut BTreeMap<String, SessionRec>, id: &str, conver
     for r in list.values_mut() {
         if r.id == id {
             r.conversation = Some(conversation.to_string());
+            r.talks.insert(conversation.to_string());
         } else if r.agent == agent && r.conversation.as_deref() == Some(conversation) {
             r.conversation = None;
         }
@@ -606,14 +618,14 @@ pub fn claim_garenne(data: &Path, exe: &Path) -> Result<()> {
     let target = target.to_str().context("garenne の場所が UTF-8 でない")?;
     garenne_pty::create_private_dir(data)?;
     let tmp = data.join(format!(".{CURRENT_GARENNE}.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    let _ = crate::discard::file(&tmp);
     {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         writeln!(f, "{}\n{target}", crate::proto::VERSION)?;
     }
-    std::fs::rename(&tmp, data.join(CURRENT_GARENNE))?;
+    crate::discard::swap(&tmp, &data.join(CURRENT_GARENNE))?;
     Ok(())
 }
 
@@ -716,21 +728,22 @@ fn relink(link: &Path, target: &Path) -> Result<()> {
     }
     let dir = link.parent().context("リンクの置き場が無い")?;
     let tmp = dir.join(format!(".garenne.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    let _ = crate::discard::file(&tmp);
     std::os::unix::fs::symlink(target, &tmp)?;
-    std::fs::rename(&tmp, link)?;
+    crate::discard::swap(&tmp, link)?;
     Ok(())
 }
 
-/// 呼んだ人の環境から、認証の変数・エージェントの印・シェルのペインの印・段の印(段の中から立てたセッションを、段の
+/// 呼んだ人の環境から、認証の変数・エージェントの印・garenne が付けた Claude の一時フォルダ・シェルのペインの印・段の印(段の中から立てたセッションを、段の
 /// 終わりに止めないように)と、PATH の相対の項目を外したもの
 /// (相対の項目は、作業フォルダが呼んだ人と違うので、別のものを指してしまう)
 pub fn clean_env(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = caller
         .iter()
-        .filter(|(k, _)| {
+        .filter(|(k, v)| {
             let k = k.as_str();
-            !CLAUDE_AUTH_VARS.contains(&k)
+            !(k == crate::claude_tmp::ENV && crate::claude_tmp::ours(v))
+                && !CLAUDE_AUTH_VARS.contains(&k)
                 && !CODEX_AUTH_VARS.contains(&k)
                 && !AGENT_VARS.contains(&k)
                 && k != crate::process::MARK_ENV
@@ -899,6 +912,7 @@ mod tests {
             wrapper_start: None,
             role: None,
             conversation: None,
+            talks: Default::default(),
             last_role: None,
             relaunchable: false,
             read_only: false,
@@ -993,6 +1007,26 @@ mod tests {
     }
 
     #[test]
+    fn every_conversation_of_a_run_is_remembered_after_reload() {
+        let dir = tmp("talks");
+        let mut s = Sessions::load(&dir).unwrap();
+        s.started(rec("a")).unwrap();
+        s.started(rec("b")).unwrap();
+        for (id, conv) in [("a", "x"), ("a", "y"), ("b", "x"), ("b", "z")] {
+            s.set_conversation(id, conv).unwrap();
+        }
+        // 届け出たときに分かっている会話(続きを、新しい ID で開いたとき)は、立てた記録に入る
+        s.started(SessionRec { talks: ["t".to_string()].into(), ..rec("c") }).unwrap();
+        // 同じ起動の書き直しでは、忘れない
+        s.set_read_only("a", true).unwrap();
+        let talks = |s: &Sessions, id: &str| s.get(id).unwrap().talks.iter().cloned().collect::<Vec<_>>().concat();
+        for s in [&s, &Sessions::load(&dir).unwrap()] {
+            assert_eq!((talks(s, "a"), talks(s, "b"), talks(s, "c")), ("xy".into(), "xz".into(), "t".into()));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn role_is_refused_for_stopped_and_unknown() {
         let dir = tmp("refuse");
         let mut s = Sessions::load(&dir).unwrap();
@@ -1019,7 +1053,11 @@ mod tests {
             ("CODEX_SANDBOX_NETWORK_DISABLED".to_string(), "1".to_string()),
             ("SDKROOT".to_string(), "/nonexistent/MacOSX1.sdk".to_string()),
             ("DEVELOPER_DIR".to_string(), "/".to_string()),
+            ("CLAUDE_CODE_TMPDIR".to_string(), "/s/garenne/claude-tmp/claude-other1".to_string()),
         ]);
+        assert!(!clean_env(&caller).contains_key("CLAUDE_CODE_TMPDIR"));
+        let mine = BTreeMap::from([("CLAUDE_CODE_TMPDIR".to_string(), "/mine".to_string())]);
+        assert_eq!(clean_env(&mine), mine);
         let e = env(&caller, "x-1", Path::new("/g"), Path::new("/"), Path::new("/s"), Path::new("/d"));
         assert!(!e.contains_key("ANTHROPIC_API_KEY") && !e.contains_key("OPENAI_API_KEY"));
         assert!(!e.contains_key("CLAUDECODE") && !e.contains_key("CODEX_SANDBOX_NETWORK_DISABLED"));

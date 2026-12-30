@@ -225,6 +225,8 @@ pub struct Check {
     pub required: bool,
     /// 通った・落ちた。まだなら None
     pub ok: Option<bool>,
+    /// GitHub が、流さずに済ませた(`ok` は通ったものとして返る)
+    pub skipped: bool,
     /// 始まった時刻(GitHub が返した形のまま。分からなければ無し)
     pub started: Option<String>,
 }
@@ -257,7 +259,7 @@ const QUERY: &str = "query($owner:String!,$repo:String!,$n:Int!){repository(owne
 state headRefOid baseRefName isDraft mergeable mergeStateStatus isMergeQueueEnabled commits(last:1){nodes{commit{oid \
 checkSuites(first:100){pageInfo{hasNextPage} nodes{status workflowRun{id}}} \
 statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename \
-... on CheckRun{name status conclusion startedAt isRequired(pullRequestNumber:$n) checkSuite{workflowRun{event workflow{name}}}} \
+... on CheckRun{name status conclusion startedAt completedAt isRequired(pullRequestNumber:$n) checkSuite{id workflowRun{event workflow{name}}}} \
 ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$n)}}}}}}}}}}";
 
 /// リポジトリ `at` の PR の番号。ほかのリポジトリの PR なら断る(番号だけで見ると、同じ番号の別の PR と取り違える)
@@ -316,7 +318,15 @@ fn read_seen(out: &str) -> Result<Seen> {
                 (a, Some(b)) => a.is_none_or(|a| a > b),
                 (_, None) => false,
             };
-        if key(c).is_some() && contexts.iter().any(|o| key(o) == key(c) && newer(o, c)) {
+        // 流し直しは、前の回が終わってから始まる。同じ回の中で、前が終わる前に始まったものは、名前が同じだけの別のジョブ
+        let beside = |o: &serde_json::Value| {
+            let suite = |x: &serde_json::Value| x["checkSuite"]["id"].as_str().map(String::from);
+            let started = o["startedAt"].as_str();
+            suite(o).is_some()
+                && suite(o) == suite(c)
+                && started.is_some_and(|s| c["completedAt"].as_str().is_none_or(|end| s < end))
+        };
+        if key(c).is_some() && contexts.iter().any(|o| key(o) == key(c) && newer(o, c) && !beside(o)) {
             continue;
         }
         let required = c["isRequired"].as_bool().context("gh の答えに isRequired が無い")?;
@@ -333,7 +343,11 @@ fn read_seen(out: &str) -> Result<Seen> {
             (text(c, "context")?, ok)
         };
         let started = c["startedAt"].as_str().or(c["createdAt"].as_str()).map(Into::into);
-        checks.push(Check { name: one_line(&name), required, ok, started });
+        let skipped = matches!(c["conclusion"].as_str(), Some("NEUTRAL" | "SKIPPED"));
+        // 見せる形にして変わった名前は、方針に書いた別の名前と同じにならないように印を付ける
+        let shown = one_line(&name);
+        let name = if shown == name { shown } else { shown + "…" };
+        checks.push(Check { name, required, ok, skipped, started });
     }
     let running = list(suites).iter().filter(|s| !s["workflowRun"].is_null() && s["status"] != "COMPLETED").count();
     Ok(Seen {
@@ -514,9 +528,21 @@ mod tests {
         };
         let two = [one("CI", "2026-01-01", "CANCELLED"), one("CI", "2026-01-02", "SUCCESS")].join(",");
         let s = read_seen(&pr("h", false, &two)).unwrap();
-        assert_eq!(s.checks.iter().map(|c| (c.name.as_str(), c.ok)).collect::<Vec<_>>(), [("nix x", Some(true))]);
+        assert_eq!(s.checks.iter().map(|c| (c.name.as_str(), c.ok)).collect::<Vec<_>>(), [("nix x…", Some(true))]);
         let two = [one("CI", "2026-01-01", "FAILURE"), one("other", "2026-01-02", "SUCCESS")].join(",");
         assert_eq!(read_seen(&pr("h", false, &two)).unwrap().checks.len(), 2);
+        // 同じ回の中で、前のものが終わる前に始まったものは、名前が同じだけの別のジョブ。どちらも見る
+        let job = |suite: &str, start: &str, end: &str, how: &str| {
+            let end = if end.is_empty() { "null".into() } else { format!("\"{end}\"") };
+            one("CI", start, how)
+                .replace("\"checkSuite\":{", &format!("\"completedAt\":{end},\"checkSuite\":{{\"id\":\"{suite}\","))
+        };
+        let seen = |a: String, b: String| read_seen(&pr("h", false, &[a, b].join(","))).unwrap().checks.len();
+        let next = || job("s", "2026-01-03", "2026-01-04", "SUCCESS");
+        assert_eq!(seen(job("s", "2026-01-01", "2026-01-05", "FAILURE"), next()), 2);
+        // 終わってから始まったものと、別の回のものは、流し直し
+        assert_eq!(seen(job("s", "2026-01-01", "2026-01-02", "FAILURE"), next()), 1);
+        assert_eq!(seen(job("t", "2026-01-01", "2026-01-05", "CANCELLED"), next()), 1);
         assert!(read_seen(&pr("h", true, run)).is_err());
         assert!(read_seen(r#"{"data":{"repository":{"pullRequest":null}}}"#).is_err());
     }

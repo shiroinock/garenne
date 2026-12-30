@@ -20,9 +20,15 @@ pub fn by_answer(tasks: &mut Tasks) -> Result<()> {
 /// 全部取り消す(1本の PR で何枚か片付けるときなど、関わる仕事を絞ると漏れる)。ほか(担当を替える・だれも持っていないものを選ぶか
 /// 取りやめる)は、関わる仕事だけ
 pub fn by_ticket(tasks: &mut Tasks, old: &Ticket, now: State) -> Result<()> {
-    let Some(what) = off(now) else { return Ok(()) };
+    if off(now).is_none() {
+        return Ok(());
+    }
     let all = old.assignee().is_some() && now != State::Assigned;
-    let why = format!("チケット「{}」を{what}(関わりがあるかもしれないので、念のため、もう一度聞く)", old.title);
+    // いまの様子は書かない(あとで戻しても残るので、食い違う。離れたままなら、[`note_tickets`] が出す)
+    let why = format!(
+        "マージしてよいと答えたあとに、チケット「{}」の担当か様子が変わった(関わりがあるかもしれないので、念のため、もう一度聞く)",
+        old.title
+    );
     tasks.take_back(&why, |t| all || of(t, old))
 }
 
@@ -57,36 +63,26 @@ fn left_behind(t: &TaskRec, tickets: &Tickets) -> Option<String> {
     (!left.is_empty()).then(|| left.join("・"))
 }
 
-/// 人の言葉などのあとに、チケットのことを並べて見せてあるか
-fn shows(r: &Refused, why: &str) -> bool {
-    r.why.ends_with(why)
-}
-
 /// マージの段と、マージも一緒に聞く関門の頭で:チケットがこの仕事のものでなくなっていて、いまの様子の全部と `head` を見せたあとの
 /// 許しでなければ、許しを取り消して、質問に出す
 pub fn note_tickets(tasks: &mut Tasks, tickets: &Tickets, id: &str, head: &str) -> Result<()> {
-    let why = tasks.get(id).and_then(|t| {
-        let why = left_behind(t, tickets)?;
+    let now = tasks.get(id).and_then(|t| {
+        let now = left_behind(t, tickets);
         let allowed = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, head));
-        let shown = t.refused_merge.as_ref().is_some_and(|r| shows(r, &why));
-        if shown && (!allowed || settled(t, tickets, head)) {
-            return None;
-        }
-        // 人が言ったことは、消さずに前に置く
-        Some(match &t.refused_merge {
-            Some(r) if shown => r.why.clone(),
-            Some(r) => format!("{}・{why}", r.why),
-            None => why,
-        })
+        let shown = t.refused_merge.as_ref().and_then(|r| r.tickets.as_ref()) == now.as_ref();
+        // 戻ってきて、離れたものが無くなったときも、前の様子を質問に残さない
+        (!shown || allowed && !settled(t, tickets, head)).then(|| now.unwrap_or_default())
     });
-    why.map_or(Ok(()), |w| tasks.object(id, &w))
+    now.map_or(Ok(()), |w| tasks.show_tickets(id, &w))
 }
 
 /// `head` のマージを頼む直前に:チケットのことで聞くことが残っていないか(いまの様子の全部を見せたあとで、人が `head` をよいと言った
 /// なら、残っていない)
 pub fn settled(t: &TaskRec, tickets: &Tickets, head: &str) -> bool {
-    let known = |w: &str| t.refused_merge.as_ref().is_some_and(|r| shows(r, w) && r.allowed.as_deref() == Some(head));
-    left_behind(t, tickets).is_none_or(|w| known(&w))
+    left_behind(t, tickets).is_none_or(|w| {
+        let seen = |r: &Refused| r.tickets.as_ref() == Some(&w) && r.allowed.as_deref() == Some(head);
+        t.refused_merge.as_ref().is_some_and(seen)
+    })
 }
 
 #[cfg(test)]
@@ -292,7 +288,7 @@ mod tests {
             p.allow("h");
             assert!(p.go("h"), "見せたあとの許し");
         }
-        let why = p.two.t.get(&p.two.ids[0]).unwrap().refused_merge.clone().unwrap().why;
+        let why = p.two.t.get(&p.two.ids[0]).unwrap().refused_merge.clone().unwrap().shown("h");
         assert!(["「X」を取りやめた", "「Y」を取りやめた"].iter().all(|w| why.contains(w)), "{why}");
     }
 
@@ -340,18 +336,70 @@ mod tests {
     fn the_words_of_the_human_stay_beside_the_tickets() {
         let mut p = Pair::new("words", true);
         let (id, y) = (p.two.ids[0].clone(), p.y.clone());
-        p.two.t.object(&id, "人が「Y の分を外してから」と答えた").unwrap();
+        p.two.t.record_words(&id, "人が「Y の分を外してから」と答えた");
         p.to(&y, State::Cancelled, None);
         for _ in 0..2 {
             assert!(!p.go("h"));
-            let why = p.two.t.get(&id).unwrap().refused_merge.clone().unwrap().why;
-            assert_eq!(why, "人が「Y の分を外してから」と答えた・チケット「Y」を取りやめた");
+            let why = p.two.t.get(&id).unwrap().refused_merge.clone().unwrap().shown("h");
+            assert!(why.starts_with("人が「Y の分を外してから」と答えた・チケット「Y」を取りやめた。"), "{why}");
         }
         // 別の commit を許してから戻しても、言ったことは残る
         for head in ["h", "h2", "h"] {
             p.allow(head);
             assert!(p.go(head));
         }
-        assert!(p.two.t.get(&id).unwrap().refused_merge.clone().unwrap().why.starts_with("人が「Y"));
+        assert!(p.two.t.get(&id).unwrap().refused_merge.clone().unwrap().shown("h").starts_with("人が「Y"));
+    }
+
+    /// ほかの仕事のチケットが動いても、ほかの質問に答えても、人がこの仕事について言ったことは、質問から消えない
+    #[test]
+    fn taking_the_consent_back_keeps_what_the_human_said() {
+        let mut p = Pair::new("kept", true);
+        let id = p.two.ids[0].clone();
+        let said = "人が「Y の分を外してから」と答えた";
+        p.two.t.record_words(&id, said);
+        let other = p
+            .ks
+            .add(serde_json::from_value(json!({"id": "", "title": "よそ", "repo": "/r", "state": "todo"})).unwrap());
+        let other = other.unwrap().id;
+        p.to(&other, State::Assigned, Some("t-other"));
+        let old = p.ks.get(&other).unwrap().clone();
+        for _ in 0..2 {
+            p.allow("h");
+            assert!(p.go("h"));
+            by_ticket(&mut p.two.t, &old, State::Cancelled).unwrap();
+            assert!(!p.go("h"));
+            p.allow("h");
+            by_answer(&mut p.two.t).unwrap();
+            assert!(!p.go("h"));
+        }
+        let why = p.two.t.get(&id).unwrap().refused_merge.clone().unwrap().shown("h");
+        // 取り消したわけは、最新のものだけ
+        assert!(why.starts_with(&format!("{said}・マージしてよいと答えたあとに")) && !why.contains("よそ"), "{why}");
+    }
+
+    /// 取りやめ → 戻す → また取りやめ、のように同じ様子に2度なっても、前に見せたことにしない(取り消しを書く前に落ちていても)
+    #[test]
+    fn the_same_state_again_is_shown_again() {
+        let mut p = Pair::new("again", true);
+        let (id, y) = (p.two.ids[0].clone(), p.y.clone());
+        let shown = |p: &Pair| p.two.t.get(&id).unwrap().refused_merge.as_ref().map(|r| r.shown("h"));
+        for _ in 0..2 {
+            p.to(&y, State::Cancelled, None);
+            assert!(!p.go("h"));
+            assert!(shown(&p).unwrap().starts_with("チケット「Y」を取りやめた。"));
+            p.allow("h");
+            assert!(p.go("h"));
+            p.to(&y, State::Todo, None);
+            assert!(!p.go("h"));
+            assert!(shown(&p).unwrap().starts_with("チケット「Y」を担当から外した。"));
+            p.allow("h");
+            assert!(p.go("h"));
+        }
+        // この仕事に戻れば、前の様子は残さない
+        p.to(&y, State::Assigned, Some(&id));
+        assert!(!p.go("h") && shown(&p).is_none());
+        p.allow("h");
+        assert!(p.go("h"));
     }
 }

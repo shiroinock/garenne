@@ -189,7 +189,10 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let spawned = async {
         let cmd = session::argv(&l)?;
         let bin = session::garenne_bin_dir(&core.data_dir, &exe)?;
-        let env = session::env(&env, &id, &exe, &bin, &core.sock, &core.data_dir);
+        let mut env = session::env(&env, &id, &exe, &bin, &core.sock, &core.data_dir);
+        if agent == session::Agent::Claude {
+            crate::claude_tmp::give(&mut env, &id);
+        }
         garenne_pty::client::ensure_server_with(&pty_sock, &pty_bin).await?;
         pty_request(
             core,
@@ -241,6 +244,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         wrapper_start: None,
         role: None,
         conversation: None,
+        talks: Default::default(),
         last_role: None,
         relaunchable: false,
         read_only,

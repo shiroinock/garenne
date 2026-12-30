@@ -5,6 +5,7 @@
 //! 見返せるように長めに残す。動いているものと、外のリポジトリの git の作業場所には触らない。消した量は
 //! [`root`] の `trials.jsonl` に残す(置き場の中から流しても、同じところに書く)。
 
+use crate::discard::{self, Own};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
@@ -56,10 +57,9 @@ const LINE_VERSION: u32 = 1;
 /// 置き場を作るところ。`scripts/verify.sh` と同じ場所(置き場の中では、外と同じところを `GARENNE_TRIALS` で指す)
 pub fn root() -> PathBuf {
     let abs = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
-    let state = || abs("XDG_STATE_HOME").or_else(|| abs("HOME").map(|h| h.join(".local/state")));
     // ほかのフォルダを指していると、関係の無いものまで消しうるので、この形の場所だけを使う
     let set = abs("GARENNE_TRIALS").filter(|p| p.ends_with("garenne/trials"));
-    set.or_else(|| state().map(|s| s.join("garenne/trials"))).unwrap_or_else(|| "/nonexistent".into())
+    set.or_else(|| crate::state_home().map(|s| s.join("garenne/trials"))).unwrap_or_else(|| "/nonexistent".into())
 }
 
 /// 置き場の一覧(古いものから)。大きさは `measure` のときだけ測る
@@ -110,7 +110,7 @@ fn read(root: &Path, p: &Path) -> Option<Trial> {
 }
 
 /// 動いているプロセスの、コマンドの行と、作業フォルダ(置き場の中で組み立てているだけのものは、コマンドに場所が出ない)
-fn commands() -> Result<String> {
+pub(crate) fn commands() -> Result<String> {
     let all = crate::process::traces();
     // 自分がいるはずなので、空なら読めていない
     if all.is_empty() {
@@ -134,7 +134,7 @@ fn alive(p: &Path, running: &str) -> bool {
 }
 
 /// フォルダの中の、ディスクで使っている大きさ(リンクはたどらない)
-fn bytes(p: &Path) -> u64 {
+pub(crate) fn bytes(p: &Path) -> u64 {
     let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
     let inner = m.is_dir().then(|| std::fs::read_dir(p).ok()).flatten();
     m.blocks() * 512 + inner.into_iter().flatten().flatten().map(|e| bytes(&e.path())).sum::<u64>()
@@ -171,11 +171,18 @@ fn trim_in(root: &Path, p: &Path) -> Result<u64> {
     built(&t.path, DEPTH, &mut dirs);
     // 試しの画面の写し(アプリの実行ファイル)も、組み立て直せる
     let app = t.path.join(APP);
-    let sum = dirs.iter().chain([&app]).map(|d| bytes(d)).sum();
+    let mut sum = bytes(&app);
+    let _ = discard::file(&app);
+    let real = std::fs::canonicalize(root)?;
+    // 脇に置いたものは、置いた場所の名前で見る
+    let busy = |at: &Path| commands().map(|now| alive(&t.path, &now) || now.contains(&format!("{}/", at.display())));
     for d in &dirs {
-        std::fs::remove_dir_all(d).with_context(|| format!("消せない: {}", d.display()))?;
+        let size = bytes(d);
+        // 中に作業が入っていれば、残す
+        if discard::built(&real, &t.path, d, busy).with_context(|| format!("消せない: {}", d.display()))? {
+            sum += size;
+        }
     }
-    let _ = std::fs::remove_file(app);
     note(root, &t.path, true, sum);
     Ok(sum)
 }
@@ -198,6 +205,10 @@ pub fn tidy() {
 }
 
 fn tidy_in(root: &Path, now: u64, max: u64) -> Result<()> {
+    // 前に、消している途中で本体が終わったもの
+    if let Ok(real) = std::fs::canonicalize(root) {
+        discard::resume(&real, |p| commands().map(|now| now.contains(&format!("{}/", p.display()))))?;
+    }
     sweep_in(root, now.saturating_sub(KEEP_MS))?;
     // 中身のあるものだけ(ほとんどは、もう片付いている)
     let left = |t: &Trial| {
@@ -237,7 +248,7 @@ fn drop_place(root: &Path, t: &Trial) -> Result<()> {
     if let Some(w) = linked(&t.path) {
         bail!("git の作業場所がある: {}", w.display());
     }
-    remove(&t.path)?;
+    discard::own(root, &root.join(t.path.file_name().context("名前が無い")?), Own::Trial)?;
     note(root, &t.path, false, t.bytes);
     Ok(())
 }
@@ -274,23 +285,6 @@ fn linked(p: &Path) -> Option<PathBuf> {
     dirs.map(|e| e.path()).filter(|d| !is_built(d)).find_map(|d| linked(&d))
 }
 
-/// 読むだけにしてあるフォルダ(証拠の写しなど)も消す
-fn remove(p: &Path) -> Result<()> {
-    fn open(p: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-        let Ok(m) = std::fs::symlink_metadata(p) else { return };
-        if !m.is_dir() {
-            return;
-        }
-        if m.permissions().mode() & 0o700 != 0o700 {
-            let _ = std::fs::set_permissions(p, PermissionsExt::from_mode(0o700));
-        }
-        std::fs::read_dir(p).into_iter().flatten().flatten().for_each(|e| open(&e.path()));
-    }
-    open(p);
-    std::fs::remove_dir_all(p).with_context(|| format!("消せない: {}", p.display()))
-}
-
 /// 消した量を記録する(書けなくても、片付けは済んでいる)
 fn note(root: &Path, path: &Path, built_only: bool, bytes: u64) {
     if bytes == 0 {
@@ -322,7 +316,7 @@ mod tests {
 
     fn dir(name: &str) -> PathBuf {
         // ソケットの場所の長さに上限があるので、短い場所にする
-        let dir = PathBuf::from(format!("/tmp/gtr-{name}-{}", std::process::id()));
+        let dir = PathBuf::from(format!("/tmp/gtr-{name}-{}/garenne/trials", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::canonicalize(dir).unwrap()
@@ -395,5 +389,27 @@ mod tests {
         assert!(!p.join("base/target").exists() && p.join("shots/1.png").exists());
         assert!(list_in(&d.join("none"), false).unwrap().is_empty());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// 消している途中で本体が終わっても、次の回に片付く。管理下のフォルダが、別の名前の場所へのリンクでも消せる
+    #[test]
+    fn leftovers_and_linked_roots_are_cleaned_too() {
+        let d = dir("left");
+        let p = place(&d, "aaaaaa", "", 24);
+        // 脇に置いただけのものと、消すと決めたもの
+        std::fs::rename(p.join("base/target"), d.join(".held-x")).unwrap();
+        std::os::unix::fs::symlink(p.join("base/target"), d.join(".held-x.from")).unwrap();
+        std::fs::create_dir_all(d.join(".gone-y/in")).unwrap();
+        tidy_in(&d, crate::store::now_ms(), u64::MAX).unwrap();
+        let names: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(!names.iter().any(|n| n.to_str().unwrap().starts_with('.')), "{names:?}");
+        assert!(p.join("shots/1.png").exists() && !p.join("base/target").exists());
+
+        let to = d.parent().unwrap().parent().unwrap().join("elsewhere");
+        std::fs::rename(d.parent().unwrap(), &to).unwrap();
+        std::os::unix::fs::symlink(&to, d.parent().unwrap()).unwrap();
+        tidy_in(&d, crate::store::now_ms() + KEEP_MS, u64::MAX).unwrap();
+        assert!(!to.join("trials/aaaaaa").exists());
+        std::fs::remove_dir_all(d.parent().unwrap().parent().unwrap()).unwrap();
     }
 }

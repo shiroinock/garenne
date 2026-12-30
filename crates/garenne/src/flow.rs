@@ -186,6 +186,9 @@ pub struct Review {
     pub findings: Vec<Finding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub judgements: Vec<Judgement>,
+    /// マージの前に人に聞いたほうがよいとしたわけ(見て何も無ければ空。前の版の答えと、答えに無かったものは無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_human: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
 }
@@ -298,6 +301,14 @@ impl Review {
         Ok(())
     }
 
+    /// 人に聞いたほうがよいとしたところ(無ければ空)
+    pub fn asks_human(&self) -> String {
+        match self.ask_human.as_deref() {
+            None | Some([]) => String::new(),
+            Some(all) => format!("人に聞いたほうがよいとしたところ:\n- {}\n", all.join("\n- ")),
+        }
+    }
+
     /// `garenne task flow log` と `garenne review` で見せる文
     pub fn text(&self) -> String {
         let mut s = format!("レビュー: {}\n", who(self.agent, self.model.as_deref(), &self.tier, self.pick.as_ref()));
@@ -306,6 +317,7 @@ impl Review {
         }
         let list = self.list(self.numbered());
         s.push_str(if list.is_empty() { "指摘は無い。\n" } else { &list });
+        s.push_str(&self.asks_human());
         s
     }
 
@@ -360,12 +372,28 @@ pub struct StepRun {
     /// 流した検査(方針から集めたもの)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<String>,
+    /// 流さずに GitHub で見る検査の名前(マージの関門が、通っているのを見る)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_ci: Vec<String>,
     /// 待ったもの(古い順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits: Vec<Wait>,
     /// 段を進めたものと、選んだわけ
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::pick::Made>,
+}
+
+impl StepRun {
+    /// 検査の段の名前に添える印:手元で流さずに GitHub で見るものと、手元で通って GitHub でも見るもの。飛ばしただけ・手元の分で
+    /// 済んだのと、見分けられるように
+    pub fn on_ci_mark(&self) -> &'static str {
+        match self.result {
+            _ if self.on_ci.is_empty() => "",
+            Some(RunResult::Skipped) => "(GitHub で見る)",
+            Some(RunResult::Passed) => "(手元の分。GitHub でも見る)",
+            _ => "",
+        }
+    }
 }
 
 /// 流したコマンドのプロセス(PID と、立った時刻)
@@ -490,6 +518,9 @@ pub enum FlowEvent {
     Checks {
         n: u32,
         checks: Vec<String>,
+        /// 流さずに GitHub で見る検査の名前
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        on_ci: Vec<String>,
     },
     /// 動かして確かめる段が、何に時間を使ったか(時間切れなどで、答えが無くても書く)
     Spent {
@@ -632,6 +663,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 verify: None,
                 skip: None,
                 checks: Vec::new(),
+                on_ci: Vec::new(),
                 waits: Vec::new(),
                 made: None,
             });
@@ -705,6 +737,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 verify: None,
                 skip: None,
                 checks: Vec::new(),
+                on_ci: Vec::new(),
                 waits: Vec::new(),
                 made: None,
             });
@@ -720,9 +753,9 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             f.stalls = if limit { 0 } else { f.stalls + 1 };
             f.status = FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None };
         }
-        FlowEvent::Checks { n, checks } => {
+        FlowEvent::Checks { n, checks, on_ci } => {
             if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
-                r.checks = checks;
+                (r.checks, r.on_ci) = (checks, on_ci);
             }
         }
         FlowEvent::Made { n, made } => {
@@ -964,6 +997,11 @@ impl Flow {
             StepKind::Agent { role, tier } => Some((role, tier)),
             _ => None,
         }
+    }
+
+    /// いまの中身 `head` を見て、人に聞いたほうがよいところが無いかに答えたレビューがあるか
+    pub fn looked(&self, head: &str) -> bool {
+        self.runs.iter().any(|r| r.head == head && r.review.as_ref().is_some_and(|v| v.ask_human.is_some()))
     }
 
     /// 終わりまで進んだエージェントの段(始めから)
@@ -1407,6 +1445,7 @@ mod tests {
             aspects: Vec::new(),
             findings,
             judgements: Vec::new(),
+            ask_human: None,
             usage: None,
         }
     }

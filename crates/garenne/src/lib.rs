@@ -10,9 +10,11 @@ pub mod ask;
 pub mod ask_words;
 pub mod auth;
 pub mod blob;
+mod claude_tmp;
 pub mod client;
 pub mod codex;
 pub mod codex_gate;
+mod discard;
 pub mod doctor;
 pub mod far;
 pub mod far_serve;
@@ -20,6 +22,7 @@ pub mod flow;
 pub mod gate;
 pub mod git_gate;
 pub mod github;
+mod leftover;
 pub mod load;
 pub mod merge;
 pub mod monitor;
@@ -194,7 +197,7 @@ impl PrivateFile {
 
 impl Drop for PrivateFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = crate::discard::file(&self.0);
     }
 }
 
@@ -220,6 +223,12 @@ pub fn version() -> &'static str {
         };
         read().unwrap_or_else(|| "版の記録なし(cargo で組み立てたもの)".into())
     })
+}
+
+/// `$XDG_STATE_HOME`、無ければ `~/.local/state`(どちらも絶対パスのときだけ)
+pub(crate) fn state_home() -> Option<PathBuf> {
+    let abs = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    abs("XDG_STATE_HOME").or_else(|| abs("HOME").map(|h| h.join(".local/state")))
 }
 
 #[cfg(test)]

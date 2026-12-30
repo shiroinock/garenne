@@ -145,7 +145,7 @@ pub(crate) fn ask_with(cmd: Command, input: &[u8], dir: &Path, limit: Limit) -> 
     let file = || -> std::io::Result<std::fs::File> {
         let path = dir.join(format!("ask-{}.in", crate::session::random_base36(8).map_err(std::io::Error::other)?));
         let mut f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
-        let _ = std::fs::remove_file(&path);
+        let _ = crate::discard::file(&path);
         f.write_all(input)?;
         f.rewind()?;
         Ok(f)
@@ -364,6 +364,9 @@ pub(crate) fn step_env(
     env.remove("OLDPWD");
     if let Some(why) = check(agent, &env, Path::new(worktree)).refusal(agent) {
         anyhow::bail!("{why}");
+    }
+    if agent == crate::session::Agent::Claude {
+        crate::claude_tmp::give(&mut env, crate::claude_tmp::ONCE);
     }
     Ok(env)
 }
