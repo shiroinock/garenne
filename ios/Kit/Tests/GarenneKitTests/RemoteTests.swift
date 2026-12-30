@@ -95,8 +95,8 @@ private struct FakeHand: Hand {
 
     @Test func onlyTheOpenTerminalIsShown() async {
         let (m, line) = await ready()
-        var out = Data()
-        m.output = { out += $0 }
+        var shown: [Remote.Show] = []
+        m.output = { shown.append($0) }
         m.type(Data("x".utf8))
         m.open("s1", cols: 60, rows: 40)
         // 開くまでは、打っても送らず、届いても見せない
@@ -104,8 +104,8 @@ private struct FakeHand: Hand {
         line.give(Data("前の残り".utf8))
         line.give(#"{"t":"opened","session":"s1","cols":60,"rows":40}"#)
         line.give(Data("画面".utf8))
-        await until { !out.isEmpty }
-        #expect(String(decoding: out, as: UTF8.self) == "画面" && m.opening == nil)
+        await until { shown.count == 2 }
+        #expect(shown == [.size(cols: 60, rows: 40), .bytes(Data("画面".utf8))] && m.opening == nil)
         #expect(line.asks.suffix(2) == [.open(.init(cols: 60, rows: 40, session: "s1")), .touch])
         #expect(line.typed.isEmpty)
 
@@ -116,8 +116,11 @@ private struct FakeHand: Hand {
         #expect(line.asks.filter { $0 == .touch }.count == 1)
 
         // Mac が大きさを決めているときに触ったら、すぐ伝える。部品の返事では伝えない
+        // 替わった大きさは、その大きさ向けの中身より先に、届いた順で渡す
         line.give(#"{"t":"size","cols":200,"rows":50,"mine":false}"#)
-        await until { m.screen?.mine == false }
+        line.give(Data("広い".utf8))
+        await until { shown.count == 4 }
+        #expect(shown.suffix(2) == [.size(cols: 200, rows: 50), .bytes(Data("広い".utf8))])
         m.reply(Data("r".utf8))
         m.type(Data("z".utf8))
         await until { line.typed.count == 4 }

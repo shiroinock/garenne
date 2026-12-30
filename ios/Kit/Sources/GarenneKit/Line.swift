@@ -56,7 +56,9 @@ private struct WebLine: Line {
         if let r = task.closeReason.map({ String(decoding: $0, as: UTF8.self) }), !r.isEmpty { return .refused(r) }
         switch (task.response as? HTTPURLResponse)?.statusCode {
         case 401: return .unregistered
-        case 403: return .refused("この iPhone からの操作は、まだ許していない。Mac の「スマホ」の窓で「操作も許す…」を押す。")
+        // わけの文は、つなぎかけの答えからは読めない
+        case 403: return .refused("この iPhone からの操作を、まだ許していないか、Mac が相手を確かめられなかった。Mac の「スマホ」の窓に「操作も許す…」が出ていれば押し、出ていなければ、少し待ってもう一度つなぐ。")
+        case 503: return .refused("Mac の garenne が入れ替わっているところか、スマホの口が切れている。少し待って、もう一度つなぐ。")
         case 404: return .mismatch
         default: return Door.trouble(e)
         }

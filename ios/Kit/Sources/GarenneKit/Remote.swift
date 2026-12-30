@@ -20,6 +20,12 @@ final class Remote {
         case on
     }
 
+    /// 開いているターミナルに起きたこと。大きさが替わったあとの中身は、その大きさ向けに書かれているので、届いた順のまま渡す
+    enum Show: Equatable {
+        case size(cols: Int, rows: Int)
+        case bytes(Data)
+    }
+
     /// 開いているターミナル
     struct Screen: Equatable {
         let session: String
@@ -36,8 +42,8 @@ final class Remote {
     private(set) var opening: String?
     /// Mac が頼みを断ったわけ
     var refused: String?
-    /// 開いているターミナルに出たもの
-    @ObservationIgnored var output: ((Data) -> Void)?
+    /// 受け取ったら、その場で(次を受け取る前に)画面に当てる
+    @ObservationIgnored var output: ((Show) -> Void)?
 
     @ObservationIgnored private var run: Task<Void, Never>?
     @ObservationIgnored private var line: (any Line)?
@@ -110,7 +116,7 @@ final class Remote {
             switch f {
             case .bytes(let d):
                 // 選び直したあとに届いた、前のターミナルの残りは捨てる
-                if screen != nil { output?(d) }
+                if screen != nil { output?(.bytes(d)) }
             case .text(let s):
                 guard let m = try? JSONDecoder().decode(OperateOut.self, from: Data(s.utf8)) else { throw Trouble.mismatch }
                 switch m {
@@ -126,10 +132,13 @@ final class Remote {
                     guard o.session == opening else { continue }
                     opening = nil
                     screen = Screen(session: o.session, cols: o.cols, rows: o.rows)
+                    output?(.size(cols: Int(o.cols), rows: Int(o.rows)))
                 case .size(let s):
+                    guard screen != nil else { continue }
                     screen?.cols = s.cols
                     screen?.rows = s.rows
                     screen?.mine = s.mine
+                    output?(.size(cols: Int(s.cols), rows: Int(s.rows)))
                 case .closed:
                     // 選び直したときの、前のものが閉じた知らせでは、いま開こうとしているものを消さない
                     screen = nil

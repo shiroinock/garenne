@@ -14,18 +14,21 @@ struct TerminalScreen: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Stage {
         let s = Stage(remote: remote)
+        s.terminal.terminalDelegate = context.coordinator
         // 絵文字などを、Mac の側と同じく、まとめて1つの幅で数える
         s.terminal.feed(text: "\u{1b}[?2027h")
-        s.terminal.terminalDelegate = context.coordinator
-        remote.output = { [weak s] d in s?.terminal.feed(byteArray: ArraySlice(d)) }
+        let mouth = context.coordinator
+        s.fits = { mouth.fits(cols: $0, rows: $1) }
+        remote.output = { [weak s] in
+            switch $0 {
+            case .size(let cols, let rows): s?.show(cols: cols, rows: rows)
+            case .bytes(let d): s?.terminal.feed(byteArray: ArraySlice(d))
+            }
+        }
         return s
     }
 
-    func updateUIView(_ s: Stage, context _: Context) {
-        // Mac が大きさを決めているあいだは、その大きさのまま見せる
-        let fixed = remote.screen.flatMap { $0.mine ? nil : (cols: Int($0.cols), rows: Int($0.rows)) }
-        s.fix(fixed.map { Stage.Size(cols: $0.cols, rows: $0.rows) })
-    }
+    func updateUIView(_: Stage, context _: Context) {}
 
     static func dismantleUIView(_ s: Stage, coordinator: Mouth) {
         coordinator.remote.output = nil
@@ -38,24 +41,26 @@ struct TerminalScreen: UIViewRepresentable {
     final class Mouth: NSObject, TerminalViewDelegate {
         let remote: Remote
         let session: String
+        /// 開くよう頼んだ。頼むのは、人が選んだこの1回だけ(閉じたあとや断られたあとに、大きさが変わっただけで開き直さない)
+        private var asked = false
 
         init(remote: Remote, session: String) {
             self.remote = remote
             self.session = session
         }
 
-        /// 大きさが決まったら開く。開いたあとは、変わるたびに伝える
-        func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-            guard let g = source as? Glass, newCols > 0, newRows > 0 else { return }
-            let all = g.getOptimalFrameSize().size
-            g.cell = CGSize(width: all.width / CGFloat(newCols), height: all.height / CGFloat(newRows))
-            guard g.follows else { return }
-            if remote.screen?.session == session || remote.opening == session {
-                remote.resize(cols: newCols, rows: newRows)
-            } else {
-                remote.open(session, cols: newCols, rows: newRows)
+        /// この端末で見せられる大きさが決まったか、変わった
+        func fits(cols: Int, rows: Int) {
+            if !asked {
+                asked = true
+                remote.open(session, cols: cols, rows: rows)
+            } else if remote.screen?.session == session || remote.opening == session {
+                remote.resize(cols: cols, rows: rows)
             }
         }
+
+        /// 部品の大きさは `Stage` が決めるので、ここでは何もしない
+        func sizeChanged(source _: TerminalView, newCols _: Int, newRows _: Int) {}
 
         /// 人が打ったもの(部品が自分で返すものは `Glass.send` に行く)
         func send(source _: TerminalView, data: ArraySlice<UInt8>) { remote.type(Data(data)) }
@@ -75,72 +80,75 @@ struct TerminalScreen: UIViewRepresentable {
     }
 }
 
-/// ターミナルを置く所。ふだんは画面いっぱいに広げ、大きさを Mac が決めているときは、はみ出す分を動かして見る
+/// ターミナルを置く所。ターミナルの大きさは、いつも Mac の言ったとおりにする(この端末に合わせるときも、頼んだ大きさが Mac から
+/// 返ってきてから替える)。はみ出す分は、動かして見る
 final class Stage: UIView {
-    struct Size: Equatable {
-        let cols: Int
-        let rows: Int
-    }
-
     let terminal: Glass
-    private let frameView = UIScrollView()
-    private var fixed: Size?
+    /// この端末で見せられる行と桁を伝える
+    var fits: ((Int, Int) -> Void)?
+    private let scroll = UIScrollView()
+    /// 1字の大きさ
+    private var cell: CGSize?
+    private var told: (cols: Int, rows: Int)?
 
     init(remote: Remote) {
         terminal = Glass(remote: remote)
         super.init(frame: .zero)
         backgroundColor = .black
-        frameView.contentInsetAdjustmentBehavior = .never
-        frameView.isDirectionalLockEnabled = true
-        frameView.addSubview(terminal)
-        addSubview(frameView)
-        let touch = Touch { [weak remote] in remote?.touched() }
-        addGestureRecognizer(touch)
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.isDirectionalLockEnabled = true
+        scroll.addSubview(terminal)
+        addSubview(scroll)
+        addGestureRecognizer(Touch { [weak remote] in remote?.touched() })
     }
 
     @available(*, unavailable) required init?(coder _: NSCoder) { fatalError() }
 
-    func fix(_ s: Size?) {
-        guard s != fixed else { return }
-        fixed = s
-        setNeedsLayout()
+    /// Mac の言った大きさに、その場で替える。続けて届く中身は、もうこの大きさ向けに書かれている
+    func show(cols: Int, rows: Int) {
+        guard let cell else { return }
+        // 端数で1桁減らないように、少し広げる
+        let size = CGSize(width: cell.width * (CGFloat(cols) + 0.5), height: cell.height * (CGFloat(rows) + 0.5))
+        terminal.frame = CGRect(origin: .zero, size: size)
+        terminal.layoutIfNeeded()
+        scroll.contentSize = size
+        // 開くまでは打てない(打っても届かず、途中からの文になる)
+        if !terminal.isFirstResponder { _ = terminal.becomeFirstResponder() }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
-        frameView.frame = bounds
-        terminal.follows = fixed == nil
-        var size = bounds.size
-        if let fixed, let cell = terminal.cell {
-            // 端数で1桁減らないように、少し広げる
-            size = CGSize(width: cell.width * CGFloat(fixed.cols) + 1, height: cell.height * CGFloat(fixed.rows) + 1)
-        }
-        if terminal.frame.size != size { terminal.frame = CGRect(origin: .zero, size: size) }
-        frameView.contentSize = size
+        scroll.frame = bounds
+        let cell = cell ?? measure()
+        self.cell = cell
+        guard cell.width > 0, cell.height > 0 else { return }
+        let now = (cols: Int(bounds.width / cell.width), rows: Int(bounds.height / cell.height))
+        if let told, told == now { return }
+        told = now
+        // 画面を組んでいる途中で、画面の様子を替えない
+        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.fits?(now.cols, now.rows) } }
     }
 
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window != nil { _ = terminal.becomeFirstResponder() }
+    /// 1字の大きさを、部品の言う「いまの行と桁にちょうどよい大きさ」から求める
+    private func measure() -> CGSize {
+        let all = terminal.getOptimalFrameSize().size
+        return CGSize(width: all.width / CGFloat(Glass.cols), height: all.height / CGFloat(Glass.rows))
     }
 }
 
 final class Glass: TerminalView {
     private weak var remote: Remote?
-    /// 画面の大きさに合わせている(Mac の大きさで見せているあいだの変わりめは、伝えない)
-    var follows = true
-    /// 1字の大きさ(大きさが決まるまでは無い)
-    var cell: CGSize?
+    /// 置く前の大きさ(1字の大きさを測るのに使う)
+    static let cols = 10, rows = 10
 
     init(remote: Remote) {
         self.remote = remote
         // リンクの印・クリップボードの口・埋め込みの画像は使わない。画像の口は、もともと端末の中のファイルを読まない
         super.init(
             frame: .zero, font: UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .regular)),
-            // はじめの大きさは、本物とは重ならないものにする(同じだと、大きさが決まった知らせが来ない)
             options: TerminalOptions(
-                cols: 2, rows: 1, scrollback: 5000, enableSixelReported: false, inlineImages: InlineImageConfiguration(maximumPixelDimension: 0),
+                cols: Glass.cols, rows: Glass.rows, scrollback: 5000, enableSixelReported: false, inlineImages: InlineImageConfiguration(maximumPixelDimension: 0),
                 kittyClipboardPolicy: [], enableOsc8Hyperlinks: false))
         linkReporting = .none
         copyOnSelect = .off
