@@ -92,7 +92,7 @@ fn a_stuck_git_does_not_hold_the_start() {
     // `garenne auth check` は、本体と同じ確かめを手元でする。本体は立てない(データの置き場も作らない)
     let data = l.core.dir.join("unused");
     let begun = std::time::Instant::now();
-    let o = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let o = garenne()
         .args(["auth", "check", "claude", "--cwd", repo.to_str().unwrap()])
         .env("GARENNE_GIT", &git)
         .env("GARENNE_DATA_DIR", &data)

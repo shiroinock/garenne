@@ -44,6 +44,7 @@ pub mod scope;
 pub mod screen;
 pub mod server;
 pub mod session;
+mod shared;
 pub mod spare;
 pub mod spent;
 pub mod split;

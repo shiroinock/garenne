@@ -2,7 +2,7 @@
 
 use crate::harness::*;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -69,7 +69,7 @@ fn bad_session_id_is_refused() {
     // セッションが人の印を名乗って報告できない
     assert!(!c.cli(Some("human"), &["notify", "--to", "lead", "--kind", "report", "x"]).status.success());
     // 状態を見るだけでは、ファイルを作らない
-    let mut f = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let mut f = garenne()
         .args(["inbox", "--follow", "--session", "typo"])
         .env("GARENNE_CORE_SOCK", c.sock())
         .env("GARENNE_DATA_DIR", c.data())
@@ -128,7 +128,7 @@ fn concurrent_inbox_does_not_duplicate() {
 #[test]
 fn follow_streams_status_and_held_survives_restart() {
     let mut c = start();
-    let mut f = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let mut f = garenne()
         .args(["inbox", "--follow", "--session", "lead"])
         .env("GARENNE_CORE_SOCK", c.sock())
         .env("GARENNE_DATA_DIR", c.data())
@@ -160,7 +160,7 @@ fn follow_streams_status_and_held_survives_restart() {
     let s: serde_json::Value = {
         let o = c.cli(Some("lead"), &["turn", "interrupted"]);
         ok(&o);
-        let mut f = Command::new(env!("CARGO_BIN_EXE_garenne"))
+        let mut f = garenne()
             .args(["inbox", "--follow", "--session", "lead"])
             .env("GARENNE_CORE_SOCK", c.sock())
             .env("GARENNE_DATA_DIR", c.data())

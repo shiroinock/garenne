@@ -5,6 +5,14 @@ import Testing
 
 @testable import GarenneKit
 
+@Suite struct NoticeTests {
+    @Test func onlyZeroClears() {
+        #expect(Notice.clears(["aps": ["badge": 0, "content-available": 1]]))
+        #expect(!Notice.clears(["aps": ["badge": 2, "content-available": 1]]))
+        #expect(!Notice.clears(["aps": ["badge": 0]]) && !Notice.clears([:]))
+    }
+}
+
 @Suite struct AddressTests {
     @Test(arguments: ["100.64.0.0:1", "100.127.255.255:65535", "100.100.1.2:47826"])
     func tailscale(_ s: String) { #expect(Address(s)?.text == s) }

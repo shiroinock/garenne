@@ -31,6 +31,9 @@ pub struct TaskRec {
     pub branch: String,
     /// worktree の枠の場所
     pub worktree: String,
+    /// 立てたときの、push する先の GitHub のリポジトリ(前の版で立てたものと、GitHub でないものは無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// 頼んだタスク(子のタスクのとき)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
@@ -394,6 +397,9 @@ pub struct Created {
     pub start: String,
     pub branch: String,
     pub worktree: String,
+    /// push する先の GitHub のリポジトリ(GitHub でないか、分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1386,6 +1392,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         start: c.start,
         branch: c.branch,
         worktree: c.worktree,
+        origin: c.origin,
         parent: c.parent,
         by: c.by,
         created_ms: at_ms,
@@ -1672,6 +1679,7 @@ mod tests {
             start: "origin/main".into(),
             branch: format!("o/{n}"),
             worktree: format!("/w/slot-{n}"),
+            origin: None,
             parent: None,
             by: None,
         }
