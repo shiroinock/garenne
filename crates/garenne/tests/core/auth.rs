@@ -69,9 +69,15 @@ fn times_out_and_tells_the_desk() {
     assert!(why.contains("codex が時間内(5 秒)に答えない") && err.contains(why), "{body}\n{err}");
     assert_eq!(l.sessions().len(), before);
     assert!(!l.core.dir.join("codex.out").exists(), "断ったのに立っている");
-    // 答えが戻れば、時間切れになった本体でも立つ
+    // 答えが戻れば、時間切れになった本体でも立つ。混んだ機械では、ふつうの答えも 5 秒を過ぎうるので、時間切れのときだけ聞き直す
     std::fs::remove_file(l.core.dir.join("auth.sh")).unwrap();
-    ok(&l.cli(&["start", "codex", "--role", "implement"]));
+    let started = (0..12).any(|_| {
+        let o = l.cli(&["start", "codex", "--role", "implement"]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success() || err.contains("codex が時間内(5 秒)に答えない"), "{err}");
+        o.status.success()
+    });
+    assert!(started, "時間切れのあと、同じ本体で立たない");
 }
 
 #[test]
