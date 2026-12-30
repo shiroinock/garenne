@@ -613,8 +613,11 @@ const OP_VARS: [&str; 16] = [
 /// op が返らなければ、1回で止めて窓口に知らせ、`push-check` が通るまで、本体を立て直しても呼ばない
 #[test]
 fn a_stuck_key_reader_is_called_only_once() {
-    // 混んだ Mac では、振りの op が立って跡を書くまでに何秒もかかるので、返らないとみなすまでを長めに取る
-    let more = |dir: &std::path::Path, cmd: &mut std::process::Command| {
+    // 混んだ Mac では、振りの op が立って跡を書くまでに何秒もかかる。返らないとみなすまでを短くして試し、跡を書く前に止めて
+    // しまったときだけ、長くしてやり直す
+    const SHORT: &str = "1000";
+    const LONG: &str = "8000";
+    let more = |ms: &str, dir: &std::path::Path, cmd: &mut std::process::Command| {
         // 残すのは、OP_ で始まる変数の名前と、引数と決まった値が合っていたかだけ(受け取った中身は、どこにも書かない)
         let op = format!(
             "#!/bin/sh\nn=$(env | sed -n 's/^\\(OP_[^=]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')\n\
@@ -633,19 +636,10 @@ fn a_stuck_key_reader_is_called_only_once() {
         std::fs::write(dir.join("idle"), "600").unwrap();
         cmd.env("GARENNE_PUSH_POLL_MS", "50")
             .env("GARENNE_FAKE_IDLE", dir.join("idle"))
-            .env("GARENNE_PUSH_WAIT_MS", "8000")
+            .env("GARENNE_PUSH_WAIT_MS", ms)
             // 作り物。説明書の一覧にあるもの全部と、載っていないもの。決めたもののほかは、環境にあっても op に渡らない
             .envs(OP_VARS.map(|k| (k, "x")));
     };
-    let (mut l, _t) = launch_with(more);
-    let dir = l.core.dir.clone();
-    let mut s = Screen::subscribed(&dir);
-    let site = on(&mut s);
-    let token = site.pair(&mut s);
-    assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
-    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
-    ok(&l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤", "--choice", "青"]));
-    let marker = l.core.data().join("push.stopped");
     let wait = |what: &str, ok: &dyn Fn() -> bool| {
         let end = Instant::now() + Duration::from_secs(60);
         while !ok() {
@@ -653,13 +647,30 @@ fn a_stuck_key_reader_is_called_only_once() {
             std::thread::sleep(Duration::from_millis(20));
         }
     };
-    wait("止めない", &|| marker.exists());
+    // 返らない op を呼ばせ、窓口に知らせ終えるまで
+    let stuck = |ms: &str| {
+        let (l, t) = launch_with(|dir, cmd| more(ms, dir, cmd));
+        let mut s = Screen::subscribed(&l.core.dir);
+        let site = on(&mut s);
+        let token = site.pair(&mut s);
+        assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
+        let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+        ok(&l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤", "--choice", "青"]));
+        let marker = l.core.data().join("push.stopped");
+        wait("止めない", &|| marker.exists());
+        // 窓口があとから来ても、届くまで知らせる
+        let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+        let inbox = || ok(&l.cli_as(Some(&desk), &["inbox", "--peek"]));
+        wait("窓口に知らせない", &|| inbox().contains("通知を止めた"));
+        wait("知らせ終えたと書かない", &|| std::fs::read_to_string(&marker).is_ok_and(|t| t == "told\n"));
+        (l, t, desk, marker)
+    };
+    let (mut l, mut _t, mut desk, mut marker) = stuck(SHORT);
+    if !l.core.dir.join("ops").exists() {
+        (l, _t, desk, marker) = stuck(LONG);
+    }
+    let dir = l.core.dir.clone();
     let ops = || std::fs::read_to_string(dir.join("ops")).unwrap_or_default();
-    // 窓口があとから来ても、届くまで知らせる
-    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
-    let inbox = || ok(&l.cli_as(Some(&desk), &["inbox", "--peek"]));
-    wait("窓口に知らせない", &|| inbox().contains("通知を止めた"));
-    wait("知らせ終えたと書かない", &|| std::fs::read_to_string(&marker).is_ok_and(|t| t == "told\n"));
     std::thread::sleep(Duration::from_millis(500));
     let right = "OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 同じ\n";
     assert_eq!(ops(), right, "op に渡すものは、push.rs の OP_SETS と OP_KEEPS だけ");
@@ -672,7 +683,8 @@ fn a_stuck_key_reader_is_called_only_once() {
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
         .env("GARENNE_ROOM_POLL_MS", "0");
-    more(&dir, &mut cmd);
+    // このあと呼ぶ op は返るので、待ちきれるように長くする
+    more(LONG, &dir, &mut cmd);
     l.core.child = Launcher::serve(cmd, &dir);
     wait_sock(&l.core.sock());
     std::thread::sleep(Duration::from_secs(1));
@@ -686,7 +698,10 @@ fn a_stuck_key_reader_is_called_only_once() {
         c.arg("push-check").env("GARENNE_DATA_DIR", l.core.data()).env("XDG_CONFIG_HOME", dir.join("config"));
         c.envs(OP_VARS.map(|k| (k, "x"))).env("GARENNE_PUSH_WAIT_MS", ms).output().unwrap().status.success()
     };
-    assert!(!check("8000") && marker.exists());
+    assert!(!check(SHORT) && marker.exists());
+    if ops() == right {
+        assert!(!check(LONG) && marker.exists());
+    }
     assert_eq!(ops(), right.repeat(2), "push-check も、同じものだけを渡す");
     let op = format!("#!/bin/sh\necho again >> {}/ops\necho '{{\"gone\":false,\"why\":null}}'\n", dir.display());
     std::fs::write(dir.join("op"), op).unwrap();
