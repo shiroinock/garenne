@@ -179,8 +179,17 @@ pub fn check_short(s: &str) -> Result<()> {
 
 /// 題の頭(「:」か「(」の前。長ければ切る)。短い名前がまだ無いときに見せる
 pub fn cut_title(title: &str) -> String {
-    let head = title.split([':', '：', '(', '（']).next().unwrap_or("").trim();
-    let head = if head.is_empty() { title.trim() } else { head };
+    let title = title.trim();
+    // 「garenne: …」「fix: …」「看板:…」のような前置きだけでは、何の仕事か分からない
+    let vague = |head: &str| head.is_ascii() || head.chars().count() < 5;
+    let head = match title.split_once([':', '：', '(', '（']) {
+        Some((head, _)) if !vague(head.trim()) => head.trim(),
+        // 前置きのあとの文を使う(「(」なら、題をそのまま)
+        Some((head, rest)) if title[head.len()..].starts_with([':', '：']) && !rest.trim().is_empty() => {
+            return cut_title(rest);
+        }
+        _ => title,
+    };
     if head.chars().count() <= CUT_TITLE {
         return head.into();
     }
@@ -939,23 +948,17 @@ mod tests {
         let named =
             Ticket { short: Some("列の操作".into()), ..given("garenne: 列を動かす", &[("t-d", false)]) };
         let all = [
-            given("garenne: 一覧を速くする", &[("t-a", false)]),
-            given("garenne: 通知を直す", &[("t-b", false), ("t-c", false), ("t-a", true)]),
+            given("一覧を速くする(計測)", &[("t-a", false)]),
+            given("一覧を速くする(実装)", &[("t-b", false), ("t-c", false), ("t-a", true)]),
             given("看板を軽くする:描き直しを減らす", &[("t-e", false)]),
             named.clone(),
         ];
         let names = task_names(&all);
         let names: Vec<_> = names.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let b = "garenne: 通知を直す";
+        let b = "一覧を速くする(実装)";
         assert_eq!(
             names,
-            [
-                ("t-a", "garenne: 一覧を速くする"),
-                ("t-b", b),
-                ("t-c", b),
-                ("t-d", "列の操作"),
-                ("t-e", "看板を軽くする")
-            ]
+            [("t-a", "一覧を速くする(計測)"), ("t-b", b), ("t-c", b), ("t-d", "列の操作"), ("t-e", "看板を軽くする")]
         );
         // 同じ名前を書いたら、どちらも題。片方が終われば、残ったほうは短い名前
         let twin = Ticket { short: named.short.clone(), ..given("列の幅", &[("t-f", false)]) };
@@ -970,6 +973,10 @@ mod tests {
         assert_eq!(cut_title("⌘⇧P のコマンドパレット(ショートカットも)"), "⌘⇧P のコマンドパレット");
         assert_eq!(cut_title("サイドバーの知らせを無くして印だけにする"), "サイドバーの知らせを無くし…");
         assert_eq!(cut_title("(仮)"), "(仮)");
+        assert_eq!(cut_title("garenne: 一覧を速くする(まず測る)"), "一覧を速くする");
+        assert_eq!(cut_title("看板:札の並べ替え"), "札の並べ替え");
+        assert_eq!(cut_title("CI(遅い)を直す"), "CI(遅い)を直す");
+        assert_eq!(cut_title("fix:"), "fix:");
         assert!(
             check_short("十二文字までは使える名前").is_ok() && check_short("").is_err() && check_short(" 前").is_err()
         );
