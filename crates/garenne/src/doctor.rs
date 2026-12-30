@@ -141,6 +141,7 @@ const FILES: &[(&str, Check)] = &[
     ("names.jsonl", crate::naming::check_line),
     ("windows.jsonl", crate::windows::check_line),
     (crate::leftover::FILE, crate::leftover::check_line),
+    (crate::duties::FILE, crate::duties::check_line),
     ("window-gates.jsonl", crate::windows::check_gate_line),
     ("codex-gates.jsonl", crate::windows::check_gate_line),
     ("stats.jsonl", check_period),

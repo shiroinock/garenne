@@ -75,6 +75,8 @@ const COUNTED: &[&str] = &[
     "window-gates.jsonl",
     "codex-gates.jsonl",
     "stats.jsonl",
+    // CLI と MCP からの呼び出し回数。権限や進め方の判定には使わない
+    "calls.jsonl",
     "doctor.jsonl",
     "targets.jsonl",
     "trials.jsonl",
@@ -82,6 +84,8 @@ const COUNTED: &[&str] = &[
     "cleaned.jsonl",
     // 裏に残ったものを止めた数
     "leftovers.jsonl",
+    // 役の決まりを足し直した回数
+    "reminders.jsonl",
     // 量ったディスクの量。読めなければ、作業の量では片付けをきつくしないだけ(空きは、その場で見る)
     "disk.jsonl",
     // きつく片付けた前後の量

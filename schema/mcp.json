@@ -1,0 +1,381 @@
+[
+  {
+    "_meta": {
+      "anthropic/alwaysLoad": true
+    },
+    "description": "人に案を選んでもらう。質問を画面に出し、答えは後で受信箱に届く。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "description": "対象、聞く理由、答えごとの結果と不利益、自分の見立て",
+          "type": "string"
+        },
+        "blocks": {
+          "description": "答えが届くまで止める作業だけを1行で",
+          "type": "string"
+        },
+        "choices": {
+          "description": "答えごとに1行",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 2,
+          "type": "array"
+        },
+        "question": {
+          "description": "人に選んでほしいことを1行で",
+          "type": "string"
+        },
+        "ticket": {
+          "description": "担当が複数ならチケット ID",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "question",
+        "choices",
+        "background",
+        "blocks"
+      ],
+      "title": "Ask",
+      "type": "object"
+    },
+    "name": "ask_human"
+  },
+  {
+    "_meta": {
+      "anthropic/alwaysLoad": true
+    },
+    "description": "上の担当（リードか窓口）に知らせる、報告する、質問する。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "description": "伝える本文",
+          "type": "string"
+        },
+        "kind": {
+          "description": "info は返事の要らない知らせ、report は完了・マージできる報告、question は任せる範囲の相談",
+          "enum": [
+            "info",
+            "report",
+            "question"
+          ],
+          "type": "string"
+        },
+        "ticket": {
+          "description": "担当が複数ならチケット ID",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "body"
+      ],
+      "title": "Notify",
+      "type": "object"
+    },
+    "name": "notify_desk"
+  },
+  {
+    "description": "自分の未読の知らせを読む。返答末尾の next で続きを読み、ack で読んだ分を済みにする。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ack": {
+          "description": "前の返答を最後まで読めたら、その末尾にある ack を渡す",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "next": {
+          "additionalProperties": false,
+          "description": "本文の続きがあるとき、前の返答の next をそのまま渡す",
+          "properties": {
+            "offset": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "seq": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "seq",
+            "offset"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "title": "Inbox",
+      "type": "object"
+    },
+    "name": "read_inbox"
+  },
+  {
+    "description": "タスク ID で担当や PR の予定、進み具合を見る。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Id",
+      "type": "object"
+    },
+    "name": "show_task"
+  },
+  {
+    "description": "タスクで出す PR の予定を足す、または未作成の予定を取りやめる。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "add",
+                  "type": "string"
+                },
+                "more": {
+                  "description": "チケットの後続 PR があれば true、最後なら false",
+                  "type": "boolean"
+                },
+                "on": {
+                  "description": "積む先の予定番号",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "ticket": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "title",
+                "more"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "drop",
+                  "type": "string"
+                },
+                "n": {
+                  "description": "取りやめる予定番号",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "n"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "task": {
+          "description": "タスク ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "action"
+      ],
+      "title": "Plan",
+      "type": "object"
+    },
+    "name": "plan_pr"
+  },
+  {
+    "description": "チケット ID で依頼の内容と経緯を見る。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Id",
+      "type": "object"
+    },
+    "name": "show_ticket"
+  },
+  {
+    "description": "チケットの一覧を見る。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "default": false,
+          "description": "済み・取りやめも含める",
+          "type": "boolean"
+        }
+      },
+      "title": "List",
+      "type": "object"
+    },
+    "name": "list_tickets"
+  },
+  {
+    "description": "現在のリポジトリに別の仕事の候補を書く。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "default": [],
+          "description": "先に済ませるチケットの ID",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "body": {
+          "type": "string"
+        },
+        "change": {
+          "description": "済むと人にとって何が変わるか。内輪の言葉やファイル名を使わず1文で",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "default": "normal",
+          "enum": [
+            "high",
+            "normal",
+            "low"
+          ],
+          "type": "string"
+        },
+        "short": {
+          "description": "一覧に出す短い名前(12字まで)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "body"
+      ],
+      "title": "Add",
+      "type": "object"
+    },
+    "name": "add_ticket"
+  },
+  {
+    "description": "PR の無い仕事が済んだことを根拠と一緒に伝える。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "why": {
+          "description": "済んだとする根拠",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "why"
+      ],
+      "title": "Finish",
+      "type": "object"
+    },
+    "name": "finish_ticket"
+  },
+  {
+    "description": "ワークフローで動かした段の結果を出す。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "description": "動かした段の番号",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "task": {
+          "description": "タスク ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "run"
+      ],
+      "title": "Step",
+      "type": "object"
+    },
+    "name": "finish_step"
+  },
+  {
+    "description": "人に聞くか、自分で進めるか迷ったときに任せる範囲を見る。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "Empty",
+      "type": "object"
+    },
+    "name": "show_scope"
+  }
+]
