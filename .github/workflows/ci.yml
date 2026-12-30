@@ -73,3 +73,27 @@ jobs:
 
       - name: nix build
         run: nix build --print-build-logs
+
+  # Compiles the macOS app and the iPhone app, so type errors show up without building on a Mac at hand.
+  # GhosttyKit is headers only here, so the macOS app is compiled but not linked.
+  # Not a required check yet. Uses no cache and no secrets.
+  apple:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      GARENNE_XCODE: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: GhosttyKit headers
+        run: scripts/ghosttykit.sh headers
+
+      - name: Compile the macOS app
+        run: swift build --package-path app --target Garenne
+
+      - name: Check the iPhone app
+        if: ${{ !cancelled() }}
+        run: scripts/ios.sh check
