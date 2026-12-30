@@ -385,6 +385,55 @@ fn read_seen(out: &str) -> Result<Seen> {
     })
 }
 
+/// 人に見せる、PR の様子
+#[derive(Debug, Clone)]
+pub struct PrCard {
+    pub url: String,
+    pub title: String,
+    pub seen: Seen,
+    /// 変えたファイル
+    pub files: Vec<String>,
+    /// 名前を変えたものの、元の名前
+    pub before: Vec<String>,
+}
+
+/// PR `url` を、GitHub から読む。読むあいだに head が動いたか、読み切れなければ断る
+pub fn card(dir: &Path, url: &str) -> Result<PrCard> {
+    let at =
+        url.trim_end_matches('/').rsplit_once("/pull/").and_then(|(repo, _)| slug(repo)).context("PR の URL でない")?;
+    let n = number(&at, url)?;
+    let path = format!("repos/{}/{}/pulls/{n}", at.owner, at.repo);
+    let pr = gh(dir, &["api", &path, "--hostname", &at.host])?;
+    let pr: serde_json::Value = serde_json::from_str(&pr).context("gh の答えが読めない")?;
+    let list = format!("{path}/files?per_page=100");
+    let names = ".[] | [.filename, .previous_filename // empty]";
+    let out = gh(dir, &["api", &list, "--hostname", &at.host, "--paginate", "--jq", &format!("{names} | tojson")])?;
+    let rows = out.lines().filter(|l| !l.trim().is_empty()).map(serde_json::from_str::<Vec<String>>);
+    let rows = rows.collect::<std::result::Result<Vec<_>, _>>().context("gh の、変えたファイルの一覧が読めない")?;
+    if pr["changed_files"].as_u64() != Some(rows.len() as u64) {
+        bail!("PR の変えたファイルを、全部は読めない({} 個まで読めた)", rows.len());
+    }
+    let seen = see(dir, &at, url)?;
+    if pr["head"]["sha"].as_str() != Some(&seen.head) {
+        bail!("読んでいるあいだに、PR の head が動いた。もう一度頼む");
+    }
+    let title = pr["title"].as_str().context("gh の答えに、題が無い")?.to_string();
+    let (mut files, mut before) = (Vec::new(), Vec::new());
+    for row in rows {
+        let mut row = row.into_iter();
+        files.extend(row.next());
+        before.extend(row);
+    }
+    // 渡された URL には、ログインの情報や、余計な語が付いていることがある
+    Ok(PrCard { url: format!("https://{at}/pull/{n}"), title, seen, files, before })
+}
+
+/// PR `url` の今の head(閉じたか、マージされていれば None)
+pub fn open_head(dir: &Path, url: &str) -> Result<Option<String>> {
+    let g = crate::worktree::gh_pr(dir, url)?;
+    Ok(g.head.filter(|_| g.state == PrState::Open))
+}
+
 /// PR をマージする(マージコミットだけ。許しの commit から動いていたら、GitHub が断る)
 pub fn merge(dir: &Path, at: &Slug, url: &str, permit: &crate::permit::Permit) -> Result<()> {
     let n = number(at, url)?.to_string();

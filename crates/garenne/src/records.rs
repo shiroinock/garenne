@@ -111,6 +111,9 @@ pub(crate) fn read_as_written<T: JsonSchema>() -> Form {
 const LIGHT: &[(&str, &[&str])] = &[
     // 短い呼び名(無ければ、付け直す)
     ("tickets.jsonl", &["named"]),
+    // 許しの質問と、そこにだけ付くこと。前の版では質問が見えず、答えられない(許しは出ない)だけで、新しい版に戻れば続きから聞ける。
+    // `asked` の行には、`permit` を書かない
+    ("questions.jsonl", &["asked_permit", "lapsed", "lapse_told", "refreshed", "asked の permit"]),
     // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す
     ("decisions.jsonl", &["*"]),
     // 同じことを重ねて書かないためと、集計だけに使う

@@ -159,6 +159,35 @@ fn local(ms: u64) -> Option<libc::tm> {
     (!unsafe { libc::localtime_r(&secs, &mut t) }.is_null()).then_some(t)
 }
 
+/// 人の書いた、これからの時刻:`18:00`(次に来る 18 時)か `2027-01-02 09:00`。読めないか、もう過ぎていれば None
+pub(crate) fn parse_time(s: &str, now: u64) -> Option<u64> {
+    let (day, clock) = s.trim().split_once(' ').map_or((None, s.trim()), |(d, c)| (Some(d), c.trim()));
+    let num =
+        |s: &str, len: usize| (s.len() == len && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?;
+    let (h, m) = clock.split_once(':')?;
+    let (h, m): (i32, i32) = (num(h, 2).or_else(|| num(h, 1))?, num(m, 2)?);
+    if h > 23 || m > 59 {
+        return None;
+    }
+    let at = |days: i32| {
+        let mut t = local(now)?;
+        (t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, t.tm_isdst) = (t.tm_mday + days, h, m, 0, -1);
+        let date = match day {
+            None => None,
+            Some(d) => {
+                let mut p = d.split('-');
+                let date = (num(p.next()?, 4)? - 1900, num(p.next()?, 2)? - 1, num(p.next()?, 2)?);
+                (t.tm_year, t.tm_mon, t.tm_mday) = date;
+                p.next().is_none().then_some(Some(date))?
+            }
+        };
+        let ms = u64::try_from(unsafe { libc::mktime(&mut t) }).ok()? * 1000;
+        // mktime は、2月30日のような無い日を、ある日に直してしまう
+        (ms > now && date.is_none_or(|d| d == (t.tm_year, t.tm_mon, t.tm_mday))).then_some(ms)
+    };
+    at(0).or_else(|| day.is_none().then(|| at(1))?)
+}
+
 /// 時と分だけ(例:10:00)
 pub fn clock_label(ms: u64) -> String {
     local(ms).map_or("-".into(), |t| format!("{}:{:02}", t.tm_hour, t.tm_min))

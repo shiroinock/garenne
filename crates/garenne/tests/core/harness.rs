@@ -291,7 +291,7 @@ impl Launcher {
         cmd.env("GARENNE_WAITS_POLL_MS", "0");
         cmd.env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_DISK_POLL_MS", "0").env("GARENNE_NAMES_POLL_MS", "0");
         cmd.env("GARENNE_CLOUD_POLL_MS", "0");
-        cmd.env("GARENNE_LEFTOVER_POLL_MS", "0");
+        cmd.env("GARENNE_LEFTOVER_POLL_MS", "0").env("GARENNE_PERMITS_POLL_MS", "0");
         calm_mac(&dir);
         cmd.envs(env.iter().copied());
         core.child = Self::serve(cmd, &dir);
@@ -346,7 +346,7 @@ impl Launcher {
                 .env("GARENNE_WAITS_POLL_MS", "0");
             cmd.env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_DISK_POLL_MS", "0").env("GARENNE_NAMES_POLL_MS", "0");
             cmd.env("GARENNE_CLOUD_POLL_MS", "0");
-            cmd.env("GARENNE_LEFTOVER_POLL_MS", "0");
+            cmd.env("GARENNE_LEFTOVER_POLL_MS", "0").env("GARENNE_PERMITS_POLL_MS", "0");
             cmd.envs(env.iter().copied());
             Self::serve(cmd, &self.core.dir)
         };

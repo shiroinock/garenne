@@ -28,6 +28,7 @@ mod merge_steps;
 mod naming;
 mod operate;
 mod page;
+mod permits;
 mod phone;
 mod pty;
 mod questions;
@@ -399,6 +400,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));
     }
+    if let Some(every) = permits::interval() {
+        tokio::spawn(permits::watch(core.clone(), every));
+    }
     if let Some(every) = leftover::interval() {
         tokio::spawn(leftover::watch(core.clone(), every));
     }
@@ -661,7 +665,13 @@ async fn handle_op(
             let res = task_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
         }
-        Op::Ask { .. } | Op::RequestReview { .. } | Op::Withdraw { .. } | Op::Reply { .. } | Op::Asks => {
+        Op::Ask { .. }
+        | Op::AskPermit { .. }
+        | Op::ShowPermits { .. }
+        | Op::RequestReview { .. }
+        | Op::Withdraw { .. }
+        | Op::Reply { .. }
+        | Op::Asks => {
             let from = req.from.clone();
             let res = question_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return send(&mut wr, &res).await;
