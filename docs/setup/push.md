@@ -30,7 +30,7 @@
 1. `garenne setup remove push` で、この Mac から消すもの(`push.toml`・`push.env.tpl`・`push.json`・`push.stopped`)を見て、`--yes` を付けて消す。
 2. **APNs の鍵**(Apple の開発者サイトの Keys):鍵を開いて Revoke を押す(戻せない。ほかで使っていないかを、先に確かめる)。 済んだら `garenne setup done push apple-key`。
 3. **鍵を入れたアイテム**(1Password):鍵を無効にしたあとで、アイテムを消す。 済んだら `garenne setup done push 1password`。
-4. **`op` を呼ぶスクリプトと、サービスアカウントのトークン**(push.toml に書いた場所と、トークンの置き場(キーチェーンなど)):通知のためだけに作ったものなら、1Password のサイトでサービスアカウントを消し、トークンとスクリプトも消す。ほかでも使っているなら、そのままでよい。 済んだら `garenne setup done push op`。
+4. **`op` を呼ぶスクリプトと、サービスアカウントのトークン**(設定に書いた場所と、トークンの置き場(キーチェーンなど)):通知のためだけに作ったものなら、1Password のサイトでサービスアカウントを消し、トークンとスクリプトも消す。ほかでも使っているなら、そのままでよい。 済んだら `garenne setup done push op`。
 5. **落とした鍵のファイル(.p8)**(落とした Mac の「ダウンロード」など):残っていれば、ゴミ箱に入れて空にする。 済んだら `garenne setup done push p8`。
 6. **通知の許し**(iPhone の「設定」→「通知」):このアプリの通知を切る(アプリを消したなら、要らない)。 済んだら `garenne setup done push iphone`。
 7. **アプリの ID の Push Notifications**(Apple の開発者サイトの Identifiers):アプリも使わなくなるなら、外すか、アプリの ID ごと消す。アプリを使い続けるなら、そのままでよい(外しても、Xcode が足し直す)。 済んだら `garenne setup done push app-id`。
