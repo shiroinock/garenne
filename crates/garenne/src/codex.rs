@@ -139,10 +139,21 @@ pub fn args(exe: &Path, session: Option<&str>) -> Result<Vec<String>> {
     if let Some(id) = session {
         // MCP の子には環境がそのまま渡らない。つなぎ先も渡し、試しの本体と普段の本体を混ぜない。
         let command = serde_json::to_string(exe)?;
+        // 本体だけが落ちて立て直す場合にも、同じ持ち手と置き場を使う
+        let vars = serde_json::to_string(&[
+            crate::SESSION_ENV,
+            "GARENNE_CORE_SOCK",
+            "GARENNE_DATA_DIR",
+            "GARENNE_PTY_SOCK",
+            "GARENNE_SCREEN_SOCK",
+            "GARENNE_PTY_BIN",
+            "GARENNE_WORKTREES",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "CODEX_HOME",
+        ])?;
         out.push("-c".into());
-        out.push(format!(
-            r#"mcp_servers.garenne={{command={command},args=["mcp"],env_vars=["GARENNE_SESSION_ID","GARENNE_CORE_SOCK","GARENNE_DATA_DIR"]}}"#
-        ));
+        out.push(format!(r#"mcp_servers.garenne={{command={command},args=["mcp"],env_vars={vars}}}"#));
         out.push("-c".into());
         out.push(format!("shell_environment_policy.set.{}={}", crate::SESSION_ENV, serde_json::to_string(id)?));
     }

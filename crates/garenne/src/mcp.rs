@@ -29,6 +29,7 @@ struct Ask {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Notify {
+    /// info は返事の要らない知らせ、report は完了・マージできる報告、question は任せる範囲の相談
     kind: Kind,
     /// 伝える本文
     body: String,
@@ -39,6 +40,22 @@ struct Notify {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Inbox {
+    /// 前の返答を最後まで読めたら、その末尾にある ack を渡す
+    ack: Option<u64>,
+    /// 本文の続きがあるとき、前の返答の next をそのまま渡す
+    next: Option<Cursor>,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+struct Cursor {
+    seq: u64,
+    offset: usize,
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -84,7 +101,9 @@ struct List {
 struct Add {
     title: String,
     body: String,
+    /// 一覧に出す短い名前(12字まで)
     short: Option<String>,
+    /// 済むと人にとって何が変わるか。内輪の言葉やファイル名を使わず1文で
     change: Option<String>,
     #[serde(default)]
     priority: Priority,
@@ -112,7 +131,8 @@ struct Step {
 
 // ticket show・list は、CLI と同じく本体から一覧を受けて必要な行だけを返す
 enum Query {
-    Send(Op),
+    Send(Box<Op>),
+    Inbox(Inbox),
     Show(String),
     List(bool),
 }
@@ -139,14 +159,16 @@ fn tool<T: DeserializeOwned + JsonSchema + 'static>(
 }
 
 fn tools() -> Vec<Tool> {
-    use Query::Send;
+    fn send(op: Op) -> Query {
+        Query::Send(Box::new(op))
+    }
     vec![
         tool(
             "ask_human",
             "人に案を選んでもらう。質問を画面に出し、答えは後で受信箱に届く。",
             true,
             |a: Ask| {
-                Ok(Send(Op::Ask {
+                Ok(send(Op::Ask {
                     question: a.question,
                     choices: a.choices,
                     background: Some(a.background),
@@ -162,17 +184,17 @@ fn tools() -> Vec<Tool> {
             true,
             |a: Notify| {
                 client::check_notice(&a.body)?;
-                Ok(Send(Op::NotifyUp { kind: a.kind, body: a.body, ticket: a.ticket }))
+                Ok(send(Op::NotifyUp { kind: a.kind, body: a.body, ticket: a.ticket }))
             },
         ),
         tool(
             "read_inbox",
-            "自分に届いた未読の知らせを読み、読んだところまで済みにする。",
+            "自分の未読の知らせを読む。返答末尾の next で続きを読み、ack で読んだ分を済みにする。",
             false,
-            |_: Empty| Ok(Send(Op::Inbox)),
+            |a: Inbox| Ok(Query::Inbox(a)),
         ),
         tool("show_task", "タスク ID で担当や PR の予定、進み具合を見る。", false, |a: Id| {
-            Ok(Send(Op::Task { id: a.id }))
+            Ok(send(Op::Task { id: a.id }))
         }),
         tool(
             "plan_pr",
@@ -185,7 +207,7 @@ fn tools() -> Vec<Tool> {
                     }
                     PlanAction::Drop { n } => TaskAct::Drop { n },
                 };
-                Ok(Send(Op::TaskAct { id: a.task, act }))
+                Ok(send(Op::TaskAct { id: a.task, act }))
             },
         ),
         tool("show_ticket", "チケット ID で依頼の内容と経緯を見る。", false, |a: Id| {
@@ -193,11 +215,12 @@ fn tools() -> Vec<Tool> {
         }),
         tool("list_tickets", "チケットの一覧を見る。", false, |a: List| Ok(Query::List(a.all))),
         tool("add_ticket", "現在のリポジトリに別の仕事の候補を書く。", false, |a: Add| {
+            crate::ticket::check_description(Some(&a.body))?;
             let cwd = std::env::current_dir()?
                 .into_os_string()
                 .into_string()
                 .map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
-            Ok(Send(Op::Ticket {
+            Ok(send(Op::Ticket {
                 act: TicketAct::Add {
                     title: a.title,
                     body: Some(a.body),
@@ -214,18 +237,68 @@ fn tools() -> Vec<Tool> {
             "finish_ticket",
             "PR の無い仕事が済んだことを根拠と一緒に伝える。",
             false,
-            |a: Finish| Ok(Send(Op::Ticket { act: TicketAct::Done { id: a.id, why: Some(a.why), anyway: false } })),
+            |a: Finish| Ok(send(Op::Ticket { act: TicketAct::Done { id: a.id, why: Some(a.why), anyway: false } })),
         ),
         tool("finish_step", "ワークフローで動かした段の結果を出す。", false, |a: Step| {
-            Ok(Send(Op::TaskAct { id: a.task, act: TaskAct::FlowDone { run: a.run } }))
+            Ok(send(Op::TaskAct { id: a.task, act: TaskAct::FlowDone { run: a.run } }))
         }),
         tool(
             "show_scope",
             "人に聞くか、自分で進めるか迷ったときに任せる範囲を見る。",
             false,
-            |_: Empty| Ok(Send(Op::Scope { act: crate::scope::ScopeAct::Show })),
+            |_: Empty| Ok(send(Op::Scope { act: crate::scope::ScopeAct::Show })),
         ),
     ]
+}
+
+/// 出力が途中で切れても、届いていない人の答えを既読にしない。末尾まで読んだ側が次の呼び出しで済ませる。
+/// 長い1件は UTF-8 の境目で分け、続きの位置は通し番号と組にする(途中で CLI が読んだら別の知らせを飛ばさない)
+async fn inbox(sock: &Path, args: Inbox) -> Result<String> {
+    if let Some(upto) = args.ack {
+        client::request_tool(sock, Op::Ack { upto }).await?;
+    }
+    let session = client::caller_session().context("セッションの ID が無い")?;
+    let res = client::request_tool(sock, Op::Peek { session }).await?;
+    let mut notices = res.notices.unwrap_or_default();
+    if let Some(Cursor { seq, offset }) = args.next {
+        let first = notices
+            .first_mut()
+            .filter(|n| n.seq == seq && offset < n.body.len() && n.body.is_char_boundary(offset))
+            .context("知らせの続きの位置が変わった。next を外して読み直す")?;
+        first.body.drain(..offset);
+    }
+    let mut left = 6000;
+    let mut count = 0;
+    let mut next = None;
+    let mut ack = None;
+    for n in &mut notices {
+        let bytes = serde_json::to_vec(&n)?.len();
+        if bytes > left {
+            if count > 0 {
+                break;
+            }
+            let end = n.body.floor_char_boundary(n.body.len().min(3000));
+            if end < n.body.len() {
+                n.body.truncate(end);
+                n.cut = true;
+                next = Some(json!({"seq":n.seq, "offset":args.next.map_or(0, |c| c.offset) + end}));
+                count = 1;
+                break;
+            }
+        }
+        left = left.saturating_sub(bytes);
+        ack = Some(n.seq + 1);
+        count += 1;
+    }
+    notices.truncate(count);
+    #[derive(serde::Serialize)]
+    struct Page {
+        notices: Vec<crate::proto::Notice>,
+        hint: Option<String>,
+        next: Option<Value>,
+        ack: Option<u64>,
+    }
+    Ok(serde_json::to_string(&Page { notices, hint: res.hint, next, ack })?)
 }
 
 async fn call(sock: &Path, tools: &[Tool], params: &Value) -> Result<String> {
@@ -236,8 +309,10 @@ async fn call(sock: &Path, tools: &[Tool], params: &Value) -> Result<String> {
         bail!("arguments はオブジェクトで渡す");
     }
     let query = (tool.decode)(args)?;
-    if let Query::Send(op) = query {
-        return Ok(serde_json::to_string(&client::request_tool(sock, op).await?)?);
+    match query {
+        Query::Send(op) => return Ok(serde_json::to_string(&client::request_tool(sock, *op).await?)?),
+        Query::Inbox(args) => return inbox(sock, args).await,
+        _ => {}
     }
     let mut res = client::request_tool(sock, Op::Ticket { act: TicketAct::List }).await?;
     if let Some(tickets) = &mut res.tickets {
@@ -248,7 +323,19 @@ async fn call(sock: &Path, tools: &[Tool], params: &Value) -> Result<String> {
                     bail!("チケット {id} が無い");
                 }
             }
-            Query::List(false) => tickets.retain(|t| !t.state.closed()),
+            Query::List(all) => {
+                let rows: Vec<_> = tickets
+                    .iter()
+                    .filter(|t| all || !t.state.closed())
+                    .map(|t| {
+                        json!({
+                            "id":t.id, "title":t.title, "short":t.short, "state":t.state,
+                            "priority":t.priority, "assignee":t.assignee(), "after":t.after,
+                        })
+                    })
+                    .collect();
+                return Ok(json!({"tickets":rows,"hint":res.hint}).to_string());
+            }
             _ => {}
         }
     }

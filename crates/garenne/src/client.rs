@@ -1,6 +1,6 @@
 //! 呼び手:本体に頼む。本体が動いていなければ立てる。
 
-use crate::proto::{self, MAX_BODY, Op, Request, Response};
+use crate::proto::{self, MAX_BODY, Op, Request, Response, Via};
 use anyhow::{Context, Result, bail};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -33,17 +33,69 @@ pub async fn request(sock: &Path, op: Op) -> Result<(Response, BufReader<UnixStr
 
 /// 呼び手のセッションの ID を決めて頼む(ラッパーが、自分の環境に無い ID で頼むため)
 pub async fn request_as(sock: &Path, from: Option<String>, op: Op) -> Result<(Response, BufReader<UnixStream>)> {
-    send(sock, from, op, false).await
+    send(sock, from, op, Via::Cli).await
+}
+
+/// 表示などを補うための問い合わせ。操作の回数には数えない
+pub async fn lookup(sock: &Path, op: Op) -> Result<Response> {
+    Ok(send(sock, caller_session(), op, Via::Lookup).await?.0)
+}
+
+/// 前の版の本体は、知らない欄を捨てても成功を返す。CLI と道具で同じ返答を確かめる
+pub fn ticket_recorded(res: &Response, wanted: &str) -> bool {
+    res.ticket.as_deref() == Some(wanted)
+}
+
+pub fn blocks_shown(ask: &crate::ask::Ask, blocks: &str) -> bool {
+    ask.background.as_deref().and_then(|s| s.lines().next())
+        == Some(crate::question::stops_line(blocks.trim()).as_str())
 }
 
 /// MCP が CLI と同じ口で頼む。呼び手を道具の入力で指定させない
 pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
     let from = caller_session().context("セッションの ID が無い")?;
-    Ok(send(sock, Some(from), op, true).await?.0)
+    let wanted = match &op {
+        Op::Ask { ticket, .. }
+        | Op::NotifyUp { ticket, .. }
+        | Op::TaskAct { act: proto::TaskAct::Plan { ticket, .. }, .. } => ticket.clone(),
+        _ => None,
+    };
+    let blocks = match &op {
+        Op::Ask { blocks, .. } => blocks.clone(),
+        _ => None,
+    };
+    let (mut res, _) = send(sock, Some(from), op, Via::Mcp).await?;
+    let mut lost = Vec::new();
+    if wanted.is_some_and(|id| !ticket_recorded(&res, &id)) {
+        lost.push("ticket (チケット)");
+    }
+    if let Some(blocks) = blocks {
+        let ask = res.asks.as_ref().and_then(|a| a.first()).context("本体が聞いたことを返さなかった")?;
+        if !blocks_shown(ask, &blocks) {
+            lost.push("blocks (止まるもの)");
+        }
+    }
+    if !lost.is_empty() {
+        let id = res.asks.as_ref().and_then(|v| v.first()).map(|a| format!("(質問 {})", a.id)).unwrap_or_default();
+        bail!("本体は頼みを受け付けた{id}が、{} が伝わっていない。重ねて送らず、本体の版を確かめる", lost.join("・"));
+    }
+    if !res.tool_recorded {
+        let hint = res.hint.get_or_insert_default();
+        hint.push_str("（操作は成功。前の版の本体か記録の失敗のため、MCP 経由の記録は未確認。再送しない）");
+    }
+    Ok(res)
 }
 
-async fn send(sock: &Path, from: Option<String>, op: Op, mcp: bool) -> Result<(Response, BufReader<UnixStream>)> {
-    let stream = UnixStream::connect(sock).await.with_context(|| format!("本体につなげない: {}", sock.display()))?;
+async fn send(sock: &Path, from: Option<String>, op: Op, via: Via) -> Result<(Response, BufReader<UnixStream>)> {
+    let stream = match UnixStream::connect(sock).await {
+        Ok(stream) => stream,
+        // 本体だけが落ち、セッションが生き残ったとき。新しい置き場に本体を作ったり、送信した頼みを再送したりしない
+        Err(_) if via == Via::Mcp && crate::data_dir().join("sessions.jsonl").is_file() => {
+            ensure_server(sock, &crate::data_dir()).await?;
+            UnixStream::connect(sock).await.with_context(|| format!("本体につなげない: {}", sock.display()))?
+        }
+        Err(e) => return Err(e).with_context(|| format!("本体につなげない: {}", sock.display())),
+    };
     match stream.peer_cred() {
         Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
         Ok(c) => bail!("ソケットの相手が別のユーザー(uid {})なので送らない: {}", c.uid(), sock.display()),
@@ -55,7 +107,7 @@ async fn send(sock: &Path, from: Option<String>, op: Op, mcp: bool) -> Result<(R
         .into_string()
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
     let from_dir = std::env::current_dir().ok().and_then(|d| d.into_os_string().into_string().ok());
-    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from, data: Some(data), from_dir, mcp, op })?;
+    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from, data: Some(data), from_dir, via, op })?;
     line.push('\n');
     stream.get_mut().write_all(line.as_bytes()).await?;
     let mut answer = String::new();

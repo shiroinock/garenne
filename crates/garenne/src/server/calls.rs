@@ -1,22 +1,27 @@
 //! 道具にした頼みの回数を経路ごとに数える。引数や断りの文は写さない。
 
-use crate::proto::{Op, Request, Response, TaskAct};
+use crate::proto::{Op, Request, Response, TaskAct, Via};
 use crate::ticket::TicketAct;
 use std::path::{Path, PathBuf};
 
 pub(super) struct Call {
     path: PathBuf,
     session: Option<String>,
-    via: &'static str,
+    via: Via,
     op: &'static str,
 }
 
 impl Call {
     pub(super) fn new(data: &Path, req: &Request) -> Option<Self> {
+        if req.via == Via::Lookup {
+            return None;
+        }
         let op = match &req.op {
             Op::Ask { .. } => "ask",
             Op::NotifyUp { .. } | Op::NotifyRole { .. } | Op::Notify { .. } => "notify",
             Op::Inbox => "inbox",
+            Op::Peek { .. } if req.via == Via::Mcp => "inbox",
+            Op::Ack { .. } if req.via == Via::Mcp => "inbox_ack",
             Op::Task { .. } => "task_show",
             Op::TaskAct { act: TaskAct::Plan { .. }, .. } => "pr_plan",
             Op::TaskAct { act: TaskAct::Drop { .. }, .. } => "pr_drop",
@@ -27,11 +32,11 @@ impl Call {
             Op::Scope { act: crate::scope::ScopeAct::Show } => "scope",
             _ => return None,
         };
-        let via = if req.mcp { "mcp" } else { "cli" };
+        let via = req.via;
         Some(Self { path: data.join("calls.jsonl"), session: req.from.clone(), via, op })
     }
 
-    pub(super) async fn record(self, res: &Response) {
+    pub(super) async fn record(self, res: &Response) -> bool {
         let row = serde_json::json!({
             "at": crate::store::now_ms(), "from": self.session, "via": self.via,
             "op": self.op, "ok": res.ok,
@@ -46,6 +51,8 @@ impl Call {
         .await;
         if !matches!(result, Ok(Ok(()))) {
             eprintln!("garenne: 呼び出しの記録を書けない: {result:?}");
+            return false;
         }
+        true
     }
 }

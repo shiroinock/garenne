@@ -209,7 +209,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
             from: None,
             data: None,
             from_dir: None,
-            mcp: false,
+            via: Default::default(),
             op: Op::Adopt {
                 agent: garenne::session::Agent::Claude,
                 pty: pty.into(),
@@ -229,7 +229,14 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     let as_session = |id: &str, op: Op| {
         raw(
             &core_sock,
-            &Request { v: garenne::proto::VERSION, from: Some(id.into()), data: None, from_dir: None, mcp: false, op },
+            &Request {
+                v: garenne::proto::VERSION,
+                from: Some(id.into()),
+                data: None,
+                from_dir: None,
+                via: Default::default(),
+                op,
+            },
         )
     };
     let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();

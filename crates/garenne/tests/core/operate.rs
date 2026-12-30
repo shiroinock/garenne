@@ -552,8 +552,14 @@ fn an_agent_in_a_shell_pane_is_not_opened() {
         resume: None,
         relaunch: false,
     };
-    let req =
-        garenne::proto::Request { v: garenne::proto::VERSION, from: None, data: None, from_dir: None, mcp: false, op };
+    let req = garenne::proto::Request {
+        v: garenne::proto::VERSION,
+        from: None,
+        data: None,
+        from_dir: None,
+        via: Default::default(),
+        op,
+    };
     let v = raw(&l.core.sock(), &req);
     assert_eq!(v["ok"], true, "{v}");
     let id = l.sessions().into_iter().find(|s| s["pty"] == shell["id"]).unwrap()["id"].as_str().unwrap().to_string();

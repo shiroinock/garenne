@@ -58,6 +58,16 @@ pub fn summarize(notices: &[Notice]) -> Option<String> {
     ))
 }
 
+/// 頼みの経路。呼び名などを補うための問い合わせは、コマンドの回数に含めない
+#[derive(Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    #[default]
+    Cli,
+    Mcp,
+    Lookup,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Request {
     pub v: u32,
@@ -71,8 +81,8 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_dir: Option<String>,
     /// 集計用の印。権限の判定には使わない。前の版の CLI には無い
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub mcp: bool,
+    #[serde(default)]
+    pub via: Via,
     #[serde(flatten)]
     pub op: Op,
 }
@@ -603,7 +613,7 @@ pub struct Notice {
     /// 写しには付けない(版 21 から)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
-    /// 本文を途中で切った(`garenne inbox --peek --max-bytes` の出力だけ)
+    /// 本文を途中で切った(`garenne inbox --peek --max-bytes` や MCP の出力)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(skip)]
     pub cut: bool,
@@ -624,6 +634,9 @@ pub struct Status {
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Response {
     pub ok: bool,
+    /// MCP からの呼び出しを本体が記録できた。前の版の本体には無い
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tool_recorded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

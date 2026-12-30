@@ -16,6 +16,10 @@ const LINE_VERSION: u32 = 1;
 /// 背景の頭に出す、止まるものの行の始まり
 pub const STOPS: &str = "止まるもの:";
 
+pub(crate) fn stops_line(blocks: &str) -> String {
+    format!("{STOPS}{blocks}(ほかは、答えを待たずに進める)")
+}
+
 /// 質問の ID の頭
 pub const PREFIX: &str = "q-";
 
@@ -64,7 +68,7 @@ impl Question {
 
     pub fn ask(&self) -> Ask {
         // 止まるものは、急いで答えるかを決める材料なので、背景の頭に出す
-        let stops = self.blocks.as_ref().map(|b| format!("{STOPS}{b}(ほかは、答えを待たずに進める)"));
+        let stops = self.blocks.as_deref().map(stops_line);
         let background = self.review.as_ref().map(Request::text).or(self.background.clone());
         let background = [stops, background].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         Ask {

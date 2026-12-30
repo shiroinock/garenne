@@ -241,7 +241,7 @@ fn resume_carries_the_id_role_and_unread_notices() {
             from: None,
             data: None,
             from_dir: None,
-            mcp: false,
+            via: Default::default(),
             op: Op::Adopt {
                 agent: garenne::session::Agent::Claude,
                 pty: pty.into(),
@@ -266,7 +266,7 @@ fn resume_carries_the_id_role_and_unread_notices() {
                 from: Some(id.into()),
                 data: None,
                 from_dir: None,
-                mcp: false,
+                via: Default::default(),
                 op: Op::Release,
             },
         );

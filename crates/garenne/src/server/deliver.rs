@@ -46,7 +46,7 @@ pub(super) async fn tell_once(
         from: Some(crate::TASK_SENDER.into()),
         data: None,
         from_dir: None,
-        mcp: false,
+        via: Default::default(),
         op,
     };
     let c = core.clone();
@@ -104,7 +104,8 @@ pub(super) async fn core_notify_as(
 ) -> Result<Option<proto::Status>> {
     let c = core.clone();
     let op = Op::Notify { to, kind, body, answer: answered, ticket: None, about: None, once: None };
-    let req = Request { v: proto::VERSION, from: Some(from.into()), data: None, from_dir: None, mcp: false, op };
+    let req =
+        Request { v: proto::VERSION, from: Some(from.into()), data: None, from_dir: None, via: Default::default(), op };
     Ok(tokio::task::spawn_blocking(move || answer(&c, req)).await??.status)
 }
 
@@ -125,7 +126,7 @@ pub(super) async fn notify_from(
         from,
         data: None,
         from_dir: None,
-        mcp: false,
+        via: Default::default(),
         op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone(), about, once: None },
     };
     let res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;

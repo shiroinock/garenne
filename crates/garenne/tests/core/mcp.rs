@@ -125,10 +125,15 @@ fn refuses_like_the_cli() {
 
 #[test]
 fn calls_are_recorded_as_tools() {
-    let l = Launcher::new();
+    let mut l = Launcher::new();
     let me = ok(&l.cli(&["start", "codex", "--role", "none"]));
     let me = me.trim();
     let asked = success(call(&l, Some(me), "ask_human", question()));
+    assert_eq!(asked["tool_recorded"], true);
+    l.crash();
+    use std::io::Write;
+    std::fs::OpenOptions::new().append(true).open(l.core.data().join("calls.jsonl")).unwrap().write_all(b"{").unwrap();
+    l.restart();
     let cli = ok(&l.cli_as(Some(me), &["ask", "形は？", "--choice", "丸", "--choice", "三角"]));
     let log = std::fs::read_to_string(l.core.data().join("calls.jsonl")).unwrap();
     assert!(!log.contains("印刷") && !log.contains("三角"));
@@ -167,11 +172,31 @@ fn notices_go_up_and_inbox_marks_them_read() {
     let me = ok(&l.cli(&["start", "codex", "--role", "implement"]));
     let r = success(call(&l, Some(me.trim()), "notify_desk", json!({"kind":"report","body":"確認済み"})));
     assert_eq!(r["session"], desk.trim());
-    let read = || success(call(&l, Some(desk.trim()), "read_inbox", json!({})));
-    let r = read();
+    let read = |args| success(call(&l, Some(desk.trim()), "read_inbox", args));
+    let r = read(json!({}));
     assert_eq!(r["notices"][0]["body"], "確認済み");
     assert_eq!(r["notices"][0]["from"], me.trim());
-    assert_eq!(read()["notices"], json!([]));
+    // 返答が途中で切れても読める。途中で届いた長い知らせと、その次の知らせは済ませない
+    let body = "長い文📖".repeat(1000);
+    ok(&l.cli(&["notify", "--to", desk.trim(), &body]));
+    ok(&l.cli(&["notify", "--to", desk.trim(), "最後"]));
+    let again = read(json!({}));
+    assert_eq!(again["notices"], r["notices"]);
+    assert_eq!(again["ack"], 1);
+    let mut page = read(json!({"ack":again["ack"]}));
+    let mut seen = String::new();
+    for _ in 0..10 {
+        seen.push_str(page["notices"][0]["body"].as_str().unwrap());
+        if page["next"].is_null() {
+            break;
+        }
+        assert!(page["ack"].is_null());
+        page = read(json!({"next":page["next"]}));
+    }
+    assert_eq!(seen, body);
+    assert_eq!(page["notices"][1]["body"], "最後");
+    assert_eq!(page["ack"], 3);
+    assert_eq!(read(json!({"ack":page["ack"]}))["notices"], json!([]));
 }
 
 #[test]
@@ -180,6 +205,9 @@ fn tickets_are_candidates_and_show_returns_only_the_requested_one() {
     git_in(&l.core.dir, &["init", "--quiet", "-b", "main"]);
     let me = ok(&l.cli(&["start", "claude", "--role", "implement"]));
     let run = |name, args| success(call(&l, Some(me.trim()), name, args));
+    let bad = call(&l, Some(me.trim()), "add_ticket", json!({"title":"不可","body":"x\0y"}));
+    assert_eq!(bad["isError"], true);
+    assert_eq!(bad["content"][0]["text"], "説明に、NUL が入っている");
     let one = run("add_ticket", json!({"title":"図","body":"色を決める"}));
     let id = &one["tickets"][0]["id"];
     assert_eq!(one["tickets"][0]["state"], "candidate");
@@ -191,4 +219,94 @@ fn tickets_are_candidates_and_show_returns_only_the_requested_one() {
     let refused = call(&l, Some(me.trim()), "finish_ticket", json!({"id":id,"why":"確認した"}));
     assert_eq!(refused["isError"], true);
     assert_eq!(run("show_ticket", json!({"id":id}))["tickets"][0]["state"], "candidate");
+}
+
+#[test]
+fn an_older_core_that_drops_a_field_is_not_a_success() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::process::Stdio;
+    let l = Launcher::new();
+    let path = l.core.dir.join("old.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = std::thread::spawn(move || {
+        for (mut stream, _) in std::iter::from_fn(|| listener.accept().ok()).take(2) {
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let op: Value = serde_json::from_str(&line).unwrap();
+            let reply = if op["op"] == "ask" {
+                json!({"ok":true,"asks":[{"id":"q-old","question":"図の色は？","choices":[],"background":"印刷すると青のほうが濃い"}]})
+            } else {
+                json!({"ok":true,"session":"desk"})
+            };
+            writeln!(stream, "{reply}").unwrap();
+        }
+    });
+    let mut child = garenne()
+        .env("GARENNE_CORE_SOCK", path)
+        .env("GARENNE_DATA_DIR", l.core.data())
+        .env("GARENNE_SESSION_ID", "impl")
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize"})).unwrap();
+    for (id, name, args) in
+        [(1, "ask_human", question()), (2, "notify_desk", json!({"body":"報告","kind":"info","ticket":"tk-old"}))]
+    {
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}})
+        )
+        .unwrap();
+    }
+    drop(input);
+    let out = ok(&child.wait_with_output().unwrap());
+    server.join().unwrap();
+    let replies: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    for (i, field) in [(1, "blocks"), (2, "ticket")] {
+        let r = &replies[i]["result"];
+        assert_eq!(r["isError"], true, "{field} が伝わらないまま成功した");
+        assert!(r["content"][0]["text"].as_str().unwrap().contains(field), "{r}");
+    }
+}
+
+#[test]
+fn the_ticket_list_has_no_bodies() {
+    let l = Launcher::new();
+    git_in(&l.core.dir, &["init", "--quiet", "-b", "main"]);
+    let me = ok(&l.cli(&["start", "claude", "--role", "implement"]));
+    let run = |name, args| success(call(&l, Some(me.trim()), name, args));
+    let added = run("add_ticket", json!({"title":"図","body":"一覧に出さない長い説明","short":"色"}));
+    let id = &added["tickets"][0]["id"];
+    ok(&l.cli(&["ticket", "pick", id.as_str().unwrap()]));
+    let list = run("list_tickets", json!({}));
+    let t = &list["tickets"][0];
+    assert!(t.get("body").is_none() && t.get("moves").is_none(), "一覧に本文か経緯が残った");
+    for k in ["id", "title", "short", "state", "priority", "assignee", "after"] {
+        assert!(t.get(k).is_some(), "{k}: {t}");
+    }
+    let show = run("show_ticket", json!({"id":id}));
+    assert_eq!(show["tickets"][0]["body"], "一覧に出さない長い説明");
+    assert!(!show["tickets"][0]["moves"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn looking_up_names_does_not_count_as_another_command() {
+    let l = Launcher::new();
+    git_in(&l.core.dir, &["init", "--quiet", "-b", "main"]);
+    let id = ok(&l.cli(&["ticket", "add", "図"]));
+    ok(&l.cli(&["ticket", "list"]));
+    ok(&l.cli(&["ticket", "show", id.trim()]));
+    ok(&l.cli(&["ticket", "leads"]));
+    let log = std::fs::read_to_string(l.core.data().join("calls.jsonl")).unwrap();
+    let count = log
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .filter(|r| r["op"] == "ticket_list" && r["via"] == "cli")
+        .count();
+    assert_eq!(count, 2, "{log}");
 }

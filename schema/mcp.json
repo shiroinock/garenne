@@ -62,7 +62,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "知らせの種類。`report` と `question` は、セッションからしか意味が無いので、ID の無い呼び手からは断る",
+          "description": "info は返事の要らない知らせ、report は完了・マージできる報告、question は任せる範囲の相談",
           "enum": [
             "info",
             "report",
@@ -88,11 +88,46 @@
     "name": "notify_desk"
   },
   {
-    "description": "自分に届いた未読の知らせを読み、読んだところまで済みにする。",
+    "description": "自分の未読の知らせを読む。返答末尾の next で続きを読み、ack で読んだ分を済みにする。",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "title": "Empty",
+      "properties": {
+        "ack": {
+          "description": "前の返答を最後まで読めたら、その末尾にある ack を渡す",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "next": {
+          "additionalProperties": false,
+          "description": "本文の続きがあるとき、前の返答の next をそのまま渡す",
+          "properties": {
+            "offset": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "seq": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "seq",
+            "offset"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "title": "Inbox",
       "type": "object"
     },
     "name": "read_inbox"
@@ -249,6 +284,7 @@
           "type": "string"
         },
         "change": {
+          "description": "済むと人にとって何が変わるか。内輪の言葉やファイル名を使わず1文で",
           "type": [
             "string",
             "null"
@@ -264,6 +300,7 @@
           "type": "string"
         },
         "short": {
+          "description": "一覧に出す短い名前(12字まで)",
           "type": [
             "string",
             "null"
