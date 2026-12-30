@@ -84,7 +84,15 @@ fn ready(t: &TaskRec, head: &str, waited: Waited, told: &[String], write: Level)
     // 必須でない CI がまだ動いているだけなら、聞く前に、終わるのを少し待つ
     if !waited_ci && unsettled(&seen) {
         let verdict = Verdict::Wait("CI が全部終わるの".into());
-        return Ok(Ready::No(Looked { url, base, seen: None, verdict, head: l.head, queue: l.queue }));
+        return Ok(Ready::No(Looked {
+            url,
+            base,
+            seen: None,
+            verdict,
+            head: l.head,
+            branch: l.branch,
+            queue: l.queue,
+        }));
     }
     let why = format!("関門を通った: {url}{}", notes(t, head, &seen, told, write)?);
     Ok(Ready::Ask(Consent::Merge, head.to_string(), why))
@@ -124,10 +132,15 @@ pub(super) fn notes(t: &TaskRec, head: &str, seen: &github::Seen, told: &[String
     };
     let rejected = merge::passed_over(f, crate::review::Severity::Important);
     let rejected = rejected.iter().map(|i| format!("{}(わけ:{})", i.summary, i.reason.as_deref().unwrap_or("-")));
+    let mut raised = t.raised_now();
+    if !f.looked(head) {
+        raised.push("(いまの中身では、レビューがまだ答えていない)".into());
+    }
     let mut out = String::new();
     for (head, items) in [
         ("ふつうのマージと違うところ", permit::unusual(&facts)),
         ("見送った重い指摘", rejected.collect()),
+        ("レビューが、人に聞いたほうがよいとしたところ", raised),
         ("この仕事で、前に答えたこと", told.to_vec()),
     ] {
         if !items.is_empty() {

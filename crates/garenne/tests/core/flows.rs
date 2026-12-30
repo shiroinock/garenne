@@ -1304,7 +1304,7 @@ case "$1 $2" in
 'pr create') [ -p making ] && cat making; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; case "$*" in *--draft*) touch draft;; esac; echo https://github.com/me/proj/pull/$(cat no);;
 'pr ready') case "$*" in *--undo*) touch draft;; *) rm -f draft; echo "$*" >> readied;; esac;;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
-'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":$([ -e draft ] && echo true || echo false),\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
+'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":$([ -e draft ] && echo true || echo false),\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo CLEAN)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
 'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\",\"ref\":\"$branch\",\"repo\":{\"full_name\":\"me/proj\"}},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\",\"full_name\":\"me/proj\"}}}";;
@@ -1483,8 +1483,7 @@ fn checks_left_to_github_are_seen_at_the_gate() {
     let body = dir.join("body.md");
     std::fs::write(&body, "本文\n").unwrap();
     ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
-    // ほかの検査は通ったが、方針に書いた名前のものが無い
-    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    // CI が1つも無い。「CI なしで進めるか」でなく、方針に書いた名前のものが無いと言う(よいと答えても進めないので)
     commit(&slot, "a.txt");
     ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
     wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == 1);
@@ -1492,9 +1491,18 @@ fn checks_left_to_github_are_seen_at_the_gate() {
     let asking = || wait_flow(&l, &id, |f| f["at"] == "gate" && f["status"]["state"] == "asking");
     let f = asking();
     assert!(f["status"]["reason"].as_str().unwrap().contains("「test」が、PR に無い"), "{f}");
+    assert!(f["status"]["consent"].is_null(), "{f}");
+    // ほかの検査は通ったが、方針に書いた名前のものが無い。GitHub も同じ検査を待ってマージを止めているが、待ち続けずに言う
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    std::fs::write(dir.join("blocked"), "").unwrap();
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let asked = f["asked"].clone();
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["asked"] != asked);
+    assert!(f["status"]["reason"].as_str().unwrap().contains("「test」が、PR に無い"), "{f}");
     let checks = f["runs"].as_array().unwrap().iter().find(|r| r["step"] == "checks").unwrap();
     assert_eq!((&checks["result"], &checks["on_ci"][0]), (&"skipped".into(), &"test".into()), "{f}");
     assert!(ok(&l.cli(&["task", "show", &id])).contains("GitHub で見る"));
+    std::fs::remove_file(dir.join("blocked")).unwrap();
     // GitHub が飛ばしたものは、通ったと数えない
     let test = |status: &str, conclusion: &str| {
         let both = format!("{},{}", ci("COMPLETED", "SUCCESS"), ci(status, conclusion).replace("nix", "test"));
@@ -1505,10 +1513,47 @@ fn checks_left_to_github_are_seen_at_the_gate() {
     let asked = f["asked"].clone();
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["asked"] != asked);
     assert!(f["status"]["reason"].as_str().unwrap().contains("飛ばした"), "{f}");
+    // 方針から名前が消えたら、見たことにせず、検査の段からやり直す
+    std::fs::write(&conf, "").unwrap();
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    std::fs::write(&conf, "[[rule]]\npaths = [\"**\"]\nci = [\"test\"]\n").unwrap();
     // 本当に通れば、関門を通る
     test("COMPLETED", "SUCCESS");
-    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    // 手元で流す検査が別にあっても、GitHub で見る分は隠れない。方針から消えたら、同じくやり直す
+    std::fs::write(&conf, "[[rule]]\npaths = [\"**\"]\nchecks = [\"true\"]\nci = [\"test\"]\n").unwrap();
+    test("COMPLETED", "SKIPPED");
+    commit(&slot, "b.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    asking();
+    assert!(ok(&l.cli(&["task", "show", &id])).contains("GitHub でも見る"));
+    std::fs::write(&conf, "[[rule]]\npaths = [\"**\"]\nchecks = [\"true\"]\n").unwrap();
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+}
+
+/// GitHub の結果を見る段が無いワークフローでは、見ないまま済んだことにしない
+#[test]
+fn checks_left_to_github_need_someone_to_see_them() {
+    let l = Launcher::with_env(FAST);
+    let steps = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\n";
+    let (id, lead, slot) = task_with(&l, steps);
+    let conf = fake_github(&l, &slot).join("config/garenne/policy.toml");
+    // 手元で流す検査が別にあっても同じ
+    for (n, more) in [(1, ""), (3, "checks = [\"true\"]\n")] {
+        std::fs::write(&conf, format!("[[rule]]\npaths = [\"**\"]\nci = [\"test\"]\n{more}")).unwrap();
+        commit(&slot, &format!("{n}.txt"));
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+        wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == n);
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &n.to_string(), "--task", &id]));
+        let f = wait_flow(&l, &id, |f| f["at"] == "checks" && f["status"]["state"] == "asking");
+        assert!(f["status"]["reason"].as_str().unwrap().contains("このワークフローは見ない"), "{f}");
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
+    }
 }
 
 /// 方針が求める承認は、人が自分で答えたときだけ効く。待つあいだに手でマージされたら、答えを待たずに終わる
@@ -1797,6 +1842,30 @@ fn a_refused_act_keeps_the_consent() {
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(lines(dir.join("merges")), 1);
+}
+
+/// レビューが「人に聞いたほうがよい」としたわけは、マージの質問に出て、始め直して別の答えが返っても消えない
+#[test]
+fn what_a_review_raises_reaches_the_human_even_after_a_restart() {
+    let l = Launcher::with_env(FAST);
+    let answer = |raised: &[&str]| {
+        let out = serde_json::json!({"type": "result", "subtype": "success", "is_error": false,
+            "structured_output": {"findings": [], "aspects": [], "ask_human": raised}});
+        std::fs::write(l.core.dir.join("review.sh"), format!("cat <<'END'\n{out}\nEND\n")).unwrap();
+    };
+    let (id, lead, _) = merge_task_after(&l, "", |_, _| answer(&["消すと戻せない"]));
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    // この PR のものと分かっているので、ブランチの名前は添えない
+    let why = f["status"]["reason"].as_str().unwrap();
+    assert!(why.contains("- 消すと戻せない") && !why.contains("を見たとき"), "{why}");
+    answer(&[]);
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    let why = f["status"]["reason"].as_str().unwrap();
+    assert!(why.contains("- 消すと戻せない") && !why.contains("まだ答えていない"), "{why}");
 }
 
 /// 承認と一緒にマージも聞く質問にも、マージの質問と同じものを並べる

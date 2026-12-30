@@ -194,6 +194,12 @@ pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
     for name in names {
         // 同じ名前の検査が2つ以上あれば、その全部
         let shown = crate::github::one_line(name);
+        // 検査の名前は、見せる形に切り詰めて持っている。長い名前は、末尾だけ違う別の検査と見分けられない
+        if shown != *name {
+            return Verdict::Stuck(format!(
+                "方針が GitHub で見るとした検査「{shown}」は、名前が長すぎるか、見えない文字があって、見分けられない(100 字まで)"
+            ));
+        }
         let same: Vec<_> = pr.checks.iter().filter(|c| c.name == shown).collect();
         if same.is_empty() {
             // これから付くかもしれない
@@ -218,6 +224,21 @@ pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
         true => Verdict::Pass,
         false => Verdict::Wait(format!("CI({})", wait.join("・"))),
     }
+}
+
+/// GitHub で見るとした検査のうち、今の方針 `on_ci` には無いもの。手元でも GitHub でも見ないまま、見たことに
+/// しないように、検査の段からやり直す
+pub fn dropped(f: &Flow, on_ci: &[String], head: &str) -> Option<String> {
+    use crate::workflow::{Builtin, Script, StepKind};
+    let wf = crate::workflow::parse(&f.def).ok()?;
+    let checks =
+        wf.steps.iter().filter(|s| matches!(s.kind, StepKind::Script { script: Script::Builtin(Builtin::Checks), .. }));
+    let last = checks.filter_map(|s| f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some()));
+    let done = [Some(RunResult::Skipped), Some(RunResult::Passed)];
+    // 前の commit で決めたことは、今の中身には関わらない
+    let mut left = last.filter(|r| r.head == head && done.contains(&r.result)).flat_map(|r| &r.on_ci);
+    let gone = left.find(|name| !on_ci.contains(name))?;
+    Some(format!("GitHub で見るとした検査「{}」が、今の方針には無い", crate::github::one_line(gone)))
 }
 
 /// 流したときより方針が増えて、足りなくなったもの(検査と、動かして確かめる手順)。`all` は PR に入る変更の全部の、
@@ -441,8 +462,37 @@ mod tests {
         // 同じ名前のものが2つあれば、どちらも通っていること
         let two = vec![check("test", Some(true), false), check("test", None, false), lint()];
         assert!(matches!(of(two, 0, DONE), Verdict::Wait(_)));
+        // 切り詰めると同じになる名前は、ほかの検査の結果で通さない
+        let long = "x".repeat(100);
+        let seen = Seen { checks: vec![check(&long, Some(true), false)], ..pr(&[]) };
+        assert!(matches!(on_ci(&[format!("{long}-a")], &seen, DONE), Verdict::Stuck(w) if w.contains("長すぎる")));
+        assert_eq!(on_ci(&[long], &seen, DONE), Verdict::Pass);
+        let odd = Seen { checks: vec![check("nix x…", Some(true), false)], ..pr(&[]) };
+        assert!(matches!(on_ci(&["nix x".into()], &odd, DONE), Verdict::Stuck(_)));
         // 方針に何も無ければ、見ない
         assert_eq!(on_ci(&[], &pr(&[]), DONE), Verdict::Pass);
+    }
+
+    #[test]
+    fn a_check_left_to_github_cannot_vanish_from_the_policy() {
+        let def = "description = \"x\"\n[[step]]\nid = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\n";
+        let of = |result, left: &[&str], now: &[&str]| {
+            let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let mut f = flow(&[("checks", "h", result)]);
+            f.def = def.into();
+            f.runs[0].on_ci = names(left);
+            assert_eq!(dropped(&f, &names(now), "new"), None);
+            dropped(&f, &names(now), "h")
+        };
+        let skipped = RunResult::Skipped;
+        assert_eq!(of(skipped, &["test"], &["test", "lint"]), None);
+        assert!(of(skipped, &["test"], &[]).unwrap().contains("「test」"));
+        assert!(of(skipped, &["test", "lint"], &["test"]).unwrap().contains("「lint」"));
+        // 手元で流す検査が別にあって、そちらが通っていても同じ
+        assert!(of(RunResult::Passed, &["test"], &[]).is_some());
+        // 人がこのまま進めると決めたもの・もともと無いものは、やり直さない
+        assert_eq!(of(RunResult::Waived, &["test"], &[]), None);
+        assert_eq!(of(skipped, &[], &[]), None);
     }
 
     #[test]
@@ -468,5 +518,122 @@ mod tests {
         assert!(matches!(of(&f, &Seen { mergeable: "CONFLICTING".into(), ..green.clone() }), Verdict::Fail(_)));
         assert!(matches!(of(&f, &Seen { mergeable: "UNKNOWN".into(), ..green.clone() }), Verdict::Wait(_)));
         assert!(matches!(of(&f, &Seen { draft: true, ..green }), Verdict::Wait(_)));
+    }
+
+    /// 段が通ったかは、その段の、終わった中でいちばん新しい結果だけで決める。ほかの段が通っても、通ったことにしない
+    #[test]
+    fn a_step_passes_only_by_its_own_last_result() {
+        use RunResult::*;
+        for (ran, want) in [
+            (&[("checks", "h", Passed)][..], true),
+            (&[("checks", "h", Failed), ("checks", "h", Passed)], true),
+            (&[("checks", "h", Passed), ("impl", "h", Failed)], true),
+            (&[("impl", "h", Passed)], false),
+            (&[("checks", "h", Failed), ("impl", "h", Passed)], false),
+            (&[("checks", "old", Passed), ("impl", "h", Passed)], false),
+        ] {
+            assert_eq!(passed(&flow(ran), "checks", "h"), want, "{ran:?}");
+        }
+    }
+
+    /// 段が通ったあとに方針が増えたら、流していない検査か、確かめていない手順が残るうちは通さない。人が進めると決めた段は
+    /// 聞き直さず、手順は、このタスクの変更の分だけを見る
+    #[test]
+    fn what_the_policy_added_later_is_not_passed_over() {
+        use crate::policy::{Decided, Effect, VerifyEffect};
+        use RunResult::*;
+        const DEF: &str = "description = \"x\"\n\
+            [[step]]\nid = \"impl\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n\
+            [[step]]\nid = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\non_fail = \"impl\"\n\
+            [[step]]\nid = \"verify\"\nkind = \"verify\"\ntier = \"light\"\non_fail = \"impl\"\n\
+            [[step]]\nid = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+            [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\", \"checks\", \"verify\"]\non_fail = \"impl\"\n";
+        let list = |v: &[&str]| v.iter().map(|x| Decided { value: x.to_string(), by: vec![] }).collect::<Vec<_>>();
+        let effect = |checks: &[&str], steps: Option<&[&str]>| Effect {
+            path: "a".into(),
+            rules: vec![],
+            test: None,
+            review: vec![],
+            checks: list(checks),
+            ci: vec![],
+            verify: steps.map_or(VerifyEffect::Unset, |s| VerifyEffect::Steps { steps: list(s) }),
+            context: vec![],
+            approval: None,
+            models_review: None,
+        };
+        let both = ["ci", "checks", "verify"];
+        // 流した検査(古い順の、結果と検査)・確かめた段の結果と手順・関門が求める段・PR 全体の検査と手順・タスクの手順・足りないもの
+        type Row<'a> = (
+            &'a [(RunResult, &'a [&'a str])],
+            (RunResult, Option<&'a [&'a str]>),
+            &'a [&'a str],
+            (&'a [&'a str], &'a [&'a str]),
+            &'a [&'a str],
+            Option<&'a str>,
+        );
+        let rows: [Row; 13] = [
+            // 足りている
+            (
+                &[(Passed, &["c1", "c2"])],
+                (Passed, Some(&["v1.md"])),
+                &both,
+                (&["c1", "c2"], &["v1.md"]),
+                &["v1.md"],
+                None,
+            ),
+            // 検査が増えた・始めは検査が無くて飛ばした・前に流したものは、新しい回に無ければ数えない
+            (&[(Passed, &["c1"])], (Passed, None), &both, (&["c1", "c2"], &[]), &[], Some("c2")),
+            (&[(Skipped, &[])], (Passed, None), &both, (&["c1"], &[]), &[], Some("c1")),
+            (
+                &[(Passed, &["c1", "c2"]), (Passed, &["c1"])],
+                (Passed, None),
+                &both,
+                (&["c1", "c2"], &[]),
+                &[],
+                Some("c2"),
+            ),
+            (&[(Passed, &["c1"]), (Passed, &["c1", "c2"])], (Passed, None), &both, (&["c1", "c2"], &[]), &[], None),
+            // 検査が減ったのは、足りている
+            (&[(Passed, &["c1", "c2"])], (Passed, None), &both, (&["c1"], &[]), &[], None),
+            // 手順が増えた・始めは手順が無くて飛ばした
+            (&[(Passed, &[])], (Passed, Some(&["v1.md"])), &both, (&[], &[]), &["v1.md", "v2.md"], Some("v2.md")),
+            (&[(Passed, &[])], (Skipped, None), &both, (&[], &[]), &["v1.md"], Some("v1.md")),
+            // 下に積んだ分などの手順は、この仕事では確かめない
+            (&[(Passed, &[])], (Skipped, None), &both, (&[], &["v1.md"]), &[], None),
+            // 人が進めると決めた段は、その段だけ見ない
+            (&[(Waived, &[])], (Passed, None), &both, (&["c1"], &[]), &[], None),
+            (&[(Waived, &[])], (Skipped, None), &both, (&["c1"], &[]), &["v1.md"], Some("v1.md")),
+            (&[(Passed, &[])], (Waived, None), &both, (&["c1"], &[]), &["v1.md"], Some("c1")),
+            // 関門が求めない段は見ない
+            (&[(Passed, &[])], (Skipped, None), &["ci"], (&["c1"], &[]), &["v1.md"], None),
+        ];
+        for (i, (ran, (verified, procedures), require, (checks, all_steps), own_steps, want)) in
+            rows.into_iter().enumerate()
+        {
+            let mut steps: Vec<_> = ran.iter().map(|(r, _)| ("checks", "h", *r)).collect();
+            steps.push(("verify", "h", verified));
+            let mut f = flow(&steps);
+            f.def = DEF.into();
+            for (run, (_, checks)) in f.runs.iter_mut().zip(ran) {
+                run.checks = checks.iter().map(|c| c.to_string()).collect();
+            }
+            f.runs.last_mut().unwrap().verify = procedures.map(|p| {
+                let v = serde_json::json!({"agent": "claude", "tier": "light", "procedures": p, "checks": []});
+                serde_json::from_value(v).unwrap()
+            });
+            let require: Vec<String> = require.iter().map(|r| r.to_string()).collect();
+            // 当たるファイルが2つあるときも、両方を見る(どちらが先でも)
+            for last in [true, false] {
+                let mut all = [effect(&[], None), effect(checks, Some(all_steps))];
+                let mut own = [effect(&[], None), effect(&[], Some(own_steps))];
+                if !last {
+                    all.reverse();
+                    own.reverse();
+                }
+                let got = lacking(&f, &require, &all, &own);
+                assert_eq!(got.is_some(), want.is_some(), "{i} {last}: {got:?}");
+                assert!(want.is_none_or(|w| got.as_ref().unwrap().contains(w)), "{i} {last}: {got:?}");
+            }
+        }
     }
 }

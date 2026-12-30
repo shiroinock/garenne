@@ -186,6 +186,9 @@ pub struct Review {
     pub findings: Vec<Finding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub judgements: Vec<Judgement>,
+    /// マージの前に人に聞いたほうがよいとしたわけ(見て何も無ければ空。前の版の答えと、答えに無かったものは無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_human: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
 }
@@ -298,6 +301,14 @@ impl Review {
         Ok(())
     }
 
+    /// 人に聞いたほうがよいとしたところ(無ければ空)
+    pub fn asks_human(&self) -> String {
+        match self.ask_human.as_deref() {
+            None | Some([]) => String::new(),
+            Some(all) => format!("人に聞いたほうがよいとしたところ:\n- {}\n", all.join("\n- ")),
+        }
+    }
+
     /// `garenne task flow log` と `garenne review` で見せる文
     pub fn text(&self) -> String {
         let mut s = format!("レビュー: {}\n", who(self.agent, self.model.as_deref(), &self.tier, self.pick.as_ref()));
@@ -306,6 +317,7 @@ impl Review {
         }
         let list = self.list(self.numbered());
         s.push_str(if list.is_empty() { "指摘は無い。\n" } else { &list });
+        s.push_str(&self.asks_human());
         s
     }
 
@@ -369,6 +381,29 @@ pub struct StepRun {
     /// 段を進めたものと、選んだわけ
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<crate::pick::Made>,
+}
+
+impl StepRun {
+    /// GitHub で見る分がある検査の段の、結果の文。手元の結果だけで済んだように見せない(ほかの段なら無し)
+    pub fn on_ci_text(&self) -> Option<&'static str> {
+        match self.result {
+            _ if self.on_ci.is_empty() => None,
+            Some(RunResult::Skipped) => Some("GitHub で見る"),
+            Some(RunResult::Passed) => Some("手元の分は通った。GitHub でも見る"),
+            _ => None,
+        }
+    }
+
+    /// 検査の段の名前に添える印:手元で流さずに GitHub で見るものと、手元で通って GitHub でも見るもの。飛ばしただけ・手元の分で
+    /// 済んだのと、見分けられるように
+    pub fn on_ci_mark(&self) -> &'static str {
+        match self.result {
+            _ if self.on_ci.is_empty() => "",
+            Some(RunResult::Skipped) => "(GitHub で見る)",
+            Some(RunResult::Passed) => "(手元の分。GitHub でも見る)",
+            _ => "",
+        }
+    }
 }
 
 /// 流したコマンドのプロセス(PID と、立った時刻)
@@ -995,6 +1030,11 @@ impl Flow {
         }
     }
 
+    /// いまの中身 `head` を見て、人に聞いたほうがよいところが無いかに答えたレビューがあるか
+    pub fn looked(&self, head: &str) -> bool {
+        self.runs.iter().any(|r| r.head == head && r.review.as_ref().is_some_and(|v| v.ask_human.is_some()))
+    }
+
     /// 終わりまで進んだエージェントの段(始めから)
     fn made(&self) -> impl DoubleEndedIterator<Item = &StepRun> {
         let steps = crate::workflow::parse(&self.def).map(|w| w.steps).unwrap_or_default();
@@ -1438,6 +1478,7 @@ mod tests {
             aspects: Vec::new(),
             findings,
             judgements: Vec::new(),
+            ask_human: None,
             usage: None,
         }
     }
