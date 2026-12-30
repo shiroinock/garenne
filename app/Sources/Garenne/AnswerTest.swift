@@ -496,6 +496,24 @@ extension SelfTest {
             check("click-note", (w.firstResponder as? NSTextView)?.isEditable == true && ws.focusedPane?.content == .ask(ask.id))
             w.makeFirstResponder(box)
             await rest(0.3)
+            // 「どれでもない」を数字で選ぶと、そのまま書ける
+            key("\(ask.choices.count)", 18)
+            await rest(0.6)
+            check("write-other", model.drafts[ask.id]?.choice == AskDraft.other && (w.firstResponder as? NSTextView)?.isEditable == true)
+            // 看板の後ろに隠れているあいだは、受け手にならず、答えもしない
+            let before = model.drafts[ask.id]
+            KanbanState.shared.toggle()
+            await rest(0.8)
+            w.makeFirstResponder(box)
+            key("1", 18)
+            key("\r", 36, .command)
+            await rest(0.6)
+            check("hidden", !AskPaneView.contains(w.firstResponder) && model.drafts[ask.id] == before && model.asks.contains { $0.id == ask.id })
+            KanbanState.shared.close()
+            await rest(0.6)
+            w.makeFirstResponder(box)
+            key("1", 18)
+            await rest(0.3)
         }
 
         // 質問のペインから答えるモードに戻ると、同じ質問が選ばれている。もう一度、新しいワークスペースへ

@@ -138,7 +138,12 @@ final class AnswerState: ObservableObject {
         ViewerLog.write("out", to: "answer.jsonl", ["to": newSpace ? "space" : "pane"])
         SwitcherState.shared.close()
         close()
-        func place(_ talk: Pane?) { ws.openAsk(a.id, name: String(a.question.prefix(20)), talk: talk, newSpace: newSpace, wide: wide) }
+        // 重ねて出しているサイドバーに隠れないように(見えない質問が、キーを受けてしまう)
+        SidebarState.shared.yield()
+        func place(_ talk: Pane?) {
+            // シェルを確かめているあいだに、ほかで戻されていれば、それを使う
+            ws.openAsk(a.id, name: String(a.question.prefix(20)), talk: talk ?? s.flatMap(ws.pane(showing:)), newSpace: newSpace, wide: wide)
+        }
         // 離しておいたシェルの中で動いているなら、シェルを戻して一緒に出す
         if talk == nil, let s, s.isPane, let key = ws.detached.first(where: { Launch.shellPty($0) == s.pty }) {
             ws.attach(key, place: place)
@@ -1027,9 +1032,9 @@ struct AnswerKeys: NSViewRepresentable {
                 return
             }
             // 質問の文を選んでいる(ここの見張りなので、このモードの文だけが来る)
-            if let t = r as? NSText, !t.isEditable, !ViewerView.contains(t) { return state.reads() }
+            if let t = r as? NSText, !t.isEditable, !PaneContent.holds(t) { return state.reads() }
             if r === self { return state.landed() }
-            if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || ViewerView.contains(r) { w.makeFirstResponder(self) }
+            if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || PaneContent.holds(r) { w.makeFirstResponder(self) }
         }
 
         /// 窓に届く前に、ここで扱うキーか

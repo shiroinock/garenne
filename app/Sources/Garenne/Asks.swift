@@ -96,6 +96,10 @@ struct AskCard: View {
     let ask: Ask
     /// 選ぶところを、長い説明より先に出す(看板)
     var answersFirst = false
+    /// 増えたら、選んだものの文の欄に受け手を移す(質問のペイン)
+    var writes = 0
+    private enum Field { case text, note }
+    @FocusState private var field: Field?
 
     var body: some View {
         let draft = Binding(get: { model.drafts[ask.id] ?? AskDraft() }, set: { model.drafts[ask.id] = $0 })
@@ -114,10 +118,11 @@ struct AskCard: View {
             .disabled(d.sending)
             // 「どれでもない」の文は、下の欄に書く。ほかの文(置き換え先の PR の題など)は、ひとことと取り違えないよう、欄を分ける
             if let picked, let what = picked.text, picked.key != AskDraft.other {
-                AskField(what, text: draft.text, locked: d.sending)
+                AskField(what, text: draft.text, locked: d.sending).focused($field, equals: .text)
             }
             HStack(alignment: .bottom) {
                 AskField(AskDraft.hint(ask, picked), text: Binding(get: { d.note }, set: { draft.wrappedValue.write($0, for: ask) }), locked: d.sending)
+                    .focused($field, equals: .note)
                 Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }.buttonStyle(.borderedProminent)
                     .disabled(d.sending || (picked.map { $0.text != nil && d.said($0).isEmpty } ?? true))
             }
@@ -128,6 +133,8 @@ struct AskCard: View {
             if answersFirst { background }
         }
         .card()
+        // 選んだばかりの欄が並んでから移る
+        .onChange(of: writes) { DispatchQueue.main.async { field = picked?.key == AskDraft.other ? .note : .text } }
         .environment(\.openURL, OpenURLAction { url in
             NoticeText.open(url)
             return .handled

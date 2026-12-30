@@ -12,6 +12,8 @@ final class AskMemory: ObservableObject {
     @Published private(set) var last: Ask?
     /// ここの質問に答えたなら、それ
     @Published private(set) var answered: AnsweredAsk?
+    /// 文の欄に受け手を移すよう頼んだ回数
+    @Published var writes = 0
     private var watch: [AnyCancellable] = []
 
     init(_ id: String, _ model: SessionsModel) {
@@ -48,6 +50,13 @@ final class AskPaneView: NSHostingView<AnyView> {
 
     override var acceptsFirstResponder: Bool { true }
 
+    /// その受け手が、どれかの質問のペインの中にあるか
+    static func contains(_ r: NSResponder?) -> Bool {
+        var v = r as? NSView
+        while let at = v, !(at is AskPaneView) { v = at.superview }
+        return v != nil
+    }
+
     private var responder: NSView? { (window?.firstResponder as? NSView).flatMap { $0.isDescendant(of: self) ? $0 : nil } }
 
     override func viewDidMoveToWindow() {
@@ -73,7 +82,7 @@ final class AskPaneView: NSHostingView<AnyView> {
     /// 届かないように。文を選んでいるときは、選んだままにする
     private func take() {
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, !SwitcherState.takesKeys else { return }
             if let r = responder {
                 guard let t = r as? NSText, !t.isEditable, t.selectedRange.length == 0 else { return }
             }
@@ -92,17 +101,20 @@ final class AskPaneView: NSHostingView<AnyView> {
     private var current: Ask? { SessionsModel.shared.asks.first { $0.id == ask } }
 
     override func keyDown(with e: NSEvent) {
-        guard e.modifierFlags.intersection([.command, .control, .option]).isEmpty, let a = current,
+        // 重ねた画面の後ろで見えないあいだは、答えない
+        guard !SwitcherState.takesKeys, e.modifierFlags.intersection([.command, .control, .option]).isEmpty, let a = current,
               let n = e.charactersIgnoringModifiers.flatMap(Int.init), a.choices.indices.contains(n - 1) else { return super.keyDown(with: e) }
         var d = SessionsModel.shared.drafts[a.id] ?? AskDraft()
         guard !d.sending else { return }
         d.choice = a.choices[n - 1].key
         SessionsModel.shared.drafts[a.id] = d
+        // 文の要るものは、そのまま書けるように
+        if a.choices[n - 1].text != nil { memory.writes += 1 }
     }
 
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
         guard e.modifierFlags.intersection([.command, .control, .option, .shift]) == .command, e.charactersIgnoringModifiers == "\r",
-              let r = responder else { return super.performKeyEquivalent(with: e) }
+              let r = responder, !SwitcherState.takesKeys else { return super.performKeyEquivalent(with: e) }
         // 変換の途中の文は、まだ書きかけに入っていない。すぐ送るので、欠けたまま送らないように、変換を終えるのを待つ
         if (r as? NSTextView)?.hasMarkedText() == true { return false }
         if let a = current, AnswerState.ready(a, SessionsModel.shared.drafts[a.id]) { SessionsModel.shared.answer(a) }
@@ -123,7 +135,7 @@ private struct AskPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let ask {
-                    AskCard(model: model, ask: ask, answersFirst: low)
+                    AskCard(model: model, ask: ask, answersFirst: low, writes: memory.writes)
                     Text("1〜9 選ぶ   ⌘↩ 答える   ⌘⇧A 答えるモードで開く").font(.callout).foregroundStyle(.secondary)
                 } else {
                     if let last = memory.last { Text(last.question).font(.headline).textSelection(.enabled) }

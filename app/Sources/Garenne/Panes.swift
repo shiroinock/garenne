@@ -37,6 +37,9 @@ enum PaneContent: Codable, Hashable {
         }
     }
 
+    /// その受け手が、ターミナルでない中身(ビューワーか質問)のペインの中にあるか
+    @MainActor static func holds(_ r: NSResponder?) -> Bool { ViewerView.contains(r) || AskPaneView.contains(r) }
+
     var isTerminal: Bool {
         switch self {
         case .shell, .session: true
@@ -320,10 +323,10 @@ final class Workspace: ObservableObject {
     /// `garenne-pty open` が別の新しいシェルを立てるので)
     /// `place` があれば、開く代わりに、戻したペインを渡す(戻せなければ nil)
     func attach(_ key: String, place: ((Pane?) -> Void)? = nil) {
-        guard detached.contains(key) else { return }
+        guard detached.contains(key) else { place?(nil); return }
         Launch.shellState(key) { [self] state in
             // 確かめているあいだに、もう戻した・止めた
-            guard detached.contains(key) else { return }
+            guard detached.contains(key) else { place?(nil); return }
             switch state {
             case .running:
                 SessionsModel.shared.error = nil
