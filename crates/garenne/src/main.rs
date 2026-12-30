@@ -1664,7 +1664,8 @@ async fn run() -> Result<()> {
             garenne::status::send(st).await;
             // 最初の頼みを受け取った(2回めからは、本体が何もしない)。頼みが1つだけのセッションでも届くように、道具が
             // 済んだとき・ターンが終わったときにも送る
-            let begun = matches!(event, CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse | CodexHookEvent::Stop);
+            let begun =
+                matches!(event, CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse | CodexHookEvent::Stop);
             if begun && client::caller_session().is_some() {
                 let begun = client::request(&sock, Op::Begun);
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(3), begun).await;
