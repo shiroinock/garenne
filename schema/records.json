@@ -3,16 +3,17 @@
   "holder": 4,
   "records": [
     {
-      "grave": [
-        "created",
-        "pr_planned",
-        "answered",
-        "held",
-        "flow",
-        "left_found",
-        "spoke"
-      ],
       "label": "タスク",
+      "light": [
+        "pr_written",
+        "pr_seen",
+        "decided",
+        "worded",
+        "answer_told",
+        "replied",
+        "heard",
+        "left_raised"
+      ],
       "line": 1,
       "name": "events.jsonl",
       "on_unknown": "skip",
@@ -2794,8 +2795,8 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "ワークフローの定義",
+      "light": [],
       "line": 0,
       "name": "events.jsonl の def",
       "on_unknown": "halt",
@@ -3002,8 +3003,10 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "決めたこと",
+      "light": [
+        "*"
+      ],
       "line": 1,
       "name": "decisions.jsonl",
       "on_unknown": "skip",
@@ -3067,8 +3070,12 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "チケット",
+      "light": [
+        "named",
+        "ordered",
+        "woke"
+      ],
       "line": 1,
       "name": "tickets.jsonl",
       "on_unknown": "skip",
@@ -3561,8 +3568,11 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "質問",
+      "light": [
+        "asked",
+        "told"
+      ],
       "line": 1,
       "name": "questions.jsonl",
       "on_unknown": "skip",
@@ -3983,8 +3993,12 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "セッション",
+      "light": [
+        "started",
+        "stopped",
+        "conversation"
+      ],
       "line": 1,
       "name": "sessions.jsonl",
       "on_unknown": "skip",
@@ -4436,8 +4450,12 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "知らせ",
+      "light": [
+        "notice",
+        "held",
+        "codex"
+      ],
       "line": 1,
       "name": "inbox.jsonl",
       "on_unknown": "skip",
@@ -4621,11 +4639,11 @@
       "rewritten": false
     },
     {
-      "grave": [
-        "started",
-        "left"
-      ],
       "label": "重い処理の列",
+      "light": [
+        "ended",
+        "first"
+      ],
       "line": 1,
       "name": "queue.jsonl",
       "on_unknown": "skip",
@@ -5262,10 +5280,11 @@
       "rewritten": false
     },
     {
-      "grave": [
-        "off"
-      ],
       "label": "定期の作業",
+      "light": [
+        "on",
+        "told"
+      ],
       "line": 1,
       "name": "routines.jsonl",
       "on_unknown": "skip",
@@ -5531,8 +5550,10 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "リードの待ち",
+      "light": [
+        "*"
+      ],
       "line": 1,
       "name": "waits.jsonl",
       "on_unknown": "skip",
@@ -5668,8 +5689,10 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "リードを始めた記録",
+      "light": [
+        "*"
+      ],
       "line": 1,
       "name": "starts.jsonl",
       "on_unknown": "skip",
@@ -5964,8 +5987,10 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "副エージェント",
+      "light": [
+        "*"
+      ],
       "line": 1,
       "name": "subagents.jsonl",
       "on_unknown": "skip",
@@ -6102,8 +6127,81 @@
       "rewritten": false
     },
     {
-      "grave": [],
+      "label": "使用量",
+      "light": [
+        "*"
+      ],
+      "line": 0,
+      "name": "usage.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Agent": {
+            "enum": [
+              "claude",
+              "codex"
+            ],
+            "type": "string"
+          },
+          "UsageWindow": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "resets_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "used": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "used"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "agent": {
+            "$ref": "#/$defs/Agent"
+          },
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/$defs/UsageWindow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "at_ms",
+          "agent"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
       "label": "任せる範囲の表",
+      "light": [],
       "line": 1,
       "name": "scope.jsonl",
       "on_unknown": "careful",
@@ -6342,8 +6440,8 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "スマホの登録",
+      "light": [],
       "line": 1,
       "name": "phone.jsonl",
       "on_unknown": "reset",
@@ -6522,8 +6620,8 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "スマホの操作の許し",
+      "light": [],
       "line": 1,
       "name": "operate.jsonl",
       "on_unknown": "reset",
@@ -6659,8 +6757,10 @@
       "rewritten": false
     },
     {
-      "grave": [],
       "label": "手で作った設定の台帳",
+      "light": [
+        "*"
+      ],
       "line": 0,
       "name": "setup.json",
       "on_unknown": "skip",
@@ -6828,8 +6928,8 @@
       "rewritten": true
     },
     {
-      "grave": [],
       "label": "スマホの通知の届け先",
+      "light": [],
       "line": 0,
       "name": "push.json",
       "on_unknown": "reset",
@@ -6914,8 +7014,8 @@
       "rewritten": true
     },
     {
-      "grave": [],
       "label": "PR のことを知らせた覚え",
+      "light": [],
       "line": 0,
       "name": "pr-told.json",
       "on_unknown": "reset",
@@ -6928,11 +7028,11 @@
       "rewritten": true
     },
     {
-      "grave": [],
       "label": "取り消しの PR を知らせた覚え",
+      "light": [],
       "line": 0,
       "name": "reverts-told.json",
-      "on_unknown": "reset",
+      "on_unknown": "halt",
       "reads": {
         "items": {
           "type": "string"
