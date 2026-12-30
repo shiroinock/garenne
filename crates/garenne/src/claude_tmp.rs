@@ -204,24 +204,23 @@ fn used_ms(dir: &Path, deep: bool) -> Option<u64> {
 
 /// いま動いているもの
 struct Running {
-    /// コマンドの行と、作業フォルダ
-    text: String,
+    now: crate::process::Now,
     /// 渡された一時フォルダ
     given: BTreeSet<PathBuf>,
 }
 
 impl Running {
     fn now() -> Result<Running> {
-        let given = crate::process::seen().iter().filter_map(|p| p.env(ENV)).collect();
-        Ok(Running { text: trial::commands()?, given })
+        let now = crate::process::Now::look()?;
+        let given = now.all.iter().filter_map(|(p, _)| p.env(ENV)).collect();
+        Ok(Running { now, given })
     }
 }
 
 /// 渡されたもの(Claude と、その子)・中を指すもの・中で動いているものがあるか、ソケットを待っている Claude がいる
 fn alive(dir: &Path, running: &Running) -> bool {
     let real = std::fs::canonicalize(dir).unwrap_or(dir.into());
-    let named =
-        [dir, &real].iter().any(|p| running.given.contains(*p) || running.text.contains(&format!("{}/", p.display())));
+    let named = [dir, &real].iter().any(|p| running.given.contains(*p)) || running.now.uses(dir);
     let socks = std::fs::read_dir(dir.join("cc-socks")).into_iter().flatten().flatten();
     named || socks.map(|e| e.path()).any(|s| std::os::unix::net::UnixStream::connect(s).is_ok())
 }

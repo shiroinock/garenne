@@ -109,18 +109,18 @@ fn sweep(slot: &Path, now: SystemTime, keep: Keep, busy: &dyn Fn() -> bool) -> S
 
 /// 枠 `slot` の `target` で、組み立てているか、組み立てたものを動かしているものがあるか(cargo は、試験を流すあいだは鍵を放している)
 fn building(slot: &Path) -> bool {
-    let target = slot.join("target");
-    let here = format!("{}/", target.display());
-    // 別の名前のリンクから動かしていても、実行ファイルの本当の場所で分かる
-    let real = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
-    crate::process::seen().iter().any(|p| {
-        let tool = p.argv.first().and_then(|a| a.rsplit('/').next()).unwrap_or_default();
-        let tool = ["cargo", "rustc", "rustdoc", "nix", "clippy"].iter().any(|t| tool.starts_with(t));
-        let inside = p.cwd.as_ref().is_some_and(|d| d.starts_with(slot));
-        let to = p.path("CARGO_TARGET_DIR").is_some_and(|d| d.starts_with(&target));
-        let runs = || crate::client::process_exe(p.pid).is_some_and(|e| e.starts_with(&real));
-        to || p.argv.iter().any(|a| a.contains(&here) || (inside && (tool || a.contains("target/")))) || runs()
-    })
+    // 確かめられなければ、動かしているとみなす
+    let Ok(now) = crate::process::Now::look() else { return true };
+    let real = std::fs::canonicalize(slot).unwrap_or_else(|_| slot.into());
+    now.uses(&slot.join("target"))
+        || now.all.iter().any(|(p, _)| {
+            let tool = p.argv.first().and_then(|a| a.rsplit('/').next()).unwrap_or_default();
+            let tool = ["cargo", "rustc", "rustdoc", "nix", "clippy"].iter().any(|t| tool.starts_with(t));
+            let inside = p.cwd.as_ref().is_some_and(|d| d.starts_with(&real));
+            // 枠の外から、枠のものを組み立てていることもある
+            let aimed = || p.argv.iter().filter_map(|a| p.place(a)).any(|a| a.starts_with(&real));
+            (tool && (inside || aimed())) || (inside && p.argv.iter().any(|a| a.contains("target/")))
+        })
 }
 
 fn is_lock(p: &Path) -> bool {
@@ -164,7 +164,7 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, keep: Keep, got: 
     for p in entries(&profile.join("deps")) {
         // macOS の既定で、組み立てるたびに名前を変えて残る。行を引くのに使うだけなので、消しても組み立て直しは起きない。いまの
         // 実行ファイルが指すものは、差分の組み立ての控えと同じ実体(リンクが2つ以上)なので残す
-        if p.extension().is_some_and(|e| e == "o") {
+        if file_name(&p).ends_with(".rcgu.o") && hash_of(&p).is_some() {
             let size = size(&p);
             if size > 0 && old(changed(&p)) && discard::file(&p).is_ok() {
                 got.objects += 1;
@@ -178,9 +178,7 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, keep: Keep, got: 
     for f in entries(&profile.join(".fingerprint")) {
         let Some(hash) = hash_of(&f) else { continue };
         let (Some(kind), Some(files)) = (kind_of(&f), by.remove(&hash)) else { continue };
-        if !files.iter().any(|p| ours(slot, p)) {
-            continue;
-        }
+        let Some(files) = made(slot, files) else { continue };
         let name = file_name(&f).trim_end_matches(&hash).to_string();
         let stamp = f.join("invoked.timestamp");
         let at = changed(if stamp.exists() { &stamp } else { &f });
@@ -256,6 +254,17 @@ fn kind_of(f: &Path) -> Option<String> {
     names.into_iter().next().filter(|n| !n.contains("build-script"))
 }
 
+/// `files` のうち、cargo が作ったもの(`.d` と、そこに作ったと書いてあるもの)。枠の中の部品のものでなければ、None。
+/// 同じ名前の形をしていても、ほかのもの(人が置いたログなど)は入れない
+fn made(slot: &Path, files: Vec<PathBuf>) -> Option<Vec<PathBuf>> {
+    let d = files.iter().find(|p| ours(slot, p))?.clone();
+    let text = std::fs::read_to_string(&d).ok()?;
+    let line =
+        |l: &str| Some(l.split_once(": ").map(|(a, _)| a).or(l.strip_suffix(':'))?.rsplit('/').next()?.to_string());
+    let names: std::collections::BTreeSet<String> = text.lines().filter_map(line).collect();
+    Some(files.into_iter().filter(|p| *p == d || names.contains(file_name(p))).collect())
+}
+
 /// `.d` の、はじめの元のファイルが、枠の中のものか(枠の中の部品は、枠からの相対で書かれる)
 fn ours(slot: &Path, p: &Path) -> bool {
     if p.extension().is_none_or(|e| e != "d") {
@@ -325,7 +334,11 @@ mod tests {
                 self.write(&format!("{f}/{x}"), t, hours);
             }
             self.write(&format!("{f}/invoked.timestamp"), "", hours);
-            self.write(&format!("debug/deps/{name}-{n:016x}.d"), &format!("/x/{name}: {source} b.rs\n"), hours);
+            self.write(
+                &format!("debug/deps/{name}-{n:016x}.d"),
+                &format!("/x/lib{name}-{n:016x}.rlib: {source} b.rs\n\n/x/{name}-{n:016x}.d: {source}\n"),
+                hours,
+            );
             self.write(&format!("debug/deps/lib{name}-{n:016x}.rlib"), &"x".repeat(50_000), hours);
         }
 
@@ -516,18 +529,42 @@ mod tests {
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&exe, &link).unwrap();
         assert!(!building(&slot));
-        let mut c = std::process::Command::new(&link)
-            .args(["--exact", "claude_tmp::tests::waits_for_the_parent", "--ignored"])
-            .env_remove("CARGO_TARGET_DIR")
-            .current_dir("/")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        let kid = crate::process::tests::Kid::waiting(&link, &[]);
         let running = building(&slot);
-        drop(c.stdin.take());
-        c.wait().unwrap();
+        drop(kid);
         std::fs::remove_file(&link).unwrap();
         assert!(running, "動かしているのに、気付かない");
+    }
+
+    /// cargo が作ったと書いていないものは、名前の形が同じでも残す
+    #[test]
+    fn files_cargo_did_not_make_are_kept() {
+        let s = Slot::new("foreign");
+        for n in 1..=5 {
+            s.unit("a", "lib-a", n, "src/lib.rs", 10 * n);
+        }
+        let mine = ["a-0000000000000005.log", "a-0000000000000005", "liba-0000000000000005.rlib.bak", "notes.o"];
+        mine.iter().for_each(|f| s.write(&format!("debug/deps/{f}"), "x", 100));
+        assert!(s.sweep().any());
+        assert!(!s.at("debug/deps/liba-0000000000000005.rlib").exists());
+        let left: Vec<_> = mine.iter().filter(|f| s.at(&format!("debug/deps/{f}")).exists()).collect();
+        assert_eq!(left.len(), mine.len(), "cargo の作っていないものを消した: 残り {left:?}");
+    }
+
+    /// 枠の外から、枠のものを組み立てている cargo も数える
+    #[test]
+    fn a_cargo_started_outside_the_slot_counts() {
+        let s = Slot::new("outside");
+        std::fs::write(s.0.join("Cargo.toml"), "").unwrap();
+        let link = std::env::temp_dir().join(format!("garenne-outside-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&s.0, &link).unwrap();
+        assert!(!building(&s.0));
+        let arg = format!("--manifest-path={}", link.join("Cargo.toml").display());
+        let kid = crate::process::tests::Kid::named("cargo", &arg);
+        let running = building(&s.0);
+        drop(kid);
+        std::fs::remove_file(&link).unwrap();
+        assert!(running, "外からの cargo に気付かない");
     }
 }

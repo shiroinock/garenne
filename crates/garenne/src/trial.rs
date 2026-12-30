@@ -6,6 +6,7 @@
 //! [`root`] の `trials.jsonl` に残す(置き場の中から流しても、同じところに書く)。
 
 use crate::discard::{self, Own};
+use crate::process::Now;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
@@ -66,7 +67,7 @@ pub fn list(measure: bool) -> Result<Vec<Trial>> {
 }
 
 fn list_in(root: &Path, measure: bool) -> Result<Vec<Trial>> {
-    let running = commands()?;
+    let running = Now::look()?;
     let mut out = Vec::new();
     let dir = match std::fs::read_dir(root) {
         Ok(d) => d,
@@ -107,27 +108,16 @@ fn read(root: &Path, p: &Path) -> Option<Trial> {
     Some(Trial { path, root: checkout, mark, made_ms: u64::try_from(at).ok()? * 1000, bytes: 0, alive: false })
 }
 
-/// 動いているプロセスの、コマンドの行と、作業フォルダ(置き場の中で組み立てているだけのものは、コマンドに場所が出ない)
-pub(crate) fn commands() -> Result<String> {
-    let all = crate::process::traces();
-    // 自分がいるはずなので、空なら読めていない
-    if all.is_empty() {
-        bail!("動いているものを調べられない");
-    }
-    Ok(all.join("\n"))
-}
-
 /// 置き場 `p` の中のものを指すコマンドか、中を作業フォルダにしたプロセスがあるか(置き場そのものを渡して片付けを頼む
 /// `verify.sh stop` などは数えない)、置き場のソケットを待っているものがあれば、動いている
-fn alive(p: &Path, running: &str) -> bool {
+fn alive(p: &Path, running: &Now) -> bool {
     // 短い別名で立てたものは、そちらの名前で動いている
     let short = p.parent().and_then(|r| std::fs::read_to_string(r.join(".short")).ok());
     let other = short.zip(p.file_name()).map(|(s, n)| Path::new(s.trim()).join(n));
     let other = other.filter(|o| std::fs::canonicalize(o).is_ok_and(|o| o == p));
     [Some(p.to_path_buf()), other].into_iter().flatten().any(|p| {
         let listens = |s: &str| std::os::unix::net::UnixStream::connect(p.join(s)).is_ok();
-        let inside = format!("{}/", p.display());
-        running.contains(&inside) || ["core.sock", "pty.sock", "tailscaled.sock"].iter().any(|s| listens(s))
+        running.uses(&p) || ["core.sock", "pty.sock", "tailscaled.sock"].iter().any(|s| listens(s))
     })
 }
 
@@ -162,7 +152,7 @@ pub fn trim(p: &Path) -> Result<u64> {
 
 fn trim_in(root: &Path, p: &Path) -> Result<u64> {
     let t = read(root, p).with_context(|| format!("試しの置き場でない: {}", p.display()))?;
-    if alive(&t.path, &commands()?) {
+    if alive(&t.path, &Now::look()?) {
         bail!("{} は、まだ動いている", t.path.display());
     }
     let mut dirs = Vec::new();
@@ -173,7 +163,7 @@ fn trim_in(root: &Path, p: &Path) -> Result<u64> {
     let _ = discard::file(&app);
     let real = std::fs::canonicalize(root)?;
     // 脇に置いたものは、置いた場所の名前で見る
-    let busy = |at: &Path| commands().map(|now| alive(&t.path, &now) || now.contains(&format!("{}/", at.display())));
+    let busy = |at: &Path| Now::look().map(|now| alive(&t.path, &now) || now.uses(at));
     for d in &dirs {
         let size = bytes(d);
         // 中に作業が入っていれば、残す
@@ -205,7 +195,7 @@ pub fn tidy(keep: crate::disk::Keep) {
 fn tidy_in(root: &Path, now: u64, built_ms: u64, max: u64) -> Result<()> {
     // 前に、消している途中で本体が終わったもの
     if let Ok(real) = std::fs::canonicalize(root) {
-        discard::resume(&real, |p| commands().map(|now| now.contains(&format!("{}/", p.display()))))?;
+        discard::resume(&real, |p| Now::look().map(|now| now.uses(p)))?;
     }
     sweep_in(root, now.saturating_sub(KEEP_MS))?;
     // 中身のあるものだけ(ほとんどは、もう片付いている)
@@ -240,7 +230,7 @@ fn tidy_in(root: &Path, now: u64, built_ms: u64, max: u64) -> Result<()> {
 /// 置き場を丸ごと消す。残すなら、わけを返す
 fn drop_place(root: &Path, t: &Trial) -> Result<()> {
     // 測っているあいだに動き出したものを消さないように、消す直前に見る
-    if alive(&t.path, &commands()?) {
+    if alive(&t.path, &Now::look()?) {
         bail!("動いている");
     }
     if let Some(w) = linked(&t.path) {
@@ -413,5 +403,22 @@ mod tests {
         tidy_in(&d, crate::store::now_ms() + KEEP_MS, BUILT_MS, u64::MAX).unwrap();
         assert!(!to.join("trials/aaaaaa").exists());
         std::fs::remove_dir_all(d.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    /// 置き場の外から、別の名前のリンク越しに動かしているものがあれば、動いている。終われば、片付けられる
+    #[test]
+    fn a_place_run_through_a_link_is_alive() {
+        let d = dir("linkrun");
+        let p = place(&d, "aaaaaa", "", 24);
+        let exe = p.join("base/target/tool");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let link = d.parent().unwrap().join("tool");
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        let kid = crate::process::tests::Kid::waiting(&link, &[]);
+        tidy_in(&d, crate::store::now_ms(), BUILT_MS, u64::MAX).unwrap();
+        assert!(exe.exists(), "動かしているのに、消した");
+        drop(kid);
+        tidy_in(&d, crate::store::now_ms(), BUILT_MS, u64::MAX).unwrap();
+        assert!(!exe.exists());
     }
 }

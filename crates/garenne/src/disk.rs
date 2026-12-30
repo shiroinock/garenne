@@ -131,15 +131,18 @@ pub fn told_lately(data: &Path) -> bool {
     text.lines().filter_map(|l| serde_json::from_str::<Tight>(l).ok()).any(|t| t.told && t.at_ms >= from)
 }
 
-/// 片付けても空きが足りないときの、知らせの文。`idle` は、使っていない枠の `target` と量
-pub fn low_text(mut idle: Vec<(PathBuf, u64)>, free: u64, limits: &Limits) -> String {
+/// 片付けても空きが足りないときの、知らせの文。`idle` は、使っていない枠の `target` と量(分からなければ None)
+pub fn low_text(idle: Option<Vec<(PathBuf, u64)>>, free: u64, limits: &Limits) -> String {
     let gb = |b: u64| format!("{:.1} GB", b as f64 / GB as f64);
-    idle.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
     let mut out = format!(
         "ディスクの空きが足りない(空き {}。残しておく {} GB)。作り直せる古い組み立ては片付けたが、足りないまま。",
         gb(free),
         limits.free_gb
     );
+    let Some(mut idle) = idle else {
+        return out + "使っていない枠は、確かめられなかった(`garenne doctor` で見る)。";
+    };
+    idle.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
     if idle.is_empty() {
         return out + "使っていない枠の target は無い。";
     }
@@ -148,11 +151,6 @@ pub fn low_text(mut idle: Vec<(PathBuf, u64)>, free: u64, limits: &Limits) -> St
         out.push_str(&format!("\n- {}\t{}", gb(b), crate::visible_line(&p.to_string_lossy())));
     }
     out
-}
-
-/// フォルダの大きさ
-pub fn size_of(p: &Path) -> u64 {
-    size(p, &mut HashSet::new()).0
 }
 
 /// きつく片付けたあとに、量り直して、前後を残す
@@ -243,10 +241,16 @@ pub fn free(p: &Path) -> Option<u64> {
     (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
 }
 
-/// garenne の作業が書くところのうち、いちばん少ない空き(枠だけ別のディスクに置いてあることがある)
+/// garenne の作業が書くところのうち、いちばん少ない空き(枠だけ別のディスクに置いてあることがある)。1つでも分からなければ、None
 pub fn least_free(data: &Path) -> Option<u64> {
     let own = [crate::worktree::root().ok(), Some(crate::trial::root()), crate::claude_tmp::root()];
-    own.iter().flatten().map(PathBuf::as_path).chain([data]).filter_map(free).min()
+    least_of(own.iter().flatten().map(PathBuf::as_path).chain([data]))
+}
+
+fn least_of<'a>(all: impl Iterator<Item = &'a Path>) -> Option<u64> {
+    // まだ無いフォルダは、できるところのディスクで見る
+    let there = |p: &'a Path| p.ancestors().find(|p| !matches!(p.try_exists(), Ok(false)));
+    all.map(|p| free(there(p)?)).collect::<Option<Vec<_>>>()?.into_iter().min()
 }
 
 /// 量るところ(あるものだけ)。リンクなら、本当の場所
@@ -464,6 +468,16 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 1);
         // 記録を書けなくても、量ったものは返る
         assert_eq!(measure(&d.join("none")).v, 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 空きを1つでも取れなければ、分からないとする。まだ無いフォルダは、できるところのディスクで見る
+    #[test]
+    fn free_space_is_unknown_unless_every_place_answers() {
+        let d = dir("least");
+        let (new, bad) = (d.join("not/yet"), PathBuf::from("a\0b"));
+        assert!(least_of([d.as_path(), &new].into_iter()).is_some());
+        assert_eq!(least_of([d.as_path(), &bad].into_iter()), None, "分からない場所があるのに、空きを答えた");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
