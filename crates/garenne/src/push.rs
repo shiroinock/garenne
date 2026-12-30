@@ -177,7 +177,7 @@ pub fn note_key(data_dir: &Path, ok: bool) {
 }
 
 /// 端末ごとの、通知の届け先
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Address {
     /// Apple が端末に渡した番号。エラーにも画面にも出さない
     pub token: String,
@@ -201,7 +201,7 @@ impl Address {
 }
 
 /// 1台に、何を伝え終えたか
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default, schemars::JsonSchema)]
 pub struct Told {
     /// アイコンの数字
     pub count: u32,
@@ -263,7 +263,7 @@ impl Told {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, schemars::JsonSchema)]
 struct Entry {
     to: Address,
     #[serde(default)]
@@ -272,7 +272,7 @@ struct Entry {
 
 /// 届け先と、伝え終えたこと。`<データの置き場>/push.json`(0600)。登録の記録(`phone.jsonl`)に足すと、前の版の本体が
 /// 読めない行とみなして登録をぜんぶ捨てるので、分ける
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, schemars::JsonSchema)]
 pub struct Push {
     #[serde(skip)]
     path: PathBuf,
@@ -284,6 +284,11 @@ pub struct Push {
     /// 書けていない変更がある
     #[serde(skip)]
     unsaved: bool,
+}
+
+/// ファイルの形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Push>(0)
 }
 
 impl Push {

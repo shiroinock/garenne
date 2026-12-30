@@ -245,6 +245,14 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// 記録の形を JSON で出す。`--compare <前の版の garenne>` なら、この版が書いた記録を、前の版が読めるかを言う(記録そのものは読まない)。
+    /// 終了コード:0 戻せる(見えなくなるものがあっても)、3 分からない、4 戻すと失うものがある
+    Records {
+        #[arg(long, value_name = "前の版の garenne")]
+        compare: Option<std::path::PathBuf>,
+        #[arg(long, requires = "compare")]
+        json: bool,
+    },
     /// 人が手で作った設定(Apple の鍵・1Password のアイテム・設定のファイルなど)の様子と、片付け方
     Setup {
         #[command(subcommand)]
@@ -1396,6 +1404,23 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         // 本体が立たないときに使うものなので、本体を立てない
+        Cmd::Records { compare: None, .. } => {
+            println!("{}", serde_json::to_string(&garenne::records::shapes())?);
+            return Ok(());
+        }
+        Cmd::Records { compare: Some(old), json } => {
+            let a = garenne::records::ask(old);
+            // 読み手が途中で閉じても(`| head -1` など)、「戻せる」の 0 で終わらない
+            if a.verdict.code() != 0 {
+                garenne_pty::fail_if_stdout_closes();
+            }
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&a)?);
+            } else {
+                garenne::records::print(&a);
+            }
+            std::process::exit(a.verdict.code());
+        }
         Cmd::Doctor { json } => {
             let r = garenne::doctor::run(&data).await?;
             if *json {
@@ -1634,6 +1659,7 @@ async fn run() -> Result<()> {
         | Cmd::Trials { .. }
         | Cmd::Disk { .. }
         | Cmd::Doctor { .. }
+        | Cmd::Records { .. }
         | Cmd::Setup { .. }
         | Cmd::Review { .. }
         | Cmd::Status { .. } => unreachable!(),

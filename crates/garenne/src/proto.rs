@@ -572,25 +572,25 @@ pub struct Notice {
     /// 人が画面で答えた質問(`garenne ask`)の ID。付けるのは本体だけで、ほかの知らせには無い(送り手の "human" は、
     /// ID を持たない呼び手のどれにも付くので、人の答えの印にはならない)。mod が、窓口に中身を渡してよいかを見る
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub answer: Option<String>,
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub ticket: Option<String>,
     /// 送り手の、どのタスクのことか(送り手はタスクを2つ持つことがある)。付けるのは本体だけで、前の版の記録と、タスクの外からの
     /// ものには無い
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub about: Option<String>,
     /// 1回の知らせごとの印。付けるのは本体だけ。置いたあと、知らせたと覚える前に本体が落ちても、立て直した本体が同じものを重ねない
     /// ように、置く前に決めてファイルに残す(`server/waits.rs`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub once: Option<String>,
     /// 窓口を起こす知らせ(渡せるチケットがある)。付けるのは本体だけで、文も本体が作る。mod が、窓口に中身を渡す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub wake: bool,
     /// ほかが聞いたことに人が答えたのを、窓口にも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
     /// 小さく出すことと件数から外す
@@ -602,7 +602,7 @@ pub struct Notice {
     pub pending: bool,
     /// 本文を途中で切った(`garenne inbox --peek --max-bytes` の出力だけ)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub cut: bool,
 }
 
