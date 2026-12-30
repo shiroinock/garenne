@@ -20,12 +20,23 @@ wait
 command -v node >/dev/null && node -e 'require("playwright")' 2>/dev/null || { echo "Playwright が無いので、PNG は書かない" >&2; exit 0; }
 shot() { node "$here/city_png.cjs" "$@"; }
 last=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import city; print(len(city.load(sys.argv[2])["marks"]) - 1)' "$here" "$out/city.html")
-shot "$out/city.html" "$out/city-light.png"
-shot "$out/city.html" "$out/city-dark.png" "theme=dark"
-shot "$out/city.html" "$out/city-select.png" "sel=store"
-shot "$out/city.html" "$out/city-time-1.png" "t=0"
-shot "$out/city.html" "$out/city-time-2.png" "t=$((last / 2))"
-cp "$out/city-light.png" "$out/city-time-3.png"
+base="over=loops,deps"
+shot "$out/city.html" "$out/city-light.png" "$base" &
+shot "$out/city.html" "$out/city-dark.png" "$base&theme=dark" &
+shot "$out/city.html" "$out/city-select.png" "$base&sel=store" &
+wait
+shot "$out/city.html" "$out/city-time-1.png" "$base&t=0" &
+shot "$out/city.html" "$out/city-time-2.png" "$base&t=$((last / 2))" &
+wait
+# 交通(数が traffic/ にあり、時点が合うときだけ、重なって写る)
+shot "$out/city.html" "$out/traffic.png" "over=traffic" &
+shot "$out/city.html" "$out/traffic-busy.png" "over=traffic&zoom=3&at=${BUSY:-gate}" &
+shot "$out/city.html" "$out/traffic-select.png" "over=traffic&sel=${PICK:-session}" &
+wait
+shot "$out/city.html" "$out/traffic-core.png" "over=traffic&kind=1" &
+shot "$out/city.html" "$out/traffic-rings.png" "over=traffic&way=rings" &
+shot "$out/city.html" "$out/traffic-dark.png" "over=traffic&theme=dark" &
+wait
 python3 "$here/city.py" --panels ways "$out/city.html" -o "$tmp/ways.html"
 shot "$tmp/ways.html" "$out/city-ways.png"
 if [ "$n" -gt 0 ]; then

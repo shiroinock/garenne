@@ -8,11 +8,13 @@
 :root {
   --paper: #f5eddb; --land: #fbf6ea; --road: #e9dcc0; --ink: #2b2a33; --soft: #66616a; --line: #8d8679;
   --rust: #1f5fbf; --mac: #1a8f5a; --iphone: #9a3d8f; --test: #77716a; --tool: #3f3b44; --knot: #cf2f1f;
+  --field: #ebe8cc; --grass: #a9ae78; --flow: #b4540a; --glow: #ffd45e;
   color-scheme: light;
 }
 [data-theme="dark"] {
   --paper: #15212f; --land: #1b2a3b; --road: #26394e; --ink: #eef3f7; --soft: #a9b8c6; --line: #6d8297;
   --rust: #4a86e0; --mac: #35a86b; --iphone: #b85ab0; --test: #93a1ae; --tool: #d5dee6; --knot: #e0523a;
+  --field: #1a2c33; --grass: #40604f; --flow: #e08a2c; --glow: #ffe08a;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -21,6 +23,7 @@ body { background: var(--paper); color: var(--ink); font: 14px/1.5 "Hiragino San
 #sheet { position: relative; height: 100vh; min-height: 720px; padding: 14px; display: flex; flex-direction: column; }
 #frame { position: relative; flex: 1; border: 1.5px solid var(--ink); outline: 1px solid var(--line); outline-offset: 4px; min-height: 0; overflow: hidden; }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#ground, #flow { pointer-events: none; }
 #view:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--rust); outline-offset: 2px; }
 .box { position: absolute; background: var(--paper); border: 1px solid var(--ink); }
 #legend { left: -1px; top: -1px; width: 286px; padding: 10px 12px; }
@@ -49,6 +52,22 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block
 #info td:last-child { text-align: right; }
 #info ul { margin: 2px 0 0; padding-left: 1.2em; }
 #info h3 { font-size: 13px; margin: 8px 0 0; }
+#panel { right: -1px; top: -1px; width: 344px; padding: 9px 12px 10px; font-size: 13px; line-height: 1.4; }
+#panel[hidden] { display: none; }
+#panel h2 { font-size: 16px; margin: 0; }
+#panel h3 { font-size: 13px; margin: 7px 0 1px; }
+#panel p { margin: 1px 0; color: var(--soft); }
+#panel p.warn { color: var(--ink); font-weight: bold; }
+#panel .choices { display: flex; flex-direction: column; gap: 3px; margin: 4px 0; }
+#panel .choices label { display: flex; align-items: center; gap: 6px; }
+#panel .choices select { flex: 1; min-height: 28px; padding: 2px 6px; max-width: none; }
+#panel svg { display: block; margin-top: 4px; }
+#panel table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+#panel td { border-top: 1px solid var(--line); padding: 1px 0; overflow-wrap: anywhere; }
+#panel td + td { text-align: right; white-space: nowrap; padding-left: 8px; }
+#over { display: flex; gap: 10px; align-items: center; border: 0; margin: 0; padding: 0; }
+#over legend { float: left; font-size: 13px; padding: 0; }
+#over input { accent-color: var(--ink); }
 #bar { display: flex; gap: 12px; align-items: center; padding: 14px 4px 0; flex-wrap: wrap; }
 #time { flex: 1 1 360px; min-width: 240px; }
 #time canvas { position: static; height: 34px; width: 100%; }
@@ -65,11 +84,12 @@ label { font-size: 13px; }
 #panels figure { position: relative; margin: 0; border: 1px solid var(--ink); overflow: hidden; }
 #panels figcaption { position: absolute; left: 0; top: 0; padding: 8px 14px; background: var(--paper); border-right: 1px solid var(--ink); border-bottom: 1px solid var(--ink); font-size: 14px; line-height: 1.45; }
 #panels figcaption b { font-size: 19px; display: block; }
-.shot #bar button, .shot #bar select, .shot #bar label { display: none; }
+.shot #bar button, .shot #bar select, .shot #bar label, .shot #over { display: none; }
 @media (max-width: 1080px) {
   #sheet { height: auto; }
   #frame { flex: none; height: auto; overflow: visible; }
   #view { position: relative; height: 62vh; }
+  #ground, #flow { height: 62vh; inset: 0 0 auto 0; }
   .box { position: static; width: auto !important; border-width: 1px 0 0; }
 }
 </style>
@@ -77,8 +97,11 @@ label { font-size: 13px; }
 <body>
 <div id="sheet">
   <div id="frame">
+    <canvas id="ground" aria-hidden="true"></canvas>
+    <canvas id="flow" aria-hidden="true"></canvas>
     <canvas id="view" tabindex="0" role="application" aria-label="街の立体図。左右の矢印で時間、上下の矢印で建物、Esc で選ぶのをやめる" aria-describedby="block"></canvas>
     <section class="box" id="legend" aria-label="凡例"></section>
+    <section class="box" id="panel" aria-label="重ねているもの" hidden></section>
     <section class="box" id="info" aria-live="polite" hidden></section>
     <section class="box" id="block" aria-label="題字欄"></section>
   </div>
@@ -86,6 +109,7 @@ label { font-size: 13px; }
     <button id="play" type="button">▶ 育つ様子</button>
     <div id="time"><canvas id="graph" aria-hidden="true"></canvas><input id="slider" type="range" min="0" step="1" aria-label="時間"></div>
     <div id="when"></div>
+    <fieldset id="over"><legend>重ねる</legend></fieldset>
     <label>建物 <select id="pick"></select></label>
     <label id="wayLabel">並べ方 <select id="way"></select></label>
     <button id="theme" type="button">暗い紙</button>

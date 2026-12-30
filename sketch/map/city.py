@@ -15,10 +15,13 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 
 import layout
+import overlay_traffic
 from city_data import gather
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARK = re.compile(r'<script type="application/json" id="data">(.*?)</script>', re.S)
+# 重ねるもの。{名前: 街に重ねるデータを作る関数(無ければ None)}。描くほうは overlay_<名前>.js で、足すのはこの1行とその1ファイル
+OVERLAYS = {"loops": None, "deps": None, "traffic": overlay_traffic.data}
 KINDS = ("rust", "mac", "iphone", "test", "tool")
 
 
@@ -65,7 +68,7 @@ def city(g, ways, jobs=4):
     for a, b in sorted(set().union(*(s["links"] for s in snaps))):
         if a != b:
             links.append([at[a], at[b], _runs([s["links"].get((a, b)) for s in snaps])])
-    return {
+    town = {
         "name": g["name"],
         "floor": layout.FLOOR,
         "commits": g["commits"],
@@ -86,13 +89,18 @@ def city(g, ways, jobs=4):
             for w, p in zip(ways, plans)
         },
     }
+    layers = {k: make(town) for k, make in OVERLAYS.items() if make}
+    town["layers"] = {k: v for k, v in layers.items() if v}
+    return town
 
 
 def page(data, title):
     with open(os.path.join(HERE, "city_page.html"), encoding="utf-8") as f:
         text = f.read()
-    with open(os.path.join(HERE, "city_draw.js"), encoding="utf-8") as f:
-        script = f.read()
+    script = ""
+    for name in ("city_draw", *("overlay_" + k for k in OVERLAYS), "city_sheet"):
+        with open(os.path.join(HERE, name + ".js"), encoding="utf-8") as f:
+            script += f.read()
     # 閉じタグに見える字を、JSON の中に残さない(よそのファイル名やコミットの題も入るため)
     body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     parts = {"TITLE": title.replace("&", "&amp;").replace("<", "&lt;"), "SCRIPT": script, "DATA": body}
