@@ -223,6 +223,17 @@ pub struct UsagePace {
     /// この期間の、これまでの数字(古いものから。間を空けて選ぶ)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<UsagePoint>,
+    /// 前の期間の、これまでの数字(古いものから。枠が戻るたびに1つに分ける)。いまの期間が始まって間もないときだけ(版 30 から)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<PastRound>,
+}
+
+/// 枠が戻って終わった、前の期間
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
+pub struct PastRound {
+    pub points: Vec<UsagePoint>,
+    /// 枠が戻ったのを見た時刻
+    pub ended_ms: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
@@ -233,6 +244,43 @@ pub struct UsagePoint {
 
 /// 画面に渡す点の間(一覧は変わるたびに丸ごと流すので、小さくしておく)
 const POINTS: u64 = 3 * HOUR;
+
+/// 期間が始まって間もないとき、グラフに、いまからこれだけ前までを足す
+const LOOK_BACK: u64 = 3 * DAY;
+
+/// 間を空けて点を選ぶ。最後の点は、いつも残す(戻る前に、どこまで使ったかが分かるように)
+fn thin(all: &[(u64, u32)]) -> Vec<UsagePoint> {
+    let mut out: Vec<UsagePoint> = Vec::new();
+    for (i, &(at_ms, used)) in all.iter().enumerate() {
+        if i + 1 == all.len() || out.last().is_none_or(|l| at_ms >= l.at_ms + POINTS) {
+            out.push(UsagePoint { at_ms, used });
+        }
+    }
+    out
+}
+
+/// いまの期間(`start` から)の前の、枠が戻って終わった期間(直近 [`LOOK_BACK`] の分だけ)
+fn before(agent: Agent, lines: &[Line], start: u64, now: u64) -> Vec<PastRound> {
+    let from = now.saturating_sub(LOOK_BACK);
+    if start <= from {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut round: Vec<(u64, u32)> = Vec::new();
+    let mut resets = None;
+    for l in lines.iter().filter(|l| l.agent == agent && (from..=now).contains(&l.at_ms)) {
+        let Some(w) = weekly(&l.windows) else { continue };
+        // 使い始めるまでは戻る時刻が動き続けるので、割合も下がったときだけ、戻ったと見る
+        let fell = round.last().is_some_and(|(_, used)| w.used < *used);
+        if fell && later_round(resets, w.resets_ms) {
+            out.push(PastRound { points: thin(&round), ended_ms: l.at_ms });
+            round.clear();
+        }
+        resets = w.resets_ms.or(resets);
+        round.push((l.at_ms, w.used));
+    }
+    out
+}
 
 /// 枠の長さ。名前から分かるものだけ(「週(Fable)」は週と同じ)
 fn span(name: &str) -> Option<u64> {
@@ -259,6 +307,7 @@ pub fn paces(usage: &AgentUsage, lines: &[Line], now: u64) -> Vec<UsagePace> {
             out_recent_ms: None,
             why: None,
             points: Vec::new(),
+            before: Vec::new(),
         };
         if w.name != WEEKLY {
             let resets = w.resets_ms.filter(|r| *r > now);
@@ -267,18 +316,22 @@ pub fn paces(usage: &AgentUsage, lines: &[Line], now: u64) -> Vec<UsagePace> {
         }
         let week = match week(usage.agent, Some(usage), now) {
             Ok(w) => w,
-            Err(why) => return UsagePace { why: Some(why), ..p },
+            Err(why) => {
+                // まだ使い始めていなければ、期間はいまから
+                if usage.at_ms.is_some_and(|at| now.saturating_sub(at) <= FRESH) && idle(usage.agent, w, now) {
+                    p.start_ms = Some(now);
+                    p.before = before(usage.agent, lines, now, now);
+                }
+                return UsagePace { why: Some(why), ..p };
+            }
         };
         p.start_ms = Some(week.start_ms);
+        p.before = before(usage.agent, lines, week.start_ms, now);
+        p.points = thin(&round(usage.agent, &week, lines, now));
         let got = match pace(usage.agent, Some(usage), lines, now) {
             Ok(got) => got,
             Err(why) => return UsagePace { why: Some(why), ..p },
         };
-        for (at_ms, used) in round(usage.agent, &week, lines, now) {
-            if p.points.last().is_none_or(|l| at_ms >= l.at_ms + POINTS) {
-                p.points.push(UsagePoint { at_ms, used });
-            }
-        }
         let round = |v: Option<f64>| v.map(|v| v.round() as u32);
         (p.end_mean, p.end_recent) = (round(got.end_mean()), round(got.end_recent()));
         [p.out_mean_ms, p.out_recent_ms] = got.runs_out();
@@ -384,7 +437,7 @@ mod tests {
         let starts: Vec<_> = got.iter().map(|p| p.start_ms).collect();
         assert_eq!(starts, [Some(START), Some(now - 4 * HOUR), None, None]);
         assert_eq!((got[0].end_mean, got[0].end_recent, &got[0].why), (Some(84), Some(84), &None));
-        assert_eq!(got[0].points.len(), 32);
+        assert_eq!((got[0].points.len(), got[0].before.len()), (33, 0));
         assert!(got[1..].iter().all(|p| p.why.is_none() && p.end_mean.is_none() && p.points.is_empty()));
         // 1回聞きそこねただけなら、前に取れた数字の見込みを見せ続ける
         let missed = AgentUsage { why: Some("時間切れ".into()), ..u.clone() };
@@ -392,6 +445,42 @@ mod tests {
         // 古い数字では、見込みを出さない
         let old = &paces(&u, &lines, now + HOUR)[0];
         assert!(old.why.as_ref().unwrap().contains("古い") && old.end_mean.is_none());
+    }
+
+    /// 枠が何度戻されても、使った分と、戻った所が見える
+    #[test]
+    fn the_screen_sees_what_was_used_before_a_window_was_put_back() {
+        let one = |lines: &[Line]| {
+            let l = lines.last().unwrap();
+            let u = AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: None };
+            paces(&u, lines, l.at_ms).remove(0)
+        };
+        let ends = |p: &UsagePace| -> Vec<_> {
+            p.before.iter().map(|r| (r.points.last().unwrap().used, r.ended_ms)).collect()
+        };
+        let mut lines: Vec<Line> = (0..=24).map(|h| line(START + h * HOUR, (h / 4) as u32, END)).collect();
+        // 戻ったあと、使い始めるまでは、戻る時刻が動き続ける
+        let back = START + 25 * HOUR;
+        lines.extend((0..5).map(|h| line(back + h * HOUR, 0, back + h * HOUR + WEEK)));
+        let p = one(&lines);
+        assert_eq!((p.start_ms, ends(&p)), (Some(back + 4 * HOUR), vec![(6, back)]));
+        assert!(p.points.is_empty() && p.why.unwrap().contains("使い始めて"));
+        // 使い始めてすぐでも、使った分は出す
+        let began = back + 4 * HOUR;
+        lines.extend((1..=10).map(|h| line(began + h * HOUR, h as u32, began + WEEK)));
+        let p = one(&lines);
+        assert_eq!((p.start_ms, ends(&p)), (Some(began), vec![(6, back)]));
+        assert_eq!(p.points.last().map(|p| p.used), Some(10));
+        assert!(p.end_mean.is_none() && p.why.is_some());
+        // もう一度戻った
+        let again = began + 11 * HOUR;
+        lines.push(line(again, 0, again + WEEK));
+        assert_eq!(ends(&one(&lines)), [(6, back), (10, again)]);
+        // 期間が3日進めば、前の期間は出さない
+        let later = began + 3 * DAY;
+        lines.truncate(lines.len() - 1);
+        lines.push(line(later, 20, began + WEEK));
+        assert!(one(&lines).before.is_empty());
     }
 
     #[test]

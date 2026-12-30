@@ -896,6 +896,28 @@
         }
       ]
     },
+    "PastRound": {
+      "description": "枠が戻って終わった、前の期間",
+      "properties": {
+        "ended_ms": {
+          "description": "枠が戻ったのを見た時刻",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "points": {
+          "items": {
+            "$ref": "#/$defs/UsagePoint"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "points",
+        "ended_ms"
+      ],
+      "type": "object"
+    },
     "PhoneDevice": {
       "properties": {
         "can_operate": {
@@ -3202,6 +3224,13 @@
       "properties": {
         "agent": {
           "$ref": "#/$defs/Agent"
+        },
+        "before": {
+          "description": "前の期間の、これまでの数字(古いものから。枠が戻るたびに1つに分ける)。いまの期間が始まって間もないときだけ(版 30 から)",
+          "items": {
+            "$ref": "#/$defs/PastRound"
+          },
+          "type": "array"
         },
         "end_mean": {
           "description": "期間の平均の速さで、終わりに使っている見込み(%。100 を越えることもある)",

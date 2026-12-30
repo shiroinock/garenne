@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 29
+let screenRevision: UInt32 = 30
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -405,6 +405,18 @@ enum Outcome: String, Codable, Equatable, Sendable, CaseIterable {
     case noticed
     /// 道具や許可が足りないなどで、通ったとも落ちたとも言えない
     case unverified
+}
+
+/// 枠が戻って終わった、前の期間
+struct PastRound: Codable, Equatable, Sendable {
+    /// 枠が戻ったのを見た時刻
+    var endedMs: UInt64
+    var points: [UsagePoint]
+
+    enum CodingKeys: String, CodingKey {
+        case endedMs = "ended_ms"
+        case points
+    }
 }
 
 struct PhoneDevice: Codable, Equatable, Sendable {
@@ -1489,6 +1501,8 @@ struct TicketView: Codable, Equatable, Sendable {
 /// 画面に見せる、枠ごとのペース。見込みがあるのは週の枠だけで、ほかの枠は期間の始まりだけを入れる
 struct UsagePace: Codable, Equatable, Sendable {
     var agent: Agent
+    /// 前の期間の、これまでの数字(古いものから。枠が戻るたびに1つに分ける)。いまの期間が始まって間もないときだけ(版 30 から)
+    var before: [PastRound]?
     /// 期間の平均の速さで、終わりに使っている見込み(%。100 を越えることもある)
     var endMean: UInt32?
     /// 直近24時間の速さで、終わりに使っている見込み(%)
@@ -1507,6 +1521,7 @@ struct UsagePace: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case agent
+        case before
         case endMean = "end_mean"
         case endRecent = "end_recent"
         case name
