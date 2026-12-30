@@ -490,6 +490,21 @@ pub(super) async fn new_head(core: &Arc<Core>, t: &crate::task::TaskRec) -> Resu
     Ok((!same && !raised && !heard).then_some(head))
 }
 
+/// 止まって聞いた commit(直してから上げたなら、上げたときのもの)のあとに進んでいるなら、中身も変わったか。進んでいなければ無し
+/// (`FlowProceed` が断る形と合わせる)
+pub(super) async fn moved(t: &crate::task::TaskRec) -> Option<bool> {
+    let f = t.flow.as_ref()?;
+    let crate::flow::FlowStatus::Asking { head: asked, .. } = &f.status else { return None };
+    let asked = f.raised_head.as_ref().or(asked.as_ref())?.clone();
+    let dir = PathBuf::from(&t.worktree);
+    let look = move || {
+        let git = |a: &str| crate::worktree::git(&dir, &["rev-parse", a]).ok();
+        let head = git("HEAD")?;
+        (head != asked).then(|| git("HEAD^{tree}") != git(&format!("{asked}^{{tree}}")))
+    };
+    tokio::task::spawn_blocking(look).await.ok().flatten()
+}
+
 /// 上限まで落ちた段が、直してコミットされたら、やり直すかを窓口に聞く(人の画面からは引っ込める)
 pub(super) async fn watch_fixed(core: Arc<Core>) {
     let every = std::env::var("GARENNE_FIXED_POLL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5000);

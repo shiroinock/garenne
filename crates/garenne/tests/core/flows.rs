@@ -1740,8 +1740,13 @@ fn idle_time_goes_on_after_the_core_restarts() {
     // 長く止まっていたあとでも、いきなり人に出さない
     l.crash();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    let night = serde_json::json!({ "alive": now - 3_600_000, "tasks": { (id): now - 3_600_000 } });
+    let night = serde_json::json!({ "alive": now - 3_600_000, "downs": [], "tasks": { (id): now - 3_600_000 } });
     std::fs::write(l.core.data().join("acted.json"), night.to_string()).unwrap();
+    l.restart_with(env);
+    assert!(shown(&l).is_empty());
+    // 記録が読めなければ、立ち上がったところから数える
+    l.crash();
+    std::fs::write(l.core.data().join("acted.json"), "x").unwrap();
     l.restart_with(env);
     assert!(shown(&l).is_empty());
 }

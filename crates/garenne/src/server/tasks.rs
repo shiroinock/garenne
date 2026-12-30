@@ -226,29 +226,37 @@ pub(super) fn handed(t: &crate::task::TaskRec, ask: &str) -> bool {
 struct Acted {
     /// 本体が動いていた、最後の時刻
     alive: u64,
-    /// タスクごとの、動いていない時間を数え始める時刻
+    /// 本体が止まっていた期間
+    downs: Vec<(u64, u64)>,
+    /// タスクごとの、セッションが最後に作業していた時刻
     tasks: std::collections::HashMap<String, u64>,
 }
 
-impl Acted {
-    /// 本体が止まっていたあいだ(Mac を切っていた夜など)は、だれも動けないので、動いていない時間に数えない
-    fn resumed(self, now: u64) -> std::collections::HashMap<String, u64> {
-        let down = now.saturating_sub(self.alive);
-        self.tasks.into_iter().map(|(id, at)| (id, (at + down).min(now))).collect()
-    }
+/// 覚えておく、止まっていた期間の数
+const DOWNS: usize = 200;
+
+/// `since` から `now` までのうち、本体が動いていた時間。止まっていたあいだ(Mac を切っていた夜など)は、だれも動けないので数えない
+fn awake(downs: &[(u64, u64)], since: u64, now: u64) -> u64 {
+    let down: u64 = downs.iter().map(|(from, to)| (*to).min(now).saturating_sub((*from).max(since))).sum();
+    now.saturating_sub(since).saturating_sub(down)
 }
 
 fn acted_file(data: &Path) -> PathBuf {
     data.join("acted.json")
 }
 
-/// 前の本体が見ていた、数え始める時刻(読めなければ、見ていないとする)
-pub(super) fn load_acted(data: &Path) -> std::collections::HashMap<String, u64> {
+/// 前の本体が見ていた、最後に作業していた時刻と、本体が止まっていた期間。読めなければ、いままでずっと止まっていたとする
+/// (立ち上がったところから数える)
+pub(super) fn load_acted(data: &Path) -> (std::collections::HashMap<String, u64>, Vec<(u64, u64)>) {
     let acted: Option<Acted> = std::fs::read(acted_file(data)).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    acted.unwrap_or_default().resumed(crate::store::now_ms())
+    let mut acted = acted.unwrap_or_default();
+    acted.downs.push((acted.alive, crate::store::now_ms()));
+    let old = acted.downs.len().saturating_sub(DOWNS);
+    acted.downs.drain(..old);
+    (acted.tasks, acted.downs)
 }
 
-/// 数え始める時刻を、1分おきに書く(終わったタスクの分は落とす。書けなくても、数え始めがずれるだけ)
+/// 最後に作業していた時刻と、本体が動いていることを、1分おきに書く(終わったタスクの分は落とす。書けなくても、数え始めがずれるだけ)
 pub(super) async fn keep_acted(core: Arc<Core>) {
     let every = std::env::var("GARENNE_ACTED_POLL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000);
     let mut failed = false;
@@ -263,7 +271,8 @@ pub(super) async fn keep_acted(core: Arc<Core>) {
             acted.retain(|id, _| open.contains(id));
             acted.clone()
         };
-        let (file, acted) = (acted_file(&core.data_dir), Acted { alive: crate::store::now_ms(), tasks });
+        let (file, acted) =
+            (acted_file(&core.data_dir), Acted { alive: crate::store::now_ms(), downs: core.downs.clone(), tasks });
         let write = move || {
             let tmp = file.with_extension("tmp");
             std::fs::write(&tmp, serde_json::to_vec(&acted)?)?;
@@ -333,19 +342,21 @@ pub(super) async fn left_idle(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &
     let now = crate::store::now_ms();
     // タスクのセッションが作業中なら、動いている。止まったら、そこから数える
     let acting = task_state(core, t).await == Doing::Acting;
-    let since = {
+    let seen = {
         let mut acted = core.acted.lock().unwrap_or_else(|e| e.into_inner());
-        let at = acted.entry(t.id.clone()).or_default();
-        *at = if acting { now } else { since.max(held).max(*at) };
-        *at
+        if acting {
+            acted.insert(t.id.clone(), now);
+        }
+        acted.get(&t.id).copied().unwrap_or(0)
     };
-    if now < since + idle_ms() {
+    let since = since.max(held).max(seen);
+    if awake(&core.downs, since, now) < idle_ms() {
         return None;
     }
     let dir = PathBuf::from(&t.worktree);
     let at = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["log", "-1", "--format=%ct"])).await;
     let at = at.ok().and_then(Result::ok).and_then(|s| s.trim().parse::<u64>().ok()).map_or(0, |s| s * 1000);
-    Some(now.saturating_sub(since.max(at))).filter(|w| *w >= idle_ms())
+    Some(awake(&core.downs, since.max(at), now)).filter(|w| *w >= idle_ms())
 }
 
 /// 前に人が文で答えていれば、その文と、そのあと何があったか(伝えたのに、また同じ質問が出たと見えないように)
@@ -440,13 +451,14 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
                 None => {
                     // 出すものは、どれも人の番だと見せる(件数と通知にも入る)
                     ask.stuck = !ask.human;
-                    // 上げずに出したものは、止まったときの commit のことを聞いている。そのあとの変更があれば、そのまま進めるは選べない
-                    if ask.human && super::flows::new_head(core, &t).await.is_ok_and(|h| h.is_some()) {
+                    // 聞いた commit のあとに進んでいれば、「このまま進める」は断るので、並べない
+                    if ask.choices.iter().any(|c| c.key == crate::ask::PROCEED)
+                        && let Some(changed) = super::flows::moved(&t).await
+                    {
                         ask.choices.retain(|c| c.key != crate::ask::PROCEED);
                         let b = ask.background.take().unwrap_or_default();
-                        let b =
-                            if b.contains(crate::ask::UNSEEN) { b } else { format!("{}\n\n{b}", crate::ask::UNSEEN) };
-                        ask.background = Some(b);
+                        let note = changed && !b.contains(crate::ask::UNSEEN);
+                        ask.background = Some(if note { format!("{}\n\n{b}", crate::ask::UNSEEN) } else { b });
                     }
                     if let Some(s) = after_words(&t, &ask.id).await {
                         let b = ask.background.take().unwrap_or_default();
@@ -933,12 +945,17 @@ mod acted_tests {
 
     #[test]
     fn time_while_the_core_is_down_is_not_counted() {
-        // 30 分動いていないところで止め、9時間あとに立ち上げても、30 分のまま
-        let (half, night) = (30 * 60_000, 9 * 3_600_000);
-        let acted = Acted { alive: 10 * night, tasks: [("t".to_string(), 10 * night - half)].into() };
-        assert_eq!(acted.resumed(11 * night)["t"], 11 * night - half);
-        // 時計が戻っていても、先の時刻にはしない
-        let acted = Acted { alive: 100, tasks: [("t".to_string(), 90)].into() };
-        assert_eq!(acted.resumed(50)["t"], 50);
+        let (half, hour) = (30 * 60_000, 3_600_000);
+        // 23 時から翌朝8時まで止まっていた
+        let downs = [(23 * hour, 32 * hour)];
+        assert_eq!(awake(&downs, 23 * hour - half, 32 * hour), half);
+        // 最後に書いたあと、止まるまでのあいだに始まったもの
+        assert_eq!(awake(&downs, 23 * hour + 10_000, 32 * hour + half), half);
+        // 立ち上がってから始まったもの
+        assert_eq!(awake(&downs, 33 * hour, 34 * hour), hour);
+        // 記録が無ければ、立ち上がったところから数える
+        assert_eq!(awake(&[(0, 32 * hour)], 5 * hour, 33 * hour), hour);
+        // 時計が戻っていても、落ちない
+        assert_eq!(awake(&[(50, 40)], 90, 45), 0);
     }
 }
