@@ -913,7 +913,7 @@ async fn wait_turn(sock: &Path, data: &Path, ask: &Ask) -> Result<Option<String>
             Ok(x) => x,
             Err(e) => {
                 let why = format!("{e:#}");
-                if why.contains(crate::server::STOPPING) {
+                if why.contains(crate::proto::STOPPING) {
                     swapping.get_or_insert_with(Instant::now);
                 }
                 match swapping {

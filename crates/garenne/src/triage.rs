@@ -139,6 +139,8 @@ const WATCHED: &[Watch] = &[
         paths: &[
             "crates/garenne/src/triage.rs",
             "crates/garenne/src/permit.rs",
+            // 人の許しを、いつ取り消すか
+            "crates/garenne/src/recall.rs",
             "crates/garenne/src/merge.rs",
             "crates/garenne/src/gate.rs",
             "crates/garenne/src/github.rs",

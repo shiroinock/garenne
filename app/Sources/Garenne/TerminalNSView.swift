@@ -110,7 +110,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     // MARK: - 大きさ
 
-    /// 大きさを伝える予定(サイドバーの開け閉めのように、1コマごとに大きさが変わるあいだは伝えず、
+    /// 大きさを伝える予定(窓の端を引いているときのように、1コマごとに大きさが変わるあいだは伝えず、
     /// 止まってから一度だけ伝える。毎コマ伝えると、PTY の大きさが変わるたびに中のプログラムが描き直して引っかかる)
     private var pendingSize: DispatchWorkItem?
 

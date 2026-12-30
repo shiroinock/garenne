@@ -36,7 +36,6 @@ extension SelfTest {
             do { _ = try await GarenneCLI.run(args, env: id.map { ["GARENNE_SESSION_ID": $0] } ?? [:]) } catch { log("SELFTEST BAD cli \(args.first ?? "") \(error.localizedDescription)") }
         }
         log("SELFTEST start")
-        SidebarState.shared.close()
         await rest(1)
         window()?.setFrame(NSRect(x: 60, y: 60, width: 1440, height: 900), display: true)
         await rest(4)

@@ -1243,10 +1243,6 @@ enum SelfTest {
             Task { await answerOut() }
             return
         }
-        if mode == "board" {
-            board()
-            return
-        }
         if mode == "status" {
             statusBar()
             return
@@ -1261,18 +1257,6 @@ enum SelfTest {
         }
         if mode == "zoom" {
             zoom()
-            return
-        }
-        if let mode, mode == "first-board" {
-            Task { await firstOpen() }
-            return
-        }
-        if mode == "slide" {
-            slide()
-            return
-        }
-        if mode == "sidebar" {
-            sidebar()
             return
         }
         if mode == "tiles" {
