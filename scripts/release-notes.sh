@@ -25,8 +25,9 @@ if since:
         h, parents, subject, body = line.strip("\n").split("\0")
         m = re.match(r"Merge pull request #(\d+) ", subject)
         title = (body.strip().splitlines() or [subject])[0] if m else subject
-        # 題は、そのままの字で出す(HTML・Markdown・@ の呼びかけとして効かせない)
+        # 題は、そのままの字で出す(HTML・Markdown・@ の呼びかけ・リンクとして効かせない)
         title = re.sub(r"([\\`*_\[\]<>&#|~])", r"\\\1", title).replace("@", "@\u200b")
+        title = re.sub(r"(?i)(://|www\.)", lambda u: u[0][0] + "\u200b" + u[0][1:], title)
         files = git("diff", "--name-only", f"{h}^1", h).splitlines()
         ships = any(SHIPS.search(f) and not TESTS.search(f) for f in files)
         (shown if ships else rest).append(f"- {title}" + (f" (#{m[1]})" if m else ""))
@@ -43,16 +44,16 @@ print(f"""
 Apple シリコンの Mac(macOS 26 から)だけで動く。`git` と `gh` が要る。
 
 ```sh
-gh release download build-{name.split('-')[1]} --repo shiroinock/garenne --pattern '{name}'
+gh release download build-{name.split('-')[1]} --repo shiroinock/garenne --pattern '{name}' &&
 gh attestation verify {name} --repo shiroinock/garenne \\
-  --signer-workflow shiroinock/garenne/.github/workflows/release.yml --source-digest {commit} --deny-self-hosted-runners
+  --signer-workflow shiroinock/garenne/.github/workflows/release.yml --source-digest {commit} --deny-self-hosted-runners &&
 tar -xzf {name}
 ```
 
-2行めは、この版が、このリポジトリの main から GitHub の Mac で組み立てられたことを確かめる。通らなければ、使わない。
+2行めは、この版が、このリポジトリの上の commit から、GitHub の Mac で組み立てられたことを確かめる。通らなければ、広げない。
 できたフォルダの `Garenne.app` を開く(同じフォルダの `core` と離さない)。
 
 Apple の開発者の署名はまだ付いていない。ブラウザで落とすと、macOS が開くのを止めるので、上のように `gh` で落とす。
 
-使っている部品のライセンスは、`core/share/garenne/THIRD-PARTY-NOTICES.txt` にある。""")
+使っている部品のライセンスは、`core/share/garenne/third-party-licenses.txt` にある。""")
 PY

@@ -189,6 +189,7 @@ jobs:
 
       # A published release is never touched.
       - name: Draft the release
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -203,10 +204,7 @@ jobs:
           old="$(awk -F'\t' '$3 == "true" { print $2 }' <<< "$all")"
           gh release create "build-$BUILD" --draft --target "$GITHUB_SHA" --title "$BUILD (${GITHUB_SHA:0:7})" \
             --notes-file release/notes.md "release/$FILE" release/release.json
-          # The older drafts go only after the new one is there. One may have been published in the meantime.
-          for id in $old; do
-            [ "$(gh api "repos/$GH_REPO/releases/$id" --jq .draft)" != true ] || gh api -X DELETE "repos/$GH_REPO/releases/$id"
-          done
+          echo "old=$(tr '\n' ' ' <<< "$old")" >> "$GITHUB_OUTPUT"
 
       # A draft can be seen only by those who can write here. This says, to anyone who can read, that it is ready.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -215,3 +213,14 @@ jobs:
           path: release/release.json
           retention-days: 30
           if-no-files-found: error
+
+      - name: Delete the older drafts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OLD: ${{ steps.draft.outputs.old }}
+        run: |
+          # The older drafts go only after the new one is there. One may have been published in the meantime.
+          for id in $OLD; do
+            [ "$(gh api "repos/$GH_REPO/releases/$id" --jq .draft)" != true ] || gh api -X DELETE "repos/$GH_REPO/releases/$id"
+          done

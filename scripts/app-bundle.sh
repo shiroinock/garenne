@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 組み立てた画面を .app に包む(scripts/app.sh と scripts/release.sh が使う)。
 #
-# 使い方: scripts/app-bundle.sh <画面の実行ファイル> <できる .app> <版> <CFBundleVersion> [--core <本体のフォルダ>] [--links] [--ghostty <share>]
+# 使い方: scripts/app-bundle.sh <画面の実行ファイル> <できる .app> <版> <CFBundleVersion> --licenses <一覧> [--core <本体のフォルダ>] [--links] [--ghostty <share>]
+#   --licenses  第三者の部品のライセンスの一覧(本体の share/garenne/third-party-licenses.txt)を、中に入れる。無いか空なら落ちる
 #   --core   本体と持ち手の場所(その bin/garenne と bin/garenne-pty)を Info.plist に書く。無ければ書かない(リリースは、入れる
 #            場所を知らずに作るので)
 #   --links  garenne:// のリンクを受ける
@@ -10,13 +11,14 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-[ $# -ge 4 ] || { echo "使い方: app-bundle.sh <実行ファイル> <.app> <版> <CFBundleVersion> [--core <フォルダ>] [--links]" >&2; exit 2; }
+[ $# -ge 4 ] || { echo "使い方: app-bundle.sh <実行ファイル> <.app> <版> <CFBundleVersion> --licenses <一覧> [--core <フォルダ>] [--links]" >&2; exit 2; }
 bin="$1" app="$2" version="$3" build="$4"
 shift 4
-core='' urls='' ghostty=''
+core='' urls='' ghostty='' licenses=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --core) core="$2"; shift 2 ;;
+    --licenses) licenses="$2"; shift 2 ;;
     --ghostty) ghostty="$2"; shift 2 ;;
     --links)
       urls='<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>io.github.shiroinock.garenne.quote</string><key>CFBundleURLSchemes</key><array><string>garenne</string></array></dict></array>'
@@ -26,6 +28,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$app" in *.app | *.app.tmp) ;; *) echo ".app を渡す: $app" >&2; exit 2 ;; esac
+[ -s "$licenses" ] || { echo "部品のライセンスの一覧が無いか、空: $licenses" >&2; exit 1; }
 [ ! -e "$app" ] || { echo "もうある: $app" >&2; exit 1; }
 
 # 無いと、アプリが立てた子のどれかが落ちたときに、アプリも終わる(わけは app/Package.swift)
@@ -40,10 +43,12 @@ places=
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Garenne"
+cp "$licenses" "$app/Contents/Resources/third-party-licenses.txt"
 if [ -n "$ghostty" ]; then
   # terminfo は、Ghostty が share/ghostty の隣に探す
   mkdir -p "$app/Contents/Resources/ghostty/share"
-  cp -R "$ghostty/ghostty" "$ghostty/terminfo" "$app/Contents/Resources/ghostty/share/"
+  # シェルの統合は入れない。画面は使わず(GhosttyRuntime.swift の shell-integration = none)、GPL のファイルがある
+  tar -C "$ghostty" --exclude 'ghostty/shell-integration' -cf - ghostty terminfo | tar -C "$app/Contents/Resources/ghostty/share" -xf -
   cp "$root/app/ThirdParty/ghostty/LICENSE" "$app/Contents/Resources/ghostty/LICENSE"
 fi
 # アイコン:app/Icon/AppIcon.png(角を丸めて影を付けた 1024px)から、macOS の sips と iconutil で .icns を作る

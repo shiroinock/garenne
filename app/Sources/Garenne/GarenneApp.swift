@@ -8,6 +8,19 @@ import SwiftUI
 /// 画面のシェルは、PTY の持ち手のセッション(ID は terminal.id に覚える)。本体が立てたセッションには `garenne attach` でつなぐ。
 /// 画面を閉じても、選び替えても、持ち手の中のセッションは生き残る。
 @main
+enum Entry {
+    static func main() {
+        // 使うプログラムの場所を書いて終わる(scripts/release.sh が、配る形のアプリを確かめる)。画面には触らない
+        let args = CommandLine.arguments
+        if args.count == 3, args[1] == "--print-program", let key = ["garenne": "GARENNE_BIN", "garenne-pty": "GARENNE_PTY"][args[2]] {
+            guard let path = Launch.binary(args[2], envKey: key) else { exit(1) }
+            print(path)
+            exit(0)
+        }
+        GarenneApp.main()
+    }
+}
+
 struct GarenneApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
