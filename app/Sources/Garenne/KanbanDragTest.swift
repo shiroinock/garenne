@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import Backstage
+import ObjectiveC
 
 /// 札を引いて置く動きの試し。引き始めと、置いたあとは本物を通し、あいだ(macOS がマウスを追うところ)だけを飛ばす。
 /// 人のマウスは動かさない
@@ -41,21 +42,59 @@ enum DragTest {
         return false
     }
 
-    /// 窓の左上から見た `from` を押して引き、`to` に置く。引き始めたか、受け取られたかを返す
-    static func drag(_ w: NSWindow, _ from: CGPoint, _ to: CGPoint) async -> (began: Bool, dropped: Bool) {
+    /// 窓の上の端を、画面の上の端に合わせる。小さい画面で大きい窓を試すと、押す所が画面の外に出る(人は、画面の外からは引けない)
+    static func onScreen(_ w: NSWindow) {
+        guard let s = w.screen ?? NSScreen.main else { return }
+        w.setFrameOrigin(NSPoint(x: s.frame.minX, y: s.frame.maxY - w.frame.height))
+    }
+
+    /// 引き始めるかだけを見る(どこにも置かない)。始まらないわけを、条件を変えて見分けるため
+    static func begins(_ w: NSWindow, _ from: CGPoint, _ name: String) async -> Bool {
+        await pull(w, from, name)
+        guard let (items, session, source) = caught else { return false }
+        source.draggingSession?(session, endedAt: w.convertPoint(toScreen: NSPoint(x: from.x, y: w.frame.height - from.y)), operation: [])
+        return !items.isEmpty
+    }
+
+    /// `from` を押して、下へ 24 引き、離す。引き始めは `caught` に入る。どこまで届いたかを、記録に出す
+    private static func pull(_ w: NSWindow, _ from: CGPoint, _ name: String) async {
         // macOS には、試しが終わるまでずっと渡さない(ここだけ止めて戻すと、遅れて届いた引き始めが、本物になる)
         Backstage.holdDrags()
         Backstage.onDrag = took
         caught = nil
-        func at(_ p: CGPoint) -> NSPoint { NSPoint(x: p.x, y: w.frame.height - p.y) }
+        let at = NSPoint(x: from.x, y: w.frame.height - from.y), place = w.convertPoint(toScreen: at)
+        let hit = w.contentView?.superview?.hitTest(at)
+        var chain: [NSView] = []
+        var v = hit
+        while let x = v { chain.append(x); v = x.superview }
+        let hands = chain.flatMap(\.gestureRecognizers)
+        /// 引く動きを見分けるものの、いまの段(0 待ち・1 始まった・2 続いている・3 終わった・4 取りやめ・5 違った)
+        func states() -> String { hands.map { "\($0.state.rawValue)" }.joined() }
+        SelfTest.log("SELFTEST pull \(name) 押す所=\(place) 画面の中=\(NSScreen.screens.contains { $0.frame.contains(place) }) 画面=\(w.screen?.frame.debugDescription ?? "無し") 窓=\(w.frame) 当たる=\(hit.map { "\(type(of: $0))" } ?? "無し") 押しているボタン=\(NSEvent.pressedMouseButtons)")
+        SelfTest.log("SELFTEST pull \(name) 見分けるもの=\(hands.map { "\(type(of: $0))" })")
+        let seen = Seen(hit)
+        let start = ProcessInfo.processInfo.systemUptime
+        var steps = [states()]
         send(w, .leftMouseDown, from)
+        steps.append(states())
         for i in 1...6 {
             try? await Task.sleep(for: .milliseconds(30))
             send(w, .leftMouseDragged, CGPoint(x: from.x, y: from.y + CGFloat(i) * 4))
+            steps.append(states())
         }
         // 引き始めは、画面の部品の都合で、あとから届く
         for _ in 0..<100 where caught == nil { try? await Task.sleep(for: .milliseconds(20)) }
+        let waited = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        steps.append(states())
         send(w, .leftMouseUp, CGPoint(x: from.x, y: from.y + 24))
+        steps.append(states())
+        SelfTest.log("SELFTEST pull \(name) 始まった=\(caught != nil) \(waited)ms 段=\(steps.joined(separator: ">")) 届いた=\(seen.end())")
+    }
+
+    /// 窓の左上から見た `from` を押して引き、`to` に置く。引き始めたか、受け取られたかを返す
+    static func drag(_ w: NSWindow, _ from: CGPoint, _ to: CGPoint) async -> (began: Bool, dropped: Bool) {
+        func at(_ p: CGPoint) -> NSPoint { NSPoint(x: p.x, y: w.frame.height - p.y) }
+        await pull(w, from, "drag")
         guard let (items, session, source) = caught, !items.isEmpty else { return (false, false) }
         // 引き終わったことも伝える(伝えないと、次に引き始められない)
         defer { source.draggingSession?(session, endedAt: w.convertPoint(toScreen: at(to)), operation: .copy) }
@@ -92,6 +131,33 @@ enum DragTest {
         let session = NSDraggingSession()
         caught = (items, session, source)
         return session
+    }
+
+    /// 押した所の view に、押す・引く・離すが届いた数。届いたものは、そのまま元の動きに渡す
+    @MainActor private final class Seen {
+        private var counts = [0, 0, 0]
+        private var undo: [() -> Void] = []
+
+        init(_ v: NSView?) {
+            guard let v else { return }
+            typealias Take = @convention(c) (AnyObject, Selector, NSEvent) -> Void
+            for (n, s) in [#selector(NSResponder.mouseDown(with:)), #selector(NSResponder.mouseDragged(with:)), #selector(NSResponder.mouseUp(with:))].enumerated() {
+                guard let m = class_getInstanceMethod(type(of: v), s) else { continue }
+                let old = method_getImplementation(m), run = unsafeBitCast(old, to: Take.self)
+                let imp = imp_implementationWithBlock({ [weak self, weak v] me, e in
+                    if me === v { self?.counts[n] += 1 }
+                    run(me, s, e)
+                } as @convention(block) (AnyObject, NSEvent) -> Void)
+                method_setImplementation(m, imp)
+                undo.append { method_setImplementation(m, old) }
+            }
+        }
+
+        func end() -> String {
+            undo.reversed().forEach { $0() }
+            undo = []
+            return "押す\(counts[0])・引く\(counts[1])・離す\(counts[2])"
+        }
     }
 
     @MainActor private final class Info: NSObject, @preconcurrency NSDraggingInfo {
