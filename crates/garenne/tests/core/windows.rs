@@ -237,3 +237,84 @@ fn xcrun_run_by_agents_does_not_start_simulators() {
     let o = c.stdin(Stdio::null()).output().unwrap();
     assert_eq!((String::from_utf8_lossy(&o.stdout).as_ref(), o.stderr.len()), ("[simctl]\n[list]\n", 0), "{o:?}");
 }
+
+/// エージェントの呼ぶ git は、枠を持つリポジトリの共用の設定を書き換えない。ふだんの仕事と、試しのリポジトリは止めない
+#[test]
+fn git_run_by_agents_keeps_the_shared_settings() {
+    let l = Launcher::new();
+    ok(&l.cli(&["start", "claude", "x"]));
+    let garenne = l.out("claude").iter().find_map(|l| l.strip_prefix("ENV GARENNE=").map(String::from)).unwrap();
+    let gate = std::path::Path::new(&garenne).parent().unwrap().to_path_buf();
+    // 枠の置き場に worktree を持つリポジトリと、持たない試しのもの
+    let repo = repo_with_origin(&l.core.dir);
+    let slot = l.core.dir.join("wt/a/slot-1");
+    git_in(&repo, &["worktree", "add", "-q", "-b", "work", slot.to_str().unwrap()]);
+    let toy = l.core.dir.join("toy");
+    std::fs::create_dir(&toy).unwrap();
+    git_in(&toy, &["init", "-q"]);
+    let odd = l.core.dir.join("odd");
+    std::fs::create_dir_all(odd.join("git")).unwrap();
+    let config = || std::fs::read_to_string(repo.join(".git/config")).unwrap();
+    let before = config();
+    let run = |dir: &std::path::Path, script: &str| {
+        let mut c = clean("/bin/sh");
+        c.args(["-c", script]).current_dir(dir).stdin(Stdio::null());
+        // `git` という名前のフォルダがあっても、本物と間違えない
+        c.env("PATH", format!("{}:{}:{}", gate.display(), odd.display(), std::env::var("PATH").unwrap()));
+        c.envs(LOCAL_GIT);
+        // 試しのために置き場を変えても、守るリポジトリは変わらない
+        c.env("GARENNE_WORKTREES", "/nowhere").env("GARENNE_DATA_DIR", l.core.data());
+        c.env("REPO", &repo).env("TOY", &toy).output().unwrap()
+    };
+    for bad in [
+        "slot=; git -C \"$slot\" remote set-url origin /tmp/x",
+        "slot=; git -C \"$slot\" config url./tmp/x.insteadOf https://github.com/me/proj",
+        "git config user.email other@example.com",
+        "git config core.hooksPath hooks",
+        "git remote add other /tmp/x",
+        "git config user.name t --global",
+        "cd / && git config -zf \"$REPO/.git/config\" user.name t",
+        "git config --add remote.origin.url \"$(git config remote.origin.url)\"",
+        "GIT_CONFIG=/dev/null git remote set-url origin /tmp/x",
+        "cd / && git config -f\"$REPO/.git/config\" user.name t",
+        "git config --file \"$REPO/.git/config\" user.name t",
+        "cd / && git -C \"$REPO\" config --unset remote.origin.url",
+    ] {
+        let o = run(&slot, bad);
+        assert_eq!(o.status.code(), Some(1), "{bad}: {o:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("共用のリポジトリの設定"), "{bad}: {o:?}");
+        assert_eq!(config(), before, "{bad}");
+    }
+    for good in [
+        "test \"$(git remote get-url origin)\" = \"$(git config remote.origin.url)\"",
+        "echo x > x && git add x && git -c user.name=t -c user.email=t@example.com commit -qm 'config remote'",
+        "git push -q -u origin work && git fetch -q origin && git config branch.work.description d",
+        "git -C \"$TOY\" remote add origin /tmp/x && git -C \"$TOY\" config user.name t",
+        "cd \"$TOY\" && git -C '' remote set-url origin /tmp/y",
+        "git config -f\"$TOY/x.cfg\" user.name t && test \"$(git config -t bool core.bare)\" = false",
+        "GIT_CONFIG=\"$TOY/y.cfg\" git config user.name t",
+        "git config -zf \"$TOY/z.cfg\" user.name t",
+        "git remote set-url origin \"$(git config remote.origin.url)\" && git config core.bare false && git config --bool core.bare false && git config --replace-all core.bare false",
+        "cp -R \"$REPO\" \"$TOY/copy\" && git -C \"$TOY/copy\" remote set-url origin /tmp/z",
+        // 呼んだ人の環境変数を変えない
+        "export old=a me=b d=c real=e; test \"$(git -c alias.x='!echo $old$me$d$real' x)\" = abce",
+        "printf 'a b\\n' | git hash-object --stdin | grep -q .",
+    ] {
+        ok(&run(&slot, good));
+    }
+    assert!(config().contains("[branch \"work\"]"), "{}", config());
+    assert_eq!(git_in(&toy, &["remote", "get-url", "origin"]), "/tmp/y");
+    let kept = std::fs::read_to_string(l.core.data().join("window-gates.jsonl")).unwrap();
+    assert!(kept.lines().count() == 12 && !kept.contains("/tmp/x"), "{kept}");
+    // 本物の終わり方を、そのまま返す
+    assert_eq!(run(&slot, "git rev-parse --verify -q nothing").status.code(), Some(1));
+    // 包みを知らない前の版に戻しても、止まらない
+    let old = l.core.dir.join("old");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::copy(gate.join("git"), old.join("git")).unwrap();
+    std::fs::write(old.join("garenne"), "#!/bin/sh\necho '知らない' >&2\nexit 2\n").unwrap();
+    std::fs::set_permissions(old.join("garenne"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", old.display(), std::env::var("PATH").unwrap());
+    let o = clean("git").args(["config", "user.name", "t"]).current_dir(&toy).env("PATH", path).output().unwrap();
+    assert!(o.status.success() && o.stderr.is_empty(), "{o:?}");
+}
