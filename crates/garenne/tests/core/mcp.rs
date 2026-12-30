@@ -322,7 +322,7 @@ fn a_permission_is_asked_in_the_fixed_form() {
     let l = Launcher::new();
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"]));
     let desk = desk.trim();
-    let full = json!({"target":"古い枝","what":"枝を消す","reasons":["消すこと"],"if_yes":"消す","if_no":"残す",
+    let full = json!({"target":"古いブランチ","what":"ブランチを消す","reasons":["消すこと"],"if_yes":"消す","if_no":"残す",
                       "silence":"wait","change":"一覧が短くなる","harm":"無い"});
     // 本体が、CLI と同じわけで断る(空の項目・表に無い理由)
     for (k, v, why) in [("harm", json!(" "), "悪くなること"), ("reasons", json!(["念のため"]), "念のため")]
