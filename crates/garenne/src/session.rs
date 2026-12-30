@@ -618,14 +618,14 @@ pub fn claim_garenne(data: &Path, exe: &Path) -> Result<()> {
     let target = target.to_str().context("garenne の場所が UTF-8 でない")?;
     garenne_pty::create_private_dir(data)?;
     let tmp = data.join(format!(".{CURRENT_GARENNE}.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    let _ = crate::discard::file(&tmp);
     {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         writeln!(f, "{}\n{target}", crate::proto::VERSION)?;
     }
-    std::fs::rename(&tmp, data.join(CURRENT_GARENNE))?;
+    crate::discard::swap(&tmp, &data.join(CURRENT_GARENNE))?;
     Ok(())
 }
 
@@ -728,9 +728,9 @@ fn relink(link: &Path, target: &Path) -> Result<()> {
     }
     let dir = link.parent().context("リンクの置き場が無い")?;
     let tmp = dir.join(format!(".garenne.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    let _ = crate::discard::file(&tmp);
     std::os::unix::fs::symlink(target, &tmp)?;
-    std::fs::rename(&tmp, link)?;
+    crate::discard::swap(&tmp, link)?;
     Ok(())
 }
 

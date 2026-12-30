@@ -85,7 +85,7 @@ async fn look(core: &Arc<Core>) -> Result<()> {
                 let (file, text) = (file.clone(), serde_json::to_vec(&told)?);
                 tokio::task::spawn_blocking(move || {
                     let tmp = file.with_extension("tmp");
-                    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &file))
+                    std::fs::write(&tmp, text).and_then(|()| crate::discard::swap(&tmp, &file))
                 })
                 .await??;
             }

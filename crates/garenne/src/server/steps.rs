@@ -213,7 +213,7 @@ impl<'a> StepCtx<'a> {
                 || running(lock().get(&id), n),
             );
             let got = read(&c.data_dir, &file);
-            let _ = std::fs::remove_file(&file);
+            let _ = crate::discard::file(&file);
             // 終わり方によらず、段が残した試しの置き場から、組み立てたものを消す(まだ動いているものは、触らずに残る)
             crate::trial::trim_step(&mark);
             crate::trial::tidy();
