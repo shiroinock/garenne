@@ -89,9 +89,15 @@ impl Pr {
             failed: of(&|x| x.ok == Some(false)),
             waiting,
             skipped,
-            files: c.changed,
+            files: c.files.len(),
             some: c.files.iter().take(MAX_FILES).map(|f| other_line(f)).collect(),
-            guards: c.files.iter().filter(|f| crate::permit::guards(f)).map(|f| other_line(f)).collect(),
+            guards: c
+                .files
+                .iter()
+                .chain(&c.before)
+                .filter(|f| crate::permit::guards(f))
+                .map(|f| other_line(f))
+                .collect(),
         }
     }
 
@@ -116,10 +122,10 @@ impl Pr {
         out
     }
 
-    /// 「注意の要るマージ」に当たるのに、選んだ決まりに入っていないなら、そのわけ
-    pub fn unsaid(&self, reasons: &[Kind]) -> Option<String> {
+    /// 「注意の要るマージ」に当たるのに、選んだ決まりに入っていないなら、そのわけ。`level` は、いまの表でのその決まり
+    pub fn unsaid(&self, reasons: &[Kind], level: Level) -> Option<String> {
         let merge = reasons.iter().any(|k| !NOT_MERGE.contains(k)) && !reasons.contains(&Kind::MergeOther);
-        Some(self.careful()).filter(|f| merge && !f.is_empty()).map(|f| f.join("、"))
+        Some(self.careful()).filter(|f| merge && level == Level::Ask && !f.is_empty()).map(|f| f.join("、"))
     }
 
     fn checks(&self) -> String {
@@ -161,8 +167,8 @@ fn kind(name: &str) -> Option<Kind> {
     RULES.iter().find(|r| r.name == name.trim() || r.kind.name() == name.trim()).map(|r| r.kind)
 }
 
-/// PR のマージでないことの許しにだけ使う決まり(これだけなら、「注意の要るマージ」を求めない)
-const NOT_MERGE: [Kind; 4] = [Kind::PrMeta, Kind::Post, Kind::Request, Kind::Tickets];
+/// PR のマージでないことの許しにも使う決まり(これだけなら、「注意の要るマージ」を求めない。当たるところは、文にいつも出す)
+const NOT_MERGE: [Kind; 5] = [Kind::PrMeta, Kind::Post, Kind::Request, Kind::Tickets, Kind::Publish];
 /// PR にしか当たらない決まり
 const ONLY_PR: [Kind; 3] = [Kind::Merge, Kind::MergeOther, Kind::PrMeta];
 
@@ -229,9 +235,8 @@ impl Draft {
             }
         }
         if let Target::Pr(p) = &target {
-            let name = Kind::MergeOther.rule().name;
-            if let Some(found) = p.unsaid(&reasons).filter(|_| usable.contains(&name)) {
-                why.push(format!("この PR は、{found}。聞く理由に「{name}」も選ぶ"));
+            if let Some(found) = p.unsaid(&reasons, level(Kind::MergeOther)) {
+                why.push(format!("この PR は、{found}。聞く理由に「{}」も選ぶ", Kind::MergeOther.rule().name));
             }
         }
         let until_ms = match self.silence.trim() {
@@ -300,9 +305,11 @@ impl Form {
         }
         out.push(format!("すること:{}", self.what));
         let why: Vec<&str> = self.reasons.iter().map(|k| k.rule().name).collect();
-        let found = self.pr().map(Pr::careful).filter(|f| !f.is_empty() && self.reasons.contains(&Kind::MergeOther));
-        let found = found.map(|f| format!("({})", f.join("。"))).unwrap_or_default();
-        out.push(format!("聞く理由:{}{found}", why.join("、")));
+        out.push(format!("聞く理由:{}", why.join("、")));
+        // 選んだ決まりが何でも、本体が見て分かったことは、いつも出す
+        if let Some(found) = self.pr().map(Pr::careful).filter(|f| !f.is_empty()) {
+            out.push(format!("  - garenne が見て分かったこと:{}", found.join("。")));
+        }
         out.push(format!("変わること:{}", self.change));
         out.push(format!("悪くなること:{}", self.harm));
         out.push(format!("「いいよ」なら:{}", self.yes));
@@ -404,8 +411,8 @@ mod tests {
             (&["ふつうのマージ"], Target::Pr(pr()), "聞かずに進めてよい"),
             (&["注意の要るマージ"], text(), "対象が PR のときだけ"),
             (&["守りを弱めること"], guard(), "「注意の要るマージ」も選ぶ"),
-            (&["公開・デプロイ"], Target::Pr(Pr { failed: vec!["nix".into()], ..pr() }), "落ちた検査(nix)"),
-            (&["公開・デプロイ"], Target::Pr(Pr { passed: 0, ..pr() }), "通った検査が無い"),
+            (&["守りを弱めること"], Target::Pr(Pr { failed: vec!["nix".into()], ..pr() }), "落ちた検査(nix)"),
+            (&["守りを弱めること"], Target::Pr(Pr { passed: 0, ..pr() }), "通った検査が無い"),
         ] {
             let e = with(r, t).unwrap_err();
             assert!(e.contains(why), "{r:?}: {e}");
@@ -413,6 +420,10 @@ mod tests {
         assert!(with(&["注意の要るマージ"], guard()).is_ok());
         // マージでないことなら、求めない
         assert!(with(&["PR のラベル・向き先"], guard()).is_ok());
+        // 人が、注意の要るマージも聞かずに進めてよいとしていれば、求めない(選べもしない)
+        let t = Table::parse("[all]\nmerge_other = \"tell\"\n").unwrap();
+        let d = Draft { reasons: vec!["守りを弱めること".into()], ..draft() };
+        assert!(d.check(guard(), &t, None, 0).is_ok());
         // 人が表を変えたら、それに従う
         let t = Table::parse("[repo.\"me/proj\"]\nmerge = \"ask\"\n").unwrap();
         let d = Draft { reasons: vec!["merge".into()], ..draft() };
@@ -447,7 +458,7 @@ mod tests {
         for want in [
             "- 対象:PR「直す」 https://github.com/me/proj/pull/7\n  - commit:0123456789ab(この中身だけ",
             "  - 検査:2 つ通った。終わっていない: apps\n  - 変えたファイル:12 個(a.rs ほか 11)",
-            "- 聞く理由:注意の要るマージ(守りに関わるファイル(.github/a.yml)を変えている。終わっていない検査(apps)がある)",
+            "- 聞く理由:注意の要るマージ\n  - garenne が見て分かったこと:守りに関わるファイル(.github/a.yml)を変えている。終わっていない検査(apps)がある\n",
         ] {
             assert!(s.contains(want), "{want}\n{s}");
         }

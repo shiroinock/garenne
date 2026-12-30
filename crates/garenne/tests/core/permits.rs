@@ -87,12 +87,17 @@ fn permission_is_asked_in_one_shape_and_only_for_what_was_shown() {
     }
     assert!(err(ask(&full(URL, "念のため"))).contains("という決まりは無い"));
     std::fs::write(dir.join("files"), "[\"src/a.rs\"]\n[\".github/workflows/ci.yml\"]\n").unwrap();
-    assert!(err(ask(&full(URL, "公開・デプロイ"))).contains("「注意の要るマージ」も選ぶ"));
+    assert!(err(ask(&full(URL, "守りを弱めること"))).contains("「注意の要るマージ」も選ぶ"));
     assert!(asks(&l).is_empty());
 
     // 出た文が、画面に出る中身と同じ
     let args = full(URL, "注意の要るマージ");
-    let text = ok(&ask(&args));
+    // URL に付いたログインの情報は、残さない
+    let text = ok(&ask(&full("https://me:himitsu@github.com/me/proj/pull/7", "注意の要るマージ")));
+    assert!(
+        !text.contains("himitsu")
+            && !std::fs::read_to_string(l.core.data().join("questions.jsonl")).unwrap().contains("himitsu")
+    );
     for want in [
         "PR「一覧を速くする」",
         "commit:aaaa1111aaaa",
@@ -122,7 +127,7 @@ fn permission_is_asked_in_one_shape_and_only_for_what_was_shown() {
     assert!(err(ask(&yes)).contains("まだ受けられない") && asks(&l).len() == 1);
     std::fs::remove_file(dir.join("down")).unwrap();
     std::fs::write(dir.join("head"), "bbbb2222bbbb2222").unwrap();
-    assert!(err(ask(&yes)).contains("PR の中身が動いた"));
+    assert!(err(ask(&yes)).contains("取り下げた"));
     assert!(asks(&l).is_empty() && notices(&l, &desk).contains("進めない"));
 
     // 聞き直したものは、その中身だけの許しになる
@@ -166,4 +171,15 @@ fn a_question_left_alone_is_withdrawn_and_never_allowed() {
     l.restart_with(&[("GARENNE_PERMITS_POLL_MS", "50")]);
     gone(&l, "時刻の来た質問が残っている");
     assert!(notices(&l, &desk).contains("答えが無かった"));
+    // 取り下げたことを知らせる前に本体が止まっても、立ち上がってから知らせる
+    l.crash();
+    let log = std::fs::read_to_string(&file).unwrap();
+    let cut = log.rfind("\"t\":\"lapse_told\"").and_then(|i| log[..i].rfind('\n')).unwrap();
+    std::fs::write(&file, &log[..=cut]).unwrap();
+    l.restart_with(&[("GARENNE_PERMITS_POLL_MS", "50")]);
+    let until = Instant::now() + Duration::from_secs(60);
+    while !notices(&l, &desk).contains("答えが無かった") {
+        assert!(Instant::now() < until, "取り下げたことを知らせ直さない");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

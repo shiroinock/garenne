@@ -59,6 +59,9 @@ pub struct Question {
     /// 聞いたセッションが取り下げた
     #[serde(skip)]
     pub withdrawn: bool,
+    /// 本体が取り下げたわけ(聞いたセッションに知らせ終えるまで)
+    #[serde(skip)]
+    pub lapsed: Option<String>,
 }
 
 impl Question {
@@ -129,11 +132,22 @@ struct Line {
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Asked(Box<Question>),
+    /// 許しを聞いた。前の版の本体は、PR が動いたかを見ずに答えを受けてしまうので、読めない行にする
+    AskedPermit(Box<Question>),
     Answered {
         id: String,
         answer: Answer,
     },
     Withdrawn {
+        id: String,
+    },
+    /// 本体が取り下げた(古くなった、時刻が来た)
+    Lapsed {
+        id: String,
+        why: String,
+    },
+    /// 取り下げたことを、聞いたセッションに知らせ終えた
+    LapseTold {
         id: String,
     },
     /// 許しの質問の、PR の様子を読み直した
@@ -192,7 +206,7 @@ impl Questions {
 
     fn apply(&mut self, at_ms: u64, ev: Event) {
         match ev {
-            Event::Asked(q) => {
+            Event::Asked(q) | Event::AskedPermit(q) => {
                 self.list.insert(q.id.clone(), Question { at_ms, ..*q });
             }
             Event::Answered { id, answer } => {
@@ -203,6 +217,16 @@ impl Questions {
             Event::Withdrawn { id } => {
                 if let Some(q) = self.list.get_mut(&id) {
                     q.withdrawn = true;
+                }
+            }
+            Event::Lapsed { id, why } => {
+                if let Some(q) = self.list.get_mut(&id) {
+                    (q.withdrawn, q.lapsed) = (true, Some(why));
+                }
+            }
+            Event::LapseTold { id } => {
+                if let Some(q) = self.list.get_mut(&id) {
+                    q.lapsed = None;
                 }
             }
             Event::Refreshed { id, permit } => {
@@ -359,12 +383,21 @@ impl Questions {
         }
     }
 
-    /// 本体が取り下げる(古くなった、時刻が来た)。まだ答えを待っていたら true
-    pub fn lapse(&mut self, id: &str) -> Result<bool> {
-        if self.get_open(id).is_err() {
-            return Ok(false);
+    /// 本体が取り下げる(もう答えたか、取り下げていれば、何もしない)
+    pub fn lapse(&mut self, id: &str, why: &str) -> Result<()> {
+        match self.get_open(id) {
+            Ok(_) => self.record(Event::Lapsed { id: id.into(), why: why.into() }),
+            Err(_) => Ok(()),
         }
-        self.record(Event::Withdrawn { id: id.into() }).map(|()| true)
+    }
+
+    /// 本体が取り下げたのに、まだ聞いたセッションに知らせていないもの
+    pub fn lapsed(&self) -> Vec<Question> {
+        self.list.values().filter(|q| q.lapsed.is_some()).cloned().collect()
+    }
+
+    pub fn lapse_told(&mut self, id: &str) -> Result<()> {
+        self.record(Event::LapseTold { id: id.into() })
     }
 
     /// 欠けのあるレビュー依頼を断ったことを残す
@@ -413,8 +446,10 @@ impl Questions {
             at_ms: 0,
             answer: None,
             withdrawn: false,
+            lapsed: None,
         };
-        self.record(Event::Asked(Box::new(q)))?;
+        let q = Box::new(q);
+        self.record(if q.permit.is_some() { Event::AskedPermit(q) } else { Event::Asked(q) })?;
         Ok(self.list[&id].clone())
     }
 

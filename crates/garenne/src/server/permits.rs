@@ -11,6 +11,11 @@ pub(super) fn interval() -> Option<Duration> {
     (ms > 0).then(|| Duration::from_millis(ms))
 }
 
+/// 任せる範囲の表での、リポジトリの名前
+fn slug(at: &crate::github::Slug) -> Option<String> {
+    (at.host == "github.com").then(|| format!("{}/{}", at.owner, at.repo))
+}
+
 /// GitHub から読む。`owner/repo`(github.com のものだけ)も返す
 async fn read(core: &Arc<Core>, url: String) -> Result<(Pr, Option<String>)> {
     let dir = core.data_dir.clone();
@@ -19,8 +24,7 @@ async fn read(core: &Arc<Core>, url: String) -> Result<(Pr, Option<String>)> {
     if c.seen.state != crate::task::PrState::Open {
         bail!("「対象」の PR は、もう開いていない: {}", c.url);
     }
-    let at = c.url.rsplit_once("/pull/").and_then(|(r, _)| crate::github::slug(r));
-    let at = at.filter(|s| s.host == "github.com").map(|s| format!("{}/{}", s.owner, s.repo));
+    let at = c.url.rsplit_once("/pull/").and_then(|(r, _)| slug(&crate::github::slug(r)?));
     Ok((Pr::new(&c), at))
 }
 
@@ -39,8 +43,15 @@ pub(super) async fn ask(
         Some(url) => read(core, url.to_string()).await.map(|(p, at)| (Target::Pr(p), at))?,
         None => {
             let d = draft.clone();
-            let got = super::tickets::with_tickets(core, move |ts| Ok(d.plain(|id| ts.get(id).ok().cloned()))).await?;
-            (got.map_err(|e| refuse([vec![e], draft.missing()].concat()))?, None)
+            let got = super::tickets::with_tickets(core, move |ts| {
+                let t = ts.get(d.target.trim()).ok().map(|t| t.repo.clone());
+                Ok((d.plain(|id| ts.get(id).ok().cloned()), t))
+            });
+            let (got, dir) = got.await?;
+            // チケットなら、そのリポジトリの決まりで見る
+            let origin = move || crate::github::origin(Path::new(&dir?)).ok().and_then(|o| slug(&o));
+            let repo = tokio::task::spawn_blocking(origin).await?;
+            (got.map_err(|e| refuse([vec![e], draft.missing()].concat()))?, repo)
         }
     };
     let table = super::scope::with_scope(core, |s| Ok(s.table().clone())).await?;
@@ -63,65 +74,100 @@ pub(super) async fn show(core: &Arc<Core>, ask: Option<String>, from: Option<Str
     if mine.is_empty() {
         bail!("答えを待っている許しの質問が無い(もう答えたか、取り下げた)。`garenne asks` で見る");
     }
-    let (mut texts, mut asks) = (Vec::new(), Vec::new());
-    for (mut q, mut f) in mine {
-        if expired(&f) {
-            lapse(core, &q, "決めた時刻まで答えが無かった").await?;
-            continue;
-        }
-        if let Target::Pr(old) = &f.target {
-            let (now, _) = read(core, old.url.clone()).await?;
-            if now.head != old.head {
-                lapse(core, &q, MOVED).await?;
-                continue;
+    let (mut texts, mut asks, mut why) = (Vec::new(), Vec::new(), Vec::new());
+    for (q, f) in mine {
+        // 1つが読めなくても、ほかは出す
+        match again(core, &q, f).await {
+            Ok(q) => {
+                texts.extend(q.permit.as_ref().map(Form::whole));
+                asks.push(q.ask());
             }
-            if let Some(why) = now.unsaid(&f.reasons) {
-                lapse(core, &q, &format!("この PR は、いまは{why}ので、聞く理由が足りない")).await?;
-                continue;
-            }
-            f.target = Target::Pr(now);
-            let (id, new) = (q.id.clone(), f.clone());
-            with_questions(core, move |q| q.refresh(&id, new)).await?;
-            q.permit = Some(f.clone());
+            Err(e) => why.push(format!("{}「{}」:{e:#}", q.id, q.question)),
         }
-        texts.push(f.whole());
-        asks.push(q.ask());
     }
     if texts.is_empty() {
-        bail!("許しの質問は、古くなったので取り下げた(わけは知らせで届く)。要るなら、聞き直す");
+        bail!("出し直せる許しの質問が無い:\n- {}", why.join("\n- "));
     }
-    Ok(Response { ok: true, text: Some(texts.join("\n\n")), asks: Some(asks), ..Default::default() })
+    let hint = (!why.is_empty()).then(|| format!("出し直せなかったもの:\n- {}", why.join("\n- ")));
+    Ok(Response { ok: true, text: Some(texts.join("\n\n")), asks: Some(asks), hint, ..Default::default() })
+}
+
+/// 1つを、いまの様子で出し直す。古くなっていれば取り下げて、わけを返す
+async fn again(core: &Arc<Core>, q: &Question, mut f: Form) -> Result<Question> {
+    if expired(&f) {
+        return Err(lapse(core, q, LATE).await);
+    }
+    if let Some(old) = f.pr() {
+        let (dir, url) = (core.data_dir.clone(), old.url.clone());
+        match tokio::task::spawn_blocking(move || crate::github::open_head(&dir, &url)).await?? {
+            None => return Err(lapse(core, q, CLOSED).await),
+            Some(h) if h != old.head => return Err(lapse(core, q, MOVED).await),
+            Some(_) => {}
+        }
+        let (now, repo) = read(core, old.url.clone()).await?;
+        if now.head != old.head {
+            return Err(lapse(core, q, MOVED).await);
+        }
+        let table = super::scope::with_scope(core, |s| Ok(s.table().clone())).await?;
+        let kind = crate::scope::Kind::MergeOther;
+        let level = repo.map_or_else(|| table.careful(kind), |r| table.level(kind, Some(&r)));
+        if let Some(why) = now.unsaid(&f.reasons, level) {
+            return Err(lapse(core, q, &format!("この PR は、いまは{why}ので、聞く理由が足りない")).await);
+        }
+        f.target = Target::Pr(now);
+        let (id, new) = (q.id.clone(), f.clone());
+        with_questions(core, move |q| q.refresh(&id, new)).await?;
+    }
+    Ok(Question { permit: Some(f), ..q.clone() })
 }
 
 const MOVED: &str = "聞いたあとに、PR の中身が動いた(前の中身への許しは効かない)";
+const CLOSED: &str = "PR が、もう開いていない";
+const LATE: &str = "決めた時刻まで答えが無かった";
 
 fn expired(f: &Form) -> bool {
     f.until_ms.is_some_and(|t| crate::store::now_ms() >= t)
 }
 
-/// 取り下げて、聞いたセッションに知らせる
-async fn lapse(core: &Arc<Core>, q: &Question, why: &str) -> Result<()> {
-    let id = q.id.clone();
-    if !with_questions(core, move |q| q.lapse(&id)).await? {
-        return Ok(());
+/// 取り下げて、聞いたセッションに知らせる。返すのは、答えた人や出し直した人に見せるわけ
+async fn lapse(core: &Arc<Core>, q: &Question, why: &str) -> anyhow::Error {
+    let (id, w) = (q.id.clone(), why.to_string());
+    if let Err(e) = with_questions(core, move |q| q.lapse(&id, &w)).await {
+        return e.context("許しの質問を取り下げられない");
     }
-    let body = format!(
-        "許しの質問({})を、本体が取り下げた。{why}。許しは出ていないので、進めない。要るなら、聞き直す。\n聞いたこと:{}",
-        q.id, q.question
-    );
-    if let Err(e) = core_notify_as(core, crate::TASK_SENDER, q.by.clone(), crate::proto::Kind::Report, body, None).await
-    {
-        eprintln!("garenne: 許しの質問を取り下げたことを {} に知らせられない: {e:#}", q.by);
+    tell_lapsed(core).await;
+    anyhow::anyhow!("{why}ので、この質問は取り下げた。聞いたセッションに知らせたので、要るなら聞き直す")
+}
+
+/// 取り下げたことを、まだ知らせていないセッションに知らせる。知らせられなければ、次の見張りでもう一度試す
+async fn tell_lapsed(core: &Arc<Core>) {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    for q in with_questions_read(core, |q| q.lapsed()).await.unwrap_or_default() {
+        let body = format!(
+            "許しの質問({})を、本体が取り下げた。{}。許しは出ていないので、進めない。要るなら、聞き直す。\n聞いたこと:{}",
+            q.id,
+            q.lapsed.as_deref().unwrap_or_default(),
+            q.question
+        );
+        let kind = crate::proto::Kind::Report;
+        let told = core_notify_as(core, crate::TASK_SENDER, q.by.clone(), kind, body, None).await;
+        let id = q.id.clone();
+        let done = match told {
+            Ok(_) => with_questions(core, move |q| q.lapse_told(&id)).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = done {
+            eprintln!("garenne: 許しの質問を取り下げたことを {} に知らせられない: {e:#}", q.by);
+        }
     }
-    Ok(())
 }
 
 /// 答えを受ける前に見る。「いいよ」は、聞いたときの中身のままだと確かめられたときだけ受ける
 pub(super) async fn fresh(core: &Arc<Core>, q: &Question, choice: &str) -> Result<()> {
     let Some(f) = &q.permit else { return Ok(()) };
     if expired(f) {
-        lapse(core, q, "決めた時刻まで答えが無かった").await?;
-        bail!("この質問は、決めた時刻を過ぎたので取り下げた");
+        return Err(lapse(core, q, LATE).await);
     }
     let Some(pr) = f.pr().filter(|_| choice == YES) else { return Ok(()) };
     let (dir, url) = (core.data_dir.clone(), pr.url.clone());
@@ -129,14 +175,8 @@ pub(super) async fn fresh(core: &Arc<Core>, q: &Question, choice: &str) -> Resul
     let now = now.context("PR が聞いたときのままかを、GitHub に確かめられないので、「いいよ」をまだ受けられない。少し待って、もう一度答える")?;
     match now {
         Some(h) if h == pr.head => Ok(()),
-        Some(_) => {
-            lapse(core, q, MOVED).await?;
-            bail!("{MOVED}ので、この質問は取り下げた。聞いたエージェントに知らせたので、要るなら聞き直してくる");
-        }
-        None => {
-            lapse(core, q, "PR が、もう開いていない").await?;
-            bail!("この PR は、もう開いていないので、質問を取り下げた");
-        }
+        Some(_) => Err(lapse(core, q, MOVED).await),
+        None => Err(lapse(core, q, CLOSED).await),
     }
 }
 
@@ -144,25 +184,25 @@ pub(super) async fn fresh(core: &Arc<Core>, q: &Question, choice: &str) -> Resul
 pub(super) async fn watch(core: Arc<Core>, every: Duration) {
     let mut n = 0u32;
     loop {
+        // 前の本体が、取り下げたことを知らせる前に止まったもの
+        tell_lapsed(&core).await;
         tokio::time::sleep(every).await;
         n = n.wrapping_add(1);
         for (q, f) in waiting(&core).await.unwrap_or_default() {
-            let done = match f.pr() {
-                _ if expired(&f) => lapse(&core, &q, "決めた時刻まで答えが無かった").await,
+            let why = match f.pr() {
+                _ if expired(&f) => LATE,
                 Some(pr) if n.is_multiple_of(5) => {
                     let (dir, url) = (core.data_dir.clone(), pr.url.clone());
                     // 聞けなければ、次に見る(答えるときにも、もう一度見る)
                     match tokio::task::spawn_blocking(move || crate::github::open_head(&dir, &url)).await {
-                        Ok(Ok(Some(h))) if h != pr.head => lapse(&core, &q, MOVED).await,
-                        Ok(Ok(None)) => lapse(&core, &q, "PR が、もう開いていない").await,
-                        _ => Ok(()),
+                        Ok(Ok(Some(h))) if h != pr.head => MOVED,
+                        Ok(Ok(None)) => CLOSED,
+                        _ => continue,
                     }
                 }
-                _ => Ok(()),
+                _ => continue,
             };
-            if let Err(e) = done {
-                eprintln!("garenne: 許しの質問 {} を取り下げられない: {e:#}", q.id);
-            }
+            lapse(&core, &q, why).await;
         }
     }
 }

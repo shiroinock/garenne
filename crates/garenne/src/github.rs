@@ -369,16 +369,16 @@ pub struct PrCard {
     pub url: String,
     pub title: String,
     pub seen: Seen,
-    /// 変えたファイルの数
-    pub changed: usize,
-    /// 変えたファイル(名前を変えたものは、元の名前も)
+    /// 変えたファイル
     pub files: Vec<String>,
+    /// 名前を変えたものの、元の名前
+    pub before: Vec<String>,
 }
 
 /// PR `url` を、GitHub から読む。読むあいだに head が動いたか、読み切れなければ断る
 pub fn card(dir: &Path, url: &str) -> Result<PrCard> {
-    let url = url.trim_end_matches('/');
-    let at = url.rsplit_once("/pull/").and_then(|(repo, _)| slug(repo)).context("PR の URL でない")?;
+    let at =
+        url.trim_end_matches('/').rsplit_once("/pull/").and_then(|(repo, _)| slug(repo)).context("PR の URL でない")?;
     let n = number(&at, url)?;
     let path = format!("repos/{}/{}/pulls/{n}", at.owner, at.repo);
     let pr = gh(dir, &["api", &path, "--hostname", &at.host])?;
@@ -396,7 +396,14 @@ pub fn card(dir: &Path, url: &str) -> Result<PrCard> {
         bail!("読んでいるあいだに、PR の head が動いた。もう一度頼む");
     }
     let title = pr["title"].as_str().context("gh の答えに、題が無い")?.to_string();
-    Ok(PrCard { url: url.into(), title, seen, changed: rows.len(), files: rows.into_iter().flatten().collect() })
+    let (mut files, mut before) = (Vec::new(), Vec::new());
+    for row in rows {
+        let mut row = row.into_iter();
+        files.extend(row.next());
+        before.extend(row);
+    }
+    // 渡された URL には、ログインの情報や、余計な語が付いていることがある
+    Ok(PrCard { url: format!("https://{at}/pull/{n}"), title, seen, files, before })
 }
 
 /// PR `url` の今の head(閉じたか、マージされていれば None)
