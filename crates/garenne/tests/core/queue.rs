@@ -9,7 +9,7 @@ pub fn queue_run(l: &Launcher, from: Option<&str>, args: &[&str]) -> Child {
 }
 
 pub fn queue_command(l: &Launcher, from: Option<&str>, args: &[&str]) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+    let mut c = garenne();
     c.args(["queue", "run"]).args(args).current_dir(&l.core.dir);
     c.env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
     c.env_remove("GARENNE_SESSION_ID").env_remove("GARENNE_TASK_ID");
@@ -153,7 +153,7 @@ fn what_a_session_asked_for_ends_with_it() {
 #[test]
 fn without_the_core_it_runs_right_away() {
     // 本体のソケットを作れない場所
-    let o = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let o = garenne()
         .args(["queue", "run", "--", "sh", "-c", "echo ran; exit 3"])
         .env("GARENNE_CORE_SOCK", "/dev/null/core.sock")
         .env("GARENNE_DATA_DIR", "/dev/null/data")

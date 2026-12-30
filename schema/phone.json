@@ -269,7 +269,7 @@
       "type": "object"
     },
     "OperateIn": {
-      "description": "端末から本体へ",
+      "description": "端末から本体へ。打ったものは、これとは別に、バイナリの1通で送る(1通は 16 KB まで。長い貼り付けは分ける)",
       "oneOf": [
         {
           "description": "`garenne-operate-v1`・つなぐ先(`アドレス:ポート`)・端末の ID・乱数を、改行でつないだ文への署名(ECDSA P-256、SHA-256。\nr と s を並べた 64 バイトを base64 に)",
@@ -287,11 +287,107 @@
             "signature"
           ],
           "type": "object"
+        },
+        {
+          "description": "人が触った(キーを打った・押した・動かした)。15 分を数え直し、開いているターミナルの大きさを、この端末に合わせる。端末が\n自分で返す応答(問い合わせへの返事など)では送らない",
+          "properties": {
+            "t": {
+              "const": "touch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "t": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "ターミナルを開く。前に開いていたものは、開けても開けなくても閉じる(`closed` が先に届く)",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "session": {
+              "type": "string"
+            },
+            "t": {
+              "const": "open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "session",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "この端末で見せられる大きさが変わった",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "t": {
+              "const": "resize",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "開いているターミナルを閉じる(中のものは動き続ける)",
+          "properties": {
+            "t": {
+              "const": "close",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
         }
       ]
     },
     "OperateOut": {
-      "description": "本体から端末へ",
+      "description": "本体から端末へ。ターミナルに出たものは、これとは別に、バイナリの1通で流す",
       "oneOf": [
         {
           "description": "つないだらすぐ送る。乱数(32 バイトの16進)を入れた文に、端末の鍵で署名して返す",
@@ -322,8 +418,152 @@
             "t"
           ],
           "type": "object"
+        },
+        {
+          "description": "開けるセッション(`list` の答え)",
+          "properties": {
+            "sessions": {
+              "items": {
+                "$ref": "#/$defs/OperateSession"
+              },
+              "type": "array"
+            },
+            "t": {
+              "const": "sessions",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "sessions"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "開いた。このあとのバイナリは、このターミナルのもの。はじめに、いまの画面と履歴を戻すものが届く",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "session": {
+              "type": "string"
+            },
+            "t": {
+              "const": "opened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "session",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "端末の大きさか、大きさを決める画面が替わった。`mine` でなければ、この大きさのまま見せる",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mine": {
+              "type": "boolean"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "t": {
+              "const": "size",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "cols",
+            "rows",
+            "mine"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "開いていたターミナルが終わったか、切れた(つなぎは続く)",
+          "properties": {
+            "code": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "t": {
+              "const": "closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "頼みを断った(つなぎは続く)",
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "t": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "t",
+            "error"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "OperateSession": {
+      "description": "開けるセッション",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "description": "役と、している仕事",
+          "type": "string"
+        },
+        "state": {
+          "description": "working・idle・blocked など(分からなければ無し)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
     },
     "PairReq": {
       "properties": {

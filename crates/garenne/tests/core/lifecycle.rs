@@ -8,7 +8,7 @@ use std::process::Command;
 #[test]
 fn other_data_dir_is_refused() {
     let c = start();
-    let o = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let o = garenne()
         .args(["notify", "--to", "lead", "x"])
         .env("GARENNE_CORE_SOCK", c.sock())
         .env("GARENNE_DATA_DIR", c.dir.join("elsewhere"))
@@ -23,7 +23,7 @@ fn other_data_dir_is_refused() {
 fn screen_socket_of_other_data_dir_is_refused() {
     let c = start();
     // 画面が別の置き場の本体の口を受け取って、そのセッションを動かさないように
-    let o = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let o = garenne()
         .arg("screen-socket")
         .env("GARENNE_CORE_SOCK", c.sock())
         .env("GARENNE_DATA_DIR", c.dir.join("elsewhere"))
@@ -49,7 +49,7 @@ fn second_core_is_refused() {
     let c = start();
     // 同じデータの置き場で2つ目を立てると、待たずに断って終わる(並んで待ち続けない)
     let other = c.dir.join("other.sock");
-    let out = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let out = garenne()
         .arg("serve")
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
@@ -62,7 +62,7 @@ fn second_core_is_refused() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("もう動いている"));
     assert!(UnixStream::connect(&other).is_err());
     // 別のデータの置き場で、同じソケットに立てても、動いている本体のソケットを奪わない
-    let out = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let out = garenne()
         .arg("serve")
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
@@ -148,11 +148,14 @@ fn stale_core_is_restarted_with_the_current_garenne() {
     }
     // 画面と同じく、今の garenne(包み)で呼ぶ
     let cli = |args: &[&str]| {
-        Command::new(&outer)
+        clean(&outer)
             .args(args)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env_remove("GARENNE_SESSION_ID")
+            // 立て直した本体に、本物の CLI で使用量を聞かせない(本体を止めても、聞いている子が残る)
+            .env("GARENNE_USAGE_POLL_MS", "0")
+            .env("GARENNE_NAMES_POLL_MS", "0")
             .output()
             .unwrap()
     };

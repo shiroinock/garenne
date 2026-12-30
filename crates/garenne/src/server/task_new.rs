@@ -51,6 +51,7 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
             effort,
             tier: None,
             why: Some(crate::pick::Why::of(named)),
+            choices: Vec::new(),
             prompt: Some(prompt),
             cwd: rec.worktree.clone(),
             env,
@@ -224,7 +225,9 @@ pub(super) async fn make_task(core: &Arc<Core>, plan: Plan, from: &Option<String
             }
         }
         let slot = repo.prepare_slot(&root, &used, &branch, &start)?;
+        let origin = crate::github::meant(&slot);
         Ok(crate::task::Created {
+            origin,
             title: title3,
             body: None,
             repo: repo.top.to_string_lossy().into_owned(),

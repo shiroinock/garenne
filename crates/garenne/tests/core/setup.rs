@@ -42,6 +42,13 @@ fn a_removed_setting_is_shown_until_everything_is_cleaned_up() {
     assert_eq!(inbox().matches("使っていないまま残っている").count(), before + 1);
     assert_eq!(left()[0]["files"].as_array().unwrap().len(), 2);
 
+    // 残すと決めたら、片付けるものとしては出さない。やめれば、また出る
+    let said = ok(&l.cli(&["setup", "keep", "push", "いまは止めている。のちに使う"]));
+    assert!(said.contains("残す(いまは止めている。のちに使う)") && !said.contains("apple-key"), "{said}");
+    assert!(ok(&l.cli(&["doctor"])).contains("残っている設定: 0 件(ほかに、残すと決めたものが 1 件)"));
+    ok(&l.cli(&["setup", "drop", "push"]));
+    assert!(ok(&l.cli(&["doctor"])).contains("残っている設定: 1 件\n"));
+
     // 見せるだけでは消さず、ファイルが残っているうちは、済んだことにしない
     assert!(!l.cli(&["setup", "done", "push", "apple-key"]).status.success());
     let shown = ok(&l.cli(&["setup", "remove", "push"]));

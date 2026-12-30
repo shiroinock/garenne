@@ -379,24 +379,25 @@ pub struct Reviewer {
     pub agent: Agent,
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// 選んだわけ
+    /// 選んだわけと、見た枠
     pub why: crate::pick::Why,
+    pub rooms: Vec<crate::split::Room>,
 }
 
 impl Reviewer {
     /// プロファイルが無いときのもの
     pub fn plain(agent: Agent) -> Reviewer {
-        Reviewer { agent, model: None, effort: None, why: crate::pick::Why::NoProfile }
+        Reviewer { agent, model: None, effort: None, why: crate::pick::Why::NoProfile, rooms: Vec::new() }
     }
 
     pub fn of(a: &crate::profile::Assignment, why: crate::pick::Why) -> Reviewer {
-        Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone(), why }
+        Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone(), why, rooms: Vec::new() }
     }
 
     /// 記録に残す形。`tier` は頼んだ重さ
     pub fn pick(&self, tier: Tier) -> crate::pick::Pick {
         let (model, effort) = (self.model.clone(), self.effort.clone());
-        crate::pick::Pick { model, effort, tier: Some(tier), why: self.why.clone() }
+        crate::pick::Pick { model, effort, tier: Some(tier), why: self.why.clone(), rooms: self.rooms.clone() }
     }
 }
 
@@ -427,6 +428,26 @@ pub fn implementer<'a>(all: &'a [(SessionRec, u64)], lead: Option<&str>, since: 
     let implements = |x: &&(SessionRec, u64)| x.0.role.or(x.0.last_role) == Some(Role::Implement) && last(x) >= since;
     let made = all.iter().filter(implements).max_by_key(|x| last(x));
     made.or_else(|| all.iter().find(|x| Some(x.0.id.as_str()) == lead)).map(|x| &x.0)
+}
+
+/// 最後のレビューに見せる相手。実装 `made` と別の側がまだ見ていない(`seen` が偽)なら、別の側にする(どの変更も、少なくとも1回は
+/// 別の側が見る)。見ていれば、週の枠が余っているほう
+pub fn last(
+    profile: Option<&Profile>,
+    tier: Tier,
+    allowed: &[Tier],
+    made: Agent,
+    seen: bool,
+    pace: impl Fn(Agent) -> Result<crate::pace::Pace, String>,
+) -> Reviewer {
+    let Some(p) = profile else { return reviewer(None, tier, allowed, None) };
+    if !seen {
+        return reviewer(profile, tier, allowed, Some(made));
+    }
+    let c = crate::split::choose(p.candidates(Some(Role::Review), tier), pace);
+    let profile = p.name().to_string();
+    let why = if c.moved { crate::pick::Why::Room { profile } } else { crate::pick::Why::First { profile } };
+    Reviewer { rooms: c.rooms, ..Reviewer::of(c.to, why) }
 }
 
 fn near<'a>(
@@ -659,6 +680,38 @@ mod tests {
         let p = crate::profile::parse(pace).unwrap();
         let got = reviewer(Some(p.pick(None).unwrap().1), Tier::Standard, &ALL, Some(Agent::Codex));
         assert_eq!(got.agent, Agent::Claude);
+    }
+
+    #[test]
+    fn the_last_review_goes_where_there_is_room_once_another_agent_has_seen_it() {
+        use crate::pace::{Pace, WEEK, Week};
+        let text = r#"default = "p"
+[profile.p]
+light = [{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]
+standard = [{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]
+heavy = [{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]
+"#;
+        let all = crate::profile::parse(text).unwrap();
+        let p = Some(all.pick(None).unwrap().1);
+        // 週の半ば。Codex がはっきり余っている
+        let pace = |claude: u32, codex: u32| {
+            move |a| {
+                let used = if a == Agent::Claude { claude } else { codex };
+                let week = Week { used, at_ms: WEEK / 2, start_ms: 0, resets_ms: WEEK, elapsed: 50.0 };
+                Ok(Pace { week, now_ms: WEEK / 2, day_ago: None })
+            }
+        };
+        let of = |made, seen, claude, codex| {
+            let r = last(p, Tier::Heavy, &[Tier::Heavy], made, seen, pace(claude, codex));
+            (r.agent, r.rooms.len())
+        };
+        assert_eq!(of(Agent::Claude, true, 80, 10), (Agent::Codex, 2));
+        assert_eq!(of(Agent::Claude, true, 50, 45), (Agent::Claude, 2));
+        // 別の側がまだ見ていなければ、枠より先に、別の側
+        assert_eq!(of(Agent::Codex, false, 80, 10), (Agent::Claude, 0));
+        assert_eq!(of(Agent::Claude, false, 10, 80), (Agent::Codex, 0));
+        // プロファイルが無ければ、これまでどおり
+        assert_eq!(last(None, Tier::Heavy, &[], Agent::Claude, false, pace(80, 10)).agent, Agent::Claude);
     }
 
     #[test]

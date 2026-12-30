@@ -8,6 +8,7 @@ enum StatusBarState {
     /// 出すか(UserDefaults。メニューの「表示」で切り替える)
     static let key = "statusBar"
     static let height: CGFloat = 26
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 }
 
 struct StatusBar: View {

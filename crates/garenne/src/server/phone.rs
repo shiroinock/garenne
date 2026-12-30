@@ -56,6 +56,50 @@ pub(super) struct PhoneDoor {
     stages: Mutex<Stages>,
     /// 操作のつなぎを切る端末
     pub(super) cut: tokio::sync::broadcast::Sender<Cut>,
+    /// いま操作しているつなぎ(Mac の画面に見せる)
+    pub(super) operating: Operating,
+}
+
+/// いま操作しているつなぎ。番号は、つなぎごと
+#[derive(Default)]
+pub(super) struct Operating(Mutex<(u64, std::collections::BTreeMap<u64, crate::screen::OperatingView>)>);
+
+impl Operating {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (u64, std::collections::BTreeMap<u64, crate::screen::OperatingView>)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn add(&self, d: &Device) -> u64 {
+        let mut all = self.lock();
+        all.0 += 1;
+        let n = all.0;
+        let since_ms = crate::store::now_ms();
+        let v = crate::screen::OperatingView {
+            device: d.id.clone(),
+            name: d.name.clone(),
+            since_ms,
+            session: None,
+            who: None,
+        };
+        all.1.insert(n, v);
+        n
+    }
+
+    pub(super) fn set(&self, n: u64, session: Option<&str>) {
+        if let Some(v) = self.lock().1.get_mut(&n) {
+            v.session = session.map(String::from);
+            // 開いているものの隣に出すので、いま開いているものを開いた時刻にする
+            v.since_ms = crate::store::now_ms();
+        }
+    }
+
+    pub(super) fn remove(&self, n: u64) {
+        self.lock().1.remove(&n);
+    }
+
+    pub(super) fn view(&self) -> Vec<crate::screen::OperatingView> {
+        self.lock().1.values().cloned().collect()
+    }
 }
 
 /// 操作のつなぎを切る相手
@@ -69,7 +113,14 @@ impl PhoneDoor {
     pub(super) fn new(rec: Phone, stages: Stages) -> Self {
         let on = tokio::sync::watch::channel(rec.on()).0;
         let cut = tokio::sync::broadcast::channel(16).0;
-        PhoneDoor { rec: Mutex::new(rec), on, at: Mutex::new(None), stages: Mutex::new(stages), cut }
+        PhoneDoor {
+            rec: Mutex::new(rec),
+            on,
+            at: Mutex::new(None),
+            stages: Mutex::new(stages),
+            cut,
+            operating: Operating::default(),
+        }
     }
 
     pub(super) fn stages(&self) -> std::sync::MutexGuard<'_, Stages> {
@@ -328,11 +379,13 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
     http.timer(TokioTimer::new())
         .header_read_timeout(if who.is_ok() { READ_TIMEOUT } else { REFUSE_TIMEOUT })
         .max_buf_size(16 << 10);
+    // 相手に届いていない量を、切り替えたあとに見るため
+    let Ok(link) = std::os::fd::AsFd::as_fd(&stream).try_clone_to_owned() else { return };
     // 相手が切ったなどの失敗は、書かない
     let _ = http.serve_connection(TokioIo::new(stream), service).with_upgrades().await;
     let start = operate.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(s) = start {
-        super::operate::run(core, s).await;
+        super::operate::run(core, s, link).await;
     }
 }
 
@@ -443,7 +496,17 @@ async fn route(
             }
             Err(why) => refuse(StatusCode::BAD_REQUEST, why),
         },
-        (true, "/api/state") => state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
+        (true, "/api/state") => {
+            let r = state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e));
+            // いまの一覧をもう持っているなら、開いて通知を片付けたあと。頼まれただけでは、届いたか分からない
+            if r.status() == StatusCode::NO_CONTENT {
+                let id = device.id.clone();
+                if let Err(e) = with_push(core, move |p| p.opened(&id)).await {
+                    eprintln!("garenne: {e:#}");
+                }
+            }
+            r
+        }
         (true, "/api/board") => board_for_phone(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
         (false, "/api/pick") => pick_from_phone(core, device, &token, node, busy, req).await,
         (true, p) if p.starts_with("/api/image/") => image(core, p["/api/image/".len()..].to_string()).await,
@@ -693,7 +756,7 @@ async fn tell_unused(core: &Arc<Core>, u: crate::setup::Unused) {
          人に、片付けるかを1つだけ聞く。答えが出るまで、何も消さない。\n\
          片付けるなら、`garenne setup remove {id}` で消すものを見せ、`--yes` で消す。人にしかできないものは、`garenne setup` に\
          順番つきで出るので、人が済ませるたびに `garenne setup done {id} <名前>` で印を付ける。\n\
-         片付けないなら、何もしなくてよい(また使い始めるまで、もう知らせない。`garenne doctor` には出続ける)。"
+         のちに使うので残すなら、`garenne setup keep {id} \"<人のわけ>\"` で書いておく(また使い始めたら、自分で外れる)。"
     );
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body).await {
         eprintln!("garenne: 使っていない設定を窓口に知らせられない: {e:#}");
@@ -710,7 +773,7 @@ async fn tell_stop(core: &Arc<Core>) -> bool {
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return false };
     let body = "iPhone への通知を止めた。1Password の op を呼んだが、返らないか、返る前に本体が落ちた。人の画面に、許可を求める macOS の\
                 窓が出ているかもしれない。くり返し窓を出さないように、もう op を呼ばない。\n\
-                人に、窓が出ていないかを聞く。出ていれば、答えてもらう。そのあと `garenne push-check` を流す(何も送らない)。\
+                人に、窓が出ていないかを聞く。出ていれば、「許可」を押してもらう。そのあと `garenne push-check` を流す(何も送らない)。\
                 通れば、通知は自分で始め直す。";
     // 窓口に動いてほしいので、起きる種類で送る
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body.into()).await {
@@ -781,7 +844,7 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
             let got = match given {
                 Ok(true) => sender.answer(),
                 Ok(false) => {
-                    push().undo(&id, old);
+                    push().undo(&id, old, note);
                     continue;
                 }
                 Err(e) => Err(e),
@@ -792,15 +855,16 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
                     push().gone(&id, &to)?;
                 }
                 Ok(crate::push::Answer { why: None, .. }) => {
+                    push().done(&id, note)?;
                     crate::setup::note(&c.data_dir, crate::push::SETUP, |r| r.used_ms = Some(crate::store::now_ms()));
                 }
                 Ok(a) => {
-                    push().undo(&id, old);
+                    push().undo(&id, old, note);
                     trouble = a.why;
                 }
                 // 子が答えないなら、ほかの端末にも送れない
                 Err(e) => {
-                    push().undo(&id, old);
+                    push().undo(&id, old, note);
                     return Err(e);
                 }
             }

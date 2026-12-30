@@ -170,6 +170,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     effort,
                     tier: None,
                     why: Some(crate::pick::Why::Named),
+                    choices: Vec::new(),
                     prompt,
                     cwd,
                     env,
@@ -357,6 +358,7 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
                 sessions,
                 asks: asks(&core).await?.0,
                 tasks: task_views(&core, ids).await?,
+                operating: super::operate::shown(&core).await?,
                 queue: Some(with_queue(&core, |q| q.count()).await?),
                 // routine の設定が読めないときも、ほかの一覧は流す
                 board: board_mark(&core)

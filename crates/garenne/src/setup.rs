@@ -82,6 +82,9 @@ pub struct Rec {
     /// 片付けた時刻
     #[serde(default)]
     done: BTreeMap<String, u64>,
+    /// 止めているが、のちに使うので残すと人が決めたわけ
+    #[serde(default)]
+    kept: Option<String>,
 }
 
 type Book = BTreeMap<String, Rec>;
@@ -96,6 +99,9 @@ pub struct Unused {
     pub files: Vec<PathBuf>,
     /// 人が片付けるもの(順番どおり。済んだものは入れない)
     pub left: Vec<Made>,
+    /// 残すと人が決めたわけ(片付けるものとしては数えず、窓口にも知らせない)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 fn path(data: &Path) -> PathBuf {
@@ -174,6 +180,7 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
             unused_ms: None,
             told: false,
             done: BTreeMap::new(),
+            kept: None,
         });
         rec.feature = feature;
         let main = rec.feature.files.first().cloned().unwrap_or_default();
@@ -188,7 +195,7 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
             }
         };
         let Some(why) = why else {
-            (rec.unused_ms, rec.told) = (None, false);
+            (rec.unused_ms, rec.told, rec.kept) = (None, false, None);
             continue;
         };
         rec.unused_ms.get_or_insert(now);
@@ -197,7 +204,7 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
             book.remove(&id);
             continue;
         }
-        out.push(Unused { id, name: rec.feature.name.clone(), why, files, left });
+        out.push(Unused { id, name: rec.feature.name.clone(), why, files, left, kept: rec.kept.clone() });
     }
     Ok(out)
 }
@@ -214,7 +221,10 @@ pub fn watch(data: &Path) -> Result<Vec<Unused>> {
     edit(data, |book| {
         let mut all = refresh(book, crate::config_dir().as_deref(), data, now)?;
         all.retain(|u| {
-            book.get(&u.id).is_some_and(|r| !r.told && r.unused_ms.is_some_and(|t| now.saturating_sub(t) >= grace))
+            u.kept.is_none()
+                && book
+                    .get(&u.id)
+                    .is_some_and(|r| !r.told && r.unused_ms.is_some_and(|t| now.saturating_sub(t) >= grace))
         });
         Ok(all)
     })
@@ -260,6 +270,13 @@ pub fn list(data: &Path) -> Result<String> {
 
 /// 使っていない設定1つの、残りと片付け方
 pub fn lines(u: &Unused) -> Vec<String> {
+    if let Some(k) = &u.kept {
+        // 残すと決めたものの片付け方は、片付けると決めてから見せる
+        return vec![
+            format!("{}({}): 止めているが、残す({k})", u.name, u.id),
+            format!("  やめるなら: garenne setup drop {}", u.id),
+        ];
+    }
     let mut out = vec![format!("{}({}): {}", u.name, u.id, u.why)];
     if !u.files.is_empty() {
         out.push("  この Mac のファイル:".into());
@@ -296,6 +313,10 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
                 format!("消すもの(まだ消していない):\n{names}消すなら: garenne setup remove {id} --yes\n")
             });
         }
+        // 片付けると決めたので、残す印は外す
+        if let Some(r) = book.get_mut(id) {
+            r.kept = None;
+        }
         for p in &all {
             std::fs::remove_file(p).with_context(|| format!("{} を消せない", p.display()))?;
         }
@@ -304,6 +325,24 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
         Ok(format!("消した:\n{names}{}", rest.concat()))
     };
     if yes { edit(data, run) } else { run(&mut read(data)?) }
+}
+
+/// `garenne setup keep` と `drop`:止めているが残す、という人の決めごとを書く(`why`)か、外す(None)。また使い始めたら、自分で外れる
+pub fn keep(data: &Path, id: &str, why: Option<&str>) -> Result<String> {
+    let why = why.map(|w| crate::question::one_line(w, "残すわけ")).transpose()?;
+    let config = crate::config_dir();
+    edit(data, |book| {
+        let now = now_ms();
+        let unused = refresh(book, config.as_deref(), data, now)?;
+        if !unused.iter().any(|u| u.id == id) {
+            bail!("{id} は、使っているか、無い(`garenne setup` で見る)");
+        }
+        if let Some(r) = book.get_mut(id) {
+            r.kept = why;
+        }
+        let all = refresh(book, config.as_deref(), data, now)?;
+        Ok(all.iter().filter(|u| u.id == id).flat_map(lines).map(|l| l + "\n").collect())
+    })
 }
 
 /// `garenne setup done`:人が片付けたものに、済んだ印を付ける
@@ -344,7 +383,8 @@ mod tests {
             out += &format!("{}. {}\n", i + 1, s.how.trim().replace('\n', "\n   ").replace("\n   \n", "\n\n"));
         }
         out += &format!(
-            "\n## 片付け\n\n使わなくなったら、`garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。\n\n\
+            "\n## 片付け\n\n使わなくなったら、`garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、\
+             `garenne setup keep {0} \"<わけ>\"` で、残すと書いておく。\n\n\
              1. `garenne setup remove {0}` で、この Mac から消すもの({1})を見て、`--yes` を付けて消す。\n",
             f.id,
             f.files.iter().chain(&f.data).map(|n| format!("`{n}`")).collect::<Vec<_>>().join("・")
@@ -467,6 +507,7 @@ mod tests {
             unused_ms: None,
             told: false,
             done: BTreeMap::new(),
+            kept: None,
         };
         std::fs::write(c.join("old.toml"), "").unwrap();
         let mut book = Book::from([("old".to_string(), rec)]);

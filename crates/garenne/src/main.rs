@@ -27,6 +27,10 @@ enum SetupCmd {
     },
     /// 人が片付け終えたものに、印を付ける
     Done { id: String, what: String },
+    /// 止めているが、のちに使うので残すと、人が決めたわけを書く。片付けるものとして出さなくなる(また使い始めたら外れる)
+    Keep { id: String, why: String },
+    /// 残すのをやめる
+    Drop { id: String },
 }
 
 #[derive(Subcommand)]
@@ -904,6 +908,9 @@ fn main() {
         }
         return;
     }
+    if argv.get(1).is_some_and(|a| a == "git-gate") {
+        garenne::git_gate::gate(argv.get(2..).unwrap_or_default(), &data_dir());
+    }
     if argv.get(1).is_some_and(|a| a == "codex-gate") {
         garenne::codex_gate::run(argv.get(2..).unwrap_or_default(), &data_dir());
     }
@@ -1080,6 +1087,8 @@ struct Starting {
     /// 重さで選んだなら、その重さと、選んだわけ
     tier: Option<garenne::workflow::Tier>,
     why: Option<garenne::pick::Why>,
+    /// プロファイルの候補の並び(本体が、枠を見て選び直す)
+    choices: Vec<garenne::profile::Assignment>,
     prompt: Option<String>,
 }
 
@@ -1093,7 +1102,15 @@ fn start_by_name(words: &[String], model: Option<String>, effort: Option<String>
     let (name, prompt) = words.split_first().context("エージェント(claude・codex)か、--tier を書く")?;
     let agent = garenne::session::Agent::from_str(name, false)
         .map_err(|_| anyhow::anyhow!("知らないエージェント {name:?}(claude・codex。段階で選ぶなら --tier)"))?;
-    Ok(Starting { agent, model, effort, tier: None, why: Some(garenne::pick::Why::Named), prompt: joined(prompt) })
+    Ok(Starting {
+        agent,
+        model,
+        effort,
+        tier: None,
+        why: Some(garenne::pick::Why::Named),
+        choices: Vec::new(),
+        prompt: joined(prompt),
+    })
 }
 
 /// 重さの段階と役から、プロファイルで引いて立てる。引くのは、頼んだ人の設定から
@@ -1121,6 +1138,7 @@ fn start_by_tier(
         effort: a.effort,
         tier: Some(tier),
         why,
+        choices: p.candidates(role, tier).to_vec(),
         prompt: joined(words),
     })
 }
@@ -1323,6 +1341,8 @@ async fn run() -> Result<()> {
                 None => garenne::setup::list(&data),
                 Some(SetupCmd::Remove { id, yes }) => garenne::setup::remove(&data, id, *yes),
                 Some(SetupCmd::Done { id, what }) => garenne::setup::done(&data, id, what),
+                Some(SetupCmd::Keep { id, why }) => garenne::setup::keep(&data, id, Some(why)),
+                Some(SetupCmd::Drop { id }) => garenne::setup::keep(&data, id, None),
             };
             print!("{}", visible(&said?));
             return Ok(());
@@ -1646,7 +1666,8 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Start { cwd, attach, role, .. } => {
-            let Starting { agent, model, effort, tier, why, prompt } = starting.context("立てるものを読んでいない")?;
+            let Starting { agent, model, effort, tier, why, choices, prompt } =
+                starting.context("立てるものを読んでいない")?;
             let cwd = match cwd {
                 Some(c) => std::path::absolute(c)?,
                 None => std::env::current_dir()?,
@@ -1664,6 +1685,7 @@ async fn run() -> Result<()> {
                 effort,
                 tier,
                 why,
+                choices,
                 prompt,
                 cwd,
                 env,
@@ -1675,6 +1697,9 @@ async fn run() -> Result<()> {
             };
             let (res, _) = client::request(&sock, op).await?;
             let id = res.session.context("本体が ID を返さなかった")?;
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible(h));
+            }
             // 指した役が付かなかったら知らせる(前の版の本体は、役を読み飛ばして立てる)
             if let Some(want) = role
                 && res.role != Some(want)

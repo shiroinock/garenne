@@ -10,8 +10,6 @@ import SwiftUI
 @main
 struct GarenneApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @AppStorage(StatusBarState.key) private var bar = true
-    @AppStorage(Notifier.key) private var notify = true
 
     init() {
         #if DEBUG
@@ -37,47 +35,24 @@ struct GarenneApp: App {
             // メニューの鍵は、ターミナルより先に効く(TerminalNSView.performKeyEquivalent)。
             // 手前のペインを動かす命令は、切り替えの画面を閉じてから動く(SwitcherState.command)。
             // ⌘W はウィンドウでなくペインを閉じる
-            CommandGroup(replacing: .appInfo) {
-                Button("Garenne について") { showAbout() }
-            }
+            // 操作は Commands.swift の一覧に足す(コマンドパレットにも同じものが出る)
+            CommandGroup(replacing: .appInfo) { CommandItems(.about) }
             CommandGroup(replacing: .newItem) {
-                Button("新しいワークスペース") { AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: true) : SwitcherState.command { Workspace.shared.newSpace() } }.keyboardShortcut("n")
-                // 答えるモードでは、見ている質問を出す
-                Button("右に分ける") { AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: false) : SwitcherState.command { Workspace.shared.split(.horizontal) } }.keyboardShortcut("d")
-                Button("下に分ける") { SwitcherState.command { Workspace.shared.split(.vertical) } }.keyboardShortcut("d", modifiers: [.command, .shift])
-                Button("ファイルを見る") { SwitcherState.command { Workspace.shared.openViewer() } }.keyboardShortcut("o")
+                CommandItems(.newSpace)
+                CommandItems(.new)
             }
-            CommandGroup(replacing: .saveItem) {
-                Button("ペインを閉じる") { SwitcherState.closeOr { Workspace.shared.closeFocused() } }.keyboardShortcut("w")
-                Button("デタッチ(動かしたままペインを閉じる)") { SwitcherState.closeOr { Workspace.shared.detachFocused() } }
-                    .keyboardShortcut("w", modifiers: [.command, .shift])
-            }
-            CommandGroup(after: .pasteboard) {
-                Button("選んだ文や画像を引用") { Quote.shared.run() }.keyboardShortcut("c", modifiers: [.command, .shift])
-            }
-            CommandGroup(before: .toolbar) {
-                Toggle("ステータスバー", isOn: $bar)
-            }
+            CommandGroup(replacing: .saveItem) { CommandItems(.close) }
+            CommandGroup(after: .pasteboard) { CommandItems(.edit) }
+            CommandGroup(before: .toolbar) { CommandItems(.view) }
             CommandMenu("セッション") {
-                Button("切り替える…") { SwitcherState.shared.toggle() }.keyboardShortcut("p")
-                Button(AnswerText.title) { AnswerState.shared.toggle() }.keyboardShortcut("a", modifiers: [.command, .shift])
-                Button("チケットと routine") { SidebarState.shared.toggle(.board) }.keyboardShortcut("t", modifiers: [.command, .shift])
-                Button(KanbanText.title) { KanbanState.shared.toggle() }.keyboardShortcut("j", modifiers: [.command, .shift])
-                Button("窓口に戻る") { SwitcherState.command { SessionsModel.shared.showDesk() } }.keyboardShortcut("0")
+                CommandItems(.sessions)
                 Divider()
-                PhoneMenuItem()
-                Toggle("答えを待っているときに通知する", isOn: Binding(get: { notify }, set: { notify = $0; Notifier.shared.switched($0) }))
+                CommandItems(.sessionSettings)
             }
             CommandMenu("ペイン") {
-                // 答えるモードでは、質問とターミナルを行き来する
-                Button("次のペイン") { AnswerState.shared.isOpen ? AnswerState.shared.toTerminal() : SwitcherState.command { Workspace.shared.moveFocus(1) } }.keyboardShortcut("]")
-                Button("前のペイン") { AnswerState.shared.isOpen ? AnswerState.shared.back() : SwitcherState.command { Workspace.shared.moveFocus(-1) } }.keyboardShortcut("[")
+                CommandItems(.panes)
                 Divider()
-                Button("ワークスペースの一覧") { OverviewState.shared.toggle() }.keyboardShortcut("e", modifiers: [.command, .shift])
-                ForEach(1...9, id: \.self) { n in
-                    Button("ワークスペース \(n)") { SwitcherState.command { Workspace.shared.switchTo(index: n - 1) } }
-                        .keyboardShortcut(KeyEquivalent(Character("\(n)")))
-                }
+                CommandItems(.workspaces)
             }
         }
         Window(PhoneText.title, id: PhoneState.window) { PhoneWindow() }
@@ -164,6 +139,10 @@ struct MainView: View {
         let width = side.windowWidth
         let task = model.task(of: ws.focusedPane?.content)
         let inToolbar = width >= Self.wide
+        // ツールバーに入りきらないと、macOS は項目ごと隠す。操作されていることと、切るボタンが見えなくならないように、入らなければ
+        // ペインの上に重ねて出す(行を取ると、ターミナルの大きさが変わるので)
+        let middle: CGFloat = task != nil && inToolbar ? Self.wide - Self.others : 0
+        let badge = width >= Self.others + OperatingBadge.width + middle
         // 普段はペインだけを出す(ほかのセッションは並べず、⌘P の切り替えの画面から呼び出す)
         VStack(spacing: 0) {
             PanesWithSidebar(model: model, bottom: !bar) {
@@ -195,12 +174,28 @@ struct MainView: View {
             .overlay { KanbanOverlay(model: model) }
             .overlay { AnswerOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
+            .overlay { PaletteOverlay() }
+            // 角には、答える画面や看板やサイドバーの、閉じるボタンがある
+            .overlay(alignment: .top) {
+                if !badge {
+                    FloatingOperatingBadge(model: model)
+                }
+            }
+            .background { WorkspaceAlerts() }
             .overlay(alignment: .bottom) {
                 if let e = model.error {
                     Text(e).font(.caption).foregroundStyle(.red).padding(.horizontal, 12).padding(.vertical, 6)
                         .glassEffect(.regular, in: Capsule())
                         .padding(.bottom, 16 + (bar ? StatusBarState.height : 0))
                         .onTapGesture { model.error = nil }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if model.error == nil, let n = ws.notice {
+                    Text(n).font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
+                        .glassEffect(.regular, in: Capsule())
+                        .padding(.bottom, 16 + (bar ? StatusBarState.height : 0))
+                        .allowsHitTesting(false)
                 }
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { side.windowWidth = $0 }
@@ -214,10 +209,11 @@ struct MainView: View {
                 if let task, inToolbar {
                     ToolbarItem(placement: .principal) {
                         FocusedTaskProgress(model: model, task: task)
-                            .frame(width: width - Self.others)
+                            .frame(width: width - Self.others - (badge && !model.operating.isEmpty ? OperatingBadge.width : 0))
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
+                ToolbarItem(placement: .primaryAction) { if badge { OperatingBadge(model: model) } }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { BoardBadge() }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }
@@ -425,8 +421,17 @@ enum Launch {
         }
     }
 
+    /// 持ち手の中で動いているシェルの PID(持ち手のセッションの ID から引く)
+    static func shellPids() -> [String: Int32] {
+        guard let pty = binary("garenne-pty", envKey: "GARENNE_PTY"), let out = run(pty, ["list"]),
+              let list = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [[String: Any]] else { return [:] }
+        return list.reduce(into: [:]) { all, s in
+            if let id = s["id"] as? String, !(s["exit"] is NSNumber), let pid = (s["pid"] as? NSNumber)?.int32Value { all[id] = pid }
+        }
+    }
+
     /// プロセスの今の作業フォルダ
-    private static func workingFolder(of pid: Int32) -> String? {
+    static func workingFolder(of pid: Int32) -> String? {
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
@@ -633,7 +638,7 @@ enum Launch {
 
 /// 版は `garenne --version` と同じもの(scripts/app.sh が Info.plist に書く)。既定の表示では、日付の後ろに組み立ての番号が
 /// 出るので、代わりに版をそのまま出す
-@MainActor private func showAbout() {
+@MainActor func showAbout() {
     let version = Bundle.main.object(forInfoDictionaryKey: "GarenneVersion") as? String
     NSApp.orderFrontStandardAboutPanel(options: [
         .applicationVersion: version ?? "版の記録なし(swift で組み立てたもの)",

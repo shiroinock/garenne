@@ -103,6 +103,10 @@ final class SessionsModel: ObservableObject {
     @Published var usage: [AgentUsage] = []
     /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(計算は本体がする)
     @Published var paces: [UsagePace] = []
+    /// いまスマホから操作しているもの
+    @Published var operating: [OperatingView] = []
+    /// 本体とのつなぎが切れていて、操作が続いているかが分からない
+    @Published var operatingUnsure = false
     /// 書きかけの答え(質問の ID ごと)
     @Published var drafts: [String: AskDraft] = [:]
     /// この画面で答えたもの(新しいものから。答えた所に、跡を残すため)
@@ -181,6 +185,8 @@ final class SessionsModel: ObservableObject {
         if queue != snap.queue { queue = snap.queue }
         if let u = snap.usage, u != usage { usage = u }
         if let p = snap.paces, p != paces { paces = p }
+        if (snap.operating ?? []) != operating { operating = snap.operating ?? [] }
+        if operatingUnsure { operatingUnsure = false }
         settleDrafts()
         if back, error == nil { remindUnsent() }
         show()
@@ -216,6 +222,8 @@ final class SessionsModel: ObservableObject {
             // 答えようが無いので、聞いていることも出さない(書きかけは、つながり直すまで残す)
             asks = []
             queue = nil
+            // 操作は、画面とは別のつなぎなので、続いているかもしれない。消さずに、分からないと出す
+            operatingUnsure = true
             DeskWatch.shared.unlink()
             if fallback == nil {
                 let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
@@ -346,8 +354,8 @@ final class SessionsModel: ObservableObject {
     }
 
     func start(_ agent: Agent) {
-        // 立てたものは後ろのペインに出るので、頼んだときに閉じる
-        AnswerState.shared.close()
+        // 立てたものは後ろのペインに出るので、重ねた画面(答えるモード・看板・ワークスペースの一覧)は、頼んだときに閉じる
+        SwitcherState.command {}
         Task {
             do {
                 // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
@@ -584,7 +592,13 @@ struct SessionRow: View {
     }
 
     private var subtitle: String {
-        let state = session.state == "exited" ? "exited(\(session.exit.map(String.init) ?? "?"))" : session.state
+        let state = switch session.state {
+        case "running": "動いている"
+        case "exited": session.exit.map { $0 == 0 ? "終わった" : "終わった(終了コード \($0))" } ?? "終わった"
+        case "gone": "もう無い"
+        case "unknown": "様子が分からない"
+        default: session.state
+        }
         return [task, state, session.cwd].compactMap { $0 }.joined(separator: " · ")
     }
 }

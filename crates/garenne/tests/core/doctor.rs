@@ -2,12 +2,12 @@
 
 use crate::harness::*;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 /// 点検を流す。枠の置き場は、試験のものを指す
 fn doctor(l: &Launcher, args: &[&str]) -> String {
     let dir = &l.core.dir;
-    let o = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let o = garenne()
         .arg("doctor")
         .args(args)
         .env_remove("GARENNE_SESSION_ID")
@@ -38,7 +38,7 @@ impl Drop for Kill {
 /// ほかの置き場の本体を、仕事 `task` の中から立てる
 fn elsewhere(dir: &Path, task: &str) -> Kill {
     std::fs::create_dir_all(dir).unwrap();
-    let c = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let c = garenne()
         .arg("serve")
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
         .env("GARENNE_DATA_DIR", dir.join("data"))
@@ -76,7 +76,7 @@ fn the_doctor_finds_broken_records_leftover_processes_and_idle_slots() {
 
     // 動いている本体・持ち手・セッションと、使っている枠は出さない。ほかの置き場の本体は、試しの途中かもしれないとする
     let other = elsewhere(&dir.join("other"), &done);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_garenne"));
+    let mut child = garenne();
     child.args(["inbox", "--follow", "--session", &lead]).env("GARENNE_SESSION_ID", &lead);
     child.env("GARENNE_CORE_SOCK", dir.join("core.sock")).env("GARENNE_DATA_DIR", l.core.data());
     let child = Kill(child.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
@@ -123,7 +123,7 @@ fn the_doctor_finds_broken_records_leftover_processes_and_idle_slots() {
     blocked("ブランチ by-hand");
     git_in(slot, &["switch", "--quiet", "--detach", "origin/main"]);
     let inside = Kill(
-        Command::new(env!("CARGO_BIN_EXE_garenne"))
+        garenne()
             .args(["inbox", "--follow", "--session", "x-9"])
             .current_dir(slot)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
@@ -138,7 +138,7 @@ fn the_doctor_finds_broken_records_leftover_processes_and_idle_slots() {
     assert!(look(&l)["slots"][0]["blocked"].is_null());
     // ほかの置き場から見ると、記録に無い枠なので、空いているとは言わない。その置き場に、フォルダも作らない
     let away = dir.join("away");
-    let o = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let o = garenne()
         .arg("doctor")
         .envs([
             ("GARENNE_DATA_DIR", &away),

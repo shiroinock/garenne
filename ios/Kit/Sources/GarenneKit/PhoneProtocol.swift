@@ -87,17 +87,32 @@ struct LeadShown: Codable, Equatable, Sendable {
     var waiting: String?
 }
 
-/// 端末から本体へ
+/// 端末から本体へ。打ったものは、これとは別に、バイナリの1通で送る(1通は 16 KB まで。長い貼り付けは分ける)
 enum OperateIn: Codable, Equatable, Sendable {
     /// `garenne-operate-v1`・つなぐ先(`アドレス:ポート`)・端末の ID・乱数を、改行でつないだ文への署名(ECDSA P-256、SHA-256。
     /// r と s を並べた 64 バイトを base64 に)
     case proof(OperateInProof)
+    /// 人が触った(キーを打った・押した・動かした)。15 分を数え直し、開いているターミナルの大きさを、この端末に合わせる。端末が
+    /// 自分で返す応答(問い合わせへの返事など)では送らない
+    case touch
+    case list
+    /// ターミナルを開く。前に開いていたものは、開けても開けなくても閉じる(`closed` が先に届く)
+    case open(OperateInOpen)
+    /// この端末で見せられる大きさが変わった
+    case resize(OperateInResize)
+    /// 開いているターミナルを閉じる(中のものは動き続ける)
+    case close
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: TagKey.self)
         let tag = try c.decode(String.self, forKey: TagKey("t"))
         switch tag {
         case "proof": self = .proof(try OperateInProof(from: decoder))
+        case "touch": self = .touch
+        case "list": self = .list
+        case "open": self = .open(try OperateInOpen(from: decoder))
+        case "resize": self = .resize(try OperateInResize(from: decoder))
+        case "close": self = .close
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("t"), in: c, debugDescription: "知らない t: \(tag)")
         }
@@ -109,6 +124,18 @@ enum OperateIn: Codable, Equatable, Sendable {
         case .proof(let v):
             try c.encode("proof", forKey: TagKey("t"))
             try v.encode(to: encoder)
+        case .touch:
+            try c.encode("touch", forKey: TagKey("t"))
+        case .list:
+            try c.encode("list", forKey: TagKey("t"))
+        case .open(let v):
+            try c.encode("open", forKey: TagKey("t"))
+            try v.encode(to: encoder)
+        case .resize(let v):
+            try c.encode("resize", forKey: TagKey("t"))
+            try v.encode(to: encoder)
+        case .close:
+            try c.encode("close", forKey: TagKey("t"))
         }
     }
 }
@@ -119,12 +146,35 @@ struct OperateInProof: Codable, Equatable, Sendable {
     var signature: String
 }
 
-/// 本体から端末へ
+/// ターミナルを開く。前に開いていたものは、開けても開けなくても閉じる(`closed` が先に届く)
+struct OperateInOpen: Codable, Equatable, Sendable {
+    var cols: UInt16
+    var rows: UInt16
+    var session: String
+}
+
+/// この端末で見せられる大きさが変わった
+struct OperateInResize: Codable, Equatable, Sendable {
+    var cols: UInt16
+    var rows: UInt16
+}
+
+/// 本体から端末へ。ターミナルに出たものは、これとは別に、バイナリの1通で流す
 enum OperateOut: Codable, Equatable, Sendable {
     /// つないだらすぐ送る。乱数(32 バイトの16進)を入れた文に、端末の鍵で署名して返す
     case prove(OperateOutProve)
     /// 確かめが通った
     case ready
+    /// 開けるセッション(`list` の答え)
+    case sessions(OperateOutSessions)
+    /// 開いた。このあとのバイナリは、このターミナルのもの。はじめに、いまの画面と履歴を戻すものが届く
+    case opened(OperateOutOpened)
+    /// 端末の大きさか、大きさを決める画面が替わった。`mine` でなければ、この大きさのまま見せる
+    case size(OperateOutSize)
+    /// 開いていたターミナルが終わったか、切れた(つなぎは続く)
+    case closed(OperateOutClosed)
+    /// 頼みを断った(つなぎは続く)
+    case refused(OperateOutRefused)
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: TagKey.self)
@@ -132,6 +182,11 @@ enum OperateOut: Codable, Equatable, Sendable {
         switch tag {
         case "prove": self = .prove(try OperateOutProve(from: decoder))
         case "ready": self = .ready
+        case "sessions": self = .sessions(try OperateOutSessions(from: decoder))
+        case "opened": self = .opened(try OperateOutOpened(from: decoder))
+        case "size": self = .size(try OperateOutSize(from: decoder))
+        case "closed": self = .closed(try OperateOutClosed(from: decoder))
+        case "refused": self = .refused(try OperateOutRefused(from: decoder))
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("t"), in: c, debugDescription: "知らない t: \(tag)")
         }
@@ -145,6 +200,21 @@ enum OperateOut: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .ready:
             try c.encode("ready", forKey: TagKey("t"))
+        case .sessions(let v):
+            try c.encode("sessions", forKey: TagKey("t"))
+            try v.encode(to: encoder)
+        case .opened(let v):
+            try c.encode("opened", forKey: TagKey("t"))
+            try v.encode(to: encoder)
+        case .size(let v):
+            try c.encode("size", forKey: TagKey("t"))
+            try v.encode(to: encoder)
+        case .closed(let v):
+            try c.encode("closed", forKey: TagKey("t"))
+            try v.encode(to: encoder)
+        case .refused(let v):
+            try c.encode("refused", forKey: TagKey("t"))
+            try v.encode(to: encoder)
         }
     }
 }
@@ -152,6 +222,44 @@ enum OperateOut: Codable, Equatable, Sendable {
 /// つないだらすぐ送る。乱数(32 バイトの16進)を入れた文に、端末の鍵で署名して返す
 struct OperateOutProve: Codable, Equatable, Sendable {
     var nonce: String
+}
+
+/// 開けるセッション(`list` の答え)
+struct OperateOutSessions: Codable, Equatable, Sendable {
+    var sessions: [OperateSession]
+}
+
+/// 開いた。このあとのバイナリは、このターミナルのもの。はじめに、いまの画面と履歴を戻すものが届く
+struct OperateOutOpened: Codable, Equatable, Sendable {
+    var cols: UInt16
+    var rows: UInt16
+    var session: String
+}
+
+/// 端末の大きさか、大きさを決める画面が替わった。`mine` でなければ、この大きさのまま見せる
+struct OperateOutSize: Codable, Equatable, Sendable {
+    var cols: UInt16
+    var mine: Bool
+    var rows: UInt16
+}
+
+/// 開いていたターミナルが終わったか、切れた(つなぎは続く)
+struct OperateOutClosed: Codable, Equatable, Sendable {
+    var code: UInt32?
+}
+
+/// 頼みを断った(つなぎは続く)
+struct OperateOutRefused: Codable, Equatable, Sendable {
+    var error: String
+}
+
+/// 開けるセッション
+struct OperateSession: Codable, Equatable, Sendable {
+    var id: String
+    /// 役と、している仕事
+    var name: String
+    /// working・idle・blocked など(分からなければ無し)
+    var state: String?
 }
 
 struct PairReq: Codable, Equatable, Sendable {

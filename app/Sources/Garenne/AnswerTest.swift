@@ -384,7 +384,7 @@ extension SelfTest {
         await rest(2.5)
         if case .shell(let key2) = ws.focusedPane?.content, let pty = Launch.shellPty(key2), !pty.isEmpty,
            let i = model.sessions.firstIndex(where: { !$0.isEnded && $0.role != .desk && !ws.openSessions.contains($0.id) }) {
-            ws.detachFocused()
+            ws.closeFocused()
             let before = model.sessions[i]
             (model.sessions[i].pane, model.sessions[i].pty) = (true, pty)
             model.sessions[i].activity = AgentStatus(state: "blocked")

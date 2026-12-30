@@ -373,7 +373,7 @@ fn a_cleaned_up_task_settles_its_tickets() {
     let start = |title: &str| {
         let id = ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
         // 振りの claude は、これがあると待っている(idle)と伝える
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let mut c = garenne();
         let d = &l.core.dir;
         let path = format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap());
         let o = c.args(["ticket", "start", &id, "--why", "試す"]).env_remove("GARENNE_SESSION_ID");
@@ -676,6 +676,8 @@ fn a_card_shows_the_steps_and_prs_of_its_ticket() {
     let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
     run(&["task", "pr", "plan", "--last", "一", "--task", &task]);
     run(&["task", "flow", "start", "mini", "--task", &task]);
+    // 混んでいると、段が始まる前に終わりを伝えてしまう
+    crate::flows::wait_flow(&l, &task, |f| f["status"]["run"] == 1);
     let slot = std::path::PathBuf::from(task_json(&l, &task)["worktree"].as_str().unwrap());
     std::fs::write(slot.join("a.txt"), "x\n").unwrap();
     git_in(&slot, &["add", "."]);

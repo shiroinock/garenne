@@ -161,7 +161,7 @@ pub async fn run(data: &Path) -> Result<Report> {
             left: r.left.len(),
             slots: r.slots.len(),
             slot_bytes: r.slots.iter().map(|s| s.bytes).sum(),
-            setups: r.setups.len(),
+            setups: r.setups.iter().filter(|u| u.kept.is_none()).count(),
             unknown: r.unknown.len(),
         };
         let file = data.join("doctor.jsonl");
@@ -636,7 +636,9 @@ pub fn print(r: &Report) {
         line("  空いた枠を残しておくと、次の仕事が依存とビルドの結果を使える。消すと、git が無視しているファイル(.env など)も消える".into());
     }
 
-    line(format!("使っていないのに残っている設定: {} 件", r.setups.len()));
+    let kept = r.setups.iter().filter(|u| u.kept.is_some()).count();
+    let more = if kept > 0 { format!("(ほかに、残すと決めたものが {kept} 件)") } else { String::new() };
+    line(format!("使っていないのに残っている設定: {} 件{more}", r.setups.len() - kept));
     for l in r.setups.iter().flat_map(crate::setup::lines) {
         line(format!("  {l}"));
     }

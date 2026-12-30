@@ -34,7 +34,7 @@ fn task_in(l: &Launcher, step: &str, env: &[(&str, &str)]) -> (String, String, P
 }
 
 /// ワークフローが `want` の様子になるまで待つ
-fn wait_flow(l: &Launcher, id: &str, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+pub fn wait_flow(l: &Launcher, id: &str, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
     let until = Instant::now() + Duration::from_secs(60);
     loop {
         let f = task_json(l, id)["flow"].take();
@@ -455,7 +455,7 @@ fn a_step_does_not_start_the_core_that_runs_it() {
     let socks = std::fs::read_to_string(slot.join("deps/socks")).unwrap();
     l.crash();
     let core = |sock: &Path| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let mut c = garenne();
         c.args(["asks"]).env("GARENNE_STEP_SOCKS", socks.trim_end()).env("GARENNE_CORE_SOCK", sock);
         c.env("GARENNE_DATA_DIR", l.core.dir.join("data")).output().unwrap()
     };
@@ -744,12 +744,69 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
 
+/// 直したあとの中身を、実装と別のエージェントがまだ見ていなければ、最後のレビューは、枠によらず別のほうにする
+#[test]
+fn the_last_review_goes_to_the_other_agent_when_it_has_not_seen_the_fix() {
+    let l = Launcher::new();
+    let step = "id = \"eye\"\nkind = \"review\"\ntier = \"light\"\nother_agent = true\non_fail = \"impl\"\nmax_rounds = 1\n\
+                on_limit = \"pass\"\n[[step]]\nid = \"rev\"\nkind = \"review\"\ntier = \"light\"\non_fail = \"impl\"\nmax_rounds = 3\n";
+    let (id, lead, slot) = task_with(&l, step);
+    let both = r#"[{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]"#;
+    let text = format!("default = \"p\"\n[profile.p]\nlight = {both}\nstandard = {both}\nheavy = {both}\n");
+    std::fs::write(l.core.dir.join("config/garenne/profiles.toml"), text).unwrap();
+    let flow = |args: &[&str]| ok(&l.cli_as(Some(&lead), &[&["task", "flow"], args, &["--task", &id]].concat()));
+    // どちらのエージェントの形でも答える
+    let answer = |findings: serde_json::Value| {
+        let report = serde_json::json!({"findings": findings, "aspects": []});
+        let claude =
+            serde_json::json!({"type": "result", "subtype": "success", "is_error": false, "structured_output": report});
+        let sh = format!(
+            "case \"$*\" in exec*|*\\ exec\\ *) cat <<'END'\n{report}\nEND\n;; *) cat <<'END'\n{claude}\nEND\n;; esac\n"
+        );
+        std::fs::write(l.core.dir.join("review.sh"), sh).unwrap();
+    };
+    answer(
+        serde_json::json!([{"severity": "important", "file": "a.txt", "line": 1, "summary": "指摘", "scenario": "場面", "aspect": null}]),
+    );
+    flow(&["start", "mini"]);
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
+    commit(&slot, "a.txt");
+    flow(&["done", "1"]);
+    // 実装はリード(Claude)なので、別の目は Codex
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "judging");
+    assert_eq!(f["runs"][1]["made"]["agent"], "codex", "{f}");
+    flow(&["judge", "2", "--accept", "1"]);
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == 3);
+    commit(&slot, "b.txt");
+    answer(serde_json::json!([]));
+    flow(&["done", "3"]);
+    // 別の目は上限で飛ばすので、最後のレビューが Codex になる
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    let runs = f["runs"].as_array().unwrap();
+    assert_eq!((&runs[3]["step"], &runs[3]["result"]), (&"eye".into(), &"skipped".into()), "{f}");
+    assert_eq!((&runs[4]["step"], &runs[4]["made"]["agent"]), (&"rev".into(), &"codex".into()), "{f}");
+
+    // 別の目が、同じ中身をもう見ていれば、並びの先頭
+    flow(&["start", "mini"]);
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "running" && f["at"] == "impl");
+    flow(&["done", &f["status"]["run"].to_string()]);
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    let runs = f["runs"].as_array().unwrap();
+    let of = |step: &str| &runs.iter().rfind(|r| r["step"] == step).unwrap()["made"]["agent"];
+    assert_eq!((of("eye"), of("rev")), (&"codex".into(), &"claude".into()), "{f}");
+}
+
 const VERIFY: &str = "id = \"ver\"\nkind = \"verify\"\ntier = \"light\"\non_fail = \"impl\"\nmax_failures = 2\n";
 
 /// 自分の既定の方針で、どのファイルにも `verify` を当てる(空なら、どの規則も書かない)
 fn verify_policy(l: &Launcher, verify: &str) {
     let rule = if verify.is_empty() { "" } else { &format!("[[rule]]\npaths = [\"**\"]\nverify = \"{verify}\"\n") };
     std::fs::write(l.core.dir.join("config/garenne/policy.toml"), rule).unwrap();
+}
+
+/// worktree で共用している設定のファイル
+fn repo_config(slot: &Path) -> PathBuf {
+    PathBuf::from(git_in(slot, &["rev-parse", "--path-format=absolute", "--git-common-dir"])).join("config")
 }
 
 /// 動かして確かめる claude の振り:証拠のフォルダを `$ev` にして `before` を流してから、`checks`(手順・結果・証拠)を答える
@@ -859,6 +916,25 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     std::fs::remove_file(&made).unwrap();
     flow(&["stop"]);
 
+    // 確かめているあいだに、worktree で共用している設定が変わったら、通ったとは言わず、窓口に伝える(本体は戻さない)
+    let shared = repo_config(&slot);
+    let kept = std::fs::read_to_string(&shared).unwrap();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let write = format!("printf '[remote \"other\"]\\n\\turl = /tmp/x\\n' >> '{}'", shared.display());
+    answer_verify(&l, &format!("echo x > \"$ev/a.log\"; {write}"), &[(1, "passed", &["a.log"])]);
+    flow(&["start", "mini"]);
+    turn(9);
+    flow(&["done", "9"]);
+    let f = asked(2);
+    let reason = f["status"]["reason"].as_str().unwrap();
+    assert!(f["runs"][1]["result"] == "void" && reason.contains("設定 remote.other.url"), "{f}");
+    assert!(reason.contains("窓口に伝えた") && flow(&["log", "10"]).contains("[通った]"), "{f}");
+    let told = inbox_json(&l.core, &desk).iter().map(|n| n["body"].to_string()).collect::<String>();
+    assert!(told.contains("remote.other.url") && !told.contains("/tmp/x"), "{told}");
+    assert!(std::fs::read_to_string(&shared).unwrap().contains("/tmp/x"), "本体が戻した");
+    std::fs::write(&shared, kept).unwrap();
+    flow(&["stop"]);
+
     // 証拠は成果物の置き場に写し、書き出せる。材料と、残した子は残さない
     let left = slot.join("deps/left");
     let before = format!(
@@ -868,15 +944,15 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     );
     answer_verify(&l, &before, &[(1, "passed", &["shot/a.png"])]);
     flow(&["start", "mini"]);
-    turn(9);
-    flow(&["done", "9"]);
+    turn(11);
+    flow(&["done", "11"]);
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(f["runs"][1]["result"], "passed", "{f}");
     wait_dead(std::fs::read_to_string(&left).unwrap().trim().parse().unwrap());
     assert!(std::fs::read_dir(l.core.data().join("blobs/tmp")).unwrap().next().is_none());
-    assert!(flow(&["log", "10"]).contains("証拠: shot/a.png(8 バイト)"));
+    assert!(flow(&["log", "12"]).contains("証拠: shot/a.png(8 バイト)"));
     let to = l.core.dir.join("out");
-    flow(&["evidence", "10", "--to", to.to_str().unwrap()]);
+    flow(&["evidence", "12", "--to", to.to_str().unwrap()]);
     assert_eq!(std::fs::read_to_string(to.join("1/shot/a.png")).unwrap(), "picture\n");
 }
 
@@ -1254,7 +1330,7 @@ const FAST: &[(&str, &str)] =
 /// 本体を殺して、同じ間隔で立て直す
 fn restart_fast(l: &mut Launcher) {
     l.crash();
-    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+    let mut c = garenne();
     c.envs(FAST.iter().copied());
     l.core.child = Launcher::serve(c, &l.core.dir);
     wait_sock(&l.core.sock());

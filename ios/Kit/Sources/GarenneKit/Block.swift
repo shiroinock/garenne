@@ -1,5 +1,7 @@
 /// 背景の文を、出し方ごとに分けたもの
 enum Block: Equatable {
+    /// 質問の題(`split` は作らない)
+    case title(String)
     case heading(String)
     case line(String)
     /// 箇条書き(印と中身)
@@ -46,6 +48,22 @@ enum Block: Equatable {
         }
         close()
         return out + left.map(Block.image)
+    }
+
+    /// 続いている文を、またいで選べるようにまとめる。コードの囲みと画像は、1つずつ
+    static func parts(_ blocks: [Block]) -> [[Block]] {
+        var out: [[Block]] = []
+        for b in blocks {
+            if b.isText, let last = out.last, last[0].isText { out[out.count - 1].append(b) } else { out.append([b]) }
+        }
+        return out
+    }
+
+    private var isText: Bool {
+        switch self {
+        case .title, .heading, .line, .item: true
+        case .code, .image: false
+        }
     }
 
     /// 画像の場所だけの行(文としては出さない)
