@@ -1,5 +1,8 @@
 # licenses/ghostty.txt(Ghostty と、その中の部品のライセンス)を、固定した版のソースから作る。
 #
+# 入れていないもの:シェルの統合(配るものに入れない。scripts/app-bundle.sh)と、GNU libintl(ソースはあるが、できたアプリに入らない)。
+# どちらも、配るものに混ざれば scripts/release.sh の inspect が落とす。
+#
 # Ghostty の版を上げたら、src/build/SharedDeps.zig などで入る部品の増減を見て下の表を直し、作り直す:
 #   nix build .#ghostty-licenses && cp result licenses/ghostty.txt
 # 外のソースを全部取るので数分かかる。毎回の組み立てでは作らず、版が合っているかだけを確かめる(licenses/default.nix の check)。
@@ -50,9 +53,7 @@ pkgs.runCommand "ghostty-licenses.txt" { allowedReferences = [ ]; } ''
   cut_text "$sentry/vendor/stb_sprintf.h" 'ALTERNATIVE A - MIT' '^SOFTWARE\.' "$t/stb_sprintf"
   imgui="$d/N-V-__8AAEbOfQBnvcFcCX2W5z7tDaN8vaNZGamEQtNOe0UI"
   cut_text "$imgui/imgui_draw.cpp" 'Copyright (c) 2004, 2005 Tristan Grimmer' 'Download and more' "$t/proggy"
-  cut_text "$g/src/shell-integration/zsh/ghostty-integration" 'Based on' 'along with this program' "$t/kitty"
   freetype="$d/N-V-__8AAKLKpwC4H27Ps_0iL3bPkQb-z6ZVSrB-x_3EEkub"
-  gettext="$d/N-V-__8AADcZkgn4cMhTUpIz6mShCKyqqB-NBtf_S2bHaTC-"
   # FTL が、使っていることを書くよう求めている文(年は、2.13.2 のソースにあるもの)
   printf 'Portions of this software are copyright (c) 2023 The FreeType Project (www.freetype.org).  All rights reserved.\n' > "$t/freetype"
   tar -xOf ${pkgs.xorg-rgb.src} --wildcards '*/COPYING' > "$t/rgb"
@@ -91,12 +92,9 @@ pkgs.runCommand "ghostty-licenses.txt" { allowedReferences = [ ]; } ''
     part "Dear ImGui と Dear Bindings" "アプリ・MIT・https://github.com/ocornut/imgui https://github.com/dearimgui/dear_bindings" "$imgui/LICENSE.txt"
     part "ProggyClean(Dear ImGui の中のフォント)" "アプリ・MIT" "$t/proggy"
     part "stb_image・stb_image_resize" "アプリ・MIT(パブリックドメインも選べる)・https://github.com/nothings/stb" "$t/stb"
-    part "GNU libintl(gettext 0.24)" "アプリ・LGPL-2.1-or-later・ソース:https://deps.files.ghostty.org/gettext-0.24.tar.gz" "$gettext/gettext-runtime/intl/COPYING.LIB"
     part "LLVM の libc++" "アプリ(ヘッダーから入る分)・Apache-2.0 WITH LLVM-exception・https://libcxx.llvm.org" ${pkgs.zig_0_17}/lib/zig/libcxx/LICENSE.TXT
     part "JetBrains Mono" "アプリ・OFL-1.1・https://github.com/JetBrains/JetBrainsMono" "$d/N-V-__8AAIC5lwAVPJJzxnCAahSvZTIlG-HhtOvnM1uh-66x/OFL.txt"
     part "Nerd Fonts(Symbols Only)" "アプリ・MIT・https://github.com/ryanoasis/nerd-fonts" "$d/N-V-__8AAMVLTABmYkLqhZPLXnMl-KyN38R8UVYqGrxqO26s/LICENSE"
     part "iTerm2-Color-Schemes(テーマ)" "アプリの Resources/ghostty/share/ghostty/themes・MIT・https://github.com/mbadolato/iTerm2-Color-Schemes" ${themes}
-    part "bash-preexec(シェルの統合)" "アプリの Resources/ghostty/share/ghostty/shell-integration/bash/bash-preexec.sh・MIT・https://github.com/rcaloras/bash-preexec" ${pkgs.bash-preexec.src}/LICENSE.md
-    part "bash と zsh のシェルの統合(kitty をもとにしたもの)" "アプリの Resources/ghostty/share/ghostty/shell-integration の bash/ghostty.bash・zsh/.zshenv・zsh/ghostty-integration・GPL-3.0-or-later・https://github.com/kovidgoyal/kitty" "$t/kitty" "$gettext/COPYING"
   } > "$out"
 ''
