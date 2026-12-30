@@ -11,8 +11,6 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     else {
         unreachable!()
     };
-    let first = (agent, model, effort, why.unwrap_or(crate::pick::Why::Other));
-    let ((agent, model, effort, why), rooms) = by_room(core, first, role, &choices).await?;
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
         bail!("作業フォルダが無い: {cwd}");
     }
@@ -47,6 +45,9 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     } else {
         role
     };
+    // 役(自動で窓口になるときも)が決まってから、枠を見て選び直す
+    let first = (agent, model, effort, why.unwrap_or(crate::pick::Why::Other));
+    let ((agent, model, effort, why), rooms) = by_room(core, first, role, &choices).await?;
     for v in [&model, &effort].into_iter().flatten() {
         if !crate::adapter::usable_value(v) {
             bail!("モデルや effort に使えない: {v:?}");

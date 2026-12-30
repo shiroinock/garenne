@@ -143,6 +143,14 @@ heavy = { agent = "claude", model = "c" }
     assert_eq!(s["pick"]["why"]["by"], "room", "{s}");
     assert!(s["pick"]["rooms"][0]["behind"].as_i64().unwrap() < 0, "{s}");
     assert!(s["pick"]["rooms"][1]["per_day"].as_u64().unwrap() > 20, "{s}");
+    // 窓口がいなければ、役を指さずに立てたものが窓口になる。それも枠で替えない
+    let id = ok(&l.cli(&["start", "--tier", "light"])).trim().to_string();
+    let views = l.sessions();
+    let desk = views.iter().find(|s| s["id"] == id.as_str()).unwrap();
+    assert_eq!((&desk["role"], &desk["agent"]), (&"desk".into(), &"claude".into()), "{desk}");
+    // 窓口がいれば、役の無いものとして枠で選ぶ
+    let id = ok(&l.cli(&["start", "--tier", "light"])).trim().to_string();
+    assert!(l.sessions().iter().any(|s| s["id"] == id.as_str() && s["agent"] == "codex" && s["role"].is_null()));
     // レビューの役(Claude Code でしか立てられない)とリードは、枠で替えない
     for role in ["review", "lead"] {
         let id = ok(&l.cli(&["start", "--tier", "light", "--role", role])).trim().to_string();
