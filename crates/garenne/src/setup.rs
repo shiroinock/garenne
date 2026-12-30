@@ -63,8 +63,8 @@ struct Known {
     steps: &'static [Step],
     /// 設定はあるのに、使っていないわけ
     unused: fn(&Path, &Rec, u64) -> Option<String>,
-    /// 設定のファイル1つに、この機能のことが書いてあるか(読めない形なら、書いてあるとみなす)
-    about: fn(&str) -> bool,
+    /// 設定のファイル1つに、この機能のことが書いてあるか(読めない形なら None)
+    about: fn(&str) -> Option<bool>,
     /// 設定のファイル1つに書いてある、ほかに作ったものの場所(鍵や番号の値は返さない)
     places: fn(&str) -> Vec<String>,
 }
@@ -75,7 +75,7 @@ const FEATURES: &[Known] = &[
         feature: crate::push::setup,
         steps: crate::push::STEPS,
         unused: crate::push::unused,
-        about: |_| true,
+        about: |_| Some(true),
         places: crate::push::places,
     },
     Known {
@@ -83,7 +83,7 @@ const FEATURES: &[Known] = &[
         steps: crate::far::STEPS,
         // 使ったかは残していないので、設定を外したときだけ出す
         unused: |_, _, _| None,
-        about: |t| crate::places::over_ssh(t).is_none_or(|p| !p.is_empty()),
+        about: |t| Some(!crate::places::over_ssh(t)?.is_empty()),
         places: crate::far::places,
     },
 ];
@@ -170,12 +170,23 @@ fn edit<T>(data: &Path, f: impl FnOnce(&mut Book) -> Result<T>) -> Result<T> {
     Ok(got)
 }
 
-/// 残っている設定のファイル。名前を変えて外したもの(`push.toml.off` など)も数える
-fn files(config: Option<&Path>, f: &Feature) -> Result<Vec<PathBuf>> {
+/// ファイルの場所の形か。鍵やトークンを書き間違えて入れていることがあるので、控える前に見る
+pub fn is_path(s: &str) -> bool {
+    (s.starts_with('/') || s.starts_with("~/")) && s.len() <= 300 && !s.contains(|c: char| c.is_control())
+}
+
+/// 残っている設定のファイル。`known` は、この機能の設定があったことを、もう知っているか。名前を変えて外したもの(`push.toml.off` など)も数える
+fn files(config: Option<&Path>, f: &Feature, known: bool) -> Result<Vec<PathBuf>> {
     let Some(dir) = config else { return Ok(Vec::new()) };
     let all = match std::fs::read_dir(dir) {
         Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        // リンクの先に届かないだけなら(外したディスクなど)、設定を外したとは言わない
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && !dir.ancestors().any(|a| a.symlink_metadata().is_ok_and(|m| m.is_symlink()) && !a.exists()) =>
+        {
+            return Ok(Vec::new());
+        }
         Err(e) => return Err(e).with_context(|| format!("{} を読めない", dir.display())),
     };
     let mut out = Vec::new();
@@ -192,9 +203,13 @@ fn files(config: Option<&Path>, f: &Feature) -> Result<Vec<PathBuf>> {
         if !f.files.iter().any(ours) || e.file_type()?.is_dir() {
             continue;
         }
-        // ほかの機能の設定だけが書いてあるものは、数えない
+        // ほかの機能の設定だけが書いてあるものは、数えない。書き間違えていて分からなければ、前に知っていたときだけ数える
         let about = FEATURES.iter().find(|k| (k.feature)().id == f.id).map(|k| k.about);
-        if about.is_none_or(|about| std::fs::read_to_string(e.path()).map_or(true, |t| about(&t))) {
+        let ours = match (about, std::fs::read_to_string(e.path())) {
+            (Some(about), Ok(t)) => about(&t).unwrap_or(known),
+            _ => true,
+        };
+        if ours {
             out.push(e.path());
         }
     }
@@ -218,7 +233,7 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
         let Some(feature) = k.map(|(_, f)| f.clone()).or_else(|| Some(book.get(&id)?.feature.clone())) else {
             continue;
         };
-        let files = files(config, &feature)?;
+        let files = files(config, &feature, book.contains_key(&id))?;
         if files.is_empty() && !book.contains_key(&id) {
             continue;
         }
@@ -385,7 +400,7 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
             bail!("ほかの設定も入っているので、garenne からは消さない。{how}");
         }
         // 使っているかを決める始めの1つから消す(途中でしくじっても、機能は止まっている)
-        let mut all = files(config.as_deref(), &f)?;
+        let mut all = files(config.as_deref(), &f, true)?;
         let main = f.files.first().cloned().unwrap_or_default();
         all.sort_by_key(|p| p.file_name().is_none_or(|n| !n.eq_ignore_ascii_case(&main)));
         all.extend(records(data, &f));
@@ -396,10 +411,6 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
             } else {
                 format!("消すもの(まだ消していない):\n{names}消すなら: garenne setup remove {id} --yes\n")
             });
-        }
-        // 片付けると決めたので、残す印は外す
-        if let Some(r) = book.get_mut(id) {
-            r.kept = None;
         }
         for p in &all {
             std::fs::remove_file(p).with_context(|| format!("{} を消せない", p.display()))?;
@@ -412,7 +423,14 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
         return run(&mut read(data)?);
     }
     // 消している途中で落ちても、人が片付けるものの一覧を失わないように、先に記録だけを書く
-    edit(data, |book| refresh(book, config.as_deref(), data, now_ms()).map(drop))?;
+    edit(data, |book| {
+        refresh(book, config.as_deref(), data, now_ms())?;
+        // 片付けると決めたので、残す印は外す
+        if let Some(r) = book.get_mut(id) {
+            r.kept = None;
+        }
+        Ok(())
+    })?;
     edit(data, run)
 }
 
@@ -445,7 +463,7 @@ pub fn done(data: &Path, id: &str, key: &str) -> Result<String> {
             let keys: Vec<&str> = r.feature.made.iter().map(|m| m.key.as_str()).collect();
             bail!("{key} というものは無い({} のどれか)", keys.join("・"));
         };
-        if !files(config.as_deref(), &r.feature)?.is_empty() {
+        if !files(config.as_deref(), &r.feature, true)?.is_empty() {
             let how = r.feature.by_hand.clone().unwrap_or_else(|| format!("`garenne setup remove {id}`"));
             bail!("先に、この Mac の設定を片付ける({how})");
         }
@@ -477,7 +495,7 @@ mod tests {
             out += &format!("{}. {}\n", i + 1, s.how.trim().replace('\n', "\n   ").replace("\n   \n", "\n\n"));
         }
         out += &format!(
-            "\n## 片付け\n\n使わなくなったら、`garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、\
+            "\n## 片付け\n\n設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、\
              `garenne setup keep {0} \"<わけ>\"` で、残すと書いておく。\n\n1. {1}\n",
             f.id,
             f.by_hand.clone().unwrap_or_else(|| format!(
@@ -580,19 +598,21 @@ mod tests {
                 }
                 let text = std::fs::read_to_string(&e).unwrap();
                 let code = text.split("#[cfg(test)]").next().unwrap();
-                if e.ends_with("setup.rs") || !code.contains("config_dir()") {
+                // lib.rs は、フォルダそのものを決めるところ
+                if e.ends_with("setup.rs") || e.ends_with("lib.rs") || !code.contains("config_dir()") {
                     continue;
                 }
                 for l in code.lines() {
+                    // データの置き場の記録は、設定ではない
                     let names = l.split(".join(\"").skip(1).filter_map(|r| r.split_once('"').map(|(n, _)| n));
-                    read.extend(
-                        names
-                            .filter(|n| l.contains("config_dir()") || n.ends_with(".toml") || n.ends_with(".tpl"))
-                            .map(String::from),
-                    );
+                    let names =
+                        names.filter(|n| l.contains("config_dir()") || (n.contains('.') && !l.contains("data")));
+                    read.extend(names.map(String::from));
                 }
             }
         }
+        // Xcode の版を読むところ
+        read.remove("version.plist");
         let listed = FEATURES.iter().flat_map(|k| (k.feature)().files);
         let known: BTreeSet<String> = PLAIN.iter().map(|s| s.to_string()).chain(listed).collect();
         assert_eq!(
@@ -659,6 +679,12 @@ mod tests {
         assert!(refresh(&mut book, Some(&c), &d, 1).unwrap().is_empty() && book.is_empty(), "この機械の好みだけ");
         write("[place.studio]\nconnect = \"ssh\"\nhost = \"ci@studio\"\nkey = \"/k/studio\"\n");
         assert!(refresh(&mut book, Some(&c), &d, 2).unwrap().is_empty() && book.contains_key("far"));
+        write("order = [\"nobody\"]\n");
+        assert!(refresh(&mut book, Some(&c), &d, 2).unwrap().is_empty(), "書き間違えただけでは、外したことにしない");
+        assert!(
+            refresh(&mut Book::new(), Some(&c), &d, 2).unwrap().is_empty(),
+            "使っていない人には、作ったことにしない"
+        );
         write("[place.here]\nconnect = \"local\"\n");
         let u = refresh(&mut book, Some(&c), &d, 3).unwrap().pop().unwrap();
         assert_eq!(u.places, ["ci@studio", "/k/studio"]);

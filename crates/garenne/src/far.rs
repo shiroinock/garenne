@@ -126,7 +126,7 @@ pub fn setup() -> Feature {
                 "tailscale",
                 "Tailscale の決まりと、向こうの Mac の札",
                 "Tailscale の管理画面の Access controls と Machines",
-                "札を外し、控えておいた、変える前の決まりに戻す。",
+                "札を外し、控えておいた中身と見比べて、このために変えたところだけを戻す(そのあとに足した決まりは残す)。",
             ),
         ],
     }
@@ -174,9 +174,12 @@ key = \"<SSH の鍵のファイル>\"
     },
 ];
 
-/// 設定に書いてある、相手と鍵のファイルの場所
+/// 設定に書いてある、相手と鍵のファイルの場所。鍵やトークンを書き間違えて入れていることもあるので、形を見る
 pub fn places(text: &str) -> Vec<String> {
-    crate::places::over_ssh(text).into_iter().flatten().flat_map(|h| std::iter::once(h.host).chain(h.key)).collect()
+    let all = crate::places::over_ssh(text).unwrap_or_default();
+    let host = |h: &String| h.len() <= 80 && !h.starts_with("ops_") && h.chars().all(|c| c.is_ascii_graphic());
+    let of = |h: Host| [Some(h.host).filter(host), h.key.filter(|k| crate::setup::is_path(k))];
+    all.into_iter().flat_map(of).flatten().collect()
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -667,6 +670,17 @@ pub fn finish(o: Outcome) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_places_are_remembered() {
+        let of = |host: &str, key: &str| {
+            places(&format!("[place.studio]\nconnect = \"ssh\"\nhost = \"{host}\"\nkey = \"\"\"{key}\"\"\"\n"))
+        };
+        assert_eq!(of("ci@studio", "~/.ssh/studio"), ["ci@studio", "~/.ssh/studio"]);
+        // 鍵の中身やトークンを貼り間違えても、控えない
+        assert_eq!(of("ci@studio", "-----BEGIN OPENSSH PRIVATE KEY-----\nhimitsu"), ["ci@studio"]);
+        assert_eq!(of("ops_himitsu", "/k\nhimitsu"), Vec::<String>::new());
+    }
 
     #[test]
     fn secrets_are_told_by_name_and_by_what_is_inside() {

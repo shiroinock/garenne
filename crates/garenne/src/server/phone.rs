@@ -759,8 +759,8 @@ async fn tell_unused(core: &Arc<Core>, u: crate::setup::Unused) {
     let body = format!(
         "「{name}」のために手で作った設定が、使っていないまま残っている({why})。\n\
          人に、片付けるかを1つだけ聞く。答えが出るまで、何も消さない。\n\
-         片付けるなら、`garenne setup remove {id}` で消すものを見せ、`--yes` で消す。人にしかできないものは、`garenne setup` に\
-         順番つきで出るので、人が済ませるたびに `garenne setup done {id} <名前>` で印を付ける。\n\
+         片付けるなら、`garenne setup` に出る順に進める。この Mac の設定の外し方もそこに出る(消す前に、消すものを人に見せる)。\
+         人にしかできないものは、人が済ませるたびに `garenne setup done {id} <名前>` で印を付ける。\n\
          のちに使うので残すなら、`garenne setup keep {id} \"<人のわけ>\"` で書いておく(また使い始めたら、自分で外れる)。"
     );
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body).await {
@@ -817,12 +817,7 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
     if !with_push(core, move |p| p.keep(&alive)).await? || !on {
         return Ok(false);
     }
-    let data = core.data_dir.clone();
-    let load = move || {
-        // 設定の形が違うときも、鍵を読めないのと同じ
-        crate::push::Settings::load().inspect_err(|_| crate::push::note_key(&data, false))
-    };
-    let Some(settings) = tokio::task::spawn_blocking(load).await?? else { return Ok(false) };
+    let Some(settings) = tokio::task::spawn_blocking(crate::push::Settings::load).await?? else { return Ok(false) };
     if !see_asks(core).await? || !send {
         return Ok(false);
     }
