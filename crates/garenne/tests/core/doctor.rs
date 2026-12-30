@@ -22,7 +22,7 @@ fn doctor(l: &Launcher, args: &[&str]) -> String {
     ok(&o)
 }
 
-fn look(l: &Launcher) -> serde_json::Value {
+pub fn look(l: &Launcher) -> serde_json::Value {
     serde_json::from_str(&doctor(l, &["--json"])).unwrap()
 }
 
