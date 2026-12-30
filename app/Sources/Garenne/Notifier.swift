@@ -254,7 +254,7 @@ final class Notifier: NSObject, ObservableObject {
     private func show(_ k: String) {
         let model = SessionsModel.shared
         if let id = items[k]?.session, let s = model.sessions.first(where: { $0.id == id }) {
-            SwitcherState.shared.close()
+            SwitcherState.closeSearch()
             OverviewState.shared.close()
             SidebarState.shared.yield()
             model.show(s)
