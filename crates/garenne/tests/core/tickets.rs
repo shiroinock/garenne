@@ -607,7 +607,9 @@ fn work_is_linked_to_its_ticket() {
         ok(&o);
         String::from_utf8_lossy(&o.stderr).into_owned()
     };
-    let ask = |more: &[&str]| run(&[&["ask", "どちら", "--choice", "あ", "--choice", "い"], more].concat());
+    let ask = |more: &[&str]| {
+        run(&[&["ask", "どちら", "--option", "あ", "あになる", "--option", "い", "いになる"], more].concat())
+    };
     let tickets = |v: &Value| v.as_array().unwrap().iter().map(|x| x["ticket"].clone()).collect::<Vec<_>>();
     let asks = || tickets(&serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap());
 

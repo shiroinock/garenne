@@ -329,7 +329,7 @@ pub(super) async fn clean_task(
             let data = core.data_dir.clone();
             tokio::task::spawn_blocking(move || {
                 crate::worktree::free_slot(&slot, &branch, discard)?;
-                crate::target::tidy(&slot, &data);
+                crate::target::tidy(&slot, &data, super::disk::keep_now(&data));
                 anyhow::Ok(())
             })
             .await??;

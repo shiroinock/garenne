@@ -20,7 +20,11 @@ struct AskShown: Codable, Equatable, Sendable {
     /// ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)
     var agent: Bool
     var background: String?
+    /// 選ぶ所の上に出す、短い本文(あれば `background` の代わりに出す。`background` には全部が入っている)
+    var brief: String?
     var choices: [Choice]
+    /// 閉じておき、開けば読めるようにする、くわしいこと
+    var detail: String?
     var id: String
     var images: [ImageShown]
     /// 人の番(でなければ、リードが対応中)
@@ -46,6 +50,8 @@ struct BoardShown: Codable, Equatable, Sendable {
 
 /// 選べること
 struct Choice: Codable, Equatable, Sendable {
+    /// 選ぶと何が起きるか(困ることも)。選ぶ所のすぐ横に出す
+    var effect: String?
     var key: String
     var label: String
     /// 選ぶときに添える文が要るなら、その名前

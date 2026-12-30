@@ -433,7 +433,12 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
     l.crash();
     kill(&f["proc"]["pid"], libc::SIGKILL);
     kill(&f["proc"]["cmd"][0], libc::SIGKILL);
-    l.restart();
+    // 殺したものが残っているうちに立て直すと、待つあいだに見張り役がいなくならず、わけに見張り役の PID が出ることがある
+    for pid in [&f["proc"]["pid"], &f["proc"]["cmd"][0]] {
+        wait_dead_within(pid.as_i64().unwrap(), Duration::from_secs(30));
+    }
+    // 確かめられない子は、いつまで待ってもいなくならないので、待つのを短くする。短すぎると、混んだ機械で、印のある子が止まり切る前に終わる
+    l.restart_with(&[("GARENNE_STEP_LEFT_MS", "5000")]);
     let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
     let reason = g["status"]["reason"].as_str().unwrap();
     assert!(reason.contains(&format!("プロセスグループ {}", f["proc"]["cmd"][0])), "{g}");
@@ -1707,10 +1712,12 @@ fn what_the_human_does_while_waiting_takes_the_consent_back() {
         let ask = [
             "ask",
             "このままマージしてよいですか",
-            "--choice",
+            "--option",
             "よい",
-            "--choice",
+            "よいになる",
+            "--option",
             "まだマージしない",
+            "まだマージしないになる",
             "--background",
             "x",
         ];
@@ -1781,7 +1788,7 @@ fn a_refused_act_keeps_the_consent() {
     });
     let ticket = ticket.into_inner();
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
-    let ask = ["ask", "どちら", "--choice", "A", "--choice", "B", "--background", "x"];
+    let ask = ["ask", "どちら", "--option", "A", "Aになる", "--option", "B", "Bになる", "--background", "x"];
     let q = ok(&l.cli_as(Some(&lead), &ask)).trim().to_string();
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
     ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
@@ -1827,7 +1834,10 @@ fn approving_and_merging_at_once_shows_the_same_list() {
         let slot = PathBuf::from(task_json(&l, id)["worktree"].as_str().unwrap());
         std::fs::create_dir_all(slot.join(".github/workflows")).unwrap();
         commit(&slot, ".github/workflows/x.yml");
-        let q = ok(&l.cli_as(Some(lead), &["ask", "どちら", "--choice", "A", "--choice", "B", "--background", "x"]));
+        let q = ok(&l.cli_as(
+            Some(lead),
+            &["ask", "どちら", "--option", "A", "Aになる", "--option", "B", "Bになる", "--background", "x"],
+        ));
         pick_on_screen(&l, q.trim(), "2");
     });
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "policy");
@@ -2537,7 +2547,10 @@ fn what_a_lead_waits_for_is_recorded() {
     waits(serde_json::json!(["merge"]));
     let ready: Vec<_> = lines().into_iter().filter(|v| v["t"] == "ready").collect();
     assert_eq!((ready.len(), &ready[0]["n"]), (1, &1.into()));
-    let q = ok(&l.cli_as(Some(&lead), &["ask", "どちら", "--choice", "a", "--choice", "b", "--background", "x"]));
+    let q = ok(&l.cli_as(
+        Some(&lead),
+        &["ask", "どちら", "--option", "a", "aになる", "--option", "b", "bになる", "--background", "x"],
+    ));
     waits(serde_json::json!(["merge", "human"]));
     ok(&l.cli_as(Some(&lead), &["ask", "--withdraw", q.trim()]));
     waits(serde_json::json!(["merge"]));
@@ -2626,7 +2639,7 @@ fn a_waiting_lead_takes_one_more_ticket() {
     ok(&o);
     // どちらとして扱ったかを出す(シェルが元のフォルダに戻っていても、気付けるように)
     assert!(String::from_utf8_lossy(&o.stderr).contains("「Beta」のこととして扱った"), "{o:?}");
-    let o = l.cli_at(&slot, Some(&lead), &["ask", "x", "--choice", "a", "--choice", "b"], &[]);
+    let o = l.cli_at(&slot, Some(&lead), &["ask", "x", "--option", "a", "aになる", "--option", "b", "bになる"], &[]);
     assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("タスク {a}「")), "{o:?}");
     assert_eq!(task_json(&l, &b)["prs"][0]["title"], "B の PR");
 

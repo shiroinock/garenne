@@ -240,10 +240,14 @@ impl Launcher {
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\nENV CLAUDE_CODE_TMPDIR=%s\\nENV GARENNE_SKILL_ROLE=%s\\n' \
                      \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" \"$CLAUDE_CODE_TMPDIR\" \"$GARENNE_SKILL_ROLE\" >> \"$out.$$\"\n\
                      cp \"$out.$$\" \"$out.$$.c\"; mv \"$out.$$.c\" \"$out.$GARENNE_SESSION_ID\"; mv \"$out.$$\" \"$out\"\n\
-                     if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
+                     if [ -e '{hook}' ]; then garenne codex hook user-prompt-submit < /dev/null; for f in '{hook}'*; do garenne codex hook permission-request < \"$f\"; done; : > '{done}'; elif [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
                     dir.join(format!("{name}.out")).display(),
-                    auth = dir.join("auth.sh").display()
+                    auth = dir.join("auth.sh").display(),
+                    // Codex の PermissionRequest の hook の入力。あれば、状態は hook に送らせる
+                    // (続けて送るものは、名前のうしろに番号を付けて並べる)。送り終えたら、印のファイルを置く
+                    hook = dir.join("permission.json").display(),
+                    done = dir.join("hooks-sent").display()
                 ),
             );
         }
@@ -586,7 +590,11 @@ pub fn alive(pid: i64) -> bool {
 }
 
 pub fn wait_dead(pid: i64) {
-    let until = Instant::now() + Duration::from_secs(60);
+    wait_dead_within(pid, Duration::from_secs(60));
+}
+
+pub fn wait_dead_within(pid: i64, limit: Duration) {
+    let until = Instant::now() + limit;
     while alive(pid) {
         assert!(Instant::now() < until, "{pid} が残っている");
         std::thread::sleep(Duration::from_millis(50));

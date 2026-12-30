@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import Backstage
 import ObjectiveC
 
 /// 札を引いて置く動きの試し。引き始めと、置いたあとは本物を通し、あいだ(macOS がマウスを追うところ)だけを飛ばす。
@@ -41,21 +42,40 @@ enum DragTest {
         return false
     }
 
-    /// 窓の左上から見た `from` を押して引き、`to` に置く。引き始めたか、受け取られたかを返す
-    static func drag(_ w: NSWindow, _ from: CGPoint, _ to: CGPoint) async -> (began: Bool, dropped: Bool) {
-        guard let begin = class_getInstanceMethod(NSView.self, #selector(NSView.beginDraggingSession(with:event:source:))),
-              let stand = class_getInstanceMethod(NSView.self, #selector(NSView.selfTestBegin(with:event:source:))) else { return (false, false) }
+    /// 窓の上の端を、画面の上の端に合わせる。小さい画面で大きい窓を試すと、押す所が画面の外に出る(人は、画面の外からは引けない)
+    static func onScreen(_ w: NSWindow) {
+        guard let s = w.screen ?? NSScreen.main else { return }
+        w.setFrameOrigin(NSPoint(x: s.frame.minX, y: s.frame.maxY - w.frame.height))
+    }
+
+    /// `from` を押して、下へ 24 引き、離す。引き始めは `caught` に入る。どこまで届いたかを、記録に出す
+    private static func pull(_ w: NSWindow, _ from: CGPoint) async {
+        // macOS には、試しが終わるまでずっと渡さない(ここだけ止めて戻すと、遅れて届いた引き始めが、本物になる)
+        Backstage.holdDrags()
+        Backstage.onDrag = took
         caught = nil
-        method_exchangeImplementations(begin, stand)
-        func at(_ p: CGPoint) -> NSPoint { NSPoint(x: p.x, y: w.frame.height - p.y) }
+        guard Backstage.dragsHeld, proven else { return SelfTest.log("SELFTEST BAD pull 引く動きをふさげていないので、引かない") }
+        let at = NSPoint(x: from.x, y: w.frame.height - from.y), place = w.convertPoint(toScreen: at)
+        let hit = w.contentView?.superview?.hitTest(at)
+        SelfTest.log("SELFTEST pull 押す所=\(place) 画面の中=\(NSScreen.screens.contains { $0.frame.contains(place) }) 画面=\(w.screen?.frame.debugDescription ?? "無し") 窓=\(w.frame) 当たる=\(hit.map { "\(type(of: $0))" } ?? "無し") 押しているボタン=\(NSEvent.pressedMouseButtons)")
+        let seen = Seen(hit)
+        let start = ProcessInfo.processInfo.systemUptime
         send(w, .leftMouseDown, from)
         for i in 1...6 {
             try? await Task.sleep(for: .milliseconds(30))
             send(w, .leftMouseDragged, CGPoint(x: from.x, y: from.y + CGFloat(i) * 4))
         }
-        try? await Task.sleep(for: .milliseconds(200))
+        // 引き始めは、画面の部品の都合で、あとから届く
+        for _ in 0..<100 where caught == nil { try? await Task.sleep(for: .milliseconds(20)) }
+        let waited = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
         send(w, .leftMouseUp, CGPoint(x: from.x, y: from.y + 24))
-        method_exchangeImplementations(begin, stand)
+        SelfTest.log("SELFTEST pull 始まった=\(caught != nil) 入り口=\(caught != nil ? Backstage.entry ?? "-" : "-") \(waited)ms 届いた=\(seen.end())")
+    }
+
+    /// 窓の左上から見た `from` を押して引き、`to` に置く。引き始めたか、受け取られたかを返す
+    static func drag(_ w: NSWindow, _ from: CGPoint, _ to: CGPoint) async -> (began: Bool, dropped: Bool) {
+        func at(_ p: CGPoint) -> NSPoint { NSPoint(x: p.x, y: w.frame.height - p.y) }
+        await pull(w, from)
         guard let (items, session, source) = caught, !items.isEmpty else { return (false, false) }
         // 引き終わったことも伝える(伝えないと、次に引き始められない)
         defer { source.draggingSession?(session, endedAt: w.convertPoint(toScreen: at(to)), operation: .copy) }
@@ -77,10 +97,53 @@ enum DragTest {
         return (true, false)
     }
 
-    fileprivate static func took(_ items: [NSDraggingItem], _ source: any NSDraggingSource) -> NSDraggingSession {
+    /// `holds` で、止まるのを見たか。見るまでは、引く試しをしない
+    private static var proven = false
+
+    /// 入り口を通らずに、奥の道(窓を出すところ)から始めても、出る前に止まるか
+    static func holds(_ w: NSWindow) -> Bool {
+        // ふさぐ前に通すと、本物が始まる
+        Backstage.holdDrags()
+        guard Backstage.dragsHeld, Backstage.escaped.isEmpty, let e = NSEvent.mouseEvent(with: .leftMouseDragged, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                    windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return false }
+        Backstage.probing { w.drag(NSImage(size: NSSize(width: 8, height: 8)), at: .zero, offset: .zero, event: e, pasteboard: .withUniqueName(), source: w, slideBack: false) }
+        defer { Backstage.forgetEscaped() }
+        SelfTest.log("SELFTEST held 止めた所=\(Backstage.escaped)")
+        proven = !Backstage.escaped.isEmpty
+        return proven
+    }
+
+    private static func took(_ items: [NSDraggingItem], _ source: any NSDraggingSource) -> NSDraggingSession {
         let session = NSDraggingSession()
         caught = (items, session, source)
         return session
+    }
+
+    /// 押した所の view に、押す・引く・離すが届いた数。届いたものは、そのまま元の動きに渡す
+    @MainActor private final class Seen {
+        private var counts = [0, 0, 0]
+        private var undo: [() -> Void] = []
+
+        init(_ v: NSView?) {
+            guard let v else { return }
+            typealias Take = @convention(c) (AnyObject, Selector, NSEvent) -> Void
+            for (n, s) in [#selector(NSResponder.mouseDown(with:)), #selector(NSResponder.mouseDragged(with:)), #selector(NSResponder.mouseUp(with:))].enumerated() {
+                guard let m = class_getInstanceMethod(type(of: v), s) else { continue }
+                let old = method_getImplementation(m), run = unsafeBitCast(old, to: Take.self)
+                let imp = imp_implementationWithBlock({ [weak self, weak v] me, e in
+                    if me === v { self?.counts[n] += 1 }
+                    run(me, s, e)
+                } as @convention(block) (AnyObject, NSEvent) -> Void)
+                method_setImplementation(m, imp)
+                undo.append { method_setImplementation(m, old) }
+            }
+        }
+
+        func end() -> String {
+            undo.reversed().forEach { $0() }
+            undo = []
+            return "押す\(counts[0])・引く\(counts[1])・離す\(counts[2])"
+        }
     }
 
     @MainActor private final class Info: NSObject, @preconcurrency NSDraggingInfo {
@@ -105,13 +168,6 @@ enum DragTest {
         func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
                                     using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
         func resetSpringLoading() {}
-    }
-}
-
-extension NSView {
-    /// 引き始めの代わり:引くものを控えるだけで、macOS には渡さない
-    @objc fileprivate func selfTestBegin(with items: [NSDraggingItem], event: NSEvent, source: any NSDraggingSource) -> NSDraggingSession {
-        DragTest.took(items, source)
     }
 }
 #endif

@@ -59,6 +59,14 @@
             );
           };
         };
+      # 配るものに入れる、部品のライセンスの一覧と、その検査
+      licenses =
+        pkgs:
+        import ./licenses {
+          inherit pkgs;
+          inherit ((rust pkgs).common.cargoArtifacts) cargoVendorDir;
+          ghosttyRev = ghostty.rev;
+        };
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       # GitHub のリリースで配る本体(macOS だけ):Nix の無い Mac でも、どこに置いても動く。要る部品は、macOS のものか、隣(lib)に
       # 置いたもの。git と gh は入れない(人の PATH のものを使う)
@@ -136,6 +144,7 @@
               echo "$(at +%Y.%m.%d) (${rev})" > $out/share/garenne/version
               # アプリの CFBundleVersion(数字とピリオドだけ)。同じ日のコミットも、時刻で見分ける
               at +%Y%m%d.%-H%M%S > $out/share/garenne/build
+              cp ${(licenses pkgs).list} $out/share/garenne/third-party-licenses.txt
               # 人の git と gh(設定や認証の手助けを含む)を先に使い、無ければ Nix のものを使う
               wrapProgram $out/bin/garenne --suffix PATH : ${
                 pkgs.lib.makeBinPath [
@@ -153,6 +162,12 @@
         # GhosttyKit(scripts/ghosttykit.sh)の組み立てに要る、外のソース。zig に取らせると、置いてあるサイトの不調で止まるので、
         # Ghostty が Nix のために用意している一覧(中身のハッシュ付き)から取る
         ghostty-deps = pkgs.callPackage "${ghostty}/build.zig.zon.nix" { };
+
+        # licenses/ghostty.txt のもと。Ghostty の版を上げたときに、作り直して置く
+        ghostty-licenses = import ./licenses/ghostty.nix {
+          inherit pkgs ghostty;
+          deps = self.packages.${pkgs.stdenv.hostPlatform.system}.ghostty-deps;
+        };
 
         # 本体は、セッションを立てるのに持ち手と Claude Code の mod を使うので、どちらも同梱する
         garenne-unversioned = (rust pkgs).craneLib.buildPackage (
@@ -280,6 +295,8 @@
         garenne-pty = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne-pty;
         garenne = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne;
         ${if pkgs.stdenv.hostPlatform.isDarwin then "garenne-portable" else null} = portable pkgs;
+        # 配るバイナリに入る部品が、全部、ライセンスの一覧にあるか
+        third-party-licenses = (licenses pkgs).check;
         accept-mcp = pkgs.runCommand "garenne-accept-mcp" { } ''
           ${pkgs.python3}/bin/python3 ${./scripts/accept-mcp.py} ${self.packages.${pkgs.stdenv.hostPlatform.system}.garenne}/bin/garenne
           touch "$out"

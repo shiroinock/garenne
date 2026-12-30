@@ -86,8 +86,10 @@ const COUNTED: &[&str] = &[
     "leftovers.jsonl",
     // 役の決まりを足し直した回数
     "reminders.jsonl",
-    // 量ったディスクの量(最後のものを見せるだけ)
+    // 量ったディスクの量。読めなければ、作業の量では片付けをきつくしないだけ(空きは、その場で見る)
     "disk.jsonl",
+    // きつく片付けた前後の量
+    "tight.jsonl",
     // 読めなければ、手の空いた時間を、立ち上がったところから数える
     "acted.json",
 ];
@@ -116,8 +118,19 @@ const LIGHT: &[(&str, &[&str])] = &[
     // 短い呼び名(無ければ、付け直す)
     ("tickets.jsonl", &["named"]),
     // 許しの質問と、そこにだけ付くこと。前の版では質問が見えず、答えられない(許しは出ない)だけで、新しい版に戻れば続きから聞ける。
-    // `asked` の行には、`permit` を書かない
-    ("questions.jsonl", &["asked_permit", "lapsed", "lapse_told", "refreshed", "asked の permit"]),
+    // `asked` の行には、`permit` を書かない。`detail` と、案の `effect` は、前の版では見えないだけ
+    (
+        "questions.jsonl",
+        &[
+            "asked_permit",
+            "lapsed",
+            "lapse_told",
+            "refreshed",
+            "asked の permit",
+            "asked の detail",
+            "asked の choices の effect",
+        ],
+    ),
     // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す
     ("decisions.jsonl", &["*"]),
     // 同じことを重ねて書かないためと、集計だけに使う

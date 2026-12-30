@@ -2,7 +2,7 @@
 # GitHub で組み立てて配るリリースを作る(.github/workflows/release.yml)。
 #
 #   scripts/release.sh build <フォルダ>   画面と本体を組み立て、中を調べてから、1つのファイルとその説明(release.json)を置く
-#   scripts/release.sh inspect <フォルダ> 配るものの中に、手元のパスとシークレットの形が無いかを見る
+#   scripts/release.sh inspect <フォルダ> 配るものの中に、手元のパスとシークレットの形が無いか、部品のライセンスの一覧があるかを見る
 #
 # 配るファイルの中身:Garenne.app と core(本体。bin・lib・share)。Nix の無い Mac でも動く。
 set -euo pipefail
@@ -31,7 +31,8 @@ build() {
   case "$version" in *"(${commit:0:7}"*) ;; *) die "版が commit と合わない: $version $commit" ;; esac
   (cd "$root/app" && swift build -c release)
   bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
-  "$root/scripts/app-bundle.sh" "$bin" "$work/Garenne.app" "$version" "$id" --links --ghostty "$share"
+  "$root/scripts/app-bundle.sh" "$bin" "$work/Garenne.app" "$version" "$id" \
+    --licenses "$store/share/garenne/third-party-licenses.txt" --links --ghostty "$share"
   inspect "$work"
   name="garenne-$id-${commit:0:8}-arm64.tar.gz"
   # 人の名前と、拡張属性を入れない
@@ -77,6 +78,11 @@ for d, dirs, names in os.walk(sys.argv[1]):
             hits = [m.start() for m in re.finditer(pattern, data)]
             if hits:
                 print(f"BAD {os.path.relpath(p, sys.argv[1])}: {what} {len(hits)} か所(はじめは {hits[0]} バイト目)"); bad += 1
+# 部品のライセンスの一覧が、アプリと本体のどちらにもあり、空でないこと
+for name in ("Garenne.app/Contents/Resources/third-party-licenses.txt", "core/share/garenne/third-party-licenses.txt"):
+    p = os.path.join(sys.argv[1], name)
+    if not os.path.isfile(p) or not open(p, "rb").read().strip():
+        print(f"BAD {name}: 部品のライセンスの一覧が無いか、空"); bad += 1
 print(f"調べたファイル {files}、見つけたもの {bad}")
 sys.exit(1 if bad or not files else 0)
 PY

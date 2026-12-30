@@ -51,6 +51,12 @@ pub fn blocks_shown(ask: &crate::ask::Ask, blocks: &str) -> bool {
         == Some(crate::question::stops_line(blocks.trim()).as_str())
 }
 
+/// 案ごとに起きることと、くわしいことが伝わったか(前の版の本体は、読まずに捨てる)
+pub fn effects_shown(ask: &crate::ask::Ask, effects: &[String], detail: Option<&str>) -> bool {
+    (effects.is_empty() || ask.choices.iter().any(|c| c.effect.is_some()))
+        && (detail.is_none_or(|d| d.trim().is_empty()) || ask.detail.is_some())
+}
+
 /// MCP が CLI と同じ口で頼む。呼び手を道具の入力で指定させない
 pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
     let from = caller_session().context("セッションの ID が無い")?;
@@ -64,8 +70,21 @@ pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
         Op::Ask { blocks, .. } => blocks.clone(),
         _ => None,
     };
+    let told = match &op {
+        Op::Ask { effects, detail, .. } => Some((effects.clone(), detail.clone())),
+        _ => None,
+    };
+    let permit = matches!(op, Op::AskPermit { .. });
     let (mut res, _) = send(sock, Some(from), op, Via::Mcp).await?;
     let mut lost = Vec::new();
+    if let Some((effects, detail)) = told
+        && res.asks.as_ref().and_then(|a| a.first()).is_some_and(|a| !effects_shown(a, &effects, detail.as_deref()))
+    {
+        lost.push("effect・detail (選ぶと起きること・くわしいこと)");
+    }
+    if permit && res.asks.as_ref().and_then(|a| a.first()).is_some_and(|a| a.brief.is_none()) {
+        lost.push("problem (いま困っていること)");
+    }
     if wanted.is_some_and(|id| !ticket_recorded(&res, &id)) {
         lost.push("ticket (チケット)");
     }

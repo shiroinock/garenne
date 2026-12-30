@@ -199,14 +199,16 @@ garenne task clean                                    # 片付ける
 - **エージェントからの質問:** エージェントは、選べることを付けて人に聞ける(タスクの外のセッションからも)。
 
   ```sh
-  garenne ask "色はどちらにするか" --choice "赤" --choice "青" --background "赤は目立つ。青は今の画面に合う。青がよいと思う"
-  garenne ask "一覧の並びは" --choice "新しい順" --choice "名前順" --blocks "一覧の画面(保存と検索は進める)"
+  garenne ask "色はどちらにするか" --option "赤" "目立つ。印刷ではつぶれる" --option "青" "今の画面に合う" --background "いまの色は背景に埋もれる。青がよいと思う"
+  garenne ask "一覧の並びは" --option "新しい順" "最近のものがすぐ見つかる" --option "名前順" "場所が変わらない。新しいものは探す" --blocks "一覧の画面(保存と検索は進める)"
   garenne answer q-k3x9q2 2 --human "青で"      # 人に言われた答えを、代わりに記録する
   garenne ask --withdraw q-k3x9q2              # もう要らなくなった
   ```
 
   - 画面の「人を待っている」の一覧に出る。人は、選んでひとことを添えるか、選ばずに文だけで答える(書き始めると「どれでもない」が選ばれる)。答えは、聞いたセッションに知らせで届く。
   - `--blocks` に、答えが出るまで止まるものを書ける。人には背景の頭に出て、急いで答えるかを決める材料になる。聞いた側は、書いたもののほかを待たずに進める。書かなければ、これまでどおり。
+  - 案ごとに、選ぶと何が起きるか(困ることも)を書く。画面とスマホでは、選ぶ所のすぐ横に出る(前の版の画面やスマホのアプリには、本文に全部を入れて渡す)。空なら断る。前の版の `--choice` は受けない(前の版の CLI が送ったものは、これまでどおり受ける)。
+  - 決めるのに初めから要らないことは、`--detail` に書く。「くわしく」に畳まれ、画面とスマホで開けば読める。
   - 画面を開かずに口で答えてもよい。人の言葉を代わりに記録できるのは、窓口・そのタスクのリード・聞いたセッション自身。
   - 聞いたことと答えは `<データの置き場>/questions.jsonl` に残り、本体が落ちても消えない。聞いたセッションが終わると一覧から消え、同じ ID で再開すると、また出る。
   - 答えを待っているあいだは、本体がそのタスクを自分で片付けない(人やリードが頼めば片付ける)。
@@ -215,12 +217,15 @@ garenne task clean                                    # 片付ける
 - **許しを聞く:** 人に許しを聞くときは、項目の決まった `garenne ask permit` を使う。欠けた項目があれば、足りないものを全部並べて断る。
 
   ```sh
-  garenne ask permit --target https://github.com/me/proj/pull/7 --do "main に入れる" --reason "注意の要るマージ" \
-    --if-yes "マージする" --if-no "閉じる" --silence wait --change "一覧が速くなる" --harm "無い"
+  garenne ask permit --target https://github.com/me/proj/pull/7 --question "main に入れていいですか?" --reason "注意の要るマージ" \
+    --problem "一覧が出るまで3秒かかる" --change "一覧がすぐ出る" --if-no "3秒かかるまま" --harm "無い" \
+    --if-yes "マージする" --silence wait
   garenne ask permit --show              # 答えを待っているものを、いまの検査の結果で出し直す
   ```
 
-  - 出た文を、そのまま会話に貼る(全部の項目が、いつも同じ形で並ぶ)。同じ質問が、画面とスマホにも出る。答えは「いいよ」「だめ」「文で答える」の3つで、どこで答えても1つの答えになる。
+  - **初めに見せるのは、読む人に起きること:** 問い・いま困っていること・「いいよ」と「だめ」で起きること(「いいよ」のとき困ることは、その行に「ただし、」で続ける)・対象(PR ならリンク)・注意(落ちた検査や守りに関わるファイルがあるときだけ、数で)。聞く理由・commit・検査・変えたファイル・「いいよ」のあとにすること・答えが無いままは「くわしく」に畳み、画面とスマホで開けば読める(`garenne asks` には全部出る)。
+
+  - 出た文を、そのまま会話に貼る(読む人に起きることが、いつも同じ形で並ぶ)。同じ質問が、画面とスマホにも出る。答えは「いいよ」「だめ」「文で答える」の3つで、どこで答えても1つの答えになる。
   - **対象:** PR の URL・チケットの ID・文のどれか。PR なら、題・commit・検査の結果・変えたファイルは、本体が GitHub から取って書く(聞く側には書かせない)。
   - **聞く理由:** 任せる範囲の表の「必ず人に聞く」の決まりから選ぶ(`garenne scope` で「:」の前に出る短い名前)。自由な文・聞かなくてよい決まり・対象に当たらない決まりは断る。PR が守りに関わるファイルを変えている、検査が通っていない、などは本体が見て、「注意の要るマージ」が抜けていれば断る(ラベルや外への投稿のような、マージでないことだけの許しを除く)。
   - **答えが無いまま:** `wait`(待ち続ける)か、取り下げる時刻。「いいよ」とみなすことはできない。
@@ -582,7 +587,11 @@ garenne doctor --json
   - `garenne trials` で、残っているものと大きさを出す。消した量は、そのフォルダの `trials.jsonl` に時刻つきで残す。
 - **ディスクの量:** `garenne disk` で、garenne の作業が使っている量(枠・試しの置き場・Claude の一時フォルダ)と、この Mac の空きを出す。Claude と Codex の設定と会話の記録も量るが、予算には数えない。
   - 全部のファイルを見るので時間がかかる。段が終わったときに、前から3時間経っていれば量り、`<データの置き場>/disk.jsonl` に時刻つきで残す。ふだんは最後に量ったものを出し、`--now` で量り直す。空きは、いつもその場で見る。
-  - 線は `$XDG_CONFIG_HOME/garenne/disk.toml` で変える(書かなければ `budget_gb = 100`・`free_gb = 30`)。いまは見せるだけで、越えても何もしない。
+  - 線は `$XDG_CONFIG_HOME/garenne/disk.toml` で変える(書かなければ `budget_gb = 100`・`free_gb = 30`)。越えても、仕事は止めない。
+  - 作業が割り当てを越えたら、片付けをきつくする:枠では、組み立ててから3時間(ふだんは6)より古いもののうち、種類ごとに新しい2世代(ふだんは4)と、差分の組み立ての控えの新しい3つ(ふだんは8)を残して消す。試しの置き場と Claude の一時フォルダでは、世代は見ず、組み立てたもののうち3時間より古いものを全部消す(記録と画面の写しは、ディスクが足りなくても早くは消さない)。
+  - 空きが足りなければ、もっときつくする(枠は1世代・控え1つ、どこも1時間)。それでも足りなければ、使っていない枠の `target` の量を、大きい順に窓口へ知らせる(7日に1回まで)。`target` を丸ごとは、自動では消さない。空きが分からなければ、きつくしない。
+  - 段が終わるたびに、その仕事の枠と試しの置き場を、そのときの具合に合わせて片付ける。全部の枠をまとめて片付けるのは、段が終わったときと5分ごとに見て、越えていれば(30分に1回まで)。
+  - 消すのは、cargo などが作った古いものだけ。組み立てているか、組み立てたものを動かしている枠は、次の回にする。前後の量と空きは、`tight.jsonl` に時刻つきで残す。
   - 枠などが別のディスクにあれば、いちばん少ない空きを出す。読めないフォルダがあれば、その数を添える(その分は、量に入っていない)。
   - 写しと実体を分け合っているもの(APFS の clone)は、消して空く量より多く出ることがある。
 - **Claude の一時フォルダ:** Claude Code は、メモ・画面の写し・背景の作業の出力などを `/tmp/claude-<uid>` に書き、片付けない。garenne が立てる Claude(`garenne start` と、ワークフローの段)の分は、`CLAUDE_CODE_TMPDIR` で `$XDG_STATE_HOME/garenne/claude-tmp`(無ければ `~/.local/state/garenne/claude-tmp`)の、立てた Claude ごとのフォルダに移す(その Claude が Bash から呼ぶ `claude -p` なども、同じフォルダに入る)。
@@ -805,10 +814,11 @@ garenne status idle | done | error | clear
 - garenne のセッションの外や、送れないときは、何もせずに 0 で終わる。引数が違っても 0 で終わる(hook の失敗でエージェントを止めないように)。
 - 子が終わったら、終了コードで `done` か `error` にする(`garenne stop` で止めたものは `done`)。
 - Claude Code は mod が送る:立ち上がりで `idle`、ターンの始まりで `working`、人に承認を問うとき(`classic.PermissionRequest`。auto モードの分類器が決めるものは来ない)で `blocked permission`(説明は「Bash: <コマンドの1行目>」など)、問いの道具(AskUserQuestion)で `blocked question`、問うた道具が全部動き終わったら `working`、ターンの終わりで `idle`。変わったときだけ送る。`tool.call`・`tool.run` の hook は使わない(道具に当たる hook があると、WebFetch や WebSearch が裏に回れなくなるので)。
-- Codex は hook が送る(`garenne codex hook <出来事>`。SessionStart と同じく、セッションごとの `-c` と信頼の印で渡す):`UserPromptSubmit` で `working`、`PermissionRequest` で `blocked permission`、`PostToolUse` で `working`、`Stop` と `Interrupt`(人の割り込み)で `idle`。hook は何も出力しない(`PermissionRequest` の出力は、承認の答えとして読まれるので)。
+- Codex は hook が送る(`garenne codex hook <出来事>`。SessionStart と同じく、セッションごとの `-c` と信頼の印で渡す):`UserPromptSubmit` で `working`、`PermissionRequest` で `blocked permission`(Codex の自動の審査 `approvals_reviewer = "auto_review"` に回るものは、人を待っていないので `working` のまま。hook は審査の前に来て、だれが審査するかは入力に無いので、Codex が会話の記録に書く、そのターンの設定(`approval_policy` も)を読む。分からなければ、人とみなす)、`PostToolUse` で `working`、`Stop` と `Interrupt`(人の割り込み)で `idle`。hook は何も出力しない(`PermissionRequest` の出力は、承認の答えとして読まれるので)。
 - 試作の限界:
   - 承認されてから道具が動き終わるまでは、`blocked` のまま(承認の直後に当たる出来事が無いので)。
   - Claude Code の承認の問いは、道具ごとの数で見る(`classic.PermissionRequest` は呼び出しの ID を持たないので)。sandbox がネットワークの許可を問う画面は `PermissionRequest` に来ないので、`blocked` にならない。
+  - Codex に、管理用の設定(requirements)で「このコマンドは必ず人に聞く」(`prompt-user`)という規則を配っていると、自動の審査を指していても人に聞くが、hook からは見分けられないので、`blocked` にならない。
   - Codex の hook は1回ずつ別のプロセスで、問いを数える場所を持たない。承認を待っているあいだに並べて動いていた別の道具が終わると、`working` に戻る。ほかの Stop の hook がターンを続けさせると、続きのあいだ `idle` と出る。ほかの `UserPromptSubmit` の hook がプロンプトを断ると、`working` が残る。Codex の sandbox(`workspace-write`)の中からは、声かけのとおり `garenne inbox` を呼ぶと、本体のソケットにつなぐのに承認が要る(承認の hook や自動の判断が許さない設定では、知らせを読むたびに人の承認が要る)。
 
 ### 副エージェント
@@ -1124,7 +1134,7 @@ open app/build/Garenne.app
 ```
 
 - 版は、コミットの日(日本の時刻)とコミットで、`2026.12.29 (f02611e)` の形。未コミットの変更があれば `f02611e-dirty` になる。「Garenne について」・`garenne --version`・`garenne doctor` に同じものが出る。Nix の組み立てが `share/garenne/version` に書くので、cargo や swift で直に組み立てたものには無い。`CFBundleVersion` は `20261229.130405`(日と時刻)の形で、同じ日の版も見分けられる。
-- **GitHub で組み立てるリリース**(作りかけ。入れる側はまだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのは窓口だけで、のちに本体が条件で決める。リードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。
+- **GitHub で組み立てるリリース**(作りかけ。入れる側はまだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのは窓口だけで、のちに本体が条件で決める。リードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
   - 組み立てる仕事は、読む権限だけで動く。リリースと証明(artifact attestation)を作る仕事は、リポジトリのコードを動かさず、受け取ったファイルのハッシュを確かめてから付ける。
   - GitHub のキャッシュは使わない。外の部品は、決めたハッシュの元のソースか、署名の付いた Nix の公式の置き場から取る。Ghostty のテーマ・シェルの統合・terminfo は、アプリの中に入れる。
   - 置く前に、人の Mac のパスとシークレットの形が無いかを調べる(`scripts/release.sh inspect`)。下書きにする前のファイルも、公開リポジトリなので、GitHub にログインした人なら1日のあいだ取れる。

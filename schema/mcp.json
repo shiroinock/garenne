@@ -9,7 +9,7 @@
       "additionalProperties": false,
       "properties": {
         "background": {
-          "description": "対象、聞く理由、答えごとの結果と不利益、自分の見立て",
+          "description": "いま困っていることと、自分の見立て(案ごとの違いは choices に)",
           "type": "string"
         },
         "blocks": {
@@ -17,13 +17,34 @@
           "type": "string"
         },
         "choices": {
-          "description": "答えごとに1行",
           "items": {
-            "type": "string"
+            "additionalProperties": false,
+            "properties": {
+              "effect": {
+                "description": "選ぶと何が起きるか。困ることも",
+                "type": "string"
+              },
+              "name": {
+                "description": "案の名前",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "effect"
+            ],
+            "type": "object"
           },
           "maxItems": 8,
           "minItems": 2,
           "type": "array"
+        },
+        "detail": {
+          "description": "決めるのに初めから要らないこと。閉じて出て、開けば読める",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "question": {
           "description": "人に選んでほしいことを1行で",
@@ -58,19 +79,27 @@
       "additionalProperties": false,
       "properties": {
         "change": {
-          "description": "変わること",
+          "description": "「いいよ」なら、読む人に起きること",
           "type": "string"
         },
         "harm": {
-          "description": "悪くなること。無ければ「無い」",
+          "description": "「いいよ」のとき困ること。無ければ「無い」",
           "type": "string"
         },
         "if_no": {
-          "description": "「だめ」なら起きること",
+          "description": "「だめ」なら、読む人に起きること",
           "type": "string"
         },
         "if_yes": {
-          "description": "「いいよ」なら起きること",
+          "description": "「いいよ」のあとに、自分がすること",
+          "type": "string"
+        },
+        "problem": {
+          "description": "いま困っていること",
+          "type": "string"
+        },
+        "question": {
+          "description": "聞くこと1つを「古いブランチを消していいですか?」のように「…していいですか?」で終わる1文で",
           "type": "string"
         },
         "reasons": {
@@ -121,15 +150,12 @@
             "string",
             "null"
           ]
-        },
-        "what": {
-          "description": "すること1つを1行で",
-          "type": "string"
         }
       },
       "required": [
         "target",
-        "what",
+        "question",
+        "problem",
         "reasons",
         "if_yes",
         "if_no",

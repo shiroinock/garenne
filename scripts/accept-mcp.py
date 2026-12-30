@@ -6,7 +6,7 @@ import json, os, subprocess, sys, tempfile
 BIN = sys.argv[1]
 ALWAYS = {"ask_human", "ask_permission", "notify_desk"}
 LATER = {"read_inbox", "show_task", "plan_pr", "show_ticket", "list_tickets", "add_ticket", "finish_ticket", "finish_step", "show_scope"}
-REQUIRED = {"ask_human": {"question", "choices", "background", "blocks"}, "ask_permission": {"target", "what", "reasons", "if_yes", "if_no", "silence", "change", "harm"}, "notify_desk": {"kind", "body"}}
+REQUIRED = {"ask_human": {"question", "choices", "background", "blocks"}, "ask_permission": {"target", "question", "problem", "reasons", "if_yes", "if_no", "silence", "change", "harm"}, "notify_desk": {"kind", "body"}}
 KINDS = {"info", "report", "question"}
 # 人だけの操作・長く動くもの。道具の名前にも、入力の欄の名前にも出さない
 FORBIDDEN_TOOLS = ("answer", "routine", "queue", "scope_set", "set_scope", "merge", "permit_grant")
@@ -73,7 +73,7 @@ for n, want in REQUIRED.items():
 kind = tools.get("notify_desk", {}).get("inputSchema", {}).get("properties", {}).get("kind", {})
 check(set(kind.get("enum") or []) == KINDS, f"notify_desk の kind は {sorted(KINDS)} から選ぶ")
 
-full = {"ask_human": {"question": "どちらにするか", "choices": ["左", "右"], "background": "理由", "blocks": "見た目"}, "ask_permission": {"target": "古いフォルダ", "what": "消す", "reasons": ["消すこと"], "if_yes": "消す", "if_no": "残す", "silence": "wait", "change": "空きが増える", "harm": "無い"}, "notify_desk": {"kind": "report", "body": "x"}}
+full = {"ask_human": {"question": "どちらにするか", "choices": [{"name": "左", "effect": "広い"}, {"name": "右", "effect": "近い"}], "background": "理由", "blocks": "見た目"}, "ask_permission": {"target": "古いフォルダ", "question": "消していいですか?", "problem": "空きが無い", "reasons": ["消すこと"], "if_yes": "消す", "if_no": "残す", "silence": "wait", "change": "空きが増える", "harm": "無い"}, "notify_desk": {"kind": "report", "body": "x"}}
 calls, want = [], {}
 i = 10
 for n, args in full.items():
@@ -81,8 +81,9 @@ for n, args in full.items():
         calls.append(call(i, n, {k: v for k, v in args.items() if k != f}))
         want[i] = (n, f)
         i += 1
-calls.append(call(90, "ask_human", {**full["ask_human"], "choices": ["左"]}))
+calls.append(call(90, "ask_human", {**full["ask_human"], "choices": [{"name": "左", "effect": "広い"}]}))
 calls.append(call(91, "ask_human", full["ask_human"]))
+calls.append(call(93, "ask_human", {**full["ask_human"], "choices": [{"name": "左", "effect": "広い"}, {"name": "右"}]}))
 calls.append(call(92, "no_such_tool", {}))
 r = talk(True, START + calls)
 
@@ -95,6 +96,7 @@ for k, (n, f) in want.items():
     m = r.get(k, {})
     check(refused(m) and f in json.dumps(m, ensure_ascii=False), f"{n}: {f} を欠くと、欄の名前を出して断る")
 check(refused(r.get(90, {})), "ask_human: 選べるものが1つだけなら断る")
+check(refused(r.get(93, {})) and "effect" in json.dumps(r.get(93, {})), "ask_human: 選ぶと何が起きるかの無い案があれば断る")
 check(refused(r.get(91, {})), "本体につながらないときは、送れたことにしない")
 check(refused(r.get(92, {})), "無い道具は断る")
 

@@ -103,7 +103,11 @@ fn below(help: &str) -> BTreeSet<&str> {
 /// 本文の `garenne …` とツールの名前のうち、実在しないもの
 fn missing(text: &str) -> Vec<String> {
     let tools: serde_json::Value = serde_json::from_str(include_str!("../../../../schema/mcp.json")).unwrap();
-    let tools: BTreeSet<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    let tools = tools.as_array().unwrap();
+    // ツールの名前と、渡す欄の名前
+    let fields = tools.iter().filter_map(|t| t["inputSchema"]["properties"].as_object()).flat_map(|p| p.keys());
+    let tools: BTreeSet<&str> =
+        tools.iter().filter_map(|t| t["name"].as_str()).chain(fields.map(|k| k.as_str())).collect();
     let mut bad = Vec::new();
     // 単独で書いた `--…` は、同じ本文に出てくるコマンドのどれかにあるか
     let (mut alone, mut usages) = (Vec::new(), Vec::new());
@@ -175,6 +179,7 @@ fn a_skill_naming_a_missing_command_fails_the_check() {
         ("`garenne ask <文> --no-such`", "garenne ask --no-such"),
         ("```sh\ngarenne queue run --no-such -- x\n```", "garenne queue run --no-such"),
         ("`ask_nobody` を呼ぶ", "ask_nobody"),
+        ("`if_maybe` に書く", "if_maybe"),
         ("`garenne queue run -- x` に `--priorty trial` を付ける", "--priorty"),
     ] {
         assert_eq!(missing(text), [want], "{text}");
