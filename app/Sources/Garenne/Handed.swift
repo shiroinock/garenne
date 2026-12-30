@@ -5,6 +5,7 @@ import AppKit
 // リンクからは受け取らず、ID で terrier に聞く。
 
 enum HandedText {
+    static let away = "窓口のペインが閉じてあるので、渡された資料を入れられない。⌘0 で窓口を出してから、もう一度渡す"
     static let tooMany = "続けて渡された資料が多すぎるので、あとのものは入れていない。もう一度渡す"
     static let moved = "待つあいだに、キーが打たれたか、窓口のペインから移ったので、渡された資料は入れていない。もう一度渡す"
     static let bad = "渡されたリンクを読めない(terrier の資料の番号が 1〜\(Handed.limit) 件、要る)"
@@ -63,14 +64,18 @@ enum Handed {
     static func oneLine(_ s: String, _ limit: Int) -> String {
         var out = String.UnicodeScalarView(), marks = 0
         for u in s.unicodeScalars {
-            // 結合文字は、続けて2つまで(いくつも重ねると、上の行の字を隠せるので)
-            marks = [.nonspacingMark, .enclosingMark].contains(u.properties.generalCategory) ? marks + 1 : 0
-            if marks > 2 { continue }
             switch u.properties.generalCategory {
             case .control, .lineSeparator, .paragraphSeparator: out.append(" ")
-            case .format, .privateUse, .unassigned, .surrogate: break
-            default: if !u.properties.isBidiControl, !u.properties.isDefaultIgnorableCodePoint { out.append(u == "@" ? "\u{FF20}" : u) }
+            case .format, .privateUse, .unassigned, .surrogate: continue
+            case _ where u.properties.isBidiControl || u.properties.isDefaultIgnorableCodePoint: continue
+            // 結合文字は、続けて2つまで(いくつも重ねると、上の行の字を隠せるので)。除いた字では、数え直さない
+            case .nonspacingMark, .enclosingMark:
+                marks += 1
+                if marks <= 2 { out.append(u) }
+                continue
+            default: out.append(u == "@" ? "\u{FF20}" : u)
             }
+            marks = 0
         }
         let t = String(out).split(whereSeparator: \.isWhitespace).joined(separator: " ").unicodeScalars
         return t.count > limit ? String(String.UnicodeScalarView(t.prefix(limit))) + "…" : String(t)
@@ -150,7 +155,7 @@ final class HandedInbox: NSObject {
         guard SessionsModel.shared.linked else { return refuse(HandedText.unlinked, "unlinked") }
         guard Launch.binary("terrier", envKey: GarenneCLI.terrierKey) != nil else { return refuse(HandedText.noTerrier, "no-terrier") }
         // 先に窓口を出す(terrier の答えを待ったあとに出すと、ほかのペインで打っている途中に、受け手が替わる)
-        guard let desk = await Quote.shared.openDesk(at: link, count: ["from": "terrier", "items": ids.count]) else { return false }
+        guard let desk = Quote.shared.openDesk(at: link, count: ["from": "terrier", "items": ids.count]) else { return false }
         let data: Data
         do {
             data = try await GarenneCLI.run(["show", "--json"] + ids, timeout: 20, program: "terrier")

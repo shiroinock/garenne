@@ -101,7 +101,7 @@ final class Quote {
 
     /// 渡された資料を入れる前に、窓口のペインを手前に出す。入れられない窓口なら、断って nil
     /// `at` は、リンクが届いたときのもの。待つあいだに人が打つか、窓口でないところへ移っていたら、受け手を移さない(打った文と Enter が、窓口に入るので)
-    func openDesk(at: HandedInbox.Link, count: [String: Any]) async -> SessionView? {
+    func openDesk(at: HandedInbox.Link, count: [String: Any]) -> SessionView? {
         let model = SessionsModel.shared
         func no(_ message: String, _ why: String) -> SessionView? {
             refuse(message, why, count)
@@ -113,9 +113,10 @@ final class Quote {
         let there = { Workspace.shared.focusedPane.flatMap(Self.agent(in:))?.id == desk.id }
         guard HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
         guard at.pane == nil || at.pane == Workspace.shared.focused || there() else { return no(HandedText.moved, "moved") }
+        // 離しておいたシェルのペインは、持ち手に確かめてから戻り、そのときに受け手が替わる。そのあいだに打たれた文が窓口に入らないように、先に出してもらう
+        guard !desk.isPane || Workspace.shared.spaces.flatMap(\.root.panes).contains(where: { Self.agent(in: $0)?.id == desk.id }) else { return no(HandedText.away, "away") }
         SwitcherState.command { model.showDesk() }
-        // 離しておいたシェルのペインは、持ち手に確かめてから戻るので、少し待つ。開けなければ、わけは showDesk が書いている
-        for _ in 0..<50 where !there() && model.error == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        // 開けなければ、わけは showDesk が書いている
         guard there() else { return no(model.error ?? "\(model.fullName(of: desk.id)) のペインにつながっていない", "detached") }
         return desk
     }
@@ -136,7 +137,11 @@ final class Quote {
             guard let p = ws.focusedPane, Self.agent(in: p)?.id == desk.id, let v = TerminalStore.shared.existing(p.id) as? TerminalNSView, v.hasOutput else { return nil }
             return v
         }
-        for _ in 0..<100 where ready() == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        // つないだばかりで、まだ何も出ていないあいだだけ待つ(人が打つか移ったら、すぐ断る)
+        for _ in 0..<100 where ready() == nil {
+            guard HandedInbox.strokes == at.strokes, ws.focusedPane.flatMap(Self.agent(in:))?.id == desk.id else { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
         // つないだばかりなら、貼り付けの受け方が伝わるまで待つ
         if let v = ready() {
             let young = 1.5 + v.made.timeIntervalSinceNow
