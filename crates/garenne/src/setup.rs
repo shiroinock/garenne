@@ -263,7 +263,7 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
         // 替えた場所も足していく。前の場所に作ったものも、片付けるまでは残っている
         for p in files.iter().filter_map(|p| std::fs::read_to_string(p).ok()) {
             for place in k.map(|(k, _)| (k.places)(&p)).unwrap_or_default() {
-                if !rec.places.contains(&place) {
+                if !rec.places.contains(&place) && !crate::far::has_secret(place.as_bytes()) {
                     rec.places.push(place);
                 }
             }

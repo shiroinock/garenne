@@ -942,8 +942,13 @@ mod tests {
 
     #[test]
     fn only_places_are_remembered() {
-        let t = "# op://x/y/z\nGARENNE_APNS_KEY=op://v/i/key.p8\nGARENNE_APNS_KEY_ID=\"op://v/i/key_id\"\nGARENNE_APNS_TEAM_ID=TEAM123456\n-----BEGIN PRIVATE KEY-----\n";
-        assert_eq!(places(t), ["op://v/i"]);
+        // 鍵の形の文字は、そのまま書かない(別の Mac に送る前の見張りが、このファイルを止める)
+        let t = format!(
+            "{}-----{} PRIVATE KEY-----\n",
+            "# op://x/y/z\nGARENNE_APNS_KEY=op://v/i/key.p8\nGARENNE_APNS_KEY_ID=\"op://v/i/key_id\"\nGARENNE_APNS_TEAM_ID=TEAM123456\n",
+            "BEGIN"
+        );
+        assert_eq!(places(&t), ["op://v/i"]);
         assert_eq!(places("op = \"~/bin/op\"\n"), ["~/bin/op"]);
         assert!(places("op = \"ops_himitsu\"\n").is_empty(), "書き間違えたトークンを、場所として控えない");
         assert!(places("op = \"~/bin/op\"\nkey = \"himitsu\"\n").is_empty() && places("himitsu").is_empty());

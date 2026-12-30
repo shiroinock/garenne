@@ -369,7 +369,7 @@ fn secret_name(path: &str) -> bool {
 }
 
 /// 鍵の頭の行か、よくあるトークンの形があるか
-fn has_secret(b: &[u8]) -> bool {
+pub(crate) fn has_secret(b: &[u8]) -> bool {
     let is = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-';
     // 頭の文字と、そのあとに続く文字の数
     let heads: [(&[u8], usize); 9] = [
