@@ -5,6 +5,7 @@
 //! 見返せるように長めに残す。動いているものと、外のリポジトリの git の作業場所には触らない。消した量は
 //! [`root`] の `trials.jsonl` に残す(置き場の中から流しても、同じところに書く)。
 
+use crate::discard::{self, Own};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
@@ -170,11 +171,18 @@ fn trim_in(root: &Path, p: &Path) -> Result<u64> {
     built(&t.path, DEPTH, &mut dirs);
     // 試しの画面の写し(アプリの実行ファイル)も、組み立て直せる
     let app = t.path.join(APP);
-    let sum = dirs.iter().chain([&app]).map(|d| bytes(d)).sum();
-    for d in &dirs {
-        std::fs::remove_dir_all(d).with_context(|| format!("消せない: {}", d.display()))?;
-    }
+    let mut sum = bytes(&app);
     let _ = std::fs::remove_file(app);
+    let real = std::fs::canonicalize(root)?;
+    // 脇に置いたものは、置いた場所の名前で見る
+    let busy = |at: &Path| commands().map(|now| alive(&t.path, &now) || now.contains(&format!("{}/", at.display())));
+    for d in &dirs {
+        let size = bytes(d);
+        // 中に作業が入っていれば、残す
+        if discard::built(&real, &t.path, d, busy).with_context(|| format!("消せない: {}", d.display()))? {
+            sum += size;
+        }
+    }
     note(root, &t.path, true, sum);
     Ok(sum)
 }
@@ -236,7 +244,7 @@ fn drop_place(root: &Path, t: &Trial) -> Result<()> {
     if let Some(w) = linked(&t.path) {
         bail!("git の作業場所がある: {}", w.display());
     }
-    crate::discard::remove(&t.path)?;
+    discard::own(&std::fs::canonicalize(root)?, &t.path, Own::Trial)?;
     note(root, &t.path, false, t.bytes);
     Ok(())
 }
@@ -304,7 +312,7 @@ mod tests {
 
     fn dir(name: &str) -> PathBuf {
         // ソケットの場所の長さに上限があるので、短い場所にする
-        let dir = PathBuf::from(format!("/tmp/gtr-{name}-{}", std::process::id()));
+        let dir = PathBuf::from(format!("/tmp/gtr-{name}-{}/garenne/trials", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::canonicalize(dir).unwrap()

@@ -333,10 +333,10 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         tokio::spawn(async move { settle_tasks(&c, stale_tasks).await });
     }
     // 前の本体が流しかけた段の出力を消す(流し直すので使わない。残すと、立て直すたびに溜まる)
-    if let Err(e) = std::fs::remove_dir_all(core.data_dir.join(STEP_TMP))
-        && e.kind() != std::io::ErrorKind::NotFound
+    if let Err(e) = crate::discard::own(&core.data_dir, &core.data_dir.join(STEP_TMP), crate::discard::Own::StepTmp)
+        && core.data_dir.join(STEP_TMP).exists()
     {
-        eprintln!("garenne: 流しかけた段の出力を消せない: {e}");
+        eprintln!("garenne: 流しかけた段の出力を消せない: {e:#}");
     }
     // 進めている途中のワークフローを、続きから進める
     let going: Vec<String> = core
