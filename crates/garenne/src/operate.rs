@@ -119,6 +119,11 @@ pub enum Event {
         device: String,
         why: String,
     },
+    /// 操作のつなぎから、セッションのターミナルを開いた
+    Opened {
+        device: String,
+        session: String,
+    },
     /// 確かめを通らず、始めなかった
     Refused {
         device: String,
@@ -174,7 +179,7 @@ impl Stages {
             Event::Lowered { device } => {
                 self.raised.remove(device);
             }
-            Event::Began { .. } | Event::Ended { .. } | Event::Refused { .. } => {}
+            Event::Began { .. } | Event::Opened { .. } | Event::Ended { .. } | Event::Refused { .. } => {}
         }
     }
 

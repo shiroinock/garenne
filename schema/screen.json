@@ -832,6 +832,44 @@
       ],
       "type": "object"
     },
+    "OperatingView": {
+      "description": "スマホからの操作1つ",
+      "properties": {
+        "device": {
+          "description": "端末の ID(`phone_stage` で下げると、その場で切れる)",
+          "type": "string"
+        },
+        "name": {
+          "description": "端末の名前",
+          "type": "string"
+        },
+        "session": {
+          "description": "開いているターミナルのセッション(まだ開いていなければ無し)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "who": {
+          "description": "そのセッションの呼び名(例:「看板の速さ」のリード)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "device",
+        "name",
+        "since_ms"
+      ],
+      "type": "object"
+    },
     "Outcome": {
       "description": "確かめたことの結果",
       "oneOf": [
@@ -2632,6 +2670,16 @@
             }
           ],
           "description": "チケットと routine の様子(版 10 から)"
+        },
+        "operating": {
+          "description": "いまスマホから操作しているもの(版 28 から。無ければ付けない)",
+          "items": {
+            "$ref": "#/$defs/OperatingView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "paces": {
           "description": "使用量の枠ごとの、期間の進み具合と終わりの見込み(版 23 から)",

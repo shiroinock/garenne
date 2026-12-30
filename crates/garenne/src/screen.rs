@@ -405,6 +405,25 @@ pub struct Snapshot {
     /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(版 23 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paces: Option<Vec<crate::pace::UsagePace>>,
+    /// いまスマホから操作しているもの(版 28 から。無ければ付けない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operating: Option<Vec<OperatingView>>,
+}
+
+/// スマホからの操作1つ
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct OperatingView {
+    /// 端末の ID(`phone_stage` で下げると、その場で切れる)
+    pub device: String,
+    /// 端末の名前
+    pub name: String,
+    pub since_ms: u64,
+    /// 開いているターミナルのセッション(まだ開いていなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// そのセッションの呼び名(例:「看板の速さ」のリード)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
 }
 
 /// 重い処理の列で、動いているものと待っているものの数(中身は `garenne queue` で見る)
