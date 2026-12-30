@@ -3,7 +3,7 @@
 //!
 //! 未着手は、人が着手してよいと言ったものだけ。人が書いたものは未着手から始まり、ほかは候補で、人が選ぶまで渡せない。
 
-use crate::cloud::{Did, Look, Out, Stay, StayKind, Where, decide};
+use crate::cloud::{Did, Look, Out, Public, Stay, StayKind, Where, decide};
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
 use schemars::JsonSchema;
@@ -164,6 +164,9 @@ pub struct Ticket {
     /// どこでできるか
     #[serde(default, skip_serializing_if = "Where::undecided")]
     pub place: Where,
+    /// 「どこでも」を付けたときの、origin の GitHub の `持ち主/名前`(同じ場所に別のリポジトリが置かれても、取り違えないように)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
     /// クラウドに未依頼か、出してある(手元のリードには渡さない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<Out>,
@@ -358,6 +361,9 @@ pub struct Edit {
     pub after: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Where>,
+    /// [`Ticket::github`]。`place` を付けるときに、本体が入れる
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
 }
 
 /// チケットに頼むこと
@@ -800,7 +806,7 @@ impl Tickets {
                     t.after = v;
                 }
                 if let Some(v) = edit.place {
-                    (t.place, t.returned) = (v, false);
+                    (t.place, t.github, t.returned) = (v, edit.github, false);
                 }
             }
             Event::Named { id, short } => {
@@ -984,13 +990,20 @@ impl Tickets {
         self.told_turns.contains(t) || self.told_turns.contains(&(t.0.clone(), t.1, true))
     }
 
-    fn look(
-        &self,
-        t: &Ticket,
-        public: Result<bool, String>,
-        out: usize,
-        max: usize,
-    ) -> Result<crate::places::Ran, Stay> {
+    /// `public` は、いまの origin のこと。無ければ、見ない
+    fn look(&self, t: &Ticket, public: Option<&Public>, out: usize, max: usize) -> Result<crate::places::Ran, Stay> {
+        let public = match (public.cloned(), &t.github) {
+            (None, _) => Ok(true),
+            (Some(Err(why)), _) => Err(why),
+            (Some(Ok(None)), _) => Ok(false),
+            (Some(Ok(Some(now))), Some(was)) if !was.eq_ignore_ascii_case(&now) => {
+                Err(format!("origin が、「どこでも」を付けたときの {was} でなく {now} になっている"))
+            }
+            (Some(Ok(Some(_))), None) if t.place == Where::Anywhere => {
+                Err("「どこでも」を付けたときの GitHub のリポジトリが、記録に無い。付け直す".into())
+            }
+            _ => Ok(true),
+        };
         decide(&Look { ticket: t, waiting: self.waiting(t), public, out, max })
     }
 
@@ -1014,7 +1027,7 @@ impl Tickets {
 
     /// 決めるのに、公開かどうかを確かめる必要のあるリポジトリ(ほかのわけで出さないものは、聞かない)
     pub fn to_verify(&self, max: usize) -> std::collections::BTreeSet<String> {
-        let hangs = |t: &&Ticket| match self.look(t, Ok(true), self.out(), max) {
+        let hangs = |t: &&Ticket| match self.look(t, None, self.out(), max) {
             Ok(_) => true,
             Err(s) => matches!(s.kind, StayKind::Undecided | StayKind::Full),
         };
@@ -1024,11 +1037,10 @@ impl Tickets {
 
     /// 未依頼のもののうち、もう当てはまらなくなったもの(先に済ませるものが増えた・この Mac が要ると付いた・公開と確かめられなくなった・
     /// 上限を下げた、など)を取りやめる。`public` に無いリポジトリと、無い `max` は、見ない
-    pub fn drop_turns(&mut self, public: &BTreeMap<String, Result<bool, String>>, max: Option<usize>) -> Result<()> {
+    pub fn drop_turns(&mut self, public: &BTreeMap<String, Public>, max: Option<usize>) -> Result<()> {
         let (mut out, mut gone) = (self.sent_out(), Vec::new());
         for t in self.turns() {
-            let seen = public.get(&t.repo).cloned().unwrap_or(Ok(true));
-            match self.look(t, seen, out, max.unwrap_or(usize::MAX)) {
+            match self.look(t, public.get(&t.repo), out, max.unwrap_or(usize::MAX)) {
                 Ok(_) => out += 1,
                 Err(stay) => gone.push((t.id.clone(), stay)),
             }
@@ -1055,7 +1067,7 @@ impl Tickets {
 
     /// 未依頼か依頼済みのものを、いまクラウドに頼んでよいか。未依頼になったときの答えは使わず、いまの様子と、呼び手がいま確かめた
     /// `public`・`max` で決め直す
-    pub fn askable(&self, id: &str, public: Result<bool, String>, max: usize) -> Result<&Ticket> {
+    pub fn askable(&self, id: &str, public: Option<&Public>, max: usize) -> Result<&Ticket> {
         let t = self.in_cloud(id)?;
         // 頼んであるものは、もう上限に入っている
         let (out, max) = match self.turns().iter().position(|x| x.id == id) {
@@ -1068,14 +1080,14 @@ impl Tickets {
         }
     }
 
-    /// クラウドに出すかを、並んでいる順に決めて残す。`public` は、リポジトリごとの、公開か(確かめられなければ、そのわけ)
-    pub fn place(&mut self, public: &BTreeMap<String, Result<bool, String>>, max: usize) -> Result<()> {
+    /// クラウドに出すかを、並んでいる順に決めて残す。`public` は、リポジトリの場所ごとの答え
+    pub fn place(&mut self, public: &BTreeMap<String, Public>, max: usize) -> Result<()> {
         self.fix_marks();
         self.drop_turns(public, Some(max))?;
         for id in self.placeable().into_iter().map(|t| t.id.clone()).collect::<Vec<_>>() {
             let t = self.get(&id)?;
             let known = public.get(&t.repo);
-            match self.look(t, known.cloned().unwrap_or(Ok(true)), self.out(), max) {
+            match self.look(t, known, self.out(), max) {
                 // 聞いたあとに変わったもの。次に決める
                 Ok(_) if known.is_none() => {}
                 Err(s) if known.is_none() && matches!(s.kind, StayKind::Undecided | StayKind::Full) => {}
@@ -1098,7 +1110,7 @@ impl Tickets {
         said: Option<String>,
     ) -> Result<Ticket> {
         // 公開かと上限は、呼び手が先に確かめる([`Tickets::askable`])。ここでは、取りやめを記録しそびれたものを断る
-        self.askable(id, Ok(true), usize::MAX)?;
+        self.askable(id, None, usize::MAX)?;
         // 頼んだのに、前の版が渡せるときを作らないように、先に印を付ける
         self.mark(id, true)?;
         self.cloud(id, Did::Sent { by, session, branch, said })
@@ -1262,6 +1274,7 @@ mod tests {
             routine: None,
             spare: None,
             place: Default::default(),
+            github: None,
             cloud: None,
             stay: None,
             returned: false,
@@ -1271,6 +1284,15 @@ mod tests {
             created_ms: 0,
             moves: Vec::new(),
         }
+    }
+
+    /// 公開の o/r だという答えと、「どこでも」の付け直し
+    fn shown() -> Public {
+        Ok(Some("o/r".into()))
+    }
+
+    fn anywhere() -> Edit {
+        Edit { place: Some(Where::Anywhere), github: Some("o/r".into()), ..Default::default() }
     }
 
     fn to(state: State, assignee: Option<Assignee>) -> Move {
@@ -1418,8 +1440,12 @@ mod tests {
         std::fs::write(dir.join("tickets.jsonl"), format!("{old}\n")).unwrap();
         let mut t = Tickets::load(&dir).unwrap();
         assert!(t.get("tk-old").unwrap().place.undecided());
-        let any = |title: &str| Ticket { place: Where::Anywhere, ..ticket(title, Priority::Normal, &[]) };
-        let public = BTreeMap::from([("/r".to_string(), Ok(true))]);
+        let any = |title: &str| Ticket {
+            place: Where::Anywhere,
+            github: Some("o/r".into()),
+            ..ticket(title, Priority::Normal, &[])
+        };
+        let public = BTreeMap::from([("/r".to_string(), shown())]);
         let a = t.add(any("a")).unwrap().id;
         // 公開かどうかを聞く前には、決めない
         t.place(&BTreeMap::new(), 3).unwrap();
@@ -1438,7 +1464,7 @@ mod tests {
         assert_eq!((t.late(at + 9, 10)[0].2, t.late(at + 10, 10)[0].2), (false, true));
 
         // 公開と確かめられなくなったら、取りやめる
-        for (seen, want) in [(Err("x".to_string()), StayKind::Unverified), (Ok(false), StayKind::Private)] {
+        for (seen, want) in [(Err("x".to_string()), StayKind::Unverified), (Ok(None), StayKind::Private)] {
             t.drop_turns(&BTreeMap::from([("/r".to_string(), seen)]), None).unwrap();
             assert_eq!(t.get(&a).unwrap().stay.as_ref().unwrap().kind, want);
             t.place(&public, 3).unwrap();
@@ -1447,7 +1473,7 @@ mod tests {
         // 上限を下げたら、並びの後ろのものから取りやめる
         let late = t.add(any("late")).unwrap().id;
         t.place(&public, 3).unwrap();
-        assert!(t.askable(&late, Ok(true), 2).is_ok() && t.askable(&late, Ok(true), 1).is_err());
+        assert!(t.askable(&late, Some(&shown()), 2).is_ok() && t.askable(&late, Some(&shown()), 1).is_err());
         t.drop_turns(&public, Some(1)).unwrap();
         assert!(t.get(&a).unwrap().cloud_turn() && !t.get(&late).unwrap().cloud_turn());
         t.shift(&late, to(State::Cancelled, None)).unwrap();
@@ -1475,7 +1501,7 @@ mod tests {
         t.bring_back(&a, None, "x".into()).unwrap();
         t.place(&public, 1).unwrap();
         assert_eq!(t.get(&a).unwrap().stay.as_ref().unwrap().kind, StayKind::Returned);
-        t.edit(&a, Edit { place: Some(Where::Anywhere), ..Default::default() }).unwrap();
+        t.edit(&a, anywhere()).unwrap();
         t.place(&public, 1).unwrap();
         assert!(t.get(&a).unwrap().cloud_turn());
         // 読むだけの読み方でも、同じ姿になる
@@ -1491,9 +1517,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut t = Tickets::load(&dir).unwrap();
-        let any = Ticket { place: Where::Anywhere, ..ticket("a", Priority::Normal, &[]) };
+        let any = Ticket { place: Where::Anywhere, github: Some("o/r".into()), ..ticket("a", Priority::Normal, &[]) };
         let a = t.add(any).unwrap().id;
-        t.place(&BTreeMap::from([("/r".to_string(), Ok(true))]), 3).unwrap();
+        t.place(&BTreeMap::from([("/r".to_string(), shown())]), 3).unwrap();
         assert!(t.get(&a).unwrap().cloud_turn());
         (dir, t, a)
     }
@@ -1561,8 +1587,8 @@ mod tests {
         t.bring_back(&a, None, "x".into()).unwrap();
         assert_eq!(ready_in_the_old_core(&dir), mine);
         // 済んだものを戻したときも、同じ
-        t.edit(&a, Edit { place: Some(Where::Anywhere), ..Default::default() }).unwrap();
-        t.place(&BTreeMap::from([("/r".to_string(), Ok(true))]), 3).unwrap();
+        t.edit(&a, anywhere()).unwrap();
+        t.place(&BTreeMap::from([("/r".to_string(), shown())]), 3).unwrap();
         t.sent(&a, None, "s".into(), "b".into(), None).unwrap();
         t.shift(&a, to(State::Done, None)).unwrap();
         t.shift(&a, to(State::Todo, None)).unwrap();

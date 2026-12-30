@@ -133,13 +133,21 @@ pub fn login(dir: &Path, at: &Slug) -> Result<String> {
     Ok(name.trim().into())
 }
 
-/// `dir` の origin `at` が、github.com の公開のリポジトリか。確かめられなければ Err
-pub fn public(dir: &Path, at: &Slug) -> Result<bool> {
-    // 社内の GitHub の「公開」は、外に公開しているのではない
-    if at.host != "github.com" {
-        bail!("{} のリポジトリ", at.host);
+/// `dir` の origin の、github.com の `持ち主/名前`。書いてある URL でなく、実際の接続先(`insteadOf` などの置き換えのあと)で決める
+/// (社内の GitHub の「公開」は、外に公開しているのではないので、github.com だけ)
+pub fn on_github(dir: &Path) -> Result<String> {
+    let at = origin(dir)?;
+    let real = git(dir, &["remote", "get-url", "origin"])?;
+    if at.host != "github.com" || resolved(&real).as_ref() != Some(&at) {
+        bail!("origin の実際の接続先({})が、github.com のリポジトリでない", without_login(&real));
     }
-    let seen = gh(dir, &["repo", "view", &at.to_string(), "--json", "visibility", "--jq", ".visibility"])?;
+    Ok(format!("{}/{}", at.owner, at.repo))
+}
+
+/// github.com の `repo`(`持ち主/名前`)が、公開か。確かめられなければ Err
+pub fn public(dir: &Path, repo: &str) -> Result<bool> {
+    let at = format!("github.com/{repo}");
+    let seen = gh(dir, &["repo", "view", &at, "--json", "visibility", "--jq", ".visibility"])?;
     match seen.trim() {
         "PUBLIC" => Ok(true),
         "PRIVATE" | "INTERNAL" => Ok(false),

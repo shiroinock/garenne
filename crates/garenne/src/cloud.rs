@@ -152,6 +152,9 @@ pub enum Did {
     },
 }
 
+/// 公開のリポジトリなら、いまの origin の `持ち主/名前`。確かめられなければ、そのわけ
+pub type Public = Result<Option<String>, String>;
+
 /// 振り分けに使うもの
 pub struct Look<'a> {
     pub ticket: &'a Ticket,

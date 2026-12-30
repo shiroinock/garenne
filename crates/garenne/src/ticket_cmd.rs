@@ -279,7 +279,8 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
         }
         TicketCmd::Edit { id, title, short, body, change, priority, after, no_after, place } => {
             let after = (no_after || !after.is_empty()).then_some(after);
-            let edit = Edit { title, short, body: crate::description(body)?, change, priority, after, place };
+            let edit =
+                Edit { title, short, body: crate::description(body)?, change, priority, after, place, github: None };
             if edit == Edit::default() {
                 bail!("直すものを指す(--title・--short・--body・--change・--priority・--after・--no-after・--place)");
             }

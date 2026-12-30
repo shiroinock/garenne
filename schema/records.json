@@ -3306,6 +3306,12 @@
                   "null"
                 ]
               },
+              "github": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "place": {
                 "anyOf": [
                   {
@@ -3586,6 +3592,12 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "github": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "id": {
                 "type": "string"

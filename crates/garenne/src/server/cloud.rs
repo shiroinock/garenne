@@ -2,29 +2,28 @@
 //! なったことを、窓口に知らせる(`wake`)。
 
 use super::*;
+use crate::cloud::Public;
 use std::collections::BTreeMap;
 
 /// 公開かどうかを、もう一度 GitHub に聞くまでの長さ(聞けたとき・聞けなかったとき)
 const ASK_AGAIN: (u64, u64) = (10 * 60_000, 2 * 60_000);
 
-type Public = std::result::Result<bool, String>;
-
-/// リポジトリの場所ごとの、GitHub に聞いた時刻と、公開かどうか(未依頼にするかを決めるときだけ使う。頼む直前には、聞き直す)
+/// リポジトリの場所ごとの、GitHub に聞いた時刻と答え(未依頼にするかを決めるときだけ使う。頼む直前には、聞き直す)
 pub(super) type Asked = BTreeMap<String, (u64, Public)>;
 
-/// `repo` の origin と、公開のリポジトリかを、いま確かめる
-async fn look_public(core: &Arc<Core>, repo: &str) -> Result<(Option<crate::github::Slug>, Public)> {
+/// 場所 `repo` の origin が、公開のリポジトリかを、いま確かめる
+async fn look_public(core: &Arc<Core>, repo: &str) -> Result<Public> {
     let dir = PathBuf::from(repo);
-    let (at, got) = tokio::task::spawn_blocking(move || match crate::github::origin(&dir) {
-        Ok(at) => (Some(at.clone()), crate::github::public(&dir, &at)),
-        Err(e) => (None, Err(e)),
-    })
-    .await?;
+    let ask = move || {
+        let at = crate::github::on_github(&dir)?;
+        anyhow::Ok(crate::github::public(&dir, &at)?.then_some(at))
+    };
+    let got = tokio::task::spawn_blocking(ask).await?;
     // 記録に残し、人にも見せるので、1行にする
     let got = got.map_err(|e| crate::github::one_line(&format!("{e:#}")));
     let mut asked = core.public.lock().unwrap_or_else(|e| e.into_inner());
     asked.insert(repo.into(), (crate::store::now_ms(), got.clone()));
-    Ok((at, got))
+    Ok(got)
 }
 
 /// クラウドに頼んでよい呼び手と、チケットか(手元のリードに渡すときと同じ決まりにする)
@@ -56,7 +55,7 @@ pub(super) async fn ask_cloud(
     let said = crate::ask::check_note(said)?;
     let repo = may_ask(core, &from, &id, said.as_deref()).await?.repo;
     // GitHub に聞くのは、鍵の外で先にする
-    let (at, public) = look_public(core, &repo).await?;
+    let public = look_public(core, &repo).await?;
     let seen = std::time::Instant::now();
     let _one = core.giving.lock().await;
     if seen.elapsed() > Duration::from_secs(30) {
@@ -65,13 +64,13 @@ pub(super) async fn ask_cloud(
     // 聞くあいだに、窓口から外れた・表が変わった・チケットが変わったかもしれない
     may_ask(core, &from, &id, said.as_deref()).await?;
     let dir = PathBuf::from(&repo);
-    let now = tokio::task::spawn_blocking(move || crate::github::origin(&dir).ok()).await?;
-    if now != at {
+    let now = tokio::task::spawn_blocking(move || crate::github::on_github(&dir).ok()).await?;
+    if public.as_ref().is_ok_and(|at| at.is_some() && *at != now) {
         bail!("確かめているあいだに origin が変わった。もう一度頼む");
     }
     let max = crate::cloud::Limits::load().context("クラウドに頼む数の上限が分からないので、頼めない")?.max;
     let (i, standing) = (id.clone(), sent.is_some());
-    let ok = with_tickets(core, move |ts| ts.askable(&i, public, max).cloned()).await;
+    let ok = with_tickets(core, move |ts| ts.askable(&i, Some(&public), max).cloned()).await;
     let t = match ok {
         Ok(t) => t,
         Err(e) => {
@@ -82,10 +81,10 @@ pub(super) async fn ask_cloud(
         }
     };
     let Some((session, branch)) = sent else {
-        let at = at.context("origin が分からない")?;
-        let own = || format!("{}/cloud-{}", at.owner.to_lowercase(), t.id);
+        let repo = t.github.as_deref().context("GitHub のリポジトリが、記録に無い")?;
+        let own = || format!("{}/cloud-{}", repo.split('/').next().unwrap_or(repo).to_lowercase(), t.id);
         let branch = t.cloud.as_ref().and_then(|o| o.branch.clone()).unwrap_or_else(own);
-        let text = crate::cloud::prompt(&t, &format!("{}/{}", at.owner, at.repo), &branch);
+        let text = crate::cloud::prompt(&t, repo, &branch);
         return Ok(Response { ok: true, text: Some(text), ..Default::default() });
     };
     let t = with_tickets(core, move |ts| ts.sent(&id, from, session, branch, said)).await?;
@@ -127,7 +126,7 @@ async fn place(core: &Arc<Core>) -> Result<()> {
         let known = known.filter(|(at, p)| now.saturating_sub(*at) < if p.is_ok() { ASK_AGAIN.0 } else { ASK_AGAIN.1 });
         let got = match known {
             Some((_, p)) => p,
-            None => look_public(core, &repo).await?.1,
+            None => look_public(core, &repo).await?,
         };
         public.insert(repo, got);
     }

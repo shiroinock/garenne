@@ -292,6 +292,8 @@ async fn change(
                 bail!("作業フォルダが絶対パスでない: {cwd}");
             }
             let repo = tokio::task::spawn_blocking(move || crate::worktree::Repo::find(Path::new(&cwd))).await??;
+            let repo = repo.top.to_string_lossy().into_owned();
+            let github = github_for(place, &repo).await?;
             let t = Ticket {
                 id: String::new(),
                 title,
@@ -299,7 +301,7 @@ async fn change(
                 short_auto: false,
                 body,
                 change,
-                repo: repo.top.to_string_lossy().into_owned(),
+                repo,
                 priority,
                 after,
                 by: from,
@@ -308,6 +310,7 @@ async fn change(
                 routine: None,
                 spare: None,
                 place,
+                github,
                 cloud: None,
                 stay: None,
                 returned: false,
@@ -327,6 +330,7 @@ async fn change(
                 .change
                 .map(|c| if c.trim().is_empty() { Ok(String::new()) } else { check_title(&c, CHANGE) })
                 .transpose()?;
+            edit.github = github_for(edit.place.unwrap_or_default(), &get(core, &id).await?.repo).await?;
             let t = with_tickets(core, move |ts| {
                 access::edit_ticket(&who, ts.get(&id)?)?;
                 edit.place.map(|p| access::place_ticket(&who, p)).transpose()?;
@@ -685,6 +689,15 @@ async fn merged_pr(core: &Arc<Core>, id: &str, pr: String) -> Result<String> {
         Ok(got.url)
     })
     .await?
+}
+
+/// 「どこでも」を付けるときに、チケットに残す GitHub のリポジトリ(github.com のものでなければ無し。クラウドには頼まない)
+async fn github_for(place: crate::cloud::Where, repo: &str) -> Result<Option<String>> {
+    if place != crate::cloud::Where::Anywhere {
+        return Ok(None);
+    }
+    let dir = PathBuf::from(repo);
+    Ok(tokio::task::spawn_blocking(move || crate::github::on_github(&dir).ok()).await?)
 }
 
 /// `Ticket::change` の、断るときの呼び名

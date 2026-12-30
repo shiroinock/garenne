@@ -341,3 +341,59 @@ fn a_finished_ticket_is_told_to_be_finished_before_anything_about_the_cloud() {
         refused(o, "もう済み");
     }
 }
+
+impl Lab {
+    /// 頼む文も、頼んだと書くことも、`why` と言って断る
+    fn not_sent(&self, id: &str, why: &str) {
+        let o = self.desk(&["cloud", id]);
+        assert!(!String::from_utf8_lossy(&o.stdout).contains("秘密の本文"), "本文が出た: {o:?}");
+        refused(o, why);
+        assert!(!self.desk(&["cloud", id, "--sent", "s9", "--branch", "o/x"]).status.success());
+        assert!(self.ticket(id)["cloud"]["ref"].is_null());
+    }
+}
+
+/// 2回目の指摘 1:非公開のリポジトリの仕事を、同じ場所に置いた公開のものの仕事として出さない
+#[test]
+fn a_ticket_is_not_sent_for_another_repository_at_the_same_path() {
+    let mut lab = Lab::new(&[]);
+    let at = lab.repo("secret", "PRIVATE");
+    let a = lab.add(&at, &["Alpha", "--place", "anywhere", "--body", "秘密の本文"]);
+    lab.until("決めない", || lab.kind(&a).as_deref() == Some("private"));
+    let one = lab.repo("one", "PUBLIC");
+    let b = lab.add_turn(&one, "Beta");
+    // どちらの場所にも、別の公開のリポジトリを置く(立て直すと、覚えている答えが無くなる)
+    lab.seen("other", "PUBLIC");
+    lab.l.crash();
+    for dir in [&at, &one] {
+        git_in(dir.as_ref(), &["remote", "set-url", "origin", "https://github.com/o/other.git"]);
+    }
+    lab.restart();
+    lab.until("決め直さない", || {
+        lab.kind(&a).as_deref() != Some("private") && lab.kind(&b).is_some() || lab.turn(&a)
+    });
+    for id in [&a, &b] {
+        lab.not_sent(id, "でなく o/other");
+    }
+    // 付け直せば、いまのリポジトリの仕事になる
+    ok(&lab.desk(&["edit", &a, "--place", "anywhere"]));
+    lab.until("番にならない", || lab.turn(&a));
+    assert!(ok(&lab.desk(&["cloud", &a])).contains("リポジトリ o/other で"));
+}
+
+/// 2回目の指摘 2
+#[test]
+fn a_rewritten_remote_that_is_not_github_is_not_sent() {
+    let lab = Lab::new(&[]);
+    let (before, after) = (lab.repo("before", "PUBLIC"), lab.repo("after", "PUBLIC"));
+    let rewrite = |repo: &str| {
+        git_in(repo.as_ref(), &["config", "url./srv/inside/.insteadOf", "https://github.com/"]);
+    };
+    rewrite(&before);
+    let a = lab.add(&before, &["Alpha", "--place", "anywhere", "--body", "秘密の本文"]);
+    let b = lab.add_turn(&after, "Beta");
+    rewrite(&after);
+    for id in [&a, &b] {
+        lab.not_sent(id, "github.com のリポジトリでない");
+    }
+}
