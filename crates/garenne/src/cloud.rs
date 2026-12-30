@@ -5,6 +5,7 @@
 
 use crate::places::{self, By, Need, Offer, Ran, Space};
 use crate::ticket::{State, Ticket};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 /// 記録に残す、実行先の名前
@@ -38,7 +39,7 @@ impl Where {
     }
 }
 
-/// `tickets.toml` の `[cloud]`
+/// `cloud.toml`(無ければ既定で動く)。`tickets.toml` に足すと、知らない項目を断る前の版の本体が、`tickets.toml` ごと読めなくなる
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Limits {
@@ -55,6 +56,13 @@ impl Default for Limits {
 }
 
 impl Limits {
+    pub fn load() -> anyhow::Result<Limits> {
+        let Some(p) = crate::config_dir().map(|d| d.join("cloud.toml")) else { return Ok(Limits::default()) };
+        let what = || format!("{} が読めない", p.display());
+        let Some(text) = crate::read_setting(&p).with_context(what)? else { return Ok(Limits::default()) };
+        toml::from_str(&text).with_context(what)
+    }
+
     pub fn remind_ms(&self) -> u64 {
         self.remind_minutes.saturating_mul(60_000)
     }

@@ -182,9 +182,9 @@ pub async fn run(data: &Path) -> Result<Report> {
         Ok(v) => r.trials = v,
         Err(e) => r.unknown.push(format!("試しの置き場を調べられない: {e:#}")),
     }
-    match crate::room::Settings::load() {
+    match crate::cloud::Limits::load() {
         Ok(s) => {
-            let late = known.turns.late(at_ms, s.cloud.remind_ms()).into_iter().filter(|t| t.2);
+            let late = known.turns.late(at_ms, s.remind_ms()).into_iter().filter(|t| t.2);
             r.cloud = late.map(|(ticket, at, _)| LateTurn { ticket, age_ms: at_ms.saturating_sub(at) }).collect();
         }
         Err(e) => r.unknown.push(format!("クラウドに出す番のチケットを見られない: {e:#}")),

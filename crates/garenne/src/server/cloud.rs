@@ -32,7 +32,7 @@ pub(super) async fn watch_cloud(core: Arc<Core>, every: Duration) {
 }
 
 async fn place(core: &Arc<Core>, asked: &mut BTreeMap<String, (u64, Public)>) -> Result<()> {
-    let limits = crate::room::Settings::load()?.cloud;
+    let limits = crate::cloud::Limits::load()?;
     let max = limits.max;
     // GitHub に聞くのは、鍵の外で先にする
     let repos = with_tickets(core, move |ts| Ok(ts.to_verify(max))).await?;

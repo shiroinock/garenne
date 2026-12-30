@@ -116,3 +116,17 @@ fn a_broken_setting_does_not_drop_the_notice_of_local_tickets() {
     let got = lab.read_wake("渡せるチケットが");
     assert!(got.contains(&format!("渡せるチケットが 1 件ある({here})")), "{got}");
 }
+
+/// 指摘 11
+#[test]
+fn the_cloud_settings_live_in_a_file_the_previous_core_does_not_read() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    lab.setting("cloud.toml", "max = 0\n");
+    let a = lab.add(&repo, &["Alpha", "--place", "anywhere"]);
+    lab.until("決めない", || lab.turn(&a) || lab.kind(&a).is_some());
+    assert_eq!(lab.kind(&a).as_deref(), Some("full"));
+    // 書かなくても、既定で動く
+    std::fs::remove_file(lab.dir.join("config/garenne/cloud.toml")).unwrap();
+    lab.until("既定で動かない", || lab.turn(&a));
+}

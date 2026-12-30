@@ -101,7 +101,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         if !cloud {
             return Ok((Vec::new(), 0));
         }
-        let limits = crate::room::Settings::load()?.cloud;
+        let limits = crate::cloud::Limits::load()?;
         let turns = with_tickets(core, move |t| {
             let all = t.late(crate::store::now_ms(), limits.remind_ms());
             // 1つでも知らせていないものがあれば、いまの出す番のものを全部並べる
