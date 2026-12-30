@@ -127,7 +127,7 @@ pub struct Refused {
 }
 
 /// マージに口を出したものが、何か
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SpokeBy {
     /// 人がしたこと・言ったこと

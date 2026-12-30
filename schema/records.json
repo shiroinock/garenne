@@ -672,6 +672,10 @@
               },
               {
                 "properties": {
+                  "by": {
+                    "$ref": "#/$defs/SpokeBy",
+                    "default": "human"
+                  },
                   "t": {
                     "const": "spoke",
                     "type": "string"
@@ -1961,6 +1965,22 @@
             ],
             "type": "object"
           },
+          "SpokeBy": {
+            "oneOf": [
+              {
+                "const": "human",
+                "type": "string"
+              },
+              {
+                "const": "recall",
+                "type": "string"
+              },
+              {
+                "const": "tickets",
+                "type": "string"
+              }
+            ]
+          },
           "Tier": {
             "enum": [
               "light",
@@ -2651,6 +2671,10 @@
           },
           {
             "properties": {
+              "by": {
+                "$ref": "#/$defs/SpokeBy",
+                "default": "human"
+              },
               "t": {
                 "const": "spoke",
                 "type": "string"

@@ -524,8 +524,12 @@ impl Diff<'_> {
             (_, a, b) if a != b && n.types.contains("array") => self.unread.push(here("項目の数の違う組")),
             _ => {}
         }
-        if let (Some(q), Some(p)) = (&o.map, &n.map) {
-            self.walk(q, p, at);
+        match (&o.map, &n.map) {
+            (Some(q), Some(p)) => self.walk(q, p, at),
+            // 名前の決まった欄だったものが、何でも入る表になった
+            (None, Some(_)) if o.closed => self.unread.push(here("決まっていない名前の欄")),
+            (None, Some(_)) => self.lost.push(here("決まっていない名前の欄")),
+            _ => {}
         }
         for (k, p) in &n.kinds {
             match o.kinds.get(k) {
@@ -537,9 +541,15 @@ impl Diff<'_> {
             }
         }
         // 選べたものが、1つの形になった
-        if n.kinds.is_empty() && !o.kinds.is_empty() && !n.props.is_empty() && o.props.is_empty() {
+        if n.kinds.is_empty() && !o.kinds.is_empty() && !n.props.is_empty() {
             match o.kinds.get(&key(n)) {
-                Some(q) => self.compare(&shape(self.old, q), n, at),
+                Some(q) => {
+                    // どの種類にもある欄(版・時刻など)は、外側に書いてある
+                    let mut q = shape(self.old, q);
+                    q.props.extend(o.props.iter().map(|(k, v)| (k.clone(), v.clone())));
+                    q.required.extend(o.required.iter().cloned());
+                    self.compare(&q, n, at);
+                }
                 None if o.other => self.lost.push(here(kind_name(&key(n)))),
                 None => self.unread.push(here(kind_name(&key(n)))),
             }
@@ -641,6 +651,15 @@ mod tests {
                 assert!(!name || word.starts_with('.') || covered(word), "{word}({})を records.rs に足す", f.display());
             }
         }
+    }
+
+    /// 任せる範囲の表に、種類の名前が並んでいるか(`scope::Kind` の種類に説明を付けると、schemars が名前を書き出さなくなり、
+    /// 種類が増えたことに気付けない。説明は `//` で書く)
+    #[test]
+    fn the_scope_table_lists_its_kinds() {
+        let all = shapes().records;
+        let scope = all.iter().find(|r| r.name == "scope.jsonl").unwrap();
+        assert!(scope.reads["$defs"]["Table"]["properties"]["all"]["properties"]["merge"].is_object());
     }
 
     #[test]
@@ -798,6 +817,43 @@ mod tests {
         assert_eq!(unread(diff::<One<Option<One<u32>>>, One<Option<String>>>()), ["x の string"]);
         assert_eq!(unread(diff::<One<String>, One<Option<String>>>()), ["x の 空の値"]);
         assert_eq!(unread(diff::<One<v1::Ev>, One<String>>()), ["x の string"]);
+    }
+
+    /// 形の作りそのものが変わったとき
+    #[test]
+    fn changes_of_structure() {
+        #[derive(JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Closed {
+            x: u32,
+        }
+        type Map = BTreeMap<String, u32>;
+        assert!(!diff::<Closed, Map>().0.is_empty());
+        assert_eq!(diff::<Map, Closed>().0, Vec::<String>::new());
+        // 種類ごとの行が、1つの形になった
+        #[derive(JsonSchema)]
+        #[allow(dead_code)]
+        struct Plain {
+            v: u32,
+            x: u32,
+        }
+        assert!(!diff::<v1::Line, Plain>().0.is_empty());
+        // 種類が1つだけになっても、その種類は読める
+        #[derive(JsonSchema)]
+        #[allow(dead_code)]
+        struct Only {
+            v: u32,
+            #[serde(flatten)]
+            ev: OnlyEv,
+        }
+        #[derive(JsonSchema)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        #[allow(dead_code)]
+        enum OnlyEv {
+            Made(v1::Rec),
+        }
+        assert_eq!(diff::<v1::Line, Only>(), (vec![], vec![]));
     }
 
     /// 新しい版が必ず書く欄は、読むときに無くてよくなっても、前の版が困らない
