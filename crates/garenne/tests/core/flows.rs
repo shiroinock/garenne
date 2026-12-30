@@ -1467,6 +1467,12 @@ fn allow_merge(l: &Launcher, id: &str) {
     ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
 }
 
+/// 人が、画面で、言葉を添えずに選ぶ
+fn pick_on_screen(l: &Launcher, ask: &str, choice: &str) {
+    let r = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "answer", "ask": ask, "choice": choice}));
+    assert_eq!(r["ok"], true, "{r}");
+}
+
 /// 任せる範囲の表や merge.toml がどうなっていても、人がよいと言うまで、本体はマージを頼まない。窓口もリードも、人の言葉なしでは
 /// 決められない
 #[test]
@@ -1522,6 +1528,78 @@ fn a_later_word_takes_the_consent_back() {
     ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert!(task_json(&l, &id)["refused_merge"].is_null());
+}
+
+/// マージしてよいと答えたあと、CI を待つあいだに人が何かしたら、前の許しではマージせず、もう一度聞く
+#[test]
+fn what_the_human_does_while_waiting_takes_the_consent_back() {
+    for what in ["選んだだけ", "窓口が言葉を伝えた", "チケットを取りやめた", "担当から外した"]
+    {
+        let l = Launcher::with_env(FAST);
+        let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+        let ticket = std::cell::RefCell::new(String::new());
+        let (id, lead, dir) = merge_task_after(&l, "", |id, _| {
+            let slot = task_json(&l, id)["worktree"].as_str().unwrap().to_string();
+            let t = ok(&l.cli_at(Path::new(&slot), None, &["ticket", "add", "題"], &[]));
+            *ticket.borrow_mut() = t.split_whitespace().find(|w| w.starts_with("tk-")).unwrap().to_string();
+            ok(&l.cli(&["ticket", "give", &ticket.borrow(), "--to", id, "--why", "x"]));
+        });
+        let ticket = ticket.into_inner();
+        let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+        let ask = [
+            "ask",
+            "このままマージしてよいですか",
+            "--choice",
+            "よい",
+            "--choice",
+            "まだマージしない",
+            "--background",
+            "x",
+        ];
+        let q = ok(&l.cli_as(Some(&lead), &ask)).trim().to_string();
+        std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+        ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+        wait_flow(&l, &id, |f| f["at"] == "merge" && f["status"]["state"] == "running");
+        match what {
+            "選んだだけ" => pick_on_screen(&l, &q, "2"),
+            "窓口が言葉を伝えた" => {
+                ok(&l.cli_as(Some(&desk), &["answer", &q, "2", "--human", "まだマージしないで"]));
+            }
+            "チケットを取りやめた" => {
+                ok(&l.cli(&["ticket", "cancel", &ticket]));
+            }
+            _ => {
+                ok(&l.cli(&["ticket", "pick", &ticket]));
+            }
+        }
+        std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+        let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["asked"].as_u64() > Some(1));
+        let why = f["status"]["reason"].as_str().unwrap();
+        assert!(why.contains("そのあと、まだマージしてよいとは言っていない"), "{what}: {why}");
+        assert_eq!(lines(dir.join("merges")), 0, "{what}");
+    }
+}
+
+/// 承認と一緒にマージも聞く質問にも、マージの質問と同じものを並べる
+#[test]
+fn approving_and_merging_at_once_shows_the_same_list() {
+    let l = Launcher::with_env(FAST);
+    let (id, _, dir) = merge_task_after(&l, "", |id, lead| {
+        let slot = PathBuf::from(task_json(&l, id)["worktree"].as_str().unwrap());
+        std::fs::create_dir_all(slot.join(".github/workflows")).unwrap();
+        commit(&slot, ".github/workflows/x.yml");
+        let q = ok(&l.cli_as(Some(lead), &["ask", "どちら", "--choice", "A", "--choice", "B", "--background", "x"]));
+        pick_on_screen(&l, q.trim(), "2");
+    });
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "policy");
+    let why = f["status"]["reason"].as_str().unwrap();
+    for part in ["守りに関わるファイルを変えている: .github/workflows/x.yml", "小さい指摘 1 件", "「どちら」→「B」"]
+    {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
 }
 
 /// 小さい指摘を issue に書くのを、表で人に聞くことにしてあれば、本体が黙って書かない

@@ -85,6 +85,16 @@ pub(super) async fn answer_question(
     let task = q.task.clone();
     let task = with_tasks(core, move |t| Ok(task.and_then(|i| t.get(&i).cloned()))).await?;
     access::answer_question(&me, &q.by, task.as_ref())?;
+    // マージしてよいと言ったあとの答えは、マージを待てという意味かもしれない(本体には分からない)ので、選んだだけのものでも、
+    // 前の許しを取り消して聞き直す。答えより先に書く(あいだで本体が落ちても、古い許しでマージしない)
+    let (by, of) = (q.by.clone(), q.task.clone());
+    with_tasks(core, move |t| {
+        t.take_back("人が、担当のほかの質問に答えた", |t| match &of {
+            Some(of) => t.id == *of,
+            None => t.sessions.contains(&by),
+        })
+    })
+    .await?;
     let q = with_questions(core, move |q| q.answer(&ask, &choice, text, who)).await?;
     tell_askers(core).await;
     if let Some(a) = &q.answer {

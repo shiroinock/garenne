@@ -82,20 +82,39 @@ fn ready(t: &TaskRec, head: &str, waited: Waited, told: &[String], write: Level)
     }
     let seen = l.seen.context("PR の様子を読んでいない")?;
     // 必須でない CI がまだ動いているだけなら、聞く前に、終わるのを少し待つ
-    if !waited_ci && (seen.running > 0 || seen.checks.iter().any(|c| c.ok.is_none())) {
+    if !waited_ci && unsettled(&seen) {
         let verdict = Verdict::Wait("CI が全部終わるの".into());
         return Ok(Ready::No(Looked { url, base, seen: None, verdict, head: l.head, queue: l.queue }));
     }
-    let nits =
-        |s: &crate::workflow::Step| matches!(&s.kind, StepKind::Script { script: Script::Builtin(Builtin::Nits), .. });
-    let nits_kept = merge::setting(&at)?.nits.is_some() && write != Level::Ask && wf.steps[i..].iter().any(nits);
+    let why = format!("関門を通った: {url}{}", notes(t, head, &seen, told, write)?);
+    Ok(Ready::Ask(Consent::Merge, head.to_string(), why))
+}
+
+/// 必須でないものも含めて、まだ終わっていない CI があるか
+pub(super) fn unsettled(seen: &github::Seen) -> bool {
+    seen.running > 0 || seen.checks.iter().any(|c| c.ok.is_none())
+}
+
+/// マージしてよいかを聞く質問に並べるもの(マージの段と、承認と一緒に聞く関門の両方で使う)。`told` は、人が前に答えたこと。
+/// `write` は、任せる範囲の表で、小さい指摘を issue に書くのをどこまで任せてあるか
+pub(super) fn notes(t: &TaskRec, head: &str, seen: &github::Seen, told: &[String], write: Level) -> Result<String> {
+    let f = t.flow.as_ref().context("ワークフローを進めていない")?;
+    let wf = crate::workflow::parse(&f.def)?;
+    let builtin = |s: &crate::workflow::Step, b: Builtin| matches!(&s.kind, StepKind::Script { script: Script::Builtin(x), .. } if *x == b);
+    let at = wf.steps.iter().position(|s| s.id == f.at).context("定義に今の段が無い")?;
+    let i =
+        at + wf.steps[at..].iter().position(|s| builtin(s, Builtin::Merge)).context("このあとに、マージの段が無い")?;
+    let slug = github::origin(Path::new(&t.worktree))?;
+    let nits_kept = merge::setting(&slug)?.nits.is_some()
+        && write != Level::Ask
+        && wf.steps[i..].iter().any(|s| builtin(s, Builtin::Nits));
     let user = crate::policy::user_file();
     let change = crate::review::change(Path::new(&t.worktree), head, crate::review::Since::Main, user.as_deref());
     let files: Option<Vec<String>> =
         change.ok().map(|c| c.files.iter().map(|f| f.to_string_lossy().into_owned()).collect());
     let facts = Facts {
         head,
-        pr: &seen,
+        pr: seen,
         flow: f,
         steps: &wf.steps[..i],
         files: files.as_deref(),
@@ -104,17 +123,17 @@ fn ready(t: &TaskRec, head: &str, waited: Waited, told: &[String], write: Level)
     };
     let rejected = merge::passed_over(f, crate::review::Severity::Important);
     let rejected = rejected.iter().map(|i| format!("{}(わけ:{})", i.summary, i.reason.as_deref().unwrap_or("-")));
-    let mut why = format!("関門を通った: {url}");
+    let mut out = String::new();
     for (head, items) in [
         ("ふつうのマージと違うところ", permit::unusual(&facts)),
         ("見送った重い指摘", rejected.collect()),
         ("この仕事で、前に答えたこと", told.to_vec()),
     ] {
         if !items.is_empty() {
-            why.push_str(&format!("\n\n{head}:\n- {}", items.join("\n- ")));
+            out.push_str(&format!("\n\n{head}:\n- {}", items.join("\n- ")));
         }
     }
-    Ok(Ready::Ask(Consent::Merge, head.to_string(), why))
+    Ok(out)
 }
 
 pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {

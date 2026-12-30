@@ -365,7 +365,22 @@ pub(super) async fn gate_step(s: &StepCtx<'_>, require: Vec<String>) -> Result<b
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();
         let (r, h, known) = (require.clone(), head.clone(), t.flow.as_ref().and_then(|f| f.pr.clone()));
-        let got = blocking(move || look(&t, &r, &h, Waited { push: late, ci: late })).await;
+        let told = s.core.questions.lock().unwrap_or_else(|e| e.into_inner()).said(&t.id);
+        let write = scope_of(s.core, crate::scope::Kind::Nits, &t.repo).await?;
+        let got = blocking(move || {
+            let mut l = look(&t, &r, &h, Waited { push: late, ci: late })?;
+            // 承認と一緒にマージも聞くなら、マージの質問と同じものを並べる(答えれば、マージの段ではもう聞かない)
+            let both = t.flow.as_ref().is_some_and(|f| f.before_merge());
+            if let (Verdict::Ask(Consent::Policy, why), Some(seen), true) = (&mut l.verdict, &l.seen, both) {
+                if !late && unsettled(seen) {
+                    l.verdict = Verdict::Wait("CI が全部終わるの".into());
+                } else {
+                    why.push_str(&notes(&t, &h, seen, &told, write)?);
+                }
+            }
+            Ok(l)
+        })
+        .await;
         let wait = match got {
             Err(e) => {
                 errors += 1;

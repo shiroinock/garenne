@@ -526,7 +526,7 @@ enum Event {
     LeftRaised {
         note: String,
     },
-    /// 人が、質問への答えでなく、動いているワークフローをやめた
+    /// 人が、ワークフローの質問への答えのほかで、マージに口を出した(やめた・ほかの質問に答えた・チケットを取りやめた、など)
     Spoke {
         words: String,
     },
@@ -953,7 +953,18 @@ impl Tasks {
 
     /// 人が、動いているワークフローをやめた
     pub fn stop_by_human(&mut self, id: &str) -> Result<TaskRec> {
-        self.record(id, Event::Spoke { words: "ワークフローをやめる".into() })
+        self.record(id, Event::Spoke { words: "人が「ワークフローをやめる」と答えた".into() })
+    }
+
+    /// 前にもらったマージの許しを、取り消す(`why` は、取り消したわけ)。`hit` のタスクのうち、許しが残っているものだけ
+    pub fn take_back(&mut self, why: &str, hit: impl Fn(&TaskRec) -> bool) -> Result<()> {
+        use crate::flow::Consent;
+        let allowed = |t: &TaskRec| t.flow.iter().any(|f| f.consents.iter().any(|(c, _)| *c == Consent::Merge));
+        let ids: Vec<String> = self.all().filter(|t| allowed(t) && hit(t)).map(|t| t.id.clone()).collect();
+        for id in ids {
+            self.record(&id, Event::Spoke { words: why.into() })?;
+        }
+        Ok(())
     }
 
     /// 止まって聞いているワークフローに答える
@@ -1463,9 +1474,9 @@ pub fn project_of(t: &TaskRec) -> String {
 }
 
 /// 作ったあとの出来事を、メモリの姿に当てる(書くときと読み直すときで同じものを使う)
-/// 人が、マージに口を出した。前にもらったマージの許しは、取り消されたとみる
-fn speak(t: &mut TaskRec, words: String) {
-    t.refused_merge = Some(format!("人が「{words}」と答えた"));
+/// 前にもらったマージの許しは、取り消されたとみる(`why` は、そのわけ)
+fn speak(t: &mut TaskRec, why: String) {
+    t.refused_merge = Some(why);
     if let Some(f) = t.flow.as_mut() {
         f.consents.retain(|(c, _)| *c != crate::flow::Consent::Merge);
     }
@@ -1621,7 +1632,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             let refused = flow.is_some_and(|f| f.wants_consent()) && answer.choice != crate::ask::ALLOW;
             if human && !merges && (answer.choice == "stop" || words.is_some() || refused) {
                 let words = words.unwrap_or(&answer.label).clone();
-                speak(t, words);
+                speak(t, format!("人が「{words}」と答えた"));
             }
             t.answers.push(answer);
             for ev in then {
