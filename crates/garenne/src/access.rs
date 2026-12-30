@@ -429,6 +429,23 @@ mod tests {
         (t, a, b, d)
     }
 
+    /// 許しを伝えられるのは、方針の承認は人だけ、マージは人と窓口だけ(人の言葉が要るかは、別に確かめる)
+    #[test]
+    fn who_can_pass_on_a_consent() {
+        use crate::flow::Consent::*;
+        for (c, policy, merge, rest) in [
+            (Caller::Human, true, true, true),
+            (who("d", Some(Role::Desk)), false, true, true),
+            (who("l", Some(Role::Lead)), false, false, true),
+            (who("i", Some(Role::Implement)), false, false, true),
+            (who("n", None), false, false, true),
+        ] {
+            for (what, want) in [(Policy, policy), (Merge, merge), (Resend, merge), (Push, rest), (NoCi, rest)] {
+                assert_eq!(allow(&c, what).is_ok(), want, "{c:?} {what:?}");
+            }
+        }
+    }
+
     #[test]
     fn only_the_human_the_desk_and_its_lead_run_a_task() {
         use Role::*;
