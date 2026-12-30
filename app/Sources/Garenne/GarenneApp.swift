@@ -293,7 +293,8 @@ enum Launch {
             return message(notFound("garenne-pty", envKey: "GARENNE_PTY"))
         }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        return (shellEnv(shell: shell) + [pty, "open", "--id-file", idFile(shell: key), "--cwd", FileManager.default.currentDirectoryPath, "--", shell, "-l"])
+        let changes = hidden() + shellEnv(shell: shell)
+        return ((changes.isEmpty ? [] : ["/usr/bin/env"] + changes) + [pty, "open", "--id-file", idFile(shell: key), "--cwd", FileManager.default.currentDirectoryPath, "--", shell, "-l"])
             .map(shellQuote).joined(separator: " ")
     }
 
@@ -317,7 +318,14 @@ enum Launch {
         run(garenne, ["shell-setup"] + (packaged(garenne) ? ["--current"] : []))
     }
 
-    /// シェルに渡す環境(`/usr/bin/env K=V …`)。人がシェルで打った `claude`・`codex` を garenne のラッパーに通し、
+    /// シェルに渡さない環境(`/usr/bin/env` の `-u`)。libghostty は、使うリソースの場所をシェルにも渡す。配る形のアプリの中には
+    /// シェルの統合を入れていないので(scripts/app-bundle.sh)、渡すと、Ghostty の説明どおりにそれを読む人の設定が、無いファイルを探す
+    private static func hidden() -> [String] {
+        let dir = ProcessInfo.processInfo.environment["GHOSTTY_RESOURCES_DIR"] ?? GhosttyRuntime.resourcesDir()
+        return FileManager.default.fileExists(atPath: dir + "/shell-integration") ? [] : ["-u", "GHOSTTY_RESOURCES_DIR"]
+    }
+
+    /// シェルに足す環境(`/usr/bin/env` の `K=V …`)。人がシェルで打った `claude`・`codex` を garenne のラッパーに通し、
     /// mod や hook を付けて立てるため(`garenne shell-setup` がラッパーを用意し、差し替える環境を返す)。
     /// garenne が見つからない・用意できないときは、何も足さない(シェルはそのまま使える)
     private static func shellEnv(shell: String) -> [String] {
@@ -326,9 +334,8 @@ enum Launch {
               let env = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: String] else { return [] }
         // ZDOTDIR の差し替えは zsh のときだけ(ほかのシェルには、PATH の先頭に置くだけ)
         let zsh = (shell as NSString).lastPathComponent == "zsh"
-        let pairs = env.filter { zsh || ($0.key != "ZDOTDIR" && $0.key != "GARENNE_ZDOTDIR_ORIG") }
+        return env.filter { zsh || ($0.key != "ZDOTDIR" && $0.key != "GARENNE_ZDOTDIR_ORIG") }
             .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
-        return pairs.isEmpty ? [] : ["/usr/bin/env"] + pairs
     }
 
     /// 自分だけが使えるフォルダ(0700)を作る。途中のフォルダも同じ。もうあれば、そのまま使う(権限は変えない)
