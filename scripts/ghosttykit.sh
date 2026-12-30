@@ -8,8 +8,8 @@
 # 同じビルドのリソース(テーマ・シェルの統合・terminfo)は $XDG_DATA_HOME/garenne/ghostty/<版>/share に置き、
 # 画面はそこを GHOSTTY_RESOURCES_DIR にする(入っている Ghostty.app の版に頼らない)。
 #
-# scripts/ghosttykit.sh headers は、組み立てずに、ヘッダーと空のライブラリだけを置く。型を見る(swift build --target Garenne)
-# のに使う。リンクはできないので、動くアプリは作れない。
+# scripts/ghosttykit.sh headers は、組み立てずに、ヘッダーと空のライブラリだけを置く。型を見るのに使う
+# (swift build --package-path app -Xlinker -undefined -Xlinker dynamic_lookup)。中身が無いので、できたアプリは動かない。
 #
 # 要るもの: Xcode(macOS 26 の SDK)と Metal Toolchain(xcodebuild -downloadComponent MetalToolchain)
 set -euo pipefail
@@ -75,7 +75,7 @@ PLIST
   mkdir -p "$(dirname "$dest")"
   mv "$tmp/kit" "$dest"
   rm -rf "$tmp"
-  echo "ヘッダーだけを置いた(リンクはできない): $dest"
+  echo "ヘッダーだけを置いた(できたアプリは動かない): $dest"
 }
 
 case "${1:-}" in

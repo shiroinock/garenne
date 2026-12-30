@@ -75,7 +75,7 @@ jobs:
         run: nix build --print-build-logs
 
   # Compiles the macOS app and the iPhone app, so type errors show up without building on a Mac at hand.
-  # GhosttyKit is headers only here, so the macOS app is compiled but not linked.
+  # GhosttyKit is headers only here, so the linker is told to leave its symbols undefined. The app built here cannot run.
   # Not a required check yet. Uses no cache and no secrets.
   apple:
     runs-on: xcode-27
@@ -92,7 +92,7 @@ jobs:
         run: scripts/ghosttykit.sh headers
 
       - name: Compile the macOS app
-        run: swift build --package-path app --target Garenne
+        run: swift build --package-path app -Xlinker -undefined -Xlinker dynamic_lookup
 
       - name: Check the iPhone app
         if: ${{ !cancelled() }}
