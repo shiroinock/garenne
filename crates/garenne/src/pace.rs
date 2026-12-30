@@ -27,6 +27,9 @@ const IDLE: u64 = WEEK - HOUR;
 /// 1日前の数字が、これより余計に前のものなら、直近24時間の速さとしては見せない(Mac を止めていた、など)
 const GAP: u64 = 6 * HOUR;
 
+/// 同じ期間のまま、使った割合が下がったとき
+const PUT_BACK: &str = "枠が週の途中で戻されたので、見込みが立たない";
+
 /// 週の枠の、使用量の記録での名前
 pub const WEEKLY: &str = "週";
 
@@ -102,6 +105,15 @@ impl From<Pace> for Look {
 pub fn look(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> Result<Look, String> {
     let fresh = |u: &&AgentUsage| u.why.is_none() && u.at_ms.is_some_and(|at| now.saturating_sub(at) <= FRESH);
     if usage.filter(fresh).and_then(|u| weekly(&u.windows)).is_some_and(|w| idle(agent, w, now)) {
+        // 戻る時刻が同じまま割合だけ下がったのなら、まだ使い始めていないのではない
+        let w = usage.and_then(|u| weekly(&u.windows));
+        let same = |l: &&Line| l.agent == agent && now.saturating_sub(l.at_ms) < WEEK;
+        let used = lines.iter().filter(same).filter_map(|l| weekly(&l.windows)).any(|b| {
+            b.used > WOBBLE && b.resets_ms.is_some() && !later_round(b.resets_ms, w.and_then(|w| w.resets_ms))
+        });
+        if used {
+            return Err(PUT_BACK.into());
+        }
         return Ok(Look::Fresh { used: 0, elapsed: 0.0 });
     }
     pace(agent, usage, lines, now).map(Look::from)
@@ -125,7 +137,7 @@ pub fn pace(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) 
     // いまの数字とだけ比べる(戻されたあとで前の割合を越えると、分からなくなる)。これまでの記録では、枠が戻されるとリセットの
     // 時刻も変わり、別の週として扱える。途中の下がりを全部見ると、答えの誤りが1つ混ざるだけで、週の終わりまで見込みが止まる
     if round.iter().any(|(_, used)| *used > week.used + WOBBLE) {
-        return Err("枠が週の途中で戻されたので、見込みが立たない".into());
+        return Err(PUT_BACK.into());
     }
     let day_ago = round.iter().rfind(|(at, _)| *at + DAY <= now).copied();
     Ok(Pace { week, now_ms: now, day_ago })
@@ -411,6 +423,10 @@ mod tests {
         }
         // 数字が古ければ、当てにしない
         assert!(at(&lines, START + 29 * HOUR).is_err());
+        // 始まって1時間のうちに、戻る時刻が同じまま下がったものは、まだ使い始めていないと取り違えない
+        let (now, end) = (START + 30 * 60_000, END);
+        assert!(at(&[line(START + 60_000, 8, end), line(now, 0, end)], now).is_err());
+        assert_eq!(fresh(at(&[line(now, 0, end)], now)), Some(0));
         // 使い始め
         let began = START + 28 * HOUR;
         let mut add = |h: u64, used| {

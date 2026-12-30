@@ -353,32 +353,56 @@ pub struct Spent {
 /// 同じ回のうちの、丸めなどでの揺れと見なす下がり方。これより下がったら、早めに 0% に戻されたと見なす
 pub(crate) const WOBBLE: u32 = 5;
 
-/// 記録の行(古いものから)から、期間に増えた分を数える
-pub fn spent(lines: &[Line], within: impl Fn(u64) -> bool) -> Vec<Spent> {
-    // 枠ごとの、今の回でいちばん高かった割合と、戻る時刻(揺れて下がって上がった分を、二重に数えないように)
-    let mut round: BTreeMap<(&str, &str), (u32, Option<u64>)> = BTreeMap::new();
-    let mut all: BTreeMap<(&str, &str), Spent> = BTreeMap::new();
+/// 1回の数字と、その前から増えた分
+pub(crate) struct Gain<'a> {
+    pub at_ms: u64,
+    /// 同じエージェントの、前の数字の時刻(はじめてなら無し)
+    pub before_ms: Option<u64>,
+    pub agent: &'a str,
+    pub name: &'a str,
+    pub used: u32,
+    /// 増えた割合(%)
+    pub gain: u32,
+}
+
+/// 記録の行(古いものから)から、枠ごとに、いつ・どれだけ増えたか
+pub(crate) fn gains(lines: &[Line]) -> Vec<Gain<'_>> {
+    // 枠ごとの、今の回でいちばん高かった割合と、戻る時刻(揺れて下がって上がった分を、二重に数えないように)と、見た時刻
+    let mut round: BTreeMap<(&str, &str), (u32, Option<u64>, u64)> = BTreeMap::new();
+    let mut out = Vec::new();
     for l in lines {
         for w in &l.windows {
             let key = (l.agent.name(), w.name.as_str());
             let before = round.get(&key).copied();
-            let next = before.is_some_and(|(high, resets)| w.used + WOBBLE < high || later_round(resets, w.resets_ms));
+            let next =
+                before.is_some_and(|(high, resets, _)| w.used + WOBBLE < high || later_round(resets, w.resets_ms));
             let high = before.filter(|_| !next).map_or(0, |b| b.0);
-            round.insert(key, (high.max(w.used), w.resets_ms.or(before.and_then(|b| b.1))));
-            if !within(l.at_ms) {
-                continue;
-            }
-            let s = all.entry(key).or_insert_with(|| Spent {
-                agent: key.0.into(),
-                name: key.1.into(),
-                ..Default::default()
+            round.insert(key, (high.max(w.used), w.resets_ms.or(before.and_then(|b| b.1)), l.at_ms));
+            out.push(Gain {
+                at_ms: l.at_ms,
+                before_ms: before.map(|b| b.2),
+                agent: key.0,
+                name: key.1,
+                used: w.used,
+                // はじめて見た割合は、いつ使った分か分からないので数えない
+                gain: before.map_or(0, |_| w.used.saturating_sub(high)),
             });
-            s.peak = s.peak.max(w.used);
-            // はじめて見た割合は、いつ使った分か分からないので数えない
-            if before.is_some() {
-                s.spent += w.used.saturating_sub(high);
-            }
         }
+    }
+    out
+}
+
+/// 記録の行(古いものから)から、期間に増えた分を数える
+pub fn spent(lines: &[Line], within: impl Fn(u64) -> bool) -> Vec<Spent> {
+    let mut all: BTreeMap<(&str, &str), Spent> = BTreeMap::new();
+    for g in gains(lines).into_iter().filter(|g| within(g.at_ms)) {
+        let s = all.entry((g.agent, g.name)).or_insert_with(|| Spent {
+            agent: g.agent.into(),
+            name: g.name.into(),
+            ..Default::default()
+        });
+        s.peak = s.peak.max(g.used);
+        s.spent += g.gain;
     }
     all.into_values().collect()
 }
