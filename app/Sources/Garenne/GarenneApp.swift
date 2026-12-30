@@ -175,7 +175,8 @@ struct MainView: View {
             .overlay { AnswerOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay { PaletteOverlay() }
-            .overlay(alignment: .topTrailing) {
+            // 角には、答える画面や看板やサイドバーの、閉じるボタンがある
+            .overlay(alignment: .top) {
                 if !badge {
                     OperatingBadge(model: model).buttonStyle(.glass).fixedSize().padding(8)
                 }
