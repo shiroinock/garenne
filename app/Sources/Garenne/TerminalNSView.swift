@@ -171,6 +171,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     @objc func copy(_ sender: Any?) { bindingAction("copy_to_clipboard") }
     @objc func paste(_ sender: Any?) {
         HandedInbox.strokes += 1
+        touched = Date()
         bindingAction("paste_from_clipboard")
     }
     @objc override func selectAll(_ sender: Any?) {
@@ -215,9 +216,12 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     /// 打たれたキーの数(引用を貼っている途中で、人が打ち始めたかを見る)
     private(set) var typed = 0
+    /// 最後に打つか貼るかした時刻
+    var touched = Date.distantPast
 
     override func keyDown(with event: NSEvent) {
         typed += 1
+        touched = Date()
         HandedInbox.strokes += 1
         copied = nil
         if event.modifierFlags.intersection([.shift, .control, .option, .command]) == .control,
@@ -396,6 +400,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
             keyTextAccumulator?.append(text)
         } else if let surface {
             // keyDown の外から来た文(音声入力など)は、そのまま貼る
+            touched = Date()
             HandedInbox.strokes += 1
             text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
         }
@@ -567,6 +572,9 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         return t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) }
     }
 
+    /// 入力欄が空か。打つか貼るかしたばかりのあいだは、画面に出ているものがまだ追い付いていないかもしれないので、false
+    var isEmptyInput: Bool { Date().timeIntervalSince(touched) > 1 && atPrompt }
+
     /// カーソルが、エージェントの空の入力欄の頭(`❯` か `›` のすぐ後ろ)にあるか。書きかけがあっても、カーソルを頭に戻してあれば true
     /// (そこに入れたものは行の頭から始まり、書きかけは次の行に送られる)。分からなければ false
     var atPrompt: Bool {
@@ -705,8 +713,9 @@ extension TerminalNSView {
     /// 落とされた文を貼る。落とされた文は信用しないので、貼り付けと同じ確かめを通す(複数行なら確かめる、など)
     private func paste(_ content: String) {
         DispatchQueue.main.async { [weak self] in
-            guard let surface = self?.surface else { return }
+            guard let self, let surface else { return }
             HandedInbox.strokes += 1
+            touched = Date()
             content.withCString { ghostty_surface_paste_text(surface, $0, UInt(content.utf8.count)) }
         }
     }

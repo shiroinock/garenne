@@ -233,11 +233,12 @@ final class Quote {
             // 人の貼り付けと同じ道。プログラムが bracketed paste を使っていなければ(改行で送信されうるので)、Ghostty が確かめを求めるので、断る
             v.quoting = true
             defer { v.quoting = false }
+            v.touched = Date()
             s.withCString { ghostty_surface_paste_text(surface, $0, UInt(s.utf8.count)) }
             return v.quoting
         }
         let typed = v.typed
-        if let text = m.text, !Self.pieces(m.parts ?? [text], fresh: v.atPrompt).allSatisfy(paste) {
+        if let text = m.text, !Self.pieces(m.parts ?? [text], fresh: v.isEmptyInput).allSatisfy(paste) {
             refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", m.count)
             return false
         }
@@ -273,7 +274,8 @@ final class Quote {
         // 文と一緒に入れた画像のあとも、次の行の頭から打てるように(画像だけなら、打っている文の中に置けるように、改行しない)
         if m.text != nil, !files.isEmpty {
             try? await Task.sleep(for: .milliseconds(150))
-            if v.typed == typed { _ = paste("\n") }
+            // 待つあいだに承認の画面になっていたら、貼らない(答えとして受け取られかねない)
+            if v.typed == typed, let now = model.sessions.first(where: { $0.id == session.id }), !now.isEnded, now.activity?.state != "blocked" { _ = paste("\n") }
         }
         // 選んだあとで見えなくなった画像は、入れずに、そう伝える
         let pick = PicturePick.shared, hidden = m.given ? 0 : pick.items.count - pick.shown.count
@@ -352,12 +354,13 @@ final class Quote {
 
     /// 貼り付けの並び。頭と終わりの改行は、本文と分けて貼る。一緒に貼ると、長いものが `[Pasted text]` や `[Pasted Content]` に畳まれたとき、
     /// 改行も中に入り、続けて打つ文が同じ行に続く(Claude Code 2.1.358・Codex 0.180.0 で見た)。改行も貼り付けなので、送信にはならない
+    /// (`fresh` は、入力欄が空か。長い1行は、改行の無いものを先に貼ることになり、貼り付けを受けない画面でも Ghostty が確かめずに通すので、空でも先に改行する)
     nonisolated static func pieces(_ blocks: [String], fresh: Bool) -> [String] {
+        // 畳まれない長さ(Claude Code は 800 字まで)の1行か
+        func short(_ b: String) -> Bool { !b.contains("\n") && b.utf16.count <= 750 }
+        func long(_ b: String) -> Bool { !b.contains("\n") && !short(b) }
         // 頭の改行は、書きかけと行が混ざらないようにするため。空の入力欄には要らない
-        (fresh ? [] : ["\n"]) + blocks.flatMap { b in
-            // 短い1行は、畳まれないので一緒に貼る(改行の無いものだけを先に貼ると、貼り付けを受けない画面でも、Ghostty が確かめずに通す)
-            b.contains("\n") || b.unicodeScalars.count > 500 ? [b, "\n"] : [b + "\n"]
-        }
+        return (fresh && !(blocks.first.map(long) ?? false) ? [] : ["\n"]) + blocks.flatMap { short($0) ? [$0 + "\n"] : [$0, "\n"] }
     }
 
     /// 引用の形。前後の改行は付けない(貼るときに `pieces` が付ける)
@@ -488,11 +491,11 @@ extension SelfTest {
             ("control", Quote.format("a\u{1b}[201~b\r\nc\rd\u{202E}e"), "> a[201~b\n> c\n> de"),
             ("blank", Quote.format(" \n\n"), ""),
         ] { log("SELFTEST \(got == want ? "ok" : "BAD") format-\(name)") }
-        let long = String(repeating: "あ", count: 501)
+        let long = String(repeating: "あ", count: 751)
         for (name, got, want) in [
             ("one", Quote.pieces(["> 一"], fresh: false), ["\n", "> 一\n"]), ("one-empty", Quote.pieces(["> 一"], fresh: true), ["> 一\n"]),
             ("two", Quote.pieces(["> 一\n> 二"], fresh: false), ["\n", "> 一\n> 二", "\n"]), ("two-empty", Quote.pieces(["> 一\n> 二"], fresh: true), ["> 一\n> 二", "\n"]),
-            ("long", Quote.pieces([long], fresh: true), [long, "\n"]), ("lines", Quote.pieces(["> 一", "> 二"], fresh: true), ["> 一\n", "> 二\n"]),
+            ("long", Quote.pieces([long], fresh: true), ["\n", long, "\n"]), ("lines", Quote.pieces(["> 一", "> 二"], fresh: true), ["> 一\n", "> 二\n"]),
         ] { log("SELFTEST \(got == want ? "ok" : "BAD") pieces-\(name)") }
         /// 入力欄に届いたもの(ESC を ^ に、改行を / にして見る)
         func got() -> String {
@@ -528,6 +531,9 @@ extension SelfTest {
         await rest(0.5)
         check("at-prompt", terminal(pane)?.atPrompt == true && terminal(shell)?.atPrompt == false)
         _ = terminal(shell).flatMap(\.surface).map { ghostty_surface_binding_action($0, "select_all", 10) }
+        // 打ったばかりなら、画面がまだ追い付いていないかもしれないので、空とみなさない
+        check("just-touched", terminal(pane).map { v in v.touched = Date(); return v.atPrompt && !v.isEmptyInput } == true)
+        await rest(1.2)
         press()
         await rest(1)
         let empty = got()
