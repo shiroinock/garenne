@@ -482,12 +482,17 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
     };
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
-    let made = made_by(s.core, s.t, s.f.started_ms).await?.map(|s| s.agent);
-    let paces = paces(s.core).await;
+    // はじめに作ったものと、直したものが違うことがあるので、最後に作った段の記録を先に見る。段の外で直していれば、その段の
+    // あとに仕事をしたものを見る
+    let made = match s.f.maker(&head) {
+        Some(a) => Some(a),
+        None => made_by(s.core, s.t, s.f.made_since(&head)).await?.map(|s| s.agent),
+    };
+    let looks = looks(s.core).await;
     let prepared = tokio::task::spawn_blocking(move || {
         // 手を放すと消える(流せなくても、途中でやめても)
         let at = step_dir(&data, &format!("{}-{n}-review", t.id))?;
-        let got = prepare_review(&data, &t, &f, &purpose, step, made, &paces, &h, at.path())?;
+        let got = prepare_review(&data, &t, &f, &purpose, step, made, &looks, &h, at.path())?;
         Ok::<_, anyhow::Error>((got, at))
     })
     .await?;
@@ -511,9 +516,14 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
             }
         };
         drop(at);
-        (report, kept, used)
+        (report, reviewer.raised(&out), kept, used)
     };
-    let (ended, (report, kept, usage)) = s.command(n, &head, p.run, None, read).await?;
+    let (dir, branch) = (PathBuf::from(&s.t.worktree), ["branch", "--show-current"]);
+    let branch = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &branch)).await?;
+    let (ended, (report, raised, kept, usage)) = s.command(n, &head, p.run, None, read).await?;
+    // 人に聞いたほうがよいわけは、この答えを使わなくても残す(AI は足せるだけで、消せない)
+    let (id, branch) = (s.t.id.clone(), branch.ok().filter(|b| !b.is_empty()));
+    with_tasks(s.core, move |t| t.raise_from_review(&id, raised, branch)).await?;
     let name = p.reviewer.agent.name();
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
@@ -532,6 +542,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         aspects: p.aspects,
         findings: report.findings,
         judgements: Vec::new(),
+        ask_human: report.ask_human.clone(),
         usage,
     };
     let text = review.text();
@@ -544,14 +555,14 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let heavy = review.findings.iter().any(|f| f.severity == crate::review::Severity::Important);
     // 判定の要らない指摘だけなら、見せるだけで先に進む(知らせられなくても、`flow log` に残る)
     if !heavy
-        && !review.findings.is_empty()
+        && (!review.findings.is_empty() || !review.asks_human().is_empty())
         && let Some(to) = contact(s.core, s.t).await
     {
         let body = format!(
-            "タスク {}:段 {} のレビュー({n} 番)に、重い指摘は無かった。小さい指摘だけなので、次の段に進む。\n{}",
+            "タスク {}:段 {} のレビュー({n} 番)に、重い指摘は無かった。次の段に進む。\n{}",
             s.t.id,
             s.f.at,
-            crate::flow::cut(text)
+            crate::flow::cut(review.asks_human() + &review.list(review.numbered()))
         );
         tell(s.core, s.t, &to, crate::proto::Kind::Info, body).await;
     }
@@ -577,7 +588,7 @@ fn prepare_review(
     purpose: &crate::review::Purpose,
     step: crate::flow::ReviewStep,
     made: Option<crate::session::Agent>,
-    paces: &impl Fn(crate::session::Agent) -> Result<crate::pace::Pace, String>,
+    looks: &impl Fn(crate::session::Agent) -> Result<crate::pace::Look, String>,
     head: &str,
     at: &Path,
 ) -> Result<Prepared> {
@@ -594,7 +605,7 @@ fn prepare_review(
         Some((role, tier)) => review::reviewer(profile, m.tier, &m.allowed, Some(known(role, tier))),
         None => {
             let made = known(crate::session::Role::Implement, crate::workflow::Tier::Standard);
-            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made, head), paces)
+            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made, head), looks)
         }
     };
     let env = crate::auth::step_env(reviewer.agent, &t.worktree)?;

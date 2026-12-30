@@ -101,7 +101,7 @@ fn judge(l: &mut Look, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> 
     if let Some((u, w)) = seen.and_then(|u| Some((u, weekly(&u.windows)?))) {
         (l.used, l.used_ms) = (Some(w.used), u.at_ms);
     }
-    let w = week(l.agent, usage, now)?;
+    let w = week(l.agent, usage, lines, now)?;
     l.elapsed = Some(w.elapsed as u32);
     if w.elapsed < 50.0 {
         return Err("週の前半は、見込みが当てにならない".into());
