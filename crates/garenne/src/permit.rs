@@ -24,7 +24,7 @@ pub struct Facts<'a> {
     pub files: Option<&'a [String]>,
     /// 残した小さい指摘を、マージのあとに issue に書く
     pub nits_kept: bool,
-    /// 許しを待つ質問に、人が許す以外の答えをしたか、やめたときの言葉(そのあと、人がマージしてよいと言っていない)
+    /// マージは人が決める、となったわけ(`TaskRec::human_merges`)
     pub words: Option<&'a str>,
 }
 
@@ -104,9 +104,9 @@ impl Left {
 /// 表の `merge` と `merge_other` から、だれが決めるかを見分ける
 pub fn judge(facts: &Facts, merge: Level, other: Level) -> Judged {
     let mut odd = odd(facts);
-    // 表をどう決めてあっても、人が口を出したものは、人が決める
+    // 表をどう決めてあっても、人が口を出したか、人に上げたものは、人が決める
     if let Some(w) = facts.words {
-        odd.insert(0, format!("人が「{}」と答えたあと、まだマージしてよいとは言っていない", one_line(w)));
+        odd.insert(0, format!("{}。そのあと、人はまだマージしてよいと言っていない", one_line(w)));
         return Judged::Human(odd);
     }
     let level = if odd.is_empty() { merge } else { merge.max(other) };

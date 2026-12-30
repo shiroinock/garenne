@@ -1620,7 +1620,7 @@ fn the_words_of_the_human_outlive_the_question() {
     ok(&l.cli_as(Some(&desk), &["answer", &ask, "allow", "--human", "もうよい。マージして"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(lines(dir.join("merges")), 1);
-    assert!(task_json(&l, &id)["merge_words"].is_null());
+    assert!(task_json(&l, &id)["human_merges"].is_null());
 }
 
 /// 人がやめたものは、エージェントが始め直しても、人の言葉なしではマージしない(聞いているときにやめても、動いているときにやめても)
@@ -1677,6 +1677,29 @@ fn the_desk_can_hand_the_merge_to_the_human() {
     let a = shown(&l);
     assert!(a.len() == 1 && a[0]["id"] == ask.as_str() && a[0]["human"] == true, "{a:?}");
     assert!(!run(&["answer", &ask, "allow"]).status.success());
+    assert_eq!(lines(dir.join("merges")), 0);
+    // やり直しても、やめて始め直しても、窓口に任せたものには戻らない
+    let lead = task_json(&l, &id)["lead"].as_str().unwrap().to_string();
+    let human = |n: u64| {
+        let f = wait_flow(&l, &id, |f| f["asked"].as_u64() >= Some(n) && !f["status"]["consent"].is_null());
+        assert!(
+            f["status"]["desk"].is_null()
+                && f["status"]["reason"].as_str().unwrap().contains("人に決めてほしいと上げた"),
+            "{f}"
+        );
+        let ask = format!("{id}/flow-{}", f["asked"]);
+        assert!(!run(&["answer", &ask, "allow"]).status.success());
+        ask
+    };
+    ok(&run(&["answer", &ask, "retry"]));
+    let ask = human(2);
+    ok(&l.cli_as(Some(&lead), &["answer", &ask, "retry"]));
+    let ask = human(3);
+    ok(&l.cli_as(Some(&lead), &["answer", &ask, "stop"]));
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let ask = human(4);
     assert_eq!(lines(dir.join("merges")), 0);
     ok(&run(&["answer", &ask, "allow", "--human", "入れて"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");

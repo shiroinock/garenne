@@ -111,7 +111,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, write: Level, wait
         steps: &wf.steps[..i],
         files: files.as_deref(),
         nits_kept,
-        words: t.merge_words.as_deref(),
+        words: t.human_merges.as_deref(),
     };
     let passed = format!("関門を通った: {url}");
     let with = |odd: &[String]| match odd.is_empty() {
@@ -171,7 +171,7 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
                         let held = t.open_holds().next().is_some();
                         let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));
                         let go = running(Some(t), n)
-                            && (ok || (!held && same && t.merge_words.is_none()))
+                            && (ok || (!held && same && t.human_merges.is_none()))
                             && stack(t) == seen;
                         Ok(go.then_some(FlowEvent::MergeSent { n, head: h, why }))
                     })

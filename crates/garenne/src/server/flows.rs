@@ -144,9 +144,9 @@ pub(super) async fn flow_act(
                 // 窓口に任せてあるものでも、人が決めたのなら、人の許しとして残す(待つことが残っていても効く)
                 let human = who.by.is_none() || who.said.is_some();
                 // 人が文で口を出したものは、許しではないので、窓口だけでは決めない
-                let words = t.get(&id).and_then(|t| t.merge_words.as_ref());
+                let words = t.get(&id).and_then(|t| t.human_merges.as_ref());
                 if let Some(w) = words.filter(|_| f.desk_decides() && !human) {
-                    bail!("人が「{w}」と答えているので、窓口だけではマージを決められない。人が決めたら、その言葉を `--human` に添える");
+                    bail!("{w}ので、窓口だけではマージを決められない。人が決めたら、その言葉を `--human` に添える");
                 }
                 let ev = match f.desk_decides() && !human {
                     true => FlowEvent::DeskConsented { on: on.clone(), seen: reason.clone() },
@@ -377,7 +377,7 @@ pub(super) fn flow_notice(
                 (Some(why), _) if why == crate::ask::DESK && no_desk => {
                     "\n窓口がいないので、人にも出す。決めるのは人(か、戻ってきた窓口)で、リードは決められない。".into()
                 }
-                (Some(why), _) if why == crate::ask::DESK => format!("\n差分が、頼まれたことに合っているかを見て決める。見送った重い指摘のわけに納得できないときと、お金・公開・守り・消すと戻せないものに関わる見送りは、人に聞く:{}、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で上げる(上げたら、人が決める)。",
+                (Some(why), _) if why == crate::ask::DESK => format!("\n差分が、頼まれたことに合っているかを見て決める。見送った重い指摘のわけに納得できないときと、お金・公開・守り・消すと戻せないものに関わる見送りは、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で人に上げる(人が決めるまで、窓口だけではマージできなくなる)。上げる前に、{}",
  crate::ask::how_to_word(&aid)),
                 (Some(why), false) if why == crate::ask::LEAD => format!(
                     "\nまだ人には出していない。落ちたわけを直してコミットすれば、やり直すかを窓口が決める。人に決めてほしいこと(直せない・確かめずに進めたい・やめたい、など)があるときだけ、{}、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で上げる。だれも動かないまま長くなれば、人にも出る。",

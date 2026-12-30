@@ -93,10 +93,11 @@ pub struct TaskRec {
     /// 人が、選ばずに文で答えたこと(質問ごとに、いちばん新しいもの)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub heard: Vec<Heard>,
-    /// 許しを待つ質問(マージしてよいか、など)に、人が許す以外の答えをしたか、人がワークフローをやめたときの言葉。人がマージしてよいと言うまでは、やり直しても・commit が
-    /// 進んでも・ワークフローを始め直しても残し、人の言葉なしではマージしない
+    /// マージは人が決める、となったわけ:許しを待つ質問に人が許す以外の答えをした・人がワークフローをやめた・窓口に任せてあった
+    /// ものを人に上げた。人がマージしてよいと言うまでは、やり直しても・commit が進んでも・ワークフローを始め直しても残し、人の
+    /// 言葉なしではマージしない
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub merge_words: Option<String>,
+    pub human_merges: Option<String>,
     /// ワークフローが、上限まで落ちて止まったこと(古いものから。同じことをまた聞いているのかを、人に見せるため)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Stop>,
@@ -1393,7 +1394,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         answers: Vec::new(),
         holds: Vec::new(),
         heard: Vec::new(),
-        merge_words: None,
+        human_merges: None,
         stops: Vec::new(),
     }
 }
@@ -1436,9 +1437,14 @@ pub fn project_of(t: &TaskRec) -> String {
 }
 
 /// 作ったあとの出来事を、メモリの姿に当てる(書くときと読み直すときで同じものを使う)
-/// 人が、マージに口を出した。前にもらったマージの許しは、取り消されたとみる
+/// 人が、マージに口を出した
 fn speak(t: &mut TaskRec, words: String) {
-    t.merge_words = Some(words);
+    leave_to_human(t, format!("人が「{words}」と答えた"));
+}
+
+/// マージは、人が決める。前にもらったマージの許しは、取り消されたとみる
+fn leave_to_human(t: &mut TaskRec, why: String) {
+    t.human_merges = Some(why);
     if let Some(f) = t.flow.as_mut() {
         f.consents.retain(|(c, _)| *c != crate::flow::Consent::Merge);
         f.desk_ok.clear();
@@ -1511,7 +1517,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 p.turn(state, at_ms);
                 // 手でマージされたなら、その PR への言葉は済んだ(次の PR に持ち越さない)
                 if state == PrState::Merged && p.url.is_some() && p.url == t.flow.as_ref().and_then(|f| f.pr.clone()) {
-                    t.merge_words = None;
+                    t.human_merges = None;
                 }
                 if head.is_some() {
                     p.head = head;
@@ -1536,9 +1542,12 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 flow,
                 FlowEvent::Consented { consent: Consent::Merge, .. } | FlowEvent::Consented { merge: true, .. }
             ) {
-                t.merge_words = None;
+                t.human_merges = None;
             }
             let raised = matches!(flow, crate::flow::FlowEvent::Raised { .. });
+            if raised && t.flow.as_ref().is_some_and(|f| f.left_to_desk()) {
+                leave_to_human(t, "窓口かリードが、人に決めてほしいと上げた".into());
+            }
             let was = t.flow.as_ref().map(|f| f.asked);
             crate::flow::apply(&mut t.flow, at_ms, flow);
             note_stop(t, was);
