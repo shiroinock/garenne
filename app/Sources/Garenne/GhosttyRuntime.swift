@@ -117,6 +117,9 @@ final class GhosttyRuntime {
     static let ghosttyTag = "v1.4.0"
 
     static func resourcesDir() -> String {
+        // リリースのアプリは、中に持っている(scripts/app-bundle.sh の --ghostty)
+        if let packed = Bundle.main.resourceURL?.appendingPathComponent("ghostty/share/ghostty").path,
+           FileManager.default.fileExists(atPath: packed) { return packed }
         let env = ProcessInfo.processInfo.environment
         let data = env["XDG_DATA_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
             ?? (NSHomeDirectory() + "/.local/share")

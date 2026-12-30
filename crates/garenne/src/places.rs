@@ -26,6 +26,9 @@ enum How {
     Data,
 }
 
+/// `data` の値
+const DATA: [&str; 2] = ["public", "private"];
+
 /// 言葉の一覧(名前・比べ方・人に見せる名前)。ほかに、道具の版を `tool.<名前>` で書ける
 const WORDS: [(&str, How, &str); 7] = [
     ("os", How::Same, "OS"),
@@ -36,6 +39,17 @@ const WORDS: [(&str, How, &str); 7] = [
     ("human-files", How::Has, "人のファイルや秘密に触れること"),
     ("data", How::Data, "渡してよいデータ"),
 ];
+
+/// 読める書き方の全部([`crate::records`] が、前の版が読めるかを比べる)。比べ方や値を変えても、違いに出る
+fn grammar() -> Vec<String> {
+    let line = |name: &str, how: How| match how {
+        How::Has => name.to_string(),
+        How::Same => format!("{name} = 値"),
+        How::AtLeast => format!("{name} >= 版"),
+        How::Data => format!("{name} = {}", DATA.join("・")),
+    };
+    WORDS.iter().map(|(w, how, _)| line(w, *how)).chain([line("tool.<名前>", How::AtLeast)]).collect()
+}
 
 fn word(name: &str) -> Result<(How, String)> {
     if let Some((_, how, label)) = WORDS.iter().find(|(w, ..)| *w == name) {
@@ -61,8 +75,9 @@ fn version(s: &str) -> Option<Vec<u64>> {
 pub type Facts = BTreeMap<String, String>;
 
 /// 要ること1つ。文字では `display`・`os = macos`・`xcode >= 27` と書く
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
+#[schemars(extend("x-words" = grammar()))]
 pub struct Need {
     pub(crate) word: String,
     value: String,
@@ -82,7 +97,7 @@ impl std::str::FromStr for Need {
             How::Has => sign.is_empty(),
             How::Same => sign == "=" && !value.is_empty(),
             How::AtLeast => sign == ">=" && version(value).is_some(),
-            How::Data => sign == "=" && ["public", "private"].contains(&value),
+            How::Data => sign == "=" && DATA.contains(&value),
         };
         if !fits {
             bail!("要ることの書き方が違う: {}", crate::visible_line(s));
@@ -379,7 +394,7 @@ pub struct Offer {
     pub space: Space,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum By {
     /// おまかせ
@@ -407,7 +422,7 @@ pub struct Hold {
 }
 
 /// どこで動かしたか。列の記録とチケットの記録の両方に、同じ形で入れる(無ければ、この機械)
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, schemars::JsonSchema)]
 pub struct Ran {
     /// 実行先の名前(設定から消えたあとも、そのまま残る)
     pub at: String,
