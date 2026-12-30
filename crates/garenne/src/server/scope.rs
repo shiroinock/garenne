@@ -3,7 +3,7 @@
 use super::*;
 use crate::scope::{self, Kind, Level, Scope, ScopeAct, ScopeView};
 
-async fn with_scope<T: Send + 'static>(
+pub(super) async fn with_scope<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Scope) -> Result<T> + Send + 'static,
 ) -> Result<T> {

@@ -288,7 +288,7 @@ impl Launcher {
         cmd.env("GARENNE_ROOM_POLL_MS", "0");
         cmd.env("GARENNE_WAITS_POLL_MS", "0");
         cmd.env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_DISK_POLL_MS", "0").env("GARENNE_NAMES_POLL_MS", "0");
-        cmd.env("GARENNE_LEFTOVER_POLL_MS", "0");
+        cmd.env("GARENNE_LEFTOVER_POLL_MS", "0").env("GARENNE_PERMITS_POLL_MS", "0");
         calm_mac(&dir);
         cmd.envs(env.iter().copied());
         core.child = Self::serve(cmd, &dir);
@@ -342,7 +342,7 @@ impl Launcher {
                 .env("GARENNE_ROOM_POLL_MS", "0")
                 .env("GARENNE_WAITS_POLL_MS", "0");
             cmd.env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_DISK_POLL_MS", "0").env("GARENNE_NAMES_POLL_MS", "0");
-            cmd.env("GARENNE_LEFTOVER_POLL_MS", "0");
+            cmd.env("GARENNE_LEFTOVER_POLL_MS", "0").env("GARENNE_PERMITS_POLL_MS", "0");
             cmd.envs(env.iter().copied());
             Self::serve(cmd, &self.core.dir)
         };
@@ -586,7 +586,11 @@ pub fn alive(pid: i64) -> bool {
 }
 
 pub fn wait_dead(pid: i64) {
-    let until = Instant::now() + Duration::from_secs(60);
+    wait_dead_within(pid, Duration::from_secs(60));
+}
+
+pub fn wait_dead_within(pid: i64, limit: Duration) {
+    let until = Instant::now() + limit;
     while alive(pid) {
         assert!(Instant::now() < until, "{pid} が残っている");
         std::thread::sleep(Duration::from_millis(50));
