@@ -84,7 +84,7 @@ pub fn judge(f: &Flow, require: &[String], pr: &Seen, base: &str, head: &str, wa
     }
     match pr.merge_state.as_str() {
         "CLEAN" | "HAS_HOOKS" | "UNSTABLE" => Verdict::Pass,
-        "BLOCKED" => Verdict::Wait("GitHub がマージを許すの(必須の検査か、レビューの承認が足りない)".into()), // 試し
+        "BLOCKED" => Verdict::Wait("GitHub がマージを許すの(必須の検査か、レビューの承認が足りない)".into()),
         _ => Verdict::Wait("GitHub が、マージできるかを調べるの".into()),
     }
 }
