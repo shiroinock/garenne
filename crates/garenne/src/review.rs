@@ -465,13 +465,13 @@ pub fn last(
     allowed: &[Tier],
     made: Agent,
     seen: bool,
-    pace: impl Fn(Agent) -> Result<crate::pace::Pace, String>,
+    look: impl Fn(Agent) -> Result<crate::pace::Look, String>,
 ) -> Reviewer {
     let Some(p) = profile else { return reviewer(None, tier, allowed, None) };
     if !seen {
         return reviewer(profile, tier, allowed, Some(made));
     }
-    let c = crate::split::choose(p.candidates(Some(Role::Review), tier), pace);
+    let c = crate::split::choose(p.candidates(Some(Role::Review), tier), look);
     let profile = p.name().to_string();
     let why = if c.moved { crate::pick::Why::Room { profile } } else { crate::pick::Why::First { profile } };
     Reviewer { rooms: c.rooms, ..Reviewer::of(c.to, why) }
@@ -740,7 +740,7 @@ heavy = [{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]
             move |a| {
                 let used = if a == Agent::Claude { claude } else { codex };
                 let week = Week { used, at_ms: WEEK / 2, start_ms: 0, resets_ms: WEEK, elapsed: 50.0 };
-                Ok(Pace { week, now_ms: WEEK / 2, day_ago: None })
+                Ok(Pace { week, now_ms: WEEK / 2, day_ago: None }.into())
             }
         };
         let of = |made, seen, claude, codex| {

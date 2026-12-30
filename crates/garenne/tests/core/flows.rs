@@ -347,7 +347,7 @@ fn an_answer_on_the_screen_waits_for_someone_to_tell() {
 
 #[test]
 fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
-    let l = Launcher::with_env(&[("GARENNE_STEP_TIMEOUT_MS", "1000"), ("GARENNE_TASK_POLL_MS", "200")]);
+    let mut l = Launcher::with_env(&[("GARENNE_TASK_POLL_MS", "200")]);
     let (id, lead, slot) = flow_task(&l, "test -f slow.txt && sleep 600; echo x > made.txt; test ! -f fail.txt");
     let flow = |args: &[&str]| {
         let mut a = vec!["task", "flow"];
@@ -396,7 +396,10 @@ fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
     // 時間が過ぎたら止めて、落ちたとする
     std::fs::remove_file(slot.join("made.txt")).unwrap();
     commit(&slot, "slow.txt");
-    flow(&["retry"]);
+    // 短い上限は、終わらない段だけに使う(上の段は、混んでいると、すぐ終わるはずのものも間に合わない)
+    l.crash();
+    l.restart_with(&[("GARENNE_STEP_TIMEOUT_MS", "1000"), ("GARENNE_TASK_POLL_MS", "200")]);
+    ok(&l.cli(&["task", "flow", "retry", "--task", &id]));
     let f = wait_flow(&l, &id, |f| f["status"]["run"] == 6);
     assert_eq!((&f["at"], &f["runs"][3]["result"]), (&"impl".into(), &"failed".into()));
     assert!(f["runs"][3]["note"].as_str().unwrap().contains("終わらないので止めた"), "{f}");
@@ -2667,9 +2670,36 @@ fn a_stacked_pr_is_updated_when_everything_below_is_merged() {
         }
         let want = if clash { "向き先とぶつかる" } else { "GitHub に頼んだ" };
         assert!(told(&l)[1].contains(want), "{:?}", told(&l));
+        // 知らせは、済んだと覚えるより先に届くので、覚えるまで待つ
+        let file = l.core.data().join("pr-told.json");
+        let kept = || -> serde_json::Map<String, serde_json::Value> {
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap()
+        };
+        let key = kept().keys().find(|k| k.contains("stack:")).unwrap().replace("telling ", "");
+        let settled = |l: &Launcher| {
+            let until = Instant::now() + Duration::from_secs(60);
+            while kept().get(&key).is_none_or(|m| m != "told") {
+                assert!(Instant::now() < until, "{id}: 知らせたと覚えない\n{}", l.log());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        settled(&l);
         // 立て直しても、頼み直さない
         l.crash();
+        if !clash {
+            // 届いてから覚えるまでのあいだに落ちたときの記録に戻しても、同じ知らせを重ねない
+            let inbox = std::fs::read_to_string(l.core.data().join(format!("inbox/{lead}.jsonl"))).unwrap();
+            let mut all = inbox.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+            let last = all.rfind(|n| n["body"].as_str().is_some_and(|b| b.contains("GitHub に頼んだ"))).unwrap();
+            let at = last["once"].as_str().unwrap().split_once(' ').unwrap().0;
+            let mut was = kept();
+            let branch = git_in(&slot, &["branch", "--show-current"]);
+            was.insert(key.clone(), format!("asked:{branch}").into());
+            was.insert(format!("telling {key}"), format!("{at} told\n{}", last["body"].as_str().unwrap()).into());
+            std::fs::write(&file, serde_json::to_vec(&was).unwrap()).unwrap();
+        }
         l.restart_with(&[("GARENNE_WAITS_POLL_MS", "100")]);
+        settled(&l);
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!((told(&l).len(), updates().lines().count()), (2, if clash { 1 } else { 2 }), "{}", updates());
         assert!(updates().contains(&format!("expected_head_sha={head}")), "{}", updates());
