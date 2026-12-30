@@ -116,7 +116,7 @@ impl Step {
         self.sees_policy_ci() || of(Builtin::DraftCi) || of(Builtin::Ready)
     }
 
-    /// 方針が GitHub で見るとした検査(`ci`)を、名前で確かめる段か(関門・マージ。下書きの CI を待つ段は、名前を見ない)
+    /// 方針が GitHub で見るとした検査(`ci`)を、名前で全部確かめる段か(関門・マージ。下書きの CI を待つ段は、下書きで流れた分だけを見る)
     pub fn sees_policy_ci(&self) -> bool {
         matches!(self.kind, StepKind::Gate { .. } | StepKind::Script { script: Script::Builtin(Builtin::Merge), .. })
     }

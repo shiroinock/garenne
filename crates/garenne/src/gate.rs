@@ -238,6 +238,27 @@ pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
     }
 }
 
+/// 下書きの PR で、方針が GitHub で見るとした検査 `names` が通ったか。下書きでは流さない検査があってよい(関門が、全部を見る)。
+/// ただし、流れたものは全部通っていて、1つは本当に通っていること。1つも無ければ、何も確かめないまま先に進まない
+pub fn draft_on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
+    let (mut ran, mut wait, mut absent) = (false, Vec::new(), None);
+    for name in names {
+        match on_ci(std::slice::from_ref(name), pr, waited) {
+            Verdict::Pass => ran = true,
+            Verdict::Wait(_) => wait.push(crate::github::one_line(name)),
+            Verdict::Stuck(why) => absent = absent.or(Some(why)),
+            v => return v,
+        }
+    }
+    match absent {
+        _ if !wait.is_empty() => Verdict::Wait(format!("CI({})", wait.join("・"))),
+        Some(why) if !ran => Verdict::Stuck(format!(
+            "{why}。下書きの PR で通ったものが、方針の ci に1つも無い。1つは下書きでも流すか、段 draft-ci の無いワークフローを使う"
+        )),
+        _ => Verdict::Pass,
+    }
+}
+
 /// GitHub で見るとした検査のうち、今の方針 `on_ci` には無いもの。手元でも GitHub でも見ないまま、見たことに
 /// しないように、検査の段からやり直す
 pub fn dropped(f: &Flow, on_ci: &[String], head: &str) -> Option<String> {
@@ -425,6 +446,31 @@ mod tests {
         // CI の無いリポジトリでは、しばらく待ってから進む
         assert!(matches!(of(pr(&[]), Waited { push: true, ci: false }), Verdict::Wait(_)));
         assert_eq!(of(pr(&[]), DONE), Verdict::Pass);
+    }
+
+    /// 方針が GitHub で見るとした検査は、下書きで流さないものがあってもよいが、落ちたまま・1つも通らないままでは進まない
+    #[test]
+    fn a_draft_sees_the_checks_left_to_github() {
+        let of = |checks: &[(&str, bool, Option<bool>)], skipped: &[&str], waited| {
+            let mut p = pr(checks);
+            p.checks.iter_mut().for_each(|c| c.skipped = skipped.contains(&c.name.as_str()));
+            draft_on_ci(&["linux".into(), "mac".into()], &p, waited)
+        };
+        let yes = Some(true);
+        let soon = Waited { push: true, ci: false };
+        // 必須でなくても、落ちていれば戻る。まだのものは待つ
+        assert!(matches!(of(&[("pin", true, yes), ("linux", false, Some(false))], &[], DONE), Verdict::Fail(_)));
+        assert!(matches!(of(&[("linux", false, None), ("mac", false, Some(false))], &[], DONE), Verdict::Fail(_)));
+        assert!(matches!(of(&[("linux", false, yes), ("mac", false, None)], &[], DONE), Verdict::Wait(_)));
+        // 下書きで流さないものは、関門に任せる
+        assert_eq!(of(&[("linux", false, yes)], &[], DONE), Verdict::Pass);
+        assert_eq!(of(&[("linux", false, yes), ("mac", false, yes)], &["mac"], DONE), Verdict::Pass);
+        // 1つも通っていなければ、しばらく待ってから止める
+        for (checks, skipped) in [(vec![("pin", true, yes)], vec![]), (vec![("linux", true, yes)], vec!["linux"])] {
+            assert!(matches!(of(&checks, &skipped, soon), Verdict::Wait(_)));
+            assert!(matches!(of(&checks, &skipped, DONE), Verdict::Stuck(_)));
+        }
+        assert_eq!(draft_on_ci(&[], &pr(&[]), DONE), Verdict::Pass);
     }
 
     /// 下書きを外した直後は、下書きのときの緑だけが見えている

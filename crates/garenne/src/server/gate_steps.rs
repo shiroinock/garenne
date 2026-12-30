@@ -262,6 +262,15 @@ fn look_at(t: &TaskRec, require: Option<&[String]>, head: &str, waited: Waited) 
     };
     let mut last = seen;
     let mut verdict = judge(&last);
+    if verdict == Verdict::Pass && require.is_none() {
+        let user = crate::policy::user_file();
+        let Change { effects, .. } = crate::review::change(dir, head, Since::Main, user.as_deref())?;
+        let on_ci = crate::review::each(&effects, |e| &e.ci);
+        verdict = match crate::gate::dropped(f, &on_ci, head) {
+            Some(why) => Verdict::Moved(why),
+            None => crate::gate::draft_on_ci(&on_ci, &last, waited),
+        };
+    }
     if matches!(verdict, Verdict::Pass | Verdict::Ask(Consent::NoCi, _))
         && let Some(require) = require
     {

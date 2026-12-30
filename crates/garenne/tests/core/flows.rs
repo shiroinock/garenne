@@ -1481,6 +1481,55 @@ fn a_draft_is_lifted_only_after_its_ci() {
     assert!(!draft());
 }
 
+/// 方針が GitHub で見るとした検査は、必須でなくても、下書きで通るまで先に進まない
+#[test]
+fn a_draft_does_not_go_on_without_the_checks_left_to_github() {
+    let l = Launcher::with_env(FAST);
+    let steps = "id = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+        [[step]]\nid = \"draft-ci\"\nkind = \"script\"\nbuiltin = \"draft-ci\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"ready\"\nkind = \"script\"\nbuiltin = \"ready\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\"]\non_fail = \"impl\"\n";
+    let (id, lead, slot) = task_with(&l, steps);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    let conf = dir.join("config/garenne/policy.toml");
+    std::fs::write(&conf, "[[rule]]\npaths = [\"**\"]\nci = [\"test\", \"mac\"]\n").unwrap();
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
+    let green = ci("COMPLETED", "SUCCESS");
+    let test = |conclusion: &str| {
+        let both = format!("{green},{}", ci("COMPLETED", conclusion).replace("nix", "test"));
+        std::fs::write(dir.join("ci"), both).unwrap();
+    };
+    // 必須の検査は通ったが、方針に書いたものが1つも無い
+    std::fs::write(dir.join("ci"), &green).unwrap();
+    commit(&slot, "a.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == 1);
+    ok(&run(&["task", "flow", "done", "1", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "draft-ci" && f["status"]["state"] == "asking");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("「test」が、PR に無い"), "{f}");
+    // GitHub が飛ばした
+    test("SKIPPED");
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let asked = f["asked"].clone();
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["asked"] != asked);
+    assert!(f["at"] == "draft-ci" && f["status"]["reason"].as_str().unwrap().contains("飛ばした"), "{f}");
+    // 落ちた
+    test("FAILURE");
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    assert!(dir.join("draft").exists() && !dir.join("readied").exists());
+    // 1つ通れば、下書きで流さないものがあっても進む。それは関門が止める
+    test("SUCCESS");
+    commit(&slot, "b.txt");
+    ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "gate" && f["status"]["state"] == "asking");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("「mac」が、PR に無い"), "{f}");
+    assert!(dir.join("readied").exists());
+}
+
 /// 方針が GitHub で見るとした検査は、手元で流さず、関門が、今の head で本当に通ったのを見るまで通さない
 #[test]
 fn checks_left_to_github_are_seen_at_the_gate() {
