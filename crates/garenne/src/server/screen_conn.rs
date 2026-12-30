@@ -218,6 +218,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::PhonePair => Ask::Phone(PhoneAct::Pair),
             ScreenOp::PhoneUnpair => Ask::Phone(PhoneAct::Unpair),
             ScreenOp::PhoneRemove { device } => Ask::Phone(PhoneAct::Remove(device)),
+            ScreenOp::PhoneStage { device, operate } => Ask::Phone(PhoneAct::Stage(device, operate)),
         };
         // 終わろうとしていれば断る。数えてから見る
         let busy = Busy::new(&core.busy);

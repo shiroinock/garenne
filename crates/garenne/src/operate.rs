@@ -7,7 +7,7 @@
 //! 捨てるので)。読めない行があれば、どの端末も「答えるだけ」に戻す。
 
 use crate::store::{append_json, now_ms, read_repaired};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use base64ct::{Base64, Encoding};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
@@ -70,9 +70,9 @@ pub struct Challenge {
 }
 
 impl Challenge {
-    pub fn new() -> Result<Challenge> {
+    pub fn new(within: Duration) -> Result<Challenge> {
         let nonce = crate::phone::random::<32>()?.iter().map(|b| format!("{b:02x}")).collect();
-        Ok(Challenge { nonce, until: Until::after(PROVE_WITHIN) })
+        Ok(Challenge { nonce, until: Until::after(within) })
     }
 
     /// 端末に渡す乱数
@@ -81,14 +81,14 @@ impl Challenge {
     }
 
     /// 署名(r と s を並べた 64 バイトの base64)が、`key` の端末 `device` の、`at` へのこのつなぎのものか
-    pub fn prove(self, key: &str, at: &str, device: &str, signature: &str) -> Result<()> {
+    pub fn prove(self, key: &str, at: &str, device: &str, signature: &str) -> Result<(), &'static str> {
         if self.until.passed() {
-            bail!("確かめの期限が切れた");
+            return Err("確かめの期限が切れた");
         }
         let sig = Base64::decode_vec(signature).ok().and_then(|b| Signature::from_slice(&b).ok());
-        let sig = sig.context("署名の形が違う")?;
+        let sig = sig.ok_or("署名の形が違う")?;
         let said = message(at, device, &self.nonce);
-        read_key(key)?.verify(said.as_bytes(), &sig).ok().context("署名が合わない")
+        read_key(key).map_err(|_| "端末の鍵の形が違う")?.verify(said.as_bytes(), &sig).map_err(|_| "署名が合わない")
     }
 }
 
@@ -116,6 +116,11 @@ pub enum Event {
         device: String,
     },
     Ended {
+        device: String,
+        why: String,
+    },
+    /// 確かめを通らず、始めなかった
+    Refused {
         device: String,
         why: String,
     },
@@ -160,7 +165,7 @@ impl Stages {
             Event::Lowered { device } => {
                 self.raised.remove(device);
             }
-            Event::Began { .. } | Event::Ended { .. } => {}
+            Event::Began { .. } | Event::Ended { .. } | Event::Refused { .. } => {}
         }
     }
 
@@ -257,10 +262,10 @@ mod tests {
     #[test]
     fn a_signature_is_only_for_its_own_connection() {
         let (k, public) = key(7);
-        let c = Challenge::new().unwrap();
+        let c = Challenge::new(PROVE_WITHIN).unwrap();
         let sig = b64(&sign(&k, &message(AT, "ph-a", c.nonce())));
         // 別のつなぎ(乱数が違う)では使えない。同じつなぎで2度使うことは、`prove` が確かめを使い切るので書けない
-        let other = Challenge::new().unwrap();
+        let other = Challenge::new(PROVE_WITHIN).unwrap();
         assert_ne!(c.nonce(), other.nonce());
         assert!(other.prove(&public, AT, "ph-a", &sig).is_err());
         // つなぐ先・端末・鍵の、どれが違っても通らない

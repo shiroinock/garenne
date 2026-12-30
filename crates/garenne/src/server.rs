@@ -23,6 +23,7 @@ mod flows;
 mod gate_steps;
 mod load;
 mod merge_steps;
+mod operate;
 mod page;
 mod phone;
 mod pty;
@@ -274,7 +275,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     };
     let subagents = crate::subagents::Subagents::load(&data_dir)?;
     let push = Mutex::new(crate::push::Push::load(&data_dir));
-    let phone = PhoneDoor::new(crate::phone::Phone::load(&data_dir)?);
+    let phone = PhoneDoor::new(crate::phone::Phone::load(&data_dir)?, crate::operate::Stages::load(&data_dir)?);
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す

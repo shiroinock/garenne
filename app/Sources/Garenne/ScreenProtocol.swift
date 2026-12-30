@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 25
+let screenRevision: UInt32 = 26
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -387,16 +387,22 @@ enum Outcome: String, Codable, Equatable, Sendable, CaseIterable {
 }
 
 struct PhoneDevice: Codable, Equatable, Sendable {
+    /// 操作もできるようにできる(端末の鍵がある)
+    var canOperate: Bool?
     var id: String
     var name: String
+    /// 操作もできるようにしてある
+    var operate: Bool?
     /// 登録した時刻
     var pairedMs: UInt64
     /// 最後に使った時刻(本体が立ち上がってから使っていなければ無し)
     var seenMs: UInt64?
 
     enum CodingKeys: String, CodingKey {
+        case canOperate = "can_operate"
         case id
         case name
+        case operate
         case pairedMs = "paired_ms"
         case seenMs = "seen_ms"
     }
@@ -849,6 +855,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case phoneUnpair
     /// 端末の登録を取り消す
     case phoneRemove(ScreenRequestPhoneRemove)
+    /// 端末で操作もできるようにする(`operate` が false なら、答えるだけに戻し、操作しているつなぎをその場で切る)
+    case phoneStage(ScreenRequestPhoneStage)
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: TagKey.self)
@@ -882,6 +890,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "phone_pair": self = .phonePair
         case "phone_unpair": self = .phoneUnpair
         case "phone_remove": self = .phoneRemove(try ScreenRequestPhoneRemove(from: decoder))
+        case "phone_stage": self = .phoneStage(try ScreenRequestPhoneStage(from: decoder))
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("op"), in: c, debugDescription: "知らない op: \(tag)")
         }
@@ -966,6 +975,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try c.encode("phone_unpair", forKey: TagKey("op"))
         case .phoneRemove(let v):
             try c.encode("phone_remove", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .phoneStage(let v):
+            try c.encode("phone_stage", forKey: TagKey("op"))
             try v.encode(to: encoder)
         }
     }
@@ -1136,6 +1148,12 @@ struct ScreenRequestPhoneSwitch: Codable, Equatable, Sendable {
 /// 端末の登録を取り消す
 struct ScreenRequestPhoneRemove: Codable, Equatable, Sendable {
     var device: String
+}
+
+/// 端末で操作もできるようにする(`operate` が false なら、答えるだけに戻し、操作しているつなぎをその場で切る)
+struct ScreenRequestPhoneStage: Codable, Equatable, Sendable {
+    var device: String
+    var operate: Bool
 }
 
 /// 本体が立てたセッションの一覧の1つ
