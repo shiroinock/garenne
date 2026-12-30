@@ -204,7 +204,10 @@ final class KanbanState: ObservableObject {
     static let shared = KanbanState()
     @Published private(set) var isOpen = false
     /// 詳細を出している札
-    @Published private(set) var item: String?
+    @Published private(set) var item: String? {
+        // 別のものを見たら、取りやめてよいかの確かめは引っ込める(あとで開いたときに、いきなり出ないように)
+        didSet { if item != oldValue, BoardState.shared.cancelling != nil { BoardState.shared.cancelling = nil } }
+    }
     /// 詳細の中で選んでいるもの(選んでいなければ、いちばん見せたいもの)
     @Published var entry: String?
     /// 定期の作業を出しているか(札の詳細とは、どちらか1つ)と、その中で選んでいるもの
@@ -316,7 +319,6 @@ final class KanbanState: ObservableObject {
         } else if item != nil {
             (item, entry) = (nil, nil)
             TaskPageState.shared.watch(nil)
-            if BoardState.shared.cancelling != nil { BoardState.shared.cancelling = nil }
         } else {
             close()
         }

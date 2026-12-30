@@ -270,7 +270,13 @@ extension SelfTest {
             board.cancelling = t
             await rest(0.3); shot("14-cancel")
             st.escape()
-            check("cancel-left", board.cancelling == nil)
+            let left = board.cancelling == nil
+            // 定期の作業へ移っても、引っ込む
+            st.select(i.id)
+            board.cancelling = t
+            st.showRoutines()
+            check("cancel-left", left && board.cancelling == nil)
+            st.escape()
             st.select(i.id)
             await rest(0.4)
             board.cancel(t)
