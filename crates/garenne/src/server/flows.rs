@@ -201,6 +201,12 @@ pub(super) async fn flow_act(
                 if t.asking(&id) || who.ask.is_some() {
                     return t.answer_flow(&id, who, "stop", FlowEvent::Stopped);
                 }
+                let human = who.by.is_none() || who.screen || who.said.is_some();
+                // 先に書く(あいだで本体が落ちても、人がやめたことを失わない)
+                let stops = t.get(&id).and_then(|t| t.flow.as_ref()).is_some_and(|f| f.active() && !f.merging());
+                if human && stops {
+                    t.stop_by_human(&id)?;
+                }
                 t.flow(&id, |t| match &t.flow {
                     // 送ったものは取り消せないので、結果を記録してからにする
                     Some(f) if f.merging() => {

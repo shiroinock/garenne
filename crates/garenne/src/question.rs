@@ -22,6 +22,9 @@ pub const PREFIX: &str = "q-";
 const MAX_CHOICES: usize = 8;
 const MAX_LINE: usize = 300;
 
+/// マージの質問に並べる、前の答えの数の上限
+const MAX_TOLD: usize = 10;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Question {
     pub id: String,
@@ -210,6 +213,31 @@ impl Questions {
         v
     }
 
+    /// タスク `task` のことで、エージェントの質問とレビュー依頼に人が答えたこと(聞いたことと組で、新しいものから)。答え方では
+    /// 絞らない(「まだマージしない」を選んだだけの答えも出す)。マージしてよいかを人に聞くときに並べる
+    pub fn said(&self, task: &str) -> Vec<String> {
+        let mut all: Vec<_> = self.list.values().filter(|q| q.task.as_deref() == Some(task)).collect();
+        all.sort_by_key(|q| std::cmp::Reverse(q.at_ms));
+        let one = |q: &&Question| {
+            let a = q.answer.as_ref()?;
+            let picked = (a.choice != crate::ask::OTHER).then_some(&a.label);
+            let mut words: Vec<&str> = Vec::new();
+            for w in [picked, a.text.as_ref(), a.note.as_ref(), a.said.as_ref()].into_iter().flatten() {
+                if !words.contains(&w.as_str()) {
+                    words.push(w);
+                }
+            }
+            Some(crate::visible(&format!("「{}」→「{}」", q.question, words.join("。"))))
+        };
+        let mut out: Vec<String> = all.iter().filter_map(one).collect();
+        if out.len() > MAX_TOLD {
+            let left = out.len() - MAX_TOLD;
+            out.truncate(MAX_TOLD);
+            out.push(format!("ほか {left} 件"));
+        }
+        out
+    }
+
     /// 答えたのに、まだ聞いたセッションに知らせていないもの
     pub fn untold(&self) -> Vec<(Question, Answer)> {
         let left = |a: &&Answer| a.told.is_none();
@@ -327,13 +355,20 @@ impl Questions {
         text: Option<String>,
         who: crate::task::Answering,
     ) -> Result<Question> {
+        let answer = self.check(id, choice, text, who)?;
+        self.record(Event::Answered { id: id.into(), answer })?;
+        Ok(self.list[id].clone())
+    }
+
+    /// 答えとして受けられるかを確かめる(記録はしない)
+    pub fn check(&self, id: &str, choice: &str, text: Option<String>, who: crate::task::Answering) -> Result<Answer> {
         let q = self.get_open(id)?;
         if !who.screen && who.said.is_none() {
             bail!("{}", crate::ask::human_decides(id, choice));
         }
         let c = q.ask().pick(choice, text.as_deref())?;
         let text = text.map(|t| one_line(&t, "答えの文")).transpose()?;
-        let answer = Answer {
+        Ok(Answer {
             ask: q.id.clone(),
             question: q.question.clone(),
             choice: c.key,
@@ -344,9 +379,7 @@ impl Questions {
             note: who.note,
             said: who.said,
             told: None,
-        };
-        self.record(Event::Answered { id: id.into(), answer })?;
-        Ok(self.list[id].clone())
+        })
     }
 
     /// 聞いたセッション `by` が取り下げる
@@ -402,5 +435,51 @@ mod tests {
         let q = Questions::load(&d).unwrap();
         assert!(q.open().is_empty() && q.untold().is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// マージの質問に並べる前の答えは、答え方で絞らない
+    #[test]
+    fn every_answer_is_shown_before_the_merge() {
+        let dir = std::env::temp_dir().join(format!("garenne-said-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut q = Questions::load(&dir).unwrap();
+        let two = ["よい".to_string(), "まだマージしない".into()];
+        let on = |note: Option<&str>| crate::task::Answering {
+            screen: true,
+            note: note.map(Into::into),
+            ..Default::default()
+        };
+        let by =
+            |s: &str| crate::task::Answering { by: Some("s-9".into()), said: Some(s.into()), ..Default::default() };
+        let mut add = |ask: &str, task: &str, reply: Option<(&str, Option<&str>, crate::task::Answering)>| {
+            let id = q.add("s-1", Some((task.into(), "題".into())), None, ask, None, None, &two).unwrap().id;
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            if let Some((choice, text, who)) = reply {
+                q.answer(&id, choice, text.map(Into::into), who).unwrap();
+            }
+            q.said("t-1")
+        };
+        add("選んだだけ", "t-1", Some(("2", None, on(None))));
+        add("ひとことつき", "t-1", Some(("1", None, on(Some("見せてから")))));
+        add("窓口が伝えた", "t-1", Some(("2", None, by("待って"))));
+        add("文だけ", "t-1", Some(("other", Some("直したら見せて"), on(None))));
+        add("よその話", "t-2", Some(("1", None, on(None))));
+        let got = add("未回答", "t-1", None);
+        assert_eq!(
+            got,
+            [
+                "「文だけ」→「直したら見せて」",
+                "「窓口が伝えた」→「まだマージしない。待って」",
+                "「ひとことつき」→「よい。見せてから」",
+                "「選んだだけ」→「まだマージしない」"
+            ]
+        );
+        for i in 0..MAX_TOLD {
+            add(&format!("質問 {i}"), "t-1", Some(("1", None, on(None))));
+        }
+        let got = add("もう1つ", "t-1", None);
+        assert!(got.len() == MAX_TOLD + 1 && got.last().unwrap().starts_with("ほか 4 件"), "{got:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
