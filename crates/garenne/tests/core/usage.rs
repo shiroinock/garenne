@@ -127,7 +127,7 @@ fn answering(l: &Launcher, name: &str, when: &str, answer: &str) {
     let dir = l.core.dir.join("core-bin");
     let orig = l.core.dir.join(format!("{name}.orig"));
     if !orig.exists() {
-        std::fs::copy(dir.join(name), &orig).unwrap();
+        copy_exe(&dir.join(name), &orig);
     }
     fake(l, name, &format!("case \"$*\" in {when}) {answer};; esac\nexec '{}' \"$@\"", orig.display()));
 }

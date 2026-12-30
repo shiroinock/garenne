@@ -310,3 +310,29 @@ fn looking_up_names_does_not_count_as_another_command() {
         .count();
     assert_eq!(count, 2, "{log}");
 }
+
+#[test]
+fn a_permission_is_asked_in_the_fixed_form() {
+    let l = Launcher::new();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let desk = desk.trim();
+    let full = json!({"target":"古い枝","what":"枝を消す","reasons":["消すこと"],"if_yes":"消す","if_no":"残す",
+                      "silence":"wait","change":"一覧が短くなる","harm":"無い"});
+    // 本体が、CLI と同じわけで断る(空の項目・表に無い理由)
+    for (k, v, why) in [("harm", json!(" "), "悪くなること"), ("reasons", json!(["念のため"]), "念のため")]
+    {
+        let mut args = full.clone();
+        args[k] = v;
+        let r = call(&l, Some(desk), "ask_permission", args);
+        assert!(r["isError"] == true && r["content"][0]["text"].as_str().unwrap().contains(why), "{r}");
+    }
+    let res = success(call(&l, Some(desk), "ask_permission", full));
+    let text = res["text"].as_str().unwrap();
+    assert!(text.contains("- 聞く理由:消すこと") && text.contains("進めてよいですか?"), "{text}");
+    let asks: Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    assert_eq!((asks.as_array().unwrap().len(), &asks[0]["id"]), (1, &res["ask"]));
+    // CLI で出し直しても、同じ文
+    assert_eq!(ok(&l.cli_as(Some(desk), &["ask", "permit", "--show"])).trim(), text);
+    let calls = std::fs::read_to_string(l.core.data().join("calls.jsonl")).unwrap();
+    assert!(calls.lines().any(|c| c.contains("ask_permit") && c.contains(res["ask"].as_str().unwrap())), "{calls}");
+}
