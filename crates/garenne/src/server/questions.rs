@@ -85,25 +85,14 @@ pub(super) async fn answer_question(
     let task = q.task.clone();
     let task = with_tasks(core, move |t| Ok(task.and_then(|i| t.get(&i).cloned()))).await?;
     access::answer_question(&me, &q.by, task.as_ref())?;
-    // マージしてよいと言ったあとの答えは、マージを待てという意味かもしれない(本体には分からない)ので、選んだだけのものでも、
-    // 前の許しを取り消して聞き直す。断られる答えでは取り消さず、受けるものは、答えより先に取り消しを書く
+    // マージしてよいと言ったあとの答えは、マージを待てという意味かもしれない。何のことか、どの仕事のことかは、本体には分からない
+    // (リードが、子の仕事や、もう渡した仕事のことを聞くこともある)ので、絞らずに、残っている許しを全部取り消して聞き直す。
+    // 許してからマージを頼むまでは、ふつう数秒なので、聞き直しはめったに無い。断られる答えでは取り消さず、受けるものは、答えより
+    // 先に取り消しを書く
     let again = (ask.clone(), choice.clone(), text.clone(), who.clone());
-    let asker = caller(core, &Some(q.by.clone())).await?;
     with_questions_read(core, move |q| q.check(&again.0, &again.1, again.2, again.3).map(drop)).await??;
-    let (by, of) = (q.by.clone(), q.task.clone());
-    with_tasks(core, move |t| {
-        // どの仕事のことか言えるのは、いまその仕事のリードが聞いたものだけ。ほか(窓口が聞いたものなど。元はリードで、まだ仕事に
-        // 入ったままのこともある)は、どの仕事の許しも取り消す
-        let known = of.as_ref().and_then(|of| t.get(of)).is_some_and(|t| !t.closed && asker.leads(t));
-        let why = if known {
-            "人が、担当のほかの質問に答えた"
-        } else {
-            "マージしてよいと答えたあとに、窓口などの質問に答えた(どの仕事のことか分からないので、念のため、もう一度聞く)"
-        };
-        // リードが2つ持っていれば、もう一方のことかもしれない
-        t.take_back(why, |t| !known || of.as_ref() == Some(&t.id) || t.sessions.contains(&by))
-    })
-    .await?;
+    let why = "マージしてよいと答えたあとに、エージェントの質問に答えた(マージのことかもしれないので、念のため、もう一度聞く)";
+    with_tasks(core, move |t| t.take_back(why, |_| true)).await?;
     let q = with_questions(core, move |q| q.answer(&ask, &choice, text, who)).await?;
     tell_askers(core).await;
     if let Some(a) = &q.answer {

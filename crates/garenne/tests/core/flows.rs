@@ -1588,7 +1588,7 @@ fn what_the_human_does_while_waiting_takes_the_consent_back() {
     for what in [
         "選んだだけ",
         "窓口の質問に答えた",
-        "ほかの仕事の担当だった窓口の質問に答えた",
+        "ほかの仕事の担当の質問に答えた",
         "窓口が言葉を伝えた",
         "チケットを取りやめた",
         "担当から外した",
@@ -1620,13 +1620,12 @@ fn what_the_human_does_while_waiting_takes_the_consent_back() {
         wait_flow(&l, &id, |f| f["at"] == "merge" && f["status"]["state"] == "running");
         match what {
             "選んだだけ" => pick_on_screen(&l, &q, "2"),
-            // 前の仕事に入ったままの窓口
-            "ほかの仕事の担当だった窓口の質問に答えた" => {
+            // 担当は、ほかの仕事のことも聞く(子の仕事・もう渡した仕事など)。どの仕事のことかは、本体には分からない
+            "ほかの仕事の担当の質問に答えた" => {
                 let repo = task_json(&l, &id)["repo"].as_str().unwrap().to_string();
                 let other = ok(&l.cli(&["task", "new", "--cwd", &repo, "別の仕事"])).trim().to_string();
-                let was = task_json(&l, &other)["lead"].as_str().unwrap().to_string();
-                ok(&l.cli(&["role", &was, "desk"]));
-                pick_on_screen(&l, ok(&l.cli_as(Some(&was), &ask)).trim(), "2");
+                let lead = task_json(&l, &other)["lead"].as_str().unwrap().to_string();
+                pick_on_screen(&l, ok(&l.cli_as(Some(&lead), &ask)).trim(), "2");
             }
             // どの仕事にも入っていないセッションの質問
             "窓口の質問に答えた" => pick_on_screen(&l, ok(&l.cli_as(Some(&desk), &ask)).trim(), "2"),
