@@ -727,15 +727,16 @@ fn relink(link: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 呼んだ人の環境から、認証の変数・エージェントの印・シェルのペインの印・段の印(段の中から立てたセッションを、段の
+/// 呼んだ人の環境から、認証の変数・エージェントの印・garenne が付けた Claude の一時フォルダ・シェルのペインの印・段の印(段の中から立てたセッションを、段の
 /// 終わりに止めないように)と、PATH の相対の項目を外したもの
 /// (相対の項目は、作業フォルダが呼んだ人と違うので、別のものを指してしまう)
 pub fn clean_env(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = caller
         .iter()
-        .filter(|(k, _)| {
+        .filter(|(k, v)| {
             let k = k.as_str();
-            !CLAUDE_AUTH_VARS.contains(&k)
+            !(k == crate::claude_tmp::ENV && crate::claude_tmp::ours(v))
+                && !CLAUDE_AUTH_VARS.contains(&k)
                 && !CODEX_AUTH_VARS.contains(&k)
                 && !AGENT_VARS.contains(&k)
                 && k != crate::process::MARK_ENV
@@ -1024,7 +1025,11 @@ mod tests {
             ("CODEX_SANDBOX_NETWORK_DISABLED".to_string(), "1".to_string()),
             ("SDKROOT".to_string(), "/nonexistent/MacOSX1.sdk".to_string()),
             ("DEVELOPER_DIR".to_string(), "/".to_string()),
+            ("CLAUDE_CODE_TMPDIR".to_string(), "/s/garenne/claude-tmp/claude-other1".to_string()),
         ]);
+        assert!(!clean_env(&caller).contains_key("CLAUDE_CODE_TMPDIR"));
+        let mine = BTreeMap::from([("CLAUDE_CODE_TMPDIR".to_string(), "/mine".to_string())]);
+        assert_eq!(clean_env(&mine), mine);
         let e = env(&caller, "x-1", Path::new("/g"), Path::new("/"), Path::new("/s"), Path::new("/d"));
         assert!(!e.contains_key("ANTHROPIC_API_KEY") && !e.contains_key("OPENAI_API_KEY"));
         assert!(!e.contains_key("CLAUDECODE") && !e.contains_key("CODEX_SANDBOX_NETWORK_DISABLED"));

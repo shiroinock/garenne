@@ -234,6 +234,8 @@ impl<'a> StepCtx<'a> {
         })
         .await?;
         drop(turn);
+        // 終わった Claude の一時フォルダも片付ける(段は待たせない)
+        tokio::spawn(tidy_claude(self.core.clone()));
         got
     }
 
@@ -407,6 +409,46 @@ struct Prepared {
     aspects: Vec<String>,
 }
 
+/// 本体が立てた Claude のうち、もう動いていないものの一時フォルダを片付ける。動いているか分からないものには触らない
+async fn tidy_claude(core: Arc<Core>) {
+    // 中のファイルまで見るので、続けて何度も流さない
+    static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
+    let Ok(mut last) = LAST.try_lock() else { return };
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1800)) {
+        return;
+    }
+    *last = Some(tokio::time::Instant::now());
+    // フォルダのあるセッションごとに、その会話の続きを開いて別の ID になったものも合わせて見る
+    let got = with_sessions(&core, move |s, _| {
+        let mine = s.all().filter(|r| crate::claude_tmp::of(&r.id, None).is_some());
+        let group = |r: &crate::session::SessionRec| {
+            let talks = crate::claude_tmp::talks(&r.id);
+            let same = |o: &&crate::session::SessionRec| {
+                o.id == r.id || o.conversation.as_ref().is_some_and(|c| talks.contains(c))
+            };
+            (r.id.clone(), s.all().filter(same).cloned().collect::<Vec<_>>())
+        };
+        Ok(mine.map(group).collect::<Vec<_>>())
+    });
+    let Ok(all) = got.await else { return };
+    let mut groups = std::collections::BTreeMap::new();
+    'next: for (id, recs) in all {
+        for r in &recs {
+            if !matches!(agent_running(&core, r).await, Ok(false)) {
+                continue 'next;
+            }
+        }
+        groups.insert(id, recs.into_iter().map(|r| r.id).collect::<std::collections::BTreeSet<_>>());
+    }
+    let got = with_tasks(&core, move |t| Ok((t.finished(&groups), groups.into_keys().collect()))).await;
+    if let Ok((done, ended)) = got {
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::claude_tmp::tidy(&crate::claude_tmp::Known { ended, done });
+        })
+        .await;
+    }
+}
+
 /// `since` のあとに、タスク `t` の仕事を実際に進めたセッション。受け取り箱を読めないセッションは、立てた時刻だけで見る
 pub(super) async fn made_by(core: &Arc<Core>, t: &TaskRec, since: u64) -> Result<Option<crate::session::SessionRec>> {
     let (ids, lead) = (t.sessions.clone(), t.lead.clone());
@@ -471,9 +513,14 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
             }
         };
         let _ = std::fs::remove_dir_all(&at);
-        (report, kept, used)
+        (report, reviewer.raised(&out), kept, used)
     };
-    let (ended, (report, kept, usage)) = s.command(n, &head, p.run, None, read).await?;
+    let (dir, branch) = (PathBuf::from(&s.t.worktree), ["branch", "--show-current"]);
+    let branch = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &branch)).await?;
+    let (ended, (report, raised, kept, usage)) = s.command(n, &head, p.run, None, read).await?;
+    // 人に聞いたほうがよいわけは、この答えを使わなくても残す(AI は足せるだけで、消せない)
+    let (id, branch) = (s.t.id.clone(), branch.ok().filter(|b| !b.is_empty()));
+    with_tasks(s.core, move |t| t.raise_from_review(&id, raised, branch)).await?;
     let name = p.reviewer.agent.name();
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
@@ -492,6 +539,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         aspects: p.aspects,
         findings: report.findings,
         judgements: Vec::new(),
+        ask_human: report.ask_human.clone(),
         usage,
     };
     let text = review.text();
@@ -504,14 +552,14 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let heavy = review.findings.iter().any(|f| f.severity == crate::review::Severity::Important);
     // 判定の要らない指摘だけなら、見せるだけで先に進む(知らせられなくても、`flow log` に残る)
     if !heavy
-        && !review.findings.is_empty()
+        && (!review.findings.is_empty() || !review.asks_human().is_empty())
         && let Some(to) = contact(s.core, s.t).await
     {
         let body = format!(
-            "タスク {}:段 {} のレビュー({n} 番)に、重い指摘は無かった。小さい指摘だけなので、次の段に進む。\n{}",
+            "タスク {}:段 {} のレビュー({n} 番)に、重い指摘は無かった。次の段に進む。\n{}",
             s.t.id,
             s.f.at,
-            crate::flow::cut(text)
+            crate::flow::cut(review.asks_human() + &review.list(review.numbered()))
         );
         tell(s.core, s.t, &to, crate::proto::Kind::Info, body).await;
     }
