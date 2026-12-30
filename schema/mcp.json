@@ -108,7 +108,7 @@
           "type": "array"
         },
         "silence": {
-          "description": "答えが無いまま:wait(待ち続ける)か、取り下げる時刻",
+          "description": "答えが無いまま:wait(待ち続ける)か、取り下げる時刻(18:00 か 2027-01-02 09:00 の形)",
           "type": "string"
         },
         "target": {

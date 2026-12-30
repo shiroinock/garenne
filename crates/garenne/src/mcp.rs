@@ -40,7 +40,7 @@ struct Permission {
     if_yes: String,
     /// 「だめ」なら起きること
     if_no: String,
-    /// 答えが無いまま:wait(待ち続ける)か、取り下げる時刻
+    /// 答えが無いまま:wait(待ち続ける)か、取り下げる時刻(18:00 か 2027-01-02 09:00 の形)
     silence: String,
     /// 変わること
     change: String,

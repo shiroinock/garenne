@@ -29,7 +29,7 @@ pub const LEAD: [Duty; 10] = [
          聞く。人の画面に出て、答えは知らせで届く。人が口で答えたら、その言葉を `--human` に添えて `garenne answer` で記録する。\
          答えなくても進めることや、答えるのに要るもの(確かめの結果・画像・見立て)がそろっていないことは、まだ聞かない。\
          答えで変わるところが一部だけなら、`--blocks <止まるもの>` を足して、ほかは答えを待たずに進める。許しを聞くなら、項目の決まった `garenne ask permit` を使う。\n",
-        short: "人に決めてもらうことは、窓口への報告に混ぜず、ask_human のツール(`garenne ask`)で自分から人に聞く(許しは ask_permission。`garenne ask permit`)。その1通だけで決められるように書く。",
+        short: "人に決めてもらうことは、窓口への報告に混ぜず、ask_human のツール(`garenne ask`)で自分から人に聞く(許しは ask_permission。`garenne ask permit`)。別の worktree のタスクの分は、そのフォルダからコマンドで聞く。その1通だけで決められるように書く。",
     },
     Duty {
         long: "マージの前などに確かめることがあれば(人が「スクショを見てから」と言ったときも)、先に `garenne task hold add <何を待つか>` で\
