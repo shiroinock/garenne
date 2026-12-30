@@ -210,6 +210,8 @@ final class KanbanState: ObservableObject {
     @Published var writing = false { didSet { if writing { BoardState.shared.keepRepo() } } }
     /// 閉じたあと、列を頭まで送り直す
     let rewind = PassthroughSubject<Void, Never>()
+    /// 閉じたあと、まだ姿を戻していない
+    private var used = false
     /// 詳細の流れの並び(↑↓ で動く先。描くたびに決まる)
     var entries: [String] = []
     /// いま選ばれて見えているもの
@@ -228,7 +230,9 @@ final class KanbanState: ObservableObject {
             SwitcherState.shared.close()
             OverviewState.shared.close()
             AnswerState.shared.close()
-            (isOpen, self.item, unfolded) = (true, nil, false)
+            // 閉じてすぐ開いたときは、まだ戻していない
+            reset()
+            isOpen = true
             // 隠れたところで選んであった画像を、入れないように
             PicturePick.shared.clear()
             SwitcherState.releaseKeys()
@@ -247,15 +251,22 @@ final class KanbanState: ObservableObject {
         ViewerLog.write("close", to: "kanban.jsonl", began: opened, [:])
         Workspace.shared.refocus()
         // 消えきってから、次に開くときの姿(看板の頭)に戻しておく
+        used = true
         Task {
             try? await Task.sleep(for: .seconds(Self.duration + 0.1))
-            guard !isOpen else { return }
-            // 同じ値を入れても描き直しになるので、変わったものだけ
-            if item != nil { item = nil }
-            if entry != nil { entry = nil }
-            if unfolded { unfolded = false }
-            rewind.send()
+            if !isOpen { reset() }
         }
+    }
+
+    /// 前に見ていた姿が残っていれば、看板の頭に戻す
+    private func reset() {
+        guard used else { return }
+        used = false
+        // 同じ値を入れても描き直しになるので、変わったものだけ
+        if item != nil { item = nil }
+        if entry != nil { entry = nil }
+        if unfolded { unfolded = false }
+        rewind.send()
     }
 
     func select(_ id: String) {

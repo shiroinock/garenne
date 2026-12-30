@@ -29,23 +29,25 @@ struct Tucked<Content: View>: NSViewRepresentable {
     }
 
     final class Host: NSHostingView<Content>, TuckedHost {
-        private var shown = true
+        private var hiding: Task<Void, Never>?
 
         required init(rootView: Content) { super.init(rootView: rootView) }
         @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
         func show(_ on: Bool, _ linger: Double) {
-            shown = on
-            guard on || linger == 0 else {
-                guard !isHidden else { return }
-                Task { [weak self] in
+            if on || linger == 0 {
+                hiding?.cancel()
+                hiding = nil
+                if isHidden == on { isHidden = !on }
+            } else if !isHidden, hiding == nil {
+                hiding = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(linger))
                     // 待つあいだに、また出していたら隠さない
-                    if let self, !self.shown { self.isHidden = true }
+                    guard !Task.isCancelled, let self else { return }
+                    isHidden = true
+                    hiding = nil
                 }
-                return
             }
-            if isHidden == on { isHidden = !on }
         }
     }
 }

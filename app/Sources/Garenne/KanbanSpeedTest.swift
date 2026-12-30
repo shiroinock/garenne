@@ -97,14 +97,24 @@ extension SelfTest {
             await measure("detail") { st.select(i.id) }
             await measure("detail-back") { st.escape() }
         }
-        // 送ってあっても、詳細を見ていても、閉じて開けば看板の頭から
-        if let i = items.first(where: { $0.lane == .doing }) { st.select(i.id) }
-        st.close()
-        await rest(0.6)
-        st.open()
-        await rest(0.6)
-        let off = columns().map { Int($0.contentView.bounds.minY) }
-        log("SELFTEST \(st.item == nil && off.allSatisfy { $0 <= 0 } ? "ok" : "BAD") reopened-at-top \(off)")
+        // 列を送ってあっても、詳細を見ていても、閉じて開けば看板の頭から(閉じてすぐ開いても)
+        for (name, wait) in [("reopened-at-top", 0.6), ("reopened-soon-at-top", 0.1)] {
+            for s in columns() {
+                s.contentView.scroll(to: NSPoint(x: 0, y: s.contentView.bounds.minY + 60))
+                s.reflectScrolledClipView(s.contentView)
+            }
+            await rest(0.4)
+            let sent = columns().map { Int($0.contentView.bounds.minY) }
+            if let i = items.first(where: { $0.lane == .doing }) { st.select(i.id) }
+            await rest(0.3)
+            st.close()
+            await rest(wait)
+            st.open()
+            await rest(0.6)
+            let off = columns().map { Int($0.contentView.bounds.minY) }
+            let ok = st.item == nil && !sent.isEmpty && sent.allSatisfy { $0 > 0 } && off.count == sent.count && off.allSatisfy { $0 <= 0 }
+            log("SELFTEST \(ok ? "ok" : "BAD") \(name) \(sent) → \(off)")
+        }
         st.close()
         await rest(0.5)
         log("SELFTEST done")
