@@ -128,6 +128,7 @@ fn launch_with(more: impl FnOnce(&std::path::Path, &mut std::process::Command)) 
         .env("GARENNE_PHONE_PORT", "0")
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
+        .env("GARENNE_NAMES_POLL_MS", "0")
         .env("GARENNE_ROOM_POLL_MS", "0");
     more(&l.core.dir, &mut cmd);
     l.core.child = Launcher::serve(cmd, &l.core.dir);
@@ -525,6 +526,7 @@ fn nothing_is_told_without_the_setting() {
 /// op が返らなければ、1回で止めて窓口に知らせ、`push-check` が通るまで、本体を立て直しても呼ばない
 #[test]
 fn a_stuck_key_reader_is_called_only_once() {
+    // 混んだ Mac では、振りの op が立って跡を書くまでに何秒もかかるので、返らないとみなすまでを長めに取る
     let more = |dir: &std::path::Path, cmd: &mut std::process::Command| {
         let op = format!(
             "#!/bin/sh\necho \"$OP_LOAD_DESKTOP_APP_SETTINGS $OP_BIOMETRIC_UNLOCK_ENABLED\" >> {}/ops\nexec sleep 60\n",
@@ -539,7 +541,7 @@ fn a_stuck_key_reader_is_called_only_once() {
         std::fs::write(dir.join("idle"), "600").unwrap();
         cmd.env("GARENNE_PUSH_POLL_MS", "50")
             .env("GARENNE_FAKE_IDLE", dir.join("idle"))
-            .env("GARENNE_PUSH_WAIT_MS", "300");
+            .env("GARENNE_PUSH_WAIT_MS", "8000");
     };
     let (mut l, _t) = launch_with(more);
     let dir = l.core.dir.clone();
@@ -551,7 +553,7 @@ fn a_stuck_key_reader_is_called_only_once() {
     ok(&l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤", "--choice", "青"]));
     let marker = l.core.data().join("push.stopped");
     let wait = |what: &str, ok: &dyn Fn() -> bool| {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         while !ok() {
             assert!(Instant::now() < end, "{what}");
             std::thread::sleep(Duration::from_millis(20));
@@ -571,7 +573,10 @@ fn a_stuck_key_reader_is_called_only_once() {
     l.crash();
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
     cmd.env("GARENNE_FAKE_TAILSCALED", dir.join("tailscaled.sock")).env("GARENNE_PHONE_PORT", "0");
-    cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_ROOM_POLL_MS", "0");
+    cmd.env("GARENNE_USAGE_POLL_MS", "0")
+        .env("GARENNE_LOAD_POLL_MS", "0")
+        .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_ROOM_POLL_MS", "0");
     more(&dir, &mut cmd);
     l.core.child = Launcher::serve(cmd, &dir);
     wait_sock(&l.core.sock());
@@ -581,14 +586,15 @@ fn a_stuck_key_reader_is_called_only_once() {
     assert_eq!(desk_inbox.matches("通知を止めた").count(), 1, "{desk_inbox}");
 
     // 確かめが通らなければ、止めたまま。通れば、始め直す
-    let check = || {
+    // 返らないほうはすぐ諦め、返るほうは、混んだ Mac でも待ちきる
+    let check = |ms: &str| {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
         c.arg("push-check").env("GARENNE_DATA_DIR", l.core.data()).env("XDG_CONFIG_HOME", dir.join("config"));
-        c.env("GARENNE_PUSH_WAIT_MS", "300").output().unwrap().status.success()
+        c.env("GARENNE_PUSH_WAIT_MS", ms).output().unwrap().status.success()
     };
-    assert!(!check() && marker.exists());
+    assert!(!check("300") && marker.exists());
     let op = format!("#!/bin/sh\necho again >> {}/ops\necho '{{\"gone\":false,\"why\":null}}'\n", dir.display());
     std::fs::write(dir.join("op"), op).unwrap();
-    assert!(check());
+    assert!(check("60000"));
     wait("始め直さない", &|| ops().lines().filter(|l| *l == "again").count() > 1);
 }

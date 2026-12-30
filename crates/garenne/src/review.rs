@@ -493,7 +493,7 @@ impl Reviewer {
 
 /// Claude の答えの JSON。設定で verbose を有効にしていると、途中のメッセージも入った並びで返る。1行ごとの JSON
 /// (`stream-json`)なら、終わりの `result` の行
-fn claude_result(out: &[u8]) -> Option<serde_json::Value> {
+pub(crate) fn claude_result(out: &[u8]) -> Option<serde_json::Value> {
     use serde_json::Value;
     let is = |m: &Value| m["type"] == "result";
     match serde_json::from_slice(out) {

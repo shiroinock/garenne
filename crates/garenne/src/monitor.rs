@@ -124,16 +124,18 @@ fn cut(s: &str) -> String {
     if short.len() < s.len() { format!("{short}…") } else { short }
 }
 
-fn top(t: &Top) -> LoadTop {
-    let title = |w: &Option<Work>| w.as_ref().map(|w| crate::visible_line(&w.title));
+/// タスクの、短い呼び名(無いものは入っていない)
+pub type Names = std::collections::BTreeMap<String, String>;
+
+fn top(t: &Top, names: &Names) -> LoadTop {
+    let name = |w: &Work| crate::visible_line(names.get(&w.id).unwrap_or(&w.title));
+    let title = |w: &Option<Work>| w.as_ref().map(name);
     let (kind, name, what) = match &t.owner {
         Owner::Job { cmd, task, .. } => match title(task) {
             Some(n) => (LoadKind::Work, n, Some(cut(cmd))),
             None => (LoadKind::Work, cut(cmd), None),
         },
-        Owner::Step { step, task } => {
-            (LoadKind::Work, crate::visible_line(&task.title), Some(format!("ワークフローの段 {step}")))
-        }
+        Owner::Step { step, task } => (LoadKind::Work, name(task), Some(format!("ワークフローの段 {step}"))),
         Owner::Session { task, .. } => match title(task) {
             Some(n) => (LoadKind::Session, n, Some("エージェント".into())),
             None => (LoadKind::Session, "タスクの外のエージェント".into(), None),
@@ -212,7 +214,7 @@ fn item(j: &JobView, now: u64) -> QueueItem {
 }
 
 /// `samples` と `done`(終わったもの)は、見せる長さの分
-pub fn make(samples: &[Sample], done: &[Done], queue: &QueueView, now: u64) -> Monitor {
+pub fn make(samples: &[Sample], done: &[Done], queue: &QueueView, names: &Names, now: u64) -> Monitor {
     let latest = samples.iter().rev().find(|s| !s.tops.is_empty());
     let mut bands: Vec<LoadBand> = done
         .iter()
@@ -231,9 +233,9 @@ pub fn make(samples: &[Sample], done: &[Done], queue: &QueueView, now: u64) -> M
         bands,
         spikes: spikes(samples)
             .into_iter()
-            .map(|s| LoadSpike { at_ms: s.at_ms, load: s.load, tops: s.tops.iter().map(top).collect() })
+            .map(|s| LoadSpike { at_ms: s.at_ms, load: s.load, tops: s.tops.iter().map(|t| top(t, names)).collect() })
             .collect(),
-        tops: latest.map(|s| s.tops.iter().map(top).collect()).unwrap_or_default(),
+        tops: latest.map(|s| s.tops.iter().map(|t| top(t, names)).collect()).unwrap_or_default(),
         tops_ms: latest.map(|s| s.at_ms),
         running: queue.running.iter().map(|j| item(j, now)).collect(),
         waiting: queue.waiting.iter().map(|j| item(j, now)).collect(),
@@ -261,7 +263,7 @@ mod tests {
             })
             .collect();
         let done = [Done { start_ms: 5, end_ms: 9, heavy: true }];
-        let m = make(&samples, &done, &QueueView::default(), 10_000_000);
+        let m = make(&samples, &done, &QueueView::default(), &Names::from([("t-a".into(), "短い".into())]), 10_000_000);
         assert!(m.points.len() <= POINTS && m.points.iter().any(|p| p.load == 594.0), "{}", m.points.len());
         assert_eq!((m.cores, m.points[0].memory), (8, 70));
         assert_eq!(m.points.last().unwrap().at_ms, 9_990_000);
@@ -274,10 +276,13 @@ mod tests {
         assert_eq!((m.spikes.len(), m.spikes[0].load), (1, 594.0));
         let t = &m.spikes[0].tops[0];
         assert_eq!((t.kind, t.what.as_deref()), (LoadKind::Work, Some("nix build")));
-        assert!(!t.name.contains('\n'), "{}", t.name);
+        assert_eq!(t.name, "短い");
+        let long = make(&samples, &done, &QueueView::default(), &Names::new(), 10_000_000);
+        let long = &long.spikes[0].tops[0].name;
+        assert!(long.contains("題") && !long.contains('\n'), "{long}");
         assert_eq!(m.tops[0].kind, LoadKind::Simulator);
         assert_eq!(m.bands, [LoadBand { start_ms: 5, end_ms: Some(9), heavy: true }]);
-        let none = make(&[], &[], &QueueView::default(), 1);
+        let none = make(&[], &[], &QueueView::default(), &Names::new(), 1);
         assert_eq!((none.cores, none.points.len(), none.tops_ms), (0, 0, None));
     }
 }

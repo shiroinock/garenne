@@ -20,6 +20,7 @@ pub mod github;
 pub mod load;
 pub mod merge;
 pub mod monitor;
+pub mod naming;
 pub mod pace;
 pub mod page;
 pub mod phone;

@@ -10,6 +10,7 @@ mod harness;
 mod inbox;
 mod lifecycle;
 mod load;
+mod names;
 mod phone;
 mod policy;
 mod profile;
