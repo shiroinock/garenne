@@ -91,6 +91,15 @@ extension SelfTest {
             send("garenne://quote?terrier=\(a)")
             await rest(1.5)
             check("typing", model.error == HandedText.moved && ws.focused == other.id && got() == third)
+            // かな漢字の変換の途中で、手を止めているとき
+            if let v = window()?.firstResponder as? TerminalNSView {
+                v.setMarkedText("しりょう", selectedRange: NSRange(location: 4, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+                model.error = nil
+                send("garenne://quote?terrier=\(a)")
+                await rest(1.5)
+                check("converting", v.hasMarkedText() && model.error == HandedText.moved && ws.focused == other.id && got() == third)
+                v.unmarkText()
+            } else { check("no-terminal", false) }
         } else { check("no-other", false) }
         // 続けて渡しすぎたら、あとのものは断る
         for _ in 0..<8 { send("garenne://run") }

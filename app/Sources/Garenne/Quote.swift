@@ -99,6 +99,9 @@ final class Quote {
         }
     }
 
+    /// かな漢字の変換の途中か(手を止めていても、受け手を移すと、書きかけの字がどうなるか分からない)
+    private var converting: Bool { (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false }
+
     /// 渡された資料を入れる前に、窓口のペインを手前に出す。入れられない窓口なら、断って nil
     /// `at` は、リンクが届いたときのもの。待つあいだに人が打つか、窓口でないところへ移っていたら、受け手を移さない(打った文と Enter が、窓口に入るので)
     func openDesk(at: HandedInbox.Link, count: [String: Any]) -> SessionView? {
@@ -111,7 +114,7 @@ final class Quote {
         guard accepts(desk, Material(count: count)) else { return nil }
         guard !busy else { return no(HandedText.busy, "busy") }
         let there = { Workspace.shared.focusedPane.flatMap(Self.agent(in:))?.id == desk.id }
-        guard !at.typing, HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
+        guard !at.typing, !converting, HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
         // 答えるモードを閉じると、まだ取り消せる答えが送られる。リンクに、ものを送らせない
         guard AnswerState.shared.pending == nil else { return no(HandedText.answering, "answering") }
         guard at.pane == nil || at.pane == Workspace.shared.focused || there() else { return no(HandedText.moved, "moved") }
@@ -151,7 +154,7 @@ final class Quote {
         }
         // 待つあいだに変わっていることがあるので、今の様子で見る
         guard let now = model.desk, now.id == desk.id, !now.isEnded else { return no(HandedText.noDesk, "ended") }
-        guard HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
+        guard !converting, HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
         guard let v = ready(), !SwitcherState.takesKeys else {
             let there = ws.focusedPane.flatMap(Self.agent(in:))?.id == desk.id && !SwitcherState.takesKeys
             return there ? no("\(model.fullName(of: desk.id)) のペインにつながっていない", "detached") : no(HandedText.moved, "moved")
