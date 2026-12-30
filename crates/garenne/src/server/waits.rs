@@ -123,6 +123,40 @@ fn told_file(core: &Core) -> PathBuf {
     core.data_dir.join("pr-told.json")
 }
 
+/// 知らせかけたことを、`told` に覚えるときの頭
+const TELLING: &str = "telling ";
+
+/// `key` が `mark` になったことを、リードに1度だけ知らせて、覚える。知らせられなければ、覚えない(次の回に知らせ直す)。
+/// 知らせる前に、その回の印をファイルに残し、知らせにも付ける。届いてから覚えるまでに本体が落ちても、立て直した本体は同じ印で
+/// 知らせるので、重ならない。印には時刻を入れる(閉じて開き直した PR がまた閉じた、などの、同じ文の新しい知らせは届くように)
+async fn tell_and_keep(
+    core: &Arc<Core>,
+    t: &TaskRec,
+    lead: &str,
+    told: &mut HashMap<String, String>,
+    (key, mark): (&str, String),
+    body: String,
+) -> Result<()> {
+    let telling = format!("{TELLING}{key}");
+    let what = format!("{mark}\n{body}");
+    let begun = told.get(&telling).and_then(|v| v.split_once(' ')).filter(|(_, was)| *was == what);
+    let at = match begun {
+        Some((at, _)) => at.to_string(),
+        None => {
+            let at = now().to_string();
+            told.insert(telling.clone(), format!("{at} {what}"));
+            save_told(core, told).await?;
+            at
+        }
+    };
+    if !super::deliver::tell_once(core, t, lead, body, format!("{at} {key}")).await {
+        return Ok(());
+    }
+    told.remove(&telling);
+    told.insert(key.into(), mark);
+    save_told(core, told).await
+}
+
 /// リードに、CI が終わった・PR が閉じた(マージも)と知らせる(もう1つのタスクを進めていると、自分では気付きにくいので)。1つだけ
 /// 持つリードにも同じように知らせる(数で分けると、2つ目を始めた・片付けた境目で終わったものを取りこぼす)
 async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, String>) -> Result<()> {
@@ -165,9 +199,8 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
                      先に始めたほうを、切りのよいところで先に進める。",
                     t.id, t.title, p.n, p.title, t.worktree
                 );
-                if !super::deliver::tell(core, t, &lead, crate::proto::Kind::Info, body).await {
-                    continue;
-                }
+                tell_and_keep(core, t, &lead, told, (url, mark), body).await?;
+                continue;
             }
             told.insert(url.clone(), mark);
         }
@@ -293,11 +326,7 @@ async fn take_in_lower(
                 "下の PR {}「{}」がマージされたので、積んだ PR {}「{}」({url})を見た。{end}。",
                 lower.n, lower.title, p.n, p.title
             );
-            // 届いてから、済んだと覚える
-            if super::deliver::tell(core, &t, &lead, crate::proto::Kind::Info, body).await {
-                told.insert(key, mark);
-                save_told(core, told).await?;
-            }
+            tell_and_keep(core, &t, &lead, told, (&key, mark), body).await?;
         }
     }
     Ok(())
