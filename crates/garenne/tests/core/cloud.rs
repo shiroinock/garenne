@@ -294,6 +294,33 @@ fn a_crash_after_telling_the_desk_does_not_tell_it_twice() {
     lab.read_wake(&b);
 }
 
+/// 指摘 12:前の版の本体は、`--place` を読み飛ばして成功を返す
+#[test]
+fn an_older_core_that_drops_where_it_can_be_done_is_told() {
+    let mut l = Launcher::new();
+    l.crash();
+    let sock = l.core.sock();
+    let _ = std::fs::remove_file(&sock);
+    let old = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Write};
+        for s in old.incoming() {
+            let mut s = s.unwrap();
+            let _ = std::io::BufReader::new(s.try_clone().unwrap()).read_line(&mut String::new());
+            let t = r#"{"ok":true,"tickets":[{"id":"tk-a","title":"x","repo":"/r","state":"todo"}]}"#;
+            let _ = s.write_all(format!("{t}\n").as_bytes());
+        }
+    });
+    let told = |args: &[&str]| {
+        let o = l.cli(&[&["ticket", "edit", "tk-a"], args].concat());
+        ok(&o);
+        String::from_utf8_lossy(&o.stderr).contains("どこでできるかを記録していない")
+    };
+    assert!(told(&["--place", "anywhere"]));
+    assert!(told(&["--place", "undecided"]), "undecided を読み飛ばされたのに、言わない");
+    assert!(!told(&["--title", "y"]));
+}
+
 /// 指摘 15
 #[test]
 fn a_finished_ticket_is_told_to_be_finished_before_anything_about_the_cloud() {

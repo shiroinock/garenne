@@ -223,23 +223,24 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
         TicketCmd::Add { title, short, body, change, priority, after, cwd, human, place } => {
             let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
             let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
-            let t = first(
-                ask(
-                    sock,
-                    TicketAct::Add {
-                        title,
-                        short,
-                        body: crate::description(body)?,
-                        change,
-                        cwd,
-                        priority,
-                        after,
-                        said: human,
-                        place,
-                    },
-                )
-                .await?,
-            )?;
+            let res = ask(
+                sock,
+                TicketAct::Add {
+                    title,
+                    short,
+                    body: crate::description(body)?,
+                    change,
+                    cwd,
+                    priority,
+                    after,
+                    said: human,
+                    place,
+                },
+            )
+            .await?;
+            // 付けなければ、前の版でも「決まっていない」になる
+            check_place(&res, Some(place).filter(|p| !p.undecided()));
+            let t = first(res)?;
             if t.state == State::Todo && t.by.is_some() && t.said.is_none() {
                 eprintln!(
                     "garenne: 本体が前の版なので、着手してよいという人の言葉を記録していない。新しい版の本体に替えると、\
@@ -252,7 +253,6 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                     t.id
                 );
             }
-            check_place(&t, place);
             println!("{}", t.id);
         }
         TicketCmd::List { all, json } => {
@@ -282,8 +282,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             if edit == Edit::default() {
                 bail!("直すものを指す(--title・--short・--body・--change・--priority・--after・--no-after・--place)");
             }
-            let t = first(ask(sock, TicketAct::Edit { id, edit }).await?)?;
-            check_place(&t, place.unwrap_or(t.place));
+            check_place(&ask(sock, TicketAct::Edit { id, edit }).await?, place);
         }
         TicketCmd::Cloud { id, sent, branch, human, back, why } => match (sent.zip(branch), why.filter(|_| back)) {
             (Some((session, branch)), _) => {
@@ -382,9 +381,9 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
     Ok(())
 }
 
-/// 前の版の本体は、どこでできるかを読み飛ばす
-fn check_place(t: &Ticket, want: Where) {
-    if t.place != want {
+/// どこでできるかを `want` にと頼んだのに、そう記録したと答えていなければ、言う(前の版の本体は、読み飛ばして成功を返す)
+fn check_place(res: &Response, want: Option<Where>) {
+    if want.is_some() && res.placed != want {
         eprintln!("garenne: 本体が前の版なので、どこでできるかを記録していない。新しい版の本体に替えてから付け直す");
     }
 }

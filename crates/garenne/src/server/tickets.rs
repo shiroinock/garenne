@@ -315,7 +315,8 @@ async fn change(
                 created_ms: 0,
                 moves: Vec::new(),
             };
-            with_tickets(core, move |ts| ts.add(t)).await.map(one)
+            let t = with_tickets(core, move |ts| ts.add(t)).await?;
+            Ok(Response { placed: Some(t.place), ..one(t) })
         }
         TicketAct::Edit { id, mut edit } => {
             edit.title = edit.title.map(|t| check_title(&t, "チケットの題")).transpose()?;
@@ -339,7 +340,7 @@ async fn change(
                 &format!("チケット {} が書き直された。`garenne ticket show {}` で読む。", t.id, t.id),
             )
             .await;
-            Ok(one(t))
+            Ok(Response { placed: Some(t.place), ..one(t) })
         }
         TicketAct::Pick { id, said, seen } => {
             let said = crate::ask::check_note(said)?;

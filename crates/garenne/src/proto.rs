@@ -689,6 +689,9 @@ pub struct Response {
     /// どのチケットのものとして記録したか(前の版の本体は返さないので、指したのに無ければ、記録されていない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// Ticket の Add・Edit の答え:どこでできるかを、こう記録した(前の版の本体は返さないので、指したのに違えば、記録されていない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<crate::cloud::Where>,
     /// 頼んだ人に見せる一言(タスクを2つ持つときの、どちらのこととして扱ったか・どのチケットのものかの付け方)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
