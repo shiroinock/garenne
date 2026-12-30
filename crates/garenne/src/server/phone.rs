@@ -799,7 +799,7 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
                     eprintln!("garenne: iPhone の通知の届け先を捨てた: {}", a.why.unwrap_or_default());
                     push().gone(&id, &to)?;
                 }
-                Ok(crate::push::Answer { why: None, .. }) => {}
+                Ok(crate::push::Answer { why: None, .. }) => push().done(&id, note)?,
                 Ok(a) => {
                     push().undo(&id, old, note);
                     trouble = a.why;

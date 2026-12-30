@@ -77,14 +77,10 @@ pub struct Told {
     pub count: u32,
     /// いまの答え待ちについて、もう鳴らした
     pub rang: bool,
-    /// 出したままの通知に書いてある件数(0 なら、出ていない)
-    #[serde(default = "unknown")]
+    /// 出したままの通知に書いてある件数(0 なら、出ていない)。前の版の本体が書いた行には無い。前の版の通知は、置き換える名前が
+    /// 付いていないので、書き替えようとせず、アプリを開くか 0 件になるのに任せる
+    #[serde(default)]
     pub shown: u32,
-}
-
-/// 前の版の本体が書いた行には無い。出ている通知の件数が分からないので、どの件数とも違う値にして、1度書き替える
-fn unknown() -> u32 {
-    u32::MAX
 }
 
 /// 1回の知らせ
@@ -166,10 +162,6 @@ impl Push {
         let path = data_dir.join("push.json");
         let mut p: Push = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         p.devices.retain(|_, e| e.to.check().is_ok());
-        // 鳴らしていなければ、出ていない
-        for e in p.devices.values_mut().filter(|e| e.told.shown == unknown() && !e.told.rang) {
-            e.told.shown = 0;
-        }
         Push { path, ..p }
     }
 
@@ -260,27 +252,37 @@ impl Push {
         self.devices.iter().filter_map(|(id, e)| Some((id.clone(), e.told.next(count, away)?))).collect()
     }
 
-    /// 伝えたことにする。鳴らすものは、送る前に書く(送っている途中で本体が替わっても、2度鳴らさない)。ほかは、何度送っても
-    /// 同じなので、送り終えてから書く(次に見回ったとき。`settle`)。返すのは、届け先と、前の様子
+    /// 送り始める。鳴らすものは、送る前に、伝えたと書く(送っている途中で本体が替わっても、2度鳴らさない)。ほかは、何度送っても
+    /// 同じなので、送り終えてから `done` で書く。返すのは、届け先と、前の様子
     pub fn begin(&mut self, device: &str, n: Note) -> Result<Option<(Address, Told)>> {
         let Some(e) = self.devices.get_mut(device) else { return Ok(None) };
-        let old = e.told;
-        e.told = old.after(n);
-        let to = e.to.clone();
-        self.unsaved = true;
-        if n.act == Act::Ring
-            && let Err(e) = self.save()
-        {
-            self.undo(device, old, n);
-            return Err(e);
+        let (to, old) = (e.to.clone(), e.told);
+        if n.act == Act::Ring {
+            e.told = old.after(n);
+            if let Err(e) = self.save() {
+                self.undo(device, old, n);
+                return Err(e);
+            }
         }
         Ok(Some((to, old)))
     }
 
-    /// 送れなかったので、伝えていないことに戻す(送るあいだに、アプリが開かれるなどして変わっていれば、そのまま)
+    /// 送り終えた
+    pub fn done(&mut self, device: &str, n: Note) -> Result<()> {
+        match self.devices.get_mut(device) {
+            Some(e) if n.act != Act::Ring => e.told = e.told.after(n),
+            _ => return Ok(()),
+        }
+        self.save()
+    }
+
+    /// 送れなかった。鳴らすものは、鳴らしていないことに戻す(送るあいだに、開いて片付けたことや、質問が替わったことは、そのまま)
     pub fn undo(&mut self, device: &str, old: Told, n: Note) {
-        if let Some(e) = self.devices.get_mut(device).filter(|e| e.told == old.after(n)) {
-            e.told = old;
+        let after = old.after(n);
+        let Some(e) = self.devices.get_mut(device).filter(|_| n.act == Act::Ring) else { return };
+        if (e.told.count, e.told.rang) == (after.count, after.rang) {
+            let shown = if e.told.shown == after.shown { old.shown } else { e.told.shown };
+            e.told = Told { shown, ..old };
             let _ = self.save();
         }
     }
@@ -725,23 +727,26 @@ mod tests {
         see(&mut p, &["3", "4"]);
         let two = |act| Note { count: 2, act };
         assert_eq!(p.due(|| true), [("a".to_string(), two(Act::Badge)), ("b".into(), two(Act::Replace))]);
-        // 書き替えを送っている途中で本体が落ちたら、立ち上がってから送り直す
-        p.save().unwrap();
+        // 送っている途中で、別の端末のことを書いてから本体が落ちても、立ち上がってから送り直す
         p.begin("b", two(Act::Replace)).unwrap();
-        assert_eq!(Push::load(&d).due(|| true).len(), 2);
-        // 書き替えに失敗しても、そのあいだに開いて片付けたことは消さない
-        let (_, old) = p.begin("b", two(Act::Replace)).unwrap().unwrap();
+        p.done("a", two(Act::Badge)).unwrap();
+        assert_eq!(Push::load(&d).due(|| true), [("b".to_string(), two(Act::Replace))]);
+        p.done("b", two(Act::Replace)).unwrap();
+        assert!(Push::load(&d).due(|| true).is_empty());
+        // 鳴らすのに失敗したら、そのあいだに開いて片付けていても、また鳴らす
+        see(&mut p, &["5", "6"]);
+        let (_, old) = p.begin("b", two(Act::Ring)).unwrap().unwrap();
         p.opened("b").unwrap();
-        p.undo("b", old, two(Act::Replace));
-        assert!(p.due(|| true).iter().all(|(_, n)| n.act != Act::Replace));
-        // 前の版が鳴らしたものは、何件と出ているか分からないので、1度書き替える
+        p.undo("b", old, two(Act::Ring));
+        assert_eq!(p.devices["b"].told, Told { count: 2, rang: false, shown: 0 });
+        // 前の版が鳴らしたものは、書き替えようとしない(置き換わらずに、2つ並ぶ)
         let old = std::fs::read_to_string(d.join("push.json"))
             .unwrap()
-            .replace(r#","shown":1"#, "")
-            .replace(r#","shown":0"#, "");
+            .replace(",\"shown\":2", "")
+            .replace(",\"shown\":0", "");
         assert!(!old.contains("shown"));
         std::fs::write(d.join("push.json"), old).unwrap();
-        assert!(Push::load(&d).due(|| true).iter().all(|(_, n)| n.act == Act::Replace));
+        assert!(Push::load(&d).devices.values().all(|e| e.told.shown == 0));
         see(&mut p, &[]);
         assert!(p.keep(&["a".into()]).unwrap() && p.devices.len() == 1);
         assert!(!p.keep(&[]).unwrap());
