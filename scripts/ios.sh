@@ -31,6 +31,7 @@ app="$root/ios/build/Build/Products/Debug-iphonesimulator/Garenne.app"
 build() {
   local conf="$1" dest="$2"
   shift 2
+  "$root/scripts/swiftterm.sh"
   xc xcodebuild -quiet -project "$root/ios/Garenne.xcodeproj" -scheme Garenne -configuration "$conf" \
     -destination "$dest" -derivedDataPath "$root/ios/build" GARENNE_TEAM_ID= GARENNE_BUNDLE_ID=dev.garenne.phone "$@" build
 }
@@ -101,6 +102,6 @@ sim() {
 case "${1:-}" in
   check) check ;;
   sim) shift; sim "$@" ;;
-  device) shift; exec /usr/bin/python3 -I "$root/scripts/ios-device.py" "$@" ;;
+  device) "$root/scripts/swiftterm.sh"; shift; exec /usr/bin/python3 -I "$root/scripts/ios-device.py" "$@" ;;
   *) die "使い方: ios.sh check | sim … | device …" ;;
 esac
