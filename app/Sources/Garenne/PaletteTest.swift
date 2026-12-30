@@ -7,7 +7,8 @@ import GhosttyKit
 enum PaletteTest {
     static func run() { Task { await steps() } }
     /// 切り替えの画面の2つのビューと大きさ(GARENNE_SELFTEST=views)
-    static func views() { Task { await viewSteps() } }
+    static func views() { Task {
+ await viewSteps() } }
 
     private static func steps() async {
         let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"]
@@ -196,6 +197,15 @@ enum PaletteTest {
         SelfTest.log("SELFTEST done")
     }
 
+    /// 出ている札の、名前のボタンを押す(人と同じ道で閉じる。値を書き換えて消すと、SwiftUI が画面を組み直している途中で閉じる
+    /// 動きが始まり、AppKit の中で落ちることがある)
+    private static func press(_ title: String) -> Bool {
+        func find(_ v: NSView) -> NSButton? { (v as? NSButton).flatMap { $0.title == title ? $0 : nil } ?? v.subviews.lazy.compactMap(find).first }
+        guard let b = NSApp.windows.first(where: { AppDelegate.isMain($0) })?.attachedSheet?.contentView.flatMap(find) else { return false }
+        b.performClick(nil)
+        return true
+    }
+
     private static func viewSteps() async {
         let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"]
         let st = SwitcherState.shared, ws = Workspace.shared
@@ -312,9 +322,8 @@ enum PaletteTest {
             await wait(2000)
             StopAsk.shared.pane()
             await wait(1000)
-            check("shell-agent-asks", StopAsk.shared.isOpen && StopAsk.shared.lines == [m.fullName(of: s.id)])
-            StopAsk.shared.run()
-            StopAsk.shared.isOpen = false
+            check("shell-agent-asks", window()?.attachedSheet != nil && StopAsk.shared.isOpen && StopAsk.shared.lines == [m.fullName(of: s.id)])
+            check("shell-agent-press", press("止めて閉じる"))
             await wait(2500)
             check("shell-agent-stopped", !runs(s.id))
         } else { check("shell-agent", false) }
@@ -326,7 +335,13 @@ enum PaletteTest {
         check("unused", st.stopping.count == 1)
         await wait(800)
         if let shots { SelfTest.shoot(window()?.attachedSheet ?? window(), "\(shots)/3-stop-unused.png") }
-        st.stopUnused()
+        // 札を出したまま切り替えの画面を閉じ、開き直しても、札は消えない
+        for _ in 0..<2 {
+            SwitcherState.shared.toggle()
+            await wait(500)
+            check("unused-stays", window()?.attachedSheet != nil && !st.stopping.isEmpty)
+        }
+        check("press-unused", press("止める"))
         await wait(1500)
         check("stopped", ws.detached.isEmpty)
         // ワークスペースの最後のペインを閉じても、中のものは止まらない
@@ -356,10 +371,9 @@ enum PaletteTest {
         had = ws.panes.count
         StopAsk.shared.pane()
         await wait(1000)
-        check("stop-asks", StopAsk.shared.isOpen && ws.panes.count == had && StopAsk.shared.lines.first?.contains("sleep 601") == true)
+        check("stop-asks", window()?.attachedSheet != nil && StopAsk.shared.isOpen && ws.panes.count == had && StopAsk.shared.lines.first?.contains("sleep 601") == true)
         if let shots { SelfTest.shoot(window()?.attachedSheet ?? window(), "\(shots)/3-stop-pane.png") }
-        StopAsk.shared.run()
-        StopAsk.shared.isOpen = false
+        check("press", press("止めて閉じる"))
         await wait(800)
         check("stop-ran", ws.panes.count == had - 1 && ws.detached.count == 1)
         // ワークスペースを閉じても止まらず、いくつ残るかを出す
@@ -376,11 +390,10 @@ enum PaletteTest {
         await wait(3000)
         StopAsk.shared.askSpace()
         await wait(1200)
-        check("space-asks", StopAsk.shared.isOpen && StopAsk.shared.lines.count == 1)
+        check("space-asks", window()?.attachedSheet != nil && StopAsk.shared.isOpen && StopAsk.shared.lines.count == 1)
         if let shots { SelfTest.shoot(window()?.attachedSheet ?? window(), "\(shots)/3-stop-space.png") }
         let all = ws.spaces.count
-        StopAsk.shared.run()
-        StopAsk.shared.isOpen = false
+        check("press", press("止めて閉じる"))
         await wait(800)
         check("space-stopped", ws.spaces.count == all - 1 && ws.detached.count == away + 2)
         // 大きさの見本と、いちばん狭い窓
@@ -402,6 +415,20 @@ enum PaletteTest {
             await wait(900)
             shot("5-narrow-palette")
             PaletteState.shared.close()
+            // ツールバーの項目が「>>」に畳まれていても、札は出る
+            ws.newSpace()
+            await wait(2500)
+            StopAsk.shared.askSpace()
+            await wait(1200)
+            check("narrow-asks", StopAsk.shared.isOpen && window()?.attachedSheet != nil)
+            if let shots { SelfTest.shoot(window()?.attachedSheet ?? window(), "\(shots)/5-narrow-stop.png") }
+            check("narrow-cancel", press("やめる"))
+            await wait(900)
+            RenameSpace.shared.begin()
+            await wait(1200)
+            check("narrow-rename", window()?.attachedSheet != nil)
+            check("narrow-rename-cancel", press("やめる"))
+            await wait(900)
         }
         SelfTest.log("SELFTEST done")
     }

@@ -171,6 +171,7 @@ struct MainView: View {
             .overlay { AnswerOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay { PaletteOverlay() }
+            .background { WorkspaceAlerts() }
             .overlay(alignment: .bottom) {
                 if let e = model.error {
                     Text(e).font(.caption).foregroundStyle(.red).padding(.horizontal, 12).padding(.vertical, 6)

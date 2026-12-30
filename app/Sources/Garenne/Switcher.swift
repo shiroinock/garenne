@@ -65,7 +65,7 @@ final class SwitcherState: ObservableObject {
         PaletteState.shared.close()
         OverviewState.shared.close()
         SidebarState.shared.yield()
-        (view, stopping) = (.agents, [])
+        view = .agents
         isOpen = true
         IdleTerminal.look(Workspace.shared.detached) { self.terminals = $0 }
         Self.releaseKeys()
@@ -311,17 +311,11 @@ struct SwitcherOverlay: View {
                                       .help("何も動いていないターミナルの一覧を見せてから止める")
                               }
                           }) { rows(tree, $0) }
-                .alert("使っていないターミナルを \(state.stopping.count) 個止める", isPresented: Binding(get: { !state.stopping.isEmpty }, set: { if !$0 { state.stopping = [] } })) {
-                    Button("止める", role: .destructive) { state.stopUnused() }
-                    Button("やめる", role: .cancel) {}
-                } message: {
-                    Text(Self.list(state.stopping, state.terminals))
-                }
         }
     }
 
     /// 止めるものの一覧(場所と、最後に使った時刻)。多ければ、残りは数だけ
-    private static func list(_ keys: [String], _ infos: [String: IdleTerminal]) -> String {
+    static func list(_ keys: [String], _ infos: [String: IdleTerminal]) -> String {
         let most = 15
         let lines = keys.prefix(most).map { k in
             (infos[k]?.folder ?? "シェル \(k)") + (infos[k]?.used.map { "(\($0.formatted(.relative(presentation: .named))))" } ?? "")
@@ -631,6 +625,25 @@ struct WorkspaceMenu: View {
                 .labelStyle(.titleAndIcon)
         }
         .help("ワークスペース")
+    }
+}
+
+/// ワークスペースの名前と、止めるときの札。ツールバーの項目に付けると、狭い窓で「>>」に畳まれたときに出ない。切り替えの画面に付けると、
+/// 札を出したまま画面を閉じたときに札ごと消え、AppKit の中で落ちることがある。どちらも、いつもある窓の中身に付け、値を書き換えて消さない
+struct WorkspaceAlerts: View {
+    @ObservedObject private var rename = RenameSpace.shared
+    @ObservedObject private var stop = StopAsk.shared
+    @ObservedObject private var switcher = SwitcherState.shared
+
+    var body: some View {
+        let ws = Workspace.shared
+        Color.clear
+        .alert("使っていないターミナルを \(switcher.stopping.count) 個止める", isPresented: Binding(get: { !switcher.stopping.isEmpty }, set: { if !$0 { switcher.stopping = [] } })) {
+            Button("止める", role: .destructive) { switcher.stopUnused() }
+            Button("やめる", role: .cancel) {}
+        } message: {
+            Text(SwitcherOverlay.list(switcher.stopping, switcher.terminals))
+        }
         .alert("ワークスペースの名前", isPresented: $rename.isOpen) {
             TextField("名前", text: $rename.draft)
             Button("変える") { ws.rename(ws.current, rename.draft) }
