@@ -41,7 +41,7 @@ extension SelfTest {
         await rest(5)
         let first = got(), marks = first.components(separatedBy: "\u{1b}[200~").count - 1
         check("shown", !KanbanState.shared.isOpen && ws.focusedPane?.content == .session(desk.id))
-        check("quoted \(marks)", model.error == nil && marks == 3 && first.contains("> " + HandedText.head(2)) && first.contains("https://example.com/a (\(a))") && first.contains("(\(b))"))
+        check("quoted \(marks)", model.error == nil && marks == 3 && first.contains("> " + HandedText.head(2)) && first.contains("https://example.com/%40a/%24skill (\(a))") && first.contains("(\(b))"))
         // 題は1行で、囲みの外に出ない。ファイルを指す @ は残らない。URL の形でないものは載せない
         check("clean", !first.contains("@") && !first.contains("$") && !first.contains("\u{202E}") && !first.contains("javascript:") && first.contains("見本 二行め") && first.contains("…")
             && !first.unicodeScalars.contains { $0 == "\u{200B}" || (0xE0000...0xE007F).contains($0.value) })

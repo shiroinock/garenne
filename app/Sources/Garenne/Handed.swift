@@ -82,11 +82,11 @@ enum Handed {
         return t.count > limit ? String(String.UnicodeScalarView(t.prefix(limit))) + "…" : String(t)
     }
 
-    /// 載せてよい URL(ふつうのウェブの場所だけ)
+    /// 載せてよい URL(ふつうのウェブの場所だけ)。題と同じわけで、`@` と `$` は、開く先の変わらない書き方に替える
     private static func web(_ s: String) -> String? {
         guard s.count <= urlLimit, s.unicodeScalars.allSatisfy({ $0.isASCII && $0.value > 0x20 && $0.value != 0x7F }),
-              let u = URL(string: s), ["http", "https"].contains(u.scheme?.lowercased()), u.host != nil else { return nil }
-        return s
+              let u = URL(string: s), ["http", "https"].contains(u.scheme?.lowercased()), u.host != nil, u.user == nil, u.password == nil else { return nil }
+        return s.replacingOccurrences(of: "@", with: "%40").replacingOccurrences(of: "$", with: "%24")
     }
 }
 
