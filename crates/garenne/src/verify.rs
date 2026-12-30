@@ -56,6 +56,28 @@ pub struct Evidence {
     pub size: u64,
 }
 
+/// 確かめたこと1件を、人に見せる言葉で書いたもの
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plain {
+    /// 何をしてみたか
+    pub tried: String,
+    /// どうなるはずだったか
+    pub expected: String,
+    /// 実際はどうだったか(確かめられなかったなら、何が邪魔をしたか)
+    pub actual: String,
+    /// このまま進めると、使う人に何が起きるか
+    pub effect: String,
+}
+
+impl Plain {
+    fn clean(self) -> Option<Self> {
+        let [tried, expected, actual, effect] =
+            [self.tried, self.expected, self.actual, self.effect].map(|t| one_line(&t));
+        let full = ![&tried, &expected, &actual].iter().any(|t| t.is_empty());
+        full.then_some(Plain { tried, expected, actual, effect })
+    }
+}
+
 /// 確かめたこと1件
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
@@ -68,6 +90,9 @@ pub struct Check {
     pub evidence: Vec<Evidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 人への質問に出す文(落ちた・確かめられなかったものだけ。前の版の記録には無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain: Option<Plain>,
 }
 
 // ---- 材料 ----
@@ -200,6 +225,15 @@ impl Material {
              - 目的に書いていないことが期待と違ったら、変更の前からの動きかを見る。まず差分を読み、それで分かれば動かして比べなくてよい。分からなければ、変更前のもの({})を手早く動かせるときだけ、作業フォルダの外に用意して比べる(作業フォルダの commit は切り替えない)。それでも分からなければ、差分が関わっていそうなら failed、そうでなければ noticed とし、分からないと note に書く。\n\
              - evidence には、証拠のフォルダからの相対パスを入れる。証拠の無い passed は受け取らない。\n\
              - note には、failed と noticed なら期待と実際の違いと再現のしかた(noticed は、前からの動きか範囲の外と見たわけも)、unverified なら何が足りないかを書く。ほかは null でよい。\n\
+             - plain は、failed と unverified だけに入れる(ほかは null)。この仕事もコードも知らない人が、これだけ読んで分かるように、\
+             画面や操作で目に見える言葉で、それぞれ1文で書く。関数・ファイル・コマンド・手順・証拠の名前は書かない(note に書く)。\n\
+             \x20 - tried: 何をしてみたか。例:「カードを1つ下へ引っ張って離した」\n\
+             \x20 - expected: どうなるはずだったか。例:「1つ下に入るはず」\n\
+             \x20 - actual: 実際はどうだったか。unverified なら、何が邪魔をして確かめられなかったか。例:「元の場所に戻ってしまった」\n\
+             \x20 - effect: 直さずにこのまま出すと、使う人に何が起きるか。例:「並べ替えはできないまま出る」。unverified なら、\
+             何が分からないまま出るか。例:「色が合っているか分からないまま出る」\n\
+             - failed と unverified で、画面の見た目に関わるものは、その画像を証拠に入れる(人への質問に、そのまま並べて見せる)。\
+             直す前と後の両方があれば、両方を入れる。\n\
              - 日本語で書く。\n",
             evidence.display(),
             self.base
@@ -283,6 +317,8 @@ struct RawCheck {
     result: Outcome,
     evidence: Vec<String>,
     note: Option<String>,
+    #[serde(default)]
+    plain: Option<Plain>,
 }
 
 /// 答えの形(両方のエージェントに渡せるよう、どの項目も `required` に入れる)
@@ -297,13 +333,24 @@ pub fn schema() -> serde_json::Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["procedure", "did", "result", "evidence", "note"],
+                    "required": ["procedure", "did", "result", "evidence", "note", "plain"],
                     "properties": {
                         "procedure": { "type": "integer" },
                         "did": { "type": "string" },
                         "result": { "type": "string", "enum": ["passed", "failed", "noticed", "unverified"] },
                         "evidence": { "type": "array", "items": { "type": "string" } },
                         "note": { "type": ["string", "null"] },
+                        "plain": {
+                            "type": ["object", "null"],
+                            "additionalProperties": false,
+                            "required": ["tried", "expected", "actual", "effect"],
+                            "properties": {
+                                "tried": { "type": "string" },
+                                "expected": { "type": "string" },
+                                "actual": { "type": "string" },
+                                "effect": { "type": "string" },
+                            },
+                        },
                     },
                 },
             },
@@ -418,7 +465,15 @@ pub fn receive(agent: Agent, out: &[u8], procedures: usize, evidence: &Path, dat
             let why = problems.split_off(before).join("。");
             note = Some(note.map_or(why.clone(), |n| format!("{n}({why})")));
         }
-        checks.push(Check { procedure: procedure.unwrap_or(0), did: one_line(&c.did), result, evidence: found, note });
+        let plain = c.plain.and_then(Plain::clean).filter(|_| matches!(result, Outcome::Failed | Outcome::Unverified));
+        checks.push(Check {
+            procedure: procedure.unwrap_or(0),
+            did: one_line(&c.did),
+            result,
+            evidence: found,
+            note,
+            plain,
+        });
     }
     for p in 1..=procedures {
         if !checks.iter().any(|c| c.procedure as usize == p && c.result != Outcome::Noticed) {

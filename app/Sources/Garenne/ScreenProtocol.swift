@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 23
+let screenRevision: UInt32 = 24
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -187,6 +187,81 @@ enum Kind: String, Codable, Equatable, Sendable, CaseIterable {
     case question
 }
 
+struct LoadBand: Codable, Equatable, Sendable {
+    /// まだ動いていれば無し
+    var endMs: UInt64?
+    /// 重いものか(軽いものは、薄く見せる)
+    var heavy: Bool
+    var startMs: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case endMs = "end_ms"
+        case heavy
+        case startMs = "start_ms"
+    }
+}
+
+/// 重さの持ち主の種類(印を選ぶため)
+enum LoadKind: String, Codable, Equatable, Sendable, CaseIterable {
+    case simulator
+    case system
+    case app
+    /// 列で流しているものと、ワークフローの段
+    case work
+    /// エージェントのセッション
+    case session
+}
+
+struct LoadPoint: Codable, Equatable, Sendable {
+    var atMs: UInt64
+    /// 全部のコアのうち、使っている割合(%)
+    var cpu: UInt32?
+    /// 1分の平均の負荷
+    var load: Double
+    /// 使っているメモリの割合(%)
+    var memory: UInt32
+    var swapMb: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case cpu
+        case load
+        case memory
+        case swapMb = "swap_mb"
+    }
+}
+
+struct LoadSpike: Codable, Equatable, Sendable {
+    var atMs: UInt64
+    var load: Double
+    var tops: [LoadTop]
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case load
+        case tops
+    }
+}
+
+struct LoadTop: Codable, Equatable, Sendable {
+    /// 1コアを使い切ると 100
+    var cpu: UInt32
+    var kind: LoadKind
+    var memoryMb: UInt64
+    /// 仕事の題か、アプリの名前
+    var name: String
+    /// 何をしているか(コマンド・段の名前など)
+    var what: String?
+
+    enum CodingKeys: String, CodingKey {
+        case cpu
+        case kind
+        case memoryMb = "memory_mb"
+        case name
+        case what
+    }
+}
+
 /// チケット無しで始めたタスク
 struct LooseTask: Codable, Equatable, Sendable {
     var closed: Bool
@@ -210,6 +285,43 @@ struct LooseTask: Codable, Equatable, Sendable {
 struct MergedPr: Codable, Equatable, Sendable {
     var title: String
     var url: String?
+}
+
+struct Monitor: Codable, Equatable, Sendable {
+    /// 列で流していたものが、動いていた時間(古いものから。いま動いているものも)
+    var bands: [LoadBand]
+    /// コアの数。負荷がこれを大きく超えると、重く感じる(記録がまだ無ければ 0)
+    var cores: UInt32
+    /// 本体の時計で、作った時刻
+    var nowMs: UInt64
+    /// 重さの移り変わり(古いものから)
+    var points: [LoadPoint]
+    /// メモリの圧力(1 ふつう・2 注意・4 危ない。記録がまだ無ければ 0)
+    var pressure: UInt32
+    /// 重い処理の列(動いているもの、流す順の待っているもの)
+    var running: [QueueItem]
+    /// 続けて重かったところの、いちばん高いとき
+    var spikes: [LoadSpike]
+    /// いま重いもの(CPU の多い順)と、それを見た時刻
+    var tops: [LoadTop]
+    var topsMs: UInt64?
+    var waiting: [QueueItem]
+    /// 列の設定が使えない、など
+    var warning: String?
+
+    enum CodingKeys: String, CodingKey {
+        case bands
+        case cores
+        case nowMs = "now_ms"
+        case points
+        case pressure
+        case running
+        case spikes
+        case tops
+        case topsMs = "tops_ms"
+        case waiting
+        case warning
+    }
 }
 
 /// チケットの状態を変えた記録
@@ -368,6 +480,34 @@ struct QueueCount: Codable, Equatable, Sendable {
     var waiting: UInt32
 }
 
+struct QueueItem: Codable, Equatable, Sendable {
+    var cmd: String
+    /// 終わる時刻の見込み(分からないか、いつもより長引いていれば無し)
+    var endsMs: UInt64?
+    var heavy: Bool
+    var id: UInt64
+    /// 動いていて、いつもより長引いている
+    var late: Bool?
+    /// 仕事の題か、頼んだもの(「窓口」など)
+    var name: String
+    var queuedMs: UInt64
+    var startedMs: UInt64?
+    /// 流し始める時刻の見込み(待っているものだけ。分からなければ無し)
+    var startsMs: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case cmd
+        case endsMs = "ends_ms"
+        case heavy
+        case id
+        case late
+        case name
+        case queuedMs = "queued_ms"
+        case startedMs = "started_ms"
+        case startsMs = "starts_ms"
+    }
+}
+
 /// 人に見せる知らせ。送り手が一覧から外れたあとも誰からかが分かるように、本体の記録から添える
 struct RecentNotice: Codable, Equatable, Sendable {
     /// 届いた時刻(UNIX のミリ秒)
@@ -417,6 +557,8 @@ struct Reply: Codable, Equatable, Sendable {
     var describe: Describe?
     var error: String?
     var id: UInt64
+    /// monitor の答え
+    var monitor: Monitor?
     /// peek の答え
     var notices: [Notice]?
     var ok: Bool
@@ -667,6 +809,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case answer(ScreenRequestAnswer)
     /// チケットと routine の一覧を返す(版 10 から。下の頼みも)。一覧の `board` の印が変わったら読み直す
     case board
+    /// リソースモニターに見せるもの(Mac の重さと、重い処理の列)を返す(版 24 から)
+    case monitor
     /// 1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも
     case task(ScreenRequestTask)
     /// 仕事の記録にある成果物(証拠と出力)を、名前の付いた読むだけのファイルにして、場所を返す
@@ -710,6 +854,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "recent": self = .recent(try ScreenRequestRecent(from: decoder))
         case "answer": self = .answer(try ScreenRequestAnswer(from: decoder))
         case "board": self = .board
+        case "monitor": self = .monitor
         case "task": self = .task(try ScreenRequestTask(from: decoder))
         case "task_file": self = .taskFile(try ScreenRequestTaskFile(from: decoder))
         case "ticket_add": self = .ticketAdd(try ScreenRequestTicketAdd(from: decoder))
@@ -759,6 +904,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .board:
             try c.encode("board", forKey: TagKey("op"))
+        case .monitor:
+            try c.encode("monitor", forKey: TagKey("op"))
         case .task(let v):
             try c.encode("task", forKey: TagKey("op"))
             try v.encode(to: encoder)

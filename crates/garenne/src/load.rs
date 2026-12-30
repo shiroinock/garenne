@@ -50,6 +50,12 @@ pub enum Owner {
     },
     /// どの仕事のものか分からない Nix のビルド
     Nix,
+    /// iPhone のシミュレータ(中で動くもの全部)。`task` は、立ってから使っていた仕事のうち、最後に見えたもの(分からなければ無し。
+    /// 見る間より短く使ったものは、見えない)
+    Simulator {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<Work>,
+    },
     /// macOS(Linux なら OS)のもの。`top` は、重いものの名前
     System { top: Vec<String> },
     /// ほかのアプリやコマンド
@@ -145,16 +151,23 @@ pub struct Known {
 pub struct Meter {
     /// 前に見たときの、プロセスごとの使った CPU
     last: Option<(u64, HashMap<u32, u64>)>,
+    /// シミュレータを使っていた仕事。使い終わっても立ったままなので、覚えておく
+    simulator: Option<Work>,
 }
 
 impl Meter {
     /// CPU の多い順(同じなら、メモリの多い順)。初めの1回は、差が取れないので空。`up_ms` は、寝ているあいだは進まず、時計を
     /// 直しても飛ばない時刻(寝ていた長さで割ると、起きてすぐの重さが小さく出る)
     pub fn take(&mut self, up_ms: u64, procs: &[Proc], known: &Known) -> Vec<Top> {
+        let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
+        if !procs.iter().any(|p| short(&p.path) == SIMULATOR_ROOT) {
+            self.simulator = None;
+        } else if let Some(w) = simulator_user(procs, &by_pid, known) {
+            self.simulator = w;
+        }
         let now = procs.iter().map(|p| (p.pid, p.cpu_ms)).collect();
         let Some((was_ms, was)) = self.last.replace((up_ms, now)) else { return Vec::new() };
         let span = up_ms.saturating_sub(was_ms).max(1);
-        let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
         let nix = nix_owner(procs, &by_pid, known);
         #[derive(Default)]
         struct Sum {
@@ -170,7 +183,7 @@ impl Meter {
                 Some(b) if *b <= p.cpu_ms => p.cpu_ms - b,
                 _ => p.cpu_ms,
             };
-            let s = sums.entry(owner(p, &by_pid, known, &nix)).or_default();
+            let s = sums.entry(owner(p, &by_pid, known, &nix, &self.simulator)).or_default();
             s.cpu_ms += used;
             s.memory += p.memory_mb;
             s.procs += 1;
@@ -201,14 +214,31 @@ fn nix_owner(procs: &[Proc], all: &HashMap<u32, &Proc>, known: &Known) -> Owner 
         let name = short(&p.path);
         name == "nix" || name == "darwin-rebuild" || (name.starts_with("nix-") && name != "nix-daemon")
     };
-    let mut owners = procs.iter().filter(client).map(|p| owner(p, all, known, &Owner::Nix));
+    let mut owners = procs.iter().filter(client).map(|p| owner(p, all, known, &Owner::Nix, &None));
     match owners.next() {
         Some(o @ (Owner::Job { .. } | Owner::Step { .. } | Owner::Session { .. })) if owners.all(|x| x == o) => o,
         _ => Owner::Nix,
     }
 }
 
-fn owner(p: &Proc, all: &HashMap<u32, &Proc>, known: &Known, nix: &Owner) -> Owner {
+/// シミュレータの中の、いちばん上のプロセス
+const SIMULATOR_ROOT: &str = "launchd_sim";
+
+/// いまシミュレータを使っている仕事。使っているものが無ければ外側の None、1つの仕事に決まらなければ(2つ以上・人のターミナルなど)
+/// 内側の None
+fn simulator_user(procs: &[Proc], all: &HashMap<u32, &Proc>, known: &Known) -> Option<Option<Work>> {
+    // `xcodebuild` は、実機や macOS 向けにも使うので、手がかりにしない
+    let client = |p: &&Proc| short(&p.path) == "simctl";
+    let mut works = procs.iter().filter(client).map(|p| match owner(p, all, known, &Owner::Nix, &None) {
+        Owner::Job { task, .. } | Owner::Session { task, .. } => task,
+        Owner::Step { task, .. } => Some(task),
+        _ => None,
+    });
+    let first = works.next()?;
+    Some(first.filter(|f| works.all(|w| w.as_ref() == Some(f))))
+}
+
+fn owner(p: &Proc, all: &HashMap<u32, &Proc>, known: &Known, nix: &Owner, simulator: &Option<Work>) -> Owner {
     let mut at = Some(p);
     // 親が輪になっていても止まるように、数を限る
     for _ in 0..64 {
@@ -219,6 +249,13 @@ fn owner(p: &Proc, all: &HashMap<u32, &Proc>, known: &Known, nix: &Owner) -> Own
         }
         if short(&q.path) == "nix-daemon" {
             return nix.clone();
+        }
+        // 中で動くものは、場所も名前もばらばらなので、いちばん上のもので見分ける。外で助けるもの(CoreSimulatorService など)も含める。
+        // `simctl` も同じ所にあるが、頼んだ仕事のものなので、親をたどる
+        let name = short(&q.path);
+        let helper = ["/CoreSimulator.framework/", "/Simulator.app/"].iter().any(|d| q.path.contains(d));
+        if name == SIMULATOR_ROOT || (helper && name != "simctl") {
+            return Owner::Simulator { task: simulator.clone() };
         }
         at = all.get(&q.parent).copied();
     }
@@ -414,6 +451,10 @@ pub fn report(all: &[Sample], now_ms: u64) -> String {
                     format!("{}のセッション {id}", name(task).unwrap_or("タスクの外".into()))
                 }
                 Owner::Nix => "Nix のビルド(どの仕事のものか分からない)".into(),
+                Owner::Simulator { task } => {
+                    let by = name(task).map(|n| format!("(使っていた仕事 {n})"));
+                    format!("iPhone のシミュレータ{}", by.unwrap_or_default())
+                }
                 Owner::System { top } => format!("OS({})", top.join("・")),
                 Owner::App { name } => name.clone(),
             };
@@ -426,22 +467,7 @@ pub fn report(all: &[Sample], now_ms: u64) -> String {
         let _ = writeln!(out, "重いもの({}。CPU は1コアで 100%)", at(s.at_ms));
         tops(&mut out, s);
     }
-    // 続けて跳ねているあいだは、いちばん高いところだけを出す
-    let mut spikes: Vec<&Sample> = Vec::new();
-    let mut on = false;
-    for s in all {
-        match spikes.last_mut() {
-            Some(top) if on && s.spike => {
-                if s.load > top.load {
-                    *top = s
-                }
-            }
-            _ if s.spike => spikes.push(s),
-            _ => {}
-        }
-        on = s.spike;
-    }
-    for s in spikes {
+    for s in crate::monitor::spikes(all) {
         let _ = writeln!(out, "跳ねた:{}\t負荷 {:.1}\tCPU {}", at(s.at_ms), s.load, cpu(s));
         tops(&mut out, s);
     }
@@ -502,6 +528,48 @@ mod tests {
         assert_eq!(of(&session), Some((3, 2)));
         assert_eq!(got[1].owner, Owner::System { top: vec!["mds".into()] });
         assert_eq!(of(&Owner::App { name: "Google Chrome".into() }), Some((1, 1)));
+    }
+
+    #[test]
+    fn a_simulator_is_one_thing_and_remembers_who_used_it() {
+        let known = Known { jobs: [(20, job(1, "scripts/ios.sh check"))].into(), ..Default::default() };
+        let inside = |k: u64| {
+            vec![
+                p(70, 1, 0, "launchd_sim"),
+                p(
+                    71,
+                    70,
+                    3000 * k,
+                    "/private/var/x/iOS.simruntime/Contents/Resources/RuntimeRoot/usr/libexec/diagnosticd",
+                ),
+                p(72, 70, 2000 * k, "/Users/a/Library/Developer/CoreSimulator/Devices/x/PosterApp.app/PosterApp"),
+                p(73, 1, 1000 * k, "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/x/Service"),
+            ]
+        };
+        let user = || {
+            vec![
+                p(20, 1, 0, "/bin/sh"),
+                p(
+                    21,
+                    20,
+                    0,
+                    "/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl",
+                ),
+            ]
+        };
+        let mut m = Meter::default();
+        m.take(0, &[inside(1), user()].concat(), &known);
+        // 使い終わっても、立っているあいだは覚えている
+        let got = m.take(10_000, &inside(2), &Known::default());
+        let task = Some(Work { id: "t-a".into(), title: "題".into() });
+        assert_eq!((got.len(), &got[0].owner, got[0].cpu, got[0].procs), (1, &Owner::Simulator { task }, 60, 4));
+        // 仕事に結び付かないものが使ったら、前の仕事のものとは言わない
+        let person = [p(9, 1, 0, "/bin/zsh"), p(22, 9, 0, "/x/CoreSimulator.framework/bin/simctl")];
+        let got = m.take(15_000, &[&inside(3)[..], &person].concat(), &Known::default());
+        assert!(got.iter().any(|t| t.owner == Owner::Simulator { task: None }), "{got:?}");
+        m.take(20_000, &[], &Known::default());
+        let got = m.take(30_000, &inside(3), &Known::default());
+        assert_eq!(got[0].owner, Owner::Simulator { task: None });
     }
 
     #[test]

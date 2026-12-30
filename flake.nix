@@ -90,6 +90,8 @@
                 pkgs.lib.makeBinPath [
                   pkgs.git
                   pkgs.gh
+                  # iPhone への通知を送る
+                  pkgs.curl
                 ]
               }
             '';

@@ -195,6 +195,19 @@ let listJSON = """
         #expect(m.registration == keep.held && m.parted == nil)
     }
 
+    @Test func whereToNotifyIsToldOnce() async throws {
+        let keep = MemoryKeep()
+        keep.save(Registration(at: try #require(Address("100.100.1.2:1")), token: "t"))
+        let mac = mac(keep)
+        FakeDoor.answer { _ in .failure(URLError(.timedOut)) }
+        await mac.tell(PushReq(token: "ab12", topic: "dev.garenne.phone"))
+        FakeDoor.answer { _ in .success((200, [:], #"{"ok":true}"#)) }
+        // 届かなかったものは、また渡す。届いたものは、くり返さない
+        for t in ["ab12", "ab12", nil] { await mac.tell(PushReq(token: t, topic: "dev.garenne.phone")) }
+        #expect(FakeDoor.seen.map(\.request.url?.path) == ["/api/push", "/api/push"])
+        #expect(try JSONDecoder().decode(PushReq.self, from: try #require(FakeDoor.seen.first).body).token == "ab12")
+    }
+
     /// Tailscale が切れているあいだは、番号もトークンも送らない
     @Test func nothingIsSentWithoutTailscale() async {
         FakeDoor.answer { _ in .success((200, [:], listJSON)) }
@@ -332,6 +345,19 @@ extension MacTests {
         #expect(r.pending == nil && r.current?.id == "a")
         r.postpone()
         #expect(r.current == nil && r.todo.isEmpty)
+
+        // あとに回したばかりのものは、戻せる。動きの向きが分かるように、替わったわけも持つ
+        let (_, t) = await round(hold: .seconds(60))
+        t.start()
+        t.postpone()
+        #expect(t.move == .postponed && t.justPostponed?.id == "a" && t.current?.id == "b")
+        t.unpostpone()
+        #expect(t.move == .unpostponed && t.current?.id == "a" && t.postponed.isEmpty && t.justPostponed == nil)
+        #expect(t.answer(t.current!.choices[0], to: t.current!) && t.move == .answered)
+        t.postpone()
+        #expect(t.pending?.ask.id == "a" && t.justPostponed?.id == "b")
+        t.undo()
+        #expect(t.move == .undone && t.current?.id == "a" && t.justPostponed == nil && t.postponed.map(\.id) == ["b"])
 
         // 払った指が選択肢の上で離れても、答えにならない
         let (_, s) = await round(hold: .seconds(60), gap: .milliseconds(50))

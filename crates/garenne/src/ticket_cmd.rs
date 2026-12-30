@@ -19,6 +19,10 @@ pub enum TicketCmd {
         /// 説明(渡すときにリードへ届く)。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
+        /// 済むと、人にとって何が変わるか(1文。例:「看板のカードを引っ張って並べ替えられる」)。作業のことを人に聞くときに、
+        /// 題の代わりに見せる。内輪の言葉・ID・ファイル名は使わない
+        #[arg(long, value_name = "1文")]
+        change: Option<String>,
         #[arg(long, value_enum, default_value = "normal")]
         priority: Priority,
         /// 先に済ませるチケット(いくつでも)
@@ -53,6 +57,9 @@ pub enum TicketCmd {
         /// `-` なら標準入力から読む。消すなら `--body ""`
         #[arg(long)]
         body: Option<String>,
+        /// 済むと、人にとって何が変わるか(1文)。消すなら `--change ""`
+        #[arg(long, value_name = "1文")]
+        change: Option<String>,
         #[arg(long, value_enum)]
         priority: Option<Priority>,
         /// 先に済ませるチケットを、これに置き換える
@@ -175,12 +182,23 @@ fn first(res: Response) -> Result<Ticket> {
 
 pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
     match cmd {
-        TicketCmd::Add { title, body, priority, after, cwd, human } => {
+        TicketCmd::Add { title, body, change, priority, after, cwd, human } => {
             let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
             let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
             let t = first(
-                ask(sock, TicketAct::Add { title, body: crate::description(body)?, cwd, priority, after, said: human })
-                    .await?,
+                ask(
+                    sock,
+                    TicketAct::Add {
+                        title,
+                        body: crate::description(body)?,
+                        change,
+                        cwd,
+                        priority,
+                        after,
+                        said: human,
+                    },
+                )
+                .await?,
             )?;
             if t.state == State::Todo && t.by.is_some() && t.said.is_none() {
                 eprintln!(
@@ -217,11 +235,11 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 print_ticket(t, &waiting(t, &list), &Names::load(sock).await?);
             }
         }
-        TicketCmd::Edit { id, title, body, priority, after, no_after } => {
+        TicketCmd::Edit { id, title, body, change, priority, after, no_after } => {
             let after = (no_after || !after.is_empty()).then_some(after);
-            let edit = Edit { title, body: crate::description(body)?, priority, after };
+            let edit = Edit { title, body: crate::description(body)?, change, priority, after };
             if edit == Edit::default() {
-                bail!("直すものを指す(--title・--body・--priority・--after・--no-after)");
+                bail!("直すものを指す(--title・--body・--change・--priority・--after・--no-after)");
             }
             ask(sock, TicketAct::Edit { id, edit }).await?;
         }
@@ -398,6 +416,9 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
     }
     if let Some(a) = t.assignee() {
         println!("担当: {}のリード(タスク {})", names.task(&a.task), a.task);
+    }
+    if let Some(c) = &t.change {
+        println!("人にとって変わること: {}", visible(c));
     }
     if let Some(b) = &t.body {
         println!("説明:");

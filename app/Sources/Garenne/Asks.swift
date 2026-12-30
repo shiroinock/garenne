@@ -34,11 +34,12 @@ struct AskDraft: Equatable {
     /// ひとことの欄の案内
     static func hint(_ ask: Ask, _ picked: Choice?) -> String {
         if picked?.key == other { return picked?.text ?? "答え" }
-        if ask.from == nil { return "リードへのひとこと(任意)" }
-        return picked == nil ? "選ばずに書くと、文だけで答える" : "ひとこと(任意)"
+        // 本体が聞いたもの(マージの許しなど)は、文だけでは進まない
+        if picked == nil { return ask.from == nil ? "選ばずに書くと、文だけで伝える(許したことにはならない)" : "選ばずに書くと、文だけで答える" }
+        return ask.from == nil ? "リードへのひとこと(任意)" : "ひとこと(任意)"
     }
 
-    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする(あるのは、エージェントが聞いたものだけ)
+    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする
     mutating func write(_ s: String, for ask: Ask) {
         note = s
         if choice == nil, !s.isEmpty, ask.choices.contains(where: { $0.key == Self.other }) { choice = Self.other }
@@ -56,21 +57,6 @@ struct AnsweredAsk: Identifiable, Equatable {
     /// 添えた文
     let said: String?
     let atMs: UInt64
-}
-
-/// ステータスバーの、重い処理(ビルド・試験・検査)の列の数。何も無ければ出さない
-struct QueueBadge: View {
-    @ObservedObject var model: SessionsModel
-
-    static func shows(_ model: SessionsModel) -> Bool { model.queue.map { $0.running + $0.waiting > 0 } ?? false }
-
-    var body: some View {
-        if let q = model.queue, Self.shows(model) {
-            Label(q.waiting > 0 ? "重い処理 \(q.running)・待ち \(q.waiting)" : "重い処理 \(q.running)", systemImage: "hourglass")
-                .labelStyle(.titleAndIcon).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                .help("重い処理の列:動いているもの \(q.running) 件、待っているもの \(q.waiting) 件。中身は `garenne queue` で見る")
-        }
-    }
 }
 
 /// ツールバーの、人を待っているものの印。押すと答えるモードを開く。待っているものが無ければ出さない
