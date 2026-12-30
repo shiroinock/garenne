@@ -1112,7 +1112,7 @@ open app/build/Garenne.app
 ```
 
 - 版は、コミットの日(日本の時刻)とコミットで、`2026.12.29 (f02611e)` の形。未コミットの変更があれば `f02611e-dirty` になる。「Garenne について」・`garenne --version`・`garenne doctor` に同じものが出る。Nix の組み立てが `share/garenne/version` に書くので、cargo や swift で直に組み立てたものには無い。`CFBundleVersion` は `20261229.130405`(日と時刻)の形で、同じ日の版も見分けられる。
-- **GitHub で組み立てるリリース**(作りかけ。入れる側はまだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのは窓口だけで、のちに本体が条件で決める。リードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。
+- **GitHub で組み立てるリリース**(作りかけ。入れる側はまだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのは窓口だけで、のちに本体が条件で決める。リードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
   - 組み立てる仕事は、読む権限だけで動く。リリースと証明(artifact attestation)を作る仕事は、リポジトリのコードを動かさず、受け取ったファイルのハッシュを確かめてから付ける。
   - GitHub のキャッシュは使わない。外の部品は、決めたハッシュの元のソースか、署名の付いた Nix の公式の置き場から取る。Ghostty のテーマ・シェルの統合・terminfo は、アプリの中に入れる。
   - 置く前に、人の Mac のパスとシークレットの形が無いかを調べる(`scripts/release.sh inspect`)。下書きにする前のファイルも、公開リポジトリなので、GitHub にログインした人なら1日のあいだ取れる。

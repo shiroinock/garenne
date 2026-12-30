@@ -54,7 +54,8 @@ links=
 case "$dest" in
   "$HOME/Applications/"* | /Applications/*) links=--links ;;
 esac
-"$root/scripts/app-bundle.sh" "$bin" "$tmp" "$version" "$build" --core "$store" $links
+"$root/scripts/app-bundle.sh" "$bin" "$tmp" "$version" "$build" \
+  --licenses "$store/share/garenne/third-party-licenses.txt" --core "$store" $links
 rm -rf "$dest"
 mv "$tmp" "$dest"
 # このアプリが使う本体を、store から消されないようにする(置き場ごとの GC root)
