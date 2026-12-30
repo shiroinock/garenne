@@ -1301,10 +1301,10 @@ state=$(cat state)
 case "$1 $2" in
 'api user') cat owner;;
 'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
-'pr create') [ -p making ] && cat making; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
+'pr create') while [ -e making ]; do sleep 0.02; done; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
 'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo CLEAN)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
-'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
+'pr merge') echo "$*" >> merges; while [ -e hold ]; do sleep 0.02; done; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
 'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\",\"ref\":\"$branch\",\"repo\":{\"full_name\":\"me/proj\"}},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\",\"full_name\":\"me/proj\"}}}";;
 'api repos/me/proj/pulls/7/update-branch') echo "$*" >> updates; [ -e clash ] && { echo 'gh: merge conflict between base and head (HTTP 422)' >&2; exit 1; }; [ -e down ] && { rm down; echo 'gh: rate limit (HTTP 403)' >&2; exit 1; }; echo '{}';;
@@ -2425,7 +2425,7 @@ fn a_waited_merge_is_not_automatic_and_the_desk_hears_of_long_waits() {
 fn a_merge_is_not_asked_twice_after_the_core_dies() {
     let mut l = Launcher::with_env(FAST);
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
-    assert!(std::process::Command::new("mkfifo").arg(dir.join("hold")).status().unwrap().success());
+    std::fs::write(dir.join("hold"), "").unwrap();
     let (id, lead, _) = merge_task(&l, AUTO);
     allow_merge(&l, &id);
     let sent = |l: &Launcher| wait_flow(l, &id, |f| f["sent"].is_array() && lines(dir.join("merges")) == 1);
@@ -2435,7 +2435,6 @@ fn a_merge_is_not_asked_twice_after_the_core_dies() {
     l.crash();
     std::fs::write(dir.join("state"), "MERGED").unwrap();
     // 残った gh を終わらせる
-    std::fs::write(dir.join("hold"), "").unwrap();
     std::fs::remove_file(dir.join("hold")).unwrap();
     restart_fast(&mut l);
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
@@ -2449,14 +2448,13 @@ fn a_merge_is_not_asked_twice_after_the_core_dies() {
 fn an_unanswered_merge_is_asked_about_before_it_is_sent_again() {
     let mut l = Launcher::with_env(FAST);
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
-    assert!(std::process::Command::new("mkfifo").arg(dir.join("hold")).status().unwrap().success());
+    std::fs::write(dir.join("hold"), "").unwrap();
     std::fs::write(dir.join("refuse"), "").unwrap();
     let (id, _, _) = merge_task(&l, AUTO);
     allow_merge(&l, &id);
     wait_flow(&l, &id, |f| f["sent"].is_array() && lines(dir.join("merges")) == 1);
     l.crash();
     // 残った gh を終わらせる
-    std::fs::write(dir.join("hold"), "").unwrap();
     std::fs::remove_file(dir.join("hold")).unwrap();
     restart_fast(&mut l);
     let resend = |n: usize| {
@@ -2833,7 +2831,7 @@ fn a_pr_is_linked_to_the_plan_it_was_made_from() {
     let ticket = ok(&l.cli(&["ticket", "add", "Beta", "--cwd", repo.to_str().unwrap()])).trim().to_string();
     ok(&l.cli(&["ticket", "give", &ticket, "--to", &id, "--why", "x"]));
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
-    assert!(std::process::Command::new("mkfifo").arg(dir.join("making")).status().unwrap().success());
+    std::fs::write(dir.join("making"), "").unwrap();
     run(&["task", "flow", "start", "mini", "--task", &id]);
     let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
     assert_eq!(f["ticket"], ticket.as_str());
@@ -2844,7 +2842,7 @@ fn a_pr_is_linked_to_the_plan_it_was_made_from() {
         std::thread::sleep(Duration::from_millis(20));
     }
     run(&["task", "pr", "plan", "--last", "あとの題", "--ticket", &ticket, "--task", &id]);
-    std::fs::write(dir.join("making"), "").unwrap();
+    std::fs::remove_file(dir.join("making")).unwrap();
     wait_flow(&l, &id, |f| f["at"] == "gate");
     let prs = task_json(&l, &id)["prs"].take();
     assert_eq!((&prs[0]["state"], &prs[1]["state"]), (&"open".into(), &"not_created".into()), "{prs}");
