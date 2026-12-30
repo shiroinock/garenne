@@ -421,6 +421,7 @@ impl Queue {
             }
             Event::First { proc, first_ms } => _ = self.firsts.insert(proc, first_ms),
             Event::Left { job, .. } => {
+                self.stopped.remove(&job.id);
                 self.next = self.next.max(job.id + 1);
                 self.firsts.retain(|p, _| Some(*p) != job.proc);
             }
@@ -518,7 +519,9 @@ impl Queue {
                 here
             })
         };
-        let all: Vec<u64> = self.running.iter().filter(|j| j.proc.is_some_and(|p| inside(p.0))).map(|j| j.id).collect();
+        // 止めているあいだに順番が来るかもしれないので、待っているものにも付ける
+        let jobs = self.running.iter().chain(self.waiting.iter().map(|(j, _)| j));
+        let all: Vec<u64> = jobs.filter(|j| j.proc.is_some_and(|p| inside(p.0))).map(|j| j.id).collect();
         self.stopped.extend(all);
         self.stopped.insert(w.id);
         Ok(job)

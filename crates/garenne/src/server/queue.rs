@@ -108,54 +108,55 @@ pub(super) enum QueueAct {
 }
 
 pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::Which) -> Result<()> {
-    let mut left = Vec::new();
-    let (job, what) = match act {
+    match act {
         QueueAct::First => {
             with_queue(core, move |q| q.first(w)).await??;
             core.touch();
-            pump(core).await;
-            return Ok(());
         }
         QueueAct::Withdraw => {
             let job = with_queue(core, move |q| q.withdraw(w)).await??;
+            tell_asker(core, &job, "取り下げた(まだ流していない)").await;
             // 頼んだ側が受け取って終わるまで待つ。その前に本体が入れ替わると、次の本体に並び直して流れてしまう
             // (この頼みが終わるまで、本体は入れ替わらない)
+            let gone = || job.proc.is_none_or(|(pid, start)| proc_gone(pid, start));
             for _ in 0..30 {
-                if job.proc.is_none_or(|(pid, start)| proc_gone(pid, start)) {
+                if gone() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            (job, "待っているあいだに取り下げた")
         }
         QueueAct::Stop => {
             let job = with_queue(core, move |q| q.stop(w)).await??;
+            // 止める前に伝える(あとだと、シグナルで落ちたのを先に見て、流し直してしまう)
+            tell_asker(core, &job, "流している途中で止める").await;
             let proc = job.proc;
             let stop = move || crate::runner::stop_left(proc, &[], None, false);
-            left = tokio::task::spawn_blocking(stop).await?;
+            let left = tokio::task::spawn_blocking(stop).await?;
+            if let Some((pid, _)) = left.first() {
+                anyhow::bail!("止めたが、残っているものがある(PID {pid})");
+            }
             // 終わったと気付いて枠を空けるまで待つ(すぐ聞き直した画面に、まだ動いているように出ないように)
             for _ in 0..30 {
-                if !left.is_empty() || with_queue(core, move |q| !q.running().iter().any(|j| j.id == w.id)).await? {
+                if with_queue(core, move |q| !q.running().iter().any(|j| j.id == w.id)).await? {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            (job, "流している途中で止めた")
-        }
-    };
-    // 黙って消えると、頼んだエージェントが、落ちたと思って流し直す。止め切れないものが残っても、伝える
-    if let Some(by) = job.by {
-        let cmd: String = crate::visible_line(&job.cmd).chars().take(200).collect();
-        let body = format!("人が、重い処理の列の「{cmd}」を{what}。流し直してよいかは、人に確かめる。");
-        if let Err(e) = core_notify(core, by, crate::proto::Kind::Info, body).await {
-            eprintln!("garenne: 列から外したことを、頼んだセッションに伝えられない: {e:#}");
         }
     }
     pump(core).await;
-    if let Some((pid, _)) = left.first() {
-        anyhow::bail!("止めたが、残っているものがある(PID {pid})");
-    }
     Ok(())
+}
+
+/// 人が列から外すことを、頼んだセッションに伝える。黙って消えると、エージェントが、落ちたと思って流し直す
+async fn tell_asker(core: &Arc<Core>, job: &Job, what: &str) {
+    let Some(by) = job.by.clone() else { return };
+    let cmd: String = crate::visible_line(&job.cmd).chars().take(200).collect();
+    let body = format!("人が、重い処理の列の「{cmd}」を{what}。流し直してよいかは、人に確かめる。");
+    if let Err(e) = core_notify(core, by, crate::proto::Kind::Info, body).await {
+        eprintln!("garenne: 列から外したことを、頼んだセッションに伝えられない: {e:#}");
+    }
 }
 
 /// リソースモニターに見せるもの

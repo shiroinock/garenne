@@ -236,7 +236,7 @@ fn a_person_can_reorder_take_back_and_stop_from_the_screen() {
     assert_eq!(text(&two.wait_with_output().unwrap()).0, "two\n");
     assert_eq!(act("queue_stop", job("running", 0))["ok"], false);
     let told = ok(&l.cli_as(Some(&id), &["inbox", "--peek"]));
-    assert!(told.contains("「echo one」を待っているあいだに取り下げた") && told.contains("途中で止めた"), "{told}");
+    assert!(told.contains("「echo one」を取り下げた") && told.contains("途中で止める"), "{told}");
 }
 
 /// 外側の軽いものを止めたら、その中から流していた重いものも、落ちたのでなく止めたことにする
