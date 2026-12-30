@@ -1,6 +1,7 @@
 //! ディスクの空きが足りないときの片付け
 
 use crate::harness::*;
+use crate::queue::{queue_run, wait_queue};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -45,4 +46,39 @@ fn a_low_disk_empties_only_idle_slots() {
         assert!(Instant::now() < until, "{}", std::fs::read_to_string(&log).unwrap());
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// 空きが足りないあいだは、重いものを新しく始めず、わけを出す。動いているものは止めず、軽いものは始める。空けば始める
+#[test]
+fn a_low_disk_holds_only_new_heavy_work() {
+    let l = Launcher::with_env(&[("GARENNE_DISK_POLL_MS", "200")]);
+    let config = l.core.dir.join("config/garenne");
+    std::fs::create_dir_all(&config).unwrap();
+    let line = |gb: u64| std::fs::write(config.join("disk.toml"), format!("free_gb = {gb}\n")).unwrap();
+    line(0);
+    let mut going = queue_run(&l, None, &["--", "sleep", "601"]);
+    wait_queue(&l, &["sleep 601"], &[]);
+    line(1_000_000);
+    let held = queue_run(&l, None, &["--", "echo", "held"]);
+    wait_queue(&l, &["sleep 601"], &["echo held"]);
+    let light = queue_run(&l, None, &["--weight", "light", "--", "echo", "light"]).wait_with_output().unwrap();
+    assert_eq!(light.stdout, b"light\n");
+    going.kill().unwrap();
+    going.wait().unwrap();
+    // 重い枠が空いても、始めない
+    let q = wait_queue(&l, &[], &["echo held"]);
+    assert!(q["warning"].as_str().unwrap().contains("ディスクの空きが足りない"), "{q}");
+    assert!(q["waiting"][0]["eta_ms"].is_null(), "{q}");
+    std::thread::sleep(Duration::from_secs(6));
+    wait_queue(&l, &[], &["echo held"]);
+    line(0);
+    let o = held.wait_with_output().unwrap();
+    assert_eq!(o.stdout, b"held\n");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("空けば始める"), "{o:?}");
+    // 待たせた回数とわけが残る。枠の空きを待っていただけのあいだは、数えない
+    let log = std::fs::read_to_string(l.core.data().join("disk-wait.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(lines[0]["cmd"] == "echo held" && lines[0]["why"].as_str().unwrap().contains("空きが足りない"), "{log}");
+    assert!(lines[1]["end"] == "started" && lines[1]["held_ms"].as_u64().unwrap() >= 5_000, "{log}");
 }

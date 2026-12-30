@@ -104,6 +104,81 @@ pub fn level_now(data: &Path) -> Level {
     Level::of(last(data).filter(fresh).map(|l| l.used()), least_free(data), &limits)
 }
 
+/// 空きが足りなければ、新しい重い仕事を待たせるわけ(あと何 GB 要るかを添える)
+pub fn short(data: &Path) -> Option<String> {
+    if level_now(data) != Level::Low {
+        return None;
+    }
+    let free_gb = Limits::load().unwrap_or_default().free_gb;
+    Some(short_text(least_free(data)?, free_gb))
+}
+
+fn short_text(free: u64, free_gb: u64) -> String {
+    let gb = |b: u64| b as f64 / GB as f64;
+    let need = (free_gb * GB).saturating_sub(free);
+    format!(
+        "ディスクの空きが足りないので、重いものを新しく始めずに待たせている(空き {:.1} GB。あと {:.1} GB 空けば始める)。動いているものは\
+         止めない。作り直せるものは、garenne が片付けている。使っている量は `garenne disk`、線は disk.toml の free_gb",
+        gb(free),
+        gb(need).max(0.1)
+    )
+}
+
+/// 重い処理を待たせた記録の1行(`<データの置き場>/disk-wait.jsonl`)。待たせ始めと、待たせ終わりに1行ずつ
+#[derive(Serialize, Deserialize, Debug)]
+struct Wait {
+    v: u32,
+    at_ms: u64,
+    /// 列での番号(本体を立て直すと、同じものでも変わる)
+    id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<String>,
+    /// 待たせ始めたわけ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+    /// 待たせ終わったとき、どうなったかと、待たせた長さ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<WaitEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_ms: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitEnd {
+    Started,
+    /// 空きは戻ったが、枠が空くのを待っている
+    Freed,
+    /// 待つのをやめた
+    Left,
+}
+
+fn note_wait(data: &Path, line: &Wait) {
+    if let Err(e) = crate::store::append_json(&data.join("disk-wait.jsonl"), line) {
+        eprintln!("garenne: 待たせた記録を書けない: {e:#}");
+    }
+}
+
+pub fn wait_begun(data: &Path, id: u64, cmd: &str, task: Option<String>, why: &str) {
+    let (cmd, why) = (Some(cmd.into()), Some(why.into()));
+    note_wait(data, &Wait { v: 1, at_ms: crate::store::now_ms(), id, cmd, task, why, end: None, held_ms: None });
+}
+
+pub fn wait_ended(data: &Path, id: u64, since: u64, end: WaitEnd) {
+    let at_ms = crate::store::now_ms();
+    let held_ms = Some(at_ms.saturating_sub(since));
+    note_wait(data, &Wait { v: 1, at_ms, id, cmd: None, task: None, why: None, end: Some(end), held_ms });
+}
+
+/// `from` からあとに、重い処理を待たせた回数と、合わせた長さ(まだ待っている分は入らない)
+pub fn waits_since(data: &Path, from: u64) -> (usize, u64) {
+    let text = std::fs::read_to_string(data.join("disk-wait.jsonl")).unwrap_or_default();
+    let all = text.lines().filter_map(|l| serde_json::from_str::<Wait>(l).ok()).filter(|w| w.at_ms >= from);
+    all.fold((0, 0), |(n, ms), w| (n + usize::from(w.end.is_none()), ms + w.held_ms.unwrap_or(0)))
+}
+
 /// きつく片付けた記録の1行(`<データの置き場>/tight.jsonl`)
 #[derive(Serialize, Deserialize, Debug)]
 struct Tight {
@@ -475,6 +550,8 @@ mod tests {
             assert!(more.built > less.built);
         }
         assert!(c.units >= 1 && c.incremental >= 1);
+        let t = short_text(29 * GB, 30);
+        assert!(t.contains("空き 29.0 GB。あと 1.0 GB 空けば"), "{t}");
     }
 
     #[test]

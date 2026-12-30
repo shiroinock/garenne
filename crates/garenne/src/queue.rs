@@ -9,7 +9,7 @@ use crate::process::{ExitWatch, proc_gone};
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 
@@ -368,6 +368,10 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 }
 
 pub struct Queue {
+    /// ディスクの空きが足りないので、この機械では、重いものを新しく始めない(動いているものは、そのまま)
+    pub full: bool,
+    /// ディスクの空きを待っているもの(ID と、待ち始めた時刻)
+    pub held: BTreeMap<u64, u64>,
     path: PathBuf,
     next: u64,
     /// 待っているものと、順番が来たと伝える口
@@ -397,6 +401,8 @@ impl Queue {
     pub fn load(data_dir: &Path) -> Result<Self> {
         let path = data_dir.join("queue.jsonl");
         let mut q = Queue {
+            full: false,
+            held: BTreeMap::new(),
             path,
             next: 1,
             waiting: Vec::new(),
@@ -639,6 +645,20 @@ impl Queue {
         started
     }
 
+    /// ディスクの空きが足りていれば、いま始まっていたもの(枠の空きを待っているだけのものは入れない)
+    pub fn held_now(&mut self, limits: Limits, sites: &[Site], room: impl Fn() -> bool) -> Option<Job> {
+        if !std::mem::take(&mut self.full) {
+            return None;
+        }
+        let next = self.next_ready(limits, sites, room);
+        self.full = true;
+        next.map(|(i, ..)| self.waiting[i].0.clone())
+    }
+
+    pub fn is_waiting(&self, id: u64) -> bool {
+        self.waiting.iter().any(|(j, _)| j.id == id)
+    }
+
     /// 次に流せるもの(待っている中での位置)と、重いものと並べて流すか、どこで流すか(実行先を分けていなければ無し)
     fn next_ready(
         &self,
@@ -672,6 +692,7 @@ impl Queue {
             }
             let go = match j.weight {
                 Weight::Light => light.then_some(false),
+                Weight::Heavy if self.full => None,
                 Weight::Heavy if alone || held => None,
                 Weight::Heavy if j.alone => {
                     held = self.alone_is_next(limits);
@@ -1549,6 +1570,9 @@ fn tell_waiting(res: &crate::proto::Response) {
         q.running.iter().filter(same).count(),
         q.waiting[..i].iter().filter(same).count(),
     );
+    if let Some(w) = q.warning.as_ref().filter(|_| q.waiting[i].job.weight == Weight::Heavy) {
+        eprintln!("garenne: 注意:{}", crate::visible(w));
+    }
 }
 
 /// `garenne queue` の出力
