@@ -100,16 +100,19 @@ pub enum Reviewer {
 }
 
 /// PermissionRequest の hook の入力から、だれが審査するか。hook は審査の前に来て、入力に審査する側は入っていないので
-/// (0.180.0 で確かめた)、Codex が会話の記録(`transcript_path`)に書く、そのとき効いている設定を読む。記録から分からなければ
-/// `$CODEX_HOME/config.toml` を見て、それでも分からなければ人とする(人を待っているのに黙っているより、待っていないのに言うほうがよい)
-pub fn reviewer(input: &serde_json::Value, home: Option<&Path>) -> Reviewer {
-    let path = input.get("transcript_path").and_then(|v| v.as_str()).map(Path::new);
-    let auto = path.and_then(|p| auto_in(p, input["turn_id"].as_str())).or_else(|| {
-        let text = std::fs::read_to_string(home?.join("config.toml")).ok()?;
-        let table: toml::Table = toml::from_str(&text).ok()?;
-        Some(is_auto(&serde_json::to_value(table).ok()?))
-    });
-    if auto == Some(true) { Reviewer::Auto } else { Reviewer::Person }
+/// (0.180.0 で確かめた)、Codex が会話の記録(`transcript_path`)に書く、そのターンに効いている設定を読む。分からなければ人とする
+/// (人を待っているのに黙っているより、待っていないのに言うほうがよい)。`config.toml` は、立てたときの指定やプロファイルで
+/// 変わっていることがあるので、代わりにしない
+pub fn reviewer(input: &serde_json::Value) -> Reviewer {
+    // MCP の道具は、サーバーや道具ごとに審査する側を変えられ、それは会話の記録に出ない
+    if input["tool_name"].as_str().is_none_or(|t| t.starts_with("mcp__")) {
+        return Reviewer::Person;
+    }
+    let path = input["transcript_path"].as_str().map(Path::new);
+    match path.and_then(|p| auto_in(p, input["turn_id"].as_str())) {
+        Some(true) => Reviewer::Auto,
+        _ => Reviewer::Person,
+    }
 }
 
 /// 設定 `v` で、権限の要る操作が自動の審査に回るか。`approvals_reviewer` のほかに、承認の方針も要る(`untrusted` などでは、
@@ -278,7 +281,7 @@ mod tests {
         let talk = json!({"type": "response_item", "payload": {"text": "\"approvals_reviewer\"", "approvals_reviewer": "user"}});
         let said = |lines: &[serde_json::Value]| {
             std::fs::write(&log, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-            reviewer(&input, None)
+            reviewer(&input)
         };
         let (a, p) = (Reviewer::Auto, Reviewer::Person);
         assert_eq!(
@@ -293,13 +296,14 @@ mod tests {
         assert_eq!(said(&[turn("t2", with("auto_review", json!({"granular": {"rules": true}})))]), a);
         // このターンの行がまだ無ければ、最後のターンのもの
         assert_eq!(said(&[turn("t0", person), turn("t1", auto)]), a);
-        // 記録から分からなければ設定から。どちらからも分からなければ人
+        // MCP の道具は、道具ごとの設定が分からないので人
+        said(&[turn("t2", with("auto_review", "on-request".into()))]);
+        assert_eq!(reviewer(&input), a);
+        assert_eq!(reviewer(&json!({"transcript_path": log, "turn_id": "t2", "tool_name": "mcp__x__y"})), p);
+        // 記録や入力が読めなければ人
         std::fs::remove_file(&log).unwrap();
-        assert_eq!(reviewer(&input, Some(&d)), p);
-        let config = "approval_policy = \"on-request\"\napprovals_reviewer = \"auto_review\"\n[a]\nb = 1\n";
-        std::fs::write(d.join("config.toml"), config).unwrap();
-        assert_eq!(reviewer(&input, Some(&d)), a);
-        assert_eq!(reviewer(&json!({}), None), p);
+        assert_eq!(reviewer(&input), p);
+        assert_eq!(reviewer(&serde_json::Value::Null), p);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
