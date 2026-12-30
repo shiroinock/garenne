@@ -96,7 +96,9 @@ private struct FakeHand: Hand {
     @Test func onlyTheOpenTerminalIsShown() async {
         let (m, line) = await ready()
         var shown: [Remote.Show] = []
-        m.output = { shown.append($0) }
+        m.show(on: line) { shown.append($0) }
+        // 前の画面が遅れて片付いても、いまの画面への道は消えない
+        m.hide(from: m)
         m.type(Data("x".utf8))
         m.open("s1", cols: 60, rows: 40)
         // 開くまでは、打っても送らず、届いても見せない
@@ -135,6 +137,32 @@ private struct FakeHand: Hand {
         line.give(#"{"t":"refused","error":"中のプログラムが読まない"}"#)
         await until { m.refused != nil }
         #expect(m.screen?.session == "s2", "断られても、開いているものは閉じない")
+    }
+
+    @Test func anAnswerToAnEarlierOpenIsNotTaken() async {
+        let (m, line) = await ready()
+        var shown: [Remote.Show] = []
+        m.show(on: line) { shown.append($0) }
+        m.open("s1", cols: 60, rows: 40)
+        m.close()
+        m.open("s1", cols: 60, rows: 40)
+        // 初めの頼みへの返事と、それが閉じた知らせ
+        line.give(#"{"t":"opened","session":"s1","cols":60,"rows":40}"#)
+        line.give(Data("前".utf8))
+        line.give(#"{"t":"closed"}"#)
+        line.give(#"{"t":"opened","session":"s1","cols":61,"rows":40}"#)
+        line.give(Data("今".utf8))
+        await until { shown.count >= 2 }
+        #expect(shown == [.size(cols: 61, rows: 40), .bytes(Data("今".utf8))] && m.screen?.cols == 61)
+
+        // 選び直す前のものを断られても、いまのものは待ち続ける
+        m.open("s2", cols: 60, rows: 40)
+        m.open("s3", cols: 60, rows: 40)
+        line.give(#"{"t":"closed"}"#)
+        line.give(#"{"t":"refused","error":"s2 は無い"}"#)
+        line.give(#"{"t":"opened","session":"s3","cols":60,"rows":40}"#)
+        await until { m.screen?.session == "s3" }
+        #expect(m.refused == nil)
     }
 
     @Test func aRefusedOpenGoesBackToTheList() async {

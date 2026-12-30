@@ -33,7 +33,9 @@ struct AsksView: View {
                     case .candidate(let id): CandidateView(id: id, board: board, mac: mac)
                     case .remote: RemoteView(mac: mac, remote: remote)
                     case .terminal(let id, let name):
-                        TerminalPage(remote: remote, session: id, name: name) { if case .terminal = path.last { path.removeLast() } }
+                        TerminalPage(remote: remote, session: id, name: name) {
+                            if case .terminal(id, _) = path.last { path.removeLast() }
+                        }
                     }
                 }
                 // 取り消すと、答えた質問に戻る

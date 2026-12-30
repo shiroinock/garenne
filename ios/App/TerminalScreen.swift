@@ -19,7 +19,7 @@ struct TerminalScreen: UIViewRepresentable {
         s.terminal.feed(text: "\u{1b}[?2027h")
         let mouth = context.coordinator
         s.fits = { mouth.fits(cols: $0, rows: $1) }
-        remote.output = { [weak s] in
+        remote.show(on: s) { [weak s] in
             switch $0 {
             case .size(let cols, let rows): s?.show(cols: cols, rows: rows)
             case .bytes(let d): s?.terminal.feed(byteArray: ArraySlice(d))
@@ -31,7 +31,7 @@ struct TerminalScreen: UIViewRepresentable {
     func updateUIView(_: Stage, context _: Context) {}
 
     static func dismantleUIView(_ s: Stage, coordinator: Mouth) {
-        coordinator.remote.output = nil
+        coordinator.remote.hide(from: s)
         s.terminal.terminalDelegate = nil
         _ = s.terminal.resignFirstResponder()
     }

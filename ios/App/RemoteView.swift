@@ -51,6 +51,14 @@ struct RemoteView: View {
             }
             .overlay { if all.isEmpty { ContentUnavailableView("開けるターミナルが無い", systemImage: "terminal") } }
             .refreshable { remote.list() }
+        } else if let why = remote.refused {
+            ContentUnavailableView {
+                Label("一覧を読めなかった", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(why)
+            } actions: {
+                Button("もう一度読む") { remote.list() }.buttonStyle(.borderedProminent)
+            }
         } else {
             ProgressView()
         }
