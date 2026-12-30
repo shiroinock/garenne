@@ -1434,14 +1434,20 @@ fn checks_left_to_github_are_seen_at_the_gate() {
     let body = dir.join("body.md");
     std::fs::write(&body, "本文\n").unwrap();
     ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
-    // ほかの検査は通ったが、方針に書いた名前のものが無い
-    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    // CI が1つも無い。「CI なしで進めるか」でなく、方針に書いた名前のものが無いと言う(よいと答えても進めないので)
     commit(&slot, "a.txt");
     ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
     wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == 1);
     ok(&run(&["task", "flow", "done", "1", "--task", &id]));
     let asking = || wait_flow(&l, &id, |f| f["at"] == "gate" && f["status"]["state"] == "asking");
     let f = asking();
+    assert!(f["status"]["reason"].as_str().unwrap().contains("「test」が、PR に無い"), "{f}");
+    assert!(f["status"]["consent"].is_null(), "{f}");
+    // ほかの検査は通ったが、方針に書いた名前のものが無い
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let asked = f["asked"].clone();
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["asked"] != asked);
     assert!(f["status"]["reason"].as_str().unwrap().contains("「test」が、PR に無い"), "{f}");
     let checks = f["runs"].as_array().unwrap().iter().find(|r| r["step"] == "checks").unwrap();
     assert_eq!((&checks["result"], &checks["on_ci"][0]), (&"skipped".into(), &"test".into()), "{f}");

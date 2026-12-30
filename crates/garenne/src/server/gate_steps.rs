@@ -234,12 +234,15 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
     let judge = |seen: &Seen| crate::gate::judge(f, require, seen, &base, head, waited);
     let mut last = seen;
     let mut verdict = judge(&last);
-    if verdict == Verdict::Pass {
+    if matches!(verdict, Verdict::Pass | Verdict::Ask(Consent::NoCi, _)) {
         let (got, on_ci) = policy(t, require, head)?;
-        // 人に聞く前に、GitHub で見るとした検査も通っていること
-        verdict = match crate::gate::on_ci(&on_ci, &last, waited) {
-            Verdict::Pass => got,
-            v => v,
+        // 人に聞く前に、GitHub で見るとした検査も通っていること。CI が1つも無くても、進めてよいかを聞く前に見る(よいと
+        // 答えても、進めないので)
+        verdict = match (crate::gate::on_ci(&on_ci, &last, waited), verdict) {
+            (Verdict::Pass, Verdict::Pass) => got,
+            (Verdict::Pass, _) if matches!(got, Verdict::Moved(_)) => got,
+            (Verdict::Pass, ask) => ask,
+            (v, _) => v,
         };
         if verdict == Verdict::Pass {
             // 方針を読むあいだに、head が進んだかもしれない
